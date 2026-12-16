@@ -4,6 +4,8 @@
 //! <https://github.com/paritytech/host-spec/blob/adb3989208ae1c2107dbf0159611353e6989422c/spec/B-inter-host.md?plain=1#L189-L208>
 //! Additional deployed variants are tracked as divergence D-B.5.6:
 //! <https://github.com/paritytech/host-spec/blob/adb3989208ae1c2107dbf0159611353e6989422c/divergences.md?plain=1#L26-L35>
+//! The session key change, variants 25 and 26, is a truapi extension that
+//! host-spec does not describe yet.
 
 use parity_scale_codec::{Decode, Encode};
 use truapi::latest::{
@@ -13,12 +15,12 @@ use truapi::latest::{
 
 use super::{
 	CreateAccountProofResponse, CreateTransactionRequest, CreateTransactionResponse,
-	CreateTransactionWithLegacyAccountRequest, GetAccountAliasResponse, ListRingVrfKeysResponse,
-	MediaEndpointCertificationRequest, MediaEndpointCertificationResponse, ProductRequest,
-	ProductSubtreeRequest, ProductSubtreeResponse, RegisterRingVrfKeyResponse,
+	CreateTransactionWithLegacyAccountRequest, GetAccountAliasResponse, HonourOperation,
+	HonourResponse, HonourStatusQuery, HonourStatusResponse, ListRingVrfKeysResponse,
+	ProductRequest, ProductSubtreeRequest, ProductSubtreeResponse, RegisterRingVrfKeyResponse,
 	ResourceAllocationRequest, ResourceAllocationResponse, Response, RingVrfSignResponse,
-	SignRawWithLegacyAccountRequest, SignRawWithLegacyAccountResponse, SignRequest, SignResponse,
-	SignVrfResponse, Withdrawal,
+	RotateSessionRequest, RotateSessionResponse, SignRawWithLegacyAccountRequest,
+	SignRawWithLegacyAccountResponse, SignRequest, SignResponse, SignVrfResponse, Withdrawal,
 };
 
 /// v1 messages exchanged with the paired signing host over the encrypted SSO channel.
@@ -89,10 +91,23 @@ pub enum RemoteMessage {
 	/// the pairing host.
 	#[codec(index = 24)]
 	Cancel(Withdrawal),
-	/// Certify a core-owned endpoint under the private Media account domain.
+	/// The pairing host replaces its session keys; meaningful only from the
+	/// pairing host.
+	#[codec(index = 25)]
+	RotateSessionRequest(RotateSessionRequest),
+	/// Signing host's answer to [`RemoteMessage::RotateSessionRequest`].
+	#[codec(index = 26)]
+	RotateSessionResponse(Response<RotateSessionResponse>),
+	/// Cast or clear the user's Honour vote with the personhood key.
+	#[codec(index = 27)]
+	HonourRequest(ProductRequest<HonourOperation>),
+	/// Account Holder's answer to [`RemoteMessage::HonourRequest`].
+	#[codec(index = 28)]
+	HonourResponse(Response<HonourResponse>),
+	/// Requests the status of an Honour vote or clear.
+	#[codec(index = 29)]
+	HonourStatusRequest(ProductRequest<HonourStatusQuery>),
+	/// Account Holder's answer to [`RemoteMessage::HonourStatusRequest`].
 	#[codec(index = 30)]
-	MediaEndpointCertificationRequest(MediaEndpointCertificationRequest),
-	/// Account Holder's fixed-domain endpoint signature.
-	#[codec(index = 31)]
-	MediaEndpointCertificationResponse(Response<MediaEndpointCertificationResponse>),
+	HonourStatusResponse(Response<HonourStatusResponse>),
 }

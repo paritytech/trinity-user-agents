@@ -20,15 +20,14 @@ struct RustRuntimeEnvironment {
     let ipfsFetcher: IpfsFetching
     let hostProvider: ProductHostProviding
     let themeManager: ThemeManagerProtocol
-    let logger: LoggerProtocol
+    let logger: CoreEventLoggerProtocol
 
     /// The rust pieces a runtime needs: the opened execution and its chain
     /// connection pool for lifecycle control.
     struct ExecutionModel {
         let execution: TrUAPIProductExecutionProtocol
         let chainConnections: TrUAPIChainConnecting
-        let osPermissionAsker: OSPermissionAsker
-        let media: NativeMediaBackend
+        let osPermissionAsker: OSPermissionAsking
 
         /// Start the localhost ws-bridge and return the bootstrap script to
         /// inject. Called from the runtime's `start`; opening the execution
@@ -54,7 +53,20 @@ struct RustRuntimeEnvironment {
         try makeExecution(productId: productId, routers: routers, purpose: .app)
     }
 
-    /// Open the shared worker; Chat and Media live until its final holder releases it.
+    /// A Widget execution even for an app archive, so the page can call `ExpandedCard`.
+    func makeExpandedCardExecution(
+        productId: ProductId,
+        routers: ProductRoutersFacadeProtocol,
+        card: any ExpandedCardCovering
+    ) throws -> ExecutionModel {
+        try makeExecution(productId: productId, routers: routers, purpose: .expandedCard(card: card))
+    }
+
+    /// Open `productId`'s one Worker execution. The core keeps a single Worker
+    /// execution per product and closes the previous one when another opens, so
+    /// every modality is served from this one: the chat bridge is handed over
+    /// here rather than attached afterwards, because the worker may post a chat
+    /// message as soon as it connects.
     func makeWorkerExecution(
         productId: ProductId,
         routers: ProductRoutersFacadeProtocol,
@@ -70,8 +82,8 @@ struct RustRuntimeEnvironment {
 
 /// What one execution serves, which decides the bridge the core calls back on.
 enum ExecutionPurpose {
-    /// A product's app, on its own screen or under the face of a Pocket card.
     case app
+    case expandedCard(card: any ExpandedCardCovering)
     /// The product's one worker, serving its chat bot and its Pocket cards.
     case worker(chatMessaging: any ProductChatMessaging)
 }
@@ -85,8 +97,7 @@ private extension RustRuntimeEnvironment {
         let chainConnections = TrUAPIV2SpecConnectionPool(
             chainRegistry: chainRegistry,
             applicationHandler: ApplicationHandler(),
-            dateProvider: NowDateProvider(),
-            logger: logger
+            dateProvider: NowDateProvider()
         )
 
         let osPermissionAsker = OSPermissionAsker()
@@ -103,8 +114,7 @@ private extension RustRuntimeEnvironment {
             bridge: bridges.host,
             configuration: ProductExecutionConfig(productId: productId, executionKind: purpose.executionKind),
             chat: bridges.chat,
-            game: gameReminders == nil ? nil : bridges.host,
-            media: bridges.host.media
+            game: gameReminders == nil ? nil : bridges.host
         )
 
         bridges.host.attach(execution)
@@ -112,8 +122,7 @@ private extension RustRuntimeEnvironment {
         return ExecutionModel(
             execution: execution,
             chainConnections: chainConnections,
-            osPermissionAsker: osPermissionAsker,
-            media: bridges.host.media
+            osPermissionAsker: osPermissionAsker
         )
     }
 
@@ -127,7 +136,6 @@ private extension RustRuntimeEnvironment {
             productId: productId,
             permissionGuard: ProductPermissionGuard.create(
                 router: routers.productsRouter,
-                fundingProvider: FundingDomainProvider(hostProvider: hostProvider),
                 osAsker: osPermissionAsker
             ),
             osPermissionAsker: osPermissionAsker,
@@ -159,6 +167,7 @@ extension ExecutionPurpose {
     var executionKind: ExecutableKind {
         switch self {
         case .app: .app
+        case .expandedCard: .widget
         case .worker: .worker
         }
     }
@@ -172,6 +181,8 @@ private extension ExecutionPurpose {
         switch self {
         case .app:
             return (RustProductExecutionBridge(dependencies: dependencies), nil)
+        case let .expandedCard(card):
+            return (RustProductExecutionBridge(dependencies: dependencies, card: card), nil)
         case let .worker(chatMessaging):
             let chat = RustChatExecutionBridge(dependencies: dependencies, chatMessaging: chatMessaging)
             return (chat, chat)

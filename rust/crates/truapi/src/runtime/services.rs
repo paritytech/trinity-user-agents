@@ -7,7 +7,7 @@
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::{
 	collections::VecDeque,
-	sync::{Arc, Mutex, OnceLock, Weak},
+	sync::{Arc, Mutex, OnceLock},
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -15,26 +15,35 @@ use crate::durable::{DurableTxEngine, DurableWorkObserver};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::store::{Db, DbError};
 use crate::{
+	Spawner,
 	chain::ExtrinsicService,
 	chain_runtime::{ChainRuntime, HostChainProvider},
-	host_logic::worker::WorkerLedger,
+	host_logic::statement_store::statement_expiry_elapsed,
 	platform::{
 		BalancePlatform, ChatPlatform, ContactsPlatform, GamePlatform, HostInfo, PaymentPlatform,
-		PermissionAuthorizationRequest, PermissionStatusHost, Platform, PocketPlatform,
-		ScannerPlatform, TopUpPlatform,
+		PermissionStatusHost, Platform, PocketPlatform, ProductId, ScannerPlatform, Stack,
+		TopUpPlatform,
 	},
 	runtime::{
-		bulletin_rpc::BulletinRpc, media::MediaService,
-		sso_responder_service::DevicePairingObserver, statement_store_rpc::StatementStoreRpc,
+		bulletin_rpc::BulletinRpc,
+		identity::{LookupOutcome, SessionAccounts},
+		single_flight::SingleFlight,
+		sso_responder_service::DevicePairingObserver,
+		statement_allowance,
+		statement_store_rpc::StatementStoreRpc,
+		worker_manager::WorkerLedger,
 	},
-	subscription::Spawner,
+	unix_time::current_unix_secs,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::{
 	encrypted_storage::EncryptedStorage,
 	installation::InstallationIdProvider,
+	materials::Materials,
 	nft::{HoldingTracker, NftLedger},
 	nft_purse::{NftPurses, NftPursesDeps, StaticReceiveSecret},
+	pgas_claims::PgasClaims,
+	product_transactions::ProductTransactions,
 };
 use truapi::latest;
 
@@ -42,23 +51,36 @@ use truapi::latest;
 /// content propagates to the lookup backend, not a store, so it stays small.
 const PREIMAGE_CACHE_MAX_BYTES: usize = 16 * 1024 * 1024;
 
-/// Upper bound on accepted statements retained while the remote Statement
-/// Store catches up.
+/// Upper bound on submitted statements kept for their products, across all
+/// products of the host.
 const STATEMENT_CACHE_MAX_ENTRIES: usize = 64;
+
+/// dotNS reads running now. Callers asking for the same thing while one runs
+/// wait for its answer, so a burst of them reads Asset Hub once, not once each.
+#[derive(Clone)]
+pub struct DotnsReads {
+	/// Root manifest reads, by product label.
+	pub root_manifests: SingleFlight<String, Result<Option<String>, String>>,
+	/// Worker manifest reads, by product label.
+	pub worker_manifests: SingleFlight<String, Result<Option<String>, String>>,
+	/// Username lookups, by the accounts they read. The keys are never
+	/// written to storage or to a log.
+	pub identities: SingleFlight<SessionAccounts, LookupOutcome>,
+}
+
+impl DotnsReads {
+	/// Reads spawned through `spawner`.
+	pub fn new(spawner: Spawner) -> Self {
+		Self {
+			root_manifests: SingleFlight::new(spawner.clone()),
+			worker_manifests: SingleFlight::new(spawner.clone()),
+			identities: SingleFlight::new(spawner),
+		}
+	}
+}
 
 /// Infrastructure shared by all product runtimes created from one host role.
 pub struct RuntimeServices {
-	/// Complete optional capture/RTC/compositor backend; absent is Unsupported.
-	media_platform: OnceLock<Arc<dyn crate::platform::MediaPlatform>>,
-	/// Serializes Media's final authorization/commit with administrative revocation.
-	/// Never held while presenting consent UI.
-	pub(crate) media_permission_gate: futures::lock::Mutex<()>,
-	/// Invalidates outstanding consent on every permission mutation, including
-	/// an undetermined-to-undetermined administrative reset.
-	media_permission_revision: AtomicU64,
-	/// Live product Media services, without retaining product runtimes.
-	media: Mutex<Vec<Weak<MediaService>>>,
-
 	/// Host platform backing all syscalls.
 	pub platform: Arc<dyn Platform>,
 	/// Host identity reported to products via `System::host_info`.
@@ -73,6 +95,7 @@ pub struct RuntimeServices {
 	/// Host Pocket adapter, installed once at startup by a host with a Pocket
 	/// surface. Unset leaves every product Pocket call `Unsupported`.
 	pocket_platform: OnceLock<Arc<dyn PocketPlatform>>,
+	pocket_faces: OnceLock<Arc<dyn crate::PocketFaceStore>>,
 	/// Funding sessions shared by every product runtime of this host.
 	funding: Arc<crate::runtime::funding::FundingRegistry>,
 	/// Funding providers the host offers, kept current against dotNS.
@@ -89,9 +112,10 @@ pub struct RuntimeServices {
 	/// Host contacts adapter, installed once at startup by a host with a
 	/// contact picker. Unset leaves every product contacts call `Unsupported`.
 	contacts_platform: OnceLock<Arc<dyn ContactsPlatform>>,
-	/// Contact handles already resolved, shared by every product runtime of
-	/// this host and emptied when the host says its contacts changed.
-	pub contact_handles: crate::runtime::contacts::ContactHandleCache,
+	/// dotNS reads running now, shared by the callers that overlap them.
+	pub dotns_reads: DotnsReads,
+	/// Public profile resolution and native cache retention shared by host callers.
+	pub public_profiles: Arc<crate::public_profile::PublicProfilesService>,
 	/// Host Game adapter, installed once at startup by a host that can hold
 	/// reminders. Unset leaves every product Game call `Unsupported`.
 	game_platform: OnceLock<Arc<dyn GamePlatform>>,
@@ -112,10 +136,21 @@ pub struct RuntimeServices {
 	/// Durable transaction engine over the core database, installed with it.
 	#[cfg(not(target_arch = "wasm32"))]
 	durable_engine: OnceLock<Arc<DurableTxEngine>>,
+	/// PGAS claims through the durable engine, installed with it.
+	#[cfg(not(target_arch = "wasm32"))]
+	pgas_claims: OnceLock<PgasClaims>,
+	/// Products' durable transactions, installed with the durable engine.
+	#[cfg(not(target_arch = "wasm32"))]
+	product_transactions: OnceLock<ProductTransactions>,
 	/// The NFT ledger (purse records and item keys) over the core database,
 	/// installed with it.
 	#[cfg(not(target_arch = "wasm32"))]
 	nft_ledger: OnceLock<NftLedger>,
+	/// The materials on the device, over the core database, installed with it.
+	#[cfg(not(target_arch = "wasm32"))]
+	materials: OnceLock<Materials>,
+	/// Whether the host draws materials, from its configuration.
+	materials_enabled: AtomicBool,
 	/// The secret that opens `Static` NFT cheques, installed with the ledger.
 	#[cfg(not(target_arch = "wasm32"))]
 	static_receive_secret: OnceLock<Arc<dyn StaticReceiveSecret>>,
@@ -133,9 +168,8 @@ pub struct RuntimeServices {
 	/// recovery to whoever calls it.
 	#[cfg(not(target_arch = "wasm32"))]
 	durable_work_observer: OnceLock<Arc<dyn DurableWorkObserver>>,
-	/// Asset Hub the dotNS contracts are deployed on. All-zero says this host
-	/// has none, which leaves every manifest unresolvable.
-	asset_hub_chain_genesis_hash: [u8; 32],
+	/// The stack the host runs, fixed for the life of the runtime.
+	stack: Stack,
 	/// Reference counts per product worker.
 	pub worker_ledger: WorkerLedger,
 	/// Shared chainHead-v1 runtime behind the Chain surface.
@@ -157,76 +191,15 @@ pub struct RuntimeServices {
 	/// its key unresolvable for the rest of the run.
 	#[cfg(feature = "test-host")]
 	local_preimages: Mutex<std::collections::HashMap<[u8; 32], Vec<u8>>>,
-	/// Confirmed submissions served to new subscriptions until the remote
-	/// Statement Store reports them.
+	/// Statements products submitted, each served to its own product's new
+	/// subscriptions until the remote Statement Store reports it or it expires.
 	statement_cache: Mutex<StatementCache>,
 	/// Task spawner for background runtime work.
 	pub spawner: Spawner,
-	/// Serializes the read-or-create of the persisted device encryption key.
-	/// Concurrent first-time readers would otherwise each generate a secret and
-	/// persist it, leaving peers addressing an overwritten key.
-	device_encryption_key: futures::lock::Mutex<()>,
 	next_core_instance: AtomicU64,
 }
 
 impl RuntimeServices {
-	/// Install the complete Media backend once, before serving products.
-	pub(crate) fn install_media_platform(
-		&self,
-		platform: Arc<dyn crate::platform::MediaPlatform>,
-	) -> bool {
-		self.media_platform.set(platform).is_ok()
-	}
-
-	/// The complete host Media backend, when installed.
-	pub(crate) fn media_platform(&self) -> Option<Arc<dyn crate::platform::MediaPlatform>> {
-		self.media_platform.get().cloned()
-	}
-
-	pub(crate) fn register_media(&self, media: &Arc<MediaService>) {
-		let mut registry = self.media.lock().expect("media registry mutex poisoned");
-		registry.retain(|entry| entry.strong_count() != 0);
-		let media = Arc::downgrade(media);
-		if !registry.iter().any(|entry| entry.ptr_eq(&media)) {
-			registry.push(media);
-		}
-	}
-
-	pub(crate) fn media_permission_revision(&self) -> u64 {
-		self.media_permission_revision.load(Ordering::Acquire)
-	}
-
-	/// Reserve a fresh revision before a permission write while holding the
-	/// gate. Exhaustion fails closed rather than wrapping to an old prompt.
-	pub(crate) fn advance_media_permission_revision(&self) -> Result<(), latest::GenericError> {
-		self.media_permission_revision
-			.try_update(Ordering::AcqRel, Ordering::Acquire, |revision| revision.checked_add(1))
-			.map(|_| ())
-			.map_err(|_| latest::GenericError { reason: "Permission revision exhausted".into() })
-	}
-
-	/// Called after a successful administrative denial/reset, with the permission
-	/// gate still held. Each service synchronously fences matching resources
-	/// before arranging asynchronous backend cleanup.
-	pub(crate) fn notify_media_permission_revoked(
-		&self,
-		product_id: &crate::ProductId,
-		request: &PermissionAuthorizationRequest,
-	) {
-		let media = {
-			let mut registry = self.media.lock().expect("media registry mutex poisoned");
-			registry.retain(|entry| entry.strong_count() != 0);
-			registry.iter().filter_map(Weak::upgrade).collect::<Vec<_>>()
-		};
-		// Cleanup may invoke the host's spawner. Do not hold the registry mutex
-		// across callbacks or destruction of the last strong runtime reference.
-		for media in media {
-			if media.product_id() == product_id {
-				media.permissions_revoked(request);
-			}
-		}
-	}
-
 	/// The host reports that `product_id`'s worker stopped without being
 	/// asked to. While something holds it, it is started again once the
 	/// ledger's backoff for its run of crashes has passed.
@@ -237,62 +210,55 @@ impl RuntimeServices {
 		};
 		let services = Arc::downgrade(self);
 		let product_id = product_id.clone();
-		(self.spawner)(Box::pin(async move {
+		self.spawner.spawn(async move {
 			futures_timer::Delay::new(core::time::Duration::from_millis(wait_ms)).await;
 			if let Some(services) = services.upgrade() {
 				services.worker_ledger.restart(&product_id);
 			}
-		}));
+		});
 	}
 
 	/// Build role-neutral runtime services from the platform, the host
-	/// identity reported to products, the People-chain genesis hash used by
-	/// statement-store backed protocols, the Bulletin-chain genesis hash used
-	/// for in-core preimage submission, and the Asset Hub genesis hash product
-	/// manifests are resolved from.
-	///
-	/// The three genesis hashes are adjacent and same-typed, so a transposition
-	/// compiles. Each call site is pinned by its own test.
+	/// identity reported to products, and the stack whose People chain backs
+	/// the statement store, whose Bulletin chain takes in-core preimage
+	/// submissions, and whose Asset Hub product manifests resolve from.
 	pub fn new(
 		platform: Arc<dyn Platform>,
 		host_info: HostInfo,
-		people_chain_genesis_hash: [u8; 32],
-		bulletin_chain_genesis_hash: [u8; 32],
-		asset_hub_chain_genesis_hash: [u8; 32],
+		stack: Stack,
 		spawner: Spawner,
 	) -> Arc<Self> {
-		Self::with_chat_platform(
-			platform,
-			host_info,
-			people_chain_genesis_hash,
-			bulletin_chain_genesis_hash,
-			asset_hub_chain_genesis_hash,
-			spawner,
-			None,
-		)
+		Self::with_platforms(platform, host_info, stack, spawner, None, None)
 	}
 
-	/// Same as [`Self::new`], with the host's chat adapter installed.
-	pub fn with_chat_platform(
+	/// Same as [`Self::new`], with the host's optional chat and contacts adapters.
+	pub fn with_platforms(
 		platform: Arc<dyn Platform>,
 		host_info: HostInfo,
-		people_chain_genesis_hash: [u8; 32],
-		bulletin_chain_genesis_hash: [u8; 32],
-		asset_hub_chain_genesis_hash: [u8; 32],
+		stack: Stack,
 		spawner: Spawner,
 		chat_platform: Option<Arc<dyn ChatPlatform>>,
+		contacts_platform: Option<Arc<dyn ContactsPlatform>>,
 	) -> Arc<Self> {
 		let chain_provider = Arc::new(HostChainProvider::new(platform.clone()));
 		let chain = ChainRuntime::new(chain_provider, spawner.clone());
+		let chain = match crate::stack::checks(&stack) {
+			Some(checks) => chain.checking_genesis(checks.genesis_check()),
+			None => chain,
+		};
+		let public_profiles = Arc::new(crate::public_profile::PublicProfilesService::new(
+			chain.clone(),
+			stack.chains().asset_hub,
+			spawner.clone(),
+		));
 		let statement_store = StatementStoreRpc::new(
 			platform.clone(),
 			chain.clone(),
-			people_chain_genesis_hash,
+			stack.chains().people,
 			spawner.clone(),
 		);
 		let extrinsics = Arc::new(ExtrinsicService::over_chain(chain.clone(), platform.clone()));
-		let bulletin =
-			BulletinRpc::new(chain.clone(), extrinsics.clone(), bulletin_chain_genesis_hash);
+		let bulletin = BulletinRpc::new(chain.clone(), extrinsics.clone(), stack.chains().bulletin);
 		// The funding registry follows sessions through the services it
 		// belongs to, so it is built holding them.
 		Arc::new_cyclic(|services| Self {
@@ -301,14 +267,16 @@ impl RuntimeServices {
 			chat_platform,
 			permission_status: OnceLock::new(),
 			pocket_platform: OnceLock::new(),
+			pocket_faces: OnceLock::new(),
 			funding: Arc::new(crate::runtime::funding::FundingRegistry::new(services.clone())),
 			funding_providers: Default::default(),
 			funding_quotes: Default::default(),
 			top_up_platform: OnceLock::new(),
 			payment_platform: OnceLock::new(),
 			balance_platform: OnceLock::new(),
-			contacts_platform: OnceLock::new(),
-			contact_handles: Default::default(),
+			contacts_platform: contacts_platform.map_or_default(OnceLock::from),
+			dotns_reads: DotnsReads::new(spawner.clone()),
+			public_profiles,
 			game_platform: OnceLock::new(),
 			scanner_platform: OnceLock::new(),
 			scan_open: AtomicBool::new(false),
@@ -318,7 +286,14 @@ impl RuntimeServices {
 			#[cfg(not(target_arch = "wasm32"))]
 			durable_engine: OnceLock::new(),
 			#[cfg(not(target_arch = "wasm32"))]
+			pgas_claims: OnceLock::new(),
+			#[cfg(not(target_arch = "wasm32"))]
+			product_transactions: OnceLock::new(),
+			#[cfg(not(target_arch = "wasm32"))]
 			nft_ledger: OnceLock::new(),
+			#[cfg(not(target_arch = "wasm32"))]
+			materials: OnceLock::new(),
+			materials_enabled: AtomicBool::new(false),
 			#[cfg(not(target_arch = "wasm32"))]
 			static_receive_secret: OnceLock::new(),
 			#[cfg(not(target_arch = "wasm32"))]
@@ -329,7 +304,7 @@ impl RuntimeServices {
 			encrypted_storage: OnceLock::new(),
 			#[cfg(not(target_arch = "wasm32"))]
 			durable_work_observer: OnceLock::new(),
-			asset_hub_chain_genesis_hash,
+			stack,
 			worker_ledger: WorkerLedger::default(),
 			chain,
 			extrinsics,
@@ -341,12 +316,7 @@ impl RuntimeServices {
 			local_preimages: Mutex::new(std::collections::HashMap::new()),
 			statement_cache: Mutex::new(StatementCache::default()),
 			spawner,
-			device_encryption_key: futures::lock::Mutex::new(()),
 			next_core_instance: AtomicU64::new(1),
-			media_platform: OnceLock::new(),
-			media_permission_gate: futures::lock::Mutex::new(()),
-			media_permission_revision: AtomicU64::new(0),
-			media: Mutex::new(Vec::new()),
 		})
 	}
 
@@ -358,20 +328,52 @@ impl RuntimeServices {
 		self.permission_status.set(host).is_ok()
 	}
 
-	/// The Asset Hub dotNS reads run against, when one is configured.
+	/// People's `NetworkSuffix`, read over `people`, the People chain's client.
 	///
-	/// Taken by construction, so the chain a grant is adjudicated against
-	/// cannot move under a running product. It is deliberately not sourced from
-	/// `supported_chains()`, which is an uncached per-call host syscall
-	/// answering a different question, "which chains do I serve RPC for?", the
-	/// product-facing `get_chain_info` advertisement, rather than "which Asset
-	/// Hub is dotNS deployed on?". Taking it from there would let the anchor
-	/// change between two calls, at host discretion, with nothing recording it.
+	/// The suffix also goes to the stack's checks, which report one that is
+	/// not the stack's `tld`. Over a client the host routes by another chain's
+	/// genesis hash, that chain's suffix is returned and does not go to the
+	/// checks.
 	///
-	/// An all-zero hash is how a host says it has no Asset Hub. `None` fails
-	/// every manifest lookup closed: grants are refused rather than assumed.
-	pub fn asset_hub_chain_genesis_hash(&self) -> Option<[u8; 32]> {
-		Some(self.asset_hub_chain_genesis_hash).filter(|hash| *hash != [0u8; 32])
+	/// Fails when the read fails or the chain holds no suffix of one to
+	/// sixteen bytes. A failed read changes nothing the checks report: a
+	/// suffix reported before stays reported.
+	pub async fn people_network_suffix(
+		&self,
+		people: &statement_allowance::ChainClient,
+	) -> Result<Vec<u8>, statement_allowance::StatementAllowanceError> {
+		let suffix = statement_allowance::slot::read_network_suffix(people.rpc()).await?;
+		if people.configured_genesis_hash() == self.stack.chains().people &&
+			let Some(checks) = crate::stack::checks(&self.stack)
+		{
+			checks.people_suffix_answered(&suffix);
+		}
+		Ok(suffix)
+	}
+
+	/// The stack the host runs.
+	pub fn stack(&self) -> &Stack {
+		&self.stack
+	}
+
+	/// Whether `product_id` gets every `RemotePermission` without a prompt:
+	/// a privileged product under an id the stack serves, or a funding
+	/// provider the host lists, for as long as it lists it. Stored decisions
+	/// don't change this.
+	///
+	/// Only remote permissions follow this. Everything else the host trusts a
+	/// product with, such as consent and the `Context` manifest scope, follows
+	/// [`Stack::trusts`].
+	pub fn has_trusted_remote_permissions(&self, product_id: &ProductId) -> bool {
+		self.stack.trusts(product_id) || self.funding_providers.lists(product_id)
+	}
+
+	/// The Asset Hub dotNS reads run against.
+	///
+	/// Fixed by construction, so the chain a grant is adjudicated against
+	/// cannot move under a running product.
+	pub fn asset_hub_chain_genesis_hash(&self) -> [u8; 32] {
+		self.stack.chains().asset_hub
 	}
 
 	/// The host's live OS permission-status adapter, when one is installed.
@@ -440,6 +442,16 @@ impl RuntimeServices {
 	/// The host's balance view, when one is installed.
 	pub fn balance_platform(&self) -> Option<Arc<dyn BalancePlatform>> {
 		self.balance_platform.get().cloned()
+	}
+
+	/// Install the host's face store once, returning whether this call installed it.
+	pub fn install_pocket_face_store(&self, store: Arc<dyn crate::PocketFaceStore>) -> bool {
+		self.pocket_faces.set(store).is_ok()
+	}
+
+	/// The optional store shared by this host's Pocket renders.
+	pub fn pocket_face_store(&self) -> Option<&dyn crate::PocketFaceStore> {
+		self.pocket_faces.get().map(Arc::as_ref)
 	}
 
 	/// The host's Pocket adapter, when one is installed.
@@ -511,10 +523,12 @@ impl RuntimeServices {
 	/// Install the core database, which also stores the funding sessions.
 	///
 	/// Set-once, so durable state cannot move to another file under a running
-	/// consumer. Returns whether this call installed it.
+	/// consumer. Returns `None` if a database was already installed.
 	#[cfg(not(target_arch = "wasm32"))]
-	pub(crate) fn install_core_db(&self, db: Db) -> bool {
-		self.core_db.set(db.clone()).is_ok() && self.funding.install_db(db)
+	pub(crate) fn install_core_db(&self, db: Db) -> Option<()> {
+		self.core_db.set(db.clone()).ok()?;
+		self.public_profiles.install_db(db.clone())?;
+		self.funding.install_db(db).then_some(())
 	}
 
 	/// The core database.
@@ -534,6 +548,92 @@ impl RuntimeServices {
 	#[cfg(not(target_arch = "wasm32"))]
 	pub fn durable_engine(&self) -> Option<Arc<DurableTxEngine>> {
 		self.durable_engine.get().cloned()
+	}
+
+	/// Install the PGAS claims of the durable engine. Set-once, like the
+	/// engine they register with. Returns whether this call installed them.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn install_pgas_claims(&self, claims: PgasClaims) -> bool {
+		self.pgas_claims.set(claims).is_ok()
+	}
+
+	/// The PGAS claims of the durable engine, once it is installed.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn pgas_claims(&self) -> Option<PgasClaims> {
+		self.pgas_claims.get().cloned()
+	}
+
+	/// Install products' durable transactions. Set-once, like the engine they
+	/// register with. Returns whether this call installed them.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn install_product_transactions(&self, transactions: ProductTransactions) -> bool {
+		self.product_transactions.set(transactions).is_ok()
+	}
+
+	/// Products' durable transactions, once the durable engine is installed.
+	/// Only a signing host installs them.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn product_transactions(&self) -> Option<&ProductTransactions> {
+		self.product_transactions.get()
+	}
+
+	/// Install the materials on the device. Set-once, like the database they
+	/// are kept in. Returns whether this call installed them.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn install_materials(&self, materials: Materials) -> bool {
+		self.materials.set(materials).is_ok()
+	}
+
+	/// The materials on the device, once installed.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn materials(&self) -> Option<Materials> {
+		self.materials.get().cloned()
+	}
+
+	/// Let the host draw materials, as its configuration asks.
+	pub fn enable_materials(&self) {
+		self.materials_enabled.store(true, Ordering::Relaxed);
+	}
+
+	/// Whether the host draws materials at all.
+	pub fn materials_enabled(&self) -> bool {
+		self.materials_enabled.load(Ordering::Relaxed)
+	}
+
+	/// Whether the host draws materials of format `version` requiring
+	/// `features`.
+	pub fn draws_materials(&self, version: u32, features: &[String]) -> bool {
+		#[cfg(not(target_arch = "wasm32"))]
+		{
+			crate::materials::draws(self.materials_enabled(), version, features)
+		}
+		#[cfg(target_arch = "wasm32")]
+		{
+			let _ = (version, features);
+			false
+		}
+	}
+
+	/// The resolved materials of `tree` in `context`, its shaders in
+	/// `language`, filtering 32-bit float images themselves unless
+	/// `float_filterable`. Each node that falls back reaches `failures` once. Until the materials
+	/// are installed over a core database, every node draws plain.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn resolve_materials(
+		&self,
+		tree: &latest::RendererNode,
+		context: &latest::RenderContext,
+		language: crate::ShaderLanguage,
+		float_filterable: bool,
+		failures: Box<dyn Fn(crate::NodeFallback) + Send + Sync>,
+	) -> crate::MaterialsResolution {
+		let Some(materials) = self.materials() else {
+			tracing::warn!("no core database, so every material node draws plain");
+			return crate::MaterialsResolution::plain(tree, context, failures);
+		};
+		let enabled = self.materials_enabled();
+		let settings = crate::materials::ResolveSettings { enabled, language, float_filterable };
+		materials.resolve(tree, context, settings, failures)
 	}
 
 	/// Install the NFT ledger. Set-once, like the database it runs on.
@@ -608,19 +708,6 @@ impl RuntimeServices {
 		self.durable_work_observer.get().cloned()
 	}
 
-	/// This device's persisted X25519 encryption secret, created on first use.
-	///
-	/// The only supported way to reach the key: it bundles the serialization
-	/// guard with the read, so no caller can race another into generating a
-	/// second secret and overwriting the one peers were told to address.
-	pub async fn device_encryption_secret(&self) -> Result<[u8; 32], String> {
-		let _guard = self.device_encryption_key.lock().await;
-		crate::host_logic::device_key::read_or_create_device_encryption_secret(
-			self.platform.as_ref(),
-		)
-		.await
-	}
-
 	/// Allocate the next per-product-runtime id, used to scope chain follow
 	/// operation ids within the shared host runtime.
 	pub fn next_core_instance(&self) -> u64 {
@@ -658,27 +745,31 @@ impl RuntimeServices {
 		self.preimage_cache.lock().expect("preimage cache mutex poisoned").get(key)
 	}
 
-	/// Retain a remotely accepted statement for read-after-write consistency.
-	pub fn cache_statement(&self, statement: latest::SignedStatement) {
+	/// Keep a statement `product` submitted, so its own subscriptions show it
+	/// before the Statement Store does.
+	pub fn cache_statement(&self, product: &ProductId, statement: latest::SignedStatement) {
 		self.statement_cache
 			.lock()
 			.expect("statement cache mutex poisoned")
-			.insert(statement);
+			.insert(product.clone(), statement, current_unix_secs());
 	}
 
-	/// Return accepted statements matching a Statement Store topic filter.
+	/// The unexpired statements `product` submitted that match a Statement
+	/// Store topic filter. Statements another product submitted are left out.
 	pub fn cached_statements(
 		&self,
+		product: &ProductId,
 		kind: crate::host_logic::statement_store::TopicFilterKind,
 		topics: &[[u8; 32]],
 	) -> Vec<latest::SignedStatement> {
 		self.statement_cache
 			.lock()
 			.expect("statement cache mutex poisoned")
-			.matching(kind, topics)
+			.matching(product, kind, topics, current_unix_secs())
 	}
 
-	/// Drop bridge entries once a remote subscription reports them.
+	/// Drop kept statements once a remote subscription reports them, whichever
+	/// product submitted them: the Statement Store serves them from then on.
 	pub fn mark_statements_visible(&self, statements: &[latest::SignedStatement]) {
 		self.statement_cache
 			.lock()
@@ -721,30 +812,52 @@ impl PreimageCache {
 	}
 }
 
-/// Entry-bounded, insertion-ordered Statement Store propagation bridge.
+/// A statement and the product that submitted it.
+struct SubmittedStatement {
+	product: ProductId,
+	statement: latest::SignedStatement,
+}
+
+/// Entry-bounded, insertion-ordered statements products submitted, each shown
+/// to its own product's subscriptions until the Statement Store reports it or
+/// it expires.
+///
+/// A kept statement is not proof a store holds it: one the submit response
+/// reported as `Broadcast` is kept like one it reported as `Stored`, so the
+/// product sees what it submitted either way and no other product does.
 #[derive(Default)]
 struct StatementCache {
-	entries: VecDeque<latest::SignedStatement>,
+	entries: VecDeque<SubmittedStatement>,
 }
 
 impl StatementCache {
-	fn insert(&mut self, statement: latest::SignedStatement) {
-		if let Some(index) = self.entries.iter().position(|existing| existing == &statement) {
-			self.entries.remove(index);
+	/// Keeps `statement` for `product`. One already past its expiry is not
+	/// kept, so it never pushes a live entry out of the bound.
+	fn insert(&mut self, product: ProductId, statement: latest::SignedStatement, now: u64) {
+		self.drop_expired(now);
+		if statement.expiry.is_some_and(|expiry| statement_expiry_elapsed(expiry, now)) {
+			return;
 		}
-		self.entries.push_back(statement);
+		self.entries
+			.retain(|entry| entry.product != product || entry.statement != statement);
+		self.entries.push_back(SubmittedStatement { product, statement });
 		while self.entries.len() > STATEMENT_CACHE_MAX_ENTRIES {
 			self.entries.pop_front();
 		}
 	}
 
 	fn matching(
-		&self,
+		&mut self,
+		product: &ProductId,
 		kind: crate::host_logic::statement_store::TopicFilterKind,
 		topics: &[[u8; 32]],
+		now: u64,
 	) -> Vec<latest::SignedStatement> {
+		self.drop_expired(now);
 		self.entries
 			.iter()
+			.filter(|entry| &entry.product == product)
+			.map(|entry| &entry.statement)
 			.filter(|statement| match kind {
 				crate::host_logic::statement_store::TopicFilterKind::MatchAll => {
 					topics.iter().all(|topic| statement.topics.contains(topic))
@@ -759,7 +872,17 @@ impl StatementCache {
 
 	fn remove_all(&mut self, statements: &[latest::SignedStatement]) {
 		self.entries
-			.retain(|cached| !statements.iter().any(|visible| visible == cached));
+			.retain(|cached| !statements.iter().any(|visible| visible == &cached.statement));
+	}
+
+	/// Drops the statements whose expiry passed. One without an expiry stays.
+	fn drop_expired(&mut self, now: u64) {
+		self.entries.retain(|entry| {
+			!entry
+				.statement
+				.expiry
+				.is_some_and(|expiry| statement_expiry_elapsed(expiry, now))
+		});
 	}
 }
 
@@ -771,3 +894,6 @@ impl Drop for ScanClaim<'_> {
 		self.0.store(false, Ordering::Release);
 	}
 }
+
+#[cfg(test)]
+mod tests;

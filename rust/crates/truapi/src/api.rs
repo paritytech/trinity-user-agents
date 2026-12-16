@@ -25,7 +25,7 @@
 //! | 16 | `Locale` |
 //! | 17 | `Renderer` |
 //! | 18 | `Pocket` |
-//! | 19 | `Worker` |
+//! | 19 | Reserved |
 //! | 20 | `Contacts` |
 //! | 21 | `Game` |
 //! | 22 | `Funding` |
@@ -33,7 +33,7 @@
 //! | 24 | `FundingProvider` |
 //! | 25 | `Scanner` |
 //! | 26 | `NftPurse` |
-//! | 218 | `Media` (prototype) |
+//! | 27 | `Honour` |
 
 pub mod account;
 pub mod chain;
@@ -45,9 +45,9 @@ pub mod expanded_card;
 pub mod funding;
 pub mod funding_provider;
 pub mod game;
+pub mod honour;
 pub mod local_storage;
 pub mod locale;
-pub mod media;
 pub mod nft_purse;
 pub mod notifications;
 pub mod payment;
@@ -61,7 +61,6 @@ pub mod signing;
 pub mod statement_store;
 pub mod system;
 pub mod theme;
-pub mod worker;
 
 pub use account::Account;
 pub use chain::Chain;
@@ -73,9 +72,9 @@ pub use expanded_card::ExpandedCard;
 pub use funding::Funding;
 pub use funding_provider::FundingProvider;
 pub use game::Game;
+pub use honour::Honour;
 pub use local_storage::LocalStorage;
 pub use locale::Locale;
-pub use media::Media;
 pub use nft_purse::NftPurse;
 pub use notifications::Notifications;
 pub use payment::Payment;
@@ -89,7 +88,6 @@ pub use signing::Signing;
 pub use statement_store::StatementStore;
 pub use system::System;
 pub use theme::Theme;
-pub use worker::Worker;
 
 /// The unified TrUAPI contract.
 pub trait TrUApi:
@@ -103,9 +101,9 @@ pub trait TrUApi:
 	+ Funding
 	+ Game
 	+ FundingProvider
+	+ Honour
 	+ LocalStorage
 	+ Locale
-	+ Media
 	+ NftPurse
 	+ Notifications
 	+ Payment
@@ -119,7 +117,6 @@ pub trait TrUApi:
 	+ StatementStore
 	+ System
 	+ Theme
-	+ Worker
 	+ Send
 	+ Sync
 {
@@ -136,9 +133,9 @@ impl<T> TrUApi for T where
 		+ Funding
 		+ Game
 		+ FundingProvider
+		+ Honour
 		+ LocalStorage
 		+ Locale
-		+ Media
 		+ NftPurse
 		+ Notifications
 		+ Payment
@@ -152,7 +149,6 @@ impl<T> TrUApi for T where
 		+ StatementStore
 		+ System
 		+ Theme
-		+ Worker
 		+ Send
 		+ Sync
 {

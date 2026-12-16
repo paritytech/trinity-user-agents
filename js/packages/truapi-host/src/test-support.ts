@@ -1,27 +1,19 @@
+import { readFileSync } from "node:fs";
+
 import type { RequiredHostCallbacks } from "./generated/host-callbacks.js";
-import { CoreStorageKey } from "./generated/host-callbacks.js";
+import type { BundledStack } from "./runtime.js";
 
 /** `HostCallbacks` with every optional member required, for exhaustive test fixtures. */
 export type CompleteHostCallbacks = RequiredHostCallbacks;
 
 type HostCallbackOverrides = {
-  [K in keyof RequiredHostCallbacks]?: K extends "media"
-    ? RequiredHostCallbacks[K]
-    : Partial<RequiredHostCallbacks[K]>;
+  [K in keyof RequiredHostCallbacks]?: Partial<RequiredHostCallbacks[K]>;
 };
 
-/** In-memory core storage and default host callbacks with per-test overrides. */
+/** Default no-op host callbacks with optional per-test overrides. */
 export function makeHostCallbacks(
   overrides: HostCallbackOverrides = {},
 ): CompleteHostCallbacks {
-  // An operation id names one operation, so the default hands out a fresh one
-  // per call rather than a constant: the core keys the worker reference it
-  // holds by that id, and a shared id loses all but the first.
-  let nextOperationId = 1;
-  const coreValues = new Map<string, Uint8Array>();
-  const storageChanges: CoreStorageKey[] = [];
-  const storageKey = (key: CoreStorageKey): string =>
-    CoreStorageKey.enc(key).toString();
   const defaults: CompleteHostCallbacks = {
     navigation: { navigateTo: async () => {} },
     notifications: {
@@ -34,7 +26,6 @@ export function makeHostCallbacks(
     },
     features: {
       featureSupported: async () => ({ supported: false }),
-      supportedChains: async () => ({ network: "paseo", chains: [] }),
     },
     extrinsicVersion: {
       transactionExtensionVersions: async () => ({ chains: [] }),
@@ -43,49 +34,13 @@ export function makeHostCallbacks(
       read: async () => undefined,
       write: async () => {},
       clear: async () => {},
+      clearProduct: async () => {},
       async *subscribeStorage() {},
     },
-    productOperations: {
-      beginOperation: async () => ({ id: nextOperationId++ }),
-      endOperation: async () => {},
-    },
     coreStorage: {
-      readCoreStorage: async (key) => coreValues.get(storageKey(key))?.slice(),
-      writeCoreStorage: async (key, value) => {
-        coreValues.set(storageKey(key), value.slice());
-      },
-      clearCoreStorage: async (key) => {
-        coreValues.delete(storageKey(key));
-      },
-      compareExchangeCoreStorage: async (
-        key,
-        expected,
-        replacement,
-        notifyOnSuccess,
-      ) => {
-        const slot = storageKey(key);
-        const current = coreValues.get(slot);
-        if (
-          current === undefined
-            ? expected !== undefined
-            : expected === undefined ||
-              current.length !== expected.length ||
-              current.some((byte, index) => byte !== expected[index])
-        ) {
-          return false;
-        }
-        coreValues.set(slot, replacement.slice());
-        if (notifyOnSuccess) {
-          (
-            overrides.coreStorage?.coreStorageChanged ??
-            defaults.coreStorage.coreStorageChanged
-          )(key);
-        }
-        return true;
-      },
-      coreStorageChanged: (key) => {
-        storageChanges.push(key);
-      },
+      readCoreStorage: async () => undefined,
+      writeCoreStorage: async () => {},
+      clearCoreStorage: async () => {},
     },
     auth: { authStateChanged: () => {} },
     userConfirmation: {
@@ -125,10 +80,6 @@ export function makeHostCallbacks(
       ...defaults.productStorage,
       ...overrides.productStorage,
     },
-    productOperations: {
-      ...defaults.productOperations,
-      ...overrides.productOperations,
-    },
     coreStorage: {
       ...defaults.coreStorage,
       ...overrides.coreStorage,
@@ -142,17 +93,22 @@ export function makeHostCallbacks(
     theme: { ...defaults.theme, ...overrides.theme },
     locale: { ...defaults.locale, ...overrides.locale },
     chain: { ...defaults.chain, ...overrides.chain },
-    ...(overrides.media === undefined ? {} : { media: overrides.media }),
     // Chat is an optional capability: only fixtures that ask for it get the
     // group, so the default fixture is a host that does not serve chat.
     ...(overrides.chat
       ? {
           chat: {
-            createChatRoom: async () => ({ status: "New" as const }),
+            createChatRoom: async () => "New" as const,
             registerChatBot: async () => ({ status: "New" as const }),
             postChatMessage: async () => ({ messageId: "message" }),
             setChatRoomFooter: async () => {},
             async *subscribeChatRooms() {},
+            // No room exists until a fixture overrides this.
+            chatRoom: async () => ({ tag: "Unknown" }),
+            setChatRoomMetadata: async () => "Applied",
+            setChatRoomPreview: async () => "Applied",
+            deleteChatRoom: async () => "Applied",
+            updateChatFeed: async () => ({ tag: "Applied" }),
             ...overrides.chat,
           },
         }
@@ -183,7 +139,11 @@ export function makeHostCallbacks(
     ...(overrides.game
       ? {
           game: {
-            scheduleGameReminder: async () => {},
+            scheduleGameReminder: async () => ({
+              alarm: "NotAsked",
+              notifications: "NotAsked",
+              calendar: "NotAsked",
+            }),
             cancelGameReminder: async () => {},
             ...overrides.game,
           },
@@ -205,4 +165,18 @@ export function makeHostCallbacks(
 /** Resolve after the current microtask/immediate queue, letting pending async work run. */
 export function settle(): Promise<void> {
   return new Promise<void>((resolve) => setImmediate(resolve));
+}
+
+/**
+ * The stack the preview build bundles: its config and the signed copy the
+ * config names, in the repository's `stacks/`.
+ */
+export function bundledTestStack(): BundledStack {
+  const stacks = new URL("../../../../stacks/", import.meta.url);
+  const config = readFileSync(new URL("preview.build.json", stacks));
+  const { name } = JSON.parse(config.toString("utf8")) as { name: string };
+  return {
+    config: new Uint8Array(config),
+    descriptor: new Uint8Array(readFileSync(new URL(`${name}.json`, stacks))),
+  };
 }

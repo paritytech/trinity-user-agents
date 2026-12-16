@@ -5,63 +5,304 @@ All notable changes to the TrUAPI protocol are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 generated from [Conventional Commits](https://www.conventionalcommits.org/).
 
-## [Unreleased]
+## [0.34.0] - 2026-12-15
+
+### Added
+
+- log web view termination, app lifecycle and memory headroom (#2684)
+- let a deferred durable transaction wait for a tag its domain fires (#2654)
+- implement durable product transactions rfc (#2620)
+- add Auto-hide docklet setting (#2658)
+- follow the product safe area RFC (#2673)
+- carry exported markers as an issue's trail (#2663)
+- carry exported markers as an issue's trail (#2661)
+- save card faces in the shared renderer (#2484)
+- Materials optimization (#2626)
+- show the Honour vote and clear sheets (#2495)
+- fail a durable transaction once no later block can include it (#2645)
+- show the Honour vote and clear sheets (#2496)
+- cast and clear Honour votes through the durable engine (#2454)
+- name the payment signals a host raises (#2603)
+- route wallet and chat chain connections through truapi-provider (#2119)
+- route product chain connections through truapi-provider (#2093)
+- follow dotNS 2.0.1 grants and name revocations (#2592)
+- name the asking product on every confirmation (#2490)
+- reach RPC nodes through the native bindings (#1921)
+- Materials: iOS implementation (#2561)
+- name which run of the app a host signal came from (#2525)
+- name which host a signal came from (#2519)
+- name a marker rather than spelling it (#2511)
+- follow a product notification in Sentry from booking to screen (#2132)
+- let the core decide what a host may report (#2467)
+- let a product open the notification settings of the app (#2029)
+- wire the CASH card and the core to the funding overlay; remove the getcash path (#1355)
+- funding overlay screens and provider frame (#1872)
+- listed funding providers get remote permissions without a prompt (#2398)
+- add /search to list usernames with their Asset Hub records (#2401)
+- title product push notifications (#2194)
+- close Opened cards and Collectibles with an edge swipe (#2381)
+- open Pocket items without a navigation bar (#2379)
+- durable PGAS claims for NFT transfers to depend on (#2304)
+- funding core integration — bindings, session model, provider listing, worker exits (#1870)
+- report a People NetworkSuffix that is not the stack's tld (#2248)
+- wire the CASH card and the core to the funding overlay; remove the getcash path (#1345)
+- keep a stack on the TLD its bundled descriptor names (#2201)
 
 ### Changed
 
-- connect Media peers directly when possible, with optional TURN fallback;
-  keep SDP, ICE candidates, network addresses and statistics inside hosts,
-  never in product-facing responses or events. Bound the wait for optional TURN
-  discovery to two seconds and continue directly when its configuration is
-  invalid. Shared credential requests may finish within their own 15-second
-  timeout and populate the cache for subsequent peers without delaying the first
-  peer or cancelling concurrent Chat requests. Android Chat keeps its 5-second
-  TURN wait. iOS Chat now fails a TURN request that takes longer than 15 seconds
-  (previously the 60-second URLSession default).
-- bound bundled multi-interface Media ICE bursts to 66 pending messages per
-  peer (64 candidates plus two description/control messages) and 264 per
-  runtime queue, retaining the 256 KiB peer, 1 MiB queue and per-message byte
-  protections. Delivery releases capacity; this is not a lifetime quota.
-  Standalone Chromium complete gathering with three transceivers, STUN and
-  coturn measured 90 candidates before max-bundle (54 host, 12 srflx, 24 relay)
-  and 30 after (18 host, 4 srflx, 8 relay), with no errors. The candidate budget
-  provides about twice the measured bundled burst's headroom, not a universal
-  WebRTC maximum or mobile qualification. Synthetic tests cover 64 candidates
-  across eight interfaces on one bundled transport over four drain cycles.
-  Stalled or flooded queues still fail closed; signaling is neither batched
-  nor changed on the wire.
+- backport 8 commits into hosts/android (#2662)
+- keep the host's progress signals on the device (#2649)
+- add the host contract for product rooms that a host stores (#2631)
+- keep the host's progress signals on the device (#2650)
+- confirm a product's call with a review the core renders (#2594)
+- report payment failures from the marker table (#2606)
+- report payment failures from the marker table (#2607)
+- watch smoldot metrics on smoldot-light 6 (#2593)
+- drop __HOST_API_PORT__  (#2331)
+- hosts ship a build config that the core reads (#2514)
+- group demand under runtime (#2483)
+- move grant retention policy to concrete account holders (#2602)
+- report a refused and a failed notification from the marker table (#2559)
+- report a refused and a failed notification from the marker table (#2557)
+- answer paired hosts through the Rust core (#2478)
+- sign with a product's own account without a prompt (#2583)
+- authorize extrinsic builds through ExtrinsicOrigin (#2580)
+- funding screens on PolkadotUI components and native sheets (#2440)
+- serve room declarations and feed update (#1724)
+- run key derivation and UI flows off the main thread (#2549)
+- rotate paired session keys (#2410)
+- drop contacts from createTransaction at v0.3 (#2508)
+- end paired sessions (#2409)
+- pin a reserved stack's chains, assets and contracts to its bundled descriptor (#2202)
+- parse host and platform info from JS once (#2421)
+- write the V4 signer-payload rule once (#2422)
+- drop cached chain data after a wipe (#2020)
+- name the io error kinds the table carries (#2494)
+- adopt standard-library idioms across the workspace (#2488)
+- stop reporting the two host lifecycle signals (#2469)
+- stop reporting the two host lifecycle signals (#2468)
+- TrUAPI as the only product runtime; drop the faucet top-up (#2370)
+- TrUAPI as the only product runtime; drop the faucet top-up (#2371)
+- reject a game reminder without calendar access and list the prompts in the reply (#2417)
+- declare what every exported marker carries (#2444)
+- run the stack through the core and give each stack its own state directory (#2019)
+- pay NFT moves after the fee-less move budget (#2345)
+- export named conditions instead of free text (#2430)
+- funding deposit QR through QRCreationOperation (#2357)
+- share one keyed BLAKE2b-256 helper (#2406)
+- stop recovering poisoned mutexes (#2405)
+- funding flow naming and handler ownership (#2356)
+- keep markers that record normal progress on the device (#2403)
+- reuse the app's copy in the funding flow (#2395)
+- define the privileged products in the core (#2350)
+- take the accepted dotNS TLDs from the stack (#2076)
+- cancel a funding session through the core's single cancel (#2315)
+- rename the expanded card methods to setCardCovered and turnCard (#2353)
+- check each chain's genesis hash against the stack descriptor (#2230)
+- create background tasks through Spawner::create_task (#2343)
+- backport 56 commits into hosts/ios; (#2342)
+- flatten the store's interactive write (#2326)
+- let a host build add to the core's reserved values (#2024)
+- let renderer text name four more typography styles (#2289)
+- let only host features retain workers (#2271)
 
 ### Fixed
 
-- embed gathered Media candidates in the existing V1 description after up to
-  one second, then send at most six late candidates per link in a sliding
-  60-second packet-lifetime window, reserving two slots for relay candidates.
-  ICE restarts retain the live budget but expired slots become reusable.
-  Normal two-party setup and teardown fit within ten statements per side
-  (excluding advertisements, renewals, retries and multi-endpoint invites),
-  leaving room in the shared 50-statement account allowance. A synthetic
-  79-candidate IPv6 SDP is 12,638 bytes, below the 65,536-byte description limit;
-  the two-sided call bound is 120,524 bytes with maximum-size late candidates
-  and 2 KiB overhead per statement (226,320 bytes with maximum-size SDPs),
-  below the 512,000-byte account allowance. These are per-call bounds, not
-  a quota reserved against concurrent calls or other product traffic.
-- release the browser session lock before answer gathering, keeping only the
-  per-peer negotiation lock: five slow-gathering peers finish in one deadline
-  window rather than serializing into the core's five-second operation timeout.
-- accept Statement Store priority bits without changing Media's authenticated
-  expiry or V1 encoding. Senders retain zero priority for compatibility with
-  deployed hosts; control-message prioritization requires a later coordinated
-  rollout after receivers have been upgraded.
+- link whole email addresses in chat messages (#2635)
+- answer every product transaction the policy cannot build yet (#2697)
+- skip worker notifications when no payment or download is pending (#2337)
+- echo a submitted statement to its own product only, until it expires (#2612)
+- stop logging cancelled slot renewal as error (#2656)
+- queue product prompts until the screen settles (#2438)
+- name the nightly build "Polkadot (Nightly)" (#2629)
+- show the e2e and native UI results in the nightly prerelease notes (#2608)
+- remove two races that flake the Rust workspace tests (#2605)
+- narrow the hidden docklet edge strip and pass taps through (#2598)
+- resume a stopped chain from storage on native connect (#2163)
+- draw the pocket leather light without a second ease (#2555)
+- keep a withdrawn allocation's registration and serve it on the next request (#2524)
+- stop the Docklet freezing mid-tuck when a chat opens (#2513)
+- read and write account-access decisions where the prompt does (#2476)
+- show the requesting product's icon on the sign sheet (#2475)
+- print REGISTERED once the allowance is at the node's best block (#2274)
+- authorize WebView requests off the main thread (#2429)
+- retry a dotNS content download that breaks midway (#2434)
+- an accepted inbound cancel ends only as refunded (#2451)
+- reuse a pending WebSocket on reconnect (#2400)
+- keep the host running when a Pocket card render ends right after a face (#2408)
+- write secret state files owner-only through one atomic writer (#2404)
+- turn docklet auto-hide off by default and open search with the keyboard (#2402)
+- move the Docklet alongside every animated navigation transition (#2415)
+- skip spa error display on cancellation (#2416)
+- gate every Sentry log at the SDK's own boundary (#2360)
+- gate every Sentry log at the SDK's own boundary (#2358)
+- render and deliver taps on a product connection that is still open (#2275)
+- keep product console output on the device (#2332)
+- keep product console output on the device (#2333)
+- send info host events to Sentry Logs (#2295)
+- limit each telemetry log tag to 60 lines a minute (#2313)
+- limit each telemetry log tag to 60 lines a minute (#2312)
+- draw the Secondary chat card button in theme colours (#2288)
 
-- publish repeated session activation atomically while invalidating previous
-  capability owners, without exposing a transient disconnected snapshot.
-  Unchanged storage notifications preserve the active authority generation and
-  live Media; only an explicit reactivation forces invalidation.
-- reuse existing trusted or one-use microphone/camera authorization for Media
-  sessions without prompting again; Calling still requires exact-scoped consent.
-- allow legacy unscoped Calling entries to be reset without granting access.
-- restore permission-generation, stale-consent and private signaling regressions
-  on the 0.30 host port.
+## [0.33.0] - 2026-11-24
+
+### Added
+
+- run any stack on the light client (#2012)
+- compose durable transactions through dependencies (#2229)
+- title product push notifications (#2195)
+- funding overlay screens and activity (#1868)
+- let trusted products title their push notifications (#2186)
+- draw Pocket card materials (#2222)
+- funding core integration — FFI bindings, session model, provider listing, worker exits (#1866)
+- core events reach Sentry with their attributes (#2184)
+- recover NFT purses after a reinstall (#2166)
+
+### Changed
+
+- cancel a funding session in any state (#2252)
+- give a stack its identity and generation (#2017)
+- Chat Extension v2 wire (#1723)
+- mock host reports unserved chains as unsupported by default (#2260)
+- scope contact handles per product (#2228)
+- keep databases per stack and expose stacks to JS and native hosts (#2011)
+- keep the root entropy behind one type (#2209)
+- simplify the durability engine (#2083)
+- drop bundled products from the core (#2179)
+- emit only the payload versions the client uses (#2227)
+
+### Fixed
+
+- report a scheduled product notification in Sentry from booking to screen (#1945)
+- honour require_inputs and keep dispatch inputs out of shell (#2236)
+- retry the iOS app launch while SpringBoard restarts (#2259)
+- keep the battery watchdog's sleep off the output pipe (#2251)
+- open the status bar title menu below the title (#2165)
+- run the example editor without Web Workers (#2181)
+- derive catalog genesis hashes from bundled specs (#2232)
+- tuck the Docklet under the keyboard and hide its Edge glow (#2216)
+
+## [0.32.0] - 2026-11-20
+
+### Added
+
+- ship the links of the known Trinity stacks (#2203)
+- core events reach Sentry with their attributes (#2183)
+- hosts get core events with their fields named (#2177)
+- add an auto-hide switch for the docklet in settings (#2162)
+- decide a product's source once; serve archives by the core's rules (#1869)
+- run a stack's chains from light specs given at runtime (#2010)
+- list the NFT cheques a product created (#2123)
+- resolve the materials of the faces a Worker product renders (#2096)
+- resolve the materials of a card face (#2094)
+- show the Docklet on the chat screen and lift the input above it (#2125)
+- build material shaders for OpenGL ES and Metal (#2023)
+- expanded card layout implementation (#2087)
+- expanded pocket card rfc (#2086)
+- refresh the stack descriptor on native hosts (#2015)
+- decide which stack descriptor the core runs and refresh it (#2014)
+- check materials against the format and the tree limits (#2003)
+- keep materials on the device (#1927)
+- product manifest reads can refresh past the 24 h cache; funding providers do on every launch (#2118)
+- stream cached public profiles (#2032)
+- let the chats + button follow the docklet (#2059)
+
+### Changed
+
+- @parity/truapi 0.32.0, @parity/truapi-host 0.32.0, @parity/truapi-provider 0.5.1, @parity/trinity-stack 0.3.0 (#2226)
+- encode product frames with the product's own SDK (#2193)
+- name every envelope's latest payload in truapi::latest (#2210)
+- serve contact usernames to the game product (#2067)
+- clear a product's storage when its state is cleared (#2192)
+- use HostRuntime with concrete pairing and signing roles (#2185)
+- give hosts the device encryption key their contacts encrypt to (#2189)
+- serve the Pocket card back and check inline images in the core (#1882)
+- refresh the stack descriptor in the wasm core (#2004)
+- stream avatars and remove one-shot profiles (#2033)
+- resolve materials for the apps (#2047)
+- resolve every connect through one path (#2009)
+- make content insets follow the Docklet (#2122)
+- HostAccounts replaces ProductAuthority (#2039)
+- require an Asset Hub chain in the stack (#2091)
+- replace the Effect node with Materials (#1861)
+- gate the runtime feature in one place (#2078)
+- stream public profile avatars (#1843)
+- derive variant-name strings instead of matching by hand (#2079)
+- provider screens open only when the host opens them; providers only from dotNS, named without a TLD (#2057)
+
+### Fixed
+
+- clear the chat notification when the chat screen resumes (#2190)
+- extend the chat input background under the Docklet (#2208)
+- share one product subtree request between concurrent callers (#1538)
+- every action subscription of a connection hears each action (#2108)
+- send statements as 0x-prefixed hex (#2180)
+- anchor transaction mortality at the finalized block hash (#2173)
+- a bad provider manifest no longer hides the others; type more archive files (#2170)
+- limit requests in flight per json-rpc connection (#2129)
+- read dotNS over legacy RPC without a chain follow (#2095)
+- funding warnings no longer export the session intent (#2127)
+- keep chat messages clear of the docked room footer card (#2080)
+- draw the scroll edge glass under the status strip (#2043)
+- tune the tab bar glass transparency (#2063)
+- Collectibles card disappears (#2090)
+- Collectibles book animation clipped on smaller screens (#2089)
+- build the iOS driver against the typed ProductId (#1957)
+- gate cross-product sign_vrf on the context grant, without a prompt for first-party products (#2092)
+- announce a funding session started on its best quote under the overlay (#2084)
+- keep worker-runtime out of the shared test registry (#2074)
+
+## [0.31.0] - 2026-11-12
+
+### RFCs
+
+- **Accepted:** Personhood identity account
+
+### Added
+
+- bundle the Paseo system parachains as the paseo network (#2058)
+- read and publish public profiles (#1844)
+- move update to settings (#1925)
+- install truapi-host and trinity-stack from GitHub Actions workflows (#2046)
+- resolve a Trinity stack from a signed descriptor (#1963)
+- tuck the Docklet into the right edge and bring it back (#1989)
+- add a ./node entry that runs the pairing host in a worker thread (#1481)
+- show contacts' public profile avatars (#1837)
+- open and close the Balance card, Pocket cards and Collectibles the same way (#1986)
+- open Collectibles inside the Pocket tab as a book (#1979)
+- peek the tucked docklet on auto-hide (#1934)
+- ask for an optional GitHub username on issue reports (#1981)
+- move the screen title and product menu into the status bar (#1854)
+
+### Changed
+
+- @parity/truapi 0.31.0, @parity/truapi-host 0.31.0, @parity/truapi-provider 0.5.0 (#2061)
+- take chain config from the Trinity stack (#1964)
+- let a product dock its own card in a chat room footer (#1781)
+- RemoteAccountHolder for the paired host (#1999)
+- one SSO service per paired peer (#1977)
+- the core holds the funding facts and host state both apps share (#1983)
+- replace deprecated UniFFI trait exports with foreign (#2025)
+- resolve public profile metadata (#1838)
+- use a concrete task spawner (#1546)
+- let a renderer image carry its own bytes (#1862)
+- let a Pocket card have a back the user can turn to (#1559)
+- report issues as host events through one sender (#1988)
+- devicehood derivation change (#1974)
+
+### Fixed
+
+- open network status inside the docklet like iOS (#2008)
+- hide navigation bar on Settings root (#2035)
+- make the tab switch instant like the system tab bar (#2037)
+- wait for the tab's navigation transition before a tab switch (#2038)
+- prune dropped preimage and storage change subscriptions (#2028)
+- keep every follow in the budget line the host receives (#1992)
+- reuse a presented product and confirm before replacing it (#1991)
+- share overlapping dotNS reads so a burst holds one follow (#1993)
+- clear the dotNS reservation queue before register-name claims (#1691)
+- group host events by their name (#1985)
+- keep a paired signing host serving when the People chain drops (#1821)
 
 ## [0.30.0] - 2026-11-09
 
@@ -90,6 +331,7 @@ generated from [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Changed
 
+- @parity/truapi 0.30.0, @parity/truapi-host 0.30.0, @parity/truapi-provider 0.4.0, @parity/trinity-stack 0.2.1 (#1978)
 - one WalletAccountHolder owns the signing host's wallet (#1952)
 - send game reminder events through the host capture (#1975)
 - run every network from its stack descriptor (#1944)

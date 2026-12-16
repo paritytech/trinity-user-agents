@@ -12,7 +12,7 @@ use std::{
 	io::{IsTerminal, Write},
 	path::{Path, PathBuf},
 	sync::{
-		Arc, Mutex, Weak,
+		Arc, Mutex,
 		atomic::{AtomicU32, Ordering},
 	},
 	time::{Duration, SystemTime, UNIX_EPOCH},
@@ -26,102 +26,57 @@ use tokio::{
 	sync::Mutex as AsyncMutex,
 };
 use truapi::{
-	latest as api,
+	BulletinLookup, latest as api,
 	platform::{
-		AuthState, ChainProvider, CoreStorage, CoreStorageKey, CreateTransactionReview,
-		DevicePermissionStatus, Features, JsonRpcConnection, LocaleHost, Navigation,
-		NftPurseDrainDestination, Notifications, PermissionDecision, PermissionStatusHost,
-		Permissions, PreimageHost, ProductContext, ProductId, ProductOperations, ProductStorage,
-		ProductStorageKey, ProviderError, SessionUiInfo, SignPayloadReview, SignRawReview,
-		ThemeHost, UserConfirmation, UserConfirmationReview,
+		AuthState, ChainProvider, ConfirmationBlock, ConfirmationOrigin, ConfirmationTitle,
+		ContentReview, CoreStorage, CoreStorageKey, CreateTransactionReview,
+		DevicePermissionStatus, Features, HonourNotice, HonourReview, HonourSheet,
+		HonourVoteRemoval, JsonRpcConnection, LocaleHost, Navigation, NftPurseDrainDestination,
+		Notifications, PermissionDecision, PermissionStatusHost, Permissions, PreimageHost,
+		ProductContext, ProductId, ProductStorage, ProductStorageKey, ProviderError, SessionUiInfo,
+		SignPayloadReview, SignRawReview, ThemeHost, UserConfirmation, UserConfirmationReview,
 	},
 	v01,
 };
 
 use crate::{
-	bulletin_lookup::{BitswapRpc, BulletinLookup},
+	bulletin_lookup::BitswapRpc,
 	chain::CliChainProvider,
+	file_access::{self, FileAccess},
+	stack_descriptor::Roles,
 	terminal_ui::{ApprovalKind, SystemEvent, UiHandle},
 };
-
-static NEXT_STORAGE_TEMP_ID: AtomicU32 = AtomicU32::new(0);
-static NEXT_OPERATION_ID: AtomicU32 = AtomicU32::new(1);
-static CORE_STORAGE_OBSERVERS: Mutex<Vec<CoreStorageObserver>> = Mutex::new(Vec::new());
-
-#[derive(Clone, PartialEq, Eq)]
-enum CoreStorageNamespace {
-	File(PathBuf),
-	Memory(usize),
-}
-
-#[derive(Clone)]
-pub struct CoreStorageChange {
-	pub key: CoreStorageKey,
-	namespace: CoreStorageNamespace,
-}
-
-struct CoreStorageObserver {
-	platform: Weak<CliPlatform>,
-	sender: tokio::sync::mpsc::UnboundedSender<CoreStorageChange>,
-}
 
 /// A persistence failure with its filesystem operation or serialization cause.
 #[derive(derive_more::Display, derive_more::From, Debug)]
 pub enum StorageError {
-	/// The destination cannot identify a parent directory.
-	#[display("storage path has no parent: {}", path.display())]
-	MissingParent { path: PathBuf },
 	/// The stored value could not be serialized.
 	#[display("{_0}")]
 	#[from]
 	Serialize(serde_json::Error),
-	/// The parent storage directory could not be created.
-	#[display("create storage dir")]
-	CreateStorageDirectory { source: std::io::Error },
-	/// The product's storage directory could not be created.
-	#[display("create product storage directory {}", path.display())]
-	CreateProductDirectory { path: PathBuf, source: std::io::Error },
-	/// A storage file or directory could not be created.
+	/// A storage directory could not be created.
 	#[display("create {}", path.display())]
 	Create { path: PathBuf, source: std::io::Error },
-	/// A storage file could not be written.
-	#[display("write {}", path.display())]
-	Write { path: PathBuf, source: std::io::Error },
-	/// A storage file could not be synchronized.
-	#[display("sync {}", path.display())]
-	Sync { path: PathBuf, source: std::io::Error },
-	/// An existing destination could not be removed.
-	#[cfg(windows)]
-	#[display("replace {}", path.display())]
-	Replace { path: PathBuf, source: std::io::Error },
-	/// A completed write could not be moved to its destination.
-	#[display("persist {}", path.display())]
-	Persist { path: PathBuf, source: std::io::Error },
+	/// A storage file could not be replaced with its new contents.
+	#[display("{_0}")]
+	#[from]
+	Write(file_access::WriteError),
+	/// A storage file could not be removed.
+	#[display("remove {}", path.display())]
+	Remove { path: PathBuf, source: std::io::Error },
 	/// The navigation transcript could not be appended.
 	#[display("could not record navigation in {}", path.display())]
 	RecordNavigation { path: PathBuf, source: std::io::Error },
-	/// The storage directory could not be synchronized.
-	#[cfg(unix)]
-	#[display("sync storage dir {}", path.display())]
-	SyncDirectory { path: PathBuf, source: std::io::Error },
 }
 
 impl std::error::Error for StorageError {
 	fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
 		match self {
-			Self::MissingParent { .. } => None,
 			Self::Serialize(source) => std::error::Error::source(source),
-			Self::CreateStorageDirectory { source } |
-			Self::CreateProductDirectory { source, .. } |
+			Self::Write(source) => std::error::Error::source(source),
 			Self::Create { source, .. } |
-			Self::Write { source, .. } |
-			Self::Sync { source, .. } |
-			Self::Persist { source, .. } |
+			Self::Remove { source, .. } |
 			Self::RecordNavigation { source, .. } => Some(source),
-			#[cfg(windows)]
-			Self::Replace { source, .. } => Some(source),
-			#[cfg(unix)]
-			Self::SyncDirectory { source, .. } => Some(source),
 		}
 	}
 }
@@ -185,12 +140,12 @@ impl CliStoragePaths {
 /// Headless-host platform shared by both roles.
 pub struct CliPlatform {
 	chain: Arc<CliChainProvider>,
-	/// Chain roles this host serves, answered by `Features::supported_chains`.
-	chains: truapi::platform::HostChainSet,
+	/// Genesis hashes of the chains this host serves, which
+	/// `Features::feature_supported` answers from.
+	served_chains: Roles<[u8; 32]>,
 	extension_versions: truapi::platform::ExtensionVersionMap,
 	product_storage: Mutex<HashMap<ProductId, HashMap<String, Vec<u8>>>>,
 	core_storage: Mutex<HashMap<Vec<u8>, Vec<u8>>>,
-	core_storage_gate: Mutex<()>,
 	/// Device-scoped core slots, kept outside the per-user namespaces that
 	/// [`Self::switch_pairing_user_storage`] swaps. Peers address this install
 	/// by the key held here, so a user switch must not regenerate it.
@@ -200,7 +155,7 @@ pub struct CliPlatform {
 	device_storage_path: Option<PathBuf>,
 	state_dir: Mutex<Option<PathBuf>>,
 	pairing_scope: Option<PairingStorageScope>,
-	bulletin: Arc<BulletinLookup<BitswapRpc>>,
+	bulletin: BulletinLookup<BitswapRpc>,
 	next_notification_id: AtomicU32,
 	scheduled_notifications: Arc<Mutex<HashMap<u32, api::HostPushNotificationRequest>>>,
 	approval: Mutex<ApprovalPolicy>,
@@ -214,6 +169,11 @@ pub struct CliPlatform {
 	/// Serializes interactive CLI prompts so concurrent confirmations don't
 	/// interleave on stdin.
 	prompt_lock: AsyncMutex<()>,
+	/// Decisions for confirmation actions, by action label, from
+	/// `TRUAPI_APPROVE_ACTIONS` and `TRUAPI_DECLINE_ACTIONS`. They apply before
+	/// the approval policy, so an end-to-end suite can answer an Honour sheet.
+	#[cfg(feature = "test-host")]
+	action_decisions: HashMap<String, PermissionDecision>,
 }
 
 impl CliPlatform {
@@ -235,7 +195,8 @@ impl CliPlatform {
 		let (product_storage_dir, core_storage_path) = storage
 			.as_ref()
 			.map(|paths| {
-				if let Err(err) = fs::create_dir_all(&paths.state_dir) {
+				if let Err(err) = file_access::create_dir_all(&paths.state_dir, FileAccess::Private)
+				{
 					tracing::warn!(
 						path = %paths.state_dir.display(),
 						%err,
@@ -248,8 +209,8 @@ impl CliPlatform {
 				)
 			})
 			.unwrap_or((None, None));
-		let product_storage =
-			product_storage_dir.as_deref().map(load_product_storage).unwrap_or_default();
+		let product_storage = product_storage_dir.as_deref().map_or_default(load_product_storage);
+		let core_storage = core_storage_path.as_deref().map_or_default(load_hex_key_map);
 		// Anchored to the role-level bootstrap directory rather than the active
 		// user's, so switching users keeps this install's device identity.
 		let device_storage_path = storage.as_ref().map(|paths| {
@@ -258,7 +219,7 @@ impl CliPlatform {
 				.as_ref()
 				.map(|scope| scope.bootstrap_dir.clone())
 				.unwrap_or_else(|| paths.state_dir.clone());
-			if let Err(err) = fs::create_dir_all(&directory) {
+			if let Err(err) = file_access::create_dir_all(&directory, FileAccess::Private) {
 				tracing::warn!(
 					path = %directory.display(),
 					%err,
@@ -267,23 +228,23 @@ impl CliPlatform {
 			}
 			directory.join("device-storage.json")
 		});
+		let device_storage = device_storage_path.as_deref().map_or_default(load_hex_key_map);
 
 		let chain = Arc::new(CliChainProvider::new(network));
 		let bitswap = BitswapRpc::new(Arc::clone(&chain), network.genesis().bulletin);
 		Arc::new(Self {
 			chain,
-			chains: network.host_chain_set(),
+			served_chains: network.genesis(),
 			extension_versions: network.extension_versions(),
 			product_storage: Mutex::new(product_storage),
-			core_storage: Mutex::new(HashMap::new()),
-			core_storage_gate: Mutex::new(()),
-			device_storage: Mutex::new(HashMap::new()),
+			core_storage: Mutex::new(core_storage),
+			device_storage: Mutex::new(device_storage),
 			product_storage_dir: Mutex::new(product_storage_dir),
 			core_storage_path: Mutex::new(core_storage_path),
 			device_storage_path,
 			state_dir: Mutex::new(storage.as_ref().map(|paths| paths.state_dir.clone())),
 			pairing_scope: storage.and_then(|paths| paths.pairing_scope),
-			bulletin: Arc::new(BulletinLookup::new(bitswap)),
+			bulletin: BulletinLookup::new(Arc::new(bitswap), Arc::new(truapi::time::RealTimer)),
 			next_notification_id: AtomicU32::new(1),
 			scheduled_notifications: Arc::new(Mutex::new(HashMap::new())),
 			approval: Mutex::new(approval),
@@ -291,6 +252,11 @@ impl CliPlatform {
 			navigations_log: std::env::var_os("TRUAPI_NAVIGATIONS_LOG").map(PathBuf::from),
 			ui,
 			prompt_lock: AsyncMutex::new(()),
+			#[cfg(feature = "test-host")]
+			action_decisions: parse_action_decisions(
+				&std::env::var("TRUAPI_APPROVE_ACTIONS").unwrap_or_default(),
+				&std::env::var("TRUAPI_DECLINE_ACTIONS").unwrap_or_default(),
+			),
 		})
 	}
 
@@ -302,6 +268,16 @@ impl CliPlatform {
 	/// Change how future confirmation requests are decided.
 	pub fn set_approval_policy(&self, approval: ApprovalPolicy) {
 		*self.approval.lock().expect("approval policy mutex poisoned") = approval;
+	}
+
+	/// The policy for `review`. An Honour sheet always prompts: a vote, a
+	/// clear and what a notice lets the product learn are the user's own
+	/// decision.
+	fn policy_for(&self, review: &UserConfirmationReview) -> ApprovalPolicy {
+		match review {
+			UserConfirmationReview::Honour(_) => ApprovalPolicy::Prompt,
+			_ => self.approval_policy(),
+		}
 	}
 
 	fn core_key(key: &CoreStorageKey) -> Vec<u8> {
@@ -325,115 +301,47 @@ impl CliPlatform {
 		save_product_storage(&directory, product_id, values)
 	}
 
+	fn remove_product_storage(&self, product_id: &ProductId) -> Result<(), StorageError> {
+		let Some(directory) = self
+			.product_storage_dir
+			.lock()
+			.expect("product storage path mutex poisoned")
+			.clone()
+		else {
+			return Ok(());
+		};
+		let path = product_storage_path(&directory, product_id);
+		match fs::remove_file(&path) {
+			Err(source) if source.kind() != std::io::ErrorKind::NotFound => {
+				Err(StorageError::Remove { path, source })
+			},
+			_ => Ok(()),
+		}
+	}
+
 	/// Whether a slot belongs to the install rather than the signed-in user.
 	fn is_device_scoped(key: &CoreStorageKey) -> bool {
 		matches!(key, CoreStorageKey::DeviceEncryptionKey)
 	}
 
-	/// Serialize the whole physical map, including disk completion, across
-	/// independent platforms/processes. No await can drop the lock mid-write.
-	fn with_core_storage<R>(
-		&self,
-		key: &CoreStorageKey,
-		notify_on_change: bool,
-		operation: impl FnOnce(&mut HashMap<Vec<u8>, Vec<u8>>) -> (R, bool),
-	) -> Result<R, String> {
-		let (result, notification) = {
-			let _gate = self.core_storage_gate.lock().map_err(|error| error.to_string())?;
-			let path_guard = self.core_storage_path.lock().map_err(|error| error.to_string())?;
-			let (store, path) = if Self::is_device_scoped(key) {
-				(&self.device_storage, self.device_storage_path.as_deref())
-			} else {
-				(&self.core_storage, path_guard.as_deref())
-			};
-			let mut memory = store.lock().map_err(|error| error.to_string())?;
-			if let Some(path) = path {
-				let _file_lock = lock_core_storage_file(path)?;
-				let mut current = read_hex_key_map(path)?;
-				let (result, changed) = operation(&mut current);
-				let notification = if changed && notify_on_change {
-					Some(self.storage_namespace(Some(path))?)
-				} else {
-					None
-				};
-				if changed {
-					save_hex_key_map(path, &current)
-						.map_err(|error| format!("{:#}", anyhow::Error::new(error)))?;
-				}
-				*memory = current;
-				(result, notification)
-			} else {
-				let (result, changed) = operation(&mut memory);
-				let notification = (changed && notify_on_change)
-					.then_some(CoreStorageNamespace::Memory(self as *const Self as usize));
-				(result, notification)
-			}
+	fn persist_device_storage(&self) -> Result<(), StorageError> {
+		let Some(path) = self.device_storage_path.as_deref() else {
+			return Ok(());
 		};
-		// Commit and enqueue are synchronous and cannot be split by cancellation.
-		// The captured physical namespace survives a concurrent user switch, and
-		// every storage/file lock is released before touching the observer list.
-		if let Some(namespace) = notification {
-			self.publish_core_storage_change(CoreStorageChange { key: key.clone(), namespace });
-		}
-		Ok(result)
+		let storage = self.device_storage.lock().expect("device storage mutex poisoned");
+		save_hex_key_map(path, &storage)
 	}
 
-	fn storage_namespace(&self, path: Option<&Path>) -> Result<CoreStorageNamespace, String> {
-		let Some(path) = path else {
-			return Ok(CoreStorageNamespace::Memory(self as *const Self as usize));
+	/// Saves the core storage of the user mounted now. The path stays locked
+	/// until the save is done, so a user switch cannot move the storage to
+	/// another directory in between.
+	fn persist_core_storage(&self) -> Result<(), StorageError> {
+		let path = self.core_storage_path.lock().expect("core storage path mutex poisoned");
+		let Some(path) = path.as_deref() else {
+			return Ok(());
 		};
-		let parent = path.parent().ok_or_else(|| "Core storage path has no parent".to_string())?;
-		let name = path
-			.file_name()
-			.ok_or_else(|| "Core storage path has no filename".to_string())?;
-		fs::canonicalize(parent)
-			.map(|parent| CoreStorageNamespace::File(parent.join(name)))
-			.map_err(|error| format!("resolve core storage namespace: {error}"))
-	}
-
-	fn core_storage_namespace(&self, key: &CoreStorageKey) -> Result<CoreStorageNamespace, String> {
-		if Self::is_device_scoped(key) {
-			return self.storage_namespace(self.device_storage_path.as_deref());
-		}
-		let path = self.core_storage_path.lock().map_err(|error| error.to_string())?;
-		self.storage_namespace(path.as_deref())
-	}
-
-	pub fn matches_core_storage_change(&self, change: &CoreStorageChange) -> Result<bool, String> {
-		self.core_storage_namespace(&change.key)
-			.map(|namespace| namespace == change.namespace)
-	}
-
-	fn publish_core_storage_change(&self, change: CoreStorageChange) {
-		CORE_STORAGE_OBSERVERS.lock().unwrap_or_else(|error| error.into_inner()).retain(
-			|observer| {
-				let Some(platform) = observer.platform.upgrade() else {
-					return false;
-				};
-				if observer.sender.is_closed() {
-					return false;
-				}
-				// Namespace failures are delivered too: the deferred consumer reports
-				// them and refreshes fail-closed, rather than losing an invalidation.
-				if platform.matches_core_storage_change(&change) != Ok(false) {
-					return observer.sender.send(change.clone()).is_ok();
-				}
-				true
-			},
-		);
-	}
-
-	/// Reliable host-private invalidations shared by every live platform in the
-	/// same physical namespace. Raw writes and unsuccessful CAS never emit.
-	pub fn subscribe_core_storage_changes(
-		self: &Arc<Self>,
-	) -> tokio::sync::mpsc::UnboundedReceiver<CoreStorageChange> {
-		let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
-		CORE_STORAGE_OBSERVERS
-			.lock()
-			.unwrap_or_else(|error| error.into_inner())
-			.push(CoreStorageObserver { platform: Arc::downgrade(self), sender });
-		receiver
+		let storage = self.core_storage.lock().expect("core storage mutex poisoned");
+		save_hex_key_map(path, &storage)
 	}
 
 	/// Current identity-owned state directory (or the pairing bootstrap before
@@ -442,103 +350,105 @@ impl CliPlatform {
 		self.state_dir.lock().expect("state path mutex poisoned").clone()
 	}
 
-	fn switch_pairing_user_storage(&self, user_id: &str) -> Result<(), String> {
+	/// Mounts the directory of the pairing user whose account has the root
+	/// public key `account`. The directory is named by the account, so a
+	/// username that changes, as after a stack wipe, keeps its storage, and
+	/// another account that gets the username has its own.
+	fn switch_pairing_user_storage(&self, account: truapi::Bytes32) -> Result<(), StorageError> {
 		let Some(scope) = &self.pairing_scope else {
 			return Ok(());
 		};
-		let _gate = self.core_storage_gate.lock().map_err(|error| error.to_string())?;
-		let user_id = pairing_storage_name(user_id);
-		let user_id = user_id.as_ref();
+		let user_id = hex::encode(account);
+		let user_id = user_id.as_str();
 		let target_state = scope.network_dir.join(format!("{user_id}_pairing_host"));
 		let current_state = self.state_dir.lock().expect("state path mutex poisoned").clone();
 		if current_state.as_ref() == Some(&target_state) {
-			persist_current_pairing_user(&scope.bootstrap_dir, user_id)
-				.map_err(|error| format!("{:#}", anyhow::Error::new(error)))?;
+			persist_current_pairing_user(&scope.bootstrap_dir, user_id)?;
 			return Ok(());
 		}
 
-		fs::create_dir_all(&target_state)
-			.map_err(|error| format!("create {}: {error}", target_state.display()))?;
+		file_access::create_dir_all(&target_state, FileAccess::Private)
+			.map_err(|source| StorageError::Create { path: target_state.clone(), source })?;
 		let target_product_dir = target_state.join("storage");
 		let target_core_path = target_state.join("core-storage.json");
 		let migrating_bootstrap = current_state.as_ref() == Some(&scope.bootstrap_dir);
 
-		// A fresh login writes these values before its username is known.
-		// Carry only that pairing bootstrap across namespaces; permissions,
+		// A fresh login writes these values before its account's directory is
+		// mounted. Carry only that pairing bootstrap across namespaces; permissions,
 		// allowances, and product KV remain isolated to their previous user.
 		let transient_keys = [
 			CoreStorageKey::AuthSession,
+			CoreStorageKey::SessionTimes,
 			CoreStorageKey::PairingDeviceIdentity,
 			CoreStorageKey::LastProcessedPairingStatement,
 		]
 		.map(|key| Self::core_key(&key));
-		let carried = {
-			// Keep the same path -> storage lock order used by persistence so
-			// an auth transition cannot deadlock with a concurrent core write.
-			let current_path =
-				self.core_storage_path.lock().expect("core storage path mutex poisoned");
-			let mut current = self.core_storage.lock().expect("core storage mutex poisoned");
-			let _file_lock = current_path.as_deref().map(lock_core_storage_file).transpose()?;
-			if let Some(path) = current_path.as_deref() {
-				*current = read_hex_key_map(path)?;
-			}
-			if migrating_bootstrap {
-				current.drain().collect::<Vec<_>>()
-			} else {
-				let carried = transient_keys
-					.iter()
-					.filter_map(|key| current.remove(key).map(|value| (key.clone(), value)))
-					.collect::<Vec<_>>();
-				if let Some(path) = current_path.as_deref() {
-					save_hex_key_map(path, &current)
-						.map_err(|error| format!("{:#}", anyhow::Error::new(error)))?;
-				}
-				carried
-			}
-		};
-
-		let _target_lock = lock_core_storage_file(&target_core_path)?;
-		let mut target_core = read_hex_key_map(&target_core_path)?;
-		target_core.extend(carried);
-		save_hex_key_map(&target_core_path, &target_core)
-			.map_err(|error| format!("{:#}", anyhow::Error::new(error)))?;
 		let mut target_products = load_product_storage(&target_product_dir);
 		if migrating_bootstrap {
 			target_products.extend(
 				self.product_storage.lock().expect("product storage mutex poisoned").clone(),
 			);
 			for (product_id, values) in &target_products {
-				save_product_storage(&target_product_dir, product_id, values)
-					.map_err(|error| format!("{:#}", anyhow::Error::new(error)))?;
+				save_product_storage(&target_product_dir, product_id, values)?;
 			}
 		}
-		{
+		let (written, left_behind) = {
+			// Keep the same path -> storage lock order used by persistence so
+			// an auth transition cannot deadlock with a concurrent core write.
 			let mut core_storage_path =
 				self.core_storage_path.lock().expect("core storage path mutex poisoned");
 			let mut core_storage = self.core_storage.lock().expect("core storage mutex poisoned");
-			*core_storage = target_core;
-			*core_storage_path = Some(target_core_path);
-		}
+			let mut target_core = load_hex_key_map(&target_core_path);
+			target_core.extend(
+				core_storage
+					.iter()
+					.filter(|(key, _)| migrating_bootstrap || transient_keys.contains(key))
+					.map(|(key, value)| (key.clone(), value.clone())),
+			);
+			// The account's directory and `current-user` take the values before
+			// the directory they leave gives them up, so a switch cut short
+			// leaves them in both, never in neither. The account is mounted
+			// even when that write fails, so it is never served another's
+			// storage.
+			let written = save_hex_key_map(&target_core_path, &target_core)
+				.and_then(|()| persist_current_pairing_user(&scope.bootstrap_dir, user_id));
+			let previous_path = core_storage_path.replace(target_core_path);
+			let mut previous = std::mem::replace(&mut *core_storage, target_core);
+			previous.retain(|key, _| !transient_keys.contains(key));
+			let left_behind = previous_path
+				.filter(|_| written.is_ok() && !migrating_bootstrap)
+				.map(|path| (path, previous));
+			(written, left_behind)
+		};
 		*self.product_storage.lock().expect("product storage mutex poisoned") = target_products;
 		*self.product_storage_dir.lock().expect("product storage path mutex poisoned") =
 			Some(target_product_dir);
 		*self.state_dir.lock().expect("state path mutex poisoned") = Some(target_state);
-		persist_current_pairing_user(&scope.bootstrap_dir, user_id)
-			.map_err(|error| format!("{:#}", anyhow::Error::new(error)))
+		if let Some((path, values)) = left_behind &&
+			let Err(reason) = save_hex_key_map(&path, &values)
+		{
+			tracing::warn!(reason = %format!("{:#}", anyhow::Error::new(reason)), path = %path.display(), "could not take the session out of the pairing-host directory left behind");
+		}
+		written
 	}
 
 	pub async fn decide(&self, action: &str, detail: String) -> bool {
-		self.decide_with(action, detail, ApprovalKind::Action).await != PermissionDecision::Deny
+		let decision = self
+			.decide_with(self.approval_policy(), action, detail, ApprovalKind::Action)
+			.await;
+		decision != PermissionDecision::Deny
 	}
 
 	async fn decide_with(
 		&self,
+		policy: ApprovalPolicy,
 		action: &str,
 		detail: String,
 		kind: ApprovalKind,
 	) -> PermissionDecision {
-		let decision = match self.approval_policy() {
-			ApprovalPolicy::AutoAccept => {
+		let decision = match (self.action_decision(action), policy) {
+			(Some(decision), _) => decision,
+			(None, ApprovalPolicy::AutoAccept) => {
 				if let Some(ui) = &self.ui {
 					ui.success(format!("Approved {action} automatically"), Some(detail));
 				} else {
@@ -549,7 +459,7 @@ impl CliPlatform {
 				}
 				PermissionDecision::AllowAlways
 			},
-			ApprovalPolicy::Prompt => {
+			(None, ApprovalPolicy::Prompt) => {
 				let _guard = self.prompt_lock.lock().await;
 				if let Some(ui) = &self.ui {
 					ui.decide(action, detail, kind).await
@@ -563,6 +473,35 @@ impl CliPlatform {
 		}
 		decision
 	}
+
+	#[cfg(feature = "test-host")]
+	fn action_decision(&self, action: &str) -> Option<PermissionDecision> {
+		self.action_decisions.get(action).copied()
+	}
+
+	#[cfg(not(feature = "test-host"))]
+	fn action_decision(&self, _action: &str) -> Option<PermissionDecision> {
+		None
+	}
+}
+
+/// Decisions by action label. `approve_list` and `decline_list` are
+/// comma-separated labels, and a label in both is declined.
+#[cfg(feature = "test-host")]
+fn parse_action_decisions(
+	approve_list: &str,
+	decline_list: &str,
+) -> HashMap<String, PermissionDecision> {
+	let mut decisions = HashMap::new();
+	// Declined labels go in last, so they replace an approval of the same label.
+	for (labels, decision) in
+		[(approve_list, PermissionDecision::AllowOnce), (decline_list, PermissionDecision::Deny)]
+	{
+		for label in labels.split(',').map(str::trim).filter(|label| !label.is_empty()) {
+			decisions.insert(label.to_owned(), decision);
+		}
+	}
+	decisions
 }
 
 /// Append one `<approved|denied> <action>` line to the approvals transcript.
@@ -643,6 +582,16 @@ impl ProductStorage for CliPlatform {
 		Ok(())
 	}
 
+	async fn clear_product(
+		&self,
+		product_id: ProductId,
+	) -> Result<(), v01::HostLocalStorageReadError> {
+		let mut storage = self.product_storage.lock().expect("product storage mutex poisoned");
+		storage.remove(&product_id);
+		self.remove_product_storage(&product_id)?;
+		Ok(())
+	}
+
 	fn subscribe_storage(
 		&self,
 		key: String,
@@ -662,38 +611,18 @@ impl ProductStorage for CliPlatform {
 }
 
 #[async_trait::async_trait]
-impl ProductOperations for CliPlatform {
-	async fn begin_operation(
-		&self,
-		_product: &ProductContext,
-		_label: String,
-	) -> Result<api::HostWorkerBeginOperationResponse, api::HostWorkerOperationError> {
-		// The headless CLI has no worker to keep alive, so the id exists only so
-		// a product can pair begin/end.
-		Ok(api::HostWorkerBeginOperationResponse {
-			id: NEXT_OPERATION_ID.fetch_add(1, Ordering::Relaxed),
-		})
-	}
-
-	async fn end_operation(
-		&self,
-		_product: &ProductContext,
-		_id: u32,
-	) -> Result<(), api::HostWorkerOperationError> {
-		Ok(())
-	}
-}
-
-#[async_trait::async_trait]
 impl CoreStorage for CliPlatform {
 	async fn read_core_storage(
 		&self,
 		key: CoreStorageKey,
 	) -> Result<Option<Vec<u8>>, api::GenericError> {
-		self.with_core_storage(&key, false, |storage| {
-			(storage.get(&Self::core_key(&key)).cloned(), false)
-		})
-		.map_err(|reason| api::GenericError { reason })
+		let store =
+			if Self::is_device_scoped(&key) { &self.device_storage } else { &self.core_storage };
+		Ok(store
+			.lock()
+			.expect("core storage mutex poisoned")
+			.get(&Self::core_key(&key))
+			.cloned())
 	}
 
 	async fn write_core_storage(
@@ -701,46 +630,26 @@ impl CoreStorage for CliPlatform {
 		key: CoreStorageKey,
 		value: Vec<u8>,
 	) -> Result<(), api::GenericError> {
-		self.with_core_storage(&key, false, |storage| {
-			storage.insert(Self::core_key(&key), value);
-			((), true)
-		})
-		.map_err(|reason| api::GenericError { reason })
+		let device_scoped = Self::is_device_scoped(&key);
+		{
+			let store = if device_scoped { &self.device_storage } else { &self.core_storage };
+			store
+				.lock()
+				.expect("core storage mutex poisoned")
+				.insert(Self::core_key(&key), value);
+		}
+		if device_scoped { self.persist_device_storage() } else { self.persist_core_storage() }?;
+		Ok(())
 	}
 
 	async fn clear_core_storage(&self, key: CoreStorageKey) -> Result<(), api::GenericError> {
-		self.with_core_storage(&key, false, |storage| {
-			let changed = storage.remove(&Self::core_key(&key)).is_some();
-			((), changed)
-		})
-		.map_err(|reason| api::GenericError { reason })
-	}
-
-	async fn compare_exchange_core_storage(
-		&self,
-		key: CoreStorageKey,
-		expected: Option<Vec<u8>>,
-		replacement: Vec<u8>,
-		notify_on_success: bool,
-	) -> Result<bool, api::GenericError> {
-		self.with_core_storage(&key, notify_on_success, |storage| {
-			let key = Self::core_key(&key);
-			if storage.get(&key) != expected.as_ref() {
-				return (false, false);
-			}
-			storage.insert(key, replacement);
-			(true, true)
-		})
-		.map_err(|reason| api::GenericError { reason })
-	}
-
-	fn core_storage_changed(&self, key: CoreStorageKey) {
-		match self.core_storage_namespace(&key) {
-			Ok(namespace) => self.publish_core_storage_change(CoreStorageChange { key, namespace }),
-			Err(reason) => {
-				tracing::warn!(%reason, "could not resolve core storage notification namespace")
-			},
+		let device_scoped = Self::is_device_scoped(&key);
+		{
+			let store = if device_scoped { &self.device_storage } else { &self.core_storage };
+			store.lock().expect("core storage mutex poisoned").remove(&Self::core_key(&key));
 		}
+		if device_scoped { self.persist_device_storage() } else { self.persist_core_storage() }?;
+		Ok(())
 	}
 }
 
@@ -819,6 +728,7 @@ impl Notifications for CliPlatform {
 				self.ui.as_ref(),
 				SystemEvent::NotificationScheduled {
 					id,
+					title: notification.title.clone(),
 					text: notification.text.clone(),
 					scheduled_at,
 				},
@@ -833,6 +743,7 @@ impl Notifications for CliPlatform {
 						ui.as_ref(),
 						SystemEvent::NotificationDelivered {
 							id,
+							title: notification.title,
 							text: notification.text,
 							deeplink: notification.deeplink,
 						},
@@ -844,6 +755,7 @@ impl Notifications for CliPlatform {
 				self.ui.as_ref(),
 				SystemEvent::NotificationDelivered {
 					id,
+					title: notification.title,
 					text: notification.text,
 					deeplink: notification.deeplink,
 				},
@@ -897,6 +809,7 @@ impl Permissions for CliPlatform {
 		let product_id = &product.product_id;
 		Ok(self
 			.decide_with(
+				self.approval_policy(),
 				"device permission",
 				format!("{product_id} requested access to {request}."),
 				ApprovalKind::Permission,
@@ -918,7 +831,14 @@ impl Permissions for CliPlatform {
 			},
 			_ => format!("{product_id} requested {request}."),
 		};
-		Ok(self.decide_with("remote permission", detail, ApprovalKind::Permission).await)
+		Ok(self
+			.decide_with(
+				self.approval_policy(),
+				"remote permission",
+				detail,
+				ApprovalKind::Permission,
+			)
+			.await)
 	}
 }
 
@@ -937,27 +857,27 @@ impl Features for CliPlatform {
 		&self,
 		request: api::HostFeatureSupportedRequest,
 	) -> Result<api::HostFeatureSupportedResponse, api::GenericError> {
-		let api::HostFeatureSupportedRequest::Chain { genesis_hash } = request;
+		let genesis_hash = match request {
+			api::HostFeatureSupportedRequest::Chain { genesis_hash } => genesis_hash,
+			api::HostFeatureSupportedRequest::Materials { .. } => {
+				return Ok(api::HostFeatureSupportedResponse { supported: false });
+			},
+		};
 		let supported = self
-			.chains
-			.chains
+			.served_chains
 			.iter()
-			.any(|entry| entry.genesis_hash.as_slice() == genesis_hash.as_slice());
+			.any(|served| served.as_slice() == genesis_hash.as_slice());
 		Ok(api::HostFeatureSupportedResponse { supported })
-	}
-
-	async fn supported_chains(&self) -> Result<truapi::platform::HostChainSet, api::GenericError> {
-		Ok(self.chains.clone())
 	}
 }
 
 impl truapi::platform::AuthPresenter for CliPlatform {
 	fn auth_state_changed(&self, state: AuthState) {
 		if let AuthState::Connected(info) = &state &&
-			let Some(user_id) = storage_user_id(info) &&
-			let Err(reason) = self.switch_pairing_user_storage(user_id)
+			let Err(reason) = self.switch_pairing_user_storage(info.public_key)
 		{
-			tracing::warn!(reason = %format!("{:#}", anyhow::Error::new(reason)), %user_id, "could not switch pairing-host user storage");
+			let account = hex::encode(info.public_key);
+			tracing::warn!(reason = %format!("{:#}", anyhow::Error::new(reason)), %account, "could not switch pairing-host user storage");
 		}
 		let (connection, event) = match &state {
 			AuthState::Pairing { deeplink } => {
@@ -995,13 +915,6 @@ fn connected_user_id(info: &SessionUiInfo) -> Option<&str> {
 		.or_else(|| info.lite_username.as_deref().filter(|value| !value.is_empty()))
 }
 
-fn storage_user_id(info: &SessionUiInfo) -> Option<&str> {
-	info.lite_username
-		.as_deref()
-		.filter(|value| !value.is_empty())
-		.or_else(|| info.full_username.as_deref().filter(|value| !value.is_empty()))
-}
-
 #[async_trait::async_trait]
 impl UserConfirmation for CliPlatform {
 	async fn confirm_permission(
@@ -1009,7 +922,9 @@ impl UserConfirmation for CliPlatform {
 		review: UserConfirmationReview,
 	) -> Result<PermissionDecision, api::GenericError> {
 		let (action, detail) = approval_summary(&review);
-		Ok(self.decide_with(action, detail, ApprovalKind::Permission).await)
+		Ok(self
+			.decide_with(self.policy_for(&review), action, detail, ApprovalKind::Permission)
+			.await)
 	}
 
 	async fn confirm_user_action(
@@ -1017,29 +932,28 @@ impl UserConfirmation for CliPlatform {
 		review: UserConfirmationReview,
 	) -> Result<bool, api::GenericError> {
 		let (action, detail) = approval_summary(&review);
-		Ok(self.decide(action, detail).await)
+		let decision = self
+			.decide_with(self.policy_for(&review), action, detail, ApprovalKind::Action)
+			.await;
+		Ok(decision != PermissionDecision::Deny)
 	}
 }
 
-/// Names the product that asked, for the reviews that carry one. A relayed
-/// request carries no caller, and saying so is more use than naming nobody.
-fn asking(calling_product_id: Option<&ProductId>) -> String {
-	match calling_product_id {
+/// Names the product asking, by the rule every host titles its prompt with.
+fn asking(review: &UserConfirmationReview) -> String {
+	match review.asking_product() {
 		Some(product_id) => format!("Product {product_id}"),
-		None => "A paired host".to_string(),
+		None => "A connected app".to_string(),
 	}
 }
 
 fn approval_summary(review: &UserConfirmationReview) -> (&'static str, String) {
 	match review {
-        UserConfirmationReview::SignPayload(SignPayloadReview::Product {
-            calling_product_id,
-            request,
-        }) => (
+        UserConfirmationReview::SignPayload(SignPayloadReview::Product { request, .. }) => (
             "sign payload",
             format!(
                 "{} requested a SCALE payload signature for the {} account.",
-                asking(calling_product_id.as_ref()),
+                asking(review),
                 request.account.dot_ns_identifier,
             ),
         ),
@@ -1048,14 +962,14 @@ fn approval_summary(review: &UserConfirmationReview) -> (&'static str, String) {
             "A product requested a SCALE payload signature.".to_string(),
         ),
         UserConfirmationReview::SignRaw(SignRawReview::Product {
-            calling_product_id,
             request,
             watermarked: true,
+            ..
         }) => (
             "sign raw data",
             format!(
                 "{} requested a raw-data signature for the {} account. The payload is hidden here.",
-                asking(calling_product_id.as_ref()),
+                asking(review),
                 request.account.dot_ns_identifier,
             ),
         ),
@@ -1079,23 +993,23 @@ fn approval_summary(review: &UserConfirmationReview) -> (&'static str, String) {
                 review.request.items.len()
             ),
         ),
-        UserConfirmationReview::StatementStoreProductSign(review) => (
+        UserConfirmationReview::StatementStoreProductSign(statement) => (
             "sign statement proof",
             format!(
                 "{} requested a Statement Store proof signature for the {} account over a {}-byte payload.",
-                asking(review.calling_product_id.as_ref()),
-                review.account.dot_ns_identifier,
-                review.payload.len()
+                asking(review),
+                statement.account.dot_ns_identifier,
+                statement.payload.len()
             ),
         ),
         UserConfirmationReview::CreateTransaction(CreateTransactionReview::Product {
-            calling_product_id,
             payload,
+            ..
         }) => (
             "create transaction",
             format!(
                 "{} requested a transaction from the {} account.",
-                asking(calling_product_id.as_ref()),
+                asking(review),
                 payload.signer.dot_ns_identifier,
             ),
         ),
@@ -1154,14 +1068,91 @@ fn approval_summary(review: &UserConfirmationReview) -> (&'static str, String) {
                 drain_destination(&review.destination),
             ),
         ),
-        UserConfirmationReview::Calling(review) => (
-            "allow calling",
-            format!(
-                "Allow calls in {}. Microphone and camera access are separate choices.",
-                review.product_id.as_str().chars().take(255).flat_map(char::escape_default).collect::<String>(),
-            ),
-        ),
+        UserConfirmationReview::Content(content) => {
+            ("confirm call", format!("{} requested {}", asking(review), content_summary(content)))
+        },
+        UserConfirmationReview::Honour(review) => describe_honour_review(review),
     }
+}
+
+/// What a review the core rendered asks for, followed by its details.
+fn content_summary(content: &ContentReview) -> String {
+	let ConfirmationTitle::Call { pallet_name, call_name } = &content.title;
+	let ConfirmationOrigin::ProductAccount(account) = &content.origin;
+	let details: Vec<&str> = content
+		.blocks
+		.iter()
+		.map(|ConfirmationBlock::Text(text)| text.as_str())
+		.collect();
+	format!(
+		"{pallet_name}.{call_name} from the {} account.\n\n{}",
+		account.dot_ns_identifier,
+		details.join("\n"),
+	)
+}
+
+/// The label and the text of an Honour sheet. Approving a notice
+/// acknowledges why the request was not submitted.
+fn describe_honour_review(review: &HonourReview) -> (&'static str, String) {
+	let subject = match &review.subject {
+		api::HonourSubject::DotNs(name) => name.to_string(),
+		api::HonourSubject::Tag(tag) => format!("#{tag}"),
+		api::HonourSubject::Item { scope, id } => format!("{scope}/{id}"),
+	};
+	let (label, requested) = match review.action {
+		api::HonourAction::Vote(direction) => {
+			("cast Honour vote", format!("to vote {} on {subject}", direction_word(direction)))
+		},
+		api::HonourAction::Clear => {
+			("clear Honour vote", format!("to clear your vote on {subject}"))
+		},
+	};
+	let request_line = format!("Product {} requested {requested}.", review.calling_product_id);
+	match &review.sheet {
+		HonourSheet::Notice { reason } => (
+			"acknowledge Honour notice",
+			format!("{request_line} Not submitted: {}.", notice_text(reason)),
+		),
+		HonourSheet::Confirm { removal } => {
+			let removal_text = match removal {
+				None => String::new(),
+				Some(HonourVoteRemoval::SameSubject { direction, vote_time }) => format!(
+					" It removes your vote {} on it, cast at Unix time {vote_time}.",
+					direction_word(*direction)
+				),
+				Some(HonourVoteRemoval::OtherSubject { direction, vote_time }) => format!(
+					" It removes your vote {} on another subject, cast at Unix time {vote_time}.",
+					direction_word(*direction)
+				),
+			};
+			(label, format!("{request_line}{removal_text}"))
+		},
+	}
+}
+
+fn direction_word(direction: api::HonourDirection) -> &'static str {
+	match direction {
+		api::HonourDirection::Up => "up",
+		api::HonourDirection::Down => "down",
+	}
+}
+
+fn notice_text(reason: &HonourNotice) -> String {
+	match reason {
+		HonourNotice::AlreadyVoted => "you already voted on it".to_owned(),
+		HonourNotice::ChangeTooSoon { available_at } => {
+			format!("you can change your vote from Unix time {available_at}")
+		},
+		HonourNotice::NoPointAvailable { available_at } => {
+			format!("you can vote again from Unix time {available_at}")
+		},
+		HonourNotice::NotVoted => "you have no vote on it".to_owned(),
+		HonourNotice::ClearTooSoon { available_at } => {
+			format!("you can clear your vote from Unix time {available_at}")
+		},
+		HonourNotice::InProgress => "a vote on it is in progress".to_owned(),
+		HonourNotice::NotEligible => "only verified people can vote".to_owned(),
+	}
 }
 
 fn drain_destination(destination: &NftPurseDrainDestination) -> String {
@@ -1201,7 +1192,7 @@ impl PreimageHost for CliPlatform {
 		&self,
 		key: [u8; 32],
 	) -> BoxStream<'static, Result<Option<Vec<u8>>, api::GenericError>> {
-		self.bulletin.subscribe(key)
+		self.bulletin.lookup_preimage(key)
 	}
 }
 
@@ -1299,17 +1290,15 @@ fn save_product_storage(
 	product_id: &ProductId,
 	values: &HashMap<String, Vec<u8>>,
 ) -> Result<(), StorageError> {
-	fs::create_dir_all(directory).map_err(|source| StorageError::CreateProductDirectory {
-		path: directory.to_path_buf(),
-		source,
-	})?;
 	let document = ProductStorageDocument {
 		version: 1,
 		product_id: product_id.clone(),
 		values: values.iter().map(|(key, value)| (key.clone(), hex::encode(value))).collect(),
 	};
 	let text = serde_json::to_string_pretty(&document)?;
-	atomic_write(&product_storage_path(directory, product_id), text.as_bytes())
+	let path = product_storage_path(directory, product_id);
+	file_access::write_atomically(&path, text.as_bytes(), FileAccess::Private)?;
+	Ok(())
 }
 
 fn product_storage_path(directory: &Path, product_id: &ProductId) -> PathBuf {
@@ -1333,6 +1322,48 @@ fn product_storage_path(directory: &Path, product_id: &ProductId) -> PathBuf {
 	directory.join(format!("{slug}--{}.json", hex::encode(digest)))
 }
 
+/// Extension appended to a storage file that could not be read, so its contents
+/// survive for manual recovery.
+const UNREADABLE_SUFFIX: &str = "unreadable";
+
+/// Load a storage file, treating an unreadable one as empty.
+///
+/// `read_string_map` collects into a `Result`, so one undecodable value fails the
+/// whole file. Returning an empty map on that would be silently destructive: the
+/// caller's next write persists the empty map over the file, taking every intact
+/// entry with it — including keys this run never touched. So the file is first
+/// moved aside to `<name>.unreadable`, which keeps the data recoverable and makes
+/// the warning actionable.
+fn load_string_map(path: &Path) -> HashMap<String, Vec<u8>> {
+	match read_string_map(path) {
+		Ok(values) => values,
+		Err(err) if err.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
+		Err(err) => {
+			let preserved = path.with_extension(UNREADABLE_SUFFIX);
+			match fs::rename(path, &preserved) {
+				Ok(()) => {
+					tracing::warn!(
+						path = %path.display(),
+						preserved = %preserved.display(),
+						%err,
+						"could not read CLI storage; moved it aside and started empty"
+					)
+				},
+				Err(rename_err) => {
+					tracing::warn!(
+						path = %path.display(),
+						%err,
+						%rename_err,
+						"could not read CLI storage, and could not move it aside; \
+						 the next write will overwrite it"
+					)
+				},
+			}
+			HashMap::new()
+		},
+	}
+}
+
 fn read_string_map(path: &Path) -> std::io::Result<HashMap<String, Vec<u8>>> {
 	let text = fs::read_to_string(path)?;
 	let json = serde_json::from_str::<JsonMap>(&text)
@@ -1352,91 +1383,15 @@ fn save_string_map(path: &Path, values: &HashMap<String, Vec<u8>>) -> Result<(),
 		values: values.iter().map(|(key, value)| (key.clone(), hex::encode(value))).collect(),
 	};
 	let text = serde_json::to_string_pretty(&json)?;
-	atomic_write(path, text.as_bytes())
-}
-
-/// Replace a persisted value after its contents have reached the filesystem.
-pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {
-	let parent = match path.parent() {
-		Some(parent) if parent.as_os_str().is_empty() => Path::new("."),
-		Some(parent) => parent,
-		None => return Err(StorageError::MissingParent { path: path.to_path_buf() }),
-	};
-	fs::create_dir_all(parent).map_err(|source| StorageError::CreateStorageDirectory { source })?;
-	let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("storage.json");
-	let temporary_id = NEXT_STORAGE_TEMP_ID.fetch_add(1, Ordering::Relaxed);
-	let temporary =
-		path.with_file_name(format!(".{name}.{}.{temporary_id}.tmp", std::process::id()));
-	let mut file = fs::File::create(&temporary)
-		.map_err(|source| StorageError::Create { path: temporary.clone(), source })?;
-	file.write_all(bytes)
-		.map_err(|source| StorageError::Write { path: temporary.clone(), source })?;
-	file.sync_all()
-		.map_err(|source| StorageError::Sync { path: temporary.clone(), source })?;
-	drop(file);
-	#[cfg(windows)]
-	if path.exists() {
-		fs::remove_file(path)
-			.map_err(|source| StorageError::Replace { path: path.to_path_buf(), source })?;
-	}
-	fs::rename(&temporary, path)
-		.map_err(|source| StorageError::Persist { path: path.to_path_buf(), source })?;
-	#[cfg(unix)]
-	fs::File::open(parent)
-		.and_then(|directory| directory.sync_all())
-		.map_err(|source| StorageError::SyncDirectory { path: parent.to_path_buf(), source })?;
+	file_access::write_atomically(path, text.as_bytes(), FileAccess::Private)?;
 	Ok(())
 }
 
-/// Lock a stable sidecar inode: atomic rename replaces the data inode itself.
-fn lock_core_storage_file(path: &Path) -> Result<fs::File, String> {
-	let parent = path.parent().ok_or_else(|| "Core storage path has no parent".to_string())?;
-	fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-	let file = fs::OpenOptions::new()
-		.create(true)
-		.truncate(false)
-		.read(true)
-		.write(true)
-		.open(path.with_extension("lock"))
-		.map_err(|error| error.to_string())?;
-	fs2::FileExt::lock_exclusive(&file).map_err(|error| error.to_string())?;
-	Ok(file)
-}
-
-/// Missing is empty; malformed or unavailable policy storage is an error,
-/// never a reason to discard permission generations and accept stale consent.
-fn read_hex_key_map(path: &Path) -> Result<HashMap<Vec<u8>, Vec<u8>>, String> {
-	let values = match read_string_map(path) {
-		Ok(values) => values,
-		Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
-		Err(error) => return Err(format!("read {}: {error}", path.display())),
-	};
-	values
+fn load_hex_key_map(path: &Path) -> HashMap<Vec<u8>, Vec<u8>> {
+	load_string_map(path)
 		.into_iter()
-		.map(|(key, value)| {
-			hex::decode(key).map(|key| (key, value)).map_err(|error| error.to_string())
-		})
+		.filter_map(|(key, value)| hex::decode(key).ok().map(|decoded| (decoded, value)))
 		.collect()
-}
-
-/// Directory-safe name for one paired identity's storage namespace.
-///
-/// The connected id is whatever the dotNS identity yields: a lite username
-/// when there is one, otherwise the free-form `full_username`. Only the former is
-/// guaranteed to satisfy [`crate::sessions::validate_name`], so a display name
-/// like `"Tarik Gul"` is rejected on both the space and the capitals.
-///
-/// Rejecting cannot mean "keep the previous namespace mounted" — that serves one
-/// identity out of another's `state_dir`, core storage and product KV. So an
-/// unusable id is replaced by the hex SHA-256 of its bytes, which isolates the
-/// session regardless of what the chain returns. Hex is `[0-9a-f]`, so the derived
-/// name is itself a legal session name and survives the `validate_name` check on
-/// the read path in [`read_current_pairing_user`].
-fn pairing_storage_name(user_id: &str) -> std::borrow::Cow<'_, str> {
-	if crate::sessions::validate_name(user_id).is_ok() {
-		return std::borrow::Cow::Borrowed(user_id);
-	}
-	std::borrow::Cow::Owned(hex::encode(Sha256::digest(user_id.as_bytes())))
 }
 
 const CURRENT_PAIRING_USER_FILE: &str = "current-user";
@@ -1451,14 +1406,9 @@ fn read_current_pairing_user(bootstrap_dir: &Path) -> Option<String> {
 }
 
 fn persist_current_pairing_user(bootstrap_dir: &Path, user_id: &str) -> Result<(), StorageError> {
-	fs::create_dir_all(bootstrap_dir)
-		.map_err(|source| StorageError::Create { path: bootstrap_dir.to_path_buf(), source })?;
 	let path = bootstrap_dir.join(CURRENT_PAIRING_USER_FILE);
-	let temporary =
-		bootstrap_dir.join(format!(".{CURRENT_PAIRING_USER_FILE}.{}.tmp", std::process::id()));
-	fs::write(&temporary, format!("{user_id}\n"))
-		.map_err(|source| StorageError::Write { path: temporary.clone(), source })?;
-	fs::rename(&temporary, &path).map_err(|source| StorageError::Persist { path, source })
+	file_access::write_atomically(&path, format!("{user_id}\n").as_bytes(), FileAccess::Private)?;
+	Ok(())
 }
 
 fn save_hex_key_map(path: &Path, values: &HashMap<Vec<u8>, Vec<u8>>) -> Result<(), StorageError> {

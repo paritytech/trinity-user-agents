@@ -1,9 +1,9 @@
-//! Account authority contracts shared by product runtimes.
+//! Account calls and host grant contracts.
 //!
-//! Local and paired hosts use the same request and session types.
+//! Caller origin separates local host permissions from remote wallet consent.
 
-use super::{allowances::AllowanceResource, product_consent::ProductConsent};
-use crate::platform::{ProductContext, ProductId};
+use super::{allowances::AllowanceResource, served::Served};
+use crate::platform::{ProductContext, ProductId, UserConfirmationReview};
 use truapi::{
 	CallContext, CancellationReason,
 	latest::{
@@ -13,33 +13,28 @@ use truapi::{
 		HostAccountRegisterRingVrfKeyResponse, HostAccountRingVrfSignRequest,
 		HostAccountRingVrfSignResponse, HostAccountSignVrfError, HostAccountSignVrfRequest,
 		HostCreateTransactionResponse, HostRequestResourceAllocationRequest,
-		HostRequestResourceAllocationResponse, HostSignPayloadRequest, HostSignPayloadResponse,
-		HostSignPayloadWithLegacyAccountRequest, HostSignRawRequest,
-		HostSignRawWithLegacyAccountRequest, LegacyAccountTxPayload, ProductAccountId,
-		ProductAccountTxPayload, VrfSignature,
+		HostSignPayloadRequest, HostSignPayloadResponse, HostSignPayloadWithLegacyAccountRequest,
+		HostSignRawRequest, HostSignRawWithLegacyAccountRequest, LegacyAccountTxPayload,
+		ProductAccountId, ProductAccountTxPayload, VrfSignature,
 	},
 };
 
 use crate::{
 	host_internal::{
 		extrinsic::LocalTransactionError,
-		sso_messages::{OnExistingAllowancePolicy, ProductRequest, RingVrfError},
+		sso_messages::{
+			HonourError, HonourOperation, HonourStatusQuery, HonourStatusResponse,
+			OnExistingAllowancePolicy, RingVrfError,
+		},
 		transaction::ExtrinsicPayloadError,
 	},
 	host_logic::{
-		product_account::ProductAccountError, raw_signing::RawPayloadError, session::SessionInfo,
+		product_account::ProductAccountError,
+		raw_signing::RawPayloadError,
+		session::{SessionInfo, SessionState},
 		statement_store::statement_public_key_from_secret,
 	},
-};
-
-use crate::{
-	host_logic::{
-		media_protocol::{
-			CLOCK_SKEW, MAX_ADVERTISEMENT_LIFETIME, MAX_PACKET_BYTES, UnsignedAdvertisement,
-		},
-		statement_store::{StatementField, statement_fields_from_v01},
-	},
-	unix_time::current_unix_secs,
+	stack::UnservedProduct,
 };
 
 use super::sso_remote::{
@@ -234,6 +229,9 @@ impl From<SsoRemoteResponseError> for AuthorityError {
 			SsoRemoteResponseError::LocalDisconnected |
 			SsoRemoteResponseError::PeerDisconnected => Self::Disconnected,
 			SsoRemoteResponseError::ChainUnavailable(reason) => Self::ChainUnavailable { reason },
+			SsoRemoteResponseError::NotUnderstood => {
+				Self::NotSupported { reason: reason.to_string() }
+			},
 			SsoRemoteResponseError::Failure(reason) => match reason.as_str() {
 				"Rejected" | "User rejected" => Self::Rejected,
 				SSO_LOCAL_DISCONNECT_REASON | SSO_PEER_DISCONNECT_REASON => Self::Disconnected,
@@ -292,6 +290,12 @@ impl From<RawPayloadError> for AuthorityError {
 	}
 }
 
+impl From<UnservedProduct> for AuthorityError {
+	fn from(error: UnservedProduct) -> Self {
+		Self::NotSupported { reason: error.to_string() }
+	}
+}
+
 impl From<AuthorityError> for RingVrfError {
 	fn from(err: AuthorityError) -> Self {
 		match err {
@@ -299,6 +303,25 @@ impl From<AuthorityError> for RingVrfError {
 			other => RingVrfError::Unknown { reason: other.to_string() },
 		}
 	}
+}
+
+impl From<AuthorityError> for HonourError {
+	fn from(err: AuthorityError) -> Self {
+		match err {
+			AuthorityError::Rejected => Self::Declined,
+			AuthorityError::ChainUnavailable { .. } => Self::Unreachable,
+			AuthorityError::NotSupported { .. } => Self::Unsupported,
+			err => Self::HostFailure { reason: err.to_string() },
+		}
+	}
+}
+
+/// The product an Honour request is for. Fails when the transport carries no
+/// product.
+pub fn honour_caller(invocation: &AccountInvocation<'_>) -> Result<ProductId, HonourError> {
+	invocation.caller.product_id().cloned().ok_or_else(|| HonourError::HostFailure {
+		reason: "the caller is not a product".to_owned(),
+	})
 }
 
 impl From<AuthorityError> for HostAccountSignVrfError {
@@ -336,27 +359,37 @@ impl AuthorityCancelError {
 	}
 }
 
-/// Payload-signing request selected by the product API entrypoint.
+/// Payload-signing request selected by the product API entrypoint. Its
+/// product account is [`Served`], so it can only be built for a product the
+/// stack serves.
 #[derive(Clone)]
 pub enum SignPayloadAuthorityRequest {
 	/// Sign a payload with a product-derived account.
-	Product(HostSignPayloadRequest),
+	Product(Served<HostSignPayloadRequest>),
 	/// Sign a payload through the legacy-account API.
 	LegacyAccount {
 		/// Product slot-zero account that backs the validated legacy signer.
-		product_account: ProductAccountId,
+		product_account: Served<ProductAccountId>,
 		/// Original legacy-account request.
 		request: HostSignPayloadWithLegacyAccountRequest,
 	},
 }
 
-/// Raw-signing request selected by the product API entrypoint.
+/// Raw-signing request selected by the product API entrypoint. Its
+/// product account is [`Served`].
 #[derive(Clone)]
 pub enum SignRawAuthorityRequest {
 	/// Sign raw data with a product-derived account.
-	Product(HostSignRawRequest),
+	Product(Served<HostSignRawRequest>),
 	/// Sign raw data through the legacy-account API.
 	LegacyAccount {
+		/// Product slot-zero account backing the validated legacy signer.
+		product_account: Served<ProductAccountId>,
+		/// Original legacy-account request.
+		request: HostSignRawWithLegacyAccountRequest,
+	},
+	/// Sign with the active identity through the legacy-account API.
+	IdentityAccount {
 		/// Account selected by the product and validated against the session.
 		account: [u8; 32],
 		/// Original legacy-account request.
@@ -365,14 +398,15 @@ pub enum SignRawAuthorityRequest {
 }
 
 /// Transaction-creation request selected by the product API entrypoint.
+/// Its product account is [`Served`].
 #[derive(Clone)]
 pub enum CreateTransactionAuthorityRequest {
 	/// Create a transaction with a product-derived account.
-	Product(ProductAccountTxPayload),
+	Product(Served<ProductAccountTxPayload>),
 	/// Create a transaction through the legacy-account API using the product slot-zero account.
 	LegacyAccount {
 		/// Product slot-zero account that backs the validated legacy signer.
-		product_account: ProductAccountId,
+		product_account: Served<ProductAccountId>,
 		/// Original legacy-account transaction request.
 		request: LegacyAccountTxPayload,
 	},
@@ -380,18 +414,76 @@ pub enum CreateTransactionAuthorityRequest {
 	IdentityAccount(LegacyAccountTxPayload),
 }
 
-/// Whether blessed `calling_product_id` is using its own account, `owner`.
-pub fn is_blessed_owner(calling_product_id: &ProductId, owner: &ProductId) -> bool {
-	calling_product_id.has_trusted_remote_permissions() && owner == calling_product_id
+impl SignPayloadAuthorityRequest {
+	/// Canonical review for this selected signing request.
+	pub fn review(&self, caller: &AccountCaller<'_>) -> crate::platform::UserConfirmationReview {
+		use crate::platform::{SignPayloadReview, UserConfirmationReview};
+		UserConfirmationReview::SignPayload(match self {
+			Self::Product(request) => SignPayloadReview::Product {
+				calling_product_id: caller.product_id().cloned(),
+				request: Box::new(HostSignPayloadRequest::clone(request)),
+			},
+			Self::LegacyAccount { product_account, request } => SignPayloadReview::LegacyAccount {
+				account: ProductAccountId::clone(product_account),
+				request: Box::new(request.clone()),
+			},
+		})
+	}
 }
 
-/// Whether this product account can sign without confirmation.
-#[derive(Clone, PartialEq, Eq)]
-pub enum AutoSigningGrant {
-	/// The authority holds the signing keys and needs no prompt.
-	Active,
-	/// User consent is required.
-	Absent,
+impl SignRawAuthorityRequest {
+	/// Canonical review, including the original legacy request and watermark.
+	pub fn review(
+		&self,
+		caller: &AccountCaller<'_>,
+		watermarked: bool,
+	) -> crate::platform::UserConfirmationReview {
+		use crate::platform::{LegacySigningAccount, SignRawReview, UserConfirmationReview};
+		UserConfirmationReview::SignRaw(match self {
+			Self::Product(request) => SignRawReview::Product {
+				calling_product_id: caller.product_id().cloned(),
+				request: HostSignRawRequest::clone(request),
+				watermarked,
+			},
+			Self::LegacyAccount { product_account, request } => SignRawReview::LegacyAccount {
+				account: LegacySigningAccount::Product(ProductAccountId::clone(product_account)),
+				request: request.clone(),
+				watermarked,
+			},
+			Self::IdentityAccount { request, .. } => SignRawReview::LegacyAccount {
+				account: LegacySigningAccount::Identity,
+				request: request.clone(),
+				watermarked,
+			},
+		})
+	}
+}
+
+impl CreateTransactionAuthorityRequest {
+	/// Canonical review for a transaction, including resolved contact data.
+	pub fn review(&self, caller: &AccountCaller<'_>) -> crate::platform::UserConfirmationReview {
+		use crate::platform::{
+			CreateTransactionReview, LegacySigningAccount, UserConfirmationReview,
+		};
+		UserConfirmationReview::CreateTransaction(match self {
+			Self::Product(payload) => CreateTransactionReview::Product {
+				calling_product_id: caller.product_id().cloned(),
+				payload: ProductAccountTxPayload::clone(payload),
+			},
+			Self::LegacyAccount { product_account, request } => {
+				CreateTransactionReview::LegacyAccount {
+					account: LegacySigningAccount::Product(ProductAccountId::clone(
+						product_account,
+					)),
+					payload: request.clone(),
+				}
+			},
+			Self::IdentityAccount(payload) => CreateTransactionReview::LegacyAccount {
+				account: LegacySigningAccount::Identity,
+				payload: payload.clone(),
+			},
+		})
+	}
 }
 
 /// Statement-store allowance signing material held by the authority layer.
@@ -478,6 +570,24 @@ pub enum AccountGrantOutcome {
 	},
 }
 
+/// Where a product's public subtree comes from.
+pub enum SubtreeResolution<'a> {
+	/// The holder derived it without asking anyone.
+	Known([u8; 32]),
+	/// A request to the account holder, sent only when awaited.
+	Ask(futures::future::BoxFuture<'a, Result<[u8; 32], AuthorityError>>),
+}
+
+impl SubtreeResolution<'_> {
+	/// The subtree, asking the account holder when it is not known.
+	pub async fn resolve(self) -> Result<[u8; 32], AuthorityError> {
+		match self {
+			Self::Known(public_key) => Ok(public_key),
+			Self::Ask(request) => request.await,
+		}
+	}
+}
+
 /// How a host keeps the grants its account holder issues.
 #[derive(PartialEq)]
 pub enum GrantKeeping {
@@ -490,16 +600,34 @@ pub enum GrantKeeping {
 /// Wallet account operations bound to a selected session.
 #[async_trait::async_trait]
 pub trait AccountHolder: Send + Sync + 'static {
-	/// How the host keeps the grants this holder issues.
-	const GRANT_KEEPING: GrantKeeping;
-
 	/// Current account-authority session, if connected.
 	fn current_session(&self) -> Option<AuthoritySession>;
 
-	/// Reject replacement of the originally selected wallet or paired channel.
-	fn require_current_session(&self, session: &AuthoritySession) -> Result<(), AuthorityError>;
+	/// The session this holder's operations run under, which the host keeps
+	/// its grants by.
+	fn session_state(&self) -> std::sync::Arc<SessionState>;
 
-	/// Lazily issue the ordered grants of an explicit request the caller confirmed.
+	/// The selected session, still current.
+	///
+	/// Fails `Disconnected` once the originally selected wallet or paired
+	/// channel is replaced.
+	fn require_current_session(
+		&self,
+		session: &AuthoritySession,
+	) -> Result<SessionInfo, AuthorityError>;
+
+	/// This device's X25519 encryption secret, the key behind
+	/// [`crate::platform::SessionUiInfo::device_enc_public_key`] that the
+	/// user's other devices and contacts encrypt to.
+	///
+	/// `None` when the holder has no key for this device yet, such as a paired
+	/// host before pairing.
+	async fn device_encryption_secret(&self) -> Result<Option<[u8; 32]>, AuthorityError>;
+
+	/// Issue the grants of an explicit request the caller confirmed.
+	///
+	/// The stream yields their outcomes in request order. A holder that issues
+	/// grants one at a time issues each as the stream is polled.
 	async fn allocate_grants<'a>(
 		&'a self,
 		invocation: AccountInvocation<'a>,
@@ -519,11 +647,11 @@ pub trait AccountHolder: Send + Sync + 'static {
 	) -> Result<AccountGrant, AuthorityError>;
 
 	/// Resolve the public hard subtree under the selected account holder.
-	async fn product_subtree_public_key(
-		&self,
-		invocation: AccountInvocation<'_>,
-		product_id: &ProductId,
-	) -> Result<[u8; 32], AuthorityError>;
+	async fn product_subtree_public_key<'a>(
+		&'a self,
+		invocation: AccountInvocation<'a>,
+		product_id: &'a ProductId,
+	) -> Result<SubtreeResolution<'a>, AuthorityError>;
 
 	/// Sign an RFC-0023 Merlin transcript with a product account.
 	async fn sign_vrf(
@@ -567,7 +695,7 @@ pub trait AccountHolder: Send + Sync + 'static {
 	async fn account_alias(
 		&self,
 		invocation: AccountInvocation<'_>,
-		request: HostAccountGetAliasRequest,
+		request: Served<HostAccountGetAliasRequest>,
 	) -> Result<HostAccountGetAliasResponse, RingVrfError>;
 
 	/// Create a ring-VRF proof bound to a context and message.
@@ -577,7 +705,7 @@ pub trait AccountHolder: Send + Sync + 'static {
 	async fn create_proof(
 		&self,
 		invocation: AccountInvocation<'_>,
-		request: HostAccountCreateProofRequest,
+		request: Served<HostAccountCreateProofRequest>,
 	) -> Result<HostAccountCreateProofResponse, RingVrfError>;
 
 	/// Register a ring-VRF key owned by the calling product and record it in
@@ -588,19 +716,52 @@ pub trait AccountHolder: Send + Sync + 'static {
 		request: HostAccountRegisterRingVrfKeyRequest,
 	) -> Result<HostAccountRegisterRingVrfKeyResponse, RingVrfError>;
 
+	/// Record a key the host derived from the calling product's kept
+	/// AutoSigning key, so the holder stays the only writer of registered
+	/// keys. The host itself writes only its provider choice.
+	async fn record_ring_vrf_key(
+		&self,
+		invocation: AccountInvocation<'_>,
+		request: HostAccountRegisterRingVrfKeyRequest,
+		public_key: [u8; 32],
+	) -> Result<(), RingVrfError>;
+
 	/// List an owner's registered ring-VRF keys, keeping the registry this host reads current.
 	async fn list_ring_vrf_keys(
 		&self,
 		invocation: AccountInvocation<'_>,
-		request: HostAccountListRingVrfKeysRequest,
+		request: Served<HostAccountListRingVrfKeysRequest>,
 	) -> Result<HostAccountListRingVrfKeysResponse, RingVrfError>;
 
 	/// Sign bytes directly with a registered ring-VRF key.
 	async fn ring_vrf_sign(
 		&self,
 		invocation: AccountInvocation<'_>,
-		request: HostAccountRingVrfSignRequest,
+		request: Served<HostAccountRingVrfSignRequest>,
 	) -> Result<HostAccountRingVrfSignResponse, RingVrfError>;
+
+	/// Submit the user's Honour vote or clear with the personhood key.
+	///
+	/// The holder on the device with the key reads the user's points, shows
+	/// the sheet it builds from them through `prompt`, then registers the
+	/// transaction with the durable engine. A user who declines yields
+	/// [`HonourError::Declined`]. A paired holder forwards the request and
+	/// does not use `prompt`. `invocation.call` carries no timeout: the
+	/// caller cancels it at its deadline, so a paired phone closes the sheet.
+	async fn honour(
+		&self,
+		invocation: AccountInvocation<'_>,
+		operation: HonourOperation,
+		prompt: &ReviewPrompt<'_>,
+	) -> Result<(), HonourError>;
+
+	/// The status of the caller's latest Honour vote or clear on the subject
+	/// in `query`.
+	async fn honour_status(
+		&self,
+		invocation: AccountInvocation<'_>,
+		query: HonourStatusQuery,
+	) -> HonourStatusResponse;
 
 	/// Sign exact statement-store proof bytes with a product-derived account.
 	async fn sign_statement_store_product_payload(
@@ -620,293 +781,48 @@ pub trait AccountHolder: Send + Sync + 'static {
 
 	/// Mint and resolve contact handles under the session's root entropy source.
 	///
-	/// Handles match across products and host roles. The key stays inside
-	/// `ContactHandles`, so no product can recover contacts by hashing
-	/// candidate accounts.
-	fn contact_handles(
+	/// The handle key of `product_id`, alike on both host roles. No product
+	/// receives it, so none can recover contacts by hashing candidate accounts.
+	fn contact_handle_key(
 		&self,
 		session: &AuthoritySession,
-	) -> Result<super::contacts::ContactHandles, AuthorityError>;
+		product_id: &ProductId,
+	) -> Result<super::contacts::ContactHandleKey, AuthorityError>;
 }
 
-/// Host account authority used by product runtimes.
-#[async_trait::async_trait]
-pub trait ProductAuthority: Send + Sync {
-	/// Current account-authority session, if connected.
-	fn current_session(&self) -> Option<AuthoritySession>;
-
-	/// This runtime's account-access decisions and operation reviews.
-	fn consent(&self) -> &ProductConsent;
-
-	/// Seed a product subtree for authority tests.
-	#[cfg(test)]
-	fn cache_product_subtree_for_test(
-		&self,
-		_session: &SessionInfo,
-		_product_id: &ProductId,
-		_public_key: [u8; 32],
-	) {
-	}
-
-	/// Resolve the public key for a product's hard subtree.
-	async fn product_subtree_public_key(
-		&self,
-		cx: &CallContext,
-		session: &AuthoritySession,
-		product_id: &ProductId,
-	) -> Result<[u8; 32], AuthorityError>;
-
-	/// Whether subtree resolution needs SSO and host consent.
-	async fn subtree_resolution_reaches_account_holder(
-		&self,
-		session: &AuthoritySession,
-		product_id: &ProductId,
-	) -> bool;
-
-	/// Whether this product account can sign without confirmation.
-	async fn auto_signing_status(
-		&self,
-		session: &AuthoritySession,
-		calling_product_id: &ProductId,
-		account: &ProductAccountId,
-	) -> Result<AutoSigningGrant, AuthorityError>;
-
-	/// Sign an RFC-0023 Merlin transcript with a product account.
-	async fn sign_vrf(
-		&self,
-		cx: &CallContext,
-		session: &AuthoritySession,
-		calling_product_id: &ProductId,
-		request: HostAccountSignVrfRequest,
-	) -> Result<VrfSignature, AuthorityError>;
-
-	/// Sign a SCALE transaction payload for a product account.
-	///
-	/// Bind the caller to the account before local signing; `None` denotes an SSO relay.
-	async fn sign_payload(
-		&self,
-		cx: &CallContext,
-		session: &AuthoritySession,
-		calling_product_id: Option<&ProductId>,
-		request: SignPayloadAuthorityRequest,
-	) -> Result<HostSignPayloadResponse, AuthorityError>;
-
-	/// Sign arbitrary bytes for a product account.
-	///
-	/// Uses the same caller binding as [`ProductAuthority::sign_payload`].
-	async fn sign_raw(
-		&self,
-		cx: &CallContext,
-		session: &AuthoritySession,
-		calling_product_id: Option<&ProductId>,
-		request: SignRawAuthorityRequest,
-		watermarked: bool,
-	) -> Result<HostSignPayloadResponse, AuthorityError>;
-
-	/// Build a transaction for a product account, signed unless the request
-	/// supplies its own V5 `VerifyMultiSignature` extension.
-	/// Uses the same caller binding as [`ProductAuthority::sign_payload`].
-	async fn create_transaction(
-		&self,
-		cx: &CallContext,
-		session: &AuthoritySession,
-		calling_product_id: Option<&ProductId>,
-		request: CreateTransactionAuthorityRequest,
-	) -> Result<HostCreateTransactionResponse, AuthorityError>;
-
-	/// Derive a product-scoped contextual alias for an explicit registered key.
-	///
-	/// The Account Holder resolves `key_handle` from the registry and derives
-	/// the alias bound to `context`; `create_proof` derives the same alias.
-	async fn account_alias(
-		&self,
-		cx: &CallContext,
-		session: &AuthoritySession,
-		request: ProductRequest<HostAccountGetAliasRequest>,
-	) -> Result<HostAccountGetAliasResponse, RingVrfError>;
-
-	/// Create a ring-VRF proof bound to a context and message.
-	///
-	/// Uses the request's explicit registered key, so the returned
-	/// `contextual_alias` matches `account_alias` for the same inputs.
-	async fn create_proof(
-		&self,
-		cx: &CallContext,
-		session: &AuthoritySession,
-		request: ProductRequest<HostAccountCreateProofRequest>,
-	) -> Result<HostAccountCreateProofResponse, RingVrfError>;
-
-	/// Register a ring-VRF key owned by the calling product.
-	async fn register_ring_vrf_key(
-		&self,
-		cx: &CallContext,
-		session: &AuthoritySession,
-		request: ProductRequest<HostAccountRegisterRingVrfKeyRequest>,
-	) -> Result<HostAccountRegisterRingVrfKeyResponse, RingVrfError>;
-
-	/// List registered ring-VRF keys.
-	async fn list_ring_vrf_keys(
-		&self,
-		cx: &CallContext,
-		session: &AuthoritySession,
-		request: ProductRequest<HostAccountListRingVrfKeysRequest>,
-	) -> Result<HostAccountListRingVrfKeysResponse, RingVrfError>;
-
-	/// Sign bytes directly with a registered ring-VRF key.
-	async fn ring_vrf_sign(
-		&self,
-		cx: &CallContext,
-		session: &AuthoritySession,
-		request: ProductRequest<HostAccountRingVrfSignRequest>,
-	) -> Result<HostAccountRingVrfSignResponse, RingVrfError>;
-
-	/// Revision of this host's kept grants.
-	///
-	/// Read before a review, it lets a product reset during the review discard
-	/// the grants it confirmed.
-	fn grant_revision(&self) -> u64;
-
-	/// Ask the account authority to allocate product-scoped resources.
-	///
-	/// The grants are kept only while this host's grants are still at
-	/// `grant_revision`.
-	async fn allocate_resources(
-		&self,
-		cx: &CallContext,
-		session: &AuthoritySession,
-		grant_revision: u64,
-		product_id: &ProductId,
-		request: HostRequestResourceAllocationRequest,
-	) -> Result<HostRequestResourceAllocationResponse, AuthorityError>;
-
-	/// Return statement-store allowance key material for the calling product.
-	async fn statement_store_allowance_key(
-		&self,
-		cx: &CallContext,
-		session: &AuthoritySession,
-		product_id: &ProductId,
-	) -> Result<StatementStoreAllowanceKey, AuthorityError>;
-
-	/// Forget the cached key only if it matches `public_key`, preserving any
-	/// replacement. Hosts without a local cache use the no-op default.
-	fn forget_statement_store_allowance_key(&self, _product_id: &ProductId, _public_key: [u8; 32]) {
-	}
-
-	/// Whether a preimage submission is kept in the core instead of being sent
-	/// to the Bulletin chain.
-	///
-	/// True only for a test host that answers allowances as granted without
-	/// performing them: the Bulletin allowance it hands out was never
-	/// authorized on chain, so a real `store` would always be refused.
-	#[cfg(feature = "test-host")]
-	fn submits_preimages_locally(&self) -> bool {
-		false
-	}
-
-	/// Return Bulletin allowance key material for the calling product.
-	async fn bulletin_allowance_key(
-		&self,
-		cx: &CallContext,
-		session: &AuthoritySession,
-		product_id: &ProductId,
-	) -> Result<BulletinAllowanceKey, AuthorityError>;
-
-	/// Invalidate the cached Bulletin key and increase or recreate its allowance
-	/// after a submission is rejected for an exhausted or missing allowance.
-	async fn refresh_bulletin_allowance_key(
-		&self,
-		cx: &CallContext,
-		session: &AuthoritySession,
-		product_id: &ProductId,
-	) -> Result<BulletinAllowanceKey, AuthorityError>;
-
-	/// Sign exact statement-store proof bytes with a product-derived account.
-	async fn sign_statement_store_product_payload(
-		&self,
-		cx: &CallContext,
-		session: &AuthoritySession,
-		calling_product_id: Option<&ProductId>,
-		account: ProductAccountId,
-		payload: Vec<u8>,
-	) -> Result<[u8; 64], AuthorityError>;
-
-	/// Derive product-scoped entropy for a connected session.
-	fn derive_entropy(
-		&self,
-		session: &AuthoritySession,
-		product_id: &ProductId,
-		context: &[u8],
-	) -> Result<[u8; 32], AuthorityError>;
-
-	/// Core-only root-derived key for stable contact handles across products.
-	fn contacts_handle_key(&self, session: &AuthoritySession) -> Result<[u8; 32], AuthorityError>;
-	/// Certify a core-owned endpoint with the canonical product's Index(0) key.
-	/// This private domain is never reachable through product raw signing.
-	async fn certify_media_endpoint(
-		&self,
-		cx: &CallContext,
-		session: &AuthoritySession,
-		unsigned: UnsignedAdvertisement,
-	) -> Result<[u8; 64], AuthorityError>;
-
-	/// Sign private Media transport with existing identity/session allowance.
-	/// `expires_at` is UTC seconds, not an encoded Statement Store expiry.
-	fn sign_media_statement(
-		&self,
-		session: &AuthoritySession,
-		payload: Vec<u8>,
-		topics: Vec<[u8; 32]>,
-		expires_at: u64,
-	) -> Result<Vec<u8>, AuthorityError>;
-}
-
-// Phase 1 accepts priorities on receive but sends zero for deployed V1 hosts.
-// Phase 2 can prioritize control over candidates once every receiver accepts
-// the low word; the high word remains the authenticated expiry in UTC seconds.
-const MEDIA_STATEMENT_PRIORITY: u32 = 0;
-
-/// Bound the private transport independently of the eventual network submit.
-/// No channel is set: multiple live packets on one inbox must not replace one another.
-pub(super) fn media_statement_fields(
-	payload: Vec<u8>,
-	topics: Vec<[u8; 32]>,
-	expires_at: u64,
-) -> Result<Vec<StatementField>, AuthorityError> {
-	let now = current_unix_secs();
-	let latest = now
-		.checked_add(MAX_ADVERTISEMENT_LIFETIME)
-		.and_then(|time| time.checked_add(CLOCK_SKEW))
-		.ok_or(AuthorityError::Rejected)?;
-	if payload.is_empty() ||
-		payload.len() > MAX_PACKET_BYTES ||
-		topics.is_empty() ||
-		topics.len() > 4 ||
-		expires_at <= now ||
-		expires_at > latest ||
-		expires_at > u32::MAX as u64
-	{
-		return Err(AuthorityError::Rejected);
-	}
-	statement_fields_from_v01(truapi::latest::Statement {
-		expiry: Some((expires_at << 32) | u64::from(MEDIA_STATEMENT_PRIORITY)),
-		topics,
-		data: Some(payload),
-		proof: None,
-		decryption_key: None,
-		channel: None,
-	})
-	.map_err(|_| AuthorityError::Rejected)
-}
+/// Shows a review to the user and succeeds once they confirm it. Fails with
+/// [`AuthorityError::Rejected`] when they decline.
+pub type ReviewPrompt<'a> = dyn Fn(UserConfirmationReview) -> futures::future::BoxFuture<'a, Result<(), AuthorityError>>
+	+ Send
+	+ Sync
+	+ 'a;
 
 /// Build the neutral authority-session snapshot for `session`.
 pub fn authority_session(session: &SessionInfo) -> AuthoritySession {
 	AuthoritySession::from_session_info(session, authority_session_validation_id(session))
 }
 
+/// Revalidate a pre-confirmation snapshot against the live session, returning
+/// the current [`SessionInfo`] when it still matches.
+///
+/// Both roles use this before touching key material: a snapshot taken before
+/// user confirmation must still be the current authority session when the
+/// signature or derivation happens, otherwise the request is rejected.
+pub fn require_current_session(
+	session_state: &SessionState,
+	session: &AuthoritySession,
+) -> Result<SessionInfo, AuthorityError> {
+	let current = session_state.current().ok_or(AuthorityError::Disconnected)?;
+	if authority_session_validation_id(&current) == session.validation_id {
+		Ok(current)
+	} else {
+		Err(AuthorityError::Disconnected)
+	}
+}
+
 /// Opaque token identifying which concrete session a snapshot was taken from.
 pub fn authority_session_validation_id(session: &SessionInfo) -> Vec<u8> {
-	// Leave room for the owning authority's eight-byte activation generation.
-	let mut id = Vec::with_capacity(75);
+	let mut id = Vec::with_capacity(67);
 	if let Some(sso) = &session.sso {
 		id.extend_from_slice(b"sso");
 		id.extend_from_slice(&sso.session_id_own);
@@ -919,28 +835,4 @@ pub fn authority_session_validation_id(session: &SessionInfo) -> Vec<u8> {
 }
 
 #[cfg(test)]
-mod tests {
-	use super::*;
-
-	/// An SSO answer is only a string, so a chain the signing host could not
-	/// reach must survive the trip to reach the product as `ChainUnavailable`,
-	/// while every other failure reads back as it was sent.
-	#[test]
-	fn a_signing_host_failure_keeps_its_kind_through_the_sso_answer() {
-		let failures = [
-			AuthorityError::ChainUnavailable {
-				reason: "cannot select a metadata block".to_string(),
-			},
-			AuthorityError::Rejected,
-			AuthorityError::Unknown { reason: "the payload did not decode".to_string() },
-		];
-
-		let relayed: Vec<AuthorityError> = failures
-			.iter()
-			.cloned()
-			.map(|failure| SsoRemoteResponseError::Failure(failure.into_sso_reason()).into())
-			.collect();
-
-		assert_eq!(relayed, failures);
-	}
-}
+mod tests;
