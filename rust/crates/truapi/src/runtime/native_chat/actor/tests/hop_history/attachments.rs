@@ -102,15 +102,20 @@ async fn authorize_upload(platform: &StubPlatform) {
 		crate::product_id::ProductId::for_test(PRODUCT),
 		crate::platform::ExecutableKind::Worker,
 	);
-	crate::host_internal::permissions::PermissionsService::new(platform, platform, &product)
-		.set_authorization_status(
-			&PermissionAuthorizationRequest::Remote(RemotePermissionRequest {
-				permission: RemotePermission::PreimageSubmit,
-			}),
-			PermissionAuthorizationStatus::Authorized,
-		)
-		.await
-		.unwrap();
+	crate::host_internal::permissions::PermissionsService::new(
+		platform,
+		platform,
+		&product,
+		&crate::test_support::dot_test_stack(),
+	)
+	.set_authorization_status(
+		&PermissionAuthorizationRequest::Remote(RemotePermissionRequest {
+			permission: RemotePermission::PreimageSubmit,
+		}),
+		PermissionAuthorizationStatus::Authorized,
+	)
+	.await
+	.unwrap();
 }
 
 #[test]

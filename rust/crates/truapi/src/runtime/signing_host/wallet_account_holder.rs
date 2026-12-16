@@ -6,21 +6,28 @@ mod allowance_renewal;
 #[cfg(not(target_arch = "wasm32"))]
 mod data_store;
 #[cfg(not(target_arch = "wasm32"))]
+mod honour;
+#[cfg(not(target_arch = "wasm32"))]
 mod item_key_range;
 mod local_identity;
+mod media;
 mod pairing;
-pub use local_identity::{LocalIdentity, LocalIdentityContext};
+#[cfg(not(target_arch = "wasm32"))]
+mod pgas_claim;
 #[cfg(test)]
 mod tests;
+mod undelivered_grants;
 mod wallet_allowances;
 
-#[cfg(any(test, not(target_arch = "wasm32")))]
+pub use local_identity::{LocalIdentity, LocalIdentityContext};
+
 pub use allowance_renewal::StatementRenewalTarget;
 #[cfg(not(target_arch = "wasm32"))]
 pub use allowance_renewal::{StatementRenewalError, TrackedStatementRenewalTarget};
+pub use undelivered_grants::{UndeliveredGrant, UndeliveredGrantKind};
 
-use std::sync::{Arc, Mutex};
-use truapi::latest::ProductAccountId;
+use std::sync::{Arc, Mutex, Weak};
+use truapi::{CallContext, latest::ProductAccountId};
 use zeroize::Zeroizing;
 
 use super::ring_vrf::RingResolver;
@@ -39,26 +46,35 @@ use crate::{
 		authority::{
 			AccountHolder, AuthorityError, AuthoritySession, authority_session_validation_id,
 		},
+		authority_cancellation_error,
 		contacts::ContactHandleKey,
 		product_consent::ProductConsent,
 		ring_vrf_registry::RingVrfRegistryStore,
+		served::{NamesProducts, Served, serve},
 		statement_allowance::{
 			PersonhoodSigner, StatementAllowanceError, collection::PersonhoodCollection, proof,
 			ring::RingParams,
 		},
 		vrf::{self, Vrf},
 	},
+	stack::Stack,
 };
 
 /// RFC-0022 domain for the responder's persistent SSO X25519 key.
 const SSO_ENCRYPTION_DOMAIN: &[u8] = b"sso";
 
 /// Owns the active wallet session and its zeroizable entropy.
+///
+/// Always held in an [`Arc`]: an allowance registration runs on a task of its
+/// own that outlives the request, and that task holds the wallet through
+/// `this`.
 pub struct WalletAccountHolder {
+	this: Weak<Self>,
 	services: Arc<RuntimeServices>,
 	ring_resolver: Arc<dyn RingResolver>,
 	ring_vrf_registry: Arc<RingVrfRegistryStore>,
 	renewal: allowance_renewal::RenewalState,
+	undelivered: undelivered_grants::UndeliveredGrantsState,
 	/// Unchecked grants and withheld resources for test-host suites. Compiled
 	/// only into a build carrying `test-host`, which is off by default and which
 	/// neither the production browser bundle nor a released native host
@@ -73,6 +89,21 @@ pub struct WalletAccountHolder {
 	/// otherwise each generate a secret and persist it, leaving peers
 	/// addressing an overwritten key.
 	device_encryption_secret: futures::lock::Mutex<Option<[u8; 32]>>,
+	/// Locked by each Honour vote or clear from reading the votes in progress
+	/// until its transaction is registered, so two of them never pick the
+	/// same point.
+	#[cfg(not(target_arch = "wasm32"))]
+	honour_submissions: futures::lock::Mutex<()>,
+	/// Locked by each Honour vote or clear from the user's confirmation until
+	/// its transaction is registered, so a status read reports the confirmed
+	/// one rather than the one before it.
+	#[cfg(not(target_arch = "wasm32"))]
+	honour_registrations: futures::lock::Mutex<()>,
+	/// How long an Honour vote or clear may take from the user's
+	/// confirmation until its transaction is built, before it fails with
+	/// `Unreachable`.
+	#[cfg(not(target_arch = "wasm32"))]
+	honour_registration_timeout: Mutex<core::time::Duration>,
 }
 
 #[derive(Default)]
@@ -107,6 +138,29 @@ impl WalletState {
 	}
 }
 
+/// The wallet activation, product revision and caller waiting for one allocation.
+#[derive(Clone, Copy)]
+pub(super) struct ProductAllocation<'a> {
+	session: &'a AuthoritySession,
+	product_id: &'a ProductId,
+	revision: u64,
+	call: &'a CallContext,
+}
+
+impl ProductAllocation<'_> {
+	fn require_revision(&self, wallet: &WalletAccountHolder) -> Result<(), AuthorityError> {
+		wallet.require_product_revision(self.session, self.product_id, self.revision)
+	}
+
+	fn require_current(&self, wallet: &WalletAccountHolder) -> Result<(), AuthorityError> {
+		self.require_revision(wallet)?;
+		if let Some(reason) = self.call.cancel().reason() {
+			return Err(authority_cancellation_error(self.call, reason));
+		}
+		Ok(())
+	}
+}
+
 /// Proves personhood with the reserved `peopl.<suffix>` keys of the wallet a
 /// call began under.
 ///
@@ -116,15 +170,13 @@ struct WalletPersonhoodSigner<'a> {
 	wallet: &'a WalletAccountHolder,
 	session: &'a AuthoritySession,
 	vrf: Vrf,
-	product: Option<(ProductId, u64)>,
+	allocation: Option<ProductAllocation<'a>>,
 }
 
 impl WalletPersonhoodSigner<'_> {
 	fn require_current(&self) -> Result<(), AuthorityError> {
-		match &self.product {
-			Some((product, revision)) => {
-				self.wallet.require_product_revision(self.session, product, *revision)
-			},
+		match self.allocation {
+			Some(allocation) => allocation.require_current(self.wallet),
 			None => self.wallet.require_current_session(self.session).map(drop),
 		}
 	}
@@ -150,6 +202,10 @@ impl WalletPersonhoodSigner<'_> {
 }
 
 impl PersonhoodSigner for WalletPersonhoodSigner<'_> {
+	fn require_submission_authority(&self) -> Result<(), StatementAllowanceError> {
+		Ok(self.require_current()?)
+	}
+
 	fn key_count(&self, collection: PersonhoodCollection) -> usize {
 		if collection == PersonhoodCollection::LitePeople &&
 			self.wallet.network_suffix() != "dot" &&
@@ -195,20 +251,46 @@ impl PersonhoodSigner for WalletPersonhoodSigner<'_> {
 		context: &[u8],
 		message: &[u8],
 	) -> Result<Vec<u8>, StatementAllowanceError> {
+		self.prove_with_entropy(ring, |domain, entropy| {
+			proof::ring_vrf_proof(&self.vrf, domain, entropy, &ring.members, context, message)
+		})
+	}
+
+	fn prove_multi_context(
+		&self,
+		ring: &RingParams,
+		contexts: &[[u8; 32]],
+		message: &[u8],
+	) -> Result<Vec<u8>, StatementAllowanceError> {
+		self.prove_with_entropy(ring, |domain, entropy| {
+			proof::ring_vrf_multi_context_proof(
+				&self.vrf,
+				domain,
+				entropy,
+				&ring.members,
+				contexts,
+				message,
+			)
+		})
+	}
+}
+
+impl WalletPersonhoodSigner<'_> {
+	/// The proof `prove` builds from the personhood entropy of `ring`'s
+	/// collection and the ring's domain. Fails when the session ends during
+	/// the proof.
+	fn prove_with_entropy(
+		&self,
+		ring: &RingParams,
+		prove: impl FnOnce(u32, &[u8; 32]) -> Result<Vec<u8>, StatementAllowanceError>,
+	) -> Result<Vec<u8>, StatementAllowanceError> {
 		self.require_current()?;
 		// The proof takes long enough that holding the wallet lock through it
 		// would stall every signing call, lock and wallet switch.
 		let entropy = self.wallet.with_keys::<_, AuthorityError>(self.session, |keys| {
 			self.entropy(keys, ring.collection, ring.key_index)
 		})?;
-		let proof = proof::ring_vrf_proof(
-			&self.vrf,
-			proof::domain_for_ring_exponent(ring.exponent)?,
-			&entropy,
-			&ring.members,
-			context,
-			message,
-		)?;
+		let proof = prove(proof::domain_for_ring_exponent(ring.exponent)?, &entropy)?;
 		self.require_current()?;
 		Ok(proof)
 	}
@@ -228,19 +310,43 @@ impl WalletAccountHolder {
 		consent: Arc<ProductConsent>,
 		ring_resolver: Arc<dyn RingResolver>,
 		ring_vrf_registry: Arc<RingVrfRegistryStore>,
-	) -> Self {
-		Self {
+	) -> Arc<Self> {
+		Arc::new_cyclic(|this| Self {
+			this: this.clone(),
 			services,
 			ring_resolver,
 			ring_vrf_registry,
 			renewal: allowance_renewal::RenewalState::default(),
+			undelivered: undelivered_grants::UndeliveredGrantsState::default(),
 			#[cfg(feature = "test-host")]
 			resource_controls: Default::default(),
 			consent,
 			lifecycle: Mutex::new(WalletState::default()),
 			session_state: SessionState::new(),
 			device_encryption_secret: futures::lock::Mutex::new(None),
-		}
+			#[cfg(not(target_arch = "wasm32"))]
+			honour_submissions: futures::lock::Mutex::new(()),
+			#[cfg(not(target_arch = "wasm32"))]
+			honour_registrations: futures::lock::Mutex::new(()),
+			#[cfg(not(target_arch = "wasm32"))]
+			honour_registration_timeout: Mutex::new(honour::HONOUR_REGISTRATION_TIMEOUT),
+		})
+	}
+
+	/// This wallet, for a task that outlives the call that started it.
+	///
+	/// `None` once the host has dropped the wallet, in which case nothing
+	/// should be started on its behalf.
+	fn shared(&self) -> Option<Arc<Self>> {
+		self.this.upgrade()
+	}
+
+	/// `value` as [`Served`], naming each product by the id the stack serves
+	/// it under. For a paired host's request, which does not pass through a
+	/// product connection. The peer may be a host that is not built on this
+	/// core and names a product under `dot`, as a product does.
+	pub fn serve<T: NamesProducts>(&self, value: T) -> Result<Served<T>, AuthorityError> {
+		Ok(serve(self.services.stack(), value)?)
 	}
 
 	/// This install's X25519 encryption secret, which contacts encrypt to and
@@ -286,19 +392,27 @@ impl WalletAccountHolder {
 	) -> Result<WalletPersonhoodSigner<'a>, StatementAllowanceError> {
 		let vrf = vrf::load().await.map_err(proof::vrf_error)?;
 		self.require_current_session(session)?;
-		Ok(WalletPersonhoodSigner { wallet: self, session, vrf, product: None })
+		Ok(WalletPersonhoodSigner { wallet: self, session, vrf, allocation: None })
 	}
 
 	async fn product_personhood_signer<'a>(
 		&'a self,
-		session: &'a AuthoritySession,
-		product_id: &ProductId,
-		revision: u64,
+		allocation: ProductAllocation<'a>,
 	) -> Result<WalletPersonhoodSigner<'a>, StatementAllowanceError> {
-		let mut signer = self.personhood_signer(session).await?;
-		self.require_product_revision(session, product_id, revision)?;
-		signer.product = Some((product_id.clone(), revision));
+		let mut signer = self.personhood_signer(allocation.session).await?;
+		allocation.require_current(self)?;
+		signer.allocation = Some(allocation);
 		Ok(signer)
+	}
+
+	pub(super) fn product_allocation<'a>(
+		&self,
+		session: &'a AuthoritySession,
+		product_id: &'a ProductId,
+		call: &'a CallContext,
+	) -> Result<ProductAllocation<'a>, AuthorityError> {
+		let revision = self.product_revision(session, product_id)?;
+		Ok(ProductAllocation { session, product_id, revision, call })
 	}
 
 	pub(super) fn revoke_product(&self, product_id: &ProductId) {
@@ -375,7 +489,7 @@ impl WalletAccountHolder {
 		entropy: RootEntropy,
 		lite_username: Option<String>,
 	) -> Result<PreparedWalletActivation, AuthorityError> {
-		let keys = WalletKeys::new(entropy, self.services.stack().tld().to_string());
+		let keys = WalletKeys::new(entropy, self.services.stack().clone());
 		let public_key = keys.root_public_key()?;
 		let identity_account_id = keys.identity_keypair()?.public.to_bytes();
 		let identity_chat_private_key = keys.entropy.derive_identity_chat_private_key();
@@ -459,6 +573,18 @@ impl WalletAccountHolder {
 		})
 	}
 
+	/// The signer of the product account `origin` names. Fails without a
+	/// session, or for a product the stack does not serve.
+	pub fn product_signer(
+		&self,
+		origin: &ProductAccountId,
+	) -> Result<Sr25519Signer, AuthorityError> {
+		self.with_installed_keys(|keys| {
+			let keypair = keys.product_keypair(origin)?;
+			Ok(Sr25519Signer::from_keypair(&keypair))
+		})
+	}
+
 	/// Derive the item secrets for `slots`.
 	pub fn item_secrets(
 		&self,
@@ -478,22 +604,34 @@ impl WalletAccountHolder {
 struct WalletKeys {
 	/// Shared, not copied, with the native Chat engine of this activation.
 	entropy: Arc<RootEntropy>,
-	network_suffix: String,
+	stack: Stack,
 }
 
 impl WalletKeys {
-	fn new(entropy: RootEntropy, network_suffix: String) -> Self {
-		Self { entropy: Arc::new(entropy), network_suffix }
+	fn new(entropy: RootEntropy, stack: Stack) -> Self {
+		Self { entropy: Arc::new(entropy), stack }
 	}
 
 	fn root_public_key(&self) -> Result<[u8; 32], ProductAccountError> {
 		self.entropy.derive_root_keypair().map(|root| root.public.to_bytes())
 	}
 
+	/// Refuses an id the stack serves no product under, a `dot` name on a
+	/// stack with another TLD included: the stack serves that product under
+	/// its own TLD, and no key may derive under the Polkadot id. Every key
+	/// derivation keyed by a product id calls it first, so a paired host's
+	/// request and a stored renewal target, which reaches the wallet without
+	/// a request, are checked as well. The contact handle key does not, since
+	/// only a connection's own product reaches it.
+	fn require_served(&self, product_id: &ProductId) -> Result<(), AuthorityError> {
+		Ok(self.stack.require_served(product_id)?)
+	}
+
 	fn product_subtree_keypair(
 		&self,
 		product_id: &ProductId,
 	) -> Result<schnorrkel::Keypair, AuthorityError> {
+		self.require_served(product_id)?;
 		Ok(self.entropy.derive_product_subtree_keypair(product_id)?)
 	}
 
@@ -504,6 +642,7 @@ impl WalletKeys {
 		&self,
 		account: &ProductAccountId,
 	) -> Result<schnorrkel::Keypair, AuthorityError> {
+		self.require_served(&account.dot_ns_identifier)?;
 		Ok(self.entropy.derive_product_keypair(
 			&account.dot_ns_identifier,
 			derivation_index_bytes(&account.derivation_index),
@@ -511,7 +650,7 @@ impl WalletKeys {
 	}
 
 	fn identity_keypair(&self) -> Result<schnorrkel::Keypair, AuthorityError> {
-		Ok(self.entropy.derive_identity_keypair(&self.network_suffix)?)
+		Ok(self.entropy.derive_identity_keypair(self.stack.tld())?)
 	}
 
 	fn identity_keypair_for(
@@ -533,6 +672,7 @@ impl WalletKeys {
 		&self,
 		handle: &ProductAccountId,
 	) -> Result<Zeroizing<[u8; 32]>, RingVrfError> {
+		self.require_served(&handle.dot_ns_identifier)?;
 		self.entropy
 			.derive_ring_vrf_entropy(&handle.dot_ns_identifier, &handle.derivation_index)
 			.map(Zeroizing::new)
@@ -540,16 +680,17 @@ impl WalletKeys {
 	}
 
 	fn ring_vrf_domain_entropy(&self, product_id: &ProductId) -> Result<[u8; 32], AuthorityError> {
+		self.require_served(product_id)?;
 		Ok(self.entropy.derive_ring_vrf_domain_entropy(product_id)?)
 	}
 
 	fn personhood_entropy(&self, collection: PersonhoodCollection) -> Zeroizing<[u8; 32]> {
 		Zeroizing::new(match collection {
 			PersonhoodCollection::People => {
-				self.entropy.derive_full_person_ring_vrf_entropy(&self.network_suffix)
+				self.entropy.derive_full_person_ring_vrf_entropy(self.stack.tld())
 			},
 			PersonhoodCollection::LitePeople => {
-				self.entropy.derive_lite_person_ring_vrf_entropy(&self.network_suffix)
+				self.entropy.derive_lite_person_ring_vrf_entropy(self.stack.tld())
 			},
 		})
 	}
@@ -560,6 +701,7 @@ impl WalletKeys {
 		product_id: &ProductId,
 		context: &[u8],
 	) -> Result<[u8; 32], AuthorityError> {
+		self.require_served(product_id)?;
 		self.entropy
 			.derive_product_entropy(product_id, context)
 			.map_err(|err| AuthorityError::Unknown { reason: err.to_string() })
@@ -579,26 +721,31 @@ impl WalletKeys {
 	fn statement_allowance_key(
 		&self,
 		product_id: &ProductId,
-	) -> Result<schnorrkel::Keypair, ProductAccountError> {
-		self.entropy.derive_sr25519_hard_path(&[
+	) -> Result<schnorrkel::Keypair, AuthorityError> {
+		self.require_served(product_id)?;
+		Ok(self.entropy.derive_sr25519_hard_path(&[
 			"allowance",
 			"statement-store",
 			product_id.as_str(),
-		])
+		])?)
 	}
 
 	fn bulletin_allowance_key(
 		&self,
 		product_id: &ProductId,
-	) -> Result<schnorrkel::Keypair, ProductAccountError> {
-		self.entropy
-			.derive_sr25519_hard_path(&["allowance", "bulletin", product_id.as_str()])
+	) -> Result<schnorrkel::Keypair, AuthorityError> {
+		self.require_served(product_id)?;
+		Ok(self.entropy.derive_sr25519_hard_path(&[
+			"allowance",
+			"bulletin",
+			product_id.as_str(),
+		])?)
 	}
 
 	/// The network's RFC-0028 `peopl.<suffix>` statement identity with the SSO
 	/// encryption key, and the identity chat key.
 	fn responder_identity(&self) -> Result<(ResponderIdentity, [u8; 32]), ProductAccountError> {
-		let statement = self.entropy.derive_identity_keypair(&self.network_suffix)?;
+		let statement = self.entropy.derive_identity_keypair(self.stack.tld())?;
 		let (encryption_secret_key, encryption_public_key) =
 			self.entropy.derive_x25519_keypair(SSO_ENCRYPTION_DOMAIN);
 		let identity_chat_private_key = self.entropy.derive_identity_chat_private_key();

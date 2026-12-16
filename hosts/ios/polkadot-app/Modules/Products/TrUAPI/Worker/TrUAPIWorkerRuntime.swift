@@ -1,4 +1,6 @@
 import Foundation
+import FoundationExt
+import IssueMonitoring
 import Products
 import TrUAPIHost
 
@@ -45,6 +47,8 @@ actor TrUAPIWorkerRuntime {
     func start(onEngineLost: @escaping @Sendable () -> Void) async throws {
         try checkNotDisposed()
 
+        logger.debug("Memory at product launch \(productUrl.logDescription): \(ProcessMemoryReader().read().logLine)")
+
         let bootstrap = try executionModel.startBridge()
         let scripts = try RustRuntimeScriptsFactory(bootstrapScript: bootstrap).makeScripts()
         let jsEngine = try await bootEngine(scripts: scripts, onEngineLost: onEngineLost)
@@ -66,6 +70,7 @@ actor TrUAPIWorkerRuntime {
 
         engineMonitor?.stop()
         engineMonitor = nil
+        await executionModel.media.close()
 
         let moduleBridge = moduleBridge
         self.moduleBridge = nil
@@ -95,7 +100,10 @@ actor TrUAPIWorkerRuntime {
                     execution: executionModel.execution
                 )
             )
-            await jsEngine.onTermination(onEngineLost)
+            await jsEngine.onTermination { [media = executionModel.media] in
+                media.authorityLost()
+                onEngineLost()
+            }
             try checkNotDisposed()
             try await jsEngine.initialize(with: scripts)
             guard await jsEngine.getState() == .ready else { throw ScriptExecutorError.engineInitFailed }

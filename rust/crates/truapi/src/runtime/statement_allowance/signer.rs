@@ -3,7 +3,7 @@
 use super::{
 	CollectionCandidate, StatementAllowanceError,
 	collection::PersonhoodCollection,
-	proof::{domain_for_ring_exponent, ring_vrf_proof, vrf_error},
+	proof::{domain_for_ring_exponent, ring_vrf_multi_context_proof, ring_vrf_proof, vrf_error},
 	ring::RingParams,
 	slot::SlotError,
 };
@@ -15,6 +15,11 @@ use crate::runtime::vrf::{self, Vrf};
 /// lifetime. Keep the same signer for discovery, scans and submission: selecting
 /// a ring never changes which key another operation uses.
 pub trait PersonhoodSigner: Send + Sync {
+	/// Recheck request and key authority immediately before submitting a claim.
+	fn require_submission_authority(&self) -> Result<(), StatementAllowanceError> {
+		Ok(())
+	}
+
 	/// Number of candidate keys for a collection, in primary-first order.
 	fn key_count(&self, collection: PersonhoodCollection) -> usize;
 	/// The public member used to discover a particular key's rings.
@@ -35,6 +40,14 @@ pub trait PersonhoodSigner: Send + Sync {
 		&self,
 		ring: &RingParams,
 		context: &[u8],
+		message: &[u8],
+	) -> Result<Vec<u8>, StatementAllowanceError>;
+	/// Prove membership in the selected ring with one proof over several
+	/// contexts, such as an Honour vote's subject and point.
+	fn prove_multi_context(
+		&self,
+		ring: &RingParams,
+		contexts: &[[u8; 32]],
 		message: &[u8],
 	) -> Result<Vec<u8>, StatementAllowanceError>;
 }
@@ -107,6 +120,22 @@ impl PersonhoodSigner for FixedPersonhoodSigner<'_> {
 			self.entropy(ring.collection, ring.key_index)?,
 			&ring.members,
 			context,
+			message,
+		)
+	}
+
+	fn prove_multi_context(
+		&self,
+		ring: &RingParams,
+		contexts: &[[u8; 32]],
+		message: &[u8],
+	) -> Result<Vec<u8>, StatementAllowanceError> {
+		ring_vrf_multi_context_proof(
+			&self.vrf,
+			domain_for_ring_exponent(ring.exponent)?,
+			self.entropy(ring.collection, ring.key_index)?,
+			&ring.members,
+			contexts,
 			message,
 		)
 	}

@@ -12,11 +12,11 @@ pub use crate::runtime::statement_allowance::inspection::WalletAllowanceSnapshot
 pub use local_activation::LocalActivation;
 #[cfg(not(target_arch = "wasm32"))]
 use wallet_account_holder::StatementRenewalError;
-#[cfg(any(test, not(target_arch = "wasm32")))]
-pub use wallet_account_holder::StatementRenewalTarget;
 #[cfg(not(target_arch = "wasm32"))]
 pub use wallet_account_holder::TrackedStatementRenewalTarget;
-pub use wallet_account_holder::{LocalIdentity, LocalIdentityContext, WalletAccountHolder};
+pub use wallet_account_holder::{
+	LocalIdentity, LocalIdentityContext, StatementRenewalTarget, WalletAccountHolder,
+};
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::allowances::current_unix_secs;
@@ -49,7 +49,7 @@ const TEST_NETWORK_SUFFIX: &str = "dot";
 
 /// Fallback renewal tick delay when the system clock is unusable.
 #[cfg(not(target_arch = "wasm32"))]
-const CLOCK_FAILURE_TICK_DELAY: core::time::Duration = core::time::Duration::from_secs(3_600);
+const CLOCK_FAILURE_TICK_DELAY: core::time::Duration = core::time::Duration::from_hours(1);
 
 #[cfg(test)]
 use crate::platform::Platform;
@@ -106,19 +106,24 @@ impl SigningHost {
 		coinage_instance_id: Option<u32>,
 	) -> Arc<Self> {
 		let platform = services.platform.clone();
-		let ring_vrf_registry = RingVrfRegistryStore::new(platform.clone());
-		let consent = Arc::new(ProductConsent::new(platform.clone(), services.permissions.clone()));
-		let wallet = Arc::new(WalletAccountHolder::new(
+		let ring_vrf_registry = RingVrfRegistryStore::new(platform.clone(), services.stack());
+		let consent = Arc::new(ProductConsent::new(
+			platform.clone(),
+			services.permissions.clone(),
+			services.stack().clone(),
+		));
+		let wallet = WalletAccountHolder::new(
 			services.clone(),
 			consent.clone(),
 			ring_resolver.clone(),
 			ring_vrf_registry.clone(),
-		));
+		);
 		let accounts = Arc::new(HostAccounts::new(
 			services.clone(),
 			wallet.clone(),
 			Arc::new(HostGrantStore::new(
 				platform.clone(),
+				services.stack().run(),
 				WalletAccountHolder::GRANT_KEEPING,
 				wallet.session_state(),
 			)),
@@ -423,16 +428,17 @@ impl SigningHost {
 		derivation_index: v01::DerivationIndex,
 	) -> Result<(), AuthorityError> {
 		let session = self.wallet.current_session().ok_or(AuthorityError::Disconnected)?;
+		let call = truapi::CallContext::default();
+		let allocation = self.wallet.product_allocation(&session, product_id, &call)?;
 		self.wallet
 			.allocate_smart_contract_allowance(
-				&session,
-				product_id,
+				allocation,
 				derivation_index,
 				OnExistingAllowancePolicy::Ignore,
+				None,
 			)
 			.await
-			.map_err(|error| AuthorityError::Unknown { reason: error.to_string() })?;
-		self.wallet.require_current_session(&session).map(drop)
+			.map_err(AuthorityError::from)
 	}
 }
 
@@ -695,12 +701,34 @@ impl crate::nft::ItemSigner for SigningHost {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+impl crate::product_transactions::ProductSigner for SigningHost {
+	fn product_signer(
+		&self,
+		origin: &truapi::latest::ProductAccountId,
+	) -> Result<crate::host_internal::extrinsic::Sr25519Signer, AuthorityError> {
+		self.wallet.product_signer(origin)
+	}
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl crate::nft::ItemSecrets for SigningHost {
 	fn derive_item_secrets(
 		&self,
 		slots: &[crate::nft::ItemSlot],
 	) -> Result<Vec<crate::nft::ItemSecret>, AuthorityError> {
 		self.wallet.item_secrets(slots)
+	}
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[async_trait::async_trait]
+impl crate::pgas_claims::PgasClaimBuilder for SigningHost {
+	async fn build_claim(
+		&self,
+		target: subxt::utils::AccountId32,
+		excluded: &std::collections::BTreeSet<crate::pgas_claims::ClaimSlot>,
+	) -> Result<crate::pgas_claims::BuiltClaim, crate::pgas_claims::ClaimBuildError> {
+		Ok(self.wallet.build_pgas_claim(&target.0, excluded).await?)
 	}
 }
 

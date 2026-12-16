@@ -44,6 +44,9 @@ final class FirebaseFacade {
         firebaseService.delegate = self
 
         startForegroundRefresh()
+        firebaseService.listenForAppUpdateChanges { [weak self] in
+            Task { @MainActor in self?.scheduleRemoteFetch() }
+        }
     }
 
     func set(chainRegistry registry: ChainRegistryProtocol) {
@@ -69,14 +72,6 @@ extension FirebaseFacade: RemoteConfigManaging, ChainRegistryConfiguring {
 
     func asyncWaitChainsForRemoteConfigValues() -> CompoundOperationWrapper<[RemoteChainModel]> {
         firebaseService.asyncWaitChainsForRemoteConfigValues()
-    }
-
-    func asyncWaitXcmTransfers<T: Decodable>() -> CompoundOperationWrapper<T> {
-        firebaseService.asyncWaitXcmTransfers()
-    }
-
-    func asyncWaitXcmGeneralConfig<T: Decodable>() -> CompoundOperationWrapper<T> {
-        firebaseService.asyncWaitXcmGeneralConfig()
     }
 
     func asyncWaitW3sMerchants<T: Decodable>() -> CompoundOperationWrapper<T> {

@@ -13,7 +13,7 @@ class MnemonicRevealFragment : BaseComposeFragment<MnemonicRevealViewModel>() {
 
     @Composable
     override fun Screen() {
-        SensitiveScreenEffect()
+        SensitiveScreenEffect(hideFromCapture = true)
         MnemonicRevealScreen(viewModel)
     }
 }

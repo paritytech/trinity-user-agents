@@ -3,20 +3,17 @@
 use std::collections::HashSet;
 
 use crate::platform::ProductId;
-use truapi::latest::GenericError;
+use truapi::latest::{DerivationIndex, GenericError, ProductAccountId};
 
 use super::WalletAccountHolder;
-use crate::{
-	host_logic::product_account::index_bytes,
-	runtime::{
-		authority::{AccountHolder, AuthorityError},
-		statement_allowance::{
-			inspection::{
-				AccountLabels, ActivationGuard, AllowanceSection, ProductAccounts, ReadOnlyChain,
-				WalletAllowanceSnapshot,
-			},
-			rpc::RpcClient,
+use crate::runtime::{
+	authority::{AccountHolder, AuthorityError},
+	statement_allowance::{
+		inspection::{
+			AccountLabels, ActivationGuard, AllowanceSection, ProductAccounts, ReadOnlyChain,
+			WalletAllowanceSnapshot,
 		},
+		rpc::RpcClient,
 	},
 };
 
@@ -63,24 +60,14 @@ impl WalletAccountHolder {
 				let mut products = Vec::with_capacity(validated_products.len());
 				for product_id in &validated_products {
 					let pgas = keys
-						.entropy
-						.derive_product_keypair(product_id, index_bytes(0))?
+						.product_keypair(&ProductAccountId {
+							dot_ns_identifier: product_id.clone(),
+							derivation_index: DerivationIndex::Index(0),
+						})?
 						.public
 						.to_bytes();
-					let bulletin = keys
-						.entropy
-						.derive_sr25519_hard_path(&["allowance", "bulletin", product_id.as_str()])?
-						.public
-						.to_bytes();
-					let statement = keys
-						.entropy
-						.derive_sr25519_hard_path(&[
-							"allowance",
-							"statement-store",
-							product_id.as_str(),
-						])?
-						.public
-						.to_bytes();
+					let bulletin = keys.bulletin_allowance_key(product_id)?.public.to_bytes();
+					let statement = keys.statement_allowance_key(product_id)?.public.to_bytes();
 					known_labels.insert(
 						statement,
 						(Some(product_id.to_string()), format!("Product: {product_id}")),

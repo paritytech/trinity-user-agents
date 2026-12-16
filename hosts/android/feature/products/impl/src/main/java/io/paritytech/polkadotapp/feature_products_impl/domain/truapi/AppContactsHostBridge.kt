@@ -20,72 +20,60 @@ import uniffi.truapi.ProductId
 import javax.inject.Inject
 
 /**
- * Resolves the contact handles a transaction names back to accounts, draws the
- * picker, and lists contact usernames. No account leaves the host: the core
- * asks about handles, a product gets 32 bytes for the one person the user
- * picked, and the game product gets usernames only.
+ * Resolves private contact handles, draws the picker and lists game usernames.
  *
- * The lookup runs inline on the core's dispatcher thread, so it answers from
- * the latest contact snapshot and a handle index kept per handle key: a map
- * read, not a store query. Only before the first snapshot does it query.
+ * Answers from the latest contact snapshot. Only before the first snapshot does
+ * it query the store.
  */
 class AppContactsHostBridge @Inject constructor(
     private val directory: ContactDirectory,
     private val picks: TrUAPIContactPicks,
 ) : ContactsHostBridge {
     private val lock = Any()
-
-    /** Unblocked contacts' accounts, from the latest snapshot. */
-    private var accounts: List<ByteArray>? = null
+    private var accounts: List<AccountId>? = null
+    private val indexes = mutableMapOf<DataByteArray, Map<DataByteArray, ByteArray>>()
 
     /** Usernames of the unblocked contacts with an established chat, from the latest snapshot. */
     private var usernames: List<String>? = null
 
-    /** One index per handle key: the key differs per product, and changes with the session. */
-    private val indexes = mutableMapOf<DataByteArray, Map<DataByteArray, ByteArray>>()
-
-    /** Take the latest contacts, dropping the handle index built from the old ones. */
+    /** Take the latest contacts. */
     internal fun update(contacts: List<Contact>) = synchronized(lock) {
-        accounts = contacts.map { it.accountId.value }
+        val current = contacts.map { it.accountId }
+        if (accounts != current) {
+            accounts = current
+            indexes.clear()
+        }
         usernames = contacts.usernames()
-        indexes.clear()
     }
 
-    /**
-     * A contact's handle is BLAKE2b-256 keyed with the lookup's handle key over
-     * its account, so each current contact is hashed once and every requested
-     * handle answered from that. The core re-checks each account returned.
-     */
     override fun contacts(lookup: HostContactLookup): HostContactMatches {
-        val accountsByHandle = handleIndex(lookup.handleKey)
-        return HostContactMatches(accounts = lookup.handles.map { accountsByHandle[it.toDataByteArray()] })
+        val key = lookup.handleKey.toDataByteArray()
+        val index = handleIndex(key, lookup.handleKey)
+        return HostContactMatches(accounts = lookup.handles.map { index[it.toDataByteArray()] })
     }
 
-    private fun handleIndex(handleKey: ByteArray): Map<DataByteArray, ByteArray> {
-        val key = handleKey.toDataByteArray()
+    private fun handleIndex(key: DataByteArray, handleKey: ByteArray): Map<DataByteArray, ByteArray> {
         val snapshot = synchronized(lock) {
             indexes[key]?.let { return it }
             accounts
         }
-        val current = snapshot ?: runBlocking { directory.getContacts().map { it.accountId.value } }
-        val built = current.associateBy { contactHandle(handleKey, it).toDataByteArray() }
+        val current = snapshot ?: runBlocking { directory.getContacts().map { it.accountId } }
+        val byHandle = current.associate { account ->
+            contactHandle(handleKey, account.value).toDataByteArray() to account.value
+        }
         synchronized(lock) {
-            // Kept only if no newer snapshot landed while hashing.
-            if (accounts === snapshot) {
+            if (snapshot != null && accounts === snapshot) {
                 if (indexes.size >= MAX_HANDLE_INDEXES) indexes.clear()
-                indexes[key] = built
+                indexes[key] = byHandle
             }
         }
-        return built
+        return byHandle
     }
 
     /**
      * Opens the picker and answers with the person the user named. A contact
      * list with nobody in it answers `NoContacts` without a sheet, because a
      * picker offering no one is a dead end the user has to back out of.
-     *
-     * Resolution does not go through here: a handle minted earlier still
-     * resolves, because that goes through [contacts] alone.
      */
     override suspend fun pickContact(productId: ProductId): HostContactPick {
         val options = directory.getContacts().map { contact ->
@@ -119,28 +107,15 @@ class AppContactsHostBridge @Inject constructor(
     private fun List<Contact>.usernames(): List<String> =
         filter { it.hasEstablishedChat() }.mapNotNull { it.username?.takeIf(String::isNotEmpty) }
 
-    /**
-     * Emits whenever someone leaves the user's contacts, removed or blocked.
-     * The host passes it on to the core, which drops the contact handles it
-     * cached so a removed contact stops resolving. Collecting it also keeps
-     * this bridge's lookup snapshot current.
-     */
-    fun contactRemovals(): Flow<Unit> = directory.observeContacts()
-        .onEach(::update)
-        .contactRemovals()
+    /** Keeps the snapshot current and reports removed or blocked contacts. */
+    fun contactRemovals(): Flow<Unit> = directory.observeContacts().onEach(::update).contactRemovals()
 }
 
 private const val MAX_HANDLE_INDEXES = 16
 
-/** The handle the core knows [account] by under [handleKey]. */
 internal fun contactHandle(handleKey: ByteArray, account: ByteArray): ByteArray =
     account.blake2b256(key = handleKey)
 
-/**
- * Emits each time the set of accounts shrinks. The first list is a baseline,
- * and additions are ignored: a handle the core cached names someone who was a
- * contact when it was cached, so a newcomer cannot make it wrong.
- */
 internal fun Flow<List<Contact>>.contactRemovals(): Flow<Unit> = flow {
     var known: Set<AccountId>? = null
     collect { contacts ->

@@ -1,10 +1,14 @@
 //! TrUAPI Protocol v0.3 type definitions.
 //!
-//! Product-owned native Chat orchestration with Host-held cryptographic keys.
-//! Unchanged public metadata and errors retain their [`crate::v02`] types.
+//! The messages whose shape changed after v0.2 live here. A message the new
+//! version does not redefine keeps its [`crate::v01`] or [`crate::v02`] type in
+//! the versioned envelope, so this module stays a delta rather than a copy of
+//! the protocol.
 
 mod account;
 mod profile;
+mod transaction;
 
 pub use account::*;
 pub use profile::*;
+pub use transaction::*;

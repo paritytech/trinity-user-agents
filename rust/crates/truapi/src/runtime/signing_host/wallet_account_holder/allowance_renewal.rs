@@ -109,15 +109,29 @@ impl StatementRenewalTarget {
 		Self::Account { account_id, label: product_account_label(product_id, index) }
 	}
 
-	/// Whether renewing this target serves `product_id`'s grants.
-	fn serves(&self, product_id: &ProductId) -> bool {
+	/// Attribution for product-derived targets, including the existing raw-account format.
+	fn product_name(&self) -> Option<&str> {
 		match self {
-			Self::ProductStatementAllowance { product_id: owner } => owner == product_id,
+			Self::ProductStatementAllowance { product_id } => Some(product_id.as_str()),
 			Self::Account { label, .. } => label
 				.strip_prefix("product-account:")
 				.and_then(|rest| rest.rsplit_once(':'))
-				.is_some_and(|(owner, _)| owner == product_id.as_str()),
-			Self::WalletSso => false,
+				.map(|(owner, _)| owner),
+			Self::WalletSso => None,
+		}
+	}
+
+	/// Whether renewing this target serves `product_id`'s grants.
+	fn serves(&self, product_id: &ProductId) -> bool {
+		self.product_name() == Some(product_id.as_str())
+	}
+
+	fn belongs_to_stack(&self, stack: &crate::stack::Stack) -> bool {
+		match self {
+			Self::ProductStatementAllowance { product_id } => stack.serves(product_id),
+			_ => self.product_name().is_none_or(|name| {
+				name.parse::<ProductId>().is_ok_and(|product_id| stack.serves(&product_id))
+			}),
 		}
 	}
 
@@ -318,16 +332,13 @@ impl WalletAccountHolder {
 			let owner = keys.root_public_key()?;
 			let mut labels = crate::runtime::statement_allowance::inspection::AccountLabels::new();
 			for entry in entries {
-				if entry.owner.is_some_and(|recorded| recorded != owner) {
+				if entry.owner.is_some_and(|recorded| recorded != owner) ||
+					!entry.target.belongs_to_stack(&keys.stack)
+				{
 					continue;
 				}
 				let resolved = resolve_target(keys, &entry.target)?;
-				let product = match entry.target {
-					StatementRenewalTarget::ProductStatementAllowance { product_id } => {
-						Some(product_id.to_string())
-					},
-					_ => None,
-				};
+				let product = entry.target.product_name().map(str::to_string);
 				labels.insert(resolved.account_id, (product, resolved.label));
 			}
 			Ok(labels)
@@ -504,9 +515,8 @@ impl WalletAccountHolder {
 			.await?;
 		let rpc = client.rpc();
 		let metadata = fetch_metadata(rpc).await?;
-		let network_suffix = statement_allowance::slot::read_network_suffix(rpc).await?;
-		// Every ring back to index 0, because a membership that stopped being
-		// re-included still proves against the ring that holds it.
+		let network_suffix = self.services.people_network_suffix(&client).await?;
+		// Resolve the member's finalized ring even if it is old.
 		let memberships =
 			find_including_rings(rpc, &metadata, &signer, &PersonhoodCollection::ALL, u32::MAX)
 				.await?;
@@ -580,6 +590,10 @@ impl WalletAccountHolder {
 }
 
 /// Skip unusable entries so they cannot prevent renewal of other targets.
+///
+/// An entry for a product this stack does not serve belongs to another network
+/// the host may switch back to, so it is skipped without a warning and stays in
+/// the ledger.
 #[cfg(not(target_arch = "wasm32"))]
 fn resolve_targets(
 	keys: &WalletKeys,
@@ -587,6 +601,7 @@ fn resolve_targets(
 ) -> Vec<ResolvedRenewalTarget> {
 	targets
 		.iter()
+		.filter(|target| target.belongs_to_stack(&keys.stack))
 		.filter_map(|target| match resolve_target(keys, target) {
 			Ok(resolved) => Some(resolved),
 			Err(reason) => {

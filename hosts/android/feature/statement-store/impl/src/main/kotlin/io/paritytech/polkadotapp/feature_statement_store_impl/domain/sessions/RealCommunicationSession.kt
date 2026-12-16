@@ -1,11 +1,11 @@
 package io.paritytech.polkadotapp.feature_statement_store_impl.domain.sessions
 
+import io.paritytech.polkadotapp.common.data.encryption.MessageEncryption
 import io.paritytech.polkadotapp.common.utils.InformationSize
 import io.paritytech.polkadotapp.common.utils.flatMap
 import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.common.utils.mapToSet
 import io.paritytech.polkadotapp.common.utils.stateMachine.StateMachine
-import io.paritytech.polkadotapp.feature_statement_store_api.data.encryption.CommunicationEncryption
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.CommunicationSession
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.IsResponded
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.MessageCompactor
@@ -13,9 +13,7 @@ import io.paritytech.polkadotapp.feature_statement_store_api.domain.models.Commu
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.models.EncodedMessage
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.models.IncomingRequestResponsePolicy
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.models.PendingMessageReplacementPolicy
-import io.paritytech.polkadotapp.feature_statement_store_api.domain.models.SessionAccount
-import io.paritytech.polkadotapp.feature_statement_store_api.domain.models.SessionIdParams
-import io.paritytech.polkadotapp.feature_statement_store_api.domain.models.createSessionIdParams
+import io.paritytech.polkadotapp.feature_statement_store_api.domain.models.StatementLifetime
 import io.paritytech.polkadotapp.feature_statement_store_impl.domain.models.StatementTransportEvent
 import io.paritytech.polkadotapp.feature_statement_store_impl.domain.models.defaultExpiry
 import io.paritytech.polkadotapp.feature_statement_store_impl.domain.models.getRequest
@@ -35,23 +33,20 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 
 class RealCommunicationSession(
-    override val localAccount: SessionAccount,
-    override val remoteAccount: SessionAccount,
+    private val topics: SessionTopics,
     private val communicationTransport: CommunicationTransport,
-    private val encryption: CommunicationEncryption,
+    private val encryption: MessageEncryption,
     private val maxStatementSize: InformationSize,
     private val compactor: MessageCompactor?,
     private val responsePolicy: IncomingRequestResponsePolicy,
     private val replacementPolicy: PendingMessageReplacementPolicy,
+    private val statementLifetime: StatementLifetime,
     scope: CoroutineScope
 ) : CommunicationSession, CoroutineScope by scope {
-    private val outgoingSessionIdParams: SessionIdParams = createSessionIdParams(localAccount, remoteAccount)
-    private val incomingSessionIdParams: SessionIdParams = createSessionIdParams(remoteAccount, localAccount)
-
-    override val incomingSessionId = deriveCommunicationTopic(sender = remoteAccount, receiver = localAccount, encryption)
+    override val incomingSessionId = topics.incoming
 
     private val stateMachine = StateMachine(
-        initialState = Initialization(PendingMessages(emptyList(), replacementPolicy), maxStatementSize, canCompact = compactor != null),
+        initialState = Initialization(PendingMessages(emptyList(), replacementPolicy), maxStatementSize, canCompact = compactor != null, statementLifetime),
         coroutineScope = this
     )
 
@@ -133,7 +128,7 @@ class RealCommunicationSession(
                     eventsFlow.emit(CommunicationSessionEvent.SentMessagesNotFound)
                 }
 
-                val lastUsedExpiry = outgoingEvents.defaultExpiry()
+                val lastUsedExpiry = outgoingEvents.defaultExpiry(statementLifetime)
                 val outgoingPendingRequest = restoreOutgoingPendingRequest(outgoingEvents, incomingEvents)
                 val incomingRequests = restoreIncomingRequests(outgoingEvents, incomingEvents)
 
@@ -289,10 +284,10 @@ class RealCommunicationSession(
     }
 
     override fun generateSharedIncomingSessionValue(salt: ByteArray): ByteArray {
-        return generateSharedSessionValue(salt, incomingSessionIdParams, encryption)
+        return topics.incomingValue(salt)
     }
 
     override fun generateSharedOutgoingSessionValue(salt: ByteArray): ByteArray {
-        return generateSharedSessionValue(salt, outgoingSessionIdParams, encryption)
+        return topics.outgoingValue(salt)
     }
 }

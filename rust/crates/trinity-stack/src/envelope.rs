@@ -44,6 +44,12 @@ impl Verified {
 	}
 }
 
+/// The [`content_hash`](crate::content_hash) of a verified descriptor, whatever envelope it came
+/// in.
+pub fn verified_content_hash(stack: &Verified) -> [u8; 32] {
+	crate::content_hash(&stack.content).expect("a verified descriptor parsed as a plain one")
+}
+
 impl Document {
 	/// Parses a document as served. A document with a `payload` member is an envelope.
 	pub fn parse(bytes: &[u8]) -> Result<Self, Error> {

@@ -65,10 +65,13 @@ jobs:
       # code that pattern matches over core types, and these test tasks compile
       # all of it, building :bindings:truapi-host on the way.
       #
-      # The products module's release tests and the instrumentation compile run
-      # for every call. A change to the app tree adds testGpDebugUnitTest, the
-      # app module and the only one with flavours, and testDebugUnitTest, every
-      # library module. Without those the build configures only what it runs.
+      # The products module's release tests and the bindings' instrumentation
+      # compile run for every call. A change to the app tree adds
+      # testGpDebugUnitTest, the app module and the only one with flavours,
+      # testDebugUnitTest, every library module, and the compile of the app's
+      # instrumented tests. Without those the build configures only what it
+      # runs. Release has no default build config, so the release tests are
+      # given Parity's, which selects the stack they start the core on.
       #
       # These values are configuration rather than credentials, and the app tree
       # reads each of them from the environment when it is absent from
@@ -91,20 +94,36 @@ jobs:
           GOOGLE_PROJECT_ID: "0"
           LOG_COLLECTION_EMAIL: ci@example.invalid
           NIGHTLY_FUNDING_MNEMONIC: ci
+          PASSKEY_RP_ID: passkeys.example.invalid
           PRIVACY_POLICY_URL: https://example.invalid/privacy
           SENTRY_ORG: ci
           SENTRY_PROJECT: ci
           TERMS_OF_USE_URL: https://example.invalid/terms
           ALL_UNIT_TESTS: ${{ inputs.tree }}
+        # gradle.properties gives Gradle and the Kotlin daemon 8 GB each, which
+        # would fill this runner's 16 GB once the unit test workers start.
+        # Capped here as the nightly and device preview are, so local builds
+        # keep their settings. Memory is printed every 30 seconds so a build
+        # that still stalls leaves its last reading.
         run: |
           set -euo pipefail
+          free -m
+          while sleep 30; do
+            free -m | awk '/^Mem:/ { m = "used=" $3 "M available=" $7 "M" }
+              /^Swap:/ { print "memory: " m " swap=" $3 "M" }'
+          done &
+          sampler=$!
+          trap 'kill "${sampler}" 2>/dev/null || true' EXIT
           tasks=(:feature:products:impl:testReleaseUnitTest :bindings:truapi-host:compileDebugAndroidTestKotlin)
+          tasks+=(-Ptruapi.stackBuildConfig.release=stacks/release.build.json)
           if [ "$ALL_UNIT_TESTS" = true ]; then
-            tasks+=(testGpDebugUnitTest testDebugUnitTest)
+            tasks+=(testGpDebugUnitTest testDebugUnitTest :app:compileGpDebugAndroidTestKotlin)
           else
             tasks+=(--configure-on-demand)
           fi
-          ./gradlew --continue "${tasks[@]}"
+          ./gradlew --continue "${tasks[@]}" \
+            "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g" \
+            "-Pkotlin.daemon.jvmargs=-Xmx4g"
 
   detekt:
     name: Detekt
@@ -140,6 +159,7 @@ jobs:
           GOOGLE_PROJECT_ID: "0"
           LOG_COLLECTION_EMAIL: ci@example.invalid
           NIGHTLY_FUNDING_MNEMONIC: ci
+          PASSKEY_RP_ID: passkeys.example.invalid
           PRIVACY_POLICY_URL: https://example.invalid/privacy
           SENTRY_ORG: ci
           SENTRY_PROJECT: ci

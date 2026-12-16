@@ -123,8 +123,8 @@ export type MainToWorker =
   | { kind: "cancelPairing" }
   | { kind: "notifySessionStoreChanged" }
   | { kind: "notifyContactsChanged" }
-  | { kind: "acquireWorker"; productId: ProductId }
-  | { kind: "releaseWorker"; productId: ProductId }
+  | { kind: "claimWorker"; claimId: number; productId: ProductId }
+  | { kind: "releaseWorker"; claimId: number }
   | { kind: "activateStoredSession"; requestId: number }
   | { kind: "activateExternalSession"; requestId: number; blob: Uint8Array }
   /**
@@ -199,6 +199,12 @@ export type MainToWorker =
       requestId: number;
       request: Uint8Array;
       status: PermissionAuthorizationStatus;
+    }
+  | {
+      kind: "refreshPermissionAuthorization";
+      productId: ProductId;
+      requestId: number;
+      request: Uint8Array;
     }
   | { kind: "getSessionChatIdentityKey"; requestId: number }
   | { kind: "getDeviceStatementKey"; requestId: number }
@@ -359,6 +365,17 @@ export type WorkerToMain =
       error: string;
     }
   | {
+      kind: "refreshPermissionAuthorizationResponse";
+      requestId: number;
+      ok: true;
+    }
+  | {
+      kind: "refreshPermissionAuthorizationResponse";
+      requestId: number;
+      ok: false;
+      error: string;
+    }
+  | {
       kind: "sessionChatIdentityKeyResponse";
       requestId: number;
       ok: true;
@@ -454,9 +471,11 @@ export type WorkerToMain =
       subId: number;
       coreId?: number;
       name: SubscriptionName;
-      payload: Uint8Array | string | null;
+      args: readonly unknown[];
     }
   | { kind: "subscriptionStop"; subId: number }
+  /** A trusted Media item reached the worker; bounds in-flight private data. */
+  | { kind: "mediaSubscriptionAck"; subId: number }
   | { kind: "chainConnectStart"; connId: number; genesisHash: string }
   | {
       kind: "hopConnectStart";

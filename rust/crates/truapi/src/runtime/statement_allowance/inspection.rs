@@ -487,8 +487,9 @@ impl<'a> ReadOnlyChain<'a> {
 		Ok(())
 	}
 
-	/// Match the allocator's newest-to-oldest baked-ring search. A member's
-	/// current record can point at an unbaked ring while an older proof works.
+	/// Find historical baked membership for the finalized inspection snapshot.
+	/// The allocation path separately resolves proof authority from the
+	/// finalized member index before issuing an allowance.
 	pub(crate) async fn memberships(
 		&self,
 		signer: &dyn PersonhoodSigner,

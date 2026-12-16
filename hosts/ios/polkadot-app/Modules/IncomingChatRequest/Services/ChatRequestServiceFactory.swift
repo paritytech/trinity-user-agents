@@ -149,6 +149,7 @@ extension ChatRequestServiceFactory: ChatRequestServiceMaking {
             chatRemovalCleanup: ChatRemovalCleanupService(
                 allowanceCleanupService: allowanceCleanupService,
                 signingConsentStore: ChatSigningConsentStore(storageFacade: storageFacade),
+                notificationsCleaner: PushNotificationsCleaner(storageFacade: storageFacade),
                 storageFacade: storageFacade
             )
         )
@@ -211,6 +212,7 @@ extension ChatRequestServiceFactory: ChatRequestServiceMaking {
                 removalCleanup: ChatRemovalCleanupService(
                     allowanceCleanupService: allowanceCleanupService,
                     signingConsentStore: ChatSigningConsentStore(storageFacade: storageFacade),
+                    notificationsCleaner: PushNotificationsCleaner(storageFacade: storageFacade),
                     storageFacade: storageFacade
                 ),
                 requestStore: makeRequestStoreService(encryptionManager: encryptionManager, signManager: signManager),

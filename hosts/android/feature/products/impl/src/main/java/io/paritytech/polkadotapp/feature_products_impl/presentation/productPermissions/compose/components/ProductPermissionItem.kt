@@ -10,17 +10,41 @@ import androidx.compose.ui.res.stringResource
 import io.paritytech.polkadotapp.design.components.compound.NovaSwitch
 import io.paritytech.polkadotapp.design.components.text.NovaText
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
+import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.NativeMediaPermissionStatus
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.DeviceCapabilityType
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.ProductPermission
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.ProductPermissionStatus
 import io.paritytech.polkadotapp.feature_products_impl.presentation.permissionPrompt.compose.ownerName
+import uniffi.truapi.HostDevicePermissionRequest
+import uniffi.truapi.PermissionAuthorizationRequest
 import io.paritytech.polkadotapp.common.R as RCommon
 
 @Composable
-internal fun ProductPermissionItem(
-    permissionStatus: ProductPermissionStatus,
-    onToggle: () -> Unit
-) {
+internal fun ProductPermissionItem(permissionStatus: ProductPermissionStatus, onToggle: () -> Unit) {
+    PermissionItem(permissionStatus.permission.displayName(), permissionStatus.permission.displayDescription(), permissionStatus.granted, onToggle)
+}
+
+@Composable
+internal fun NativeMediaPermissionItem(permission: NativeMediaPermissionStatus, onToggle: () -> Unit) {
+    val (title, description) = when (val request = permission.request) {
+        is PermissionAuthorizationRequest.Calling ->
+            stringResource(RCommon.string.product_permission_type_calling) to
+                stringResource(RCommon.string.product_permission_type_calling_description, permission.productId)
+        is PermissionAuthorizationRequest.Device -> {
+            val capability = if (request.v1 == HostDevicePermissionRequest.CAMERA) {
+                DeviceCapabilityType.Camera
+            } else {
+                DeviceCapabilityType.Microphone
+            }
+            stringResource(capability.nameRes()) to stringResource(RCommon.string.product_permission_type_device_capability)
+        }
+        else -> error("Not a Media permission")
+    }
+    PermissionItem(title, description, permission.granted, onToggle)
+}
+
+@Composable
+private fun PermissionItem(title: String, description: String, granted: Boolean, onToggle: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -34,22 +58,17 @@ internal fun ProductPermissionItem(
     ) {
         Column(modifier = Modifier.weight(1f)) {
             NovaText(
-                text = permissionStatus.permission.displayName(),
+                text = title,
                 style = PolkadotTheme.typography.title.large,
                 color = PolkadotTheme.colors.fg.primary
             )
-
             NovaText(
-                text = permissionStatus.permission.displayDescription(),
+                text = description,
                 style = PolkadotTheme.typography.body.medium,
                 color = PolkadotTheme.colors.fg.tertiary
             )
         }
-
-        NovaSwitch(
-            checked = permissionStatus.granted,
-            onCheckedChange = { onToggle() }
-        )
+        NovaSwitch(checked = granted, onCheckedChange = { onToggle() })
     }
 }
 

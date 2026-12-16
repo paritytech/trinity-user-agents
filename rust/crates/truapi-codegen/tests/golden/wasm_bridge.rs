@@ -11,9 +11,9 @@ use wasm_bindgen::JsValue;
 
 use super::{
     WasmPlatform, absent_optional_callback, call_js_function, decode_bytes, decode_js_item,
-    get_function, get_optional_function, invoke_bool, invoke_bytes_return, invoke_js_subscription,
-    invoke_optional_bytes_return, invoke_optional_string_return, invoke_unit, missing_callback,
-    parse_optional_bytes_item,
+    get_function, get_optional_function, invoke_bool, invoke_bytes_return,
+    invoke_js_media_subscription, invoke_js_subscription_args, invoke_optional_bytes_return,
+    invoke_optional_string_return, invoke_unit, missing_callback, parse_optional_bytes_item,
 };
 
 /// JS-side callbacks invoked by the wasm platform bridge. Methods with
@@ -33,6 +33,11 @@ pub struct JsBridge {
     pub post_chat_message: Function,
     pub set_chat_room_footer: Function,
     pub subscribe_chat_rooms: Function,
+    pub chat_room: Function,
+    pub set_chat_room_metadata: Function,
+    pub set_chat_room_preview: Function,
+    pub delete_chat_room: Function,
+    pub update_chat_feed: Function,
     pub native_coinage: Function,
     pub contacts: Function,
     pub pick_contact: Function,
@@ -42,6 +47,8 @@ pub struct JsBridge {
     pub read_core_storage: Function,
     pub write_core_storage: Function,
     pub clear_core_storage: Function,
+    pub compare_exchange_core_storage: Function,
+    pub core_storage_changed: Function,
     pub transaction_extension_versions: Function,
     pub feature_supported: Function,
     pub schedule_game_reminder: Function,
@@ -51,6 +58,9 @@ pub struct JsBridge {
     pub identity_username_candidates: Function,
     pub subscribe_locale: Function,
     pub localize_timestamps: Function,
+    pub media_backend_capabilities: Function,
+    pub media_backend_events: Function,
+    pub media_backend_command: Function,
     pub pick_chat_files: Function,
     pub read_chat_file: Function,
     pub release_chat_file: Function,
@@ -73,8 +83,6 @@ pub struct JsBridge {
     pub subscribe_pocket_cards: Function,
     pub remove_pocket_card: Function,
     pub lookup_preimage: Function,
-    pub begin_operation: Function,
-    pub end_operation: Function,
     pub read: Function,
     pub write: Function,
     pub clear: Function,
@@ -92,6 +100,7 @@ pub struct JsBridge {
     pub contacts_present: bool,
     pub game_present: bool,
     pub identity_backend_present: bool,
+    pub media_present: bool,
     pub permission_status_present: bool,
     pub pocket_present: bool,
     pub profile_present: bool,
@@ -114,6 +123,16 @@ impl JsBridge {
                 .unwrap_or_else(|| missing_callback("setChatRoomFooter")),
             subscribe_chat_rooms: get_optional_function(callbacks, "subscribeChatRooms")?
                 .unwrap_or_else(|| missing_callback("subscribeChatRooms")),
+            chat_room: get_optional_function(callbacks, "chatRoom")?
+                .unwrap_or_else(|| missing_callback("chatRoom")),
+            set_chat_room_metadata: get_optional_function(callbacks, "setChatRoomMetadata")?
+                .unwrap_or_else(|| missing_callback("setChatRoomMetadata")),
+            set_chat_room_preview: get_optional_function(callbacks, "setChatRoomPreview")?
+                .unwrap_or_else(|| missing_callback("setChatRoomPreview")),
+            delete_chat_room: get_optional_function(callbacks, "deleteChatRoom")?
+                .unwrap_or_else(|| missing_callback("deleteChatRoom")),
+            update_chat_feed: get_optional_function(callbacks, "updateChatFeed")?
+                .unwrap_or_else(|| missing_callback("updateChatFeed")),
             native_coinage: get_optional_function(callbacks, "nativeCoinage")?
                 .unwrap_or_else(|| missing_callback("nativeCoinage")),
             contacts: get_optional_function(callbacks, "contacts")?
@@ -129,6 +148,8 @@ impl JsBridge {
             read_core_storage: get_function(callbacks, "readCoreStorage")?,
             write_core_storage: get_function(callbacks, "writeCoreStorage")?,
             clear_core_storage: get_function(callbacks, "clearCoreStorage")?,
+            compare_exchange_core_storage: get_function(callbacks, "compareExchangeCoreStorage")?,
+            core_storage_changed: get_function(callbacks, "coreStorageChanged")?,
             transaction_extension_versions: get_optional_function(
                 callbacks,
                 "transactionExtensionVersions",
@@ -151,6 +172,15 @@ impl JsBridge {
             subscribe_locale: get_function(callbacks, "subscribeLocale")?,
             localize_timestamps: get_optional_function(callbacks, "localizeTimestamps")?
                 .unwrap_or_else(|| missing_callback("localizeTimestamps")),
+            media_backend_capabilities: get_optional_function(
+                callbacks,
+                "mediaBackendCapabilities",
+            )?
+            .unwrap_or_else(|| missing_callback("mediaBackendCapabilities")),
+            media_backend_events: get_optional_function(callbacks, "mediaBackendEvents")?
+                .unwrap_or_else(|| missing_callback("mediaBackendEvents")),
+            media_backend_command: get_optional_function(callbacks, "mediaBackendCommand")?
+                .unwrap_or_else(|| missing_callback("mediaBackendCommand")),
             pick_chat_files: get_function(callbacks, "pickChatFiles")?,
             read_chat_file: get_function(callbacks, "readChatFile")?,
             release_chat_file: get_function(callbacks, "releaseChatFile")?,
@@ -183,8 +213,6 @@ impl JsBridge {
             remove_pocket_card: get_optional_function(callbacks, "removePocketCard")?
                 .unwrap_or_else(|| missing_callback("removePocketCard")),
             lookup_preimage: get_function(callbacks, "lookupPreimage")?,
-            begin_operation: get_function(callbacks, "beginOperation")?,
-            end_operation: get_function(callbacks, "endOperation")?,
             read: get_function(callbacks, "read")?,
             write: get_function(callbacks, "write")?,
             clear: get_function(callbacks, "clear")?,
@@ -206,7 +234,12 @@ impl JsBridge {
                 && get_optional_function(callbacks, "registerChatBot")?.is_some()
                 && get_optional_function(callbacks, "postChatMessage")?.is_some()
                 && get_optional_function(callbacks, "setChatRoomFooter")?.is_some()
-                && get_optional_function(callbacks, "subscribeChatRooms")?.is_some(),
+                && get_optional_function(callbacks, "subscribeChatRooms")?.is_some()
+                && get_optional_function(callbacks, "chatRoom")?.is_some()
+                && get_optional_function(callbacks, "setChatRoomMetadata")?.is_some()
+                && get_optional_function(callbacks, "setChatRoomPreview")?.is_some()
+                && get_optional_function(callbacks, "deleteChatRoom")?.is_some()
+                && get_optional_function(callbacks, "updateChatFeed")?.is_some(),
             coinage_wallet_present: get_optional_function(callbacks, "nativeCoinage")?.is_some(),
             contacts_present: get_optional_function(callbacks, "contacts")?.is_some()
                 && get_optional_function(callbacks, "pickContact")?.is_some()
@@ -220,6 +253,9 @@ impl JsBridge {
                 "identityUsernameCandidates",
             )?
             .is_some(),
+            media_present: get_optional_function(callbacks, "mediaBackendCapabilities")?.is_some()
+                && get_optional_function(callbacks, "mediaBackendEvents")?.is_some()
+                && get_optional_function(callbacks, "mediaBackendCommand")?.is_some(),
             permission_status_present: get_optional_function(callbacks, "devicePermissionStatus")?
                 .is_some(),
             pocket_present: get_optional_function(callbacks, "subscribePocketCards")?.is_some()
@@ -254,6 +290,11 @@ impl JsBridge {
     /// Whether the host supplied every `identity_backend` callback.
     pub fn has_identity_backend(&self) -> bool {
         self.identity_backend_present
+    }
+
+    /// Whether the host supplied every `media` callback.
+    pub fn has_media(&self) -> bool {
+        self.media_present
     }
 
     /// Whether the host supplied every `permission_status` callback.
@@ -381,11 +422,108 @@ impl crate::platform::ChatPlatform for WasmPlatform {
         'static,
         Result<truapi::latest::HostChatListSubscribeItem, truapi::v01::GenericError>,
     > {
-        invoke_js_subscription(
+        invoke_js_subscription_args(
             &self.bridge.subscribe_chat_rooms,
-            Some(Uint8Array::from(product.encode().as_slice()).into()),
+            &[Uint8Array::from(product.encode().as_slice()).into()],
             parse_host_chat_list_subscribe_item_item,
         )
+    }
+
+    async fn chat_room(
+        &self,
+        product: &crate::platform::ProductContext,
+        room_id: String,
+    ) -> Result<crate::platform::ChatRoomState, truapi::v01::GenericError> {
+        let bytes = invoke_bytes_return(
+            &self.bridge.chat_room,
+            vec![
+                Uint8Array::from(product.encode().as_slice()).into(),
+                JsValue::from_str(&room_id),
+            ],
+        )
+        .await?;
+        Ok(decode_bytes::<crate::platform::ChatRoomState>(
+            bytes,
+            "chatRoom response did not decode",
+        )?)
+    }
+
+    async fn set_chat_room_metadata(
+        &self,
+        _product: &crate::platform::ProductContext,
+        _request: truapi::latest::HostChatSetRoomMetadataRequest,
+    ) -> Result<crate::platform::ChatRoomChangeOutcome, truapi::v01::GenericError> {
+        let bytes = invoke_bytes_return(
+            &self.bridge.set_chat_room_metadata,
+            vec![
+                Uint8Array::from(_product.encode().as_slice()).into(),
+                Uint8Array::from(_request.encode().as_slice()).into(),
+            ],
+        )
+        .await?;
+        Ok(decode_bytes::<crate::platform::ChatRoomChangeOutcome>(
+            bytes,
+            "setChatRoomMetadata response did not decode",
+        )?)
+    }
+
+    async fn set_chat_room_preview(
+        &self,
+        _product: &crate::platform::ProductContext,
+        _request: truapi::latest::HostChatSetRoomPreviewRequest,
+    ) -> Result<crate::platform::ChatRoomChangeOutcome, truapi::v01::GenericError> {
+        let bytes = invoke_bytes_return(
+            &self.bridge.set_chat_room_preview,
+            vec![
+                Uint8Array::from(_product.encode().as_slice()).into(),
+                Uint8Array::from(_request.encode().as_slice()).into(),
+            ],
+        )
+        .await?;
+        Ok(decode_bytes::<crate::platform::ChatRoomChangeOutcome>(
+            bytes,
+            "setChatRoomPreview response did not decode",
+        )?)
+    }
+
+    async fn delete_chat_room(
+        &self,
+        _product: &crate::platform::ProductContext,
+        _request: truapi::latest::HostChatDeleteRoomRequest,
+    ) -> Result<crate::platform::ChatRoomChangeOutcome, truapi::v01::GenericError> {
+        let bytes = invoke_bytes_return(
+            &self.bridge.delete_chat_room,
+            vec![
+                Uint8Array::from(_product.encode().as_slice()).into(),
+                Uint8Array::from(_request.encode().as_slice()).into(),
+            ],
+        )
+        .await?;
+        Ok(decode_bytes::<crate::platform::ChatRoomChangeOutcome>(
+            bytes,
+            "deleteChatRoom response did not decode",
+        )?)
+    }
+
+    async fn update_chat_feed(
+        &self,
+        _product: &crate::platform::ProductContext,
+        _request: truapi::latest::HostChatUpdateFeedRequest,
+        _persist: bool,
+    ) -> Result<crate::platform::ChatFeedOutcome, truapi::v01::GenericError> {
+        let bytes = invoke_bytes_return(
+            &self.bridge.update_chat_feed,
+            vec![
+                Uint8Array::from(_product.encode().as_slice()).into(),
+                Uint8Array::from(_request.encode().as_slice()).into(),
+                JsValue::from_bool(_persist),
+            ],
+        )
+        .await?;
+        Ok(decode_bytes::<crate::platform::ChatFeedOutcome>(
+            bytes,
+            "updateChatFeed response did not decode",
+        )?)
     }
 }
 
@@ -411,11 +549,11 @@ impl crate::platform::CoinageWalletHost for WasmPlatform {
 impl crate::platform::ContactsPlatform for WasmPlatform {
     async fn contacts(
         &self,
-        lookup: &crate::platform::HostContactLookup,
+        _lookup: &crate::platform::HostContactLookup,
     ) -> Result<crate::platform::HostContactMatches, truapi::v01::GenericError> {
         let bytes = invoke_bytes_return(
             &self.bridge.contacts,
-            vec![Uint8Array::from(lookup.encode().as_slice()).into()],
+            vec![Uint8Array::from(_lookup.encode().as_slice()).into()],
         )
         .await?;
         Ok(decode_bytes::<crate::platform::HostContactMatches>(
@@ -531,6 +669,37 @@ impl crate::platform::CoreStorage for WasmPlatform {
         .await?;
         Ok(())
     }
+
+    async fn compare_exchange_core_storage(
+        &self,
+        key: crate::platform::CoreStorageKey,
+        expected: Option<Vec<u8>>,
+        replacement: Vec<u8>,
+        notify_on_success: bool,
+    ) -> Result<bool, truapi::v01::GenericError> {
+        Ok(invoke_bool(
+            &self.bridge.compare_exchange_core_storage,
+            vec![
+                Uint8Array::from(key.encode().as_slice()).into(),
+                match expected {
+                    Some(value) => Uint8Array::from(value.as_slice()).into(),
+                    None => JsValue::UNDEFINED,
+                },
+                Uint8Array::from(replacement.as_slice()).into(),
+                JsValue::from_bool(notify_on_success),
+            ],
+        )
+        .await?)
+    }
+
+    fn core_storage_changed(&self, key: crate::platform::CoreStorageKey) {
+        if let Err(reason) = call_js_function(
+            &self.bridge.core_storage_changed,
+            &[Uint8Array::from(key.encode().as_slice()).into()],
+        ) {
+            web_sys::console::error_1(&JsValue::from_str(&reason));
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -573,8 +742,8 @@ impl crate::platform::GamePlatform for WasmPlatform {
         &self,
         product: &crate::platform::ProductContext,
         starts_at: u64,
-    ) -> Result<(), truapi::v01::GenericError> {
-        invoke_unit(
+    ) -> Result<truapi::latest::HostRemindNextGameResponse, truapi::v01::GenericError> {
+        let bytes = invoke_bytes_return(
             &self.bridge.schedule_game_reminder,
             vec![
                 Uint8Array::from(product.encode().as_slice()).into(),
@@ -582,7 +751,10 @@ impl crate::platform::GamePlatform for WasmPlatform {
             ],
         )
         .await?;
-        Ok(())
+        Ok(decode_bytes::<truapi::latest::HostRemindNextGameResponse>(
+            bytes,
+            "scheduleGameReminder response did not decode",
+        )?)
     }
 
     async fn cancel_game_reminder(
@@ -628,9 +800,9 @@ impl crate::platform::LocaleHost for WasmPlatform {
         'static,
         Result<truapi::latest::HostLocaleSubscribeItem, truapi::v01::GenericError>,
     > {
-        invoke_js_subscription(
+        invoke_js_subscription_args(
             &self.bridge.subscribe_locale,
-            None,
+            &[],
             parse_host_locale_subscribe_item_item,
         )
     }
@@ -650,6 +822,71 @@ impl crate::platform::LocaleHost for WasmPlatform {
         >(
             bytes, "localizeTimestamps response did not decode"
         )?)
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::platform::MediaPlatform for WasmPlatform {
+    async fn media_backend_capabilities(
+        &self,
+        product: &crate::platform::ProductContext,
+    ) -> Result<crate::platform::MediaBackendCapabilities, truapi::v01::GenericError> {
+        let result: Result<crate::platform::MediaBackendCapabilities, truapi::v01::GenericError> =
+            async {
+                let bytes = invoke_bytes_return(
+                    &self.bridge.media_backend_capabilities,
+                    vec![Uint8Array::from(product.encode().as_slice()).into()],
+                )
+                .await?;
+                Ok(decode_bytes::<crate::platform::MediaBackendCapabilities>(
+                    bytes,
+                    "mediaBackendCapabilities response did not decode",
+                )?)
+            }
+            .await;
+        result.map_err(|_| "media backend failure".to_string().into())
+    }
+
+    fn media_backend_events(
+        &self,
+        product: &crate::platform::ProductContext,
+        runtime_id: u64,
+    ) -> BoxStream<'static, Result<crate::platform::MediaBackendEvent, truapi::v01::GenericError>>
+    {
+        invoke_js_media_subscription(
+            &self.bridge.media_backend_events,
+            &[
+                Uint8Array::from(product.encode().as_slice()).into(),
+                js_sys::BigInt::from(runtime_id).into(),
+            ],
+            parse_media_backend_event_item,
+        )
+    }
+
+    async fn media_backend_command(
+        &self,
+        product: &crate::platform::ProductContext,
+        runtime_id: u64,
+        command: crate::platform::MediaBackendCommand,
+    ) -> Result<crate::platform::MediaBackendResponse, truapi::v01::GenericError> {
+        let result: Result<crate::platform::MediaBackendResponse, truapi::v01::GenericError> =
+            async {
+                let bytes = invoke_bytes_return(
+                    &self.bridge.media_backend_command,
+                    vec![
+                        Uint8Array::from(product.encode().as_slice()).into(),
+                        js_sys::BigInt::from(runtime_id).into(),
+                        Uint8Array::from(command.encode().as_slice()).into(),
+                    ],
+                )
+                .await?;
+                Ok(decode_bytes::<crate::platform::MediaBackendResponse>(
+                    bytes,
+                    "mediaBackendCommand response did not decode",
+                )?)
+            }
+            .await;
+        result.map_err(|_| "media backend failure".to_string().into())
     }
 }
 
@@ -938,9 +1175,9 @@ impl crate::platform::PocketPlatform for WasmPlatform {
         'static,
         Result<truapi::latest::HostPocketListSubscribeItem, truapi::v01::GenericError>,
     > {
-        invoke_js_subscription(
+        invoke_js_subscription_args(
             &self.bridge.subscribe_pocket_cards,
-            Some(Uint8Array::from(product.encode().as_slice()).into()),
+            &[Uint8Array::from(product.encode().as_slice()).into()],
             parse_host_pocket_list_subscribe_item_item,
         )
     }
@@ -968,57 +1205,11 @@ impl crate::platform::PreimageHost for WasmPlatform {
         &self,
         key: [u8; 32],
     ) -> BoxStream<'static, Result<Option<Vec<u8>>, truapi::v01::GenericError>> {
-        invoke_js_subscription(
+        invoke_js_subscription_args(
             &self.bridge.lookup_preimage,
-            Some(Uint8Array::from(key.as_slice()).into()),
+            &[Uint8Array::from(key.as_slice()).into()],
             parse_optional_bytes_item,
         )
-    }
-}
-
-#[async_trait::async_trait]
-impl crate::platform::ProductOperations for WasmPlatform {
-    async fn begin_operation(
-        &self,
-        product: &crate::platform::ProductContext,
-        label: String,
-    ) -> Result<
-        truapi::latest::HostWorkerBeginOperationResponse,
-        truapi::v01::HostWorkerOperationError,
-    > {
-        let bytes = invoke_bytes_return(
-            &self.bridge.begin_operation,
-            vec![
-                Uint8Array::from(product.encode().as_slice()).into(),
-                JsValue::from_str(&label),
-            ],
-        )
-        .await
-        .map_err(|reason| truapi::v01::HostWorkerOperationError::Unknown { reason })?;
-        Ok(
-            decode_bytes::<truapi::latest::HostWorkerBeginOperationResponse>(
-                bytes,
-                "beginOperation response did not decode",
-            )
-            .map_err(|reason| truapi::v01::HostWorkerOperationError::Unknown { reason })?,
-        )
-    }
-
-    async fn end_operation(
-        &self,
-        product: &crate::platform::ProductContext,
-        id: u32,
-    ) -> Result<(), truapi::v01::HostWorkerOperationError> {
-        invoke_unit(
-            &self.bridge.end_operation,
-            vec![
-                Uint8Array::from(product.encode().as_slice()).into(),
-                JsValue::from_f64(f64::from(id)),
-            ],
-        )
-        .await
-        .map_err(|reason| truapi::v01::HostWorkerOperationError::Unknown { reason })?;
-        Ok(())
     }
 }
 
@@ -1081,9 +1272,9 @@ impl crate::platform::ProductStorage for WasmPlatform {
         'static,
         Result<truapi::latest::HostLocalStorageChangeItem, truapi::v01::GenericError>,
     > {
-        invoke_js_subscription(
+        invoke_js_subscription_args(
             &self.bridge.subscribe_storage,
-            Some(JsValue::from_str(&key)),
+            &[JsValue::from_str(&key)],
             parse_host_local_storage_change_item_item,
         )
     }
@@ -1172,9 +1363,9 @@ impl crate::platform::ThemeHost for WasmPlatform {
         &self,
     ) -> BoxStream<'static, Result<truapi::latest::HostThemeSubscribeItem, truapi::v01::GenericError>>
     {
-        invoke_js_subscription(
+        invoke_js_subscription_args(
             &self.bridge.subscribe_theme,
-            None,
+            &[],
             parse_host_theme_subscribe_item_item,
         )
     }
@@ -1243,4 +1434,10 @@ fn parse_host_theme_subscribe_item_item(
     value: JsValue,
 ) -> Result<truapi::latest::HostThemeSubscribeItem, String> {
     decode_js_item::<truapi::latest::HostThemeSubscribeItem>(value, "HostThemeSubscribeItem")
+}
+
+fn parse_media_backend_event_item(
+    value: JsValue,
+) -> Result<crate::platform::MediaBackendEvent, String> {
+    decode_js_item::<crate::platform::MediaBackendEvent>(value, "MediaBackendEvent")
 }

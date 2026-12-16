@@ -11,18 +11,20 @@
         <action
             android:id="@+id/action_BackupStatusFragment_to_mnemonicRevealFragment"
             app:destination="@id/mnemonicRevealFragment" />
-        <action
-            android:id="@+id/action_BackupStatusFragment_to_backupConflictBottomSheet"
-            app:destination="@id/backupConflictBottomSheet" />
     </fragment>
 
     <fragment
         android:id="@+id/mnemonicRevealFragment"
         android:name="io.paritytech.polkadotapp.feature_settings_impl.presentation.backup.mnemonic.MnemonicRevealFragment"
-        android:label="MnemonicRevealFragment" />
+        android:label="MnemonicRevealFragment">
 
-    <dialog
-        android:id="@+id/backupConflictBottomSheet"
-        android:name="io.paritytech.polkadotapp.feature_settings_impl.presentation.backup.conflict.BackupConflictBottomSheet"
-        android:label="BackupConflictBottomSheet" />
+        <action
+            android:id="@+id/action_mnemonicReveal_to_backupConfirmMnemonicFragment"
+            app:destination="@id/backupConfirmMnemonicFragment" />
+    </fragment>
+
+    <fragment
+        android:id="@+id/backupConfirmMnemonicFragment"
+        android:name="io.paritytech.polkadotapp.feature_backup_impl.mnemonic.confirm.ConfirmMnemonicFragment"
+        android:label="ConfirmMnemonicFragment" />
 </navigation>

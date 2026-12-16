@@ -16,6 +16,11 @@ export const CALLBACK_NAMES = [
   "registerChatBot",
   "postChatMessage",
   "setChatRoomFooter",
+  "chatRoom",
+  "setChatRoomMetadata",
+  "setChatRoomPreview",
+  "deleteChatRoom",
+  "updateChatFeed",
   "nativeCoinage",
   "contacts",
   "pickContact",
@@ -25,6 +30,8 @@ export const CALLBACK_NAMES = [
   "readCoreStorage",
   "writeCoreStorage",
   "clearCoreStorage",
+  "compareExchangeCoreStorage",
+  "coreStorageChanged",
   "transactionExtensionVersions",
   "featureSupported",
   "scheduleGameReminder",
@@ -32,6 +39,8 @@ export const CALLBACK_NAMES = [
   "allowedHopEndpoints",
   "identityUsernameCandidates",
   "localizeTimestamps",
+  "mediaBackendCapabilities",
+  "mediaBackendCommand",
   "pickChatFiles",
   "readChatFile",
   "releaseChatFile",
@@ -52,8 +61,6 @@ export const CALLBACK_NAMES = [
   "devicePermission",
   "remotePermission",
   "removePocketCard",
-  "beginOperation",
-  "endOperation",
   "read",
   "write",
   "clear",
@@ -70,6 +77,7 @@ export type CallbackName = (typeof CALLBACK_NAMES)[number];
 export const SUBSCRIPTION_NAMES = [
   "subscribeChatRooms",
   "subscribeLocale",
+  "mediaBackendEvents",
   "subscribePocketCards",
   "lookupPreimage",
   "subscribeStorage",
@@ -84,7 +92,7 @@ export interface WorkerCallbackBridge {
   ): Promise<unknown>;
   startSubscription<T>(
     name: SubscriptionName,
-    payload: Uint8Array | string | null,
+    args: readonly unknown[],
     sendItem: (value: T) => void,
     sendError: (error: GenericError) => void,
   ): () => void;
@@ -101,6 +109,8 @@ function rawCallbacks(
     | "readCoreStorage"
     | "writeCoreStorage"
     | "clearCoreStorage"
+    | "compareExchangeCoreStorage"
+    | "coreStorageChanged"
     | "transactionExtensionVersions"
     | "featureSupported"
     | "allowedHopEndpoints"
@@ -123,8 +133,6 @@ function rawCallbacks(
     | "acknowledgeActivation"
     | "devicePermission"
     | "remotePermission"
-    | "beginOperation"
-    | "endOperation"
     | "read"
     | "write"
     | "clear"
@@ -148,6 +156,15 @@ function rawCallbacks(
       bridge.callbackRequest("clearCoreStorage", [key]) as ReturnType<
         Required<RawCallbacks>["clearCoreStorage"]
       >,
+    compareExchangeCoreStorage: (key, expected, replacement, notifyOnSuccess) =>
+      bridge.callbackRequest("compareExchangeCoreStorage", [
+        key,
+        expected,
+        replacement,
+        notifyOnSuccess,
+      ]) as ReturnType<Required<RawCallbacks>["compareExchangeCoreStorage"]>,
+    coreStorageChanged: (key) =>
+      void bridge.callbackRequest("coreStorageChanged", [key]).catch(() => {}),
     transactionExtensionVersions: () =>
       bridge.callbackRequest("transactionExtensionVersions", []) as ReturnType<
         Required<RawCallbacks>["transactionExtensionVersions"]
@@ -245,14 +262,6 @@ function rawCallbacks(
         product,
         request,
       ]) as ReturnType<Required<RawCallbacks>["remotePermission"]>,
-    beginOperation: (product, label) =>
-      bridge.callbackRequest("beginOperation", [product, label]) as ReturnType<
-        Required<RawCallbacks>["beginOperation"]
-      >,
-    endOperation: (product, id) =>
-      bridge.callbackRequest("endOperation", [product, id]) as ReturnType<
-        Required<RawCallbacks>["endOperation"]
-      >,
     read: (key) =>
       bridge.callbackRequest("read", [key]) as ReturnType<
         Required<RawCallbacks>["read"]
@@ -290,13 +299,13 @@ function subscriptionRawCallbacks(
 > {
   return {
     subscribeLocale: (sendItem, sendError) =>
-      bridge.startSubscription("subscribeLocale", null, sendItem, sendError),
+      bridge.startSubscription("subscribeLocale", [], sendItem, sendError),
     lookupPreimage: (key, sendItem, sendError) =>
-      bridge.startSubscription("lookupPreimage", key, sendItem, sendError),
+      bridge.startSubscription("lookupPreimage", [key], sendItem, sendError),
     subscribeStorage: (key, sendItem, sendError) =>
-      bridge.startSubscription("subscribeStorage", key, sendItem, sendError),
+      bridge.startSubscription("subscribeStorage", [key], sendItem, sendError),
     subscribeTheme: (sendItem, sendError) =>
-      bridge.startSubscription("subscribeTheme", null, sendItem, sendError),
+      bridge.startSubscription("subscribeTheme", [], sendItem, sendError),
   };
 }
 
@@ -310,6 +319,11 @@ function chatRawCallbacks(
     | "postChatMessage"
     | "setChatRoomFooter"
     | "subscribeChatRooms"
+    | "chatRoom"
+    | "setChatRoomMetadata"
+    | "setChatRoomPreview"
+    | "deleteChatRoom"
+    | "updateChatFeed"
   >
 > {
   return {
@@ -337,10 +351,35 @@ function chatRawCallbacks(
     subscribeChatRooms: (product, sendItem, sendError) =>
       bridge.startSubscription(
         "subscribeChatRooms",
-        product,
+        [product],
         sendItem,
         sendError,
       ),
+    chatRoom: (product, roomId) =>
+      bridge.callbackRequest("chatRoom", [product, roomId]) as ReturnType<
+        Required<RawCallbacks>["chatRoom"]
+      >,
+    setChatRoomMetadata: (product, request) =>
+      bridge.callbackRequest("setChatRoomMetadata", [
+        product,
+        request,
+      ]) as ReturnType<Required<RawCallbacks>["setChatRoomMetadata"]>,
+    setChatRoomPreview: (product, request) =>
+      bridge.callbackRequest("setChatRoomPreview", [
+        product,
+        request,
+      ]) as ReturnType<Required<RawCallbacks>["setChatRoomPreview"]>,
+    deleteChatRoom: (product, request) =>
+      bridge.callbackRequest("deleteChatRoom", [
+        product,
+        request,
+      ]) as ReturnType<Required<RawCallbacks>["deleteChatRoom"]>,
+    updateChatFeed: (product, request, persist) =>
+      bridge.callbackRequest("updateChatFeed", [
+        product,
+        request,
+        persist,
+      ]) as ReturnType<Required<RawCallbacks>["updateChatFeed"]>,
   };
 }
 
@@ -421,6 +460,35 @@ function identityBackendRawCallbacks(
   };
 }
 
+function mediaRawCallbacks(
+  bridge: WorkerCallbackBridge,
+): Required<
+  Pick<
+    RawCallbacks,
+    "mediaBackendCapabilities" | "mediaBackendEvents" | "mediaBackendCommand"
+  >
+> {
+  return {
+    mediaBackendCapabilities: (product) =>
+      bridge.callbackRequest("mediaBackendCapabilities", [
+        product,
+      ]) as ReturnType<Required<RawCallbacks>["mediaBackendCapabilities"]>,
+    mediaBackendEvents: (product, runtimeId, sendItem, sendError) =>
+      bridge.startSubscription(
+        "mediaBackendEvents",
+        [product, runtimeId],
+        sendItem,
+        sendError,
+      ),
+    mediaBackendCommand: (product, runtimeId, command) =>
+      bridge.callbackRequest("mediaBackendCommand", [
+        product,
+        runtimeId,
+        command,
+      ]) as ReturnType<Required<RawCallbacks>["mediaBackendCommand"]>,
+  };
+}
+
 function permissionStatusRawCallbacks(
   bridge: WorkerCallbackBridge,
 ): Required<Pick<RawCallbacks, "devicePermissionStatus">> {
@@ -439,7 +507,7 @@ function pocketRawCallbacks(
     subscribePocketCards: (product, sendItem, sendError) =>
       bridge.startSubscription(
         "subscribePocketCards",
-        product,
+        [product],
         sendItem,
         sendError,
       ),
@@ -506,6 +574,8 @@ export interface OptionalCapabilities {
   /** Whether the host serves this capability. */
   identityBackend?: boolean;
   /** Whether the host serves this capability. */
+  media?: boolean;
+  /** Whether the host serves this capability. */
   permissionStatus?: boolean;
   /** Whether the host serves this capability. */
   pocket?: boolean;
@@ -533,6 +603,7 @@ export function createWorkerRawCallbacks(
   if (capabilities.game) Object.assign(callbacks, gameRawCallbacks(bridge));
   if (capabilities.identityBackend)
     Object.assign(callbacks, identityBackendRawCallbacks(bridge));
+  if (capabilities.media) Object.assign(callbacks, mediaRawCallbacks(bridge));
   if (capabilities.permissionStatus)
     Object.assign(callbacks, permissionStatusRawCallbacks(bridge));
   if (capabilities.pocket) Object.assign(callbacks, pocketRawCallbacks(bridge));
@@ -546,38 +617,79 @@ export function createWorkerRawCallbacks(
 export function startRawSubscription(
   callbacks: RawCallbacks,
   name: SubscriptionName,
-  payload: Uint8Array | string | null,
+  args: readonly unknown[],
   sendItem: (value?: unknown) => void,
   sendError: (error: GenericError) => void,
 ): (() => void) | void {
   switch (name) {
     case "subscribeChatRooms":
-      if (!(payload instanceof Uint8Array)) {
-        console.warn(`[truapi worker] ${name} requires payload`);
+      if (args.length !== 1 || !(args[0] instanceof Uint8Array)) {
+        sendError({ reason: "invalid subscription arguments" });
         return undefined;
       }
-      return callbacks.subscribeChatRooms?.(payload, sendItem, sendError);
+      return callbacks.subscribeChatRooms?.(
+        args[0] as Parameters<Required<RawCallbacks>["subscribeChatRooms"]>[0],
+        sendItem,
+        sendError,
+      );
     case "subscribeLocale":
+      if (args.length !== 0) {
+        sendError({ reason: "invalid subscription arguments" });
+        return undefined;
+      }
       return callbacks.subscribeLocale(sendItem, sendError);
+    case "mediaBackendEvents":
+      if (
+        args.length !== 2 ||
+        !(args[0] instanceof Uint8Array) ||
+        typeof args[1] !== "bigint"
+      ) {
+        sendError({ reason: "invalid subscription arguments" });
+        return undefined;
+      }
+      return callbacks.mediaBackendEvents?.(
+        args[0] as Parameters<Required<RawCallbacks>["mediaBackendEvents"]>[0],
+        args[1] as Parameters<Required<RawCallbacks>["mediaBackendEvents"]>[1],
+        sendItem,
+        sendError,
+      );
     case "subscribePocketCards":
-      if (!(payload instanceof Uint8Array)) {
-        console.warn(`[truapi worker] ${name} requires payload`);
+      if (args.length !== 1 || !(args[0] instanceof Uint8Array)) {
+        sendError({ reason: "invalid subscription arguments" });
         return undefined;
       }
-      return callbacks.subscribePocketCards?.(payload, sendItem, sendError);
+      return callbacks.subscribePocketCards?.(
+        args[0] as Parameters<
+          Required<RawCallbacks>["subscribePocketCards"]
+        >[0],
+        sendItem,
+        sendError,
+      );
     case "lookupPreimage":
-      if (!(payload instanceof Uint8Array)) {
-        console.warn(`[truapi worker] ${name} requires payload`);
+      if (args.length !== 1 || !(args[0] instanceof Uint8Array)) {
+        sendError({ reason: "invalid subscription arguments" });
         return undefined;
       }
-      return callbacks.lookupPreimage(payload, sendItem, sendError);
+      return callbacks.lookupPreimage(
+        args[0] as Parameters<Required<RawCallbacks>["lookupPreimage"]>[0],
+        sendItem,
+        sendError,
+      );
     case "subscribeStorage":
-      if (typeof payload !== "string") {
-        console.warn(`[truapi worker] ${name} requires payload`);
+      if (args.length !== 1 || typeof args[0] !== "string") {
+        sendError({ reason: "invalid subscription arguments" });
         return undefined;
       }
-      return callbacks.subscribeStorage(payload, sendItem, sendError);
+      return callbacks.subscribeStorage(
+        args[0] as Parameters<Required<RawCallbacks>["subscribeStorage"]>[0],
+        sendItem,
+        sendError,
+      );
     case "subscribeTheme":
+      if (args.length !== 0) {
+        sendError({ reason: "invalid subscription arguments" });
+        return undefined;
+      }
       return callbacks.subscribeTheme(sendItem, sendError);
   }
 }

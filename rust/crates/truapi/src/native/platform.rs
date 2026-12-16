@@ -12,16 +12,14 @@ use crate::{
 		LocaleHost, NativeChatFileExportRequest, NativeChatFilePickRequest, NativeChatFilesHost,
 		NativeChatPickedFile, NativeCoinageRequest, NativeCoinageResponse, Navigation,
 		Notifications, PermissionDecision, Permissions, PreimageHost, ProductContext, ProductId,
-		ProductOperations, ProductStorage, ProductStorageKey, ProviderError, StackFetchRequest,
-		StackFetchResponse, StackHost, StackStatus, ThemeHost, UserConfirmation,
-		UserConfirmationReview,
+		ProductStorage, ProductStorageKey, ProviderError, StackFetchRequest, StackFetchResponse,
+		StackHost, StackStatus, ThemeHost, UserConfirmation, UserConfirmationReview,
 	},
 };
 use async_trait::async_trait;
 use futures::{
 	FutureExt,
 	channel::mpsc,
-	future,
 	stream::{self, BoxStream, StreamExt},
 };
 use parity_scale_codec::Encode;
@@ -169,9 +167,7 @@ impl crate::platform::ContactsPlatform for ContactsCallbackPlatform {
 		&self,
 		lookup: &crate::platform::HostContactLookup,
 	) -> Result<crate::platform::HostContactMatches, v01::GenericError> {
-		self.contacts
-			.contacts(lookup.clone())
-			.map_err(|error| v01::GenericError { reason: error.to_string() })
+		self.contacts.contacts(lookup.clone()).map_err(Into::into)
 	}
 
 	async fn pick_contact(
@@ -428,34 +424,31 @@ impl crate::platform::PermissionStatusHost for CallbackPlatform {
 
 #[async_trait::async_trait]
 impl crate::platform::ExpandedCardHost for CallbackPlatform {
-	async fn set_expanded_card_face_shown(
+	async fn set_expanded_card_covered(
 		&self,
-		shown: bool,
-	) -> Result<crate::platform::ExpandedCardFaceOutcome, v01::GenericError> {
+		covered: bool,
+	) -> Result<crate::platform::ExpandedCardCoverOutcome, v01::GenericError> {
 		self.callbacks.on_core_log(
-			markers::NATIVE_SET_EXPANDED_CARD_FACE_SHOWN.target.to_string(),
-			format!("{shown}"),
+			markers::NATIVE_SET_EXPANDED_CARD_COVERED.target.to_string(),
+			format!("{covered}"),
 		);
 
 		self.callbacks
-			.set_expanded_card_face_shown(shown)
+			.set_expanded_card_covered(covered)
 			.await
 			.map_err(v01::GenericError::from)
 	}
 
-	async fn set_expanded_card_back_shown(
+	async fn turn_expanded_card(
 		&self,
-		shown: bool,
+		side: latest::PocketCardSide,
 	) -> Result<crate::platform::ExpandedCardTurnOutcome, v01::GenericError> {
 		self.callbacks.on_core_log(
-			markers::NATIVE_SET_EXPANDED_CARD_BACK_SHOWN.target.to_string(),
-			format!("{shown}"),
+			markers::NATIVE_TURN_EXPANDED_CARD.target.to_string(),
+			format!("{side:?}"),
 		);
 
-		self.callbacks
-			.set_expanded_card_back_shown(shown)
-			.await
-			.map_err(v01::GenericError::from)
+		self.callbacks.turn_expanded_card(side).await.map_err(v01::GenericError::from)
 	}
 }
 
@@ -579,32 +572,6 @@ impl ProductStorage for CallbackPlatform {
 }
 
 #[async_trait::async_trait]
-impl ProductOperations for CallbackPlatform {
-	async fn begin_operation(
-		&self,
-		product: &ProductContext,
-		label: String,
-	) -> Result<v01::HostWorkerBeginOperationResponse, v01::HostWorkerOperationError> {
-		self.callbacks
-			.begin_operation(product.product_id.clone(), label)
-			.await
-			.map(|id| v01::HostWorkerBeginOperationResponse { id })
-			.map_err(|error| v01::HostWorkerOperationError::Unknown { reason: error.to_string() })
-	}
-
-	async fn end_operation(
-		&self,
-		product: &ProductContext,
-		id: u32,
-	) -> Result<(), v01::HostWorkerOperationError> {
-		self.callbacks
-			.end_operation(product.product_id.clone(), id)
-			.await
-			.map_err(|error| v01::HostWorkerOperationError::Unknown { reason: error.to_string() })
-	}
-}
-
-#[async_trait::async_trait]
 impl CoreStorage for CallbackPlatform {
 	async fn read_core_storage(
 		&self,
@@ -640,6 +607,34 @@ impl CoreStorage for CallbackPlatform {
 			self.permission_callbacks.permission_authorizations_changed(scope);
 		}
 		Ok(())
+	}
+
+	async fn compare_exchange_core_storage(
+		&self,
+		key: CoreStorageKey,
+		expected: Option<Vec<u8>>,
+		replacement: Vec<u8>,
+		notify_on_success: bool,
+	) -> Result<bool, v01::GenericError> {
+		let exchanged = self
+			.callbacks
+			.compare_exchange_core_storage(key.encode(), expected, replacement, notify_on_success)
+			.await
+			.map_err(v01::GenericError::from)?;
+		if exchanged &&
+			notify_on_success &&
+			let CoreStorageKey::PermissionAuthorization { scope, .. } = key
+		{
+			self.permission_callbacks.permission_authorizations_changed(scope);
+		}
+		Ok(exchanged)
+	}
+
+	fn core_storage_changed(&self, key: CoreStorageKey) {
+		self.callbacks.core_storage_changed(key.encode());
+		if let CoreStorageKey::PermissionAuthorization { scope, .. } = key {
+			self.permission_callbacks.permission_authorizations_changed(scope);
+		}
 	}
 }
 
@@ -896,7 +891,7 @@ impl PreimageHost for CallbackPlatform {
 				.then(move |key| lookup_until_found(callbacks.clone(), key))
 				.map(|found| found.map(Some).map_err(v01::GenericError::from));
 			let current = current.map_err(v01::GenericError::from);
-			stream::once(future::ready(current)).chain(stream::select(rx.map(Ok), found))
+			stream::once(core::future::ready(current)).chain(stream::select(rx.map(Ok), found))
 		}
 		.flatten_stream()
 		.boxed()
@@ -961,11 +956,8 @@ impl crate::platform::ChatPlatform for ChatCallbackPlatform {
 	{
 		let status: truapi::latest::ChatRoomRegistrationStatus = self
 			.chat
-			.create_room(room_id, request.name, request.icon)
-			.await
-			.map_err(|error| truapi::latest::HostChatCreateRoomError::Unknown {
-				reason: error.to_string(),
-			})?;
+			.create_room(room_id, request.name, request.icon, request.config)
+			.await?;
 
 		if status == truapi::latest::ChatRoomRegistrationStatus::New &&
 			let Ok(rooms) = self.chat.list_rooms().await
@@ -1036,6 +1028,66 @@ impl crate::platform::ChatPlatform for ChatCallbackPlatform {
 		.map(Ok)
 		.boxed()
 	}
+
+	async fn chat_room(
+		&self,
+		_product: &ProductContext,
+		room_id: String,
+	) -> Result<crate::platform::ChatRoomState, truapi::latest::GenericError> {
+		self.chat.room(room_id).await.map_err(truapi::latest::GenericError::from)
+	}
+
+	async fn set_chat_room_metadata(
+		&self,
+		_product: &ProductContext,
+		request: truapi::latest::HostChatSetRoomMetadataRequest,
+	) -> Result<crate::platform::ChatRoomChangeOutcome, truapi::latest::GenericError> {
+		self.chat
+			.set_room_metadata(request.room_id, request.metadata)
+			.await
+			.map_err(truapi::latest::GenericError::from)
+	}
+
+	async fn set_chat_room_preview(
+		&self,
+		_product: &ProductContext,
+		request: truapi::latest::HostChatSetRoomPreviewRequest,
+	) -> Result<crate::platform::ChatRoomChangeOutcome, truapi::latest::GenericError> {
+		self.chat
+			.set_room_preview(request.room_id, request.preview)
+			.await
+			.map_err(truapi::latest::GenericError::from)
+	}
+
+	async fn delete_chat_room(
+		&self,
+		_product: &ProductContext,
+		request: truapi::latest::HostChatDeleteRoomRequest,
+	) -> Result<crate::platform::ChatRoomChangeOutcome, truapi::latest::GenericError> {
+		let outcome = self
+			.chat
+			.delete_room(request.room_id)
+			.await
+			.map_err(truapi::latest::GenericError::from)?;
+		if outcome == crate::platform::ChatRoomChangeOutcome::Applied &&
+			let Ok(rooms) = self.chat.list_rooms().await
+		{
+			self.events.notify_chat_rooms_changed(rooms);
+		}
+		Ok(outcome)
+	}
+
+	async fn update_chat_feed(
+		&self,
+		_product: &ProductContext,
+		request: truapi::latest::HostChatUpdateFeedRequest,
+		persist: bool,
+	) -> Result<crate::platform::ChatFeedOutcome, truapi::latest::GenericError> {
+		self.chat
+			.update_feed(request.room_id, request.update, persist)
+			.await
+			.map_err(truapi::latest::GenericError::from)
+	}
 }
 
 /// [`crate::platform::GamePlatform`] served by host-provided
@@ -1051,7 +1103,7 @@ impl crate::platform::GamePlatform for GameCallbackPlatform {
 		&self,
 		_product: &ProductContext,
 		starts_at: u64,
-	) -> Result<(), v01::GenericError> {
+	) -> Result<latest::HostRemindNextGameResponse, v01::GenericError> {
 		self.game.schedule_reminder(starts_at).await.map_err(v01::GenericError::from)
 	}
 

@@ -7,7 +7,7 @@ import UIKitExt
 /// Rust SPA runtime: opens the product content its strategy names, publishes the scheme
 /// handler, injects the bootstrap + container scripts into the engine, and
 /// returns the page URL. The TrUAPI core serves product requests over its
-/// localhost ws-bridge; no ContainerBridge is installed in rust mode. Camera/mic
+/// localhost ws-bridge. Camera/mic
 /// media capture (getUserMedia) and WebKit's motion request are answered by a
 /// `JSDeviceCapabilityHandler` registered on the engine.
 ///
@@ -27,7 +27,6 @@ actor SPARustRuntime {
     private let productOpening: ProductOpening
     private let schemeHandlerProxy: SchemeHandlerProxy
     private let logger: LoggerProtocol
-    private let hostEventRecorder: HostEventRecording
     private let hostSessionId = UUID()
 
     private var engine: JSEngineProtocol?
@@ -41,15 +40,13 @@ actor SPARustRuntime {
         configuration: SPAConfiguration,
         productOpening: ProductOpening,
         schemeHandlerProxy: SchemeHandlerProxy,
-        logger: LoggerProtocol,
-        hostEventRecorder: HostEventRecording
+        logger: LoggerProtocol
     ) {
         self.executionModel = executionModel
         self.configuration = configuration
         self.productOpening = productOpening
         self.schemeHandlerProxy = schemeHandlerProxy
         self.logger = logger
-        self.hostEventRecorder = hostEventRecorder
     }
 
     deinit {
@@ -71,6 +68,9 @@ extension SPARustRuntime: SPARuntimeProtocol {
         // matching teardown; a post-dispose start must not run at all.
         guard !started, !disposed else { throw CancellationError() }
         started = true
+
+        let memory = ProcessMemoryReader().read().logLine
+        logger.debug("Memory at product launch \(configuration.page.host.name): \(memory)")
 
         let initialURL: URL =
             switch configuration.contentSource {
@@ -104,15 +104,27 @@ extension SPARustRuntime: SPARuntimeProtocol {
 
         try await engine.initialize(with: scriptsFactory.makeScripts() + [.disableZoom])
 
-        hostEventRecorder.record(.webViewCreated(
-            hostSessionID: hostSessionId,
-            origin: .current,
-            truapiHostVersion: truapiHostVersion(),
-            monotonicMilliseconds: HostEventClock.monotonicMilliseconds()
-        ))
-
         // Disposed while initializing: dispose captured nil for the engine,
         // so this start is the only owner left — destroy before bailing.
+        guard !disposed else {
+            await engine.destroy()
+            throw CancellationError()
+        }
+        await MainActor.run {
+            if let spaEngine = engine as? SPAJSEngine {
+                executionModel.media.attach(spaEngine.webView)
+                spaEngine.onProcessTerminated = { [weak media = executionModel.media] in
+                    media?.authorityLost()
+                }
+            }
+        }
+        await executionModel.media.watchEngine {
+            switch await engine.getState() {
+            case .destroyed,
+                 .error: false
+            default: true
+            }
+        }
         guard !disposed else {
             await engine.destroy()
             throw CancellationError()
@@ -138,6 +150,7 @@ extension SPARustRuntime: SPARuntimeProtocol {
         engineMonitor = nil
 
         let engine = engine
+        await executionModel.media.close()
         self.engine = nil
         await engine?.destroy()
 

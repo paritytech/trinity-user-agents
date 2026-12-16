@@ -6,7 +6,7 @@ use subxt_rpcs::{
 	client::{RpcClient, rpc_params},
 };
 
-use super::BulletinCid;
+use crate::platform::BulletinCid;
 
 // `bitswap_v1_get` errors by code, the only part of the error the bitswap JSON-RPC spec
 // (`bitswap_unstable_get`) makes stable.

@@ -98,18 +98,15 @@ impl ContactsPlatform for CliContactsHost {
 		&self,
 		lookup: &HostContactLookup,
 	) -> Result<HostContactMatches, GenericError> {
-		// A handful of configured contacts, so hashing each per lookup is fine;
-		// a host with a real store would keep the hash as an indexed column.
-		let accounts = lookup
-			.handles
-			.iter()
-			.map(|handle| {
-				self.contacts
-					.iter()
-					.map(|contact| contact.account)
-					.find(|account| &truapi::contact_handle(&lookup.handle_key, account) == handle)
-			})
-			.collect();
+		let mut accounts = vec![None; lookup.handles.len()];
+		for contact in &self.contacts {
+			let handle = truapi::contact_handle(&lookup.handle_key, &contact.account);
+			for (slot, requested) in accounts.iter_mut().zip(&lookup.handles) {
+				if &handle == requested {
+					*slot = Some(contact.account);
+				}
+			}
+		}
 		Ok(HostContactMatches { accounts })
 	}
 

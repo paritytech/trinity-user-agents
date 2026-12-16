@@ -66,6 +66,7 @@ fn contacts_restore_authenticated_rosters_and_isolate_wallet_network_and_grants(
 			fixture.platform.as_ref(),
 			fixture.platform.as_ref(),
 			&product,
+			fixture.context.services.stack(),
 		)
 		.set_authorization_status(
 			&PermissionAuthorizationRequest::ChatAuthority,

@@ -46,11 +46,11 @@ use futures::{
 use truapi::latest;
 
 use crate::platform::{
-	AuthPresenter, AuthState, ChainProvider, ChatPlatform, CoreStorage, CoreStorageKey, Features,
-	HopProvider, HostScan, JsonRpcConnection, LocaleHost, NativeChatFileExportRequest,
-	NativeChatFilePickRequest, NativeChatFilesHost, NativeChatPickedFile, Navigation,
-	Notifications, PermissionDecision, Permissions, PreimageHost, ProductContext, ProductId,
-	ProductOperations, ProductStorage, ProductStorageKey, ProviderError, ScannerPlatform,
+	AuthPresenter, AuthState, ChainProvider, ChatFeedOutcome, ChatPlatform, ChatRoomChangeOutcome,
+	ChatRoomState, CoreStorage, CoreStorageKey, Features, HopProvider, HostScan, JsonRpcConnection,
+	LocaleHost, NativeChatFileExportRequest, NativeChatFilePickRequest, NativeChatFilesHost,
+	NativeChatPickedFile, Navigation, Notifications, PermissionDecision, Permissions, PreimageHost,
+	ProductContext, ProductId, ProductStorage, ProductStorageKey, ProviderError, ScannerPlatform,
 	ThemeHost, UserConfirmation, UserConfirmationReview,
 };
 use async_trait::async_trait;
@@ -106,6 +106,12 @@ pub enum ConfirmKind {
 	MainPurseChatPayment,
 	/// [`UserConfirmationReview::ProfileDisclosure`].
 	ProfileDisclosure,
+	/// [`UserConfirmationReview::Content`].
+	Content,
+	/// [`UserConfirmationReview::Honour`].
+	Honour,
+	/// Scoped calling consent.
+	Calling,
 }
 
 impl ConfirmKind {
@@ -128,6 +134,9 @@ impl ConfirmKind {
 			UserConfirmationReview::ChatAuthority(_) => ConfirmKind::ChatAuthority,
 			UserConfirmationReview::MainPurseChatPayment(_) => ConfirmKind::MainPurseChatPayment,
 			UserConfirmationReview::ProfileDisclosure(_) => ConfirmKind::ProfileDisclosure,
+			UserConfirmationReview::Content(_) => ConfirmKind::Content,
+			UserConfirmationReview::Honour(_) => ConfirmKind::Honour,
+			UserConfirmationReview::Calling(_) => ConfirmKind::Calling,
 		}
 	}
 }
@@ -139,17 +148,6 @@ pub enum PermissionKind {
 	Device,
 	/// A remote-capability prompt ([`Permissions::remote_permission`]).
 	Remote,
-}
-
-/// One operation a product began and has not ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OpenOperation {
-	/// Product that began it.
-	pub product_id: ProductId,
-	/// Id the mock handed back, unique among this product's open operations.
-	pub id: u32,
-	/// Label the product gave, empty when it gave none.
-	pub label: String,
 }
 
 /// One permission answer the mock gave, recorded for assertions.
@@ -187,6 +185,32 @@ pub struct ChatMessageRecord {
 	pub payload: latest::ChatMessageContent,
 	/// The product's one-line description of the message.
 	pub alt: Option<String>,
+}
+
+/// What the product declared for one chat room through the mock.
+///
+/// The mock does not tell products apart: it keeps every room by its id alone.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ChatRoomDeclarations {
+	/// The configuration of the last `create_chat_room`, or `None` for a room
+	/// the product did not create through the mock.
+	pub config: Option<latest::ChatRoomConfig>,
+	/// The last metadata from `set_chat_room_metadata`.
+	pub metadata: Option<latest::ChatRoomMetadata>,
+	/// The last chat list preview since the last change of `product_source`.
+	pub preview: Option<latest::ChatRoomPreview>,
+	/// Every feed update since the last change of `product_source`, in order.
+	pub feed: Vec<ChatFeedRecord>,
+}
+
+/// One feed update that the product sent through the mock.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChatFeedRecord {
+	/// The update.
+	pub update: latest::ChatFeedUpdate,
+	/// The host had to store the update, because it keeps the messages of the
+	/// room. Otherwise it only shows the update.
+	pub persist: bool,
 }
 
 /// How the mock's chain connection behaves.
@@ -331,6 +355,7 @@ impl Drop for PreimageLookup {
 pub struct MockPlatform {
 	config: Arc<MockConfig>,
 	storage: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+	core_storage_changes: Arc<Mutex<Vec<CoreStorageKey>>>,
 	preimages: Arc<Mutex<HashMap<Vec<u8>, Vec<u8>>>>,
 	navigations: Arc<Mutex<Vec<String>>>,
 	notifications: Arc<Mutex<Vec<latest::HostPushNotificationRequest>>>,
@@ -353,12 +378,11 @@ pub struct MockPlatform {
 	chat_rooms: Arc<Mutex<BTreeMap<String, latest::ChatRoom>>>,
 	chat_bots: Arc<Mutex<BTreeMap<String, latest::HostChatRegisterBotRequest>>>,
 	chat_messages: Arc<Mutex<Vec<ChatMessageRecord>>>,
+	chat_declarations: Arc<Mutex<BTreeMap<String, ChatRoomDeclarations>>>,
 	/// Live `subscribe_chat_rooms` streams, fed a fresh list on every change.
 	chat_room_subscribers:
 		Arc<Mutex<Vec<mpsc::UnboundedSender<latest::HostChatListSubscribeItem>>>>,
 	next_chat_message_id: Arc<AtomicU32>,
-	next_operation_id: Arc<AtomicU32>,
-	open_operations: Arc<Mutex<Vec<OpenOperation>>>,
 	/// Current theme. Seeded from the config and replaced by `set_theme`.
 	theme: Arc<Mutex<latest::ThemeVariant>>,
 	theme_subscribers: Arc<Mutex<Vec<mpsc::UnboundedSender<latest::HostThemeSubscribeItem>>>>,
@@ -392,6 +416,7 @@ impl MockPlatform {
 		Self {
 			config: Arc::new(config),
 			storage: Arc::new(Mutex::new(HashMap::new())),
+			core_storage_changes: Arc::default(),
 			preimages: Arc::new(Mutex::new(HashMap::new())),
 			navigations: Arc::new(Mutex::new(Vec::new())),
 			notifications: Arc::new(Mutex::new(Vec::new())),
@@ -407,10 +432,9 @@ impl MockPlatform {
 			chat_rooms: Arc::new(Mutex::new(BTreeMap::new())),
 			chat_bots: Arc::new(Mutex::new(BTreeMap::new())),
 			chat_messages: Arc::new(Mutex::new(Vec::new())),
+			chat_declarations: Arc::new(Mutex::new(BTreeMap::new())),
 			chat_room_subscribers: Arc::new(Mutex::new(Vec::new())),
 			next_chat_message_id: Arc::new(AtomicU32::new(0)),
-			next_operation_id: Arc::new(AtomicU32::new(0)),
-			open_operations: Arc::new(Mutex::new(Vec::new())),
 			theme: Arc::new(Mutex::new(theme)),
 			theme_subscribers: Arc::new(Mutex::new(Vec::new())),
 			scan_answer: Arc::new(Mutex::new(HostScan::Dismissed)),
@@ -424,6 +448,11 @@ impl MockPlatform {
 	/// URLs the core asked the host to open, in order.
 	pub fn navigations(&self) -> Vec<String> {
 		self.navigations.lock().expect("navigations poisoned").clone()
+	}
+
+	/// Explicit policy notifications shared by every clone.
+	pub fn core_storage_changes(&self) -> Vec<CoreStorageKey> {
+		self.core_storage_changes.lock().unwrap().clone()
 	}
 
 	/// Notifications the core asked the host to show, in order.
@@ -531,11 +560,6 @@ impl MockPlatform {
 			.expect("permission log poisoned")
 			.push(PermissionLogEntry { tag: permission, approved: granted, kind });
 		granted
-	}
-
-	/// Operations a product began and has not ended, in the order they began.
-	pub fn open_operations(&self) -> Vec<OpenOperation> {
-		self.open_operations.lock().expect("open operations poisoned").clone()
 	}
 
 	/// Auth state transitions the core emitted, in order.
@@ -739,6 +763,63 @@ impl MockPlatform {
 		self.chat_messages.lock().expect("chat messages poisoned").clone()
 	}
 
+	/// What the product declared for `room_id`, or `None` for a room it
+	/// declared nothing for or deleted.
+	pub fn chat_room_declarations(&self, room_id: &str) -> Option<ChatRoomDeclarations> {
+		self.chat_declarations
+			.lock()
+			.expect("chat declarations poisoned")
+			.get(room_id)
+			.cloned()
+	}
+
+	/// Apply `change` to the declarations of `room_id`, or fail with the
+	/// injected chat fault. A room that is not in the room list, for example
+	/// one deleted while the call was on its way, keeps no declarations.
+	fn declare_chat_room(
+		&self,
+		room_id: String,
+		change: impl FnOnce(&mut ChatRoomDeclarations),
+	) -> Result<(), latest::GenericError> {
+		if let Some(reason) = &self.config.faults.chat_error {
+			return Err(latest::GenericError { reason: reason.clone() });
+		}
+		// The room list stays locked until the change lands, so a delete cannot
+		// run in between and leave declarations behind.
+		let rooms = self.chat_rooms.lock().expect("chat rooms poisoned");
+		if !rooms.contains_key(&room_id) {
+			return Ok(());
+		}
+		let mut declarations = self.chat_declarations.lock().expect("chat declarations poisoned");
+		change(declarations.entry(room_id).or_default());
+		Ok(())
+	}
+
+	/// Keep `config` as the configuration of `room_id`. A change of
+	/// `product_source` drops the messages, the feed updates and the preview
+	/// of the room, as the `create_chat_room` contract asks.
+	fn configure_chat_room(&self, room_id: &str, config: latest::ChatRoomConfig) {
+		let source_changed = {
+			let mut declarations =
+				self.chat_declarations.lock().expect("chat declarations poisoned");
+			let room = declarations.entry(room_id.to_string()).or_default();
+			let product_source = room.config.as_ref().is_some_and(|config| config.product_source);
+			let source_changed = product_source != config.product_source;
+			if source_changed {
+				room.feed.clear();
+				room.preview = None;
+			}
+			room.config = Some(config);
+			source_changed
+		};
+		if source_changed {
+			self.chat_messages
+				.lock()
+				.expect("chat messages poisoned")
+				.retain(|message| message.room_id != room_id);
+		}
+	}
+
 	/// Drop the registered rooms and bots and the posted-message log.
 	///
 	/// Live `subscribe_chat_rooms` streams stay open and see the emptied list,
@@ -747,6 +828,7 @@ impl MockPlatform {
 		self.chat_rooms.lock().expect("chat rooms poisoned").clear();
 		self.chat_bots.lock().expect("chat bots poisoned").clear();
 		self.chat_messages.lock().expect("chat messages poisoned").clear();
+		self.chat_declarations.lock().expect("chat declarations poisoned").clear();
 		self.publish_chat_rooms();
 	}
 
@@ -796,8 +878,6 @@ impl MockPlatform {
 		self.set_confirm_user_actions(self.config.confirm_user_actions);
 		self.next_notification_id.store(1, Ordering::SeqCst);
 		self.next_chat_message_id.store(0, Ordering::SeqCst);
-		self.open_operations.lock().expect("open operations poisoned").clear();
-		self.next_operation_id.store(0, Ordering::SeqCst);
 	}
 }
 
@@ -908,6 +988,9 @@ fn core_key(key: &CoreStorageKey) -> String {
 			"core:last-processed-pairing-statement".to_string()
 		},
 		CoreStorageKey::StackRecord { stack_id } => format!("core:stack-record:{stack_id}"),
+		CoreStorageKey::SessionTimes => "core:session-times".to_string(),
+		CoreStorageKey::PendingSessionRotation => "core:pending-session-rotation".to_string(),
+		CoreStorageKey::UndeliveredGrants => "core:undelivered-grants".to_string(),
 	}
 }
 
@@ -1042,6 +1125,34 @@ impl CoreStorage for MockPlatform {
 		self.storage.lock().expect("storage poisoned").remove(&core_key(&key));
 		Ok(())
 	}
+	async fn compare_exchange_core_storage(
+		&self,
+		key: CoreStorageKey,
+		expected: Option<Vec<u8>>,
+		replacement: Vec<u8>,
+		notify_on_success: bool,
+	) -> Result<bool, latest::GenericError> {
+		if let Some(reason) = &self.config.faults.storage_error {
+			return Err(latest::GenericError { reason: reason.clone() });
+		}
+		let mut storage = self.storage.lock().expect("storage poisoned");
+		let slot = core_key(&key);
+		if storage.get(&slot) != expected.as_ref() {
+			return Ok(false);
+		}
+		storage.insert(slot, replacement);
+		if notify_on_success {
+			self.core_storage_changed(key);
+		}
+		Ok(true)
+	}
+
+	fn core_storage_changed(&self, key: CoreStorageKey) {
+		self.core_storage_changes
+			.lock()
+			.expect("core storage changes poisoned")
+			.push(key);
+	}
 }
 
 #[async_trait::async_trait]
@@ -1085,8 +1196,16 @@ pub fn mock_stack(
 	let identity =
 		crate::platform::StackIdentity { id: "mock".to_string(), generation: "mock".to_string() };
 	let chains = crate::platform::StackChains { relay: None, asset_hub, people, bulletin };
-	crate::platform::Stack::new(identity, "mock".to_string(), "paseo".to_string(), chains, false)
-		.expect("a mock stack names no reserved value")
+	let reserved_values = crate::platform::ReservedValuesPolicy::default();
+	crate::platform::Stack::new(
+		identity,
+		"mock".to_string(),
+		"paseo".to_string(),
+		chains,
+		Vec::new(),
+		&reserved_values,
+	)
+	.expect("a mock stack names no reserved value")
 }
 
 /// Placeholder genesis hashes for the chains a mock host serves.
@@ -1327,35 +1446,6 @@ impl PreimageHost for MockPlatform {
 }
 
 #[async_trait::async_trait]
-impl ProductOperations for MockPlatform {
-	async fn begin_operation(
-		&self,
-		product: &ProductContext,
-		label: String,
-	) -> Result<latest::HostWorkerBeginOperationResponse, latest::HostWorkerOperationError> {
-		let id = self.next_operation_id.fetch_add(1, Ordering::SeqCst);
-		self.open_operations
-			.lock()
-			.expect("open operations poisoned")
-			.push(OpenOperation { product_id: product.product_id.clone(), id, label });
-		Ok(latest::HostWorkerBeginOperationResponse { id })
-	}
-
-	async fn end_operation(
-		&self,
-		product: &ProductContext,
-		id: u32,
-	) -> Result<(), latest::HostWorkerOperationError> {
-		// Idempotent by contract, so an unknown or already-ended id is `Ok`.
-		self.open_operations
-			.lock()
-			.expect("open operations poisoned")
-			.retain(|open| open.id != id || open.product_id != product.product_id);
-		Ok(())
-	}
-}
-
-#[async_trait::async_trait]
 impl ScannerPlatform for MockPlatform {
 	async fn scan_code(
 		&self,
@@ -1432,27 +1522,32 @@ impl ChatPlatform for MockPlatform {
 		&self,
 		_product: &ProductContext,
 		room_id: String,
-		_request: latest::HostChatCreateRoomRequest,
+		request: latest::HostChatCreateRoomRequest,
 	) -> Result<latest::ChatRoomRegistrationStatus, latest::HostChatCreateRoomError> {
 		if let Some(reason) = &self.config.faults.chat_error {
 			return Err(latest::HostChatCreateRoomError::Unknown { reason: reason.clone() });
 		}
 		let status = {
 			let mut rooms = self.chat_rooms.lock().expect("chat rooms poisoned");
-			if rooms.contains_key(&room_id) {
+			let status = if rooms.contains_key(&room_id) {
 				latest::ChatRoomRegistrationStatus::Exists
 			} else {
 				rooms.insert(
 					room_id.clone(),
 					latest::ChatRoom {
-						room_id,
+						room_id: room_id.clone(),
 						// A product that creates a room hosts it; a product
 						// reaching a room as a bot registers the bot instead.
 						participating_as: latest::ChatRoomParticipation::RoomHost,
 					},
 				);
 				latest::ChatRoomRegistrationStatus::New
-			}
+			};
+			// The mock keeps every configuration, in the same call that
+			// creates the room, for a new room and for a room that exists. The
+			// room list stays locked, so a delete cannot run in between.
+			self.configure_chat_room(&room_id, request.config);
+			status
 		};
 		if status == latest::ChatRoomRegistrationStatus::New {
 			self.publish_chat_rooms();
@@ -1544,6 +1639,86 @@ impl ChatPlatform for MockPlatform {
 			.expect("chat subscribers poisoned")
 			.push(sender);
 		Box::pin(receiver.map(Ok))
+	}
+
+	async fn chat_room(
+		&self,
+		_product: &ProductContext,
+		room_id: String,
+	) -> Result<ChatRoomState, latest::GenericError> {
+		if let Some(reason) = &self.config.faults.chat_error {
+			return Err(latest::GenericError { reason: reason.clone() });
+		}
+		let Some(room) =
+			self.chat_rooms.lock().expect("chat rooms poisoned").get(&room_id).cloned()
+		else {
+			return Ok(ChatRoomState::Unknown);
+		};
+		Ok(match room.participating_as {
+			latest::ChatRoomParticipation::Bot => ChatRoomState::Bot,
+			latest::ChatRoomParticipation::RoomHost => ChatRoomState::Hosted {
+				config: self
+					.chat_room_declarations(&room_id)
+					.and_then(|declarations| declarations.config)
+					.unwrap_or_default(),
+			},
+		})
+	}
+
+	async fn set_chat_room_metadata(
+		&self,
+		_product: &ProductContext,
+		request: latest::HostChatSetRoomMetadataRequest,
+	) -> Result<ChatRoomChangeOutcome, latest::GenericError> {
+		self.declare_chat_room(request.room_id, |room| room.metadata = Some(request.metadata))?;
+		Ok(ChatRoomChangeOutcome::Applied)
+	}
+
+	async fn set_chat_room_preview(
+		&self,
+		_product: &ProductContext,
+		request: latest::HostChatSetRoomPreviewRequest,
+	) -> Result<ChatRoomChangeOutcome, latest::GenericError> {
+		self.declare_chat_room(request.room_id, |room| room.preview = Some(request.preview))?;
+		Ok(ChatRoomChangeOutcome::Applied)
+	}
+
+	async fn delete_chat_room(
+		&self,
+		_product: &ProductContext,
+		request: latest::HostChatDeleteRoomRequest,
+	) -> Result<ChatRoomChangeOutcome, latest::GenericError> {
+		if let Some(reason) = &self.config.faults.chat_error {
+			return Err(latest::GenericError { reason: reason.clone() });
+		}
+		let removed = {
+			let mut rooms = self.chat_rooms.lock().expect("chat rooms poisoned");
+			self.chat_declarations
+				.lock()
+				.expect("chat declarations poisoned")
+				.remove(&request.room_id);
+			self.chat_messages
+				.lock()
+				.expect("chat messages poisoned")
+				.retain(|message| message.room_id != request.room_id);
+			rooms.remove(&request.room_id).is_some()
+		};
+		if removed {
+			self.publish_chat_rooms();
+		}
+		Ok(ChatRoomChangeOutcome::Applied)
+	}
+
+	async fn update_chat_feed(
+		&self,
+		_product: &ProductContext,
+		request: latest::HostChatUpdateFeedRequest,
+		persist: bool,
+	) -> Result<ChatFeedOutcome, latest::GenericError> {
+		self.declare_chat_room(request.room_id, |room| {
+			room.feed.push(ChatFeedRecord { update: request.update, persist })
+		})?;
+		Ok(ChatFeedOutcome::Applied)
 	}
 }
 

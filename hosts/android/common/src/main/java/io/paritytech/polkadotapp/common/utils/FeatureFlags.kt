@@ -8,6 +8,7 @@ object FeatureFlags {
     fun isEnabled(feature: FeatureOption): Boolean {
         return when (feature) {
             FeatureOption.SHORT_WORKER_BACKOFF -> BuildConfig.DEBUG
+            FeatureOption.CHAIN_CONNECTIONS_THROUGH_PROVIDER -> true
 
             FeatureOption.DEBUG_MENU -> BuildConfig.DEBUG_TOOLS_ENABLED
             // Safetynet reports the same native host telemetry as the other non-release builds.
@@ -33,6 +34,10 @@ object FeatureFlags {
 
 enum class FeatureOption {
     SHORT_WORKER_BACKOFF,
+
+    // Chain connections behind SocketService reach nodes through truapi-provider instead of
+    // nv-websocket-client. Hop sessions keep nv-websocket-client either way.
+    CHAIN_CONNECTIONS_THROUGH_PROVIDER,
     SAMPLE_BOT,
     DEBUG_MENU,
     HOST_TELEMETRY,
@@ -45,8 +50,8 @@ enum class FeatureOption {
     BROWSE_TAB,
     TAB_BAR_CONNECTIVITY_INDICATOR,
 
-    // The "Debug features" card under the balance card: the holdings breakdown, the faucet top-up and
-    // log sharing. Off on release alone — hence its own BuildConfig field rather than SAFETY_MODE, which
+    // The "Debug features" card under the balance card: the holdings breakdown and log sharing.
+    // Off on release alone — hence its own BuildConfig field rather than SAFETY_MODE, which
     // is also set on safetynet builds, where the card is wanted.
     COINAGE_DEBUG_FEATURES,
 

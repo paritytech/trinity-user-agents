@@ -19,9 +19,9 @@ fn the_product_name_is_normalized_like_any_product_id() {
 
 #[test]
 fn a_product_name_that_is_not_a_product_id_fails_the_read_and_names_the_value() {
-	let error = serde_json::from_str::<LocalProductConfig>(r#"{"productName":"example.com"}"#)
-		.expect_err("example.com is not a product id");
-	assert!(error.to_string().contains(r#""example.com""#), "{error}");
+	let error = serde_json::from_str::<LocalProductConfig>(r#"{"productName":"my_app.dot"}"#)
+		.expect_err("my_app.dot is not a product id");
+	assert!(error.to_string().contains(r#""my_app.dot""#), "{error}");
 }
 
 #[test]
@@ -61,8 +61,8 @@ fn a_scope_the_core_does_not_know_survives_into_the_manifest() {
 #[test]
 fn the_transcript_names_the_product_and_what_it_grants() {
 	let parsed = config(r#"{"productName":"peopl.paseo","trustedProducts":{"dim2":["storage"]}}"#);
-	assert_eq!(parsed.transcript_line(), "peopl.paseo: dim2 -> [storage]");
+	assert_eq!(parsed.transcript_line(&parsed.product_name), "peopl.paseo: dim2 -> [storage]");
 
 	let silent = config(r#"{"productName":"dim2.paseo"}"#);
-	assert_eq!(silent.transcript_line(), "dim2.paseo: grants nothing");
+	assert_eq!(silent.transcript_line(&silent.product_name), "dim2.paseo: grants nothing");
 }

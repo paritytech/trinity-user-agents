@@ -3,21 +3,6 @@ import Testing
 import TrUAPIHost
 
 struct HostBridgeDefaultsTests {
-    /// A host that runs no workers still hands each operation its own id: the
-    /// core counts demand per id, and a host overriding only `endOperation`
-    /// would end every operation at once if they all shared one.
-    @Test
-    func defaultBeginOperationNamesEachOperationSeparately() async throws {
-        let bridge = StubHostBridge()
-
-        let first = try await bridge.beginOperation(productId: ProductId("test.dot"), label: "funding")
-        let second = try await bridge.beginOperation(productId: ProductId("test.dot"), label: "")
-
-        #expect(first != second)
-        #expect(first != 0)
-        #expect(second != 0)
-    }
-
     @Test
     func localizedTimestampsRespectDSTAndLocalMidnight() async throws {
         let bridge = StubHostBridge()
@@ -69,12 +54,12 @@ struct HostBridgeDefaultsTests {
             hostName: "permission-tests", stack: previewnetStack(),
             databaseDirectory: temporaryDatabaseDirectory()
         ))
-        let productId = try ProductId("demo.paseo")
+        let productId = try ProductId("demo.testnet")
         let product = try runtime.openProductExecution(
             bridge: bridge, configuration: .init(productId: productId, executionKind: .app)
         )
         let other = try runtime.openProductExecution(
-            bridge: bridge, configuration: .init(productId: try ProductId("other.paseo"), executionKind: .app)
+            bridge: bridge, configuration: .init(productId: try ProductId("other.testnet"), executionKind: .app)
         )
         defer {
             product.close()
@@ -84,7 +69,7 @@ struct HostBridgeDefaultsTests {
         let request = PermissionAuthorizationRequest.device(.camera)
         try await runtime.setPermissionAuthorizationStatus(productId: productId, request: request, status: .authorized)
         #expect(!product.isClosed())
-        #expect(try await runtime.permissionAuthorizationProducts().contains("demo.paseo"))
+        #expect(try await runtime.permissionAuthorizationProducts().contains("demo.testnet"))
         #expect(try await runtime.permissionAuthorizations(productId: productId).contains {
             $0.request == request && $0.status == .authorized
         })
@@ -101,25 +86,25 @@ struct HostBridgeDefaultsTests {
         #expect(try await runtime.permissionAuthorizations(productId: productId).contains {
             $0.request == request && $0.status == .notDetermined
         })
-        #expect(bridge.coreLogs.contains("permissions changed demo.paseo"))
+        #expect(bridge.coreLogs.contains("permissions changed demo.testnet"))
     }
 
-    /// An app that never implemented cards must say so, not pretend it moved or turned one.
+    /// An app that never implemented cards must say so, not pretend it covered or turned one.
     @Test
     func defaultExpandedCardIsUnsupported() async throws {
         let bridge: HostBridge = StubHostBridge()
 
-        let face = try await bridge.setExpandedCardFaceShown(shown: false)
-        let back = try await bridge.setExpandedCardBackShown(shown: true)
+        let cover = try await bridge.setExpandedCardCovered(covered: true)
+        let turn = try await bridge.turnExpandedCard(side: .back)
 
-        #expect(face == .unsupported && back == .unsupported)
+        #expect(cover == .unsupported && turn == .unsupported)
     }
 
-    /// A host that resolves and picks contacts but never lists usernames must
-    /// say so, not hand the game product an empty list.
+    /// A host that picks contacts but never lists usernames must say so, not
+    /// hand the game product an empty list.
     @Test
     func defaultContactUsernamesIsUnsupported() throws {
-        let bridge: ContactsHostBridge = LookupAndPickContactsBridge()
+        let bridge: ContactsHostBridge = PickContactsBridge()
 
         let listing = try bridge.contactUsernames(productId: ProductId("dim2.dot"))
 
@@ -127,7 +112,7 @@ struct HostBridgeDefaultsTests {
     }
 }
 
-private final class LookupAndPickContactsBridge: ContactsHostBridge, @unchecked Sendable {
+private final class PickContactsBridge: ContactsHostBridge, @unchecked Sendable {
     func contacts(lookup: HostContactLookup) throws -> HostContactMatches {
         HostContactMatches(accounts: lookup.handles.map { _ in nil })
     }

@@ -163,7 +163,9 @@ pub(super) async fn require_authorized(
 		product.parse().map_err(|_| ChatError::AccessNotGranted)?,
 		ExecutableKind::Worker,
 	);
-	let permissions = PermissionsService::new(platform, platform, &product_context);
+	let permissions =
+		PermissionsService::new(platform, platform, &product_context, context.services.stack())
+			.with_authority(context.services.permissions.clone());
 	// A stored decision always wins, so a denial or revocation ends a
 	// session-only grant at once.
 	let authorized = match permissions
@@ -199,7 +201,9 @@ pub(super) async fn require_upload_authorized(
 		product.parse().map_err(|_| ChatError::AccessNotGranted)?,
 		ExecutableKind::Worker,
 	);
-	let permissions = PermissionsService::new(platform, platform, &product);
+	let permissions =
+		PermissionsService::new(platform, platform, &product, context.services.stack())
+			.with_authority(context.services.permissions.clone());
 	if permissions
 		.authorization_status(&PermissionAuthorizationRequest::Remote(RemotePermissionRequest {
 			permission: RemotePermission::PreimageSubmit,

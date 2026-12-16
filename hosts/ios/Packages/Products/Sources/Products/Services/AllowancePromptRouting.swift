@@ -28,6 +28,10 @@ public final class AllowancePromptContext {
         self.resources = resources
     }
 
+    deinit {
+        continuation?.resume(returning: .rejected)
+    }
+
     public func setContinuation(_ continuation: CheckedContinuation<AllowancePromptDecision, Never>) {
         self.continuation = continuation
     }
@@ -42,5 +46,6 @@ public final class AllowancePromptContext {
 
 @MainActor
 public protocol AllowancePromptRouting: ProductsRouting {
-    func showAllowancePrompt(context: AllowancePromptContext)
+    @discardableResult
+    func showAllowancePrompt(context: AllowancePromptContext) -> ProductPresentationCancellation
 }

@@ -5,7 +5,13 @@ import kotlinx.coroutines.flow.Flow
 typealias InitialValueProducer<T> = suspend () -> T
 
 interface Preferences {
+    /** The file behind these preferences, the same for every instance over it. */
+    val storageIdentifier: String
+
     fun contains(field: String): Boolean
+
+    /** Snapshot of field names in this namespace, without reading their values. */
+    fun fieldsWithPrefix(prefix: String): List<String>
 
     fun putString(
         field: String,
@@ -17,10 +23,14 @@ interface Preferences {
         defaultValue: String,
     ): String
 
+    /** Returns false, and keeps the previous value, when the write does not reach the disk. */
     fun putStringNow(
         field: String,
         value: String?,
     ): Boolean
+
+    /** Returns false, and keeps the previous value, when the removal does not reach the disk. */
+    fun removeStringNow(field: String): Boolean
 
     fun getString(field: String): String?
 

@@ -22,12 +22,13 @@ import io.paritytech.polkadotapp.feature_chats_impl.presentation.chatSearch.mode
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.chatSearch.models.toSectionsState
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.chatSearch.models.toUi
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.search.models.toChatFeedPayload
-import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
 
@@ -37,10 +38,12 @@ class ChatSearchViewModel @Inject constructor(
     private val router: ChatsRouter,
 ) : BaseViewModel() {
     private val searchQuery = MutableStateFlow("")
+    val query: StateFlow<String> = searchQuery
     private val openMenuForChatId = MutableStateFlow<ChatId?>(null)
 
-    private val chats: StateFlow<List<Chat>> = interactor.subscribeChats()
-        .stateInBackground(initialValue = emptyList())
+    private val chats: Flow<List<Chat>> = interactor.subscribeChats()
+        .stateInBackground(initialValue = null)
+        .filterNotNull()
 
     private val searchResults = combineToPair(searchQuery, chats)
         // The chat list re-emits on every incoming message; restarting the search each time would
@@ -148,5 +151,5 @@ class ChatSearchViewModel @Inject constructor(
 private val InitialSearchUiState = ChatSearchUiState(
     query = "",
     results = SearchState.Initial,
-    recents = persistentListOf()
+    recents = null
 )

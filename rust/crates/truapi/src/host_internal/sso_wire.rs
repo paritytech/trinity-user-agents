@@ -9,7 +9,8 @@ use core::fmt::Display;
 use truapi::{latest::HostAccountSignVrfError, versioned::account::HostProductDeviceChatError};
 
 use super::sso_messages::{
-	PaymentTopUpError, RemoteMessage, RemoteMessageData, Response, RingVrfError, v1,
+	HonourError, PaymentTopUpError, RemoteMessage, RemoteMessageData, Response, RingVrfError,
+	RotateSessionError, v1,
 };
 
 /// A request payload and the wire response selected by its handler declaration.
@@ -41,6 +42,18 @@ impl SsoError for String {
 impl SsoError for RingVrfError {
 	fn not_connected() -> Self {
 		Self::Unknown { reason: String::not_connected() }
+	}
+}
+
+impl SsoError for HonourError {
+	fn not_connected() -> Self {
+		Self::HostFailure { reason: String::not_connected() }
+	}
+}
+
+impl SsoError for RotateSessionError {
+	fn not_connected() -> Self {
+		Self::Rejected { reason: String::not_connected() }
 	}
 }
 

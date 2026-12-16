@@ -1,9 +1,14 @@
 mod activation;
+#[cfg(not(target_arch = "wasm32"))]
+mod allocation_withdrawal;
 mod allowance_keys;
 mod auto_signing;
 mod cross_product_account;
+mod honour_vote;
 #[cfg(feature = "test-host")]
 mod local_preimages;
+mod media;
+mod product_call;
 mod raw_signing;
 mod remote_consent;
 #[cfg(feature = "test-host")]
@@ -39,11 +44,11 @@ use crate::{
 	runtime::{
 		sso_service::Dispatch,
 		tests::{
-			ENTROPY, active_signing_host, grant_auto_signing, product_runtime_for,
+			ENTROPY, active_signing_host, grant_auto_signing, product_runtime_for, served,
 			signing_runtime_on_asset_hub,
 		},
 	},
-	test_support::StubPlatform,
+	test_support::{StubPlatform, paseo_test_stack},
 };
 use truapi::{
 	CallContext, CallError,
@@ -225,7 +230,7 @@ fn relayed<'a>(cx: &'a CallContext, session: &'a AuthoritySession) -> AccountInv
 /// The service a paired host reaches, bound to `authority`'s wallet from `ENTROPY`.
 fn sso_service(authority: &SigningHost) -> SsoAccountHolderService {
 	let entropy = RootEntropy::new(ENTROPY);
-	let statement = entropy.derive_identity_keypair(TEST_NETWORK_SUFFIX).unwrap();
+	let statement = entropy.derive_identity_keypair(authority.services.stack().tld()).unwrap();
 	let (_, encryption) = entropy.derive_x25519_keypair(b"sso");
 	authority
 		.sso_responder()
@@ -280,15 +285,16 @@ fn cache_grant(platform: &StubPlatform, owner: &str, trusted_products: &str) {
 		r#"{{"$v":1,"displayName":"D","description":"d",
              "icon":{{"cid":"c","format":"png"}},"trustedProducts":{trusted_products}}}"#
 	);
-	let entry = crate::runtime::product_manifest::CachedManifest {
-		fetched_at_secs: crate::unix_time::current_unix_secs(),
-		json: Some(json),
-	};
+	let entry = crate::runtime::product_manifest::encode_cached_root_manifest(
+		&paseo_test_stack().run(),
+		Some(&json),
+		crate::unix_time::current_unix_secs(),
+	);
 	futures::executor::block_on(
 		<StubPlatform as crate::platform::CoreStorage>::write_core_storage(
 			platform,
 			CoreStorageKey::product_manifest(&ProductId::for_test(owner)),
-			parity_scale_codec::Encode::encode(&entry),
+			entry,
 		),
 	)
 	.expect("stub core storage accepts the entry");
@@ -446,8 +452,8 @@ fn a_refused_signature_tells_the_host_what_it_judged_by() {
 /// A refusal by the context check names the context it refused.
 ///
 /// A stored denial lists the scopes the manifest grants, which shows the
-/// manifest was not the reason. A context on another network reads no
-/// manifest at all, so its line has no source.
+/// manifest was not the reason. A context off the owner's network, as a
+/// localhost id is, reads no manifest at all, so its line has no source.
 #[test]
 fn a_context_refusal_tells_the_host_which_context() {
 	let context_grants = Some(r#"{"dim2next":["context"]}"#);
@@ -466,7 +472,7 @@ fn a_context_refusal_tells_the_host_which_context() {
 			Door::Product,
 			OWNER_GRANTS_DIM2NEXT,
 			context_grants,
-			context_of("dim2.paseo"),
+			context_of("localhost:3000"),
 			|_| {},
 		);
 	});
@@ -476,7 +482,7 @@ fn a_context_refusal_tells_the_host_which_context() {
 	);
 	let off_network_line = refusal_line(
 		"because=context on another network, entry=dim2next, caller=dim2next.dot, \
-		 owner=peopl.dot, context=dim2.paseo, scopes=None",
+		 owner=peopl.dot, context=localhost:3000, scopes=None",
 	);
 	assert_eq!(
 		(pin_cache_ages(denied, seeded_at_secs, 0), off_network),
@@ -522,11 +528,11 @@ fn a_consented_alias_read_warns_nobody() {
 			&session,
 			&CallContext::default(),
 			&ProductContext::new(ProductId::for_test("myapp.dot")),
-			HostAccountGetAliasRequest {
+			served(HostAccountGetAliasRequest {
 				key_handle: full_person_key_handle(),
 				context: context_of("other.dot"),
 				ring_location,
-			},
+			}),
 		))
 		.expect("the user consented to the read");
 	});
@@ -578,6 +584,7 @@ fn refusal_lines_from_an_hour_old_cache(trusted_products: Option<&str>) -> Vec<S
 					platform,
 					CoreStorageKey::product_manifest(&ProductId::for_test("peopl.dot")),
 					crate::runtime::product_manifest::encode_cached_root_manifest(
+						&paseo_test_stack().run(),
 						json.as_deref(),
 						fetched_at_secs,
 					),
@@ -634,6 +641,30 @@ fn a_blessed_product_proves_with_a_context_grant_despite_a_stored_denial() {
 	);
 }
 
+/// Only a product the stack trusts is exempt from a stored refusal. A trusted
+/// label under a TLD the stack does not serve is held to it like any other
+/// product.
+#[test]
+fn a_trusted_label_off_the_stack_is_held_to_a_stored_denial() {
+	use crate::host_internal::product_manifest::Granted;
+	let platform = Arc::new(StubPlatform::default());
+	cache_grant(&platform, "peopl.dot", r#"{"dim2":["context"]}"#);
+	deny_account_access(&platform, "dim2.testnet", "peopl.dot");
+	let (services, _authority) =
+		signing_runtime_with_ring_resolver(platform.clone(), full_person_ring_resolver());
+
+	let granted = |caller: &str| {
+		futures::executor::block_on(crate::runtime::product_manifest::grants_scope(
+			&services,
+			platform.as_ref(),
+			&ProductId::for_test(caller),
+			&ProductId::for_test("peopl.dot"),
+			Granted::Context,
+		))
+	};
+	assert_eq!([granted("dim2.dot"), granted("dim2.testnet")], [true, false]);
+}
+
 /// A `context` grant covers the identity read, so the two calls agree.
 ///
 /// The contextual alias and the proof come out of one VRF evaluation, so a
@@ -665,11 +696,11 @@ fn a_context_grant_covers_the_identity_read() {
 			&session,
 			&CallContext::default(),
 			&ProductContext::new(ProductId::for_test(caller)),
-			v01::HostAccountGetAliasRequest {
+			served(v01::HostAccountGetAliasRequest {
 				key_handle: full_person_key_handle(),
 				context: context.clone(),
 				ring_location: ring.clone(),
-			},
+			}),
 		))
 	};
 
@@ -712,6 +743,9 @@ fn a_context_grant_covers_the_identity_read() {
 fn a_grantee_cannot_mint_the_owners_alias_in_a_third_partys_context() {
 	let platform = Arc::new(StubPlatform::default());
 	cache_grant(&platform, "peopl.dot", r#"{"dim2":["context"]}"#);
+	// The development id grants the same, so only its being on no network
+	// refuses its context below.
+	cache_grant(&platform, "localhost:3000", r#"{"dim2":["context"]}"#);
 	let (_services, authority) =
 		signing_runtime_with_ring_resolver(platform.clone(), full_person_ring_resolver());
 	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
@@ -725,7 +759,7 @@ fn a_grantee_cannot_mint_the_owners_alias_in_a_third_partys_context() {
 			&session,
 			&CallContext::default(),
 			&ProductContext::new(ProductId::for_test(caller)),
-			v01::HostAccountCreateProofRequest {
+			served(v01::HostAccountCreateProofRequest {
 				key_handle: full_person_key_handle(),
 				context: v01::ProductProofContext {
 					product_id: ProductId::for_test(context),
@@ -733,7 +767,7 @@ fn a_grantee_cannot_mint_the_owners_alias_in_a_third_partys_context() {
 				},
 				ring_location: ring.clone(),
 				message: b"m".to_vec(),
-			},
+			}),
 		))
 	};
 
@@ -759,16 +793,10 @@ fn a_grantee_cannot_mint_the_owners_alias_in_a_third_partys_context() {
 		"the granting product is all its executables, so its context is too"
 	);
 	assert_eq!(
-		mint("dim2.dot", "dim2.paseo").err(),
+		mint("dim2.dot", "localhost:3000").err(),
 		Some(RingVrfError::NotAllowlisted),
-		"the grantee's own namesake on another network is a different \
-         product, so its context is not the grantee's"
-	);
-	assert_eq!(
-		mint("dim2.dot", "peopl.paseo").err(),
-		Some(RingVrfError::NotAllowlisted),
-		"a grant published on one network must not reach the pseudonym a \
-         namesake presents on another"
+		"a grant published on a network must not reach the pseudonym a \
+         development id presents, which is on none"
 	);
 }
 
@@ -807,6 +835,7 @@ fn third_product_context(
 				&platform,
 				CoreStorageKey::product_manifest(&ProductId::for_test("dim2.dot")),
 				crate::runtime::product_manifest::encode_cached_root_manifest(
+					&paseo_test_stack().run(),
 					None,
 					crate::unix_time::current_unix_secs(),
 				),
@@ -838,11 +867,11 @@ fn third_product_context(
 		&session,
 		&CallContext::default(),
 		&ProductContext::new(ProductId::for_test("dim2next.dot")),
-		v01::HostAccountGetAliasRequest {
+		served(v01::HostAccountGetAliasRequest {
 			key_handle: full_person_key_handle(),
 			context,
 			ring_location: ring,
-		},
+		}),
 	));
 	(proof, alias)
 }
@@ -892,7 +921,7 @@ fn a_product_may_grant_a_grantee_its_context() {
 /// and at each door.
 #[test]
 fn a_context_the_naming_product_did_not_grant_is_refused() {
-	let cases: [(&str, Option<&str>, &str, &str); 5] = [
+	let cases: [(&str, Option<&str>, &str, &str); 4] = [
 		(
 			OWNER_GRANTS_DIM2NEXT,
 			None,
@@ -916,14 +945,6 @@ fn a_context_the_naming_product_did_not_grant_is_refused() {
 			Some(r#"{"dim2next":["storage"]}"#),
 			"dim2.dot",
 			"a narrower scope does not imply context",
-		),
-		(
-			// `dim2.dot`'s manifest is cached by bare label, so it is the
-			// document a `.paseo` context would read: a namesake's grant.
-			OWNER_GRANTS_DIM2NEXT,
-			Some(r#"{"dim2next":["context"]}"#),
-			"dim2.paseo",
-			"a grant must not reach the pseudonym on another network",
 		),
 	];
 	for (owner, grants, context, why) in cases {
@@ -1021,10 +1042,10 @@ fn an_owner_listing_its_own_keys_is_not_prompted_for_its_own_account() {
 		&session,
 		&CallContext::default(),
 		&ProductContext::new(ProductId::for_test("PEOPL.DOT")),
-		v01::HostAccountListRingVrfKeysRequest {
+		served(v01::HostAccountListRingVrfKeysRequest {
 			owner: ProductId::for_test("peopl.dot"),
 			disclosure: v01::RingVrfKeyDisclosure::PublicKey,
-		},
+		}),
 	));
 	assert!(
 		listed.is_ok(),
@@ -1067,7 +1088,7 @@ fn a_cross_network_namesake_is_not_treated_as_the_owner() {
 		&session,
 		&CallContext::default(),
 		&ProductContext::new(ProductId::for_test("peopl.paseo")),
-		v01::HostAccountCreateProofRequest {
+		served(v01::HostAccountCreateProofRequest {
 			key_handle: full_person_key_handle(),
 			context: v01::ProductProofContext {
 				product_id: ProductId::for_test("bank.dot"),
@@ -1075,7 +1096,7 @@ fn a_cross_network_namesake_is_not_treated_as_the_owner() {
 			},
 			ring_location: ring.clone(),
 			message: b"m".to_vec(),
-		},
+		}),
 	));
 	assert_eq!(
 		minted.err(),
@@ -1105,7 +1126,7 @@ fn a_grantee_may_spell_its_own_context_differently() {
 			&session,
 			&CallContext::default(),
 			&ProductContext::new(ProductId::for_test("dim2.dot")),
-			v01::HostAccountCreateProofRequest {
+			served(v01::HostAccountCreateProofRequest {
 				key_handle: full_person_key_handle(),
 				context: v01::ProductProofContext {
 					product_id: ProductId::for_test(context),
@@ -1113,7 +1134,7 @@ fn a_grantee_may_spell_its_own_context_differently() {
 				},
 				ring_location: ring.clone(),
 				message: b"m".to_vec(),
-			},
+			}),
 		))
 	};
 	assert!(mint("dim2.dot").is_ok(), "control: the canonical spelling");
@@ -1192,13 +1213,17 @@ fn a_refusal_covers_every_executable_of_the_refused_target() {
 	});
 	cache_grant(&platform, "peopl.dot", r#"{"ordinary":["context"]}"#);
 	futures::executor::block_on(
-		crate::runtime::product_consent::ProductConsent::new(platform.clone(), Arc::default())
-			.account_access(
-				&ProductId::for_test("ordinary.dot"),
-				&ProductId::for_test("peopl.dot"),
-				platform.as_ref(),
-				|| true,
-			),
+		crate::runtime::product_consent::ProductConsent::new(
+			platform.clone(),
+			Arc::default(),
+			crate::test_support::test_stack(TEST_NETWORK_SUFFIX, [0; 32], [0xbb; 32], [0xcc; 32]),
+		)
+		.account_access(
+			&ProductId::for_test("ordinary.dot"),
+			&ProductId::for_test("peopl.dot"),
+			platform.as_ref(),
+			|| true,
+		),
 	)
 	.expect("the stub records the declined decision");
 	let (services, _authority) =
@@ -1229,6 +1254,9 @@ fn a_refusal_covers_every_executable_of_the_refused_target() {
 fn a_grantee_cannot_read_the_owners_alias_in_a_third_partys_context() {
 	let platform = Arc::new(StubPlatform::default());
 	cache_grant(&platform, "peopl.dot", r#"{"dim2":["context"]}"#);
+	// The development id grants the same, so only its being on no network
+	// refuses its context below.
+	cache_grant(&platform, "localhost:3000", r#"{"dim2":["context"]}"#);
 	let (_services, authority) =
 		signing_runtime_with_ring_resolver(platform.clone(), full_person_ring_resolver());
 	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
@@ -1241,14 +1269,14 @@ fn a_grantee_cannot_read_the_owners_alias_in_a_third_partys_context() {
 			&session,
 			&CallContext::default(),
 			&ProductContext::new(ProductId::for_test(caller)),
-			v01::HostAccountGetAliasRequest {
+			served(v01::HostAccountGetAliasRequest {
 				key_handle: full_person_key_handle(),
 				context: v01::ProductProofContext {
 					product_id: ProductId::for_test(context),
 					suffix: v01::DerivationIndex::Index(0),
 				},
 				ring_location: ring.clone(),
-			},
+			}),
 		))
 	};
 
@@ -1267,7 +1295,7 @@ fn a_grantee_cannot_read_the_owners_alias_in_a_third_partys_context() {
 		"the granting product is all its executables here too"
 	);
 	assert_eq!(
-		alias("dim2.dot", "peopl.paseo").err(),
+		alias("dim2.dot", "localhost:3000").err(),
 		Some(RingVrfError::NotAllowlisted),
 		"the network rule binds the read as well as the proof: the alias and \
          the proof come out of one VRF evaluation"
@@ -1301,7 +1329,7 @@ fn an_owner_spelled_differently_still_proves_with_its_own_key() {
 			&session,
 			&CallContext::default(),
 			&ProductContext::new(ProductId::for_test(caller)),
-			v01::HostAccountCreateProofRequest {
+			served(v01::HostAccountCreateProofRequest {
 				key_handle: full_person_key_handle(),
 				context: v01::ProductProofContext {
 					product_id: ProductId::for_test("peopl.dot"),
@@ -1309,7 +1337,7 @@ fn an_owner_spelled_differently_still_proves_with_its_own_key() {
 				},
 				ring_location: ring.clone(),
 				message: b"m".to_vec(),
-			},
+			}),
 		))
 	};
 	assert!(prove("peopl.dot").is_ok(), "control: the canonical spelling");
@@ -1639,7 +1667,7 @@ impl Door {
 				session,
 				&CallContext::default(),
 				&ProductContext::new(ProductId::for_test(caller)),
-				request,
+				served(request),
 			)),
 			Door::Paired => paired_request(authority, caller, request),
 		}
@@ -1658,7 +1686,7 @@ impl Door {
 				session,
 				&CallContext::default(),
 				&ProductContext::new(ProductId::for_test(caller)),
-				request,
+				served(request),
 			)),
 			Door::Paired => paired_request(authority, caller, request),
 		}
@@ -1808,23 +1836,23 @@ fn ring_alias_and_proof_share_the_explicit_registered_key() {
 		&session,
 		&cx,
 		&ProductContext::new(ProductId::for_test("peopl.dot")),
-		HostAccountGetAliasRequest {
+		served(HostAccountGetAliasRequest {
 			key_handle: full_person_key_handle(),
 			context: context.clone(),
 			ring_location: ring_location.clone(),
-		},
+		}),
 	))
 	.expect("alias succeeds");
 	let proof = futures::executor::block_on(authority.accounts().create_proof(
 		&session,
 		&cx,
 		&ProductContext::new(ProductId::for_test("peopl.dot")),
-		HostAccountCreateProofRequest {
+		served(HostAccountCreateProofRequest {
 			key_handle: full_person_key_handle(),
 			context,
 			ring_location,
 			message: b"prove me".to_vec(),
-		},
+		}),
 	))
 	.expect("proof succeeds");
 
@@ -1848,7 +1876,7 @@ fn alias_checks_the_exact_registry_ring_before_resolving_it() {
 		&session,
 		&CallContext::default(),
 		&ProductContext::new(ProductId::for_test("peopl.dot")),
-		HostAccountGetAliasRequest {
+		served(HostAccountGetAliasRequest {
 			key_handle: full_person_key_handle(),
 			context: v01::ProductProofContext {
 				product_id: ProductId::for_test("myapp.dot"),
@@ -1858,7 +1886,7 @@ fn alias_checks_the_exact_registry_ring_before_resolving_it() {
 				chain_id: registered_ring.chain_id,
 				junctions: vec![],
 			},
-		},
+		}),
 	))
 	.unwrap_err();
 
@@ -1885,11 +1913,11 @@ fn foreign_alias_prompts_but_foreign_proof_is_refused_without_a_prompt() {
 		&session,
 		&cx,
 		&ProductContext::new(ProductId::for_test("myapp.dot")),
-		HostAccountGetAliasRequest {
+		served(HostAccountGetAliasRequest {
 			key_handle: full_person_key_handle(),
 			context: context.clone(),
 			ring_location: ring_location.clone(),
-		},
+		}),
 	));
 	assert_eq!(alias, Err(RingVrfError::Rejected));
 
@@ -1897,12 +1925,12 @@ fn foreign_alias_prompts_but_foreign_proof_is_refused_without_a_prompt() {
 		&session,
 		&cx,
 		&ProductContext::new(ProductId::for_test("myapp.dot")),
-		HostAccountCreateProofRequest {
+		served(HostAccountCreateProofRequest {
 			key_handle: full_person_key_handle(),
 			context,
 			ring_location,
 			message: b"prove me".to_vec(),
-		},
+		}),
 	));
 	assert_eq!(proof, Err(RingVrfError::NotAllowlisted));
 	assert_eq!(
@@ -1940,12 +1968,15 @@ fn cross_product_alias_reuses_persisted_account_access_grant() {
 		&session,
 		&cx,
 		&product,
-		request.clone(),
+		served(request.clone()),
 	))
 	.expect("first alias succeeds");
-	futures::executor::block_on(
-		authority.accounts().account_alias(&session, &cx, &product, request),
-	)
+	futures::executor::block_on(authority.accounts().account_alias(
+		&session,
+		&cx,
+		&product,
+		served(request),
+	))
 	.expect("second alias succeeds from cached grant");
 
 	assert_eq!(
@@ -2025,7 +2056,7 @@ fn sign_vrf_replays_transcript_and_returns_verifiable_proof() {
 		&session,
 		&CallContext::default(),
 		&connection(&authority, "myapp.dot"),
-		request,
+		served(request),
 	))
 	.expect("VRF signing succeeds");
 
@@ -2078,7 +2109,7 @@ fn approved_auto_signing_product_skips_vrf_confirmation_but_other_product_does_n
 		&session,
 		&CallContext::default(),
 		&connection(&authority, "myapp.dot"),
-		vrf_request("myapp.dot"),
+		served(vrf_request("myapp.dot")),
 	))
 	.expect("granted product signs without another confirmation");
 	assert!(
@@ -2094,7 +2125,7 @@ fn approved_auto_signing_product_skips_vrf_confirmation_but_other_product_does_n
 		&session,
 		&CallContext::default(),
 		&connection(&authority, "other.dot"),
-		vrf_request("myapp.dot"),
+		served(vrf_request("myapp.dot")),
 	))
 	.expect_err("different calling product remains confirmation-bound");
 	assert_eq!(error, AuthorityError::Rejected);
@@ -2106,93 +2137,46 @@ fn approved_auto_signing_product_skips_vrf_confirmation_but_other_product_does_n
 	assert_eq!(reviews[0].calling_product_id, ProductId::for_test("other.dot"));
 }
 
+/// A kept AutoSigning key belongs to the root that granted it, so a replacement
+/// root does not sign with it.
 #[test]
 fn auto_signing_grant_does_not_cross_root_identity_replacement() {
-	let platform = Arc::new(StubPlatform {
-		resource_allocation_confirmed: true,
-		sign_vrf_confirmed: false,
-		..StubPlatform::default()
-	});
-	let (services, authority) = signing_runtime_with_platform(platform.clone());
+	let platform =
+		Arc::new(StubPlatform { resource_allocation_confirmed: true, ..StubPlatform::default() });
+	let (services, authority) = signing_runtime_with_platform(platform);
 	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("first activation succeeds");
-	let runtime = product_runtime(services, authority.clone());
-	futures::executor::block_on(ResourceAllocation::request(
-		&runtime,
-		&CallContext::default(),
-		HostRequestResourceAllocationRequest::V1(v01::HostRequestResourceAllocationRequest {
-			resources: vec![v01::AllocatableResource::AutoSigning],
-		}),
-	))
-	.expect("AutoSigning allocation succeeds");
+	grant_auto_signing(&product_runtime(services, authority.clone()));
+	assert!(keeps_auto_signing_key(&authority, "myapp.dot"), "the grant keeps a key");
 
 	futures::executor::block_on(authority.activate_local_session(RootEntropy::new([0xCD; 16])))
 		.expect("replacement activation succeeds");
-	let replacement = authority.accounts().current_session().expect("replacement session");
-	let error = futures::executor::block_on(authority.accounts().sign_vrf(
-		&replacement,
-		&CallContext::default(),
-		&connection(&authority, "myapp.dot"),
-		vrf_request("myapp.dot"),
-	))
-	.expect_err("replacement root must receive its own confirmation");
-	assert_eq!(error, AuthorityError::Rejected);
-	assert_eq!(
-		platform
-			.sign_vrf_reviews
-			.lock()
-			.expect("VRF signing review list mutex poisoned")
-			.len(),
-		1,
-	);
+
+	assert!(!keeps_auto_signing_key(&authority, "myapp.dot"), "the replacement root keeps none");
 }
 
+/// A disconnect drops the kept AutoSigning keys, so the same wallet signing in
+/// again has to be granted again.
 #[test]
 fn auto_signing_grant_does_not_cross_disconnect_and_same_wallet_reactivation() {
-	let platform = Arc::new(StubPlatform {
-		resource_allocation_confirmed: true,
-		sign_vrf_confirmed: false,
-		..StubPlatform::default()
-	});
-	let (services, authority) = signing_runtime_with_platform(platform.clone());
+	let platform =
+		Arc::new(StubPlatform { resource_allocation_confirmed: true, ..StubPlatform::default() });
+	let (services, authority) = signing_runtime_with_platform(platform);
 	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("first activation succeeds");
-	let runtime = product_runtime(services, authority.clone());
-	futures::executor::block_on(ResourceAllocation::request(
-		&runtime,
-		&CallContext::default(),
-		HostRequestResourceAllocationRequest::V1(v01::HostRequestResourceAllocationRequest {
-			resources: vec![v01::AllocatableResource::AutoSigning],
-		}),
-	))
-	.expect("AutoSigning allocation succeeds");
+	grant_auto_signing(&product_runtime(services, authority.clone()));
+	assert!(keeps_auto_signing_key(&authority, "myapp.dot"), "the grant keeps a key");
 
 	futures::executor::block_on(authority.disconnect());
 	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("same wallet reactivation succeeds");
-	let reactivated = authority.accounts().current_session().expect("reactivated session");
-	let error = futures::executor::block_on(authority.accounts().sign_vrf(
-		&reactivated,
-		&CallContext::default(),
-		&connection(&authority, "myapp.dot"),
-		vrf_request("myapp.dot"),
-	))
-	.expect_err("reactivated wallet must receive its own confirmation");
-	assert_eq!(error, AuthorityError::Rejected);
-	assert_eq!(
-		platform
-			.sign_vrf_reviews
-			.lock()
-			.expect("VRF signing review list mutex poisoned")
-			.len(),
-		1,
-	);
+
+	assert!(!keeps_auto_signing_key(&authority, "myapp.dot"), "the reactivated wallet keeps none");
 }
 
 #[test]
 fn stale_auto_signing_completion_cannot_grant_same_wallet_reactivation() {
-	let platform = Arc::new(StubPlatform { sign_vrf_confirmed: false, ..StubPlatform::default() });
-	let (_services, authority) = signing_runtime_with_platform(platform.clone());
+	let (_services, authority) = signing_runtime_with_platform(Arc::new(StubPlatform::default()));
 	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("first activation succeeds");
 	let stale = authority.accounts().current_session().expect("first session snapshot");
@@ -2213,66 +2197,40 @@ fn stale_auto_signing_completion_cannot_grant_same_wallet_reactivation() {
 	.expect_err("completion captured from the old activation is stale");
 	assert_eq!(error, AuthorityError::Disconnected);
 
-	let error = futures::executor::block_on(authority.accounts().sign_vrf(
-		&current,
-		&CallContext::default(),
-		&connection(&authority, "myapp.dot"),
-		vrf_request("myapp.dot"),
-	))
-	.expect_err("stale allocation must not grant the replacement activation");
-	assert_eq!(error, AuthorityError::Rejected);
-	assert_eq!(
-		platform
-			.sign_vrf_reviews
-			.lock()
-			.expect("VRF signing review list mutex poisoned")
-			.len(),
-		1,
+	assert!(
+		!keeps_auto_signing_key(&authority, "myapp.dot"),
+		"a stale allocation keeps no key for the replacement activation",
 	);
 }
 
+/// Kept AutoSigning keys live in one runtime, so another runtime over the same
+/// root keeps none.
 #[test]
 fn auto_signing_grant_does_not_cross_runtime_instance() {
-	let platform = Arc::new(StubPlatform {
-		resource_allocation_confirmed: true,
-		sign_vrf_confirmed: false,
-		..StubPlatform::default()
-	});
+	let platform =
+		Arc::new(StubPlatform { resource_allocation_confirmed: true, ..StubPlatform::default() });
 	let (services, granting_authority) = signing_runtime_with_platform(platform.clone());
 	futures::executor::block_on(
 		granting_authority.activate_local_session(RootEntropy::new(ENTROPY)),
 	)
 	.expect("granting runtime activates");
-	let granting_runtime = product_runtime(services, granting_authority);
-	futures::executor::block_on(ResourceAllocation::request(
-		&granting_runtime,
-		&CallContext::default(),
-		HostRequestResourceAllocationRequest::V1(v01::HostRequestResourceAllocationRequest {
-			resources: vec![v01::AllocatableResource::AutoSigning],
-		}),
-	))
-	.expect("AutoSigning allocation succeeds");
+	grant_auto_signing(&product_runtime(services, granting_authority.clone()));
+	assert!(keeps_auto_signing_key(&granting_authority, "myapp.dot"), "the grant keeps a key");
 
-	let (_replacement_services, replacement) = signing_runtime_with_platform(platform.clone());
+	let (_replacement_services, replacement) = signing_runtime_with_platform(platform);
 	futures::executor::block_on(replacement.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("replacement runtime activates with the same root");
-	let session = replacement.accounts().current_session().expect("replacement session");
-	let error = futures::executor::block_on(replacement.accounts().sign_vrf(
-		&session,
-		&CallContext::default(),
-		&connection(&replacement, "myapp.dot"),
-		vrf_request("myapp.dot"),
-	))
-	.expect_err("a separate runtime must receive its own confirmation");
-	assert_eq!(error, AuthorityError::Rejected);
-	assert_eq!(
-		platform
-			.sign_vrf_reviews
-			.lock()
-			.expect("VRF signing review list mutex poisoned")
-			.len(),
-		1,
-	);
+
+	assert!(!keeps_auto_signing_key(&replacement, "myapp.dot"), "the other runtime keeps none");
+}
+
+/// Whether the host keeps an AutoSigning key for `product_id` in its current
+/// session, which is what lets it sign for the product with that key.
+fn keeps_auto_signing_key(host: &SigningHost, product_id: &str) -> bool {
+	let session = host.wallet.session_state().current().expect("a session is active");
+	let product_id = ProductId::for_test(product_id);
+	let key = host.accounts().grants().auto_signing_key(&session, &product_id);
+	futures::executor::block_on(key).expect("the grant store is readable").is_some()
 }
 
 #[test]
@@ -2296,10 +2254,10 @@ fn sign_payload_product_and_legacy_use_the_substrate_preimage() {
 
 	let product_response = futures::executor::block_on(authority.wallet.sign_payload(
 		relayed(&cx, &session),
-		SignPayloadAuthorityRequest::Product(v01::HostSignPayloadRequest {
+		SignPayloadAuthorityRequest::Product(served(v01::HostSignPayloadRequest {
 			account: product_account(0),
 			payload: payload.clone(),
-		}),
+		})),
 	))
 	.expect("product payload signing succeeds");
 
@@ -2333,7 +2291,7 @@ fn sign_payload_product_and_legacy_use_the_substrate_preimage() {
 	let legacy_response = futures::executor::block_on(authority.wallet.sign_payload(
 		relayed(&cx, &session),
 		SignPayloadAuthorityRequest::LegacyAccount {
-			product_account: product_account(0),
+			product_account: served(product_account(0)),
 			request: v01::HostSignPayloadWithLegacyAccountRequest {
 				signer: format!("0x{}", hex::encode(keypair.public.to_bytes())),
 				payload,
@@ -2388,7 +2346,7 @@ fn sign_raw_legacy_accepts_only_the_peopl_dot_identity_key() {
 		true,
 	))
 	.expect_err("unknown legacy account is rejected");
-	assert!(matches!(error, AuthorityError::Unavailable { .. }));
+	std::assert_matches!(error, AuthorityError::Unavailable { .. });
 }
 
 #[test]
@@ -2404,7 +2362,7 @@ fn sign_raw_requires_active_session() {
 		payload: v01::RawPayload::Bytes { bytes: vec![1, 2, 3] },
 	});
 	let err = futures::executor::block_on(runtime.sign_raw(&cx, request)).expect_err("no session");
-	assert!(matches!(err, CallError::Domain(HostSignRawError::V1(_))));
+	std::assert_matches!(err, CallError::Domain(HostSignRawError::V1(_)));
 }
 
 fn product_account(index: u32) -> v01::ProductAccountId {
@@ -2414,8 +2372,8 @@ fn product_account(index: u32) -> v01::ProductAccountId {
 	}
 }
 
-fn tx_payload(tx_ext_version: u8) -> v01::ProductAccountTxPayload {
-	v01::ProductAccountTxPayload {
+fn tx_payload(tx_ext_version: u8) -> truapi::latest::ProductAccountTxPayload {
+	truapi::latest::ProductAccountTxPayload {
 		signer: product_account(0),
 		genesis_hash: [0xaa; 32],
 		call_data: vec![0x00, 0x00],
@@ -2425,7 +2383,6 @@ fn tx_payload(tx_ext_version: u8) -> v01::ProductAccountTxPayload {
 			additional_signed: vec![2, 3],
 		}],
 		tx_ext_version,
-		contacts: Vec::new(),
 	}
 }
 
@@ -2443,11 +2400,11 @@ fn create_transaction_reaches_chain_metadata_resolution() {
 
 	let err = futures::executor::block_on(activation.wallet.create_transaction(
 		relayed(&cx, &session),
-		CreateTransactionAuthorityRequest::Product(tx_payload(0)),
+		CreateTransactionAuthorityRequest::Product(served(tx_payload(0))),
 	))
 	.expect_err("fixture cannot resolve metadata");
-	assert!(
-		matches!(err, AuthorityError::Unavailable { reason } if reason.contains("cannot load chain metadata")),
+	std::assert_matches!(
+		err, AuthorityError::Unavailable { reason } if reason.contains("cannot load chain metadata"),
 		"choosing the extrinsic format reads the runtime metadata"
 	);
 }
@@ -2462,7 +2419,7 @@ fn create_transaction_legacy_signer_mismatch_errors() {
 
 	let payload = tx_payload(0);
 	let request = CreateTransactionAuthorityRequest::LegacyAccount {
-		product_account: product_account(0),
+		product_account: served(product_account(0)),
 		request: v01::LegacyAccountTxPayload {
 			signer: [0xff; 32], // does not match the derived slot-zero key
 			genesis_hash: payload.genesis_hash,
@@ -2475,7 +2432,7 @@ fn create_transaction_legacy_signer_mismatch_errors() {
 		activation.wallet.create_transaction(relayed(&cx, &session), request),
 	)
 	.expect_err("mismatched legacy signer");
-	assert!(matches!(err, AuthorityError::Unknown { reason } if reason.contains("does not match")));
+	std::assert_matches!(err, AuthorityError::Unknown { reason } if reason.contains("does not match"));
 }
 
 #[test]
@@ -2491,7 +2448,7 @@ fn create_transaction_requires_active_session() {
 
 	let err = futures::executor::block_on(activation.wallet.create_transaction(
 		relayed(&cx, &stale_session),
-		CreateTransactionAuthorityRequest::Product(tx_payload(0)),
+		CreateTransactionAuthorityRequest::Product(served(tx_payload(0))),
 	))
 	.expect_err("no active session");
 	assert_eq!(err, AuthorityError::Disconnected);
@@ -2527,10 +2484,10 @@ fn get_account_gates_on_local_session() {
 	});
 	let err =
 		futures::executor::block_on(runtime.get_account(&cx, request)).expect_err("no session yet");
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostAccountGetError::V1(v01::HostAccountGetError::NotConnected))
-	));
+	);
 }
 
 #[test]
@@ -2596,7 +2553,7 @@ fn reactivation_invalidates_prior_session_snapshot() {
 	};
 	let err = futures::executor::block_on(authority.wallet.sign_raw(
 		relayed(&cx, &stale),
-		SignRawAuthorityRequest::Product(request),
+		SignRawAuthorityRequest::Product(served(request)),
 		true,
 	))
 	.expect_err("stale snapshot rejected");
@@ -2623,7 +2580,7 @@ fn disconnect_clears_local_session() {
 	};
 	let err = futures::executor::block_on(authority.wallet.sign_raw(
 		relayed(&cx, &session),
-		SignRawAuthorityRequest::Product(request),
+		SignRawAuthorityRequest::Product(served(request)),
 		true,
 	))
 	.expect_err("no session after disconnect");
@@ -2663,7 +2620,7 @@ fn a_pgas_request_waits_on_the_asset_hub_connection() {
 			)],
 		},
 	));
-	let waker = futures::task::noop_waker();
+	let waker = core::task::Waker::noop().clone();
 	let mut task_cx = Context::from_waker(&waker);
 
 	match allocation.as_mut().poll(&mut task_cx) {

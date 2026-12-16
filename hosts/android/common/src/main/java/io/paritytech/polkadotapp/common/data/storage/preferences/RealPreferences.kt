@@ -7,6 +7,7 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.map
+import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -17,6 +18,8 @@ class RealPreferences @Inject constructor(
     @ApplicationContext context: Context
 ) : Preferences {
     private val sharedPreferences = context.getSharedPreferences(SHARED_PREFERENCES_FILE, Context.MODE_PRIVATE)
+    override val storageIdentifier: String =
+        File(context.applicationInfo.dataDir, "shared_prefs/$SHARED_PREFERENCES_FILE.xml").canonicalPath
 
     /*
     SharedPreferencesImpl stores listeners in a WeakHashMap,
@@ -29,6 +32,8 @@ class RealPreferences @Inject constructor(
 
     override fun contains(field: String) = sharedPreferences.contains(field)
 
+    override fun fieldsWithPrefix(prefix: String) = sharedPreferences.all.keys.filter { it.startsWith(prefix) }
+
     override fun putString(
         field: String,
         value: String?,
@@ -39,7 +44,9 @@ class RealPreferences @Inject constructor(
     override fun putStringNow(
         field: String,
         value: String?,
-    ): Boolean = sharedPreferences.edit().putString(field, value).commit()
+    ): Boolean = commitStringOrRestore(field) { putString(field, value) }
+
+    override fun removeStringNow(field: String): Boolean = commitStringOrRestore(field) { remove(field) }
 
     override fun getString(
         field: String,
@@ -174,6 +181,14 @@ class RealPreferences @Inject constructor(
 
     override fun edit(): Editor {
         return SharedPreferenceEditor(sharedPreferences)
+    }
+
+    // A commit that fails to reach the disk has already changed the value in memory.
+    private fun commitStringOrRestore(field: String, change: SharedPreferences.Editor.() -> Unit): Boolean {
+        val previous = sharedPreferences.getString(field, null)
+        if (sharedPreferences.edit().apply(change).commit()) return true
+        sharedPreferences.edit().putString(field, previous).apply()
+        return false
     }
 
     private class SharedPreferenceEditor(private val sharedPreferences: SharedPreferences) : Editor {

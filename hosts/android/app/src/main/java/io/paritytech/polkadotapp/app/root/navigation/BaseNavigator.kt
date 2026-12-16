@@ -27,6 +27,16 @@ abstract class BaseNavigator(private val navigationHolder: NavigationHolder) : R
         previousEntry?.savedStateHandle[key] = result
     }
 
+    // Pops straight to the destination, so the screens in between never show again on the way back.
+    protected fun <T : Any> backToWithResult(@IdRes destinationId: Int, key: String, result: T) {
+        val navController = navigationHolder.navController ?: return
+        val destinationEntry = runCatching { navController.getBackStackEntry(destinationId) }.getOrNull() ?: return
+
+        navController.popBackStack(destinationId, inclusive = false)
+
+        destinationEntry.savedStateHandle[key] = result
+    }
+
     /**
      * Performs conditional navigation based on current destination
      * @param cases - array of pairs (currentDestination, navigationAction)

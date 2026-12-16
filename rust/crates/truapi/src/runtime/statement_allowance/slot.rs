@@ -7,8 +7,10 @@
 //! signing-bot `allowance.ts` / `allowance-slots.ts`.
 
 use parity_scale_codec::{Decode, DecodeAll, Encode};
-use sp_crypto_hashing::{blake2_256, twox_128};
+use sp_crypto_hashing::twox_128;
 use thiserror::Error;
+
+use crate::{host_logic::product_account::personhood_context, platform::ProductIdError};
 
 use super::{
 	PersonhoodSigner, StatementAllowanceError, collection::PersonhoodCollection,
@@ -17,7 +19,6 @@ use super::{
 
 /// StatementStore allowance period: one UTC day, in seconds.
 pub const STATEMENT_STORE_PERIOD_SECONDS: u64 = 86_400;
-const PRODUCT_CONTEXT_PREFIX: &[u8] = b"product/peopl.";
 const SYSTEM_CONTEXT_PREFIX: &[u8] = b"sys/";
 const STATEMENT_STORE_CONTEXT_FAMILY: u32 = 2;
 const LONG_TERM_STORAGE_CONTEXT_FAMILY: u32 = 3;
@@ -113,6 +114,10 @@ pub enum SlotError {
 		/// Actual suffix length.
 		len: usize,
 	},
+	/// The runtime-wide product context suffix was not a dotNS TLD, so it
+	/// names no personhood product.
+	#[error("NetworkSuffix.NetworkSuffix is not a dotNS TLD: {0}")]
+	NetworkSuffixNotTld(#[source] ProductIdError),
 	/// Registration reached a block but the slot was not held by the target.
 	#[error(
 		"registration reached block {block_hash} but slot (period {period}, seq {seq}) is not held by the target account"
@@ -166,30 +171,35 @@ pub fn current_long_term_storage_period(
 	Ok(u32::try_from(now_seconds / u64::from(period_duration)).expect("storage periods fit in u32"))
 }
 
-fn derive_product_context(network_suffix: &[u8], family: u32, first: u32, second: u32) -> [u8; 32] {
+fn derive_product_context(
+	network_suffix: &[u8],
+	family: u32,
+	first: u32,
+	second: u32,
+) -> Result<[u8; 32], StatementAllowanceError> {
 	let mut suffix = [0u8; 32];
 	suffix[..4].copy_from_slice(SYSTEM_CONTEXT_PREFIX);
 	suffix[4..8].copy_from_slice(&family.to_le_bytes());
 	suffix[8..12].copy_from_slice(&first.to_le_bytes());
 	suffix[12..16].copy_from_slice(&second.to_le_bytes());
-
-	let mut preimage = Vec::with_capacity(
-		PRODUCT_CONTEXT_PREFIX.len() + network_suffix.len() + b"/".len() + suffix.len(),
-	);
-	preimage.extend_from_slice(PRODUCT_CONTEXT_PREFIX);
-	preimage.extend_from_slice(network_suffix);
-	preimage.push(b'/');
-	preimage.extend_from_slice(&suffix);
-	blake2_256(&preimage)
+	Ok(personhood_context(network_suffix, &suffix).map_err(SlotError::NetworkSuffixNotTld)?)
 }
 
 /// Derive the network-scoped 32-byte StatementStore slot context.
-pub fn derive_slot_context(network_suffix: &[u8], period: u32, seq: u32) -> [u8; 32] {
+pub fn derive_slot_context(
+	network_suffix: &[u8],
+	period: u32,
+	seq: u32,
+) -> Result<[u8; 32], StatementAllowanceError> {
 	derive_product_context(network_suffix, STATEMENT_STORE_CONTEXT_FAMILY, period, seq)
 }
 
 /// Derive the network-scoped 32-byte Asset Hub PGAS claim context.
-pub fn derive_pgas_context(network_suffix: &[u8], day: u32, slot_index: u32) -> [u8; 32] {
+pub fn derive_pgas_context(
+	network_suffix: &[u8],
+	day: u32,
+	slot_index: u32,
+) -> Result<[u8; 32], StatementAllowanceError> {
 	derive_product_context(network_suffix, PGAS_CONTEXT_FAMILY, day, slot_index)
 }
 
@@ -198,7 +208,7 @@ pub fn derive_long_term_storage_context(
 	network_suffix: &[u8],
 	period: u32,
 	counter: u8,
-) -> [u8; 32] {
+) -> Result<[u8; 32], StatementAllowanceError> {
 	derive_product_context(
 		network_suffix,
 		LONG_TERM_STORAGE_CONTEXT_FAMILY,
@@ -216,7 +226,7 @@ pub fn slot_alias(
 	period: u32,
 	seq: u32,
 ) -> Result<[u8; 32], StatementAllowanceError> {
-	let context = derive_slot_context(network_suffix, period, seq);
+	let context = derive_slot_context(network_suffix, period, seq)?;
 	alias_in_context(signer, collection, key_index, &context, "statement-store slot")
 }
 
@@ -229,7 +239,7 @@ pub fn pgas_alias(
 	day: u32,
 	slot_index: u32,
 ) -> Result<[u8; 32], StatementAllowanceError> {
-	let context = derive_pgas_context(network_suffix, day, slot_index);
+	let context = derive_pgas_context(network_suffix, day, slot_index)?;
 	alias_in_context(signer, collection, key_index, &context, "PGAS claim slot")
 }
 
@@ -241,7 +251,7 @@ pub(super) fn long_term_storage_alias(
 	period: u32,
 	counter: u8,
 ) -> Result<[u8; 32], StatementAllowanceError> {
-	let context = derive_long_term_storage_context(network_suffix, period, counter);
+	let context = derive_long_term_storage_context(network_suffix, period, counter)?;
 	alias_in_context(signer, collection, key_index, &context, "long-term-storage slot")
 }
 

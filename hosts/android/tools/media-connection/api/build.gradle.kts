@@ -9,6 +9,7 @@ android {
 }
 
 dependencies {
+    api(project(":bindings:truapi-host"))
     implementation(project(":common"))
     implementation(project(":design"))
 

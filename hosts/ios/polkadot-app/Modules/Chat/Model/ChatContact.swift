@@ -38,6 +38,7 @@ extension Chat {
         var pendingDevicesFanOut: Bool
         var addedAt: Date?
         var acceptedAt: Date?
+        var peerLeftAt: Date?
 
         var supportsVoIPPushes: Bool {
             switch peerPlatform {
@@ -95,7 +96,8 @@ extension Chat.Contact {
             devices: devices,
             pendingDevicesFanOut: pendingDevicesFanOut,
             addedAt: addedAt,
-            acceptedAt: acceptedAt
+            acceptedAt: acceptedAt,
+            peerLeftAt: peerLeftAt
         )
     }
 
@@ -117,7 +119,8 @@ extension Chat.Contact {
             devices: devices,
             pendingDevicesFanOut: pendingDevicesFanOut,
             addedAt: addedAt,
-            acceptedAt: acceptedAt
+            acceptedAt: acceptedAt,
+            peerLeftAt: peerLeftAt
         )
     }
 
@@ -139,7 +142,8 @@ extension Chat.Contact {
             devices: devices,
             pendingDevicesFanOut: pendingDevicesFanOut,
             addedAt: addedAt,
-            acceptedAt: acceptedAt
+            acceptedAt: acceptedAt,
+            peerLeftAt: peerLeftAt
         )
     }
 
@@ -162,7 +166,8 @@ extension Chat.Contact {
             devices: devices,
             pendingDevicesFanOut: pendingDevicesFanOut,
             addedAt: addedAt,
-            acceptedAt: acceptedAt
+            acceptedAt: acceptedAt,
+            peerLeftAt: peerLeftAt
         )
     }
 
@@ -184,7 +189,8 @@ extension Chat.Contact {
             devices: devices,
             pendingDevicesFanOut: pendingDevicesFanOut,
             addedAt: addedAt,
-            acceptedAt: acceptedAt
+            acceptedAt: acceptedAt,
+            peerLeftAt: peerLeftAt
         )
     }
 
@@ -206,8 +212,25 @@ extension Chat.Contact {
         return hasNewMessage
     }
 
+    var isPeerLeft: Bool {
+        guard let peerLeftAt else {
+            return false
+        }
+
+        return peerLeftAt > (acceptedAt ?? addedAt ?? .distantPast)
+    }
+
+    /// A leftChat sent before a rejoin can be redelivered after it, so it must not start a new departure.
+    func isStale(leftChat message: Chat.RemoteMessage) -> Bool {
+        guard message.versioned.ensureV1()?.content == .leftChat, let sessionStart = acceptedAt ?? addedAt else {
+            return false
+        }
+
+        return Date.fromChatTimestamp(message.timestamp) <= sessionStart
+    }
+
     var isReadyForMessaging: Bool {
-        !hasIncomingChatRequest && !hasOutgoingChatRequest
+        !hasIncomingChatRequest && !hasOutgoingChatRequest && !isPeerLeft
     }
 }
 
@@ -216,6 +239,8 @@ extension Chat.Contact {
         let moreActions: [Chat.PeerAction] =
             if isBlocked || chatRequest != nil {
                 []
+            } else if isPeerLeft {
+                [.blockUser, .leaveChat]
             } else {
                 [.audioCall, .videoCall, .blockUser, .leaveChat]
             }
@@ -236,6 +261,10 @@ private extension Chat.Contact {
         }
 
         guard let chatRequest else {
+            if isPeerLeft {
+                return .peerLeft
+            }
+
             return .inputField(.init(canPay: true, canAttachFile: true))
         }
 

@@ -42,7 +42,7 @@ pub enum WireKind {
 /// `TRUAPI_WIRE_SCHEMA_HASH`. A host stamps it on each debug envelope so
 /// the debugger refuses to decode a frame whose contract differs from
 /// its own, even when the coarse handshake codec version is unchanged.
-pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "fc572d3968507bc5";
+pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "30a7c7e7eeb5fe06";
 
 /// Wire discriminants for `system_handshake`.
 pub const SYSTEM_HANDSHAKE: MethodIds = MethodIds {
@@ -572,6 +572,36 @@ pub const SIGNING_SIGN_RAW_UNWATERMARKED_DEPRECATED_WITH_LEGACY_ACCOUNT: MethodI
     method_id: 7,
 };
 
+/// Wire discriminants for `signing_create_and_submit_transaction`.
+pub const SIGNING_CREATE_AND_SUBMIT_TRANSACTION: MethodIds = MethodIds {
+    trait_id: 13,
+    method_id: 8,
+};
+
+/// Wire discriminants for `signing_submit_transaction`.
+pub const SIGNING_SUBMIT_TRANSACTION: MethodIds = MethodIds {
+    trait_id: 13,
+    method_id: 9,
+};
+
+/// Wire discriminants for `signing_query_group`.
+pub const SIGNING_QUERY_GROUP: MethodIds = MethodIds {
+    trait_id: 13,
+    method_id: 10,
+};
+
+/// Wire discriminants for `signing_observe_group`.
+pub const SIGNING_OBSERVE_GROUP: MethodIds = MethodIds {
+    trait_id: 13,
+    method_id: 11,
+};
+
+/// Wire discriminants for `signing_list_groups`.
+pub const SIGNING_LIST_GROUPS: MethodIds = MethodIds {
+    trait_id: 13,
+    method_id: 12,
+};
+
 /// Wire discriminants for `statement_store_subscribe`.
 pub const STATEMENT_STORE_SUBSCRIBE: MethodIds = MethodIds {
     trait_id: 14,
@@ -644,18 +674,6 @@ pub const POCKET_REMOVE_CARD: MethodIds = MethodIds {
     method_id: 1,
 };
 
-/// Wire discriminants for `worker_begin_operation`.
-pub const WORKER_BEGIN_OPERATION: MethodIds = MethodIds {
-    trait_id: 19,
-    method_id: 0,
-};
-
-/// Wire discriminants for `worker_end_operation`.
-pub const WORKER_END_OPERATION: MethodIds = MethodIds {
-    trait_id: 19,
-    method_id: 1,
-};
-
 /// Wire discriminants for `contacts_pick`.
 pub const CONTACTS_PICK: MethodIds = MethodIds {
     trait_id: 20,
@@ -704,14 +722,14 @@ pub const FUNDING_STATUS_SUBSCRIBE: MethodIds = MethodIds {
     method_id: 1,
 };
 
-/// Wire discriminants for `expanded_card_set_face_shown`.
-pub const EXPANDED_CARD_SET_FACE_SHOWN: MethodIds = MethodIds {
+/// Wire discriminants for `expanded_card_set_card_covered`.
+pub const EXPANDED_CARD_SET_CARD_COVERED: MethodIds = MethodIds {
     trait_id: 23,
     method_id: 0,
 };
 
-/// Wire discriminants for `expanded_card_set_back_shown`.
-pub const EXPANDED_CARD_SET_BACK_SHOWN: MethodIds = MethodIds {
+/// Wire discriminants for `expanded_card_turn_card`.
+pub const EXPANDED_CARD_TURN_CARD: MethodIds = MethodIds {
     trait_id: 23,
     method_id: 1,
 };
@@ -860,6 +878,24 @@ pub const NFT_PURSE_LIST_CHEQUES: MethodIds = MethodIds {
     method_id: 15,
 };
 
+/// Wire discriminants for `honour_vote`.
+pub const HONOUR_VOTE: MethodIds = MethodIds {
+    trait_id: 27,
+    method_id: 0,
+};
+
+/// Wire discriminants for `honour_clear`.
+pub const HONOUR_CLEAR: MethodIds = MethodIds {
+    trait_id: 27,
+    method_id: 1,
+};
+
+/// Wire discriminants for `honour_status_subscribe`.
+pub const HONOUR_STATUS_SUBSCRIBE: MethodIds = MethodIds {
+    trait_id: 27,
+    method_id: 2,
+};
+
 /// Wire discriminants for `profile_present`.
 pub const PROFILE_PRESENT: MethodIds = MethodIds {
     trait_id: 69,
@@ -942,6 +978,72 @@ pub const JAM_PEER_TRANSPORT_CLOSE: MethodIds = MethodIds {
 pub const JAM_PEER_TRANSPORT_EVENTS: MethodIds = MethodIds {
     trait_id: 111,
     method_id: 6,
+};
+
+/// Wire discriminants for `media_get_capabilities`.
+pub const MEDIA_GET_CAPABILITIES: MethodIds = MethodIds {
+    trait_id: 218,
+    method_id: 0,
+};
+
+/// Wire discriminants for `media_session_subscribe`.
+pub const MEDIA_SESSION_SUBSCRIBE: MethodIds = MethodIds {
+    trait_id: 218,
+    method_id: 1,
+};
+
+/// Wire discriminants for `media_create_session`.
+pub const MEDIA_CREATE_SESSION: MethodIds = MethodIds {
+    trait_id: 218,
+    method_id: 2,
+};
+
+/// Wire discriminants for `media_add_participant`.
+pub const MEDIA_ADD_PARTICIPANT: MethodIds = MethodIds {
+    trait_id: 218,
+    method_id: 3,
+};
+
+/// Wire discriminants for `media_respond_incoming`.
+pub const MEDIA_RESPOND_INCOMING: MethodIds = MethodIds {
+    trait_id: 218,
+    method_id: 4,
+};
+
+/// Wire discriminants for `media_remove_participant`.
+pub const MEDIA_REMOVE_PARTICIPANT: MethodIds = MethodIds {
+    trait_id: 218,
+    method_id: 5,
+};
+
+/// Wire discriminants for `media_set_local_tracks`.
+pub const MEDIA_SET_LOCAL_TRACKS: MethodIds = MethodIds {
+    trait_id: 218,
+    method_id: 6,
+};
+
+/// Wire discriminants for `media_set_surfaces`.
+pub const MEDIA_SET_SURFACES: MethodIds = MethodIds {
+    trait_id: 218,
+    method_id: 7,
+};
+
+/// Wire discriminants for `media_end_session`.
+pub const MEDIA_END_SESSION: MethodIds = MethodIds {
+    trait_id: 218,
+    method_id: 8,
+};
+
+/// Wire discriminants for `media_get_operation`.
+pub const MEDIA_GET_OPERATION: MethodIds = MethodIds {
+    trait_id: 218,
+    method_id: 9,
+};
+
+/// Wire discriminants for `media_cancel_operation`.
+pub const MEDIA_CANCEL_OPERATION: MethodIds = MethodIds {
+    trait_id: 218,
+    method_id: 10,
 };
 
 /// The full wire table. Trait ids and per-trait method ordering are
@@ -1301,6 +1403,26 @@ pub const WIRE_TABLE: &[WireEntry] = &[
         kind: WireKind::Request(SIGNING_SIGN_RAW_UNWATERMARKED_DEPRECATED_WITH_LEGACY_ACCOUNT),
     },
     WireEntry {
+        method: "signing_create_and_submit_transaction",
+        kind: WireKind::Request(SIGNING_CREATE_AND_SUBMIT_TRANSACTION),
+    },
+    WireEntry {
+        method: "signing_submit_transaction",
+        kind: WireKind::Request(SIGNING_SUBMIT_TRANSACTION),
+    },
+    WireEntry {
+        method: "signing_query_group",
+        kind: WireKind::Request(SIGNING_QUERY_GROUP),
+    },
+    WireEntry {
+        method: "signing_observe_group",
+        kind: WireKind::Subscription(SIGNING_OBSERVE_GROUP),
+    },
+    WireEntry {
+        method: "signing_list_groups",
+        kind: WireKind::Request(SIGNING_LIST_GROUPS),
+    },
+    WireEntry {
         method: "statement_store_subscribe",
         kind: WireKind::Subscription(STATEMENT_STORE_SUBSCRIBE),
     },
@@ -1349,14 +1471,6 @@ pub const WIRE_TABLE: &[WireEntry] = &[
         kind: WireKind::Request(POCKET_REMOVE_CARD),
     },
     WireEntry {
-        method: "worker_begin_operation",
-        kind: WireKind::Request(WORKER_BEGIN_OPERATION),
-    },
-    WireEntry {
-        method: "worker_end_operation",
-        kind: WireKind::Request(WORKER_END_OPERATION),
-    },
-    WireEntry {
         method: "contacts_pick",
         kind: WireKind::Request(CONTACTS_PICK),
     },
@@ -1389,12 +1503,12 @@ pub const WIRE_TABLE: &[WireEntry] = &[
         kind: WireKind::Subscription(FUNDING_STATUS_SUBSCRIBE),
     },
     WireEntry {
-        method: "expanded_card_set_face_shown",
-        kind: WireKind::Request(EXPANDED_CARD_SET_FACE_SHOWN),
+        method: "expanded_card_set_card_covered",
+        kind: WireKind::Request(EXPANDED_CARD_SET_CARD_COVERED),
     },
     WireEntry {
-        method: "expanded_card_set_back_shown",
-        kind: WireKind::Request(EXPANDED_CARD_SET_BACK_SHOWN),
+        method: "expanded_card_turn_card",
+        kind: WireKind::Request(EXPANDED_CARD_TURN_CARD),
     },
     WireEntry {
         method: "funding_provider_quote",
@@ -1493,6 +1607,18 @@ pub const WIRE_TABLE: &[WireEntry] = &[
         kind: WireKind::Request(NFT_PURSE_LIST_CHEQUES),
     },
     WireEntry {
+        method: "honour_vote",
+        kind: WireKind::Request(HONOUR_VOTE),
+    },
+    WireEntry {
+        method: "honour_clear",
+        kind: WireKind::Request(HONOUR_CLEAR),
+    },
+    WireEntry {
+        method: "honour_status_subscribe",
+        kind: WireKind::Subscription(HONOUR_STATUS_SUBSCRIBE),
+    },
+    WireEntry {
         method: "profile_present",
         kind: WireKind::Request(PROFILE_PRESENT),
     },
@@ -1547,5 +1673,49 @@ pub const WIRE_TABLE: &[WireEntry] = &[
     WireEntry {
         method: "jam_peer_transport_events",
         kind: WireKind::Request(JAM_PEER_TRANSPORT_EVENTS),
+    },
+    WireEntry {
+        method: "media_get_capabilities",
+        kind: WireKind::Request(MEDIA_GET_CAPABILITIES),
+    },
+    WireEntry {
+        method: "media_session_subscribe",
+        kind: WireKind::Subscription(MEDIA_SESSION_SUBSCRIBE),
+    },
+    WireEntry {
+        method: "media_create_session",
+        kind: WireKind::Request(MEDIA_CREATE_SESSION),
+    },
+    WireEntry {
+        method: "media_add_participant",
+        kind: WireKind::Request(MEDIA_ADD_PARTICIPANT),
+    },
+    WireEntry {
+        method: "media_respond_incoming",
+        kind: WireKind::Request(MEDIA_RESPOND_INCOMING),
+    },
+    WireEntry {
+        method: "media_remove_participant",
+        kind: WireKind::Request(MEDIA_REMOVE_PARTICIPANT),
+    },
+    WireEntry {
+        method: "media_set_local_tracks",
+        kind: WireKind::Request(MEDIA_SET_LOCAL_TRACKS),
+    },
+    WireEntry {
+        method: "media_set_surfaces",
+        kind: WireKind::Request(MEDIA_SET_SURFACES),
+    },
+    WireEntry {
+        method: "media_end_session",
+        kind: WireKind::Request(MEDIA_END_SESSION),
+    },
+    WireEntry {
+        method: "media_get_operation",
+        kind: WireKind::Request(MEDIA_GET_OPERATION),
+    },
+    WireEntry {
+        method: "media_cancel_operation",
+        kind: WireKind::Request(MEDIA_CANCEL_OPERATION),
     },
 ];

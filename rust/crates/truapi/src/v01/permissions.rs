@@ -104,6 +104,23 @@ pub enum RemotePermission {
 		/// Whose purses.
 		owner: NftPurseOwner,
 	},
+	/// Host-owned Media calling, scoped to authenticated product/account/network.
+	///
+	/// Distinct from browser-realm WebRtc. Receive-only sessions still require
+	/// this grant; microphone and camera additionally require device grants.
+	/// Screen selection is exclusively a trusted host picker, not a permission
+	/// to enumerate or name capture sources. Revocation ends affected sessions.
+	///
+	/// On a host paired with a wallet, a request also gets the product enough
+	/// Statement Store allowance for a call, which can take several wallet
+	/// reviews and up to 300 seconds. That allowance lapses within days and
+	/// answering a call never asks for more, so a product that receives calls
+	/// requests this again whenever it starts.
+	///
+	/// Such a host keeps one product at a time reachable for incoming calls.
+	#[codec(index = 7)]
+	#[display("media calling")]
+	Calling,
 	/// Peer access over JAMNP-S QUIC/WebTransport, scoped to the genesis hash.
 	/// This conveys no account, signing or submission authority. The guest
 	/// still verifies chain membership and chain data itself.

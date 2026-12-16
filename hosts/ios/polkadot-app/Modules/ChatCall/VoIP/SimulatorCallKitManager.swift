@@ -49,6 +49,10 @@
 
         func confirmMutedState(isSuccessful _: Bool) {}
 
+        func startProductCall(_: VoIPProductCall) async throws {}
+
+        func endProductCall(_: UUID) {}
+
         func observeActiveCallData() -> AnyAsyncSequence<VoIPCallKitData?> {
             activeCallDataSubject.eraseToAnyAsyncSequence()
         }

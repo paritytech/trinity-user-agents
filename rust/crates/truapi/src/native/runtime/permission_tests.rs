@@ -39,6 +39,7 @@ fn open(
 		callbacks.clone(),
 		None,
 		None,
+		None,
 		native_execution_config(product, ExecutableKind::App),
 	)
 	.unwrap()
@@ -127,7 +128,6 @@ fn native_permission_revocation_cancels_pending_prompt_and_all_sibling_execution
 		let execution = open(&runtime, &callbacks, "settings.dot");
 		let sibling = open(&runtime, &callbacks, "settings.dot");
 		let unrelated = open(&runtime, &callbacks, "other.dot");
-		let other_network = open(&runtime, &callbacks, "settings.paseo");
 		let other_executable = open(&runtime, &callbacks, "app.settings.dot");
 		let (release, reply) = futures::channel::oneshot::channel();
 		*callbacks.remote_permission_reply.lock().expect("reply") = Some(reply);
@@ -147,7 +147,6 @@ fn native_permission_revocation_cancels_pending_prompt_and_all_sibling_execution
 		assert!(execution.is_closed());
 		assert!(sibling.is_closed());
 		assert!(!unrelated.is_closed());
-		assert!(!other_network.is_closed());
 		assert!(!other_executable.is_closed());
 		assert_eq!(
 			runtime
@@ -476,7 +475,6 @@ fn native_permission_account_revocation_preserves_existing_bare_grantee_scope() 
 		let runtime = host(&callbacks);
 		let root = open(&runtime, &callbacks, "settings.dot");
 		let app = open(&runtime, &callbacks, "app.settings.dot");
-		let network = open(&runtime, &callbacks, "settings.paseo");
 		let unrelated = open(&runtime, &callbacks, "other.dot");
 		let revision = runtime
 			.permission_authorization_revision(ProductId::for_test("app.settings.dot"))
@@ -492,7 +490,7 @@ fn native_permission_account_revocation_preserves_existing_bare_grantee_scope() 
 			)
 			.await
 			.unwrap();
-		assert!(root.is_closed() && app.is_closed() && network.is_closed());
+		assert!(root.is_closed() && app.is_closed());
 		assert!(!unrelated.is_closed());
 		assert!(
 			!runtime
@@ -621,8 +619,15 @@ fn native_permission_shared_labels_are_presented_in_the_configured_network() {
 			.encode(),
 			vec![1],
 		);
-		// The fixture explicitly configures Paseo, not the default dot namespace.
-		let runtime = host(&callbacks);
+		let runtime = NativeTrUApiHostRuntime::with_runtime_config(
+			callbacks,
+			HostRuntimeConfig {
+				stack: crate::native::tests::native_bundled_paseo_stack(),
+				..native_host_runtime_config()
+			},
+			None,
+		)
+		.unwrap();
 		assert_eq!(
 			runtime.permission_authorization_products().await.unwrap(),
 			vec!["settings.paseo".to_string()],

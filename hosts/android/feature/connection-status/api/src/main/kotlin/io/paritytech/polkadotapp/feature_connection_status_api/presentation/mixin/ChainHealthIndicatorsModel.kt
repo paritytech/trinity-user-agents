@@ -44,6 +44,8 @@ sealed interface ChainHealthIndicator {
     /** The device has no network. Drawn as [Disconnected] but named for the cause, not the chain. */
     data object Offline : ChainHealthIndicator
 
+    data object Unavailable : ChainHealthIndicator
+
     companion object {
         /** Five sixths of the expected blocks; strictly below it the arc shows. */
         const val HEALTHY_SHARE = 5f / 6f

@@ -2,10 +2,13 @@ import UIKit
 
 final class FundingTokenViewController: FundingScreenController<FundingTokenView> {
     private let presenter: FundingTokenPresenterProtocol
+    private lazy var actions = FundingTokenView.Actions(
+        chooseToken: presenter.chooseToken
+    )
 
     init(presenter: FundingTokenPresenterProtocol) {
         self.presenter = presenter
-        super.init(screen: .token, onLoad: presenter.setup)
+        super.init(screen: .token, onLoad: presenter.setup, onBack: presenter.back)
     }
 
     @available(*, unavailable)
@@ -16,6 +19,6 @@ final class FundingTokenViewController: FundingScreenController<FundingTokenView
 
 extension FundingTokenViewController: FundingTokenViewProtocol {
     func didReceive(viewModel: FundingTokenViewModel) {
-        rootView = FundingTokenView(viewModel: viewModel, presenter: presenter)
+        rootView = FundingTokenView(viewModel: viewModel, actions: actions)
     }
 }

@@ -76,6 +76,7 @@ pub struct HostRpcClient {
 
 struct HostRpcClientInner {
 	connection: Arc<dyn JsonRpcConnection>,
+	request_id_prefix: &'static str,
 	request_ids: AtomicU64,
 	user_handles: AtomicUsize,
 	closed: AtomicBool,
@@ -265,7 +266,15 @@ impl HostRpcClient {
 	/// silence deadline with nothing arriving, so the requests on a dead socket
 	/// fail and the next caller can open a new one.
 	pub fn new(connection: Arc<dyn JsonRpcConnection>, spawner: Spawner) -> Self {
-		Self::with_limits(connection, spawner, REQUEST_SILENCE_DEADLINE, MAX_REQUESTS_IN_FLIGHT)
+		Self::with_request_id_prefix(connection, spawner, "truapi:")
+	}
+
+	pub(crate) fn with_request_id_prefix(
+		connection: Arc<dyn JsonRpcConnection>,
+		spawner: Spawner,
+		prefix: &'static str,
+	) -> Self {
+		Self::with_limits(connection, spawner, REQUEST_SILENCE_DEADLINE, MAX_REQUESTS_IN_FLIGHT, prefix)
 	}
 
 	fn with_limits(
@@ -273,11 +282,13 @@ impl HostRpcClient {
 		spawner: Spawner,
 		silence_deadline: Duration,
 		max_requests_in_flight: usize,
+		request_id_prefix: &'static str,
 	) -> Self {
 		let (stop_response_tx, stop_response_rx) = oneshot::channel();
 		let client = Self {
 			inner: Arc::new(HostRpcClientInner {
 				connection,
+				request_id_prefix,
 				request_ids: AtomicU64::new(1),
 				user_handles: AtomicUsize::new(1),
 				closed: AtomicBool::new(false),
@@ -296,6 +307,14 @@ impl HostRpcClient {
 	/// Whether the underlying response stream has ended or failed.
 	pub fn is_closed(&self) -> bool {
 		self.inner.closed.load(Ordering::Relaxed)
+	}
+
+	/// Closes the connection for every handle to it.
+	///
+	/// Each request still waiting fails with `reason`, and each subscription
+	/// ends. Does nothing once the connection is closed.
+	pub fn close(&self, reason: &str) {
+		self.inner.close_with_error(client_error(reason));
 	}
 
 	/// Send a JSON-RPC request without waiting for its response.
@@ -388,7 +407,7 @@ impl HostRpcClientInner {
 	}
 
 	fn next_request_id(&self) -> String {
-		format!("truapi:{}", self.request_ids.fetch_add(1, Ordering::Relaxed))
+		format!("{}{}", self.request_id_prefix, self.request_ids.fetch_add(1, Ordering::Relaxed))
 	}
 
 	fn send_request(

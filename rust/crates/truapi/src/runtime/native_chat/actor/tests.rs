@@ -462,7 +462,12 @@ async fn set_product_grants(
 		crate::product_id::ProductId::for_test(product),
 		crate::platform::ExecutableKind::Worker,
 	);
-	let permissions = PermissionsService::new(platform, platform, &product);
+	let permissions = PermissionsService::new(
+		platform,
+		platform,
+		&product,
+		&crate::test_support::dot_test_stack(),
+	);
 	permissions
 		.set_authorization_status(
 			&PermissionAuthorizationRequest::ChatAuthority,

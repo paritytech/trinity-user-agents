@@ -28,11 +28,15 @@ mod funding;
 mod funding_providers;
 mod funding_quotes;
 mod funding_telemetry;
+#[cfg(not(target_arch = "wasm32"))]
+mod honour;
 mod host_accounts;
 mod host_grants;
 mod host_session;
 mod identity;
 pub mod login_failure;
+mod media;
+mod media_signaling;
 mod native_chat;
 /// Transport-independent authenticated notification frames.
 pub mod notification_envelope;
@@ -47,7 +51,9 @@ mod profile;
 pub mod receiving;
 mod remote_account_holder;
 mod renderer;
+mod review_content;
 mod ring_vrf_registry;
+mod served;
 /// Role-neutral runtime services shared by product-facing runtimes.
 pub mod services;
 mod signing_host;
@@ -69,20 +75,21 @@ pub use statement_store_rpc::{LIVE_WAIT, LivePeopleStatements};
 mod test_resource_controls;
 mod versioning;
 mod vrf;
+pub mod worker_manager;
 
 use core::{future::Future, time::Duration};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
 use std::{
 	collections::{BTreeMap, HashSet},
-	sync::{Arc, Mutex},
+	sync::{Arc, Mutex, OnceLock, atomic::AtomicBool},
 };
 
 pub use actions::ActionChannel;
 pub use authority::{AccountHolder, AuthorityError, AuthoritySession, BulletinAllowanceKey};
 use authority::{AuthorityCancelError, ProductDeviceChatAuthorityError};
 pub use chat::chat_platform_for;
-pub use contacts::ContactResolutionError;
+use contacts::ContactResolutionError;
 pub use funding::{FundingFeed, FundingProviderLink};
 pub use host_session::HostSession;
 pub use remote_account_holder::RemoteAccountHolder;
@@ -91,37 +98,34 @@ pub use remote_account_holder::RemoteAccountHolder;
 /// everything one `contacts.pick` call needs from the connection.
 type ContactsPicker =
 	(Arc<dyn crate::platform::ContactsPlatform>, crate::runtime::contacts::ContactHandleKey);
-use futures::{FutureExt, StreamExt, pin_mut};
-pub use host_accounts::HostAccounts;
-pub use pairing_host::PairingHost;
-use product_accounts::ProductAccounts;
-pub use renderer::renderer_access_for;
-pub use services::RuntimeServices;
-pub use signing_host::{LocalActivation, SigningHost};
-pub use sso_account_holder_service::SsoAccountHolderService;
-pub use sso_responder_service::{
-	AnnouncedPairing, DevicePairingObserver, MAX_PAIRING_METADATA_CHARS, PairedSsoPeer,
-	PairingProposal, PairingProposalMetadata, ResponderExit, ResumePairingError,
-};
-use versioning::version;
-#[cfg(all(target_arch = "wasm32", feature = "test-host"))]
-pub use vrf::ring_vrf_member;
-// `TrackedStatementRenewalTarget` is only read back by the native renewal
-// reporting, so re-exporting it on wasm leaves an unused import.
 #[cfg(test)]
 use crate::platform::PermissionDecision;
 use crate::platform::{
 	ChatFieldError, PermissionAuthorizationRequest, PermissionAuthorizationStatus, Platform,
 	ProductContext, ProductId, ProductStorageKey, SessionUiInfo, normalize_chat_identifier,
-	validate_chat_custom_message, validate_chat_icon, validate_chat_message_content,
-	validate_chat_name,
 };
+use futures::{FutureExt, StreamExt, pin_mut};
+#[cfg(not(target_arch = "wasm32"))]
+pub use honour::with_honour;
+pub use host_accounts::HostAccounts;
+use host_accounts::MediaAccounts;
 pub use native_chat::{NativeChatContact, NativeChatContactsSnapshot};
-#[cfg(any(test, not(target_arch = "wasm32")))]
-pub use signing_host::StatementRenewalTarget;
+pub use pairing_host::PairingHost;
+use product_accounts::ProductAccounts;
+pub use renderer::renderer_access_for;
+pub use served::{NamesProducts, Served, serve};
+pub use services::RuntimeServices;
 #[cfg(not(target_arch = "wasm32"))]
 pub use signing_host::TrackedStatementRenewalTarget;
-pub use signing_host::{LocalIdentity, LocalIdentityContext, WalletAllowanceSnapshot};
+pub use signing_host::{
+	LocalActivation, LocalIdentity, LocalIdentityContext, SigningHost, StatementRenewalTarget,
+	WalletAllowanceSnapshot,
+};
+pub use sso_account_holder_service::SsoAccountHolderService;
+pub use sso_responder_service::{
+	AnnouncedPairing, DevicePairingObserver, MAX_PAIRING_METADATA_CHARS, PairedSsoPeer,
+	PairingProposal, PairingProposalMetadata, ResponderExit, ResumePairingError,
+};
 #[cfg(any(test, not(target_arch = "wasm32")))]
 use tracing::Instrument;
 use tracing::{instrument, warn};
@@ -129,20 +133,11 @@ use tracing::{instrument, warn};
 use truapi::versioned::jam_peer_transport::HostJamPeerTransportDialError;
 use truapi::{
 	CallContext, CallError, CancellationReason, Subscription,
-	api::{Chat, Contacts, Funding, FundingProvider, Pocket, Profile, Renderer},
+	api::{Contacts, Funding, FundingProvider, Pocket, Profile, Renderer},
 	latest, v01,
 	versioned::{
 		IntoLatest,
 		account::HostProductDeviceChatError,
-		chat::{
-			HostChatActionSubscribeError, HostChatActionSubscribeItem,
-			HostChatActionSubscribeRequest, HostChatCreateRoomError, HostChatCreateRoomRequest,
-			HostChatCreateRoomResponse, HostChatListSubscribeError, HostChatListSubscribeItem,
-			HostChatListSubscribeRequest, HostChatPostMessageError, HostChatPostMessageRequest,
-			HostChatPostMessageResponse, HostChatRegisterBotError, HostChatRegisterBotRequest,
-			HostChatRegisterBotResponse, HostChatSetRoomFooterError, HostChatSetRoomFooterRequest,
-			HostChatSetRoomFooterResponse,
-		},
 		contacts::{
 			HostContactsPickError, HostContactsPickManyError, HostContactsPickManyRequest,
 			HostContactsPickManyResponse, HostContactsPickRequest, HostContactsPickResponse,
@@ -183,8 +178,12 @@ use truapi::{
 		},
 	},
 };
+use versioning::version;
+#[cfg(all(target_arch = "wasm32", feature = "test-host"))]
+pub use vrf::ring_vrf_member;
 #[cfg(target_arch = "wasm32")]
 use web_time::Instant;
+pub use worker_manager::WorkerHold;
 
 #[cfg(test)]
 use crate::Spawner;
@@ -208,7 +207,7 @@ pub const PERMISSION_DENIED_REASON: &str = "Permission denied";
 /// Host-spec B.6.2 recommends timing out unanswered SSO application requests
 /// after 180 seconds:
 /// <https://github.com/paritytech/host-spec/blob/adb3989208ae1c2107dbf0159611353e6989422c/spec/B-inter-host.md?plain=1#L303-L307>
-pub const DEFAULT_REMOTE_AUTHORITY_RESPONSE_TIMEOUT: Duration = Duration::from_secs(180);
+pub const DEFAULT_REMOTE_AUTHORITY_RESPONSE_TIMEOUT: Duration = Duration::from_mins(3);
 /// After a cancel or deadline, how long a remote authority call is given to
 /// observe the cancellation and unwind (unsubscribing its statement streams)
 /// before it is dropped. A call parked in the statement-store setup, which does
@@ -219,12 +218,16 @@ const AUTHORITY_CANCEL_UNWIND_GRACE: Duration = Duration::from_secs(2);
 /// propagation before the signing host can truthfully report `Allocated`.
 /// Keep this above the signing host's 240-second propagation ceiling while
 /// still bounding an unanswered request.
-const RESOURCE_ALLOCATION_REMOTE_AUTHORITY_RESPONSE_TIMEOUT: Duration = Duration::from_secs(300);
+const RESOURCE_ALLOCATION_REMOTE_AUTHORITY_RESPONSE_TIMEOUT: Duration = Duration::from_mins(5);
+/// An Honour vote or clear waits on the user's sheet, then for its proof and
+/// registration.
+const HONOUR_REMOTE_AUTHORITY_RESPONSE_TIMEOUT: Duration = Duration::from_mins(5);
+
 /// End-to-end timeout for an in-core Bulletin preimage submit, starting after
 /// the permission check. It covers allowance allocation, chain submission, and
 /// one optional allowance refresh and retry. A first live allocation may need
 /// to fund and register the identity before the submit can start.
-const PREIMAGE_SUBMIT_TIMEOUT: Duration = Duration::from_secs(360);
+const PREIMAGE_SUBMIT_TIMEOUT: Duration = Duration::from_mins(6);
 /// Per-request cap for obtaining or refreshing the Bulletin allowance. The
 /// end-to-end submit deadline may reduce it further.
 const PREIMAGE_REMOTE_AUTHORITY_RESPONSE_TIMEOUT: Duration =
@@ -242,7 +245,7 @@ const LEGACY_ACCOUNT_UNAVAILABLE_REASON: &str = "Account is not available in the
 
 #[derive(Clone)]
 enum LegacySigner {
-	Product(latest::ProductAccountId),
+	Product(Served<latest::ProductAccountId>),
 	Identity([u8; 32]),
 }
 
@@ -456,7 +459,7 @@ impl<H: AccountHolder> ProductRuntimeAdmin for ProductRuntimeHost<H> {
 	}
 }
 
-/// Per-connection adapters, permissions, channels and open operation demand.
+/// Per-connection adapters, permissions and channels.
 pub struct ProductConnection {
 	services: Arc<RuntimeServices>,
 	platform: Arc<dyn Platform>,
@@ -474,15 +477,14 @@ pub struct ProductConnection {
 	/// concurrent operations per connection, so a connection shared with another
 	/// product makes those budgets collide.
 	chain: crate::chain_runtime::ChainRuntime,
-	chat: Arc<ActionChannel<HostChatActionSubscribeItem>>,
-	renderer: Arc<ActionChannel<HostRendererActionSubscribeItem>>,
-	renderer_failures: Arc<ActionChannel<HostRendererFailureSubscribeItem>>,
+	chat: Arc<ActionChannel<latest::HostChatActionSubscribeItem>>,
+	renderer: Arc<ActionChannel<latest::HostRendererActionSubscribeItem>>,
+	renderer_failures: Arc<ActionChannel<latest::HostRendererFailureSubscribeItem>>,
 	pocket_platform: Option<Arc<dyn crate::platform::PocketPlatform>>,
 	game_platform: Option<Arc<dyn crate::platform::GamePlatform>>,
 	scanner_platform: Option<Arc<dyn crate::platform::ScannerPlatform>>,
 	/// Control of the card face under this connection's Widget, when the host draws one.
 	expanded_card: Option<Arc<dyn crate::platform::ExpandedCardHost>>,
-	open_operations: Mutex<HashSet<u32>>,
 	/// Cards whose back this connection has drawn. A press on a back reaches
 	/// the product only for these: a product whose SDK predates
 	/// `PocketCardBack` cannot decode one and would lose its whole action
@@ -493,6 +495,12 @@ pub struct ProductConnection {
 	/// This connection's JAM peer connections, closed on dispose.
 	#[cfg(not(target_arch = "wasm32"))]
 	jam_peers: crate::jam_peer_transport::session::JamPeerSession,
+	media_accounts: Arc<dyn MediaAccounts>,
+	/// The host's calling backend for this connection, when it serves one.
+	media_platform: Option<Arc<dyn crate::platform::MediaPlatform>>,
+	/// Started by the product's first `Media` call.
+	media: OnceLock<Arc<media::MediaService>>,
+	media_closed: AtomicBool,
 }
 
 /// How long after a tap a Worker may still open the scanner, as browsers bound
@@ -501,15 +509,71 @@ pub const USER_TAP_WINDOW_SECS: u64 = 5;
 
 impl Drop for ProductConnection {
 	fn drop(&mut self) {
+		self.close_media();
+		#[cfg(not(target_arch = "wasm32"))]
+		self.close_jam_peer_transport();
 		// This runtime owns its chain connections outright, so they go with it.
 		self.chain.release_scope();
-		self.release_open_operations();
 		self.release_contact_avatars();
 		self.release_contact_labels();
 	}
 }
 
 impl ProductConnection {
+	/// Identifies this connection to the host's calling backend.
+	pub fn runtime_id(&self) -> u64 {
+		self.core_instance
+	}
+
+	/// End this product's calls that a permission another core changed in the
+	/// shared storage no longer allows. Reads the storage only.
+	#[instrument(skip_all, fields(runtime.method = "permissions.refresh_authorization"))]
+	pub async fn refresh_permission_authorization(
+		&self,
+		request: PermissionAuthorizationRequest,
+	) -> Result<(), latest::GenericError> {
+		if !matches!(
+			&request,
+			PermissionAuthorizationRequest::Calling { .. } |
+				PermissionAuthorizationRequest::Device(
+					latest::HostDevicePermissionRequest::Microphone |
+						latest::HostDevicePermissionRequest::Camera
+				)
+		) {
+			return Ok(());
+		}
+		let _guard = self.services.media_permission_gate.lock().await;
+		let product_id = self.product_id();
+		let status = self.permissions_service().stored_authorization_status(request.clone()).await;
+		if matches!(&status, Ok(PermissionAuthorizationStatus::Authorized)) {
+			// The core that stored a grant hears of it too, and advancing the
+			// revision would drop the next question of the same operation.
+			return Ok(());
+		}
+		self.services.advance_permission_revision(product_id, &request);
+		// A permission that cannot be read ends the calls as a refusal does.
+		self.services.notify_media_permission_revoked(product_id, &request);
+		status.map(|_| ())
+	}
+
+	/// The calling permission of this product under the signed-in account and
+	/// the host's network. Starts nothing.
+	pub async fn calling_permission_authorization_request(
+		&self,
+	) -> Result<PermissionAuthorizationRequest, latest::GenericError> {
+		let (_, identity) = self
+			.media_accounts
+			.resolve_identity(&CallContext::default(), &self.product)
+			.await
+			.map_err(|error| latest::GenericError {
+				reason: format!("calling identity is unavailable: {error}"),
+			})?;
+		Ok(PermissionAuthorizationRequest::Calling {
+			network: identity.network,
+			account: identity.account,
+		})
+	}
+
 	/// Whether the host published a renderer action, which only the user
 	/// causes, within the last [`USER_TAP_WINDOW_SECS`]. A Worker may scan only
 	/// shortly after one, because it has no screen the user could be looking at.
@@ -518,21 +582,32 @@ impl ProductConnection {
 	}
 
 	/// Role-neutral services shared with the owning host runtime.
-	pub(crate) fn services(&self) -> &Arc<RuntimeServices> {
+	pub fn services(&self) -> &Arc<RuntimeServices> {
 		&self.services
 	}
 
-	/// Permission service for this product.
-	///
-	/// Every device-reaching path is built here so a request and a status read
-	/// resolve the same two gates. Remote, identity-disclosure and
-	/// account-access decisions have no OS gate and are unaffected by the
-	/// status adapter.
+	/// Products' durable transactions. `Unsupported` on a host that runs no
+	/// durable engine, such as a pairing host.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn product_transactions<E>(
+		&self,
+	) -> Result<&crate::product_transactions::ProductTransactions, CallError<E>> {
+		self.services.product_transactions().ok_or(CallError::Unsupported)
+	}
+
 	pub(crate) fn permissions_service(&self) -> PermissionsService<'_, dyn Platform, dyn Platform> {
-		PermissionsService::new(self.platform.as_ref(), self.platform.as_ref(), &self.product)
-			.with_status_host(self.permission_status.as_deref())
-			.with_temporary_permissions(self.temporary_permissions.clone())
-			.with_authority(self.services.permissions.clone())
+		PermissionsService::new(
+			self.platform.as_ref(),
+			self.platform.as_ref(),
+			&self.product,
+			self.services.stack(),
+		)
+		.with_trusted_remote_permissions(
+			self.services.has_trusted_remote_permissions(&self.product.product_id),
+		)
+		.with_status_host(self.permission_status.as_deref())
+		.with_temporary_permissions(self.temporary_permissions.clone())
+		.with_authority(self.services.permissions.clone())
 	}
 
 	/// Trusted executable kind attached to this product connection.
@@ -560,6 +635,13 @@ impl ProductConnection {
 		&self.product.product_id
 	}
 
+	/// `value` as [`Served`], naming each product by the id the stack serves
+	/// it under. A request that names a product the stack does not serve is
+	/// malformed, and nothing is looked up for it.
+	fn serve<T: NamesProducts, D>(&self, value: T) -> Result<Served<T>, CallError<D>> {
+		Ok(serve(self.services.stack(), value)?)
+	}
+
 	// Foreign reads must keep the authorized owner, not the calling product.
 	fn product_storage_key(&self, owner: &ProductId, key: String) -> String {
 		ProductStorageKey::new(owner.clone(), key).encode()
@@ -569,12 +651,37 @@ impl ProductConnection {
 		format!("c{}:{id}", self.core_instance)
 	}
 
+	/// Refuses a host's permission call that names a product by an id the
+	/// stack serves it under another: this connection's own product, or one a
+	/// request names.
+	///
+	/// A status under such a name is one no product reads, so a host that set
+	/// it would take the product that name runs as for changed. The error
+	/// names that product's id. An id the stack serves nothing under passes:
+	/// its record is all there is to administer.
+	fn refuse_names_served_under_another_id(
+		&self,
+		requests: &mut [PermissionAuthorizationRequest],
+	) -> Result<(), latest::GenericError> {
+		let stack = self.services.stack();
+		let named = requests.iter_mut().flat_map(NamesProducts::products);
+		for product_id in core::iter::once(self.product_id()).chain(named.map(|named| &*named)) {
+			if let Err(unserved) = stack.require_served(product_id) &&
+				unserved.served_as.is_some()
+			{
+				return Err(latest::GenericError { reason: unserved.to_string() });
+			}
+		}
+		Ok(())
+	}
+
 	/// Read stored authorization, including the current OS gate for device access.
 	#[instrument(skip_all, fields(runtime.method = "permissions.authorization_status"))]
 	pub async fn permission_authorization_status(
 		&self,
-		request: PermissionAuthorizationRequest,
+		mut request: PermissionAuthorizationRequest,
 	) -> Result<PermissionAuthorizationStatus, latest::GenericError> {
+		self.refuse_names_served_under_another_id(core::slice::from_mut(&mut request))?;
 		let service = self.permissions_service();
 		service.authorization_status(&request).await
 	}
@@ -583,8 +690,9 @@ impl ProductConnection {
 	#[instrument(skip_all, fields(runtime.method = "permissions.authorization_statuses"))]
 	pub async fn permission_authorization_statuses(
 		&self,
-		requests: Vec<PermissionAuthorizationRequest>,
+		mut requests: Vec<PermissionAuthorizationRequest>,
 	) -> Result<Vec<PermissionAuthorizationStatus>, latest::GenericError> {
+		self.refuse_names_served_under_another_id(&mut requests)?;
 		let service = self.permissions_service();
 		service.authorization_statuses(&requests).await
 	}
@@ -593,14 +701,26 @@ impl ProductConnection {
 	#[instrument(skip_all, fields(runtime.method = "permissions.set_authorization_status"))]
 	pub async fn set_permission_authorization_status(
 		&self,
-		request: PermissionAuthorizationRequest,
+		mut request: PermissionAuthorizationRequest,
 		status: PermissionAuthorizationStatus,
 	) -> Result<(), latest::GenericError> {
+		self.refuse_names_served_under_another_id(core::slice::from_mut(&mut request))?;
 		let contacts_changed = matches!(request, PermissionAuthorizationRequest::ChatAuthority);
 		if contacts_changed {
 			self.services.invalidate_contacts();
 		}
+		let allowed = status == PermissionAuthorizationStatus::Authorized;
+		// Calls end at once, before a permission check in progress lets go of
+		// the gate, and again after the write, for a call that check started.
+		if !allowed {
+			self.services.notify_media_permission_revoked(self.product_id(), &request);
+		}
+		let _guard = self.services.media_permission_gate.lock().await;
+		self.services.advance_permission_revision(self.product_id(), &request);
 		let result = self.permissions_service().set_authorization_status(&request, status).await;
+		if !allowed {
+			self.services.notify_media_permission_revoked(self.product_id(), &request);
+		}
 		if contacts_changed {
 			self.services.invalidate_contacts();
 		}
@@ -688,7 +808,7 @@ impl ProductConnection {
 
 	/// End this connection's Chat action stream.
 	pub fn detach_chat(&self) {
-		self.chat.detach();
+		self.chat.detach(self.core_instance);
 	}
 
 	/// Buffer one host-authored Chat action for this connection's product,
@@ -698,7 +818,22 @@ impl ProductConnection {
 		action: truapi::versioned::chat::HostChatActionSubscribeItem,
 	) -> Result<(), crate::host_core::ProductRuntimeError> {
 		self.native_chat_platform()?;
-		self.chat.publish(action)
+		self.chat.publish(action.into_latest())
+	}
+
+	/// Open one more Chat action stream for this connection's product.
+	///
+	/// The stream first hears the actions buffered while none was open. A
+	/// product that [`chat_platform_for`] refuses reads `Denied` or
+	/// `Unsupported` as the interrupt, and a channel the execution closed
+	/// interrupts with `HostFailure`.
+	pub fn subscribe_chat_actions<E: Send + 'static>(
+		&self,
+	) -> Subscription<latest::HostChatActionSubscribeItem, CallError<E>> {
+		match self.chat_platform::<E>() {
+			Ok(_) => self.chat.subscribe(self.core_instance),
+			Err(error) => Subscription::interrupted(error),
+		}
 	}
 
 	/// Renderer access policy for this connection; see [`renderer_access_for`].
@@ -706,82 +841,11 @@ impl ProductConnection {
 		renderer_access_for(self.product.execution_kind)
 	}
 
-	/// Hold worker demand until the matching [`Self::release_worker_reference`].
-	pub fn acquire_worker_reference(&self) {
-		self.services.worker_ledger.acquire(&self.product.product_id);
-	}
-
-	/// Release one core-held reference on this connection's product worker.
-	pub fn release_worker_reference(&self) {
-		self.services.worker_ledger.release(&self.product.product_id);
-	}
-
-	/// Hold this connection's product worker until the hold is dropped.
-	pub(crate) fn hold_worker(&self) -> funding_quotes::WorkerHold {
-		funding_quotes::WorkerHold::acquire(&self.services, &self.product.product_id)
-	}
-
-	/// Begin off-dispatch so cancellation cannot strand an unreported host operation.
-	async fn begin_operation_with_host(
-		&self,
-		label: String,
-	) -> Result<latest::HostWorkerBeginOperationResponse, latest::HostWorkerOperationError> {
-		let (tx, rx) = futures::channel::oneshot::channel();
-		let platform = self.platform.clone();
-		let product = self.product.clone();
-		self.services.spawner.spawn(async move {
-			let begun = platform.begin_operation(&product, label).await;
-			if let Err(Ok(response)) = tx.send(begun) {
-				let _ = platform.end_operation(&product, response.id).await;
-			}
-		});
-		rx.await.unwrap_or_else(|_| {
-			Err(latest::HostWorkerOperationError::Unknown {
-				reason: "the host did not answer".to_string(),
-			})
-		})
-	}
-
-	/// Hold worker demand until this operation ends or the connection closes.
-	fn hold_worker_for_operation(&self, id: u32) {
-		if self.open_operations.lock().expect("open operations mutex poisoned").insert(id) {
-			self.acquire_worker_reference();
-		}
-	}
-
-	/// Release all operation demand immediately and schedule host cleanup.
-	/// Repeated calls leave already released operations alone.
-	pub fn release_open_operations(&self) {
-		let open = core::mem::take(
-			&mut *self.open_operations.lock().expect("open operations mutex poisoned"),
-		);
-		if open.is_empty() {
-			return;
-		}
-		for _ in &open {
-			self.release_worker_reference();
-		}
-		let platform = self.platform.clone();
-		let product = self.product.clone();
-		self.services.spawner.spawn(async move {
-			for id in open {
-				let _ = platform.end_operation(&product, id).await;
-			}
-		});
-	}
-
-	/// Release one open operation's demand; unknown ids leave demand unchanged.
-	fn release_worker_for_operation(&self, id: u32) {
-		if self.open_operations.lock().expect("open operations mutex poisoned").remove(&id) {
-			self.release_worker_reference();
-		}
-	}
-
 	/// End the renderer action and failure streams this connection's product
 	/// is reading.
 	pub fn detach_renderer(&self) {
-		self.renderer.detach();
-		self.renderer_failures.detach();
+		self.renderer.detach(self.core_instance);
+		self.renderer_failures.detach(self.core_instance);
 	}
 
 	/// Buffer one report of a `Materials` node that fell back for this
@@ -790,7 +854,23 @@ impl ProductConnection {
 		&self,
 		item: HostRendererFailureSubscribeItem,
 	) -> Result<(), crate::host_core::ProductRuntimeError> {
-		self.renderer_failures.publish(item)
+		self.renderer_failures.publish(item.into_latest())
+	}
+
+	/// Open one more stream of the `Materials` nodes that fell back for this
+	/// connection's product.
+	///
+	/// The stream first hears the reports buffered while none was open. A
+	/// product that [`renderer_access_for`] refuses reads `Denied` as the
+	/// interrupt, and a channel the execution closed interrupts with
+	/// `HostFailure`.
+	pub fn subscribe_renderer_failures<E: Send + 'static>(
+		&self,
+	) -> Subscription<latest::HostRendererFailureSubscribeItem, CallError<E>> {
+		if self.renderer_access().is_err() {
+			return Subscription::interrupted(CallError::Denied);
+		}
+		self.renderer_failures.subscribe(self.core_instance)
 	}
 
 	/// Buffer one renderer action for this connection's product.
@@ -799,7 +879,40 @@ impl ProductConnection {
 		item: HostRendererActionSubscribeItem,
 	) -> Result<(), crate::host_core::ProductRuntimeError> {
 		self.renderer_access()?;
-		self.renderer.publish(item)
+		self.renderer.publish(item.into_latest())
+	}
+
+	/// Open one more renderer action stream for this connection's product.
+	///
+	/// The stream first hears the actions buffered while none was open, and
+	/// never a press on the back of a card this connection has not drawn. A
+	/// product that [`renderer_access_for`] refuses reads `Denied` as the
+	/// interrupt, and a channel the execution closed interrupts with
+	/// `HostFailure`.
+	pub fn subscribe_renderer_actions<E: Send + 'static>(
+		self: &Arc<Self>,
+	) -> Subscription<latest::HostRendererActionSubscribeItem, CallError<E>> {
+		if self.renderer_access().is_err() {
+			return Subscription::interrupted(CallError::Denied);
+		}
+		let connection = self.clone();
+		Subscription::new(self.renderer.subscribe(self.core_instance).filter(move |item| {
+			core::future::ready(item.as_ref().map_or(true, |item| connection.delivers(item)))
+		}))
+	}
+
+	/// Record one side of this product's card when the host keeps faces for offline display.
+	pub fn record_pocket_face(
+		&self,
+		card_id: &str,
+		side: latest::PocketCardSide,
+	) -> Option<crate::PocketFaceRecorder> {
+		Some(self.services.pocket_face_store()?.open_recorder(
+			self.product_id(),
+			card_id,
+			side,
+			&self.services.spawner,
+		))
 	}
 
 	/// Records that this connection's product drew the back of `card_id`, so
@@ -868,17 +981,22 @@ impl ProductConnection {
 		let product = self.product.clone();
 		let permission_status = self.permission_status.clone();
 		let temporary_permissions = self.temporary_permissions.clone();
-		let permission_authority = self.services.permissions.clone();
+		let services = self.services.clone();
 		let request = v01::RemotePermissionRequest {
 			permission: v01::RemotePermission::JamPeers { genesis },
 		};
 		async move {
-			let status = PermissionsService::new(platform.as_ref(), platform.as_ref(), &product)
-				.with_status_host(permission_status.as_deref())
-				.with_temporary_permissions(temporary_permissions)
-				.with_authority(permission_authority)
-				.check_or_prompt_remote(request)
-				.await;
+			let status = PermissionsService::new(
+				platform.as_ref(),
+				platform.as_ref(),
+				&product,
+				services.stack(),
+			)
+			.with_status_host(permission_status.as_deref())
+			.with_temporary_permissions(temporary_permissions)
+			.with_authority(services.permissions.clone())
+			.check_or_prompt_remote(request)
+			.await;
 			match status {
 				Ok(PermissionAuthorizationStatus::Authorized) => Ok(()),
 				Ok(
@@ -975,8 +1093,11 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 			pocket_platform: adapters.pocket_platform,
 			game_platform: adapters.game_platform,
 			expanded_card: adapters.expanded_card,
-			open_operations: Mutex::new(HashSet::new()),
 			drawn_backs: Mutex::new(HashSet::new()),
+			media_accounts: accounts.clone(),
+			media_platform: adapters.media_platform,
+			media: OnceLock::new(),
+			media_closed: AtomicBool::new(false),
 		});
 		let accounts = ProductAccounts::new(accounts, connection.clone());
 		Self { connection, accounts, host_session }
@@ -1046,23 +1167,6 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 		}
 	}
 
-	async fn legacy_slot_zero_public_key(
-		&self,
-		cx: &CallContext,
-		session: &AuthoritySession,
-	) -> Result<[u8; 32], AuthorityError> {
-		self.accounts
-			.product_account_public_key(
-				cx,
-				session,
-				&latest::ProductAccountId {
-					dot_ns_identifier: self.connection.product_id().clone(),
-					derivation_index: latest::DerivationIndex::Index(0),
-				},
-			)
-			.await
-	}
-
 	async fn classify_legacy_address_signer(
 		&self,
 		cx: &CallContext,
@@ -1084,33 +1188,19 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 		if session.identity_account_id == Some(requested_key) {
 			return Ok(LegacySigner::Identity(requested_key));
 		}
-		let product_public_key = self.legacy_slot_zero_public_key(cx, session).await?;
-		if requested_key == product_public_key {
-			return Ok(LegacySigner::Product(latest::ProductAccountId {
+		let slot_zero = serve(
+			self.connection.services.stack(),
+			latest::ProductAccountId {
 				dot_ns_identifier: self.connection.product_id().clone(),
 				derivation_index: latest::DerivationIndex::Index(0),
-			}));
+			},
+		)
+		.map_err(AuthorityError::from)?;
+		let public_key = self.accounts.product_account_public_key(cx, session, &slot_zero).await?;
+		if requested_key == public_key {
+			return Ok(LegacySigner::Product(slot_zero));
 		}
 		Err(LegacySignerError::Unavailable)
-	}
-
-	/// Replace declared contact handles with their accounts before review or signing.
-	pub async fn substitute_declared_contacts(
-		&self,
-		call_data: Vec<u8>,
-		declared: &[v01::ContactHandle],
-	) -> Result<Vec<u8>, ContactResolutionError> {
-		let cache = &self.connection.services.contact_handle_cache;
-		let declared_bytes: Vec<[u8; 32]> = declared.iter().map(|handle| handle.bytes).collect();
-		if cache.has_undeclared_handle(self.connection.product_id(), &call_data, &declared_bytes) {
-			return Err(ContactResolutionError::UnknownContact);
-		}
-		if declared.is_empty() {
-			return Ok(call_data);
-		}
-		let resolved = self.resolve_contact_handles(&declared_bytes).await?;
-		crate::host_logic::contact_substitution::substitute(&call_data, &resolved)
-			.map_err(|_| ContactResolutionError::UnknownContact)
 	}
 
 	/// The contact picker for this connection, plus the key its handles are
@@ -1233,6 +1323,19 @@ fn report_chain_call_failure(failure: &RuntimeFailure) {
 			"chain call failed"
 		),
 	}
+	// The line above keeps the reason for whoever reads the device. What leaves
+	// carries the kind, the method, the chain and the count, so a failing chain
+	// is visible remotely without its reason text going with it. The method is
+	// a tag written in this crate, and `seen` counts that method's own run of
+	// failures, so without it two methods failing at once read as one series.
+	let mut reported = crate::logging::CoreEvent::new(crate::markers::CHAIN_CALL_FAILED)
+		.label("kind", failure.kind())
+		.label("method", failure.method())
+		.count("seen", seen);
+	if let Some(chain) = failure.chain() {
+		reported = reported.text("chain", hex::encode(chain));
+	}
+	reported.emit();
 }
 
 /// Whether the `seen`th failure of one condition is one of the reported ones.
@@ -1273,7 +1376,7 @@ fn count_failure(
 /// Forget which chain calls have reported, so a test asserting on the line is
 /// not answered by a quiet period another test opened.
 #[cfg(test)]
-pub(crate) fn forget_chain_failures() {
+pub fn forget_chain_failures() {
 	CHAIN_FAILURES.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clear();
 }
 
@@ -1958,190 +2061,6 @@ fn contacts_error<E>(
 }
 
 #[async_trait::async_trait]
-impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
-	#[instrument(skip_all, fields(runtime.method = "chat.create_room"))]
-	async fn create_room(
-		&self,
-		_cx: &CallContext,
-		request: HostChatCreateRoomRequest,
-	) -> Result<HostChatCreateRoomResponse, CallError<HostChatCreateRoomError>> {
-		// A v0.1 product names the room with its own `roomId` in every later
-		// call, and its answer carries no other id. So its room keeps that id.
-		// Only a v0.2 request gets the id that the host derives.
-		let product_names_room = matches!(request, HostChatCreateRoomRequest::V1(_));
-		version(request)
-			.exec(|mut request| async move {
-				let platform = self.connection.chat_platform()?;
-				let field = if product_names_room { "roomId" } else { "roomIdSource" };
-				request.room_id_source = normalize_chat_identifier(field, &request.room_id_source)
-					.map_err(chat_create_room_field_error)?;
-				request.name = validate_chat_name("name", &request.name)
-					.map_err(chat_create_room_field_error)?;
-				request.icon = validate_chat_icon("icon", &request.icon)
-					.map_err(chat_create_room_field_error)?;
-				let room_id = if product_names_room {
-					request.room_id_source.clone()
-				} else {
-					self.connection.product.product_id.chat_room_id(&request.room_id_source)
-				};
-				let status = platform
-					.create_chat_room(&self.connection.product, room_id.clone(), request)
-					.await
-					.map_err(CallError::Domain)?;
-				Ok(latest::HostChatCreateRoomResponse { status, room_id })
-			})
-			.await
-	}
-
-	#[instrument(skip_all, fields(runtime.method = "chat.register_bot"))]
-	async fn register_bot(
-		&self,
-		_cx: &CallContext,
-		request: HostChatRegisterBotRequest,
-	) -> Result<HostChatRegisterBotResponse, CallError<HostChatRegisterBotError>> {
-		version(request)
-			.exec(|mut request| async move {
-				let platform = self.connection.chat_platform()?;
-				request.bot_id = normalize_chat_identifier("botId", &request.bot_id)
-					.map_err(chat_register_bot_field_error)?;
-				request.name = validate_chat_name("name", &request.name)
-					.map_err(chat_register_bot_field_error)?;
-				request.icon = validate_chat_icon("icon", &request.icon)
-					.map_err(chat_register_bot_field_error)?;
-				platform
-					.register_chat_bot(&self.connection.product, request)
-					.await
-					.map_err(CallError::Domain)
-			})
-			.await
-	}
-
-	#[instrument(skip_all, fields(runtime.method = "chat.list_subscribe"))]
-	async fn list_subscribe(
-		&self,
-		_cx: &CallContext,
-		request: HostChatListSubscribeRequest,
-	) -> Subscription<HostChatListSubscribeItem, CallError<HostChatListSubscribeError>> {
-		version(request)
-			.exec(|()| async move {
-				let platform = match self.connection.chat_platform::<latest::GenericError>() {
-					Ok(platform) => platform,
-					Err(error) => return Subscription::interrupted(error),
-				};
-				Subscription::new(platform.subscribe_chat_rooms(&self.connection.product).map(
-					|item| {
-						item.map_err(|error| {
-							warn!(
-								reason = %error.reason,
-								"chat room list platform stream failed"
-							);
-							CallError::HostFailure { reason: error.reason }
-						})
-					},
-				))
-			})
-			.await
-	}
-
-	#[instrument(skip_all, fields(runtime.method = "chat.post_message"))]
-	async fn post_message(
-		&self,
-		_cx: &CallContext,
-		request: HostChatPostMessageRequest,
-	) -> Result<HostChatPostMessageResponse, CallError<HostChatPostMessageError>> {
-		version(request)
-			.exec(|mut request| async move {
-				let platform = self.connection.chat_platform()?;
-				// The same normalization create_room applied, so a product's own
-				// spelling of a room id still resolves to the stored room.
-				request.room_id = normalize_chat_identifier("roomId", &request.room_id)
-					.map_err(chat_post_field_error)?;
-				// Content is product-authored and host-rendered, so it gets the same
-				// treatment the room fields get rather than reaching a host raw.
-				request.payload = validate_chat_message_content(request.payload)
-					.map_err(chat_post_field_error)?;
-				request.alt = request
-					.alt
-					.map(|alt| validate_chat_name("alt", &alt))
-					.transpose()
-					.map_err(chat_post_field_error)?
-					.filter(|alt| !alt.is_empty())
-					.filter(|_| {
-						matches!(request.payload, truapi::latest::ChatMessageContent::Custom(_))
-					});
-				platform
-					.post_chat_message(&self.connection.product, request)
-					.await
-					.map_err(CallError::Domain)
-			})
-			.await
-	}
-
-	#[instrument(skip_all, fields(runtime.method = "chat.set_room_footer"))]
-	async fn set_room_footer(
-		&self,
-		_cx: &CallContext,
-		request: HostChatSetRoomFooterRequest,
-	) -> Result<HostChatSetRoomFooterResponse, CallError<HostChatSetRoomFooterError>> {
-		version(request)
-			.exec(|mut request| async move {
-				let platform = self.connection.chat_platform()?;
-				let failure = |reason: String| {
-					CallError::Domain(latest::HostChatSetRoomFooterError::Unknown { reason })
-				};
-				request.room_id = normalize_chat_identifier("roomId", &request.room_id)
-					.map_err(|error| failure(error.to_string()))?;
-				if let latest::ChatRoomFooter::Card(card) = request.footer {
-					request.footer = latest::ChatRoomFooter::Card(
-						validate_chat_custom_message(card)
-							.map_err(|error| failure(error.to_string()))?,
-					);
-				}
-
-				// Checked here rather than by each host, so every host answers a room
-				// the product never created the same way.
-				let rooms =
-					match platform.subscribe_chat_rooms(&self.connection.product).next().await {
-						Some(Ok(item)) => item.rooms,
-						Some(Err(error)) => return Err(failure(error.reason)),
-						None => return Err(failure("the host published no room list".to_string())),
-					};
-				let created = rooms.iter().any(|room| {
-					room.room_id == request.room_id &&
-						room.participating_as == latest::ChatRoomParticipation::RoomHost
-				});
-				if !created {
-					return Err(CallError::Domain(latest::HostChatSetRoomFooterError::UnknownRoom));
-				}
-
-				platform
-					.set_chat_room_footer(&self.connection.product, request)
-					.await
-					.map_err(|error| failure(error.reason))
-			})
-			.await
-	}
-
-	#[instrument(skip_all, fields(runtime.method = "chat.action_subscribe"))]
-	async fn action_subscribe(
-		&self,
-		_cx: &CallContext,
-		request: HostChatActionSubscribeRequest,
-	) -> Subscription<HostChatActionSubscribeItem, CallError<HostChatActionSubscribeError>> {
-		version(request)
-			.exec(|()| async move {
-				if let Err(error) = self.connection.chat_platform::<latest::GenericError>() {
-					return Subscription::interrupted(error);
-				}
-				Subscription::new(
-					self.connection.chat.subscribe().map(|item| item.map(IntoLatest::into_latest)),
-				)
-			})
-			.await
-	}
-}
-
-#[async_trait::async_trait]
 impl<H: AccountHolder> Renderer for ProductRuntimeHost<H> {
 	#[instrument(skip_all, fields(runtime.method = "renderer.action_subscribe"))]
 	async fn action_subscribe(
@@ -2151,23 +2070,7 @@ impl<H: AccountHolder> Renderer for ProductRuntimeHost<H> {
 	) -> Subscription<HostRendererActionSubscribeItem, CallError<HostRendererActionSubscribeError>>
 	{
 		version(request)
-			.exec(|()| async move {
-				if self.connection.renderer_access().is_err() {
-					return Subscription::interrupted(CallError::Denied);
-				}
-				let connection = self.connection.clone();
-				Subscription::new(
-					self.connection
-						.renderer
-						.subscribe()
-						.map(|item| item.map(IntoLatest::into_latest))
-						.filter(move |item| {
-							core::future::ready(
-								item.as_ref().map_or(true, |item| connection.delivers(item)),
-							)
-						}),
-				)
-			})
+			.exec(|()| async move { self.connection.subscribe_renderer_actions() })
 			.await
 	}
 
@@ -2179,17 +2082,7 @@ impl<H: AccountHolder> Renderer for ProductRuntimeHost<H> {
 	) -> Subscription<HostRendererFailureSubscribeItem, CallError<HostRendererFailureSubscribeError>>
 	{
 		version(request)
-			.exec(|()| async move {
-				if self.connection.renderer_access().is_err() {
-					return Subscription::interrupted(CallError::Denied);
-				}
-				Subscription::new(
-					self.connection
-						.renderer_failures
-						.subscribe()
-						.map(|item| item.map(IntoLatest::into_latest)),
-				)
-			})
+			.exec(|()| async move { self.connection.subscribe_renderer_failures() })
 			.await
 	}
 }
@@ -2849,39 +2742,6 @@ fn pocket_field_error(error: ChatFieldError) -> CallError<latest::HostPocketRemo
 	CallError::Domain(latest::HostPocketRemoveCardError::Unknown { reason: error.to_string() })
 }
 
-/// Report a rejected chat bot field as a bot-registration domain error.
-fn chat_register_bot_field_error(
-	error: crate::platform::ChatFieldError,
-) -> CallError<latest::HostChatRegisterBotError> {
-	CallError::Domain(latest::HostChatRegisterBotError::Unknown { reason: error.to_string() })
-}
-
-/// Fields whose rejection a product resolves by sending less content, and the
-/// only ones the fieldless `MessageTooLarge` can describe.
-const CHAT_SIZED_CONTENT_FIELDS: [&str; 2] = ["text", "payload"];
-
-/// Maps a rejected `post_message` field onto the wire error, reporting a size
-/// rejection as the size variant the protocol declares for it.
-fn chat_post_field_error(error: ChatFieldError) -> CallError<latest::HostChatPostMessageError> {
-	let payload = match error {
-		// `MessageTooLarge` names no field, so it is reserved for the content
-		// a product shrinks by sending less. Every other rejection reports
-		// through `Unknown`, whose reason names the field and its limit.
-		ChatFieldError::TooLong { field, .. } if CHAT_SIZED_CONTENT_FIELDS.contains(&field) => {
-			latest::HostChatPostMessageError::MessageTooLarge
-		},
-		error => latest::HostChatPostMessageError::Unknown { reason: error.to_string() },
-	};
-	CallError::Domain(payload)
-}
-
-/// Report a rejected chat room field as a room-creation domain error.
-fn chat_create_room_field_error(
-	error: crate::platform::ChatFieldError,
-) -> CallError<latest::HostChatCreateRoomError> {
-	CallError::Domain(latest::HostChatCreateRoomError::Unknown { reason: error.to_string() })
-}
-
 impl<H: AccountHolder> ProductRuntimeHost<H> {
 	/// Cache a just-submitted preimage under its key for immediate lookups.
 	fn prime_preimage_cache(&self, key: &[u8], value: Vec<u8>) {
@@ -2948,7 +2808,7 @@ impl ProductRuntimeHost<RemoteAccountHolder> {
 				platform: truapi::latest::HostPlatform::Web,
 			},
 			crate::platform::PlatformInfo::default(),
-			crate::test_support::paseo_test_stack(),
+			crate::test_support::dot_test_stack(),
 			"polkadotapp".to_string(),
 		)
 		.expect("compat runtime config is valid")

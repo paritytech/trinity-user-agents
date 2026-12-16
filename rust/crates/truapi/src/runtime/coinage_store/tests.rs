@@ -19,6 +19,7 @@ use super::*;
 
 #[derive(Default)]
 struct DurableSlot {
+	changed: SyncMutex<Vec<CoreStorageKey>>,
 	values: SyncMutex<BTreeMap<Vec<u8>, Vec<u8>>>,
 	fail_next: AtomicBool,
 	fail_after_replace: AtomicBool,
@@ -54,6 +55,30 @@ impl CoreStorage for DurableSlot {
 			});
 		}
 		Ok(())
+	}
+
+	async fn compare_exchange_core_storage(
+		&self,
+		key: CoreStorageKey,
+		expected: Option<Vec<u8>>,
+		replacement: Vec<u8>,
+		notify_on_success: bool,
+	) -> Result<bool, GenericError> {
+		let encoded = key.encode();
+		let mut values = self.values.lock();
+		if values.get(&encoded) != expected.as_ref() {
+			return Ok(false);
+		}
+		values.insert(encoded, replacement);
+		drop(values);
+		if notify_on_success {
+			self.core_storage_changed(key);
+		}
+		Ok(true)
+	}
+
+	fn core_storage_changed(&self, key: CoreStorageKey) {
+		self.changed.lock().push(key);
 	}
 
 	async fn clear_core_storage(&self, key: CoreStorageKey) -> Result<(), GenericError> {

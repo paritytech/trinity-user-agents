@@ -30,7 +30,7 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 use truapi::{
 	encode_cached_root_manifest,
-	platform::{CoreStorage, CoreStorageKey, ProductId},
+	platform::{CoreStorage, CoreStorageKey, ProductId, Stack},
 };
 
 /// The developer-authored config for one product.
@@ -81,9 +81,9 @@ impl LocalProductConfig {
 	}
 
 	/// One line naming what this config grants, for the startup transcript.
-	fn transcript_line(&self) -> String {
+	fn transcript_line(&self, served_id: &ProductId) -> String {
 		if self.trusted_products.is_empty() {
-			return format!("{}: grants nothing", self.product_name);
+			return format!("{served_id}: grants nothing");
 		}
 		let grants = self
 			.trusted_products
@@ -91,7 +91,7 @@ impl LocalProductConfig {
 			.map(|(product, scopes)| format!("{product} -> [{}]", scopes.join(", ")))
 			.collect::<Vec<_>>()
 			.join(", ");
-		format!("{}: {grants}", self.product_name)
+		format!("{served_id}: {grants}")
 	}
 }
 
@@ -112,6 +112,9 @@ impl AppliedGrants {
 /// Seed each config's manifest into the core's cache, so its grants resolve for
 /// the life of this run.
 ///
+/// A config can seed only a product served by this stack. The cache is shared
+/// by a product's executable subnames and stamped with this stack's run.
+///
 /// `now_secs` is the time the manifests count as read from. The core honours a
 /// cached manifest for a fixed lifetime and then reads through to the chain, so
 /// a run that outlives it would start refusing grants a developer can see in
@@ -119,20 +122,25 @@ impl AppliedGrants {
 /// again on the same period.
 pub async fn apply(
 	platform: &dyn CoreStorage,
+	stack: &Stack,
 	configs: &[LocalProductConfig],
 	now_secs: u64,
 ) -> Result<AppliedGrants> {
+	let run = stack.run();
 	let mut lines = Vec::with_capacity(configs.len());
 	for config in configs {
+		let served_id = stack.served_id(&config.product_name).with_context(|| {
+			format!("cannot seed the local manifest for {}", config.product_name)
+		})?;
 		platform
 			.write_core_storage(
-				CoreStorageKey::product_manifest(&config.product_name),
-				encode_cached_root_manifest(Some(&config.root_manifest_json()), now_secs),
+				CoreStorageKey::product_manifest(&served_id),
+				encode_cached_root_manifest(&run, Some(&config.root_manifest_json()), now_secs),
 			)
 			.await
 			.map_err(|error| anyhow::anyhow!("{error:?}"))
-			.with_context(|| format!("seeding the local manifest for {}", config.product_name))?;
-		lines.push(config.transcript_line());
+			.with_context(|| format!("seeding the local manifest for {served_id}"))?;
+		lines.push(config.transcript_line(&served_id));
 	}
 	Ok(AppliedGrants { lines })
 }

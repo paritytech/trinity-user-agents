@@ -27,7 +27,7 @@ use subxt::{
 			encode_v5_general_with_info_to, encode_v5_signer_payload_with_info,
 		},
 		scale_decode::visitor::{IgnoreVisitor, decode_with_visitor},
-		scale_encode::{EncodeAsFields, Error as ScaleEncodeError, FieldIter, TypeResolver},
+		scale_encode::TypeResolver,
 	},
 	metadata::ArcMetadata,
 	tx::Signer,
@@ -39,6 +39,7 @@ use truapi::latest::TxPayloadExtension;
 use web_time::Instant;
 
 use crate::{
+	chain::{ExtrinsicVersion, InheritedImplication, PreencodedCallArgs},
 	chain_runtime::{ChainRuntime, CurrentBlockError, encode_hex},
 	host_logic::product_account::SR25519_SIGNING_CONTEXT,
 };
@@ -115,21 +116,21 @@ impl Signer<SubstrateConfig> for Sr25519Signer {
 	}
 }
 
-/// The V4 signer payload: `call_data ++ Σextra ++ Σadditional_signed`, replaced
-/// by its blake2_256 hash only when it exceeds 256 bytes.
+/// What a V4 signature over pre-encoded parts covers: the
+/// [`InheritedImplication::signer_payload`] of `call_data ++ Σextra ++
+/// Σadditional_signed`.
 ///
 /// Note the order differs from the extrinsic body (which puts `extra` before
 /// the call): the call comes first here, extras next, implicits last.
-fn v4_signer_payload(call_data: &[u8], extensions: &[TxPayloadExtension]) -> Vec<u8> {
-	let mut payload = Vec::with_capacity(call_data.len());
-	payload.extend_from_slice(call_data);
+pub fn v4_signer_payload(call_data: &[u8], extensions: &[TxPayloadExtension]) -> Vec<u8> {
+	let mut implication = call_data.to_vec();
 	for ext in extensions {
-		payload.extend_from_slice(&ext.extra);
+		implication.extend_from_slice(&ext.extra);
 	}
 	for ext in extensions {
-		payload.extend_from_slice(&ext.additional_signed);
+		implication.extend_from_slice(&ext.additional_signed);
 	}
-	if payload.len() > 256 { sp_crypto_hashing::blake2_256(&payload).to_vec() } else { payload }
+	InheritedImplication::new(implication, ExtrinsicVersion::V4).signer_payload()
 }
 
 /// Assemble a signed Extrinsic V4 from caller-supplied, already-SCALE-encoded
@@ -185,26 +186,6 @@ pub fn build_signed_extrinsic_v4_with_signature(
 	// `Vec<u8>::encode` prepends the SCALE compact length, giving the outer
 	// length-prefixed opaque extrinsic.
 	inner.encode()
-}
-
-/// Call arguments that are already SCALE encoded by the product.
-///
-/// `frame-decode` still resolves the pallet and call from metadata, but the
-/// request contract deliberately carries opaque argument bytes rather than a
-/// typed value tree. The first two bytes (pallet and call indices) are handled
-/// separately; this adapter writes the remaining bytes unchanged.
-struct PreencodedCallArgs<'a>(&'a [u8]);
-
-impl EncodeAsFields for PreencodedCallArgs<'_> {
-	fn encode_as_fields_to<R: TypeResolver>(
-		&self,
-		_fields: &mut dyn FieldIter<'_, R::TypeId>,
-		_types: &R,
-		out: &mut Vec<u8>,
-	) -> Result<(), ScaleEncodeError> {
-		out.extend_from_slice(self.0);
-		Ok(())
-	}
 }
 
 /// Caller-supplied opaque transaction-extension bytes, with V5 signature
@@ -434,13 +415,10 @@ fn traverse_exactly<R: TypeResolver>(
 			bytes.len()
 		))
 	})?;
-	if !cursor.is_empty() {
-		return Err(LocalTransactionError::UnsupportedExtensions(format!(
-			"supplied {what} has {} trailing byte(s)",
-			cursor.len()
-		)));
-	}
-	Ok(())
+	cursor.is_empty().ok_or_else(|| LocalTransactionError::UnsupportedExtensions(format!(
+		"supplied {what} has {} trailing byte(s)",
+		cursor.len()
+	)))
 }
 
 /// Assemble and sign an Extrinsic V5 General transaction from the product's

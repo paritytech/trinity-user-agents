@@ -41,7 +41,7 @@ Application secrets come from GitHub Actions repository secrets and are passed o
 |--------|---------|------------|
 | `install/` | Setup iOS build environment | Validates and configures Match authentication from a GitHub PAT when requested, installs Xcode, Ruby and Python; does not load application secrets |
 | `configure-google-services/` | Generate Firebase configuration | Decodes a Base64-encoded plist secret, validates it and its bundle ID, then writes the ignored `GoogleService-Info.plist` immediately before an Xcode build or test |
-| `distribute-testflight/` | Run tests, build, upload to TestFlight | Caller must run `install/` first and provide `build_number`, App Store Connect credentials, signing passwords, and both Google service plist secrets; the action generates Dev config for tests and Release config for the archive |
+| `distribute-testflight/` | Run tests, build, upload to TestFlight | Caller must run `install/` first and provide `build_number`, App Store Connect credentials, signing passwords, and both Google service plist secrets; the action generates Dev config for tests and Release config for the archive. A Release build first checks `stacks/release.build.json` with `truapi-host stack verify --config` |
 | `read-build-version/` | Read Release `MARKETING_VERSION` + compute next TestFlight build number | Caller must run `install/` first and provide App Store Connect credentials; `increment_step` defaults to `1` |
 
 ### Python Scripts (`.github/scripts/`)
@@ -161,6 +161,9 @@ Fastlane configuration selection:
 | Development | `io.parity.polkadotapp.develop` | `io.parity.polkadotapp.develop.NotificationServiceExtension` | `match Development` or `match AdHoc` depending on workflow |
 | Safetynet | `io.parity.polkadotapp.safety` | `io.parity.polkadotapp.safety.NotificationServiceExtension` | `match AppStore` |
 | Production | `io.parity.polkadotapp` | `io.parity.polkadotapp.NotificationServiceExtension` | `match AppStore` |
+
+Each environment also signs the screen sharing extension, `<Bundle ID>.MediaBroadcastExtension`.
+Fastlane derives its identifier and profile name from the app's, so it has no environment variables.
 
 `Safetynet` compiles the Release feature set with the environment flags
 `-DNIGHTLY -DTESTNET_FEATURE`, so it is what Release ships, run against the nightly chains —

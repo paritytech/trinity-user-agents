@@ -4,15 +4,11 @@ import Products
 import SubstrateSdk
 import TrUAPIHost
 
-/// Resolves the contact handles a transaction names back to accounts, draws the
-/// picker, and lists contact usernames. No account leaves the host: the core
-/// asks about handles, a product gets 32 bytes for the one person the user
-/// picked, and the game product gets usernames only.
+/// Resolves private contact handles, draws the picker and lists game usernames.
 ///
-/// Answers from the latest contact snapshot ``ContactsChangeNotifier`` hands
-/// it, plus a handle index kept per handle key, so a lookup is a dictionary read
-/// rather than a store fetch. Only before the first snapshot arrives does it
-/// fetch, and the picker does that without blocking.
+/// Answers from the latest contact snapshot ``ContactsSnapshotObserver`` hands
+/// it. Only before the first snapshot arrives does it fetch, and the picker
+/// does that without blocking.
 final class AppContactsHostBridge: ContactsHostBridge, @unchecked Sendable {
     private let repositoryFactory: ChatContactRepositoryMaking
     private let operationQueue: OperationQueue
@@ -23,8 +19,6 @@ final class AppContactsHostBridge: ContactsHostBridge, @unchecked Sendable {
     private var accounts: [Data]?
     /// Usernames of the unblocked contacts, from the latest snapshot.
     private var usernames: [String]?
-    /// Handle to account, one index per handle key: the key differs per
-    /// product, and changes with the session. Dropped when the contacts change.
     private var indexes: [Data: [Data: Data]] = [:]
     private static let maxHandleIndexes = 16
 
@@ -38,25 +32,16 @@ final class AppContactsHostBridge: ContactsHostBridge, @unchecked Sendable {
         self.routerFacade = routerFacade
     }
 
-    /// Take the latest contacts, dropping the handle index built from the old
-    /// ones.
+    /// Take the latest contacts.
     func update(contacts: [Chat.Contact]) {
         let unblocked = Self.unblocked(contacts)
         let unblockedAccounts = unblocked.map(\.accountId)
         let unblockedUsernames = Self.usernames(of: unblocked)
         lock.lock()
+        if accounts != unblockedAccounts { indexes.removeAll(keepingCapacity: true) }
         accounts = unblockedAccounts
         usernames = unblockedUsernames
-        indexes = [:]
         lock.unlock()
-    }
-
-    /// A contact's handle is BLAKE2b-256 keyed with the lookup's handle key
-    /// over its account. The index for that key is built once and reused until
-    /// the contacts change. The core re-checks each account returned.
-    func contacts(lookup: HostContactLookup) throws -> HostContactMatches {
-        let accountsByHandle = try handleIndex(for: lookup.handleKey)
-        return HostContactMatches(accounts: lookup.handles.map { accountsByHandle[$0] })
     }
 
     /// Draws the picker over whatever is on screen and waits for the user.
@@ -76,7 +61,7 @@ final class AppContactsHostBridge: ContactsHostBridge, @unchecked Sendable {
             await withCheckedContinuation { continuation in
                 let context = ContactPickContext(productId: productId)
                 context.setContinuation(continuation)
-                pending.screen = routerFacade.productsRouter.showContactPick(context: context)
+                pending.track(routerFacade.productsRouter.showContactPick(context: context))
             }
         }
 
@@ -94,6 +79,11 @@ final class AppContactsHostBridge: ContactsHostBridge, @unchecked Sendable {
         return .listed(usernames: current)
     }
 
+    func contacts(lookup: HostContactLookup) throws -> HostContactMatches {
+        let accountsByHandle = try handleIndex(for: lookup.handleKey)
+        return HostContactMatches(accounts: lookup.handles.map { accountsByHandle[$0] })
+    }
+
     private func handleIndex(for handleKey: Data) throws -> [Data: Data] {
         lock.lock()
         if let index = indexes[handleKey] {
@@ -103,20 +93,19 @@ final class AppContactsHostBridge: ContactsHostBridge, @unchecked Sendable {
         let snapshot = accounts
         lock.unlock()
 
-        // Inline callback with no snapshot yet: the one case that fetches.
         let current = try snapshot ?? fetchUnblockedContactsBlocking().map(\.accountId)
         var accountsByHandle: [Data: Data] = [:]
         for account in current {
             try accountsByHandle[account.blake2b32WithKey(handleKey)] = account
         }
 
-        lock.lock()
-        // Kept only if no newer snapshot landed while hashing.
-        if accounts == snapshot {
-            if indexes.count >= Self.maxHandleIndexes { indexes = [:] }
-            indexes[handleKey] = accountsByHandle
+        // A store read before the first snapshot must not become a lasting index.
+        lock.withLock {
+            if let snapshot, accounts == snapshot {
+                if indexes.count >= Self.maxHandleIndexes { indexes.removeAll(keepingCapacity: true) }
+                indexes[handleKey] = accountsByHandle
+            }
         }
-        lock.unlock()
         return accountsByHandle
     }
 
@@ -162,14 +151,9 @@ final class AppContactsHostBridge: ContactsHostBridge, @unchecked Sendable {
     }
 }
 
-/// Tells the core when a contact is removed or blocked, so a contact handle it
-/// cached stops resolving.
-///
-/// Every snapshot also goes to `onSnapshot`, which keeps the bridge's lookup
-/// index current. Only a shrinking set is reported as a removal: a cached handle names someone who was a
-/// contact when it was cached, so a contact added since cannot make it wrong.
-final class ContactsChangeNotifier {
-    private let queue = DispatchQueue(label: "io.parity.truapi.contacts-change")
+/// Hands every snapshot of the host's contact store to `onSnapshot`.
+final class ContactsSnapshotObserver {
+    private let queue = DispatchQueue(label: "io.parity.truapi.contacts-snapshot")
     private let onSnapshot: ([Chat.Contact]) -> Void
     private let onRemoval: () -> Void
     private var knownAccounts: Set<AccountId>?
@@ -178,7 +162,7 @@ final class ContactsChangeNotifier {
     init(
         dataProviderFactory: ChatContactDataProviderMaking,
         logger: LoggerProtocol,
-        onSnapshot: @escaping ([Chat.Contact]) -> Void = { _ in },
+        onSnapshot: @escaping ([Chat.Contact]) -> Void,
         onRemoval: @escaping () -> Void
     ) {
         self.onSnapshot = onSnapshot
@@ -190,17 +174,15 @@ final class ContactsChangeNotifier {
                 self?.receive(contacts)
             },
             failure: { error in
-                logger.error("contacts change subscription failed: \(error)")
+                logger.error("contacts snapshot subscription failed: \(error)")
             }
         )
     }
 
     private func receive(_ contacts: [Chat.Contact]) {
         onSnapshot(contacts)
-        let current = Set(contacts.filter { !$0.isBlocked }.map(\.accountId))
+        let current = Set(contacts.lazy.filter { !$0.isBlocked }.map(\.accountId))
         defer { knownAccounts = current }
-
-        guard let knownAccounts, !knownAccounts.isSubset(of: current) else { return }
-        onRemoval()
+        if let knownAccounts, !knownAccounts.isSubset(of: current) { onRemoval() }
     }
 }

@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, mock } from "bun:test";
 
 import {
-  MESSAGE_TYPE_REQUEST,
-  MESSAGE_TYPE_RESPONSE,
-  encodeWireMessage,
-  PROTOCOL_ERROR_METHOD_ID,
-  PROTOCOL_ERROR_TRAIT_ID,
+    MESSAGE_TYPE_REQUEST,
+    MESSAGE_TYPE_RESPONSE,
+    encodeWireMessage,
+    PROTOCOL_ERROR_METHOD_ID,
+    PROTOCOL_ERROR_TRAIT_ID,
 } from "./transport.js";
 
 let importCounter = 0;
@@ -17,7 +17,11 @@ async function importSandbox(): Promise<typeof import("./sandbox.js")> {
 
 type MessageListener = (event: MessageEvent) => void;
 
-function installFakeIframeWindow(options: { referrer?: string; ancestorOrigins?: string[]; origin?: string }) {
+function installFakeIframeWindow(options: {
+    referrer?: string;
+    ancestorOrigins?: string[];
+    origin?: string;
+}) {
     const listeners = new Set<MessageListener>();
     const intervals = new Map<number, () => void>();
     let intervalId = 0;
@@ -142,7 +146,6 @@ describe("sandbox iframe MessagePort handshake", () => {
             ports: [opaqueOrigin.port1],
         });
         await Promise.resolve();
-        expect(currentWindow.win.__HOST_API_PORT__).toBeUndefined();
         expect(currentWindow.listeners.size).toBe(1);
 
         const accepted = trackChannel();
@@ -153,7 +156,6 @@ describe("sandbox iframe MessagePort handshake", () => {
             ports: [accepted.port1],
         });
         await Promise.resolve();
-        expect(currentWindow.win.__HOST_API_PORT__).toBe(accepted.port1);
         expect(currentWindow.listeners.size).toBe(0);
     });
 
@@ -166,8 +168,12 @@ describe("sandbox iframe MessagePort handshake", () => {
         expect(sandbox.getClientSync()).not.toBeNull();
         currentWindow.runIntervals();
         expect(currentWindow.parentPostMessage.mock.calls).toHaveLength(2);
-        const firstReady = currentWindow.parentPostMessage.mock.calls[0]![0] as { connectionId: string };
-        const retriedReady = currentWindow.parentPostMessage.mock.calls[1]![0] as { connectionId: string };
+        const firstReady = currentWindow.parentPostMessage.mock.calls[0]![0] as {
+            connectionId: string;
+        };
+        const retriedReady = currentWindow.parentPostMessage.mock.calls[1]![0] as {
+            connectionId: string;
+        };
         expect(typeof firstReady.connectionId).toBe("string");
         expect(firstReady.connectionId).not.toBe("");
         expect(retriedReady.connectionId).toBe(firstReady.connectionId);
@@ -188,7 +194,9 @@ describe("sandbox iframe MessagePort handshake", () => {
         currentWindow = installFakeIframeWindow({ referrer: "https://host.example/product" });
         const reloaded = await importSandbox();
         expect(reloaded.getClientSync()).not.toBeNull();
-        const newReady = currentWindow.parentPostMessage.mock.calls[0]![0] as { connectionId: string };
+        const newReady = currentWindow.parentPostMessage.mock.calls[0]![0] as {
+            connectionId: string;
+        };
         expect(typeof newReady.connectionId).toBe("string");
         expect(newReady.connectionId).not.toBe(firstReady.connectionId);
     });
@@ -200,7 +208,9 @@ describe("sandbox iframe MessagePort handshake", () => {
         const sandbox = await importSandbox();
 
         expect(sandbox.getClientSync()).not.toBeNull();
-        expect(currentWindow.parentPostMessage.mock.calls.map(([, origin]) => origin)).toEqual(["*"]);
+        expect(currentWindow.parentPostMessage.mock.calls.map(([, origin]) => origin)).toEqual([
+            "*",
+        ]);
 
         const accepted = trackChannel();
         currentWindow.dispatch({
@@ -210,7 +220,6 @@ describe("sandbox iframe MessagePort handshake", () => {
             ports: [accepted.port1],
         });
         await Promise.resolve();
-        expect(currentWindow.win.__HOST_API_PORT__).toBe(accepted.port1);
         expect(currentWindow.listeners.size).toBe(0);
     });
 
@@ -225,8 +234,9 @@ describe("sandbox iframe MessagePort handshake", () => {
         const sandbox = await importSandbox();
         sandbox.getClientSync();
 
-        expect(currentWindow.parentPostMessage.mock.calls.map(([, origin]) => origin))
-            .toEqual(["https://host.example"]);
+        expect(currentWindow.parentPostMessage.mock.calls.map(([, origin]) => origin)).toEqual([
+            "https://host.example",
+        ]);
     });
 
     it("sets aside its own origin as a referrer when no ancestor origin is known", async () => {
@@ -238,8 +248,9 @@ describe("sandbox iframe MessagePort handshake", () => {
         const sandbox = await importSandbox();
         sandbox.getClientSync();
 
-        expect(currentWindow.parentPostMessage.mock.calls.map(([, origin]) => origin))
-            .toEqual(["*"]);
+        expect(currentWindow.parentPostMessage.mock.calls.map(([, origin]) => origin)).toEqual([
+            "*",
+        ]);
     });
 
     it("uses a data-free wildcard ready ping only when the host origin is hidden", async () => {
@@ -247,7 +258,9 @@ describe("sandbox iframe MessagePort handshake", () => {
         const sandbox = await importSandbox();
 
         expect(sandbox.getClientSync()).not.toBeNull();
-        expect(currentWindow.parentPostMessage.mock.calls.map(([, origin]) => origin)).toEqual(["*"]);
+        expect(currentWindow.parentPostMessage.mock.calls.map(([, origin]) => origin)).toEqual([
+            "*",
+        ]);
 
         const wrongSource = trackChannel();
         currentWindow.dispatch({
@@ -257,7 +270,7 @@ describe("sandbox iframe MessagePort handshake", () => {
             ports: [wrongSource.port1],
         });
         await Promise.resolve();
-        expect(currentWindow.win.__HOST_API_PORT__).toBeUndefined();
+        expect(currentWindow.listeners.size).toBe(1);
 
         const accepted = trackChannel();
         currentWindow.dispatch({
@@ -267,7 +280,6 @@ describe("sandbox iframe MessagePort handshake", () => {
             ports: [accepted.port1],
         });
         await Promise.resolve();
-        expect(currentWindow.win.__HOST_API_PORT__).toBe(accepted.port1);
         expect(currentWindow.listeners.size).toBe(0);
     });
 
@@ -301,7 +313,12 @@ describe("sandbox iframe MessagePort handshake", () => {
 
         const probe = encodeWireMessage({
             requestId: "legacy-probe",
-            payload: { traitId: 254, methodId: 253, messageType: MESSAGE_TYPE_REQUEST, value: new Uint8Array() },
+            payload: {
+                traitId: 254,
+                methodId: 253,
+                messageType: MESSAGE_TYPE_REQUEST,
+                value: new Uint8Array(),
+            },
         });
         expect(probe.isOk()).toBe(true);
         if (probe.isErr()) throw probe.error;
@@ -313,13 +330,20 @@ describe("sandbox iframe MessagePort handshake", () => {
         expect(statuses).toEqual(["connecting", "connected"]);
     });
 
-    it("reports connected immediately when the host port is already injected", async () => {
+    it("reports connected immediately when the host transfers its port", async () => {
         currentWindow = installFakeIframeWindow({
             referrer: "https://host.example/product",
         });
-        const channel = trackChannel();
-        currentWindow.win.__HOST_API_PORT__ = channel.port1;
         const sandbox = await importSandbox();
+        expect(sandbox.getClientSync()).not.toBeNull();
+        const channel = trackChannel();
+        currentWindow.dispatch({
+            source: currentWindow.parent,
+            origin: "https://host.example",
+            data: { type: "truapi-init" },
+            ports: [channel.port1],
+        });
+        await settle();
         const statuses: string[] = [];
         sandbox.subscribeConnectionStatus((status) => statuses.push(status));
         expect(statuses).toEqual(["connected"]);
@@ -335,7 +359,12 @@ describe("sandbox iframe MessagePort handshake", () => {
 
         const probe = encodeWireMessage({
             requestId: "legacy-probe",
-            payload: { traitId: 254, methodId: 253, messageType: MESSAGE_TYPE_REQUEST, value: new Uint8Array() },
+            payload: {
+                traitId: 254,
+                methodId: 253,
+                messageType: MESSAGE_TYPE_REQUEST,
+                value: new Uint8Array(),
+            },
         });
         expect(probe.isOk()).toBe(true);
         if (probe.isErr()) throw probe.error;
@@ -443,11 +472,9 @@ describe("connectWebSocketHost", () => {
         );
     });
 
-    it("keeps a natively injected port when the socket closes", async () => {
-        currentWindow = installFakeWebviewWindow();
-        const channel = trackChannel();
+    it("keeps the iframe's port when the socket closes", async () => {
+        currentWindow = installFakeIframeWindow({});
         const sandbox = await importSandbox();
-        currentWindow.win.__HOST_API_PORT__ = channel.port1;
         sandbox.connectWebSocketHost(frameServer());
         let connected = false;
         let closed = false;
@@ -460,7 +487,9 @@ describe("connectWebSocketHost", () => {
         for (const server of servers.splice(0)) server.stop(true);
         await until(() => closed);
 
-        expect(currentWindow.win.__HOST_API_PORT__).toBe(channel.port1);
+        // The socket endpoint is still the host, so a rebuild dials it and posts no ready.
+        sandbox.getClientSync();
+        expect(currentWindow.parentPostMessage.mock.calls).toEqual([]);
     });
 
     it("does not end on connected when the host hangs up on open", async () => {
@@ -552,7 +581,7 @@ function installFakeWebviewWindow() {
     const harness = installFakeIframeWindow({});
     // Top-level, so isIframe() reads false.
     (harness.win as unknown as { top: Window }).top = harness.win;
-    harness.win.__HOST_WEBVIEW_MARK__ = true;
+    (harness.win as unknown as { __HOST_WEBVIEW_MARK__: boolean }).__HOST_WEBVIEW_MARK__ = true;
     return harness;
 }
 
@@ -563,10 +592,14 @@ describe("sandbox after the pipe closes", () => {
         });
         currentWindow = harness;
         const sandbox = await importSandbox();
-        // After the import: a stale module still closing would clear this global.
-        harness.win.__HOST_API_PORT__ = port;
         const client = sandbox.getClientSync();
         expect(client).not.toBeNull();
+        harness.dispatch({
+            source: harness.parent,
+            origin: "https://host.example",
+            data: { type: "truapi-init" },
+            ports: [port],
+        });
         await settle();
         return { client, harness, sandbox };
     }
@@ -603,28 +636,21 @@ describe("sandbox after the pipe closes", () => {
         expect(rebuilt).not.toBe(client);
     });
 
-    it("drops the injected port so a rebuild cannot re-adopt the closed one", async () => {
-        const channel = trackChannel();
-        const { harness } = await connectedSandbox(channel.port1);
-        expect(harness.win.__HOST_API_PORT__).toBe(channel.port1);
-
-        closePipe(channel.port1);
-
-        expect(harness.win.__HOST_API_PORT__).toBeUndefined();
-    });
-
-    it("renegotiates with the parent on the next build", async () => {
+    it("drops the port so a rebuild renegotiates instead of re-adopting the closed one", async () => {
         const channel = trackChannel();
         const { harness, sandbox } = await connectedSandbox(channel.port1);
-        // An injected port skips the handshake, so nothing was posted yet.
-        expect(harness.parentPostMessage.mock.calls).toEqual([]);
+        expect(harness.parentPostMessage.mock.calls).toHaveLength(1);
 
         closePipe(channel.port1);
         sandbox.getClientSync();
 
-        expect(harness.parentPostMessage.mock.calls.map(([, origin]) => origin)).toEqual([
-            "https://host.example",
+        // A re-adopted port would skip negotiating a new connection.
+        const readyMessages = harness.parentPostMessage.mock.calls;
+        expect(readyMessages).toEqual([
+            [{ type: "truapi-ready", connectionId: expect.any(String) }, "https://host.example"],
+            [{ type: "truapi-ready", connectionId: expect.any(String) }, "https://host.example"],
         ]);
+        expect(readyMessages[1][0]).not.toEqual(readyMessages[0][0]);
     });
 
     it("does not hand the closed client to a listener notified of the close", async () => {
@@ -659,93 +685,13 @@ describe("sandbox after the pipe closes", () => {
         expect(seen).toEqual(["connected", "connecting"]);
     });
 
-    it("still reports the close when the port cannot be deleted", async () => {
-        const harness = installFakeIframeWindow({
-            referrer: "https://host.example/product",
-        });
-        currentWindow = harness;
-        const sandbox = await importSandbox();
-        const channel = trackChannel();
-        // A host can prevent deletion while allowing its port to be replaced.
-        Object.defineProperty(harness.win, "__HOST_API_PORT__", {
-            value: channel.port1,
-            writable: true,
-            configurable: false,
-        });
-        const statuses: string[] = [];
-        sandbox.subscribeConnectionStatus((status) => statuses.push(status));
-        await settle();
-        expect(statuses).toEqual(["connected"]);
-
-        closePipe(channel.port1);
-
-        expect(statuses).toEqual(["connected", "disconnected"]);
-    });
-
-    it("does not re-adopt a port it could not delete", async () => {
-        const harness = installFakeIframeWindow({
-            referrer: "https://host.example/product",
-        });
-        currentWindow = harness;
-        const sandbox = await importSandbox();
-        const channel = trackChannel();
-        // A host can prevent deletion while allowing its port to be replaced.
-        Object.defineProperty(harness.win, "__HOST_API_PORT__", {
-            value: channel.port1,
-            writable: true,
-            configurable: false,
-        });
-        const statuses: string[] = [];
-        sandbox.subscribeConnectionStatus((status) => statuses.push(status));
-        await settle();
-        closePipe(channel.port1);
-        expect(statuses).toEqual(["connected", "disconnected"]);
-
-        sandbox.getClientSync();
-
-        // The port is still on the window, and must not count as a live one.
-        expect(harness.win.__HOST_API_PORT__).toBe(channel.port1);
-        expect(statuses).toEqual(["connected", "disconnected"]);
-
-        const fresh = trackChannel();
-        harness.dispatch({
-            source: harness.parent,
-            origin: "https://host.example",
-            data: { type: "truapi-init" },
-            ports: [fresh.port1],
-        });
-
-        expect(statuses).toEqual(["connected", "disconnected", "connected"]);
-    });
-
-    it("keeps a marked webview page hosted after the port is dropped", async () => {
-        const channel = trackChannel();
-        const harness = installFakeWebviewWindow();
-        currentWindow = harness;
-        const sandbox = await importSandbox();
-        harness.win.__HOST_API_PORT__ = channel.port1;
-        expect(sandbox.isCorrectEnvironment()).toBe(true);
-        expect(sandbox.getClientSync()).not.toBeNull();
-        await settle();
-
-        closePipe(channel.port1);
-
-        expect(harness.win.__HOST_API_PORT__).toBeUndefined();
-        expect(sandbox.isCorrectEnvironment()).toBe(true);
-    });
-
-    it("treats a MessagePort from a locked getter as an ordinary terminal connection", async () => {
-        const channel = trackChannel();
+    it("does not host a marked webview with no transport", async () => {
         currentWindow = installFakeWebviewWindow();
-        Object.defineProperty(currentWindow.win, "__HOST_API_PORT__", {
-            get: () => channel.port1,
-        });
         const sandbox = await importSandbox();
-        const client = sandbox.getClientSync()!;
-        await settle();
-        closePipe(channel.port1);
-        await expect(Promise.resolve(client.system.handshake())).rejects.toThrow(
-            "message port closed unexpectedly",
-        );
+
+        expect({
+            hosted: sandbox.isCorrectEnvironment(),
+            client: sandbox.getClientSync(),
+        }).toEqual({ hosted: false, client: null });
     });
 });

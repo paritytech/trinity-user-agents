@@ -32,7 +32,7 @@ use tracing::{debug, instrument, warn};
 
 /// Budget for the whole username resolution of one session: every attempt for
 /// the identity account plus the root-key fallback share it, so a slow or dead
-/// endpoint delays session installation by at most this long.
+/// endpoint delays a login by at most this long.
 const LOOKUP_BUDGET: Duration = Duration::from_secs(45);
 
 /// Fills in missing usernames before installing a session.
@@ -103,7 +103,7 @@ async fn read_session_identity(
 	.fuse();
 	pin_mut!(lookup);
 	futures::select! {
-		identity = lookup => identity,
+		outcome = lookup => outcome,
 		() = budget => {
 			Err("dotNS username lookup unavailable: resolution exceeded 45-second budget".to_string())
 		}
@@ -226,7 +226,7 @@ async fn lookup_dotns_identity(
 		));
 	};
 	let labels = resolve_labels(&mut lookup, &controller, &account_id).await?;
-	Ok(classify_labels(&mut lookup, &controller, labels).await?)
+	Ok(classify_labels(&mut lookup, &controller, &account_id, labels).await?)
 }
 
 /// Resolve the account's Lite identity, requiring gateway ownership as well as PoP provenance.
@@ -264,7 +264,7 @@ pub(super) async fn lookup_local_identity(
 				owned.push(label);
 			}
 		}
-		classify_labels(&mut lookup, &controller, owned)
+		classify_labels(&mut lookup, &controller, &account, owned)
 			.await
 			.map_err(|error| error.reason())
 	}

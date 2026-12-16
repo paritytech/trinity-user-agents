@@ -246,7 +246,7 @@ impl ContactHandleKey {
 	}
 }
 
-/// Why the handles a transaction declares could not be resolved.
+/// Why the requested contact handles could not be resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContactResolutionError {
 	/// The host serves no contacts platform.
@@ -256,13 +256,10 @@ pub enum ContactResolutionError {
 	/// The host's lookup failed or answered out of shape. Says nothing about
 	/// whether the contact is current, so a product can retry.
 	Host(String),
-	/// A handle names no current contact, is missing from the call it was
-	/// declared for, or is in the call without being declared.
-	UnknownContact,
 }
 
 /// Handles this host minted or resolved, mapped back to their accounts, so a
-/// transaction naming one needs no host lookup.
+/// later placement can reuse the lookup.
 ///
 /// Shared by every product runtime of the host, so each entry records the
 /// product it was minted for and answers only that product. Emptied whenever
@@ -324,29 +321,6 @@ impl ContactHandleCache {
 		let entry = state.entries.get(handle)?;
 		(entry.product_id == handle_key.product_id && handle_key.matches(handle, &entry.account))
 			.then_some(entry.account)
-	}
-
-	/// Whether `call` carries a handle this cache knows for `product_id` that
-	/// `declared` does not list. Such a call would sign the handle bytes as an
-	/// address nobody holds, so it is refused. Best effort: a handle minted
-	/// before the last clear is no longer known here. Another product's
-	/// handles are not looked at, so one product's picks never decide whether
-	/// another's call goes through.
-	pub fn has_undeclared_handle(
-		&self,
-		product_id: &ProductId,
-		call: &[u8],
-		declared: &[[u8; 32]],
-	) -> bool {
-		let state = self.state();
-		if state.entries.is_empty() {
-			return false;
-		}
-		call.windows(32).any(|window| {
-			let window: [u8; 32] = window.try_into().expect("windows(32); qed");
-			state.entries.get(&window).is_some_and(|entry| &entry.product_id == product_id) &&
-				!declared.contains(&window)
-		})
 	}
 
 	/// Forget every entry, so the next resolution asks the host.

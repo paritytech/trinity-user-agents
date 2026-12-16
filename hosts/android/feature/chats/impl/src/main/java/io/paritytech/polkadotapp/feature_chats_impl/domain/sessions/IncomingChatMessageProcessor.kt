@@ -129,6 +129,7 @@ class IncomingChatMessageProcessor @Inject constructor(
             // Ignore a stale LEFT_CHAT from a prior session (reused topic) that predates this re-add.
             if (chatMessage.timestamp >= contact.addedAt.toEpochMilliseconds()) {
                 markPeerLeft(contactAccountId)
+                callController.endCallLocally(chatId)
             }
         }.onContactAdded {
             contactsRepository.setPeerLeft(contactAccountId, false)

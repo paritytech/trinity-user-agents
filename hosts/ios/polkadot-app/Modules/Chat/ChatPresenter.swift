@@ -13,8 +13,8 @@ final class ChatPresenter {
     let moduleNavigator: ModuleNavigating
     let paymentAssetViewModelFactory: PaymentAssetViewModelMaking
 
-    private var listModel: MessageListModel?
-    private var metadata: MessageListMetadata?
+    private(set) var listModel: MessageListModel?
+    private(set) var metadata: MessageListMetadata?
     private var footer: (any HashableContentConfiguration)?
     private var paymentAssetViewModel: PaymentAssetViewModelProtocol?
 
@@ -118,6 +118,7 @@ extension ChatPresenter: ChatPresenterProtocol {
 
 extension ChatPresenter: ChatInteractorOutputProtocol {
     func didReceive(metadata: MessageListMetadata) {
+        closeScreensIfPeerLeaves(transitioningTo: metadata)
         self.metadata = metadata
 
         provideViewModel()
@@ -225,6 +226,11 @@ private extension ChatPresenter {
             openProduct: { [moduleNavigator] productPage in
                 Task {
                     @MainActor in moduleNavigator.openProduct(page: productPage)
+                }
+            },
+            reclaimTransfer: { [weak self] messageId in
+                Task {
+                    @MainActor in self?.handleReclaimTransfer(for: messageId)
                 }
             }
         )

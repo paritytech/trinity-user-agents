@@ -11,12 +11,14 @@ protocol SettingsPresenterProtocol: AnyObject {
     func setup()
     func didTapCell(_ cell: SettingsViewModel.CellType)
     func didSelectPrivacyStrategy(_ strategy: RecyclingStrategyType)
+    func didTapPrivacyInfo()
 }
 
 protocol SettingsInteractorInputProtocol: AnyObject {
     func setup()
     func savePrivacyStrategy(_ strategy: RecyclingStrategyType)
     func saveTabBarLabelsEnabled(_ isEnabled: Bool)
+    func saveTabBarAlwaysShown(_ isOn: Bool)
 }
 
 @MainActor
@@ -27,6 +29,7 @@ protocol SettingsInteractorOutputProtocol: AnyObject {
     func didReceiveHasBlockedUsers(_ hasBlockedUsers: Bool)
     func didReceivePrivacyStrategy(_ strategy: RecyclingStrategyType)
     func didReceiveTabBarLabelsEnabled(_ isEnabled: Bool)
+    func didReceiveTabBarAlwaysShown(_ isOn: Bool)
     func didReceivePaymentsBackupStatus(_ status: CoinageAccountBackupStatus)
     func didReceiveRestoredBalanceWaiting(_ isWaiting: Bool)
 }
@@ -40,4 +43,5 @@ protocol SettingsWireframeProtocol: AnyObject, WebPresentable, AlertPresentable 
     func showBlockedUsers(from view: SettingsViewProtocol?)
     func showApps(from view: SettingsViewProtocol?)
     func showThemeSelection(from view: SettingsViewProtocol?, onFinish: @escaping () -> Void)
+    func showPrivacyModeInfo(from view: SettingsViewProtocol?)
 }

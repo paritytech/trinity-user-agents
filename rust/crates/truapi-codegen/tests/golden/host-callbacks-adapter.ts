@@ -9,12 +9,16 @@ import * as S from "@parity/truapi/scale";
 import {
   ChatRoomRegistrationStatus,
   HostChatCreateRoomRequest,
+  HostChatDeleteRoomRequest,
   HostChatListSubscribeItem,
   HostChatPostMessageRequest,
   HostChatPostMessageResponse,
   HostChatRegisterBotRequest,
   HostChatRegisterBotResponse,
   HostChatSetRoomFooterRequest,
+  HostChatSetRoomMetadataRequest,
+  HostChatSetRoomPreviewRequest,
+  HostChatUpdateFeedRequest,
   HostDevicePermissionRequest,
   HostFeatureSupportedRequest,
   HostFeatureSupportedResponse,
@@ -27,9 +31,9 @@ import {
   HostProfilePresentRequest,
   HostPushNotificationRequest,
   HostPushNotificationResponse,
+  HostRemindNextGameResponse,
   HostScannerScanRequest,
   HostThemeSubscribeItem,
-  HostWorkerBeginOperationResponse,
   NotificationActivationAcknowledgeRequest,
   NotificationActivations,
   ReceivingWatch,
@@ -38,6 +42,9 @@ import {
 import type { GenericError, ProductId } from "@parity/truapi";
 import {
   AuthState,
+  ChatFeedOutcome,
+  ChatRoomChangeOutcome,
+  ChatRoomState,
   ContactSelection,
   CoreStorageKey,
   DevicePermissionStatus,
@@ -48,6 +55,10 @@ import {
   HostContactUsernames,
   HostContactsPick,
   HostScan,
+  MediaBackendCapabilities,
+  MediaBackendCommand,
+  MediaBackendEvent,
+  MediaBackendResponse,
   NativeChatFileExportRequest,
   NativeChatFilePickRequest,
   NativeChatPickedFile,
@@ -106,6 +117,24 @@ export interface RawCallbacks {
     sendItem: (item?: Uint8Array) => void,
     sendError: (error: GenericError) => void,
   ): (() => void) | void;
+  chatRoom?(product: Uint8Array, roomId: string): Promise<Uint8Array>;
+  setChatRoomMetadata?(
+    product: Uint8Array,
+    request: Uint8Array,
+  ): Promise<Uint8Array>;
+  setChatRoomPreview?(
+    product: Uint8Array,
+    request: Uint8Array,
+  ): Promise<Uint8Array>;
+  deleteChatRoom?(
+    product: Uint8Array,
+    request: Uint8Array,
+  ): Promise<Uint8Array>;
+  updateChatFeed?(
+    product: Uint8Array,
+    request: Uint8Array,
+    persist: boolean,
+  ): Promise<Uint8Array>;
   nativeCoinage?(request: Uint8Array): Promise<Uint8Array>;
   contacts?(lookup: Uint8Array): Promise<Uint8Array>;
   pickContact?(product: Uint8Array): Promise<Uint8Array>;
@@ -121,9 +150,19 @@ export interface RawCallbacks {
   readCoreStorage(key: Uint8Array): Promise<Uint8Array | null | undefined>;
   writeCoreStorage(key: Uint8Array, value: Uint8Array): Promise<void>;
   clearCoreStorage(key: Uint8Array): Promise<void>;
+  compareExchangeCoreStorage(
+    key: Uint8Array,
+    expected: Uint8Array | null | undefined,
+    replacement: Uint8Array,
+    notifyOnSuccess: boolean,
+  ): Promise<boolean>;
+  coreStorageChanged(key: Uint8Array): void;
   transactionExtensionVersions?(): Promise<Uint8Array>;
   featureSupported(request: Uint8Array): Promise<Uint8Array>;
-  scheduleGameReminder?(product: Uint8Array, startsAt: bigint): Promise<void>;
+  scheduleGameReminder?(
+    product: Uint8Array,
+    startsAt: bigint,
+  ): Promise<Uint8Array>;
   cancelGameReminder?(product: Uint8Array): Promise<void>;
   allowedHopEndpoints?(bulletinGenesisHash: Uint8Array): Promise<Uint8Array>;
   hopConnect?: HopConnect;
@@ -136,6 +175,18 @@ export interface RawCallbacks {
     sendError: (error: GenericError) => void,
   ): (() => void) | void;
   localizeTimestamps?(request: Uint8Array): Promise<Uint8Array>;
+  mediaBackendCapabilities?(product: Uint8Array): Promise<Uint8Array>;
+  mediaBackendEvents?(
+    product: Uint8Array,
+    runtimeId: bigint,
+    sendItem: (item?: Uint8Array) => void,
+    sendError: (error: GenericError) => void,
+  ): (() => void) | void;
+  mediaBackendCommand?(
+    product: Uint8Array,
+    runtimeId: bigint,
+    command: Uint8Array,
+  ): Promise<Uint8Array>;
   pickChatFiles(request: Uint8Array): Promise<Uint8Array>;
   readChatFile(
     sourceId: string,
@@ -187,8 +238,6 @@ export interface RawCallbacks {
     sendItem: (item?: Uint8Array) => void,
     sendError: (error: GenericError) => void,
   ): (() => void) | void;
-  beginOperation(product: Uint8Array, label: string): Promise<Uint8Array>;
-  endOperation(product: Uint8Array, id: number): Promise<void>;
   read(key: string): Promise<Uint8Array | null | undefined>;
   write(key: string, value: Uint8Array): Promise<void>;
   clear(key: string): Promise<void>;
@@ -222,6 +271,7 @@ export function createWasmRawCallbacks(
   const contacts = contactsHostAdapter(callbacks.contacts);
   const game = callbacks.game;
   const identityBackend = callbacks.identityBackend;
+  const media = callbacks.media;
   const permissionStatus = callbacks.permissionStatus;
   const pocket = callbacks.pocket;
   const profile = profileHostAdapter(callbacks.profile);
@@ -267,6 +317,39 @@ export function createWasmRawCallbacks(
               chat.subscribeChatRooms(ProductContext.dec(product)),
               (item) => sendItem(HostChatListSubscribeItem.enc(item)),
               sendError,
+            ),
+          chatRoom: async (product, roomId) =>
+            ChatRoomState.enc(
+              await chat.chatRoom(ProductContext.dec(product), roomId),
+            ),
+          setChatRoomMetadata: async (product, request) =>
+            ChatRoomChangeOutcome.enc(
+              await chat.setChatRoomMetadata(
+                ProductContext.dec(product),
+                HostChatSetRoomMetadataRequest.dec(request),
+              ),
+            ),
+          setChatRoomPreview: async (product, request) =>
+            ChatRoomChangeOutcome.enc(
+              await chat.setChatRoomPreview(
+                ProductContext.dec(product),
+                HostChatSetRoomPreviewRequest.dec(request),
+              ),
+            ),
+          deleteChatRoom: async (product, request) =>
+            ChatRoomChangeOutcome.enc(
+              await chat.deleteChatRoom(
+                ProductContext.dec(product),
+                HostChatDeleteRoomRequest.dec(request),
+              ),
+            ),
+          updateChatFeed: async (product, request, persist) =>
+            ChatFeedOutcome.enc(
+              await chat.updateChatFeed(
+                ProductContext.dec(product),
+                HostChatUpdateFeedRequest.dec(request),
+                persist,
+              ),
             ),
         }
       : {}),
@@ -317,6 +400,20 @@ export function createWasmRawCallbacks(
       ),
     clearCoreStorage: async (key) =>
       await callbacks.coreStorage.clearCoreStorage(CoreStorageKey.dec(key)),
+    compareExchangeCoreStorage: async (
+      key,
+      expected,
+      replacement,
+      notifyOnSuccess,
+    ) =>
+      await callbacks.coreStorage.compareExchangeCoreStorage(
+        CoreStorageKey.dec(key),
+        expected ?? undefined,
+        replacement,
+        notifyOnSuccess,
+      ),
+    coreStorageChanged: async (key) =>
+      await callbacks.coreStorage.coreStorageChanged(CoreStorageKey.dec(key)),
     transactionExtensionVersions: async () =>
       ExtensionVersionMap.enc(
         await callbacks.extrinsicVersion.transactionExtensionVersions(),
@@ -330,9 +427,11 @@ export function createWasmRawCallbacks(
     ...(game
       ? {
           scheduleGameReminder: async (product, startsAt) =>
-            await game.scheduleGameReminder(
-              ProductContext.dec(product),
-              startsAt,
+            HostRemindNextGameResponse.enc(
+              await game.scheduleGameReminder(
+                ProductContext.dec(product),
+                startsAt,
+              ),
             ),
           cancelGameReminder: async (product) =>
             await game.cancelGameReminder(ProductContext.dec(product)),
@@ -369,6 +468,31 @@ export function createWasmRawCallbacks(
           HostLocaleLocalizeTimestampsRequest.dec(request),
         ),
       ),
+    ...(typeof media?.mediaBackendCapabilities === "function" &&
+    typeof media?.mediaBackendEvents === "function" &&
+    typeof media?.mediaBackendCommand === "function"
+      ? {
+          mediaBackendCapabilities: async (product) =>
+            MediaBackendCapabilities.enc(
+              await media.mediaBackendCapabilities(ProductContext.dec(product)),
+            ),
+          mediaBackendEvents: (product, runtimeId, sendItem, sendError) =>
+            driveResultStream(
+              media.mediaBackendEvents(ProductContext.dec(product), runtimeId),
+              (item) => sendItem(MediaBackendEvent.enc(item)),
+              sendError,
+              true,
+            ),
+          mediaBackendCommand: async (product, runtimeId, command) =>
+            MediaBackendResponse.enc(
+              await media.mediaBackendCommand(
+                ProductContext.dec(product),
+                runtimeId,
+                MediaBackendCommand.dec(command),
+              ),
+            ),
+        }
+      : {}),
     pickChatFiles: async (request) =>
       pickChatFilesResultCodec.enc(
         await nativeChatFiles.pickChatFiles(
@@ -463,18 +587,6 @@ export function createWasmRawCallbacks(
         callbacks.preimage.lookupPreimage(key),
         sendItem,
         sendError,
-      ),
-    beginOperation: async (product, label) =>
-      HostWorkerBeginOperationResponse.enc(
-        await callbacks.productOperations.beginOperation(
-          ProductContext.dec(product),
-          label,
-        ),
-      ),
-    endOperation: async (product, id) =>
-      await callbacks.productOperations.endOperation(
-        ProductContext.dec(product),
-        id,
       ),
     read: async (key) => await callbacks.productStorage.read(key),
     write: async (key, value) =>

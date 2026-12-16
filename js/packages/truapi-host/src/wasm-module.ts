@@ -22,8 +22,6 @@ export interface WorkerRendererSubscription {
 /** One product-scoped core inside the worker. */
 export interface WorkerProductRuntime {
   receiveFrame(frame: Uint8Array): Promise<void>;
-  /** Drop cached contact handles after a contact is removed or blocked. */
-  notifyContactsChanged(): void;
   dispose(): void;
   free(): void;
   /** Throws when the connection may not reach Chat. */
@@ -65,17 +63,19 @@ export interface WorkerHostRuntime
   notifyContactsChanged(): void;
   sessionChatIdentityKey(): Uint8Array | undefined;
   deviceEncryptionKey(): Promise<Uint8Array | undefined>;
+  /** SCALE-encoded authorization request built from the active account. */
+  callingPermissionAuthorizationRequest(
+    productId: ProductId,
+  ): Promise<Uint8Array>;
   /** Only on a core built with `test-host`. */
   setSubmitPreimagesLocally?(local: boolean): void;
   /**
-   * Take one reference on the product's worker. The first one reports
-   * `"Start"` through the runtime's `requestWorkerTransition` callback.
+   * The id the host's stack serves the product `name` names under. Throws for
+   * a name it does not serve.
    */
-  acquireWorker(productId: ProductId): void;
-  /**
-   * Release one reference. The last one reports `"Stop"` the same way.
-   */
-  releaseWorker(productId: ProductId): void;
+  parseProductId(name: string): ProductId;
+  /** Free the returned handle to release this consumer's reference. */
+  claimWorker(productId: ProductId): { free(): void } | undefined;
   /**
    * Forget one product: its grants, Allow once answers and keys, and the
    * values it wrote to product storage.
@@ -132,6 +132,8 @@ export interface WorkerSigningHostRuntime extends WorkerHostRuntime {
     verifier: Uint8Array,
   ): Promise<string>;
   refreshLocalIdentity(activationId: string): Promise<LocalIdentity>;
+  /** Derivation suffix of the stack loaded by the core. */
+  stackNetworkSuffix(): string;
   getWalletAllowanceSnapshot(
     activationId: string,
     productIds: string[],

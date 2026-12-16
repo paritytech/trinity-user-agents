@@ -33,6 +33,7 @@ import {
   handleGetPermissionAuthorizationStatus,
   handleGetPermissionAuthorizationStatuses,
   handleSetPermissionAuthorizationStatus,
+  handleRefreshPermissionAuthorization,
 } from "./worker-permission-authorization.js";
 import type {
   WasmModuleShape,
@@ -129,7 +130,7 @@ function callbackRequest(
 
 function startSubscription<T>(
   name: SubscriptionName,
-  payload: Uint8Array | string | null,
+  args: readonly unknown[],
   sendItem: (value: T) => void,
   sendError: (error: GenericError) => void,
   coreId?: number,
@@ -142,13 +143,14 @@ function startSubscription<T>(
   subscriptionListeners.set(subId, {
     sendItem: sendItem as (value: unknown) => void,
     sendError: (error) => sendError({ reason: error }),
+    privateMedia: name === "mediaBackendEvents",
   });
   try {
     postToMain({
       kind: "subscriptionStart",
       subId,
       name,
-      payload,
+      args,
       ...(coreId === undefined ? {} : { coreId }),
     });
   } catch {
@@ -309,18 +311,15 @@ function buildRawCallbacks(
             args,
             COINAGE_WALLET_CALLBACKS[name] ? undefined : coreId,
           ),
-        startSubscription: (name, payload, sendItem, sendError) =>
-          startSubscription(name, payload, sendItem, sendError, coreId),
+        startSubscription: (name, args, sendItem, sendError) =>
+          startSubscription(name, args, sendItem, sendError, coreId),
         chainConnect,
         hopConnect,
       },
       capabilities,
     ),
     /**
-     * Demand on a product's worker crossed zero. Every transition arrives
-     * here in ledger order, whether this thread asked for it through
-     * `acquireWorker`/`releaseWorker` or the core took the reference itself
-     * for an open render.
+     * Deliver worker demand changes in the order the Rust ledger reports them.
      */
     requestWorkerTransition(
       productId: ProductId,
@@ -368,6 +367,7 @@ let host: HostRuntime | null = null;
 /** Set while `init` builds the runtime. */
 let initializing = false;
 const cores = new Map<number, WorkerProductRuntime>();
+const workerClaims = new Map<number, { free(): void }>();
 // Outstanding receiveFrame calls per core. wasm-bindgen holds a borrow of the
 // core for the whole duration of an async method, so `free()` throws while one
 // is in flight. `disposeCore` aborts these then awaits them before freeing.
@@ -377,36 +377,9 @@ const renders: RenderSubscriptions = new Map();
 let wasm: WasmModuleShape | null = null;
 let identityAbort: AbortController | null = null;
 const identityOperations = new Set<Promise<void>>();
-let allowanceNetworkSuffix: string | null = null;
 let allowanceGeneration = 0;
 const allowanceOperations = new Set<Promise<void>>();
 const nativeChatContactsOperations = new Set<Promise<void>>();
-
-/**
- * The dotNS TLD of the stack a signing host is configured with: `tld` of a
- * test stack, or of the payload of a bundled signed descriptor. `null` when
- * the configuration names neither, which disables allowance inspection.
- */
-function stackTld(hostConfig: unknown): string | null {
-  const config = hostConfig as {
-    testStack?: { tld?: unknown };
-    stack?: { descriptor?: unknown };
-  } | null;
-  const testTld = config?.testStack?.tld;
-  if (typeof testTld === "string") return testTld;
-  const descriptor = config?.stack?.descriptor;
-  if (!(descriptor instanceof Uint8Array)) return null;
-  try {
-    const signed = JSON.parse(new TextDecoder().decode(descriptor)) as {
-      payload?: unknown;
-    };
-    if (typeof signed.payload !== "string") return null;
-    const payload = JSON.parse(atob(signed.payload)) as { tld?: unknown };
-    return typeof payload.tld === "string" ? payload.tld : null;
-  } catch {
-    return null;
-  }
-}
 
 function handleNativeChatContacts(requestId: number): void {
   const rt = host?.role === "signing" ? host.runtime : null;
@@ -454,7 +427,7 @@ function handleWalletAllowanceSnapshot(
   const generation = allowanceGeneration;
   const operation = (async () => {
     try {
-      if (!rt || allowanceNetworkSuffix === null) {
+      if (!rt) {
         throw new Error(
           "wallet allowance inspection requires a signing runtime",
         );
@@ -477,7 +450,7 @@ function handleWalletAllowanceSnapshot(
       validateWalletAllowanceSnapshot(
         snapshot,
         context.identityAccountId,
-        allowanceNetworkSuffix,
+        rt.stackNetworkSuffix(),
         productIds,
       );
       postToMain({
@@ -624,12 +597,12 @@ ctx.addEventListener("message", (ev: MessageEvent<MainToWorker>) => {
       break;
     case "parseProductId":
       try {
-        if (!wasm) throw new Error("runtime is not ready");
+        if (!host) throw new Error("runtime is not ready");
         postToMain({
           kind: "parseProductIdResponse",
           requestId: msg.requestId,
           ok: true,
-          value: wasm.parseProductId(msg.value),
+          value: host.runtime.parseProductId(msg.value),
         });
       } catch (error) {
         postToMain({
@@ -654,11 +627,14 @@ ctx.addEventListener("message", (ev: MessageEvent<MainToWorker>) => {
     case "notifyContactsChanged":
       host?.runtime.notifyContactsChanged();
       break;
-    case "acquireWorker":
-      host?.runtime.acquireWorker(msg.productId);
+    case "claimWorker": {
+      const claim = host?.runtime.claimWorker(msg.productId);
+      if (claim) workerClaims.set(msg.claimId, claim);
       break;
+    }
     case "releaseWorker":
-      host?.runtime.releaseWorker(msg.productId);
+      workerClaims.get(msg.claimId)?.free();
+      workerClaims.delete(msg.claimId);
       break;
     case "activateStoredSession":
       void handleSessionActivation(
@@ -839,6 +815,15 @@ ctx.addEventListener("message", (ev: MessageEvent<MainToWorker>) => {
         msg.status,
       );
       break;
+    case "refreshPermissionAuthorization":
+      void handleRefreshPermissionAuthorization(
+        host?.runtime ?? null,
+        postToMain,
+        msg.productId,
+        msg.requestId,
+        msg.request,
+      );
+      break;
     case "callbackResponse": {
       const cb = pendingCallbacks.get(msg.requestId);
       if (cb) {
@@ -944,6 +929,8 @@ ctx.addEventListener("message", (ev: MessageEvent<MainToWorker>) => {
         closeRpcConnection(connId);
         postToMain({ kind: "chainClose", connId });
       }
+      for (const claim of workerClaims.values()) claim.free();
+      workerClaims.clear();
       void (async () => {
         try {
           if (disposing && isSigningRuntime(disposing))
@@ -1056,7 +1043,6 @@ async function handleInit(
         });
         return;
       }
-      allowanceNetworkSuffix = stackTld(msg.hostConfig);
       host = {
         role: "signing",
         runtime: await SigningRuntime.create(

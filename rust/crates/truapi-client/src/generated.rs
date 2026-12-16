@@ -5,7 +5,7 @@
 use super::*;
 
 /// Fingerprint of the generated wire contract.
-pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "fc572d3968507bc5";
+pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "30a7c7e7eeb5fe06";
 
 /// `account_connection_status_subscribe` method marker.
 pub struct AccountConnectionStatusSubscribe;
@@ -1447,51 +1447,51 @@ impl RequestMethod for JamPeerTransportEvents {
 	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
 }
 
-/// `expanded_card_set_face_shown` method marker.
-pub struct ExpandedCardSetFaceShown;
-impl ExpandedCardSetFaceShown {
+/// `expanded_card_set_card_covered` method marker.
+pub struct ExpandedCardSetCardCovered;
+impl ExpandedCardSetCardCovered {
 	/// Canonical metadata and frame ids for this method.
 	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
 		service: "ExpandedCard",
-		method: "set_face_shown",
-		wire_name: "expanded_card_set_face_shown",
-		request_type: "truapi::versioned::expanded_card::HostExpandedCardSetFaceShownRequest",
-		response_type: "truapi::versioned::expanded_card::HostExpandedCardSetFaceShownResponse",
-		error_type: Some("truapi::versioned::expanded_card::HostExpandedCardSetFaceShownError"),
+		method: "set_card_covered",
+		wire_name: "expanded_card_set_card_covered",
+		request_type: "truapi::versioned::expanded_card::HostExpandedCardSetCardCoveredRequest",
+		response_type: "truapi::versioned::expanded_card::HostExpandedCardSetCardCoveredResponse",
+		error_type: Some("truapi::versioned::expanded_card::HostExpandedCardSetCardCoveredError"),
 		kind: MethodKind::Request,
 		direction: Direction::ProductToHost,
 		required_execution: Some(ExecutionKind::Widget),
 		wire: MethodWire::Request(MethodIds { trait_id: 23, method_id: 0 }),
 	};
 }
-impl RequestMethod for ExpandedCardSetFaceShown {
-	type Request = truapi::versioned::expanded_card::HostExpandedCardSetFaceShownRequest;
-	type Response = truapi::versioned::expanded_card::HostExpandedCardSetFaceShownResponse;
-	type Error = truapi::versioned::expanded_card::HostExpandedCardSetFaceShownError;
+impl RequestMethod for ExpandedCardSetCardCovered {
+	type Request = truapi::versioned::expanded_card::HostExpandedCardSetCardCoveredRequest;
+	type Response = truapi::versioned::expanded_card::HostExpandedCardSetCardCoveredResponse;
+	type Error = truapi::versioned::expanded_card::HostExpandedCardSetCardCoveredError;
 	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
 }
 
-/// `expanded_card_set_back_shown` method marker.
-pub struct ExpandedCardSetBackShown;
-impl ExpandedCardSetBackShown {
+/// `expanded_card_turn_card` method marker.
+pub struct ExpandedCardTurnCard;
+impl ExpandedCardTurnCard {
 	/// Canonical metadata and frame ids for this method.
 	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
 		service: "ExpandedCard",
-		method: "set_back_shown",
-		wire_name: "expanded_card_set_back_shown",
-		request_type: "truapi::versioned::expanded_card::HostExpandedCardSetBackShownRequest",
-		response_type: "truapi::versioned::expanded_card::HostExpandedCardSetBackShownResponse",
-		error_type: Some("truapi::versioned::expanded_card::HostExpandedCardSetBackShownError"),
+		method: "turn_card",
+		wire_name: "expanded_card_turn_card",
+		request_type: "truapi::versioned::expanded_card::HostExpandedCardTurnCardRequest",
+		response_type: "truapi::versioned::expanded_card::HostExpandedCardTurnCardResponse",
+		error_type: Some("truapi::versioned::expanded_card::HostExpandedCardTurnCardError"),
 		kind: MethodKind::Request,
 		direction: Direction::ProductToHost,
 		required_execution: Some(ExecutionKind::Widget),
 		wire: MethodWire::Request(MethodIds { trait_id: 23, method_id: 1 }),
 	};
 }
-impl RequestMethod for ExpandedCardSetBackShown {
-	type Request = truapi::versioned::expanded_card::HostExpandedCardSetBackShownRequest;
-	type Response = truapi::versioned::expanded_card::HostExpandedCardSetBackShownResponse;
-	type Error = truapi::versioned::expanded_card::HostExpandedCardSetBackShownError;
+impl RequestMethod for ExpandedCardTurnCard {
+	type Request = truapi::versioned::expanded_card::HostExpandedCardTurnCardRequest;
+	type Response = truapi::versioned::expanded_card::HostExpandedCardTurnCardResponse;
+	type Error = truapi::versioned::expanded_card::HostExpandedCardTurnCardError;
 	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
 }
 
@@ -1711,6 +1711,78 @@ impl RequestMethod for FundingProviderCloseFrame {
 	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
 }
 
+/// `honour_vote` method marker.
+pub struct HonourVote;
+impl HonourVote {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Honour",
+		method: "vote",
+		wire_name: "honour_vote",
+		request_type: "truapi::versioned::honour::HostHonourVoteRequest",
+		response_type: "truapi::versioned::honour::HostHonourVoteResponse",
+		error_type: Some("truapi::versioned::honour::HostHonourVoteError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 27, method_id: 0 }),
+	};
+}
+impl RequestMethod for HonourVote {
+	type Request = truapi::versioned::honour::HostHonourVoteRequest;
+	type Response = truapi::versioned::honour::HostHonourVoteResponse;
+	type Error = truapi::versioned::honour::HostHonourVoteError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `honour_clear` method marker.
+pub struct HonourClear;
+impl HonourClear {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Honour",
+		method: "clear",
+		wire_name: "honour_clear",
+		request_type: "truapi::versioned::honour::HostHonourClearRequest",
+		response_type: "truapi::versioned::honour::HostHonourClearResponse",
+		error_type: Some("truapi::versioned::honour::HostHonourClearError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 27, method_id: 1 }),
+	};
+}
+impl RequestMethod for HonourClear {
+	type Request = truapi::versioned::honour::HostHonourClearRequest;
+	type Response = truapi::versioned::honour::HostHonourClearResponse;
+	type Error = truapi::versioned::honour::HostHonourClearError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `honour_status_subscribe` method marker.
+pub struct HonourStatusSubscribe;
+impl HonourStatusSubscribe {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Honour",
+		method: "status_subscribe",
+		wire_name: "honour_status_subscribe",
+		request_type: "truapi::versioned::honour::HostHonourStatusSubscribeRequest",
+		response_type: "truapi::versioned::honour::HostHonourStatusSubscribeItem",
+		error_type: Some("truapi::versioned::honour::HostHonourStatusSubscribeError"),
+		kind: MethodKind::Subscription,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Subscription(MethodIds { trait_id: 27, method_id: 2 }),
+	};
+}
+impl SubscriptionMethod for HonourStatusSubscribe {
+	type Request = truapi::versioned::honour::HostHonourStatusSubscribeRequest;
+	type Error = truapi::versioned::honour::HostHonourStatusSubscribeError;
+	type Item = truapi::versioned::honour::HostHonourStatusSubscribeItem;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
 /// `local_storage_read` method marker.
 pub struct LocalStorageRead;
 impl LocalStorageRead {
@@ -1852,6 +1924,270 @@ impl RequestMethod for LocaleLocalizeTimestamps {
 	type Request = truapi::versioned::locale::HostLocaleLocalizeTimestampsRequest;
 	type Response = truapi::versioned::locale::HostLocaleLocalizeTimestampsResponse;
 	type Error = truapi::versioned::locale::HostLocaleLocalizeTimestampsError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `media_get_capabilities` method marker.
+pub struct MediaGetCapabilities;
+impl MediaGetCapabilities {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Media",
+		method: "get_capabilities",
+		wire_name: "media_get_capabilities",
+		request_type: "truapi::versioned::media::HostMediaGetCapabilitiesRequest",
+		response_type: "truapi::versioned::media::HostMediaGetCapabilitiesResponse",
+		error_type: Some("truapi::versioned::media::HostMediaGetCapabilitiesError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 218, method_id: 0 }),
+	};
+}
+impl RequestMethod for MediaGetCapabilities {
+	type Request = truapi::versioned::media::HostMediaGetCapabilitiesRequest;
+	type Response = truapi::versioned::media::HostMediaGetCapabilitiesResponse;
+	type Error = truapi::versioned::media::HostMediaGetCapabilitiesError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `media_session_subscribe` method marker.
+pub struct MediaSessionSubscribe;
+impl MediaSessionSubscribe {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Media",
+		method: "session_subscribe",
+		wire_name: "media_session_subscribe",
+		request_type: "truapi::versioned::media::HostMediaSessionSubscribeRequest",
+		response_type: "truapi::versioned::media::HostMediaSessionSubscribeItem",
+		error_type: Some("truapi::versioned::media::HostMediaSessionSubscribeError"),
+		kind: MethodKind::Subscription,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Subscription(MethodIds { trait_id: 218, method_id: 1 }),
+	};
+}
+impl SubscriptionMethod for MediaSessionSubscribe {
+	type Request = truapi::versioned::media::HostMediaSessionSubscribeRequest;
+	type Error = truapi::versioned::media::HostMediaSessionSubscribeError;
+	type Item = truapi::versioned::media::HostMediaSessionSubscribeItem;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `media_create_session` method marker.
+pub struct MediaCreateSession;
+impl MediaCreateSession {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Media",
+		method: "create_session",
+		wire_name: "media_create_session",
+		request_type: "truapi::versioned::media::HostMediaCreateSessionRequest",
+		response_type: "truapi::versioned::media::HostMediaCreateSessionResponse",
+		error_type: Some("truapi::versioned::media::HostMediaCreateSessionError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 218, method_id: 2 }),
+	};
+}
+impl RequestMethod for MediaCreateSession {
+	type Request = truapi::versioned::media::HostMediaCreateSessionRequest;
+	type Response = truapi::versioned::media::HostMediaCreateSessionResponse;
+	type Error = truapi::versioned::media::HostMediaCreateSessionError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `media_add_participant` method marker.
+pub struct MediaAddParticipant;
+impl MediaAddParticipant {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Media",
+		method: "add_participant",
+		wire_name: "media_add_participant",
+		request_type: "truapi::versioned::media::HostMediaAddParticipantRequest",
+		response_type: "truapi::versioned::media::HostMediaAddParticipantResponse",
+		error_type: Some("truapi::versioned::media::HostMediaAddParticipantError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 218, method_id: 3 }),
+	};
+}
+impl RequestMethod for MediaAddParticipant {
+	type Request = truapi::versioned::media::HostMediaAddParticipantRequest;
+	type Response = truapi::versioned::media::HostMediaAddParticipantResponse;
+	type Error = truapi::versioned::media::HostMediaAddParticipantError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `media_respond_incoming` method marker.
+pub struct MediaRespondIncoming;
+impl MediaRespondIncoming {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Media",
+		method: "respond_incoming",
+		wire_name: "media_respond_incoming",
+		request_type: "truapi::versioned::media::HostMediaRespondIncomingRequest",
+		response_type: "truapi::versioned::media::HostMediaRespondIncomingResponse",
+		error_type: Some("truapi::versioned::media::HostMediaRespondIncomingError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 218, method_id: 4 }),
+	};
+}
+impl RequestMethod for MediaRespondIncoming {
+	type Request = truapi::versioned::media::HostMediaRespondIncomingRequest;
+	type Response = truapi::versioned::media::HostMediaRespondIncomingResponse;
+	type Error = truapi::versioned::media::HostMediaRespondIncomingError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `media_remove_participant` method marker.
+pub struct MediaRemoveParticipant;
+impl MediaRemoveParticipant {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Media",
+		method: "remove_participant",
+		wire_name: "media_remove_participant",
+		request_type: "truapi::versioned::media::HostMediaRemoveParticipantRequest",
+		response_type: "truapi::versioned::media::HostMediaRemoveParticipantResponse",
+		error_type: Some("truapi::versioned::media::HostMediaRemoveParticipantError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 218, method_id: 5 }),
+	};
+}
+impl RequestMethod for MediaRemoveParticipant {
+	type Request = truapi::versioned::media::HostMediaRemoveParticipantRequest;
+	type Response = truapi::versioned::media::HostMediaRemoveParticipantResponse;
+	type Error = truapi::versioned::media::HostMediaRemoveParticipantError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `media_set_local_tracks` method marker.
+pub struct MediaSetLocalTracks;
+impl MediaSetLocalTracks {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Media",
+		method: "set_local_tracks",
+		wire_name: "media_set_local_tracks",
+		request_type: "truapi::versioned::media::HostMediaSetLocalTracksRequest",
+		response_type: "truapi::versioned::media::HostMediaSetLocalTracksResponse",
+		error_type: Some("truapi::versioned::media::HostMediaSetLocalTracksError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 218, method_id: 6 }),
+	};
+}
+impl RequestMethod for MediaSetLocalTracks {
+	type Request = truapi::versioned::media::HostMediaSetLocalTracksRequest;
+	type Response = truapi::versioned::media::HostMediaSetLocalTracksResponse;
+	type Error = truapi::versioned::media::HostMediaSetLocalTracksError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `media_set_surfaces` method marker.
+pub struct MediaSetSurfaces;
+impl MediaSetSurfaces {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Media",
+		method: "set_surfaces",
+		wire_name: "media_set_surfaces",
+		request_type: "truapi::versioned::media::HostMediaSetSurfacesRequest",
+		response_type: "truapi::versioned::media::HostMediaSetSurfacesResponse",
+		error_type: Some("truapi::versioned::media::HostMediaSetSurfacesError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 218, method_id: 7 }),
+	};
+}
+impl RequestMethod for MediaSetSurfaces {
+	type Request = truapi::versioned::media::HostMediaSetSurfacesRequest;
+	type Response = truapi::versioned::media::HostMediaSetSurfacesResponse;
+	type Error = truapi::versioned::media::HostMediaSetSurfacesError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `media_end_session` method marker.
+pub struct MediaEndSession;
+impl MediaEndSession {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Media",
+		method: "end_session",
+		wire_name: "media_end_session",
+		request_type: "truapi::versioned::media::HostMediaEndSessionRequest",
+		response_type: "truapi::versioned::media::HostMediaEndSessionResponse",
+		error_type: Some("truapi::versioned::media::HostMediaEndSessionError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 218, method_id: 8 }),
+	};
+}
+impl RequestMethod for MediaEndSession {
+	type Request = truapi::versioned::media::HostMediaEndSessionRequest;
+	type Response = truapi::versioned::media::HostMediaEndSessionResponse;
+	type Error = truapi::versioned::media::HostMediaEndSessionError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `media_get_operation` method marker.
+pub struct MediaGetOperation;
+impl MediaGetOperation {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Media",
+		method: "get_operation",
+		wire_name: "media_get_operation",
+		request_type: "truapi::versioned::media::HostMediaGetOperationRequest",
+		response_type: "truapi::versioned::media::HostMediaGetOperationResponse",
+		error_type: Some("truapi::versioned::media::HostMediaGetOperationError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 218, method_id: 9 }),
+	};
+}
+impl RequestMethod for MediaGetOperation {
+	type Request = truapi::versioned::media::HostMediaGetOperationRequest;
+	type Response = truapi::versioned::media::HostMediaGetOperationResponse;
+	type Error = truapi::versioned::media::HostMediaGetOperationError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `media_cancel_operation` method marker.
+pub struct MediaCancelOperation;
+impl MediaCancelOperation {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Media",
+		method: "cancel_operation",
+		wire_name: "media_cancel_operation",
+		request_type: "truapi::versioned::media::HostMediaCancelOperationRequest",
+		response_type: "truapi::versioned::media::HostMediaCancelOperationResponse",
+		error_type: Some("truapi::versioned::media::HostMediaCancelOperationError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 218, method_id: 10 }),
+	};
+}
+impl RequestMethod for MediaCancelOperation {
+	type Request = truapi::versioned::media::HostMediaCancelOperationRequest;
+	type Response = truapi::versioned::media::HostMediaCancelOperationResponse;
+	type Error = truapi::versioned::media::HostMediaCancelOperationError;
 	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
 }
 
@@ -3277,6 +3613,126 @@ impl RequestMethod for SigningSignRawUnwatermarkedDeprecatedWithLegacyAccount {
 	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
 }
 
+/// `signing_create_and_submit_transaction` method marker.
+pub struct SigningCreateAndSubmitTransaction;
+impl SigningCreateAndSubmitTransaction {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Signing",
+		method: "create_and_submit_transaction",
+		wire_name: "signing_create_and_submit_transaction",
+		request_type: "truapi::versioned::signing::HostCreateAndSubmitTransactionRequest",
+		response_type: "truapi::versioned::signing::HostCreateAndSubmitTransactionResponse",
+		error_type: Some("truapi::versioned::signing::HostCreateAndSubmitTransactionError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 13, method_id: 8 }),
+	};
+}
+impl RequestMethod for SigningCreateAndSubmitTransaction {
+	type Request = truapi::versioned::signing::HostCreateAndSubmitTransactionRequest;
+	type Response = truapi::versioned::signing::HostCreateAndSubmitTransactionResponse;
+	type Error = truapi::versioned::signing::HostCreateAndSubmitTransactionError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `signing_submit_transaction` method marker.
+pub struct SigningSubmitTransaction;
+impl SigningSubmitTransaction {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Signing",
+		method: "submit_transaction",
+		wire_name: "signing_submit_transaction",
+		request_type: "truapi::versioned::signing::HostSubmitTransactionRequest",
+		response_type: "truapi::versioned::signing::HostSubmitTransactionResponse",
+		error_type: Some("truapi::versioned::signing::HostSubmitTransactionError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 13, method_id: 9 }),
+	};
+}
+impl RequestMethod for SigningSubmitTransaction {
+	type Request = truapi::versioned::signing::HostSubmitTransactionRequest;
+	type Response = truapi::versioned::signing::HostSubmitTransactionResponse;
+	type Error = truapi::versioned::signing::HostSubmitTransactionError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `signing_query_group` method marker.
+pub struct SigningQueryGroup;
+impl SigningQueryGroup {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Signing",
+		method: "query_group",
+		wire_name: "signing_query_group",
+		request_type: "truapi::versioned::signing::HostDurableGroupRequest",
+		response_type: "truapi::versioned::signing::HostDurableGroupResponse",
+		error_type: Some("truapi::versioned::signing::HostDurableGroupError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 13, method_id: 10 }),
+	};
+}
+impl RequestMethod for SigningQueryGroup {
+	type Request = truapi::versioned::signing::HostDurableGroupRequest;
+	type Response = truapi::versioned::signing::HostDurableGroupResponse;
+	type Error = truapi::versioned::signing::HostDurableGroupError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `signing_observe_group` method marker.
+pub struct SigningObserveGroup;
+impl SigningObserveGroup {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Signing",
+		method: "observe_group",
+		wire_name: "signing_observe_group",
+		request_type: "truapi::versioned::signing::HostDurableGroupRequest",
+		response_type: "truapi::versioned::signing::HostDurableGroupItem",
+		error_type: Some("truapi::versioned::signing::HostDurableGroupError"),
+		kind: MethodKind::Subscription,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Subscription(MethodIds { trait_id: 13, method_id: 11 }),
+	};
+}
+impl SubscriptionMethod for SigningObserveGroup {
+	type Request = truapi::versioned::signing::HostDurableGroupRequest;
+	type Error = truapi::versioned::signing::HostDurableGroupError;
+	type Item = truapi::versioned::signing::HostDurableGroupItem;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `signing_list_groups` method marker.
+pub struct SigningListGroups;
+impl SigningListGroups {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Signing",
+		method: "list_groups",
+		wire_name: "signing_list_groups",
+		request_type: "truapi::versioned::signing::HostListDurableGroupsRequest",
+		response_type: "truapi::versioned::signing::HostListDurableGroupsResponse",
+		error_type: Some("truapi::versioned::signing::HostDurableListError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 13, method_id: 12 }),
+	};
+}
+impl RequestMethod for SigningListGroups {
+	type Request = truapi::versioned::signing::HostListDurableGroupsRequest;
+	type Response = truapi::versioned::signing::HostListDurableGroupsResponse;
+	type Error = truapi::versioned::signing::HostDurableListError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
 /// `statement_store_subscribe` method marker.
 pub struct StatementStoreSubscribe;
 impl StatementStoreSubscribe {
@@ -3523,54 +3979,6 @@ impl SubscriptionMethod for ThemeSubscribe {
 	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
 }
 
-/// `worker_begin_operation` method marker.
-pub struct WorkerBeginOperation;
-impl WorkerBeginOperation {
-	/// Canonical metadata and frame ids for this method.
-	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
-		service: "Worker",
-		method: "begin_operation",
-		wire_name: "worker_begin_operation",
-		request_type: "truapi::versioned::worker::HostWorkerBeginOperationRequest",
-		response_type: "truapi::versioned::worker::HostWorkerBeginOperationResponse",
-		error_type: Some("truapi::versioned::worker::HostWorkerBeginOperationError"),
-		kind: MethodKind::Request,
-		direction: Direction::ProductToHost,
-		required_execution: Some(ExecutionKind::Worker),
-		wire: MethodWire::Request(MethodIds { trait_id: 19, method_id: 0 }),
-	};
-}
-impl RequestMethod for WorkerBeginOperation {
-	type Request = truapi::versioned::worker::HostWorkerBeginOperationRequest;
-	type Response = truapi::versioned::worker::HostWorkerBeginOperationResponse;
-	type Error = truapi::versioned::worker::HostWorkerBeginOperationError;
-	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
-}
-
-/// `worker_end_operation` method marker.
-pub struct WorkerEndOperation;
-impl WorkerEndOperation {
-	/// Canonical metadata and frame ids for this method.
-	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
-		service: "Worker",
-		method: "end_operation",
-		wire_name: "worker_end_operation",
-		request_type: "truapi::versioned::worker::HostWorkerEndOperationRequest",
-		response_type: "truapi::versioned::worker::HostWorkerEndOperationResponse",
-		error_type: Some("truapi::versioned::worker::HostWorkerEndOperationError"),
-		kind: MethodKind::Request,
-		direction: Direction::ProductToHost,
-		required_execution: Some(ExecutionKind::Worker),
-		wire: MethodWire::Request(MethodIds { trait_id: 19, method_id: 1 }),
-	};
-}
-impl RequestMethod for WorkerEndOperation {
-	type Request = truapi::versioned::worker::HostWorkerEndOperationRequest;
-	type Response = truapi::versioned::worker::HostWorkerEndOperationResponse;
-	type Error = truapi::versioned::worker::HostWorkerEndOperationError;
-	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
-}
-
 /// `funding_request` method marker.
 pub struct FundingRequest;
 impl FundingRequest {
@@ -3670,12 +4078,26 @@ pub const APP_METHODS: &[MethodDescriptor] = &[
 	JamPeerTransportEvents::DESCRIPTOR,
 	GameRemindNextGame::DESCRIPTOR,
 	GameCancelNextGame::DESCRIPTOR,
+	HonourVote::DESCRIPTOR,
+	HonourClear::DESCRIPTOR,
+	HonourStatusSubscribe::DESCRIPTOR,
 	LocalStorageRead::DESCRIPTOR,
 	LocalStorageWrite::DESCRIPTOR,
 	LocalStorageClear::DESCRIPTOR,
 	LocalStorageSubscribe::DESCRIPTOR,
 	LocaleSubscribe::DESCRIPTOR,
 	LocaleLocalizeTimestamps::DESCRIPTOR,
+	MediaGetCapabilities::DESCRIPTOR,
+	MediaSessionSubscribe::DESCRIPTOR,
+	MediaCreateSession::DESCRIPTOR,
+	MediaAddParticipant::DESCRIPTOR,
+	MediaRespondIncoming::DESCRIPTOR,
+	MediaRemoveParticipant::DESCRIPTOR,
+	MediaSetLocalTracks::DESCRIPTOR,
+	MediaSetSurfaces::DESCRIPTOR,
+	MediaEndSession::DESCRIPTOR,
+	MediaGetOperation::DESCRIPTOR,
+	MediaCancelOperation::DESCRIPTOR,
 	NftPurseCreatePurse::DESCRIPTOR,
 	NftPurseCreateItems::DESCRIPTOR,
 	NftPurseQueryPurse::DESCRIPTOR,
@@ -3730,6 +4152,11 @@ pub const APP_METHODS: &[MethodDescriptor] = &[
 	SigningSignPayload::DESCRIPTOR,
 	SigningSignRawUnwatermarkedDeprecated::DESCRIPTOR,
 	SigningSignRawUnwatermarkedDeprecatedWithLegacyAccount::DESCRIPTOR,
+	SigningCreateAndSubmitTransaction::DESCRIPTOR,
+	SigningSubmitTransaction::DESCRIPTOR,
+	SigningQueryGroup::DESCRIPTOR,
+	SigningObserveGroup::DESCRIPTOR,
+	SigningListGroups::DESCRIPTOR,
 	StatementStoreSubscribe::DESCRIPTOR,
 	StatementStoreCreateProof::DESCRIPTOR,
 	StatementStoreCreateProofAuthorized::DESCRIPTOR,
@@ -3793,16 +4220,30 @@ pub const WIDGET_METHODS: &[MethodDescriptor] = &[
 	JamPeerTransportReset::DESCRIPTOR,
 	JamPeerTransportClose::DESCRIPTOR,
 	JamPeerTransportEvents::DESCRIPTOR,
-	ExpandedCardSetFaceShown::DESCRIPTOR,
-	ExpandedCardSetBackShown::DESCRIPTOR,
+	ExpandedCardSetCardCovered::DESCRIPTOR,
+	ExpandedCardTurnCard::DESCRIPTOR,
 	GameRemindNextGame::DESCRIPTOR,
 	GameCancelNextGame::DESCRIPTOR,
+	HonourVote::DESCRIPTOR,
+	HonourClear::DESCRIPTOR,
+	HonourStatusSubscribe::DESCRIPTOR,
 	LocalStorageRead::DESCRIPTOR,
 	LocalStorageWrite::DESCRIPTOR,
 	LocalStorageClear::DESCRIPTOR,
 	LocalStorageSubscribe::DESCRIPTOR,
 	LocaleSubscribe::DESCRIPTOR,
 	LocaleLocalizeTimestamps::DESCRIPTOR,
+	MediaGetCapabilities::DESCRIPTOR,
+	MediaSessionSubscribe::DESCRIPTOR,
+	MediaCreateSession::DESCRIPTOR,
+	MediaAddParticipant::DESCRIPTOR,
+	MediaRespondIncoming::DESCRIPTOR,
+	MediaRemoveParticipant::DESCRIPTOR,
+	MediaSetLocalTracks::DESCRIPTOR,
+	MediaSetSurfaces::DESCRIPTOR,
+	MediaEndSession::DESCRIPTOR,
+	MediaGetOperation::DESCRIPTOR,
+	MediaCancelOperation::DESCRIPTOR,
 	NftPurseCreatePurse::DESCRIPTOR,
 	NftPurseCreateItems::DESCRIPTOR,
 	NftPurseQueryPurse::DESCRIPTOR,
@@ -3857,6 +4298,11 @@ pub const WIDGET_METHODS: &[MethodDescriptor] = &[
 	SigningSignPayload::DESCRIPTOR,
 	SigningSignRawUnwatermarkedDeprecated::DESCRIPTOR,
 	SigningSignRawUnwatermarkedDeprecatedWithLegacyAccount::DESCRIPTOR,
+	SigningCreateAndSubmitTransaction::DESCRIPTOR,
+	SigningSubmitTransaction::DESCRIPTOR,
+	SigningQueryGroup::DESCRIPTOR,
+	SigningObserveGroup::DESCRIPTOR,
+	SigningListGroups::DESCRIPTOR,
 	StatementStoreSubscribe::DESCRIPTOR,
 	StatementStoreCreateProof::DESCRIPTOR,
 	StatementStoreCreateProofAuthorized::DESCRIPTOR,
@@ -3942,12 +4388,26 @@ pub const WORKER_METHODS: &[MethodDescriptor] = &[
 	FundingProviderReport::DESCRIPTOR,
 	FundingProviderPresentFrame::DESCRIPTOR,
 	FundingProviderCloseFrame::DESCRIPTOR,
+	HonourVote::DESCRIPTOR,
+	HonourClear::DESCRIPTOR,
+	HonourStatusSubscribe::DESCRIPTOR,
 	LocalStorageRead::DESCRIPTOR,
 	LocalStorageWrite::DESCRIPTOR,
 	LocalStorageClear::DESCRIPTOR,
 	LocalStorageSubscribe::DESCRIPTOR,
 	LocaleSubscribe::DESCRIPTOR,
 	LocaleLocalizeTimestamps::DESCRIPTOR,
+	MediaGetCapabilities::DESCRIPTOR,
+	MediaSessionSubscribe::DESCRIPTOR,
+	MediaCreateSession::DESCRIPTOR,
+	MediaAddParticipant::DESCRIPTOR,
+	MediaRespondIncoming::DESCRIPTOR,
+	MediaRemoveParticipant::DESCRIPTOR,
+	MediaSetLocalTracks::DESCRIPTOR,
+	MediaSetSurfaces::DESCRIPTOR,
+	MediaEndSession::DESCRIPTOR,
+	MediaGetOperation::DESCRIPTOR,
+	MediaCancelOperation::DESCRIPTOR,
 	NftPurseCreatePurse::DESCRIPTOR,
 	NftPurseCreateItems::DESCRIPTOR,
 	NftPurseQueryPurse::DESCRIPTOR,
@@ -4007,6 +4467,11 @@ pub const WORKER_METHODS: &[MethodDescriptor] = &[
 	SigningSignPayload::DESCRIPTOR,
 	SigningSignRawUnwatermarkedDeprecated::DESCRIPTOR,
 	SigningSignRawUnwatermarkedDeprecatedWithLegacyAccount::DESCRIPTOR,
+	SigningCreateAndSubmitTransaction::DESCRIPTOR,
+	SigningSubmitTransaction::DESCRIPTOR,
+	SigningQueryGroup::DESCRIPTOR,
+	SigningObserveGroup::DESCRIPTOR,
+	SigningListGroups::DESCRIPTOR,
 	StatementStoreSubscribe::DESCRIPTOR,
 	StatementStoreCreateProof::DESCRIPTOR,
 	StatementStoreCreateProofAuthorized::DESCRIPTOR,
@@ -4017,8 +4482,6 @@ pub const WORKER_METHODS: &[MethodDescriptor] = &[
 	SystemHostInfo::DESCRIPTOR,
 	SystemGetProductContext::DESCRIPTOR,
 	ThemeSubscribe::DESCRIPTOR,
-	WorkerBeginOperation::DESCRIPTOR,
-	WorkerEndOperation::DESCRIPTOR,
 	FundingRequest::DESCRIPTOR,
 	FundingStatusSubscribe::DESCRIPTOR,
 ];
@@ -4050,6 +4513,4 @@ pub const WORKER_ONLY_METHODS: &[MethodDescriptor] = &[
 	RendererRender::DESCRIPTOR,
 	RendererActionSubscribe::DESCRIPTOR,
 	RendererFailureSubscribe::DESCRIPTOR,
-	WorkerBeginOperation::DESCRIPTOR,
-	WorkerEndOperation::DESCRIPTOR,
 ];

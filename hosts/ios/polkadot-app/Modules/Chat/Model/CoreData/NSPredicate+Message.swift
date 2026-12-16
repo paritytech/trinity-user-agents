@@ -228,7 +228,8 @@ extension NSPredicate {
         )
     }
 
-    /// A finalized or failed transfer never re-enters the monitor; a best-head `claimed` still does.
+    /// A terminal transfer (finalized claim or reclaim, failure) never re-enters the monitor; a best-head
+    /// `claimed` or `reclaimed` and a payment returned to its sender still do.
     static func withoutTerminalTransferState(_ relationship: String, terminal: [Int16]) -> NSPredicate {
         NSPredicate(
             format: "%K == nil OR NOT (%K IN %@)",
@@ -332,6 +333,31 @@ extension NSPredicate {
             localMessages(from: chatId),
             statusPredicate,
             NSPredicate(format: "%K <= %lld", #keyPath(CDChatMessage.timestamp), timestamp)
+        ])
+    }
+
+    static func reactionRows(in chat: CDChat) -> NSPredicate {
+        let reactionTypes: [Chat.LocalMessage.Content.ContentType] = [.reacted, .reactionRemoved]
+
+        let rawTypes = reactionTypes.map { Int16($0.rawValue) }
+
+        return NSCompoundPredicate(andPredicateWithSubpredicates: [
+            messages(in: chat),
+            NSPredicate(format: "%K IN %@", #keyPath(CDChatMessage.contentType), rawTypes)
+        ])
+    }
+
+    static func reactionRows(in chat: CDChat, targeting messageId: String) -> NSPredicate {
+        NSCompoundPredicate(andPredicateWithSubpredicates: [
+            reactionRows(in: chat),
+            NSPredicate(format: "%K == %@", #keyPath(CDChatMessage.contentKey), messageId)
+        ])
+    }
+
+    static func unindexedReactionRows(in chat: CDChat) -> NSPredicate {
+        NSCompoundPredicate(andPredicateWithSubpredicates: [
+            reactionRows(in: chat),
+            NSPredicate(format: "%K == nil", #keyPath(CDChatMessage.contentKey))
         ])
     }
 }

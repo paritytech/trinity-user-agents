@@ -69,12 +69,10 @@ fn a_dropped_submission_fails_at_once() {
 	let Err(error) = futures::executor::block_on(rpc.submit_and_watch(&[0x01])) else {
 		panic!("the pool dropped the transaction");
 	};
-	assert!(
-		matches!(
-			&error,
-			StatementAllowanceError::Rpc(RpcError::ExtrinsicRejected { status })
-				if status == "dropped"
-		),
+	std::assert_matches!(
+		&error,
+		StatementAllowanceError::Rpc(RpcError::ExtrinsicRejected { status })
+			if status == "dropped",
 		"{error}"
 	);
 }

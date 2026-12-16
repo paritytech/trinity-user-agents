@@ -4,6 +4,8 @@
 //! <https://github.com/paritytech/host-spec/blob/adb3989208ae1c2107dbf0159611353e6989422c/spec/B-inter-host.md?plain=1#L189-L208>
 //! Additional deployed variants are tracked as divergence D-B.5.6:
 //! <https://github.com/paritytech/host-spec/blob/adb3989208ae1c2107dbf0159611353e6989422c/divergences.md?plain=1#L26-L35>
+//! The session key change, variants 25 and 26, is a truapi extension that
+//! host-spec does not describe yet.
 
 use parity_scale_codec::{Decode, Encode};
 use truapi::latest::{
@@ -13,13 +15,15 @@ use truapi::latest::{
 
 use super::{
 	CreateAccountProofResponse, CreateTransactionRequest, CreateTransactionResponse,
-	CreateTransactionWithLegacyAccountRequest, GetAccountAliasResponse, ListRingVrfKeysResponse,
-	PaymentTopUpRequest, PaymentTopUpResponse, ProductDeviceChatResponse, ProductRequest,
-	ProductSubtreeRequest, ProductSubtreeResponse, RegisterRingVrfKeyResponse,
-	ResourceAllocationRequest, ResourceAllocationResponse, Response, RingVrfSignResponse,
-	SignRawWithLegacyAccountRequest, SignRawWithLegacyAccountResponse, SignRequest, SignResponse,
-	SignVrfResponse, SsoProductDeviceChatOperation, StatementStoreProductSignRequest,
-	StatementStoreProductSignResponse, Withdrawal,
+	CreateTransactionWithLegacyAccountRequest, GetAccountAliasResponse, HonourOperation,
+	HonourResponse, HonourStatusQuery, HonourStatusResponse, ListRingVrfKeysResponse,
+	MediaEndpointCertificationRequest, MediaEndpointCertificationResponse, PaymentTopUpRequest,
+	PaymentTopUpResponse, ProductDeviceChatResponse, ProductRequest, ProductSubtreeRequest,
+	ProductSubtreeResponse, RegisterRingVrfKeyResponse, ResourceAllocationRequest,
+	ResourceAllocationResponse, Response, RingVrfSignResponse, RotateSessionRequest,
+	RotateSessionResponse, SignRawWithLegacyAccountRequest, SignRawWithLegacyAccountResponse,
+	SignRequest, SignResponse, SignVrfResponse, SsoProductDeviceChatOperation,
+	StatementStoreProductSignRequest, StatementStoreProductSignResponse, Withdrawal,
 };
 
 /// v1 messages exchanged with the paired signing host over the encrypted SSO channel.
@@ -91,9 +95,33 @@ pub enum RemoteMessage {
 	/// the pairing host.
 	#[codec(index = 24)]
 	Cancel(Withdrawal),
-	// Released messages are appended from 25 upward. These unreleased Chat v2
-	// and payment messages sit in a block of their own at 200, so a release
-	// appending to the catalog cannot collide with them and renumber them.
+	/// The pairing host replaces its session keys; meaningful only from the
+	/// pairing host.
+	#[codec(index = 25)]
+	RotateSessionRequest(RotateSessionRequest),
+	/// Signing host's answer to [`RemoteMessage::RotateSessionRequest`].
+	#[codec(index = 26)]
+	RotateSessionResponse(Response<RotateSessionResponse>),
+	/// Cast or clear the user's Honour vote with the personhood key.
+	#[codec(index = 27)]
+	HonourRequest(ProductRequest<HonourOperation>),
+	/// Account Holder's answer to [`RemoteMessage::HonourRequest`].
+	#[codec(index = 28)]
+	HonourResponse(Response<HonourResponse>),
+	/// Requests the status of an Honour vote or clear.
+	#[codec(index = 29)]
+	HonourStatusRequest(ProductRequest<HonourStatusQuery>),
+	/// Account Holder's answer to [`RemoteMessage::HonourStatusRequest`].
+	#[codec(index = 30)]
+	HonourStatusResponse(Response<HonourStatusResponse>),
+	/// Certify a core-owned endpoint under the private Media account domain.
+	#[codec(index = 31)]
+	MediaEndpointCertificationRequest(MediaEndpointCertificationRequest),
+	/// Account Holder's fixed-domain endpoint signature.
+	#[codec(index = 32)]
+	MediaEndpointCertificationResponse(Response<MediaEndpointCertificationResponse>),
+
+	// Keep unreleased extensions separate from the append-only released catalog.
 	/// Forward a product-device Chat v2 operation to the Account Holder.
 	#[codec(index = 200)]
 	ProductDeviceChatRequest(ProductRequest<SsoProductDeviceChatOperation>),

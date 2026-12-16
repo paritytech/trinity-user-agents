@@ -10,7 +10,8 @@ import Products
 func makeChatBridgeDependencies(
     productId: ProductId = try! ProductId("test.dot")
 ) -> RustProductExecutionBridge.Dependencies {
-    let defaults = UserDefaults(suiteName: "io.parity.tests.chat-bridge") ?? .standard
+    let suiteName = "io.parity.tests.chat-bridge"
+    let defaults = UserDefaults(suiteName: suiteName)!
     return .init(
         productId: productId,
         permissionGuard: MockPermissionGuard(),
@@ -23,14 +24,13 @@ func makeChatBridgeDependencies(
         chainConnections: TrUAPIV2SpecConnectionPool(
             chainRegistry: MockChainRegistry(),
             applicationHandler: MockApplicationHandler(),
-            dateProvider: MockDateProvider(),
-            logger: Logger.shared
+            dateProvider: MockDateProvider()
         ),
         productStorage: TrUAPILocalStorage.createProductLocalStorage(
             productId: productId,
-            defaults: defaults
+            defaults: defaults, storageDomain: suiteName
         ),
-        coreStorage: TrUAPILocalStorage.createCoreLocalStorage(defaults: defaults),
+        coreStorage: TrUAPILocalStorage.createCoreLocalStorage(defaults: defaults, storageDomain: suiteName),
         confirmationPresenter: MockConfirmationPresenter(),
         preimageCache: TrUAPIPreimageCache { _ in nil },
         hostProvider: InertHostProvider(),
@@ -50,7 +50,4 @@ private struct InertHostProvider: ProductHostProviding {
     func page(navigationDestination _: String) -> ProductPage? { nil }
     func resolveHost(label _: String) async throws -> ProductHost? { nil }
     func resolveHost(rawString _: String) async throws -> ProductHost? { nil }
-    func resolvePage(destination: String) async throws -> ProductPage {
-        throw ProductPageResolutionError.destinationNotOnNetwork(destination: destination, tld: "")
-    }
 }

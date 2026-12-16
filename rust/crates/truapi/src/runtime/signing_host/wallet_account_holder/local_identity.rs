@@ -128,7 +128,7 @@ impl WalletAccountHolder {
 		self.with_keys(&session, |keys| {
 			let (client_id, proof) = attestation::sign_backend_challenge(
 				&keys.entropy,
-				&keys.network_suffix,
+				keys.stack.tld(),
 				challenge,
 				b"{}",
 			)
@@ -166,11 +166,10 @@ impl WalletAccountHolder {
 		// on first use, and its operations below are then synchronous.
 		let vrf = crate::runtime::vrf::load().await.map_err(error)?;
 		self.with_keys(&session, |keys| {
-			let vrf_entropy =
-				keys.entropy.derive_lite_person_ring_vrf_entropy(&keys.network_suffix);
+			let vrf_entropy = keys.entropy.derive_lite_person_ring_vrf_entropy(keys.stack.tld());
 			let registration = attestation::build_lite_registration_with(
 				&keys.entropy,
-				&keys.network_suffix,
+				keys.stack.tld(),
 				verifier,
 				username_base,
 				None,

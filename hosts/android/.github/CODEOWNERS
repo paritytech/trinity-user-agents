@@ -12,7 +12,6 @@
 /bindings @valentunn
 /tools/car-parser @valentunn
 /tools/ipfs @valentunn
-/tools/auth @mikyar
 /tools/backup @mikyar @valentunn
 /tools/integrity @mikyar
 /tools/remoteconfig @mikyar @valentunn
@@ -45,3 +44,4 @@
 /feature/transaction-storage @valentunn
 /feature/connection-status @valentunn @subhannaeem
 /feature/device-sync @valentunn
+/feature/app-update @pgherveou

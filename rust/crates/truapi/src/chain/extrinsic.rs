@@ -7,8 +7,12 @@
 //! submitting the result is the caller's job.
 
 mod builder;
+mod call;
+mod decode;
+mod decoded_call;
 mod error;
 mod extension;
+mod origin;
 mod service;
 mod signature;
 mod version;
@@ -20,8 +24,12 @@ mod tests;
 
 pub(crate) use builder::RuntimeAtBirth;
 pub use builder::{DEFAULT_MORTALITY_PERIOD, ExtrinsicBuilder};
+pub use call::PreencodedCallArgs;
+pub use decode::IntoMortalError;
+pub use decoded_call::{CallDecodeError, DecodedCall};
 pub use error::ExtrinsicBuildError;
 pub use extension::{ExtensionError, InheritedImplication, TransactionExtension};
+pub use origin::ExtrinsicOrigin;
 pub use service::{ExtrinsicService, ExtrinsicServiceDeps};
 pub use signature::SubstrateSigner;
 pub use version::ExtrinsicVersion;

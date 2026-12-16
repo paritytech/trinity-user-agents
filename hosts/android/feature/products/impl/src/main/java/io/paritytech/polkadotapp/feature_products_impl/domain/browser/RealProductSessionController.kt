@@ -62,8 +62,8 @@ private const val MAX_LIVE_TABS = 3
  * [selectTab], [closeActiveTab], …) only mutate those two states, and the derived flows update themselves.
  * The [visitStack] rides alongside as unobserved bookkeeping so [goToPreviousTab] can undo focus changes.
  *
- * Each tab owns its WebView stack. At most [MAX_LIVE_TABS] stay alive (LRU); the rest "sleep" (WebView
- * destroyed, url kept) and rehydrate when selected. A tab's [CoroutineScope] drives its [HostApiSession]
+ * Each tab owns its WebView stack. At most [MAX_LIVE_TABS] stay alive (LRU), and any tab in a call on top of that.
+ * The rest "sleep" (WebView destroyed, url kept) and rehydrate when selected. A tab's [CoroutineScope] drives its TrUAPI bridge
  * disposal, so cancelling it destroys the WebView; the browser fragment only attaches, never destroys.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -196,10 +196,13 @@ class RealProductSessionController @Inject constructor(
     }
 
     private fun enforceLiveLimit() {
-        val live = tabs.value.filter { it.isLive }.sortedBy { it.lastActive }
+        val live = tabs.value.filter { it.isLive }
         val excess = live.size - MAX_LIVE_TABS
         if (excess <= 0) return
-        live.take(excess).forEach { if (it.id != activeTabId.value) it.sleep() }
+        live.filterNot { it.id == activeTabId.value || it.hasLiveCall }
+            .sortedBy { it.lastActive }
+            .take(excess)
+            .forEach { it.sleep() }
     }
 
     private fun activeTabOrNull(): Tab? = tabs.value.firstOrNull { it.id == activeTabId.value }
@@ -214,6 +217,7 @@ class RealProductSessionController @Inject constructor(
         private var scope: CoroutineScope? = null
         private var webViewProvider: BrowserWebViewProvider? = null
         val isLive: Boolean get() = scope != null
+        val hasLiveCall: Boolean get() = webViewProvider?.hasLiveCall == true
 
         // What the active-tab UI shows: reacts to this tab's own url/title/progress.
         val sessionInfo: Flow<BrowserSessionInfo> = combine(url, title, loadProgress, ::buildInfo)

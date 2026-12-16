@@ -7,10 +7,10 @@ use std::{
 };
 
 use crate::{
-	logging::{HOST_SINK_DETAIL_MAX_CHARS, truncate_to_chars},
+	logging::CoreEvent,
 	markers,
 	platform::{
-		CoinageWalletHost, CoreAdmin, ExecutableKind, PermissionAuthorizationRequest,
+		BuildConfig, CoinageWalletHost, CoreAdmin, ExecutableKind, PermissionAuthorizationRequest,
 		PermissionAuthorizationStatus, ProductContext, ProductId, SigningHostConfig, StackRefresh,
 		StackStatus,
 	},
@@ -22,7 +22,7 @@ use truapi::{Bytes32, latest, v01, versioned::IntoLatest};
 
 use super::{
 	materials::{NativeMaterialsObserver, NativeMaterialsResolution, resolve_materials},
-	pocket::{NativePocketObserver, card_side, keeping_faces, observe_pocket_cards},
+	pocket::{NativePocketObserver, observe_pocket_cards},
 	public_profile::NativePublicProfileObserver,
 	reject_undecodable_deeplink,
 	renderer::{NativeRendererObserver, NativeSubscription, observe_renderer},
@@ -37,7 +37,7 @@ use crate::{
 		sso_messages::{RemoteMessage, RemoteMessageData, v1},
 	},
 	host_logic::root_entropy::RootEntropy,
-	pocket_cards::{PocketAddError, PocketCardRemoval, PocketCardSide, PocketCards},
+	pocket_cards::{PinnedPocketCard, PocketAddError, PocketCardRemoval, PocketCards},
 	runtime::{AnnouncedPairing, SsoAccountHolderService, sso_remote::sso_message_id},
 	store::{Db, core_db_config},
 };
@@ -54,17 +54,16 @@ use super::{
 		BundledStack, HostRuntimeConfig, NativeResolvedHostRuntimeConfig, NativeRuntimeConfigError,
 		ProductExecutionConfig,
 	},
-	errors::{HostRejection, NativeCoreDatabaseError},
+	errors::{HostRejection, NativeCoreDatabaseError, NativeKeepMaterialError},
 	events::NativeEventBus,
 	executor::shared_native_executor,
+	media::{MediaCallbackPlatform, NativeMediaCallbacks},
 	platform::{
 		BalanceCallbackPlatform, CallbackPlatform, ChatCallbackPlatform, ContactsCallbackPlatform,
 		FundingCallbackPlatform, GameCallbackPlatform, NativeCoinageCallbackPlatform,
 		PaymentCallbackPlatform, ScannerCallbackPlatform, StackCallbackHost, TopUpCallbackPlatform,
 	},
 };
-#[cfg(doc)]
-use crate::WorkerTransition;
 
 /// Carries both kinds of core traffic to one host's callbacks.
 ///
@@ -95,6 +94,23 @@ pub struct PermissionAuthorizationEntry {
 	pub request: PermissionAuthorizationRequest,
 	/// Persisted decision, including an explicit reset tombstone.
 	pub status: PermissionAuthorizationStatus,
+}
+
+/// One consumer's reference on a product worker.
+///
+/// Release the claim when its owner finishes. Dropping the last handle also releases it.
+#[derive(uniffi::Object)]
+pub struct NativeWorkerClaim {
+	reference: Mutex<Option<crate::WorkerHold>>,
+}
+
+#[uniffi::export]
+impl NativeWorkerClaim {
+	/// Release this claim once, even if several owners of this handle call concurrently.
+	pub fn release(&self) {
+		let reference = self.reference.lock().expect("worker claim mutex poisoned").take();
+		drop(reference);
+	}
 }
 
 /// Process-owned native TrUAPI runtime shared by all executable connections.
@@ -165,23 +181,24 @@ impl NativeTrUApiHostRuntime {
 			};
 		let core_db = futures::executor::block_on(Db::open(core_db_config(directory)))
 			.map_err(unavailable)?;
-		let pocket = futures::executor::block_on(PocketCards::open(
-			core_db.clone(),
-			runtime_config.pinned_pocket_cards,
-		))
-		.map_err(unavailable)?;
-		let BundledStack { pointer, descriptor, allows_reserved_values } = &runtime_config.stack;
+		let BundledStack { config, descriptor } = runtime_config.stack;
+		let config = BuildConfig::parse(&config)?;
 		let stack_refresh = futures::executor::block_on(StackRefresh::load(
-			pointer,
-			descriptor,
-			*allows_reserved_values,
+			config.pointer().clone(),
+			&descriptor,
+			config.reserved_values().clone(),
 			Box::new(core_db.clone()),
 			Arc::new(RealTimer),
 			Box::new(SystemClock),
 		))?;
+		let stack = stack_refresh.stack();
+		let pinned = PinnedPocketCard::privileged(stack.tld())
+			.expect("a verified stack names a dotNS TLD; qed");
+		let pocket = futures::executor::block_on(PocketCards::open(core_db.clone(), pinned))
+			.map_err(unavailable)?;
 		let signing = SigningHostConfig {
 			host: runtime_config.host,
-			stack: stack_refresh.stack(),
+			stack,
 			materials_enabled: runtime_config.materials_enabled,
 			coinage_instance_id: runtime_config.coinage_instance_id,
 		};
@@ -212,6 +229,10 @@ impl NativeTrUApiHostRuntime {
 		assert!(
 			runtime.worker_ledger().install_worker_controller(platform.clone()),
 			"a freshly built runtime installs its worker controller once"
+		);
+		assert!(
+			runtime.set_pocket_face_store(Arc::new(pocket.clone())),
+			"a freshly built runtime installs its Pocket face store once"
 		);
 		assert!(
 			runtime.set_device_pairing_observer(platform.clone()),
@@ -251,8 +272,8 @@ impl NativeTrUApiHostRuntime {
 			callbacks: callbacks.clone(),
 			executions: parking_lot::Mutex::new(Vec::new()),
 			spawner,
-			ws_bridge: Arc::new(SharedWsBridge::new(Arc::new(move |marker, detail| {
-				forward_bridge_line(callbacks.as_ref(), marker, detail);
+			ws_bridge: Arc::new(SharedWsBridge::new(Arc::new(move |event| {
+				forward_bridge_event(callbacks.as_ref(), event);
 			}))),
 			worker_executions: Mutex::new(HashMap::new()),
 			top_up: OnceLock::new(),
@@ -270,6 +291,7 @@ impl NativeTrUApiHostRuntime {
 		callbacks: Arc<dyn HostCallbacks>,
 		chat_callbacks: Option<Arc<dyn NativeChatCallbacks>>,
 		game_callbacks: Option<Arc<dyn NativeGameCallbacks>>,
+		media_callbacks: Option<Arc<dyn NativeMediaCallbacks>>,
 		product: ProductContext,
 	) -> Arc<NativeProductExecution> {
 		let events = Arc::new(NativeEventBus::default());
@@ -291,6 +313,9 @@ impl NativeTrUApiHostRuntime {
 			game_callbacks.map(|game| -> Arc<dyn crate::platform::GamePlatform> {
 				Arc::new(GameCallbackPlatform { game })
 			});
+		let media = media_callbacks.map(|callbacks| -> Arc<dyn crate::platform::MediaPlatform> {
+			Arc::new(MediaCallbackPlatform { callbacks })
+		});
 		let execution = Arc::new(NativeProductExecution {
 			runtime: self.runtime.clone(),
 			product: product.clone(),
@@ -298,6 +323,7 @@ impl NativeTrUApiHostRuntime {
 			chat,
 			pocket: self.pocket.clone(),
 			game,
+			media,
 			permission_status,
 			expanded_card,
 			permission_grants: Arc::new(TemporaryPermissions::default()),
@@ -311,7 +337,7 @@ impl NativeTrUApiHostRuntime {
 			renderer_failures: Arc::new(crate::runtime::ActionChannel::renderer_failures()),
 			ws_bridge: self.ws_bridge.clone(),
 			bridge_token: Mutex::new(None),
-			product_control: Arc::new(Mutex::new(None)),
+			product_controls: Arc::new(Mutex::new(Vec::new())),
 		});
 		{
 			let mut executions = self.executions.lock();
@@ -1059,6 +1085,15 @@ impl NativeTrUApiHostRuntime {
 	pub fn funding_available(&self) -> bool {
 		self.runtime.funding_available()
 	}
+	/// Refresh exactly one product's stored policy after another host core writes it.
+	pub async fn refresh_permission_authorization(
+		&self,
+		product_id: ProductId,
+		request: PermissionAuthorizationRequest,
+	) -> Result<(), HostRejection> {
+		self.runtime.refresh_permission_authorization(&product_id, request).await?;
+		Ok(())
+	}
 
 	/// Report what the user picked so far in session `intent`'s overlay. The
 	/// countries and amount limits it leads to are announced through
@@ -1099,6 +1134,11 @@ impl NativeTrUApiHostRuntime {
 			.set_contacts_platform(Arc::new(ContactsCallbackPlatform { contacts: callbacks }))
 	}
 
+	/// Invalidate resolved handles and placements when a contact changes.
+	pub fn notify_contacts_changed(&self) {
+		self.runtime.notify_contacts_changed();
+	}
+
 	/// Install the host's scanner before opening any product execution.
 	/// Set-once: answers whether this call installed it.
 	pub fn set_scanner_callbacks(&self, callbacks: Arc<dyn NativeScannerCallbacks>) -> bool {
@@ -1122,54 +1162,66 @@ impl NativeTrUApiHostRuntime {
 	}
 
 	/// The stack the runtime runs: its verified descriptor, whether it is
-	/// stale or has shut down, and whether a newer copy waits for the next
-	/// start.
+	/// stale or has shut down, whether a newer copy waits for the next
+	/// start, and where its chains answered differently from the descriptor.
 	pub fn stack_status(&self) -> StackStatus {
 		self.stack_refresh.status()
 	}
 
 	/// Fetch the stack's descriptor now instead of when the copy is an hour
-	/// old, as when the app returns to the foreground or a chain answers with
-	/// another genesis hash. Returns at once; the result arrives through
-	/// [`NativeStackCallbacks::stack_changed`]. Nothing is fetched until
-	/// [`Self::set_stack_callbacks`] installed the callbacks.
+	/// old, as when the app returns to the foreground. Returns at once; the
+	/// result arrives through [`NativeStackCallbacks::stack_changed`].
+	/// Nothing is fetched until [`Self::set_stack_callbacks`] installed the
+	/// callbacks.
 	pub fn refresh_stack(&self) {
 		self.stack_refresh.refresh_now();
-	}
-
-	/// Tell the core the host's contacts changed. Call it whenever a contact
-	/// is removed or blocked, so a handle the core cached stops resolving.
-	pub fn notify_contacts_changed(&self) {
-		self.runtime.notify_contacts_changed();
 	}
 
 	/// Open a connection-scoped execution with immutable trusted context.
 	/// `chat_callbacks` installs the host's Chat adapter; hosts without the
 	/// Chat modality pass `None`. `game_callbacks` does the same for game
-	/// reminders.
+	/// reminders. `media_callbacks` installs a complete capture/RTC/compositor
+	/// backend; hosts without the complete capability pass `None`.
 	///
-	/// Returns a `Result` so an `execution_config.product_id` UniFFI cannot
-	/// parse throws in Swift and Kotlin.
+	/// Fails when `execution_config.product_id` is not an id the stack
+	/// serves. For a name under `dot` on a stack with another TLD the reason
+	/// names the id to open instead. An
+	/// `execution_config.product_id` UniFFI cannot parse throws in Swift and
+	/// Kotlin the same way.
 	pub fn open_product_execution(
 		&self,
 		callbacks: Arc<dyn HostCallbacks>,
 		chat_callbacks: Option<Arc<dyn NativeChatCallbacks>>,
 		game_callbacks: Option<Arc<dyn NativeGameCallbacks>>,
+		media_callbacks: Option<Arc<dyn NativeMediaCallbacks>>,
 		execution_config: ProductExecutionConfig,
 	) -> Result<Arc<NativeProductExecution>, NativeRuntimeConfigError> {
+		let ProductExecutionConfig { product_id, execution_kind } = execution_config;
+		let product = ProductContext::served_by(self.runtime.stack(), product_id, execution_kind)?;
 		Ok(self.open_product_execution_with_callbacks(
 			callbacks,
 			chat_callbacks,
 			game_callbacks,
-			execution_config.into(),
+			media_callbacks,
+			product,
 		))
 	}
 
-	/// Take one reference on the product's worker for a modality holder. The
-	/// first one requests [`WorkerTransition::Start`]; pair every call with
-	/// one [`Self::release_worker`].
-	pub fn acquire_worker(&self, product_id: ProductId) {
-		self.runtime.worker_ledger().acquire(&product_id);
+	/// The calling permission of `product_id` under the signed-in account and
+	/// the host's network, for a settings screen to read and change.
+	pub async fn calling_permission_authorization_request(
+		&self,
+		product_id: ProductId,
+	) -> Result<PermissionAuthorizationRequest, HostRejection> {
+		Ok(self.runtime.calling_permission_authorization_request(&product_id).await?)
+	}
+
+	/// Claim a product's worker while this consumer needs it.
+	///
+	/// Each call returns a separate claim on the worker. A product the stack
+	/// does not serve is logged, and its claim holds nothing.
+	pub fn claim_worker(&self, product_id: ProductId) -> Arc<NativeWorkerClaim> {
+		Arc::new(NativeWorkerClaim { reference: Mutex::new(self.runtime.hold_worker(&product_id)) })
 	}
 
 	/// Report that the product's worker stopped running without being asked
@@ -1178,12 +1230,6 @@ impl NativeTrUApiHostRuntime {
 	/// start it again.
 	pub fn worker_exited(&self, product_id: ProductId) {
 		self.runtime.worker_exited(&product_id);
-	}
-
-	/// Release one reference. The last one requests [`WorkerTransition::Stop`].
-	/// Releasing with none held is a no-op.
-	pub fn release_worker(&self, product_id: ProductId) {
-		self.runtime.worker_ledger().release(&product_id);
 	}
 
 	/// Forget one product: revoke its grants and Allow once answers, then
@@ -1464,6 +1510,17 @@ impl NativeTrUApiHostRuntime {
 		self.runtime.load_image(reference).await
 	}
 
+	/// Keeps `text` on the device as a material and returns its ID, for
+	/// resolutions started afterwards to draw without Bulletin. Keep before
+	/// anything resolves the material: a resolution that is already waiting on
+	/// Bulletin for it keeps waiting, and does not get the kept text. Refused
+	/// with its reason when the core cannot read it, and as unsupported when the
+	/// host draws no materials or before the core services start over a core
+	/// database.
+	pub async fn keep_material(&self, text: Vec<u8>) -> Result<Bytes32, NativeKeepMaterialError> {
+		Ok(self.runtime.keep_material(text).await?)
+	}
+
 	/// Follow the resolved materials of `tree` in `context`, a saved face or a preview:
 	/// `observer` gets it now and after each change, until cancelled. A node
 	/// that falls back is logged. Unless `float_filterable`, the shaders filter
@@ -1522,7 +1579,7 @@ impl NativeTrUApiHostRuntime {
 		&self,
 		product_id: ProductId,
 		card_id: String,
-		side: PocketCardSide,
+		side: latest::PocketCardSide,
 	) -> Result<Option<truapi::latest::RendererNode>, NativeCoreDatabaseError> {
 		Ok(self.pocket.face(product_id, card_id, side).await?)
 	}
@@ -1580,6 +1637,7 @@ pub struct NativeProductExecution {
 	platform: Arc<dyn crate::platform::Platform>,
 	chat: Option<Arc<dyn crate::platform::ChatPlatform>>,
 	pocket: PocketCards,
+	media: Option<Arc<dyn crate::platform::MediaPlatform>>,
 	game: Option<Arc<dyn crate::platform::GamePlatform>>,
 	/// The same `CallbackPlatform` as `platform`, kept separately because
 	/// `Arc<dyn Platform>` cannot be downcast to the optional capability.
@@ -1598,23 +1656,22 @@ pub struct NativeProductExecution {
 	/// Single Chat action buffer shared with every product connection this
 	/// execution opens; survives bridge restarts until [`Self::shutdown`].
 	chat_connection:
-		Arc<crate::runtime::ActionChannel<truapi::versioned::chat::HostChatActionSubscribeItem>>,
+		Arc<crate::runtime::ActionChannel<truapi::latest::HostChatActionSubscribeItem>>,
 	/// Single renderer action buffer shared with every product connection this
 	/// execution opens; survives bridge restarts until [`Self::shutdown`].
-	renderer_connection: Arc<
-		crate::runtime::ActionChannel<truapi::versioned::renderer::HostRendererActionSubscribeItem>,
-	>,
+	renderer_connection:
+		Arc<crate::runtime::ActionChannel<truapi::latest::HostRendererActionSubscribeItem>>,
 	/// The `Materials` nodes that fell back in this execution's bodies, shared
 	/// with every product connection it opens.
-	renderer_failures: Arc<
-		crate::runtime::ActionChannel<
-			truapi::versioned::renderer::HostRendererFailureSubscribeItem,
-		>,
-	>,
+	renderer_failures:
+		Arc<crate::runtime::ActionChannel<truapi::latest::HostRendererFailureSubscribeItem>>,
 	closed: AtomicBool,
 	ws_bridge: Arc<SharedWsBridge>,
 	bridge_token: Mutex<Option<String>>,
-	product_control: Arc<Mutex<Option<crate::ProductRuntimeControl>>>,
+	/// The controls of the product connections the bridge accepted, oldest first.
+	///
+	/// Ended ones are dropped at the next accept.
+	product_controls: Arc<Mutex<Vec<crate::ProductRuntimeControl>>>,
 }
 
 impl NativeProductExecution {
@@ -1635,6 +1692,7 @@ impl NativeProductExecution {
 			profile_platform: None,
 			expanded_card: Some(self.expanded_card.clone()),
 			game_platform: self.game.clone(),
+			media_platform: self.media.clone(),
 		}
 	}
 
@@ -1667,7 +1725,23 @@ impl NativeProductExecution {
 		if let Some(token) = token {
 			self.ws_bridge.revoke(&token);
 		}
-		*self.product_control.lock().expect("native product control mutex poisoned") = None;
+		self.product_controls
+			.lock()
+			.expect("native product control mutex poisoned")
+			.clear();
+	}
+
+	/// The control of the newest product connection that is still open.
+	///
+	/// A product that hung up leaves a disposed control behind, which does not count.
+	fn live_control(&self) -> Option<crate::ProductRuntimeControl> {
+		self.product_controls
+			.lock()
+			.expect("native product control mutex poisoned")
+			.iter()
+			.rev()
+			.find(|control| !control.is_disposed())
+			.cloned()
 	}
 }
 
@@ -1723,6 +1797,17 @@ impl NativeProductExecution {
 		Ok(response.into_latest().granted)
 	}
 
+	/// Resolve the current authority-derived Calling settings slot, without
+	/// consent UI, backend initialization or signaling.
+	pub async fn calling_permission_authorization_request(
+		&self,
+	) -> Result<PermissionAuthorizationRequest, HostRejection> {
+		if self.closed.load(Ordering::Acquire) {
+			return Err(HostRejection::Rejected { reason: "Product execution is closed".into() });
+		}
+		Ok(self.admin().calling_permission_authorization_request().await?)
+	}
+
 	/// Read a product-scoped permission authorization without prompting.
 	///
 	/// A device capability resolves the host application's OS gate as well as
@@ -1753,6 +1838,15 @@ impl NativeProductExecution {
 		self.closed.load(Ordering::Acquire)
 	}
 
+	/// Re-read stored product authorization without prompting or OS queries.
+	pub async fn refresh_permission_authorization(
+		&self,
+		request: PermissionAuthorizationRequest,
+	) -> Result<(), HostRejection> {
+		self.admin().refresh_permission_authorization(request).await?;
+		Ok(())
+	}
+
 	/// Read the active session's X25519 chat identity private key, or `None`
 	/// when no session is active.
 	pub fn session_chat_identity_key(&self) -> Result<Option<Bytes32>, HostRejection> {
@@ -1762,7 +1856,9 @@ impl NativeProductExecution {
 	/// Resolve a product's hard-subtree public key for hosts naming the account
 	/// a review will sign with. Answers from the cache, the persisted slot, or
 	/// the Account Holder, and `timeout_ms` bounds that wait. Exceeding it is
-	/// an error; `None` means no active session.
+	/// an error; `None` means no active session, which is answered before any
+	/// other check. A product the stack does not serve is an error, whatever
+	/// subtree was kept for it.
 	pub fn product_subtree_public_key(
 		&self,
 		product_id: ProductId,
@@ -1829,37 +1925,29 @@ impl NativeProductExecution {
 		action: v01::HostChatActionSubscribeItem,
 	) -> Result<(), crate::ProductRuntimeError> {
 		self.require_chat()?;
-		self.chat_connection.publish(action.into())
+		self.chat_connection.publish(action)
 	}
 
 	/// Ask the product to draw one body, delivering each replacement tree to
 	/// `observer` until the returned subscription is cancelled. A Pocket
 	/// card's newest face is also kept, so the card has it offline.
+	///
+	/// Uses the newest product connection still open. Fails with
+	/// `NotConnected` while none is open, and when that connection ends during
+	/// the call.
 	pub fn render(
 		&self,
 		request: truapi::latest::ProductRendererRenderRequest,
 		observer: Arc<dyn NativeRendererObserver>,
 	) -> Result<Arc<NativeSubscription>, crate::ProductRuntimeError> {
 		self.require_renderer()?;
-		let control = self
-			.product_control
-			.lock()
-			.expect("native product control mutex poisoned")
-			.clone()
-			.ok_or(crate::ProductRuntimeError::NotConnected)?;
-		let card = card_side(&request.context);
-		let stream = control.render(request)?;
-		let observer = match card {
-			Some((card_id, side)) => keeping_faces(
-				self.pocket.clone(),
-				self.product.product_id.clone(),
-				card_id,
-				side,
-				observer,
-				&self.spawner,
-			),
-			None => observer,
-		};
+		let control = self.live_control().ok_or(crate::ProductRuntimeError::NotConnected)?;
+		let stream = control.render(request).map_err(|error| match error {
+			crate::ProductRuntimeError::Closed if !self.closed.load(Ordering::Acquire) => {
+				crate::ProductRuntimeError::NotConnected
+			},
+			other => other,
+		})?;
 		Ok(observe_renderer(stream, observer, self.spawner.clone()))
 	}
 
@@ -1881,7 +1969,7 @@ impl NativeProductExecution {
 			let item = failure.report(reported.clone());
 			// A product that never subscribes fills the buffer, and later
 			// reports are dropped: the device log still has them.
-			let _ = channel.publish(item.into());
+			let _ = channel.publish(item);
 		});
 		resolve_materials(
 			&self.runtime,
@@ -1901,7 +1989,7 @@ impl NativeProductExecution {
 		item: truapi::latest::HostRendererActionSubscribeItem,
 	) -> Result<(), crate::ProductRuntimeError> {
 		self.require_renderer()?;
-		self.renderer_connection.publish(item.into())
+		self.renderer_connection.publish(item)
 	}
 
 	/// Permanently shut down this executable and all of its connection state.
@@ -1924,18 +2012,17 @@ impl NativeProductExecution {
 /// Hands one bridge line to `callbacks`, if the table lists its marker.
 ///
 /// The bridge raises its markers straight at the host rather than through the
-/// tracing layer, so the table check and the detail cap the layer applies are
-/// applied here instead. Both bridge loggers route through this, the listener's
-/// and each execution's. An unlisted marker is dropped, because nothing
-/// downstream knows what its detail carries.
-pub(crate) fn forward_bridge_line(callbacks: &dyn HostCallbacks, marker: &str, detail: &str) {
-	if markers::class_of(marker).is_none() {
+/// global sink, so the table check the sink applies is applied here instead.
+/// Both bridge loggers route through this, the listener's and each
+/// execution's, which is what keeps a connection's events going to the
+/// execution that opened it. An unlisted marker is dropped, because nothing
+/// downstream knows what it carries.
+pub(crate) fn forward_bridge_event(callbacks: &dyn HostCallbacks, event: CoreEvent) {
+	let marker = event.marker();
+	if markers::class_of(marker.target).is_none() {
 		return;
 	}
-	callbacks.on_core_log(
-		marker.to_string(),
-		truncate_to_chars(detail, HOST_SINK_DETAIL_MAX_CHARS).to_string(),
-	);
+	callbacks.on_core_event(marker.target.to_string(), event.attributes().to_vec());
 }
 
 #[uniffi::export]
@@ -1952,19 +2039,21 @@ impl NativeProductExecution {
 		}
 		let logger: BridgeLogger = {
 			let callbacks = self.callbacks.clone();
-			Arc::new(move |marker: &str, detail: &str| {
-				forward_bridge_line(callbacks.as_ref(), marker, detail);
+			Arc::new(move |event: CoreEvent| {
+				forward_bridge_event(callbacks.as_ref(), event);
 			})
 		};
 		let runtime = self.runtime.clone();
 		let product = self.product.clone();
 		let adapters = self.adapters();
-		let product_control = self.product_control.clone();
+		let product_controls = self.product_controls.clone();
 		let runtime_factory = Arc::new(move |sink| {
 			let product_runtime =
 				runtime.product_runtime_with(product.clone(), adapters.clone(), sink);
-			*product_control.lock().expect("native product control mutex poisoned") =
-				Some(product_runtime.control());
+			let mut controls =
+				product_controls.lock().expect("native product control mutex poisoned");
+			controls.retain(|control| !control.is_disposed());
+			controls.push(product_runtime.control());
 			product_runtime
 		});
 		let endpoint = self.ws_bridge.register(bind_port, runtime_factory, logger)?;

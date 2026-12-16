@@ -3,7 +3,10 @@
 //! Public host adapters should wrap this through [`crate::ProductRuntime`], which
 //! owns the stable byte-frame ingress/egress and lifecycle API.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{
+	Arc, Mutex,
+	atomic::{AtomicBool, Ordering},
+};
 
 use crate::platform::{PairingHostConfig, Platform, ProductContext};
 use parity_scale_codec::{Decode, Encode};
@@ -27,6 +30,10 @@ use crate::{
 pub struct TrUApiCore {
 	dispatcher: Dispatcher,
 	session_state: Arc<SessionState>,
+	/// Whether a frame this core could not decode has been reported already.
+	/// One report says an embedder's framing is wrong, which is the whole of
+	/// what a second one would say.
+	reported_undecodable_frame: AtomicBool,
 }
 
 impl TrUApiCore {
@@ -41,7 +48,11 @@ impl TrUApiCore {
 	{
 		let mut dispatcher = Dispatcher::new(spawner);
 		dispatcher::register(&mut dispatcher, host);
-		Self { dispatcher, session_state: SessionState::new() }
+		Self {
+			dispatcher,
+			session_state: SessionState::new(),
+			reported_undecodable_frame: AtomicBool::new(false),
+		}
 	}
 
 	/// Build a product-facing core around a [`Platform`] implementation,
@@ -98,7 +109,7 @@ impl TrUApiCore {
 		let execution_kind = runtime.connection().execution_kind();
 		let mut dispatcher = Dispatcher::for_execution(spawner, execution_kind);
 		dispatcher::register(&mut dispatcher, runtime);
-		Self { dispatcher, session_state }
+		Self { dispatcher, session_state, reported_undecodable_frame: AtomicBool::new(false) }
 	}
 
 	/// Handle to the shared session-state holder used by subscriptions and
@@ -126,6 +137,11 @@ impl TrUApiCore {
 					frame_len = frame.len(),
 					"undecodable product frame; dropping frame: {err}"
 				);
+				if !self.reported_undecodable_frame.swap(true, Ordering::Relaxed) {
+					crate::logging::CoreEvent::new(crate::markers::WIRE_UNDECODABLE_FRAME)
+						.count("frame_len", frame.len() as u64)
+						.emit();
+				}
 				return None;
 			},
 		};

@@ -7,17 +7,39 @@ import TrUAPIHost
 /// One headless worker runtime serves every modality, so a worker script is
 /// given the same engine whichever surface asked for it.
 struct TrUAPIWorkerRuntimeTests {
-    /// The handler is what turns a `getUserMedia` call into the host's own
-    /// permission prompt. Without it the engine denies the request outright, so
-    /// the same worker script would be prompted under chat and refused here.
+    /// Direct capture stays unavailable even in a headless worker.
     @Test
-    func letsTheWorkerAskForTheDeviceCapabilitiesItDeclares() async throws {
+    func reservesCaptureForHostMedia() async throws {
         let engine = MockJSEngine()
         let runtime = makeRuntime(engine: engine)
 
         try await runtime.start {}
 
         #expect(engine.mediaHandlerWasInstalledAtInitialization)
+        let capture = try #require(engine.deviceCapabilityHandler)
+        #expect(try await capture(.camera) == .denied)
+        #expect(try await capture(.microphone) == .denied)
+
+        await runtime.dispose()
+    }
+
+    @Test
+    func logsMemoryAtLaunchWhenTheEngineFailsToBoot() async {
+        // Given
+        let logger = RecordingLogger()
+        let runtime = makeRuntime(engine: FailingJSEngine(), logger: logger)
+
+        // When
+        await #expect(throws: ScriptExecutorError.self) {
+            try await runtime.start {}
+        }
+
+        // Then
+        let launchLines = logger.lines.filter {
+            $0.level == .debug &&
+                $0.message.hasPrefix("Memory at product launch https://product.invalid/worker.js: process=")
+        }
+        #expect(launchLines.count == 1)
 
         await runtime.dispose()
     }
@@ -89,17 +111,20 @@ struct TrUAPIWorkerRuntimeTests {
 }
 
 private func makeRuntime(
-    engine: MockJSEngine,
+    engine: JSEngineProtocol,
     execution: MockProductExecution = MockProductExecution(),
-    chainConnections: MockChainConnections = MockChainConnections()
+    chainConnections: MockChainConnections = MockChainConnections(),
+    logger: LoggerProtocol = Logger.shared
 ) -> TrUAPIWorkerRuntime {
     TrUAPIWorkerRuntime(
         productUrl: URL(string: "https://product.invalid/worker.js")!,
         executionModel: RustRuntimeEnvironment.ExecutionModel(
             execution: execution,
             chainConnections: chainConnections,
-            osPermissionAsker: OSPermissionAsker()
+            osPermissionAsker: OSPermissionAsker(),
+            media: NativeMediaBackend(productId: try! ProductId("test.dot"))
         ),
-        engineFactory: { engine }
+        engineFactory: { engine },
+        logger: logger
     )
 }

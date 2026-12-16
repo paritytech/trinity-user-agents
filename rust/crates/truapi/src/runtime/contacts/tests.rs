@@ -72,18 +72,6 @@ fn a_cached_handle_from_another_product_is_a_miss() {
 }
 
 #[test]
-fn another_products_cached_handle_does_not_refuse_a_call() {
-	// One product's picks must not decide whether another's call goes through.
-	let cache = ContactHandleCache::default();
-	let games = handle_key_in(&product("games.dot"));
-	let handle = games.mint(&BOB);
-	cache.insert(&games, handle, BOB, cache.generation());
-
-	assert!(!cache.has_undeclared_handle(&product("voting.dot"), &handle, &[]));
-	assert!(cache.has_undeclared_handle(&product("games.dot"), &handle, &[]));
-}
-
-#[test]
 fn two_contacts_have_different_handles() {
 	assert_ne!(contact_handle(&raw_handle_key(), &ALICE), contact_handle(&raw_handle_key(), &BOB));
 }
@@ -205,19 +193,6 @@ fn an_answer_from_before_a_clear_is_not_cached() {
 	cache.clear();
 	cache.insert(&handle_key(), handle, BOB, before);
 	assert_eq!(cache.get(&handle, &handle_key()), None);
-}
-
-#[test]
-fn a_known_handle_the_call_does_not_declare_is_caught() {
-	let cache = ContactHandleCache::default();
-	let handle = contact_handle(&raw_handle_key(), &BOB);
-	cache.insert(&handle_key(), handle, BOB, cache.generation());
-	let mut call = vec![0x04, 0x00];
-	call.extend_from_slice(&handle);
-
-	assert!(cache.has_undeclared_handle(&product("voting.dot"), &call, &[]));
-	assert!(!cache.has_undeclared_handle(&product("voting.dot"), &call, &[handle]));
-	assert!(!cache.has_undeclared_handle(&product("voting.dot"), &[0x04, 0x00], &[]));
 }
 
 #[test]

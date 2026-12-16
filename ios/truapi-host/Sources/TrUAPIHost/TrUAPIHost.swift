@@ -41,6 +41,11 @@ public protocol HostStorageBackend: AnyObject, Sendable {
 /// `truapi::platform::CoreStorageKey` values, so embedders can persist them
 /// opaquely or decode them to choose a secure backing store per slot.
 public protocol HostCoreStorageBackend: AnyObject, Sendable {
+    /// Stable identity of the physical store and namespace, shared by every
+    /// adapter that accesses it. Distinct stores must have distinct identities.
+    /// The SDK serializes complete reads, writes, clears and compare/exchanges;
+    /// backend methods must complete persistence before returning.
+    var storageIdentifier: String { get }
     func read(key: Data) throws -> Data?
     func write(key: Data, value: Data) throws
     func clear(key: Data) throws
@@ -99,6 +104,112 @@ public protocol NativeCoinageHost: AnyObject, Sendable {
     func nativeCoinage(request: NativeCoinageRequest) async throws -> NativeCoinageResponse
 }
 
+/// One process-wide transaction and notification boundary for all native cores.
+/// Synchronous backing-store calls cannot be abandoned halfway through a CAS,
+/// even when UniFFI cancels the Swift task awaiting that callback.
+private final class CoreStorageCoordinator: @unchecked Sendable {
+    static let shared = CoreStorageCoordinator()
+
+    private struct Slot: Hashable {
+        let store: String
+        let key: Data
+    }
+    private struct Registration {
+        weak var execution: TrUAPIProductExecution?
+        let group: UUID
+        let store: String
+        let productId: ProductId
+    }
+    private let lock = NSLock()
+    private var slots: [Slot: NSLock] = [:]
+    private var executions: [UUID: Registration] = [:]
+    private var refreshes: [UUID: Task<Void, Error>] = [:]
+
+    func transaction<T>(store: String, key: Data, _ body: () throws -> T) rethrows -> T {
+        let slot = Slot(store: store, key: key)
+        lock.lock()
+        let gate: NSLock
+        if let existing = slots[slot] { gate = existing }
+        else { gate = NSLock(); slots[slot] = gate }
+        lock.unlock()
+        gate.lock()
+        defer { gate.unlock() }
+        return try body()
+    }
+
+    func register(_ execution: TrUAPIProductExecution, id: UUID, group: UUID,
+                  store: String, productId: ProductId) {
+        lock.lock(); defer { lock.unlock() }
+        executions[id] = Registration(execution: execution, group: group, store: store, productId: productId)
+    }
+
+    func unregister(id: UUID, group: UUID) {
+        lock.lock(); defer { lock.unlock() }
+        executions.removeValue(forKey: id)
+        if !executions.values.contains(where: { $0.group == group }) {
+            refreshes.removeValue(forKey: group)
+        }
+    }
+
+    private func isRegistered(_ execution: TrUAPIProductExecution) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return executions[execution.registrationId]?.execution != nil
+    }
+
+    static func isMediaPermission(_ request: PermissionAuthorizationRequest) -> Bool {
+        switch request {
+        case .calling, .device(.camera), .device(.microphone): return true
+        default: return false
+        }
+    }
+
+    func changed(key: Data, store: String, origin: UUID, bridge: HostBridge) {
+        guard let description = try? nativeDescribeCoreStorageKey(encoded: key),
+              case let .product(productId)? = description.owner, let request = description.permissionRequest,
+              Self.isMediaPermission(request) else { return }
+        lock.lock()
+        var targets: [UUID: [TrUAPIProductExecution]] = [:]
+        for registration in executions.values {
+            guard registration.store == store,
+                  registration.productId == productId, let execution = registration.execution else { continue }
+            targets[registration.group, default: []].append(execution)
+        }
+        let previous = refreshes[origin]
+        // Never wait for or reenter a Rust core from its storage notification.
+        // A shared runtime needs one refresh; its core owns the entire registry.
+        let refresh = Task<Void, Error>.detached { [targets] in
+            // CAS enqueues while still holding this slot. Refresh only after
+            // its complete write-and-notify critical section has been released.
+            self.transaction(store: store, key: key) {}
+            if let previous { _ = try? await previous.value }
+            var failed = false
+            for group in targets.values {
+                guard let execution = group.first(where: { self.isRegistered($0) }) else { continue }
+                do {
+                    try await execution.refreshPermissionAuthorization(request: request)
+                } catch {
+                    let active = group.filter { self.isRegistered($0) }
+                    guard !active.isEmpty else { continue }
+                    // The core fences only this exact product/permission scope
+                    // before returning an unreadable-policy error.
+                    bridge.onCoreLog(marker: "permission_refresh_failed", detail: "Permission refresh failed")
+                    failed = true
+                }
+            }
+            if failed { throw HostRejection.Rejected(reason: "Permission refresh failed") }
+        }
+        if executions.values.contains(where: { $0.group == origin }) {
+            refreshes[origin] = refresh
+        }
+        lock.unlock()
+    }
+
+    func pendingRefresh(group: UUID) -> Task<Void, Error>? {
+        lock.lock(); defer { lock.unlock() }
+        return refreshes[group]
+    }
+}
+
 /// Host-side callback bundle that the Rust core invokes for capabilities the
 /// native shell owns. The permission split mirrors the Rust `Permissions`
 /// trait:
@@ -128,17 +239,15 @@ public protocol HostBridge: NativeChatFilesHost {
     /// Open a URL in the system browser, suspending for any approval on the main actor.
     func navigateTo(url: String) async throws
 
-    /// Uncover (`true`) or cover (`false`) the face under this execution's page. Answers
+    /// Cover (`true`) or uncover (`false`) the card under this execution's page. Answers
     /// `.notPresented` when the product is not under its card and `.userMoving` while the user
     /// moves the card. Defaults to `.unsupported`, so an app without cards says so.
-    func setExpandedCardFaceShown(shown: Bool) async throws -> ExpandedCardFaceOutcome
+    func setExpandedCardCovered(covered: Bool) async throws -> ExpandedCardCoverOutcome
 
-    /// Turn this execution's expanded card so its back (`true`) or its front
-    /// (`false`) is up. Answers `.noBack` when the card has no back to show,
-    /// and the face call's outcomes otherwise, without waiting for the
-    /// animation. Defaults to `.unsupported`, so an app that cannot turn cards
-    /// says so.
-    func setExpandedCardBackShown(shown: Bool) async throws -> ExpandedCardTurnOutcome
+    /// Turn this execution's expanded card so `side` is up. Answers `.noBack` when the card
+    /// has no back to show, and the cover call's outcomes otherwise, without waiting for the
+    /// animation. Defaults to `.unsupported`, so an app that cannot turn cards says so.
+    func turnExpandedCard(side: PocketCardSide) async throws -> ExpandedCardTurnOutcome
 
     /// Deliver a push notification (`HostPushNotificationRequest`)
     /// and return the host-assigned notification id. Run any UI work on the main actor.
@@ -264,9 +373,9 @@ public protocol HostBridge: NativeChatFilesHost {
     /// Demand is runtime-wide, so the core invokes this only on the bridge
     /// ``TrUAPIHostRuntime/init(bridge:runtimeConfig:)`` was given, never on
     /// the per-execution bridge passed to
-    /// ``TrUAPIHostRuntime/openProductExecution(bridge:configuration:chat:game:)``.
+    /// ``TrUAPIHostRuntime/openProductExecution(bridge:configuration:chat:game:media:)``.
     /// Can arrive on any thread, including synchronously on the calling
-    /// thread during `acquireWorker`/`releaseWorker`, often the main thread
+    /// thread when a worker claim is acquired or released, often the main thread
     /// and re-entrantly: hand the transition off rather than blocking on
     /// another thread from inside it. Defaults to a no-op for a host that
     /// runs no workers.
@@ -278,13 +387,6 @@ public protocol HostBridge: NativeChatFilesHost {
     /// Can arrive on any thread. Defaults to a no-op.
     func workerCrashing(productId: ProductId, crashes: UInt32)
 
-    /// Begin a pending operation, whose id keeps the product's worker alive
-    /// until it ends. `label` is a log/UI hint, empty when the product gave none.
-    func beginOperation(productId: ProductId, label: String) async throws -> UInt32
-
-    /// End a pending operation. Idempotent: an unknown or already-ended id
-    /// succeeds, so a retry after an ambiguous failure is safe.
-    func endOperation(productId: ProductId, id: UInt32) async throws
 
     /// A device finished pairing with this signing host.
     ///
@@ -356,7 +458,7 @@ public protocol HostBridge: NativeChatFilesHost {
 }
 
 /// Native Chat storage and UI surface. Implement and pass to
-/// ``TrUAPIHostRuntime/openProductExecution(bridge:configuration:chat:game:)``
+/// ``TrUAPIHostRuntime/openProductExecution(bridge:configuration:chat:game:media:)``
 /// when the host supports the Chat modality; hosts without it pass nothing.
 /// Native Chat storage and UI surface, called from the process-wide dispatch
 /// pool shared by every product execution: implementations must be safe to
@@ -372,7 +474,41 @@ public protocol ChatHostBridge: AnyObject, Sendable {
     /// earlier client, the id that the product gave. The core has bounded and
     /// normalized these arguments and screened the icon scheme; escaping them
     /// for the surface that renders them is still the host's job.
+    ///
+    /// A room id is unique only among the rooms of one product, so the host
+    /// keeps each room under the product and the id. A product built against
+    /// the earlier client chooses its room ids freely. The host never changes a
+    /// room that the product does not host: a room of another product with the
+    /// same id, or a room that the product takes part in as a bot.
+    ///
+    /// The icon is the text form of the room icon: empty for no icon, a
+    /// `data:` URL with a Base64 PNG, JPEG or WebP payload, or the CID of a
+    /// Bulletin preimage. ``chatRoomIconText(icon:)`` makes it from the
+    /// ``ImageSource`` of ``createRoom(roomId:name:icon:config:)``; an archive
+    /// icon has no text form, so it is empty here.
+    ///
+    /// The default ``createRoom(roomId:name:icon:config:)`` calls it for a
+    /// room with ``ChatRoomConfig/hostDefault``, so a host that keeps only the
+    /// default configuration implements this one. A host that implements
+    /// ``createRoom(roomId:name:icon:config:)`` needs nothing here. The default
+    /// refuses the room.
     func createRoom(roomId: String, name: String, icon: String) async throws
+        -> ChatRoomRegistrationStatus
+
+    /// Create or resolve a room as ``createRoom(roomId:name:icon:)`` does, and
+    /// keep `config` for it in the same step, across restarts, for a new room
+    /// and for a room that exists. A change of `productSource` discards the
+    /// stored messages or the cached pages of the room, and its preview.
+    ///
+    /// `icon` is an image that the core accepted, or `nil` for no icon. The
+    /// icon of a product built against the earlier client is an inline PNG,
+    /// JPEG or WebP image or `nil`.
+    ///
+    /// Throw ``HostChatCreateRoomError/UnsupportedConfig`` for a configuration
+    /// the host cannot keep, before it creates or changes anything. The
+    /// default keeps only ``ChatRoomConfig/hostDefault``. A host that keeps
+    /// other configurations also overrides ``room(roomId:)`` to answer them.
+    func createRoom(roomId: String, name: String, icon: ImageSource?, config: ChatRoomConfig) async throws
         -> ChatRoomRegistrationStatus
 
     /// Register or resolve a native product Chat bot. The core has bounded and
@@ -398,34 +534,146 @@ public protocol ChatHostBridge: AnyObject, Sendable {
     func postMessage(roomId: String, content: ChatMessageContent, alt: String?) async throws -> String
 
     /// Set what a product's native Chat room shows below its messages, and
-    /// keep it until the product sets another.
+    /// keep it until the product sets another. A room without a footer shows
+    /// the text input.
     func setRoomFooter(roomId: String, footer: ChatRoomFooter) async throws
 
-    /// Return the current product-scoped native Chat rooms.
+    /// Return the current product-scoped native Chat rooms. The default
+    /// ``room(roomId:)`` reads the room of each change to a room from this
+    /// list, so a host that cannot read its rooms throws: an empty list makes
+    /// the core answer `UnknownRoom` for a room that exists.
     func listRooms() async throws -> [ChatRoom]
+
+    /// Return how the product takes part in one room: ``ChatRoomState/unknown``
+    /// for a room that the product never created, ``ChatRoomState/bot`` for a
+    /// room that it takes part in as a bot, or ``ChatRoomState/hosted(config:)``
+    /// with the configuration of the last `createRoom` of a room that it hosts.
+    /// The core reads it once before each change to a room. The host looks the
+    /// room up among the rooms of the product only, and throws when it cannot
+    /// read its rooms. The default finds the room in ``listRooms()`` and pairs
+    /// a room that the product hosts with ``ChatRoomConfig/hostDefault``. A
+    /// host that serves a Chat Extension v2 request implements `room` with a
+    /// read of one room, because the default reads the whole room list for
+    /// each change to a room.
+    func room(roomId: String) async throws -> ChatRoomState
+
+    /// Replace the name, description, icon and empty-room text of a room, and
+    /// answer ``ChatRoomChangeOutcome/applied``. The icon change keeps,
+    /// removes or replaces the icon. The default answers
+    /// ``ChatRoomChangeOutcome/unsupported``.
+    func setRoomMetadata(roomId: String, metadata: ChatRoomMetadata) async throws -> ChatRoomChangeOutcome
+
+    /// Replace how a room shows in the chat list, and answer
+    /// ``ChatRoomChangeOutcome/applied``. The default answers
+    /// ``ChatRoomChangeOutcome/unsupported``.
+    func setRoomPreview(roomId: String, preview: ChatRoomPreview) async throws -> ChatRoomChangeOutcome
+
+    /// Delete a room with its messages, cache and declarations, close its
+    /// screen, and answer ``ChatRoomChangeOutcome/applied``. A room that does
+    /// not exist is not an error. The core has not checked that the product
+    /// created the room, so the host deletes only a room that the product
+    /// hosts, and does nothing for any other id. The default answers
+    /// ``ChatRoomChangeOutcome/unsupported``.
+    func deleteRoom(roomId: String) async throws -> ChatRoomChangeOutcome
+
+    /// Apply one change to the messages of a room. With `persist` the host
+    /// stores the change. Without it the host applies the change only to an
+    /// open room screen and to the chat list preview.
+    ///
+    /// Return ``ChatFeedOutcome/applied``, or ``ChatFeedOutcome/refused(error:)``
+    /// with the error that names why the host did not apply the change. The
+    /// product receives that error as its own. Throw only for a failure of the
+    /// host, which the product
+    /// receives as `HostFailure`. The default answers
+    /// ``ChatFeedOutcome/unsupported``.
+    func updateFeed(roomId: String, update: ChatFeedUpdate, persist: Bool) async throws -> ChatFeedOutcome
+}
+
+/// Defaults for a host that does not serve the Chat Extension v2 requests yet.
+/// The product receives `Unsupported` for each request, with one exception:
+/// the host creates a room with the configuration that keeps the behaviour
+/// that it serves, and refuses any other before it creates anything. The
+/// three-argument `createRoom` refuses the room, so a host implements it or
+/// the four-argument one.
+public extension ChatHostBridge {
+    func createRoom(roomId _: String, name _: String, icon _: String) async throws -> ChatRoomRegistrationStatus {
+        throw HostRejection.Rejected(reason: "this host does not create chat rooms")
+    }
+
+    func createRoom(
+        roomId: String,
+        name: String,
+        icon: ImageSource?,
+        config: ChatRoomConfig
+    ) async throws -> ChatRoomRegistrationStatus {
+        guard config == .hostDefault else { throw HostChatCreateRoomError.UnsupportedConfig }
+        return try await createRoom(roomId: roomId, name: name, icon: chatRoomIconText(icon: icon))
+    }
+
+    func room(roomId: String) async throws -> ChatRoomState {
+        guard let room = try await listRooms().first(where: { $0.roomId == roomId }) else {
+            return .unknown
+        }
+        switch room.participatingAs {
+        case .roomHost:
+            return .hosted(config: .hostDefault)
+        case .bot:
+            return .bot
+        }
+    }
+
+    func setRoomMetadata(roomId _: String, metadata _: ChatRoomMetadata) async throws -> ChatRoomChangeOutcome {
+        .unsupported
+    }
+
+    func setRoomPreview(roomId _: String, preview _: ChatRoomPreview) async throws -> ChatRoomChangeOutcome {
+        .unsupported
+    }
+
+    func deleteRoom(roomId _: String) async throws -> ChatRoomChangeOutcome {
+        .unsupported
+    }
+
+    func updateFeed(
+        roomId _: String,
+        update _: ChatFeedUpdate,
+        persist _: Bool
+    ) async throws -> ChatFeedOutcome {
+        .unsupported
+    }
+}
+
+public extension ChatRoomConfig {
+    /// The configuration of a room that declares nothing: the host stores the
+    /// messages and serves every part of the room itself.
+    static var hostDefault: ChatRoomConfig {
+        ChatRoomConfig(productSource: false, reactionDetails: false)
+    }
 }
 
 /// Native game-reminder surface. Implement and pass to
-/// ``TrUAPIHostRuntime/openProductExecution(bridge:configuration:chat:game:)``
+/// ``TrUAPIHostRuntime/openProductExecution(bridge:configuration:chat:game:media:)``
 /// when the host can hold reminders; hosts without one pass nothing. Both
 /// calls are async, so an implementation may hop to the main actor to answer;
 /// implementations must be safe to enter concurrently.
 ///
 /// The host holds one reminder per product: a schedule replaces the reminder
-/// the same product already holds. The core asks for no per-product consent;
-/// the host asks the OS for what it needs, rings an alarm where the OS allows
-/// one and delivers a notification otherwise, may add the game to the
-/// calendar, keeps the reminder across app kill and reboot, and drops it once
-/// the game starts.
+/// the same product already holds. The core asks for no per-product consent.
+/// On every schedule the host asks the OS for the permission that delivers
+/// the reminder on that device and then for the calendar, adds the game to
+/// the calendar whatever the lead time, keeps the reminder across app kill
+/// and reboot, and drops it once the game starts.
 ///
 /// Both calls throw ``HostRejection`` (or an error conforming to
 /// `LocalizedError`) to decline. A failed schedule reaches the product as a
 /// host failure carrying its reason, a failed cancel as its generic error.
 public protocol GameHostBridge: AnyObject, Sendable {
     /// Hold `startsAt` (Unix milliseconds, UTC) as this product's reminder,
-    /// replacing any it holds. Throw when the OS allows neither alarms nor
-    /// notifications.
-    func scheduleReminder(startsAt: UInt64) async throws
+    /// replacing any it holds, and return what the OS said about each
+    /// permission the host consulted. When the OS refuses the calendar or the
+    /// permission that delivers the reminder, drop the reminder this product
+    /// held and throw.
+    func scheduleReminder(startsAt: UInt64) async throws -> HostRemindNextGameResponse
 
     /// Drop this product's reminder. Dropping none succeeds.
     func cancelReminder() async throws
@@ -439,16 +687,14 @@ public protocol GameHostBridge: AnyObject, Sendable {
 /// and not to any one product. A runtime without one answers `contacts.pick`
 /// with `Unsupported`.
 ///
-/// No account reaches a product, and the accounts on the list never reach the
-/// core: it asks only about the handles a transaction names, and the picker
-/// returns the one person the user chose. Usernames reach the core only through
-/// ``contactUsernames(productId:)``, for the game product. Omit the
-/// contacts the user has blocked, from all three.
+/// No account reaches a product: the picker returns the one person the user
+/// chose. Usernames reach the core only through
+/// ``contactUsernames(productId:)``, for the game product. Omit the contacts
+/// the user has blocked, from both.
 public protocol ContactsHostBridge: AnyObject, Sendable {
-    /// Resolve `lookup.handles` to contacts: one entry per handle, in order,
-    /// `nil` where none matches. A contact's handle is BLAKE2b-256 keyed with
-    /// `lookup.handleKey` over its 32-byte account. Called inline, so answer
-    /// from what is already in hand.
+    /// Resolve one account or nil per requested handle, in order, using current
+    /// unblocked contacts. Hash the 32-byte account with BLAKE2b-256 keyed by
+    /// `lookup.handleKey`. This runs inline.
     func contacts(lookup: HostContactLookup) throws -> HostContactMatches
 
     /// Present the picker on behalf of `productId` and report what the user
@@ -625,6 +871,9 @@ public protocol ScannerHostBridge: AnyObject, Sendable {
 }
 
 public extension HostBridge {
+    /// Override on the process bridge if it caches canonical permission decisions.
+    func permissionAuthorizationsChanged(productId: String) {}
+
     /// Default no-op logger. Override to plumb into your logging framework.
     func onCoreLog(marker: String, detail: String) {}
     func onCoreEvent(marker: String, attributes: [CoreAttribute]) {}
@@ -733,22 +982,13 @@ public extension HostBridge {
     }
     func devicePermissionStatus(request: HostDevicePermissionRequest) async throws
         -> DevicePermissionStatus { .notApplicable }
-    func setExpandedCardFaceShown(shown: Bool) async throws -> ExpandedCardFaceOutcome {
+    func setExpandedCardCovered(covered: Bool) async throws -> ExpandedCardCoverOutcome {
         .unsupported
     }
-    func setExpandedCardBackShown(shown: Bool) async throws -> ExpandedCardTurnOutcome {
+    func turnExpandedCard(side: PocketCardSide) async throws -> ExpandedCardTurnOutcome {
         .unsupported
-    }
-    /// Defaults opt out of worker keep-alive; override to run background work
-    /// past the product's surface. The id is still distinct per call, because
-    /// an `OperationId` names one operation: a host overriding only
-    /// `endOperation`, and the core's own demand accounting, both end the
-    /// wrong ones when every operation shares an id.
-    func beginOperation(productId: ProductId, label: String) async throws -> UInt32 {
-        defaultOperationIds.take()
     }
 
-    func endOperation(productId: ProductId, id: UInt32) async throws {}
 }
 
 /// Kept separate from product callbacks so executions cannot replace custody.
@@ -771,25 +1011,6 @@ private final class NativeCoinageCallbackAdapter: NativeCoinageCallbacks, @unche
     }
 }
 
-/// Ids handed out by the default `beginOperation`, distinct for the life of
-/// the process.
-private final class DefaultOperationIds: @unchecked Sendable {
-    private let lock = NSLock()
-    private var nextId: UInt32 = 1
-
-    func take() -> UInt32 {
-        lock.lock()
-        defer { lock.unlock() }
-        let id = nextId
-        // Never zero, and never traps: an id is only ever compared, so wrapping
-        // back to one costs nothing.
-        nextId = nextId == UInt32.max ? 1 : nextId + 1
-        return id
-    }
-}
-
-private let defaultOperationIds = DefaultOperationIds()
-
 /// Adapter that bridges the public `ChatHostBridge` to the generated UniFFI
 /// `NativeChatCallbacks` protocol.
 private final class ChatCallbackAdapter: NativeChatCallbacks, @unchecked Sendable {
@@ -802,10 +1023,11 @@ private final class ChatCallbackAdapter: NativeChatCallbacks, @unchecked Sendabl
     func createRoom(
         roomId: String,
         name: String,
-        icon: String
+        icon: ImageSource?,
+        config: ChatRoomConfig
     ) async throws -> ChatRoomRegistrationStatus {
-        try await withHostRejection {
-            try await bridge.createRoom(roomId: roomId, name: name, icon: icon)
+        try await withRoomRejection {
+            try await bridge.createRoom(roomId: roomId, name: name, icon: icon, config: config)
         }
     }
 
@@ -834,6 +1056,47 @@ private final class ChatCallbackAdapter: NativeChatCallbacks, @unchecked Sendabl
     func listRooms() async throws -> [ChatRoom] {
         try await withHostRejection { try await bridge.listRooms() }
     }
+
+    func room(roomId: String) async throws -> ChatRoomState {
+        try await withHostRejection { try await bridge.room(roomId: roomId) }
+    }
+
+    func setRoomMetadata(roomId: String, metadata: ChatRoomMetadata) async throws -> ChatRoomChangeOutcome {
+        try await withHostRejection {
+            try await bridge.setRoomMetadata(roomId: roomId, metadata: metadata)
+        }
+    }
+
+    func setRoomPreview(roomId: String, preview: ChatRoomPreview) async throws -> ChatRoomChangeOutcome {
+        try await withHostRejection {
+            try await bridge.setRoomPreview(roomId: roomId, preview: preview)
+        }
+    }
+
+    func deleteRoom(roomId: String) async throws -> ChatRoomChangeOutcome {
+        try await withHostRejection { try await bridge.deleteRoom(roomId: roomId) }
+    }
+
+    func updateFeed(roomId: String, update: ChatFeedUpdate, persist: Bool) async throws -> ChatFeedOutcome {
+        try await withHostRejection {
+            try await bridge.updateFeed(roomId: roomId, update: update, persist: persist)
+        }
+    }
+
+    /// Pass a ``HostChatCreateRoomError`` to the product as it is, and any
+    /// other error as ``HostChatCreateRoomError/Unknown(reason:)``. A
+    /// ``HostRejection`` keeps the reason that the host wrote.
+    private func withRoomRejection<T>(_ operation: () async throws -> T) async throws -> T {
+        do {
+            return try await operation()
+        } catch let refusal as HostChatCreateRoomError {
+            throw refusal
+        } catch HostRejection.Rejected(let reason) {
+            throw HostChatCreateRoomError.Unknown(reason: reason)
+        } catch {
+            throw HostChatCreateRoomError.Unknown(reason: hostRejectionReason(error))
+        }
+    }
 }
 
 /// Adapter that bridges the public `GameHostBridge` to the generated UniFFI
@@ -845,7 +1108,7 @@ private final class GameCallbackAdapter: NativeGameCallbacks, @unchecked Sendabl
         self.bridge = bridge
     }
 
-    func scheduleReminder(startsAt: UInt64) async throws {
+    func scheduleReminder(startsAt: UInt64) async throws -> HostRemindNextGameResponse {
         try await withHostRejection { try await bridge.scheduleReminder(startsAt: startsAt) }
     }
 
@@ -1057,9 +1320,13 @@ private final class BalanceCallbackAdapter: NativeBalanceCallbacks, @unchecked S
 /// leak into consumers.
 private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
     private let bridge: HostBridge
+    private let coreStorage: HostCoreStorageBackend
+    private let coreGroup: UUID
 
-    init(bridge: HostBridge) {
+    init(bridge: HostBridge, coreGroup: UUID) {
         self.bridge = bridge
+        self.coreStorage = bridge.coreStorage
+        self.coreGroup = coreGroup
     }
 
     func onCoreLog(marker: String, detail: String) {
@@ -1174,15 +1441,15 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
         }
     }
 
-    func setExpandedCardFaceShown(shown: Bool) async throws -> ExpandedCardFaceOutcome {
+    func setExpandedCardCovered(covered: Bool) async throws -> ExpandedCardCoverOutcome {
         try await withHostRejection {
-            try await bridge.setExpandedCardFaceShown(shown: shown)
+            try await bridge.setExpandedCardCovered(covered: covered)
         }
     }
 
-    func setExpandedCardBackShown(shown: Bool) async throws -> ExpandedCardTurnOutcome {
+    func turnExpandedCard(side: PocketCardSide) async throws -> ExpandedCardTurnOutcome {
         try await withHostRejection {
-            try await bridge.setExpandedCardBackShown(shown: shown)
+            try await bridge.turnExpandedCard(side: side)
         }
     }
 
@@ -1212,20 +1479,44 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
 
     func coreStorageRead(key: Data) throws -> Data? {
         try withHostRejection {
-            try bridge.coreStorage.read(key: key)
+            try CoreStorageCoordinator.shared.transaction(store: coreStorage.storageIdentifier, key: key) {
+                try coreStorage.read(key: key)
+            }
         }
     }
 
     func coreStorageWrite(key: Data, value: Data) throws {
         try withHostRejection {
-            try bridge.coreStorage.write(key: key, value: value)
+            try CoreStorageCoordinator.shared.transaction(store: coreStorage.storageIdentifier, key: key) {
+                try coreStorage.write(key: key, value: value)
+            }
         }
     }
 
     func coreStorageClear(key: Data) throws {
         try withHostRejection {
-            try bridge.coreStorage.clear(key: key)
+            try CoreStorageCoordinator.shared.transaction(store: coreStorage.storageIdentifier, key: key) {
+                try coreStorage.clear(key: key)
+            }
         }
+    }
+
+    func compareExchangeCoreStorage(
+        key: Data, expected: Data?, replacement: Data, notifyOnSuccess: Bool
+    ) async throws -> Bool {
+        try await withHostRejection {
+            try CoreStorageCoordinator.shared.transaction(store: coreStorage.storageIdentifier, key: key) {
+                guard try coreStorage.read(key: key) == expected else { return false }
+                try coreStorage.write(key: key, value: replacement)
+                if notifyOnSuccess { coreStorageChanged(key: key) }
+                return true
+            }
+        }
+    }
+
+    func coreStorageChanged(key: Data) {
+        CoreStorageCoordinator.shared.changed(key: key, store: coreStorage.storageIdentifier,
+            origin: coreGroup, bridge: bridge)
     }
 
     func chainConnect(genesisHash: Data) throws -> UInt32? {
@@ -1382,18 +1673,6 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
         }
     }
 
-    func beginOperation(productId: ProductId, label: String) async throws -> UInt32 {
-        try await withHostRejection {
-            try await bridge.beginOperation(productId: productId, label: label)
-        }
-    }
-
-    func endOperation(productId: ProductId, id: UInt32) async throws {
-        try await withHostRejection {
-            try await bridge.endOperation(productId: productId, id: id)
-        }
-    }
-
     private func withNavigationRejection<T>(_ operation: () throws -> T) throws -> T {
         do {
             return try operation()
@@ -1439,6 +1718,7 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     private var paymentsRetainer: NativePaymentCallbacks?
     private var balanceRetainer: NativeBalanceCallbacks?
     private var scannerRetainer: NativeScannerCallbacks?
+    private let coreGroup = UUID()
 
     /// Register native custody once; nil selects the built-in Rust wallet.
     public convenience init(
@@ -1460,7 +1740,7 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         nativeWallet: NativeCoinageHost? = nil,
         notificationCenter: NotificationCenter
     ) throws {
-        let adapter = HostCallbackAdapter(bridge: bridge)
+        let adapter = HostCallbackAdapter(bridge: bridge, coreGroup: coreGroup)
         callbackRetainer = adapter
         let walletAdapter = nativeWallet.map { NativeCoinageCallbackAdapter(bridge: $0) }
         nativeWalletRetainer = walletAdapter
@@ -1501,6 +1781,11 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         return inner.setContactsCallbacks(callbacks: adapter)
     }
 
+    /// Invalidate previously resolved handles and placements when a contact changes.
+    public func notifyContactsChanged() {
+        inner.notifyContactsChanged()
+    }
+
     /// Install the host's scanner before opening any product execution.
     /// Set-once: answers whether this call installed it.
     @discardableResult
@@ -1508,13 +1793,6 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         let adapter = ScannerCallbackAdapter(bridge: scanner)
         scannerRetainer = adapter
         return inner.setScannerCallbacks(callbacks: adapter)
-    }
-
-    /// Tell the core the host's contacts changed. Call it whenever a contact
-    /// is removed or blocked, so a contact handle the core cached stops
-    /// resolving.
-    public func notifyContactsChanged() {
-        inner.notifyContactsChanged()
     }
 
     /// Install the host's funding overlay, which every funding session is
@@ -1743,22 +2021,28 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         bridge: HostBridge,
         configuration: ProductExecutionConfig,
         chat: ChatHostBridge? = nil,
-        game: GameHostBridge? = nil
+        game: GameHostBridge? = nil,
+        media: NativeMediaCallbacks? = nil
     ) throws -> TrUAPIProductExecution {
-        let adapter = HostCallbackAdapter(bridge: bridge)
+        let adapter = HostCallbackAdapter(bridge: bridge, coreGroup: coreGroup)
         let chatAdapter = chat.map { ChatCallbackAdapter(bridge: $0) }
         let gameAdapter = game.map { GameCallbackAdapter(bridge: $0) }
         let execution = try inner.openProductExecution(
             callbacks: adapter,
             chatCallbacks: chatAdapter,
             gameCallbacks: gameAdapter,
+            mediaCallbacks: media,
             executionConfig: configuration
         )
         return TrUAPIProductExecution(
             inner: execution,
             callbackRetainer: adapter,
             chatRetainer: chatAdapter,
-            gameRetainer: gameAdapter
+            gameRetainer: gameAdapter,
+            mediaRetainer: media,
+            coreGroup: coreGroup,
+            storageIdentifier: bridge.coreStorage.storageIdentifier,
+            productId: configuration.productId
         )
     }
 
@@ -1874,19 +2158,17 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         try await inner.receivingMarkTransportChanged(productId: productId)
     }
 
-    /// Take one reference on the product's worker for a modality holder that
-    /// is on screen or in flight. The first one reports `.start` to
-    /// ``HostBridge/requestWorkerTransition(productId:transition:)``, which is
-    /// where the host starts the worker. Pair every call with one
-    /// ``releaseWorker(productId:)``.
-    public func acquireWorker(productId: ProductId) {
-        inner.acquireWorker(productId: productId)
+    /// Refresh persisted policy in this shared core without prompting or writing.
+    public func refreshPermissionAuthorization(
+        productId: ProductId, request: PermissionAuthorizationRequest
+    ) async throws {
+        try await inner.refreshPermissionAuthorization(productId: productId, request: request)
     }
 
-    /// Release one reference. The last one reports `.stop`, after which the
-    /// host may stop the worker. Releasing with none held is a no-op.
-    public func releaseWorker(productId: ProductId) {
-        inner.releaseWorker(productId: productId)
+    /// Take one reference on the worker until this consumer releases its claim.
+    /// A claim under an id the stack does not serve holds nothing.
+    public func claimWorker(productId: ProductId) -> NativeWorkerClaim {
+        inner.claimWorker(productId: productId)
     }
 
     /// Report that the product's worker stopped without the host asking, as
@@ -2008,6 +2290,14 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         observedStream(PocketCardsStreamObserver.init(continuation:)) { observer in
             inner.observePocketCards(observer: observer)
         }
+    }
+
+    /// Keeps `text` on the device as a material and returns its 32-byte ID, for
+    /// resolutions started afterwards to draw without Bulletin. Keep it before
+    /// anything resolves the material: a resolution already waiting on Bulletin
+    /// for it does not get the kept text. Throws `NativeKeepMaterialError`.
+    public func keepMaterial(text: Data) async throws -> Bytes32 {
+        try await inner.keepMaterial(text: text)
     }
 
     /// The materials of `tree`, a saved face or a preview, in `context`: for each
@@ -2183,7 +2473,7 @@ public protocol TrUAPIProductExecutionProtocol: AnyObject, Sendable {
     func setPermissionAuthorizationStatus(
         request: PermissionAuthorizationRequest,
         status: PermissionAuthorizationStatus
-    ) throws
+    ) async throws
     func notifyThemeChanged(theme: HostThemeSubscribeItem)
     func notifyLocaleChanged(locale: HostLocaleSubscribeItem)
     func notifyStorageChanged(key: String, value: Data?)
@@ -2201,12 +2491,19 @@ public final class TrUAPIProductExecution: TrUAPIProductExecutionProtocol, @unch
     private let chatRetainer: NativeChatCallbacks?
     private let localeObservers: [NSObjectProtocol]
     private let gameRetainer: NativeGameCallbacks?
+    private let mediaRetainer: NativeMediaCallbacks?
+    fileprivate let registrationId = UUID()
+    private let coreGroup: UUID
 
     fileprivate init(
         inner: NativeProductExecution,
         callbackRetainer: HostCallbacks,
         chatRetainer: NativeChatCallbacks?,
-        gameRetainer: NativeGameCallbacks?
+        gameRetainer: NativeGameCallbacks?,
+        mediaRetainer: NativeMediaCallbacks?,
+        coreGroup: UUID,
+        storageIdentifier: String,
+        productId: ProductId
     ) {
         self.inner = inner
         self.callbackRetainer = callbackRetainer
@@ -2221,10 +2518,15 @@ public final class TrUAPIProductExecution: TrUAPIProductExecutionProtocol, @unch
             }
         }
         self.gameRetainer = gameRetainer
+        self.mediaRetainer = mediaRetainer
+        self.coreGroup = coreGroup
+        CoreStorageCoordinator.shared.register(self, id: registrationId, group: coreGroup,
+            store: storageIdentifier, productId: productId)
     }
 
     deinit {
         localeObservers.forEach(NotificationCenter.default.removeObserver)
+        CoreStorageCoordinator.shared.unregister(id: registrationId, group: coreGroup)
         inner.shutdown()
     }
 
@@ -2242,6 +2544,7 @@ public final class TrUAPIProductExecution: TrUAPIProductExecutionProtocol, @unch
 
     public func close() {
         localeObservers.forEach(NotificationCenter.default.removeObserver)
+        CoreStorageCoordinator.shared.unregister(id: registrationId, group: coreGroup)
         inner.shutdown()
     }
 
@@ -2282,11 +2585,27 @@ public final class TrUAPIProductExecution: TrUAPIProductExecutionProtocol, @unch
         try await inner.authorizeDevicePermission(request: request)
     }
 
+    /// The current exact Calling scope, derived by the core from its authority.
+    public func callingPermissionAuthorizationRequest() async throws -> PermissionAuthorizationRequest {
+        try await inner.callingPermissionAuthorizationRequest()
+    }
+
+    /// Updates the product decision and awaits deferred refresh outside the core gate.
     public func setPermissionAuthorizationStatus(
         request: PermissionAuthorizationRequest,
         status: PermissionAuthorizationStatus
-    ) throws {
+    ) async throws {
         try inner.setPermissionAuthorizationStatus(request: request, status: status)
+        // Only await fanout after the native setter has released its core gate.
+        if CoreStorageCoordinator.isMediaPermission(request),
+           let refresh = CoreStorageCoordinator.shared.pendingRefresh(group: coreGroup) {
+            try await refresh.value
+        }
+    }
+
+    /// Re-read persisted policy without a prompt, a write, or an OS query.
+    public func refreshPermissionAuthorization(request: PermissionAuthorizationRequest) async throws {
+        try await inner.refreshPermissionAuthorization(request: request)
     }
 
     public func notifyThemeChanged(theme: HostThemeSubscribeItem) {

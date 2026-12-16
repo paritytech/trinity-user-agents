@@ -60,13 +60,11 @@ fn a_refused_follow_is_asked_again_after_each_pause_until_they_run_out() {
 	}
 
 	let error = read.join().unwrap().expect_err("no follow is accepted");
-	assert!(
-		matches!(
-			*error,
-			OnlineClientAtBlockError::CannotGetCurrentBlock {
-				reason: BackendError::Rpc(SubxtRpcError::SubscriptionDropped)
-			}
-		),
+	std::assert_matches!(
+		*error,
+		OnlineClientAtBlockError::CannotGetCurrentBlock {
+			reason: BackendError::Rpc(SubxtRpcError::SubscriptionDropped)
+		},
 		"{error}"
 	);
 	assert_eq!(

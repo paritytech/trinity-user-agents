@@ -1,5 +1,9 @@
 //! Product account policy and retained grants, independent of account-holder transport.
 
+mod media;
+
+pub use media::MediaAccounts;
+
 use super::{
 	ProductConnection,
 	allowances::{AllowanceResource, current_unix_secs},
@@ -13,7 +17,10 @@ use super::{
 	},
 	host_grants::{HostGrantGuard, HostGrantStore},
 	product_consent::ProductConsent,
+	product_manifest::product_brand,
+	review_content::{ProductCallDescription, content_review},
 	ring_vrf_registry::{RingVrfRegistryStore, apply_ring_vrf_disclosure},
+	served::Served,
 	services::RuntimeServices,
 	signing_host::ring_vrf::{MemberCandidate, RingResolver, context_bytes, create_proof},
 	statement_allowance, vrf,
@@ -21,7 +28,10 @@ use super::{
 use crate::{
 	host_internal::{
 		extrinsic::{Sr25519Signer, build_signed_transaction, local_transaction_metadata},
-		sso_messages::{OnExistingAllowancePolicy, RingVrfError},
+		sso_messages::{
+			HonourError, HonourOperation, HonourStatusQuery, HonourStatusResponse,
+			OnExistingAllowancePolicy, RingVrfError,
+		},
 		transaction::sign_extrinsic_payload,
 	},
 	host_logic::{
@@ -34,15 +44,16 @@ use crate::{
 		session::SessionInfo,
 	},
 	platform::{
-		CrossProductSignatureKind, PermissionAuthorizationStatus, ProductContext, ProductId,
-		ProductSubtreeReview, ResourceAllocationReview, SignVrfReview,
-		StatementStoreProductSignReview, UserConfirmationReview,
+		ConfirmationOrigin, ConfirmationRequester, CrossProductSignatureKind,
+		PermissionAuthorizationStatus, ProductContext, ProductId, ProductSubtreeReview,
+		ResourceAllocationReview, SignVrfReview, StatementStoreProductSignReview,
+		UserConfirmationReview,
 	},
 };
 use core::time::Duration;
-use futures::{FutureExt, StreamExt, pin_mut};
+use futures::{FutureExt, StreamExt, channel::oneshot, future::BoxFuture, pin_mut};
 use std::sync::Arc;
-use truapi::{CallContext, CancellationReason, latest as api};
+use truapi::{CallContext, CancellationReason, CancellationToken, latest as api};
 use zeroize::Zeroizing;
 
 /// Receives, retains and uses product grants from one selected account holder.
@@ -50,7 +61,9 @@ use zeroize::Zeroizing;
 /// A host role builds one and shares it with every product connection. Each
 /// product call is bound to the calling product and to the session it started
 /// under, and a signing, transaction, VRF or allocation request is confirmed
-/// with the user before the account holder acts on it. Kept grants are read
+/// with the user before the account holder acts on it. Accounts, keys and
+/// contexts a request names arrive [`Served`], so nothing is resolved for a
+/// product the stack does not serve. Kept grants are read
 /// under a revision that a product reset, a lock or a session change advances;
 /// grant work that began before the change fails `Disconnected`. A kept
 /// signing key is fenced on its own product instead, so resetting one product
@@ -77,10 +90,9 @@ pub struct HostAccounts<H: AccountHolder> {
 impl<H: AccountHolder> HostAccounts<H> {
 	/// Compose one host's policy with its account holder and grant store.
 	///
-	/// `grants` keeps grants as [`AccountHolder::GRANT_KEEPING`] says, for the
-	/// session `holder` selects. Kept keys read their rings through
-	/// `ring_resolver`. A holder that reads rings itself, as the wallet does,
-	/// should read them through the same one.
+	/// `grants` keeps grants for the session and retention policy of `holder`.
+	/// Kept keys read their rings through `ring_resolver`. A holder that reads
+	/// rings itself, as the wallet does, should read them through the same one.
 	pub fn new(
 		services: Arc<RuntimeServices>,
 		holder: Arc<H>,
@@ -314,7 +326,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 		&self,
 		cx: &CallContext,
 		connection: &ProductConnection,
-		account: api::ProductAccountId,
+		account: Served<api::ProductAccountId>,
 	) -> Result<[u8; 32], AuthorityError> {
 		let session = self.current_session().ok_or(AuthorityError::Disconnected)?;
 		let product = &connection.product;
@@ -359,7 +371,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 		cx: &CallContext,
 		session: &AuthoritySession,
 		product: &ProductContext,
-		account: &api::ProductAccountId,
+		account: &Served<api::ProductAccountId>,
 	) -> Result<[u8; 32], AuthorityError> {
 		let subtree = self
 			.resolve_product_subtree(session, cx, product, &account.dot_ns_identifier, None)
@@ -417,6 +429,9 @@ impl<H: AccountHolder> HostAccounts<H> {
 	/// When the holder has to ask for it, the user first approves the review
 	/// in `confirm` on its connection; a kept subtree, or one the holder
 	/// derives itself, needs no review.
+	///
+	/// A product the stack does not serve is refused before the kept grants
+	/// are read, which can hold a subtree under any product id.
 	async fn resolve_product_subtree(
 		&self,
 		session: &AuthoritySession,
@@ -425,6 +440,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 		product_id: &ProductId,
 		confirm: Option<(&ProductConnection, UserConfirmationReview)>,
 	) -> Result<[u8; 32], AuthorityError> {
+		self.services.stack().require_served(product_id)?;
 		let (current, revision) = self.grant_session(session)?;
 		// Both lookups wait on host callbacks, so the call's deadline bounds them:
 		// a host whose storage never answers must not park the request
@@ -633,6 +649,24 @@ impl<H: AccountHolder> HostAccounts<H> {
 		session: &AuthoritySession,
 		product: &ProductContext,
 	) -> Result<StatementStoreAllowanceKey, AuthorityError> {
+		if let Some(key) = self.kept_statement_store_allowance_key(session, product).await? {
+			return Ok(key);
+		}
+		self.issue_statement_store_allowance_key(
+			cx,
+			session,
+			product,
+			OnExistingAllowancePolicy::Ignore,
+		)
+		.await
+	}
+
+	/// The product's kept Statement Store key for this allowance period.
+	async fn kept_statement_store_allowance_key(
+		&self,
+		session: &AuthoritySession,
+		product: &ProductContext,
+	) -> Result<Option<StatementStoreAllowanceKey>, AuthorityError> {
 		let (current, revision) = self.grant_session(session)?;
 		#[cfg(feature = "test-host")]
 		self.resource_controls
@@ -656,15 +690,28 @@ impl<H: AccountHolder> HostAccounts<H> {
 				None => true,
 			};
 			if current_period {
-				return Ok(key);
+				return Ok(Some(key));
 			}
 		}
+		Ok(None)
+	}
+
+	async fn issue_statement_store_allowance_key(
+		&self,
+		cx: &CallContext,
+		session: &AuthoritySession,
+		product: &ProductContext,
+		policy: OnExistingAllowancePolicy,
+	) -> Result<StatementStoreAllowanceKey, AuthorityError> {
+		#[cfg(feature = "test-host")]
+		self.resource_controls
+			.refuse_withheld(&api::AllocatableResource::StatementStoreAllowance)?;
 		self.issue_allowance(
 			cx,
 			session,
 			product,
 			AllowanceResource::StatementStore,
-			OnExistingAllowancePolicy::Ignore,
+			policy,
 			|allowance| match allowance {
 				Allowance::StatementStore { key, .. } => Some(key.clone()),
 				Allowance::Bulletin(_) => None,
@@ -778,12 +825,17 @@ impl<H: AccountHolder> HostAccounts<H> {
 	}
 
 	/// Derive entropy scoped to `product_id` under the selected session.
+	///
+	/// Fails for an id the stack does not serve. A pairing host derives the
+	/// entropy from the session's entropy source without asking the wallet,
+	/// so the wallet's own check does not cover it.
 	pub fn derive_entropy(
 		&self,
 		session: &AuthoritySession,
 		product_id: &ProductId,
 		context: &[u8],
 	) -> Result<[u8; 32], AuthorityError> {
+		self.services.stack().require_served(product_id)?;
 		self.holder.derive_entropy(session, product_id, context)
 	}
 
@@ -833,6 +885,45 @@ impl<H: AccountHolder> HostAccounts<H> {
 	) -> Result<(), AuthorityError> {
 		self.holder.require_current_session(session)?;
 		self.consent.review_signature(cx, connection, kind, owner, review).await
+	}
+
+	/// Confirm a call `connection`'s product hands over for `origin`, as a
+	/// transaction signed with that account. The product's own account needs
+	/// no prompt. The user confirms another product's account once per
+	/// execution.
+	pub async fn confirm_product_call(
+		&self,
+		session: &AuthoritySession,
+		cx: &CallContext,
+		connection: &ProductConnection,
+		origin: &api::ProductAccountId,
+		call: &ProductCallDescription<'_>,
+	) -> Result<(), AuthorityError> {
+		let requester = self.confirmation_requester(cx, &connection.product.product_id).await?;
+		let confirmation_origin = ConfirmationOrigin::ProductAccount(origin.clone());
+		let review = content_review(requester, confirmation_origin, call);
+		let owner = &origin.dot_ns_identifier;
+		let kind = CrossProductSignatureKind::Transaction;
+		self.confirm_signature(cx, session, connection, kind, owner, review).await
+	}
+
+	/// `product_id` with the brand its root manifest gives it. A manifest
+	/// that cannot be read leaves the brand out, and the host shows the id.
+	/// Fails only when the caller withdraws the request during the read.
+	async fn confirmation_requester(
+		&self,
+		cx: &CallContext,
+		product_id: &ProductId,
+	) -> Result<ConfirmationRequester, AuthorityError> {
+		let read = product_brand(&self.services, self.services.platform.as_ref(), product_id);
+		let brand = super::until_cancelled(cx, read)
+			.await?
+			.inspect_err(
+				|reason| tracing::warn!(%product_id, %reason, "the asking product's brand is unknown"),
+			)
+			.ok()
+			.flatten();
+		Ok(ConfirmationRequester { product_id: product_id.clone(), brand })
 	}
 
 	/// The kept AutoSigning key that serves `account` for `product`.
@@ -919,7 +1010,9 @@ impl<H: AccountHolder> HostAccounts<H> {
 		let product = &connection.product;
 		let account = match &request {
 			SignRawAuthorityRequest::Product(payload) => Some(&payload.account),
-			SignRawAuthorityRequest::LegacyAccount { product_account, .. } => Some(product_account),
+			SignRawAuthorityRequest::LegacyAccount { product_account, .. } => {
+				Some(&**product_account)
+			},
 			SignRawAuthorityRequest::IdentityAccount { .. } => None,
 		};
 		// The unwatermarked API is never grant-covered, so a local signature
@@ -991,9 +1084,6 @@ impl<H: AccountHolder> HostAccounts<H> {
 		if let CreateTransactionAuthorityRequest::Product(payload) = &request &&
 			let Some(kept) = self.kept_signing_key(session, product, &payload.signer).await?
 		{
-			if !payload.contacts.is_empty() {
-				self.confirm(cx, session, connection, request.review(&caller)).await?;
-			}
 			let cx = super::remote_authority_context(cx);
 			return super::remote_authority_call(&cx, async {
 				// A payload this host cannot assemble is an error, not a
@@ -1020,7 +1110,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 		}
 		let review = request.review(&caller);
 		match &request {
-			CreateTransactionAuthorityRequest::Product(payload) if payload.contacts.is_empty() => {
+			CreateTransactionAuthorityRequest::Product(payload) => {
 				self.confirm_signature(
 					cx,
 					session,
@@ -1048,7 +1138,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 		session: &AuthoritySession,
 		cx: &CallContext,
 		connection: &ProductConnection,
-		request: api::HostAccountSignVrfRequest,
+		request: Served<api::HostAccountSignVrfRequest>,
 	) -> Result<api::VrfSignature, AuthorityError> {
 		let product = &connection.product;
 		if let Some(kept) = self.kept_signing_key(session, product, &request.account).await? {
@@ -1070,13 +1160,14 @@ impl<H: AccountHolder> HostAccounts<H> {
 		}
 		let review = UserConfirmationReview::SignVrf(SignVrfReview {
 			calling_product_id: product.product_id.clone(),
-			request: request.clone(),
+			request: api::HostAccountSignVrfRequest::clone(&request),
 		});
 		self.confirm(cx, session, connection, review).await?;
 		let cx = super::remote_authority_context(cx);
 		super::remote_authority_call(
 			&cx,
-			self.holder.sign_vrf(local_invocation(&cx, session, product), request),
+			self.holder
+				.sign_vrf(local_invocation(&cx, session, product), request.into_inner()),
 		)
 		.await
 	}
@@ -1088,7 +1179,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 		session: &AuthoritySession,
 		cx: &CallContext,
 		connection: &ProductConnection,
-		account: api::ProductAccountId,
+		account: Served<api::ProductAccountId>,
 		payload: Vec<u8>,
 	) -> Result<[u8; 64], AuthorityError> {
 		let product = &connection.product;
@@ -1107,7 +1198,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 		let review =
 			UserConfirmationReview::StatementStoreProductSign(StatementStoreProductSignReview {
 				calling_product_id: Some(product.product_id.clone()),
-				account: account.clone(),
+				account: api::ProductAccountId::clone(&account),
 				payload: payload.clone(),
 			});
 		self.confirm_signature(
@@ -1124,7 +1215,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 			&cx,
 			self.holder.sign_statement_store_product_payload(
 				local_invocation(&cx, session, product),
-				account,
+				account.into_inner(),
 				payload,
 			),
 		)
@@ -1231,7 +1322,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 		session: &AuthoritySession,
 		cx: &CallContext,
 		product: &ProductContext,
-		request: api::HostAccountGetAliasRequest,
+		request: Served<api::HostAccountGetAliasRequest>,
 	) -> Result<api::ContextualAlias, RingVrfError> {
 		let revision = self.grants.lifecycle().revision();
 		let cx = &super::remote_authority_context(cx);
@@ -1258,6 +1349,77 @@ impl<H: AccountHolder> HostAccounts<H> {
 		.await
 	}
 
+	/// Submit the user's Honour vote or clear through the holder. A local
+	/// holder shows the sheet here; a paired one shows it on the device with
+	/// the key. Once the user confirms, the host still submits the vote or
+	/// clear when the product cancels the call or its deadline passes.
+	pub async fn honour(
+		self: &Arc<Self>,
+		session: &AuthoritySession,
+		cx: &CallContext,
+		connection: &Arc<ProductConnection>,
+		operation: HonourOperation,
+	) -> Result<(), HonourError> {
+		// The call cancels at its own deadline instead of timing out: a paired
+		// host withdraws a request from the phone only on a cancel, and a vote
+		// the product saw fail must not be cast from a sheet left open.
+		let timeout = cx.timeout().unwrap_or(super::HONOUR_REMOTE_AUTHORITY_RESPONSE_TIMEOUT);
+		let cx = CallContext::with_parts(cx.request_id().to_owned(), cx.cancel().clone());
+		if let Some(reason) = cx.cancel().reason() {
+			return Err(super::authority_cancellation_error(&cx, reason).into());
+		}
+		let (accounts, connection, session, task_cx) =
+			(self.clone(), connection.clone(), session.clone(), cx.clone());
+		let (sender, outcome) = oneshot::channel();
+		// A cancel ends only this call's wait for the task. The prompt shares
+		// the cancel token, so a cancel before the user confirms still ends it.
+		self.services.spawner.spawn(async move {
+			let prompt = |review| -> BoxFuture<'_, Result<(), AuthorityError>> {
+				Box::pin(accounts.confirm(&task_cx, &session, &connection, review))
+			};
+			let invocation = local_invocation(&task_cx, &session, &connection.product);
+			let result = accounts.holder.honour(invocation, operation, &prompt).await;
+			if let Err(Err(error)) = sender.send(result) {
+				tracing::warn!(%error, "Honour vote or clear failed after its product stopped waiting");
+			}
+		});
+		let outcome = outcome.map(|outcome| {
+			outcome.unwrap_or_else(|_| {
+				Err(HonourError::HostFailure { reason: "the Honour task stopped".to_owned() })
+			})
+		});
+		// A closing product drops this call without a cancel, which would leave
+		// its sheet open and every later vote waiting behind it.
+		let mut cancellation_guard = CancellationGuard(Some(cx.cancel().clone()));
+		let call = super::remote_authority_call(&cx, outcome).fuse();
+		let deadline = futures_timer::Delay::new(timeout).fuse();
+		pin_mut!(call, deadline);
+		let result = futures::select! {
+			result = call => result,
+			() = deadline => {
+				cx.cancel().cancel();
+				let reason = CancellationReason::TimedOut { timeout };
+				Err(super::authority_cancellation_error(&cx, reason).into())
+			}
+		};
+		cancellation_guard.0 = None;
+		result
+	}
+
+	/// The status of the product's latest Honour vote or clear on a subject.
+	/// A paired holder starts its deadline for the phone's answer only once
+	/// no vote or clear of its own waits on the phone.
+	pub async fn honour_status(
+		&self,
+		session: &AuthoritySession,
+		cx: &CallContext,
+		connection: &ProductConnection,
+		query: HonourStatusQuery,
+	) -> HonourStatusResponse {
+		let invocation = local_invocation(cx, session, &connection.product);
+		self.holder.honour_status(invocation, query).await
+	}
+
 	/// Create a ring proof with a kept key, or ask the holder.
 	///
 	/// The manifest check runs before the account-holder deadline, so a lookup
@@ -1267,13 +1429,13 @@ impl<H: AccountHolder> HostAccounts<H> {
 		session: &AuthoritySession,
 		cx: &CallContext,
 		product: &ProductContext,
-		request: api::HostAccountCreateProofRequest,
+		request: Served<api::HostAccountCreateProofRequest>,
 	) -> Result<api::HostAccountCreateProofResponse, RingVrfError> {
 		let revision = self.grants.lifecycle().revision();
 		let cx = &super::remote_authority_context(cx);
 		// Only the reserved Lite handle skips the manifest check here. The holder
 		// still requires a migrated registry key, own context and consent.
-		if is_legacy_lite_handle(&request.key_handle) {
+		if is_legacy_lite_handle(&request.key_handle, self.services.stack().tld()) {
 			return super::remote_authority_call(cx, async {
 				self.holder.create_proof(local_invocation(cx, session, product), request).await
 			})
@@ -1357,7 +1519,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 		session: &AuthoritySession,
 		cx: &CallContext,
 		product: &ProductContext,
-		request: api::HostAccountListRingVrfKeysRequest,
+		request: Served<api::HostAccountListRingVrfKeysRequest>,
 	) -> Result<Vec<api::RegisteredRingVrfKey>, RingVrfError> {
 		let cx = &super::remote_authority_context(cx);
 		super::remote_authority_call(cx, async {
@@ -1388,7 +1550,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 		session: &AuthoritySession,
 		cx: &CallContext,
 		product: &ProductContext,
-		request: api::HostAccountRingVrfSignRequest,
+		request: Served<api::HostAccountRingVrfSignRequest>,
 	) -> Result<Vec<u8>, RingVrfError> {
 		let revision = self.grants.lifecycle().revision();
 		let cx = &super::remote_authority_context(cx);
@@ -1451,12 +1613,21 @@ fn local_invocation<'a>(
 
 /// Whether `handle` is the reserved Lite personhood key, index 1 of the
 /// personhood product on a dotNS network, which predates manifest grants.
-fn is_legacy_lite_handle(handle: &api::ProductAccountId) -> bool {
+fn is_legacy_lite_handle(handle: &api::ProductAccountId, tld: &str) -> bool {
 	handle.derivation_index == api::DerivationIndex::Index(1) &&
-		crate::platform::DOTNS_TLDS.iter().any(|tld| {
-			handle.dot_ns_identifier ==
-				crate::host_logic::product_account::personhood_product_id(tld)
-		})
+		handle.dot_ns_identifier ==
+			crate::host_logic::product_account::personhood_product_id(tld)
+}
+
+/// Cancels its token when dropped while it still contains one.
+struct CancellationGuard(Option<CancellationToken>);
+
+impl Drop for CancellationGuard {
+	fn drop(&mut self) {
+		if let Some(token) = self.0.take() {
+			token.cancel();
+		}
+	}
 }
 
 #[cfg(test)]

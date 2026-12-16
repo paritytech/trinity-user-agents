@@ -49,6 +49,9 @@ use crate::{
 /// auth handshake itself ([`backend_token`]).
 pub const IDENTITY_BACKEND_TOKEN_ENV: &str = "HOST_CLI_IDENTITY_BACKEND_TOKEN";
 
+/// Budget for each identity backend request.
+const BACKEND_TIMEOUT: Duration = Duration::from_secs(30);
+
 #[derive(derive_more::Display, derive_more::Error, derive_more::From, Debug)]
 #[display("backend auth identity derivation failed")]
 struct BackendIdentityDerivationError(ProductAccountError);
@@ -316,7 +319,7 @@ pub async fn lite_username_available(
 	username_base: &str,
 ) -> Result<bool> {
 	let backend_base = network.identity_backend();
-	let client = reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?;
+	let client = reqwest::Client::builder().timeout(BACKEND_TIMEOUT).build()?;
 	let url = format!("{backend_base}/usernames/available");
 	let body = json!({ "usernames": [username_base] });
 	let response = send_with_backend_auth(
@@ -349,7 +352,7 @@ fn availability_status<'a>(body: &'a Value, username_base: &str) -> Option<&'a s
 /// chain, including its discriminator.
 pub async fn attest(config: &AttestConfig<'_>) -> Result<String> {
 	let backend_base = config.network.identity_backend();
-	let client = reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?;
+	let client = reqwest::Client::builder().timeout(BACKEND_TIMEOUT).build()?;
 
 	let mut reader = AssetHubReader::connect(config.network).await?;
 	// Timestamping the reservation signature with Asset Hub chain time. The
@@ -358,8 +361,9 @@ pub async fn attest(config: &AttestConfig<'_>) -> Result<String> {
 
 	// A reserved base name that is already registered can never be claimed,
 	// yet the reservation would hold that stem's queue for the whole
-	// reservation window; neither the backend nor the gateway checks it. Ask
-	// the registrar first.
+	// reservation window; neither the backend nor the gateway checks it. From
+	// dotNS 2.0.1 the gateway refuses a granted name, failing the whole
+	// attestation. Ask dotNS first.
 	if let Some(reserved) = config.reserved_username.as_deref() {
 		if !is_registrable_full_label(reserved) {
 			bail!(
@@ -370,8 +374,8 @@ pub async fn attest(config: &AttestConfig<'_>) -> Result<String> {
 		}
 		if !reader.label_available(reserved).await? {
 			bail!(
-				"reserved username {reserved:?} is already registered on dotNS; a reservation \
-                 for it could never be claimed and would lock the stem's reservation queue"
+				"reserved username {reserved:?} is already registered on dotNS or held by a \
+                 governance grant, so a reservation for it cannot be claimed"
 			);
 		}
 	}
@@ -470,12 +474,27 @@ struct UsernameSearchPage {
 	next_cursor: Option<String>,
 }
 
+/// One row of the identity backend's username search: a username, the account it
+/// was requested for, and its registration status.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct UsernameSearchItem {
-	account_id: String,
-	username: String,
-	status: String,
+pub struct UsernameSearchItem {
+	/// SS58 address of the account the name was requested for.
+	pub account_id: String,
+	/// The username, with a lite name's two-digit discriminator restored.
+	#[serde(deserialize_with = "deserialize_searched_username")]
+	pub username: String,
+	/// The backend's registration status, such as `ASSIGNED`.
+	pub status: String,
+}
+
+/// Lists every username the identity backend holds that starts with `prefix`.
+///
+/// The search route is public, so no identity signs in. Rows of every status are
+/// returned, in the backend's order. Request and decoding failures return errors.
+pub async fn search_usernames(network: &Stack, prefix: &str) -> Result<Vec<UsernameSearchItem>> {
+	let client = reqwest::Client::builder().timeout(BACKEND_TIMEOUT).build()?;
+	search_backend_prefix(&client, network, None, prefix.to_string()).await
 }
 
 /// A runtime-local provider: secrets stay in the active signing Host, and a
@@ -522,7 +541,7 @@ impl CliIdentityBackendHost {
 			let page = search_backend_page(
 				&self.client,
 				&self.backend_base,
-				&auth,
+				Some(&auth),
 				username,
 				"32",
 				cursor.as_deref(),
@@ -586,7 +605,7 @@ fn decode_backend_account_id(account: &str) -> Result<[u8; 32]> {
 async fn search_backend_page(
 	client: &reqwest::Client,
 	backend_base: &str,
-	auth: &BackendAuth<'_>,
+	auth: Option<&BackendAuth<'_>>,
 	prefix: &str,
 	limit: &str,
 	cursor: Option<&str>,
@@ -596,10 +615,14 @@ async fn search_backend_page(
 	if let Some(cursor) = cursor {
 		query.push(("cursor", cursor));
 	}
-	let response = send_with_backend_auth(client, backend_base, auth, |token| {
-		client.get(&url).bearer_auth(token).query(&query)
-	})
-	.await
+	let request = || client.get(&url).query(&query);
+	let response = match auth {
+		Some(auth) => {
+			send_with_backend_auth(client, backend_base, auth, |token| request().bearer_auth(token))
+				.await
+		},
+		None => request().send().await.map_err(anyhow::Error::from),
+	}
 	.with_context(|| format!("GET {url} for prefix {prefix:?}"))?;
 	let status = response.status();
 	if !status.is_success() {
@@ -609,7 +632,9 @@ async fn search_backend_page(
 		.json()
 		.await
 		.context("decode identity backend username search response")?;
-	auth.ensure_current()?;
+	if let Some(auth) = auth {
+		auth.ensure_current()?;
+	}
 	Ok(page)
 }
 
@@ -627,21 +652,23 @@ pub async fn lookup_backend_username(
 ) -> Result<Option<String>> {
 	const SEARCH_CONCURRENCY: usize = 4;
 
-	let client = reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?;
-	let matches = stream::iter(b'a'..=b'z')
+	let client = reqwest::Client::builder().timeout(BACKEND_TIMEOUT).build()?;
+	let pages = stream::iter(b'a'..=b'z')
 		.map(|initial| {
 			search_backend_prefix(
 				&client,
 				network,
-				auth_entropy,
-				candidate_account_id,
-				char::from(initial),
+				Some(auth_entropy),
+				char::from(initial).to_string(),
 			)
 		})
 		.buffer_unordered(SEARCH_CONCURRENCY)
 		.try_collect::<Vec<_>>()
 		.await?;
-	let matches = matches.into_iter().flatten().collect::<BTreeSet<_>>();
+	let matches = pages
+		.into_iter()
+		.flat_map(|rows| matching_assigned_usernames(rows, candidate_account_id))
+		.collect::<BTreeSet<_>>();
 
 	match matches.len() {
 		0 => Ok(None),
@@ -658,29 +685,28 @@ pub async fn lookup_backend_username(
 async fn search_backend_prefix(
 	client: &reqwest::Client,
 	network: &Stack,
-	auth_entropy: &RootEntropy,
-	candidate_account_id: &str,
-	initial: char,
-) -> Result<Vec<String>> {
+	auth_entropy: Option<&RootEntropy>,
+	prefix: String,
+) -> Result<Vec<UsernameSearchItem>> {
 	const PAGE_LIMIT: &str = "1000";
 
 	let backend_base = network.identity_backend();
-	let auth = BackendAuth::Entropy { entropy: auth_entropy, network_suffix: network.tld() };
-	let prefix = initial.to_string();
+	let auth =
+		auth_entropy.map(|entropy| BackendAuth::Entropy { entropy, network_suffix: network.tld() });
 	let mut cursor = None;
 	let mut seen_cursors = BTreeSet::new();
-	let mut matches = Vec::new();
+	let mut rows = Vec::new();
 	loop {
 		let page = search_backend_page(
 			client,
 			backend_base,
-			&auth,
+			auth.as_ref(),
 			&prefix,
 			PAGE_LIMIT,
 			cursor.as_deref(),
 		)
 		.await?;
-		matches.extend(matching_assigned_usernames(page.usernames, candidate_account_id));
+		rows.extend(page.usernames);
 
 		let Some(next) = page.next_cursor else {
 			break;
@@ -690,7 +716,7 @@ async fn search_backend_prefix(
 		}
 		cursor = Some(next);
 	}
-	Ok(matches)
+	Ok(rows)
 }
 
 fn matching_assigned_usernames(
@@ -701,7 +727,13 @@ fn matching_assigned_usernames(
 	items
 		.into_iter()
 		.filter(move |item| item.status == "ASSIGNED" && item.account_id == candidate_account_id)
-		.map(|item| normalize_searched_username(&item.username))
+		.map(|item| item.username)
+}
+
+fn deserialize_searched_username<'de, D: serde::Deserializer<'de>>(
+	deserializer: D,
+) -> core::result::Result<String, D::Error> {
+	String::deserialize(deserializer).map(|username| normalize_searched_username(&username))
 }
 
 /// `/usernames/search` decodes the discriminator as a number and therefore

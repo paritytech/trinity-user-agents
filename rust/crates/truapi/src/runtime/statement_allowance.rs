@@ -102,9 +102,9 @@ pub enum StatementAllowanceError {
 	/// Bulletin allowance polling timed out.
 	#[error("timed out waiting for Bulletin authorization")]
 	BulletinAuthorizationTimeout,
-	/// The authority session changed while a long-term-storage claim was pending.
-	#[error("allowance claim session is no longer active")]
-	SessionInvalidated,
+	/// The statement allowance was not readable at the node's best block in time.
+	#[error("timed out waiting for the statement allowance at the node's best block")]
+	StatementAllowanceTimeout,
 	/// The extended Bulletin authorization still cannot hold the payload.
 	#[error("Bulletin authorization holds {remained_size} bytes after extension, {size} needed")]
 	BulletinAuthorizationTooSmall {
@@ -139,6 +139,12 @@ pub enum ChainStateError {
 	/// Bulletin authorization storage failed to decode.
 	#[error("authorization: {0}")]
 	AuthorizationDecode(#[source] parity_scale_codec::Error),
+	/// `Honour.Points` storage failed to decode.
+	#[error("Honour point: {0}")]
+	HonourPointDecode(#[source] parity_scale_codec::Error),
+	/// Statement allowance storage failed to decode.
+	#[error("statement allowance: {0}")]
+	StatementAllowanceDecode(#[source] parity_scale_codec::Error),
 	/// `chain_getHeader` did not contain a block number string.
 	#[error("chain_getHeader returned no number")]
 	HeaderNumberMissing,
@@ -255,6 +261,11 @@ impl ChainClient {
 	/// The underlying client, for reads that do not need the chain's identity.
 	pub fn rpc(&self) -> &RpcClient {
 		&self.rpc
+	}
+
+	/// The genesis hash the host routes this client by.
+	pub fn configured_genesis_hash(&self) -> [u8; 32] {
+		self.configured_genesis_hash
 	}
 
 	/// Where to build extrinsics for this chain: `extrinsics`, over the
@@ -527,9 +538,21 @@ async fn find_including_ring(
 ) -> Result<Option<RingParams>, StatementAllowanceError> {
 	let member = signer.member(collection, key_index)?;
 	let at = rpc.finalized_head().await?;
+	let (oldest, current) = if lookback == u32::MAX {
+		// The finalized reverse index points to the member's ring even if it
+		// is old. Don't download all the newer rings for every registration.
+		match ring::read_member_ring_index_at(rpc, metadata, collection, &member, &at).await {
+			Ok(index) => (index, index),
+			Err(StatementAllowanceError::Ring(
+				ring::RingError::MemberRecordMissing | ring::RingError::MemberNotIncluded { .. },
+			)) => return Ok(None),
+			Err(error) => return Err(error),
+		}
+	} else {
+		let current = ring::read_current_ring_index_at(rpc, collection, &at).await?;
+		(current.saturating_sub(lookback), current)
+	};
 	let exponent = ring::read_ring_exponent(rpc, metadata, collection, &at).await?;
-	let current = ring::read_current_ring_index_at(rpc, collection, &at).await?;
-	let oldest = current.saturating_sub(lookback);
 	for ring_index in (oldest..=current).rev() {
 		let members = ring::read_ring_members_at(rpc, collection, ring_index, &at).await?;
 		if members.contains(&member) {
@@ -554,9 +577,9 @@ async fn find_including_ring(
 /// skipped rather than raised, because a chain without full personhood is not a
 /// failure for a light-personhood device.
 ///
-/// A later candidate for a collection an earlier one already proves is a
-/// fallback key and is not looked up: callers take a collection's first
-/// membership, and a key no ring includes costs a read of every ring.
+/// A later candidate in the same collection is a fallback key and is not
+/// looked up once an earlier key can prove. An unbounded lookup goes straight
+/// to the member's indexed ring at the finalized block.
 pub async fn find_including_rings(
 	rpc: &RpcClient,
 	metadata: &Metadata,
@@ -581,7 +604,7 @@ pub async fn find_including_rings(
 						continue;
 					}
 					memberships.push(ring);
-					// Native membership wins; do not read every ring for its fallback.
+					// Native membership wins; skip the fallback key.
 					break;
 				},
 				Ok(None) => debug!(%collection, "no ring includes our member key"),
@@ -696,7 +719,7 @@ async fn register_statement_account(
 			},
 		};
 
-		let context = slot::derive_slot_context(params.network_suffix, params.period, seq);
+		let context = slot::derive_slot_context(params.network_suffix, params.period, seq)?;
 		let alias = slot::slot_alias(
 			signer,
 			collection,
@@ -711,14 +734,16 @@ async fn register_statement_account(
 			seq,
 			target_account: *params.target,
 		};
+		let authorizer = AsResourcesExtension::statement_store_allowance(proof);
 		let extrinsic = target_chain
 			.extrinsics
 			.build_mortal_extrinsic(target_chain.genesis)
 			.with_call_args(RESOURCES_PALLET, "set_statement_store_account", call)
-			.with_extension(AsResourcesExtension::statement_store_allowance(proof))
+			.with_origin(&authorizer)
 			.build()
 			.await?;
 
+		signer.require_submission_authority()?;
 		match rpc.submit_and_watch(extrinsic.extrinsic.bytes()).await {
 			Ok(block_hash) => {
 				if slot::read_slot_account_at(rpc, &alias, params.period, &block_hash).await? !=
@@ -1031,6 +1056,66 @@ pub async fn register_statement_account_pooled(
 	})
 }
 
+/// Returns the hash of the first best block of `rpc`'s node at which `target`
+/// has a statement allowance that is not depleted, the state its statement
+/// store checks a submitted statement against; polls every `poll_interval`.
+///
+/// The block a registration is included in can be on a fork the node has not
+/// made best, and until it does the node rejects `target`'s statements, as it
+/// does with a depleted allowance. Fails with
+/// [`StatementAllowanceError::StatementAllowanceTimeout`] after `timeout`.
+pub async fn wait_statement_allowance_at_best(
+	rpc: &RpcClient,
+	target: &[u8; 32],
+	timeout: Duration,
+	poll_interval: Duration,
+) -> Result<String, StatementAllowanceError> {
+	let started = Instant::now();
+	loop {
+		let best = rpc.best_head().await?;
+		let allowance = read_statement_allowance(rpc, target, &best).await?;
+		if allowance.max_count > 0 && allowance.max_size > 0 {
+			return Ok(best);
+		}
+		wait_before_next_poll(
+			started,
+			timeout,
+			poll_interval,
+			StatementAllowanceError::StatementAllowanceTimeout,
+		)
+		.await?;
+	}
+}
+
+/// `sp_statement_store::StatementAllowance`; the store rejects every statement
+/// while either limit is 0.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Decode)]
+pub struct StatementAllowance {
+	/// Statements the account may keep in the store.
+	pub max_count: u32,
+	/// Bytes those statements may hold together.
+	pub max_size: u32,
+}
+
+/// `target`'s statement allowance at block `at`, zero when it has none.
+pub async fn read_statement_allowance(
+	rpc: &RpcClient,
+	target: &[u8; 32],
+	at: &str,
+) -> Result<StatementAllowance, StatementAllowanceError> {
+	let Some(bytes) = rpc.get_storage_at(&statement_allowance_key(target), at).await? else {
+		return Ok(StatementAllowance::default());
+	};
+	StatementAllowance::decode(&mut &bytes[..])
+		.map_err(|error| ChainStateError::StatementAllowanceDecode(error).into())
+}
+
+/// `sp_statement_store::statement_allowance_key`: where the statement store
+/// reads `account`'s allowance.
+pub fn statement_allowance_key(account: &[u8; 32]) -> Vec<u8> {
+	[b":statement_allowance:".as_slice(), account].concat()
+}
+
 /// Claim long-term Bulletin storage authorization for `target`, proving
 /// membership in the already-located `ring`, at People-chain `period`.
 ///
@@ -1038,7 +1123,6 @@ pub async fn register_statement_account_pooled(
 /// construction and submission, including every duplicate-counter retry.
 pub async fn claim_long_term_storage(
 	params: LongTermStorageClaim<'_>,
-	session_is_current: impl Fn() -> bool,
 ) -> Result<LongTermStorageOutcome, StatementAllowanceError> {
 	let LongTermStorageClaim {
 		rpc,
@@ -1050,16 +1134,13 @@ pub async fn claim_long_term_storage(
 		period,
 		ring,
 	} = params;
-	let require_current_session = || {
-		if session_is_current() { Ok(()) } else { Err(StatementAllowanceError::SessionInvalidated) }
-	};
-	require_current_session()?;
+	signer.require_submission_authority()?;
 	let revision =
 		ring::read_ring_revision(rpc, metadata, ring.collection, ring.ring_index, &ring.block_hash)
 			.await?;
 	let mut skipped_duplicate_counters = Vec::new();
 	loop {
-		require_current_session()?;
+		signer.require_submission_authority()?;
 		let counter = slot::scan_long_term_storage_counter_excluding(
 			rpc,
 			metadata,
@@ -1071,16 +1152,17 @@ pub async fn claim_long_term_storage(
 			&skipped_duplicate_counters,
 		)
 		.await?;
-		require_current_session()?;
+		signer.require_submission_authority()?;
 
-		let context = slot::derive_long_term_storage_context(network_suffix, period, counter);
+		let context = slot::derive_long_term_storage_context(network_suffix, period, counter)?;
 		let proof = RingProof { signer, ring, context, revision };
 		let call = extrinsic::ClaimLongTermStorageCallArgs { period, counter, account_id: *target };
+		let authorizer = AsResourcesExtension::long_term_storage(proof);
 		let extrinsic = target_chain
 			.extrinsics
 			.build_mortal_extrinsic(target_chain.genesis)
 			.with_call_args(RESOURCES_PALLET, "claim_long_term_storage", call)
-			.with_extension(AsResourcesExtension::long_term_storage(proof))
+			.with_origin(&authorizer)
 			.build()
 			.await?;
 		debug!(
@@ -1091,7 +1173,7 @@ pub async fn claim_long_term_storage(
 			"submitting Bulletin long-term-storage claim"
 		);
 
-		require_current_session()?;
+		signer.require_submission_authority()?;
 		match rpc.submit_and_watch(extrinsic.extrinsic.bytes()).await {
 			Ok(block_hash) => {
 				return Ok(LongTermStorageOutcome::Claimed {
@@ -1143,7 +1225,13 @@ pub async fn wait_bulletin_authorization(
 	let baseline = current.filter(|info| info.available());
 	loop {
 		let Some(info) = fetch_bulletin_allowance(rpc, target).await? else {
-			wait_before_next_bulletin_authorization_poll(started, timeout).await?;
+			wait_before_next_poll(
+				started,
+				timeout,
+				BULLETIN_POLL_INTERVAL,
+				StatementAllowanceError::BulletinAuthorizationTimeout,
+			)
+			.await?;
 			continue;
 		};
 		if authorization_refreshed(info, baseline) {
@@ -1155,18 +1243,28 @@ pub async fn wait_bulletin_authorization(
 			}
 			return Ok(info);
 		}
-		wait_before_next_bulletin_authorization_poll(started, timeout).await?;
+		wait_before_next_poll(
+			started,
+			timeout,
+			BULLETIN_POLL_INTERVAL,
+			StatementAllowanceError::BulletinAuthorizationTimeout,
+		)
+		.await?;
 	}
 }
 
-async fn wait_before_next_bulletin_authorization_poll(
+const BULLETIN_POLL_INTERVAL: Duration = Duration::from_secs(2);
+
+async fn wait_before_next_poll(
 	started: Instant,
 	timeout: Duration,
+	poll_interval: Duration,
+	timeout_error: StatementAllowanceError,
 ) -> Result<(), StatementAllowanceError> {
 	let Some(remaining) = timeout.checked_sub(started.elapsed()) else {
-		return Err(StatementAllowanceError::BulletinAuthorizationTimeout);
+		return Err(timeout_error);
 	};
-	let delay = futures_timer::Delay::new(remaining.min(Duration::from_secs(2))).fuse();
+	let delay = futures_timer::Delay::new(remaining.min(poll_interval)).fuse();
 	futures::pin_mut!(delay);
 	delay.await;
 	Ok(())

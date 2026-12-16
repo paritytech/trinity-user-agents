@@ -234,7 +234,7 @@ impl Snapshot {
 		let signer = Sr25519Signer::from_keypair(keypair);
 		let extrinsic = self
 			.build(&service, call, nonce)?
-			.with_signer(&signer)
+			.with_account_signer(&signer)
 			.with_extension(CoinageAuthorization(std::cell::RefCell::new(
 				|_: &InheritedImplication| self.as_coin(),
 			)))

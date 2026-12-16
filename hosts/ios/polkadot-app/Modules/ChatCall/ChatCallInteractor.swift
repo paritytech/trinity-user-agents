@@ -1,3 +1,4 @@
+// swiftlint:disable file_length
 import Foundation
 import os
 
@@ -337,6 +338,7 @@ private extension ChatCallInteractor {
         isEnding = true
 
         cancelSubscriptions()
+        audioSessionManager.endAudioSession()
 
         if notifiesCallKit {
             callKitManager.endFromApp()
@@ -413,7 +415,10 @@ private extension ChatCallInteractor {
         return true
     }
 
+    @MainActor
     func setupAudioSession() {
+        guard !isEnding else { return }
+
         do {
             try audioSessionManager.configureAudioSession(for: callType)
             observeAudioRoute()

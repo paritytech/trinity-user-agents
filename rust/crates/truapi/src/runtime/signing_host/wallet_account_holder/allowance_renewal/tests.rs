@@ -7,13 +7,14 @@ use std::{
 
 use truapi::ProductId;
 
-fn wallet_for(storage: Arc<dyn CoreStorage>, entropy: u8) -> WalletAccountHolder {
+fn wallet_for(storage: Arc<dyn CoreStorage>, entropy: u8) -> Arc<WalletAccountHolder> {
 	let platform = StubPlatform { core_storage_override: Some(storage), ..Default::default() };
 	super::super::tests::unlocked_wallet(platform, "paseo", entropy)
 }
 
 #[derive(Default)]
 struct MemStorage {
+	changes: std::sync::Mutex<Vec<CoreStorageKey>>,
 	inner: Mutex<HashMap<Vec<u8>, Vec<u8>>>,
 	writes: Mutex<usize>,
 }
@@ -47,12 +48,36 @@ impl CoreStorage for MemStorage {
 		self.inner.lock().expect("storage mutex poisoned").remove(&key.encode());
 		Ok(())
 	}
+	async fn compare_exchange_core_storage(
+		&self,
+		key: CoreStorageKey,
+		expected: Option<Vec<u8>>,
+		replacement: Vec<u8>,
+		notify_on_success: bool,
+	) -> Result<bool, GenericError> {
+		let encoded = key.encode();
+		let mut storage = self.inner.lock().expect("storage mutex poisoned");
+		if storage.get(&encoded) != expected.as_ref() {
+			return Ok(false);
+		}
+		storage.insert(encoded, replacement);
+		*self.writes.lock().expect("write counter mutex poisoned") += 1;
+		drop(storage);
+		if notify_on_success {
+			self.core_storage_changed(key);
+		}
+		Ok(true)
+	}
+
+	fn core_storage_changed(&self, key: CoreStorageKey) {
+		self.changes.lock().expect("changes mutex poisoned").push(key);
+	}
 }
 
 /// Yield once, so a concurrently polled task can run.
 async fn yield_once() {
 	let mut yielded = false;
-	futures::future::poll_fn(move |cx| {
+	core::future::poll_fn(move |cx| {
 		if yielded {
 			core::task::Poll::Ready(())
 		} else {
@@ -91,6 +116,20 @@ impl CoreStorage for YieldingStorage {
 
 	async fn clear_core_storage(&self, key: CoreStorageKey) -> Result<(), GenericError> {
 		self.0.clear_core_storage(key).await
+	}
+	async fn compare_exchange_core_storage(
+		&self,
+		key: CoreStorageKey,
+		expected: Option<Vec<u8>>,
+		replacement: Vec<u8>,
+		notify_on_success: bool,
+	) -> Result<bool, GenericError> {
+		self.0
+			.compare_exchange_core_storage(key, expected, replacement, notify_on_success)
+			.await
+	}
+	fn core_storage_changed(&self, key: CoreStorageKey) {
+		self.0.core_storage_changed(key);
 	}
 }
 
@@ -523,7 +562,7 @@ fn product_target_resolves_to_allocation_derivation() {
 		.to_bytes();
 
 	let resolved = resolve_target(
-		&WalletKeys::new(RootEntropy::new(entropy), "paseo".to_string()),
+		&WalletKeys::new(RootEntropy::new(entropy), crate::test_support::dot_test_stack()),
 		&product("a.dot"),
 	)
 	.unwrap();
@@ -543,7 +582,7 @@ fn wallet_sso_target_resolves_to_the_responder_identity() {
 		.to_bytes();
 
 	let resolved = resolve_target(
-		&WalletKeys::new(RootEntropy::new(entropy), "paseo".to_string()),
+		&WalletKeys::new(RootEntropy::new(entropy), crate::test_support::paseo_test_stack()),
 		&StatementRenewalTarget::WalletSso,
 	)
 	.unwrap();
@@ -689,10 +728,10 @@ fn untracking_a_device_preserves_the_other_identitys_entry() {
 #[test]
 fn owner_key_follows_the_root_entropy() {
 	assert_ne!(
-		WalletKeys::new(RootEntropy::new([7; 32]), "paseo".to_string())
+		WalletKeys::new(RootEntropy::new([7; 32]), crate::test_support::dot_test_stack())
 			.root_public_key()
 			.unwrap(),
-		WalletKeys::new(RootEntropy::new([8; 32]), "paseo".to_string())
+		WalletKeys::new(RootEntropy::new([8; 32]), crate::test_support::dot_test_stack())
 			.root_public_key()
 			.unwrap()
 	);
@@ -790,4 +829,38 @@ fn inspection_reads_legacy_product_attribution_without_rewriting_history() {
 		assert_eq!(storage.writes(), writes);
 		assert_eq!(read_entries(storage.as_ref()).await.unwrap(), entries);
 	});
+}
+
+/// After a network switch the ledger still holds the other network's entries.
+/// They are skipped without a warning, because the warning would repeat on
+/// every tick. An entry under `dot` is another network's too, and renewing it
+/// would derive a Polkadot product's key.
+#[test]
+fn another_networks_target_is_skipped_without_a_warning() {
+	let keys = WalletKeys::new(RootEntropy::new([7; 32]), crate::test_support::paseo_test_stack());
+	let target = |product: &str| StatementRenewalTarget::ProductStatementAllowance {
+		product_id: ProductId::for_test(product),
+	};
+	let mut labels = Vec::new();
+
+	let warnings = crate::logging::testing::host_sink_lines(|| {
+		labels = resolve_targets(
+			&keys,
+			&[
+				target("app.paseo"),
+				target("app.testnet"),
+				target("app.dot"),
+				StatementRenewalTarget::product_account(
+					&ProductId::for_test("app.dot"),
+					&truapi::latest::DerivationIndex::Index(0),
+					[8; 32],
+				),
+			],
+		)
+		.into_iter()
+		.map(|resolved| resolved.label)
+		.collect();
+	});
+
+	assert_eq!((labels, warnings), (vec!["product:app.paseo".to_string()], Vec::<String>::new()));
 }

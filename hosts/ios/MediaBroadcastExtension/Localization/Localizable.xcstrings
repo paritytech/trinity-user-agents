@@ -1,0 +1,18 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "screen.sharing.ended" : {
+      "comment" : "Shown by the system when sharing the screen with a product call stops",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Screen sharing ended."
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.1"
+}

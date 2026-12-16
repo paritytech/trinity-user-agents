@@ -20,6 +20,7 @@ import io.paritytech.polkadotapp.feature_dotns_api.presentation.DotNsServingHost
 import io.paritytech.polkadotapp.feature_dotns_api.presentation.DotNsWebViewClient
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.FixedProductId
 import io.paritytech.polkadotapp.feature_products_impl.domain.scriptExecutor.WorkerScript
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.ProductTrUAPIHostBridge
 import kotlinx.coroutines.CoroutineScope
 import uniffi.truapi.ProductId
 
@@ -41,6 +42,7 @@ class ChatWebViewProvider @AssistedInject constructor(
 
     private val productId: ProductId = config.productId
     private val workerScript: WorkerScript = config.workerScript
+    private var nativeBridge: ProductTrUAPIHostBridge? = null
 
     override val callingProductIdProvider = FixedProductId(productId)
 
@@ -79,6 +81,7 @@ class ChatWebViewProvider @AssistedInject constructor(
                 }
 
                 override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail?): Boolean {
+                    nativeBridge?.endCalls()
                     discardDeadWebView(view)
                     return true
                 }
@@ -94,6 +97,10 @@ class ChatWebViewProvider @AssistedInject constructor(
 
     fun useTrUAPIPermissions(execution: TrUAPIProductExecution) {
         permissionClient.useTrUAPIPermissions(productId, execution, scope)
+    }
+
+    fun bindTrUAPILifecycle(bridge: ProductTrUAPIHostBridge) {
+        nativeBridge = bridge
     }
 
     override suspend fun loadInitialContent() {

@@ -85,7 +85,7 @@ android {
             signingConfig = signingConfigs.getByName("dev")
             applicationIdSuffix = ".nightly"
             manifestPlaceholders["appName"] = localProperties.readSecretOrNull("NIGHTLY_APPLICATION_NAME")
-                ?: localProperties.readSecretOrThrow("APPLICATION_NAME")
+                ?: "${localProperties.readSecretOrThrow("APPLICATION_NAME")} (Nightly)"
         }
         getByName("safetynet") {
             matchingFallbacks.addAll(listOf("nightly", "debug"))
@@ -123,6 +123,7 @@ dependencies {
 
     implementation(project(":common"))
     implementation(libs.sentry)
+    implementation(libs.sentry.android)
     implementation(project(":design"))
     implementation(project(":chains"))
     implementation(project(":database"))
@@ -149,7 +150,6 @@ dependencies {
     implementation(project(":feature:statement-store:impl"))
     implementation(project(":feature:transaction-storage:impl"))
     implementation(project(":feature:pgas:impl"))
-    implementation(project(":feature:chain-resources:impl"))
     implementation(project(":feature:cross-chain-transfers:impl"))
     implementation(project(":feature:sso:impl"))
     implementation(project(":feature:scan:impl"))
@@ -164,11 +164,12 @@ dependencies {
     implementation(project(":feature:connection-status:impl"))
     implementation(project(":feature:revive:impl"))
     implementation(project(":feature:w3s-pay:impl"))
+    implementation(project(":feature:app-update:impl"))
     // Endregion features
 
     // Region tools
-    implementation(project(":tools:auth:impl"))
     implementation(project(":tools:backup:impl"))
+    implementation(project(":tools:passkeys:impl"))
     implementation(project(":tools:integrity:impl"))
     implementation(project(":tools:jwt-auth:impl"))
     implementation(project(":tools:biometrics:impl"))

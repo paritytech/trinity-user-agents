@@ -467,6 +467,6 @@ async fn invalid_profile_streams_fail_before_accessing_storage() {
 		PublicProfileResolutionOptions { force_fresh: false, skip_stale: false },
 	);
 
-	assert!(matches!(stream.next().await, Some(Err(PublicProfileError::InvalidUsername))));
+	std::assert_matches!(stream.next().await, Some(Err(PublicProfileError::InvalidUsername)));
 	assert!(stream.next().await.is_none());
 }

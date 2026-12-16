@@ -22,8 +22,10 @@ arboard = { version = "3.6.1", default-features = false }
 async-trait = "0.1"
 base64 = "0.22"
 binary-merkle-tree = { version = "16.1.2", default-features = false }
+bounded-collections = { version = "0.3", default-features = false, features = ["scale-codec"] }
 bip39 = "2"
 blake2b_simd = { version = "1", default-features = false }
+bs58 = { version = "0.5", default-features = false, features = ["alloc"] }
 chacha20poly1305 = { version = "0.10", default-features = false }
 clap = "4"
 console_error_panic_hook = "0.1"
@@ -33,9 +35,9 @@ crossterm = "0.29"
 curve25519-dalek = { version = "4", default-features = false }
 derive_more = { version = "2", default-features = false }
 ed25519-dalek = { version = "2", default-features = false, features = ["alloc"] }
+emojis = "0.9"
 flate2 = "1"
 frame-metadata = { version = "23", default-features = false }
-fs2 = "0.4"
 futures = "0.3"
 futures-timer = "3"
 futures-util = "0.3"
@@ -43,6 +45,7 @@ getrandom = "0.2"
 hash-db = { version = "0.16", default-features = false }
 hex = { version = "0.4", default-features = false, features = ["alloc"] }
 hkdf = "0.12"
+hpke = { version = "0.12", default-features = false }
 image = { version = "0.25", default-features = false }
 imagesize = { version = "0.15", default-features = false }
 indoc = "2"
@@ -59,12 +62,14 @@ merlin = "3"
 nanoid = "0.4"
 parking_lot = "0.12"
 parity-scale-codec = { version = "3", default-features = false }
+paste = "1.0.15"
 pin-project = "1"
 polkavm-host-runtime = { git = "https://github.com/paritytech/polkavm-host-runtime.git", rev = "959ad63f7312a2f4598b9f718ccc2516927cbbff", version = "=0.3.2-rc.9" }
 proc-macro2 = "1"
 qrcode = { version = "0.14.1", default-features = false }
 quote = "1"
 rand = "0.8"
+rand_core = "0.6"
 ratatui = { version = "0.30.2", default-features = false }
 reqwest = { version = "0.12", default-features = false }
 rqrr = { version = "0.10.1", default-features = false }
@@ -83,8 +88,8 @@ serde_json = "1"
 serde_with = { version = "3", default-features = false, features = ["macros"] }
 sha2 = "0.10"
 shlex = "1"
-smoldot = { version = "4", default-features = false }
-smoldot-light = { version = "2.1", default-features = false }
+smoldot = { version = "8", default-features = false }
+smoldot-light = { version = "6", default-features = false }
 socket2 = "0.6"
 sp-crypto-hashing = { version = "0.1", default-features = false }
 strum = { version = "0.28", features = ["derive"] }

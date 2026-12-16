@@ -104,11 +104,14 @@ fn an_existing_allowance_is_served_without_touching_the_ring() {
 	let allocation = futures::executor::block_on(async {
 		let session = signing_host.wallet.current_session().unwrap();
 		let product_id = ProductId::for_test(PRODUCT_ID);
+		let cx = CallContext::default();
+		let allocation =
+			signing_host.wallet.product_allocation(&session, &product_id, &cx).unwrap();
 		futures::select! {
 			result = signing_host.wallet.allocate_statement_store_allowance(
-				&session,
-				&product_id,
+				allocation,
 				OnExistingAllowancePolicy::Ignore,
+				None,
 			)
 			.fuse() => result,
 			_ = futures_timer::Delay::new(std::time::Duration::from_secs(30)).fuse() => {
@@ -256,11 +259,16 @@ fn raw_product_allowance_revalidates_only_its_product_and_account() {
 			let (release, gate) = futures::channel::oneshot::channel();
 			*platform.rpc_method_responses_gate.lock().unwrap() = Some(gate);
 			let session = signing_host.wallet.current_session().unwrap();
+			let cx = CallContext::default();
+			let scope = signing_host
+				.wallet
+				.product_allocation(&session, &account.dot_ns_identifier, &cx)
+				.unwrap();
 			let allocation = signing_host.wallet.allocate_product_statement_store_allowance(
-				&session,
-				&account.dot_ns_identifier,
+				scope,
 				account.derivation_index.clone(),
 				OnExistingAllowancePolicy::Ignore,
+				None,
 			);
 			futures::pin_mut!(allocation);
 			assert!(allocation.as_mut().now_or_never().is_none());

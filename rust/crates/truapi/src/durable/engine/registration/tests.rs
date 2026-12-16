@@ -159,7 +159,7 @@ fn a_failing_hook_rolls_back_every_row_and_broadcasts_nothing() {
 		)?)
 	}))
 	.unwrap();
-	assert!(matches!(result, Err(RegistrationError::Hook(DomainRefusal::ItemSpent))));
+	std::assert_matches!(result, Err(RegistrationError::Hook(DomainRefusal::ItemSpent)));
 	assert_eq!(block_on(engine.group(&domain(), &GroupId::new("op"))).unwrap(), vec![]);
 	assert_eq!(tables, 0);
 	assert_eq!(chain.state().submitted.len(), 0);
@@ -194,10 +194,10 @@ fn an_unregistered_domain_cannot_register() {
 	)
 	.unwrap();
 
-	assert!(matches!(
+	std::assert_matches!(
 		block_on(engine.execute(orphan)),
 		Err(RegistrationError::UnknownDomain(domain)) if domain == DomainId::new("orphan")
-	));
+	);
 }
 
 /// Defers `submissions` in the `op` group of the test domain.
@@ -231,11 +231,29 @@ fn a_deferred_transaction_waits_for_its_policy_and_broadcasts_nothing() {
 		id: *id,
 		status: DurableTxStatus::PendingSubmission,
 		tx_hash: None,
+		attempts: 0,
 		plan: Some(test_plan(vec![1])),
 	};
 	assert_eq!(op_group(engine), ids.iter().map(waiting).collect::<Vec<_>>());
 	assert_eq!(harness.broadcast(), vec![]);
 	assert!(ids.iter().all(|id| !engine.ownership.is_owned(*id)));
+}
+
+/// A product reads how many attempts a transaction took from its group.
+#[test]
+fn a_group_lists_the_attempts_a_policy_built() {
+	let harness = DeferredTxHarness::with_policy(ScriptedPolicy::building_everything());
+	let ids = harness.defer(deferred_in_op(vec![test_submission(vec![1])]));
+	harness.wait_for(ids[0], DurableTxStatus::Pending);
+
+	let built = DurableTxState {
+		id: ids[0],
+		status: DurableTxStatus::Pending,
+		tx_hash: Some(harness.broadcast()[0].hash()),
+		attempts: 1,
+		plan: Some(test_plan(vec![1])),
+	};
+	assert_eq!(op_group(harness.engine()), vec![built]);
 }
 
 /// A presigned transaction with a plan is rebuilt from it after a failure,
@@ -267,7 +285,7 @@ fn a_deferral_rolls_back_when_locking_what_it_spends_fails() {
 	let result =
 		block_on(engine.execute_with(request, |_, _| Err::<(), _>(DomainRefusal::ItemSpent)));
 
-	assert!(matches!(result, Err(RegistrationError::Hook(DomainRefusal::ItemSpent))));
+	std::assert_matches!(result, Err(RegistrationError::Hook(DomainRefusal::ItemSpent)));
 	assert_eq!(op_group(engine), vec![]);
 }
 
@@ -297,6 +315,7 @@ fn a_deferral_planned_in_the_write_records_one_waiting_row_per_params() {
 			id: *id,
 			status: DurableTxStatus::PendingSubmission,
 			tx_hash: None,
+			attempts: 0,
 			plan: Some(test_plan(vec![params])),
 		})
 		.collect();
@@ -315,7 +334,7 @@ fn a_plan_that_refuses_records_nothing() {
 		panic!("the hook runs only after the rows are recorded")
 	}));
 
-	assert!(matches!(result, Err(RegistrationError::Hook(DomainRefusal::ItemSpent))));
+	std::assert_matches!(result, Err(RegistrationError::Hook(DomainRefusal::ItemSpent)));
 	assert_eq!(op_group(engine), vec![]);
 }
 
@@ -336,7 +355,7 @@ fn a_dependency_on_an_unknown_transaction_refuses_the_registration() {
 	let result =
 		block_on(harness.engine().execute(dependent_request(TransactionDependency::new(unknown))));
 
-	assert!(matches!(result, Err(RegistrationError::UnknownDependency(id)) if id == unknown));
+	std::assert_matches!(result, Err(RegistrationError::UnknownDependency(id)) if id == unknown);
 	assert_eq!(op_group(harness.engine()), vec![]);
 }
 
@@ -356,8 +375,8 @@ fn a_dependency_on_another_chain_refuses_the_registration() {
 
 	let result = block_on(engine.execute(dependent_request(TransactionDependency::new(foreign))));
 
-	assert!(
-		matches!(result, Err(RegistrationError::DependencyOnOtherChain { dependency, .. }) if dependency == foreign)
+	std::assert_matches!(
+		result, Err(RegistrationError::DependencyOnOtherChain { dependency, .. }) if dependency == foreign
 	);
 	assert_eq!(op_group(&engine), vec![]);
 }
@@ -375,8 +394,8 @@ fn a_dependency_in_an_unserved_domain_refuses_the_registration() {
 			.execute(dependent_request(TransactionDependency::new(unserved))),
 	);
 
-	assert!(
-		matches!(result, Err(RegistrationError::DependencyInUnservedDomain { dependency, .. }) if dependency == unserved)
+	std::assert_matches!(
+		result, Err(RegistrationError::DependencyInUnservedDomain { dependency, .. }) if dependency == unserved
 	);
 	assert_eq!(op_group(harness.engine()), vec![]);
 }

@@ -118,6 +118,12 @@ fn canonical_product_id(value: &str) -> Result<ProductId, Epoca026CoreStorageKey
 		// an untouched encrypted value. Reject rather than silently rebind it.
 		return Err(Epoca026CoreStorageKeyMigrationError::NonCanonicalEncoding);
 	}
+	if product_id
+		.network_suffix()
+		.is_some_and(|tld| !matches!(tld, "dot" | "paseo" | "testnet"))
+	{
+		return Err(Epoca026CoreStorageKeyMigrationError::InvalidProductId);
+	}
 	Ok(product_id)
 }
 
@@ -495,7 +501,10 @@ mod tests {
 			migrated.legacy_description,
 			Epoca026CoreStorageKeyDescription { kind, product_id: legacy_owner.map(str::to_owned) }
 		);
-		assert_eq!(migrated.current_description, CoreStorageKeyDescription { kind, owner });
+		assert_eq!(
+			migrated.current_description,
+			CoreStorageKeyDescription { kind: kind.to_string(), owner, permission_request: None }
+		);
 	}
 
 	fn product_owner(id: &str) -> Option<CoreStorageKeyOwner> {

@@ -44,7 +44,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Yes, I'm done"
+            "value" : "Yes, I'm Done"
           }
         }
       }
@@ -56,7 +56,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Once you close this, manual update\nwon't be available again"
+            "value" : "Once you close this, you won't be able\nto update it manually again"
           }
         }
       }
@@ -80,7 +80,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Done updating your\nbalance?"
+            "value" : "Done Updating Your\nBalance?"
           }
         }
       }
@@ -92,7 +92,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "If it differs from the previous value, press Update until correct"
+            "value" : "If it doesn't match what you had before, tap Update until it does"
           }
         }
       }
@@ -104,7 +104,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Balance restored"
+            "value" : "Balance Restored"
           }
         }
       }
@@ -116,7 +116,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Why update?"
+            "value" : "Why Update?"
           }
         }
       }
@@ -152,7 +152,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Private accounts don’t support automatic syncing. Manually updating your balance helps keep it accurate."
+            "value" : "Private accounts can’t sync automatically. Updating your balance yourself keeps it accurate."
           }
         }
       }
@@ -164,7 +164,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Why is this required?"
+            "value" : "Why do I need to do this?"
           }
         }
       }

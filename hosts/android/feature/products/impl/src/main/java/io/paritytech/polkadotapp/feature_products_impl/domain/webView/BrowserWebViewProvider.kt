@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.RenderProcessGoneDetail
@@ -26,9 +27,9 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.browser.firstParty
 import io.paritytech.polkadotapp.feature_products_impl.domain.browser.fixedProductId
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.CallingProductIdProvider
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.FixedProductId
-import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.PageLifecycleSource
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.UrlDerivedProductId
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.navigation.NavigationPolicy
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.ProductTrUAPIHostBridge
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,8 +42,7 @@ import kotlin.time.Duration.Companion.seconds
  * Visible WebView provider for SPA browser and Explore environments.
  *
  * Handles WebView lifecycle, DotNs content serving, permission checks, and navigation.
- * Does NOT inject scripts — that responsibility belongs to [PageLoadInjection]
- * which hooks into this provider via [PageLifecycleSource].
+ * Does NOT inject scripts — the TrUAPI session installs its bootstrap at document start.
  *
  * Replaces [SpaProductWebViewProvider] and [SpaExplorerWebViewProvider].
  */
@@ -61,7 +61,7 @@ class BrowserWebViewProvider @AssistedInject constructor(
     @Assisted source: ProductSource?,
     @Assisted private val servedExecutable: ExecutableKind,
     @Assisted("waitForInitialTheme") private val waitForInitialTheme: Boolean,
-) : WebViewProvider(dispatchers), PageLifecycleSource {
+) : WebViewProvider(dispatchers) {
     @AssistedFactory
     interface Factory {
         fun create(
@@ -88,6 +88,7 @@ class BrowserWebViewProvider @AssistedInject constructor(
     // Per-session decorator over the resolver: tracks the domain currently being served and
     // exposes its download/unpack progress for the host UI to render.
     private val contentLoader = DotNsContentLoader(dotNsResolver)
+    private var nativeBridge: ProductTrUAPIHostBridge? = null
 
     // No dotNS load reports progress for a page served from a loopback url, so its own load does.
     private val servedPageProgress = MutableStateFlow<DotNsLoadProgress>(DotNsLoadProgress.Idle)
@@ -156,6 +157,12 @@ class BrowserWebViewProvider @AssistedInject constructor(
         permissionClient.useTrUAPIPermissions(productId, execution, scope)
     }
 
+    val hasLiveCall: Boolean get() = nativeBridge?.hasLiveCall == true
+
+    fun bindTrUAPILifecycle(bridge: ProductTrUAPIHostBridge) {
+        nativeBridge = bridge
+    }
+
     override suspend fun loadInitialContent() {
         accessWebView { it.loadUrl(initialUrl) }
     }
@@ -198,6 +205,11 @@ class BrowserWebViewProvider @AssistedInject constructor(
         }
 
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+            val initial = Uri.parse(initialUrl)
+            val target = Uri.parse(url)
+            if (target.scheme != initial.scheme || target.encodedAuthority != initial.encodedAuthority) {
+                nativeBridge?.endCalls()
+            }
             permissionClient.onPageStarted(view, url, favicon)
             innerClient.onPageStarted(view, url, favicon)
             notifyOnPageStarted(url)
@@ -212,7 +224,13 @@ class BrowserWebViewProvider @AssistedInject constructor(
             }
         }
 
+        override fun onScaleChanged(view: WebView, oldScale: Float, newScale: Float) {
+            nativeBridge?.viewportChanged()
+            innerClient.onScaleChanged(view, oldScale, newScale)
+        }
+
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail?): Boolean {
+            nativeBridge?.endCalls()
             replaceDeadWebView(view, scope, initialUrl)
             return true
         }

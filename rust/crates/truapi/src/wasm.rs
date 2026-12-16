@@ -22,14 +22,17 @@ use std::{
 	},
 };
 
-use crate::platform::{
-	ChainProvider, ChatPlatform, ContactsPlatform, ExecutableKind, GamePlatform, HopProvider,
-	HostInfo, JsonRpcConnection, PairingHostConfig, PermissionStatusHost, PlatformInfo,
-	PocketPlatform, ProductContext, ProductId, ProductIdError, ProfilePlatform, ProviderError,
-	RuntimeConfigValidationError, ScannerPlatform, Stack, StackRefresh,
-};
 #[cfg(feature = "wasm-signing-host")]
 use crate::platform::{CoinageWalletHost, SigningHostConfig};
+use crate::{
+	platform::{
+		ChainProvider, ChatPlatform, ContactsPlatform, ExecutableKind, GamePlatform, HopProvider,
+		HostInfo, JsonRpcConnection, PairingHostConfig, PermissionStatusHost, PlatformInfo,
+		PocketPlatform, ProductContext, ProductId, ProductIdError, ProfilePlatform, ProviderError,
+		RuntimeConfigValidationError, ScannerPlatform, Stack, StackRefresh,
+	},
+	terminating_queue::{MEDIA_BACKEND_EVENT_CAPACITY, MEDIA_EVENT_OVERFLOW, TerminatingQueue},
+};
 use futures::{
 	channel::mpsc,
 	future::{AbortHandle, Abortable},
@@ -176,6 +179,9 @@ impl WasmPlatform {
 		if self.bridge.has_scanner() {
 			runtime.set_scanner_platform(self.clone());
 		}
+		if self.bridge.has_media() {
+			runtime.set_media_platform(self.clone());
+		}
 		install_worker_controller(runtime.worker_ledger(), callbacks)
 	}
 }
@@ -321,9 +327,9 @@ impl<T> Drop for JsSubscriptionStream<T> {
 	}
 }
 
-fn invoke_js_subscription<T>(
+fn invoke_js_subscription_args<T>(
 	fn_: &Function,
-	payload: Option<JsValue>,
+	args: &[JsValue],
 	parse_item: fn(JsValue) -> Result<T, String>,
 ) -> BoxStream<'static, Result<T, v01::GenericError>>
 where
@@ -339,19 +345,13 @@ where
 		let _ = tx.unbounded_send(Err(parse_generic_error(value)));
 	}) as Box<dyn FnMut(JsValue)>);
 
-	let call_result = match payload {
-		Some(arg) => fn_.call3(
-			&JsValue::NULL,
-			&arg,
-			send_item.as_ref().unchecked_ref(),
-			send_error.as_ref().unchecked_ref(),
-		),
-		None => fn_.call2(
-			&JsValue::NULL,
-			send_item.as_ref().unchecked_ref(),
-			send_error.as_ref().unchecked_ref(),
-		),
-	};
+	let arguments = Array::new();
+	for arg in args {
+		arguments.push(arg);
+	}
+	arguments.push(send_item.as_ref());
+	arguments.push(send_error.as_ref());
+	let call_result = fn_.apply(&JsValue::NULL, &arguments);
 
 	let dispose = match call_result {
 		Ok(value) if value.is_null() || value.is_undefined() => None,
@@ -375,6 +375,67 @@ where
 		_send_error: SendWrapper::new(send_error),
 		dispose,
 	})
+}
+
+/// Host-private Media streams have bounded buffering and finite diagnostics.
+/// The generated adapter supplies positional SCALE/native arguments, including
+/// the trusted product and runtime identity; none become product frames.
+fn invoke_js_media_subscription<T>(
+	fn_: &Function,
+	args: &[JsValue],
+	parse_item: fn(JsValue) -> Result<T, String>,
+) -> BoxStream<'static, Result<T, v01::GenericError>>
+where
+	T: Send + 'static,
+{
+	let queue = Arc::new(TerminatingQueue::new(
+		MEDIA_BACKEND_EVENT_CAPACITY,
+		GenericError::from(MEDIA_EVENT_OVERFLOW.to_string()),
+	));
+	let items = queue.clone();
+	let send_item = Closure::wrap(Box::new(move |value: JsValue| match parse_item(value) {
+		// A full queue has already ended the stream with its own error.
+		Ok(item) => drop(items.push(item)),
+		Err(_) => items.fail(media_backend_failure()),
+	}) as Box<dyn FnMut(JsValue)>);
+	let errors = queue.clone();
+	let send_error = Closure::wrap(Box::new(move |value: JsValue| {
+		// Preserve only the bridge's finite overflow signal, never arbitrary
+		// host exception text that could include SDP/candidates.
+		let error = parse_generic_error(value);
+		errors.fail(if error.reason == MEDIA_EVENT_OVERFLOW {
+			error
+		} else {
+			media_backend_failure()
+		});
+	}) as Box<dyn FnMut(JsValue)>);
+	let arguments = Array::new();
+	for arg in args {
+		arguments.push(arg);
+	}
+	arguments.push(send_item.as_ref());
+	arguments.push(send_error.as_ref());
+	let dispose = fn_
+		.apply(&JsValue::NULL, &arguments)
+		.ok()
+		.and_then(|value| value.dyn_into::<Function>().ok())
+		.map(SendWrapper::new);
+	if dispose.is_none() {
+		queue.fail(media_backend_failure());
+	}
+	let callbacks = SendWrapper::new((send_item, send_error));
+	queue
+		.read(move || {
+			if let Some(dispose) = dispose {
+				let _ = dispose.call0(&JsValue::NULL);
+			}
+			drop(callbacks);
+		})
+		.boxed()
+}
+
+fn media_backend_failure() -> GenericError {
+	GenericError::from("media backend failure".to_string())
 }
 
 struct JsCallbackJsonRpcConnection {
@@ -632,7 +693,7 @@ fn runtime_config_from_js(
 	stack: Stack,
 ) -> Result<(PairingHostConfig, ProductContext), JsValue> {
 	let host_config = pairing_host_config_from_js(value, stack)?;
-	let product = product_context_from_js(value)?;
+	let product = product_context_from_js(value, &host_config.stack)?;
 	Ok((host_config, product))
 }
 
@@ -648,37 +709,38 @@ fn pairing_host_config_from_js(
 	value: &JsValue,
 	stack: Stack,
 ) -> Result<PairingHostConfig, JsValue> {
-	let host = get_required_object(value, "host", "runtimeConfig.host")?;
-	let platform = get_optional_object(value, "platform", "runtimeConfig.platform")?;
 	let pairing = get_required_object(value, "pairing", "runtimeConfig.pairing")?;
-
 	PairingHostConfig::new(
-		HostInfo {
-			name: get_required_string_at(&host, "name", "runtimeConfig.host.name")?,
-			icon: get_optional_string_at(&host, "icon", "runtimeConfig.host.icon")?,
-			version: get_optional_string_at(&host, "version", "runtimeConfig.host.version")?,
-			platform: host_platform_from_js(get_optional_string_at(
-				&host,
-				"platform",
-				"runtimeConfig.host.platform",
-			)?)?,
-		},
-		PlatformInfo {
-			kind: platform
-				.as_ref()
-				.map(|p| get_optional_string_at(p, "type", "runtimeConfig.platform.type"))
-				.transpose()?
-				.flatten(),
-			version: platform
-				.as_ref()
-				.map(|p| get_optional_string_at(p, "version", "runtimeConfig.platform.version"))
-				.transpose()?
-				.flatten(),
-		},
+		host_info_from_js(value)?,
+		platform_info_from_js(value)?,
 		stack,
 		get_required_string_at(&pairing, "deeplinkScheme", "runtimeConfig.pairing.deeplinkScheme")?,
 	)
 	.map_err(runtime_config_validation_to_js)
+}
+
+fn host_info_from_js(value: &JsValue) -> Result<HostInfo, JsValue> {
+	let host = get_required_object(value, "host", "runtimeConfig.host")?;
+	Ok(HostInfo {
+		name: get_required_string_at(&host, "name", "runtimeConfig.host.name")?,
+		icon: get_optional_string_at(&host, "icon", "runtimeConfig.host.icon")?,
+		version: get_optional_string_at(&host, "version", "runtimeConfig.host.version")?,
+		platform: host_platform_from_js(get_optional_string_at(
+			&host,
+			"platform",
+			"runtimeConfig.host.platform",
+		)?)?,
+	})
+}
+
+fn platform_info_from_js(value: &JsValue) -> Result<PlatformInfo, JsValue> {
+	let Some(platform) = get_optional_object(value, "platform", "runtimeConfig.platform")? else {
+		return Ok(PlatformInfo::default());
+	};
+	Ok(PlatformInfo {
+		kind: get_optional_string_at(&platform, "type", "runtimeConfig.platform.type")?,
+		version: get_optional_string_at(&platform, "version", "runtimeConfig.platform.version")?,
+	})
 }
 
 /// Parse the optional `runtimeConfig.host.platform` category. Hosts that do
@@ -703,40 +765,15 @@ fn signing_host_config_from_js(
 	value: &JsValue,
 	stack: Stack,
 ) -> Result<SigningHostConfig, JsValue> {
-	let host = get_required_object(value, "host", "runtimeConfig.host")?;
-	let platform = get_optional_object(value, "platform", "runtimeConfig.platform")?;
-	let mut config = SigningHostConfig::new(
-		HostInfo {
-			name: get_required_string_at(&host, "name", "runtimeConfig.host.name")?,
-			icon: get_optional_string_at(&host, "icon", "runtimeConfig.host.icon")?,
-			version: get_optional_string_at(&host, "version", "runtimeConfig.host.version")?,
-			platform: host_platform_from_js(get_optional_string_at(
-				&host,
-				"platform",
-				"runtimeConfig.host.platform",
-			)?)?,
-		},
-		PlatformInfo {
-			kind: platform
-				.as_ref()
-				.map(|p| get_optional_string_at(p, "type", "runtimeConfig.platform.type"))
-				.transpose()?
-				.flatten(),
-			version: platform
-				.as_ref()
-				.map(|p| get_optional_string_at(p, "version", "runtimeConfig.platform.version"))
-				.transpose()?
-				.flatten(),
-		},
-		stack,
-	)
-	.map_err(runtime_config_validation_to_js)?;
+	let mut config =
+		SigningHostConfig::new(host_info_from_js(value)?, platform_info_from_js(value)?, stack)
+			.map_err(runtime_config_validation_to_js)?;
 	config.coinage_instance_id =
 		get_optional_u32_at(value, "coinageInstanceId", "runtimeConfig.coinageInstanceId")?;
 	Ok(config)
 }
 
-fn product_context_from_js(value: &JsValue) -> Result<ProductContext, JsValue> {
+fn product_context_from_js(value: &JsValue, stack: &Stack) -> Result<ProductContext, JsValue> {
 	if value.is_null() || value.is_undefined() {
 		return Err(JsValue::from_str("product is required"));
 	}
@@ -754,10 +791,11 @@ fn product_context_from_js(value: &JsValue) -> Result<ProductContext, JsValue> {
 				)));
 			},
 		};
-	let product_id = raw_product_id
+	raw_product_id
 		.parse::<ProductId>()
-		.map_err(|error| runtime_config_validation_to_js(error.into()))?;
-	Ok(ProductContext::new_with_execution(product_id, execution_kind))
+		.map_err(RuntimeConfigValidationError::from)
+		.and_then(|product_id| ProductContext::served_by(stack, product_id, execution_kind))
+		.map_err(runtime_config_validation_to_js)
 }
 
 fn runtime_config_field_to_js(field: &str) -> &str {
@@ -788,7 +826,8 @@ fn runtime_config_validation_to_js(err: RuntimeConfigValidationError) -> JsValue
 		},
 		RuntimeConfigValidationError::InvalidProductId(ProductIdError::Invalid { input }) => {
 			JsValue::from_str(&format!(
-				"runtimeConfig.productId must be a dotNS or localhost product identifier, got {input:?}"
+				"runtimeConfig.productId must be a name of DNS labels ending in a TLD, or a \
+				 localhost identifier, got {input:?}"
 			))
 		},
 		// By length, never by value: an id that trips this is unbounded in
@@ -799,18 +838,21 @@ fn runtime_config_validation_to_js(err: RuntimeConfigValidationError) -> JsValue
 		}) => JsValue::from_str(&format!(
 			"runtimeConfig.productId must be at most {limit} bytes, got {actual}"
 		)),
+		RuntimeConfigValidationError::UnservedProduct(unserved) => {
+			JsValue::from_str(&format!("runtimeConfig.productId: {unserved}"))
+		},
 	}
 }
 
-fn get_required_object(value: &JsValue, name: &str, path: &str) -> Result<JsValue, JsValue> {
+/// The property `name` of `value`, or `None` when it is null or undefined.
+fn get_optional_property(value: &JsValue, name: &str) -> Result<Option<JsValue>, JsValue> {
 	let property = Reflect::get(value, &JsValue::from_str(name))?;
-	if property.is_null() || property.is_undefined() {
-		return Err(JsValue::from_str(&format!("{path} is required")));
-	}
-	if !property.is_object() {
-		return Err(JsValue::from_str(&format!("{path} must be an object")));
-	}
-	Ok(property)
+	Ok((!property.is_null() && !property.is_undefined()).then_some(property))
+}
+
+fn get_required_object(value: &JsValue, name: &str, path: &str) -> Result<JsValue, JsValue> {
+	get_optional_object(value, name, path)?
+		.ok_or_else(|| JsValue::from_str(&format!("{path} is required")))
 }
 
 fn get_optional_object(
@@ -818,14 +860,11 @@ fn get_optional_object(
 	name: &str,
 	path: &str,
 ) -> Result<Option<JsValue>, JsValue> {
-	let property = Reflect::get(value, &JsValue::from_str(name))?;
-	if property.is_null() || property.is_undefined() {
-		return Ok(None);
-	}
-	if !property.is_object() {
+	let property = get_optional_property(value, name)?;
+	if property.as_ref().is_some_and(|property| !property.is_object()) {
 		return Err(JsValue::from_str(&format!("{path} must be an object")));
 	}
-	Ok(Some(property))
+	Ok(property)
 }
 
 fn get_optional_string_at(
@@ -833,25 +872,48 @@ fn get_optional_string_at(
 	name: &str,
 	path: &str,
 ) -> Result<Option<String>, JsValue> {
-	let property = Reflect::get(value, &JsValue::from_str(name))?;
-	if property.is_null() || property.is_undefined() {
-		return Ok(None);
-	}
-	property
+	get_optional_property(value, name)?
+		.map(|property| string_from_js(property, path))
+		.transpose()
+}
+
+fn string_from_js(value: JsValue, path: &str) -> Result<String, JsValue> {
+	value
 		.as_string()
-		.map(Some)
 		.ok_or_else(|| JsValue::from_str(&format!("{path} must be a string")))
 }
 
+#[cfg(feature = "test-host")]
 fn get_optional_bool_at(value: &JsValue, name: &str, path: &str) -> Result<Option<bool>, JsValue> {
-	let property = Reflect::get(value, &JsValue::from_str(name))?;
-	if property.is_null() || property.is_undefined() {
-		return Ok(None);
+	get_optional_property(value, name)?
+		.map(|property| {
+			property
+				.as_bool()
+				.ok_or_else(|| JsValue::from_str(&format!("{path} must be a boolean")))
+		})
+		.transpose()
+}
+
+/// Each entry of an optional array property, read with `entry` at the entry's
+/// own path. Empty when the property is absent.
+#[cfg(feature = "test-host")]
+fn get_optional_array_at<T>(
+	value: &JsValue,
+	name: &str,
+	path: &str,
+	entry: impl Fn(JsValue, &str) -> Result<T, JsValue>,
+) -> Result<Vec<T>, JsValue> {
+	let Some(property) = get_optional_property(value, name)? else {
+		return Ok(Vec::new());
+	};
+	if !Array::is_array(&property) {
+		return Err(JsValue::from_str(&format!("{path} must be an array")));
 	}
-	property
-		.as_bool()
-		.map(Some)
-		.ok_or_else(|| JsValue::from_str(&format!("{path} must be a boolean")))
+	Array::from(&property)
+		.iter()
+		.enumerate()
+		.map(|(index, item)| entry(item, &format!("{path}[{index}]")))
+		.collect()
 }
 
 #[cfg(feature = "wasm-signing-host")]
@@ -880,20 +942,22 @@ fn get_optional_bytes32_at(
 	name: &str,
 	path: &str,
 ) -> Result<Option<[u8; 32]>, JsValue> {
-	let property = Reflect::get(value, &JsValue::from_str(name))?;
-	if property.is_null() || property.is_undefined() {
-		return Ok(None);
+	get_optional_property(value, name)?
+		.map(|property| bytes32_from_js(property, path))
+		.transpose()
+}
+
+/// A 32-byte value given as a hex string or a `Uint8Array`.
+#[cfg(feature = "test-host")]
+fn bytes32_from_js(value: JsValue, path: &str) -> Result<[u8; 32], JsValue> {
+	if let Some(hex) = value.as_string() {
+		return parse_hex32(&hex).map_err(|reason| JsValue::from_str(&format!("{path}: {reason}")));
 	}
-	if let Some(hex) = property.as_string() {
-		return parse_hex32(&hex)
-			.map(Some)
-			.map_err(|reason| JsValue::from_str(&format!("{path}: {reason}")));
-	}
-	let array = property
+	let array = value
 		.dyn_into::<Uint8Array>()
 		.map_err(|_| JsValue::from_str(&format!("{path} must be hex or Uint8Array")))?;
 	let bytes = array.to_vec();
-	bytes.try_into().map(Some).map_err(|bytes: Vec<u8>| {
+	bytes.try_into().map_err(|bytes: Vec<u8>| {
 		JsValue::from_str(&format!("{path} must be exactly 32 bytes, got {}", bytes.len()))
 	})
 }
@@ -1015,6 +1079,15 @@ pub fn parse_product_id_for_wasm(value: &str) -> Result<String, JsValue> {
 	product_id_from_js(value).map(Into::into)
 }
 
+/// The id `stack` serves the product `name` names under, as a runtime's
+/// `parseProductId` answers it.
+fn served_product_id(stack: &Stack, name: &str) -> Result<String, JsValue> {
+	stack
+		.served_id(&product_id_from_js(name)?)
+		.map(Into::into)
+		.map_err(|error| JsValue::from_str(&error.to_string()))
+}
+
 struct WasmCoreInner {
 	core: ProductRuntime,
 	dispose_fn: SendWrapper<Function>,
@@ -1041,6 +1114,9 @@ fn connection_adapters_from_js(
 		// One-use grants belong to this execution, not the shared host.
 		permission_grants: Arc::default(),
 		pocket_platform: bridge.has_pocket().then(|| platform.clone() as Arc<dyn PocketPlatform>),
+		media_platform: bridge
+			.has_media()
+			.then(|| platform.clone() as Arc<dyn crate::platform::MediaPlatform>),
 		game_platform: bridge.has_game().then(|| platform.clone() as Arc<dyn GamePlatform>),
 		scanner_platform: bridge
 			.has_scanner()
@@ -1103,25 +1179,20 @@ fn install_worker_controller(
 	Ok(())
 }
 
-fn acquire_worker<Role>(runtime: &HostRuntime<Role>, product_id: &str) {
-	if let Some(product_id) = worker_reference_id(product_id) {
-		runtime.worker_ledger().acquire(&product_id);
-	}
+/// A host consumer's reference on a worker, released when the handle is freed.
+#[wasm_bindgen]
+pub struct WasmWorkerClaim {
+	_reference: crate::WorkerHold,
 }
 
-fn release_worker<Role>(runtime: &HostRuntime<Role>, product_id: &str) {
-	if let Some(product_id) = worker_reference_id(product_id) {
-		runtime.worker_ledger().release(&product_id);
-	}
-}
-
-fn worker_reference_id(product_id: &str) -> Option<ProductId> {
-	product_id
+fn claim_worker<Role>(runtime: &HostRuntime<Role>, raw_id: &str) -> Option<WasmWorkerClaim> {
+	let product = raw_id
 		.parse()
 		.inspect_err(
 			|error| tracing::warn!(%error, "worker reference for an id that is not a product id"),
 		)
-		.ok()
+		.ok()?;
+	Some(WasmWorkerClaim { _reference: runtime.hold_worker(&product)? })
 }
 
 fn worker_exited<Role>(runtime: &HostRuntime<Role>, product_id: &str) {
@@ -1361,8 +1432,8 @@ impl WasmPairingHostRuntime {
 	}
 
 	/// The stack the runtime runs: `{ descriptor, generation, stale, expired,
-	/// restartRequired, lastRefresh? }`, the value the `stackChanged`
-	/// callback receives. `undefined` for a test stack.
+	/// restartRequired, lastRefresh?, mismatches }`, the value the
+	/// `stackChanged` callback receives. `undefined` for a test stack.
 	#[wasm_bindgen(js_name = stackStatus)]
 	pub fn stack_status(&self) -> JsValue {
 		stack_status_to_js(self.stack_refresh.as_ref())
@@ -1388,7 +1459,7 @@ impl WasmPairingHostRuntime {
 		core_callbacks: JsValue,
 		platform_callbacks: Option<JsValue>,
 	) -> Result<WasmProductRuntime, JsValue> {
-		let product = product_context_from_js(&product)?;
+		let product = product_context_from_js(&product, self.runtime.stack())?;
 		let channel = CoreChannel::from_js(&core_callbacks)?;
 		let debug_emit = get_optional_function(&core_callbacks, "debugEmit")?;
 		let channel_id = product.product_id.to_string();
@@ -1418,6 +1489,12 @@ impl WasmPairingHostRuntime {
 		self.runtime.cancel_pairing();
 	}
 
+	/// Invalidate cached contact handles after the host changes its contact list.
+	#[wasm_bindgen(js_name = notifyContactsChanged)]
+	pub fn notify_contacts_changed(&self) {
+		self.runtime.notify_contacts_changed();
+	}
+
 	/// Read the active session's X25519 chat identity private key, or
 	/// `undefined` when no session is active.
 	#[wasm_bindgen(js_name = sessionChatIdentityKey)]
@@ -1441,7 +1518,9 @@ impl WasmPairingHostRuntime {
 
 	/// Resolve a product's hard-subtree public key from the cache, the
 	/// persisted slot, or the Account Holder. `timeoutMs` bounds that wait and
-	/// exceeding it rejects. `undefined` when no session is active.
+	/// exceeding it rejects. `undefined` when no session is active, answered
+	/// before any other check. Rejects for a product the stack does not serve,
+	/// whatever subtree was kept for it.
 	#[wasm_bindgen(js_name = productSubtreePublicKey)]
 	pub async fn product_subtree_public_key(
 		&self,
@@ -1476,11 +1555,18 @@ impl WasmPairingHostRuntime {
 		self.runtime.notify_session_store_changed();
 	}
 
-	/// Notify the runtime that the host's contacts changed, so cached contact
-	/// handles are dropped and the next resolution reads the list.
-	#[wasm_bindgen(js_name = notifyContactsChanged)]
-	pub fn notify_contacts_changed(&self) {
-		self.runtime.notify_contacts_changed();
+	/// The calling permission of a product under the signed-in account, as a
+	/// SCALE-encoded `PermissionAuthorizationRequest`. Asks the user nothing.
+	#[wasm_bindgen(js_name = callingPermissionAuthorizationRequest)]
+	pub async fn calling_permission_authorization_request(
+		&self,
+		product_id: String,
+	) -> Result<Vec<u8>, JsValue> {
+		self.runtime
+			.calling_permission_authorization_request(&product_id_from_js(&product_id)?)
+			.await
+			.map(|request| request.encode())
+			.map_err(JsValue::from)
 	}
 
 	/// Pairing hosts cannot expose the signing host's private Chat roster.
@@ -1528,6 +1614,21 @@ impl WasmPairingHostRuntime {
 		set_permission_authorization_status(&self.runtime, &raw_product_id, &payload, &status).await
 	}
 
+	/// Read a product's permission again after another core sharing the storage
+	/// changed it, and end the calls it no longer allows.
+	#[wasm_bindgen(js_name = refreshPermissionAuthorization)]
+	pub async fn refresh_permission_authorization(
+		&self,
+		product_id: String,
+		payload: Vec<u8>,
+	) -> Result<(), JsValue> {
+		let request = decode_permission_authorization_request(&payload)?;
+		self.runtime
+			.refresh_permission_authorization(&product_id_from_js(&product_id)?, request)
+			.await
+			.map_err(JsValue::from)
+	}
+
 	/// Clear one product's durable and in-memory capability state and the
 	/// values it wrote to product storage.
 	#[wasm_bindgen(js_name = clearProductState)]
@@ -1542,13 +1643,25 @@ impl WasmPairingHostRuntime {
 		self.runtime.reset_session_state().await;
 	}
 
-	/// Take one reference on the product's worker for a modality holder. The
-	/// first one reports `"Start"` to the host's `requestWorkerTransition`
-	/// callback. Pair every call with one `releaseWorker`. An id that is not a
-	/// product id is logged and dropped.
-	#[wasm_bindgen(js_name = acquireWorker)]
-	pub fn acquire_worker(&self, raw_product_id: String) {
-		acquire_worker(&self.runtime, &raw_product_id);
+	/// The id this host's stack serves the product `name` names under.
+	///
+	/// `name` is a product name as a person or a configuration writes it. It
+	/// is normalized, and on a stack whose TLD is not `dot` a name under `dot`
+	/// comes back under the stack's TLD. The host passes the answer wherever
+	/// the runtime takes a product id, so the two never hold different ids
+	/// for one product. Throws for a name the stack does not serve.
+	#[wasm_bindgen(js_name = parseProductId)]
+	pub fn parse_product_id(&self, name: &str) -> Result<String, JsValue> {
+		served_product_id(self.runtime.stack(), name)
+	}
+
+	/// Claim one reference until the returned handle is freed.
+	///
+	/// An invalid product id, or one the stack does not serve, is logged and
+	/// returns no handle.
+	#[wasm_bindgen(js_name = claimWorker)]
+	pub fn claim_worker(&self, raw_product_id: String) -> Option<WasmWorkerClaim> {
+		claim_worker(&self.runtime, &raw_product_id)
 	}
 
 	/// Report that the product's worker stopped running without being asked
@@ -1560,27 +1673,26 @@ impl WasmPairingHostRuntime {
 		worker_exited(&self.runtime, &product_id);
 	}
 
-	/// Release one reference. The last one reports `"Stop"`, after which the
-	/// host may stop the worker; releasing with none held is a no-op, and so
-	/// is an id that is not a product id.
-	#[wasm_bindgen(js_name = releaseWorker)]
-	pub fn release_worker(&self, raw_product_id: String) {
-		release_worker(&self.runtime, &raw_product_id);
+	/// Whether the host grants `productId` every `RemotePermission` without
+	/// prompting, under an id this host's stack serves: a privileged product,
+	/// or a funding provider the host lists, while it lists it.
+	///
+	/// Trusted products bypass recorded remote permissions and their prompts.
+	/// Hosts mediating product network access can use this check before
+	/// storage. An id that does not normalize is never trusted.
+	#[wasm_bindgen(js_name = hasTrustedRemotePermissions)]
+	pub fn has_trusted_remote_permissions(&self, raw_product_id: String) -> bool {
+		has_trusted_remote_permissions(&self.runtime, &raw_product_id)
 	}
 }
 
-/// Whether `productId` is a first-party product the host grants every
-/// `RemotePermission` without prompting.
-///
-/// Trusted products bypass recorded permissions and permission prompts. Device
-/// permissions still need the OS grant. Hosts mediating product network access
-/// can use this check before storage.
-///
-/// Normalizes before matching, and answers `false` for an id that does not
+/// Whether `runtime` gives the product `raw_product_id` names every
+/// `RemotePermission` without a prompt, and `false` for an id that does not
 /// normalize, so an unknown spelling is never read as trusted.
-#[wasm_bindgen(js_name = hasTrustedRemotePermissions)]
-pub fn has_trusted_remote_permissions_for_wasm(raw_product_id: String) -> bool {
-	crate::platform::ProductId::normalizes_to_trusted_remote_permissions(&raw_product_id)
+fn has_trusted_remote_permissions<Role>(runtime: &HostRuntime<Role>, raw_product_id: &str) -> bool {
+	raw_product_id
+		.parse::<ProductId>()
+		.is_ok_and(|product_id| runtime.has_trusted_remote_permissions(&product_id))
 }
 
 /// Strictly decode a SCALE-encoded core-storage key for host storage policy.
@@ -1595,7 +1707,7 @@ fn core_storage_description_to_js(
 	description: crate::platform::CoreStorageKeyDescription,
 ) -> Result<JsValue, JsValue> {
 	let value = js_sys::Object::new();
-	Reflect::set(&value, &JsValue::from_str("kind"), &JsValue::from_str(description.kind))?;
+	Reflect::set(&value, &JsValue::from_str("kind"), &JsValue::from_str(&description.kind))?;
 	if let Some(owner) = description.owner {
 		let (name, owner) = match owner {
 			crate::platform::CoreStorageKeyOwner::Product(product_id) => {
@@ -1604,6 +1716,13 @@ fn core_storage_description_to_js(
 			crate::platform::CoreStorageKeyOwner::ProductLabel(label) => ("productLabel", label),
 		};
 		Reflect::set(&value, &JsValue::from_str(name), &JsValue::from_str(&owner))?;
+	}
+	if let Some(request) = description.permission_request {
+		Reflect::set(
+			&value,
+			&JsValue::from_str("permissionRequest"),
+			&Uint8Array::from(request.encode().as_slice()),
+		)?;
 	}
 	Ok(value.into())
 }
@@ -1852,7 +1971,8 @@ impl WasmSigningHostRuntime {
 	}
 
 	/// The product's hard-subtree public key, derived from the active session
-	/// root, or `undefined` while no session is active.
+	/// root, or `undefined` while no session is active, answered before any
+	/// other check. Throws for a product the stack does not serve.
 	///
 	/// Paired with `deriveProductAccountPublicKey` and `productAccountAddress`
 	/// this gives a host the product's address without asking the product.
@@ -1926,8 +2046,8 @@ impl WasmSigningHostRuntime {
 	}
 
 	/// The stack the runtime runs: `{ descriptor, generation, stale, expired,
-	/// restartRequired, lastRefresh? }`, the value the `stackChanged`
-	/// callback receives. `undefined` for a test stack.
+	/// restartRequired, lastRefresh?, mismatches }`, the value the
+	/// `stackChanged` callback receives. `undefined` for a test stack.
 	#[wasm_bindgen(js_name = stackStatus)]
 	pub fn stack_status(&self) -> JsValue {
 		stack_status_to_js(self.stack_refresh.as_ref())
@@ -1953,7 +2073,7 @@ impl WasmSigningHostRuntime {
 		core_callbacks: JsValue,
 		platform_callbacks: Option<JsValue>,
 	) -> Result<WasmProductRuntime, JsValue> {
-		let product = product_context_from_js(&product)?;
+		let product = product_context_from_js(&product, self.runtime.stack())?;
 		let channel = CoreChannel::from_js(&core_callbacks)?;
 		let sink = Arc::new(WasmFrameSink { emit_frame: SendWrapper::new(channel.emit_frame) });
 		let runtime = match connection_adapters_from_js(platform_callbacks.as_ref())? {
@@ -2096,6 +2216,12 @@ impl WasmSigningHostRuntime {
 		js_sys::JSON::parse(&json)
 	}
 
+	/// The network suffix the loaded stack uses for wallet-owned derivations.
+	#[wasm_bindgen(js_name = stackNetworkSuffix)]
+	pub fn stack_network_suffix(&self) -> String {
+		self.runtime.stack().tld().to_owned()
+	}
+
 	/// Read finalized allowance state for this activation; never allocate or sign.
 	#[wasm_bindgen(js_name = getWalletAllowanceSnapshot)]
 	pub async fn get_wallet_allowance_snapshot(
@@ -2122,6 +2248,20 @@ impl WasmSigningHostRuntime {
 		js_sys::JSON::parse(&json)
 	}
 
+	/// The calling permission of a product under the signed-in account, as a
+	/// SCALE-encoded `PermissionAuthorizationRequest`. Asks the user nothing.
+	#[wasm_bindgen(js_name = callingPermissionAuthorizationRequest)]
+	pub async fn calling_permission_authorization_request(
+		&self,
+		product_id: String,
+	) -> Result<Vec<u8>, JsValue> {
+		self.runtime
+			.calling_permission_authorization_request(&product_id_from_js(&product_id)?)
+			.await
+			.map(|request| request.encode())
+			.map_err(JsValue::from)
+	}
+
 	/// Revoke one product's grants from the current local activation and
 	/// clear the values it wrote to product storage.
 	#[wasm_bindgen(js_name = clearProductState)]
@@ -2142,6 +2282,21 @@ impl WasmSigningHostRuntime {
 		payload: Vec<u8>,
 	) -> Result<JsValue, JsValue> {
 		permission_authorization_status(&self.runtime, &raw_product_id, &payload).await
+	}
+
+	/// Read a product's permission again after another core sharing the storage
+	/// changed it, and end the calls it no longer allows.
+	#[wasm_bindgen(js_name = refreshPermissionAuthorization)]
+	pub async fn refresh_permission_authorization(
+		&self,
+		product_id: String,
+		payload: Vec<u8>,
+	) -> Result<(), JsValue> {
+		let request = decode_permission_authorization_request(&payload)?;
+		self.runtime
+			.refresh_permission_authorization(&product_id_from_js(&product_id)?, request)
+			.await
+			.map_err(JsValue::from)
 	}
 
 	/// Read permission authorization statuses for a product.
@@ -2169,13 +2324,25 @@ impl WasmSigningHostRuntime {
 		set_permission_authorization_status(&self.runtime, &raw_product_id, &payload, &status).await
 	}
 
-	/// Take one reference on the product's worker for a modality holder. The
-	/// first one reports `"Start"` to the host's `requestWorkerTransition`
-	/// callback. Pair every call with one `releaseWorker`. An id that is not a
-	/// product id is logged and dropped.
-	#[wasm_bindgen(js_name = acquireWorker)]
-	pub fn acquire_worker(&self, raw_product_id: String) {
-		acquire_worker(&self.runtime, &raw_product_id);
+	/// The id this host's stack serves the product `name` names under.
+	///
+	/// `name` is a product name as a person or a configuration writes it. It
+	/// is normalized, and on a stack whose TLD is not `dot` a name under `dot`
+	/// comes back under the stack's TLD. The host passes the answer wherever
+	/// the runtime takes a product id, so the two never hold different ids
+	/// for one product. Throws for a name the stack does not serve.
+	#[wasm_bindgen(js_name = parseProductId)]
+	pub fn parse_product_id(&self, name: &str) -> Result<String, JsValue> {
+		served_product_id(self.runtime.stack(), name)
+	}
+
+	/// Claim one reference until the returned handle is freed.
+	///
+	/// An invalid product id, or one the stack does not serve, is logged and
+	/// returns no handle.
+	#[wasm_bindgen(js_name = claimWorker)]
+	pub fn claim_worker(&self, raw_product_id: String) -> Option<WasmWorkerClaim> {
+		claim_worker(&self.runtime, &raw_product_id)
 	}
 
 	/// Report that the product's worker stopped running without being asked
@@ -2187,12 +2354,16 @@ impl WasmSigningHostRuntime {
 		worker_exited(&self.runtime, &product_id);
 	}
 
-	/// Release one reference. The last one reports `"Stop"`, after which the
-	/// host may stop the worker; releasing with none held is a no-op, and so
-	/// is an id that is not a product id.
-	#[wasm_bindgen(js_name = releaseWorker)]
-	pub fn release_worker(&self, raw_product_id: String) {
-		release_worker(&self.runtime, &raw_product_id);
+	/// Whether the host grants `productId` every `RemotePermission` without
+	/// prompting, under an id this host's stack serves: a privileged product,
+	/// or a funding provider the host lists, while it lists it.
+	///
+	/// Trusted products bypass recorded remote permissions and their prompts.
+	/// Hosts mediating product network access can use this check before
+	/// storage. An id that does not normalize is never trusted.
+	#[wasm_bindgen(js_name = hasTrustedRemotePermissions)]
+	pub fn has_trusted_remote_permissions(&self, raw_product_id: String) -> bool {
+		has_trusted_remote_permissions(&self.runtime, &raw_product_id)
 	}
 }
 
@@ -2257,6 +2428,22 @@ pub fn product_storage_key(product_id: String, key: String) -> Result<String, Js
 		.parse::<ProductId>()
 		.map_err(|err| JsValue::from_str(&err.to_string()))?;
 	Ok(crate::platform::ProductStorageKey::new(product_id, key).encode())
+}
+
+/// The id `testStack` serves the product `productId` names under.
+///
+/// For test hosts: a harness that seeds what the core will read, or works out
+/// an address before a host runs, names the product to something other than a
+/// runtime, so it has to read the name as the core will. On a test stack
+/// whose TLD is not `dot`, `tx-demo.dot` is `tx-demo.<tld>`. Throws for a
+/// stack the core would refuse and for a product the stack does not serve.
+#[cfg(feature = "test-host")]
+#[wasm_bindgen(js_name = testStackServedProductId)]
+pub fn test_stack_served_product_id(
+	test_stack: JsValue,
+	product_id: &str,
+) -> Result<String, JsValue> {
+	stack::test_stack_served_id(&test_stack, product_id)
 }
 
 /// The ring-VRF member for `entropy`, derived through the module this core
@@ -2342,11 +2529,22 @@ impl WasmProductRuntime {
 		Ok(Self::from_parts(core, channel.dispose))
 	}
 
-	/// Notify the runtime that the host's contacts changed, so cached contact
-	/// handles are dropped and the next resolution asks the host.
-	#[wasm_bindgen(js_name = notifyContactsChanged)]
-	pub fn notify_contacts_changed(&self) {
-		self.inner.core.notify_contacts_changed();
+	/// Identifies this connection to the host's calling backend.
+	#[wasm_bindgen(getter, js_name = runtimeId)]
+	pub fn runtime_id(&self) -> u64 {
+		self.inner.core.runtime_id()
+	}
+
+	/// The calling permission of this product under the signed-in account, as a
+	/// SCALE-encoded `PermissionAuthorizationRequest`. Asks the user nothing.
+	#[wasm_bindgen(js_name = callingPermissionAuthorizationRequest)]
+	pub async fn calling_permission_authorization_request(&self) -> Result<Vec<u8>, JsValue> {
+		self.inner
+			.core
+			.calling_permission_authorization_request()
+			.await
+			.map(|request| request.encode())
+			.map_err(JsValue::from)
 	}
 
 	/// Push a SCALE-encoded protocol frame into the dispatcher. Responses
@@ -2398,6 +2596,18 @@ impl WasmProductRuntime {
 			values.push(&permission_authorization_status_to_js(status));
 		}
 		Ok(values)
+	}
+
+	/// Read a product's permission again after another core sharing the storage
+	/// changed it, and end the calls it no longer allows.
+	#[wasm_bindgen(js_name = refreshPermissionAuthorization)]
+	pub async fn refresh_permission_authorization(&self, payload: Vec<u8>) -> Result<(), JsValue> {
+		let request = decode_permission_authorization_request(&payload)?;
+		self.inner
+			.core
+			.refresh_permission_authorization(request)
+			.await
+			.map_err(JsValue::from)
 	}
 
 	/// Update a stored permission authorization status. Passing

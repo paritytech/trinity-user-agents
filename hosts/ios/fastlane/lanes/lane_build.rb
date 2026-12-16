@@ -25,6 +25,8 @@ lane :base_build_app do |options|
   debug_mode = options[:debug] == true || options[:debug] == 'true'
   app_identifier = ENV["IOS_BUNDLE_ID"]
   extension_identifier = ENV["IOS_EXTENSION_BUNDLE_ID"]
+  broadcast_target = "MediaBroadcastExtension"
+  broadcast_identifier = "#{app_identifier}.#{broadcast_target}"
 
   destination_plist = "../#{target}/GoogleService-Info.plist"
 
@@ -48,6 +50,7 @@ lane :base_build_app do |options|
 
   profile_name = ENV["PROVISIONING_PROFILE_SPECIFIER"]
   extension_profile_name = ENV["EXTENSION_PROVISIONING_PROFILE_SPECIFIER"]
+  broadcast_profile_name = "#{profile_name}.#{broadcast_target}"
   output_name = scheme
   export_method = options[:export_method] || ENV["EXPORT_METHOD"] || "app-store"
   compile_bitcode = false
@@ -83,8 +86,21 @@ lane :base_build_app do |options|
     )
   end
 
+  # Update code signing for the screen sharing extension
+  update_code_signing_settings(
+    use_automatic_signing: false,
+    targets: [broadcast_target],
+    code_sign_identity: ENV["CODE_SIGN_IDENTITY"],
+    bundle_identifier: broadcast_identifier,
+    profile_name: broadcast_profile_name,
+    build_configurations: [configuration]
+  )
+
   # Prepare provisioning profiles mapping
-  provisioning_profiles = { app_identifier => profile_name }
+  provisioning_profiles = {
+    app_identifier => profile_name,
+    broadcast_identifier => broadcast_profile_name
+  }
   if extension_identifier && !extension_identifier.empty?
     provisioning_profiles[extension_identifier] = extension_profile_name
   end
@@ -92,12 +108,19 @@ lane :base_build_app do |options|
   # Emit an .xcresult bundle so CI can extract & ratchet build warnings.
   result_bundle = options[:result_bundle] == true || options[:result_bundle] == 'true'
 
+  # The Trinity stack build config, when the caller names one. Release's xcconfig
+  # names none, so a Release build fails without it.
+  require "shellwords"
+  xcargs = "-skipPackagePluginValidation -skipMacroValidation RUN_IN_CI=#{ENV['RUN_IN_CI']}"
+  stack_build_config = ENV["TRINITY_STACK_BUILD_CONFIG"].to_s
+  xcargs += " TRINITY_STACK_BUILD_CONFIG=#{stack_build_config.shellescape}" unless stack_build_config.empty?
+
   # Base gym parameters
   gym_params = {
     scheme: scheme,
     output_name: output_name,
     configuration: configuration,
-    xcargs: "-skipPackagePluginValidation -skipMacroValidation RUN_IN_CI=#{ENV['RUN_IN_CI']}",
+    xcargs: xcargs,
     clean: true,
     result_bundle: result_bundle,
     cloned_source_packages_path: source_packages_path,
