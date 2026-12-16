@@ -1,6 +1,5 @@
 package io.parity.truapi
 
-import kotlinx.coroutines.runBlocking
 import uniffi.truapi_provider.ChainConnection
 import uniffi.truapi_provider.ChainMessageListener
 import uniffi.truapi_provider.ChainProvider
@@ -42,11 +41,6 @@ class LightClient(
      */
     fun connect(genesisHash: ByteArray, listener: ChainMessageListener): ChainConnection {
         require(serves(genesisHash)) { "the light client does not serve ${genesisHash.toHexString()}" }
-        try {
-            runBlocking { provider.loadDatabase(genesisHash) }
-        } catch (unread: ChainProviderException) {
-            // Stored state is an optimisation: without it the chain syncs from its checkpoint.
-        }
         val connected = try {
             adder.submit(Callable { provider.connect(genesisHash, listener) }).get()
         } catch (failed: ExecutionException) {
