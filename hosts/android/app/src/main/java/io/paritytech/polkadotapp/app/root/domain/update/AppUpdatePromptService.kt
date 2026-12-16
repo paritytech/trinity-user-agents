@@ -61,10 +61,10 @@ class AppUpdatePromptService @Inject constructor(
         dismissedLatestBuild.value = latestBuild
     }
 
-    companion object {
-        internal const val MINIMUM_BUILD_KEY = "app_update_minimum_build"
-        internal const val LATEST_BUILD_KEY = "app_update_latest_build"
-        internal const val UPDATE_URL_KEY = "app_update_url"
+    private companion object {
+        const val MINIMUM_BUILD_KEY = "app_update_minimum_build_android"
+        const val LATEST_BUILD_KEY = "app_update_latest_build_android"
+        const val UPDATE_URL_KEY = "app_update_url_android"
     }
 }
 

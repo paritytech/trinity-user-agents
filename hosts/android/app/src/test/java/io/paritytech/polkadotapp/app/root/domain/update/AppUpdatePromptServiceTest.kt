@@ -14,10 +14,11 @@ class AppUpdatePromptServiceTest {
     private val latestBuild = MutableStateFlow("")
     private val updateUrl = MutableStateFlow(TESTER_PAGE)
 
+    // The names the nightly workflow writes for Android. iOS has keys of its own under the same conditions.
     private val remoteConfigService = mockk<RemoteConfigService> {
-        every { observeString(AppUpdatePromptService.MINIMUM_BUILD_KEY) } returns minimumBuild
-        every { observeString(AppUpdatePromptService.LATEST_BUILD_KEY) } returns latestBuild
-        every { observeString(AppUpdatePromptService.UPDATE_URL_KEY) } returns updateUrl
+        every { observeString("app_update_minimum_build_android") } returns minimumBuild
+        every { observeString("app_update_latest_build_android") } returns latestBuild
+        every { observeString("app_update_url_android") } returns updateUrl
     }
     private val googlePlayUpdater = mockk<GooglePlayUpdater> {
         every { installedThisApp } returns false

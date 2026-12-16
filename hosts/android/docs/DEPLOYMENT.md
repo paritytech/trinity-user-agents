@@ -214,22 +214,22 @@ without it. JSON values are stored as Remote Config strings.
 | `payment_asset_config` | JSON object | payment asset branding (optional) | `feature/tokens` — `RealPaymentAssetBrandProvider` | `{ "symbol": "CASH", "iconSquareUrl": "https://…/square.svg", "iconWideUrl": "https://…/wide.svg" }` — the payment asset's symbol and logos: a square mark for amounts and chat payments, a wide mark-plus-wordmark for the balance card, as absolute `http(s)` URLs (SVG or PNG). Every field is optional; anything missing or failing to load falls back to `CURRENCY_SYMBOL` and the built-in mark. The last activated value applies at start-up and the object is re-read right after the first sync; logos load on display through the app image loader and are cached by URL, so publish a changed logo under a new URL. |
 | `collectibles_enabled` | boolean | collectibles (optional) | `feature/wallet` | Feature gate for the Collectibles card on the Pocket tab. The card opens the `stash` product on the network's dotNS suffix. |
 | `materials_enabled` | boolean | Pocket card materials (optional) | `feature/products` | Lets the TrUAPI core draw shader materials on Pocket cards. Read from the last activated values when the core runtime starts, so a change applies at the next app start; unset or unreadable reads as off. |
-| `app_update_minimum_build` | number | update prompt (optional) | `app` — `AppUpdatePromptService` | A build whose `versionCode` is below it has to update before it can be used. |
-| `app_update_latest_build` | number | update prompt (optional) | `app` — `AppUpdatePromptService` | A build below it, but not below the minimum, is offered the update. |
-| `app_update_url` | string | update prompt (optional) | `app` — `AppUpdatePromptService` | Where "Update" goes on an install Google Play did not make. Without a web link the prompt has no "Update" button. |
+| `app_update_minimum_build_android` | number | update prompt (optional) | `app` — `AppUpdatePromptService` | A build whose `versionCode` is below it has to update before it can be used. |
+| `app_update_latest_build_android` | number | update prompt (optional) | `app` — `AppUpdatePromptService` | A build below it, but not below the minimum, is offered the update. |
+| `app_update_url_android` | string | update prompt (optional) | `app` — `AppUpdatePromptService` | Where "Update" goes on an install Google Play did not make. Without a web link the prompt has no "Update" button. |
 
 A chain descriptor in `chains` / `chains_v2` is a JSON object deserialised into
 `chains/src/main/java/io/paritytech/polkadotapp/chains/multiNetwork/chain/remote/model/ChainRemote.kt`
 (`chainId`, `genesisHash`, `name`, `addressPrefix`, `nodes[{url,name}]`, `assets[]`,
 `explorers[]`, `options[]`, `types`, `parentId`, `additional`); the nested models sit next to it.
 
-The three `app_update_*` keys decide whether to prompt. Who installed the app decides how
+The three `app_update_*_android` keys decide whether to prompt. Who installed the app decides how
 the update reaches it:
 
 | Install | Required | Recommended |
 |---------|----------|-------------|
 | Installed by Google Play | Google Play's update screen opens over the app. A user who dismisses it lands on "Update required", whose "Update" opens the screen again. | Google Play's update dialog, once per launch. An accepted update downloads while the app stays in use. Once it has downloaded, "Update available" offers it, and "Update" restarts the app into the new build. |
-| Every other install (nightly, debug, `vanilla`, sideloaded) | Full-screen "Update required". "Update" opens `app_update_url`. | "Update available" with "Update" and "Later". "Update" opens `app_update_url`. |
+| Every other install (nightly, debug, `vanilla`, sideloaded) | Full-screen "Update required". "Update" opens `app_update_url_android`. | "Update available" with "Update" and "Later". "Update" opens `app_update_url_android`. |
 
 Google Play has no way to make an update mandatory and lets the user dismiss its screen,
 so the app does the blocking itself, as
@@ -239,7 +239,7 @@ user picks the moment.
 
 Google Play only shows an update it has for that user. While it has none, during a staged
 rollout for example, "Update" on the blocking screen opens the app's Play Store page and
-the recommended prompt does not show. So raise `app_update_minimum_build` for a Play
+the recommended prompt does not show. So raise `app_update_minimum_build_android` for a Play
 release only once that build is fully rolled out.
 
 ### 4.2 Passkey domain (`gp`)
