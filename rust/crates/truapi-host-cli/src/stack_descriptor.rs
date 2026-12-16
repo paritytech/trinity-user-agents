@@ -231,8 +231,8 @@ pub async fn fetch(url: &str, timeout: Duration) -> Result<Vec<u8>, FetchError> 
 /// What the server answers to the `GET` `request` describes.
 ///
 /// Redirects are not followed, since the URL rules hold for the URL the pointer names and a
-/// redirect could lead to plain http, and reading stops once the body passes `max_bytes`. Fails
-/// when no answer could be read.
+/// redirect could lead to plain http. Only a `200`'s body is read, and reading stops once it
+/// passes `max_bytes`. Fails when no answer could be read.
 pub async fn get(
 	request: &StackFetchRequest,
 	timeout: Duration,
@@ -256,14 +256,16 @@ pub async fn get(
 		value.to_str().ok().map(str::to_owned)
 	};
 	let (etag, location) = (header(reqwest::header::ETAG), header(reqwest::header::LOCATION));
+	let status = response.status().as_u16();
 	let max_bytes = usize::try_from(request.max_bytes).unwrap_or(usize::MAX);
 	let mut body = Vec::new();
-	while body.len() <= max_bytes &&
+	while status == 200 &&
+		body.len() <= max_bytes &&
 		let Some(chunk) = response.chunk().await.map_err(failed)?
 	{
 		body.extend_from_slice(&chunk);
 	}
-	Ok(StackFetchAnswer { status: response.status().as_u16(), etag, location, body })
+	Ok(StackFetchAnswer { status, etag, location, body })
 }
 
 /// Seconds since the Unix epoch, or 0 when the clock is before it.
