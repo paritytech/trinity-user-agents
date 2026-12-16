@@ -24,46 +24,50 @@ impl StackServices {
 	/// `config`, the host's `chains_v2` JSON array, with the stack's chains
 	/// written in.
 	///
-	/// An entry under one of [`Self::chains`]' ids takes `genesisHash`,
-	/// `nodes`, `parentId` and `externalApi.hop` from the stack and keeps the
-	/// rest. Only the Bulletin chain gets HOP nodes. An entry under another
-	/// id that repeats the genesis hash of such an entry is dropped, so the
-	/// app does not list the chain twice. Other entries stay as they are, in
-	/// order. A stack chain with no entry under its id is logged, and an
-	/// entry that names it by genesis hash keeps the config's nodes.
+	/// Entries under [`Self::chains`]' ids take `genesisHash`, `nodes`,
+	/// `externalApi.hop` and, when the relay has an entry under its id,
+	/// `parentId` from the stack. An entry under another id with the genesis
+	/// hash of one of those entries is dropped, and any `parentId` naming it
+	/// is changed to that entry's id. Other entries stay as they are.
 	///
-	/// Fails with [`ChainConfigError::Malformed`] when `config` is not a JSON
-	/// array of objects that each carry a string `chainId`.
+	/// Fails with [`ChainConfigError::Malformed`] when `config` does not parse.
 	pub fn chain_config(&self, config: &str) -> Result<String, ChainConfigError> {
 		let malformed = |reason: String| ChainConfigError::Malformed { reason };
 		let entries: Vec<Map<String, Value>> =
 			serde_json::from_str(config).map_err(|error| malformed(error.to_string()))?;
-		let listed: Vec<&HostChain> = self
-			.chains
-			.iter()
-			.filter(|chain| {
+		let (listed, unlisted): (Vec<&HostChain>, Vec<&HostChain>) =
+			self.chains.iter().partition(|chain| {
 				let chain_id = Some(chain.chain_id.as_str());
 				entries
 					.iter()
 					.any(|entry| entry.get("chainId").and_then(Value::as_str) == chain_id)
-			})
-			.collect();
+			});
+		let relay: &str = ChainIdentifier::Relay.into();
+		let parent = listed.iter().copied().find(|chain| chain.role == relay);
 		let mut taken = Vec::with_capacity(entries.len());
+		let mut dropped = Vec::new();
 		for mut entry in entries {
 			let chain_id = entry
 				.get("chainId")
 				.and_then(Value::as_str)
 				.ok_or_else(|| malformed("an entry has no string chainId".to_owned()))?;
-			match self.chains.iter().find(|chain| chain.chain_id == chain_id) {
-				Some(chain) => {
-					self.write_stack_fields(chain, &mut entry);
-					taken.push(entry);
-				},
-				None if describes_one_of(&listed, chain_id, &entry) => {},
-				None => taken.push(entry),
+			if let Some(chain) = self.chains.iter().find(|chain| chain.chain_id == chain_id) {
+				self.write_stack_fields(chain, parent, &mut entry);
+				taken.push(entry);
+			} else if let Some(chain) = repeated_chain(&listed, chain_id, &entry) {
+				dropped.push((chain_id.to_owned(), chain));
+			} else {
+				taken.push(entry);
 			}
 		}
-		for chain in self.chains.iter().filter(|chain| !listed.contains(chain)) {
+		for entry in &mut taken {
+			let parent_id = entry.get("parentId").and_then(Value::as_str);
+			if let Some((_, chain)) = dropped.iter().find(|(id, _)| Some(id.as_str()) == parent_id)
+			{
+				entry.insert("parentId".to_owned(), chain.chain_id.clone().into());
+			}
+		}
+		for chain in unlisted {
 			tracing::warn!(
 				"the host's chain config has no entry {} for the stack's {} chain",
 				chain.chain_id,
@@ -74,32 +78,40 @@ impl StackServices {
 	}
 }
 
-/// Whether the entry under `chain_id`, which is none of the stack's ids, has
-/// the genesis hash of one of `chains`. A config writes the genesis hash as
+/// The chain in `chains` with the genesis hash of the entry under `chain_id`,
+/// which is not one of the stack's ids. A config writes the genesis hash as
 /// `genesisHash`, or as the `chainId` of an entry without one.
-fn describes_one_of(chains: &[&HostChain], chain_id: &str, entry: &Map<String, Value>) -> bool {
+fn repeated_chain<'a>(
+	chains: &[&'a HostChain],
+	chain_id: &str,
+	entry: &Map<String, Value>,
+) -> Option<&'a HostChain> {
 	let genesis_hash = entry.get("genesisHash").and_then(Value::as_str).unwrap_or(chain_id);
 	let genesis_hash = genesis_hash.strip_prefix("0x").unwrap_or(genesis_hash);
 	chains
 		.iter()
-		.any(|chain| hex::encode(chain.genesis_hash).eq_ignore_ascii_case(genesis_hash))
+		.copied()
+		.find(|chain| hex::encode(chain.genesis_hash).eq_ignore_ascii_case(genesis_hash))
 }
 
 impl StackServices {
-	/// Writes into `entry` what the stack says of `chain`.
-	fn write_stack_fields(&self, chain: &HostChain, entry: &mut Map<String, Value>) {
+	/// Writes into `entry` what the stack says of `chain`. `parent` is the
+	/// stack's relay when the config has an entry under its id.
+	fn write_stack_fields(
+		&self,
+		chain: &HostChain,
+		parent: Option<&HostChain>,
+		entry: &mut Map<String, Value>,
+	) {
 		entry.insert("genesisHash".to_owned(), hex::encode(chain.genesis_hash).into());
 		let nodes: Vec<Value> =
 			chain.rpc.iter().map(|url| json!({ "url": url, "name": url })).collect();
 		entry.insert("nodes".to_owned(), nodes.into());
 		let relay: &str = ChainIdentifier::Relay.into();
-		let parent = self.chains.iter().find(|candidate| candidate.role == relay);
-		if let Some(parent) = parent &&
-			chain.role != relay
-		{
-			entry.insert("parentId".to_owned(), parent.chain_id.clone().into());
-		} else {
+		if chain.role == relay {
 			entry.remove("parentId");
+		} else if let Some(parent) = parent {
+			entry.insert("parentId".to_owned(), parent.chain_id.clone().into());
 		}
 		let bulletin: &str = ChainIdentifier::Bulletin.into();
 		let hop_nodes = (chain.role == bulletin && !self.hop_nodes.is_empty())

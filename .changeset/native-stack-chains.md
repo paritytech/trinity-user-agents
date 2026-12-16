@@ -4,18 +4,12 @@
 
 Native hosts get the stack's chains along with their launch services. `StackServices` has `chains`, one `HostChain`
 for each chain of the copy a runtime starts from, and `hopNodes`, the stack's HOP nodes. A `HostChain` carries the
-chain's role, the id the host keeps it under, its genesis hash, its RPC endpoints and a cache key. A build config can
-list those ids by role in `chainIds`, and Parity's configs give the relay, Asset Hub, People and Bulletin the ids the
-apps already store them under, such as `release-people`. Any other chain's id is its stack's id and its role joined
-by `/`.
+chain's role, the id the host keeps it under, its genesis hash, its RPC endpoints and a cache key. The id comes from
+the build config's `chainIds` for that role, or else is the stack's id and the role joined by `/`.
 
-`StackServices.chainConfig(config)` takes an app's `chains_v2` chain config as JSON and gives it back with the stack's
-chains written in. Each stack chain's entry takes its genesis hash, nodes and relay from the stack, and only the
-Bulletin chain's entry keeps `externalApi.hop`, set to the stack's HOP nodes. An entry that names a stack chain by
-genesis hash under another id is left out when the config also lists that chain under its own id. Otherwise it stays
-as the config has it, so a build without `chainIds` still reaches its chains. A stack chain the config has no entry for
-is not added. Chains outside the stack stay as they are.
+`StackServices.chainConfig(config)` takes an app's `chains_v2` chain config as JSON and returns it with the stack's
+chains written in. Chains outside the stack stay as they are.
 
-A copy that only moves a chain's endpoints, or changes a chain other than the relay, Asset Hub, People and Bulletin,
-still runs at once. Once it is stored, a native host that passed `launchServices` gets `restartRequired`, because its
-own features keep the chains they launched with.
+A native host that passed `launchServices` gets `restartRequired` once the core stores a copy whose chains differ from
+the ones the host launched with. That includes a copy the core itself runs at once, such as one that only moves a
+chain's endpoints.

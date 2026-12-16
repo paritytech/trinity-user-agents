@@ -20,7 +20,8 @@ private const val CONTACT_WITH_REQUEST_COLUMNS = """
             chat_requests.deliveredVia as request_deliveredVia,
             chat_requests.lastDeliveredPeriod as request_lastDeliveredPeriod,
             chat_requests.peerAccountId as request_peerAccountId,
-            chat_requests.statusChangedAt as request_statusChangedAt
+            chat_requests.statusChangedAt as request_statusChangedAt,
+            chat_requests.encodedContent as request_encodedContent
 """
 
 @Dao
