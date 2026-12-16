@@ -20,8 +20,8 @@ by the product and the rendering API it uses, such as chat.
   product on that user's device, has no way to reach them.
 - The chat between two people is run by the host and has no API for products to render their
   content in it.
-- When the other user is not a contact yet, nothing can be sent before a chat request is
-  accepted. A product has no access to the chat lifecycle, so it has no way to hold a message
+- When the other user is not a contact yet, nothing can be sent before a channel request is
+  accepted. A product has no access to the channel lifecycle, so it has no way to hold a message
   until the request is accepted.
 
 ## Vocabulary
@@ -32,7 +32,8 @@ by the product and the rendering API it uses, such as chat.
   app, a widget or a worker.
 - **Datagram.** One unit the backhaul carries from one UA to the other: a product's payload,
   which only the same product on the other UA reads.
-- **Channel.** The pair of UAs that exchange datagrams: the person chat with a contact.
+- **Channel.** The connection between two UAs over which they exchange datagrams, one per
+  contact.
 - **Contact handle.** The opaque value a product holds for a contact. It is not a global
   identifier and the product cannot turn it into one, so a contact cannot be tracked across
   products.
@@ -96,21 +97,21 @@ How a contact handle is minted and managed is defined by the contacts RFC.
 
 A product can only reach the same product on the other UA.
 
-The UA routes each send by where the person chat with the contact stands:
+The UA routes each send by where the channel with the contact stands:
 
-| Channel                        | The datagram                                            |
-| ------------------------------ | ------------------------------------------------------- |
-| Established                    | goes as a message into the chat.                        |
-| No chat and no request         | goes inside the chat request the UA sends.              |
-| A request pending either way   | waits in the UA, and goes once the chat is established. |
-| Refused or blocked             | is refused with `ChannelRefused`.                       |
-| Not a contact                  | is refused with `UnknownChannel`.                       |
+| Channel                        | The datagram                                               |
+| ------------------------------ | ---------------------------------------------------------- |
+| Established                    | goes into the channel.                                     |
+| No channel and no request      | goes inside the channel request the UA sends.              |
+| A request pending either way   | waits in the UA, and goes once the channel is established. |
+| Refused or blocked             | is refused with `ChannelRefused`.                          |
+| Not a contact                  | is refused with `UnknownChannel`.                          |
 
 A request carries one datagram and its preview. The receiving UA delivers that datagram to the
-product as it delivers any other. A product never accepts a chat request by sending: an incoming
+product as it delivers any other. A product never accepts a channel request by sending: an incoming
 request is the user's to accept, so a send while one is pending waits like any other.
 
-The UA bounds what waits for a chat request to 64 datagrams per contact, over which a send fails
+The UA bounds what waits for a channel request to 64 datagrams per contact, over which a send fails
 with `ChannelFull`. A payload is at most 8 KiB, a cap the host may lower or raise, over which a
 send fails with `DatagramTooLarge`.
 
@@ -133,7 +134,7 @@ held for this should be bounded; the suggested bound is 30 seconds.
 
 ```rust
 /// Datagrams a product exchanges with the same product of a contact,
-/// carried by the person chat. A host without the backhaul answers
+/// carried by the channel with the contact. A host without the backhaul answers
 /// `Unsupported`. An app and a worker of a product see the same datagrams.
 #[wire_trait(id = 28)]
 #[async_trait::async_trait]
@@ -167,8 +168,8 @@ pub struct HostBackhaulSendRequest {
     pub destination: ContactHandle,
     /// Opaque to every UA.
     pub payload: Vec<u8>,
-    /// One line that lets the chat show the datagram, and the welcome text
-    /// of a chat request that carries it. `None` keeps it out of the chat.
+    /// One line that lets the UA show the datagram in the channel, and the
+    /// welcome text of a channel request that carries it. `None` keeps it hidden.
     pub preview: Option<String>,
 }
 pub struct HostBackhaulSendResponse { pub datagram_id: String }
@@ -179,7 +180,7 @@ pub enum HostBackhaulSendError {
     /// The user declined the contact's request or blocked the contact.
     ChannelRefused,
     DatagramTooLarge,
-    /// Too many datagrams already wait for the chat request.
+    /// Too many datagrams already wait for the channel request.
     ChannelFull,
 }
 
@@ -207,7 +208,7 @@ pub enum HostBackhaulAcknowledgeError { NotConnected, OutOfOrder }
 
 /// Ranks are monotonic in declaration order; `Delivered` and `Failed` are final.
 pub enum OutgoingDatagramStatus {
-    /// Kept by the UA: waiting for the chat request to be accepted, or not
+    /// Kept by the UA: waiting for the channel request to be accepted, or not
     /// submitted yet.
     New,
     /// Submitted to the statement store.
@@ -221,6 +222,8 @@ pub enum DatagramFailure { ChannelRefused, Expired }
 ```
 
 ### Implementation idea
+
+A channel is the person chat with a contact, and a channel request is a chat request.
 
 The core runs the backhaul over two dependencies:
 
