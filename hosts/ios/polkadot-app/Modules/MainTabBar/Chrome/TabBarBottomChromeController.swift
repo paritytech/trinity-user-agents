@@ -344,6 +344,32 @@ final class TabBarBottomChromeController: UIViewController {
     }
 }
 
+// MARK: - Navigation carry
+
+extension TabBarBottomChromeController {
+    func beginNavigationCarry() {
+        foldController.beginNavigationCarry()
+    }
+
+    func endNavigationCarry() {
+        view.mask = nil
+        foldController.endNavigationCarry()
+    }
+
+    func setNavigationOffset(_ offset: CGFloat) {
+        foldController.setNavigationOffset(offset)
+    }
+
+    /// Shows only the chrome left of `visibleWidth`, so a screen sliding in from the right covers the Docklet.
+    /// The mask sits on the untransformed full-screen view, so it ignores the Docklet's pose.
+    func setNavigationMask(visibleWidth: CGFloat) {
+        let mask = view.mask ?? UIView()
+        mask.backgroundColor = .black
+        mask.frame = CGRect(x: 0, y: 0, width: visibleWidth, height: view.bounds.height)
+        view.mask = mask
+    }
+}
+
 // MARK: - Bar items and panel content
 
 extension TabBarBottomChromeController {
