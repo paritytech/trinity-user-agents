@@ -13,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dagger.hilt.android.AndroidEntryPoint
 import io.paritytech.polkadotapp.app.BuildConfig
+import io.paritytech.polkadotapp.app.root.domain.update.AppUpdateMethod
 import io.paritytech.polkadotapp.app.root.domain.update.AppUpdatePrompt
 import io.paritytech.polkadotapp.app.root.domain.update.AppUpdatePromptService
 import io.paritytech.polkadotapp.common.utils.browseUrl
@@ -30,7 +31,7 @@ class AppUpdateRequiredActivity : AppCompatActivity() {
     @Inject
     lateinit var appUpdatePromptService: AppUpdatePromptService
 
-    private val updateUrl = MutableStateFlow<String?>(null)
+    private val updateMethod = MutableStateFlow<AppUpdateMethod?>(null)
 
     companion object {
         fun newIntent(context: Context) = Intent(context, AppUpdateRequiredActivity::class.java)
@@ -46,7 +47,7 @@ class AppUpdateRequiredActivity : AppCompatActivity() {
 
         appUpdatePromptService.observe(installedBuild = BuildConfig.VERSION_CODE.toLong()).observe { prompt ->
             if (prompt is AppUpdatePrompt.Required) {
-                updateUrl.value = prompt.updateUrl
+                updateMethod.value = prompt.method
             } else {
                 finish()
             }
@@ -55,10 +56,14 @@ class AppUpdateRequiredActivity : AppCompatActivity() {
         setContent {
             BackHandler {}
 
-            val url by updateUrl.collectAsStateWithLifecycle()
+            val method by updateMethod.collectAsStateWithLifecycle()
             PolkadotTheme {
-                RequiredUpdateScreen(updateUrl = url, onUpdateClick = { link -> browseUrl(link) })
+                RequiredUpdateScreen(onUpdateClick = method?.let(::updateAction))
             }
         }
+    }
+
+    private fun updateAction(method: AppUpdateMethod): (() -> Unit)? = when (method) {
+        is AppUpdateMethod.Link -> method.url?.let { url -> { browseUrl(url) } }
     }
 }

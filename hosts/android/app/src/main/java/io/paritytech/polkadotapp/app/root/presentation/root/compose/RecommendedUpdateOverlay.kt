@@ -23,8 +23,7 @@ import io.paritytech.polkadotapp.common.R as RCommon
 @Composable
 fun RecommendedUpdateOverlay(
     isVisible: Boolean,
-    updateUrl: String?,
-    onUpdateClick: (String) -> Unit,
+    onUpdateClick: (() -> Unit)?,
     onLaterClick: () -> Unit,
 ) {
     PolkadotTheme {
@@ -33,7 +32,6 @@ fun RecommendedUpdateOverlay(
             onDismissRequest = onLaterClick,
         ) {
             RecommendedUpdateContent(
-                updateUrl = updateUrl,
                 onUpdateClick = onUpdateClick,
                 onLaterClick = onLaterClick,
             )
@@ -43,8 +41,7 @@ fun RecommendedUpdateOverlay(
 
 @Composable
 private fun RecommendedUpdateContent(
-    updateUrl: String?,
-    onUpdateClick: (String) -> Unit,
+    onUpdateClick: (() -> Unit)?,
     onLaterClick: () -> Unit,
 ) {
     Column(
@@ -71,12 +68,12 @@ private fun RecommendedUpdateContent(
 
         VerticalSpacer { extraLarge }
 
-        if (updateUrl != null) {
+        if (onUpdateClick != null) {
             PolkadotTextButton(
                 modifier = Modifier.fillMaxWidth(),
                 text = stringResource(RCommon.string.app_update_action),
                 style = PolkadotButtonStyle.primary(),
-                onClick = { onUpdateClick(updateUrl) },
+                onClick = onUpdateClick,
             )
 
             VerticalSpacer { small }
@@ -96,7 +93,6 @@ private fun RecommendedUpdateContent(
 private fun RecommendedUpdateOverlayPreview() {
     RecommendedUpdateOverlay(
         isVisible = true,
-        updateUrl = "https://example.com",
         onUpdateClick = {},
         onLaterClick = {},
     )

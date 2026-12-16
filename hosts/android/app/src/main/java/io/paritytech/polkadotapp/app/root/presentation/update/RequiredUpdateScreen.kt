@@ -20,10 +20,7 @@ import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 import io.paritytech.polkadotapp.common.R as RCommon
 
 @Composable
-fun RequiredUpdateScreen(
-    updateUrl: String?,
-    onUpdateClick: (String) -> Unit,
-) {
+fun RequiredUpdateScreen(onUpdateClick: (() -> Unit)?) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -43,12 +40,12 @@ fun RequiredUpdateScreen(
             message = stringResource(RCommon.string.app_update_required_message),
         )
 
-        if (updateUrl != null) {
+        if (onUpdateClick != null) {
             PolkadotTextButton(
                 modifier = Modifier.fillMaxWidth(),
                 text = stringResource(RCommon.string.app_update_action),
                 style = PolkadotButtonStyle.primary(),
-                onClick = { onUpdateClick(updateUrl) },
+                onClick = onUpdateClick,
             )
         }
     }
@@ -58,6 +55,6 @@ fun RequiredUpdateScreen(
 @Composable
 private fun RequiredUpdateScreenPreview() {
     PolkadotTheme {
-        RequiredUpdateScreen(updateUrl = "https://example.com", onUpdateClick = {})
+        RequiredUpdateScreen(onUpdateClick = {})
     }
 }

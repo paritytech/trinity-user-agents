@@ -8,12 +8,18 @@ import java.net.URI
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/** How this install gets a newer build. */
+sealed interface AppUpdateMethod {
+    /** The app shows its own prompt, whose update button opens [url] when there is one. */
+    data class Link(val url: String?) : AppUpdateMethod
+}
+
 sealed interface AppUpdatePrompt {
     data object None : AppUpdatePrompt
 
-    data class Recommended(val latestBuild: Long, val updateUrl: String?) : AppUpdatePrompt
+    data class Recommended(val latestBuild: Long, val method: AppUpdateMethod) : AppUpdatePrompt
 
-    data class Required(val updateUrl: String?) : AppUpdatePrompt
+    data class Required(val method: AppUpdateMethod) : AppUpdatePrompt
 }
 
 /**
@@ -35,10 +41,10 @@ class AppUpdatePromptService @Inject constructor(
         dismissedLatestBuild,
     ) { minimumBuild, latestBuild, updateUrl, dismissedBuild ->
         val latest = latestBuild.asBuildNumber()
-        val webLink = updateUrl.asWebLinkOrNull()
+        val method = AppUpdateMethod.Link(updateUrl.asWebLinkOrNull())
         when {
-            installedBuild < minimumBuild.asBuildNumber() -> AppUpdatePrompt.Required(webLink)
-            installedBuild < latest && latest != dismissedBuild -> AppUpdatePrompt.Recommended(latest, webLink)
+            installedBuild < minimumBuild.asBuildNumber() -> AppUpdatePrompt.Required(method)
+            installedBuild < latest && latest != dismissedBuild -> AppUpdatePrompt.Recommended(latest, method)
             else -> AppUpdatePrompt.None
         }
     }

@@ -40,6 +40,7 @@ import androidx.navigation.fragment.NavHostFragment
 import dagger.hilt.android.AndroidEntryPoint
 import io.paritytech.polkadotapp.app.BuildConfig
 import io.paritytech.polkadotapp.app.R
+import io.paritytech.polkadotapp.app.root.domain.update.AppUpdateMethod
 import io.paritytech.polkadotapp.app.root.domain.update.AppUpdatePrompt
 import io.paritytech.polkadotapp.app.root.navigation.NavigationHolder
 import io.paritytech.polkadotapp.app.root.presentation.debug.reportIssue.DebugScreenshotObserver
@@ -266,13 +267,16 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
                 val recommended = viewModel.appUpdatePrompt.collectAsStateWithLifecycle().value as? AppUpdatePrompt.Recommended
                 RecommendedUpdateOverlay(
                     isVisible = recommended != null,
-                    updateUrl = recommended?.updateUrl,
-                    onUpdateClick = { url -> browseUrl(url) },
+                    onUpdateClick = recommended?.method?.let(::recommendedUpdateAction),
                     onLaterClick = viewModel::onAppUpdateLaterClick,
                 )
             }
         }
         addContentView(composeView, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    }
+
+    private fun recommendedUpdateAction(method: AppUpdateMethod): (() -> Unit)? = when (method) {
+        is AppUpdateMethod.Link -> method.url?.let { url -> { browseUrl(url) } }
     }
 
     private fun setupAppNotificationOverlay() {

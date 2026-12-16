@@ -28,7 +28,7 @@ class AppUpdatePromptServiceTest {
         minimumBuild.value = "1120"
         latestBuild.value = "1121"
 
-        assertEquals(AppUpdatePrompt.Required(TESTER_PAGE), promptFor(1119))
+        assertEquals(AppUpdatePrompt.Required(TESTER_LINK), promptFor(1119))
     }
 
     @Test
@@ -36,7 +36,7 @@ class AppUpdatePromptServiceTest {
         minimumBuild.value = "1120"
         latestBuild.value = "1121"
 
-        assertEquals(AppUpdatePrompt.Recommended(latestBuild = 1121, updateUrl = TESTER_PAGE), promptFor(1120))
+        assertEquals(AppUpdatePrompt.Recommended(latestBuild = 1121, method = TESTER_LINK), promptFor(1120))
     }
 
     @Test
@@ -75,7 +75,7 @@ class AppUpdatePromptServiceTest {
         minimumBuild.value = " 1120 "
         latestBuild.value = "soon"
 
-        assertEquals(AppUpdatePrompt.Required(TESTER_PAGE), promptFor(1119))
+        assertEquals(AppUpdatePrompt.Required(TESTER_LINK), promptFor(1119))
     }
 
     @Test
@@ -85,7 +85,7 @@ class AppUpdatePromptServiceTest {
         for (url in listOf("", "not a link", "ftp://example.com/app", "https://")) {
             updateUrl.value = url
 
-            assertEquals(url, AppUpdatePrompt.Required(updateUrl = null), promptFor(1119))
+            assertEquals(url, AppUpdatePrompt.Required(AppUpdateMethod.Link(url = null)), promptFor(1119))
         }
     }
 
@@ -94,7 +94,7 @@ class AppUpdatePromptServiceTest {
     fun `a lowered minimum lifts the block without a restart`() = runTest {
         minimumBuild.value = "1120"
         val prompts = service.observe(1119)
-        assertEquals(AppUpdatePrompt.Required(TESTER_PAGE), prompts.first())
+        assertEquals(AppUpdatePrompt.Required(TESTER_LINK), prompts.first())
 
         minimumBuild.value = "1110"
 
@@ -112,7 +112,7 @@ class AppUpdatePromptServiceTest {
         val afterNewerNightly = promptFor(1110)
 
         assertEquals(
-            listOf(AppUpdatePrompt.None, AppUpdatePrompt.Recommended(latestBuild = 1121, updateUrl = TESTER_PAGE)),
+            listOf(AppUpdatePrompt.None, AppUpdatePrompt.Recommended(latestBuild = 1121, method = TESTER_LINK)),
             listOf(afterDismiss, afterNewerNightly),
         )
     }
@@ -124,10 +124,11 @@ class AppUpdatePromptServiceTest {
 
         service.dismissRecommended(latestBuild = 1121)
 
-        assertEquals(AppUpdatePrompt.Required(TESTER_PAGE), promptFor(1119))
+        assertEquals(AppUpdatePrompt.Required(TESTER_LINK), promptFor(1119))
     }
 
     private companion object {
         const val TESTER_PAGE = "https://appdistribution.firebase.google.com/testerapps/example"
+        val TESTER_LINK = AppUpdateMethod.Link(TESTER_PAGE)
     }
 }
