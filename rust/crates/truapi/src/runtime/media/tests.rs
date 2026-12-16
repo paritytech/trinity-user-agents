@@ -1016,6 +1016,28 @@ impl PlacedCall {
 		heard.unwrap()
 	}
 
+	/// The next `count` descriptions and candidates the callee hears, each
+	/// candidate as `None`. Gives up after the time of several resends.
+	fn media_heard(&mut self, count: usize) -> Vec<Option<MediaDescriptionKind>> {
+		let mut heard = Vec::new();
+		let several_pauses = Instant::now() + Duration::from_secs(10);
+		while heard.len() < count && Instant::now() < several_pauses {
+			for message in self.callee.receive(&self.store) {
+				for action in self.callee_group.receive(message, current_unix_secs()) {
+					match action {
+						GroupAction::Description { description, .. } => {
+							heard.push(Some(description.kind));
+						},
+						GroupAction::IceCandidate { .. } => heard.push(None),
+						_ => {},
+					}
+				}
+			}
+			std::thread::sleep(Duration::from_millis(5));
+		}
+		heard
+	}
+
 	fn answer(&mut self) {
 		let now = current_unix_secs();
 		let accepted = self
@@ -1163,19 +1185,37 @@ fn a_new_track_gets_through_after_a_running_call_lost_an_answer_and_an_offer() {
 	wait_until(|| service.lock().signal_workers == 0, "the offer is not sent either");
 	*call.store.lock().unwrap() = kept;
 
-	let mut heard = Vec::new();
-	let several_pauses = Instant::now() + Duration::from_secs(10);
-	while heard.len() < 2 && Instant::now() < several_pauses {
-		for message in call.callee.receive(&call.store) {
-			for action in call.callee_group.receive(message, current_unix_secs()) {
-				if let GroupAction::Description { description, .. } = action {
-					heard.push(description.kind);
-				}
-			}
-		}
-		std::thread::sleep(Duration::from_millis(5));
-	}
-	assert_eq!(heard, [MediaDescriptionKind::Answer, MediaDescriptionKind::Offer]);
+	assert_eq!(
+		call.media_heard(2),
+		[Some(MediaDescriptionKind::Answer), Some(MediaDescriptionKind::Offer)]
+	);
+	call.host.connection.close_media();
+}
+
+/// A burst of messages may fill the queue while the media flows.
+#[test]
+fn a_running_call_outlives_a_full_send_queue_and_sends_its_offer_later() {
+	let mut call = PlacedCall::ringing();
+	call.connect();
+	let service = call.host.connection.media.get().unwrap().clone();
+	let (session_id, participant_id) = call.ids();
+
+	service.lock().pending_signal_bytes += state::MAX_BYTES;
+	service.backend_event(MediaBackendEvent::IceCandidate {
+		session_id,
+		participant_id,
+		candidate: multi_interface_candidates(0).next().unwrap(),
+	});
+	call.renegotiate();
+	let full = call.session().state;
+	service.lock().pending_signal_bytes -= state::MAX_BYTES;
+
+	assert_eq!(full, v::MediaSessionState::Connected);
+	assert_eq!(
+		call.media_heard(1),
+		[Some(MediaDescriptionKind::Offer)],
+		"the candidate is lost, the offer is not"
+	);
 	call.host.connection.close_media();
 }
 

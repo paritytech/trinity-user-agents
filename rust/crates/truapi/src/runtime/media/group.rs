@@ -818,21 +818,19 @@ impl GroupEngine {
 		}
 	}
 
-	/// Takes in how sending the description `payload` went. One that failed goes
-	/// out again later, and those behind it wait for it.
+	/// Takes in how sending the description `payload` went, and ignores any other
+	/// message. One that failed goes out again after a pause, until it failed
+	/// [`DESCRIPTION_ATTEMPTS`] times, and those behind it wait for it.
 	pub fn description_sent(
 		&mut self,
 		payload: &[u8],
 		sent: Result<(), MediaSignalingError>,
 	) -> Vec<GroupAction> {
 		let mut actions = Vec::new();
-		let Some((group, id)) = decode_wire(payload).map(|wire| wire.ids()) else {
-			return actions;
-		};
 		let Some(link) = self
 			.links
 			.iter_mut()
-			.find(|link| !link.ended && link.group == group && link.id == id)
+			.find(|link| link.unsent.front().is_some_and(|oldest| oldest.as_slice() == payload))
 		else {
 			return actions;
 		};
@@ -985,20 +983,30 @@ impl GroupEngine {
 		}
 	}
 
-	/// Transport failure is scoped to the actual outbound link, not the peer's
-	/// other sessions or an introduced edge owned by two different endpoints.
+	/// Decides what a message that was not sent means for its link, whether the
+	/// transport failed or the send queue was full.
+	///
+	/// A lost handshake ends the link, but not the peer's other sessions or an
+	/// introduced edge owned by two different endpoints. A started link goes on:
+	/// its description goes out again later, media that flows needs no late
+	/// candidate, and media that never connects ends at its connect deadline.
 	pub fn send_failed(
 		&mut self,
 		recipient: &VerifiedAdvertisement,
 		payload: &[u8],
+		error: MediaSignalingError,
 	) -> Vec<GroupAction> {
 		let mut actions = Vec::new();
 		let Some(wire) = decode_wire(payload) else {
 			return actions;
 		};
+		if matches!(wire, Wire::Description { .. }) {
+			return self.description_sent(payload, Err(error));
+		}
 		if matches!(
 			wire,
 			Wire::Introduce { .. } |
+				Wire::IceCandidate { .. } |
 				Wire::Refresh { .. } |
 				Wire::Leave { .. } |
 				Wire::Resolve { .. }
@@ -1828,19 +1836,6 @@ fn exhausted(resource: MediaResource) -> HostMediaError {
 fn accepted_expiry(expires_at: u64, now: u64) -> Option<u64> {
 	(expires_at > now && expires_at - now <= INVITATION_SECONDS + CLOCK_SKEW)
 		.then(|| expires_at.min(now + INVITATION_SECONDS))
-}
-
-/// Whether `payload` is a description. Its link sends one again when it fails,
-/// until the store has refused it `DESCRIPTION_ATTEMPTS` times.
-pub fn is_description(payload: &[u8]) -> bool {
-	matches!(decode_wire(payload), Some(Wire::Description { .. }))
-}
-
-/// Whether a started link goes on without this message. A link whose media runs
-/// does not need a late candidate, and one whose media never connects ends at
-/// its connect deadline.
-pub fn started_link_survives_losing(payload: &[u8]) -> bool {
-	matches!(decode_wire(payload), Some(Wire::IceCandidate { .. }))
 }
 
 fn intent(tracks: &MediaLocalTracks) -> MediaRemoteState {

@@ -740,7 +740,7 @@ fn an_ambiguous_invite_failure_keeps_the_link_for_a_late_accept() {
 	assert!(starts(&relay(&a, &commit, &mut callee), session(20), participant(21), false));
 	no_start(&relay(&a, &commit, &mut callee));
 
-	// Media messages are not handshakes and keep the existing failure path.
+	// A description is no handshake: its link sends it again after a pause.
 	let description = caller.local_description(
 		session(10),
 		participant(11),
@@ -849,39 +849,49 @@ fn direct_and_relay_signaling_stays_private_before_and_after_commit() {
 
 #[test]
 fn failed_ip_signaling_exposes_only_fixed_call_outcomes() {
-	// Exercise SDP and each candidate independently: the first failure
-	// ends its link, so later failures on that link would be no-ops.
-	for failed_message in 0..=IP_CANDIDATES.len() {
-		let a = advertisement(14, 141);
-		let b = advertisement(15, 151);
-		let mut caller = GroupEngine::new(a.clone());
-		let mut callee = GroupEngine::new(b.clone());
-		caller.create_session(session(10)).unwrap();
-		let invite = caller
-			.invite(session(10), participant(11), peer(&b), vec![b.clone()], &tracks(), NOW)
-			.unwrap();
-		let offer = incoming(&relay(&a, &invite, &mut callee));
-		let accept = callee.accept(offer, session(20), participant(21), &tracks(), NOW).unwrap();
-		let commit = relay(&b, &accept, &mut caller);
-		assert!(starts(&relay(&a, &commit, &mut callee), session(20), participant(21), false));
-		let messages = ip_signaling(&mut caller);
-		let GroupAction::Send { recipient, payload } = &messages[failed_message][0] else {
-			unreachable!()
-		};
-		let failed = caller.send_failed(recipient, payload);
-		assert_eq!(failed.len(), 2);
-		let GroupAction::Send { payload: leave, .. } = &failed[0] else {
-			panic!("private leave expected")
-		};
-		assert!(matches!(decode_wire(leave), Some(Wire::Leave { .. })));
-		assert!(matches!(&failed[1], GroupAction::EndPeer {
-                session_id, participant_id, outcome: MediaCallOutcome::ConnectivityLost,
-            } if *session_id == session(10) && *participant_id == participant(11)));
-		let remote = relay(&a, &failed, &mut callee);
-		assert!(matches!(remote.as_slice(), [GroupAction::EndPeer {
-                session_id, participant_id, outcome: MediaCallOutcome::RemoteEnded,
-            }] if *session_id == session(20) && *participant_id == participant(21)));
-		assert!(relay(&a, &messages[failed_message], &mut callee).is_empty());
+	let a = advertisement(14, 141);
+	let b = advertisement(15, 151);
+	let mut caller = GroupEngine::new(a.clone());
+	let mut callee = GroupEngine::new(b.clone());
+	caller.create_session(session(10)).unwrap();
+	let invite = caller
+		.invite(session(10), participant(11), peer(&b), vec![b.clone()], &tracks(), NOW)
+		.unwrap();
+	let offer = incoming(&relay(&a, &invite, &mut callee));
+	let accept = callee.accept(offer, session(20), participant(21), &tracks(), NOW).unwrap();
+	let commit = relay(&b, &accept, &mut caller);
+	assert!(starts(&relay(&a, &commit, &mut callee), session(20), participant(21), false));
+	let messages = ip_signaling(&mut caller);
+
+	// The call goes on without a candidate, whose fate says nothing about the
+	// description still being sent.
+	for (recipient, payload) in messages[1..].iter().flat_map(|message| sends(message)) {
+		let lost = caller.send_failed(&recipient, &payload, MediaSignalingError::Unavailable);
+		assert!(lost.is_empty(), "neither the product nor the peer learns of a lost candidate");
+		assert!(caller.description_sent(&payload, Ok(())).is_empty());
+	}
+	let (recipient, description) = sends(&messages[0]).pop().unwrap();
+	let lost = caller.send_failed(&recipient, &description, MediaSignalingError::Overflow);
+	assert!(lost.is_empty(), "sending it again at once would meet the same full queue");
+	assert!(caller.tick(NOW).is_empty(), "the pause is not over");
+	assert_eq!(descriptions(&caller.tick(NOW + 1)), [IP_SDP]);
+
+	let (recipient, commit) = sends(&commit).pop().unwrap();
+	let failed = caller.send_failed(&recipient, &commit, MediaSignalingError::Overflow);
+	assert_eq!(failed.len(), 2);
+	let GroupAction::Send { payload: leave, .. } = &failed[0] else {
+		panic!("private leave expected")
+	};
+	assert!(matches!(decode_wire(leave), Some(Wire::Leave { .. })));
+	assert!(matches!(&failed[1], GroupAction::EndPeer {
+            session_id, participant_id, outcome: MediaCallOutcome::ConnectivityLost,
+        } if *session_id == session(10) && *participant_id == participant(11)));
+	let remote = relay(&a, &failed, &mut callee);
+	assert!(matches!(remote.as_slice(), [GroupAction::EndPeer {
+            session_id, participant_id, outcome: MediaCallOutcome::RemoteEnded,
+        }] if *session_id == session(20) && *participant_id == participant(21)));
+	for message in &messages {
+		assert!(relay(&a, message, &mut callee).is_empty());
 	}
 }
 
@@ -897,7 +907,7 @@ fn the_old_failure_path_drops_a_late_accept_and_retries_stop_after_the_link_ends
 		.unwrap();
 	let (recipient, payload) = sends(&invite).pop().unwrap();
 	let offer = incoming(&relay(&a, &invite, &mut callee));
-	let failed = caller.send_failed(&recipient, &payload);
+	let failed = caller.send_failed(&recipient, &payload, MediaSignalingError::TimedOut);
 	assert!(failed.iter().any(|action| matches!(
 		action,
 		GroupAction::EndPeer { outcome: MediaCallOutcome::ConnectivityLost, .. }

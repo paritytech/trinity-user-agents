@@ -25,7 +25,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use super::{
 	Instant, JobGuard, MediaService,
-	group::{GroupAction, GroupDecline, GroupEngine, is_description, started_link_survives_losing},
+	group::{GroupAction, GroupDecline, GroupEngine},
 	operations::{abort_operation_locked, clamp_actual, operation_reply},
 	state::{
 		CONNECT_TIMEOUT, Error, INCOMING_LIFETIME, INCOMING_LIMIT, Incoming, IncomingPhase,
@@ -402,7 +402,9 @@ pub fn apply_actions_locked(state: &mut State, actions: Vec<GroupAction>) -> Vec
 					let failures = state
 						.group
 						.as_mut()
-						.map(|group| group.send_failed(&recipient, &payload))
+						.map(|group| {
+							group.send_failed(&recipient, &payload, MediaSignalingError::Overflow)
+						})
 						.unwrap_or_default();
 					actions.extend(failures);
 					continue;
@@ -777,56 +779,41 @@ impl MediaService {
 			} else {
 				pending.signaling.send(&pending.recipient, &pending.payload, &cx).await
 			};
-			if is_description(&pending.payload) {
-				if let Err(error) = sent {
-					tracing::debug!(%error, "description not sent; the link goes on");
-				}
-				let effects = {
-					let mut state = self.lock();
-					if state.epoch != pending.epoch {
-						continue;
-					}
-					with_group_locked(&mut state, |group| {
-						group.description_sent(&pending.payload, sent)
-					})
-				};
-				self.dispatch_effects(effects);
-				continue;
-			}
 			if let Err(error) = sent {
-				if started_link_survives_losing(&pending.payload) {
-					tracing::debug!(%error, "candidate not sent; the link goes on");
+				tracing::debug!(%error, "call message not sent");
+			}
+			let effects = {
+				let mut state = self.lock();
+				if state.epoch != pending.epoch {
 					continue;
 				}
-				let effects = {
-					let mut state = self.lock();
-					if state.epoch != pending.epoch {
-						continue;
-					}
-					if pending.attempts < SIGNAL_ATTEMPTS &&
-						state.has_signal_room(pending.payload.len()) &&
-						state.group.as_ref().is_some_and(|group| {
-							group.retries_send(&pending.recipient, &pending.payload)
-						}) {
-						// Same plaintext, new packet: the receiver deduplicates the
-						// handshake, so a copy that did land is harmless.
-						state.pending_signal_bytes += pending.payload.len();
-						let not_before = Instant::now() + SIGNAL_RETRY_DELAY;
-						state.pending_signals.push_back(PendingSignal {
-							not_before,
-							deadline: not_before + OPERATION_TIMEOUT,
-							attempts: pending.attempts + 1,
-							..pending
-						});
-						Vec::new()
-					} else {
-						with_group_locked(&mut state, |group| {
-							group.send_failed(&pending.recipient, &pending.payload)
-						})
-					}
-				};
-				self.dispatch_effects(effects);
-			}
+				if sent.is_err() &&
+					pending.attempts < SIGNAL_ATTEMPTS &&
+					state.has_signal_room(pending.payload.len()) &&
+					state.group.as_ref().is_some_and(|group| {
+						group.retries_send(&pending.recipient, &pending.payload)
+					}) {
+					// Same plaintext, new packet: the receiver deduplicates the
+					// handshake, so a copy that did land is harmless.
+					state.pending_signal_bytes += pending.payload.len();
+					let not_before = Instant::now() + SIGNAL_RETRY_DELAY;
+					state.pending_signals.push_back(PendingSignal {
+						not_before,
+						deadline: not_before + OPERATION_TIMEOUT,
+						attempts: pending.attempts + 1,
+						..pending
+					});
+					Vec::new()
+				} else {
+					with_group_locked(&mut state, |group| match sent {
+						Ok(()) => group.description_sent(&pending.payload, sent),
+						Err(error) => {
+							group.send_failed(&pending.recipient, &pending.payload, error)
+						},
+					})
+				}
+			};
+			self.dispatch_effects(effects);
 		}
 	}
 
