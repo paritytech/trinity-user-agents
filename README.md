@@ -137,6 +137,11 @@ bypass permission prompts and recorded decisions. Device permissions still need
 the OS grant. A funding provider the host's funding configuration lists gets
 remote permissions alone without a prompt, for as long as it is listed.
 
+Native hosts read the privileged products from `privileged_products`, which
+lists each with what the host uses it for: the chat it places, the Pocket card
+it pins and the Collectibles slot it fills. `personhood_product_id` names the
+product a host derives the person keys and the identity account under.
+
 ## Repository layout
 
 ```
