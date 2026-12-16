@@ -48,6 +48,7 @@ import io.paritytech.polkadotapp.app.root.presentation.debug.reportIssue.DebugSc
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.DevResetOverlay
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.IdBar
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.PaymentsSetupNotice
+import io.paritytech.polkadotapp.app.root.presentation.root.compose.RecommendedUpdateCopy
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.RecommendedUpdateOverlay
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.RootNavBarHost
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.StatusBarRow
@@ -278,6 +279,7 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
                 val downloaded by googlePlayUpdateDownloaded.collectAsStateWithLifecycle()
                 RecommendedUpdateOverlay(
                     isVisible = recommended?.method is AppUpdateMethod.Link || downloaded,
+                    copy = recommended?.method?.let(RecommendedUpdateCopy::of),
                     onUpdateClick = recommended?.method?.let(::recommendedUpdateAction),
                     onLaterClick = viewModel::onAppUpdateLaterClick,
                 )
