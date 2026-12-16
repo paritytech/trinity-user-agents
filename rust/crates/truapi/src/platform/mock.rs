@@ -98,6 +98,8 @@ pub enum ConfirmKind {
 	ProductSubtree,
 	/// [`UserConfirmationReview::NftPurseDrain`].
 	NftPurseDrain,
+	/// [`UserConfirmationReview::StatementSlotReplacement`].
+	StatementSlotReplacement,
 	/// [`UserConfirmationReview::Content`].
 	Content,
 	/// [`UserConfirmationReview::Honour`].
@@ -121,6 +123,9 @@ impl ConfirmKind {
 			UserConfirmationReview::SignVrf(_) => ConfirmKind::SignVrf,
 			UserConfirmationReview::ProductSubtree(_) => ConfirmKind::ProductSubtree,
 			UserConfirmationReview::NftPurseDrain(_) => ConfirmKind::NftPurseDrain,
+			UserConfirmationReview::StatementSlotReplacement(_) => {
+				ConfirmKind::StatementSlotReplacement
+			},
 			UserConfirmationReview::Content(_) => ConfirmKind::Content,
 			UserConfirmationReview::Honour(_) => ConfirmKind::Honour,
 		}

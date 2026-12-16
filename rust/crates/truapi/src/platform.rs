@@ -2626,6 +2626,41 @@ pub enum NftPurseDrainDestination {
 	Refund,
 }
 
+/// Review shown before a product's Statement Store allowance takes a slot
+/// another account holds, when the person has no free slot left this period.
+///
+/// The slot is keyed on chain by the person's alias, so replacing its account
+/// shows anyone reading the chain that the two accounts belong to one person,
+/// and the current holder can no longer submit statements this period.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct StatementSlotReplacementReview {
+	/// Product the slot is requested for.
+	pub calling_product_id: ProductId,
+	/// What holds the slot now.
+	pub current_holder: StatementSlotHolder,
+}
+
+/// What holds a Statement Store slot a product asks to take.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum StatementSlotHolder {
+	/// Another product's allowance account.
+	Product {
+		/// The product that loses its slot.
+		product_id: ProductId,
+	},
+	/// The wallet's own sign-in account.
+	Wallet,
+	/// A fixed account the wallet keeps renewed, such as a paired device's.
+	TrackedAccount {
+		/// The name the account was recorded under.
+		label: String,
+	},
+	/// An account this host keeps no record of.
+	Unknown,
+}
+
 /// Review whose content the core renders in full. A host shows each part as
 /// given and answers approved or rejected; it decodes and looks up nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
@@ -2721,6 +2756,9 @@ pub enum UserConfirmationReview {
 	/// Content the core rendered.
 	#[codec(index = 14)]
 	Content(ContentReview),
+	/// Take a Statement Store slot another account holds.
+	#[codec(index = 15)]
+	StatementSlotReplacement(StatementSlotReplacementReview),
 }
 
 /// The products a review names to the user: the caller first when it has one,
@@ -2780,6 +2818,14 @@ impl NamesProducts for UserConfirmationReview {
 			Self::NftPurseDrain(review) => match &mut review.owner {
 				NftPurseOwner::Product(owner) => vec![&mut review.calling_product_id, owner],
 				NftPurseOwner::Root => vec![&mut review.calling_product_id],
+			},
+			Self::StatementSlotReplacement(review) => match &mut review.current_holder {
+				StatementSlotHolder::Product { product_id } => {
+					vec![&mut review.calling_product_id, product_id]
+				},
+				StatementSlotHolder::Wallet |
+				StatementSlotHolder::TrackedAccount { .. } |
+				StatementSlotHolder::Unknown => vec![&mut review.calling_product_id],
 			},
 			Self::Content(review) => match &mut review.origin {
 				ConfirmationOrigin::ProductAccount(account) => {

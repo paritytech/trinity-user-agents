@@ -2056,10 +2056,26 @@ fn a_review_names_the_caller_and_every_product_it_asks_about() {
 			UserConfirmationReview::NftPurseDrain(purse_drain(NftPurseOwner::Product(
 				ProductId::for_test("owner.dot"),
 			))),
-			both,
+			both.clone(),
 		),
 		(
 			UserConfirmationReview::NftPurseDrain(purse_drain(NftPurseOwner::Root)),
+			vec!["caller.dot"],
+		),
+		(
+			UserConfirmationReview::StatementSlotReplacement(StatementSlotReplacementReview {
+				calling_product_id: caller(),
+				current_holder: StatementSlotHolder::Product {
+					product_id: ProductId::for_test("owner.dot"),
+				},
+			}),
+			both,
+		),
+		(
+			UserConfirmationReview::StatementSlotReplacement(StatementSlotReplacementReview {
+				calling_product_id: caller(),
+				current_holder: StatementSlotHolder::Unknown,
+			}),
 			vec!["caller.dot"],
 		),
 		(

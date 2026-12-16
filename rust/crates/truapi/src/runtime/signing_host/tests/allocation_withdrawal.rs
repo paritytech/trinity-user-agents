@@ -2,6 +2,9 @@
 //! what the chain, the host and the product are each left with, and what a
 //! repeat request from the same product then costs.
 //!
+//! Also a period with no free slot: the replacement the person is asked to
+//! agree to, and what each answer leaves on the chain.
+//!
 //! The chain is scripted end to end, so the registration extrinsic is built,
 //! submitted and verified the way it is against People.
 
@@ -21,7 +24,7 @@ use crate::{
 		v1,
 	},
 	host_logic::root_entropy::RootEntropy,
-	platform::CoreStorage,
+	platform::{CoreStorage, StatementSlotHolder, StatementSlotReplacementReview},
 	runtime::{
 		StatementRenewalTarget,
 		allowances::AllowanceResource,
@@ -46,6 +49,11 @@ const LIVE_LITE_COLLECTION: &str = "0x000001043e000900";
 
 /// Slots each collection has per period, as the scripted budget views answer.
 const SLOTS_PER_PERIOD: u32 = 10;
+
+/// The chain's `Timestamp.Now`: later than every slot's `since` of 0 by more
+/// than the replacement cooldown, which the scripted views answer as
+/// [`SLOTS_PER_PERIOD`] seconds.
+const CHAIN_NOW_MILLIS: u64 = 1_000_000;
 
 /// The block every submitted extrinsic lands in.
 const INCLUSION_BLOCK: &str = "0xb10c";
@@ -168,6 +176,11 @@ struct PeopleChain {
 	slots: Vec<(String, Value)>,
 	/// How many of `slots` the chain holds, each taken by one submission.
 	registered: usize,
+	/// Entries of another account for every slot, held wherever the product
+	/// holds none. Empty on a chain whose slots start free.
+	held_by_another: Vec<(String, Value)>,
+	/// The chain's `Timestamp.Now`, in milliseconds.
+	now_millis: u64,
 	/// Long-term storage claims that landed for a product's Bulletin account.
 	bulletin_claims: usize,
 	/// Whether the Bulletin side answers authorization reads with an error,
@@ -187,10 +200,18 @@ impl PeopleChain {
 			long_term_storage_claims_view: long_term_storage_claims_view_id(),
 			slots: slot_entries(allowance_target()),
 			registered: 0,
+			held_by_another: Vec::new(),
+			now_millis: CHAIN_NOW_MILLIS,
 			bulletin_claims: 0,
 			bulletin_unreadable: false,
 			submitted: Vec::new(),
 		}
+	}
+
+	/// A chain whose every slot of the current period is held by `account`,
+	/// each set long enough ago to be past the replacement cooldown.
+	fn full_of(account: [u8; 32]) -> Self {
+		Self { held_by_another: slot_entries(account), ..Self::new() }
 	}
 
 	/// The frames answering one request frame.
@@ -271,10 +292,17 @@ impl PeopleChain {
 		{
 			return value.clone();
 		}
+		if let Some((_, value)) = self.held_by_another.iter().find(|(slot_key, _)| slot_key == key)
+		{
+			return value.clone();
+		}
 		let bytes = hex::decode(key.trim_start_matches("0x")).expect("a hex key");
 		let prefix = |pallet: &[u8], entry: &[u8]| {
 			[twox_128(pallet).as_slice(), twox_128(entry).as_slice()].concat()
 		};
+		if bytes.starts_with(&prefix(b"Timestamp", b"Now")) {
+			return hex_value(self.now_millis.encode());
+		}
 		if bytes.starts_with(&prefix(b"NetworkSuffix", b"NetworkSuffix")) {
 			return hex_value(TEST_NETWORK_SUFFIX.as_bytes().to_vec().encode());
 		}
@@ -334,7 +362,17 @@ fn host_with(
 	submit_gate: oneshot::Receiver<()>,
 	storage: Arc<dyn CoreStorage>,
 ) -> (Arc<StubPlatform>, Arc<RuntimeServices>, Arc<SigningHost>) {
-	let platform = Arc::new(StubPlatform {
+	host_of(platform_on(chain, submit_gate, storage))
+}
+
+/// The platform of a host on `chain`: its person approves every allocation,
+/// and the answer to the first submission is held until `submit_gate` fires.
+fn platform_on(
+	chain: &Arc<Mutex<PeopleChain>>,
+	submit_gate: oneshot::Receiver<()>,
+	storage: Arc<dyn CoreStorage>,
+) -> StubPlatform {
+	StubPlatform {
 		resource_allocation_confirmed: true,
 		rpc_responder: Some(PeopleChain::responder(chain)),
 		rpc_method_gates: Arc::new(Mutex::new(vec![("author_submitAndWatchExtrinsic", submit_gate)])),
@@ -347,7 +385,12 @@ fn host_with(
 			}],
 		},
 		..StubPlatform::default()
-	});
+	}
+}
+
+/// A signing host over `platform` with wallet [`ENTROPY`] active.
+fn host_of(platform: StubPlatform) -> (Arc<StubPlatform>, Arc<RuntimeServices>, Arc<SigningHost>) {
+	let platform = Arc::new(platform);
 	let (services, signing_host) = signing_runtime_with_platform(platform.clone());
 	futures::executor::block_on(signing_host.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
@@ -1257,5 +1300,129 @@ fn an_allocation_of_another_grant_does_not_wait_on_an_in_flight_registration() {
 			1,
 			Vec::new(),
 		),
+	);
+}
+
+/// An account the wallet keeps no record of.
+const STRANGER: [u8; 32] = [7; 32];
+
+/// The other product's statement-store allowance account.
+fn other_allowance_target() -> [u8; 32] {
+	RootEntropy::new(ENTROPY)
+		.derive_sr25519_hard_path(&["allowance", "statement-store", OTHER_PRODUCT_ID])
+		.expect("allowance derivation succeeds")
+		.public
+		.to_bytes()
+}
+
+/// A host on `chain` whose person answers a slot replacement with `agrees`.
+fn host_answering_replacement(
+	chain: &Arc<Mutex<PeopleChain>>,
+	agrees: bool,
+) -> (Arc<StubPlatform>, Arc<SigningHost>, ProductRuntimeHost<WalletAccountHolder>) {
+	let (platform, services, signing_host) = host_of(StubPlatform {
+		statement_slot_replacement_confirmed: agrees,
+		..platform_on(chain, open_gate(), Arc::new(MemoryCoreStorage::default()))
+	});
+	let runtime = product_runtime(services, signing_host.clone());
+	(platform, signing_host, runtime)
+}
+
+/// The slot replacements the person has been asked to agree to.
+fn replacement_reviews(platform: &StubPlatform) -> Vec<StatementSlotReplacementReview> {
+	platform
+		.statement_slot_replacement_reviews
+		.lock()
+		.expect("review list mutex poisoned")
+		.clone()
+}
+
+fn replacement_of(current_holder: StatementSlotHolder) -> StatementSlotReplacementReview {
+	StatementSlotReplacementReview {
+		calling_product_id: ProductId::for_test(PRODUCT_ID),
+		current_holder,
+	}
+}
+
+/// With every slot held and replaceable, the person is asked once, and
+/// agreeing registers the product in the slot it replaces.
+#[test]
+fn a_full_period_replaces_a_slot_once_the_person_agrees() {
+	let chain = Arc::new(Mutex::new(PeopleChain::full_of(STRANGER)));
+	let (platform, signing_host, runtime) = host_answering_replacement(&chain, true);
+
+	let outcomes = answered_request(&runtime, v01::AllocatableResource::StatementStoreAllowance);
+
+	let submitted = submitted(&chain);
+	assert_eq!(
+		(outcomes, replacement_reviews(&platform), submitted.len()),
+		(
+			vec![v01::AllocationOutcome::Allocated],
+			vec![replacement_of(StatementSlotHolder::Unknown)],
+			1,
+		),
+	);
+	assert!(registers_slot(&submitted[0], 0), "{submitted:?}");
+	assert_eq!(host_records(&signing_host).renewal_targets, vec![renewal_target()]);
+}
+
+/// Refusing the replacement rejects the allocation and submits nothing.
+#[test]
+fn a_refused_replacement_rejects_the_allocation_and_keeps_the_slot() {
+	let chain = Arc::new(Mutex::new(PeopleChain::full_of(STRANGER)));
+	let (platform, signing_host, runtime) = host_answering_replacement(&chain, false);
+
+	let outcomes = answered_request(&runtime, v01::AllocatableResource::StatementStoreAllowance);
+
+	assert_eq!(
+		(
+			outcomes,
+			replacement_reviews(&platform).len(),
+			submitted(&chain).len(),
+			host_records(&signing_host).renewal_targets,
+		),
+		(vec![v01::AllocationOutcome::Rejected], 1, 0, Vec::new()),
+	);
+}
+
+/// Slots the runtime does not yet let anyone replace leave nothing to agree
+/// to: the person is not asked and the product hears there is no slot.
+#[test]
+fn a_full_period_within_the_cooldown_asks_nothing() {
+	let chain = Arc::new(Mutex::new(PeopleChain {
+		now_millis: 5_000,
+		..PeopleChain::full_of(STRANGER)
+	}));
+	let (platform, _signing_host, runtime) = host_answering_replacement(&chain, true);
+
+	let outcomes = answered_request(&runtime, v01::AllocatableResource::StatementStoreAllowance);
+
+	assert_eq!(
+		(outcomes, replacement_reviews(&platform), submitted(&chain).len()),
+		(vec![v01::AllocationOutcome::NotAvailable], Vec::new(), 0),
+	);
+}
+
+/// A slot held by another product the wallet renews is named as that product.
+#[test]
+fn a_replacement_names_the_product_that_loses_its_slot() {
+	let chain = Arc::new(Mutex::new(PeopleChain::full_of(other_allowance_target())));
+	let (platform, signing_host, runtime) = host_answering_replacement(&chain, false);
+	let session = signing_host.wallet.current_session().expect("a session is active");
+	futures::executor::block_on(signing_host.wallet.track_statement_renewal_targets_for(
+		&session,
+		vec![StatementRenewalTarget::ProductStatementAllowance {
+			product_id: ProductId::for_test(OTHER_PRODUCT_ID),
+		}],
+	))
+	.expect("the ledger is writable");
+
+	answered_request(&runtime, v01::AllocatableResource::StatementStoreAllowance);
+
+	assert_eq!(
+		replacement_reviews(&platform),
+		vec![replacement_of(StatementSlotHolder::Product {
+			product_id: ProductId::for_test(OTHER_PRODUCT_ID),
+		})],
 	);
 }

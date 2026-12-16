@@ -5,12 +5,11 @@ fn exhausted_failure() -> RenewalFailure {
 	StatementAllowanceError::Slot(SlotError::NoFreeStatementStoreSlot { period: 7, max: 8 }).into()
 }
 
-/// A two-target pass against a full period must place the second target in a
-/// different slot from the first. If claimed slots were not protected, the
-/// second target would take the slot the first just got, and a pass with more
-/// targets than slots would never settle.
+/// A full period holds allowances of accounts outside this host's ledger.
+/// Renewal must leave them in place and report the period as exhausted,
+/// even when one of them is past its replacement cooldown.
 #[test]
-fn a_pass_does_not_take_back_the_slot_it_just_claimed() {
+fn renewal_never_replaces_another_accounts_slot() {
 	use parity_scale_codec::Encode;
 	use subxt_rpcs::RpcClient as HostRpcClient;
 
@@ -24,21 +23,15 @@ fn a_pass_does_not_take_back_the_slot_it_just_claimed() {
 
 	const NOW: u64 = 10_000_000;
 
-	/// One occupied slot entry, oldest first by `seq`.
 	fn entry(account: [u8; 32], since: u64) -> String {
 		let entry = StatementStoreAllowanceEntry { account_id: account, seq: 0, since }.encode();
 		format!(r#""0x{}""#, hex::encode(entry))
-	}
-	fn clock() -> String {
-		format!(r#""0x{}""#, hex::encode((NOW * 1_000).encode()))
 	}
 
 	let metadata = test_fixtures::people();
 	let extrinsics = super::super::test_fixtures::people_extrinsics();
 	let target_chain = super::super::test_fixtures::people_target(&extrinsics);
 	let entropy = [0x11; 32];
-	// One collection, so this stays a test of cross-target protection rather
-	// than of pooling; pooling has its own tests.
 	let memberships = [RingParams {
 		collection: PersonhoodCollection::LitePeople,
 		members: vec![proof::member_key_now(entropy)],
@@ -46,28 +39,21 @@ fn a_pass_does_not_take_back_the_slot_it_just_claimed() {
 		ring_index: 0,
 		block_hash: "0xfinal".to_string(),
 	}];
-	let targets = [target_with("first", [0xa1; 32]), target_with("second", [0xa2; 32])];
+	let targets = [target_with("device", [0xa1; 32])];
 
-	// Every target's slot table is scanned before registration begins. Each
-	// missing target is then rescanned under the registration lock.
-	let mut owned = Vec::new();
-	for _ in &targets {
-		owned.extend((0..10u64).map(|seq| entry([0x99; 32], 1_000 + seq)));
-	}
-	owned.extend((0..10u64).map(|seq| entry([0x99; 32], 1_000 + seq)));
-	owned.push(clock());
+	// Every slot is taken by an account outside the ledger. Seq 0 is past its
+	// replacement cooldown, so it is the slot an eviction would pick.
+	let mut owned = vec![entry([0x99; 32], 1_000)];
+	owned.extend((1..10u64).map(|seq| entry([0x90 + seq as u8; 32], NOW - 10)));
+	// What a replacement of seq 0 would read next: the chain clock, the ring
+	// revision, then the verification of the new holder. None of it is read
+	// unless renewal evicts.
+	owned.push(format!(r#""0x{}""#, hex::encode((NOW * 1_000).encode())));
 	owned.push("null".to_string());
 	owned.push(entry(targets[0].account_id, NOW));
-	owned.push(entry(targets[0].account_id, NOW));
-	owned.extend((1..10u64).map(|seq| entry([0x99; 32], 1_000 + seq)));
-	owned.push(clock());
-	owned.push("null".to_string());
-	owned.push(entry(targets[1].account_id, NOW));
-	let responses: Vec<&str> = owned.iter().map(String::as_str).collect();
-	let scripted = ScriptedRpc::new(responses);
+	let scripted = ScriptedRpc::new(owned.iter().map(String::as_str).collect::<Vec<_>>());
 	scripted.script_subscription([r#"{"inBlock":"0xb10c"}"#]);
-	scripted.script_subscription([r#"{"inBlock":"0xb10d"}"#]);
-	let rpc = RpcClient::new(HostRpcClient::new(scripted));
+	let rpc = RpcClient::new(HostRpcClient::new(scripted.clone()));
 
 	let candidates = lite_people(entropy);
 	let signer = futures::executor::block_on(FixedPersonhoodSigner::new(&candidates)).unwrap();
@@ -80,28 +66,126 @@ fn a_pass_does_not_take_back_the_slot_it_just_claimed() {
 		collections: &[PersonhoodCollection::LitePeople],
 		memberships: &memberships,
 	};
-	let lock = Mutex::new(());
-	let report = futures::executor::block_on(renew_targets(&context, 7, &targets, &lock));
+	let report = futures::executor::block_on(renew_targets(&context, 7, &targets, &Mutex::new(())));
 
-	let seqs: Vec<u32> = report
-		.outcomes
-		.iter()
-		.filter_map(|outcome| match outcome.status {
-			TargetRenewalStatus::Registered { seq, .. } |
-			TargetRenewalStatus::AlreadyAllocated { seq } => Some(seq),
-			_ => None,
-		})
-		.collect();
+	let exhausted: RenewalFailure =
+		StatementAllowanceError::Slot(SlotError::NoFreeStatementStoreSlot { period: 7, max: 10 })
+			.into();
 	assert_eq!(
-		seqs,
-		vec![0, 1],
-		"the second target must not reclaim the first target's slot: {:?}",
-		report.outcomes
+		report,
+		StatementRenewalReport {
+			period: 7,
+			outcomes: vec![outcome(
+				"device",
+				TargetRenewalStatus::Failed { reason: exhausted.reason }
+			)],
+			pruned: Vec::new(),
+			slots_exhausted: true,
+		}
+	);
+	assert!(
+		scripted
+			.calls()
+			.iter()
+			.all(|(method, _)| method != "author_submitAndWatchExtrinsic"),
+		"nothing should have been submitted"
 	);
 }
 
+/// Exhaustion earlier in the ledger says nothing about a later target that
+/// already holds its slot. A host that reads `SkippedExhausted` for it would
+/// fail a pairing or warn the person about an allowance that is fine.
 #[test]
-fn a_pass_rescans_before_claiming_fresh_slots() {
+fn a_full_period_still_reports_slots_later_targets_hold() {
+	use parity_scale_codec::Encode;
+	use subxt_rpcs::RpcClient as HostRpcClient;
+
+	use crate::runtime::statement_allowance::{
+		FixedPersonhoodSigner, proof,
+		ring::RingParams,
+		rpc::{RpcClient, testing::ScriptedRpc},
+		slot::{StatementStoreAllowanceEntry, testing::lite_people},
+		test_fixtures,
+	};
+
+	const NOW: u64 = 10_000_000;
+
+	fn entry(account: [u8; 32]) -> String {
+		let entry =
+			StatementStoreAllowanceEntry { account_id: account, seq: 0, since: NOW - 10 }.encode();
+		format!(r#""0x{}""#, hex::encode(entry))
+	}
+
+	let metadata = test_fixtures::people();
+	let extrinsics = super::super::test_fixtures::people_extrinsics();
+	let target_chain = super::super::test_fixtures::people_target(&extrinsics);
+	let entropy = [0x11; 32];
+	let memberships = [RingParams {
+		collection: PersonhoodCollection::LitePeople,
+		members: vec![proof::member_key_now(entropy)],
+		exponent: 9,
+		ring_index: 0,
+		block_hash: "0xfinal".to_string(),
+	}];
+	let targets = [
+		target_with("product", [0xa1; 32]),
+		target_with("device", [0xa2; 32]),
+		target_with("later", [0xa3; 32]),
+	];
+
+	// The device holds seq 3; every other slot belongs to an account outside
+	// the ledger. Each target scans the same full table.
+	let table: Vec<String> = (0..10u8)
+		.map(|seq| if seq == 3 { entry(targets[1].account_id) } else { entry([0x90 + seq; 32]) })
+		.collect();
+	let responses: Vec<&str> =
+		(0..targets.len()).flat_map(|_| table.iter().map(String::as_str)).collect();
+	let scripted = ScriptedRpc::new(responses);
+	let rpc = RpcClient::new(HostRpcClient::new(scripted.clone()));
+
+	let candidates = lite_people(entropy);
+	let signer = futures::executor::block_on(FixedPersonhoodSigner::new(&candidates)).unwrap();
+	let context = RenewalChainContext {
+		rpc: &rpc,
+		metadata,
+		target_chain,
+		network_suffix: b"paseo",
+		signer: &signer,
+		collections: &[PersonhoodCollection::LitePeople],
+		memberships: &memberships,
+	};
+	let report = futures::executor::block_on(renew_targets(&context, 7, &targets, &Mutex::new(())));
+
+	let exhausted: RenewalFailure =
+		StatementAllowanceError::Slot(SlotError::NoFreeStatementStoreSlot { period: 7, max: 10 })
+			.into();
+	assert_eq!(
+		report,
+		StatementRenewalReport {
+			period: 7,
+			outcomes: vec![
+				outcome("product", TargetRenewalStatus::Failed { reason: exhausted.reason }),
+				outcome("device", TargetRenewalStatus::AlreadyAllocated { seq: 3 }),
+				outcome("later", TargetRenewalStatus::SkippedExhausted),
+			],
+			pruned: Vec::new(),
+			slots_exhausted: true,
+		}
+	);
+	assert!(
+		scripted
+			.calls()
+			.iter()
+			.all(|(method, _)| method != "author_submitAndWatchExtrinsic"),
+		"nothing should have been submitted"
+	);
+}
+
+/// Each target scans after the previous one's registration landed, so the
+/// second sees the first's slot taken and claims the next free one instead
+/// of submitting for a slot that is no longer free.
+#[test]
+fn consecutive_targets_claim_consecutive_free_slots() {
 	use parity_scale_codec::Encode;
 	use subxt_rpcs::RpcClient as HostRpcClient;
 
@@ -134,8 +218,7 @@ fn a_pass_rescans_before_claiming_fresh_slots() {
 	}];
 	let targets = [target_with("first", [0xa1; 32]), target_with("second", [0xa2; 32])];
 
-	let mut responses = vec!["null".to_string(); 20];
-	responses.extend(vec!["null".to_string(); 10]);
+	let mut responses = vec!["null".to_string(); 10];
 	responses.push("null".to_string());
 	responses.push(entry(targets[0].account_id));
 	responses.push(entry(targets[0].account_id));
@@ -183,87 +266,6 @@ fn a_pass_rescans_before_claiming_fresh_slots() {
 			pruned: Vec::new(),
 			slots_exhausted: false,
 		}
-	);
-}
-
-#[test]
-fn a_new_target_cannot_replace_an_existing_later_target() {
-	use parity_scale_codec::Encode;
-	use subxt_rpcs::RpcClient as HostRpcClient;
-
-	use crate::runtime::statement_allowance::{
-		FixedPersonhoodSigner, proof,
-		ring::RingParams,
-		rpc::{RpcClient, testing::ScriptedRpc},
-		slot::{StatementStoreAllowanceEntry, testing::lite_people},
-		test_fixtures,
-	};
-
-	const NOW: u64 = 10_000_000;
-
-	fn entry(account: [u8; 32], since: u64) -> String {
-		let entry = StatementStoreAllowanceEntry { account_id: account, seq: 0, since }.encode();
-		format!(r#""0x{}""#, hex::encode(entry))
-	}
-	fn clock() -> String {
-		format!(r#""0x{}""#, hex::encode((NOW * 1_000).encode()))
-	}
-
-	let metadata = test_fixtures::people();
-	let extrinsics = super::super::test_fixtures::people_extrinsics();
-	let target_chain = super::super::test_fixtures::people_target(&extrinsics);
-	let entropy = [0x11; 32];
-	let memberships = [RingParams {
-		collection: PersonhoodCollection::LitePeople,
-		members: vec![proof::member_key_now(entropy)],
-		exponent: 9,
-		ring_index: 0,
-		block_hash: "0xfinal".to_string(),
-	}];
-	let new_target = target_with("new", [0xa1; 32]);
-	let existing_target = target_with("existing", [0xa2; 32]);
-	let targets = [new_target.clone(), existing_target.clone()];
-
-	// The full table, read by each target's pre-scan and by the rescan.
-	let mut table = vec![entry(existing_target.account_id, 1_000)];
-	table.extend((1..10u64).map(|seq| entry([0x99; 32], 1_000 + seq)));
-	let mut owned = [table.clone(), table.clone(), table].concat();
-	owned.push(clock());
-	owned.push("null".to_string());
-	owned.push(entry(new_target.account_id, NOW));
-	let responses: Vec<&str> = owned.iter().map(String::as_str).collect();
-	let scripted = ScriptedRpc::new(responses);
-	scripted.script_subscription([r#"{"inBlock":"0xb10c"}"#]);
-	let rpc = RpcClient::new(HostRpcClient::new(scripted));
-
-	let candidates = lite_people(entropy);
-	let signer = futures::executor::block_on(FixedPersonhoodSigner::new(&candidates)).unwrap();
-	let context = RenewalChainContext {
-		rpc: &rpc,
-		metadata,
-		target_chain,
-		network_suffix: b"paseo",
-		signer: &signer,
-		collections: &[PersonhoodCollection::LitePeople],
-		memberships: &memberships,
-	};
-	let lock = Mutex::new(());
-	let report = futures::executor::block_on(renew_targets(&context, 7, &targets, &lock));
-
-	let seqs: Vec<u32> = report
-		.outcomes
-		.iter()
-		.filter_map(|outcome| match outcome.status {
-			TargetRenewalStatus::Registered { seq, .. } |
-			TargetRenewalStatus::AlreadyAllocated { seq } => Some(seq),
-			_ => None,
-		})
-		.collect();
-	assert_eq!(
-		seqs,
-		vec![1, 0],
-		"the new target must not replace the later target's existing slot: {:?}",
-		report.outcomes
 	);
 }
 
@@ -335,21 +337,21 @@ fn mid_list_failure_does_not_stop_the_pass() {
 		7,
 		&targets,
 		vec![
-			Ok(RegistrationOutcome::AlreadyAllocated {
+			Ok(Some(RegistrationOutcome::AlreadyAllocated {
 				seq: 1,
 				collection: PersonhoodCollection::LitePeople,
-			}),
+			})),
 			Err(RenewalFailure {
 				reason: "rpc timeout".to_string(),
 				slots_exhausted: false,
 				wallet_changed: false,
 			}),
-			Ok(RegistrationOutcome::Registered {
+			Ok(Some(RegistrationOutcome::Registered {
 				block_hash: "0xabc".to_string(),
 				seq: 2,
 				ring_index: 0,
 				collection: PersonhoodCollection::LitePeople,
-			}),
+			})),
 		],
 	);
 	assert_eq!(
@@ -377,11 +379,12 @@ fn exhaustion_skips_remaining_targets() {
 		7,
 		&targets,
 		vec![
-			Ok(RegistrationOutcome::AlreadyAllocated {
+			Ok(Some(RegistrationOutcome::AlreadyAllocated {
 				seq: 0,
 				collection: PersonhoodCollection::LitePeople,
-			}),
+			})),
 			Err(exhausted_failure()),
+			Ok(None),
 		],
 	);
 	assert_eq!(

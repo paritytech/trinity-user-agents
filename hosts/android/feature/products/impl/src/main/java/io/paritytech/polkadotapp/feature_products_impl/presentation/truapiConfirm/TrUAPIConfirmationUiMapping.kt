@@ -61,6 +61,15 @@ fun TrUAPIConfirmation.Prompt.toUiState(): TrUAPIConfirmationUiState = when (thi
         destination.toDetail(),
     )
 
+    is TrUAPIConfirmation.StatementSlotReplacement -> build(
+        RCommon.string.truapi_confirm_title_statement_slot_replacement,
+        holder.toDetail(),
+        detailRes(
+            RCommon.string.truapi_confirm_label_slot_effect,
+            RCommon.string.truapi_confirm_value_slot_effect,
+        ),
+    )
+
     is TrUAPIConfirmation.Honour -> when (val action = action) {
         is HonourAction.Vote -> build(
             RCommon.string.truapi_confirm_title_honour_vote,
@@ -74,6 +83,17 @@ fun TrUAPIConfirmation.Prompt.toUiState(): TrUAPIConfirmationUiState = when (thi
             *sheet.toDetails(action).toTypedArray(),
         )
     }.copy(closeOnly = sheet is HonourSheet.Notice)
+}
+
+private fun TrUAPIConfirmation.StatementSlotReplacement.Holder.toDetail() = when (this) {
+    is TrUAPIConfirmation.StatementSlotReplacement.Holder.Product ->
+        detail(RCommon.string.truapi_confirm_label_slot_holder, productId.value)
+    TrUAPIConfirmation.StatementSlotReplacement.Holder.Wallet ->
+        detailRes(RCommon.string.truapi_confirm_label_slot_holder, RCommon.string.truapi_confirm_value_slot_holder_wallet)
+    is TrUAPIConfirmation.StatementSlotReplacement.Holder.TrackedAccount ->
+        detail(RCommon.string.truapi_confirm_label_slot_holder, label)
+    TrUAPIConfirmation.StatementSlotReplacement.Holder.Unknown ->
+        detailRes(RCommon.string.truapi_confirm_label_slot_holder, RCommon.string.truapi_confirm_value_slot_holder_unknown)
 }
 
 private fun HonourDirection.toRes() = when (this) {

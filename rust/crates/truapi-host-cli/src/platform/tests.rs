@@ -160,6 +160,21 @@ async fn approval_policy_changes_apply_to_future_confirmations() {
 	assert_eq!(platform.approval_policy(), ApprovalPolicy::Prompt);
 }
 
+/// Automatic approval stands in for nobody when the choice links two of the
+/// person's accounts on chain.
+#[tokio::test]
+async fn automatic_approval_declines_a_statement_slot_replacement() {
+	use truapi::platform::{StatementSlotHolder, StatementSlotReplacementReview};
+
+	let platform = CliPlatform::new(&test_network(), None, ApprovalPolicy::AutoAccept, None);
+	let review = UserConfirmationReview::StatementSlotReplacement(StatementSlotReplacementReview {
+		calling_product_id: ProductId::for_test("caller.dot"),
+		current_holder: StatementSlotHolder::Unknown,
+	});
+
+	assert_eq!(platform.confirm_user_action(review).await, Ok(false));
+}
+
 fn honour_vote_review() -> UserConfirmationReview {
 	UserConfirmationReview::Honour(HonourReview {
 		calling_product_id: ProductId::for_test("browse.dot"),
