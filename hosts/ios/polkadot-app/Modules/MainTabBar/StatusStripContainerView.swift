@@ -150,6 +150,7 @@ private extension UIColor {
         return max(abs(red - otherRed), abs(green - otherGreen), abs(blue - otherBlue)) < 0.05
     }
 
+    // swiftlint:disable:next large_tuple
     private var rgb: (red: CGFloat, green: CGFloat, blue: CGFloat) {
         var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
         getRed(&red, green: &green, blue: &blue, alpha: &alpha)
