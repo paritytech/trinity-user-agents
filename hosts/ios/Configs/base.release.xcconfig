@@ -23,8 +23,8 @@ DEEPLINK        = $(BRAND_DEEPLINK)
 // than running Polkadot with reserved values allowed by default.
 TRINITY_STACK_BUILD_CONFIG =
 
-// TRINITY_STACK_TLD, the TLD of the stack that config names. The schemes' build pre-action writes
-// it with Runscripts/generate_stack_xcconfig.sh. Release claims only BRAND_SHARE_ROOT, dot.li for
-// Parity, so a fork that ships Release on another TLD adds <tld>.li to
+// Sets TRINITY_STACK_TLD, the TLD of the stack that config names. The schemes' build pre-action
+// writes it with Runscripts/generate_stack_xcconfig.sh. Release claims only BRAND_SHARE_ROOT (dot.li
+// for Parity), so a fork that ships Release on another TLD adds <tld>.li to
 // polkadotAppRelease.entitlements.
 #include? "stack.generated.xcconfig"

@@ -16,8 +16,8 @@ enum TrUAPIBundledStack {
 
     /// The stack this build runs, opened on first use, which may come before the
     /// runtime starts, so links and trust are judged by the core's stack. `nil`
-    /// when the bundled copy is missing, unreadable or refused, which only a broken
-    /// build sees, because the copy and the checks on it are the same on every launch.
+    /// when the bundled copy is missing, unreadable or refused. The copy and the
+    /// checks on it are the same on every launch, so only a broken build gets `nil`.
     static let opened: Stack? = {
         do {
             return try Stack.openBundled(stack: load())
