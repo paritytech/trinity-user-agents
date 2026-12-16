@@ -223,31 +223,55 @@ pub enum DatagramFailure { ChannelRefused, Expired }
 
 ### Implementation idea
 
-A channel is the person chat with a contact, and a channel request is a chat request.
+The implementation has four layers:
 
-The core runs the backhaul over two dependencies:
+- Backhaul. It holds the grants and refusals and raises the consent prompt. It resolves a contact
+  handle to a contact, keeps the per-channel cursors and the acknowledgement order, buffers the
+  datagrams waiting for a channel request, and holds the product's worker.
+- Channel negotiation. It observes changes to the channel status and sends the channel request
+  that carries the first datagram.
+- Datagram exchange. It sends a datagram into an established channel, reports the status of a
+  sent datagram, and observes the received datagrams of a product from a contact.
+- Transport. It carries the channel requests and the datagrams between the devices of both
+  users.
 
-- Channel negotiation interface. It observes changes to the channel status and sends the
-  channel request that carries the first datagram.
-- Datagram exchange interface. It stores a datagram as a message in an established chat, reports
-  the status of a sent datagram, and observes the received datagrams of a product from a contact.
+In the end, the whole implementation lives in the core, with the Statement Store infrastructure
+as the transport:
 
-The backhaul itself manages the grants, the per-channel cursors and the datagrams waiting for a
-request.
+```mermaid
+flowchart TB
+    product["Product (app or worker)"]
 
-The host can implement the channel negotiation and datagram exchange interfaces as bridges to
-its existing native code. The core may later replace them one by one. We propose that the
-backhaul itself lives in the core from day one.
+    subgraph core["Core"]
+        backhaul["Backhaul<br/>grants and refusals, consent prompt<br/>handle to contact resolution<br/>per-channel cursors, acknowledgement order<br/>datagrams waiting for a channel request<br/>worker hold"]
+        negotiation["Channel negotiation<br/>channel status per contact<br/>channel request carrying the first datagram"]
+        exchange["Datagram exchange<br/>datagram sent into an established channel<br/>status of a sent datagram<br/>received datagrams after a sequence"]
+    end
 
-This way, a datagram is one more content variant of a message of the base specification. It
+    transport["Statement Store<br/>base specification and multidevice specification"]
+
+    product -- "TrUAPI Backhaul" --> backhaul
+    backhaul --> negotiation
+    backhaul --> exchange
+    negotiation --> transport
+    exchange --> transport
+```
+
+#### Short-term solution
+
+The hosts already run the chat between two people, with chat requests, a message store,
+multidevice sync and push notifications. In the short term, the backhaul lives in the core from
+day one, and the host implements channel negotiation and datagram exchange as bridges to its
+native chat. The core may later replace the bridges one by one.
+
+With the bridges, a channel is the person chat with a contact, and a channel request is a chat
+request. A datagram is one more content variant of a message of the base specification. It
 carries the product id, which the sending UA stamps, the payload and an optional preview.
-Transport, encryption, push notifications and multidevice sync are those of the base
-specification and its multidevice extension.
 
 A datagram with a preview is a message of the person chat. The UA shows it as a card with the
 sending product's name, its icon and the preview.
 
-The UA gives each datagram a string id, for example a UUID. It is the message id, or the request
+The UA assigns each datagram a string id, for example a UUID. It is the message id, or the request
 id for a datagram a request carries.
 
 A product that declares `includes.messageExtension` in its worker manifest draws the card itself
