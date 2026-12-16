@@ -381,7 +381,7 @@ impl SubmissionPlan {
 
 impl DurableTxState {
 	/// The state a row of a query reads: its `id`, `tx_hash`, `attempts`,
-	/// `policy_params` and status columns, by name.
+	/// `policy_params`, `give_up_reason` and status columns, by name.
 	pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
 		let tx_hash: Option<[u8; 32]> = row.get("tx_hash")?;
 		Ok(Self {

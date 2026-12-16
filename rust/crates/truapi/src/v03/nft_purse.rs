@@ -40,7 +40,7 @@ pub struct NftPurseFailedItem {
 }
 
 /// Why an operation could not move an item.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub enum NftPurseFailureReason {
 	/// Someone else moved the item first, such as the sender revoking a
 	/// cheque before its deposit, or the recipient depositing it before the
