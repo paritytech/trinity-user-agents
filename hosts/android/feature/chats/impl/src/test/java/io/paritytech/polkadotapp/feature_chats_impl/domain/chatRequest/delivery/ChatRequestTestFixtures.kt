@@ -13,6 +13,7 @@ fun outgoingRequest(id: String, delivery: ChatRequest.Delivery): ChatRequest = C
     direction = ChatRequest.Direction.OUTGOING,
     status = ChatRequest.Status.PENDING,
     delivery = delivery,
+    encodedContent = null,
 )
 
 fun deliverySigner(delivery: ChatRequest.Delivery, seed: Byte = 7): ChatRequestDeliverySigner {

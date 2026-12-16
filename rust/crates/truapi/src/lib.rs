@@ -44,7 +44,9 @@ pub mod api;
 mod dotns_name;
 pub mod markers;
 mod privileged_product;
-pub use privileged_product::PrivilegedProduct;
+pub use privileged_product::{
+	PinnedCard, PlacedChat, PrivilegedProduct, PrivilegedProductEntry, PrivilegedProductUsage,
+};
 mod product_id;
 pub use product_id::{ExecutableKind, PRODUCT_ID_MAX_BYTES, ProductId, ProductIdError};
 pub mod v01;
@@ -83,7 +85,8 @@ pub mod latest {
 		ChatActions, ChatBotRegistrationStatus, ChatCustomMessage, ChatFile, ChatMedia,
 		ChatMessageContent, ChatReaction, ChatRichText, ChatRoom, ChatRoomParticipation,
 		CodeFormat, ColorToken, ColumnProps, ContactHandle, ContactPickOutcome, ContentAlignment,
-		ContextualAlias, DerivationIndex, Dimensions, DurableTransactionName,
+		ContextualAlias, DerivationIndex, Dimensions, DurableGroup, DurableTransactionFailure,
+		DurableTransactionName, DurableTransactionState, DurableTransactionStatus,
 		FUNDING_DEPOSIT_URI_MAX_BYTES, FUNDING_DETAIL_MAX_BYTES, FUNDING_DETAIL_MAX_CHARS,
 		FundingAssignment, FundingCancelAnswer, FundingCancelDecision, FundingDeposit,
 		FundingDetail, FundingDirection, FundingFact, FundingFailure, FundingFrameOutcome,
@@ -459,7 +462,6 @@ cfg_select! {
 		pub mod store;
 
 		#[cfg(not(target_arch = "wasm32"))]
-		#[macro_use]
 		pub mod durable;
 
 		#[cfg(not(target_arch = "wasm32"))]
@@ -486,6 +488,9 @@ cfg_select! {
 		mod pocket_cards;
 
 		#[cfg(not(target_arch = "wasm32"))]
+		mod product_transactions;
+
+		#[cfg(not(target_arch = "wasm32"))]
 		mod bulletin_lookup;
 
 		#[cfg(not(target_arch = "wasm32"))]
@@ -500,7 +505,8 @@ cfg_select! {
 
 		pub use host_core::{
 			ChannelId, DebugEvent, DebugSink, FrameDirection, FrameSink, HostAdmin, HostRuntime,
-			ProductRuntime, ProductRuntimeControl, ProductRuntimeError,
+			PocketFaceRecorder, PocketFaceStore, ProductRuntime, ProductRuntimeControl,
+			ProductRuntimeError,
 		};
 		pub use host_internal::{
 			bulletin::{BitswapError, bitswap_get, preimage_key},

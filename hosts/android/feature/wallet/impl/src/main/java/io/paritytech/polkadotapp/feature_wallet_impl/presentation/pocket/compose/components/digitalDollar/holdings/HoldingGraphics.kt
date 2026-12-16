@@ -31,12 +31,12 @@ internal object HoldingGeometry {
  * The colours the holdings marks are drawn in.
  *
  * The division is the load-bearing rule. A *pinned* colour carries status and is the same on every theme:
- * `fg.error` is #D9363E and `bg.status.warning` is #F59E0B on all five, so "spendable" cannot change colour
+ * `bg.status.error` is #D9363E and `bg.status.warning` is #F59E0B on all five, so "spendable" cannot change colour
  * underneath the reader. Reaching for a theme-following token here would destroy the meaning — `fg.primary`
  * runs from #F4F4F5 on BerlinNight to #431407 on Lisbon.
  *
- * `bg.status.warning` rather than `fg.warning` for the same reason: `fg.warning` splits, #F59E0B dark against
- * #D17F00 light.
+ * The `bg.status` colours rather than `fg.error` and `fg.warning` for the same reason: the text colours split by
+ * theme, lighter on dark themes and darker on light ones.
  */
 @Immutable
 internal data class HoldingColors(
@@ -60,7 +60,7 @@ internal data class HoldingColors(
 @Composable
 internal fun rememberHoldingColors(): HoldingColors {
     val spendable = PolkadotTheme.colors.fg.staticWhite
-    val notSpendable = PolkadotTheme.colors.fg.error
+    val notSpendable = PolkadotTheme.colors.bg.status.error
     val unknownLower = PolkadotTheme.colors.bg.status.warning
     val chipOutline = PolkadotTheme.colors.stroke.tertiary
     val chipLabel = PolkadotTheme.colors.fg.secondary
