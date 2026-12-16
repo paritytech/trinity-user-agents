@@ -5,13 +5,18 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -23,6 +28,8 @@ import io.paritytech.polkadotapp.common.presentation.formatters.time.TimeFormatt
 import io.paritytech.polkadotapp.design.components.icon.NovaIcon
 import io.paritytech.polkadotapp.design.components.icon.NovaIcons
 import io.paritytech.polkadotapp.design.components.icon.vectors.Check
+import io.paritytech.polkadotapp.design.components.progress.rememberShimmerRun
+import io.paritytech.polkadotapp.design.components.progress.shimmerHighlightBrush
 import io.paritytech.polkadotapp.design.components.surface.PolkadotSurface
 import io.paritytech.polkadotapp.design.components.text.NovaText
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
@@ -39,7 +46,9 @@ private val MILESTONE_SIZE = 20.dp
 private val MILESTONE_ICON_SIZE = 12.dp
 private val DOT_SIZE = 8.dp
 private val CURRENT_DOT_SIZE = 10.dp
-private val LINE_HEIGHT = 2.dp
+private val LINE_HEIGHT = 3.dp
+private val SHIMMER_WIDTH = 36.dp
+private const val HALO_ALPHA = 0.5f
 
 @Composable
 fun FundingTimelineCard(
@@ -47,6 +56,8 @@ fun FundingTimelineCard(
     timeline: FundingTimelineUi,
     band: String?,
     bandWarning: Boolean,
+    moving: Boolean,
+    charge: () -> Float,
 ) {
     PolkadotSurface(
         modifier = modifier,
@@ -67,6 +78,9 @@ fun FundingTimelineCard(
                             vertical = PolkadotTheme.spacings.medium,
                         ),
                     timeline = timeline,
+                    warning = bandWarning,
+                    moving = moving,
+                    charge = charge,
                 )
             }
             if (band != null) {
@@ -85,18 +99,39 @@ fun FundingTimelineCard(
 }
 
 @Composable
-private fun FundingTimelineDots(modifier: Modifier = Modifier, timeline: FundingTimelineUi) {
+private fun FundingTimelineDots(
+    modifier: Modifier = Modifier,
+    timeline: FundingTimelineUi,
+    warning: Boolean,
+    moving: Boolean,
+    charge: () -> Float,
+) {
+    val position = timeline.dots.indexOfFirst { it != FundingDotState.DONE }.takeIf { it >= 0 } ?: timeline.dots.lastIndex
+    val current = timeline.dots[position] == FundingDotState.CURRENT
+    val line = TimelineLine(
+        track = PolkadotTheme.colors.fg.tertiary,
+        fill = PolkadotTheme.colors.fg.success,
+        head = when {
+            warning -> PolkadotTheme.colors.fg.warning
+            moving -> PolkadotTheme.colors.fg.success
+            else -> PolkadotTheme.colors.fg.primary
+        }.takeIf { current },
+        shimmer = PolkadotTheme.colors.fg.staticWhite,
+    )
+    val run = if (moving && current) rememberShimmerRun() else remember { mutableFloatStateOf(0f) }
+
     Column(modifier = modifier) {
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .drawWithContent {
+                    val pulse = run.value.takeIf { moving && current }
+                    drawTimelineLine(line, position, timeline.dots.size, if (current) charge() else 0f, pulse)
+                },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             timeline.dots.forEachIndexed { index, state ->
-                if (index > 0) {
-                    Line(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = PolkadotTheme.spacings.extraSmall),
-                        color = if (state == FundingDotState.PENDING) PolkadotTheme.colors.fg.tertiary else PolkadotTheme.colors.fg.success,
-                    )
-                }
+                if (index > 0) Box(modifier = Modifier.weight(1f))
                 if (index % FundingTimeline.MILESTONE_GAP == 0) Milestone(state) else Dot(state)
             }
         }
@@ -140,16 +175,35 @@ private fun Milestone(state: FundingDotState) {
     }
 }
 
+// The dot the session stands at is the line's head, drawn with the line.
 @Composable
 private fun Dot(state: FundingDotState) {
-    val size: Dp = if (state == FundingDotState.CURRENT || state == FundingDotState.FAILED) CURRENT_DOT_SIZE else DOT_SIZE
-    PolkadotSurface(modifier = Modifier.size(size), shape = PolkadotTheme.shapes.full, color = state.color()) {}
+    val size: Dp = if (state == FundingDotState.FAILED) CURRENT_DOT_SIZE else DOT_SIZE
+    val color = if (state == FundingDotState.CURRENT) Color.Transparent else state.color()
+    PolkadotSurface(modifier = Modifier.size(size), shape = PolkadotTheme.shapes.full, color = color) {}
 }
 
-@Composable
-private fun Line(modifier: Modifier = Modifier, color: Color) {
-    Box(modifier = modifier) {
-        PolkadotSurface(modifier = Modifier.fillMaxWidth().height(LINE_HEIGHT), color = color) {}
+private class TimelineLine(val track: Color, val fill: Color, val head: Color?, val shimmer: Color)
+
+// Points sit evenly between the first and last milestone's centres; the fill ends `charge` of the way past `position`.
+private fun ContentDrawScope.drawTimelineLine(line: TimelineLine, position: Int, points: Int, charge: Float, pulse: Float?) {
+    val start = MILESTONE_SIZE.toPx() / 2
+    val step = (size.width - MILESTONE_SIZE.toPx()) / (points - 1)
+    val end = (start + step * (position + charge.coerceIn(0f, 1f))).coerceAtMost(size.width - start)
+    val y = size.height / 2
+    val stroke = LINE_HEIGHT.toPx()
+
+    drawLine(line.track, Offset(start, y), Offset(size.width - start, y), stroke, StrokeCap.Round)
+    drawLine(line.fill, Offset(start, y), Offset(end, y), stroke, StrokeCap.Round)
+    if (pulse != null) {
+        val highlight = shimmerHighlightBrush(line.shimmer, pulse, start, end, SHIMMER_WIDTH.toPx())
+        drawLine(highlight, Offset(start, y), Offset(end, y), stroke, StrokeCap.Round)
+    }
+    drawContent()
+    line.head?.let { head ->
+        val radius = CURRENT_DOT_SIZE.toPx() / 2
+        if (pulse != null) drawCircle(head.copy(alpha = HALO_ALPHA * (1f - pulse)), radius * (1f + pulse), Offset(end, y))
+        drawCircle(head, radius, Offset(end, y))
     }
 }
 

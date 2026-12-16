@@ -256,6 +256,7 @@ data class FundingDepositUiState(
 data class FundingLiveProgressUi(
     val timeline: FundingTimelineUi,
     val band: FundingBandUi?,
+    val moving: Boolean,
     val lastHeardAt: Instant?,
     val detail: FundingDetail?,
 )
