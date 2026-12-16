@@ -59,7 +59,7 @@ async fn test_fetch_http_status_error() {
 		.expect_err("closed port accepted");
 	assert_eq!(
 		(error.to_string(), closed_port_error.to_string().contains("404")),
-		("HTTP 404 Not Found".to_string(), false)
+		("HTTP 404".to_string(), false)
 	);
 }
 

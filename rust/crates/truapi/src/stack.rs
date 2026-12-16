@@ -34,7 +34,8 @@ pub use records::{CoreStorageRecords, ReplaceCheck, StackRecords};
 pub use refresh::{StackChecks, StackHost, StackRefresh};
 pub use services::StackServices;
 pub use source::{
-	StackFetchRequest, StackFetchResponse, StackMismatch, StackRefreshOutcome, StackStatus,
+	StackAnswerError, StackFetchAnswer, StackFetchRequest, StackFetchResponse, StackMismatch,
+	StackRefreshOutcome, StackStatus,
 };
 
 const POLKADOT_RELAY_GENESIS: [u8; 32] = [
