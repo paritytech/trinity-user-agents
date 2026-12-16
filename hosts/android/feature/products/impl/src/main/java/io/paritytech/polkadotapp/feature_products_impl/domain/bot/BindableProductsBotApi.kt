@@ -5,8 +5,6 @@ import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParamet
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.CreateProductRoomRequest
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.CreateProductRoomResult
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.ProductChatRoom
-import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.CallingProductIdProvider
-import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.HostApiInteractor
 import io.paritytech.polkadotapp.feature_products_impl.domain.jsEngine.HostCallException
 import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ModalityApiSlot
 import io.paritytech.polkadotapp.feature_products_impl.domain.worker.WeakModalityApiSlot
@@ -17,13 +15,9 @@ import kotlinx.coroutines.flow.flowOf
 
 private const val MESSAGING_NOT_SUPPORTED_CODE = "messaging_not_supported"
 
-// The ProductsBotApi a shared worker boots with. General host calls always work through
-// BaseProductsBotApi; the chat-messaging calls route to whatever ProductChatMessaging is bound in
-// chatSlot, and fail cleanly when nothing is bound.
-class BindableProductsBotApi(
-    hostApiInteractor: HostApiInteractor,
-    callingProductIdProvider: CallingProductIdProvider,
-) : BaseProductsBotApi(hostApiInteractor, callingProductIdProvider), ProductChatMessaging {
+// The chat messaging a shared worker boots with. Its calls route to whatever ProductChatMessaging is
+// bound in chatSlot, and fail cleanly when nothing is bound.
+class BindableProductsBotApi : ProductChatMessaging {
     val chatSlot: ModalityApiSlot<ProductChatMessaging> = WeakModalityApiSlot()
 
     override suspend fun createRoom(request: CreateProductRoomRequest): Result<CreateProductRoomResult> {
@@ -43,9 +37,9 @@ class BindableProductsBotApi(
         )
     }
 
-    override suspend fun setRoomFooter(chatIdParameter: ProductChatIdParameter, showsTextInput: Boolean): Result<Unit> {
+    override suspend fun setRoomFooter(chatIdParameter: ProductChatIdParameter, footer: ProductRoomFooter): Result<Unit> {
         return chatSlot.tryUse().fold(
-            onSuccess = { it.setRoomFooter(chatIdParameter, showsTextInput) },
+            onSuccess = { it.setRoomFooter(chatIdParameter, footer) },
             onFailure = { messagingNotSupported() },
         )
     }

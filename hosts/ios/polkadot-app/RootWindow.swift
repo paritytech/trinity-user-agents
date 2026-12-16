@@ -1,8 +1,11 @@
 import DesignSystem
+import Products
 import UIKit
 import UIKitExt
 
-final class RootWindow: UIWindow {
+final class RootWindow: PresentationReportingWindow, ProductPresentationQueueProviding {
+    private(set) lazy var productPresentationQueue = ProductPresentationQueue(window: self)
+
     #if TESTNET_FEATURE
         private weak var issueReportController: UIViewController?
     #endif
@@ -69,11 +72,7 @@ final class RootWindow: UIWindow {
                 !presenter.isBeingDismissed
             else { return }
 
-            var captured = false
-            let screenshot = UIGraphicsImageRenderer(bounds: bounds).image { _ in
-                captured = drawHierarchy(in: bounds, afterScreenUpdates: false)
-            }
-            guard captured, let data = screenshot.pngData() else {
+            guard let screenshot = snapshot(of: bounds), let data = screenshot.pngData() else {
                 let alert = UIAlertController(
                     title: String(localized: .reportIssueTitle),
                     message: String(localized: .reportIssueCaptureFailed),

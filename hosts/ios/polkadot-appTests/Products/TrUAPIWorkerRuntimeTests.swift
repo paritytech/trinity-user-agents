@@ -23,6 +23,27 @@ struct TrUAPIWorkerRuntimeTests {
         await runtime.dispose()
     }
 
+    @Test
+    func logsMemoryAtLaunchWhenTheEngineFailsToBoot() async {
+        // Given
+        let logger = RecordingLogger()
+        let runtime = makeRuntime(engine: FailingJSEngine(), logger: logger)
+
+        // When
+        await #expect(throws: ScriptExecutorError.self) {
+            try await runtime.start {}
+        }
+
+        // Then
+        let launchLines = logger.lines.filter {
+            $0.level == .debug &&
+                $0.message.hasPrefix("Memory at product launch https://product.invalid/worker.js: process=")
+        }
+        #expect(launchLines.count == 1)
+
+        await runtime.dispose()
+    }
+
     /// The bootstrap carries the loopback port and token, so it has to be in
     /// place before the page exists rather than evaluated into a live page.
     @Test
@@ -90,9 +111,10 @@ struct TrUAPIWorkerRuntimeTests {
 }
 
 private func makeRuntime(
-    engine: MockJSEngine,
+    engine: JSEngineProtocol,
     execution: MockProductExecution = MockProductExecution(),
-    chainConnections: MockChainConnections = MockChainConnections()
+    chainConnections: MockChainConnections = MockChainConnections(),
+    logger: LoggerProtocol = Logger.shared
 ) -> TrUAPIWorkerRuntime {
     TrUAPIWorkerRuntime(
         productUrl: URL(string: "https://product.invalid/worker.js")!,
@@ -102,6 +124,7 @@ private func makeRuntime(
             osPermissionAsker: OSPermissionAsker(),
             media: NativeMediaBackend(productId: try! ProductId("test.dot"))
         ),
-        engineFactory: { engine }
+        engineFactory: { engine },
+        logger: logger
     )
 }

@@ -18,6 +18,8 @@ final class SettingsPresenter {
     private var selectedPrivacyStrategy: RecyclingStrategyType?
     private var paymentsBackupStatus: CoinageAccountBackupStatus?
     private var isTabBarLabelsEnabled = false
+    private var isTabBarAlwaysShown = false
+    private var isRestoredBalanceWaiting = false
 
     init(
         interactor: SettingsInteractorInputProtocol,
@@ -48,20 +50,28 @@ private extension SettingsPresenter {
         let input = SettingsContentInput(
             visibleCells: visibleCells(),
             attentionItems: attentionItems,
+            isRestoredBalanceWaiting: isRestoredBalanceWaiting,
             selectedCurrencyCode: selectedCurrencyCode,
             selectedThemeName: selectedThemeName,
             selectedPrivacyStrategy: selectedPrivacyStrategy,
             paymentsBackupStatus: paymentsBackupStatus,
             appVersion: appVersion,
             isTabBarLabelsEnabled: isTabBarLabelsEnabled,
+            isTabBarAlwaysShown: isTabBarAlwaysShown,
             onSelect: { [weak self] cellType in
                 self?.didTapCell(cellType)
             },
             onSelectPrivacyStrategy: { [weak self] strategy in
                 self?.didSelectPrivacyStrategy(strategy)
             },
+            onShowPrivacyInfo: { [weak self] in
+                self?.didTapPrivacyInfo()
+            },
             onToggleTabBarLabels: { [weak self] isEnabled in
                 self?.didToggleTabBarLabels(isEnabled)
+            },
+            onToggleTabBarAlwaysShown: { [weak self] isOn in
+                self?.didToggleTabBarAlwaysShown(isOn)
             }
         )
         view?.applyContent(viewModelFactory.makeContent(input))
@@ -72,6 +82,13 @@ private extension SettingsPresenter {
         isTabBarLabelsEnabled = isEnabled
         refreshContent()
         interactor.saveTabBarLabelsEnabled(isEnabled)
+    }
+
+    func didToggleTabBarAlwaysShown(_ isOn: Bool) {
+        guard isOn != isTabBarAlwaysShown else { return }
+        isTabBarAlwaysShown = isOn
+        refreshContent()
+        interactor.saveTabBarAlwaysShown(isOn)
     }
 }
 
@@ -87,6 +104,10 @@ extension SettingsPresenter: SettingsPresenterProtocol {
         interactor.savePrivacyStrategy(strategy)
     }
 
+    func didTapPrivacyInfo() {
+        wireframe.showPrivacyModeInfo(from: view)
+    }
+
     func didTapCell(_ cell: SettingsViewModel.CellType) {
         switch cell {
         case .legalSupport:
@@ -99,7 +120,8 @@ extension SettingsPresenter: SettingsPresenterProtocol {
             wireframe.showThemeSelection(from: view) { [weak self] in
                 self?.refreshContent()
             }
-        case .tabBarLabels:
+        case .tabBarLabels,
+             .tabBarAlwaysShown:
             break
         case .currency:
             wireframe.showCurrencyPicker(from: view)
@@ -150,9 +172,21 @@ extension SettingsPresenter: SettingsInteractorOutputProtocol {
         refreshContent()
     }
 
+    func didReceiveTabBarAlwaysShown(_ isOn: Bool) {
+        guard isOn != isTabBarAlwaysShown else { return }
+        isTabBarAlwaysShown = isOn
+        refreshContent()
+    }
+
     func didReceivePaymentsBackupStatus(_ status: CoinageAccountBackupStatus) {
         guard status != paymentsBackupStatus else { return }
         paymentsBackupStatus = status
+        refreshContent()
+    }
+
+    func didReceiveRestoredBalanceWaiting(_ isWaiting: Bool) {
+        guard isWaiting != isRestoredBalanceWaiting else { return }
+        isRestoredBalanceWaiting = isWaiting
         refreshContent()
     }
 }

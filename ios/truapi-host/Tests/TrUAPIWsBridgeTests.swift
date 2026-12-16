@@ -1,9 +1,58 @@
 import Foundation
+import os
 import Testing
 @testable import TrUAPIHost
 import UIKit
 
 struct TrUAPIWsBridgeTests {
+    @Test(.timeLimit(.minutes(1)))
+    func anOpenRenderDoesNotHoldAWorkerAfterTheLastConsumerLeaves() async throws {
+        let bridge = StubHostBridge()
+        let runtime = try TrUAPIHostRuntime(bridge: bridge, runtimeConfig: Self.makeHostRuntimeConfig())
+        let product = try ProductId("shared.testnet")
+        let chat = runtime.claimWorker(productId: product)
+        let pocket = runtime.claimWorker(productId: product)
+        let execution = try runtime.openProductExecution(
+            bridge: bridge, configuration: ProductExecutionConfig(productId: product, executionKind: .worker)
+        )
+        defer { execution.close() }
+        let endpoint = try execution.startWsBridge(bindPort: 0)
+        let url = try #require(URL(string: "ws://127.0.0.1:\(endpoint.port)/?t=\(endpoint.token)"))
+        let socket = URLSession.shared.webSocketTask(with: url)
+        socket.resume()
+        defer { socket.cancel(with: .normalClosure, reason: nil) }
+        try await socket.send(.data(Self.featureSupportedRequestFrame()))
+        _ = try await socket.receive()
+
+        let stream = try execution.render(ProductRendererRenderRequest(context: .pocketCard(cardId: "front"), payload: Data()))
+        withExtendedLifetime(stream) {
+            pocket.release()
+            #expect(bridge.workerTransitions.withLock { $0 } == [.start])
+            chat.release()
+            #expect(bridge.workerTransitions.withLock { $0 } == [.start, .stop])
+        }
+    }
+
+    @Test(.timeLimit(.minutes(5)))
+    func anInvalidUsernameTerminatesTheProfileStreamWithTheCoreDomainError() async throws {
+        let runtime = try TrUAPIHostRuntime(
+            bridge: StubHostBridge(),
+            runtimeConfig: Self.makeHostRuntimeConfig()
+        )
+        defer { withExtendedLifetime(runtime) {} }
+        do {
+            for try await _ in runtime.resolvePublicProfile(
+                username: "invalid username",
+                options: .init(forceFresh: false, skipStale: false)
+            ) {
+                Issue.record("An invalid username must not produce a profile")
+            }
+            Issue.record("An invalid username must terminate the profile stream with an error")
+        } catch let error as PublicProfileError {
+            guard case .InvalidUsername = error else { throw error }
+        }
+    }
+
     /// The core raises a start marker as a runtime comes up, so a host log opens
     /// with proof that the channel carrying every later marker reaches Swift at
     /// all. It is raised below the core's console floor on purpose, so this also
@@ -41,7 +90,7 @@ struct TrUAPIWsBridgeTests {
         let execution = try runtime.openProductExecution(
             bridge: bridge,
             configuration: ProductExecutionConfig(
-                productId: ProductId("test.dot"),
+                productId: ProductId("test.testnet"),
                 executionKind: .app
             )
         )
@@ -78,7 +127,7 @@ struct TrUAPIWsBridgeTests {
         let execution = try runtime.openProductExecution(
             bridge: bridge,
             configuration: ProductExecutionConfig(
-                productId: ProductId("test.dot"),
+                productId: ProductId("test.testnet"),
                 executionKind: .app
             )
         )
@@ -98,7 +147,7 @@ struct TrUAPIWsBridgeTests {
             Issue.record("expected binary frame, got \(message)")
             return
         }
-        #expect(response.suffix(Self.hostInfoResponseTail.count) == Self.hostInfoResponseTail)
+        #expect(response.prefix(Self.hostInfoResponsePrefix.count) == Self.hostInfoResponsePrefix)
     }
 
     /// iOS reclaims a suspended app's listening socket while products keep
@@ -116,7 +165,7 @@ struct TrUAPIWsBridgeTests {
         let execution = try runtime.openProductExecution(
             bridge: bridge,
             configuration: ProductExecutionConfig(
-                productId: ProductId("test.dot"),
+                productId: ProductId("test.testnet"),
                 executionKind: .app
             )
         )
@@ -129,10 +178,10 @@ struct TrUAPIWsBridgeTests {
 
         let rebound = "truapi.ws_bridge.relistened port=\(endpoint.port)"
         let deadline = Date().addingTimeInterval(5)
-        while !bridge.coreLogs.contains(rebound), Date() < deadline {
+        while !bridge.coreEvents.contains(rebound), Date() < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }
-        #expect(bridge.coreLogs.contains(rebound))
+        #expect(bridge.coreEvents.contains(rebound))
         let url = try #require(URL(string: "ws://127.0.0.1:\(endpoint.port)/?t=\(endpoint.token)"))
         let task = URLSession.shared.webSocketTask(with: url)
         task.resume()
@@ -153,12 +202,7 @@ private extension TrUAPIWsBridgeTests {
     static func makeHostRuntimeConfig() throws -> HostRuntimeConfig {
         try HostRuntimeConfig(
             hostName: "truapi-host-tests",
-            peopleChainGenesisHash: Data(repeating: 0, count: 32),
-            bulletinChainGenesisHash: Data(repeating: 0, count: 32),
-            // Non-zero: all-zero is the "no Asset Hub" sentinel, and this
-            // fixture is not exercising that case.
-            assetHubChainGenesisHash: Data(repeating: 1, count: 32),
-            networkSuffix: "paseo",
+            stack: previewnetStack(),
             databaseDirectory: temporaryDatabaseDirectory()
         )
     }
@@ -181,14 +225,15 @@ private extension TrUAPIWsBridgeTests {
         return frame
     }
 
-    // Response tail: message_type=Response(0x01), then the payload,
-    // Result::Ok(0x00), V1(0x00), then HostInfo as platform(Ios = 0x02),
-    // name, version (empty, hostVersion is unset).
-    static var hostInfoResponseTail: Data {
-        var tail = Data([0x01, 0x00, 0x00, 0x02, 0x44]) // 0x44 is compact length 17
-        tail.append("truapi-host-tests".data(using: .utf8)!)
-        tail.append(contentsOf: [0x00])
-        return tail
+    // The platform and host identity precede the core's variable protocol version.
+    static var hostInfoResponsePrefix: Data {
+        var prefix = Data([0x0C])
+        prefix.append("p:1".data(using: .utf8)!)
+        prefix.append(hostInfoDiscriminant)
+        prefix.append(contentsOf: [0x01, 0x00, 0x00, 0x02, 0x44])
+        prefix.append("truapi-host-tests".data(using: .utf8)!)
+        prefix.append(contentsOf: [0x00])
+        return prefix
     }
 
     static func featureSupportedRequestFrame() -> Data {
@@ -230,6 +275,23 @@ final class StubCoreStorage: HostCoreStorageBackend, @unchecked Sendable {
     }
 }
 
+/// The previewnet stack the preview build bundles: its config and descriptor
+/// read from the repository's `stacks/`, so the core reads a real config and
+/// verifies a real descriptor against its link.
+///
+/// The tests run on a simulator, which reads the host file system, so the
+/// path comes from this file's location rather than a test bundle resource.
+func previewnetStack() throws -> BundledStack {
+    let stacks = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()
+        .appendingPathComponent("../../../stacks")
+        .standardizedFileURL
+    return try BundledStack(
+        config: Data(contentsOf: stacks.appendingPathComponent("preview.build.json")),
+        descriptor: Data(contentsOf: stacks.appendingPathComponent("previewnet.json"))
+    )
+}
+
 // Conforms to HostBridge rather than the generated HostCallbacks, so the
 // protocol extension supplies every optional callback and a new one cannot
 // leave this file behind. Only the six requirements without a default are
@@ -243,10 +305,17 @@ func temporaryDatabaseDirectory() throws -> String {
 }
 
 final class StubHostBridge: HostBridge, @unchecked Sendable {
+    let workerTransitions = OSAllocatedUnfairLock(initialState: [WorkerTransition]())
+
+    func requestWorkerTransition(productId _: ProductId, transition: WorkerTransition) {
+        workerTransitions.withLock { $0.append(transition) }
+    }
+
     let storage: HostStorageBackend = StubStorage()
     let coreStorage: HostCoreStorageBackend = StubCoreStorage()
     private let logLock = NSLock()
     private var logs: [String] = []
+    private var events: [String] = []
     private let permissionLock = NSLock()
     private var remoteDecisions: [PermissionDecision]
     private var deviceDecisions: [PermissionDecision]
@@ -265,8 +334,17 @@ final class StubHostBridge: HostBridge, @unchecked Sendable {
         logLock.withLock { logs }
     }
 
+    var coreEvents: [String] {
+        logLock.withLock { events }
+    }
+
     func onCoreLog(marker: String, detail: String) {
         logLock.withLock { logs.append("\(marker) \(detail)") }
+    }
+
+    func onCoreEvent(marker: String, attributes: [CoreAttribute]) {
+        let fields = attributes.map { "\($0.key)=\($0.value.testText)" }.joined(separator: " ")
+        logLock.withLock { events.append("\(marker) \(fields)") }
     }
 
     private func nextDeviceDecision(request: HostDevicePermissionRequest) -> PermissionDecision {
@@ -294,7 +372,6 @@ final class StubHostBridge: HostBridge, @unchecked Sendable {
         request _: RemotePermission
     ) async throws -> PermissionDecision { nextRemoteDecision() }
     func featureSupported(request _: HostFeatureSupportedRequest) async throws -> Bool { true }
-    func supportedChains() throws -> HostChainSet { HostChainSet(network: "", chains: []) }
     func localStorageRead(key: String) throws -> Data? { try storage.read(key: key) }
     
     func localStorageWrite(key: String, value: Data) throws {
@@ -304,13 +381,20 @@ final class StubHostBridge: HostBridge, @unchecked Sendable {
     func localStorageClear(key: String) throws { try storage.clear(key: key) }
 }
 
-// Conforms to `ChatHostBridge` so a new requirement there fails this job.
-// Every member is written out: the protocol supplies no defaults.
+// Conforms to `ChatHostBridge`, so a new requirement without a default fails
+// this job. The stub writes each member, also the members that have a default.
 final class StubChatHostBridge: ChatHostBridge {
     func createRoom(
         roomId _: String,
         name _: String,
         icon _: String
+    ) async throws -> ChatRoomRegistrationStatus { .new }
+
+    func createRoom(
+        roomId _: String,
+        name _: String,
+        icon _: ImageSource?,
+        config _: ChatRoomConfig
     ) async throws -> ChatRoomRegistrationStatus { .new }
 
     func registerBot(
@@ -326,4 +410,33 @@ final class StubChatHostBridge: ChatHostBridge {
     func setRoomFooter(roomId _: String, footer _: ChatRoomFooter) async throws {}
 
     func listRooms() async throws -> [ChatRoom] { [] }
+
+    func room(roomId _: String) async throws -> ChatRoomState { .unknown }
+
+    func setRoomMetadata(roomId _: String, metadata _: ChatRoomMetadata) async throws -> ChatRoomChangeOutcome {
+        .applied
+    }
+
+    func setRoomPreview(roomId _: String, preview _: ChatRoomPreview) async throws -> ChatRoomChangeOutcome {
+        .applied
+    }
+
+    func deleteRoom(roomId _: String) async throws -> ChatRoomChangeOutcome { .applied }
+
+    func updateFeed(
+        roomId _: String,
+        update _: ChatFeedUpdate,
+        persist _: Bool
+    ) async throws -> ChatFeedOutcome { .applied }
+}
+
+private extension CoreAttributeValue {
+    /// What an attribute reads as in an expectation here.
+    var testText: String {
+        switch self {
+        case let .text(value): value
+        case let .count(value): String(value)
+        case let .flag(value): String(value)
+        }
+    }
 }

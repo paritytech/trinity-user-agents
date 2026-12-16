@@ -53,7 +53,7 @@ impl ManualTimer {
 impl Timer for ManualTimer {
 	fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()> {
 		if duration.is_zero() {
-			return Box::pin(futures::future::ready(()));
+			return Box::pin(core::future::ready(()));
 		}
 		let (wake, woken) = oneshot::channel();
 		let mut state = self.state.lock();
@@ -63,5 +63,9 @@ impl Timer for ManualTimer {
 		Box::pin(async move {
 			let _ = woken.await;
 		})
+	}
+
+	fn now(&self) -> Duration {
+		self.state.lock().now
 	}
 }

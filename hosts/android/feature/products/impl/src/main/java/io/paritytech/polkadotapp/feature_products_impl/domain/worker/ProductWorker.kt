@@ -2,6 +2,7 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.worker
 
 import io.paritytech.polkadotapp.common.domain.model.DataByteArray
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageId
+import io.paritytech.polkadotapp.feature_products_api.model.JsUiEvent
 import io.paritytech.polkadotapp.feature_products_api.model.JsWidget
 import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParameter
 import io.paritytech.polkadotapp.feature_products_impl.domain.scriptExecutor.JsEventDispatcher
@@ -21,4 +22,10 @@ interface ProductWorker : JsEventDispatcher {
         messageType: String,
         messageData: DataByteArray,
     ): Flow<Result<JsWidget>>
+
+    /** Draws the card the product docked in the footer of [roomId]. */
+    fun renderRoomFooter(roomId: ProductChatIdParameter, messageType: String, payload: DataByteArray): Flow<Result<JsWidget>>
+
+    /** A press inside the card the product docked in the footer of [roomId]. */
+    fun dispatchRoomFooterEvent(roomId: ProductChatIdParameter, messageType: String, actionId: String, eventType: JsUiEvent.Type)
 }

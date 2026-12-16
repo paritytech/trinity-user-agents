@@ -8,20 +8,18 @@ use crate::{
 		sso_wire::ResponseOutcome,
 	},
 	host_logic::{
-		attestation::SigningContexts,
-		product_account::{
-			derive_identity_keypair, derive_product_subtree_keypair,
-			derive_ring_vrf_domain_entropy, derive_root_keypair_from_entropy,
-		},
+		attestation::{SigningContexts, build_lite_registration},
+		root_entropy::RootEntropy,
 		sso::pairing::{
-			ResponderIdentity, VersionedHandshakeResponse, decode_app_handshake_data,
-			decrypt_v2_handshake_response, derive_x25519_keypair_from_entropy,
-			encrypt_v2_handshake_response, establish_responder_session_info,
-			generate_pairing_device_identity,
+			ResponderIdentity, SsoStatementData, VersionedHandshakeResponse,
+			decode_app_handshake_data, decrypt_session_statement_data,
+			decrypt_v2_handshake_response, encrypt_v2_handshake_response,
+			establish_responder_session_info, generate_pairing_device_identity,
 		},
 		statement_store::build_signed_statement,
 	},
 	platform::ProductId,
+	runtime::{signing_host::SigningHost, sso_service::SsoWithdrawals},
 };
 use parity_scale_codec::Encode;
 
@@ -34,13 +32,14 @@ fn the_advertised_chat_key_is_the_one_the_responder_serves() {
 	const SUFFIX: &str = "paseo";
 
 	let (_, signing_host) = signing_fixture(Arc::new(StubPlatform::default()));
-	let session = signing_host.wallet().current_session().unwrap();
+	let responder = signing_host.sso_responder();
+	let session = responder.wallet.current_session().unwrap();
 	let host = generate_pairing_device_identity().unwrap();
 	let peer = PairedSsoPeer {
 		statement_account_id: host.statement_store_public_key,
 		encryption_public_key: host.encryption_public_key,
 	};
-	let (_, answer) = signing_host.wallet().pairing_answer(&session, peer, [0; 32]).unwrap();
+	let (_, answer) = responder.wallet.pairing_answer(&session, peer, [0; 32]).unwrap();
 	let verified = decode_verified_statement_data(&answer, session.identity_account_id).unwrap();
 	let VersionedHandshakeResponse::V2 { public_key, encrypted_message } =
 		decode_app_handshake_data(&verified.data).unwrap();
@@ -50,8 +49,8 @@ fn the_advertised_chat_key_is_the_one_the_responder_serves() {
 	else {
 		panic!("expected pairing success")
 	};
-	let registration = crate::host_logic::attestation::build_lite_registration(
-		&CHAT_ENTROPY,
+	let registration = build_lite_registration(
+		&RootEntropy::new(CHAT_ENTROPY),
 		SUFFIX,
 		[0x11; 32],
 		"headless",
@@ -68,13 +67,14 @@ fn the_advertised_chat_key_is_the_one_the_responder_serves() {
 	);
 }
 use crate::{
-	host_logic::statement_store::decode_verified_statement_data,
+	Spawner,
+	host_logic::statement_store::{SUBMIT_STATEMENT_METHOD, decode_verified_statement_data},
 	platform::{
 		CreateTransactionReview, HostInfo, LegacySigningAccount, Platform, PlatformInfo,
 		SigningHostConfig,
 	},
 	runtime::{HostSession, services::RuntimeServices},
-	test_support::{StubPlatform, test_spawner},
+	test_support::{StubPlatform, recorded_rpc_method_count},
 };
 use std::sync::Arc;
 use truapi::latest as api;
@@ -94,40 +94,48 @@ fn signing_fixture(platform: Arc<StubPlatform>) -> (Arc<RuntimeServices>, Arc<Si
 			platform: truapi::latest::HostPlatform::Unknown,
 		},
 		PlatformInfo::default(),
-		[0; 32],
-		[0xbb; 32],
-		// No dotNS Asset Hub, so activation looks up no username.
-		[0; 32],
-		NETWORK_SUFFIX.to_string(),
+		crate::test_support::test_stack(
+			NETWORK_SUFFIX,
+			[0; 32],
+			[0xbb; 32],
+			crate::test_support::UNSERVED_GENESIS,
+		),
 	)
 	.expect("signing host config is valid");
 	let services = RuntimeServices::new(
 		platform.clone(),
 		config.host.host_info.clone(),
-		config.people_chain_genesis_hash,
-		config.bulletin_chain_genesis_hash,
-		config.asset_hub_chain_genesis_hash,
-		test_spawner(),
+		config.stack.clone(),
+		Spawner::for_test(),
 	);
-	let signing_host = SigningHost::new(services.clone(), config.network_suffix);
-	futures::executor::block_on(signing_host.activate_local_session(ENTROPY.to_vec()))
+	let signing_host = SigningHost::new(services.clone());
+	futures::executor::block_on(signing_host.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	(services, signing_host)
 }
 
 #[test]
-fn responder_advertises_and_signs_with_the_local_uid_identity() {
+fn responder_advertises_and_signs_with_the_local_peopl_identity() {
 	let (_services, signing_host) = signing_fixture(Arc::new(StubPlatform::default()));
-	let wallet_session = signing_host.wallet().current_session().unwrap();
+	let responder = signing_host.sso_responder();
+	let wallet_session = responder.wallet.current_session().unwrap();
 	let local_identity = wallet_session.identity_account_id.unwrap();
-	// The statement identity is the network's `uid.<suffix>` account, the
+	// The statement identity is the network's `peopl.<suffix>` account 0, the
 	// one the pairing host resolves a username for; a `.dot` account has
 	// no lite record on a test network.
-	assert_ne!(derive_identity_keypair(&ENTROPY, "dot").unwrap().public.to_bytes(), local_identity);
+	assert_ne!(
+		RootEntropy::new(ENTROPY)
+			.derive_identity_keypair("dot")
+			.unwrap()
+			.public
+			.to_bytes(),
+		local_identity
+	);
 
-	let (_, host_encryption_public_key) = derive_x25519_keypair_from_entropy(&[0x42; 16], b"sso");
-	let session = signing_host
-		.wallet()
+	let (_, host_encryption_public_key) =
+		RootEntropy::new([0x42; 16]).derive_x25519_keypair(b"sso");
+	let session = responder
+		.wallet
 		.sso_session(
 			&wallet_session,
 			PairedSsoPeer {
@@ -150,14 +158,14 @@ fn responder_advertises_and_signs_with_the_local_uid_identity() {
 
 #[test]
 fn advertised_device_key_is_independent_of_the_identity() {
-	let (services, _signing_host) = signing_fixture(Arc::new(StubPlatform::default()));
+	let (_, signing_host) = signing_fixture(Arc::new(StubPlatform::default()));
 
-	let secret = futures::executor::block_on(services.device_encryption_secret()).unwrap();
+	let secret = futures::executor::block_on(signing_host.device_encryption_secret()).unwrap();
 	let advertised = X25519PrivateKey::from(secret).public_key().0;
 
 	// The regression this guards: advertising the SSO channel key as the
 	// device key makes every device sharing an identity indistinguishable.
-	let (_, sso_public) = derive_x25519_keypair_from_entropy(&ENTROPY, b"sso");
+	let (_, sso_public) = RootEntropy::new(ENTROPY).derive_x25519_keypair(b"sso");
 	assert_ne!(advertised, sso_public);
 }
 
@@ -224,10 +232,7 @@ impl DevicePairingObserver for RecordingPairingObserver {
 
 fn pairing_fixture(submit_status: &'static str) -> (Arc<RuntimeServices>, Arc<SigningHost>) {
 	signing_fixture(Arc::new(StubPlatform {
-		rpc_method_responses: vec![(
-			"statement_submit",
-			format!(r#"{{"status":"{submit_status}"}}"#),
-		)],
+		rpc_method_responses: submit_answers(submit_status, 1),
 		..Default::default()
 	}))
 }
@@ -236,16 +241,13 @@ fn pairing_fixture(submit_status: &'static str) -> (Arc<RuntimeServices>, Arc<Si
 /// told a new device joined.
 #[test]
 fn a_paired_device_is_reported_to_the_host() {
-	let peer = PairedSsoPeer {
-		statement_account_id: [0x31; 32],
-		encryption_public_key: X25519PrivateKey::from([0x42; 32]).public_key().0,
-	};
+	let peer = paired_peer();
 	let (services, signing_host) = pairing_fixture("new");
 	let observer = Arc::new(RecordingPairingObserver::default());
 	assert!(services.install_device_pairing_observer(observer.clone()));
 
 	futures::executor::block_on(
-		SsoResponderService::new(services, signing_host).establish_pairing(&pairing_deeplink(peer)),
+		signing_host.sso_responder().establish_pairing(&pairing_deeplink(peer)),
 	)
 	.expect("the handshake is answered");
 
@@ -256,17 +258,14 @@ fn a_paired_device_is_reported_to_the_host() {
 /// announce a device over a session that does not exist.
 #[test]
 fn a_handshake_that_never_landed_reports_no_device() {
-	let peer = PairedSsoPeer {
-		statement_account_id: [0x31; 32],
-		encryption_public_key: X25519PrivateKey::from([0x42; 32]).public_key().0,
-	};
+	let peer = paired_peer();
 	// Neither "new" nor "known", so the submit is rejected.
 	let (services, signing_host) = pairing_fixture("ignored");
 	let observer = Arc::new(RecordingPairingObserver::default());
 	assert!(services.install_device_pairing_observer(observer.clone()));
 
 	let failure = futures::executor::block_on(
-		SsoResponderService::new(services, signing_host).establish_pairing(&pairing_deeplink(peer)),
+		signing_host.sso_responder().establish_pairing(&pairing_deeplink(peer)),
 	)
 	.expect_err("a rejected handshake submit fails the pairing");
 	// Without this the test would also pass on a failure from earlier,
@@ -281,14 +280,11 @@ fn a_handshake_that_never_landed_reports_no_device() {
 
 #[test]
 fn pairing_without_an_observer_still_answers_the_handshake() {
-	let peer = PairedSsoPeer {
-		statement_account_id: [0x31; 32],
-		encryption_public_key: X25519PrivateKey::from([0x42; 32]).public_key().0,
-	};
-	let (services, signing_host) = pairing_fixture("new");
+	let peer = paired_peer();
+	let (_, signing_host) = pairing_fixture("new");
 
 	futures::executor::block_on(
-		SsoResponderService::new(services, signing_host).establish_pairing(&pairing_deeplink(peer)),
+		signing_host.sso_responder().establish_pairing(&pairing_deeplink(peer)),
 	)
 	.expect("the handshake is answered without an observer");
 }
@@ -302,17 +298,17 @@ fn a_pairing_failure_is_sent_after_the_wallet_changes() {
 		encryption_public_key: X25519PrivateKey::from([0x42; 32]).public_key().0,
 	};
 	let submitted = || ("statement_submit", r#"{"status":"new"}"#.to_string());
-	let (services, signing_host) = signing_fixture(Arc::new(StubPlatform {
+	let (_services, signing_host) = signing_fixture(Arc::new(StubPlatform {
 		rpc_method_responses: vec![submitted(), submitted()],
 		..Default::default()
 	}));
-	let responder = SsoResponderService::new(services, signing_host.clone());
+	let responder = signing_host.sso_responder();
 	let announced = futures::executor::block_on(
 		responder.notify_pairing_allowance_allocation(&pairing_deeplink(peer)),
 	)
 	.expect("the allocation is announced");
 
-	futures::executor::block_on(signing_host.activate_local_session(vec![0xCD; 16]))
+	futures::executor::block_on(signing_host.activate_local_session(RootEntropy::new([0xCD; 16])))
 		.expect("another wallet activates");
 
 	futures::executor::block_on(
@@ -377,9 +373,9 @@ fn persisted_peer_rebuilds_the_original_responder_session() {
 		statement_account_id: [0x53; 32],
 		encryption_public_key: X25519PrivateKey::from([0x64; 32]).public_key().0,
 	};
-	let statement = derive_identity_keypair(&ENTROPY, NETWORK_SUFFIX).unwrap();
-	let (encryption_secret_key, encryption_public_key) =
-		derive_x25519_keypair_from_entropy(&ENTROPY, b"sso");
+	let entropy = RootEntropy::new(ENTROPY);
+	let statement = entropy.derive_identity_keypair(NETWORK_SUFFIX).unwrap();
+	let (encryption_secret_key, encryption_public_key) = entropy.derive_x25519_keypair(b"sso");
 	let identity = ResponderIdentity {
 		statement_secret: statement.secret.to_bytes(),
 		statement_public_key: statement.public.to_bytes(),
@@ -393,8 +389,9 @@ fn persisted_peer_rebuilds_the_original_responder_session() {
 	)
 	.unwrap();
 	let (_, signing_host) = signing_fixture(Arc::new(StubPlatform::default()));
-	let selected = signing_host.wallet().current_session().unwrap();
-	let resumed = signing_host.wallet().sso_session(&selected, peer).unwrap();
+	let responder = signing_host.sso_responder();
+	let selected = responder.wallet.current_session().unwrap();
+	let resumed = responder.wallet.sso_session(&selected, peer).unwrap();
 
 	assert_eq!(
 		crate::host_logic::statement_store::statement_public_key_from_secret(resumed.ss_secret)
@@ -428,54 +425,31 @@ fn replayed_disconnect_still_terminates_the_peer() {
 	);
 }
 
+/// The service a paired host reaches, bound to `signing_host`'s wallet from `ENTROPY`.
+fn sso_service(signing_host: &SigningHost) -> SsoAccountHolderService {
+	let entropy = RootEntropy::new(ENTROPY);
+	let statement = entropy.derive_identity_keypair(NETWORK_SUFFIX).unwrap();
+	let (_, encryption) = entropy.derive_x25519_keypair(b"sso");
+	signing_host
+		.sso_responder()
+		.open_service(statement.public.to_bytes(), encryption)
+		.unwrap()
+}
+
 fn answer(
 	signing_host: &Arc<SigningHost>,
 	message_id: &str,
 	request: v1::RemoteMessage,
 ) -> v1::RemoteMessage {
-	let service = SigningHostSsoService::new(signing_host.clone());
+	let service = sso_service(signing_host);
 	let message =
 		RemoteMessage { message_id: message_id.to_string(), data: RemoteMessageData::V1(request) };
-	let Dispatch::Response(answer) = futures::executor::block_on(service.answer(message)) else {
+	let Ok(Dispatch::Response(answer)) = futures::executor::block_on(service.answer(message))
+	else {
 		panic!("expected a response");
 	};
 	let RemoteMessageData::V1(data) = answer.message.data;
 	data
-}
-
-#[test]
-fn dispatch_without_session_distinguishes_requests_responses_and_disconnects() {
-	let (_, signing_host) = signing_fixture(Arc::new(StubPlatform::default()));
-	let service = SigningHostSsoService::new(signing_host);
-	let dispatch = |data| {
-		futures::executor::block_on(service.dispatch(
-			None,
-			RemoteMessage { message_id: "m-1".to_string(), data: RemoteMessageData::V1(data) },
-		))
-	};
-
-	assert_eq!(dispatch(v1::RemoteMessage::Disconnected), Dispatch::Disconnected);
-	assert_eq!(
-		dispatch(v1::RemoteMessage::ProductSubtreeResponse(sso_messages::Response {
-			responding_to: "m-1".to_string(),
-			payload: Ok([7; 32]),
-		})),
-		Dispatch::NotARequest("ProductSubtreeResponse"),
-	);
-	let Dispatch::Response(answer) =
-		dispatch(v1::RemoteMessage::ProductSubtreeRequest(sso_messages::ProductSubtreeRequest {
-			product_id: ProductId::for_test("myapp.dot"),
-		}))
-	else {
-		panic!("expected a disconnected error response");
-	};
-	let RemoteMessageData::V1(v1::RemoteMessage::ProductSubtreeResponse(response)) =
-		answer.message.data
-	else {
-		panic!("expected the request's response variant");
-	};
-	assert_eq!(response.responding_to, "m-1");
-	assert_eq!(response.payload, Err("signing host session is not active".to_string()));
 }
 
 #[test]
@@ -514,7 +488,7 @@ fn allocation_failure_details_reach_the_response_transcript() {
 		chain_connect_error: Some("allocation node unavailable"),
 		..StubPlatform::default()
 	}));
-	let service = SigningHostSsoService::new(signing_host);
+	let service = sso_service(&signing_host);
 	let request = RemoteMessage::request(
 		"allocation-1".to_string(),
 		sso_messages::ResourceAllocationRequest {
@@ -527,7 +501,8 @@ fn allocation_failure_details_reach_the_response_transcript() {
 			on_existing: OnExistingAllowancePolicy::Ignore,
 		},
 	);
-	let Dispatch::Response(answer) = futures::executor::block_on(service.answer(request)) else {
+	let Ok(Dispatch::Response(answer)) = futures::executor::block_on(service.answer(request))
+	else {
 		panic!("expected an allocation response");
 	};
 	let RemoteMessageData::V1(v1::RemoteMessage::ResourceAllocationResponse(response)) =
@@ -535,14 +510,14 @@ fn allocation_failure_details_reach_the_response_transcript() {
 	else {
 		panic!("expected an allocation response");
 	};
-	assert!(matches!(
+	std::assert_matches!(
 		response.payload.unwrap().as_slice(),
 		[
 			SsoAllocationOutcome::Allocated(SsoAllocatedResource::AutoSigning { .. }),
 			SsoAllocationOutcome::NotAvailable,
 			SsoAllocationOutcome::NotAvailable,
 		]
-	));
+	);
 	assert_eq!(answer.outcome.outcome, "partial");
 	let reason = answer.outcome.reason.as_deref().unwrap();
 	assert!(reason.starts_with("1 of 3 requested resources allocated; 2 unavailable"));
@@ -598,7 +573,7 @@ fn resource_allocation_requires_confirmation_before_allocation() {
 		&signing_host,
 		"alloc-1",
 		v1::RemoteMessage::ResourceAllocationRequest(sso_messages::ResourceAllocationRequest {
-			calling_product_id: ProductId::for_test("myapp.dot"),
+			calling_product_id: ProductId::for_test("myapp.paseo"),
 			resources: vec![api::AllocatableResource::StatementStoreAllowance],
 			on_existing: sso_messages::OnExistingAllowancePolicy::Ignore,
 		}),
@@ -616,42 +591,55 @@ fn resource_allocation_requires_confirmation_before_allocation() {
 		.lock()
 		.expect("resource allocation review list mutex poisoned");
 	assert_eq!(reviews.len(), 1);
-	assert_eq!(reviews[0].calling_product_id, ProductId::for_test("myapp.dot"));
+	assert_eq!(reviews[0].calling_product_id, ProductId::for_test("myapp.paseo"));
 }
 
 #[test]
-fn auto_signing_allocation_returns_the_product_subtree_secret() {
-	let platform =
-		Arc::new(StubPlatform { resource_allocation_confirmed: true, ..StubPlatform::default() });
-	let (_, signing_host) = signing_fixture(platform);
-	let root = derive_root_keypair_from_entropy(&ENTROPY).expect("root derives");
-	let expected_secret = derive_product_subtree_keypair(&root, &ProductId::for_test("myapp.dot"))
-		.expect("product subtree secret derives")
+fn native_product_reset_does_not_invalidate_remote_allocation_review() {
+	let (release, gate) = futures::channel::oneshot::channel();
+	let platform = Arc::new(StubPlatform {
+		resource_allocation_confirmed: true,
+		resource_allocation_confirmation_gate: std::sync::Mutex::new(Some(gate)),
+		..StubPlatform::default()
+	});
+	let (_, signing_host) = signing_fixture(platform.clone());
+	let entropy = RootEntropy::new(ENTROPY);
+	let expected_secret = entropy
+		.derive_product_subtree_keypair(&ProductId::for_test("myapp.paseo"))
+		.unwrap()
 		.secret
 		.to_bytes();
-	let expected_ring_vrf_domain_entropy =
-		derive_ring_vrf_domain_entropy(&ENTROPY, &ProductId::for_test("myapp.dot"))
-			.expect("ring-VRF domain entropy derives");
-
-	let response = answer(
-		&signing_host,
-		"alloc-auto-signing",
-		v1::RemoteMessage::ResourceAllocationRequest(sso_messages::ResourceAllocationRequest {
-			calling_product_id: ProductId::for_test("myapp.dot"),
-			resources: vec![api::AllocatableResource::AutoSigning],
-			on_existing: sso_messages::OnExistingAllowancePolicy::Ignore,
-		}),
-	);
-
-	let v1::RemoteMessage::ResourceAllocationResponse(response) = response else {
-		panic!("expected resource allocation response");
+	let expected_domain = entropy
+		.derive_ring_vrf_domain_entropy(&ProductId::for_test("myapp.paseo"))
+		.unwrap();
+	let service = sso_service(&signing_host);
+	let answer = service.answer(allocation_request("remote-reset"));
+	futures::pin_mut!(answer);
+	assert!(answer.as_mut().now_or_never().is_none());
+	signing_host.clear_product_state(&ProductId::for_test("myapp.paseo"));
+	release.send(()).unwrap();
+	let Ok(Dispatch::Response(answer)) = futures::executor::block_on(answer) else {
+		panic!("expected an allocation response")
+	};
+	let RemoteMessageData::V1(v1::RemoteMessage::ResourceAllocationResponse(response)) =
+		answer.message.data
+	else {
+		panic!("expected an allocation response")
 	};
 	assert_eq!(
-		response.payload.unwrap(),
-		vec![SsoAllocationOutcome::Allocated(SsoAllocatedResource::AutoSigning {
-			product_root_private_key: expected_secret,
-			ring_vrf_domain_entropy: expected_ring_vrf_domain_entropy,
-		})]
+		(
+			response.payload,
+			service.require_current_session(),
+			platform.resource_allocation_reviews.lock().unwrap().len()
+		),
+		(
+			Ok(vec![SsoAllocationOutcome::Allocated(SsoAllocatedResource::AutoSigning {
+				product_root_private_key: expected_secret,
+				ring_vrf_domain_entropy: expected_domain
+			})]),
+			Ok(()),
+			1
+		),
 	);
 }
 
@@ -665,7 +653,7 @@ fn allocation_after_session_change(replacement: Option<Vec<u8>>) {
 		..StubPlatform::default()
 	});
 	let (_, signing_host) = signing_fixture(platform.clone());
-	let service = SigningHostSsoService::new(signing_host.clone());
+	let service = sso_service(&signing_host);
 	let message = RemoteMessage::request(
 		"alloc-stale".to_string(),
 		sso_messages::ResourceAllocationRequest {
@@ -683,29 +671,56 @@ fn allocation_after_session_change(replacement: Option<Vec<u8>>) {
 
 		signing_host.disconnect().await;
 		if let Some(entropy) = replacement {
-			signing_host.activate_local_session(entropy).await.unwrap();
+			signing_host.activate_local_session(RootEntropy::new(entropy)).await.unwrap();
 		}
 		release.send(()).unwrap();
 
-		let Dispatch::Response(answer) = answer.await else {
-			panic!("expected an allocation response");
+		let Ok(Dispatch::Response(answer)) = answer.await else {
+			panic!("expected not-connected response")
 		};
 		let RemoteMessageData::V1(v1::RemoteMessage::ResourceAllocationResponse(response)) =
 			answer.message.data
 		else {
-			panic!("expected an allocation response");
+			panic!("expected allocation response")
 		};
-		assert_eq!(response.responding_to, "alloc-stale");
-		assert!(response.payload.is_err(), "stale consent must not release keys");
+		assert_eq!(response.payload, Err("signing host session is not active".to_string()));
 		assert!(platform.sent_rpc.lock().unwrap().is_empty());
 	});
+}
+
+#[test]
+fn a_bound_service_cannot_follow_a_replaced_wallet() {
+	for entropy in [vec![0xcd; 16], ENTROPY.to_vec()] {
+		let platform = Arc::new(StubPlatform {
+			resource_allocation_confirmed: true,
+			..StubPlatform::default()
+		});
+		let (_, signing_host) = signing_fixture(platform.clone());
+		let service = sso_service(&signing_host);
+		futures::executor::block_on(signing_host.activate_local_session(RootEntropy::new(entropy)))
+			.unwrap();
+		let Ok(Dispatch::Response(answer)) =
+			futures::executor::block_on(service.answer(allocation_request("stale-service")))
+		else {
+			panic!("expected a disconnected response")
+		};
+		let RemoteMessageData::V1(v1::RemoteMessage::ResourceAllocationResponse(response)) =
+			answer.message.data
+		else {
+			panic!("expected an allocation response")
+		};
+		assert_eq!(
+			(response.payload, platform.resource_allocation_reviews.lock().unwrap().len()),
+			(Err("signing host session is not active".to_string()), 0),
+		);
+	}
 }
 
 fn allocation_request(message_id: &str) -> RemoteMessage {
 	RemoteMessage::request(
 		message_id.to_string(),
 		sso_messages::ResourceAllocationRequest {
-			calling_product_id: ProductId::for_test("myapp.dot"),
+			calling_product_id: ProductId::for_test("myapp.paseo"),
 			resources: vec![api::AllocatableResource::AutoSigning],
 			on_existing: OnExistingAllowancePolicy::Ignore,
 		},
@@ -733,7 +748,7 @@ fn a_cancel_withdraws_an_allocation_while_its_prompt_is_open() {
 		..StubPlatform::default()
 	});
 	let (_, signing_host) = signing_fixture(platform.clone());
-	let service = SigningHostSsoService::new(signing_host);
+	let service = sso_service(&signing_host);
 	let allocation = service.answer(allocation_request("alloc-1"));
 	futures::pin_mut!(allocation);
 	assert!(allocation.as_mut().now_or_never().is_none());
@@ -749,7 +764,7 @@ fn a_cancel_withdraws_an_allocation_while_its_prompt_is_open() {
 
 	assert_eq!(
 		(withdrawal, allocation, platform.sent_rpc.lock().unwrap().len()),
-		(Dispatch::Withdraw("alloc-1".to_string()), Dispatch::Withdrawn, 0)
+		(Ok(Dispatch::Withdraw("alloc-1".to_string())), Ok(Dispatch::Withdrawn), 0)
 	);
 }
 
@@ -760,12 +775,12 @@ fn a_cancel_that_arrives_first_stops_its_request_before_it_prompts() {
 	let platform =
 		Arc::new(StubPlatform { resource_allocation_confirmed: true, ..StubPlatform::default() });
 	let (_, signing_host) = signing_fixture(platform.clone());
-	let service = SigningHostSsoService::new(signing_host);
+	let service = sso_service(&signing_host);
 
-	futures::executor::block_on(service.answer(cancel("cancel-1", "alloc-1")));
+	futures::executor::block_on(service.answer(cancel("cancel-1", "alloc-1"))).unwrap();
 	let allocation = futures::executor::block_on(service.answer(allocation_request("alloc-1")));
 
-	assert_eq!(allocation, Dispatch::Withdrawn);
+	assert_eq!(allocation, Ok(Dispatch::Withdrawn));
 	assert!(platform.resource_allocation_reviews.lock().unwrap().is_empty());
 }
 
@@ -786,15 +801,19 @@ fn a_cancel_is_read_while_the_request_it_names_is_being_served() {
 	pages
 		.unbounded_send(Ok(statement("stmt-1", allocation_request("alloc-1"))))
 		.unwrap();
-	let serving = serve_pages(statements, &withdrawals, |incoming| {
-		let request = withdrawals.begin(&incoming.messages[0].message_id);
-		async move {
-			if let Some(request) = request {
-				request.cancel.cancelled().await;
+	let serving = serve_pages(
+		statements,
+		|message| withdrawals.withdraw(message.withdrawn_request_id().unwrap()),
+		|incoming| {
+			let request = withdrawals.begin(&incoming.messages[0].message_id);
+			async move {
+				if let Some(request) = request {
+					request.cancel.cancelled().await;
+				}
+				Ok(Some(ResponderExit::PeerDisconnected))
 			}
-			Ok(Some(ResponderExit::PeerDisconnected))
-		}
-	});
+		},
+	);
 	futures::pin_mut!(serving);
 	assert!(serving.as_mut().now_or_never().is_none());
 
@@ -817,15 +836,19 @@ fn a_failing_subscription_lets_the_request_being_served_finish() {
 	pages
 		.unbounded_send(Ok(statement("stmt-1", allocation_request("alloc-1"))))
 		.unwrap();
-	let serving = serve_pages(statements, &withdrawals, |_| {
-		let gate = gate.take();
-		async move {
-			if let Some(gate) = gate {
-				let _ = gate.await;
+	let serving = serve_pages(
+		statements,
+		|message| withdrawals.withdraw(message.withdrawn_request_id().unwrap()),
+		|_| {
+			let gate = gate.take();
+			async move {
+				if let Some(gate) = gate {
+					let _ = gate.await;
+				}
+				Ok(None)
 			}
-			Ok(None)
-		}
-	});
+		},
+	);
 	futures::pin_mut!(serving);
 	assert!(serving.as_mut().now_or_never().is_none());
 
@@ -839,6 +862,316 @@ fn a_failing_subscription_lets_the_request_being_served_finish() {
 	assert_eq!(
 		(before_the_request_finished, once_it_finished),
 		(None, Some(Some(Err("subscription failed".to_string()))))
+	);
+}
+
+fn paired_peer() -> PairedSsoPeer {
+	PairedSsoPeer {
+		statement_account_id: [0x31; 32],
+		encryption_public_key: X25519PrivateKey::from([0x42; 32]).public_key().0,
+	}
+}
+
+fn subtree_request() -> IncomingSsoRequest {
+	IncomingSsoRequest {
+		request_id: "stmt-1".to_string(),
+		expires_at_unix_secs: None,
+		messages: vec![RemoteMessage::request(
+			"subtree-1".to_string(),
+			sso_messages::ProductSubtreeRequest { product_id: ProductId::for_test("browse.dot") },
+		)],
+	}
+}
+
+/// Serve one product subtree request from [`paired_peer`] over `platform`.
+fn serve_subtree_request(platform: Arc<StubPlatform>) -> Result<Option<ResponderExit>, String> {
+	deliver_request(platform, subtree_request, 1).remove(0)
+}
+
+/// Deliver the request `request` builds from [`paired_peer`] `deliveries`
+/// times to one responder over `platform`.
+fn deliver_request(
+	platform: Arc<StubPlatform>,
+	request: fn() -> IncomingSsoRequest,
+	deliveries: usize,
+) -> Vec<Result<Option<ResponderExit>, String>> {
+	let (_services, signing_host) = signing_fixture(platform);
+	let session = paired_session(&signing_host);
+	let service = sso_service(&signing_host);
+	let responder = signing_host.sso_responder();
+	(0..deliveries)
+		.map(|_| {
+			futures::executor::block_on(serve_statement(
+				responder,
+				&service,
+				&session,
+				paired_replay_scope(),
+				request(),
+			))
+		})
+		.collect()
+}
+
+fn paired_replay_scope() -> SsoReplayScope {
+	paired_peer()
+		.replay_scope(RootEntropy::new(ENTROPY).derive_root_keypair().unwrap().public.to_bytes())
+}
+
+fn status_request() -> IncomingSsoRequest {
+	IncomingSsoRequest {
+		request_id: "stmt-2".to_string(),
+		expires_at_unix_secs: None,
+		messages: vec![RemoteMessage::request(
+			"status-1".to_string(),
+			sso_messages::ProductRequest {
+				calling_product_id: ProductId::for_test("browse.dot"),
+				payload: sso_messages::HonourStatusQuery {
+					subject: truapi::latest::HonourSubject::DotNs(ProductId::for_test("chess.dot")),
+				},
+			},
+		)],
+	}
+}
+
+/// A paired host polls Honour statuses, so a status read takes no slot of the
+/// replay ledger, which refuses every request of that host once full. Any
+/// other request takes one.
+#[test]
+fn status_read_outside_replay_ledger() {
+	let ledger_present = |request: fn() -> IncomingSsoRequest| {
+		let core_storage = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+		let platform = Arc::new(StubPlatform {
+			// The ack, then the answer.
+			rpc_method_responses: submit_answers("new", 2),
+			local_storage: core_storage.clone(),
+			..StubPlatform::default()
+		});
+		let served = deliver_request(platform, request, 1).remove(0);
+		let scope = paired_replay_scope();
+		let key = crate::test_support::core_storage_test_key(
+			crate::platform::CoreStorageKey::SsoResponderRequestLedger {
+				root_public_key: scope.root_public_key,
+				peer_statement_account_id: scope.peer_statement_account_id,
+				peer_encryption_public_key: scope.peer_encryption_public_key,
+			},
+		);
+		(served, core_storage.lock().unwrap().contains_key(&key))
+	};
+
+	assert_eq!(
+		(ledger_present(status_request), ledger_present(subtree_request)),
+		((Ok(None), false), (Ok(None), true))
+	);
+}
+
+/// The statement data the responder published on `platform`, oldest first.
+fn published_statement_data(platform: &StubPlatform) -> Vec<SsoStatementData> {
+	let (_, signing_host) = signing_fixture(Arc::new(StubPlatform::default()));
+	let session = paired_session(&signing_host);
+	platform
+		.sent_rpc
+		.lock()
+		.unwrap()
+		.iter()
+		.map(|request| serde_json::from_str::<serde_json::Value>(request).unwrap())
+		.filter(|request| request["method"] == SUBMIT_STATEMENT_METHOD)
+		.map(|request| {
+			let statement_hex = request["params"][0].as_str().unwrap();
+			let statement = hex::decode(statement_hex.trim_start_matches("0x")).unwrap();
+			let verified = decode_verified_statement_data(&statement, None).unwrap();
+			decrypt_session_statement_data(&session, &verified.data).unwrap()
+		})
+		.collect()
+}
+
+/// The session the fixture wallet serves to [`paired_peer`].
+fn paired_session(signing_host: &SigningHost) -> SsoSessionInfo {
+	let wallet = &signing_host.sso_responder().wallet;
+	wallet.sso_session(&wallet.current_session().unwrap(), paired_peer()).unwrap()
+}
+
+fn submit_answers(status: &str, count: usize) -> Vec<(&'static str, String)> {
+	vec![(SUBMIT_STATEMENT_METHOD, format!(r#"{{"status":"{status}"}}"#)); count]
+}
+
+/// One refused connection must not end the session.
+#[test]
+fn a_failed_connect_does_not_end_the_session() {
+	let platform = Arc::new(StubPlatform {
+		chain_connect_failures: std::sync::Mutex::new(["Connection reset by peer"].into()),
+		// The ack, then the response.
+		rpc_method_responses: submit_answers("new", 2),
+		..StubPlatform::default()
+	});
+
+	let served = serve_subtree_request(platform.clone());
+
+	assert_eq!(
+		(served, recorded_rpc_method_count(&platform.sent_rpc, SUBMIT_STATEMENT_METHOD)),
+		(Ok(None), 2)
+	);
+}
+
+#[test]
+fn unverified_capacity_retries_both_the_ack_and_the_answer() {
+	let unknown = (
+		SUBMIT_STATEMENT_METHOD,
+		r#"{"status":"unknown","reason":"allowanceUnavailable"}"#.to_owned(),
+	);
+	let accepted = (SUBMIT_STATEMENT_METHOD, r#"{"status":"new"}"#.to_owned());
+	let platform = Arc::new(StubPlatform {
+		rpc_method_responses: vec![unknown.clone(), accepted.clone(), unknown, accepted],
+		..StubPlatform::default()
+	});
+	let served = serve_subtree_request(platform.clone());
+	let published = published_statement_data(&platform);
+	assert_eq!(
+		(served, recorded_rpc_method_count(&platform.sent_rpc, SUBMIT_STATEMENT_METHOD)),
+		(Ok(None), 4)
+	);
+	assert_eq!(published[0], published[1]);
+	assert_eq!(published[2], published[3]);
+}
+
+/// A request that ran is not run again, so its answer must outlast the
+/// ack's resend budget.
+#[test]
+fn an_answer_is_sent_until_the_people_chain_takes_it() {
+	let platform = Arc::new(StubPlatform {
+		chain_connect_failures: std::sync::Mutex::new(
+			vec!["Connection reset by peer"; MAX_RESENDS as usize + 1].into(),
+		),
+		rpc_method_responses: submit_answers("new", 1),
+		..StubPlatform::default()
+	});
+	let (services, signing_host) = signing_fixture(platform.clone());
+	let session = paired_session(&signing_host);
+	let service = sso_service(&signing_host);
+
+	let answered = futures::executor::block_on(serve_request(
+		&services,
+		&service,
+		&session,
+		subtree_request(),
+		&mut Vec::new(),
+	));
+
+	assert_eq!(
+		(answered, recorded_rpc_method_count(&platform.sent_rpc, SUBMIT_STATEMENT_METHOD)),
+		(Ok(None), 1)
+	);
+}
+
+/// A rejection is the store's answer, so resending would only repeat it.
+#[test]
+fn a_rejected_ack_is_not_sent_again() {
+	let platform = Arc::new(StubPlatform {
+		rpc_method_responses: submit_answers("ignored", MAX_RESENDS as usize + 1),
+		..StubPlatform::default()
+	});
+
+	let served = serve_subtree_request(platform.clone());
+
+	assert_eq!(
+		(served.is_err(), recorded_rpc_method_count(&platform.sent_rpc, SUBMIT_STATEMENT_METHOD)),
+		(true, 1)
+	);
+}
+
+/// A request that ran is not run again, so an answer the People chain
+/// refused has to be published when the request is delivered again.
+#[test]
+fn a_refused_answer_is_published_when_the_request_is_delivered_again() {
+	let platform = Arc::new(StubPlatform {
+		// Ack, refused answer, then the ack and answer for the redelivery.
+		rpc_method_responses: ["new", "ignored", "new", "new"]
+			.into_iter()
+			.flat_map(|status| submit_answers(status, 1))
+			.collect(),
+		..StubPlatform::default()
+	});
+
+	let [refused, redelivered] =
+		deliver_request(platform.clone(), subtree_request, 2).try_into().unwrap();
+
+	let answers = published_statement_data(&platform)
+		.into_iter()
+		.filter(|data| matches!(data, SsoStatementData::Request { .. }))
+		.collect::<Vec<_>>();
+	let [refused_answer, published_answer] = answers.as_slice() else {
+		panic!("expected the answer and its republication, got {answers:?}");
+	};
+	assert_eq!((refused.is_err(), redelivered, published_answer), (true, Ok(None), refused_answer));
+}
+
+/// A request whose ack failed must run when it is delivered again, not be
+/// skipped as already handled.
+#[test]
+fn a_request_whose_ack_failed_is_answered_when_delivered_again() {
+	let core_storage = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+	let unreachable = Arc::new(StubPlatform {
+		chain_connect_error: Some("Connection reset by peer"),
+		local_storage: core_storage.clone(),
+		..StubPlatform::default()
+	});
+	let reconnected = Arc::new(StubPlatform {
+		rpc_method_responses: submit_answers("new", 2),
+		local_storage: core_storage,
+		..StubPlatform::default()
+	});
+
+	let failed_ack = serve_subtree_request(unreachable);
+	let redelivered = serve_subtree_request(reconnected.clone());
+
+	assert_eq!(
+		(
+			failed_ack.is_err(),
+			redelivered,
+			recorded_rpc_method_count(&reconnected.sent_rpc, SUBMIT_STATEMENT_METHOD)
+		),
+		(true, Ok(None), 2)
+	);
+}
+
+/// A loop whose activation was replaced can only refuse, so it must stop
+/// before acking and leave the request to the loop serving the new activation.
+#[test]
+fn a_replaced_activation_leaves_the_request_to_the_next_loop() {
+	let platform = Arc::new(StubPlatform {
+		// One more than needed, so a loop that acks for a replaced activation
+		// fails the count instead of waiting for an answer.
+		rpc_method_responses: submit_answers("new", 3),
+		..StubPlatform::default()
+	});
+	let replay_scope = paired_peer()
+		.replay_scope(RootEntropy::new(ENTROPY).derive_root_keypair().unwrap().public.to_bytes());
+	let (_services, signing_host) = signing_fixture(platform.clone());
+	let session = paired_session(&signing_host);
+	let replaced = sso_service(&signing_host);
+	futures::executor::block_on(signing_host.activate_local_session(RootEntropy::new(ENTROPY)))
+		.unwrap();
+	let current = sso_service(&signing_host);
+	let responder = signing_host.sso_responder();
+	let serve = |service| {
+		futures::executor::block_on(serve_statement(
+			responder,
+			service,
+			&session,
+			replay_scope,
+			subtree_request(),
+		))
+	};
+
+	let stopped = serve(&replaced);
+	let answered = serve(&current);
+
+	assert_eq!(
+		(
+			stopped.is_err(),
+			answered,
+			recorded_rpc_method_count(&platform.sent_rpc, SUBMIT_STATEMENT_METHOD)
+		),
+		(true, Ok(None), 2)
 	);
 }
 
@@ -865,7 +1198,7 @@ fn legacy_transaction_request_uses_the_controlled_identity_account() {
 		..StubPlatform::default()
 	});
 	let (_, signing_host) = signing_fixture(platform.clone());
-	let identity = derive_identity_keypair(&ENTROPY, NETWORK_SUFFIX).unwrap();
+	let identity = RootEntropy::new(ENTROPY).derive_identity_keypair(NETWORK_SUFFIX).unwrap();
 	let payload = api::LegacyAccountTxPayload {
 		signer: identity.public.to_bytes(),
 		genesis_hash: [0xaa; 32],
@@ -961,6 +1294,28 @@ fn product_subtree_request_is_consent_free_and_hard_derived() {
 		&signing_host,
 		"subtree-1",
 		v1::RemoteMessage::ProductSubtreeRequest(sso_messages::ProductSubtreeRequest {
+			product_id: ProductId::for_test("browse.paseo"),
+		}),
+	);
+
+	let v1::RemoteMessage::ProductSubtreeResponse(response) = response else {
+		panic!("expected product subtree response");
+	};
+	assert_eq!(response.responding_to, "subtree-1");
+	assert_eq!(response.payload, Ok(subtree_public_key("browse.paseo")));
+}
+
+/// A paired host names a product as it likes, and the subtree needs no
+/// consent. On a `paseo` wallet `browse.dot` is what paseo's registry
+/// publishes as `browse`, so the request gets that product's subtree. The
+/// subtree of Polkadot's `browse.dot` under the same seed is not handed out.
+#[test]
+fn a_paired_request_for_a_dot_name_gets_the_stacks_own_products_subtree() {
+	let (_, signing_host) = signing_fixture(Arc::new(StubPlatform::default()));
+	let response = answer(
+		&signing_host,
+		"subtree-1",
+		v1::RemoteMessage::ProductSubtreeRequest(sso_messages::ProductSubtreeRequest {
 			product_id: ProductId::for_test("browse.dot"),
 		}),
 	);
@@ -968,16 +1323,79 @@ fn product_subtree_request_is_consent_free_and_hard_derived() {
 	let v1::RemoteMessage::ProductSubtreeResponse(response) = response else {
 		panic!("expected product subtree response");
 	};
-	let root = derive_root_keypair_from_entropy(&ENTROPY).expect("fixture entropy derives root");
-	let expected = crate::host_logic::product_account::derive_product_subtree_keypair(
-		&root,
-		&ProductId::for_test("browse.dot"),
-	)
-	.expect("fixture derives subtree")
-	.public
-	.to_bytes();
-	assert_eq!(response.responding_to, "subtree-1");
-	assert_eq!(response.payload, Ok(expected));
+	assert_eq!(
+		(response.payload, subtree_public_key("browse.paseo") == subtree_public_key("browse.dot")),
+		(Ok(subtree_public_key("browse.paseo")), false)
+	);
+}
+
+/// A paired host relays an account as a product spelled it. The wallet shows
+/// the review for the stack's own product and signs with that product's
+/// account, so the signature verifies under `myapp.paseo`'s key and not under
+/// the key of Polkadot's `myapp.dot`.
+#[test]
+fn a_relayed_vrf_request_for_a_dot_account_is_signed_as_the_stacks_own_product() {
+	let platform = Arc::new(StubPlatform { sign_vrf_confirmed: true, ..StubPlatform::default() });
+	let (_, signing_host) = signing_fixture(platform.clone());
+	let account = |product_id: &str| api::ProductAccountId {
+		dot_ns_identifier: ProductId::for_test(product_id),
+		derivation_index: api::DerivationIndex::Index(0),
+	};
+
+	let response = answer(
+		&signing_host,
+		"vrf-1",
+		v1::RemoteMessage::SignVrfRequest(sso_messages::ProductRequest {
+			calling_product_id: ProductId::for_test("myapp.dot"),
+			payload: api::HostAccountSignVrfRequest {
+				account: account("myapp.dot"),
+				transcript_label: b"pop:airdrop".to_vec(),
+				items: vec![],
+			},
+		}),
+	);
+
+	let v1::RemoteMessage::SignVrfResponse(response) = response else {
+		panic!("expected a VRF signature response");
+	};
+	let signature = response.payload.expect("the user confirms the review");
+	let verifies_under = |product_id: &str| {
+		let keypair = RootEntropy::new(ENTROPY)
+			.derive_product_keypair(
+				&ProductId::for_test(product_id),
+				crate::host_logic::product_account::index_bytes(0),
+			)
+			.expect("fixture derives a product account");
+		keypair
+			.public
+			.vrf_verify(
+				merlin::Transcript::new(b"pop:airdrop"),
+				&schnorrkel::vrf::VRFPreOut::from_bytes(&signature.pre_output).unwrap(),
+				&schnorrkel::vrf::VRFProof::from_bytes(&signature.proof).unwrap(),
+			)
+			.is_ok()
+	};
+	let reviewed: Vec<_> = platform
+		.sign_vrf_reviews
+		.lock()
+		.expect("review list mutex poisoned")
+		.iter()
+		.map(|review| (review.calling_product_id.clone(), review.request.account.clone()))
+		.collect();
+
+	assert_eq!(
+		(verifies_under("myapp.paseo"), verifies_under("myapp.dot"), reviewed),
+		(true, false, vec![(ProductId::for_test("myapp.paseo"), account("myapp.paseo"))])
+	);
+}
+
+/// The public key of `product_id`'s subtree under the fixture's seed.
+fn subtree_public_key(product_id: &str) -> [u8; 32] {
+	RootEntropy::new(ENTROPY)
+		.derive_product_subtree_keypair(&ProductId::for_test(product_id))
+		.expect("fixture derives subtree")
+		.public
+		.to_bytes()
 }
 
 #[test]
@@ -1001,4 +1419,34 @@ fn decode_failure_request_ids_dedup_and_bound() {
 	assert!(served.insert("req-a".to_string()));
 	assert!(!served.insert(format!("fill-{}", MAX_DECODE_FAILURE_REQUEST_IDS - 1)));
 	assert_eq!(served.seen.len(), MAX_DECODE_FAILURE_REQUEST_IDS);
+}
+
+/// This signing host keeps serving the keys it paired with, so it refuses a
+/// key change in a way the pairing host can tell apart, which keeps it signed
+/// in on its keys instead of waiting for an answer.
+#[test]
+fn a_session_key_change_is_refused_as_unsupported() {
+	let (_, signing_host) = signing_fixture(Arc::new(StubPlatform::default()));
+	let change = RemoteMessage::request(
+		"rotate-1".to_string(),
+		sso_messages::RotateSessionRequest {
+			statement_account_id: [0x11; 32],
+			encryption_public_key: [0x22; 32],
+			signature: [0x33; 64],
+		},
+	);
+
+	let answer = futures::executor::block_on(sso_service(&signing_host).answer(change));
+
+	let Ok(Dispatch::Response(answer)) = answer else {
+		panic!("a key change gets an answer");
+	};
+	let RemoteMessageData::V1(message) = answer.message.data;
+	assert_eq!(
+		message,
+		v1::RemoteMessage::RotateSessionResponse(sso_messages::Response {
+			responding_to: "rotate-1".to_string(),
+			payload: Err(sso_messages::RotateSessionError::Unsupported),
+		})
+	);
 }

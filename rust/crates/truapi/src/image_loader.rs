@@ -9,8 +9,11 @@ use std::sync::Arc;
 use futures::FutureExt;
 use tracing::{debug, instrument, warn};
 
+pub use policy::check as check_image;
+
 use crate::{
-	host_internal::bulletin::{BitswapError, BulletinCid, bitswap_get},
+	host_internal::bulletin::{BitswapError, bitswap_get},
+	platform::{BulletinCid, ImageFormat, ImageReference},
 	runtime::services::RuntimeServices,
 	time::{Timer, retry_on},
 };
@@ -23,20 +26,6 @@ const MISS_PAUSE: Duration = Duration::from_secs(6);
 /// Pause after a failed request.
 const FAILURE_PAUSE: Duration = Duration::from_secs(1);
 
-/// An image format the core passes on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
-pub enum ImageFormat {
-	/// PNG.
-	Png,
-	/// JPEG.
-	Jpeg,
-	/// GIF.
-	Gif,
-	/// WebP.
-	Webp,
-}
-
 // Products write the CIDs in their renderer trees, so a bad one is input, not a bug. UniFFI hands a
 // failed lift to the host as the call's own error only when the failure is that error.
 #[cfg(not(target_arch = "wasm32"))]
@@ -48,20 +37,6 @@ uniffi::custom_type!(BulletinCid, String, {
 		})?)
 	},
 });
-
-/// Where an image comes from.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
-pub enum ImageReference {
-	/// A Bulletin blob.
-	Bulletin {
-		/// The blob's CID.
-		cid: BulletinCid,
-		/// The format the source declares, such as a manifest icon's. Bytes in another format
-		/// are rejected.
-		declared_format: Option<ImageFormat>,
-	},
-}
 
 /// An image that passed every check.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,7 +67,7 @@ pub enum ImageError {
 		/// Which check failed.
 		reason: String,
 	},
-	/// Bulletin did not return the bytes.
+	/// Bulletin did not return the image bytes.
 	#[error("image unavailable: {reason}")]
 	Unavailable {
 		/// What failed.
@@ -113,7 +88,10 @@ impl ImageLoader {
 		Self { services, timer }
 	}
 
-	/// The image `reference` names. Dropping the future stops the load.
+	/// Loads the image named by `reference`.
+	///
+	/// Dropping the future stops the load. Unsupported CIDs, unavailable bytes and image
+	/// policy failures return errors.
 	#[instrument(skip_all, fields(runtime.method = "image_loader.load"))]
 	pub async fn load(&self, reference: ImageReference) -> Result<LoadedImage, ImageError> {
 		let ImageReference::Bulletin { cid, declared_format } = reference;

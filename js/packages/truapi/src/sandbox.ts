@@ -1,8 +1,9 @@
 /**
  * Sandbox bootstrap for browser-embedded hosts.
  *
- * Detects whether the app runs inside a TrUAPI host (iframe or webview), adopts
- * its client or builds the matching {@link WireProvider}, and exposes a cached
+ * Detects whether the app runs inside a TrUAPI host (iframe or webview), builds
+ * a client over the host's injected {@link HostTransport} or the matching
+ * {@link WireProvider}, and exposes a cached
  * {@link TrUApiClient} via {@link getClientSync}. {@link subscribeConnectionStatus}
  * surfaces a connected / disconnected signal over that client.
  *
@@ -10,8 +11,10 @@
  */
 
 import {
+  ConnectionResetError,
   createMessagePortProvider,
   createWebSocketProvider,
+  type MethodIds,
   type WireProvider,
 } from "./transport.js";
 import { createTransport } from "./client.js";
@@ -26,19 +29,36 @@ import { tryCreateLegacyIframeProvider } from "./sandbox-legacy.js";
  */
 export type ConnectionStatus = "disconnected" | "connecting" | "connected";
 
+/**
+ * Frame channel a webview host injects as `window.__HOST_API_TRANSPORT__`.
+ *
+ * The host owns the connection to its core and recovers it. The product's own
+ * client encodes every frame it sends, so a product speaks the protocol
+ * version it was built against whatever version the host was built with.
+ */
+export interface HostTransport {
+  /** Send one encoded frame to the host. */
+  postMessage(frame: Uint8Array): void;
+  /**
+   * Receive the frames addressed to the product. Subscribing opens the
+   * connection. The channel serves one client: a later subscriber replaces
+   * the earlier one.
+   */
+  subscribe(callback: (frame: Uint8Array) => void): () => void;
+  /** Learn that the connection was replaced, losing the work the host may have started. */
+  subscribeReset(callback: (error: Error) => void): () => void;
+  /** Resolve once the connection can carry a call to `ids`; reject if it cannot. */
+  prepare(ids: MethodIds): Promise<void>;
+  /** Observe the connection's status, starting with the current one. */
+  subscribeConnectionStatus(
+    callback: (status: ConnectionStatus) => void,
+  ): () => void;
+}
+
 declare global {
   interface Window {
-    /** Public client and connection status supplied by the embedding host. */
-    __HOST_API_CLIENT__?: {
-      readonly client: TrUApiClient;
-      subscribeConnectionStatus(
-        callback: (status: ConnectionStatus) => void,
-      ): () => void;
-    };
-    /** Set by webview hosts (Polkadot Desktop / Mobile) to mark the embedding. */
-    __HOST_WEBVIEW_MARK__?: boolean;
-    /** Injected by webview hosts to carry the host-side `MessagePort`. */
-    __HOST_API_PORT__?: MessagePort;
+    /** Frame channel supplied by the embedding host. */
+    __HOST_API_TRANSPORT__?: HostTransport;
   }
 }
 
@@ -49,25 +69,12 @@ function hostWindow(): Window | null {
   return typeof window === "undefined" ? null : window;
 }
 
-/** A closed port a host locked in place, so it survived being dropped. */
-let lockedDeadPort: MessagePort | null = null;
+/** The iframe host's `MessagePort`, which a rebuilt client reuses. */
+let hostPort: MessagePort | null = null;
 
-/** The injected port a build may adopt, skipping one already closed. */
-function liveHostPort(): MessagePort | null {
-  const port = hostWindow()?.__HOST_API_PORT__;
-  return port && port !== lockedDeadPort ? port : null;
-}
-
-/** Drop the injected port, or a rebuild re-adopts the closed one. */
+/** Drop the port, or a rebuild re-adopts the closed one. */
 function forgetHostPort(): void {
-  const win = hostWindow();
-  if (!win) return;
-  try {
-    delete win.__HOST_API_PORT__;
-  } catch {
-    // A host may lock the property; the close must still be reported.
-  }
-  lockedDeadPort = win.__HOST_API_PORT__ ?? null;
+  hostPort = null;
 }
 
 function isIframe(): boolean {
@@ -80,19 +87,16 @@ function isIframe(): boolean {
 }
 
 /**
- * Detect whether the app is running inside a TrUAPI host container: an iframe
- * (including a cross-origin parent), a marked webview, or a window carrying an
- * injected host client or message port. Synchronous, so it can gate hot paths.
+ * Detect whether the SDK can build a client here: a WebSocket endpoint chosen
+ * with {@link connectWebSocketHost}, an injected host transport, or an iframe
+ * (including a cross-origin parent). Synchronous, so it can gate hot paths.
  */
 export function isCorrectEnvironment(): boolean {
   if (webSocketEndpoint !== null) return true;
   const win = hostWindow();
   if (!win) return false;
-  if (win.__HOST_API_CLIENT__) return true;
-  if (isIframe()) return true;
-  if (win.__HOST_WEBVIEW_MARK__ === true) return true;
-  if (win.__HOST_API_PORT__ != null) return true;
-  return false;
+  if (win.__HOST_API_TRANSPORT__) return true;
+  return isIframe();
 }
 
 /**
@@ -119,33 +123,7 @@ function resolveHostOrigin(): string | null {
   return null;
 }
 
-const HOST_PORT_TIMEOUT_MS = 20_000;
 const IFRAME_READY_INTERVAL_MS = 50;
-
-/**
- * Resolve the host-injected `MessagePort`, polling `window.__HOST_API_PORT__`
- * until it appears or the timeout elapses. Rejects on timeout or abort.
- *
- * TODO(cleanup): this polling is defensive against the port not being injected
- * yet. Once hosts guarantee the iframe / `__HOST_API_PORT__` is wired before any
- * product code runs, read `window.__HOST_API_PORT__` directly and drop the
- * poll loop + timeout.
- */
-async function waitForWebviewPort(
-  signal?: AbortSignal,
-  timeoutMs = HOST_PORT_TIMEOUT_MS,
-): Promise<MessagePort> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if (signal?.aborted) throw new Error("waitForWebviewPort aborted");
-    const port = liveHostPort();
-    if (port) return port;
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  throw new Error(
-    `Timed out waiting for window.__HOST_API_PORT__ (${timeoutMs}ms)`,
-  );
-}
 
 /**
  * Create an iframe provider that negotiates the transport from the first valid
@@ -202,7 +180,7 @@ function createIframeCompatibilityProvider(
     onEstablished();
   };
   const adoptPort = (port: MessagePort): void => {
-    win.__HOST_API_PORT__ = port;
+    hostPort = port;
     adopt(createMessagePortProvider(port));
   };
   function onMessage(event: MessageEvent): void {
@@ -229,9 +207,8 @@ function createIframeCompatibilityProvider(
     }
   }
 
-  const existing = liveHostPort();
-  if (existing) {
-    adoptPort(existing);
+  if (hostPort !== null) {
+    adoptPort(hostPort);
   } else {
     win.addEventListener("message", onMessage);
     // The host and product load independently. Repeat the data-free ready
@@ -271,42 +248,64 @@ function createIframeCompatibilityProvider(
 }
 
 /**
- * Build the {@link WireProvider} matching the detected environment (iframe or
- * webview). `onEstablished` fires once the host channel is live.
+ * Build the {@link WireProvider} for a WebSocket endpoint, or for the iframe
+ * embedding when there is none. `onEstablished` fires once the host channel is
+ * live.
  */
 function createSandboxProvider(
   endpoint: string | null,
   onEstablished: () => void,
 ): WireProvider {
-  // Both branches settle off a promise, so the pipe may be dead by then.
+  if (endpoint === null)
+    return createIframeCompatibilityProvider(onEstablished);
+
+  // The socket opens off a promise, so the pipe may be dead by then.
   let closed = false;
-  const established = () => {
-    if (!closed) onEstablished();
-  };
-  const watchClose = <T extends WireProvider>(provider: T): T => {
-    provider.subscribeClose?.(() => {
-      closed = true;
-    });
-    return provider;
-  };
-
-  if (endpoint !== null) {
-    const provider = watchClose(createWebSocketProvider(endpoint));
-    provider.opened.then(established, () => {});
-    return provider;
-  }
-  if (isIframe()) return createIframeCompatibilityProvider(established);
-
-  const portController = new AbortController();
-  const portPromise = waitForWebviewPort(portController.signal);
-  const provider = watchClose(createMessagePortProvider(portPromise));
-  portPromise.then(established, () => {});
-  const baseDispose = provider.dispose;
-  provider.dispose = () => {
-    portController.abort();
-    baseDispose?.();
-  };
+  const provider = createWebSocketProvider(endpoint);
+  provider.subscribeClose?.(() => {
+    closed = true;
+  });
+  provider.opened.then(
+    () => {
+      if (!closed) onEstablished();
+    },
+    () => {},
+  );
   return provider;
+}
+
+/**
+ * Build this product's client over the host's transport. The host's errors
+ * come from the host's build, so they are rewrapped in this build's
+ * {@link ConnectionResetError} for products that check the class.
+ */
+function createInjectedClient(host: HostTransport): TrUApiClient {
+  let reset: ((cause: Error) => void) | undefined;
+  return createClient(
+    createTransport(
+      {
+        postMessage: (frame) => host.postMessage(frame),
+        subscribe: (callback) => host.subscribe(callback),
+        subscribeReset: (callback) => {
+          reset = (cause) => callback(new ConnectionResetError({ cause }));
+          return host.subscribeReset(reset);
+        },
+        dispose() {},
+      },
+      {
+        // The host keeps its connection and this client is never rebuilt, so
+        // an unreadable frame ends the work in flight instead of the client.
+        onProtocolError: (error) => reset?.(error),
+        prepare: async (ids) => {
+          try {
+            await host.prepare(ids);
+          } catch (cause) {
+            throw new ConnectionResetError({ cause });
+          }
+        },
+      },
+    ),
+  );
 }
 
 let cachedConnection: {
@@ -329,8 +328,9 @@ function setStatus(next: ConnectionStatus): void {
 
 /**
  * Build (or return the cached) {@link TrUApiClient}. Returns `null` outside a
- * host container or if the provider can't be built. Host-injected clients retain
- * their identity across connection resets; other closed pipes renegotiate.
+ * host container or if the provider can't be built. A client over an injected
+ * host transport retains its identity across connection resets; other closed
+ * pipes renegotiate.
  */
 export function getClientSync(): TrUApiClient | null {
   if (cachedConnection) return cachedConnection.client;
@@ -338,9 +338,13 @@ export function getClientSync(): TrUApiClient | null {
   try {
     const endpoint = webSocketEndpoint;
     const injected =
-      endpoint === null ? hostWindow()?.__HOST_API_CLIENT__ : undefined;
+      endpoint === null ? hostWindow()?.__HOST_API_TRANSPORT__ : undefined;
     if (injected) {
-      cachedConnection = { client: injected.client, endpoint, injected: true };
+      cachedConnection = {
+        client: createInjectedClient(injected),
+        endpoint,
+        injected: true,
+      };
       injected.subscribeConnectionStatus(setStatus);
       return cachedConnection.client;
     }
@@ -397,9 +401,9 @@ export function connectWebSocketHost(url: string): TrUApiClient | null {
  * Subscribe to connection-status changes. The callback fires immediately with
  * the current status and on every transition. Status is `"connecting"` while
  * the client waits for the host channel, `"connected"` once the channel is
- * established (`truapi-init` MessagePort handover, first legacy frame, or
- * webview port), and `"disconnected"` outside a host container or when the
- * provider reports the pipe closed. Returns an unsubscribe function.
+ * established (`truapi-init` MessagePort handover or first legacy frame), and
+ * `"disconnected"` outside a host container or when the provider reports the
+ * pipe closed. Returns an unsubscribe function.
  */
 export function subscribeConnectionStatus(
   callback: (status: ConnectionStatus) => void,

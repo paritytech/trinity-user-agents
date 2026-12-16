@@ -4,7 +4,8 @@
 //! entries separated by `;`. With nothing configured the host serves a small
 //! development list, so the generated example and the battery have someone to
 //! pick without a chat extension behind them. An empty spec is an empty list,
-//! which is how `NoContacts` gets exercised.
+//! which is how `NoContacts` gets exercised. Each name is also the username the
+//! game product reads, so a spec names contacts by their dotNS label.
 //!
 //! The picker is this host's own approval surface: it names the contact it
 //! would return and takes yes or no. A headless run auto-approves it, an
@@ -15,9 +16,7 @@ use std::sync::Arc;
 
 use truapi::{
 	latest::GenericError,
-	platform::{
-		ContactsPlatform, HostContactLookup, HostContactMatches, HostContactPick, ProductContext,
-	},
+	platform::{ContactsPlatform, HostContactPick, HostContactUsernames, ProductContext},
 };
 
 use crate::platform::CliPlatform;
@@ -92,25 +91,6 @@ fn development_contacts() -> Vec<HostContact> {
 
 #[async_trait::async_trait]
 impl ContactsPlatform for CliContactsHost {
-	async fn contacts(
-		&self,
-		lookup: &HostContactLookup,
-	) -> Result<HostContactMatches, GenericError> {
-		// A handful of configured contacts, so hashing each per lookup is fine;
-		// a host with a real store would keep the hash as an indexed column.
-		let accounts = lookup
-			.handles
-			.iter()
-			.map(|handle| {
-				self.contacts
-					.iter()
-					.map(|contact| contact.account)
-					.find(|account| &truapi::contact_handle(&lookup.handle_key, account) == handle)
-			})
-			.collect();
-		Ok(HostContactMatches { accounts })
-	}
-
 	async fn pick_contact(
 		&self,
 		product: &ProductContext,
@@ -132,6 +112,18 @@ impl ContactsPlatform for CliContactsHost {
 		} else {
 			Ok(HostContactPick::Dismissed)
 		}
+	}
+
+	async fn contact_usernames(
+		&self,
+		_product: &ProductContext,
+	) -> Result<HostContactUsernames, GenericError> {
+		let usernames = self
+			.contacts
+			.iter()
+			.filter_map(|contact| contact.display_name.clone())
+			.collect();
+		Ok(HostContactUsernames::Listed { usernames })
 	}
 }
 

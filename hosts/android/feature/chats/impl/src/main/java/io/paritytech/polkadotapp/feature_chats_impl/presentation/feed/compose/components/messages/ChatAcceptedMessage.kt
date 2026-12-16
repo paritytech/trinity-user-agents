@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -36,11 +37,16 @@ fun ChatAcceptedMessage(
             tint = PolkadotTheme.colors.fg.tertiary
         )
 
+        val text = when (message.direction) {
+            ChatMessageUiModel.Direction.INCOMING ->
+                stringResource(RCommon.string.chat_request_approved, message.peerUsername).withBold(message.peerUsername)
+
+            ChatMessageUiModel.Direction.OUTGOING ->
+                AnnotatedString(stringResource(RCommon.string.chat_request_approved_outgoing))
+        }
+
         NovaText(
-            text = stringResource(
-                RCommon.string.chat_request_approved,
-                message.peerUsername
-            ).withBold(message.peerUsername),
+            text = text,
             style = PolkadotTheme.typography.body.mediumEmphasized,
             color = PolkadotTheme.colors.fg.tertiary,
             textAlign = TextAlign.Center
@@ -57,7 +63,7 @@ private fun ChatAcceptedMessagePreview() {
                 id = "1",
                 timestamp = System.currentTimeMillis(),
                 direction = ChatMessageUiModel.Direction.INCOMING,
-                status = ChatMessageUiModel.Status.READ,
+                status = ChatMessageUiModel.Status.SEEN,
                 origin = ChatMessageOrigin.User,
                 peerUsername = "Julius.87"
             )

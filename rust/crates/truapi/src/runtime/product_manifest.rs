@@ -11,7 +11,9 @@
 
 use core::{future::Future, time::Duration};
 
-use crate::platform::{CoreStorageKey, PermissionAuthorizationStatus, Platform, ProductId};
+use crate::platform::{
+	CoreStorageKey, PermissionAuthorizationStatus, Platform, ProductBrand, ProductId, StackRun,
+};
 use parity_scale_codec::{Decode, Encode};
 use tracing::{info, instrument, warn};
 use truapi::v01;
@@ -19,23 +21,20 @@ use truapi::v01;
 use crate::{
 	chain::EvmContractError,
 	chain_runtime::ChainRuntime,
-	dotns_views::{network_tld, protocol_component, read_view, tld_node},
+	dotns_views::{network_tld, protocol_component, protocol_registry, read_view, tld_node},
 	host_internal::{
-		permissions::authorization_status,
+		permissions::account_access_status,
 		product_manifest::{Granted, RootManifest},
 		sso_messages::RingVrfError,
 	},
 	host_logic::{
 		dotns_gateway::{
-			ContentResolver, DotnsCallError, DotnsError, DotnsPopController, DotnsRegistry,
-			DotnsTransport, discover_pop_controller, namehash_under,
+			ContentResolver, DotnsCallError, DotnsError, DotnsRegistry, DotnsTransport,
+			namehash_under,
 		},
-		worker_manifest::WorkerManifest,
+		worker_manifest::{WorkerManifest, check_app_manifest},
 	},
-	runtime::{
-		dotns_lookup::{DotnsLookup, DotnsLookupKind},
-		services::RuntimeServices,
-	},
+	runtime::{dotns_lookup::DotnsLookup, services::RuntimeServices, single_flight::SingleFlight},
 	unix_time::current_unix_secs,
 };
 
@@ -45,6 +44,8 @@ const MANIFEST_RECORD_KEY: &str = "manifest";
 const EXECUTABLE_RECORD_KEY: &str = "executable";
 /// Subname label a product's Worker executable is published under.
 const WORKER_SUBNAME: &str = "worker";
+/// Subname label a product's App executable is published under.
+const APP_SUBNAME: &str = "app";
 
 /// Reads `product_id`'s root manifest JSON.
 ///
@@ -53,26 +54,20 @@ const WORKER_SUBNAME: &str = "worker";
 /// The two are one answer because a caller cannot act on the difference.
 ///
 /// The TLD the identifier carries is discarded and the node re-derived under
-/// the TLD the network reports. A product id is minted on one network but
-/// [`DOTNS_TLDS`][tlds] spans them all, so `dim2.dot` reaching a `.paseo`
-/// deployment has to resolve there rather than hash a name no registry holds.
-///
-/// [tlds]: crate::platform::DOTNS_TLDS
+/// the TLD the network reports. The readers below pass only ids the stack
+/// serves, which are under its own TLD, so the two differ only when the chain
+/// and the stack disagree.
 #[instrument(skip_all, fields(runtime.method = "product_manifest.fetch"))]
 async fn fetch_root_manifest(
-	chain: &ChainRuntime,
+	chain: ChainRuntime,
 	asset_hub_chain_genesis_hash: [u8; 32],
-	product_id: &ProductId,
+	product_id: ProductId,
 ) -> Result<Option<String>, DotnsError> {
-	fetch_text_record(
-		chain,
-		asset_hub_chain_genesis_hash,
-		DotnsLookupKind::Manifest(product_id),
-		product_id,
-		None,
-		MANIFEST_RECORD_KEY,
-	)
-	.await
+	fetch_text_record(&chain, asset_hub_chain_genesis_hash, &product_id, None, MANIFEST_RECORD_KEY)
+		.await
+		.inspect_err(|error| {
+			warn!(target = %product_id, reason = %error.reason(), "root manifest lookup failed");
+		})
 }
 
 /// Reads the JSON `product_id`'s `worker.<product_id>.<tld>` subname publishes
@@ -80,6 +75,27 @@ async fn fetch_root_manifest(
 /// Worker, as [`fetch_root_manifest`] reads an absent root manifest.
 #[instrument(skip_all, fields(runtime.method = "product_manifest.fetch_worker"))]
 async fn fetch_worker_manifest(
+	chain: ChainRuntime,
+	asset_hub_chain_genesis_hash: [u8; 32],
+	product_id: ProductId,
+) -> Result<Option<String>, DotnsError> {
+	fetch_text_record(
+		&chain,
+		asset_hub_chain_genesis_hash,
+		&product_id,
+		Some(WORKER_SUBNAME),
+		EXECUTABLE_RECORD_KEY,
+	)
+	.await
+	.inspect_err(
+		|error| warn!(%product_id, reason = %error.reason(), "worker manifest lookup failed"),
+	)
+}
+
+/// Reads the JSON `product_id`'s `app.<product_id>.<tld>` subname publishes
+/// at its `executable` record, as [`fetch_worker_manifest`] reads the Worker's.
+#[instrument(skip_all, fields(runtime.method = "product_manifest.fetch_app"))]
+async fn fetch_app_manifest(
 	chain: &ChainRuntime,
 	asset_hub_chain_genesis_hash: [u8; 32],
 	product_id: &ProductId,
@@ -87,9 +103,8 @@ async fn fetch_worker_manifest(
 	fetch_text_record(
 		chain,
 		asset_hub_chain_genesis_hash,
-		DotnsLookupKind::WorkerManifest(product_id),
 		product_id,
-		Some(WORKER_SUBNAME),
+		Some(APP_SUBNAME),
 		EXECUTABLE_RECORD_KEY,
 	)
 	.await
@@ -102,28 +117,35 @@ fn record_node(tld: &str, product_id: &ProductId, subname: Option<&str>) -> [u8;
 }
 
 /// Reads text record `key` on `product_id`'s base name, or on its `subname`
-/// when one is given. `kind` names the lookup in its follow id.
+/// when one is given.
 async fn fetch_text_record(
 	chain: &ChainRuntime,
 	asset_hub_chain_genesis_hash: [u8; 32],
-	kind: DotnsLookupKind<'_>,
 	product_id: &ProductId,
 	subname: Option<&str>,
 	key: &str,
 ) -> Result<Option<String>, DotnsError> {
-	let mut lookup =
-		DotnsLookup::pinned_to_best_block(chain, asset_hub_chain_genesis_hash, kind).await?;
+	let mut lookup = DotnsLookup::at_best_block(chain, asset_hub_chain_genesis_hash).await?;
 
-	let Some(protocol_registry) = protocol_registry(&mut lookup).await? else {
+	read_text_record(&mut lookup, product_id, subname, key).await
+}
+
+async fn read_text_record<T: DotnsTransport + ?Sized>(
+	transport: &mut T,
+	product_id: &ProductId,
+	subname: Option<&str>,
+	key: &str,
+) -> Result<Option<String>, DotnsError> {
+	let Some(protocol_registry) = protocol_registry(transport).await? else {
 		return Ok(None);
 	};
 
-	let tld = network_tld(&mut lookup, &protocol_registry).await?;
+	let tld = network_tld(transport, &protocol_registry).await?;
 	let node = record_node(&tld, product_id, subname);
 
-	let registry = protocol_component(&mut lookup, &protocol_registry, "registry").await?;
+	let registry = protocol_component(transport, &protocol_registry, "registry").await?;
 	let resolver =
-		read_view(&mut lookup, &registry, DotnsRegistry::resolverCall { node: node.into() })
+		read_view(transport, &registry, DotnsRegistry::resolverCall { node: node.into() })
 			.await
 			.map_err(DotnsError::Resolver)?;
 	if resolver.is_zero() {
@@ -131,7 +153,7 @@ async fn fetch_text_record(
 	}
 
 	let manifest = match read_view(
-		&mut lookup,
+		transport,
 		&resolver.into_array(),
 		ContentResolver::textCall { node: node.into(), key: key.to_string() },
 	)
@@ -141,37 +163,12 @@ async fn fetch_text_record(
 		// The dotNS-issued default resolver does not implement `text`, which is
 		// the same outcome as an unpublished manifest.
 		Err(DotnsCallError::View(EvmContractError::Reverted { .. })) => return Ok(None),
-		Err(error) => return Err(DotnsError::ManifestText(error)),
+		Err(error) => return Err(DotnsError::TextRecord(error)),
 	};
 	if manifest.is_empty() {
 		return Ok(None);
 	}
 	Ok(Some(manifest))
-}
-
-/// The deployment's `DotnsProtocolRegistry`, read from the controller.
-/// `Ok(None)` when the gateway is not deployed.
-///
-/// [`discover_pop_controller`] resolves the controller, because
-/// `DotnsGateway.DispatcherAddress` holds either the controller or a
-/// `RootGatewayDispatcher` that fronts it, and both are in service. Calling
-/// `protocolRegistry()` on the stored address directly reverts on a chain that
-/// still keeps its dispatcher, which would refuse every grant on that chain
-/// while username resolution kept working.
-async fn protocol_registry<T: DotnsTransport + ?Sized>(
-	transport: &mut T,
-) -> Result<Option<[u8; 20]>, DotnsError> {
-	let Some(controller) = discover_pop_controller(transport).await? else {
-		warn!(
-			"DotnsGateway.DispatcherAddress is unset, so no product manifest resolves and \
-			 trustedProducts grants are refused until the dispatcher is set"
-		);
-		return Ok(None);
-	};
-	read_view(transport, &controller, DotnsPopController::protocolRegistryCall {})
-		.await
-		.map(|registry| Some(registry.into_array()))
-		.map_err(DotnsError::ProtocolRegistry)
 }
 
 #[cfg(test)]
@@ -187,7 +184,8 @@ pub const MANIFEST_TTL_SECS: u64 = 24 * 60 * 60;
 /// A cached root manifest lookup and when it was made.
 ///
 /// The document is stored verbatim rather than reduced to the grants this core
-/// reads today, so a later consumer needs no cache migration.
+/// reads today, so a later consumer needs no cache migration. It is stored as
+/// [`encode_cached_root_manifest`] encodes it.
 #[derive(Clone, Encode, Decode)]
 pub struct CachedManifest {
 	/// Seconds since the Unix epoch at which the lookup was made.
@@ -196,20 +194,22 @@ pub struct CachedManifest {
 	/// answered that the product publishes none.
 	///
 	/// A miss is cached because refusing is the common outcome: without it every
-	/// refused call reopens a chainHead follow and re-reads the contracts, and
-	/// the round trip tells the caller which targets have a manifest and which
-	/// do not — the distinction one uniform refusal exists to hide.
+	/// refused call re-reads the contracts, and the round trip tells the caller
+	/// which targets have a manifest and which do not — the distinction one
+	/// uniform refusal exists to hide.
 	pub json: Option<String>,
 }
 
 /// Encode a root manifest the way the core caches it, for a host that seeds a
 /// grant instead of resolving one.
 ///
-/// Write the bytes under [`CoreStorageKey::product_manifest`] for the product the
-/// manifest belongs to. The core reads that entry before it consults the Asset
-/// Hub, so a seeded manifest answers a grant on a host with no dotNS access at
-/// all — which is what makes a cross-product flow reachable locally, before
-/// either product is deployed.
+/// Write the bytes under [`CoreStorageKey::product_manifest`] for the product
+/// the manifest belongs to. `run` is the
+/// [`Stack::run`](crate::platform::Stack::run) of the stack the host runs; the
+/// core ignores an entry stamped with any other run, or with none. The core
+/// reads that entry before it consults the Asset Hub, so a seeded manifest
+/// answers a grant on a host with no dotNS access at all — which is what makes
+/// a cross-product flow reachable locally, before either product is deployed.
 ///
 /// `json` is `None` for a product that publishes no manifest, the outcome the
 /// core caches for the same lifetime as a document. `fetched_at_secs` is when
@@ -222,8 +222,12 @@ pub struct CachedManifest {
 ///
 /// A Worker manifest is cached the same way, under
 /// [`worker_manifest_cache_key`].
-pub fn encode_cached_root_manifest(json: Option<&str>, fetched_at_secs: u64) -> Vec<u8> {
-	CachedManifest { fetched_at_secs, json: json.map(str::to_string) }.encode()
+pub fn encode_cached_root_manifest(
+	run: &StackRun,
+	json: Option<&str>,
+	fetched_at_secs: u64,
+) -> Vec<u8> {
+	run.stamp(&CachedManifest { fetched_at_secs, json: json.map(str::to_string) }.encode())
 }
 
 /// Why a grant lookup did not admit the caller.
@@ -268,22 +272,23 @@ impl RefusedBecause {
 /// for that long, so two devices can judge one grant differently by where each
 /// got its manifest.
 #[derive(Debug, Clone, PartialEq, Eq, derive_more::Display)]
-enum ManifestSource {
+pub enum ManifestSource {
 	/// Read from the cache on this device, written `age_secs` ago.
 	#[display("cache, {age_secs} s old")]
 	Cached { age_secs: u64 },
 	/// Read from dotNS by this lookup.
 	#[display("dotNS")]
 	Fetched,
-	/// The host names no Asset Hub to resolve against.
-	#[display("no Asset Hub")]
-	NoAssetHub,
 	/// The dotNS lookup failed. Nothing was cached.
 	#[display("dotNS lookup failed: {reason}")]
 	LookupFailed { reason: String },
 	/// The lookup ran past [`MANIFEST_RESOLUTION_CEILING`].
 	#[display("dotNS lookup timed out")]
 	TimedOut,
+	/// The id is not one the stack serves a product under, so nothing was
+	/// read for it.
+	#[display("not a product of this stack")]
+	Unserved,
 }
 
 /// Why a grant lookup refused, with what it judged by.
@@ -375,7 +380,7 @@ async fn scope_grant(
 	if !manifest.grants(caller_id, scope) {
 		return Err(Refusal { because: RefusedBecause::NotGranted, source, scopes });
 	}
-	if scope == Granted::Context && !caller_id.has_trusted_remote_permissions() {
+	if scope == Granted::Context && !services.stack().trusts(caller_id) {
 		let because = match stored_account_decision(platform, caller_id, target).await {
 			StoredDecision::Denied => RefusedBecause::UserDenied,
 			StoredDecision::Unreadable => RefusedBecause::DecisionUnreadable,
@@ -407,36 +412,22 @@ async fn stored_account_decision(
 	caller_id: &ProductId,
 	target: &ProductId,
 ) -> StoredDecision {
-	// Checked under both the product-scoped key this release writes and the
-	// full-id key earlier releases wrote.
-	//
-	// Reading only the new shape would silently discard a decision a user has
-	// already made: on the ungranted path they are asked again, but on the
-	// granted path the lookup reads `NotDetermined`, admits the publisher's
-	// grant and never prompts. A stored "no" would become a "yes" on upgrade,
-	// which is the one case this override exists for.
+	// Read through the same rule as host settings, so a refusal stored only for
+	// one executable still overrides the grant.
 	//
 	// The product-scoped key uses the bare label on BOTH sides. The grant it
 	// overrides is resolved by `ProductId::bare_label` for the target as well as
 	// the caller, so filing the refusal against the full target would let
 	// `app.peopl.dot` carry a grant the user refused for `peopl.dot`.
-	let candidates = [
-		CoreStorageKey::product_account_access_authorization(caller_id, target),
-		CoreStorageKey::account_access_authorization(caller_id, target),
-	];
-	for key in candidates {
-		match authorization_status(platform, key).await {
-			Ok(PermissionAuthorizationStatus::Denied) => return StoredDecision::Denied,
-			Ok(
-				PermissionAuthorizationStatus::NotDetermined |
-				PermissionAuthorizationStatus::Authorized,
-			) => {},
-			// Fails closed: a storage fault must not let a publisher's manifest
-			// turn the user's "no" into a "yes".
-			Err(_) => return StoredDecision::Unreadable,
-		}
+	match account_access_status(platform, caller_id, target).await {
+		Ok(PermissionAuthorizationStatus::Denied) => StoredDecision::Denied,
+		Ok(PermissionAuthorizationStatus::NotDetermined | PermissionAuthorizationStatus::Authorized) => {
+			StoredDecision::Absent
+		},
+		// Fails closed: a storage fault must not let a publisher's manifest
+		// turn the user's "no" into a "yes".
+		Err(_) => StoredDecision::Unreadable,
 	}
-	StoredDecision::Absent
 }
 
 /// Longest one grant lookup may spend resolving a manifest.
@@ -486,8 +477,8 @@ async fn root_manifest_within(
 /// With `peopl.paseo` granting `dim2next` its key:
 /// - `dim2next.paseo` may prove in `dim2.paseo`'s context when `dim2.paseo` grants `dim2next`
 ///   `context`.
-/// - It may not prove in `stash.paseo`'s, which grants nothing, nor in a namesake's on another
-///   network.
+/// - It may not prove in `stash.paseo`'s, which grants nothing, nor in a localhost id's, which is
+///   on no network.
 ///
 /// Guards the alias read as well as the proof: both come from one VRF evaluation.
 pub async fn require_context_access(
@@ -516,9 +507,8 @@ pub async fn require_context_access(
 	// The manifest is resolved by bare label on the host's network, so
 	// `dim2.dot` and `dim2.paseo` read one document. The context is held to the
 	// owner's network, so a grant read for one TLD does not admit the pseudonym
-	// named under another. This is the owner's TLD as the handle spells it, not
-	// the host's: an owner id from another network reads this host's manifests,
-	// as `ring_vrf_key_access_granted` already does for the key grant.
+	// named under another. The ids that reach this are ones the stack serves, so
+	// what it keeps apart today is a localhost context and a dotNS owner.
 	if !context_id.on_one_network(&access.owner) {
 		Refusal { because: RefusedBecause::ContextOffNetwork, source: None, scopes: None }.warn(
 			&access.caller,
@@ -660,64 +650,164 @@ async fn key_access(
 /// A freshly read manifest is cached even though the caller may not be granted
 /// anything by it: the document describes the product, not the asker. So is the
 /// chain's answer that there is no manifest, which is authoritative for the same
-/// TTL.
-///
-/// The cache dedupes misses only once one has finished, and nothing upstream
-/// caps in-flight dispatches, so a product can hold one follow per concurrent
-/// miss for up to `OPERATION_TIMEOUT` each. A single-flight keyed by target or
-/// a dispatch cap belongs with the request pipeline, not here.
+/// TTL. A cache miss reads dotNS as a [`shared_dotns_read`].
 async fn root_manifest(
 	services: &RuntimeServices,
 	platform: &dyn Platform,
 	target: &ProductId,
 ) -> (Option<String>, ManifestSource) {
-	let read = cached_dotns_json(platform, CoreStorageKey::product_manifest(target), || async {
-		let genesis_hash =
-			services.asset_hub_chain_genesis_hash().ok_or(ManifestSource::NoAssetHub)?;
-		fetch_root_manifest(&services.chain, genesis_hash, target)
-			.await
-			.map_err(|error| {
-				let reason = error.reason();
-				warn!(%target, %reason, "root manifest lookup failed");
-				ManifestSource::LookupFailed { reason }
-			})
+	// The read below drops the TLD and caches by bare label, so an
+	// unserved `foo.testnet` would get `foo.paseo`'s manifest.
+	if services.stack().require_served(target).is_err() {
+		return (None, ManifestSource::Unserved);
+	}
+	let key = CoreStorageKey::product_manifest(target);
+	let run = services.stack().run();
+	let read = cached_dotns_json(platform, &run, key, CachePolicy::UseCache, || {
+		shared_dotns_read(
+			services,
+			&services.dotns_reads.root_manifests,
+			target,
+			fetch_root_manifest,
+		)
 	})
 	.await;
 	match read {
 		Ok((json, DotnsRead::Cached { age_secs })) => (json, ManifestSource::Cached { age_secs }),
 		Ok((json, DotnsRead::Fetched)) => (json, ManifestSource::Fetched),
-		Err(source) => (None, source),
+		Err(reason) => (None, ManifestSource::LookupFailed { reason }),
 	}
 }
 
-/// `product_id`'s Worker manifest, cached as [`root_manifest`] caches the root
-/// manifest. `Ok(None)` when it publishes none or what it publishes cannot be
-/// used, which the RFC treats alike; `Err` when the chain could not be read,
-/// which says nothing about the product.
-pub async fn worker_manifest(
+/// What `fetch` reads from dotNS for `product_id`, through `reads`: lookups of
+/// one product that miss the cache together share one read, so a burst of them
+/// reads Asset Hub once. The read runs as its own task while any caller waits,
+/// so one that gives up on its ceiling does not cut it short for the rest, and
+/// `fetch` gets its own copies of the chain and the id for it. `fetch` runs
+/// once for all the callers waiting on it, so it logs its own failure. A
+/// failure answers its reason, since every waiter gets a clone of the answer
+/// and [`DotnsError`] is not `Clone`.
+async fn shared_dotns_read<F>(
+	services: &RuntimeServices,
+	reads: &SingleFlight<String, Result<Option<String>, String>>,
+	product_id: &ProductId,
+	fetch: impl FnOnce(ChainRuntime, [u8; 32], ProductId) -> F,
+) -> Result<Option<String>, String>
+where
+	F: Future<Output = Result<Option<String>, DotnsError>> + Send + 'static,
+{
+	let read = || {
+		let fetched = fetch(
+			services.chain.clone(),
+			services.asset_hub_chain_genesis_hash(),
+			product_id.clone(),
+		);
+		async move { fetched.await.map_err(|error| error.reason()) }
+	};
+	reads
+		.run(product_id.bare_label().to_string(), read)
+		.await
+		.unwrap_or_else(|| Err("the dotNS read ended without answering".to_string()))
+}
+
+/// `product_id`'s Worker manifest, shared as [`root_manifest`] is, and where it
+/// was read: from the cache when
+/// `policy` allows and the entry is fresh, otherwise from dotNS, which then
+/// replaces the cached entry. `None` when it publishes none or what it
+/// publishes cannot be used, which the RFC treats alike; `Err` when the chain
+/// could not be read, which says nothing about the product.
+pub async fn read_worker_manifest(
 	services: &RuntimeServices,
 	platform: &dyn Platform,
 	product_id: &ProductId,
-) -> Result<Option<WorkerManifest>, String> {
-	let (json, _) = cached_dotns_json(platform, worker_manifest_cache_key(product_id), || async {
-		fetch_worker_manifest(&services.chain, asset_hub(services)?, product_id)
-			.await
-			.map_err(|error| error.reason())
+	policy: CachePolicy,
+) -> Result<(Option<WorkerManifest>, DotnsRead), String> {
+	if services.stack().require_served(product_id).is_err() {
+		// Reported as just fetched: there is nothing to refresh for an
+		// id the stack does not serve.
+		return Ok((None, DotnsRead::Fetched));
+	}
+	let key = worker_manifest_cache_key(product_id);
+	let run = services.stack().run();
+	let (json, read) = cached_dotns_json(platform, &run, key, policy, || {
+		shared_dotns_read(
+			services,
+			&services.dotns_reads.worker_manifests,
+			product_id,
+			fetch_worker_manifest,
+		)
 	})
-	.await
-	.inspect_err(|reason| warn!(%product_id, %reason, "worker manifest lookup failed"))?;
+	.await?;
 	let Some(json) = json else {
-		return Ok(None);
+		return Ok((None, read));
 	};
-	Ok(WorkerManifest::parse(&json)
+	let manifest = WorkerManifest::parse(&json)
 		.inspect_err(|reason| warn!(%product_id, %reason, "worker manifest is unusable"))
-		.ok())
+		.ok();
+	Ok((manifest, read))
 }
 
 /// Cache key for a product's Worker manifest, keyed by bare label as
 /// [`CoreStorageKey::product_manifest`] is.
 pub fn worker_manifest_cache_key(product_id: &ProductId) -> CoreStorageKey {
 	CoreStorageKey::WorkerManifest { product_label: product_id.bare_label().to_string() }
+}
+
+/// Cache key for a product's App manifest, keyed as
+/// [`worker_manifest_cache_key`] is.
+pub fn app_manifest_cache_key(product_id: &ProductId) -> CoreStorageKey {
+	CoreStorageKey::AppManifest { product_label: product_id.bare_label().to_string() }
+}
+
+/// The name and icon `product_id`'s root manifest gives it, read through the
+/// root manifest cache. `Ok(None)` when it publishes no root manifest or one
+/// that gives no brand. `Err` when the chain could not be read within the
+/// manifest resolution ceiling.
+pub async fn product_brand(
+	services: &RuntimeServices,
+	platform: &dyn Platform,
+	product_id: &ProductId,
+) -> Result<Option<ProductBrand>, String> {
+	let (json, source) =
+		root_manifest_within(MANIFEST_RESOLUTION_CEILING, services, platform, product_id).await;
+	if !matches!(source, ManifestSource::Cached { .. } | ManifestSource::Fetched) {
+		return Err(source.to_string());
+	}
+	Ok(json.and_then(|json| {
+		ProductBrand::parse(&json)
+			.inspect_err(|reason| warn!(%product_id, %reason, "root manifest gives no brand"))
+			.ok()
+	}))
+}
+
+/// Whether `product_id` publishes an App, cached as [`worker_manifest`]
+/// caches the Worker's. A published App manifest that does not parse is no
+/// App. `None` when that cannot be read within `ceiling`.
+pub async fn publishes_app(
+	services: &RuntimeServices,
+	platform: &dyn Platform,
+	product_id: &ProductId,
+	ceiling: Duration,
+) -> Option<bool> {
+	if services.stack().require_served(product_id).is_err() {
+		return Some(false);
+	}
+	let key = app_manifest_cache_key(product_id);
+	let run = services.stack().run();
+	let read = cached_dotns_json(platform, &run, key, CachePolicy::UseCache, || async {
+		fetch_app_manifest(&services.chain, services.asset_hub_chain_genesis_hash(), product_id)
+			.await
+			.map_err(|error| error.reason())
+	});
+	let (json, _) = with_ceiling(ceiling, read)
+		.await?
+		.inspect_err(|reason| warn!(%product_id, %reason, "app manifest lookup failed"))
+		.ok()?;
+	Some(json.is_some_and(|json| {
+		check_app_manifest(&json)
+			.inspect_err(|reason| warn!(%product_id, %reason, "app manifest is unusable"))
+			.is_ok()
+	}))
 }
 
 /// Where [`cached_dotns_json`] read its answer.
@@ -729,17 +819,30 @@ pub enum DotnsRead {
 	Fetched,
 }
 
+/// Whether a dotNS read may answer from its cached entry or must read dotNS.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CachePolicy {
+	/// Answer from a cached entry younger than [`MANIFEST_TTL_SECS`].
+	UseCache,
+	/// Read dotNS whatever is cached, and cache what it answers: for a caller
+	/// that must see a republished record, such as the funding providers a
+	/// launch lists.
+	Refresh,
+}
+
 /// The JSON `fetch` reads from dotNS, from its entry under `key` when that is
-/// younger than [`MANIFEST_TTL_SECS`], and where it was read. Whatever `fetch`
-/// answers, including that there is nothing published, is cached for that
-/// lifetime.
+/// younger than [`MANIFEST_TTL_SECS`] and was read in the run the stack's
+/// chains are in, and where it was read. Whatever `fetch` answers, including
+/// that there is nothing published, is cached for that lifetime.
 ///
 /// A failed lookup is not cached. It says nothing about what is published,
 /// only that the chain could not be read, and holding that for a day would
 /// turn one blip into a day of withdrawn grants or missing providers.
 async fn cached_dotns_json<F, E>(
 	platform: &dyn Platform,
+	run: &StackRun,
 	key: CoreStorageKey,
+	policy: CachePolicy,
 	fetch: impl FnOnce() -> F,
 ) -> Result<(Option<String>, DotnsRead), E>
 where
@@ -752,8 +855,10 @@ where
 	// honoured forever. The TTL is documented as the revocation bound, so such
 	// an entry is one a publisher could never withdraw. Treating it as stale
 	// costs one lookup and cannot be worse than that.
-	if let Ok(Some(bytes)) = platform.read_core_storage(key.clone()).await &&
-		let Ok(cached) = CachedManifest::decode(&mut bytes.as_slice()) &&
+	if policy == CachePolicy::UseCache &&
+		let Ok(Some(bytes)) = platform.read_core_storage(key.clone()).await &&
+		let Some(entry) = run.read_stamped(&bytes) &&
+		let Ok(cached) = CachedManifest::decode(&mut &*entry) &&
 		cached.fetched_at_secs <= now &&
 		now - cached.fetched_at_secs < MANIFEST_TTL_SECS
 	{
@@ -762,17 +867,7 @@ where
 
 	let json = fetch().await?;
 	let _ = platform
-		.write_core_storage(
-			key,
-			CachedManifest { fetched_at_secs: now, json: json.clone() }.encode(),
-		)
+		.write_core_storage(key, encode_cached_root_manifest(run, json.as_deref(), now))
 		.await;
 	Ok((json, DotnsRead::Fetched))
-}
-
-/// The Asset Hub dotNS is read from, or why there is none.
-fn asset_hub(services: &RuntimeServices) -> Result<[u8; 32], String> {
-	services
-		.asset_hub_chain_genesis_hash()
-		.ok_or_else(|| "the host has no Asset Hub to read dotNS from".to_string())
 }

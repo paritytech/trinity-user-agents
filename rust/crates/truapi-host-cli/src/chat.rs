@@ -23,13 +23,13 @@ use futures::{
 use parity_scale_codec::Encode;
 use truapi::{
 	latest::{
-		ChatBotRegistrationStatus, ChatMessageContent, ChatRoomRegistrationStatus, GenericError,
-		HostChatCreateRoomError, HostChatCreateRoomRequest, HostChatCreateRoomResponse,
-		HostChatListSubscribeItem, HostChatPostMessageError, HostChatPostMessageRequest,
-		HostChatPostMessageResponse, HostChatRegisterBotError, HostChatRegisterBotRequest,
-		HostChatRegisterBotResponse, HostChatSetRoomFooterRequest,
+		ChatBotRegistrationStatus, ChatRoomConfig, ChatRoomRegistrationStatus, GenericError,
+		HostChatCreateRoomError, HostChatCreateRoomRequest, HostChatListSubscribeItem,
+		HostChatPostMessageError, HostChatPostMessageRequest, HostChatPostMessageResponse,
+		HostChatRegisterBotError, HostChatRegisterBotRequest, HostChatRegisterBotResponse,
+		HostChatSetRoomFooterRequest,
 	},
-	platform::{ChatPlatform, ProductContext},
+	platform::{ChatPlatform, ChatRoomState, ProductContext, chat_room_icon_text},
 	v01::{ChatRoom, ChatRoomParticipation},
 };
 
@@ -101,7 +101,7 @@ impl CliChatHost {
 			"kind": "message",
 			"messageId": message_id,
 			"roomId": request.room_id,
-			"variant": variant_name(&request.payload),
+			"variant": <&str>::from(&request.payload),
 			// The payload as the host received it. A summary would let a
 			// difference between what a product sent and what a host stored
 			// hide behind the summary.
@@ -123,37 +123,32 @@ impl CliChatHost {
 	}
 }
 
-/// The variant name a transcript reader matches on.
-fn variant_name(content: &ChatMessageContent) -> &'static str {
-	match content {
-		ChatMessageContent::Text { .. } => "Text",
-		ChatMessageContent::RichText(_) => "RichText",
-		ChatMessageContent::Actions(_) => "Actions",
-		ChatMessageContent::File(_) => "File",
-		ChatMessageContent::Reaction(_) => "Reaction",
-		ChatMessageContent::ReactionRemoved(_) => "ReactionRemoved",
-		ChatMessageContent::Custom(_) => "Custom",
-	}
-}
-
 #[async_trait::async_trait]
 impl ChatPlatform for CliChatHost {
 	async fn create_chat_room(
 		&self,
 		_product: &ProductContext,
+		room_id: String,
 		request: HostChatCreateRoomRequest,
-	) -> Result<HostChatCreateRoomResponse, HostChatCreateRoomError> {
+	) -> Result<ChatRoomRegistrationStatus, HostChatCreateRoomError> {
+		// This host stores the messages of every room and serves no part of a
+		// room for the product, so it keeps only the default configuration. It
+		// refuses another one before it creates anything.
+		if request.config != ChatRoomConfig::default() {
+			return Err(HostChatCreateRoomError::UnsupportedConfig);
+		}
 		let mut state = self.lock();
-		let status = if state.rooms.contains_key(&request.room_id) {
+		let status = if state.rooms.contains_key(&room_id) {
 			ChatRoomRegistrationStatus::Exists
 		} else {
-			state.rooms.insert(request.room_id.clone(), ChatRoomParticipation::RoomHost);
+			state.rooms.insert(room_id.clone(), ChatRoomParticipation::RoomHost);
 			Self::republish(&mut state);
 			ChatRoomRegistrationStatus::New
 		};
 		drop(state);
-		self.record_registration("room", &request.room_id, &request.name, &request.icon);
-		Ok(HostChatCreateRoomResponse { status })
+		let icon = chat_room_icon_text(request.icon.as_ref());
+		self.record_registration("room", &room_id, &request.name, &icon);
+		Ok(status)
 	}
 
 	async fn register_chat_bot(
@@ -210,6 +205,22 @@ impl ChatPlatform for CliChatHost {
 		// The snapshot first, then every replacement, so a product that
 		// subscribes before creating a room still sees the room it creates.
 		stream::once(async move { Ok(snapshot) }).chain(receiver.map(Ok)).boxed()
+	}
+
+	async fn chat_room(
+		&self,
+		_product: &ProductContext,
+		room_id: String,
+	) -> Result<ChatRoomState, GenericError> {
+		Ok(match self.lock().rooms.get(&room_id) {
+			None => ChatRoomState::Unknown,
+			Some(ChatRoomParticipation::Bot) => ChatRoomState::Bot,
+			// `create_chat_room` refuses every configuration but the default,
+			// so each room this host keeps has it.
+			Some(ChatRoomParticipation::RoomHost) => {
+				ChatRoomState::Hosted { config: ChatRoomConfig::default() }
+			},
+		})
 	}
 }
 

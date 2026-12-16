@@ -9,12 +9,17 @@ import * as S from "@parity/truapi/scale";
 import {
   AllocatableResource,
   Bytes32,
-  ChainIdentifier,
+  ChatRoomConfig,
   CodeFormat,
+  ExecutableKind,
   FundingDirection,
   FundingQuote,
   FundingQuoteRefusal,
+  HonourAction,
+  HonourDirection,
+  HonourSubject,
   HostAccountSignVrfRequest,
+  HostChatUpdateFeedError,
   HostDevicePermissionRequest,
   HostSignPayloadRequest,
   HostSignPayloadWithLegacyAccountRequest,
@@ -31,17 +36,21 @@ import {
 } from "@parity/truapi";
 
 import type {
+  ChatRoomRegistrationStatus,
   FundingFrameOutcome,
   FundingFrameTarget,
   GenericError,
   HostChatCreateRoomRequest,
-  HostChatCreateRoomResponse,
+  HostChatDeleteRoomRequest,
   HostChatListSubscribeItem,
   HostChatPostMessageRequest,
   HostChatPostMessageResponse,
   HostChatRegisterBotRequest,
   HostChatRegisterBotResponse,
   HostChatSetRoomFooterRequest,
+  HostChatSetRoomMetadataRequest,
+  HostChatSetRoomPreviewRequest,
+  HostChatUpdateFeedRequest,
   HostFeatureSupportedRequest,
   HostFeatureSupportedResponse,
   HostFundingStatusSubscribeItem,
@@ -59,9 +68,10 @@ import type {
   HostPocketRemoveCardRequest,
   HostPushNotificationRequest,
   HostPushNotificationResponse,
+  HostRemindNextGameResponse,
   HostScannerScanRequest,
   HostThemeSubscribeItem,
-  HostWorkerBeginOperationResponse,
+  PocketCardSide,
   Result,
 } from "@parity/truapi";
 
@@ -132,6 +142,19 @@ export type AuthState =
   | { tag: "Authenticating"; value?: undefined };
 
 /**
+ * The CID transaction storage serves a preimage under, as a Bulletin node's `bitswap_v1_get`
+ * takes it: CIDv1, the `raw` codec and the blake2b-256 multihash of the content, which is the
+ * preimage key itself, in lower-case base32 with the multibase `b` prefix. Built from the
+ * preimage key, or parsed from that text. SCALE encodes the 32-byte digest.
+ */
+export interface BulletinCid {
+  /**
+   * The blake2b-256 digest of the content, which is its preimage key.
+   */
+  digest: Uint8Array;
+}
+
+/**
  * A chain the host builds as V5 general transactions, and the transaction
  * extension pipeline it uses there.
  */
@@ -148,6 +171,130 @@ export interface ChainExtensionVersion {
 }
 
 /**
+ * What a host did with one change to the messages of a room.
+ *
+ * It is the answer of the host, not an error, so a host returns it as it
+ * returns any other value: the web and native bridges turn each error that a
+ * callback throws into `HostFailure`. A host that does not serve feed updates
+ * answers `Unsupported`, and the product receives the `Unsupported` call
+ * error.
+ */
+export type ChatFeedOutcome =
+  /**
+   * The host applied the change.
+   */
+  | { tag: "Applied"; value?: undefined }
+  /**
+   * The host did not apply the change. The product receives `error` as
+   * the error of its call.
+   */
+  | { tag: "Refused"; value: { error: HostChatUpdateFeedError } }
+  /**
+   * The host does not serve feed updates.
+   */
+  | { tag: "Unsupported"; value?: undefined };
+
+/**
+ * What the host did with a change to a room: a metadata change, a preview or
+ * a delete.
+ *
+ * It is the answer of the host, not an error, so a host returns it as it
+ * returns any other value. A host that does not serve the request answers
+ * `Unsupported`, and the product receives the `Unsupported` call error. An
+ * error that the host returns reaches the product as `HostFailure`.
+ */
+export type ChatRoomChangeOutcome = "Applied" | "Unsupported";
+
+/**
+ * How the product takes part in one room, as the host keeps it.
+ *
+ * `ChatPlatform::chat_room` answers it, so the core reads the room and its
+ * configuration in one host call.
+ */
+export type ChatRoomState =
+  /**
+   * The product never created the room.
+   */
+  | { tag: "Unknown"; value?: undefined }
+  /**
+   * The product takes part in the room as a bot.
+   */
+  | { tag: "Bot"; value?: undefined }
+  /**
+   * The product hosts the room.
+   */
+  | { tag: "Hosted"; value: { config: ChatRoomConfig } };
+
+/**
+ * One part of a confirmation's details.
+ */
+export type ConfirmationBlock =
+  /**
+   * Text shown as monospace, such as a call in scale-value's notation.
+   */
+  { tag: "Text"; value: string };
+
+/**
+ * Who a confirmed request is authorized as.
+ */
+export type ConfirmationOrigin =
+  /**
+   * A product account signs.
+   */
+  { tag: "ProductAccount"; value: ProductAccountId };
+
+/**
+ * Product asking for a confirmation, as the prompt's header shows it.
+ */
+export interface ConfirmationRequester {
+  /**
+   * The product.
+   */
+  productId: ProductId;
+
+  /**
+   * Name and icon its root manifest gives it. ``undefined`` when it gives none or
+   * could not be read, and the host shows `product_id` instead.
+   */
+  brand?: ProductBrand;
+}
+
+/**
+ * What a confirmation is about.
+ */
+export type ConfirmationTitle =
+  /**
+   * A runtime call, such as `Balances` and `transfer_keep_alive`.
+   */
+  { tag: "Call"; value: { palletName: string; callName: string } };
+
+/**
+ * Review whose content the core renders in full. A host shows each part as
+ * given and answers approved or rejected; it decodes and looks up nothing.
+ */
+export interface ContentReview {
+  /**
+   * Product asking for the confirmation.
+   */
+  requester: ConfirmationRequester;
+
+  /**
+   * Who the request is authorized as once approved.
+   */
+  origin: ConfirmationOrigin;
+
+  /**
+   * What the request is about. The core chooses it and the host words it.
+   */
+  title: ConfirmationTitle;
+
+  /**
+   * Details, shown in order.
+   */
+  blocks: Array<ConfirmationBlock>;
+}
+
+/**
  * Core-owned host-private storage slots. Products never address these slots;
  * the host chooses the backing store for each slot.
  *
@@ -160,7 +307,8 @@ export type CoreStorageKey =
    */
   | { tag: "AuthSession"; value?: undefined }
   /**
-   * Pairing device identity used during SSO flows.
+   * The pairing host's keys for its current login attempt. The core deletes
+   * the slot once that session is committed.
    */
   | { tag: "PairingDeviceIdentity"; value?: undefined }
   /**
@@ -202,7 +350,9 @@ export type CoreStorageKey =
    *
    * Hosts must back this slot with storage scoped to the install, outliving
    * logout and any per-user namespacing: once it changes, peers addressing
-   * the previous key can no longer reach this device.
+   * the previous key can no longer reach this device. A host that runs more
+   * than one stack gives each stack its own `CoreStorage`, so each has its own
+   * key.
    */
   | { tag: "DeviceEncryptionKey"; value?: undefined }
   /**
@@ -236,9 +386,10 @@ export type CoreStorageKey =
   /**
    * Cached root manifest of one product, as published to dotNS.
    *
-   * The value carries the manifest JSON alongside the time it was read. The
-   * core honours it for a bounded lifetime, which is what makes a revoked
-   * trust grant eventually take effect.
+   * The value carries the manifest JSON alongside the time it was read and
+   * the `StackRun` it was read in. The core honours it in that run for a
+   * bounded lifetime, which is what makes a revoked trust grant eventually
+   * take effect.
    */
   | { tag: "ProductManifest"; value: { productLabel: string } }
   /**
@@ -250,7 +401,40 @@ export type CoreStorageKey =
    * What funding providers' quote answers showed about what they serve,
    * each record trusted for twelve hours.
    */
-  | { tag: "FundingSupport"; value?: undefined };
+  | { tag: "FundingSupport"; value?: undefined }
+  /**
+   * A product's App executable manifest as last read from dotNS, and when,
+   * cached for the same lifetime as `Self::ProductManifest`.
+   */
+  | { tag: "AppManifest"; value: { productLabel: string } }
+  /**
+   * The last descriptor a browser core verified for a stack, so its next
+   * start does not go back to the bundled copy. A native core keeps this
+   * record in its own database instead.
+   */
+  | { tag: "StackRecord"; value: { stackId: string } }
+  /**
+   * When the pairing host's paired session began and when its keys last
+   * changed. Kept beside `Self::AuthSession` rather than inside it, and
+   * shared the same way.
+   */
+  | { tag: "SessionTimes"; value?: undefined }
+  /**
+   * The pairing host's change to new session keys while the signing host
+   * has not answered it, holding those keys. Kept beside
+   * `Self::AuthSession` and shared the same way, so whichever instance
+   * finds it finishes the same change.
+   */
+  | { tag: "PendingSessionRotation"; value?: undefined }
+  /**
+   * Allowances the signing host registered for a product that no
+   * request has yet carried to it: recorded as each registration lands,
+   * cleared when a request granted the allowance ends with its answer on
+   * the way to the product. The next request for the same product and
+   * resource delivers the registered allowance instead of spending
+   * another of the person's slots.
+   */
+  | { tag: "UndeliveredGrants"; value?: undefined };
 
 /**
  * Review shown before a product creates a ring-VRF proof (RFC 0004).
@@ -323,24 +507,23 @@ export type DevicePermissionStatus =
   | "NotApplicable";
 
 /**
- * Trusted kind of product executable attached to a TrUAPI connection.
- *
- * Mirrors the executable kinds a product manifest declares. The variants are
- * capability classes: a connection reaches an execution-gated service only
- * when its kind matches exactly, so `App` and `Widget` carry the same
- * capability and differ only in how the host presents them, and `Worker` is
- * the only kind that may serve the Chat modality.
+ * What the host did with a request to cover or uncover the expanded card.
  */
-export type ExecutableKind = "App" | "Widget" | "Worker";
-
-/**
- * What the host did with a request to show or hide the expanded card face.
- */
-export type ExpandedCardFaceOutcome =
+export type ExpandedCardCoverOutcome =
   | "Applied"
   | "NotPresented"
   | "UserMoving"
   | "Unsupported";
+
+/**
+ * What the host did with a request to turn the expanded card.
+ */
+export type ExpandedCardTurnOutcome =
+  | "Applied"
+  | "NotPresented"
+  | "UserMoving"
+  | "Unsupported"
+  | "NoBack";
 
 /**
  * The chains a host builds as V5 general transactions. A chain not listed is
@@ -352,6 +535,23 @@ export interface ExtensionVersionMap {
    */
   chains: Array<ChainExtensionVersion>;
 }
+
+/**
+ * Why an amount cannot go ahead.
+ */
+export type FundingAmountIssue =
+  /**
+   * A withdrawal of more than the user can spend.
+   */
+  | { tag: "NotEnoughBalance"; value?: undefined }
+  /**
+   * Below the smallest amount any provider takes.
+   */
+  | { tag: "BelowMinimum"; value: { min: bigint } }
+  /**
+   * Above the largest amount any provider takes.
+   */
+  | { tag: "AboveMaximum"; value: { max: bigint } };
 
 /**
  * How the user left the funding overlay.
@@ -384,9 +584,8 @@ export interface FundingPresentation {
 export interface FundingQuoteList {
   /**
    * The request this list answers, as `request_funding_quotes` returned
-   * it. Ids only grow, and a list can reach the host before the call that
-   * returns its id does, so a host shows a list only when its id is at
-   * least the latest it has seen, and drops the rest.
+   * it. The core keeps only the current request's list, so a list read
+   * back is always the one to show.
    */
   requestId: bigint;
 
@@ -407,6 +606,31 @@ export interface FundingQuoteList {
    * row keeps its answer until the provider answers again.
    */
   refreshAtMs: bigint;
+
+  /**
+   * The amount the list prices, in balance units, which `issue` is
+   * about.
+   */
+  amount: bigint;
+
+  /**
+   * Once every provider answered and none quoted, the reason they all
+   * gave. ``undefined`` while any is pending or quoted, or when they gave
+   * different reasons.
+   */
+  refusal?: FundingQuoteUnavailable;
+
+  /**
+   * Once every provider answered and none quoted, what their refusals
+   * say about the amount: the lowest minimum any showed, otherwise the
+   * highest maximum.
+   */
+  issue?: FundingAmountIssue;
+
+  /**
+   * Whether every provider answered: no row is pending.
+   */
+  complete: boolean;
 }
 
 /**
@@ -456,70 +680,105 @@ export type FundingQuoteUnavailable =
   | { tag: "Timeout"; value?: undefined };
 
 /**
- * One chain a host serves: a protocol chain role mapped to the concrete
- * chain of the host's configured environment.
+ * Why an Honour request is not submitted.
  */
-export interface HostChainEntry {
+export type HonourNotice =
   /**
-   * Protocol role this entry answers for.
+   * The user has a vote on the subject in this direction, or in either
+   * direction on a People runtime without `clear`.
    */
-  identifier: ChainIdentifier;
+  | { tag: "AlreadyVoted"; value?: undefined }
+  /**
+   * The user's vote on the subject is in the other direction and its point
+   * is frozen.
+   */
+  | { tag: "ChangeTooSoon"; value: { availableAt: bigint } }
+  /**
+   * Every point is frozen or used by a vote in progress.
+   */
+  | { tag: "NoPointAvailable"; value: { availableAt: bigint } }
+  /**
+   * The user has no vote on the subject to clear.
+   */
+  | { tag: "NotVoted"; value?: undefined }
+  /**
+   * The point with the vote is frozen.
+   */
+  | { tag: "ClearTooSoon"; value: { availableAt: bigint } }
+  /**
+   * A vote or clear on the subject or on its point, from another product
+   * or another call, has no final status yet.
+   */
+  | { tag: "InProgress"; value?: undefined }
+  /**
+   * The user is not a full person, so cannot vote.
+   */
+  | { tag: "NotEligible"; value?: undefined };
+
+/**
+ * Sheet the core shows for an Honour vote or clear, on the device with the
+ * personhood key.
+ */
+export interface HonourReview {
+  /**
+   * Product the vote or clear is requested from.
+   */
+  callingProductId: ProductId;
 
   /**
-   * Genesis hash identifying the chain in all chain-scoped calls.
+   * The subject, with its name as the host normalized it.
    */
-  genesisHash: Bytes32;
+  subject: HonourSubject;
+
+  /**
+   * What the request does.
+   */
+  action: HonourAction;
+
+  /**
+   * Whether the sheet requests confirmation or states why the request is
+   * not submitted.
+   */
+  sheet: HonourSheet;
 }
 
 /**
- * The chain set a host serves: its environment plus one entry per chain role.
+ * What an Honour sheet requests or states.
  */
-export interface HostChainSet {
+export type HonourSheet =
   /**
-   * Ecosystem the host is configured for, e.g. "polkadot", "paseo".
+   * Requests the user's confirmation.
    */
-  network: string;
-
+  | { tag: "Confirm"; value: { removal?: HonourVoteRemoval } }
   /**
-   * Chains this host serves, keyed by protocol role.
+   * States why the request is not submitted. The host shows one button,
+   * which acknowledges the notice and answers `true`. The product receives
+   * the reason only then, and `Declined` for any other answer.
    */
-  chains: Array<HostChainEntry>;
-}
+  | { tag: "Notice"; value: { reason: HonourNotice } };
 
 /**
- * Contact handles the core needs turned back into accounts, and the key they
- * were minted under.
- *
- * A handle is `BLAKE2b-256(key = handle_key, message = account)`, the account
- * being its 32 raw bytes. The host holds the accounts, so it is the one that
- * can match: hash each contact's account under `handle_key`, or keep that hash
- * as an indexed column for the session, and look the handles up.
+ * A vote of the user's that an Honour request removes. Times are seconds
+ * since the Unix epoch.
  */
-export interface HostContactLookup {
+export type HonourVoteRemoval =
   /**
-   * The key every handle here was minted under. Per session, and never
-   * given to a product.
+   * The vote on this subject, which the request changes in direction or
+   * clears.
    */
-  handleKey: Bytes32;
-
+  | {
+      tag: "SameSubject";
+      value: { direction: HonourDirection; voteTime: bigint };
+    }
   /**
-   * The handles to resolve, in the order the answer must follow.
+   * A vote on another subject, which a new vote removes to free its point.
+   * The chain stores only that subject's id, so the sheet cannot show its
+   * name.
    */
-  handles: Array<Bytes32>;
-}
-
-/**
- * The host's answer to a `HostContactLookup`.
- *
- * A named wrapper because the callback emitter cannot return a bare `Vec`.
- */
-export interface HostContactMatches {
-  /**
-   * One entry per requested handle, in order: the contact's account, or
-   * ``undefined`` when no current contact hashes to it.
-   */
-  accounts: Array<Bytes32 | undefined>;
-}
+  | {
+      tag: "OtherSubject";
+      value: { direction: HonourDirection; voteTime: bigint };
+    };
 
 /**
  * How a host's contact picker ended.
@@ -545,6 +804,21 @@ export type HostContactPick =
    * This host resolves contacts but cannot present a picker. The core
    * answers the product `Unsupported`, so it can tell "try again later"
    * apart from "this host will never pick".
+   */
+  | { tag: "Unsupported"; value?: undefined };
+
+/**
+ * The usernames a host lists for the game product.
+ */
+export type HostContactUsernames =
+  /**
+   * The dotNS usernames of the unblocked contacts the picker would offer,
+   * in host order, each the bare label with no top-level domain.
+   */
+  | { tag: "Listed"; value: { usernames: Array<string> } }
+  /**
+   * This host resolves contacts but does not list their usernames. The core
+   * answers the product `Unsupported`.
    */
   | { tag: "Unsupported"; value?: undefined };
 
@@ -580,6 +854,23 @@ export interface IdentityDisclosureReview {
    */
   productId: ProductId;
 }
+
+/**
+ * An image format the core passes on.
+ */
+export type ImageFormat = "Png" | "Jpeg" | "Webp" | "Gif";
+
+/**
+ * Where an image comes from.
+ */
+export type ImageReference =
+  /**
+   * A Bulletin blob.
+   */
+  {
+    tag: "Bulletin";
+    value: { cid: BulletinCid; declaredFormat?: ImageFormat };
+  };
 
 /**
  * Account a legacy-account request resolved to, so a host knows the signer
@@ -672,6 +963,9 @@ export type PermissionAuthorizationRequest =
   | { tag: "IdentityDisclosure"; value?: undefined }
   /**
    * Product-scoped permission to access another product's account context.
+   *
+   * One decision covers every executable of both products, so any executable
+   * id of either names the same decision.
    */
   | { tag: "AccountAccess"; value: { targetProductId: ProductId } }
   /**
@@ -699,6 +993,23 @@ export type PermissionAuthorizationStatus =
  * User decision including how long an authorization should last.
  */
 export type PermissionDecision = "AllowOnce" | "AllowAlways" | "Deny";
+
+/**
+ * How a product is shown: the name and icon its root manifest gives it.
+ */
+export interface ProductBrand {
+  /**
+   * The product's name, never blank.
+   */
+  displayName: string;
+
+  /**
+   * Its icon, for `load_image`. ``undefined`` when the manifest's icon has a CID
+   * that does not parse or a format other than `png` or `jpeg`, which
+   * costs the product its icon and nothing else.
+   */
+  icon?: ImageReference;
+}
 
 /**
  * Product identity attached to one product-facing TrUAPI connection.
@@ -774,14 +1085,15 @@ export interface SessionUiInfo {
   /**
    * X25519 public key of the wallet device that answered pairing. Hosts
    * running their own encrypted device-sync channel key it against this.
+   * ``undefined`` on a signing host, which has no paired wallet device.
    */
-  deviceEncPublicKey?: Bytes32;
+  peerDeviceEncPublicKey?: Bytes32;
 
   /**
    * Statement-store account id the paired wallet signs every session-channel
    * statement with. Whether it is scoped to the wallet device or to the
    * wallet identity is the wallet's choice, so hosts must not treat it as a
-   * device discriminator; use `Self::device_enc_public_key` for that.
+   * device discriminator; use `Self::peer_device_enc_public_key` for that.
    */
   peerStatementAccountId?: Bytes32;
 
@@ -792,6 +1104,16 @@ export interface SessionUiInfo {
    * login. Secret at `CoreAdmin::get_device_statement_key`.
    */
   deviceStatementAccountId?: Bytes32;
+
+  /**
+   * X25519 public key of this device, which the user's other devices and
+   * contacts encrypt to. A signing host's is its install-wide key; a pairing
+   * host's is the key it advertised next to
+   * `Self::device_statement_account_id`, which the wallet registered and
+   * announces, rotated per login. Secret at
+   * `CoreAdmin::get_device_encryption_key`.
+   */
+  deviceEncPublicKey?: Bytes32;
 
   /**
    * Short username from the dotNS identity record on Asset Hub.
@@ -974,7 +1296,15 @@ export type UserConfirmationReview =
   /**
    * Move items out of an NFT purse the product does not own.
    */
-  | { tag: "NftPurseDrain"; value: NftPurseDrainReview };
+  | { tag: "NftPurseDrain"; value: NftPurseDrainReview }
+  /**
+   * Cast or clear the user's Honour vote for the requesting product.
+   */
+  | { tag: "Honour"; value: HonourReview }
+  /**
+   * Content the core rendered.
+   */
+  | { tag: "Content"; value: ContentReview };
 
 /**
  * Review shown before a product asks to access another product account.
@@ -1019,6 +1349,17 @@ export const AuthState: S.Codec<AuthState> = S.lazy(
 );
 
 /**
+ * The CID transaction storage serves a preimage under, as a Bulletin node's `bitswap_v1_get`
+ * takes it: CIDv1, the `raw` codec and the blake2b-256 multihash of the content, which is the
+ * preimage key itself, in lower-case base32 with the multibase `b` prefix. Built from the
+ * preimage key, or parsed from that text. SCALE encodes the 32-byte digest.
+ */
+export const BulletinCid: S.Codec<BulletinCid> = S.lazy(
+  (): S.Codec<BulletinCid> =>
+    S.Struct({ digest: S.Bytes(32) }) as S.Codec<BulletinCid>,
+);
+
+/**
  * A chain the host builds as V5 general transactions, and the transaction
  * extension pipeline it uses there.
  */
@@ -1028,6 +1369,109 @@ export const ChainExtensionVersion: S.Codec<ChainExtensionVersion> = S.lazy(
       genesisHash: Bytes32,
       extensionVersion: S.u8,
     }) as S.Codec<ChainExtensionVersion>,
+);
+
+/**
+ * What a host did with one change to the messages of a room.
+ *
+ * It is the answer of the host, not an error, so a host returns it as it
+ * returns any other value: the web and native bridges turn each error that a
+ * callback throws into `HostFailure`. A host that does not serve feed updates
+ * answers `Unsupported`, and the product receives the `Unsupported` call
+ * error.
+ */
+export const ChatFeedOutcome: S.Codec<ChatFeedOutcome> = S.lazy(
+  (): S.Codec<ChatFeedOutcome> =>
+    S.TaggedUnion({
+      Applied: S._void,
+      Refused: S.Struct({ error: HostChatUpdateFeedError }) as S.Codec<{
+        error: HostChatUpdateFeedError;
+      }>,
+      Unsupported: S._void,
+    }),
+);
+
+/**
+ * What the host did with a change to a room: a metadata change, a preview or
+ * a delete.
+ *
+ * It is the answer of the host, not an error, so a host returns it as it
+ * returns any other value. A host that does not serve the request answers
+ * `Unsupported`, and the product receives the `Unsupported` call error. An
+ * error that the host returns reaches the product as `HostFailure`.
+ */
+export const ChatRoomChangeOutcome: S.Codec<ChatRoomChangeOutcome> = S.lazy(
+  (): S.Codec<ChatRoomChangeOutcome> => S.Status("Applied", "Unsupported"),
+);
+
+/**
+ * How the product takes part in one room, as the host keeps it.
+ *
+ * `ChatPlatform::chat_room` answers it, so the core reads the room and its
+ * configuration in one host call.
+ */
+export const ChatRoomState: S.Codec<ChatRoomState> = S.lazy(
+  (): S.Codec<ChatRoomState> =>
+    S.TaggedUnion({
+      Unknown: S._void,
+      Bot: S._void,
+      Hosted: S.Struct({ config: ChatRoomConfig }) as S.Codec<{
+        config: ChatRoomConfig;
+      }>,
+    }),
+);
+
+/**
+ * One part of a confirmation's details.
+ */
+export const ConfirmationBlock: S.Codec<ConfirmationBlock> = S.lazy(
+  (): S.Codec<ConfirmationBlock> => S.TaggedUnion({ Text: S.str }),
+);
+
+/**
+ * Who a confirmed request is authorized as.
+ */
+export const ConfirmationOrigin: S.Codec<ConfirmationOrigin> = S.lazy(
+  (): S.Codec<ConfirmationOrigin> =>
+    S.TaggedUnion({ ProductAccount: ProductAccountId }),
+);
+
+/**
+ * Product asking for a confirmation, as the prompt's header shows it.
+ */
+export const ConfirmationRequester: S.Codec<ConfirmationRequester> = S.lazy(
+  (): S.Codec<ConfirmationRequester> =>
+    S.Struct({
+      productId: ProductId,
+      brand: S.Option(ProductBrand),
+    }) as S.Codec<ConfirmationRequester>,
+);
+
+/**
+ * What a confirmation is about.
+ */
+export const ConfirmationTitle: S.Codec<ConfirmationTitle> = S.lazy(
+  (): S.Codec<ConfirmationTitle> =>
+    S.TaggedUnion({
+      Call: S.Struct({ palletName: S.str, callName: S.str }) as S.Codec<{
+        palletName: string;
+        callName: string;
+      }>,
+    }),
+);
+
+/**
+ * Review whose content the core renders in full. A host shows each part as
+ * given and answers approved or rejected; it decodes and looks up nothing.
+ */
+export const ContentReview: S.Codec<ContentReview> = S.lazy(
+  (): S.Codec<ContentReview> =>
+    S.Struct({
+      requester: ConfirmationRequester,
+      origin: ConfirmationOrigin,
+      title: ConfirmationTitle,
+      blocks: S.Vector(ConfirmationBlock),
+    }) as S.Codec<ContentReview>,
 );
 
 /**
@@ -1095,6 +1539,17 @@ export const CoreStorageKey: S.Codec<CoreStorageKey> = S.lazy(
         S.Struct({ productLabel: S.str }) as S.Codec<{ productLabel: string }>,
       ] as const,
       FundingSupport: [15, S._void] as const,
+      AppManifest: [
+        16,
+        S.Struct({ productLabel: S.str }) as S.Codec<{ productLabel: string }>,
+      ] as const,
+      StackRecord: [
+        17,
+        S.Struct({ stackId: S.str }) as S.Codec<{ stackId: string }>,
+      ] as const,
+      SessionTimes: [18, S._void] as const,
+      PendingSessionRotation: [19, S._void] as const,
+      UndeliveredGrants: [20, S._void] as const,
     }),
 );
 
@@ -1160,24 +1615,20 @@ export const DevicePermissionStatus: S.Codec<DevicePermissionStatus> = S.lazy(
 );
 
 /**
- * Trusted kind of product executable attached to a TrUAPI connection.
- *
- * Mirrors the executable kinds a product manifest declares. The variants are
- * capability classes: a connection reaches an execution-gated service only
- * when its kind matches exactly, so `App` and `Widget` carry the same
- * capability and differ only in how the host presents them, and `Worker` is
- * the only kind that may serve the Chat modality.
+ * What the host did with a request to cover or uncover the expanded card.
  */
-export const ExecutableKind: S.Codec<ExecutableKind> = S.lazy(
-  (): S.Codec<ExecutableKind> => S.Status("App", "Widget", "Worker"),
-);
+export const ExpandedCardCoverOutcome: S.Codec<ExpandedCardCoverOutcome> =
+  S.lazy(
+    (): S.Codec<ExpandedCardCoverOutcome> =>
+      S.Status("Applied", "NotPresented", "UserMoving", "Unsupported"),
+  );
 
 /**
- * What the host did with a request to show or hide the expanded card face.
+ * What the host did with a request to turn the expanded card.
  */
-export const ExpandedCardFaceOutcome: S.Codec<ExpandedCardFaceOutcome> = S.lazy(
-  (): S.Codec<ExpandedCardFaceOutcome> =>
-    S.Status("Applied", "NotPresented", "UserMoving", "Unsupported"),
+export const ExpandedCardTurnOutcome: S.Codec<ExpandedCardTurnOutcome> = S.lazy(
+  (): S.Codec<ExpandedCardTurnOutcome> =>
+    S.Status("Applied", "NotPresented", "UserMoving", "Unsupported", "NoBack"),
 );
 
 /**
@@ -1189,6 +1640,18 @@ export const ExtensionVersionMap: S.Codec<ExtensionVersionMap> = S.lazy(
     S.Struct({
       chains: S.Vector(ChainExtensionVersion),
     }) as S.Codec<ExtensionVersionMap>,
+);
+
+/**
+ * Why an amount cannot go ahead.
+ */
+export const FundingAmountIssue: S.Codec<FundingAmountIssue> = S.lazy(
+  (): S.Codec<FundingAmountIssue> =>
+    S.TaggedUnion({
+      NotEnoughBalance: S._void,
+      BelowMinimum: S.Struct({ min: S.u128 }) as S.Codec<{ min: bigint }>,
+      AboveMaximum: S.Struct({ max: S.u128 }) as S.Codec<{ max: bigint }>,
+    }),
 );
 
 /**
@@ -1220,6 +1683,10 @@ export const FundingQuoteList: S.Codec<FundingQuoteList> = S.lazy(
       rows: S.Vector(FundingQuoteRow),
       best: S.Option(ProductId),
       refreshAtMs: S.u64,
+      amount: S.u128,
+      refusal: S.Option(FundingQuoteUnavailable),
+      issue: S.Option(FundingAmountIssue),
+      complete: S.bool,
     }) as S.Codec<FundingQuoteList>,
 );
 
@@ -1264,55 +1731,72 @@ export const FundingQuoteUnavailable: S.Codec<FundingQuoteUnavailable> = S.lazy(
 );
 
 /**
- * One chain a host serves: a protocol chain role mapped to the concrete
- * chain of the host's configured environment.
+ * Why an Honour request is not submitted.
  */
-export const HostChainEntry: S.Codec<HostChainEntry> = S.lazy(
-  (): S.Codec<HostChainEntry> =>
-    S.Struct({
-      identifier: ChainIdentifier,
-      genesisHash: Bytes32,
-    }) as S.Codec<HostChainEntry>,
+export const HonourNotice: S.Codec<HonourNotice> = S.lazy(
+  (): S.Codec<HonourNotice> =>
+    S.TaggedUnion({
+      AlreadyVoted: S._void,
+      ChangeTooSoon: S.Struct({ availableAt: S.u64 }) as S.Codec<{
+        availableAt: bigint;
+      }>,
+      NoPointAvailable: S.Struct({ availableAt: S.u64 }) as S.Codec<{
+        availableAt: bigint;
+      }>,
+      NotVoted: S._void,
+      ClearTooSoon: S.Struct({ availableAt: S.u64 }) as S.Codec<{
+        availableAt: bigint;
+      }>,
+      InProgress: S._void,
+      NotEligible: S._void,
+    }),
 );
 
 /**
- * The chain set a host serves: its environment plus one entry per chain role.
+ * Sheet the core shows for an Honour vote or clear, on the device with the
+ * personhood key.
  */
-export const HostChainSet: S.Codec<HostChainSet> = S.lazy(
-  (): S.Codec<HostChainSet> =>
+export const HonourReview: S.Codec<HonourReview> = S.lazy(
+  (): S.Codec<HonourReview> =>
     S.Struct({
-      network: S.str,
-      chains: S.Vector(HostChainEntry),
-    }) as S.Codec<HostChainSet>,
+      callingProductId: ProductId,
+      subject: HonourSubject,
+      action: HonourAction,
+      sheet: HonourSheet,
+    }) as S.Codec<HonourReview>,
 );
 
 /**
- * Contact handles the core needs turned back into accounts, and the key they
- * were minted under.
- *
- * A handle is `BLAKE2b-256(key = handle_key, message = account)`, the account
- * being its 32 raw bytes. The host holds the accounts, so it is the one that
- * can match: hash each contact's account under `handle_key`, or keep that hash
- * as an indexed column for the session, and look the handles up.
+ * What an Honour sheet requests or states.
  */
-export const HostContactLookup: S.Codec<HostContactLookup> = S.lazy(
-  (): S.Codec<HostContactLookup> =>
-    S.Struct({
-      handleKey: Bytes32,
-      handles: S.Vector(Bytes32),
-    }) as S.Codec<HostContactLookup>,
+export const HonourSheet: S.Codec<HonourSheet> = S.lazy(
+  (): S.Codec<HonourSheet> =>
+    S.TaggedUnion({
+      Confirm: S.Struct({ removal: S.Option(HonourVoteRemoval) }) as S.Codec<{
+        removal?: HonourVoteRemoval;
+      }>,
+      Notice: S.Struct({ reason: HonourNotice }) as S.Codec<{
+        reason: HonourNotice;
+      }>,
+    }),
 );
 
 /**
- * The host's answer to a `HostContactLookup`.
- *
- * A named wrapper because the callback emitter cannot return a bare `Vec`.
+ * A vote of the user's that an Honour request removes. Times are seconds
+ * since the Unix epoch.
  */
-export const HostContactMatches: S.Codec<HostContactMatches> = S.lazy(
-  (): S.Codec<HostContactMatches> =>
-    S.Struct({
-      accounts: S.Vector(S.Option(Bytes32)),
-    }) as S.Codec<HostContactMatches>,
+export const HonourVoteRemoval: S.Codec<HonourVoteRemoval> = S.lazy(
+  (): S.Codec<HonourVoteRemoval> =>
+    S.TaggedUnion({
+      SameSubject: S.Struct({
+        direction: HonourDirection,
+        voteTime: S.u64,
+      }) as S.Codec<{ direction: HonourDirection; voteTime: bigint }>,
+      OtherSubject: S.Struct({
+        direction: HonourDirection,
+        voteTime: S.u64,
+      }) as S.Codec<{ direction: HonourDirection; voteTime: bigint }>,
+    }),
 );
 
 /**
@@ -1324,6 +1808,19 @@ export const HostContactPick: S.Codec<HostContactPick> = S.lazy(
       Picked: S.Struct({ account: Bytes32 }) as S.Codec<{ account: Bytes32 }>,
       Dismissed: S._void,
       NoContacts: S._void,
+      Unsupported: S._void,
+    }),
+);
+
+/**
+ * The usernames a host lists for the game product.
+ */
+export const HostContactUsernames: S.Codec<HostContactUsernames> = S.lazy(
+  (): S.Codec<HostContactUsernames> =>
+    S.TaggedUnion({
+      Listed: S.Struct({ usernames: S.Vector(S.str) }) as S.Codec<{
+        usernames: Array<string>;
+      }>,
       Unsupported: S._void,
     }),
 );
@@ -1352,6 +1849,26 @@ export const IdentityDisclosureReview: S.Codec<IdentityDisclosureReview> =
     (): S.Codec<IdentityDisclosureReview> =>
       S.Struct({ productId: ProductId }) as S.Codec<IdentityDisclosureReview>,
   );
+
+/**
+ * An image format the core passes on.
+ */
+export const ImageFormat: S.Codec<ImageFormat> = S.lazy(
+  (): S.Codec<ImageFormat> => S.Status("Png", "Jpeg", "Webp", "Gif"),
+);
+
+/**
+ * Where an image comes from.
+ */
+export const ImageReference: S.Codec<ImageReference> = S.lazy(
+  (): S.Codec<ImageReference> =>
+    S.TaggedUnion({
+      Bulletin: S.Struct({
+        cid: BulletinCid,
+        declaredFormat: S.Option(ImageFormat),
+      }) as S.Codec<{ cid: BulletinCid; declaredFormat?: ImageFormat }>,
+    }),
+);
 
 /**
  * Account a legacy-account request resolved to, so a host knows the signer
@@ -1444,6 +1961,17 @@ export const PermissionDecision: S.Codec<PermissionDecision> = S.lazy(
 );
 
 /**
+ * How a product is shown: the name and icon its root manifest gives it.
+ */
+export const ProductBrand: S.Codec<ProductBrand> = S.lazy(
+  (): S.Codec<ProductBrand> =>
+    S.Struct({
+      displayName: S.str,
+      icon: S.Option(ImageReference),
+    }) as S.Codec<ProductBrand>,
+);
+
+/**
  * Product identity attached to one product-facing TrUAPI connection.
  *
  * A host may create multiple product runtimes from the same long-lived host
@@ -1490,9 +2018,10 @@ export const SessionUiInfo: S.Codec<SessionUiInfo> = S.lazy(
       publicKey: Bytes32,
       identityAccountId: S.Option(Bytes32),
       chatPublicKey: S.Option(Bytes32),
-      deviceEncPublicKey: S.Option(Bytes32),
+      peerDeviceEncPublicKey: S.Option(Bytes32),
       peerStatementAccountId: S.Option(Bytes32),
       deviceStatementAccountId: S.Option(Bytes32),
+      deviceEncPublicKey: S.Option(Bytes32),
       liteUsername: S.Option(S.str),
       fullUsername: S.Option(S.str),
     }) as S.Codec<SessionUiInfo>,
@@ -1612,6 +2141,8 @@ export const UserConfirmationReview: S.Codec<UserConfirmationReview> = S.lazy(
       SignVrf: [10, SignVrfReview] as const,
       ProductSubtree: [11, ProductSubtreeReview] as const,
       NftPurseDrain: [12, NftPurseDrainReview] as const,
+      Honour: [13, HonourReview] as const,
+      Content: [14, ContentReview] as const,
     }),
 );
 
@@ -1675,14 +2206,23 @@ export interface ChainProvider {
  * storage and UI. Optional: a host that omits it leaves Chat requests
  * answered `Unsupported`. See `OptionalPlatform`.
  *
- * The core bounds and screens the product-supplied fields it forwards. Ids,
- * names and icons on `create_chat_room`, `register_chat_bot`,
- * `post_chat_message` and `set_chat_room_footer` are NFC-normalized and rejected for control and
- * bidi characters. Message bodies are bounded and screened but pass through
- * byte-for-byte, keeping line breaks and tabs, so a product reads back the
- * bytes it sent. Counts and byte budgets are enforced, and any URL a host may
- * fetch or open is restricted to `https` or an inline raster image and
- * delivered as the parser resolved it.
+ * The core bounds and screens the product-supplied fields it forwards. Ids and
+ * names on `register_chat_bot`, `post_chat_message`, `set_chat_room_footer` and a
+ * v1 `create_chat_room` are NFC-normalized and rejected for control and bidi
+ * characters. The icons of `register_chat_bot` and a v1 `create_chat_room` are
+ * trimmed and rejected for the same characters, without NFC. A v2
+ * `create_chat_room` keeps the room id source as the product wrote it and refuses
+ * one that NFC or trimming would change; its name is trimmed and has the rules of
+ * a display name without NFC, so it keeps the characters the product wrote.
+ * Message bodies are bounded and screened but pass through byte-for-byte, keeping
+ * line breaks and tabs, so a product reads back the bytes it sent. Counts and byte
+ * budgets are enforced, and any URL a host may fetch or open is restricted to
+ * `https` or an inline raster image and delivered as the parser resolved it. The
+ * one exception is the node of a HOP media item: it must be one of the HOP nodes
+ * the stack lists, exactly as the stack writes it, and reaches the host unchanged.
+ * The icon of a v2 `create_chat_room`, the icon of the room metadata and an image
+ * badge are an
+ * `ImageSource` that `validate_chat_image` accepted, never a URL to fetch.
  *
  * The core screens a URL's shape, not its reachability. `https://127.0.0.1`,
  * `https://[::1]`, a private range and `https://169.254.169.254` (the cloud
@@ -1698,12 +2238,37 @@ export interface ChainProvider {
  */
 export interface ChatPlatform {
   /**
-   * Create or resolve a product-scoped native chat room.
+   * Create or resolve a product-scoped native chat room. `room_id` is the id
+   * that the core derived from the product and `request.room_id_source`, or,
+   * for a product built against the earlier client, the id that the product
+   * gave. The host stores the room under this id, and every later call names
+   * the room with it.
+   *
+   * A room id is unique only among the rooms of one product, so the host
+   * keeps each room under the product and the id. A product built against
+   * the earlier client chooses its room ids freely. The host never changes a
+   * room that the product does not host: a room of another product with the
+   * same id, or a room that the product takes part in as a bot.
+   *
+   * The icon is an image that `validate_chat_image` accepted, or ``undefined``
+   * for no icon. The icon of a product built against the earlier client is
+   * an inline PNG, JPEG or WebP image or ``undefined``: its `https` URL, GIF or
+   * AVIF icon has no image source, so its room has no icon.
+   *
+   * In the same step the host keeps `request.config` for the room, across
+   * restarts, for a new room and for a room that exists: the configuration
+   * replaces the one the host keeps, and `Self::chat_room` answers it. A
+   * change of `product_source` discards the stored messages or the cached
+   * pages of the room, and its preview. A host that cannot keep a
+   * configuration other than the default answers `UnsupportedConfig` for it,
+   * before it creates or changes anything. A request from a product built
+   * against the earlier client carries the default configuration.
    */
   createChatRoom(
     product: ProductContext,
+    roomId: string,
     request: HostChatCreateRoomRequest,
-  ): Promise<HostChatCreateRoomResponse>;
+  ): Promise<ChatRoomRegistrationStatus>;
 
   /**
    * Register or resolve a product-scoped native chat bot. Host-owned in the
@@ -1740,6 +2305,79 @@ export interface ChatPlatform {
   subscribeChatRooms(
     product: ProductContext,
   ): AsyncIterable<Result<HostChatListSubscribeItem, GenericError>>;
+
+  /**
+   * How the product takes part in one room, read one time.
+   *
+   * The core calls it once before each change to a room: to check that the
+   * product hosts the room, and to read whether the host stores its
+   * messages. The host looks the room up among the rooms of the product
+   * only. A host that cannot read its rooms returns an error, not
+   * `ChatRoomState::Unknown`.
+   */
+  chatRoom(product: ProductContext, roomId: string): Promise<ChatRoomState>;
+
+  /**
+   * Replace the name, description, icon and empty-room text of a room.
+   *
+   * The icon change keeps, removes or replaces the icon. If a Rust
+   * host does not implement this method, it answers `Unsupported`, and so
+   * does the product's request.
+   */
+  setChatRoomMetadata?(
+    product: ProductContext,
+    request: HostChatSetRoomMetadataRequest,
+  ): Promise<ChatRoomChangeOutcome>;
+
+  /**
+   * Replace how a room shows in the chat list.
+   *
+   * If a Rust host does not implement this method, it answers
+   * `Unsupported`, and so does the product's request.
+   */
+  setChatRoomPreview?(
+    product: ProductContext,
+    request: HostChatSetRoomPreviewRequest,
+  ): Promise<ChatRoomChangeOutcome>;
+
+  /**
+   * Delete a room with its messages, cache and declarations, and close its
+   * screen.
+   *
+   * The core calls it for every room except one that the product takes
+   * part in as a bot, so a room that does not exist is not an error. The
+   * core has not checked that the product created the room, so the host
+   * deletes only a room that the product hosts, and does nothing for any
+   * other id. If a Rust host does not implement this method, it answers
+   * `Unsupported`.
+   */
+  deleteChatRoom?(
+    product: ProductContext,
+    request: HostChatDeleteRoomRequest,
+  ): Promise<ChatRoomChangeOutcome>;
+
+  /**
+   * Apply one change to the messages of a room.
+   *
+   * With `persist` the host stores the change, because it keeps the
+   * messages of the room. Without it the host applies the change only to an
+   * open room screen and the chat list preview. The host answers the
+   * outcome `Applied`, or `Refused` with the error that names why it did
+   * not apply the change. It answers an error only for a failure of its
+   * own, which the product receives as `HostFailure`. If a Rust host does
+   * not implement this method, it answers `Unsupported`.
+   *
+   * The core decides `persist` from the room it read just before this call.
+   * A product that changes the `product_source` of a room with
+   * `create_chat_room` while it sends updates to that room can have an
+   * update applied with the configuration the room had before. Only that
+   * product's own room is affected.
+   */
+  updateChatFeed?(
+    product: ProductContext,
+    request: HostChatUpdateFeedRequest,
+    persist: boolean,
+  ): Promise<ChatFeedOutcome>;
 }
 
 /**
@@ -1749,29 +2387,19 @@ export interface ChatPlatform {
  * Optional, and listed on `OptionalPlatform` as `ChatPlatform` is.
  *
  * The host owns the UI and the list. It draws the names, so nothing it renders
- * reaches the product, and the list never crosses to the core either: the core
- * asks only about the handles a transaction names. A host omits contacts the
- * user has blocked, from the picker and from lookups alike.
+ * reaches the product, and the accounts on the list never cross to the core.
+ * Usernames cross only through `Self::contact_usernames`, for the game
+ * product. A host omits contacts the user has blocked, from the picker and
+ * from usernames alike.
  */
 export interface ContactsPlatform {
-  /**
-   * Resolve `lookup.handles` to the contacts they name.
-   *
-   * The one method a host has to write. Answer one entry per handle, in
-   * order, with ``undefined`` for a handle no current contact hashes to — a
-   * removed or blocked contact, or a handle a product made up. The core
-   * re-hashes every account returned and refuses one that does not match
-   * its handle, so a wrong answer is caught rather than trusted.
-   */
-  contacts(lookup: HostContactLookup): Promise<HostContactMatches>;
-
   /**
    * Present the contact picker on behalf of `product` and return the user's
    * choice.
    *
-   * Defaults to `HostContactPick::Unsupported`, so a Rust host that
-   * implements `Self::contacts` alone still compiles and its products get
-   * a truthful answer rather than a dismissal they would retry forever.
+   * Defaults to `HostContactPick::Unsupported`, so a Rust host that serves
+   * no picker still compiles and its products get a truthful answer rather
+   * than a dismissal they would retry forever.
    *
    * A JS host reaches the same answer by another route: the generated
    * surface types this method optional, but a capability group counts as
@@ -1786,6 +2414,19 @@ export interface ContactsPlatform {
    * `HostContactPick::NoContacts` instead of drawing an empty overlay.
    */
   pickContact?(product: ProductContext): Promise<HostContactPick>;
+
+  /**
+   * List the dotNS usernames of the unblocked contacts the picker would
+   * offer.
+   *
+   * The core calls this only for the game product, so a host does not
+   * check `product` itself: it says who is asking and is not a filter.
+   * Answer from the contacts the host already holds, without a prompt.
+   * Defaults to `HostContactUsernames::Unsupported`, so a host that lists
+   * nothing gives its products a truthful answer. A JS host passes it with
+   * the other two contacts callbacks, or the whole group counts as absent.
+   */
+  contactUsernames?(product: ProductContext): Promise<HostContactUsernames>;
 }
 
 /**
@@ -1864,13 +2505,20 @@ export interface CoreAdmin {
   getDeviceStatementKey(): Promise<Uint8Array | undefined>;
 
   /**
-   * Read this device's X25519 encryption secret, for hosts that run device
-   * sync against the peer's `SessionUiInfo::device_enc_public_key`.
+   * Read this device's X25519 encryption secret, for hosts that encrypt
+   * their own chat and device-sync traffic.
    *
-   * Generated and persisted on first read, so the returned key is stable for
-   * the install and matches the public key peers were told to address.
+   * The key behind `SessionUiInfo::device_enc_public_key`: decrypting with
+   * anything else misses what contacts send. The account holder decides
+   * which key that is. A signing host serves its install-wide key,
+   * generated and persisted on first read. A pairing host serves the key
+   * the wallet registered for it at pairing, ``undefined`` before pairing and
+   * rotated per login like `Self::get_device_statement_key`.
+   *
+   * Deliberately not on `SessionUiInfo`, for the reason given on
+   * `Self::get_session_chat_identity_key`.
    */
-  getDeviceEncryptionKey(): Promise<Bytes32>;
+  getDeviceEncryptionKey(): Promise<Bytes32 | undefined>;
 
   /**
    * Read `product_id`'s hard-subtree public key, so a host can name the
@@ -1899,6 +2547,12 @@ export interface CoreAdmin {
 
 /**
  * Host-private persistence for core-owned state.
+ *
+ * Apart from `CoreStorageKey::StackRecord`, the keys do not name the
+ * stack, so a host that can run more than one stack keeps a separate store
+ * for each, chosen by the stack's pointer before it starts the core. The same
+ * holds for `ProductStorage`, the encrypted store and a native host's core
+ * database directory.
  *
  * Clearing product-indexed slots is the host's job. The core drops the ones
  * it is holding when a session ends, but a product it never opened this run
@@ -1930,7 +2584,7 @@ export interface CoreStorage {
 }
 
 /**
- * Host control of the card face drawn above an opened card's Widget.
+ * Host control of the card face drawn under an opened card's Widget.
  *
  * Carried per connection on `ConnectionAdapters`, because the host owns one
  * drawer per product execution. A connection without one tells products
@@ -1938,9 +2592,14 @@ export interface CoreStorage {
  */
 export interface ExpandedCardHost {
   /**
-   * Show (`true`) or hide (`false`) the face above the calling Widget.
+   * Cover (`true`) or uncover (`false`) the card under the calling Widget.
    */
-  setExpandedCardFaceShown(shown: boolean): Promise<ExpandedCardFaceOutcome>;
+  setExpandedCardCovered(covered: boolean): Promise<ExpandedCardCoverOutcome>;
+
+  /**
+   * Turn the card above the calling Widget so `side` is up.
+   */
+  turnExpandedCard(side: PocketCardSide): Promise<ExpandedCardTurnOutcome>;
 }
 
 /**
@@ -1966,12 +2625,6 @@ export interface Features {
   featureSupported(
     request: HostFeatureSupportedRequest,
   ): Promise<HostFeatureSupportedResponse>;
-
-  /**
-   * Enumerate the chains this host serves (RFC 0026). The core resolves
-   * `get_chain_info` requests against the returned set.
-   */
-  supportedChains(): Promise<HostChainSet>;
 }
 
 /**
@@ -1982,7 +2635,9 @@ export interface Features {
 export interface FundingPlatform {
   /**
    * Show the funding overlay for a session that `product` opened, or the
-   * host itself when `product` is ``undefined``.
+   * host itself when `product` is ``undefined``. A cancel while the overlay is up
+   * drops this call, and the host takes the overlay down when it is
+   * dropped.
    */
   presentFunding(
     product: ProductContext | undefined,
@@ -1990,10 +2645,22 @@ export interface FundingPlatform {
   ): Promise<FundingPresentOutcome>;
 
   /**
+   * `provider` asked to show a screen for session `intent`. The core
+   * holds it until the host calls `open_provider_frame(intent)`, which
+   * the host does at once while the user looks at the session, or once
+   * the user taps a notice that the provider wants to show something.
+   * A worker never puts a screen in front of the user on its own.
+   */
+  providerFrameRequested(provider: ProductContext, intent: string): void;
+
+  /**
    * Show `target` for `provider`'s session `intent` in a frame the host
-   * owns, and answer once it closes. A page is an https URL the core has
-   * checked: the host shows its origin, and closes the frame with
-   * `Returned` when the page reaches its return URL.
+   * owns, and answer once it closes. Called only once the host opened the
+   * request `Self::provider_frame_requested` announced. A page is an
+   * https URL the core has checked: the host shows its origin, and closes
+   * the frame with `Returned` when the page reaches its return URL. The
+   * core closes the frame itself, through `Self::close_provider_frame`,
+   * once the session's payment moved.
    */
   presentProviderFrame(
     provider: ProductContext,
@@ -2008,12 +2675,6 @@ export interface FundingPlatform {
    * open for it.
    */
   closeProviderFrame(provider: ProductContext, intent: string): void;
-
-  /**
-   * Whether `provider` ships an App, so an App route of its can be shown.
-   * A provider without one shows only external pages.
-   */
-  providerHasApp?(provider: ProductContext): Promise<boolean>;
 
   /**
    * The country the user is likely in, as an ISO 3166-1 alpha-2 code, for
@@ -2036,9 +2697,12 @@ export interface FundingPlatform {
   /**
    * Observe the quote list the host requested, for the provider list:
    * again whenever a provider answers, and each time the core asks every
-   * provider again.
+   * provider again. ``undefined`` once a selection on another route withdrew it.
    */
-  fundingQuotesChanged?(intent: string, quotes: FundingQuoteList): void;
+  fundingQuotesChanged?(
+    intent: string,
+    quotes: FundingQuoteList | undefined,
+  ): void;
 }
 
 /**
@@ -2047,24 +2711,30 @@ export interface FundingPlatform {
  * See `OptionalPlatform`.
  *
  * The core serves only the game product and refuses a start that is not in
- * the future before it calls here; it asks for no per-product consent. The
- * host asks the OS for what the reminder needs, rings an alarm where the OS
- * allows one and delivers an ordinary notification otherwise, and may add the
- * game to the user's calendar. A host keeps one reminder per product: a
- * schedule replaces the reminder the same product already holds and leaves
- * other products' reminders alone. The host keeps each reminder across app
- * kill and device reboot and drops it once its game has started.
+ * the future before it calls here. It asks for no per-product consent. The
+ * host asks the OS, on every schedule, for the permission that delivers the
+ * reminder on that device and then for the calendar, and adds the game to the
+ * calendar whatever the lead time. When the OS refuses either, the host fails
+ * the schedule with a reason that names the refusal and drops the reminder
+ * the product held, so it holds none for that product. A host keeps one
+ * reminder per product: a schedule replaces the reminder the same product
+ * already holds and leaves other products' reminders alone. The host keeps
+ * each reminder across app kill and device reboot and drops it once its game
+ * has started.
  */
 export interface GamePlatform {
   /**
    * Hold `starts_at` (Unix milliseconds, UTC) as the product's reminder,
-   * replacing any it holds. An error, including an OS that allows neither
-   * alarms nor notifications, reaches the product as a host failure.
+   * replacing any it holds, and answer what the OS said about each
+   * permission the host consulted.
+   *
+   * An error, including a refused calendar or a refused reminder
+   * permission, reaches the product as a host failure carrying its reason.
    */
   scheduleGameReminder(
     product: ProductContext,
     startsAt: bigint,
-  ): Promise<void>;
+  ): Promise<HostRemindNextGameResponse>;
 
   /**
    * Drop the product's reminder. Idempotent: dropping none succeeds.
@@ -2274,34 +2944,6 @@ export interface PreimageHost {
 }
 
 /**
- * Host store for a product's pending operations, which the host uses to keep
- * the product's worker runtime alive. Reached only through the `Worker`
- * protocol trait, so non-worker products never call these.
- */
-export interface ProductOperations {
-  /**
-   * Record a pending operation. `label` is a host log and UI hint, empty
-   * when the product gave none.
-   *
-   * The returned id must be unique among this product's open operations.
-   * The core keys the worker reference an operation holds by that id, so an
-   * id already open for the product records nothing the second time, and
-   * ending it once drops the demand both were holding. Ids may repeat
-   * across products, and may be reused once an operation has ended.
-   */
-  beginOperation(
-    product: ProductContext,
-    label: string,
-  ): Promise<HostWorkerBeginOperationResponse>;
-
-  /**
-   * Remove a pending operation. Idempotent: an unknown or already-ended id
-   * returns `Ok`, so a retry after an ambiguous failure is safe.
-   */
-  endOperation(product: ProductContext, id: number): Promise<void>;
-}
-
-/**
  * Product-scoped key-value storage.
  *
  * The core namespaces product keys before calling this trait, and the key
@@ -2335,6 +2977,18 @@ export interface ProductStorage {
    * Clear a value at a key.
    */
   clear(key: string): Promise<void>;
+
+  /**
+   * Remove every value `product_id` owns. Idempotent.
+   *
+   * The core calls this when it clears the product's state. A host that
+   * keeps one shared store removes every key starting with
+   * `ProductStorageKey::owner_prefix`; a host that separates storage by
+   * product drops that product's store. Values another product wrote stay.
+   * Every subscription to a removed key then sees it empty, as after
+   * `Self::clear`.
+   */
+  clearProduct(productId: ProductId): Promise<void>;
 
   /**
    * Emit `key`'s current value, then each later change from any of the
@@ -2457,7 +3111,6 @@ export interface HostCallbacks {
   theme: ThemeHost;
   locale: LocaleHost;
   preimage: PreimageHost;
-  productOperations: ProductOperations;
   chat?: ChatPlatform;
   contacts?: ContactsPlatform;
   game?: GamePlatform;
@@ -2480,7 +3133,6 @@ export interface RequiredHostCallbacks {
   theme: Required<ThemeHost>;
   locale: Required<LocaleHost>;
   preimage: Required<PreimageHost>;
-  productOperations: Required<ProductOperations>;
   chat?: Required<ChatPlatform>;
   contacts?: Required<ContactsPlatform>;
   game?: Required<GamePlatform>;

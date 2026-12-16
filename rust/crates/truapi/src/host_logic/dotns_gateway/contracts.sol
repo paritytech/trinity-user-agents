@@ -21,6 +21,18 @@ interface DotnsPopController {
 	/// Returns a paginated slice of a user's pending claims in queue order.
 	function pendingClaims(address user, uint256 offset, uint256 limit)
 		external view returns (PendingClaim[]);
+	/// Most expired or emptied entries one gateway call clears from the front of a
+	/// reservation queue.
+	function MAX_QUEUE_STEPS_PER_CALL() external view returns (uint256);
+	/// Returns the window, in seconds, after which a reservation-queue entry lapses.
+	function reservationDuration() external view returns (uint64 duration);
+	/// Returns the queue metadata (`head`, `tail`) for `labelhash`.
+	function reservationMeta(bytes32 labelhash) external view returns (uint64 head, uint64 tail);
+	/// Returns the queue entry at `index` for `labelhash`.
+	function reservationEntry(bytes32 labelhash, uint64 index)
+		external view returns (address entryOwner, uint64 joinedAt);
+	/// Permissionlessly removes expired entries from the head of a reservation queue.
+	function expireReservation(string label) external;
 }
 
 /// Non-upgradeable shim that translates a substrate Root-origin dispatch into
@@ -41,6 +53,17 @@ interface ProtocolRegistry {
 	function get(bytes32 key) external view returns (address);
 	/// Returns the network's TLD suffix, including the leading dot (e.g. `.dot`).
 	function tld() external view returns (string);
+	/// Returns the dotNS release the deployment declares (`2.0.1`), or the empty
+	/// string when it declares none.
+	function protocolVersion() external view returns (string);
+}
+
+/// Governance whitelist that grants names to accounts.
+///
+/// [`DotnsNameWhitelist.sol`](https://github.com/paritytech/dotns/blob/v2.0.1/contracts/whitelist/DotnsNameWhitelist.sol)
+interface NameWhitelist {
+	/// Returns the account holding a live grant on the name at `node`, or zero.
+	function granteeOfNode(bytes32 node) external view returns (address);
 }
 
 /// Factory for the two per-user dotNS store types, sharing one factory
@@ -78,6 +101,8 @@ interface DotnsRegistry {
 	function recordExists(bytes32 node) external view returns (bool);
 	/// Returns the resolver of a node, or zero when the node does not resolve.
 	function resolver(bytes32 node) external view returns (address);
+	/// Returns the owner of a node.
+	function owner(bytes32 node) external view returns (address);
 }
 
 /// Implements `IDotnsContentResolver` interface with content hash, text
@@ -87,4 +112,6 @@ interface DotnsRegistry {
 interface ContentResolver {
 	/// Returns a text record for a node.
 	function text(bytes32 node, string key) external view returns (string);
+	/// Sets a text record for a node.
+	function setText(bytes32 node, string key, string value) external;
 }

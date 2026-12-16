@@ -18,6 +18,10 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.interactors.RealAddCo
 import io.paritytech.polkadotapp.feature_chats_impl.domain.interactors.RealChatListInteractor
 import io.paritytech.polkadotapp.feature_chats_impl.domain.sessions.signer.ContactChatSigners
 import io.paritytech.polkadotapp.feature_chats_impl.domain.sessions.signer.RealContactChatSigners
+import io.paritytech.polkadotapp.feature_chats_impl.domain.shareToChat.RealShareToChatInteractor
+import io.paritytech.polkadotapp.feature_chats_impl.domain.shareToChat.ShareToChatInteractor
+import io.paritytech.polkadotapp.feature_chats_impl.domain.usecase.GetChatPeerContactDataUseCase
+import io.paritytech.polkadotapp.feature_chats_impl.domain.usecase.RealGetChatPeerContactDataUseCase
 import io.paritytech.polkadotapp.feature_chats_impl.domain.usecase.RealWaitForChatExistsUseCase
 import io.paritytech.polkadotapp.feature_chats_impl.domain.usecase.WaitForChatExistsUseCase
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.search.scan.ContactAddressScanContentParser
@@ -36,6 +40,9 @@ interface ChatsFeatureModule {
     fun bindAddContactInteractor(impl: RealAddContactInteractor): AddContactInteractor
 
     @Binds
+    fun bindShareToChatInteractor(impl: RealShareToChatInteractor): ShareToChatInteractor
+
+    @Binds
     fun bindWaitForChatExistsUseCase(impl: RealWaitForChatExistsUseCase): WaitForChatExistsUseCase
 
     @Binds
@@ -47,6 +54,9 @@ interface ChatsFeatureModule {
 
     @Binds
     fun bindContactChatSigners(impl: RealContactChatSigners): ContactChatSigners
+
+    @Binds
+    fun bindGetChatPeerContactDataUseCase(impl: RealGetChatPeerContactDataUseCase): GetChatPeerContactDataUseCase
 
     @Multibinds
     fun customChatHeaderRenderers(): Map<String, CustomChatHeaderRenderer>

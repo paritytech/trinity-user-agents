@@ -32,14 +32,18 @@ extension VoucherMapper: CoreDataMapperProtocol {
                 Voucher.Recycler(
                     index: UInt32(entity.recyclerIndex),
                     membersCount: UInt32(max(0, entity.recyclerMembers)),
-                    enteredAt: entity.enteredAt
+                    enteredAt: entity.enteredAt,
+                    unloadedCount: entity.recyclerUnloaded.map { UInt32(clamping: $0.int64Value) }
                 )
             } else {
                 nil
             }
 
+        // Raw 3 wins over the ring columns an unloaded write leaves in place for a retraction.
         let state: Voucher.OnChainState =
-            if entity.onChainState == 1 {
+            if entity.onChainState == 3 {
+                .unloaded
+            } else if entity.onChainState == 1 {
                 .onboarding
             } else if entity.onChainState == 2, let recycler {
                 .inRecycler(recycler)
@@ -77,6 +81,7 @@ extension VoucherMapper: CoreDataMapperProtocol {
         entity.recyclerIndex = model.recycler.flatMap { Int64($0.index) } ?? -1
         entity.recyclerMembers = model.recycler.map { Int64($0.membersCount) } ?? 0
         entity.enteredAt = model.recycler?.enteredAt
+        entity.recyclerUnloaded = model.recycler?.unloadedCount.map { NSNumber(value: Int64($0)) }
         entity.publicKey = model.publicKey.toHex()
         entity.recyclerFungibility = Int16(model.recyclerFungibility)
         entity.maxRecyclerFungibility = Int16(model.maxRecyclerFungibility)
@@ -86,6 +91,7 @@ extension VoucherMapper: CoreDataMapperProtocol {
             case .unlocated: 0
             case .onboarding: 1
             case .inRecycler: 2
+            case .unloaded: 3
             }
     }
 }

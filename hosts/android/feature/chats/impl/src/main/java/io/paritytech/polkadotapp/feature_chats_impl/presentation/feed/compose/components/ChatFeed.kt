@@ -52,6 +52,7 @@ import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.compose.co
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.compose.components.separators.NewMessagesSeparator
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.ChatMessagesState
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.utils.LocalChatFooterHeight
+import io.paritytech.polkadotapp.feature_chats_impl.presentation.mediaViewer.compose.chatMediaFeedViewport
 import kotlinx.coroutines.flow.Flow
 import kotlin.math.abs
 
@@ -115,7 +116,9 @@ internal fun ChatFeed(
         modifier = Modifier.fillMaxSize()
     ) {
         LazyColumn(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .chatMediaFeedViewport(),
             contentPadding = PaddingValues(
                 top = PolkadotTheme.spacings.mediumIncreased,
                 bottom = PolkadotTheme.spacings.mediumIncreased + footerHeight

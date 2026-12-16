@@ -15,6 +15,7 @@ import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.OneShotEventChannel
 import io.paritytech.polkadotapp.common.utils.collectionIndexOrNull
 import io.paritytech.polkadotapp.common.utils.combineToPair
+import io.paritytech.polkadotapp.common.utils.combineToTriple
 import io.paritytech.polkadotapp.common.utils.flowOf
 import io.paritytech.polkadotapp.common.utils.launchUnit
 import io.paritytech.polkadotapp.common.utils.logFailure
@@ -50,10 +51,13 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.error.asChatRequestEr
 import io.paritytech.polkadotapp.feature_chats_impl.domain.interactors.ChatFeedInteractor
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatUserInputState
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.InitiateCallResult
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.isPeerLeft
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.error.BusyInAnotherChatPresentationError
+import io.paritytech.polkadotapp.feature_chats_impl.presentation.error.PeerLeftChatPresentationError
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.error.toPresentationError
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.draft.ChatDraftController
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.mappers.ChatMessageUiMapper
+import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.mappers.toChatInputUiState
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.ChatInputUiState
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.ChatMenuState
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.ChatMenuType
@@ -62,29 +66,33 @@ import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.Cha
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.ChatSendMessageInputState
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.InputMessageRelation
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.MessagePopUpSelection
-import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.clearRelation
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.isNotNone
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.sendableMessageState
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.sendableMessageText
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.toUi
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.utils.AttachmentExecutor
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.utils.AttachmentResult
+import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.asReclaimHandedOffCoinsError
 import io.paritytech.polkadotapp.feature_wallet_api.presentation.enterAmount.SendEnterAmountPayload
 import io.paritytech.polkadotapp.feature_wallet_api.presentation.enterAmount.TransferMethodPayload
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.runningFold
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.update
@@ -136,8 +144,16 @@ class ChatFeedViewModel @Inject constructor(
 
     private val revealedUpTo = MutableStateFlow<Timestamp?>(null)
 
+    private val chatInputStateType = interactor.subscribeUserInputState(openChatRequest)
+        .distinctUntilChanged()
+        .shareInBackground()
+
+    private val keepsLastContent = chatInputStateType
+        .map { it is ChatUserInputState.AcceptChatRequest || it is ChatUserInputState.ChatRequestCancelled }
+        .distinctUntilChanged()
+
     private val gatedDomainMessages = combine(
-        interactor.subscribeMessages(chatId),
+        interactor.subscribeMessages(chatId).withLastContentKept(keepsLastContent) { it.isNotEmpty() },
         animatesMessageReveal,
         revealedUpTo,
     ) { domainMessages, animates, revealed ->
@@ -154,21 +170,35 @@ class ChatFeedViewModel @Inject constructor(
         .distinctUntilChanged()
         .stateInBackground(initialValue = false)
 
+    private val reclaimRequestedMessageIds = MutableStateFlow<Set<ChatMessageId>>(emptySet())
+
     private val messages = combine(
-        combineToPair(
+        combineToTriple(
             gatedDomainMessages.map { it.visibleMessages },
-            callStateTracker.observeActiveCall().map { state -> state?.takeIf { it.chatId == chatId } }
+            callStateTracker.observeActiveCall().map { state -> state?.takeIf { it.chatId == chatId } },
+            chatInputStateType
         ),
-        reactions,
+        combineToPair(reactions, interactor.subscribePeerSeenOrder(chatId)),
         originDisplayResolver,
-        revisions,
+        combineToPair(revisions, reclaimRequestedMessageIds),
         customMessageRenderers
-    ) { (messages, activeCall), reactions, originDisplayResolver, revisionsMap, customMessageRenderers ->
-        messageUiMapper.map(messages, originDisplayResolver, reactions, revisionsMap, customMessageRenderers, activeCall)
+    ) { (messages, activeCall, userInputState), (reactions, peerSeenOrder), originDisplayResolver, (revisionsMap, reclaimRequestedIds), customMessageRenderers ->
+        messageUiMapper.map(
+            messages,
+            originDisplayResolver,
+            reactions,
+            revisionsMap,
+            peerSeenOrder,
+            reclaimRequestedIds,
+            customMessageRenderers,
+            activeCall,
+            userInputState
+        )
     }.shareInBackground()
 
     override val chatDisplay = interactor.observeChatDisplay(openChatRequest)
-        .mapResult { it.toUi() }
+        .withLastContentKept(keepsLastContent) { it.isSuccess }
+        .mapResult { it.toUi(forceFresh = true) }
         .withLoading()
         .stateInBackground(initialValue = LoadingState.Loading)
 
@@ -178,10 +208,6 @@ class ChatFeedViewModel @Inject constructor(
 
     override val config = interactor.getChatConfig(openChatRequest)
         .stateInBackground(initialValue = ChatConfig.Default)
-
-    private val chatInputStateType = interactor.subscribeUserInputState(openChatRequest)
-        .distinctUntilChanged()
-        .shareInBackground()
 
     override val menuRenderer = flowOf {
         interactor.getMenuRendererForChat(chatId)
@@ -277,6 +303,7 @@ class ChatFeedViewModel @Inject constructor(
         markNonDisplayableMessagesAsRead()
         draftController.start()
         jumpToTargetMessageIfNeeded()
+        closeScreenWhenChatRemoved()
     }
 
     override fun onCleared() {
@@ -372,7 +399,10 @@ class ChatFeedViewModel @Inject constructor(
                 ChatUserInputState.UnblockUser,
                 ChatUserInputState.IdentitySigningConsentRequired,
                 ChatUserInputState.Nothing,
+                is ChatUserInputState.ExtensionCard,
                 ChatUserInputState.PeerLeft,
+                ChatUserInputState.ChatRequestCancelled,
+                ChatUserInputState.ChatRemoved,
                 ChatUserInputState.UserDeclinedChatRequest,
                 ChatUserInputState.WaitChatRequestApproval -> {
                     Timber.w("Unexpected chat input state received: $inputType")
@@ -404,7 +434,6 @@ class ChatFeedViewModel @Inject constructor(
 
     override fun onLeaveChatConfirm() = launchUnit {
         interactor.leaveChat(chatId)
-            .onSuccess { router.back() }
             .onFailure { showPresentationError(UnexpectedPresentationError(it)) }
     }
 
@@ -527,7 +556,18 @@ class ChatFeedViewModel @Inject constructor(
             is MessageAction.DismissActionMenu -> {
                 messagePopupSection.update { null }
             }
+
+            is MessageAction.ReclaimPayment -> reclaimPayment(action.message.id)
         }
+    }
+
+    private fun reclaimPayment(messageId: ChatMessageId) = launchUnit {
+        reclaimRequestedMessageIds.update { it + messageId }
+
+        interactor.reclaimPayment(chatId, messageId)
+            .onFailure { showPresentationError(it.asReclaimHandedOffCoinsError().toPresentationError()) }
+
+        reclaimRequestedMessageIds.update { it - messageId }
     }
 
     override fun onAcceptChatRequest() = launchUnit {
@@ -543,16 +583,37 @@ class ChatFeedViewModel @Inject constructor(
     }
 
     override fun onDeclineChatRequest() = launchUnit {
+        val username = chatDisplay.awaitLoaded().username
+        menuState.update { it.copy(isVisible = true, type = ChatMenuType.DeclineRequestConfirmation(username)) }
+    }
+
+    override fun onDeclineChatRequestConfirm() = launchUnit {
+        val menu = menuState.value
+        if (!menu.isVisible || menu.type !is ChatMenuType.DeclineRequestConfirmation) return@launchUnit
+        onCloseMenu()
+
         val contactAccountId = chatId.contactOrNull()?.contactAccountId ?: return@launchUnit
 
         chatRequestAnswerProgress.value = ChatRequestAnswerProgress.Declining
 
         interactor.declineIncomingRequest(contactAccountId)
-            .onSuccess { router.back() }
             .onFailure {
                 chatRequestAnswerProgress.value = ChatRequestAnswerProgress.None
                 showPresentationError(it.asChatRequestError().toPresentationError())
             }
+    }
+
+    override fun onCancelChatRequestClick() = launchUnit {
+        val username = chatDisplay.awaitLoaded().username
+        menuState.update { it.copy(isVisible = true, type = ChatMenuType.CancelRequestConfirmation(username)) }
+    }
+
+    override fun onCancelChatRequestConfirm() = launchUnit {
+        val contactAccountId = chatId.contactOrNull()?.contactAccountId ?: return@launchUnit
+
+        menuState.update { it.copy(isVisible = false) }
+        interactor.cancelOutgoingRequest(contactAccountId)
+            .onFailure { showPresentationError(UnexpectedPresentationError(it)) }
     }
 
     override fun onAttachClick() = launchUnit {
@@ -562,6 +623,11 @@ class ChatFeedViewModel @Inject constructor(
         attachmentExecutor.execute()
             .onSuccess { attachmentResult ->
                 if (attachmentResult == null) return@onSuccess
+
+                if (chatInputStateType.first().isPeerLeft()) {
+                    showPresentationError(PeerLeftChatPresentationError(chatDisplay.awaitLoaded().username))
+                    return@onSuccess
+                }
 
                 val inputState = messageInputState.value
                 val text = inputState.inputMessage.trim().takeIf { it.isNotEmpty() }
@@ -734,30 +800,11 @@ class ChatFeedViewModel @Inject constructor(
         }
     }
 
-    private fun ChatUserInputState.toChatInputUiState(
-        messageInputState: ChatSendMessageInputState,
-        answerProgress: ChatRequestAnswerProgress
-    ): ChatInputUiState {
-        return when (this) {
-            is ChatUserInputState.AcceptChatRequest -> ChatInputUiState.AcceptChatRequest(answerProgress)
-            is ChatUserInputState.Nothing, ChatUserInputState.UserDeclinedChatRequest -> ChatInputUiState.Hidden
-            is ChatUserInputState.PeerLeft -> ChatInputUiState.PeerLeft
-            is ChatUserInputState.UnblockUser -> ChatInputUiState.UnblockUser
-            is ChatUserInputState.IdentitySigningConsentRequired -> ChatInputUiState.IdentitySigningConsent
-            is ChatUserInputState.WaitChatRequestApproval -> ChatInputUiState.WaitChatRequestApproval
-            is ChatUserInputState.SendChatRequest -> {
-                ChatInputUiState.SendMessage(messageInputState.clearRelation(), isChatRequest = true)
-            }
-
-            is ChatUserInputState.SendMessage -> {
-                ChatInputUiState.SendMessage(
-                    messageState = messageInputState,
-                    isChatRequest = false,
-                    showPayButton = paymentState is ChatUserInputState.SendMessage.Payment.Available,
-                    showAttachButton = attachmentsSupported
-                )
-            }
-        }
+    private fun closeScreenWhenChatRemoved() {
+        chatInputStateType
+            .filter { it is ChatUserInputState.ChatRemoved }
+            .onEach { router.back() }
+            .launchIn(this)
     }
 
     private fun markNonDisplayableMessagesAsRead() = launchUnit {
@@ -772,13 +819,23 @@ class ChatFeedViewModel @Inject constructor(
             }
             .launchIn(this)
     }
+}
 
-    private fun MutableStateFlow<ChatSendMessageInputState>.clear() {
-        update { ChatSendMessageInputState() }
-    }
+private fun MutableStateFlow<ChatSendMessageInputState>.clear() {
+    update { ChatSendMessageInputState() }
+}
 
-    private fun MutableStateFlow<ChatSendMessageInputState>.updateInput(message: String) {
-        update { it.copy(inputMessage = message.take(MAX_CHAT_MESSAGE_LENGTH)) }
+private fun MutableStateFlow<ChatSendMessageInputState>.updateInput(message: String) {
+    update { it.copy(inputMessage = message.take(MAX_CHAT_MESSAGE_LENGTH)) }
+}
+
+private fun <T> Flow<T>.withLastContentKept(keepsLastContent: Flow<Boolean>, hasContent: (T) -> Boolean): Flow<T> {
+    val withLastContent = runningFold<T, Pair<T, T>?>(null) { previous, value ->
+        value to (if (hasContent(value)) value else previous?.second ?: value)
+    }.filterNotNull()
+
+    return combine(withLastContent, keepsLastContent) { (latest, lastWithContent), keeps ->
+        if (keeps) lastWithContent else latest
     }
 }
 

@@ -1,20 +1,13 @@
 use super::*;
-use crate::test_support::{ScriptedProvider, extract_id, notification_sender, wait_for_sent};
-use futures::stream;
+use crate::test_support::{
+	ANSWER_WAIT, HeardAnswers, ScriptedProvider, extract_id, finish, notification_sender,
+	wait_for_sent,
+};
+use core::time::Duration;
+use futures::pin_mut;
 use parity_scale_codec::Encode;
 use parking_lot::{Condvar, Mutex as ParkingMutex};
 use std::sync::atomic::{AtomicUsize, Ordering};
-
-fn spawner_for_tests() -> Spawner {
-	#[cfg(not(target_arch = "wasm32"))]
-	{
-		crate::subscription::thread_per_subscription_spawner()
-	}
-	#[cfg(target_arch = "wasm32")]
-	{
-		Arc::new(futures::executor::block_on)
-	}
-}
 
 /// A stop the node acknowledges.
 const STOPPED: &str = r#""result":null"#;
@@ -56,82 +49,6 @@ fn stop(runtime: &ChainRuntime, genesis: &[u8], operation_id: &str) -> Result<()
 	))
 }
 
-#[test]
-fn chain_head_best_hash_prefers_best_block_after_initialization() {
-	let mut follow = stream::iter(vec![
-		RemoteChainHeadFollowItem::Initialized {
-			finalized_block_hashes: vec![vec![0x01]],
-			finalized_block_runtime: None,
-		},
-		RemoteChainHeadFollowItem::BestBlockChanged { best_block_hash: vec![0x02] },
-	])
-	.boxed();
-
-	let hash = futures::executor::block_on(wait_for_chain_head_best_hash(
-		&mut follow,
-		"test chain",
-		Duration::from_secs(10),
-		Duration::from_secs(2),
-	))
-	.expect("best hash should resolve");
-
-	assert_eq!(hash, vec![0x02]);
-}
-
-#[test]
-fn chain_head_best_hash_timeout_falls_back_to_finalized_not_new_block() {
-	let mut follow = stream::iter(vec![
-		RemoteChainHeadFollowItem::Initialized {
-			finalized_block_hashes: vec![vec![0x01]],
-			finalized_block_runtime: None,
-		},
-		RemoteChainHeadFollowItem::NewBlock {
-			block_hash: vec![0x03],
-			parent_block_hash: vec![0x01],
-			new_runtime: None,
-		},
-	])
-	.chain(stream::pending())
-	.boxed();
-
-	let hash = futures::executor::block_on(wait_for_chain_head_best_hash(
-		&mut follow,
-		"test chain",
-		Duration::from_secs(10),
-		Duration::from_millis(1),
-	))
-	.expect("best hash should fall back to finalized hash");
-
-	assert_eq!(hash, vec![0x01]);
-}
-
-#[test]
-fn chain_head_best_hash_errors_on_stop_before_best_block() {
-	let mut follow = stream::iter(vec![
-		RemoteChainHeadFollowItem::Initialized {
-			finalized_block_hashes: vec![vec![0x01]],
-			finalized_block_runtime: None,
-		},
-		RemoteChainHeadFollowItem::NewBlock {
-			block_hash: vec![0x03],
-			parent_block_hash: vec![0x01],
-			new_runtime: None,
-		},
-		RemoteChainHeadFollowItem::Stop,
-	])
-	.boxed();
-
-	let err = futures::executor::block_on(wait_for_chain_head_best_hash(
-		&mut follow,
-		"test chain",
-		Duration::from_secs(10),
-		Duration::from_secs(2),
-	))
-	.expect_err("follow stop should be terminal before best block");
-
-	assert_eq!(err, "test chain follow stopped before best block");
-}
-
 #[derive(Default)]
 struct UnavailableChainProvider;
 
@@ -149,9 +66,8 @@ impl RuntimeChainProvider for UnavailableChainProvider {
 fn unavailable_provider_surfaces_failure() {
 	let provider = Arc::new(UnavailableChainProvider);
 	let result = futures::executor::block_on(provider.connect(vec![0u8; 32]));
-	let err = match result {
-		Ok(_) => panic!("expected failure"),
-		Err(err) => err,
+	let Err(err) = result else {
+		panic!("expected failure");
 	};
 	assert_eq!(err.kind(), RuntimeFailureKind::Unavailable);
 	assert_eq!(err.method(), "remote_chain_connect");
@@ -169,7 +85,7 @@ fn header_request_reuses_existing_follow() {
 			None
 		}
 	}));
-	let runtime = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let runtime = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let _follow_stream = runtime.remote_chain_head_follow(
 		"local-follow".to_string(),
 		RemoteChainHeadFollowRequest { genesis_hash: vec![0u8; 32], with_runtime: false },
@@ -214,7 +130,7 @@ fn header_waits_for_a_just_created_follow() {
 	}));
 	let gate = Arc::new((ParkingMutex::new(false), Condvar::new()));
 	let spawner_gate = gate.clone();
-	let spawner: Spawner = Arc::new(move |future| {
+	let spawner = Spawner::with_test_scheduler(move |future| {
 		let task_gate = spawner_gate.clone();
 		std::thread::spawn(move || {
 			let (released, ready) = &*task_gate;
@@ -260,8 +176,8 @@ fn header_waits_for_a_just_created_follow() {
 		*released.lock() = true;
 		ready.notify_all();
 	}
-	assert!(
-		matches!(early, Err(std::sync::mpsc::RecvTimeoutError::Timeout)),
+	std::assert_matches!(
+		early, Err(std::sync::mpsc::RecvTimeoutError::Timeout),
 		"the follow-bound request overtook setup: {early:?}",
 	);
 
@@ -288,7 +204,7 @@ fn header_request_binds_product_follow_alias_to_transport_follow() {
 			None
 		}
 	}));
-	let runtime = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let runtime = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let _follow_stream = runtime.remote_chain_head_follow(
 		"transport-request-id".to_string(),
 		RemoteChainHeadFollowRequest { genesis_hash: vec![0u8; 32], with_runtime: true },
@@ -332,7 +248,7 @@ fn opening_a_second_follow_keeps_an_established_alias_working() {
 			None
 		}
 	}));
-	let runtime = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let runtime = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let follow_request =
 		|| RemoteChainHeadFollowRequest { genesis_hash: vec![0u8; 32], with_runtime: false };
 	let header_request = |follow_subscription_id: &str| RemoteChainHeadHeaderRequest {
@@ -383,7 +299,7 @@ fn opening_a_second_follow_keeps_an_established_alias_working() {
 #[test]
 fn pending_follow_aliases_are_product_scoped_and_ambiguous_aliases_fail_closed() {
 	let provider = Arc::new(ScriptedProvider::new(|_| None));
-	let runtime = ChainRuntime::new(provider, spawner_for_tests());
+	let runtime = ChainRuntime::new(provider, Spawner::for_test());
 	let genesis_hash = vec![0u8; 32];
 
 	runtime.register_follow_intent(&genesis_hash, "c1:request-first");
@@ -413,7 +329,7 @@ fn pending_follow_aliases_are_product_scoped_and_ambiguous_aliases_fail_closed()
 fn transaction_stop_uses_host_handle_and_accepts_finished_provider_operation() {
 	let provider =
 		broadcast_provider(r#""error":{"code":-32602,"message":"Invalid operation id"}"#);
-	let runtime = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let runtime = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let genesis = vec![0x11; 32];
 
 	let local_id = broadcast(&runtime, &genesis);
@@ -435,7 +351,7 @@ fn transaction_stop_uses_host_handle_and_accepts_finished_provider_operation() {
 
 #[test]
 fn transaction_operations_evict_oldest_beyond_cap() {
-	let runtime = ChainRuntime::new(broadcast_provider(STOPPED), spawner_for_tests());
+	let runtime = ChainRuntime::new(broadcast_provider(STOPPED), Spawner::for_test());
 	let genesis = vec![0x11; 32];
 
 	let first_id = broadcast(&runtime, &genesis);
@@ -459,7 +375,7 @@ fn unpin_uses_typed_subxt_method_for_each_hash() {
 			None
 		}
 	}));
-	let runtime = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let runtime = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let _follow_stream = runtime.remote_chain_head_follow(
 		"local-follow".to_string(),
 		RemoteChainHeadFollowRequest { genesis_hash: vec![0u8; 32], with_runtime: false },
@@ -519,7 +435,7 @@ fn header_request_rejects_unknown_follow_id_without_opening_follow() {
 			None
 		}
 	}));
-	let runtime = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let runtime = ChainRuntime::new(provider.clone(), Spawner::for_test());
 
 	let err = futures::executor::block_on(runtime.remote_chain_head_header(
 		RemoteChainHeadHeaderRequest {
@@ -569,7 +485,7 @@ fn concurrent_connection_for_shares_one_connect() {
 			}
 		}),
 	});
-	let runtime = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let runtime = ChainRuntime::new(provider.clone(), Spawner::for_test());
 
 	let (first, second) = futures::executor::block_on(futures::future::join(
 		runtime.remote_chain_spec_chain_name(vec![0u8; 32]),
@@ -587,7 +503,7 @@ fn concurrent_connection_for_shares_one_connect() {
 #[test]
 fn subxt_connection_pins_configured_genesis_and_is_cached() {
 	let provider = Arc::new(ScriptedProvider::new(|_| None));
-	let runtime = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let runtime = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let genesis = vec![0xab; 32];
 
 	let connection =
@@ -632,7 +548,7 @@ fn subxt_connection_pins_configured_genesis_and_is_cached() {
 #[test]
 fn subxt_connection_invalidated_when_backend_driver_exits() {
 	let provider = Arc::new(ScriptedProvider::new(|_| None));
-	let runtime = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let runtime = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let genesis = vec![0xab; 32];
 
 	let connection =
@@ -667,7 +583,7 @@ fn each_scope_gets_its_own_connection_to_the_same_chain() {
 			.contains("chainSpec_v1_chainName")
 			.then(|| format!(r#"{{"jsonrpc":"2.0","id":"{id}","result":"Polkadot"}}"#))
 	}));
-	let core = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let core = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let genesis = vec![0xab; 32];
 
 	let first = core.for_product(1);
@@ -689,7 +605,7 @@ fn each_scope_gets_its_own_connection_to_the_same_chain() {
 #[test]
 fn the_same_product_reuses_its_connection() {
 	let provider = Arc::new(ScriptedProvider::new(|_| None));
-	let core = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let core = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let genesis = vec![0xab; 32];
 
 	futures::executor::block_on(core.for_product(7).connection_for("scope_test", &genesis))
@@ -716,7 +632,7 @@ fn a_products_follows_do_not_consume_another_scopes_budget() {
 			.contains("chainHead_v1_follow")
 			.then(|| format!(r#"{{"jsonrpc":"2.0","id":"{id}","result":"REMOTE-{id}"}}"#))
 	}));
-	let core = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let core = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let genesis = vec![0xab; 32];
 
 	let busy = core.for_product(1);
@@ -785,7 +701,7 @@ fn a_products_follows_do_not_consume_another_scopes_budget() {
 #[test]
 fn a_scope_releases_its_connections_when_it_ends() {
 	let provider = Arc::new(ScriptedProvider::new(|_| None));
-	let core = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let core = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let genesis = vec![0xab; 32];
 	let other_chain = vec![0xcd; 32];
 
@@ -846,7 +762,7 @@ fn releasing_a_scope_with_a_live_follow_closes_the_socket() {
 			.contains("chainHead_v1_follow")
 			.then(|| format!(r#"{{"jsonrpc":"2.0","id":"{id}","result":"REMOTE-FOLLOW"}}"#))
 	}));
-	let core = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let core = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let product = core.for_product(1);
 
 	// Hold the stream, so nothing tears the follow down on our behalf.
@@ -904,7 +820,7 @@ fn a_connect_in_flight_cannot_resurrect_a_released_scope() {
 
 	let gate = Arc::new((ParkingMutex::new(false), Condvar::new()));
 	let provider = Arc::new(ParkedProvider { gate: gate.clone() });
-	let core = ChainRuntime::new(provider, spawner_for_tests());
+	let core = ChainRuntime::new(provider, Spawner::for_test());
 	let product = core.for_product(1);
 	let genesis = vec![0xab; 32];
 
@@ -972,7 +888,7 @@ fn a_connect_in_flight_cannot_resurrect_a_released_scope() {
 #[test]
 fn releasing_a_product_drops_only_its_own_follow_intents() {
 	let provider = Arc::new(ScriptedProvider::new(|_| None));
-	let core = ChainRuntime::new(provider, spawner_for_tests());
+	let core = ChainRuntime::new(provider, Spawner::for_test());
 	let genesis = vec![0xab; 32];
 	let first = core.for_product(1);
 	let second = core.for_product(2);
@@ -996,7 +912,7 @@ fn releasing_a_product_drops_only_its_own_follow_intents() {
 #[test]
 fn a_product_cannot_resolve_another_products_follow() {
 	let provider = Arc::new(ScriptedProvider::new(|_| None));
-	let core = ChainRuntime::new(provider, spawner_for_tests());
+	let core = ChainRuntime::new(provider, Spawner::for_test());
 	let genesis = vec![0xab; 32];
 	let first = core.for_product(1);
 	let second = core.for_product(2);
@@ -1015,7 +931,7 @@ fn a_product_cannot_resolve_another_products_follow() {
 #[test]
 fn a_product_cannot_stop_another_products_transaction() {
 	let provider = broadcast_provider(STOPPED);
-	let core = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let core = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let genesis = vec![0x11; 32];
 	let owner = core.for_product(1);
 	let other = core.for_product(2);
@@ -1040,7 +956,7 @@ fn a_product_cannot_stop_another_products_transaction() {
 
 #[test]
 fn the_transaction_cap_applies_per_product() {
-	let core = ChainRuntime::new(broadcast_provider(STOPPED), spawner_for_tests());
+	let core = ChainRuntime::new(broadcast_provider(STOPPED), Spawner::for_test());
 	let genesis = vec![0x11; 32];
 	let quiet = core.for_product(1);
 	let flooding = core.for_product(2);
@@ -1055,7 +971,7 @@ fn the_transaction_cap_applies_per_product() {
 
 #[test]
 fn releasing_a_product_forgets_its_transactions() {
-	let core = ChainRuntime::new(broadcast_provider(STOPPED), spawner_for_tests());
+	let core = ChainRuntime::new(broadcast_provider(STOPPED), Spawner::for_test());
 	let genesis = vec![0x11; 32];
 	let product = core.for_product(1);
 	broadcast(&product, &genesis);
@@ -1072,7 +988,7 @@ fn releasing_a_product_forgets_its_transactions() {
 /// same entries and hide a missing release gate.
 #[test]
 fn a_call_finishing_after_release_leaves_nothing_behind() {
-	let inert: Spawner = Arc::new(|_task| {});
+	let inert = Spawner::with_test_scheduler(|_task| {});
 	let core = ChainRuntime::new(broadcast_provider(STOPPED), inert);
 	let genesis = vec![0x11; 32];
 	let product = core.for_product(1);
@@ -1099,13 +1015,13 @@ fn a_call_finishing_after_release_leaves_nothing_behind() {
 
 #[test]
 fn releasing_a_product_sweeps_only_its_own_follow_starts() {
-	let core = ChainRuntime::new(broadcast_provider(STOPPED), spawner_for_tests());
+	let core = ChainRuntime::new(broadcast_provider(STOPPED), Spawner::for_test());
 	let genesis = vec![0xab; 32];
 	let first = core.for_product(1);
 	let second = core.for_product(2);
 	for (runtime, follow_id) in [(&first, "c1:request"), (&second, "c2:request")] {
 		runtime.register_follow_intent(&genesis, follow_id);
-		let started: LocalFollowStart = futures::future::ready(Ok(())).boxed().shared();
+		let started: LocalFollowStart = core::future::ready(Ok(())).boxed().shared();
 		core.follow_starts
 			.lock()
 			.insert((genesis.clone(), follow_id.to_owned()), started);
@@ -1126,7 +1042,7 @@ fn releasing_a_product_sweeps_only_its_own_follow_starts() {
 #[test]
 fn releasing_one_product_does_not_touch_another() {
 	let provider = Arc::new(ScriptedProvider::new(|_| None));
-	let core = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let core = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let genesis = vec![0xab; 32];
 
 	let first = core.for_product(1);
@@ -1154,7 +1070,7 @@ fn releasing_one_product_does_not_touch_another() {
 fn a_queued_follow_cannot_open_a_connection_after_product_release() {
 	let queued = Arc::new(Mutex::new(Vec::<BoxFuture<'static, ()>>::new()));
 	let queue = queued.clone();
-	let spawner: Spawner = Arc::new(move |task| queue.lock().unwrap().push(task));
+	let spawner = Spawner::with_test_scheduler(move |task| queue.lock().unwrap().push(task));
 	let provider = Arc::new(ScriptedProvider::new(|_| None));
 	let core = ChainRuntime::new(provider, spawner);
 	let product = core.for_product(1);
@@ -1200,7 +1116,7 @@ fn a_failed_connection_can_be_retried() {
 		attempted: AtomicBool::new(false),
 		inner: ScriptedProvider::new(|_| None),
 	});
-	let runtime = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let runtime = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let genesis = vec![0xab; 32];
 	let failed = futures::executor::block_on(runtime.connection_for("retry", &genesis)).map(|_| ());
 	let retried =
@@ -1214,7 +1130,7 @@ fn a_failed_connection_can_be_retried() {
 #[test]
 fn closed_products_do_not_accumulate_in_the_connection_registry() {
 	let provider = Arc::new(ScriptedProvider::new(|_| None));
-	let core = ChainRuntime::new(provider, spawner_for_tests());
+	let core = ChainRuntime::new(provider, Spawner::for_test());
 	for instance in 1..=1_000 {
 		core.for_product(instance).release_scope();
 	}
@@ -1225,11 +1141,9 @@ fn closed_products_do_not_accumulate_in_the_connection_registry() {
 #[test]
 fn unknown_genesis_chain_spec_propagates_failure() {
 	let provider = Arc::new(UnavailableChainProvider);
-	let runtime = ChainRuntime::new(provider, spawner_for_tests());
-	let err = match futures::executor::block_on(runtime.remote_chain_spec_chain_name(vec![0u8; 32]))
-	{
-		Ok(_) => panic!("expected failure"),
-		Err(err) => err,
+	let runtime = ChainRuntime::new(provider, Spawner::for_test());
+	let Err(err) = futures::executor::block_on(runtime.remote_chain_spec_chain_name(vec![0u8; 32])) else {
+		panic!("expected failure");
 	};
 	assert_eq!(err.kind(), RuntimeFailureKind::Unavailable);
 	assert_eq!(err.method(), "remote_chain_spec_chain_name");
@@ -1242,12 +1156,10 @@ fn unknown_genesis_chain_spec_propagates_failure() {
 fn dropped_connection_keeps_the_transport_reason() {
 	let provider = Arc::new(ScriptedProvider::new(|_| None));
 	provider.sender.lock().unwrap().take();
-	let runtime = ChainRuntime::new(provider, spawner_for_tests());
-	let err =
-		match futures::executor::block_on(runtime.remote_chain_spec_genesis_hash(vec![0u8; 32])) {
-			Ok(_) => panic!("expected failure"),
-			Err(err) => err,
-		};
+	let runtime = ChainRuntime::new(provider, Spawner::for_test());
+	let Err(err) = futures::executor::block_on(runtime.remote_chain_spec_genesis_hash(vec![0u8; 32])) else {
+		panic!("expected failure");
+	};
 	assert_eq!(err.kind(), RuntimeFailureKind::Unavailable);
 	assert!(
 		err.reason()
@@ -1278,11 +1190,9 @@ fn json_rpc_error_becomes_host_failure() {
 			r#"{{"jsonrpc":"2.0","id":"{id}","error":{{"code":-32601,"message":"method not found"}}}}"#
 		))
 	}));
-	let runtime = ChainRuntime::new(provider, spawner_for_tests());
-	let err = match futures::executor::block_on(runtime.remote_chain_spec_chain_name(vec![0u8; 32]))
-	{
-		Ok(_) => panic!("expected failure"),
-		Err(err) => err,
+	let runtime = ChainRuntime::new(provider, Spawner::for_test());
+	let Err(err) = futures::executor::block_on(runtime.remote_chain_spec_chain_name(vec![0u8; 32])) else {
+		panic!("expected failure");
 	};
 	assert_eq!(err.kind(), RuntimeFailureKind::HostFailure);
 	assert!(err.reason().contains("method not found"), "unexpected reason: {}", err.reason());
@@ -1298,7 +1208,7 @@ fn a_closed_transport_names_its_cause_on_the_call_and_the_follow() {
 			.contains("chainHead_v1_follow")
 			.then(|| format!(r#"{{"jsonrpc":"2.0","id":"{id}","result":"REMOTE-FOLLOW"}}"#))
 	}));
-	let runtime = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let runtime = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let mut follow = runtime.remote_chain_head_follow(
 		"local-follow".to_string(),
 		RemoteChainHeadFollowRequest { genesis_hash: vec![0u8; 32], with_runtime: false },
@@ -1309,10 +1219,10 @@ fn a_closed_transport_names_its_cause_on_the_call_and_the_follow() {
 				.to_string(),
 		)
 		.unwrap();
-	assert!(matches!(
+	std::assert_matches!(
 		futures::executor::block_on(follow.next()),
 		Some(Ok(RemoteChainHeadFollowItem::Initialized { .. }))
-	));
+	);
 	let storage_runtime = runtime.clone();
 	let storage = std::thread::spawn(move || {
 		futures::executor::block_on(storage_runtime.remote_chain_head_storage(
@@ -1364,7 +1274,7 @@ fn follow_event_initialized_translates_to_v01_item() {
 			None
 		}
 	}));
-	let runtime = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let runtime = ChainRuntime::new(provider.clone(), Spawner::for_test());
 
 	let mut stream = runtime.remote_chain_head_follow(
 		"local-follow".to_string(),
@@ -1406,7 +1316,7 @@ fn follow_event_initialized_translates_to_v01_item() {
 		},
 		other => panic!("expected Initialized, got {other:?}"),
 	}
-	assert!(matches!(items[1], Ok(RemoteChainHeadFollowItem::Stop)));
+	std::assert_matches!(items[1], Ok(RemoteChainHeadFollowItem::Stop));
 }
 
 /// A follow whose setup never reaches the chain must end with that
@@ -1414,7 +1324,7 @@ fn follow_event_initialized_translates_to_v01_item() {
 /// reads as a subscription that simply had nothing more to say.
 #[test]
 fn follow_setup_failure_ends_the_stream_with_the_failure() {
-	let runtime = ChainRuntime::new(Arc::new(UnavailableChainProvider), spawner_for_tests());
+	let runtime = ChainRuntime::new(Arc::new(UnavailableChainProvider), Spawner::for_test());
 
 	let mut stream = runtime.remote_chain_head_follow(
 		"local-follow".to_string(),
@@ -1443,7 +1353,7 @@ fn an_unreadable_follow_event_interrupts_the_stream_after_earlier_items() {
 			None
 		}
 	}));
-	let runtime = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let runtime = ChainRuntime::new(provider.clone(), Spawner::for_test());
 
 	let mut stream = runtime.remote_chain_head_follow(
 		"local-follow".to_string(),
@@ -1462,10 +1372,10 @@ fn an_unreadable_follow_event_interrupts_the_stream_after_earlier_items() {
             .to_string(),
     ).unwrap();
 
-	assert!(matches!(
+	std::assert_matches!(
 		futures::executor::block_on(stream.next()),
 		Some(Ok(RemoteChainHeadFollowItem::Initialized { .. }))
-	));
+	);
 	let failure = match futures::executor::block_on(stream.next()) {
 		Some(Err(failure)) => failure,
 		other => panic!("expected the follow to be interrupted, got {other:?}"),
@@ -1485,7 +1395,7 @@ fn drop_follow_stream_sends_unfollow() {
 			None
 		}
 	}));
-	let runtime = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let runtime = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let sent = provider.sent.clone();
 
 	let stream = runtime.remote_chain_head_follow(
@@ -1609,10 +1519,10 @@ fn open_initialized_follow(
 		sent.iter().any(|request| request.contains("chainHead_v1_follow"))
 	});
 	send_follow_event(provider, r#"{"event":"initialized","finalizedBlockHashes":[]}"#);
-	assert!(matches!(
+	std::assert_matches!(
 		futures::executor::block_on(follow.next()),
 		Some(Ok(RemoteChainHeadFollowItem::Initialized { .. }))
-	));
+	);
 	follow
 }
 
@@ -1637,7 +1547,7 @@ fn lose_connection(
 #[test]
 fn a_follow_lost_with_its_connection_is_named_after_the_caller_let_go() {
 	let provider = follow_and_storage_provider();
-	let runtime = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let runtime = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let follow = open_initialized_follow(&runtime, &provider, "host:1");
 
 	lose_connection(&provider, follow);
@@ -1657,7 +1567,7 @@ fn a_follow_lost_with_its_connection_is_named_after_the_caller_let_go() {
 #[test]
 fn a_lost_follow_is_named_under_the_alias_a_product_bound() {
 	let provider = follow_and_storage_provider();
-	let runtime = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let runtime = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let follow = open_initialized_follow(&runtime, &provider, "host:1");
 	read_storage(&runtime, "follow_0").expect("the alias binds to the live follow");
 
@@ -1675,7 +1585,7 @@ fn a_lost_follow_is_named_under_the_alias_a_product_bound() {
 /// message above means what it says.
 #[test]
 fn an_id_that_was_never_followed_is_still_unknown() {
-	let runtime = ChainRuntime::new(Arc::new(ScriptedProvider::new(|_| None)), spawner_for_tests());
+	let runtime = ChainRuntime::new(Arc::new(ScriptedProvider::new(|_| None)), Spawner::for_test());
 	let failure = read_storage(&runtime, "never-issued").expect_err("an unknown id must fail");
 	assert!(
 		failure.reason().contains("unknown follow subscription id"),
@@ -1691,15 +1601,15 @@ fn an_id_that_was_never_followed_is_still_unknown() {
 #[test]
 fn a_node_stop_names_itself_on_the_next_call() {
 	let provider = follow_and_storage_provider();
-	let runtime = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let runtime = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let mut follow = open_initialized_follow(&runtime, &provider, "host:1");
 	assert!(read_storage(&runtime, "host:1").is_ok(), "the read before the stop should succeed");
 
 	send_follow_event(&provider, r#"{"event":"stop"}"#);
-	assert!(matches!(
+	std::assert_matches!(
 		futures::executor::block_on(follow.next()),
 		Some(Ok(RemoteChainHeadFollowItem::Stop))
-	));
+	);
 	drop(follow);
 
 	let failure = read_storage(&runtime, "host:1")
@@ -1727,7 +1637,7 @@ fn a_spent_follow_id_is_not_served_by_an_unrelated_follow() {
 			None
 		}
 	}));
-	let runtime = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let runtime = ChainRuntime::new(provider.clone(), Spawner::for_test());
 
 	// One live follow, never aliased, exactly as a fresh refollow leaves it.
 	let _follow = runtime.remote_chain_head_follow(
@@ -2052,7 +1962,7 @@ fn request_sent(provider: &ScriptedProvider, method: &str) -> String {
 #[test]
 fn products_share_one_metadata_download() {
 	let provider = runtime_call_node(true);
-	let core = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let core = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let (first, mut first_follow) = following_product(&core, 1);
 	let (second, mut second_follow) = following_product(&core, 2);
 	let (third, mut third_follow) = following_product(&core, 3);
@@ -2075,7 +1985,7 @@ fn products_share_one_metadata_download() {
 #[test]
 fn a_caller_during_the_download_waits_for_it() {
 	let provider = runtime_call_node(false);
-	let core = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let core = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let (first, mut first_follow) = following_product(&core, 1);
 	let (second, mut second_follow) = following_product(&core, 2);
 
@@ -2100,7 +2010,7 @@ fn a_caller_during_the_download_waits_for_it() {
 #[test]
 fn a_call_that_reads_state_is_never_shared() {
 	let provider = runtime_call_node(true);
-	let core = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let core = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let (first, mut first_follow) = following_product(&core, 1);
 	let (second, mut second_follow) = following_product(&core, 2);
 
@@ -2121,7 +2031,7 @@ fn a_call_that_reads_state_is_never_shared() {
 #[test]
 fn blocks_of_one_runtime_share_one_download() {
 	let provider = runtime_call_node(true);
-	let core = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let core = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let (first, mut first_follow) = following_product(&core, 1);
 	let (second, mut second_follow) = following_product(&core, 2);
 
@@ -2141,7 +2051,7 @@ fn blocks_of_one_runtime_share_one_download() {
 #[test]
 fn blocks_of_different_runtimes_never_share() {
 	let provider = runtime_call_node(true);
-	let core = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let core = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let (first, mut first_follow) = following_product(&core, 1);
 	let (second, mut second_follow) = following_product(&core, 2);
 
@@ -2161,7 +2071,7 @@ fn blocks_of_different_runtimes_never_share() {
 #[test]
 fn a_block_whose_code_cannot_be_read_is_never_shared() {
 	let provider = runtime_call_node_with(true, |_| None);
-	let core = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let core = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let (first, mut first_follow) = following_product(&core, 1);
 	let (second, mut second_follow) = following_product(&core, 2);
 
@@ -2182,7 +2092,7 @@ fn a_block_whose_code_cannot_be_read_is_never_shared() {
 #[test]
 fn stopping_the_download_releases_its_waiters() {
 	let provider = runtime_call_node(false);
-	let core = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let core = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let (first, _first_follow) = following_product(&core, 1);
 	let (second, mut second_follow) = following_product(&core, 2);
 
@@ -2209,7 +2119,7 @@ fn stopping_the_download_releases_its_waiters() {
 #[test]
 fn a_follow_ending_during_the_download_releases_its_waiters() {
 	let provider = runtime_call_node(false);
-	let core = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let core = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let (first, first_follow) = following_product(&core, 1);
 	let (second, mut second_follow) = following_product(&core, 2);
 	call(&first, 1, "Metadata_metadata_at_version", RUNTIME_BLOCK);
@@ -2229,7 +2139,7 @@ fn a_follow_ending_during_the_download_releases_its_waiters() {
 #[test]
 fn a_follow_ending_before_the_node_names_the_download_releases_its_waiters() {
 	let provider = runtime_call_node_withholding(&["chainHead_v1_call"]);
-	let core = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let core = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let (first, first_follow) = following_product(&core, 1);
 	let (second, mut second_follow) = following_product(&core, 2);
 	std::thread::spawn(move || call(&first, 1, "Metadata_metadata_at_version", RUNTIME_BLOCK));
@@ -2256,7 +2166,7 @@ fn a_follow_ending_before_the_node_names_the_download_releases_its_waiters() {
 #[test]
 fn a_call_dropped_before_the_node_names_the_download_releases_its_waiters() {
 	let provider = runtime_call_node_withholding(&["chainHead_v1_call"]);
-	let core = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let core = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let (first, _first_follow) = following_product(&core, 1);
 	let (second, mut second_follow) = following_product(&core, 2);
 	let (abort, registration) = AbortHandle::new_pair();
@@ -2285,7 +2195,7 @@ fn a_call_dropped_before_the_node_names_the_download_releases_its_waiters() {
 #[test]
 fn a_call_on_a_follow_that_ended_is_never_waited_on() {
 	let provider = runtime_call_node_withholding(&["state_getStorageHash", "chainHead_v1_call"]);
-	let core = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let core = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let (first, first_follow) = following_product(&core, 1);
 	let (second, mut second_follow) = following_product(&core, 2);
 	std::thread::spawn(move || call(&first, 1, "Metadata_metadata_at_version", RUNTIME_BLOCK));
@@ -2313,7 +2223,7 @@ fn a_call_on_a_follow_that_ended_is_never_waited_on() {
 #[test]
 fn stopping_a_cached_operation_never_reaches_the_node() {
 	let provider = runtime_call_node(false);
-	let core = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let core = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let (first, mut first_follow) = following_product(&core, 1);
 	let (second, mut second_follow) = following_product(&core, 2);
 
@@ -2452,7 +2362,7 @@ fn runtime_loads(client: &OnlineClient<SubstrateConfig>) -> bool {
 #[test]
 fn the_core_reuses_metadata_a_product_downloaded() {
 	let provider = subxt_node();
-	let core = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let core = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let (product, mut product_follow) = following_product(&core, 1);
 	call_with(&product, 1, "Metadata_metadata_at_version", RUNTIME_BLOCK, 14u32.encode());
 	output_of(&mut product_follow).expect("the product gets the metadata");
@@ -2469,7 +2379,7 @@ fn the_core_reuses_metadata_a_product_downloaded() {
 #[test]
 fn the_core_never_waits_on_a_download_in_flight() {
 	let provider = subxt_node_with(|follow, _| follow != 1);
-	let core = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let core = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let (product, _product_follow) = following_product(&core, 1);
 	call_with(&product, 1, "Metadata_metadata_at_version", RUNTIME_BLOCK, 14u32.encode());
 
@@ -2484,7 +2394,7 @@ fn the_core_never_waits_on_a_download_in_flight() {
 #[test]
 fn a_download_alongside_a_stalled_one_answers_its_waiters() {
 	let provider = subxt_node_with(|follow, _| follow != 1);
-	let core = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let core = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let (first, _first_follow) = following_product(&core, 1);
 	let (second, mut second_follow) = following_product(&core, 2);
 	call_with(&first, 1, "Metadata_metadata_at_version", RUNTIME_BLOCK, 14u32.encode());
@@ -2512,7 +2422,7 @@ fn a_product_during_the_core_download_waits_for_it() {
 	let provider = subxt_node_with(|follow, function| {
 		follow != 1 || function != "Metadata_metadata_at_version"
 	});
-	let core = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let core = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let client = futures::executor::block_on(core.online_client(&SHARED_GENESIS)).expect("client");
 	std::thread::spawn(move || futures::executor::block_on(client.at_current_block()).is_ok());
 	request_sent(&provider, "Metadata_metadata_at_version");
@@ -2537,7 +2447,7 @@ fn a_product_during_the_core_download_waits_for_it() {
 #[test]
 fn a_download_reported_before_its_reply_still_answers_its_waiters() {
 	let provider = runtime_call_node_withholding(&["chainHead_v1_call"]);
-	let core = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let core = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let (first, mut first_follow) = following_product(&core, 1);
 	let (second, mut second_follow) = following_product(&core, 2);
 	std::thread::spawn(move || call(&first, 1, "Metadata_metadata_at_version", RUNTIME_BLOCK));
@@ -2563,7 +2473,7 @@ fn a_download_reported_before_its_reply_still_answers_its_waiters() {
 #[test]
 fn products_reuse_metadata_the_core_downloaded() {
 	let provider = subxt_node();
-	let core = ChainRuntime::new(provider.clone(), spawner_for_tests());
+	let core = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let client = futures::executor::block_on(core.online_client(&SHARED_GENESIS)).expect("client");
 	let loaded = runtime_loads(&client);
 	let (product, mut product_follow) = following_product(&core, 1);
@@ -2610,10 +2520,7 @@ fn a_follow_holding_a_slot_says_how_long_it_has_been_open_and_when_it_was_last_u
 			last_call_at: None,
 		},
 	};
-	assert_eq!(
-		follow.describe_activity(at(600)),
-		"open 600 s, last event never, 0 calls, last call never, receiver open"
-	);
+	assert_eq!(follow.describe_activity(at(600)), "open 600s, event never, calls 0, call never");
 
 	follow.activity.last_event_at = Some(at(594));
 	follow.activity.calls = 3;
@@ -2621,7 +2528,118 @@ fn a_follow_holding_a_slot_says_how_long_it_has_been_open_and_when_it_was_last_u
 	drop(receiver);
 	assert_eq!(
 		follow.describe_activity(at(600)),
-		"open 600 s, last event 6 s ago, 3 calls, last call 540 s ago, receiver dropped"
+		"open 600s, event 6s, calls 3, call 540s, dropped"
+	);
+}
+
+/// What leaves when the budget is reached, read off four follows that differ
+/// in the ways the marker is there to tell apart: one being read, one nobody
+/// calls, and two the cleanup missed.
+#[test]
+fn the_budget_facts_count_the_slots_nobody_is_reading() {
+	// Opened how long ago, how long since its last call, calls taken, and
+	// whether its receiver is still there.
+	let occupants = [
+		("c10:p:0", 600u64, Some(570u64), 7u64, true),
+		("c11:p:1", 1200, None, 0, true),
+		("c12:p:2", 300, Some(10), 2, false),
+		("c13:p:3", 100, None, 0, false),
+	];
+	let now = SystemTime::now();
+	let mut read_by_someone = Vec::new();
+	let mut follows = HashMap::new();
+	for (follow_id, opened, since_call, calls, kept) in occupants {
+		let (sender, receiver) = mpsc::unbounded();
+		if kept {
+			read_by_someone.push(receiver);
+		}
+		follows.insert(
+			follow_id.to_string(),
+			FollowState {
+				with_runtime: false,
+				client_subscription_id: None,
+				remote_subscription_id: Some("REMOTE".to_string()),
+				abort: None,
+				sender,
+				cancelled: Arc::new(AtomicBool::new(false)),
+				activity: FollowActivity {
+					opened_at: now - Duration::from_secs(opened),
+					// Every live follow sees the node's blocks, so this says
+					// nothing about whether anyone is reading it.
+					last_event_at: Some(now - Duration::from_secs(1)),
+					calls,
+					last_call_at: since_call.map(|since| now - Duration::from_secs(since)),
+				},
+			},
+		);
+	}
+
+	let holding = ChainConnection::follows_holding_a_slot(&follows);
+	let facts = BudgetFacts::of(&holding, &follows, now);
+
+	assert_eq!(holding.len(), FOLLOWS_A_NODE_BUDGETS);
+	assert_eq!(facts.held, 4);
+	assert_eq!(facts.oldest_open_s, 1200);
+	// A follow that never had a call counts from when it opened, which is what
+	// makes the one open twenty minutes idler than the one whose last call was
+	// nine and a half minutes ago.
+	assert_eq!(facts.idlest_call_s, 1200);
+	assert_eq!(facts.never_called, 2);
+	assert_eq!(facts.dropped, 2);
+	assert_eq!(facts.calls, 9);
+	drop(read_by_someone);
+}
+
+/// The host sink cuts a detail at [`crate::logging::HOST_SINK_DETAIL_MAX_CHARS`]
+/// before a host sees it, so the line has to carry four follows inside that. A
+/// leaked follow is one whose receiver went without an unfollow, so that is the
+/// shape the line is sized for.
+#[test]
+fn a_budget_line_names_four_dropped_product_follows_inside_the_detail_a_host_receives() {
+	let opened = SystemTime::now();
+	let mut follows = HashMap::new();
+	for index in 0..4 {
+		let (sender, receiver) = mpsc::unbounded();
+		// The receiver goes, which is what a leaked follow looks like and what
+		// adds the widest activity text beside the name.
+		drop(receiver);
+		follows.insert(
+			format!("c{}:p:{index}", index + 10),
+			FollowState {
+				with_runtime: false,
+				client_subscription_id: None,
+				remote_subscription_id: Some("REMOTE".to_string()),
+				abort: None,
+				sender,
+				cancelled: Arc::new(AtomicBool::new(false)),
+				activity: FollowActivity {
+					opened_at: opened,
+					last_event_at: Some(opened + Duration::from_secs(12)),
+					calls: 7,
+					last_call_at: Some(opened + Duration::from_secs(30)),
+				},
+			},
+		);
+	}
+
+	let holding = ChainConnection::follows_holding_a_slot(&follows);
+	let line = ChainConnection::budget_line(
+		&encode_hex(&[0xab; 32]),
+		&holding,
+		&follows,
+		opened + Duration::from_mins(10),
+	);
+
+	assert_eq!(holding.len(), FOLLOWS_A_NODE_BUDGETS);
+	assert_eq!(
+		line,
+		"this connection to chain 0xabababababababababababababababababababababababababababababababab holds 4 of 4 follows, the next is refused: c10:product open 600s, event 588s, calls 7, call 570s, dropped, c11:product open 600s, event 588s, calls 7, call 570s, dropped, c12:product open 600s, event 588s, calls 7, call 570s, dropped, c13:product open 600s, event 588s, calls 7, call 570s, dropped"
+	);
+	assert!(
+		line.chars().count() <= crate::logging::HOST_SINK_DETAIL_MAX_CHARS,
+		"the host receives {} of {} chars",
+		line.chars().count(),
+		crate::logging::HOST_SINK_DETAIL_MAX_CHARS
 	);
 }
 
@@ -2667,4 +2685,639 @@ fn only_an_unreachable_node_is_a_transient_connect_failure() {
 	for error in refused {
 		assert_eq!(kind_for(error), RuntimeFailureKind::HostFailure, "{}", error());
 	}
+}
+
+/// A follow left open for a day carries wider numbers than a fresh one. A line
+/// of four such follows still fits the detail a host receives, and every
+/// follow still says how long it has been open, when it was last used and
+/// that its receiver is gone.
+#[test]
+fn a_budget_line_of_day_old_follows_keeps_every_activity() {
+	let opened = SystemTime::now();
+	let mut follows = HashMap::new();
+	for index in 0..4 {
+		let (sender, receiver) = mpsc::unbounded();
+		drop(receiver);
+		follows.insert(
+			format!("c{}:p:{index}", index + 1000),
+			FollowState {
+				with_runtime: false,
+				client_subscription_id: None,
+				remote_subscription_id: Some("REMOTE".to_string()),
+				abort: None,
+				sender,
+				cancelled: Arc::new(AtomicBool::new(false)),
+				activity: FollowActivity {
+					opened_at: opened,
+					last_event_at: Some(opened + Duration::from_secs(12)),
+					calls: 123_456,
+					last_call_at: Some(opened + Duration::from_secs(30)),
+				},
+			},
+		);
+	}
+
+	let holding = ChainConnection::follows_holding_a_slot(&follows);
+	let line = ChainConnection::budget_line(
+		&encode_hex(&[0xab; 32]),
+		&holding,
+		&follows,
+		opened + Duration::from_hours(24),
+	);
+
+	let activity = "open 86400s, event 86388s, calls 123456, call 86370s, dropped";
+	assert!(
+		line.chars().count() <= crate::logging::HOST_SINK_DETAIL_MAX_CHARS,
+		"the host receives {} of {} chars: {line}",
+		line.chars().count(),
+		crate::logging::HOST_SINK_DETAIL_MAX_CHARS
+	);
+	assert_eq!(line.matches(activity).count(), FOLLOWS_A_NODE_BUDGETS, "{line}");
+	assert!(line.contains(&format!("c1003:product {activity}")), "{line}");
+}
+
+/// A node that answers the genesis hash request with `reply`, the JSON-RPC
+/// member that follows `"id"`, and nothing else.
+fn node_answering_its_genesis_with(reply: String) -> Arc<ScriptedProvider> {
+	Arc::new(ScriptedProvider::new(move |request| {
+		let id = extract_id(request)?;
+		request
+			.contains("chainSpec_v1_genesisHash")
+			.then(|| format!(r#"{{"jsonrpc":"2.0","id":"{id}",{reply}}}"#))
+	}))
+}
+
+/// The reply of a node whose chain has `genesis`.
+fn genesis_reply(genesis: [u8; 32]) -> String {
+	format!(r#""result":"{}""#, encode_hex(&genesis))
+}
+
+fn node_of(genesis: [u8; 32]) -> Arc<ScriptedProvider> {
+	node_answering_its_genesis_with(genesis_reply(genesis))
+}
+
+/// A node whose n-th request, on any connection, gets the n-th of `replies`,
+/// the last one repeating. Each is the JSON-RPC member that follows `"id"`.
+fn node_answering_in_turn(replies: Vec<String>) -> Arc<ScriptedProvider> {
+	let asked = AtomicUsize::new(0);
+	Arc::new(ScriptedProvider::new(move |request| {
+		let id = extract_id(request)?;
+		let reply = &replies[asked.fetch_add(1, Ordering::SeqCst).min(replies.len() - 1)];
+		Some(format!(r#"{{"jsonrpc":"2.0","id":"{id}",{reply}}}"#))
+	}))
+}
+
+/// After a wipe the node behind a chain's endpoint serves a new chain. What
+/// the core read from it would be cached as the old chain's, so the
+/// connection is not handed out and its socket is closed. The next caller
+/// dials again rather than being given the refused one.
+#[test]
+fn a_connection_to_a_chain_with_a_different_genesis_hash_is_refused() {
+	let (named, answered) = ([0xa1; 32], [0xa9; 32]);
+	let provider = node_of(answered);
+	let heard = Arc::<HeardAnswers>::default();
+	let runtime =
+		ChainRuntime::new(provider.clone(), Spawner::for_test()).checking_genesis(heard.clone());
+
+	let refused = finish(ANSWER_WAIT, runtime.rpc_client("test", &named))
+		.err()
+		.expect("a chain with a different genesis hash is refused");
+	let socket_closed = provider.sender.lock().unwrap().is_none();
+	let again = finish(ANSWER_WAIT, runtime.rpc_client("test", &named));
+
+	assert!(socket_closed, "a refused connection's socket is closed");
+	assert!(again.is_err(), "the refused connection is not kept");
+	assert_eq!(
+		(
+			refused.kind(),
+			refused.reason(),
+			refused.chain(),
+			heard.heard(),
+			provider.connect_calls.load(Ordering::SeqCst),
+		),
+		(
+			RuntimeFailureKind::HostFailure,
+			format!(
+				"test: remote_chain_connect: the chain gave genesis hash {}, not {}",
+				encode_hex(&answered),
+				encode_hex(&named)
+			),
+			Some(named.as_slice()),
+			vec![GenesisHashes { named, answered }; 2],
+			2,
+		)
+	);
+}
+
+/// The check adds one request to every connection. A chain that gives the
+/// hash it was opened for has to be as usable as without the check: handed
+/// out, and kept for the next caller.
+#[test]
+fn a_connection_to_the_chain_it_was_opened_for_is_kept() {
+	let named = [0xa1; 32];
+	let provider = node_of(named);
+	let heard = Arc::<HeardAnswers>::default();
+	let runtime =
+		ChainRuntime::new(provider.clone(), Spawner::for_test()).checking_genesis(heard.clone());
+
+	let first = finish(ANSWER_WAIT, runtime.rpc_client("test", &named));
+	let second = finish(ANSWER_WAIT, runtime.rpc_client("test", &named));
+
+	assert!(first.is_ok() && second.is_ok(), "the chain is usable");
+	assert_eq!(
+		(heard.heard(), provider.connect_calls.load(Ordering::SeqCst)),
+		(vec![GenesisHashes { named, answered: named }], 1)
+	);
+}
+
+/// A host may redial underneath a connection it leased earlier, as dotli
+/// does, so a connection that passed the check can end up on a chain that
+/// restarted. A newer connection that finds the chain wrong is the only sign
+/// of it, so the earlier ones are asked again, and closed when they now give
+/// the wrong hash too.
+#[test]
+fn a_wrong_answer_closes_the_connections_opened_earlier_for_the_chain() {
+	let (named, answered) = ([0xa1; 32], [0xa9; 32]);
+	let provider = node_answering_in_turn(vec![genesis_reply(named), genesis_reply(answered)]);
+	let runtime = ChainRuntime::new(provider.clone(), Spawner::for_test())
+		.checking_genesis(Arc::<HeardAnswers>::default());
+	let earlier = finish(ANSWER_WAIT, runtime.rpc_client("test", &named))
+		.expect("the first connection reaches the chain");
+
+	let newer = finish(ANSWER_WAIT, runtime.for_product(1).rpc_client("test", &named));
+	crate::test_support::wait_until(|| earlier.is_closed(), "the earlier connection is closed");
+	let again = finish(ANSWER_WAIT, runtime.rpc_client("test", &named));
+
+	assert!(newer.is_err() && again.is_err(), "the restarted chain is handed out to nobody");
+	assert_eq!(provider.connect_calls.load(Ordering::SeqCst), 3);
+}
+
+/// An endpoint can front several nodes, and one of them may still serve the
+/// chain that restarted while the rest serve the right one. A newer connection
+/// that lands on that node says nothing about the nodes behind the earlier
+/// connections, so the newer one fails without closing them, and they keep
+/// serving. What each earlier one answers when asked again decides whether it
+/// is closed, which `a_connection_asked_again_*` pins.
+#[test]
+fn a_wrong_answer_leaves_the_earlier_connections_that_still_reach_the_chain_open() {
+	let (named, answered) = ([0xa1; 32], [0xa9; 32]);
+	let provider = node_answering_in_turn(vec![
+		genesis_reply(named),
+		genesis_reply(answered),
+		genesis_reply(named),
+	]);
+	let runtime = ChainRuntime::new(provider.clone(), Spawner::for_test())
+		.checking_genesis(Arc::<HeardAnswers>::default());
+	let earlier = finish(ANSWER_WAIT, runtime.rpc_client("test", &named))
+		.expect("the first connection reaches the chain");
+
+	let newer = finish(ANSWER_WAIT, runtime.for_product(1).rpc_client("test", &named));
+	let again = finish(ANSWER_WAIT, runtime.rpc_client("test", &named));
+
+	assert_eq!(
+		(
+			newer.is_err(),
+			earlier.is_closed(),
+			again.is_ok(),
+			provider.connect_calls.load(Ordering::SeqCst),
+		),
+		(true, false, true, 2)
+	);
+}
+
+/// A node that gives no genesis hash says nothing about which chain its
+/// endpoint serves. The connections opened earlier for the chain may still be
+/// on the right one, so they stay open.
+#[test]
+fn a_connection_that_gets_no_answer_leaves_the_earlier_ones_open() {
+	let named = [0xa1; 32];
+	let no_answer = r#""error":{"code":-32601,"message":"Method not found"}"#.to_string();
+	let provider = node_answering_in_turn(vec![genesis_reply(named), no_answer]);
+	let runtime = ChainRuntime::new(provider, Spawner::for_test())
+		.checking_genesis(Arc::<HeardAnswers>::default());
+	let earlier = finish(ANSWER_WAIT, runtime.rpc_client("test", &named))
+		.expect("the first connection reaches the chain");
+
+	let newer = finish(ANSWER_WAIT, runtime.for_product(1).rpc_client("test", &named));
+
+	assert_eq!((newer.is_err(), earlier.is_closed()), (true, false));
+}
+
+/// The statement store opens People connections of its own and has them
+/// checked through `check_genesis`. One of them finding the chain restarted
+/// says as much about the pooled connections as a pooled one would, so they
+/// are asked again and closed when they now give the wrong hash too.
+#[test]
+fn a_wrong_answer_on_a_connection_the_caller_opened_closes_the_pooled_ones() {
+	let (named, answered) = ([0xa1; 32], [0xa9; 32]);
+	let redialled = node_answering_in_turn(vec![genesis_reply(named), genesis_reply(answered)]);
+	let runtime = ChainRuntime::new(redialled, Spawner::for_test())
+		.checking_genesis(Arc::<HeardAnswers>::default());
+	let pooled = finish(ANSWER_WAIT, runtime.rpc_client("test", &named))
+		.expect("the pooled connection reaches the chain");
+	let own = futures::executor::block_on(node_of(answered).connect(named.to_vec()))
+		.expect("the scripted node accepts the connection");
+	let own = HostRpcClient::new(own, Spawner::for_test());
+
+	let refused = finish(ANSWER_WAIT, runtime.check_genesis(named, &own));
+
+	assert!(refused.is_err(), "the caller's own connection is refused");
+	crate::test_support::wait_until(|| pooled.is_closed(), "the pooled connection is closed");
+}
+
+/// What a connection asked again answers decides whether it is closed.
+/// Another hash, or a halt as dotli answers while it redials the connection,
+/// means it no longer reaches the chain it was opened for. The hash it was
+/// opened for, or another error, leaves it serving.
+#[test]
+fn a_connection_asked_again_is_closed_only_when_it_reaches_another_chain() {
+	let (named, other) = ([0xa1; 32], [0xa9; 32]);
+	let closed_after_asking = |node: Arc<ScriptedProvider>| {
+		let runtime = ChainRuntime::new(node, Spawner::for_test());
+		let connection = futures::executor::block_on(runtime.connection_for("test", &named))
+			.expect("the scripted node accepts the connection");
+		finish(
+			ANSWER_WAIT,
+			close_connections_on_another_chain(
+				vec![connection.clone()],
+				named,
+				runtime.timer.clone(),
+			),
+		);
+		connection.is_closed()
+	};
+	let method_not_found = r#""error":{"code":-32601,"message":"Method not found"}"#.to_string();
+
+	assert_eq!(
+		[
+			node_of(named),
+			node_of(other),
+			node_halted_for(1, named),
+			node_answering_its_genesis_with(method_not_found),
+		]
+		.map(closed_after_asking),
+		[false, true, true, false]
+	);
+}
+
+/// A connection asked again may never answer, as when its host drops requests
+/// while notifications keep arriving, so the silence deadline never fires. The
+/// question gives up after its own wait and leaves the connection open, so the
+/// task ends and lets go of every connection it held.
+#[test]
+fn a_connection_asked_again_that_never_answers_is_let_go() {
+	let named = [0xa1; 32];
+	let silent = Arc::new(ScriptedProvider::new(|_: &str| None));
+	let timer = Arc::new(crate::time::ManualTimer::default());
+	let runtime = ChainRuntime::new(silent, Spawner::for_test()).with_timer(timer.clone());
+	let connection = futures::executor::block_on(runtime.connection_for("test", &named))
+		.expect("the scripted node accepts the connection");
+	let asking = std::thread::spawn({
+		let (connection, timer) = (connection.clone(), timer.clone());
+		move || {
+			futures::executor::block_on(close_connections_on_another_chain(
+				vec![connection],
+				named,
+				timer,
+			))
+		}
+	});
+
+	crate::test_support::wait_until(|| timer.sleeps() == 1, "the question waits on the timer");
+	timer.advance(GENESIS_RECHECK_WAIT);
+	crate::test_support::wait_until(|| asking.is_finished(), "the question gives up");
+
+	assert!(!connection.is_closed(), "a connection that says nothing stays open");
+}
+
+/// A product's runtime opens its own connections, apart from the core's. A
+/// wiped chain must not reach a product through them.
+#[test]
+fn a_products_connection_is_checked_like_the_cores() {
+	let (named, answered) = ([0xa1; 32], [0xa9; 32]);
+	let heard = Arc::<HeardAnswers>::default();
+	let runtime =
+		ChainRuntime::new(node_of(answered), Spawner::for_test()).checking_genesis(heard.clone());
+
+	let product = finish(ANSWER_WAIT, runtime.for_product(1).rpc_client("test", &named));
+
+	assert!(product.is_err(), "the product is not given the wiped chain");
+	assert_eq!(heard.heard(), vec![GenesisHashes { named, answered }]);
+}
+
+/// A chain that cannot be reached is not a wrong chain. Nothing is said about
+/// its genesis hash, so no descriptor is fetched for it, and a later attempt
+/// may reach it.
+#[test]
+fn an_unreachable_chain_gives_no_answer_to_check() {
+	let heard = Arc::<HeardAnswers>::default();
+	let runtime = ChainRuntime::new(Arc::new(UnavailableChainProvider), Spawner::for_test())
+		.checking_genesis(heard.clone());
+
+	let failure = futures::executor::block_on(runtime.rpc_client("test", &[0xa1; 32]))
+		.err()
+		.expect("the chain cannot be reached");
+
+	assert_eq!((failure.kind(), heard.heard()), (RuntimeFailureKind::Unavailable, Vec::new()));
+}
+
+/// A node may accept the socket and hang up before it names its chain, as one
+/// does while it restarts. That is a chain out of reach, to be dialled again,
+/// not a chain that answered wrong.
+#[test]
+fn a_node_that_hangs_up_before_naming_its_chain_is_unavailable() {
+	let provider = Arc::new(ScriptedProvider::new(|_request| None));
+	let heard = Arc::<HeardAnswers>::default();
+	let runtime =
+		ChainRuntime::new(provider.clone(), Spawner::for_test()).checking_genesis(heard.clone());
+	let connect = std::thread::spawn(move || {
+		futures::executor::block_on(runtime.rpc_client("test", &[0xa1; 32])).err()
+	});
+
+	wait_for_sent(&provider, |sent| !sent.is_empty());
+	provider.sender.lock().unwrap().take();
+	crate::test_support::wait_until(|| connect.is_finished(), "the connection fails");
+	let failure = connect.join().unwrap().expect("the chain hung up");
+
+	assert_eq!((failure.kind(), heard.heard()), (RuntimeFailureKind::Unavailable, Vec::new()));
+}
+
+/// A node that will not say which chain it serves, or says something that is
+/// no genesis hash, cannot be told from one serving a different chain, so
+/// nothing is read from it. It gave no other hash either, so no mismatch is
+/// reported.
+#[test]
+fn a_node_that_does_not_name_its_chain_is_not_used() {
+	let replies = [
+		r#""error":{"code":-32601,"message":"Method not found"}"#,
+		r#""result":"0xa1a1""#,
+		r#""result":null"#,
+	];
+
+	let outcomes = replies.map(|reply| {
+		let heard = Arc::<HeardAnswers>::default();
+		let runtime = ChainRuntime::new(
+			node_answering_its_genesis_with(reply.to_string()),
+			Spawner::for_test(),
+		)
+		.checking_genesis(heard.clone());
+		let failure = finish(ANSWER_WAIT, runtime.rpc_client("test", &[0xa1; 32]))
+			.err()
+			.expect("a chain that gives no genesis hash is not used");
+		(failure.kind(), heard.heard().len())
+	});
+
+	assert_eq!(outcomes, [(RuntimeFailureKind::HostFailure, 0); 3]);
+}
+
+/// A genesis hash is 32 bytes, and the check can only compare one. A
+/// connection asked for anything else is refused before the node is dialled,
+/// and nothing is reported for it.
+#[test]
+fn a_connection_for_what_is_no_genesis_hash_is_refused_undialled() {
+	let provider = node_of([0xa1; 32]);
+	let heard = Arc::<HeardAnswers>::default();
+	let runtime =
+		ChainRuntime::new(provider.clone(), Spawner::for_test()).checking_genesis(heard.clone());
+
+	let refused = futures::executor::block_on(runtime.rpc_client("test", &[0xa1; 31]))
+		.err()
+		.expect("31 bytes are no genesis hash");
+
+	assert_eq!(
+		(
+			refused.kind(),
+			refused.reason(),
+			heard.heard(),
+			provider.connect_calls.load(Ordering::SeqCst),
+		),
+		(
+			RuntimeFailureKind::HostFailure,
+			"test: expected 32-byte hash, got 31".to_string(),
+			Vec::new(),
+			0,
+		)
+	);
+}
+
+/// A node that answers the genesis question with dotli's halt error for the
+/// first `halts` times it is asked, then with `genesis`.
+fn node_halted_for(halts: usize, genesis: [u8; 32]) -> Arc<ScriptedProvider> {
+	let asked = AtomicUsize::new(0);
+	Arc::new(ScriptedProvider::new(move |request| {
+		let id = extract_id(request)?;
+		if asked.fetch_add(1, Ordering::SeqCst) < halts {
+			return Some(crate::test_support::chain_halted_frame(&id));
+		}
+		Some(format!(r#"{{"jsonrpc":"2.0","id":"{id}",{}}}"#, genesis_reply(genesis)))
+	}))
+}
+
+/// Opens a connection to `provider`'s chain `[0xa1; 32]`, letting the first
+/// `pauses` of the check's retry waits pass, and returns how it failed.
+fn connect_through_halts(
+	provider: Arc<ScriptedProvider>,
+	pauses: usize,
+	heard: &Arc<HeardAnswers>,
+) -> Option<RuntimeFailureKind> {
+	let timer = Arc::new(crate::time::ManualTimer::default());
+	let runtime = ChainRuntime::new(provider, Spawner::for_test())
+		.with_timer(timer.clone())
+		.checking_genesis(heard.clone());
+	let connect = std::thread::spawn(move || {
+		futures::executor::block_on(runtime.rpc_client("test", &[0xa1; 32]))
+			.err()
+			.map(|failure| failure.kind())
+	});
+	for (sleep, pause) in chain_halt::halt_schedule().into_iter().take(pauses).enumerate() {
+		crate::test_support::wait_until(|| timer.sleeps() == sleep + 1, "the next pause starts");
+		timer.advance(pause);
+	}
+	crate::test_support::wait_until(|| connect.is_finished(), "the check ends after the pauses");
+	connect.join().unwrap()
+}
+
+/// dotli answers every request with a halt error while it redials a chain.
+/// The genesis question is the first request on a connection, so it has to
+/// wait the halt out as a follow does, or a short halt would fail whatever
+/// opened the connection.
+#[test]
+fn a_halted_chain_is_asked_for_its_genesis_hash_again() {
+	let named = [0xa1; 32];
+	let heard = Arc::<HeardAnswers>::default();
+
+	let failure = connect_through_halts(node_halted_for(2, named), 2, &heard);
+
+	assert_eq!((failure, heard.heard()), (None, vec![GenesisHashes { named, answered: named }]));
+}
+
+/// A chain that stays halted gave no hash, so it is out of reach rather than
+/// wrong: a later attempt may find it redialled.
+#[test]
+fn a_chain_that_stays_halted_is_unavailable() {
+	let heard = Arc::<HeardAnswers>::default();
+	let halted = node_halted_for(usize::MAX, [0xa1; 32]);
+
+	let failure = connect_through_halts(halted, chain_halt::HALT_RETRIES, &heard);
+
+	assert_eq!((failure, heard.heard()), (Some(RuntimeFailureKind::Unavailable), Vec::new()));
+}
+
+/// The check can pause for most of a minute while the chain is halted, with
+/// no request out for the silence deadline to time. A caller that gives up
+/// meanwhile must not leave the setup with nothing to drive it, holding the
+/// socket until the next caller on the chain or the scope's release. The setup
+/// goes on alone, and closes the socket once the halt outlasts its retries.
+#[test]
+fn a_connection_no_caller_waits_for_still_closes_once_the_halt_outlasts_the_check() {
+	let named = [0xa1; 32];
+	let provider = node_halted_for(usize::MAX, named);
+	let timer = Arc::new(crate::time::ManualTimer::default());
+	let runtime = ChainRuntime::new(provider.clone(), Spawner::for_test())
+		.with_timer(timer.clone())
+		.checking_genesis(Arc::<HeardAnswers>::default());
+
+	let given_up = runtime.rpc_client("test", &named).now_or_never();
+	for (sleep, pause) in chain_halt::halt_schedule().into_iter().enumerate() {
+		crate::test_support::wait_until(|| timer.sleeps() == sleep + 1, "the next pause starts");
+		timer.advance(pause);
+	}
+
+	assert!(given_up.is_none(), "a halted chain is not handed out at once");
+	let socket_closed = || provider.sender.lock().unwrap().is_none();
+	crate::test_support::wait_until(socket_closed, "the socket closes");
+}
+
+/// A setup that ends without a caller and passes the check keeps its
+/// connection, so the next caller on the chain is handed that one rather
+/// than dialling again.
+#[test]
+fn a_connection_no_caller_waits_for_is_handed_to_the_next_caller() {
+	let named = [0xa1; 32];
+	let provider = node_halted_for(1, named);
+	let timer = Arc::new(crate::time::ManualTimer::default());
+	let heard = Arc::<HeardAnswers>::default();
+	let runtime = ChainRuntime::new(provider.clone(), Spawner::for_test())
+		.with_timer(timer.clone())
+		.checking_genesis(heard.clone());
+
+	let given_up = runtime.rpc_client("test", &named).now_or_never();
+	crate::test_support::wait_until(|| timer.sleeps() == 1, "the check pauses for the halt");
+	timer.advance(chain_halt::halt_schedule()[0]);
+	let ready = || {
+		let scopes = runtime.connections.lock().unwrap();
+		matches!(
+			scopes[&ConnectionScope::Core].get(&encode_hex(&named)),
+			Some(ConnectionEntry::Ready(_))
+		)
+	};
+	crate::test_support::wait_until(ready, "the abandoned setup leaves its connection ready");
+	let next = finish(ANSWER_WAIT, runtime.rpc_client("test", &named));
+
+	assert_eq!(
+		(
+			given_up.is_none(),
+			next.is_ok(),
+			heard.heard().len(),
+			provider.connect_calls.load(Ordering::SeqCst),
+		),
+		(true, true, 1, 1)
+	);
+}
+
+/// A host that opens the socket when asked and hands it over only once
+/// `handover` fires, as a browser host's `chainConnect` promise settles after
+/// it dialled.
+struct LateHandover {
+	node: Arc<ScriptedProvider>,
+	handover: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
+}
+
+#[async_trait::async_trait]
+impl RuntimeChainProvider for LateHandover {
+	async fn connect(
+		&self,
+		genesis_hash: Vec<u8>,
+	) -> Result<Arc<dyn JsonRpcConnection>, RuntimeFailure> {
+		let socket = self.node.connect(genesis_hash).await;
+		let handover = self.handover.lock().unwrap().take().expect("the test dials once");
+		let _ = handover.await;
+		socket
+	}
+}
+
+/// A scope released while the host is still handing a connection over must
+/// not leave that socket open with nothing to close it, nor hold it through a
+/// genesis check of up to a minute that nobody needs, against the host's
+/// limit of sockets per chain. The setup runs on, and closes the connection as
+/// it is handed over.
+#[test]
+fn a_connection_handed_over_after_its_scope_was_released_is_closed_unchecked() {
+	let named = [0xa1; 32];
+	let node = node_of(named);
+	let (hand_over, handover) = futures::channel::oneshot::channel();
+	let host = LateHandover { node: node.clone(), handover: Mutex::new(Some(handover)) };
+	let heard = Arc::<HeardAnswers>::default();
+	let product = ChainRuntime::new(Arc::new(host), Spawner::for_test())
+		.checking_genesis(heard.clone())
+		.for_product(1);
+
+	let given_up = product.rpc_client("test", &named).now_or_never();
+	crate::test_support::wait_until(
+		|| node.connect_calls.load(Ordering::SeqCst) == 1,
+		"the host dials",
+	);
+	product.release_scope();
+	let _ = hand_over.send(());
+	let socket_closed = || node.sender.lock().unwrap().is_none();
+	crate::test_support::wait_until(socket_closed, "the socket handed over late is closed");
+
+	assert_eq!(
+		(given_up.is_none(), node.sent.lock().unwrap().clone(), heard.heard()),
+		(true, Vec::<String>::new(), Vec::new())
+	);
+}
+
+/// A runtime dropped while the host dials must not stay held by the dial. A
+/// native host's genesis check is its stack refresh, which keeps the core
+/// database open, so until the host answers the setup holds it only weakly.
+#[test]
+fn a_dial_the_host_has_not_answered_does_not_hold_the_genesis_check() {
+	let named = [0xa1; 32];
+	let node = node_of(named);
+	let (hand_over, handover) = futures::channel::oneshot::channel();
+	let host = LateHandover { node: node.clone(), handover: Mutex::new(Some(handover)) };
+	let heard = Arc::<HeardAnswers>::default();
+	let runtime =
+		ChainRuntime::new(Arc::new(host), Spawner::for_test()).checking_genesis(heard.clone());
+
+	let given_up = runtime.rpc_client("test", &named).now_or_never();
+	crate::test_support::wait_until(
+		|| node.connect_calls.load(Ordering::SeqCst) == 1,
+		"the host dials",
+	);
+	drop(runtime);
+	let holders_of_the_check = Arc::strong_count(&heard);
+	let _ = hand_over.send(());
+	let socket_closed = || node.sender.lock().unwrap().is_none();
+	crate::test_support::wait_until(socket_closed, "the socket handed over late is closed");
+
+	assert_eq!(
+		(given_up.is_none(), holders_of_the_check, node.sent.lock().unwrap().len()),
+		(true, 1, 0)
+	);
+}
+
+/// A product mints its follow id from the request id it chose, which is
+/// arbitrary text off the wire. The line naming the occupants leaves the
+/// device, so it names the runtime and not what the product called itself.
+#[test]
+fn a_product_follow_is_named_without_the_id_it_chose() {
+	assert_eq!(ChainConnection::occupant_name("c7:p:41"), "c7:product");
+	assert_eq!(
+		ChainConnection::occupant_name("c7:tarik@example.invalid"),
+		"c7:product",
+		"a request id the product chose reached the line",
+	);
+	assert_eq!(ChainConnection::occupant_name("anything"), "product");
 }

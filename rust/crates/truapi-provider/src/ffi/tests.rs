@@ -9,44 +9,14 @@ use std::{
 
 use super::*;
 
-/// Paseo Next v2's relay, whose spec the catalog bundles. Spec-local queries
-/// are answered from it without any network access.
-const CATALOG_RELAY: [u8; 32] =
-	match const_hex_decode("374057be67b355151f271ff70c3db98308c62c8adc48dc6724b6a009a1a014fd") {
-		Some(bytes) => bytes,
-		None => panic!("the constant is 32 bytes of hex"),
-	};
-
-/// `hex::decode` is not const, and a literal byte array here would not be
-/// greppable against the catalog.
-const fn const_hex_decode(hex: &str) -> Option<[u8; 32]> {
-	let bytes = hex.as_bytes();
-	if bytes.len() != 64 {
-		return None;
-	}
-	let mut out = [0u8; 32];
-	let mut i = 0;
-	while i < 32 {
-		let (high, low) = (nibble(bytes[i * 2]), nibble(bytes[i * 2 + 1]));
-		match (high, low) {
-			(Some(high), Some(low)) => out[i] = high << 4 | low,
-			_ => return None,
-		}
-		i += 1;
-	}
-	Some(out)
-}
-
-const fn nibble(byte: u8) -> Option<u8> {
-	match byte {
-		b'0'..=b'9' => Some(byte - b'0'),
-		b'a'..=b'f' => Some(byte - b'a' + 10),
-		_ => None,
-	}
+/// Genesis hash of Paseo Next v2's relay, whose spec the catalog bundles.
+/// Spec-local queries are answered from it without any network access.
+fn catalog_relay() -> Vec<u8> {
+	crate::test_stack::genesis(include_str!("../../networks/paseo.json")).to_vec()
 }
 
 /// Foreign listener stand-in: the real one lives in Swift or Kotlin, so this
-/// exercises the same `with_foreign` trait the bindings implement.
+/// exercises the same trait the bindings implement.
 struct Collector {
 	messages: Sender<String>,
 	closed: Mutex<Option<Sender<ChainCloseReason>>>,
@@ -74,10 +44,8 @@ impl ChainMessageListener for FailingListener {
 	fn on_message(&self, message: String) -> Result<(), ChainProviderError> {
 		let mut delivered = self.delivered.lock().expect("not poisoned");
 		delivered.push(message);
-		if delivered.len() == self.fail_at {
-			return Err(ChainProviderError::Listener { reason: self.reason.clone() });
-		}
-		Ok(())
+		(delivered.len() != self.fail_at)
+			.ok_or_else(|| ChainProviderError::Listener { reason: self.reason.clone() })
 	}
 
 	fn on_closed(&self, reason: ChainCloseReason) -> Result<(), ChainProviderError> {
@@ -98,10 +66,8 @@ struct OrderingListener {
 
 impl ChainMessageListener for OrderingListener {
 	fn on_message(&self, _message: String) -> Result<(), ChainProviderError> {
-		if self.fails {
-			return Err(ChainProviderError::Listener { reason: "cannot decode".to_string() });
-		}
-		Ok(())
+		(!self.fails)
+			.ok_or_else(|| ChainProviderError::Listener { reason: "cannot decode".to_string() })
 	}
 
 	fn on_closed(&self, _reason: ChainCloseReason) -> Result<(), ChainProviderError> {
@@ -151,7 +117,7 @@ fn the_pump_does_not_keep_its_connection_alive() {
 	// would prove nothing.
 	let mut pump =
 		Box::pin(pump_responses(Box::pin(futures::stream::pending()), weak.clone(), listener));
-	let mut cx = core::task::Context::from_waker(futures::task::noop_waker_ref());
+	let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
 	assert!(pump.as_mut().poll(&mut cx).is_pending());
 
 	drop(connection);
@@ -305,8 +271,8 @@ fn connecting_from_a_listener_callback_is_refused_rather_than_aborting() {
 		.expect("not poisoned")
 		.take()
 		.expect("the listener was told the connection closed");
-	assert!(
-		matches!(reconnected, Err(ChainProviderError::Connect { ref reason }) if reason.contains("listener callback")),
+	std::assert_matches!(
+		reconnected, Err(ChainProviderError::Connect { ref reason }) if reason.contains("listener callback"),
 		"got {reconnected:?}"
 	);
 }
@@ -456,14 +422,272 @@ fn a_genesis_hash_of_the_wrong_length_is_rejected() {
 		.connect(vec![0u8; 31], listener)
 		.err()
 		.expect("a 31-byte genesis must be rejected");
-	assert!(matches!(error, ChainProviderError::BadGenesis));
+	std::assert_matches!(error, ChainProviderError::BadGenesis);
+}
+
+/// A loopback JSON-RPC node with `echo` and a three-tick `sub_ticks`
+/// subscription. The runtime it runs on is returned with it: the tests
+/// connect from a plain thread, as a foreign host does, so nothing
+/// ambient may stand in for the provider's own runtime.
+fn spawn_node() -> (String, tokio::runtime::Runtime, jsonrpsee::server::ServerHandle) {
+	use jsonrpsee::{
+		core::SubscriptionResult,
+		server::{RpcModule, Server},
+	};
+
+	let runtime = tokio::runtime::Runtime::new().expect("node runtime starts");
+	let (addr, handle) = runtime.block_on(async {
+		let server = Server::builder().build("127.0.0.1:0").await.expect("loopback node binds");
+		let addr = server.local_addr().expect("node has a local address");
+		let mut module = RpcModule::new(());
+		module
+			.register_method("echo", |params, (), _extensions| {
+				params.one::<String>().unwrap_or_default()
+			})
+			.expect("echo registers");
+		module
+			.register_subscription(
+				"sub_ticks",
+				"tick",
+				"unsub_ticks",
+				|_params, pending, _context, _extensions| async move {
+					let sink = pending.accept().await?;
+					for tick in 0..3u32 {
+						sink.send(serde_json::value::to_raw_value(&tick)?).await?;
+					}
+					SubscriptionResult::Ok(())
+				},
+			)
+			.expect("sub_ticks registers");
+		(addr, server.start(module))
+	});
+	(format!("ws://{addr}"), runtime, handle)
+}
+
+fn recv(messages: &Receiver<String>) -> serde_json::Value {
+	let message = messages.recv_timeout(Duration::from_secs(10)).expect("a message arrives");
+	serde_json::from_str(&message).expect("messages are JSON")
+}
+
+/// Any genesis outside the catalog: an RPC provider serves whatever hash it
+/// is given.
+const NODE_CHAIN: [u8; 32] = [7; 32];
+
+fn rpc_provider(url: String) -> Arc<ChainProvider> {
+	ChainProvider::with_rpc_nodes(vec![RpcNode { genesis_hash: NODE_CHAIN.to_vec(), url }])
+		.expect("a valid node")
+}
+
+#[test]
+fn an_rpc_node_answers_requests_without_an_ambient_runtime() {
+	let (url, _runtime, _node) = spawn_node();
+	let (listener, messages, _closed) = Collector::new();
+	let connection = rpc_provider(url).connect(NODE_CHAIN.to_vec(), listener).expect("connects");
+
+	connection.send(r#"{"jsonrpc":"2.0","id":1,"method":"echo","params":["hi"]}"#.into());
+
+	let answer = recv(&messages);
+	assert_eq!(answer["id"], 1);
+	assert_eq!(answer["result"], "hi");
+}
+
+#[test]
+fn an_rpc_node_delivers_subscription_notifications() {
+	let (url, _runtime, _node) = spawn_node();
+	let (listener, messages, _closed) = Collector::new();
+	let connection = rpc_provider(url).connect(NODE_CHAIN.to_vec(), listener).expect("connects");
+
+	connection.send(r#"{"jsonrpc":"2.0","id":1,"method":"sub_ticks","params":[]}"#.into());
+
+	let subscribed = recv(&messages);
+	let subscription = subscribed["result"].clone();
+	assert!(!subscription.is_null(), "{subscribed}");
+	let ticks: Vec<_> = (0..3)
+		.map(|_| {
+			let notification = recv(&messages);
+			assert_eq!(notification["method"], "tick");
+			assert_eq!(notification["params"]["subscription"], subscription);
+			notification["params"]["result"].clone()
+		})
+		.collect();
+	assert_eq!(ticks, [0, 1, 2]);
+}
+
+/// A host that rotates between nodes builds one provider per node, so
+/// those providers must not each need a runtime of their own.
+#[test]
+fn providers_for_several_nodes_share_the_runtime() {
+	let (first_url, _first_runtime, _first) = spawn_node();
+	let (second_url, _second_runtime, _second) = spawn_node();
+	let (first_listener, first_messages, _) = Collector::new();
+	let (second_listener, second_messages, _) = Collector::new();
+	let first = rpc_provider(first_url)
+		.connect(NODE_CHAIN.to_vec(), first_listener)
+		.expect("first connects");
+	let second = rpc_provider(second_url)
+		.connect(NODE_CHAIN.to_vec(), second_listener)
+		.expect("second connects");
+
+	second.send(r#"{"jsonrpc":"2.0","id":2,"method":"echo","params":["two"]}"#.into());
+	first.send(r#"{"jsonrpc":"2.0","id":1,"method":"echo","params":["one"]}"#.into());
+
+	assert_eq!(recv(&first_messages)["result"], "one");
+	assert_eq!(recv(&second_messages)["result"], "two");
+}
+
+#[test]
+fn disconnecting_an_rpc_connection_closes_it() {
+	let (url, _runtime, _node) = spawn_node();
+	let (listener, _messages, closed) = Collector::new();
+	let connection = rpc_provider(url).connect(NODE_CHAIN.to_vec(), listener).expect("connects");
+
+	connection.disconnect();
+
+	let reason = closed.recv_timeout(Duration::from_secs(10)).expect("on_closed fires");
+	assert!(matches!(reason, ChainCloseReason::StreamEnded));
+}
+
+/// The provider does not reconnect: a node going away has to reach the host
+/// as a close, or a host that replays its subscriptions on reconnect would
+/// wait forever on a dead socket.
+#[test]
+fn a_node_dropping_the_socket_closes_the_connection() {
+	let runtime = tokio::runtime::Runtime::new().expect("node runtime starts");
+	let tcp = runtime
+		.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+		.expect("loopback node binds");
+	let url = format!("ws://{}", tcp.local_addr().expect("node has a local address"));
+	let (hang_up, hung_up) = tokio::sync::oneshot::channel::<()>();
+	runtime.spawn(async move {
+		let (stream, _) = tcp.accept().await.expect("the provider dials");
+		let socket = tokio_tungstenite::accept_async(stream).await.expect("handshake");
+		let _ = hung_up.await;
+		drop(socket);
+	});
+	let (listener, _messages, closed) = Collector::new();
+	let _connection = rpc_provider(url).connect(NODE_CHAIN.to_vec(), listener).expect("connects");
+
+	hang_up.send(()).expect("the node is waiting");
+
+	let reason = closed.recv_timeout(Duration::from_secs(10)).expect("on_closed fires");
+	assert!(matches!(reason, ChainCloseReason::StreamEnded));
+}
+
+#[test]
+fn an_unreachable_node_is_a_connect_error() {
+	// Bound and released, so nothing listens on the port.
+	let port = std::net::TcpListener::bind("127.0.0.1:0")
+		.and_then(|tcp| tcp.local_addr())
+		.expect("a free port")
+		.port();
+	let (listener, _messages, _closed) = Collector::new();
+
+	let error = rpc_provider(format!("ws://127.0.0.1:{port}"))
+		.connect(NODE_CHAIN.to_vec(), listener)
+		.err()
+		.expect("nothing answers on the port");
+
+	assert!(matches!(error, ChainProviderError::Connect { .. }), "{error}");
+}
+
+/// A node URL can carry an API key in its path or query, and the error
+/// reaches the host's logs.
+#[test]
+fn a_failed_handshake_names_the_node_without_its_path_or_query() {
+	// Bound and released, so nothing listens on the port.
+	let port = std::net::TcpListener::bind("127.0.0.1:0")
+		.and_then(|tcp| tcp.local_addr())
+		.expect("a free port")
+		.port();
+	let (listener, _messages, _closed) = Collector::new();
+
+	let error = rpc_provider(format!("ws://127.0.0.1:{port}/rpc/PATHKEY?apikey=SECRET"))
+		.connect(NODE_CHAIN.to_vec(), listener)
+		.err()
+		.expect("nothing answers on the port");
+
+	let ChainProviderError::Connect { reason } = error else {
+		panic!("expected a connect error, got {error:?}");
+	};
+	assert!(!reason.contains("SECRET"), "{reason}");
+	assert!(!reason.contains("PATHKEY"), "{reason}");
+	assert!(reason.contains(&format!("ws://127.0.0.1:{port}")), "{reason}");
+}
+
+#[test]
+fn a_malformed_node_url_is_rejected_without_echoing_it() {
+	let error = ChainProvider::with_rpc_nodes(vec![RpcNode {
+		genesis_hash: NODE_CHAIN.to_vec(),
+		url: "not a url ?key=SECRET".into(),
+	}])
+	.err()
+	.expect("a malformed url must be rejected");
+
+	let ChainProviderError::Connect { reason } = error else {
+		panic!("expected a connect error, got {error:?}");
+	};
+	assert!(!reason.contains("SECRET"), "{reason}");
+}
+
+#[test]
+fn a_node_with_a_genesis_hash_of_the_wrong_length_is_rejected() {
+	let error = ChainProvider::with_rpc_nodes(vec![RpcNode {
+		genesis_hash: vec![0; 31],
+		url: "ws://127.0.0.1:1".into(),
+	}])
+	.err()
+	.expect("a 31-byte genesis must be rejected");
+
+	assert!(matches!(error, ChainProviderError::BadGenesis), "{error}");
+}
+
+/// The core calls a host's `chain_connect` from its tokio threads. Connecting
+/// a remote node inline from there must come back as an error, not abort
+/// the process.
+#[test]
+fn connecting_a_node_from_an_async_runtime_is_refused_rather_than_aborting() {
+	let provider = rpc_provider("ws://127.0.0.1:1".into());
+	let core = tokio::runtime::Runtime::new().expect("core runtime starts");
+
+	let result = core.block_on(async {
+		let (listener, _messages, _closed) = Collector::new();
+		provider.connect(NODE_CHAIN.to_vec(), listener).map(|_| ())
+	});
+
+	let Err(ChainProviderError::Connect { reason }) = result else {
+		panic!("expected a refused connect, got {result:?}");
+	};
+	assert!(reason.contains("another thread"), "{reason}");
+}
+
+/// A host that chose RPC must never find itself syncing a chain on the light
+/// client because it asked for one it did not register.
+#[test]
+fn an_rpc_provider_refuses_a_catalog_chain_it_was_not_given() {
+	let provider = rpc_provider("ws://127.0.0.1:1".into());
+	let (listener, _messages, _closed) = Collector::new();
+
+	let error = provider
+		.connect(catalog_relay(), listener)
+		.err()
+		.expect("an unregistered chain must be refused");
+
+	assert!(matches!(error, ChainProviderError::Connect { .. }), "{error}");
+	assert!(!provider.inner.is_connected(genesis_from(catalog_relay()).expect("32 bytes")));
+}
+
+/// A call a [`RecordingStore`] received, with every argument.
+#[derive(Debug, PartialEq)]
+enum StoreCall {
+	Load { genesis_hash: [u8; 32], stack: Option<String> },
+	Save { genesis_hash: [u8; 32], blob: String, stack: Option<String> },
 }
 
 /// Foreign storage stand-in. The real one lives in Swift or Kotlin, so
-/// this exercises the same `with_foreign` trait the bindings implement.
-/// Each call records its genesis hash, and the blob when it was a save.
+/// this exercises the same trait the bindings implement.
+/// Each call is recorded, and a load answers a blob no stack stored.
 struct RecordingStore {
-	calls: Mutex<Vec<(Vec<u8>, Option<String>)>>,
+	calls: Mutex<Vec<StoreCall>>,
 	failure: Option<String>,
 }
 
@@ -478,20 +702,37 @@ impl RecordingStore {
 			None => Ok(()),
 		}
 	}
+
+	fn calls(&self) -> std::sync::MutexGuard<'_, Vec<StoreCall>> {
+		self.calls.lock().expect("not poisoned")
+	}
+
+	fn loads(&self) -> usize {
+		self.calls()
+			.iter()
+			.filter(|call| matches!(call, StoreCall::Load { .. }))
+			.count()
+	}
 }
 
 #[async_trait::async_trait]
 impl StorageClient for RecordingStore {
-	async fn load(&self, genesis_hash: [u8; 32]) -> Result<Option<String>, StorageClientError> {
-		self.calls.lock().expect("not poisoned").push((genesis_hash.to_vec(), None));
+	async fn load(
+		&self,
+		genesis_hash: [u8; 32],
+		stack: Option<String>,
+	) -> Result<Option<String>, StorageClientError> {
+		self.calls().push(StoreCall::Load { genesis_hash, stack });
 		self.answer().map(|()| Some("blob".to_owned()))
 	}
 
-	async fn save(&self, genesis_hash: [u8; 32], blob: String) -> Result<(), StorageClientError> {
-		self.calls
-			.lock()
-			.expect("not poisoned")
-			.push((genesis_hash.to_vec(), Some(blob)));
+	async fn save(
+		&self,
+		genesis_hash: [u8; 32],
+		blob: String,
+		stack: Option<String>,
+	) -> Result<(), StorageClientError> {
+		self.calls().push(StoreCall::Save { genesis_hash, blob, stack });
 		self.answer()
 	}
 }
@@ -508,9 +749,9 @@ fn a_wrong_length_genesis_is_rejected_before_storage_is_asked() {
 		block_on(provider.load_database(vec![0u8; 31])),
 		block_on(provider.save_database(vec![0u8; 33])),
 	] {
-		assert!(matches!(outcome, Err(ChainProviderError::BadGenesis)), "got {outcome:?}");
+		std::assert_matches!(outcome, Err(ChainProviderError::BadGenesis), "got {outcome:?}");
 	}
-	assert!(store.calls.lock().expect("not poisoned").is_empty());
+	assert!(store.calls().is_empty());
 }
 
 #[test]
@@ -521,6 +762,92 @@ fn an_undeclared_storage_error_converts_and_is_bounded() {
 
 	assert_eq!(reason.chars().count(), CLOSE_REASON_MAX_CHARS);
 	assert!(reason.starts_with("HEAD"), "the bound keeps the head");
+}
+
+/// smoldot stops a chain when its last connection closes, so a host that
+/// reconnects later, say on returning from background, must get the stored
+/// state again rather than a warp sync from the checkpoint.
+#[test]
+fn each_connect_to_a_stopped_chain_reads_the_store() {
+	let store = RecordingStore::new(None);
+	let provider = ChainProvider::with_storage(store.clone());
+
+	let mut loads_per_connect = Vec::new();
+	for _ in 0..2 {
+		let (listener, _messages, _closed) = Collector::new();
+		let connection =
+			provider.connect(catalog_relay(), listener).expect("the catalog relay connects");
+		loads_per_connect.push(store.loads());
+		connection.disconnect();
+	}
+
+	assert_eq!(loads_per_connect, vec![1, 2]);
+}
+
+/// A chain the light client is running cannot take a blob, so a second
+/// connection to it reads nothing.
+#[test]
+fn a_connect_to_a_running_chain_reads_nothing() {
+	let store = RecordingStore::new(None);
+	let provider = ChainProvider::with_storage(store.clone());
+
+	let (first, _first_messages, _first_closed) = Collector::new();
+	let (second, _second_messages, _second_closed) = Collector::new();
+	let _first = provider.connect(catalog_relay(), first).expect("connects");
+	let _second = provider.connect(catalog_relay(), second).expect("connects");
+
+	assert_eq!(store.loads(), 1);
+}
+
+/// A store that fails costs the warm start, not the connection.
+#[test]
+fn a_failing_store_still_connects() {
+	let provider =
+		ChainProvider::with_storage(RecordingStore::new(Some("disk unavailable".into())));
+	let (listener, _messages, _closed) = Collector::new();
+
+	provider.connect(catalog_relay(), listener).expect("the chain connects cold");
+}
+
+/// `connect` blocks its calling thread while the store is read, so a store
+/// that waits on that thread never answers. The connect must give up on it
+/// rather than block forever.
+#[test]
+fn a_store_that_never_answers_delays_the_connect_instead_of_blocking_it() {
+	struct SilentStore;
+
+	#[async_trait::async_trait]
+	impl StorageClient for SilentStore {
+		async fn load(
+			&self,
+			_genesis_hash: [u8; 32],
+			_stack: Option<String>,
+		) -> Result<Option<String>, StorageClientError> {
+			futures::future::pending().await
+		}
+
+		async fn save(
+			&self,
+			_genesis_hash: [u8; 32],
+			_blob: String,
+			_stack: Option<String>,
+		) -> Result<(), StorageClientError> {
+			futures::future::pending().await
+		}
+	}
+
+	let provider = ChainProvider::with_storage(Arc::new(SilentStore));
+	let (listener, _messages, _closed) = Collector::new();
+
+	let (done, finished) = channel();
+	std::thread::spawn(move || {
+		let _ = done.send(provider.connect(catalog_relay(), listener).map(|_| ()));
+	});
+
+	finished
+		.recv_timeout(Duration::from_secs(30))
+		.expect("connect returns once the store deadline passes")
+		.expect("the chain connects cold");
 }
 
 /// Foreign lifecycle listener stand-in.
@@ -548,13 +875,13 @@ fn a_lifecycle_watch_reports_the_current_state_and_ends_when_stopped() {
 	let provider = ChainProvider::new();
 	let (listener, _messages, _closed) = Collector::new();
 	let _connection = provider
-		.connect(CATALOG_RELAY.to_vec(), listener)
+		.connect(catalog_relay(), listener)
 		.expect("the catalog resolves its own relay genesis");
 
 	let (states, state_rx) = channel();
 	let (ended, ended_rx) = channel();
 	let watch = provider
-		.watch_lifecycle(CATALOG_RELAY.to_vec(), Arc::new(LifecycleCollector { states, ended }))
+		.watch_lifecycle(catalog_relay(), Arc::new(LifecycleCollector { states, ended }))
 		.expect("a connected chain can be watched");
 	state_rx
 		.recv_timeout(Duration::from_secs(30))
@@ -572,13 +899,37 @@ fn watching_a_chain_nothing_is_connected_to_fails() {
 	let (states, _state_rx) = channel();
 	let (ended, _ended_rx) = channel();
 	let error = ChainProvider::new()
-		.watch_lifecycle(CATALOG_RELAY.to_vec(), Arc::new(LifecycleCollector { states, ended }))
+		.watch_lifecycle(catalog_relay(), Arc::new(LifecycleCollector { states, ended }))
 		.err()
 		.expect("an unconnected chain has no lifecycle");
-	let ChainProviderError::Lifecycle { reason } = error else {
-		panic!("expected a Lifecycle error");
-	};
-	assert!(reason.contains("connect to it first"), "unexpected: {reason}");
+	std::assert_matches!(
+		error,
+		ChainProviderError::NotRunning { genesis_hash } if genesis_hash == catalog_relay()
+	);
+}
+
+/// A host reads metrics on a timer of its own while the chain runs.
+#[test]
+fn metrics_are_read_from_a_connected_chain() {
+	let provider = ChainProvider::new();
+	let (listener, _messages, _closed) = Collector::new();
+	let _connection = provider
+		.connect(catalog_relay(), listener)
+		.expect("the catalog resolves its own relay genesis");
+
+	let reading =
+		block_on(provider.read_metrics(catalog_relay())).expect("a connected chain has metrics");
+	assert!(!reading.metrics.is_empty(), "smoldot reports its metrics");
+}
+
+#[test]
+fn reading_the_metrics_of_a_chain_nothing_is_connected_to_fails() {
+	let error = block_on(ChainProvider::new().read_metrics(catalog_relay()))
+		.expect_err("an unconnected chain has no metrics");
+	std::assert_matches!(
+		error,
+		ChainProviderError::NotRunning { genesis_hash } if genesis_hash == catalog_relay()
+	);
 }
 
 #[test]
@@ -601,7 +952,7 @@ fn a_genesis_hash_outside_the_catalog_is_rejected() {
 fn a_catalog_chain_answers_on_the_listener_and_closes() {
 	let (listener, messages, closed) = Collector::new();
 	let connection = ChainProvider::new()
-		.connect(CATALOG_RELAY.to_vec(), listener)
+		.connect(catalog_relay(), listener)
 		.expect("the catalog resolves its own relay genesis");
 
 	connection.send(
@@ -616,4 +967,99 @@ fn a_catalog_chain_answers_on_the_listener_and_closes() {
 	closed
 		.recv_timeout(Duration::from_secs(30))
 		.expect("disconnecting ends the stream and fires on_closed");
+}
+
+/// A native host fetches each spec itself, so a wrong one has to come back
+/// naming its chain, and a spec that arrives late has to bring its chain up on
+/// the provider the host already holds.
+#[test]
+fn a_stack_provider_checks_its_specs_and_takes_one_later() {
+	use crate::test_stack::{PEOPLE_SPEC, RELAY_SPEC, STACK_LINK, descriptor_bytes, genesis};
+
+	let link = STACK_LINK.to_owned();
+	let descriptor = descriptor_bytes("one");
+	let (relay, people) = (genesis(RELAY_SPEC).to_vec(), genesis(PEOPLE_SPEC).to_vec());
+	let spec = |genesis_hash: &Vec<u8>, spec: &str| LightSpec {
+		genesis_hash: genesis_hash.clone(),
+		spec: spec.as_bytes().to_vec(),
+	};
+
+	let listed = stack_light_specs(link.clone(), descriptor.clone()).expect("the link opens");
+	assert_eq!(
+		listed.iter().map(|listed| listed.genesis_hash.to_vec()).collect::<Vec<_>>()[..2],
+		[relay.clone(), people.clone()],
+		"a host reads what to fetch from the binding"
+	);
+
+	let refused =
+		ChainProvider::for_stack(link.clone(), descriptor.clone(), vec![spec(&relay, PEOPLE_SPEC)])
+			.err()
+			.expect("People's spec is not the relay's");
+	std::assert_matches!(
+		&refused, ChainProviderError::LightSpec { genesis_hash, reason }
+		if *genesis_hash == relay && reason.contains("Relay"),
+		"got {refused:?}"
+	);
+
+	let provider = ChainProvider::for_stack(link, descriptor, vec![spec(&relay, RELAY_SPEC)])
+		.expect("the relay's spec matches the descriptor");
+	let (listener, _messages, _closed) = Collector::new();
+	assert!(
+		matches!(
+			provider.connect(people.clone(), listener.clone()),
+			Err(ChainProviderError::Connect { .. })
+		),
+		"People has no spec yet"
+	);
+	provider
+		.add_light_spec(people.clone(), PEOPLE_SPEC.as_bytes().to_vec())
+		.expect("the spec matches the descriptor");
+	provider
+		.connect(people, listener)
+		.expect("People syncs through the stack's relay");
+}
+
+/// A native store keeps a blob per stack, so every call through the bindings
+/// has to name the provider's stack, and a save has to hand over the blob in
+/// its own argument, sealed under the stack's header.
+#[test]
+fn a_stack_provider_names_its_stack_to_the_store() {
+	use crate::test_stack::{RELAY_SPEC, STACK_ID, STACK_LINK, descriptor_bytes, genesis};
+
+	let relay = genesis(RELAY_SPEC);
+	let store = RecordingStore::new(None);
+	let provider = ChainProvider::for_stack_with_storage(
+		STACK_LINK.to_owned(),
+		descriptor_bytes("one"),
+		vec![LightSpec { genesis_hash: relay.to_vec(), spec: RELAY_SPEC.as_bytes().to_vec() }],
+		store.clone(),
+	)
+	.expect("the relay's spec matches the descriptor");
+
+	assert!(
+		!block_on(provider.load_database(relay.to_vec())).expect("the store answers"),
+		"a blob no stack stored is not this stack's"
+	);
+	let (listener, _messages, _closed) = Collector::new();
+	let _connection = provider.connect(relay.to_vec(), listener).expect("the relay runs");
+	assert!(block_on(provider.save_database(relay.to_vec())).expect("the store accepts it"));
+
+	let calls = store.calls();
+	let named: Vec<_> = calls
+		.iter()
+		.map(|call| match call {
+			StoreCall::Load { genesis_hash, stack } |
+			StoreCall::Save { genesis_hash, stack, .. } => (*genesis_hash, stack.clone()),
+		})
+		.collect();
+	assert_eq!(named, vec![(relay, Some(STACK_ID.to_owned())); calls.len()]);
+	let Some(StoreCall::Save { blob, .. }) = calls.last() else {
+		panic!("the snapshot was not saved: {calls:?}");
+	};
+	assert!(
+		crate::storage::Header { stack: STACK_ID, generation: "one" }
+			.unseal(blob.clone())
+			.is_some(),
+		"the stack's provider reads back what it saved"
+	);
 }

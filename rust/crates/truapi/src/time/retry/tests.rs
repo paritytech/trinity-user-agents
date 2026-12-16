@@ -19,6 +19,10 @@ impl Timer for RecordingTimer {
 		self.waits.lock().push(duration);
 		Box::pin(ready(()))
 	}
+
+	fn now(&self) -> Duration {
+		Duration::ZERO
+	}
 }
 
 fn pauses(backoff: &mut Backoff, count: usize) -> Vec<Duration> {
@@ -89,13 +93,17 @@ struct PendingTimer;
 
 impl Timer for PendingTimer {
 	fn sleep(&self, _duration: Duration) -> BoxFuture<'static, ()> {
-		Box::pin(futures::future::pending())
+		Box::pin(core::future::pending())
+	}
+
+	fn now(&self) -> Duration {
+		Duration::ZERO
 	}
 }
 
 #[test]
 fn pauses_double_from_the_first_and_hold_at_the_longest() {
-	let mut backoff = Backoff::new(Duration::from_secs(1), Duration::from_secs(60));
+	let mut backoff = Backoff::new(Duration::from_secs(1), Duration::from_mins(1));
 
 	let secs: Vec<u64> = pauses(&mut backoff, 9).iter().map(Duration::as_secs).collect();
 

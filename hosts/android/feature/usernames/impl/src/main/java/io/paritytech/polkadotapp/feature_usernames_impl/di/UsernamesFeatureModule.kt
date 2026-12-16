@@ -7,9 +7,9 @@ import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import io.paritytech.polkadotapp.common.data.network.NetworkApiCreator
 import io.paritytech.polkadotapp.common.data.storage.SingleValueStorageFactory
-import io.paritytech.polkadotapp.feature_usernames_api.data.LocalFullUsernameStorage
 import io.paritytech.polkadotapp.feature_usernames_api.data.LocalUsernameStorage
 import io.paritytech.polkadotapp.feature_usernames_api.domain.usecase.ObserveAccountOnboardingStatusUseCase
+import io.paritytech.polkadotapp.feature_usernames_api.domain.usecase.ObservePeerUsernameUseCase
 import io.paritytech.polkadotapp.feature_usernames_api.domain.usecase.RecoverUsernameUseCase
 import io.paritytech.polkadotapp.feature_usernames_api.domain.usecase.ResolveUsernamesUseCase
 import io.paritytech.polkadotapp.feature_usernames_api.domain.usecase.SearchUsernamesUseCase
@@ -19,13 +19,17 @@ import io.paritytech.polkadotapp.feature_usernames_api.presentation.address.User
 import io.paritytech.polkadotapp.feature_usernames_impl.data.claim.RealUsernameRepository
 import io.paritytech.polkadotapp.feature_usernames_impl.data.claim.UsernameRepository
 import io.paritytech.polkadotapp.feature_usernames_impl.data.claim.network.api.UsernameApi
+import io.paritytech.polkadotapp.feature_usernames_impl.data.signing.AccountSigningContextRepository
+import io.paritytech.polkadotapp.feature_usernames_impl.data.signing.ConsumerRegistrationFormatRepository
+import io.paritytech.polkadotapp.feature_usernames_impl.data.signing.RealAccountSigningContextRepository
+import io.paritytech.polkadotapp.feature_usernames_impl.data.signing.RealConsumerRegistrationFormatRepository
 import io.paritytech.polkadotapp.feature_usernames_impl.data.storage.QueuedClaimStorage
-import io.paritytech.polkadotapp.feature_usernames_impl.data.storage.fullUsernameStorage
 import io.paritytech.polkadotapp.feature_usernames_impl.data.storage.queuedClaimStorage
 import io.paritytech.polkadotapp.feature_usernames_impl.data.storage.usernameStorage
 import io.paritytech.polkadotapp.feature_usernames_impl.domain.RealUsernamesChainProvider
 import io.paritytech.polkadotapp.feature_usernames_impl.domain.UsernamesChainProvider
 import io.paritytech.polkadotapp.feature_usernames_impl.domain.usecase.RealObserveAccountOnboardingStatusUseCase
+import io.paritytech.polkadotapp.feature_usernames_impl.domain.usecase.RealObservePeerUsernameUseCase
 import io.paritytech.polkadotapp.feature_usernames_impl.domain.usecase.RealRecoverUsernameUseCase
 import io.paritytech.polkadotapp.feature_usernames_impl.domain.usecase.RealResolveUsernamesUseCase
 import io.paritytech.polkadotapp.feature_usernames_impl.domain.usecase.RealSearchUsernamesUseCase
@@ -47,10 +51,6 @@ interface UsernamesFeatureApiModule {
         @Provides
         fun provideUsernameStorage(factory: SingleValueStorageFactory): LocalUsernameStorage =
             factory.usernameStorage()
-
-        @Provides
-        fun provideFullUsernameStorage(factory: SingleValueStorageFactory): LocalFullUsernameStorage =
-            factory.fullUsernameStorage()
 
         @Provides
         fun provideQueuedClaimStorage(factory: SingleValueStorageFactory): QueuedClaimStorage =
@@ -99,7 +99,18 @@ interface UsernamesFeatureApiModule {
     fun bindResolveUsernamesUseCase(impl: RealResolveUsernamesUseCase): ResolveUsernamesUseCase
 
     @Binds
+    fun bindObservePeerUsernameUseCase(impl: RealObservePeerUsernameUseCase): ObservePeerUsernameUseCase
+
+    @Binds
     fun bindUsernameClaimRepository(impl: RealUsernameRepository): UsernameRepository
+
+    @Binds
+    fun bindAccountSigningContextRepository(impl: RealAccountSigningContextRepository): AccountSigningContextRepository
+
+    @Binds
+    fun bindConsumerRegistrationFormatRepository(
+        impl: RealConsumerRegistrationFormatRepository
+    ): ConsumerRegistrationFormatRepository
 
     @Binds
     @Singleton

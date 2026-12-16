@@ -10,16 +10,17 @@ use crate::{
 	platform::{
 		AccountAccessReview, AuthState, CoreStorage as PlatformCoreStorage, CoreStorageKey,
 		CreateTransactionReview, ExecutableKind, HostScan, LegacySigningAccount,
-		PermissionAuthorizationRequest, SignPayloadReview, SignRawReview,
+		PermissionAuthorizationRequest, ProductSubtreeReview, SignRawReview,
 	},
 };
 use parity_scale_codec::{Decode, Encode};
 use truapi::{
 	api::{
-		Account, Chain, Entropy, ExpandedCard, Game, LocalStorage, Notifications, Permissions,
-		Preimage, ResourceAllocation, Scanner, Signing, StatementStore, System, Theme, Worker,
+		Account, Chain, Chat, Entropy, ExpandedCard, Game, LocalStorage, Notifications,
+		Permissions, Preimage, ResourceAllocation, Scanner, Signing, StatementStore, System, Theme,
 	},
-	v02,
+	latest::PocketCardSide,
+	v01, v02,
 	versioned::{
 		account::{
 			HostAccountConnectionStatusSubscribeItem, HostAccountCreateProofError,
@@ -36,8 +37,21 @@ use truapi::{
 			RemoteChainTransactionBroadcastError, RemoteChainTransactionBroadcastRequest,
 			RemoteChainTransactionBroadcastResponse,
 		},
+		chat::{
+			HostChatCreateRoomError, HostChatCreateRoomRequest, HostChatCreateRoomResponse,
+			HostChatPostMessageError, HostChatPostMessageRequest, HostChatRegisterBotError,
+			HostChatRegisterBotRequest, HostChatRegisterBotResponse, HostChatSetRoomFooterError,
+			HostChatSetRoomFooterRequest,
+		},
+		contacts::{
+			HostContactsUsernamesError, HostContactsUsernamesRequest, HostContactsUsernamesResponse,
+		},
 		entropy::{HostDeriveEntropyError, HostDeriveEntropyRequest, HostDeriveEntropyResponse},
-		expanded_card::HostExpandedCardSetFaceShownRequest,
+		expanded_card::{
+			HostExpandedCardSetCardCoveredError, HostExpandedCardSetCardCoveredRequest,
+			HostExpandedCardSetCardCoveredResponse, HostExpandedCardTurnCardError,
+			HostExpandedCardTurnCardRequest, HostExpandedCardTurnCardResponse,
+		},
 		game::{
 			HostCancelNextGameError, HostCancelNextGameRequest, HostCancelNextGameResponse,
 			HostRemindNextGameError, HostRemindNextGameRequest, HostRemindNextGameResponse,
@@ -54,8 +68,8 @@ use truapi::{
 		},
 		permissions::{HostDevicePermissionRequest, HostDevicePermissionResponse},
 		preimage::{
-			RemotePreimageLookupSubscribeItem, RemotePreimageLookupSubscribeRequest,
-			RemotePreimageSubmitError, RemotePreimageSubmitRequest,
+			PreimageSubmitError, RemotePreimageLookupSubscribeItem,
+			RemotePreimageLookupSubscribeRequest, RemotePreimageSubmitRequest,
 		},
 		resource_allocation::{
 			HostRequestResourceAllocationError, HostRequestResourceAllocationRequest,
@@ -63,14 +77,14 @@ use truapi::{
 		},
 		scanner::{HostScannerScanError, HostScannerScanRequest, HostScannerScanResponse},
 		signing::{
-			HostCreateTransactionError, HostCreateTransactionRequest,
-			HostCreateTransactionResponse, HostCreateTransactionWithLegacyAccountError,
-			HostCreateTransactionWithLegacyAccountRequest,
+			HostCreateTransactionError, HostCreateTransactionResponse,
+			HostCreateTransactionWithLegacyAccountError,
 			HostCreateTransactionWithLegacyAccountResponse, HostSignPayloadError,
 			HostSignPayloadRequest, HostSignPayloadResponse, HostSignPayloadWithLegacyAccountError,
 			HostSignPayloadWithLegacyAccountRequest, HostSignRawError, HostSignRawRequest,
 			HostSignRawResponse, HostSignRawWithLegacyAccountError,
 			HostSignRawWithLegacyAccountRequest, HostSignRawWithLegacyAccountResponse,
+			LegacyAccountTxPayload, ProductAccountTxPayload,
 		},
 		statement_store::{
 			RemoteStatementStoreCreateProofRequest, RemoteStatementStoreCreateProofResponse,
@@ -81,37 +95,37 @@ use truapi::{
 			HostInfoResponse, HostNavigateToError, HostNavigateToRequest, HostNavigateToResponse,
 		},
 		theme::HostThemeSubscribeItem,
-		worker::{
-			HostWorkerBeginOperationRequest, HostWorkerBeginOperationResponse,
-			HostWorkerEndOperationRequest,
-		},
 	},
 };
 
 use super::{
-	product_manifest::{CachedManifest, MANIFEST_TTL_SECS},
+	product_manifest::{MANIFEST_TTL_SECS, encode_cached_root_manifest},
+	sso_request_service::SsoRequestService,
 	*,
 };
 use crate::{
 	host_internal::{
+		permissions::{authorization_status, set_authorization_status},
 		product_manifest::test_manifest_json,
 		sso_messages::{RemoteMessage, RemoteMessageData, Response, v1},
 	},
-	host_logic::product_account::index_bytes,
+	host_logic::{
+		product_account::{derive_product_public_key, index_bytes},
+		root_entropy::RootEntropy,
+		session::encode_persisted_session,
+		statement_store::SUBMIT_STATEMENT_METHOD,
+	},
+	platform::{Stack, StackIdentity, StackRun},
 	test_support::*,
 	unix_time::current_unix_secs,
 };
 
 fn test_product_subtree(product_id: &str) -> [u8; 32] {
-	let root = crate::host_logic::product_account::derive_root_keypair_from_entropy(&[0xAB; 16])
-		.expect("test entropy derives a root");
-	crate::host_logic::product_account::derive_product_subtree_keypair(
-		&root,
-		&ProductId::for_test(product_id),
-	)
-	.expect("test product id derives a subtree")
-	.public
-	.to_bytes()
+	RootEntropy::new([0xAB; 16])
+		.derive_product_subtree_keypair(&ProductId::for_test(product_id))
+		.expect("test product id derives a subtree")
+		.public
+		.to_bytes()
 }
 
 fn test_product_account_public(product_id: &str, index: u32) -> [u8; 32] {
@@ -119,7 +133,83 @@ fn test_product_account_public(product_id: &str, index: u32) -> [u8; 32] {
 		.expect("test subtree derives an account")
 }
 
-pub fn install_pairing_session(host: &ProductRuntimeHost, session: SessionInfo) {
+/// Root entropy the signing-host fixtures activate their wallet with.
+pub const ENTROPY: [u8; 16] = [0xAB; 16];
+
+/// Wraps `value` in `Served` for the account calls. Every product these tests
+/// name is under `dot`, the TLD of the stack they run on.
+pub fn served<T: NamesProducts>(value: T) -> Served<T> {
+	serve(&crate::test_support::dot_test_stack(), value).expect("a dot stack serves a .dot product")
+}
+
+/// A locked signing host on `.dot`. With no dotNS Asset Hub, activation looks
+/// up no username on the scripted chain.
+pub fn signing_runtime_on_asset_hub(
+	platform: Arc<dyn Platform>,
+	asset_hub_chain_genesis_hash: [u8; 32],
+) -> (Arc<RuntimeServices>, Arc<SigningHost>) {
+	let config = crate::platform::SigningHostConfig::new(
+		crate::platform::HostInfo {
+			name: "Polkadot Mobile".to_string(),
+			icon: None,
+			version: None,
+			platform: truapi::latest::HostPlatform::Ios,
+		},
+		crate::platform::PlatformInfo::default(),
+		crate::test_support::test_stack("dot", [0; 32], [0xbb; 32], asset_hub_chain_genesis_hash),
+	)
+	.expect("signing host config is valid");
+	let services = RuntimeServices::new(
+		platform.clone(),
+		config.host.host_info.clone(),
+		config.stack.clone(),
+		Spawner::for_test(),
+	);
+	let signing_host = SigningHost::new(services.clone());
+	(services, signing_host)
+}
+
+/// A signing host whose wallet is active under [`ENTROPY`].
+pub fn active_signing_host(platform: Arc<StubPlatform>) -> Arc<SigningHost> {
+	let (_services, signing_host) =
+		signing_runtime_on_asset_hub(platform, crate::test_support::UNSERVED_GENESIS);
+	futures::executor::block_on(signing_host.activate_local_session(RootEntropy::new(ENTROPY)))
+		.expect("activation succeeds");
+	signing_host
+}
+
+pub fn product_runtime_for(
+	services: Arc<RuntimeServices>,
+	authority: Arc<SigningHost>,
+	product_id: &str,
+) -> ProductRuntimeHost<signing_host::WalletAccountHolder> {
+	ProductRuntimeHost::from_services(
+		services.clone(),
+		crate::host_core::ConnectionAdapters::from_services(&services),
+		authority.accounts().clone(),
+		authority,
+		ProductContext::new(ProductId::for_test(product_id)),
+	)
+}
+
+/// Allocate an AutoSigning grant for the runtime's own product.
+pub fn grant_auto_signing(runtime: &ProductRuntimeHost<signing_host::WalletAccountHolder>) {
+	let allocation = futures::executor::block_on(ResourceAllocation::request(
+		runtime,
+		&CallContext::default(),
+		HostRequestResourceAllocationRequest::V1(v01::HostRequestResourceAllocationRequest {
+			resources: vec![v01::AllocatableResource::AutoSigning],
+		}),
+	))
+	.expect("approved AutoSigning allocation succeeds");
+	let HostRequestResourceAllocationResponse::V1(allocation) = allocation;
+	assert_eq!(allocation.outcomes, vec![v01::AllocationOutcome::Allocated]);
+}
+
+pub fn install_pairing_session(
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
+	session: SessionInfo,
+) {
 	let product_id = host.connection.product_id();
 	if session.sso.is_some() {
 		host.test_cache_product_subtree(
@@ -132,7 +222,7 @@ pub fn install_pairing_session(host: &ProductRuntimeHost, session: SessionInfo) 
 }
 
 pub fn cache_test_product_subtree(
-	host: &ProductRuntimeHost,
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
 	session: &SessionInfo,
 	product_id: &str,
 ) {
@@ -151,30 +241,9 @@ fn preimage_reports_bulletin_allocation_rejection_with_context() {
 	);
 }
 
-fn recorded_rpc_methods(sent_rpc: &Mutex<Vec<String>>) -> Vec<String> {
-	sent_rpc
-		.lock()
-		.expect("rpc list mutex poisoned")
-		.iter()
-		.map(|request| {
-			serde_json::from_str::<serde_json::Value>(request).unwrap()["method"]
-				.as_str()
-				.unwrap()
-				.to_string()
-		})
-		.collect()
-}
-
-fn recorded_rpc_method_count(sent_rpc: &Mutex<Vec<String>>, method: &str) -> usize {
-	recorded_rpc_methods(sent_rpc)
-		.iter()
-		.filter(|candidate| candidate.as_str() == method)
-		.count()
-}
-
 #[test]
 fn feature_supported_round_trips_through_runtime() {
-	let host = ProductRuntimeHost::new_compat(stub_platform(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(stub_platform(), Spawner::for_test());
 	let cx = CallContext::default();
 	let request = HostFeatureSupportedRequest::V1(v01::HostFeatureSupportedRequest::Chain {
 		genesis_hash: vec![0u8; 32],
@@ -188,7 +257,7 @@ fn feature_supported_round_trips_through_runtime() {
 fn host_info_reports_the_truapi_release_the_runtime_was_built_from() {
 	// Telemetry groups products' errors by this value, so it has to be the
 	// runtime's own release rather than anything the embedding app configures.
-	let host = ProductRuntimeHost::new_compat(stub_platform(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(stub_platform(), Spawner::for_test());
 	let response =
 		futures::executor::block_on(host.host_info(&CallContext::default(), HostInfoRequest::V1))
 			.unwrap();
@@ -212,8 +281,11 @@ fn get_product_context_returns_the_runtime_canonical_product_id() {
 		("localhost", "localhost"),
 		("LOCALHOST:3000", "localhost:3000"),
 	] {
-		let host =
-			ProductRuntimeHost::new(stub_platform(), runtime_config(configured), test_spawner());
+		let host = ProductRuntimeHost::new(
+			stub_platform(),
+			runtime_config(configured),
+			Spawner::for_test(),
+		);
 		let response = futures::executor::block_on(
 			host.get_product_context(&CallContext::default(), HostGetProductContextRequest::V1),
 		)
@@ -228,24 +300,29 @@ fn get_product_context_returns_the_runtime_canonical_product_id() {
 	}
 }
 
+/// `get_chain_info` answers from the host's stack, not from a host callback.
 #[test]
 fn get_chain_info_round_trips_through_runtime() {
-	let host = ProductRuntimeHost::new_compat(stub_platform(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(stub_platform(), Spawner::for_test());
 	let cx = CallContext::default();
 	let request = RemoteChainInfoRequest::V1(v01::RemoteChainInfoRequest {
 		chain: v01::ChainIdentifier::AssetHub,
 	});
 	let response = futures::executor::block_on(host.get_chain_info(&cx, request)).unwrap();
-	let RemoteChainInfoResponse::V1(inner) = response;
-	assert_eq!(inner.network, "paseo");
-	assert_eq!(inner.chain, v01::ChainIdentifier::AssetHub);
-	assert_eq!(inner.genesis_hash, [0xaa; 32]);
+	assert_eq!(
+		response,
+		RemoteChainInfoResponse::V1(v01::RemoteChainInfoResponse {
+			network: "paseo".to_string(),
+			chain: v01::ChainIdentifier::AssetHub,
+			genesis_hash: [0xcc; 32],
+		})
+	);
 }
 
 #[test]
 fn local_storage_read_success_preserves_the_request_version() {
 	let platform = stub_platform();
-	let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
 	platform.local_storage.lock().expect("mutex").insert(
 		host.connection
 			.product_storage_key(host.connection.product_id(), "k".to_string()),
@@ -284,7 +361,7 @@ fn local_storage_read_platform_error_preserves_the_request_version() {
 		local_storage_error: Some("store unavailable"),
 		..Default::default()
 	});
-	let host = ProductRuntimeHost::new_compat(platform, test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform, Spawner::for_test());
 	for (request, expected) in [
 		(
 			HostLocalStorageReadRequest::V1(v01::HostLocalStorageReadRequest {
@@ -316,7 +393,7 @@ fn local_storage_read_platform_error_preserves_the_request_version() {
 }
 
 fn read_storage(
-	host: &ProductRuntimeHost,
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
 	product: Option<&str>,
 	key: &str,
 ) -> Result<HostLocalStorageReadResponse, CallError<HostLocalStorageReadError>> {
@@ -334,7 +411,7 @@ fn read_storage(
 fn a_storage_key_is_namespaced_under_its_owner() {
 	// The owner is an argument, not `self`: keying off the caller would hand a
 	// granted foreign read the caller's own values under the target's name.
-	let host = ProductRuntimeHost::new_compat(stub_platform(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(stub_platform(), Spawner::for_test());
 	let key = host
 		.connection
 		.product_storage_key(&ProductId::for_test("wallet.dot"), "k".to_string());
@@ -350,7 +427,7 @@ fn a_read_naming_the_caller_however_it_is_spelled_reaches_its_own_storage() {
 	// three is a cross-product access, so none consults a grant.
 	let platform = stub_platform();
 	let storage = platform.clone();
-	let host = ProductRuntimeHost::new_compat(platform, test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform, Spawner::for_test());
 	let own = host.connection.product_id().to_string();
 	storage.local_storage.lock().expect("mutex").insert(
 		ProductStorageKey::new(host.connection.product_id().clone(), "k").encode(),
@@ -371,7 +448,7 @@ fn a_read_naming_the_caller_however_it_is_spelled_reaches_its_own_storage() {
 
 #[test]
 fn an_unresolvable_product_is_refused_identically_to_an_ungranted_one() {
-	let host = ProductRuntimeHost::new_compat(stub_platform(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(stub_platform(), Spawner::for_test());
 	for target in ["missing.dot", "wallet.dot"] {
 		assert_eq!(
 			read_storage(&host, Some(target), "k").unwrap_err(),
@@ -389,7 +466,7 @@ fn access_not_granted() -> CallError<HostLocalStorageReadError> {
 }
 
 /// Reads `owner`'s stored value at `k`, requiring the grant to admit it.
-fn granted_value(host: &ProductRuntimeHost, owner: &str) -> Option<Vec<u8>> {
+fn granted_value(host: &ProductRuntimeHost<RemoteAccountHolder>, owner: &str) -> Option<Vec<u8>> {
 	let HostLocalStorageReadResponse::V2(v01::HostLocalStorageReadResponse { value }) =
 		read_storage(host, Some(owner), "k").expect("the grant admits the read")
 	else {
@@ -418,22 +495,37 @@ fn cache_manifest_at(platform: &StubPlatform, owner: &str, trusted: &str, fetche
 		r#"{{"$v":1,"displayName":"D","description":"d",
                 "icon":{{"cid":"c","format":"png"}},"trustedProducts":{trusted}}}"#
 	);
-	let entry = CachedManifest { fetched_at_secs, json: Some(json) };
-	futures::executor::block_on(platform.write_core_storage(
-		CoreStorageKey::product_manifest(&ProductId::for_test(owner)),
-		entry.encode(),
-	))
+	let entry = encode_cached_root_manifest(&dot_test_stack().run(), Some(&json), fetched_at_secs);
+	futures::executor::block_on(
+		platform.write_core_storage(
+			CoreStorageKey::product_manifest(&ProductId::for_test(owner)),
+			entry,
+		),
+	)
 	.expect("stub core storage accepts the entry");
 }
 
 /// Seeds `owner`'s cached lookup, `None` standing for "publishes no manifest".
 fn cache_manifest_entry(platform: &StubPlatform, owner: &str, json: Option<String>, age_secs: u64) {
-	let entry =
-		CachedManifest { fetched_at_secs: current_unix_secs().saturating_sub(age_secs), json };
-	futures::executor::block_on(platform.write_core_storage(
-		CoreStorageKey::product_manifest(&ProductId::for_test(owner)),
-		entry.encode(),
-	))
+	cache_manifest_entry_in(platform, &dot_test_stack().run(), owner, json, age_secs);
+}
+
+/// [`cache_manifest_entry`] for a host whose stack is in `run`.
+fn cache_manifest_entry_in(
+	platform: &StubPlatform,
+	run: &StackRun,
+	owner: &str,
+	json: Option<String>,
+	age_secs: u64,
+) {
+	let fetched_at_secs = current_unix_secs().saturating_sub(age_secs);
+	let entry = encode_cached_root_manifest(run, json.as_deref(), fetched_at_secs);
+	futures::executor::block_on(
+		platform.write_core_storage(
+			CoreStorageKey::product_manifest(&ProductId::for_test(owner)),
+			entry,
+		),
+	)
 	.expect("stub core storage accepts the entry");
 }
 
@@ -446,7 +538,7 @@ fn a_cached_grant_reads_the_granting_products_storage() {
 	let platform = stub_platform();
 	cache_manifest(&platform, "wallet.dot", r#"{"unknown":["storage"]}"#, 0);
 	seed_owner_value(&platform, "wallet.dot");
-	let host = ProductRuntimeHost::new_compat(platform, test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform, Spawner::for_test());
 	assert_eq!(granted_value(&host, "wallet.dot").as_deref(), Some(&b"wallet's own value"[..]));
 }
 
@@ -455,7 +547,7 @@ fn all_satisfies_a_storage_read() {
 	let platform = stub_platform();
 	cache_manifest(&platform, "wallet.dot", r#"{"unknown":["all"]}"#, 0);
 	seed_owner_value(&platform, "wallet.dot");
-	let host = ProductRuntimeHost::new_compat(platform, test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform, Spawner::for_test());
 	assert_eq!(granted_value(&host, "wallet.dot").as_deref(), Some(&b"wallet's own value"[..]));
 }
 
@@ -464,14 +556,14 @@ fn a_grant_to_another_product_does_not_admit_this_caller() {
 	let platform = stub_platform();
 	cache_manifest(&platform, "wallet.dot", r#"{"stash":["storage"]}"#, 0);
 	seed_owner_value(&platform, "wallet.dot");
-	let host = ProductRuntimeHost::new_compat(platform, test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform, Spawner::for_test());
 	assert_eq!(read_storage(&host, Some("wallet.dot"), "k").unwrap_err(), access_not_granted());
 }
 
 /// The account gate, which decides whether a signature may be made with
 /// another product's account. The caller is `unknown.dot` throughout, so a
 /// manifest names the bare label `unknown`.
-fn may_use_account_of(host: &ProductRuntimeHost, owner: &str) -> bool {
+fn may_use_account_of(host: &ProductRuntimeHost<RemoteAccountHolder>, owner: &str) -> bool {
 	futures::executor::block_on(
 		host.may_use_product_account(&ProductId::for_test(owner), &CallContext::default()),
 	)
@@ -481,7 +573,7 @@ fn may_use_account_of(host: &ProductRuntimeHost, owner: &str) -> bool {
 fn the_callers_own_account_needs_no_grant_and_no_manifest() {
 	// No manifest is cached for anyone: reaching for one here would be a
 	// chain read in front of every signature a product makes for itself.
-	let host = ProductRuntimeHost::new_compat(stub_platform(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(stub_platform(), Spawner::for_test());
 	assert!(may_use_account_of(&host, "unknown.dot"));
 }
 
@@ -489,7 +581,7 @@ fn the_callers_own_account_needs_no_grant_and_no_manifest() {
 fn a_context_grant_admits_the_granting_products_account() {
 	let platform = stub_platform();
 	cache_manifest(&platform, "wallet.dot", r#"{"unknown":["context"]}"#, 0);
-	let host = ProductRuntimeHost::new_compat(platform, test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform, Spawner::for_test());
 	assert!(may_use_account_of(&host, "wallet.dot"));
 }
 
@@ -497,7 +589,7 @@ fn a_context_grant_admits_the_granting_products_account() {
 fn all_admits_the_granting_products_account() {
 	let platform = stub_platform();
 	cache_manifest(&platform, "wallet.dot", r#"{"unknown":["all"]}"#, 0);
-	let host = ProductRuntimeHost::new_compat(platform, test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform, Spawner::for_test());
 	assert!(may_use_account_of(&host, "wallet.dot"));
 }
 
@@ -507,7 +599,7 @@ fn a_storage_grant_alone_does_not_admit_the_account() {
 	// as me", and a publisher that wrote the narrower one meant it.
 	let platform = stub_platform();
 	cache_manifest(&platform, "wallet.dot", r#"{"unknown":["storage"]}"#, 0);
-	let host = ProductRuntimeHost::new_compat(platform, test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform, Spawner::for_test());
 	assert!(!may_use_account_of(&host, "wallet.dot"));
 }
 
@@ -515,7 +607,7 @@ fn a_storage_grant_alone_does_not_admit_the_account() {
 fn a_context_grant_to_another_product_does_not_admit_this_caller() {
 	let platform = stub_platform();
 	cache_manifest(&platform, "wallet.dot", r#"{"stash":["context"]}"#, 0);
-	let host = ProductRuntimeHost::new_compat(platform, test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform, Spawner::for_test());
 	assert!(!may_use_account_of(&host, "wallet.dot"));
 }
 
@@ -523,7 +615,7 @@ fn a_context_grant_to_another_product_does_not_admit_this_caller() {
 fn a_product_publishing_no_manifest_admits_nobody() {
 	let platform = stub_platform();
 	cache_manifest_entry(&platform, "wallet.dot", None, 0);
-	let host = ProductRuntimeHost::new_compat(platform, test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform, Spawner::for_test());
 	assert!(!may_use_account_of(&host, "wallet.dot"));
 }
 
@@ -533,12 +625,14 @@ fn a_product_publishing_no_manifest_admits_nobody() {
 fn a_subname_of_the_granting_product_is_admitted_under_its_base_grant() {
 	let platform = stub_platform();
 	cache_manifest(&platform, "app.wallet.dot", r#"{"unknown":["context"]}"#, 0);
-	let host = ProductRuntimeHost::new_compat(platform, test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform, Spawner::for_test());
 	assert!(may_use_account_of(&host, "app.wallet.dot"));
 }
 
 /// What `sign_payload` answers for an account owned by `wallet.dot`.
-fn sign_with_wallets_account(host: &ProductRuntimeHost) -> CallError<HostSignPayloadError> {
+fn sign_with_wallets_account(
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
+) -> CallError<HostSignPayloadError> {
 	futures::executor::block_on(host.sign_payload(
 		&CallContext::default(),
 		HostSignPayloadRequest::V1(v01::HostSignPayloadRequest {
@@ -557,18 +651,16 @@ fn sign_with_wallets_account(host: &ProductRuntimeHost) -> CallError<HostSignPay
 fn a_caller_without_a_session_cannot_tell_a_granted_account_from_an_ungranted_one() {
 	let granting = stub_platform();
 	cache_manifest(&granting, "wallet.dot", r#"{"unknown":["context"]}"#, 0);
-	let granted = ProductRuntimeHost::new_compat(granting, test_spawner());
+	let granted = ProductRuntimeHost::new_compat(granting, Spawner::for_test());
 
 	let withholding = stub_platform();
 	cache_manifest(&withholding, "wallet.dot", r#"{"stash":["context"]}"#, 0);
-	let ungranted = ProductRuntimeHost::new_compat(withholding, test_spawner());
+	let ungranted = ProductRuntimeHost::new_compat(withholding, Spawner::for_test());
 
 	for host in [&granted, &ungranted] {
-		assert!(
-			matches!(
-				sign_with_wallets_account(host),
-				CallError::Domain(HostSignPayloadError::V1(v01::HostSignPayloadError::Rejected))
-			),
+		std::assert_matches!(
+			sign_with_wallets_account(host),
+			CallError::Domain(HostSignPayloadError::V1(v01::HostSignPayloadError::Rejected)),
 			"a session-less caller learns only that there is no session",
 		);
 	}
@@ -582,7 +674,7 @@ fn a_cached_miss_refuses_without_returning_to_the_chain() {
 	let platform = stub_platform();
 	cache_manifest_entry(&platform, "wallet.dot", None, 0);
 	seed_owner_value(&platform, "wallet.dot");
-	let host = ProductRuntimeHost::new_compat(platform, test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform, Spawner::for_test());
 	assert_eq!(read_storage(&host, Some("wallet.dot"), "k").unwrap_err(), access_not_granted());
 }
 
@@ -593,7 +685,7 @@ fn a_grant_of_some_other_scope_does_not_open_storage() {
 	let platform = stub_platform();
 	cache_manifest(&platform, "wallet.dot", r#"{"unknown":["storage-write"]}"#, 0);
 	seed_owner_value(&platform, "wallet.dot");
-	let host = ProductRuntimeHost::new_compat(platform, test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform, Spawner::for_test());
 	assert_eq!(read_storage(&host, Some("wallet.dot"), "k").unwrap_err(), access_not_granted());
 }
 
@@ -605,7 +697,7 @@ fn a_context_grant_does_not_open_storage() {
 	let platform = stub_platform();
 	cache_manifest(&platform, "wallet.dot", r#"{"unknown":["context"]}"#, 0);
 	seed_owner_value(&platform, "wallet.dot");
-	let host = ProductRuntimeHost::new_compat(platform, test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform, Spawner::for_test());
 	assert_eq!(read_storage(&host, Some("wallet.dot"), "k").unwrap_err(), access_not_granted());
 }
 
@@ -626,7 +718,7 @@ fn a_cache_entry_stamped_in_the_future_is_not_honoured() {
 		crate::unix_time::current_unix_secs() + 365 * 24 * 60 * 60,
 	);
 	seed_owner_value(&platform, "wallet.dot");
-	let host = ProductRuntimeHost::new_compat(platform, test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform, Spawner::for_test());
 	assert_eq!(
 		read_storage(&host, Some("wallet.dot"), "k").unwrap_err(),
 		access_not_granted(),
@@ -637,11 +729,99 @@ fn a_cache_entry_stamped_in_the_future_is_not_honoured() {
 #[test]
 fn a_cached_grant_stops_being_honoured_once_it_expires() {
 	// The lifetime is the revocation bound. Past it the entry is ignored,
-	// and with no Asset Hub to re-read from the grant is gone.
+	// and the stub serves no chain to re-read it from, so the grant is gone.
 	let platform = stub_platform();
 	cache_manifest(&platform, "wallet.dot", r#"{"unknown":["storage"]}"#, MANIFEST_TTL_SECS + 1);
 	seed_owner_value(&platform, "wallet.dot");
-	let host = ProductRuntimeHost::new_compat(platform, test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform, Spawner::for_test());
+	assert_eq!(read_storage(&host, Some("wallet.dot"), "k").unwrap_err(), access_not_granted());
+}
+
+/// A product runtime for `unknown.dot` on a stack in this `generation`. The
+/// id and the chains are the same for every generation.
+fn host_in_generation(
+	platform: Arc<StubPlatform>,
+	generation: &str,
+) -> ProductRuntimeHost<RemoteAccountHolder> {
+	let identity = StackIdentity { id: "stack".to_string(), generation: generation.to_string() };
+	let chains = dot_test_stack().chains().clone();
+	let allowed = crate::platform::ReservedValuesPolicy::ALLOWED;
+	let stack =
+		Stack::new(identity, "paseo".to_string(), "dot".to_string(), chains, Vec::new(), &allowed)
+			.expect("test stack is valid");
+	let product = ProductContext::new(ProductId::for_test("unknown.dot"));
+	ProductRuntimeHost::new_pairing_for_tests(
+		platform,
+		pairing_config_on(stack),
+		product,
+		Spawner::for_test(),
+	)
+	.0
+}
+
+/// Stores, on `platform`, a manifest cached in the run of `host`'s stack in
+/// which `wallet.dot` grants storage access, and an allowed identity
+/// disclosure.
+fn store_grant_and_permission(
+	platform: &StubPlatform,
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
+) {
+	let run = host.connection.services.stack().run();
+	let grant = test_manifest_json(r#"{"unknown":["storage"]}"#);
+	cache_manifest_entry_in(platform, &run, "wallet.dot", Some(grant), 0);
+	futures::executor::block_on(set_authorization_status(
+		platform,
+		identity_disclosure_key(),
+		PermissionAuthorizationStatus::Authorized,
+	))
+	.expect("stub core storage accepts the decision");
+}
+
+fn identity_disclosure_key() -> CoreStorageKey {
+	CoreStorageKey::identity_disclosure_authorization(&ProductId::for_test("unknown.dot"))
+}
+
+fn stored_identity_disclosure(
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
+) -> PermissionAuthorizationStatus {
+	futures::executor::block_on(authorization_status(
+		host.connection.services.platform.as_ref(),
+		identity_disclosure_key(),
+	))
+	.expect("stub core storage reads")
+}
+
+/// After a wipe the stack has a new generation. A grant cached in the old
+/// one must not apply. The stored permission is kept.
+#[test]
+fn a_new_generation_drops_the_cached_manifest_and_keeps_stored_permissions() {
+	let platform = stub_platform();
+	seed_owner_value(&platform, "wallet.dot");
+	let before_wipe = host_in_generation(platform.clone(), "first");
+	store_grant_and_permission(&platform, &before_wipe);
+	assert!(granted_value(&before_wipe, "wallet.dot").is_some());
+
+	let after_wipe = host_in_generation(platform, "second");
+	assert_eq!(
+		(
+			read_storage(&after_wipe, Some("wallet.dot"), "k").unwrap_err(),
+			stored_identity_disclosure(&after_wipe),
+		),
+		(access_not_granted(), PermissionAuthorizationStatus::Authorized)
+	);
+}
+
+/// An operator can wipe a stack and leave `generation` as it was. The genesis
+/// hashes still change, so a grant read from the old Asset Hub must not apply.
+#[test]
+fn a_grant_cached_from_another_asset_hub_is_not_honoured() {
+	let platform = stub_platform();
+	let manifest = test_manifest_json(r#"{"unknown":["storage"]}"#);
+	let other_asset_hub = test_run([0x99; 32]);
+	cache_manifest_entry_in(&platform, &other_asset_hub, "wallet.dot", Some(manifest), 0);
+	seed_owner_value(&platform, "wallet.dot");
+	let host = ProductRuntimeHost::new_compat(platform, Spawner::for_test());
+
 	assert_eq!(read_storage(&host, Some("wallet.dot"), "k").unwrap_err(), access_not_granted());
 }
 
@@ -658,7 +838,7 @@ fn with_no_session_a_proof_refusal_never_discloses_whether_a_grant_exists() {
 	let platform = stub_platform();
 	cache_manifest(&platform, "granting.dot", r#"{"unknown":["context"]}"#, 0);
 	cache_manifest(&platform, "silent.dot", r#"{"someone-else":["context"]}"#, 0);
-	let host = ProductRuntimeHost::new_compat(platform, test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform, Spawner::for_test());
 	let sessionless = Some(CallError::Domain(HostAccountCreateProofError::V1(
 		v01::HostAccountCreateProofError::Rejected,
 	)));
@@ -669,7 +849,7 @@ fn with_no_session_a_proof_refusal_never_discloses_whether_a_grant_exists() {
 }
 
 fn proof_refusal(
-	host: &ProductRuntimeHost,
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
 	product: &str,
 ) -> Option<CallError<HostAccountCreateProofError>> {
 	futures::executor::block_on(
@@ -682,7 +862,7 @@ fn proof_refusal(
 fn a_proof_naming_the_caller_in_another_spelling_is_still_its_own() {
 	// Normalized before comparison, so casing cannot turn a product's own
 	// key into a cross-product refusal.
-	let host = ProductRuntimeHost::new_compat(stub_platform(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(stub_platform(), Spawner::for_test());
 	let shouted = host.connection.product_id().as_str().to_uppercase();
 	assert_eq!(
 		proof_refusal(&host, &shouted),
@@ -692,12 +872,14 @@ fn a_proof_naming_the_caller_in_another_spelling_is_still_its_own() {
 	);
 }
 
+/// The compat stack has no relay, so a product asking for one is told the
+/// host does not serve it.
 #[test]
 fn get_chain_info_unserved_identifier_is_not_supported() {
-	let host = ProductRuntimeHost::new_compat(stub_platform(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(stub_platform(), Spawner::for_test());
 	let cx = CallContext::default();
 	let request = RemoteChainInfoRequest::V1(v01::RemoteChainInfoRequest {
-		chain: v01::ChainIdentifier::Bulletin,
+		chain: v01::ChainIdentifier::Relay,
 	});
 	let error = futures::executor::block_on(host.get_chain_info(&cx, request)).unwrap_err();
 	assert_eq!(
@@ -706,81 +888,62 @@ fn get_chain_info_unserved_identifier_is_not_supported() {
 	);
 }
 
-/// A picker whose contact list and answer are fixed at construction.
+/// A picker whose answer is fixed at construction.
 struct StubContactsPlatform {
-	/// The host's list; a test removes a contact by editing it.
-	listed: Mutex<Vec<[u8; 32]>>,
-	/// How many lookups the core made.
-	lookups: std::sync::atomic::AtomicUsize,
 	pick: crate::platform::HostContactPick,
 	failure: Option<&'static str>,
 	/// Products the picker was opened on behalf of, in order.
 	asked_for: Mutex<Vec<String>>,
+	/// The usernames the host lists, in host order.
+	usernames: Vec<String>,
+	/// How many times the core read the usernames.
+	username_reads: std::sync::atomic::AtomicUsize,
 }
 
 impl StubContactsPlatform {
-	fn new(listed: Vec<[u8; 32]>, pick: crate::platform::HostContactPick) -> Arc<Self> {
-		Arc::new(Self {
-			listed: Mutex::new(listed),
-			lookups: Default::default(),
+	fn answering(pick: crate::platform::HostContactPick) -> Self {
+		Self {
 			pick,
 			failure: None,
 			asked_for: Mutex::new(Vec::new()),
+			usernames: Vec::new(),
+			username_reads: Default::default(),
+		}
+	}
+
+	fn listing(usernames: &[&str]) -> Arc<Self> {
+		Arc::new(Self {
+			usernames: usernames.iter().map(|username| username.to_string()).collect(),
+			..Self::answering(crate::platform::HostContactPick::Dismissed)
 		})
 	}
 
 	fn picking(account: [u8; 32]) -> Arc<Self> {
-		Self::new(vec![account], crate::platform::HostContactPick::Picked { account })
+		Arc::new(Self::answering(crate::platform::HostContactPick::Picked { account }))
 	}
 
 	fn dismissing() -> Arc<Self> {
-		Self::new(vec![[10u8; 32]], crate::platform::HostContactPick::Dismissed)
+		Arc::new(Self::answering(crate::platform::HostContactPick::Dismissed))
 	}
 
 	fn empty() -> Arc<Self> {
-		Self::new(vec![], crate::platform::HostContactPick::NoContacts)
+		Arc::new(Self::answering(crate::platform::HostContactPick::NoContacts))
 	}
 
 	fn without_a_picker() -> Arc<Self> {
-		Self::new(vec![[10u8; 32]], crate::platform::HostContactPick::Unsupported)
+		Arc::new(Self::answering(crate::platform::HostContactPick::Unsupported))
 	}
 
 	fn failing(reason: &'static str) -> Arc<Self> {
 		Arc::new(Self {
-			listed: Mutex::new(vec![[10u8; 32]]),
-			lookups: Default::default(),
-			pick: crate::platform::HostContactPick::Dismissed,
 			failure: Some(reason),
-			asked_for: Mutex::new(Vec::new()),
+			..Self::answering(crate::platform::HostContactPick::Dismissed)
 		})
 	}
 }
 
 #[async_trait::async_trait]
 impl crate::platform::ContactsPlatform for StubContactsPlatform {
-	async fn contacts(
-		&self,
-		lookup: &crate::platform::HostContactLookup,
-	) -> Result<crate::platform::HostContactMatches, truapi::latest::GenericError> {
-		if let Some(reason) = self.failure {
-			return Err(truapi::latest::GenericError { reason: reason.to_string() });
-		}
-		self.lookups.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-		let listed = self.listed.lock().expect("listed mutex poisoned");
-		Ok(crate::platform::HostContactMatches {
-			accounts: lookup
-				.handles
-				.iter()
-				.map(|handle| {
-					listed.iter().copied().find(|account| {
-						&crate::runtime::contacts::contact_handle(&lookup.handle_key, account) ==
-							handle
-					})
-				})
-				.collect(),
-		})
-	}
-
 	async fn pick_contact(
 		&self,
 		product: &ProductContext,
@@ -794,6 +957,19 @@ impl crate::platform::ContactsPlatform for StubContactsPlatform {
 			None => Ok(self.pick),
 		}
 	}
+
+	async fn contact_usernames(
+		&self,
+		_product: &ProductContext,
+	) -> Result<crate::platform::HostContactUsernames, truapi::latest::GenericError> {
+		self.username_reads.fetch_add(1, Ordering::SeqCst);
+		match self.failure {
+			Some(reason) => Err(truapi::latest::GenericError { reason: reason.to_string() }),
+			None => Ok(crate::platform::HostContactUsernames::Listed {
+				usernames: self.usernames.clone(),
+			}),
+		}
+	}
 }
 
 /// A picker-capable runtime for `product_id`, with a session unless
@@ -803,16 +979,13 @@ fn contacts_host(
 	platform: Arc<StubPlatform>,
 	contacts: Option<Arc<StubContactsPlatform>>,
 	connected: bool,
-) -> ProductRuntimeHost {
+) -> ProductRuntimeHost<RemoteAccountHolder> {
 	let (host_config, product) = runtime_config(product_id);
-	let services = RuntimeServices::with_chat_platform(
+	let services = RuntimeServices::new(
 		platform as Arc<dyn Platform>,
 		host_config.host.host_info.clone(),
-		host_config.people_chain_genesis_hash,
-		host_config.bulletin_chain_genesis_hash,
-		host_config.asset_hub_chain_genesis_hash,
-		test_spawner(),
-		None,
+		host_config.stack.clone(),
+		Spawner::for_test(),
 	);
 	if let Some(contacts) = contacts {
 		services.install_contacts_platform(contacts);
@@ -822,7 +995,7 @@ fn contacts_host(
 	let host = ProductRuntimeHost::from_services(
 		services,
 		adapters,
-		pairing_host.clone(),
+		pairing_host.accounts().clone(),
 		pairing_host.session().clone(),
 		product,
 	);
@@ -833,7 +1006,7 @@ fn contacts_host(
 }
 
 fn pick(
-	host: &ProductRuntimeHost,
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
 ) -> Result<HostContactsPickResponse, CallError<HostContactsPickError>> {
 	futures::executor::block_on(Contacts::pick(
 		host,
@@ -842,61 +1015,55 @@ fn pick(
 	))
 }
 
-/// A host that implements only the required `contacts` method.
-struct LookupOnlyContactsPlatform;
-
-#[async_trait::async_trait]
-impl crate::platform::ContactsPlatform for LookupOnlyContactsPlatform {
-	async fn contacts(
-		&self,
-		lookup: &crate::platform::HostContactLookup,
-	) -> Result<crate::platform::HostContactMatches, truapi::latest::GenericError> {
-		Ok(crate::platform::HostContactMatches { accounts: vec![None; lookup.handles.len()] })
-	}
+fn usernames(
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
+) -> Result<HostContactsUsernamesResponse, CallError<HostContactsUsernamesError>> {
+	futures::executor::block_on(Contacts::usernames(
+		host,
+		&CallContext::default(),
+		HostContactsUsernamesRequest::V1(v01::HostContactsUsernamesRequest {}),
+	))
 }
 
-/// A host whose lookup answers every handle with one fixed account, the way a
-/// buggy or hostile host would.
-struct MisanswerContactsPlatform;
-
-#[async_trait::async_trait]
-impl crate::platform::ContactsPlatform for MisanswerContactsPlatform {
-	async fn contacts(
-		&self,
-		lookup: &crate::platform::HostContactLookup,
-	) -> Result<crate::platform::HostContactMatches, truapi::latest::GenericError> {
-		Ok(crate::platform::HostContactMatches {
-			accounts: vec![Some([0xEE; 32]); lookup.handles.len()],
-		})
-	}
-}
-
-#[test]
-fn a_host_that_only_resolves_contacts_reports_unsupported() {
-	// `pick_contact` is defaulted so a host needs to write one method. The
-	// default is truthful: a product learns the picker will never work here,
-	// rather than a dismissal it would keep retrying.
-	let (host_config, product) = runtime_config("voting.dot");
-	let services = RuntimeServices::with_chat_platform(
+/// A connected runtime for `product_id` whose contacts adapter is `contacts`.
+fn host_with_contacts(
+	product_id: &str,
+	contacts: Arc<dyn crate::platform::ContactsPlatform>,
+) -> ProductRuntimeHost<RemoteAccountHolder> {
+	let (host_config, product) = runtime_config(product_id);
+	let services = RuntimeServices::with_platforms(
 		stub_platform() as Arc<dyn Platform>,
 		host_config.host.host_info.clone(),
-		host_config.people_chain_genesis_hash,
-		host_config.bulletin_chain_genesis_hash,
-		host_config.asset_hub_chain_genesis_hash,
-		test_spawner(),
+		host_config.stack.clone(),
+		Spawner::for_test(),
 		None,
+		Some(contacts),
 	);
-	services.install_contacts_platform(Arc::new(LookupOnlyContactsPlatform));
 	let pairing_host = PairingHost::new(services.clone(), host_config);
 	let adapters = crate::host_core::ConnectionAdapters::from_services(&services);
 	let host = ProductRuntimeHost::from_services(
 		services,
 		adapters,
-		pairing_host.clone(),
+		pairing_host.accounts().clone(),
 		pairing_host.session().clone(),
 		product,
 	);
 	install_pairing_session(&host, session_info());
+	host
+}
+
+/// A host that serves no picker.
+struct PickerlessContactsPlatform;
+
+#[async_trait::async_trait]
+impl crate::platform::ContactsPlatform for PickerlessContactsPlatform {}
+
+#[test]
+fn a_host_without_a_picker_reports_unsupported() {
+	// `pick_contact` is defaulted. The default is truthful: a product learns
+	// the picker will never work here, rather than a dismissal it would keep
+	// retrying.
+	let host = host_with_contacts("voting.dot", Arc::new(PickerlessContactsPlatform));
 
 	assert_eq!(pick(&host).unwrap_err(), CallError::Unsupported);
 }
@@ -986,19 +1153,20 @@ fn the_handle_is_derived_from_the_sessions_secret_entropy_source() {
 	let source = session_info()
 		.root_entropy_source
 		.expect("the test session carries an entropy source");
-	let expected = crate::runtime::contacts::contact_handle(
-		&crate::runtime::contacts::handle_key_from_root_source(&source),
-		&account,
-	);
+	let voting = ProductId::for_test("voting.dot");
+	let key_from = |source: &[u8; 32]| {
+		crate::runtime::contacts::product_handle_key(
+			&crate::runtime::contacts::user_handle_key(source),
+			&voting,
+		)
+	};
+	let expected = crate::runtime::contacts::contact_handle(&key_from(&source), &account);
 	assert_eq!(handle, expected, "the handle must key on the session's root entropy source");
 	// And is not what the public alternatives would have produced.
 	for public in [session_info().public_key, [0u8; 32]] {
 		assert_ne!(
 			handle,
-			crate::runtime::contacts::contact_handle(
-				&crate::runtime::contacts::handle_key_from_root_source(&public),
-				&account,
-			),
+			crate::runtime::contacts::contact_handle(&key_from(&public), &account),
 			"the handle must not be derivable from public material"
 		);
 	}
@@ -1083,6 +1251,218 @@ fn contacts_pick_maps_a_platform_failure_to_unknown() {
 }
 
 #[test]
+fn contacts_usernames_returns_the_hosts_list_to_the_game_product() {
+	// Given
+	let host = contacts_host(
+		"dim2.dot",
+		stub_platform(),
+		Some(StubContactsPlatform::listing(&["alice", "bob"])),
+		true,
+	);
+
+	// When
+	let response = usernames(&host);
+
+	// Then
+	assert_eq!(
+		response,
+		Ok(HostContactsUsernamesResponse::V1(v01::HostContactsUsernamesResponse {
+			usernames: vec!["alice".to_string(), "bob".to_string()],
+		}))
+	);
+}
+
+#[test]
+fn contacts_usernames_is_unsupported_for_a_product_that_is_not_the_game() {
+	// Given
+	let contacts = StubContactsPlatform::listing(&["alice", "bob"]);
+	let host = contacts_host("voting.dot", stub_platform(), Some(contacts.clone()), true);
+
+	// When
+	let response = usernames(&host);
+
+	// Then
+	assert_eq!(
+		(response, contacts.username_reads.load(Ordering::SeqCst)),
+		(Err(CallError::Unsupported), 0)
+	);
+}
+
+#[test]
+fn contacts_usernames_is_unsupported_for_a_signed_out_product_that_is_not_the_game() {
+	// Given
+	let contacts = StubContactsPlatform::listing(&["alice", "bob"]);
+	let host = contacts_host("voting.dot", stub_platform(), Some(contacts.clone()), false);
+
+	// When
+	let response = usernames(&host);
+
+	// Then
+	assert_eq!(
+		(response, contacts.username_reads.load(Ordering::SeqCst)),
+		(Err(CallError::Unsupported), 0)
+	);
+}
+
+#[test]
+fn contacts_usernames_is_unsupported_for_the_other_trusted_products() {
+	// Given
+	let contacts = StubContactsPlatform::listing(&["alice", "bob"]);
+	let hosts = ["peopl.dot", "stash.dot"]
+		.map(|product_id| contacts_host(product_id, stub_platform(), Some(contacts.clone()), true));
+
+	// When
+	let responses = hosts.each_ref().map(usernames);
+
+	// Then
+	assert_eq!(
+		(responses, contacts.username_reads.load(Ordering::SeqCst)),
+		([Err(CallError::Unsupported), Err(CallError::Unsupported)], 0)
+	);
+}
+
+#[test]
+fn contacts_usernames_without_a_platform_is_unsupported() {
+	// Given
+	let host = contacts_host("dim2.dot", stub_platform(), None, true);
+
+	// When
+	let response = usernames(&host);
+
+	// Then
+	assert_eq!(response, Err(CallError::Unsupported));
+}
+
+#[test]
+fn contacts_usernames_signed_out_without_a_platform_is_unsupported() {
+	// Given
+	let host = contacts_host("dim2.dot", stub_platform(), None, false);
+
+	// When
+	let response = usernames(&host);
+
+	// Then
+	assert_eq!(response, Err(CallError::Unsupported));
+}
+
+#[test]
+fn a_host_that_does_not_list_usernames_reports_unsupported() {
+	// Given
+	let host = host_with_contacts("dim2.dot", Arc::new(PickerlessContactsPlatform));
+
+	// When
+	let response = usernames(&host);
+
+	// Then
+	assert_eq!(response, Err(CallError::Unsupported));
+}
+
+#[test]
+fn contacts_usernames_with_no_contacts_is_an_empty_list() {
+	// Given
+	let host =
+		contacts_host("dim2.dot", stub_platform(), Some(StubContactsPlatform::listing(&[])), true);
+
+	// When
+	let response = usernames(&host);
+
+	// Then
+	assert_eq!(
+		response,
+		Ok(HostContactsUsernamesResponse::V1(v01::HostContactsUsernamesResponse {
+			usernames: Vec::new(),
+		}))
+	);
+}
+
+#[test]
+fn contacts_usernames_leaves_out_a_contact_without_a_username() {
+	// Given
+	let host = contacts_host(
+		"dim2.dot",
+		stub_platform(),
+		Some(StubContactsPlatform::listing(&["alice", "", "bob.07"])),
+		true,
+	);
+
+	// When
+	let response = usernames(&host);
+
+	// Then
+	assert_eq!(
+		response,
+		Ok(HostContactsUsernamesResponse::V1(v01::HostContactsUsernamesResponse {
+			usernames: vec!["alice".to_string(), "bob.07".to_string()],
+		}))
+	);
+}
+
+#[test]
+fn contacts_usernames_leaves_out_a_name_that_is_not_a_bare_dotns_label() {
+	// Given
+	let host = contacts_host(
+		"dim2.dot",
+		stub_platform(),
+		Some(StubContactsPlatform::listing(&["alice", "alice.07", "bob.dot", "Alice Smith"])),
+		true,
+	);
+
+	// When
+	let response = usernames(&host);
+
+	// Then
+	assert_eq!(
+		response,
+		Ok(HostContactsUsernamesResponse::V1(v01::HostContactsUsernamesResponse {
+			usernames: vec!["alice".to_string(), "alice.07".to_string()],
+		}))
+	);
+}
+
+#[test]
+fn contacts_usernames_passes_a_platform_failure_through() {
+	// Given
+	let host = contacts_host(
+		"dim2.dot",
+		stub_platform(),
+		Some(StubContactsPlatform::failing("contacts store unavailable")),
+		true,
+	);
+
+	// When
+	let response = usernames(&host);
+
+	// Then
+	assert_eq!(
+		response,
+		Err(CallError::Domain(HostContactsUsernamesError::V1(v01::GenericError {
+			reason: "contacts store unavailable".to_string(),
+		})))
+	);
+}
+
+#[test]
+fn contacts_usernames_without_a_session_reports_no_active_session() {
+	// Given
+	let contacts = StubContactsPlatform::listing(&["alice"]);
+	let host = contacts_host("dim2.dot", stub_platform(), Some(contacts.clone()), false);
+
+	// When
+	let response = usernames(&host);
+
+	// Then
+	assert_eq!(
+		(response, contacts.username_reads.load(Ordering::SeqCst)),
+		(
+			Err(CallError::Domain(HostContactsUsernamesError::V1(v01::GenericError {
+				reason: "No active session".to_string(),
+			}))),
+			0
+		)
+	);
+}
+
+#[test]
 fn contacts_pick_is_available_to_an_app_execution() {
 	// Unlike Chat, the picker is not gated on an execution kind.
 	let (_, product) = runtime_config("voting.dot");
@@ -1096,237 +1476,12 @@ fn contacts_pick_is_available_to_an_app_execution() {
 	);
 	let HostContactsPickResponse::V1(response) =
 		pick(&host).expect("an app product may open the picker");
-	assert!(matches!(response.outcome, v01::ContactPickOutcome::Picked { .. }));
-}
-
-/// A call naming a handle is the call naming the account by the time anyone
-/// signs it or is asked about it.
-#[test]
-fn a_declared_handle_becomes_the_account_it_names() {
-	let account = [10u8; 32];
-	let host = contacts_host(
-		"voting.dot",
-		stub_platform(),
-		Some(StubContactsPlatform::picking(account)),
-		true,
-	);
-	let HostContactsPickResponse::V1(response) = pick(&host).expect("the picker opens");
-	let v01::ContactPickOutcome::Picked { handle } = response.outcome else {
-		panic!("the user picked someone");
-	};
-
-	// A transfer-shaped call: index, recipient, amount.
-	let mut call = vec![0x04, 0x00];
-	call.extend_from_slice(&handle.bytes);
-	call.extend_from_slice(&[0x07; 8]);
-
-	let substituted =
-		futures::executor::block_on(host.substitute_declared_contacts(call.clone(), &[handle]))
-			.expect("the handle resolves to the contact it was minted for");
-
-	assert_eq!(&substituted[2..34], &account, "the recipient is the account");
-	assert_eq!(&substituted[..2], &call[..2]);
-	assert_eq!(&substituted[34..], &call[34..]);
-}
-
-/// A handle the user just picked resolves from the core's cache, so signing a
-/// payment to them does not read the host's list again.
-#[test]
-fn a_picked_handle_signs_without_reading_the_list() {
-	let contacts = StubContactsPlatform::picking([10u8; 32]);
-	let host = contacts_host("voting.dot", stub_platform(), Some(contacts.clone()), true);
-	let HostContactsPickResponse::V1(response) = pick(&host).expect("the picker opens");
-	let v01::ContactPickOutcome::Picked { handle } = response.outcome else {
-		panic!("the user picked someone");
-	};
-	let reads_after_pick = contacts.lookups.load(std::sync::atomic::Ordering::SeqCst);
-
-	futures::executor::block_on(
-		host.substitute_declared_contacts(handle.bytes.to_vec(), &[handle]),
-	)
-	.expect("the cached handle resolves");
-
-	assert_eq!(
-		contacts.lookups.load(std::sync::atomic::Ordering::SeqCst),
-		reads_after_pick,
-		"a cache hit must not read the list"
-	);
-}
-
-/// Once the host says its contacts changed, a contact it removed stops
-/// resolving even though the core had cached their handle.
-#[test]
-fn a_removed_contact_stops_resolving_once_the_host_signals() {
-	let contacts = StubContactsPlatform::picking([10u8; 32]);
-	let host = contacts_host("voting.dot", stub_platform(), Some(contacts.clone()), true);
-	let HostContactsPickResponse::V1(response) = pick(&host).expect("the picker opens");
-	let v01::ContactPickOutcome::Picked { handle } = response.outcome else {
-		panic!("the user picked someone");
-	};
-
-	contacts.listed.lock().expect("listed mutex poisoned").clear();
-	host.connection.services.contact_handles.clear();
-
-	assert_eq!(
-		futures::executor::block_on(
-			host.substitute_declared_contacts(handle.bytes.to_vec(), &[handle])
-		),
-		Err(crate::runtime::ContactResolutionError::UnknownContact),
-		"a removed contact must not resolve from a cleared cache"
-	);
-}
-
-/// A handle the host has no contact for is the only revocation this API has,
-/// and it refuses rather than signing a call that names nobody.
-#[test]
-fn a_handle_no_contact_matches_refuses_the_call() {
-	let host = contacts_host(
-		"voting.dot",
-		stub_platform(),
-		Some(StubContactsPlatform::picking([10u8; 32])),
-		true,
-	);
-	let stale = v01::ContactHandle { bytes: [0xEE; 32] };
-	let mut call = vec![0x04, 0x00];
-	call.extend_from_slice(&stale.bytes);
-
-	assert_eq!(
-		futures::executor::block_on(host.substitute_declared_contacts(call, &[stale])),
-		Err(crate::runtime::ContactResolutionError::UnknownContact)
-	);
-}
-
-/// A connected runtime whose contacts adapter is `contacts`.
-fn host_with_contacts(contacts: Arc<dyn crate::platform::ContactsPlatform>) -> ProductRuntimeHost {
-	let (host_config, product) = runtime_config("voting.dot");
-	let services = RuntimeServices::with_chat_platform(
-		stub_platform() as Arc<dyn Platform>,
-		host_config.host.host_info.clone(),
-		host_config.people_chain_genesis_hash,
-		host_config.bulletin_chain_genesis_hash,
-		host_config.asset_hub_chain_genesis_hash,
-		test_spawner(),
-		None,
-	);
-	services.install_contacts_platform(contacts);
-	let pairing_host = PairingHost::new(services.clone(), host_config);
-	let adapters = crate::host_core::ConnectionAdapters::from_services(&services);
-	let host = ProductRuntimeHost::from_services(
-		services,
-		adapters,
-		pairing_host.clone(),
-		pairing_host.session().clone(),
-		product,
-	);
-	install_pairing_session(&host, session_info());
-	host
-}
-
-/// The host resolves, but the core checks: an account that does not hash to
-/// the handle it was returned for is no contact, so a host cannot make a
-/// made-up handle pay somebody.
-#[test]
-fn an_account_the_host_returns_for_the_wrong_handle_refuses_the_call() {
-	let host = host_with_contacts(Arc::new(MisanswerContactsPlatform));
-	let forged = v01::ContactHandle { bytes: [0x42; 32] };
-
-	assert_eq!(
-		futures::executor::block_on(
-			host.substitute_declared_contacts(forged.bytes.to_vec(), &[forged])
-		),
-		Err(crate::runtime::ContactResolutionError::UnknownContact)
-	);
-}
-
-/// A handle in the call that the product forgot to declare would be signed as
-/// an address nobody holds, so the call is refused instead.
-#[test]
-fn a_known_handle_left_undeclared_refuses_the_call() {
-	let host = contacts_host(
-		"voting.dot",
-		stub_platform(),
-		Some(StubContactsPlatform::picking([10u8; 32])),
-		true,
-	);
-	let HostContactsPickResponse::V1(response) = pick(&host).expect("the picker opens");
-	let v01::ContactPickOutcome::Picked { handle } = response.outcome else {
-		panic!("the user picked someone");
-	};
-	let mut call = vec![0x04, 0x00];
-	call.extend_from_slice(&handle.bytes);
-
-	assert_eq!(
-		futures::executor::block_on(host.substitute_declared_contacts(call, &[])),
-		Err(crate::runtime::ContactResolutionError::UnknownContact)
-	);
-}
-
-/// A lookup that fails says nothing about the contact, so it must not read as
-/// a revoked one: the product can retry rather than drop the handle.
-#[test]
-fn a_failed_host_lookup_is_not_an_unknown_contact() {
-	let host = contacts_host(
-		"voting.dot",
-		stub_platform(),
-		Some(StubContactsPlatform::failing("store offline")),
-		true,
-	);
-	let handle = v01::ContactHandle { bytes: [0x42; 32] };
-
-	assert_eq!(
-		futures::executor::block_on(
-			host.substitute_declared_contacts(handle.bytes.to_vec(), &[handle])
-		),
-		Err(crate::runtime::ContactResolutionError::Host("store offline".to_string()))
-	);
-}
-
-/// Every handle the cache cannot answer goes to the host in one lookup.
-#[test]
-fn uncached_handles_are_resolved_in_one_lookup() {
-	let (alice, bob) = ([10u8; 32], [11u8; 32]);
-	let contacts =
-		StubContactsPlatform::new(vec![alice, bob], crate::platform::HostContactPick::Dismissed);
-	let host = contacts_host("voting.dot", stub_platform(), Some(contacts.clone()), true);
-	let source = session_info()
-		.root_entropy_source
-		.expect("the test session carries an entropy source");
-	let key = crate::runtime::contacts::handle_key_from_root_source(&source);
-	let handles = [alice, bob].map(|account| v01::ContactHandle {
-		bytes: crate::runtime::contacts::contact_handle(&key, &account),
-	});
-	let call: Vec<u8> = handles.iter().flat_map(|handle| handle.bytes).collect();
-
-	let substituted =
-		futures::executor::block_on(host.substitute_declared_contacts(call, &handles))
-			.expect("both handles resolve");
-
-	assert_eq!(&substituted[..32], &alice);
-	assert_eq!(&substituted[32..], &bob);
-	assert_eq!(
-		contacts.lookups.load(std::sync::atomic::Ordering::SeqCst),
-		1,
-		"both misses go to the host together"
-	);
-}
-
-/// A call that declares nobody reaches for no contact list, so a host that
-/// serves no picker still builds ordinary transactions.
-#[test]
-fn a_call_declaring_no_contacts_needs_no_picker() {
-	let host = contacts_host("voting.dot", stub_platform(), None, true);
-	let call = vec![0x04, 0x00, 0x09];
-
-	assert_eq!(
-		futures::executor::block_on(host.substitute_declared_contacts(call.clone(), &[])),
-		Ok(call)
-	);
+	std::assert_matches!(response.outcome, v01::ContactPickOutcome::Picked { .. });
 }
 
 #[test]
-fn two_products_receive_the_same_handle_for_one_contact() {
-	// The deliberate property: the handle is a durable shared id, so a
-	// product can be handed a recipient another product already knows.
+fn two_products_receive_different_handles_for_one_contact() {
+	// Products cannot join their users' contacts on the handle.
 	let platform = stub_platform();
 	let account = [10u8; 32];
 
@@ -1344,7 +1499,7 @@ fn two_products_receive_the_same_handle_for_one_contact() {
 		handle
 	};
 
-	assert_eq!(handle_for("voting.dot"), handle_for("games.dot"));
+	assert_ne!(handle_for("voting.dot"), handle_for("games.dot"));
 }
 
 /// Records which `ChatPlatform` methods the runtime actually reached.
@@ -1355,7 +1510,7 @@ struct RecordingChatPlatform {
 	posted_rooms: Mutex<Vec<String>>,
 	posted_payloads: Mutex<Vec<v01::ChatMessageContent>>,
 	posted_alts: Mutex<Vec<Option<String>>>,
-	room_footers: Mutex<Vec<(String, v01::ChatRoomFooter)>>,
+	room_footers: Mutex<Vec<(String, truapi::latest::ChatRoomFooter)>>,
 	bot_rooms: Vec<String>,
 }
 
@@ -1364,16 +1519,12 @@ impl crate::platform::ChatPlatform for RecordingChatPlatform {
 	async fn create_chat_room(
 		&self,
 		_product: &ProductContext,
-		request: truapi::latest::HostChatCreateRoomRequest,
-	) -> Result<truapi::latest::HostChatCreateRoomResponse, truapi::latest::HostChatCreateRoomError>
+		room_id: String,
+		_request: truapi::latest::HostChatCreateRoomRequest,
+	) -> Result<truapi::latest::ChatRoomRegistrationStatus, truapi::latest::HostChatCreateRoomError>
 	{
-		self.created_rooms
-			.lock()
-			.expect("created rooms mutex poisoned")
-			.push(request.room_id);
-		Ok(truapi::latest::HostChatCreateRoomResponse {
-			status: v01::ChatRoomRegistrationStatus::New,
-		})
+		self.created_rooms.lock().expect("created rooms mutex poisoned").push(room_id);
+		Ok(truapi::latest::ChatRoomRegistrationStatus::New)
 	}
 
 	async fn register_chat_bot(
@@ -1445,6 +1596,27 @@ impl crate::platform::ChatPlatform for RecordingChatPlatform {
 			.collect();
 		Box::pin(futures::stream::iter([Ok(truapi::latest::HostChatListSubscribeItem { rooms })]))
 	}
+
+	async fn chat_room(
+		&self,
+		_product: &ProductContext,
+		room_id: String,
+	) -> Result<crate::platform::ChatRoomState, truapi::latest::GenericError> {
+		let created = self
+			.created_rooms
+			.lock()
+			.expect("created rooms mutex poisoned")
+			.contains(&room_id);
+		Ok(if created {
+			crate::platform::ChatRoomState::Hosted {
+				config: truapi::latest::ChatRoomConfig::default(),
+			}
+		} else if self.bot_rooms.contains(&room_id) {
+			crate::platform::ChatRoomState::Bot
+		} else {
+			crate::platform::ChatRoomState::Unknown
+		})
+	}
 }
 
 /// A request whose statement never went out is not on the channel, so a
@@ -1461,7 +1633,7 @@ fn a_request_withdrawn_before_it_is_submitted_sends_no_cancel() {
 		..Default::default()
 	});
 	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	install_pairing_session(&host, session);
 	let cancel = truapi::CancellationToken::default();
 	cancel.cancel();
@@ -1475,7 +1647,56 @@ fn a_request_withdrawn_before_it_is_submitted_sends_no_cancel() {
 	// Long enough for a spawned `Cancel` to have been submitted.
 	std::thread::sleep(std::time::Duration::from_millis(200));
 
-	assert_eq!(recorded_rpc_method_count(&platform.sent_rpc, "statement_submit"), 0);
+	assert_eq!(recorded_rpc_method_count(&platform.sent_rpc, SUBMIT_STATEMENT_METHOD), 0);
+}
+
+/// A call that ignores a withdrawal is dropped after a two-second grace.
+/// People's connection can take half a minute to open, while the host redials
+/// or the genesis check waits out a halted chain, so the wait for it watches
+/// the withdrawal and the product is answered at once. The call is polled by
+/// hand, so it has to end in the poll after the withdrawal, before any grace
+/// could pass: the error alone reads the same either way.
+#[test]
+fn a_request_withdrawn_while_people_connects_is_answered_at_once() {
+	let platform = Arc::new(StubPlatform {
+		sign_raw_confirmed: true,
+		chain_connect_pending: true,
+		..Default::default()
+	});
+	let host =
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
+	install_pairing_session(&host, sso_session_info());
+	let cancel = truapi::CancellationToken::default();
+	let cx = CallContext::with_parts("sign-raw-connecting".to_string(), cancel.clone());
+	let request = HostSignRawRequest::V1(v01::HostSignRawRequest {
+		account: account_id("myapp.dot", 0),
+		payload: raw_payload(),
+	});
+	let mut call = Box::pin(host.sign_raw(&cx, request));
+	let dialled = || {
+		assert!(call.as_mut().now_or_never().is_none(), "the call waits for People");
+		!platform.chain_connects.lock().unwrap().is_empty()
+	};
+	wait_until(dialled, "People is dialled");
+
+	cancel.cancel();
+	let answer = call.as_mut().now_or_never();
+
+	let Some(Err(CallError::Domain(HostSignRawError::V1(v01::HostSignPayloadError::Unknown {
+		reason,
+	})))) = answer
+	else {
+		panic!("expected the call to end on the withdrawal at once, got {answer:?}");
+	};
+	assert!(
+		reason.contains("cancelled") && reason.contains("sign-raw-connecting"),
+		"expected the withdrawal of this call, got {reason}"
+	);
+	assert_eq!(
+		platform.chain_connects.lock().unwrap().clone(),
+		vec![dot_test_stack().chains().people],
+		"the call was waiting on People"
+	);
 }
 
 /// `message_id`s every `Cancel` this host has published names, oldest first.
@@ -1498,14 +1719,12 @@ fn chat_post_message_screens_content_before_it_reaches_a_host() {
 		ProductId::for_test("chat.dot"),
 		crate::platform::ExecutableKind::Worker,
 	);
-	let spawner = test_spawner();
+	let spawner = Spawner::for_test();
 	let platform: Arc<dyn Platform> = stub_platform();
 	let services = RuntimeServices::new(
 		platform.clone(),
 		host_config.host.host_info.clone(),
-		host_config.people_chain_genesis_hash,
-		host_config.bulletin_chain_genesis_hash,
-		host_config.asset_hub_chain_genesis_hash,
+		host_config.stack.clone(),
 		spawner.clone(),
 	);
 	let chat_platform = Arc::new(RecordingChatPlatform::default());
@@ -1515,7 +1734,7 @@ fn chat_post_message_screens_content_before_it_reaches_a_host() {
 	let host = ProductRuntimeHost::from_services(
 		services,
 		adapters,
-		pairing_host.clone(),
+		pairing_host.accounts().clone(),
 		pairing_host.session().clone(),
 		product,
 	);
@@ -1542,24 +1761,24 @@ fn chat_post_message_screens_content_before_it_reaches_a_host() {
 		text: None,
 	}))
 	.expect_err("a javascript: file url must not reach the host");
-	assert!(matches!(
+	std::assert_matches!(
 		rejected,
 		CallError::Domain(HostChatPostMessageError::V1(
 			v01::HostChatPostMessageError::Unknown { .. }
 		))
-	));
+	);
 
 	// A body over budget reports the size variant the protocol declares.
 	let too_large = post(v01::ChatMessageContent::Text {
 		text: "x".repeat(crate::platform::CHAT_BODY_MAX_BYTES + 1),
 	})
 	.expect_err("an over-budget body must not reach the host");
-	assert!(matches!(
+	std::assert_matches!(
 		too_large,
 		CallError::Domain(HostChatPostMessageError::V1(
 			v01::HostChatPostMessageError::MessageTooLarge
 		))
-	));
+	);
 
 	// The payload arm of the size variant, which the body arm does not cover.
 	let big_payload = post(v01::ChatMessageContent::Custom(v01::ChatCustomMessage {
@@ -1567,12 +1786,12 @@ fn chat_post_message_screens_content_before_it_reaches_a_host() {
 		payload: vec![0; crate::platform::CHAT_CUSTOM_PAYLOAD_MAX_BYTES + 1],
 	}))
 	.expect_err("an over-budget custom payload must not reach the host");
-	assert!(matches!(
+	std::assert_matches!(
 		big_payload,
 		CallError::Domain(HostChatPostMessageError::V1(
 			v01::HostChatPostMessageError::MessageTooLarge
 		))
-	));
+	);
 
 	// An over-long room id is not an over-large message.
 	let long_room = futures::executor::block_on(Chat::post_message(
@@ -1584,12 +1803,12 @@ fn chat_post_message_screens_content_before_it_reaches_a_host() {
 		}),
 	))
 	.expect_err("an over-long room id must be rejected");
-	assert!(matches!(
+	std::assert_matches!(
 		long_room,
 		CallError::Domain(HostChatPostMessageError::V1(
 			v01::HostChatPostMessageError::Unknown { .. }
 		))
-	));
+	);
 
 	assert!(
 		chat_platform
@@ -1645,14 +1864,12 @@ fn a_room_footer_reaches_the_host_for_the_room_the_product_created() {
 		ProductId::for_test("chat.dot"),
 		crate::platform::ExecutableKind::Worker,
 	);
-	let spawner = test_spawner();
+	let spawner = Spawner::for_test();
 	let platform: Arc<dyn Platform> = stub_platform();
 	let services = RuntimeServices::new(
 		platform.clone(),
 		host_config.host.host_info.clone(),
-		host_config.people_chain_genesis_hash,
-		host_config.bulletin_chain_genesis_hash,
-		host_config.asset_hub_chain_genesis_hash,
+		host_config.stack.clone(),
 		spawner.clone(),
 	);
 	let chat_platform = Arc::new(RecordingChatPlatform {
@@ -1665,34 +1882,54 @@ fn a_room_footer_reaches_the_host_for_the_room_the_product_created() {
 	let host = ProductRuntimeHost::from_services(
 		services,
 		adapters,
-		pairing_host.clone(),
+		pairing_host.accounts().clone(),
 		pairing_host.session().clone(),
 		product,
 	);
 	install_pairing_session(&host, session_info());
 
-	futures::executor::block_on(Chat::create_room(
+	let created = futures::executor::block_on(Chat::create_room(
 		&host,
 		&CallContext::default(),
-		HostChatCreateRoomRequest::V1(v01::HostChatCreateRoomRequest {
-			room_id: "caf\u{e9}".to_string(),
+		HostChatCreateRoomRequest::V2(v02::HostChatCreateRoomRequest {
+			room_id_source: "cafe".to_string(),
 			name: "Cafe".to_string(),
-			icon: String::new(),
+			icon: None,
+			config: Default::default(),
 		}),
 	))
 	.expect("create_room accepts the room");
+	let HostChatCreateRoomResponse::V2(created) = created else {
+		panic!("a V2 request gets a V2 answer, got {created:?}");
+	};
 
-	// Decomposed here, precomposed when the room was created: the host must
-	// see the id it stored, or the footer lands on a room that does not exist.
+	// The host stored the room under the id of the answer, so the footer must
+	// reach the host under that id.
 	futures::executor::block_on(Chat::set_room_footer(
 		&host,
 		&CallContext::default(),
 		HostChatSetRoomFooterRequest::V1(v01::HostChatSetRoomFooterRequest {
-			room_id: "cafe\u{301}".to_string(),
+			room_id: created.room_id.clone(),
 			footer: v01::ChatRoomFooter::Empty,
 		}),
 	))
-	.expect("set_room_footer accepts a normalizable id");
+	.expect("set_room_footer accepts the id that create_room returned");
+
+	// The source is the product's own name for the room, not its id.
+	let by_source = futures::executor::block_on(Chat::set_room_footer(
+		&host,
+		&CallContext::default(),
+		HostChatSetRoomFooterRequest::V1(v01::HostChatSetRoomFooterRequest {
+			room_id: "cafe".to_string(),
+			footer: v01::ChatRoomFooter::Empty,
+		}),
+	));
+	assert_eq!(
+		by_source,
+		Err(CallError::Domain(HostChatSetRoomFooterError::V1(
+			v01::HostChatSetRoomFooterError::UnknownRoom
+		)))
+	);
 
 	let rejected = futures::executor::block_on(Chat::set_room_footer(
 		&host,
@@ -1703,8 +1940,8 @@ fn a_room_footer_reaches_the_host_for_the_room_the_product_created() {
 		}),
 	));
 
-	assert!(
-		matches!(rejected, Err(CallError::Domain(_))),
+	std::assert_matches!(
+		rejected, Err(CallError::Domain(_)),
 		"a bidi room id must be a domain error, got {rejected:?}"
 	);
 
@@ -1743,7 +1980,84 @@ fn a_room_footer_reaches_the_host_for_the_room_the_product_created() {
 	);
 	assert_eq!(
 		*chat_platform.room_footers.lock().expect("room footers mutex poisoned"),
-		[("caf\u{e9}".to_string(), v01::ChatRoomFooter::Empty)]
+		[(created.room_id, truapi::latest::ChatRoomFooter::Empty)]
+	);
+}
+
+#[test]
+fn a_card_docks_in_the_footer_of_the_room_the_product_created() {
+	let (host_config, _) = runtime_config("chat.dot");
+	let product = ProductContext::new_with_execution(
+		ProductId::for_test("chat.dot"),
+		crate::platform::ExecutableKind::Worker,
+	);
+	let spawner = Spawner::for_test();
+	let platform: Arc<dyn Platform> = stub_platform();
+	let services = RuntimeServices::new(
+		platform.clone(),
+		host_config.host.host_info.clone(),
+		host_config.stack.clone(),
+		spawner.clone(),
+	);
+	let chat_platform = Arc::new(RecordingChatPlatform::default());
+	let pairing_host = PairingHost::new(services.clone(), host_config);
+	let mut adapters = crate::host_core::ConnectionAdapters::from_services(&services);
+	adapters.chat_platform = Some(chat_platform.clone());
+	let host = ProductRuntimeHost::from_services(
+		services,
+		adapters,
+		pairing_host.accounts().clone(),
+		pairing_host.session().clone(),
+		product,
+	);
+	install_pairing_session(&host, session_info());
+	let card = v02::ChatRoomFooter::Card(v01::ChatCustomMessage {
+		message_type: "register".to_string(),
+		payload: vec![1],
+	});
+
+	let created = futures::executor::block_on(Chat::create_room(
+		&host,
+		&CallContext::default(),
+		HostChatCreateRoomRequest::V2(v02::HostChatCreateRoomRequest {
+			room_id_source: "room".to_string(),
+			name: "Room".to_string(),
+			icon: None,
+			config: Default::default(),
+		}),
+	))
+	.expect("create_room accepts the room");
+	let HostChatCreateRoomResponse::V2(created) = created else {
+		panic!("a V2 request gets a V2 answer, got {created:?}");
+	};
+
+	futures::executor::block_on(Chat::set_room_footer(
+		&host,
+		&CallContext::default(),
+		HostChatSetRoomFooterRequest::V2(v02::HostChatSetRoomFooterRequest {
+			room_id: created.room_id.clone(),
+			footer: card.clone(),
+		}),
+	))
+	.expect("set_room_footer docks the card");
+
+	let unknown = futures::executor::block_on(Chat::set_room_footer(
+		&host,
+		&CallContext::default(),
+		HostChatSetRoomFooterRequest::V2(v02::HostChatSetRoomFooterRequest {
+			room_id: "elsewhere".to_string(),
+			footer: card.clone(),
+		}),
+	));
+	assert_eq!(
+		unknown,
+		Err(CallError::Domain(HostChatSetRoomFooterError::V2(
+			v01::HostChatSetRoomFooterError::UnknownRoom
+		)))
+	);
+	assert_eq!(
+		*chat_platform.room_footers.lock().expect("room footers mutex poisoned"),
+		[(created.room_id, card)]
 	);
 }
 
@@ -1754,14 +2068,12 @@ fn chat_post_message_screens_the_alt_before_it_reaches_a_host() {
 		ProductId::for_test("chat.dot"),
 		crate::platform::ExecutableKind::Worker,
 	);
-	let spawner = test_spawner();
+	let spawner = Spawner::for_test();
 	let platform: Arc<dyn Platform> = stub_platform();
 	let services = RuntimeServices::new(
 		platform.clone(),
 		host_config.host.host_info.clone(),
-		host_config.people_chain_genesis_hash,
-		host_config.bulletin_chain_genesis_hash,
-		host_config.asset_hub_chain_genesis_hash,
+		host_config.stack.clone(),
 		spawner.clone(),
 	);
 	let chat_platform = Arc::new(RecordingChatPlatform::default());
@@ -1771,7 +2083,7 @@ fn chat_post_message_screens_the_alt_before_it_reaches_a_host() {
 	let host = ProductRuntimeHost::from_services(
 		services,
 		adapters,
-		pairing_host.clone(),
+		pairing_host.accounts().clone(),
 		pairing_host.session().clone(),
 		product,
 	);
@@ -1816,12 +2128,12 @@ fn chat_post_message_screens_the_alt_before_it_reaches_a_host() {
 
 	let too_long = post(card(), Some("x".repeat(crate::platform::CHAT_FIELD_MAX_BYTES + 1)))
 		.expect_err("an over-long alt must be rejected");
-	assert!(matches!(
+	std::assert_matches!(
 		too_long,
 		CallError::Domain(HostChatPostMessageError::V2(
 			v01::HostChatPostMessageError::Unknown { .. }
 		))
-	));
+	);
 
 	assert_eq!(
 		chat_platform.posted_alts.lock().expect("posted alts mutex poisoned").as_slice(),
@@ -1830,20 +2142,18 @@ fn chat_post_message_screens_the_alt_before_it_reaches_a_host() {
 }
 
 #[test]
-fn chat_room_ids_agree_across_create_and_post() {
+fn a_room_source_names_one_room() {
 	let (host_config, _) = runtime_config("chat.dot");
 	let product = ProductContext::new_with_execution(
 		ProductId::for_test("chat.dot"),
 		crate::platform::ExecutableKind::Worker,
 	);
-	let spawner = test_spawner();
+	let spawner = Spawner::for_test();
 	let platform: Arc<dyn Platform> = stub_platform();
 	let services = RuntimeServices::new(
 		platform.clone(),
 		host_config.host.host_info.clone(),
-		host_config.people_chain_genesis_hash,
-		host_config.bulletin_chain_genesis_hash,
-		host_config.asset_hub_chain_genesis_hash,
+		host_config.stack.clone(),
 		spawner.clone(),
 	);
 	let chat_platform = Arc::new(RecordingChatPlatform::default());
@@ -1853,34 +2163,68 @@ fn chat_room_ids_agree_across_create_and_post() {
 	let host = ProductRuntimeHost::from_services(
 		services,
 		adapters,
-		pairing_host.clone(),
+		pairing_host.accounts().clone(),
 		pairing_host.session().clone(),
 		product,
 	);
 	install_pairing_session(&host, session_info());
 
-	// Precomposed on create, decomposed on post: the host must see one id,
-	// or the message lands in a room that does not exist.
-	futures::executor::block_on(Chat::create_room(
-		&host,
-		&CallContext::default(),
-		HostChatCreateRoomRequest::V1(v01::HostChatCreateRoomRequest {
-			room_id: "caf\u{e9}".to_string(),
-			name: "Cafe".to_string(),
-			icon: String::new(),
-		}),
-	))
-	.expect("create_room accepts a normalizable id");
+	// A v0.2 room source is refused rather than rewritten: the decomposed
+	// spelling of the precomposed one gets no room of its own, and no answer
+	// names a source the product did not write.
+	let create = |room_id_source: &str| {
+		futures::executor::block_on(Chat::create_room(
+			&host,
+			&CallContext::default(),
+			HostChatCreateRoomRequest::V2(v02::HostChatCreateRoomRequest {
+				room_id_source: room_id_source.to_string(),
+				name: "Cafe".to_string(),
+				icon: None,
+				config: Default::default(),
+			}),
+		))
+	};
+	let created = create("caf\u{e9}").expect("create_room accepts a source in NFC");
+	let HostChatCreateRoomResponse::V2(created) = created else {
+		panic!("a V2 request gets a V2 answer, got {created:?}");
+	};
+	let room_id = ProductId::for_test("chat.dot").chat_room_id("caf\u{e9}");
+	assert_eq!(created.room_id, room_id);
+	assert_eq!(
+		create("cafe\u{301}"),
+		Err(CallError::Domain(HostChatCreateRoomError::V2(
+			v02::HostChatCreateRoomError::Unknown {
+				reason: crate::platform::ChatFieldError::NotCanonical { field: "roomIdSource" }
+					.to_string(),
+			}
+		)))
+	);
+
+	// A v0.1 product names its room itself, and keeps the screen it was built
+	// against: both spellings resolve one room.
+	for room_id in ["caf\u{e9}", "cafe\u{301}"] {
+		futures::executor::block_on(Chat::create_room(
+			&host,
+			&CallContext::default(),
+			HostChatCreateRoomRequest::V1(v01::HostChatCreateRoomRequest {
+				room_id: room_id.to_string(),
+				name: "Cafe".to_string(),
+				icon: String::new(),
+			}),
+		))
+		.expect("a v0.1 create_room rewrites its id to NFC");
+	}
 
 	futures::executor::block_on(Chat::post_message(
 		&host,
 		&CallContext::default(),
-		HostChatPostMessageRequest::V1(v01::HostChatPostMessageRequest {
-			room_id: "cafe\u{301}".to_string(),
+		HostChatPostMessageRequest::V2(v02::HostChatPostMessageRequest {
+			room_id: room_id.clone(),
 			payload: v01::ChatMessageContent::Text { text: "hello".to_string() },
+			alt: None,
 		}),
 	))
-	.expect("post_message accepts the other spelling of the same id");
+	.expect("post_message accepts the id that create_room returned");
 
 	let created = chat_platform
 		.created_rooms
@@ -1888,7 +2232,8 @@ fn chat_room_ids_agree_across_create_and_post() {
 		.expect("created rooms mutex poisoned")
 		.clone();
 	let posted = chat_platform.posted_rooms.lock().expect("posted rooms mutex poisoned").clone();
-	assert_eq!(created, posted);
+	assert_eq!(created, [room_id.clone(), "caf\u{e9}".to_string(), "caf\u{e9}".to_string()]);
+	assert_eq!(posted, [room_id]);
 
 	// create_room screens the same fields register_bot does.
 	for (room_id, icon) in [("", ""), ("room\u{202e}", ""), ("room", "javascript:x")] {
@@ -1901,33 +2246,29 @@ fn chat_room_ids_agree_across_create_and_post() {
 				icon: icon.to_string(),
 			}),
 		));
-		assert!(
-			matches!(
-				rejected,
-				Err(CallError::Domain(HostChatCreateRoomError::V1(
-					v01::HostChatCreateRoomError::Unknown { .. }
-				)))
-			),
+		std::assert_matches!(
+			rejected,
+			Err(CallError::Domain(HostChatCreateRoomError::V1(
+				v01::HostChatCreateRoomError::Unknown { .. }
+			))),
 			"{room_id:?}/{icon:?} must be a domain error, got {rejected:?}"
 		);
 	}
 }
 
 #[test]
-fn chat_register_bot_rejects_unsafe_product_fields() {
+fn a_room_of_the_earlier_client_keeps_the_id_the_product_gives() {
 	let (host_config, _) = runtime_config("chat.dot");
 	let product = ProductContext::new_with_execution(
 		ProductId::for_test("chat.dot"),
 		crate::platform::ExecutableKind::Worker,
 	);
-	let spawner = test_spawner();
+	let spawner = Spawner::for_test();
 	let platform: Arc<dyn Platform> = stub_platform();
 	let services = RuntimeServices::new(
 		platform.clone(),
 		host_config.host.host_info.clone(),
-		host_config.people_chain_genesis_hash,
-		host_config.bulletin_chain_genesis_hash,
-		host_config.asset_hub_chain_genesis_hash,
+		host_config.stack.clone(),
 		spawner.clone(),
 	);
 	let chat_platform = Arc::new(RecordingChatPlatform::default());
@@ -1937,7 +2278,108 @@ fn chat_register_bot_rejects_unsafe_product_fields() {
 	let host = ProductRuntimeHost::from_services(
 		services,
 		adapters,
-		pairing_host.clone(),
+		pairing_host.accounts().clone(),
+		pairing_host.session().clone(),
+		product,
+	);
+	install_pairing_session(&host, session_info());
+
+	// A product built against the earlier client, as Jollity is: its answer
+	// names no room, so its later calls can only name the room by its own id.
+	let created = futures::executor::block_on(Chat::create_room(
+		&host,
+		&CallContext::default(),
+		HostChatCreateRoomRequest::V1(v01::HostChatCreateRoomRequest {
+			room_id: "jollity".to_string(),
+			name: "Jollity".to_string(),
+			icon: String::new(),
+		}),
+	))
+	.expect("create_room accepts the room");
+	assert_eq!(
+		created,
+		HostChatCreateRoomResponse::V1(v01::HostChatCreateRoomResponse {
+			status: v01::ChatRoomRegistrationStatus::New,
+		})
+	);
+
+	futures::executor::block_on(Chat::post_message(
+		&host,
+		&CallContext::default(),
+		HostChatPostMessageRequest::V1(v01::HostChatPostMessageRequest {
+			room_id: "jollity".to_string(),
+			payload: v01::ChatMessageContent::Text { text: "hello".to_string() },
+		}),
+	))
+	.expect("post_message accepts the id the product gave");
+	futures::executor::block_on(Chat::set_room_footer(
+		&host,
+		&CallContext::default(),
+		HostChatSetRoomFooterRequest::V1(v01::HostChatSetRoomFooterRequest {
+			room_id: "jollity".to_string(),
+			footer: v01::ChatRoomFooter::Empty,
+		}),
+	))
+	.expect("set_room_footer finds the room under the id the product gave");
+
+	// The same name as a source makes another room, under the derived id.
+	let sourced = futures::executor::block_on(Chat::create_room(
+		&host,
+		&CallContext::default(),
+		HostChatCreateRoomRequest::V2(v02::HostChatCreateRoomRequest {
+			room_id_source: "jollity".to_string(),
+			name: "Jollity".to_string(),
+			icon: None,
+			config: Default::default(),
+		}),
+	))
+	.expect("create_room accepts the source");
+	let derived = ProductId::for_test("chat.dot").chat_room_id("jollity");
+	assert_eq!(
+		sourced,
+		HostChatCreateRoomResponse::V2(v02::HostChatCreateRoomResponse {
+			status: v02::ChatRoomRegistrationStatus::New,
+			room_id: derived.clone(),
+		})
+	);
+
+	assert_eq!(
+		*chat_platform.created_rooms.lock().expect("created rooms mutex poisoned"),
+		["jollity".to_string(), derived]
+	);
+	assert_eq!(
+		*chat_platform.posted_rooms.lock().expect("posted rooms mutex poisoned"),
+		["jollity".to_string()]
+	);
+	assert_eq!(
+		*chat_platform.room_footers.lock().expect("room footers mutex poisoned"),
+		[("jollity".to_string(), truapi::latest::ChatRoomFooter::Empty)]
+	);
+}
+
+#[test]
+fn chat_register_bot_rejects_unsafe_product_fields() {
+	let (host_config, _) = runtime_config("chat.dot");
+	let product = ProductContext::new_with_execution(
+		ProductId::for_test("chat.dot"),
+		crate::platform::ExecutableKind::Worker,
+	);
+	let spawner = Spawner::for_test();
+	let platform: Arc<dyn Platform> = stub_platform();
+	let services = RuntimeServices::new(
+		platform.clone(),
+		host_config.host.host_info.clone(),
+		host_config.stack.clone(),
+		spawner.clone(),
+	);
+	let chat_platform = Arc::new(RecordingChatPlatform::default());
+	let pairing_host = PairingHost::new(services.clone(), host_config);
+	let mut adapters = crate::host_core::ConnectionAdapters::from_services(&services);
+	adapters.chat_platform = Some(chat_platform.clone());
+	let host = ProductRuntimeHost::from_services(
+		services,
+		adapters,
+		pairing_host.accounts().clone(),
 		pairing_host.session().clone(),
 		product.clone(),
 	);
@@ -2009,14 +2451,12 @@ fn chat_register_bot_reaches_the_installed_adapter() {
 		ProductId::for_test("chat.dot"),
 		crate::platform::ExecutableKind::Worker,
 	);
-	let spawner = test_spawner();
+	let spawner = Spawner::for_test();
 	let platform: Arc<dyn Platform> = stub_platform();
 	let services = RuntimeServices::new(
 		platform.clone(),
 		host_config.host.host_info.clone(),
-		host_config.people_chain_genesis_hash,
-		host_config.bulletin_chain_genesis_hash,
-		host_config.asset_hub_chain_genesis_hash,
+		host_config.stack.clone(),
 		spawner.clone(),
 	);
 	let chat_platform = Arc::new(RecordingChatPlatform::default());
@@ -2026,7 +2466,7 @@ fn chat_register_bot_reaches_the_installed_adapter() {
 	let host = ProductRuntimeHost::from_services(
 		services.clone(),
 		adapters,
-		pairing_host.clone(),
+		pairing_host.accounts().clone(),
 		pairing_host.session().clone(),
 		product.clone(),
 	);
@@ -2109,17 +2549,15 @@ impl crate::platform::PocketPlatform for RecordingPocketPlatform {
 fn pocket_dot_host(
 	kind: crate::platform::ExecutableKind,
 	configure: impl FnOnce(&mut crate::host_core::ConnectionAdapters),
-) -> ProductRuntimeHost {
+) -> ProductRuntimeHost<RemoteAccountHolder> {
 	let (host_config, _) = runtime_config("pocket.dot");
 	let product = ProductContext::new_with_execution(ProductId::for_test("pocket.dot"), kind);
 	let platform: Arc<dyn Platform> = stub_platform();
 	let services = RuntimeServices::new(
 		platform,
 		host_config.host.host_info.clone(),
-		host_config.people_chain_genesis_hash,
-		host_config.bulletin_chain_genesis_hash,
-		host_config.asset_hub_chain_genesis_hash,
-		test_spawner(),
+		host_config.stack.clone(),
+		Spawner::for_test(),
 	);
 	let pairing_host = PairingHost::new(services.clone(), host_config);
 	let mut adapters = crate::host_core::ConnectionAdapters::from_services(&services);
@@ -2127,7 +2565,7 @@ fn pocket_dot_host(
 	ProductRuntimeHost::from_services(
 		services,
 		adapters,
-		pairing_host.clone(),
+		pairing_host.accounts().clone(),
 		pairing_host.session().clone(),
 		product,
 	)
@@ -2137,7 +2575,7 @@ fn pocket_host(
 	kind: crate::platform::ExecutableKind,
 	pocket: Option<Arc<RecordingPocketPlatform>>,
 	with_session: bool,
-) -> ProductRuntimeHost {
+) -> ProductRuntimeHost<RemoteAccountHolder> {
 	let host = pocket_dot_host(kind, |adapters| {
 		adapters.pocket_platform =
 			pocket.map(|pocket| pocket as Arc<dyn crate::platform::PocketPlatform>);
@@ -2149,7 +2587,7 @@ fn pocket_host(
 }
 
 fn remove_card(
-	host: &ProductRuntimeHost,
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
 	card_id: &str,
 ) -> Result<HostPocketRemoveCardResponse, CallError<HostPocketRemoveCardError>> {
 	futures::executor::block_on(Pocket::remove_card(
@@ -2164,7 +2602,7 @@ fn remove_card(
 /// First thing a Pocket subscription yields: an item, or the interrupt that
 /// ended it before any item arrived.
 fn first_pocket_item(
-	host: &ProductRuntimeHost,
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
 ) -> Option<
 	Result<
 		HostPocketListSubscribeItem,
@@ -2200,96 +2638,147 @@ fn pocket_list_subscribe_forwards_the_host_list_and_interrupts_on_stream_errors(
 	// A failing platform stream ends the subscription with an interrupt the
 	// product can act on. Dropping it would freeze the product's card list on
 	// its last value with nothing to say the host stopped reporting.
-	assert!(matches!(
+	std::assert_matches!(
 		futures::executor::block_on(items.next()),
 		Some(Err(CallError::HostFailure { .. }))
-	));
+	);
 	assert!(futures::executor::block_on(items.next()).is_none());
 }
 
-/// Records the visibility the host is asked for and answers a configured result.
+/// Records the covering and card sides the host is asked for and answers both
+/// with a configured result.
 struct RecordingExpandedCardHost {
-	answer: Result<crate::platform::ExpandedCardFaceOutcome, truapi::latest::GenericError>,
-	requested: Mutex<Vec<bool>>,
+	cover_answer: Result<crate::platform::ExpandedCardCoverOutcome, truapi::latest::GenericError>,
+	turn_answer: Result<crate::platform::ExpandedCardTurnOutcome, truapi::latest::GenericError>,
+	covered: Mutex<Vec<bool>>,
+	turned: Mutex<Vec<PocketCardSide>>,
 }
 
 impl RecordingExpandedCardHost {
 	fn answering(
-		answer: Result<crate::platform::ExpandedCardFaceOutcome, truapi::latest::GenericError>,
+		cover_answer: Result<
+			crate::platform::ExpandedCardCoverOutcome,
+			truapi::latest::GenericError,
+		>,
+		turn_answer: Result<crate::platform::ExpandedCardTurnOutcome, truapi::latest::GenericError>,
 	) -> Arc<Self> {
-		Arc::new(Self { answer, requested: Mutex::new(Vec::new()) })
+		Arc::new(Self {
+			cover_answer,
+			turn_answer,
+			covered: Mutex::new(Vec::new()),
+			turned: Mutex::new(Vec::new()),
+		})
 	}
 
-	fn requested(&self) -> Vec<bool> {
-		self.requested.lock().expect("requested mutex poisoned").clone()
+	fn applying() -> Arc<Self> {
+		Self::answering(
+			Ok(crate::platform::ExpandedCardCoverOutcome::Applied),
+			Ok(crate::platform::ExpandedCardTurnOutcome::Applied),
+		)
+	}
+
+	fn covered(&self) -> Vec<bool> {
+		self.covered.lock().expect("covered mutex poisoned").clone()
+	}
+
+	fn turned(&self) -> Vec<PocketCardSide> {
+		self.turned.lock().expect("turned mutex poisoned").clone()
 	}
 }
 
 #[async_trait::async_trait]
 impl crate::platform::ExpandedCardHost for RecordingExpandedCardHost {
-	async fn set_expanded_card_face_shown(
+	async fn set_expanded_card_covered(
 		&self,
-		shown: bool,
-	) -> Result<crate::platform::ExpandedCardFaceOutcome, truapi::latest::GenericError> {
-		self.requested.lock().expect("requested mutex poisoned").push(shown);
-		self.answer.clone()
+		covered: bool,
+	) -> Result<crate::platform::ExpandedCardCoverOutcome, truapi::latest::GenericError> {
+		self.covered.lock().expect("covered mutex poisoned").push(covered);
+		self.cover_answer.clone()
+	}
+
+	async fn turn_expanded_card(
+		&self,
+		side: PocketCardSide,
+	) -> Result<crate::platform::ExpandedCardTurnOutcome, truapi::latest::GenericError> {
+		self.turned.lock().expect("turned mutex poisoned").push(side);
+		self.turn_answer.clone()
 	}
 }
 
 fn expanded_card_host(
 	kind: crate::platform::ExecutableKind,
 	expanded_card: Option<Arc<RecordingExpandedCardHost>>,
-) -> ProductRuntimeHost {
+) -> ProductRuntimeHost<RemoteAccountHolder> {
 	pocket_dot_host(kind, |adapters| {
 		adapters.expanded_card =
 			expanded_card.map(|card| card as Arc<dyn crate::platform::ExpandedCardHost>);
 	})
 }
 
-fn set_face_shown(
-	host: &ProductRuntimeHost,
-	shown: bool,
-) -> Result<
-	truapi::versioned::expanded_card::HostExpandedCardSetFaceShownResponse,
-	CallError<truapi::versioned::expanded_card::HostExpandedCardSetFaceShownError>,
-> {
-	futures::executor::block_on(ExpandedCard::set_face_shown(
+fn set_card_covered(
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
+	covered: bool,
+) -> Result<HostExpandedCardSetCardCoveredResponse, CallError<HostExpandedCardSetCardCoveredError>>
+{
+	futures::executor::block_on(ExpandedCard::set_card_covered(
 		host,
 		&CallContext::default(),
-		HostExpandedCardSetFaceShownRequest::V1(v01::HostExpandedCardSetFaceShownRequest { shown }),
+		HostExpandedCardSetCardCoveredRequest::V1(
+			truapi::latest::HostExpandedCardSetCardCoveredRequest { covered },
+		),
 	))
 }
 
-/// The host must see exactly what the Widget asked for, in order, so a hide
-/// followed by a show never collapses into one state change.
+fn turn_card(
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
+	side: PocketCardSide,
+) -> Result<HostExpandedCardTurnCardResponse, CallError<HostExpandedCardTurnCardError>> {
+	futures::executor::block_on(ExpandedCard::turn_card(
+		host,
+		&CallContext::default(),
+		HostExpandedCardTurnCardRequest::V1(truapi::latest::HostExpandedCardTurnCardRequest {
+			side,
+		}),
+	))
+}
+
+/// The host must see exactly what the Widget asked for, in order, so a cover
+/// followed by an uncover, or a turn and a turn back, never collapses into one
+/// state change.
 #[test]
 fn expanded_card_widget_requests_reach_the_host_in_order() {
-	let card =
-		RecordingExpandedCardHost::answering(Ok(crate::platform::ExpandedCardFaceOutcome::Applied));
+	let card = RecordingExpandedCardHost::applying();
 	let host = expanded_card_host(crate::platform::ExecutableKind::Widget, Some(card.clone()));
 
-	for shown in [false, true, false] {
-		assert!(matches!(
-			set_face_shown(&host, shown),
-			Ok(truapi::versioned::expanded_card::HostExpandedCardSetFaceShownResponse::V1)
-		));
+	for covered in [true, false, true] {
+		std::assert_matches!(
+			set_card_covered(&host, covered),
+			Ok(HostExpandedCardSetCardCoveredResponse::V1)
+		);
 	}
 
-	assert_eq!(card.requested(), [false, true, false]);
+	for side in [PocketCardSide::Back, PocketCardSide::Front] {
+		std::assert_matches!(turn_card(&host, side), Ok(HostExpandedCardTurnCardResponse::V1));
+	}
+
+	assert_eq!(
+		(card.covered(), card.turned()),
+		(vec![true, false, true], vec![PocketCardSide::Back, PocketCardSide::Front])
+	);
 }
 
 /// Admin connections call the trait without the dispatcher's execution-kind
-/// filter, so only a Widget may move a face, and nothing else reaches the host.
+/// filter, so only a Widget may cover or turn a card, and nothing else
+/// reaches the host.
 #[test]
 fn expanded_card_is_denied_to_non_widgets_without_reaching_the_host() {
 	for kind in [crate::platform::ExecutableKind::App, crate::platform::ExecutableKind::Worker] {
-		let card = RecordingExpandedCardHost::answering(Ok(
-			crate::platform::ExpandedCardFaceOutcome::Applied,
-		));
+		let card = RecordingExpandedCardHost::applying();
 		let host = expanded_card_host(kind, Some(card.clone()));
 
-		assert!(matches!(set_face_shown(&host, false), Err(CallError::Denied)));
-		assert!(card.requested().is_empty());
+		std::assert_matches!(set_card_covered(&host, true), Err(CallError::Denied));
+		std::assert_matches!(turn_card(&host, PocketCardSide::Back), Err(CallError::Denied));
+		assert!(card.covered().is_empty() && card.turned().is_empty());
 	}
 }
 
@@ -2300,41 +2789,87 @@ fn expanded_card_is_denied_to_non_widgets_without_reaching_the_host() {
 fn expanded_card_without_an_adapter_is_unsupported() {
 	let host = expanded_card_host(crate::platform::ExecutableKind::Widget, None);
 
-	assert!(matches!(set_face_shown(&host, false), Err(CallError::Unsupported)));
+	std::assert_matches!(set_card_covered(&host, true), Err(CallError::Unsupported));
+	std::assert_matches!(turn_card(&host, PocketCardSide::Back), Err(CallError::Unsupported));
 }
 
 /// Each host outcome must reach the product as the answer it branches on;
 /// `Unsupported` in particular has to stay distinguishable from a failure.
 #[test]
 fn expanded_card_host_outcomes_map_to_wire_answers() {
-	use crate::platform::ExpandedCardFaceOutcome;
-	use truapi::versioned::expanded_card::HostExpandedCardSetFaceShownError as WireError;
+	use crate::platform::ExpandedCardCoverOutcome;
 
 	let answer = |outcome| {
-		let card = RecordingExpandedCardHost::answering(outcome);
+		let card = RecordingExpandedCardHost::answering(
+			outcome,
+			Ok(crate::platform::ExpandedCardTurnOutcome::Applied),
+		);
 		let host = expanded_card_host(crate::platform::ExecutableKind::Widget, Some(card));
-		set_face_shown(&host, false)
+		set_card_covered(&host, true)
 	};
 
-	assert!(matches!(
-		answer(Ok(ExpandedCardFaceOutcome::Unsupported)),
+	std::assert_matches!(
+		answer(Ok(ExpandedCardCoverOutcome::Unsupported)),
 		Err(CallError::Unsupported)
-	));
-	assert!(matches!(
-		answer(Ok(ExpandedCardFaceOutcome::NotPresented)),
-		Err(CallError::Domain(WireError::V1(v01::HostExpandedCardSetFaceShownError::NotPresented)))
-	));
-	assert!(matches!(
-		answer(Ok(ExpandedCardFaceOutcome::UserMoving)),
-		Err(CallError::Domain(WireError::V1(v01::HostExpandedCardSetFaceShownError::UserMoving)))
-	));
-	let Err(CallError::Domain(WireError::V1(v01::HostExpandedCardSetFaceShownError::Unknown {
-		reason,
-	}))) = answer(Err(truapi::latest::GenericError { reason: "drawer crashed".to_string() }))
+	);
+	std::assert_matches!(
+		answer(Ok(ExpandedCardCoverOutcome::NotPresented)),
+		Err(CallError::Domain(HostExpandedCardSetCardCoveredError::V1(
+			truapi::latest::HostExpandedCardSetCardCoveredError::NotPresented
+		)))
+	);
+	std::assert_matches!(
+		answer(Ok(ExpandedCardCoverOutcome::UserMoving)),
+		Err(CallError::Domain(HostExpandedCardSetCardCoveredError::V1(
+			truapi::latest::HostExpandedCardSetCardCoveredError::UserMoving
+		)))
+	);
+	let Err(CallError::Domain(HostExpandedCardSetCardCoveredError::V1(
+		truapi::latest::HostExpandedCardSetCardCoveredError::Unknown { reason },
+	))) = answer(Err(truapi::latest::GenericError { reason: "drawer crashed".to_string() }))
 	else {
 		panic!("a host failure is reported as an unknown domain error");
 	};
 	assert_eq!(reason, "drawer crashed");
+}
+
+/// A turn answers what the host did, so a Widget can tell a card without a
+/// back from one the user is holding, and retry only the latter.
+#[test]
+fn expanded_card_back_outcomes_map_to_wire_answers() {
+	use crate::platform::ExpandedCardTurnOutcome;
+	use truapi::latest::HostExpandedCardTurnCardError as Answer;
+
+	let answer = |outcome| {
+		let card = RecordingExpandedCardHost::answering(
+			Ok(crate::platform::ExpandedCardCoverOutcome::Applied),
+			outcome,
+		);
+		let host = expanded_card_host(crate::platform::ExecutableKind::Widget, Some(card));
+		turn_card(&host, PocketCardSide::Back)
+	};
+	let domain = |outcome| match answer(Ok(outcome)) {
+		Err(CallError::Domain(HostExpandedCardTurnCardError::V1(error))) => Some(error),
+		_ => None,
+	};
+
+	assert_eq!(
+		[
+			domain(ExpandedCardTurnOutcome::NotPresented),
+			domain(ExpandedCardTurnOutcome::UserMoving),
+			domain(ExpandedCardTurnOutcome::NoBack),
+		],
+		[Some(Answer::NotPresented), Some(Answer::UserMoving), Some(Answer::NoBack)]
+	);
+	std::assert_matches!(
+		answer(Ok(ExpandedCardTurnOutcome::Unsupported)),
+		Err(CallError::Unsupported)
+	);
+	std::assert_matches!(
+		answer(Err(truapi::latest::GenericError { reason: "drawer crashed".to_string() })),
+		Err(CallError::Domain(HostExpandedCardTurnCardError::V1(Answer::Unknown { reason })))
+			if reason == "drawer crashed"
+	);
 }
 
 #[test]
@@ -2351,18 +2886,18 @@ fn pocket_remove_card_normalizes_the_id_and_maps_domain_errors() {
 	);
 	assert_eq!(pocket.removed.lock().expect("removed mutex poisoned").as_slice(), ["loyalty"]);
 
-	assert!(matches!(
+	std::assert_matches!(
 		remove_card(&host, "humanity"),
 		Err(CallError::Domain(HostPocketRemoveCardError::V1(
 			v01::HostPocketRemoveCardError::Privileged
 		)))
-	));
-	assert!(matches!(
+	);
+	std::assert_matches!(
 		remove_card(&host, ""),
 		Err(CallError::Domain(HostPocketRemoveCardError::V1(
 			v01::HostPocketRemoveCardError::Unknown { .. }
 		)))
-	));
+	);
 	assert_eq!(
 		pocket.removed.lock().expect("removed mutex poisoned").len(),
 		1,
@@ -2374,15 +2909,15 @@ fn pocket_remove_card_normalizes_the_id_and_maps_domain_errors() {
 fn pocket_is_denied_to_apps_and_sessionless_workers_and_unsupported_without_an_adapter() {
 	let pocket = Arc::new(RecordingPocketPlatform::with_cards(vec![]));
 	let app = pocket_host(crate::platform::ExecutableKind::App, Some(pocket.clone()), true);
-	assert!(matches!(remove_card(&app, "loyalty"), Err(CallError::Denied)));
-	assert!(matches!(first_pocket_item(&app), Some(Err(CallError::Denied))));
+	std::assert_matches!(remove_card(&app, "loyalty"), Err(CallError::Denied));
+	std::assert_matches!(first_pocket_item(&app), Some(Err(CallError::Denied)));
 
 	let no_session = pocket_host(crate::platform::ExecutableKind::Worker, Some(pocket), false);
-	assert!(matches!(remove_card(&no_session, "loyalty"), Err(CallError::Denied)));
+	std::assert_matches!(remove_card(&no_session, "loyalty"), Err(CallError::Denied));
 
 	let no_adapter = pocket_host(crate::platform::ExecutableKind::Worker, None, true);
-	assert!(matches!(remove_card(&no_adapter, "loyalty"), Err(CallError::Unsupported)));
-	assert!(matches!(first_pocket_item(&no_adapter), Some(Err(CallError::Unsupported))));
+	std::assert_matches!(remove_card(&no_adapter, "loyalty"), Err(CallError::Unsupported));
+	std::assert_matches!(first_pocket_item(&no_adapter), Some(Err(CallError::Unsupported)));
 }
 
 /// A game start far enough ahead that no test run reaches it.
@@ -2391,13 +2926,24 @@ const FUTURE_START: u64 = u64::MAX / 2;
 /// The product the Game API serves.
 const GAME_PRODUCT: &str = "dim2.dot";
 
-/// Records every reminder call, and fails every schedule and cancel with
+/// The reply of a host that rang the alarm and added the calendar event
+/// without consulting notifications.
+const ALARM_AND_CALENDAR: truapi::latest::HostRemindNextGameResponse =
+	truapi::latest::HostRemindNextGameResponse {
+		alarm: truapi::latest::GameReminderPermission::Granted,
+		notifications: truapi::latest::GameReminderPermission::NotAsked,
+		calendar: truapi::latest::GameReminderPermission::Granted,
+	};
+
+/// Records every reminder call, answers every schedule with `reply` (or
+/// [`ALARM_AND_CALENDAR`]), and fails every schedule and cancel with
 /// `failure` when it is set.
 #[derive(Default)]
 struct RecordingGamePlatform {
 	scheduled: Mutex<Vec<(String, u64)>>,
 	cancelled: Mutex<Vec<String>>,
 	failure: Option<&'static str>,
+	reply: Option<truapi::latest::HostRemindNextGameResponse>,
 }
 
 impl RecordingGamePlatform {
@@ -2415,13 +2961,13 @@ impl crate::platform::GamePlatform for RecordingGamePlatform {
 		&self,
 		product: &ProductContext,
 		starts_at: u64,
-	) -> Result<(), truapi::latest::GenericError> {
+	) -> Result<truapi::latest::HostRemindNextGameResponse, truapi::latest::GenericError> {
 		self.check_failure()?;
 		self.scheduled
 			.lock()
 			.expect("scheduled mutex poisoned")
 			.push((product.product_id.to_string(), starts_at));
-		Ok(())
+		Ok(self.reply.unwrap_or(ALARM_AND_CALENDAR))
 	}
 
 	async fn cancel_game_reminder(
@@ -2443,7 +2989,7 @@ fn game_host(
 	kind: crate::platform::ExecutableKind,
 	platform: Arc<StubPlatform>,
 	game: Option<Arc<RecordingGamePlatform>>,
-) -> ProductRuntimeHost {
+) -> ProductRuntimeHost<RemoteAccountHolder> {
 	game_host_for(GAME_PRODUCT, kind, platform, game)
 }
 
@@ -2453,17 +2999,15 @@ fn game_host_for(
 	kind: crate::platform::ExecutableKind,
 	platform: Arc<StubPlatform>,
 	game: Option<Arc<RecordingGamePlatform>>,
-) -> ProductRuntimeHost {
+) -> ProductRuntimeHost<RemoteAccountHolder> {
 	let (host_config, _) = runtime_config(product_id);
 	let product = ProductContext::new_with_execution(ProductId::for_test(product_id), kind);
 	let platform: Arc<dyn Platform> = platform;
 	let services = RuntimeServices::new(
 		platform,
 		host_config.host.host_info.clone(),
-		host_config.people_chain_genesis_hash,
-		host_config.bulletin_chain_genesis_hash,
-		host_config.asset_hub_chain_genesis_hash,
-		test_spawner(),
+		host_config.stack.clone(),
+		Spawner::for_test(),
 	);
 	let pairing_host = PairingHost::new(services.clone(), host_config);
 	let mut adapters = crate::host_core::ConnectionAdapters::from_services(&services);
@@ -2471,21 +3015,21 @@ fn game_host_for(
 	ProductRuntimeHost::from_services(
 		services,
 		adapters,
-		pairing_host.clone(),
+		pairing_host.accounts().clone(),
 		pairing_host.session().clone(),
 		product,
 	)
 }
 
 fn remind(
-	host: &ProductRuntimeHost,
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
 	starts_at: u64,
 ) -> Result<HostRemindNextGameResponse, CallError<HostRemindNextGameError>> {
 	remind_with(host, &CallContext::default(), starts_at)
 }
 
 fn remind_with(
-	host: &ProductRuntimeHost,
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
 	cx: &CallContext,
 	starts_at: u64,
 ) -> Result<HostRemindNextGameResponse, CallError<HostRemindNextGameError>> {
@@ -2496,8 +3040,19 @@ fn remind_with(
 	))
 }
 
+fn remind_v2(
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
+	starts_at: u64,
+) -> Result<HostRemindNextGameResponse, CallError<HostRemindNextGameError>> {
+	futures::executor::block_on(Game::remind_next_game(
+		host,
+		&CallContext::default(),
+		HostRemindNextGameRequest::V2(v01::HostRemindNextGameRequest { starts_at }),
+	))
+}
+
 fn cancel(
-	host: &ProductRuntimeHost,
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
 ) -> Result<HostCancelNextGameResponse, CallError<HostCancelNextGameError>> {
 	futures::executor::block_on(Game::cancel_next_game(
 		host,
@@ -2521,8 +3076,8 @@ fn prompts(platform: &StubPlatform) -> Vec<v01::HostDevicePermissionRequest> {
 #[test]
 fn game_is_unsupported_without_an_adapter_and_open_to_apps_and_workers_without_a_session() {
 	let no_adapter = game_host(crate::platform::ExecutableKind::App, stub_platform(), None);
-	assert!(matches!(remind(&no_adapter, FUTURE_START), Err(CallError::Unsupported)));
-	assert!(matches!(cancel(&no_adapter), Err(CallError::Unsupported)));
+	std::assert_matches!(remind(&no_adapter, FUTURE_START), Err(CallError::Unsupported));
+	std::assert_matches!(cancel(&no_adapter), Err(CallError::Unsupported));
 
 	for kind in [crate::platform::ExecutableKind::App, crate::platform::ExecutableKind::Worker] {
 		let game = Arc::new(RecordingGamePlatform::default());
@@ -2568,6 +3123,25 @@ fn remind_next_game_rejects_a_past_start_without_calling_the_host() {
 		(remind(&host, 0), scheduled(&game)),
 		(
 			Err(CallError::Domain(HostRemindNextGameError::V1(
+				v01::HostRemindNextGameError::StartsInPast
+			))),
+			vec![],
+		)
+	);
+}
+
+/// A version 2 caller decodes its domain error under the version 2 tag, so a
+/// past start must not come back tagged as version 1.
+#[test]
+fn remind_next_game_refuses_a_version_2_past_start_under_the_version_2_tag() {
+	let game = Arc::new(RecordingGamePlatform::default());
+	let host =
+		game_host(crate::platform::ExecutableKind::Worker, stub_platform(), Some(game.clone()));
+
+	assert_eq!(
+		(remind_v2(&host, 0), scheduled(&game)),
+		(
+			Err(CallError::Domain(HostRemindNextGameError::V2(
 				v01::HostRemindNextGameError::StartsInPast
 			))),
 			vec![],
@@ -2622,6 +3196,60 @@ fn game_host_failures_reach_the_product_with_their_reason() {
 	);
 }
 
+/// A version 2 caller learns which prompts the host consulted for the
+/// reminder it now holds, exactly as the host reported them.
+#[test]
+fn a_version_2_reminder_returns_what_the_host_asked() {
+	let reply = truapi::latest::HostRemindNextGameResponse {
+		alarm: truapi::latest::GameReminderPermission::NotAsked,
+		notifications: truapi::latest::GameReminderPermission::Granted,
+		calendar: truapi::latest::GameReminderPermission::Granted,
+	};
+	let game = Arc::new(RecordingGamePlatform { reply: Some(reply), ..Default::default() });
+	let host =
+		game_host(crate::platform::ExecutableKind::Worker, stub_platform(), Some(game.clone()));
+
+	assert_eq!(
+		(remind_v2(&host, FUTURE_START), scheduled(&game)),
+		(
+			Ok(HostRemindNextGameResponse::V2(reply)),
+			vec![(GAME_PRODUCT.to_string(), FUTURE_START)],
+		)
+	);
+}
+
+/// The deployed version 1 worker decodes only an empty success, so it keeps
+/// getting one whatever the host reported.
+#[test]
+fn a_version_1_reminder_still_returns_an_empty_success() {
+	let game = Arc::new(RecordingGamePlatform::default());
+	let host =
+		game_host(crate::platform::ExecutableKind::Worker, stub_platform(), Some(game.clone()));
+
+	assert_eq!(
+		(remind(&host, FUTURE_START), remind_v2(&host, FUTURE_START)),
+		(Ok(HostRemindNextGameResponse::V1), Ok(HostRemindNextGameResponse::V2(ALARM_AND_CALENDAR)))
+	);
+}
+
+/// A refused permission stays a host failure with its reason in both versions,
+/// so the version 1 worker is refused as well.
+#[test]
+fn a_refused_reminder_reaches_both_versions_as_a_host_failure() {
+	let game = Arc::new(RecordingGamePlatform {
+		failure: Some("calendar access is turned off"),
+		..Default::default()
+	});
+	let host =
+		game_host(crate::platform::ExecutableKind::Worker, stub_platform(), Some(game.clone()));
+	let refused = || CallError::HostFailure { reason: "calendar access is turned off".to_string() };
+
+	assert_eq!(
+		(remind(&host, FUTURE_START), remind_v2(&host, FUTURE_START), scheduled(&game)),
+		(Err(refused()), Err(refused()), vec![])
+	);
+}
+
 /// The Game API serves Jollity alone: a subname of the game product is a
 /// different publisher, and so is every other product.
 #[test]
@@ -2635,8 +3263,8 @@ fn game_is_unsupported_for_every_product_but_the_game() {
 			Some(game.clone()),
 		);
 
-		assert!(matches!(remind(&host, FUTURE_START), Err(CallError::Unsupported)), "{product_id}");
-		assert!(matches!(cancel(&host), Err(CallError::Unsupported)), "{product_id}");
+		std::assert_matches!(remind(&host, FUTURE_START), Err(CallError::Unsupported), "{product_id}");
+		std::assert_matches!(cancel(&host), Err(CallError::Unsupported), "{product_id}");
 		assert_eq!(scheduled(&game), vec![], "{product_id}");
 	}
 
@@ -2658,10 +3286,15 @@ struct RecordingFundingPlatform {
 	announced: Mutex<Vec<String>>,
 	framed: Mutex<Vec<truapi::latest::FundingFrameTarget>>,
 	closed: Mutex<Vec<String>>,
+	/// The sessions whose provider asked to show a screen, in order.
+	requested: Mutex<Vec<String>>,
+	/// The services whose waiting frames this host opens as soon as they are
+	/// asked for, as a host does while the user looks at the session.
+	opens: std::sync::OnceLock<std::sync::Weak<RuntimeServices>>,
 	country: Option<String>,
 	in_progress: Mutex<Vec<bool>>,
 	quote_lists: Mutex<Vec<(String, crate::platform::FundingQuoteList)>>,
-	has_app: bool,
+	withdrawn: Mutex<Vec<String>>,
 }
 
 impl RecordingFundingPlatform {
@@ -2672,10 +3305,12 @@ impl RecordingFundingPlatform {
 			announced: Mutex::new(Vec::new()),
 			framed: Mutex::new(Vec::new()),
 			closed: Mutex::new(Vec::new()),
+			requested: Mutex::new(Vec::new()),
+			opens: std::sync::OnceLock::new(),
 			country: None,
 			in_progress: Mutex::new(Vec::new()),
 			quote_lists: Mutex::new(Vec::new()),
-			has_app: true,
+			withdrawn: Mutex::new(Vec::new()),
 		})
 	}
 
@@ -2690,12 +3325,9 @@ impl RecordingFundingPlatform {
 			.collect()
 	}
 
-	fn without_apps() -> Arc<Self> {
-		Arc::new(Self {
-			has_app: false,
-			..Arc::into_inner(Self::answering(crate::platform::FundingPresentOutcome::Started))
-				.expect("only reference")
-		})
+	/// Open every provider frame `services` hold as soon as it is asked for.
+	fn open_frames_of(&self, services: &Arc<RuntimeServices>) {
+		assert!(self.opens.set(Arc::downgrade(services)).is_ok(), "opens set once");
 	}
 
 	fn in_country(country: &str) -> Arc<Self> {
@@ -2735,8 +3367,11 @@ impl crate::platform::FundingPlatform for RecordingFundingPlatform {
 		self.closed.lock().expect("closed mutex poisoned").push(intent);
 	}
 
-	async fn provider_has_app(&self, _provider: &ProductContext) -> bool {
-		self.has_app
+	fn provider_frame_requested(&self, _provider: &ProductContext, intent: String) {
+		self.requested.lock().expect("requested mutex poisoned").push(intent.clone());
+		if let Some(services) = self.opens.get().and_then(std::sync::Weak::upgrade) {
+			services.funding().open_frame(&intent);
+		}
 	}
 
 	async fn detected_country(&self) -> Option<String> {
@@ -2751,69 +3386,60 @@ impl crate::platform::FundingPlatform for RecordingFundingPlatform {
 		self.announced.lock().expect("announced mutex poisoned").push(intent);
 	}
 
-	fn funding_quotes_changed(&self, intent: String, quotes: crate::platform::FundingQuoteList) {
-		self.quote_lists
-			.lock()
-			.expect("quote lists mutex poisoned")
-			.push((intent, quotes));
+	fn funding_quotes_changed(
+		&self,
+		intent: String,
+		quotes: Option<crate::platform::FundingQuoteList>,
+	) {
+		match quotes {
+			Some(quotes) => self
+				.quote_lists
+				.lock()
+				.expect("quote lists mutex poisoned")
+				.push((intent, quotes)),
+			None => self.withdrawn.lock().expect("withdrawn mutex poisoned").push(intent),
+		}
 	}
 }
 
 impl crate::runtime::FundingFeed for RecordingFundingPlatform {
-	fn funding_session_changed(
-		&self,
-		_intent: String,
-		_status: truapi::latest::HostFundingStatusSubscribeItem,
-		_session: Option<crate::host_logic::funding::FundingSession>,
-		_progress: Option<crate::host_logic::funding::FundingProgress>,
-	) {
-	}
+	fn funding_session_changed(&self, _intent: String) {}
 
 	fn funding_in_progress_changed(&self, in_progress: bool) {
 		self.in_progress.lock().expect("in-progress mutex poisoned").push(in_progress);
 	}
 
-	fn funding_options_changed(
-		&self,
-		_intent: String,
-		_options: crate::host_logic::funding_providers::FundingOptions,
-	) {
-	}
+	fn funding_options_changed(&self, _intent: String) {}
 }
 
 fn funding_services() -> Arc<RuntimeServices> {
-	funding_services_on(&crate::store::open_memory_core_db(), test_spawner())
+	funding_services_on(&crate::store::open_memory_core_db(), Spawner::for_test())
 }
 
 /// Services over `db`, which keeps their funding sessions across a restart.
-fn funding_services_on(
-	db: &crate::store::Db,
-	spawner: crate::subscription::Spawner,
-) -> Arc<RuntimeServices> {
+fn funding_services_on(db: &crate::store::Db, spawner: Spawner) -> Arc<RuntimeServices> {
 	funding_services_with(stub_platform(), db, spawner)
 }
 
 /// Services over `platform`, which keeps what they cache across a restart,
 /// with a core database of their own.
 fn funding_services_over(platform: Arc<dyn Platform>) -> Arc<RuntimeServices> {
-	funding_services_with(platform, &crate::store::open_memory_core_db(), test_spawner())
+	funding_services_with(platform, &crate::store::open_memory_core_db(), Spawner::for_test())
 }
 
 fn funding_services_with(
 	platform: Arc<dyn Platform>,
 	db: &crate::store::Db,
-	spawner: crate::subscription::Spawner,
+	spawner: Spawner,
 ) -> Arc<RuntimeServices> {
 	let (host_config, _) = runtime_config("funding.dot");
 	let services = RuntimeServices::new(
 		platform,
 		host_config.host.host_info.clone(),
-		host_config.people_chain_genesis_hash,
-		host_config.bulletin_chain_genesis_hash,
-		host_config.asset_hub_chain_genesis_hash,
+		host_config.stack.clone(),
 		spawner,
 	);
-	assert!(services.install_core_db(db.clone()));
+	assert!(services.install_core_db(db.clone()).is_some());
 	services
 }
 
@@ -2823,9 +3449,11 @@ fn funding_services_with(
 struct HeldTasks(Arc<Mutex<Vec<futures::future::BoxFuture<'static, ()>>>>);
 
 impl HeldTasks {
-	fn spawner(&self) -> crate::subscription::Spawner {
+	fn spawner(&self) -> Spawner {
 		let tasks = self.0.clone();
-		Arc::new(move |task| tasks.lock().expect("tasks mutex poisoned").push(task))
+		Spawner::with_test_scheduler(move |task| {
+			tasks.lock().expect("tasks mutex poisoned").push(task)
+		})
 	}
 
 	fn take(&self) -> Vec<futures::future::BoxFuture<'static, ()>> {
@@ -2849,7 +3477,7 @@ impl HeldTasks {
 fn funding_resumes_by_announcing_sessions_a_provider_still_works_on() {
 	let db = crate::store::open_memory_core_db();
 	let start = |db: &crate::store::Db| {
-		let services = funding_services_on(db, test_spawner());
+		let services = funding_services_on(db, Spawner::for_test());
 		let platform =
 			RecordingFundingPlatform::answering(crate::platform::FundingPresentOutcome::Started);
 		assert!(services.funding().install_platform(platform.clone()));
@@ -2897,7 +3525,7 @@ fn funding_resumes_by_announcing_what_the_host_has_not_recorded() {
 	let platform =
 		RecordingFundingPlatform::answering(crate::platform::FundingPresentOutcome::Started);
 	assert!(services.funding().install_platform(platform.clone()));
-	let intent = cancelled_session(&services, &tasks);
+	let intent = ended_session(&services, &tasks);
 	let announced_on_resume = || {
 		platform.announced.lock().expect("announced mutex poisoned").clear();
 		services.resume_funding();
@@ -2913,17 +3541,31 @@ fn funding_resumes_by_announcing_what_the_host_has_not_recorded() {
 	assert_eq!((before, acknowledged, after), (vec![intent], true, Vec::new()));
 }
 
-/// Opens a funding session and cancels it, returning its intent. The session
-/// is left ended but not acknowledged by the host, which is what a resume
-/// announces.
+/// Opens a funding session and ends it as declined, returning its intent.
+/// The session is left ended but not acknowledged by the host, which is what
+/// a resume announces.
 ///
 /// Opening also schedules an expiry task that sleeps until the session's
 /// deadline. It is discarded, so a test running the held tasks never waits on it.
-fn cancelled_session(services: &Arc<RuntimeServices>, tasks: &HeldTasks) -> String {
+fn ended_session(services: &Arc<RuntimeServices>, tasks: &HeldTasks) -> String {
+	let intent = opened_session(services, tasks);
+	let declined = crate::host_logic::funding::FundingStage::Failed {
+		reason: v01::FundingFailure::Declined,
+		settled_at_ms: crate::current_unix_millis(),
+	};
+	assert!(
+		futures::executor::block_on(services.settle_funding_for_test(&intent, declined))
+			.expect("ended")
+	);
+	intent
+}
+
+/// Opens a funding session the host owns, returning its intent.
+fn opened_session(services: &Arc<RuntimeServices>, tasks: &HeldTasks) -> String {
 	let opening =
 		services.open_funding(None, "fs_resume".to_string(), v01::FundingDirection::Out, None);
 	// The overlay runs on a task of its own, which these held tasks run.
-	let intent = std::thread::scope(|scope| {
+	std::thread::scope(|scope| {
 		let opened = scope.spawn(|| futures::executor::block_on(opening));
 		while !opened.is_finished() {
 			futures::executor::block_on(tasks.run());
@@ -2932,12 +3574,27 @@ fn cancelled_session(services: &Arc<RuntimeServices>, tasks: &HeldTasks) -> Stri
 		opened.join().expect("opening thread")
 	})
 	.expect("opened")
-	.intent;
+	.intent
+}
+
+// A cancel that moved nothing has nothing to tell the user, so the core
+// acknowledges it as it ends and history leaves it out.
+#[test]
+fn a_cancel_that_moved_nothing_is_acknowledged_and_left_out_of_history() {
+	let tasks = HeldTasks::default();
+	let services = funding_services_on(&crate::store::open_memory_core_db(), tasks.spawner());
+	let platform =
+		RecordingFundingPlatform::answering(crate::platform::FundingPresentOutcome::Started);
+	assert!(services.funding().install_platform(platform.clone()));
+	let intent = opened_session(&services, &tasks);
 	assert_eq!(
 		futures::executor::block_on(services.cancel_funding(&intent)).expect("cancelled"),
-		CancelOutcome::Ended
+		CancelOutcome::Cancelled
 	);
-	intent
+
+	let owed = futures::executor::block_on(services.acknowledge_funding_session(&intent))
+		.expect("acknowledged");
+	assert_eq!((owed, services.funding().history()), (false, Vec::new()));
 }
 
 // The host's session views read what the core has loaded, so a resume that
@@ -2951,7 +3608,7 @@ fn funding_resume_is_retried_until_storage_recovers() {
 	let platform =
 		RecordingFundingPlatform::answering(crate::platform::FundingPresentOutcome::Started);
 	assert!(services.funding().install_platform(platform.clone()));
-	let intent = cancelled_session(&services, &tasks);
+	let intent = ended_session(&services, &tasks);
 	let announced = || platform.announced.lock().expect("announced mutex poisoned").clone();
 	let reopened = funding_services_on(&db, tasks.spawner());
 	assert!(reopened.funding().install_platform(platform.clone()));
@@ -3024,6 +3681,8 @@ impl crate::platform::FundingPlatform for ObservingFundingPlatform {
 	}
 
 	fn close_provider_frame(&self, _provider: &ProductContext, _intent: String) {}
+
+	fn provider_frame_requested(&self, _provider: &ProductContext, _intent: String) {}
 }
 
 // An app killed while the overlay is up must not come back to a session the
@@ -3031,7 +3690,7 @@ impl crate::platform::FundingPlatform for ObservingFundingPlatform {
 #[test]
 fn a_session_is_stored_only_once_the_user_starts_it() {
 	let db = crate::store::open_memory_core_db();
-	let services = funding_services_on(&db, test_spawner());
+	let services = funding_services_on(&db, Spawner::for_test());
 	let platform =
 		Arc::new(ObservingFundingPlatform { db: db.clone(), stored_while_shown: Mutex::new(None) });
 	assert!(services.funding().install_platform(platform.clone()));
@@ -3078,6 +3737,8 @@ impl crate::platform::FundingPlatform for StorageFailingFundingPlatform {
 	}
 
 	fn close_provider_frame(&self, _provider: &ProductContext, _intent: String) {}
+
+	fn provider_frame_requested(&self, _provider: &ProductContext, _intent: String) {}
 }
 
 // A session the user left the overlay without, or that could not be stored
@@ -3090,7 +3751,7 @@ fn a_session_that_does_not_start_is_gone_even_when_storage_fails() {
 		crate::platform::FundingPresentOutcome::Dismissed,
 	] {
 		let db = crate::store::open_memory_core_db();
-		let services = funding_services_on(&db, test_spawner());
+		let services = funding_services_on(&db, Spawner::for_test());
 		assert!(
 			services.funding().install_platform(Arc::new(StorageFailingFundingPlatform {
 				db: db.clone(),
@@ -3146,13 +3807,13 @@ fn funding_host(
 	services: &Arc<RuntimeServices>,
 	product_id: &str,
 	with_session: bool,
-) -> ProductRuntimeHost {
+) -> ProductRuntimeHost<RemoteAccountHolder> {
 	let (host_config, product) = runtime_config(product_id);
 	let pairing_host = PairingHost::new(services.clone(), host_config);
 	let host = ProductRuntimeHost::from_services(
 		services.clone(),
 		crate::host_core::ConnectionAdapters::from_services(services),
-		pairing_host.clone(),
+		pairing_host.accounts().clone(),
 		pairing_host.session().clone(),
 		product,
 	);
@@ -3176,7 +3837,7 @@ fn funding_request() -> truapi::versioned::funding::HostFundingRequest {
 
 /// Request funding and take the intent it answers.
 fn request_funding(
-	host: &ProductRuntimeHost,
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
 ) -> Result<String, CallError<truapi::versioned::funding::HostFundingError>> {
 	futures::executor::block_on(truapi::api::Funding::request(
 		host,
@@ -3187,7 +3848,7 @@ fn request_funding(
 }
 
 fn watch_funding(
-	host: &ProductRuntimeHost,
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
 	intent: &str,
 ) -> Subscription<
 	truapi::versioned::funding::HostFundingStatusSubscribeItem,
@@ -3203,7 +3864,7 @@ fn watch_funding(
 }
 
 fn first_funding_status(
-	host: &ProductRuntimeHost,
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
 	intent: &str,
 ) -> Option<
 	Result<
@@ -3305,7 +3966,27 @@ struct GatedFundingPlatform {
 		Mutex<Option<futures::channel::oneshot::Receiver<crate::platform::FundingPresentOutcome>>>,
 	/// Whether the host was told of a session, which it is once started.
 	told: AtomicBool,
+	/// Whether the overlay showed.
+	shown: AtomicBool,
+	/// The options read back on each notice, as a host reads them.
 	options: Mutex<Vec<(String, crate::host_logic::funding_providers::FundingOptions)>>,
+	services: std::sync::Weak<RuntimeServices>,
+}
+
+impl GatedFundingPlatform {
+	/// An overlay over `services` that shows until `answer` says how it ended.
+	fn new(
+		services: &Arc<RuntimeServices>,
+		answer: Option<futures::channel::oneshot::Receiver<crate::platform::FundingPresentOutcome>>,
+	) -> Arc<Self> {
+		Arc::new(Self {
+			answer: Mutex::new(answer),
+			told: AtomicBool::new(false),
+			shown: AtomicBool::new(false),
+			options: Mutex::new(Vec::new()),
+			services: Arc::downgrade(services),
+		})
+	}
 }
 
 #[async_trait::async_trait]
@@ -3316,6 +3997,7 @@ impl crate::platform::FundingPlatform for GatedFundingPlatform {
 		_session: crate::platform::FundingPresentation,
 	) -> Result<crate::platform::FundingPresentOutcome, truapi::latest::GenericError> {
 		let answer = self.answer.lock().expect("answer mutex poisoned").take();
+		self.shown.store(true, Ordering::Release);
 		Ok(answer.expect("overlay shown once").await.expect("answered"))
 	}
 	async fn present_provider_frame(
@@ -3329,6 +4011,8 @@ impl crate::platform::FundingPlatform for GatedFundingPlatform {
 
 	fn close_provider_frame(&self, _provider: &ProductContext, _intent: String) {}
 
+	fn provider_frame_requested(&self, _provider: &ProductContext, _intent: String) {}
+
 	fn funding_session_changed(
 		&self,
 		_intent: String,
@@ -3339,22 +4023,16 @@ impl crate::platform::FundingPlatform for GatedFundingPlatform {
 }
 
 impl crate::runtime::FundingFeed for GatedFundingPlatform {
-	fn funding_session_changed(
-		&self,
-		_intent: String,
-		_status: truapi::latest::HostFundingStatusSubscribeItem,
-		_session: Option<crate::host_logic::funding::FundingSession>,
-		_progress: Option<crate::host_logic::funding::FundingProgress>,
-	) {
-	}
+	fn funding_session_changed(&self, _intent: String) {}
 
 	fn funding_in_progress_changed(&self, _in_progress: bool) {}
 
-	fn funding_options_changed(
-		&self,
-		intent: String,
-		options: crate::host_logic::funding_providers::FundingOptions,
-	) {
+	fn funding_options_changed(&self, intent: String) {
+		let Some(options) =
+			self.services.upgrade().and_then(|services| services.funding_options(&intent))
+		else {
+			return;
+		};
 		self.options.lock().expect("options mutex poisoned").push((intent, options));
 	}
 }
@@ -3369,11 +4047,7 @@ fn provider_workers_run_while_the_overlay_is_up() {
 	let workers = Arc::new(DemandRecorder::default());
 	assert!(services.worker_ledger.install_worker_controller(workers.clone()));
 	let (answer, answered) = futures::channel::oneshot::channel();
-	let platform = Arc::new(GatedFundingPlatform {
-		answer: Mutex::new(Some(answered)),
-		told: AtomicBool::new(false),
-		options: Mutex::new(Vec::new()),
-	});
+	let platform = GatedFundingPlatform::new(&services, Some(answered));
 	assert!(services.funding().install_feed(platform.clone()));
 	assert!(services.funding().install_platform(platform.clone()));
 	let opening = std::thread::spawn({
@@ -3406,6 +4080,164 @@ fn provider_workers_run_while_the_overlay_is_up() {
 	);
 }
 
+// A provider the host lists under a TLD the stack does not serve can never
+// open a worker, and until its manifest read has run it is offered from the
+// manifest the host shipped. The overlay must not have the host start a
+// worker that would be refused each time it connects.
+#[test]
+fn the_overlay_starts_no_worker_for_a_provider_the_stack_does_not_serve() {
+	use crate::host_logic::worker::WorkerTransition::{Start, Stop};
+	let tasks = HeldTasks::default();
+	let services = funding_services_on(&crate::store::open_memory_core_db(), tasks.spawner());
+	let entry = |provider_id: &str| crate::host_logic::funding_providers::FundingProviderEntry {
+		product_id: ProductId::for_test(provider_id),
+		worker_manifest: Some(RAMP_MANIFEST.to_string()),
+	};
+	services.set_funding_providers(vec![entry("ramp.dot"), entry("ramp.elsewhere")]);
+	// The manifest reads never run, so both providers stay offered as shipped.
+	drop(tasks.take());
+	let offered = services.funding_providers().quote_targets();
+	let workers = Arc::new(DemandRecorder::default());
+	assert!(services.worker_ledger.install_worker_controller(workers.clone()));
+	assert!(services.funding().install_platform(RecordingFundingPlatform::answering(
+		crate::platform::FundingPresentOutcome::Dismissed,
+	)));
+
+	let shown = futures::executor::block_on(services.show_funding(
+		None,
+		new_intent(),
+		v01::FundingDirection::In,
+		None,
+	));
+	futures::executor::block_on(tasks.run());
+
+	assert!(shown.is_ok(), "the overlay opened");
+	assert_eq!(
+		(offered, workers.seen()),
+		(
+			vec![ProductId::for_test("ramp.dot"), ProductId::for_test("ramp.elsewhere")],
+			vec![("ramp.dot".to_string(), Start), ("ramp.dot".to_string(), Stop)]
+		)
+	);
+}
+
+// A quote asked of such a provider before its manifest read has run has no
+// worker to start either. Its row times out like that of any provider that
+// stays silent.
+#[test]
+fn a_quote_starts_no_worker_for_a_provider_the_stack_does_not_serve() {
+	let tasks = HeldTasks::default();
+	let services = funding_services_on(&crate::store::open_memory_core_db(), tasks.spawner());
+	offer_provider(&services, "ramp.elsewhere", RAMP_MANIFEST);
+	let workers = Arc::new(DemandRecorder::default());
+	assert!(services.worker_ledger.install_worker_controller(workers.clone()));
+	assert!(services.funding().install_platform(RecordingFundingPlatform::answering(
+		crate::platform::FundingPresentOutcome::Started,
+	)));
+	let intent = new_intent();
+	// The manifest read never runs, so the provider stays offered as shipped.
+	drop(tasks.take());
+	let shown = futures::executor::block_on(services.show_funding(
+		None,
+		intent.clone(),
+		v01::FundingDirection::In,
+		Some(1_000),
+	));
+	futures::executor::block_on(tasks.run());
+	drop(tasks.take());
+
+	services.request_funding_quotes_within(
+		&intent,
+		card_ask(None),
+		Duration::from_millis(20),
+		Duration::from_mins(10),
+	);
+	futures::executor::block_on(tasks.run());
+
+	assert!(shown.is_ok(), "the overlay opened");
+	let rows = services
+		.funding_quotes()
+		.shown(&intent)
+		.map(|rows| rows.into_iter().map(|row| row.state).collect::<Vec<_>>());
+	assert_eq!(
+		(rows, workers.seen()),
+		(
+			Some(vec![crate::platform::FundingQuoteState::Unavailable {
+				reason: crate::platform::FundingQuoteUnavailable::Timeout,
+			}]),
+			vec![]
+		)
+	);
+}
+
+// A session stored while the stack served its provider is restored on a
+// stack that does not, as after a host's stack moved to another TLD. The
+// provider's worker can never open there, so the session takes no hold and
+// the host is not asked to start it, while a provider still served is held.
+#[test]
+fn a_restored_session_starts_no_worker_for_a_provider_the_stack_does_not_serve() {
+	use crate::host_logic::worker::WorkerTransition::Start;
+	let db = crate::store::open_memory_core_db();
+	let (host_config, _) = runtime_config("funding.dot");
+	// Each session is stored by a host on its provider's TLD.
+	let assigned_to = |provider_id: &str| {
+		let provider = ProductId::for_test(provider_id);
+		let tld = provider.network_suffix().expect("a provider has a TLD");
+		let before = RuntimeServices::new(
+			stub_platform(),
+			host_config.host.host_info.clone(),
+			crate::test_support::test_stack(tld, [0; 32], [0xbb; 32], [0xcc; 32]),
+			Spawner::for_test(),
+		);
+		assert!(before.install_core_db(db.clone()).is_some());
+		assert!(before.funding().install_platform(RecordingFundingPlatform::answering(
+			crate::platform::FundingPresentOutcome::Started,
+		)));
+		before.set_funding_providers(vec![
+			crate::host_logic::funding_providers::FundingProviderEntry {
+				product_id: provider.clone(),
+				worker_manifest: Some(RAMP_MANIFEST.to_string()),
+			},
+		]);
+		let intent = futures::executor::block_on(before.open_funding(
+			None,
+			new_intent(),
+			v01::FundingDirection::In,
+			Some(1_000),
+		))
+		.expect("opened")
+		.intent;
+		assert!(
+			futures::executor::block_on(before.select_funding_provider(
+				&intent,
+				&provider,
+				&offer_test_quote(&before, &intent, provider_id)
+			))
+			.expect("selected")
+		);
+		intent
+	};
+	assigned_to("ramp.dot");
+	let unserved = assigned_to("ramp.testnet");
+
+	let tasks = HeldTasks::default();
+	let after = funding_services_on(&db, tasks.spawner());
+	let workers = Arc::new(DemandRecorder::default());
+	assert!(after.worker_ledger.install_worker_controller(workers.clone()));
+	assert!(after.install_funding_platform(RecordingFundingPlatform::answering(
+		crate::platform::FundingPresentOutcome::Started,
+	)));
+	// The resume loads the sessions, then the reconciler it wakes takes
+	// their holds.
+	futures::executor::block_on(tasks.run());
+	futures::executor::block_on(tasks.run());
+
+	assert_eq!(
+		(after.funding().get(&unserved).and_then(|session| session.provider_id), workers.seen()),
+		(Some(ProductId::for_test("ramp.testnet")), vec![("ramp.dot".to_string(), Start)])
+	);
+}
+
 // The overlay is handed its options before it shows, and again for each
 // selection the user makes while it is up; a selection after it closed
 // changes nothing.
@@ -3414,11 +4246,7 @@ fn the_overlay_gets_its_options_for_each_selection_while_it_is_up() {
 	let services = funding_services();
 	offer_provider(&services, "ramp.dot", RAMP_MANIFEST);
 	let (answer, answered) = futures::channel::oneshot::channel();
-	let platform = Arc::new(GatedFundingPlatform {
-		answer: Mutex::new(Some(answered)),
-		told: AtomicBool::new(false),
-		options: Mutex::new(Vec::new()),
-	});
+	let platform = GatedFundingPlatform::new(&services, Some(answered));
 	assert!(services.funding().install_feed(platform.clone()));
 	assert!(services.funding().install_platform(platform.clone()));
 	let opening = std::thread::spawn({
@@ -3440,6 +4268,7 @@ fn the_overlay_gets_its_options_for_each_selection_while_it_is_up() {
 		asset: Some(asset.to_string()),
 		network: None,
 		country: None,
+		currency: None,
 	};
 	services.select_funding_options(&intent, card("EUR"));
 	answer
@@ -3468,6 +4297,222 @@ fn the_overlay_gets_its_options_for_each_selection_while_it_is_up() {
 	);
 }
 
+// A card selection without an asset gets the countries of the fiat asset the
+// core resolves for it, so the host need not send that asset back first.
+#[test]
+fn a_selection_without_an_asset_goes_by_the_resolved_one() {
+	let services = funding_services();
+	let germany_only =
+		RAMP_MANIFEST.replace(r#""assets":["EUR"]}"#, r#""assets":["EUR"],"countries":["DE"]}"#);
+	offer_provider(&services, "ramp.dot", &germany_only);
+	let (answer, answered) = futures::channel::oneshot::channel();
+	let platform = GatedFundingPlatform::new(&services, Some(answered));
+	assert!(services.funding().install_feed(platform.clone()));
+	assert!(services.funding().install_platform(platform.clone()));
+	let opening = std::thread::spawn({
+		let services = services.clone();
+		move || {
+			futures::executor::block_on(services.open_funding(
+				None,
+				new_intent(),
+				v01::FundingDirection::In,
+				Some(20_000_000),
+			))
+		}
+	});
+	let pushes = || platform.options.lock().expect("options mutex poisoned").clone();
+	wait_until(|| !pushes().is_empty(), "options before the overlay");
+	let intent = pushes()[0].0.clone();
+	let options_for = |asset: Option<&str>| {
+		services.select_funding_options(
+			&intent,
+			crate::host_logic::funding_providers::FundingSelection {
+				rail: v01::FundingRail::Card,
+				asset: asset.map(str::to_string),
+				network: None,
+				country: None,
+				currency: None,
+			},
+		);
+		pushes()
+			.pop()
+			.map(|(_, options)| (options.asset, options.countries, options.limits))
+	};
+
+	let resolved = options_for(None);
+	let picked = options_for(Some("EUR"));
+	answer
+		.send(crate::platform::FundingPresentOutcome::Dismissed)
+		.expect("overlay waiting");
+	assert!(opening.join().expect("opening thread").is_err(), "dismissed");
+
+	assert_eq!(resolved, picked);
+	assert_eq!(
+		resolved.map(|(asset, countries, _)| (
+			asset,
+			countries.into_iter().map(|country| country.country).collect::<Vec<_>>()
+		)),
+		Some((Some("EUR".to_string()), vec!["DE".to_string()]))
+	);
+}
+
+/// Opens a host session on `services` whose overlay stays up until `answer`
+/// says how it ended, and waits until it shows. Returns its intent and the
+/// thread waiting on how the overlay ended.
+fn showing_overlay(
+	services: &Arc<RuntimeServices>,
+	answer: futures::channel::oneshot::Receiver<crate::platform::FundingPresentOutcome>,
+) -> (
+	String,
+	std::thread::JoinHandle<
+		Result<crate::host_logic::funding::FundingSession, super::funding::OpenFundingError>,
+	>,
+) {
+	let platform = GatedFundingPlatform::new(services, Some(answer));
+	assert!(services.funding().install_platform(platform.clone()));
+	let intent = new_intent();
+	let opening = std::thread::spawn({
+		let services = services.clone();
+		let intent = intent.clone();
+		move || {
+			futures::executor::block_on(services.open_funding(
+				None,
+				intent,
+				v01::FundingDirection::In,
+				None,
+			))
+		}
+	});
+	wait_until(|| platform.shown.load(Ordering::Acquire), "overlay shown");
+	(intent, opening)
+}
+
+// A session whose overlay is up never started, so a cancel closes the
+// overlay as though the user dismissed it: the host's call is dropped, the
+// session is gone, and there is nothing left to cancel.
+#[test]
+fn cancelling_while_the_overlay_is_up_closes_it_and_drops_the_session() {
+	let services = funding_services();
+	let (answer, answered) = futures::channel::oneshot::channel();
+	let (intent, opening) = showing_overlay(&services, answered);
+
+	let cancelled = futures::executor::block_on(services.cancel_funding(&intent));
+	let opened = opening.join().expect("opening thread");
+	let again = futures::executor::block_on(services.cancel_funding(&intent));
+
+	assert_eq!(
+		(
+			cancelled,
+			answer.is_canceled(),
+			matches!(opened, Err(super::funding::OpenFundingError::Dismissed)),
+			services.funding().get(&intent).is_none(),
+			again,
+		),
+		(Ok(CancelOutcome::Cancelled), true, true, true, Ok(CancelOutcome::Refused))
+	);
+}
+
+// A provider chosen in the overlay may already work on the session, so a
+// cancel while the overlay is up starts it and asks the provider to stop,
+// once, as it would a started session.
+#[test]
+fn cancelling_while_the_overlay_is_up_after_choosing_a_provider_asks_it_to_stop() {
+	let services = funding_services();
+	offer_provider(&services, "ramp.dot", RAMP_MANIFEST);
+	let (answer, answered) = futures::channel::oneshot::channel();
+	let (intent, opening) = showing_overlay(&services, answered);
+	let quote_id = offer_test_quote(&services, &intent, "ramp.dot");
+	assert!(
+		futures::executor::block_on(services.select_funding_provider(
+			&intent,
+			&ProductId::for_test("ramp.dot"),
+			&quote_id,
+		))
+		.expect("selected")
+	);
+
+	let cancelled = futures::executor::block_on(services.cancel_funding(&intent));
+	let opened = opening.join().expect("opening thread").ok().map(|session| session.intent);
+	let kept = services.funding().get(&intent);
+	let again = futures::executor::block_on(services.cancel_funding(&intent));
+
+	assert_eq!(
+		(
+			cancelled,
+			answer.is_canceled(),
+			opened,
+			kept.map(|session| (session.is_terminal(), session.cancel)),
+			again,
+			services.funding().get(&intent).map(|session| session.is_terminal()),
+		),
+		(
+			Ok(CancelOutcome::Requested),
+			true,
+			Some(intent.clone()),
+			Some((false, Some(FundingCancel::Requested))),
+			Ok(CancelOutcome::Cancelled),
+			Some(true),
+		)
+	);
+}
+
+// A host may cancel as soon as it can name the session, before the task
+// that shows the overlay ran: the overlay is closed before the host is
+// asked to show it, and the session is gone.
+#[test]
+fn cancelling_before_the_overlay_shows_never_shows_it() {
+	let tasks = HeldTasks::default();
+	let services = funding_services_on(&crate::store::open_memory_core_db(), tasks.spawner());
+	let (_answer, answered) = futures::channel::oneshot::channel();
+	let platform = GatedFundingPlatform::new(&services, Some(answered));
+	assert!(services.funding().install_platform(platform.clone()));
+	let intent = new_intent();
+	let finished = futures::executor::block_on(services.show_funding(
+		None,
+		intent.clone(),
+		v01::FundingDirection::In,
+		None,
+	))
+	.expect("shown");
+
+	let (cancelled, opened) = futures::executor::block_on(async {
+		// The cancel waits on the overlay, whose task has not run yet.
+		let mut cancelling = core::pin::pin!(services.cancel_funding(&intent));
+		assert!(futures::poll!(&mut cancelling).is_pending());
+		tasks.run().await;
+		(cancelling.await, finished.await.expect("overlay finished"))
+	});
+
+	assert_eq!(
+		(
+			cancelled,
+			platform.shown.load(Ordering::Acquire),
+			matches!(opened, Err(super::funding::OpenFundingError::Dismissed)),
+			services.funding().get(&intent).is_none(),
+		),
+		(Ok(CancelOutcome::Cancelled), false, true, true)
+	);
+}
+
+// A session the user started is cancelled by what it went through: with no
+// provider it ends, and once ended, or for a session the core does not
+// hold, there is nothing to cancel.
+#[test]
+fn cancelling_a_started_session_ends_it_then_refuses() {
+	let tasks = HeldTasks::default();
+	let services = funding_services_on(&crate::store::open_memory_core_db(), tasks.spawner());
+	let platform =
+		RecordingFundingPlatform::answering(crate::platform::FundingPresentOutcome::Started);
+	assert!(services.funding().install_platform(platform));
+	let intent = opened_session(&services, &tasks);
+	let cancel = |intent: &str| futures::executor::block_on(services.cancel_funding(intent));
+
+	assert_eq!(
+		(cancel(&intent), cancel(&intent), cancel("fs_unknown")),
+		(Ok(CancelOutcome::Cancelled), Ok(CancelOutcome::Refused), Ok(CancelOutcome::Refused))
+	);
+}
+
 // The request answers while the overlay is still up, and the product hears
 // how the user left it on the session's stream: a dismissed session ends as
 // cancelled and is not left presenting.
@@ -3479,11 +4524,7 @@ fn a_funding_request_answers_before_the_overlay_closes() {
 	] {
 		let services = funding_services();
 		let (answer, answered) = futures::channel::oneshot::channel();
-		let platform = Arc::new(GatedFundingPlatform {
-			answer: Mutex::new(Some(answered)),
-			told: AtomicBool::new(false),
-			options: Mutex::new(Vec::new()),
-		});
+		let platform = GatedFundingPlatform::new(&services, Some(answered));
 		assert!(services.funding().install_platform(platform.clone()));
 		let host = funding_host(&services, "wallet.dot", true);
 
@@ -3637,28 +4678,26 @@ fn a_test_host_settles_a_funding_session_once() {
 #[test]
 fn chain_follow_ids_are_scoped_per_product_core() {
 	let (host_config, product) = runtime_config("same.dot");
-	let spawner = test_spawner();
+	let spawner = Spawner::for_test();
 	let platform: Arc<dyn Platform> = stub_platform();
 	let services = RuntimeServices::new(
 		platform.clone(),
 		host_config.host.host_info.clone(),
-		host_config.people_chain_genesis_hash,
-		host_config.bulletin_chain_genesis_hash,
-		host_config.asset_hub_chain_genesis_hash,
+		host_config.stack.clone(),
 		spawner.clone(),
 	);
 	let pairing_host = PairingHost::new(services.clone(), host_config);
 	let first = ProductRuntimeHost::from_services(
 		services.clone(),
 		crate::host_core::ConnectionAdapters::from_services(&services),
-		pairing_host.clone(),
+		pairing_host.accounts().clone(),
 		pairing_host.session().clone(),
 		product.clone(),
 	);
 	let second = ProductRuntimeHost::from_services(
 		services.clone(),
 		crate::host_core::ConnectionAdapters::from_services(&services),
-		pairing_host.clone(),
+		pairing_host.accounts().clone(),
 		pairing_host.session().clone(),
 		product,
 	);
@@ -3670,7 +4709,7 @@ fn chain_follow_ids_are_scoped_per_product_core() {
 #[test]
 fn bare_localhost_product_allows_dev_product_accounts() {
 	let host =
-		ProductRuntimeHost::new(stub_platform(), runtime_config("localhost"), test_spawner());
+		ProductRuntimeHost::new(stub_platform(), runtime_config("localhost"), Spawner::for_test());
 
 	assert!(futures::executor::block_on(
 		host.may_use_product_account(&ProductId::for_test("myapp.dot"), &CallContext::default())
@@ -3684,7 +4723,7 @@ fn bare_localhost_product_allows_dev_product_accounts() {
 fn navigate_to_hands_a_product_destination_over_as_a_polkadot_url() {
 	for spelling in ["mytestapp.dot", "polkadot://mytestapp.dot", "https://mytestapp.dot"] {
 		let platform = Arc::new(StubPlatform::default());
-		let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+		let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
 		let cx = CallContext::default();
 		let request =
 			HostNavigateToRequest::V1(v01::HostNavigateToRequest { url: spelling.to_string() });
@@ -3704,7 +4743,7 @@ fn navigate_to_hands_a_product_destination_over_as_a_polkadot_url() {
 #[test]
 fn navigate_to_withdrawn_before_the_handoff_goes_nowhere() {
 	let platform = Arc::new(StubPlatform::default());
-	let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
 	let cancel = truapi::CancellationToken::default();
 	cancel.cancel();
 	let cx = CallContext::with_parts("navigate-withdrawn".to_string(), cancel);
@@ -3726,7 +4765,7 @@ fn navigate_to_withdrawn_before_the_handoff_goes_nowhere() {
 #[test]
 fn navigate_to_hands_a_web_address_over_unchanged() {
 	let platform = Arc::new(StubPlatform::default());
-	let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
 	let cx = CallContext::default();
 	let request = HostNavigateToRequest::V1(v01::HostNavigateToRequest {
 		url: "https://example.com/path".to_string(),
@@ -3747,14 +4786,12 @@ fn permission_prompts_name_the_requesting_product_and_execution_kind() {
 		ProductId::for_test("camera.dot"),
 		crate::platform::ExecutableKind::Worker,
 	);
-	let spawner = test_spawner();
+	let spawner = Spawner::for_test();
 	let platform = stub_platform();
 	let services = RuntimeServices::new(
 		platform.clone(),
 		host_config.host.host_info.clone(),
-		host_config.people_chain_genesis_hash,
-		host_config.bulletin_chain_genesis_hash,
-		host_config.asset_hub_chain_genesis_hash,
+		host_config.stack.clone(),
 		spawner,
 	);
 	let adapters = crate::host_core::ConnectionAdapters::from_services(&services);
@@ -3762,7 +4799,7 @@ fn permission_prompts_name_the_requesting_product_and_execution_kind() {
 	let host = ProductRuntimeHost::from_services(
 		services,
 		adapters,
-		pairing_host.clone(),
+		pairing_host.accounts().clone(),
 		pairing_host.session().clone(),
 		product.clone(),
 	);
@@ -3787,7 +4824,7 @@ fn permission_prompts_name_the_requesting_product_and_execution_kind() {
 #[test]
 fn navigate_to_rejects_invalid_input_without_prompting_or_calling_platform() {
 	let platform = stub_platform();
-	let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
 	let cx = CallContext::default();
 	for url in [
 		"",
@@ -3798,12 +4835,12 @@ fn navigate_to_rejects_invalid_input_without_prompting_or_calling_platform() {
 	] {
 		let request =
 			HostNavigateToRequest::V1(v01::HostNavigateToRequest { url: url.to_string() });
-		assert!(matches!(
+		std::assert_matches!(
 			futures::executor::block_on(host.navigate_to(&cx, request)),
 			Err(CallError::Domain(HostNavigateToError::V1(
 				v01::HostNavigateToError::Unknown { .. }
 			)))
-		));
+		);
 	}
 	assert_eq!(
 		(
@@ -3821,7 +4858,7 @@ fn navigate_to_external_denies_without_open_url_permission() {
 		device_permission_decisions: Mutex::new([crate::platform::PermissionDecision::Deny].into()),
 		..Default::default()
 	});
-	let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
 	let cx = CallContext::default();
 	let urls = [
 		"https://example.com/page",
@@ -3863,7 +4900,7 @@ fn navigate_to_external_denies_without_open_url_permission() {
 #[test]
 fn navigate_to_external_reuses_open_url_grant_across_destinations() {
 	let platform = Arc::new(StubPlatform { remote_permission_denied: true, ..Default::default() });
-	let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
 	let cx = CallContext::default();
 
 	let urls = [
@@ -3901,7 +4938,7 @@ fn navigate_to_internal_targets_do_not_consume_open_url_permission() {
 		device_permission_decisions: Mutex::new([crate::platform::PermissionDecision::Deny].into()),
 		..Default::default()
 	});
-	let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
 	let cx = CallContext::default();
 
 	for url in [
@@ -3924,6 +4961,37 @@ fn navigate_to_internal_targets_do_not_consume_open_url_permission() {
 			platform.remote_permission_requests.lock().unwrap().clone(),
 		),
 		(vec![], vec![]),
+	);
+}
+
+#[test]
+fn navigate_to_opens_notification_settings_without_an_open_url_grant() {
+	let platform = Arc::new(StubPlatform {
+		remote_permission_denied: true,
+		device_permission_decisions: Mutex::new([crate::platform::PermissionDecision::Deny].into()),
+		..Default::default()
+	});
+	let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
+	let cx = CallContext::default();
+
+	let response = futures::executor::block_on(host.navigate_to(
+		&cx,
+		HostNavigateToRequest::V1(v01::HostNavigateToRequest {
+			url: "polkadotapp://settings/notifications".to_string(),
+		}),
+	));
+
+	assert_eq!(
+		(
+			response,
+			platform.navigations.lock().unwrap().clone(),
+			platform.device_permission_requests.lock().unwrap().clone(),
+		),
+		(
+			Ok(HostNavigateToResponse::V1),
+			vec!["polkadotapp://settings/notifications".to_string()],
+			vec![],
+		),
 	);
 }
 
@@ -3951,7 +5019,7 @@ fn navigate_to_consumes_open_url_allow_once_at_handoff() {
 					remote_permission_denied: true,
 					..Default::default()
 				});
-				let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+				let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
 				let cx = CallContext::default();
 				if request_upfront {
 					for _ in 0..2 {
@@ -4020,7 +5088,7 @@ fn device_authorization_consumes_allow_once_for_each_capability() {
 					),
 					..Default::default()
 				});
-				let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+				let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
 				let cx = CallContext::default();
 				let request = HostDevicePermissionRequest::V1(capability);
 				if request_upfront {
@@ -4078,7 +5146,7 @@ fn device_authorization_concurrent_calls_cannot_share_one_use_grants() {
 				),
 				..Default::default()
 			});
-			let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+			let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
 			let cx = CallContext::default();
 			let request = HostDevicePermissionRequest::V1(capability);
 			host.request_device_permission(&cx, request.clone()).await.unwrap();
@@ -4117,7 +5185,7 @@ fn device_authorization_reuses_permanent_grants() {
 			),
 			..Default::default()
 		});
-		let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+		let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
 		let capabilities = [
 			v01::HostDevicePermissionRequest::Camera,
 			v01::HostDevicePermissionRequest::Microphone,
@@ -4155,7 +5223,7 @@ fn device_authorization_storage_failure_does_not_prompt_or_authorize() {
 		permission_storage_error: Some("device permission storage unavailable"),
 		..Default::default()
 	});
-	let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
 	let response = futures::executor::block_on(host.authorize_device_permission(
 		&CallContext::default(),
 		HostDevicePermissionRequest::V1(v01::HostDevicePermissionRequest::Camera),
@@ -4179,7 +5247,7 @@ fn push_notification_delegates_payload_and_returns_host_id() {
 		pushed_notifications: pushed_notifications.clone(),
 		..Default::default()
 	});
-	let host = ProductRuntimeHost::new_compat(platform, test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform, Spawner::for_test());
 	let cx = CallContext::default();
 	let request = HostPushNotificationRequest::V1(v01::HostPushNotificationRequest {
 		text: "Hello".to_string(),
@@ -4198,12 +5266,90 @@ fn push_notification_delegates_payload_and_returns_host_id() {
 			.lock()
 			.expect("notification list mutex poisoned")
 			.as_slice(),
-		&[v01::HostPushNotificationRequest {
+		&[latest::HostPushNotificationRequest {
+			title: None,
 			text: "Hello".to_string(),
 			deeplink: Some("https://example.invalid/launch".to_string()),
 			scheduled_at: Some(1_776_144_000_000),
 		}]
 	);
+}
+
+/// A title replaces the product id the person sees, so only a trusted product
+/// may set one. Any other product could otherwise pass for the Polkadot app.
+///
+/// Trust is the stack's, so `dim2.testnet` sets none either. The bridges never
+/// run a product the stack does not serve, so this context, built without
+/// their check, tests the trust rule on its own.
+#[test]
+fn push_notification_keeps_a_title_only_from_a_trusted_product() {
+	let delivered_titles = ["dim2.dot", "other.dot", "dim2.testnet"].map(|product| {
+		let pushed_notifications = Arc::new(Mutex::new(Vec::new()));
+		let platform = Arc::new(StubPlatform {
+			pushed_notifications: pushed_notifications.clone(),
+			..Default::default()
+		});
+		let host = ProductRuntimeHost::new(platform, runtime_config(product), Spawner::for_test());
+		let request = HostPushNotificationRequest::V2(v02::HostPushNotificationRequest {
+			title: Some("Daily Dollar".to_string()),
+			text: "Your scratch card is ready".to_string(),
+			deeplink: None,
+			scheduled_at: None,
+		});
+		futures::executor::block_on(host.send_push_notification(&CallContext::default(), request))
+			.expect("a notification the product may send is scheduled");
+		let pushed = pushed_notifications.lock().expect("notification list mutex poisoned");
+		pushed.iter().map(|notification| notification.title.clone()).collect::<Vec<_>>()
+	});
+	assert_eq!(delivered_titles, [vec![Some("Daily Dollar".to_string())], vec![None], vec![None]]);
+}
+
+/// Hosts show the product id only when the title is absent, so a blank title
+/// from a trusted product would otherwise leave the notification unattributed.
+#[test]
+fn push_notification_drops_a_blank_title() {
+	let pushed_notifications = Arc::new(Mutex::new(Vec::new()));
+	let platform = Arc::new(StubPlatform {
+		pushed_notifications: pushed_notifications.clone(),
+		..Default::default()
+	});
+	let host = ProductRuntimeHost::new(platform, runtime_config("dim2.dot"), Spawner::for_test());
+	for title in ["", " \t\n", "\u{200B}\u{FEFF} \u{2060}"] {
+		let request = HostPushNotificationRequest::V2(v02::HostPushNotificationRequest {
+			title: Some(title.to_string()),
+			text: "Your scratch card is ready".to_string(),
+			deeplink: None,
+			scheduled_at: None,
+		});
+		futures::executor::block_on(host.send_push_notification(&CallContext::default(), request))
+			.expect("a blank title does not fail the notification");
+	}
+	let pushed = pushed_notifications.lock().expect("notification list mutex poisoned");
+	let titles: Vec<Option<String>> =
+		pushed.iter().map(|notification| notification.title.clone()).collect();
+	assert_eq!(titles, [None, None, None]);
+}
+
+#[test]
+fn push_notification_trims_the_title() {
+	let pushed_notifications = Arc::new(Mutex::new(Vec::new()));
+	let platform = Arc::new(StubPlatform {
+		pushed_notifications: pushed_notifications.clone(),
+		..Default::default()
+	});
+	let host = ProductRuntimeHost::new(platform, runtime_config("dim2.dot"), Spawner::for_test());
+	let request = HostPushNotificationRequest::V2(v02::HostPushNotificationRequest {
+		title: Some("\u{200B} Daily Dollar\n".to_string()),
+		text: "Your scratch card is ready".to_string(),
+		deeplink: None,
+		scheduled_at: None,
+	});
+	futures::executor::block_on(host.send_push_notification(&CallContext::default(), request))
+		.expect("a notification the product may send is scheduled");
+	let pushed = pushed_notifications.lock().expect("notification list mutex poisoned");
+	let titles: Vec<Option<String>> =
+		pushed.iter().map(|notification| notification.title.clone()).collect();
+	assert_eq!(titles, [Some("Daily Dollar".to_string())]);
 }
 
 /// A notification the product withdrew must not reach the person.
@@ -4214,7 +5360,7 @@ fn push_notification_withdrawn_before_it_is_scheduled_is_never_shown() {
 		pushed_notifications: pushed_notifications.clone(),
 		..Default::default()
 	});
-	let host = ProductRuntimeHost::new_compat(platform, test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform, Spawner::for_test());
 	let cancel = truapi::CancellationToken::default();
 	cancel.cancel();
 	let cx = CallContext::with_parts("notification-withdrawn".to_string(), cancel);
@@ -4251,9 +5397,10 @@ fn push_notification_consumes_allow_once_before_scheduling() {
 			notification_id: 42,
 			..Default::default()
 		});
-		let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+		let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
 		let cx = CallContext::default();
-		let notification = v01::HostPushNotificationRequest {
+		let notification = latest::HostPushNotificationRequest {
+			title: None,
 			text: "Hello".to_string(),
 			deeplink: None,
 			scheduled_at: None,
@@ -4274,10 +5421,10 @@ fn push_notification_consumes_allow_once_before_scheduling() {
 			);
 		}
 		let first = futures::executor::block_on(
-			host.send_push_notification(&cx, HostPushNotificationRequest::V1(notification.clone())),
+			host.send_push_notification(&cx, HostPushNotificationRequest::V2(notification.clone())),
 		);
 		let second = futures::executor::block_on(
-			host.send_push_notification(&cx, HostPushNotificationRequest::V1(notification.clone())),
+			host.send_push_notification(&cx, HostPushNotificationRequest::V2(notification.clone())),
 		);
 
 		assert_eq!(
@@ -4288,8 +5435,8 @@ fn push_notification_consumes_allow_once_before_scheduling() {
 				platform.device_permission_requests.lock().unwrap().clone(),
 			),
 			(
-				Ok(HostPushNotificationResponse::V1(v01::HostPushNotificationResponse { id: 42 })),
-				Err(CallError::Domain(HostPushNotificationError::V1(
+				Ok(HostPushNotificationResponse::V2(v01::HostPushNotificationResponse { id: 42 })),
+				Err(CallError::Domain(HostPushNotificationError::V2(
 					v01::HostPushNotificationError::Unknown {
 						reason: PERMISSION_DENIED_REASON.to_string(),
 					},
@@ -4308,7 +5455,7 @@ fn push_notification_denial_never_reaches_scheduler() {
 		device_permission_decisions: Mutex::new([crate::platform::PermissionDecision::Deny].into()),
 		..Default::default()
 	});
-	let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
 	let cx = CallContext::default();
 	let request = HostPushNotificationRequest::V1(v01::HostPushNotificationRequest {
 		text: "Hello".to_string(),
@@ -4349,18 +5496,19 @@ fn push_notification_reuses_allow_always() {
 		notification_id: 42,
 		..Default::default()
 	});
-	let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
 	let cx = CallContext::default();
-	let notification = v01::HostPushNotificationRequest {
+	let notification = latest::HostPushNotificationRequest {
+		title: None,
 		text: "Hello".to_string(),
 		deeplink: None,
 		scheduled_at: None,
 	};
 	let first = futures::executor::block_on(
-		host.send_push_notification(&cx, HostPushNotificationRequest::V1(notification.clone())),
+		host.send_push_notification(&cx, HostPushNotificationRequest::V2(notification.clone())),
 	);
 	let second = futures::executor::block_on(
-		host.send_push_notification(&cx, HostPushNotificationRequest::V1(notification.clone())),
+		host.send_push_notification(&cx, HostPushNotificationRequest::V2(notification.clone())),
 	);
 
 	assert_eq!(
@@ -4371,8 +5519,8 @@ fn push_notification_reuses_allow_always() {
 			platform.device_permission_requests.lock().unwrap().clone(),
 		),
 		(
-			Ok(HostPushNotificationResponse::V1(v01::HostPushNotificationResponse { id: 42 })),
-			Ok(HostPushNotificationResponse::V1(v01::HostPushNotificationResponse { id: 42 })),
+			Ok(HostPushNotificationResponse::V2(v01::HostPushNotificationResponse { id: 42 })),
+			Ok(HostPushNotificationResponse::V2(v01::HostPushNotificationResponse { id: 42 })),
 			vec![notification; 2],
 			vec![v01::HostDevicePermissionRequest::Notifications],
 		)
@@ -4387,7 +5535,7 @@ fn cancel_notification_delegates_host_id() {
 		device_permission_decisions: Mutex::new([crate::platform::PermissionDecision::Deny].into()),
 		..Default::default()
 	});
-	let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
 	let cx = CallContext::default();
 	let request =
 		HostPushNotificationCancelRequest::V1(v01::HostPushNotificationCancelRequest { id: 42 });
@@ -4408,7 +5556,7 @@ fn cancel_notification_delegates_host_id() {
 #[test]
 fn get_account_requires_session() {
 	let host =
-		ProductRuntimeHost::new(stub_platform(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(stub_platform(), runtime_config("myapp.dot"), Spawner::for_test());
 	let cx = CallContext::default();
 	let request = HostAccountGetRequest::V1(v01::HostAccountGetRequest {
 		product_account_id: v01::ProductAccountId {
@@ -4417,10 +5565,10 @@ fn get_account_requires_session() {
 		},
 	});
 	let err = futures::executor::block_on(host.get_account(&cx, request)).unwrap_err();
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostAccountGetError::V1(v01::HostAccountGetError::NotConnected))
-	));
+	);
 }
 
 #[test]
@@ -4430,7 +5578,7 @@ fn get_account_maps_subtree_disconnect_race_to_not_connected() {
 		sso_response_script: Some(sso_peer_disconnect_response_script(&session)),
 		..Default::default()
 	});
-	let host = ProductRuntimeHost::new(platform, runtime_config("myapp.dot"), test_spawner());
+	let host = ProductRuntimeHost::new(platform, runtime_config("myapp.dot"), Spawner::for_test());
 	host.test_session_state().set_session(session);
 	let request = HostAccountGetRequest::V1(v01::HostAccountGetRequest {
 		product_account_id: account_id("myapp.dot", 0),
@@ -4439,10 +5587,32 @@ fn get_account_maps_subtree_disconnect_race_to_not_connected() {
 	let err = futures::executor::block_on(host.get_account(&CallContext::default(), request))
 		.unwrap_err();
 
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostAccountGetError::V1(v01::HostAccountGetError::NotConnected))
-	));
+	);
+}
+
+/// A paired session without an SSO channel cannot reach the phone, so the
+/// product hears it is not connected and the user is never asked to share
+/// an account that could not be fetched.
+#[test]
+fn get_account_on_a_session_without_sso_is_not_connected_and_asks_nobody() {
+	let platform = Arc::new(StubPlatform::default());
+	let host =
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
+	install_pairing_session(&host, session_info());
+	let request = HostAccountGetRequest::V1(v01::HostAccountGetRequest {
+		product_account_id: account_id("myapp.dot", 0),
+	});
+
+	let err = futures::executor::block_on(host.get_account(&CallContext::default(), request))
+		.unwrap_err();
+
+	assert_eq!(
+		(err, platform.product_subtree_reviews.lock().unwrap().len()),
+		(CallError::Domain(HostAccountGetError::V1(v01::HostAccountGetError::NotConnected)), 0)
+	);
 }
 
 /// An account that names no product is rejected when the request is decoded,
@@ -4453,18 +5623,18 @@ fn a_request_for_an_account_of_no_product_does_not_decode() {
 		|product: &str| (0u8, product.to_string(), v01::DerivationIndex::Index(0)).encode();
 
 	assert!(HostAccountGetRequest::decode(&mut &request_naming("myapp.dot")[..]).is_ok());
-	assert!(HostAccountGetRequest::decode(&mut &request_naming("example.com")[..]).is_err());
+	assert!(HostAccountGetRequest::decode(&mut &request_naming("example")[..]).is_err());
 }
 
 #[test]
 fn list_ring_vrf_keys_rejects_invalid_owners_before_dispatch() {
-	let frame = (0u8, "example.com", v01::RingVrfKeyDisclosure::Anonymized).encode();
+	let frame = (0u8, "example", v01::RingVrfKeyDisclosure::Anonymized).encode();
 	assert!(HostAccountListRingVrfKeysRequest::decode(&mut frame.as_slice()).is_err());
 }
 
 #[test]
 fn cross_product_storage_rejects_invalid_targets_before_dispatch() {
-	for target in ["not a product", "", "example.com"] {
+	for target in ["not a product", "", "example"] {
 		let frame = (1u8, Some(target), "k").encode();
 		assert!(HostLocalStorageReadRequest::decode(&mut frame.as_slice()).is_err());
 	}
@@ -4472,11 +5642,236 @@ fn cross_product_storage_rejects_invalid_targets_before_dispatch() {
 	assert!(HostLocalStorageReadRequest::decode(&mut frame.as_slice()).is_ok());
 }
 
+/// Manifests are cached by bare label, so `granting.paseo` would get
+/// `granting.dot`'s manifest. For an id the stack does not serve the readers
+/// return no manifest.
+#[test]
+fn an_unserved_product_is_not_answered_with_its_namesakes_manifest() {
+	use futures::executor::block_on;
+
+	let platform = stub_platform();
+	let granting = ProductId::for_test("granting.dot");
+	cache_manifest(&platform, "granting.dot", r#"{"unknown":["storage"]}"#, 0);
+	for (key, json) in [
+		(
+			product_manifest::worker_manifest_cache_key(&granting),
+			r#"{"$v":1,"appVersion":[1,0,0],"kind":"worker","entrypoint":"index.js","includes":{"chat":true}}"#,
+		),
+		(
+			product_manifest::app_manifest_cache_key(&granting),
+			r#"{"$v":1,"appVersion":[1,0,0],"kind":"app","entrypoint":"index.html"}"#,
+		),
+	] {
+		let entry =
+			encode_cached_root_manifest(&dot_test_stack().run(), Some(json), current_unix_secs());
+		block_on(platform.write_core_storage(key, entry))
+			.expect("stub core storage accepts the entry");
+	}
+	let host = ProductRuntimeHost::new_compat(platform, Spawner::for_test());
+	let connection = &host.connection;
+	let (services, platform) = (&connection.services, connection.platform.as_ref());
+
+	let reads = |target: &str| {
+		let target = ProductId::for_test(target);
+		[
+			block_on(connection.holds_cross_product_scope(&target, Granted::Storage)),
+			block_on(product_manifest::read_worker_manifest(
+				services,
+				platform,
+				&target,
+				product_manifest::CachePolicy::UseCache,
+			))
+			.is_ok_and(|(manifest, _)| manifest.is_some()),
+			block_on(product_manifest::publishes_app(
+				services,
+				platform,
+				&target,
+				Duration::from_secs(1),
+			)) == Some(true),
+		]
+	};
+
+	assert_eq!(reads("granting.dot"), [true; 3]);
+	assert_eq!(reads("granting.paseo"), [false; 3]);
+	assert_eq!(reads("granting.com"), [false; 3]);
+}
+
+fn is_malformed<T, E>(result: Result<T, CallError<E>>) -> bool {
+	matches!(result, Err(CallError::MalformedFrame { .. }))
+}
+
+/// An id on a TLD the stack does not serve still decodes, because decoding
+/// has no stack. Every call that names it fails as if the id did not decode,
+/// before any key, grant or manifest lookup.
+#[test]
+fn a_call_naming_a_product_the_stack_does_not_serve_is_malformed() {
+	use futures::executor::block_on;
+
+	let platform = stub_platform();
+	let host =
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
+	install_pairing_session(&host, session_info());
+	let cx = CallContext::default();
+
+	for product in ["other.testnet", "example.com"] {
+		let account = account_id(product, 0);
+		let own_account = account_id("myapp.dot", 0);
+		let get_account = HostAccountGetRequest::V1(v01::HostAccountGetRequest {
+			product_account_id: account.clone(),
+		});
+		let sign_payload = HostSignPayloadRequest::V1(v01::HostSignPayloadRequest {
+			account: account.clone(),
+			payload: crate::test_support::sign_payload_data(),
+		});
+		let sign_raw = HostSignRawRequest::V1(v01::HostSignRawRequest {
+			account: account.clone(),
+			payload: raw_payload(),
+		});
+		let sign_vrf = HostAccountSignVrfRequest::V1(v01::HostAccountSignVrfRequest {
+			account: account.clone(),
+			transcript_label: b"ctx".to_vec(),
+			items: vec![],
+		});
+		let create_transaction = ProductAccountTxPayload::V1(v01::ProductAccountTxPayload {
+			signer: account.clone(),
+			genesis_hash: [1; 32],
+			call_data: vec![],
+			extensions: vec![],
+			tx_ext_version: 0,
+			contacts: vec![],
+		});
+		let list_keys =
+			HostAccountListRingVrfKeysRequest::V1(v01::HostAccountListRingVrfKeysRequest {
+				owner: ProductId::for_test(product),
+				disclosure: v01::RingVrfKeyDisclosure::Anonymized,
+			});
+		let statement_proof = RemoteStatementStoreCreateProofRequest::V1(
+			truapi::latest::RemoteStatementStoreCreateProofRequest {
+				product_account_id: account.clone(),
+				statement: statement(),
+			},
+		);
+		let storage_read = HostLocalStorageReadRequest::V2(v02::HostLocalStorageReadRequest {
+			product: Some(ProductId::for_test(product)),
+			key: "k".to_string(),
+		});
+		// A request naming both is served only when both are, so one row names
+		// the unserved product as the key handle and one as the context.
+		let alias = |key_handle: &v01::ProductAccountId, context: &str| {
+			truapi::versioned::account::HostAccountGetAliasRequest::V1(
+				v01::HostAccountGetAliasRequest {
+					key_handle: key_handle.clone(),
+					context: product_proof_context(context),
+					ring_location: ring_location_fixture(),
+				},
+			)
+		};
+		let proof = |key_handle: &v01::ProductAccountId, context: &str| {
+			HostAccountCreateProofRequest::V1(v01::HostAccountCreateProofRequest {
+				key_handle: key_handle.clone(),
+				context: product_proof_context(context),
+				ring_location: ring_location_fixture(),
+				message: vec![],
+			})
+		};
+
+		let list_purses = truapi::versioned::nft_purse::HostNftPurseListPursesRequest::V1(
+			v01::HostNftPurseListPursesRequest {
+				owner: v01::NftPurseOwner::Product(ProductId::for_test(product)),
+			},
+		);
+
+		let read_purses_permission = truapi::versioned::permissions::RemotePermissionRequest::V1(
+			v01::RemotePermissionRequest {
+				permission: v01::RemotePermission::NftPurseRead {
+					owner: v01::NftPurseOwner::Product(ProductId::for_test(product)),
+				},
+			},
+		);
+
+		let calls = [
+			(
+				"request_remote_permission",
+				is_malformed(block_on(host.request_remote_permission(&cx, read_purses_permission))),
+			),
+			(
+				"list_purses",
+				is_malformed(block_on(crate::api::NftPurse::list_purses(&host, &cx, list_purses))),
+			),
+			("get_account", is_malformed(block_on(host.get_account(&cx, get_account)))),
+			("sign_payload", is_malformed(block_on(host.sign_payload(&cx, sign_payload)))),
+			("sign_raw", is_malformed(block_on(host.sign_raw(&cx, sign_raw)))),
+			("sign_vrf", is_malformed(block_on(host.sign_vrf(&cx, sign_vrf)))),
+			(
+				"create_transaction",
+				is_malformed(block_on(host.create_transaction(&cx, create_transaction))),
+			),
+			("list_ring_vrf_keys", is_malformed(block_on(host.list_ring_vrf_keys(&cx, list_keys)))),
+			(
+				"ring_vrf_sign",
+				is_malformed(block_on(host.ring_vrf_sign(&cx, ring_vrf_sign_request(product)))),
+			),
+			(
+				"get_account_alias key handle",
+				is_malformed(block_on(host.get_account_alias(&cx, alias(&account, "myapp.dot")))),
+			),
+			(
+				"get_account_alias context",
+				is_malformed(block_on(host.get_account_alias(&cx, alias(&own_account, product)))),
+			),
+			(
+				"create_account_proof key handle",
+				is_malformed(block_on(
+					host.create_account_proof(&cx, proof(&account, "myapp.dot")),
+				)),
+			),
+			(
+				"create_account_proof context",
+				is_malformed(block_on(
+					host.create_account_proof(&cx, proof(&own_account, product)),
+				)),
+			),
+			(
+				"statement create_proof",
+				is_malformed(block_on(StatementStore::create_proof(&host, &cx, statement_proof))),
+			),
+			(
+				"local storage read",
+				is_malformed(block_on(LocalStorage::read(&host, &cx, storage_read))),
+			),
+		];
+		for (call, malformed) in calls {
+			assert!(malformed, "{call} naming {product}");
+		}
+	}
+
+	let reached = [
+		("permission prompt", platform.permission_prompt_products.lock().unwrap().len()),
+		("remote permission prompt", platform.remote_permission_requests.lock().unwrap().len()),
+		("account access prompt", platform.account_access_reviews.lock().unwrap().len()),
+		("sign payload review", platform.sign_payload_reviews.lock().unwrap().len()),
+		("sign raw review", platform.sign_raw_reviews.lock().unwrap().len()),
+		("sign VRF review", platform.sign_vrf_reviews.lock().unwrap().len()),
+		("transaction review", platform.create_transaction_reviews.lock().unwrap().len()),
+		(
+			"statement signing review",
+			platform.statement_store_product_sign_reviews.lock().unwrap().len(),
+		),
+		("product subtree review", platform.product_subtree_reviews.lock().unwrap().len()),
+		("chain connection", platform.chain_connects.lock().unwrap().len()),
+		("wallet request", platform.sent_rpc.lock().unwrap().len()),
+	]
+	.into_iter()
+	.filter(|(_, count)| *count > 0)
+	.collect::<Vec<_>>();
+	assert_eq!(reached, [], "a refused call reached a prompt, the chain or the wallet");
+}
+
 #[test]
 fn get_account_other_product_rejects_when_user_declines() {
 	let platform = stub_platform();
 	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	install_pairing_session(&host, session_info());
 	let cx = CallContext::default();
 	let request = HostAccountGetRequest::V1(v01::HostAccountGetRequest {
@@ -4486,10 +5881,10 @@ fn get_account_other_product_rejects_when_user_declines() {
 		},
 	});
 	let err = futures::executor::block_on(host.get_account(&cx, request)).unwrap_err();
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostAccountGetError::V1(v01::HostAccountGetError::Rejected))
-	));
+	);
 	assert_eq!(
 		platform
 			.account_access_reviews
@@ -4508,7 +5903,7 @@ fn get_account_other_product_maps_confirmation_failure_to_host_failure() {
 	let host = ProductRuntimeHost::new(
 		Arc::new(StubPlatform { account_access_error: Some("modal failed"), ..Default::default() }),
 		runtime_config("myapp.dot"),
-		test_spawner(),
+		Spawner::for_test(),
 	);
 	install_pairing_session(&host, session_info());
 	let cx = CallContext::default();
@@ -4519,7 +5914,7 @@ fn get_account_other_product_maps_confirmation_failure_to_host_failure() {
 		},
 	});
 	let err = futures::executor::block_on(host.get_account(&cx, request)).unwrap_err();
-	assert!(matches!(err, CallError::HostFailure { reason } if reason.contains("modal failed")));
+	std::assert_matches!(err, CallError::HostFailure { reason } if reason.contains("modal failed"));
 }
 
 #[test]
@@ -4527,7 +5922,7 @@ fn get_account_other_product_accepts_confirmation_then_derives_key() {
 	let host = ProductRuntimeHost::new(
 		Arc::new(StubPlatform { account_access_confirmed: true, ..Default::default() }),
 		runtime_config("myapp.dot"),
-		test_spawner(),
+		Spawner::for_test(),
 	);
 	let session = sso_session_info();
 	install_pairing_session(&host, session.clone());
@@ -4548,7 +5943,7 @@ fn get_account_other_product_accepts_confirmation_then_derives_key() {
 fn get_account_other_product_skips_confirmation_for_a_blessed_product() {
 	let platform = stub_platform();
 	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("dim2.dot"), test_spawner());
+		ProductRuntimeHost::new(platform.clone(), runtime_config("dim2.dot"), Spawner::for_test());
 	let session = sso_session_info();
 	install_pairing_session(&host, session.clone());
 	cache_test_product_subtree(&host, &session, "other.dot");
@@ -4577,8 +5972,11 @@ fn get_account_allow_once_answers_later_disclosures_without_saving() {
 			),
 			..Default::default()
 		});
-		let host =
-			ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
+		let host = ProductRuntimeHost::new(
+			platform.clone(),
+			runtime_config("myapp.dot"),
+			Spawner::for_test(),
+		);
 		let session = sso_session_info();
 		install_pairing_session(&host, session.clone());
 		cache_test_product_subtree(&host, &session, "other.dot");
@@ -4608,7 +6006,7 @@ fn get_account_allow_once_answers_later_disclosures_without_saving() {
 #[test]
 fn get_account_derives_rfc0022_product_key() {
 	let host =
-		ProductRuntimeHost::new(stub_platform(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(stub_platform(), runtime_config("myapp.dot"), Spawner::for_test());
 	install_pairing_session(&host, sso_session_info());
 	let cx = CallContext::default();
 	let request = HostAccountGetRequest::V1(v01::HostAccountGetRequest {
@@ -4625,12 +6023,43 @@ fn get_account_derives_rfc0022_product_key() {
 	);
 }
 
+/// A product names itself as its code spells it. On a `paseo` host `myapp.dot`
+/// is the product `myapp.paseo`, so the call is for the product's own account
+/// and answers from that product's subtree. A subtree an earlier release kept
+/// under the `dot` id, whose keys are a Polkadot product's, is never read.
+#[test]
+fn a_call_naming_a_dot_id_gets_the_stacks_own_products_account() {
+	let (mut host_config, _) = runtime_config("myapp.paseo");
+	host_config.stack = crate::test_support::paseo_test_stack();
+	let product = ProductContext::new(ProductId::for_test("myapp.paseo"));
+	let host =
+		ProductRuntimeHost::new(stub_platform(), (host_config, product), Spawner::for_test());
+	let session = sso_session_info();
+	for kept in ["myapp.paseo", "myapp.dot"] {
+		host.test_cache_product_subtree(
+			&session,
+			&ProductId::for_test(kept),
+			test_product_subtree(kept),
+		);
+	}
+	host.test_session_state().set_session(session);
+	let request = HostAccountGetRequest::V1(v01::HostAccountGetRequest {
+		product_account_id: account_id("myapp.dot", 0),
+	});
+
+	let HostAccountGetResponse::V1(response) =
+		futures::executor::block_on(host.get_account(&CallContext::default(), request))
+			.expect("a product's own account needs no prompt");
+
+	assert_eq!(response.account.public_key, test_product_account_public("myapp.paseo", 0));
+}
+
 #[test]
 fn get_account_own_product_prompts_and_rejects_on_a_cold_subtree() {
 	let host = ProductRuntimeHost::new(
 		Arc::new(StubPlatform { product_subtree_denied: true, ..Default::default() }),
 		runtime_config("myapp.dot"),
-		test_spawner(),
+		Spawner::for_test(),
 	);
 	host.test_session_state().set_session(sso_session_info());
 	let request = HostAccountGetRequest::V1(v01::HostAccountGetRequest {
@@ -4640,10 +6069,10 @@ fn get_account_own_product_prompts_and_rejects_on_a_cold_subtree() {
 	let err = futures::executor::block_on(host.get_account(&CallContext::default(), request))
 		.unwrap_err();
 
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostAccountGetError::V1(v01::HostAccountGetError::Rejected))
-	));
+	);
 }
 
 #[test]
@@ -4652,7 +6081,7 @@ fn get_account_own_product_skips_the_prompt_when_the_subtree_is_cached() {
 	let host = ProductRuntimeHost::new(
 		Arc::new(StubPlatform { product_subtree_denied: true, ..Default::default() }),
 		runtime_config("myapp.dot"),
-		test_spawner(),
+		Spawner::for_test(),
 	);
 	install_pairing_session(&host, sso_session_info());
 	let request = HostAccountGetRequest::V1(v01::HostAccountGetRequest {
@@ -4666,6 +6095,121 @@ fn get_account_own_product_skips_the_prompt_when_the_subtree_is_cached() {
 }
 
 #[test]
+fn concurrent_get_account_calls_share_one_subtree_request() {
+	// A product asking on every keystroke must not stack requests on the phone.
+	// The confirmation is not shared, so each call still raises its own.
+	let session = sso_session_info();
+	let platform = Arc::new(StubPlatform {
+		sso_response_script: Some(sso_success_response_script(
+			&session,
+			RemoteMessage {
+				message_id: "wallet-subtree-1".to_string(),
+				data: RemoteMessageData::V1(v1::RemoteMessage::ProductSubtreeResponse(Response {
+					responding_to: String::new(),
+					payload: Ok(test_product_subtree("myapp.dot")),
+				})),
+			},
+		)),
+		..Default::default()
+	});
+	let host =
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
+	host.test_session_state().set_session(session.clone());
+	let contexts: Vec<_> = (0..3).map(|_| CallContext::default()).collect();
+	let calls = contexts.iter().zip(0..).map(|(cx, index)| {
+		host.get_account(
+			cx,
+			HostAccountGetRequest::V1(v01::HostAccountGetRequest {
+				product_account_id: account_id("myapp.dot", index),
+			}),
+		)
+	});
+
+	let public_keys: Vec<_> = futures::executor::block_on(futures::future::join_all(calls))
+		.into_iter()
+		.map(|response| {
+			let HostAccountGetResponse::V1(inner) = response.expect("the shared request serves");
+			inner.account.public_key
+		})
+		.collect();
+	let subtree_requests = submitted_remote_messages(&platform, &session)
+		.into_iter()
+		.filter(|message| {
+			matches!(
+				message.data,
+				RemoteMessageData::V1(v1::RemoteMessage::ProductSubtreeRequest(_))
+			)
+		})
+		.count();
+
+	assert_eq!(
+		(public_keys, platform.product_subtree_reviews.lock().unwrap().clone(), subtree_requests),
+		(
+			(0..3)
+				.map(|index| test_product_account_public("myapp.dot", index).to_vec())
+				.collect(),
+			vec![ProductSubtreeReview { product_id: ProductId::for_test("myapp.dot") }; 3],
+			1,
+		)
+	);
+}
+
+/// A subtree request callers share stays on the phone while any of them still
+/// waits for it, and is withdrawn there once the last of them is withdrawn.
+#[test]
+fn a_shared_subtree_request_is_cancelled_on_the_phone_with_its_last_caller() {
+	let session = sso_session_info();
+	let platform = Arc::new(StubPlatform {
+		rpc_responses: vec![
+			subscribe_ack_frame("truapi:1", "own-sub-shared-subtree"),
+			subscribe_ack_frame("truapi:2", "peer-sub-shared-subtree"),
+			r#"{"jsonrpc":"2.0","id":"truapi:3","result":{"status":"new"}}"#.to_string(),
+		],
+		..Default::default()
+	});
+	let host =
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
+	host.test_session_state().set_session(session.clone());
+	let first_cancel = truapi::CancellationToken::default();
+	let second_cancel = truapi::CancellationToken::default();
+	let calls = std::thread::spawn({
+		let first = CallContext::with_parts("account-first".to_string(), first_cancel.clone());
+		let second = CallContext::with_parts("account-second".to_string(), second_cancel.clone());
+		move || {
+			let request = |index| {
+				HostAccountGetRequest::V1(v01::HostAccountGetRequest {
+					product_account_id: account_id("myapp.dot", index),
+				})
+			};
+			let (first, second) = futures::executor::block_on(futures::future::join(
+				host.get_account(&first, request(0)),
+				host.get_account(&second, request(1)),
+			));
+			(first.is_err(), second.is_err())
+		}
+	});
+	let published = submitted_remote_message(&platform, &session).message_id;
+	wait_until(
+		|| platform.product_subtree_reviews.lock().unwrap().len() == 2,
+		"both calls did not reach the subtree request",
+	);
+
+	first_cancel.cancel();
+	// Long enough for a wrongly spawned `Cancel` to have been submitted.
+	std::thread::sleep(std::time::Duration::from_millis(200));
+	let withdrawn_while_one_waits = withdrawn_requests(&platform, &session);
+	second_cancel.cancel();
+	let both_failed = calls.join().expect("get_account thread panicked");
+
+	let withdrawn = || withdrawn_requests(&platform, &session);
+	wait_until(|| !withdrawn().is_empty(), "no request was withdrawn");
+	assert_eq!(
+		(withdrawn_while_one_waits, both_failed, withdrawn()),
+		(vec![], (true, true), vec![published])
+	);
+}
+
+#[test]
 fn remote_authority_call_bounds_a_call_that_never_unwinds() {
 	let mut cx = CallContext::default();
 	cx.set_timeout(Duration::from_millis(1));
@@ -4673,18 +6217,18 @@ fn remote_authority_call_bounds_a_call_that_never_unwinds() {
 	// for one parked in the un-cancellable statement-store setup. The old
 	// code awaited it after cancelling and hung; it must now be dropped at
 	// the grace and return a bounded timeout.
-	let call = futures::future::pending::<Result<(), AuthorityError>>();
+	let call = core::future::pending::<Result<(), AuthorityError>>();
 
 	let err = futures::executor::block_on(remote_authority_call(&cx, call))
 		.expect_err("a never-unwinding call is bounded by the deadline plus grace");
 
-	assert!(matches!(err, AuthorityError::Cancelled(_)));
+	std::assert_matches!(err, AuthorityError::Cancelled(_));
 }
 
 #[test]
 fn get_account_normalizes_product_identifier_before_deriving() {
 	let host =
-		ProductRuntimeHost::new(stub_platform(), runtime_config("MyApp.DOT"), test_spawner());
+		ProductRuntimeHost::new(stub_platform(), runtime_config("MyApp.DOT"), Spawner::for_test());
 	install_pairing_session(&host, sso_session_info());
 	let cx = CallContext::default();
 	let request = HostAccountGetRequest::V1(v01::HostAccountGetRequest {
@@ -4706,7 +6250,7 @@ fn get_account_localhost_product_prompts_for_other_product_identifier() {
 	let host = ProductRuntimeHost::new(
 		Arc::new(StubPlatform { account_access_confirmed: true, ..Default::default() }),
 		runtime_config("localhost:3000"),
-		test_spawner(),
+		Spawner::for_test(),
 	);
 	let session = sso_session_info();
 	install_pairing_session(&host, session.clone());
@@ -4729,16 +6273,16 @@ fn get_account_localhost_product_prompts_for_other_product_identifier() {
 #[test]
 fn get_account_alias_requires_session() {
 	let host =
-		ProductRuntimeHost::new(stub_platform(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(stub_platform(), runtime_config("myapp.dot"), Spawner::for_test());
 	let cx = CallContext::default();
 	let err = futures::executor::block_on(
 		host.get_account_alias(&cx, account_alias_request("myapp.dot")),
 	)
 	.unwrap_err();
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostAccountGetAliasError::V1(v01::HostAccountGetAliasError::Rejected))
-	));
+	);
 }
 
 #[test]
@@ -4758,7 +6302,7 @@ fn get_account_alias_forwards_without_pairing_host_confirmation() {
 		..Default::default()
 	});
 	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	install_pairing_session(&host, session.clone());
 	let cx = CallContext::with_request_id("alias-1".to_string());
 	let response = futures::executor::block_on(
@@ -4781,18 +6325,18 @@ fn get_account_alias_forwards_without_pairing_host_confirmation() {
 #[test]
 fn create_account_proof_requires_session() {
 	let host =
-		ProductRuntimeHost::new(stub_platform(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(stub_platform(), runtime_config("myapp.dot"), Spawner::for_test());
 	let cx = CallContext::default();
 	let err = futures::executor::block_on(
 		host.create_account_proof(&cx, create_proof_request("myapp.dot")),
 	)
 	.unwrap_err();
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostAccountCreateProofError::V1(
 			v01::HostAccountCreateProofError::Rejected
 		))
-	));
+	);
 }
 
 #[test]
@@ -4822,7 +6366,7 @@ fn create_account_proof_returns_sso_proof() {
 		..Default::default()
 	});
 	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	install_pairing_session(&host, session.clone());
 	let cx = CallContext::with_request_id("proof-1".to_string());
 	let response = futures::executor::block_on(
@@ -4862,25 +6406,28 @@ fn create_account_proof_maps_not_member_error() {
 		..Default::default()
 	});
 	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	install_pairing_session(&host, session);
 	let cx = CallContext::with_request_id("proof-1".to_string());
 	let err = futures::executor::block_on(
 		host.create_account_proof(&cx, create_proof_request("myapp.dot")),
 	)
 	.unwrap_err();
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostAccountCreateProofError::V1(
 			v01::HostAccountCreateProofError::NotMember
 		))
-	));
+	);
 }
 
 #[test]
 fn get_legacy_accounts_returns_empty_when_connected() {
-	let host =
-		ProductRuntimeHost::new(stub_platform(), runtime_config("localhost:3000"), test_spawner());
+	let host = ProductRuntimeHost::new(
+		stub_platform(),
+		runtime_config("localhost:3000"),
+		Spawner::for_test(),
+	);
 	install_pairing_session(&host, session_info());
 	let cx = CallContext::default();
 	let response = futures::executor::block_on(
@@ -4893,7 +6440,7 @@ fn get_legacy_accounts_returns_empty_when_connected() {
 
 #[test]
 fn get_legacy_accounts_returns_empty_when_disconnected() {
-	let host = ProductRuntimeHost::new_compat(stub_platform(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(stub_platform(), Spawner::for_test());
 	let cx = CallContext::default();
 	let response = futures::executor::block_on(
 		host.get_legacy_accounts(&cx, HostGetLegacyAccountsRequest::V1),
@@ -4907,7 +6454,7 @@ fn get_legacy_accounts_returns_empty_when_disconnected() {
 fn get_user_id_returns_primary_username() {
 	let platform =
 		Arc::new(StubPlatform { identity_disclosure_confirmed: true, ..Default::default() });
-	let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
 	install_pairing_session(&host, session_info());
 	let cx = CallContext::default();
 	let response =
@@ -4921,7 +6468,7 @@ fn get_user_id_returns_primary_username() {
 fn get_user_id_caches_identity_disclosure_grant() {
 	let platform =
 		Arc::new(StubPlatform { identity_disclosure_confirmed: true, ..Default::default() });
-	let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
 	install_pairing_session(&host, session_info());
 	let cx = CallContext::default();
 
@@ -4950,7 +6497,7 @@ fn get_user_id_allow_once_does_not_authorize_the_next_disclosure() {
 			),
 			..Default::default()
 		});
-		let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+		let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
 		install_pairing_session(&host, session_info());
 		let response = host
 			.get_user_id(&CallContext::default(), HostGetUserIdRequest::V1)
@@ -4991,7 +6538,7 @@ fn get_user_id_allow_once_does_not_authorize_the_next_disclosure() {
 #[test]
 fn get_user_id_caches_identity_disclosure_denial() {
 	let platform = Arc::new(StubPlatform::default());
-	let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
 	install_pairing_session(&host, session_info());
 	let cx = CallContext::default();
 
@@ -5001,14 +6548,14 @@ fn get_user_id_caches_identity_disclosure_denial() {
 		futures::executor::block_on(host.get_user_id(&cx, HostGetUserIdRequest::V1)).unwrap_err();
 
 	assert_eq!(platform.identity_disclosure_calls.load(Ordering::SeqCst), 1);
-	assert!(matches!(
+	std::assert_matches!(
 		first,
 		CallError::Domain(HostGetUserIdError::V1(v01::HostGetUserIdError::PermissionDenied))
-	));
-	assert!(matches!(
+	);
+	std::assert_matches!(
 		second,
 		CallError::Domain(HostGetUserIdError::V1(v01::HostGetUserIdError::PermissionDenied))
-	));
+	);
 	let status = futures::executor::block_on(
 		host.connection
 			.permission_authorization_status(PermissionAuthorizationRequest::IdentityDisclosure),
@@ -5023,7 +6570,7 @@ fn get_user_id_dismissed_identity_disclosure_stays_not_determined() {
 		identity_disclosure_error: Some("dismissed"),
 		..Default::default()
 	});
-	let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
 	install_pairing_session(&host, session_info());
 	let cx = CallContext::default();
 
@@ -5033,14 +6580,14 @@ fn get_user_id_dismissed_identity_disclosure_stays_not_determined() {
 		futures::executor::block_on(host.get_user_id(&cx, HostGetUserIdRequest::V1)).unwrap_err();
 
 	assert_eq!(platform.identity_disclosure_calls.load(Ordering::SeqCst), 2);
-	assert!(matches!(
+	std::assert_matches!(
 		first,
 		CallError::Domain(HostGetUserIdError::V1(v01::HostGetUserIdError::PermissionDenied))
-	));
-	assert!(matches!(
+	);
+	std::assert_matches!(
 		second,
 		CallError::Domain(HostGetUserIdError::V1(v01::HostGetUserIdError::PermissionDenied))
-	));
+	);
 	let status = futures::executor::block_on(
 		host.connection
 			.permission_authorization_status(PermissionAuthorizationRequest::IdentityDisclosure),
@@ -5052,7 +6599,7 @@ fn get_user_id_dismissed_identity_disclosure_stays_not_determined() {
 #[test]
 fn get_user_id_checks_identity_disclosure_before_username() {
 	let platform = Arc::new(StubPlatform::default());
-	let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
 	let mut session = session_info();
 	session.full_username = None;
 	session.lite_username = None;
@@ -5062,10 +6609,10 @@ fn get_user_id_checks_identity_disclosure_before_username() {
 	let err =
 		futures::executor::block_on(host.get_user_id(&cx, HostGetUserIdRequest::V1)).unwrap_err();
 
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostGetUserIdError::V1(v01::HostGetUserIdError::PermissionDenied))
-	));
+	);
 	assert_eq!(platform.identity_disclosure_calls.load(Ordering::SeqCst), 1);
 }
 
@@ -5073,7 +6620,7 @@ fn get_user_id_checks_identity_disclosure_before_username() {
 fn get_user_id_reports_missing_username_after_identity_disclosure() {
 	let platform =
 		Arc::new(StubPlatform { identity_disclosure_confirmed: true, ..Default::default() });
-	let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
 	let mut session = session_info();
 	session.full_username = None;
 	session.lite_username = None;
@@ -5083,19 +6630,19 @@ fn get_user_id_reports_missing_username_after_identity_disclosure() {
 	let err =
 		futures::executor::block_on(host.get_user_id(&cx, HostGetUserIdRequest::V1)).unwrap_err();
 
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostGetUserIdError::V1(
 			v01::HostGetUserIdError::Unknown { ref reason }
 		)) if reason == "No primary username for this session"
-	));
+	);
 	assert_eq!(platform.identity_disclosure_calls.load(Ordering::SeqCst), 1);
 }
 
 #[test]
 fn get_user_id_respects_pre_authorized_identity_disclosure() {
 	let platform = Arc::new(StubPlatform::default());
-	let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
 	install_pairing_session(&host, session_info());
 	let cx = CallContext::default();
 	futures::executor::block_on(host.connection.set_permission_authorization_status(
@@ -5114,7 +6661,7 @@ fn get_user_id_respects_pre_authorized_identity_disclosure() {
 #[test]
 fn derive_entropy_matches_dotli_vector() {
 	let host =
-		ProductRuntimeHost::new(stub_platform(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(stub_platform(), runtime_config("myapp.dot"), Spawner::for_test());
 	let mut session = sso_session_info();
 	session.root_entropy_source = session_info().root_entropy_source;
 	install_pairing_session(&host, session);
@@ -5130,9 +6677,41 @@ fn derive_entropy_matches_dotli_vector() {
 	);
 }
 
+/// A pairing host derives product entropy from the session's entropy source
+/// without asking the wallet, so it refuses an id its stack does not serve
+/// itself. On a `paseo` host that includes a `dot` id, whose entropy is a
+/// Polkadot product's.
+#[test]
+fn derive_entropy_refuses_an_id_the_stack_does_not_serve() {
+	use crate::test_support::{dot_test_stack, paseo_test_stack};
+
+	let derives = |stack: crate::platform::Stack, product_id: &str| {
+		let (mut host_config, product) = runtime_config(product_id);
+		host_config.stack = stack;
+		let host =
+			ProductRuntimeHost::new(stub_platform(), (host_config, product), Spawner::for_test());
+		let mut session = sso_session_info();
+		session.root_entropy_source = session_info().root_entropy_source;
+		install_pairing_session(&host, session);
+		let request = HostDeriveEntropyRequest::V1(v01::HostDeriveEntropyRequest {
+			context: b"product-key".to_vec(),
+		});
+		futures::executor::block_on(host.derive(&CallContext::default(), request)).is_ok()
+	};
+
+	assert_eq!(
+		[
+			derives(paseo_test_stack(), "myapp.paseo"),
+			derives(paseo_test_stack(), "myapp.dot"),
+			derives(dot_test_stack(), "myapp.dot"),
+		],
+		[true, false, true]
+	);
+}
+
 #[test]
 fn derive_entropy_requires_session() {
-	let host = ProductRuntimeHost::new_compat(stub_platform(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(stub_platform(), Spawner::for_test());
 	let cx = CallContext::default();
 	let request = HostDeriveEntropyRequest::V1(v01::HostDeriveEntropyRequest {
 		context: b"product-key".to_vec(),
@@ -5148,7 +6727,7 @@ fn derive_entropy_requires_session() {
 
 #[test]
 fn derive_entropy_requires_secret() {
-	let host = ProductRuntimeHost::new_compat(stub_platform(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(stub_platform(), Spawner::for_test());
 	let mut session = sso_session_info();
 	session.root_entropy_source = None;
 	install_pairing_session(&host, session);
@@ -5167,7 +6746,7 @@ fn derive_entropy_requires_secret() {
 
 #[test]
 fn derive_entropy_rejects_empty_context_like_dotli_key() {
-	let host = ProductRuntimeHost::new_compat(stub_platform(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(stub_platform(), Spawner::for_test());
 	let mut session = sso_session_info();
 	session.root_entropy_source = session_info().root_entropy_source;
 	install_pairing_session(&host, session);
@@ -5184,14 +6763,14 @@ fn derive_entropy_rejects_empty_context_like_dotli_key() {
 
 #[test]
 fn preimage_submit_requires_session_first() {
-	let host = ProductRuntimeHost::new_compat_with_bulletin(stub_platform(), test_spawner());
+	let host = ProductRuntimeHost::new_compat_with_bulletin(stub_platform(), Spawner::for_test());
 	let cx = CallContext::default();
 	let request = RemotePreimageSubmitRequest::V1(vec![1, 2, 3]);
 
 	let err = futures::executor::block_on(Preimage::submit(&host, &cx, request)).unwrap_err();
 
 	match err {
-		CallError::Domain(RemotePreimageSubmitError::V1(v01::PreimageSubmitError::Unknown {
+		CallError::Domain(PreimageSubmitError::V1(v01::PreimageSubmitError::Unknown {
 			reason,
 		})) => assert_eq!(reason, "No active session"),
 		other => panic!("expected preimage session error, got {other:?}"),
@@ -5201,13 +6780,13 @@ fn preimage_submit_requires_session_first() {
 #[test]
 fn preimage_submit_requires_remote_permission_before_backend_call() {
 	let platform = Arc::new(StubPlatform { remote_permission_denied: true, ..Default::default() });
-	let host = ProductRuntimeHost::new_compat_with_bulletin(platform.clone(), test_spawner());
+	let host = ProductRuntimeHost::new_compat_with_bulletin(platform.clone(), Spawner::for_test());
 	install_pairing_session(&host, session_info());
 	let cx = CallContext::default();
 	let request = RemotePreimageSubmitRequest::V1(vec![1, 2, 3]);
 	let err = futures::executor::block_on(Preimage::submit(&host, &cx, request)).unwrap_err();
 	match err {
-		CallError::Domain(RemotePreimageSubmitError::V1(v01::PreimageSubmitError::Unknown {
+		CallError::Domain(PreimageSubmitError::V1(v01::PreimageSubmitError::Unknown {
 			reason,
 		})) => assert_eq!(reason, PERMISSION_DENIED_REASON),
 		other => panic!("expected preimage permission denial, got {other:?}"),
@@ -5243,7 +6822,7 @@ fn a_preimage_grant_covers_uploads_without_a_per_upload_prompt() {
 			let host = ProductRuntimeHost::new(
 				platform.clone(),
 				runtime_config("t3ams.dot"),
-				test_spawner(),
+				Spawner::for_test(),
 			);
 			install_pairing_session(&host, session_info());
 			let mut uploads_authorized = 0;
@@ -5255,7 +6834,7 @@ fn a_preimage_grant_covers_uploads_without_a_per_upload_prompt() {
 				));
 				if matches!(
 					result,
-					Err(CallError::Domain(RemotePreimageSubmitError::V1(
+					Err(CallError::Domain(PreimageSubmitError::V1(
 						v01::PreimageSubmitError::Unknown { reason },
 					))) if reason == allowance_error
 				) {
@@ -5300,7 +6879,7 @@ fn a_broadcast_the_host_cancels_itself_keeps_running() {
 		..Default::default()
 	});
 	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	let cancel = truapi::CancellationToken::default();
 	let cx = CallContext::with_parts("broadcast-timed-out".to_string(), cancel.clone());
 	let request = broadcast_request();
@@ -5343,7 +6922,7 @@ fn a_broadcast_withdrawn_in_flight_is_stopped_by_the_host() {
 		..Default::default()
 	});
 	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	let cancel = truapi::CancellationToken::default();
 	let cx = CallContext::with_parts("broadcast-withdrawn".to_string(), cancel.clone());
 	let request = broadcast_request();
@@ -5367,7 +6946,7 @@ fn a_broadcast_withdrawn_in_flight_is_stopped_by_the_host() {
 fn a_broadcast_withdrawn_before_it_is_sent_never_reaches_the_node() {
 	let platform = stub_platform();
 	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	let cancel = truapi::CancellationToken::default();
 	cancel.cancel();
 	let cx = CallContext::with_parts("broadcast-withdrawn-early".to_string(), cancel);
@@ -5390,7 +6969,7 @@ fn a_broadcast_withdrawn_before_it_is_sent_never_reaches_the_node() {
 fn chain_broadcast_requires_remote_permission_before_backend_call() {
 	let platform = Arc::new(StubPlatform { remote_permission_denied: true, ..Default::default() });
 	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	let cx = CallContext::default();
 	let request =
 		RemoteChainTransactionBroadcastRequest::V1(v01::RemoteChainTransactionBroadcastRequest {
@@ -5414,7 +6993,7 @@ fn preimage_lookup_cache_hit_emits_once_and_stays_open() {
 
 	use crate::host_internal::bulletin::preimage_key;
 
-	let host = ProductRuntimeHost::new_compat(stub_platform(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(stub_platform(), Spawner::for_test());
 	let value = vec![4, 5, 6, 7];
 	let key = preimage_key(&value);
 	host.connection.services.cache_preimage(key, value.clone());
@@ -5447,7 +7026,7 @@ fn preimage_lookup_forged_host_bytes_downgraded_to_miss() {
 	// Host returns bytes that do not hash to the requested key.
 	let forged =
 		Arc::new(StubPlatform { preimage_lookup_value: Some(vec![9, 9, 9]), ..Default::default() });
-	let host = ProductRuntimeHost::new_compat(forged, test_spawner());
+	let host = ProductRuntimeHost::new_compat(forged, Spawner::for_test());
 	let cx = CallContext::default();
 	let request =
 		RemotePreimageLookupSubscribeRequest::V1(v01::RemotePreimageLookupSubscribeRequest {
@@ -5465,7 +7044,7 @@ fn preimage_lookup_forged_host_bytes_downgraded_to_miss() {
 	// Correct bytes pass the integrity check through.
 	let genuine =
 		Arc::new(StubPlatform { preimage_lookup_value: Some(value.clone()), ..Default::default() });
-	let host = ProductRuntimeHost::new_compat(genuine, test_spawner());
+	let host = ProductRuntimeHost::new_compat(genuine, Spawner::for_test());
 	let request =
 		RemotePreimageLookupSubscribeRequest::V1(v01::RemotePreimageLookupSubscribeRequest {
 			key: key.to_vec(),
@@ -5489,7 +7068,7 @@ fn storage_item(
 }
 
 fn subscribe_storage_key(
-	host: &ProductRuntimeHost,
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
 	key: &str,
 ) -> Subscription<HostLocalStorageChangeItem, CallError<HostLocalStorageSubscribeError>> {
 	futures::executor::block_on(LocalStorage::subscribe(
@@ -5501,7 +7080,7 @@ fn subscribe_storage_key(
 	))
 }
 
-fn write_storage_key(host: &ProductRuntimeHost, key: &str, value: &[u8]) {
+fn write_storage_key(host: &ProductRuntimeHost<RemoteAccountHolder>, key: &str, value: &[u8]) {
 	futures::executor::block_on(host.write(
 		&CallContext::default(),
 		HostLocalStorageWriteRequest::V1(v01::HostLocalStorageWriteRequest {
@@ -5516,7 +7095,7 @@ fn write_storage_key(host: &ProductRuntimeHost, key: &str, value: &[u8]) {
 fn local_storage_subscribe_sees_writes_and_clears_but_not_identical_rewrites() {
 	let platform = stub_platform();
 	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	let mut subscription = subscribe_storage_key(&host, "progress");
 	let next = |subscription: &mut Subscription<
 		HostLocalStorageChangeItem,
@@ -5558,8 +7137,8 @@ fn local_storage_subscribe_sees_writes_and_clears_but_not_identical_rewrites() {
 fn local_storage_subscribe_is_scoped_to_the_calling_product() {
 	let platform = stub_platform();
 	let mine =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
-	let other = ProductRuntimeHost::new(platform, runtime_config("other.dot"), test_spawner());
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
+	let other = ProductRuntimeHost::new(platform, runtime_config("other.dot"), Spawner::for_test());
 	write_storage_key(&mine, "shared", b"mine");
 
 	let mut mine_items = subscribe_storage_key(&mine, "shared");
@@ -5583,7 +7162,7 @@ fn local_storage_subscribe_is_scoped_to_the_calling_product() {
 fn local_storage_subscribe_interrupts_on_a_platform_stream_failure() {
 	let platform = stub_platform();
 	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	let mut subscription = subscribe_storage_key(&host, "progress");
 	assert_eq!(futures::executor::block_on(subscription.next()), Some(storage_item(None)));
 
@@ -5598,127 +7177,6 @@ fn local_storage_subscribe_interrupts_on_a_platform_stream_failure() {
 		futures::executor::block_on(subscription.next()),
 		Some(Err(CallError::HostFailure { reason: "store unavailable".to_string() })),
 		"a platform failure reaches the product instead of freezing it on the last value"
-	);
-}
-
-#[test]
-fn worker_operations_reach_the_platform_scoped_to_the_calling_product() {
-	let platform = stub_platform();
-	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
-	let cx = CallContext::default();
-	let begin = |label: Option<&str>| {
-		let HostWorkerBeginOperationResponse::V1(response) =
-			futures::executor::block_on(host.begin_operation(
-				&cx,
-				HostWorkerBeginOperationRequest::V1(v01::HostWorkerBeginOperationRequest {
-					label: label.map(str::to_string),
-				}),
-			))
-			.expect("begin operation");
-		response.id
-	};
-	let end = |id: u32| {
-		futures::executor::block_on(host.end_operation(
-			&cx,
-			HostWorkerEndOperationRequest::V1(v01::HostWorkerEndOperationRequest { id }),
-		))
-		.expect("end operation")
-	};
-
-	assert_eq!(begin(Some("funding")), 1);
-	assert_eq!(begin(None), 2);
-	assert_eq!(
-		*platform.begun_operations.lock().expect("begun operations mutex poisoned"),
-		vec![
-			(ProductId::for_test("myapp.dot"), "funding".to_string()),
-			(ProductId::for_test("myapp.dot"), String::new()),
-		],
-		"begin reaches the platform under the calling product; a missing label is empty"
-	);
-
-	end(1);
-	end(99);
-	assert_eq!(
-		*platform.ended_operations.lock().expect("ended operations mutex poisoned"),
-		vec![(ProductId::for_test("myapp.dot"), 1), (ProductId::for_test("myapp.dot"), 99)],
-		"end reaches the platform under the calling product, unknown ids included"
-	);
-}
-
-#[test]
-fn an_open_operation_holds_worker_demand_until_it_ends() {
-	let platform = stub_platform();
-	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
-	let cx = CallContext::default();
-	let ledger = &host.connection.services().worker_ledger;
-
-	let HostWorkerBeginOperationResponse::V1(response) =
-		futures::executor::block_on(host.begin_operation(
-			&cx,
-			HostWorkerBeginOperationRequest::V1(v01::HostWorkerBeginOperationRequest {
-				label: Some("funding".to_string()),
-			}),
-		))
-		.expect("begin operation");
-
-	assert_eq!(
-		ledger.count(&ProductId::for_test("myapp.dot")),
-		1,
-		"an open operation is demand on the worker, so the host is told to run it"
-	);
-
-	futures::executor::block_on(host.end_operation(
-		&cx,
-		HostWorkerEndOperationRequest::V1(v01::HostWorkerEndOperationRequest { id: response.id }),
-	))
-	.expect("end operation");
-
-	assert_eq!(
-		ledger.count(&ProductId::for_test("myapp.dot")),
-		0,
-		"ending the last operation drops the demand it held"
-	);
-}
-
-#[test]
-fn ending_an_operation_twice_releases_only_the_demand_it_held() {
-	let platform = stub_platform();
-	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
-	let cx = CallContext::default();
-	let ledger = &host.connection.services().worker_ledger;
-	let begin = || {
-		let HostWorkerBeginOperationResponse::V1(response) =
-			futures::executor::block_on(host.begin_operation(
-				&cx,
-				HostWorkerBeginOperationRequest::V1(v01::HostWorkerBeginOperationRequest {
-					label: None,
-				}),
-			))
-			.expect("begin operation");
-		response.id
-	};
-	let end = |id: u32| {
-		futures::executor::block_on(host.end_operation(
-			&cx,
-			HostWorkerEndOperationRequest::V1(v01::HostWorkerEndOperationRequest { id }),
-		))
-		.expect("end operation");
-	};
-
-	let first = begin();
-	begin();
-	assert_eq!(ledger.count(&ProductId::for_test("myapp.dot")), 2);
-
-	end(first);
-	end(first);
-
-	assert_eq!(
-		ledger.count(&ProductId::for_test("myapp.dot")),
-		1,
-		"a repeated end is idempotent, so it cannot drop the demand the other operation holds"
 	);
 }
 
@@ -5748,164 +7206,8 @@ impl crate::host_logic::worker::WorkerController for DemandRecorder {
 }
 
 #[test]
-fn tearing_down_a_connection_reports_the_stop_before_its_last_reference_goes() {
-	use crate::host_logic::worker::WorkerTransition;
-
-	let platform = stub_platform();
-	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
-	let recorder = Arc::new(DemandRecorder::default());
-	assert!(
-		host.connection
-			.services()
-			.worker_ledger
-			.install_worker_controller(recorder.clone())
-	);
-	let cx = CallContext::default();
-
-	futures::executor::block_on(host.begin_operation(
-		&cx,
-		HostWorkerBeginOperationRequest::V1(v01::HostWorkerBeginOperationRequest { label: None }),
-	))
-	.expect("begin operation");
-
-	host.connection.release_open_operations();
-
-	// A native reconnect drops the replaced connection's last reference only
-	// after the new one exists, so a stop deferred to that point would reach
-	// the host as a stop for the worker it had just restarted.
-	assert_eq!(
-		recorder.seen(),
-		vec![
-			("myapp.dot".to_string(), WorkerTransition::Start),
-			("myapp.dot".to_string(), WorkerTransition::Stop),
-		],
-		"teardown reports the stop, rather than leaving it to the last Arc"
-	);
-
-	drop(host);
-
-	assert_eq!(recorder.seen().len(), 2, "the eventual drop has nothing left to report");
-}
-
-#[test]
-fn a_cancelled_begin_ends_the_operation_the_host_started() {
-	let (release, gate) = futures::channel::oneshot::channel();
-	let platform = Arc::new(StubPlatform {
-		begin_operation_gate: Mutex::new(Some(gate)),
-		..Default::default()
-	});
-	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
-	let cx = CallContext::default();
-
-	// Poll once so the call reaches the host, then drop it the way an aborted
-	// dispatch does while the host is still deciding.
-	let mut begun = Box::pin(host.begin_operation(
-		&cx,
-		HostWorkerBeginOperationRequest::V1(v01::HostWorkerBeginOperationRequest { label: None }),
-	));
-	assert!(
-		futures::executor::block_on(futures::future::poll_fn(|cx| {
-			std::task::Poll::Ready(futures::FutureExt::poll_unpin(&mut begun, cx).is_pending())
-		})),
-		"the host has not answered yet"
-	);
-	drop(begun);
-
-	// Without the fix the host's call went with the cancelled dispatch, so the
-	// gate may already be gone.
-	let _ = release.send(());
-
-	// Nobody is left to receive the id, so the operation the host started is
-	// ended rather than stranded in its store.
-	let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-	loop {
-		let ended = platform
-			.ended_operations
-			.lock()
-			.expect("ended operations mutex poisoned")
-			.clone();
-		if ended == vec![(ProductId::for_test("myapp.dot"), 1)] {
-			break;
-		}
-		assert!(
-			std::time::Instant::now() < deadline,
-			"a cancelled begin leaves the host holding nothing; saw {ended:?}"
-		);
-		std::thread::yield_now();
-	}
-	assert_eq!(
-		host.connection
-			.services()
-			.worker_ledger
-			.count(&ProductId::for_test("myapp.dot")),
-		0
-	);
-}
-
-#[test]
-fn a_failed_end_still_drops_the_demand_the_operation_held() {
-	let platform = Arc::new(StubPlatform {
-		end_operation_error: Some("store unavailable"),
-		..Default::default()
-	});
-	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
-	let cx = CallContext::default();
-	let ledger = &host.connection.services().worker_ledger;
-
-	let HostWorkerBeginOperationResponse::V1(response) =
-		futures::executor::block_on(host.begin_operation(
-			&cx,
-			HostWorkerBeginOperationRequest::V1(v01::HostWorkerBeginOperationRequest {
-				label: None,
-			}),
-		))
-		.expect("begin operation");
-	assert_eq!(ledger.count(&ProductId::for_test("myapp.dot")), 1);
-
-	let ended = futures::executor::block_on(host.end_operation(
-		&cx,
-		HostWorkerEndOperationRequest::V1(v01::HostWorkerEndOperationRequest { id: response.id }),
-	));
-	assert!(ended.is_err(), "the host's failure still reaches the product");
-
-	assert_eq!(
-		ledger.count(&ProductId::for_test("myapp.dot")),
-		0,
-		"the product declared the operation over, so the core stops counting it \
-         whatever the host made of the call"
-	);
-}
-
-#[test]
-fn dropping_a_connection_releases_the_demand_its_open_operations_held() {
-	let platform = stub_platform();
-	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
-	let services = host.connection.services().clone();
-	let cx = CallContext::default();
-
-	futures::executor::block_on(host.begin_operation(
-		&cx,
-		HostWorkerBeginOperationRequest::V1(v01::HostWorkerBeginOperationRequest { label: None }),
-	))
-	.expect("begin operation");
-	assert_eq!(services.worker_ledger.count(&ProductId::for_test("myapp.dot")), 1);
-
-	drop(host);
-
-	assert_eq!(
-		services.worker_ledger.count(&ProductId::for_test("myapp.dot")),
-		0,
-		"a product that goes away without ending its operations leaves no demand behind"
-	);
-}
-
-#[test]
 fn theme_subscribe_maps_platform_values() {
-	let host = ProductRuntimeHost::new_compat(stub_platform(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(stub_platform(), Spawner::for_test());
 	let cx = CallContext::default();
 	let mut subscription = futures::executor::block_on(Theme::subscribe(
 		&host,
@@ -5925,10 +7227,10 @@ fn theme_subscribe_maps_platform_values() {
 #[test]
 fn legacy_create_transaction_rejects_raw_key_mismatch() {
 	let host =
-		ProductRuntimeHost::new(stub_platform(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(stub_platform(), runtime_config("myapp.dot"), Spawner::for_test());
 	install_pairing_session(&host, sso_session_info());
 	let cx = CallContext::default();
-	let request = HostCreateTransactionWithLegacyAccountRequest::V1(v01::LegacyAccountTxPayload {
+	let request = LegacyAccountTxPayload::V1(v01::LegacyAccountTxPayload {
 		signer: [0; 32],
 		genesis_hash: [1; 32],
 		call_data: vec![0],
@@ -5969,7 +7271,7 @@ fn legacy_create_transaction_accepts_identity_account_then_routes_legacy_request
         ..Default::default()
     });
 	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	install_pairing_session(&host, session.clone());
 	let cx = CallContext::with_request_id("identity-create-tx-1".to_string());
 	let tx_payload = v01::LegacyAccountTxPayload {
@@ -5979,7 +7281,7 @@ fn legacy_create_transaction_accepts_identity_account_then_routes_legacy_request
 		extensions: vec![],
 		tx_ext_version: 0,
 	};
-	let request = HostCreateTransactionWithLegacyAccountRequest::V1(tx_payload.clone());
+	let request = LegacyAccountTxPayload::V1(tx_payload.clone());
 
 	let response =
 		futures::executor::block_on(host.create_transaction_with_legacy_account(&cx, request))
@@ -6031,7 +7333,7 @@ fn legacy_create_transaction_accepts_derived_key_then_returns_sso_response() {
         ..Default::default()
     });
 	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	install_pairing_session(&host, session.clone());
 	let cx = CallContext::with_request_id("legacy-create-tx-1".to_string());
 	let tx_payload = v01::LegacyAccountTxPayload {
@@ -6041,7 +7343,7 @@ fn legacy_create_transaction_accepts_derived_key_then_returns_sso_response() {
 		extensions: vec![],
 		tx_ext_version: 0,
 	};
-	let request = HostCreateTransactionWithLegacyAccountRequest::V1(tx_payload.clone());
+	let request = LegacyAccountTxPayload::V1(tx_payload.clone());
 
 	let response =
 		futures::executor::block_on(host.create_transaction_with_legacy_account(&cx, request))
@@ -6062,18 +7364,13 @@ fn legacy_create_transaction_accepts_derived_key_then_returns_sso_response() {
 		derivation_index: v01::DerivationIndex::Index(0),
 	};
 	assert_eq!(payload.signer, product_account);
-	assert_eq!(
-		*platform.create_transaction_reviews.lock().unwrap(),
-		vec![CreateTransactionReview::LegacyAccount {
-			account: LegacySigningAccount::Product(product_account),
-			payload: tx_payload,
-		}]
-	);
+	let reviews = platform.create_transaction_reviews.lock().unwrap();
+	assert!(reviews.is_empty(), "the product's own account signs without a review");
 }
 
 #[test]
 fn resource_allocation_rejects_without_session() {
-	let host = ProductRuntimeHost::new_compat(stub_platform(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(stub_platform(), Spawner::for_test());
 	let cx = CallContext::default();
 	let err = futures::executor::block_on(ResourceAllocation::request(
 		&host,
@@ -6091,7 +7388,7 @@ fn resource_allocation_rejects_without_session() {
 
 #[test]
 fn resource_allocation_rejects_when_user_declines() {
-	let host = ProductRuntimeHost::new_compat(stub_platform(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(stub_platform(), Spawner::for_test());
 	install_pairing_session(&host, session_info());
 	let cx = CallContext::default();
 	let response = futures::executor::block_on(ResourceAllocation::request(
@@ -6115,7 +7412,7 @@ fn resource_allocation_maps_confirmation_failure_to_host_failure() {
 			resource_allocation_error: Some("modal failed"),
 			..Default::default()
 		}),
-		test_spawner(),
+		Spawner::for_test(),
 	);
 	install_pairing_session(&host, session_info());
 	let cx = CallContext::default();
@@ -6125,7 +7422,7 @@ fn resource_allocation_maps_confirmation_failure_to_host_failure() {
 		resource_allocation_request(),
 	))
 	.unwrap_err();
-	assert!(matches!(err, CallError::HostFailure { reason } if reason.contains("modal failed")));
+	std::assert_matches!(err, CallError::HostFailure { reason } if reason.contains("modal failed"));
 }
 
 #[test]
@@ -6153,10 +7450,13 @@ fn resource_allocation_respects_a_shorter_call_context_timeout() {
 		rpc_responses,
 		..Default::default()
 	});
-	let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
 	install_pairing_session(&host, session);
 	let mut cx = CallContext::with_request_id(message_id.to_string());
-	cx.set_timeout(std::time::Duration::from_millis(1));
+	// The People connection is dialled in a task of its own, so the timeout
+	// leaves it time to subscribe. No allocation response is scripted, so the
+	// call still ends by the timeout.
+	cx.set_timeout(std::time::Duration::from_millis(500));
 
 	let err = futures::executor::block_on(ResourceAllocation::request(
 		&host,
@@ -6171,7 +7471,7 @@ fn resource_allocation_respects_a_shorter_call_context_timeout() {
 		)) => {
 			assert_eq!(
 				reason,
-				"Account authority request timed out after 1ms for allocation-timeout"
+				"Account authority request timed out after 500ms for allocation-timeout"
 			)
 		},
 		other => panic!("expected resource-allocation timeout, got {other:?}"),
@@ -6191,7 +7491,7 @@ fn resource_allocation_withdrawn_at_the_prompt_is_never_requested() {
 		resource_allocation_confirmation_gate: Mutex::new(Some(gate)),
 		..Default::default()
 	});
-	let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
 	install_pairing_session(&host, sso_session_info());
 	let cancel = truapi::CancellationToken::default();
 	let cx = CallContext::with_parts("alloc-withdrawn".to_string(), cancel.clone());
@@ -6280,7 +7580,7 @@ fn resource_allocation_accepts_confirmation_then_returns_sso_response() {
         )),
         ..Default::default()
     });
-	let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
 	install_pairing_session(&host, session.clone());
 	let cx = CallContext::with_request_id("alloc-1".to_string());
 	let response = futures::executor::block_on(ResourceAllocation::request(
@@ -6299,22 +7599,47 @@ fn resource_allocation_accepts_confirmation_then_returns_sso_response() {
 		]
 	);
 	let message = submitted_remote_message(&platform, &session);
-	assert!(matches!(
+	std::assert_matches!(
 		message.data,
 		crate::host_internal::sso_messages::RemoteMessageData::V1(
 			crate::host_internal::sso_messages::v1::RemoteMessage::ResourceAllocationRequest(_)
 		)
+	);
+}
+
+/// A paired host is granted nothing when its session drops while the phone is
+/// asked, so the product gets `Unknown`, as for a session lost before the call,
+/// and no resource reads as unavailable.
+#[test]
+fn a_paired_allocation_fails_when_the_session_drops_during_the_wait() {
+	let session = sso_session_info();
+	let platform = Arc::new(StubPlatform {
+		resource_allocation_confirmed: true,
+		sso_response_script: Some(sso_peer_disconnect_response_script(&session)),
+		..Default::default()
+	});
+	let host = ProductRuntimeHost::new_compat(platform, Spawner::for_test());
+	install_pairing_session(&host, session);
+
+	let response = futures::executor::block_on(ResourceAllocation::request(
+		&host,
+		&CallContext::with_request_id("alloc-disconnect".to_string()),
+		resource_allocation_request(),
 	));
+
+	assert_eq!(
+		response,
+		Err(CallError::Domain(HostRequestResourceAllocationError::V1(
+			v01::ResourceAllocationError::Unknown { reason: "Disconnected".to_string() }
+		)))
+	);
 }
 
 pub fn auto_signing_test_platform(session: &SessionInfo, request_id: &str) -> Arc<StubPlatform> {
-	let root =
-		crate::host_logic::product_account::derive_root_keypair_from_entropy(&[0xAB; 16]).unwrap();
-	let subtree = crate::host_logic::product_account::derive_product_subtree_keypair(
-		&root,
-		&ProductId::for_test("myapp.dot"),
-	)
-	.unwrap();
+	let entropy = RootEntropy::new([0xAB; 16]);
+	let subtree = entropy
+		.derive_product_subtree_keypair(&ProductId::for_test("myapp.dot"))
+		.unwrap();
 	Arc::new(StubPlatform {
         resource_allocation_confirmed: true,
         // A grant skips confirmation, except for a call naming contacts.
@@ -6331,11 +7656,9 @@ pub fn auto_signing_test_platform(session: &SessionInfo, request_id: &str) -> Ar
                                 crate::host_internal::sso_messages::SsoAllocatedResource::AutoSigning {
                                     product_root_private_key: subtree.secret.to_bytes(),
                                     ring_vrf_domain_entropy:
-                                        crate::host_logic::product_account::derive_ring_vrf_domain_entropy(
-                                            &[0xAB; 16],
-                                            &ProductId::for_test("myapp.dot"),
-                                        )
-                                        .unwrap(),
+                                        entropy
+                                            .derive_ring_vrf_domain_entropy(&ProductId::for_test("myapp.dot"))
+                                            .unwrap(),
                                 },
                             ),
                         ]),
@@ -6349,7 +7672,7 @@ pub fn auto_signing_test_platform(session: &SessionInfo, request_id: &str) -> Ar
     })
 }
 
-pub fn request_auto_signing(host: &ProductRuntimeHost, request_id: &str) {
+pub fn request_auto_signing(host: &ProductRuntimeHost<RemoteAccountHolder>, request_id: &str) {
 	futures::executor::block_on(ResourceAllocation::request(
 		host,
 		&CallContext::with_request_id(request_id.to_string()),
@@ -6371,11 +7694,11 @@ fn auto_signing_vrf_request() -> HostAccountSignVrfRequest {
 /// A pairing host holding an AutoSigning capability, with its SSO script
 /// already spent on the allocation: anything that relays from here fails, so a
 /// call that succeeds was served locally.
-fn granted_pairing_host() -> (Arc<StubPlatform>, ProductRuntimeHost) {
+fn granted_pairing_host() -> (Arc<StubPlatform>, ProductRuntimeHost<RemoteAccountHolder>) {
 	let session = sso_session_info();
 	let platform = auto_signing_test_platform(&session, "auto-1");
 	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	install_pairing_session(&host, session);
 	request_auto_signing(&host, "auto-1");
 	(platform, host)
@@ -6383,14 +7706,9 @@ fn granted_pairing_host() -> (Arc<StubPlatform>, ProductRuntimeHost) {
 
 /// The product account the capability in [`granted_pairing_host`] derives.
 fn granted_keypair() -> schnorrkel::Keypair {
-	let root =
-		crate::host_logic::product_account::derive_root_keypair_from_entropy(&[0xAB; 16]).unwrap();
-	crate::host_logic::product_account::derive_product_keypair(
-		&root,
-		&ProductId::for_test("myapp.dot"),
-		index_bytes(0),
-	)
-	.unwrap()
+	RootEntropy::new([0xAB; 16])
+		.derive_product_keypair(&ProductId::for_test("myapp.dot"), index_bytes(0))
+		.unwrap()
 }
 
 #[test]
@@ -6429,7 +7747,7 @@ fn auto_signing_serves_sign_raw_locally_without_prompt_or_sso() {
 /// The account a picked contact resolves to, and the handle a product holds
 /// for them. Minted through the real picker so the handle is keyed the way a
 /// product's would be.
-fn picked_contact(host: &ProductRuntimeHost) -> v01::ContactHandle {
+fn picked_contact(host: &ProductRuntimeHost<RemoteAccountHolder>) -> v01::ContactHandle {
 	let HostContactsPickResponse::V1(picked) = pick(host).expect("the picker opens");
 	let v01::ContactPickOutcome::Picked { handle } = picked.outcome else {
 		panic!("the user picked someone");
@@ -6445,92 +7763,11 @@ fn transfer_naming(recipient: &[u8; 32]) -> Vec<u8> {
 	call
 }
 
-fn transaction_naming(
-	handle: v01::ContactHandle,
-	declared: Vec<v01::ContactHandle>,
-) -> HostCreateTransactionRequest {
-	HostCreateTransactionRequest::V1(v01::ProductAccountTxPayload {
-		signer: account_id("myapp.dot", 0),
-		genesis_hash: [1; 32],
-		call_data: transfer_naming(&handle.bytes),
-		extensions: vec![],
-		// V4 needs no chain metadata, so the whole assembly is local.
-		tx_ext_version: 0,
-		contacts: declared,
-	})
-}
-
-/// A granted host that also serves a picker, so what a transaction naming a
-/// contact ends up signing is visible with no prompt in the way.
-fn granted_pairing_host_with_contact(account: [u8; 32]) -> (Arc<StubPlatform>, ProductRuntimeHost) {
-	let (platform, host) = granted_pairing_host();
-	assert!(
-		host.connection
-			.services
-			.install_contacts_platform(StubContactsPlatform::picking(account)),
-		"the picker installs before anything reads it",
-	);
-	(platform, host)
-}
-
-/// What a granted host goes on to sign names the account. A product declares a
-/// handle, and by the time the call reaches assembly the recipient is an
-/// account the chain can pay, so a handle can never reach a block.
+/// A v0.1 or v0.2 caller still declares `contacts`. The host signs the call as
+/// given, so the handle in it reaches the signer as the 32 bytes it is and no
+/// account is resolved.
 #[test]
-fn a_signed_transaction_pays_the_account_the_handle_named() {
-	const ALICE: [u8; 32] = [0xA1; 32];
-	let (platform, host) = granted_pairing_host_with_contact(ALICE);
-	let handle = picked_contact(&host);
-	assert_ne!(handle.bytes, ALICE, "the handle is not the account");
-
-	// The fixture serves no metadata for this chain, so assembly fails after the prompt.
-	let _ = futures::executor::block_on(
-		host.create_transaction(&CallContext::default(), transaction_naming(handle, vec![handle])),
-	);
-
-	let reviews = platform
-		.create_transaction_reviews
-		.lock()
-		.expect("create transaction review list mutex poisoned");
-	let [crate::platform::CreateTransactionReview::Product { payload: reviewed, .. }] =
-		reviews.as_slice()
-	else {
-		panic!("one product transaction was reviewed, got {reviews:?}");
-	};
-	assert_eq!(
-		reviewed.call_data,
-		transfer_naming(&ALICE),
-		"the call handed on to signing pays the account, and nothing else moved",
-	);
-}
-
-/// The signed call goes back to the product with the contact's account in it,
-/// so an auto-signing grant does not skip the user when a call names contacts:
-/// otherwise a product could read any handle's account unseen.
-#[test]
-fn a_grant_still_asks_the_user_when_a_call_names_a_contact() {
-	const ALICE: [u8; 32] = [0xA1; 32];
-	let (platform, host) = granted_pairing_host_with_contact(ALICE);
-	let handle = picked_contact(&host);
-
-	// The fixture serves no metadata for this chain, so assembly fails after the prompt.
-	let _ = futures::executor::block_on(
-		host.create_transaction(&CallContext::default(), transaction_naming(handle, vec![handle])),
-	);
-
-	assert_eq!(
-		platform
-			.create_transaction_reviews
-			.lock()
-			.expect("reviews mutex poisoned")
-			.len(),
-		1,
-		"naming a contact asks the user despite the grant"
-	);
-}
-
-#[test]
-fn the_confirmation_shows_the_account_not_the_handle() {
+fn a_declared_contact_is_signed_as_given() {
 	const ALICE: [u8; 32] = [0xA1; 32];
 	let platform =
 		Arc::new(StubPlatform { create_transaction_confirmed: true, ..StubPlatform::default() });
@@ -6540,11 +7777,24 @@ fn the_confirmation_shows_the_account_not_the_handle() {
 		Some(StubContactsPlatform::picking(ALICE)),
 		true,
 	);
+	cache_manifest(&platform, "other-product.dot", r#"{"myapp":["context"]}"#, 0);
 	let handle = picked_contact(&host);
+	assert_ne!(handle.bytes, ALICE, "the handle is not the account");
+	let call = transfer_naming(&handle.bytes);
 
-	let _ = futures::executor::block_on(
-		host.create_transaction(&CallContext::default(), transaction_naming(handle, vec![handle])),
-	);
+	// Another product's account, so the prompt shows the call. The fixture
+	// serves no metadata for this chain, so assembly fails after the prompt.
+	let _ = futures::executor::block_on(host.create_transaction(
+		&CallContext::default(),
+		ProductAccountTxPayload::V1(v01::ProductAccountTxPayload {
+			signer: account_id("other-product.dot", 0),
+			genesis_hash: [1; 32],
+			call_data: call.clone(),
+			extensions: vec![],
+			tx_ext_version: 0,
+			contacts: vec![handle],
+		}),
+	));
 
 	let reviews = platform
 		.create_transaction_reviews
@@ -6555,38 +7805,9 @@ fn the_confirmation_shows_the_account_not_the_handle() {
 	else {
 		panic!("one product transaction was reviewed, got {reviews:?}");
 	};
-	assert_eq!(reviewed.call_data, transfer_naming(&ALICE), "the review names the account",);
-}
-
-/// A handle the host can no longer resolve refuses the whole transaction. A
-/// removed contact and a forged handle look the same here, which is the only
-/// revocation this API has.
-#[test]
-fn a_transaction_naming_an_unresolvable_handle_is_refused() {
-	let (platform, host) = granted_pairing_host_with_contact([0xA1; 32]);
-	let stale = v01::ContactHandle { bytes: [0xEE; 32] };
-
-	let error = futures::executor::block_on(
-		host.create_transaction(&CallContext::default(), transaction_naming(stale, vec![stale])),
-	)
-	.expect_err("a handle naming nobody refuses the call");
-
-	assert!(
-		matches!(
-			error,
-			CallError::Domain(HostCreateTransactionError::V1(
-				v01::HostCreateTransactionError::UnknownContact
-			))
-		),
-		"refused as UnknownContact, got {error:?}",
-	);
-	assert!(
-		platform
-			.create_transaction_reviews
-			.lock()
-			.expect("create transaction review list mutex poisoned")
-			.is_empty(),
-		"nothing was shown for a call that could not be resolved",
+	assert_eq!(
+		reviewed.call_data, call,
+		"the call handed on to signing is the one the product built, handle bytes and all",
 	);
 }
 
@@ -6609,8 +7830,8 @@ fn a_transaction_for_a_chain_the_host_cannot_connect_to_is_unknown() {
 			.expect_err("the chain cannot be connected")
 	};
 
-	let v2 = create(HostCreateTransactionRequest::V2(payload.clone()));
-	let v1 = create(HostCreateTransactionRequest::V1(payload));
+	let v2 = create(ProductAccountTxPayload::V2(payload.clone()));
+	let v1 = create(ProductAccountTxPayload::V1(payload));
 
 	let CallError::Domain(HostCreateTransactionError::V2(
 		v02::HostCreateTransactionError::Unknown { reason },
@@ -6735,7 +7956,7 @@ fn a_broken_auto_signing_slot_fails_sign_raw_rather_than_prompting() {
 	let session = sso_session_info();
 	let platform = auto_signing_test_platform(&session, "auto-broken");
 	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	install_pairing_session(&host, session.clone());
 	request_auto_signing(&host, "auto-broken");
 
@@ -6752,7 +7973,7 @@ fn a_broken_auto_signing_slot_fails_sign_raw_rather_than_prompting() {
 	}
 
 	let restored =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	install_pairing_session(&restored, session);
 	let error = futures::executor::block_on(restored.sign_raw(
 		&CallContext::default(),
@@ -6763,13 +7984,11 @@ fn a_broken_auto_signing_slot_fails_sign_raw_rather_than_prompting() {
 	))
 	.unwrap_err();
 
-	assert!(
-		matches!(
-			&error,
-			CallError::Domain(HostSignRawError::V1(v01::HostSignPayloadError::Unknown {
-				reason
-			})) if reason == "AutoSigning capability is not for the current product subtree"
-		),
+	std::assert_matches!(
+		&error,
+		CallError::Domain(HostSignRawError::V1(v01::HostSignPayloadError::Unknown {
+			reason
+		})) if reason == "AutoSigning capability is not for the current product subtree",
 		"the broken capability is reported, not silently downgraded: {error:?}",
 	);
 	assert!(
@@ -6782,45 +8001,34 @@ fn a_broken_auto_signing_slot_fails_sign_raw_rather_than_prompting() {
 	);
 }
 
+/// The deprecated API's signatures are not domain-separated from transaction
+/// signatures, so the kept key never makes one. The paired host does not ask
+/// for the product's own account, and the phone reviews the request.
 #[test]
-fn an_unwatermarked_sign_raw_still_prompts_under_a_grant() {
+fn an_unwatermarked_sign_raw_under_a_grant_goes_to_the_phone() {
 	let (platform, host) = granted_pairing_host();
+	let cx = CallContext::default();
 
 	#[allow(deprecated)]
-	let error = futures::executor::block_on(host.sign_raw_unwatermarked_deprecated(
-		&CallContext::default(),
+	let call = host.sign_raw_unwatermarked_deprecated(
+		&cx,
 		HostSignRawRequest::V1(v01::HostSignRawRequest {
 			account: account_id("myapp.dot", 0),
 			payload: v01::RawPayload::Bytes { bytes: b"hello world".to_vec() },
 		}),
-	))
-	.expect_err("the stub declines the confirmation");
-
-	assert!(matches!(
-		error,
-		CallError::Domain(HostSignRawError::V1(v01::HostSignPayloadError::Rejected))
-	));
-	assert_eq!(
-		platform
-			.sign_raw_reviews
-			.lock()
-			.expect("raw signing review list mutex poisoned")
-			.len(),
-		1,
-		"the deprecated API prompts whatever the capability says",
 	);
+
+	assert!(call.now_or_never().is_none(), "the kept key does not sign it");
+	assert_eq!(platform.sign_raw_reviews.lock().unwrap().len(), 0);
 }
 
 #[test]
 fn auto_signing_allocation_persists_and_serves_vrf_without_sso() {
 	let session = sso_session_info();
-	let root =
-		crate::host_logic::product_account::derive_root_keypair_from_entropy(&[0xAB; 16]).unwrap();
-	let subtree = crate::host_logic::product_account::derive_product_subtree_keypair(
-		&root,
-		&ProductId::for_test("myapp.dot"),
-	)
-	.unwrap();
+	let entropy = RootEntropy::new([0xAB; 16]);
+	let subtree = entropy
+		.derive_product_subtree_keypair(&ProductId::for_test("myapp.dot"))
+		.unwrap();
 	let product_root_private_key = subtree.secret.to_bytes();
 	let platform = Arc::new(StubPlatform {
         resource_allocation_confirmed: true,
@@ -6836,11 +8044,9 @@ fn auto_signing_allocation_persists_and_serves_vrf_without_sso() {
                                 crate::host_internal::sso_messages::SsoAllocatedResource::AutoSigning {
                                     product_root_private_key,
                                     ring_vrf_domain_entropy:
-                                        crate::host_logic::product_account::derive_ring_vrf_domain_entropy(
-                                            &[0xAB; 16],
-                                            &ProductId::for_test("myapp.dot"),
-                                        )
-                                        .unwrap(),
+                                        entropy
+                                            .derive_ring_vrf_domain_entropy(&ProductId::for_test("myapp.dot"))
+                                            .unwrap(),
                                 },
                             ),
                         ]),
@@ -6851,7 +8057,7 @@ fn auto_signing_allocation_persists_and_serves_vrf_without_sso() {
         ..Default::default()
     });
 	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	install_pairing_session(&host, session.clone());
 	let allocation =
 		HostRequestResourceAllocationRequest::V1(v01::HostRequestResourceAllocationRequest {
@@ -6865,7 +8071,7 @@ fn auto_signing_allocation_persists_and_serves_vrf_without_sso() {
 	.expect("AutoSigning allocation succeeds");
 
 	let restored =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	restored.test_session_state().set_session(session);
 	let request = v01::HostAccountSignVrfRequest {
 		account: account_id("myapp.dot", 0),
@@ -6885,12 +8091,9 @@ fn auto_signing_allocation_persists_and_serves_vrf_without_sso() {
 			.is_empty()
 	);
 
-	let keypair = crate::host_logic::product_account::derive_product_keypair(
-		&root,
-		&ProductId::for_test("myapp.dot"),
-		index_bytes(0),
-	)
-	.unwrap();
+	let keypair = entropy
+		.derive_product_keypair(&ProductId::for_test("myapp.dot"), index_bytes(0))
+		.unwrap();
 	let mut transcript = merlin::Transcript::new(b"ctx");
 	transcript.append_message(b"round", &[7]);
 	let pre_output = schnorrkel::vrf::VRFPreOut::from_bytes(&signature.pre_output).unwrap();
@@ -6906,7 +8109,7 @@ fn ring_vrf_sign_reports_not_connected_before_foreign_key_policy() {
 	let host = ProductRuntimeHost::new(
 		Arc::new(StubPlatform::default()),
 		runtime_config("myapp.dot"),
-		test_spawner(),
+		Spawner::for_test(),
 	);
 	let request = HostAccountRingVrfSignRequest::V1(v01::HostAccountRingVrfSignRequest {
 		key_handle: account_id("other.dot", 0),
@@ -6916,12 +8119,12 @@ fn ring_vrf_sign_reports_not_connected_before_foreign_key_policy() {
 	let error = futures::executor::block_on(host.ring_vrf_sign(&CallContext::default(), request))
 		.unwrap_err();
 
-	assert!(matches!(
+	std::assert_matches!(
 		error,
 		CallError::Domain(HostAccountRingVrfSignError::V1(
 			v01::HostAccountRingVrfSignError::NotConnected
 		))
-	));
+	);
 }
 
 #[test]
@@ -6929,7 +8132,7 @@ fn auto_signing_rejects_persisted_key_for_unexpected_product_subtree() {
 	let session = sso_session_info();
 	let platform = auto_signing_test_platform(&session, "auto-tamper");
 	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	install_pairing_session(&host, session.clone());
 	request_auto_signing(&host, "auto-tamper");
 
@@ -6946,19 +8149,19 @@ fn auto_signing_rejects_persisted_key_for_unexpected_product_subtree() {
 	}
 
 	let restored =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	install_pairing_session(&restored, session);
 	let err = futures::executor::block_on(
 		restored.sign_vrf(&CallContext::default(), auto_signing_vrf_request()),
 	)
 	.unwrap_err();
 
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostAccountSignVrfError::V1(
 			v01::HostAccountSignVrfError::Unknown { reason }
 		)) if reason == "AutoSigning capability is not for the current product subtree"
-	));
+	);
 	assert!(
 		!platform
 			.local_storage
@@ -6971,13 +8174,9 @@ fn auto_signing_rejects_persisted_key_for_unexpected_product_subtree() {
 #[test]
 fn auto_signing_rejects_and_erases_legacy_unscoped_secret() {
 	let session = sso_session_info();
-	let root =
-		crate::host_logic::product_account::derive_root_keypair_from_entropy(&[0xAB; 16]).unwrap();
-	let subtree = crate::host_logic::product_account::derive_product_subtree_keypair(
-		&root,
-		&ProductId::for_test("myapp.dot"),
-	)
-	.unwrap();
+	let subtree = RootEntropy::new([0xAB; 16])
+		.derive_product_subtree_keypair(&ProductId::for_test("myapp.dot"))
+		.unwrap();
 	let platform = Arc::new(StubPlatform::default());
 	let legacy_key =
 		CoreStorageKey::AutoSigningKey { product_id: ProductId::for_test("myapp.dot") };
@@ -6987,7 +8186,7 @@ fn auto_signing_rejects_and_erases_legacy_unscoped_secret() {
 		.expect("local storage mutex poisoned")
 		.insert(core_storage_test_key(legacy_key.clone()), subtree.secret.to_bytes().to_vec());
 	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	install_pairing_session(&host, session);
 
 	let err = futures::executor::block_on(
@@ -6995,12 +8194,12 @@ fn auto_signing_rejects_and_erases_legacy_unscoped_secret() {
 	)
 	.unwrap_err();
 
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostAccountSignVrfError::V1(
 			v01::HostAccountSignVrfError::Unknown { reason }
 		)) if reason == "legacy unscoped AutoSigning capability was rejected"
-	));
+	);
 	assert!(
 		!platform
 			.local_storage
@@ -7014,7 +8213,7 @@ fn auto_signing_rejects_and_erases_legacy_unscoped_secret() {
 fn external_session_activation_is_memory_only_and_rejects_trailing_bytes() {
 	let platform = Arc::new(StubPlatform::default());
 	let (host, pairing_host) =
-		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), test_spawner());
+		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), Spawner::for_test());
 	let session = sso_session_info();
 	let blob = crate::host_logic::session::encode_persisted_session(&session);
 
@@ -7053,7 +8252,7 @@ fn external_session_activation_is_memory_only_and_rejects_trailing_bytes() {
 fn external_session_activation_reports_its_outcome_when_the_blob_is_corrupt() {
 	let platform = Arc::new(StubPlatform::default());
 	let (_host, pairing_host) =
-		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), test_spawner());
+		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), Spawner::for_test());
 
 	futures::executor::block_on(pairing_host.session().activate_external_session(&[0xff]))
 		.expect_err("invalid bytes are rejected");
@@ -7072,7 +8271,7 @@ fn external_session_activation_reports_its_outcome_when_the_blob_is_corrupt() {
 fn resetting_session_state_reports_its_outcome_when_nothing_was_active() {
 	let platform = Arc::new(StubPlatform::default());
 	let (_host, pairing_host) =
-		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), test_spawner());
+		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), Spawner::for_test());
 
 	futures::executor::block_on(pairing_host.session().reset_session_state());
 
@@ -7101,7 +8300,7 @@ fn a_paired_disconnect_forgets_allow_once() {
 		..Default::default()
 	});
 	let (host, pairing) =
-		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), test_spawner());
+		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), Spawner::for_test());
 	let sso = pairing.session().clone();
 	let get_other_account = || {
 		let session = sso_session_info();
@@ -7127,7 +8326,7 @@ fn a_paired_disconnect_forgets_allow_once() {
 fn external_session_activation_replaces_and_fences_the_previous_session() {
 	let (host, pairing_host) = ProductRuntimeHost::new_compat_with_pairing(
 		Arc::new(StubPlatform::default()),
-		test_spawner(),
+		Spawner::for_test(),
 	);
 	let first = sso_session_info();
 	let mut replacement = first.clone();
@@ -7153,11 +8352,11 @@ fn external_session_activation_replaces_and_fences_the_previous_session() {
 fn stored_session_activation_resolves_after_connected_installation() {
 	let stored = sso_session_info();
 	let platform = Arc::new(StubPlatform {
-		session_blob: Some(crate::host_logic::session::encode_persisted_session(&stored)),
+		session_blob: Some(encode_persisted_session(&stored)),
 		..Default::default()
 	});
 	let (host, pairing_host) =
-		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), test_spawner());
+		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), Spawner::for_test());
 
 	futures::executor::block_on(pairing_host.session().activate_stored_session())
 		.expect("valid stored session activates");
@@ -7165,7 +8364,7 @@ fn stored_session_activation_resolves_after_connected_installation() {
 	assert_eq!(host.test_session_state().current(), Some(stored.clone()));
 	assert_eq!(
 		*platform.auth_states.lock().expect("auth state list mutex poisoned"),
-		vec![AuthState::Connected(Box::new(connected_session_ui_info(&stored)))]
+		vec![AuthState::Connected(Box::new(SsoRequestService::session_ui_info(&stored)))]
 	);
 }
 
@@ -7178,7 +8377,7 @@ fn stored_session_activation_rejects_invalid_blob_and_disconnects() {
 		..Default::default()
 	});
 	let (host, pairing_host) =
-		ProductRuntimeHost::new_compat_with_pairing(platform, test_spawner());
+		ProductRuntimeHost::new_compat_with_pairing(platform, Spawner::for_test());
 	install_pairing_session(&host, sso_session_info());
 
 	let error = futures::executor::block_on(pairing_host.session().activate_stored_session())
@@ -7189,43 +8388,57 @@ fn stored_session_activation_rejects_invalid_blob_and_disconnects() {
 	assert_eq!(*session_clears.lock().expect("session clear counter mutex poisoned"), 1);
 }
 
-/// An untagged blob restores and the slot is rewritten in the written form, so
-/// a host upgrades its stored session by activating once rather than by pairing
-/// again. `SessionInfo::encode` is the untagged eight-field layout; the canary in
-/// `host_logic::session` is what keeps that true.
+/// An untagged blob restores, and the lookup that follows rewrites the slot in
+/// the written form, so a host upgrades its stored session by activating once
+/// rather than by pairing again. `SessionInfo::encode` is the untagged
+/// eight-field layout; the canary in `host_logic::session` is what keeps that
+/// true.
 #[test]
-fn activating_an_untagged_stored_session_restores_it_and_rewrites_the_slot() {
-	let stored = sso_session_info();
+fn an_untagged_stored_session_restores_and_is_rewritten_once_its_usernames_are_read() {
+	let stored = SessionInfo {
+		identity_account_id: Some(DOTNS_NAMED_ACCOUNT),
+		lite_username: None,
+		full_username: None,
+		..sso_session_info()
+	};
 	let untagged = stored.encode();
-	let platform =
-		Arc::new(StubPlatform { session_blob: Some(untagged.clone()), ..Default::default() });
+	assert_ne!(
+		untagged,
+		encode_persisted_session(&stored),
+		"the fixture must not already be in the written form, or this proves nothing"
+	);
+	let platform = Arc::new(StubPlatform {
+		session_blob: Some(untagged),
+		rpc_responder: Some(dotns_usernames_responder()),
+		..Default::default()
+	});
 	let (host, pairing_host) =
-		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), test_spawner());
+		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), Spawner::for_test());
 
 	futures::executor::block_on(pairing_host.session().activate_stored_session())
 		.expect("an untagged stored session activates");
 
-	assert_eq!(host.test_session_state().current(), Some(stored.clone()));
-	let written = crate::host_logic::session::encode_persisted_session(&stored);
-	assert_ne!(
-		untagged, written,
-		"the fixture must not already be in the written form, or this proves nothing"
+	let named = SessionInfo {
+		lite_username: Some("alice.01".to_string()),
+		full_username: Some("myproject".to_string()),
+		..stored
+	};
+	let written = encode_persisted_session(&named);
+	let rewritten = || {
+		let writes = platform.session_writes.lock().expect("session write list mutex poisoned");
+		writes.last() == Some(&written)
+	};
+	wait_until(
+		rewritten,
+		"the slot still holds the untagged blob, so it is re-read on every start",
 	);
-	assert_eq!(
-		platform
-			.session_writes
-			.lock()
-			.expect("session write list mutex poisoned")
-			.last(),
-		Some(&written),
-		"the slot still holds the untagged blob, so it would be re-read on every start"
-	);
+	assert_eq!(host.test_session_state().current(), Some(named));
 }
 
 #[test]
 fn disconnect_submits_disconnected_message_best_effort() {
 	let platform = Arc::new(StubPlatform::default());
-	let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
 	let session = sso_session_info();
 	install_pairing_session(&host, session.clone());
 
@@ -7235,14 +8448,14 @@ fn disconnect_submits_disconnected_message_best_effort() {
 	assert_eq!(*platform.session_clears.lock().expect("session clear counter mutex poisoned"), 1);
 	let message = submitted_remote_message(&platform, &session);
 	assert_eq!(message.message_id.len(), 8, "opaque nanoid message id");
-	assert!(matches!(message.data, RemoteMessageData::V1(v1::RemoteMessage::Disconnected)));
+	std::assert_matches!(message.data, RemoteMessageData::V1(v1::RemoteMessage::Disconnected));
 }
 
 #[test]
 fn pairing_logout_clears_session_and_bootstrap_identity() {
 	let platform = Arc::new(StubPlatform::default());
 	let (host, pairing_host) =
-		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), test_spawner());
+		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), Spawner::for_test());
 	install_pairing_session(&host, sso_session_info());
 	{
 		let mut storage = platform.local_storage.lock().expect("local storage mutex poisoned");
@@ -7267,7 +8480,7 @@ fn pairing_logout_clears_session_and_bootstrap_identity() {
 #[test]
 fn disconnect_clears_session_store_and_broadcasts_disconnected() {
 	let platform = Arc::new(StubPlatform::default());
-	let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
 	install_pairing_session(&host, sso_session_info());
 	platform
 		.local_storage
@@ -7309,7 +8522,7 @@ fn disconnect_clears_session_store_and_broadcasts_disconnected() {
 #[test]
 fn disconnect_tolerates_repeated_logout_when_already_disconnected() {
 	let platform = Arc::new(StubPlatform::default());
-	let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
 
 	futures::executor::block_on(host.disconnect());
 	futures::executor::block_on(host.disconnect());
@@ -7321,7 +8534,7 @@ fn disconnect_tolerates_repeated_logout_when_already_disconnected() {
 
 #[test]
 fn permissions_grants_and_caches() {
-	let host = ProductRuntimeHost::new_compat(stub_platform(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(stub_platform(), Spawner::for_test());
 	let cx = CallContext::default();
 	let request = HostDevicePermissionRequest::V1(v01::HostDevicePermissionRequest::Camera);
 	let response =
@@ -7332,7 +8545,7 @@ fn permissions_grants_and_caches() {
 
 #[test]
 fn feature_supported_encodes_response_to_known_bytes() {
-	let host = ProductRuntimeHost::new_compat(stub_platform(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(stub_platform(), Spawner::for_test());
 	let cx = CallContext::default();
 	let request = HostFeatureSupportedRequest::V1(v01::HostFeatureSupportedRequest::Chain {
 		genesis_hash: vec![0u8; 32],
@@ -7343,85 +8556,14 @@ fn feature_supported_encodes_response_to_known_bytes() {
 }
 
 mod nft_purse;
+mod product_call;
 mod signing;
 
-#[test]
-fn the_pairing_authority_refuses_a_foreign_ring_vrf_key_without_a_grant() {
-	let (host_config, product) = runtime_config("dim2.dot");
-	let platform: Arc<dyn Platform> = stub_platform();
-	let services = RuntimeServices::new(
-		platform.clone(),
-		host_config.host.host_info.clone(),
-		host_config.people_chain_genesis_hash,
-		host_config.bulletin_chain_genesis_hash,
-		host_config.asset_hub_chain_genesis_hash,
-		test_spawner(),
-	);
-	let pairing_host = PairingHost::new(services.clone(), host_config);
-	let adapters = crate::host_core::ConnectionAdapters::from_services(&services);
-	let host = ProductRuntimeHost::from_services(
-		services,
-		adapters,
-		pairing_host.clone(),
-		pairing_host.session().clone(),
-		product,
-	);
-	install_pairing_session(&host, session_info());
-	let session = pairing_host.current_session().expect("the pairing host has an active session");
-
-	let proof = futures::executor::block_on(ProductAuthority::create_proof(
-		&*pairing_host,
-		&CallContext::default(),
-		&session,
-		crate::host_internal::sso_messages::ProductRequest {
-			calling_product_id: ProductId::for_test("dim2.dot"),
-			payload: v01::HostAccountCreateProofRequest {
-				key_handle: v01::ProductAccountId {
-					dot_ns_identifier: ProductId::for_test("peopl.dot"),
-					derivation_index: v01::DerivationIndex::Index(0),
-				},
-				context: v01::ProductProofContext {
-					product_id: ProductId::for_test("dim2.dot"),
-					suffix: v01::DerivationIndex::Index(0),
-				},
-				ring_location: ring_location_fixture(),
-				message: b"prove me".to_vec(),
-			},
-		},
-	));
-	assert_eq!(
-		proof.err(),
-		Some(RingVrfError::NotAllowlisted),
-		"the pairing authority must refuse a foreign key that no manifest granted"
-	);
-
-	let signed = futures::executor::block_on(ProductAuthority::ring_vrf_sign(
-		&*pairing_host,
-		&CallContext::default(),
-		&session,
-		crate::host_internal::sso_messages::ProductRequest {
-			calling_product_id: ProductId::for_test("dim2.dot"),
-			payload: v01::HostAccountRingVrfSignRequest {
-				key_handle: v01::ProductAccountId {
-					dot_ns_identifier: ProductId::for_test("peopl.dot"),
-					derivation_index: v01::DerivationIndex::Index(0),
-				},
-				message: b"sign me".to_vec(),
-			},
-		},
-	));
-	assert_eq!(
-		signed.err(),
-		Some(RingVrfError::NotAllowlisted),
-		"and the same on the signing method, which arrives through the same door"
-	);
-}
-
-/// The pairing authority holds a grantee's proof context to the same rule as
-/// the signing authority: a third product's context needs that product's own
+/// A pairing host's `HostAccounts` holds a grantee's proof context to the same
+/// rule as a signing host: a third product's context needs that product's own
 /// `context` grant.
 ///
-/// Driven at the authority, as `sso_responder` would. The admitted case is
+/// Driven at the pairing host's `HostAccounts`. The admitted case is
 /// asserted as "not refused by the gate", since the stub has no AutoSigning key
 /// or ring to finish the proof with; what it pins is that the context guard
 /// let it through.
@@ -7436,44 +8578,41 @@ fn the_pairing_authority_admits_a_context_only_its_product_granted() {
 		let services = RuntimeServices::new(
 			platform.clone(),
 			host_config.host.host_info.clone(),
-			host_config.people_chain_genesis_hash,
-			host_config.bulletin_chain_genesis_hash,
-			host_config.asset_hub_chain_genesis_hash,
-			test_spawner(),
+			host_config.stack.clone(),
+			Spawner::for_test(),
 		);
 		let pairing_host = PairingHost::new(services.clone(), host_config);
 		let adapters = crate::host_core::ConnectionAdapters::from_services(&services);
 		let host = ProductRuntimeHost::from_services(
 			services,
 			adapters,
-			pairing_host.clone(),
+			pairing_host.accounts().clone(),
 			pairing_host.session().clone(),
 			product,
 		);
 		install_pairing_session(&host, session_info());
-		let session =
-			pairing_host.current_session().expect("the pairing host has an active session");
+		let session = pairing_host
+			.accounts()
+			.current_session()
+			.expect("the pairing host has an active session");
 		let mut cx = CallContext::default();
 		cx.set_timeout(Duration::from_millis(200));
-		futures::executor::block_on(ProductAuthority::create_proof(
-			&*pairing_host,
-			&cx,
+		futures::executor::block_on(pairing_host.accounts().create_proof(
 			&session,
-			crate::host_internal::sso_messages::ProductRequest {
-				calling_product_id: ProductId::for_test("dim2next.dot"),
-				payload: v01::HostAccountCreateProofRequest {
-					key_handle: v01::ProductAccountId {
-						dot_ns_identifier: ProductId::for_test("peopl.dot"),
-						derivation_index: v01::DerivationIndex::Index(0),
-					},
-					context: v01::ProductProofContext {
-						product_id: ProductId::for_test("dim2.dot"),
-						suffix: v01::DerivationIndex::Index(0),
-					},
-					ring_location: ring_location_fixture(),
-					message: b"prove me".to_vec(),
+			&cx,
+			&ProductContext::new(ProductId::for_test("dim2next.dot")),
+			served(v01::HostAccountCreateProofRequest {
+				key_handle: v01::ProductAccountId {
+					dot_ns_identifier: ProductId::for_test("peopl.dot"),
+					derivation_index: v01::DerivationIndex::Index(0),
 				},
-			},
+				context: v01::ProductProofContext {
+					product_id: ProductId::for_test("dim2.dot"),
+					suffix: v01::DerivationIndex::Index(0),
+				},
+				ring_location: ring_location_fixture(),
+				message: b"prove me".to_vec(),
+			}),
 		))
 	};
 
@@ -7501,23 +8640,11 @@ fn the_pairing_authority_admits_a_context_only_its_product_granted() {
 #[test]
 fn a_grant_lookup_obeys_the_callers_deadline() {
 	let (host_config, product) = runtime_config("dim2.dot");
-	let platform: Arc<dyn Platform> = stub_platform();
-	let services = RuntimeServices::new(
-		platform.clone(),
-		host_config.host.host_info.clone(),
-		host_config.people_chain_genesis_hash,
-		host_config.bulletin_chain_genesis_hash,
-		host_config.asset_hub_chain_genesis_hash,
-		test_spawner(),
-	);
-	let pairing_host = PairingHost::new(services.clone(), host_config);
-	let adapters = crate::host_core::ConnectionAdapters::from_services(&services);
-	let host = ProductRuntimeHost::from_services(
-		services,
-		adapters,
-		pairing_host.clone(),
-		pairing_host.session().clone(),
+	let (host, _pairing_host) = ProductRuntimeHost::new_pairing_for_tests(
+		stub_platform(),
+		host_config,
 		product,
+		Spawner::for_test(),
 	);
 	install_pairing_session(&host, session_info());
 
@@ -7535,13 +8662,11 @@ fn a_grant_lookup_obeys_the_callers_deadline() {
 	// answers `NotAllowlisted` at once, so the error tag alone would tell a
 	// caller which targets this device has resolved before, which is the
 	// enumeration the denial read was moved after the manifest to prevent.
-	assert!(
-		matches!(
-			result.as_ref().err(),
-			Some(CallError::Domain(HostAccountCreateProofError::V1(
-				v01::HostAccountCreateProofError::NotAllowlisted
-			)))
-		),
+	std::assert_matches!(
+		result.as_ref().err(),
+		Some(CallError::Domain(HostAccountCreateProofError::V1(
+			v01::HostAccountCreateProofError::NotAllowlisted
+		))),
 		"a lookup that runs out of time must answer the uniform refusal, got {:?}",
 		result.as_ref().err()
 	);
@@ -7552,14 +8677,18 @@ fn a_grant_lookup_obeys_the_callers_deadline() {
 	);
 }
 
-/// A proof or signature the runtime frontend refuses reaches the host log.
+/// A proof or signature the host accounts refuse reaches the host log.
 ///
-/// A local product call meets the manifest check here first, and a call it
-/// refuses never reaches the authority, so the authority cannot be the one to
-/// say why.
+/// A local product call meets the manifest check there first, and a call it
+/// refuses never reaches the account holder, so the holder cannot be the one
+/// to say why.
 #[test]
-fn a_frontend_refusal_tells_the_host_what_it_judged_by() {
-	let host = dim2_with_a_pairing_session(stub_platform(), [0; 32]);
+fn a_manifest_refusal_tells_the_host_what_it_judged_by() {
+	let platform = Arc::new(StubPlatform {
+		chain_connect_error: Some("fixture serves no chain"),
+		..StubPlatform::default()
+	});
+	let host = dim2_with_a_pairing_session(platform);
 	let cx = CallContext::default();
 	let mut refusals = None;
 	let lines = crate::logging::testing::host_sink_lines(|| {
@@ -7574,7 +8703,17 @@ fn a_frontend_refusal_tells_the_host_what_it_judged_by() {
 			.err(),
 		));
 	});
-	let line = frontend_refusal_line("manifest unavailable", "no Asset Hub");
+	let reason = r#"Asset Hub connection: legacy_connection: remote_chain_connect: Host { reason: "fixture serves no chain" }"#;
+	let lookup_failed = format!(
+		"truapi.tracing.warn truapi::runtime::product_manifest: root manifest lookup failed \
+		 {{target=peopl.dot, reason={reason}}}"
+	);
+	let lookup_unopened = format!(
+		"truapi.tracing.warn truapi::dotns: the dotNS lookup could not open at a best Asset Hub \
+		 block; every grant behind it is refused {{reason={reason}}}"
+	);
+	let refusal =
+		manifest_refusal_line("manifest unavailable", &format!("dotNS lookup failed: {reason}"));
 	assert_eq!(
 		(refusals, lines),
 		(
@@ -7586,20 +8725,27 @@ fn a_frontend_refusal_tells_the_host_what_it_judged_by() {
 					v01::HostAccountRingVrfSignError::NotAllowlisted
 				))),
 			)),
-			vec![line.clone(), line],
+			vec![
+				lookup_unopened.clone(),
+				lookup_failed.clone(),
+				refusal.clone(),
+				lookup_unopened,
+				lookup_failed,
+				refusal
+			],
 		)
 	);
 }
 
-/// A frontend lookup cut short by the deadline of the call is a refusal the
+/// A manifest lookup cut short by the deadline of the call is a refusal the
 /// host hears about. One the product withdrew is not, since nobody waits for
 /// its answer.
 #[test]
-fn a_frontend_lookup_past_its_deadline_tells_the_host_it_timed_out() {
+fn a_manifest_lookup_past_its_deadline_tells_the_host_it_timed_out() {
 	let proof_and_signature_lines = |cx: CallContext| {
 		let platform =
 			Arc::new(StubPlatform { chain_connect_pending: true, ..StubPlatform::default() });
-		let host = dim2_with_a_pairing_session(platform, [0xcc; 32]);
+		let host = dim2_with_a_pairing_session(platform);
 		crate::logging::testing::host_sink_lines(|| {
 			let _ = futures::executor::block_on(
 				host.create_account_proof(&cx, create_proof_request("peopl.dot")),
@@ -7616,22 +8762,21 @@ fn a_frontend_lookup_past_its_deadline_tells_the_host_it_timed_out() {
 	let gave_up = "truapi.tracing.warn truapi::runtime::product_manifest: manifest resolution \
 	               gave up {ceiling_secs=0}"
 		.to_string();
-	let refusal = frontend_refusal_line("manifest unavailable", "dotNS lookup timed out");
+	let refusal = manifest_refusal_line("manifest unavailable", "dotNS lookup timed out");
 	assert_eq!(
 		(proof_and_signature_lines(timed_out), proof_and_signature_lines(withdrawn)),
 		(vec![gave_up.clone(), refusal.clone(), gave_up, refusal], Vec::new())
 	);
 }
 
-/// A call the frontend admits and the authority refuses is warned once, by
-/// the authority.
+/// A call the key check admits and the context check refuses is warned once.
 #[test]
-fn a_refusal_past_the_frontend_is_warned_once() {
+fn a_refusal_past_the_key_check_is_warned_once() {
 	let platform = stub_platform();
 	cache_manifest(&platform, "peopl.dot", r#"{"dim2":["context"]}"#, 0);
-	let host = dim2_with_a_pairing_session(platform, [0; 32]);
+	let host = dim2_with_a_pairing_session(platform);
 	let HostAccountCreateProofRequest::V1(mut request) = create_proof_request("peopl.dot");
-	request.context.product_id = ProductId::for_test("dim2.paseo");
+	request.context.product_id = ProductId::for_test("localhost:3000");
 	let lines = crate::logging::testing::host_sink_lines(|| {
 		let _ = futures::executor::block_on(host.create_account_proof(
 			&CallContext::default(),
@@ -7643,32 +8788,28 @@ fn a_refusal_past_the_frontend_is_warned_once() {
 		vec![
 			"truapi.tracing.warn truapi::runtime::product_manifest: ring-VRF access refused \
 			 {because=context on another network, entry=dim2, caller=dim2.dot, \
-			 owner=peopl.dot, context=dim2.paseo, scopes=None}"
+			 owner=peopl.dot, context=localhost:3000, scopes=None}"
 		]
 	);
 }
 
-/// `dim2.dot` with a live pairing session, resolving manifests against
-/// `asset_hub_chain_genesis_hash`.
+/// `dim2.dot` with a live pairing session.
 fn dim2_with_a_pairing_session(
 	platform: Arc<StubPlatform>,
-	asset_hub_chain_genesis_hash: [u8; 32],
-) -> ProductRuntimeHost {
+) -> ProductRuntimeHost<RemoteAccountHolder> {
 	let (host_config, product) = runtime_config("dim2.dot");
 	let services = RuntimeServices::new(
 		platform,
 		host_config.host.host_info.clone(),
-		host_config.people_chain_genesis_hash,
-		host_config.bulletin_chain_genesis_hash,
-		asset_hub_chain_genesis_hash,
-		test_spawner(),
+		host_config.stack.clone(),
+		Spawner::for_test(),
 	);
 	let pairing_host = PairingHost::new(services.clone(), host_config);
 	let adapters = crate::host_core::ConnectionAdapters::from_services(&services);
 	let host = ProductRuntimeHost::from_services(
 		services,
 		adapters,
-		pairing_host.clone(),
+		pairing_host.accounts().clone(),
 		pairing_host.session().clone(),
 		product,
 	);
@@ -7687,9 +8828,9 @@ fn ring_vrf_sign_request(product_id: &str) -> HostAccountRingVrfSignRequest {
 	})
 }
 
-/// The host log line of the frontend of `dim2.dot` refusing the key of
+/// The host log line of the host accounts of `dim2.dot` refusing the key of
 /// `peopl.dot` with no manifest read.
-fn frontend_refusal_line(because: &str, source: &str) -> String {
+fn manifest_refusal_line(because: &str, source: &str) -> String {
 	format!(
 		"truapi.tracing.warn truapi::runtime::product_manifest: ring-VRF access refused \
 		 {{because={because}, entry=dim2, caller=dim2.dot, owner=peopl.dot, source={source}, \
@@ -7710,7 +8851,7 @@ fn subnames_of_one_product_share_one_cached_manifest() {
 	let platform = stub_platform();
 	cache_manifest(&platform, "peopl.dot", r#"{"unknown":["storage"]}"#, 0);
 	seed_owner_value(&platform, "peopl.dot");
-	let host = ProductRuntimeHost::new_compat(platform, test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform, Spawner::for_test());
 
 	// Seeded once under `peopl.dot`; every executable beneath it reads it.
 	for spelling in ["peopl.dot", "app.peopl.dot", "worker.peopl.dot"] {
@@ -7743,8 +8884,8 @@ fn an_internal_cancellation_never_becomes_the_cancelled_variant() {
 	use truapi::CancellationReason;
 
 	fn assert_domain<E: core::fmt::Debug>(mapper: &str, reason: &str, err: CallError<E>) {
-		assert!(
-			matches!(err, CallError::Domain(_)),
+		std::assert_matches!(
+			err, CallError::Domain(_),
 			"{mapper} must report an internal cancellation ({reason}) through its own \
              domain error, got {err:?}"
 		);
@@ -7829,7 +8970,7 @@ impl crate::platform::ScannerPlatform for StubScannerPlatform {
 			.push((product.product_id.to_string(), request.clone()));
 		if self.park {
 			let _abandoned = SetOnDrop(self.abandoned.clone());
-			futures::future::pending::<()>().await;
+			core::future::pending::<()>().await;
 		}
 		Ok(self.answer.clone())
 	}
@@ -7837,7 +8978,9 @@ impl crate::platform::ScannerPlatform for StubScannerPlatform {
 
 /// A runtime for `greenmarket.dot` with no session, and `scanner` installed
 /// when given.
-fn scanner_host(scanner: Option<Arc<StubScannerPlatform>>) -> ProductRuntimeHost {
+fn scanner_host(
+	scanner: Option<Arc<StubScannerPlatform>>,
+) -> ProductRuntimeHost<RemoteAccountHolder> {
 	scanner_host_for(ExecutableKind::App, scanner)
 }
 
@@ -7845,17 +8988,14 @@ fn scanner_host(scanner: Option<Arc<StubScannerPlatform>>) -> ProductRuntimeHost
 fn scanner_host_for(
 	kind: ExecutableKind,
 	scanner: Option<Arc<StubScannerPlatform>>,
-) -> ProductRuntimeHost {
+) -> ProductRuntimeHost<RemoteAccountHolder> {
 	let (host_config, mut product) = runtime_config("greenmarket.dot");
 	product.execution_kind = kind;
-	let services = RuntimeServices::with_chat_platform(
+	let services = RuntimeServices::new(
 		stub_platform() as Arc<dyn Platform>,
 		host_config.host.host_info.clone(),
-		host_config.people_chain_genesis_hash,
-		host_config.bulletin_chain_genesis_hash,
-		host_config.asset_hub_chain_genesis_hash,
-		test_spawner(),
-		None,
+		host_config.stack.clone(),
+		Spawner::for_test(),
 	);
 	if let Some(scanner) = scanner {
 		services.install_scanner_platform(scanner);
@@ -7865,7 +9005,7 @@ fn scanner_host_for(
 	ProductRuntimeHost::from_services(
 		services,
 		adapters,
-		pairing_host.clone(),
+		pairing_host.accounts().clone(),
 		pairing_host.session().clone(),
 		product,
 	)
@@ -7891,7 +9031,7 @@ fn unwrap_scan(
 }
 
 fn scan(
-	host: &ProductRuntimeHost,
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
 ) -> Result<v01::ScanOutcome, CallError<v01::HostScannerScanError>> {
 	unwrap_scan(futures::executor::block_on(Scanner::scan(
 		host,
@@ -7934,6 +9074,90 @@ fn a_worker_scans_only_shortly_after_the_user_taps_its_card() {
 	assert_eq!(scan(&host), Ok(v01::ScanOutcome::Dismissed));
 }
 
+/// A product connection that ends leaves the failures reported after it for
+/// the execution's next connection, as it leaves the user's taps.
+#[test]
+fn a_detached_connection_leaves_later_failures_for_the_next_one() {
+	let host = scanner_host_for(ExecutableKind::Worker, None);
+	let failures = &host.connection.renderer_failures;
+	let _first = failures.subscribe::<truapi::latest::GenericError>(host.connection.core_instance);
+	let failure = truapi::latest::HostRendererFailureSubscribeItem {
+		context: truapi::latest::RenderContext::PocketCard { card_id: "card".into() },
+		node: 0,
+		material: None,
+		reason: truapi::latest::MaterialFailure::NotFound,
+	};
+
+	host.connection.detach_renderer();
+	failures.publish(failure.clone()).unwrap();
+	let mut second = failures.subscribe::<truapi::latest::GenericError>(host.connection.core_instance);
+
+	let delivered = crate::test_support::next(&mut second).expect("a failure").unwrap();
+	assert_eq!(delivered, failure);
+}
+
+#[test]
+fn a_product_that_draws_no_bodies_hears_no_renderer_actions_or_failures() {
+	// Only a Worker draws bodies, so only a Worker hears the presses on them and
+	// the materials that fell back in them. Any other product reads why.
+	let app = scanner_host_for(ExecutableKind::App, None);
+	let mut actions = futures::executor::block_on(truapi::api::Renderer::action_subscribe(
+		&app,
+		&CallContext::default(),
+		truapi::versioned::renderer::HostRendererActionSubscribeRequest::V1,
+	));
+	let mut failures = futures::executor::block_on(truapi::api::Renderer::failure_subscribe(
+		&app,
+		&CallContext::default(),
+		truapi::versioned::renderer::HostRendererFailureSubscribeRequest::V1,
+	));
+
+	let mut cx = core::task::Context::from_waker(futures::task::noop_waker_ref());
+	assert_eq!(
+		actions.poll_next_unpin(&mut cx),
+		core::task::Poll::Ready(Some(Err(CallError::Denied)))
+	);
+	assert_eq!(
+		failures.poll_next_unpin(&mut cx),
+		core::task::Poll::Ready(Some(Err(CallError::Denied)))
+	);
+}
+
+#[test]
+fn a_product_hears_the_renderer_actions_and_failures_published_before_it_subscribed() {
+	// The user can tap a card drawn from a cached tree, and a body can fall
+	// back, before the product listens, so the connection keeps both until the
+	// product subscribes.
+	let host = scanner_host_for(ExecutableKind::Worker, None);
+	let failure = truapi::versioned::renderer::HostRendererFailureSubscribeItem::V1(
+		v01::HostRendererFailureSubscribeItem {
+			context: v01::RenderContext::PocketCard { card_id: "receipts".into() },
+			node: 0,
+			material: None,
+			reason: v01::MaterialFailure::NotFound,
+		},
+	);
+
+	// When
+	host.connection.publish_renderer_action(card_tap()).unwrap();
+	host.connection.publish_renderer_failure(failure.clone()).unwrap();
+	let mut actions = futures::executor::block_on(truapi::api::Renderer::action_subscribe(
+		&host,
+		&CallContext::default(),
+		truapi::versioned::renderer::HostRendererActionSubscribeRequest::V1,
+	));
+	let mut failures = futures::executor::block_on(truapi::api::Renderer::failure_subscribe(
+		&host,
+		&CallContext::default(),
+		truapi::versioned::renderer::HostRendererFailureSubscribeRequest::V1,
+	));
+
+	// Then
+	let mut cx = core::task::Context::from_waker(futures::task::noop_waker_ref());
+	assert_eq!(actions.poll_next_unpin(&mut cx), core::task::Poll::Ready(Some(Ok(card_tap()))));
+	assert_eq!(failures.poll_next_unpin(&mut cx), core::task::Poll::Ready(Some(Ok(failure))));
+}
+
 #[test]
 fn each_host_answer_reaches_the_product_as_its_own_result() {
 	// `Unsupported` tells a product to use its own camera code, a dismissal is
@@ -7958,10 +9182,10 @@ fn each_host_answer_reaches_the_product_as_its_own_result() {
 		scanned(receipt, v01::CodeFormat::Code128),
 	] {
 		let host = scanner_host(Some(StubScannerPlatform::answering(refused)));
-		assert!(matches!(
+		std::assert_matches!(
 			scan(&host),
 			Err(CallError::Domain(v01::HostScannerScanError::Unknown { .. }))
-		));
+		);
 	}
 }
 
@@ -7978,10 +9202,10 @@ fn the_host_is_told_the_product_and_never_sees_an_invalid_request() {
 		&CallContext::default(),
 		HostScannerScanRequest::V1(invalid),
 	)));
-	assert!(matches!(
+	std::assert_matches!(
 		result,
 		Err(CallError::Domain(v01::HostScannerScanError::InvalidRequest { .. }))
-	));
+	);
 	assert_eq!(scan(&host), Ok(v01::ScanOutcome::Dismissed));
 	assert_eq!(scanner.asked(), vec![("greenmarket.dot".to_owned(), receipt_request())]);
 }
@@ -8003,10 +9227,10 @@ fn a_second_scan_waits_its_turn_and_a_cancel_frees_the_viewfinder() {
 	cancel.cancel();
 	// The handler reports its own error; the dispatcher answers `Cancelled`
 	// only when the product sent a Cancel frame.
-	assert!(matches!(
+	std::assert_matches!(
 		unwrap_scan(futures::executor::block_on(first)),
 		Err(CallError::Domain(v01::HostScannerScanError::Unknown { .. }))
-	));
+	);
 	assert!(scanner.abandoned.load(Ordering::SeqCst));
 
 	let next_cx = CallContext::default();
@@ -8016,27 +9240,28 @@ fn a_second_scan_waits_its_turn_and_a_cancel_frees_the_viewfinder() {
 	assert_eq!(scanner.asked().len(), 2);
 }
 
-/// A contact picker the user never answers, which records when the core stops
-/// waiting on it.
+/// A contacts host that never answers a pick or a usernames read, and records
+/// when the core stops waiting on it.
 struct ParkedContactsPlatform {
 	abandoned: Arc<AtomicBool>,
 }
 
 #[async_trait::async_trait]
 impl crate::platform::ContactsPlatform for ParkedContactsPlatform {
-	async fn contacts(
-		&self,
-		lookup: &crate::platform::HostContactLookup,
-	) -> Result<crate::platform::HostContactMatches, truapi::latest::GenericError> {
-		Ok(crate::platform::HostContactMatches { accounts: vec![None; lookup.handles.len()] })
-	}
-
 	async fn pick_contact(
 		&self,
 		_product: &ProductContext,
 	) -> Result<crate::platform::HostContactPick, truapi::latest::GenericError> {
 		let _abandoned = SetOnDrop(self.abandoned.clone());
-		futures::future::pending().await
+		core::future::pending().await
+	}
+
+	async fn contact_usernames(
+		&self,
+		_product: &ProductContext,
+	) -> Result<crate::platform::HostContactUsernames, truapi::latest::GenericError> {
+		let _abandoned = SetOnDrop(self.abandoned.clone());
+		core::future::pending().await
 	}
 }
 
@@ -8045,8 +9270,10 @@ fn cancelling_a_contact_pick_stops_waiting_on_the_picker() {
 	// The host closes its picker when the core drops the wait. Without that, a
 	// withdrawn pick leaves the picker on screen until the user acts.
 	let abandoned = Arc::new(AtomicBool::new(false));
-	let host =
-		host_with_contacts(Arc::new(ParkedContactsPlatform { abandoned: abandoned.clone() }));
+	let host = host_with_contacts(
+		"voting.dot",
+		Arc::new(ParkedContactsPlatform { abandoned: abandoned.clone() }),
+	);
 	let cancel = truapi::CancellationToken::default();
 	let cx = CallContext::with_parts("pick-withdrawn".into(), cancel.clone());
 	let mut pick = Box::pin(Contacts::pick(
@@ -8060,13 +9287,45 @@ fn cancelling_a_contact_pick_stops_waiting_on_the_picker() {
 
 	// The handler reports its own error; the dispatcher answers `Cancelled`
 	// only when the product sent a Cancel frame.
-	assert!(matches!(
+	std::assert_matches!(
 		futures::executor::block_on(pick),
 		Err(CallError::Domain(HostContactsPickError::V1(
 			v01::HostContactsPickError::Unknown { .. }
 		)))
-	));
+	);
 	assert!(abandoned.load(Ordering::SeqCst));
+}
+
+#[test]
+fn cancelling_contacts_usernames_stops_waiting_on_the_host() {
+	// Given
+	let abandoned = Arc::new(AtomicBool::new(false));
+	let host = host_with_contacts(
+		"dim2.dot",
+		Arc::new(ParkedContactsPlatform { abandoned: abandoned.clone() }),
+	);
+	let cancel = truapi::CancellationToken::default();
+	let cx = CallContext::with_parts("usernames-withdrawn".into(), cancel.clone());
+	let mut read = Box::pin(Contacts::usernames(
+		&host,
+		&cx,
+		HostContactsUsernamesRequest::V1(v01::HostContactsUsernamesRequest {}),
+	));
+	assert!(futures::FutureExt::now_or_never(&mut read).is_none());
+
+	// When
+	cancel.cancel();
+
+	// Then
+	assert_eq!(
+		(futures::FutureExt::now_or_never(&mut read), abandoned.load(Ordering::SeqCst)),
+		(
+			Some(Err(CallError::Domain(HostContactsUsernamesError::V1(v01::GenericError {
+				reason: "Account authority request cancelled for usernames-withdrawn".to_string(),
+			})))),
+			true
+		)
+	);
 }
 
 fn payment_services() -> Arc<RuntimeServices> {
@@ -8078,10 +9337,8 @@ fn payment_services_over(platform: Arc<dyn Platform>) -> Arc<RuntimeServices> {
 	RuntimeServices::new(
 		platform,
 		host_config.host.host_info.clone(),
-		host_config.people_chain_genesis_hash,
-		host_config.bulletin_chain_genesis_hash,
-		host_config.asset_hub_chain_genesis_hash,
-		test_spawner(),
+		host_config.stack.clone(),
+		Spawner::for_test(),
 	)
 }
 
@@ -8089,13 +9346,13 @@ fn payment_host(
 	services: &Arc<RuntimeServices>,
 	product_id: &str,
 	with_session: bool,
-) -> ProductRuntimeHost {
+) -> ProductRuntimeHost<RemoteAccountHolder> {
 	let (host_config, product) = runtime_config(product_id);
 	let pairing_host = PairingHost::new(services.clone(), host_config);
 	let host = ProductRuntimeHost::from_services(
 		services.clone(),
 		crate::host_core::ConnectionAdapters::from_services(services),
-		pairing_host.clone(),
+		pairing_host.accounts().clone(),
 		pairing_host.session().clone(),
 		product,
 	);
@@ -8110,17 +9367,19 @@ const RAMP_MANIFEST: &str = r#"{"$v":1,"appVersion":[1,0,0],"kind":"worker","ent
 
 /// Offer `provider_id` as a funding provider publishing `manifest`.
 fn offer_provider(services: &Arc<RuntimeServices>, provider_id: &str, manifest: &str) {
-	services
-		.set_funding_providers(vec![crate::host_logic::funding_providers::FundingProviderEntry {
+	services.set_funding_providers(vec![
+		crate::host_logic::funding_providers::FundingProviderEntry {
 			product_id: ProductId::for_test(provider_id),
 			worker_manifest: Some(manifest.to_string()),
-			origin: crate::host_logic::funding_providers::FundingProviderOrigin::Published,
-		}])
-		.expect("provider offered");
+		},
+	]);
 }
 
 /// A provider's worker connection, signed in.
-fn provider_worker(services: &Arc<RuntimeServices>, provider_id: &str) -> ProductRuntimeHost {
+fn provider_worker(
+	services: &Arc<RuntimeServices>,
+	provider_id: &str,
+) -> ProductRuntimeHost<RemoteAccountHolder> {
 	let host = signed_out_provider_worker(services, provider_id);
 	install_pairing_session(&host, session_info());
 	host
@@ -8130,7 +9389,7 @@ fn provider_worker(services: &Arc<RuntimeServices>, provider_id: &str) -> Produc
 fn signed_out_provider_worker(
 	services: &Arc<RuntimeServices>,
 	provider_id: &str,
-) -> ProductRuntimeHost {
+) -> ProductRuntimeHost<RemoteAccountHolder> {
 	let (host_config, _) = runtime_config(provider_id);
 	let product = ProductContext::new_with_execution(
 		ProductId::for_test(provider_id),
@@ -8140,10 +9399,114 @@ fn signed_out_provider_worker(
 	ProductRuntimeHost::from_services(
 		services.clone(),
 		crate::host_core::ConnectionAdapters::from_services(services),
-		pairing_host.clone(),
+		pairing_host.accounts().clone(),
 		pairing_host.session().clone(),
 		product,
 	)
+}
+
+/// Ask for chain submission and a faucet domain on behalf of `host`.
+fn request_top_up_permissions(host: &ProductRuntimeHost<RemoteAccountHolder>) {
+	for permission in [
+		v01::RemotePermission::ChainSubmit,
+		v01::RemotePermission::Remote { domains: vec!["faucet.example.com".to_string()] },
+	] {
+		futures::executor::block_on(host.request_remote_permission(
+			&CallContext::default(),
+			truapi::versioned::permissions::RemotePermissionRequest::V1(
+				v01::RemotePermissionRequest { permission },
+			),
+		))
+		.expect("the remote permission resolves");
+	}
+}
+
+/// The products the host was asked about, in order.
+fn prompted_products(platform: &StubPlatform) -> Vec<String> {
+	platform
+		.permission_prompt_products
+		.lock()
+		.unwrap()
+		.iter()
+		.map(|product| product.product_id.as_str().to_string())
+		.collect()
+}
+
+// A provider the host lists reaches what a top-up needs without a prompt, as
+// the user already picked it from the host's own list. That holds only while
+// the host lists it: once its configuration drops the provider, it is asked
+// like a product the host never listed.
+#[test]
+fn a_listed_funding_provider_gets_remote_permissions_without_a_prompt_while_listed() {
+	let platform = stub_platform();
+	let services = funding_services_over(platform.clone());
+	offer_provider(&services, "ramp.dot", RAMP_MANIFEST);
+	let ramp = signed_out_provider_worker(&services, "ramp.dot");
+	let unlisted = signed_out_provider_worker(&services, "other.dot");
+
+	request_top_up_permissions(&ramp);
+	request_top_up_permissions(&unlisted);
+	let while_listed = prompted_products(&platform);
+	services.set_funding_providers(Vec::new());
+	request_top_up_permissions(&ramp);
+
+	assert_eq!(
+		(while_listed, prompted_products(&platform)),
+		(
+			vec!["other.dot".to_string(); 2],
+			vec![
+				"other.dot".to_string(),
+				"other.dot".to_string(),
+				"ramp.dot".to_string(),
+				"ramp.dot".to_string(),
+			]
+		)
+	);
+}
+
+// Listing a provider trusts it with remote permissions alone. The host's
+// remote configuration can change the list, so a listed provider is not part
+// of the host: it is asked before using another product's accounts, and a
+// `Context` grant does not override the user's refusal, as it would for a
+// privileged product.
+#[test]
+fn a_listed_funding_provider_is_not_first_party() {
+	let platform = stub_platform();
+	let services = funding_services_over(platform.clone());
+	offer_provider(&services, "ramp.dot", RAMP_MANIFEST);
+	cache_manifest(&platform, "wallet.dot", r#"{"ramp":["context"],"peopl":["context"]}"#, 0);
+	// The user refused each of them `wallet.dot`'s accounts.
+	let worker = |product_id: &str| {
+		let host = signed_out_provider_worker(&services, product_id);
+		futures::executor::block_on(crate::host_internal::permissions::set_authorization_status(
+			platform.as_ref(),
+			CoreStorageKey::product_account_access_authorization(
+				&ProductId::for_test(product_id),
+				&ProductId::for_test("wallet.dot"),
+			),
+			PermissionAuthorizationStatus::Denied,
+		))
+		.unwrap();
+		host
+	};
+	let (ramp, peopl) = (worker("ramp.dot"), worker("peopl.dot"));
+	let consents = |host: &ProductRuntimeHost<RemoteAccountHolder>| {
+		futures::executor::block_on(host.accounts.consent().account_access(
+			host.connection.product_id(),
+			&ProductId::for_test("other.dot"),
+			platform.as_ref(),
+		))
+		.expect("the stub answers every prompt");
+		platform.account_access_reviews.lock().unwrap().len()
+	};
+
+	assert_eq!(
+		(
+			(consents(&ramp), may_use_account_of(&ramp, "wallet.dot")),
+			(consents(&peopl), may_use_account_of(&peopl, "wallet.dot")),
+		),
+		((1, false), (1, true))
+	);
 }
 
 /// A call a provider's worker received from the core.
@@ -8253,7 +9616,7 @@ fn wait_for_session(
 }
 
 fn report_funding(
-	host: &ProductRuntimeHost,
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
 	intent: &str,
 	update: v01::FundingUpdate,
 ) -> Result<(), CallError<truapi::versioned::funding_provider::HostFundingReportError>> {
@@ -8287,7 +9650,7 @@ fn wait_for_stage(
 #[test]
 fn funding_resumes_by_telling_the_host_what_a_provider_still_works_on() {
 	let db = crate::store::open_memory_core_db();
-	let before = funding_services_on(&db, test_spawner());
+	let before = funding_services_on(&db, Spawner::for_test());
 	assert!(before.funding().install_platform(RecordingFundingPlatform::answering(
 		crate::platform::FundingPresentOutcome::Started,
 	)));
@@ -8309,7 +9672,7 @@ fn funding_resumes_by_telling_the_host_what_a_provider_still_works_on() {
 		.expect("selected")
 	);
 
-	let relaunched = funding_services_on(&db, test_spawner());
+	let relaunched = funding_services_on(&db, Spawner::for_test());
 	let host = RecordingFundingPlatform::answering(crate::platform::FundingPresentOutcome::Started);
 	assert!(relaunched.funding().install_feed(host.clone()));
 	assert!(relaunched.install_funding_platform(host.clone()));
@@ -8338,7 +9701,7 @@ fn a_provider_worker_delivers_a_session_across_a_restart() {
 	// the restart.
 	let engine = Arc::new(RecordingTopUpPlatform::default());
 	let start = |db: &crate::store::Db| {
-		let services = funding_services_on(db, test_spawner());
+		let services = funding_services_on(db, Spawner::for_test());
 		assert!(services.funding().install_platform(RecordingFundingPlatform::answering(
 			crate::platform::FundingPresentOutcome::Started,
 		)));
@@ -8590,6 +9953,7 @@ fn a_provider_frame_opens_only_https_pages() {
 	let platform =
 		RecordingFundingPlatform::answering(crate::platform::FundingPresentOutcome::Started);
 	assert!(services.funding().install_platform(platform.clone()));
+	platform.open_frames_of(&services);
 	offer_provider(&services, "ramp.dot", RAMP_MANIFEST);
 	let intent = futures::executor::block_on(services.open_funding(
 		None,
@@ -8648,13 +10012,85 @@ fn a_provider_frame_opens_only_https_pages() {
 	);
 }
 
-// A provider without an App shows external pages only, so the core refuses
-// an App route of its before the host sees it.
+// A provider's frame closes
+// once the session's payment moved, and stays open for a session the core
+// does not hold.
+#[test]
+fn a_provider_frame_closes_once_the_payment_moved() {
+	let services = funding_services();
+	let platform =
+		RecordingFundingPlatform::answering(crate::platform::FundingPresentOutcome::Started);
+	assert!(services.funding().install_platform(platform.clone()));
+	offer_provider(&services, "ramp.dot", RAMP_MANIFEST);
+	let intent = futures::executor::block_on(services.open_funding(
+		None,
+		new_intent(),
+		v01::FundingDirection::In,
+		None,
+	))
+	.expect("opened")
+	.intent;
+	assert!(
+		futures::executor::block_on(services.select_funding_provider(
+			&intent,
+			&ProductId::for_test("ramp.dot"),
+			&offer_test_quote(&services, &intent, "ramp.dot")
+		))
+		.expect("selected")
+	);
+	let worker = provider_worker(&services, "ramp.dot");
+	let provider = ProductContext::new(ProductId::for_test("ramp.dot"));
+	let mut frame = services.funding().request_frame(
+		&intent,
+		provider.clone(),
+		crate::runtime::funding_telemetry::FrameTarget::Page,
+	);
+	let mut unknown = services.funding().request_frame(
+		"fs_unknown",
+		provider,
+		crate::runtime::funding_telemetry::FrameTarget::Page,
+	);
+	for (frame, intent) in [(&mut frame, intent.as_str()), (&mut unknown, "fs_unknown")] {
+		assert!(services.funding().open_frame(intent));
+		assert_eq!(futures::executor::block_on(frame.opened()), None);
+	}
+	let closed = || platform.closed.lock().expect("closed mutex poisoned").clone();
+	report_funding(
+		&worker,
+		&intent,
+		v01::FundingUpdate::In(v01::FundingInboundUpdate::AwaitingPayment),
+	)
+	.expect("awaiting");
+	let before = closed();
+	report_funding(
+		&worker,
+		&intent,
+		v01::FundingUpdate::In(v01::FundingInboundUpdate::PaymentReceived {
+			finalized: false,
+			mismatch: None,
+		}),
+	)
+	.expect("received");
+
+	assert_eq!(
+		(
+			before,
+			eventually(5, || closed() == vec![intent.clone()]),
+			services.funding().frame_done("fs_unknown")
+		),
+		(Vec::<String>::new(), true, false)
+	);
+}
+
+// A provider dotNS lists no App for shows external pages only, so the core
+// refuses an App route of its before the host sees it.
 #[test]
 fn a_provider_without_an_app_opens_only_pages() {
 	let services = funding_services();
-	let platform = RecordingFundingPlatform::without_apps();
+	let platform =
+		RecordingFundingPlatform::answering(crate::platform::FundingPresentOutcome::Started);
 	assert!(services.funding().install_platform(platform.clone()));
+	platform.open_frames_of(&services);
 	offer_provider(&services, "ramp.dot", RAMP_MANIFEST);
 	let intent = futures::executor::block_on(services.open_funding(
 		None,
@@ -8708,6 +10144,266 @@ fn a_provider_without_an_app_opens_only_pages() {
 	);
 }
 
+/// A started session served by ramp.dot, whose host opens no provider frame
+/// on its own: the services, the host, the session and the provider's
+/// worker.
+fn framing_session() -> (
+	Arc<RuntimeServices>,
+	Arc<RecordingFundingPlatform>,
+	String,
+	ProductRuntimeHost<RemoteAccountHolder>,
+) {
+	let services = funding_services();
+	let platform =
+		RecordingFundingPlatform::answering(crate::platform::FundingPresentOutcome::Started);
+	assert!(services.funding().install_platform(platform.clone()));
+	offer_provider(&services, "ramp.dot", RAMP_MANIFEST);
+	let intent = futures::executor::block_on(services.open_funding(
+		None,
+		new_intent(),
+		v01::FundingDirection::In,
+		None,
+	))
+	.expect("opened")
+	.intent;
+	assert!(
+		futures::executor::block_on(services.select_funding_provider(
+			&intent,
+			&ProductId::for_test("ramp.dot"),
+			&offer_test_quote(&services, &intent, "ramp.dot")
+		))
+		.expect("selected")
+	);
+	let worker = provider_worker(&services, "ramp.dot");
+	(services, platform, intent, worker)
+}
+
+fn widget_page(path: &str) -> v01::FundingFrameTarget {
+	v01::FundingFrameTarget::Page {
+		url: format!("https://widget.example.com/{path}"),
+		return_url: None,
+	}
+}
+
+/// What `worker`'s `present_frame` answered, as the outcome.
+type FrameAnswer = Result<
+	v01::FundingFrameOutcome,
+	CallError<truapi::versioned::funding_provider::HostFundingPresentFrameError>,
+>;
+
+fn present_frame(
+	worker: &ProductRuntimeHost<RemoteAccountHolder>,
+	intent: &str,
+	target: v01::FundingFrameTarget,
+) -> impl core::future::Future<Output = FrameAnswer> {
+	use truapi::versioned::funding_provider::HostFundingPresentFrameResponse;
+	let request = truapi::versioned::funding_provider::HostFundingPresentFrameRequest::V1(
+		v01::HostFundingPresentFrameRequest { intent: intent.to_string(), target },
+	);
+	async move {
+		truapi::api::FundingProvider::present_frame(worker, &CallContext::default(), request)
+			.await
+			.map(|response| match response {
+				HostFundingPresentFrameResponse::V1(response) => response.outcome,
+			})
+	}
+}
+
+fn framed(platform: &RecordingFundingPlatform) -> Vec<v01::FundingFrameTarget> {
+	platform.framed.lock().expect("framed mutex poisoned").clone()
+}
+
+fn announced(platform: &RecordingFundingPlatform) -> usize {
+	platform.announced.lock().expect("announced mutex poisoned").len()
+}
+
+// A worker never puts a screen in front of the user on its own: the core
+// holds it and tells the host, which opens it.
+#[test]
+fn a_provider_frame_waits_until_the_host_opens_it() {
+	let (services, platform, intent, worker) = framing_session();
+
+	let answer = futures::executor::block_on(async {
+		let mut frame = Box::pin(present_frame(&worker, &intent, widget_page("buy")));
+		assert!(futures::poll!(&mut frame).is_pending());
+		assert_eq!(
+			*platform.requested.lock().expect("requested mutex poisoned"),
+			vec![intent.clone()]
+		);
+		assert!(services.funding().frame_waiting(&intent));
+		assert_eq!(framed(&platform), Vec::new());
+
+		assert!(services.funding().open_frame(&intent));
+		frame.await
+	});
+
+	assert_eq!(answer, Ok(v01::FundingFrameOutcome::Closed));
+	assert_eq!(framed(&platform), vec![widget_page("buy")]);
+	assert!(!services.funding().frame_waiting(&intent));
+}
+
+// Opening the screen tells the host the session changed, so it takes its
+// notice down.
+#[test]
+fn opening_a_provider_frame_announces_the_session() {
+	let (services, platform, intent, worker) = framing_session();
+
+	let (before, after) = futures::executor::block_on(async {
+		let mut frame = Box::pin(present_frame(&worker, &intent, widget_page("buy")));
+		assert!(futures::poll!(&mut frame).is_pending());
+		let before = announced(&platform);
+		assert!(services.funding().open_frame(&intent));
+		let after = announced(&platform);
+		frame.await.expect("presented");
+		(before, after)
+	});
+
+	assert_eq!(after, before + 1);
+}
+
+// A worker that stops waiting leaves no screen behind: the host hears the
+// session changed and finds nothing to open.
+#[test]
+fn a_worker_that_stops_waiting_leaves_no_provider_frame() {
+	let (services, platform, intent, worker) = framing_session();
+
+	let (before, after) = futures::executor::block_on(async {
+		let mut frame = Box::pin(present_frame(&worker, &intent, widget_page("buy")));
+		assert!(futures::poll!(&mut frame).is_pending());
+		let before = announced(&platform);
+		drop(frame);
+		(before, announced(&platform))
+	});
+
+	assert_eq!(after, before + 1);
+	assert!(!services.funding().frame_waiting(&intent));
+	assert!(!services.funding().open_frame(&intent));
+	assert_eq!(framed(&platform), Vec::new());
+}
+
+// A session that ends after the host opened its provider's screen but before
+// the worker ran again shows nothing.
+#[test]
+fn a_session_ending_before_an_opened_frame_shows_drops_it() {
+	let (services, platform, intent, worker) = framing_session();
+
+	let answer = futures::executor::block_on(async {
+		let mut frame = Box::pin(present_frame(&worker, &intent, widget_page("buy")));
+		assert!(futures::poll!(&mut frame).is_pending());
+		assert!(services.funding().open_frame(&intent));
+		let declined = crate::host_logic::funding::FundingStage::Failed {
+			reason: v01::FundingFailure::Declined,
+			settled_at_ms: crate::current_unix_millis(),
+		};
+		assert!(services.settle_funding_for_test(&intent, declined).await.expect("ended"));
+		frame.await
+	});
+
+	assert_eq!(answer, Ok(v01::FundingFrameOutcome::Closed));
+	assert_eq!(framed(&platform), Vec::new());
+	assert!(!services.funding().frame_open(&intent));
+}
+
+// One screen waits per session: a newer request replaces it, and the one it
+// replaced is told the user never saw it.
+#[test]
+fn a_new_provider_frame_replaces_the_waiting_one() {
+	let (services, platform, intent, worker) = framing_session();
+
+	let (first, second) = futures::executor::block_on(async {
+		let mut first = Box::pin(present_frame(&worker, &intent, widget_page("kyc")));
+		assert!(futures::poll!(&mut first).is_pending());
+		let mut second = Box::pin(present_frame(&worker, &intent, widget_page("buy")));
+		assert!(futures::poll!(&mut second).is_pending());
+		let first = first.await;
+		assert!(services.funding().open_frame(&intent));
+		(first, second.await)
+	});
+
+	assert_eq!(
+		(first, second, platform.framed.lock().expect("framed mutex poisoned").clone()),
+		(
+			Ok(v01::FundingFrameOutcome::Dismissed),
+			Ok(v01::FundingFrameOutcome::Closed),
+			vec![widget_page("buy")],
+		)
+	);
+}
+
+// A provider that closes its screen before the user opened it drops it; the
+// host had nothing on screen to close.
+#[test]
+fn closing_a_waiting_provider_frame_drops_it() {
+	let (services, platform, intent, worker) = framing_session();
+
+	let answer = futures::executor::block_on(async {
+		let mut frame = Box::pin(present_frame(&worker, &intent, widget_page("buy")));
+		assert!(futures::poll!(&mut frame).is_pending());
+		truapi::api::FundingProvider::close_frame(
+			&worker,
+			&CallContext::default(),
+			truapi::versioned::funding_provider::HostFundingCloseFrameRequest::V1(
+				v01::HostFundingCloseFrameRequest { intent: intent.clone() },
+			),
+		)
+		.await
+		.expect("closed");
+		frame.await
+	});
+
+	assert_eq!(
+		(
+			answer,
+			services.funding().frame_waiting(&intent),
+			services.funding().open_frame(&intent),
+			platform.framed.lock().expect("framed mutex poisoned").len(),
+			platform.closed.lock().expect("closed mutex poisoned").clone(),
+		),
+		(Ok(v01::FundingFrameOutcome::Closed), false, false, 0, Vec::<String>::new())
+	);
+}
+
+// A session that ends while its provider's screen waits drops the screen.
+#[test]
+fn a_session_ending_drops_its_waiting_provider_frame() {
+	let (services, platform, intent, worker) = framing_session();
+
+	let answer = futures::executor::block_on(async {
+		let mut frame = Box::pin(present_frame(&worker, &intent, widget_page("buy")));
+		assert!(futures::poll!(&mut frame).is_pending());
+		let declined = crate::host_logic::funding::FundingStage::Failed {
+			reason: v01::FundingFailure::Declined,
+			settled_at_ms: crate::current_unix_millis(),
+		};
+		assert!(services.settle_funding_for_test(&intent, declined).await.expect("ended"));
+		frame.await
+	});
+
+	assert_eq!(
+		(
+			answer,
+			services.funding().frame_waiting(&intent),
+			platform.framed.lock().expect("framed mutex poisoned").len(),
+		),
+		(Ok(v01::FundingFrameOutcome::Closed), false, 0)
+	);
+}
+
+// Opening when no provider asked for a screen does nothing.
+#[test]
+fn opening_with_no_provider_frame_waiting_does_nothing() {
+	let (services, platform, intent, _worker) = framing_session();
+
+	assert_eq!(
+		(
+			services.funding().open_frame(&intent),
+			services.funding().open_frame("fs_unknown"),
+			platform.framed.lock().expect("framed mutex poisoned").len(),
+		),
+		(false, false, 0)
+	);
+}
+
 // Only the assigned provider's worker may serve or report on a session.
 #[test]
 fn only_the_assigned_provider_worker_reports() {
@@ -8735,7 +10431,7 @@ fn only_the_assigned_provider_worker_reports() {
 	let app = funding_host(&services, "ramp.dot", true);
 	let other = provider_worker(&services, "other.dot");
 
-	assert!(matches!(
+	std::assert_matches!(
 		(
 			report_funding(
 				&app,
@@ -8756,7 +10452,7 @@ fn only_the_assigned_provider_worker_reports() {
 				)
 			)),
 		)
-	));
+	);
 }
 
 // A session goes only to a funding provider the core knows of, on a quote it
@@ -8816,7 +10512,7 @@ fn answered_quotes(
 	ask: v01::FundingQuoteAsk,
 	deadline: Duration,
 ) -> Vec<crate::platform::FundingQuoteRow> {
-	services.request_funding_quotes_within(intent, ask, deadline, Duration::from_secs(600));
+	services.request_funding_quotes_within(intent, ask, deadline, Duration::from_mins(10));
 	shown_when(services, intent, |rows| {
 		!rows.is_empty() &&
 			rows.iter().all(|row| row.state != crate::platform::FundingQuoteState::Pending)
@@ -8881,17 +10577,14 @@ fn quotes_resolve_row_by_row_and_a_silent_provider_times_out() {
 	let platform =
 		RecordingFundingPlatform::answering(crate::platform::FundingPresentOutcome::Started);
 	assert!(services.funding().install_platform(platform.clone()));
-	services
-		.set_funding_providers(
-			["ramp.dot", "slow.dot"]
-				.map(|product_id| crate::host_logic::funding_providers::FundingProviderEntry {
-					product_id: ProductId::for_test(product_id),
-					worker_manifest: Some(RAMP_MANIFEST.to_string()),
-					origin: crate::host_logic::funding_providers::FundingProviderOrigin::Published,
-				})
-				.to_vec(),
-		)
-		.expect("providers offered");
+	services.set_funding_providers(
+		["ramp.dot", "slow.dot"]
+			.map(|product_id| crate::host_logic::funding_providers::FundingProviderEntry {
+				product_id: ProductId::for_test(product_id),
+				worker_manifest: Some(RAMP_MANIFEST.to_string()),
+			})
+			.to_vec(),
+	);
 	let intent = futures::executor::block_on(services.open_funding(
 		None,
 		new_intent(),
@@ -8959,13 +10652,12 @@ fn quotes_resolve_row_by_row_and_a_silent_provider_times_out() {
 fn an_ask_without_a_country_takes_the_detected_one() {
 	let services = funding_services();
 	assert!(services.funding().install_platform(RecordingFundingPlatform::in_country("pt")));
-	services
-		.set_funding_providers(vec![crate::host_logic::funding_providers::FundingProviderEntry {
+	services.set_funding_providers(vec![
+		crate::host_logic::funding_providers::FundingProviderEntry {
 			product_id: ProductId::for_test("ramp.dot"),
 			worker_manifest: Some(RAMP_MANIFEST.to_string()),
-			origin: crate::host_logic::funding_providers::FundingProviderOrigin::Published,
-		}])
-		.expect("providers offered");
+		},
+	]);
 	let intent = futures::executor::block_on(services.open_funding(
 		None,
 		new_intent(),
@@ -9008,17 +10700,14 @@ fn the_quote_list_marks_the_best_and_refreshes_until_a_provider_is_chosen() {
 	let platform =
 		RecordingFundingPlatform::answering(crate::platform::FundingPresentOutcome::Started);
 	assert!(services.funding().install_platform(platform.clone()));
-	services
-		.set_funding_providers(
-			["ramp.dot", "cheap.dot"]
-				.map(|product_id| crate::host_logic::funding_providers::FundingProviderEntry {
-					product_id: ProductId::for_test(product_id),
-					worker_manifest: Some(RAMP_MANIFEST.to_string()),
-					origin: crate::host_logic::funding_providers::FundingProviderOrigin::Published,
-				})
-				.to_vec(),
-		)
-		.expect("providers offered");
+	services.set_funding_providers(
+		["ramp.dot", "cheap.dot"]
+			.map(|product_id| crate::host_logic::funding_providers::FundingProviderEntry {
+				product_id: ProductId::for_test(product_id),
+				worker_manifest: Some(RAMP_MANIFEST.to_string()),
+			})
+			.to_vec(),
+	);
 	let intent = futures::executor::block_on(services.open_funding(
 		None,
 		new_intent(),
@@ -9121,7 +10810,7 @@ fn a_provider_listed_while_quotes_are_watched_is_asked_at_once() {
 		&intent,
 		card_ask(None),
 		Duration::from_secs(5),
-		Duration::from_secs(600),
+		Duration::from_mins(10),
 	);
 	assert!(
 		eventually(5, || services
@@ -9130,13 +10819,12 @@ fn a_provider_listed_while_quotes_are_watched_is_asked_at_once() {
 			.is_some_and(|rows| rows.is_empty())),
 		"no provider listed yet"
 	);
-	services
-		.set_funding_providers(vec![crate::host_logic::funding_providers::FundingProviderEntry {
+	services.set_funding_providers(vec![
+		crate::host_logic::funding_providers::FundingProviderEntry {
 			product_id: ProductId::for_test("ramp.dot"),
 			worker_manifest: Some(RAMP_MANIFEST.to_string()),
-			origin: crate::host_logic::funding_providers::FundingProviderOrigin::Published,
-		}])
-		.expect("providers offered");
+		},
+	]);
 
 	let rows = shown_when(&services, &intent, |rows| {
 		rows.iter()
@@ -9172,7 +10860,7 @@ fn a_replaced_quote_request_stops_mid_round() {
 			&intent,
 			card_ask(None),
 			Duration::from_secs(5),
-			Duration::from_secs(60),
+			Duration::from_mins(1),
 		)
 	};
 	let first_id = request();
@@ -9190,6 +10878,293 @@ fn a_replaced_quote_request_stops_mid_round() {
 		(second_id > first_id, ids.iter().filter(|id| **id == first_id).count(), ids.last()),
 		(true, 1, Some(&second_id))
 	);
+}
+
+/// A session open on `ramp.dot`, which quotes `q1`, and `slow.dot`, which
+/// never answers, with `platform` as its overlay and feed.
+fn auto_start_session() -> (Arc<RuntimeServices>, Arc<RecordingFundingPlatform>, String) {
+	let services = funding_services();
+	let platform =
+		RecordingFundingPlatform::answering(crate::platform::FundingPresentOutcome::Started);
+	assert!(services.funding().install_feed(platform.clone()));
+	assert!(services.funding().install_platform(platform.clone()));
+	services.set_funding_providers(
+		["ramp.dot", "slow.dot"]
+			.map(|product_id| crate::host_logic::funding_providers::FundingProviderEntry {
+				product_id: ProductId::for_test(product_id),
+				worker_manifest: Some(RAMP_MANIFEST.to_string()),
+			})
+			.to_vec(),
+	);
+	let intent = futures::executor::block_on(services.open_funding(
+		None,
+		new_intent(),
+		v01::FundingDirection::In,
+		Some(1_000),
+	))
+	.expect("opened")
+	.intent;
+	answer_quotes(&services, "ramp.dot", card_quote("q1"));
+	(services, platform, intent)
+}
+
+/// Ask `services` for card quotes in session `intent`, a silent provider
+/// timing out after `deadline`. Returns the request id.
+fn request_card_quotes(services: &Arc<RuntimeServices>, intent: &str, deadline: Duration) -> u64 {
+	services.request_funding_quotes_within(
+		intent,
+		card_ask(None),
+		deadline,
+		Duration::from_mins(10),
+	)
+}
+
+/// Wait until every provider answered session `intent`'s request.
+fn all_answered(services: &Arc<RuntimeServices>, intent: &str) {
+	shown_when(services, intent, |rows| {
+		!rows.is_empty() &&
+			rows.iter().all(|row| row.state != crate::platform::FundingQuoteState::Pending)
+	});
+}
+
+/// The provider session `intent` was handed to.
+fn started_with(services: &Arc<RuntimeServices>, intent: &str) -> Option<ProductId> {
+	services.funding().get(intent).and_then(|session| session.provider_id)
+}
+
+// A user who continues before every quote is in starts on the best one once
+// the last provider answered, not before; an armed request that already
+// answered starts at once.
+#[test]
+fn a_session_starts_on_the_best_quote_once_every_row_answered() {
+	let (services, _, intent) = auto_start_session();
+	let request = request_card_quotes(&services, &intent, Duration::from_secs(1));
+	services.start_funding_when_quoted(&intent, request + 1);
+	services.start_funding_when_quoted(&intent, request);
+	shown_when(&services, &intent, |rows| {
+		rows.iter()
+			.any(|row| matches!(row.state, crate::platform::FundingQuoteState::Quoted { .. }))
+	});
+	let while_one_pending = started_with(&services, &intent);
+	let started = eventually(5, || started_with(&services, &intent).is_some());
+
+	let (quoted, _, quoted_intent) = auto_start_session();
+	let request = request_card_quotes(&quoted, &quoted_intent, Duration::from_millis(100));
+	all_answered(&quoted, &quoted_intent);
+	quoted.start_funding_when_quoted(&quoted_intent, request);
+
+	assert_eq!(
+		(
+			while_one_pending,
+			started,
+			services
+				.funding()
+				.get(&intent)
+				.and_then(|session| session.choice)
+				.map(|choice| choice.quote.quote_id),
+			eventually(5, || started_with(&quoted, &quoted_intent).is_some()),
+		),
+		(None, true, Some("q1".to_string()), true)
+	);
+}
+
+// A new ask, a selection, or the user going back disarms the start, so a
+// top-up never starts on its own once the user left the quotes.
+#[test]
+fn a_new_ask_a_selection_or_going_back_disarms_the_start() {
+	let started_after = |disarm: &dyn Fn(&Arc<RuntimeServices>, &str)| {
+		let (services, _, intent) = auto_start_session();
+		let request = request_card_quotes(&services, &intent, Duration::from_millis(300));
+		services.start_funding_when_quoted(&intent, request);
+		disarm(&services, &intent);
+		all_answered(&services, &intent);
+		std::thread::sleep(Duration::from_millis(200));
+		started_with(&services, &intent)
+	};
+	let same_card = crate::host_logic::funding_providers::FundingSelection {
+		rail: v01::FundingRail::Card,
+		asset: Some("EUR".to_string()),
+		network: None,
+		country: None,
+		currency: None,
+	};
+
+	assert_eq!(
+		(
+			started_after(&|services, intent| {
+				request_card_quotes(services, intent, Duration::from_millis(300));
+			}),
+			started_after(&|services, intent| {
+				services.select_funding_options(intent, same_card.clone())
+			}),
+			started_after(&|services, intent| services.cancel_funding_auto_start(intent)),
+		),
+		(None, None, None)
+	);
+}
+
+// A selection naming another route withdraws the quotes of the old one, so
+// its rows stop coming back; one the ask already matches keeps them.
+#[test]
+fn a_selection_on_another_route_withdraws_the_quotes() {
+	let (services, platform, intent) = auto_start_session();
+	request_card_quotes(&services, &intent, Duration::from_millis(100));
+	all_answered(&services, &intent);
+	let select = |rail, asset: &str| {
+		services.select_funding_options(
+			&intent,
+			crate::host_logic::funding_providers::FundingSelection {
+				rail,
+				asset: Some(asset.to_string()),
+				network: None,
+				country: None,
+				currency: None,
+			},
+		);
+		(
+			services.funding_quotes().shown(&intent).is_some(),
+			services.funding_quotes().list(&intent).is_some(),
+			platform.withdrawn.lock().expect("withdrawn mutex poisoned").clone(),
+		)
+	};
+
+	assert_eq!(
+		(select(v01::FundingRail::Card, "EUR"), select(v01::FundingRail::Crypto, "USDC")),
+		((true, true, vec![]), (false, false, vec![intent.clone()]))
+	);
+}
+
+// The host asks why an amount cannot go ahead by session alone: the core
+// reads the direction, the limits and the quote list it holds itself.
+#[test]
+fn an_amount_issue_is_read_by_session() {
+	let (services, _, intent) = auto_start_session();
+	let floor = crate::host_logic::funding_providers::FUNDING_MIN_AMOUNT;
+	assert_eq!(
+		(
+			services.funding_amount_issue(&intent, floor - 1, None),
+			services.funding_amount_issue(&intent, floor, None),
+			services.funding_amount_issue("fs_unknown", 1, None),
+		),
+		(Some(crate::platform::FundingAmountIssue::BelowMinimum { min: floor }), None, None)
+	);
+}
+
+// A selection is compared with the ask it would make, so reporting the
+// same card selection again with a network keeps the running request, and a
+// currency that changes the resolved fiat asset withdraws it.
+#[test]
+fn a_reselection_is_compared_as_the_ask_it_makes() {
+	let (services, platform, intent) = auto_start_session();
+	request_card_quotes(&services, &intent, Duration::from_millis(100));
+	let card = |asset: Option<&str>, network: Option<&str>| {
+		crate::host_logic::funding_providers::FundingSelection {
+			rail: v01::FundingRail::Card,
+			asset: asset.map(str::to_string),
+			network: network.map(str::to_string),
+			country: None,
+			currency: None,
+		}
+	};
+	let running =
+		|services: &Arc<RuntimeServices>| services.funding_quotes().asked(&intent).is_some();
+	services.select_funding_options(&intent, card(Some("EUR"), Some("polkadot")));
+	let with_network = running(&services);
+	services.select_funding_options(&intent, card(Some("USD"), None));
+	let other_asset = running(&services);
+
+	assert_eq!(
+		(
+			with_network,
+			other_asset,
+			platform.withdrawn.lock().expect("withdrawn mutex poisoned").len()
+		),
+		(true, false, 1)
+	);
+}
+
+// The host asks for an amount only: the core builds the ask from the user's
+// selection, an unchanged ask keeps its running request, and a new one
+// replaces the list the old one left, so the list read back is always the
+// current request's.
+#[test]
+fn quotes_are_asked_from_the_selection_and_only_the_current_list_is_read() {
+	let services = funding_services();
+	offer_provider(&services, "ramp.dot", RAMP_MANIFEST);
+	answer_quotes(&services, "ramp.dot", card_quote("q1"));
+	let (answer, answered) = futures::channel::oneshot::channel();
+	let platform = GatedFundingPlatform::new(&services, Some(answered));
+	assert!(services.funding().install_feed(platform.clone()));
+	assert!(services.funding().install_platform(platform.clone()));
+	let opening = std::thread::spawn({
+		let services = services.clone();
+		move || {
+			futures::executor::block_on(services.open_funding(
+				None,
+				new_intent(),
+				v01::FundingDirection::In,
+				Some(1_000),
+			))
+		}
+	});
+	let pushes = || platform.options.lock().expect("options mutex poisoned").clone();
+	wait_until(|| !pushes().is_empty(), "options before the overlay");
+	let intent = pushes()[0].0.clone();
+	let unselected = services.request_selected_quotes(&intent, 1_000);
+	services.select_funding_options(
+		&intent,
+		crate::host_logic::funding_providers::FundingSelection {
+			rail: v01::FundingRail::Card,
+			asset: Some("EUR".to_string()),
+			network: Some("polkadot".to_string()),
+			country: Some("DE".to_string()),
+			currency: None,
+		},
+	);
+	let zero = services.request_selected_quotes(&intent, 0);
+	let first = services.request_selected_quotes(&intent, 1_000).expect("asked");
+	let asked = services.funding_quotes().asked(&intent);
+	let unchanged = services.request_selected_quotes(&intent, 1_000);
+	shown_when(&services, &intent, |rows| {
+		rows.iter()
+			.any(|row| matches!(row.state, crate::platform::FundingQuoteState::Quoted { .. }))
+	});
+	let listed = services.funding_quotes().list(&intent).map(|list| list.request_id);
+	let second = services.request_selected_quotes(&intent, 2_000).expect("asked");
+	let after = services.funding_quotes().list(&intent).map(|list| list.request_id);
+	answer
+		.send(crate::platform::FundingPresentOutcome::Dismissed)
+		.expect("overlay waiting");
+	let _ = opening.join().expect("opening thread");
+
+	assert_eq!(
+		(unselected, zero, asked, unchanged, listed, second != first, after != Some(first)),
+		(
+			None,
+			None,
+			Some(v01::FundingQuoteAsk { country: Some("DE".to_string()), ..card_ask(None) }),
+			Some(first),
+			Some(first),
+			true,
+			true,
+		)
+	);
+}
+
+// A list says whether every provider answered.
+#[test]
+fn a_quote_list_is_complete_once_every_row_answered() {
+	let (services, _, intent) = auto_start_session();
+	request_card_quotes(&services, &intent, Duration::from_millis(200));
+	shown_when(&services, &intent, |rows| {
+		rows.iter()
+			.any(|row| matches!(row.state, crate::platform::FundingQuoteState::Quoted { .. }))
+	});
+	let partial = services.funding_quotes().list(&intent).map(|list| list.complete);
+	all_answered(&services, &intent);
+	let full =
+		eventually(5, || services.funding_quotes().list(&intent).is_some_and(|list| list.complete));
+	assert_eq!((partial, full), (Some(false), true));
 }
 
 // The provider is handed the session's amount and the quote together, so a
@@ -9258,8 +11233,8 @@ fn ending_quotes_mid_ask_releases_the_worker() {
 	services.request_funding_quotes_within(
 		&intent,
 		card_ask(None),
-		Duration::from_secs(60),
-		Duration::from_secs(600),
+		Duration::from_mins(1),
+		Duration::from_mins(10),
 	);
 	let mid_ask = eventually(5, || services.worker_ledger.count(&ramp) == 1);
 	let pending = services
@@ -9286,11 +11261,8 @@ fn quotes_in_flight_end_once_a_provider_takes_the_session() {
 	let entry = |provider_id: &str| crate::host_logic::funding_providers::FundingProviderEntry {
 		product_id: ProductId::for_test(provider_id),
 		worker_manifest: Some(RAMP_MANIFEST.to_string()),
-		origin: crate::host_logic::funding_providers::FundingProviderOrigin::Published,
 	};
-	services
-		.set_funding_providers(vec![entry("ramp.dot"), entry("other.dot")])
-		.expect("providers offered");
+	services.set_funding_providers(vec![entry("ramp.dot"), entry("other.dot")]);
 	let intent = futures::executor::block_on(services.open_funding(
 		None,
 		new_intent(),
@@ -9304,8 +11276,8 @@ fn quotes_in_flight_end_once_a_provider_takes_the_session() {
 	services.request_funding_quotes_within(
 		&intent,
 		card_ask(None),
-		Duration::from_secs(60),
-		Duration::from_secs(600),
+		Duration::from_mins(1),
+		Duration::from_mins(10),
 	);
 	shown_when(&services, &intent, |rows| {
 		rows.iter()
@@ -9328,42 +11300,34 @@ fn quotes_in_flight_end_once_a_provider_takes_the_session() {
 	);
 }
 
-// A manifest can lag behind its provider, so every provider is asked
-// whatever its routes say, and what the answers show is kept: a provider that
-// quotes a rail it never declared becomes a candidate for it, one that refuses
-// the user's country is marked unsupported there, and both survive a restart.
+// Only providers whose routes carry the ask's rail are asked, and what their
+// answers show is kept: one that refuses the user's country is marked
+// unsupported there, and that survives a restart. A provider routing only
+// crypto is not asked for a card quote.
 #[test]
-fn quotes_ask_every_provider_and_learn_what_it_serves() {
+fn quotes_ask_providers_routing_the_rail_and_learn_what_they_serve() {
 	let storage = stub_platform();
 	let start = || {
 		let services = funding_services_over(storage.clone());
 		assert!(services.funding().install_platform(RecordingFundingPlatform::answering(
 			crate::platform::FundingPresentOutcome::Started,
 		)));
-		let feed = Arc::new(GatedFundingPlatform {
-			answer: Mutex::new(None),
-			told: AtomicBool::new(false),
-			options: Mutex::new(Vec::new()),
-		});
+		let feed = GatedFundingPlatform::new(&services, None);
 		assert!(services.funding().install_feed(feed.clone()));
 		let germany_only = RAMP_MANIFEST
 			.replace(r#""assets":["EUR"]}"#, r#""assets":["EUR"],"countries":["DE"]}"#);
 		let crypto_only =
 			RAMP_MANIFEST.replace(r#"{"mode":"CARD","directions":["In"],"assets":["EUR"]},"#, "");
-		services
-			.set_funding_providers(vec![
-				crate::host_logic::funding_providers::FundingProviderEntry {
-					product_id: ProductId::for_test("ramp.dot"),
-					worker_manifest: Some(germany_only),
-					origin: crate::host_logic::funding_providers::FundingProviderOrigin::Published,
-				},
-				crate::host_logic::funding_providers::FundingProviderEntry {
-					product_id: ProductId::for_test("chain.dot"),
-					worker_manifest: Some(crypto_only),
-					origin: crate::host_logic::funding_providers::FundingProviderOrigin::Published,
-				},
-			])
-			.expect("providers offered");
+		services.set_funding_providers(vec![
+			crate::host_logic::funding_providers::FundingProviderEntry {
+				product_id: ProductId::for_test("ramp.dot"),
+				worker_manifest: Some(germany_only),
+			},
+			crate::host_logic::funding_providers::FundingProviderEntry {
+				product_id: ProductId::for_test("chain.dot"),
+				worker_manifest: Some(crypto_only),
+			},
+		]);
 		let intent = futures::executor::block_on(services.open_funding(
 			None,
 			new_intent(),
@@ -9427,7 +11391,7 @@ fn quotes_ask_every_provider_and_learn_what_it_serves() {
 			)
 			.ok()
 		});
-		if stored.is_some_and(|records| records.len() == 2) {
+		if stored.is_some_and(|records| records.len() == 1) {
 			break;
 		}
 		std::thread::sleep(Duration::from_millis(10));
@@ -9436,7 +11400,7 @@ fn quotes_ask_every_provider_and_learn_what_it_serves() {
 	let mut after_restart = (false, false);
 	for _ in 0..200 {
 		after_restart = (serves_card_eur(&restarted), us_unsupported(&restarted));
-		if after_restart == (true, true) {
+		if after_restart.1 {
 			break;
 		}
 		std::thread::sleep(Duration::from_millis(10));
@@ -9449,7 +11413,7 @@ fn quotes_ask_every_provider_and_learn_what_it_serves() {
 			before_restart,
 			after_restart,
 		),
-		(1, 1, (true, true), (true, true))
+		(1, 0, (false, true), (false, true))
 	);
 }
 
@@ -9529,7 +11493,7 @@ fn served_session(services: &Arc<RuntimeServices>, amount: u128) -> String {
 }
 
 fn crediting(
-	worker: &ProductRuntimeHost,
+	worker: &ProductRuntimeHost<RemoteAccountHolder>,
 	intent: &str,
 	top_up_id: [u8; 32],
 	amount: u128,
@@ -9753,7 +11717,7 @@ fn a_second_cancel_ends_the_session_and_releases_the_worker() {
 			true,
 			CancelOutcome::Requested,
 			true,
-			CancelOutcome::Ended,
+			CancelOutcome::Cancelled,
 			true,
 			Some(v01::HostFundingStatusSubscribeItem::Failed {
 				reason: v01::FundingFailure::Cancelled
@@ -9806,7 +11770,7 @@ fn a_cancel_after_money_moved_is_negotiated_with_the_provider() {
 	report_funding(
 		&worker,
 		&accepted,
-		v01::FundingUpdate::Failed { reason: v01::FundingFailure::Cancelled },
+		v01::FundingUpdate::Failed { reason: v01::FundingFailure::Refunded },
 	)
 	.expect("settled");
 
@@ -9822,7 +11786,7 @@ fn a_cancel_after_money_moved_is_negotiated_with_the_provider() {
 			offered,
 			answer,
 			calls[2..].to_vec(),
-			services.funding().get(&accepted).map(|session| session.wire_item()),
+			services.funding().ended(&accepted),
 			lapsed,
 			futures::executor::block_on(services.confirm_funding_cancel(&lapsing, None))
 				.expect("confirm"),
@@ -9843,7 +11807,7 @@ fn a_cancel_after_money_moved_is_negotiated_with_the_provider() {
 				ProviderCallSeen::Settle(lapsing.clone(), v01::FundingCancelDecision::Declined),
 			],
 			Some(v01::HostFundingStatusSubscribeItem::Failed {
-				reason: v01::FundingFailure::Cancelled
+				reason: v01::FundingFailure::Refunded
 			}),
 			Some(None),
 			CancelConfirmation::NoOffer,
@@ -9936,6 +11900,8 @@ impl crate::platform::FundingPlatform for SelectThenCloseFundingPlatform {
 	}
 
 	fn close_provider_frame(&self, _provider: &ProductContext, _intent: String) {}
+
+	fn provider_frame_requested(&self, _provider: &ProductContext, _intent: String) {}
 }
 
 // A provider chosen in the overlay may start work before the overlay closes,
@@ -9945,7 +11911,7 @@ impl crate::platform::FundingPlatform for SelectThenCloseFundingPlatform {
 #[test]
 fn closing_the_overlay_after_choosing_a_provider_keeps_the_session_and_asks_it_to_stop() {
 	let db = crate::store::open_memory_core_db();
-	let services = funding_services_on(&db, test_spawner());
+	let services = funding_services_on(&db, Spawner::for_test());
 	let platform = Arc::new(SelectThenCloseFundingPlatform {
 		services: std::sync::OnceLock::new(),
 		db,
@@ -10028,7 +11994,7 @@ impl crate::platform::TopUpPlatform for RecordingTopUpPlatform {
 }
 
 fn top_up(
-	host: &ProductRuntimeHost,
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
 	amount: u128,
 	source: v01::PaymentTopUpSource,
 ) -> Result<
@@ -10053,7 +12019,7 @@ fn top_up(
 /// A provider's worker starting a top-up under id `[7; 32]` for funding
 /// session `intent`.
 fn fund_top_up(
-	worker: &ProductRuntimeHost,
+	worker: &ProductRuntimeHost<RemoteAccountHolder>,
 	intent: &str,
 	amount: u128,
 ) -> Result<
@@ -10234,7 +12200,7 @@ fn payment_request() -> truapi::latest::HostPaymentRequest {
 }
 
 fn request_payment(
-	host: &ProductRuntimeHost,
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
 ) -> Result<
 	truapi::versioned::payment::HostPaymentResponse,
 	CallError<truapi::versioned::payment::HostPaymentError>,
@@ -10247,7 +12213,7 @@ fn request_payment(
 }
 
 fn follow_payment(
-	host: &ProductRuntimeHost,
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
 ) -> Vec<
 	Result<
 		truapi::versioned::payment::HostPaymentStatusSubscribeItem,
@@ -10371,7 +12337,7 @@ impl crate::platform::BalancePlatform for RecordingBalancePlatform {
 }
 
 fn first_balance(
-	host: &ProductRuntimeHost,
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
 ) -> Option<
 	Result<
 		v01::HostPaymentBalanceSubscribeItem,
@@ -10675,6 +12641,135 @@ fn a_payment_of_nothing_is_refused_before_the_host_sees_it() {
 	);
 }
 
+#[test]
+fn a_docked_card_is_screened_like_a_posted_custom_message() {
+	let (host_config, _) = runtime_config("chat.dot");
+	let product = ProductContext::new_with_execution(
+		ProductId::for_test("chat.dot"),
+		crate::platform::ExecutableKind::Worker,
+	);
+	let platform: Arc<dyn Platform> = stub_platform();
+	let services = RuntimeServices::new(
+		platform.clone(),
+		host_config.host.host_info.clone(),
+		host_config.stack.clone(),
+		Spawner::for_test(),
+	);
+	let chat_platform = Arc::new(RecordingChatPlatform::default());
+	let pairing_host = PairingHost::new(services.clone(), host_config);
+	let mut adapters = crate::host_core::ConnectionAdapters::from_services(&services);
+	adapters.chat_platform = Some(chat_platform.clone());
+	let host = ProductRuntimeHost::from_services(
+		services,
+		adapters,
+		pairing_host.accounts().clone(),
+		pairing_host.session().clone(),
+		product,
+	);
+	install_pairing_session(&host, session_info());
+	let created = futures::executor::block_on(Chat::create_room(
+		&host,
+		&CallContext::default(),
+		HostChatCreateRoomRequest::V2(v02::HostChatCreateRoomRequest {
+			room_id_source: "room".to_string(),
+			name: "Room".to_string(),
+			icon: None,
+			config: Default::default(),
+		}),
+	))
+	.expect("create_room accepts the room");
+	let HostChatCreateRoomResponse::V2(created) = created else {
+		panic!("a V2 request gets a V2 answer, got {created:?}");
+	};
+	let dock = |message_type: &str, payload: Vec<u8>| {
+		futures::executor::block_on(Chat::set_room_footer(
+			&host,
+			&CallContext::default(),
+			HostChatSetRoomFooterRequest::V2(v02::HostChatSetRoomFooterRequest {
+				room_id: created.room_id.clone(),
+				footer: v02::ChatRoomFooter::Card(v01::ChatCustomMessage {
+					message_type: message_type.to_string(),
+					payload,
+				}),
+			}),
+		))
+	};
+
+	// When
+	let oversized = dock("register", vec![0; crate::platform::CHAT_CUSTOM_PAYLOAD_MAX_BYTES + 1]);
+	dock(" register ", vec![1]).expect("set_room_footer docks the card");
+
+	// Then
+	std::assert_matches!(
+		oversized,
+		Err(CallError::Domain(HostChatSetRoomFooterError::V2(
+			v01::HostChatSetRoomFooterError::Unknown { .. }
+		)))
+	);
+	assert_eq!(
+		*chat_platform.room_footers.lock().expect("room footers mutex poisoned"),
+		[(
+			created.room_id.clone(),
+			v02::ChatRoomFooter::Card(v01::ChatCustomMessage {
+				message_type: "register".to_string(),
+				payload: vec![1],
+			})
+		)]
+	);
+}
+
+#[test]
+fn a_footer_action_never_reaches_a_product_that_subscribed_with_v1() {
+	// A v0.1 product cannot decode a footer context, and only a product that
+	// docked a card through v0.2 can be sent one.
+	let host = scanner_host_for(ExecutableKind::Worker, None);
+	let mut actions = futures::executor::block_on(truapi::api::Renderer::action_subscribe(
+		&host,
+		&CallContext::default(),
+		truapi::versioned::renderer::HostRendererActionSubscribeRequest::V1,
+	));
+
+	// When
+	host.connection.publish_renderer_action(footer_tap()).unwrap();
+	host.connection.publish_renderer_action(card_tap()).unwrap();
+
+	// Then
+	let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+	assert_eq!(actions.poll_next_unpin(&mut cx), core::task::Poll::Ready(Some(Ok(card_tap()))));
+}
+
+#[test]
+fn a_footer_action_reaches_the_product_that_subscribed_with_v2() {
+	// Every button on a docked card is dead unless its press reaches a product
+	// that subscribed through v0.2.
+	let host = scanner_host_for(ExecutableKind::Worker, None);
+	let mut actions = futures::executor::block_on(truapi::api::Renderer::action_subscribe(
+		&host,
+		&CallContext::default(),
+		truapi::versioned::renderer::HostRendererActionSubscribeRequest::V2,
+	));
+
+	// When
+	host.connection.publish_renderer_action(footer_tap()).unwrap();
+
+	// Then
+	let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+	assert_eq!(actions.poll_next_unpin(&mut cx), core::task::Poll::Ready(Some(Ok(footer_tap()))));
+}
+
+fn footer_tap() -> truapi::versioned::renderer::HostRendererActionSubscribeItem {
+	truapi::versioned::renderer::HostRendererActionSubscribeItem::V2(
+		v02::HostRendererActionSubscribeItem {
+			context: v02::RenderContext::ChatRoomFooter {
+				room_id: "room".into(),
+				message_type: "register".into(),
+			},
+			action_id: "join".into(),
+			payload: vec![],
+		},
+	)
+}
+
 /// A host engine that refuses every top-up, as one does when the user
 /// declines it or its source is busy.
 /// A top-up engine that answers every top-up with its error.
@@ -10788,7 +12883,7 @@ fn ramp_top_up_id() -> [u8; 32] {
 fn served_with_engine(
 	engine: Arc<dyn crate::platform::TopUpPlatform>,
 	amount: u128,
-) -> (Arc<RuntimeServices>, String, ProductRuntimeHost) {
+) -> (Arc<RuntimeServices>, String, ProductRuntimeHost<RemoteAccountHolder>) {
 	let services = funding_services();
 	assert!(services.funding().install_platform(RecordingFundingPlatform::answering(
 		crate::platform::FundingPresentOutcome::Started,
@@ -10928,7 +13023,7 @@ impl crate::platform::TopUpPlatform for GatedTopUpPlatform {
 fn a_settlement_whose_write_failed_is_written_again() {
 	let engine = Arc::new(GatedTopUpPlatform::default());
 	let db = crate::store::open_memory_core_db();
-	let services = funding_services_on(&db, test_spawner());
+	let services = funding_services_on(&db, Spawner::for_test());
 	assert!(services.funding().install_platform(RecordingFundingPlatform::answering(
 		crate::platform::FundingPresentOutcome::Started,
 	)));
@@ -10992,7 +13087,7 @@ impl crate::platform::TopUpPlatform for ClaimedTopUpPlatform {
 #[test]
 fn a_session_resumed_before_its_engine_settles_once_the_engine_is_installed() {
 	let db = crate::store::open_memory_core_db();
-	let before = funding_services_on(&db, test_spawner());
+	let before = funding_services_on(&db, Spawner::for_test());
 	assert!(before.funding().install_platform(RecordingFundingPlatform::answering(
 		crate::platform::FundingPresentOutcome::Started,
 	)));
@@ -11004,7 +13099,7 @@ fn a_session_resumed_before_its_engine_settles_once_the_engine_is_installed() {
 	report_funding(&worker, &intent, v01::FundingUpdate::In(v01::FundingInboundUpdate::Delivered))
 		.expect("delivered");
 
-	let after = funding_services_on(&db, test_spawner());
+	let after = funding_services_on(&db, Spawner::for_test());
 	assert!(after.install_funding_platform(RecordingFundingPlatform::answering(
 		crate::platform::FundingPresentOutcome::Started,
 	)));
@@ -11264,22 +13359,19 @@ impl crate::host_logic::worker::WorkerController for EndingWorkerController {
 #[test]
 fn a_session_ended_while_workers_start_lets_its_worker_go() {
 	let db = crate::store::open_memory_core_db();
-	let before = funding_services_on(&db, test_spawner());
+	let before = funding_services_on(&db, Spawner::for_test());
 	assert!(before.funding().install_platform(RecordingFundingPlatform::answering(
 		crate::platform::FundingPresentOutcome::Started,
 	)));
 	let first = served_session(&before, 10);
-	before
-		.set_funding_providers(
-			["ramp.dot", "other.dot"]
-				.map(|provider| crate::host_logic::funding_providers::FundingProviderEntry {
-					product_id: ProductId::for_test(provider),
-					worker_manifest: Some(RAMP_MANIFEST.to_string()),
-					origin: crate::host_logic::funding_providers::FundingProviderOrigin::Published,
-				})
-				.to_vec(),
-		)
-		.expect("providers offered");
+	before.set_funding_providers(
+		["ramp.dot", "other.dot"]
+			.map(|provider| crate::host_logic::funding_providers::FundingProviderEntry {
+				product_id: ProductId::for_test(provider),
+				worker_manifest: Some(RAMP_MANIFEST.to_string()),
+			})
+			.to_vec(),
+	);
 	let second = futures::executor::block_on(before.open_funding(
 		None,
 		new_intent(),
@@ -11297,7 +13389,7 @@ fn a_session_ended_while_workers_start_lets_its_worker_go() {
 		.expect("selected")
 	);
 
-	let after = funding_services_on(&db, test_spawner());
+	let after = funding_services_on(&db, Spawner::for_test());
 	let controller = Arc::new(EndingWorkerController {
 		services: Arc::downgrade(&after),
 		ends: Mutex::new(Some(second.clone())),
@@ -11579,8 +13671,8 @@ fn a_worker_handshake_waits_for_a_session_before_its_sessions_are_handed_over() 
 	assert_eq!(link.calls(1), Vec::new(), "handed its sessions without a session");
 
 	install_pairing_session(&host, session_info());
-	assert!(
-		matches!(link.calls(1).first(), Some(ProviderCallSeen::Assign(assignment)) if assignment.intent == intent),
+	std::assert_matches!(
+		link.calls(1).first(), Some(ProviderCallSeen::Assign(assignment)) if assignment.intent == intent,
 		"not handed its session once signed in"
 	);
 }
@@ -11687,18 +13779,15 @@ fn an_ask_holds_a_bounded_number_of_workers_at_once() {
 		crate::platform::FundingPresentOutcome::Started,
 	)));
 	let providers: Vec<String> = (0..12).map(|index| format!("ramp{index}.dot")).collect();
-	services
-		.set_funding_providers(
-			providers
-				.iter()
-				.map(|product_id| crate::host_logic::funding_providers::FundingProviderEntry {
-					product_id: ProductId::for_test(product_id),
-					worker_manifest: Some(RAMP_MANIFEST.to_string()),
-					origin: crate::host_logic::funding_providers::FundingProviderOrigin::Published,
-				})
-				.collect(),
-		)
-		.expect("providers offered");
+	services.set_funding_providers(
+		providers
+			.iter()
+			.map(|product_id| crate::host_logic::funding_providers::FundingProviderEntry {
+				product_id: ProductId::for_test(product_id),
+				worker_manifest: Some(RAMP_MANIFEST.to_string()),
+			})
+			.collect(),
+	);
 	let intent = futures::executor::block_on(services.open_funding(
 		None,
 		new_intent(),
@@ -11710,8 +13799,8 @@ fn an_ask_holds_a_bounded_number_of_workers_at_once() {
 	services.request_funding_quotes_within(
 		&intent,
 		card_ask(None),
-		Duration::from_secs(60),
-		Duration::from_secs(600),
+		Duration::from_mins(1),
+		Duration::from_mins(10),
 	);
 	let held = || {
 		providers
@@ -11757,4 +13846,326 @@ fn offer_test_quote(services: &Arc<RuntimeServices>, intent: &str, provider_id: 
 		}],
 	);
 	"q-test".to_string()
+}
+
+/// The facts emitted under `marker`.
+fn events_named<'a>(
+	events: &'a [crate::logging::CoreEvent],
+	marker: &str,
+) -> Vec<&'a crate::logging::CoreEvent> {
+	events.iter().filter(|event| event.marker().target == marker).collect()
+}
+
+/// Assert no emitted fact carries `secrets`.
+fn assert_events_carry_none_of(events: &[crate::logging::CoreEvent], secrets: &[&str]) {
+	for event in events {
+		let line = crate::runtime::funding_telemetry::read::line(event);
+		for secret in secrets {
+			assert!(!line.contains(secret), "a fact carries {secret}: {line}");
+		}
+	}
+}
+
+// A fact names the product that opened the session only when it is
+// first-party, so the tag stays a closed set. `peopl` under a TLD the stack
+// does not serve is whoever registered the name there.
+#[test]
+fn a_funding_fact_names_the_opener_only_when_the_stack_trusts_it() {
+	use crate::runtime::funding_telemetry::read::{text, value};
+	let opener_tag = |product_id: &str| {
+		let services = funding_services();
+		assert!(services.funding().install_platform(RecordingFundingPlatform::answering(
+			crate::platform::FundingPresentOutcome::Dismissed,
+		)));
+		let opener = ProductContext::new(ProductId::for_test(product_id));
+		let shown = futures::executor::block_on(services.show_funding(
+			Some(&opener),
+			new_intent(),
+			v01::FundingDirection::In,
+			None,
+		));
+		assert!(shown.is_ok(), "the overlay opened");
+		value(&services.funding().emitted_facts()[0], "product")
+	};
+
+	assert_eq!(
+		(opener_tag("peopl.dot"), opener_tag("peopl.elsewhere")),
+		(text("peopl"), text("third_party"))
+	);
+}
+
+// A top-up the user starts, hands to a provider, cancels once paid and that
+// ends delivered reports each fact once, when it happens, under one random
+// reference, with its amount bucketed and nothing that names the session.
+#[test]
+fn a_funding_session_reports_each_fact_once_when_it_happens() {
+	let services = funding_services();
+	let host = RecordingFundingPlatform::answering(crate::platform::FundingPresentOutcome::Started);
+	assert!(services.funding().install_platform(host.clone()));
+	offer_provider(&services, "ramp.dot", RAMP_MANIFEST);
+	let intent = futures::executor::block_on(services.open_funding(
+		None,
+		new_intent(),
+		v01::FundingDirection::In,
+		Some(75_000_000),
+	))
+	.expect("opened")
+	.intent;
+	use crate::runtime::funding_telemetry::read::{count, flag, text, value};
+	let opened = services.funding().emitted_facts();
+	assert_eq!(
+		opened.iter().map(|event| event.marker().target).collect::<Vec<_>>(),
+		["truapi.funding.overlay_opened", "truapi.funding.overlay_closed"]
+	);
+	assert_eq!(
+		(
+			value(&opened[0], "amount_preset"),
+			value(&opened[0], "amount_bucket"),
+			value(&opened[0], "opener"),
+			value(&opened[1], "outcome"),
+			value(&opened[1], "furthest"),
+		),
+		(flag(true), text("50-100"), text("host"), text("started"), text("amount"))
+	);
+
+	let quote_id = offer_test_quote(&services, &intent, "ramp.dot");
+	assert!(
+		futures::executor::block_on(services.select_funding_provider(
+			&intent,
+			&ProductId::for_test("ramp.dot"),
+			&quote_id,
+		))
+		.expect("selected")
+	);
+	let provider =
+		ProductContext::new_with_execution(ProductId::for_test("ramp.dot"), ExecutableKind::Worker);
+	let paid = v01::FundingUpdate::In(v01::FundingInboundUpdate::PaymentReceived {
+		finalized: true,
+		mismatch: None,
+	});
+	let report = |update: v01::FundingUpdate| {
+		futures::executor::block_on(services.funding().report(
+			crate::unix_time::current_unix_millis(),
+			&provider,
+			&intent,
+			update,
+		))
+		.expect("stored")
+		.expect("accepted");
+	};
+	report(paid);
+	// A later change that reaches no milestone reports nothing new.
+	report(v01::FundingUpdate::Details {
+		transaction_id: Some("tx-secret".to_string()),
+		reference: Some("ref-secret".to_string()),
+	});
+	let cancelled =
+		futures::executor::block_on(services.cancel_funding(&intent)).expect("cancel stored");
+	assert!(
+		futures::executor::block_on(services.settle_funding_for_test(
+			&intent,
+			crate::host_logic::funding::FundingStage::Delivered {
+				credited: 75_000_000,
+				settled_at_ms: crate::unix_time::current_unix_millis(),
+			},
+		))
+		.expect("settled")
+	);
+
+	let events = services.funding().emitted_facts();
+	assert_eq!(
+		events[2..].iter().map(|event| event.marker().target).collect::<Vec<_>>(),
+		[
+			"truapi.funding.provider_chosen",
+			"truapi.funding.step_reached",
+			"truapi.funding.cancel_requested",
+			"truapi.funding.step_reached",
+			"truapi.funding.ended",
+		]
+	);
+	let chosen = events_named(&events, "truapi.funding.provider_chosen")[0];
+	assert_eq!(
+		(
+			value(chosen, "best"),
+			value(chosen, "provider"),
+			value(chosen, "rail"),
+			value(chosen, "asset"),
+			value(chosen, "rank"),
+			value(chosen, "quote_count"),
+		),
+		(flag(false), text("ramp.dot"), text("card"), text("eur"), count(1), count(1))
+	);
+	let steps: Vec<_> = events_named(&events, "truapi.funding.step_reached")
+		.into_iter()
+		.map(|event| value(event, "step"))
+		.collect();
+	assert_eq!(steps, [text("received"), text("added")]);
+	let cancel = events_named(&events, "truapi.funding.cancel_requested")[0];
+	assert_eq!(
+		(value(cancel, "money_moved"), value(cancel, "result")),
+		(
+			flag(true),
+			text(if cancelled == crate::host_logic::funding::CancelOutcome::Requested {
+				"requested"
+			} else {
+				"too_late"
+			})
+		)
+	);
+	let ended = events_named(&events, "truapi.funding.ended")[0];
+	assert_eq!(
+		(
+			value(ended, "outcome"),
+			value(ended, "reason"),
+			value(ended, "money_moved"),
+			ended.marker(),
+		),
+		(text("topped_up"), text("none"), flag(true), crate::markers::FUNDING_ENDED)
+	);
+	assert!(
+		events
+			.iter()
+			.all(|event| value(event, "funding.ref") == value(&events[0], "funding.ref"))
+	);
+	assert_events_carry_none_of(
+		&events,
+		&[&intent, "q-test", "75000000", "tx-secret", "ref-secret"],
+	);
+}
+
+// A quote request reports once when every provider answered, with the rows
+// counted by how each ended and the country only as its region.
+#[test]
+fn a_settled_quote_request_reports_its_counts_once() {
+	let services = funding_services();
+	let host = RecordingFundingPlatform::answering(crate::platform::FundingPresentOutcome::Started);
+	assert!(services.funding().install_platform(host.clone()));
+	offer_provider(&services, "ramp.dot", RAMP_MANIFEST);
+	let intent = futures::executor::block_on(services.open_funding(
+		None,
+		new_intent(),
+		v01::FundingDirection::In,
+		Some(1_000),
+	))
+	.expect("opened")
+	.intent;
+	answer_quotes(&services, "ramp.dot", card_quote("q1"));
+	answered_quotes(&services, &intent, card_ask(Some("DE")), Duration::from_secs(5));
+	wait_until(
+		|| {
+			!events_named(&services.funding().emitted_facts(), "truapi.funding.quotes_settled")
+				.is_empty()
+		},
+		"quotes settled",
+	);
+
+	use crate::runtime::funding_telemetry::read::{count, flag, text, value};
+	let events = services.funding().emitted_facts();
+	let settled = events_named(&events, "truapi.funding.quotes_settled");
+	assert_eq!(settled.len(), 1);
+	assert_eq!(
+		(
+			value(settled[0], "region"),
+			value(settled[0], "superseded"),
+			value(settled[0], "issue"),
+			value(settled[0], "asked"),
+			value(settled[0], "quoted"),
+			value(settled[0], "pending"),
+			value(settled[0], "first_quote_ms").is_some(),
+		),
+		(text("eu"), flag(false), text("none"), count(1), count(1), count(0), true)
+	);
+	assert_events_carry_none_of(&events, &[&intent, "q1", "\"DE\""]);
+}
+
+// A session nobody takes expires as the user's own ending, not a fault.
+#[test]
+fn an_expired_session_reports_an_expected_ending() {
+	let services = funding_services();
+	let host = RecordingFundingPlatform::answering(crate::platform::FundingPresentOutcome::Started);
+	assert!(services.funding().install_platform(host.clone()));
+	let intent = futures::executor::block_on(services.open_funding(
+		None,
+		new_intent(),
+		v01::FundingDirection::Out,
+		None,
+	))
+	.expect("opened")
+	.intent;
+	let far_future = crate::unix_time::current_unix_millis() + 2 * 24 * 60 * 60 * 1_000;
+	futures::executor::block_on(services.funding().commit(far_future, |_| ((), Vec::new())))
+		.expect("swept");
+
+	use crate::runtime::funding_telemetry::read::{text, value};
+	let events = services.funding().emitted_facts();
+	let ended = events_named(&events, "truapi.funding.ended");
+	assert_eq!(ended.len(), 1);
+	assert_eq!(
+		(
+			value(ended[0], "outcome"),
+			value(ended[0], "direction"),
+			value(ended[0], "amount_bucket"),
+			ended[0].marker(),
+		),
+		(text("expired"), text("out"), text("unset"), crate::markers::FUNDING_ENDED)
+	);
+	assert_events_carry_none_of(&events, &[&intent]);
+}
+
+// A provider's screen is reported asked for, opened and closed, with what
+// it shows but never its URL; one replaced before the host opened it counts
+// as dropped unopened.
+#[test]
+fn provider_frames_report_their_lifecycle() {
+	use crate::runtime::funding_telemetry::{
+		FrameClose, FrameTarget,
+		read::{flag, text, value},
+	};
+	let services = funding_services();
+	let host = RecordingFundingPlatform::answering(crate::platform::FundingPresentOutcome::Started);
+	assert!(services.funding().install_platform(host.clone()));
+	let intent = futures::executor::block_on(services.open_funding(
+		None,
+		new_intent(),
+		v01::FundingDirection::In,
+		Some(1_000),
+	))
+	.expect("opened")
+	.intent;
+	let provider =
+		ProductContext::new_with_execution(ProductId::for_test("ramp.dot"), ExecutableKind::Worker);
+	let registry = services.funding();
+	let first = registry.request_frame(&intent, provider.clone(), FrameTarget::Page);
+	let mut second = registry.request_frame(&intent, provider, FrameTarget::App);
+	drop(first);
+	assert!(registry.open_frame(&intent));
+	assert_eq!(futures::executor::block_on(second.opened()), None);
+	second.closed(FrameClose::Returned);
+	drop(second);
+
+	let frames: Vec<_> = services
+		.funding()
+		.emitted_facts()
+		.into_iter()
+		.filter(|event| event.marker().target.starts_with("truapi.funding.frame_"))
+		.map(|event| {
+			(
+				event.marker().target.to_string(),
+				value(&event, "target"),
+				value(&event, "outcome").or(value(&event, "replaced")),
+			)
+		})
+		.collect();
+	let row =
+		|name: &str, target: &str, value| (format!("truapi.funding.{name}"), text(target), value);
+	assert_eq!(
+		frames,
+		[
+			row("frame_requested", "page", flag(false)),
+			row("frame_requested", "app", flag(true)),
+			row("frame_closed", "page", text("dropped_unopened")),
+			row("frame_opened", "app", None),
+			row("frame_closed", "app", text("returned")),
+		]
+	);
 }

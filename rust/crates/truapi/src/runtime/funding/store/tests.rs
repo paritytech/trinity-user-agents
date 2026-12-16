@@ -65,7 +65,7 @@ fn a_compaction_whose_summary_fails_keeps_the_session() {
 
 	let compacted = block_on(write(&db, &[], vec!["fs_1".to_string()], &[summary("fs_1")]));
 
-	assert!(matches!(compacted, Err(FundingSessionError::Storage { .. })));
+	std::assert_matches!(compacted, Err(FundingSessionError::Storage { .. }));
 	assert_eq!(stored(&db), (vec![session("fs_1")], Vec::new()));
 }
 
@@ -118,5 +118,18 @@ fn a_row_that_does_not_decode_is_skipped_and_kept() {
 				("fs_bad".to_string(), corrupt),
 			]
 		)
+	);
+}
+
+// A summary stored before whether money moved was kept still loads, read as
+// moved when it settled or refunded anything.
+#[test]
+fn a_summary_of_the_previous_format_still_loads() {
+	let packed = summary("fs_old");
+	let row = (packed.summary.clone(), packed.acknowledged).encode();
+	let read = summary_of_format(2, &mut &row[..]).expect("read");
+	assert_eq!(
+		(read.money_moved, read.acknowledged, summary_of_format(1, &mut &row[..]).is_none()),
+		(false, packed.acknowledged, true)
 	);
 }

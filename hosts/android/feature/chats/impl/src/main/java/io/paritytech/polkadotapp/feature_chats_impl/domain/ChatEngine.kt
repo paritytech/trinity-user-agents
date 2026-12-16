@@ -16,6 +16,7 @@ import io.paritytech.polkadotapp.feature_account_api.data.repository.getAccountB
 import io.paritytech.polkadotapp.feature_chats_api.domain.ChatMessageSender
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ChatExtension
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ChatExtensionContext
+import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ChatExtensionInputSlot
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.CreateRoomRequest
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.CreateRoomResult
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ExternalExtension
@@ -161,13 +162,15 @@ class ChatEngine @Inject constructor(
     }
 
     private fun ChatExtension.observeChatUserInputState(chatId: ChatId): Flow<ChatUserInputState> {
-        return observeUserInputAllowed(chatId).map { isInputAllowed ->
-            if (isInputAllowed) {
-                ChatUserInputState.SendMessage(
+        return observeInputSlot(chatId).map { slot ->
+            when (slot) {
+                ChatExtensionInputSlot.TextInput -> ChatUserInputState.SendMessage(
                     paymentState = ChatUserInputState.SendMessage.Payment.NotAvailable,
                     attachmentsSupported = false
                 )
-            } else ChatUserInputState.Nothing
+                ChatExtensionInputSlot.Hidden -> ChatUserInputState.Nothing
+                is ChatExtensionInputSlot.Card -> ChatUserInputState.ExtensionCard(slot.renderer)
+            }
         }
     }
 
@@ -214,6 +217,13 @@ class ChatEngine @Inject constructor(
         return flowOfAll {
             val customContentDecoder = getCustomContentDecoder(chatId)
             chatMessageRepository.subscribeMessages(chatId, customContentDecoder)
+        }.inBackground()
+    }
+
+    fun subscribeMessageById(chatId: ChatId, messageId: ChatMessageId): Flow<ChatMessage?> {
+        return flowOfAll {
+            val customContentDecoder = getCustomContentDecoder(chatId)
+            chatMessageRepository.subscribeMessageById(messageId, customContentDecoder)
         }.inBackground()
     }
 
@@ -501,6 +511,7 @@ class ChatEngine @Inject constructor(
         chatMessage: ChatMessage,
         onConflict: ChatMessageSaveConflictStrategy = ChatMessageSaveConflictStrategy.REPLACE,
         placement: ChatMessagePlacement = ChatMessagePlacement.Latest,
+        isFromSync: Boolean = false,
         onSaved: suspend () -> Unit = {},
     ): Boolean {
         val customContentDecoder = getCustomContentDecoder(chatMessage.chatId)
@@ -509,7 +520,7 @@ class ChatEngine @Inject constructor(
         // A processor's writes (e.g. an acceptance's request state and peer device) commit with the message or not at all.
         contactsRepository.withTransaction {
             saved = chatMessageRepository.saveMessage(chatMessage, customContentDecoder, onConflict, placement, onSaved)
-            if (saved) messageSaveProcessors.forEach { it.onMessageSaved(chatMessage) }
+            if (saved) messageSaveProcessors.forEach { it.onMessageSaved(chatMessage, isFromSync) }
         }
 
         if (saved) {
@@ -532,7 +543,7 @@ class ChatEngine @Inject constructor(
 
         contactsRepository.withTransaction {
             savedMessages = chatMessageRepository.saveMessages(chatMessages, customContentDecoder, onConflict, placement)
-            savedMessages.forEach { saved -> messageSaveProcessors.forEach { it.onMessageSaved(saved) } }
+            savedMessages.forEach { saved -> messageSaveProcessors.forEach { it.onMessageSaved(saved, isFromSync = false) } }
         }
 
         savedMessages.forEach { saved -> savedMessagesFlow.tryEmit(saved) }
@@ -618,7 +629,7 @@ class ChatEngine @Inject constructor(
 
     private fun determineInitialMessageStatus(chatId: ChatId): ChatMessage.Status {
         return when (chatId.chatVariant()) {
-            is ChatVariant.Extension -> ChatMessage.Status.IS_READ
+            is ChatVariant.Extension -> ChatMessage.Status.IS_DELIVERED
             is ChatVariant.Contact -> ChatMessage.Status.NEW
         }
     }

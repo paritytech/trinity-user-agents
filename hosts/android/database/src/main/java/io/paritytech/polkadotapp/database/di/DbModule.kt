@@ -18,6 +18,7 @@ import io.paritytech.polkadotapp.database.dao.ChatRequestDao
 import io.paritytech.polkadotapp.database.dao.ChatRequestSyncStateDao
 import io.paritytech.polkadotapp.database.dao.ChatRoomDao
 import io.paritytech.polkadotapp.database.dao.ChatSearchRecentDao
+import io.paritytech.polkadotapp.database.dao.ChatSeenDao
 import io.paritytech.polkadotapp.database.dao.CoinDao
 import io.paritytech.polkadotapp.database.dao.ContactDao
 import io.paritytech.polkadotapp.database.dao.ContactDeviceDao
@@ -37,7 +38,6 @@ import io.paritytech.polkadotapp.database.dao.SsoHandledRequestDao
 import io.paritytech.polkadotapp.database.dao.SsoSessionDao
 import io.paritytech.polkadotapp.database.dao.StatementStoreSlotAllocationDao
 import io.paritytech.polkadotapp.database.dao.TokenPriceDao
-import io.paritytech.polkadotapp.database.dao.TrackedExtrinsicDao
 import io.paritytech.polkadotapp.database.migrations.ChatMessageContentMigration
 import javax.inject.Singleton
 
@@ -172,6 +172,10 @@ class DbModule {
 
     @Provides
     @Singleton
+    fun provideChatSeenDao(appDatabase: AppDatabase): ChatSeenDao = appDatabase.chatSeenDao()
+
+    @Provides
+    @Singleton
     fun provideChatRequestSyncStateDao(appDatabase: AppDatabase): ChatRequestSyncStateDao = appDatabase.chatRequestSyncStateDao()
 
     @Provides
@@ -215,10 +219,6 @@ class DbModule {
     @Singleton
     fun provideScheduledProductNotificationDao(appDatabase: AppDatabase): ScheduledProductNotificationDao =
         appDatabase.scheduledProductNotificationDao()
-
-    @Provides
-    @Singleton
-    fun provideTrackedExtrinsicDao(appDatabase: AppDatabase): TrackedExtrinsicDao = appDatabase.trackedExtrinsicDao()
 
     @Provides
     @Singleton

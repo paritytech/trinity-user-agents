@@ -13,8 +13,8 @@ final class ChatPresenter {
     let moduleNavigator: ModuleNavigating
     let paymentAssetViewModelFactory: PaymentAssetViewModelMaking
 
-    private var listModel: MessageListModel?
-    private var metadata: MessageListMetadata?
+    private(set) var listModel: MessageListModel?
+    private(set) var metadata: MessageListMetadata?
     private var footer: (any HashableContentConfiguration)?
     private var paymentAssetViewModel: PaymentAssetViewModelProtocol?
 
@@ -118,6 +118,7 @@ extension ChatPresenter: ChatPresenterProtocol {
 
 extension ChatPresenter: ChatInteractorOutputProtocol {
     func didReceive(metadata: MessageListMetadata) {
+        closeScreensIfPeerLeaves(transitioningTo: metadata)
         self.metadata = metadata
 
         provideViewModel()
@@ -150,6 +151,10 @@ extension ChatPresenter: ChatInteractorOutputProtocol {
     }
 
     func didDeclineChatRequest() {
+        wireframe.dismissChat(from: view)
+    }
+
+    func didRemoveChat() {
         wireframe.dismissChat(from: view)
     }
 }
@@ -193,7 +198,10 @@ private extension ChatPresenter {
                 self?.interactor.acceptChatRequest()
             },
             declineChatRequest: { [weak self] in
-                self?.interactor.declineChatRequest()
+                self?.handleDeclineChatRequest()
+            },
+            cancelChatRequest: { [weak self] in
+                self?.handleCancelChatRequest()
             },
             showEditHistory: { [weak self] messageId in
                 self?.handleShowEditHistory(for: messageId)
@@ -218,6 +226,11 @@ private extension ChatPresenter {
             openProduct: { [moduleNavigator] productPage in
                 Task {
                     @MainActor in moduleNavigator.openProduct(page: productPage)
+                }
+            },
+            reclaimTransfer: { [weak self] messageId in
+                Task {
+                    @MainActor in self?.handleReclaimTransfer(for: messageId)
                 }
             }
         )
@@ -404,6 +417,37 @@ private extension ChatPresenter {
         }
     }
 
+    func handleCancelChatRequest() {
+        MainActor.assumeIsolated {
+            wireframe.showChatRequestConfirmation(
+                from: view,
+                viewModel: .cancel(username: metadata?.peerName),
+                onConfirm: { [weak self] in
+                    self?.confirmCancelChatRequest()
+                }
+            )
+        }
+    }
+
+    func handleDeclineChatRequest() {
+        MainActor.assumeIsolated {
+            wireframe.showChatRequestConfirmation(
+                from: view,
+                viewModel: .decline(username: metadata?.peerName),
+                onConfirm: { [weak self] in
+                    self?.interactor.declineChatRequest()
+                }
+            )
+        }
+    }
+
+    func confirmCancelChatRequest() {
+        interactor.cancelChatRequest()
+        MainActor.assumeIsolated {
+            wireframe.dismissChat(from: view)
+        }
+    }
+
     func handleStartCall(callType: ChatCallType) {
         guard let metadata else { return }
         MainActor.assumeIsolated {
@@ -452,21 +496,5 @@ private extension ChatPresenter {
                 )
             }
         }
-    }
-}
-
-extension ChatPresenter: ChatMoreActionsDelegate {
-    func didConfirmLeaveChat() {
-        interactor.leaveChat()
-    }
-
-    func didConfirmBlockUser() {
-        interactor.blockUser()
-    }
-}
-
-extension ChatPresenter: ChatAttachmentPreviewDelegate {
-    func attachmentPreview(didComplete text: String, attachment: ProcessedAttachment) {
-        interactor.send(text: text, attachments: [attachment], replyToMessageId: nil)
     }
 }

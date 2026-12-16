@@ -8,13 +8,14 @@
 //!
 //! Username resolution ([`discover_pop_controller`], [`resolve_labels`]) is
 //! written once against the [`DotnsTransport`] trait. The headless CLI's
-//! plain-RPC reader and the in-core `chainHead_v1` lookup therefore walk the
-//! same contract chain.
+//! plain-RPC reader and the in-core lookup therefore walk the same contract
+//! chain.
 //!
 //! Byte layouts mirror `pallets/dotns-gateway` in `paritytech/individuality`
 //! and the dotNS contracts (`paritytech/dotns`).
 
-use alloy_primitives::{Address, U256};
+use alloy_primitives::{Address, B256, U256};
+use alloy_sol_types::SolCall;
 use parity_scale_codec::Encode;
 use sp_crypto_hashing::{blake2_128, blake2_256, keccak_256, twox_128};
 use subxt::{ext::scale_encode::EncodeAsType, utils::MultiSignature};
@@ -22,21 +23,31 @@ use thiserror::Error;
 use tracing::warn;
 
 use crate::{
+	chain_runtime::RuntimeFailure,
 	chain::{
-		EvmContractError, ExtensionError, InheritedImplication, SubstrateSigner,
-		TransactionExtension,
+		EvmContractError, ExtensionError, ExtrinsicBuilder, ExtrinsicOrigin, InheritedImplication,
+		SubstrateSigner, TransactionExtension,
 	},
-	dotns_views::{network_tld, protocol_component, read_view, tld_node},
-	platform::{MAX_DNS_LABEL_LEN, is_dns_label},
+	dotns_views::{declares_release_at_least, network_tld, protocol_component, tld_node},
+	host_logic::product_account::{index_bytes, personhood_context},
+	platform::{MAX_DNS_LABEL_LEN, ProductIdError, is_dns_label},
 };
+
+pub use crate::dotns_views::read_view;
 
 alloy_sol_types::sol!("src/host_logic/dotns_gateway/contracts.sol");
 
-/// Ring-VRF context for `register_name` proofs.
+/// Derivation index the personhood product allocates to the gateway.
+const GATEWAY_CONTEXT_INDEX: u32 = 3;
+
+/// Ring-VRF context for `register_name` proofs on the network whose product
+/// names end in `network_suffix`. Matches `Pallet::proof_context` in the
+/// gateway pallet.
 ///
-/// The ASCII label, space-padded to 32 bytes. Matches `DOTNS_GATEWAY_CONTEXT`
-/// in the gateway pallet.
-pub const DOTNS_GATEWAY_CONTEXT: [u8; 32] = *b"pop:polkadot.network/dotns      ";
+/// Fails when `network_suffix` is not a dotNS TLD.
+pub fn register_proof_context(network_suffix: &[u8]) -> Result<[u8; 32], ProductIdError> {
+	personhood_context(network_suffix, &index_bytes(GATEWAY_CONTEXT_INDEX))
+}
 
 /// Reservation message prefix, matching `RESERVE_MSG_PREFIX` in the gateway
 /// pallet.
@@ -132,6 +143,13 @@ pub struct AsDotnsGatewayExtension<'a> {
 	pub who: &'a SubstrateSigner,
 }
 
+/// Adds the extension and sets `RestrictOrigins`, which the gateway requires.
+impl ExtrinsicOrigin for AsDotnsGatewayExtension<'_> {
+	fn authorize<'a>(&'a self, builder: ExtrinsicBuilder<'a>) -> ExtrinsicBuilder<'a> {
+		builder.with_extension(self).with_restrict_origins(true)
+	}
+}
+
 impl TransactionExtension for AsDotnsGatewayExtension<'_> {
 	type Implicit = ();
 	type Explicit = Option<AsDotnsGatewayInfo>;
@@ -220,11 +238,18 @@ impl DotnsIdentity {
 /// username. Anything that is not one of those shapes — oversized, non-ASCII,
 /// control characters, markup, other dotted strings — is skipped before the
 /// provenance read, so no unscreened contract string is even asked about.
+///
+/// From dotNS 2.0.1 an issued label also needs `account` to own its registry
+/// node: governance can revoke an issued name and the gateway can issue it
+/// again to another account, while the first holder's append-only
+/// `LabelStore` still lists it.
+///
 /// First hit per slot wins. Labels are expected bare: [`resolve_labels`]
 /// strips the network TLD. Returns `None` when no label becomes a username.
 pub async fn classify_labels<T, I>(
 	transport: &mut T,
 	controller: &[u8; 20],
+	account: &[u8; 32],
 	labels: I,
 ) -> Result<Option<DotnsIdentity>, DotnsError>
 where
@@ -232,24 +257,75 @@ where
 	I: IntoIterator,
 	I::Item: AsRef<str>,
 {
-	let (mut lite_username, mut full_username) = (None, None);
+	let mut issued = Vec::new();
 	for label in labels {
 		let label = label.as_ref();
 		let shape_ok = is_dotted_lite_username(label) || is_dns_label(label);
-		if !shape_ok {
-			continue;
+		if shape_ok && is_pop_issued(transport, controller, label).await? {
+			issued.push(label.to_string());
 		}
-		if !is_pop_issued(transport, controller, label).await? {
-			continue;
-		}
-		if is_dotted_lite_username(label) {
-			lite_username.get_or_insert_with(|| label.to_string());
+	}
+	if !issued.is_empty() {
+		issued = retain_owned(transport, controller, account, issued).await?;
+	}
+
+	let (mut lite_username, mut full_username) = (None, None);
+	for label in issued {
+		if is_dotted_lite_username(&label) {
+			lite_username.get_or_insert(label);
 		} else {
-			full_username.get_or_insert_with(|| label.to_string());
+			full_username.get_or_insert(label);
 		}
 	}
 	let has_username = lite_username.is_some() || full_username.is_some();
 	Ok(has_username.then_some(DotnsIdentity { lite_username, full_username }))
+}
+
+/// Keeps the issued `labels` whose registry node `account` owns, on a
+/// deployment that declares dotNS 2.0.1 or later. Before that release an
+/// issued name never changes hands, so every label is kept without a read.
+async fn retain_owned<T: DotnsTransport + ?Sized>(
+	transport: &mut T,
+	controller: &[u8; 20],
+	account: &[u8; 32],
+	labels: Vec<String>,
+) -> Result<Vec<String>, DotnsError> {
+	let protocol_registry =
+		read_view(transport, controller, DotnsPopController::protocolRegistryCall {})
+			.await
+			.map_err(DotnsError::ProtocolRegistry)?
+			.into_array();
+	if !declares_release_at_least(transport, &protocol_registry, GOVERNED_NAMES_FROM).await? {
+		return Ok(labels);
+	}
+	let tld = tld_node(&network_tld(transport, &protocol_registry).await?);
+	let registry = protocol_component(transport, &protocol_registry, "registry").await?;
+	let holder = Address::from(account_to_h160(account));
+
+	let mut owned = Vec::new();
+	for label in labels {
+		let owner = read_view(
+			transport,
+			&registry,
+			DotnsRegistry::ownerCall { node: issued_node(&tld, &label).into() },
+		)
+		.await
+		.map_err(|source| DotnsError::Owner { label: label.clone(), source })?;
+		if owner == holder {
+			owned.push(label);
+		}
+	}
+	Ok(owned)
+}
+
+/// The registry node of an issued label under the TLD node `tld`. A lite label
+/// `stem.digits` is the subname `stem` of the container `digits`; any other
+/// label is a second-level name.
+fn issued_node(tld: &[u8; 32], label: &str) -> [u8; 32] {
+	match label.split_once('.') {
+		Some((stem, container)) => namehash_under(&namehash_under(tld, container), stem),
+		None => namehash_under(tld, label),
+	}
 }
 
 /// Whether the PoP controller issued `label`, per
@@ -297,6 +373,10 @@ pub fn is_full_person_label(label: &str) -> bool {
 		label.chars().all(|c| c.is_ascii_lowercase())
 }
 
+/// First dotNS release whose gateway refuses granted names and whose
+/// governance can revoke an issued name (`DotnsPopController.revokeName`).
+const GOVERNED_NAMES_FROM: [u64; 3] = [2, 0, 1];
+
 /// Shortest base a person can register or reserve: `PopRules` classifies bases
 /// of five characters or fewer as reserved for governance.
 pub const MIN_PERSON_LABEL_LEN: usize = 6;
@@ -339,9 +419,26 @@ pub enum DotnsError {
 	#[error("{0}")]
 	#[from(String)]
 	Storage(String),
-	/// The chain follow the lookup reads through gave no best block to pin.
-	#[error("{0}")]
-	Follow(String),
+	/// The core's Asset Hub connection could not be opened.
+	#[error("Asset Hub connection")]
+	Connection(#[source] RuntimeFailure),
+	/// A legacy JSON-RPC read of Asset Hub failed.
+	#[error("{method}")]
+	Rpc {
+		/// JSON-RPC method that failed.
+		method: &'static str,
+		/// Failure the node or connection reported.
+		source: subxt_rpcs::Error,
+	},
+	/// The node answered `chain_getBlockHash` with no block.
+	#[error("chain_getBlockHash returned no best block")]
+	NoBestBlock,
+	/// A lookup step ran past its budget.
+	#[error("{step} timed out")]
+	TimedOut {
+		/// Step that ran out of time.
+		step: &'static str,
+	},
 	/// The controller's protocol registry could not be read.
 	#[error("DotnsPopController.protocolRegistry()")]
 	ProtocolRegistry(#[source] DotnsCallError),
@@ -381,18 +478,45 @@ pub enum DotnsError {
 	/// A pending-claim page could not be read.
 	#[error("DotnsPopController.pendingClaims")]
 	PendingClaims(#[source] DotnsCallError),
+	/// A personhood name's reservation queue could not be read.
+	#[error("DotnsPopController.{view}")]
+	ReservationQueue {
+		/// Queue view that failed.
+		view: &'static str,
+		/// Failure reading the view.
+		source: DotnsCallError,
+	},
 	/// The network's top-level domain could not be read.
 	#[error("ProtocolRegistry.tld()")]
 	Tld(#[source] DotnsCallError),
+	/// The dotNS release the deployment declares could not be read.
+	#[error("ProtocolRegistry.protocolVersion()")]
+	ProtocolVersion(#[source] DotnsCallError),
+	/// A name's whitelist grant could not be read.
+	#[error("NameWhitelist.granteeOfNode({label})")]
+	GranteeOf {
+		/// Label whose grant is being checked.
+		label: String,
+		/// Failure reading the grant.
+		source: DotnsCallError,
+	},
+	/// A name's registry owner could not be read.
+	#[error("DotnsRegistry.owner({label})")]
+	Owner {
+		/// Label whose owner is being checked.
+		label: String,
+		/// Failure reading the owner.
+		source: DotnsCallError,
+	},
 	/// The fallback top-level domain could not be checked.
 	#[error("DotnsRegistry.recordExists")]
 	RecordExists(#[source] DotnsCallError),
 	/// A name's content resolver could not be located.
 	#[error("DotnsRegistry.resolver()")]
 	Resolver(#[source] DotnsCallError),
-	/// A product's manifest record could not be read.
+	/// A text record could not be read.
 	#[error("ContentResolver.text()")]
-	ManifestText(#[source] DotnsCallError),
+	TextRecord(#[source] DotnsCallError),
 	/// The stored dispatcher address has the wrong width.
 	#[error("DotnsGateway.DispatcherAddress is {actual} bytes")]
 	DispatcherAddressLength {
@@ -439,11 +563,12 @@ pub enum DotnsCallError {
 
 /// How a caller reaches Asset Hub for dotNS reads.
 ///
-/// The surface is one storage read plus one contract view. The headless CLI
-/// implements it over plain RPC. The in-core runtime implements it over a
-/// `chainHead_v1` follow. The resolution steps below are written once.
+/// The surface is storage reads and single or batched contract views. The headless CLI
+/// implements it over plain RPC. The in-core runtime implements it over the
+/// core's legacy JSON-RPC connection at one best block. The resolution steps
+/// below are written once.
 #[async_trait::async_trait]
-pub trait DotnsTransport {
+pub trait DotnsTransport: Send {
 	/// Reads one storage value. `None` when the entry is absent.
 	async fn storage(&mut self, key: Vec<u8>) -> Result<Option<Vec<u8>>, DotnsError>;
 
@@ -452,6 +577,16 @@ pub trait DotnsTransport {
 	/// [`EvmContractError::Reverted`] is an answer from the contract; any other
 	/// error leaves the view's result unknown.
 	async fn view(&mut self, dest: &[u8; 20], input: Vec<u8>) -> Result<Vec<u8>, EvmContractError>;
+
+	/// Reads independent contract views for the same destination.
+	///
+	/// Returns one result per input in input order, retaining individual failures.
+	/// The transport controls concurrency and the block context.
+	async fn views(
+		&mut self,
+		dest: &[u8; 20],
+		inputs: Vec<Vec<u8>>,
+	) -> Vec<Result<Vec<u8>, EvmContractError>>;
 }
 
 /// Resolves the `DotnsPopController` address from `DotnsGateway.DispatcherAddress`.
@@ -512,8 +647,8 @@ pub async fn discover_pop_controller<T: DotnsTransport + ?Sized>(
 /// A store alone is not proof that pending claims are settled: a public
 /// registration or an incoming transfer deploys the store while gateway names
 /// stay pending, so both sources are always read. The store is append-only,
-/// so a name transferred away is still listed; ownership is not re-checked
-/// here.
+/// so a name transferred away is still listed; [`classify_labels`] decides
+/// which labels are the account's usernames.
 pub async fn resolve_labels<T: DotnsTransport + ?Sized>(
 	transport: &mut T,
 	controller: &[u8; 20],
@@ -597,6 +732,10 @@ pub fn namehash_under(parent: &[u8; 32], label: &str) -> [u8; 32] {
 /// name is taken whoever holds it, the name escrow included: the gateway's
 /// registration path only mints fresh ids.
 ///
+/// From dotNS 2.0.1 the gateway also refuses a name under a live
+/// grant on the name whitelist, for every account, so such a name is not
+/// available either. A network without a whitelist has no grants.
+///
 /// A lite-name reservation carrying a `reserved_base_label` that is already
 /// registered can never be claimed, yet it holds the reservation queue for
 /// that stem for the whole reservation window. The gateway pallet does not
@@ -616,14 +755,107 @@ pub async fn label_available<T: DotnsTransport + ?Sized>(
 	let registrar = protocol_component(transport, &registry, "registrar").await?;
 
 	let node = namehash_under(&tld_node(&tld), label);
-	read_view(
+	let minted = read_view(
 		transport,
 		&registrar,
 		DotnsRegistrar::existsCall { tokenId: U256::from_be_bytes(node) },
 	)
 	.await
-	.map(|exists| !exists)
-	.map_err(|source| DotnsError::RegistrarExists { label: label.to_string(), source })
+	.map_err(|source| DotnsError::RegistrarExists { label: label.to_string(), source })?;
+	if minted || !declares_release_at_least(transport, &registry, GOVERNED_NAMES_FROM).await? {
+		return Ok(!minted);
+	}
+
+	let whitelist = protocol_component(transport, &registry, "nameWhitelist").await?;
+	if whitelist == [0u8; 20] {
+		return Ok(true);
+	}
+	read_view(transport, &whitelist, NameWhitelist::granteeOfNodeCall { node: node.into() })
+		.await
+		.map(|grantee| grantee.is_zero())
+		.map_err(|source| DotnsError::GranteeOf { label: label.to_string(), source })
+}
+
+/// Why a gateway claim of a personhood name would revert on the name's
+/// reservation queue in `DotnsPopController`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClaimBlocker {
+	/// Another account holds the first active reservation. Only it can claim the name.
+	HeldBy([u8; 20]),
+	/// More expired or emptied reservations stand in front of the claim than one
+	/// gateway call clears (dotNS 1.1.0 and later).
+	/// `DotnsPopController.expireReservation(label)` clears them.
+	ClearFirst {
+		/// Expired or emptied entries in front of the claim.
+		dead: u64,
+	},
+}
+
+/// Whether a gateway `register_name` of `label` by `claimant` would revert on
+/// the name's reservation queue, and why. `None` when the queue lets it through.
+///
+/// A claim first clears up to `MAX_QUEUE_STEPS_PER_CALL` expired or emptied
+/// entries from the front of the queue, and its revert discards that clearing,
+/// so a retry gets no further. A controller without that constant (dotNS 1.0.0)
+/// has no such limit and clears every one of them in the claim itself, so only
+/// another account's active reservation blocks it there. An entry is active
+/// while it has an owner and `joinedAt + reservationDuration` has not passed
+/// `now_secs`.
+pub async fn claim_blocker<T: DotnsTransport + ?Sized>(
+	transport: &mut T,
+	controller: &[u8; 20],
+	label: &str,
+	claimant: &[u8; 20],
+	now_secs: u64,
+) -> Result<Option<ClaimBlocker>, DotnsError> {
+	let queue_error =
+		|view: &'static str, source: DotnsCallError| DotnsError::ReservationQueue { view, source };
+	let labelhash = B256::from(keccak_256(label.as_bytes()));
+	let queue =
+		read_view(transport, controller, DotnsPopController::reservationMetaCall { labelhash })
+			.await
+			.map_err(|source| queue_error("reservationMeta", source))?;
+	if queue.head >= queue.tail {
+		return Ok(None);
+	}
+	let duration = read_view(transport, controller, DotnsPopController::reservationDurationCall {})
+		.await
+		.map_err(|source| queue_error("reservationDuration", source))?;
+	let max_steps =
+		match read_view(transport, controller, DotnsPopController::MAX_QUEUE_STEPS_PER_CALLCall {})
+			.await
+		{
+			Ok(steps) => Some(u64::try_from(steps).unwrap_or(u64::MAX)),
+			Err(DotnsCallError::View(EvmContractError::Reverted { .. })) => None,
+			Err(error) => return Err(queue_error("MAX_QUEUE_STEPS_PER_CALL", error)),
+		};
+
+	let mut dead = 0;
+	for index in queue.head..queue.tail {
+		let entry = read_view(
+			transport,
+			controller,
+			DotnsPopController::reservationEntryCall { labelhash, index },
+		)
+		.await
+		.map_err(|source| queue_error("reservationEntry", source))?;
+		let owner = entry.entryOwner.into_array();
+		if owner != [0u8; 20] && entry.joinedAt.saturating_add(duration) >= now_secs {
+			if owner != *claimant {
+				return Ok(Some(ClaimBlocker::HeldBy(owner)));
+			}
+			break;
+		}
+		dead += 1;
+	}
+	let clears_too_few = max_steps.is_some_and(|max_steps| dead > max_steps);
+	Ok(clears_too_few.then_some(ClaimBlocker::ClearFirst { dead }))
+}
+
+/// Calldata for `DotnsPopController.expireReservation(label)`, which clears
+/// every expired or emptied reservation from the front of the name's queue.
+pub fn expire_reservation_call(label: &str) -> Vec<u8> {
+	DotnsPopController::expireReservationCall { label: label.to_string() }.abi_encode()
 }
 
 /// Gateway-minted labels of `user` still waiting for `claimLabelStore`, paged
@@ -686,25 +918,30 @@ pub fn dispatcher_address_key() -> Vec<u8> {
 /// `DotnsGateway.AccountAlias[account]` storage key.
 /// The value is the 32-byte alias the account registered with.
 pub fn account_alias_key(account: &[u8; 32]) -> Vec<u8> {
-	let mut key = plain_key(b"DotnsGateway", b"AccountAlias");
-	key.extend_from_slice(&blake2_128(account));
-	key.extend_from_slice(account);
-	key
+	gateway_map_key(b"AccountAlias", account)
+}
+
+/// `DotnsGateway.AccountNames[account]` storage key.
+/// The value is the account's gateway names, each with its chat key.
+pub fn account_names_key(account: &[u8; 32]) -> Vec<u8> {
+	gateway_map_key(b"AccountNames", account)
 }
 
 /// `DotnsGateway.LiteLabelOwner[lite_label]` storage key, the dotted lite
 /// username (`alice.01`) as a `BaseLabel`. The value is the owning account.
 pub fn lite_label_owner_key(lite_label: &[u8]) -> Vec<u8> {
-	let encoded = lite_label.encode();
-	let mut key = plain_key(b"DotnsGateway", b"LiteLabelOwner");
-	key.extend_from_slice(&blake2_128(&encoded));
-	key.extend_from_slice(&encoded);
-	key
+	gateway_map_key(b"LiteLabelOwner", &lite_label.encode())
 }
 
 /// `Timestamp.Now` storage key. The value is a u64 of Unix milliseconds.
 pub fn timestamp_now_key() -> Vec<u8> {
 	plain_key(b"Timestamp", b"Now")
+}
+
+/// Key of a `DotnsGateway` map entry hashed with `Blake2_128Concat`:
+/// `plain_key ‖ blake2_128(key) ‖ key`.
+fn gateway_map_key(entry: &[u8], key: &[u8]) -> Vec<u8> {
+	[plain_key(b"DotnsGateway", entry).as_slice(), blake2_128(key).as_slice(), key].concat()
 }
 
 /// `twox128(pallet) ‖ twox128(entry)`.

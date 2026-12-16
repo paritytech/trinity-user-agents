@@ -3,10 +3,10 @@
 //! Product subtrees use hard HDKD at `//product//{product_id}`. Individual
 //! accounts use one soft junction carrying the RFC-0022 32-byte derivation
 //! index, so a paired host can derive children from the subtree public key.
-//! Reserved built-ins additionally pin the `uid.<suffix>` identity account and
-//! the `peopl.<suffix>` full/lite ring-VRF keyed-hash paths used by pairing
-//! attestation, where `<suffix>` is the network's dotNS TLD (`dot`, `paseo`,
-//! `testnet`) from [`crate::platform::SigningHostConfig::network_suffix`]. The
+//! Reserved built-ins additionally pin the RFC-0028 `peopl.<suffix>` identity
+//! account and the `peopl.<suffix>` full/lite ring-VRF keyed-hash paths used
+//! by pairing attestation, where `<suffix>` is the network's dotNS TLD (`dot`, `paseo`,
+//! `testnet`) from [`crate::platform::Stack::tld`]. The
 //! People chain scopes its proof contexts with the same suffix, so one
 //! network has one person per seed. RFC-0024 operational key selection comes
 //! from the registry.
@@ -22,35 +22,17 @@ use schnorrkel::{
 use std::str::FromStr;
 use thiserror::Error;
 
-use crate::platform::ProductId;
+use super::keyed_hash;
+use crate::platform::{PrivilegedProduct, ProductId, ProductIdError};
 
 const JUNCTION_ID_LEN: usize = 32;
-const PRODUCT_JUNCTION: &str = "product";
-/// Reserved RFC-0022 dotNS label of the public light-person identity account;
-/// the product id is `uid.<network suffix>`, see [`identity_product_id`].
-pub const IDENTITY_LABEL: &str = "uid";
-/// Reserved RFC-0022 dotNS label of the personhood product, whose ring-VRF
-/// domain holds the full and light person keys; the product id is
-/// `peopl.<network suffix>`, see [`personhood_product_id`].
-pub const PERSONHOOD_LABEL: &str = "peopl";
-const RING_VRF_ROOT_KEY: &[u8] = b"ring-vrf";
-
-/// The reserved identity product id on the network with `network_suffix`:
-/// `uid.dot` on Polkadot, `uid.paseo` on paseo-next-v2, `uid.testnet` on
-/// previewnet. Requires a supported dotNS suffix from validated configuration.
-pub fn identity_product_id(network_suffix: &str) -> ProductId {
-	format!("{IDENTITY_LABEL}.{network_suffix}")
-		.parse()
-		.expect("reserved identity label and validated network suffix form a valid product id; qed")
-}
-
 /// The reserved personhood product id on the network with `network_suffix`:
 /// `peopl.dot` on Polkadot, `peopl.paseo` on paseo-next-v2, `peopl.testnet` on
 /// previewnet. It is the product id a personhood app is opened under on that
 /// network, so the keys derived here are the ones such an app owns through
-/// the RFC-0024 registry. Requires a supported dotNS suffix from validated configuration.
+/// the RFC-0024 registry. Requires the TLD of a validated stack.
 pub fn personhood_product_id(network_suffix: &str) -> ProductId {
-	format!("{PERSONHOOD_LABEL}.{network_suffix}").parse().expect(
+	PrivilegedProduct::Personhood.product_id(network_suffix).expect(
 		"reserved personhood label and validated network suffix form a valid product id; qed",
 	)
 }
@@ -76,21 +58,6 @@ pub enum ProductAccountError {
 	InvalidEntropy(String),
 }
 
-/// Derive the root sr25519 keypair from raw BIP-39 entropy.
-///
-/// Host-spec C.1 defines the BIP-39 entropy to sr25519 mini-secret path:
-/// <https://github.com/paritytech/host-spec/blob/adb3989208ae1c2107dbf0159611353e6989422c/spec/C-account-derivation.md?plain=1#L24-L41>
-///
-/// Matches the Substrate mini-secret scheme (`sp_core::sr25519::Pair::from_entropy`)
-/// used by polkadot-app-ios-v2: PBKDF2 over the entropy to a 32-byte mini
-/// secret, then Ed25519-mode expansion. The public key of this keypair is the
-/// `rootAccountId` shared with paired hosts.
-pub fn derive_root_keypair_from_entropy(entropy: &[u8]) -> Result<Keypair, ProductAccountError> {
-	let mini_secret = substrate_bip39::mini_secret_from_entropy(entropy, "")
-		.map_err(|err| ProductAccountError::InvalidEntropy(format!("{err:?}")))?;
-	Ok(mini_secret.expand_to_keypair(ExpansionMode::Ed25519))
-}
-
 /// 28-byte magic separating plain-index space from raw 32-byte indexes:
 /// `blake2b256("product-account-index")[..28]`.
 fn index_magic() -> [u8; 28] {
@@ -109,6 +76,39 @@ pub fn index_bytes(index: u32) -> [u8; 32] {
 	bytes
 }
 
+/// Ring-VRF proof context `product_id` owns at the 32-byte `suffix`:
+/// `blake2b256("product/" ‖ product_id ‖ "/" ‖ suffix)`. Every product-scoped
+/// context, built-in or product-requested, is this one derivation.
+///
+/// RFC-0022 `ProductProofContext`:
+/// <https://github.com/paritytech/trinity-user-agents/blob/main/docs/rfcs/0022-account-derivations.md#productproofcontext-rfc-0004>
+pub fn product_context(product_id: &ProductId, suffix: &[u8; 32]) -> [u8; 32] {
+	const PREFIX: &[u8] = b"product/";
+	let product_id = product_id.as_str().as_bytes();
+	let mut preimage =
+		Vec::with_capacity(PREFIX.len() + product_id.len() + b"/".len() + suffix.len());
+	preimage.extend_from_slice(PREFIX);
+	preimage.extend_from_slice(product_id);
+	preimage.push(b'/');
+	preimage.extend_from_slice(suffix);
+	sp_crypto_hashing::blake2_256(&preimage)
+}
+
+/// Ring-VRF context the personhood product `peopl.<network_suffix>` owns at
+/// `suffix`, for a `network_suffix` read from chain storage.
+///
+/// Fails when `network_suffix` is not a dotNS TLD.
+pub fn personhood_context(
+	network_suffix: &[u8],
+	suffix: &[u8; 32],
+) -> Result<[u8; 32], ProductIdError> {
+	let network_suffix = core::str::from_utf8(network_suffix).map_err(|_| {
+		ProductIdError::Invalid { input: String::from_utf8_lossy(network_suffix).into_owned() }
+	})?;
+	let personhood = PrivilegedProduct::Personhood.product_id(network_suffix)?;
+	Ok(product_context(&personhood, suffix))
+}
+
 /// Internal 32-byte derivation index for a wire-level account selector.
 pub fn derivation_index_bytes(index: &truapi::v01::DerivationIndex) -> [u8; 32] {
 	match index {
@@ -116,107 +116,13 @@ pub fn derivation_index_bytes(index: &truapi::v01::DerivationIndex) -> [u8; 32] 
 		truapi::v01::DerivationIndex::Raw(bytes) => *bytes,
 	}
 }
-/// Derive the RFC-0022 public light-person identity account on the network
-/// with `network_suffix`: `//product//uid.<network_suffix>/index_bytes(0)`.
-pub fn derive_identity_keypair(
-	entropy: &[u8],
-	network_suffix: &str,
-) -> Result<Keypair, ProductAccountError> {
-	let root = derive_root_keypair_from_entropy(entropy)?;
-	let subtree = derive_hard_path_from_keypair(
-		root,
-		&[PRODUCT_JUNCTION, identity_product_id(network_suffix).as_str()],
-	)?;
-	Ok(subtree.derived_key_simple(ChainCode(index_bytes(0)), []).0)
-}
-
-/// Derive the RFC-0022 full-person ring-VRF entropy on the network with
-/// `network_suffix`:
-/// `hash(root_entropy, "ring-vrf")//peopl.<network_suffix>//index_bytes(0)`.
-pub fn derive_full_person_ring_vrf_entropy(root_entropy: &[u8], network_suffix: &str) -> [u8; 32] {
-	derive_person_ring_vrf_entropy(root_entropy, network_suffix, 0)
-}
-
-/// Derive the RFC-0022 light-person ring-VRF entropy on the network with
-/// `network_suffix`:
-/// `hash(root_entropy, "ring-vrf")//peopl.<network_suffix>//index_bytes(1)`.
-pub fn derive_lite_person_ring_vrf_entropy(root_entropy: &[u8], network_suffix: &str) -> [u8; 32] {
-	derive_person_ring_vrf_entropy(root_entropy, network_suffix, 1)
-}
-
-fn derive_person_ring_vrf_entropy(
-	root_entropy: &[u8],
-	network_suffix: &str,
-	index: u32,
-) -> [u8; 32] {
-	derive_ring_vrf_entropy(
-		root_entropy,
-		&personhood_product_id(network_suffix),
-		&truapi::v01::DerivationIndex::Index(index),
-	)
-	.expect("a product id cannot be an overflowing numeric derivation junction; qed")
-}
-
-/// Derive arbitrary RFC-0022 ring-VRF entropy:
-/// `hash(root_entropy, "ring-vrf")//{product_id}//{derivation_index}`.
-pub fn derive_ring_vrf_entropy(
-	root_entropy: &[u8],
-	product_id: &ProductId,
-	derivation_index: &truapi::v01::DerivationIndex,
-) -> Result<[u8; 32], ProductAccountError> {
-	let domain = derive_ring_vrf_domain_entropy(root_entropy, product_id)?;
-	Ok(derive_ring_vrf_entropy_from_domain(&domain, derivation_index))
-}
-
-/// Derive the RFC-0024 AutoSigning entropy for a product in the ring-VRF tree.
-pub fn derive_ring_vrf_domain_entropy(
-	root_entropy: &[u8],
-	product_id: &ProductId,
-) -> Result<[u8; 32], ProductAccountError> {
-	let root = blake2b256_keyed(root_entropy, RING_VRF_ROOT_KEY);
-	Ok(blake2b256_keyed(&root, &create_chain_code(product_id.as_str())?))
-}
 
 /// Derive one registered member key from an RFC-0024 product-domain entropy.
 pub fn derive_ring_vrf_entropy_from_domain(
 	domain_entropy: &[u8; 32],
 	derivation_index: &truapi::v01::DerivationIndex,
 ) -> [u8; 32] {
-	blake2b256_keyed(domain_entropy, &derivation_index_bytes(derivation_index))
-}
-
-fn blake2b256_keyed(message: &[u8], key: &[u8]) -> [u8; 32] {
-	blake2b_simd::Params::new()
-		.hash_length(32)
-		.key(key)
-		.hash(message)
-		.as_bytes()
-		.try_into()
-		.expect("hash_length(32) configures BLAKE2b output to exactly 32 bytes; qed")
-}
-
-/// Derive the product-subtree keypair at `//product//{product_id}`.
-///
-/// The hard junctions are the security boundary: exposing this keypair grants
-/// access to one product subtree without exposing the root account.
-pub fn derive_product_subtree_keypair(
-	root: &Keypair,
-	product_id: &ProductId,
-) -> Result<Keypair, ProductAccountError> {
-	derive_hard_path_from_keypair(root.clone(), &[PRODUCT_JUNCTION, product_id.as_str()])
-}
-
-/// Derive a product-account keypair from the root keypair.
-///
-/// First derives the hard product subtree, then applies the account's 32-byte
-/// derivation index as one soft junction.
-pub fn derive_product_keypair(
-	root: &Keypair,
-	product_id: &ProductId,
-	derivation_index: [u8; 32],
-) -> Result<Keypair, ProductAccountError> {
-	let subtree = derive_product_subtree_keypair(root, product_id)?;
-	Ok(subtree.derived_key_simple(ChainCode(derivation_index), []).0)
+	keyed_hash::blake2b_256_keyed(domain_entropy, &derivation_index_bytes(derivation_index))
 }
 
 /// Soft-derive a product account from an allocated 64-byte subtree secret.
@@ -258,15 +164,6 @@ pub fn public_key_from_address(address: &str) -> Option<[u8; 32]> {
 	Some(subxt::utils::AccountId32::from_str(address).ok()?.0)
 }
 
-/// Derive an sr25519 keypair down a path of hard string junctions from the
-/// canonical BIP-39 root key.
-pub fn derive_sr25519_hard_path(
-	entropy: &[u8],
-	junctions: &[&str],
-) -> Result<Keypair, ProductAccountError> {
-	derive_hard_path_from_keypair(derive_root_keypair_from_entropy(entropy)?, junctions)
-}
-
 /// Derive an sr25519 keypair down a path of hard string junctions from
 /// `keypair`.
 pub fn derive_hard_path_from_keypair(
@@ -282,7 +179,7 @@ pub fn derive_hard_path_from_keypair(
 }
 
 /// Create a Substrate soft-derivation chain code for one junction.
-fn create_chain_code(code: &str) -> Result<[u8; 32], ProductAccountError> {
+pub fn create_chain_code(code: &str) -> Result<[u8; 32], ProductAccountError> {
 	let encoded = if !code.is_empty() && code.bytes().all(|byte| byte.is_ascii_digit()) {
 		code.parse::<u64>()
 			.map_err(|_| ProductAccountError::NumericJunctionOutOfRange)?
@@ -294,7 +191,7 @@ fn create_chain_code(code: &str) -> Result<[u8; 32], ProductAccountError> {
 }
 
 /// Normalize a SCALE-encoded junction to a 32-byte chain code.
-fn normalize_chain_code(encoded: Vec<u8>) -> [u8; 32] {
+pub fn normalize_chain_code(encoded: Vec<u8>) -> [u8; 32] {
 	let mut chain_code = [0u8; JUNCTION_ID_LEN];
 	if encoded.len() > JUNCTION_ID_LEN {
 		chain_code = sp_crypto_hashing::blake2_256(&encoded);

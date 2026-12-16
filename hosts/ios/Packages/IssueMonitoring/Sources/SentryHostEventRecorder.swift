@@ -3,14 +3,23 @@
     import Sentry
 
     struct SentryHostEventRecorder: HostEventRecording {
-        func record(_ event: @autoclosure () -> HostEvent) {
-            let event = event()
-            let sentryEvent = Event(level: .info)
+        func record(_ event: @autoclosure () -> HostEvent?) {
+            guard let event = event() else {
+                return
+            }
+
+            let sentryEvent = Event(level: event.level.sentryLevel)
             sentryEvent.message = SentryMessage(formatted: event.name)
-            sentryEvent.logger = "host.telemetry"
-            sentryEvent.fingerprint = [event.name]
+            sentryEvent.logger = HostEvent.logTag
+            sentryEvent.fingerprint = event.fingerprint
             sentryEvent.tags = event.tags
             sentryEvent.extra = event.extras.mapValues(\.sentryValue)
+
+            // The scope deep merges its own contexts into this one, so naming a
+            // key here adds a section rather than replacing device, app and os.
+            if !event.counters.isEmpty {
+                sentryEvent.context = ["counters": event.counters]
+            }
 
             SentrySDK.capture(event: sentryEvent)
         }

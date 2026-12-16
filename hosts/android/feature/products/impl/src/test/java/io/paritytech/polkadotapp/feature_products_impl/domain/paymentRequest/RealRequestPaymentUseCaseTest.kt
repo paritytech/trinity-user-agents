@@ -15,22 +15,23 @@ import io.paritytech.polkadotapp.feature_coinage_api.domain.externalPayment.Exte
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.CoinageBalance
 import io.paritytech.polkadotapp.feature_coinage_api.domain.recycling.CoinageRecyclingStrategySettings
 import io.paritytech.polkadotapp.feature_coinage_api.domain.recycling.RecyclingStrategyType
+import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.PaymentAuthenticationUseCase
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.TotalBalanceUseCase
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.ProductPermissionGuard
-import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.WhitelistedProductsProvider
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.ProductPermission
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.truapi.ProductId
 
 /**
  * What a product has to get past before its payment is registered: an id it has not used, a balance that covers
- * the amount, and whichever of the two prompts apply.
+ * the amount, whichever of the two prompts apply, and device authentication between them.
  *
  * The user holds 10 private planks and 20 more that are still gaining privacy. Whether private vouchers alone
  * cover the amount is the planner's answer, stated per test.
@@ -42,20 +43,20 @@ class RealRequestPaymentUseCaseTest {
         coEvery { getBalance() } returns Result.success(balance(availablePrivate = 10, gainingPrivacy = 20))
     }
     private val permissionGuard: ProductPermissionGuard = mockk()
-    private val whitelistedProductsProvider: WhitelistedProductsProvider = mockk()
     private val strategySettings: CoinageRecyclingStrategySettings = mockk()
     private val holder = PaymentRequestContextHolder()
     private val router: ProductsRouter = mockk()
+    private val paymentAuthentication: PaymentAuthenticationUseCase = mockk()
 
     private val useCase = RealRequestPaymentUseCase(
         externalPaymentService = externalPaymentService,
         externalPaymentPlanner = planner,
         totalBalanceUseCase = totalBalanceUseCase,
         permissionGuard = permissionGuard,
-        whitelistedProductsProvider = whitelistedProductsProvider,
         recyclingStrategySettings = strategySettings,
         paymentRequestContextHolder = holder,
         productsRouter = router,
+        paymentAuthenticationUseCase = paymentAuthentication,
     )
 
     private val product = ProductId.parse("product.dot").getOrThrow()
@@ -63,55 +64,48 @@ class RealRequestPaymentUseCaseTest {
     private val key = ExternalPaymentKey(origin = product.value, id = id.asHex())
     private val destination = byteArrayOf(7).intoAccountId()
 
-    private val shownSteps = mutableListOf<List<PaymentRequestStep>>()
+    private val shownSteps = mutableListOf<Any>()
 
     // ---- prompts ----
 
     @Test
-    fun `a whitelisted product paying from private vouchers is not prompted at all`() = runBlocking<Unit> {
-        givenProduct(whitelisted = true, strategy = RecyclingStrategyType.BALANCED, privateVouchersCover = true)
-        givenNewPaymentRegisters()
-
-        val result = useCase.requestPayment(product, id, planks(10), destination)
-
-        assertTrue(result.isSuccess)
-        coVerify(exactly = 0) { router.openPaymentRequestPrompt() }
-        coVerify { externalPaymentService.initiatePayment(key, planks(10), destination) }
-    }
-
-    @Test
-    fun `any other product asks the user to confirm the spend`() = runBlocking<Unit> {
-        givenProduct(whitelisted = false, strategy = RecyclingStrategyType.MIN_PRIVACY)
+    fun `every product asks the user to confirm the spend`() = runBlocking<Unit> {
+        givenProduct(strategy = RecyclingStrategyType.BALANCED, privateVouchersCover = true)
         givenUserAnswers(approve = true)
+        givenDeviceAuthentication(passes = true)
         givenNewPaymentRegisters()
 
         val result = useCase.requestPayment(product, id, planks(10), destination)
 
         assertTrue(result.isSuccess)
-        assertEquals(listOf(listOf(PaymentRequestStep.Confirm)), shownSteps)
+        assertEquals(listOf(PaymentRequestStep.Confirm, DEVICE_AUTHENTICATION), shownSteps)
+        coVerify { externalPaymentService.initiatePayment(key, planks(10), destination) }
     }
 
     /** MIN_PRIVACY holds nothing back, so there is no privacy to lose by spending more than the private part. */
     @Test
     fun `no privacy warning under the minimum privacy strategy`() = runBlocking<Unit> {
-        givenProduct(whitelisted = true, strategy = RecyclingStrategyType.MIN_PRIVACY)
+        givenProduct(strategy = RecyclingStrategyType.MIN_PRIVACY)
+        givenUserAnswers(approve = true)
+        givenDeviceAuthentication(passes = true)
         givenNewPaymentRegisters()
 
         val result = useCase.requestPayment(product, id, planks(25), destination)
 
         assertTrue(result.isSuccess)
-        coVerify(exactly = 0) { router.openPaymentRequestPrompt() }
+        assertEquals(listOf(PaymentRequestStep.Confirm, DEVICE_AUTHENTICATION), shownSteps)
     }
 
     @Test
-    fun `spending funds still gaining privacy warns even a whitelisted product's user`() = runBlocking<Unit> {
-        givenProduct(whitelisted = true, strategy = RecyclingStrategyType.BALANCED, privateVouchersCover = false)
+    fun `spending funds still gaining privacy is confirmed, then warned about`() = runBlocking<Unit> {
+        givenProduct(strategy = RecyclingStrategyType.BALANCED, privateVouchersCover = false)
         givenUserAnswers(approve = true)
+        givenDeviceAuthentication(passes = true)
         givenNewPaymentRegisters()
 
         useCase.requestPayment(product, id, planks(11), destination)
 
-        assertEquals(listOf(listOf(PaymentRequestStep.PrivacyWarning)), shownSteps)
+        assertEquals(listOf(PaymentRequestStep.Confirm, DEVICE_AUTHENTICATION, PaymentRequestStep.PrivacyWarning), shownSteps)
     }
 
     /**
@@ -120,36 +114,64 @@ class RealRequestPaymentUseCaseTest {
      */
     @Test
     fun `private coins do not spare the warning`() = runBlocking<Unit> {
-        givenProduct(whitelisted = true, strategy = RecyclingStrategyType.BALANCED, privateVouchersCover = false)
+        givenProduct(strategy = RecyclingStrategyType.BALANCED, privateVouchersCover = false)
         givenUserAnswers(approve = true)
+        givenDeviceAuthentication(passes = true)
         givenNewPaymentRegisters()
 
         useCase.requestPayment(product, id, planks(10), destination)
 
-        assertEquals(listOf(listOf(PaymentRequestStep.PrivacyWarning)), shownSteps)
+        assertEquals(listOf(PaymentRequestStep.Confirm, DEVICE_AUTHENTICATION, PaymentRequestStep.PrivacyWarning), shownSteps)
     }
 
     /** Unlike a wallet send, a product payment may spend privacy-gaining funds under MAX_PRIVACY once warned. */
     @Test
     fun `a product payment under maximum privacy is confirmed, then warned about`() = runBlocking<Unit> {
-        givenProduct(whitelisted = false, strategy = RecyclingStrategyType.MAX_PRIVACY, privateVouchersCover = false)
+        givenProduct(strategy = RecyclingStrategyType.MAX_PRIVACY, privateVouchersCover = false)
         givenUserAnswers(approve = true)
+        givenDeviceAuthentication(passes = true)
         givenNewPaymentRegisters()
 
         val result = useCase.requestPayment(product, id, planks(30), destination)
 
         assertTrue(result.isSuccess)
-        assertEquals(listOf(listOf(PaymentRequestStep.Confirm, PaymentRequestStep.PrivacyWarning)), shownSteps)
+        assertEquals(listOf(PaymentRequestStep.Confirm, DEVICE_AUTHENTICATION, PaymentRequestStep.PrivacyWarning), shownSteps)
     }
 
     @Test
     fun `a user who declines rejects the payment`() = runBlocking<Unit> {
-        givenProduct(whitelisted = false, strategy = RecyclingStrategyType.BALANCED, privateVouchersCover = true)
+        givenProduct(strategy = RecyclingStrategyType.BALANCED, privateVouchersCover = true)
         givenUserAnswers(approve = false)
 
         val result = useCase.requestPayment(product, id, planks(10), destination)
 
         assertTrue(result.exceptionOrNull() is PaymentRequestError.Rejected)
+        coVerify(exactly = 0) { externalPaymentService.initiatePayment(any(), any(), any()) }
+        coVerify(exactly = 0) { paymentAuthentication.authenticateIfRequired(any()) }
+    }
+
+    @Test
+    fun `the payment is rejected when the payment sheet cannot be shown`() = runBlocking<Unit> {
+        givenProduct(strategy = RecyclingStrategyType.BALANCED, privateVouchersCover = true)
+        givenSheetCannotBeShown()
+
+        val result = useCase.requestPayment(product, id, planks(10), destination)
+
+        assertTrue(result.exceptionOrNull() is PaymentRequestError.Rejected)
+        assertNull(holder.get())
+        coVerify(exactly = 0) { externalPaymentService.initiatePayment(any(), any(), any()) }
+    }
+
+    @Test
+    fun `the payment is rejected before the privacy warning when device authentication fails`() = runBlocking<Unit> {
+        givenProduct(strategy = RecyclingStrategyType.BALANCED, privateVouchersCover = false)
+        givenUserAnswers(approve = true)
+        givenDeviceAuthentication(passes = false)
+
+        val result = useCase.requestPayment(product, id, planks(10), destination)
+
+        assertTrue(result.exceptionOrNull() is PaymentRequestError.Rejected)
+        assertEquals(listOf(PaymentRequestStep.Confirm, DEVICE_AUTHENTICATION), shownSteps)
         coVerify(exactly = 0) { externalPaymentService.initiatePayment(any(), any(), any()) }
     }
 
@@ -157,7 +179,7 @@ class RealRequestPaymentUseCaseTest {
 
     @Test
     fun `a product that may read the balance learns it is insufficient`() = runBlocking<Unit> {
-        givenProduct(whitelisted = false, strategy = RecyclingStrategyType.BALANCED)
+        givenProduct(strategy = RecyclingStrategyType.BALANCED)
         coEvery { permissionGuard.check(product, ProductPermission.BalanceAccess) } returns true
 
         val result = useCase.requestPayment(product, id, planks(31), destination)
@@ -169,7 +191,7 @@ class RealRequestPaymentUseCaseTest {
     /** Telling a product without BalanceAccess that the balance is the problem would leak the balance. */
     @Test
     fun `a product that may not read the balance is only told the payment was rejected`() = runBlocking<Unit> {
-        givenProduct(whitelisted = false, strategy = RecyclingStrategyType.BALANCED)
+        givenProduct(strategy = RecyclingStrategyType.BALANCED)
         coEvery { permissionGuard.check(product, ProductPermission.BalanceAccess) } returns false
 
         val result = useCase.requestPayment(product, id, planks(31), destination)
@@ -204,7 +226,9 @@ class RealRequestPaymentUseCaseTest {
     /** Two requests under one id raced past the check; the store lets only one of them in. */
     @Test
     fun `an id taken while the user was deciding is refused`() = runBlocking<Unit> {
-        givenProduct(whitelisted = true, strategy = RecyclingStrategyType.MIN_PRIVACY)
+        givenProduct(strategy = RecyclingStrategyType.MIN_PRIVACY)
+        givenUserAnswers(approve = true)
+        givenDeviceAuthentication(passes = true)
         coEvery { externalPaymentService.initiatePayment(key, any(), any()) } returns
             Result.failure(ExternalPaymentError.AlreadyExists(key))
 
@@ -222,19 +246,30 @@ class RealRequestPaymentUseCaseTest {
         assertTrue(error is PaymentRequestError.NotFound)
     }
 
-    private fun givenProduct(strategy: RecyclingStrategyType, whitelisted: Boolean = false, privateVouchersCover: Boolean = true) {
+    private fun givenProduct(strategy: RecyclingStrategyType, privateVouchersCover: Boolean = true) {
         coEvery { planner.canPayPrivately(any()) } returns Result.success(privateVouchersCover)
         coEvery { externalPaymentService.exists(key) } returns Result.success(false)
-        coEvery { whitelistedProductsProvider.whitelistedProducts() } returns if (whitelisted) setOf(product) else emptySet()
         coEvery { strategySettings.getStrategy() } returns strategy
     }
 
     private fun givenUserAnswers(approve: Boolean) {
         coEvery { router.openPaymentRequestPrompt() } answers {
             val context = requireNotNull(holder.get())
-            shownSteps += context.steps
+            shownSteps += context.step
 
             if (approve) context.deliverApproved() else context.deliverRejected()
+            true
+        }
+    }
+
+    private fun givenSheetCannotBeShown() {
+        coEvery { router.openPaymentRequestPrompt() } returns false
+    }
+
+    private fun givenDeviceAuthentication(passes: Boolean) {
+        coEvery { paymentAuthentication.authenticateIfRequired(any()) } answers {
+            shownSteps += DEVICE_AUTHENTICATION
+            if (passes) Result.success(Unit) else Result.failure(IllegalStateException("no screen lock"))
         }
     }
 
@@ -249,4 +284,8 @@ class RealRequestPaymentUseCaseTest {
     )
 
     private fun planks(value: Int): Balance = value.toBigInteger().intoBalance()
+
+    private companion object {
+        const val DEVICE_AUTHENTICATION = "device authentication"
+    }
 }

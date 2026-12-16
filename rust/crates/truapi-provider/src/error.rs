@@ -18,8 +18,12 @@ pub enum ProviderError {
 		/// The queried genesis hash.
 		genesis: [u8; 32],
 	},
-	/// A parachain named a relay that is not a registered light-client chain.
-	#[display("relay 0x{} is not a registered light-client chain", hex::encode(relay))]
+	/// A parachain's relay has no light-client source: it is not registered as
+	/// a light-client chain, and the stack has no spec for it yet.
+	#[display(
+		"relay 0x{} has no light-client source: it is not registered as a light-client chain, and the stack has no spec for it yet",
+		hex::encode(relay)
+	)]
 	UnknownRelay {
 		/// The relay genesis hash the parachain referenced.
 		relay: [u8; 32],
@@ -27,7 +31,7 @@ pub enum ProviderError {
 	/// The WebSocket handshake with a remote node failed.
 	#[display("WebSocket handshake with {url} failed: {reason}")]
 	Handshake {
-		/// The node URL.
+		/// The node's scheme, host and port, without its path or query.
 		url: String,
 		/// The underlying failure.
 		reason: String,
@@ -45,16 +49,23 @@ pub enum ProviderError {
 		/// The ceiling that was reached.
 		limit: usize,
 	},
-	/// The embedded light client is not running this chain, so there is no
-	/// lifecycle to watch until something connects to it. A chain served by a
-	/// remote node never has one.
+	/// The embedded light client is not running this chain, so there is
+	/// nothing to watch or read on it until something connects to it. A chain
+	/// served by a remote node never runs in it.
 	#[display(
-		"the light client is not running chain 0x{}; connect to it first, since only light-client chains have a lifecycle",
+		"the light client is not running chain 0x{}; connect to it first, since only light-client chains run in it",
 		hex::encode(genesis)
 	)]
 	NotRunning {
 		/// The queried genesis hash.
 		genesis: [u8; 32],
+	},
+	/// smoldot answered a metrics read with an error, or with something this
+	/// crate cannot read. The smoldot this crate builds with does neither.
+	#[display("smoldot did not report metrics: {answer}")]
+	UnreadableMetrics {
+		/// smoldot's answer, as it gave it.
+		answer: String,
 	},
 	/// The native WebSocket backend was called without an ambient tokio
 	/// runtime to drive its transport.
@@ -90,11 +101,39 @@ pub enum ProviderError {
 		/// Comma-separated names of the bundled networks.
 		known: String,
 	},
-	/// A bundled genesis hash does not decode to 32 bytes.
-	#[display("bundled genesis hash {hex} is malformed")]
-	MalformedGenesis {
-		/// The catalog entry as written.
-		hex: String,
+	/// A stack's link or descriptor was refused.
+	#[cfg(feature = "smoldot")]
+	#[display("stack refused: {source}")]
+	Stack {
+		/// The rule the link or the descriptor broke.
+		source: trinity_stack::Error,
+	},
+	/// A light spec is not the one the stack's descriptor names for the chain.
+	#[cfg(feature = "smoldot")]
+	#[display("light spec of {role} (0x{}) refused: {source}", hex::encode(genesis))]
+	LightSpec {
+		/// The chain's role in the descriptor.
+		role: String,
+		/// The chain's genesis hash.
+		genesis: [u8; 32],
+		/// How the spec differs from the descriptor.
+		source: trinity_stack::Error,
+	},
+	/// A light spec was handed to a provider built without a stack.
+	#[display(
+		"this provider was built without a stack, so it has no descriptor to check a light spec against"
+	)]
+	NoStack,
+	/// A bundled chain spec does not yield a genesis hash.
+	#[cfg(feature = "networks")]
+	#[display("bundled {network} {service} chain spec yields no genesis hash: {source}")]
+	MalformedBundledSpec {
+		/// The catalog network listing the spec.
+		network: &'static str,
+		/// The chain's service within the network (`relay`, `asset-hub`, ...).
+		service: &'static str,
+		/// Why the spec does not parse or lacks a genesis state root.
+		source: trinity_stack::Error,
 	},
 }
 
@@ -105,25 +144,14 @@ impl From<StorageClientError> for ProviderError {
 	}
 }
 
-/// `url` without its userinfo, for an error that will be logged.
+/// `url` reduced to its scheme, host and port, for an error that will be logged.
 ///
-/// [`ProviderError::Handshake`] prints the URL in its `Display`, so a node
-/// address carrying `user:pass@` would otherwise leak the credentials into
-/// every log line and error report that touches it.
+/// [`ProviderError::Handshake`] prints the URL in its `Display`. A node address
+/// can carry a credential as `user:pass@`, in its path, or in its query under
+/// any parameter name, so only the part that names the node is kept.
 #[cfg(feature = "ws")]
 pub fn redacted(url: &url::Url) -> String {
-	if url.username().is_empty() && url.password().is_none() {
-		return url.to_string();
-	}
-
-	// Both setters reject only a URL with no host, an empty domain, or the
-	// `file` scheme. None of those can carry userinfo, so any URL reaching here
-	// has already returned above and the discarded results cannot hide a
-	// credential.
-	let mut stripped = url.clone();
-	let _ = stripped.set_username("");
-	let _ = stripped.set_password(None);
-	stripped.to_string()
+	url.origin().ascii_serialization()
 }
 
 /// JSON-RPC internal-error code (per the spec's reserved range).
@@ -189,33 +217,4 @@ pub fn frame_for_id(frame: &str, id: &str) -> Option<FrameForId> {
 mod tests;
 
 #[cfg(all(test, feature = "ws"))]
-mod ws_tests {
-	use super::redacted;
-
-	#[test]
-	fn userinfo_is_stripped_from_a_node_url() {
-		let url = url::Url::parse("wss://alice:hunter2@node.example/path").expect("parse");
-
-		let printed = redacted(&url);
-
-		assert!(!printed.contains("alice"), "leaked the username: {printed}");
-		assert!(!printed.contains("hunter2"), "leaked the password: {printed}");
-		assert!(printed.contains("node.example"), "lost the host: {printed}");
-	}
-
-	#[test]
-	fn a_username_without_a_password_is_stripped_too() {
-		let url = url::Url::parse("wss://token@node.example/").expect("parse");
-
-		assert!(!redacted(&url).contains("token"));
-	}
-
-	/// A URL with no userinfo is the common case and must survive verbatim, so
-	/// the diagnostic keeps its path and port.
-	#[test]
-	fn a_url_without_credentials_is_unchanged() {
-		let url = url::Url::parse("wss://node.example:9944/ws").expect("parse");
-
-		assert_eq!(redacted(&url), url.to_string());
-	}
-}
+mod ws_tests;

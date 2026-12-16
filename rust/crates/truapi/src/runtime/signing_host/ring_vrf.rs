@@ -10,7 +10,7 @@ use std::sync::Arc;
 use crate::{
 	chain_runtime::ChainRuntime,
 	host_internal::sso_messages::RingVrfError,
-	host_logic::product_account::derivation_index_bytes,
+	host_logic::product_account::{derivation_index_bytes, product_context},
 	runtime::vrf::{self, Vrf},
 };
 use subxt::{dynamic, ext::scale_decode::DecodeAsType};
@@ -209,14 +209,10 @@ impl RingResolver for ChainRingResolver {
 	}
 }
 
+/// Ring-VRF context a product requested: its suffix selector expanded to the
+/// 32-byte derivation index, so an alias and its product account share it.
 pub fn context_bytes(context: &ProductProofContext) -> [u8; 32] {
-	let suffix = derivation_index_bytes(&context.suffix);
-	let mut input = Vec::with_capacity(9 + context.product_id.as_str().len() + suffix.len());
-	input.extend_from_slice(b"product/");
-	input.extend_from_slice(context.product_id.as_str().as_bytes());
-	input.push(b'/');
-	input.extend_from_slice(&suffix);
-	blake2b_256(&input, None)
+	product_context(&context.product_id, &derivation_index_bytes(&context.suffix))
 }
 
 pub fn create_proof(
@@ -255,18 +251,6 @@ fn pallet_instance(location: &RingLocation) -> Option<u8> {
 		RingLocationJunction::PalletInstance(index) => Some(*index),
 		RingLocationJunction::CollectionId(_) => None,
 	})
-}
-
-fn blake2b_256(input: &[u8], key: Option<&[u8]>) -> [u8; 32] {
-	let mut params = blake2b_simd::Params::new();
-	params.hash_length(32);
-	if let Some(key) = key {
-		params.key(key);
-	}
-	let hash = params.hash(input);
-	let mut output = [0u8; 32];
-	output.copy_from_slice(hash.as_bytes());
-	output
 }
 
 fn unknown(error: impl std::fmt::Debug) -> RingVrfError {

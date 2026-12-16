@@ -31,10 +31,10 @@ struct RustChatExecutionBridgeTests {
         _ = try await bridge.createRoom(roomId: "r", name: "", icon: "")
         _ = try await bridge.createRoom(roomId: "r2", name: "kept", icon: "icon")
 
-        #expect(api.createdRooms.first?.name == nil)
-        #expect(api.createdRooms.first?.icon == nil)
-        #expect(api.createdRooms.last?.name == "kept")
-        #expect(api.createdRooms.last?.icon == "icon")
+        #expect(api.createdRooms == [
+            Chat.RoomMetadata(chatRelativeId: "r", name: nil, icon: nil),
+            Chat.RoomMetadata(chatRelativeId: "r2", name: "kept", icon: "icon")
+        ])
     }
 
     /// A room the product drives through actions alone asks for an empty footer,
@@ -47,6 +47,18 @@ struct RustChatExecutionBridgeTests {
 
         #expect(api.roomFooters.map(\.footer) == [.empty, .textInput])
         #expect(api.roomFooters.map(\.roomId) == ["r", "r"])
+    }
+
+    @Test func setRoomFooterForwardsADockedCard() async throws {
+        let api = RecordingChatMessaging()
+        let bridge = await makeBridge(api: api)
+
+        try await bridge.setRoomFooter(
+            roomId: "r",
+            footer: .card(ChatCustomMessage(messageType: "register", payload: Data([1])))
+        )
+
+        #expect(api.roomFooters.map(\.footer) == [.card(messageType: "register", payload: Data([1]))])
     }
 
     @Test func setRoomFooterRejectsAnEmptyRoom() async throws {
@@ -64,8 +76,6 @@ struct RustChatExecutionBridgeTests {
         let bridge = await makeBridge(api: api)
 
         let messageId = try await bridge.postMessage(roomId: "r", content: .text(text: "hi"), alt: nil)
-        #expect(api.sentMessages.count == 1)
-        #expect(api.sentRoomIds == ["r"])
         #expect(messageId == "msg-1")
 
         _ = try await bridge.postMessage(
@@ -73,14 +83,17 @@ struct RustChatExecutionBridgeTests {
             content: .custom(ChatCustomMessage(messageType: "t", payload: Data([1]))),
             alt: "Week 12 results"
         )
-        #expect(api.sentMessages.count == 2)
-        if case let .custom(messageType, data, alt) = api.sentMessages.last {
-            #expect(messageType == "t")
-            #expect(data == Data([1]))
-            #expect(alt == "Week 12 results")
-        } else {
-            Issue.record("a custom message must keep its type, payload and alt")
-        }
+
+        #expect(api.sentMessages == [
+            .text("hi"),
+            .customRendered(Chat.LocalMessage.Content.CustomRenderedData(
+                decoderId: MessageDecoderIdentifier.product.rawValue,
+                data: Data([1]),
+                identifier: "t",
+                alt: "Week 12 results"
+            ))
+        ])
+        #expect(api.sentRoomIds == ["r", "r"])
 
         await #expect(throws: HostRejection.self) {
             try await bridge.postMessage(
@@ -138,7 +151,7 @@ struct RustChatExecutionBridgeTests {
 
     @Test func listRoomsReadsTheCurrentRooms() async throws {
         let api = RecordingChatMessaging()
-        api.roomsToReturn = [RoomInfo(roomId: "stored", name: nil, icon: nil, participation: .roomHost)]
+        api.roomsToReturn = [Chat.RoomMetadata(chatRelativeId: "stored", name: "Room", icon: nil)]
         let bridge = await makeBridge(api: api)
 
         let rooms = try await bridge.listRooms()
@@ -154,5 +167,17 @@ struct RustChatExecutionBridgeTests {
         let bridge = await makeBridge(api: api)
 
         #expect(try await bridge.listRooms().isEmpty)
+    }
+
+    /// The core checks each room change against this list, so an empty answer
+    /// would refuse a room that exists as unknown.
+    @Test func listRoomsFailsWhenTheRoomListEndsWithoutAList() async throws {
+        let api = RecordingChatMessaging()
+        api.endsRoomListWithoutRooms = true
+        let bridge = await makeBridge(api: api)
+
+        await #expect(throws: HostRejection.self) {
+            try await bridge.listRooms()
+        }
     }
 }

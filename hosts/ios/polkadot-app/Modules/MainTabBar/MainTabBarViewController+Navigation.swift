@@ -1,6 +1,13 @@
 import UIKit
+import UIKitExt
 
 // MARK: - Navigation transitions
+
+extension MainTabBarViewController: TopmostChildProviding {
+    var topmostChild: UIViewController? {
+        container.selectedController
+    }
+}
 
 extension MainTabBarViewController {
     func chromeContext(
@@ -11,8 +18,7 @@ extension MainTabBarViewController {
         TabBarChromeContext(
             tabController: tabController,
             contentController: target,
-            isTabRoot: TabBarHiddenPolicy.isTabRoot(in: stack, showing: target),
-            foldDerived: TabBarHiddenPolicy.deriveFoldState(in: stack, showing: target),
+            foldDerived: TabBarHiddenPolicy.deriveFoldState(in: stack, showing: target, isAlwaysShown: isAlwaysShown),
             screen: target
         )
     }
@@ -44,19 +50,15 @@ private extension MainTabBarViewController {
             showing: target
         )
 
-        guard
-            animated,
-            let coordinator = navigationController.transitionCoordinator,
-            coordinator.isInteractive
-        else {
-            applyChrome(
-                incoming,
-                animatingAlongside: animated ? navigationController.transitionCoordinator : nil
-            )
+        guard animated, let coordinator = navigationController.transitionCoordinator else {
+            applyChrome(incoming)
             return
         }
 
         applyWidgetLayout(for: incoming, animatingAlongside: coordinator)
+        if !coordinator.isInteractive {
+            crossfadeStatusBarTitle(showing: target, duration: coordinator.transitionDuration)
+        }
 
         let targetState = chromeController.resolvedState(for: incoming)
         coordinator.animate(alongsideTransition: { [weak self] _ in
@@ -96,5 +98,8 @@ extension MainTabBarViewController: AppNavigationControllerTransitionObserving {
             stack: navigationController.viewControllers,
             showing: viewController
         ))
+        if navigationController === container.selectedController {
+            bindScrollEdgeInteraction()
+        }
     }
 }

@@ -9,38 +9,46 @@ final class SettingsInteractor {
     let logger: LoggerProtocol
     let mnemonicBackupHelper: MnemonicBackupHelperProtocol
     private let coinageService: CoinageServicing
+    private let coinageBackupSyncService: CoinageBackupSyncServicing
     let selectedCurrencyManager: SelectedCurrencyManaging
     private let notificationCenter: NotificationCenter
     private let eventCenter: EventCenterProtocol
     private let chatContactDataProviderFactory: ChatContactDataProviderMaking
     private let recyclingStrategyProvider: any CoinageRecyclingStrategyProviding
     private let tabBarLabelsStore: any TabBarLabelsProviding
+    private let tabBarAlwaysShownStore: any TabBarAlwaysShownProviding
     private var availabilityObserver: NSObjectProtocol?
     private var blockedContactsTask: Task<Void, Never>?
     private var privacyStrategyTask: Task<Void, Never>?
     private var tabBarLabelsTask: Task<Void, Never>?
+    private var tabBarAlwaysShownTask: Task<Void, Never>?
     private var paymentsBackupTask: Task<Void, Never>?
+    private var restoredBalanceTask: Task<Void, Never>?
 
     init(
         logger: LoggerProtocol,
         mnemonicBackupHelper: MnemonicBackupHelperProtocol,
         coinageService: CoinageServicing,
+        coinageBackupSyncService: CoinageBackupSyncServicing,
         selectedCurrencyManager: SelectedCurrencyManaging = SelectedCurrencyManager.shared,
         notificationCenter: NotificationCenter = .default,
         eventCenter: EventCenterProtocol = EventCenter.shared,
         chatContactDataProviderFactory: ChatContactDataProviderMaking = ChatContactDataProviderFactory(),
         recyclingStrategyProvider: any CoinageRecyclingStrategyProviding = CoinageRecyclingStrategyStore.shared,
-        tabBarLabelsStore: any TabBarLabelsProviding = TabBarLabelsStore.shared
+        tabBarLabelsStore: any TabBarLabelsProviding = TabBarLabelsStore.shared,
+        tabBarAlwaysShownStore: any TabBarAlwaysShownProviding = TabBarAlwaysShownStore.shared
     ) {
         self.logger = logger
         self.mnemonicBackupHelper = mnemonicBackupHelper
         self.coinageService = coinageService
+        self.coinageBackupSyncService = coinageBackupSyncService
         self.selectedCurrencyManager = selectedCurrencyManager
         self.notificationCenter = notificationCenter
         self.eventCenter = eventCenter
         self.chatContactDataProviderFactory = chatContactDataProviderFactory
         self.recyclingStrategyProvider = recyclingStrategyProvider
         self.tabBarLabelsStore = tabBarLabelsStore
+        self.tabBarAlwaysShownStore = tabBarAlwaysShownStore
     }
 
     deinit {
@@ -50,7 +58,9 @@ final class SettingsInteractor {
         blockedContactsTask?.cancel()
         privacyStrategyTask?.cancel()
         tabBarLabelsTask?.cancel()
+        tabBarAlwaysShownTask?.cancel()
         paymentsBackupTask?.cancel()
+        restoredBalanceTask?.cancel()
     }
 }
 
@@ -147,6 +157,18 @@ private extension SettingsInteractor {
         }
     }
 
+    func subscribeToRestoredBalance() {
+        restoredBalanceTask = Task { [weak self, coinageBackupSyncService, logger] in
+            do {
+                for try await isWaiting in coinageBackupSyncService.showsRecoveredBalanceStream {
+                    await self?.presenter?.didReceiveRestoredBalanceWaiting(isWaiting)
+                }
+            } catch {
+                logger.error("Restored balance subscription error: \(error)")
+            }
+        }
+    }
+
     func subscribeToTabBarLabels() {
         tabBarLabelsTask = Task { [weak self, tabBarLabelsStore, logger] in
             do {
@@ -158,6 +180,18 @@ private extension SettingsInteractor {
             }
         }
     }
+
+    func subscribeToTabBarAlwaysShown() {
+        tabBarAlwaysShownTask = Task { [weak self, tabBarAlwaysShownStore, logger] in
+            do {
+                for try await isOn in tabBarAlwaysShownStore.stream() {
+                    await self?.presenter?.didReceiveTabBarAlwaysShown(isOn)
+                }
+            } catch {
+                logger.error("Tab bar always shown subscription error: \(error)")
+            }
+        }
+    }
 }
 
 // MARK: - SettingsInteractorInputProtocol
@@ -166,7 +200,9 @@ extension SettingsInteractor: SettingsInteractorInputProtocol {
     func setup() {
         subscribeToPrivacyStrategy()
         subscribeToTabBarLabels()
+        subscribeToTabBarAlwaysShown()
         subscribeToPaymentsBackupStatus()
+        subscribeToRestoredBalance()
         configureAppVersion()
         subscribeToAvailabilityChanges()
         subscribeToBackupStatusChanges()
@@ -181,6 +217,10 @@ extension SettingsInteractor: SettingsInteractorInputProtocol {
 
     func saveTabBarLabelsEnabled(_ isEnabled: Bool) {
         tabBarLabelsStore.save(isEnabled: isEnabled)
+    }
+
+    func saveTabBarAlwaysShown(_ isOn: Bool) {
+        tabBarAlwaysShownStore.save(isEnabled: isOn)
     }
 }
 

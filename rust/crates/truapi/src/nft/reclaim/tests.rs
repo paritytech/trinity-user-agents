@@ -4,10 +4,12 @@ use tempfile::TempDir;
 use super::*;
 use crate::{
 	durable::{DurableTxId, RegistrationError},
+	host_logic::root_entropy::RootEntropy,
 	nft::{
 		HandoffRequest, ImportRequest, NftLedger, PurseId, PurseTag, StartImportError,
-		TransferProgress, item_keys_from_entropy,
-		keys::{ImportedItemKey, ItemIndex, item_secrets_from_entropy},
+		TransferProgress,
+		keys::{ImportedItemKey, ItemIndex, ItemSlot},
+		scarcity::InstanceRevision,
 		testing::{
 			TEST_ENTROPY, TEST_INSTALLATION, allocate_held_items, fail_transfer,
 			stored_transfer_params, test_ledger,
@@ -32,7 +34,7 @@ fn handed_off() -> HandedOff {
 	block_on(ledger.create_purse("cheques".to_owned(), PurseTag::default())).unwrap();
 	let keys = allocate_held_items(&ledger, PURSE, 2);
 	let request = HandoffRequest { from: PURSE, keys: keys.iter().copied().collect(), tag: tag() };
-	block_on(ledger.hand_off(request, |_| Ok::<_, ()>(()))).unwrap();
+	block_on(ledger.hand_off(request, |_| Ok::<_, ()>(()), |_, _| Ok(()))).unwrap();
 	HandedOff { _dir: dir, db, ledger, keys }
 }
 
@@ -61,7 +63,7 @@ fn deposit_cheque(ledger: &NftLedger) -> Result<(), StartImportError> {
 			index: ItemIndex(index),
 		})
 		.collect();
-	let secrets = item_secrets_from_entropy(&TEST_ENTROPY, &slots).unwrap();
+	let secrets = RootEntropy::new(TEST_ENTROPY).item_secrets(&slots).unwrap();
 	let keys = secrets.into_iter().map(|secret| ImportedItemKey::from_secret(secret).unwrap());
 	let operation = OperationKey::new(b"depositor", [8; 32]);
 	let request = ImportRequest { operation, into: PURSE, keys: keys.collect() };
@@ -72,9 +74,9 @@ fn transfers_of(ledger: &NftLedger) -> Vec<TransferProgress> {
 	block_on(ledger.observe_operation(&operation()).next()).unwrap().unwrap()
 }
 
-/// The sender signs a reclaim with its own derived key, and a refund may
-/// bring back another instance than the one handed off, so the move takes
-/// whatever the key holds.
+/// The sender signs a reclaim with its own derived key, and records which
+/// instance the key held at handoff and at which revision, so the move can
+/// give up once that instance moves on without it.
 #[test]
 fn a_reclaim_moves_each_handed_off_key_into_a_fresh_key_of_its_purse() {
 	let handed_off = handed_off();
@@ -84,14 +86,17 @@ fn a_reclaim_moves_each_handed_off_key_into_a_fresh_key_of_its_purse() {
 	let stored = stored_transfer_params(&handed_off.db);
 	let slot =
 		|index| ItemSlot { purse: PURSE, installation: TEST_INSTALLATION, index: ItemIndex(index) };
-	let fresh = item_keys_from_entropy(&TEST_ENTROPY, &[slot(2), slot(3)]).unwrap();
+	let fresh = RootEntropy::new(TEST_ENTROPY).item_keys(&[slot(2), slot(3)]).unwrap();
+	let handed_off_revision =
+		[100, 101].map(|instance| InstanceRevision { instance, state_nonce: 0 });
 	let expected: Vec<_> = (0..2)
 		.map(|index| TransferParams {
 			source: handed_off.keys[index],
 			signer: TransferSigner::Derived(slot(u32::try_from(index).expect("index fits in u32"))),
 			destination: fresh[index],
-			submitted_attempt: None,
+			source_revision: SourceRevision::HandedOff(handed_off_revision[index]),
 			give_up_after: stored[index].give_up_after,
+			mode: TransferMode::FeeLess,
 		})
 		.collect();
 	assert_eq!(stored, expected);
@@ -152,10 +157,10 @@ fn a_reclaim_of_keys_a_deposit_moves_is_refused() {
 
 	let refused = reclaim(&handed_off.ledger, tag());
 
-	assert!(matches!(
+	std::assert_matches!(
 		refused,
 		Err(RegistrationError::Hook(StartOperationError::ItemUnavailable(_)))
-	));
+	);
 }
 
 /// A reclaim records what it spends, so a later deposit of the cheque on
@@ -167,12 +172,12 @@ fn a_deposit_of_keys_a_reclaim_moves_is_refused() {
 
 	let refused = deposit_cheque(&handed_off.ledger);
 
-	assert!(matches!(
+	std::assert_matches!(
 		refused,
 		Err(StartImportError::Registration(RegistrationError::Hook(
 			StartOperationError::ItemUnavailable(_)
 		)))
-	));
+	);
 }
 
 /// A cheque of another product, or one never created, is not found.
@@ -182,5 +187,5 @@ fn a_tag_nothing_was_handed_off_under_is_refused() {
 
 	let refused = reclaim(&handed_off.ledger, HandoffTag(b"other".to_vec()));
 
-	assert!(matches!(refused, Err(RegistrationError::Hook(StartOperationError::TagNotFound))));
+	std::assert_matches!(refused, Err(RegistrationError::Hook(StartOperationError::TagNotFound)));
 }

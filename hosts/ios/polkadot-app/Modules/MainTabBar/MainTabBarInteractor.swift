@@ -3,6 +3,7 @@ import Combine
 import Foundation
 import PushKit
 import PolkadotUI
+import TrUAPIHost
 
 final class MainTabBarInteractor {
     weak var presenter: MainTabBarInteractorOutputProtocol?
@@ -18,12 +19,16 @@ final class MainTabBarInteractor {
     private let productGamePills: ProductGamePillProviding?
     private let browserCoordinator: SPABrowserCoordinating
     private let tabBarLabelsStore: any TabBarLabelsProviding
+    private let tabBarAlwaysShownStore: any TabBarAlwaysShownProviding
 
     private var extensionWidgetSubscription: Task<Void, Never>?
     private var productGamePillSubscription: Task<Void, Never>?
     private var chainStatusSubscription: Task<Void, Never>?
     private var tabBarLabelsSubscription: Task<Void, Never>?
+    private var tabBarAlwaysShownSubscription: Task<Void, Never>?
     private var paymentsSetupSubscription: Task<Void, Never>?
+    private var fundingSubscription: Task<Void, Never>?
+    private var restoredBalanceSubscription: Task<Void, Never>?
 
     init(
         servicesLease: DashboardServicesLease<ServiceCoordinator>,
@@ -35,7 +40,8 @@ final class MainTabBarInteractor {
         productGamePills: ProductGamePillProviding?,
         logger: LoggerProtocol = Logger.shared,
         extensionWidgetStreamProvider: ChatExtensionWidgetStreaming? = nil,
-        tabBarLabelsStore: any TabBarLabelsProviding = TabBarLabelsStore.shared
+        tabBarLabelsStore: any TabBarLabelsProviding = TabBarLabelsStore.shared,
+        tabBarAlwaysShownStore: any TabBarAlwaysShownProviding = TabBarAlwaysShownStore.shared
     ) {
         self.servicesLease = servicesLease
         self.chainStatusProvider = chainStatusProvider
@@ -50,6 +56,7 @@ final class MainTabBarInteractor {
             logger: logger
         )
         self.tabBarLabelsStore = tabBarLabelsStore
+        self.tabBarAlwaysShownStore = tabBarAlwaysShownStore
     }
 
     deinit {
@@ -58,7 +65,10 @@ final class MainTabBarInteractor {
         servicesLease.release()
         chainStatusSubscription?.cancel()
         tabBarLabelsSubscription?.cancel()
+        tabBarAlwaysShownSubscription?.cancel()
         paymentsSetupSubscription?.cancel()
+        fundingSubscription?.cancel()
+        restoredBalanceSubscription?.cancel()
     }
 }
 
@@ -71,11 +81,38 @@ extension MainTabBarInteractor: MainTabBarInteractorInputProtocol {
         subscribeToSPATabs()
         subscribeToChainStatus()
         subscribeToTabBarLabels()
+        subscribeToTabBarAlwaysShown()
         subscribeToPaymentsSetup()
+        subscribeToFunding()
+        subscribeToRestoredBalance()
+    }
+
+    func openProviderFrame(_ request: FundingFrameRequest) {
+        servicesLease.coordinator.fundingService.openProviderFrame(request)
     }
 }
 
 private extension MainTabBarInteractor {
+    /// Hands on what the core asks of the app's screens for as long as the
+    /// tab bar is up, once the runtime is built.
+    func subscribeToFunding() {
+        let fundingService = servicesLease.coordinator.fundingService
+        fundingSubscription = Task { [weak self, fundingService, logger] in
+            // Screens providers asked for before the tab bar was drawn get
+            // their notice again.
+            for request in await fundingService.waitingFrames() {
+                await self?.presenter?.didReceive(fundingEvent: .frameRequested(request))
+            }
+            do {
+                for try await event in fundingService.events {
+                    await self?.presenter?.didReceive(fundingEvent: event)
+                }
+            } catch {
+                logger.error("Funding events stream failed: \(error)")
+            }
+        }
+    }
+
     func subscribeToPaymentsSetup() {
         let coinageService = servicesLease.coordinator.coinageService
         paymentsSetupSubscription = Task { [weak self, coinageService, logger] in
@@ -85,6 +122,19 @@ private extension MainTabBarInteractor {
                 }
             } catch {
                 logger.error("Payments setup stream failed: \(error)")
+            }
+        }
+    }
+
+    func subscribeToRestoredBalance() {
+        let backupSyncService = servicesLease.coordinator.coinageBackupSyncService
+        restoredBalanceSubscription = Task { [weak self, backupSyncService, logger] in
+            do {
+                for try await isWaiting in backupSyncService.showsRecoveredBalanceStream {
+                    await self?.presenter?.didReceiveRestoredBalanceWaiting(isWaiting)
+                }
+            } catch {
+                logger.error("Restored balance stream failed: \(error)")
             }
         }
     }
@@ -170,6 +220,18 @@ private extension MainTabBarInteractor {
                 }
             } catch {
                 logger.error("Tab bar labels subscription error: \(error)")
+            }
+        }
+    }
+
+    func subscribeToTabBarAlwaysShown() {
+        tabBarAlwaysShownSubscription = Task { [weak self, tabBarAlwaysShownStore, logger] in
+            do {
+                for try await isOn in tabBarAlwaysShownStore.stream() {
+                    await self?.presenter?.didReceiveTabBarAlwaysShown(isOn)
+                }
+            } catch {
+                logger.error("Tab bar always shown subscription error: \(error)")
             }
         }
     }

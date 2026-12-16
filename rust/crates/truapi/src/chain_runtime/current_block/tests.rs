@@ -7,16 +7,16 @@ use std::{
 };
 
 use async_trait::async_trait;
-use futures::{executor::block_on, future};
+use futures::executor::block_on;
 use subxt::error::{BackendError, Hex, RpcError as SubxtRpcError};
 
 use super::*;
 use crate::{
+	Spawner,
 	chain_runtime::{RuntimeChainProvider, chain_halt::halt_schedule},
 	platform::JsonRpcConnection,
 	test_support::{
-		FollowRefusal, ScriptedChainHead, ScriptedProvider, sent_count, test_spawner,
-		wait_for_sent, wait_until,
+		FollowRefusal, ScriptedChainHead, ScriptedProvider, sent_count, wait_for_sent, wait_until,
 	},
 	time::ManualTimer,
 };
@@ -122,7 +122,7 @@ fn a_read_still_halted_after_every_pause_is_unavailable() {
 	}
 
 	let error = read.join().unwrap().expect_err("the chain stays halted");
-	assert!(matches!(error, CurrentBlockError::ChainUnavailable(_)), "{error:?}");
+	std::assert_matches!(error, CurrentBlockError::ChainUnavailable(_), "{error:?}");
 }
 
 /// A follow refused until the pauses run out is `ChainUnavailable`.
@@ -140,7 +140,7 @@ fn a_follow_refused_until_the_pauses_run_out_is_unavailable() {
 	}
 
 	let error = read.join().unwrap().expect_err("no follow is accepted");
-	assert!(matches!(error, CurrentBlockError::ChainUnavailable(_)), "{error:?}");
+	std::assert_matches!(error, CurrentBlockError::ChainUnavailable(_), "{error:?}");
 }
 
 /// A refusal that is not a halt will happen again, so it is not retryable.
@@ -156,7 +156,7 @@ fn a_follow_refused_for_another_reason_is_not_retryable() {
 
 	let error = read_current_block(&chain).join().unwrap().expect_err("no follow is accepted");
 
-	assert!(matches!(error, CurrentBlockError::Other(_)), "{error:?}");
+	std::assert_matches!(error, CurrentBlockError::Other(_), "{error:?}");
 }
 
 /// The follow is shared with the core's transaction watches and Bulletin
@@ -199,13 +199,13 @@ fn a_connection_that_never_opens_is_unavailable_at_the_deadline() {
 			&self,
 			_genesis_hash: Vec<u8>,
 		) -> Result<Arc<dyn JsonRpcConnection>, RuntimeFailure> {
-			future::pending().await
+			core::future::pending().await
 		}
 	}
 
 	let timer = Arc::new(ManualTimer::default());
 	let chain =
-		ChainRuntime::new(Arc::new(NeverConnects), test_spawner()).with_timer(timer.clone());
+		ChainRuntime::new(Arc::new(NeverConnects), Spawner::for_test()).with_timer(timer.clone());
 	let read = read_current_block(&chain);
 
 	wait_until(|| timer.sleeps() == 1, "the deadline starts");
@@ -231,11 +231,12 @@ fn a_chain_the_host_does_not_serve_is_no_connection_at_once() {
 	}
 
 	let timer = Arc::new(ManualTimer::default());
-	let chain = ChainRuntime::new(Arc::new(NoProvider), test_spawner()).with_timer(timer.clone());
+	let chain =
+		ChainRuntime::new(Arc::new(NoProvider), Spawner::for_test()).with_timer(timer.clone());
 
 	let error = block_on(chain.current_block(&GENESIS)).expect_err("the chain cannot be connected");
 
-	assert!(matches!(error, CurrentBlockError::NoChainConnection(_)), "{error:?}");
+	std::assert_matches!(error, CurrentBlockError::NoChainConnection(_), "{error:?}");
 	assert_eq!(timer.sleeps(), 1, "only the deadline started, no pause");
 }
 
@@ -267,7 +268,7 @@ fn a_node_that_cannot_be_reached_for_a_while_is_read_once_it_can() {
 	let provider =
 		Arc::new(UnreachableAtFirst { attempts: AtomicUsize::new(0), unreachable_for: 2, node });
 	let timer = Arc::new(ManualTimer::default());
-	let chain = ChainRuntime::new(provider.clone(), test_spawner()).with_timer(timer.clone());
+	let chain = ChainRuntime::new(provider.clone(), Spawner::for_test()).with_timer(timer.clone());
 	let read = read_current_block(&chain);
 
 	for (pause_index, pause) in halt_schedule().into_iter().take(2).enumerate() {
@@ -297,7 +298,8 @@ fn a_node_never_reached_is_unavailable_after_the_last_pause() {
 	}
 
 	let timer = Arc::new(ManualTimer::default());
-	let chain = ChainRuntime::new(Arc::new(Unreachable), test_spawner()).with_timer(timer.clone());
+	let chain =
+		ChainRuntime::new(Arc::new(Unreachable), Spawner::for_test()).with_timer(timer.clone());
 	let read = read_current_block(&chain);
 
 	for (pause_index, pause) in halt_schedule().into_iter().enumerate() {
@@ -306,7 +308,7 @@ fn a_node_never_reached_is_unavailable_after_the_last_pause() {
 	}
 
 	let error = read.join().unwrap().expect_err("the node is never reached");
-	assert!(matches!(error, CurrentBlockError::ChainUnavailable(_)), "{error:?}");
+	std::assert_matches!(error, CurrentBlockError::ChainUnavailable(_), "{error:?}");
 }
 
 /// A phone that loses its network closes the connection under the read.

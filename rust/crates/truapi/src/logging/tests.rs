@@ -314,11 +314,11 @@ fn the_host_sink_receives_warnings_and_errors_only() {
 /// not silence the runtime that replaced it.
 #[test]
 fn dropping_a_registration_removes_only_its_own_sink() {
-	static SINK: RwLock<Option<HostSink>> = RwLock::new(None);
+	static SINK: RwLock<Option<HostSinkHandle>> = RwLock::new(None);
 	let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
-	let recording = |name: &'static str| -> HostSink {
+	let recording = |name: &'static str| -> HostSinkHandle {
 		let recorded = lines.clone();
-		Arc::new(move |_marker, _detail| recorded.lock().unwrap().push(name))
+		Arc::new(move |_marker: &str, _detail: &str| recorded.lock().unwrap().push(name))
 	};
 	let warn_through_sink = || {
 		let subscriber =
@@ -369,4 +369,264 @@ fn parse_level_reads_each_named_level() {
 	assert_eq!(parse_level("info"), LevelFilter::INFO);
 	assert_eq!(parse_level("debug"), LevelFilter::DEBUG);
 	assert_eq!(parse_level("trace"), LevelFilter::TRACE);
+}
+
+/// Records both kinds of traffic, so a test can tell which path carried a
+/// marker.
+#[derive(Default)]
+struct RecordingSink {
+	logs: Mutex<Vec<(String, String)>>,
+	events: Mutex<Vec<(String, Vec<CoreAttribute>)>>,
+}
+
+impl HostSink for RecordingSink {
+	fn log(&self, marker: &str, detail: &str) {
+		self.logs.lock().unwrap().push((marker.to_string(), detail.to_string()));
+	}
+
+	fn event(&self, marker: &str, attributes: Vec<CoreAttribute>) {
+		self.events.lock().unwrap().push((marker.to_string(), attributes));
+	}
+}
+
+/// An event arrives with its fields still named, which is the whole point of
+/// the path: a host can hand them to its reporter as attributes rather than
+/// parsing them back out of a line.
+#[test]
+fn an_event_reaches_the_host_sink_with_its_fields_named() {
+	let _owned = SINK_TESTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+	init();
+	let sink = Arc::new(RecordingSink::default());
+	let _registration = set_host_sink(sink.clone());
+
+	CoreEvent::new(markers::CORE_STARTED)
+		.text("outcome", "sent")
+		.count("age_ms", 1_200)
+		.flag("money_moved", true)
+		.emit();
+
+	let events = sink.events.lock().unwrap().clone();
+	assert_eq!(
+		events,
+		vec![(
+			"truapi.core.started".to_string(),
+			vec![
+				CoreAttribute {
+					key: "outcome".to_string(),
+					value: CoreAttributeValue::Text { value: "sent".to_string() },
+				},
+				CoreAttribute {
+					key: "age_ms".to_string(),
+					value: CoreAttributeValue::Count { value: 1_200 },
+				},
+				CoreAttribute {
+					key: "money_moved".to_string(),
+					value: CoreAttributeValue::Flag { value: true },
+				},
+			],
+		)],
+	);
+	assert!(sink.logs.lock().unwrap().is_empty(), "an event also went out as a log line");
+
+	*HOST_SINK.write().unwrap() = None;
+}
+
+/// A real entry from the table, carrying a label, a count and text, so these
+/// hold whatever the table says today rather than a schema written here.
+const DECLARED: markers::Marker = markers::CHAIN_CALL_FAILED;
+
+#[test]
+fn an_exported_marker_carries_what_the_table_declares_for_it() {
+	let event = CoreEvent::new(DECLARED)
+		.label("method", "get_head_header")
+		.count("seen", 3)
+		.text("chain", "ab".repeat(32));
+
+	let keys: Vec<_> = event.attributes().iter().map(|attribute| attribute.key.as_str()).collect();
+	assert_eq!(keys, ["method", "seen", "chain"]);
+}
+
+/// A key nothing downstream can group by costs the marker its shape. In a
+/// debug build that is a mistake worth stopping on.
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "which the marker table does not declare")]
+fn an_exported_marker_refuses_a_key_the_table_does_not_declare() {
+	let _ = CoreEvent::new(DECLARED).count("invented", 1);
+}
+
+/// In a build with the assert compiled out it is dropped rather than carried,
+/// so a host never indexes a key the table did not name.
+#[cfg(not(debug_assertions))]
+#[test]
+fn an_exported_marker_drops_a_key_the_table_does_not_declare() {
+	assert!(CoreEvent::new(DECLARED).count("invented", 1).attributes().is_empty());
+}
+
+/// The kind is half the declaration: a chosen name and a runtime string are
+/// the same value once built, and only the call site tells them apart.
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "which the marker table does not declare")]
+fn an_exported_marker_refuses_a_declared_key_under_another_kind() {
+	let _ = CoreEvent::new(DECLARED).text("method", "a runtime string");
+}
+
+#[cfg(not(debug_assertions))]
+#[test]
+fn an_exported_marker_drops_a_declared_key_under_another_kind() {
+	assert!(CoreEvent::new(DECLARED).text("method", "a runtime string").attributes().is_empty());
+}
+
+/// A marker that claims a listed target is held to that entry, whatever the
+/// value it was built from says, because a host reads the class by target too.
+#[test]
+fn a_marker_claiming_a_listed_target_cannot_exempt_itself() {
+	let claimed = markers::Marker {
+		target: markers::CHAIN_CALL_FAILED.target,
+		class: markers::MarkerClass::Local,
+		carries: &[&[markers::Attribute {
+			key: "reason",
+			kind: markers::AttributeKind::Text,
+		}]],
+	};
+
+	assert!(
+		std::panic::catch_unwind(|| CoreEvent::new(claimed).text("reason", "a sentence"))
+			.map_or(true, |event| event.attributes().is_empty()),
+		"a fabricated class and schema let an exported marker carry what it liked"
+	);
+}
+
+/// A local marker stays on the device, where its detail is read rather than
+/// grouped, so the table does not fix what it carries.
+#[test]
+fn a_local_marker_is_not_held_to_the_table() {
+	let event = CoreEvent::new(markers::CORE_STARTED).text("version", "0.0.0").count("anything", 1);
+
+	assert_eq!(event.attributes().len(), 2);
+}
+
+/// The table gates both ways out of the core, not just the tracing one, so a
+/// marker nobody declared cannot reach a host by taking the newer path.
+#[test]
+fn an_unregistered_marker_is_refused_on_the_event_path() {
+	let _owned = SINK_TESTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+	init();
+	let sink = Arc::new(RecordingSink::default());
+	let _registration = set_host_sink(sink.clone());
+
+	CoreEvent::new(markers::Marker {
+		target: "truapi.not.registered",
+		class: markers::MarkerClass::Export { severity: markers::Severity::Warn },
+		carries: &[&[markers::Attribute {
+			key: "outcome",
+			kind: markers::AttributeKind::Text,
+		}]],
+	})
+	.text("outcome", "sent")
+	.emit();
+
+	assert!(
+		sink.events.lock().unwrap().is_empty(),
+		"a marker the table does not list reached the sink as an event",
+	);
+
+	*HOST_SINK.write().unwrap() = None;
+}
+
+/// Attribute values leave the device, so one is bounded on the way out the
+/// same way a detail line is.
+#[test]
+fn a_text_attribute_is_bounded() {
+	let _owned = SINK_TESTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+	init();
+	let sink = Arc::new(RecordingSink::default());
+	let _registration = set_host_sink(sink.clone());
+
+	CoreEvent::new(markers::CORE_STARTED)
+		.text("outcome", "o".repeat(CORE_EVENT_TEXT_MAX_CHARS * 2))
+		.emit();
+
+	let events = sink.events.lock().unwrap().clone();
+	let [(_, attributes)] = events.as_slice() else {
+		panic!("the bounded event did not arrive: {events:?}");
+	};
+	assert_eq!(
+		attributes[0].value,
+		CoreAttributeValue::Text { value: "o".repeat(CORE_EVENT_TEXT_MAX_CHARS) },
+	);
+
+	*HOST_SINK.write().unwrap() = None;
+}
+
+/// A sink is held off its own channels while it runs, so a host that emits
+/// from inside a callback cannot drive itself back in on the same thread.
+struct ReentrantSink {
+	depth: Mutex<u32>,
+	deepest: Mutex<u32>,
+}
+
+impl HostSink for ReentrantSink {
+	fn log(&self, _marker: &str, _detail: &str) {
+		self.enter();
+	}
+
+	fn event(&self, _marker: &str, _attributes: Vec<CoreAttribute>) {
+		self.enter();
+	}
+}
+
+impl ReentrantSink {
+	/// Records how deep the sink is and emits again from in there, which is
+	/// what a host does when its reporter logs.
+	fn enter(&self) {
+		let depth = {
+			let mut depth = self.depth.lock().unwrap();
+			*depth += 1;
+			*depth
+		};
+		let mut deepest = self.deepest.lock().unwrap();
+		*deepest = (*deepest).max(depth);
+		drop(deepest);
+		if depth < 8 {
+			CoreEvent::new(markers::CORE_STARTED).count("depth", u64::from(depth)).emit();
+			tracing::info!(target: "truapi.core.started", "a line from inside the sink");
+		}
+		*self.depth.lock().unwrap() -= 1;
+	}
+}
+
+#[test]
+fn the_event_path_holds_a_sink_off_itself() {
+	let _owned = SINK_TESTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+	init();
+	set_level(DEFAULT_LEVEL);
+	let sink = Arc::new(ReentrantSink { depth: Mutex::new(0), deepest: Mutex::new(0) });
+	let _registration = set_host_sink(sink.clone());
+
+	CoreEvent::new(markers::CORE_STARTED).text("outcome", "sent").emit();
+
+	assert_eq!(*sink.deepest.lock().unwrap(), 1, "the sink was re-entered on its own thread");
+}
+
+/// A sink that implements only the log method keeps its lines, and events it
+/// never asked for go nowhere rather than anywhere surprising.
+#[test]
+fn a_log_only_sink_keeps_its_lines_and_drops_events() {
+	let _owned = SINK_TESTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+	init();
+	set_level(DEFAULT_LEVEL);
+	let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+	let recorder = seen.clone();
+	let _registration = set_host_sink(Arc::new(move |marker: &str, _detail: &str| {
+		recorder.lock().unwrap().push(marker.to_string());
+	}));
+
+	CoreEvent::new(markers::CORE_STARTED).text("outcome", "sent").emit();
+	tracing::info!(target: "truapi.core.started", "a line the host still gets");
+
+	assert_eq!(seen.lock().unwrap().as_slice(), ["truapi.core.started".to_string()]);
+
+	*HOST_SINK.write().unwrap() = None;
 }

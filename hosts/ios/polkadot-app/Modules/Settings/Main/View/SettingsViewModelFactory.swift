@@ -7,15 +7,19 @@ import Coinage
 struct SettingsContentInput {
     let visibleCells: Set<SettingsViewModel.CellType>
     let attentionItems: Set<SettingsViewModel.CellType>
+    let isRestoredBalanceWaiting: Bool
     let selectedCurrencyCode: String?
     let selectedThemeName: String?
     let selectedPrivacyStrategy: RecyclingStrategyType?
     let paymentsBackupStatus: CoinageAccountBackupStatus?
     let appVersion: String?
     let isTabBarLabelsEnabled: Bool
+    let isTabBarAlwaysShown: Bool
     let onSelect: (SettingsViewModel.CellType) -> Void
     let onSelectPrivacyStrategy: (RecyclingStrategyType) -> Void
+    let onShowPrivacyInfo: () -> Void
     let onToggleTabBarLabels: (Bool) -> Void
+    let onToggleTabBarAlwaysShown: (Bool) -> Void
 }
 
 protocol SettingsViewModelMaking {
@@ -48,7 +52,11 @@ private extension SettingsViewModelFactory {
     ) -> AnyView? {
         guard section == .security, let selectedStrategy = input.selectedPrivacyStrategy else { return nil }
         return AnyView(
-            PaymentPrivacyModeCard(selected: selectedStrategy, onSelect: input.onSelectPrivacyStrategy)
+            PaymentPrivacyModeCard(
+                selected: selectedStrategy,
+                onSelect: input.onSelectPrivacyStrategy,
+                onShowInfo: input.onShowPrivacyInfo
+            )
         )
     }
 
@@ -56,18 +64,31 @@ private extension SettingsViewModelFactory {
         cellType: SettingsViewModel.CellType,
         input: SettingsContentInput
     ) -> DSMenuListItem {
-        let needsAttention = input.attentionItems.contains(cellType)
-        let isStatic = cellType == .tabBarLabels || cellType == .paymentsBackup
+        let attention = attention(for: cellType, input: input)
+        let isStatic = cellType == .tabBarLabels || cellType == .tabBarAlwaysShown || cellType == .paymentsBackup
         return DSMenuListItem(
             id: cellType,
             title: cellType.title,
-            description: needsAttention ? cellType.attentionDetails?.message : nil,
-            style: needsAttention ? .attention : .default,
+            description: attention?.message,
+            style: attention?.style ?? .default,
             icon: icon(for: cellType),
             rightSlot: rightSlot(for: cellType, input: input),
             accessibilityId: AccessibilityID.Settings.menuItem(for: cellType),
             action: isStatic ? nil : { input.onSelect(cellType) }
         )
+    }
+
+    func attention(
+        for cellType: SettingsViewModel.CellType,
+        input: SettingsContentInput
+    ) -> (message: String, style: DSMenuListItemStyle)? {
+        if cellType == .backup, input.isRestoredBalanceWaiting {
+            return (String(localized: .BalanceSync.settingsRowDescription), .attentionDot)
+        }
+        guard input.attentionItems.contains(cellType), let details = cellType.attentionDetails else {
+            return nil
+        }
+        return (details.message, .attention)
     }
 
     func statusText(for status: CoinageAccountBackupStatus) -> String {
@@ -83,7 +104,8 @@ private extension SettingsViewModelFactory {
         case .backup: .iconCloud
         case .paymentsBackup: .iconDollar
         case .theme: .iconPalette
-        case .tabBarLabels: .iconPalette
+        case .tabBarLabels: .iconTabBarItems
+        case .tabBarAlwaysShown: .iconHideDocklet
         case .currency: .iconDollar
         case .linkedDevices: .iconLaptopMinimal
         case .apps: .iconGrid
@@ -105,6 +127,11 @@ private extension SettingsViewModelFactory {
             .toggle(Binding(
                 get: { input.isTabBarLabelsEnabled },
                 set: input.onToggleTabBarLabels
+            ))
+        case .tabBarAlwaysShown:
+            .toggle(Binding(
+                get: { !input.isTabBarAlwaysShown },
+                set: { input.onToggleTabBarAlwaysShown(!$0) }
             ))
         case .currency:
             if let selectedCurrencyCode = input.selectedCurrencyCode {

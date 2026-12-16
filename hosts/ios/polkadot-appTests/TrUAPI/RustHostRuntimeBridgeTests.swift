@@ -21,8 +21,7 @@ private func makeHostBridge(
     let chainConnections = TrUAPIV2SpecConnectionPool(
         chainRegistry: chainRegistry,
         applicationHandler: MockApplicationHandler(),
-        dateProvider: MockDateProvider(),
-        logger: Logger.shared
+        dateProvider: MockDateProvider()
     )
     return RustHostRuntimeBridge(
         chainRegistry: chainRegistry,
@@ -85,7 +84,6 @@ struct RustHostRuntimeBridgeTests {
 
         #expect(result)
         #expect(presenter.receivedReview == review)
-        #expect(presenter.receivedRequesterName == "host")
     }
 
     @Test func permissionsDenyAtHostLevel() async throws {
@@ -111,7 +109,6 @@ struct RustHostRuntimeBridgeTests {
 
         #expect(result == decision)
         #expect(presenter.receivedReview == review)
-        #expect(presenter.receivedRequesterName == "host")
     }
 
     /// Core storage is the real host-global backend: writes round-trip.
@@ -135,18 +132,26 @@ struct RustHostRuntimeBridgeTests {
 
 // MARK: - Runtime config
 
+private func makeDatabaseDirectory() throws -> String {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    return directory.path
+}
+
 struct TrUAPIHostRuntimeProviderConfigTests {
-    /// Missing chains fail explicitly rather than degrading — the config seam
-    /// throws when the registry cannot resolve the required chains.
-    @Test func makeRuntimeConfigThrowsWhenChainsMissing() {
-        #expect(throws: (any Error).self) {
-            _ = try TrUAPIHostRuntimeProvider.makeRuntimeConfig(
-                chainRegistry: MockChainRegistry(),
-                secret: Data([0x01]),
-                liteUsername: nil,
-                networkSuffix: "paseo",
-                databaseDirectory: NSTemporaryDirectory()
-            )
-        }
+    /// The core reads the build config and verifies the bundled descriptor
+    /// under its link before it starts, so a stack the core refuses leaves the
+    /// app with no runtime and no product can open.
+    @Test func runtimeStartsFromTheAssembledConfig() throws {
+        let config = try TrUAPIHostRuntimeProvider.makeRuntimeConfig(
+            secret: Data(repeating: 7, count: 32),
+            liteUsername: nil,
+            databaseDirectory: makeDatabaseDirectory(),
+            deviceEncryptionKey: nil,
+            materialsEnabled: true
+        )
+
+        _ = try TrUAPIHostRuntime(bridge: makeHostBridge(), runtimeConfig: config)
     }
 }

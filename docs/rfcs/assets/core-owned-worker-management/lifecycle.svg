@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1050" height="674" viewBox="0 0 1050 674" role="img" aria-labelledby="title desc" font-family="Noto Sans, sans-serif">
+  <title id="title">Worker lifecycle from the first claim to the last release</title>
+  <desc id="desc">The first claim publishes Pending and starts the worker. The manager publishes Running when the module has started and the connection is live. On the last release it publishes Idle and calls stop on the launch.</desc>
+  <style>
+    :root {
+      --card: #EDF2F5;
+      --ink: #142D40;
+      --caption: #435C6A;
+      --core: #16384B;
+      --ready-panel: #EDF7F3;
+      --ready-border: #C2DFD3;
+      --lifeline: #758B98;
+      --state: #086454;
+      --ready-ink: #075D4D;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --card: #202D39;
+        --ink: #DCE7EF;
+        --caption: #B8CBD7;
+        --core: #264B60;
+        --ready-panel: #132E2A;
+        --ready-border: #315B50;
+        --lifeline: #768B99;
+        --state: #73E0BE;
+        --ready-ink: #A4EDD6;
+      }
+    }
+  </style>
+  <rect x="10.5" y="8" width="153" height="55" rx="9" fill="var(--card)" stroke="none" />
+  <text x="87" y="32" text-anchor="middle" font-size="18" font-weight="700" fill="var(--ink)">Host modality</text>
+  <text x="87" y="51" text-anchor="middle" font-size="13" font-weight="545" fill="var(--caption)">Observes and claims</text>
+  <rect x="212.0" y="8" width="174" height="55" rx="9" fill="var(--core)" stroke="none" />
+  <text x="299" y="32" text-anchor="middle" font-size="18" font-weight="700" fill="#FFFFFF">Rust core</text>
+  <text x="299" y="51" text-anchor="middle" font-size="13" font-weight="545" fill="#D2E5E8">Owns the lifecycle</text>
+  <rect x="429.0" y="8" width="184" height="55" rx="9" fill="var(--card)" stroke="none" />
+  <text x="521" y="32" text-anchor="middle" font-size="18" font-weight="700" fill="var(--ink)">Worker engine</text>
+  <text x="521" y="51" text-anchor="middle" font-size="13" font-weight="545" fill="var(--caption)">Launches the worker</text>
+  <rect x="661.0" y="8" width="166" height="55" rx="9" fill="var(--card)" stroke="none" />
+  <text x="744" y="32" text-anchor="middle" font-size="18" font-weight="700" fill="var(--ink)">WorkerLaunch</text>
+  <text x="744" y="51" text-anchor="middle" font-size="13" font-weight="545" fill="var(--caption)">Stops this launch</text>
+  <rect x="897.0" y="8" width="134" height="55" rx="9" fill="var(--card)" stroke="none" />
+  <text x="964" y="32" text-anchor="middle" font-size="18" font-weight="700" fill="var(--ink)">Worker</text>
+  <text x="964" y="51" text-anchor="middle" font-size="13" font-weight="545" fill="var(--caption)">Product code</text>
+  <rect x="269" y="309" width="727" height="122" rx="9" fill="var(--ready-panel)" stroke="var(--ready-border)" />
+  <path d="M 87 63 V 651" stroke="var(--lifeline)" stroke-width="1.2" stroke-dasharray="4.5 4.5" />
+  <path d="M 299 63 V 651" stroke="var(--lifeline)" stroke-width="1.2" stroke-dasharray="4.5 4.5" />
+  <path d="M 521 63 V 477 M 521 508 V 512 M 521 543 V 651" stroke="var(--lifeline)" stroke-width="1.2" stroke-dasharray="4.5 4.5" />
+  <path d="M 744 63 V 477 M 744 508 V 512 M 744 543 V 651" stroke="var(--lifeline)" stroke-width="1.2" stroke-dasharray="4.5 4.5" />
+  <path d="M 964 63 V 651" stroke="var(--lifeline)" stroke-width="1.2" stroke-dasharray="4.5 4.5" />
+  <path d="M 89 98 H 291" fill="none" stroke="var(--ink)" stroke-width="1.7" />
+  <path d="M 290 93.9 l 8 4.1 l -8 4.1 Z" fill="var(--ink)" />
+  <text x="193.0" y="91" text-anchor="middle" font-size="15" font-weight="545" fill="var(--ink)">Observe worker</text>
+  <path d="M 297 131 H 95" fill="none" stroke="var(--state)" stroke-width="1.7" stroke-dasharray="5 3.5" />
+  <path d="M 96 126.9 l -8 4.1 l 8 4.1 Z" fill="var(--state)" />
+  <text x="193.0" y="124" text-anchor="middle" font-size="15" font-weight="650" fill="var(--state)">Idle</text>
+  <path d="M 89 160 H 291" fill="none" stroke="var(--ink)" stroke-width="1.7" />
+  <path d="M 290 155.9 l 8 4.1 l -8 4.1 Z" fill="var(--ink)" />
+  <text x="193.0" y="153" text-anchor="middle" font-size="15" font-weight="545" fill="var(--ink)">Take first claim</text>
+  <path d="M 297 187 H 95" fill="none" stroke="var(--state)" stroke-width="1.7" stroke-dasharray="5 3.5" />
+  <path d="M 96 182.9 l -8 4.1 l 8 4.1 Z" fill="var(--state)" />
+  <text x="193.0" y="180" text-anchor="middle" font-size="15" font-weight="650" fill="var(--state)">Pending</text>
+  <path d="M 301 213 H 513" fill="none" stroke="var(--ink)" stroke-width="1.7" />
+  <path d="M 512 208.9 l 8 4.1 l -8 4.1 Z" fill="var(--ink)" />
+  <text x="410.0" y="206" text-anchor="middle" font-size="15" font-weight="545" fill="var(--ink)">start(attempt)</text>
+  <path d="M 519 245 H 307" fill="none" stroke="var(--ink)" stroke-width="1.7" stroke-dasharray="5 3.5" />
+  <path d="M 308 240.9 l -8 4.1 l 8 4.1 Z" fill="var(--ink)" />
+  <text x="410.0" y="238" text-anchor="middle" font-size="15" font-weight="545" fill="var(--ink)">Return launch</text>
+  <path d="M 519 282 H 307" fill="none" stroke="var(--ink)" stroke-width="1.7" />
+  <path d="M 308 277.9 l -8 4.1 l 8 4.1 Z" fill="var(--ink)" />
+  <text x="410.0" y="275" text-anchor="middle" font-size="15" font-weight="545" fill="var(--ink)">attempt.openExecution(…)</text>
+  <text x="635" y="335" text-anchor="middle" font-size="15" font-weight="650" fill="var(--ready-ink)" stroke="var(--ready-panel)" stroke-width="6" stroke-linejoin="round" paint-order="stroke">Both required for the same attempt, in either order</text>
+  <path d="M 519 374 H 307" fill="none" stroke="var(--ready-ink)" stroke-width="1.7" />
+  <path d="M 308 369.9 l -8 4.1 l 8 4.1 Z" fill="var(--ready-ink)" />
+  <text x="410.0" y="367" text-anchor="middle" font-size="15" font-weight="545" fill="var(--ready-ink)" stroke="var(--ready-panel)" stroke-width="6" stroke-linejoin="round" paint-order="stroke">attempt.moduleStarted()</text>
+  <path d="M 962 409 H 307" fill="none" stroke="var(--ready-ink)" stroke-width="1.7" />
+  <path d="M 308 404.9 l -8 4.1 l 8 4.1 Z" fill="var(--ready-ink)" />
+  <text x="635" y="402" text-anchor="middle" font-size="15" font-weight="545" fill="var(--ready-ink)" stroke="var(--ready-panel)" stroke-width="6" stroke-linejoin="round" paint-order="stroke">Connection is live</text>
+  <path d="M 297 461 H 95" fill="none" stroke="var(--state)" stroke-width="1.7" stroke-dasharray="5 3.5" />
+  <path d="M 96 456.9 l -8 4.1 l 8 4.1 Z" fill="var(--state)" />
+  <text x="193.0" y="454" text-anchor="middle" font-size="15" font-weight="650" fill="var(--state)">Running(execution)</text>
+  <path d="M 89 510 H 291" fill="none" stroke="var(--ink)" stroke-width="1.7" />
+  <path d="M 290 505.9 l 8 4.1 l -8 4.1 Z" fill="var(--ink)" />
+  <text x="193.0" y="503" text-anchor="middle" font-size="15" font-weight="545" fill="var(--ink)">Call via execution</text>
+  <path d="M 301 510 H 956" fill="none" stroke="var(--ink)" stroke-width="1.7" />
+  <path d="M 955 505.9 l 8 4.1 l -8 4.1 Z" fill="var(--ink)" />
+  <text x="631.5" y="503" text-anchor="middle" font-size="15" font-weight="545" fill="var(--ink)">Request</text>
+  <path d="M 962 545 H 307" fill="none" stroke="var(--ink)" stroke-width="1.7" stroke-dasharray="5 3.5" />
+  <path d="M 308 540.9 l -8 4.1 l 8 4.1 Z" fill="var(--ink)" />
+  <text x="631.5" y="538" text-anchor="middle" font-size="15" font-weight="545" fill="var(--ink)">Response</text>
+  <path d="M 297 545 H 95" fill="none" stroke="var(--ink)" stroke-width="1.7" stroke-dasharray="5 3.5" />
+  <path d="M 96 540.9 l -8 4.1 l 8 4.1 Z" fill="var(--ink)" />
+  <text x="193.0" y="538" text-anchor="middle" font-size="15" font-weight="545" fill="var(--ink)">Result</text>
+  <path d="M 89 594 H 291" fill="none" stroke="var(--ink)" stroke-width="1.7" />
+  <path d="M 290 589.9 l 8 4.1 l -8 4.1 Z" fill="var(--ink)" />
+  <text x="193.0" y="587" text-anchor="middle" font-size="15" font-weight="545" fill="var(--ink)">Release last claim</text>
+  <path d="M 297 617 H 95" fill="none" stroke="var(--state)" stroke-width="1.7" stroke-dasharray="5 3.5" />
+  <path d="M 96 612.9 l -8 4.1 l 8 4.1 Z" fill="var(--state)" />
+  <text x="193.0" y="610" text-anchor="middle" font-size="15" font-weight="650" fill="var(--state)">Idle</text>
+  <path d="M 301 649 H 736" fill="none" stroke="var(--ink)" stroke-width="1.7" />
+  <path d="M 735 644.9 l 8 4.1 l -8 4.1 Z" fill="var(--ink)" />
+  <text x="622" y="642" text-anchor="middle" font-size="15" font-weight="545" fill="var(--ink)">launch.stop()</text>
+</svg>

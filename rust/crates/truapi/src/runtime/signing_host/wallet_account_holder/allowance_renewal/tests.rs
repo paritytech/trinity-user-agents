@@ -1,5 +1,5 @@
 use super::*;
-use crate::{host_logic::product_account::derive_sr25519_hard_path, test_support::StubPlatform};
+use crate::{host_logic::root_entropy::RootEntropy, test_support::StubPlatform};
 use std::{
 	collections::HashMap,
 	sync::{Arc, Mutex},
@@ -7,7 +7,7 @@ use std::{
 
 use truapi::ProductId;
 
-fn wallet_for(storage: Arc<dyn CoreStorage>, entropy: u8) -> WalletAccountHolder {
+fn wallet_for(storage: Arc<dyn CoreStorage>, entropy: u8) -> Arc<WalletAccountHolder> {
 	let platform = StubPlatform { core_storage_override: Some(storage), ..Default::default() };
 	super::super::tests::unlocked_wallet(platform, "paseo", entropy)
 }
@@ -77,7 +77,7 @@ impl CoreStorage for MemStorage {
 /// Yield once, so a concurrently polled task can run.
 async fn yield_once() {
 	let mut yielded = false;
-	futures::future::poll_fn(move |cx| {
+	core::future::poll_fn(move |cx| {
 		if yielded {
 			core::task::Poll::Ready(())
 		} else {
@@ -530,14 +530,17 @@ fn tracking_over_an_undecodable_ledger_starts_a_fresh_one() {
 #[test]
 fn product_target_resolves_to_allocation_derivation() {
 	let entropy = [7u8; 32];
-	let expected = derive_sr25519_hard_path(&entropy, &["allowance", "statement-store", "a.dot"])
+	let expected = RootEntropy::new(entropy)
+		.derive_sr25519_hard_path(&["allowance", "statement-store", "a.dot"])
 		.unwrap()
 		.public
 		.to_bytes();
 
-	let resolved =
-		resolve_target(&WalletKeys::new(entropy.to_vec(), "paseo".to_string()), &product("a.dot"))
-			.unwrap();
+	let resolved = resolve_target(
+		&WalletKeys::new(RootEntropy::new(entropy), crate::test_support::dot_test_stack()),
+		&product("a.dot"),
+	)
+	.unwrap();
 	assert_eq!(
 		resolved,
 		ResolvedRenewalTarget { label: "product:a.dot".to_string(), account_id: expected }
@@ -547,13 +550,14 @@ fn product_target_resolves_to_allocation_derivation() {
 #[test]
 fn wallet_sso_target_resolves_to_the_responder_identity() {
 	let entropy = [7u8; 32];
-	let expected = crate::host_logic::product_account::derive_identity_keypair(&entropy, "paseo")
+	let expected = RootEntropy::new(entropy)
+		.derive_identity_keypair("paseo")
 		.unwrap()
 		.public
 		.to_bytes();
 
 	let resolved = resolve_target(
-		&WalletKeys::new(entropy.to_vec(), "paseo".to_string()),
+		&WalletKeys::new(RootEntropy::new(entropy), crate::test_support::paseo_test_stack()),
 		&StatementRenewalTarget::WalletSso,
 	)
 	.unwrap();
@@ -696,8 +700,12 @@ fn untracking_a_device_preserves_the_other_identitys_entry() {
 #[test]
 fn owner_key_follows_the_root_entropy() {
 	assert_ne!(
-		WalletKeys::new(vec![7; 32], "paseo".to_string()).root_public_key().unwrap(),
-		WalletKeys::new(vec![8; 32], "paseo".to_string()).root_public_key().unwrap()
+		WalletKeys::new(RootEntropy::new([7; 32]), crate::test_support::dot_test_stack())
+			.root_public_key()
+			.unwrap(),
+		WalletKeys::new(RootEntropy::new([8; 32]), crate::test_support::dot_test_stack())
+			.root_public_key()
+			.unwrap()
 	);
 }
 
@@ -712,4 +720,29 @@ fn a_renewal_target_does_not_name_its_account_in_full() {
 	let written = format!("{target:?}");
 
 	assert_eq!(written, r#"Account { account_id: abababab, label: "pairing peer" }"#);
+}
+
+/// After a network switch the ledger still holds the other network's entries.
+/// They are skipped without a warning, because the warning would repeat on
+/// every tick. An entry under `dot` is another network's too, and renewing it
+/// would derive a Polkadot product's key.
+#[test]
+fn another_networks_target_is_skipped_without_a_warning() {
+	let keys = WalletKeys::new(RootEntropy::new([7; 32]), crate::test_support::paseo_test_stack());
+	let target = |product: &str| StatementRenewalTarget::ProductStatementAllowance {
+		product_id: ProductId::for_test(product),
+	};
+	let mut labels = Vec::new();
+
+	let warnings = crate::logging::testing::host_sink_lines(|| {
+		labels = resolve_targets(
+			&keys,
+			&[target("app.paseo"), target("app.testnet"), target("app.dot")],
+		)
+		.into_iter()
+		.map(|resolved| resolved.label)
+		.collect();
+	});
+
+	assert_eq!((labels, warnings), (vec!["product:app.paseo".to_string()], Vec::<String>::new()));
 }

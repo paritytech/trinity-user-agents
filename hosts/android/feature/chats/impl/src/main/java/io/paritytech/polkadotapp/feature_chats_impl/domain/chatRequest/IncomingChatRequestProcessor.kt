@@ -1,19 +1,18 @@
 package io.paritytech.polkadotapp.feature_chats_impl.domain.chatRequest
 
-import io.paritytech.polkadotapp.chains.multiNetwork.ChainRegistry
-import io.paritytech.polkadotapp.chains.multiNetwork.KnownChains
+import io.novasama.substrate_sdk_android.koltinx_serialization_scale.binary.BinaryScale
+import io.novasama.substrate_sdk_android.koltinx_serialization_scale.binary.encodeToByteArray
 import io.paritytech.polkadotapp.common.data.os.OperatingSystem
 import io.paritytech.polkadotapp.common.domain.model.AccountId
 import io.paritytech.polkadotapp.common.domain.model.CurrentTimeContext
+import io.paritytech.polkadotapp.common.domain.model.DataByteArray
 import io.paritytech.polkadotapp.common.domain.model.X25519PublicKey
 import io.paritytech.polkadotapp.common.domain.model.scale.toDomain
 import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
-import io.paritytech.polkadotapp.common.domain.model.x25519OrNull
 import io.paritytech.polkadotapp.common.utils.logFailure
+import io.paritytech.polkadotapp.common.utils.runCancellableCatching
 import io.paritytech.polkadotapp.feature_account_api.data.repository.AccountRepository
 import io.paritytech.polkadotapp.feature_account_api.domain.model.SharedSecretDerivationDomain
-import io.paritytech.polkadotapp.feature_chain_resources_api.data.repository.ResourcesRepository
-import io.paritytech.polkadotapp.feature_chain_resources_api.data.repository.requireConsumerInfo
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageId
@@ -21,21 +20,24 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageOrigi
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRequest
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRequestId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.Contact
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.ContactDevice
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.pendingChatRequestIdOrThrow
-import io.paritytech.polkadotapp.feature_chats_impl.data.chatRequest.model.ChatRequestDecrypted
-import io.paritytech.polkadotapp.feature_chats_impl.data.chatRequest.model.ChatRequestMessage
-import io.paritytech.polkadotapp.feature_chats_impl.data.chatRequest.model.VersionedRequestContent
+import io.paritytech.polkadotapp.feature_chats_api.domain.usecase.DeleteRoomUseCase
 import io.paritytech.polkadotapp.feature_chats_impl.data.chatRequest.signerAccountId
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatAcceptanceRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatRequestRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatRoomRepository
+import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ContactDevicesRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ContactsRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.getByIdOrThrow
 import io.paritytech.polkadotapp.feature_chats_impl.domain.ChatEngine
 import io.paritytech.polkadotapp.feature_chats_impl.domain.chatRequest.acceptance.ChatAcceptance
+import io.paritytech.polkadotapp.feature_chats_impl.domain.usecase.GetChatPeerContactDataUseCase
+import io.paritytech.polkadotapp.feature_chats_impl.domain.usecase.requirePeer
 import io.paritytech.polkadotapp.feature_chats_transport_protocol.scale.RichTextContent
 import io.paritytech.polkadotapp.feature_chats_transport_protocol.scale.TokenContent
 import io.paritytech.polkadotapp.feature_chats_transport_protocol.scale.TokenPlatform
+import io.paritytech.polkadotapp.feature_chats_transport_protocol.scale.VersionedRequestContent
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.OurDeviceKeypairProvider
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.models.DeviceInfo
 import timber.log.Timber
@@ -46,7 +48,7 @@ import javax.inject.Singleton
  * Incoming chat request with all necessary data for processing.
  */
 data class IncomingChatRequestData(
-    val request: ChatRequestDecrypted,
+    val request: IncomingChatRequestStatement.Request,
     val ourMetaAccountId: Long,
     val derivationDomain: SharedSecretDerivationDomain,
 )
@@ -60,8 +62,8 @@ data class IncomingChatRequestData(
  * carried separately in the request body as `RequestContentV2.identityAccountId`,
  * and that is what contact resolution + chain lookups must use.
  */
-private fun ChatRequestDecrypted.peerIdentityAccountId(): AccountId =
-    when (val content = message.content) {
+private fun IncomingChatRequestStatement.Request.peerIdentityAccountId(): AccountId =
+    when (val content = content) {
         is VersionedRequestContent.V1 -> proof.signerAccountId()
         is VersionedRequestContent.V2 -> content.content.identityProof.identityAccountId.toDataByteArray()
     }
@@ -73,6 +75,8 @@ sealed class IncomingRequestProcessingResult {
     /** Request was ignored (e.g., already exists with same or newer timestamp) */
     sealed class Ignored : IncomingRequestProcessingResult() {
         data object ChatRequestAlreadyProcessed : Ignored()
+
+        data object RequestAlreadyCancelled : Ignored()
     }
 
     /** New contact and request were created */
@@ -89,9 +93,9 @@ sealed class IncomingRequestProcessingResult {
  * Handles the coordination logic for processing incoming chat requests.
  *
  * Resolution rules:
- * 1. Existing pending outgoing request -> auto-accept (mutual)
- * 2. Existing pending incoming request -> update if newer timestamp
- * 3. Already-seen request id -> ignore (already processed)
+ * 1. Already-seen request id -> ignore (already processed)
+ * 2. Existing pending outgoing request -> auto-accept (mutual)
+ * 3. Existing pending incoming request -> update if newer timestamp
  * 4. Established contact re-invites (new request id) -> re-establish / auto-accept (reconnect)
  * 5. No contact -> create new contact with pending request
  */
@@ -101,13 +105,13 @@ interface IncomingChatRequestProcessor {
     suspend fun processIncomingRequestForOutgoingRequest(
         data: IncomingChatRequestData,
         contact: Contact
-    ): Result<IncomingRequestProcessingResult.AutoAccepted>
+    ): Result<IncomingRequestProcessingResult>
 
     suspend fun acceptIncomingRequest(contact: Contact): Result<Unit>
 
     suspend fun declineIncomingRequest(contact: Contact): Result<Unit>
 
-    suspend fun markOutgoingRequestAccepted(contact: Contact, ourRequest: ChatRequest): Result<Unit>
+    suspend fun markOutgoingRequestAccepted(contact: Contact, ourRequest: ChatRequest, isFromSync: Boolean): Result<Unit>
 }
 
 @Singleton
@@ -115,34 +119,36 @@ class RealIncomingChatRequestProcessor @Inject constructor(
     private val contactsRepository: ContactsRepository,
     private val chatRequestRepository: ChatRequestRepository,
     private val chatRoomRepository: ChatRoomRepository,
-    private val resourcesRepository: ResourcesRepository,
+    private val getChatPeerContactDataUseCase: GetChatPeerContactDataUseCase,
     private val verifier: IncomingChatRequestVerifier,
     private val accountRepository: AccountRepository,
     private val ourDeviceKeypairProvider: OurDeviceKeypairProvider,
     private val chatEngine: dagger.Lazy<ChatEngine>,
-    private val chainRegistry: ChainRegistry,
-    private val knownChains: KnownChains,
     private val currentTimeContext: CurrentTimeContext,
     private val chatAcceptanceRepository: ChatAcceptanceRepository,
+    private val deleteRoomUseCase: DeleteRoomUseCase,
+    private val contactDevicesRepository: ContactDevicesRepository,
 ) : IncomingChatRequestProcessor {
     override suspend fun processIncomingRequest(
         data: IncomingChatRequestData
     ): Result<IncomingRequestProcessingResult> = runCatching {
         verifier.verify(data.request).getOrThrow()
+        if (isCancelled(data.chatRequestId)) return@runCatching IncomingRequestProcessingResult.Ignored.RequestAlreadyCancelled
+
         val senderAccountId = data.request.peerIdentityAccountId()
         val existingContact = contactsRepository.getContact(senderAccountId)
 
         Timber.d("Processing incoming request ${data.chatRequestId}, existingContact=${existingContact?.username}, pendingRequestId=${existingContact?.pendingChatRequestId}, hasPushToken=${existingContact?.pushToken != null}")
 
         when {
-            // Existing contact with a pending request
-            existingContact != null && existingContact.pendingChatRequestId != null -> {
-                handleExistingContactWithRequest(existingContact, data)
-            }
-
             // This chat request has already been processed previously, ignore the request
             chatRequestRepository.getById(data.chatRequestId) != null -> {
                 IncomingRequestProcessingResult.Ignored.ChatRequestAlreadyProcessed
+            }
+
+            // Existing contact with a pending request
+            existingContact != null && existingContact.pendingChatRequestId != null -> {
+                handleExistingContactWithRequest(existingContact, data)
             }
 
             // Established contact re-invites (new request id) -> reconnect, don't ignore.
@@ -160,11 +166,21 @@ class RealIncomingChatRequestProcessor @Inject constructor(
     override suspend fun processIncomingRequestForOutgoingRequest(
         data: IncomingChatRequestData,
         contact: Contact
-    ): Result<IncomingRequestProcessingResult.AutoAccepted> {
-        return runCatching {
-            val existingRequest = chatRequestRepository.getByIdOrThrow(contact.pendingChatRequestId!!)
-            autoAcceptMutualRequest(contact, existingRequest, data)
+    ): Result<IncomingRequestProcessingResult> {
+        return runCancellableCatching {
+            if (isCancelled(data.chatRequestId)) return@runCancellableCatching IncomingRequestProcessingResult.Ignored.RequestAlreadyCancelled
+
+            if (chatRequestRepository.getById(data.chatRequestId) != null) {
+                IncomingRequestProcessingResult.Ignored.ChatRequestAlreadyProcessed
+            } else {
+                val existingRequest = chatRequestRepository.getByIdOrThrow(contact.pendingChatRequestId!!)
+                autoAcceptMutualRequest(contact, existingRequest, data)
+            }
         }
+    }
+
+    private suspend fun isCancelled(requestId: ChatRequestId): Boolean {
+        return chatRequestRepository.getById(requestId)?.status == ChatRequest.Status.CANCELLED
     }
 
     private suspend fun handleExistingContactWithRequest(
@@ -211,6 +227,7 @@ class RealIncomingChatRequestProcessor @Inject constructor(
         val updatedContact = contactsRepository.withTransaction {
             markChatAccepted(contact.accountId)
             chatRequestRepository.updateStatus(ourRequest.id, ChatRequest.Status.ACCEPTED)
+            chatRequestRepository.save(createNewChatRequest(incomingData).copy(status = ChatRequest.Status.ACCEPTED))
             val updated = updateContactFromRequest(contact, incomingData)
             markOurWelcomeMessageAsRead(ourRequest.welcomeMessageId)
             recordAcceptance(contact.accountId, ourRequest.id)
@@ -237,21 +254,32 @@ class RealIncomingChatRequestProcessor @Inject constructor(
     }
 
     override suspend fun declineIncomingRequest(contact: Contact): Result<Unit> {
-        return runCatching {
+        return runCancellableCatching {
             val chatRequestId = contact.pendingChatRequestIdOrThrow()
-            chatRequestRepository.updateStatus(chatRequestId, ChatRequest.Status.DECLINED)
+
+            contactsRepository.withTransaction {
+                chatRequestRepository.updateStatus(chatRequestId, ChatRequest.Status.DECLINED)
+                contactsRepository.deleteContact(contact.accountId)
+                deleteRoomUseCase.invoke(ChatId.fromContact(contact.accountId))
+            }
         }
     }
 
     override suspend fun markOutgoingRequestAccepted(
         contact: Contact,
-        ourRequest: ChatRequest
+        ourRequest: ChatRequest,
+        isFromSync: Boolean,
     ): Result<Unit> = runCatching {
         // One transaction, so the session manager never sees "pending request with non-PENDING status" and tears
         // the session down mid-handshake ("Wait for peer to accept" would stick forever).
         contactsRepository.withTransaction {
-            markChatAccepted(contact.accountId)
-            chatRequestRepository.updateStatus(ourRequest.id, ChatRequest.Status.ACCEPTED)
+            if (isFromSync) {
+                contactsRepository.markChatRequestAccepted(contact.accountId, currentTimeContext.currentTime())
+                chatRequestRepository.updateStatusFromSync(ourRequest.id, ChatRequest.Status.ACCEPTED)
+            } else {
+                markChatAccepted(contact.accountId)
+                chatRequestRepository.updateStatus(ourRequest.id, ChatRequest.Status.ACCEPTED)
+            }
         }
     }.also {
         // Welcome row lives on the receiver, not here — swallow the miss.
@@ -261,6 +289,7 @@ class RealIncomingChatRequestProcessor @Inject constructor(
 
     private suspend fun markChatAccepted(contactAccountId: AccountId) {
         contactsRepository.markChatRequestAccepted(contactAccountId, currentTimeContext.currentTime())
+        contactDevicesRepository.markDevicesLocallyUpdated(contactAccountId)
     }
 
     private suspend fun updateIfNewer(
@@ -294,25 +323,33 @@ class RealIncomingChatRequestProcessor @Inject constructor(
     private fun createNewChatRequest(incomingData: IncomingChatRequestData): ChatRequest {
         return ChatRequest(
             welcomeMessageId = incomingData.chatRequestId,
-            timestamp = incomingData.request.message.timestamp.toLong(),
+            peer = incomingData.request.peerIdentityAccountId(),
+            timestamp = incomingData.request.timestamp,
             direction = ChatRequest.Direction.INCOMING,
             status = ChatRequest.Status.PENDING,
             delivery = ChatRequest.Delivery.DeliveredUntracked,
+            encodedContent = incomingData.request.content.encode(),
         )
     }
 
+    private fun VersionedRequestContent.RequestVersion.encode(): DataByteArray {
+        val content: VersionedRequestContent = when (this) {
+            is VersionedRequestContent.V1 -> this
+            is VersionedRequestContent.V2 -> this
+        }
+        return BinaryScale.encodeToByteArray(content).toDataByteArray()
+    }
+
     private val IncomingChatRequestData.chatRequestId: ChatRequestId
-        get() = request.message.messageId
+        get() = request.requestId
 
     private suspend fun createNewIncomingRequestChat(
         data: IncomingChatRequestData
     ): IncomingRequestProcessingResult {
         val peerAccountId = data.request.peerIdentityAccountId()
-        val consumerInfo = resourcesRepository
-            .requireConsumerInfo(chainRegistry.getChain(knownChains.assetHub), peerAccountId)
-            .getOrThrow()
+        val peer = getChatPeerContactDataUseCase.requirePeer(peerAccountId).getOrThrow()
 
-        return createNewIncomingRequestChat(data, consumerInfo.username, (consumerInfo.identifierKey.x25519OrNull() ?: error("Peer account uses an unsupported chat encryption key type")))
+        return createNewIncomingRequestChat(data, peer.username.getDisplayUsername(), peer.chatKey)
     }
 
     private suspend fun createNewIncomingRequestChat(
@@ -322,16 +359,10 @@ class RealIncomingChatRequestProcessor @Inject constructor(
     ): IncomingRequestProcessingResult {
         val peerAccountId = data.request.peerIdentityAccountId()
 
-        val request = ChatRequest(
-            welcomeMessageId = data.request.message.messageId,
-            timestamp = data.request.message.timestamp.toLong(),
-            direction = ChatRequest.Direction.INCOMING,
-            status = ChatRequest.Status.PENDING,
-            delivery = ChatRequest.Delivery.DeliveredUntracked,
-        )
+        val request = createNewChatRequest(data)
         chatRequestRepository.save(request)
 
-        val content = extractContent(data.request.message)
+        val content = extractContent(data.request.content)
 
         // TODO: We have to set Contact.pendingDevicesFanOut as false here and set it as true after accepting chat request to run fan out
         val contact = Contact(
@@ -350,7 +381,12 @@ class RealIncomingChatRequestProcessor @Inject constructor(
         contactsRepository.saveContact(contact)
         chatRoomRepository.createRoomIfNotExists(ChatId.fromContact(peerAccountId))
 
-        savePeerDevice(peerAccountId, peerStatementAccountId = data.request.proof.signerAccountId(), content.peerDeviceEncPubKey)
+        savePeerDevice(
+            contactAccountId = peerAccountId,
+            peerStatementAccountId = data.request.proof.signerAccountId(),
+            peerDeviceEncPubKey = content.peerDeviceEncPubKey,
+            statusSentAt = data.request.timestamp,
+        )
 
         // Save welcome message if provided
         saveWelcomeMessage(peerAccountId, data)
@@ -362,9 +398,14 @@ class RealIncomingChatRequestProcessor @Inject constructor(
         contact: Contact,
         data: IncomingChatRequestData
     ): Contact {
-        val content = extractContent(data.request.message)
+        val content = extractContent(data.request.content)
 
-        savePeerDevice(contact.accountId, peerStatementAccountId = data.request.proof.signerAccountId(), content.peerDeviceEncPubKey)
+        savePeerDevice(
+            contactAccountId = contact.accountId,
+            peerStatementAccountId = data.request.proof.signerAccountId(),
+            peerDeviceEncPubKey = content.peerDeviceEncPubKey,
+            statusSentAt = data.request.timestamp,
+        )
 
         if (content.pushToken != null) {
             val pushToken = content.pushToken.token.toDataByteArray()
@@ -380,16 +421,17 @@ class RealIncomingChatRequestProcessor @Inject constructor(
         senderAccountId: AccountId,
         data: IncomingChatRequestData
     ) {
-        val content = extractContent(data.request.message)
+        val content = extractContent(data.request.content)
         val welcomeMessage = content.welcomeMessage?.toWelcomeContent() ?: return
 
         val chatMessage = ChatMessage(
-            id = data.request.message.messageId,
+            id = data.request.requestId,
             chatId = ChatId.fromContact(senderAccountId),
-            timestamp = data.request.message.timestamp.toLong(),
+            timestamp = data.request.timestamp,
             content = ChatMessage.Content.ChatRequest(welcomeMessage),
             origin = ChatMessageOrigin.Contact(senderAccountId),
-            status = ChatMessage.Status.NEW
+            status = ChatMessage.Status.NEW,
+            sortOrder = null,
         )
         chatEngine.get().saveMessage(chatMessage)
     }
@@ -438,8 +480,8 @@ class RealIncomingChatRequestProcessor @Inject constructor(
         )
     }
 
-    private fun extractContent(message: ChatRequestMessage): NormalizedRequestContent {
-        return when (val content = message.content) {
+    private fun extractContent(content: VersionedRequestContent.RequestVersion): NormalizedRequestContent {
+        return when (content) {
             is VersionedRequestContent.V1 -> NormalizedRequestContent(
                 pushToken = content.content.pushToken,
                 welcomeMessage = content.content.welcomeMessage,
@@ -454,26 +496,15 @@ class RealIncomingChatRequestProcessor @Inject constructor(
         }
     }
 
-    // Routed through a synthetic DeviceAdded chat message so the device-sync pipeline
-    // (which reads from messages, not ContactDevicesRepository) picks it up; the local
-    // device-roster write is then handled by DeviceLifecycleMessageProcessor downstream.
     private suspend fun savePeerDevice(
         contactAccountId: AccountId,
         peerStatementAccountId: AccountId,
         peerDeviceEncPubKey: X25519PublicKey?,
+        statusSentAt: Long,
     ) {
         if (peerDeviceEncPubKey == null) return
 
-        val message = ChatMessage.new(
-            chatId = ChatId.fromContact(contactAccountId),
-            content = ChatMessage.Content.DeviceAdded(
-                statementAccountId = peerStatementAccountId,
-                encryptionPublicKey = peerDeviceEncPubKey,
-            ),
-            origin = ChatMessageOrigin.Contact(contactAccountId),
-            status = ChatMessage.Status.NEW,
-        )
-        chatEngine.get().saveMessage(message)
+        contactDevicesRepository.addDevice(ContactDevice(contactAccountId, peerStatementAccountId, peerDeviceEncPubKey), statusSentAt)
     }
 
     private data class NormalizedRequestContent(

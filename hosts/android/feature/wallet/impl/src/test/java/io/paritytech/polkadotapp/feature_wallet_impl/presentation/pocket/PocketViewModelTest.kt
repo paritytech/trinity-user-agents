@@ -11,12 +11,15 @@ import io.mockk.unmockkStatic
 import io.mockk.verify
 import io.paritytech.polkadotapp.common.data.memory.ComputationalScope
 import io.paritytech.polkadotapp.common.presentation.screens.MessageDisplay
+import io.paritytech.polkadotapp.common.presentation.tabs.BottomTab
+import io.paritytech.polkadotapp.common.presentation.tabs.BottomTabSelection
 import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.BackupProgress
 import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketCard
 import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketCardId
 import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketCardKey
 import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketCardOpenRequests
+import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketFace
 import io.paritytech.polkadotapp.feature_products_api.model.JsWidget
 import io.paritytech.polkadotapp.feature_products_api.presentation.spaHost.SpaHost
 import io.paritytech.polkadotapp.feature_products_api.presentation.spaHost.SpaHostSession
@@ -59,7 +62,7 @@ class PocketViewModelTest {
         every { observeProductCards() } returns emptyFlow()
         every { observeFace(any()) } returns emptyFlow()
         coEvery { warmUpProduct(any()) } returns Result.success(Unit)
-        coEvery { faceShownOnOpen(any()) } returns true
+        coEvery { startsCovered(any()) } returns false
     }
 
     private var collectiblesPage: Uri? = null
@@ -67,10 +70,11 @@ class PocketViewModelTest {
         coEvery { resolveUrl() } answers { Result.success(collectiblesPage) }
     }
 
+    private val hostSession = mockk<SpaHostSession>(relaxed = true)
     private val spaHost: SpaHost = mockk {
         every {
             context(any<ComputationalScope>(), any<MessageDisplay>()) { createSession(any(), any()) }
-        } returns mockk<SpaHostSession>(relaxed = true)
+        } returns hostSession
     }
 
     // One dispatcher for the screen's own scope and for the pool its card list is assembled on, so
@@ -81,6 +85,7 @@ class PocketViewModelTest {
     private val dispatchers = TestCoroutineDispatchers(testDispatcher)
 
     private val cardOpenRequests = PocketCardOpenRequests()
+    private val tabSelection = BottomTabSelection().apply { select(BottomTab.WALLET) }
 
     // The card list is shared eagerly in the view model's own scope, which outlives the test unless
     // it is cancelled.
@@ -93,6 +98,9 @@ class PocketViewModelTest {
         collectiblesUrlResolver = collectiblesUrlResolver,
         dispatchers = dispatchers,
         cardOpenRequests = cardOpenRequests,
+        tabSelection = tabSelection,
+        materialsGl = mockk(),
+        materialImages = mockk(),
         spaHost = spaHost,
     ).also { created += it }
 
@@ -264,6 +272,90 @@ class PocketViewModelTest {
     }
 
     @Test
+    fun `reselecting the Wallet tab takes Pocket from the open card back to its list`() = runTest(testDispatcher) {
+        val viewModel = createViewModel()
+        viewModel.selectCard(settledCards(viewModel).single())
+        advanceUntilIdle()
+
+        tabSelection.onTapped(BottomTab.WALLET)
+        advanceUntilIdle()
+
+        assertTrue(viewModel.state.value is PocketScreenState.List)
+    }
+
+    @Test
+    fun `a reselect before Pocket is shown does not close the card a link opens later`() = runTest(testDispatcher) {
+        every { interactor.observeProductCards() } returns flowOf(listOf(productCard("loyalty")))
+        tabSelection.onTapped(BottomTab.WALLET)
+        cardOpenRequests.request(productCard("loyalty").key)
+
+        val viewModel = createViewModel()
+        advanceUntilIdle()
+
+        assertTrue(viewModel.state.value is PocketScreenState.CardDetails)
+    }
+
+    @Test
+    fun `leaving the Wallet tab before the collection loads drops the card a link asked for`() = runTest(testDispatcher) {
+        val collection = MutableStateFlow(emptyList<PocketCard>())
+        every { interactor.observeProductCards() } returns collection
+        val viewModel = createViewModel()
+        advanceUntilIdle()
+        cardOpenRequests.request(productCard("loyalty").key)
+
+        tabSelection.onTapped(BottomTab.CHATS)
+        collection.value = listOf(productCard("loyalty"))
+        advanceUntilIdle()
+
+        assertTrue(viewModel.state.value is PocketScreenState.List)
+    }
+
+    @Test
+    fun `reselecting the Wallet tab closes the book, so Pocket comes back on its list`() = runTest(testDispatcher) {
+        withCollectiblesPage()
+        val viewModel = createViewModel()
+        advanceUntilIdle()
+        viewModel.openCollectibles()
+        advanceUntilIdle()
+
+        tabSelection.onTapped(BottomTab.WALLET)
+        advanceUntilIdle()
+
+        assertEquals(PocketScreenState.List(collectiblesAvailable = true, removalCandidate = null), viewModel.state.value)
+        assertNull(viewModel.collectiblesProduct.value)
+    }
+
+    @Test
+    fun `reselecting the Wallet tab takes down the open product card's page`() = runTest(testDispatcher) {
+        every { interactor.observeProductCards() } returns flowOf(listOf(productCard("loyalty")))
+        val viewModel = createViewModel()
+        val card = settledCards(viewModel).filterIsInstance<PocketCardUiModel.ProductCard>().single()
+        viewModel.selectCard(card)
+        viewModel.hostExpandedProduct(card)
+
+        tabSelection.onTapped(BottomTab.WALLET)
+        advanceUntilIdle()
+
+        assertNull(viewModel.shownProduct.value)
+        verify(exactly = 1) { hostSession.pauseConnections() }
+    }
+
+    @Test
+    fun `reselecting the Wallet tab with nothing open leaves the held page alone`() = runTest(testDispatcher) {
+        every { interactor.observeProductCards() } returns flowOf(listOf(productCard("loyalty")))
+        val viewModel = createViewModel()
+        val card = settledCards(viewModel).filterIsInstance<PocketCardUiModel.ProductCard>().single()
+        viewModel.selectCard(card)
+        viewModel.hostExpandedProduct(card)
+        viewModel.dismissCard()
+
+        tabSelection.onTapped(BottomTab.WALLET)
+        advanceUntilIdle()
+
+        verify(exactly = 1) { hostSession.pauseConnections() }
+    }
+
+    @Test
     fun `a back on the list leaves the list as it is`() = runTest(testDispatcher) {
         withCollectiblesPage()
         val viewModel = createViewModel()
@@ -372,7 +464,7 @@ class PocketViewModelTest {
     @Test
     fun `a card drawn again can read the face the first copy already holds`() = runTest(testDispatcher) {
         val card = productCard("loyalty")
-        val face = JsWidget.Text(text = "Loyalty")
+        val face = PocketFace(JsWidget.Text(text = "Loyalty"), materials = null)
         every { interactor.observeProductCards() } returns flowOf(listOf(card))
         every { interactor.observeFace(card.key) } returns flowOf(face)
 
@@ -509,48 +601,48 @@ class PocketViewModelTest {
     // The card is on screen while its lookup runs, so what the screen shows first has to be
     // "not known yet" rather than a guess: a guessed face would flash shown before folding away.
     @Test
-    fun `a card published with its face away reports it once opened, and nothing once dismissed`() = runTest(testDispatcher) {
+    fun `a card published to start covered reports it once opened, and nothing once dismissed`() = runTest(testDispatcher) {
         val card = productCard("loyalty")
         every { interactor.observeProductCards() } returns flowOf(listOf(card))
-        coEvery { interactor.faceShownOnOpen(card.key) } returns false
+        coEvery { interactor.startsCovered(card.key) } returns true
 
         val viewModel = createViewModel()
         val uiCard = settledCards(viewModel).filterIsInstance<PocketCardUiModel.ProductCard>().single()
-        assertNull(viewModel.openingFaceShown.value)
+        assertNull(viewModel.startsCovered.value)
 
         viewModel.selectCard(uiCard)
         advanceUntilIdle()
-        assertEquals(false, viewModel.openingFaceShown.value)
+        assertEquals(true, viewModel.startsCovered.value)
 
         viewModel.dismissCard()
-        assertNull(viewModel.openingFaceShown.value)
+        assertNull(viewModel.startsCovered.value)
     }
 
     // A card whose product has not answered yet must not inherit the previous card's answer: it would
-    // fold a face the new card publishes as shown.
+    // cover a card the new card's product publishes as uncovered.
     @Test
-    fun `selecting another card forgets the previous card's opening face until its own answer arrives`() =
+    fun `selecting another card forgets the previous card's opening cover until its own answer arrives`() =
         runTest(testDispatcher) {
-            val away = productCard("away")
+            val covered = productCard("covered")
             val pending = productCard("pending")
-            every { interactor.observeProductCards() } returns flowOf(listOf(away, pending))
-            coEvery { interactor.faceShownOnOpen(away.key) } returns false
-            coEvery { interactor.faceShownOnOpen(pending.key) } coAnswers { awaitCancellation() }
+            every { interactor.observeProductCards() } returns flowOf(listOf(covered, pending))
+            coEvery { interactor.startsCovered(covered.key) } returns true
+            coEvery { interactor.startsCovered(pending.key) } coAnswers { awaitCancellation() }
 
             val viewModel = createViewModel()
             val cards = settledCards(viewModel).filterIsInstance<PocketCardUiModel.ProductCard>()
-            viewModel.selectCard(cards.single { it.title == away.title })
+            viewModel.selectCard(cards.single { it.title == covered.title })
             advanceUntilIdle()
-            assertEquals(false, viewModel.openingFaceShown.value)
+            assertEquals(true, viewModel.startsCovered.value)
 
             viewModel.selectCard(cards.single { it.title == pending.title })
             advanceUntilIdle()
 
-            assertNull(viewModel.openingFaceShown.value)
+            assertNull(viewModel.startsCovered.value)
         }
 
     // The card being left is still drawn while it fades out, and it reports itself settled again when
-    // the next card's opening face arrives. Hosting its product then would put it under the next card.
+    // the next card's starts-covered answer arrives. Hosting its product then would put it under the next card.
     @Test
     fun `a card that is no longer selected does not get its product hosted`() = runTest(testDispatcher) {
         val left = productCard("left")

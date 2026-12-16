@@ -16,20 +16,18 @@ extension TabBarBottomChromeController {
             withAnimation(.linear(duration: duration)) {
                 barModel.contentFade.opacity = target.opacity
             }
-        case let .curve(firstControl, secondControl, duration, leadFrames):
-            let framesPerSecond = view.window?.windowScene?.screen.maximumFramesPerSecond ?? 60
-            let delay = Double(leadFrames) / Double(framesPerSecond)
-            let curve = Animation.timingCurve(
-                firstControl.x,
-                firstControl.y,
-                secondControl.x,
-                secondControl.y,
-                duration: duration
-            )
-            withAnimation(curve.delay(delay)) {
-                barModel.contentFade.opacity = target.opacity
-            }
         }
+    }
+
+    /// Height the bar occupies at the bottom edge once it has settled in the state `context` resolves to. Drags and
+    /// panel animations move the chrome without changing it; it changes when the Docklet settles on a state.
+    func restingBarHeight(for context: TabBarChromeContext) -> CGFloat {
+        view.safeAreaInsets.bottom + bottomClearance(for: context)
+    }
+
+    /// The Clearance the bar publishes for `context`, which is zero unless the bar resolves to shown.
+    func bottomClearance(for context: TabBarChromeContext) -> CGFloat {
+        resolvedState(for: context).bottomClearance(bottomSafeAreaInset: view.safeAreaInsets.bottom)
     }
 }
 

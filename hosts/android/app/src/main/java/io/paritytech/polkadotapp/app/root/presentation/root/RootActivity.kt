@@ -5,25 +5,37 @@ import android.content.res.Resources
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.annotation.StyleRes
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.unit.Density
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavController
+import androidx.navigation.fragment.DialogFragmentNavigator
 import androidx.navigation.fragment.NavHostFragment
 import dagger.hilt.android.AndroidEntryPoint
 import io.paritytech.polkadotapp.app.BuildConfig
@@ -31,15 +43,11 @@ import io.paritytech.polkadotapp.app.R
 import io.paritytech.polkadotapp.app.root.navigation.NavigationHolder
 import io.paritytech.polkadotapp.app.root.presentation.debug.reportIssue.DebugScreenshotObserver
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.DevResetOverlay
+import io.paritytech.polkadotapp.app.root.presentation.root.compose.IdBar
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.PaymentsSetupNotice
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.RootNavBarHost
+import io.paritytech.polkadotapp.app.root.presentation.root.compose.StatusBarRow
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.chatoverlay.ChatExtensionOverlayHost
-import io.paritytech.polkadotapp.common.data.telemetry.HostEventCapture
-import io.paritytech.polkadotapp.common.data.telemetry.HostEventOriginProvider
-import io.paritytech.polkadotapp.common.data.telemetry.PRODUCT_NOTIFICATION_INTENT_MARKER
-import io.paritytech.polkadotapp.common.data.telemetry.PRODUCT_NOTIFICATION_INTENT_PRODUCT_ID
-import io.paritytech.polkadotapp.common.data.telemetry.isFreshNotificationLaunch
-import io.paritytech.polkadotapp.common.data.telemetry.productNotificationTapped
 import io.paritytech.polkadotapp.common.presentation.deeplink.DeeplinkProcessingOutcome
 import io.paritytech.polkadotapp.common.presentation.formatters.time.LocalTimeFormatter
 import io.paritytech.polkadotapp.common.presentation.formatters.time.TimeFormatter
@@ -50,16 +58,20 @@ import io.paritytech.polkadotapp.common.presentation.paymentAsset.LocalPaymentAs
 import io.paritytech.polkadotapp.common.presentation.paymentAsset.PaymentAssetBrandProvider
 import io.paritytech.polkadotapp.common.presentation.resources.ContextManager
 import io.paritytech.polkadotapp.common.presentation.screens.ObserveViewModelEvents
+import io.paritytech.polkadotapp.common.presentation.statusBar.StatusBarScrollHolder
+import io.paritytech.polkadotapp.common.presentation.statusBar.StatusBarTitleHolder
 import io.paritytech.polkadotapp.common.utils.FeatureOption
 import io.paritytech.polkadotapp.common.utils.isEnabled
-import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.common.utils.observe
 import io.paritytech.polkadotapp.common.utils.observeWhenCreated
+import io.paritytech.polkadotapp.design.components.docklet.DockletGestures
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 import io.paritytech.polkadotapp.designsystem.themes.PolkadotAppTheme
-import io.paritytech.polkadotapp.feature_connection_status_api.presentation.ChainHealthBar
+import io.paritytech.polkadotapp.feature_chats_impl.share.MediaShareReader
 import io.paritytech.polkadotapp.feature_connection_status_api.presentation.ChainHealthBarDefaults
-import uniffi.truapi.ProductId
+import io.paritytech.polkadotapp.feature_connection_status_api.presentation.ChainHealthIndicatorsWithTooltip
+import io.paritytech.polkadotapp.feature_products_api.domain.funding.HostFunding
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 import kotlin.math.roundToInt
 import io.paritytech.polkadotapp.common.R as RCommon
@@ -82,15 +94,32 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
     lateinit var paymentAssetBrandProvider: PaymentAssetBrandProvider
 
     @Inject
+    lateinit var mediaShareReader: MediaShareReader
+
+    @Inject
     lateinit var router: RootRouter
 
     @Inject
-    lateinit var hostEventOriginProvider: HostEventOriginProvider
+    lateinit var statusBarScrollHolder: StatusBarScrollHolder
 
     @Inject
-    lateinit var hostEventCapture: HostEventCapture
+    lateinit var statusBarTitleHolder: StatusBarTitleHolder
+
+    @Inject
+    lateinit var hostFunding: HostFunding
 
     private val viewModel by viewModels<RootViewModel>()
+
+    private val dockletInputEvents = DockletInputEvents()
+
+    private val dockletAutoHideTouchGate by lazy(LazyThreadSafetyMode.NONE) {
+        DockletAutoHideTouchGate(ViewConfiguration.get(this).scaledTouchSlop.toFloat())
+    }
+
+    private val dockletStripTouches by lazy(LazyThreadSafetyMode.NONE) {
+        val pullSlop = with(Density(this)) { DockletGestures.StripPullSlop.toPx() }
+        DockletStripTouches(DockletStripTouchGate(pullSlop, DockletGestures.StripTapTimeout))
+    }
 
     private val navHostFragment: NavHostFragment by lazy(LazyThreadSafetyMode.NONE) {
         supportFragmentManager.findFragmentById(R.id.rootNavHost) as NavHostFragment
@@ -110,13 +139,14 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
 
         navigationHolder.attach(navController)
         contextManager.attachActivity(this)
+        lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { hostFunding.presentScreens() } }
 
-        intent?.let {
-            if (isFreshNotificationLaunch(isRestored = savedInstanceState != null, intentFlags = it.flags)) {
-                recordProductNotificationTap(it)
-            }
-            processIntent(it)
+        // Splash takes itself off the back stack, so a restored process never runs it again to report that it passed.
+        if (savedInstanceState != null && navController.currentDestination?.id != R.id.splashFragment) {
+            viewModel.onRestoredPastSplash()
         }
+
+        intent?.let { processIntent(it, isRestored = savedInstanceState != null) }
 
         handleDeeplinkOutcome()
         syncSplashScreenTheme()
@@ -134,11 +164,44 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
         setupChainHealthBar()
     }
 
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        val touch = when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                dockletAutoHideTouchGate.onDown(DockletInput.Touch(ev.x, ev.y), onBackGestureEdge = isOnBackGestureEdge(ev.x))
+                null
+            }
+            MotionEvent.ACTION_MOVE -> dockletAutoHideTouchGate.onMove(ev.x, ev.y)
+            MotionEvent.ACTION_UP -> dockletAutoHideTouchGate.onUp()
+            MotionEvent.ACTION_CANCEL -> {
+                dockletAutoHideTouchGate.onCancel()
+                null
+            }
+            else -> null
+        }
+        touch?.let(dockletInputEvents::report)
+        return dockletStripTouches.dispatch(ev) { super.dispatchTouchEvent(it) }
+    }
+
+    private fun isOnBackGestureEdge(x: Float): Boolean {
+        val decorView = window.decorView
+        val edges = ViewCompat.getRootWindowInsets(decorView)?.getInsets(WindowInsetsCompat.Type.systemGestures()) ?: return false
+        return x < edges.left || x >= decorView.width - edges.right
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN && event.keyCode != KeyEvent.KEYCODE_BACK) dockletInputEvents.report(DockletInput.Key)
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_SCROLL) dockletInputEvents.report(DockletInput.Wheel)
+        return super.dispatchGenericMotionEvent(ev)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
 
-        recordProductNotificationTap(intent)
-        processIntent(intent)
+        processIntent(intent, isRestored = false)
     }
 
     override fun onDestroy() {
@@ -195,7 +258,7 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
                     PolkadotTheme {
                         ObserveViewModelEvents(viewModel, appNotifier)
 
-                        AppNotificationHost(notifier = appNotifier)
+                        AppNotificationHost(modifier = Modifier.fillMaxSize(), notifier = appNotifier)
                     }
                 }
             }
@@ -204,22 +267,42 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
     }
 
     private fun setupChainHealthBar() {
+        val navHost = findViewById<View>(R.id.rootNavHost)
+
         findViewById<ComposeView>(R.id.connectionStatusBanner).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
                 val model by viewModel.chainsHealth.collectAsStateWithLifecycle()
                 val tooltipVisible by viewModel.isNetworkStatusTooltipVisible.collectAsStateWithLifecycle()
+                val currentTab by viewModel.currentTab.collectAsStateWithLifecycle()
+                val currentEntry by navController.currentBackStackEntryFlow.collectAsStateWithLifecycle(initialValue = null)
+                val scroll = statusBarScrollHolder.state
+                val titleShown = statusBarTitleHolder.isShown && currentEntry?.destination !is DialogFragmentNavigator.Destination
+
+                LaunchedEffect(currentEntry?.id, currentTab) { statusBarScrollHolder.reset() }
+
                 PolkadotTheme {
-                    ChainHealthBar(
-                        model = model,
-                        tooltipVisible = tooltipVisible,
-                        onTooltipDismiss = viewModel::dismissNetworkStatusTooltip,
-                    )
+                    IdBar(
+                        scroll = scroll,
+                        backdropSource = navHost,
+                        showsScrim = titleShown,
+                        pinned = tooltipVisible,
+                    ) {
+                        StatusBarRow(
+                            title = { if (titleShown) statusBarTitleHolder.Title() },
+                            indicators = {
+                                ChainHealthIndicatorsWithTooltip(
+                                    model = model,
+                                    tooltipVisible = tooltipVisible,
+                                    onTooltipDismiss = viewModel::dismissNetworkStatusTooltip,
+                                )
+                            },
+                        )
+                    }
                 }
             }
         }
 
-        val navHost = findViewById<View>(R.id.rootNavHost)
         val barHeightPx = (ChainHealthBarDefaults.ContentHeight.value * resources.displayMetrics.density).roundToInt()
 
         // Keyboard animation frames reach the subtree through this callback and never through the apply
@@ -258,7 +341,15 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
             setContent {
                 val chainsHealth by viewModel.chainsHealth.collectAsStateWithLifecycle()
                 PolkadotTheme {
-                    RootNavBarHost(navController = navController, chainsHealth = chainsHealth, backdropSource = navHost)
+                    Box(modifier = Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
+                        RootNavBarHost(
+                            navController = navController,
+                            chainsHealth = chainsHealth,
+                            dockletInputs = dockletInputEvents.events,
+                            backdropSource = navHost,
+                            onDockletCatchStrip = { dockletStripTouches.catchStrip = it },
+                        )
+                    }
                 }
             }
         }
@@ -297,28 +388,13 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
         addContentView(composeView, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
 
-    private fun recordProductNotificationTap(intent: Intent) {
-        if (!FeatureOption.HOST_TELEMETRY.isEnabled) return
+    private fun processIntent(intent: Intent, isRestored: Boolean) {
+        if (mediaShareReader.canRead(intent)) {
+            val isReplayed = isRestored || (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+            if (!isReplayed) viewModel.handleMediaShare(mediaShareReader.read(intent))
+            return
+        }
 
-        // Reading extras unparcels an intent any app can send this exported activity.
-        runCatching {
-            if (!intent.getBooleanExtra(PRODUCT_NOTIFICATION_INTENT_MARKER, false)) return@runCatching
-
-            // One tap is one event, whatever later hands this intent back to the activity.
-            intent.removeExtra(PRODUCT_NOTIFICATION_INTENT_MARKER)
-
-            // The extras are reachable from any app, so only a name the core accepts is reported.
-            val productId = intent.getStringExtra(PRODUCT_NOTIFICATION_INTENT_PRODUCT_ID)
-                ?.let { ProductId.parse(it).getOrNull() }
-                ?: return@runCatching
-
-            hostEventCapture.capture {
-                hostEventOriginProvider.current().productNotificationTapped(productId.value)
-            }
-        }.logFailure("Failed to capture product notification tapped event")
-    }
-
-    private fun processIntent(intent: Intent) {
         intent.data?.let {
             viewModel.handleDeepLink(it)
         }

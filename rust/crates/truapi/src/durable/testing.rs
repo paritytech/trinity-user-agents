@@ -1,20 +1,20 @@
 //! Fixtures shared by the durable engine's tests.
 
 mod harness;
+mod live;
 mod policy;
 
-pub use harness::{ScheduledTxHarness, other_domain, test_domain};
+pub use harness::{DeferredTxHarness, cascading_dependency, other_domain, test_domain};
+pub use live::live_engine;
 pub use policy::{
 	PrepareAnswer, PrepareScript, RetryQuestion, ScriptedPolicy, answer_all_with,
-	extrinsic_for_index, first_builds, insert_retryable, test_plan, test_policy_id, without_plan,
+	extrinsic_for_index, first_build_gated, first_builds, insert_retryable, test_plan,
+	test_submission, without_plan,
 };
 
 use std::{
 	collections::{HashMap, HashSet, VecDeque},
-	sync::{
-		Arc,
-		atomic::{AtomicUsize, Ordering},
-	},
+	sync::Arc,
 };
 
 use futures::{
@@ -33,9 +33,9 @@ use super::{
 	ladder::{PinnedView, SearchResult},
 	model::{
 		DomainId, DurableTxEntry, DurableTxId, DurableTxState, DurableTxStatus, HeadKind,
-		SubmissionPlan,
+		SubmissionPlan, Window,
 	},
-	oracle::{DurableRegistry, PassScope, Unobservable},
+	oracle::{CompletionOracle, DurableRegistry, PassScope, Unobservable},
 };
 use crate::{
 	chain::{
@@ -80,7 +80,7 @@ pub fn extrinsic(tag: u8, birth: u64, period: u64) -> MortalExtrinsic {
 /// pending: with its hash and no plan.
 pub fn pending_presigned(id: DurableTxId, tag: u8) -> DurableTxState {
 	let tx_hash = Some(extrinsic(tag, 100, 64).extrinsic.hash());
-	DurableTxState { id, status: DurableTxStatus::Pending, tx_hash, plan: None }
+	DurableTxState { id, status: DurableTxStatus::Pending, tx_hash, attempts: 0, plan: None }
 }
 
 /// A pending entry of the `test` domain, born at `birth` with `period`.
@@ -90,7 +90,7 @@ pub fn entry(id: DurableTxId, birth: u64, period: u64) -> DurableTxEntry {
 		domain: DomainId::new("test"),
 		group: None,
 		tx_hash: H256::repeat_byte(u8::try_from(id.0).expect("test id fits in u8")),
-		mortality: Mortality::new(block(birth), period).unwrap(),
+		window: Window { birth, period },
 		status: DurableTxStatus::Pending,
 		scanned_to: None,
 		plan: None,
@@ -104,6 +104,7 @@ pub struct ScriptedScope {
 	pub completed_at_best: bool,
 	pub not_completed_at_finalized: bool,
 	pub not_completed_at_best: bool,
+	pub unincludable_after_finalized: bool,
 }
 
 impl PassScope for ScriptedScope {
@@ -118,6 +119,13 @@ impl PassScope for ScriptedScope {
 		match head {
 			HeadKind::Finalized => self.not_completed_at_finalized,
 			HeadKind::Best => self.not_completed_at_best,
+		}
+	}
+
+	fn proven_unincludable(&self, _tx: &DurableTxEntry, head: HeadKind) -> bool {
+		match head {
+			HeadKind::Finalized => self.unincludable_after_finalized,
+			HeadKind::Best => false,
 		}
 	}
 }
@@ -180,6 +188,8 @@ pub struct ChainState {
 	pub unreadable_bodies: HashSet<H256>,
 	pub unreadable_outcomes: HashSet<H256>,
 	pub heads_unavailable: bool,
+	/// Chains whose heads reads and head subscriptions never complete.
+	pub unresponsive: HashSet<H256>,
 	pub validation: Result<ValidationResult, RuntimeFailure>,
 	pub submit_fails: bool,
 	pub submitted: Vec<EncodedExtrinsic>,
@@ -203,6 +213,7 @@ impl FakeChain {
 				unreadable_bodies: HashSet::new(),
 				unreadable_outcomes: HashSet::new(),
 				heads_unavailable: false,
+				unresponsive: HashSet::new(),
 				validation: Ok(ValidationResult::Valid(TransactionValid {
 					priority: 0,
 					requires: Vec::new(),
@@ -277,19 +288,38 @@ fn unavailable(method: &'static str) -> RuntimeFailure {
 
 #[async_trait::async_trait]
 impl ChainHeads for FakeChain {
-	async fn heads(&self, _genesis: H256) -> Result<Heads, RuntimeFailure> {
-		let mut state = self.state.lock();
-		state.heads_reads += 1;
-		if state.heads_unavailable {
-			return Err(unavailable("heads"));
+	async fn heads(&self, genesis: H256) -> Result<Heads, RuntimeFailure> {
+		{
+			let mut state = self.state.lock();
+			state.heads_reads += 1;
+			if state.heads_unavailable {
+				return Err(unavailable("heads"));
+			}
+			if !state.unresponsive.contains(&genesis) {
+				return Ok(Heads {
+					finalized: state.head(state.finalized),
+					best: state.head(state.best),
+				});
+			}
 		}
-		Ok(Heads { finalized: state.head(state.finalized), best: state.head(state.best) })
+		futures::future::pending().await
+	}
+
+	async fn finalized_block(&self, _genesis: H256) -> Result<HashAndNumber, RuntimeFailure> {
+		let state = self.state.lock();
+		if state.heads_unavailable {
+			return Err(unavailable("finalized_block"));
+		}
+		Ok(state.head(state.finalized))
 	}
 
 	async fn head_events(
 		&self,
-		_genesis: H256,
+		genesis: H256,
 	) -> Result<BoxStream<'static, Result<HeadEvent, RuntimeFailure>>, RuntimeFailure> {
+		if self.state.lock().unresponsive.contains(&genesis) {
+			return futures::future::pending().await;
+		}
 		self.state
 			.lock()
 			.head_streams
@@ -379,12 +409,32 @@ impl TxSubmitter for FakeChain {
 	}
 }
 
+/// Registers domains whose deferred transactions a test never builds.
+pub trait ServesTestDomains {
+	/// `self` with `domain` on the chain with genesis `chain`, decided by
+	/// `oracle`, with a policy that never answers.
+	fn serving_on(self, domain: DomainId, chain: H256, oracle: Arc<dyn CompletionOracle>) -> Self;
+
+	/// [`Self::serving_on`] the fixtures' chain, [`GENESIS`].
+	fn serving(self, domain: DomainId, oracle: Arc<dyn CompletionOracle>) -> Self;
+}
+
+impl ServesTestDomains for DurableRegistry {
+	fn serving_on(self, domain: DomainId, chain: H256, oracle: Arc<dyn CompletionOracle>) -> Self {
+		self.with_domain(domain, chain, oracle, Arc::new(ScriptedPolicy::never_answering()))
+	}
+
+	fn serving(self, domain: DomainId, oracle: Arc<dyn CompletionOracle>) -> Self {
+		self.serving_on(domain, GENESIS, oracle)
+	}
+}
+
 /// An engine over `chain` serving the `test` domain, decided by the search
 /// alone, with time under the test's control.
 pub fn test_engine(chain: &Arc<FakeChain>) -> (TempDir, Arc<DurableTxEngine>, Arc<ManualTimer>) {
 	engine_with(
 		chain,
-		DurableRegistry::new().with_domain(DomainId::new("test"), Arc::new(Unobservable(GENESIS))),
+		DurableRegistry::new().serving(DomainId::new("test"), Arc::new(Unobservable)),
 	)
 }
 
@@ -393,14 +443,14 @@ pub fn engine_with(
 	chain: &Arc<FakeChain>,
 	registry: DurableRegistry,
 ) -> (TempDir, Arc<DurableTxEngine>, Arc<ManualTimer>) {
-	engine_with_spawner(chain, registry, crate::test_support::test_spawner())
+	engine_with_spawner(chain, registry, crate::Spawner::for_test())
 }
 
 /// [`engine_with`], running its background tasks on `spawner`.
 pub fn engine_with_spawner(
 	chain: &Arc<FakeChain>,
 	registry: DurableRegistry,
-	spawner: crate::subscription::Spawner,
+	spawner: crate::Spawner,
 ) -> (TempDir, Arc<DurableTxEngine>, Arc<ManualTimer>) {
 	let (dir, db) = open_db();
 	let timer = Arc::new(ManualTimer::default());
@@ -437,21 +487,6 @@ pub fn insert_with_plan(
 	futures::executor::block_on(write).unwrap()
 }
 
-/// A spawner running each task on its own thread, counting the tasks that
-/// finished.
-pub fn counting_spawner() -> (crate::subscription::Spawner, Arc<AtomicUsize>) {
-	let finished = Arc::new(AtomicUsize::new(0));
-	let counter = finished.clone();
-	let spawner: crate::subscription::Spawner = Arc::new(move |task| {
-		let counter = counter.clone();
-		std::thread::spawn(move || {
-			futures::executor::block_on(task);
-			counter.fetch_add(1, Ordering::SeqCst);
-		});
-	});
-	(spawner, finished)
-}
-
 /// An engine over `db` serving the domains of `registry`, on a chain that
 /// never moves and with time that only the test moves.
 pub fn engine_on(db: Db, registry: DurableRegistry) -> Arc<DurableTxEngine> {
@@ -464,6 +499,6 @@ pub fn engine_on(db: Db, registry: DurableRegistry) -> Arc<DurableTxEngine> {
 		validator: chain.clone(),
 		submitter: chain,
 		timer: Arc::new(ManualTimer::default()),
-		spawner: crate::test_support::test_spawner(),
+		spawner: crate::Spawner::for_test(),
 	})
 }

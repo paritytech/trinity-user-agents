@@ -1,5 +1,126 @@
 # @parity/truapi-debugger
 
+## 0.1.21
+
+### Patch Changes
+
+- Updated dependencies [4030421]
+- Updated dependencies [bf996ae]
+- Updated dependencies [938a510]
+- Updated dependencies [b8e4140]
+- Updated dependencies [fd4a3ec]
+- Updated dependencies [50a68d7]
+- Updated dependencies [fb0d492]
+- Updated dependencies [50a68d7]
+- Updated dependencies [04e6b9d]
+- Updated dependencies [6794496]
+- Updated dependencies [280b783]
+- Updated dependencies [2803bf7]
+- Updated dependencies [daf0ca4]
+- Updated dependencies [e6569f1]
+- Updated dependencies [72552b8]
+- Updated dependencies [e1f9b1c]
+- Updated dependencies [726f558]
+- Updated dependencies [d87f170]
+- Updated dependencies [1f2d72c]
+- Updated dependencies [deca931]
+- Updated dependencies [37487a9]
+- Updated dependencies [3f194ce]
+- Updated dependencies [e3a42bf]
+- Updated dependencies [1c22112]
+- Updated dependencies [5f3efd5]
+- Updated dependencies [1365330]
+- Updated dependencies [d412830]
+- Updated dependencies [9aba445]
+- Updated dependencies [be62b31]
+- Updated dependencies [b9960fa]
+- Updated dependencies [3542ca1]
+- Updated dependencies [c96bc69]
+- Updated dependencies [e6c1084]
+- Updated dependencies [b0df8ad]
+- Updated dependencies [1440fc6]
+- Updated dependencies [64375e4]
+- Updated dependencies [b273b20]
+- Updated dependencies [d52906a]
+- Updated dependencies [9686b7f]
+- Updated dependencies [b209bb6]
+- Updated dependencies [8cfbcdb]
+- Updated dependencies [9c864af]
+- Updated dependencies [9f435b1]
+- Updated dependencies [d3af6a9]
+- Updated dependencies [a01fc2e]
+- Updated dependencies [0e5e2c4]
+  - @parity/truapi@0.34.0
+
+## 0.1.20
+
+### Patch Changes
+
+- Updated dependencies [cc9c407]
+- Updated dependencies [c9bd7c0]
+- Updated dependencies [090d276]
+- Updated dependencies [568580c]
+- Updated dependencies [b59c82d]
+- Updated dependencies [4ad5f6a]
+- Updated dependencies [3b2e486]
+- Updated dependencies [3080698]
+- Updated dependencies [db2a45b]
+- Updated dependencies [9522d1b]
+- Updated dependencies [2d5fa6f]
+- Updated dependencies [83afd9e]
+- Updated dependencies [9f83c66]
+- Updated dependencies [fef6583]
+- Updated dependencies [8f2509f]
+  - @parity/truapi@0.33.0
+
+## 0.1.19
+
+### Patch Changes
+
+- Updated dependencies [b6c9e41]
+- Updated dependencies [f73c18e]
+- Updated dependencies [fb833d9]
+- Updated dependencies [db367fd]
+- Updated dependencies [5710f49]
+- Updated dependencies [12ff192]
+- Updated dependencies [ef6c4de]
+- Updated dependencies [be15021]
+- Updated dependencies [ed0b17b]
+- Updated dependencies [c45e73a]
+- Updated dependencies [0fd13a7]
+- Updated dependencies [18ea313]
+- Updated dependencies [12386cf]
+- Updated dependencies [fb1ed6d]
+- Updated dependencies [0be1fba]
+- Updated dependencies [7443158]
+- Updated dependencies [7774baa]
+- Updated dependencies [95d3229]
+- Updated dependencies [8c61cfa]
+- Updated dependencies [ed0b17b]
+- Updated dependencies [fb1ed6d]
+- Updated dependencies [fb1ed6d]
+- Updated dependencies [d19447a]
+- Updated dependencies [f6dc8f0]
+  - @parity/truapi@0.32.0
+
+## 0.1.18
+
+### Patch Changes
+
+- Updated dependencies [9646fa5]
+- Updated dependencies [a0db061]
+- Updated dependencies [d504e3b]
+- Updated dependencies [bc8f528]
+- Updated dependencies [1038b44]
+- Updated dependencies [95ee87f]
+- Updated dependencies [939ef4b]
+- Updated dependencies [be0f333]
+- Updated dependencies [7679e5f]
+- Updated dependencies [5ba5669]
+- Updated dependencies [0d63024]
+- Updated dependencies [52a7335]
+  - @parity/truapi@0.31.0
+
 ## 0.1.17
 
 ### Patch Changes

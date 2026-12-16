@@ -1,20 +1,21 @@
 use super::{
-	super::{LocalActivation, RuntimeServices, SigningHostRole},
+	super::{
+		HostRole, LocalActivation, RuntimeServices, SigningHost, signing_host::WalletAccountHolder,
+	},
 	*,
 };
 use crate::{
+	Spawner,
 	host_logic::{
-		product_account::{
-			SR25519_SIGNING_CONTEXT, derive_product_keypair, derive_root_keypair_from_entropy,
-			index_bytes,
-		},
-		statement_store::{MAX_MATCH_ANY_TOPICS, TopicFilterKind},
+		product_account::{SR25519_SIGNING_CONTEXT, index_bytes},
+		root_entropy::RootEntropy,
+		statement_store::{MAX_MATCH_ANY_TOPICS, SUBMIT_STATEMENT_METHOD, TopicFilterKind},
 	},
-	platform::{CoreStorageKey, ProductContext},
+	platform::{CoreStorageKey, ProductContext, ProductId},
 	test_support::{
-		StubPlatform, account_id, new_statements_frame, runtime_config, signed_statement,
-		sso_session_info, sso_success_response_script, statement, stub_platform,
-		submitted_remote_message, subscribe_ack_frame, test_spawner,
+		StubPlatform, account_id, dot_test_stack, new_statements_frame, runtime_config,
+		signed_statement, sso_session_info, sso_success_response_script, statement, stub_platform,
+		submitted_remote_message, subscribe_ack_frame,
 	},
 };
 use futures::StreamExt;
@@ -43,26 +44,29 @@ fn assert_sr25519_signature(signer: [u8; 32], signature: [u8; 64], payload: &[u8
 /// Seed `owner`'s manifest cache so its `context` grant to `grantee`
 /// resolves without a chain.
 fn cache_context_grant(platform: &StubPlatform, owner: &str, grantee: &str) {
-	let entry = crate::runtime::product_manifest::CachedManifest {
-		fetched_at_secs: crate::unix_time::current_unix_secs(),
-		json: Some(format!(r#"{{"$v":1,"trustedProducts":{{"{grantee}":["context"]}}}}"#)),
-	};
+	let entry = crate::runtime::product_manifest::encode_cached_root_manifest(
+		&dot_test_stack().run(),
+		Some(&format!(r#"{{"$v":1,"trustedProducts":{{"{grantee}":["context"]}}}}"#)),
+		crate::unix_time::current_unix_secs(),
+	);
 	futures::executor::block_on(crate::platform::CoreStorage::write_core_storage(
 		platform,
 		CoreStorageKey::product_manifest(&ProductId::for_test(owner)),
-		entry.encode(),
+		entry,
 	))
 	.expect("stub core storage accepts the entry");
 }
 
-fn signing_host_runtime(product_id: &str) -> (ProductRuntimeHost, Arc<SigningHostRole>) {
+fn signing_host_runtime(
+	product_id: &str,
+) -> (ProductRuntimeHost<WalletAccountHolder>, Arc<SigningHost>) {
 	signing_host_runtime_on(product_id, Arc::new(StubPlatform::default()))
 }
 
 fn signing_host_runtime_on(
 	product_id: &str,
 	platform: Arc<StubPlatform>,
-) -> (ProductRuntimeHost, Arc<SigningHostRole>) {
+) -> (ProductRuntimeHost<WalletAccountHolder>, Arc<SigningHost>) {
 	let platform: Arc<dyn crate::platform::Platform> = platform;
 	let services = RuntimeServices::new(
 		platform.clone(),
@@ -72,18 +76,16 @@ fn signing_host_runtime_on(
 			version: None,
 			platform: truapi::latest::HostPlatform::Unknown,
 		},
-		[0; 32],
-		[0xbb; 32],
-		[0xcc; 32],
-		test_spawner(),
+		dot_test_stack(),
+		Spawner::for_test(),
 	);
-	let signing_host = SigningHostRole::new(services.clone(), "paseo".to_string());
-	futures::executor::block_on(signing_host.activate_local_session(ENTROPY.to_vec()))
+	let signing_host = SigningHost::new(services.clone());
+	futures::executor::block_on(signing_host.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let host = ProductRuntimeHost::from_services(
 		services.clone(),
 		crate::host_core::ConnectionAdapters::from_services(&services),
-		signing_host.clone(),
+		signing_host.accounts().clone(),
 		signing_host.clone(),
 		ProductContext::new(ProductId::for_test(product_id)),
 	);
@@ -93,7 +95,7 @@ fn signing_host_runtime_on(
 #[test]
 fn statement_store_create_proof_pairing_host_does_not_use_session_key() {
 	let host =
-		ProductRuntimeHost::new(stub_platform(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(stub_platform(), runtime_config("myapp.dot"), Spawner::for_test());
 	let session = sso_session_info();
 	host.test_cache_product_subtree(
 		&session,
@@ -112,12 +114,12 @@ fn statement_store_create_proof_pairing_host_does_not_use_session_key() {
 	let err =
 		futures::executor::block_on(StatementStore::create_proof(&host, &cx, request)).unwrap_err();
 
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(RemoteStatementStoreCreateProofError::V1(
 			latest::RemoteStatementStoreCreateProofError::UnableToSign
 		))
-	));
+	);
 }
 
 #[test]
@@ -125,9 +127,9 @@ fn statement_store_create_proof_signing_host_uses_product_key() {
 	let (host, _signing_host) = signing_host_runtime("myapp.dot");
 	let statement = statement();
 	let payload = statement_payload(statement.clone());
-	let root = derive_root_keypair_from_entropy(&ENTROPY).unwrap();
-	let product_keypair =
-		derive_product_keypair(&root, &ProductId::for_test("myapp.dot"), index_bytes(0)).unwrap();
+	let product_keypair = RootEntropy::new(ENTROPY)
+		.derive_product_keypair(&ProductId::for_test("myapp.dot"), index_bytes(0))
+		.unwrap();
 	let expected_signer = product_keypair.public.to_bytes();
 	let cx = CallContext::default();
 	let request = RemoteStatementStoreCreateProofRequest::V1(
@@ -155,16 +157,16 @@ fn statement_store_create_proof_signing_host_uses_product_key() {
 #[test]
 fn statement_store_create_proof_confirms_a_cross_product_account() {
 	let platform = Arc::new(StubPlatform { sign_raw_confirmed: true, ..Default::default() });
-	cache_context_grant(&platform, "dim2.paseo", "dim2next");
-	let (host, _signing_host) = signing_host_runtime_on("dim2next.paseo", platform.clone());
+	cache_context_grant(&platform, "dim2.dot", "dim2next");
+	let (host, _signing_host) = signing_host_runtime_on("dim2next.dot", platform.clone());
 	let statement = statement();
 	let payload = statement_payload(statement.clone());
-	let root = derive_root_keypair_from_entropy(&ENTROPY).unwrap();
-	let owner =
-		derive_product_keypair(&root, &ProductId::for_test("dim2.paseo"), index_bytes(0)).unwrap();
+	let owner = RootEntropy::new(ENTROPY)
+		.derive_product_keypair(&ProductId::for_test("dim2.dot"), index_bytes(0))
+		.unwrap();
 	let request = RemoteStatementStoreCreateProofRequest::V1(
 		latest::RemoteStatementStoreCreateProofRequest {
-			product_account_id: account_id("dim2.paseo", 0),
+			product_account_id: account_id("dim2.dot", 0),
 			statement,
 		},
 	);
@@ -190,7 +192,7 @@ fn statement_store_create_proof_confirms_a_cross_product_account() {
 	assert_eq!(reviews.len(), 1, "the user saw the signature");
 	assert_eq!(
 		reviews[0].calling_product_id,
-		Some(ProductId::for_test("dim2next.paseo")),
+		Some(ProductId::for_test("dim2next.dot")),
 		"and saw which product asked",
 	);
 }
@@ -198,11 +200,11 @@ fn statement_store_create_proof_confirms_a_cross_product_account() {
 #[test]
 fn statement_store_create_proof_refuses_a_cross_product_account_the_user_declines() {
 	let platform = Arc::new(StubPlatform { sign_raw_confirmed: false, ..Default::default() });
-	cache_context_grant(&platform, "dim2.paseo", "dim2next");
-	let (host, _signing_host) = signing_host_runtime_on("dim2next.paseo", platform);
+	cache_context_grant(&platform, "dim2.dot", "dim2next");
+	let (host, _signing_host) = signing_host_runtime_on("dim2next.dot", platform);
 	let request = RemoteStatementStoreCreateProofRequest::V1(
 		latest::RemoteStatementStoreCreateProofRequest {
-			product_account_id: account_id("dim2.paseo", 0),
+			product_account_id: account_id("dim2.dot", 0),
 			statement: statement(),
 		},
 	);
@@ -214,16 +216,16 @@ fn statement_store_create_proof_refuses_a_cross_product_account_the_user_decline
 	))
 	.unwrap_err();
 
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(RemoteStatementStoreCreateProofError::V1(
 			latest::RemoteStatementStoreCreateProofError::UnableToSign
 		))
-	));
+	);
 }
 
 fn create_proof_as(
-	host: &ProductRuntimeHost,
+	host: &ProductRuntimeHost<WalletAccountHolder>,
 	account: latest::ProductAccountId,
 ) -> Result<RemoteStatementStoreCreateProofResponse, CallError<RemoteStatementStoreCreateProofError>>
 {
@@ -246,15 +248,15 @@ fn create_proof_as(
 #[test]
 fn statement_store_create_proof_asks_once_per_cross_product_owner() {
 	let platform = Arc::new(StubPlatform { sign_raw_confirmed: true, ..Default::default() });
-	cache_context_grant(&platform, "dim2.paseo", "dim2next");
-	let (host, _signing_host) = signing_host_runtime_on("dim2next.paseo", platform.clone());
+	cache_context_grant(&platform, "dim2.dot", "dim2next");
+	let (host, _signing_host) = signing_host_runtime_on("dim2next.dot", platform.clone());
 
 	for _ in 0..3 {
-		create_proof_as(&host, account_id("dim2.paseo", 0)).expect("the grant admits the account");
+		create_proof_as(&host, account_id("dim2.dot", 0)).expect("the grant admits the account");
 	}
-	create_proof_as(&host, account_id("dim2.paseo", 1)).expect("the grant admits the account");
-	cache_context_grant(&platform, "stash.paseo", "dim2next");
-	create_proof_as(&host, account_id("stash.paseo", 0)).expect("the grant admits the account");
+	create_proof_as(&host, account_id("dim2.dot", 1)).expect("the grant admits the account");
+	cache_context_grant(&platform, "stash.dot", "dim2next");
+	create_proof_as(&host, account_id("stash.dot", 0)).expect("the grant admits the account");
 
 	let reviewed: Vec<_> = platform
 		.statement_store_product_sign_reviews
@@ -263,17 +265,17 @@ fn statement_store_create_proof_asks_once_per_cross_product_owner() {
 		.iter()
 		.map(|review| review.account.clone())
 		.collect();
-	assert_eq!(reviewed, vec![account_id("dim2.paseo", 0), account_id("stash.paseo", 0)]);
+	assert_eq!(reviewed, vec![account_id("dim2.dot", 0), account_id("stash.dot", 0)]);
 }
 
 #[test]
 fn statement_store_create_proof_asks_again_after_a_refusal() {
 	let platform = Arc::new(StubPlatform { sign_raw_confirmed: false, ..Default::default() });
-	cache_context_grant(&platform, "dim2.paseo", "dim2next");
-	let (host, _signing_host) = signing_host_runtime_on("dim2next.paseo", platform.clone());
+	cache_context_grant(&platform, "dim2.dot", "dim2next");
+	let (host, _signing_host) = signing_host_runtime_on("dim2next.dot", platform.clone());
 
 	for _ in 0..2 {
-		create_proof_as(&host, account_id("dim2.paseo", 0)).expect_err("the user refused");
+		create_proof_as(&host, account_id("dim2.dot", 0)).expect_err("the user refused");
 	}
 
 	let reviews = platform
@@ -286,7 +288,7 @@ fn statement_store_create_proof_asks_again_after_a_refusal() {
 #[test]
 fn statement_store_create_proof_rejects_wrong_product_account() {
 	let host =
-		ProductRuntimeHost::new(stub_platform(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(stub_platform(), runtime_config("myapp.dot"), Spawner::for_test());
 	host.test_session_state().set_session(sso_session_info());
 	let cx = CallContext::default();
 	let request = RemoteStatementStoreCreateProofRequest::V1(
@@ -299,12 +301,12 @@ fn statement_store_create_proof_rejects_wrong_product_account() {
 	let err =
 		futures::executor::block_on(StatementStore::create_proof(&host, &cx, request)).unwrap_err();
 
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(RemoteStatementStoreCreateProofError::V1(
 			latest::RemoteStatementStoreCreateProofError::UnknownAccount
 		))
-	));
+	);
 }
 
 #[test]
@@ -337,7 +339,7 @@ fn statement_store_create_proof_authorized_signs_with_allowance_key() {
         ..Default::default()
     });
 	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	host.test_session_state().set_session(session.clone());
 	let cx = CallContext::with_request_id("proof-auth-1".to_string());
 	let request = RemoteStatementStoreCreateProofAuthorizedRequest::V1(statement);
@@ -380,28 +382,85 @@ fn statement_store_submit_posts_signed_statement_and_waits_for_ack() {
 		..Default::default()
 	});
 	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	let cx = CallContext::with_request_id("submit-1".to_string());
-	let request = RemoteStatementStoreSubmitRequest::V1(signed_statement([7; 32]));
+	let request = RemoteStatementStoreSubmitRequest::V1(unexpired_statement([7; 32]));
 
 	futures::executor::block_on(StatementStore::submit(&host, &cx, request)).unwrap();
 
 	let sent = platform.sent_rpc.lock().expect("rpc list mutex poisoned");
 	assert_eq!(sent.len(), 1);
 	let request: serde_json::Value = serde_json::from_str(&sent[0]).unwrap();
-	assert_eq!(request["method"], "statement_submit");
+	assert_eq!(request["method"], SUBMIT_STATEMENT_METHOD);
 	let statement_hex = request["params"][0].as_str().unwrap();
 	let statement = hex::decode(statement_hex.strip_prefix("0x").unwrap_or(statement_hex)).unwrap();
 	assert_eq!(
 		crate::host_logic::statement_store::decode_signed_statement(&statement).unwrap(),
-		signed_statement([7; 32])
+		unexpired_statement([7; 32])
 	);
+	let services = &host.connection.services;
 	assert_eq!(
-		host.connection
-			.services
-			.cached_statements(TopicFilterKind::MatchAll, &[[7; 32]]),
-		vec![signed_statement([7; 32])]
+		services.cached_statements(
+			&ProductId::for_test("myapp.dot"),
+			TopicFilterKind::MatchAll,
+			&[[7; 32]]
+		),
+		vec![unexpired_statement([7; 32])]
 	);
+	assert!(
+		services
+			.cached_statements(
+				&ProductId::for_test("other.dot"),
+				TopicFilterKind::MatchAll,
+				&[[7; 32]]
+			)
+			.is_empty()
+	);
+}
+
+/// A node's `new` is its store's verdict. The light provider marks its own,
+/// which means only that the statement went to its peers.
+#[test]
+fn statement_store_submit_answers_how_far_the_statement_got() {
+	for (result, verdict) in [
+		(r#"{"status":"new"}"#, latest::RemoteStatementStoreSubmitResponse::Stored),
+		(r#"{"status":"known"}"#, latest::RemoteStatementStoreSubmitResponse::Stored),
+		(
+			r#"{"status":"new","retention":"unverified"}"#,
+			latest::RemoteStatementStoreSubmitResponse::Broadcast,
+		),
+	] {
+		let platform = Arc::new(StubPlatform {
+			rpc_responses: vec![format!(r#"{{"jsonrpc":"2.0","id":"truapi:1","result":{result}}}"#)],
+			..Default::default()
+		});
+		let host =
+			ProductRuntimeHost::new(platform, runtime_config("myapp.dot"), Spawner::for_test());
+		let cx = CallContext::with_request_id("submit-1".to_string());
+		let request = RemoteStatementStoreSubmitRequest::V2(signed_statement([7; 32]));
+
+		let answer = futures::executor::block_on(StatementStore::submit(&host, &cx, request));
+
+		assert_eq!(answer, Ok(RemoteStatementStoreSubmitResponse::V2(verdict)));
+	}
+}
+
+#[test]
+fn statement_store_submit_answers_a_version_1_caller_with_an_empty_success() {
+	let platform = Arc::new(StubPlatform {
+		rpc_responses: vec![
+			r#"{"jsonrpc":"2.0","id":"truapi:1","result":{"status":"new","retention":"unverified"}}"#
+				.to_string(),
+		],
+		..Default::default()
+	});
+	let host = ProductRuntimeHost::new(platform, runtime_config("myapp.dot"), Spawner::for_test());
+	let cx = CallContext::with_request_id("submit-1".to_string());
+	let request = RemoteStatementStoreSubmitRequest::V1(signed_statement([7; 32]));
+
+	let answer = futures::executor::block_on(StatementStore::submit(&host, &cx, request));
+
+	assert_eq!(answer, Ok(RemoteStatementStoreSubmitResponse::V1));
 }
 
 /// The permission prompt ends on its own terms, but a call withdrawn while
@@ -415,7 +474,7 @@ fn statement_store_submit_withdrawn_before_it_is_sent_publishes_nothing() {
 		..Default::default()
 	});
 	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	let cancel = truapi::CancellationToken::default();
 	cancel.cancel();
 	let cx = CallContext::with_parts("submit-withdrawn".to_string(), cancel);
@@ -436,7 +495,7 @@ fn statement_store_submit_withdrawn_before_it_is_sent_publishes_nothing() {
 fn statement_store_submit_requires_remote_permission_before_rpc() {
 	let platform = Arc::new(StubPlatform { remote_permission_denied: true, ..Default::default() });
 	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	let cx = CallContext::with_request_id("submit-1".to_string());
 	let request = RemoteStatementStoreSubmitRequest::V1(signed_statement([7; 32]));
 
@@ -465,7 +524,7 @@ fn statement_store_subscribe_maps_signed_pages() {
 		..Default::default()
 	});
 	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	let cx = CallContext::with_request_id("sub-1".to_string());
 	let mut subscription = futures::executor::block_on(StatementStore::subscribe(
 		&host,
@@ -493,7 +552,7 @@ fn statement_store_subscribe_maps_signed_pages() {
 
 #[test]
 fn statement_store_subscription_bridges_then_suppresses_remote_echo() {
-	let cached = signed_statement([7; 32]);
+	let cached = unexpired_statement([7; 32]);
 	let encoded =
 		crate::host_logic::statement_store::signed_statement_to_scale(cached.clone()).unwrap();
 	let platform = Arc::new(StubPlatform {
@@ -503,8 +562,10 @@ fn statement_store_subscription_bridges_then_suppresses_remote_echo() {
 		],
 		..Default::default()
 	});
-	let host = ProductRuntimeHost::new(platform, runtime_config("myapp.dot"), test_spawner());
-	host.connection.services.cache_statement(cached.clone());
+	let host = ProductRuntimeHost::new(platform, runtime_config("myapp.dot"), Spawner::for_test());
+	host.connection
+		.services
+		.cache_statement(&ProductId::for_test("myapp.dot"), cached.clone());
 	let cx = CallContext::with_request_id("sub-cached".to_string());
 	let mut subscription = futures::executor::block_on(StatementStore::subscribe(
 		&host,
@@ -532,9 +593,142 @@ fn statement_store_subscription_bridges_then_suppresses_remote_echo() {
 	assert!(
 		host.connection
 			.services
-			.cached_statements(TopicFilterKind::MatchAny, &[[7; 32]])
+			.cached_statements(
+				&ProductId::for_test("myapp.dot"),
+				TopicFilterKind::MatchAny,
+				&[[7; 32]]
+			)
 			.is_empty()
 	);
+}
+
+/// A statement one product submitted is shown to that product only: to any
+/// other it would pass for a statement the Statement Store served.
+#[test]
+fn statement_store_subscription_leaves_out_another_products_statement() {
+	let first_page = first_page_with_cached("other.dot", unexpired_statement([7; 32]));
+
+	assert_eq!(first_page.statements, vec![signed_statement([9; 32])]);
+}
+
+/// A statement past its expiry is no longer shown, whether or not a store
+/// ever held it.
+#[test]
+fn statement_store_subscription_leaves_out_an_expired_statement() {
+	let expired = signed_statement([7; 32]);
+	assert!(crate::host_logic::statement_store::statement_expiry_elapsed(
+		expired.expiry.expect("the statement has an expiry"),
+		crate::unix_time::current_unix_secs(),
+	));
+
+	let first_page = first_page_with_cached("myapp.dot", expired);
+
+	assert_eq!(first_page.statements, vec![signed_statement([9; 32])]);
+}
+
+/// Once the Statement Store reports a statement to any subscription, the
+/// store serves it and the host stops keeping it, whichever product
+/// submitted it.
+#[test]
+fn statement_store_page_drops_a_statement_another_product_submitted() {
+	let submitted = unexpired_statement([7; 32]);
+	let stored =
+		crate::host_logic::statement_store::signed_statement_to_scale(submitted.clone()).unwrap();
+	let platform = Arc::new(StubPlatform {
+		rpc_responses: vec![
+			subscribe_ack_frame("truapi:1", "remote-sub"),
+			new_statements_frame("remote-sub", vec![stored]),
+		],
+		..Default::default()
+	});
+	let host = ProductRuntimeHost::new(platform, runtime_config("myapp.dot"), Spawner::for_test());
+	let services = &host.connection.services;
+	services.cache_statement(&ProductId::for_test("other.dot"), submitted.clone());
+	let mut subscription = futures::executor::block_on(StatementStore::subscribe(
+		&host,
+		&CallContext::with_request_id("sub-other".to_string()),
+		RemoteStatementStoreSubscribeRequest::V1(
+			latest::RemoteStatementStoreSubscribeRequest::MatchAny(vec![[7; 32]]),
+		),
+	));
+
+	let Some(Ok(RemoteStatementStoreSubscribeItem::V1(page))) =
+		futures::executor::block_on(subscription.next())
+	else {
+		panic!("expected a statement page")
+	};
+
+	assert_eq!(page.statements, vec![submitted]);
+	assert!(
+		services
+			.cached_statements(
+				&ProductId::for_test("other.dot"),
+				TopicFilterKind::MatchAny,
+				&[[7; 32]]
+			)
+			.is_empty()
+	);
+}
+
+/// A statement already past its expiry is not kept, so at the bound it does
+/// not push out a statement that is still live.
+#[test]
+fn an_expired_statement_does_not_push_out_a_live_one() {
+	let platform = Arc::new(StubPlatform::default());
+	let host = ProductRuntimeHost::new(platform, runtime_config("myapp.dot"), Spawner::for_test());
+	let services = &host.connection.services;
+	let live = ProductId::for_test("myapp.dot");
+	for topic in 0..64u8 {
+		services.cache_statement(&live, unexpired_statement([topic; 32]));
+	}
+
+	services.cache_statement(&ProductId::for_test("other.dot"), signed_statement([200; 32]));
+
+	assert_eq!(
+		services.cached_statements(&live, TopicFilterKind::MatchAny, &[[0; 32]]),
+		vec![unexpired_statement([0; 32])]
+	);
+}
+
+/// A signed statement on `topic` whose expiry is far in the future.
+fn unexpired_statement(topic: [u8; 32]) -> latest::SignedStatement {
+	latest::SignedStatement { expiry: Some(u64::MAX), ..signed_statement(topic) }
+}
+
+/// The first page `myapp.dot` gets when it subscribes to topic `[7; 32]` while
+/// the host keeps `cached` as submitted by `submitter`, and the Statement
+/// Store answers with one statement on topic `[9; 32]`.
+fn first_page_with_cached(
+	submitter: &str,
+	cached: latest::SignedStatement,
+) -> latest::RemoteStatementStoreSubscribeItem {
+	let stored =
+		crate::host_logic::statement_store::signed_statement_to_scale(signed_statement([9; 32]))
+			.unwrap();
+	let platform = Arc::new(StubPlatform {
+		rpc_responses: vec![
+			subscribe_ack_frame("truapi:1", "remote-sub"),
+			new_statements_frame("remote-sub", vec![stored]),
+		],
+		..Default::default()
+	});
+	let host = ProductRuntimeHost::new(platform, runtime_config("myapp.dot"), Spawner::for_test());
+	host.connection
+		.services
+		.cache_statement(&ProductId::for_test(submitter), cached);
+	let mut subscription = futures::executor::block_on(StatementStore::subscribe(
+		&host,
+		&CallContext::with_request_id("sub-first-page".to_string()),
+		RemoteStatementStoreSubscribeRequest::V1(
+			latest::RemoteStatementStoreSubscribeRequest::MatchAny(vec![[7; 32]]),
+		),
+	));
+	let Some(Ok(RemoteStatementStoreSubscribeItem::V1(page))) =
+		futures::executor::block_on(subscription.next())
+	else {
+		panic!("expected a statement page")
+	};
+	page
 }
 
 /// Pages that arrive before the subscribe ack are buffered by remote
@@ -555,7 +749,7 @@ fn statement_store_subscribe_buffers_pages_before_subscribe_ack() {
 		],
 		..Default::default()
 	});
-	let host = ProductRuntimeHost::new(platform, runtime_config("myapp.dot"), test_spawner());
+	let host = ProductRuntimeHost::new(platform, runtime_config("myapp.dot"), Spawner::for_test());
 	let cx = CallContext::with_request_id("sub-pre".to_string());
 	let mut subscription = futures::executor::block_on(StatementStore::subscribe(
 		&host,
@@ -589,7 +783,7 @@ fn statement_store_subscribe_unsubscribes_remote_subscription_on_drop() {
 		..Default::default()
 	});
 	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	let cx = CallContext::with_request_id("sub-drop".to_string());
 	let mut subscription = futures::executor::block_on(StatementStore::subscribe(
 		&host,
@@ -619,7 +813,7 @@ fn statement_store_subscribe_emits_empty_completion_page_after_filtering() {
 		],
 		..Default::default()
 	});
-	let host = ProductRuntimeHost::new(platform, runtime_config("myapp.dot"), test_spawner());
+	let host = ProductRuntimeHost::new(platform, runtime_config("myapp.dot"), Spawner::for_test());
 	let cx = CallContext::with_request_id("sub-empty-complete".to_string());
 	let mut subscription = futures::executor::block_on(StatementStore::subscribe(
 		&host,
@@ -642,7 +836,7 @@ fn statement_store_subscribe_emits_empty_completion_page_after_filtering() {
 fn statement_store_subscribe_rejects_topic_limit_violations() {
 	let platform = stub_platform();
 	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	let cx = CallContext::with_request_id("sub-too-many".to_string());
 	let topics = vec![[7; 32]; MAX_MATCH_ANY_TOPICS + 1];
 
@@ -653,9 +847,8 @@ fn statement_store_subscribe_rejects_topic_limit_violations() {
 			latest::RemoteStatementStoreSubscribeRequest::MatchAny(topics),
 		),
 	));
-	let err = match futures::executor::block_on(subscription.next()) {
-		Some(Err(err)) => err,
-		_ => panic!("topic limit violation should interrupt the subscription"),
+	let Some(Err(err)) = futures::executor::block_on(subscription.next()) else {
+		panic!("topic limit violation should interrupt the subscription");
 	};
 
 	let CallError::Domain(RemoteStatementStoreSubscribeError::V1(reason)) = err else {
@@ -679,7 +872,7 @@ fn statement_store_subscribe_reports_chain_connect_failure() {
 		..Default::default()
 	});
 	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	let cx = CallContext::with_request_id("sub-connect-fail".to_string());
 
 	let mut subscription = futures::executor::block_on(StatementStore::subscribe(
@@ -689,9 +882,8 @@ fn statement_store_subscribe_reports_chain_connect_failure() {
 			latest::RemoteStatementStoreSubscribeRequest::MatchAny(vec![[7; 32]]),
 		),
 	));
-	let err = match futures::executor::block_on(subscription.next()) {
-		Some(Err(err)) => err,
-		_ => panic!("chain connect failure should interrupt the subscription"),
+	let Some(Err(err)) = futures::executor::block_on(subscription.next()) else {
+		panic!("chain connect failure should interrupt the subscription");
 	};
 
 	let CallError::Domain(RemoteStatementStoreSubscribeError::V1(reason)) = err else {

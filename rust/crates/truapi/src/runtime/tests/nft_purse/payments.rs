@@ -25,7 +25,10 @@ type OneTimePayments = Subscription<
 	CallError<HostNftPurseListenOneTimePaymentError>,
 >;
 
-fn listen_one_time(host: &ProductRuntimeHost, key: v01::NftPurseReceiveKey) -> OneTimePayments {
+fn listen_one_time(
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
+	key: v01::NftPurseReceiveKey,
+) -> OneTimePayments {
 	let request = v01::HostNftPurseListenOneTimePaymentRequest { key };
 	let request = HostNftPurseListenOneTimePaymentRequest::V1(request);
 	block_on(host.listen_one_time_payment(&CallContext::default(), request))
@@ -119,12 +122,12 @@ fn a_one_time_listen_that_cannot_connect_emits_no_channel() {
 	let mut payments = listen_one_time(&purses.host, key);
 
 	let first = block_on(payments.next());
-	assert!(matches!(
+	std::assert_matches!(
 		first,
 		Some(Err(CallError::Domain(HostNftPurseListenOneTimePaymentError::V1(
 			v01::NftPurseListenOneTimePaymentError::Other(_)
 		))))
-	));
+	);
 	assert_eq!(block_on(payments.next()), None);
 }
 
@@ -150,7 +153,7 @@ type InboxPayments = Subscription<
 
 const INBOX_DOMAIN: [u8; 32] = [3; 32];
 
-fn listen_inbox(host: &ProductRuntimeHost) -> InboxPayments {
+fn listen_inbox(host: &ProductRuntimeHost<RemoteAccountHolder>) -> InboxPayments {
 	let request = v01::HostNftPurseListenPaymentInboxRequest { inbox_domain: INBOX_DOMAIN };
 	let request = HostNftPurseListenPaymentInboxRequest::V1(request);
 	block_on(host.listen_payment_inbox(&CallContext::default(), request))
@@ -224,11 +227,11 @@ fn an_inbox_listen_without_an_identity_account_is_refused() {
 
 	let first = block_on(listen_inbox(&host).next());
 
-	assert!(matches!(
+	std::assert_matches!(
 		first,
 		Some(Err(CallError::Domain(HostNftPurseListenPaymentInboxError::V1(
 			v01::NftPurseListenPaymentInboxError::Other(_)
 		))))
-	));
+	);
 	assert!(sent_methods(&platform).is_empty());
 }

@@ -44,14 +44,16 @@ public struct AssetDetailsBalanceCard: View {
 
                     Spacer()
 
-                    if !isExpanded, let balance = viewModel.balance {
+                    // Hidden rather than removed: a label inserted on collapse appears at its final
+                    // place and does not travel with the card.
+                    if let balance = viewModel.balance {
                         DSAmount(amount: balance, symbol: viewModel.symbol, typography: .titleLarge)
                             .foregroundStyle(Color.fgStaticWhite)
-                            .transition(.opacity)
+                            .opacity(isExpanded ? 0 : 1)
+                            .accessibilityHidden(isExpanded)
                             .accessibilityId(AccessibilityID.Wallet.cashCardBalance)
                     }
                 }
-                .animation(.easeInOut, value: isExpanded)
                 Spacer()
 
                 if isUpdating {
@@ -64,25 +66,29 @@ public struct AssetDetailsBalanceCard: View {
                     .foregroundStyle(.white)
                 }
 
-                if isExpanded, let readyBalance = viewModel.readyBalance, let balance = viewModel.balance {
+                if let balance = viewModel.balance {
                     VStack(alignment: .leading, spacing: DSSpacings.small) {
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text(.walletCardReady)
-                                .typography(.bodyMedium)
-                                .foregroundStyle(Color.fgStaticWhite)
-                            Text(readyBalance)
-                                .typography(.bodyMedium)
+                        if let readyBalance = viewModel.readyBalance {
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text(.walletCardReady)
+                                    .typography(.bodyMedium)
+                                    .foregroundStyle(Color.fgStaticWhite)
+                                Text(readyBalance)
+                                    .typography(.bodyMedium)
+                            }
                         }
 
                         VStack(alignment: .leading, spacing: 0) {
-                            Text(.walletCardTotalBalance)
-                                .typography(.bodyMedium)
-                                .foregroundStyle(Color.fgStaticWhite)
+                            if viewModel.readyBalance != nil {
+                                Text(.walletCardTotalBalance)
+                                    .typography(.bodyMedium)
+                                    .foregroundStyle(Color.fgStaticWhite)
+                            }
                             total(balance)
                         }
                     }
-                } else if let balance = viewModel.balance {
-                    total(balance)
+                    .opacity(isExpanded ? 1 : 0)
+                    .accessibilityHidden(!isExpanded)
                 }
             }
             .foregroundStyle(Color.white)

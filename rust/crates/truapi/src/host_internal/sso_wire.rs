@@ -8,7 +8,9 @@ use core::fmt::Display;
 
 use truapi::latest::HostAccountSignVrfError;
 
-use super::sso_messages::{RemoteMessage, RemoteMessageData, Response, RingVrfError, v1};
+use super::sso_messages::{
+	HonourError, RemoteMessage, RemoteMessageData, Response, RingVrfError, RotateSessionError, v1,
+};
 
 /// A request payload and the wire response selected by its handler declaration.
 pub trait SsoRequest: Sized {
@@ -42,6 +44,18 @@ impl SsoError for RingVrfError {
 	}
 }
 
+impl SsoError for HonourError {
+	fn not_connected() -> Self {
+		Self::HostFailure { reason: String::not_connected() }
+	}
+}
+
+impl SsoError for RotateSessionError {
+	fn not_connected() -> Self {
+		Self::Rejected { reason: String::not_connected() }
+	}
+}
+
 impl SsoError for HostAccountSignVrfError {
 	fn not_connected() -> Self {
 		Self::NotConnected
@@ -68,6 +82,16 @@ impl ResponseOutcome {
 }
 
 impl RemoteMessage {
+	/// Request withdrawn by this control message.
+	pub fn withdrawn_request_id(&self) -> Option<&str> {
+		match &self.data {
+			RemoteMessageData::V1(v1::RemoteMessage::Cancel(withdrawal)) => {
+				Some(&withdrawal.message_id)
+			},
+			_ => None,
+		}
+	}
+
 	/// Service method name for requests; variant name for other messages.
 	pub fn name(&self) -> &'static str {
 		let RemoteMessageData::V1(message) = &self.data;

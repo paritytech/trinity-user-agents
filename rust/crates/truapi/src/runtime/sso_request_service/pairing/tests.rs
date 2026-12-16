@@ -1,19 +1,19 @@
 use super::*;
 use crate::{
+	host_logic::session_times::{SessionTimes, StoredSessionTimes},
 	host_rpc_client::HostRpcClient,
-	platform::{AuthState, ChainProvider, CoreStorageKey},
-	runtime::{
-		ProductRuntimeHost, connected_session_ui_info, sso_request_service::SsoRequestService,
-	},
+	platform::{AuthState, ChainProvider, CoreStorage, CoreStorageKey},
+	runtime::{HostRole, ProductRuntimeHost, sso_request_service::SsoRequestService},
 	test_support::{
-		StubPlatform, core_storage_test_key, pairing_device_from_deeplink, peer_statement_keypair,
-		runtime_config, session_info, signed_test_statement, stub_platform, subscribe_ack_frame,
-		test_spawner, wallet_device_encryption_public_key, wallet_handshake_statement,
+		MemoryCoreStorage, StubPlatform, core_storage_test_key, pairing_device_from_deeplink,
+		peer_statement_keypair, runtime_config, session_info, signed_test_statement, stub_platform,
+		subscribe_ack_frame, wallet_device_encryption_public_key, wallet_handshake_statement,
 	},
 };
 use truapi::{
 	CallContext,
 	api::Account,
+	latest::GenericError,
 	versioned::account::{HostAccountConnectionStatusSubscribeItem, HostRequestLoginRequest},
 };
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519SecretKey};
@@ -33,7 +33,7 @@ fn cancel_on_pairing(platform: &StubPlatform, sso: Arc<SsoRequestService>) {
 fn request_login_presents_pairing_and_rejects_when_cancelled() {
 	let platform = stub_platform();
 	let (host, pairing) =
-		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), test_spawner());
+		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), Spawner::for_test());
 	let sso = pairing.session().clone();
 	let host = Arc::new(host);
 	cancel_on_pairing(&platform, sso);
@@ -69,7 +69,7 @@ fn request_login_gives_up_when_nothing_decryptable_answers() {
 	let platform =
 		Arc::new(StubPlatform { pairing_silent_after_subscribe: true, ..Default::default() });
 	let (host, _pairing) =
-		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), test_spawner());
+		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), Spawner::for_test());
 	let host = Arc::new(host);
 	let cx = CallContext::default();
 	let request = HostRequestLoginRequest::V1(api::HostRequestLoginRequest { reason: None });
@@ -90,7 +90,7 @@ fn request_login_gives_up_when_nothing_decryptable_answers() {
 fn request_login_gives_up_when_the_pairing_topic_never_acks() {
 	let platform = stub_platform();
 	let (host, _pairing) =
-		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), test_spawner());
+		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), Spawner::for_test());
 	let host = Arc::new(host);
 	let cx = CallContext::default();
 	let request = HostRequestLoginRequest::V1(api::HostRequestLoginRequest { reason: None });
@@ -114,7 +114,7 @@ fn request_login_gives_up_when_the_pairing_topic_never_acks() {
 #[test]
 fn request_login_gives_up_when_core_storage_never_answers() {
 	let platform = Arc::new(StubPlatform { core_storage_pending: true, ..Default::default() });
-	let host = ProductRuntimeHost::new_compat(platform, test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform, Spawner::for_test());
 	let cx = CallContext::default();
 	let request = HostRequestLoginRequest::V1(api::HostRequestLoginRequest { reason: None });
 
@@ -132,7 +132,7 @@ fn request_login_gives_up_when_core_storage_never_answers() {
 fn request_login_gives_up_when_the_statement_store_never_connects() {
 	let platform = Arc::new(StubPlatform { chain_connect_pending: true, ..Default::default() });
 	let (host, _pairing) =
-		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), test_spawner());
+		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), Spawner::for_test());
 	let host = Arc::new(host);
 	let cx = CallContext::default();
 	let request = HostRequestLoginRequest::V1(api::HostRequestLoginRequest { reason: None });
@@ -150,7 +150,7 @@ fn request_login_gives_up_when_the_statement_store_never_connects() {
 fn request_login_regenerates_unmarked_pairing_device_identity_between_attempts() {
 	let platform = stub_platform();
 	let (host, pairing) =
-		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), test_spawner());
+		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), Spawner::for_test());
 	let sso = pairing.session().clone();
 	let host = Arc::new(host);
 	cancel_on_pairing(&platform, sso);
@@ -201,7 +201,7 @@ fn request_login_regenerates_marked_stored_pairing_device_identity() {
 		vec![0xde, 0xad],
 	);
 	let (host, pairing) =
-		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), test_spawner());
+		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), Spawner::for_test());
 	let sso = pairing.session().clone();
 	let host = Arc::new(host);
 	cancel_on_pairing(&platform, sso);
@@ -255,7 +255,7 @@ fn request_login_waits_for_pairing_statement() {
 		],
 		..Default::default()
 	});
-	let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
 	let cx = CallContext::default();
 	let request = HostRequestLoginRequest::V1(api::HostRequestLoginRequest { reason: None });
 	let err = futures::executor::block_on(host.request_login(&cx, request)).unwrap_err();
@@ -296,7 +296,7 @@ fn request_login_accepts_valid_pairing_statement_and_persists_session() {
 		..Default::default()
 	});
 	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	let mut statuses = host.test_session_state().subscribe();
 	assert_eq!(
 		futures::executor::block_on(statuses.next()).unwrap(),
@@ -327,10 +327,10 @@ fn request_login_accepts_valid_pairing_statement_and_persists_session() {
 	assert_eq!(session.identity_chat_private_key, Some([0x77; 32]));
 	// The fixture's device key differs from its SSO channel key, so this
 	// also pins that the two are not conflated.
-	assert_eq!(session.device_enc_public_key, Some(wallet_device_encryption_public_key()));
+	assert_eq!(session.peer_device_enc_public_key, Some(wallet_device_encryption_public_key()));
 
 	// Public values project to host UI; the chat secret deliberately does not.
-	let ui_info = connected_session_ui_info(&session);
+	let ui_info = SsoRequestService::session_ui_info(&session);
 	assert_eq!(
 		ui_info.chat_public_key,
 		Some(X25519PublicKey::from(&X25519SecretKey::from([0x77; 32])).to_bytes()),
@@ -348,9 +348,12 @@ fn request_login_accepts_valid_pairing_statement_and_persists_session() {
 
 	let auth_states = platform.auth_states.lock().expect("auth state list mutex poisoned");
 	assert_eq!(auth_states.len(), 3, "states: {auth_states:?}");
-	assert!(matches!(&auth_states[0], AuthState::Pairing { .. }));
+	std::assert_matches!(&auth_states[0], AuthState::Pairing { .. });
 	assert_eq!(auth_states[1], AuthState::Authenticating);
-	assert_eq!(auth_states[2], AuthState::Connected(Box::new(connected_session_ui_info(&session))));
+	assert_eq!(
+		auth_states[2],
+		AuthState::Connected(Box::new(SsoRequestService::session_ui_info(&session)))
+	);
 	drop(auth_states);
 
 	let methods = platform
@@ -369,10 +372,49 @@ fn request_login_accepts_valid_pairing_statement_and_persists_session() {
 }
 
 #[test]
+fn paired_session_serves_the_device_keys_its_proposal_advertised() {
+	let platform = Arc::new(StubPlatform { pairing_success_response: true, ..Default::default() });
+	let (host, pairing) =
+		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), Spawner::for_test());
+	let accounts = pairing.accounts().clone();
+	assert_eq!(futures::executor::block_on(accounts.device_encryption_secret()), Ok(None));
+
+	let cx = CallContext::default();
+	let request = HostRequestLoginRequest::V1(api::HostRequestLoginRequest { reason: None });
+	futures::executor::block_on(host.request_login(&cx, request)).unwrap();
+
+	let auth_states = platform.auth_states.lock().expect("auth state list mutex poisoned");
+	let (advertised_statement_account_id, advertised_encryption_public_key) = auth_states
+		.iter()
+		.find_map(|state| match state {
+			AuthState::Pairing { deeplink } => Some(pairing_device_from_deeplink(deeplink)),
+			_ => None,
+		})
+		.expect("pairing state should be emitted");
+	let Some(AuthState::Connected(ui_info)) = auth_states.last() else {
+		panic!("pairing should end connected: {auth_states:?}");
+	};
+	// The wallet registers and announces the advertised keys as this device,
+	// so contacts encrypt to that public key: projecting or serving any other
+	// key leaves this host unable to read them.
+	assert_eq!(
+		(ui_info.device_statement_account_id, ui_info.device_enc_public_key),
+		(Some(advertised_statement_account_id), Some(advertised_encryption_public_key))
+	);
+	let secret = futures::executor::block_on(accounts.device_encryption_secret())
+		.unwrap()
+		.expect("a paired session serves its encryption secret");
+	assert_eq!(
+		X25519PublicKey::from(&X25519SecretKey::from(secret)).to_bytes(),
+		advertised_encryption_public_key
+	);
+}
+
+#[test]
 fn request_login_enters_authenticating_on_pending_wallet_response() {
 	let platform = Arc::new(StubPlatform { pairing_pending_response: true, ..Default::default() });
 	let (host, pairing) =
-		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), test_spawner());
+		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), Spawner::for_test());
 	let sso = pairing.session().clone();
 	let cancel_host = sso.clone();
 	*platform.on_auth_state.lock().expect("auth state hook mutex poisoned") =
@@ -389,7 +431,7 @@ fn request_login_enters_authenticating_on_pending_wallet_response() {
 	assert_eq!(response, HostRequestLoginResponse::V1(api::HostRequestLoginResponse::Rejected));
 	let auth_states = platform.auth_states.lock().expect("auth state list mutex poisoned");
 	assert_eq!(auth_states.len(), 3, "states: {auth_states:?}");
-	assert!(matches!(auth_states[0], AuthState::Pairing { .. }));
+	std::assert_matches!(auth_states[0], AuthState::Pairing { .. });
 	assert_eq!(auth_states[1], AuthState::Authenticating);
 	assert_eq!(auth_states[2], AuthState::Disconnected);
 }
@@ -403,7 +445,7 @@ fn request_login_surfaces_wallet_failure_status() {
 		..Default::default()
 	});
 	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	let cx = CallContext::default();
 	let request = HostRequestLoginRequest::V1(api::HostRequestLoginRequest { reason: None });
 	let err = futures::executor::block_on(host.request_login(&cx, request)).unwrap_err();
@@ -421,6 +463,93 @@ fn request_login_surfaces_wallet_failure_status() {
 	);
 }
 
+/// Core storage held in memory whose reads, when `yields` is set, first yield
+/// to the executor, as a host whose storage sits behind a worker does.
+#[derive(Default)]
+struct YieldingStorage {
+	values: MemoryCoreStorage,
+	yields: bool,
+}
+
+#[async_trait::async_trait]
+impl CoreStorage for YieldingStorage {
+	async fn read_core_storage(
+		&self,
+		key: CoreStorageKey,
+	) -> Result<Option<Vec<u8>>, GenericError> {
+		if self.yields {
+			use std::task::Poll;
+			let mut yielded = false;
+			futures::future::poll_fn(|cx| {
+				if yielded {
+					return Poll::Ready(());
+				}
+				yielded = true;
+				cx.waker().wake_by_ref();
+				Poll::Pending
+			})
+			.await;
+		}
+		self.values.read_core_storage(key).await
+	}
+
+	async fn write_core_storage(
+		&self,
+		key: CoreStorageKey,
+		value: Vec<u8>,
+	) -> Result<(), GenericError> {
+		self.values.write_core_storage(key, value).await
+	}
+
+	async fn clear_core_storage(
+		&self,
+		key: CoreStorageKey,
+	) -> Result<(), GenericError> {
+		self.values.clear_core_storage(key).await
+	}
+}
+
+#[test]
+fn successful_pairing_deletes_the_pairing_device_identity_and_records_its_times() {
+	for yields in [false, true] {
+		let storage = Arc::new(YieldingStorage { yields, ..Default::default() });
+		let platform = Arc::new(StubPlatform {
+			pairing_success_response: true,
+			core_storage_override: Some(storage.clone()),
+			..Default::default()
+		});
+		let host = ProductRuntimeHost::new(
+			platform.clone(),
+			runtime_config("myapp.dot"),
+			Spawner::for_test(),
+		);
+		let cx = CallContext::default();
+		let request = HostRequestLoginRequest::V1(api::HostRequestLoginRequest { reason: None });
+
+		let response = futures::executor::block_on(host.request_login(&cx, request)).unwrap();
+
+		let session = host.test_session_state().current().expect("paired session should be active");
+		let read = |key| futures::executor::block_on(storage.read_core_storage(key)).unwrap();
+		let times_recorded = matches!(
+			SessionTimes::from_stored(
+				read(CoreStorageKey::SessionTimes).as_deref(),
+				session.sso.as_ref().unwrap(),
+			),
+			StoredSessionTimes::Current(_)
+		);
+		assert_eq!(
+			(
+				response,
+				read(CoreStorageKey::PairingDeviceIdentity).is_some(),
+				times_recorded,
+			),
+			(HostRequestLoginResponse::V1(api::HostRequestLoginResponse::Success), false, true),
+			"pairing must succeed, leave no second copy of the session keys and record when it \
+			 paired, also when storage reads yield after the session is installed"
+		);
+	}
+}
+
 #[test]
 fn request_login_clears_auth_session_when_cancelled_after_persist() {
 	let session_writes = Arc::new(Mutex::new(Vec::new()));
@@ -432,7 +561,7 @@ fn request_login_clears_auth_session_when_cancelled_after_persist() {
 		..Default::default()
 	});
 	let (host, pairing) =
-		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), test_spawner());
+		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), Spawner::for_test());
 	let sso = pairing.session().clone();
 	let cancel_host = sso.clone();
 	*platform
@@ -458,7 +587,7 @@ fn request_login_connected_callback_can_clear_session_without_reinstalling_it() 
 	let host = Arc::new(ProductRuntimeHost::new(
 		platform.clone(),
 		runtime_config("myapp.dot"),
-		test_spawner(),
+		Spawner::for_test(),
 	));
 	let disconnect_host = host.clone();
 	*platform.on_auth_state.lock().expect("auth state hook mutex poisoned") =
@@ -476,9 +605,9 @@ fn request_login_connected_callback_can_clear_session_without_reinstalling_it() 
 	assert!(host.test_session_state().current().is_none());
 
 	let auth_states = platform.auth_states.lock().expect("auth state list mutex poisoned");
-	assert!(matches!(&auth_states[0], AuthState::Pairing { .. }));
+	std::assert_matches!(&auth_states[0], AuthState::Pairing { .. });
 	assert_eq!(auth_states[1], AuthState::Authenticating);
-	assert!(matches!(&auth_states[2], AuthState::Connected(_)));
+	std::assert_matches!(&auth_states[2], AuthState::Connected(_));
 }
 
 /// Pairing success must also be decoded from a snapshot query page, not only
@@ -497,9 +626,8 @@ fn request_login_accepts_pairing_statement_from_snapshot_query_page() {
 		..Default::default()
 	});
 	let connection =
-		futures::executor::block_on(platform.connect(host_config.people_chain_genesis_hash))
-			.unwrap();
-	let rpc_client = RpcClient::new(HostRpcClient::new(Arc::from(connection), test_spawner()));
+		futures::executor::block_on(platform.connect(host_config.stack.chains().people)).unwrap();
+	let rpc_client = RpcClient::new(HostRpcClient::new(Arc::from(connection), Spawner::for_test()));
 	let progress = futures::executor::block_on(run_pairing_snapshot_query(
 		rpc_client,
 		bootstrap.topic,
@@ -563,16 +691,18 @@ fn request_login_emits_login_failed_for_pre_pairing_errors() {
 		local_storage_error: Some("identity storage unavailable"),
 		..Default::default()
 	});
-	let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
 	let cx = CallContext::default();
 	let request = HostRequestLoginRequest::V1(api::HostRequestLoginRequest { reason: None });
 	let err = futures::executor::block_on(host.request_login(&cx, request)).unwrap_err();
 
-	assert!(matches!(err, CallError::Domain(_)));
+	std::assert_matches!(err, CallError::Domain(_));
 	let auth_states = platform.auth_states.lock().expect("auth state list mutex poisoned");
 	assert_eq!(auth_states.len(), 1, "states: {auth_states:?}");
-	assert!(matches!(&auth_states[0], AuthState::LoginFailed { reason, .. }
-        if reason.contains("identity storage unavailable")));
+	std::assert_matches!(
+		&auth_states[0], AuthState::LoginFailed { reason, .. }
+		if reason.contains("identity storage unavailable")
+	);
 }
 
 #[test]
@@ -584,13 +714,13 @@ fn dropped_request_login_clears_single_flight_for_next_attempt() {
 
 	let platform = Arc::new(StubPlatform { chain_connect_pending: true, ..Default::default() });
 	let (host, pairing) =
-		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), test_spawner());
+		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), Spawner::for_test());
 	let sso = pairing.session().clone();
 	let host = Arc::new(host);
 	let request = HostRequestLoginRequest::V1(api::HostRequestLoginRequest { reason: None });
 	let cx = CallContext::default();
 	let mut first_login = Box::pin(host.request_login(&cx, request.clone()));
-	let waker = futures::task::noop_waker();
+	let waker = core::task::Waker::noop().clone();
 	let mut task_cx = Context::from_waker(&waker);
 
 	match first_login.as_mut().poll(&mut task_cx) {
@@ -607,11 +737,16 @@ fn dropped_request_login_clears_single_flight_for_next_attempt() {
 		"first login did not enter pairing state"
 	);
 
+	let people = crate::test_support::dot_test_stack().chains().people;
+	crate::test_support::wait_until(
+		|| platform.chain_connects.lock().unwrap().contains(&people),
+		"the first login dials People",
+	);
 	drop(first_login);
 
 	assert!(
-		platform.pending_connect_dropped.load(std::sync::atomic::Ordering::SeqCst),
-		"dropping the login future should drop the pending statement-store connect"
+		!platform.pending_connect_dropped.load(std::sync::atomic::Ordering::SeqCst),
+		"the statement-store connect runs on in its own task, to close a socket handed over late"
 	);
 
 	cancel_on_pairing(&platform, sso);
@@ -632,7 +767,7 @@ fn request_login_does_not_restore_persisted_session_before_pairing() {
 		..Default::default()
 	});
 	let (host, pairing) =
-		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), test_spawner());
+		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), Spawner::for_test());
 	let sso = pairing.session().clone();
 	let host = Arc::new(host);
 	cancel_on_pairing(&platform, sso);
@@ -653,7 +788,7 @@ fn request_login_ignores_corrupt_persisted_session_before_pairing() {
 		..Default::default()
 	});
 	let (host, pairing) =
-		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), test_spawner());
+		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), Spawner::for_test());
 	let sso = pairing.session().clone();
 	let host = Arc::new(host);
 	cancel_on_pairing(&platform, sso);
@@ -671,7 +806,7 @@ fn request_login_ignores_session_store_failure_before_pairing() {
 	let platform =
 		Arc::new(StubPlatform { session_error: Some("storage failed"), ..Default::default() });
 	let (host, pairing) =
-		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), test_spawner());
+		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), Spawner::for_test());
 	let sso = pairing.session().clone();
 	let host = Arc::new(host);
 	cancel_on_pairing(&platform, sso);
@@ -685,7 +820,7 @@ fn request_login_ignores_session_store_failure_before_pairing() {
 
 #[test]
 fn request_login_returns_already_connected_when_session_exists() {
-	let host = ProductRuntimeHost::new_compat(stub_platform(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(stub_platform(), Spawner::for_test());
 	host.test_session_state().set_session(session_info());
 	let cx = CallContext::default();
 	let request = HostRequestLoginRequest::V1(api::HostRequestLoginRequest { reason: None });

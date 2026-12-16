@@ -140,6 +140,7 @@ fn navigation_records_and_can_error() {
 fn notifications_record_order_with_unique_ids() {
 	let p = MockPlatform::new();
 	let make = |text: &str| latest::HostPushNotificationRequest {
+		title: None,
 		text: text.to_string(),
 		deeplink: None,
 		scheduled_at: None,
@@ -161,6 +162,7 @@ fn notification_error_injected() {
 		..Default::default()
 	});
 	let request = latest::HostPushNotificationRequest {
+		title: None,
 		text: "x".into(),
 		deeplink: None,
 		scheduled_at: None,
@@ -214,33 +216,6 @@ fn a_storage_subscription_hears_nothing_from_another_key() {
 }
 
 #[test]
-fn an_operation_is_open_until_its_own_product_ends_it() {
-	let p = MockPlatform::new();
-	let mine = mock_product();
-	let theirs = ProductContext::new(ProductId::for_test("other.dot"));
-
-	let id = block_on(p.begin_operation(&mine, "sync".into())).expect("begin succeeds").id;
-	assert_eq!(
-		p.open_operations(),
-		vec![OpenOperation {
-			product_id: crate::platform::ProductId::for_test("mock.dot"),
-			id,
-			label: "sync".to_string(),
-		}]
-	);
-
-	// Ending is per product: another product holding the same id must not
-	// drop this one's demand.
-	block_on(p.end_operation(&theirs, id)).expect("a foreign end is Ok");
-	assert_eq!(p.open_operations().len(), 1);
-
-	block_on(p.end_operation(&mine, id)).expect("end succeeds");
-	assert!(p.open_operations().is_empty());
-	// Idempotent by contract.
-	block_on(p.end_operation(&mine, id)).expect("a repeat end is Ok");
-}
-
-#[test]
 fn storage_error_injected() {
 	let p = MockPlatform::with_config(MockConfig {
 		faults: MockFaults { storage_error: Some("disk".into()), ..Default::default() },
@@ -291,20 +266,21 @@ fn feature_supported_reflects_config() {
 }
 
 #[test]
-fn feature_supported_reports_unserved_chains_only_when_asked() {
+fn feature_supported_reports_unserved_chains_unless_told_otherwise() {
 	let supported = |p: &MockPlatform, genesis_hash: Vec<u8>| {
 		block_on(p.feature_supported(latest::HostFeatureSupportedRequest::Chain { genesis_hash }))
 			.unwrap()
 			.supported
 	};
 	let unserved = vec![0xab; 32];
-	// The default keeps answering every chain as supported.
-	assert!(supported(&MockPlatform::new(), unserved.clone()));
-	let strict =
-		MockPlatform::with_config(MockConfig { only_served_chains: true, ..Default::default() });
-	let served = strict.config.supported_chains.chains[0].genesis_hash.to_vec();
+	// The default answers from the served chains, as a real host does.
+	let strict = MockPlatform::new();
+	let served = strict.config.served_chains[0].to_vec();
 	assert!(supported(&strict, served));
-	assert!(!supported(&strict, unserved));
+	assert!(!supported(&strict, unserved.clone()));
+	let open =
+		MockPlatform::with_config(MockConfig { only_served_chains: false, ..Default::default() });
+	assert!(supported(&open, unserved));
 }
 
 #[test]
@@ -617,17 +593,37 @@ fn mock_product() -> ProductContext {
 	ProductContext::new(ProductId::for_test("mock.dot"))
 }
 
+fn mock_room_request(room_id: &str) -> latest::HostChatCreateRoomRequest {
+	latest::HostChatCreateRoomRequest {
+		room_id_source: room_id.to_string(),
+		name: format!("{room_id} room"),
+		icon: None,
+		config: Default::default(),
+	}
+}
+
 fn create_room(p: &MockPlatform, room_id: &str) -> latest::ChatRoomRegistrationStatus {
-	block_on(p.create_chat_room(
-		&mock_product(),
-		latest::HostChatCreateRoomRequest {
-			room_id: room_id.to_string(),
-			name: format!("{room_id} room"),
-			icon: "https://example.invalid/i.png".to_string(),
-		},
-	))
-	.expect("room registration succeeds")
-	.status
+	block_on(p.create_chat_room(&mock_product(), room_id.to_string(), mock_room_request(room_id)))
+		.expect("room registration succeeds")
+}
+
+fn empty_preview() -> latest::ChatRoomPreview {
+	latest::ChatRoomPreview {
+		timestamp: None,
+		badge: None,
+		last_message: None,
+		last_reaction: None,
+		unseen_reactions: 0,
+		pinned: false,
+		activity: None,
+	}
+}
+
+fn read_status(message_id: &str) -> latest::ChatFeedUpdate {
+	latest::ChatFeedUpdate::StatusChanged {
+		message_id: message_id.to_string(),
+		status: latest::ChatMessageStatus::Read,
+	}
 }
 
 fn post_text(
@@ -676,8 +672,8 @@ fn posting_to_an_unregistered_room_is_an_error() {
 	// surface it.
 	let p = MockPlatform::new();
 	let err = post_text(&p, "never-created", "hi").expect_err("unknown room is rejected");
-	assert!(
-		matches!(err, latest::HostChatPostMessageError::Unknown { reason } if reason.contains("never-created")),
+	std::assert_matches!(
+		err, latest::HostChatPostMessageError::Unknown { reason } if reason.contains("never-created")
 	);
 	assert!(p.posted_chat_messages().is_empty());
 }
@@ -690,17 +686,11 @@ fn an_injected_chat_error_refuses_every_chat_entry_point() {
 	});
 	let product = mock_product();
 
-	let room = block_on(p.create_chat_room(
-		&product,
-		latest::HostChatCreateRoomRequest {
-			room_id: "lobby".to_string(),
-			name: "lobby room".to_string(),
-			icon: "https://example.invalid/i.png".to_string(),
-		},
-	))
-	.expect_err("room creation carries the injected reason");
-	assert!(
-		matches!(room, latest::HostChatCreateRoomError::Unknown { reason } if reason == "chat down"),
+	let room =
+		block_on(p.create_chat_room(&product, "lobby".to_string(), mock_room_request("lobby")))
+			.expect_err("room creation carries the injected reason");
+	std::assert_matches!(
+		room, latest::HostChatCreateRoomError::Unknown { reason } if reason == "chat down"
 	);
 
 	let bot = block_on(p.register_chat_bot(
@@ -712,15 +702,15 @@ fn an_injected_chat_error_refuses_every_chat_entry_point() {
 		},
 	))
 	.expect_err("bot registration carries the injected reason");
-	assert!(
-		matches!(bot, latest::HostChatRegisterBotError::Unknown { reason } if reason == "chat down"),
+	std::assert_matches!(
+		bot, latest::HostChatRegisterBotError::Unknown { reason } if reason == "chat down"
 	);
 
 	// Posting reports the injected reason rather than the unknown-room
 	// rejection it would otherwise hit, so the guard is what refused it.
 	let message = post_text(&p, "lobby", "hi").expect_err("posting carries the injected reason");
-	assert!(
-		matches!(message, latest::HostChatPostMessageError::Unknown { reason } if reason == "chat down"),
+	std::assert_matches!(
+		message, latest::HostChatPostMessageError::Unknown { reason } if reason == "chat down"
 	);
 
 	// The subscription is an entry point too. Handing back a stream that
@@ -744,6 +734,42 @@ fn an_injected_chat_error_refuses_every_chat_entry_point() {
 			.expect("the end is ready immediately")
 			.is_none()
 	);
+
+	// The Chat Extension v2 entry points carry the injected reason too, so a
+	// test of a failing host reaches every one of them.
+	let room = || "lobby".to_string();
+	let refusals = vec![
+		block_on(p.chat_room(&product, room())).map(drop),
+		block_on(p.set_chat_room_metadata(
+			&product,
+			latest::HostChatSetRoomMetadataRequest {
+				room_id: room(),
+				metadata: latest::ChatRoomMetadata {
+					name: "Lobby".to_string(),
+					description: None,
+					icon: latest::ChatIconChange::Keep,
+					placeholder: None,
+				},
+			},
+		))
+		.map(drop),
+		block_on(p.set_chat_room_preview(
+			&product,
+			latest::HostChatSetRoomPreviewRequest { room_id: room(), preview: empty_preview() },
+		))
+		.map(drop),
+		block_on(
+			p.delete_chat_room(&product, latest::HostChatDeleteRoomRequest { room_id: room() }),
+		)
+		.map(drop),
+		block_on(p.update_chat_feed(
+			&product,
+			latest::HostChatUpdateFeedRequest { room_id: room(), update: read_status("m1") },
+			true,
+		))
+		.map(drop),
+	];
+	assert_eq!(refusals, vec![Err(latest::GenericError { reason: "chat down".into() }); 5]);
 
 	assert!(p.chat_rooms().is_empty());
 	assert!(p.posted_chat_messages().is_empty());
@@ -845,8 +871,8 @@ fn a_simulated_disconnect_ends_the_response_stream_and_blocks_reconnect() {
 	p.simulate_disconnect();
 
 	assert_eq!(p.chain_status(), ChainStatus::Disconnected);
-	assert!(
-		matches!(responses.next().now_or_never(), Some(None)),
+	std::assert_matches!(
+		responses.next().now_or_never(), Some(None),
 		"the disconnect must end the stream, not leave it pending",
 	);
 	assert!(
@@ -910,47 +936,30 @@ fn injected_permission_and_feature_faults_surface_as_errors() {
 		))
 		.is_err()
 	);
-	assert!(block_on(p.supported_chains()).is_err());
 	// A failed prompt is not a recorded decision.
 	assert!(p.permission_log().is_empty());
 }
 
 #[test]
-fn declared_supported_chains_are_what_the_mock_reports() {
-	// The default set is spelled out rather than compared against
-	// `mock_genesis::chain_set()`, because the TypeScript mock declares
-	// these same three and a suite written against either has to be
-	// answered the same way.
-	let p = MockPlatform::new();
-	let default_set = block_on(p.supported_chains()).expect("default set");
-	assert_eq!(default_set.network, "mock");
+fn the_mock_stack_names_the_chains_the_mock_serves() {
+	// Spelled out rather than compared against `mock_genesis`, because the
+	// TypeScript mock declares these same three and a suite written against
+	// either has to be answered the same way.
+	let stack = mock_genesis::stack();
 	assert_eq!(
-		default_set
-			.chains
-			.iter()
-			.map(|entry| (entry.identifier, entry.genesis_hash))
-			.collect::<Vec<_>>(),
-		vec![
-			(latest::ChainIdentifier::People, [0x11; 32]),
-			(latest::ChainIdentifier::Bulletin, [0x22; 32]),
-			(latest::ChainIdentifier::AssetHub, [0x33; 32]),
-		]
+		(stack.network(), stack.tld(), stack.chains().clone()),
+		(
+			"mock",
+			"paseo",
+			crate::platform::StackChains {
+				relay: None,
+				asset_hub: [0x33; 32],
+				people: [0x11; 32],
+				bulletin: [0x22; 32],
+			}
+		)
 	);
-
-	let p = MockPlatform::with_config(MockConfig {
-		supported_chains: crate::platform::HostChainSet {
-			network: "paseo".to_string(),
-			chains: vec![crate::platform::HostChainEntry {
-				identifier: latest::ChainIdentifier::AssetHub,
-				genesis_hash: [0xaa; 32],
-			}],
-		},
-		..MockConfig::default()
-	});
-	let set = block_on(p.supported_chains()).expect("declared set");
-	assert_eq!(set.network, "paseo");
-	assert_eq!(set.chains.len(), 1);
-	assert_eq!(set.chains[0].genesis_hash, [0xaa; 32]);
+	assert_eq!(MockConfig::default().served_chains, vec![[0x11; 32], [0x22; 32], [0x33; 32]]);
 }
 
 #[test]
@@ -977,4 +986,227 @@ fn reset_clears_recordings_and_restores_policy_fallback() {
 	// Enforcement and the explicit denial are both gone, so the allow-all
 	// policy answers again.
 	assert!(device_request(&p, latest::HostDevicePermissionRequest::Camera));
+}
+
+// The core reads the room of each call that changes a room. The mock answers
+// a room it hosts with its configuration, a room it reaches as a bot as a bot
+// room, and a room it never created as unknown, as the TS mock does. A read
+// through a subscription would keep one sender for each call, so the mock
+// reads without one.
+#[test]
+fn a_room_read_answers_the_room_without_a_subscriber() {
+	let p = MockPlatform::new();
+	let product = mock_product();
+	create_room(&p, "lobby");
+	p.chat_rooms.lock().expect("chat rooms poisoned").insert(
+		"guest".to_string(),
+		latest::ChatRoom {
+			room_id: "guest".to_string(),
+			participating_as: latest::ChatRoomParticipation::Bot,
+		},
+	);
+	let read = |room_id: &str| {
+		block_on(p.chat_room(&product, room_id.to_string())).expect("the mock reads its rooms")
+	};
+
+	assert_eq!(read("lobby"), ChatRoomState::Hosted { config: latest::ChatRoomConfig::default() });
+	assert_eq!(read("guest"), ChatRoomState::Bot);
+	assert_eq!(read("missing"), ChatRoomState::Unknown);
+	assert!(
+		p.chat_room_subscribers.lock().expect("chat subscribers poisoned").is_empty(),
+		"a read that subscribes would leave one sender behind for each room change"
+	);
+}
+
+// Every declaration that a product makes through the core lands where a
+// test reads it back. When the product deletes the room, the mock removes
+// all of it.
+#[test]
+fn chat_room_declarations_are_recorded_until_the_room_is_deleted() {
+	let p = MockPlatform::new();
+	let product = mock_product();
+	let room = || "lobby".to_string();
+	let config = latest::ChatRoomConfig { reaction_details: true, ..Default::default() };
+	// The configuration arrives with the room, in one call.
+	block_on(p.create_chat_room(
+		&product,
+		"lobby".to_string(),
+		latest::HostChatCreateRoomRequest { config: config.clone(), ..mock_room_request("lobby") },
+	))
+	.expect("room registration succeeds");
+	let metadata = latest::ChatRoomMetadata {
+		name: "Lobby".to_string(),
+		description: Some("Say hello".to_string()),
+		icon: latest::ChatIconChange::Set(latest::ImageSource::Bulletin(
+			crate::BulletinCid::from([7; 32]).to_string(),
+		)),
+		placeholder: None,
+	};
+	let preview = latest::ChatRoomPreview {
+		timestamp: Some(7),
+		badge: Some(latest::ChatRoomBadge::UnreadCount { count: 2 }),
+		last_message: None,
+		last_reaction: None,
+		unseen_reactions: 0,
+		pinned: false,
+		activity: None,
+	};
+	let update = latest::ChatFeedUpdate::StatusChanged {
+		message_id: "m1".to_string(),
+		status: latest::ChatMessageStatus::Read,
+	};
+
+	assert_eq!(
+		block_on(p.set_chat_room_metadata(
+			&product,
+			latest::HostChatSetRoomMetadataRequest { room_id: room(), metadata: metadata.clone() },
+		)),
+		Ok(ChatRoomChangeOutcome::Applied)
+	);
+	block_on(p.set_chat_room_preview(
+		&product,
+		latest::HostChatSetRoomPreviewRequest { room_id: room(), preview: preview.clone() },
+	))
+	.unwrap();
+	assert_eq!(
+		block_on(p.update_chat_feed(
+			&product,
+			latest::HostChatUpdateFeedRequest { room_id: room(), update: update.clone() },
+			true,
+		)),
+		Ok(ChatFeedOutcome::Applied)
+	);
+
+	assert_eq!(
+		block_on(p.chat_room(&product, room())),
+		Ok(ChatRoomState::Hosted { config: config.clone() })
+	);
+	assert_eq!(
+		p.chat_room_declarations("lobby"),
+		Some(ChatRoomDeclarations {
+			config: Some(config),
+			metadata: Some(metadata),
+			preview: Some(preview),
+			feed: vec![ChatFeedRecord { update, persist: true }],
+		})
+	);
+
+	block_on(p.delete_chat_room(&product, latest::HostChatDeleteRoomRequest { room_id: room() }))
+		.unwrap();
+	assert_eq!(p.chat_room_declarations("lobby"), None);
+	assert!(
+		p.chat_rooms().is_empty(),
+		"the room list would still show a room that the product deleted"
+	);
+}
+
+// A room whose messages move between the host and the product starts empty
+// on its new side: the stored messages would show next to pages that the
+// product answers, and a preview set while the product kept the messages can
+// show the user in a room that the host stores.
+#[test]
+fn a_change_of_product_source_drops_what_the_room_holds() {
+	let p = MockPlatform::new();
+	let product = mock_product();
+	let create = |room_id: &str, config: latest::ChatRoomConfig| {
+		block_on(p.create_chat_room(
+			&product,
+			room_id.to_string(),
+			latest::HostChatCreateRoomRequest { config, ..mock_room_request(room_id) },
+		))
+		.expect("room registration succeeds")
+	};
+	let feed = |room_id: &str| {
+		block_on(p.update_chat_feed(
+			&product,
+			latest::HostChatUpdateFeedRequest {
+				room_id: room_id.to_string(),
+				update: read_status("m1"),
+			},
+			true,
+		))
+		.expect("the mock applies the update")
+	};
+	let preview = |room_id: &str| {
+		block_on(p.set_chat_room_preview(
+			&product,
+			latest::HostChatSetRoomPreviewRequest {
+				room_id: room_id.to_string(),
+				preview: empty_preview(),
+			},
+		))
+		.expect("the mock keeps the preview")
+	};
+	let sourced = latest::ChatRoomConfig { product_source: true, ..Default::default() };
+	for room_id in ["lobby", "other"] {
+		create(room_id, latest::ChatRoomConfig::default());
+		post_text(&p, room_id, "hi").expect("the mock stores the message");
+		feed(room_id);
+		preview(room_id);
+	}
+
+	// Another configuration with the same source keeps what the room holds.
+	let details = latest::ChatRoomConfig { reaction_details: true, ..Default::default() };
+	assert_eq!(create("lobby", details), latest::ChatRoomRegistrationStatus::Exists);
+	assert_eq!(
+		p.chat_room_declarations("lobby").map(|room| (room.feed.len(), room.preview)),
+		Some((1, Some(empty_preview())))
+	);
+
+	assert_eq!(create("lobby", sourced.clone()), latest::ChatRoomRegistrationStatus::Exists);
+	assert_eq!(
+		p.chat_room_declarations("lobby"),
+		Some(ChatRoomDeclarations { config: Some(sourced), ..Default::default() })
+	);
+	let posted = p.posted_chat_messages();
+	let posted_rooms: Vec<&str> = posted.iter().map(|message| message.room_id.as_str()).collect();
+	assert_eq!(posted_rooms, ["other"]);
+	assert_eq!(
+		p.chat_room_declarations("other").map(|room| (room.feed.len(), room.preview)),
+		Some((1, Some(empty_preview())))
+	);
+
+	// The room starts empty again when the host takes the messages back.
+	feed("lobby");
+	preview("lobby");
+	let stored = latest::ChatRoomConfig::default();
+	assert_eq!(create("lobby", stored.clone()), latest::ChatRoomRegistrationStatus::Exists);
+	assert_eq!(
+		p.chat_room_declarations("lobby"),
+		Some(ChatRoomDeclarations { config: Some(stored), ..Default::default() })
+	);
+}
+
+// A call that reaches the mock after the room is gone, as one sent while the
+// delete was on its way, leaves nothing behind for a deleted room.
+#[test]
+fn a_deleted_room_keeps_no_declarations() {
+	let p = MockPlatform::new();
+	let product = mock_product();
+	create_room(&p, "lobby");
+	block_on(p.delete_chat_room(
+		&product,
+		latest::HostChatDeleteRoomRequest { room_id: "lobby".to_string() },
+	))
+	.expect("the mock deletes the room");
+
+	block_on(p.set_chat_room_preview(
+		&product,
+		latest::HostChatSetRoomPreviewRequest {
+			room_id: "lobby".to_string(),
+			preview: empty_preview(),
+		},
+	))
+	.expect("the mock accepts a late preview");
+	block_on(p.update_chat_feed(
+		&product,
+		latest::HostChatUpdateFeedRequest {
+			room_id: "lobby".to_string(),
+			update: read_status("m1"),
+		},
+		true,
+	))
+	.expect("the mock accepts a late update");
+
+	assert_eq!(p.chat_room_declarations("lobby"), None);
 }

@@ -89,8 +89,11 @@ fn an_import_registers_one_waiting_move_per_key_into_fresh_keys_of_the_purse() {
 	assert_eq!(sources, expected_sources);
 	assert_eq!(destinations.len(), 2);
 	for params in &params {
-		let expected =
-			TransferParams { signer: TransferSigner::Imported, submitted_attempt: None, ..*params };
+		let expected = TransferParams {
+			signer: TransferSigner::Imported,
+			source_revision: SourceRevision::Unknown,
+			..*params
+		};
 		assert_eq!(*params, expected);
 		let owner = block_on(importer.ledger.purse_of(params.destination)).unwrap();
 		assert_eq!(owner, Some(INTO));
@@ -107,12 +110,12 @@ fn a_repeated_import_is_refused_and_registers_nothing_new() {
 
 	let repeated = block_on(importer.ledger.start_imports(import_request(operation(1), INTO, 1)));
 
-	assert!(matches!(
+	std::assert_matches!(
 		repeated,
 		Err(StartImportError::Registration(RegistrationError::Hook(
 			StartOperationError::OperationExists
 		)))
-	));
+	);
 	let moves = block_on(importer.ledger.observe_operation(&operation(1)).next()).unwrap();
 	assert_eq!(moves.unwrap().len(), 1);
 }
@@ -128,12 +131,12 @@ fn an_import_of_a_key_another_import_moves_is_refused_before_storing_secrets() {
 		block_on(importer.ledger.start_imports(import_request(operation(2), INTO, 2)));
 
 	let moved = imported_test_key(0).key();
-	assert!(matches!(
+	std::assert_matches!(
 		overlapping,
 		Err(StartImportError::Registration(RegistrationError::Hook(
 			StartOperationError::ItemUnavailable(key)
 		))) if key == moved
-	));
+	);
 	let unmoved = block_on(importer.imported.secret_of(&imported_test_key(1).key())).unwrap();
 	assert!(unmoved.is_none());
 }
@@ -147,13 +150,13 @@ fn an_import_into_an_unknown_purse_is_refused() {
 	let refused =
 		block_on(importer.ledger.start_imports(import_request(operation(1), PurseId(7), 1)));
 
-	assert!(matches!(
+	std::assert_matches!(
 		refused,
 		Err(StartImportError::Registration(RegistrationError::Hook(
 			StartOperationError::Allocate(AllocateItemsError::UnknownPurse(UnknownPurse(PurseId(
 				7
 			))))
 		)))
-	));
+	);
 	assert_eq!(stored_params(&importer), vec![]);
 }

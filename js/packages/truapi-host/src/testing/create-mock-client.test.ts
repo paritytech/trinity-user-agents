@@ -2,9 +2,13 @@
 // mock host, over a real MessagePort, with the result observable on the mock.
 import { describe, expect, it } from "bun:test";
 
-import type { RemotePreimageLookupSubscribeItem } from "@parity/truapi";
+import {
+  asProductId,
+  type RemotePreimageLookupSubscribeItem,
+} from "@parity/truapi";
 
-import { createMockClient } from "./create-mock-client.js";
+import { mockTestStack } from "../web/create-mock-host.js";
+import { createMockClient, type MockClient } from "./create-mock-client.js";
 import { wasmIsBuilt } from "./require-wasm.js";
 
 /** `0x`-prefixed lowercase hex, the shape the generated client takes. */
@@ -155,6 +159,132 @@ suite("createMockClient", () => {
       expect(host.getPermissionLog()).toHaveLength(2);
     } finally {
       dispose();
+    }
+  });
+
+  it("runs a product named under dot as the test stack's own", async () => {
+    // The test stack is on `paseo`, where the name `tx-demo.dot` is the
+    // product `tx-demo.paseo`. The core opens only that id, so a client that
+    // passed the name on as written would not start.
+    const { client, dispose } = await createMockClient({
+      runtimeConfig: { productId: asProductId("tx-demo.dot") },
+    });
+    try {
+      const context = await client.system.getProductContext();
+      expect(context._unsafeUnwrap().productId).toBe("tx-demo.paseo");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("refuses a product the test stack does not serve", async () => {
+    await expect(
+      createMockClient({
+        runtimeConfig: { productId: asProductId("tx-demo.testnet") },
+      }),
+    ).rejects.toThrow(
+      "the paseo stack serves no product under the id tx-demo.testnet",
+    );
+  });
+
+  it("passes HOP media to the host only from a node the test stack lists", async () => {
+    // A host connects to the node of a HOP file to read it, so the core takes
+    // media only from a node the stack lists. A suite lists its node in the
+    // test stack, and the default stack lists none. Chat is served only to a
+    // Worker with a session, so both products run as one.
+    const listedNode = "wss://hop.test.invalid";
+    const withMedia = (node: string) =>
+      ({
+        tag: "New",
+        value: {
+          messageId: "m1",
+          origin: { participantId: "contact" },
+          timestamp: 1_700_000_000_000n,
+          body: {
+            tag: "RichText",
+            value: {
+              text: undefined,
+              media: [
+                {
+                  tag: "Image",
+                  value: {
+                    resource: {
+                      tag: "Hop",
+                      value: {
+                        identifier: `0x${"07".repeat(32)}`,
+                        ticket: `0x${"08".repeat(32)}`,
+                        node,
+                        size: 3n,
+                      },
+                    },
+                    meta: {
+                      mimeType: "image/png",
+                      sizeBytes: 3n,
+                      width: 4,
+                      height: 5,
+                      placeholder: undefined,
+                      alt: undefined,
+                      durationMs: undefined,
+                    },
+                  },
+                },
+              ],
+            },
+          },
+          status: "Sent",
+          reply: undefined,
+          editedAt: undefined,
+          reactions: [],
+          request: false,
+        },
+      }) as const;
+    const refused = {
+      tag: "MalformedFrame",
+      value: { reason: "media must name a HOP node of the stack" },
+    };
+    const listing = await createMockClient({
+      runtimeConfig: {
+        testStack: { ...mockTestStack(), hopNodes: [listedNode] },
+      },
+      executionKind: "Worker",
+    });
+    const bare = await createMockClient({ executionKind: "Worker" });
+    try {
+      const room = async ({ client }: MockClient) => {
+        const created = await client.chat.createRoom({
+          roomIdSource: "media",
+          name: "Media",
+          config: { productSource: true, reactionDetails: false },
+        });
+        return created._unsafeUnwrap().roomId;
+      };
+      const roomId = await room(listing);
+      const send = (node: string) =>
+        listing.client.chat.updateFeed({ roomId, update: withMedia(node) });
+
+      expect(
+        (await send("wss://other.test.invalid"))._unsafeUnwrapErr(),
+      ).toEqual(refused);
+      (await send(listedNode))._unsafeUnwrap();
+      expect(listing.host.chatRoomDeclarations(roomId)?.feed).toEqual([
+        { update: withMedia(listedNode), persist: false },
+      ]);
+
+      const bareRoomId = await room(bare);
+      expect(
+        (
+          await bare.client.chat.updateFeed({
+            roomId: bareRoomId,
+            update: withMedia(listedNode),
+          })
+        )._unsafeUnwrapErr(),
+      ).toEqual(refused);
+      expect(bare.host.chatRoomDeclarations(bareRoomId)?.feed ?? []).toEqual(
+        [],
+      );
+    } finally {
+      listing.dispose();
+      bare.dispose();
     }
   });
 });

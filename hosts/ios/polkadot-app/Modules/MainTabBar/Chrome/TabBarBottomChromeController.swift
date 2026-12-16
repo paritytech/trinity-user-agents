@@ -30,6 +30,8 @@ final class TabBarBottomChromeController: UIViewController {
     var centerPanelContent: UIViewController?
     /// The first settled layout places the bar. Animating it would spring the bar in from its unplaced frame at launch.
     private var hasPerformedInitialLayout = false
+    /// Set while `apply(_:)` runs, so the state it commits does not fire `onDockletStateCommitted`.
+    private var isApplyingContext = false
     /// The last keyboard frame in screen coordinates, kept so the lift can be re-derived when the scan panel changes.
     var keyboardFrame: CGRect?
 
@@ -45,6 +47,8 @@ final class TabBarBottomChromeController: UIViewController {
                     self?.edgeGlowView.setProgress(progress)
                 case .fadeOut:
                     self?.edgeGlowView.fadeOut()
+                case let .fadeIn(duration):
+                    self?.edgeGlowView.fadeIn(duration: duration)
                 }
             },
             grabZone: { [weak self] zone in
@@ -60,6 +64,9 @@ final class TabBarBottomChromeController: UIViewController {
                     self?.tipController.dockletTuckEnded()
                 }
                 self?.applyAccessibility(for: state)
+                if self?.isApplyingContext == false {
+                    self?.onDockletStateCommitted?()
+                }
             },
             contentFade: { [weak self] target in
                 // Some targets are emitted inside UIKit's update cycle (layout, transition coordinator). An
@@ -146,23 +153,14 @@ final class TabBarBottomChromeController: UIViewController {
     /// recompute when that changes.
     var onBottomClearanceInvalidated: (() -> Void)?
 
+    /// Fires for each Docklet state committed outside navigation, such as a drag release, a tap on a tucked Docklet,
+    /// an auto-hide tuck or a panel opening it. A context applied through `apply(_:)` does not fire it, because the
+    /// host lays out for that context itself.
+    var onDockletStateCommitted: (() -> Void)?
+
     /// The chain-status strip is installed by `MainTabBarViewController`, not by the chrome,
     /// so its tip anchor is handed down rather than reached for.
     var statusStripAnchorProvider: (() -> (any UIPopoverPresentationControllerSourceItem)?)?
-
-    /// Height the bar occupies at the bottom edge once it has settled. Folding and panel
-    /// animations move the chrome without changing it, so the host can lay out against it.
-    var restingBarHeight: CGFloat {
-        guard foldController.isTabRoot else {
-            return view.safeAreaInsets.bottom
-        }
-        return DSTabBarStyle.restingHeight(bottomSafeAreaInset: view.safeAreaInsets.bottom)
-    }
-
-    /// The part of `restingBarHeight` the safe area does not already cover.
-    var restingBottomClearance: CGFloat {
-        max(0, restingBarHeight - view.safeAreaInsets.bottom)
-    }
 
     deinit {
         MainActor.assumeIsolated {
@@ -248,11 +246,19 @@ final class TabBarBottomChromeController: UIViewController {
         rebuildItems()
     }
 
+    func setAlwaysShown(_ isOn: Bool) {
+        foldController.setAlwaysShown(isOn)
+    }
+
     #if !FEATURE_PRODUCTS
         func setChainStatus(_ rows: [ChainConnectionStatusViewModel]) {
             barModel.chainStatusRows = rows
         }
     #endif
+
+    func setSettingsAttention(_ isVisible: Bool) {
+        barModel.showsSettingsAttention = isVisible
+    }
 
     func setSPATabs(_ chips: [TabBarShelfChip], selected: UUID?) {
         if spaTabCount != chips.count {
@@ -318,18 +324,20 @@ final class TabBarBottomChromeController: UIViewController {
     }
 
     func apply(_ context: TabBarChromeContext) {
+        isApplyingContext = true
+        defer { isApplyingContext = false }
         foldController.update(context: context)
         foldController.refresh()
         tipController.setBarShown(foldController.state == .shown)
     }
 
-    /// Resolves the visibility state a context would settle on, without committing it — used to
-    /// drive the offset alongside an interactive navigation transition.
+    /// Resolves the visibility state a context would settle on, without committing it, used to
+    /// drive the offset alongside a navigation transition.
     func resolvedState(for context: TabBarChromeContext) -> TabBarVisibilityState {
         foldController.resolvedState(for: context)
     }
 
-    /// Moves the chrome toward `state` in sync with an interactive transition. Unlike `apply(state:)`
+    /// Moves the chrome toward `state` in sync with a navigation transition. Unlike `apply(state:)`
     /// it runs no animator of its own, so the caller's transition coordinator owns the timing.
     func setInteractiveTarget(_ state: TabBarVisibilityState) {
         foldController.setInteractiveTarget(state)
@@ -420,37 +428,6 @@ extension TabBarBottomChromeController {
             setPanel(nil)
         }
         onCenterPanelDidChangeOpen?(isOpen)
-    }
-
-    /// The bar's host is a fixed size, so this sets the region of it that accepts touches: the bar row plus
-    /// the taller of the resting centre button's stand and the open panel's rise. The open panel is one value,
-    /// so the centre panel and the shelf never both contribute a rise.
-    func applyBarLiveHeight() {
-        let rise: CGFloat =
-            switch panelController.open {
-            case .content(.scan):
-                DSTabBarStyle.centerPanelRise(contentHeight: barModel.centerContentHeight)
-            case .shelf:
-                min(barModel.shelfContentHeight, barModel.availablePanelHeight)
-            case nil,
-                 .content:
-                0
-            }
-        chromeSurface
-            .setBarLiveHeight(
-                DSTabBarStyle.height + max(DSTabBarStyle.centerButtonRestingRise, rise) + barModel.keyboardLift
-            )
-    }
-
-    /// The room above the bar row down to the top safe area, which the chrome's own layout already measures,
-    /// less whatever the keyboard lifts the bar by. It caps both the shelf's growth and the centre panel's height.
-    func refreshAvailablePanelHeight() {
-        let availableHeight = max(0, chromeSurface.restingPanelHeight - barModel.keyboardLift)
-        guard availableHeight != barModel.availablePanelHeight else {
-            return
-        }
-        barModel.availablePanelHeight = availableHeight
-        applyBarLiveHeight()
     }
 
     func handleSlotTap(itemIndex: Int) {

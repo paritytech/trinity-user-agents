@@ -15,11 +15,13 @@ import io.paritytech.polkadotapp.common.utils.mapToSet
 import io.paritytech.polkadotapp.common.utils.runCancellableCatching
 import io.paritytech.polkadotapp.feature_account_api.data.repository.AccountRepository
 import io.paritytech.polkadotapp.feature_account_api.domain.model.MetaAccount
+import io.paritytech.polkadotapp.feature_chats_api.domain.ChatActiveTracker
 import io.paritytech.polkadotapp.feature_chats_api.domain.ChatPushId
 import io.paritytech.polkadotapp.feature_chats_api.domain.ContactChatSession
 import io.paritytech.polkadotapp.feature_chats_api.domain.ContactChatSessionManager
 import io.paritytech.polkadotapp.feature_chats_api.domain.isMultiDeviceChatSupported
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageId
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatVariant
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.Contact
 import io.paritytech.polkadotapp.feature_chats_api.domain.sessions.ContactChatSessionRefCounter
 import io.paritytech.polkadotapp.feature_chats_api.domain.sessions.withSessionsEnabled
@@ -33,6 +35,8 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.compaction.ChatMessag
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ContactWithDevicePresence
 import io.paritytech.polkadotapp.feature_chats_impl.domain.notifications.ChatPushNotificationsSender
 import io.paritytech.polkadotapp.feature_chats_impl.domain.notifications.PushSubscriptionSynchronizer
+import io.paritytech.polkadotapp.feature_chats_impl.domain.seen.KeepSingleSeenMessagePolicy
+import io.paritytech.polkadotapp.feature_chats_impl.domain.seen.SeenMessageProvider
 import io.paritytech.polkadotapp.feature_chats_impl.domain.sessions.signer.ContactChatSigners
 import io.paritytech.polkadotapp.feature_chats_impl.domain.usecase.SyncContactUsernameUseCase
 import io.paritytech.polkadotapp.feature_chats_impl.utils.ChatPushTokenUtils
@@ -41,15 +45,20 @@ import io.paritytech.polkadotapp.feature_statement_store_api.domain.Communicatio
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.StatementStoreMessageProver
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.models.IncomingRequestResponsePolicy
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.models.SessionAccount
+import io.paritytech.polkadotapp.feature_statement_store_api.domain.models.StatementStoreActivityReporting
 import io.paritytech.polkadotapp.tools_push_notifications_api.PushNotificationsHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
@@ -113,10 +122,14 @@ internal class RealContactChatSessionManager @Inject constructor(
     private val proverFactory: StatementStoreMessageProver.Factory,
     private val chatSigners: ContactChatSigners,
     private val chatAcceptanceRepository: ChatAcceptanceRepository,
+    private val seenMessageProvider: SeenMessageProvider,
+    private val keepSingleSeenMessagePolicy: KeepSingleSeenMessagePolicy,
+    private val transientMessageProcessor: TransientMessageProcessor,
+    private val chatActiveTracker: ChatActiveTracker,
     dispatchers: CoroutineDispatchers
 ) : ContactChatSessionManager, ContactChatSessionRestarter, CoroutineScope, ChatSessionCallbacks {
     companion object {
-        private val MAX_STATEMENT_SIZE = 100.kilobytes
+        private val MAX_STATEMENT_SIZE = 50.kilobytes
     }
 
     override val coroutineContext = dispatchers.io + SupervisorJob()
@@ -132,7 +145,10 @@ internal class RealContactChatSessionManager @Inject constructor(
         val localSessionAccount = SessionAccount.Local(localAccountId, null)
 
         SessionCreatorWithAccount(
-            creator = sessionCreatorFactory.create(account = account),
+            creator = sessionCreatorFactory.create(
+                account = account,
+                activityReporting = StatementStoreActivityReporting.Reported,
+            ),
             localSessionAccount = localSessionAccount
         )
     }
@@ -156,6 +172,7 @@ internal class RealContactChatSessionManager @Inject constructor(
         subscribeToEnabledContacts()
         subscribeToEstablishedChats()
         subscribeToTokenUpdates()
+        subscribeToOpenChatSeenMessages()
     }
 
     override suspend fun restartSession(accountId: AccountId) {
@@ -213,6 +230,23 @@ internal class RealContactChatSessionManager @Inject constructor(
                 }
             }
             .launchIn(this)
+    }
+
+    private fun subscribeToOpenChatSeenMessages() {
+        chatActiveTracker.subscribe()
+            .map { chatId -> (chatId?.chatVariant() as? ChatVariant.Contact)?.contactAccountId }
+            .distinctUntilChanged()
+            .flatMapLatest(::subscribeRunningSession)
+            .flatMapLatest { session -> session?.sendSeenMessages() ?: emptyFlow() }
+            .launchIn(this)
+    }
+
+    private fun subscribeRunningSession(contactAccountId: AccountId?): Flow<RealContactChatSession?> {
+        if (contactAccountId == null) return flowOf(null)
+
+        return sessionsFlow
+            .map { sessions -> sessions[contactAccountId]?.session }
+            .distinctUntilChanged()
     }
 
     private fun subscribeToEnabledContacts() {
@@ -285,6 +319,7 @@ internal class RealContactChatSessionManager @Inject constructor(
         val chatSession = RealContactChatSession(
             scope = scope,
             contact = contact,
+            localAccountId = sessionCreatorWithAccount.localSessionAccount.accountId,
             communicationSessions = communicationSessions,
             chatMessageRepository = chatMessageRepository,
             callbacks = this,
@@ -292,6 +327,8 @@ internal class RealContactChatSessionManager @Inject constructor(
             syncContactUsernameUseCase = syncContactUsernameUseCase,
             incomingChatMessageProcessor = incomingChatMessageProcessor,
             notificationPayloadEncoder = notificationPayloadEncoder,
+            seenMessageProvider = seenMessageProvider,
+            transientMessageProcessor = transientMessageProcessor,
         )
 
         syncIncomingPushId(chatSession, contact)
@@ -301,7 +338,10 @@ internal class RealContactChatSessionManager @Inject constructor(
 
     private fun createChatSessionCreator(contact: Contact): CommunicationSessionCreator {
         val chatProver = proverFactory.createLazyKeyPairProver { chatSigners.keypairFor(contact) }
-        return sessionCreatorFactory.create(prover = chatProver)
+        return sessionCreatorFactory.create(
+            prover = chatProver,
+            activityReporting = StatementStoreActivityReporting.Reported,
+        )
     }
 
     // Pending chats sign nothing until accepted, so an unanswered request never claims a chat slot.
@@ -395,6 +435,7 @@ internal class RealContactChatSessionManager @Inject constructor(
                     identityChatDomain = contact.sharedSecretDerivationDomain,
                     maxStatementSize = MAX_STATEMENT_SIZE,
                     compactor = chatMessageCompactor,
+                    replacementPolicy = keepSingleSeenMessagePolicy,
                 )
 
                 // Never signs an acceptance: ours go out as one-shot statements and incoming ones are not acknowledged.
@@ -420,6 +461,7 @@ internal class RealContactChatSessionManager @Inject constructor(
                     maxStatementSize = MAX_STATEMENT_SIZE,
                     compactor = chatMessageCompactor,
                     responsePolicy = ACCEPTANCES_UNACKNOWLEDGED,
+                    replacementPolicy = keepSingleSeenMessagePolicy,
                 )
                 CommunicationSessions.Pairwise(session)
             }

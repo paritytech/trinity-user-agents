@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What This Project Is
 
-An interactive explorer for the TrUAPI, the Host API surface exposed to products running inside the Polkadot Desktop Browser webview. It talks to a host over iframe `postMessage` frames or the `window.__HOST_API_PORT__` MessagePort used by native webviews and the local CLI browser bridge.
+An interactive explorer for the TrUAPI, the Host API surface exposed to products running inside the Polkadot Desktop Browser webview. It talks to a host over iframe `postMessage` frames or the `window.__HOST_API_TRANSPORT__` frame channel injected by native webviews and the local CLI browser bridge.
 
 For plain-browser development, run `truapi-host dev -- yarn dev` and open
 `http://localhost:3000`. The layout loads the CLI's development bridge from
@@ -42,7 +42,7 @@ an incomplete report, startup failure, and incomplete teardown do fail it.
 
 The Diagnosis screen emits a per-host markdown report via "Copy report". Aggregation into the cross-host matrix happens in the explorer (see [`../explorer/README.md`](../explorer/README.md#host-compatibility-matrix)). The playground itself owns the diagnosis run and the report format only.
 
-`predev` and `prebuild`/`prelint`/`pretypecheck` automatically run `scripts/bundle-rxjs-dts.mjs` (and, for `predev`, `scripts/write-dev-env.mjs`) so the Monaco editor always has up-to-date rxjs type definitions.
+`predev` runs `scripts/write-dev-env.mjs`.
 
 ## Architecture
 
@@ -101,20 +101,19 @@ A method without `exampleSource` shows a "Not supported" badge and disables the 
 
 ### Transport
 
-`transport.ts` auto-detects environment (iframe vs webview) and exposes singletons `getTransport()` and `getClient()`. The CLI's development-only blocking script creates a `MessageChannel`, bridges it to the loopback WebSocket, and installs one port as `window.__HOST_API_PORT__` before product code runs. The first call to `subscribeConnectionStatus()` triggers a generated `host_handshake` round-trip. The generated package owns both `TRUAPI_VERSION` and `TRUAPI_CODEC_VERSION`, so callers do not pass the codec version manually. Never create multiple transport or client instances.
+`transport.ts` auto-detects environment (iframe vs webview) and exposes singletons `getTransport()` and `getClient()`. The CLI's development-only blocking script sets the loopback WebSocket URL and runs the shared container, which installs `window.__HOST_API_TRANSPORT__` before product code runs. The first call to `subscribeConnectionStatus()` triggers a generated `host_handshake` round-trip. The generated package owns both `TRUAPI_VERSION` and `TRUAPI_CODEC_VERSION`, so callers do not pass the codec version manually. Never create multiple transport or client instances.
 
 The host accepts TCP frames only from a loopback peer. Browser WebSocket
 requests also need a loopback `Origin`; local non-browser clients may omit it.
 `yarn build` scans the exported `out/` tree and fails if the development bridge
 URL survived production compilation.
 
-In iframe mode the playground talks to its parent window via `postMessage` carrying SCALE-encoded `Uint8Array` frames. In webview mode it pulls a `MessagePort` from `window.__HOST_API_PORT__` (set by the native host) and uses `createMessagePortProvider`. The shared `@parity/truapi` transport also answers inbound `host_handshake_request` frames automatically by decoding the inbound versioned wrapper and encoding the matching `HostHandshakeResponse` variant, so V2 hosts receive V2 responses while V1 hosts remain decodable.
+In iframe mode the playground talks to its parent window via `postMessage` carrying SCALE-encoded `Uint8Array` frames. In webview mode it builds its client over `window.__HOST_API_TRANSPORT__` (set by the native host). The shared `@parity/truapi` transport also answers inbound `host_handshake_request` frames automatically by decoding the inbound versioned wrapper and encoding the matching `HostHandshakeResponse` variant, so V2 hosts receive V2 responses while V1 hosts remain decodable.
 
 ### Generated Artifacts
 
-The following directories are gitignored and produced by `./scripts/codegen.sh` plus the playground's `prebuild`/`predev`:
+The following directories are gitignored and produced by `./scripts/codegen.sh` plus the playground's `predev`:
 
-- `src/lib/codegen/rxjs-dts.ts` — every `.d.ts` under `node_modules/rxjs/dist/types/`, snapshot for Monaco.
 - `test/generated/examples/` — one file per method, lint-checked via `tsc -p tsconfig.examples.json`.
 - `public/cargo_doc/` — `yarn dev` only: symlinks the local `target/doc/truapi/...` under Next's static `public/` so cargo-doc links stay http-origin (Chrome blocks `file://` from `http://`).
 - `.env.development.local` — also dev-only, sets `NEXT_PUBLIC_CARGO_DOC_BASE=/cargo_doc`.

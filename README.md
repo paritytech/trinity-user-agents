@@ -16,7 +16,12 @@ TrUAPI (Triangle User-Agent Programming Interface) is the API surface that hosts
 - [TrUAPI reference](https://docs.polkadot.com/reference/apps/protocol/truapi/)
 - [Rust API reference](https://paritytech.github.io/trinity-user-agents/)
 - [Labels](docs/labels.md)
+- [Rust rules](docs/rust-design.md)
 - [Building the apps for development](docs/local-app-builds.md)
+- [Moving an e2e suite to the TrUAPI test host](docs/migration/test-host.md)
+- [Funding modality](docs/design/funding-modality.md)
+- [Building a funding provider](docs/guides/funding-provider.md)
+- [TrUAPI API design guidelines](docs/guides/api-design.md)
 
 <!-- TODO: Add hero screenshot of the playground showing methods + a live call/response. Capture with a screenshot tool, save to `assets/screenshots/playground.png`, then place it here. -->
 
@@ -36,7 +41,7 @@ The interactive playground lets you browse every method, edit request payloads, 
 curl -fsSL https://raw.githubusercontent.com/paritytech/trinity-user-agents/main/scripts/truapi-host-installer.sh | bash
 ```
 
-Prebuilt for macOS on Apple silicon and Linux on x86_64 and arm64. No Rust toolchain or checkout needed, and it keeps itself up to date. `/script` opens a persistent TypeScript project with the Product SDK quickstart, pinned published dependencies, and editor types. Use `/script --run` to rerun it or `/script --edit` to edit without running. Projects survive session cleanup. See the [`truapi-host-cli` guide](rust/crates/truapi-host-cli/README.md) for setup and existing project scripts. Release checks install and typecheck the default SDK template against the public registry.
+Prebuilt for macOS on Apple silicon and Linux on x86_64 and arm64. No Rust toolchain or checkout needed, and it keeps itself up to date. A workflow installs the same binaries with [`install-truapi-host`](rust/crates/truapi-host-cli/README.md#in-github-actions), pinned to a CLI release. `/script` opens a persistent TypeScript project with the Product SDK quickstart, pinned published dependencies, and editor types. Use `/script --run` to rerun it or `/script --edit` to edit without running. Projects survive session cleanup. See the [`truapi-host-cli` guide](rust/crates/truapi-host-cli/README.md) for setup and existing project scripts. Release checks install and typecheck the default SDK template against the public registry.
 
 `truapi-host signing-host --session <name>` opens an interactive session and
 restores or creates its signer. `/session <name>` switches to the saved account
@@ -98,8 +103,9 @@ Swift's `try ProductId("my-product.dot")` and Kotlin's
 `ProductId.fromName("my-product", "dot")`; both return `Result<ProductId>`
 so callers explicitly handle invalid input. Kotlin's `executable(kind)` and
 `owner()` methods expose their failures the same way. Both platforms
-own the resulting immutable values. Browser hosts can use their existing worker
-runtime's `parseProductId` method for the same validation and normalization.
+own the resulting immutable values. Browser hosts use their existing worker
+runtime's `parseProductId` method, which also answers the id the host's stack
+serves the name under and rejects a name it does not serve.
 Native callers use Rust for product names, executable ownership, and share-link parsing and formatting.
 Both native hosts use Rust's `ExecutableKind` for executable selection and
 its label mapping for manifest discriminators.
@@ -124,10 +130,17 @@ The [permission model](docs/rfcs/0002-permission-model.md) separates outbound do
 Android permission prompts belong to one request and close when it finishes or is cancelled,
 including cancellation while the app is backgrounded.
 
-The shared Rust core asks trusted products (`peopl`, `dim2` and `stash`,
-on every supported network) only for legacy-account signing other than
-watermarked raw bytes. All other operations it handles bypass permission prompts
-and recorded decisions. Device permissions still need the OS grant.
+The shared Rust core asks privileged products (`PrivilegedProduct`: `peopl`,
+`dim2` and `stash`, on every supported network) only for legacy-account
+signing other than watermarked raw bytes. All other operations it handles
+bypass permission prompts and recorded decisions. Device permissions still need
+the OS grant. A funding provider the host's funding configuration lists gets
+remote permissions alone without a prompt, for as long as it is listed.
+
+Native hosts read the privileged products from `privileged_products`, which
+lists each with what the host uses it for: the chat it places, the Pocket card
+it pins and the Collectibles slot it fills. `personhood_product_id` names the
+product a host derives the person keys and the identity account under.
 
 ## Repository layout
 
@@ -141,12 +154,14 @@ rust/crates/
   truapi-provider/       Network provider backends (WebSocket RPC or smoldot light-client) and chain-access traits
   truapi-verifiable/     Ring-VRF operations over `verifiable`; a lazily loaded WASM module in the browser
   trinity-stack/         Trinity stack descriptors: parse, verify, sign, links, reader state,
-                         refresh policy; conformance vectors and JSON Schema
+                         refresh policy, the known stacks' links; conformance vectors and
+                         JSON Schema
 js/packages/
   truapi/                  @parity/truapi TypeScript client
   truapi-host/            @parity/truapi-host: WASM-backed host runtime; entries `.`
                           (shared host types), `/web` (iframe + Web Worker),
-                          `/worker-runtime`, and the test host: `/testing`
+                          `/node` (worker thread), `/worker-runtime`, and the
+                          test host: `/testing`
                           (createMockHost), `/testing/playwright`,
                           `/testing/server`, `/testing/client`,
                           `/testing/dev-accounts`, `/testing/host-page`
@@ -156,7 +171,8 @@ js/packages/
                           reading with a store and publishing; `/reader` keeps stacks
                           current from build copies the `trinity-stack` CLI writes
 js/container/              TS lockdown container for the iOS host web view; bundles into
-                           ios/truapi-host/Sources/TrUAPIHost/Resources/truapi-container.js
+                           ios/truapi-host/Sources/TrUAPIHost/Resources/truapi-container.js;
+                           owns the host connection whose frame channel products encode over
 android/truapi-host/       Kotlin host adapter package over the truapi UniFFI core;
                            published to GitHub Packages as io.parity:truapi-host-android
                            (AAR with per-ABI cdylibs; see android/truapi-host/README.md)
@@ -165,10 +181,15 @@ ios/truapi-host/           Swift host adapter package over the truapi UniFFI cor
 ios/truapi-provider/       TrUAPIProvider Swift package: chain transport over UniFFI
 playground/                Interactive Next.js playground (truapi-playground dotNS label)
 hosts/ios/                 iOS host app; resolves the core from this tree
-hosts/android/             Android host app
+hosts/android/             Android host app; resolves the core from this tree
 hosts/dotli/               dotli host, vendored as a submodule
 hosts/imports.json         Source repository and imported revision per host
 e2e/host-playground/       host-playground suite run inside the native host apps; see its README
+e2e/native-ui/             Maestro flows through the native host apps' own screens; see its README
+stacks/                    Generated link and signed descriptor of each signed known Trinity stack, which
+                           host builds bundle, and in light-specs/ the light specs truapi-host ships for
+                           its built-ins; scripts/update-stacks.sh writes them from the crate's list.
+                           Also Parity's host build configs (*.build.json), each naming one of those stacks
 docs/                      Design docs, RFCs, feature proposals
 scripts/codegen.sh         Regenerate the TS client from the Rust source
 scripts/refresh-host-import.sh
@@ -212,9 +233,8 @@ dependency. The UniFFI bindings and the container bundle are gitignored build
 outputs; `scripts/rebuild.sh` regenerates them along with the xcframework
 (`make xcframework` + `make uniffi`); see
 [`ios/truapi-host/README.md`](ios/truapi-host/README.md).
-The container publishes the shared client and a temporary MessagePort adapter for
-older SDKs. The adapter's removal is tracked in [#881](https://github.com/paritytech/trinity-user-agents/issues/881);
-CLI and iframe MessagePort transports remain supported.
+The container publishes `window.__HOST_API_TRANSPORT__`, a frame channel over its
+host connection. Each product's SDK builds its own client over it.
 The [container permission boundary](js/container/README.md) documents the protected
 operations and the built-ins that remain mutable for product compatibility.
 Native bindings expose the canonical Rust domain and protocol value types;
@@ -222,15 +242,16 @@ native-only adapter types are limited to lifecycle and callback behavior.
 The core requests product worker transitions through `requestWorkerTransition`
 (`request_worker_transition` in Rust). `Start` requires the worker to run;
 `Stop` permits it to stop when no references remain.
-On iOS, a wallet host that manages its own statement-store SSO session can call
-`handleSsoRequest` (routes one decrypted remote message through the core,
-returning a typed outcome: response bytes to post back, a disconnect marker, or
-ignored; a `Cancel` returns at once, so the wallet passes it on without queueing
-it behind the request it withdraws) and `prepareDisconnectRequest` (builds the SCALE-encoded wire message
-for a wallet-initiated disconnect) on `TrUAPIHostRuntime`. Response posting and
-session-record cleanup remain on the wallet side.
+A native wallet that runs its own SSO transport opens one SSO service per peer with `openSsoService` and passes it each incoming message; `prepareDisconnectRequest` builds a wallet-initiated disconnect. The core binds each service to the wallet activation that authenticated the peer. The [iOS SDK guide](ios/truapi-host/README.md#sso-session-handling) and the [Android SDK guide](android/truapi-host/README.md#sso-session-handling) give the call sequence.
 See the core's [inter-host SSO design](rust/crates/truapi/RUNTIME.md#inter-host-sso)
 for typed handlers, canonical resource types, and consent bound to the signing session.
+
+Rust embedders use `HostRuntime<PairingHost>` with a paired wallet or `HostRuntime<SigningHost>` with a local wallet. Product connections use the host’s accounts and session with either the default platform adapters or adapters supplied for a native execution. Both roles accept optional chat and contacts adapters through `with_platforms`. The shared runtime installs platform adapters, tracks product workers and loads images.
+
+`HostAccounts` serves every product account operation on both host roles: it checks access, confirms signing and allocation requests with the user, keeps grants in its `HostGrantStore` for one wallet activation or across sessions for the same pairing, and signs with delegated keys. Wallet work sits behind an `AccountHolder`: `WalletAccountHolder` on a signing host, or `RemoteAccountHolder` on a paired host, which sends wallet operations to the phone; the phone confirms signing, transaction, VRF and allocation requests again. `RemoteAccountHolder` derives entropy and contact handles from the paired session itself and refuses exact statement proofs, which a paired host signs only with a kept AutoSigning key. One `ProductConsent` per runtime holds account-access decisions and runs their prompts. `PairingHost` and `SigningHost` build these parts for their role. `SigningHost` owns login, logout and the wallet lifecycle; on a paired host `SsoRequestService` owns login and the paired session, and `PairingHost` owns logout; see [runtime ownership and lifecycle](rust/crates/truapi/RUNTIME.md#the-two-roles).
+
+Each product connection is served by a `ProductRuntimeHost`, which combines `HostAccounts`, a `HostSession` (`SigningHost` or `SsoRequestService`) for login, disconnect and identity lookup, and a per-product `ProductConnection` for adapters, permissions and action streams.
+
 SSO session, responder identity and handshake payload structs zeroize their fields on drop; debug output redacts their secret fields.
 Product and SSO signing share canonical payloads and the one-byte `OptionBool`
 encoding for `with_signed_transaction`.
@@ -245,6 +266,8 @@ a single package with tree-shakeable subpath entries:
   leave the device, on its own entry so reading telemetry policy pulls in no host runtime.
 - `@parity/truapi-host/web` wires the WASM provider into a browser host: the iframe
   MessageChannel handshake (`createIframeHost`) plus `createWebWorkerProvider`.
+- `@parity/truapi-host/node` runs the same pairing host in a Node process, with the core in
+  a `node:worker_threads` thread (`createNodePairingHostRuntime`, `createHeadlessHostCallbacks`).
 - `@parity/truapi-host/worker-runtime` is the Web Worker entrypoint so the WASM core can
   run off the page main thread.
 
@@ -270,8 +293,17 @@ Statement submissions and allowance operations reuse the core's People-chain RPC
 client. Statement subscriptions each open their own connection.
 
 A host that serves chain traffic itself embeds the `truapi-provider` crate: an
-embedded smoldot light client plus a bundled chain-spec catalog, addressed by
-genesis hash, so the host ships no chain specs and never refreshes them. The light
+embedded smoldot light client addressed by genesis hash. A provider built for a
+Trinity stack runs the chains of the stack's descriptor: the provider lists
+where each chain's `lightSpec` is published, the host fetches it and hands the
+bytes over, and the provider checks them
+against the descriptor's `sha256` and the chain's genesis hash, wires each
+parachain to the relay and runs the statement-store protocol where the
+descriptor sets `statementStore`. A chain is unknown until the host adds its
+spec, and a parachain also until the relay's is added; the chains that have
+what they need run meanwhile. The crate also bundles
+a chain-spec catalog for `paseo-next-v2` and `previewnet`, which a stack's
+provider never consults. The light
 client holds at most 32 connections at once and refuses a `connect` past that, so a
 consumer that leaks them fails instead of growing; closing one hands its slot back.
 The limit covers only light-client connections; connections to a remote node are
@@ -279,13 +311,40 @@ not capped. Only a provider built with `catalog()` resolves a genesis nobody
 registered from the catalog, so one for remote nodes never starts the light client
 for a chain its host did not name. Built with `keep_chains_running()`, a provider keeps each light-client chain
 running after its last connection closes. A light-client connection holds its requests until the chain first
-syncs and then forwards them in order; chain-spec queries, statement-store and
-Bitswap calls, and the `lifecycle_unstable_*` subscription that reports the sync are forwarded at
-once.
+syncs and then forwards them in order; chain-spec queries, statement subscriptions,
+Bitswap calls, the `lifecycle_unstable_*` subscription that reports the sync, and the
+`sudo_unstable_*` calls answered from the client's own state are forwarded at once.
+`statement_submit` is held like any other request, because its allowance is
+read from the chain. Before it broadcasts, the light provider reads
+`:statement_allowance:` plus the proof signer's account id at a verified best
+People-chain head, so a newly granted allowance need not wait for finality.
+Locally invalid encodings, expiry, encoded size and absent proofs are answered
+by smoldot before this read. Missing or depleted capacity returns
+`{"status":"rejected","reason":"noAllowance"}`; data exceeding the allowance returns
+`dataTooLarge`. Both are failures, so the core neither caches nor acknowledges the
+statement. Products can use their existing allocation-and-retry handling.
+A check starts once the chain has synced. If the best head or its storage proof
+cannot then be read within 15 seconds (including malformed responses),
+the result is `{"status":"unknown","reason":"allowanceUnavailable"}`. The core
+surfaces it in the existing statement-submit error and classifies it as unsent:
+SSO request and responder retries keep their existing bounds, the SSO
+`Disconnected` and `Cancel` statements read the answer and are sent again on the
+same bounds, and products can retry later without requesting another allocation.
+Nothing is broadcast in either failure case. A private request smoldot refuses
+is answered as an error under the id the consumer sent with its submission.
+A usable allowance permits smoldot to broadcast, and the provider adds
+`"retention":"unverified"` to smoldot's `new` or `known` result. This verifies
+capacity, not remote retention or delivery: peer-local priority, occupancy and
+subsequent allowance changes can still prevent retention. A remote node's result
+carries no such field, so the core answers `statementStore.submit` version 2 with
+`Stored` for a node's acceptance and `Broadcast` for the light client's, and a
+version 1 caller gets an empty success for both.
+The remote-node RPC backend and statement subscriptions are unchanged.
 On native targets every `wss` connection, to a remote node or a light-client bootnode, checks the
 certificate against the webpki roots compiled into the crate, not the operating system's store.
-Every artifact exposes the sync progress of a running chain (phase, peer count,
-stall verdict) as a watch.
+Every artifact exposes the sync progress of a running chain (its phase, its peers on
+each protocol and a stall verdict) as a watch, and the counters and gauges smoldot keeps
+for it as a read.
 The crate
 compiles to one binary artifact per platform, each exposing the same
 `ChainProvider` contract, so a consumer needs neither a Rust toolchain nor a
@@ -305,7 +364,13 @@ every artifact resumes from stored finalized state instead, including the relay 
 parachain syncs through. The provider owns when a blob is read and written; the
 host owns where the bytes live. The crate stores nothing itself: a host implements
 `StorageClient` over storage it already owns, on web and native alike, so it keeps
-control of quota and of whether the bytes are backed up or encrypted.
+control of quota and of whether the bytes are backed up or encrypted. A blob is
+stored per stack and genesis hash, because a fork shares its source's genesis
+hashes, so a store shared by two stacks must key on the stack as well. A
+stack's provider starts each blob with a line naming the stack and its
+`generation` and reads back only its own, so a stack that restarted its chains
+starts fresh. The provider never deletes a blob: the host deletes those of a
+stack or chain it no longer runs.
 
 ### Building extrinsics
 
@@ -329,7 +394,7 @@ runtime's type by name.
 ### Contract calls
 
 `chain::EvmContractCaller` reads pallet-revive contracts and prepares writes.
-`read` returns ABI data through a `RuntimeApiCaller` transport. For writes,
+`RuntimeApiCaller` transports support individual and batched reads of ABI data. For writes,
 `dry_run` simulates as the signer and returns a prepared transaction;
 `execute_until_finalized` submits it and waits for successful finalized dispatch.
 
@@ -337,6 +402,18 @@ runtime's type by name.
 let transaction = contracts.dry_run(&signer, &contract, &input).await?;
 transaction.execute_until_finalized().await?;
 ```
+
+### Calls products hand over
+
+`truapi.signing.createAndSubmitTransaction` takes a SCALE-encoded call for one
+of the caller's accounts. The core decodes it with
+`chain::DecodedCall` against the chain's metadata and asks the user through a
+`Content` review, which carries everything the prompt shows: the asking product
+with the name and icon its manifest gives it, the account that signs, the call's
+pallet and function, and the whole call as text. Hosts show it as given. A call
+with the caller's own account needs no prompt. An approved call becomes one of
+the product's durable transactions, described below. Only native signing hosts
+serve it.
 
 ### Durable transactions
 
@@ -347,14 +424,55 @@ them once the rows commit, watches each one, and decides whatever it no longer
 watches from the chain. Signed bytes are never stored, so a transaction left
 live by a previous process is decided by recovery rather than sent again.
 
-A domain can also schedule a transaction before it can be signed. A submission
-policy the domain registers builds it later, and builds it again when a proven
-failure is one it accepts to retry; a presigned transaction may name such a
-policy too.
+Each domain registers the chain it lives on, its completion oracle and one
+submission policy. A domain can also defer a transaction before it can be
+signed. Its policy builds it later, and builds it again when a proven failure
+is one it accepts to retry; a presigned transaction may carry a plan for that
+policy too. A deferred transaction can wait for others on the same chain: it is
+built once each has taken effect at a best block, and fails with one marked to
+cascade.
 
 The host keeps recovery alive. `durableWorkChanged(pending: true)` asks it to
 run a background task that awaits `runDurableRecovery()`, which returns once
 nothing is live: a WorkManager worker on Android, a `BGProcessingTask` on iOS.
+Transactions of a domain or policy the core did not register on this start
+are left as they are and do not count as live, so they resume once it is
+registered again.
+
+### PGAS claims
+
+Native signing hosts register a PGAS claim domain with the durable engine,
+for NFT transfers to depend on. `PgasClaims::claim` registers a deferred claim
+of one slot into a destination account. A destination has at most one claim
+waiting to be built or to reach a block, and a second claim into it is refused
+with the id of the active one. A claim is built from the signed-in session,
+which a signing host keeps for one account, and waits while nobody is signed
+in. A refused or expired attempt is built again in a fresh slot, up to five
+attempts, and no attempt is built later than ten minutes after registration.
+The engine decides a claim by finding its extrinsic in a block, because
+`Pgas.ClaimedGasAliases` records only the person's alias for a day and slot,
+whichever claim of that slot landed. NFT transfers that must be paid
+register their claims; a `SmartContractAllowance` request claims PGAS
+directly, without the durable ledger.
+
+### Products' durable transactions
+
+Native signing hosts serve the five `Signing` calls of the
+[durable transactions RFC](https://github.com/paritytech/trinity-user-agents/pull/2507) through
+`product_transactions`, with a product domain on Asset Hub and one on People.
+`createAndSubmitTransaction` registers a call the user confirmed, and the
+domain's policy builds, signs and broadcasts every attempt with the product
+account's key. It retries the failures the product's retry rules name, never a
+`DispatchFailed` one. It gives up as `Abandoned` once the retries or the
+deadline run out, once the origin's account differs from the one it had at
+registration, or once the call no longer decodes. A call waits while nobody is
+signed in. `submitTransaction` registers a
+mortal transaction the product signed, which the engine tracks and never
+rebuilds. Each transaction carries the product's group and key, which
+`product_durable_tx` holds over the ledger. A product reads only its own groups
+through `queryGroup`, `observeGroup` and `listGroups`. A product has at most 16
+live transactions and names each one once. Pairing hosts and the browser answer
+`Unsupported`.
 
 ### NFT purses
 
@@ -372,9 +490,20 @@ or handoff spends. The same grant covers both.
 
 `rebalancePurse` and `transferItem` register an operation under an idempotency
 key the product chooses and return; `observeOperationStatus` follows it by that
-key until it is `Cleared` or `Incomplete`. Each transfer is a scheduled durable
-transaction: a fee-less `Scarcity::transfer` signed by the item key when it is
-submitted, and proven landed when its instance is at the destination. What
+key until it is `Cleared` or `Incomplete`. Each transfer is a deferred durable
+transaction signed by the item key when it is submitted, and proven landed
+when its instance is at the destination one revision on. Scarcity gives an NFT
+a budget of fee-less moves (`Scarcity::MaximumMoves`); the tracker records the
+moves each held NFT used, and registration decides from them whether a move is
+a fee-less `Scarcity::transfer` or a paid `Scarcity::transfer_by_holder`. A
+move is paid once its NFT has no fee-less move left, and a refund's move once
+the NFT would reach the cheque key with none left, so the sender can still
+reclaim it. A paid move first registers a PGAS claim into its item key and
+waits for it as a dependency; the runtime takes the fee from that PGAS, and
+the move gives up when the claim fails. A paid move is not held back by a
+lock a failed fee-less move left on its key, since it clears the lock, and an
+attempt that failed at dispatch, which already paid its fee, is not rebuilt.
+What
 each transfer spends is recorded in `nft_consumption`, whether the key is one
 of ours or a cheque key, and a key a live transfer spends cannot be spent by
 another. A failed transfer frees its item again. Transferring items out of Root's or another product's
@@ -387,8 +516,15 @@ and the core database records only the public key, its purse and its creator.
 `createCheque` hands items to a receive key or a static X25519 key: it seals
 the 64-byte sr25519 secret of each item to that key with an ephemeral X25519
 key, HKDF-SHA256 and ChaCha20-Poly1305, and records the items as handed off
-under the cheque id, so they are spent from then on. A second cheque with the
-same id from the same product answers `OperationExists`.
+under the cheque id, so they are spent from then on. In the same write, the
+core database keeps the cheque as returned, with its source purse, destination
+and creation time, in `nft_cheque`. A second cheque with the same id from the
+same product answers `OperationExists`, and `listCheques` returns every cheque
+the calling product created since the core started keeping them, oldest first,
+so a product that lost one can deliver the same bytes again or revoke it. The
+recipient deposits a cheque with one fee-less move per item, so a cheque over
+items with no fee-less move left answers `ItemsMovesExhausted`, naming them,
+before the user is asked to confirm; the product rebalances them first.
 
 `deposit` opens a received cheque and registers one move per item into fresh
 keys of the purse the product names, under the cheque id, and returns;
@@ -435,13 +571,28 @@ again while the store holds them, and a dropped connection ends them with
 them. Underneath, `StatementStoreApi` watches any topic filter as its stored
 backlog in one batch, then each live page.
 
+After a reinstall the core recovers what the purses held. It reads the
+installations the seed registered in the `AccountDataStore` contract, at the
+address the stack names under `contracts.accountDataStore`, and decrypts each
+record with a key derived from the seed's `//datastore` account. It walks the
+purse ids once across every earlier installation, since all of them share one
+sequence of ids: the main purse, then ids from 0 until 10 purses in a row are
+empty under all of them. In each purse it reads item keys from index 0 until
+more than 1000 in a row hold nothing. Keys that hold an NFT go back under their
+purse and installation, and a purse with no record is recreated, owned by Root
+and named `Recovered purse <id>`. Recovery runs while a session is active, all
+at one finalized block, and retries after a failure. `createPurse` waits while
+any registered installation is unfinished, including one registered after an
+earlier run, so a new purse never takes an id an earlier purse comes back at.
+A stack without the contract leaves recovery off.
+
 A host without a core database, such as the browser core, answers
 `Unsupported` to the served calls.
 
 ### Images
 
-Native hosts draw images with `loadImage(reference)`, the Bulletin part of the
-[image loader RFC](https://github.com/paritytech/trinity-user-agents/pull/1800).
+Native hosts draw images with `loadImage(reference)`, as described in the
+[image loader RFC](docs/rfcs/image-loader.md).
 A reference is a Bulletin CID, with the format its source declares if it
 declares one. The core reads the blob with `bitswap_v1_get` over its own
 Bulletin connection, the call the CLI host's preimage lookup also makes, and
@@ -451,7 +602,55 @@ rejects bytes in a format other than the declared one. A load asks again every
 6 seconds while Bulletin does not hold the blob, and a second after a failed
 request, such as a light client's before its first Bitswap peer connects, for
 up to 30 seconds in all. The content key it returns is the CID, for keying a
-host's disk cache. The browser core does not expose it.
+host's disk cache. JavaScript bindings are deferred.
+
+`observe_public_profile(username, options)` streams
+[dotNS profile metadata](docs/rfcs/core-resolved-public-profiles.md#the-host-calls).
+Native hosts emit cached metadata, then refresh missing or expired records
+(one-hour TTL). Required options: `force_fresh` bypasses the TTL; `skip_stale`
+suppresses expired cached values (false in app callers). Streams emit up to two
+distinct profiles; cancellation or drop stops resolution. Invalid usernames
+return an error subscription. SQLite stores full records and keeps the
+1,000 most recently used. Cache reads use the reader pool; recency updates are
+batched with profile writes or after one second. Avatar CIDs key the image cache;
+only misses call `loadImage`.
+WASM resolves once without caching. A lookup requires the stack's Asset Hub.
+
+The Kotlin SDK's `observePublicProfile(username, options)` returns an ordered,
+finite `Flow<PublicProfile>` with cancellation and typed terminal errors. Callers
+explicitly supply both resolution options.
+
+Android avatar views collect the profile stream for their composition's lifetime.
+Each distinct avatar becomes a Coil request whose data is the canonical
+`ImageReference.Bulletin`; metadata resolution runs independently of image loading.
+Conversation entry forces freshness, while list and search loads use ordinary freshness. All
+callers explicitly set `skipStale` to false. Coil reuses CID-keyed original bytes
+on disk and decoded variants in memory without an image freshness expiry. The
+displayed image remains visible during replacement, metadata errors or image errors; a profile
+without an avatar restores the letter tile. Changing the username or removing the
+view cancels observation and image loading. The shared Coil loader is installed
+before startup initializers.
+
+iOS contacts, search results and chat views consume
+`resolvePublicProfile(username:options:)` as a finite `AsyncThrowingStream`.
+Only avatar changes trigger image requests.
+The public-profile factory returns `AnyImageViewModel`, which shared image views
+use to retain requests while the image identity and processing settings match.
+`ChatIconViewModelFactory` selects product icons or public-profile avatars for chats and contact lists.
+New chat headers explicitly request forced
+freshness; cells and search explicitly use the ordinary policy. All app callers
+explicitly set `skipStale` to false. A cancelled header
+observation retains its forced intent until an observation completes or fails.
+[The CID image loader](hosts/ios/polkadot-app/Common/ImageViewModel/CID/CIDImageLoader.swift)
+uses Kingfisher's cache without a freshness expiry, including on cache hits,
+with a 100 MiB disk budget configured during root setup, before onboarding. It keeps
+the current image while loading; avatar views cancel metadata observation and image work
+when their view is reused or released.
+
+The [CLI](rust/crates/truapi-host-cli/README.md#interactive-terminal-ui) resolves
+avatar metadata with `/profile [username]`. `/profile upload <image>` publishes an
+avatar as the identity's Humanity product, calling the core's TrUAPI resource
+allocation and preimage methods directly.
 
 ### Trinity stack descriptors
 
@@ -460,6 +659,9 @@ A stack descriptor describes one deployment of chains and services, as
 [`trinity-stack`](rust/crates/trinity-stack) crate holds every rule a reader applies and the
 conformance vectors. The plan for it and the tools on top of it is in
 [docs/design/trinity-stack-library.md](docs/design/trinity-stack-library.md).
+
+The core takes all of its chain configuration from one stack, and fetches newer copies of its descriptor through the
+host while it runs. See [RUNTIME.md](rust/crates/truapi/RUNTIME.md#stack).
 
 ### Wire debugger
 
@@ -485,8 +687,22 @@ so `make dev` leaves the board empty with no error.
 
 ## How it works
 
+A product calls `@parity/truapi`, which encodes each call as a SCALE frame and sends it to the Rust core. In a browser, `@parity/truapi-host` runs the core as WASM in a Worker and passes it the frames over a `MessagePort`. The iOS and Android apps open a localhost WebSocket bridge in the core for the product's WebView to connect to, and implement the core's platform callbacks through UniFFI. The `truapi-host` CLI links the core and takes frames over a WebSocket. Each host supplies the core's chain connections: dotli and the CLI through `truapi-provider`, the phone apps through their own WebSocket clients.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/truapi-architecture-dark.svg">
+  <img alt="A product calls @parity/truapi, which sends frames to the truapi core: over a MessagePort to @parity/truapi-host in the browser, over a localhost WebSocket from a WebView in the iOS and Android apps, and over a WebSocket to the truapi-host CLI. The core takes its chain configuration from a Trinity stack descriptor and runs ring-VRF operations through truapi-verifiable. dotli and the CLI reach chains through truapi-provider, and the iOS and Android apps use their own WebSocket clients. truapi-codegen generates the TypeScript client." src="docs/assets/truapi-architecture-light.svg">
+</picture>
+
+Inside the core, `ProductRuntime` hands each frame to the dispatcher, which routes it to a typed handler in `ProductRuntimeHost`. The handlers call the host roles, NFT purses and `ChainRuntime`. The red boxes are the platform callbacks a host implements: UI prompts, storage, the `ChainProvider` JSON-RPC connection, host services, `OptionalPlatform` and payments.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/truapi-core-dark.svg">
+  <img alt="Product frames reach ProductRuntime through the WASM or localhost WebSocket bridge, or directly from the CLI's frame server. The dispatcher routes each call to ProductRuntimeHost, which hands it to host roles, NFT purses or ChainRuntime. Red boxes are the platform callbacks the host implements: UI prompts, storage, the ChainProvider JSON-RPC connection, host services, OptionalPlatform and payments." src="docs/assets/truapi-core-light.svg">
+</picture>
+
 1. The protocol is defined as Rust traits in [`rust/crates/truapi/`](rust/crates/truapi/), with each trait tagged `#[wire_trait(id = N)]` and each method tagged `#[wire(id = N)]` for a stable byte-level `(trait, method)` dispatch table. Every method's doc comment must carry a ` ```ts ` example, which codegen extracts into the playground's EXAMPLE tab; the build fails if any method is missing one.
-2. `truapi-codegen` reads rustdoc JSON for that crate and generates the TypeScript client under git-ignored paths in `js/packages/truapi/`.
+2. `truapi-codegen` reads rustdoc JSON for that crate and generates the TypeScript client under git-ignored paths in `js/packages/truapi/`. The client keeps historical payload codecs only for wire versions its methods send or receive. Host callbacks use the latest protocol payloads.
 3. Higher-level SDKs wrap the typed client; the transport encodes SCALE frames and ships them over WebSocket, `MessagePort`, or `postMessage` in iframe mode to the host.
 4. The host decodes the frame and dispatches to the matching trait method. Runtime handlers execute inside `version(request).exec(...)` using `latest` payloads. The helper converts responses, subscription items, and domain errors to the request version, including early failures and subscription interruptions, before the host encodes and sends them.
 
@@ -497,6 +713,8 @@ A method returning `Subscription` generates a streaming handler. See the
 [client handler contract](js/packages/truapi/README.md#host-initiated-requests).
 
 Wire ids are append-only per trait: a trait id is never reassigned and a method id is never renumbered or reused within its trait, so deployed products stay compatible across protocol revisions. New methods take the next free method ids in their own trait and leave every other trait untouched. Trait 255 is permanently reserved for a correlated protocol error, allowing either peer to reject API messages introduced after it was released instead of leaving the caller pending.
+
+Rust embedders use `truapi::Spawner::new(handle)` with a Tokio runtime handle on native targets and `truapi::Spawner::default()` on WASM. Shared core code schedules background work with `spawner.spawn(async move { ... })`, which dispatches to the platform executor. The native runtime must remain alive to run its tasks; submissions after shutdown are cancelled.
 
 ## Develop
 
@@ -517,7 +735,7 @@ CI and `make check` enforce Rust formatting, including the runtime module tree, 
 
 Rust linting treats correctness and complexity diagnostics as errors, and public Rust items must have documentation.
 
-Rust runtime tests live beside their components; [native binding tests](rust/crates/truapi/src/native/tests.rs) exercise the exported host API. Integration tests in `rust/crates/truapi/tests/` share platform and spawner helpers, while frame recording stays with the wire-shape tests that use it.
+Rust runtime tests live beside their components; [native binding tests](rust/crates/truapi/src/native/tests.rs) exercise the exported host API. Unit tests schedule tasks with the `#[cfg(test)]` helpers in [`spawner.rs`](rust/crates/truapi/src/spawner.rs). Integration tests in `rust/crates/truapi/tests/` share platform and spawner helpers, while frame recording stays with the wire-shape tests that use it.
 Contract response fixtures encode the Revive result structs, re-exported only in test builds.
 Run the crate's runtime integration tests with `cargo test -p truapi --features mock`;
 their product fixtures use `ProductId::for_test` from that feature.
@@ -566,28 +784,109 @@ The Pocket phase runs its product as a Worker execution, the only execution
 Pocket is served to. It seeds the CLI's in-memory Pocket host from
 `TRUAPI_POCKET_CARDS` (`loyalty,humanity:privileged`), which is what makes one
 card removable and one privileged, and records every removal it is asked for in
-the transcript named by `TRUAPI_POCKET_LOG`. The cases read that transcript, so
+the transcript named by `TRUAPI_POCKET_LOG`. As the product connects, the host
+renders each card, resolves the materials of every face, reports each fallback
+to the product and records each result in the same transcript. The cases read that transcript, so
 a pass means the host and the product agree on what happened rather than
 resting on the product's word. The report lands at
 `explorer/diagnosis-reports/pocket/signing-host-cli.md` and feeds the explorer's
 Pocket compatibility matrix.
 
+`contacts.usernames` serves only the game product, `dim2` on every network,
+and answers `Unsupported` to any other. While nobody is signed in, the game
+product gets a domain error with the reason `No active session`. The battery
+runs as another product, so its generated example accepts `Unsupported`. The
+CLI hosts list the names of their configured contacts, and the `truapi`
+runtime tests cover the product gate, a host that lists nothing, and host
+failures.
+
 `Game` (`remind_next_game`, `cancel_next_game`) serves only the game product,
 `dim2` on every network, and answers `Unsupported` to any other. The battery
 runs as another product, so it skips the `Game` service, and so does the
 playground's Diagnosis, since dot.li serves no `Game` surface. Both CLI host
-roles still install an in-memory `CliGameHost` that never rings anything. The
-`truapi` runtime tests cover the product gate, the start-time check, a call
-withdrawn before it reaches the host, the absence of any permission prompt, and
-host failures. Android and iOS hosts with Sentry enabled report the reminder
-lifecycle through `host.reminder.*` Sentry events without changing reminder
-delivery or cleanup.
+roles still install an in-memory `CliGameHost` that never rings anything and
+answers every permission `NotAsked`. A version 2 `remind_next_game` success
+lists the alarm, notifications and the calendar as `Granted`, `Refused` or
+`NotAsked`, and a version 1 caller gets an empty success. The Android and iOS
+hosts ask on every schedule for the permission that delivers the reminder and
+then for the calendar, and fail the call as a host failure, dropping the
+reminder the product held, when either is refused: `alarms are turned off` on
+Android and on iOS 26.1 and later, `notifications are not allowed` on Android
+and on earlier iOS, and `calendar access is turned off` on both. Android fails
+with `the app is not open to ask for alarms` when it cannot show the exact
+alarm prompt. The `truapi` runtime tests cover the product gate, the start-time check, a call
+withdrawn before it reaches the host, the absence of any permission prompt, the
+reply in each version, and host failures. Both hosts keep their reminder steps
+on the device, since a step that records normal progress carries no severity
+and so can never be named in the core's marker table.
+
+On iOS a product notification leaves the device only through the core's marker
+table. A booking that failed on the store or the system is
+`truapi.product_notification.not_scheduled` at error, and one refused at the
+slot limit is `truapi.product_notification.limit_reached` at warning. Each
+carries only the keys the table declares for it, which is where their names,
+their levels and their grouping are settled. The steps of a booking that went
+normally stay on the device, as do the iOS host's own chain and session lines,
+so nothing a provider or an operating system wrote leaves with them.
+
+iOS hosts report a product's payments through the table as well. A payment
+that ended in a failed status is `truapi.product_payment.failed` at warning,
+carrying the product alone: the engine's reason is a sentence it built, and
+some of its sites pass a system error's own description, so nothing names it.
+A payment or a top up the host has no case for is
+`truapi.product_payment.request_failed` at error, carrying the product, which
+of the two was asked for, and the type behind the failure. A refusal the host
+does have a case for reaches the product as that case and reports nothing. A
+stream a product reads payment state from is
+`truapi.product_payment.stream_failed` at warning, carrying which stream it
+was, the type behind the failure, and the product where the stream was scoped
+to one, which the balance stream is not.
+
+On Android a product notification leaves the device only through the core's
+marker table. A booking that broke is
+`truapi.product_notification.not_scheduled` at error, and one refused at the
+slot limit is `truapi.product_notification.limit_reached` at warning. A
+booking breaks when its new id is already taken, when the system refuses its
+alarm, or when the store fails to read the bookings or to save this one. Each
+marker carries only the keys the table declares for it, which is where their
+names, their levels and their grouping are settled. The steps of a booking
+that went normally stay on the device, as do the Android host's own chain and
+session lines, so nothing a provider or an operating system wrote leaves with
+them.
+
+Android hosts report a product's payments through the table as well. A payment
+that ended in a failed status is `truapi.product_payment.failed` at warning,
+carrying the product and which of the host's own failure constants it stopped
+on. A payment or a top up the host has no case for is
+`truapi.product_payment.request_failed` at error, carrying the product, which
+of the two was asked for, and what the host named the failure. A refusal the
+host does have a case for reaches the product as that case and reports
+nothing. A stream a product reads payment state from is
+`truapi.product_payment.stream_failed` at warning, carrying which stream it
+was, what the host named the failure, and the product where the stream was
+scoped to one, which the balance stream is not.
+
+On iOS every issue carries a trail of the exported markers raised before it,
+which is the only thing the reporting backend attaches to an event, so a
+crash that arrives with a stack trace and nothing else is read by what came
+before it. A marker is on the trail under the name the table gave it, at the
+level it declared, with the attributes that entry declares and nothing else,
+so the trail says what the core and the host were doing without carrying
+anything a provider, a product, a peer or an operating system wrote. The
+automatic sources stay off and a gate admits that one shape, which is what
+holds if a source is turned back on. The trail keeps the newest hundred
+markers, and a marker raised again with the same attributes takes no new
+place, so one raised in a loop cannot stand in for everything before it. A
+core line carrying free text goes on no trail, since no table entry declared
+what it holds.
 
 `Scanner` (`scan`) opens the host's own QR and barcode viewfinder (RFC
 "Host-drawn scanner"). The Android app draws it. Both CLI host roles answer
 it from `TRUAPI_SCAN_TEXT`, or with a dismissal when it is unset, so the
 battery runs it. The playground's
 Diagnosis skips it, since dot.li has no viewfinder and answers `Unsupported`.
+
+`Honour` (`vote`, `clear`, `statusSubscribe`) casts or clears the user's Honour vote on a subject with the personhood key (RFC "Honour vote"). The device with the key shows the sheet, built from the user's points on the People chain, then submits the transaction through the durable engine. `statusSubscribe` reports each status of the product's latest vote or clear on a subject and ends after `None`, `Done` or `Failed`. The host queries the status again every second until the vote or clear is in a block, then every 6 seconds until it is finalized. `InBlock` carries the block's hash and number, so a product can read the subject's score at that block. In TypeScript the number is a `bigint`, which `JSON.stringify` rejects. A paired host forwards all three calls to the device with the key. The battery and the playground's Diagnosis skip the service, since a vote is a real vote on chain.
 
 To run the playground locally in a plain browser tab, against a signing host on
 your own machine:
@@ -608,11 +907,11 @@ reaches it through a development-only `<script>` tag:
 ```
 
 The host serves that script itself, with no imports or environment variables
-needed. It installs the shared client and browser container before product code
-runs. Keep the tag before application scripts, without `async` or `defer`.
-SDK calls and permission checks share one connection. Updated SDKs reuse the
-injected client across reconnects; older SDKs can still start through the
-MessagePort adapter but require a page reload after a disconnect.
+needed. It installs the shared host transport and browser container before
+product code runs. Keep the tag before application scripts, without `async` or
+`defer`. SDK calls and permission checks share one connection. Each product
+encodes its frames with its own `@parity/truapi`, and its client survives
+reconnects. What the lost connection carried fails with `ConnectionResetError`.
 A visible page retries a failed reconnect after 250 ms, 1 s and 4 s; after that, the next API
 call or return to a visible page tries again.
 On iOS the host rebinds its localhost listener on the same port each time the app
@@ -699,10 +998,10 @@ pull request means running the command above and deleting the file.
 
 ### Working on the iOS host
 
-`hosts/ios/` is the iOS app, and it resolves the core from this tree rather than
-from a published version. The core's bindings, xcframework and FFI headers are
-gitignored build outputs, so a fresh clone cannot load the app's package graph
-until they exist. Generate them once:
+`hosts/ios/` is the iOS app, and it resolves the core from this tree. The
+core's bindings, xcframework and FFI headers are gitignored build outputs, so a
+fresh clone cannot load the app's package graph until they exist. Generate them
+once:
 
 ```bash
 make ios-bootstrap
@@ -744,9 +1043,15 @@ the labels that build it: `ci:ios-simulator`, `ci:ios-device` and
 
 - `build`, a DevCI compile, failing on any build warning the committed baseline
   does not already have
-- `test`, the unit test suite
+- `test`, the [unit test suite](hosts/ios/polkadot-appTests/)
 - `preview`, an installable simulator `.app` attached to the run, stamped with
   the commit it came from in `TrUAPICommit`
+
+The `iOS SwiftLint` job, also part of `CI Status`, lints the app tree on ubuntu
+and fails on any SwiftLint error, and on any warning the committed baseline
+does not list. It runs on pull requests whose changes can affect the app and in
+the merge queue, where it catches two pull requests that each pass but break a
+rule together, such as a file's length.
 
 Pull requests that build the app carry a comment linking the build for its head
 commit, updated in place as the branch moves. To run one:
@@ -783,6 +1088,23 @@ is Apple bookkeeping rather than CI. The workflows that register a device and
 regenerate the profile are held until the cutover, tracked on #764; the device
 preview itself is tracked on #681.
 
+### Trying the app on Xcode 27
+
+The app builds with Xcode 26.4.1. Building with Xcode 27 turns on support for
+screens the UI is not ready for yet, so one runner carries Xcode 27 under its
+own `parity-macos-xcode27` label and nothing runs there unless asked.
+
+Label a pull request `ci:ios-xcode27` to run the app's tests and the
+TrUAPIHost package check with Xcode 27, and to attach a signed device build
+made with it. The device build installs like the one above, onto a registered
+phone, and its comment says it was built with Xcode 27. It has the same
+bundle id as the other device build, so installing either replaces the one
+already on the phone, and nothing in the app says which Xcode built it. The
+warnings the build
+produces are attached to the run rather than checked against the baseline,
+which is Xcode 26's. With one runner, each push cancels the pull request's
+previous run.
+
 ### An Android build that installs on a phone
 
 Label a pull request `ci:android-device` and `android-device-preview.yml`
@@ -797,6 +1119,13 @@ A pull request opened from a fork cannot reach the configuration and signing key
 this needs, and is told so rather than handed a build that misleads. Push the
 branch to this repository to get one.
 
+Every Gradle build in the repository, the vendored Android app included,
+resolves Maven Central through Google's mirror of it in place of Central.
+Maven Central rate limits by IP and hosted runners share theirs, so direct
+requests are refused with a 429 often enough to fail builds. The mirror is
+declared in each `settings.gradle.kts`, so local and CI builds resolve the same
+way.
+
 ### The iOS nightly
 
 `ios-nightly-prepare.yml` runs at 20:00 UTC when main has moved since the last
@@ -804,7 +1133,10 @@ night whose run succeeded, and on dispatch by someone in `IOS_SIGNING_ACTORS`.
 One run is the whole night: it prepares the build, fetches the core main
 published for the same inputs or builds it once, then uploads to TestFlight,
 publishes the simulator `.app` as a prerelease and runs the host-playground e2e
-from that core, all from one commit, and announces the night once. A failed leg
+from that core, all from one commit, and announces the night once. Once
+TestFlight has the build, `ios-nightly-adhoc.yml` signs the same build ad-hoc
+under the develop bundle id and puts it on the download page, whose
+link the announcement carries. A failed leg
 is re-run in place with "Re-run failed jobs"; the TestFlight upload re-runs only
 for someone in the same list. A re-run never announces the night a second
 time. A re-run reuses the night's build number, so once an upload has reached
@@ -824,14 +1156,17 @@ Every run on `main` also refreshes the `nightly-android` release, so the latest
 build always downloads from the same two links:
 `https://github.com/paritytech/trinity-user-agents/releases/download/nightly-android/app-gp-nightly.apk`
 and the same path ending in `app-vanilla-nightly.apk`.
-Each announcement links both APKs and lists the pull
+The gp APK is also listed on the download page.
+Each announcement links both APKs and the download page, and lists the pull
 requests the build carries, with breaking changes, the titles carrying `!`,
-listed first and marked `Breaking:`. Both nightlies skip a scheduled night
+listed first and marked `Breaking:`. A re-run never announces the night a second time. Both nightlies skip a scheduled night
 when `main` has not moved past what their last successful run built. `android-debug-distribution.yml` runs
 on every push to `main`, and answers what `main` does right now. It builds the
 pushed commit, the one that landed. A push rather than the pull request's merge
 event, because the Firebase identity is bound to `main`, and a pull request
-event's token never matches that binding.
+event's token never matches that binding. A manual run of either with
+`deliver` off builds and checks any branch without sending it to testers or
+publishing it.
 
 Both authenticate by federation. The run proves its identity with its OIDC
 token and receives a short lived credential, so no long lived key for that
@@ -860,7 +1195,7 @@ Variables: `APPLICATION_ID`, `APPLICATION_NAME`, `CURRENCY_SYMBOL`,
 `LOG_COLLECTION_EMAIL`, `PRIVACY_POLICY_URL`, `TERMS_OF_USE_URL`,
 `SENTRY_ORG`, `SENTRY_PROJECT`, `GAME_RESULTS_FALLBACK_URL`,
 `REFERRAL_WEB_HOST`, `CONTACT_EMAIL`, `ANDROID_FIREBASE_GROUP`,
-`ANDROID_FIREBASE_DEBUG_GROUP`, and optionally `IOS_BUNDLE_ID`, the iOS app's
+`ANDROID_FIREBASE_DEBUG_GROUP`, `PASSKEY_RP_ID`, and optionally `IOS_BUNDLE_ID`, the iOS app's
 bundle id the Android app names as the APNs topic for chat pushes to iOS
 contacts. It defaults to `io.parity.polkadotapp`, matching the iOS nightly;
 debug builds append `.develop` and safetynet `.safety`, as the iOS builds do.
@@ -869,6 +1204,10 @@ debug builds append `.develop` and safetynet `.safety`, as the iOS builds do.
 `long` literal, and a twelve digit project number overflows an `int` without
 one. Everything the app needs at runtime beyond these comes from Firebase
 Remote Config, keyed on an `environment` signal the build sets.
+
+`PASSKEY_RP_ID` is the domain the gp builds create wallet passkeys on, `paseo.li`, whose
+`assetlinks.json` trusts the nightly, debug and safetynet ids signed with the develop key.
+Changing it strands every passkey wallet whose recovery phrase was not written down.
 
 ### Instrumented tests
 
@@ -893,70 +1232,10 @@ Each job removes what it materialised, and the last verdict is carried into the
 pull request summary, so it is visible before someone starts a release rather
 than after. A workflow that has never run reports as never run, not as healthy.
 
-### Building the standalone iOS host app
+### Chat diagnosis on Android
 
-The targets below build `polkadot-app-ios-v2`, a separate checkout set by
-`IOS_HOST`, not `hosts/ios`. To build the playground in Simulator against it:
-
-```bash
-make ios-run
-```
-
-The target regenerates the UniFFI Swift bindings, builds the matching Rust
-simulator library, and builds the sibling `polkadot-app-ios-v2` checkout with the Nightly feature
-flags and release Firebase app used by the Nightly TestFlight build. Native
-Chat and the Paseo chain catalog come from the same Nightly Remote Config as
-TestFlight. The executable keeps the development bundle and app-group identity
-so Simulator can reuse its already registered wallet; keychain data cannot be
-transferred to the production bundle. The simulator also adds the
-`IOS_PASEO_E2E` conveniences needed to start on the real `browse.dot` Browse tab
-and activate the embedded signing host. Embedded product host sessions use the
-same Paseo People and Bulletin chains selected by the Nightly app
-configuration. The launcher starts the playground at `http://localhost:3100`
-when needed and uses that local source only after Browse opens
-`truapi-playground.dot`. It refuses to launch if the local URL belongs to a
-different app. Override the product, URL, or simulator with `IOS_PRODUCT_HOST`,
-`IOS_PRODUCT_URL`, or `TRUAPI_IOS_E2E_DEVICE`. The simulator launch reuses the
-wallet and registered username already stored by the iOS app. Opening a product
-activates the embedded `truapi-host` signing-host session from that wallet; it
-does not provision or pair a signer-bot user.
-
-To exercise the shared-core Chat path with the first-party TrUAPI Playground
-worker, build and serve the local product, install its worker into the
-simulator app's product storage, and open its native Chat application. The
-worker drives all five Chat methods and both Renderer methods, so a host
-without bot registration reports that row red:
-
-```bash
-make ios-chat-run
-```
-
-The launcher verifies the Chat connection and runs a correlated Chat-only
-diagnosis. The worker proves create-room idempotency, observes the new room on
-the live list subscription, posts text and custom messages, receives
-`!diagnose` through `chat_action_subscribe`, and serves live renderer trees.
-The launcher also verifies that a renderer update reaches native code and that
-the final Markdown report reaches CoreData. It writes the host-labelled report
-to `playground/test-results/ios-chat/diagnosis-report.md`. The product builds
-against the workspace-linked `@parity/truapi`. Override the product source,
-identity, SPA URL, room, input, or report path with
-`IOS_CHAT_PRODUCT_DIR`, `IOS_CHAT_PRODUCT_HOST`, `IOS_CHAT_PRODUCT_URL`,
-`TRUAPI_IOS_E2E_CHAT_ROOM_ID`, `TRUAPI_IOS_E2E_CHAT_MESSAGE`, or
-`TRUAPI_IOS_E2E_CHAT_REPORT`.
-
-The same harness can run the legacy Product SDK worker from the sibling
-`host-playground` checkout. This target builds the current TrUAPI client, links
-it over Host Playground's transitive `@parity/truapi`, then builds and runs
-that product:
-
-```bash
-make ios-chat-host-playground-run
-```
-
-Run both integrations with one iOS build using `make ios-chat-all`.
-
-The Android twin of that launcher runs the same TrUAPI Playground worker
-against the shared core inside a headless emulator, and writes its report to
+`make android-chat-playground-run` runs the TrUAPI Playground worker against the
+shared core inside a headless emulator, and writes its report to
 `playground/test-results/android-chat/diagnosis-report.md`:
 
 ```bash
@@ -975,10 +1254,9 @@ Prerequisites:
   must pass `TRUAPI_ANDROID_E2E_PACKAGE`
 
 The `TRUAPI_ANDROID_E2E_*` environment variables override every default
-(device, APK, product, room, message, username, URL, report path); they
-mirror the iOS `TRUAPI_IOS_E2E_*` ones.
+(device, APK, product, room, message, username, URL, report path).
 
-The public `host-playground` test list runs inside the native host apps; see [e2e/host-playground/README.md](e2e/host-playground/README.md).
+The public `host-playground` test list runs inside the native host apps; see [e2e/host-playground/README.md](e2e/host-playground/README.md). The same workflow then drives each app's own screens with the Maestro flows in [e2e/native-ui/README.md](e2e/native-ui/README.md).
 
 ## Regenerate the TypeScript client
 

@@ -1,6 +1,8 @@
 package io.parity.truapi
 
 import android.content.Context
+import androidx.test.platform.app.InstrumentationRegistry
+import uniffi.truapi.BundledStack
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostRuntimeConfig
@@ -41,9 +43,16 @@ class InertHostBridge(
 /** A runtime config whose core database lives in [databaseDirectory]. */
 fun instrumentedRuntimeConfig(databaseDirectory: String) = HostRuntimeConfig(
     hostName = "Instrumented test host",
-    peopleChainGenesisHash = ByteArray(32) { 0xa2.toByte() },
-    bulletinChainGenesisHash = ByteArray(32) { 0xbb.toByte() },
-    assetHubChainGenesisHash = ByteArray(32) { 0xcc.toByte() },
-    networkSuffix = "paseo",
+    stack = bundledStack(),
     databaseDirectory = databaseDirectory,
 )
+
+/**
+ * The stack the debug build ships, from the stack assets this module syncs from the core checkout: its build config
+ * selects previewnet, whose `testnet` TLD the tests' products are under.
+ */
+fun bundledStack(): BundledStack {
+    val assets = InstrumentationRegistry.getInstrumentation().context.assets
+    fun asset(name: String) = assets.open("stacks/$name").use { it.readBytes() }
+    return BundledStack(config = asset("stack.build.json"), descriptor = asset("stack.json"))
+}

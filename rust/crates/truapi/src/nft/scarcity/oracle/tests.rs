@@ -1,15 +1,15 @@
 use futures::executor::block_on;
+use subxt::utils::H256;
 
 use super::*;
 use crate::{
-	chain::Mortality,
-	durable::{DomainId, DurableTxStatus, PolicyId, SubmissionPlan},
+	durable::{DomainId, DurableTxStatus, SubmissionPlan, Window},
 	nft::{
 		ItemSlot, PurseId, TEST_INSTALLATION,
 		keys::ItemIndex,
 		scarcity::{
 			chain::{KeyLocks, TransferContext},
-			policy::{TRANSFER_POLICY, TransferSigner},
+			transfer_params::{SourceRevision, TransferMode, TransferSigner},
 		},
 	},
 };
@@ -39,12 +39,57 @@ impl ScarcityChain for DestinationHolds {
 		Ok(keys.iter().map(|key| held.filter(|_| *key == DESTINATION)).collect())
 	}
 
+	async fn instances_at(
+		&self,
+		_: H256,
+		instances: &[u64],
+	) -> Result<Vec<Option<ScarcityNft>>, StorageWatchError> {
+		Ok(vec![None; instances.len()])
+	}
+
 	async fn locks_at(&self, _: H256, _: &[ItemKey]) -> Result<KeyLocks, StorageWatchError> {
 		unreachable!("the oracle only reads what destinations hold")
 	}
 
 	async fn transfer_context(&self) -> Result<TransferContext, StorageWatchError> {
 		unreachable!("the oracle only reads what destinations hold")
+	}
+}
+
+/// Where [`INSTANCE`] stands at the finalized head, at whichever key holds
+/// it. No destination holds anything.
+struct InstanceStands {
+	at_finalized: Option<ScarcityNft>,
+}
+
+#[async_trait::async_trait]
+impl ScarcityChain for InstanceStands {
+	async fn nfts_at(
+		&self,
+		_: H256,
+		keys: &[ItemKey],
+	) -> Result<Vec<Option<ScarcityNft>>, StorageWatchError> {
+		Ok(vec![None; keys.len()])
+	}
+
+	async fn instances_at(
+		&self,
+		at: H256,
+		instances: &[u64],
+	) -> Result<Vec<Option<ScarcityNft>>, StorageWatchError> {
+		let stands = self.at_finalized.filter(|_| at == FINALIZED.hash);
+		Ok(instances
+			.iter()
+			.map(|instance| stands.filter(|nft| nft.instance == *instance))
+			.collect())
+	}
+
+	async fn locks_at(&self, _: H256, _: &[ItemKey]) -> Result<KeyLocks, StorageWatchError> {
+		unreachable!("the oracle reads no locks")
+	}
+
+	async fn transfer_context(&self) -> Result<TransferContext, StorageWatchError> {
+		unreachable!("the oracle reads no transfer context")
 	}
 }
 
@@ -69,8 +114,9 @@ fn landed() -> Option<ScarcityNft> {
 /// A transfer of [`INSTANCE`] to [`DESTINATION`] whose attempt signed
 /// `signed_state_nonce`, or none was built yet.
 fn transfer_entry(signed_state_nonce: Option<u64>) -> DurableTxEntry {
-	let submitted_attempt =
-		signed_state_nonce.map(|state_nonce| TransferAttempt { instance: INSTANCE, state_nonce });
+	let source_revision = signed_state_nonce.map_or(SourceRevision::Unknown, |state_nonce| {
+		SourceRevision::Built(InstanceRevision { instance: INSTANCE, state_nonce })
+	});
 	let params = TransferParams {
 		source: SOURCE,
 		signer: TransferSigner::Derived(ItemSlot {
@@ -79,30 +125,27 @@ fn transfer_entry(signed_state_nonce: Option<u64>) -> DurableTxEntry {
 			index: ItemIndex(0),
 		}),
 		destination: DESTINATION,
-		submitted_attempt,
+		source_revision,
 		give_up_after: 0,
+		mode: TransferMode::FeeLess,
 	};
 	DurableTxEntry {
 		id: DurableTxId(1),
 		domain: DomainId::new("nft"),
 		group: None,
 		tx_hash: H256([0x01; 32]),
-		mortality: Mortality::new(FINALIZED, 64).unwrap(),
+		window: Window { birth: FINALIZED.number, period: 64 },
 		status: DurableTxStatus::Pending,
 		scanned_to: None,
-		plan: Some(SubmissionPlan {
-			policy: PolicyId::new(TRANSFER_POLICY),
-			params: params.into(),
-		}),
+		plan: Some(SubmissionPlan { params: params.into() }),
 	}
 }
 
 /// Whether `entry` is proven at the finalized head and at the best head.
 fn proven_at_both_heads(entry: DurableTxEntry, holds: DestinationHolds) -> (bool, bool) {
-	let oracle = ScarcityTransferOracle::new(Arc::new(holds), H256([0xab; 32]));
+	let oracle = ScarcityTransferOracle::new(Arc::new(holds));
 	let heads = Heads { finalized: FINALIZED, best: BEST };
-	let view = LedgerView::new(vec![entry.clone()]);
-	let scope = block_on(oracle.open_pass(core::slice::from_ref(&entry), &view, &heads)).unwrap();
+	let scope = block_on(oracle.open_pass(core::slice::from_ref(&entry), &heads)).unwrap();
 	let at_finalized = scope.proven_completed(&entry, HeadKind::Finalized);
 	(at_finalized, scope.proven_completed(&entry, HeadKind::Best))
 }
@@ -131,14 +174,14 @@ fn the_instance_at_another_revision_proves_nothing() {
 	}
 }
 
-/// The collection owner can force the instance to any key at the next
-/// revision too, but that resets its moves.
+/// A paid move resets the moves to 0 where it lands, and it must still be
+/// proven once a restart lost its watch.
 #[test]
-fn a_forced_move_to_the_destination_proves_nothing() {
-	let forced = Some(instance_at(SIGNED + 1, 0));
-	let holds = DestinationHolds { at_finalized: forced, at_best: forced };
+fn a_landing_with_its_moves_reset_is_proven() {
+	let paid = Some(instance_at(SIGNED + 1, 0));
+	let holds = DestinationHolds { at_finalized: paid, at_best: paid };
 
-	assert_eq!(proven_at_both_heads(transfer_entry(Some(SIGNED)), holds), (false, false));
+	assert_eq!(proven_at_both_heads(transfer_entry(Some(SIGNED)), holds), (true, true));
 }
 
 /// Until an attempt is built there is no revision to check against.
@@ -147,4 +190,66 @@ fn a_transfer_never_built_proves_nothing() {
 	let holds = DestinationHolds { at_finalized: landed(), at_best: landed() };
 
 	assert_eq!(proven_at_both_heads(transfer_entry(None), holds), (false, false));
+}
+
+/// `entry` as a paid move, which signs no revision.
+fn as_paid(entry: DurableTxEntry) -> DurableTxEntry {
+	let plan = entry.plan.as_ref().expect("a transfer entry has a plan");
+	let params = TransferParams::try_from(&plan.params).expect("transfer params decode");
+	let paid = TransferParams { mode: TransferMode::Paid, ..params };
+	DurableTxEntry { plan: Some(SubmissionPlan { params: paid.into() }), ..entry }
+}
+
+/// Whether the oracle proves at `head` that no later block can include
+/// `entry`, while [`INSTANCE`] stands as `stands` says at the finalized head.
+fn proven_unincludable_at(entry: DurableTxEntry, stands: InstanceStands, head: HeadKind) -> bool {
+	let oracle = ScarcityTransferOracle::new(Arc::new(stands));
+	let heads = Heads { finalized: FINALIZED, best: BEST };
+	let scope = block_on(oracle.open_pass(core::slice::from_ref(&entry), &heads)).unwrap();
+	scope.proven_unincludable(&entry, head)
+}
+
+/// Someone else moved the instance on at the revision the attempt signed,
+/// so the pallet refuses the attempt in any later block.
+#[test]
+fn a_fee_less_attempt_whose_instance_moved_on_at_finalized_is_unincludable() {
+	let stands = InstanceStands { at_finalized: Some(instance_at(SIGNED + 1, 1)) };
+
+	let proven = proven_unincludable_at(transfer_entry(Some(SIGNED)), stands, HeadKind::Finalized);
+
+	assert!(proven, "a fee-less attempt is only valid at the revision it signed");
+}
+
+/// The instance still stands at the signed revision, so the attempt can
+/// still land.
+#[test]
+fn a_fee_less_attempt_at_its_revision_is_still_includable() {
+	let stands = InstanceStands { at_finalized: Some(instance_at(SIGNED, 1)) };
+
+	let proven = proven_unincludable_at(transfer_entry(Some(SIGNED)), stands, HeadKind::Finalized);
+
+	assert!(!proven, "the instance still stands at the revision the attempt signed");
+}
+
+/// A paid move names no revision, so a newer revision does not stop a
+/// later block from including it.
+#[test]
+fn a_paid_attempt_proves_nothing_about_inclusion() {
+	let stands = InstanceStands { at_finalized: Some(instance_at(SIGNED + 1, 1)) };
+	let paid = as_paid(transfer_entry(Some(SIGNED)));
+
+	let proven = proven_unincludable_at(paid, stands, HeadKind::Finalized);
+
+	assert!(!proven, "a paid attempt signs no revision");
+}
+
+/// A move seen only at the best head can be undone by a reorg, so it proves
+/// nothing about later blocks.
+#[test]
+fn nothing_is_proven_unincludable_at_the_best_head() {
+	let stands = InstanceStands { at_finalized: Some(instance_at(SIGNED + 1, 1)) };
+
+	let proven = proven_unincludable_at(transfer_entry(Some(SIGNED)), stands, HeadKind::Best);
+
+	assert!(!proven, "only finalized state can rule out later blocks");
 }

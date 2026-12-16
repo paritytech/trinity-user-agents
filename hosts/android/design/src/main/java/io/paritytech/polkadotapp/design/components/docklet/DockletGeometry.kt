@@ -2,6 +2,7 @@ package io.paritytech.polkadotapp.design.components.docklet
 
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.coerceIn
 import androidx.compose.ui.unit.dp
 import kotlin.math.max
 import kotlin.math.min
@@ -45,7 +46,11 @@ object DockletGeometry {
     val PillDiameter = 64.dp
     val PillProud = 10.dp
     val CutoutHalfWidth = 37.dp
+    internal val CutoutCenterY = 22.dp
+    internal val CutoutRadius = 34.dp
+    internal val CutoutOverhang = CutoutRadius - CutoutCenterY
     val SlotWidth = 80.dp
+    val SlotIconSize = 28.dp
     val ItemRowPadding = 4.dp
     val ItemRowHeight = 54.dp
     val CardCornerRadius = 32.dp
@@ -65,6 +70,8 @@ object DockletGeometry {
     private val GestureInsetTrim = 7.dp
     private val MinBottomGap = 12.dp
     private val ThreeButtonGap = 8.dp
+    private val HighlightIconClearance = 4.dp
+    private val MinHighlightWidth = SlotIconSize + HighlightIconClearance * 2
 
     val FieldHeight = 48.dp
     val Step2ContentTop = 18.dp
@@ -99,20 +106,27 @@ object DockletGeometry {
     )
 
     fun cutout(centerX: Float): DockletCutout {
+        val halfWidth = CutoutHalfWidth.value
+        val radius = CutoutRadius.value
+        val centerY = CutoutCenterY.value
+        val bottom = centerY + radius
         fun p(dx: Float, y: Float) = DockletPoint(centerX + dx, y)
 
         return DockletCutout(
-            start = p(-37f, 0f),
+            start = p(-halfWidth, 0f),
             segments = listOf(
                 CubicSegment(p(-33f, 0f), p(-31f, 5f), p(-32f, 9f)),
-                CubicSegment(p(-33f, 13f), p(-34f, 17f), p(-34f, 22f)),
-                CubicSegment(p(-34f, 41f), p(-19f, 56f), p(0f, 56f)),
-                CubicSegment(p(19f, 56f), p(34f, 41f), p(34f, 22f)),
-                CubicSegment(p(34f, 17f), p(33f, 13f), p(32f, 9f)),
-                CubicSegment(p(31f, 5f), p(33f, 0f), p(37f, 0f)),
+                CubicSegment(p(-33f, 13f), p(-radius, 17f), p(-radius, centerY)),
+                CubicSegment(p(-radius, 41f), p(-19f, bottom), p(0f, bottom)),
+                CubicSegment(p(19f, bottom), p(radius, 41f), p(radius, centerY)),
+                CubicSegment(p(radius, 17f), p(33f, 13f), p(32f, 9f)),
+                CubicSegment(p(31f, 5f), p(33f, 0f), p(halfWidth, 0f)),
             ),
         )
     }
+
+    internal fun shelfHeightPx(surfaceHeightPx: Float, density: Float): Float =
+        surfaceHeightPx - (DockHeight.value * density).roundToInt()
 
     fun slotCentres(dockWidth: Dp): List<Dp> {
         val centre = dockWidth / 2
@@ -123,6 +137,13 @@ object DockletGeometry {
             centre + CutoutHalfWidth + half,
             dockWidth - ItemRowPadding - half,
         )
+    }
+
+    // On narrow docks neighbouring icons sit closer than SlotWidth; shrink only enough to clear the neighbour's glyph.
+    fun highlightWidth(dockWidth: Dp): Dp {
+        val centres = slotCentres(dockWidth)
+        val clearHalfWidth = centres[1] - centres[0] - SlotIconSize / 2 - HighlightIconClearance
+        return (clearHalfWidth * 2).coerceIn(MinHighlightWidth, SlotWidth)
     }
 
     fun touchSpans(dockWidth: Dp): List<DockletSpan> {

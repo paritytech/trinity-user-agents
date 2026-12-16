@@ -260,6 +260,4 @@ private extension ChatViewController {
     }
 }
 
-extension ChatViewController: TabBarChromeVisibilityCustomizing {
-    var tabBarChromeIsVisible: Bool { false }
-}
+extension ChatViewController: TabBarChromeHidesWhenAlwaysShown {}

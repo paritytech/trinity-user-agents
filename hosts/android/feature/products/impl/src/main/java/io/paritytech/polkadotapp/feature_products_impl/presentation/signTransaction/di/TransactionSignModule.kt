@@ -4,10 +4,6 @@ import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.components.ViewModelComponent
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningAccount
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningContext
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningContextHolder
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningRequestBody
 import io.paritytech.polkadotapp.feature_products_impl.domain.signTransaction.CreateTransactionInteractor
 import io.paritytech.polkadotapp.feature_products_impl.domain.signTransaction.IdentityAccountSigningSource
 import io.paritytech.polkadotapp.feature_products_impl.domain.signTransaction.ProductAccountSigningSource
@@ -16,6 +12,10 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.signTransaction.Si
 import io.paritytech.polkadotapp.feature_products_impl.domain.signTransaction.SignRawInteractor
 import io.paritytech.polkadotapp.feature_products_impl.domain.signTransaction.SignVrfInteractor
 import io.paritytech.polkadotapp.feature_products_impl.domain.signTransaction.TransactionSignInteractor
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningAccount
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningContext
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningContextHolder
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningRequestBody
 
 @Module
 @InstallIn(ViewModelComponent::class)

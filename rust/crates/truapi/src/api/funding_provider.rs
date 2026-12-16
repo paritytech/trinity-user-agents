@@ -93,7 +93,9 @@ pub trait FundingProvider: Send + Sync {
 	}
 
 	/// Hear whether the user accepted the provider's cancel offer. On
-	/// `Accepted` the provider returns the refund and reports `Failed`; on
+	/// `Accepted` the provider returns the refund: it reports `Refunding` on
+	/// an outbound session, and ends an inbound one with
+	/// `Failed { Refunded }`, the only failure the host takes there. On
 	/// `Declined` it carries on. The worker answers once it has the
 	/// decision.
 	///
@@ -137,6 +139,14 @@ pub trait FundingProvider: Send + Sync {
 	/// Show one of the provider's screens, such as KYC or card entry, or an
 	/// external https page such as an onramp's widget, in a frame the host
 	/// owns. Answers once it closes.
+	///
+	/// The screen never opens on its own: the host opens it, at once while
+	/// the user looks at the session, otherwise once the user taps a notice
+	/// that the provider wants to show something. Until then the call waits.
+	/// One screen waits per session: a newer call replaces it, and the one it
+	/// replaced answers `Dismissed`. `close_frame` closes the screen on show
+	/// and drops a waiting one, which answers `Closed`; so do the session's
+	/// payment moving and the session ending.
 	///
 	/// ```ts
 	/// const result = await truapi.fundingProvider.presentFrame({
