@@ -230,7 +230,7 @@ impl DotnsTransport for PlainRpc {
 	}
 
 	async fn view(&mut self, dest: &[u8; 20], input: Vec<u8>) -> Result<Vec<u8>, EvmContractError> {
-		EvmContractCaller::read(self, dest, &input).await
+		EvmContractCaller::over(self).read(dest, &input).await
 	}
 
 	async fn views(
@@ -239,8 +239,8 @@ impl DotnsTransport for PlainRpc {
 		inputs: Vec<Vec<u8>>,
 	) -> Vec<Result<Vec<u8>, EvmContractError>> {
 		futures::future::join_all(inputs.into_iter().map(|input| {
-			let mut rpc = PlainRpc(self.0.clone());
-			async move { EvmContractCaller::read(&mut rpc, dest, &input).await }
+			let rpc = PlainRpc(self.0.clone());
+			async move { EvmContractCaller::over(rpc).read(dest, &input).await }
 		}))
 		.await
 	}
