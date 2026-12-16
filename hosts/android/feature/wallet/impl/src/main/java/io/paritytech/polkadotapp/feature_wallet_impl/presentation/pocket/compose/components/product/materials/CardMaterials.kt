@@ -3,6 +3,7 @@ package io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.compos
 import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
+import androidx.compose.runtime.mutableStateMapOf
 import io.parity.truapi.MaterialsResolution
 import io.paritytech.polkadotapp.feature_products_api.presentation.widget.materials.MaterialImageRefused
 import io.paritytech.polkadotapp.feature_products_api.presentation.widget.materials.MaterialsGl
@@ -55,6 +56,7 @@ internal class CardMaterials(
     private val dropped = mutableMapOf<Int, NodeDraw.Layers?>()
     private val images = mutableMapOf<Int, Map<ImageSource, Bitmap>>()
     private val preparations = mutableMapOf<Int, Preparation>()
+    private val pictures = mutableStateMapOf<Int, Pair<NodeDraw.Layers, Bitmap>>()
     private var noise: Pair<UInt, ByteArray>? = null
 
     val resolution: StateFlow<MaterialsResolution> = shown.asStateFlow()
@@ -100,15 +102,27 @@ internal class CardMaterials(
         if (node !in dropped) drop(node)
     }
 
-    fun surface(node: Int, onFirstFrame: () -> Unit): MaterialsSurface {
+    fun surface(node: Int, onDrawn: () -> Unit): MaterialsSurface {
         val main = Handler(Looper.getMainLooper())
         return MaterialsSurface(
             gl = gl,
-            onFirstFrame = { main.post(onFirstFrame) },
+            onDrawn = { layers, picture ->
+                main.post {
+                    picture?.let { drew(node, layers, it) }
+                    onDrawn()
+                }
+            },
             onFailure = { material, reason -> main.post { failed(node, material, reason) } },
             onTooSlow = { main.post { tooSlow(node) } },
         )
     }
+
+    fun drew(node: Int, layers: List<ReadyLayer>, picture: Bitmap) {
+        pictures[node] = NodeDraw.Layers(layers) to picture
+    }
+
+    /** The last picture a surface took of [node], while the node still draws the layers in it. */
+    fun picture(node: Int, draw: NodeDraw.Layers): Bitmap? = pictures[node]?.takeIf { it.first == draw }?.second
 
     // Every copy of the card shares one load of a node's images per set of layers.
     fun prepared(node: Int, draw: NodeDraw.Layers, noiseSeed: UInt): StateFlow<PreparedLayers?> {
@@ -151,6 +165,7 @@ internal class CardMaterials(
     private fun crashedLayer(ready: NodeMaterials.Ready): ReadyLayer? = ready.layers.firstOrNull { gl.guard.crashed(it.material) }
 
     private fun drop(node: Int) {
+        pictures.remove(node)
         dropped[node] = (nodeMaterials(node) as? NodeMaterials.Ready)?.let { NodeDraw.Layers(it.layers) } ?: lastLayers[node]
         changes.value++
     }

@@ -136,6 +136,27 @@ fn the_personhood_product_id_is_under_the_network_suffix() {
 	);
 }
 
+/// A personhood context read from a chain suffix is the personhood product's
+/// own product context, not a second derivation.
+#[test]
+fn personhood_context_is_the_personhood_products_context() {
+	let suffix = index_bytes(3);
+	assert_eq!(
+		personhood_context(b"paseo", &suffix).unwrap(),
+		product_context(&personhood_product_id("paseo"), &suffix)
+	);
+}
+
+#[test]
+fn product_context_pins_its_preimage() {
+	let mut preimage = b"product/voting.dot/".to_vec();
+	preimage.extend_from_slice(&index_bytes(0));
+	assert_eq!(
+		product_context(&ProductId::for_test("voting.dot"), &index_bytes(0)),
+		sp_crypto_hashing::blake2_256(&preimage)
+	);
+}
+
 #[test]
 fn person_ring_vrf_entropy_matches_ios_vectors() {
 	let root_entropy: Vec<u8> = (1..=32).collect();

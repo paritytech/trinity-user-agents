@@ -1,18 +1,23 @@
 package io.paritytech.polkadotapp.feature_settings_impl.presentation.backup.status
 
+import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.verify
 import io.paritytech.polkadotapp.common.presentation.formatters.time.TimeFormatter
 import io.paritytech.polkadotapp.common.presentation.loading.LoadingState
 import io.paritytech.polkadotapp.common.presentation.loading.dataOrNull
 import io.paritytech.polkadotapp.common.presentation.screens.BaseViewModelEvent
 import io.paritytech.polkadotapp.feature_backup_api.domain.ExistingPasskeyVerificationMethod
 import io.paritytech.polkadotapp.feature_backup_api.domain.WalletBackupStatus
+import io.paritytech.polkadotapp.feature_coinage_api.domain.model.BackupProgress
 import io.paritytech.polkadotapp.feature_settings_impl.SettingsRouter
 import io.paritytech.polkadotapp.feature_settings_impl.domain.interactors.BackupStatusInteractor
 import io.paritytech.polkadotapp.feature_settings_impl.presentation.backup.status.models.BackupStatusKind
 import io.paritytech.polkadotapp.feature_settings_impl.presentation.backup.status.models.BackupStatusUiState
 import io.paritytech.polkadotapp.feature_settings_impl.presentation.backup.status.models.PasskeyCheckUiState
-import io.paritytech.polkadotapp.test_shared.thenSuspend
-import io.paritytech.polkadotapp.test_shared.whenever
+import io.paritytech.polkadotapp.feature_settings_impl.presentation.backup.status.models.RestoredBalanceUiState
 import io.paritytech.polkadotapp.tools_passkeys_api.domain.error.PasskeyError
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -31,23 +36,21 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import org.mockito.Mockito.mock
-import org.mockito.Mockito.times
-import org.mockito.Mockito.verify
 import kotlin.time.Instant
 import io.paritytech.polkadotapp.common.R as RCommon
 
 class BackupStatusViewModelTest {
-    private val router: SettingsRouter = mock(SettingsRouter::class.java)
-    private val interactor: BackupStatusInteractor = mock(BackupStatusInteractor::class.java)
-    private val timeFormatter: TimeFormatter = mock(TimeFormatter::class.java)
+    private val router: SettingsRouter = mockk(relaxed = true)
+    private val interactor: BackupStatusInteractor = mockk()
+    private val timeFormatter: TimeFormatter = mockk()
 
     private val mainDispatcher = StandardTestDispatcher()
 
     @Before
     fun setUp() {
         Dispatchers.setMain(mainDispatcher)
-        whenever(timeFormatter.formatDate(LAST_FOUND_AT.toEpochMilliseconds())).thenReturn(LAST_FOUND_TEXT)
+        every { timeFormatter.formatDate(LAST_FOUND_AT.toEpochMilliseconds()) } returns LAST_FOUND_TEXT
+        withBackupProgress(BackupProgress.Completed)
     }
 
     @After
@@ -71,10 +74,52 @@ class BackupStatusViewModelTest {
     @Test
     fun `an unreadable status fails to load`() = runTest(mainDispatcher) {
         withPasskeyCheckOnRequest(isAvailable = false)
-        whenever(interactor.observeStatus()).thenReturn(flowOf(Result.failure(IllegalStateException("Unreadable"))))
+        every { interactor.observeStatus() } returns flowOf(Result.failure(IllegalStateException("Unreadable")))
 
         val state = loadedViewModel().state.value
         assertTrue("Expected an error state, got $state", state is LoadingState.Error)
+    }
+
+    @Test
+    fun `shows the restored balance card only while the restored balance is pending`() = runTest(mainDispatcher) {
+        withStatus(FOUND)
+        withPasskeyCheckOnRequest(isAvailable = false)
+
+        withBackupProgress(BackupProgress.Deep.Syncing)
+        assertEquals(RestoredBalanceUiState(isInProgress = true), uiState(loadedViewModel()).restoredBalance)
+
+        withBackupProgress(BackupProgress.Completed)
+        assertEquals(null, uiState(loadedViewModel()).restoredBalance)
+    }
+
+    @Test
+    fun `confirming the close marks the backup completed with a message`() = runTest(mainDispatcher) {
+        withStatus(FOUND)
+        withPasskeyCheckOnRequest(isAvailable = false)
+        withBackupProgress(BackupProgress.Deep.Completed)
+        every { interactor.markBackupCompleted() } returns Unit
+        val viewModel = loadedViewModel()
+        val events = collectEvents(viewModel)
+
+        viewModel.onRestoredBalanceCloseConfirm()
+        advanceUntilIdle()
+
+        verify(exactly = 1) { interactor.markBackupCompleted() }
+        val message = events.singleOrNull() as? BaseViewModelEvent.ResourceMessage
+        assertEquals(RCommon.string.settings_backup_restored_balance_completed, message?.messageRes)
+    }
+
+    @Test
+    fun `tapping update starts the deep search`() = runTest(mainDispatcher) {
+        withStatus(FOUND)
+        withPasskeyCheckOnRequest(isAvailable = false)
+        withBackupProgress(BackupProgress.Initial.Completed)
+        every { interactor.startDeepSearch() } returns Unit
+        val viewModel = loadedViewModel()
+
+        viewModel.onRestoredBalanceUpdateClick()
+
+        verify(exactly = 1) { interactor.startDeepSearch() }
     }
 
     @Test
@@ -256,30 +301,34 @@ class BackupStatusViewModelTest {
     }
 
     private fun withStatus(status: WalletBackupStatus) {
-        whenever(interactor.observeStatus()).thenReturn(flowOf(Result.success(status)))
+        every { interactor.observeStatus() } returns flowOf(Result.success(status))
     }
 
-    private suspend fun withPasskeyCheckOnRequest(isAvailable: Boolean) {
+    private fun withBackupProgress(progress: BackupProgress) {
+        every { interactor.observeBackupProgress() } returns flowOf(progress)
+    }
+
+    private fun withPasskeyCheckOnRequest(isAvailable: Boolean) {
         val method = if (isAvailable) {
             ExistingPasskeyVerificationMethod.ConfirmationRequired
         } else {
             ExistingPasskeyVerificationMethod.Silent
         }
-        whenever(interactor.passkeyVerificationMethod()).thenReturn(method)
+        coEvery { interactor.passkeyVerificationMethod() } returns method
     }
 
-    private suspend fun withPasskeyCheckResult(result: Result<Boolean>) {
-        whenever(interactor.checkPasskeyOnRequest()).thenReturn(result)
+    private fun withPasskeyCheckResult(result: Result<Boolean>) {
+        coEvery { interactor.checkPasskeyOnRequest() } returns result
     }
 
-    private suspend fun withPendingPasskeyCheck(): CompletableDeferred<Result<Boolean>> {
+    private fun withPendingPasskeyCheck(): CompletableDeferred<Result<Boolean>> {
         val checkResult = CompletableDeferred<Result<Boolean>>()
-        whenever(interactor.checkPasskeyOnRequest()).thenSuspend { checkResult.await() }
+        coEvery { interactor.checkPasskeyOnRequest() } coAnswers { checkResult.await() }
         return checkResult
     }
 
-    private suspend fun verifyPasskeyChecked(times: Int) {
-        verify(interactor, times(times)).checkPasskeyOnRequest()
+    private fun verifyPasskeyChecked(times: Int) {
+        coVerify(exactly = times) { interactor.checkPasskeyOnRequest() }
     }
 
     private companion object {
