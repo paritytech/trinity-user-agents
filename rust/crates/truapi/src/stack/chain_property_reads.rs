@@ -20,12 +20,11 @@ use crate::{
 	time::{self, Backoff},
 };
 
-/// How long a read waits before it asks a chain that could not be read
-/// again. The pause doubles after each failure, up to [`LONGEST_RETRY`].
+/// The pause before a chain that could not be read is asked again. It
+/// doubles after each failure, up to [`LONGEST_RETRY`].
 const FIRST_RETRY: Duration = Duration::from_secs(30);
 
-/// The longest a read waits between two attempts on a chain that cannot be
-/// read.
+/// The longest pause between two reads of a chain that does not answer.
 const LONGEST_RETRY: Duration = Duration::from_secs(30 * 60);
 
 /// What reading the native tokens and address prefixes of a stack's chains
@@ -39,34 +38,25 @@ pub struct ChainPropertyReads<C> {
 }
 
 impl<C: ChainSpec + WatchedStorage> ChainPropertyReads<C> {
-	/// Reads the native token and the address prefix of each of `chains`,
-	/// the chains of the services the host launched with, and keeps them in
-	/// the database.
+	/// Reads the native token and the address prefix of each of `chains` into
+	/// the database, and calls `changed` whenever a chain's stored value
+	/// changes.
 	///
-	/// The token comes from the chain's spec and is read at every launch. The
-	/// prefix comes from the `System::SS58Prefix` constant of the chain's
-	/// runtime at its finalized block. Reading it downloads the runtime's
-	/// metadata, which runs to hundreds of kilobytes, so a launch reads it
-	/// only for a chain the database keeps no prefix for under its current
-	/// genesis hash. A runtime upgrade that changes the prefix takes effect
-	/// only after the chain restarts from genesis.
+	/// The token comes from the chain's spec, at every launch. The prefix is
+	/// the `System::SS58Prefix` constant of the chain's runtime at its
+	/// finalized block. Reading it downloads hundreds of kilobytes of runtime
+	/// metadata, so a launch reads it only for a chain with no prefix stored
+	/// under its current genesis hash, and a runtime upgrade that changes the
+	/// prefix takes effect only after the chain restarts from genesis. If the
+	/// database cannot say which prefixes it holds, every prefix is read.
 	///
-	/// All reads run side by side, so a chain that does not answer holds up
-	/// no other. A chain that cannot be read is asked again after thirty
-	/// seconds, then after pauses that double up to half an hour, and keeps
-	/// what the database held for it until it answers. This includes a node
-	/// that answers with an error, since the core cannot tell that apart from
-	/// a native host refusing the chain, as it does until its own chain list
-	/// has it. A spec that names no token, or a runtime that
-	/// declares no `u16` prefix, keeps none for its chain, and the chain
-	/// config [`StackServices::chain_config`] writes lists that value as the
-	/// host's own config does. Both cases are logged. Calls `changed` each
-	/// time what it keeps for a chain differs from what the database held,
-	/// which can change that chain config. Database failures are logged, and
-	/// if the database cannot say which prefixes it holds, every prefix is
-	/// read.
-	///
-	/// [`StackServices::chain_config`]: super::StackServices::chain_config
+	/// All reads run concurrently. A chain that fails is asked again after
+	/// [`FIRST_RETRY`], with the pause doubling up to [`LONGEST_RETRY`], and
+	/// keeps its stored value until it answers. Every failure is retried,
+	/// since the core cannot tell a node's error from a native host refusing
+	/// a chain its chain list does not have yet. A spec without a token, or a
+	/// runtime without a `u16` prefix, drops the stored value, so the host's
+	/// own config applies again.
 	pub async fn run(self, chains: Vec<HostChain>, changed: impl Fn()) {
 		let known_prefixes =
 			AddressPrefix::stored(&self.db, &chains).await.unwrap_or_else(|error| {
