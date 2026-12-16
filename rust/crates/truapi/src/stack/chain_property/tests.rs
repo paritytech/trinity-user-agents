@@ -19,6 +19,49 @@ impl ChainProperty for Label {
 	const NAME: &'static str = "label";
 }
 
+/// `Height` in another shape, kept under the same name.
+#[derive(Encode, Decode, PartialEq)]
+struct WideHeight(u64);
+
+impl ChainProperty for WideHeight {
+	const NAME: &'static str = "height";
+}
+
+/// A property's type can change shape between builds, and the bytes kept for
+/// it then no longer decode. The core can ask the chain again, so such a
+/// value counts as none: reading leaves out only that chain, and the next
+/// store replaces the value. An error would leave everything the core read
+/// from the chains out of the chain config, and the bad value would never be
+/// replaced.
+#[test]
+fn a_value_that_no_longer_decodes_counts_as_none() {
+	let db = open_memory_core_db();
+	let asset_hub = fixtures::chain("AssetHub", "release-ah", [0x68; 32], "first");
+	let relay = fixtures::chain("Relay", "release-relay", [0x91; 32], "first");
+	let chains = [asset_hub.clone(), relay.clone()];
+	let store = |chain: &HostChain, height: Option<Height>| {
+		block_on(Height::store(&db, chain, height)).expect("the value is kept")
+	};
+	let stored = || block_on(Height::stored(&db, &chains)).expect("the heights read");
+	block_on(WideHeight::store(&db, &asset_hub, Some(WideHeight(7)))).expect("the value is kept");
+	store(&relay, Some(Height(1)));
+
+	let unreadable = stored();
+	let changed = store(&asset_hub, Some(Height(7)));
+
+	assert_eq!(
+		(unreadable, changed, stored()),
+		(
+			BTreeMap::from([("release-relay".to_owned(), Height(1))]),
+			true,
+			BTreeMap::from([
+				("release-ah".to_owned(), Height(7)),
+				("release-relay".to_owned(), Height(1)),
+			]),
+		)
+	);
+}
+
 /// A chain restarted from genesis may answer differently, so what was read
 /// before is not taken for it. A new stack generation over the same chain
 /// keeps the value, so the config does not fall back to the app's own until
