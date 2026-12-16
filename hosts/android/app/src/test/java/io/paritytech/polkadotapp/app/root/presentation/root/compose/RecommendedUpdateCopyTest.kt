@@ -6,7 +6,7 @@ import org.junit.Test
 
 class RecommendedUpdateCopyTest {
     @Test
-    fun `Google Play has the update downloaded before the sheet shows, so the sheet offers the restart that installs it`() {
+    fun `Google Play has the update downloaded before the sheet shows, so the sheet offers the relaunch that installs it`() {
         assertEquals(RecommendedUpdateCopy.Downloaded, RecommendedUpdateCopy.of(AppUpdateMethod.GooglePlay))
     }
 

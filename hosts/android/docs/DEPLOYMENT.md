@@ -228,7 +228,7 @@ the update reaches it:
 
 | Install | Required | Recommended |
 |---------|----------|-------------|
-| Installed by Google Play | Google Play's update screen opens over the app. A user who dismisses it lands on "Update required", whose "Update" opens the screen again. | Google Play's update dialog, once per launch. An accepted update downloads while the app stays in use. Once it has downloaded, "Update ready" says so, and "Restart" restarts the app into the new build. |
+| Installed by Google Play | Google Play's update screen opens over the app. A user who dismisses it lands on "Update required", whose "Update" opens the screen again. | Google Play's update dialog, once per launch. An accepted update downloads while the app stays in use. Once it has downloaded, "Update downloaded" says so, and "Relaunch" restarts the app into the new build. |
 | Every other install (nightly, debug, `vanilla`, sideloaded) | Full-screen "Update required". "Update" opens `app_update_url_android`. | "Update available" with "Update" and "Later". "Update" opens `app_update_url_android`. |
 
 Google Play has no way to make an update mandatory and lets the user dismiss its screen,

@@ -39,11 +39,11 @@ enum class RecommendedUpdateCopy(
         action = RCommon.string.app_update_action,
     ),
 
-    /** Google Play holds the downloaded build, and the button restarts the app into it. */
+    /** Google Play holds the downloaded build, and the button relaunches the app into it. */
     Downloaded(
         title = RCommon.string.app_update_downloaded_title,
         message = RCommon.string.app_update_downloaded_message,
-        action = RCommon.string.app_update_restart_action,
+        action = RCommon.string.app_update_relaunch_action,
     );
 
     companion object {
