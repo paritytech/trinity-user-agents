@@ -8,8 +8,8 @@ protocol RemoteChainsProviding: AnyObject {
 }
 
 /// Remote Config's chain list with each stack chain's entry filled in from the stack, so the wallet reaches a chain on
-/// the same nodes the core uses, and with each chain's native token and the payment asset as the core read them from
-/// the stack's chains. Without stack services the list stays as Remote Config holds it.
+/// the same nodes the core uses. Each chain's native token and the payment asset are as the core read them from the
+/// stack's chains. Without stack services the list stays as Remote Config holds it.
 final class StackChainsSource: RemoteChainsProviding {
     // The facade holds the chain registry that holds this source.
     private unowned let remoteConfig: RemoteConfigManaging

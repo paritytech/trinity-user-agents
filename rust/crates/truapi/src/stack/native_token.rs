@@ -53,8 +53,8 @@ impl NativeToken {
 	/// Writes the token's symbol and decimals into the native asset of
 	/// `entry`, a chain's entry in the apps' `chains_v2` format: the asset
 	/// with `assetId` 0. Everything else the asset carries, such as its name,
-	/// icon and price id, stays. An entry that lists no such asset gets none,
-	/// so a chain the app shows no native token for stays that way.
+	/// icon and price id, stays. An entry without that asset is left as it
+	/// is, so the app still shows no native token for that chain.
 	pub fn write_into(&self, entry: &mut Map<String, Value>) {
 		let assets = entry.get_mut("assets").and_then(Value::as_array_mut);
 		let native = assets

@@ -66,9 +66,9 @@ impl StackServices {
 }
 
 impl StackServices {
-	/// `config` with the stack's chains written into it, the native tokens
-	/// `native_tokens` gives by chain id, and the payment asset when `facts`
-	/// gives what its chains say of it.
+	/// `config` with the stack's chains written in, the tokens in
+	/// `native_tokens` by chain id, and the payment asset when `facts` holds
+	/// what its chains say of it.
 	fn write_chain_config(
 		&self,
 		config: &str,

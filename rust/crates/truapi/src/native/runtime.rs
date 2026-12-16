@@ -695,10 +695,9 @@ impl NativeTrUApiHostRuntime {
 	/// `callbacks` first.
 	///
 	/// Also starts reading the payment asset and the chains' native tokens
-	/// of the [`HostRuntimeConfig::launch_services`] from its chains, which
-	/// tells `callbacks` through
-	/// [`NativeStackCallbacks::chain_config_changed`] when the chain config
-	/// [`StackServices::chain_config`] writes changes.
+	/// of the [`HostRuntimeConfig::launch_services`], and calls
+	/// [`NativeStackCallbacks::chain_config_changed`] when either changes
+	/// the result of [`StackServices::chain_config`].
 	///
 	/// Set-once: answers whether this call installed them. A runtime without
 	/// them stays on the copy it started from, and reads neither.

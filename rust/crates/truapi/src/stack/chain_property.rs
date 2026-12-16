@@ -42,7 +42,7 @@ pub trait ChainProperty: Encode + Decode + PartialEq + Send + 'static {
 
 	/// Replaces the value `db` keeps for `chain` with `value`.
 	///
-	/// `None` keeps none. Answers whether that differs from what it kept for
+	/// `None` removes it. Answers whether that differs from what it kept for
 	/// the chain's current genesis hash.
 	async fn store(db: &Db, chain: &HostChain, value: Option<Self>) -> Result<bool, DbError> {
 		let chain = chain.clone();

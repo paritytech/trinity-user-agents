@@ -16,12 +16,11 @@ use crate::{
 	time::{Backoff, Timer, retry_on},
 };
 
-/// How long a read waits before it asks a chain that could not be read
-/// again. The pause doubles after each failure, up to [`LONGEST_RETRY`].
+/// The pause before a chain that could not be read is asked again. It
+/// doubles after each failure, up to [`LONGEST_RETRY`].
 const FIRST_RETRY: Duration = Duration::from_secs(30);
 
-/// The longest a read waits between two attempts on a chain that cannot be
-/// read.
+/// The longest pause between two reads of a chain that does not answer.
 const LONGEST_RETRY: Duration = Duration::from_secs(30 * 60);
 
 /// What reading the native tokens of a stack's chains reads from and writes
@@ -36,24 +35,15 @@ pub struct NativeTokenReads<C, T> {
 }
 
 impl<C: ChainSpec, T: Timer> NativeTokenReads<C, T> {
-	/// Reads the native token of each of `chains`, the chains of the services
-	/// the host launched with, from the chain's spec, and keeps it in the
-	/// database.
+	/// Reads the native token of each of `chains` from its spec into the
+	/// database, and calls `changed` whenever a chain's stored token changes.
 	///
-	/// The chains are read side by side, so one that does not answer holds
-	/// up no other. A chain that cannot be read is asked again after thirty
-	/// seconds, then after pauses that double up to half an hour, and keeps
-	/// what the database held for it until it answers. This includes a node
-	/// that answers with an error, since the core cannot tell that apart from
-	/// a native host refusing the chain, as it does until its own chain list
-	/// has it. A spec that names no token keeps none for its chain, which is
-	/// logged, and the chain config [`StackServices::chain_config`] writes
-	/// lists that chain's token as the host's own config does. Calls
-	/// `changed` each time what it keeps for a chain differs from what the
-	/// database held for it, which can change that chain config. A failed
-	/// write to the database is logged.
-	///
-	/// [`StackServices::chain_config`]: super::StackServices::chain_config
+	/// The chains are read concurrently. A chain that fails is asked again
+	/// after [`FIRST_RETRY`], with the pause doubling up to [`LONGEST_RETRY`],
+	/// and keeps its stored token until it answers. Every failure is retried,
+	/// since the core cannot tell a node's error from a native host refusing
+	/// a chain its chain list does not have yet. A spec without a token drops
+	/// the stored one, so the host's own config applies again.
 	pub async fn run(self, chains: Vec<HostChain>, changed: impl Fn()) {
 		let reads = chains.iter().map(|chain| self.read_and_keep(chain, &changed));
 		futures::future::join_all(reads).await;

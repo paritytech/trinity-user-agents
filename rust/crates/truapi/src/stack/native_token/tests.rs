@@ -8,11 +8,11 @@ fn token(symbol: &str, decimals: u8) -> NativeToken {
 
 /// Chain specs write the token in several shapes: most as a string and a
 /// number, Paseo's relay with the decimals as a string too, and a chain with
-/// several tokens as arrays with its native one first. A spec without a
-/// usable token leaves the app's own config in charge. So do more decimals
-/// than a `u128` balance has digits for, which no real token has and a host
-/// could not show, and a symbol longer than Asset Hub allows for any asset,
-/// which only a broken node would send.
+/// several tokens as arrays with its native one first. The app's own config
+/// stays in charge when a spec has no usable token, when it gives more
+/// decimals than a `u128` balance has digits for, which no real token has and
+/// no host could show, or a symbol longer than Asset Hub allows for any
+/// asset, which only a broken node would send.
 #[test]
 fn the_token_is_read_from_each_shape_a_spec_writes_it_in() {
 	let shapes = [
