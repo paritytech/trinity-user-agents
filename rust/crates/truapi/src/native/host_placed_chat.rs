@@ -1,5 +1,7 @@
 //! The chats every host places itself.
 
+#![allow(deprecated)]
+
 use crate::{
 	PrivilegedProductEntry, PrivilegedProductUsage,
 	platform::{ProductId, ProductIdError},
@@ -43,8 +45,7 @@ impl HostPlacedChat {
 /// The chats every host places on the network with `network_suffix`.
 ///
 /// Fails when `network_suffix` is not a dotNS TLD.
-///
-/// Deprecated: read the `Chat` usages of `privileged_products`.
+#[deprecated(note = "read the `Chat` usages of `privileged_products`")]
 #[uniffi::export]
 pub fn host_placed_chats(network_suffix: String) -> Result<Vec<HostPlacedChat>, ProductIdError> {
 	HostPlacedChat::all(&network_suffix)
