@@ -318,10 +318,14 @@ and waits a few seconds at most for the stored copy before it starts from the
 bundled one.
 
 The core has no HTTP client. A native host installs `NativeStackCallbacks` with
-`set_stack_callbacks` to make the fetch and receive the stack's `StackStatus`,
-and the core keeps the last descriptor it verified in its database. A browser
-host passes the `fetchStackDescriptor` and `stackChanged` raw callbacks, and the
-core keeps the descriptor in core storage under `CoreStorageKey::StackRecord`.
+`set_stack_callbacks` to send the `GET` and receive the stack's `StackStatus`,
+and the core keeps the last descriptor it verified in its database. The host
+hands back what the server answered as a `StackFetchAnswer`, and
+`StackFetchAnswer::into_response` decides what that answer serves, so every
+native host gets the same status, size and redirect rules from the core. A
+browser host passes the `fetchStackDescriptor` and `stackChanged` raw
+callbacks, and the core keeps the descriptor in core storage under
+`CoreStorageKey::StackRecord`.
 Without the callbacks the core stays on the descriptor it started from.
 
 The core fetches once the callbacks are installed, unless the last fetch was

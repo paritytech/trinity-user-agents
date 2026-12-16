@@ -1,4 +1,5 @@
 use trinity_stack::Pointer;
+use truapi::platform::StackAnswerError;
 
 use crate::stack_descriptor::FETCH_TIMEOUT;
 
@@ -43,17 +44,13 @@ async fn an_unchanged_descriptor_is_answered_not_modified() {
 		max_bytes: 1024 * 1024,
 	};
 
-	let Ok(StackFetchResponse::Document { etag, .. }) =
-		host.fetch_stack_descriptor(request(None)).await
-	else {
-		panic!("the first fetch gets the document");
-	};
-	let again = host.fetch_stack_descriptor(request(etag.clone())).await;
+	let first = host.fetch_stack_descriptor(request(None)).await.expect("the server answers");
+	let again = host
+		.fetch_stack_descriptor(request(first.etag.clone()))
+		.await
+		.expect("the server answers");
 
-	assert_eq!(
-		(etag, matches!(again, Ok(StackFetchResponse::NotModified))),
-		(Some(served_etag(0)), true)
-	);
+	assert_eq!((first.status, first.etag, again.status), (200, Some(served_etag(0)), 304));
 }
 
 /// The host refuses a copy without light specs only when this run is on the
@@ -81,9 +78,10 @@ async fn the_host_needs_light_specs_only_on_the_light_client() {
 	);
 }
 
-/// The core says how much it reads, and the host stops there.
+/// The host hands over a body past the request's cap as it came, and the core
+/// refuses it.
 #[tokio::test]
-async fn the_host_reads_no_more_than_the_request_allows() {
+async fn a_body_past_the_request_cap_is_refused() {
 	let (server, _) = serve_stack_and_light_specs(vec![edit_descriptor(|_| {})]).await;
 	let url = format!("{server}/stack.json");
 	let host = CliStackHost::new(
@@ -93,9 +91,9 @@ async fn the_host_reads_no_more_than_the_request_allows() {
 	);
 	let request = StackFetchRequest { url: url.clone(), if_none_match: None, max_bytes: 10 };
 
-	let refused = host.fetch_stack_descriptor(request).await.err().map(|error| error.reason);
+	let answer = host.fetch_stack_descriptor(request.clone()).await.expect("the server answers");
 
-	assert_eq!(refused, Some(format!("{url}: larger than 10 bytes")));
+	assert_eq!(answer.into_response(&request).err(), Some(StackAnswerError::TooLarge(10)));
 }
 
 /// The CLI reads RPC URLs and services once, when the command starts, and the
