@@ -25,10 +25,13 @@ use subxt_rpcs::{
 };
 use thiserror::Error;
 use tracing::warn;
+use truapi::{CancellationToken, latest};
 
 use crate::{
 	Spawner,
-	chain_runtime::{ChainRuntime, RuntimeFailure, RuntimeFailureKind, rpc_failure},
+	chain_runtime::{
+		ChainRuntime, RuntimeFailure, RuntimeFailureKind, retry_while_halted, rpc_failure,
+	},
 	host_logic::statement_store::{
 		NewStatements, SUBMIT_STATEMENT_METHOD, SUBSCRIBE_STATEMENT_METHOD, StatementBatches,
 		StatementStoreApi, StatementWatchError, TopicFilter, TopicFilterKind,
@@ -37,6 +40,7 @@ use crate::{
 	},
 	host_rpc_client::HostRpcClient,
 	stream_extensions::StreamExtensions as _,
+	time::RealTimer,
 };
 
 #[cfg(test)]
@@ -105,17 +109,22 @@ impl StatementSubmitError {
 	}
 
 	/// Whether the statement reached nobody, so it may be sent again: the
-	/// People chain was unreachable, or a light client found no peer to take
-	/// it.
+	/// People chain was unreachable, or a light client could not verify capacity
+	/// or find a peer to take it.
 	pub fn is_unreachable(&self) -> bool {
-		self.reached_no_peer() ||
+		self.was_not_broadcast() ||
 			matches!(self, Self::Chain(failure) if failure.kind() == RuntimeFailureKind::Unavailable)
 	}
 
-	/// Whether the statement reached no peer, so it may be sent again. smoldot
-	/// uses one error code for all statement-store failures, so this matches
-	/// the message.
-	pub fn reached_no_peer(&self) -> bool {
+	/// Whether nothing was broadcast, so it may be sent again.
+	///
+	/// An unavailable allowance proof stops the light provider before gossip.
+	/// smoldot uses one error code for all statement-store failures, so its
+	/// no-peer failures are identified by message.
+	pub fn was_not_broadcast(&self) -> bool {
+		if let Self::Rejected(answer) = self {
+			return answer["status"] == "unknown" && answer["reason"] == "allowanceUnavailable";
+		}
 		let Self::Chain(failure) = self else {
 			return false;
 		};
@@ -180,8 +189,7 @@ impl StatementStoreRpc {
 		statement: &[u8],
 		label: &'static str,
 	) -> Result<(), StatementSubmitError> {
-		let rpc_client = self.request_client(label).await?;
-		submit(&RpcClient::new(rpc_client), statement).await
+		self.submit_once(statement, label).await.map(drop)
 	}
 
 	/// Submit an SSO statement, tolerating the short propagation window after
@@ -192,22 +200,47 @@ impl StatementStoreRpc {
 		statement: &[u8],
 		label: &'static str,
 	) -> Result<(), StatementSubmitError> {
-		retry_until_allowance_visible(label, || self.submit(statement, label)).await
+		self.submit_reporting(statement, label).await.map(drop)
 	}
 
-	/// Submit a SCALE-encoded statement without waiting for the JSON-RPC ack.
-	pub async fn submit_fire_and_forget(
+	/// Submit a statement as [`Self::submit_sso`] does, and report how far it
+	/// got.
+	pub async fn submit_reporting(
 		&self,
-		statement: Vec<u8>,
+		statement: &[u8],
 		label: &'static str,
-	) -> Result<(), String> {
-		let rpc_client = self.request_client(label).await.map_err(|err| err.to_string())?;
-		rpc_client
-			.send_fire_and_forget(
-				SUBMIT_STATEMENT_METHOD,
-				rpc_params![format!("0x{}", hex::encode(&statement))].build(),
-			)
-			.map_err(rpc_error_message)
+	) -> Result<latest::RemoteStatementStoreSubmitResponse, StatementSubmitError> {
+		retry_until_allowance_visible(label, || self.submit_once(statement, label)).await
+	}
+
+	async fn submit_once(
+		&self,
+		statement: &[u8],
+		label: &'static str,
+	) -> Result<latest::RemoteStatementStoreSubmitResponse, StatementSubmitError> {
+		let rpc_client = self.request_client(label).await?;
+		submit(&RpcClient::new(rpc_client), statement).await
+	}
+
+	/// Submit a SCALE-encoded statement whose answer no caller acts on, sending
+	/// it again while it reached nobody.
+	///
+	/// A light client answers without broadcasting when it cannot read the
+	/// signer's allowance, so the answer is read here: a statement sent without
+	/// reading it would be lost with nobody told.
+	pub async fn submit_until_sent(
+		&self,
+		statement: &[u8],
+		label: &'static str,
+	) -> Result<(), StatementSubmitError> {
+		retry_while_halted(
+			|| self.submit_once(statement, label),
+			StatementSubmitError::was_not_broadcast,
+			&RealTimer,
+			&CancellationToken::default(),
+		)
+		.await
+		.map(drop)
 	}
 
 	async fn request_client(&self, label: &'static str) -> Result<HostRpcClient, RuntimeFailure> {
@@ -382,13 +415,22 @@ pub async fn subscribe_match_all(
 	subscribe(rpc_client, TopicFilterKind::MatchAll, topics).await
 }
 
-/// Submit a SCALE-encoded statement and confirm the store accepted it.
+/// Submit a SCALE-encoded statement and report how far it got.
 ///
 /// `statement_submit` returns an RPC error only for internal failures; a
 /// rejected or invalid statement (e.g. `NoAllowance`, `BadProof`) comes back as
-/// `Ok(SubmitResult)`. Treat only `new`/`known` as success, so allowance/proof
-/// rejections surface instead of being silently dropped.
-async fn submit(rpc_client: &RpcClient, statement: &[u8]) -> Result<(), StatementSubmitError> {
+/// `Ok(SubmitResult)`. Treat only `new`/`known` as success. The light provider
+/// checks best-block allowance before gossip; `unknown`/`allowanceUnavailable`
+/// means it could not read verified capacity and did not broadcast. It remains
+/// an error, classified as unsent for the existing SSO retry paths.
+///
+/// A node answers `new`/`known` for a statement its store holds. The light
+/// provider marks its own `new`/`known` as [`UNVERIFIED_RETENTION`]: the
+/// statement went to its peers and no store answered for it.
+async fn submit(
+	rpc_client: &RpcClient,
+	statement: &[u8],
+) -> Result<latest::RemoteStatementStoreSubmitResponse, StatementSubmitError> {
 	let result = rpc_client
 		.request::<Value>(
 			SUBMIT_STATEMENT_METHOD,
@@ -397,32 +439,39 @@ async fn submit(rpc_client: &RpcClient, statement: &[u8]) -> Result<(), Statemen
 		.await
 		.map_err(|error| rpc_failure(SUBMIT_STATEMENT_METHOD, error))?;
 	match result.get("status").and_then(Value::as_str) {
-		Some("new") | Some("known") => Ok(()),
+		Some("new" | "known") if result["retention"] == UNVERIFIED_RETENTION => {
+			Ok(latest::RemoteStatementStoreSubmitResponse::Broadcast)
+		},
+		Some("new" | "known") => Ok(latest::RemoteStatementStoreSubmitResponse::Stored),
 		_ => Err(StatementSubmitError::Rejected(result)),
 	}
 }
+
+/// Value of the `retention` field the light provider adds to a
+/// `statement_submit` result for a statement it only broadcast.
+const UNVERIFIED_RETENTION: &str = "unverified";
 
 pub async fn submit_sso(
 	rpc_client: &RpcClient,
 	statement: &[u8],
 	label: &'static str,
 ) -> Result<(), StatementSubmitError> {
-	retry_until_allowance_visible(label, || submit(rpc_client, statement)).await
+	retry_until_allowance_visible(label, || submit(rpc_client, statement)).await.map(drop)
 }
 
 /// Run `submit` until it succeeds, fails with anything but `noAllowance`, or
 /// runs out of attempts.
-async fn retry_until_allowance_visible<SubmitFn, SubmitFuture>(
+async fn retry_until_allowance_visible<SubmitFn, SubmitFuture, Submitted>(
 	label: &'static str,
 	submit: SubmitFn,
-) -> Result<(), StatementSubmitError>
+) -> Result<Submitted, StatementSubmitError>
 where
 	SubmitFn: Fn() -> SubmitFuture,
-	SubmitFuture: Future<Output = Result<(), StatementSubmitError>>,
+	SubmitFuture: Future<Output = Result<Submitted, StatementSubmitError>>,
 {
 	for attempt in 1..=SSO_NO_ALLOWANCE_RETRY_ATTEMPTS {
 		match submit().await {
-			Ok(()) => return Ok(()),
+			Ok(submitted) => return Ok(submitted),
 			Err(error) if error.is_no_allowance() && attempt < SSO_NO_ALLOWANCE_RETRY_ATTEMPTS => {
 				warn!(
 					label,
