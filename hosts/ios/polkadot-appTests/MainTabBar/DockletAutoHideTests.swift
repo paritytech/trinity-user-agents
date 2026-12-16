@@ -58,6 +58,7 @@ struct DockletAutoHideTests {
         .notShown,
         .tipShown,
         .voiceOver,
+        .settingsOpen,
     ])
     func blockerSuppressesHide(_ blocker: DockletHideBlocker) {
         var autoHide = DockletAutoHide(startedAt: 0)
@@ -149,5 +150,38 @@ struct DockletAutoHideTests {
         #expect(autoHide.deadline == 20 + idle)
         #expect(!autoHide.isDue(at: 20 + idle - 0.1))
         #expect(autoHide.isDue(at: 20 + idle))
+    }
+
+    @Test("A scheduled hide is due at its time, before the idle countdown runs out")
+    func scheduledHideIsDueAtItsTime() {
+        var autoHide = DockletAutoHide(startedAt: 0)
+        autoHide.hide(at: 0.3)
+        #expect(!autoHide.isDue(at: 0.29))
+        #expect(autoHide.isDue(at: 0.3))
+    }
+
+    @Test("An outside touch before a scheduled hide makes the hide due at once")
+    func outsideTouchBringsScheduledHideForward() {
+        var autoHide = DockletAutoHide(startedAt: 0)
+        autoHide.hide(at: 0.3)
+        autoHide.touch(isOnDocklet: false, at: 0.1)
+        #expect(autoHide.deadline == 0.1)
+    }
+
+    @Test("A touch on the Docklet cancels a scheduled hide and restarts the idle countdown")
+    func touchOnDockletCancelsScheduledHide() {
+        var autoHide = DockletAutoHide(startedAt: 0)
+        autoHide.hide(at: 0.3)
+        autoHide.touch(isOnDocklet: true, at: 0.1)
+        #expect(autoHide.deadline == 0.1 + idle)
+    }
+
+    @Test("A hide scheduled while a blocker holds never becomes due")
+    func scheduledHideWhileBlockedIsDropped() {
+        var autoHide = DockletAutoHide(startedAt: 0)
+        autoHide.setBlocked(.panelOpen, true, at: 0)
+        autoHide.hide(at: 0.3)
+        autoHide.setBlocked(.panelOpen, false, at: 1)
+        #expect(autoHide.deadline == 1 + idle)
     }
 }

@@ -48,7 +48,7 @@ MainTabBarViewController            container, status strip, widget and inset la
 | Fold transform target, bar width | `polkadot-app/Modules/MainTabBar/Chrome/TabBarChromeSurfaceView.swift` |
 | Fold state machine | `polkadot-app/Modules/MainTabBar/Chrome/TabBarFoldController.swift` |
 | Fold state resolution | `polkadot-app/Modules/MainTabBar/Chrome/TabBarVisibilityState.swift` |
-| Docklet motion core: hide progress, settle (spring or Reduce Motion fade), release velocity, content fade target | `polkadot-app/Modules/MainTabBar/Chrome/DockletMotion.swift`, `DockletSpring.swift`, `DockletReducedFade.swift`, `DockletDragSamples.swift` (pure value types) |
+| Docklet motion core: hide progress, settle (spring, Reduce Motion fade or auto-hide introduction glide), release velocity, content fade target | `polkadot-app/Modules/MainTabBar/Chrome/DockletMotion.swift`, `DockletSpring.swift`, `DockletReducedFade.swift`, `DockletGlide.swift`, `DockletDragSamples.swift` (pure value types) |
 | Path: pose, hold, aim, direction lock, Edge glow and Grab zone rects | `polkadot-app/Modules/MainTabBar/Chrome/DockletPath.swift`, `DockletDrawbridge*.swift`, `DockletHeldPose.swift`, `DockletAim.swift`, `DockletDirectionLock.swift`, `DockletGeometry.swift` (pure value types) |
 | Auto-hide and session peek | `polkadot-app/Modules/MainTabBar/Chrome/DockletAutoHide.swift`, `DockletTouchObserver.swift`, `DockletPeek.swift` |
 | Edge glow profile | `polkadot-app/Modules/MainTabBar/Chrome/DockletGlowProfile.swift` (pure value type) |
@@ -283,11 +283,13 @@ A pushed screen without the flag derives no state, so the Docklet stays Shown on
 
 The Docklet is the bar, the open panel and the Grab zone. A touch counts as the bar only when it hit-tests into the bar host's views. The host's frame is sized for the centre panel and covers most of the screen, so its frame is never the test. The Edge glow strip does not count while the bar is shown. A tap that closes an open panel or a tip does not tuck the bar, because both are blockers. A touch on the Docklet restarts the 3 s countdown and cancels a pending outside-touch tuck. Further outside touches do not restart that tuck. The tuck is stored as the user override.
 
-Blockers hold the tuck: an open panel, the keyboard, a drag or settle in progress, a bar that is not shown, any TipKit tip on screen, R1 or Docklet (`tipShown`), VoiceOver (`voiceOver`), and the always-shown setting (`alwaysShown`). While a blocker holds, an outside touch starts no tuck. Clearing the last blocker restarts the 3 s countdown from that moment.
+Blockers hold the tuck: an open panel, the keyboard, a drag or settle in progress, a bar that is not shown, any TipKit tip on screen, R1 or Docklet (`tipShown`), VoiceOver (`voiceOver`), the always-shown setting (`alwaysShown`), and an open Settings (`settingsOpen`), so the touch that closes Settings does not tuck the bar. While a blocker holds, an outside touch starts no tuck. Clearing the last blocker restarts the 3 s countdown from that moment.
 
 `DockletAutoHide` is the pure policy, and `DockletTouchObserver` feeds it the touches.
 
 **Quiet hide.** The auto-hide tuck settles on a softer spring, with no haptic. The content inside the glass stays visible.
+
+**Introduction.** Turning auto-hide on in Settings arms an introduction for the next auto-hide tuck. When Settings closes, that tuck is due 0.3 s later (`DockletAutoHide.hide(at:)`), so the user sees the Docklet before it goes. It glides to the edge over 0.9 s on an ease-in-out bezier (`DockletGlide`), driven by the display link so the Edge glow follows it, and on landing the glow pulses (`TabBarEdgeGlowView.pulse()`): it brightens and shimmers as under a hold for 1.4 s, then fades back. Touches treat the 0.3 s like any pending tuck: one beside the Docklet starts the glide at once, and one on it waits for the 3 s countdown. Any move away from shown drops the introduction. Under Reduce Motion the glide is the usual fade.
 
 **Keyboard tuck.** A rising keyboard tucks a shown bar on the quiet settle, with no tip (`TabBarFoldController.setKeyboardUp(_:tucksShownBar:)`). An open panel, a drag or VoiceOver prevents it. While the keyboard is up, a tucked bar has no Edge glow or Grab zone.
 

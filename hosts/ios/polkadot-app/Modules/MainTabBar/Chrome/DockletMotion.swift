@@ -60,7 +60,7 @@ struct DockletMotion {
     private(set) var progress: CGFloat = 0
     private(set) var destination: DockletRest = .shown
     private var drag: Drag?
-    /// The settle that is running: a spring, or a Reduce Motion fade in its place.
+    /// The settle that is running: a spring, a Reduce Motion fade in its place, or the glide that introduces auto-hide.
     private var settle: Settle?
     private var path: DockletPath = .drawbridge(DockletDrawbridgeState())
     private var unwindFactor: CGFloat = 0
@@ -181,12 +181,27 @@ struct DockletMotion {
         }
     }
 
+    /// Glides to `rest` on `DockletGlide`'s curve, with no haptic. Under Reduce Motion it fades instead.
+    mutating func glide(to rest: DockletRest, now: TimeInterval, reduceMotion: Bool) {
+        dropDrag()
+        if reduceMotion {
+            startFade(to: rest, now: now, landingHaptic: nil, isQuiet: true)
+        } else {
+            startGlide(to: rest, now: now)
+        }
+    }
+
     /// Advances the settle to `now`. Returns the haptic when a user-started settle lands on a new rest.
     mutating func tick(now: TimeInterval) -> DockletHaptic? {
-        if case .fade = settle {
-            return tickFade(now: now)
+        switch settle {
+        case .fade:
+            tickFade(now: now)
+        case .glide:
+            tickGlide(now: now)
+        case .spring,
+             nil:
+            tickSpring(now: now)
         }
-        return tickSpring(now: now)
     }
 
     /// The motion at each frame of the running settle, `interval` seconds apart from `now` until it lands. The first
@@ -251,6 +266,7 @@ struct DockletMotion {
     private enum Settle {
         case spring(DockletSpring)
         case fade(DockletReducedFade)
+        case glide(DockletGlide)
     }
 
     private struct Drag {
@@ -399,6 +415,29 @@ private extension DockletMotion {
         path.resetRelease()
         unwindFactor = 0
         return spring.landingHaptic
+    }
+
+    mutating func startGlide(to rest: DockletRest, now: TimeInterval) {
+        destination = rest
+        path.resetRelease()
+        unwindFactor = 0
+        isContentHidden = false
+        contentFadeTarget = .shown
+        settle = .glide(DockletGlide(start: now, rest: rest, startProgress: progress))
+    }
+
+    /// Moves the glide to `now`, and lands the bar on its rest once the glide has run its length.
+    mutating func tickGlide(now: TimeInterval) -> DockletHaptic? {
+        guard case let .glide(glide) = settle else {
+            return nil
+        }
+        guard glide.hasLanded(at: now) else {
+            progress = glide.progress(at: now)
+            return nil
+        }
+        progress = glide.rest.progress
+        settle = nil
+        return nil
     }
 
     /// Starts a Reduce Motion settle. A restore puts the bar at shown at once, so the glass never animates.

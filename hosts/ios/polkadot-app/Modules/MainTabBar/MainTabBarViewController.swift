@@ -440,6 +440,10 @@ extension MainTabBarViewController: MainTabBarViewProtocol {
         chromeController.setAlwaysShown(isOn)
     }
 
+    func setSettingsOpen(_ isOpen: Bool) {
+        chromeController.setSettingsOpen(isOpen)
+    }
+
     func view(for tab: TabBarItem) -> UIViewController? {
         controllerByItem[tab]
     }

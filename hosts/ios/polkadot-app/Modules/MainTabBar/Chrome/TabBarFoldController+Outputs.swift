@@ -30,5 +30,7 @@ extension TabBarFoldController {
         let contentFade: (DockletContentFadeTarget) -> Void
         /// Receives the kind of tuck that has just landed tucked.
         let tuckLanded: (DockletTuckKind) -> Void
+        /// Brightens the Edge glow once, to show where the bar has gone.
+        let glowPulse: () -> Void
     }
 }

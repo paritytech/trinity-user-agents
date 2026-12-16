@@ -10,6 +10,7 @@ protocol MainTabBarViewProtocol: ControllerBackedProtocol, AppWidgetManaging {
     func select(tab: TabBarItem)
     func setLabels(visible: Bool)
     func setAlwaysShown(_ isOn: Bool)
+    func setSettingsOpen(_ isOpen: Bool)
     func showSPATabs(_ viewModels: [SPATabChipViewModel])
     func showChainStatus(_ rows: [ChainConnectionStatusViewModel])
     func showProductGamePill(_ viewModel: ProductGamePillViewModel?)
