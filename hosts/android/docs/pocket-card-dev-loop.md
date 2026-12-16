@@ -244,7 +244,7 @@ and is then dropped by the app with only a log line, so check the card appears a
 ### Pinned cards
 
 A pinned card is one the host places in the Pocket itself, backed by a reserved product id and drawn
-from a face bundled in the APK. The core lists the pinned cards in `privilegedProducts`, which the app
+from a face bundled in the APK. The stack lists the pinned cards in `privilegedProducts()`, which the app
 reads through `PrivilegedProducts.pinnedCards`. It hands over to the product as soon as that product
 publishes a worker card with the matching id: the host then boots the worker and streams its face in
 place of the bundled one.

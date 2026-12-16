@@ -3,15 +3,10 @@ package io.paritytech.polkadotapp.feature_products_impl.presentation.initializat
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.mockkObject
-import io.mockk.unmockkAll
 import io.paritytech.polkadotapp.common.data.app.AppLifecycleState
 import io.paritytech.polkadotapp.common.data.memory.ComputationalScope
 import io.paritytech.polkadotapp.common.presentation.AppLifecycleObserver
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsResolver
-import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTld
-import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTldProvider
-import io.paritytech.polkadotapp.feature_products_api.model.PrivilegedProducts
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.ProductWorkerArchive
 import io.paritytech.polkadotapp.feature_products_impl.domain.webView.ProductServingHostResolver
 import kotlinx.coroutines.awaitCancellation
@@ -19,22 +14,29 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import uniffi.truapi.ExecutableKind
+import uniffi.truapi.PinnedCard
+import uniffi.truapi.PlacedChat
+import uniffi.truapi.PrivilegedProductEntry
+import uniffi.truapi.PrivilegedProductUsage
 import uniffi.truapi.ProductId
+import uniffi.truapi.Stack
 
 class PrivilegedProductArchivesRefresherTest {
-    private val tld = requireNotNull(DotNsTld.parse("paseo"))
     private val lifecycleState = MutableStateFlow(AppLifecycleState.FOREGROUND)
     private val downloaded = mutableListOf<String>()
 
     private val appLifecycleObserver: AppLifecycleObserver = mockk {
         every { subscribe() } returns lifecycleState
     }
-    private val tldProvider: DotNsTldProvider = mockk {
-        coEvery { getTld() } returns Result.success(tld)
+    private val stack: Stack = mockk {
+        every { privilegedProducts() } returns listOf(
+            PrivilegedProductEntry(product("peopl.paseo"), listOf(PrivilegedProductUsage.Pocket(PinnedCard("humanity", "Humanity")))),
+            PrivilegedProductEntry(product("dim2.paseo"), listOf(PrivilegedProductUsage.Chat(PlacedChat("jollity", "Jollity")))),
+            PrivilegedProductEntry(product("stash.paseo"), listOf(PrivilegedProductUsage.Collectibles))
+        )
     }
     private val servingHostResolver: ProductServingHostResolver = mockk {
         coEvery { servingHostFor(any(), any<ExecutableKind>()) } answers {
@@ -64,9 +66,6 @@ class PrivilegedProductArchivesRefresherTest {
         "worker.dim2.paseo",
         "app.stash.paseo"
     ).sorted()
-
-    @After
-    fun tearDown() = unmockkAll()
 
     // A fresh install opens a privileged product from disk only if its archives were fetched first.
     @Test
@@ -107,33 +106,25 @@ class PrivilegedProductArchivesRefresherTest {
     // One unreachable archive must not keep the rest off the disk.
     @Test
     fun `a download that never finishes does not hold back the others`() = runTest {
-        coEvery { workerArchive.prefetch(ProductId.parse("dim2.paseo").getOrThrow()) } coAnswers { awaitCancellation() }
+        coEvery { workerArchive.prefetch(product("dim2.paseo")) } coAnswers { awaitCancellation() }
 
         startRefresher()
 
         assertEquals(everyArchive - "worker.dim2.paseo", downloaded.sorted())
     }
 
-    // Offline on a first run, for example. The refresh is skipped rather than crashing the scope it
-    // runs in, so the next return to the foreground tries again.
+    // A build whose stack cannot be opened names no privileged product, so there is nothing to fetch.
     @Test
-    fun `skips a refresh whose list cannot be read and tries again on the next return`() = runTest {
-        mockkObject(PrivilegedProducts)
-        every { PrivilegedProducts.refreshTargets(tld) } throws IllegalStateException("no list") andThenAnswer { callOriginal() }
+    fun `downloads nothing without a stack`() = runTest {
+        startRefresher(stack = null)
 
-        startRefresher()
         assertEquals(emptyList<String>(), downloaded)
-
-        lifecycleState.value = AppLifecycleState.BACKGROUND
-        runCurrent()
-        lifecycleState.value = AppLifecycleState.FOREGROUND
-        runCurrent()
-
-        assertEquals(everyArchive, downloaded.sorted())
     }
 
-    private fun TestScope.startRefresher() {
-        val refresher = PrivilegedProductArchivesRefresher(appLifecycleObserver, tldProvider, servingHostResolver, dotNsResolver, workerArchive)
+    private fun product(id: String) = ProductId.parse(id).getOrThrow()
+
+    private fun TestScope.startRefresher(stack: Stack? = this@PrivilegedProductArchivesRefresherTest.stack) {
+        val refresher = PrivilegedProductArchivesRefresher(appLifecycleObserver, stack, servingHostResolver, dotNsResolver, workerArchive)
 
         with(ComputationalScope(backgroundScope)) { refresher.initialize() }
         runCurrent()

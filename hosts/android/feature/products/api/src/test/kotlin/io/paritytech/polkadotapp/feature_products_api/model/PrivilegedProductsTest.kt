@@ -1,23 +1,32 @@
 package io.paritytech.polkadotapp.feature_products_api.model
 
-import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTld
+import io.mockk.every
+import io.mockk.mockk
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import uniffi.truapi.ExecutableKind
 import uniffi.truapi.PinnedCard
 import uniffi.truapi.PlacedChat
+import uniffi.truapi.PrivilegedProductEntry
 import uniffi.truapi.PrivilegedProductUsage
 import uniffi.truapi.ProductId
+import uniffi.truapi.Stack
 
 class PrivilegedProductsTest {
-    private val tld = requireNotNull(DotNsTld.parse("paseo"))
-
     private val humanity = ProductId.parse("peopl.paseo").getOrThrow()
     private val jollity = ProductId.parse("dim2.paseo").getOrThrow()
     private val stash = ProductId.parse("stash.paseo").getOrThrow()
 
     private val chat = PrivilegedProductUsage.Chat(PlacedChat("room", "Room"))
     private val card = PrivilegedProductUsage.Pocket(PinnedCard("card", "Card"))
+
+    private val stack: Stack = mockk {
+        every { privilegedProducts() } returns listOf(
+            PrivilegedProductEntry(humanity, listOf(PrivilegedProductUsage.Pocket(PinnedCard("humanity", "Humanity")))),
+            PrivilegedProductEntry(jollity, listOf(PrivilegedProductUsage.Chat(PlacedChat("jollity", "Jollity")))),
+            PrivilegedProductEntry(stash, listOf(PrivilegedProductUsage.Collectibles))
+        )
+    }
 
     // A kind left out is an archive downloaded only when the user first opens the surface; one added
     // for nothing is a download nobody reads.
@@ -37,7 +46,7 @@ class PrivilegedProductsTest {
     // Each surface reads only the usage it draws, so Humanity's card never becomes a chat and the game
     // never fills the Collectibles slot.
     @Test
-    fun `reads each surface from the core's list on the network`() {
+    fun `reads each surface from the stack's list`() {
         assertEquals(
             listOf(
                 listOf(PrivilegedProducts.Chat(jollity, "jollity", "Jollity")),
@@ -51,11 +60,26 @@ class PrivilegedProductsTest {
                 )
             ),
             listOf(
-                PrivilegedProducts.chats(tld),
-                PrivilegedProducts.pinnedCards(tld),
-                PrivilegedProducts.collectibles(tld),
-                PrivilegedProducts.game(tld),
-                PrivilegedProducts.refreshTargets(tld)
+                PrivilegedProducts.chats(stack),
+                PrivilegedProducts.pinnedCards(stack),
+                PrivilegedProducts.collectibles(stack),
+                PrivilegedProducts.game(stack),
+                PrivilegedProducts.refreshTargets(stack)
+            )
+        )
+    }
+
+    // A build whose stack cannot be opened places, pins and downloads nothing rather than guessing a network.
+    @Test
+    fun `names nothing without a stack`() {
+        assertEquals(
+            listOf(emptyList<Any>(), emptyList<Any>(), null, null, emptyList<Any>()),
+            listOf(
+                PrivilegedProducts.chats(null),
+                PrivilegedProducts.pinnedCards(null),
+                PrivilegedProducts.collectibles(null),
+                PrivilegedProducts.game(null),
+                PrivilegedProducts.refreshTargets(null)
             )
         )
     }

@@ -6,10 +6,8 @@ import io.paritytech.polkadotapp.common.presentation.AppLifecycleObserver
 import io.paritytech.polkadotapp.common.presentation.subscribeIsForeground
 import io.paritytech.polkadotapp.common.utils.flatMap
 import io.paritytech.polkadotapp.common.utils.logFailure
-import io.paritytech.polkadotapp.common.utils.mapCancellableCatching
 import io.paritytech.polkadotapp.common.utils.runCancellableCatching
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsResolver
-import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTldProvider
 import io.paritytech.polkadotapp.feature_products_api.model.PrivilegedProducts
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.ProductWorkerArchive
 import io.paritytech.polkadotapp.feature_products_impl.domain.webView.ProductServingHostResolver
@@ -19,6 +17,7 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import uniffi.truapi.ExecutableKind
 import uniffi.truapi.ProductId
+import uniffi.truapi.Stack
 import javax.inject.Inject
 
 /**
@@ -28,7 +27,7 @@ import javax.inject.Inject
  */
 class PrivilegedProductArchivesRefresher @Inject constructor(
     private val appLifecycleObserver: AppLifecycleObserver,
-    private val dotNsTldProvider: DotNsTldProvider,
+    private val stack: Stack?,
     private val servingHostResolver: ProductServingHostResolver,
     private val dotNsResolver: DotNsResolver,
     private val workerArchive: ProductWorkerArchive,
@@ -42,13 +41,8 @@ class PrivilegedProductArchivesRefresher @Inject constructor(
     }
 
     context(scope: ComputationalScope)
-    private suspend fun refresh() {
-        val targets = dotNsTldProvider.getTld()
-            .mapCancellableCatching(PrivilegedProducts::refreshTargets)
-            .logFailure("Privileged products are unavailable, skipping their refresh")
-            .getOrNull() ?: return
-
-        targets.forEach { target ->
+    private fun refresh() {
+        PrivilegedProducts.refreshTargets(stack).forEach { target ->
             target.kinds.forEach { kind ->
                 scope.launch {
                     download(target.productId, kind)

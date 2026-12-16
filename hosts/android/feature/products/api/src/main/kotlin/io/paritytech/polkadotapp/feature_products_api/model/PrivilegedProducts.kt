@@ -1,12 +1,11 @@
 package io.paritytech.polkadotapp.feature_products_api.model
 
-import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTld
 import uniffi.truapi.ExecutableKind
 import uniffi.truapi.PrivilegedProductUsage
 import uniffi.truapi.ProductId
-import uniffi.truapi.privilegedProducts
+import uniffi.truapi.Stack
 
-/** The products the core names as part of the host, read by what the host uses each for. */
+/** The products the stack names as part of the host, read by what the host uses each for. With no stack, there are none. */
 object PrivilegedProducts {
     data class Chat(val productId: ProductId, val roomId: String, val name: String)
 
@@ -15,27 +14,27 @@ object PrivilegedProducts {
     data class RefreshTarget(val productId: ProductId, val kinds: Set<ExecutableKind>)
 
     /** The chats the host places, listed on first run and left by nobody. */
-    fun chats(tld: DotNsTld): List<Chat> = privilegedProducts(tld.value).flatMap { entry ->
+    fun chats(stack: Stack?): List<Chat> = entries(stack).flatMap { entry ->
         entry.usages.filterIsInstance<PrivilegedProductUsage.Chat>()
             .map { Chat(entry.productId, it.chat.roomId, it.chat.name) }
     }
 
     /** The cards the host pins in the Pocket, removable by nobody. */
-    fun pinnedCards(tld: DotNsTld): List<Card> = privilegedProducts(tld.value).flatMap { entry ->
+    fun pinnedCards(stack: Stack?): List<Card> = entries(stack).flatMap { entry ->
         entry.usages.filterIsInstance<PrivilegedProductUsage.Pocket>()
             .map { Card(entry.productId, it.card.cardId, it.card.title) }
     }
 
-    /** The product that fills the Collectibles slot, if the network has one. */
-    fun collectibles(tld: DotNsTld): ProductId? = privilegedProducts(tld.value)
+    /** The product that fills the Collectibles slot, if the stack has one. */
+    fun collectibles(stack: Stack?): ProductId? = entries(stack)
         .firstOrNull { entry -> PrivilegedProductUsage.Collectibles in entry.usages }
         ?.productId
 
     /** The game, whose chat the host places. */
-    fun game(tld: DotNsTld): ProductId = chats(tld).first().productId
+    fun game(stack: Stack?): ProductId? = chats(stack).firstOrNull()?.productId
 
     /** Every privileged product with the archives to download before anything opens it. */
-    fun refreshTargets(tld: DotNsTld): List<RefreshTarget> = privilegedProducts(tld.value).map { entry ->
+    fun refreshTargets(stack: Stack?): List<RefreshTarget> = entries(stack).map { entry ->
         RefreshTarget(entry.productId, executableKinds(entry.usages))
     }
 
@@ -48,4 +47,6 @@ object PrivilegedProducts {
                 PrivilegedProductUsage.Collectibles -> kinds
             }
         }
+
+    private fun entries(stack: Stack?) = stack?.privilegedProducts().orEmpty()
 }
