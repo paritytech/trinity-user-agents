@@ -6,13 +6,17 @@
 use std::collections::BTreeMap;
 
 use parity_scale_codec::{Decode, Encode};
-use rusqlite::{Connection, types::Type};
+use rusqlite::Connection;
 
 use super::host_chain::HostChain;
 use crate::store::{Db, DbError};
 
 /// A value the core reads from each of a stack's chains, and keeps in the
 /// core database by chain id and genesis hash.
+///
+/// A kept value that no longer decodes, as after the type changes shape,
+/// counts as none and is logged. The core can ask the chain again, and the
+/// next [`Self::store`] replaces it.
 #[async_trait::async_trait]
 pub trait ChainProperty: Encode + Decode + PartialEq + Send + 'static {
 	/// The name the core database keeps the value under.
@@ -91,14 +95,18 @@ fn stored_for<P: ChainProperty>(
 			|row| row.get(0),
 		)
 		.optional()?;
-	bytes
-		.map(|bytes| {
-			P::decode_all(&mut bytes.as_slice()).map_err(|error| {
-				let reason = format!("the stored {} is not a SCALE value: {error}", P::NAME);
-				rusqlite::Error::FromSqlConversionFailure(0, Type::Blob, reason.into())
+	let value = bytes.and_then(|bytes| {
+		P::decode_all(&mut bytes.as_slice())
+			.inspect_err(|error| {
+				tracing::warn!(
+					"the stored {} of chain {} does not decode and counts as none: {error}",
+					P::NAME,
+					chain.chain_id,
+				);
 			})
-		})
-		.transpose()
+			.ok()
+	});
+	Ok(value)
 }
 
 #[cfg(test)]
