@@ -29,7 +29,7 @@ mod transfer_failure;
 
 pub use handoff::{HandedOffItem, HandoffError, HandoffRequest, HandoffTag};
 pub use holding::{HeldItem, TrackedHolding, holding_change_tag};
-pub use import::{ImportRequest, StartImportError};
+pub use import::{ImportRequest, ImportedItem, StartImportError};
 pub use imported_secrets::ImportedSecretStore;
 pub use item::{AllocateItemsError, PageRequest};
 pub use keys::{

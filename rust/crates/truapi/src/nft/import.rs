@@ -14,7 +14,7 @@ use super::{
 	},
 	purse::PurseId,
 	revoke_hint::RevokeDetectionHint,
-	scarcity::{InstanceRevision, TransferMode, TransferParams, TransferSigner},
+	scarcity::{InstanceRevision, SourceRevision, TransferMode, TransferParams, TransferSigner},
 };
 use crate::{
 	durable::{PolicyParams, RegistrationError},
@@ -31,10 +31,29 @@ pub struct ImportRequest {
 	pub operation: OperationKey,
 	/// The purse the items go into.
 	pub into: PurseId,
-	/// The keys the items are moved from, with their secrets.
-	pub keys: Vec<ImportedItemKey>,
-	/// The sender's hint for each key it gave one.
-	pub revoke_hints: BTreeMap<ItemKey, RevokeDetectionHint>,
+	/// The items, one per key they are moved from.
+	pub items: Vec<ImportedItem>,
+}
+
+/// One item to import: the key it is moved from, with its secret, and the
+/// sender's hint for it.
+pub struct ImportedItem {
+	/// The key the item is moved from, with its secret.
+	pub key: ImportedItemKey,
+	/// Where the item's NFT stands at its key, as the sender saw it, when the
+	/// sender gave a hint.
+	pub revoke_hint: Option<RevokeDetectionHint>,
+}
+
+impl ImportedItem {
+	/// The revision the hint names, handed off by the sender, or
+	/// [`SourceRevision::Unknown`] without a hint or for a hint in another
+	/// format.
+	fn source_revision(&self) -> SourceRevision {
+		let hinted =
+			self.revoke_hint.as_ref().and_then(|hint| InstanceRevision::try_from(hint).ok());
+		hinted.map_or(SourceRevision::Unknown, SourceRevision::HandedOff)
+	}
 }
 
 /// Why an import did not start. Secrets may already be stored; they stay
@@ -57,26 +76,25 @@ pub struct ImportPlan {
 	pub operation: OperationKey,
 	/// The purse the items go into.
 	pub into: PurseId,
-	/// The keys the items are moved from.
-	pub sources: BTreeSet<ItemKey>,
-	/// The instance each source holds once its NFT arrives, and its revision
-	/// there, for the sources whose hint names one.
-	pub source_revisions: BTreeMap<ItemKey, InstanceRevision>,
+	/// The keys the items are moved from, each with the revision its NFT has
+	/// there once it arrives, as far as the sender's hint names it.
+	pub sources: BTreeMap<ItemKey, SourceRevision>,
 }
 
 impl ImportRequest {
 	/// The plan of this import, without its secrets.
 	pub fn plan(&self) -> ImportPlan {
-		let sources = self.keys.iter().map(ImportedItemKey::key).collect();
-		let source_revisions = self.revoke_hints.iter().filter_map(|(key, hint)| {
-			InstanceRevision::try_from(hint).ok().map(|revision| (*key, revision))
-		});
+		let sources = self.items.iter().map(|item| (item.key.key(), item.source_revision()));
 		ImportPlan {
 			operation: self.operation.clone(),
 			into: self.into,
-			sources,
-			source_revisions: source_revisions.collect(),
+			sources: sources.collect(),
 		}
+	}
+
+	/// The key of each item, with its secret.
+	pub fn keys(&self) -> impl Iterator<Item = &ImportedItemKey> {
+		self.items.iter().map(|item| &item.key)
 	}
 }
 
@@ -88,7 +106,8 @@ pub fn validate_imports_can_start(
 	plan: &ImportPlan,
 ) -> Result<(), StartOperationError> {
 	validate_operation_unused(conn, &plan.operation)?;
-	validate_not_moving(conn, &plan.sources)
+	let sources: BTreeSet<ItemKey> = plan.sources.keys().copied().collect();
+	validate_not_moving(conn, &sources)
 }
 
 /// Works out, inside the registration write, the params of each move of
@@ -106,9 +125,8 @@ pub fn plan_imports(
 	let give_up_after = current_unix_secs() + IMPORT_WAIT_LIMIT_SECS;
 	let moves = plan.sources.iter().zip(destinations);
 	Ok(moves
-		.map(|(source, destination)| {
-			let source_revision = plan.source_revisions.get(source).copied();
-			import_params(*source, source_revision, destination, give_up_after)
+		.map(|((source, source_revision), destination)| {
+			import_params(*source, *source_revision, destination, give_up_after)
 		})
 		.collect())
 }
@@ -119,7 +137,7 @@ pub fn plan_imports(
 /// give up once the sender's revoke takes the NFT.
 fn import_params(
 	source: ItemKey,
-	source_revision: Option<InstanceRevision>,
+	source_revision: SourceRevision,
 	destination: ItemKey,
 	give_up_after: u64,
 ) -> PolicyParams {

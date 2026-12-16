@@ -13,7 +13,9 @@ use super::{
 		DestinationKeys, OperationKey, StartOperationError, TransferState, allocate_destinations,
 		latest_per_source, nft_domain, progress_of, record_inputs, validate_not_moving,
 	},
-	scarcity::{TRANSFER_WAIT_LIMIT_SECS, TransferMode, TransferParams, TransferSigner},
+	scarcity::{
+		SourceRevision, TRANSFER_WAIT_LIMIT_SECS, TransferMode, TransferParams, TransferSigner,
+	},
 };
 use crate::{
 	durable,
@@ -103,11 +105,13 @@ fn keys_moving_or_moved(
 /// revision recorded at handoff lets the move give up once the NFT moves on
 /// without it.
 fn reclaim_params(source: HandedOffKey, destination: ItemKey, give_up_after: u64) -> PolicyParams {
+	let handed_off_revision =
+		source.revision.map_or(SourceRevision::Unknown, SourceRevision::HandedOff);
 	TransferParams {
 		source: source.key,
 		signer: TransferSigner::Derived(source.slot),
 		destination,
-		source_revision: source.revision,
+		source_revision: handed_off_revision,
 		give_up_after,
 		mode: TransferMode::FeeLess,
 	}

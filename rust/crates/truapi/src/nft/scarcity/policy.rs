@@ -9,7 +9,9 @@ use super::{
 	chain::{KeyLocks, ScarcityChain, ScarcityNft, TransferContext},
 	move_budget::{MoveBudget, MoveBudgetSource},
 	transfer::NftTransfer,
-	transfer_params::{InstanceRevision, TransferMode, TransferParams, TransferSigner},
+	transfer_params::{
+		InstanceRevision, SourceRevision, TransferMode, TransferParams, TransferSigner,
+	},
 };
 use crate::{
 	chain::{ExtrinsicService, MortalExtrinsic},
@@ -192,7 +194,7 @@ impl ScarcityTransferPolicy {
 			planned.iter().map(|planned| planned.params.destination).collect();
 		let expected: Vec<u64> = planned
 			.iter()
-			.filter_map(|planned| planned.params.source_revision)
+			.filter_map(|planned| planned.params.source_revision.recorded())
 			.map(|revision| revision.instance)
 			.collect();
 		let chain = &self.deps.chain;
@@ -303,7 +305,7 @@ fn ready_preparation(
 	extrinsic: MortalExtrinsic,
 ) -> Preparation {
 	let NftTransfer { instance, state_nonce, .. } = *nft_transfer;
-	let source_revision = Some(InstanceRevision { instance, state_nonce });
+	let source_revision = SourceRevision::Built(InstanceRevision { instance, state_nonce });
 	let params = TransferParams { source_revision, ..transfer.params };
 	Preparation::Ready { extrinsic, params: Some(params.into()) }
 }
@@ -368,7 +370,7 @@ fn align_expected_instances(
 	let mut next_found = || found.next().flatten();
 	planned
 		.iter()
-		.map(|transfer| transfer.params.source_revision.and_then(|_| next_found()))
+		.map(|transfer| transfer.params.source_revision.recorded().and_then(|_| next_found()))
 		.collect()
 }
 
@@ -438,7 +440,7 @@ fn never_landing_failure(
 /// moves whatever the source holds. A revision recorded at handoff only lets
 /// the transfer give up once that instance moves on without it.
 fn is_expected_instance(transfer: &PlannedTransfer, held: &ScarcityNft) -> bool {
-	let attempted = transfer.params.source_revision.filter(|_| transfer.attempts > 0);
+	let attempted = transfer.params.source_revision.built();
 	attempted.is_none_or(|revision| held.instance == revision.instance)
 }
 
@@ -460,7 +462,7 @@ fn decide_without_instance(transfer: &PlannedTransfer, view: &TransferView) -> T
 /// Whether the instance `transfer` moves now stands past the revision its
 /// source held it at.
 fn has_moved_on(transfer: &PlannedTransfer, view: &TransferView) -> bool {
-	let revision = transfer.params.source_revision;
+	let revision = transfer.params.source_revision.recorded();
 	revision.is_some_and(|revision| revision.is_passed_by(view.expected_now))
 }
 

@@ -32,11 +32,8 @@ pub struct TransferParams {
 	pub signer: TransferSigner,
 	/// The key it goes to.
 	pub destination: ItemKey,
-	/// The instance `source` last held and its revision there. A handoff
-	/// records what the key held then, and each attempt replaces it with what
-	/// the attempt was built at. `None` when nothing recorded it before the first
-	/// build, and the first build then moves whatever instance `source` holds.
-	pub source_revision: Option<InstanceRevision>,
+	/// The instance `source` last held and its revision there.
+	pub source_revision: SourceRevision,
 	/// Unix time, in seconds of the host's clock, after which a transfer that
 	/// still waits is given up. Fixed at registration, so a restart never
 	/// extends it.
@@ -54,6 +51,39 @@ pub enum TransferMode {
 	/// `Scarcity::transfer_by_holder`, an ordinary signed transaction from the
 	/// item key, with its account nonce, whose fee the key pays.
 	Paid,
+}
+
+/// What a transfer knows of the instance its source key holds. Each attempt
+/// records [`SourceRevision::Built`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+pub enum SourceRevision {
+	/// Nothing recorded it before the first build, which then moves whatever
+	/// instance the source holds.
+	Unknown,
+	/// What the source held when it was handed off. The first build still
+	/// moves whatever the source holds, and the transfer gives up once this
+	/// instance moves on without it.
+	HandedOff(InstanceRevision),
+	/// What the last attempt was built at. Later builds move only this instance.
+	Built(InstanceRevision),
+}
+
+impl SourceRevision {
+	/// The recorded revision, handed off or built.
+	pub fn recorded(self) -> Option<InstanceRevision> {
+		match self {
+			Self::Unknown => None,
+			Self::HandedOff(revision) | Self::Built(revision) => Some(revision),
+		}
+	}
+
+	/// The revision the last attempt was built at, once one was.
+	pub fn built(self) -> Option<InstanceRevision> {
+		match self {
+			Self::Built(revision) => Some(revision),
+			Self::Unknown | Self::HandedOff(_) => None,
+		}
+	}
 }
 
 /// An instance at one revision. Every move of the instance raises its

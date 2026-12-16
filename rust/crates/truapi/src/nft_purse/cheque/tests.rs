@@ -1,4 +1,5 @@
 use core::num::NonZeroU32;
+use std::collections::BTreeMap;
 
 use futures::executor::block_on;
 use tempfile::TempDir;
@@ -49,7 +50,7 @@ fn create_test_cheque(
 /// The keys `cheque` opens to with `secret`.
 fn opened_keys(secret: &X25519PrivateKey, cheque: &NftPurseCheque) -> Vec<ItemKey> {
 	let opened = open_cheque(secret, cheque).expect("the recipient opens the cheque");
-	opened.keys.iter().map(ImportedItemKey::key).collect()
+	opened.iter().map(|item| item.key.key()).collect()
 }
 
 /// A cheque of `count` items sealed to a fresh ephemeral key, with that key.
@@ -208,8 +209,10 @@ fn the_recipient_opens_the_revision_the_sender_sealed_for_each_key() {
 
 	let opened = open_cheque(recipient.private_key(), &cheque).unwrap();
 
-	let hint_at = |index: usize| (keys[index], scarcity_revoke_hint(100 + index as u64, 0));
-	assert_eq!(opened.revoke_hints, BTreeMap::from([hint_at(0), hint_at(1)]));
+	let hints: BTreeMap<_, _> =
+		opened.iter().map(|item| (item.key.key(), item.revoke_hint.clone())).collect();
+	let hint_at = |index: usize| (keys[index], Some(scarcity_revoke_hint(100 + index as u64, 0)));
+	assert_eq!(hints, BTreeMap::from([hint_at(0), hint_at(1)]));
 }
 
 /// Only this format is understood, so a cheque in another is not guessed at.

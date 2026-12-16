@@ -12,7 +12,7 @@ use crate::{
 	nft::{
 		AllocateItemsError, ImportedSecretStore, NftLedger, NftLedgerDeps, PurseTag,
 		RevokeDetectionHint, UnknownPurse,
-		testing::{imported_test_key, scarcity_revoke_hint, test_ledger_deps},
+		testing::{imported_test_key, scarcity_revoke_hint, test_ledger_deps, unhinted_item},
 	},
 	store::{Db, open_temporary_core_db},
 };
@@ -41,8 +41,8 @@ fn operation(byte: u8) -> OperationKey {
 }
 
 fn import_request(operation: OperationKey, into: PurseId, count: u32) -> ImportRequest {
-	let keys = (0..count).map(imported_test_key).collect();
-	ImportRequest { operation, into, keys, revoke_hints: Default::default() }
+	let items = (0..count).map(imported_test_key).map(unhinted_item).collect();
+	ImportRequest { operation, into, items }
 }
 
 /// The params of every registered move, as the policy reads them back.
@@ -94,8 +94,11 @@ fn an_import_registers_one_waiting_move_per_key_into_fresh_keys_of_the_purse() {
 	assert_eq!(sources, expected_sources);
 	assert_eq!(destinations.len(), 2);
 	for params in &params {
-		let expected =
-			TransferParams { signer: TransferSigner::Imported, source_revision: None, ..*params };
+		let expected = TransferParams {
+			signer: TransferSigner::Imported,
+			source_revision: SourceRevision::Unknown,
+			..*params
+		};
 		assert_eq!(*params, expected);
 		let owner = block_on(importer.ledger.purse_of(params.destination)).unwrap();
 		assert_eq!(owner, Some(INTO));
@@ -113,9 +116,11 @@ fn an_import_starts_each_move_at_the_revision_its_hint_gives() {
 	let hinted = imported_test_key(0).key();
 	let other_format = imported_test_key(1).key();
 	let unknown_tag = RevokeDetectionHint { tag: *b"othernft", ..scarcity_revoke_hint(9, 9) };
-	let revoke_hints =
-		BTreeMap::from([(hinted, scarcity_revoke_hint(42, 3)), (other_format, unknown_tag)]);
-	let request = ImportRequest { revoke_hints, ..import_request(operation(1), INTO, 3) };
+	let hints = [Some(scarcity_revoke_hint(42, 3)), Some(unknown_tag), None];
+	let items = (0..3)
+		.zip(hints)
+		.map(|(index, revoke_hint)| ImportedItem { key: imported_test_key(index), revoke_hint });
+	let request = ImportRequest { operation: operation(1), into: INTO, items: items.collect() };
 
 	block_on(importer.ledger.start_imports(request)).unwrap();
 
@@ -124,9 +129,9 @@ fn an_import_starts_each_move_at_the_revision_its_hint_gives() {
 		.map(|params| (params.source, params.source_revision))
 		.collect();
 	let expected = BTreeMap::from([
-		(hinted, Some(InstanceRevision { instance: 42, state_nonce: 3 })),
-		(other_format, None),
-		(imported_test_key(2).key(), None),
+		(hinted, SourceRevision::HandedOff(InstanceRevision { instance: 42, state_nonce: 3 })),
+		(other_format, SourceRevision::Unknown),
+		(imported_test_key(2).key(), SourceRevision::Unknown),
 	]);
 	assert_eq!(revisions, expected);
 }

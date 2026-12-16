@@ -12,7 +12,7 @@ use super::{
 		OperationKey, StartOperationError, TransferProgress, TransferState, nft_domain, progress_of,
 	},
 	paid_moves::MovePayments,
-	scarcity::{TRANSFER_WAIT_LIMIT_SECS, TransferParams, TransferSigner},
+	scarcity::{SourceRevision, TRANSFER_WAIT_LIMIT_SECS, TransferParams, TransferSigner},
 };
 use crate::{
 	durable,
@@ -109,7 +109,7 @@ pub fn plan_returns(
 				source: item.key,
 				signer: TransferSigner::Derived(item.slot),
 				destination: item.origin,
-				source_revision: None,
+				source_revision: SourceRevision::Unknown,
 				give_up_after,
 				mode: payment.transfer_mode(),
 			};
