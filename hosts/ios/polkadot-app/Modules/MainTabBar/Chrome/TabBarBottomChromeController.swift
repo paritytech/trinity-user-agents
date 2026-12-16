@@ -79,6 +79,9 @@ final class TabBarBottomChromeController: UIViewController {
             },
             tuckLanded: { [weak self] kind in
                 self?.tipController.dockletTuckLanded(kind)
+            },
+            glowPulse: { [weak self] in
+                self?.edgeGlowView.pulse()
             }
         )
     )
@@ -246,10 +249,6 @@ final class TabBarBottomChromeController: UIViewController {
         rebuildItems()
     }
 
-    func setAlwaysShown(_ isOn: Bool) {
-        foldController.setAlwaysShown(isOn)
-    }
-
     #if !FEATURE_PRODUCTS
         func setChainStatus(_ rows: [ChainConnectionStatusViewModel]) {
             barModel.chainStatusRows = rows
@@ -341,6 +340,18 @@ final class TabBarBottomChromeController: UIViewController {
     /// it runs no animator of its own, so the caller's transition coordinator owns the timing.
     func setInteractiveTarget(_ state: TabBarVisibilityState) {
         foldController.setInteractiveTarget(state)
+    }
+}
+
+// MARK: - Auto-hide settings
+
+extension TabBarBottomChromeController {
+    func setAlwaysShown(_ isOn: Bool) {
+        foldController.setAlwaysShown(isOn)
+    }
+
+    func setSettingsOpen(_ isOpen: Bool) {
+        foldController.setSettingsOpen(isOpen)
     }
 }
 

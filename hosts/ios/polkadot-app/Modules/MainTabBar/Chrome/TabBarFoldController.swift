@@ -9,6 +9,8 @@ import PolkadotUI
 final class TabBarFoldController {
     /// Spacing of the poses in a quiet tuck's render-server copy, one per display refresh at 60 Hz.
     private static let settleCopyFrameInterval: TimeInterval = 1.0 / 60
+    /// Seconds the Docklet stays shown after Settings closes before the auto-hide introduction glides it away.
+    private static let introductionDelay: TimeInterval = 0.3
 
     private unowned let foldSurface: UIView
 
@@ -27,6 +29,12 @@ final class TabBarFoldController {
     private var isKeyboardUp = false
     /// The user keeps the Docklet always shown, so no drag may fold it.
     private var isAlwaysShown = false
+    private var isSettingsOpen = false
+    /// The user has just turned auto-hide on in Settings. The next auto-hide tuck glides to the edge, and its landing
+    /// pulses the Edge glow. Any other move away from shown drops it.
+    private var introducesAutoHide = false
+    /// The introduction's glide is running, so its landing pulses the Edge glow.
+    private var pulsesGlowOnLanding = false
     private weak var navigationScreen: UIViewController?
     /// The user's tuck or restore. Only a tucked value carries across navigation.
     private var userOverride: TabBarFoldOverride = .none
@@ -228,8 +236,11 @@ final class TabBarFoldController {
 
     /// Turns the always-shown setting on or off. Turning it on restores a tucked Docklet to Shown along its Path and
     /// drops any tuck the user chose. Turning it off moves nothing: a Shown Docklet on a tucked-derived screen stays
-    /// Shown as the screen's override.
+    /// Shown as the screen's override, and the next auto-hide tuck introduces auto-hide.
     func setAlwaysShown(_ isOn: Bool) {
+        if isOn != isAlwaysShown {
+            introducesAutoHide = !isOn && isSettingsOpen
+        }
         isAlwaysShown = isOn
         setAutoHideBlocked(.alwaysShown, isOn)
         if isOn {
@@ -238,6 +249,18 @@ final class TabBarFoldController {
         } else if state == .shown, foldDerived == .tucked {
             userOverride = .shown
         }
+    }
+
+    /// Settings holds the auto-hide while it is open, so the touch that closes it does not tuck the Docklet. Once it
+    /// closes after the user turned auto-hide on, the introduction is due shortly.
+    func setSettingsOpen(_ isOpen: Bool) {
+        isSettingsOpen = isOpen
+        let now = CACurrentMediaTime()
+        autoHide.setBlocked(.settingsOpen, isOpen, at: now)
+        if !isOpen, introducesAutoHide {
+            autoHide.hide(at: now + Self.introductionDelay)
+        }
+        rescheduleAutoHide()
     }
 
     /// Records whether the keyboard is up, which blocks the auto-hide. A rising keyboard tucks a shown bar on the
@@ -301,9 +324,11 @@ private extension TabBarFoldController {
         isTucked = newState == .tucked
         if newState != .tucked {
             cancelPeek()
+            pulsesGlowOnLanding = false
         }
         outputs.state(newState)
         if newState != .shown {
+            introducesAutoHide = false
             outputs.closePanel()
         }
     }
@@ -365,6 +390,7 @@ private extension TabBarFoldController {
         stopSettling()
         cancelPeek()
         pendingTuckKind = nil
+        pulsesGlowOnLanding = false
         isDragging = true
         rescheduleAutoHide()
     }
@@ -516,17 +542,23 @@ private extension TabBarFoldController {
     }
 
     /// Tucks the bar on the quiet settle, with no haptic. The tuck is recorded as the screen's override, as a swipe is.
-    /// A tuck with no kind is not announced, so it shows no tip and arms no peek.
-    func tuckQuietly(announcing kind: DockletTuckKind?) {
+    /// A tuck with no kind is not announced, so it shows no tip and arms no peek. The auto-hide introduction glides
+    /// on the display link instead, so the Edge glow follows the bar to the edge.
+    func tuckQuietly(announcing kind: DockletTuckKind?, introducing: Bool = false) {
         userOverride = .tucked
         pendingTuckKind = kind
+        pulsesGlowOnLanding = introducing
         commit(.tucked)
         cancelFoldAnimator()
         stopSettling()
         let now = CACurrentMediaTime()
-        motion.quietSettle(to: .tucked, now: now, reduceMotion: isReduceMotionEnabled)
+        if introducing {
+            motion.glide(to: .tucked, now: now, reduceMotion: isReduceMotionEnabled)
+        } else {
+            motion.quietSettle(to: .tucked, now: now, reduceMotion: isReduceMotionEnabled)
+        }
         syncContentFade()
-        if isReduceMotionEnabled {
+        if isReduceMotionEnabled || introducing {
             startSettling()
         } else {
             playSettleCopy(from: now)
@@ -544,9 +576,13 @@ private extension TabBarFoldController {
     func settleLanded() {
         if let kind = pendingTuckKind, state == .tucked {
             outputs.tuckLanded(kind)
+            if pulsesGlowOnLanding, !isKeyboardUp {
+                outputs.glowPulse()
+            }
             armPeek()
         }
         pendingTuckKind = nil
+        pulsesGlowOnLanding = false
         rescheduleAutoHide()
     }
 
@@ -590,7 +626,7 @@ private extension TabBarFoldController {
             rescheduleAutoHide()
             return
         }
-        tuckQuietly(announcing: .autoHide)
+        tuckQuietly(announcing: .autoHide, introducing: introducesAutoHide)
     }
 
     /// The drag, settle and state blockers, which change inside this controller.

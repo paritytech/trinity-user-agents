@@ -17,6 +17,8 @@ final class TabBarEdgeGlowView: UIView {
     private static let riseDuration: CFTimeInterval = 0.22
     /// Duration of the release fades, and of the fade out after a settle toward shown starts.
     private static let fadeDuration: CFTimeInterval = 0.32
+    /// Seconds a pulse keeps the glow as bright as a hold before it fades back.
+    private static let pulseSeconds: TimeInterval = 1.4
     /// Time for the shimmer to scroll one glow length.
     private static let shimmerPeriod: CFTimeInterval = 1.0
     /// Time for the counter shimmer to scroll one glow length, against the main shimmer.
@@ -63,6 +65,8 @@ final class TabBarEdgeGlowView: UIView {
     private var maskedSize = CGSize.zero
     private var maskedScale: CGFloat = 0
     private var isHeld = false
+    /// The wake-up that ends a pulse.
+    private var pulseTask: Task<Void, Never>?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -131,8 +135,10 @@ final class TabBarEdgeGlowView: UIView {
     }
 
     /// Brightens the glow while a finger holds the Grab zone, and returns it to rest on release. Reduce Motion skips
-    /// the shimmer's movement and swell, and keeps the fades.
+    /// the shimmer's movement and swell, and keeps the fades. A hold takes over a pulse.
     func setHeld(_ held: Bool, animated: Bool) {
+        pulseTask?.cancel()
+        pulseTask = nil
         isHeld = held
         CATransaction.begin()
         CATransaction.setDisableActions(!animated)
@@ -146,6 +152,17 @@ final class TabBarEdgeGlowView: UIView {
 
         if held, !UIAccessibility.isReduceMotionEnabled {
             startShimmerFlow()
+        }
+    }
+
+    /// Brightens the glow as a hold does, then returns it to rest. Does nothing while a finger holds the Grab zone.
+    func pulse() {
+        guard !isHeld else {
+            return
+        }
+        setHeld(true, animated: true)
+        pulseTask = Task.delayed(by: Self.pulseSeconds) { [weak self] in
+            self?.setHeld(false, animated: true)
         }
     }
 
