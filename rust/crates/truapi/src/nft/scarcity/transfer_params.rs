@@ -1,13 +1,16 @@
 //! [`TransferParams`]: what the NFT transfer policy stores with each
 //! transfer, and the types it is made of.
 
-use parity_scale_codec::{Decode, Encode};
+use parity_scale_codec::{Decode, DecodeAll, Encode};
 
 use super::chain::ScarcityNft;
 use crate::{
 	durable::PolicyParams,
-	nft::{ItemKey, ItemSlot},
+	nft::{ItemKey, ItemSlot, revoke_hint::RevokeDetectionHint},
 };
+
+/// The tag of a [`RevokeDetectionHint`] whose value is an [`InstanceRevision`].
+const SCARCITY_HINT_TAG: [u8; 8] = *b"scarcity";
 
 /// Who signs a transfer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
@@ -102,6 +105,26 @@ impl InstanceRevision {
 	}
 }
 
+/// The revision a Scarcity hint carries. Fails for a hint in another format
+/// or a value that does not decode.
+impl TryFrom<&RevokeDetectionHint> for InstanceRevision {
+	type Error = parity_scale_codec::Error;
+
+	fn try_from(hint: &RevokeDetectionHint) -> Result<Self, Self::Error> {
+		if hint.tag != SCARCITY_HINT_TAG {
+			return Err("the hint is not in the Scarcity format".into());
+		}
+		Self::decode_all(&mut hint.value.as_slice())
+	}
+}
+
+impl From<InstanceRevision> for RevokeDetectionHint {
+	fn from(revision: InstanceRevision) -> Self {
+		let value = revision.encode().try_into().expect("an encoded revision is 16 bytes");
+		Self { tag: SCARCITY_HINT_TAG, value }
+	}
+}
+
 impl From<TransferParams> for PolicyParams {
 	fn from(params: TransferParams) -> Self {
 		PolicyParams(params.encode())
@@ -115,3 +138,6 @@ impl TryFrom<&PolicyParams> for TransferParams {
 		Self::decode(&mut &params.0[..])
 	}
 }
+
+#[cfg(test)]
+mod tests;
