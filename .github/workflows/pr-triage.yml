@@ -10,13 +10,11 @@ name: Pull request triage
 #   otherwise. `status:blocked` is set and cleared by hand and left alone.
 #   Drafts carry no status until they are marked ready.
 #
-# pull_request_target, so a pull request from a fork can be labelled too. It
-# never checks out the pull request's code: everything here reads the API.
-# A review on a fork's pull request runs with a read-only token, so that one
-# is skipped and the next push to it sets the status.
+# It never checks out the pull request's code: everything here reads the API.
+# A pull request from a fork runs with a read-only token, so it is skipped.
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
   pull_request_review:
     types: [submitted, dismissed]
@@ -47,11 +45,11 @@ jobs:
             const number = pr.number;
             const labels = pr.labels.map(l => l.name);
 
-            const review = context.eventName === 'pull_request_review';
-            if (review && pr.head.repo?.full_name !== `${owner}/${repo}`) {
-              core.info('Review on a fork: the token is read-only, so nothing to do.');
+            if (pr.head.repo?.full_name !== `${owner}/${repo}`) {
+              core.info('Pull request from a fork: the token is read-only, so nothing to do.');
               return;
             }
+            const review = context.eventName === 'pull_request_review';
             // A comment review does not change who acts next, and keeps a
             // status a reviewer set by hand.
             if (review && context.payload.action === 'submitted'
