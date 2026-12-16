@@ -310,9 +310,9 @@ private extension String {
     static let coinagePrivacyConfig = "coinage_privacy_config"
     static let appSharingUrl = "app_sharing_url"
     static let materialsEnabled = "materials_enabled"
-    static let appUpdateMinimumBuild = "app_update_minimum_build"
-    static let appUpdateLatestBuild = "app_update_latest_build"
-    static let appUpdateUrl = "app_update_url"
+    static let appUpdateMinimumBuild = "app_update_minimum_build_ios"
+    static let appUpdateLatestBuild = "app_update_latest_build_ios"
+    static let appUpdateUrl = "app_update_url_ios"
     static let issueProxyUrl = "issue_proxy_url"
     static let issueProxyApiKey = "issue_proxy_api_key"
 }

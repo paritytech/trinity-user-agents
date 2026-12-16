@@ -4,7 +4,7 @@ import Foundation
 //   identity_backend_url, ipfs_gateway_url, dot_ns_config, coinage_instance_id, coinage_privacy_config,
 //   account_data_store_config { contractAddress }, payment_asset_config {
 //   symbol, iconSquareUrl, iconWideUrl }, app_sharing_url, funding_config { providers }, materials_enabled,
-//   app_update_minimum_build, app_update_latest_build, app_update_url
+//   app_update_minimum_build_ios, app_update_latest_build_ios, app_update_url_ios
 // Each field nil (or empty) if the corresponding key is missing or empty.
 struct RemoteAppConfig {
     let identityBackendUrl: URL?
