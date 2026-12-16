@@ -6,14 +6,16 @@ use std::collections::BTreeSet;
 use rusqlite::Transaction;
 
 use super::{
-	dao,
+	dao::{self, HandedOffKey},
 	handoff::HandoffTag,
-	keys::{ItemKey, ItemSlot},
+	keys::ItemKey,
 	operation::{
 		DestinationKeys, OperationKey, StartOperationError, TransferState, allocate_destinations,
 		latest_per_source, nft_domain, progress_of, record_inputs, validate_not_moving,
 	},
-	scarcity::{TRANSFER_WAIT_LIMIT_SECS, TransferMode, TransferParams, TransferSigner},
+	scarcity::{
+		SourceRevision, TRANSFER_WAIT_LIMIT_SECS, TransferMode, TransferParams, TransferSigner,
+	},
 };
 use crate::{
 	durable,
@@ -41,24 +43,22 @@ pub fn plan_reclaims(
 	keys: DestinationKeys<'_>,
 ) -> Result<Vec<PolicyParams>, StartOperationError> {
 	let handed_off = dao::handoff_keys(tx, &request.tag)?;
-	let Some((_, first)) = handed_off.first() else {
+	let Some(first) = handed_off.first() else {
 		return Err(StartOperationError::TagNotFound);
 	};
-	let purse = first.purse;
+	let purse = first.slot.purse;
 	let sources = keys_to_reclaim(tx, &request.operation, handed_off)?;
 	if sources.is_empty() {
 		return Ok(Vec::new());
 	}
-	let source_keys = sources.iter().map(|(key, _)| *key).collect();
+	let source_keys = sources.iter().map(|source| source.key).collect();
 	validate_not_moving(tx, &source_keys)?;
 	let destinations = allocate_destinations(tx, purse, sources.len(), keys)?;
 	let give_up_after = current_unix_secs() + TRANSFER_WAIT_LIMIT_SECS;
 	Ok(sources
 		.into_iter()
 		.zip(destinations)
-		.map(|((source, slot), destination)| {
-			reclaim_params(source, slot, destination, give_up_after)
-		})
+		.map(|(source, destination)| reclaim_params(source, destination, give_up_after))
 		.collect())
 }
 
@@ -80,10 +80,10 @@ pub fn record_reclaim_inputs(
 fn keys_to_reclaim(
 	tx: &Transaction<'_>,
 	operation: &OperationKey,
-	handed_off: Vec<(ItemKey, ItemSlot)>,
-) -> Result<Vec<(ItemKey, ItemSlot)>, StartOperationError> {
+	handed_off: Vec<HandedOffKey>,
+) -> Result<Vec<HandedOffKey>, StartOperationError> {
 	let busy = keys_moving_or_moved(tx, operation)?;
-	Ok(handed_off.into_iter().filter(|(key, _)| !busy.contains(key)).collect())
+	Ok(handed_off.into_iter().filter(|handed| !busy.contains(&handed.key)).collect())
 }
 
 /// The keys whose latest move in `operation` waits or landed.
@@ -100,19 +100,18 @@ fn keys_moving_or_moved(
 		.collect())
 }
 
-/// The params of moving whatever `source`, at `slot`, holds to
-/// `destination`, signed with the derived key and given up at `give_up_after`.
-fn reclaim_params(
-	source: ItemKey,
-	slot: ItemSlot,
-	destination: ItemKey,
-	give_up_after: u64,
-) -> PolicyParams {
+/// The params of moving the NFT handed off at `source` to `destination`,
+/// signed with the derived key and given up at `give_up_after`. The
+/// revision recorded at handoff lets the move give up once the NFT moves on
+/// without it.
+fn reclaim_params(source: HandedOffKey, destination: ItemKey, give_up_after: u64) -> PolicyParams {
+	let handed_off_revision =
+		source.revision.map_or(SourceRevision::Unknown, SourceRevision::HandedOff);
 	TransferParams {
-		source,
-		signer: TransferSigner::Derived(slot),
+		source: source.key,
+		signer: TransferSigner::Derived(source.slot),
 		destination,
-		submitted_attempt: None,
+		source_revision: handed_off_revision,
 		give_up_after,
 		mode: TransferMode::FeeLess,
 	}

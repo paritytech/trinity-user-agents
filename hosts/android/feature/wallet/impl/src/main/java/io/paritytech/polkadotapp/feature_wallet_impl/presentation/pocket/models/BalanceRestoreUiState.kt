@@ -7,5 +7,5 @@ data class DigitalDollarCardDetailsUiState(
 sealed interface BalanceRestoreUiState {
     data object NotDetermined : BalanceRestoreUiState
     data object SendCash : BalanceRestoreUiState
-    data class Restore(val inProgress: Boolean) : BalanceRestoreUiState
+    data object Restore : BalanceRestoreUiState
 }

@@ -17,12 +17,14 @@ mod oracle;
 mod ownership;
 mod policy;
 mod search;
+mod wait_tag_signals;
 
 #[cfg(test)]
 mod testing;
 #[cfg(test)]
 pub use testing::{
-	FakeChain, GENESIS, block, block_hash, engine_on, engine_with, extrinsic, live_engine,
+	FakeChain, GENESIS, ScriptedPolicy, block, block_hash, engine_on, engine_with, extrinsic,
+	live_engine,
 };
 
 pub use dao::{LIVE_STATUSES, STATUS_COLUMNS, group, group_exists, undecided_entries};
@@ -37,4 +39,6 @@ pub use model::{
 	VerdictFailureKind, VerdictStatus, Window,
 };
 pub use oracle::{CompletionOracle, DurableRegistry, PassScope, Unobservable};
-pub use policy::{PolicyError, Preparation, SubmissionPolicy};
+pub use policy::{
+	PendingSubmissionWaitTag, PolicyError, Preparation, SubmissionPolicy, WaitCondition,
+};

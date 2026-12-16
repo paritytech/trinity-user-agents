@@ -20,6 +20,8 @@ import io.paritytech.polkadotapp.common.utils.isEnabled
 import io.paritytech.polkadotapp.common.utils.shareInBackground
 import io.paritytech.polkadotapp.common.utils.stateInBackground
 import io.paritytech.polkadotapp.design.theme.AppThemeSelector
+import io.paritytech.polkadotapp.feature_app_update_api.domain.AppUpdatePromptService
+import io.paritytech.polkadotapp.feature_app_update_api.domain.model.AppUpdatePrompt
 import io.paritytech.polkadotapp.feature_chats_api.domain.chatRequest.ChatRequestServiceCoordinator
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.ChatBotStateController
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.ChatOverlay
@@ -71,6 +73,7 @@ class RootViewModel @Inject constructor(
     private val jwtAuthWarmUpService: JwtAuthWarmUpService,
     private val mediaShareHandler: MediaShareHandler,
     private val workerCrashNotifier: WorkerCrashNotifier,
+    private val appUpdatePromptService: AppUpdatePromptService,
     navigationHolder: NavigationHolder,
     appThemeSelector: AppThemeSelector,
     chatBotStateController: ChatBotStateController,
@@ -110,6 +113,9 @@ class RootViewModel @Inject constructor(
     ) { pending, onboarded, dismissed ->
         pending && onboarded && !dismissed
     }.stateInBackground(initialValue = false)
+
+    override val appUpdatePrompt = appUpdatePromptService.observe()
+        .stateInBackground(initialValue = AppUpdatePrompt.None)
 
     private val servicesScope = ComputationalScope(viewModelScope + coroutineDispatchers.computation)
 
@@ -171,6 +177,13 @@ class RootViewModel @Inject constructor(
 
     override fun dismissPaymentsSetupNotice() {
         paymentsSetupNoticeDismissed.value = true
+    }
+
+    override fun onAppUpdateLaterClick() {
+        val prompt = appUpdatePrompt.value
+        if (prompt is AppUpdatePrompt.Recommended) {
+            appUpdatePromptService.dismissRecommended(prompt.latestBuild)
+        }
     }
 
     private suspend fun checkDevReset() {

@@ -85,7 +85,7 @@ private fun FundingEndedContent(
             verticalArrangement = Arrangement.spacedBy(PolkadotTheme.spacings.medium),
         ) {
             Headline(ended, state.now)
-            FundingTimelineCard(modifier = Modifier.fillMaxWidth(), timeline = ended.timeline, band = ended.note?.let { text(it) }, bandWarning = false)
+            FundingTimelineCard(modifier = Modifier.fillMaxWidth(), timeline = ended.timeline, band = ended.note?.let { text(it) }, bandWarning = false, moving = false, charge = { 0f })
             Rows(rows = ended.rows, providerName = state.providerName, now = state.now, onCopy = onCopy)
         }
 

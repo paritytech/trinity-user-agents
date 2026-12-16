@@ -52,7 +52,7 @@ const HOLDER_NFT: &[u8] =
 	include_bytes!("../../../../tests/fixtures/paseo-next-asset-hub-nfts-by-owner.scale");
 
 const HOLDER_ITEM: TrackedHolding =
-	TrackedHolding { item: HeldItem { collection: 27, item: 13, instance: 330 }, moves: 0 };
+	TrackedHolding { item: HeldItem { collection: 27, item: 13, instance: 330 }, state_nonce: 0, moves: 0 };
 
 /// How long a test waits for the tracker to write what it was told.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -186,7 +186,7 @@ impl TrackerFixture {
 	fn holdings(&self) -> Vec<([u8; 32], TrackedHolding)> {
 		let read = self.db.read(|conn| {
 			let mut statement = conn.prepare(
-				"SELECT key, collection, item, instance, moves FROM nft_holding ORDER BY key",
+				"SELECT key, collection, item, instance, state_nonce, moves FROM nft_holding ORDER BY key",
 			)?;
 			let rows = statement.query_map([], holding_row)?;
 			Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -208,7 +208,9 @@ fn holding_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<([u8; 32], TrackedHo
 		instance: u64::try_from(row.get::<_, i64>("instance")?)
 			.expect("stored instance ids are non-negative"),
 	};
-	Ok((row.get("key")?, TrackedHolding { item, moves: row.get("moves")? }))
+	let state_nonce = u64::try_from(row.get::<_, i64>("state_nonce")?)
+		.expect("stored revisions are non-negative");
+	Ok((row.get("key")?, TrackedHolding { item, state_nonce, moves: row.get("moves")? }))
 }
 
 impl OpenedWatch {
@@ -263,8 +265,9 @@ fn an_nft_moved_away_removes_the_holding() {
 }
 
 /// A failed dispatch bumps the nonce without moving the NFT, so the key
-/// keeps its holding. The second key's report rides in the same change, so
-/// seeing it written proves the bumped value was written too.
+/// keeps its holding at the new revision. The same change carries the
+/// second key's report, so once that report is written, the bumped value is
+/// written too.
 #[test]
 fn a_change_that_keeps_the_nft_keeps_the_holding() {
 	let mut fixture = tracker_after(|db| {
@@ -277,7 +280,8 @@ fn a_change_that_keeps_the_nft_keeps_the_holding() {
 	watch.report(5, vec![(0, Some(HOLDER_NFT.to_vec())), (1, None)]);
 	watch.report(6, vec![(0, Some(bumped.clone())), (1, Some(bumped))]);
 
-	fixture.await_holdings(vec![(OTHER_KEY, HOLDER_ITEM), (holder(), HOLDER_ITEM)]);
+	let bumped_item = TrackedHolding { state_nonce: 1, ..HOLDER_ITEM };
+	fixture.await_holdings(vec![(OTHER_KEY, bumped_item), (holder(), bumped_item)]);
 }
 
 /// Keys allocated after the tracker started must be watched too, and only
@@ -306,7 +310,7 @@ fn the_first_report_replaces_holdings_left_from_an_earlier_run() {
 		insert_item_key(db, holder(), 0);
 		block_on(db.write(|tx| {
 			tx.execute(
-				"INSERT INTO nft_holding VALUES (?1, 1, 1, 1, 1)",
+				"INSERT INTO nft_holding (key, collection, item, instance, state_nonce, moves) VALUES (?1, 1, 1, 1, 1, 1)",
 				rusqlite::params![holder()],
 			)?;
 			Ok(())
