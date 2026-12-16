@@ -1091,13 +1091,15 @@ export function createMockHost(config: MockHostConfig = {}): MockHost {
     const field = (tag: string) =>
       fields.find((candidate) => candidate.tag === tag)?.value;
     const proof = field("Proof") as
-      { tag: string; value: { signature: string; signer: string } } | undefined;
+      | { tag: string; value: { signature: string; signer: string } }
+      | undefined;
     return {
       topics: fields
         .filter((field) => TOPIC_FIELD_TAGS.includes(field.tag))
         .map((field) => String(field.value).toLowerCase()),
       data: fields.find((field) => field.tag === "Data")?.value as
-        string | undefined,
+        | string
+        | undefined,
       proof:
         proof && proof.tag !== "OnChain"
           ? { signature: proof.value.signature, signer: proof.value.signer }

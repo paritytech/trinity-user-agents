@@ -12,7 +12,8 @@ import type { ChainConnect, ChainConnection } from "./runtime.js";
 import type { ChainProvider } from "./generated/host-callbacks.js";
 
 type WireResult<T, E> =
-  { success: true; value: T } | { success: false; value: E };
+  | { success: true; value: T }
+  | { success: false; value: E };
 
 type StreamResult<T, E> = Result<T, E> | WireResult<T, E>;
 

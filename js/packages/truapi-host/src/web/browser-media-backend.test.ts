@@ -70,7 +70,8 @@ class TestPeerConnection extends EventTarget {
   remoteDescription: RTCSessionDescriptionInit | null = null;
   ufrag = "initial";
   onicecandidate:
-    ((event: { candidate: RTCIceCandidate | null }) => void) | null = null;
+    | ((event: { candidate: RTCIceCandidate | null }) => void)
+    | null = null;
   onnegotiationneeded: (() => void) | null = null;
   onconnectionstatechange: (() => void) | null = null;
   ontrack: unknown = null;
