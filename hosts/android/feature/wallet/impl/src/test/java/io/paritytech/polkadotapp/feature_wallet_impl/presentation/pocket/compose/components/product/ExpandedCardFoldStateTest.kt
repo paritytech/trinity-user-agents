@@ -150,4 +150,42 @@ class ExpandedCardFoldStateTest {
 
         assertEquals(midFold, state.foldedPx, 0f)
     }
+
+    // The page's top safe area is held while the card moves, so it must not report a value mid-fold.
+    @Test
+    fun `a page-driven fold is unsettled until it finishes`() = runTest(SteppingFrameClock) {
+        state.cover(covered = true)
+        advanceTimeBy(FRAME_NANOS / 1_000_000 * 3)
+        assertEquals(false, state.settled)
+
+        advanceUntilIdle()
+
+        assertEquals(true, state.settled)
+    }
+
+    @Test
+    fun `a released card is unsettled until it has settled`() = runTest(SteppingFrameClock) {
+        state.beginDrag()
+        state.drag(-100f)
+        val release = async { state.endDrag() }
+        advanceTimeBy(FRAME_NANOS / 1_000_000)
+        assertEquals(false, state.settled)
+
+        release.await()
+
+        assertEquals(true, state.settled)
+    }
+
+    // A fold stopped by a finger must not stay marked as moving, or the page's safe area is held forever.
+    @Test
+    fun `a page-driven fold cut short by a drag settles once the drag ends`() = runTest(SteppingFrameClock) {
+        state.cover(covered = true)
+        advanceTimeBy(FRAME_NANOS / 1_000_000 * 3)
+        state.beginDrag()
+        state.drag(CARD_HEIGHT)
+        state.endDrag()
+        advanceUntilIdle()
+
+        assertEquals(true, state.settled)
+    }
 }

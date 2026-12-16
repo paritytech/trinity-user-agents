@@ -1,11 +1,13 @@
 package io.paritytech.polkadotapp.app.telemetry
 
+import io.paritytech.polkadotapp.common.data.telemetry.HostBreadcrumbRecorder
 import io.paritytech.polkadotapp.common.data.telemetry.HostEvent
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventLevel
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventOrigin
 import io.sentry.SentryEvent
 import io.sentry.SentryLevel
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.verifyNoInteractions
@@ -20,12 +22,17 @@ class HostProcessTelemetryTest {
         appBuild = 42L,
     )
     private val sentryCapture: SentryEventCapture = mock(SentryEventCapture::class.java)
+    private val crumbs = mutableListOf<Triple<String, HostEventLevel, Map<String, Any>>>()
+    private val breadcrumbs = HostBreadcrumbRecorder { marker, level, attributes ->
+        crumbs += Triple(marker, level, attributes)
+    }
 
     @Test
     fun `does not create or capture an event when host telemetry is disabled`() {
         val capture = RealHostEventCapture(
             enabledProvider = HostTelemetryEnabledProvider { false },
             sentryCapture = sentryCapture,
+            breadcrumbs = breadcrumbs,
         )
 
         capture.capture { error("event metadata must stay lazy") }
@@ -38,6 +45,7 @@ class HostProcessTelemetryTest {
         val capture = RealHostEventCapture(
             enabledProvider = HostTelemetryEnabledProvider { true },
             sentryCapture = sentryCapture,
+            breadcrumbs = breadcrumbs,
         )
 
         capture.capture { null }
@@ -51,6 +59,7 @@ class HostProcessTelemetryTest {
         val capture = RealHostEventCapture(
             enabledProvider = HostTelemetryEnabledProvider { true },
             sentryCapture = SentryEventCapture { sentryEvent = it },
+            breadcrumbs = breadcrumbs,
         )
 
         capture.capture {
@@ -76,6 +85,7 @@ class HostProcessTelemetryTest {
         val capture = RealHostEventCapture(
             enabledProvider = HostTelemetryEnabledProvider { true },
             sentryCapture = SentryEventCapture { sentryEvent = it },
+            breadcrumbs = breadcrumbs,
         )
 
         capture.capture {
@@ -91,6 +101,7 @@ class HostProcessTelemetryTest {
         val capture = RealHostEventCapture(
             enabledProvider = HostTelemetryEnabledProvider { true },
             sentryCapture = SentryEventCapture { fingerprints += it.fingerprints },
+            breadcrumbs = breadcrumbs,
         )
         val otherBuild = origin.copy(appVariant = "debug", nativeAppVersion = "9.9.9", appBuild = 7L)
 
@@ -99,6 +110,54 @@ class HostProcessTelemetryTest {
         capture.capture { warning(name = "host.two", origin = origin) }
 
         assertEquals(listOf(listOf("host.one"), listOf("host.one"), listOf("host.two")), fingerprints)
+    }
+
+    @Test
+    fun `a captured host event goes on the trail under its name, level and attributes`() {
+        val capture = RealHostEventCapture(
+            enabledProvider = HostTelemetryEnabledProvider { true },
+            sentryCapture = sentryCapture,
+            breadcrumbs = breadcrumbs,
+        )
+
+        capture.capture {
+            HostEvent(
+                name = "truapi.product_payment.failed",
+                level = HostEventLevel.WARNING,
+                tags = mapOf("host.platform" to "android"),
+                extras = mapOf("host.app_build" to 42L),
+            )
+        }
+
+        assertEquals(
+            listOf(
+                Triple(
+                    "truapi.product_payment.failed",
+                    HostEventLevel.WARNING,
+                    mapOf("host.platform" to "android", "host.app_build" to 42L),
+                ),
+            ),
+            crumbs,
+        )
+    }
+
+    @Test
+    fun `an event nothing captures goes on no trail`() {
+        val off = RealHostEventCapture(
+            enabledProvider = HostTelemetryEnabledProvider { false },
+            sentryCapture = sentryCapture,
+            breadcrumbs = breadcrumbs,
+        )
+        val on = RealHostEventCapture(
+            enabledProvider = HostTelemetryEnabledProvider { true },
+            sentryCapture = sentryCapture,
+            breadcrumbs = breadcrumbs,
+        )
+
+        off.capture { error("event metadata must stay lazy") }
+        on.capture { null }
+
+        assertTrue(crumbs.isEmpty())
     }
 
     private fun warning(name: String, origin: HostEventOrigin) = HostEvent(

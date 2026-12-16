@@ -14,7 +14,7 @@ use std::sync::{
 
 use futures::{
 	FutureExt, StreamExt,
-	channel::mpsc::UnboundedReceiver,
+	channel::mpsc::{UnboundedReceiver, unbounded},
 	future::{Fuse, FusedFuture},
 	select,
 	stream::BoxStream,
@@ -27,13 +27,15 @@ use truapi::latest::{
 };
 
 use crate::{
+	PrivilegedProductEntry, PrivilegedProductUsage,
+	host_core::{PocketFaceRecorder, PocketFaceStore},
 	native::MAX_FACE_DEPTH,
 	platform::{
-		ChatFieldError, PocketPlatform, PrivilegedProduct, ProductContext, ProductId,
-		ProductIdError, normalize_chat_identifier, validate_chat_name,
+		ChatFieldError, PocketPlatform, ProductContext, ProductId, ProductIdError,
+		normalize_chat_identifier, validate_chat_name,
 	},
 	store::{Db, DbError},
-	time::Timer,
+	time::{RealTimer, Timer},
 };
 
 /// A card the host pins: listed first, and removable by nobody.
@@ -48,16 +50,24 @@ pub struct PinnedPocketCard {
 }
 
 impl PinnedPocketCard {
-	/// The cards every host pins on the network with `network_suffix`, each
-	/// backed by a [`PrivilegedProduct`].
+	/// The cards every host pins on the network with `network_suffix`: the
+	/// `Pocket` usages of the privileged products.
 	///
 	/// Fails when `network_suffix` is not a dotNS TLD.
 	pub fn privileged(network_suffix: &str) -> Result<Vec<Self>, ProductIdError> {
-		Ok(vec![Self {
-			product_id: PrivilegedProduct::Personhood.product_id(network_suffix)?,
-			card_id: "humanity".into(),
-			title: "Humanity".into(),
-		}])
+		let mut cards = Vec::new();
+		for entry in PrivilegedProductEntry::all(network_suffix)? {
+			for usage in entry.usages {
+				if let PrivilegedProductUsage::Pocket { card } = usage {
+					cards.push(Self {
+						product_id: entry.product_id.clone(),
+						card_id: card.card_id,
+						title: card.title,
+					});
+				}
+			}
+		}
+		Ok(cards)
 	}
 }
 
@@ -314,6 +324,27 @@ impl PocketCards {
 		{
 			tracing::warn!(%error, card_id, "a Pocket face was not kept");
 		}
+	}
+}
+
+impl PocketFaceStore for PocketCards {
+	fn open_recorder(
+		&self,
+		product_id: &ProductId,
+		card_id: &str,
+		side: PocketCardSide,
+		spawner: &crate::Spawner,
+	) -> PocketFaceRecorder {
+		let (faces, drawn) = unbounded();
+		let (product_id, card_id) = (product_id.clone(), card_id.to_owned());
+		let cards = self.clone();
+		spawner.spawn(async move {
+			cards.keep_faces(product_id, card_id, side, drawn, Arc::new(RealTimer)).await;
+		});
+		let cards = self.clone();
+		Box::new(move |node| {
+			let _ = faces.unbounded_send((node.clone(), cards.next_draw()));
+		})
 	}
 }
 
