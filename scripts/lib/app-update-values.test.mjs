@@ -18,7 +18,7 @@ const iosKeys = buildKeys("ios");
 
 /**
  * A template shaped like the shared project's. Both platforms keep their
- * values under the same conditions, and production settings and a rollout sit
+ * values under the same conditions, and other settings and a rollout sit
  * next to them, so a rotation that touched anything but its own platform's
  * two values for its condition would show up in the comparisons.
  */

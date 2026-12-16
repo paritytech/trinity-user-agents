@@ -11,9 +11,9 @@
  *
  * The conditions tell nightly from store builds, not iOS from Android, which
  * is why each platform has keys of its own. The template these values live in
- * also carries production settings, and the API only publishes whole
- * templates, so every publish is checked to change nothing but the platform's
- * two values for the condition.
+ * also carries every other setting the apps read, and the API only publishes
+ * whole templates, so every publish is checked to change nothing but the
+ * platform's two values for the condition.
  *
  * Consumed by `scripts/publish-app-update-values.mjs`; unit-tested in
  * `app-update-values.test.mjs` with a fake Remote Config endpoint.

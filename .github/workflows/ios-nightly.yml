@@ -202,8 +202,10 @@ jobs:
   # The TestFlight build has finished processing and reached its group, so the
   # app's update prompt may point at it; docs/app-update-prompt.md describes
   # the values. A job of its own with its own service account, which holds only
-  # Remote Config Admin, because the template it rewrites also carries
-  # production settings.
+  # Remote Config Admin, because the template it rewrites carries every other
+  # setting the apps read. The account trusts this workflow file on main in a
+  # run started by a schedule or by hand, so the job cannot move to another
+  # file without that grant changing.
   update-prompt:
     name: Publish the build to the update prompt
     needs: testflight
