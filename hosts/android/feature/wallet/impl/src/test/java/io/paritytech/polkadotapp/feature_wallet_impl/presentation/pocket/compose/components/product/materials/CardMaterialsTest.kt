@@ -1,5 +1,6 @@
 package io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.compose.components.product.materials
 
+import android.graphics.Bitmap
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
@@ -107,6 +108,17 @@ class CardMaterialsTest {
 
         assertEquals(listOf(null, null, NodeDraw.Plain), listOf(forList.value, forOpened.value, refusing.draw(0)))
         verify(exactly = 1) { resolution.report(0u, tint, MaterialFailure.UNSUPPORTED) }
+    }
+
+    // A new copy of the card shows its node's last picture until its own surface draws, never a look the node has left.
+    @Test
+    fun `a node's last picture is kept for the next copy only while the node draws the layers it shows`() {
+        val picture = mockk<Bitmap>()
+        val other = listOf(ReadyLayer(ByteArray(32) { 2 }, shader(), emptyList()))
+
+        materials.drew(0, layers, picture)
+
+        assertEquals(listOf(picture, null), listOf(NodeDraw.Layers(layers), NodeDraw.Layers(other)).map { materials.picture(0, it) })
     }
 
     private fun shader() = MaterialShader(

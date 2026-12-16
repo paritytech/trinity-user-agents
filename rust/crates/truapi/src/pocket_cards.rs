@@ -27,11 +27,12 @@ use truapi::latest::{
 };
 
 use crate::{
+	PrivilegedProductEntry, PrivilegedProductUsage,
 	host_core::{PocketFaceRecorder, PocketFaceStore},
 	native::MAX_FACE_DEPTH,
 	platform::{
-		ChatFieldError, PocketPlatform, PrivilegedProduct, ProductContext, ProductId,
-		ProductIdError, normalize_chat_identifier, validate_chat_name,
+		ChatFieldError, PocketPlatform, ProductContext, ProductId, ProductIdError,
+		normalize_chat_identifier, validate_chat_name,
 	},
 	store::{Db, DbError},
 	time::{RealTimer, Timer},
@@ -49,16 +50,24 @@ pub struct PinnedPocketCard {
 }
 
 impl PinnedPocketCard {
-	/// The cards every host pins on the network with `network_suffix`, each
-	/// backed by a [`PrivilegedProduct`].
+	/// The cards every host pins on the network with `network_suffix`: the
+	/// `Pocket` usages of the privileged products.
 	///
 	/// Fails when `network_suffix` is not a dotNS TLD.
 	pub fn privileged(network_suffix: &str) -> Result<Vec<Self>, ProductIdError> {
-		Ok(vec![Self {
-			product_id: PrivilegedProduct::Personhood.product_id(network_suffix)?,
-			card_id: "humanity".into(),
-			title: "Humanity".into(),
-		}])
+		let mut cards = Vec::new();
+		for entry in PrivilegedProductEntry::all(network_suffix)? {
+			for usage in entry.usages {
+				if let PrivilegedProductUsage::Pocket { card } = usage {
+					cards.push(Self {
+						product_id: entry.product_id.clone(),
+						card_id: card.card_id,
+						title: card.title,
+					});
+				}
+			}
+		}
+		Ok(cards)
 	}
 }
 
