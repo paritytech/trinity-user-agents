@@ -334,12 +334,14 @@ and the product registers its rooms through its own `createRoom`. A host-placed 
 
 `PrivilegedProducts` reads `privilegedProducts()` on the injected `Stack?`, the one the app bundles; with no stack it
 names none. The placed chats, the pinned cards, the Collectibles page and `ReservedProductIds.game` come from it, and
-`ReservedProductIds.personhood` is the stack's `personhoodProductId()`.
+`ReservedProductIds.personhood` is the stack's `personhoodProductId()`. A product the host derives keys under is told
+by its id (`productIdIsGame`, `personhoodProductId()`), never by its place in the list or by its usage.
 
 `PrivilegedProductArchivesRefresher` downloads their archives before first open: at launch in the foreground and on
 every return to the foreground. Each refresh downloads the latest version through `DotNsResolver.prefetch`, which is
 used from the next launch; an open product keeps the version it opened with. A failure is logged, and the next return
-tries again.
+tries again; a return also cancels a round still downloading. `RealDotNsResolver` locks a download per content hash,
+so a prefetch never holds back a product the user opens under another hash.
 
 ---
 

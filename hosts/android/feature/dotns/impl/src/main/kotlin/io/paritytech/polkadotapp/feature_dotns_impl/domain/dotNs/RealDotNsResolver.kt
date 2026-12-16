@@ -28,6 +28,7 @@ import kotlinx.coroutines.withContext
 import timber.log.Timber
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 
 private typealias DomainName = String
@@ -50,7 +51,7 @@ internal class RealDotNsResolver @Inject constructor(
 
     // Content is unpacked straight into the directory readers are served from, so no reader may
     // look while a download for the same hash is writing it. Taken after the cache lock, never before.
-    private val downloadMutex = Mutex()
+    private val downloadLocks = ConcurrentHashMap<ContentHash, Mutex>()
 
     private val localDomainsCache: MapCache<DomainName, Result<Uri>> = MapCache(this) { domainName ->
         Timber.d("resolving content hash for $domainName")
@@ -97,7 +98,19 @@ internal class RealDotNsResolver @Inject constructor(
         dotNsName: String,
         contentHashHex: ContentHash,
         progress: DotNsLoadProgressRegistry?,
-    ): Result<Uri> = downloadMutex.withLock {
+    ): Result<Uri> {
+        // Reported before the lock, so a screen waiting behind a prefetch of the same hash shows loading.
+        progress?.markResolving(dotNsName)
+        return downloadLocks.computeIfAbsent(contentHashHex) { Mutex() }.withLock {
+            fetchContent(dotNsName, contentHashHex, progress)
+        }
+    }
+
+    private suspend fun fetchContent(
+        dotNsName: String,
+        contentHashHex: ContentHash,
+        progress: DotNsLoadProgressRegistry?,
+    ): Result<Uri> {
         val contentHash = contentHashHex.fromHex()
         Timber.d("resolving content for content hash $contentHashHex ($dotNsName)")
 
@@ -106,12 +119,11 @@ internal class RealDotNsResolver @Inject constructor(
         if (existingDir != null) {
             Timber.d("content $contentHashHex already cached on disk for $dotNsName")
             progress?.markCompleted(dotNsName)
-            return@withLock Result.success(Uri.fromFile(existingDir))
+            return Result.success(Uri.fromFile(existingDir))
         }
 
         Timber.d("content $contentHashHex not cached — fetching CAR for $dotNsName")
-        progress?.markResolving(dotNsName)
-        fetchCarWithRetries(dotNsName, contentHash, progress)
+        return fetchCarWithRetries(dotNsName, contentHash, progress)
             .mapCatching { carFile ->
                 progress?.markUnpacking(dotNsName)
                 try {

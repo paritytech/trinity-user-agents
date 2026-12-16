@@ -113,6 +113,28 @@ class PrivilegedProductArchivesRefresherTest {
         assertEquals(everyArchive - "worker.dim2.paseo", downloaded.sorted())
     }
 
+    // A round still downloading when the user returns would fetch a version the chain may no longer
+    // name, and every return would stack another round on top of it.
+    @Test
+    fun `a return to the foreground replaces a round still downloading`() = runTest {
+        var cancelledDownloads = 0
+        coEvery { workerArchive.prefetch(product("dim2.paseo")) } coAnswers {
+            try {
+                awaitCancellation()
+            } finally {
+                cancelledDownloads++
+            }
+        }
+        startRefresher()
+
+        lifecycleState.value = AppLifecycleState.BACKGROUND
+        runCurrent()
+        lifecycleState.value = AppLifecycleState.FOREGROUND
+        runCurrent()
+
+        assertEquals(1, cancelledDownloads)
+    }
+
     // A build whose stack cannot be opened names no privileged product, so there is nothing to fetch.
     @Test
     fun `downloads nothing without a stack`() = runTest {

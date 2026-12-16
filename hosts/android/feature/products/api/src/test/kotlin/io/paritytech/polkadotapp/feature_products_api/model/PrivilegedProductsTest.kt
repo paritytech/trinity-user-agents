@@ -69,6 +69,21 @@ class PrivilegedProductsTest {
         )
     }
 
+    // The candidate account is derived under the game's id, so another placed chat listed first must
+    // not take its place, and a publisher under the game's name is not the game.
+    @Test
+    fun `tells the game by its id, not by its place in the list`() {
+        val publisherUnderGame = ProductId.parse("app.dim2.paseo").getOrThrow()
+        val stack: Stack = mockk {
+            every { privilegedProducts() } returns listOf(
+                PrivilegedProductEntry(publisherUnderGame, listOf(chat)),
+                PrivilegedProductEntry(jollity, listOf(PrivilegedProductUsage.Chat(PlacedChat("jollity", "Jollity"))))
+            )
+        }
+
+        assertEquals(jollity, PrivilegedProducts.game(stack))
+    }
+
     // A build whose stack cannot be opened places, pins and downloads nothing rather than guessing a network.
     @Test
     fun `names nothing without a stack`() {

@@ -4,6 +4,7 @@ import uniffi.truapi.ExecutableKind
 import uniffi.truapi.PrivilegedProductUsage
 import uniffi.truapi.ProductId
 import uniffi.truapi.Stack
+import uniffi.truapi.productIdIsGame
 
 /** The products the stack names as part of the host, read by what the host uses each for. With no stack, there are none. */
 object PrivilegedProducts {
@@ -30,8 +31,10 @@ object PrivilegedProducts {
         .firstOrNull { entry -> PrivilegedProductUsage.Collectibles in entry.usages }
         ?.productId
 
-    /** The game, whose chat the host places. */
-    fun game(stack: Stack?): ProductId? = chats(stack).firstOrNull()?.productId
+    /** The game, Jollity, if the stack names it. */
+    fun game(stack: Stack?): ProductId? = entries(stack)
+        .firstOrNull { entry -> productIdIsGame(entry.productId) }
+        ?.productId
 
     /** Every privileged product with the archives to download before anything opens it. */
     fun refreshTargets(stack: Stack?): List<RefreshTarget> = entries(stack).map { entry ->

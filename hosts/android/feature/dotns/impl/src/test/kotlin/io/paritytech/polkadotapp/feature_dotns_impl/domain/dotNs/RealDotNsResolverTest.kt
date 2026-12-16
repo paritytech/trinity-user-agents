@@ -1,6 +1,7 @@
 package io.paritytech.polkadotapp.feature_dotns_impl.domain.dotNs
 
 import android.net.Uri
+import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
@@ -16,8 +17,11 @@ import io.paritytech.polkadotapp.test_shared.any
 import io.paritytech.polkadotapp.test_shared.eq
 import io.paritytech.polkadotapp.test_shared.testDispatchers
 import io.paritytech.polkadotapp.test_shared.whenever
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -202,6 +206,29 @@ class RealDotNsResolverTest {
         assertEquals(DotNsLoadProgress.Idle, resolver.getProgressByDomain(domain).first())
     }
 
+    // Privileged archives are prefetched on every return to the foreground, and one can take minutes
+    // on a slow link. A product the user opens meanwhile, published under another hash, must not wait.
+    @Test
+    fun `a prefetch still downloading does not hold back another product`() = runTest {
+        val openedDomain = "dim2.testnet"
+        whenever(contentHashOverrides.getContentHashOverride(domain)).thenReturn(null)
+        whenever(contentHashOverrides.getContentHashOverride(openedDomain)).thenReturn(null)
+        whenever(contractApi.resolveContentHash(domain)).thenReturn(Result.success(byteArrayOf(1)))
+        whenever(contractApi.resolveContentHash(openedDomain)).thenReturn(Result.success(byteArrayOf(2)))
+        whenever(contentStorage.getContentDirectory(byteArrayOf(2).toHexString())).thenReturn(File("opened"))
+        mockkStatic(Uri::class)
+        every { Uri.fromFile(any()) } returns mockk()
+        val stalledFetcher: CarFetcher = mockk {
+            coEvery { fetchCarToFile(any(), any()) } coAnswers { awaitCancellation() }
+        }
+        val resolver = resolver(stalledFetcher)
+
+        backgroundScope.launch { resolver.prefetch(domain) }
+        runCurrent()
+
+        assertTrue(resolver.resolveToLocalUri(openedDomain).isSuccess)
+    }
+
     @After
     fun tearDown() {
         unmockkStatic(Uri::class)
@@ -215,7 +242,7 @@ class RealDotNsResolverTest {
         every { Uri.fromFile(any()) } returns mockk()
     }
 
-    private fun TestScope.resolver() = RealDotNsResolver(
+    private fun TestScope.resolver(carFetcher: CarFetcher = this@RealDotNsResolverTest.carFetcher) = RealDotNsResolver(
         contractApi = contractApi,
         carFetcher = carFetcher,
         contentStorage = contentStorage,

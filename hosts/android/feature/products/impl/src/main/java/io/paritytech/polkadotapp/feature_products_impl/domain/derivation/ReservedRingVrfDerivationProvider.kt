@@ -6,7 +6,7 @@ import io.paritytech.polkadotapp.feature_products_api.model.derivation.ringVrfPa
 import uniffi.truapi.ProductId
 
 class ReservedRingVrfDerivationProvider(
-    private val reservedProductId: () -> ProductId,
+    private val reservedProductId: suspend () -> ProductId,
     private val index: DerivationIndex32,
 ) : RingVrfDerivationProvider {
     override suspend fun provideDerivationPath(): String = ringVrfPath(reservedProductId(), index)

@@ -11,9 +11,9 @@ import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsResolver
 import io.paritytech.polkadotapp.feature_products_api.model.PrivilegedProducts
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.ProductWorkerArchive
 import io.paritytech.polkadotapp.feature_products_impl.domain.webView.ProductServingHostResolver
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.launchIn
-import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import uniffi.truapi.ExecutableKind
 import uniffi.truapi.ProductId
@@ -34,17 +34,19 @@ class PrivilegedProductArchivesRefresher @Inject constructor(
 ) : AppInitializer {
     context(scope: ComputationalScope)
     override fun initialize(): Result<Unit> = runCancellableCatching {
-        appLifecycleObserver.subscribeIsForeground()
-            .filter { it }
-            .onEach { refresh() }
-            .launchIn(scope)
+        scope.launch {
+            appLifecycleObserver.subscribeIsForeground()
+                .filter { it }
+                .collectLatest { refresh() }
+        }
     }
 
-    context(scope: ComputationalScope)
-    private fun refresh() {
+    // A new return to the foreground cancels a round still downloading, which would fetch versions
+    // the chain may no longer name.
+    private suspend fun refresh() = coroutineScope {
         PrivilegedProducts.refreshTargets(stack).forEach { target ->
             target.kinds.forEach { kind ->
-                scope.launch {
+                launch {
                     download(target.productId, kind)
                         .logFailure("Failed to refresh the $kind archive of privileged product ${target.productId.value}")
                 }
