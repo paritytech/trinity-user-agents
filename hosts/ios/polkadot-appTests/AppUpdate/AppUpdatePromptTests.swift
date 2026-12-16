@@ -54,36 +54,15 @@ struct AppUpdatePromptTests {
     func nonWebLinkIsDropped(url: String) {
         let builds = AppUpdateBuilds(minimumBuild: "1120", latestBuild: "", updateUrl: url)
 
-        #expect(AppUpdatePrompt(installedBuild: 1_119, builds: builds, dismissedLatestBuild: nil) ==
-            .required(updateUrl: nil))
-    }
-
-    @Test("A dismissed update stays hidden until a newer build is offered")
-    func dismissedUntilNewerBuild() {
-        let afterDismiss = prompt(installed: 1_110, minimum: "1110", latest: "1120", dismissed: 1_120)
-        let afterNewerNightly = prompt(installed: 1_110, minimum: "1110", latest: "1121", dismissed: 1_120)
-
-        #expect(
-            [afterDismiss, afterNewerNightly]
-                == [AppUpdatePrompt.none, .recommended(latestBuild: 1_121, updateUrl: testerPage)]
-        )
-    }
-
-    @Test("Dismissing does not hide a required update")
-    func dismissDoesNotHideRequired() {
-        #expect(
-            prompt(installed: 1_119, minimum: "1120", latest: "1121", dismissed: 1_121)
-                == .required(updateUrl: testerPage)
-        )
+        #expect(AppUpdatePrompt(installedBuild: 1_119, builds: builds) == .required(updateUrl: nil))
     }
 }
 
 private extension AppUpdatePromptTests {
-    func prompt(installed: UInt64, minimum: String, latest: String, dismissed: UInt64? = nil) -> AppUpdatePrompt {
+    func prompt(installed: UInt64, minimum: String, latest: String) -> AppUpdatePrompt {
         AppUpdatePrompt(
             installedBuild: installed,
-            builds: AppUpdateBuilds(minimumBuild: minimum, latestBuild: latest, updateUrl: testerPage.absoluteString),
-            dismissedLatestBuild: dismissed
+            builds: AppUpdateBuilds(minimumBuild: minimum, latestBuild: latest, updateUrl: testerPage.absoluteString)
         )
     }
 }

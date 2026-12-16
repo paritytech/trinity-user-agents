@@ -1,54 +1,27 @@
 import Foundation
 
-/// Decides which update prompt Remote Config's update builds call for. "Later" lasts until the app is next launched.
+/// Decides whether the update prompt the interactor reports is shown. "Later" lasts until the app is next launched.
 @MainActor
 final class AppUpdatePromptPresenter {
     private let wireframe: AppUpdatePromptWireframeProtocol
-    private let configObserver: RemoteConfigObserving
-    private let installedBuild: UInt64
+    private let interactor: AppUpdatePromptInteractorInputProtocol
 
-    private var builds = AppUpdateBuilds()
     private var dismissedLatestBuild: UInt64?
     private var shownPrompt = AppUpdatePrompt.none
-    private var observation: Task<Void, Never>?
 
-    init(
-        wireframe: AppUpdatePromptWireframeProtocol,
-        configObserver: RemoteConfigObserving,
-        installedBuild: UInt64
-    ) {
+    init(wireframe: AppUpdatePromptWireframeProtocol, interactor: AppUpdatePromptInteractorInputProtocol) {
         self.wireframe = wireframe
-        self.configObserver = configObserver
-        self.installedBuild = installedBuild
-    }
-
-    deinit {
-        observation?.cancel()
+        self.interactor = interactor
     }
 
     func setup() {
-        guard observation == nil else { return }
-
-        observation = Task { [configObserver, weak self] in
-            do {
-                for try await config in configObserver.remoteConfigStream() {
-                    self?.builds = config.appUpdate
-                    self?.render()
-                }
-            } catch {
-                // The config stream only ends when the task is cancelled.
-            }
-        }
+        interactor.setup()
     }
 }
 
-private extension AppUpdatePromptPresenter {
-    func render() {
-        let prompt = AppUpdatePrompt(
-            installedBuild: installedBuild,
-            builds: builds,
-            dismissedLatestBuild: dismissedLatestBuild
-        )
+extension AppUpdatePromptPresenter: AppUpdatePromptInteractorOutputProtocol {
+    func didReceive(prompt offered: AppUpdatePrompt) {
+        let prompt = isDismissed(offered) ? .none : offered
         guard prompt != shownPrompt else { return }
         shownPrompt = prompt
 
@@ -59,10 +32,17 @@ private extension AppUpdatePromptPresenter {
 
         wireframe.show(prompt, onLater: { [weak self] in self?.dismiss(prompt) })
     }
+}
+
+private extension AppUpdatePromptPresenter {
+    func isDismissed(_ prompt: AppUpdatePrompt) -> Bool {
+        guard case let .recommended(latestBuild, _) = prompt else { return false }
+        return latestBuild == dismissedLatestBuild
+    }
 
     func dismiss(_ prompt: AppUpdatePrompt) {
         guard case let .recommended(latestBuild, _) = prompt else { return }
         dismissedLatestBuild = latestBuild
-        render()
+        didReceive(prompt: prompt)
     }
 }
