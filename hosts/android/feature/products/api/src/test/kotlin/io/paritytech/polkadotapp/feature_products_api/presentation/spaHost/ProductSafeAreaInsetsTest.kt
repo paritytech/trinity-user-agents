@@ -26,7 +26,6 @@ class ProductSafeAreaInsetsTest {
             TabBarMode.Absent,
             TabBarMode.Main,
             TabBarMode.TuckedOverScreen(screen),
-            TabBarMode.TuckedOverScreenIfAutoHideOn(screen),
             TabBarMode.HiddenByScreen(screen),
         )
 
@@ -39,7 +38,6 @@ class ProductSafeAreaInsetsTest {
         assertEquals(
             listOf(
                 listOf(72, 72),
-                listOf(tabBarRestingHeight, 72),
                 listOf(tabBarRestingHeight, 72),
                 listOf(tabBarRestingHeight, 72),
                 listOf(72, 72),
