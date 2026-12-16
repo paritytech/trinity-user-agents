@@ -25,8 +25,8 @@ use crate::{
 	Spawner,
 	chain_runtime::encode_hex,
 	platform::{
-		BuildConfig, CoreStorage, CoreStorageRecords, PeopleStorage, Stack, StackFetchRequest,
-		StackFetchResponse, StackFetcher, StackHost, StackMismatch, StackRefresh,
+		BuildConfig, CoreStorage, CoreStorageRecords, PeopleStorage, Stack, StackFetchAnswer,
+		StackFetchRequest, StackFetcher, StackHost, StackMismatch, StackRefresh,
 		StackRefreshOutcome, StackStatus,
 	},
 	time::{RealTimer, SystemClock},
@@ -255,11 +255,11 @@ impl StackFetcher for JsStackHost {
 	async fn fetch_stack_descriptor(
 		&self,
 		request: StackFetchRequest,
-	) -> Result<StackFetchResponse, GenericError> {
+	) -> Result<StackFetchAnswer, GenericError> {
 		let fetch = self.fetch.clone();
 		let answer = SendWrapper::new(async move {
 			let returned = call_js_function(&fetch, &[request_to_js(&request)])?;
-			response_from_js(&await_optional_promise(returned).await?)
+			answer_from_js(&await_optional_promise(returned).await?)
 		});
 		Ok(answer.await?)
 	}
@@ -300,8 +300,9 @@ fn request_to_js(request: &StackFetchRequest) -> JsValue {
 	])
 }
 
-/// `{ status: "document", bytes, etag? }` or `{ status: "notModified" }`.
-fn response_from_js(response: &JsValue) -> Result<StackFetchResponse, String> {
+/// `{ status: "document", bytes, etag? }` or `{ status: "notModified" }`, as
+/// the `200` or `304` they report.
+fn answer_from_js(response: &JsValue) -> Result<StackFetchAnswer, String> {
 	const PATH: &str = "fetchStackDescriptor result";
 	let string_at = |name: &str| {
 		get_optional_string_at(response, name, &format!("{PATH}.{name}")).map_err(js_to_string)
@@ -313,9 +314,16 @@ fn response_from_js(response: &JsValue) -> Result<StackFetchResponse, String> {
 				.ok()
 				.and_then(|bytes| bytes.dyn_into::<Uint8Array>().ok())
 				.ok_or_else(|| format!("{PATH}.bytes must be a Uint8Array"))?;
-			Ok(StackFetchResponse::Document { bytes: bytes.to_vec(), etag: string_at("etag")? })
+			Ok(StackFetchAnswer {
+				status: 200,
+				etag: string_at("etag")?,
+				location: None,
+				body: bytes.to_vec(),
+			})
 		},
-		"notModified" => Ok(StackFetchResponse::NotModified),
+		"notModified" => {
+			Ok(StackFetchAnswer { status: 304, etag: None, location: None, body: Vec::new() })
+		},
 		other => Err(format!("{PATH}.status must be document or notModified, got {other:?}")),
 	}
 }

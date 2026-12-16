@@ -7,7 +7,7 @@ use truapi::latest::GenericError;
 
 use super::*;
 use crate::{
-	stack::{AppIds, ReservedValuesPolicy, StackFetchRequest, StackFetchResponse},
+	stack::{AppIds, ReservedValuesPolicy, StackFetchAnswer, StackFetchRequest},
 	store::{Db, open_memory_core_db},
 	test_support::{
 		ANSWER_WAIT, TEST_STACK_DUB, TEST_STACK_PEOPLE, TEST_STACK_WIPED_PEOPLE,
@@ -83,17 +83,18 @@ impl StackFetcher for Claim {
 	async fn fetch_stack_descriptor(
 		&self,
 		request: StackFetchRequest,
-	) -> Result<StackFetchResponse, GenericError> {
+	) -> Result<StackFetchAnswer, GenericError> {
 		if request.url.ends_with("/api/v1/attester") {
 			if !self.dub_up {
 				return Err(GenericError::from("the DUB is down".to_owned()));
 			}
-			let bytes = dub_attester_answer(&ATTESTER);
-			return Ok(StackFetchResponse::Document { bytes, etag: None });
+			let body = dub_attester_answer(&ATTESTER);
+			return Ok(StackFetchAnswer { status: 200, etag: None, location: None, body });
 		}
 		match &self.server {
 			Server::Serves(copy) => {
-				Ok(StackFetchResponse::Document { bytes: sign_test_descriptor(copy).1, etag: None })
+				let body = sign_test_descriptor(copy).1;
+				Ok(StackFetchAnswer { status: 200, etag: None, location: None, body })
 			},
 			Server::Down => Err(GenericError::from("the stack's server is down".to_owned())),
 			Server::Hangs => core::future::pending().await,
@@ -298,7 +299,7 @@ impl StackFetcher for SlowDub<'_> {
 	async fn fetch_stack_descriptor(
 		&self,
 		request: StackFetchRequest,
-	) -> Result<StackFetchResponse, GenericError> {
+	) -> Result<StackFetchAnswer, GenericError> {
 		if request.url.ends_with("/api/v1/attester") {
 			self.timer.sleep(self.delay).await;
 		}
