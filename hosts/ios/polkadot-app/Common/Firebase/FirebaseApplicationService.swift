@@ -23,6 +23,7 @@ final class FirebaseApplicationService: RemoteConfigManaging {
     // MARK: Properties
 
     private let remoteConfig: FirebaseRemoteConfig.RemoteConfig
+    private var appUpdateListener: ConfigUpdateListenerRegistration?
 
     weak var delegate: (any RemoteConfigDelegate)?
     private let logger: LoggerProtocol = Logger.shared
@@ -102,8 +103,27 @@ final class FirebaseApplicationService: RemoteConfigManaging {
             appSharingUrl: url(for: .appSharingUrl),
             coinagePrivacyConfig: coinagePrivacyConfigData(),
             fundingProviders: fundingProviders(),
-            materialsEnabled: materialsEnabled()
+            materialsEnabled: materialsEnabled(),
+            appUpdate: AppUpdateBuilds(
+                minimumBuild: remoteConfig[.appUpdateMinimumBuild].stringValue,
+                latestBuild: remoteConfig[.appUpdateLatestBuild].stringValue,
+                updateUrl: remoteConfig[.appUpdateUrl].stringValue
+            )
         )
+    }
+
+    /// Remote Config pushes template changes to running apps, so a lowered minimum unblocks testers without a
+    /// restart.
+    func listenForAppUpdateChanges(_ onChange: @escaping @Sendable () -> Void) {
+        let keys: Set<String> = [.appUpdateMinimumBuild, .appUpdateLatestBuild, .appUpdateUrl]
+        appUpdateListener = remoteConfig.addOnConfigUpdateListener { [logger] update, error in
+            if let error {
+                logger.warning("Remote Config update listener failed: \(error.localizedDescription)")
+                return
+            }
+            guard let update, !update.updatedKeys.isDisjoint(with: keys) else { return }
+            onChange()
+        }
     }
 
     func asyncWaitRemoteConfig() async throws -> RemoteAppConfig {
@@ -290,6 +310,9 @@ private extension String {
     static let coinagePrivacyConfig = "coinage_privacy_config"
     static let appSharingUrl = "app_sharing_url"
     static let materialsEnabled = "materials_enabled"
+    static let appUpdateMinimumBuild = "app_update_minimum_build"
+    static let appUpdateLatestBuild = "app_update_latest_build"
+    static let appUpdateUrl = "app_update_url"
     static let issueProxyUrl = "issue_proxy_url"
     static let issueProxyApiKey = "issue_proxy_api_key"
 }
