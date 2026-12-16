@@ -89,7 +89,7 @@ impl<C: ChainSpec + WatchedStorage> ChainPropertyReads<C> {
 		let prefix = ss58::declared_prefix(&metadata).map(AddressPrefix);
 		if prefix.is_none() {
 			tracing::warn!(
-				"the runtime of the stack's {} chain declares no address prefix",
+				"the runtime of the stack's {} chain declares no usable address prefix",
 				chain.role
 			);
 		}

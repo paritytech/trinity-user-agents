@@ -310,6 +310,24 @@ fn a_runtime_without_a_usable_prefix_keeps_none_and_is_read_again() {
 	);
 }
 
+/// A launch that cannot look up which prefixes are kept reads every chain's
+/// runtime, since it cannot tell which chains still need one.
+#[test]
+fn every_runtime_is_read_when_the_kept_prefixes_cannot_be_looked_up() {
+	let db = open_memory_core_db();
+	run(Specs::new(vec![Ok(dot())], vec![Ok(dot())]), &db);
+	executor::block_on(
+		db.write(|tx| Ok(tx.execute("ALTER TABLE chain_properties RENAME TO gone", [])?)),
+	)
+	.expect("the table is renamed");
+	let specs = Specs::new(vec![Ok(dot())], vec![Ok(dot())]).waiting_on(RecordingTimer::default());
+	let runtime_reads = specs.runtime_reads.clone();
+
+	executor::block_on(ChainPropertyReads { chain: specs, db }.run(chains(), || {}));
+
+	assert_eq!(*runtime_reads.lock().unwrap(), 2);
+}
+
 /// A chain the host refuses, or whose runtime cannot be reached, must not
 /// keep the host from learning the tokens and prefixes of the chains that
 /// answer. While it is asked again it keeps the token read at an earlier
