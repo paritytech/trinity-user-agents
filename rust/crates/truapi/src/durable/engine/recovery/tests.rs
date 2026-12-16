@@ -1,7 +1,5 @@
 use core::time::Duration;
-use std::{
-	sync::atomic::{AtomicBool, AtomicUsize, Ordering},
-};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use futures::{channel::mpsc, executor::block_on};
 
@@ -13,7 +11,7 @@ use crate::{
 		engine::pass::HEADS_READ_TIMEOUT,
 		model::{DomainId, DurableTxEntry, DurableTxFailureKind, DurableTxStatus, HeadKind},
 		oracle::{CompletionOracle, DurableRegistry, PassScope},
-		policy::{Preparation, WaitCondition},
+		policy::{GiveUpReason, Preparation, WaitCondition},
 		testing::{
 			DeferredTxHarness, FakeChain, GENESIS, ScriptedPolicy, ServesTestDomains,
 			answer_all_with, block, cascading_dependency, engine_with, extrinsic, insert,
@@ -330,7 +328,10 @@ fn a_head_subscription_that_cannot_open_fails_the_loop() {
 	);
 	insert(&engine.db, &test_domain(), extrinsic(1, 100, 64));
 
-	std::assert_matches!(block_on(engine.run_until_settled()), Err(RecoveryError::HeadsLost { .. }));
+	std::assert_matches!(
+		block_on(engine.run_until_settled()),
+		Err(RecoveryError::HeadsLost { .. })
+	);
 }
 
 /// Abandoning live transactions because the ledger could not be read once
@@ -405,7 +406,7 @@ fn a_settled_ledger_needs_no_head_subscription() {
 /// every row from then on.
 fn giving_up_once_set(give_up: Arc<AtomicBool>) -> ScriptedPolicy {
 	ScriptedPolicy::answering_with(move |ids| match give_up.load(Ordering::SeqCst) {
-		true => answer_all_with(ids, Preparation::GiveUp),
+		true => answer_all_with(ids, Preparation::GiveUp(GiveUpReason::default())),
 		false => answer_all_with(ids, Preparation::Wait(WaitCondition::AskAgain)),
 	})
 }

@@ -20,8 +20,8 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
 private const val TAG = "PreviewnetSmoke"
-private const val RELAY = "860145753657e73c29b9388ffa0a8aebc643ea87434b4b271b6c3c3cc9e6bf92"
-private const val PEOPLE = "55e3e689ecfa9d2fffcf7d309b8011956671493982230bfd0420c683542249e9"
+private const val RELAY = "ff200163c489cfbdd64015b2f3328dc526a3c7265f9d2ef888f08886cd46a391"
+private const val PEOPLE = "7f3a2a7ca80d660192d3e898968919c3abfbde64d77f0ca4ae9afe69682c17ee"
 private const val PEOPLE_RPC = "wss://previewnet.substrate.dev/people"
 private const val GET_GENESIS = """{"jsonrpc":"2.0","id":1,"method":"chain_getBlockHash","params":[0]}"""
 

@@ -1,7 +1,6 @@
 package io.paritytech.polkadotapp.feature_wallet_impl.domain.interactor
 
 import io.paritytech.polkadotapp.chains.multiNetwork.chain.model.Chain
-import io.paritytech.polkadotapp.common.data.memory.ComputationalScope
 import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.BackupProgress
 import io.paritytech.polkadotapp.feature_coinage_api.domain.service.CoinageBackupService
@@ -38,12 +37,6 @@ class DigitalDollarCardDetailsInteractor @Inject constructor(
             .logFailure("DigitalDollarCardDetailsInteractor: Failed to classify coinage holdings")
 
     fun observeBackupProgress(): Flow<BackupProgress> = coinageBackupService.subscribeProgress()
-
-    context(scope: ComputationalScope)
-    fun startDeepSearch() = coinageBackupService.deepSearch()
-
-    context(scope: ComputationalScope)
-    fun markBackupCompleted() = coinageBackupService.markAsCompleted()
 
     suspend fun shareCoinageLogs(): Result<Unit> = shareCoinageLogsUseCase().map { }
 

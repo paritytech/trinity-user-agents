@@ -84,6 +84,7 @@ runtime = [
     "dep:const_format",
     "dep:itertools",
     "dep:binary-merkle-tree",
+    "dep:bounded-collections",
     "dep:hash-db",
     "dep:imagesize",
     "dep:mime_guess",
@@ -174,6 +175,8 @@ const_format = { workspace = true, optional = true }
 itertools = { workspace = true, optional = true }
 # The clearing root of an NFT operation.
 binary-merkle-tree = { workspace = true, optional = true }
+# The bounded value of an NFT cheque's revoke detection hint.
+bounded-collections = { workspace = true, optional = true }
 hash-db = { workspace = true, optional = true }
 # The MIME type a downloaded product archive's files are served with.
 mime_guess = { workspace = true, optional = true }
