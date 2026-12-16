@@ -5,6 +5,7 @@ package io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.compos
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.updateTransition
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
@@ -13,19 +14,19 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
@@ -44,6 +45,7 @@ import io.paritytech.polkadotapp.design.components.button.default.PolkadotButton
 import io.paritytech.polkadotapp.design.components.icon.NovaIcon
 import io.paritytech.polkadotapp.design.components.icon.NovaIcons
 import io.paritytech.polkadotapp.design.components.icon.vectors.ArrowDownwards
+import io.paritytech.polkadotapp.design.components.icon.vectors.ArrowRight
 import io.paritytech.polkadotapp.design.components.icon.vectors.ArrowUpwards
 import io.paritytech.polkadotapp.design.components.navigationbar.LocalAppNavigationBarInsets
 import io.paritytech.polkadotapp.design.components.spacer.VerticalSpacer
@@ -106,8 +108,7 @@ fun DigitalDollarCardDetails(
         onTestDataSelected = viewModel::onTestDataSelected,
         onCoinSetSelected = viewModel::onCoinSetSelected,
         onShareLogsClick = viewModel::onShareLogsClick,
-        onBackupUpdateClick = viewModel::onBackupUpdateClick,
-        onBackupCloseClick = viewModel::onBackupCloseClick
+        onRestoredBalanceHintClick = viewModel::onRestoredBalanceHintClick
     )
 
     FundingEntriesSheet(
@@ -136,8 +137,7 @@ private fun DigitalDollarCardDetailsContent(
     onTestDataSelected: (CoinageTestDataMode) -> Unit,
     onCoinSetSelected: (CoinageScene.CoinSet) -> Unit,
     onShareLogsClick: () -> Unit,
-    onBackupUpdateClick: () -> Unit,
-    onBackupCloseClick: () -> Unit
+    onRestoredBalanceHintClick: () -> Unit
 ) {
     val closeDrag = rememberCardCloseDragState()
 
@@ -195,28 +195,25 @@ private fun DigitalDollarCardDetailsContent(
                         onSendClick = onSendClick
                     )
 
-                    is BalanceRestoreUiState.Restore -> {
-                        var isDoneUpdatingVisible by remember { mutableStateOf(false) }
-                        var isWhyVisible by remember { mutableStateOf(false) }
-
-                        BalanceRestoredWidget(
-                            modifier = Modifier.fillMaxWidth(),
-                            isInProgress = balanceRestoreState.inProgress,
-                            onWhyClick = { isWhyVisible = true },
-                            onCloseClick = { isDoneUpdatingVisible = true },
-                            onUpdateClick = onBackupUpdateClick
+                    BalanceRestoreUiState.Restore -> Column {
+                        SendCashActions(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Min),
+                            onGetCashClick = onGetCashClick,
+                            onSendClick = onSendClick
                         )
 
-                        DoneUpdatingBottomSheet(
-                            isVisible = isDoneUpdatingVisible,
-                            onDismissRequest = { isDoneUpdatingVisible = false },
-                            onConfirm = onBackupCloseClick
-                        )
+                        Row(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clickable(role = Role.Button, onClick = onRestoredBalanceHintClick),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            NovaText(text = stringResource(RCommon.string.pocket_restored_balance_hint))
 
-                        WhyUpdateBottomSheet(
-                            isVisible = isWhyVisible,
-                            onDismissRequest = { isWhyVisible = false }
-                        )
+                            NovaIcon(imageVector = NovaIcons.ArrowRight)
+                        }
                     }
                 }
             }
@@ -364,8 +361,7 @@ private fun DigitalDollarCardDetailsPreview() {
                 onTestDataSelected = {},
                 onCoinSetSelected = {},
                 onShareLogsClick = {},
-                onBackupUpdateClick = {},
-                onBackupCloseClick = {}
+                onRestoredBalanceHintClick = {}
             )
         }
     }

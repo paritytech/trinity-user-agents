@@ -5040,3 +5040,17 @@ fn a_record_carries_no_more_than_the_attribute_cap() {
 
 	assert_eq!(record.attributes.len(), crate::logging::CORE_EVENT_MAX_ATTRIBUTES);
 }
+
+/// A host reads the privileged products and the personhood id from the stack
+/// it runs, so both name products under the stack's own TLD.
+#[test]
+fn privileged_products_are_named_under_the_stack_tld() {
+	let stack = crate::test_support::test_stack("testnet", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
+	let product_ids: Vec<String> = stack
+		.privileged_products()
+		.into_iter()
+		.map(|entry| entry.product_id.to_string())
+		.collect();
+	assert_eq!(product_ids, ["peopl.testnet", "dim2.testnet", "stash.testnet"]);
+	assert_eq!(stack.personhood_product_id(), ProductId::for_test("peopl.testnet"));
+}
