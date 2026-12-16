@@ -94,8 +94,11 @@ fn an_import_registers_one_waiting_move_per_key_into_fresh_keys_of_the_purse() {
 	assert_eq!(sources, expected_sources);
 	assert_eq!(destinations.len(), 2);
 	for params in &params {
-		let expected =
-			TransferParams { signer: TransferSigner::Imported, source_revision: None, ..*params };
+		let expected = TransferParams {
+			signer: TransferSigner::Imported,
+			source_revision: SourceRevision::Unknown,
+			..*params
+		};
 		assert_eq!(*params, expected);
 		let owner = block_on(importer.ledger.purse_of(params.destination)).unwrap();
 		assert_eq!(owner, Some(INTO));
@@ -124,9 +127,9 @@ fn an_import_starts_each_move_at_the_revision_its_hint_gives() {
 		.map(|params| (params.source, params.source_revision))
 		.collect();
 	let expected = BTreeMap::from([
-		(hinted, Some(InstanceRevision { instance: 42, state_nonce: 3 })),
-		(other_format, None),
-		(imported_test_key(2).key(), None),
+		(hinted, SourceRevision::HandedOff(InstanceRevision { instance: 42, state_nonce: 3 })),
+		(other_format, SourceRevision::Unknown),
+		(imported_test_key(2).key(), SourceRevision::Unknown),
 	]);
 	assert_eq!(revisions, expected);
 }

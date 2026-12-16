@@ -14,7 +14,7 @@ use super::{
 	},
 	purse::PurseId,
 	revoke_hint::RevokeDetectionHint,
-	scarcity::{InstanceRevision, TransferMode, TransferParams, TransferSigner},
+	scarcity::{InstanceRevision, SourceRevision, TransferMode, TransferParams, TransferSigner},
 };
 use crate::{
 	durable::{PolicyParams, RegistrationError},
@@ -127,7 +127,7 @@ fn import_params(
 		source,
 		signer: TransferSigner::Imported,
 		destination,
-		source_revision,
+		source_revision: source_revision.map_or(SourceRevision::Unknown, SourceRevision::HandedOff),
 		give_up_after,
 		mode: TransferMode::FeeLess,
 	}

@@ -99,7 +99,7 @@ fn a_reclaim_moves_each_handed_off_key_into_a_fresh_key_of_its_purse() {
 			source: handed_off.keys[index],
 			signer: TransferSigner::Derived(slot(u32::try_from(index).expect("index fits in u32"))),
 			destination: fresh[index],
-			source_revision: Some(handed_off_revision[index]),
+			source_revision: SourceRevision::HandedOff(handed_off_revision[index]),
 			give_up_after: stored[index].give_up_after,
 			mode: TransferMode::FeeLess,
 		})
