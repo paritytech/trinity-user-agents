@@ -12,6 +12,8 @@
 //! handshake codec:
 //! <https://github.com/paritytech/triangle-js-sdks/blob/afb26e2c78bf1134886c1248c1bf2b6b4dc1fce9/packages/host-papp/src/sso/auth/scale/handshakeV2.ts>
 
+pub mod legacy_session;
+
 use crate::platform::PairingHostConfig;
 #[cfg(test)]
 use crate::platform::{HostInfo, PlatformInfo};
@@ -54,7 +56,7 @@ pub struct PairingBootstrap {
 }
 
 /// Persistable device identity for a login attempt or a key change.
-#[derive(Clone, PartialEq, Eq, Encode, Decode)]
+#[derive(Clone, PartialEq, Eq, Encode, Decode, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
 pub struct PairingDeviceIdentity {
 	/// 64-byte expanded sr25519 statement-store secret.
 	pub statement_store_secret: [u8; 64],

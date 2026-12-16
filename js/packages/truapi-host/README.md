@@ -33,6 +33,27 @@ A host that uses the raw glue builds each runtime with an async `create`, as in
 `await WasmPairingHostRuntime.create(callbacks, hostConfig)`. Building one reads the core's stack record from the host's
 core storage, which answers asynchronously.
 
+**Pairing migration.** A trusted desktop host built with `wasm-signing-host`
+can call `stageLegacyPairing` with the decrypted device and X25519 V2 session
+from the legacy useragent-kit `SsoSessionV2` export, the expected peer identity,
+and the source Asset Hub, People and Bulletin genesis hashes. The old format
+does not let the core verify `peer_root`, `product_entropy_source`, or the
+identity chat secret against the channel keys. The host must authenticate the
+export and trust those fields before importing. An optional decrypted Bulletin
+map must come from the same profile read and include the exact session's
+BLAKE2b-256 fingerprint. Legacy AutoSigning keys are not imported.
+
+The method returns opaque `[encodedKey, value]` records without writing or
+activating them. Stop the old coordinator and commit all records to empty,
+encrypted slots for the selected stack in one transaction. Then call
+`activateStoredSession` and use the typed `authStateChanged` callback. The host
+owns the journal and must not reimport after an explicit disconnect.
+
+`exportActivePairing` returns only the current canonical session or
+`undefined`. Treat all migrated or exported values as credentials and clear
+temporary byte buffers. For new pairings, `startPairing` and `cancelPairing`
+use the existing pairing flow and the same state callback.
+
 `ProductRuntimeConfig` configures both host roles. `stack` is the Trinity stack the host build runs:
 
 - `config`: the bytes of the build config, a `*.build.json` file. The core reads the stack's link and the build's policy
