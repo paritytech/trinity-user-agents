@@ -90,7 +90,8 @@
     <string name="pick_username_action_clear">Clear</string>
     <string name="pick_username_action_claim">Get username</string>
 
-    <string name="username_error_verification_unavailable">Google Play services aren\'t available on this device, so it can\'t be verified. Contact support for a build that works without them.</string>
+    <string name="username_error_verification_unavailable">Google Play services aren\'t available on this device, so it can\'t be verified. Get the version that works without them at %1$s.</string>
+    <string name="polkadot_downloads_address" translatable="false">polkadot.com/downloads</string>
     <string name="username_error_verification_rejected">We couldn\'t verify this device. Rooted devices and custom ROMs aren\'t supported.</string>
     <string name="username_error_verification_busy">Device verification is temporarily unavailable. Try again in a moment.</string>
     <string name="username_error_unknown">Couldn\'t check this username. Try again.</string>
@@ -319,6 +320,10 @@
     <string name="debug_menu_clear_jwt_token">Clear JWT token (none)</string>
     <string name="debug_menu_clear_jwt_token_stored">Clear JWT token (stored)</string>
     <string name="debug_menu_coinage_debug_widgets">Coinage debug overlays</string>
+    <string name="debug_menu_runtime_restart_title">Restart required</string>
+    <string name="debug_menu_runtime_restart_confirm">Restart</string>
+    <string name="debug_menu_light_client">Light client for this build\'s network</string>
+    <string name="debug_menu_light_client_restart_message">The light client setting changed. Restart the app to apply it.</string>
     <string name="debug_spa_browser_title">Open SPA URL</string>
     <string name="debug_spa_browser_url_hint">Enter SPA URL</string>
     <string name="debug_spa_browser_open">Open</string>

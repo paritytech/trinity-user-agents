@@ -15,9 +15,14 @@ import io.paritytech.polkadotapp.feature_coinage_api.domain.model.RecyclerKey
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.RecyclerVoucher
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.ValueExponent
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.toRingCollectionId
+import io.paritytech.polkadotapp.feature_coinage_api.domain.transaction.CoinageTransactionService
+import io.paritytech.polkadotapp.feature_coinage_api.domain.transaction.model.CoinageAssetState
+import io.paritytech.polkadotapp.feature_coinage_api.domain.transaction.model.CoinageAssetStates
 import io.paritytech.polkadotapp.feature_coinage_impl.data.config.CoinageInstanceIdProvider
+import io.paritytech.polkadotapp.feature_coinage_impl.data.derivation.VoucherRingDerivation
 import io.paritytech.polkadotapp.feature_coinage_impl.data.repository.VoucherRecyclerUpdate
 import io.paritytech.polkadotapp.feature_coinage_impl.data.repository.VoucherRepository
+import io.paritytech.polkadotapp.feature_coinage_impl.data.signer.context.CoinageSigningContextProvider
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.recycling.RingCapacityProvider
 import io.paritytech.polkadotapp.feature_coinage_impl.testKey
 import io.paritytech.polkadotapp.feature_members_api.data.model.RingCollectionId
@@ -56,6 +61,9 @@ class VoucherLocationServiceTest {
     private val instanceIdProvider: CoinageInstanceIdProvider = mockk()
     private val ringCapacityProvider: RingCapacityProvider = mockk()
     private val timeProvider: TimeProvider = mockk()
+    private val transactionService: CoinageTransactionService = mockk()
+    private val voucherRingDerivation: VoucherRingDerivation = mockk()
+    private val coinageSigningContextProvider: CoinageSigningContextProvider = mockk()
 
     private val service = VoucherLocationService(
         chainAssetProvider,
@@ -63,7 +71,10 @@ class VoucherLocationServiceTest {
         membersRepository,
         instanceIdProvider,
         ringCapacityProvider,
-        timeProvider
+        timeProvider,
+        transactionService,
+        voucherRingDerivation,
+        coinageSigningContextProvider
     )
 
     private val written = mutableListOf<Map<BandersnatchPublicKey, VoucherRecyclerUpdate>>()
@@ -341,6 +352,14 @@ class VoucherLocationServiceTest {
             written += firstArg<Map<BandersnatchPublicKey, VoucherRecyclerUpdate>>()
         }
         every { timeProvider.now() } returns NOW
+        givenNoVoucherFreeForAliasReads()
+    }
+
+    private fun givenNoVoucherFreeForAliasReads() {
+        val assetStates: CoinageAssetStates = mockk()
+        every { assetStates.getAssetStateOf(any()) } returns
+            CoinageAssetState(handedOff = true, minterStatus = null, consumerStatus = null)
+        every { transactionService.subscribeAssetStates() } returns flowOf(assetStates)
     }
 
     private fun givenVoucherIncludedInRing() {

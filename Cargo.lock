@@ -6024,7 +6024,7 @@ dependencies = [
 
 [[package]]
 name = "trinity-stack"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "base64",
  "blake2b_simd",
@@ -6045,7 +6045,7 @@ dependencies = [
 
 [[package]]
 name = "truapi"
-version = "0.33.0"
+version = "0.34.0"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
@@ -6137,7 +6137,7 @@ dependencies = [
 
 [[package]]
 name = "truapi-host-cli"
-version = "0.33.0"
+version = "0.34.0"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
