@@ -6,13 +6,13 @@ import TrUAPIHost
 @testable import polkadot_app
 
 struct AssetPinnedPocketCardsTests {
-    let pinned = AssetPinnedPocketCards(tldProvider: StubDotNsTldProvider(tld: "paseo"))
+    let pinned = AssetPinnedPocketCards(tld: "paseo")
 
     /// The core pins the card on its stack's network.
     @Test(arguments: ["dot", "paseo", "testnet"])
     func namesAPinnedCardOnTheStacksNetwork(tld: String) throws {
         let key = try PocketCardKey(productId: ProductId("peopl.\(tld)"), cardId: PocketCardId(value: "humanity"))
-        let pinned = AssetPinnedPocketCards(tldProvider: StubDotNsTldProvider(tld: tld))
+        let pinned = AssetPinnedPocketCards(tld: tld)
 
         #expect(pinned.pinned(key) == PocketCardEntry(key: key, title: "Humanity", privileged: true))
     }

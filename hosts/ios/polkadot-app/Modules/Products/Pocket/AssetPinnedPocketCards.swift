@@ -5,16 +5,14 @@ import TrUAPIHost
 /// The cards the core pins, each drawn from a face bundled with the app until
 /// its product streams its own.
 struct AssetPinnedPocketCards: PinnedPocketCards {
-    private let tldProvider: DotNsTldProviding
+    private let tld: String
 
-    init(tldProvider: DotNsTldProviding = DotNsTldProviderFacade.shared) {
-        self.tldProvider = tldProvider
+    init(tld: String = TrUAPIBundledStack.tld) {
+        self.tld = tld
     }
 
     func pinned(_ key: PocketCardKey) -> PocketCardEntry? {
-        guard let tld = tldProvider.currentTld(),
-              let cards = try? pinnedPocketCards(networkSuffix: tld)
-        else {
+        guard let cards = try? pinnedPocketCards(networkSuffix: tld) else {
             return nil
         }
 

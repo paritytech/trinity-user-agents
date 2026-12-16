@@ -21,7 +21,7 @@ struct HostPlacedProductsTests {
     func reservedIdentityMatchesTheStacksTld(tld: String) throws {
         #expect(try HostPlacedProducts.contains(
             productId: ProductId("dim2.\(tld)"),
-            tldProvider: StubDotNsTldProvider(tld: tld)
+            tld: tld
         ))
     }
 
@@ -31,7 +31,7 @@ struct HostPlacedProductsTests {
     func anotherNetworksReservedIdentityIsNotHostPlaced() throws {
         #expect(try !HostPlacedProducts.contains(
             productId: ProductId("dim2.dot"),
-            tldProvider: StubDotNsTldProvider(tld: "paseo")
+            tld: "paseo"
         ))
     }
 
@@ -45,7 +45,7 @@ struct HostPlacedProductsTests {
     func neighbouringIdentifiersAreNotHostPlaced(input: String) throws {
         #expect(try !HostPlacedProducts.contains(
             productId: ProductId(input),
-            tldProvider: StubDotNsTldProvider(tld: "dot")
+            tld: "dot"
         ))
     }
 }

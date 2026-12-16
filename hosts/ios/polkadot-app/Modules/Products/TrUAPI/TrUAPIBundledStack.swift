@@ -16,10 +16,8 @@ enum TrUAPIBundledStack {
 
     /// The stack this build runs, opened on first use, which may come before the
     /// runtime starts, so links and trust are judged by the core's stack. `nil`
-    /// when the bundled copy is missing, unreadable or refused. The error is logged only
-    /// here: the app takes its TLD from this stack, so it stops at the root
-    /// screen, with no retry because this value is kept for the process, and
-    /// never starts the runtime.
+    /// when the bundled copy is missing, unreadable or refused, which only a broken
+    /// build sees, because the copy and the checks on it are the same on every launch.
     static let opened: Stack? = {
         do {
             return try Stack.openBundled(stack: load())
@@ -27,6 +25,17 @@ enum TrUAPIBundledStack {
             Logger.shared.error("[truapi.stack] The bundled Trinity stack could not be opened: \(error)")
             return nil
         }
+    }()
+
+    /// The dotNS TLD of the stack this build runs, without the leading dot. The core
+    /// refuses any later copy of the stack that changes it, so it holds for as long as
+    /// the build is installed. The app cannot run without it, so a build whose stack
+    /// does not open stops at the first read.
+    static let tld: String = {
+        guard let opened else {
+            preconditionFailure("The bundled Trinity stack did not open, so the app has no dotNS TLD")
+        }
+        return opened.tld()
     }()
 
     /// The stack read from `bundle`, as the core takes it. A resource that cannot be read fails

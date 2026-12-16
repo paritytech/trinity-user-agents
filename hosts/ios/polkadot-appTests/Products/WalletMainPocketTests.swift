@@ -62,7 +62,7 @@ struct WalletMainPocketTests {
     /// gets only when opened as a product.
     @Test(arguments: ["paseo", "testnet"])
     func viewingCollectiblesOpensStashOnTheActiveNetworkAsAProduct(network: String) async throws {
-        let screen = CollectiblesScreen(tld: StubDotNsTldProvider(tld: network))
+        let screen = CollectiblesScreen(tld: network)
 
         screen.presenter.setup()
         try await screen.view.waitForCollectibles()
@@ -75,7 +75,7 @@ struct WalletMainPocketTests {
     /// The Balance card opens its screen from the Wallet, so a tap on it must reach the wireframe that pushes it.
     @Test
     func openingTheBalanceCardShowsItsScreen() {
-        let screen = CollectiblesScreen(tld: StubDotNsTldProvider(tld: nil))
+        let screen = CollectiblesScreen(tld: "dot")
 
         screen.presenter.showBalanceCard()
 
@@ -86,7 +86,7 @@ struct WalletMainPocketTests {
     /// release.
     @Test
     func theRemoteSwitchPullsTheCollectiblesCard() async {
-        let screen = CollectiblesScreen(tld: StubDotNsTldProvider(tld: "paseo"), collectiblesEnabled: false)
+        let screen = CollectiblesScreen(tld: "paseo", collectiblesEnabled: false)
 
         screen.presenter.setup()
 
@@ -109,7 +109,7 @@ private func makeInteractor(
     collection: InMemoryPocketCardStore = InMemoryPocketCardStore(),
     presenter: RecordingPresenter? = nil,
     warmDelay: Duration = .zero,
-    tld: DotNsTldProviding = StubDotNsTldProvider(tld: nil),
+    tld: String = "dot",
     collectiblesEnabled: Bool = false
 ) -> WalletMainInteractor {
     let remoteConfig = MockRemoteConfigManager()
@@ -121,7 +121,7 @@ private func makeInteractor(
             dotNsResolver: SlowArchives(delay: warmDelay)
         ),
         pocket: ProductPocketService(collection: collection),
-        hostProvider: ProductHostFactory(tldProvider: tld),
+        hostProvider: ProductHostFactory(tld: tld),
         remoteConfig: remoteConfig
     )
     interactor.presenter = presenter
@@ -165,7 +165,7 @@ private struct CollectiblesScreen {
     let wireframe = RecordingWireframe()
     let presenter: WalletMainPresenter
 
-    init(tld: DotNsTldProviding, collectiblesEnabled: Bool = true) {
+    init(tld: String, collectiblesEnabled: Bool = true) {
         let interactor = makeInteractor(tld: tld, collectiblesEnabled: collectiblesEnabled)
         presenter = WalletMainPresenter(
             interactor: interactor,

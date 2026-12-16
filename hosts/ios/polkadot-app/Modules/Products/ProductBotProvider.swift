@@ -23,7 +23,7 @@ final class ProductBotProvider: ProductBotProviding {
     private let productProvider: StreamableProvider<Product>
     private let botFactory: ProductBotFactory
     private let contentLoader: ProductContentLoading
-    private let tldProvider: DotNsTldProviding
+    private let tld: String
     private let settingsManager: SettingsManagerProtocol
     private let logger: LoggerProtocol
 
@@ -31,14 +31,14 @@ final class ProductBotProvider: ProductBotProviding {
         productProvider: StreamableProvider<Product>,
         botFactory: ProductBotFactory,
         contentLoader: ProductContentLoading,
-        tldProvider: DotNsTldProviding = DotNsTldProviderFacade.shared,
+        tld: String = TrUAPIBundledStack.tld,
         settingsManager: SettingsManagerProtocol = SettingsManager.shared,
         logger: LoggerProtocol = Logger.shared
     ) {
         self.productProvider = productProvider
         self.botFactory = botFactory
         self.contentLoader = contentLoader
-        self.tldProvider = tldProvider
+        self.tld = tld
         self.settingsManager = settingsManager
         self.logger = logger
     }
@@ -138,8 +138,6 @@ private extension ProductBotProvider {
     /// this gets the same result without a second copy of the collection to keep in step.
     func hostPlacedProducts() async -> [Product] {
         guard settingsManager.isHostPlacementEnabled else { return [] }
-
-        guard let tld = tldProvider.currentTld() else { return [] }
 
         return (try? HostPlacedProducts.all(tld: tld))?.map { Product(id: $0.productId, name: $0.name) } ?? []
     }

@@ -2,7 +2,6 @@ import Foundation
 
 public protocol ProductHostProviding: Sendable {
     /// Sync construction from an already-suffixed host string.
-    /// Returns nil when the TLD is unavailable.
     func host(rawString: String) -> ProductHost?
     func host(url: URL) -> ProductHost?
     func host(navigationDestination: String) -> ProductHost?
@@ -11,52 +10,36 @@ public protocol ProductHostProviding: Sendable {
 
     /// Sync construction from a bare label ("browse"); appends the stack's TLD first.
     func host(label: String) -> ProductHost?
-
-    /// Constructs from a bare label, and throws when the TLD is unavailable. For gated entry points.
-    func resolveHost(label: String) async throws -> ProductHost?
-
-    /// Constructs from an already-suffixed host string, and throws when the TLD is unavailable.
-    func resolveHost(rawString: String) async throws -> ProductHost?
 }
 
 public final class ProductHostFactory: ProductHostProviding {
-    private let tldProvider: DotNsTldProviding
+    private let tld: String
 
-    public init(tldProvider: DotNsTldProviding) {
-        self.tldProvider = tldProvider
+    public init(tld: String) {
+        self.tld = tld
     }
 
     public func host(rawString: String) -> ProductHost? {
-        tldProvider.currentTld().flatMap { ProductHost.parse(rawString, tld: $0) }
+        ProductHost.parse(rawString, tld: tld)
     }
 
     public func host(url: URL) -> ProductHost? {
-        tldProvider.currentTld().flatMap { ProductHost.fromUrl(url, tld: $0) }
+        ProductHost.fromUrl(url, tld: tld)
     }
 
     public func host(navigationDestination: String) -> ProductHost? {
-        tldProvider.currentTld().flatMap { ProductHost.parse(navigationDestination, tld: $0) }
+        ProductHost.parse(navigationDestination, tld: tld)
     }
 
     public func page(url: URL) -> ProductPage? {
-        tldProvider.currentTld().flatMap { ProductPage.fromUrl(url, tld: $0) }
+        ProductPage.fromUrl(url, tld: tld)
     }
 
     public func page(navigationDestination: String) -> ProductPage? {
-        tldProvider.currentTld().flatMap { ProductPage.fromNavigationDestination(navigationDestination, tld: $0) }
+        ProductPage.fromNavigationDestination(navigationDestination, tld: tld)
     }
 
     public func host(label: String) -> ProductHost? {
-        tldProvider.currentTld().flatMap { ProductHost(name: label, root: $0) }
-    }
-
-    public func resolveHost(label: String) async throws -> ProductHost? {
-        let tld = try tldProvider.currentTldOrError()
-        return ProductHost(name: label, root: tld)
-    }
-
-    public func resolveHost(rawString: String) async throws -> ProductHost? {
-        let tld = try tldProvider.currentTldOrError()
-        return ProductHost.parse(rawString, tld: tld)
+        ProductHost(name: label, root: tld)
     }
 }
