@@ -4,21 +4,21 @@ owner: "@ERussel"
 status: draft
 ---
 
-# RFC — Backhaul: signaling protocol
+# RFC: Backhaul signaling protocol
 
 ## Summary
 
-Backhaul is the transport a product uses to reach another user agent: a product sends a datagram
+Backhaul is the transport a product uses to reach another user agent. A product sends a datagram
 into the channel with a contact, follows the datagram until it is delivered, and receives the
-datagrams addressed to it. The user agent owns channel setup, encryption, devices and ordering;
-the product sees a contact handle, a datagram id and a status. What a datagram means is defined
-by the product and the rendering API it uses, such as chat.
+datagrams addressed to it. The user agent owns channel setup, encryption, devices and ordering.
+The product sees a contact handle, a datagram id and a status. The product, and the rendering
+API it uses such as chat, define what a datagram means.
 
 ## Motivation
 
 - A product that wants to hand something to a contact, whether to another user or to the same
   product on that user's device, has no way to reach them.
-- The chat between two people is run by the host and has no API for products to render their
+- The UA runs the chat between two people, and the chat has no API for products to render their
   content in it.
 - When the other user is not a contact yet, nothing can be sent before a channel request is
   accepted. A product has no access to the channel lifecycle, so it has no way to hold a message
@@ -26,17 +26,17 @@ by the product and the rendering API it uses, such as chat.
 
 ## Vocabulary
 
-- **User agent (UA).** The host application of one user across their devices: it holds the
+- **User agent (UA).** The host application of one user across their devices. It holds the
   user's keys and contacts, and runs the core.
 - **Product.** A dotNS-published application that runs inside the UA under its own id, as an
   app, a widget or a worker.
-- **Datagram.** One unit the backhaul carries from one UA to the other: a product's payload,
-  which only the same product on the other UA reads.
+- **Datagram.** One unit the backhaul carries from one UA to the other. It holds a product's
+  payload, which only the same product on the other UA reads.
 - **Channel.** The connection between two UAs over which they exchange datagrams, one per
   contact.
 - **Contact handle.** The opaque value a product holds for a contact. It is not a global
-  identifier and the product cannot turn it into one, so a contact cannot be tracked across
-  products.
+  identifier and the product cannot turn it into one, so no two products can match a contact by
+  handle.
 
 ## Requirements
 
@@ -48,13 +48,13 @@ by the product and the rendering API it uses, such as chat.
 - **Hidden identity.** A product never learns a name, an account or a statement store topic; it
   holds the contact handle and nothing else. Different products receive different handles for
   the same contact.
-- **Anonymity.** That two UAs share a channel is not exposed to third parties.
-- **Transport only.** The semantics of a datagram, and the interfaces built on channels, are
-  defined by other notions such as the chat extension.
+- **Anonymity.** Third parties cannot tell that two UAs share a channel.
+- **Transport only.** Other specifications, such as the chat extension, define what a datagram
+  means and the interfaces built on channels.
 - **Deferred delivery.** A datagram sent into a channel that is not established yet waits, and
   goes as soon as the channel is established. The exception is the first datagram, which may travel
   inside the request that establishes the channel.
-- **Push notifications.** A datagram may be shown in a push notification.
+- **Push notifications.** The UA may show a datagram in a push notification.
 - **Multidevice abstraction.** The user's devices are not exposed to products. A product sends
   into a channel and the protocol delivers to every device of both participants.
 - **Ordering.** Datagrams of one product reach the other UA in the order the product sent them.
@@ -71,18 +71,18 @@ The design has four parts:
 ### Obtaining a contact handle and consent
 
 A product receives a contact handle from the contact picker of the [contacts RFC](contacts-api.md).
-`contacts.pick` SHOULD be extended with a purpose:
+The contacts RFC SHOULD extend `contacts.pick` with a purpose:
 
 - `Reference` names a contact the product only labels something with. It grants nothing.
 - `Datagrams` asks to exchange datagrams with the contact. The user choosing the contact is the
   consent, and the UA records a grant for the pair of product and contact.
 
-The other way a grant is recorded is when a datagram arrives. For a datagram whose product the
-user has not decided on for its sender:
+The UA also records a grant when a datagram arrives. For a datagram whose product the user has
+not decided on for its sender:
 
 - The UA raises a permission prompt with Allow and Don't allow, before the product is downloaded
   or run.
-- The UA asks once per product and contact, and about one pair at a time.
+- The UA asks once per product and contact, and shows one prompt at a time.
 - Once the user allows, the UA runs the product's worker and serves it the waiting datagrams.
 - A refusal is kept, so the contact's next datagrams do not ask again.
 - Settings can change either decision.
@@ -91,7 +91,7 @@ user has not decided on for its sender:
 The UA serves a product only the datagrams of contacts it holds a grant for. Likewise, a product
 can send datagrams only to the contacts it holds a grant for.
 
-How a contact handle is minted and managed is defined by the contacts RFC.
+The contacts RFC defines how the UA mints and manages a contact handle.
 
 ### Establishing a channel and carrying a datagram
 
@@ -108,11 +108,11 @@ The UA routes each send by where the channel with the contact stands:
 | Not a contact                  | is refused with `UnknownChannel`.                          |
 
 A request carries one datagram and its preview. The receiving UA delivers that datagram to the
-product as it delivers any other. A product never accepts a channel request by sending: an incoming
-request is the user's to accept, so a send while one is pending waits like any other.
+product as it delivers any other. A product never accepts a channel request by sending. The user
+accepts an incoming request, so a send while one is pending waits like any other.
 
 The UA bounds what waits for a channel request to 64 datagrams per contact, over which a send fails
-with `ChannelFull`. A payload is at most 8 KiB, a cap the host may lower or raise, over which a
+with `ChannelFull`. A payload is at most 8 KiB, a cap the UA may lower or raise, over which a
 send fails with `DatagramTooLarge`.
 
 ### Reading datagrams in order
@@ -127,14 +127,14 @@ datagram the product never acted on. Acknowledging the datagram acknowledged las
 so a retry after a lost answer is safe.
 
 When datagrams arrive for a product, the UA holds its worker until the product acknowledges
-them, so the worker can act on them without the user opening the product. How long the worker is
-held for this should be bounded; the suggested bound is 30 seconds.
+them, so the worker can act on them without the user opening the product. The UA bounds how
+long it holds the worker for this. The suggested bound is 30 seconds.
 
 ### API
 
 ```rust
 /// Datagrams a product exchanges with the same product of a contact,
-/// carried by the channel with the contact. A host without the backhaul answers
+/// carried by the channel with the contact. A UA without the backhaul answers
 /// `Unsupported`. An app and a worker of a product see the same datagrams.
 #[wire_trait(id = 28)]
 #[async_trait::async_trait]
@@ -236,23 +236,23 @@ The core runs the backhaul over two dependencies:
 The backhaul itself manages the grants, the per-channel cursors and the datagrams waiting for a
 request.
 
-The channel negotiation and datagram exchange layers can be implemented as bridges to the
-existing native code. They may later be replaced one by one by the core
-implementation. The backhaul layer itself is suggested to live in the core from day one.
+The host can implement the channel negotiation and datagram exchange interfaces as bridges to
+its existing native code. The core may later replace them one by one. We propose that the
+backhaul itself lives in the core from day one.
 
-This way, a datagram is one more content variant of a message of the base specification: it
+This way, a datagram is one more content variant of a message of the base specification. It
 carries the product id, which the sending UA stamps, the payload and an optional preview.
 Transport, encryption, push notifications and multidevice sync are those of the base
 specification and its multidevice extension.
 
-A datagram with a preview is a message of the person chat. The UA shows it as a card: the sending
-product's name and icon, and the preview.
+A datagram with a preview is a message of the person chat. The UA shows it as a card with the
+sending product's name, its icon and the preview.
 
-Each datagram gets a string id the UA generates, for exampled a UUID. It is the message id, or the request id for a
-datagram a request carries.
+The UA gives each datagram a string id, for example a UUID. It is the message id, or the request
+id for a datagram a request carries.
 
 A product that declares `includes.messageExtension` in its worker manifest draws the card itself
-through the [unified renderer](unified-renderer.md). The host builds the render context from the
-message id it stores, as it does for a chat message, and the product looks the datagram up in
-what it sent or received and keeps what it wants to draw. When the product includes no message
+through the [unified renderer](unified-renderer.md). The UA builds the render context from the
+message id it stores, as it does for a chat message. The product looks the datagram up in what it
+sent or received, and keeps what it wants to draw. When the product includes no message
 extension, cannot find the datagram, or its render fails, the UA keeps its own default card.
