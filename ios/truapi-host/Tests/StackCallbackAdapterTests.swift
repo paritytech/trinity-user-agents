@@ -36,6 +36,17 @@ struct StackCallbackAdapterTests {
         #expect(try await Self.fetch(ifNoneMatch: nil, maxBytes: 3).body == Data("abcd".utf8))
     }
 
+    /// The core reads only a 200's body, so the host does not wait for an error
+    /// page to finish.
+    @Test
+    func anErrorStatusComesBackWithoutItsBody() async throws {
+        StubServer.answer { _ in .init(status: 503, body: Data("<html>".utf8)) }
+
+        let answer = try await Self.fetch(ifNoneMatch: nil)
+
+        #expect(answer == StackFetchAnswer(status: 503, etag: nil, location: nil, body: Data()))
+    }
+
     /// The descriptor's URL rules cover only the URL in the stack's link, so
     /// the redirect itself is the answer.
     @Test

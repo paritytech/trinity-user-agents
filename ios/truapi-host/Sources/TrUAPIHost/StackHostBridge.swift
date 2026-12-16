@@ -51,14 +51,18 @@ private extension StackCallbackAdapter {
         var urlRequest = URLRequest(url: url)
         urlRequest.setValue(request.ifNoneMatch, forHTTPHeaderField: "If-None-Match")
         let (body, response) = try await session.bytes(for: urlRequest)
+        defer { body.task.cancel() }
         guard let response = response as? HTTPURLResponse else {
             throw StackFetchError.notHTTP
         }
-        return try await StackFetchAnswer(
-            status: UInt16(clamping: response.statusCode),
+        let status = UInt16(clamping: response.statusCode)
+        // The core reads only a 200's body, so don't wait for an error page to finish.
+        let bytes = try await status == 200 ? Self.read(body, upTo: Int(request.maxBytes)) : Data()
+        return StackFetchAnswer(
+            status: status,
             etag: response.value(forHTTPHeaderField: "ETag"),
             location: response.value(forHTTPHeaderField: "Location"),
-            body: Self.read(body, upTo: Int(request.maxBytes))
+            body: bytes
         )
     }
 
@@ -68,7 +72,6 @@ private extension StackCallbackAdapter {
         for try await byte in body {
             bytes.append(byte)
             if bytes.count > maxBytes {
-                body.task.cancel()
                 break
             }
         }
