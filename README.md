@@ -134,8 +134,9 @@ The shared Rust core asks privileged products (`PrivilegedProduct`: `peopl`,
 `dim2` and `stash`, on every supported network) only for legacy-account
 signing other than watermarked raw bytes. All other operations it handles
 bypass permission prompts and recorded decisions. Device permissions still need
-the OS grant. A funding provider the host's funding configuration lists gets
-remote permissions alone without a prompt, for as long as it is listed.
+the OS grant. A funding provider the host offers gets chain submission and
+exact hosts without a prompt, unless the user stored a refusal, for as long as
+the host lists it and dotNS publishes it as one.
 
 Native hosts read the privileged products from `privileged_products`, which
 lists each with what the host uses it for: the chat it places, the Pocket card

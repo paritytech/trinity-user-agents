@@ -32,20 +32,27 @@
 //!
 //! A [`crate::platform::PrivilegedProduct`] gets remote permissions, device
 //! permissions, identity disclosure and account access without a prompt or a
-//! stored record. Device permissions still need the OS grant. A funding
-//! provider the host lists gets remote permissions that way and nothing else,
-//! for as long as it is listed
-//! ([`PermissionsService::with_trusted_remote_permissions`]).
+//! stored record. Device permissions still need the OS grant.
+//!
+//! A funding provider the host offers gets what a top-up needs without a
+//! prompt or a stored record, and nothing else: chain submission and the
+//! exact hosts it names ([`PermissionsService::with_funding_provider`]). A
+//! decision the user stored still governs, so a refusal stands. Every other
+//! remote permission, and any wildcard domain, is asked as for any product.
 
 use std::{collections::HashSet, sync::Arc};
 
 use parity_scale_codec::{Decode, Encode};
 
-use crate::platform::{
-	BLESSED_REMOTE_DOMAINS, CoreStorage, CoreStorageKey, CrossProductSignatureKind,
-	DevicePermissionStatus, PermissionAuthorizationRequest, PermissionAuthorizationStatus,
-	PermissionDecision, PermissionStatusHost, Permissions, ProductContext, ProductId, Stack,
-	is_valid_remote_domain_pattern, normalize_remote_domain, remote_domain_candidates,
+use crate::{
+	logging::CoreEvent,
+	markers,
+	platform::{
+		BLESSED_REMOTE_DOMAINS, CoreStorage, CoreStorageKey, CrossProductSignatureKind,
+		DevicePermissionStatus, PermissionAuthorizationRequest, PermissionAuthorizationStatus,
+		PermissionDecision, PermissionStatusHost, Permissions, ProductContext, ProductId, Stack,
+		is_valid_remote_domain_pattern, normalize_remote_domain, remote_domain_candidates,
+	},
 };
 use truapi::latest::{
 	GenericError, HostDevicePermissionRequest, RemotePermission, RemotePermissionRequest,
@@ -95,6 +102,27 @@ enum BundleResolution {
 	/// Nothing is denied, and these domains have no decision of their own —
 	/// exactly the set a prompt would put to the user.
 	Undecided(Vec<String>),
+}
+
+/// How a bundle resolved, and what resolving it leaned on.
+struct ResolvedBundle {
+	resolution: BundleResolution,
+	/// One-use grants an authorization of the bundle consumes.
+	temporary_keys: Vec<CoreStorageKey>,
+	/// How many of its domains only the funding provider grant covers.
+	provider_granted: usize,
+}
+
+impl ResolvedBundle {
+	fn of(resolution: BundleResolution) -> Self {
+		Self { resolution, temporary_keys: Vec::new(), provider_granted: 0 }
+	}
+}
+
+/// Whether `domain` names one host, which is all a funding provider is
+/// granted without a prompt.
+fn is_exact_host(domain: &str) -> bool {
+	!normalize_remote_domain(domain).starts_with('*')
 }
 
 /// Scope an approval like the manifest grant, across the product's executables.
@@ -175,9 +203,11 @@ pub struct PermissionsService<'a, S: CoreStorage + ?Sized, P: Permissions + ?Siz
 	/// Whether the product is privileged: every permission is granted without
 	/// a prompt or a stored record.
 	privileged_product: bool,
-	/// Whether remote permissions are granted without a prompt or a stored
-	/// record. Always set for a privileged product.
+	/// Whether every remote permission is granted without a prompt or a stored
+	/// record, as for a privileged product.
 	trusted_remote_permissions: bool,
+	/// Whether the host offers the product as a funding provider.
+	funding_provider: bool,
 	/// One-use grants remain local to the execution that requested them.
 	temporary_permissions: Arc<TemporaryPermissions>,
 }
@@ -201,17 +231,32 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 			status: None,
 			privileged_product,
 			trusted_remote_permissions: privileged_product,
+			funding_provider: false,
 			temporary_permissions: Arc::default(),
 		}
 	}
 
-	/// Also grant every remote permission without a prompt or a stored record
-	/// when `trusted`, as for a privileged product; stored decisions don't
-	/// change it. Device permissions, identity disclosure and account access
-	/// are unaffected.
-	pub fn with_trusted_remote_permissions(mut self, trusted: bool) -> Self {
-		self.trusted_remote_permissions |= trusted;
+	/// When `offered`, grant chain submission and exact hosts without a prompt
+	/// or a stored record, wherever the user stored no decision. Every other
+	/// permission is unaffected.
+	pub fn with_funding_provider(mut self, offered: bool) -> Self {
+		self.funding_provider = offered;
 		self
+	}
+
+	/// Whether being a funding provider grants `permission`, a request that
+	/// names no domains.
+	fn provider_grants(&self, permission: &RemotePermission) -> bool {
+		self.funding_provider && matches!(permission, RemotePermission::ChainSubmit)
+	}
+
+	/// Record that `request` was granted to a funding provider for being one.
+	fn provider_granted(&self, permission: &'static str, domains: usize) {
+		CoreEvent::new(markers::PERMISSION_GRANTED_TO_FUNDING_PROVIDER)
+			.text("provider", self.product_id().as_str())
+			.label("permission", permission)
+			.count("domains", domains as u64)
+			.emit();
 	}
 
 	pub fn with_temporary_permissions(mut self, permissions: Arc<TemporaryPermissions>) -> Self {
@@ -277,9 +322,16 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 				return Ok(PermissionAuthorizationStatus::Authorized);
 			}
 			let key = CoreStorageKey::remote_permission_authorization(self.product_id(), request);
-			return self.cached_authorization(&key, false).await;
+			return Ok(match self.cached_authorization(&key, false).await? {
+				PermissionAuthorizationStatus::NotDetermined
+					if self.provider_grants(&request.permission) =>
+				{
+					PermissionAuthorizationStatus::Authorized
+				},
+				status => status,
+			});
 		};
-		match self.resolve_domains(domains).await?.0 {
+		match self.resolve_domains(domains).await?.resolution {
 			BundleResolution::Authorized => Ok(PermissionAuthorizationStatus::Authorized),
 			BundleResolution::Denied => Ok(PermissionAuthorizationStatus::Denied),
 			// Nothing per-domain covers the rest, so the remaining question is
@@ -290,39 +342,50 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		}
 	}
 
-	/// Resolve a bundle against the per-domain decisions alone.
-	async fn resolve_domains(
-		&self,
-		domains: &[String],
-	) -> Result<(BundleResolution, Vec<CoreStorageKey>), GenericError> {
+	/// Resolve a bundle against the per-domain decisions, then against what a
+	/// funding provider is granted for the domains with none.
+	async fn resolve_domains(&self, domains: &[String]) -> Result<ResolvedBundle, GenericError> {
 		if domains.is_empty() ||
 			domains.iter().any(|domain| !is_valid_remote_domain_pattern(domain))
 		{
-			return Ok((BundleResolution::Denied, Vec::new()));
+			return Ok(ResolvedBundle::of(BundleResolution::Denied));
 		}
 		if self.trusted_remote_permissions {
-			return Ok((BundleResolution::Authorized, Vec::new()));
+			return Ok(ResolvedBundle::of(BundleResolution::Authorized));
 		}
-		let mut undecided = Vec::new();
+		// The domains with no decision of their own, in the order asked.
+		let mut open = Vec::new();
 		let mut temporary_keys = Vec::new();
 		for domain in domains {
 			let (status, temporary_key) = self.effective_domain_status(domain).await?;
 			match status {
 				PermissionAuthorizationStatus::Denied => {
-					return Ok((BundleResolution::Denied, Vec::new()));
+					return Ok(ResolvedBundle::of(BundleResolution::Denied));
 				},
-				PermissionAuthorizationStatus::NotDetermined => undecided.push(domain.clone()),
+				PermissionAuthorizationStatus::NotDetermined => open.push(domain.clone()),
 				PermissionAuthorizationStatus::Authorized => {},
 			}
 			if let Some(key) = temporary_key {
 				temporary_keys.push(key);
 			}
 		}
-		if undecided.is_empty() {
-			Ok((BundleResolution::Authorized, temporary_keys))
-		} else {
-			Ok((BundleResolution::Undecided(undecided), temporary_keys))
+		let asked = open.len();
+		if self.funding_provider && open.iter().any(|domain| is_exact_host(domain)) {
+			// A refusal of this set was stored when the user was asked about
+			// it, and the grant gives way to a stored refusal.
+			let refused = peek_stored(self.storage, self.bundle_key(&open)).await?;
+			if matches!(refused, Some(StoredAuthorizationStatus::Denied)) {
+				return Ok(ResolvedBundle::of(BundleResolution::Denied));
+			}
+			open.retain(|domain| !is_exact_host(domain));
 		}
+		let provider_granted = asked - open.len();
+		let resolution = if open.is_empty() {
+			BundleResolution::Authorized
+		} else {
+			BundleResolution::Undecided(open)
+		};
+		Ok(ResolvedBundle { resolution, temporary_keys, provider_granted })
 	}
 
 	/// Key holding the answer to a bundle taken as a whole, which is where a
@@ -603,6 +666,12 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 				PermissionAuthorizationStatus::NotDetermined => {},
 				decided => return Ok(decided),
 			}
+			if self.provider_grants(&request.permission) {
+				if !consume {
+					self.provider_granted("chain_submit", 0);
+				}
+				return Ok(PermissionAuthorizationStatus::Authorized);
+			}
 			// See `check_or_prompt_device`: persist only a genuine user decision;
 			// transient callback errors leave the authorization ask/default.
 			let Ok(authorization) = self.prompt.remote_permission(self.product, request).await else {
@@ -611,7 +680,12 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 			return self.record_decision(key, authorization, consume).await;
 		};
 
-		let (resolution, temporary_keys) = self.resolve_domains(&domains).await?;
+		let ResolvedBundle { resolution, temporary_keys, provider_granted } =
+			self.resolve_domains(&domains).await?;
+		// Reported when the product asks, not each time it uses the grant.
+		if provider_granted > 0 && !consume {
+			self.provider_granted("remote", provider_granted);
+		}
 		let authorize = || {
 			if self.temporary_permissions.authorize_all(&temporary_keys, consume) {
 				PermissionAuthorizationStatus::Authorized

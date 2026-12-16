@@ -332,8 +332,7 @@ impl<Role> HostRuntime<Role> {
 	}
 
 	/// Whether `product_id` gets every `RemotePermission` without a prompt:
-	/// a privileged product under an id the stack serves, or a funding
-	/// provider the host lists, for as long as it lists it.
+	/// a privileged product under an id the stack serves.
 	pub fn has_trusted_remote_permissions(&self, product_id: &ProductId) -> bool {
 		self.services.has_trusted_remote_permissions(product_id)
 	}

@@ -356,16 +356,18 @@ impl RuntimeServices {
 		&self.stack
 	}
 
-	/// Whether `product_id` gets every `RemotePermission` without a prompt:
-	/// a privileged product under an id the stack serves, or a funding
-	/// provider the host lists, for as long as it lists it. Stored decisions
-	/// don't change this.
-	///
-	/// Only remote permissions follow this. Everything else the host trusts a
-	/// product with, such as consent and the `Context` manifest scope, follows
-	/// [`Stack::trusts`].
+	/// Whether `product_id` gets every `RemotePermission` without a prompt: a
+	/// privileged product under an id the stack serves. Stored decisions don't
+	/// change this.
 	pub fn has_trusted_remote_permissions(&self, product_id: &ProductId) -> bool {
-		self.stack.trusts(product_id) || self.funding_providers.lists(product_id)
+		self.stack.trusts(product_id)
+	}
+
+	/// Whether `product_id` is a funding provider the host offers and dotNS
+	/// still publishes as one, which grants it chain submission and exact
+	/// hosts without a prompt. It holds only while both are true.
+	pub fn is_funding_provider(&self, product_id: &ProductId) -> bool {
+		self.funding_providers.is_quote_target(product_id)
 	}
 
 	/// The Asset Hub dotNS reads run against.

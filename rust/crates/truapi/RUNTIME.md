@@ -68,11 +68,15 @@ AutoSigning proceed without approval. Legacy-account signing still asks the user
 except for raw bytes signed inside the `<Bytes>` watermark, which cannot pass for a
 transaction's signing payload.
 
-A funding provider the host lists (`RuntimeServices::funding_providers`) gets
-every `RemotePermission` without a prompt or a recorded decision, while it is
-listed (`RuntimeServices::has_trusted_remote_permissions`). It is otherwise an
-ordinary product: device permissions, account access, signing and the `Context`
-manifest scope follow `Stack::trusts`, which covers privileged products only.
+A funding provider the host offers gets `ChainSubmit` and `Remote` access to
+exact hosts without a prompt or a recorded decision
+(`RuntimeServices::is_funding_provider`). That holds while the host lists it and
+dotNS publishes a Worker manifest serving Funding for it. A decision the user
+stored still governs, so a refusal stands. Wildcard domains and every other
+`RemotePermission` are asked as for any product. It is otherwise an ordinary
+product: device permissions, account access, signing and the `Context` manifest
+scope follow `Stack::trusts`, which covers privileged products only. Each grant
+made this way raises `truapi.permissions.granted_to_funding_provider`.
 
 ```text
 Product app
