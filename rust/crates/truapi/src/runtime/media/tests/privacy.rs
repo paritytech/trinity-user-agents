@@ -4,10 +4,8 @@ use crate::platform::{MediaDescription, MediaDescriptionKind, MediaIceCandidate}
 #[test]
 fn private_ice_and_sdp_never_enter_product_events_or_snapshots() {
 	use parity_scale_codec::Encode;
-	let host = host(
-		signaling_ready(),
-		Backoff { min: Duration::from_millis(10), max: Duration::from_millis(40) },
-	);
+	let host =
+		host(signaling_ready(), Backoff::new(Duration::from_millis(10), Duration::from_millis(40)));
 	let mut subscription = subscribe(&host);
 	assert!(matches!(
 		event(next_within(&mut subscription, Duration::from_secs(1))),
@@ -16,14 +14,14 @@ fn private_ice_and_sdp_never_enter_product_events_or_snapshots() {
 	let created = futures::executor::block_on(host.create_session(
 		&CallContext::default(),
 		wire::HostMediaCreateSessionRequest::V1(v::HostMediaCreateSessionRequest {
-			operation_id: [9; 32],
+			operation_id: v::MediaOperationId([9; 32]),
 			tracks: state::off_tracks(),
 		}),
 	))
 	.unwrap();
 	let wire::HostMediaCreateSessionResponse::V1(created) = created;
 	let session_id = created.session.session_id;
-	let participant_id = [12; 32];
+	let participant_id = v::MediaParticipantId([12; 32]);
 	let service = host.connection.media.get().unwrap();
 	{
 		let mut state = service.lock();
@@ -85,7 +83,7 @@ fn private_ice_and_sdp_never_enter_product_events_or_snapshots() {
 		observed_connected |= format!("{item:?}").contains("Connected");
 	}
 	assert!(observed_connected, "the real public state transition was delivered");
-	host.close_media();
+	host.connection.close_media();
 }
 
 struct FailingBackend;
@@ -185,7 +183,7 @@ fn microphone_session_with_existing_device_grant(product: &str, allow_once: bool
 		device_prompts: AtomicUsize::new(0),
 	});
 	let (host, _) = host_on(platform.clone(), backend.clone(), product);
-	start_with_signaling(&host, signaling_ready(), Backoff::DEFAULT);
+	start_with_signaling(&host, signaling_ready(), SIGNALING_BACKOFF);
 	let mut subscription = subscribe(&host);
 	assert!(matches!(
 		event(next_within(&mut subscription, Duration::from_secs(1))),
@@ -209,7 +207,7 @@ fn microphone_session_with_existing_device_grant(product: &str, allow_once: bool
 		host.create_session(
 			&cx,
 			wire::HostMediaCreateSessionRequest::V1(v::HostMediaCreateSessionRequest {
-				operation_id: [9; 32],
+				operation_id: v::MediaOperationId([9; 32]),
 				tracks,
 			}),
 		)
@@ -223,7 +221,7 @@ fn microphone_session_with_existing_device_grant(product: &str, allow_once: bool
 		"trusted products and device grants never bypass scoped Calling consent"
 	);
 	assert_eq!(platform.device_permission_requests.lock().unwrap().len(), usize::from(allow_once));
-	host.close_media();
+	host.connection.close_media();
 }
 
 #[test]

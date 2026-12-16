@@ -1,32 +1,40 @@
 //! Ordered state transitions and bounded host-private media IO.
 
-use std::{collections::VecDeque, sync::Arc, time::Duration};
+use core::time::Duration;
+use std::{collections::VecDeque, sync::Arc};
 
 use crate::platform::{
 	MediaBackendCommand, MediaBackendEvent, MediaBackendPeerState, MediaBackendResponse,
 	MediaRevocationSource, MediaRevokedPermission, PermissionAuthorizationRequest,
 	PermissionAuthorizationStatus,
 };
-use futures::{FutureExt, pin_mut, select_biased};
-use truapi::{CallContext, CallError, CancellationToken, latest::*};
+use futures::{FutureExt, future::join_all, pin_mut, select_biased};
+use truapi::{
+	CallContext, CallError, CancellationToken,
+	latest::{
+		HostDevicePermissionRequest, HostMediaError, MediaCallOutcome, MediaEvent,
+		MediaIncomingOffer, MediaIncomingResolution, MediaLocalTracks, MediaOperationId,
+		MediaParticipantId, MediaParticipantState, MediaSessionId, MediaTrackState,
+	},
+};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::{
 	Instant, JobGuard, MediaService,
-	group::{GroupAction, GroupDecline},
-	operations::{abort_operation_locked, operation_reply},
-	state::*,
+	group::{GroupAction, GroupDecline, started_link_survives_losing},
+	operations::{abort_operation_locked, clamp_actual, operation_reply},
+	state::{
+		CONNECT_TIMEOUT, Error, INCOMING_LIFETIME, INCOMING_LIMIT, Incoming, IncomingPhase,
+		MAX_BYTES, MAX_CANDIDATE, MAX_DESCRIPTION, MAX_MID, MAX_PEER_BYTES, MEDIA_MESSAGE_LIMIT,
+		MEDIA_PEER_MESSAGE_LIMIT, OPERATION_TIMEOUT, Participant, PeerInput, State, domain,
+		host_failure, millis,
+	},
 };
 use crate::{
 	host_logic::media_protocol::VerifiedAdvertisement,
-	runtime::media_signaling::{MediaSignaling, MediaSignalingEvent},
+	runtime::media_signaling::{MediaSignaling, MediaSignalingError, MediaSignalingEvent},
 };
 
-const MAX_PEER_BYTES: usize = 256 * 1024;
-const MAX_BYTES: usize = 1024 * 1024;
-const MAX_DESCRIPTION: usize = 64 * 1024;
-const MAX_CANDIDATE: usize = 4096;
-const MAX_MID: usize = 256;
 const MAX_ACTIONS: usize = 32_768;
 /// Total attempts for one handshake message before its link is failed.
 const SIGNAL_ATTEMPTS: u8 = 4;
@@ -254,6 +262,19 @@ fn peer_is_current(
 		})
 }
 
+/// The participant `pid`, while [`peer_is_current`].
+fn current_peer(
+	state: &mut State,
+	sid: MediaSessionId,
+	pid: MediaParticipantId,
+	epoch: u64,
+) -> Option<&mut Participant> {
+	if !peer_is_current(state, sid, pid, epoch) {
+		return None;
+	}
+	state.sessions.get_mut(&sid)?.participants.get_mut(&pid)
+}
+
 fn input_bytes(input: &PeerInput) -> usize {
 	match input {
 		PeerInput::Description(description) => description.sdp.len(),
@@ -281,10 +302,6 @@ fn enqueue_input(
 	pid: MediaParticipantId,
 	input: PeerInput,
 ) -> Vec<Effect> {
-	if !peer_is_current(state, sid, pid, state.epoch) {
-		discard_input(input);
-		return Vec::new();
-	}
 	let valid = match &input {
 		PeerInput::Description(description) => description.sdp.len() <= MAX_DESCRIPTION,
 		PeerInput::Candidate(candidate) => {
@@ -300,7 +317,11 @@ fn enqueue_input(
 		.fold((0usize, 0usize), |(messages, bytes), participant| {
 			(messages + participant.pending_input.len(), bytes + participant.pending_input_bytes)
 		});
-	let participant = state.sessions.get_mut(&sid).unwrap().participants.get_mut(&pid).unwrap();
+	let epoch = state.epoch;
+	let Some(participant) = current_peer(state, sid, pid, epoch) else {
+		discard_input(input);
+		return Vec::new();
+	};
 	if !valid ||
 		participant.pending_input.len() >= MEDIA_PEER_MESSAGE_LIMIT ||
 		messages >= MEDIA_MESSAGE_LIMIT ||
@@ -314,7 +335,7 @@ fn enqueue_input(
 	participant.pending_input.push_back(input);
 	if participant.backend_ready && !participant.draining {
 		participant.draining = true;
-		vec![Effect::DrainPeer { session_id: sid, participant_id: pid, epoch: state.epoch }]
+		vec![Effect::DrainPeer { session_id: sid, participant_id: pid, epoch }]
 	} else {
 		Vec::new()
 	}
@@ -382,7 +403,13 @@ pub fn apply_actions_locked(state: &mut State, actions: Vec<GroupAction>) -> Vec
 				if state.incoming.contains_key(&incoming.incoming_id) {
 					continue;
 				}
-				let now = state.signaling.as_ref().and_then(|signaling| signaling.now().ok());
+				let rings_for = state
+					.signaling
+					.as_ref()
+					.and_then(|signaling| signaling.now().ok())
+					.and_then(|now| incoming.expires_at.checked_sub(now))
+					.filter(|seconds| *seconds > 0)
+					.map(|seconds| Duration::from_secs(seconds).min(INCOMING_LIFETIME));
 				let live = state
 					.incoming
 					.values()
@@ -390,23 +417,21 @@ pub fn apply_actions_locked(state: &mut State, actions: Vec<GroupAction>) -> Vec
 					.count();
 				let valid_session =
 					incoming.existing_session.is_none_or(|id| state.live_session(&id).is_ok());
-				if state.closed ||
-					state.fatal || state.incoming.len() >= INCOMING_BUDGET ||
-					live >= INCOMING_LIMIT ||
-					!valid_session || now.is_none_or(|now| incoming.expires_at <= now)
-				{
+				let Some(remaining) = rings_for.filter(|_| {
+					!state.closed &&
+						!state.fatal && live < usize::from(INCOMING_LIMIT) &&
+						valid_session && state.has_incoming_room()
+				}) else {
 					if let Some(group) = &mut state.group {
 						actions.extend(group.decline(incoming.incoming_id, GroupDecline::Busy));
 					}
 					continue;
-				}
-				let remaining =
-					Duration::from_secs(incoming.expires_at.saturating_sub(now.unwrap()).min(60));
+				};
 				let offer = MediaIncomingOffer {
 					incoming_id: incoming.incoming_id,
 					peer: incoming.peer,
 					requested_remote_tracks: incoming.requested,
-					remaining_ms: remaining.as_millis() as u32,
+					remaining_ms: millis(remaining),
 					existing_session: incoming.existing_session,
 				};
 				state.incoming.insert(
@@ -422,16 +447,13 @@ pub fn apply_actions_locked(state: &mut State, actions: Vec<GroupAction>) -> Vec
 			},
 			GroupAction::Resolved { incoming_id, resolution } => {
 				// Resolve/cleanup never reserves a new incoming or operation key.
-				let operation =
-					state.incoming.get(&incoming_id).and_then(|incoming| match incoming.phase {
-						IncomingPhase::Claimed(id) => Some(id),
-						_ => None,
-					});
-				if let Some(id) = operation {
+				if let Some(incoming) = state.incoming.get_mut(&incoming_id) &&
+					let IncomingPhase::Claimed(id) = incoming.phase
+				{
 					// The group has already made the terminal decision. Detach
 					// the claim before abort cleanup so it cannot replace that
 					// reason with a local Cancelled resolution.
-					state.incoming.get_mut(&incoming_id).unwrap().phase = IncomingPhase::Awaiting;
+					incoming.phase = IncomingPhase::Awaiting;
 					effects.extend(abort_operation_locked(
 						state,
 						id,
@@ -627,23 +649,23 @@ impl MediaService {
 			.await;
 		let effects = {
 			let mut state = self.lock();
-			if !peer_is_current(&state, sid, pid, epoch) {
-				vec![Effect::Command(MediaBackendCommand::RemovePeer {
+			match current_peer(&mut state, sid, pid, epoch) {
+				None => vec![Effect::Command(MediaBackendCommand::RemovePeer {
 					session_id: sid,
 					participant_id: pid,
-				})]
-			} else if !matches!(result, Ok(MediaBackendResponse::Done)) {
-				end_peer_locked(&mut state, sid, pid, MediaCallOutcome::HostFailed)
-			} else {
-				let participant =
-					state.sessions.get_mut(&sid).unwrap().participants.get_mut(&pid).unwrap();
-				participant.backend_ready = true;
-				if !participant.pending_input.is_empty() && !participant.draining {
-					participant.draining = true;
-					vec![Effect::DrainPeer { session_id: sid, participant_id: pid, epoch }]
-				} else {
-					Vec::new()
-				}
+				})],
+				Some(_) if !matches!(result, Ok(MediaBackendResponse::Done)) => {
+					end_peer_locked(&mut state, sid, pid, MediaCallOutcome::HostFailed)
+				},
+				Some(participant) => {
+					participant.backend_ready = true;
+					if !participant.pending_input.is_empty() && !participant.draining {
+						participant.draining = true;
+						vec![Effect::DrainPeer { session_id: sid, participant_id: pid, epoch }]
+					} else {
+						Vec::new()
+					}
+				},
 			}
 		};
 		self.dispatch_effects(effects);
@@ -653,11 +675,12 @@ impl MediaService {
 		loop {
 			let input = {
 				let mut state = self.lock();
-				if !peer_is_current(&state, sid, pid, epoch) || !self.current_authority(&state) {
+				if !self.current_authority(&state) {
 					return;
 				}
-				let participant =
-					state.sessions.get_mut(&sid).unwrap().participants.get_mut(&pid).unwrap();
+				let Some(participant) = current_peer(&mut state, sid, pid, epoch) else {
+					return;
+				};
 				let Some(input) = dequeue_input(participant) else {
 					participant.draining = false;
 					return;
@@ -688,17 +711,10 @@ impl MediaService {
 			}
 			if description {
 				let mut state = self.lock();
-				if !peer_is_current(&state, sid, pid, epoch) {
+				let Some(participant) = current_peer(&mut state, sid, pid, epoch) else {
 					return;
-				}
-				state
-					.sessions
-					.get_mut(&sid)
-					.unwrap()
-					.participants
-					.get_mut(&pid)
-					.unwrap()
-					.remote_description_ready = true;
+				};
+				participant.remote_description_ready = true;
 			}
 		}
 	}
@@ -738,9 +754,18 @@ impl MediaService {
 			let remaining = pending.deadline.saturating_duration_since(Instant::now());
 			let mut cx = CallContext::default();
 			cx.set_timeout(remaining);
-			let sent = !remaining.is_zero() &&
-				pending.signaling.send(&pending.recipient, &pending.payload, &cx).await.is_ok();
-			if !sent {
+			let sent = if remaining.is_zero() {
+				Err(MediaSignalingError::TimedOut)
+			} else {
+				pending.signaling.send(&pending.recipient, &pending.payload, &cx).await
+			};
+			if let Err(error) = sent {
+				if error == MediaSignalingError::CertificateExpired &&
+					started_link_survives_losing(&pending.payload)
+				{
+					tracing::debug!(%error, "renegotiation not sent; the call goes on");
+					continue;
+				}
 				let effects = {
 					let mut state = self.lock();
 					if state.epoch != pending.epoch {
@@ -778,18 +803,43 @@ impl MediaService {
 		}
 	}
 
+	/// Send the peers `farewells`, then close `signaling`. Holds no reference
+	/// to the service, which may be dropping.
+	pub fn close_signaling(
+		&self,
+		signaling: Arc<MediaSignaling>,
+		farewells: VecDeque<PendingSignal>,
+	) {
+		self.spawn(
+			async move {
+				let mut cx = CallContext::default();
+				cx.set_timeout(OPERATION_TIMEOUT);
+				let sent = join_all(
+					farewells
+						.iter()
+						.map(|message| signaling.send(&message.recipient, &message.payload, &cx)),
+				)
+				.await;
+				for error in sent.into_iter().filter_map(Result::err) {
+					tracing::debug!(%error, "a peer was not told that its call ended");
+				}
+				signaling.close();
+			}
+			.boxed(),
+		);
+	}
+
 	pub fn backend_event(&self, event: MediaBackendEvent) {
-		if let MediaBackendEvent::PermissionRevoked { permission, source } = event {
-			self.backend_permission_revoked(permission, source);
-			return;
-		}
 		let effects = {
 			let mut state = self.lock();
 			if state.closed || state.fatal {
 				return;
 			}
-			if !matches!(event, MediaBackendEvent::ViewportChanged { .. }) &&
-				!self.current_authority(&state)
+			if !matches!(
+				event,
+				MediaBackendEvent::ViewportChanged { .. } |
+					MediaBackendEvent::PermissionRevoked { .. }
+			) && !self.current_authority(&state)
 			{
 				return;
 			}
@@ -826,16 +876,7 @@ impl MediaService {
 					}) else {
 						return;
 					};
-					if !session.snapshot.requested.microphone {
-						observed.microphone = MediaTrackState::Off;
-					}
-					if !session.snapshot.requested.camera {
-						observed.camera = MediaTrackState::Off;
-						observed.camera_kind = None;
-					}
-					if !session.snapshot.requested.screen {
-						observed.screen = MediaTrackState::Off;
-					}
+					clamp_actual(&session.snapshot.requested, &mut observed);
 					if session.snapshot.actual == observed {
 						return;
 					}
@@ -848,57 +889,46 @@ impl MediaService {
 					participant_id,
 					state: observed,
 				} => {
-					if !peer_is_current(&state, session_id, participant_id, state.epoch) {
+					let epoch = state.epoch;
+					let Some(participant) =
+						current_peer(&mut state, session_id, participant_id, epoch)
+					else {
 						return;
-					}
-					match observed {
+					};
+					let was_connected = matches!(
+						participant.snapshot.state,
+						MediaParticipantState::Connected | MediaParticipantState::Reconnecting
+					);
+					let next = match observed {
+						MediaBackendPeerState::Connected => MediaParticipantState::Connected,
+						MediaBackendPeerState::Reconnecting => MediaParticipantState::Reconnecting,
+						MediaBackendPeerState::Connecting if was_connected => {
+							MediaParticipantState::Reconnecting
+						},
+						MediaBackendPeerState::Connecting => MediaParticipantState::Connecting,
 						MediaBackendPeerState::Failed | MediaBackendPeerState::Closed => {
-							end_peer_locked(
-								&mut state,
-								session_id,
-								participant_id,
-								MediaCallOutcome::ConnectivityLost,
-							)
+							MediaParticipantState::Left
 						},
-						_ => {
-							let participant = state
-								.sessions
-								.get_mut(&session_id)
-								.unwrap()
-								.participants
-								.get_mut(&participant_id)
-								.unwrap();
-							let next = match observed {
-								MediaBackendPeerState::Connected => {
-									MediaParticipantState::Connected
-								},
-								MediaBackendPeerState::Reconnecting => {
-									MediaParticipantState::Reconnecting
-								},
-								_ => {
-									if matches!(
-										participant.snapshot.state,
-										MediaParticipantState::Connected |
-											MediaParticipantState::Reconnecting
-									) {
-										MediaParticipantState::Reconnecting
-									} else {
-										MediaParticipantState::Connecting
-									}
-								},
-							};
-							if next == MediaParticipantState::Connected {
-								participant.deadline = None;
-							} else if participant.deadline.is_none() {
-								participant.deadline = Some(Instant::now() + CONNECT_TIMEOUT);
-							}
-							if next == participant.snapshot.state {
-								return;
-							}
-							participant.snapshot.state = next;
-							state.changed(session_id);
-							Vec::new()
-						},
+					};
+					if next == MediaParticipantState::Left {
+						end_peer_locked(
+							&mut state,
+							session_id,
+							participant_id,
+							MediaCallOutcome::ConnectivityLost,
+						)
+					} else {
+						if next == MediaParticipantState::Connected {
+							participant.deadline = None;
+						} else if participant.deadline.is_none() {
+							participant.deadline = Some(Instant::now() + CONNECT_TIMEOUT);
+						}
+						if next == participant.snapshot.state {
+							return;
+						}
+						participant.snapshot.state = next;
+						state.changed(session_id);
+						Vec::new()
 					}
 				},
 				MediaBackendEvent::RemoteStateChanged {
@@ -906,16 +936,12 @@ impl MediaService {
 					participant_id,
 					state: observed,
 				} => {
-					if !peer_is_current(&state, session_id, participant_id, state.epoch) {
+					let epoch = state.epoch;
+					let Some(participant) =
+						current_peer(&mut state, session_id, participant_id, epoch)
+					else {
 						return;
-					}
-					let participant = state
-						.sessions
-						.get_mut(&session_id)
-						.unwrap()
-						.participants
-						.get_mut(&participant_id)
-						.unwrap();
+					};
 					if participant.snapshot.media == observed {
 						return;
 					}
@@ -1026,7 +1052,11 @@ impl MediaService {
 					}
 					end_session_locked(&mut state, session_id, MediaCallOutcome::LocalEnded)
 				},
-				MediaBackendEvent::PermissionRevoked { .. } => unreachable!(),
+				MediaBackendEvent::PermissionRevoked { permission, source } => {
+					drop(state);
+					self.backend_permission_revoked(permission, source);
+					return;
+				},
 			}
 		};
 		self.dispatch_effects(effects);
@@ -1037,11 +1067,6 @@ impl MediaService {
 		permission: MediaRevokedPermission,
 		source: MediaRevocationSource,
 	) {
-		let pending_bit = match permission {
-			MediaRevokedPermission::Calling => 1,
-			MediaRevokedPermission::Microphone => 2,
-			MediaRevokedPermission::Camera => 4,
-		};
 		let (effects, request) = {
 			let mut state = self.lock();
 			if state.closed || state.fatal {
@@ -1066,10 +1091,10 @@ impl MediaService {
 			let effects = revoke_permission_locked(&mut state, permission);
 			let request = request.filter(|_| {
 				source == MediaRevocationSource::Product &&
-					state.permission_writes & pending_bit == 0
+					!state.permission_writes.contains(&permission)
 			});
 			if request.is_some() {
-				state.permission_writes |= pending_bit;
+				state.permission_writes.insert(permission);
 			}
 			(effects, request)
 		};
@@ -1108,7 +1133,7 @@ impl MediaService {
 					})
 					.await;
 				if result.is_ok() {
-					service.lock().permission_writes &= !pending_bit;
+					service.lock().permission_writes.remove(&permission);
 					guard.complete();
 				}
 			}

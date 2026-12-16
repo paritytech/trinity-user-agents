@@ -37,12 +37,13 @@ actor NativeMediaPeer {
         sessionId: Data,
         participantId: Data,
         offerer: Bool,
+        logger: LoggerProtocol,
         emit: @escaping @Sendable (MediaBackendEvent) -> Void,
         pictures: @escaping @Sendable ([RTCVideoTrack?]) -> Void
     ) {
         self.sessionId = sessionId; self.participantId = participantId
         self.emit = emit; self.pictures = pictures; polite = !offerer
-        wrapper = AsyncPeerConnectionWrapper(connection: connection, logger: Logger.shared)
+        wrapper = AsyncPeerConnectionWrapper(connection: connection, logger: logger)
     }
 
     func start(tracks: [RTCMediaStreamTrack?], offerer: Bool) async throws {

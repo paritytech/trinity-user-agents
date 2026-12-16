@@ -14,8 +14,8 @@ use indoc::{formatdoc, writedoc};
 
 use crate::{
 	platform::{
-		PlatformDefinition, PlatformInner, PlatformMethod, PlatformParam, PlatformReturn,
-		PlatformTrait,
+		ErrorDetail, PlatformDefinition, PlatformInner, PlatformMethod, PlatformParam,
+		PlatformReturn, PlatformTrait,
 	},
 	platform_callbacks::{
 		callback_namespace, collect_local_bridge_payload_types, composed_traits,
@@ -287,7 +287,7 @@ fn emit_wasm_adapter(
 		let optional = optional_traits.contains(&trait_def.name);
 		let namespace = callback_namespace(&trait_def.name);
 		if optional {
-			let available = if trait_def.name == "MediaPlatform" {
+			let available = if trait_def.needs_every_callback() {
 				trait_def
 					.methods
 					.iter()
@@ -1057,7 +1057,7 @@ fn emit_adapter_entry(
 			item,
 			codec_types,
 			local_codec_types,
-			trait_def.name == "MediaPlatform",
+			trait_def.error_detail(),
 		)?,
 		PlatformInner::Result { ok, .. } => {
 			adapter_unary_impl(&host_method, method, ok, codec_types, local_codec_types)?
@@ -1205,7 +1205,7 @@ fn adapter_stream_impl(
 	item: &TypeRef,
 	codec_types: &BTreeSet<String>,
 	local_codec_types: &BTreeSet<String>,
-	private_media: bool,
+	error_detail: ErrorDetail,
 ) -> Result<String> {
 	let args = method
 		.params
@@ -1232,10 +1232,11 @@ fn adapter_stream_impl(
 	names.push("sendError".to_string());
 	let params = names.join(", ");
 	let call = format!("{host_method}({args})");
-	Ok(format!(
-		"({params}) => driveResultStream({call}, {item_expr}, sendError{})",
-		if private_media { ", true" } else { "" },
-	))
+	let redact = match error_detail {
+		ErrorDetail::Forwarded => "",
+		ErrorDetail::Redacted => ", true",
+	};
+	Ok(format!("({params}) => driveResultStream({call}, {item_expr}, sendError{redact})"))
 }
 
 fn collect_from_type_def(type_def: &TypeDef, out: &mut BTreeSet<String>) {

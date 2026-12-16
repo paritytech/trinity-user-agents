@@ -5,7 +5,7 @@ import Darwin
 
 /// One bounded latest-frame slot, accessible only to the signed host and its
 /// broadcast extension. No socket, URL scheme, or product-readable file handle.
-final class MediaBroadcastMailbox {
+final class MediaBroadcastMailbox: @unchecked Sendable {
     enum Failure: Error { case unavailable }
 
     struct Frame {
@@ -16,6 +16,8 @@ final class MediaBroadcastMailbox {
     }
 
     static let capacity = 4_096 * 4_096 * 4 + 4_096
+    /// `flock` excludes the other process, not another thread on the same descriptor.
+    private let lock = NSLock()
     private let descriptor: Int32
     private let memory: UnsafeMutableRawPointer
     private var pool: CVPixelBufferPool?
@@ -24,12 +26,15 @@ final class MediaBroadcastMailbox {
 
     static var group: String? { Bundle.main.object(forInfoDictionaryKey: "MediaAppGroup") as? String }
 
-    init(create: Bool) throws {
+    convenience init(create: Bool) throws {
         guard let group = Self.group,
               let root = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else {
             throw Failure.unavailable
         }
-        let path = root.appendingPathComponent("media-broadcast.frame").path
+        try self.init(path: root.appendingPathComponent("media-broadcast.frame").path, create: create)
+    }
+
+    init(path: String, create: Bool) throws {
         descriptor = open(path, O_RDWR | (create ? O_CREAT : 0), S_IRUSR | S_IWUSR)
         guard descriptor >= 0 else { throw Failure.unavailable }
         if create, ftruncate(descriptor, off_t(Self.capacity)) != 0 {
@@ -50,6 +55,8 @@ final class MediaBroadcastMailbox {
     deinit { munmap(memory, Self.capacity); close(descriptor) }
 
     private func locked<T>(_ body: () throws -> T) throws -> T {
+        lock.lock()
+        defer { lock.unlock() }
         guard flock(descriptor, LOCK_EX) == 0 else { throw Failure.unavailable }
         defer { flock(descriptor, LOCK_UN) }
         return try body()
@@ -164,14 +171,18 @@ final class MediaBroadcastMailbox {
             CVPixelBufferLockBaseAddress(output, [])
             defer { CVPixelBufferUnlockBaseAddress(output, []) }
             let planar = CVPixelBufferIsPlanar(output)
+            let count = planar ? CVPixelBufferGetPlaneCount(output) : 1
+            guard Int(get(8)) == count else { throw Failure.unavailable }
             var offset = 4_096
-            for plane in 0 ..< Int(get(8)) {
+            for plane in 0 ..< count {
                 let inputStride = Int(get(10 + plane * 2)), rows = Int(get(11 + plane * 2))
                 let stride = planar ? CVPixelBufferGetBytesPerRowOfPlane(output, plane) :
                     CVPixelBufferGetBytesPerRow(output)
                 let base = planar ? CVPixelBufferGetBaseAddressOfPlane(output, plane) :
                     CVPixelBufferGetBaseAddress(output)
-                guard let base else { throw Failure.unavailable }
+                let height = planar ? CVPixelBufferGetHeightOfPlane(output, plane) : height
+                guard let base, (0 ... height).contains(rows), (0 ... Self.capacity).contains(inputStride),
+                      offset + inputStride * rows <= Self.capacity else { throw Failure.unavailable }
                 for row in 0 ..< rows {
                     memcpy(
                         base.advanced(by: row * stride),

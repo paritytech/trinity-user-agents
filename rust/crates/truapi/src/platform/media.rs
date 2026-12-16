@@ -9,11 +9,12 @@ use async_trait::async_trait;
 use futures::stream::BoxStream;
 use parity_scale_codec::{Decode, Encode};
 use truapi::latest::{
-	GenericError, MediaLocalState, MediaLocalTracks, MediaOperationFailure, MediaOperationId,
-	MediaParticipantId, MediaRemoteState, MediaSessionId, MediaSurface, MediaViewport,
+	GenericError, HostDevicePermissionRequest, MediaLocalState, MediaLocalTracks,
+	MediaOperationFailure, MediaOperationId, MediaParticipantId, MediaRemoteState, MediaSessionId,
+	MediaSurface, MediaViewport,
 };
 
-use crate::platform::ProductContext;
+use crate::platform::{PermissionAuthorizationRequest, ProductContext};
 
 /// Complete backend availability and simultaneous live-resource limits.
 ///
@@ -53,6 +54,20 @@ pub enum MediaConsentRequest {
 	Microphone,
 	/// Host-owned camera capture, not raw product capture.
 	Camera,
+}
+
+impl From<&MediaConsentRequest> for PermissionAuthorizationRequest {
+	fn from(consent: &MediaConsentRequest) -> Self {
+		match consent {
+			MediaConsentRequest::Calling { network, account } => {
+				Self::Calling { network: *network, account: *account }
+			},
+			MediaConsentRequest::Microphone => {
+				Self::Device(HostDevicePermissionRequest::Microphone)
+			},
+			MediaConsentRequest::Camera => Self::Device(HostDevicePermissionRequest::Camera),
+		}
+	}
 }
 
 /// Trusted operations scoped by the method's product and runtime parameters.
@@ -326,7 +341,7 @@ pub enum MediaBackendEvent {
 }
 
 /// Revocation observations; screen stopping is not a permission revocation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum MediaRevokedPermission {
 	/// Scoped calling authority; withdrawal ends affected sessions, including receive-only ones.

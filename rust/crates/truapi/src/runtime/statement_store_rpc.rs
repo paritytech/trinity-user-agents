@@ -178,29 +178,7 @@ impl StatementStoreRpc {
 		label: &'static str,
 	) -> Result<RpcClient, StatementStoreRpcClientError> {
 		let connection = self.connect(label).await?;
-		self.checked_client(HostRpcClient::new(connection, self.spawner.clone())).await
-	}
-
-	/// Like [`Self::client`], with every request id starting with
-	/// `request_id_prefix`, so a host can tell this traffic apart.
-	pub async fn client_with_request_id_prefix(
-		&self,
-		label: &'static str,
-		request_id_prefix: &'static str,
-	) -> Result<RpcClient, StatementStoreRpcClientError> {
-		let connection = self.connect(label).await?;
-		self.checked_client(HostRpcClient::with_request_id_prefix(
-			connection,
-			self.spawner.clone(),
-			request_id_prefix,
-		))
-		.await
-	}
-
-	async fn checked_client(
-		&self,
-		rpc_client: HostRpcClient,
-	) -> Result<RpcClient, StatementStoreRpcClientError> {
+		let rpc_client = HostRpcClient::new(connection, self.spawner.clone());
 		self.chain.check_genesis(self.people_chain_genesis_hash, &rpc_client).await?;
 		Ok(RpcClient::new(rpc_client))
 	}

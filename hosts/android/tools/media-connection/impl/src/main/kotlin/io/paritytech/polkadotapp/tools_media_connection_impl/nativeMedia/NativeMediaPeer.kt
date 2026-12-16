@@ -21,6 +21,7 @@ import kotlin.coroutines.resumeWithException
 
 internal const val NATIVE_MEDIA_ICE_GATHERING_DEADLINE_MS = 1_000L
 internal const val NATIVE_MEDIA_LOCAL_CANDIDATE_LIMIT = 256
+private const val MAX_BUFFERED_REMOTE_CANDIDATES = 128
 private val nativeMediaIceFieldSeparator = Regex("\\s+")
 
 /**
@@ -214,21 +215,21 @@ internal class NativeMediaPeer(
     }
 
     private fun adoptRemoteSlots() {
-        // getTransceivers() disposes previously returned Java wrappers, including their
-        // receiver-track handles. Detach every old sink before replacing those wrappers.
-        remote.fill(null)
-        picturesChanged()
-        slots = emptyList()
-        slots = connection.transceivers
+        // getTransceivers() disposes the wrappers it returned before, with the tracks the pictures draw.
+        if (slots.isEmpty()) slots = connection.transceivers
         check(slots.size == 3)
         check(slots[0].mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO)
         check(slots[1].mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO)
         check(slots[2].mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO)
+        check(slots.map { it.mid } == requireNotNull(connection.remoteDescription).mids())
         // A commit may have changed intent while SRD was suspended. Bind the latest
         // tracks now, without waiting for readiness or holding a session transaction.
         bindLocalTracks()
         refreshRemoteTracks()
     }
+
+    private fun SessionDescription.mids() =
+        description.lineSequence().filter { it.startsWith("a=mid:") }.map { it.removePrefix("a=mid:") }.toList()
 
     private fun refreshRemoteTracks() {
         slots.forEachIndexed { index, slot -> remote[index] = slot.receiver.track() }
@@ -282,7 +283,7 @@ internal class NativeMediaPeer(
         if (closed || ignoreOffer) return@withLock
         val candidate = IceCandidate(value.mid, value.mlineIndex?.toInt() ?: -1, value.candidate)
         if (connection.remoteDescription == null) {
-            check(candidates.size < 128)
+            check(candidates.size < MAX_BUFFERED_REMOTE_CANDIDATES)
             candidates.add(candidate)
         } else check(connection.addIceCandidate(candidate))
     } }

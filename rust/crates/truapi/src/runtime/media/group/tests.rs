@@ -1,9 +1,20 @@
 use super::*;
-use crate::host_logic::media_protocol::{ACCOUNT_SIGNING_CONTEXT, UnsignedAdvertisement};
+use crate::{
+	host_logic::media_protocol::{ACCOUNT_SIGNING_CONTEXT, UnsignedAdvertisement},
+	runtime::media::tests::multi_interface_candidates,
+};
 use hpke::{Kem, Serializable, kem::X25519HkdfSha256};
 use schnorrkel::{ExpansionMode, MiniSecretKey};
 
 const NOW: u64 = 1_800_000_000;
+
+fn session(seed: u8) -> MediaSessionId {
+	MediaSessionId([seed; 32])
+}
+
+fn participant(seed: u8) -> MediaParticipantId {
+	MediaParticipantId([seed; 32])
+}
 
 fn buffered_group(peers: u8) -> GroupEngine {
 	let a = advertisement(1, 11);
@@ -11,12 +22,21 @@ fn buffered_group(peers: u8) -> GroupEngine {
 	let mut caller = GroupEngine::new(a.clone());
 	let mut callee = GroupEngine::new(b.clone());
 	for peer_id in 1..=peers {
-		caller.create_session([peer_id; 32]).unwrap();
+		caller.create_session(session(peer_id)).unwrap();
 		let invite = caller
-			.invite([peer_id; 32], [peer_id; 32], peer(&b), vec![b.clone()], &tracks(), NOW)
+			.invite(
+				session(peer_id),
+				participant(peer_id),
+				peer(&b),
+				vec![b.clone()],
+				&tracks(),
+				NOW,
+			)
 			.unwrap();
 		let offer = incoming(&relay(&a, &invite, &mut callee));
-		callee.accept(offer, [peer_id; 32], [peer_id; 32], &tracks(), NOW).unwrap();
+		callee
+			.accept(offer, session(peer_id), participant(peer_id), &tracks(), NOW)
+			.unwrap();
 	}
 	callee
 }
@@ -28,22 +48,22 @@ fn multi_interface_ice_survives_commit_reordering_and_continual_gathering() {
 	let b = advertisement(2, 21);
 	let mut caller = GroupEngine::new(a.clone());
 	let mut callee = GroupEngine::new(b.clone());
-	caller.create_session([10; 32]).unwrap();
+	caller.create_session(session(10)).unwrap();
 	let invite = caller
-		.invite([10; 32], [11; 32], peer(&b), vec![b.clone()], &tracks(), NOW)
+		.invite(session(10), participant(11), peer(&b), vec![b.clone()], &tracks(), NOW)
 		.unwrap();
 	let offer = incoming(&relay(&a, &invite, &mut callee));
-	let accept = callee.accept(offer, [20; 32], [21; 32], &tracks(), NOW).unwrap();
+	let accept = callee.accept(offer, session(20), participant(21), &tracks(), NOW).unwrap();
 	let commit = relay(&b, &accept, &mut caller);
 	let description = caller.local_description(
-		[10; 32],
-		[11; 32],
+		session(10),
+		participant(11),
 		MediaDescription { kind: MediaDescriptionKind::Offer, sdp: IP_SDP.into() },
 	);
 	assert!(relay(&a, &description, &mut callee).is_empty());
 	for generation in 0..4 {
 		let mut received = Vec::new();
-		for candidate in super::super::state::multi_interface_candidates(generation) {
+		for candidate in multi_interface_candidates(generation) {
 			// An unpatched V1 peer can still send a full trickled burst.
 			let mut sent = Vec::new();
 			send(
@@ -67,27 +87,19 @@ fn multi_interface_ice_survives_commit_reordering_and_continual_gathering() {
 			let mut started = relay(&a, &commit, &mut callee).into_iter();
 			assert!(matches!(
 				started.next(),
-				Some(GroupAction::Resolved {
-					resolution: MediaIncomingResolution::Accepted,
-					..
-				})
+				Some(GroupAction::Resolved { resolution: MediaIncomingResolution::Accepted, .. })
 			));
-			assert!(matches!(
-				started.next(),
-				Some(GroupAction::StartPeer { offerer: false, .. })
-			));
+			assert!(matches!(started.next(), Some(GroupAction::StartPeer { offerer: false, .. })));
 			assert!(
 				matches!(started.next(), Some(GroupAction::Description { description, .. }) if description.sdp == IP_SDP)
 			);
 			received.extend(started);
 		}
 		assert_eq!(received.len(), 64);
-		for (action, expected) in
-			received.iter().zip(super::super::state::multi_interface_candidates(generation))
-		{
+		for (action, expected) in received.iter().zip(multi_interface_candidates(generation)) {
 			assert!(
 				matches!(action, GroupAction::IceCandidate { session_id, participant_id, candidate }
-                    if *session_id == [20; 32] && *participant_id == [21; 32]
+                    if *session_id == session(20) && *participant_id == participant(21)
                         && candidate.candidate == expected.candidate
                         && candidate.mid == expected.mid && candidate.mline_index == expected.mline_index)
 			);
@@ -110,26 +122,32 @@ fn multi_candidate_call_uses_at_most_ten_statements_per_side() {
 	let b = advertisement(2, 21);
 	let mut caller = GroupEngine::new(a.clone());
 	let mut callee = GroupEngine::new(b.clone());
-	caller.create_session([10; 32]).unwrap();
+	caller.create_session(session(10)).unwrap();
 	let invite = caller
-		.invite([10; 32], [11; 32], peer(&b), vec![b.clone()], &tracks(), NOW)
+		.invite(session(10), participant(11), peer(&b), vec![b.clone()], &tracks(), NOW)
 		.unwrap();
 	let offer = incoming(&relay(&a, &invite, &mut callee));
-	let accept = callee.accept(offer, [20; 32], [21; 32], &tracks(), NOW).unwrap();
+	let accept = callee.accept(offer, session(20), participant(21), &tracks(), NOW).unwrap();
 	let commit = relay(&b, &accept, &mut caller);
 	relay(&a, &commit, &mut callee);
 	let mut caller_count = statements(&invite) + statements(&commit);
 	let mut callee_count = statements(&accept);
 	for (engine, session, participant, kind, count) in [
-		(&mut caller, [10; 32], [11; 32], MediaDescriptionKind::Offer, &mut caller_count),
-		(&mut callee, [20; 32], [21; 32], MediaDescriptionKind::Answer, &mut callee_count),
+		(&mut caller, session(10), participant(11), MediaDescriptionKind::Offer, &mut caller_count),
+		(
+			&mut callee,
+			session(20),
+			participant(21),
+			MediaDescriptionKind::Answer,
+			&mut callee_count,
+		),
 	] {
 		*count += statements(&engine.local_description(
 			session,
 			participant,
 			MediaDescription { kind, sdp: "v=0\r\n".into() },
 		));
-		for candidate in super::super::state::multi_interface_candidates(0) {
+		for candidate in multi_interface_candidates(0) {
 			*count += statements(&engine.local_candidate(session, participant, candidate, NOW));
 		}
 		*count += statements(&engine.end_session(session));
@@ -149,12 +167,12 @@ fn description_and_call_bytes_fit_statement_allowance() {
 		));
 	}
 	sdp.push_str("m=video 9 UDP/TLS/RTP/SAVPF 96\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n");
-	assert!(sdp.len() < MAX_SDP / 4);
+	assert!(sdp.len() < MAX_DESCRIPTION / 4);
 	let description_bytes = (
 		VERSION,
 		Wire::Description {
-			group_id: [1; 32],
-			link_id: [2; 32],
+			group_id: GroupId([1; 32]),
+			link_id: LinkId([2; 32]),
 			description: DescriptionWire { kind: MediaDescriptionKind::Offer, sdp: &sdp },
 		},
 	)
@@ -162,8 +180,8 @@ fn description_and_call_bytes_fit_statement_allowance() {
 	let candidate_bytes = (
 		VERSION,
 		Wire::IceCandidate {
-			group_id: [1; 32],
-			link_id: [2; 32],
+			group_id: GroupId([1; 32]),
+			link_id: LinkId([2; 32]),
 			candidate: CandidateWire {
 				candidate: &"x".repeat(MAX_CANDIDATE),
 				mid: Some(&"x".repeat(MAX_MID)),
@@ -177,7 +195,7 @@ fn description_and_call_bytes_fit_statement_allowance() {
 	// Four 128-byte controls also overcount the answerer's three controls.
 	let call_bytes = 2 * (description_bytes + 6 * candidate_bytes + 4 * 128 + 10 * 2048);
 	assert!(call_bytes < 512_000 / 4);
-	let maximum_sdp_call_bytes = call_bytes + 2 * (MAX_SDP - sdp.len());
+	let maximum_sdp_call_bytes = call_bytes + 2 * (MAX_DESCRIPTION - sdp.len());
 	assert!(maximum_sdp_call_bytes < 512_000 / 2);
 	println!(
 		"79-candidate SDP: {} bytes; two-sided call bound: {call_bytes} bytes; maximum-SDP call bound: {maximum_sdp_call_bytes} bytes",
@@ -187,15 +205,15 @@ fn description_and_call_bytes_fit_statement_allowance() {
 
 #[test]
 fn frozen_v1_vectors_are_shared_by_025_and_030() {
-	let group_id = [1; 32];
-	let link_id = [2; 32];
+	let group_id = GroupId([1; 32]);
+	let link_id = LinkId([2; 32]);
 	let vectors = [
 		(
-			Wire::Invite { group_id, link_id, expires_at: 60, tracks: off() },
+			Wire::Invite { group_id, link_id, expires_at: 60, tracks: off_remote() },
 			0,
 			"3c00000000000000000000",
 		),
-		(Wire::Accept { group_id, link_id, tracks: off() }, 1, "000000"),
+		(Wire::Accept { group_id, link_id, tracks: off_remote() }, 1, "000000"),
 		(Wire::Commit { group_id, link_id }, 2, ""),
 		(Wire::Resolve { group_id, link_id, reason: Reason::Busy }, 3, "01"),
 		(
@@ -209,7 +227,12 @@ fn frozen_v1_vectors_are_shared_by_025_and_030() {
 			"3c000000000000000403",
 		),
 		(
-			Wire::Propose { group_id, introduction_id: link_id, expires_at: 60, tracks: off() },
+			Wire::Propose {
+				group_id,
+				introduction_id: link_id,
+				expires_at: 60,
+				tracks: off_remote(),
+			},
 			5,
 			"3c00000000000000000000",
 		),
@@ -217,10 +240,7 @@ fn frozen_v1_vectors_are_shared_by_025_and_030() {
 			Wire::Description {
 				group_id,
 				link_id,
-				description: DescriptionWire {
-					kind: MediaDescriptionKind::Offer,
-					sdp: "v=0\r\n",
-				},
+				description: DescriptionWire { kind: MediaDescriptionKind::Offer, sdp: "v=0\r\n" },
 			},
 			6,
 			"0014763d300d0a",
@@ -229,10 +249,7 @@ fn frozen_v1_vectors_are_shared_by_025_and_030() {
 			Wire::Description {
 				group_id,
 				link_id,
-				description: DescriptionWire {
-					kind: MediaDescriptionKind::Answer,
-					sdp: "v=0\r\n",
-				},
+				description: DescriptionWire { kind: MediaDescriptionKind::Answer, sdp: "v=0\r\n" },
 			},
 			6,
 			"0114763d300d0a",
@@ -273,12 +290,12 @@ fn trickle_budget_is_per_link_and_slides_across_restarts() {
 	let mut caller = GroupEngine::new(a.clone());
 	let mut callee = GroupEngine::new(b.clone());
 	for id in [10, 20] {
-		caller.create_session([id; 32]).unwrap();
+		caller.create_session(session(id)).unwrap();
 		let invite = caller
-			.invite([id; 32], [id; 32], peer(&b), vec![b.clone()], &tracks(), NOW)
+			.invite(session(id), participant(id), peer(&b), vec![b.clone()], &tracks(), NOW)
 			.unwrap();
 		let offer = incoming(&relay(&a, &invite, &mut callee));
-		let accept = callee.accept(offer, [id; 32], [id; 32], &tracks(), NOW).unwrap();
+		let accept = callee.accept(offer, session(id), participant(id), &tracks(), NOW).unwrap();
 		let commit = relay(&b, &accept, &mut caller);
 		relay(&a, &commit, &mut callee);
 		let mut sent = 0;
@@ -286,8 +303,8 @@ fn trickle_budget_is_per_link_and_slides_across_restarts() {
 			assert_eq!(
 				caller
 					.local_description(
-						[id; 32],
-						[id; 32],
+						session(id),
+						participant(id),
 						MediaDescription {
 							kind: MediaDescriptionKind::Offer,
 							sdp: "v=0\r\n".into(),
@@ -296,14 +313,14 @@ fn trickle_budget_is_per_link_and_slides_across_restarts() {
 					.len(),
 				1,
 			);
-			for candidate in super::super::state::multi_interface_candidates(generation) {
-				sent += caller.local_candidate([id; 32], [id; 32], candidate, NOW).len();
+			for candidate in multi_interface_candidates(generation) {
+				sent += caller.local_candidate(session(id), participant(id), candidate, NOW).len();
 			}
 			assert_eq!(sent, MAX_TRICKLED_CANDIDATES);
 		}
 		// A new independent link gets its own budget.
-		caller.end_session([id; 32]);
-		callee.end_session([id; 32]);
+		caller.end_session(session(id));
+		callee.end_session(session(id));
 	}
 	// Each slot expires independently, including across backward ticks.
 	let mut group = buffered_group(1);
@@ -319,7 +336,7 @@ fn trickle_budget_is_per_link_and_slides_across_restarts() {
 		(NOW, 0),
 		(NOW + MAX_PACKET_LIFETIME + 10, 1),
 	] {
-		let sent: usize = super::super::state::multi_interface_candidates(4)
+		let sent: usize = multi_interface_candidates(4)
 			.map(|candidate| group.local_candidate(session, participant, candidate, now).len())
 			.sum();
 		assert_eq!(sent, expected);
@@ -341,9 +358,7 @@ fn late_relay_keeps_reserved_slots_after_host_and_srflx_bursts() {
 					session,
 					participant,
 					MediaIceCandidate {
-						candidate: format!(
-							"candidate:{index} 1 udp 100 192.0.2.1 5000 typ {kind}"
-						),
+						candidate: format!("candidate:{index} 1 udp 100 192.0.2.1 5000 typ {kind}"),
 						mid: Some("0".into()),
 						mline_index: Some(0),
 					},
@@ -415,18 +430,18 @@ fn precommit_peer_and_runtime_byte_limits_remain_independent() {
 		let mut group = buffered_group(peers + 1);
 		let mut actions = Vec::new();
 		for index in 0..usize::from(peers) {
-			for _ in 0..MAX_LINK_BUFFER / MAX_SDP {
+			for _ in 0..MAX_PEER_BYTES / MAX_DESCRIPTION {
 				group.receive_media(
 					index,
 					group.links[index].peer,
 					BufferedValue::Description(MediaDescription {
 						kind: MediaDescriptionKind::Offer,
-						sdp: "s".repeat(MAX_SDP),
+						sdp: "s".repeat(MAX_DESCRIPTION),
 					}),
 					&mut actions,
 				);
 			}
-			assert_eq!(group.links[index].buffered_bytes, MAX_LINK_BUFFER);
+			assert_eq!(group.links[index].buffered_bytes, MAX_PEER_BYTES);
 		}
 		assert!(actions.is_empty());
 		let overflow = if peers == 1 { 0 } else { 4 };
@@ -443,7 +458,7 @@ fn precommit_peer_and_runtime_byte_limits_remain_independent() {
 		assert!(group.links[overflow].ended);
 		assert!(group.links[overflow].buffered.is_empty());
 		assert_eq!(group.links[overflow].buffered_bytes, 0);
-		assert_eq!(group.buffered_bytes, if peers == 1 { 0 } else { MAX_BUFFER });
+		assert_eq!(group.buffered_bytes, if peers == 1 { 0 } else { MAX_BYTES });
 		assert!(actions.iter().any(|action| matches!(
 			action,
 			GroupAction::EndPeer { outcome: MediaCallOutcome::HostFailed, .. }
@@ -521,7 +536,12 @@ fn incoming(actions: &[GroupAction]) -> MediaIncomingId {
 		.expect("an authenticated incoming offer")
 }
 
-fn starts(actions: &[GroupAction], session: Id, participant: Id, offerer: bool) -> bool {
+fn starts(
+	actions: &[GroupAction],
+	session: MediaSessionId,
+	participant: MediaParticipantId,
+	offerer: bool,
+) -> bool {
 	actions.iter().any(|action| {
 		matches!(action, GroupAction::StartPeer {
             session_id, participant_id, offerer: actual,
@@ -541,34 +561,43 @@ fn only_first_answering_endpoint_receives_commit_and_media() {
 	let mut caller = GroupEngine::new(a.clone());
 	let mut first_device = GroupEngine::new(b1.clone());
 	let mut second_device = GroupEngine::new(b2.clone());
-	caller.create_session([10; 32]).unwrap();
+	caller.create_session(session(10)).unwrap();
 	let invitations = caller
-		.invite([10; 32], [11; 32], peer(&b1), vec![b1.clone(), b2.clone()], &tracks(), NOW)
+		.invite(
+			session(10),
+			participant(11),
+			peer(&b1),
+			vec![b1.clone(), b2.clone()],
+			&tracks(),
+			NOW,
+		)
 		.unwrap();
 	let first_offer = incoming(&relay(&a, &invitations, &mut first_device));
 	let second_offer = incoming(&relay(&a, &invitations, &mut second_device));
-	let first_answer =
-		first_device.accept(first_offer, [20; 32], [21; 32], &tracks(), NOW).unwrap();
-	let second_answer =
-		second_device.accept(second_offer, [30; 32], [31; 32], &tracks(), NOW).unwrap();
+	let first_answer = first_device
+		.accept(first_offer, session(20), participant(21), &tracks(), NOW)
+		.unwrap();
+	let second_answer = second_device
+		.accept(second_offer, session(30), participant(31), &tracks(), NOW)
+		.unwrap();
 	no_start(&first_answer);
 	no_start(&second_answer);
 
 	let commit = relay(&b2, &second_answer, &mut caller);
-	assert!(starts(&commit, [10; 32], [11; 32], true));
+	assert!(starts(&commit, session(10), participant(11), true));
 	no_start(&relay(&b1, &first_answer, &mut caller));
 	let loser = relay(&a, &commit, &mut first_device);
 	assert!(loser.iter().any(|action| matches!(action, GroupAction::Resolved {
             incoming_id, resolution: MediaIncomingResolution::AnsweredElsewhere,
         } if *incoming_id == first_offer)));
 	assert!(loser.iter().any(|action| matches!(action,
-            GroupAction::EndUnusedAcceptedSession { session_id } if *session_id == [20; 32])));
+            GroupAction::EndUnusedAcceptedSession { session_id } if *session_id == session(20))));
 	no_start(&loser);
-	assert!(starts(&relay(&a, &commit, &mut second_device), [30; 32], [31; 32], false));
+	assert!(starts(&relay(&a, &commit, &mut second_device), session(30), participant(31), false));
 
 	let description = caller.local_description(
-		[10; 32],
-		[11; 32],
+		session(10),
+		participant(11),
 		MediaDescription { kind: MediaDescriptionKind::Offer, sdp: "private-offer".into() },
 	);
 	assert!(
@@ -577,7 +606,7 @@ fn only_first_answering_endpoint_receives_commit_and_media() {
 			.any(|action| matches!(action, GroupAction::Description { .. }))
 	);
 	assert!(relay(&a, &description, &mut second_device).iter().any(|action|
-            matches!(action, GroupAction::Description { participant_id, .. } if *participant_id == [31; 32])));
+            matches!(action, GroupAction::Description { participant_id, .. } if *participant_id == participant(31))));
 }
 
 #[test]
@@ -589,13 +618,13 @@ fn crossed_invitations_keep_one_direction_without_implicit_acceptance() {
 	}
 	let mut lower = GroupEngine::new(low.clone());
 	let mut higher = GroupEngine::new(high.clone());
-	lower.create_session([10; 32]).unwrap();
-	higher.create_session([20; 32]).unwrap();
+	lower.create_session(session(10)).unwrap();
+	higher.create_session(session(20)).unwrap();
 	let lower_invite = lower
-		.invite([10; 32], [11; 32], peer(&high), vec![high.clone()], &tracks(), NOW)
+		.invite(session(10), participant(11), peer(&high), vec![high.clone()], &tracks(), NOW)
 		.unwrap();
 	let higher_invite = higher
-		.invite([20; 32], [21; 32], peer(&low), vec![low.clone()], &tracks(), NOW)
+		.invite(session(20), participant(21), peer(&low), vec![low.clone()], &tracks(), NOW)
 		.unwrap();
 	let rejection = relay(&high, &higher_invite, &mut lower);
 	assert!(!rejection.iter().any(|action| matches!(action, GroupAction::Incoming(_))));
@@ -603,16 +632,16 @@ fn crossed_invitations_keep_one_direction_without_implicit_acceptance() {
 	let offer_id = incoming(&offer);
 	assert!(offer.iter().any(|action| matches!(action, GroupAction::EndPeer {
             participant_id, outcome: MediaCallOutcome::Busy, ..
-        } if *participant_id == [21; 32])));
+        } if *participant_id == participant(21))));
 	no_start(&offer);
 	no_start(&relay(&low, &rejection, &mut higher));
 	no_start(&relay(&high, &offer, &mut lower));
 
-	let accept = higher.accept(offer_id, [30; 32], [31; 32], &tracks(), NOW).unwrap();
+	let accept = higher.accept(offer_id, session(30), participant(31), &tracks(), NOW).unwrap();
 	no_start(&accept);
 	let commit = relay(&high, &accept, &mut lower);
-	assert!(starts(&commit, [10; 32], [11; 32], true));
-	assert!(starts(&relay(&low, &commit, &mut higher), [30; 32], [31; 32], false));
+	assert!(starts(&commit, session(10), participant(11), true));
+	assert!(starts(&relay(&low, &commit, &mut higher), session(30), participant(31), false));
 }
 
 #[test]
@@ -623,19 +652,19 @@ fn introduced_edge_requires_both_decisions_and_refusal_preserves_existing_links(
 	let mut hub = GroupEngine::new(a.clone());
 	let mut left = GroupEngine::new(b.clone());
 	let mut right = GroupEngine::new(c.clone());
-	hub.create_session([10; 32]).unwrap();
+	hub.create_session(session(10)).unwrap();
 	let invite_b = hub
-		.invite([10; 32], [11; 32], peer(&b), vec![b.clone()], &tracks(), NOW)
+		.invite(session(10), participant(11), peer(&b), vec![b.clone()], &tracks(), NOW)
 		.unwrap();
 	let offer_b = incoming(&relay(&a, &invite_b, &mut left));
-	let accept_b = left.accept(offer_b, [20; 32], [21; 32], &tracks(), NOW).unwrap();
+	let accept_b = left.accept(offer_b, session(20), participant(21), &tracks(), NOW).unwrap();
 	let commit_b = relay(&b, &accept_b, &mut hub);
-	assert!(starts(&relay(&a, &commit_b, &mut left), [20; 32], [21; 32], false));
+	assert!(starts(&relay(&a, &commit_b, &mut left), session(20), participant(21), false));
 	let invite_c = hub
-		.invite([10; 32], [12; 32], peer(&c), vec![c.clone()], &tracks(), NOW)
+		.invite(session(10), participant(12), peer(&c), vec![c.clone()], &tracks(), NOW)
 		.unwrap();
 	let offer_c = incoming(&relay(&a, &invite_c, &mut right));
-	let accept_c = right.accept(offer_c, [30; 32], [31; 32], &tracks(), NOW).unwrap();
+	let accept_c = right.accept(offer_c, session(30), participant(31), &tracks(), NOW).unwrap();
 	let introductions = relay(&c, &accept_c, &mut hub);
 	let proposal_b = relay(&a, &introductions, &mut left);
 	let proposal_c = relay(&a, &introductions, &mut right);
@@ -644,13 +673,13 @@ fn introduced_edge_requires_both_decisions_and_refusal_preserves_existing_links(
 	no_start(&question_b);
 	no_start(&question_c);
 	assert!(question_b.iter().any(|action| matches!(action, GroupAction::Incoming(offer)
-            if offer.existing_session == Some([20; 32]) && offer.peer == peer(&c))));
+            if offer.existing_session == Some(session(20)) && offer.peer == peer(&c))));
 	assert!(question_c.iter().any(|action| matches!(action, GroupAction::Incoming(offer)
-            if offer.existing_session == Some([30; 32]) && offer.peer == peer(&b))));
+            if offer.existing_session == Some(session(30)) && offer.peer == peer(&b))));
 
 	let edge_b = incoming(&question_b);
 	let edge_c = incoming(&question_c);
-	let one_answer = left.accept(edge_b, [20; 32], [22; 32], &tracks(), NOW).unwrap();
+	let one_answer = left.accept(edge_b, session(20), participant(22), &tracks(), NOW).unwrap();
 	no_start(&one_answer);
 	no_start(&relay(&b, &one_answer, &mut right));
 	let refusal = right.decline(edge_c, GroupDecline::Refused);
@@ -660,28 +689,26 @@ fn introduced_edge_requires_both_decisions_and_refusal_preserves_existing_links(
             incoming_id, resolution: MediaIncomingResolution::Refused,
         } if *incoming_id == edge_b)));
 	let still_b = hub.local_description(
-		[10; 32],
-		[11; 32],
+		session(10),
+		participant(11),
 		MediaDescription { kind: MediaDescriptionKind::Offer, sdp: "private-b".into() },
 	);
 	let still_c = hub.local_description(
-		[10; 32],
-		[12; 32],
+		session(10),
+		participant(12),
 		MediaDescription { kind: MediaDescriptionKind::Offer, sdp: "private-c".into() },
 	);
 	assert!(relay(&a, &still_b, &mut left).iter().any(|action|
-            matches!(action, GroupAction::Description { participant_id, .. } if *participant_id == [21; 32])));
+            matches!(action, GroupAction::Description { participant_id, .. } if *participant_id == participant(21))));
 	assert!(relay(&a, &still_c, &mut right).iter().any(|action|
-            matches!(action, GroupAction::Description { participant_id, .. } if *participant_id == [31; 32])));
+            matches!(action, GroupAction::Description { participant_id, .. } if *participant_id == participant(31))));
 }
 
 fn sends(actions: &[GroupAction]) -> Vec<(VerifiedAdvertisement, Vec<u8>)> {
 	actions
 		.iter()
 		.filter_map(|action| match action {
-			GroupAction::Send { recipient, payload } => {
-				Some((recipient.clone(), payload.to_vec()))
-			},
+			GroupAction::Send { recipient, payload } => Some((recipient.clone(), payload.to_vec())),
 			_ => None,
 		})
 		.collect()
@@ -697,32 +724,32 @@ fn an_ambiguous_invite_failure_keeps_the_link_for_a_late_accept() {
 	let b = advertisement(9, 91);
 	let mut caller = GroupEngine::new(a.clone());
 	let mut callee = GroupEngine::new(b.clone());
-	caller.create_session([10; 32]).unwrap();
+	caller.create_session(session(10)).unwrap();
 	let invite = caller
-		.invite([10; 32], [11; 32], peer(&b), vec![b.clone()], &tracks(), NOW)
+		.invite(session(10), participant(11), peer(&b), vec![b.clone()], &tracks(), NOW)
 		.unwrap();
 	let (recipient, payload) = sends(&invite).pop().unwrap();
 	assert!(caller.retries_send(&recipient, &payload));
 
 	// The failure is retried, not reported: the link stays open.
 	let offer = incoming(&relay(&a, &invite, &mut callee));
-	let accept = callee.accept(offer, [20; 32], [21; 32], &tracks(), NOW).unwrap();
+	let accept = callee.accept(offer, session(20), participant(21), &tracks(), NOW).unwrap();
 	let (accept_to, accept_payload) = sends(&accept).pop().unwrap();
 	assert!(callee.retries_send(&accept_to, &accept_payload));
 	let commit = relay(&b, &accept, &mut caller);
-	assert!(starts(&commit, [10; 32], [11; 32], true));
+	assert!(starts(&commit, session(10), participant(11), true));
 	// A retried Invite after the start is fenced, and a duplicate is ignored.
 	assert!(!caller.retries_send(&recipient, &payload));
 	assert!(relay(&a, &invite, &mut callee).is_empty());
 	let (commit_to, commit_payload) = sends(&commit).pop().unwrap();
 	assert!(caller.retries_send(&commit_to, &commit_payload));
-	assert!(starts(&relay(&a, &commit, &mut callee), [20; 32], [21; 32], false));
+	assert!(starts(&relay(&a, &commit, &mut callee), session(20), participant(21), false));
 	no_start(&relay(&a, &commit, &mut callee));
 
 	// Media messages are not handshakes and keep the existing failure path.
 	let description = caller.local_description(
-		[10; 32],
-		[11; 32],
+		session(10),
+		participant(11),
 		MediaDescription { kind: MediaDescriptionKind::Offer, sdp: "private-offer".into() },
 	);
 	let (to, description_payload) = sends(&description).pop().unwrap();
@@ -738,14 +765,14 @@ const IP_CANDIDATES: [&str; 3] = [
 
 fn ip_signaling(caller: &mut GroupEngine) -> Vec<Vec<GroupAction>> {
 	let mut messages = vec![caller.local_description(
-		[10; 32],
-		[11; 32],
+		session(10),
+		participant(11),
 		MediaDescription { kind: MediaDescriptionKind::Offer, sdp: IP_SDP.into() },
 	)];
 	for candidate in IP_CANDIDATES {
 		messages.push(caller.local_candidate(
-			[10; 32],
-			[11; 32],
+			session(10),
+			participant(11),
 			MediaIceCandidate {
 				candidate: candidate.into(),
 				mid: Some("audio".into()),
@@ -767,13 +794,13 @@ fn assert_private_ip_signaling(actions: &[GroupAction]) {
 	assert_eq!(actions.len(), 4);
 	assert!(matches!(&actions[0], GroupAction::Description {
             session_id, participant_id, description,
-        } if *session_id == [20; 32] && *participant_id == [21; 32]
+        } if *session_id == session(20) && *participant_id == participant(21)
             && matches!(description.kind, MediaDescriptionKind::Offer)
             && description.sdp == IP_SDP));
 	for (action, expected) in actions[1..].iter().zip(IP_CANDIDATES) {
 		assert!(matches!(action, GroupAction::IceCandidate {
                 session_id, participant_id, candidate,
-            } if *session_id == [20; 32] && *participant_id == [21; 32]
+            } if *session_id == session(20) && *participant_id == participant(21)
                 && candidate.candidate == expected && candidate.mid.as_deref() == Some("audio")
                 && candidate.mline_index == Some(0)));
 	}
@@ -785,14 +812,14 @@ fn direct_and_relay_signaling_stays_private_before_and_after_commit() {
 	let b = advertisement(13, 131);
 	let mut caller = GroupEngine::new(a.clone());
 	let mut callee = GroupEngine::new(b.clone());
-	caller.create_session([10; 32]).unwrap();
+	caller.create_session(session(10)).unwrap();
 	let invite = caller
-		.invite([10; 32], [11; 32], peer(&b), vec![b.clone()], &tracks(), NOW)
+		.invite(session(10), participant(11), peer(&b), vec![b.clone()], &tracks(), NOW)
 		.unwrap();
 	let offer = incoming(&relay(&a, &invite, &mut callee));
-	let accept = callee.accept(offer, [20; 32], [21; 32], &tracks(), NOW).unwrap();
+	let accept = callee.accept(offer, session(20), participant(21), &tracks(), NOW).unwrap();
 	let commit = relay(&b, &accept, &mut caller);
-	assert!(starts(&commit, [10; 32], [11; 32], true));
+	assert!(starts(&commit, session(10), participant(11), true));
 	let messages = ip_signaling(&mut caller);
 
 	// Signaling can overtake Commit: no transport data or public event
@@ -808,7 +835,7 @@ fn direct_and_relay_signaling_stays_private_before_and_after_commit() {
         } if *incoming_id == offer));
 	assert!(matches!(&started[1], GroupAction::StartPeer {
             session_id, participant_id, offerer: false,
-        } if *session_id == [20; 32] && *participant_id == [21; 32]));
+        } if *session_id == session(20) && *participant_id == participant(21)));
 	assert_private_ip_signaling(&started[2..]);
 	assert_eq!(callee.buffered_messages, 0);
 	assert_eq!(callee.buffered_bytes, 0);
@@ -829,14 +856,14 @@ fn failed_ip_signaling_exposes_only_fixed_call_outcomes() {
 		let b = advertisement(15, 151);
 		let mut caller = GroupEngine::new(a.clone());
 		let mut callee = GroupEngine::new(b.clone());
-		caller.create_session([10; 32]).unwrap();
+		caller.create_session(session(10)).unwrap();
 		let invite = caller
-			.invite([10; 32], [11; 32], peer(&b), vec![b.clone()], &tracks(), NOW)
+			.invite(session(10), participant(11), peer(&b), vec![b.clone()], &tracks(), NOW)
 			.unwrap();
 		let offer = incoming(&relay(&a, &invite, &mut callee));
-		let accept = callee.accept(offer, [20; 32], [21; 32], &tracks(), NOW).unwrap();
+		let accept = callee.accept(offer, session(20), participant(21), &tracks(), NOW).unwrap();
 		let commit = relay(&b, &accept, &mut caller);
-		assert!(starts(&relay(&a, &commit, &mut callee), [20; 32], [21; 32], false));
+		assert!(starts(&relay(&a, &commit, &mut callee), session(20), participant(21), false));
 		let messages = ip_signaling(&mut caller);
 		let GroupAction::Send { recipient, payload } = &messages[failed_message][0] else {
 			unreachable!()
@@ -849,11 +876,11 @@ fn failed_ip_signaling_exposes_only_fixed_call_outcomes() {
 		assert!(matches!(decode_wire(leave), Some(Wire::Leave { .. })));
 		assert!(matches!(&failed[1], GroupAction::EndPeer {
                 session_id, participant_id, outcome: MediaCallOutcome::ConnectivityLost,
-            } if *session_id == [10; 32] && *participant_id == [11; 32]));
+            } if *session_id == session(10) && *participant_id == participant(11)));
 		let remote = relay(&a, &failed, &mut callee);
 		assert!(matches!(remote.as_slice(), [GroupAction::EndPeer {
                 session_id, participant_id, outcome: MediaCallOutcome::RemoteEnded,
-            }] if *session_id == [20; 32] && *participant_id == [21; 32]));
+            }] if *session_id == session(20) && *participant_id == participant(21)));
 		assert!(relay(&a, &messages[failed_message], &mut callee).is_empty());
 	}
 }
@@ -864,9 +891,9 @@ fn the_old_failure_path_drops_a_late_accept_and_retries_stop_after_the_link_ends
 	let b = advertisement(11, 111);
 	let mut caller = GroupEngine::new(a.clone());
 	let mut callee = GroupEngine::new(b.clone());
-	caller.create_session([10; 32]).unwrap();
+	caller.create_session(session(10)).unwrap();
 	let invite = caller
-		.invite([10; 32], [11; 32], peer(&b), vec![b.clone()], &tracks(), NOW)
+		.invite(session(10), participant(11), peer(&b), vec![b.clone()], &tracks(), NOW)
 		.unwrap();
 	let (recipient, payload) = sends(&invite).pop().unwrap();
 	let offer = incoming(&relay(&a, &invite, &mut callee));
@@ -876,6 +903,85 @@ fn the_old_failure_path_drops_a_late_accept_and_retries_stop_after_the_link_ends
 		GroupAction::EndPeer { outcome: MediaCallOutcome::ConnectivityLost, .. }
 	)));
 	assert!(!caller.retries_send(&recipient, &payload));
-	let accept = callee.accept(offer, [20; 32], [21; 32], &tracks(), NOW).unwrap();
+	let accept = callee.accept(offer, session(20), participant(21), &tracks(), NOW).unwrap();
 	no_start(&relay(&b, &accept, &mut caller));
+}
+
+/// The caller's clock may be ahead by the skew a packet is allowed, and the
+/// callee still rings no longer than a minute.
+#[test]
+fn an_invitation_from_a_caller_whose_clock_is_ahead_rings_for_a_minute() {
+	let a = advertisement(16, 161);
+	let b = advertisement(17, 171);
+	let rings_until = |caller_clock| {
+		let mut caller = GroupEngine::new(a.clone());
+		let mut callee = GroupEngine::new(b.clone());
+		caller.create_session(session(10)).unwrap();
+		let invite = caller
+			.invite(
+				session(10),
+				participant(11),
+				peer(&b),
+				vec![b.clone()],
+				&tracks(),
+				caller_clock,
+			)
+			.unwrap();
+		relay(&a, &invite, &mut callee).iter().find_map(|action| match action {
+			GroupAction::Incoming(offer) => Some(offer.expires_at),
+			_ => None,
+		})
+	};
+
+	assert_eq!(
+		[NOW - 20, NOW, NOW + CLOCK_SKEW, NOW + CLOCK_SKEW + 1].map(rings_until),
+		[Some(NOW + 40), Some(NOW + 60), Some(NOW + 60), None]
+	);
+}
+
+/// Otherwise one account could use up the budget with short invitations, and
+/// the product would never receive a call again.
+#[test]
+fn a_full_offer_budget_forgets_finished_offers_that_can_no_longer_ring() {
+	let a = advertisement(18, 181);
+	let b = advertisement(19, 191);
+	let mut caller = GroupEngine::new(a.clone());
+	let mut callee = GroupEngine::new(b.clone());
+	let mut invitation = |id: u8, now| {
+		caller.create_session(session(id)).unwrap();
+		let invite = caller
+			.invite(session(id), participant(id), peer(&b), vec![b.clone()], &tracks(), now)
+			.unwrap();
+		(invite, caller.end_session(session(id)))
+	};
+	let rings = |callee: &mut GroupEngine, actions: &[GroupAction], now| {
+		let mut rang = false;
+		for (_, payload) in sends(actions) {
+			let message = AuthenticatedMediaMessage {
+				sender: a.clone(),
+				expires_at: now + 60,
+				plaintext: payload.into(),
+			};
+			let received = callee.receive(message, now);
+			rang |= received.iter().any(|action| matches!(action, GroupAction::Incoming(_)));
+		}
+		rang
+	};
+	let (first, first_end) = invitation(1, NOW + CLOCK_SKEW);
+	let lapsed = NOW + INVITATION_SECONDS + CLOCK_SKEW;
+	let (second, _) = invitation(2, lapsed - 1);
+	let (third, _) = invitation(3, lapsed);
+
+	assert!(rings(&mut callee, &first, NOW), "the first invitation is a live one");
+	assert!(!rings(&mut callee, &first_end, NOW), "its end is no offer");
+	for index in 1..INCOMING_BUDGET {
+		let mut id = [0; 32];
+		id[..2].copy_from_slice(&index.to_le_bytes());
+		callee.remember_early_end(&a, GroupId(id), LinkId(id));
+	}
+
+	assert!(!rings(&mut callee, &second, lapsed - 1), "no offer can be forgotten yet");
+	assert!(!rings(&mut callee, &first, lapsed - 1), "a repeated invitation never rings twice");
+	assert!(rings(&mut callee, &third, lapsed), "a lapsed offer makes room");
+	assert!(!rings(&mut callee, &first, lapsed), "the forgotten invitation has expired");
 }

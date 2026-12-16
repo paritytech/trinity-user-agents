@@ -8,7 +8,8 @@ use crate::{
 	},
 	host_logic::{
 		media_protocol::{
-			MAX_PACKET_BYTES, MediaIdentity, RuntimeSecrets, UnsignedAdvertisement,
+			MAX_PACKET_BYTES, MAX_PRODUCT_ID_BYTES, MAX_UNSIGNED_ADVERTISEMENT_BYTES,
+			MediaIdentity, RuntimeSecrets, UnsignedAdvertisement,
 		},
 		statement_store::decode_verified_statement_data,
 	},
@@ -130,9 +131,14 @@ fn a_paired_host_gets_only_the_exact_advertisement_of_the_product_it_names_certi
 
 	let now = unsigned.issued_at;
 	assert!(unsigned.authenticate(signature, now).is_ok());
-	for (product_id, bytes) in
-		[("other.dot", payload.clone()), ("myapp.testnet", payload), ("myapp.dot", trailing)]
-	{
+	let long_product_id = "a".repeat(MAX_PRODUCT_ID_BYTES + 1);
+	for (product_id, bytes) in [
+		("other.dot", payload.clone()),
+		("myapp.testnet", payload.clone()),
+		("myapp.dot", trailing),
+		("myapp.dot", vec![1; MAX_UNSIGNED_ADVERTISEMENT_BYTES + 1]),
+		(long_product_id.as_str(), payload),
+	] {
 		assert_eq!(
 			answer(product_id, bytes),
 			Err(MediaEndpointCertificationError::Rejected),
@@ -147,20 +153,16 @@ fn a_packet_is_signed_with_the_identity_key_within_its_limits() {
 	let expires_at = unsigned.expires_at;
 	let accounts = authority.accounts();
 
-	let statement =
-		accounts.sign_statement(&session, vec![1, 2, 3], vec![[7; 32]], expires_at).unwrap();
+	let statement = accounts
+		.sign_statement(&session, vec![1, 2, 3], vec![[7; 32]], expires_at)
+		.unwrap();
 
 	let identity = RootEntropy::new(ENTROPY).derive_identity_keypair(TEST_NETWORK_SUFFIX).unwrap();
 	let verified =
 		decode_verified_statement_data(&statement, Some(identity.public.to_bytes())).unwrap();
 	assert_eq!((verified.data, verified.expiry), (vec![1, 2, 3], Some(expires_at << 32)));
 	let refused = [
-		accounts.sign_statement(
-			&session,
-			vec![0; MAX_PACKET_BYTES + 1],
-			vec![[7; 32]],
-			expires_at,
-		),
+		accounts.sign_statement(&session, vec![0; MAX_PACKET_BYTES + 1], vec![[7; 32]], expires_at),
 		accounts.sign_statement(&session, vec![1], vec![[7; 32]; 5], expires_at),
 		accounts.sign_statement(&session, vec![1], vec![[7; 32]], u64::MAX),
 	];

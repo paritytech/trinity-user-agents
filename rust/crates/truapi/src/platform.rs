@@ -9,7 +9,7 @@
 //! Async capability traits use `async_trait` so the combined [`Platform`]
 //! surface can be used as a trait object by the runtime.
 
-pub mod media;
+mod media;
 
 pub use media::{
 	MediaBackendCapabilities, MediaBackendCommand, MediaBackendEvent, MediaBackendPeerState,
@@ -1938,9 +1938,10 @@ impl From<PermissionAuthorizationRequest> for StoredPermissionRequest {
 /// `kind` is the Rust variant name and is part of the host embedding contract.
 /// `owner` distinguishes full product identities from shared manifest labels.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct CoreStorageKeyDescription {
 	/// Stable storage-key variant name.
-	pub kind: &'static str,
+	pub kind: String,
 	/// Product or manifest label that owns this slot.
 	pub owner: Option<CoreStorageKeyOwner>,
 	/// Exact authorization scope, when the slot controls Media.
@@ -1949,6 +1950,7 @@ pub struct CoreStorageKeyDescription {
 
 /// The identity used to scope a persisted slot.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum CoreStorageKeyOwner {
 	/// An exact product executable.
 	Product(ProductId),
@@ -2028,7 +2030,7 @@ pub fn describe_core_storage_key(
 		CoreStorageKey::PendingSessionRotation => ("PendingSessionRotation", None),
 		CoreStorageKey::UndeliveredGrants => ("UndeliveredGrants", None),
 	};
-	Ok(CoreStorageKeyDescription { kind, owner, permission_request })
+	Ok(CoreStorageKeyDescription { kind: kind.to_string(), owner, permission_request })
 }
 
 impl CoreStorageKey {

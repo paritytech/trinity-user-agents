@@ -445,6 +445,7 @@ cfg_select! {
 		mod stack;
 		mod stream_extensions;
 		pub mod subscription;
+		mod terminating_queue;
 		pub mod time;
 		pub mod transport;
 		mod truapi_core;

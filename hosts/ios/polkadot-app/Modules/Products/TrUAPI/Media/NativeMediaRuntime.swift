@@ -17,17 +17,24 @@ final class NativeMediaRuntime {
     }
 
     static var captureOwner: UUID?
+    nonisolated static let configuration = WebRTCConfigFactory(
+        turnService: TURNCredentialsService(
+            requestFactory: TURNCredentialsRequestFactory(), tokenProvider: JWTTokenManager.shared
+        ),
+        allowsDirectFallback: true,
+        fallbackStunUrls: AppConfig.WebRTC.stunUrls
+    )
     let owner = UUID()
     let productId: String
     let emit: (MediaBackendEvent) -> Void
     let audioDevice = NativeMediaAudioDevice()
     lazy var factory = WebRTCPeerConnectionFactoryProvider.make(audioDevice: audioDevice)
-    let configuration = WebRTCConfigFactory(
-        turnService: TURNCredentialsService(
-            requestFactory: TURNCredentialsRequestFactory(), tokenProvider: JWTTokenManager.shared
-        ),
-        allowsDirectFallback: true
-    )
+    /// WebRTC opens the audio device with its first connection and closes it with its last, while a
+    /// committed call owns audio before anyone joins.
+    var audioHold: RTCPeerConnection?
+    let configuration: WebRTCConfigMaking
+    let authorizeCapture: (AVMediaType) async -> Bool
+    let logger: LoggerProtocol
     let presentation: NativeMediaPresentation
     let compositor = NativeMediaCompositor()
     var sessionId: Data?
@@ -46,10 +53,21 @@ final class NativeMediaRuntime {
     var audioInterrupted = false
     var committing = false
     let senderMutations = SerialOperationQueue()
+    /// Separate from `senderMutations`, so a peer can join while a preparation waits for the user.
+    let preparations = SerialOperationQueue()
     var closed = false
 
-    init(productId: String, emit: @escaping (MediaBackendEvent) -> Void) {
+    init(
+        productId: String,
+        configuration: WebRTCConfigMaking = NativeMediaRuntime.configuration,
+        authorizeCapture: @escaping (AVMediaType) async -> Bool = NativeMediaCapture.authorize,
+        logger: LoggerProtocol = Logger.shared,
+        emit: @escaping (MediaBackendEvent) -> Void
+    ) {
         self.productId = productId; self.emit = emit
+        self.configuration = configuration
+        self.authorizeCapture = authorizeCapture
+        self.logger = logger
         presentation = NativeMediaPresentation(productId: productId)
         compositor.onViewport = { [weak self] viewport in
             self?.surfaces = []
@@ -152,16 +170,7 @@ final class NativeMediaRuntime {
             }
             return .done
         case let .createPeer(sessionId, participantId, offerer):
-            try requireSession(sessionId)
-            let rtcConfiguration = try await configuration.makeConnectionConfiguration()
-            return try await senderMutations.run {
-                try await self.createPeer(
-                    sessionId: sessionId,
-                    participantId: participantId,
-                    offerer: offerer,
-                    configuration: rtcConfiguration
-                )
-            }
+            return try await queueCreatePeer(sessionId: sessionId, participantId: participantId, offerer: offerer)
         case let .applyDescription(sessionId, participantId, description):
             try requireSession(sessionId)
             guard let peer = peers[participantId] else { throw NativeMediaFailure.domain(.invalidState) }

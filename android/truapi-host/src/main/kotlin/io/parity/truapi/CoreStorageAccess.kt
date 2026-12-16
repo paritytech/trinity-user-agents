@@ -9,6 +9,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import uniffi.truapi.CoreStorageKeyOwner
 import uniffi.truapi.HostRejection
 import uniffi.truapi.ProductId
 import uniffi.truapi.nativeDescribeCoreStorageKey
@@ -86,7 +87,7 @@ internal object CoreStorageAccess {
         serialized(notice.storage, notice.key) { }
         val description = nativeDescribeCoreStorageKey(notice.key)
         val request = description.permissionRequest ?: return false
-        val productId = description.productId ?: return false
+        val productId = (description.owner as? CoreStorageKeyOwner.Product)?.v1 ?: return false
         val targets = synchronized(executions) {
             executions.entries.filter { (execution, owner) ->
                 !execution.isClosed && owner.storageIdentifier == notice.storage.storageIdentifier &&

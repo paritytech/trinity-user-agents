@@ -112,7 +112,7 @@ private final class CoreStorageCoordinator: @unchecked Sendable {
 
     func changed(key: Data, store: String, origin: UUID, bridge: HostBridge) {
         guard let description = try? nativeDescribeCoreStorageKey(encoded: key),
-              let productId = description.productId, let request = description.permissionRequest,
+              case let .product(productId)? = description.owner, let request = description.permissionRequest,
               Self.isMediaPermission(request) else { return }
         lock.lock()
         var targets: [UUID: [TrUAPIProductExecution]] = [:]

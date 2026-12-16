@@ -15,28 +15,33 @@ use std::time::Instant;
 use web_time::Instant;
 
 use futures::{
-	FutureExt, Stream, StreamExt, pin_mut, select_biased, stream::BoxStream, task::AtomicWaker,
+	FutureExt, Stream, StreamExt,
+	future::{Fuse, FusedFuture},
+	pin_mut, select_biased,
+	stream::BoxStream,
+	task::AtomicWaker,
 };
 use parity_scale_codec::{Compact, Decode, Encode};
 use serde_json::Value;
 use subxt_rpcs::{RpcClient, client::RpcSubscription};
 use truapi::{CallContext, CancellationReason, CancellationToken};
-use zeroize::Zeroizing;
 
 use super::{
 	AuthoritySession, MediaAccounts, RuntimeServices,
 	authority::{AuthorityError, StatementStoreAllowanceKey, media_statement_fields},
-	statement_allowance::{StatementAllowance, read_statement_allowance, rpc::RpcClient as AllowanceRpc},
+	statement_allowance::{
+		StatementAllowance, read_statement_allowance, rpc::RpcClient as AllowanceRpc,
+	},
 	statement_store_rpc,
 };
 use crate::{
 	host_internal::sso_messages::OnExistingAllowancePolicy,
 	host_logic::{
 		media_protocol::{
-			EffectiveClock, MAX_ADVERTISEMENT_BYTES, MAX_ADVERTISEMENT_LIFETIME, MAX_PACKET_BYTES,
-			MAX_PACKET_LIFETIME, MediaIdentity, MediaProtocolError, RuntimeSecrets,
-			VerifiedAdvertisement, advertisement_topic, decode_advertisement, inbox_topic,
-			open_packet, seal_packet,
+			AuthenticatedMediaMessage, EffectiveClock, MAX_ADVERTISEMENT_BYTES,
+			MAX_ADVERTISEMENT_LIFETIME, MAX_PACKET_BYTES, MAX_PACKET_LIFETIME, MediaIdentity,
+			MediaProtocolError, RuntimeSecrets, VerifiedAdvertisement, advertisement_topic,
+			decode_advertisement, inbox_topic, open_packet, seal_packet,
 		},
 		statement_store::{
 			NewStatements, decode_signed_statement, decode_verified_statement_data,
@@ -64,6 +69,9 @@ const MAX_ALLOWANCE_INCREASES: usize = 6;
 const ALLOWANCE_SETTLE_BUDGET: Duration = Duration::from_secs(6);
 const ALLOWANCE_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const RENEW_AFTER: u64 = 300;
+/// Seconds between renewal attempts while the wallet does not answer, as a
+/// locked phone does not.
+const RENEWAL_RETRY: u64 = 30;
 // One full Statement Store page of messages always fits an empty queue; the
 // headroom holds the Ready/Reconnecting events a slow consumer can accumulate.
 const MESSAGE_CAPACITY: usize = PAGE_CAPACITY;
@@ -77,51 +85,52 @@ const LOOKUP_STATEMENT_CAPACITY: usize = 4096;
 // The four outer fields are proof, expiry, the full topic, and opaque data.
 const STATEMENT_OVERHEAD: usize = 512;
 
-/// Request-id prefix of advertisement lookups. Each lookup opens its own
-/// People-chain connection and every request on it carries this prefix, so a
-/// host whose statement backend serves no stored statements (a light client
-/// that only relays future gossip) can route exactly these snapshots to a
-/// statement store that keeps them. The core still verifies every returned
-/// statement and advertisement signature; a host that does nothing forwards
-/// them like any other request.
-pub const ADVERTISEMENT_LOOKUP_REQUEST_ID_PREFIX: &str =
-	"truapi:media-advertisement-lookup:";
-
 type Result<T, E = MediaSignalingError> = std::result::Result<T, E>;
 
+/// Why signaling could not do what a call asked of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[must_use]
 pub enum MediaSignalingError {
+	/// No session, or its endpoint is not advertised yet.
 	#[error("media authority is not connected")]
 	NotConnected,
+	/// This endpoint was closed.
 	#[error("media signaling is closed")]
 	Closed,
+	/// The peer is not one this product can call.
 	#[error("invalid media peer")]
 	InvalidPeer,
+	/// The time the caller gave ran out.
 	#[error("media signaling timed out")]
 	TimedOut,
+	/// More messages, endpoints or packets than this endpoint can hold.
 	#[error("media signaling capacity exhausted")]
 	Overflow,
+	/// The statement store, the clock or the entropy source failed.
 	#[error("media signaling unavailable")]
 	Unavailable,
+	/// The peer has no certificate that outlives a packet.
+	#[error("a media endpoint certificate has expired")]
+	CertificateExpired,
+	/// The user or the wallet did not allow the call.
 	#[error("calling needs permission")]
 	PermissionRequired,
+	/// Answering needs more allowance, and only placing a call may ask for it.
 	#[error("media signaling capacity is insufficient to answer")]
 	InsufficientIncomingCapacity,
 }
 
-// Deliberately neither Debug nor Clone: plaintext is private and moved once.
-pub struct AuthenticatedMediaMessage {
-	pub sender: VerifiedAdvertisement,
-	pub expires_at: u64,
-	pub plaintext: Zeroizing<Vec<u8>>,
-}
-
+/// What an endpoint tells its owner.
 pub enum MediaSignalingEvent {
+	/// A message of another endpoint.
 	Message(Box<AuthenticatedMediaMessage>),
+	/// The transport was lost, and is being opened again.
 	Reconnecting,
+	/// The transport is up, with this endpoint advertised.
 	Ready,
 }
 
+/// One authenticated endpoint, which sends and receives call messages.
 pub struct MediaSignaling {
 	inner: Arc<Inner>,
 }
@@ -147,9 +156,17 @@ struct Live {
 }
 
 /// The product's Statement Store key, with capacity for a call when checked.
+#[derive(Clone)]
 struct PreparedAllowance {
 	key: StatementStoreAllowanceKey,
 	checked_at: Instant,
+}
+
+impl PreparedAllowance {
+	/// Whether the capacity was checked recently enough to place another call.
+	fn fresh(&self) -> bool {
+		self.checked_at.elapsed() < Duration::from_secs(MAX_PACKET_LIFETIME)
+	}
 }
 
 struct State {
@@ -326,7 +343,7 @@ impl MediaSignaling {
 		inner
 			.bounded(cx, budget, |operation| async move {
 				inner.check_permission(permission_revision)?;
-				if inner.prepared_allowance()?.0 {
+				if inner.prepared_allowance()?.as_ref().is_some_and(PreparedAllowance::fresh) {
 					return Ok(());
 				}
 				let _setup = match purpose {
@@ -337,10 +354,11 @@ impl MediaSignaling {
 						.ok_or(MediaSignalingError::InsufficientIncomingCapacity)?,
 				};
 				inner.check_permission(permission_revision)?;
-				let (fresh, held) = inner.prepared_allowance()?;
-				if fresh {
+				let prepared = inner.prepared_allowance()?;
+				if prepared.as_ref().is_some_and(PreparedAllowance::fresh) {
 					return Ok(());
 				}
+				let held = prepared.map(|prepared| prepared.key);
 				let key = match purpose {
 					AllowanceUse::Place => {
 						inner.provision(&operation, held, permission_revision).await?
@@ -394,10 +412,7 @@ impl MediaSignaling {
 			.inner
 			.services
 			.statement_store
-			.client_with_request_id_prefix(
-				"media-advertisement-lookup",
-				ADVERTISEMENT_LOOKUP_REQUEST_ID_PREFIX,
-			)
+			.client("media-advertisement-lookup")
 			.await
 			.map_err(|_| MediaSignalingError::Unavailable)?;
 		self.inner.ensure_current()?;
@@ -479,6 +494,9 @@ impl MediaSignaling {
 				let (connection, statement) = self.inner.with_live(|live, now| {
 					let sender =
 						live.advertisement.as_ref().ok_or(MediaSignalingError::NotConnected)?;
+					if sender.advertisement().fields.expires_at <= now {
+						return Err(MediaSignalingError::CertificateExpired);
+					}
 					let expiry = now
 						.checked_add(MAX_PACKET_LIFETIME)
 						.ok_or(MediaSignalingError::Unavailable)?
@@ -518,7 +536,7 @@ impl MediaSignaling {
 				.recipient_certificates
 				.iter()
 				.find(|advertisement| {
-					same_endpoint(previous, advertisement) &&
+					previous.same_endpoint(advertisement) &&
 						advertisement.advertisement().fields.expires_at >
 							previous.advertisement().fields.expires_at
 				})
@@ -533,16 +551,16 @@ impl MediaSignaling {
 				.into_iter()
 				.find(|advertisement| {
 					let fields = &advertisement.advertisement().fields;
-					same_endpoint(previous, advertisement) &&
+					previous.same_endpoint(advertisement) &&
 						fields.issued_at >= previous.advertisement().fields.issued_at &&
 						fields.expires_at > previous.advertisement().fields.expires_at &&
 						fields.expires_at.saturating_sub(now) > MAX_PACKET_LIFETIME
 				})
-				.ok_or(MediaSignalingError::NotConnected)?;
+				.ok_or(MediaSignalingError::CertificateExpired)?;
 			if let Some(cached) = live
 				.recipient_certificates
 				.iter_mut()
-				.find(|advertisement| same_endpoint(&renewed, advertisement))
+				.find(|advertisement| renewed.same_endpoint(advertisement))
 			{
 				*cached = renewed.clone();
 			} else if live.recipient_certificates.len() < ENDPOINT_CAPACITY {
@@ -612,16 +630,9 @@ impl Inner {
 		Ok(())
 	}
 
-	/// The key a call was last set up with, and whether its capacity was
-	/// checked recently enough to place another.
-	fn prepared_allowance(&self) -> Result<(bool, Option<StatementStoreAllowanceKey>)> {
-		self.with_live(|live, _| {
-			Ok(live.allowance.as_ref().map_or((false, None), |allowance| {
-				let fresh =
-					allowance.checked_at.elapsed() < Duration::from_secs(MAX_PACKET_LIFETIME);
-				(fresh, Some(allowance.key.clone()))
-			}))
-		})
+	/// What the last call was set up with.
+	fn prepared_allowance(&self) -> Result<Option<PreparedAllowance>> {
+		self.with_live(|live, _| Ok(live.allowance.clone()))
 	}
 
 	/// The product's key to sign a packet with. A refusal or a hang-up can
@@ -630,8 +641,8 @@ impl Inner {
 		if self.authority.signs_packets() {
 			return Ok(None);
 		}
-		if let (_, Some(key)) = self.prepared_allowance()? {
-			return Ok(Some(key));
+		if let Some(prepared) = self.prepared_allowance()? {
+			return Ok(Some(prepared.key));
 		}
 		Ok(self
 			.authority
@@ -990,8 +1001,7 @@ impl Inner {
 					},
 					Err(_) => return Err(MediaSignalingError::Unavailable),
 				}
-				let (sender, _message_id, expires_at, plaintext) = packet.into_parts();
-				Ok(Some(AuthenticatedMediaMessage { sender, expires_at, plaintext }))
+				Ok(Some(packet.into_message()))
 			})?;
 			if let Some(message) = message {
 				self.emit(MediaSignalingEvent::Message(Box::new(message)))?;
@@ -1000,12 +1010,43 @@ impl Inner {
 		Ok(())
 	}
 
+	/// Whether the certificate is old enough to renew, and the time now.
+	fn renewal_due(&self) -> Result<(bool, u64)> {
+		self.with_live(|live, now| {
+			let advertisement =
+				live.advertisement.as_ref().ok_or(MediaSignalingError::NotConnected)?;
+			let age = now.saturating_sub(advertisement.advertisement().fields.issued_at);
+			Ok((age >= RENEW_AFTER, now))
+		})
+	}
+
+	async fn renew(&self, connection: Connection) {
+		let renewed = self
+			.bounded(&CallContext::default(), CALL_BUDGET, |cx| async {
+				let advertisement = self.certify(cx).await?;
+				let statement = self.sign_advertisement(&advertisement)?;
+				self.submit(&connection, &statement).await?;
+				self.install(&connection, advertisement, statement)
+			})
+			.await;
+		if let Err(error) = renewed {
+			tracing::debug!(%error, "media endpoint certificate not renewed; retrying");
+		}
+	}
+
+	/// Keeps the endpoint connected and its certificate renewed. An expired
+	/// certificate only stops signaling until a renewal succeeds: calls that
+	/// already run do so without it.
 	async fn drive(
 		&self,
 		mut connection: Connection,
 		mut subscription: RpcSubscription<Value>,
 	) -> Result<()> {
 		let mut maintenance = futures_timer::Delay::new(RETRY_DELAY);
+		// Runs beside the inbox, which keeps delivering while the wallet is asked.
+		let renewal = Fuse::terminated();
+		pin_mut!(renewal);
+		let mut renew_not_before = 0;
 		loop {
 			let step = {
 				let item = subscription.next().fuse();
@@ -1016,6 +1057,7 @@ impl Inner {
 				select_biased! {
 					_ = closed => return Err(self.terminal()),
 					_ = failed => DriverStep::Reconnect,
+					() = renewal => continue,
 					_ = tick => DriverStep::Maintenance,
 					value = item => match value {
 						Some(Ok(value)) => DriverStep::Message(value),
@@ -1030,33 +1072,19 @@ impl Inner {
 				},
 				DriverStep::Maintenance => {
 					maintenance.reset(RETRY_DELAY);
-					let renew = self.with_live(|live, now| {
-						let advertisement =
-							live.advertisement.as_ref().ok_or(MediaSignalingError::NotConnected)?;
-						Ok(now.saturating_sub(advertisement.advertisement().fields.issued_at) >=
-							RENEW_AFTER)
-					})?;
-					if renew {
-						let result = self
-							.bounded(&CallContext::default(), CALL_BUDGET, |cx| async {
-								let advertisement = self.certify(cx).await?;
-								let statement = self.sign_advertisement(&advertisement)?;
-								self.submit(&connection, &statement).await?;
-								self.install(&connection, advertisement, statement)
-							})
-							.await;
-						if result.is_err() {
-							self.ensure_current()?;
-							connection.failed.cancel();
-						}
+					let (due, now) = self.renewal_due()?;
+					if due && now >= renew_not_before && renewal.is_terminated() {
+						renew_not_before = now.saturating_add(RENEWAL_RETRY);
+						renewal.set(self.renew(connection.clone()).fuse());
 					}
-					connection.failed.is_cancelled()
+					false
 				},
 				DriverStep::Reconnect => true,
 			};
 			if reconnect {
 				// End the old inbox before opening the replacement. Keys,
 				// certificate and replay records remain inside the same Live.
+				renewal.set(Fuse::terminated());
 				drop(subscription);
 				self.with_live(|live, _| {
 					live.connection = None;
@@ -1070,42 +1098,36 @@ impl Inner {
 		}
 	}
 
+	/// Reopens the inbox on a new connection with the certificate in hand, so a
+	/// silent wallet cannot keep the endpoint offline.
 	async fn reconnect(&self) -> Result<(Connection, RpcSubscription<Value>)> {
 		self.bounded(&CallContext::default(), RECONNECT_BUDGET, |_| async {
 			loop {
 				let attempt = self
-					.bounded(&CallContext::default(), CALL_BUDGET, |cx| async {
-						let cached = self.with_live(|live, now| {
-							Ok(live
+					.bounded(&CallContext::default(), CALL_BUDGET, |_| async {
+						let (endpoint_id, unexpired_statement) = self.with_live(|live, now| {
+							let (advertisement, statement) = live
 								.advertisement
-								.clone()
+								.as_ref()
 								.zip(live.advertised_statement.clone())
-								.filter(|(advertisement, _)| {
-									let fields = &advertisement.advertisement().fields;
-									now.saturating_sub(fields.issued_at) < RENEW_AFTER &&
-										fields.expires_at > now
-								}))
+								.ok_or(MediaSignalingError::NotConnected)?;
+							let fields = &advertisement.advertisement().fields;
+							Ok((fields.endpoint_id, (fields.expires_at > now).then_some(statement)))
 						})?;
-						let (advertisement, statement) = match cached {
-							Some(published) => published,
-							None => {
-								let advertisement = self.certify(cx).await?;
-								let statement = self.sign_advertisement(&advertisement)?;
-								(advertisement, statement)
-							},
-						};
 						let connection = self.connect().await?;
-						let topic = inbox_topic(
-							&self.identity,
-							&advertisement.advertisement().fields.endpoint_id,
-						)
-						.map_err(|_| MediaSignalingError::Unavailable)?;
+						let topic = inbox_topic(&self.identity, &endpoint_id)
+							.map_err(|_| MediaSignalingError::Unavailable)?;
 						let subscription =
 							statement_store_rpc::subscribe_match_all(&connection.rpc, &[topic])
 								.await
 								.map_err(|_| MediaSignalingError::Unavailable)?;
-						self.submit(&connection, &statement).await?;
-						self.install(&connection, advertisement, statement)?;
+						if let Some(statement) = unexpired_statement {
+							self.submit(&connection, &statement).await?;
+						}
+						self.with_live(|live, _| {
+							live.connection = Some(connection.clone());
+							Ok(())
+						})?;
 						Ok((connection, subscription))
 					})
 					.await;
@@ -1168,7 +1190,9 @@ fn allowance_error(error: AuthorityError) -> MediaSignalingError {
 		AuthorityError::Unavailable { .. } |
 		AuthorityError::ConfirmationFailed(_) => MediaSignalingError::PermissionRequired,
 		AuthorityError::Disconnected => MediaSignalingError::NotConnected,
-		_ => MediaSignalingError::Unavailable,
+		AuthorityError::ChainUnavailable { .. } |
+		AuthorityError::NotSupported { .. } |
+		AuthorityError::Unknown { .. } => MediaSignalingError::Unavailable,
 	}
 }
 
@@ -1297,17 +1321,6 @@ fn verified_payload(
 	drop(shape);
 	let verified = decode_verified_statement_data(statement, None).ok()?;
 	Some((verified.data, expiry >> 32))
-}
-
-fn same_endpoint(left: &VerifiedAdvertisement, right: &VerifiedAdvertisement) -> bool {
-	let left = &left.advertisement().fields;
-	let right = &right.advertisement().fields;
-	left.network == right.network &&
-		left.product_id == right.product_id &&
-		left.account == right.account &&
-		left.endpoint_id == right.endpoint_id &&
-		left.signing_key == right.signing_key &&
-		left.encryption_key == right.encryption_key
 }
 
 #[cfg(test)]

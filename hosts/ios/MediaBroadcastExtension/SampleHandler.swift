@@ -76,7 +76,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
         finishBroadcastWithError(NSError(
             domain: "HostMedia",
             code: 1,
-            userInfo: [NSLocalizedDescriptionKey: "Screen sharing ended."]
+            userInfo: [NSLocalizedDescriptionKey: String(localized: .screenSharingEnded)]
         ))
     }
 }

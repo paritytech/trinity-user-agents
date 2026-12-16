@@ -5,24 +5,30 @@
 //! byte values before publishing events to the core.
 
 use async_trait::async_trait;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use futures::stream::{BoxStream, StreamExt};
-use truapi::latest;
+use futures::stream::{BoxStream, StreamExt, TryStreamExt};
+use truapi::latest::GenericError;
 
-use crate::platform::{
-	MediaBackendCapabilities, MediaBackendCommand, MediaBackendEvent, MediaBackendResponse,
-	ProductContext,
+use crate::{
+	platform::{
+		MediaBackendCapabilities, MediaBackendCommand, MediaBackendEvent, MediaBackendResponse,
+		MediaPlatform, ProductContext,
+	},
+	terminating_queue::{
+		MEDIA_BACKEND_EVENT_CAPACITY, MEDIA_EVENT_OVERFLOW, PushError, TerminatingQueue,
+	},
 };
 
 /// Finite, redacted failures on the trusted native Media bridge.
 #[derive(Debug, Clone, Copy, thiserror::Error, uniffi::Error)]
+#[must_use]
 pub enum NativeMediaError {
 	/// The event sink or backend subscription is already closed.
 	#[error("media backend closed")]
 	Closed,
 	/// The bounded event queue overflowed; the stream terminates.
-	#[error("media event overflow")]
+	#[error("{}", MEDIA_EVENT_OVERFLOW)]
 	EventOverflow,
 	/// Any other backend failure, redacted before it reaches the core.
 	#[error("media backend failure")]
@@ -35,7 +41,16 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for NativeMediaError {
 	}
 }
 
-impl From<NativeMediaError> for latest::GenericError {
+impl From<PushError> for NativeMediaError {
+	fn from(error: PushError) -> Self {
+		match error {
+			PushError::Closed => Self::Closed,
+			PushError::Overflow => Self::EventOverflow,
+		}
+	}
+}
+
+impl From<NativeMediaError> for GenericError {
 	fn from(error: NativeMediaError) -> Self {
 		Self { reason: error.to_string() }
 	}
@@ -75,21 +90,11 @@ pub trait NativeMediaCallbacks: Send + Sync {
 	fn unsubscribe(&self, runtime_id: u64);
 }
 
-const NATIVE_MEDIA_EVENT_CAPACITY: usize = 128;
-
-#[derive(Default)]
-struct NativeMediaQueue {
-	events: std::collections::VecDeque<crate::platform::MediaBackendEvent>,
-	closed: bool,
-	terminal: Option<NativeMediaError>,
-}
-
 /// Trusted live event publisher scoped to one product runtime. Closing the
 /// subscription invalidates every retained copy of this sink.
-#[derive(uniffi::Object, Default)]
+#[derive(uniffi::Object)]
 pub struct NativeMediaEventSink {
-	queue: Mutex<NativeMediaQueue>,
-	waker: futures::task::AtomicWaker,
+	events: Arc<TerminatingQueue<MediaBackendEvent, NativeMediaError>>,
 }
 
 #[uniffi::export]
@@ -97,68 +102,7 @@ impl NativeMediaEventSink {
 	/// Publish one private event. Overflow terminates the stream instead of
 	/// silently dropping state; no further event can be accepted.
 	pub fn publish(&self, event: MediaBackendEvent) -> Result<(), NativeMediaError> {
-		let mut queue = self.queue.lock().unwrap_or_else(|p| p.into_inner());
-		if queue.closed {
-			return Err(NativeMediaError::Closed);
-		}
-		let result = if queue.events.len() == NATIVE_MEDIA_EVENT_CAPACITY {
-			queue.events.clear();
-			queue.closed = true;
-			queue.terminal = Some(NativeMediaError::EventOverflow);
-			Err(NativeMediaError::EventOverflow)
-		} else {
-			queue.events.push_back(event);
-			Ok(())
-		};
-		drop(queue);
-		self.waker.wake();
-		result
-	}
-}
-
-struct NativeMediaStream {
-	sink: Arc<NativeMediaEventSink>,
-	callbacks: Option<Arc<dyn NativeMediaCallbacks>>,
-	runtime_id: u64,
-}
-
-impl NativeMediaStream {
-	fn close(&mut self) {
-		{
-			let mut queue = self.sink.queue.lock().unwrap_or_else(|p| p.into_inner());
-			queue.closed = true;
-			queue.events.clear();
-		}
-		if let Some(callbacks) = self.callbacks.take() {
-			callbacks.unsubscribe(self.runtime_id);
-		}
-	}
-}
-
-impl futures::Stream for NativeMediaStream {
-	type Item = Result<crate::platform::MediaBackendEvent, latest::GenericError>;
-
-	fn poll_next(
-		mut self: std::pin::Pin<&mut Self>,
-		cx: &mut std::task::Context<'_>,
-	) -> std::task::Poll<Option<Self::Item>> {
-		self.sink.waker.register(cx.waker());
-		let mut queue = self.sink.queue.lock().unwrap_or_else(|p| p.into_inner());
-		if let Some(error) = queue.terminal.take() {
-			drop(queue);
-			self.close();
-			return std::task::Poll::Ready(Some(Err(error.into())));
-		}
-		if let Some(event) = queue.events.pop_front() {
-			return std::task::Poll::Ready(Some(Ok(event)));
-		}
-		if queue.closed { std::task::Poll::Ready(None) } else { std::task::Poll::Pending }
-	}
-}
-
-impl Drop for NativeMediaStream {
-	fn drop(&mut self) {
-		self.close();
+		Ok(self.events.push(event)?)
 	}
 }
 
@@ -167,11 +111,11 @@ pub struct MediaCallbackPlatform {
 }
 
 #[async_trait]
-impl crate::platform::MediaPlatform for MediaCallbackPlatform {
+impl MediaPlatform for MediaCallbackPlatform {
 	async fn media_backend_capabilities(
 		&self,
 		product: &ProductContext,
-	) -> Result<crate::platform::MediaBackendCapabilities, latest::GenericError> {
+	) -> Result<MediaBackendCapabilities, GenericError> {
 		self.callbacks.capabilities(product.clone()).await.map_err(Into::into)
 	}
 
@@ -179,28 +123,26 @@ impl crate::platform::MediaPlatform for MediaCallbackPlatform {
 		&self,
 		product: &ProductContext,
 		runtime_id: u64,
-	) -> BoxStream<'static, Result<crate::platform::MediaBackendEvent, latest::GenericError>> {
-		let sink = Arc::new(NativeMediaEventSink::default());
-		let stream = NativeMediaStream {
-			sink: sink.clone(),
-			callbacks: Some(self.callbacks.clone()),
-			runtime_id,
-		};
-		if let Err(error) = self.callbacks.subscribe(product.clone(), runtime_id, sink.clone()) {
-			let mut queue = sink.queue.lock().unwrap_or_else(|p| p.into_inner());
-			queue.events.clear();
-			queue.closed = true;
-			queue.terminal = Some(error);
+	) -> BoxStream<'static, Result<MediaBackendEvent, GenericError>> {
+		let events = Arc::new(TerminatingQueue::new(
+			MEDIA_BACKEND_EVENT_CAPACITY,
+			NativeMediaError::EventOverflow,
+		));
+		let sink = Arc::new(NativeMediaEventSink { events: events.clone() });
+		let callbacks = self.callbacks.clone();
+		let stream = events.read(move || callbacks.unsubscribe(runtime_id));
+		if let Err(error) = self.callbacks.subscribe(product.clone(), runtime_id, sink) {
+			events.fail(error);
 		}
-		stream.boxed()
+		stream.map_err(GenericError::from).boxed()
 	}
 
 	async fn media_backend_command(
 		&self,
 		product: &ProductContext,
 		runtime_id: u64,
-		command: crate::platform::MediaBackendCommand,
-	) -> Result<crate::platform::MediaBackendResponse, latest::GenericError> {
+		command: MediaBackendCommand,
+	) -> Result<MediaBackendResponse, GenericError> {
 		self.callbacks
 			.command(product.clone(), runtime_id, command)
 			.await

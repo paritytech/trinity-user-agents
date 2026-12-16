@@ -55,7 +55,7 @@ final class CoreStorageBackend: HostCoreStorageBackend, @unchecked Sendable {
     // driven by explicit policy-change intent, never raw writes or Ask stamping.
     private func notifyPermissionChange(key: Data) {
         guard let description = try? nativeDescribeCoreStorageKey(encoded: key),
-              description.permissionRequest != nil, let productId = description.productId else { return }
+              description.permissionRequest != nil, case let .product(productId)? = description.owner else { return }
         NotificationCenter.default.post(
             name: TrUAPIMediaPermissionSettings.didChange,
             object: nil,

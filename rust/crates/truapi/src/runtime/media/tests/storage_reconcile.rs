@@ -8,7 +8,7 @@ fn unchanged_storage_notification_preserves_authority_and_live_media() {
 		..Default::default()
 	});
 	let (host, pairing) = host_on(platform, Arc::new(Backend), PRODUCT);
-	start_with_signaling(&host, signaling_ready(), Backoff::DEFAULT);
+	start_with_signaling(&host, signaling_ready(), SIGNALING_BACKOFF);
 	let service = pairing.session();
 	let mut connection_events = host.test_session_state().subscribe();
 	futures::executor::block_on(connection_events.next()).unwrap();
@@ -20,7 +20,7 @@ fn unchanged_storage_notification_preserves_authority_and_live_media() {
 	let created = futures::executor::block_on(host.create_session(
 		&CallContext::default(),
 		wire::HostMediaCreateSessionRequest::V1(v::HostMediaCreateSessionRequest {
-			operation_id: [9; 32],
+			operation_id: v::MediaOperationId([9; 32]),
 			tracks: state::off_tracks(),
 		}),
 	));
@@ -53,5 +53,5 @@ fn unchanged_storage_notification_preserves_authority_and_live_media() {
 	);
 	assert!(media.lock().sessions.contains_key(&session_id));
 	assert!(media.lock().signaling.is_some());
-	host.close_media();
+	host.connection.close_media();
 }

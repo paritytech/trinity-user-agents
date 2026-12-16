@@ -1,9 +1,6 @@
 //! Product-facing platform capability adapters.
 
-use std::sync::{
-	Arc,
-	atomic::{AtomicU64, Ordering},
-};
+use std::sync::Arc;
 
 use crate::platform::{
 	ExecutableKind, PermissionAuthorizationRequest, PermissionAuthorizationStatus,
@@ -202,7 +199,6 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 		request: &PermissionAuthorizationRequest,
 		snapshot: &PermissionAuthorizationSnapshot,
 		decision: PermissionDecision,
-		revision: &AtomicU64,
 		current: &(impl Fn() -> bool + Sync),
 	) -> Result<PermissionAuthorizationStatus, latest::GenericError> {
 		let _guard = self.connection.services.media_permission_gate.lock().await;
@@ -221,10 +217,7 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 		}
 		// Nothing is awaited from here to the write, so a later cancel does not
 		// undo a decision the user made.
-		revision.store(
-			self.connection.services.advance_permission_revision(product_id, request),
-			Ordering::Release,
-		);
+		self.connection.services.advance_permission_revision(product_id, request);
 		let status = service
 			.record_permission_decision_if_unchanged(snapshot, decision, false)
 			.await?;
@@ -296,37 +289,38 @@ impl<H: AccountHolder> Permissions for ProductRuntimeHost<H> {
 				let session = self.accounts.current_session();
 				let revision = {
 					let _guard = self.connection.services.media_permission_gate.lock().await;
-					AtomicU64::new(self.connection.services.permission_revision(product_id, &request))
+					self.connection.services.permission_revision(product_id, &request)
+				};
+				let caller_waits = || {
+					self.accounts.current_session().map(|value| value.validation_id) ==
+						session.as_ref().map(|value| value.validation_id.clone()) &&
+						!cx.cancel().is_cancelled()
 				};
 				let current = || {
-					self.connection.services.permission_revision(product_id, &request) ==
-						revision.load(Ordering::Acquire) &&
-						self.accounts.current_session().map(|value| value.validation_id) ==
-							session.as_ref().map(|value| value.validation_id.clone()) &&
-						!cx.cancel().is_cancelled()
+					self.connection.services.permission_revision(product_id, &request) == revision &&
+						caller_waits()
 				};
 				let decision = service
 					.check_or_prompt_device_fenced(inner, |snapshot, decision| {
 						let current = &current;
-						let revision = &revision;
 						let request = &request;
 						async move {
 							self.commit_permission_answer(
-								product_id, request, &snapshot, decision, revision, current,
+								product_id, request, &snapshot, decision, current,
 							)
 							.await
 						}
 					})
 					.await;
 				let _guard = self.connection.services.media_permission_gate.lock().await;
-				if !current() {
+				if !caller_waits() {
 					return Err(CallError::Denied);
 				}
 				let decision = match decision {
 					Ok(_) => service.authorization_status(&request).await,
 					Err(error) => Err(error),
 				};
-				if !current() {
+				if !caller_waits() {
 					return Err(CallError::Denied);
 				}
 				match decision {
@@ -368,14 +362,16 @@ impl<H: AccountHolder> Permissions for ProductRuntimeHost<H> {
 					};
 					let revision = {
 						let _guard = self.connection.services.media_permission_gate.lock().await;
-						AtomicU64::new(self.connection.services.permission_revision(product_id, &request))
+						self.connection.services.permission_revision(product_id, &request)
+					};
+					let caller_waits = || {
+						self.accounts.current_session().is_some_and(|value| {
+							value.validation_id == session.validation_id
+						}) && !cx.cancel().is_cancelled()
 					};
 					let current = || {
 						self.connection.services.permission_revision(product_id, &request) ==
-							revision.load(Ordering::Acquire) &&
-							self.accounts.current_session().is_some_and(|value| {
-								value.validation_id == session.validation_id
-							}) && !cx.cancel().is_cancelled()
+							revision && caller_waits()
 					};
 					let decision = service
 						.check_or_prompt_calling(
@@ -384,7 +380,6 @@ impl<H: AccountHolder> Permissions for ProductRuntimeHost<H> {
 							|snapshot, status| {
 								let request = &request;
 								let current = &current;
-								let revision = &revision;
 										async move {
 									let decision = match status {
 										PermissionAuthorizationStatus::Authorized => {
@@ -398,7 +393,7 @@ impl<H: AccountHolder> Permissions for ProductRuntimeHost<H> {
 										},
 									};
 									self.commit_permission_answer(
-										product_id, request, &snapshot, decision, revision, current,
+										product_id, request, &snapshot, decision, current,
 									)
 									.await
 								}
@@ -406,14 +401,14 @@ impl<H: AccountHolder> Permissions for ProductRuntimeHost<H> {
 						)
 						.await;
 					let _guard = self.connection.services.media_permission_gate.lock().await;
-					if !current() {
+					if !caller_waits() {
 						return Err(CallError::Denied);
 					}
 					let decision = match decision {
 						Ok(_) => service.authorization_status(&request).await,
 						Err(error) => Err(error),
 					};
-					if !current() {
+					if !caller_waits() {
 						return Err(CallError::Denied);
 					}
 					drop(_guard);

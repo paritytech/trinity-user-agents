@@ -26,7 +26,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.webrtc.Camera2Enumerator
+import org.webrtc.MediaStreamTrack
 import org.webrtc.PeerConnection
+import org.webrtc.VideoFrame
 import org.webrtc.VideoSink
 import org.webrtc.VideoTrack
 import uniffi.truapi.MediaCameraKind
@@ -37,6 +39,27 @@ import uniffi.truapi.MediaBackendPeerState
 import uniffi.truapi.MediaDescriptionKind
 
 class MediaRegressionActivity : Activity()
+
+private class ShownPicture : VideoSink {
+    val frames = AtomicInteger()
+    var track: VideoTrack? = null
+        private set
+    var timesShown = 0
+        private set
+
+    fun show(next: VideoTrack?) {
+        if (track === next) return
+        track?.removeSink(this)
+        track = next
+        if (next == null) return
+        next.addSink(this)
+        timesShown++
+    }
+
+    override fun onFrame(frame: VideoFrame) {
+        if (frame.rotatedWidth > 0 && frame.rotatedHeight > 0) frames.incrementAndGet()
+    }
+}
 
 @RunWith(AndroidJUnit4::class)
 class NativeMediaPeerInstrumentedTest {
@@ -71,23 +94,18 @@ class NativeMediaPeerInstrumentedTest {
                         val described = mutableSetOf<Boolean>()
                         val advertisedIce = mapOf(true to NativeMediaLocalIce(), false to NativeMediaLocalIce())
                         val remote = mutableMapOf<Boolean, MediaRemoteState>()
-                        val frames = AtomicInteger()
-                        var receiving: VideoTrack? = null
+                        val callerCamera = ShownPicture()
+                        val callerScreen = ShownPicture()
+                        val answererCamera = ShownPicture()
                         var closing = false
                         var answers = 0
                         var offersFromAnswerer = 0
-                        val sink = VideoSink { frame ->
-                            if (frame.rotatedWidth > 0 && frame.rotatedHeight > 0) frames.incrementAndGet()
-                        }
                         lateinit var caller: NativeMediaPeer
                         lateinit var answerer: NativeMediaPeer
-                        fun refreshPicture() {
-                            val next = if (closing) null else caller.picture(false)
-                            if (receiving !== next) {
-                                receiving?.removeSink(sink)
-                                receiving = next
-                                receiving?.addSink(sink)
-                            }
+                        fun refreshPictures() {
+                            callerCamera.show(if (closing) null else caller.picture(false))
+                            callerScreen.show(if (closing) null else caller.picture(true))
+                            answererCamera.show(if (closing) null else answerer.picture(false))
                         }
                         fun peer(offerer: Boolean) = NativeMediaPeer(
                             core = core,
@@ -97,7 +115,7 @@ class NativeMediaPeerInstrumentedTest {
                             emit = { events.trySend(offerer to it) },
                             sessionId = ByteArray(32) { 1 },
                             participantId = ByteArray(32) { if (offerer) 2 else 3 },
-                            picturesChanged = { if (offerer) refreshPicture() },
+                            picturesChanged = ::refreshPictures,
                             released = {},
                         )
                         caller = peer(true)
@@ -171,7 +189,7 @@ class NativeMediaPeerInstrumentedTest {
                             assertNull(capture.screen)
                             assertEquals(initialCameraPermission, context.checkSelfPermission(Manifest.permission.CAMERA))
                             assertEquals(initialMicrophonePermission, context.checkSelfPermission(Manifest.permission.RECORD_AUDIO))
-                            assertEquals(0, frames.get())
+                            assertEquals(0, callerCamera.frames.get())
                             Log.i(TAG, "receive-only CONNECTED on both peers; no capture or device grant changes")
 
                             withContext(Dispatchers.IO) {
@@ -187,34 +205,54 @@ class NativeMediaPeerInstrumentedTest {
                             await("Answerer camera must renegotiate and deliver decoded remote frames") {
                                 answers > previousAnswers && offersFromAnswerer >= 1 &&
                                     capture.state(null).camera == MediaTrackState.LIVE &&
-                                    remote[true]?.camera == MediaTrackState.LIVE && frames.get() >= 3
+                                    remote[true]?.camera == MediaTrackState.LIVE && callerCamera.frames.get() >= 3
                             }
                             assertEquals(MediaTrackState.OFF, remote[true]?.microphone)
                             assertEquals(MediaTrackState.OFF, remote[true]?.screen)
-                            Log.i(TAG, "answerer camera LIVE; decoded remote frames=${frames.get()}")
+                            Log.i(TAG, "answerer camera LIVE; decoded remote frames=${callerCamera.frames.get()}")
+
+                            suspend fun renegotiate(peer: NativeMediaPeer, tracks: List<MediaStreamTrack?>, playing: List<ShownPicture>) {
+                                val before = answers
+                                peer.setTracks(tracks)
+                                peer.renegotiateLater()
+                                await("The renegotiation must complete") { answers > before }
+                                val framesBefore = playing.map { it.frames.get() }
+                                await("Every picture must keep playing after a renegotiation") {
+                                    playing.indices.all { playing[it].frames.get() >= framesBefore[it] + 3 }
+                                }
+                            }
+                            val camera = capture.tracks()
+                            val cameraAndScreen = listOf(null, capture.camera, capture.camera)
+                            renegotiate(caller, camera, listOf(callerCamera, answererCamera))
+                            renegotiate(answerer, cameraAndScreen, listOf(callerCamera, callerScreen, answererCamera))
+                            renegotiate(answerer, camera, listOf(callerCamera, answererCamera))
+                            assertNull("A removed screen must leave", callerScreen.track)
+                            assertEquals("The offerer must keep one camera picture throughout", 1, callerCamera.timesShown)
+                            assertEquals("The answerer must keep one camera picture throughout", 1, answererCamera.timesShown)
+                            renegotiate(caller, listOf(null, null, null), listOf(callerCamera))
 
                             val beforeDisable = answers
                             capture.disable()
                             answerer.setTracks(listOf(null, null, null))
                             answerer.renegotiateLater()
                             await("Camera removal must detach the receiver sink after renegotiation") {
-                                answers > beforeDisable && remote[true]?.camera == MediaTrackState.OFF && receiving == null
+                                answers > beforeDisable && remote[true]?.camera == MediaTrackState.OFF && callerCamera.track == null
                             }
                             val beforeResume = answers
-                            val previousFrames = frames.get()
+                            val previousFrames = callerCamera.frames.get()
                             capture.enable()
                             answerer.setTracks(capture.tracks())
                             answerer.renegotiateLater()
-                            await("Reacquired receiver wrappers must deliver frames after a second camera enable") {
-                                answers > beforeResume && remote[true]?.camera == MediaTrackState.LIVE && frames.get() >= previousFrames + 3
+                            await("The kept receiver track must deliver frames after a second camera enable") {
+                                answers > beforeResume && remote[true]?.camera == MediaTrackState.LIVE && callerCamera.frames.get() >= previousFrames + 3
                             }
                             assertEquals(initialMicrophonePermission, context.checkSelfPermission(Manifest.permission.RECORD_AUDIO))
                             assertEquals(AudioCaptureState.IDLE, core.audioCaptureState.value)
-                            Log.i(TAG, "camera OFF then LIVE again; decoded remote frames=${frames.get()}; microphone stayed idle")
+                            Log.i(TAG, "camera OFF then LIVE again; decoded remote frames=${callerCamera.frames.get()}; microphone stayed idle")
                         } finally {
                             withContext(NonCancellable) {
                                 closing = true
-                                refreshPicture()
+                                refreshPictures()
                                 caller.close()
                                 answerer.close()
                                 relay.cancelAndJoin()

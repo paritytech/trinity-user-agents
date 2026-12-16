@@ -318,6 +318,24 @@ function candidateEvent(value: string, mid = "audio", mlineIndex = 0) {
   };
 }
 
+describe("browser Media runtimes", () => {
+  it("keeps serving product connections after many have closed, up to 64 open at once", async () => {
+    const { backend } = await fixture();
+    const close = (runtimeId: bigint) =>
+      backend.mediaBackendCommand(product, runtimeId, { tag: "CloseRuntime" });
+    for (let runtimeId = 2n; runtimeId <= 65n; runtimeId++) {
+      backend.mediaBackendEvents(product, runtimeId);
+      await close(runtimeId);
+    }
+    for (let runtimeId = 66n; runtimeId <= 128n; runtimeId++)
+      backend.mediaBackendEvents(product, runtimeId);
+    expect(() => backend.mediaBackendEvents(product, 129n)).toThrow();
+    await close(66n);
+    expect(() => backend.mediaBackendEvents(product, 129n)).not.toThrow();
+    expect(() => backend.mediaBackendEvents(product, 2n)).toThrow();
+  });
+});
+
 describe("browser Media half-trickle", () => {
   it("embeds candidates gathered before setLocalDescription resolves and suppresses delayed duplicate events", async () => {
     const f = await fixture((pc) => {

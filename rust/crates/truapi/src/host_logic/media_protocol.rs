@@ -43,8 +43,7 @@ pub const MAX_PLAINTEXT_BYTES: usize = 96 * 1024;
 const TAG_BYTES: usize = 16;
 /// Largest advertisement before it is signed: the fixed fields, a two-byte
 /// compact length and the longest product id.
-pub const MAX_UNSIGNED_ADVERTISEMENT_BYTES: usize =
-	2 + 32 * 5 + 2 + MAX_PRODUCT_ID_BYTES + 16;
+pub const MAX_UNSIGNED_ADVERTISEMENT_BYTES: usize = 2 + 32 * 5 + 2 + MAX_PRODUCT_ID_BYTES + 16;
 /// Largest signed advertisement, encoded.
 pub const MAX_ADVERTISEMENT_BYTES: usize = MAX_UNSIGNED_ADVERTISEMENT_BYTES + 64;
 
@@ -53,6 +52,7 @@ type EncryptionSecret = <MediaKem as Kem>::PrivateKey;
 
 /// Finite, input-independent diagnostics; never carry wire bytes or secrets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[must_use]
 pub enum MediaProtocolError {
 	/// The bytes are not the one canonical encoding.
 	#[error("invalid media encoding")]
@@ -169,11 +169,7 @@ impl UnsignedAdvertisement {
 
 	/// Attach an independently obtained account signature, checking it before
 	/// returning a certificate usable for encryption.
-	pub fn authenticate(
-		self,
-		signature: [u8; 64],
-		now: u64,
-	) -> Result<VerifiedAdvertisement> {
+	pub fn authenticate(self, signature: [u8; 64], now: u64) -> Result<VerifiedAdvertisement> {
 		let advertisement = MediaAdvertisement { fields: self, signature };
 		verify_advertisement(&advertisement, now)?;
 		Ok(VerifiedAdvertisement(advertisement))
@@ -220,6 +216,19 @@ impl VerifiedAdvertisement {
 	/// The network, product and account the advertisement was signed for.
 	pub fn identity(&self) -> MediaIdentity {
 		self.0.fields.identity()
+	}
+
+	/// Whether both name one endpoint with the same keys, whatever the time
+	/// either is valid for.
+	pub fn same_endpoint(&self, other: &Self) -> bool {
+		let left = &self.0.fields;
+		let right = &other.0.fields;
+		left.network == right.network &&
+			left.product_id == right.product_id &&
+			left.account == right.account &&
+			left.endpoint_id == right.endpoint_id &&
+			left.encryption_key == right.encryption_key &&
+			left.signing_key == right.signing_key
 	}
 }
 
@@ -523,9 +532,25 @@ impl OpenedPacket {
 
 	/// Consume only after `RuntimeSecrets::admit_replay` succeeds. Transfers the
 	/// private plaintext allocation without copying or removing zeroization.
-	pub fn into_parts(self) -> (VerifiedAdvertisement, [u8; 32], u64, Zeroizing<Vec<u8>>) {
-		(self.sender, self.message_id, self.expires_at, self.plaintext)
+	pub fn into_message(self) -> AuthenticatedMediaMessage {
+		AuthenticatedMediaMessage {
+			sender: self.sender,
+			expires_at: self.expires_at,
+			plaintext: self.plaintext,
+		}
 	}
+}
+
+/// A message whose sender is verified and whose packet was never seen before.
+///
+/// Neither `Debug` nor `Clone`, since the plaintext is private and moves once.
+pub struct AuthenticatedMediaMessage {
+	/// Who sent it.
+	pub sender: VerifiedAdvertisement,
+	/// When its packet stops being valid, in Unix seconds.
+	pub expires_at: u64,
+	/// The message.
+	pub plaintext: Zeroizing<Vec<u8>>,
 }
 
 /// All envelope checks and signatures precede decryption. No unsealed fallback.
@@ -672,7 +697,8 @@ fn validate_encryption_key(bytes: &[u8; 32]) -> Result<()> {
 	Ok(())
 }
 
-fn random_id() -> Result<[u8; 32]> {
+/// A random identifier, never all zero.
+pub fn random_id() -> Result<[u8; 32]> {
 	let mut id = [0; 32];
 	OsRng
 		.try_fill_bytes(&mut id)
@@ -705,9 +731,11 @@ fn decode<T: Decode>(input: &mut &[u8]) -> Result<T> {
 	T::decode(input).map_err(|_| MediaProtocolError::InvalidEncoding)
 }
 
-/// Check length before any allocation. Compact<u32> also rejects nonminimal
-/// SCALE lengths; fixed fields cannot recurse or allocate.
-fn decode_bounded_bytes<'a>(input: &mut &'a [u8], max: usize) -> Result<&'a [u8]> {
+/// Takes a length-prefixed run of at most `max` bytes off `input`.
+///
+/// Checks the length before any allocation, and rejects one that is not
+/// minimally encoded.
+pub fn decode_bounded_bytes<'a>(input: &mut &'a [u8], max: usize) -> Result<&'a [u8]> {
 	let length = decode::<Compact<u32>>(input)?.0 as usize;
 	if length > max {
 		return Err(MediaProtocolError::SizeLimit);

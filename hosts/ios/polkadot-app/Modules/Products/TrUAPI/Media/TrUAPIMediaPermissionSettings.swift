@@ -76,9 +76,9 @@ struct TrUAPIMediaPermissionSettings: Sendable {
 
     private func storedRequests() -> [PermissionAuthorizationRequest] {
         TrUAPILocalStorage.createCoreLocalStorage().keys().compactMap { key in
-            guard let encoded = try? Data(hexString: key),
+            guard let encoded = try? key.fromHex(),
                   let description = try? nativeDescribeCoreStorageKey(encoded: encoded),
-                  description.productId == productId else { return nil }
+                  description.owner == .product(productId) else { return nil }
             return description.permissionRequest
         }
     }

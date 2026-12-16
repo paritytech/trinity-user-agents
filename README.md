@@ -282,6 +282,10 @@ TURN as a fallback. STUN and TURN are optional; products never supply ICE server
 receive peer network details. Calling consent is scoped to the authenticated product,
 account and network, independently of microphone and camera permission.
 
+`yarn e2e:media` in `playground/` runs the browser backend's Playwright suite by hand,
+since no CI job does. It needs `js/packages/truapi-host` built and a coturn `turnserver`
+on the `PATH` or named in `TRUAPI_MEDIA_TURNSERVER`.
+
 ### Chain transport
 
 The runtime registers each live product before it starts chain work. Pending and

@@ -35,6 +35,11 @@ import javax.inject.Singleton
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
+private const val MAX_SESSIONS = 1
+private const val MAX_PEERS = 5
+private val SESSION_WATCH_INTERVAL = 1.seconds
+private val ICE_SERVERS_DEADLINE = 2.seconds
+
 @Singleton
 internal class RealNativeMediaBackendFactory @Inject constructor(
     @param:ApplicationContext private val context: Context,
@@ -131,7 +136,7 @@ internal class RealNativeMediaBackend(
         sessionWatch = scope.launch {
             launch { core.audioCaptureState.collect { audioChanged() } }
             while (isActive) {
-                delay(1.seconds)
+                delay(SESSION_WATCH_INTERVAL)
                 if (!NativeMediaService.indicatorAvailable(context)) {
                     runtimes.values.flatMap { it.sessions.values }.forEach(::endByHost)
                 }
@@ -154,7 +159,7 @@ internal class RealNativeMediaBackend(
             core.eglBase.eglBaseContext
             core.peerConnectionFactory
         }.isSuccess
-        MediaBackendCapabilities(supported, 1u, 5u, MAX_SURFACES.toUShort())
+        MediaBackendCapabilities(supported, MAX_SESSIONS.toUShort(), MAX_PEERS.toUShort(), MAX_SURFACES.toUShort())
     }
 
     override fun subscribe(product: ProductContext, runtimeId: ULong, eventSink: NativeMediaEventSink) {
@@ -186,14 +191,18 @@ internal class RealNativeMediaBackend(
                 is MediaBackendCommand.RequestConsent -> consent(runtime, command)
                 is MediaBackendCommand.OpenSession -> {
                     if (command.operationId.key() in runtime.cancelled) throw MediaDomainFailure(HostMediaError.OperationCancelled)
-                    if (runtime.sessions.isNotEmpty()) throw MediaDomainFailure(HostMediaError.CapacityExceeded(5u))
+                    if (runtime.sessions.size >= MAX_SESSIONS) throw MediaDomainFailure(HostMediaError.CapacityExceeded(MAX_PEERS.toUShort()))
                     val session = Session(runtime, command.sessionId.copyOf())
                     requireMedia(callAudioOwnership.startProductCall(session) { endByHost(session) }) { HostMediaError.DeviceUnavailable }
                     runtime.sessions[session.key] = session
                     watchSessions()
                     prepare(runtime, session, command.operationId, 0u, command.tracks)
                 }
-                is MediaBackendCommand.SetTracks -> prepare(runtime, session(runtime, command.sessionId), command.operationId, command.intentRevision, command.tracks)
+                is MediaBackendCommand.SetTracks -> {
+                    val session = session(runtime, command.sessionId)
+                    requireMedia(session.committed) { HostMediaError.InvalidState }
+                    prepare(runtime, session, command.operationId, command.intentRevision, command.tracks)
+                }
                 is MediaBackendCommand.CommitOperation -> commit(runtime, command.operationId)
                 is MediaBackendCommand.CancelOperation -> {
                     cancel(runtime, command.operationId.key())
@@ -206,7 +215,7 @@ internal class RealNativeMediaBackend(
                 is MediaBackendCommand.CreatePeer -> {
                     val session = session(runtime, command.sessionId)
                     if (!session.committed) throw MediaDomainFailure(HostMediaError.InvalidState)
-                    if (session.peers.size >= 5) throw MediaDomainFailure(HostMediaError.CapacityExceeded(5u))
+                    if (session.peers.size >= MAX_PEERS) throw MediaDomainFailure(HostMediaError.CapacityExceeded(MAX_PEERS.toUShort()))
                     if (session.peers.containsKey(command.participantId.key())) throw MediaDomainFailure(HostMediaError.InvalidState)
                     val servers = nativeMediaIceServers(rtcConfig::getConfig)
                     if (runtime.closed || runtime.sessions[session.key] !== session) throw MediaDomainFailure(HostMediaError.SessionEnded)
@@ -305,7 +314,10 @@ internal class RealNativeMediaBackend(
             foreground(false)
             capture.reuse(session.capture, tracks)
             if (tracks.microphone && capture.microphone == null) capture.microphone()
-            if (tracks.camera && capture.camera == null) capture.camera(tracks.cameraPreference) { scope.launch { session.capture?.let { localChanged(session, it) } } }
+            if (tracks.camera && capture.camera == null) {
+                session.capture?.pauseCamera()
+                capture.camera(tracks.cameraPreference) { scope.launch { session.capture?.let { localChanged(session, it) } } }
+            }
             if (tracks.screen && capture.screen == null) capture.screen({ stoppedTrack ->
                 scope.launch {
                     if (session.capture?.screen != null && session.capture?.screen === stoppedTrack) stopScreen(session)
@@ -316,10 +328,10 @@ internal class RealNativeMediaBackend(
             pending.ready = true
             MediaBackendResponse.Done
         } catch (error: Throwable) {
-            runtime.operations.remove(key, pending)
+            val abandoned = runtime.operations.remove(key, pending)
             capture.close()
-            if (!session.committed && runtime.sessions[session.key] === session) end(session)
-            else if (session.committed) refreshLease(session)
+            // Whoever removed the operation has settled the session, and may have started the next operation on it.
+            if (abandoned) settle(session)
             throw error
         }
     }
@@ -343,7 +355,7 @@ internal class RealNativeMediaBackend(
             }
             pending.capture.close()
             runtime.operations.remove(key)
-            if (!session.committed) end(session) else refreshLease(session)
+            settle(session)
             check(restored.isSuccess) { "Media sender restore failed" }
             throw failure
         }
@@ -371,7 +383,13 @@ internal class RealNativeMediaBackend(
         pending.job.cancel()
         pending.capture.close()
         val session = runtime.sessions[pending.sessionKey] ?: return
-        if (!session.committed) end(session) else refreshLease(session)
+        settle(session)
+    }
+
+    private fun settle(session: Session) {
+        if (!session.committed) return end(session)
+        session.capture?.resumeCamera()
+        refreshLease(session)
     }
 
     private fun stopScreen(session: Session) {
@@ -513,7 +531,7 @@ internal suspend fun nativeMediaIceServers(
 ): List<PeerConnection.IceServer> {
     currentCoroutineContext().ensureActive()
     return try {
-        val config = getConfig(2.seconds)
+        val config = getConfig(ICE_SERVERS_DEADLINE)
         currentCoroutineContext().ensureActive()
         config.toIceServers()
     } catch (failure: Exception) {

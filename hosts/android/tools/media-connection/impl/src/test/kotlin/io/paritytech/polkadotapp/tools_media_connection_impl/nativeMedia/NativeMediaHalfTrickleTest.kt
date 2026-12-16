@@ -15,6 +15,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.webrtc.AudioTrack
 import org.webrtc.IceCandidate
 import org.webrtc.MediaConstraints
 import org.webrtc.MediaStreamTrack
@@ -23,7 +24,9 @@ import org.webrtc.PeerConnectionFactory
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
+import org.webrtc.VideoTrack
 import uniffi.truapi.MediaBackendEvent
+import uniffi.truapi.MediaBackendPeerState
 import uniffi.truapi.MediaDescription
 import uniffi.truapi.MediaDescriptionKind
 
@@ -176,6 +179,39 @@ class NativeMediaHalfTrickleTest {
     }
 
     @Test
+    fun `a renegotiation keeps the remote picture and its track`() = runTest {
+        val fixture = PeerFixture(this, offerer = false)
+        fixture.gathering = PeerConnection.IceGatheringState.COMPLETE
+        try {
+            fixture.peer.start()
+            fixture.peer.description(MediaDescription(MediaDescriptionKind.OFFER, sdp()))
+            val shown = requireNotNull(fixture.peer.picture(screen = false))
+            fixture.pictures.clear()
+
+            fixture.peer.description(MediaDescription(MediaDescriptionKind.OFFER, sdp("muted")))
+
+            assertEquals(listOf(shown), fixture.pictures.distinct())
+        } finally {
+            fixture.peer.close()
+        }
+    }
+
+    // The extra section would bring a track that no reported state covers.
+    @Test
+    fun `a renegotiation that adds a media section ends the peer`() = runTest {
+        val fixture = PeerFixture(this, offerer = false)
+        fixture.gathering = PeerConnection.IceGatheringState.COMPLETE
+        fixture.peer.start()
+        fixture.peer.description(MediaDescription(MediaDescriptionKind.OFFER, sdp()))
+        val extra = sdp() + "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:3\r\n"
+
+        fixture.peer.description(MediaDescription(MediaDescriptionKind.OFFER, extra))
+
+        assertEquals(listOf(MediaBackendPeerState.FAILED), fixture.peerStates())
+        verify { fixture.connection.dispose() }
+    }
+
+    @Test
     fun `operation cancellation cannot publish buffered or delayed candidates`() = runTest {
         val fixture = PeerFixture(this)
         try {
@@ -248,18 +284,24 @@ class NativeMediaHalfTrickleTest {
         var current: SessionDescription? = null
         private var remote: SessionDescription? = null
         private val events = mutableListOf<MediaBackendEvent>()
+        val pictures = mutableListOf<VideoTrack?>()
         val peer: NativeMediaPeer
 
         init {
             val core = mockk<WebRtcCore>()
             val factory = mockk<PeerConnectionFactory>()
-            val slots = List(3) { index ->
+            fun slots() = List(3) { index ->
                 mockk<RtpTransceiver>(relaxed = true).also { slot ->
                     every { slot.mediaType } returns if (index == 0) MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO else MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO
+                    every { slot.mid } returns index.toString()
                     every { slot.sender.setTrack(any(), false) } returns true
                     every { slot.setDirection(any()) } returns true
-                    every { slot.currentDirection } returns RtpTransceiver.RtpTransceiverDirection.INACTIVE
-                    every { slot.receiver.track() } returns null
+                    every { slot.currentDirection } returns RtpTransceiver.RtpTransceiverDirection.SEND_RECV
+                    every { slot.receiver.track() } returns if (index == 0) {
+                        mockk<AudioTrack>(relaxed = true)
+                    } else {
+                        mockk<VideoTrack> { every { state() } returns MediaStreamTrack.State.LIVE }
+                    }
                 }
             }
             every { core.peerConnectionFactory } returns factory
@@ -267,8 +309,9 @@ class NativeMediaHalfTrickleTest {
                 observer = secondArg()
                 connection
             }
-            every { connection.addTransceiver(any<MediaStreamTrack.MediaType>(), any<RtpTransceiver.RtpTransceiverInit>()) } returnsMany slots
-            every { connection.transceivers } returns slots
+            every { connection.addTransceiver(any<MediaStreamTrack.MediaType>(), any<RtpTransceiver.RtpTransceiverInit>()) } returnsMany slots()
+            every { connection.transceivers } answers { slots() }
+            every { connection.connectionState() } returns PeerConnection.PeerConnectionState.CONNECTED
             every { connection.signalingState() } returns PeerConnection.SignalingState.STABLE
             every { connection.iceGatheringState() } answers { gathering }
             every { connection.localDescription } answers { current }
@@ -288,7 +331,7 @@ class NativeMediaHalfTrickleTest {
                 firstArg<SdpObserver>().onSetSuccess()
             }
             peer = NativeMediaPeer(core, emptyList(), offerer, scope, { events.add(it) },
-                ByteArray(32), ByteArray(32), {}, {})
+                ByteArray(32), ByteArray(32), ::refreshPicture, {})
             peer.setTracks(listOf(null, null, null))
         }
 
@@ -298,6 +341,11 @@ class NativeMediaHalfTrickleTest {
             observer.onIceGatheringChange(gathering)
         }
 
+        private fun refreshPicture() {
+            pictures.add(peer.picture(screen = false))
+        }
+
+        fun peerStates() = events.filterIsInstance<MediaBackendEvent.PeerStateChanged>().map { it.state }
         fun signals() = events.filter { it is MediaBackendEvent.Description || it is MediaBackendEvent.IceCandidate }
         fun descriptions() = events.filterIsInstance<MediaBackendEvent.Description>()
         fun ice() = events.filterIsInstance<MediaBackendEvent.IceCandidate>()
@@ -312,6 +360,7 @@ class NativeMediaHalfTrickleTest {
             "a=ice-ufrag:$ufrag\r\n" +
             "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:0\r\n" +
             "a=candidate:1 1 udp 1234 192.0.2.1 5000 typ host generation 0\r\n" +
-            "m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:1\r\n"
+            "m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:1\r\n" +
+            "m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:2\r\n"
     }
 }

@@ -1,12 +1,29 @@
 use super::*;
+use crate::{
+	platform::{MediaDescription, MediaDescriptionKind, MediaIceCandidate},
+	runtime::media::{
+		state::{INCOMING_BUDGET, Mutation, Operation, Session, off_remote, off_tracks},
+		tests::multi_interface_candidates,
+	},
+};
+use truapi::latest::{
+	HostMediaSetLocalTracksRequest, MediaAccount, MediaIncomingId, MediaNetwork,
+	MediaOperationFailure, MediaOperationState, MediaPeer, MediaSessionState,
+};
+
+const SESSION: MediaSessionId = MediaSessionId([1; 32]);
+
+fn participant_id(seed: u8) -> MediaParticipantId {
+	MediaParticipantId([seed; 32])
+}
 
 fn buffered_state(peers: u8) -> State {
 	let mut state = State::new();
-	let mut session = Session::new([1; 32], state.epoch);
+	let mut session = Session::new(SESSION, state.epoch);
 	session.visible = true;
 	for peer in 1..=peers {
 		let mut participant = Participant::new(
-			[peer; 32],
+			participant_id(peer),
 			MediaPeer {
 				network: MediaNetwork { genesis_hash: [5; 32] },
 				product_id: "vox.dot".into(),
@@ -15,18 +32,14 @@ fn buffered_state(peers: u8) -> State {
 		);
 		participant.visible = true;
 		participant.backend_started = true;
-		session.participants.insert([peer; 32], participant);
+		session.participants.insert(participant_id(peer), participant);
 	}
-	state.sessions.insert([1; 32], session);
+	state.sessions.insert(SESSION, session);
 	state
 }
 
 fn candidate_input(candidate: String, mid: Option<String>) -> PeerInput {
-	PeerInput::Candidate(crate::platform::MediaIceCandidate {
-		candidate,
-		mid,
-		mline_index: Some(0),
-	})
+	PeerInput::Candidate(MediaIceCandidate { candidate, mid, mline_index: Some(0) })
 }
 
 #[test]
@@ -35,16 +48,21 @@ fn multi_interface_ice_drains_in_order_and_continual_gathering_reuses_capacity()
 	for generation in 0..4 {
 		for candidate in multi_interface_candidates(generation) {
 			assert!(
-				enqueue_input(&mut state, [1; 32], [1; 32], PeerInput::Candidate(candidate))
-					.is_empty()
+				enqueue_input(
+					&mut state,
+					SESSION,
+					participant_id(1),
+					PeerInput::Candidate(candidate)
+				)
+				.is_empty()
 			);
 		}
 		let participant = state
 			.sessions
-			.get_mut(&[1; 32])
+			.get_mut(&SESSION)
 			.unwrap()
 			.participants
-			.get_mut(&[1; 32])
+			.get_mut(&participant_id(1))
 			.unwrap();
 		assert!(participant.live());
 		assert_eq!(participant.pending_input.len(), 64);
@@ -53,10 +71,10 @@ fn multi_interface_ice_drains_in_order_and_continual_gathering_reuses_capacity()
 			assert!(
 				enqueue_input(
 					&mut state,
-					[1; 32],
-					[1; 32],
-					PeerInput::Description(crate::platform::MediaDescription {
-						kind: crate::platform::MediaDescriptionKind::Offer,
+					SESSION,
+					participant_id(1),
+					PeerInput::Description(MediaDescription {
+						kind: MediaDescriptionKind::Offer,
 						sdp: "v=0\r\n".into()
 					},)
 				)
@@ -64,10 +82,10 @@ fn multi_interface_ice_drains_in_order_and_continual_gathering_reuses_capacity()
 			);
 			let participant = state
 				.sessions
-				.get_mut(&[1; 32])
+				.get_mut(&SESSION)
 				.unwrap()
 				.participants
-				.get_mut(&[1; 32])
+				.get_mut(&participant_id(1))
 				.unwrap();
 			assert!(matches!(dequeue_input(participant), Some(PeerInput::Description(_))));
 			assert!(dequeue_input(participant).is_none());
@@ -75,10 +93,10 @@ fn multi_interface_ice_drains_in_order_and_continual_gathering_reuses_capacity()
 		}
 		let participant = state
 			.sessions
-			.get_mut(&[1; 32])
+			.get_mut(&SESSION)
 			.unwrap()
 			.participants
-			.get_mut(&[1; 32])
+			.get_mut(&participant_id(1))
 			.unwrap();
 		for expected in multi_interface_candidates(generation) {
 			let Some(PeerInput::Candidate(actual)) = dequeue_input(participant) else {
@@ -102,33 +120,33 @@ fn peer_and_runtime_message_limits_still_fail_closed() {
 				assert!(
 					enqueue_input(
 						&mut state,
-						[1; 32],
-						[peer; 32],
+						SESSION,
+						participant_id(peer),
 						candidate_input(String::new(), None)
 					)
 					.is_empty()
 				);
 			}
-			assert!(state.sessions[&[1; 32]].participants[&[peer; 32]].live());
+			assert!(state.sessions[&SESSION].participants[&participant_id(peer)].live());
 		}
 		let overflow_peer = if peers == 1 { 1 } else { 5 };
 		let effects = enqueue_input(
 			&mut state,
-			[1; 32],
-			[overflow_peer; 32],
+			SESSION,
+			participant_id(overflow_peer),
 			candidate_input(String::new(), None),
 		);
 		assert!(
 			matches!(effects.as_slice(), [Effect::Command(MediaBackendCommand::RemovePeer { participant_id, .. })]
-                if *participant_id == [overflow_peer; 32])
+                if *participant_id == self::participant_id(overflow_peer))
 		);
-		let participant = &state.sessions[&[1; 32]].participants[&[overflow_peer; 32]];
+		let participant = &state.sessions[&SESSION].participants[&participant_id(overflow_peer)];
 		assert_eq!(participant.snapshot.outcome, Some(MediaCallOutcome::HostFailed));
 		assert!(participant.pending_input.is_empty());
 		assert_eq!(participant.pending_input_bytes, 0);
 		for peer in 1..=peers {
 			if peer != overflow_peer {
-				assert!(state.sessions[&[1; 32]].participants[&[peer; 32]].live());
+				assert!(state.sessions[&SESSION].participants[&participant_id(peer)].live());
 			}
 		}
 	}
@@ -143,10 +161,10 @@ fn peer_and_runtime_byte_limits_remain_independent_of_message_limits() {
 				assert!(
 					enqueue_input(
 						&mut state,
-						[1; 32],
-						[peer; 32],
-						PeerInput::Description(crate::platform::MediaDescription {
-							kind: crate::platform::MediaDescriptionKind::Offer,
+						SESSION,
+						participant_id(peer),
+						PeerInput::Description(MediaDescription {
+							kind: MediaDescriptionKind::Offer,
 							sdp: "s".repeat(MAX_DESCRIPTION)
 						},)
 					)
@@ -154,7 +172,7 @@ fn peer_and_runtime_byte_limits_remain_independent_of_message_limits() {
 				);
 			}
 			assert_eq!(
-				state.sessions[&[1; 32]].participants[&[peer; 32]].pending_input_bytes,
+				state.sessions[&SESSION].participants[&participant_id(peer)].pending_input_bytes,
 				MAX_PEER_BYTES
 			);
 		}
@@ -162,13 +180,13 @@ fn peer_and_runtime_byte_limits_remain_independent_of_message_limits() {
 		assert!(
 			!enqueue_input(
 				&mut state,
-				[1; 32],
-				[overflow_peer; 32],
+				SESSION,
+				participant_id(overflow_peer),
 				candidate_input("x".into(), None)
 			)
 			.is_empty()
 		);
-		let participant = &state.sessions[&[1; 32]].participants[&[overflow_peer; 32]];
+		let participant = &state.sessions[&SESSION].participants[&participant_id(overflow_peer)];
 		assert_eq!(participant.snapshot.outcome, Some(MediaCallOutcome::HostFailed));
 		assert_eq!(participant.pending_input_bytes, 0);
 	}
@@ -179,15 +197,15 @@ fn oversized_media_fields_still_fail_closed() {
 	for input in [
 		candidate_input("x".repeat(MAX_CANDIDATE + 1), None),
 		candidate_input(String::new(), Some("m".repeat(MAX_MID + 1))),
-		PeerInput::Description(crate::platform::MediaDescription {
-			kind: crate::platform::MediaDescriptionKind::Offer,
+		PeerInput::Description(MediaDescription {
+			kind: MediaDescriptionKind::Offer,
 			sdp: "s".repeat(MAX_DESCRIPTION + 1),
 		}),
 	] {
 		let mut state = buffered_state(1);
-		assert!(!enqueue_input(&mut state, [1; 32], [1; 32], input).is_empty());
+		assert!(!enqueue_input(&mut state, SESSION, participant_id(1), input).is_empty());
 		assert_eq!(
-			state.sessions[&[1; 32]].participants[&[1; 32]].snapshot.outcome,
+			state.sessions[&SESSION].participants[&participant_id(1)].snapshot.outcome,
 			Some(MediaCallOutcome::HostFailed)
 		);
 	}
@@ -196,13 +214,13 @@ fn oversized_media_fields_still_fail_closed() {
 #[test]
 fn capture_denial_preserves_receive_and_fences_only_affected_capture() {
 	let mut state = State::new();
-	let receiving_id = [1; 32];
-	let capturing_id = [2; 32];
-	let operation_id = [3; 32];
+	let receiving_id = MediaSessionId([1; 32]);
+	let capturing_id = MediaSessionId([2; 32]);
+	let operation_id = MediaOperationId([3; 32]);
 	let mut receiving = Session::new(receiving_id, 0);
 	receiving.visible = true;
 	let mut participant = Participant::new(
-		[4; 32],
+		participant_id(4),
 		MediaPeer {
 			network: MediaNetwork { genesis_hash: [5; 32] },
 			product_id: "vox.dot".into(),
@@ -212,7 +230,7 @@ fn capture_denial_preserves_receive_and_fences_only_affected_capture() {
 	participant.visible = true;
 	participant.snapshot.state = MediaParticipantState::Connected;
 	participant.snapshot.media.camera = MediaTrackState::Live;
-	receiving.participants.insert([4; 32], participant);
+	receiving.participants.insert(participant_id(4), participant);
 	receiving.snapshot.state = MediaSessionState::Connected;
 	let before = receiving.current();
 	state.sessions.insert(receiving_id, receiving);
@@ -251,4 +269,44 @@ fn capture_denial_preserves_receive_and_fences_only_affected_capture() {
 		state.session(&receiving_id).unwrap().current().outcome,
 		Some(MediaCallOutcome::PermissionRevoked)
 	);
+}
+
+#[test]
+fn a_full_offer_budget_forgets_only_offers_that_stopped_ringing() {
+	let mut state = State::new();
+	let now = Instant::now();
+	let peer = MediaPeer {
+		network: MediaNetwork { genesis_hash: [5; 32] },
+		product_id: "vox.dot".into(),
+		account: MediaAccount::Sr25519([6; 32]),
+	};
+	let offer = |id, deadline, phase| {
+		let offer = MediaIncomingOffer {
+			incoming_id: id,
+			peer: peer.clone(),
+			requested_remote_tracks: off_remote(),
+			remaining_ms: 0,
+			existing_session: None,
+		};
+		(id, Incoming { offer, deadline, epoch: 0, phase })
+	};
+	let refused = IncomingPhase::Resolved(MediaIncomingResolution::Refused);
+	let ringing = now + Duration::from_secs(60);
+	state.incoming.extend((0..u32::from(INCOMING_BUDGET) - 2).map(|index| {
+		let mut id = [0; 32];
+		id[..4].copy_from_slice(&index.to_le_bytes());
+		offer(MediaIncomingId(id), ringing, refused)
+	}));
+	state.incoming.extend([
+		offer(MediaIncomingId([1; 32]), now, IncomingPhase::Open),
+		offer(MediaIncomingId([2; 32]), now, refused),
+	]);
+
+	assert!(state.has_incoming_room(), "a finished offer that stopped ringing makes room");
+	assert!(
+		!state.incoming.contains_key(&MediaIncomingId([2; 32])),
+		"the finished offer is the one forgotten"
+	);
+	state.incoming.extend([offer(MediaIncomingId([3; 32]), ringing, refused)]);
+	assert!(!state.has_incoming_room(), "an open offer is never forgotten");
 }

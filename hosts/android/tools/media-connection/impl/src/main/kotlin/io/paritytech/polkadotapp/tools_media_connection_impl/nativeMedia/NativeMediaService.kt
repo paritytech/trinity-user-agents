@@ -21,36 +21,51 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import uniffi.truapi.HostMediaError
 import java.lang.ref.WeakReference
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
+import kotlin.time.Duration.Companion.seconds
 import io.paritytech.polkadotapp.common.R as RCommon
+
+private val SERVICE_START_DEADLINE = 10.seconds
 
 /** Process-owned leases, never product addressable. No track or picker token crosses the JS boundary. */
 internal object MediaServiceLeases {
     data class Lease(val product: String, val types: Int, val stop: () -> Unit, val stopScreen: () -> Unit)
     val leases = ConcurrentHashMap<String, Lease>()
-    private val ready = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
+    private class Waiting(val lease: Lease, val previous: Lease?) {
+        val completion = CompletableDeferred<Unit>()
+    }
+    private val waiting = ConcurrentHashMap<String, Waiting>()
 
     // Leaves the service running while a start it has not handled yet is on its way.
     var stopIdleService: (() -> Unit)? = null
 
     suspend fun acquire(context: Context, id: String, lease: Lease) {
-        val previous = leases.put(id, lease)
-        val completion = CompletableDeferred<Unit>()
-        ready[id] = completion
+        val start = Waiting(lease, previous = leases.put(id, lease))
+        waiting[id] = start
         try {
             context.startForegroundService(Intent(context, NativeMediaService::class.java))
-            withTimeout(10_000) { completion.await() }
+            withTimeout(SERVICE_START_DEADLINE) { start.completion.await() }
         } catch (error: Throwable) {
-            if (previous == null) leases.remove(id, lease) else leases.replace(id, lease, previous)
+            withdraw(id, start)
             if (leases.isEmpty()) stopIdleService?.invoke()
-            throw error
+            // Android refuses a start from the background with an IllegalStateException, which cancellation also extends.
+            throw if (error is IllegalStateException && error !is CancellationException) {
+                MediaDomainFailure(HostMediaError.DeviceUnavailable)
+            } else error
         } finally {
-            ready.remove(id, completion)
+            waiting.remove(id, start)
         }
     }
+
+    private fun withdraw(id: String, start: Waiting) {
+        if (start.previous == null) leases.remove(id, start.lease) else leases.replace(id, start.lease, start.previous)
+    }
+
+    fun withdrawWaiting() { waiting.forEach(::withdraw) }
 
     fun release(context: Context, id: String) {
         if (leases.remove(id) == null) return
@@ -64,10 +79,10 @@ internal object MediaServiceLeases {
         context.startService(Intent(context, NativeMediaService::class.java))
     }
 
-    fun started() { ready.values.forEach { it.complete(Unit) } }
-    fun failed(error: Throwable) { ready.values.forEach { it.completeExceptionally(error) } }
+    fun started() { waiting.values.forEach { it.completion.complete(Unit) } }
+    fun failed(error: Throwable) { waiting.values.forEach { it.completion.completeExceptionally(error) } }
     fun stopped(ids: Set<String>) {
-        ids.forEach { ready[it]?.completeExceptionally(IllegalStateException("Media service unavailable")) }
+        ids.forEach { waiting[it]?.completion?.completeExceptionally(IllegalStateException("Media service unavailable")) }
         val current = ids.mapNotNull { leases.remove(it) }
         current.forEach { it.stop() }
     }
@@ -89,21 +104,20 @@ class NativeMediaService : Service() {
     // so that call comes first even when every call has ended since.
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         lastStartId = startId
-        val leases = MediaServiceLeases.leases.toMap()
-        adopted.addAll(leases.keys)
-        val types = leases.values.fold(ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK) { value, lease -> value or lease.types }
-        val notification = NativeMediaNotification(this).create(leases.values.map { it.product }, types)
-        try {
-            startForeground(NOTIFICATION_ID, notification, types)
-        } catch (failure: SecurityException) {
-            // The camera, microphone or screen type was refused. Playback alone still answers the start.
-            runCatching { startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK) }
-            fail(failure, startId)
-            return START_NOT_STICKY
-        } catch (failure: IllegalStateException) {
-            fail(failure, startId)
-            return START_NOT_STICKY
+        val refusal = runCatching { enterForeground(MediaServiceLeases.leases) }.exceptionOrNull()
+        if (refusal != null) {
+            // Only the calls that wait for this start asked for what Android refused. The others keep running.
+            MediaServiceLeases.withdrawWaiting()
+            val recovered = runCatching { enterForeground(MediaServiceLeases.leases) }.isSuccess
+            if (!recovered) runCatching { enterForeground(emptyMap()) }
+            MediaServiceLeases.failed(refusal)
+            if (!recovered) {
+                MediaServiceLeases.stopped(adopted)
+                stopSelf(startId)
+                return START_NOT_STICKY
+            }
         }
+        val leases = MediaServiceLeases.leases.toMap()
         if (leases.isEmpty()) {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf(startId)
@@ -117,10 +131,10 @@ class NativeMediaService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun fail(failure: Exception, startId: Int) {
-        MediaServiceLeases.failed(failure)
-        MediaServiceLeases.stopped(adopted)
-        stopSelf(startId)
+    private fun enterForeground(leases: Map<String, MediaServiceLeases.Lease>) {
+        adopted.addAll(leases.keys)
+        val types = leases.values.fold(ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK) { value, lease -> value or lease.types }
+        startForeground(NOTIFICATION_ID, NativeMediaNotification(this).create(leases.values.map { it.product }, types), types)
     }
 
     override fun onDestroy() {
@@ -231,6 +245,7 @@ internal object NativeMediaPrompts {
 class NativeMediaConsentActivity : Activity() {
     private var requestId: String? = null
     private var request: NativeMediaPrompts.Request? = null
+    private var dialog: AlertDialog? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -248,7 +263,7 @@ class NativeMediaConsentActivity : Activity() {
                 startActivityForResult(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent(), 1)
             }
         } else {
-            AlertDialog.Builder(this).setTitle(current.title).setMessage(current.message)
+            dialog = AlertDialog.Builder(this).setTitle(current.title).setMessage(current.message)
                 .setPositiveButton(RCommon.string.product_call_consent_allow) { _, _ ->
                     current.result.complete(Intent().putExtra("granted", true))
                     finish()
@@ -276,6 +291,7 @@ class NativeMediaConsentActivity : Activity() {
     }
 
     override fun onDestroy() {
+        dialog?.dismiss()
         if (!isChangingConfigurations) request?.result?.completeExceptionally(CancellationException())
         super.onDestroy()
     }

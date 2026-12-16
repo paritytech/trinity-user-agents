@@ -115,6 +115,8 @@ pub enum RemotePermission {
 	/// reviews and up to 300 seconds. That allowance lapses within days and
 	/// answering a call never asks for more, so a product that receives calls
 	/// requests this again whenever it starts.
+	///
+	/// Such a host keeps one product at a time reachable for incoming calls.
 	#[display("media calling")]
 	Calling,
 }

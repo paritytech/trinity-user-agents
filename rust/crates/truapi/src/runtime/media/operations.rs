@@ -1,13 +1,24 @@
 //! Correlated admission, permission decisions, and atomic public mutations.
 
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use core::time::Duration;
+use std::{collections::BTreeSet, sync::Arc};
 
 use crate::platform::{
 	MediaBackendCommand, MediaBackendResponse, MediaConsentRequest, PermissionAuthorizationRequest,
 	PermissionAuthorizationStatus,
 };
 use futures::{FutureExt, channel::oneshot};
-use truapi::{CallContext, CallError, CancellationToken, latest::*};
+use truapi::{
+	CallContext, CallError, CancellationToken,
+	latest::{
+		HostMediaEndSessionRequest, HostMediaError, HostMediaRemoveParticipantRequest,
+		HostMediaSetSurfacesRequest, HostMediaSetSurfacesResponse, MediaAccount, MediaCallOutcome,
+		MediaIncomingId, MediaIncomingResolution, MediaIncomingResponse, MediaLocalState,
+		MediaLocalTracks, MediaOperationId, MediaOperationKind, MediaOperationResult,
+		MediaOperationSnapshot, MediaOperationState, MediaPictureSource, MediaRect, MediaResource,
+		MediaTrackState,
+	},
+};
 
 use super::{
 	Instant, JobGuard, MediaService,
@@ -27,6 +38,14 @@ use crate::{
 	},
 };
 
+/// What a mutation does, since turning every track off must go through when
+/// calling is no longer allowed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+	Call,
+	Cleanup,
+}
+
 struct Admission {
 	/// An already-committing capture change must finish before another prepare.
 	predecessor: Option<Completion>,
@@ -35,10 +54,7 @@ struct Admission {
 	effects: Vec<Effect>,
 }
 
-pub fn operation_reply(
-	state: &State,
-	result: &MediaOperationResult,
-) -> Result<MutationReply> {
+pub fn operation_reply(state: &State, result: &MediaOperationResult) -> Result<MutationReply> {
 	match result {
 		MediaOperationResult::Session { session_id } |
 		MediaOperationResult::Tracks { session_id } => {
@@ -61,7 +77,7 @@ pub fn operation_reply(
 				.filter(|participant| participant.visible)
 				.ok_or_else(host_failure)?;
 			Ok(MutationReply::Incoming(MediaIncomingResponse::Accepted {
-				session: session.current(),
+				session: Box::new(session.current()),
 				participant: participant.snapshot.clone(),
 			}))
 		},
@@ -143,7 +159,7 @@ impl MediaService {
 				(operation.completion.clone().ok_or_else(host_failure)?, None, Vec::new())
 			} else {
 				state.ensure_open()?;
-				if state.operations.len() >= OPERATION_BUDGET {
+				if state.operations.len() >= usize::from(OPERATION_BUDGET) {
 					return Err(exhausted(MediaResource::Operations));
 				}
 				let operation = Operation::new(&request, state.epoch);
@@ -230,7 +246,7 @@ impl MediaService {
 			return Err(domain(HostMediaError::OperationCancelled));
 		}
 		if !matches!(request, Mutation::Tracks(request) if all_off(&request.tracks)) {
-			if state.permission_writes != 0 {
+			if !state.permission_writes.is_empty() {
 				return Err(CallError::Denied);
 			}
 			state.require_listener()?;
@@ -391,10 +407,10 @@ impl MediaService {
 		&self,
 		state: &State,
 		id: MediaOperationId,
-		cleanup: bool,
+		purpose: Purpose,
 	) -> Result<()> {
 		state.ensure_open()?;
-		if !cleanup && state.permission_writes != 0 {
+		if purpose == Purpose::Call && !state.permission_writes.is_empty() {
 			return Err(CallError::Denied);
 		}
 		let operation = state
@@ -407,7 +423,9 @@ impl MediaService {
 		if operation.deadline <= Instant::now() {
 			return Err(domain(HostMediaError::TimedOut));
 		}
-		if operation.epoch != state.epoch || (!cleanup && !self.current_authority(state)) {
+		if operation.epoch != state.epoch ||
+			(purpose == Purpose::Call && !self.current_authority(state))
+		{
 			return Err(domain(HostMediaError::NotConnected));
 		}
 		if let Some(sid) = operation.session {
@@ -439,10 +457,10 @@ impl MediaService {
 	fn operation_window(
 		&self,
 		id: MediaOperationId,
-		cleanup: bool,
+		purpose: Purpose,
 	) -> Result<(CancellationToken, Duration)> {
 		let state = self.lock();
-		self.check_operation_locked(&state, id, cleanup)?;
+		self.check_operation_locked(&state, id, purpose)?;
 		let operation = state.operations.get(&id).ok_or_else(host_failure)?;
 		let deadline = operation
 			.incoming
@@ -453,7 +471,7 @@ impl MediaService {
 
 	fn extend_for_consent(&self, id: MediaOperationId) -> Result<()> {
 		let mut state = self.lock();
-		self.check_operation_locked(&state, id, false)?;
+		self.check_operation_locked(&state, id, Purpose::Call)?;
 		let operation = state.operations.get_mut(&id).ok_or_else(host_failure)?;
 		operation.deadline = operation.deadline.max(operation.started + CONSENT_TIMEOUT);
 		Ok(())
@@ -464,18 +482,18 @@ impl MediaService {
 		&self,
 		id: MediaOperationId,
 		signaling: &MediaSignaling,
-		requirements: &[(PermissionAuthorizationRequest, MediaConsentRequest)],
+		requirements: &[MediaConsentRequest],
 	) -> Result<()> {
-		let (cancel, remaining) = self.operation_window(id, false)?;
+		let (cancel, remaining) = self.operation_window(id, Purpose::Call)?;
 		let revision = self
 			.bounded(&cancel, remaining, async {
 				let _guard = self.services.media_permission_gate.lock().await;
 				self.read_permissions(requirements).await?;
 				let calling = requirements
 					.iter()
-					.find(|(_, consent)| matches!(consent, MediaConsentRequest::Calling { .. }))
+					.find(|consent| matches!(consent, MediaConsentRequest::Calling { .. }))
 					.ok_or_else(host_failure)?;
-				Ok(self.services.permission_revision(self.product_id(), &calling.0))
+				Ok(self.services.permission_revision(self.product_id(), &calling.into()))
 			})
 			.await?;
 		self.extend_for_consent(id)?;
@@ -488,7 +506,7 @@ impl MediaService {
 			}
 			operation.incoming.is_some()
 		};
-		let (cancel, remaining) = self.operation_window(id, false)?;
+		let (cancel, remaining) = self.operation_window(id, Purpose::Call)?;
 		let mut context = CallContext::with_parts(Default::default(), cancel);
 		context.set_timeout(remaining);
 		let prepared = if answering {
@@ -496,7 +514,7 @@ impl MediaService {
 		} else {
 			signaling.prepare_calling(&context, revision).await
 		};
-		self.operation_window(id, false)?;
+		self.operation_window(id, Purpose::Call)?;
 		if !answering {
 			self.lock().operations.get_mut(&id).ok_or_else(host_failure)?.deadline =
 				Instant::now() + CONSENT_TIMEOUT;
@@ -511,8 +529,11 @@ impl MediaService {
 		admission: Option<Admission>,
 	) -> Result<()> {
 		let id = request.id();
-		let cleanup = matches!(&request, Mutation::Tracks(request) if all_off(&request.tracks));
-		if !cleanup {
+		let purpose = match &request {
+			Mutation::Tracks(request) if all_off(&request.tracks) => Purpose::Cleanup,
+			_ => Purpose::Call,
+		};
+		if purpose == Purpose::Call {
 			let (cancel, remaining) = {
 				let state = self.lock();
 				let operation = state.operations.get(&id).ok_or_else(host_failure)?;
@@ -548,23 +569,23 @@ impl MediaService {
 			},
 		};
 		self.dispatch_effects(std::mem::take(&mut admission.effects));
-		self.operation_window(id, cleanup)?;
+		self.operation_window(id, purpose)?;
 		if let Some(predecessor) = admission.predecessor {
-			let (cancel, remaining) = self.operation_window(id, cleanup)?;
+			let (cancel, remaining) = self.operation_window(id, purpose)?;
 			let previous =
 				self.bounded(&cancel, remaining, async { Ok(predecessor.await) }).await?;
 			if admission.duplicate {
 				previous?;
 			}
-			self.operation_window(id, cleanup)?;
+			self.operation_window(id, purpose)?;
 		}
-		let requirements = self.permission_requirements(id, cleanup)?;
-		for (request, consent) in &requirements {
-			self.consent(id, request, consent.clone()).await?;
+		let requirements = self.permission_requirements(id, purpose)?;
+		for consent in &requirements {
+			self.consent(id, consent).await?;
 		}
 		let (sid, pid, tracks, new_session, revision, signaling) = {
 			let state = self.lock();
-			self.check_operation_locked(&state, id, cleanup)?;
+			self.check_operation_locked(&state, id, purpose)?;
 			let operation = state.operations.get(&id).ok_or_else(host_failure)?;
 			(
 				operation.session.ok_or_else(host_failure)?,
@@ -597,7 +618,7 @@ impl MediaService {
 					product_id: request.peer.product_id.clone(),
 					account,
 				};
-				let (cancel, remaining) = self.operation_window(id, cleanup)?;
+				let (cancel, remaining) = self.operation_window(id, purpose)?;
 				let context = CallContext::with_parts(Default::default(), cancel.clone());
 				Some(
 					self.bounded(&cancel, remaining, async {
@@ -616,8 +637,8 @@ impl MediaService {
 			if !all_off(tracks) {
 				self.extend_for_consent(id)?;
 			}
-			self.check_permissions(id, cleanup, &requirements).await?;
-			let (cancel, remaining) = self.operation_window(id, cleanup)?;
+			self.check_permissions(id, purpose, &requirements).await?;
+			let (cancel, remaining) = self.operation_window(id, purpose)?;
 			let command = if new_session {
 				MediaBackendCommand::OpenSession {
 					session_id: sid,
@@ -638,18 +659,18 @@ impl MediaService {
 			) {
 				return Err(host_failure());
 			}
-			self.operation_window(id, cleanup)?;
+			self.operation_window(id, purpose)?;
 		}
 		// Permission mutations and the logical decision share one gate. No
 		// prompt or capture wait holds it; final effective OS status is reread.
-		let (cancel, remaining) = self.operation_window(id, cleanup)?;
+		let (cancel, remaining) = self.operation_window(id, purpose)?;
 		let (result, effects) = self
 			.bounded(&cancel, remaining, async {
 				let _guard = self.services.media_permission_gate.lock().await;
-				let final_requirements = self.permission_requirements(id, cleanup)?;
+				let final_requirements = self.permission_requirements(id, purpose)?;
 				self.read_permissions(&final_requirements).await?;
 				let mut state = self.lock();
-				self.check_operation_locked(&state, id, cleanup)?;
+				self.check_operation_locked(&state, id, purpose)?;
 				let now = if matches!(&request, Mutation::Accept { .. }) ||
 					matches!(&request, Mutation::Add(_) if !admission.duplicate)
 				{
@@ -746,7 +767,9 @@ impl MediaService {
 					.get(&sid)
 					.is_some_and(|session| session.live() && session.epoch == state.epoch) &&
 					!state.closed && !state.fatal &&
-					(cleanup || (state.permission_writes == 0 && self.current_authority(&state)))
+					(purpose == Purpose::Cleanup ||
+						(state.permission_writes.is_empty() &&
+							self.current_authority(&state)))
 			};
 			let committed = if ready {
 				self.command(
@@ -812,21 +835,18 @@ impl MediaService {
 	fn permission_requirements(
 		&self,
 		id: MediaOperationId,
-		cleanup: bool,
-	) -> Result<Vec<(PermissionAuthorizationRequest, MediaConsentRequest)>> {
-		if cleanup {
+		purpose: Purpose,
+	) -> Result<Vec<MediaConsentRequest>> {
+		if purpose == Purpose::Cleanup {
 			return Ok(Vec::new());
 		}
 		let state = self.lock();
-		self.check_operation_locked(&state, id, false)?;
+		self.check_operation_locked(&state, id, Purpose::Call)?;
 		let identity = &state.binding.as_ref().ok_or_else(host_failure)?.identity;
-		let mut requests = vec![(
-			PermissionAuthorizationRequest::Calling {
-				network: identity.network,
-				account: identity.account,
-			},
-			MediaConsentRequest::Calling { network: identity.network, account: identity.account },
-		)];
+		let mut requests = vec![MediaConsentRequest::Calling {
+			network: identity.network,
+			account: identity.account,
+		}];
 		let operation = state.operations.get(&id).ok_or_else(host_failure)?;
 		let tracks = operation.requested.as_ref().or_else(|| {
 			operation
@@ -836,28 +856,18 @@ impl MediaService {
 		});
 		if let Some(tracks) = tracks {
 			if tracks.microphone {
-				requests.push((
-					PermissionAuthorizationRequest::Device(HostDevicePermissionRequest::Microphone),
-					MediaConsentRequest::Microphone,
-				));
+				requests.push(MediaConsentRequest::Microphone);
 			}
 			if tracks.camera {
-				requests.push((
-					PermissionAuthorizationRequest::Device(HostDevicePermissionRequest::Camera),
-					MediaConsentRequest::Camera,
-				));
+				requests.push(MediaConsentRequest::Camera);
 			}
 		}
 		Ok(requests)
 	}
 
-	async fn consent(
-		&self,
-		id: MediaOperationId,
-		request: &PermissionAuthorizationRequest,
-		consent: MediaConsentRequest,
-	) -> Result<()> {
-		let (cancel, remaining) = self.operation_window(id, false)?;
+	async fn consent(&self, id: MediaOperationId, consent: &MediaConsentRequest) -> Result<()> {
+		let request = &PermissionAuthorizationRequest::from(consent);
+		let (cancel, remaining) = self.operation_window(id, Purpose::Call)?;
 		let pending = self
 			.bounded(&cancel, remaining, async {
 				let _guard = self.services.media_permission_gate.lock().await;
@@ -868,7 +878,7 @@ impl MediaService {
 						.map_err(|_| host_failure())? ==
 						PermissionAuthorizationStatus::Authorized
 				{
-					self.operation_window(id, false)?;
+					self.operation_window(id, Purpose::Call)?;
 					return Ok(None);
 				}
 				let snapshot = self
@@ -876,7 +886,7 @@ impl MediaService {
 					.authorization_snapshot(request)
 					.await
 					.map_err(|_| host_failure())?;
-				self.operation_window(id, false)?;
+				self.operation_window(id, Purpose::Call)?;
 				Ok(Some((snapshot, self.services.permission_revision(self.product_id(), request))))
 			})
 			.await?;
@@ -889,10 +899,10 @@ impl MediaService {
 			PermissionAuthorizationStatus::NotDetermined => {},
 		}
 		self.extend_for_consent(id)?;
-		let (cancel, remaining) = self.operation_window(id, false)?;
+		let (cancel, remaining) = self.operation_window(id, Purpose::Call)?;
 		let answer = self
 			.command(
-				MediaBackendCommand::RequestConsent { operation_id: id, request: consent },
+				MediaBackendCommand::RequestConsent { operation_id: id, request: consent.clone() },
 				cancel,
 				remaining,
 			)
@@ -900,10 +910,10 @@ impl MediaService {
 		let MediaBackendResponse::Consent { granted } = answer else {
 			return Err(host_failure());
 		};
-		let (cancel, remaining) = self.operation_window(id, false)?;
+		let (cancel, remaining) = self.operation_window(id, Purpose::Call)?;
 		self.bounded(&cancel, remaining, async {
 			let _guard = self.services.media_permission_gate.lock().await;
-			self.operation_window(id, false)?;
+			self.operation_window(id, Purpose::Call)?;
 			if self.services.permission_revision(self.product_id(), request) != revision {
 				return Err(CallError::Denied);
 			}
@@ -918,7 +928,7 @@ impl MediaService {
 			{
 				return Err(CallError::Denied);
 			}
-			self.operation_window(id, false)?;
+			self.operation_window(id, Purpose::Call)?;
 			if self.services.permission_revision(self.product_id(), request) != revision {
 				return Err(CallError::Denied);
 			}
@@ -932,7 +942,7 @@ impl MediaService {
 			};
 			if !self
 				.permissions_service()
-				.set_authorization_status_if_unchanged(request, &snapshot, status)
+				.set_authorization_status_if_unchanged(&snapshot, status)
 				.await
 				.map_err(|_| host_failure())?
 			{
@@ -941,19 +951,19 @@ impl MediaService {
 			if !granted {
 				self.services.notify_media_permission_revoked(self.product_id(), request);
 			}
-			self.operation_window(id, false)?;
+			self.operation_window(id, Purpose::Call)?;
 			if granted { Ok(()) } else { Err(CallError::Denied) }
 		})
 		.await
 	}
 
-	async fn read_permissions(
-		&self,
-		requirements: &[(PermissionAuthorizationRequest, MediaConsentRequest)],
-	) -> Result<()> {
+	async fn read_permissions(&self, requirements: &[MediaConsentRequest]) -> Result<()> {
 		let service = self.permissions_service();
-		for (request, _) in requirements {
-			if service.authorization_status(request).await.map_err(|_| host_failure())? !=
+		for consent in requirements {
+			if service
+				.authorization_status(&consent.into())
+				.await
+				.map_err(|_| host_failure())? !=
 				PermissionAuthorizationStatus::Authorized
 			{
 				return Err(CallError::Denied);
@@ -965,14 +975,14 @@ impl MediaService {
 	async fn check_permissions(
 		&self,
 		id: MediaOperationId,
-		cleanup: bool,
-		requirements: &[(PermissionAuthorizationRequest, MediaConsentRequest)],
+		purpose: Purpose,
+		requirements: &[MediaConsentRequest],
 	) -> Result<()> {
-		let (cancel, remaining) = self.operation_window(id, cleanup)?;
+		let (cancel, remaining) = self.operation_window(id, purpose)?;
 		self.bounded(&cancel, remaining, async {
 			let _guard = self.services.media_permission_gate.lock().await;
 			self.read_permissions(requirements).await?;
-			self.operation_window(id, cleanup)?;
+			self.operation_window(id, purpose)?;
 			Ok(())
 		})
 		.await
@@ -1006,7 +1016,7 @@ impl MediaService {
 					)
 				}
 			} else {
-				if state.operations.len() >= OPERATION_BUDGET {
+				if state.operations.len() >= usize::from(OPERATION_BUDGET) {
 					return Err(exhausted(MediaResource::Operations));
 				}
 				let epoch = state.epoch;
@@ -1021,10 +1031,7 @@ impl MediaService {
 		self.operation(id).await
 	}
 
-	pub async fn refuse(
-		self: &Arc<Self>,
-		id: MediaIncomingId,
-	) -> Result<MediaIncomingResponse> {
+	pub async fn refuse(self: &Arc<Self>, id: MediaIncomingId) -> Result<MediaIncomingResponse> {
 		let effects = {
 			let mut state = self.lock();
 			let incoming =
@@ -1069,10 +1076,7 @@ impl MediaService {
 		Ok(())
 	}
 
-	pub async fn end_session(
-		self: &Arc<Self>,
-		request: HostMediaEndSessionRequest,
-	) -> Result<()> {
+	pub async fn end_session(self: &Arc<Self>, request: HostMediaEndSessionRequest) -> Result<()> {
 		let effects = {
 			let mut state = self.lock();
 			if !state.session(&request.session_id)?.live() {
@@ -1107,7 +1111,7 @@ impl MediaService {
 			if !self.current_authority(&state) {
 				return Err(domain(HostMediaError::NotConnected));
 			}
-			if state.permission_writes != 0 {
+			if !state.permission_writes.is_empty() {
 				return Err(CallError::Denied);
 			}
 			let capacity =
@@ -1241,7 +1245,8 @@ fn check_incoming(incoming: &state::Incoming, epoch: u64) -> Result<()> {
 	Ok(())
 }
 
-fn clamp_actual(tracks: &MediaLocalTracks, actual: &mut MediaLocalState) {
+/// Turns off in `actual` what `tracks` does not ask for.
+pub fn clamp_actual(tracks: &MediaLocalTracks, actual: &mut MediaLocalState) {
 	if !tracks.microphone {
 		actual.microphone = MediaTrackState::Off;
 	}
@@ -1274,7 +1279,7 @@ fn check_viewport(state: &State, revision: u64) -> Result<()> {
 
 fn check_layout(state: &State, request: &HostMediaSetSurfacesRequest, epoch: u64) -> Result<()> {
 	state.ensure_open()?;
-	if state.permission_writes != 0 {
+	if !state.permission_writes.is_empty() {
 		return Err(CallError::Denied);
 	}
 	let session = state.live_session(&request.session_id)?;

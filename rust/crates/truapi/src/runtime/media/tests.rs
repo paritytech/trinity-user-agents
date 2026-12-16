@@ -2,18 +2,16 @@ mod privacy;
 mod storage_reconcile;
 use super::*;
 use crate::{
-	host_logic::media_protocol::{
-		ACCOUNT_SIGNING_CONTEXT, UnsignedAdvertisement, VerifiedAdvertisement,
-	},
-	platform::{MediaBackendCapabilities, MediaBackendEvent},
 	Spawner,
 	host_core::ConnectionAdapters,
+	host_logic::media_protocol::{
+		ACCOUNT_SIGNING_CONTEXT, AuthenticatedMediaMessage, UnsignedAdvertisement,
+		VerifiedAdvertisement,
+	},
+	platform::{MediaBackendCapabilities, MediaBackendEvent, MediaIceCandidate},
 	runtime::{
 		HostRole, PairingHost, RemoteAccountHolder,
-		media_signaling::{
-			AuthenticatedMediaMessage,
-			tests::{Endpoint, Wallet},
-		},
+		media_signaling::tests::{Endpoint, Wallet},
 	},
 	test_support::{StubPlatform, runtime_config, session_info, stub_platform, wait_until},
 	unix_time::current_unix_secs,
@@ -29,6 +27,25 @@ type Item = std::result::Result<
 	wire::HostMediaSessionSubscribeItem,
 	CallError<wire::HostMediaSessionSubscribeError>,
 >;
+
+/// A burst of candidates from eight interfaces, as one call gathers.
+pub fn multi_interface_candidates(generation: u16) -> impl Iterator<Item = MediaIceCandidate> {
+	(0..8u16).flat_map(move |network| (0..8u16).map(move |route| {
+        let address = if network < 3 { format!("192.0.2.{}", network + 1) }
+            else { format!("2001:db8::{network}") };
+        let (protocol, kind, extension) = match route {
+            0 => ("udp", "host", ""),
+            1 => ("tcp", "host", " tcptype passive"),
+            2..=3 => ("udp", "srflx", " raddr 0.0.0.0 rport 0"),
+            _ => ("udp", "relay", " raddr 0.0.0.0 rport 0"),
+        };
+        MediaIceCandidate {
+            candidate: format!("candidate:{network}{route} 1 {protocol} 2122260223 {address} {} typ {kind}{extension} generation {generation}",
+                49152 + generation * 64 + network * 8 + route),
+            mid: Some("0".into()), mline_index: Some(0),
+        }
+    }))
+}
 
 struct Backend;
 #[async_trait::async_trait]
@@ -139,10 +156,7 @@ fn subscribe(
 	CallError<wire::HostMediaSessionSubscribeError>,
 > {
 	futures::executor::block_on(
-		host.session_subscribe(
-			&CallContext::default(),
-			wire::HostMediaSessionSubscribeRequest::V1,
-		),
+		host.session_subscribe(&CallContext::default(), wire::HostMediaSessionSubscribeRequest::V1),
 	)
 }
 
@@ -234,24 +248,70 @@ fn released(
 	})
 }
 
+/// Products size their screens and timers on these, so a change here is a
+/// change to what a product is promised.
 #[test]
-fn backoff_doubles_from_min_and_stays_bounded() {
-	let backoff = Backoff { min: Duration::from_millis(500), max: Duration::from_secs(10) };
-	let mut delay = Duration::ZERO;
-	let delays: Vec<_> = (0..8)
-		.map(|_| {
-			delay = backoff.next(delay);
-			delay.as_millis()
-		})
-		.collect();
-	assert_eq!(delays, [500, 1000, 2000, 4000, 8000, 10_000, 10_000, 10_000]);
-	assert_eq!(Backoff::DEFAULT.next(Duration::MAX), Backoff::DEFAULT.max);
+fn capabilities_advertise_the_limits_the_runtime_enforces() {
+	let host = host(signaling_ready(), SIGNALING_BACKOFF);
+
+	let wire::HostMediaGetCapabilitiesResponse::V1(capabilities) = futures::executor::block_on(
+		host.get_capabilities(&CallContext::default(), wire::HostMediaGetCapabilitiesRequest::V1),
+	)
+	.unwrap();
+
+	assert_eq!(
+		capabilities,
+		v::MediaCapabilities {
+			contract_versions: vec![1],
+			network: v::MediaNetwork {
+				genesis_hash: host.connection.services.stack().chains().people,
+			},
+			max_remote_participants: 8,
+			max_sessions: 4,
+			max_surfaces_per_session: 18,
+			incoming_lifetime_ms: 60_000,
+			operation_timeout_ms: 5_000,
+			consent_timeout_ms: 60_000,
+			reconnect_timeout_ms: 30_000,
+			limits: v::MediaRuntimeLimits {
+				max_issued_sessions: 256,
+				max_issued_participants: 2048,
+				max_remembered_incoming: 4096,
+				max_operations: 8192,
+				max_pending_incoming: 32,
+				max_subscriptions: 8,
+				event_queue_capacity: 128,
+			},
+		}
+	);
+	host.connection.close_media();
+}
+
+#[test]
+fn every_signaling_failure_reaches_the_product_as_one_it_can_act_on() {
+	let not_connected = domain(v::HostMediaError::NotConnected);
+	for (failure, expected) in [
+		(MediaSignalingError::NotConnected, not_connected.clone()),
+		(MediaSignalingError::Closed, not_connected.clone()),
+		(MediaSignalingError::InvalidPeer, domain(v::HostMediaError::InvalidPeer)),
+		(MediaSignalingError::TimedOut, domain(v::HostMediaError::TimedOut)),
+		(MediaSignalingError::Overflow, domain(v::HostMediaError::EventOverflow)),
+		(MediaSignalingError::Unavailable, not_connected.clone()),
+		(MediaSignalingError::CertificateExpired, not_connected),
+		(MediaSignalingError::PermissionRequired, CallError::Denied),
+		(
+			MediaSignalingError::InsufficientIncomingCapacity,
+			domain(v::HostMediaError::ResourceExhausted { resource: v::MediaResource::Incoming }),
+		),
+	] {
+		assert_eq!(signaling_error(failure), expected, "{failure:?}");
+	}
 }
 
 #[test]
 fn snapshot_arrives_while_signaling_is_not_ready() {
 	let connect: Connect = Arc::new(|_: &MediaService| futures::future::pending().boxed());
-	let host = host(connect, Backoff::DEFAULT);
+	let host = host(connect, SIGNALING_BACKOFF);
 	let started = Instant::now();
 	let mut subscription = subscribe(&host);
 	assert!(matches!(event(next_within(&mut subscription, Duration::from_secs(1))),
@@ -260,7 +320,7 @@ fn snapshot_arrives_while_signaling_is_not_ready() {
 	assert!(host.connection.media.get().unwrap().lock().signaling.is_none());
 	// Pending signaling neither terminates nor fills the stream.
 	assert!(next_within(&mut subscription, Duration::from_millis(300)).is_none());
-	host.close_media();
+	host.connection.close_media();
 	assert!(matches!(next_within(&mut subscription, Duration::from_secs(1)), Some(None)));
 }
 
@@ -274,7 +334,7 @@ fn signaling_that_comes_up_later_delivers_an_incoming_offer() {
 	let local = advertisement(1, 11);
 	let host = host(
 		released(release.clone(), attempts.clone(), local.clone(), bound.clone()),
-		Backoff { min: Duration::from_millis(10), max: Duration::from_millis(40) },
+		Backoff::new(Duration::from_millis(10), Duration::from_millis(40)),
 	);
 	let mut subscription = subscribe(&host);
 	assert!(matches!(
@@ -292,14 +352,21 @@ fn signaling_that_comes_up_later_delivers_an_incoming_offer() {
 	let remote = advertisement(2, 21);
 	let now = current_unix_secs();
 	let mut caller = group::GroupEngine::new(remote.clone());
-	caller.create_session([10; 32]).unwrap();
+	caller.create_session(v::MediaSessionId([10; 32])).unwrap();
 	let callee = v::MediaPeer {
 		network: v::MediaNetwork { genesis_hash: NETWORK },
 		product_id: PRODUCT.into(),
 		account: v::MediaAccount::Sr25519(local.advertisement().fields.account),
 	};
 	let invitation = caller
-		.invite([10; 32], [11; 32], callee, vec![local], &state::off_tracks(), now)
+		.invite(
+			v::MediaSessionId([10; 32]),
+			v::MediaParticipantId([11; 32]),
+			callee,
+			vec![local],
+			&state::off_tracks(),
+			now,
+		)
 		.unwrap();
 	let signaling = bound.lock().unwrap().clone().unwrap();
 	for action in invitation {
@@ -319,18 +386,15 @@ fn signaling_that_comes_up_later_delivers_an_incoming_offer() {
 			_ => continue,
 		}
 	};
-	assert_eq!(
-		offer.peer.account,
-		v::MediaAccount::Sr25519(remote.advertisement().fields.account)
-	);
-	host.close_media();
+	assert_eq!(offer.peer.account, v::MediaAccount::Sr25519(remote.advertisement().fields.account));
+	host.connection.close_media();
 }
 
 #[test]
 fn failed_starts_back_off_within_bounds_and_stop_on_runtime_close() {
 	let attempts = Arc::new(Mutex::new(Vec::new()));
-	let backoff = Backoff { min: Duration::from_millis(20), max: Duration::from_millis(80) };
-	let host = host(failing(attempts.clone()), backoff);
+	let (first, longest) = (Duration::from_millis(20), Duration::from_millis(80));
+	let host = host(failing(attempts.clone()), Backoff::new(first, longest));
 	let mut subscription = subscribe(&host);
 	assert!(matches!(
 		event(next_within(&mut subscription, Duration::from_secs(1))),
@@ -344,19 +408,19 @@ fn failed_starts_back_off_within_bounds_and_stop_on_runtime_close() {
 		.map(|pair| pair[1] - pair[0])
 		.take(5)
 		.collect();
-	assert!(gaps[0] >= backoff.min, "first retry waits: {gaps:?}");
+	assert!(gaps[0] >= first, "first retry waits: {gaps:?}");
 	assert!(gaps[2] >= Duration::from_millis(70), "retries back off: {gaps:?}");
 	assert!(
-		gaps.iter().all(|gap| *gap < backoff.max + Duration::from_millis(200)),
+		gaps.iter().all(|gap| *gap < longest + Duration::from_millis(200)),
 		"backoff is bounded: {gaps:?}"
 	);
 	// The stream stays open while signaling is retried.
 	assert!(next_within(&mut subscription, Duration::from_millis(50)).is_none());
 
-	host.close_media();
-	std::thread::sleep(backoff.max * 2);
+	host.connection.close_media();
+	std::thread::sleep(longest * 2);
 	let after_close = attempts.lock().unwrap().len();
-	std::thread::sleep(backoff.max * 3);
+	std::thread::sleep(longest * 3);
 	assert_eq!(
 		attempts.lock().unwrap().len(),
 		after_close,
@@ -374,7 +438,7 @@ fn an_operation_waits_for_signaling_instead_of_failing_at_once() {
 	);
 	let host = Arc::new(host(
 		released(release.clone(), attempts.clone(), advertisement(1, 11), bound),
-		Backoff { min: Duration::from_millis(10), max: Duration::from_millis(40) },
+		Backoff::new(Duration::from_millis(10), Duration::from_millis(40)),
 	));
 	let mut subscription = subscribe(&host);
 	assert!(matches!(
@@ -387,7 +451,7 @@ fn an_operation_waits_for_signaling_instead_of_failing_at_once() {
 		futures::executor::block_on(creating.create_session(
 			&CallContext::default(),
 			wire::HostMediaCreateSessionRequest::V1(v::HostMediaCreateSessionRequest {
-				operation_id: [9; 32],
+				operation_id: v::MediaOperationId([9; 32]),
 				tracks: state::off_tracks(),
 			}),
 		))
@@ -398,7 +462,7 @@ fn an_operation_waits_for_signaling_instead_of_failing_at_once() {
 	let result = create.join().unwrap();
 	assert!(started.elapsed() < OPERATION_TIMEOUT, "creation proceeds once signaling binds");
 	assert!(matches!(result, Ok(wire::HostMediaCreateSessionResponse::V1(_))), "{result:?}");
-	host.close_media();
+	host.connection.close_media();
 }
 
 #[test]
@@ -422,25 +486,20 @@ fn a_waiter_parked_during_an_attempt_skips_the_next_backoff() {
 			.boxed()
 		})
 	};
-	let host = Arc::new(host(
-		connect,
-		Backoff { min: Duration::from_secs(4), max: Duration::from_secs(4) },
-	));
+	let host =
+		Arc::new(host(connect, Backoff::new(Duration::from_secs(4), Duration::from_secs(4))));
 	let mut subscription = subscribe(&host);
 	assert!(matches!(
 		event(next_within(&mut subscription, Duration::from_secs(1))),
 		v::MediaEvent::Snapshot { .. }
 	));
-	wait_until(
-		|| attempts.load(Ordering::SeqCst) == 1,
-		"the first signaling attempt is in flight",
-	);
+	wait_until(|| attempts.load(Ordering::SeqCst) == 1, "the first signaling attempt is in flight");
 	let creating = host.clone();
 	let create = std::thread::spawn(move || {
 		futures::executor::block_on(creating.create_session(
 			&CallContext::default(),
 			wire::HostMediaCreateSessionRequest::V1(v::HostMediaCreateSessionRequest {
-				operation_id: [9; 32],
+				operation_id: v::MediaOperationId([9; 32]),
 				tracks: state::off_tracks(),
 			}),
 		))
@@ -458,15 +517,13 @@ fn a_waiter_parked_during_an_attempt_skips_the_next_backoff() {
 		failed_at.elapsed()
 	);
 	assert_eq!(attempts.load(Ordering::SeqCst), 2);
-	host.close_media();
+	host.connection.close_media();
 }
 
 #[test]
 fn surfaces_accept_admitted_participants_before_their_peer_starts() {
-	let host = host(
-		signaling_ready(),
-		Backoff { min: Duration::from_millis(10), max: Duration::from_millis(40) },
-	);
+	let host =
+		host(signaling_ready(), Backoff::new(Duration::from_millis(10), Duration::from_millis(40)));
 	let mut subscription = subscribe(&host);
 	assert!(matches!(
 		event(next_within(&mut subscription, Duration::from_secs(1))),
@@ -475,12 +532,12 @@ fn surfaces_accept_admitted_participants_before_their_peer_starts() {
 	let created = futures::executor::block_on(host.create_session(
 		&CallContext::default(),
 		wire::HostMediaCreateSessionRequest::V1(v::HostMediaCreateSessionRequest {
-			operation_id: [9; 32],
+			operation_id: v::MediaOperationId([9; 32]),
 			tracks: state::off_tracks(),
 		}),
 	));
 	assert!(created.is_ok(), "{created:?}");
-	let admitted = [12; 32];
+	let admitted = v::MediaParticipantId([12; 32]);
 	let session_id = {
 		let mut state = host.connection.media.get().unwrap().lock();
 		state.viewport = Some(v::MediaViewport {
@@ -494,9 +551,7 @@ fn surfaces_accept_admitted_participants_before_their_peer_starts() {
 		let peer = v::MediaPeer {
 			network: v::MediaNetwork { genesis_hash: NETWORK },
 			product_id: PRODUCT.into(),
-			account: v::MediaAccount::Sr25519(
-				advertisement(2, 21).advertisement().fields.account,
-			),
+			account: v::MediaAccount::Sr25519(advertisement(2, 21).advertisement().fields.account),
 		};
 		// Visible to the product while the call handshake has not yet
 		// asked the backend to create this participant's peer.
@@ -545,7 +600,7 @@ fn surfaces_accept_admitted_participants_before_their_peer_starts() {
 		),
 		"{accepted:?}"
 	);
-	let unknown = place(2, [13; 32]);
+	let unknown = place(2, v::MediaParticipantId([13; 32]));
 	assert!(
 		matches!(
 			unknown,
@@ -555,7 +610,7 @@ fn surfaces_accept_admitted_participants_before_their_peer_starts() {
 		),
 		"{unknown:?}"
 	);
-	host.close_media();
+	host.connection.close_media();
 }
 
 /// A paired host whose calls run over `endpoint`, with calling granted.
@@ -578,13 +633,11 @@ fn host_over(
 		};
 		async { Ok(link) }.boxed()
 	});
-	start_with_signaling(&host, connect, Backoff::DEFAULT);
-	futures::executor::block_on(
-		host.connection.set_permission_authorization_status(
-			request.clone(),
-			PermissionAuthorizationStatus::Authorized,
-		),
-	)
+	start_with_signaling(&host, connect, SIGNALING_BACKOFF);
+	futures::executor::block_on(host.connection.set_permission_authorization_status(
+		request.clone(),
+		PermissionAuthorizationStatus::Authorized,
+	))
 	.unwrap();
 	(host, request)
 }
@@ -608,7 +661,7 @@ fn only_an_explicit_request_asks_the_wallet_for_capacity() {
 
 	assert!(prepared.is_ok(), "{prepared:?}");
 	assert_eq!((after_refresh, registered()), (0, 6));
-	host.close_media();
+	host.connection.close_media();
 }
 
 /// An invitation lapses long before a wallet could answer.
@@ -625,7 +678,7 @@ fn answering_without_capacity_fails_at_once_and_asks_for_none() {
 	let remote = advertisement(2, 21);
 	let now = current_unix_secs();
 	let mut caller = group::GroupEngine::new(remote.clone());
-	caller.create_session([10; 32]).unwrap();
+	caller.create_session(v::MediaSessionId([10; 32])).unwrap();
 	let callee = v::MediaPeer {
 		network: v::MediaNetwork { genesis_hash: NETWORK },
 		product_id: PRODUCT.into(),
@@ -636,7 +689,14 @@ fn answering_without_capacity_fails_at_once_and_asks_for_none() {
 		"signaling binds",
 	);
 	for action in caller
-		.invite([10; 32], [11; 32], callee, vec![local], &state::off_tracks(), now)
+		.invite(
+			v::MediaSessionId([10; 32]),
+			v::MediaParticipantId([11; 32]),
+			callee,
+			vec![local],
+			&state::off_tracks(),
+			now,
+		)
 		.unwrap()
 	{
 		if let GroupAction::Send { payload, .. } = action {
@@ -664,7 +724,7 @@ fn answering_without_capacity_fails_at_once_and_asks_for_none() {
 		wire::HostMediaRespondIncomingRequest::V1(v::HostMediaRespondIncomingRequest {
 			incoming_id,
 			decision: v::MediaIncomingDecision::AcceptNew {
-				operation_id: [99; 32],
+				operation_id: v::MediaOperationId([99; 32]),
 				tracks: state::off_tracks(),
 			},
 		}),
@@ -681,7 +741,7 @@ fn answering_without_capacity_fails_at_once_and_asks_for_none() {
 	);
 	assert!(started.elapsed() < Duration::from_secs(2));
 	assert_eq!(*endpoint.registrations.lock().unwrap(), 0);
-	host.close_media();
+	host.connection.close_media();
 }
 
 #[test]
@@ -694,14 +754,14 @@ fn placing_a_call_gets_its_capacity_first() {
 	let created = futures::executor::block_on(host.create_session(
 		&CallContext::default(),
 		wire::HostMediaCreateSessionRequest::V1(v::HostMediaCreateSessionRequest {
-			operation_id: [9; 32],
+			operation_id: v::MediaOperationId([9; 32]),
 			tracks: state::off_tracks(),
 		}),
 	));
 
 	assert!(created.is_ok(), "{created:?}");
 	assert_eq!(*endpoint.registrations.lock().unwrap(), 6);
-	host.close_media();
+	host.connection.close_media();
 }
 
 #[test]
@@ -714,7 +774,7 @@ fn a_refused_wallet_review_places_no_call() {
 	let created = futures::executor::block_on(host.create_session(
 		&CallContext::default(),
 		wire::HostMediaCreateSessionRequest::V1(v::HostMediaCreateSessionRequest {
-			operation_id: [9; 32],
+			operation_id: v::MediaOperationId([9; 32]),
 			tracks: state::off_tracks(),
 		}),
 	));
@@ -730,7 +790,7 @@ fn a_refused_wallet_review_places_no_call() {
 			.values()
 			.all(|session| !session.live())
 	);
-	host.close_media();
+	host.connection.close_media();
 }
 
 #[test]
@@ -765,5 +825,221 @@ fn requesting_the_calling_permission_gets_a_paired_product_its_capacity() {
 
 	assert!(response.granted);
 	assert_eq!(*endpoint.registrations.lock().unwrap(), 6);
-	host.close_media();
+	host.connection.close_media();
+}
+
+/// A call `caller` places to `callee`, over one Statement Store.
+struct PlacedCall {
+	host: ProductRuntimeHost<RemoteAccountHolder>,
+	request: PermissionAuthorizationRequest,
+	caller: Endpoint,
+	callee: Endpoint,
+	callee_group: group::GroupEngine,
+	store: Arc<Mutex<Vec<Vec<u8>>>>,
+	incoming_id: v::MediaIncomingId,
+	_subscription: Subscription<
+		wire::HostMediaSessionSubscribeItem,
+		CallError<wire::HostMediaSessionSubscribeError>,
+	>,
+}
+
+impl PlacedCall {
+	fn ringing() -> Self {
+		let store = Arc::default();
+		let (config, _) = runtime_config(PRODUCT);
+		let endpoint = |seed: u8| {
+			let account = MiniSecretKey::from_bytes(&[seed; 32])
+				.unwrap()
+				.expand_to_keypair(ExpansionMode::Ed25519);
+			let people = config.stack.chains().people;
+			futures::executor::block_on(Endpoint::published_by(
+				&account,
+				people,
+				seed,
+				Wallet::SignsPackets,
+				&store,
+			))
+		};
+		let (caller, callee) = (endpoint(1), endpoint(2));
+		let (host, request) = host_over(&caller);
+		let subscription = subscribe(&host);
+		let cx = CallContext::default();
+		let wire::HostMediaCreateSessionResponse::V1(created) =
+			futures::executor::block_on(host.create_session(
+				&cx,
+				wire::HostMediaCreateSessionRequest::V1(v::HostMediaCreateSessionRequest {
+					operation_id: v::MediaOperationId([9; 32]),
+					tracks: state::off_tracks(),
+				}),
+			))
+			.unwrap();
+		let identity = callee.identity();
+		futures::executor::block_on(host.add_participant(
+			&cx,
+			wire::HostMediaAddParticipantRequest::V1(v::HostMediaAddParticipantRequest {
+				operation_id: v::MediaOperationId([8; 32]),
+				session_id: created.session.session_id,
+				peer: v::MediaPeer {
+					network: v::MediaNetwork { genesis_hash: identity.network },
+					product_id: identity.product_id,
+					account: v::MediaAccount::Sr25519(identity.account),
+				},
+			}),
+		))
+		.unwrap();
+		let callee_group = group::GroupEngine::new(callee.signaling.advertisement().unwrap());
+		let mut call = Self {
+			host,
+			request,
+			caller,
+			callee,
+			callee_group,
+			store,
+			incoming_id: v::MediaIncomingId([0; 32]),
+			_subscription: subscription,
+		};
+		call.incoming_id = call.callee_hears(|action| match action {
+			GroupAction::Incoming(offer) => Some(offer.incoming_id),
+			_ => None,
+		});
+		call
+	}
+
+	/// What `wanted` picks from the actions the callee takes on its messages.
+	fn callee_hears<T>(&mut self, wanted: impl Fn(&GroupAction) -> Option<T>) -> T {
+		let mut heard = None;
+		wait_until(
+			|| {
+				for message in self.callee.receive(&self.store) {
+					let actions = self.callee_group.receive(message, current_unix_secs());
+					heard = heard.take().or_else(|| actions.iter().find_map(&wanted));
+				}
+				heard.is_some()
+			},
+			"the callee hears from the caller",
+		);
+		heard.unwrap()
+	}
+
+	fn answer(&mut self) {
+		let now = current_unix_secs();
+		let accepted = self
+			.callee_group
+			.accept(
+				self.incoming_id,
+				v::MediaSessionId([20; 32]),
+				v::MediaParticipantId([21; 32]),
+				&state::off_tracks(),
+				now,
+			)
+			.unwrap();
+		for action in accepted {
+			if let GroupAction::Send { payload, .. } = action {
+				self.caller
+					.signaling
+					.deliver_for_test(AuthenticatedMediaMessage {
+						sender: self.callee.signaling.advertisement().unwrap(),
+						expires_at: now + 60,
+						plaintext: payload,
+					})
+					.unwrap();
+			}
+		}
+		self.callee_hears(|action| matches!(action, GroupAction::StartPeer { .. }).then_some(()));
+	}
+
+	fn session(&self) -> v::MediaSessionSnapshot {
+		self.host
+			.connection
+			.media
+			.get()
+			.unwrap()
+			.lock()
+			.sessions
+			.values()
+			.next()
+			.unwrap()
+			.current()
+	}
+}
+
+#[test]
+fn closing_the_product_stops_the_callee_ringing() {
+	let mut call = PlacedCall::ringing();
+
+	call.host.connection.close_media();
+
+	let resolution = call.callee_hears(|action| match action {
+		GroupAction::Resolved { resolution, .. } => Some(*resolution),
+		_ => None,
+	});
+	assert_eq!(resolution, v::MediaIncomingResolution::Cancelled);
+	wait_until(|| call.caller.signaling.now().is_err(), "the endpoint closes after its calls");
+}
+
+/// Renegotiation, as for a camera turned on, cannot reach the peer until the
+/// wallet renews the certificate. The media already flowing does not need it.
+#[test]
+fn a_running_call_outlives_an_expired_certificate() {
+	use crate::platform::{MediaBackendPeerState, MediaDescription, MediaDescriptionKind};
+	let mut call = PlacedCall::ringing();
+	call.answer();
+	let service = call.host.connection.media.get().unwrap().clone();
+	let session = call.session();
+	let (session_id, participant_id) = (session.session_id, session.participants[0].participant_id);
+	service.backend_event(MediaBackendEvent::PeerStateChanged {
+		session_id,
+		participant_id,
+		state: MediaBackendPeerState::Connected,
+	});
+
+	call.caller.age(600);
+	service.backend_event(MediaBackendEvent::Description {
+		session_id,
+		participant_id,
+		description: MediaDescription { kind: MediaDescriptionKind::Offer, sdp: "v=0".into() },
+	});
+	wait_until(|| service.lock().signal_workers == 0, "the description is given up");
+
+	assert_eq!(call.session().state, v::MediaSessionState::Connected);
+	call.host.connection.close_media();
+}
+
+#[test]
+fn denying_the_calling_permission_ends_the_running_call() {
+	let call = PlacedCall::ringing();
+
+	futures::executor::block_on(call.host.connection.set_permission_authorization_status(
+		call.request.clone(),
+		PermissionAuthorizationStatus::Denied,
+	))
+	.unwrap();
+
+	assert_eq!(call.session().outcome, Some(v::MediaCallOutcome::PermissionRevoked));
+	call.host.connection.close_media();
+}
+
+#[test]
+fn a_host_without_a_media_backend_answers_unsupported() {
+	let (config, _) = runtime_config(PRODUCT);
+	let services = RuntimeServices::new(
+		stub_platform(),
+		config.host.host_info.clone(),
+		config.stack.clone(),
+		Spawner::for_test(),
+	);
+	let pairing = PairingHost::new(services.clone(), config);
+	let host = ProductRuntimeHost::from_services(
+		services.clone(),
+		ConnectionAdapters::from_services(&services),
+		pairing.accounts().clone(),
+		pairing.session().clone(),
+		ProductContext::new(crate::ProductId::for_test(PRODUCT)),
+	);
+
+	let capabilities = futures::executor::block_on(
+		host.get_capabilities(&CallContext::default(), wire::HostMediaGetCapabilitiesRequest::V1),
+	);
+
+	assert!(matches!(capabilities, Err(CallError::Unsupported)), "{capabilities:?}");
 }

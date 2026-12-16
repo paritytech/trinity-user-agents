@@ -44,6 +44,32 @@ pub struct PlatformTrait {
 	pub methods: Vec<PlatformMethod>,
 }
 
+/// How much of a host's failure the core gets to read.
+pub enum ErrorDetail {
+	/// The host's own error text.
+	Forwarded,
+	/// One fixed text, since the host's could carry private call data.
+	Redacted,
+}
+
+impl PlatformTrait {
+	/// Whether this is the host's capture and call backend.
+	fn is_media_backend(&self) -> bool {
+		self.name == "MediaPlatform"
+	}
+
+	/// How much of a failure of this trait's callbacks reaches the core.
+	pub fn error_detail(&self) -> ErrorDetail {
+		if self.is_media_backend() { ErrorDetail::Redacted } else { ErrorDetail::Forwarded }
+	}
+
+	/// Whether a host that leaves out one callback of this optional trait has
+	/// none of it.
+	pub fn needs_every_callback(&self) -> bool {
+		self.is_media_backend()
+	}
+}
+
 /// A trait method on a capability trait.
 #[derive(Debug, PartialEq, Eq)]
 pub struct PlatformMethod {

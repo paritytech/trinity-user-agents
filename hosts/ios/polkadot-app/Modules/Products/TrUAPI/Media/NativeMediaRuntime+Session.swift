@@ -5,13 +5,38 @@ import TrUAPIHost
 import WebRTC
 
 extension NativeMediaRuntime {
+    func queueCreatePeer(sessionId: Data, participantId: Data, offerer: Bool) async throws -> MediaBackendResponse {
+        try requireSession(sessionId)
+        guard peerGenerations[participantId] == nil else { throw NativeMediaFailure.domain(.invalidState) }
+        // Register before enqueueing so removing the participant fences queued work too.
+        let generation = UUID()
+        peerGenerations[participantId] = generation
+        do {
+            let rtcConfiguration = try await configuration.makeConnectionConfiguration()
+            return try await senderMutations.run {
+                try await self.createPeer(
+                    sessionId: sessionId,
+                    participantId: participantId,
+                    offerer: offerer,
+                    generation: generation,
+                    configuration: rtcConfiguration
+                )
+            }
+        } catch {
+            if peerGenerations[participantId] == generation { peerGenerations.removeValue(forKey: participantId) }
+            throw error
+        }
+    }
+
     func createPeer(
         sessionId: Data,
         participantId: Data,
         offerer: Bool,
+        generation: UUID,
         configuration: RTCConfiguration
     ) async throws -> MediaBackendResponse {
         try requireSession(sessionId)
+        guard peerGenerations[participantId] == generation else { throw NativeMediaFailure.cancelled }
         guard capture != nil, peers[participantId] == nil, peers.count < 5 else {
             throw NativeMediaFailure.domain(.invalidState)
         }
@@ -22,13 +47,12 @@ extension NativeMediaRuntime {
                 delegate: nil
             )
         }) else { throw NativeMediaFailure.domain(.deviceUnavailable) }
-        let generation = UUID()
-        peerGenerations[participantId] = generation
         let peer = NativeMediaPeer(
             connection: connection,
             sessionId: sessionId,
             participantId: participantId,
             offerer: offerer,
+            logger: logger,
             emit: { [weak self] event in
                 Task { @MainActor in
                     guard let self, self.sessionId == sessionId,
@@ -115,7 +139,7 @@ extension NativeMediaRuntime {
         operation.preparing = true
         pending[operationId] = operation
         do {
-            return try await senderMutations.run { @MainActor in
+            try await senderMutations.run { @MainActor in
                 guard !self.closed, !operation.cancelled, self.pending[operationId] === operation else {
                     throw NativeMediaFailure.cancelled
                 }
@@ -125,13 +149,16 @@ extension NativeMediaRuntime {
                     }
                     Self.captureOwner = self.owner
                     self.sessionId = sessionId
+                    self.audioInterrupted = false
                 } else {
                     try self.requireSession(sessionId)
                     guard revision > self.intentRevision else { throw NativeMediaFailure.domain(.invalidState) }
                 }
-                try await self.prepare(operation: operation, operationId: operationId, tracks: tracks)
-                return .done
             }
+            try await preparations.run {
+                try await self.prepare(operation: operation, operationId: operationId, tracks: tracks)
+            }
+            return .done
         } catch {
             if pending[operationId] === operation { pending.removeValue(forKey: operationId) }
             if opening, capture == nil, self.sessionId == sessionId { await closeSession() }
@@ -213,15 +240,13 @@ extension NativeMediaRuntime {
     }
 
     func requireCaptureAccess(for media: AVMediaType, operation: Pending, operationId: Data) async throws {
-        if AVCaptureDevice.authorizationStatus(for: media) == .notDetermined {
-            _ = await AVCaptureDevice.requestAccess(for: media)
-            try check(operation, operationId)
-        }
-        guard AVCaptureDevice.authorizationStatus(for: media) == .authorized else { throw NativeMediaFailure.denied }
+        let authorized = await authorizeCapture(media)
+        try check(operation, operationId)
+        guard authorized else { throw NativeMediaFailure.denied }
     }
 
     func check(_ operation: Pending, _ id: Data) throws {
-        guard !closed, !operation.cancelled, !Task.isCancelled,
+        guard !closed, !operation.cancelled,
               pending[id] === operation, sessionId == operation.sessionId else { throw NativeMediaFailure.cancelled }
     }
 
@@ -232,10 +257,11 @@ extension NativeMediaRuntime {
         committing = true
         defer { committing = false }
         let old = capture
+        let oldCameraKind = old?.camera?.kind
         do {
             audioDevice.setActive(false)
             try acquireAudio(for: prepared)
-            _ = factory
+            try holdAudioDevice()
             try audioDevice.configure(microphone: prepared.microphone != nil, active: false)
             try await presentation.beginSystemCall()
             try check(operation, operationId)
@@ -244,6 +270,10 @@ extension NativeMediaRuntime {
             old?.setEnabled(false); prepared.setEnabled(false)
             for peer in peers.values {
                 try await peer.replace(tracks: prepared.tracks)
+                try check(operation, operationId)
+            }
+            if let camera = prepared.camera, camera === old?.camera, let preference = prepared.intent.cameraPreference {
+                try await camera.select(preference)
                 try check(operation, operationId)
             }
             try audioDevice.configure(microphone: prepared.microphone != nil, active: !audioInterrupted)
@@ -258,6 +288,7 @@ extension NativeMediaRuntime {
             renegotiatePeers(sessionId: operation.sessionId)
             return .localState(state: state)
         } catch {
+            if let oldCameraKind { try? await old?.camera?.select(oldCameraKind) }
             if sessionId == operation.sessionId, !closed {
                 await restore(old, replacing: prepared)
             } else {
@@ -266,6 +297,18 @@ extension NativeMediaRuntime {
             pending.removeValue(forKey: operationId)
             throw error
         }
+    }
+
+    func holdAudioDevice() throws {
+        guard audioHold == nil else { return }
+        let configuration = RTCConfiguration()
+        configuration.sdpSemantics = .unifiedPlan
+        audioHold = factory.peerConnection(
+            with: configuration,
+            constraints: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil),
+            delegate: nil
+        )
+        guard audioHold != nil else { throw NativeMediaFailure.domain(.deviceUnavailable) }
     }
 
     func acquireAudio(for capture: NativeMediaCapture) throws {
@@ -334,6 +377,7 @@ extension NativeMediaRuntime {
         if capture == nil, sessionId == nil || operation?.sessionId == sessionId {
             presentation.close(); sessionId = nil
             audioDevice.stop()
+            audioHold?.close(); audioHold = nil
             CallAudioSessionManager.shared.releaseMedia(owner: owner)
             if Self.captureOwner == owner { Self.captureOwner = nil }
         }
@@ -435,6 +479,7 @@ extension NativeMediaRuntime {
         surfaces.removeAll(); remotePictures.removeAll(); compositor.resetSession()
         presentation.close()
         observation?.cancel(); observation = nil; lastState = nil
+        audioHold?.close(); audioHold = nil
         CallAudioSessionManager.shared.releaseMedia(owner: owner)
         if Self.captureOwner == owner { Self.captureOwner = nil }
         return peers

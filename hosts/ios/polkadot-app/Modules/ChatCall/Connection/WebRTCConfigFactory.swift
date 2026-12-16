@@ -11,17 +11,20 @@ final class WebRTCConfigFactory: WebRTCConfigMaking {
     private let turnService: TURNCredentialsProviding
     private let iceCandidatePoolSize: Int32
     private let allowsDirectFallback: Bool
+    private let fallbackStunUrls: [String]
     private let clock: any Clock<Duration>
 
     init(
         turnService: TURNCredentialsProviding,
         iceCandidatePoolSize: Int32 = 8,
         allowsDirectFallback: Bool = false,
+        fallbackStunUrls: [String] = [],
         clock: any Clock<Duration> = ContinuousClock()
     ) {
         self.turnService = turnService
         self.iceCandidatePoolSize = iceCandidatePoolSize
         self.allowsDirectFallback = allowsDirectFallback
+        self.fallbackStunUrls = fallbackStunUrls
         self.clock = clock
     }
 
@@ -43,6 +46,9 @@ final class WebRTCConfigFactory: WebRTCConfigMaking {
 
         let configuration = RTCConfiguration()
         configuration.iceServers = credentials.map { makeIceServers(from: $0) } ?? []
+        if configuration.iceServers.isEmpty, !fallbackStunUrls.isEmpty {
+            configuration.iceServers = [RTCIceServer(urlStrings: fallbackStunUrls)]
+        }
         configuration.sdpSemantics = .unifiedPlan
         if allowsDirectFallback {
             configuration.bundlePolicy = .maxBundle

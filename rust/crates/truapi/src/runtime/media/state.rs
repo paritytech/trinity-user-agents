@@ -3,87 +3,86 @@
 use super::{
 	super::{authority::AuthoritySession, media_signaling::MediaSignaling},
 	Instant,
+	backend::PendingSignal,
 	group::GroupEngine,
 };
 use crate::{
 	host_logic::media_protocol::MediaIdentity,
-	platform::{MediaDescription, MediaIceCandidate},
+	platform::{MediaDescription, MediaIceCandidate, MediaRevokedPermission},
+	terminating_queue::{QueueStream, TerminatingQueue},
 };
+use core::time::Duration;
 use futures::{
-	FutureExt, Stream,
+	FutureExt,
 	channel::oneshot,
 	future::{BoxFuture, Shared},
 };
 use parity_scale_codec::Encode;
 use rand_core::{OsRng, RngCore};
 use std::{
-	collections::{BTreeMap, VecDeque},
-	pin::Pin,
-	sync::{Arc, Mutex, Weak},
-	task::{Context, Poll, Waker},
-	time::Duration,
+	collections::{BTreeMap, BTreeSet, VecDeque},
+	sync::{Arc, Weak},
 };
-use truapi::{CallError, CancellationToken, latest::*};
+use truapi::{
+	CallError, CancellationToken,
+	latest::{
+		HostMediaAddParticipantRequest, HostMediaCreateSessionRequest, HostMediaError,
+		HostMediaSetLocalTracksRequest, HostMediaSetSurfacesRequest, HostMediaSetSurfacesResponse,
+		MediaCallOutcome, MediaCapabilities, MediaEvent, MediaIncomingId, MediaIncomingOffer,
+		MediaIncomingResolution, MediaIncomingResponse, MediaLocalState, MediaLocalTracks,
+		MediaOperationFailure, MediaOperationId, MediaOperationKind, MediaOperationResult,
+		MediaOperationSnapshot, MediaOperationState, MediaParticipantId, MediaParticipantSnapshot,
+		MediaParticipantState, MediaPeer, MediaRemoteState, MediaResource, MediaSessionId,
+		MediaSessionSnapshot, MediaSessionState, MediaTrackState, MediaViewport,
+	},
+};
 
 pub type Error = CallError<HostMediaError>;
 pub type Result<T, E = Error> = std::result::Result<T, E>;
-pub const SESSION_BUDGET: usize = 256;
-pub const PARTICIPANT_BUDGET: usize = 2048;
-pub const INCOMING_BUDGET: usize = 4096;
-pub const OPERATION_BUDGET: usize = 8192;
-pub const INCOMING_LIMIT: usize = 32;
-pub const LISTENER_LIMIT: usize = 8;
-pub const EVENT_LIMIT: usize = 128;
+/// Most sessions one runtime remembers, ended ones included.
+pub const SESSION_BUDGET: u16 = 256;
+/// Most participants one runtime remembers, those who left included.
+pub const PARTICIPANT_BUDGET: u16 = 2048;
+/// Most incoming offers one runtime remembers, finished ones included.
+pub const INCOMING_BUDGET: u16 = 4096;
+/// Most operations one runtime remembers, finished ones included.
+pub const OPERATION_BUDGET: u16 = 8192;
+/// Most offers that can ring at once.
+pub const INCOMING_LIMIT: u16 = 32;
+/// Most event subscriptions a product can hold at once.
+pub const LISTENER_LIMIT: u16 = 8;
+/// Most events that can wait for one subscription.
+pub const EVENT_LIMIT: u16 = 128;
+/// Bytes of descriptions and candidates that can wait for one peer.
+pub const MAX_PEER_BYTES: usize = 256 * 1024;
+/// Bytes of descriptions and candidates that can wait across all peers.
+pub const MAX_BYTES: usize = 1024 * 1024;
+/// Bytes of one session description.
+pub const MAX_DESCRIPTION: usize = 64 * 1024;
+/// Bytes of one ICE candidate.
+pub const MAX_CANDIDATE: usize = 4096;
+/// Bytes of the media line ID of a candidate.
+pub const MAX_MID: usize = 256;
+/// How long an offer rings.
+pub const INCOMING_LIFETIME: Duration = Duration::from_secs(60);
 pub const OPERATION_TIMEOUT: Duration = Duration::from_secs(5);
 pub const CONSENT_TIMEOUT: Duration = Duration::from_secs(60);
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Outstanding messages, not a lifetime ICE-candidate quota. Allow 64
-/// candidates plus two description/control messages per peer, and four such
-/// bursts across each runtime queue. Byte limits remain independent:
-/// 256 KiB per peer and 1 MiB per queue, with existing per-message limits.
+/// Most messages that can wait for one peer: 64 ICE candidates, about twice a
+/// measured burst, and two description or control messages. Draining makes
+/// room again, so this is not a lifetime quota.
 ///
-/// Standalone Chromium qualification with three transceivers, STUN and coturn
-/// measured complete gathering at 90 candidates before max-bundle
-/// (54 host, 12 srflx, 24 relay), and 30 after (18 host, 4 srflx, 8 relay),
-/// with no errors. The 64-candidate allowance gives about twice that measured
-/// bundled burst's headroom. Synthetic coverage uses eight networks and eight
-/// routes on one bundled transport, not three unbundled transports.
-///
-/// This is not a universal WebRTC maximum or mobile qualification. WebRTC caps
-/// IPv6 networks at 5 by default, not IPv4 networks; it allocates per network
-/// and TURN endpoint and regathers after network changes:
-/// <https://github.com/webrtc-mirror/webrtc/blob/3710345e71ad3a7c1f4ed4efef152fd4fc24869a/p2p/base/port_allocator.h>
-/// <https://github.com/webrtc-mirror/webrtc/blob/3710345e71ad3a7c1f4ed4efef152fd4fc24869a/p2p/client/basic_port_allocator.cc>
-/// These are backpressure limits: draining releases capacity, while a
-/// stalled/flooded peer still fails closed. Embedded SDP candidates consume
-/// description bytes, not additional queued messages. Never coalesce distinct
-/// candidates by interface or type: that can discard the only working route.
+/// A peer over the limit fails. Dropping a candidate instead could discard its
+/// only working route.
 pub const MEDIA_PEER_MESSAGE_LIMIT: usize = 64 + 2;
+/// Most messages that can wait in one runtime queue, for all peers together.
 pub const MEDIA_MESSAGE_LIMIT: usize = 4 * MEDIA_PEER_MESSAGE_LIMIT;
 
-#[cfg(test)]
-pub fn multi_interface_candidates(
-	generation: u16,
-) -> impl Iterator<Item = MediaIceCandidate> {
-	// Synthetic bundled burst with multiple interfaces, not device telemetry.
-	(0..8u16).flat_map(move |network| (0..8u16).map(move |route| {
-        let address = if network < 3 { format!("192.0.2.{}", network + 1) }
-            else { format!("2001:db8::{network}") };
-        let (protocol, kind, extension) = match route {
-            0 => ("udp", "host", ""),
-            1 => ("tcp", "host", " tcptype passive"),
-            2..=3 => ("udp", "srflx", " raddr 0.0.0.0 rport 0"),
-            _ => ("udp", "relay", " raddr 0.0.0.0 rport 0"),
-        };
-        MediaIceCandidate {
-            candidate: format!("candidate:{network}{route} 1 {protocol} 2122260223 {address} {} typ {kind}{extension} generation {generation}",
-                49152 + generation * 64 + network * 8 + route),
-            mid: Some("0".into()), mline_index: Some(0),
-        }
-    }))
+/// `duration` as the milliseconds a product reads.
+pub fn millis(duration: Duration) -> u32 {
+	u32::try_from(duration.as_millis()).unwrap_or(u32::MAX)
 }
-
 pub fn domain(error: HostMediaError) -> Error {
 	CallError::Domain(error)
 }
@@ -485,7 +484,7 @@ impl Incoming {
 		}
 		let mut offer = self.offer.clone();
 		offer.remaining_ms =
-			self.deadline.saturating_duration_since(now).as_millis().min(60_000) as u32;
+			millis(self.deadline.saturating_duration_since(now).min(INCOMING_LIFETIME));
 		Some(offer)
 	}
 }
@@ -494,13 +493,18 @@ pub struct Binding {
 	pub session: AuthoritySession,
 	pub identity: MediaIdentity,
 }
+/// One subscription of the product to its media events.
+pub type Listener = TerminatingQueue<MediaEvent, Error>;
+
 pub struct State {
 	pub capabilities: Option<MediaCapabilities>,
 	pub backend_started: bool,
 	pub fatal: bool,
 	pub closed: bool,
 	pub epoch: u64,
-	pub permission_writes: usize,
+	/// Withdrawals the host reported that are not stored yet. Nothing new
+	/// starts while one is pending.
+	pub permission_writes: BTreeSet<MediaRevokedPermission>,
 	pub binding: Option<Binding>,
 	pub signaling: Option<Arc<MediaSignaling>>,
 	/// The background connector owns every signaling start for this runtime.
@@ -513,7 +517,7 @@ pub struct State {
 	/// Operations waiting, within their own deadline, for signaling to bind.
 	pub ready_waiters: Vec<oneshot::Sender<()>>,
 	pub group: Option<GroupEngine>,
-	pub pending_signals: VecDeque<super::backend::PendingSignal>,
+	pub pending_signals: VecDeque<PendingSignal>,
 	pub pending_signal_bytes: usize,
 	pub signal_workers: usize,
 	pub sessions: BTreeMap<MediaSessionId, Session>,
@@ -533,7 +537,7 @@ impl State {
 			fatal: false,
 			closed: false,
 			epoch: 0,
-			permission_writes: 0,
+			permission_writes: BTreeSet::new(),
 			pending_signals: VecDeque::new(),
 			pending_signal_bytes: 0,
 			signal_workers: 0,
@@ -573,7 +577,7 @@ impl State {
 	}
 	pub fn prune_listeners(&mut self) {
 		self.listeners
-			.retain(|weak| weak.upgrade().is_some_and(|listener| listener.eligible()));
+			.retain(|weak| weak.upgrade().is_some_and(|listener| !listener.is_closed()));
 	}
 	pub fn require_listener(&mut self) -> Result<()> {
 		self.prune_listeners();
@@ -583,10 +587,10 @@ impl State {
 			Ok(())
 		}
 	}
-	pub fn subscribe(&mut self) -> Result<ListenerStream> {
+	pub fn subscribe(&mut self) -> Result<QueueStream<MediaEvent, Error>> {
 		self.ensure_open()?;
 		self.prune_listeners();
-		if self.listeners.len() >= LISTENER_LIMIT {
+		if self.listeners.len() >= usize::from(LISTENER_LIMIT) {
 			return Err(exhausted(MediaResource::Subscriptions));
 		}
 		let now = Instant::now();
@@ -606,16 +610,13 @@ impl State {
 				.collect(),
 			viewport: self.viewport.clone(),
 		};
-		let listener = Arc::new(Listener {
-			state: Mutex::new(ListenerState {
-				queue: VecDeque::from([snapshot]),
-				error: None,
-				closed: false,
-				waker: None,
-			}),
-		});
+		let listener = Arc::new(Listener::new(
+			usize::from(EVENT_LIMIT),
+			domain(HostMediaError::EventOverflow),
+		));
+		listener.push(snapshot).map_err(|_| host_failure())?;
 		self.listeners.push(Arc::downgrade(&listener));
-		Ok(ListenerStream(listener))
+		Ok(listener.read(|| ()))
 	}
 	pub fn emit(&mut self, make: impl FnOnce(u64) -> MediaEvent) {
 		let Some(sequence) = self.sequence.checked_add(1) else {
@@ -626,7 +627,7 @@ impl State {
 		self.sequence = sequence;
 		let event = make(sequence);
 		self.listeners.retain(|weak| match weak.upgrade() {
-			Some(listener) => listener.push(event.clone()),
+			Some(listener) => listener.push(event.clone()).is_ok(),
 			None => false,
 		});
 	}
@@ -650,7 +651,7 @@ impl State {
 	}
 	pub fn close_listeners(&mut self, error: Error) {
 		for listener in self.listeners.drain(..).filter_map(|weak| weak.upgrade()) {
-			listener.close(error.clone());
+			listener.fail(error.clone());
 		}
 	}
 	pub fn finish_listeners(&mut self) {
@@ -679,97 +680,46 @@ impl State {
 			result: resolution,
 		});
 	}
+	/// Whether one more offer can be kept, forgetting the one that stopped
+	/// ringing longest ago when full.
+	pub fn has_incoming_room(&mut self) -> bool {
+		if self.incoming.len() < usize::from(INCOMING_BUDGET) {
+			return true;
+		}
+		let now = Instant::now();
+		let oldest = self
+			.incoming
+			.iter()
+			.filter(|(_, incoming)| {
+				matches!(incoming.phase, IncomingPhase::Resolved(_)) && incoming.deadline <= now
+			})
+			.min_by_key(|(_, incoming)| incoming.deadline)
+			.map(|(id, _)| *id);
+		oldest.is_some_and(|id| self.incoming.remove(&id).is_some())
+	}
 	pub fn new_session_id(&self) -> Result<MediaSessionId> {
-		if self.sessions.len() >= SESSION_BUDGET {
+		if self.sessions.len() >= usize::from(SESSION_BUDGET) {
 			return Err(exhausted(MediaResource::Sessions));
 		}
-		mint(|id| self.sessions.contains_key(id))
+		mint(MediaSessionId, |id| self.sessions.contains_key(id))
 	}
 	pub fn new_participant_id(&self) -> Result<MediaParticipantId> {
-		if self.issued_participants >= PARTICIPANT_BUDGET {
+		if self.issued_participants >= usize::from(PARTICIPANT_BUDGET) {
 			return Err(exhausted(MediaResource::Participants));
 		}
-		mint(|id| self.sessions.values().any(|session| session.participants.contains_key(id)))
+		mint(MediaParticipantId, |id| {
+			self.sessions.values().any(|session| session.participants.contains_key(id))
+		})
 	}
 }
-fn mint(used: impl Fn(&[u8; 32]) -> bool) -> Result<[u8; 32]> {
+fn mint<Id>(make: fn([u8; 32]) -> Id, used: impl Fn(&Id) -> bool) -> Result<Id> {
 	for _ in 0..8 {
-		let mut id = [0; 32];
-		OsRng.try_fill_bytes(&mut id).map_err(|_| host_failure())?;
+		let mut bytes = [0; 32];
+		OsRng.try_fill_bytes(&mut bytes).map_err(|_| host_failure())?;
+		let id = make(bytes);
 		if !used(&id) {
 			return Ok(id);
 		}
 	}
 	Err(host_failure())
-}
-
-pub struct Listener {
-	state: Mutex<ListenerState>,
-}
-struct ListenerState {
-	queue: VecDeque<MediaEvent>,
-	error: Option<Error>,
-	closed: bool,
-	waker: Option<Waker>,
-}
-impl Listener {
-	fn eligible(&self) -> bool {
-		!self.state.lock().unwrap_or_else(|e| e.into_inner()).closed
-	}
-	fn push(&self, event: MediaEvent) -> bool {
-		let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-		if state.closed {
-			return false;
-		}
-		if state.queue.len() >= EVENT_LIMIT {
-			state.queue.clear();
-			state.error = Some(domain(HostMediaError::EventOverflow));
-			state.closed = true;
-		} else {
-			state.queue.push_back(event);
-		}
-		if let Some(waker) = state.waker.take() {
-			waker.wake();
-		}
-		!state.closed
-	}
-	fn close(&self, error: Error) {
-		let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-		if state.closed {
-			return;
-		}
-		state.queue.clear();
-		state.closed = true;
-		state.error = Some(error);
-		if let Some(waker) = state.waker.take() {
-			waker.wake();
-		}
-	}
-	fn finish(&self) {
-		let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-		state.closed = true;
-		if let Some(waker) = state.waker.take() {
-			waker.wake();
-		}
-	}
-}
-pub struct ListenerStream(Arc<Listener>);
-impl Stream for ListenerStream {
-	type Item = Result<MediaEvent>;
-	fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-		let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
-		if let Some(error) = state.error.take() {
-			return Poll::Ready(Some(Err(error)));
-		}
-		if let Some(event) = state.queue.pop_front() {
-			return Poll::Ready(Some(Ok(event)));
-		}
-		if state.closed {
-			return Poll::Ready(None);
-		}
-		if !state.waker.as_ref().is_some_and(|waker| waker.will_wake(cx.waker())) {
-			state.waker = Some(cx.waker().clone());
-		}
-		Poll::Pending
-	}
 }

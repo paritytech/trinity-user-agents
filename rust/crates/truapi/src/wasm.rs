@@ -24,10 +24,13 @@ use std::{
 
 #[cfg(feature = "wasm-signing-host")]
 use crate::platform::SigningHostConfig;
-use crate::platform::{
-	ChainProvider, ChatPlatform, ContactsPlatform, ExecutableKind, HostInfo, JsonRpcConnection,
-	PairingHostConfig, PlatformInfo, ProductContext, ProductId, ProductIdError, ProviderError,
-	RuntimeConfigValidationError, Stack, StackRefresh,
+use crate::{
+	platform::{
+		ChainProvider, ChatPlatform, ContactsPlatform, ExecutableKind, HostInfo, JsonRpcConnection,
+		PairingHostConfig, PlatformInfo, ProductContext, ProductId, ProductIdError, ProviderError,
+		RuntimeConfigValidationError, Stack, StackRefresh,
+	},
+	terminating_queue::{MEDIA_BACKEND_EVENT_CAPACITY, MEDIA_EVENT_OVERFLOW, TerminatingQueue},
 };
 use futures::{
 	channel::mpsc,
@@ -297,57 +300,6 @@ where
 	})
 }
 
-struct JsMediaQueue<T> {
-	items: std::collections::VecDeque<T>,
-	terminal: Option<v01::GenericError>,
-	closed: bool,
-}
-
-struct JsMediaSubscriptionStream<T> {
-	queue: Arc<std::sync::Mutex<JsMediaQueue<T>>>,
-	waker: Arc<futures::task::AtomicWaker>,
-	_send_item: SendWrapper<Closure<dyn FnMut(JsValue)>>,
-	_send_error: SendWrapper<Closure<dyn FnMut(JsValue)>>,
-	dispose: Option<SendWrapper<Function>>,
-}
-
-impl<T> JsMediaSubscriptionStream<T> {
-	fn close(&mut self) {
-		{
-			let mut queue = self.queue.lock().unwrap_or_else(|p| p.into_inner());
-			queue.closed = true;
-			queue.items.clear();
-		}
-		if let Some(dispose) = self.dispose.take() {
-			let _ = dispose.call0(&JsValue::NULL);
-		}
-	}
-}
-
-impl<T> Stream for JsMediaSubscriptionStream<T> {
-	type Item = Result<T, v01::GenericError>;
-
-	fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-		self.waker.register(cx.waker());
-		let mut queue = self.queue.lock().unwrap_or_else(|p| p.into_inner());
-		if let Some(error) = queue.terminal.take() {
-			drop(queue);
-			self.close();
-			return Poll::Ready(Some(Err(error)));
-		}
-		if let Some(item) = queue.items.pop_front() {
-			return Poll::Ready(Some(Ok(item)));
-		}
-		if queue.closed { Poll::Ready(None) } else { Poll::Pending }
-	}
-}
-
-impl<T> Drop for JsMediaSubscriptionStream<T> {
-	fn drop(&mut self) {
-		self.close();
-	}
-}
-
 /// Host-private Media streams have bounded buffering and finite diagnostics.
 /// The generated adapter supplies positional SCALE/native arguments, including
 /// the trusted product and runtime identity; none become product frames.
@@ -359,54 +311,26 @@ fn invoke_js_media_subscription<T>(
 where
 	T: Send + 'static,
 {
-	let queue = Arc::new(std::sync::Mutex::new(JsMediaQueue {
-		items: std::collections::VecDeque::new(),
-		terminal: None,
-		closed: false,
-	}));
-	let waker = Arc::new(futures::task::AtomicWaker::new());
-	let item_queue = queue.clone();
-	let item_waker = waker.clone();
-	let send_item = Closure::wrap(Box::new(move |value: JsValue| {
-		let mut queue = item_queue.lock().unwrap_or_else(|p| p.into_inner());
-		if queue.closed {
-			return;
-		}
-		let item = if queue.items.len() >= 128 {
-			Err("media event overflow")
-		} else {
-			parse_item(value).map_err(|_| "media backend failure")
-		};
-		match item {
-			Ok(item) => queue.items.push_back(item),
-			Err(reason) => {
-				queue.items.clear();
-				queue.closed = true;
-				queue.terminal = Some(reason.to_string().into());
-			},
-		}
-		drop(queue);
-		item_waker.wake();
+	let queue = Arc::new(TerminatingQueue::new(
+		MEDIA_BACKEND_EVENT_CAPACITY,
+		GenericError::from(MEDIA_EVENT_OVERFLOW.to_string()),
+	));
+	let items = queue.clone();
+	let send_item = Closure::wrap(Box::new(move |value: JsValue| match parse_item(value) {
+		// A full queue has already ended the stream with its own error.
+		Ok(item) => drop(items.push(item)),
+		Err(_) => items.fail(media_backend_failure()),
 	}) as Box<dyn FnMut(JsValue)>);
-	let error_queue = queue.clone();
-	let error_waker = waker.clone();
+	let errors = queue.clone();
 	let send_error = Closure::wrap(Box::new(move |value: JsValue| {
-		let mut queue = error_queue.lock().unwrap_or_else(|p| p.into_inner());
-		if queue.closed {
-			return;
-		}
 		// Preserve only the bridge's finite overflow signal, never arbitrary
 		// host exception text that could include SDP/candidates.
-		let reason = if parse_generic_error(value).reason == "media event overflow" {
-			"media event overflow"
+		let error = parse_generic_error(value);
+		errors.fail(if error.reason == MEDIA_EVENT_OVERFLOW {
+			error
 		} else {
-			"media backend failure"
-		};
-		queue.items.clear();
-		queue.closed = true;
-		queue.terminal = Some(reason.to_string().into());
-		drop(queue);
-		error_waker.wake();
+			media_backend_failure()
+		});
 	}) as Box<dyn FnMut(JsValue)>);
 	let arguments = Array::new();
 	for arg in args {
@@ -414,32 +338,27 @@ where
 	}
 	arguments.push(send_item.as_ref());
 	arguments.push(send_error.as_ref());
-	let dispose = match fn_.apply(&JsValue::NULL, &arguments) {
-		Ok(value) => match value.dyn_into::<Function>() {
-			Ok(dispose) => Some(SendWrapper::new(dispose)),
-			Err(_) => {
-				let mut queue = queue.lock().unwrap_or_else(|p| p.into_inner());
-				queue.items.clear();
-				queue.closed = true;
-				queue.terminal = Some("media backend failure".to_string().into());
-				None
-			},
-		},
-		Err(_) => {
-			let mut queue = queue.lock().unwrap_or_else(|p| p.into_inner());
-			queue.items.clear();
-			queue.closed = true;
-			queue.terminal = Some("media backend failure".to_string().into());
-			None
-		},
-	};
-	Box::pin(JsMediaSubscriptionStream {
-		queue,
-		waker,
-		_send_item: SendWrapper::new(send_item),
-		_send_error: SendWrapper::new(send_error),
-		dispose,
-	})
+	let dispose = fn_
+		.apply(&JsValue::NULL, &arguments)
+		.ok()
+		.and_then(|value| value.dyn_into::<Function>().ok())
+		.map(SendWrapper::new);
+	if dispose.is_none() {
+		queue.fail(media_backend_failure());
+	}
+	let callbacks = SendWrapper::new((send_item, send_error));
+	queue
+		.read(move || {
+			if let Some(dispose) = dispose {
+				let _ = dispose.call0(&JsValue::NULL);
+			}
+			drop(callbacks);
+		})
+		.boxed()
+}
+
+fn media_backend_failure() -> GenericError {
+	GenericError::from("media backend failure".to_string())
 }
 
 struct JsCallbackJsonRpcConnection {
@@ -1431,7 +1350,7 @@ pub fn describe_core_storage_key_for_wasm(encoded: Vec<u8>) -> Result<JsValue, J
 	let description = crate::platform::describe_core_storage_key(&encoded)
 		.map_err(|error| JsValue::from_str(&error.to_string()))?;
 	let value = js_sys::Object::new();
-	Reflect::set(&value, &JsValue::from_str("kind"), &JsValue::from_str(description.kind))?;
+	Reflect::set(&value, &JsValue::from_str("kind"), &JsValue::from_str(&description.kind))?;
 	if let Some(owner) = description.owner {
 		let (name, owner) = match owner {
 			crate::platform::CoreStorageKeyOwner::Product(product_id) => {

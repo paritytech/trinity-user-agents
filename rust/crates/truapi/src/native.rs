@@ -92,7 +92,7 @@ use truapi::latest;
 use crate::{
 	PairingProposal, PrivilegedProductEntry, ProductId, ProductIdError,
 	host_logic::dotns,
-	platform::UserConfirmationReview,
+	platform::{CoreStorageKeyDescription, UserConfirmationReview},
 	stack::{BuildConfig, Stack},
 };
 
@@ -277,32 +277,13 @@ pub fn parse_dev_server(input: String) -> Result<DevServerProduct, DevServerErro
 	input.parse()
 }
 
-/// Strictly decoded storage metadata for host-private namespace routing.
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct NativeCoreStorageKeyDescription {
-	/// Stable core storage slot kind.
-	pub kind: String,
-	/// Product owning this slot, absent for wallet-owned state.
-	pub product_id: Option<ProductId>,
-	/// Scoped authorization represented by this slot, absent for other storage.
-	pub permission_request: Option<crate::platform::PermissionAuthorizationRequest>,
-}
-
 /// Describe exactly one encoded storage key without duplicating SCALE in hosts.
 #[uniffi::export]
 pub fn native_describe_core_storage_key(
 	encoded: Vec<u8>,
-) -> Result<NativeCoreStorageKeyDescription, HostRejection> {
-	let description = crate::platform::describe_core_storage_key(&encoded)
-		.map_err(|error| HostRejection::Rejected { reason: error.to_string() })?;
-	Ok(NativeCoreStorageKeyDescription {
-		kind: description.kind.to_owned(),
-		product_id: match description.owner {
-			Some(crate::platform::CoreStorageKeyOwner::Product(product_id)) => Some(product_id),
-			_ => None,
-		},
-		permission_request: description.permission_request,
-	})
+) -> Result<CoreStorageKeyDescription, HostRejection> {
+	crate::platform::describe_core_storage_key(&encoded)
+		.map_err(|error| HostRejection::Rejected { reason: error.to_string() })
 }
 
 /// The bridge script a host injects into a product's web view, for the `port`

@@ -470,7 +470,8 @@ export function createBrowserMediaBackend(
       if (existing.closed) throw failure("RuntimeClosed");
       return existing;
     }
-    if (runtimes.size >= MAX_RUNTIMES)
+    const open = [...runtimes.values()].filter((rt) => !rt.closed);
+    if (open.length >= MAX_RUNTIMES)
       throw domainFailure({
         tag: "ResourceExhausted",
         value: { resource: "Sessions" },
@@ -1817,6 +1818,8 @@ export function createBrowserMediaBackend(
     rt.closed = true;
     for (const op of rt.operations.values()) cancelOperation(op);
     for (const session of rt.sessions.values()) closeSession(session);
+    rt.operations.clear();
+    rt.sessions.clear();
     detach(rt, false);
     for (const queue of rt.queues) finishQueue(queue, reason);
     rt.queues.clear();

@@ -2,8 +2,7 @@
 //! its returned actions; neither transport nor capture is accessible here.
 
 use crate::platform::{MediaDescription, MediaDescriptionKind, MediaIceCandidate};
-use parity_scale_codec::{Compact, Decode, Encode};
-use rand_core::{OsRng, RngCore};
+use parity_scale_codec::{Decode, Encode};
 use truapi::latest::{
 	HostMediaError, MediaAccount, MediaCallOutcome, MediaIncomingId, MediaIncomingResolution,
 	MediaLocalTracks, MediaNetwork, MediaParticipantId, MediaPeer, MediaRemoteState, MediaResource,
@@ -11,29 +10,22 @@ use truapi::latest::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
-use super::state::{MEDIA_MESSAGE_LIMIT, MEDIA_PEER_MESSAGE_LIMIT};
-use crate::{
-	host_logic::media_protocol::{
-		MAX_ADVERTISEMENT_BYTES, MAX_PACKET_LIFETIME, MAX_PLAINTEXT_BYTES, MediaIdentity,
-		VerifiedAdvertisement, decode_advertisement,
-	},
-	runtime::media_signaling::AuthenticatedMediaMessage,
+use super::state::{
+	INCOMING_BUDGET, INCOMING_LIFETIME, INCOMING_LIMIT, MAX_BYTES, MAX_CANDIDATE, MAX_DESCRIPTION,
+	MAX_MID, MAX_PEER_BYTES, MEDIA_MESSAGE_LIMIT, MEDIA_PEER_MESSAGE_LIMIT, PARTICIPANT_BUDGET,
+	SESSION_BUDGET, off_remote,
+};
+use crate::host_logic::media_protocol::{
+	AuthenticatedMediaMessage, CLOCK_SKEW, MAX_ADVERTISEMENT_BYTES, MAX_PACKET_LIFETIME,
+	MAX_PLAINTEXT_BYTES, MAX_PRODUCT_ID_BYTES, MediaIdentity, VerifiedAdvertisement,
+	decode_advertisement, decode_bounded_bytes, random_id,
 };
 
 const VERSION: u16 = 1;
-const INVITATION_SECONDS: u64 = 60;
+const INVITATION_SECONDS: u64 = INCOMING_LIFETIME.as_secs();
 const ACCEPTANCE_SECONDS: u64 = 30;
-const MAX_SESSIONS: usize = 256;
-const MAX_PARTICIPANTS: usize = 2048;
-const MAX_INCOMING: usize = 4096;
-const MAX_PENDING: usize = 32;
 const MAX_ENDPOINTS: usize = 32;
 const MAX_PROPOSALS: usize = 32;
-const MAX_SDP: usize = 64 * 1024;
-const MAX_CANDIDATE: usize = 4096;
-const MAX_MID: usize = 256;
-const MAX_LINK_BUFFER: usize = 256 * 1024;
-const MAX_BUFFER: usize = 1024 * 1024;
 // Half-trickle embeds the initial burst in SDP. Six late candidates per link
 // per MAX_PACKET_LIFETIME leave room in the shared 50-live-statement allowance:
 // normal two-party setup/teardown uses at most ten statements per side, excluding
@@ -42,8 +34,20 @@ const MAX_BUFFER: usize = 1024 * 1024;
 const MAX_TRICKLED_CANDIDATES: usize = 6;
 const RESERVED_RELAY_CANDIDATES: usize = 2;
 
-type Id = [u8; 32];
-type EndpointKey = (Id, Id);
+/// The call a session belongs to, the same for all its participants.
+#[derive(Clone, Copy, PartialEq, Eq, Encode, Decode)]
+struct GroupId([u8; 32]);
+
+/// One invitation or introduction between two endpoints of a group.
+#[derive(Clone, Copy, PartialEq, Eq, Encode, Decode)]
+struct LinkId([u8; 32]);
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct EndpointKey {
+	account: [u8; 32],
+	/// `None` until one endpoint of an invited account answers.
+	endpoint_id: Option<[u8; 32]>,
+}
 
 pub struct GroupIncoming {
 	pub incoming_id: MediaIncomingId,
@@ -61,8 +65,10 @@ pub enum GroupDecline {
 	Expired,
 }
 
-// No Debug: actions carry private descriptions, candidates and encrypted-control
-// plaintext that must never enter diagnostics or public product events.
+/// What the owner has to do next.
+///
+/// Not `Debug`, since actions carry private descriptions, candidates and
+/// plaintext that must never enter diagnostics or public product events.
 pub enum GroupAction {
 	Send {
 		recipient: VerifiedAdvertisement,
@@ -100,7 +106,7 @@ pub enum GroupAction {
 
 struct Session {
 	id: MediaSessionId,
-	group: Id,
+	group: GroupId,
 	ended: bool,
 	intent: MediaRemoteState,
 }
@@ -125,13 +131,14 @@ struct Incoming {
 }
 
 struct Link {
-	group: Id,
-	id: Id,
+	group: GroupId,
+	id: LinkId,
 	kind: LinkKind,
 	session: Option<MediaSessionId>,
 	participant: Option<MediaParticipantId>,
 	// Retained even when advertisements and queued media are released. A wire
-	// link ID is never reused, even with a newly encrypted packet or certificate.
+	// link ID is not reused while its invitation could still be accepted, even
+	// with a newly encrypted packet or certificate.
 	peer: EndpointKey,
 	remote: Option<VerifiedAdvertisement>,
 	endpoints: Vec<Endpoint>,
@@ -149,16 +156,16 @@ struct Link {
 }
 
 struct Proposal {
-	group: Id,
-	introduction: Id,
+	group: GroupId,
+	introduction: LinkId,
 	sender: VerifiedAdvertisement,
 	expires_at: u64,
 	tracks: MediaRemoteState,
 }
 
 struct PendingIntroduction {
-	group: Id,
-	id: Id,
+	group: GroupId,
+	id: LinkId,
 	source: VerifiedAdvertisement,
 	expires_at: u64,
 	advertisement: Zeroizing<Vec<u8>>,
@@ -195,14 +202,14 @@ impl BufferedValue {
 				participant_id,
 				description: MediaDescription {
 					kind: value.kind,
-					sdp: std::mem::take(&mut value.sdp),
+					sdp: core::mem::take(&mut value.sdp),
 				},
 			},
 			Self::Candidate(value) => GroupAction::IceCandidate {
 				session_id,
 				participant_id,
 				candidate: MediaIceCandidate {
-					candidate: std::mem::take(&mut value.candidate),
+					candidate: core::mem::take(&mut value.candidate),
 					mid: value.mid.take(),
 					mline_index: value.mline_index,
 				},
@@ -231,7 +238,6 @@ pub struct GroupEngine {
 	links: Vec<Link>,
 	proposals: Vec<Proposal>,
 	introductions: Vec<PendingIntroduction>,
-	incoming_issued: usize,
 	participants_issued: usize,
 	buffered_bytes: usize,
 	buffered_messages: usize,
@@ -249,7 +255,6 @@ impl GroupEngine {
 			links: Vec::new(),
 			proposals: Vec::new(),
 			introductions: Vec::new(),
-			incoming_issued: 0,
 			participants_issued: 0,
 			buffered_bytes: 0,
 			buffered_messages: 0,
@@ -259,7 +264,7 @@ impl GroupEngine {
 	}
 
 	pub fn update_advertisement(&mut self, local: VerifiedAdvertisement) {
-		if same_endpoint(&self.local, &local) &&
+		if self.local.same_endpoint(&local) &&
 			local.advertisement().fields.issued_at > self.local.advertisement().fields.issued_at
 		{
 			self.local = local;
@@ -271,16 +276,17 @@ impl GroupEngine {
 		if self.sessions.iter().any(|value| value.id == session) {
 			return Err(HostMediaError::InvalidState);
 		}
-		if self.sessions.len() >= MAX_SESSIONS {
+		if self.sessions.len() >= usize::from(SESSION_BUDGET) {
 			return Err(exhausted(MediaResource::Sessions));
 		}
-		let group = random_id().ok_or(HostMediaError::NotConnected)?;
+		let group = GroupId(random_id().map_err(|_| HostMediaError::NotConnected)?);
 		if self.sessions.iter().any(|value| value.group == group) ||
 			self.links.iter().any(|value| value.group == group)
 		{
 			return Err(HostMediaError::NotConnected);
 		}
-		self.sessions.push(Session { id: session, group, ended: false, intent: off() });
+		self.sessions
+			.push(Session { id: session, group, ended: false, intent: off_remote() });
 		Ok(())
 	}
 
@@ -324,10 +330,10 @@ impl GroupEngine {
 		if self.links.iter().any(|link| {
 			!link.ended &&
 				link.session == Some(session) &&
-				(link.peer.0 == account ||
+				(link.peer.account == account ||
 					link.endpoints
 						.iter()
-						.any(|endpoint| key(&endpoint.advertisement).0 == account))
+						.any(|endpoint| key(&endpoint.advertisement).account == account))
 		}) {
 			// The parent returns the existing participant before invoking us.
 			return Err(HostMediaError::InvalidState);
@@ -348,7 +354,7 @@ impl GroupEngine {
 		}) {
 			return Err(HostMediaError::InvalidState);
 		}
-		let id = random_id().ok_or(HostMediaError::NotConnected)?;
+		let id = LinkId(random_id().map_err(|_| HostMediaError::NotConnected)?);
 		if self.links.iter().any(|link| link.id == id) {
 			return Err(HostMediaError::NotConnected);
 		}
@@ -382,7 +388,7 @@ impl GroupEngine {
 			kind: LinkKind::Outgoing,
 			session: Some(session),
 			participant: Some(participant),
-			peer: (account, [0; 32]),
+			peer: EndpointKey { account, endpoint_id: None },
 			remote: None,
 			endpoints: endpoints
 				.into_iter()
@@ -436,7 +442,7 @@ impl GroupEngine {
 			{
 				return Err(HostMediaError::InvalidState);
 			}
-			if self.sessions.len() >= MAX_SESSIONS {
+			if self.sessions.len() >= usize::from(SESSION_BUDGET) {
 				return Err(exhausted(MediaResource::Sessions));
 			}
 		} else {
@@ -490,11 +496,7 @@ impl GroupEngine {
 		Ok(actions)
 	}
 
-	pub fn decline(
-		&mut self,
-		incoming: MediaIncomingId,
-		reason: GroupDecline,
-	) -> Vec<GroupAction> {
+	pub fn decline(&mut self, incoming: MediaIncomingId, reason: GroupDecline) -> Vec<GroupAction> {
 		let mut actions = Vec::new();
 		if let Some(index) = self
 			.links
@@ -574,11 +576,7 @@ impl GroupEngine {
 		actions
 	}
 
-	pub fn receive(
-		&mut self,
-		message: AuthenticatedMediaMessage,
-		now: u64,
-	) -> Vec<GroupAction> {
+	pub fn receive(&mut self, message: AuthenticatedMediaMessage, now: u64) -> Vec<GroupAction> {
 		self.now = self.now.max(now);
 		let now = self.now;
 		let mut actions = self.tick(now);
@@ -722,7 +720,7 @@ impl GroupEngine {
 		mut description: MediaDescription,
 	) -> Vec<GroupAction> {
 		let mut actions = Vec::new();
-		if description.sdp.len() <= MAX_SDP &&
+		if description.sdp.len() <= MAX_DESCRIPTION &&
 			let Some(link) = self.started_link(session, participant) &&
 			let Some(remote) = &link.remote
 		{
@@ -812,7 +810,7 @@ impl GroupEngine {
 							link.started && link.group == *group_id &&
 							link.remote
 								.as_ref()
-								.is_some_and(|remote| same_endpoint(remote, endpoint))
+								.is_some_and(|remote| remote.same_endpoint(endpoint))
 					})
 				};
 				return key(recipient) != key(&introduced) &&
@@ -834,10 +832,10 @@ impl GroupEngine {
 		}
 		let matches = if link.kind == LinkKind::Outgoing && link.remote.is_none() {
 			link.endpoints.iter().any(|endpoint| {
-				endpoint.rejected.is_none() && same_endpoint(&endpoint.advertisement, recipient)
+				endpoint.rejected.is_none() && endpoint.advertisement.same_endpoint(recipient)
 			})
 		} else {
-			link.remote.as_ref().is_some_and(|remote| same_endpoint(remote, recipient))
+			link.remote.as_ref().is_some_and(|remote| remote.same_endpoint(recipient))
 		};
 		if !matches {
 			return false;
@@ -894,7 +892,7 @@ impl GroupEngine {
 			if let Some(endpoint) = link
 				.endpoints
 				.iter_mut()
-				.find(|endpoint| same_endpoint(&endpoint.advertisement, recipient))
+				.find(|endpoint| endpoint.advertisement.same_endpoint(recipient))
 			{
 				// Reuse terminal endpoint accounting without manufacturing a
 				// wire response or consuming a new incoming/resource quota.
@@ -978,7 +976,7 @@ impl GroupEngine {
 		if self.links.iter().any(|link| link.participant == Some(participant)) {
 			return Err(HostMediaError::InvalidState);
 		}
-		if self.participants_issued >= MAX_PARTICIPANTS {
+		if self.participants_issued >= usize::from(PARTICIPANT_BUDGET) {
 			return Err(exhausted(MediaResource::Participants));
 		}
 		Ok(())
@@ -999,11 +997,11 @@ impl GroupEngine {
 			.count()
 	}
 
-	fn incoming_id(&self) -> Option<Id> {
-		if self.incoming_issued >= MAX_INCOMING || self.pending() >= MAX_PENDING {
+	fn incoming_id(&mut self) -> Option<MediaIncomingId> {
+		if self.pending() >= usize::from(INCOMING_LIMIT) || !self.has_incoming_room() {
 			return None;
 		}
-		let id = random_id()?;
+		let id = MediaIncomingId(random_id().ok()?);
 		(!self
 			.links
 			.iter()
@@ -1011,7 +1009,33 @@ impl GroupEngine {
 		.then_some(id)
 	}
 
-	fn route(&mut self, sender: &VerifiedAdvertisement, group: Id, id: Id) -> Option<usize> {
+	/// Whether one more offer can be remembered, forgetting the oldest finished
+	/// one when full. One whose invitation could still be accepted stays, so a
+	/// repeated invitation never rings twice.
+	fn has_incoming_room(&mut self) -> bool {
+		if self.links.iter().filter(|link| link.kind != LinkKind::Outgoing).count() <
+			usize::from(INCOMING_BUDGET)
+		{
+			return true;
+		}
+		let Some(oldest) = self.links.iter().position(|link| {
+			link.ended &&
+				link.kind == LinkKind::Incoming &&
+				link.session.is_none() &&
+				link.expires_at.saturating_add(CLOCK_SKEW) <= self.now
+		}) else {
+			return false;
+		};
+		self.links.remove(oldest);
+		true
+	}
+
+	fn route(
+		&mut self,
+		sender: &VerifiedAdvertisement,
+		group: GroupId,
+		id: LinkId,
+	) -> Option<usize> {
 		let sender_key = key(sender);
 		let index = self.links.iter().position(|link| {
 			!link.ended &&
@@ -1019,18 +1043,17 @@ impl GroupEngine {
 				link.id == id &&
 				(if link.kind == LinkKind::Outgoing && link.remote.is_none() {
 					link.endpoints.iter().any(|endpoint| {
-						endpoint.rejected.is_none() &&
-							same_endpoint(&endpoint.advertisement, sender)
+						endpoint.rejected.is_none() && endpoint.advertisement.same_endpoint(sender)
 					})
 				} else {
 					link.peer == sender_key &&
-						link.remote.as_ref().is_some_and(|remote| same_endpoint(remote, sender))
+						link.remote.as_ref().is_some_and(|remote| remote.same_endpoint(sender))
 				})
 		})?;
 		let link = &mut self.links[index];
 		refresh(&mut link.remote, sender);
 		for endpoint in &mut link.endpoints {
-			if same_endpoint(&endpoint.advertisement, sender) &&
+			if endpoint.advertisement.same_endpoint(sender) &&
 				sender.advertisement().fields.issued_at >
 					endpoint.advertisement.advertisement().fields.issued_at
 			{
@@ -1052,20 +1075,23 @@ impl GroupEngine {
 		})
 	}
 
-	fn known_link(&self, group: Id, id: Id) -> bool {
+	fn known_link(&self, group: GroupId, id: LinkId) -> bool {
 		self.links.iter().any(|link| link.group == group && link.id == id)
 	}
 
 	fn receive_invite(
 		&mut self,
 		sender: VerifiedAdvertisement,
-		group: Id,
-		id: Id,
+		group: GroupId,
+		id: LinkId,
 		expires_at: u64,
 		tracks: MediaRemoteState,
 		actions: &mut Vec<GroupAction>,
 	) {
-		if !valid_expiry(expires_at, self.now) || self.known_link(group, id) {
+		let Some(expires_at) = accepted_expiry(expires_at, self.now) else {
+			return;
+		};
+		if self.known_link(group, id) {
 			return;
 		}
 		let Some(incoming_id) = self.incoming_id() else {
@@ -1083,7 +1109,7 @@ impl GroupEngine {
 					!link.started && link.kind == LinkKind::Outgoing &&
 					link.endpoints
 						.iter()
-						.any(|endpoint| same_endpoint(&endpoint.advertisement, &sender)))
+						.any(|endpoint| endpoint.advertisement.same_endpoint(&sender)))
 				.then_some(index)
 			})
 			.collect();
@@ -1109,7 +1135,6 @@ impl GroupEngine {
 		}
 		let peer = peer(&sender);
 		let index = self.links.len();
-		self.incoming_issued += 1;
 		self.links.push(Link {
 			group,
 			id,
@@ -1158,20 +1183,23 @@ impl GroupEngine {
 	fn receive_introduction(
 		&mut self,
 		sender: VerifiedAdvertisement,
-		group: Id,
-		id: Id,
+		group: GroupId,
+		id: LinkId,
 		expires_at: u64,
 		advertisement: &[u8],
 		actions: &mut Vec<GroupAction>,
 	) {
-		if !valid_expiry(expires_at, self.now) || self.known_link(group, id) {
+		let Some(expires_at) = accepted_expiry(expires_at, self.now) else {
+			return;
+		};
+		if self.known_link(group, id) {
 			return;
 		}
 		let Some(source) = self.links.iter().find(|link| {
 			!link.ended &&
 				link.local_accepted &&
 				link.group == group &&
-				link.remote.as_ref().is_some_and(|remote| same_endpoint(remote, &sender))
+				link.remote.as_ref().is_some_and(|remote| remote.same_endpoint(&sender))
 		}) else {
 			return;
 		};
@@ -1179,7 +1207,7 @@ impl GroupEngine {
 			// Commit and Introduce can cross in transport. Retain only bytes
 			// from a locally accepted exact endpoint; the introduction is not
 			// authorized or exposed until that source's winning handshake.
-			if self.introductions.len() < MAX_PENDING &&
+			if self.introductions.len() < usize::from(INCOMING_LIMIT) &&
 				!self.introductions.iter().any(|pending| {
 					pending.group == group &&
 						pending.id == id && key(&pending.source) == key(&sender)
@@ -1227,7 +1255,6 @@ impl GroupEngine {
 		};
 		let intent = self.sessions[session_index].intent.clone();
 		let index = self.links.len();
-		self.incoming_issued += 1;
 		// Reserve the incoming tombstone on introduction admission, before an
 		// out-of-order proposal can create effects. No public offer exists yet.
 		self.links.push(Link {
@@ -1282,15 +1309,15 @@ impl GroupEngine {
 	fn receive_proposal(
 		&mut self,
 		sender: VerifiedAdvertisement,
-		group: Id,
-		id: Id,
+		group: GroupId,
+		id: LinkId,
 		expires_at: u64,
 		tracks: MediaRemoteState,
 		actions: &mut Vec<GroupAction>,
 	) {
-		if !valid_expiry(expires_at, self.now) {
+		let Some(expires_at) = accepted_expiry(expires_at, self.now) else {
 			return;
-		}
+		};
 		if let Some(index) = self.route(&sender, group, id) {
 			self.publish_proposal(index, sender, expires_at, tracks, actions);
 			return;
@@ -1328,7 +1355,7 @@ impl GroupEngine {
 		if link.ended ||
 			link.kind != LinkKind::Introduced ||
 			link.proposed ||
-			!link.remote.as_ref().is_some_and(|remote| same_endpoint(remote, &sender))
+			!link.remote.as_ref().is_some_and(|remote| remote.same_endpoint(&sender))
 		{
 			return;
 		}
@@ -1440,7 +1467,7 @@ impl GroupEngine {
 			let Some(advertisement) = &other.remote else {
 				continue;
 			};
-			let Some(id) = random_id() else {
+			let Ok(id) = random_id() else {
 				self.leave(index, actions);
 				self.finish(
 					index,
@@ -1451,7 +1478,7 @@ impl GroupEngine {
 				);
 				return;
 			};
-			introductions.push((id, advertisement.clone()));
+			introductions.push((LinkId(id), advertisement.clone()));
 		}
 		let remote = remote.clone();
 		let link = &mut self.links[index];
@@ -1510,7 +1537,7 @@ impl GroupEngine {
 		while let Some(position) = self
 			.introductions
 			.iter()
-			.position(|pending| pending.group == group && same_endpoint(&pending.source, &remote))
+			.position(|pending| pending.group == group && pending.source.same_endpoint(&remote))
 		{
 			let pending = self.introductions.swap_remove(position);
 			self.receive_introduction(
@@ -1539,7 +1566,7 @@ impl GroupEngine {
 			let Some(endpoint) = link
 				.endpoints
 				.iter_mut()
-				.find(|endpoint| same_endpoint(&endpoint.advertisement, sender))
+				.find(|endpoint| endpoint.advertisement.same_endpoint(sender))
 			else {
 				return;
 			};
@@ -1598,8 +1625,8 @@ impl GroupEngine {
 		let bytes = value.bytes();
 		if link.buffered.len() >= MEDIA_PEER_MESSAGE_LIMIT ||
 			self.buffered_messages >= MEDIA_MESSAGE_LIMIT ||
-			link.buffered_bytes + bytes > MAX_LINK_BUFFER ||
-			self.buffered_bytes + bytes > MAX_BUFFER
+			link.buffered_bytes + bytes > MAX_PEER_BYTES ||
+			self.buffered_bytes + bytes > MAX_BYTES
 		{
 			self.leave(index, actions);
 			self.finish(
@@ -1685,14 +1712,13 @@ impl GroupEngine {
 			.retain(|pending| pending.group != link.group || key(&pending.source) != link.peer);
 	}
 
-	fn remember_early_end(&mut self, sender: &VerifiedAdvertisement, group: Id, id: Id) {
+	fn remember_early_end(&mut self, sender: &VerifiedAdvertisement, group: GroupId, id: LinkId) {
 		// A cancellation can overtake its invitation/introduction. Reserve a
-		// permanent, quota-counted tombstone, never a live peer or public offer.
+		// quota-counted tombstone, never a live peer or public offer.
 		// Existing links (including other endpoints' links) cannot be overwritten.
-		if self.known_link(group, id) || self.incoming_issued >= MAX_INCOMING {
+		if self.known_link(group, id) || !self.has_incoming_room() {
 			return;
 		}
-		self.incoming_issued += 1;
 		self.links.push(Link {
 			group,
 			id,
@@ -1702,7 +1728,7 @@ impl GroupEngine {
 			peer: key(sender),
 			remote: None,
 			endpoints: Vec::new(),
-			expires_at: self.now,
+			expires_at: self.now.saturating_add(INVITATION_SECONDS),
 			incoming: None,
 			proposed: false,
 			local_accepted: false,
@@ -1719,23 +1745,12 @@ impl GroupEngine {
 
 fn key(advertisement: &VerifiedAdvertisement) -> EndpointKey {
 	let fields = &advertisement.advertisement().fields;
-	(fields.account, fields.endpoint_id)
-}
-
-fn same_endpoint(left: &VerifiedAdvertisement, right: &VerifiedAdvertisement) -> bool {
-	let left = &left.advertisement().fields;
-	let right = &right.advertisement().fields;
-	left.network == right.network &&
-		left.product_id == right.product_id &&
-		left.account == right.account &&
-		left.endpoint_id == right.endpoint_id &&
-		left.encryption_key == right.encryption_key &&
-		left.signing_key == right.signing_key
+	EndpointKey { account: fields.account, endpoint_id: Some(fields.endpoint_id) }
 }
 
 fn refresh(current: &mut Option<VerifiedAdvertisement>, next: &VerifiedAdvertisement) {
 	if current.as_ref().is_some_and(|current| {
-		same_endpoint(current, next) &&
+		current.same_endpoint(next) &&
 			next.advertisement().fields.issued_at > current.advertisement().fields.issued_at
 	}) {
 		*current = Some(next.clone());
@@ -1755,14 +1770,18 @@ fn exhausted(resource: MediaResource) -> HostMediaError {
 	HostMediaError::ResourceExhausted { resource }
 }
 
-fn random_id() -> Option<Id> {
-	let mut id = [0; 32];
-	OsRng.try_fill_bytes(&mut id).ok()?;
-	(id != [0; 32]).then_some(id)
+/// When an invitation stops ringing here, or `None` when it is over or runs
+/// too long. Its expiry is on the sender's clock, which may be ahead of `now`
+/// by [`CLOCK_SKEW`].
+fn accepted_expiry(expires_at: u64, now: u64) -> Option<u64> {
+	(expires_at > now && expires_at - now <= INVITATION_SECONDS + CLOCK_SKEW)
+		.then(|| expires_at.min(now + INVITATION_SECONDS))
 }
 
-fn valid_expiry(expires_at: u64, now: u64) -> bool {
-	expires_at > now && expires_at - now <= INVITATION_SECONDS
+/// Whether a started link goes on without this message. Its media has its own
+/// connection, so only the handshake has to arrive.
+pub fn started_link_survives_losing(payload: &[u8]) -> bool {
+	matches!(decode_wire(payload), Some(Wire::Description { .. } | Wire::IceCandidate { .. }))
 }
 
 fn intent(tracks: &MediaLocalTracks) -> MediaRemoteState {
@@ -1773,14 +1792,6 @@ fn intent(tracks: &MediaLocalTracks) -> MediaRemoteState {
 		microphone: state(tracks.microphone),
 		camera: state(tracks.camera),
 		screen: state(tracks.screen),
-	}
-}
-
-fn off() -> MediaRemoteState {
-	MediaRemoteState {
-		microphone: MediaTrackState::Off,
-		camera: MediaTrackState::Off,
-		screen: MediaTrackState::Off,
 	}
 }
 
@@ -1821,20 +1832,60 @@ struct CandidateWire<'a> {
 // allocating descriptions, candidates, or embedded certificates.
 #[derive(Encode)]
 enum Wire<'a> {
-	Invite { group_id: Id, link_id: Id, expires_at: u64, tracks: MediaRemoteState },
-	Accept { group_id: Id, link_id: Id, tracks: MediaRemoteState },
-	Commit { group_id: Id, link_id: Id },
-	Resolve { group_id: Id, link_id: Id, reason: Reason },
-	Introduce { group_id: Id, introduction_id: Id, expires_at: u64, peer_advertisement: &'a [u8] },
-	Propose { group_id: Id, introduction_id: Id, expires_at: u64, tracks: MediaRemoteState },
-	Description { group_id: Id, link_id: Id, description: DescriptionWire<'a> },
-	IceCandidate { group_id: Id, link_id: Id, candidate: CandidateWire<'a> },
-	Leave { group_id: Id, link_id: Id },
-	Refresh { group_id: Id, link_id: Id },
+	Invite {
+		group_id: GroupId,
+		link_id: LinkId,
+		expires_at: u64,
+		tracks: MediaRemoteState,
+	},
+	Accept {
+		group_id: GroupId,
+		link_id: LinkId,
+		tracks: MediaRemoteState,
+	},
+	Commit {
+		group_id: GroupId,
+		link_id: LinkId,
+	},
+	Resolve {
+		group_id: GroupId,
+		link_id: LinkId,
+		reason: Reason,
+	},
+	Introduce {
+		group_id: GroupId,
+		introduction_id: LinkId,
+		expires_at: u64,
+		peer_advertisement: &'a [u8],
+	},
+	Propose {
+		group_id: GroupId,
+		introduction_id: LinkId,
+		expires_at: u64,
+		tracks: MediaRemoteState,
+	},
+	Description {
+		group_id: GroupId,
+		link_id: LinkId,
+		description: DescriptionWire<'a>,
+	},
+	IceCandidate {
+		group_id: GroupId,
+		link_id: LinkId,
+		candidate: CandidateWire<'a>,
+	},
+	Leave {
+		group_id: GroupId,
+		link_id: LinkId,
+	},
+	Refresh {
+		group_id: GroupId,
+		link_id: LinkId,
+	},
 }
 
 impl Wire<'_> {
-	fn ids(&self) -> (Id, Id) {
+	fn ids(&self) -> (GroupId, LinkId) {
 		match self {
 			Self::Invite { group_id, link_id, .. } |
 			Self::Accept { group_id, link_id, .. } |
@@ -1861,18 +1912,8 @@ fn decode<T: Decode>(input: &mut &[u8]) -> Option<T> {
 	T::decode(input).ok()
 }
 
-fn bounded_bytes<'a>(input: &mut &'a [u8], limit: usize) -> Option<&'a [u8]> {
-	let length = decode::<Compact<u32>>(input)?.0 as usize;
-	if length > limit || length > input.len() {
-		return None;
-	}
-	let (value, remaining) = input.split_at(length);
-	*input = remaining;
-	Some(value)
-}
-
 fn bounded_string<'a>(input: &mut &'a [u8], limit: usize) -> Option<&'a str> {
-	std::str::from_utf8(bounded_bytes(input, limit)?).ok()
+	std::str::from_utf8(decode_bounded_bytes(input, limit).ok()?).ok()
 }
 
 fn decode_intent(input: &mut &[u8]) -> Option<MediaRemoteState> {
@@ -1899,9 +1940,9 @@ fn decode_wire(bytes: &[u8]) -> Option<Wire<'_>> {
 		return None;
 	}
 	let ordinal = decode::<u8>(&mut input)?;
-	let group_id: Id = decode(&mut input)?;
-	let id: Id = decode(&mut input)?;
-	if group_id == [0; 32] || id == [0; 32] {
+	let group_id: GroupId = decode(&mut input)?;
+	let id: LinkId = decode(&mut input)?;
+	if group_id.0 == [0; 32] || id.0 == [0; 32] {
 		return None;
 	}
 	let wire = match ordinal {
@@ -1918,7 +1959,7 @@ fn decode_wire(bytes: &[u8]) -> Option<Wire<'_>> {
 			group_id,
 			introduction_id: id,
 			expires_at: decode(&mut input)?,
-			peer_advertisement: bounded_bytes(&mut input, MAX_ADVERTISEMENT_BYTES)?,
+			peer_advertisement: decode_bounded_bytes(&mut input, MAX_ADVERTISEMENT_BYTES).ok()?,
 		},
 		5 => Wire::Propose {
 			group_id,
@@ -1931,7 +1972,7 @@ fn decode_wire(bytes: &[u8]) -> Option<Wire<'_>> {
 			link_id: id,
 			description: DescriptionWire {
 				kind: decode(&mut input)?,
-				sdp: bounded_string(&mut input, MAX_SDP)?,
+				sdp: bounded_string(&mut input, MAX_DESCRIPTION)?,
 			},
 		},
 		7 => {
@@ -1970,9 +2011,9 @@ fn introduced_advertisement(
 	if decode::<u16>(&mut input)? != VERSION {
 		return None;
 	}
-	let network: Id = decode(&mut input)?;
-	let product = bounded_string(&mut input, 255)?;
-	let account: Id = decode(&mut input)?;
+	let network: [u8; 32] = decode(&mut input)?;
+	let product = bounded_string(&mut input, MAX_PRODUCT_ID_BYTES)?;
+	let account: [u8; 32] = decode(&mut input)?;
 	let fields = &local.advertisement().fields;
 	if network != fields.network || product != fields.product_id {
 		return None;

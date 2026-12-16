@@ -69,17 +69,50 @@ final class NativeMediaVideoSource: NSObject, RTCVideoCapturerDelegate, @uncheck
 
 @MainActor
 final class NativeMediaCamera {
+    /// Runs the capturer on the device closest to the preference and returns the kind that runs.
+    typealias StartCapture = @MainActor (RTCCameraVideoCapturer, MediaCameraKind?) async throws -> MediaCameraKind
+
     let video: NativeMediaVideoSource
     let capturer: RTCCameraVideoCapturer
     private(set) var kind: MediaCameraKind = .other
+    private let startCapture: StartCapture
     private var stopped = false
 
-    init(factory: RTCPeerConnectionFactory) {
+    init(factory: RTCPeerConnectionFactory, startCapture: @escaping StartCapture = NativeMediaCamera.startDevice) {
+        self.startCapture = startCapture
         video = NativeMediaVideoSource(factory: factory, screen: false)
         capturer = RTCCameraVideoCapturer(delegate: video)
     }
 
     func start(preference: MediaCameraKind?) async throws {
+        kind = try await startCapture(capturer, preference)
+        guard !stopped else { stop(); throw NativeMediaFailure.cancelled }
+    }
+
+    /// Switches the device behind the same track. A failed switch returns to the camera it had.
+    func select(_ preference: MediaCameraKind) async throws {
+        let previous = kind
+        guard !stopped, preference != previous else { return }
+        do {
+            kind = try await startCapture(capturer, preference)
+        } catch {
+            if !stopped { _ = try? await startCapture(capturer, previous) }
+            if stopped { stop() }
+            throw error
+        }
+        guard !stopped else { stop(); throw NativeMediaFailure.cancelled }
+    }
+
+    func stop() {
+        stopped = true
+        video.stop()
+        capturer.stopCapture(completionHandler: {})
+    }
+
+    static func startDevice(
+        _ capturer: RTCCameraVideoCapturer,
+        _ preference: MediaCameraKind?
+    ) async throws -> MediaCameraKind {
         guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else { throw NativeMediaFailure.denied }
         let devices = RTCCameraVideoCapturer.captureDevices()
         let position: AVCaptureDevice.Position = preference == .rear ? .back : .front
@@ -90,19 +123,20 @@ final class NativeMediaCamera {
         guard let selection = VideoCaptureStrategy(preferences: preferences).deriveParams(for: device) else {
             throw NativeMediaFailure.domain(.deviceUnavailable)
         }
-        kind = device.position == .front ? .front : (device.position == .back ? .rear : .other)
         do {
             try await capturer.startCapture(with: device, format: selection.format, fps: selection.fps)
         } catch {
             throw NativeMediaFailure.domain(.deviceUnavailable)
         }
-        guard !stopped, !Task.isCancelled else { stop(); throw NativeMediaFailure.cancelled }
-    }
-
-    func stop() {
-        stopped = true
-        video.stop()
-        capturer.stopCapture(completionHandler: {})
+        // The capturer reports success even when the session refused the new device.
+        guard let running = capturer.captureSession.inputs.lazy.compactMap({ $0 as? AVCaptureDeviceInput }).first else {
+            throw NativeMediaFailure.domain(.deviceUnavailable)
+        }
+        switch running.device.position {
+        case .front: return .front
+        case .back: return .rear
+        default: return .other
+        }
     }
 }
 
@@ -128,15 +162,15 @@ final class NativeMediaScreen {
             try presentation.showScreenPicker()
             let deadline = Date().addingTimeInterval(120)
             while try mailbox.status(generation: generation) != 2 {
-                guard !stopped, !Task.isCancelled, Date() < deadline else { throw NativeMediaFailure.cancelled }
+                guard !stopped, Date() < deadline else { throw NativeMediaFailure.cancelled }
                 try await Task.sleep(for: .milliseconds(50))
             }
-            guard !stopped, !Task.isCancelled else { throw NativeMediaFailure.cancelled }
+            guard !stopped else { throw NativeMediaFailure.cancelled }
             presentation.dismissPicker()
-            task = Task { [weak self] in
+            task = Task.detached { [weak self, mailbox, generation, video, capturer] in
                 var sequence: Int64 = 0
-                while let self, !self.stopped, !Task.isCancelled {
-                    do {
+                do {
+                    while !Task.isCancelled {
                         try mailbox.heartbeat(generation: generation)
                         if let frame = try mailbox.frame(
                             after: sequence,
@@ -153,10 +187,9 @@ final class NativeMediaScreen {
                             )
                         }
                         try await Task.sleep(for: .milliseconds(40))
-                    } catch {
-                        if !stopped { stop(); onStop?() }
-                        return
                     }
+                } catch {
+                    await self?.broadcastEnded()
                 }
             }
         } catch {
@@ -166,9 +199,16 @@ final class NativeMediaScreen {
         }
     }
 
+    deinit { task?.cancel() }
+
     func stop() {
         stopped = true; task?.cancel(); task = nil
         video.stop(); mailbox.stop(generation: generation)
+    }
+
+    private func broadcastEnded() {
+        guard !stopped else { return }
+        stop(); onStop?()
     }
 }
 
@@ -183,6 +223,13 @@ final class NativeMediaCapture {
     init(intent: MediaLocalTracks, audio: NativeMediaAudioDevice) { self.intent = intent; self.audio = audio }
 
     var tracks: [RTCMediaStreamTrack?] { [microphone, camera?.video.track, screen?.video.track] }
+
+    static func authorize(_ media: AVMediaType) async -> Bool {
+        if AVCaptureDevice.authorizationStatus(for: media) == .notDetermined {
+            _ = await AVCaptureDevice.requestAccess(for: media)
+        }
+        return AVCaptureDevice.authorizationStatus(for: media) == .authorized
+    }
 
     func setEnabled(_ enabled: Bool) { for track in tracks {
         track?.isEnabled = enabled

@@ -14,32 +14,33 @@ use super::{
 	versioning::version,
 };
 use crate::{
-	host_internal::permissions::PermissionsService,
-	host_logic::media_protocol::MediaIdentity,
+	host_internal::permissions::{PermissionsService, TemporaryPermissions},
+	host_logic::{media_protocol::MediaIdentity, session::SessionState},
 	platform::{
 		ExecutableKind, MediaBackendCommand, MediaBackendResponse, MediaPlatform,
-		PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionStatusHost,
-		Platform, ProductContext,
+		MediaRevokedPermission, PermissionAuthorizationRequest, PermissionAuthorizationStatus,
+		PermissionStatusHost, Platform, ProductContext,
 	},
+	time::Backoff,
 };
 use backend::{end_all_locked, revoke_permission_locked};
+use core::{future::Future, time::Duration};
 use futures::{
 	FutureExt, StreamExt, channel::oneshot, future::BoxFuture, pin_mut, select_biased,
 	stream::BoxStream,
 };
 use group::GroupEngine;
-use state::*;
+use state::{
+	Binding, CONNECT_TIMEOUT, CONSENT_TIMEOUT, EVENT_LIMIT, Error, INCOMING_BUDGET,
+	INCOMING_LIFETIME, INCOMING_LIMIT, LISTENER_LIMIT, Mutation, MutationReply, OPERATION_BUDGET,
+	OPERATION_TIMEOUT, PARTICIPANT_BUDGET, Result, SESSION_BUDGET, State, domain, from_failure,
+	host_failure, millis, same_authority,
+};
+use std::sync::{Arc, Mutex, MutexGuard, Weak, atomic::Ordering};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
-use std::{
-	future::Future,
-	sync::{Arc, Mutex, MutexGuard, Weak},
-	time::Duration,
-};
 use truapi::{
-	CallContext, CallError, CancellationToken, Subscription,
-	api::Media,
-	latest as v,
+	CallContext, CallError, CancellationToken, Subscription, api::Media, latest as v,
 	versioned::media as wire,
 };
 #[cfg(target_arch = "wasm32")]
@@ -61,26 +62,17 @@ struct SignalingLink {
 	events: SignalingEvents,
 }
 
-/// Delay between failed signaling starts: doubles from `min`, capped at `max`.
-#[derive(Clone, Copy)]
-struct Backoff {
-	min: Duration,
-	max: Duration,
-}
-impl Backoff {
-	const DEFAULT: Self = Self { min: Duration::from_millis(500), max: Duration::from_secs(10) };
-	fn next(self, delay: Duration) -> Duration {
-		delay.saturating_mul(2).clamp(self.min, self.max)
-	}
-}
+/// Pauses between failed signaling starts.
+const SIGNALING_BACKOFF: Backoff =
+	Backoff::new(Duration::from_millis(500), Duration::from_secs(10));
 
 pub struct MediaService {
 	services: Arc<RuntimeServices>,
 	platform: Arc<dyn Platform>,
 	permission_status: Option<Arc<dyn PermissionStatusHost>>,
 	authority: Arc<dyn MediaAccounts>,
-	session_state: Arc<crate::host_logic::session::SessionState>,
-	temporary_permissions: Arc<crate::host_internal::permissions::TemporaryPermissions>,
+	session_state: Arc<SessionState>,
+	temporary_permissions: Arc<TemporaryPermissions>,
 	product: ProductContext,
 	backend: Arc<dyn MediaPlatform>,
 	runtime_id: u64,
@@ -115,7 +107,7 @@ impl Drop for JobGuard {
 }
 impl MediaService {
 	fn new(host: &ProductConnection, backend: Arc<dyn MediaPlatform>) -> Arc<Self> {
-		Self::with_signaling(host, backend, Arc::new(connect_signaling), Backoff::DEFAULT)
+		Self::with_signaling(host, backend, Arc::new(connect_signaling), SIGNALING_BACKOFF)
 	}
 	fn with_signaling(
 		host: &ProductConnection,
@@ -144,7 +136,7 @@ impl MediaService {
 		service
 	}
 	fn lock(&self) -> MutexGuard<'_, State> {
-		self.state.lock().unwrap_or_else(|error| error.into_inner())
+		self.state.lock().expect("media state poisoned")
 	}
 	fn spawn(&self, future: BoxFuture<'static, ()>) {
 		self.services.spawner.spawn(future);
@@ -160,7 +152,7 @@ impl MediaService {
 			self.services.stack(),
 		)
 		.with_status_host(self.permission_status.as_deref())
-			.with_temporary_permissions(self.temporary_permissions.clone())
+		.with_temporary_permissions(self.temporary_permissions.clone())
 	}
 	fn current_authority(&self, state: &State) -> bool {
 		!state.closed &&
@@ -254,7 +246,7 @@ impl MediaService {
 				.media_backend_capabilities(&self.product)
 				.await
 				.map_err(|_| host_failure())?;
-			let remote_limit = capabilities.max_remote_participants.min(PARTICIPANT_BUDGET as u16);
+			let remote_limit = capabilities.max_remote_participants.min(PARTICIPANT_BUDGET);
 			if !capabilities.supported ||
 				capabilities.max_sessions == 0 ||
 				remote_limit < 5 ||
@@ -265,24 +257,22 @@ impl MediaService {
 			}
 			let capabilities = v::MediaCapabilities {
 				contract_versions: vec![1],
-				network: v::MediaNetwork {
-					genesis_hash: self.services.stack().chains().people,
-				},
+				network: v::MediaNetwork { genesis_hash: self.services.stack().chains().people },
 				max_remote_participants: remote_limit,
-				max_sessions: capabilities.max_sessions.min(SESSION_BUDGET as u16),
+				max_sessions: capabilities.max_sessions.min(SESSION_BUDGET),
 				max_surfaces_per_session: capabilities.max_surfaces_per_session,
-				incoming_lifetime_ms: 60_000,
-				operation_timeout_ms: 5_000,
-				consent_timeout_ms: 60_000,
-				reconnect_timeout_ms: 30_000,
+				incoming_lifetime_ms: millis(INCOMING_LIFETIME),
+				operation_timeout_ms: millis(OPERATION_TIMEOUT),
+				consent_timeout_ms: millis(CONSENT_TIMEOUT),
+				reconnect_timeout_ms: millis(CONNECT_TIMEOUT),
 				limits: v::MediaRuntimeLimits {
-					max_issued_sessions: SESSION_BUDGET as u32,
-					max_issued_participants: PARTICIPANT_BUDGET as u32,
-					max_issued_incoming: INCOMING_BUDGET as u32,
-					max_operations: OPERATION_BUDGET as u32,
-					max_pending_incoming: INCOMING_LIMIT as u16,
-					max_subscriptions: LISTENER_LIMIT as u16,
-					event_queue_capacity: EVENT_LIMIT as u16,
+					max_issued_sessions: SESSION_BUDGET.into(),
+					max_issued_participants: PARTICIPANT_BUDGET.into(),
+					max_remembered_incoming: INCOMING_BUDGET.into(),
+					max_operations: OPERATION_BUDGET.into(),
+					max_pending_incoming: INCOMING_LIMIT,
+					max_subscriptions: LISTENER_LIMIT,
+					event_queue_capacity: EVENT_LIMIT,
 				},
 			};
 			let mut state = self.lock();
@@ -402,7 +392,7 @@ impl MediaService {
 		}
 		let weak = self.weak.clone();
 		let closed = self.closed.clone();
-		let backoff = self.backoff;
+		let mut backoff = self.backoff.clone();
 		let mut guard = JobGuard::new(weak.clone());
 		self.spawn(
 			async move {
@@ -427,11 +417,12 @@ impl MediaService {
 					drop(service);
 					match bound {
 						Ok((epoch, events)) => {
-							Self::drive_signaling(&weak, &closed, epoch, events).await;
-							delay = backoff.min;
+							Self::drive_signaling(&weak, epoch, events).await;
+							backoff.reset();
+							delay = backoff.next_pause();
 						},
 						Err(error) => {
-							delay = backoff.next(delay);
+							delay = backoff.next_pause();
 							tracing::debug!(
 								?error,
 								?delay,
@@ -461,9 +452,7 @@ impl MediaService {
 	}
 	async fn bind_signaling(&self) -> Result<(u64, SignalingEvents)> {
 		let cancel = CancellationToken::default();
-		let link = self
-			.bounded(&cancel, SIGNALING_ATTEMPT_TIMEOUT, (self.connect)(self))
-			.await?;
+		let link = self.bounded(&cancel, SIGNALING_ATTEMPT_TIMEOUT, (self.connect)(self)).await?;
 		let advertisement = link.signaling.advertisement().map_err(signaling_error)?;
 		let (epoch, waiters) = {
 			let mut state = self.lock();
@@ -489,26 +478,12 @@ impl MediaService {
 		}
 		Ok((epoch, link.events))
 	}
-	async fn drive_signaling(
-		weak: &Weak<Self>,
-		closed: &CancellationToken,
-		epoch: u64,
-		mut events: SignalingEvents,
-	) {
-		loop {
-			let event = events.next().fuse();
-			let stop = closed.cancelled().fuse();
-			pin_mut!(event, stop);
-			let event = select_biased! { _ = stop => break, event = event => event };
-			let Some(service) = weak.upgrade() else {
-				break;
-			};
-			if service.lock().epoch != epoch {
-				break;
-			}
-			match event {
-				Some(Ok(event)) => service.signaling_event(epoch, event),
-				_ => break,
+	/// Runs until signaling ends. A closing runtime still sends its peers what
+	/// ends their calls, and dropping `events` would cut that off.
+	async fn drive_signaling(weak: &Weak<Self>, epoch: u64, mut events: SignalingEvents) {
+		while let Some(Ok(event)) = events.next().await {
+			if let Some(service) = weak.upgrade() {
+				service.signaling_event(epoch, event);
 			}
 		}
 		if let Some(service) = weak.upgrade() &&
@@ -585,8 +560,13 @@ impl MediaService {
 		self.close_with_outcome(v::MediaCallOutcome::RuntimeClosed);
 	}
 	fn close_with_outcome(&self, outcome: v::MediaCallOutcome) {
-		let (effects, signaling) = {
-			let mut state = self.lock();
+		let (effects, signaling, farewells) = {
+			// Runs in `Drop`, which must not panic on a poisoned lock.
+			let Ok(mut state) = self.state.lock() else {
+				self.closed.cancel();
+				self.close_backend();
+				return;
+			};
 			if state.closed {
 				return;
 			}
@@ -595,16 +575,22 @@ impl MediaService {
 			state.binding = None;
 			state.group = None;
 			let signaling = state.signaling.take();
+			let farewells = std::mem::take(&mut state.pending_signals);
+			state.pending_signal_bytes = 0;
 			state.signaling_wake = None;
 			state.ready_waiters.clear();
 			state.finish_listeners();
-			(effects, signaling)
+			(effects, signaling, farewells)
 		};
 		self.closed.cancel();
 		if let Some(signaling) = signaling {
-			signaling.close();
+			self.close_signaling(signaling, farewells);
 		}
 		self.dispatch_effects(effects);
+		self.close_backend();
+	}
+	/// Tells the host to release everything it holds for this runtime.
+	fn close_backend(&self) {
 		// The foreign adapter must remain alive even if this is called by Drop.
 		let backend = self.backend.clone();
 		let product = self.product.clone();
@@ -661,12 +647,12 @@ impl MediaService {
 					.filter(|binding| {
 						binding.identity.network == *network && binding.identity.account == *account
 					})
-					.map(|_| crate::platform::MediaRevokedPermission::Calling),
+					.map(|_| MediaRevokedPermission::Calling),
 				PermissionAuthorizationRequest::Device(
 					v::HostDevicePermissionRequest::Microphone,
-				) => Some(crate::platform::MediaRevokedPermission::Microphone),
+				) => Some(MediaRevokedPermission::Microphone),
 				PermissionAuthorizationRequest::Device(v::HostDevicePermissionRequest::Camera) => {
-					Some(crate::platform::MediaRevokedPermission::Camera)
+					Some(MediaRevokedPermission::Camera)
 				},
 				_ => None,
 			};
@@ -723,7 +709,10 @@ fn signaling_error(error: MediaSignalingError) -> Error {
 		MediaSignalingError::InvalidPeer => v::HostMediaError::InvalidPeer,
 		MediaSignalingError::TimedOut => v::HostMediaError::TimedOut,
 		MediaSignalingError::Overflow => v::HostMediaError::EventOverflow,
-		_ => v::HostMediaError::NotConnected,
+		MediaSignalingError::NotConnected |
+		MediaSignalingError::Closed |
+		MediaSignalingError::Unavailable |
+		MediaSignalingError::CertificateExpired => v::HostMediaError::NotConnected,
 	})
 }
 /// Keep the cause of a host failure out of what the product reads.
@@ -735,7 +724,7 @@ fn redacted(error: Error) -> Error {
 }
 impl ProductConnection {
 	fn media_service(&self) -> Result<&Arc<MediaService>> {
-		if self.media_closed.load(std::sync::atomic::Ordering::Acquire) {
+		if self.media_closed.load(Ordering::Acquire) {
 			return Err(host_failure());
 		}
 		if !matches!(
@@ -746,14 +735,14 @@ impl ProductConnection {
 		}
 		let backend = self.media_platform.as_ref().ok_or(CallError::Unsupported)?;
 		let service = self.media.get_or_init(|| MediaService::new(self, backend.clone()));
-		if self.media_closed.load(std::sync::atomic::Ordering::Acquire) {
+		if self.media_closed.load(Ordering::Acquire) {
 			service.close();
 			return Err(host_failure());
 		}
 		Ok(service)
 	}
 	pub fn close_media(&self) {
-		self.media_closed.store(true, std::sync::atomic::Ordering::Release);
+		self.media_closed.store(true, Ordering::Release);
 		if let Some(service) = self.media.get() {
 			service.close();
 		}
@@ -784,10 +773,6 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 			prepared => prepared.map_err(redacted),
 		}
 	}
-	#[cfg(test)]
-	pub fn close_media(&self) {
-		self.connection.close_media();
-	}
 }
 
 #[async_trait::async_trait]
@@ -796,11 +781,12 @@ impl<H: AccountHolder> Media for ProductRuntimeHost<H> {
 		&self,
 		_cx: &CallContext,
 		request: wire::HostMediaGetCapabilitiesRequest,
-	) -> std::result::Result<wire::HostMediaGetCapabilitiesResponse, CallError<wire::HostMediaGetCapabilitiesError>> {
+	) -> std::result::Result<
+		wire::HostMediaGetCapabilitiesResponse,
+		CallError<wire::HostMediaGetCapabilitiesError>,
+	> {
 		version(request)
-			.exec(|()| async move {
-				self.media_service()?.capabilities().await.map_err(redacted)
-			})
+			.exec(|()| async move { self.media_service()?.capabilities().await.map_err(redacted) })
 			.await
 	}
 	async fn session_subscribe(
@@ -833,11 +819,21 @@ impl<H: AccountHolder> Media for ProductRuntimeHost<H> {
 		&self,
 		_cx: &CallContext,
 		request: wire::HostMediaCreateSessionRequest,
-	) -> std::result::Result<wire::HostMediaCreateSessionResponse, CallError<wire::HostMediaCreateSessionError>> {
+	) -> std::result::Result<
+		wire::HostMediaCreateSessionResponse,
+		CallError<wire::HostMediaCreateSessionError>,
+	> {
 		version(request)
 			.exec(|request| async move {
-				match self.media_service()?.mutate(Mutation::Create(request)).await.map_err(redacted)? {
-					MutationReply::Session(session) => Ok(v::HostMediaCreateSessionResponse { session }),
+				match self
+					.media_service()?
+					.mutate(Mutation::Create(request))
+					.await
+					.map_err(redacted)?
+				{
+					MutationReply::Session(session) => {
+						Ok(v::HostMediaCreateSessionResponse { session })
+					},
 					_ => Err(host_failure()),
 				}
 			})
@@ -847,11 +843,21 @@ impl<H: AccountHolder> Media for ProductRuntimeHost<H> {
 		&self,
 		_cx: &CallContext,
 		request: wire::HostMediaAddParticipantRequest,
-	) -> std::result::Result<wire::HostMediaAddParticipantResponse, CallError<wire::HostMediaAddParticipantError>> {
+	) -> std::result::Result<
+		wire::HostMediaAddParticipantResponse,
+		CallError<wire::HostMediaAddParticipantError>,
+	> {
 		version(request)
 			.exec(|request| async move {
-				match self.media_service()?.mutate(Mutation::Add(request)).await.map_err(redacted)? {
-					MutationReply::Participant(participant) => Ok(v::HostMediaAddParticipantResponse { participant }),
+				match self
+					.media_service()?
+					.mutate(Mutation::Add(request))
+					.await
+					.map_err(redacted)?
+				{
+					MutationReply::Participant(participant) => {
+						Ok(v::HostMediaAddParticipantResponse { participant })
+					},
 					_ => Err(host_failure()),
 				}
 			})
@@ -861,7 +867,10 @@ impl<H: AccountHolder> Media for ProductRuntimeHost<H> {
 		&self,
 		_cx: &CallContext,
 		request: wire::HostMediaRespondIncomingRequest,
-	) -> std::result::Result<wire::HostMediaRespondIncomingResponse, CallError<wire::HostMediaRespondIncomingError>> {
+	) -> std::result::Result<
+		wire::HostMediaRespondIncomingResponse,
+		CallError<wire::HostMediaRespondIncomingError>,
+	> {
 		version(request)
 			.exec(|request| async move {
 				let service = self.media_service()?;
@@ -897,22 +906,35 @@ impl<H: AccountHolder> Media for ProductRuntimeHost<H> {
 		&self,
 		_cx: &CallContext,
 		request: wire::HostMediaRemoveParticipantRequest,
-	) -> std::result::Result<wire::HostMediaRemoveParticipantResponse, CallError<wire::HostMediaRemoveParticipantError>> {
+	) -> std::result::Result<
+		wire::HostMediaRemoveParticipantResponse,
+		CallError<wire::HostMediaRemoveParticipantError>,
+	> {
 		version(request)
-			.exec(|request| async move {
-				self.media_service()?.remove(request).await.map_err(redacted)
-			})
+			.exec(
+				|request| async move { self.media_service()?.remove(request).await.map_err(redacted) },
+			)
 			.await
 	}
 	async fn set_local_tracks(
 		&self,
 		_cx: &CallContext,
 		request: wire::HostMediaSetLocalTracksRequest,
-	) -> std::result::Result<wire::HostMediaSetLocalTracksResponse, CallError<wire::HostMediaSetLocalTracksError>> {
+	) -> std::result::Result<
+		wire::HostMediaSetLocalTracksResponse,
+		CallError<wire::HostMediaSetLocalTracksError>,
+	> {
 		version(request)
 			.exec(|request| async move {
-				match self.media_service()?.mutate(Mutation::Tracks(request)).await.map_err(redacted)? {
-					MutationReply::Session(session) => Ok(v::HostMediaSetLocalTracksResponse { session }),
+				match self
+					.media_service()?
+					.mutate(Mutation::Tracks(request))
+					.await
+					.map_err(redacted)?
+				{
+					MutationReply::Session(session) => {
+						Ok(v::HostMediaSetLocalTracksResponse { session })
+					},
 					_ => Err(host_failure()),
 				}
 			})
@@ -922,7 +944,10 @@ impl<H: AccountHolder> Media for ProductRuntimeHost<H> {
 		&self,
 		_cx: &CallContext,
 		request: wire::HostMediaSetSurfacesRequest,
-	) -> std::result::Result<wire::HostMediaSetSurfacesResponse, CallError<wire::HostMediaSetSurfacesError>> {
+	) -> std::result::Result<
+		wire::HostMediaSetSurfacesResponse,
+		CallError<wire::HostMediaSetSurfacesError>,
+	> {
 		version(request)
 			.exec(|request| async move {
 				self.media_service()?.set_surfaces(request).await.map_err(redacted)
@@ -933,7 +958,10 @@ impl<H: AccountHolder> Media for ProductRuntimeHost<H> {
 		&self,
 		_cx: &CallContext,
 		request: wire::HostMediaEndSessionRequest,
-	) -> std::result::Result<wire::HostMediaEndSessionResponse, CallError<wire::HostMediaEndSessionError>> {
+	) -> std::result::Result<
+		wire::HostMediaEndSessionResponse,
+		CallError<wire::HostMediaEndSessionError>,
+	> {
 		version(request)
 			.exec(|request| async move {
 				self.media_service()?.end_session(request).await.map_err(redacted)
@@ -944,7 +972,10 @@ impl<H: AccountHolder> Media for ProductRuntimeHost<H> {
 		&self,
 		_cx: &CallContext,
 		request: wire::HostMediaGetOperationRequest,
-	) -> std::result::Result<wire::HostMediaGetOperationResponse, CallError<wire::HostMediaGetOperationError>> {
+	) -> std::result::Result<
+		wire::HostMediaGetOperationResponse,
+		CallError<wire::HostMediaGetOperationError>,
+	> {
 		version(request)
 			.exec(|request| async move {
 				self.media_service()?.operation(request.operation_id).await.map_err(redacted)
@@ -955,10 +986,16 @@ impl<H: AccountHolder> Media for ProductRuntimeHost<H> {
 		&self,
 		_cx: &CallContext,
 		request: wire::HostMediaCancelOperationRequest,
-	) -> std::result::Result<wire::HostMediaCancelOperationResponse, CallError<wire::HostMediaCancelOperationError>> {
+	) -> std::result::Result<
+		wire::HostMediaCancelOperationResponse,
+		CallError<wire::HostMediaCancelOperationError>,
+	> {
 		version(request)
 			.exec(|request| async move {
-				self.media_service()?.cancel_operation(request.operation_id).await.map_err(redacted)
+				self.media_service()?
+					.cancel_operation(request.operation_id)
+					.await
+					.map_err(redacted)
 			})
 			.await
 	}

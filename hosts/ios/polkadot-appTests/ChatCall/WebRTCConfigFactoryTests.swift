@@ -32,6 +32,33 @@ struct WebRTCConfigFactoryTests {
         #expect(configuration.iceCandidatePoolSize == 8)
     }
 
+    @Test("Media keeps a public address when no relay is available")
+    func stunFallback() async throws {
+        let empty = TURNCredentials(servers: [], username: "", password: "", ttl: 60)
+        let results: [Result<TURNCredentials, Error>] = [.failure(Failure.unavailable), .success(empty)]
+        for result in results {
+            let factory = WebRTCConfigFactory(
+                turnService: CredentialsProvider(result: result),
+                allowsDirectFallback: true,
+                fallbackStunUrls: ["stun:fallback.example:19302"]
+            )
+            let configuration = try await factory.makeConnectionConfiguration()
+            #expect(configuration.iceServers.flatMap(\.urlStrings) == ["stun:fallback.example:19302"])
+        }
+    }
+
+    @Test("Relay credentials leave the STUN fallback out")
+    func stunFallbackYieldsToRelay() async throws {
+        let relay = TURNCredentials(servers: ["turn:relay.example:3478"], username: "test", password: "test", ttl: 60)
+        let factory = WebRTCConfigFactory(
+            turnService: CredentialsProvider(result: .success(relay)),
+            allowsDirectFallback: true,
+            fallbackStunUrls: ["stun:fallback.example:19302"]
+        )
+        let configuration = try await factory.makeConnectionConfiguration()
+        #expect(configuration.iceServers.flatMap(\.urlStrings) == ["turn:relay.example:3478"])
+    }
+
     @Test("Existing Chat callers retain TURN failure behavior")
     func defaultStillThrows() async {
         let factory = WebRTCConfigFactory(

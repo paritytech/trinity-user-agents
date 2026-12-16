@@ -2,21 +2,27 @@
 //! handles cross this boundary. Enum order is part of the SCALE wire contract.
 
 use parity_scale_codec::{Decode, Encode};
-use std::{string::String, vec::Vec};
+use std::{boxed::Box, string::String, vec::Vec};
 
 /// Host-minted, unguessable session capability, bound to one product runtime.
-pub type MediaSessionId = crate::Bytes32;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Encode, Decode)]
+pub struct MediaSessionId(pub [u8; 32]);
+
 /// Host-minted remote endpoint capability within one owned session.
-pub type MediaParticipantId = crate::Bytes32;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Encode, Decode)]
+pub struct MediaParticipantId(pub [u8; 32]);
+
 /// Host-minted, single-use authenticated incoming-offer capability.
-pub type MediaIncomingId = crate::Bytes32;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Encode, Decode)]
+pub struct MediaIncomingId(pub [u8; 32]);
+
 /// Client-random operation correlation key, shared across runtime listeners.
 /// Reusing a key with a different request is an operation conflict.
-pub type MediaOperationId = crate::Bytes32;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Encode, Decode)]
+pub struct MediaOperationId(pub [u8; 32]);
 
 /// Host-configured network namespace; never inferred from a display label or URL.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
 pub struct MediaNetwork {
 	/// Genesis hash identifying the authenticated signaling namespace.
 	pub genesis_hash: crate::Bytes32,
@@ -24,7 +30,6 @@ pub struct MediaNetwork {
 
 /// Explicit algorithm and public key for a product-scoped remote account.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
 pub enum MediaAccount {
 	/// Product-derived sr25519 account; not a legacy wallet or transport address.
 	Sr25519(crate::Bytes32),
@@ -32,7 +37,6 @@ pub enum MediaAccount {
 
 /// Authenticated destination. V1 permits only the caller's network and product.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
 pub struct MediaPeer {
 	/// Network namespace returned by discovery.
 	pub network: MediaNetwork,
@@ -43,17 +47,19 @@ pub struct MediaPeer {
 }
 
 /// Finite runtime-lifetime retention and delivery budgets, reserved before effects.
-/// Known cleanup never allocates quota; terminal and operation tombstones are not
-/// silently evicted. Lower host budgets must still support the six-endpoint floor.
+/// Known cleanup never allocates quota; session, participant and operation
+/// tombstones are not silently evicted. Lower host budgets must still support
+/// the six-endpoint floor.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
 pub struct MediaRuntimeLimits {
 	/// Total session IDs that may be issued in this runtime (core default 256).
 	pub max_issued_sessions: u32,
 	/// Total participant IDs that may be issued (core default 2048).
 	pub max_issued_participants: u32,
-	/// Total incoming IDs that may be issued (core default 4096).
-	pub max_issued_incoming: u32,
+	/// Incoming offers remembered at once (core default 4096). When full, the
+	/// oldest finished offer whose invitation has lapsed is forgotten, and its
+	/// ID answers `InvalidHandle`.
+	pub max_remembered_incoming: u32,
 	/// Retained operation keys, including cancellation tombstones (default 8192).
 	pub max_operations: u32,
 	/// Simultaneously pending incoming offers (core default 32).
@@ -68,7 +74,6 @@ pub struct MediaRuntimeLimits {
 /// Missing any mandatory capture, connectivity, picker, indicator, or unreadable
 /// compositor facility makes the entire service unsupported, not partially ready.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
 pub struct MediaCapabilities {
 	/// Sorted unique supported contract versions, including 1 for this contract.
 	pub contract_versions: Vec<u16>,
@@ -138,7 +143,6 @@ pub struct MediaLocalTracks {
 
 /// Authoritative aggregate session state, independent of track interruption.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
 pub enum MediaSessionState {
 	/// No nonterminal participants; the session remains explicitly owned.
 	Ready,
@@ -156,7 +160,6 @@ pub enum MediaSessionState {
 
 /// Authoritative state of one remote endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
 pub enum MediaParticipantState {
 	/// An outbound invitation is awaiting an answer.
 	Inviting,
@@ -214,7 +217,6 @@ pub struct MediaRemoteState {
 
 /// Bounded terminal business outcome; never a raw backend error string.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
 pub enum MediaCallOutcome {
 	/// Ended by the local product or trusted host controls.
 	LocalEnded,
@@ -240,7 +242,6 @@ pub enum MediaCallOutcome {
 
 /// Current state of one remote endpoint; the local endpoint has no participant ID.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
 pub struct MediaParticipantSnapshot {
 	/// Runtime-scoped participant capability.
 	pub participant_id: MediaParticipantId,
@@ -256,7 +257,6 @@ pub struct MediaParticipantSnapshot {
 
 /// Authoritative session state. Remote departure does not implicitly end it.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
 pub struct MediaSessionSnapshot {
 	/// Runtime-scoped session capability.
 	pub session_id: MediaSessionId,
@@ -276,7 +276,6 @@ pub struct MediaSessionSnapshot {
 
 /// Authenticated, expiring offer; passive delivery does not create a session.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
 pub struct MediaIncomingOffer {
 	/// Single-use capability bound to sender, nonce, destination, and authority.
 	pub incoming_id: MediaIncomingId,
@@ -292,7 +291,6 @@ pub struct MediaIncomingOffer {
 
 /// Incoming decisions atomically claim an offer once acceptance begins.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
 pub enum MediaIncomingDecision {
 	/// Cleanup requiring no permission, subscription, or new operation quota.
 	Refuse,
@@ -313,16 +311,14 @@ pub enum MediaIncomingDecision {
 }
 
 /// Result of a successful incoming decision.
-#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
 pub enum MediaIncomingResponse {
 	/// Offer refused without capture or signaling a new call.
 	Refused,
 	/// Offer accepted, returning both authoritative owned resources.
 	Accepted {
 		/// Session joined or created.
-		session: MediaSessionSnapshot,
+		session: Box<MediaSessionSnapshot>,
 		/// Offering endpoint's participant.
 		participant: MediaParticipantSnapshot,
 	},
@@ -330,7 +326,6 @@ pub enum MediaIncomingResponse {
 
 /// Bounded reason an incoming offer no longer rings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
 pub enum MediaIncomingResolution {
 	/// Accepted locally.
 	Accepted,
@@ -457,7 +452,6 @@ pub struct MediaSurface {
 /// subsequent sequence values strictly increase. Resubscription does not replay
 /// old ringing events. Overflow terminates the stream with EventOverflow.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
 pub enum MediaEvent {
 	/// Atomic initial state, including before any session exists.
 	Snapshot {
@@ -504,7 +498,6 @@ pub enum MediaEvent {
 
 /// Mutation category retained with a correlation key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
 pub enum MediaOperationKind {
 	/// Session creation.
 	CreateSession,
@@ -518,7 +511,6 @@ pub enum MediaOperationKind {
 
 /// Exact committed resources, without guessing from concurrent session snapshots.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
 pub enum MediaOperationResult {
 	/// Created a session.
 	Session {
@@ -566,7 +558,6 @@ pub enum MediaOperationFailure {
 /// Cancellation linearizes against commit; a committed result is never undone
 /// or misreported as cancelled. Terminal records last for the owning runtime.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
 pub enum MediaOperationState {
 	/// Admitted and not yet settled.
 	Pending,
@@ -586,7 +577,6 @@ pub enum MediaOperationState {
 
 /// Authoritative runtime-wide correlation record, shared across all listeners.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
 pub struct MediaOperationSnapshot {
 	/// Client-random key identifying the original request.
 	pub operation_id: MediaOperationId,
@@ -679,7 +669,6 @@ pub enum HostMediaError {
 
 /// Create an owned session without connecting to any peer.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
 pub struct HostMediaCreateSessionRequest {
 	/// Idempotent runtime-wide mutation key.
 	pub operation_id: MediaOperationId,
@@ -689,7 +678,6 @@ pub struct HostMediaCreateSessionRequest {
 
 /// Successful session creation.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
 pub struct HostMediaCreateSessionResponse {
 	/// Authoritative ready session.
 	pub session: MediaSessionSnapshot,
@@ -697,7 +685,6 @@ pub struct HostMediaCreateSessionResponse {
 
 /// Admit an outgoing invitation, not a wait for the remote person's answer.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
 pub struct HostMediaAddParticipantRequest {
 	/// Idempotent runtime-wide mutation key.
 	pub operation_id: MediaOperationId,
@@ -709,7 +696,6 @@ pub struct HostMediaAddParticipantRequest {
 
 /// Admitted participant, or the current nonterminal participant for a duplicate peer.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
 pub struct HostMediaAddParticipantResponse {
 	/// Authoritative participant, initially inviting for a new outbound offer.
 	pub participant: MediaParticipantSnapshot,
@@ -717,7 +703,6 @@ pub struct HostMediaAddParticipantResponse {
 
 /// Decide a single-use offer; a peer address cannot substitute for its capability.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
 pub struct HostMediaRespondIncomingRequest {
 	/// Owned, authenticated incoming capability.
 	pub incoming_id: MediaIncomingId,
@@ -727,7 +712,6 @@ pub struct HostMediaRespondIncomingRequest {
 
 /// Idempotently remove a known participant, even after subscription or grant loss.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
 pub struct HostMediaRemoveParticipantRequest {
 	/// Owning session capability.
 	pub session_id: MediaSessionId,
@@ -738,7 +722,6 @@ pub struct HostMediaRemoveParticipantRequest {
 /// Replace capture intent. Admission orders changes before asynchronous consent;
 /// newer intent cancels older uncommitted work, whose late capture is released.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
 pub struct HostMediaSetLocalTracksRequest {
 	/// Idempotent runtime-wide mutation key.
 	pub operation_id: MediaOperationId,
@@ -750,7 +733,6 @@ pub struct HostMediaSetLocalTracksRequest {
 
 /// Successful capture intent update; actual tracks may still be starting.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
 pub struct HostMediaSetLocalTracksResponse {
 	/// Authoritative session with the newly committed intent.
 	pub session: MediaSessionSnapshot,
@@ -760,7 +742,6 @@ pub struct HostMediaSetLocalTracksResponse {
 /// Validate every entry before queueing. A viewport change discards the entire
 /// stale queued set, and teardown overrides all pending layouts.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
 pub struct HostMediaSetSurfacesRequest {
 	/// Owned live session capability.
 	pub session_id: MediaSessionId,
@@ -774,7 +755,6 @@ pub struct HostMediaSetSurfacesRequest {
 
 /// Acknowledges an atomic queued commit, not immunity from viewport changes.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
 pub struct HostMediaSetSurfacesResponse {
 	/// Accepted product layout revision.
 	pub layout_revision: u64,
@@ -782,7 +762,6 @@ pub struct HostMediaSetSurfacesResponse {
 
 /// Idempotent owned-session teardown, never gated on permission or subscriptions.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
 pub struct HostMediaEndSessionRequest {
 	/// Previously owned live or terminal session capability.
 	pub session_id: MediaSessionId,
@@ -790,7 +769,6 @@ pub struct HostMediaEndSessionRequest {
 
 /// Recover the exact outcome of a potentially lost mutation response.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
 pub struct HostMediaGetOperationRequest {
 	/// Original mutation key; unknown keys return InvalidOperation.
 	pub operation_id: MediaOperationId,
@@ -798,7 +776,6 @@ pub struct HostMediaGetOperationRequest {
 
 /// Cancel before commit, or recover the committed outcome if commit won.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
 pub struct HostMediaCancelOperationRequest {
 	/// Original key; unknown keys reserve a cancellation tombstone before reply.
 	pub operation_id: MediaOperationId,

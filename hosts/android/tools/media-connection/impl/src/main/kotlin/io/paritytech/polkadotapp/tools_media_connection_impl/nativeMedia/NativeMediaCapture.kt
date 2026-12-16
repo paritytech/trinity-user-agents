@@ -32,6 +32,7 @@ internal class NativeMediaCapture(private val context: Context, private val core
         private set
     var cameraKind: MediaCameraKind? = null
         private set
+    private var cameraDevice: String? = null
     private var audioResource: AudioResources? = null
     private val videoResources = mutableListOf<VideoResources>()
     private var closed = false
@@ -42,6 +43,7 @@ internal class NativeMediaCapture(private val context: Context, private val core
 
         @Volatile var failed = false
         var wasLive = false
+        var paused = false
     }
     private class AudioResources(val track: AudioTrack, val source: AudioSource) {
         var references = 1
@@ -61,9 +63,37 @@ internal class NativeMediaCapture(private val context: Context, private val core
             videoResources.add(resource)
             return resource.track
         }
-        if (intent.camera) { camera = borrow(previous.camera); cameraKind = previous.cameraKind }
+        if (intent.camera && previous.satisfies(intent.cameraPreference)) {
+            camera = borrow(previous.camera)
+            cameraKind = previous.cameraKind
+            cameraDevice = previous.cameraDevice
+        }
         if (intent.screen) screen = borrow(previous.screen)
     }
+
+    private fun satisfies(preference: MediaCameraKind?): Boolean =
+        preference == null || cameraDevice == Camera2Enumerator(context).deviceFor(preference)
+
+    private fun CameraEnumerator.deviceFor(preference: MediaCameraKind?): String? = deviceNames.firstOrNull {
+        if (preference == MediaCameraKind.REAR) isBackFacing(it) else isFrontFacing(it)
+    } ?: deviceNames.firstOrNull()
+
+    // Many phones refuse a second open camera, so a switch stops this one until the new one is committed.
+    fun pauseCamera() {
+        val resource = cameraResource() ?: return
+        resource.paused = true
+        resource.capturer.stopCapture()
+    }
+
+    fun resumeCamera() {
+        val resource = cameraResource()?.takeIf { it.paused } ?: return
+        resource.paused = false
+        resource.capturer.startCameraCapture()
+    }
+
+    private fun cameraResource(): VideoResources? = camera?.let { track -> videoResources.firstOrNull { it.track === track } }
+
+    private fun VideoCapturer.startCameraCapture() = startCapture(CAMERA_WIDTH, CAMERA_HEIGHT, CAMERA_FRAME_RATE)
 
     fun microphone() {
         checkPermission(Manifest.permission.RECORD_AUDIO)
@@ -77,9 +107,8 @@ internal class NativeMediaCapture(private val context: Context, private val core
     suspend fun camera(preference: MediaCameraKind?, changed: () -> Unit) {
         checkPermission(Manifest.permission.CAMERA)
         val enumerator = Camera2Enumerator(context)
-        val id = enumerator.deviceNames.firstOrNull {
-            if (preference == MediaCameraKind.REAR) enumerator.isBackFacing(it) else enumerator.isFrontFacing(it)
-        } ?: enumerator.deviceNames.firstOrNull() ?: throw MediaDomainFailure(HostMediaError.DeviceUnavailable)
+        val id = enumerator.deviceFor(preference).orMediaFailure(HostMediaError.DeviceUnavailable)
+        cameraDevice = id
         cameraKind = when { enumerator.isFrontFacing(id) -> MediaCameraKind.FRONT; enumerator.isBackFacing(id) -> MediaCameraKind.REAR; else -> MediaCameraKind.OTHER }
         val started = CompletableDeferred<Unit>()
         var selectedResource: VideoResources? = null
@@ -129,7 +158,9 @@ internal class NativeMediaCapture(private val context: Context, private val core
                 source.capturerObserver.onCapturerStarted(success)
                 resource.live = false
                 resource.failed = !success
-                if (success) started.complete(Unit) else started.completeExceptionally(MediaDomainFailure(HostMediaError.DeviceUnavailable))
+                // A camera retries a failed start, and reports the last failure through its events handler.
+                if (success) started.complete(Unit)
+                else if (screencast) started.completeExceptionally(MediaDomainFailure(HostMediaError.DeviceUnavailable))
                 changed()
             }
             override fun onCapturerStopped() { resource.live = false; source.capturerObserver.onCapturerStopped(); changed() }
@@ -138,8 +169,10 @@ internal class NativeMediaCapture(private val context: Context, private val core
                 if (!resource.live) { resource.live = true; resource.failed = false; changed() }
             }
         })
-        val metrics = context.resources.displayMetrics
-        capturer.startCapture(if (screencast) metrics.widthPixels else 1280, if (screencast) metrics.heightPixels else 720, if (screencast) 15 else 30)
+        if (screencast) {
+            val metrics = context.resources.displayMetrics
+            capturer.startCapture(metrics.widthPixels, metrics.heightPixels, SCREEN_FRAME_RATE)
+        } else capturer.startCameraCapture()
         return track
     }
 
@@ -202,6 +235,13 @@ internal class NativeMediaCapture(private val context: Context, private val core
 
     private fun checkPermission(permission: String) {
         if (ContextCompat.checkSelfPermission(context, permission) != PackageManager.PERMISSION_GRANTED) throw SecurityException()
+    }
+
+    private companion object {
+        const val CAMERA_WIDTH = 1280
+        const val CAMERA_HEIGHT = 720
+        const val CAMERA_FRAME_RATE = 30
+        const val SCREEN_FRAME_RATE = 15
     }
 }
 

@@ -41,7 +41,7 @@ internal class NativeMediaCompositor(
     private var revision = 0uL
     private var viewport: MediaViewport? = null
     private val layouts = mutableMapOf<String, Pair<ULong, List<MediaSurface>>>()
-    private val renderers = mutableListOf<PictureView>()
+    private val pictures = mutableMapOf<Pair<String, UInt>, Picture>()
     private val layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> changed() }
     private val attachListener = object : View.OnAttachStateChangeListener {
         override fun onViewAttachedToWindow(view: View) { attachLayers() }
@@ -70,14 +70,20 @@ internal class NativeMediaCompositor(
 
     private fun changed() {
         val view = webView ?: return
+        val next = measure(view)
+        if (next == viewport) return
         revision++
         clearPictures()
         layouts.clear()
+        viewport = next?.copy(revision = revision)
+        viewportChanged(viewport)
+    }
+
+    private fun measure(view: WebView): MediaViewport? {
+        if (host == null || view.width <= 0 || view.height <= 0) return null
         @Suppress("DEPRECATION")
         val scale = view.scale.takeIf { it > 0f } ?: view.resources.displayMetrics.density
-        viewport = if (host != null && view.width > 0 && view.height > 0) MediaViewport(revision,
-            (view.width / scale).toUInt(), (view.height / scale).toUInt(), (scale * 1000).roundToInt().toUInt(), 1000u) else null
-        viewportChanged(viewport)
+        return MediaViewport(revision, (view.width / scale).toUInt(), (view.height / scale).toUInt(), (scale * 1000).roundToInt().toUInt(), 1000u)
     }
 
     fun current(): MediaViewport? = viewport
@@ -123,21 +129,21 @@ internal class NativeMediaCompositor(
             a.fit == b.fit && a.mirrored == b.mirrored && a.visible == b.visible
     }
 
-    /** One main-thread view-tree transaction replaces the entire ordered picture set. */
+    /** One main-thread view-tree transaction. A picture that stays keeps its renderer, so it never goes blank. */
     fun refresh() {
         val view = webView ?: return
         val current = viewport ?: return
         val parent = host ?: return
         parent.suppressLayout(true)
         try {
-            clearPictures()
+            val shown = mutableSetOf<Pair<String, UInt>>()
             val density = current.deviceScaleNumerator.toFloat() / current.deviceScaleDenominator.toFloat()
             layouts.flatMap { (session, layout) -> layout.second.map { session to it } }
                 .sortedWith(compareBy<Pair<String, MediaSurface>> { it.second.depth }.thenBy { it.first }.thenBy { it.second.surfaceId })
                 .forEach { (session, surface) ->
                     if (!surface.visible || surface.rect.width == 0u || surface.rect.height == 0u) return@forEach
                     val track = picture(session, surface.source) ?: return@forEach
-                    val target = if (surface.placement == MediaPlacement.BELOW_PRODUCT) below else above
+                    val layer = (if (surface.placement == MediaPlacement.BELOW_PRODUCT) below else above) ?: return@forEach
                     val left = (surface.rect.x * density).roundToInt()
                     val top = (surface.rect.y * density).roundToInt()
                     val width = (surface.rect.width.toLong() * density).roundToInt()
@@ -146,30 +152,36 @@ internal class NativeMediaCompositor(
                         min(view.width, ((surface.clip.x.toLong() + surface.clip.width.toLong()) * density).roundToInt()),
                         min(view.height, ((surface.clip.y.toLong() + surface.clip.height.toLong()) * density).roundToInt()))
                     if (!clip.intersect(left, top, left + width, top + height)) return@forEach
-                    val container = FrameLayout(view.context)
-                    container.clipChildren = true
+                    val key = session to surface.surfaceId
+                    val contain = surface.fit == MediaFit.CONTAIN
+                    val kept = pictures[key]?.takeIf { it.shows(track, surface.mirrored, contain, layer) }
+                    val picture = kept ?: replace(key, Picture(layer, PictureView(view.context, egl(), track, surface.mirrored, contain)))
+                    val container = picture.container
                     container.clipBounds = Rect(clip.left - left, clip.top - top, clip.right - left, clip.bottom - top)
                     container.outlineProvider = object : ViewOutlineProvider() {
                         override fun getOutline(v: View, outline: Outline) {
                             outline.setRoundRect(0, 0, width, height, min(surface.cornerRadius.toFloat() * density, min(width, height) / 2f))
                         }
                     }
-                    container.clipToOutline = true
-                    val renderer = PictureView(view.context, egl(), track, surface.mirrored, surface.fit == MediaFit.CONTAIN)
-                    container.addView(renderer, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
-                    target?.addView(container, FrameLayout.LayoutParams(width, height).apply { leftMargin = left; topMargin = top })
-                    renderers.add(renderer)
+                    container.layoutParams = FrameLayout.LayoutParams(width, height).apply { leftMargin = left; topMargin = top }
+                    container.bringToFront()
+                    shown.add(key)
                 }
+            (pictures.keys - shown).forEach { pictures.remove(it)?.close() }
         } finally {
             parent.suppressLayout(false)
         }
     }
 
+    private fun replace(key: Pair<String, UInt>, picture: Picture): Picture {
+        pictures.put(key, picture)?.close()
+        return picture
+    }
+
     fun remove(session: String) { layouts.remove(session); refresh() }
     private fun clearPictures() {
-        renderers.forEach { runCatching { it.close() } }
-        renderers.clear()
-        below?.removeAllViews(); above?.removeAllViews()
+        pictures.values.forEach { it.close() }
+        pictures.clear()
     }
     private fun detachLayers() {
         clearPictures()
@@ -195,7 +207,27 @@ internal class NativeMediaCompositor(
     }
 }
 
-private class PictureView(context: Context, egl: EglBase.Context, private val track: VideoTrack, mirrored: Boolean, private val contain: Boolean) : TextureView(context), TextureView.SurfaceTextureListener, VideoSink, AutoCloseable {
+private class Picture(private val layer: FrameLayout, private val view: PictureView) : AutoCloseable {
+    val container = FrameLayout(view.context).apply {
+        clipChildren = true
+        clipToOutline = true
+        addView(view, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+    }
+
+    init {
+        layer.addView(container)
+    }
+
+    fun shows(track: VideoTrack, mirrored: Boolean, contain: Boolean, layer: FrameLayout) =
+        view.track === track && view.mirrored == mirrored && view.contain == contain && this.layer === layer
+
+    override fun close() {
+        view.close()
+        layer.removeView(container)
+    }
+}
+
+private class PictureView(context: Context, egl: EglBase.Context, val track: VideoTrack, val mirrored: Boolean, val contain: Boolean) : TextureView(context), TextureView.SurfaceTextureListener, VideoSink, AutoCloseable {
     private val renderer = EglRenderer("trusted-media-picture")
 
     @Volatile private var closed = false

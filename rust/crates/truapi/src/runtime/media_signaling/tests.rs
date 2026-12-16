@@ -10,12 +10,12 @@ use crate::{
 	},
 	test_support::{
 		StubPlatform, new_statements_frame, runtime_config, sso_session_info,
-		subscribe_ack_frame,
+		subscribe_ack_frame, wait_until,
 	},
 	Spawner,
 };
 use schnorrkel::{ExpansionMode, Keypair, MiniSecretKey};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 const NETWORK: [u8; 32] = [7; 32];
 
@@ -161,10 +161,8 @@ fn a_full_page_never_overflows_the_endpoint() {
 	assert!(inner.ensure_current().is_ok());
 }
 
-// dot.li's light client returns no stored statements, so it routes the
-// requests carrying this prefix, and only those, to a trusted RPC node.
 #[test]
-fn an_advertisement_lookup_runs_on_its_own_marked_connection() {
+fn an_advertisement_lookup_runs_on_its_own_connection() {
 	let (config, _) = runtime_config("vox.dot");
 	let now = current_unix_secs();
 	let (_, local) = endpoint(1, now);
@@ -191,15 +189,18 @@ fn an_advertisement_lookup_runs_on_its_own_marked_connection() {
 		)
 		.unwrap();
 
-	// Only a request carrying the lookup prefix is ever answered.
+	let lookup_topic = hex::encode(topic);
 	let platform = StubPlatform {
-		rpc_responses: vec![
-			subscribe_ack_frame(
-				&format!("{ADVERTISEMENT_LOOKUP_REQUEST_ID_PREFIX}1"),
-				"lookup",
-			),
-			new_statements_frame("lookup", vec![statement]),
-		],
+		rpc_responder: Some(Arc::new(move |request: &str| {
+			if !request.contains(&lookup_topic) {
+				return Vec::new();
+			}
+			let request: Value = serde_json::from_str(request).unwrap();
+			vec![
+				subscribe_ack_frame(request["id"].as_str().unwrap(), "lookup"),
+				new_statements_frame("lookup", vec![statement.clone()]),
+			]
+		})),
 		..StubPlatform::default()
 	};
 	let sent = platform.sent_rpc.clone();
@@ -226,7 +227,7 @@ fn an_advertisement_lookup_runs_on_its_own_marked_connection() {
 		futures::executor::block_on(signaling.lookup(&peer, &CallContext::default())).unwrap();
 
 	assert_eq!(found.len(), 1);
-	assert!(same_endpoint(&found[0], &remote));
+	assert!(found[0].same_endpoint(&remote));
 	// The session's own statement traffic shares this fixture's request log.
 	let topic = hex::encode(topic);
 	let lookups: Vec<(String, String)> = sent
@@ -244,14 +245,8 @@ fn an_advertisement_lookup_runs_on_its_own_marked_connection() {
 	assert_eq!(
 		lookups,
 		[
-			(
-				"statement_subscribeStatement".to_owned(),
-				format!("{ADVERTISEMENT_LOOKUP_REQUEST_ID_PREFIX}1")
-			),
-			(
-				"statement_unsubscribeStatement".to_owned(),
-				format!("{ADVERTISEMENT_LOOKUP_REQUEST_ID_PREFIX}2")
-			),
+			("statement_subscribeStatement".to_owned(), "truapi:1".to_owned()),
+			("statement_unsubscribeStatement".to_owned(), "truapi:2".to_owned()),
 		]
 	);
 }
@@ -284,6 +279,15 @@ struct WalletAccounts {
 	wallet: Wallet,
 	registrations: Arc<Mutex<u32>>,
 	withdrawn: Arc<AtomicBool>,
+	certifier: Certifier,
+}
+
+/// The wallet's answers to certification requests.
+#[derive(Clone)]
+struct Certifier {
+	account: Keypair,
+	silent: Arc<AtomicBool>,
+	asked: Arc<AtomicU32>,
 }
 
 /// Notes that a wallet request was dropped after its caller cancelled it.
@@ -328,9 +332,15 @@ impl MediaAccounts for WalletAccounts {
 		_: &CallContext,
 		_: &AuthoritySession,
 		_: &ProductContext,
-		_: UnsignedAdvertisement,
+		advertisement: UnsignedAdvertisement,
 	) -> Result<[u8; 64], AuthorityError> {
-		unreachable!("a reconnect reuses the live certificate")
+		let Certifier { account, silent, asked } = &self.certifier;
+		asked.fetch_add(1, Ordering::SeqCst);
+		if silent.load(Ordering::SeqCst) {
+			return Err(AuthorityError::Unavailable { reason: "the phone is locked".into() });
+		}
+		let input = advertisement.account_signing_input();
+		Ok(account.sign_simple(ACCOUNT_SIGNING_CONTEXT, &input).to_bytes())
 	}
 
 	fn sign_statement(
@@ -399,6 +409,7 @@ pub struct Endpoint {
 	pub services: Arc<RuntimeServices>,
 	pub registrations: Arc<Mutex<u32>>,
 	withdrawn: Arc<AtomicBool>,
+	certifier: Certifier,
 	identity_key: [u8; 32],
 	product_key: [u8; 32],
 }
@@ -438,6 +449,11 @@ impl Endpoint {
 		);
 		let session = SessionState::new();
 		session.set_session(sso_session_info());
+		let certifier = Certifier {
+			account: account.clone(),
+			silent: Arc::default(),
+			asked: Arc::default(),
+		};
 		let accounts = Arc::new(WalletAccounts {
 			session,
 			identity_key: identity_key.clone(),
@@ -445,6 +461,7 @@ impl Endpoint {
 			wallet,
 			registrations: registrations.clone(),
 			withdrawn: withdrawn.clone(),
+			certifier: certifier.clone(),
 		});
 		let (secrets, advertisement) = endpoint_of(account, network, current_unix_secs());
 		let inner = Inner::new(
@@ -464,6 +481,7 @@ impl Endpoint {
 			services,
 			registrations,
 			withdrawn,
+			certifier,
 			identity_key: identity_key.public_key,
 			product_key: product_key.public_key,
 		}
@@ -475,6 +493,63 @@ impl Endpoint {
 
 	pub fn events(&self) -> BoxStream<'static, Result<MediaSignalingEvent>> {
 		Box::pin(EventStream { inner: self.signaling.inner.clone(), ended: false })
+	}
+
+	/// Makes this endpoint's certificate `seconds` old.
+	pub fn age(&self, seconds: u64) {
+		self.signaling
+			.inner
+			.with_live(|live, now| {
+				let issued_at = now - seconds;
+				let fields = live
+					.secrets
+					.unsigned_advertisement(issued_at, issued_at + MAX_ADVERTISEMENT_LIFETIME)
+					.unwrap();
+				let input = fields.account_signing_input();
+				let signature =
+					self.certifier.account.sign_simple(ACCOUNT_SIGNING_CONTEXT, &input).to_bytes();
+				live.advertisement = Some(fields.authenticate(signature, issued_at).unwrap());
+				Ok(())
+			})
+			.unwrap();
+	}
+
+	/// Moves this endpoint's clock forward, and no other's.
+	fn advance(&self, seconds: u64) {
+		let inner = &self.signaling.inner;
+		inner
+			.with_live(|live, now| {
+				live.clock = EffectiveClock::new(now + seconds, inner.origin.elapsed());
+				Ok(())
+			})
+			.unwrap();
+	}
+
+	/// The messages for this endpoint in `store` that it has not read yet.
+	pub fn receive(&self, store: &Store) -> Vec<AuthenticatedMediaMessage> {
+		let inner = &self.signaling.inner;
+		inner.receive(page(&store.lock().unwrap())).unwrap();
+		let events = std::mem::take(&mut inner.state.lock().unwrap().events);
+		events
+			.into_iter()
+			.filter_map(|event| match event {
+				MediaSignalingEvent::Message(message) => Some(*message),
+				_ => None,
+			})
+			.collect()
+	}
+
+	/// Keeps the endpoint connected and renewed, as a started one is.
+	async fn run(&self) {
+		let inner = self.signaling.inner.clone();
+		let (connection, subscription) = inner.reconnect().await.unwrap();
+		Spawner::for_test().spawn(async move {
+			let _ = inner.drive(connection, subscription).await;
+		});
+	}
+
+	fn certifications(&self) -> u32 {
+		self.certifier.asked.load(Ordering::SeqCst)
 	}
 
 	fn registered(&self) -> u32 {
@@ -751,5 +826,52 @@ fn a_permission_changed_since_it_was_read_prepares_nothing() {
 			(prepared, endpoint.registered()),
 			(Err(MediaSignalingError::PermissionRequired), 0)
 		);
+	});
+}
+
+/// A locked phone answers nothing, which is no reason to drop a connection
+/// that works.
+#[test]
+fn a_wallet_that_does_not_renew_is_asked_again_later_over_the_same_connection() {
+	futures::executor::block_on(async {
+		let store = Store::default();
+		let endpoint = Endpoint::published(1, Wallet::Grants, &store).await;
+		let published = store.lock().unwrap().clone();
+		endpoint.certifier.silent.store(true, Ordering::SeqCst);
+		endpoint.run().await;
+
+		endpoint.age(RENEW_AFTER);
+		wait_until(|| endpoint.certifications() == 1, "the certificate is renewed");
+		futures_timer::Delay::new(RETRY_DELAY * 3).await;
+		assert_eq!(endpoint.certifications(), 1, "one tick is too soon to ask again");
+		endpoint.advance(RENEWAL_RETRY);
+		wait_until(|| endpoint.certifications() == 2, "the wallet is asked again");
+
+		let state = endpoint.signaling.inner.state.lock().unwrap();
+		assert_eq!((state.events.len(), state.terminal), (0, None));
+		assert_eq!(*store.lock().unwrap(), published);
+	});
+}
+
+#[test]
+fn an_expired_endpoint_stays_connected_and_is_found_again_once_the_wallet_answers() {
+	futures::executor::block_on(async {
+		let store = Store::default();
+		let endpoint = Endpoint::published(1, Wallet::SignsPackets, &store).await;
+		let published = store.lock().unwrap().clone();
+		endpoint.certifier.silent.store(true, Ordering::SeqCst);
+		endpoint.age(MAX_ADVERTISEMENT_LIFETIME);
+		let (_, recipient) = endpoint_of(&account(2), NETWORK, endpoint.signaling.now().unwrap());
+
+		endpoint.run().await;
+		wait_until(|| endpoint.certifications() == 1, "the certificate is renewed");
+		let unsent = endpoint.signaling.send(&recipient, &[1], &CallContext::default()).await;
+		assert_eq!(unsent, Err(MediaSignalingError::CertificateExpired));
+		assert_eq!(*store.lock().unwrap(), published);
+
+		endpoint.certifier.silent.store(false, Ordering::SeqCst);
+		endpoint.advance(RENEWAL_RETRY);
+		wait_until(|| endpoint.signaling.advertisement().is_ok(), "the endpoint is reachable");
+		endpoint.signaling.send(&recipient, &[1], &CallContext::default()).await.unwrap();
 	});
 }

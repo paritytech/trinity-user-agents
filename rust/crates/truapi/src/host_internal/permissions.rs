@@ -40,7 +40,7 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use parity_scale_codec::{Decode, Encode};
+use parity_scale_codec::{Decode, DecodeAll, Encode};
 use rand_core::{OsRng, RngCore};
 
 use crate::platform::{
@@ -74,10 +74,28 @@ impl From<StoredAuthorizationStatus> for PermissionAuthorizationStatus {
 	}
 }
 
-impl From<bool> for StoredAuthorizationStatus {
-	fn from(granted: bool) -> Self {
-		if granted { Self::Authorized } else { Self::Denied }
-	}
+/// Every form a stored answer takes. Device and Calling slots are stamped, so
+/// an answer to an earlier question never matches a later record.
+#[derive(Encode, Decode)]
+enum StoredAuthorizationRecord {
+	#[codec(index = 0)]
+	Authorized,
+	#[codec(index = 1)]
+	Denied,
+	#[codec(index = 2)]
+	Stamped { generation: [u8; 32], status: StampedStatus },
+}
+
+/// Not [`PermissionAuthorizationStatus`], whose order would change the stored
+/// bytes.
+#[derive(Encode, Decode)]
+enum StampedStatus {
+	#[codec(index = 0)]
+	Authorized,
+	#[codec(index = 1)]
+	Denied,
+	#[codec(index = 2)]
+	NotDetermined,
 }
 
 const AUTHORIZATION_CAS_ATTEMPTS: usize = 8;
@@ -93,31 +111,32 @@ pub struct PermissionAuthorizationSnapshot {
 }
 
 fn decode_authorization(raw: &[u8]) -> Option<PermissionAuthorizationStatus> {
-	let status = match raw {
-		[status @ 0..=2] => *status,
-		[2, rest @ ..] if rest.len() == 33 => rest[32],
-		_ => return None,
-	};
-	match status {
-		0 => Some(PermissionAuthorizationStatus::Authorized),
-		1 => Some(PermissionAuthorizationStatus::Denied),
-		2 => Some(PermissionAuthorizationStatus::NotDetermined),
-		_ => None,
-	}
+	Some(match StoredAuthorizationRecord::decode_all(&mut &raw[..]).ok()? {
+		StoredAuthorizationRecord::Authorized |
+		StoredAuthorizationRecord::Stamped { status: StampedStatus::Authorized, .. } => {
+			PermissionAuthorizationStatus::Authorized
+		},
+		StoredAuthorizationRecord::Denied |
+		StoredAuthorizationRecord::Stamped { status: StampedStatus::Denied, .. } => {
+			PermissionAuthorizationStatus::Denied
+		},
+		StoredAuthorizationRecord::Stamped { status: StampedStatus::NotDetermined, .. } => {
+			PermissionAuthorizationStatus::NotDetermined
+		},
+	})
 }
 
 fn stamped_authorization(status: PermissionAuthorizationStatus) -> Result<Vec<u8>, GenericError> {
-	let mut record = vec![0; 34];
-	record[0] = 2;
-	OsRng.try_fill_bytes(&mut record[1..33]).map_err(|_| GenericError {
+	let mut generation = [0; 32];
+	OsRng.try_fill_bytes(&mut generation).map_err(|_| GenericError {
 		reason: "Permission authorization entropy unavailable".into(),
 	})?;
-	record[33] = match status {
-		PermissionAuthorizationStatus::Authorized => 0,
-		PermissionAuthorizationStatus::Denied => 1,
-		PermissionAuthorizationStatus::NotDetermined => 2,
+	let status = match status {
+		PermissionAuthorizationStatus::Authorized => StampedStatus::Authorized,
+		PermissionAuthorizationStatus::Denied => StampedStatus::Denied,
+		PermissionAuthorizationStatus::NotDetermined => StampedStatus::NotDetermined,
 	};
-	Ok(record)
+	Ok(StoredAuthorizationRecord::Stamped { generation, status }.encode())
 }
 
 fn authorization_contention() -> GenericError {
@@ -601,12 +620,11 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 	/// requester disappears before the persisted result can be returned.
 	pub async fn set_authorization_status_if_unchanged(
 		&self,
-		request: &PermissionAuthorizationRequest,
 		snapshot: &PermissionAuthorizationSnapshot,
 		status: PermissionAuthorizationStatus,
 	) -> Result<bool, GenericError> {
-		let key = self.snapshot_key(request)?;
-		if snapshot.key != key || snapshot.request != *request {
+		let key = self.snapshot_key(&snapshot.request)?;
+		if key != snapshot.key {
 			return Ok(false);
 		}
 		self.storage
@@ -662,6 +680,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		F: FnOnce(PermissionAuthorizationSnapshot, PermissionAuthorizationStatus) -> Fut,
 		Fut: core::future::Future<Output = Result<PermissionAuthorizationStatus, GenericError>>,
 	{
+		let _guard = self.temporary_permissions.authorization.lock().await;
 		let request = PermissionAuthorizationRequest::Calling { network, account };
 		let snapshot = self.authorization_snapshot(&request).await?;
 		if snapshot.status != PermissionAuthorizationStatus::NotDetermined {
@@ -789,31 +808,6 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		}
 	}
 
-	/// Resolves a device capability against both the OS state and the stored
-	/// product decision, retaining the lifetime chosen through the platform's
-	/// `device_permission` callback when the question is still open.
-	///
-	/// The two are combined, not substituted. A stored grant is a decision
-	/// about this product; the OS grant behind it is the host application's and
-	/// can move underneath us at any time.
-	///
-	/// Only an OS refusal overrides the stored decision. `NotDetermined` does
-	/// not: the OS resolves its own gate at the point the capability is used,
-	/// which is where its dialog belongs, and the core has no way to ask the OS
-	/// without also putting the product's question to the user again. Prompting
-	/// here would re-ask an answered question on every request and overwrite
-	/// the product decision with the answer to a different one.
-	#[cfg(test)]
-	pub async fn check_or_prompt_device(
-		&self,
-		permission: HostDevicePermissionRequest,
-	) -> Result<PermissionAuthorizationStatus, GenericError> {
-		self.device_authorization(permission, false, |snapshot, decision| async move {
-			self.record_permission_decision_if_unchanged(&snapshot, decision, false).await
-		})
-		.await
-	}
-
 	/// Authorize one device operation, consuming a temporary grant when present.
 	pub async fn authorize_device(
 		&self,
@@ -838,6 +832,20 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		self.device_authorization(permission, false, commit).await
 	}
 
+	/// Resolves a device capability against both the OS state and the stored
+	/// product decision, retaining the lifetime chosen through the platform's
+	/// `device_permission` callback when the question is still open.
+	///
+	/// The two are combined, not substituted. A stored grant is a decision
+	/// about this product; the OS grant behind it is the host application's and
+	/// can move underneath us at any time.
+	///
+	/// Only an OS refusal overrides the stored decision. `NotDetermined` does
+	/// not: the OS resolves its own gate at the point the capability is used,
+	/// which is where its dialog belongs, and the core has no way to ask the OS
+	/// without also putting the product's question to the user again. Prompting
+	/// here would re-ask an answered question on every request and overwrite
+	/// the product decision with the answer to a different one.
 	async fn device_authorization<F, Fut>(
 		&self,
 		permission: HostDevicePermissionRequest,
@@ -957,7 +965,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 				PermissionAuthorizationStatus::NotDetermined => {},
 				decided => return Ok(decided),
 			}
-			// See `check_or_prompt_device`: persist only a genuine user decision;
+			// See `device_authorization`: persist only a genuine user decision;
 			// transient callback errors leave the authorization ask/default.
 			let Ok(authorization) = self.prompt.remote_permission(self.product, request).await else {
 				return Ok(PermissionAuthorizationStatus::NotDetermined);

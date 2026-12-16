@@ -20,6 +20,7 @@ final class NativeMediaBackend: NativeMediaCallbacks, @unchecked Sendable {
     private var closed = false
     @MainActor private var runtimes: [UInt64: NativeMediaRuntime] = [:]
     @MainActor private weak var webView: WKWebView?
+    @MainActor private var isEngineAlive: (@Sendable () async -> Bool)?
     @MainActor private var engineObservation: Task<Void, Never>?
 
     init(productId: ProductId) { self.productId = productId }
@@ -100,14 +101,8 @@ final class NativeMediaBackend: NativeMediaCallbacks, @unchecked Sendable {
     }
 
     @MainActor func watchEngine(isAlive: @escaping @Sendable () async -> Bool) {
-        guard !isClosed else { return }
-        engineObservation?.cancel()
-        engineObservation = Task { [weak self] in
-            while !Task.isCancelled {
-                guard await isAlive() else { await self?.close(); return }
-                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-            }
-        }
+        isEngineAlive = isAlive
+        if !runtimes.isEmpty { observeEngine() }
     }
 
     func close() async {
@@ -147,8 +142,20 @@ private extension NativeMediaBackend {
             self?.publish(event, from: runtimeId)
         }
         runtimes[runtimeId] = runtime
+        if engineObservation == nil { observeEngine() }
         if let webView { runtime.compositor.attach(webView) }
         return runtime
+    }
+
+    @MainActor func observeEngine() {
+        guard !isClosed, let isEngineAlive else { return }
+        engineObservation?.cancel()
+        engineObservation = Task { [weak self] in
+            while !Task.isCancelled {
+                guard await isEngineAlive() else { await self?.close(); return }
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            }
+        }
     }
 
     @MainActor func takeRuntimes() -> [NativeMediaRuntime] {
