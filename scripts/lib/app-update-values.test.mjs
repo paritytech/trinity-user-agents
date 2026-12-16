@@ -2,42 +2,46 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  LATEST_BUILD,
-  MINIMUM_BUILD,
   assertOnlyBuildsChanged,
+  buildKeys,
   parseBuildNumber,
   publishBuild,
   remoteConfigClient,
   rotateBuilds,
 } from "./app-update-values.mjs";
 
-const nightly = "Android nightly";
+const nightly = "Common nightly - signal";
+const store = "Common release - signal";
+const android = { platform: "android", condition: nightly };
+const androidKeys = buildKeys("android");
+const iosKeys = buildKeys("ios");
 
 /**
- * A template shaped like the shared project's: production settings and a
- * rollout sit next to the update values, so a rotation that touched anything
- * but its own condition's two values would show up in the comparisons.
+ * A template shaped like the shared project's. Both platforms keep their
+ * values under the same conditions, and production settings and a rollout sit
+ * next to them, so a rotation that touched anything but its own platform's
+ * two values for its condition would show up in the comparisons.
  */
-function template({ minimum, latest, grouped = false } = {}) {
-  const conditionalValues = (value) =>
-    value === undefined ? {} : { [nightly]: { value } };
+function template({
+  minimum,
+  latest,
+  iosMinimum = "900",
+  iosLatest = "901",
+  grouped = false,
+} = {}) {
+  const buildParameter = (nightlyValue, storeValue) => ({
+    defaultValue: { value: "0" },
+    conditionalValues: {
+      ...(nightlyValue !== undefined && { [nightly]: { value: nightlyValue } }),
+      [store]: { value: storeValue },
+    },
+    valueType: "NUMBER",
+  });
   const updateParameters = {
-    [MINIMUM_BUILD]: {
-      defaultValue: { value: "0" },
-      conditionalValues: {
-        ...conditionalValues(minimum),
-        "iOS nightly": { value: "900" },
-      },
-      valueType: "NUMBER",
-    },
-    [LATEST_BUILD]: {
-      defaultValue: { value: "0" },
-      conditionalValues: {
-        ...conditionalValues(latest),
-        "iOS nightly": { value: "901" },
-      },
-      valueType: "NUMBER",
-    },
+    [androidKeys.minimum]: buildParameter(minimum, "500"),
+    [androidKeys.latest]: buildParameter(latest, "501"),
+    [iosKeys.minimum]: buildParameter(iosMinimum, "40"),
+    [iosKeys.latest]: buildParameter(iosLatest, "41"),
   };
   const productionParameters = {
     chains: {
@@ -56,8 +60,14 @@ function template({ minimum, latest, grouped = false } = {}) {
   };
   return {
     conditions: [
-      { name: nightly, expression: "app.id == '1:1:android:nightly'" },
-      { name: "iOS nightly", expression: "app.id == '1:1:ios:nightly'" },
+      {
+        name: nightly,
+        expression: "app.customSignal['environment'] == 'nightly'",
+      },
+      {
+        name: store,
+        expression: "app.customSignal['environment'] == 'release'",
+      },
     ],
     parameters: grouped
       ? productionParameters
@@ -71,7 +81,7 @@ function template({ minimum, latest, grouped = false } = {}) {
 
 test("a new nightly becomes the latest build and the previous latest the minimum", () => {
   const rotation = rotateBuilds(template({ minimum: "1110", latest: "1120" }), {
-    condition: nightly,
+    ...android,
     build: 1121,
   });
 
@@ -83,11 +93,33 @@ test("a new nightly becomes the latest build and the previous latest the minimum
   });
 });
 
+test("an iOS nightly rotates the iOS values and leaves Android's alone", () => {
+  const rotation = rotateBuilds(template({ minimum: "1110", latest: "1120" }), {
+    platform: "ios",
+    condition: nightly,
+    build: 902,
+  });
+
+  assert.deepEqual(
+    rotation.template,
+    template({
+      minimum: "1110",
+      latest: "1120",
+      iosMinimum: "901",
+      iosLatest: "902",
+    }),
+  );
+});
+
+test("a platform no app reads keys for is refused", () => {
+  assert.throws(() => buildKeys("windows"), /platform must be android or ios/);
+});
+
 test("the values of a parameter group rotate in place", () => {
   const rotation = rotateBuilds(
     template({ minimum: "1110", latest: "1120", grouped: true }),
     {
-      condition: nightly,
+      ...android,
       build: 1121,
     },
   );
@@ -104,7 +136,7 @@ for (const build of [1120, 1119]) {
   test(`build ${build} at or below the latest changes nothing`, () => {
     const current = template({ minimum: "1110", latest: "1120" });
 
-    assert.deepEqual(rotateBuilds(current, { condition: nightly, build }), {
+    assert.deepEqual(rotateBuilds(current, { ...android, build }), {
       changed: false,
       minimum: 1110,
       latest: 1120,
@@ -116,7 +148,7 @@ for (const build of [1120, 1119]) {
 // Someone raised the minimum by hand to force a fix out; a nightly must not undo it.
 test("a minimum raised by hand above the latest is kept", () => {
   const rotation = rotateBuilds(template({ minimum: "1125", latest: "1120" }), {
-    condition: nightly,
+    ...android,
     build: 1121,
   });
 
@@ -128,7 +160,7 @@ test("a minimum raised by hand above the latest is kept", () => {
 
 test("the first nightly for a condition writes both values", () => {
   const rotation = rotateBuilds(template(), {
-    condition: nightly,
+    ...android,
     build: 1121,
   });
 
@@ -141,7 +173,7 @@ test("the first nightly for a condition writes both values", () => {
 // The apps read anything that is not a whole number as no threshold, so CI does too.
 test("a stored value that is not a whole number counts as zero", () => {
   const rotation = rotateBuilds(template({ minimum: "abc", latest: "7.0" }), {
-    condition: nightly,
+    ...android,
     build: 1121,
   });
 
@@ -153,30 +185,35 @@ test("a stored value that is not a whole number counts as zero", () => {
 
 test("a condition the template does not define is refused", () => {
   assert.throws(
-    () => rotateBuilds(template(), { condition: "Unknown app", build: 1121 }),
-    /condition "Unknown app" is not defined/,
+    () =>
+      rotateBuilds(template(), {
+        platform: "android",
+        condition: "Unknown condition",
+        build: 1121,
+      }),
+    /condition "Unknown condition" is not defined/,
   );
 });
 
 test("a template without the update parameters is refused", () => {
   const current = template();
-  delete current.parameters[LATEST_BUILD];
+  delete current.parameters[androidKeys.latest];
 
   assert.throws(
-    () => rotateBuilds(current, { condition: nightly, build: 1121 }),
-    new RegExp(`parameter "${LATEST_BUILD}" is not defined`),
+    () => rotateBuilds(current, { ...android, build: 1121 }),
+    /parameter "app_update_latest_build_android" is not defined/,
   );
 });
 
 // Writing a plain value over a rollout or experiment would end it.
 test("a value Firebase manages for the condition is refused", () => {
   const current = template({ minimum: "1110", latest: "1120" });
-  current.parameters[LATEST_BUILD].conditionalValues[nightly] = {
+  current.parameters[androidKeys.latest].conditionalValues[nightly] = {
     rolloutValue: { rolloutId: "rollout_2", value: "1200", percent: 10 },
   };
 
   assert.throws(
-    () => rotateBuilds(current, { condition: nightly, build: 1121 }),
+    () => rotateBuilds(current, { ...android, build: 1121 }),
     /is not a plain value/,
   );
 });
@@ -198,7 +235,7 @@ test("the guard accepts a change to the condition's update values only", () => {
     assertOnlyBuildsChanged(
       before,
       template({ minimum: "1120", latest: "1121" }),
-      nightly,
+      android,
     ),
   );
 });
@@ -210,7 +247,7 @@ test("the guard accepts the condition's update values inside a parameter group",
     assertOnlyBuildsChanged(
       before,
       template({ minimum: "1120", latest: "1121", grouped: true }),
-      nightly,
+      android,
     ),
   );
 });
@@ -221,7 +258,7 @@ test("the guard refuses a reordered condition list", () => {
   after.conditions.reverse();
 
   assert.throws(
-    () => assertOnlyBuildsChanged(before, after, nightly),
+    () => assertOnlyBuildsChanged(before, after, android),
     /conditions\.0\.name/,
   );
 });
@@ -232,7 +269,7 @@ test("the guard refuses a change to another parameter", () => {
   after.parameters.chains.defaultValue.value = "{}";
 
   assert.throws(
-    () => assertOnlyBuildsChanged(before, after, nightly),
+    () => assertOnlyBuildsChanged(before, after, android),
     /parameters\.chains\.defaultValue\.value/,
   );
 });
@@ -240,21 +277,34 @@ test("the guard refuses a change to another parameter", () => {
 test("the guard refuses a change to another condition's update values", () => {
   const before = template({ minimum: "1110", latest: "1120" });
   const after = structuredClone(before);
-  after.parameters[LATEST_BUILD].conditionalValues["iOS nightly"].value = "902";
+  after.parameters[androidKeys.latest].conditionalValues[store].value = "502";
 
   assert.throws(
-    () => assertOnlyBuildsChanged(before, after, nightly),
-    /iOS nightly/,
+    () => assertOnlyBuildsChanged(before, after, android),
+    /Common release - signal/,
+  );
+});
+
+// Both platforms' values sit under the same condition, so the key names are
+// all that keeps an Android nightly from moving the builds iOS testers get.
+test("the guard refuses a change to the other platform's update values", () => {
+  const before = template({ minimum: "1110", latest: "1120" });
+  const after = structuredClone(before);
+  after.parameters[iosKeys.latest].conditionalValues[nightly].value = "902";
+
+  assert.throws(
+    () => assertOnlyBuildsChanged(before, after, android),
+    /app_update_latest_build_ios/,
   );
 });
 
 test("the guard refuses a change to the default value", () => {
   const before = template({ minimum: "1110", latest: "1120" });
   const after = structuredClone(before);
-  after.parameters[MINIMUM_BUILD].defaultValue.value = "1121";
+  after.parameters[androidKeys.minimum].defaultValue.value = "1121";
 
   assert.throws(
-    () => assertOnlyBuildsChanged(before, after, nightly),
+    () => assertOnlyBuildsChanged(before, after, android),
     /defaultValue/,
   );
 });
@@ -293,14 +343,16 @@ test("publishing validates, then publishes the rotated template against the same
 
   await publishBuild({
     remoteConfig,
-    condition: nightly,
+    ...android,
     build: 1121,
     log: quiet,
   });
 
   const published = {
     ...template({ minimum: "1120", latest: "1121" }),
-    version: { description: "Nightly build 1121 for Android nightly" },
+    version: {
+      description: "Nightly android build 1121 for Common nightly - signal",
+    },
   };
   assert.deepEqual(remoteConfig.calls, [
     "GET etag-1",
@@ -316,7 +368,7 @@ test("a template that is already current is not published", async () => {
 
   await publishBuild({
     remoteConfig,
-    condition: nightly,
+    ...android,
     build: 1121,
     log: quiet,
   });
@@ -331,7 +383,7 @@ test("a dry run validates without publishing", async () => {
 
   await publishBuild({
     remoteConfig,
-    condition: nightly,
+    ...android,
     build: 1121,
     dryRun: true,
     log: quiet,
@@ -358,7 +410,7 @@ test("a version conflict re-reads the template and rotates the newer one", async
 
   await publishBuild({
     remoteConfig,
-    condition: nightly,
+    ...android,
     build: 1121,
     log: quiet,
   });
@@ -369,7 +421,9 @@ test("a version conflict re-reads the template and rotates the newer one", async
     etag: "etag-2",
     body: {
       ...template({ minimum: "1125", latest: "1121" }),
-      version: { description: "Nightly build 1121 for Android nightly" },
+      version: {
+        description: "Nightly android build 1121 for Common nightly - signal",
+      },
     },
   });
 });
@@ -384,7 +438,7 @@ test("a 400 naming a version mismatch also counts as a conflict", async () => {
 
   await publishBuild({
     remoteConfig,
-    condition: nightly,
+    ...android,
     build: 1121,
     log: quiet,
   });
@@ -403,7 +457,7 @@ test("conflicts on every attempt fail after three", async () => {
   });
 
   await assert.rejects(
-    publishBuild({ remoteConfig, condition: nightly, build: 1121, log: quiet }),
+    publishBuild({ remoteConfig, ...android, build: 1121, log: quiet }),
     /changed during each of 3 attempts/,
   );
   assert.equal(
@@ -419,7 +473,7 @@ test("a rejected validation is reported and nothing is published", async () => {
   });
 
   await assert.rejects(
-    publishBuild({ remoteConfig, condition: nightly, build: 1121, log: quiet }),
+    publishBuild({ remoteConfig, ...android, build: 1121, log: quiet }),
     /validating the template failed with 400: .*Invalid value/,
   );
   assert.equal(

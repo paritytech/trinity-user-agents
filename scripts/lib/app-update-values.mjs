@@ -1,23 +1,25 @@
 /**
- * Move a Remote Config condition's update-prompt builds to a new nightly.
+ * Move a platform's update-prompt builds for a Remote Config condition to a
+ * new nightly.
  *
- * The apps compare their build number with two values per Firebase app:
- * below `app_update_minimum_build` they block, below `app_update_latest_build`
- * they offer the update. Each nightly makes the previous latest the minimum and
- * itself the latest, so a tester one night behind is asked and two nights
- * behind is blocked. Values only ever rise: a rerun or a late build changes
- * nothing, and a minimum raised by hand stays.
+ * Each app compares its build number with two values of its own platform:
+ * below `app_update_minimum_build_<platform>` it blocks, below
+ * `app_update_latest_build_<platform>` it offers the update. Each nightly makes
+ * the previous latest the minimum and itself the latest, so a tester one night
+ * behind is asked and two nights behind is blocked. Values only ever rise: a
+ * rerun or a late build changes nothing, and a minimum raised by hand stays.
  *
- * The template these values live in also carries production settings, and the
- * API only publishes whole templates, so every publish is checked to change
- * nothing but the condition's two values.
+ * The conditions tell nightly from store builds, not iOS from Android, which
+ * is why each platform has keys of its own. The template these values live in
+ * also carries production settings, and the API only publishes whole
+ * templates, so every publish is checked to change nothing but the platform's
+ * two values for the condition.
  *
  * Consumed by `scripts/publish-app-update-values.mjs`; unit-tested in
  * `app-update-values.test.mjs` with a fake Remote Config endpoint.
  */
 
-export const MINIMUM_BUILD = "app_update_minimum_build";
-export const LATEST_BUILD = "app_update_latest_build";
+const PLATFORMS = ["android", "ios"];
 
 const WHOLE_NUMBER = /^\d+$/;
 
@@ -32,20 +34,35 @@ export function parseBuildNumber(text) {
   return build;
 }
 
+/** The Remote Config parameters the `platform` app reads its builds from. */
+export function buildKeys(platform) {
+  if (!PLATFORMS.includes(platform)) {
+    throw new Error(
+      `platform must be ${PLATFORMS.join(" or ")}, got ${JSON.stringify(platform)}`,
+    );
+  }
+  return {
+    minimum: `app_update_minimum_build_${platform}`,
+    latest: `app_update_latest_build_${platform}`,
+  };
+}
+
 /**
- * The template with `build` as the condition's latest build and the previous
- * latest as its minimum, or the template unchanged when `build` is not newer.
+ * The template with `build` as the platform's latest build for the condition
+ * and the previous latest as its minimum, or the template unchanged when
+ * `build` is not newer.
  */
-export function rotateBuilds(template, { condition, build }) {
+export function rotateBuilds(template, { platform, condition, build }) {
   if (!template.conditions?.some(({ name }) => name === condition)) {
     throw new Error(`condition "${condition}" is not defined in the template`);
   }
 
+  const keys = buildKeys(platform);
   const rotated = structuredClone(template);
-  const minimumParameter = findParameter(rotated, MINIMUM_BUILD);
-  const latestParameter = findParameter(rotated, LATEST_BUILD);
-  const minimum = storedBuild(minimumParameter, MINIMUM_BUILD, condition);
-  const latest = storedBuild(latestParameter, LATEST_BUILD, condition);
+  const minimumParameter = findParameter(rotated, keys.minimum);
+  const latestParameter = findParameter(rotated, keys.latest);
+  const minimum = storedBuild(minimumParameter, keys.minimum, condition);
+  const latest = storedBuild(latestParameter, keys.latest, condition);
 
   if (build <= latest) {
     return { changed: false, minimum, latest, template };
@@ -68,8 +85,12 @@ export function rotateBuilds(template, { condition, build }) {
   };
 }
 
-export function assertOnlyBuildsChanged(before, after, condition) {
-  const allowed = [MINIMUM_BUILD, LATEST_BUILD].flatMap((key) => [
+export function assertOnlyBuildsChanged(
+  before,
+  after,
+  { platform, condition },
+) {
+  const allowed = Object.values(buildKeys(platform)).flatMap((key) => [
     ["parameters", key, "conditionalValues", condition],
     ...Object.keys(before.parameterGroups ?? {}).map((group) => [
       "parameterGroups",
@@ -154,6 +175,7 @@ export function remoteConfigClient({
  */
 export async function publishBuild({
   remoteConfig,
+  platform,
   condition,
   build,
   dryRun = false,
@@ -162,18 +184,23 @@ export async function publishBuild({
 }) {
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     const { template, etag } = await remoteConfig.get();
-    const rotation = rotateBuilds(template, { condition, build });
+    const rotation = rotateBuilds(template, { platform, condition, build });
     if (!rotation.changed) {
       log(
-        `${condition}: latest build is already ${rotation.latest}, nothing to publish.`,
+        `${platform}, ${condition}: latest build is already ${rotation.latest}, nothing to publish.`,
       );
       return rotation;
     }
-    assertOnlyBuildsChanged(template, rotation.template, condition);
+    assertOnlyBuildsChanged(template, rotation.template, {
+      platform,
+      condition,
+    });
 
     const body = {
       ...rotation.template,
-      version: { description: `Nightly build ${build} for ${condition}` },
+      version: {
+        description: `Nightly ${platform} build ${build} for ${condition}`,
+      },
     };
     const validation = await remoteConfig.put(body, etag, {
       validateOnly: true,
@@ -187,7 +214,7 @@ export async function publishBuild({
     requireSuccess(validation, "validating the template");
     if (dryRun) {
       log(
-        `${condition}: would publish minimum ${rotation.minimum}, latest ${rotation.latest}.`,
+        `${platform}, ${condition}: would publish minimum ${rotation.minimum}, latest ${rotation.latest}.`,
       );
       return rotation;
     }
@@ -203,7 +230,7 @@ export async function publishBuild({
     }
     requireSuccess(publication, "publishing the template");
     log(
-      `${condition}: published minimum ${rotation.minimum}, latest ${rotation.latest}.`,
+      `${platform}, ${condition}: published minimum ${rotation.minimum}, latest ${rotation.latest}.`,
     );
     return rotation;
   }

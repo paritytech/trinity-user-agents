@@ -220,6 +220,7 @@ jobs:
       WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
       SERVICE_ACCOUNT: ${{ secrets.APP_UPDATE_SERVICE_ACCOUNT }}
       REMOTE_CONFIG_PROJECT_ID: ${{ secrets.IOS_FIREBASE_PROJECT_ID }}
+      APP_UPDATE_PLATFORM: ios
       APP_UPDATE_CONDITION: ${{ vars.IOS_NIGHTLY_UPDATE_CONDITION }}
       BUILD_NUMBER: ${{ needs.testflight.outputs.build_number }}
     steps:

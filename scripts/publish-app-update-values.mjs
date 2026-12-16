@@ -10,8 +10,8 @@ import {
  * apps' update prompt, after the build can be installed:
  *
  *   REMOTE_CONFIG_PROJECT_ID=<project> REMOTE_CONFIG_ACCESS_TOKEN=<token> \
- *   APP_UPDATE_CONDITION='<condition name>' BUILD_NUMBER=1121 \
- *   node scripts/publish-app-update-values.mjs [--dry-run]
+ *   APP_UPDATE_PLATFORM=<android|ios> APP_UPDATE_CONDITION='<condition name>' \
+ *   BUILD_NUMBER=1121 node scripts/publish-app-update-values.mjs [--dry-run]
  *
  * The token belongs to a service account holding only Firebase Remote Config
  * Admin; the nightly workflows mint it through workload identity. `--dry-run`
@@ -21,6 +21,7 @@ import {
 
 const project = required("REMOTE_CONFIG_PROJECT_ID");
 const accessToken = required("REMOTE_CONFIG_ACCESS_TOKEN");
+const platform = required("APP_UPDATE_PLATFORM");
 const condition = required("APP_UPDATE_CONDITION");
 const buildNumber = required("BUILD_NUMBER");
 const dryRun = process.argv.includes("--dry-run");
@@ -28,6 +29,7 @@ const dryRun = process.argv.includes("--dry-run");
 try {
   await publishBuild({
     remoteConfig: remoteConfigClient({ project, accessToken }),
+    platform,
     condition,
     build: parseBuildNumber(buildNumber),
     dryRun,
