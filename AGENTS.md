@@ -18,7 +18,7 @@ rust/crates/
                          configs (`*.build.json`) that name a bundled one, and gives a native
                          host's own features the stack's chains under the ids the apps
                          keep, written into their chain config with each chain's native
-                         token and address prefix and the payment asset as the stack's
+                         token and address prefix, and the payment asset, as the stack's
                          chains describe them, its `chain` module
                          builds the core's own extrinsics through
                          `ExtrinsicService`, decodes the calls products hand over

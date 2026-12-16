@@ -401,13 +401,13 @@ once and when such a host is told to restart. The host passes them to each runti
 `HostRuntimeConfig::launch_services`. [`src/native/config.rs`](src/native/config.rs)
 documents both, and [`StackServices`](src/stack/services.rs) says which copy each
 one comes from. `StackServices::chain_config` writes the stack's chains into the
-app's own chain config, with each chain's native token and address prefix and
-the payment asset as the core last read them from the stack's chains, as
-[`src/stack/chain_config.rs`](src/stack/chain_config.rs) describes. The core
-starts these reads after the host installs its stack callbacks. It reads the
-tokens and the payment asset on every launch, and a chain's address prefix only
-while it keeps none for the chain's genesis hash. It calls
-`NativeStackCallbacks::chain_config_changed` when a read changes that config.
+app's own chain config, with what the core last read from them: each chain's
+native token and address prefix, and the payment asset
+([`src/stack/chain_config.rs`](src/stack/chain_config.rs)). The core starts
+these reads once the host installs its stack callbacks. It reads the tokens and
+the payment asset at every launch, and a chain's address prefix only when it
+has none stored for the chain's current genesis hash. When a read changes that
+config, it calls `NativeStackCallbacks::chain_config_changed`.
 
 #### After a wipe
 
