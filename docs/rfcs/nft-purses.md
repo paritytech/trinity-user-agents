@@ -348,7 +348,7 @@ enum ChequeRecipient {
 }
 
 struct Cheque {
-    version: u8, // 0
+    version: u8, // 1
     id: ChequeId,
     recipient: ChequeRecipient,
     items: Vec<ItemKey>,
@@ -356,14 +356,32 @@ struct Cheque {
 }
 ```
 
-For version 0, `encrypted_secrets` is `E ‖ nonce ‖ ciphertext`:
+For version 1, `encrypted_secrets` is `E ‖ nonce ‖ ciphertext`:
 
 - `E` is a fresh ephemeral X25519 public key (32 bytes), and `nonce` is 12 random bytes.
 - The key is HKDF-SHA256 with no salt and empty info over the X25519 shared secret of the ephemeral secret and the
   recipient key: the `ReceiveKey` for `Ephemeral`, `encryption_key` for `Static`. A low-order recipient key is refused.
 - `ciphertext` is ChaCha20-Poly1305 under that key and nonce, with no associated data, of the SCALE-encoded
-  `Vec<[u8; 64]>` holding the 64-byte sr25519 secret key of each item, in the order of `items`. Each is the scalar,
-  then the nonce, as schnorrkel's `SecretKey::to_bytes` writes it, not the ed25519-expanded form.
+  `Vec<SealedChequeItem>` holding one entry per item, in the order of `items`.
+
+```rust
+struct SealedChequeItem {
+    // The item's 64-byte sr25519 secret key: the scalar, then the nonce, as schnorrkel's
+    // `SecretKey::to_bytes` writes it, not the ed25519-expanded form
+    secret: [u8; 64],
+    // Where the item's NFT stood at its key when the cheque was created, if the host knew
+    revoke_hint: Option<RevokeDetectionHint>,
+}
+
+struct RevokeDetectionHint {
+    // The NFT format `value` is in. A host ignores a hint whose tag it does not know
+    tag: [u8; 8],
+    // At most 64 bytes. For tag `scarcity`, SCALE((instance: u64, state_nonce: u64))
+    value: Vec<u8>,
+}
+```
+
+A deposit that finds a key empty uses the hint to tell an NFT that has not arrived from one the sender's revoke took.
 
 The cleartext `items` are not bound to the ciphertext, so the recipient checks that each secret derives the key listed
 at its position.
@@ -606,15 +624,16 @@ moved at most once on a host: by another product depositing the same `Static` ch
 id (a `Static` cheque's id is not sealed), or by a revoke of a cheque this host created. Once that operation fails, the
 items can be deposited again.
 
-`CorruptedCheque` covers a cheque whose `version` is not 0, whose `items` list a key twice, whose `id` is not the one
+`CorruptedCheque` covers a cheque whose `version` is not 1, whose `items` list a key twice, whose `id` is not the one
 its `ReceiveKey` derives, whose `encrypted_secrets` do not decrypt with the recipient's key or do not decode, that holds
 a different number of secrets than `items`, or whose secret at some position is not a valid secret key or does not
 derive the key listed there.
 
 A deposit does not need the items to be at the cheque's keys yet: each transfer waits up to an hour for its key to
 hold an NFT, so a product does not have to wait for the sender's mint or transfer to land. A key that holds nothing by
-then is reported in `Status::Incomplete.failed`. A deposit whose move was already built and that the sender's revoke
-beat is reported failed as soon as the host sees the revoke, as a revoke is.
+then is reported in `Status::Incomplete.failed`. A deposit that the sender's revoke beat is reported failed within
+about 30 seconds of the host seeing the revoke. The host tells the revoke from an NFT that has not arrived by the hint
+the sender sealed with the item's secret.
 
 #### Refund a cheque
 
