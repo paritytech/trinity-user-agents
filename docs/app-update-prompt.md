@@ -23,6 +23,8 @@ Once testers can install a nightly, the `update-prompt` job of `android-nightly.
 
 A tester one nightly behind is asked to update, and two nightlies behind is blocked. A block only ever starts once a newer build that lifts it has been installable for a night.
 
+Only a build of `main` publishes. An iOS night started with another `source_ref` builds that branch and leaves the values alone.
+
 The Remote Config API only publishes whole templates, and this template also carries every other setting the apps read. The script reads the live template, changes the platform's two values for the condition, and refuses to publish if anything else differs. It validates the result, then publishes against the etag it read, and reads again if someone edited the template in the meantime. Each publish is described as `Nightly <platform> build <n> for <condition>` in the console's version history.
 
 ## Changing the values by hand
@@ -33,10 +35,11 @@ The Remote Config API only publishes whole templates, and this template also car
 
 ## One-time setup
 
-The devops team manages the service account the jobs publish with. It holds only Firebase Remote Config Admin (`roles/cloudconfig.admin`) on the project, and its Workload Identity grant trusts only `android-nightly.yml` and `ios-nightly.yml` on `main`, in a run started by a schedule or by hand. Ask them to change the grant before moving an `update-prompt` job to another file or starting it from another event, or the job gets no credential.
+The devops team manages the service account the jobs publish with. It holds only Firebase Remote Config Admin (`roles/cloudconfig.admin`) on the project, and its Workload Identity grant trusts only `android-nightly.yml` and `ios-nightly.yml` on `main`, in a run started by a schedule or by hand. The grant binds on `job_workflow_ref`, the file that holds the job, because the iOS run starts in `ios-nightly-prepare.yml`, which its token names as `workflow_ref`. Ask them to change the grant before moving an `update-prompt` job to another file or starting it from another event, or the job gets no credential.
 
 To turn publishing on for a platform:
 
-1. Give `app_update_url_<platform>` its value under the condition that matches nightly builds only, the one on the `environment` custom signal being `nightly`. Without it the prompt shows no button.
-2. Add the repository secrets `APP_UPDATE_SERVICE_ACCOUNT` (the account's email), `ANDROID_FIREBASE_PROJECT_ID` and `IOS_FIREBASE_PROJECT_ID`.
-3. Add the platform's variable, `ANDROID_NIGHTLY_UPDATE_CONDITION` or `IOS_NIGHTLY_UPDATE_CONDITION`, set to that condition's name. Until a platform has the secrets and its variable, its job logs a notice and publishes nothing.
+1. Create `app_update_minimum_build_<platform>` and `app_update_latest_build_<platform>` as Number parameters with the default value `0`. The script refuses to run when either is missing.
+2. Give `app_update_url_<platform>` its value under the condition that matches nightly builds only, the one on the `environment` custom signal being `nightly`. Without it the prompt shows no button.
+3. Add the repository secrets `APP_UPDATE_SERVICE_ACCOUNT` (the account's email), `ANDROID_FIREBASE_PROJECT_ID` and `IOS_FIREBASE_PROJECT_ID`.
+4. Add the platform's variable, `ANDROID_NIGHTLY_UPDATE_CONDITION` or `IOS_NIGHTLY_UPDATE_CONDITION`, set to that condition's name. Until a platform has the secrets and its variable, its job logs a notice and publishes nothing.

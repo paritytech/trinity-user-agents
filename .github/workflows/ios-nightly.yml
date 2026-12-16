@@ -205,7 +205,8 @@ jobs:
   # Remote Config Admin, because the template it rewrites carries every other
   # setting the apps read. The account trusts this workflow file on main in a
   # run started by a schedule or by hand, so the job cannot move to another
-  # file without that grant changing.
+  # file without that grant changing. A run started on main can still build
+  # another branch through source_ref, so only a direct build of main counts.
   update-prompt:
     name: Publish the build to the update prompt
     needs: testflight
@@ -213,6 +214,7 @@ jobs:
       !cancelled()
       && needs.testflight.outputs.succeeded == 'true'
       && github.ref == 'refs/heads/main'
+      && inputs.release_branch == 'main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
