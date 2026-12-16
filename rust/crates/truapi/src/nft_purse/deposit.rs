@@ -7,7 +7,7 @@ use truapi::latest::{
 
 use super::{
 	NftPurses,
-	cheque::{CorruptedCheque, OpenedCheque, cheque_id_for, open_cheque},
+	cheque::{CorruptedCheque, cheque_id_for, open_cheque},
 	operation::operation_key,
 	receive_key::ReceiveSecretError,
 };
@@ -83,11 +83,9 @@ impl NftPurses {
 	) -> Result<(), DepositRefusal> {
 		self.validate_deposit(depositor, cheque, to).await?;
 		let secret = self.recipient_secret(&cheque.recipient).await?;
-		let OpenedCheque { keys, revoke_hints } = open_cheque(&secret, cheque)?;
+		let items = open_cheque(&secret, cheque)?;
 		let operation = deposit_operation(depositor, &cheque.id);
-		self.ledger
-			.start_imports(ImportRequest { operation, into: to, keys, revoke_hints })
-			.await?;
+		self.ledger.start_imports(ImportRequest { operation, into: to, items }).await?;
 		Ok(())
 	}
 

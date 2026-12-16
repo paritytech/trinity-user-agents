@@ -1,7 +1,7 @@
 //! Cheques: item secrets sealed to a recipient's X25519 key, with the items
 //! in the clear so the recipient can see what it receives.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use parity_scale_codec::{Decode, Encode};
 use sp_crypto_hashing::blake2_256;
@@ -19,8 +19,8 @@ use crate::{
 	durable::RegistrationError,
 	host_logic::x25519_seal::{SealError, SealedBox, X25519PrivateKey},
 	nft::{
-		HandedOffItem, HandoffError, HandoffRequest, HandoffTag, ImportedItemKey, ItemKey,
-		ItemSecret, NftLedger, OperationKey, PurseId, ReclaimRequest, RevokeDetectionHint,
+		HandedOffItem, HandoffError, HandoffRequest, HandoffTag, ImportedItem, ImportedItemKey,
+		ItemKey, ItemSecret, NftLedger, OperationKey, PurseId, ReclaimRequest, RevokeDetectionHint,
 		StartOperationError,
 	},
 	platform::ProductId,
@@ -237,21 +237,13 @@ pub enum CorruptedCheque {
 	},
 }
 
-/// The items of a cheque, opened.
-pub struct OpenedCheque {
-	/// Each listed item with its secret, in the listed order.
-	pub keys: Vec<ImportedItemKey>,
-	/// The sender's hint for each key it gave one.
-	pub revoke_hints: BTreeMap<ItemKey, RevokeDetectionHint>,
-}
-
 /// Each item of `cheque` with its secret and the sender's hint, opened with
 /// the recipient's X25519 `secret`. Fails unless every listed item comes with
 /// the secret that signs for it, in the listed order.
 pub fn open_cheque(
 	secret: &X25519PrivateKey,
 	cheque: &NftPurseCheque,
-) -> Result<OpenedCheque, CorruptedCheque> {
+) -> Result<Vec<ImportedItem>, CorruptedCheque> {
 	if cheque.version != CHEQUE_VERSION {
 		return Err(CorruptedCheque::UnknownVersion(cheque.version));
 	}
@@ -263,10 +255,11 @@ pub fn open_cheque(
 		.map(|(position, entry)| imported_key_at(position, &entry.secret))
 		.collect::<Result<Vec<_>, _>>()?;
 	validate_metadata_matches_secrets(&cheque.items, &keys)?;
-	let hinted = keys.iter().zip(&entries).filter_map(|(imported, entry)| {
-		entry.revoke_hint.clone().map(|hint| (imported.key(), hint))
-	});
-	Ok(OpenedCheque { revoke_hints: hinted.collect(), keys })
+	let items = keys
+		.into_iter()
+		.zip(&entries)
+		.map(|(key, entry)| ImportedItem { key, revoke_hint: entry.revoke_hint.clone() });
+	Ok(items.collect())
 }
 
 /// Fails on the first item of `items` listed twice.

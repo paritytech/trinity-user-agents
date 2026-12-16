@@ -7,6 +7,7 @@ use truapi::latest::GenericError;
 
 use super::{
 	holding::{HeldItem, TrackedHolding},
+	import::ImportedItem,
 	imported_secrets::ImportedSecretStore,
 	keys::{
 		ImportedItemKey, ItemIndex, ItemKey, ItemKeyDeriver, ItemSecret, ItemSecrets, ItemSigner,
@@ -175,6 +176,11 @@ pub fn imported_test_key(index: u32) -> ImportedItemKey {
 	let sender = RootEntropy::new(SENDER_ENTROPY);
 	let secret = sender.item_secrets(&[slot]).unwrap().remove(0);
 	ImportedItemKey::from_secret(secret).expect("a derived secret is valid")
+}
+
+/// `key` as a cheque item that carries no hint.
+pub fn unhinted_item(key: ImportedItemKey) -> ImportedItem {
+	ImportedItem { key, revoke_hint: None }
 }
 
 /// Records `key` at `index` of purse 0 under [`TEST_INSTALLATION`], as an

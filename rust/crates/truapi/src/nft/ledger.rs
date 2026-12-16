@@ -294,14 +294,14 @@ impl NftLedger {
 		let plan = request.plan();
 		self.check_imports_can_start(&plan).await.map_err(RegistrationError::Hook)?;
 		self.imported
-			.store_secrets(&request.keys)
+			.store_secrets(request.keys())
 			.await
 			.map_err(StartImportError::StoreSecrets)?;
 		let installation = self.current_installation().await?;
 		let sources = plan.sources.clone();
 		let planned = self.planned_imports(plan, installation);
 		let record = move |tx: &rusqlite::Transaction<'_>, ids: &[_]| {
-			record_inputs(tx, sources.iter().copied(), ids)
+			record_inputs(tx, sources.keys().copied(), ids)
 		};
 		self.durable.execute_with(planned, record).await?;
 		Ok(())
