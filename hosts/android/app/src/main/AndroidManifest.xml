@@ -165,7 +165,7 @@
         </activity>
 
         <activity
-            android:name="io.paritytech.polkadotapp.app.root.presentation.update.AppUpdateRequiredActivity"
+            android:name="io.paritytech.polkadotapp.feature_app_update_impl.presentation.required.AppUpdateRequiredActivity"
             android:exported="false"
             android:launchMode="singleTop"
             android:screenOrientation="portrait" />

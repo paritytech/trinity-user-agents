@@ -40,17 +40,14 @@ import androidx.navigation.fragment.NavHostFragment
 import dagger.hilt.android.AndroidEntryPoint
 import io.paritytech.polkadotapp.app.BuildConfig
 import io.paritytech.polkadotapp.app.R
-import io.paritytech.polkadotapp.app.root.domain.update.AppUpdatePrompt
 import io.paritytech.polkadotapp.app.root.navigation.NavigationHolder
 import io.paritytech.polkadotapp.app.root.presentation.debug.reportIssue.DebugScreenshotObserver
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.DevResetOverlay
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.IdBar
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.PaymentsSetupNotice
-import io.paritytech.polkadotapp.app.root.presentation.root.compose.RecommendedUpdateOverlay
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.RootNavBarHost
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.StatusBarRow
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.chatoverlay.ChatExtensionOverlayHost
-import io.paritytech.polkadotapp.app.root.presentation.update.AppUpdateRequiredActivity
 import io.paritytech.polkadotapp.common.presentation.deeplink.DeeplinkProcessingOutcome
 import io.paritytech.polkadotapp.common.presentation.formatters.time.LocalTimeFormatter
 import io.paritytech.polkadotapp.common.presentation.formatters.time.TimeFormatter
@@ -71,6 +68,9 @@ import io.paritytech.polkadotapp.common.utils.observeWhenCreated
 import io.paritytech.polkadotapp.design.components.docklet.DockletGestures
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 import io.paritytech.polkadotapp.designsystem.themes.PolkadotAppTheme
+import io.paritytech.polkadotapp.feature_app_update_api.domain.model.AppUpdatePrompt
+import io.paritytech.polkadotapp.feature_app_update_impl.presentation.recommended.RecommendedUpdateOverlay
+import io.paritytech.polkadotapp.feature_app_update_impl.presentation.required.AppUpdateRequiredActivity
 import io.paritytech.polkadotapp.feature_chats_impl.share.MediaShareReader
 import io.paritytech.polkadotapp.feature_connection_status_api.presentation.ChainHealthBarDefaults
 import io.paritytech.polkadotapp.feature_connection_status_api.presentation.ChainHealthIndicatorsWithTooltip

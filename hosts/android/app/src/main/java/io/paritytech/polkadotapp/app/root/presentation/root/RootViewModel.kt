@@ -3,10 +3,7 @@ package io.paritytech.polkadotapp.app.root.presentation.root
 import android.net.Uri
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
-import io.paritytech.polkadotapp.app.BuildConfig
 import io.paritytech.polkadotapp.app.root.domain.RootInteractor
-import io.paritytech.polkadotapp.app.root.domain.update.AppUpdatePrompt
-import io.paritytech.polkadotapp.app.root.domain.update.AppUpdatePromptService
 import io.paritytech.polkadotapp.app.root.navigation.NavigationHolder
 import io.paritytech.polkadotapp.common.data.memory.ComputationalScope
 import io.paritytech.polkadotapp.common.presentation.deeplink.DeepLinkHandler
@@ -23,6 +20,8 @@ import io.paritytech.polkadotapp.common.utils.isEnabled
 import io.paritytech.polkadotapp.common.utils.shareInBackground
 import io.paritytech.polkadotapp.common.utils.stateInBackground
 import io.paritytech.polkadotapp.design.theme.AppThemeSelector
+import io.paritytech.polkadotapp.feature_app_update_api.domain.AppUpdatePromptService
+import io.paritytech.polkadotapp.feature_app_update_api.domain.model.AppUpdatePrompt
 import io.paritytech.polkadotapp.feature_chats_api.domain.chatRequest.ChatRequestServiceCoordinator
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.ChatBotStateController
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.ChatOverlay
@@ -115,7 +114,7 @@ class RootViewModel @Inject constructor(
         pending && onboarded && !dismissed
     }.stateInBackground(initialValue = false)
 
-    override val appUpdatePrompt = appUpdatePromptService.observe(installedBuild = BuildConfig.VERSION_CODE.toLong())
+    override val appUpdatePrompt = appUpdatePromptService.observe()
         .stateInBackground(initialValue = AppUpdatePrompt.None)
 
     private val servicesScope = ComputationalScope(viewModelScope + coroutineDispatchers.computation)

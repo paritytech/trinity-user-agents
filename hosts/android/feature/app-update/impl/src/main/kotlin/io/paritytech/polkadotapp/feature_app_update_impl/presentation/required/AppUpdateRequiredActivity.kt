@@ -1,4 +1,4 @@
-package io.paritytech.polkadotapp.app.root.presentation.update
+package io.paritytech.polkadotapp.feature_app_update_impl.presentation.required
 
 import android.content.Context
 import android.content.Intent
@@ -12,12 +12,11 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dagger.hilt.android.AndroidEntryPoint
-import io.paritytech.polkadotapp.app.BuildConfig
-import io.paritytech.polkadotapp.app.root.domain.update.AppUpdatePrompt
-import io.paritytech.polkadotapp.app.root.domain.update.AppUpdatePromptService
 import io.paritytech.polkadotapp.common.utils.browseUrl
 import io.paritytech.polkadotapp.common.utils.observe
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
+import io.paritytech.polkadotapp.feature_app_update_api.domain.AppUpdatePromptService
+import io.paritytech.polkadotapp.feature_app_update_api.domain.model.AppUpdatePrompt
 import kotlinx.coroutines.flow.MutableStateFlow
 import javax.inject.Inject
 
@@ -44,7 +43,7 @@ class AppUpdateRequiredActivity : AppCompatActivity() {
 
         super.onCreate(savedInstanceState)
 
-        appUpdatePromptService.observe(installedBuild = BuildConfig.VERSION_CODE.toLong()).observe { prompt ->
+        appUpdatePromptService.observe().observe { prompt ->
             if (prompt is AppUpdatePrompt.Required) {
                 updateUrl.value = prompt.updateUrl
             } else {

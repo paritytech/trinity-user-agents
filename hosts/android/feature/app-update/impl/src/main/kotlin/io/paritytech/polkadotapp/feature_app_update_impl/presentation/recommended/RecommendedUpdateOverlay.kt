@@ -1,6 +1,6 @@
 @file:OptIn(ExperimentalMaterial3Api::class)
 
-package io.paritytech.polkadotapp.app.root.presentation.root.compose
+package io.paritytech.polkadotapp.feature_app_update_impl.presentation.recommended
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth

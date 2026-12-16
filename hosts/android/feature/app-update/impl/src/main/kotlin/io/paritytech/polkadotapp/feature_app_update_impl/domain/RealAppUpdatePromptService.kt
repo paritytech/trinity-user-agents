@@ -1,6 +1,10 @@
-package io.paritytech.polkadotapp.app.root.domain.update
+package io.paritytech.polkadotapp.feature_app_update_impl.domain
 
+import android.content.Context
+import dagger.hilt.android.qualifiers.ApplicationContext
 import io.paritytech.polkadotapp.common.utils.Urls
+import io.paritytech.polkadotapp.feature_app_update_api.domain.AppUpdatePromptService
+import io.paritytech.polkadotapp.feature_app_update_api.domain.model.AppUpdatePrompt
 import io.paritytech.polkadotapp.tools_remoteconfig_api.RemoteConfigService
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -8,27 +12,17 @@ import kotlinx.coroutines.flow.combine
 import javax.inject.Inject
 import javax.inject.Singleton
 
-sealed interface AppUpdatePrompt {
-    data object None : AppUpdatePrompt
-
-    data class Recommended(val latestBuild: Long, val updateUrl: String?) : AppUpdatePrompt
-
-    data class Required(val updateUrl: String?) : AppUpdatePrompt
-}
-
-/**
- * Compares the installed build with the update builds Remote Config publishes for this app, as described in
- * docs/app-update-prompt.md. A value that is missing or not a whole number is no threshold, so the app never
- * blocks on a bad or absent configuration.
- */
 @Singleton
-class AppUpdatePromptService @Inject constructor(
+class RealAppUpdatePromptService @Inject constructor(
+    @ApplicationContext context: Context,
     private val remoteConfigService: RemoteConfigService,
-) {
+) : AppUpdatePromptService {
+    private val installedBuild = context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode
+
     // Held for the process rather than the screen, so "Later" lasts until the app is next launched.
     private val dismissedLatestBuild = MutableStateFlow<Long?>(null)
 
-    fun observe(installedBuild: Long): Flow<AppUpdatePrompt> = combine(
+    override fun observe(): Flow<AppUpdatePrompt> = combine(
         remoteConfigService.observeString(MINIMUM_BUILD_KEY),
         remoteConfigService.observeString(LATEST_BUILD_KEY),
         remoteConfigService.observeString(UPDATE_URL_KEY),
@@ -43,7 +37,7 @@ class AppUpdatePromptService @Inject constructor(
         }
     }
 
-    fun dismissRecommended(latestBuild: Long) {
+    override fun dismissRecommended(latestBuild: Long) {
         dismissedLatestBuild.value = latestBuild
     }
 

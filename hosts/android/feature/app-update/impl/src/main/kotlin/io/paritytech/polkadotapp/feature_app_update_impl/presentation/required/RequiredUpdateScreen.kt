@@ -1,4 +1,4 @@
-package io.paritytech.polkadotapp.app.root.presentation.update
+package io.paritytech.polkadotapp.feature_app_update_impl.presentation.required
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column

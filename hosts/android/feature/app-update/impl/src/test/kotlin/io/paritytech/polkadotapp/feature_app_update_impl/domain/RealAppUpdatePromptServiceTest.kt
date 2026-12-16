@@ -1,7 +1,9 @@
-package io.paritytech.polkadotapp.app.root.domain.update
+package io.paritytech.polkadotapp.feature_app_update_impl.domain
 
+import android.content.Context
 import io.mockk.every
 import io.mockk.mockk
+import io.paritytech.polkadotapp.feature_app_update_api.domain.model.AppUpdatePrompt
 import io.paritytech.polkadotapp.tools_remoteconfig_api.RemoteConfigService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -9,7 +11,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-class AppUpdatePromptServiceTest {
+class RealAppUpdatePromptServiceTest {
     private val minimumBuild = MutableStateFlow("")
     private val latestBuild = MutableStateFlow("")
     private val updateUrl = MutableStateFlow(TESTER_PAGE)
@@ -20,9 +22,18 @@ class AppUpdatePromptServiceTest {
         every { observeString("app_update_latest_build_android") } returns latestBuild
         every { observeString("app_update_url_android") } returns updateUrl
     }
-    private val service = AppUpdatePromptService(remoteConfigService)
 
-    private suspend fun promptFor(installedBuild: Long) = service.observe(installedBuild).first()
+    private fun serviceOn(installedBuild: Long) = RealAppUpdatePromptService(
+        context = mockk<Context> {
+            every { packageName } returns PACKAGE
+            every { packageManager.getPackageInfo(PACKAGE, 0) } returns mockk {
+                every { longVersionCode } returns installedBuild
+            }
+        },
+        remoteConfigService = remoteConfigService,
+    )
+
+    private suspend fun promptFor(installedBuild: Long) = serviceOn(installedBuild).observe().first()
 
     @Test
     fun `a build below the minimum must update`() = runTest {
@@ -94,7 +105,7 @@ class AppUpdatePromptServiceTest {
     @Test
     fun `a lowered minimum lifts the block without a restart`() = runTest {
         minimumBuild.value = "1120"
-        val prompts = service.observe(1119)
+        val prompts = serviceOn(installedBuild = 1119).observe()
         assertEquals(AppUpdatePrompt.Required(TESTER_PAGE), prompts.first())
 
         minimumBuild.value = "1110"
@@ -107,10 +118,12 @@ class AppUpdatePromptServiceTest {
         minimumBuild.value = "1110"
         latestBuild.value = "1120"
 
+        val service = serviceOn(installedBuild = 1110)
+
         service.dismissRecommended(latestBuild = 1120)
-        val afterDismiss = promptFor(1110)
+        val afterDismiss = service.observe().first()
         latestBuild.value = "1121"
-        val afterNewerNightly = promptFor(1110)
+        val afterNewerNightly = service.observe().first()
 
         assertEquals(
             listOf(AppUpdatePrompt.None, AppUpdatePrompt.Recommended(latestBuild = 1121, updateUrl = TESTER_PAGE)),
@@ -123,12 +136,15 @@ class AppUpdatePromptServiceTest {
         minimumBuild.value = "1120"
         latestBuild.value = "1121"
 
+        val service = serviceOn(installedBuild = 1119)
+
         service.dismissRecommended(latestBuild = 1121)
 
-        assertEquals(AppUpdatePrompt.Required(TESTER_PAGE), promptFor(1119))
+        assertEquals(AppUpdatePrompt.Required(TESTER_PAGE), service.observe().first())
     }
 
     private companion object {
+        const val PACKAGE = "io.parity.polkadotapp.nightly"
         const val TESTER_PAGE = "https://appdistribution.firebase.google.com/testerapps/example"
     }
 }
