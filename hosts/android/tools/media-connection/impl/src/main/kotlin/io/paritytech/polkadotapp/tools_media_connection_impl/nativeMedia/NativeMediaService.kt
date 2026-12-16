@@ -1,5 +1,6 @@
 package io.paritytech.polkadotapp.tools_media_connection_impl.nativeMedia
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.Notification
@@ -9,12 +10,14 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.projection.MediaProjectionManager
 import android.os.Bundle
 import android.os.IBinder
 import androidx.core.app.NotificationManagerCompat
 import dagger.hilt.android.qualifiers.ApplicationContext
+import io.paritytech.polkadotapp.common.utils.permissions.hasPermission
 import io.paritytech.polkadotapp.tools_media_connection_api.domain.nativeMedia.NativeMediaConsent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -30,6 +33,8 @@ import kotlin.time.Duration.Companion.seconds
 import io.paritytech.polkadotapp.common.R as RCommon
 
 private val SERVICE_START_DEADLINE = 10.seconds
+private const val EXTRA_REQUEST = "request"
+private const val EXTRA_GRANTED = "granted"
 
 /** Process-owned leases, never product addressable. No track or picker token crosses the JS boundary. */
 internal object MediaServiceLeases {
@@ -208,32 +213,31 @@ internal object NativeMediaPrompts {
     data class Request(val title: String?, val message: String?, val permission: String?, val result: CompletableDeferred<Intent?>, var activity: WeakReference<Activity>? = null)
     val requests = ConcurrentHashMap<String, Request>()
 
-    suspend fun screen(context: Context): Intent? = request(context, null, null)
+    suspend fun screen(context: Context): Intent? = request(context, null, null, null)
 
     suspend fun device(context: Context, product: String, permission: String): Boolean {
-        val (title, message) = if (permission == android.Manifest.permission.CAMERA) {
+        val (title, message) = if (permission == Manifest.permission.CAMERA) {
             RCommon.string.product_call_device_consent_camera_title to RCommon.string.product_call_device_consent_camera_message
         } else {
             RCommon.string.product_call_device_consent_microphone_title to RCommon.string.product_call_device_consent_microphone_message
         }
-        return request(context, context.getString(title), context.getString(message, product))
-            ?.getBooleanExtra("granted", false) ?: throw CancellationException()
+        return request(context, context.getString(title), context.getString(message, product), null).granted()
     }
 
     suspend fun operatingSystemPermission(context: Context, permission: String) {
-        if (context.checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED) return
-        val granted = request(context, null, null, permission)?.getBooleanExtra("granted", false)
-            ?: throw CancellationException()
-        if (!granted) throw SecurityException()
+        if (context.hasPermission(permission)) return
+        if (!request(context, null, null, permission).granted()) throw SecurityException()
     }
 
-    private suspend fun request(context: Context, title: String?, message: String?, permission: String? = null): Intent? = withContext(Dispatchers.Main.immediate) {
+    private fun Intent?.granted(): Boolean = this?.getBooleanExtra(EXTRA_GRANTED, false) ?: throw CancellationException()
+
+    private suspend fun request(context: Context, title: String?, message: String?, permission: String?): Intent? = withContext(Dispatchers.Main.immediate) {
         val id = UUID.randomUUID().toString()
         val request = Request(title, message, permission, CompletableDeferred())
         requests[id] = request
         try {
             context.startActivity(Intent(context, NativeMediaConsentActivity::class.java)
-                .putExtra("request", id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                .putExtra(EXTRA_REQUEST, id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             request.result.await()
         } finally {
             requests.remove(id)
@@ -243,34 +247,32 @@ internal object NativeMediaPrompts {
 }
 
 class NativeMediaConsentActivity : Activity() {
-    private var requestId: String? = null
     private var request: NativeMediaPrompts.Request? = null
     private var dialog: AlertDialog? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        requestId = intent.getStringExtra("request")
-        request = requestId?.let(NativeMediaPrompts.requests::get)
+        request = intent.getStringExtra(EXTRA_REQUEST)?.let(NativeMediaPrompts.requests::get)
         val current = request ?: return finish()
         current.activity = WeakReference(this)
         if (current.permission != null) {
-            if (checkSelfPermission(current.permission) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                current.result.complete(Intent().putExtra("granted", true))
-                finish()
-            } else if (savedInstanceState == null) requestPermissions(arrayOf(current.permission), 2)
+            if (hasPermission(current.permission)) answer(granted = true)
+            else if (savedInstanceState == null) requestPermissions(arrayOf(current.permission), 2)
         } else if (current.title == null) {
             if (savedInstanceState == null) {
                 startActivityForResult(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent(), 1)
             }
         } else {
             dialog = AlertDialog.Builder(this).setTitle(current.title).setMessage(current.message)
-                .setPositiveButton(RCommon.string.product_call_consent_allow) { _, _ ->
-                    current.result.complete(Intent().putExtra("granted", true))
-                    finish()
-                }
-                .setNegativeButton(RCommon.string.product_call_consent_deny) { _, _ -> current.result.complete(Intent().putExtra("granted", false)); finish() }
+                .setPositiveButton(RCommon.string.product_call_consent_allow) { _, _ -> answer(granted = true) }
+                .setNegativeButton(RCommon.string.product_call_consent_deny) { _, _ -> answer(granted = false) }
                 .setOnCancelListener { current.result.completeExceptionally(CancellationException()); finish() }.show()
         }
+    }
+
+    private fun answer(granted: Boolean) {
+        request?.result?.complete(Intent().putExtra(EXTRA_GRANTED, granted))
+        finish()
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -284,9 +286,10 @@ class NativeMediaConsentActivity : Activity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == 2) {
-            if (grantResults.isEmpty()) request?.result?.completeExceptionally(CancellationException())
-            else request?.result?.complete(Intent().putExtra("granted", grantResults.all { it == android.content.pm.PackageManager.PERMISSION_GRANTED }))
-            finish()
+            if (grantResults.isEmpty()) {
+                request?.result?.completeExceptionally(CancellationException())
+                finish()
+            } else answer(granted = grantResults.all { it == PackageManager.PERMISSION_GRANTED })
         }
     }
 

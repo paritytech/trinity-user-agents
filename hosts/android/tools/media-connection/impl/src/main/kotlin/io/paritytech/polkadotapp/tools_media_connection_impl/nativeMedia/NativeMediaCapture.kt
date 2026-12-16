@@ -2,12 +2,15 @@ package io.paritytech.polkadotapp.tools_media_connection_impl.nativeMedia
 
 import android.Manifest
 import android.content.Context
-import android.content.pm.PackageManager
+import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.projection.MediaProjection
 import android.os.Build
-import androidx.core.content.ContextCompat
+import android.os.Handler
+import android.os.Looper
+import io.paritytech.polkadotapp.common.utils.permissions.hasPermission
 import io.paritytech.polkadotapp.tools_media_connection_impl.AudioCaptureState
 import io.paritytech.polkadotapp.tools_media_connection_impl.WebRtcCore
 import kotlinx.coroutines.CompletableDeferred
@@ -58,7 +61,7 @@ internal class NativeMediaCapture(private val context: Context, private val core
             microphone = resource.track
         }
         fun borrow(track: VideoTrack?): VideoTrack? {
-            val resource = previous.videoResources.firstOrNull { it.track === track } ?: return null
+            val resource = previous.resourceOf(track) ?: return null
             resource.references++
             videoResources.add(resource)
             return resource.track
@@ -80,18 +83,18 @@ internal class NativeMediaCapture(private val context: Context, private val core
 
     // Many phones refuse a second open camera, so a switch stops this one until the new one is committed.
     fun pauseCamera() {
-        val resource = cameraResource() ?: return
+        val resource = resourceOf(camera) ?: return
         resource.paused = true
         resource.capturer.stopCapture()
     }
 
     fun resumeCamera() {
-        val resource = cameraResource()?.takeIf { it.paused } ?: return
+        val resource = resourceOf(camera)?.takeIf { it.paused } ?: return
         resource.paused = false
         resource.capturer.startCameraCapture()
     }
 
-    private fun cameraResource(): VideoResources? = camera?.let { track -> videoResources.firstOrNull { it.track === track } }
+    private fun resourceOf(track: MediaStreamTrack?): VideoResources? = videoResources.firstOrNull { it.track === track }
 
     private fun VideoCapturer.startCameraCapture() = startCapture(CAMERA_WIDTH, CAMERA_HEIGHT, CAMERA_FRAME_RATE)
 
@@ -112,23 +115,25 @@ internal class NativeMediaCapture(private val context: Context, private val core
         cameraKind = when { enumerator.isFrontFacing(id) -> MediaCameraKind.FRONT; enumerator.isBackFacing(id) -> MediaCameraKind.REAR; else -> MediaCameraKind.OTHER }
         val started = CompletableDeferred<Unit>()
         var selectedResource: VideoResources? = null
-        fun interrupted() {
-            android.os.Handler(context.mainLooper).post {
+        fun interrupted(startFailed: Boolean) {
+            Handler(context.mainLooper).post {
                 selectedResource?.let { it.live = false; it.failed = true }
-                started.completeExceptionally(MediaDomainFailure(HostMediaError.DeviceUnavailable))
+                if (startFailed) started.completeExceptionally(MediaDomainFailure(HostMediaError.DeviceUnavailable))
                 changed()
             }
         }
         val capturer = enumerator.createCapturer(id, object : CameraVideoCapturer.CameraEventsHandler {
-            override fun onCameraError(errorDescription: String?) = interrupted()
-            override fun onCameraDisconnected() = interrupted()
-            override fun onCameraFreezed(errorDescription: String?) = interrupted()
+            override fun onCameraError(errorDescription: String?) = interrupted(startFailed = true)
+            override fun onCameraDisconnected() = interrupted(startFailed = true)
+            override fun onCameraFreezed(errorDescription: String?) = interrupted(startFailed = true)
             override fun onCameraOpening(cameraName: String?) {}
             override fun onFirstFrameAvailable() = changed()
-            override fun onCameraClosed() = interrupted()
-        }) ?: throw MediaDomainFailure(HostMediaError.DeviceUnavailable)
+
+            // A camera that opened and then failed closes before the next try.
+            override fun onCameraClosed() = interrupted(startFailed = false)
+        }).orMediaFailure(HostMediaError.DeviceUnavailable)
         camera = video("camera", capturer, false, changed, started)
-        selectedResource = videoResources.first { it.track === camera }
+        selectedResource = resourceOf(camera)
         started.await()
     }
 
@@ -182,7 +187,7 @@ internal class NativeMediaCapture(private val context: Context, private val core
     fun stopScreen() {
         val track = screen ?: return
         screen = null
-        videoResources.firstOrNull { it.track === track }?.let { resource ->
+        resourceOf(track)?.let { resource ->
             videoResources.remove(resource)
             release(resource)
         }
@@ -201,7 +206,7 @@ internal class NativeMediaCapture(private val context: Context, private val core
             if (live) audio.wasLive = true
             return if (live) MediaTrackState.LIVE else if (audio.wasLive || core.audioCaptureState.value == AudioCaptureState.FAILED) MediaTrackState.INTERRUPTED else MediaTrackState.STARTING
         }
-        val resource = videoResources.firstOrNull { it.track === track } ?: return MediaTrackState.OFF
+        val resource = resourceOf(track) ?: return MediaTrackState.OFF
         val live = track.enabled() && resource.live
         if (live) resource.wasLive = true
         return if (live) MediaTrackState.LIVE else if (resource.wasLive || resource.failed) MediaTrackState.INTERRUPTED else MediaTrackState.STARTING
@@ -234,7 +239,7 @@ internal class NativeMediaCapture(private val context: Context, private val core
     }
 
     private fun checkPermission(permission: String) {
-        if (ContextCompat.checkSelfPermission(context, permission) != PackageManager.PERMISSION_GRANTED) throw SecurityException()
+        if (!context.hasPermission(permission)) throw SecurityException()
     }
 
     private companion object {
@@ -254,17 +259,15 @@ internal class NativeMediaAudio(context: Context, private val focusLost: () -> U
             if (owners.isEmpty()) {
                 previousMode = manager.mode
                 previousSpeaker = manager.isSpeakerphoneOn
-                val request = android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-                    .setAudioAttributes(android.media.AudioAttributes.Builder()
-                        .setUsage(android.media.AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
                     .setOnAudioFocusChangeListener({ change ->
                         if (change == AudioManager.AUDIOFOCUS_LOSS) owners.values.toList().forEach { it() }
-                    }, android.os.Handler(android.os.Looper.getMainLooper()))
+                    }, Handler(Looper.getMainLooper()))
                     .build()
-                if (manager.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
-                    throw MediaDomainFailure(HostMediaError.DeviceUnavailable)
-                }
+                requireMedia(manager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) { HostMediaError.DeviceUnavailable }
                 focus = request
             }
             owners[this] = focusLost
@@ -325,7 +328,7 @@ internal class NativeMediaAudio(context: Context, private val focusLost: () -> U
         // All leases execute on Main. Restore global routing only after the
         // final product runtime releases it, not when an arbitrary view closes.
         val owners = mutableMapOf<NativeMediaAudio, () -> Unit>()
-        var focus: android.media.AudioFocusRequest? = null
+        var focus: AudioFocusRequest? = null
         var previousMode = AudioManager.MODE_NORMAL
         var previousSpeaker = false
     }

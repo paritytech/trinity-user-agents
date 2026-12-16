@@ -201,6 +201,18 @@ private extension SPASimplifiedViewController {
         } else {
             rootView.setupDefaultLayout()
         }
+
+        reserveCallBarSpace()
+        registerForTraitChanges([MediaCallBarHeightTrait.self]) { (controller: SPASimplifiedViewController, _) in
+            controller.reserveCallBarSpace()
+        }
+    }
+
+    /// A presented screen does not inherit the space the tab bar container reserves.
+    func reserveCallBarSpace() {
+        let height = traitCollection.mediaCallBarHeight
+        additionalSafeAreaInsets.top = height
+        rootView.setPageBelowTopBars(height > 0)
     }
 
     func setupFullScreenLayout() {

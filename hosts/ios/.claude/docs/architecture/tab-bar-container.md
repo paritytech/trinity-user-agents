@@ -382,11 +382,11 @@ Adopters: `WalletMainViewController` and `ThemeSelectionHostingController` (Sett
 
 A fixed-height strip sits at the top of the container. It shows one ring per connection row. Each ring's accessibility label is the chain title and its state. No chain name is drawn. The strip has no tap handling, does not fold, and does not hide.
 
-- `installStatusBar()` sets `additionalSafeAreaInsets.top` to the strip height once, in `viewDidLoad`. Every mounted navigation controller passes that inset to the screens it pushes, so a pushed screen's top safe area already includes the strip.
+- `reserveTopSpace()` sets `additionalSafeAreaInsets.top` to the strip height plus the height of the in-call bar of a product call, which is 0 when no bar shows. The bar sits in its own window and reports its height through `MediaCallBarHeightTrait` on the scene. Every mounted navigation controller passes that inset to the screens it pushes, so a pushed screen's top safe area already includes the strip.
 - The strip paints no fill. The container's background shows behind the system status bar and the strip.
 - `installStatusBar()` runs before `installChromeController()`, so the bar stays above the strip. Mounted children insert at index 0, so they sit below it.
 
-A Presented product covers the container, so it draws its own strip with the same parts: the `StatusBarTitleButton` menu, built by the shared `SPAMenuElements.swift`, and the `ChainConnectionStatusBarView` rings.
+A Presented product covers the container, so it draws its own strip with the same parts: the `StatusBarTitleButton` menu, built by the shared `SPAMenuElements.swift`, and the `ChainConnectionStatusBarView` rings. It reads `MediaCallBarHeightTrait` itself. During a call its page starts below the strip instead of scrolling under it.
 
 ## Mounting and Re-tap
 

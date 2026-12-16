@@ -1,11 +1,7 @@
 import UIKit
-import WebKit
-import WebRTC
 import TrUAPIHost
 import ReplayKit
 import Metal
-import AVFoundation
-import SubstrateSdk
 
 @MainActor
 final class NativeMediaPresentation {
@@ -13,6 +9,13 @@ final class NativeMediaPresentation {
         override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
             let hit = super.hitTest(point, with: event)
             return hit === rootViewController?.view ? nil : hit
+        }
+    }
+
+    private final class CallBar: UIStackView {
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            window?.windowScene?.traitOverrides[MediaCallBarHeightTrait.self] = bounds.height
         }
     }
 
@@ -76,35 +79,19 @@ final class NativeMediaPresentation {
         label.font = .preferredFont(forTextStyle: .caption1)
         label.textColor = .white
         label.text = callDescription(pending: pending, state: state)
-        label.accessibilityLabel = label.text
-        let end = UIButton(type: .system)
-        end.setTitle(String(localized: .Products.mediaCallEnd), for: .normal)
-        end.addAction(UIAction { [weak self] _ in self?.onEnd?() }, for: .touchUpInside)
-        let revoke = UIButton(type: .system)
-        revoke.setTitle(String(localized: .Products.mediaCallStopCalls), for: .normal)
-        revoke.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            NotificationCenter.default.post(
-                name: NativeMediaBackend.permissionRevokedNotification,
-                object: nil,
-                userInfo: [
-                    "productId": productId,
-                    "permission": MediaRevokedPermission.calling
-                ]
-            )
-        }, for: .touchUpInside)
-        let controls = UIStackView(arrangedSubviews: [end, revoke])
+        let controls = UIStackView(arrangedSubviews: [
+            makeButton(.Products.mediaCallEnd) { [weak self] in self?.onEnd?() },
+            makeButton(.Products.mediaCallStopCalls) { [productId] in
+                NativeMediaBackend.notifyPermissionRevoked(.calling, productId: productId)
+            }
+        ])
         controls.spacing = 16
-        end.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-        revoke.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-        let stack = UIStackView(arrangedSubviews: [label, controls])
+        let stack = CallBar(arrangedSubviews: [label, controls])
         stack.axis = .vertical
-        if state?.screen != .off, state != nil {
-            let stop = UIButton(type: .system)
-            stop.setTitle(String(localized: .Products.mediaCallStopScreen), for: .normal)
-            stop.addAction(UIAction { [weak self] _ in self?.onScreenStop?() }, for: .touchUpInside)
-            controls.addArrangedSubview(stop)
-            stop.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        if let state, state.screen != .off {
+            controls.addArrangedSubview(makeButton(.Products.mediaCallStopScreen) { [weak self] in
+                self?.onScreenStop?()
+            })
         }
         stack.spacing = 12
         stack.backgroundColor = UIColor.black.withAlphaComponent(0.95)
@@ -152,7 +139,7 @@ final class NativeMediaPresentation {
         }
     }
 
-    func confirmCalling(network _: Data, account _: Data) async throws -> Bool {
+    func confirmCalling() async throws -> Bool {
         try await confirm(
             title: String(localized: .Products.mediaPromptCallsTitle),
             detail: String(localized: .Products.mediaPromptCallsBody(productId: productId))
@@ -220,10 +207,7 @@ final class NativeMediaPresentation {
             picker.widthAnchor.constraint(equalToConstant: 64),
             picker.heightAnchor.constraint(equalToConstant: 64)
         ])
-        let cancel = UIButton(type: .system)
-        cancel.setTitle(String(localized: .Products.mediaScreenCancel), for: .normal)
-        cancel.addAction(UIAction { [weak self] _ in self?.onScreenStop?() }, for: .touchUpInside)
-        cancel.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        let cancel = makeButton(.Products.mediaScreenCancel) { [weak self] in self?.onScreenStop?() }
         let stack = UIStackView(arrangedSubviews: [title, picker, cancel])
         stack.axis = .vertical; stack.alignment = .center; stack.spacing = 24
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -246,12 +230,21 @@ final class NativeMediaPresentation {
         cancelPrompt()
         if let callId { callKitManager.endProductCall(callId) }
         callId = nil
+        if bar != nil { window?.windowScene?.traitOverrides.remove(MediaCallBarHeightTrait.self) }
         bar?.removeFromSuperview(); bar = nil
         window?.isHidden = true; window = nil
     }
 }
 
 private extension NativeMediaPresentation {
+    func makeButton(_ title: LocalizedStringResource, action: @escaping () -> Void) -> UIButton {
+        let button = UIButton(type: .system)
+        button.setTitle(String(localized: title), for: .normal)
+        button.addAction(UIAction { _ in action() }, for: .touchUpInside)
+        button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        return button
+    }
+
     func callDescription(pending: Bool, state: MediaLocalState?) -> String {
         let status = String(localized: pending ? .Products.mediaCallStatusPreparing : .Products.mediaCallStatusActive)
         guard let state else { return "\(productId)\n\(status)" }

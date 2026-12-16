@@ -847,8 +847,7 @@ private class HostCallbackAdapter(
     ): Boolean = withContext(NonCancellable + Dispatchers.IO) {
         withHostRejection {
             CoreStorageAccess.serialized(coreStorage, key) {
-                val current = coreStorage.read(key)
-                if (current == null && expected != null || current != null && (expected == null || !current.contentEquals(expected))) {
+                if (!coreStorage.read(key).contentEquals(expected)) {
                     false
                 } else {
                     coreStorage.write(key, replacement)

@@ -1,11 +1,8 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
-import android.Manifest
 import android.content.Context
-import android.content.pm.PackageManager
 import android.util.Log
 import android.webkit.WebView
-import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedFactory
@@ -26,6 +23,7 @@ import io.paritytech.polkadotapp.common.data.storage.preferences.encrypted.Encry
 import io.paritytech.polkadotapp.common.presentation.AppLifecycleObserver
 import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.common.utils.network.NetworkStateService
+import io.paritytech.polkadotapp.common.utils.permissions.hasPermission
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTldProvider
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsUtils
 import io.paritytech.polkadotapp.feature_products_api.domain.game.ProductGameReminder
@@ -33,6 +31,7 @@ import io.paritytech.polkadotapp.feature_products_api.model.toUri
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.HostApiInteractor
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.ProductTheme
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.ThemeVariant
+import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.mediaManifestPermission
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.navigation.NavigationPolicy
 import io.paritytech.polkadotapp.feature_products_impl.domain.notifications.NotificationId
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.DeviceCapabilityType
@@ -215,13 +214,8 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
                 }
 
         override suspend fun devicePermissionStatus(request: HostDevicePermissionRequest): DevicePermissionStatus {
-            val permission = when (request) {
-                HostDevicePermissionRequest.CAMERA -> Manifest.permission.CAMERA
-                HostDevicePermissionRequest.MICROPHONE -> Manifest.permission.RECORD_AUDIO
-                else -> return DevicePermissionStatus.NOT_APPLICABLE
-            }
-            return if (ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED)
-                DevicePermissionStatus.GRANTED else DevicePermissionStatus.NOT_DETERMINED
+            val permission = request.mediaManifestPermission() ?: return DevicePermissionStatus.NOT_APPLICABLE
+            return if (context.hasPermission(permission)) DevicePermissionStatus.GRANTED else DevicePermissionStatus.NOT_DETERMINED
         }
 
         override suspend fun devicePermission(
@@ -243,10 +237,10 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
         override suspend fun remotePermission(
             product: ProductExecutionConfig,
             request: RemotePermission,
-        ): TrUAPIPermissionDecision {
-            // The core asks for calls through its own account-scoped review.
-            if (request == RemotePermission.Calling) return TrUAPIPermissionDecision.DENY
-            return when (request) {
+        ): TrUAPIPermissionDecision =
+            when (request) {
+                // The core asks for calls through its own account-scoped review.
+                RemotePermission.Calling -> Result.success(PermissionDecision.Deny)
                 RemotePermission.BalanceAccess -> hostApiInteractor.requestBalanceAccessDecision(callingProductId)
                 is RemotePermission.NftPurseRead ->
                     hostApiInteractor.requestNftPurseReadDecision(callingProductId, request.owner.productId)
@@ -254,7 +248,6 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
             }
                 .getOrElse { throw it }
                 .toNative()
-        }
 
         /**
          * Answered from the same snapshot [chainConnect] dials rather than the

@@ -591,21 +591,8 @@ impl MediaService {
 	}
 	/// Tells the host to release everything it holds for this runtime.
 	fn close_backend(&self) {
-		// The foreign adapter must remain alive even if this is called by Drop.
-		let backend = self.backend.clone();
-		let product = self.product.clone();
-		let runtime_id = self.runtime_id;
-		self.spawn(
-			async move {
-				let close = backend
-					.media_backend_command(&product, runtime_id, MediaBackendCommand::CloseRuntime)
-					.fuse();
-				let deadline = futures_timer::Delay::new(OPERATION_TIMEOUT).fuse();
-				pin_mut!(close, deadline);
-				select_biased! { _ = close => {}, _ = deadline => {} }
-			}
-			.boxed(),
-		);
+		let release = self.detached_command(MediaBackendCommand::CloseRuntime);
+		self.spawn(release.map(drop).boxed());
 	}
 	fn lose_identity(&self, outcome: v::MediaCallOutcome) {
 		let (effects, signaling, exhausted) = {
@@ -719,7 +706,7 @@ fn signaling_error(error: MediaSignalingError) -> Error {
 fn redacted(error: Error) -> Error {
 	match error {
 		CallError::Domain(_) | CallError::Denied | CallError::Unsupported => error,
-		_ => CallError::HostFailure { reason: "media host failure".into() },
+		_ => host_failure(),
 	}
 }
 impl ProductConnection {
@@ -752,6 +739,9 @@ impl ProductConnection {
 impl<H: AccountHolder> ProductRuntimeHost<H> {
 	fn media_service(&self) -> Result<&Arc<MediaService>> {
 		self.connection.media_service()
+	}
+	async fn mutate_media(&self, mutation: Mutation) -> Result<MutationReply> {
+		self.media_service()?.mutate(mutation).await.map_err(redacted)
 	}
 	/// Set up what calls need of the wallet once the user granted `request` to
 	/// `session`. A host that runs no calls has nothing to set up.
@@ -825,12 +815,7 @@ impl<H: AccountHolder> Media for ProductRuntimeHost<H> {
 	> {
 		version(request)
 			.exec(|request| async move {
-				match self
-					.media_service()?
-					.mutate(Mutation::Create(request))
-					.await
-					.map_err(redacted)?
-				{
+				match self.mutate_media(Mutation::Create(request)).await? {
 					MutationReply::Session(session) => {
 						Ok(v::HostMediaCreateSessionResponse { session })
 					},
@@ -849,12 +834,7 @@ impl<H: AccountHolder> Media for ProductRuntimeHost<H> {
 	> {
 		version(request)
 			.exec(|request| async move {
-				match self
-					.media_service()?
-					.mutate(Mutation::Add(request))
-					.await
-					.map_err(redacted)?
-				{
+				match self.mutate_media(Mutation::Add(request)).await? {
 					MutationReply::Participant(participant) => {
 						Ok(v::HostMediaAddParticipantResponse { participant })
 					},
@@ -873,10 +853,13 @@ impl<H: AccountHolder> Media for ProductRuntimeHost<H> {
 	> {
 		version(request)
 			.exec(|request| async move {
-				let service = self.media_service()?;
 				let mutation = match request.decision {
 					v::MediaIncomingDecision::Refuse => {
-						return service.refuse(request.incoming_id).await.map_err(redacted);
+						return self
+							.media_service()?
+							.refuse(request.incoming_id)
+							.await
+							.map_err(redacted);
 					},
 					v::MediaIncomingDecision::AcceptNew { operation_id, tracks } => {
 						Mutation::Accept {
@@ -895,7 +878,7 @@ impl<H: AccountHolder> Media for ProductRuntimeHost<H> {
 						}
 					},
 				};
-				match service.mutate(mutation).await.map_err(redacted)? {
+				match self.mutate_media(mutation).await? {
 					MutationReply::Incoming(response) => Ok(response),
 					_ => Err(host_failure()),
 				}
@@ -926,12 +909,7 @@ impl<H: AccountHolder> Media for ProductRuntimeHost<H> {
 	> {
 		version(request)
 			.exec(|request| async move {
-				match self
-					.media_service()?
-					.mutate(Mutation::Tracks(request))
-					.await
-					.map_err(redacted)?
-				{
+				match self.mutate_media(Mutation::Tracks(request)).await? {
 					MutationReply::Session(session) => {
 						Ok(v::HostMediaSetLocalTracksResponse { session })
 					},

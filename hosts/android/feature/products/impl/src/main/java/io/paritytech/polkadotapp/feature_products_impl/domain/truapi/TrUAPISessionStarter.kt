@@ -81,11 +81,8 @@ class TrUAPISessionStarter @Inject constructor(
         val kind = if (card != null) ExecutableKind.WIDGET else ExecutableKind.APP
         return bridge
             .attach(runtime, productId, chainDirectory.resolve(), navigation, kind, card = card) { bootstrap ->
-                val setup = installBootstrap(bootstrap)
-                provider.addWebViewSetup { webView ->
-                    setup(webView)
-                    bridge.attachMediaView(webView)
-                }
+                provider.addWebViewSetup(installBootstrap(bootstrap))
+                provider.addWebViewSetup(bridge::attachMediaView)
             }
             .mapCatching { execution ->
                 provider.bindTrUAPILifecycle(bridge)

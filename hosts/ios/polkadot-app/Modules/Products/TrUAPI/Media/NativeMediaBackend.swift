@@ -4,8 +4,7 @@ import WebKit
 import AVFoundation
 import WebRTC
 import TrUAPIHost
-import SubstrateSdk
-import StructuredConcurrency
+import Products
 
 /// Retained by one Rust product execution, App or Worker.
 ///
@@ -26,19 +25,21 @@ final class NativeMediaBackend: NativeMediaCallbacks, @unchecked Sendable {
     init(productId: ProductId) { self.productId = productId }
 
     static func devicePermissionStatus(_ request: HostDevicePermissionRequest) -> DevicePermissionStatus {
-        let status: AVAuthorizationStatus
+        let media: AVMediaType
         switch request {
-        case .camera: status = AVCaptureDevice.authorizationStatus(for: .video)
-        case .microphone: status = AVCaptureDevice.authorizationStatus(for: .audio)
+        case .camera: media = .video
+        case .microphone: media = .audio
         default: return .notApplicable
         }
-        switch status {
-        case .authorized: return .granted
-        case .notDetermined: return .notDetermined
-        case .denied,
-             .restricted: return .denied
-        @unknown default: return .denied
-        }
+        return DevicePermissionStatus(OSPermissionStatus(mediaStatus: AVCaptureDevice.authorizationStatus(for: media)))
+    }
+
+    static func notifyPermissionRevoked(_ permission: MediaRevokedPermission, productId: String) {
+        NotificationCenter.default.post(
+            name: permissionRevokedNotification,
+            object: nil,
+            userInfo: ["productId": productId, "permission": permission]
+        )
     }
 
     func capabilities(product: ProductContext) async throws -> MediaBackendCapabilities {

@@ -49,12 +49,14 @@ use crate::{
 		},
 	},
 	platform::{PermissionAuthorizationRequest, ProductContext},
+	time::{Backoff, RealTimer, Timer},
 	unix_time::current_unix_secs,
 };
 
 const CALL_BUDGET: Duration = Duration::from_secs(5);
-const RECONNECT_BUDGET: Duration = Duration::from_secs(30);
 const RETRY_DELAY: Duration = Duration::from_secs(1);
+/// Between attempts to reach a Statement Store node that is down.
+const RECONNECT_PAUSES: Backoff = Backoff::new(RETRY_DELAY, Duration::from_secs(10));
 /// Bounds one allowance setup. A newly paired device needs six registrations
 /// one after another: 40 seconds each, and a minute for slow settlement and
 /// quota reads.
@@ -126,7 +128,7 @@ pub enum MediaSignalingEvent {
 	Message(Box<AuthenticatedMediaMessage>),
 	/// The transport was lost, and is being opened again.
 	Reconnecting,
-	/// The transport is up, with this endpoint advertised.
+	/// The transport is up.
 	Ready,
 }
 
@@ -150,6 +152,9 @@ struct Live {
 	advertised_statement: Option<Arc<[u8]>>,
 	allowance: Option<PreparedAllowance>,
 	connection: Option<Connection>,
+	/// Cancelled by a call that finds no connection, to end the pause before the
+	/// next attempt to open one.
+	reconnect_wanted: CancellationToken,
 	clock: EffectiveClock,
 	// Only certificate renewals; never redirect an established endpoint/key.
 	recipient_certificates: Vec<VerifiedAdvertisement>,
@@ -220,15 +225,9 @@ impl MediaSignaling {
 		let (connection, subscription) = inner
 			.bounded(cx, CALL_BUDGET, |operation| async {
 				let advertisement = inner.certify(operation).await?;
-				let connection = inner.connect().await?;
-				let topic =
-					inbox_topic(&inner.identity, &advertisement.advertisement().fields.endpoint_id)
-						.map_err(|_| MediaSignalingError::Unavailable)?;
 				// No advertisement is visible before its receiving inbox exists.
-				let subscription =
-					statement_store_rpc::subscribe_match_all(&connection.rpc, &[topic])
-						.await
-						.map_err(|_| MediaSignalingError::Unavailable)?;
+				let endpoint_id = advertisement.advertisement().fields.endpoint_id;
+				let (connection, subscription) = inner.open_inbox(&endpoint_id).await?;
 				let statement = inner.sign_advertisement(&advertisement)?;
 				inner.submit(&connection, &statement).await?;
 				inner.install(&connection, advertisement, statement)?;
@@ -289,7 +288,7 @@ impl MediaSignaling {
 			let advertisement =
 				live.advertisement.as_ref().ok_or(MediaSignalingError::NotConnected)?;
 			if advertisement.advertisement().fields.expires_at <= now {
-				return Err(MediaSignalingError::TimedOut);
+				return Err(MediaSignalingError::CertificateExpired);
 			}
 			Ok(advertisement.clone())
 		})
@@ -347,7 +346,12 @@ impl MediaSignaling {
 					return Ok(());
 				}
 				let _setup = match purpose {
-					AllowanceUse::Place => inner.allowance_gate.lock().await,
+					AllowanceUse::Place => {
+						// The wallet gets minutes to answer, too long to wait for a
+						// call that could not be placed.
+						inner.connection()?;
+						inner.allowance_gate.lock().await
+					},
 					AllowanceUse::Answer => inner
 						.allowance_gate
 						.try_lock()
@@ -491,7 +495,7 @@ impl MediaSignaling {
 						recipient
 					};
 				let allowance = self.inner.packet_allowance().await?;
-				let (connection, statement) = self.inner.with_live(|live, now| {
+				let statement = self.inner.with_live(|live, now| {
 					let sender =
 						live.advertisement.as_ref().ok_or(MediaSignalingError::NotConnected)?;
 					if sender.advertisement().fields.expires_at <= now {
@@ -510,12 +514,9 @@ impl MediaSignaling {
 						&recipient.advertisement().fields.endpoint_id,
 					)
 					.map_err(|_| MediaSignalingError::InvalidPeer)?;
-					let statement = self.inner.sign(allowance.as_ref(), packet, topic, expiry)?;
-					let connection =
-						live.connection.clone().ok_or(MediaSignalingError::NotConnected)?;
-					Ok((connection, statement))
+					self.inner.sign(allowance.as_ref(), packet, topic, expiry)
 				})?;
-				self.inner.submit(&connection, &statement).await
+				self.inner.submit(&self.inner.connection()?, &statement).await
 			})
 			.await
 	}
@@ -605,6 +606,7 @@ impl Inner {
 					advertised_statement: None,
 					allowance: None,
 					connection: None,
+					reconnect_wanted: CancellationToken::default(),
 					clock: EffectiveClock::new(current_unix_secs(), Duration::ZERO),
 					recipient_certificates: Vec::new(),
 				}),
@@ -628,6 +630,19 @@ impl Inner {
 			return Err(MediaSignalingError::PermissionRequired);
 		}
 		Ok(())
+	}
+
+	/// The connection to the Statement Store. While there is none, asking for it
+	/// has the next attempt to open one start now.
+	fn connection(&self) -> Result<Connection> {
+		self.with_live(|live, _| {
+			Ok(live.connection.clone().ok_or_else(|| live.reconnect_wanted.clone()))
+		})?
+		.map_err(|reconnect_wanted| {
+			// Outside the lock, since a waker may run the driver inline.
+			reconnect_wanted.cancel();
+			MediaSignalingError::NotConnected
+		})
 	}
 
 	/// What the last call was set up with.
@@ -887,7 +902,11 @@ impl Inner {
 		})
 	}
 
-	async fn connect(&self) -> Result<Connection> {
+	/// Connects and subscribes to what is sent to `endpoint_id`.
+	async fn open_inbox(
+		&self,
+		endpoint_id: &[u8; 32],
+	) -> Result<(Connection, RpcSubscription<Value>)> {
 		self.ensure_current()?;
 		let rpc = self
 			.services
@@ -896,7 +915,12 @@ impl Inner {
 			.await
 			.map_err(|_| MediaSignalingError::Unavailable)?;
 		self.ensure_current()?;
-		Ok(Connection { rpc, failed: CancellationToken::default() })
+		let topic = inbox_topic(&self.identity, endpoint_id)
+			.map_err(|_| MediaSignalingError::Unavailable)?;
+		let subscription = statement_store_rpc::subscribe_match_all(&rpc, &[topic])
+			.await
+			.map_err(|_| MediaSignalingError::Unavailable)?;
+		Ok((Connection { rpc, failed: CancellationToken::default() }, subscription))
 	}
 
 	/// Sign with the product's `allowance`. Without one the account holder
@@ -1034,9 +1058,9 @@ impl Inner {
 		}
 	}
 
-	/// Keeps the endpoint connected and its certificate renewed. An expired
-	/// certificate only stops signaling until a renewal succeeds: calls that
-	/// already run do so without it.
+	/// Keeps the endpoint connected and its certificate renewed. A lost
+	/// transport or an expired certificate only stops signaling until it is
+	/// replaced: calls that already run do so without it.
 	async fn drive(
 		&self,
 		mut connection: Connection,
@@ -1065,10 +1089,9 @@ impl Inner {
 					},
 				}
 			};
-			let reconnect = match step {
+			match step {
 				DriverStep::Message(value) => {
 					self.receive(value)?;
-					false
 				},
 				DriverStep::Maintenance => {
 					maintenance.reset(RETRY_DELAY);
@@ -1077,66 +1100,72 @@ impl Inner {
 						renew_not_before = now.saturating_add(RENEWAL_RETRY);
 						renewal.set(self.renew(connection.clone()).fuse());
 					}
-					false
 				},
-				DriverStep::Reconnect => true,
-			};
-			if reconnect {
-				// End the old inbox before opening the replacement. Keys,
-				// certificate and replay records remain inside the same Live.
-				renewal.set(Fuse::terminated());
-				drop(subscription);
-				self.with_live(|live, _| {
-					live.connection = None;
-					Ok(())
-				})?;
-				self.emit(MediaSignalingEvent::Reconnecting)?;
-				(connection, subscription) = self.reconnect().await?;
-				self.emit(MediaSignalingEvent::Ready)?;
-				maintenance.reset(RETRY_DELAY);
+				DriverStep::Reconnect => {
+					// End the old inbox before opening the replacement. Keys,
+					// certificate and replay records remain inside the same Live.
+					renewal.set(Fuse::terminated());
+					drop(subscription);
+					self.with_live(|live, _| {
+						live.connection = None;
+						Ok(())
+					})?;
+					self.emit(MediaSignalingEvent::Reconnecting)?;
+					(connection, subscription) = self.reconnect(&RealTimer).await?;
+					self.emit(MediaSignalingEvent::Ready)?;
+					maintenance.reset(RETRY_DELAY);
+				},
 			}
 		}
 	}
 
 	/// Reopens the inbox on a new connection with the certificate in hand, so a
-	/// silent wallet cannot keep the endpoint offline.
-	async fn reconnect(&self) -> Result<(Connection, RpcSubscription<Value>)> {
-		self.bounded(&CallContext::default(), RECONNECT_BUDGET, |_| async {
-			loop {
-				let attempt = self
-					.bounded(&CallContext::default(), CALL_BUDGET, |_| async {
-						let (endpoint_id, unexpired_statement) = self.with_live(|live, now| {
-							let (advertisement, statement) = live
-								.advertisement
-								.as_ref()
-								.zip(live.advertised_statement.clone())
-								.ok_or(MediaSignalingError::NotConnected)?;
-							let fields = &advertisement.advertisement().fields;
-							Ok((fields.endpoint_id, (fields.expires_at > now).then_some(statement)))
-						})?;
-						let connection = self.connect().await?;
-						let topic = inbox_topic(&self.identity, &endpoint_id)
-							.map_err(|_| MediaSignalingError::Unavailable)?;
-						let subscription =
-							statement_store_rpc::subscribe_match_all(&connection.rpc, &[topic])
-								.await
-								.map_err(|_| MediaSignalingError::Unavailable)?;
-						if let Some(statement) = unexpired_statement {
-							self.submit(&connection, &statement).await?;
-						}
-						self.with_live(|live, _| {
-							live.connection = Some(connection.clone());
-							Ok(())
-						})?;
-						Ok((connection, subscription))
-					})
-					.await;
-				if let Ok(connected) = attempt {
-					return Ok(connected);
-				}
-				self.ensure_current()?;
-				futures_timer::Delay::new(RETRY_DELAY).await;
+	/// silent wallet cannot keep the endpoint offline. Tries until the endpoint
+	/// closes, pausing on `timer`.
+	async fn reconnect(&self, timer: &dyn Timer) -> Result<(Connection, RpcSubscription<Value>)> {
+		let mut pauses = RECONNECT_PAUSES;
+		loop {
+			let reconnect_wanted = CancellationToken::default();
+			self.with_live(|live, _| {
+				live.reconnect_wanted = reconnect_wanted.clone();
+				Ok(())
+			})?;
+			if let Ok(connected) = self.reopen_inbox().await {
+				return Ok(connected);
 			}
+			self.ensure_current()?;
+			let closed = self.closed.cancelled().fuse();
+			let wanted = reconnect_wanted.cancelled().fuse();
+			let pause = timer.sleep(pauses.next_pause()).fuse();
+			pin_mut!(closed, wanted, pause);
+			select_biased! {
+				_ = closed => return Err(self.terminal()),
+				_ = wanted => {},
+				() = pause => {},
+			}
+		}
+	}
+
+	async fn reopen_inbox(&self) -> Result<(Connection, RpcSubscription<Value>)> {
+		self.bounded(&CallContext::default(), CALL_BUDGET, |_| async {
+			let (endpoint_id, unexpired_statement) = self.with_live(|live, now| {
+				let (advertisement, statement) = live
+					.advertisement
+					.as_ref()
+					.zip(live.advertised_statement.clone())
+					.ok_or(MediaSignalingError::NotConnected)?;
+				let fields = &advertisement.advertisement().fields;
+				Ok((fields.endpoint_id, (fields.expires_at > now).then_some(statement)))
+			})?;
+			let (connection, subscription) = self.open_inbox(&endpoint_id).await?;
+			if let Some(statement) = unexpired_statement {
+				self.submit(&connection, &statement).await?;
+			}
+			self.with_live(|live, _| {
+				live.connection = Some(connection.clone());
+				Ok(())
+			})?;
+			Ok((connection, subscription))
 		})
 		.await
 	}

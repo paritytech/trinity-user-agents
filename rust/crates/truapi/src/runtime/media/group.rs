@@ -3,6 +3,7 @@
 
 use crate::platform::{MediaDescription, MediaDescriptionKind, MediaIceCandidate};
 use parity_scale_codec::{Decode, Encode};
+use std::collections::VecDeque;
 use truapi::latest::{
 	HostMediaError, MediaAccount, MediaCallOutcome, MediaIncomingId, MediaIncomingResolution,
 	MediaLocalTracks, MediaNetwork, MediaParticipantId, MediaPeer, MediaRemoteState, MediaResource,
@@ -15,10 +16,13 @@ use super::state::{
 	MAX_MID, MAX_PEER_BYTES, MEDIA_MESSAGE_LIMIT, MEDIA_PEER_MESSAGE_LIMIT, PARTICIPANT_BUDGET,
 	SESSION_BUDGET, off_remote,
 };
-use crate::host_logic::media_protocol::{
-	AuthenticatedMediaMessage, CLOCK_SKEW, MAX_ADVERTISEMENT_BYTES, MAX_PACKET_LIFETIME,
-	MAX_PLAINTEXT_BYTES, MAX_PRODUCT_ID_BYTES, MediaIdentity, VerifiedAdvertisement,
-	decode_advertisement, decode_bounded_bytes, random_id,
+use crate::{
+	host_logic::media_protocol::{
+		AuthenticatedMediaMessage, CLOCK_SKEW, MAX_ADVERTISEMENT_BYTES, MAX_PACKET_LIFETIME,
+		MAX_PLAINTEXT_BYTES, MAX_PRODUCT_ID_BYTES, MediaIdentity, VerifiedAdvertisement,
+		decode_advertisement, decode_bounded_bytes, random_id,
+	},
+	runtime::media_signaling::MediaSignalingError,
 };
 
 const VERSION: u16 = 1;
@@ -33,6 +37,13 @@ const MAX_PROPOSALS: usize = 32;
 // for relay candidates so a slow TURN allocation cannot lose to host/srflx.
 const MAX_TRICKLED_CANDIDATES: usize = 6;
 const RESERVED_RELAY_CANDIDATES: usize = 2;
+/// Failed sends of one description before it is dropped. The pauses between
+/// them outlast [`MAX_PACKET_LIFETIME`], when a full allowance has room again.
+const DESCRIPTION_ATTEMPTS: u32 = 7;
+/// Seconds before a description tries again for a renewed certificate.
+const CERTIFICATE_PAUSE: u64 = 30;
+/// Descriptions of one peer remembered to ignore a second copy.
+const REMEMBERED_DESCRIPTIONS: usize = 4;
 
 /// The call a session belongs to, the same for all its participants.
 #[derive(Clone, Copy, PartialEq, Eq, Encode, Decode)]
@@ -63,6 +74,17 @@ pub enum GroupDecline {
 	Busy,
 	Cancelled,
 	Expired,
+}
+
+impl GroupDecline {
+	/// What the product is told became of the offer.
+	pub fn resolution(self) -> MediaIncomingResolution {
+		match self {
+			Self::Refused | Self::Busy => MediaIncomingResolution::Refused,
+			Self::Cancelled => MediaIncomingResolution::Cancelled,
+			Self::Expired => MediaIncomingResolution::Expired,
+		}
+	}
 }
 
 /// What the owner has to do next.
@@ -153,6 +175,73 @@ struct Link {
 	trickle_expiries: [u64; MAX_TRICKLED_CANDIDATES],
 	buffered: Vec<Buffered>,
 	buffered_bytes: usize,
+	/// Descriptions the peer may not have, oldest first and one sent at a time:
+	/// it needs an answer before the offer that follows. Counted in
+	/// `buffered_bytes`, as the link holds no peer media once it started.
+	unsent: VecDeque<Zeroizing<Vec<u8>>>,
+	failed_sends: u32,
+	/// When the oldest unsent description goes out. `None` while it is being
+	/// sent.
+	send_at: Option<u64>,
+	/// Hashes of the last descriptions the peer sent.
+	heard: VecDeque<blake2b_simd::Hash>,
+}
+
+impl Link {
+	fn new(group: GroupId, id: LinkId, kind: LinkKind, peer: EndpointKey, expires_at: u64) -> Self {
+		Self {
+			group,
+			id,
+			kind,
+			session: None,
+			participant: None,
+			peer,
+			remote: None,
+			endpoints: Vec::new(),
+			expires_at,
+			incoming: None,
+			proposed: false,
+			local_accepted: false,
+			remote_accepted: false,
+			commit_seen: false,
+			started: false,
+			ended: false,
+			trickle_expiries: [0; MAX_TRICKLED_CANDIDATES],
+			buffered: Vec::new(),
+			buffered_bytes: 0,
+			unsent: VecDeque::new(),
+			failed_sends: 0,
+			send_at: None,
+			heard: VecDeque::new(),
+		}
+	}
+
+	/// Whether `payload` is not a copy of a description heard before. A send
+	/// that timed out may have arrived, and a peer connection that is handed the
+	/// same answer twice fails.
+	fn first_heard(&mut self, payload: &[u8]) -> bool {
+		let hash = blake2b_simd::blake2b(payload);
+		if self.heard.contains(&hash) {
+			return false;
+		}
+		if self.heard.len() == REMEMBERED_DESCRIPTIONS {
+			self.heard.pop_front();
+		}
+		self.heard.push_back(hash);
+		true
+	}
+
+	/// Queues `wire` for every endpoint that may still answer this link.
+	fn send(&self, wire: &Wire<'_>, actions: &mut Vec<GroupAction>) {
+		if let Some(remote) = &self.remote {
+			send(actions, remote, wire);
+		}
+		for endpoint in &self.endpoints {
+			if endpoint.rejected.is_none() {
+				send(actions, &endpoint.advertisement, wire);
+			}
+		}
+	}
 }
 
 struct Proposal {
@@ -242,6 +331,7 @@ pub struct GroupEngine {
 	buffered_bytes: usize,
 	buffered_messages: usize,
 	renewal_pending: bool,
+	signaling_ready: bool,
 	// The transport supplies an effective monotonic UTC clock. Retaining the
 	// high-water mark also prevents a caller's backward tick extending offers.
 	now: u64,
@@ -259,6 +349,7 @@ impl GroupEngine {
 			buffered_bytes: 0,
 			buffered_messages: 0,
 			renewal_pending: false,
+			signaling_ready: true,
 			now: 0,
 		}
 	}
@@ -270,6 +361,11 @@ impl GroupEngine {
 			self.local = local;
 			self.renewal_pending = true;
 		}
+	}
+
+	/// Notes whether messages can be sent now. Descriptions wait while not.
+	pub fn set_signaling_ready(&mut self, ready: bool) {
+		self.signaling_ready = ready;
 	}
 
 	pub fn create_session(&mut self, session: MediaSessionId) -> Result<(), HostMediaError> {
@@ -382,29 +478,17 @@ impl GroupEngine {
 		}
 		self.sessions[session_index].intent = intent;
 		self.participants_issued += 1;
+		let peer = EndpointKey { account, endpoint_id: None };
 		self.links.push(Link {
-			group,
-			id,
-			kind: LinkKind::Outgoing,
 			session: Some(session),
 			participant: Some(participant),
-			peer: EndpointKey { account, endpoint_id: None },
-			remote: None,
 			endpoints: endpoints
 				.into_iter()
 				.map(|advertisement| Endpoint { advertisement, rejected: None })
 				.collect(),
-			expires_at,
-			incoming: None,
 			proposed: true,
 			local_accepted: true,
-			remote_accepted: false,
-			commit_seen: false,
-			started: false,
-			ended: false,
-			trickle_expiries: [0; MAX_TRICKLED_CANDIDATES],
-			buffered: Vec::new(),
-			buffered_bytes: 0,
+			..Link::new(group, id, LinkKind::Outgoing, peer, expires_at)
 		});
 		Ok(actions)
 	}
@@ -504,25 +588,13 @@ impl GroupEngine {
 			.position(|link| link.incoming.as_ref().is_some_and(|value| value.id == incoming)) &&
 			!self.links[index].started
 		{
-			let (wire, outcome, resolution) = match reason {
-				GroupDecline::Refused => {
-					(Reason::Refused, MediaCallOutcome::Refused, MediaIncomingResolution::Refused)
-				},
-				GroupDecline::Busy => {
-					(Reason::Busy, MediaCallOutcome::Busy, MediaIncomingResolution::Refused)
-				},
-				GroupDecline::Cancelled => (
-					Reason::Cancelled,
-					MediaCallOutcome::LocalEnded,
-					MediaIncomingResolution::Cancelled,
-				),
-				GroupDecline::Expired => (
-					Reason::Unanswered,
-					MediaCallOutcome::Unanswered,
-					MediaIncomingResolution::Expired,
-				),
+			let (wire, outcome) = match reason {
+				GroupDecline::Refused => (Reason::Refused, MediaCallOutcome::Refused),
+				GroupDecline::Busy => (Reason::Busy, MediaCallOutcome::Busy),
+				GroupDecline::Cancelled => (Reason::Cancelled, MediaCallOutcome::LocalEnded),
+				GroupDecline::Expired => (Reason::Unanswered, MediaCallOutcome::Unanswered),
 			};
-			self.finish(index, outcome, resolution, Some(wire), &mut actions);
+			self.finish(index, outcome, reason.resolution(), Some(wire), &mut actions);
 		}
 		actions
 	}
@@ -538,14 +610,7 @@ impl GroupEngine {
 			.iter()
 			.position(|link| link.session == Some(session) && link.participant == Some(participant))
 		{
-			self.leave(index, &mut actions);
-			self.finish(
-				index,
-				MediaCallOutcome::LocalEnded,
-				MediaIncomingResolution::Cancelled,
-				None,
-				&mut actions,
-			);
+			self.hang_up(index, MediaCallOutcome::LocalEnded, &mut actions);
 		}
 		actions
 	}
@@ -563,14 +628,7 @@ impl GroupEngine {
 		self.introductions.retain(|pending| pending.group != group);
 		for index in 0..self.links.len() {
 			if self.links[index].session == Some(session) {
-				self.leave(index, &mut actions);
-				self.finish(
-					index,
-					MediaCallOutcome::LocalEnded,
-					MediaIncomingResolution::Cancelled,
-					None,
-					&mut actions,
-				);
+				self.hang_up(index, MediaCallOutcome::LocalEnded, &mut actions);
 			}
 		}
 		actions
@@ -680,7 +738,8 @@ impl GroupEngine {
 			},
 			Wire::Description { group_id, link_id, description } => {
 				if let Some(index) = self.route(&message.sender, group_id, link_id) &&
-					self.links[index].local_accepted
+					self.links[index].local_accepted &&
+					self.links[index].first_heard(&message.plaintext)
 				{
 					self.receive_media(
 						index,
@@ -721,20 +780,87 @@ impl GroupEngine {
 	) -> Vec<GroupAction> {
 		let mut actions = Vec::new();
 		if description.sdp.len() <= MAX_DESCRIPTION &&
-			let Some(link) = self.started_link(session, participant) &&
-			let Some(remote) = &link.remote
+			let Some(index) = self.started_link(session, participant)
 		{
-			send(
-				&mut actions,
-				remote,
-				&Wire::Description {
-					group_id: link.group,
-					link_id: link.id,
-					description: DescriptionWire { kind: description.kind, sdp: &description.sdp },
-				},
-			);
+			let link = &self.links[index];
+			let payload = encode_wire(&Wire::Description {
+				group_id: link.group,
+				link_id: link.id,
+				description: DescriptionWire { kind: description.kind, sdp: &description.sdp },
+			});
+			if self.reserve_media(index, payload.len()) {
+				let link = &mut self.links[index];
+				link.unsent.push_back(payload);
+				if link.unsent.len() == 1 {
+					link.send_at = Some(self.now);
+				}
+				self.send_due_descriptions(&mut actions);
+			} else {
+				self.hang_up(index, MediaCallOutcome::HostFailed, &mut actions);
+			}
 		}
 		description.sdp.zeroize();
+		actions
+	}
+
+	fn send_due_descriptions(&mut self, actions: &mut Vec<GroupAction>) {
+		if !self.signaling_ready {
+			return;
+		}
+		for link in &mut self.links {
+			if link.send_at.is_some_and(|send_at| send_at <= self.now) &&
+				let (Some(remote), Some(payload)) = (&link.remote, link.unsent.front())
+			{
+				let (recipient, payload) = (remote.clone(), payload.clone());
+				actions.push(GroupAction::Send { recipient, payload });
+				link.send_at = None;
+			}
+		}
+	}
+
+	/// Takes in how sending the description `payload` went. One that failed goes
+	/// out again later, and those behind it wait for it.
+	pub fn description_sent(
+		&mut self,
+		payload: &[u8],
+		sent: Result<(), MediaSignalingError>,
+	) -> Vec<GroupAction> {
+		let mut actions = Vec::new();
+		let Some((group, id)) = decode_wire(payload).map(|wire| wire.ids()) else {
+			return actions;
+		};
+		let Some(link) = self
+			.links
+			.iter_mut()
+			.find(|link| !link.ended && link.group == group && link.id == id)
+		else {
+			return actions;
+		};
+		if let Err(error) = sent {
+			// Neither an outage nor a wait for a certificate says that the store
+			// refuses the description.
+			let waits = error == MediaSignalingError::CertificateExpired;
+			if self.signaling_ready && !waits {
+				link.failed_sends += 1;
+			}
+			if link.failed_sends < DESCRIPTION_ATTEMPTS {
+				let pause = if waits {
+					CERTIFICATE_PAUSE
+				} else {
+					1 << link.failed_sends.saturating_sub(1)
+				};
+				link.send_at = Some(self.now.saturating_add(pause));
+				return actions;
+			}
+		}
+		if let Some(settled) = link.unsent.pop_front() {
+			link.buffered_bytes -= settled.len();
+			self.buffered_bytes -= settled.len();
+			self.buffered_messages -= 1;
+		}
+		link.failed_sends = 0;
+		link.send_at = Some(self.now);
+		self.send_due_descriptions(&mut actions);
 		actions
 	}
 
@@ -754,7 +880,8 @@ impl GroupEngine {
 		let relay = fields.next() == Some("typ") && fields.next() == Some("relay");
 		if candidate.candidate.len() <= MAX_CANDIDATE &&
 			candidate.mid.as_ref().is_none_or(|mid| mid.len() <= MAX_MID) &&
-			let Some(link) = self.started_link(session, participant) &&
+			let Some(link) =
+				self.started_link(session, participant).map(|index| &mut self.links[index]) &&
 			let Some(slot) = link
 				.trickle_expiries
 				.iter_mut()
@@ -943,6 +1070,7 @@ impl GroupEngine {
 				);
 			}
 		}
+		self.send_due_descriptions(&mut actions);
 		if self.renewal_pending {
 			self.renewal_pending = false;
 			for link in &self.links {
@@ -1064,11 +1192,11 @@ impl GroupEngine {
 	}
 
 	fn started_link(
-		&mut self,
+		&self,
 		session: MediaSessionId,
 		participant: MediaParticipantId,
-	) -> Option<&mut Link> {
-		self.links.iter_mut().find(|link| {
+	) -> Option<usize> {
+		self.links.iter().position(|link| {
 			!link.ended &&
 				link.started && link.session == Some(session) &&
 				link.participant == Some(participant)
@@ -1123,28 +1251,14 @@ impl GroupEngine {
 		let reject = duplicate_group || keep_outgoing || duplicate_peer;
 		if !reject {
 			for index in crossing {
-				self.leave(index, actions);
-				self.finish(
-					index,
-					MediaCallOutcome::Busy,
-					MediaIncomingResolution::Cancelled,
-					None,
-					actions,
-				);
+				self.hang_up(index, MediaCallOutcome::Busy, actions);
 			}
 		}
 		let peer = peer(&sender);
 		let index = self.links.len();
+		let link = Link::new(group, id, LinkKind::Incoming, key(&sender), expires_at);
 		self.links.push(Link {
-			group,
-			id,
-			kind: LinkKind::Incoming,
-			session: None,
-			participant: None,
-			peer: key(&sender),
 			remote: Some(sender),
-			endpoints: Vec::new(),
-			expires_at,
 			incoming: Some(Incoming {
 				id: incoming_id,
 				published: !reject,
@@ -1152,14 +1266,8 @@ impl GroupEngine {
 				new_session: false,
 			}),
 			proposed: true,
-			local_accepted: false,
 			remote_accepted: true,
-			commit_seen: false,
-			started: false,
-			ended: false,
-			trickle_expiries: [0; MAX_TRICKLED_CANDIDATES],
-			buffered: Vec::new(),
-			buffered_bytes: 0,
+			..link
 		});
 		if reject {
 			self.finish(
@@ -1257,31 +1365,17 @@ impl GroupEngine {
 		let index = self.links.len();
 		// Reserve the incoming tombstone on introduction admission, before an
 		// out-of-order proposal can create effects. No public offer exists yet.
+		let link = Link::new(group, id, LinkKind::Introduced, key(&remote), expires_at);
 		self.links.push(Link {
-			group,
-			id,
-			kind: LinkKind::Introduced,
 			session: Some(session),
-			participant: None,
-			peer: key(&remote),
 			remote: Some(remote),
-			endpoints: Vec::new(),
-			expires_at,
 			incoming: Some(Incoming {
 				id: incoming_id,
 				published: false,
 				resolved: false,
 				new_session: false,
 			}),
-			proposed: false,
-			local_accepted: false,
-			remote_accepted: false,
-			commit_seen: false,
-			started: false,
-			ended: false,
-			trickle_expiries: [0; MAX_TRICKLED_CANDIDATES],
-			buffered: Vec::new(),
-			buffered_bytes: 0,
+			..link
 		});
 		if let Some(remote) = &self.links[index].remote {
 			send(
@@ -1468,14 +1562,7 @@ impl GroupEngine {
 				continue;
 			};
 			let Ok(id) = random_id() else {
-				self.leave(index, actions);
-				self.finish(
-					index,
-					MediaCallOutcome::HostFailed,
-					MediaIncomingResolution::Cancelled,
-					None,
-					actions,
-				);
+				self.hang_up(index, MediaCallOutcome::HostFailed, actions);
 				return;
 			};
 			introductions.push((LinkId(id), advertisement.clone()));
@@ -1574,24 +1661,13 @@ impl GroupEngine {
 			if link.endpoints.iter().any(|endpoint| endpoint.rejected.is_none()) {
 				return;
 			}
-			let outcome = if link
-				.endpoints
-				.iter()
-				.any(|endpoint| endpoint.rejected == Some(Reason::Refused))
-			{
-				MediaCallOutcome::Refused
-			} else if link.endpoints.iter().any(|endpoint| endpoint.rejected == Some(Reason::Busy))
-			{
-				MediaCallOutcome::Busy
-			} else if link
-				.endpoints
-				.iter()
-				.any(|endpoint| endpoint.rejected == Some(Reason::Unanswered))
-			{
-				MediaCallOutcome::Unanswered
-			} else {
-				MediaCallOutcome::RemoteEnded
-			};
+			let outcome = [Reason::Refused, Reason::Busy, Reason::Unanswered]
+				.into_iter()
+				.find(|reason| {
+					link.endpoints.iter().any(|endpoint| endpoint.rejected == Some(*reason))
+				})
+				.unwrap_or(Reason::Cancelled)
+				.outcome();
 			self.finish(index, outcome, MediaIncomingResolution::Cancelled, None, actions);
 		} else {
 			let resolution = match reason {
@@ -1622,26 +1698,27 @@ impl GroupEngine {
 			}
 			return;
 		}
-		let bytes = value.bytes();
-		if link.buffered.len() >= MEDIA_PEER_MESSAGE_LIMIT ||
+		if !self.reserve_media(index, value.bytes()) {
+			self.hang_up(index, MediaCallOutcome::HostFailed, actions);
+			return;
+		}
+		self.links[index].buffered.push(Buffered { sender, value });
+	}
+
+	/// Counts one more message of `bytes` that the link holds, if it may.
+	fn reserve_media(&mut self, index: usize, bytes: usize) -> bool {
+		let link = &mut self.links[index];
+		if link.buffered.len() + link.unsent.len() >= MEDIA_PEER_MESSAGE_LIMIT ||
 			self.buffered_messages >= MEDIA_MESSAGE_LIMIT ||
 			link.buffered_bytes + bytes > MAX_PEER_BYTES ||
 			self.buffered_bytes + bytes > MAX_BYTES
 		{
-			self.leave(index, actions);
-			self.finish(
-				index,
-				MediaCallOutcome::HostFailed,
-				MediaIncomingResolution::Cancelled,
-				None,
-				actions,
-			);
-			return;
+			return false;
 		}
 		link.buffered_bytes += bytes;
 		self.buffered_bytes += bytes;
 		self.buffered_messages += 1;
-		link.buffered.push(Buffered { sender, value });
+		true
 	}
 
 	fn leave(&self, index: usize, actions: &mut Vec<GroupAction>) {
@@ -1649,15 +1726,13 @@ impl GroupEngine {
 		if link.ended {
 			return;
 		}
-		let wire = Wire::Leave { group_id: link.group, link_id: link.id };
-		if let Some(remote) = &link.remote {
-			send(actions, remote, &wire);
-		}
-		for endpoint in &link.endpoints {
-			if endpoint.rejected.is_none() {
-				send(actions, &endpoint.advertisement, &wire);
-			}
-		}
+		link.send(&Wire::Leave { group_id: link.group, link_id: link.id }, actions);
+	}
+
+	/// Tells the peer the link is over, then ends it here as `outcome`.
+	fn hang_up(&mut self, index: usize, outcome: MediaCallOutcome, actions: &mut Vec<GroupAction>) {
+		self.leave(index, actions);
+		self.finish(index, outcome, MediaIncomingResolution::Cancelled, None, actions);
 	}
 
 	fn finish(
@@ -1673,15 +1748,7 @@ impl GroupEngine {
 			return;
 		}
 		if let Some(reason) = reason {
-			let wire = Wire::Resolve { group_id: link.group, link_id: link.id, reason };
-			if let Some(remote) = &link.remote {
-				send(actions, remote, &wire);
-			}
-			for endpoint in &link.endpoints {
-				if endpoint.rejected.is_none() {
-					send(actions, &endpoint.advertisement, &wire);
-				}
-			}
+			link.send(&Wire::Resolve { group_id: link.group, link_id: link.id, reason }, actions);
 		}
 		link.ended = true;
 		if let Some(incoming) = &mut link.incoming &&
@@ -1701,9 +1768,10 @@ impl GroupEngine {
 			}
 		}
 		self.buffered_bytes -= link.buffered_bytes;
-		self.buffered_messages -= link.buffered.len();
+		self.buffered_messages -= link.buffered.len() + link.unsent.len();
 		link.buffered_bytes = 0;
 		link.buffered = Vec::new();
+		link.unsent = VecDeque::new();
 		link.remote = None;
 		link.endpoints = Vec::new();
 		self.proposals
@@ -1719,26 +1787,10 @@ impl GroupEngine {
 		if self.known_link(group, id) || !self.has_incoming_room() {
 			return;
 		}
+		let expires_at = self.now.saturating_add(INVITATION_SECONDS);
 		self.links.push(Link {
-			group,
-			id,
-			kind: LinkKind::Incoming,
-			session: None,
-			participant: None,
-			peer: key(sender),
-			remote: None,
-			endpoints: Vec::new(),
-			expires_at: self.now.saturating_add(INVITATION_SECONDS),
-			incoming: None,
-			proposed: false,
-			local_accepted: false,
-			remote_accepted: false,
-			commit_seen: false,
-			started: false,
 			ended: true,
-			trickle_expiries: [0; MAX_TRICKLED_CANDIDATES],
-			buffered: Vec::new(),
-			buffered_bytes: 0,
+			..Link::new(group, id, LinkKind::Incoming, key(sender), expires_at)
 		});
 	}
 }
@@ -1778,10 +1830,17 @@ fn accepted_expiry(expires_at: u64, now: u64) -> Option<u64> {
 		.then(|| expires_at.min(now + INVITATION_SECONDS))
 }
 
-/// Whether a started link goes on without this message. Its media has its own
-/// connection, so only the handshake has to arrive.
+/// Whether `payload` is a description. Its link sends one again when it fails,
+/// until the store has refused it `DESCRIPTION_ATTEMPTS` times.
+pub fn is_description(payload: &[u8]) -> bool {
+	matches!(decode_wire(payload), Some(Wire::Description { .. }))
+}
+
+/// Whether a started link goes on without this message. A link whose media runs
+/// does not need a late candidate, and one whose media never connects ends at
+/// its connect deadline.
 pub fn started_link_survives_losing(payload: &[u8]) -> bool {
-	matches!(decode_wire(payload), Some(Wire::Description { .. } | Wire::IceCandidate { .. }))
+	matches!(decode_wire(payload), Some(Wire::IceCandidate { .. }))
 }
 
 fn intent(tracks: &MediaLocalTracks) -> MediaRemoteState {
@@ -1901,11 +1960,15 @@ impl Wire<'_> {
 	}
 }
 
-fn send(actions: &mut Vec<GroupAction>, recipient: &VerifiedAdvertisement, wire: &Wire<'_>) {
+fn encode_wire(wire: &Wire<'_>) -> Zeroizing<Vec<u8>> {
 	let mut payload = Zeroizing::new(Vec::with_capacity(2 + wire.encoded_size()));
 	VERSION.encode_to(&mut *payload);
 	wire.encode_to(&mut *payload);
-	actions.push(GroupAction::Send { recipient: recipient.clone(), payload });
+	payload
+}
+
+fn send(actions: &mut Vec<GroupAction>, recipient: &VerifiedAdvertisement, wire: &Wire<'_>) {
+	actions.push(GroupAction::Send { recipient: recipient.clone(), payload: encode_wire(wire) });
 }
 
 fn decode<T: Decode>(input: &mut &[u8]) -> Option<T> {

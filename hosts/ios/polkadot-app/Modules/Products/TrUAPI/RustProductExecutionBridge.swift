@@ -110,11 +110,9 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
         case .camera,
              .microphone,
              .notifications:
-            switch await dependencies.osPermissionAsker.checkPermission(for: request.deviceCapabilityType) {
-            case .allowed: .granted
-            case .denied: .denied
-            case .notDetermined: .notDetermined
-            }
+            await DevicePermissionStatus(
+                dependencies.osPermissionAsker.checkPermission(for: request.deviceCapabilityType)
+            )
         case .location:
             .notDetermined
         case .bluetooth,
@@ -338,6 +336,17 @@ extension HostDevicePermissionRequest {
         case .biometrics: .biometrics
         case .motion: .motion
         }
+    }
+}
+
+extension DevicePermissionStatus {
+    init(_ status: OSPermissionStatus) {
+        self =
+            switch status {
+            case .allowed: .granted
+            case .denied: .denied
+            case .notDetermined: .notDetermined
+            }
     }
 }
 

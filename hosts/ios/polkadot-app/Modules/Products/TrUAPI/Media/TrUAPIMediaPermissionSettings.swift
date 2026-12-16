@@ -55,7 +55,6 @@ struct TrUAPIMediaPermissionSettings: Sendable {
     }
 
     func set(_ setting: TrUAPIMediaPermissionSetting, allowed: Bool) async throws {
-        guard display(setting.request) != nil else { throw NativeMediaError.BackendFailure }
         let execution = try openExecution()
         defer { execution.close() }
         // The trusted settings switch is already the user's intent; do not ask

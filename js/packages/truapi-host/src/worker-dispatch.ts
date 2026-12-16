@@ -1,3 +1,4 @@
+import { MEDIA_BACKEND_FAILURE } from "./adapter-support.js";
 import { errorMessage } from "./error.js";
 import type { WorkerToMain } from "./worker-protocol.js";
 
@@ -37,7 +38,7 @@ export function dispatchSubscriptionItem(
     reportDispatchFailure(
       postToMain,
       `subscription ${subId}`,
-      listener.privateMedia ? new Error("media backend failure") : err,
+      listener.privateMedia ? new Error(MEDIA_BACKEND_FAILURE) : err,
     );
   }
   if (listener.privateMedia) {
@@ -65,7 +66,7 @@ export function dispatchSubscriptionError(
     reportDispatchFailure(
       postToMain,
       `subscription ${subId} error`,
-      listener.privateMedia ? new Error("media backend failure") : err,
+      listener.privateMedia ? new Error(MEDIA_BACKEND_FAILURE) : err,
     );
   }
 }

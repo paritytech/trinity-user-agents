@@ -1,6 +1,6 @@
 //! Correlated admission, permission decisions, and atomic public mutations.
 
-use core::time::Duration;
+use core::{future::Future, time::Duration};
 use std::{collections::BTreeSet, sync::Arc};
 
 use crate::platform::{
@@ -22,7 +22,10 @@ use truapi::{
 
 use super::{
 	Instant, JobGuard, MediaService,
-	backend::{Effect, apply_actions_locked, end_peer_locked, end_session_locked},
+	backend::{
+		Effect, apply_actions_locked, decline_incoming_locked, end_peer_locked, end_session_locked,
+		fail_operation_locked, finish_committing,
+	},
 	group::GroupDecline,
 	state::{
 		self, CONSENT_TIMEOUT, Completion, Error, IncomingPhase, Mutation, MutationReply,
@@ -111,13 +114,7 @@ pub fn abort_operation_locked(
 			|value| matches!(value.phase, IncomingPhase::Claimed(owner) if owner == id),
 		);
 		if claimed {
-			let actions = state
-				.group
-				.as_mut()
-				.map(|group| group.decline(incoming, GroupDecline::Cancelled))
-				.unwrap_or_default();
-			effects.extend(apply_actions_locked(state, actions));
-			state.resolve_incoming(incoming, MediaIncomingResolution::Cancelled);
+			effects.extend(decline_incoming_locked(state, incoming, GroupDecline::Cancelled));
 		}
 	}
 	if let Some(sid) = sid {
@@ -194,35 +191,7 @@ impl MediaService {
 			self.spawn(
 				async move {
 					if let Err(error) = service.run_mutation(request, authority, admission).await {
-						let effects = {
-							let mut state = service.lock();
-							let decision = state
-								.operations
-								.get(&id)
-								.and_then(|operation| operation.committing.clone());
-							if let Some(result) = decision {
-								let sid = state
-									.operations
-									.get(&id)
-									.and_then(|operation| operation.session);
-								let effects = sid
-									.map(|sid| {
-										end_session_locked(
-											&mut state,
-											sid,
-											MediaCallOutcome::HostFailed,
-										)
-									})
-									.unwrap_or_default();
-								let reply = operation_reply(&state, &result);
-								if let Some(operation) = state.operations.get_mut(&id) {
-									operation.finish(reply);
-								}
-								effects
-							} else {
-								abort_operation_locked(&mut state, id, error)
-							}
-						};
+						let effects = fail_operation_locked(&mut service.lock(), id, error);
 						service.dispatch_effects(effects);
 					}
 					guard.complete();
@@ -441,10 +410,11 @@ impl MediaService {
 			}
 		}
 		if let Some(incoming) = operation.incoming {
-			let incoming = state.incoming.get(&incoming).ok_or_else(host_failure)?;
-			if incoming.deadline <= Instant::now() {
-				return Err(domain(HostMediaError::IncomingExpired));
-			}
+			let incoming = state
+				.incoming
+				.get(&incoming)
+				.filter(|incoming| incoming.deadline > Instant::now())
+				.ok_or_else(|| domain(HostMediaError::IncomingExpired))?;
 			if operation.committing.is_none() &&
 				!matches!(incoming.phase, IncomingPhase::Claimed(owner) if owner == id)
 			{
@@ -469,6 +439,17 @@ impl MediaService {
 		Ok((operation.cancel.clone(), deadline.saturating_duration_since(Instant::now())))
 	}
 
+	/// Runs `work` for as long as the operation may still go on.
+	async fn within_window<T>(
+		&self,
+		id: MediaOperationId,
+		purpose: Purpose,
+		work: impl Future<Output = Result<T>>,
+	) -> Result<T> {
+		let (cancel, remaining) = self.operation_window(id, purpose)?;
+		self.bounded(&cancel, remaining, work).await
+	}
+
 	fn extend_for_consent(&self, id: MediaOperationId) -> Result<()> {
 		let mut state = self.lock();
 		self.check_operation_locked(&state, id, Purpose::Call)?;
@@ -484,9 +465,8 @@ impl MediaService {
 		signaling: &MediaSignaling,
 		requirements: &[MediaConsentRequest],
 	) -> Result<()> {
-		let (cancel, remaining) = self.operation_window(id, Purpose::Call)?;
 		let revision = self
-			.bounded(&cancel, remaining, async {
+			.within_window(id, Purpose::Call, async {
 				let _guard = self.services.media_permission_gate.lock().await;
 				self.read_permissions(requirements).await?;
 				let calling = requirements
@@ -571,9 +551,7 @@ impl MediaService {
 		self.dispatch_effects(std::mem::take(&mut admission.effects));
 		self.operation_window(id, purpose)?;
 		if let Some(predecessor) = admission.predecessor {
-			let (cancel, remaining) = self.operation_window(id, purpose)?;
-			let previous =
-				self.bounded(&cancel, remaining, async { Ok(predecessor.await) }).await?;
+			let previous = self.within_window(id, purpose, async { Ok(predecessor.await) }).await?;
 			if admission.duplicate {
 				previous?;
 			}
@@ -663,9 +641,8 @@ impl MediaService {
 		}
 		// Permission mutations and the logical decision share one gate. No
 		// prompt or capture wait holds it; final effective OS status is reread.
-		let (cancel, remaining) = self.operation_window(id, purpose)?;
-		let (result, effects) = self
-			.bounded(&cancel, remaining, async {
+		let effects = self
+			.within_window(id, purpose, async {
 				let _guard = self.services.media_permission_gate.lock().await;
 				let final_requirements = self.permission_requirements(id, purpose)?;
 				self.read_permissions(&final_requirements).await?;
@@ -729,8 +706,7 @@ impl MediaService {
 						participant_id: pid.ok_or_else(host_failure)?,
 					},
 				};
-				state.operations.get_mut(&id).ok_or_else(host_failure)?.committing =
-					Some(result.clone());
+				state.operations.get_mut(&id).ok_or_else(host_failure)?.committing = Some(result);
 				let session = state.sessions.get_mut(&sid).ok_or_else(host_failure)?;
 				session.visible = true;
 				if let Some(tracks) = &tracks {
@@ -746,30 +722,19 @@ impl MediaService {
 						IncomingPhase::Awaiting;
 				}
 				state.changed(sid);
-				let effects = apply_actions_locked(&mut state, actions);
-				Ok((result, effects))
+				Ok(apply_actions_locked(&mut state, actions))
 			})
 			.await?;
 		if tracks.is_some() {
-			let remaining = {
+			let (remaining, ready) = {
 				let state = self.lock();
-				state
-					.operations
-					.get(&id)
-					.ok_or_else(host_failure)?
-					.deadline
-					.saturating_duration_since(Instant::now())
-			};
-			let ready = {
-				let state = self.lock();
-				state
-					.sessions
-					.get(&sid)
-					.is_some_and(|session| session.live() && session.epoch == state.epoch) &&
+				let operation = state.operations.get(&id).ok_or_else(host_failure)?;
+				let ready = state.live_session(&sid).is_ok() &&
 					!state.closed && !state.fatal &&
 					(purpose == Purpose::Cleanup ||
 						(state.permission_writes.is_empty() &&
-							self.current_authority(&state)))
+							self.current_authority(&state)));
+				(operation.deadline.saturating_duration_since(Instant::now()), ready)
 			};
 			let committed = if ready {
 				self.command(
@@ -781,13 +746,12 @@ impl MediaService {
 			} else {
 				Err(host_failure())
 			};
-			let (reply, cleanup_effects, deliver_effects) = {
+			let cleanup_effects = {
 				let mut state = self.lock();
 				if let Some(session) = state.sessions.get_mut(&sid) {
 					session.backend_opening = None;
 				}
-				let mut cleanup_effects = Vec::new();
-				let deliver_effects =
+				let cleanup_effects =
 					match committed {
 						Ok(MediaBackendResponse::LocalState { state: mut actual }) => {
 							if let Some(session) = state.sessions.get_mut(&sid).filter(|session| {
@@ -797,38 +761,20 @@ impl MediaService {
 								session.snapshot.actual = actual;
 								state.changed(sid);
 							}
-							true
+							Vec::new()
 						},
-						_ => {
-							cleanup_effects.extend(end_session_locked(
-								&mut state,
-								sid,
-								MediaCallOutcome::HostFailed,
-							));
-							false
-						},
+						_ => end_session_locked(&mut state, sid, MediaCallOutcome::HostFailed),
 					};
-				let reply = operation_reply(&state, &result);
-				if let Some(operation) = state.operations.get_mut(&id) {
-					operation.finish(reply.clone());
-				}
-				(reply, cleanup_effects, deliver_effects)
+				finish_committing(&mut state, id);
+				cleanup_effects
 			};
 			self.dispatch_effects(cleanup_effects);
-			if deliver_effects {
-				self.dispatch_effects(effects);
-			}
-			// A failed backend commit still returns the owned terminal resource;
-			// its retained decision remains Committed, never a false rollback.
-			reply?;
 		} else {
-			{
-				let mut state = self.lock();
-				let reply = operation_reply(&state, &result);
-				state.operations.get_mut(&id).ok_or_else(host_failure)?.finish(reply);
-			}
-			self.dispatch_effects(effects);
+			finish_committing(&mut self.lock(), id);
 		}
+		// Also after a failed commit: the state already counts their signal
+		// worker, and what they do for an ended session is fenced.
+		self.dispatch_effects(effects);
 		Ok(())
 	}
 
@@ -867,9 +813,8 @@ impl MediaService {
 
 	async fn consent(&self, id: MediaOperationId, consent: &MediaConsentRequest) -> Result<()> {
 		let request = &PermissionAuthorizationRequest::from(consent);
-		let (cancel, remaining) = self.operation_window(id, Purpose::Call)?;
 		let pending = self
-			.bounded(&cancel, remaining, async {
+			.within_window(id, Purpose::Call, async {
 				let _guard = self.services.media_permission_gate.lock().await;
 				if matches!(request, PermissionAuthorizationRequest::Device(_)) &&
 					self.permissions_service()
@@ -910,8 +855,7 @@ impl MediaService {
 		let MediaBackendResponse::Consent { granted } = answer else {
 			return Err(host_failure());
 		};
-		let (cancel, remaining) = self.operation_window(id, Purpose::Call)?;
-		self.bounded(&cancel, remaining, async {
+		self.within_window(id, Purpose::Call, async {
 			let _guard = self.services.media_permission_gate.lock().await;
 			self.operation_window(id, Purpose::Call)?;
 			if self.services.permission_revision(self.product_id(), request) != revision {
@@ -978,8 +922,7 @@ impl MediaService {
 		purpose: Purpose,
 		requirements: &[MediaConsentRequest],
 	) -> Result<()> {
-		let (cancel, remaining) = self.operation_window(id, purpose)?;
-		self.bounded(&cancel, remaining, async {
+		self.within_window(id, purpose, async {
 			let _guard = self.services.media_permission_gate.lock().await;
 			self.read_permissions(requirements).await?;
 			self.operation_window(id, purpose)?;
@@ -1037,14 +980,7 @@ impl MediaService {
 			let incoming =
 				state.incoming.get(&id).ok_or_else(|| domain(HostMediaError::InvalidHandle))?;
 			check_incoming(incoming, state.epoch)?;
-			let actions = state
-				.group
-				.as_mut()
-				.map(|group| group.decline(id, GroupDecline::Refused))
-				.unwrap_or_default();
-			let effects = apply_actions_locked(&mut state, actions);
-			state.resolve_incoming(id, MediaIncomingResolution::Refused);
-			effects
+			decline_incoming_locked(&mut state, id, GroupDecline::Refused)
 		};
 		self.dispatch_effects(effects);
 		Ok(MediaIncomingResponse::Refused)

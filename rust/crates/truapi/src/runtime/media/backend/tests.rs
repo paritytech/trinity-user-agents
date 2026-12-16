@@ -7,8 +7,8 @@ use crate::{
 	},
 };
 use truapi::latest::{
-	HostMediaSetLocalTracksRequest, MediaAccount, MediaIncomingId, MediaNetwork,
-	MediaOperationFailure, MediaOperationState, MediaPeer, MediaSessionState,
+	HostMediaSetLocalTracksRequest, MediaAccount, MediaIncomingId, MediaIncomingResolution,
+	MediaNetwork, MediaOperationFailure, MediaOperationState, MediaPeer, MediaSessionState,
 };
 
 const SESSION: MediaSessionId = MediaSessionId([1; 32]);

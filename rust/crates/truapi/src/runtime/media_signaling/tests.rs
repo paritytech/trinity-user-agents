@@ -1,5 +1,6 @@
 use super::*;
 use crate::{
+	Spawner,
 	host_logic::{
 		media_protocol::{ACCOUNT_SIGNING_CONTEXT, UnsignedAdvertisement},
 		session::SessionState,
@@ -9,11 +10,12 @@ use crate::{
 		statement_allowance::statement_allowance_key,
 	},
 	test_support::{
-		StubPlatform, new_statements_frame, runtime_config, sso_session_info,
-		subscribe_ack_frame, wait_until,
+		StubPlatform, new_statements_frame, runtime_config, sso_session_info, subscribe_ack_frame,
+		wait_until,
 	},
-	Spawner,
+	time::{ManualTimer, within},
 };
+use futures::future;
 use schnorrkel::{ExpansionMode, Keypair, MiniSecretKey};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -34,11 +36,8 @@ fn endpoint_of(
 	network: [u8; 32],
 	now: u64,
 ) -> (RuntimeSecrets, VerifiedAdvertisement) {
-	let identity = MediaIdentity {
-		network,
-		product_id: "vox.dot".into(),
-		account: account.public.to_bytes(),
-	};
+	let identity =
+		MediaIdentity { network, product_id: "vox.dot".into(), account: account.public.to_bytes() };
 	let secrets = RuntimeSecrets::generate(identity, REPLAY_CAPACITY).unwrap();
 	let unsigned = secrets.unsigned_advertisement(now, now + 600).unwrap();
 	let signature = account
@@ -115,15 +114,14 @@ fn a_full_page_never_overflows_the_endpoint() {
 		account: fields.account,
 	};
 	let topic = inbox_topic(&identity, &fields.endpoint_id).unwrap();
-	let inner =
-		Inner::new(
-			services,
-			authority.accounts().clone(),
-			ProductContext::new(identity.product_id.parse().unwrap()),
-			session.clone(),
-			identity,
-			local_secrets,
-		);
+	let inner = Inner::new(
+		services,
+		authority.accounts().clone(),
+		ProductContext::new(identity.product_id.parse().unwrap()),
+		session.clone(),
+		identity,
+		local_secrets,
+	);
 	inner.state.lock().unwrap().live.as_mut().unwrap().advertisement = Some(local.clone());
 	let seal = |count: usize| -> Vec<Vec<u8>> {
 		(0..count)
@@ -137,7 +135,10 @@ fn a_full_page_never_overflows_the_endpoint() {
 					now + 60,
 				)
 				.unwrap();
-				authority.accounts().sign_statement(&session, packet, vec![topic], now + 60).unwrap()
+				authority
+					.accounts()
+					.sign_statement(&session, packet, vec![topic], now + 60)
+					.unwrap()
 			})
 			.collect()
 	};
@@ -220,8 +221,14 @@ fn an_advertisement_lookup_runs_on_its_own_connection() {
 		product_id: "vox.dot".into(),
 		account: local.advertisement().fields.account,
 	};
-	let (signaling, _events) =
-		MediaSignaling::connected_for_test(services, authority.accounts().clone(), ProductContext::new("vox.dot".parse().unwrap()), session, identity, local);
+	let (signaling, _events) = MediaSignaling::connected_for_test(
+		services,
+		authority.accounts().clone(),
+		ProductContext::new("vox.dot".parse().unwrap()),
+		session,
+		identity,
+		local,
+	);
 
 	let found =
 		futures::executor::block_on(signaling.lookup(&peer, &CallContext::default())).unwrap();
@@ -352,7 +359,9 @@ impl MediaAccounts for WalletAccounts {
 	) -> Result<Vec<u8>, AuthorityError> {
 		let fields = media_statement_fields(payload, topics, expires_at)?;
 		let key = &self.identity_key;
-		Ok(sign_statement_fields(*key.as_secret_bytes(), key.public_key, fields).unwrap().encode())
+		Ok(sign_statement_fields(*key.as_secret_bytes(), key.public_key, fields)
+			.unwrap()
+			.encode())
 	}
 
 	fn signs_packets(&self) -> bool {
@@ -408,6 +417,7 @@ pub struct Endpoint {
 	pub signaling: Arc<MediaSignaling>,
 	pub services: Arc<RuntimeServices>,
 	pub registrations: Arc<Mutex<u32>>,
+	platform: Arc<StubPlatform>,
 	withdrawn: Arc<AtomicBool>,
 	certifier: Certifier,
 	identity_key: [u8; 32],
@@ -432,7 +442,7 @@ impl Endpoint {
 		let withdrawn = Arc::new(AtomicBool::new(false));
 		let (identity_key, product_key) = (allowance_key(seed + 50), allowance_key(seed + 100));
 		let identity_slots = if matches!(wallet, Wallet::SignsPackets) { 50 } else { 1 };
-		let platform = StubPlatform {
+		let platform = Arc::new(StubPlatform {
 			rpc_responder: Some(Arc::new(answer_rpc(
 				store.clone(),
 				registrations.clone(),
@@ -440,20 +450,17 @@ impl Endpoint {
 				product_key.public_key,
 			))),
 			..StubPlatform::default()
-		};
+		});
 		let services = RuntimeServices::new(
-			Arc::new(platform),
+			platform.clone(),
 			config.host.host_info.clone(),
 			config.stack.clone(),
 			Spawner::for_test(),
 		);
 		let session = SessionState::new();
 		session.set_session(sso_session_info());
-		let certifier = Certifier {
-			account: account.clone(),
-			silent: Arc::default(),
-			asked: Arc::default(),
-		};
+		let certifier =
+			Certifier { account: account.clone(), silent: Arc::default(), asked: Arc::default() };
 		let accounts = Arc::new(WalletAccounts {
 			session,
 			identity_key: identity_key.clone(),
@@ -472,7 +479,8 @@ impl Endpoint {
 			advertisement.identity(),
 			secrets,
 		);
-		let connection = inner.connect().await.unwrap();
+		let endpoint_id = advertisement.advertisement().fields.endpoint_id;
+		let (connection, _inbox) = inner.open_inbox(&endpoint_id).await.unwrap();
 		let statement = inner.sign_advertisement(&advertisement).unwrap();
 		inner.submit(&connection, &statement).await.unwrap();
 		inner.install(&connection, advertisement, statement).unwrap();
@@ -480,6 +488,7 @@ impl Endpoint {
 			signaling: Arc::new(MediaSignaling { inner }),
 			services,
 			registrations,
+			platform,
 			withdrawn,
 			certifier,
 			identity_key: identity_key.public_key,
@@ -539,10 +548,36 @@ impl Endpoint {
 			.collect()
 	}
 
+	/// Refuses the next `count` connections to the Statement Store.
+	fn refuse_connections(&self, count: usize) {
+		let refusals = std::iter::repeat_n("the node is down", count);
+		self.platform.chain_connect_failures.lock().unwrap().extend(refusals);
+	}
+
+	fn forget_connection(&self) {
+		let forget = |live: &mut Live, _| {
+			live.connection = None;
+			Ok(())
+		};
+		self.signaling.inner.with_live(forget).unwrap();
+	}
+
+	/// Takes the Statement Store away from a running endpoint for good.
+	pub fn lose_transport(&self) {
+		self.refuse_connections(1_000);
+		let connection = |live: &mut Live, _| Ok(live.connection.clone());
+		let inner = &self.signaling.inner;
+		inner.with_live(connection).unwrap().unwrap().failed.cancel();
+		wait_until(
+			|| inner.with_live(connection).unwrap().is_none(),
+			"the endpoint notices the loss",
+		);
+	}
+
 	/// Keeps the endpoint connected and renewed, as a started one is.
-	async fn run(&self) {
+	pub async fn run(&self) {
 		let inner = self.signaling.inner.clone();
-		let (connection, subscription) = inner.reconnect().await.unwrap();
+		let (connection, subscription) = inner.reconnect(&RealTimer).await.unwrap();
 		Spawner::for_test().spawn(async move {
 			let _ = inner.drive(connection, subscription).await;
 		});
@@ -557,14 +592,16 @@ impl Endpoint {
 	}
 
 	async fn find(&self, peer: &Endpoint) -> VerifiedAdvertisement {
-		let found =
-			self.signaling.lookup(&peer.identity(), &CallContext::default()).await.unwrap();
+		let found = self.signaling.lookup(&peer.identity(), &CallContext::default()).await.unwrap();
 		found.into_iter().next().unwrap()
 	}
 
 	async fn send_all(&self, recipient: &VerifiedAdvertisement, count: u8) {
 		for packet in 0..count {
-			self.signaling.send(recipient, &[packet], &CallContext::default()).await.unwrap();
+			self.signaling
+				.send(recipient, &[packet], &CallContext::default())
+				.await
+				.unwrap();
 		}
 	}
 }
@@ -585,10 +622,7 @@ fn answer_rpc(
 		match request["method"].as_str().unwrap() {
 			"chain_getBlockHash" => vec![answer("0x00".into())],
 			"state_getStorage" => {
-				assert_eq!(
-					hex_param(&request["params"][0]),
-					statement_allowance_key(&product_key)
-				);
+				assert_eq!(hex_param(&request["params"][0]), statement_allowance_key(&product_key));
 				let registered = *registrations.lock().unwrap();
 				let capacity = (2 * registered, 51_200 * registered).encode();
 				vec![answer(format!("0x{}", hex::encode(capacity)).into())]
@@ -627,7 +661,10 @@ fn answer_rpc(
 					})
 					.cloned()
 					.collect();
-				vec![subscribe_ack_frame(id, "snapshot"), new_statements_frame("snapshot", matching)]
+				vec![
+					subscribe_ack_frame(id, "snapshot"),
+					new_statements_frame("snapshot", matching),
+				]
 			},
 			_ => Vec::new(),
 		}
@@ -679,10 +716,103 @@ fn a_reconnect_submits_the_published_advertisement_again() {
 		let endpoint = Endpoint::published(1, Wallet::Grants, &store).await;
 		let published = store.lock().unwrap().clone();
 
-		let reconnected = endpoint.signaling.inner.reconnect().await;
+		let reconnected = endpoint.signaling.inner.reconnect(&RealTimer).await;
 
 		assert!(reconnected.is_ok());
 		assert_eq!(*store.lock().unwrap(), published);
+	});
+}
+
+#[test]
+fn an_outage_of_an_hour_ends_with_the_endpoint_connected_again() {
+	futures::executor::block_on(async {
+		let endpoint = Endpoint::published(1, Wallet::Grants, &Store::default()).await;
+		endpoint.refuse_connections(400);
+		let timer = ManualTimer::default();
+		let reconnect = endpoint.signaling.inner.reconnect(&timer).fuse();
+		pin_mut!(reconnect);
+
+		let mut pauses = Vec::new();
+		let reconnected = loop {
+			let poll = futures_timer::Delay::new(Duration::from_millis(1)).fuse();
+			pin_mut!(poll);
+			select_biased! {
+				reconnected = reconnect => break reconnected,
+				() = poll => if let Some(pause) = timer.remaining().first() {
+					pauses.push(pause.as_secs());
+					timer.advance(*pause);
+				},
+			}
+		};
+
+		assert!(reconnected.is_ok(), "{:?}", reconnected.err());
+		assert!(timer.now() > Duration::from_hours(1), "the outage is long: {:?}", timer.now());
+		assert_eq!(pauses[..6], [1, 2, 4, 8, 10, 10]);
+	});
+}
+
+/// A call placed just after the node came back would otherwise run out of
+/// attempts within one pause.
+#[test]
+fn a_message_to_send_ends_the_pause_before_the_next_connection() {
+	futures::executor::block_on(async {
+		let endpoint = Endpoint::published(1, Wallet::SignsPackets, &Store::default()).await;
+		let inner = &endpoint.signaling.inner;
+		let (_, recipient) = endpoint_of(&account(2), NETWORK, endpoint.signaling.now().unwrap());
+		endpoint.forget_connection();
+		endpoint.refuse_connections(1);
+		let timer = ManualTimer::default();
+
+		let send = async {
+			while timer.sleeps() == 0 {
+				futures_timer::Delay::new(Duration::from_millis(1)).await;
+			}
+			endpoint.signaling.send(&recipient, &[1], &CallContext::default()).await
+		};
+		let (reconnected, unsent) =
+			within(Duration::from_secs(2), future::join(inner.reconnect(&timer), send))
+				.await
+				.expect("the pause ends though its timer does not move");
+
+		assert_eq!((reconnected.is_ok(), unsent), (true, Err(MediaSignalingError::NotConnected)));
+	});
+}
+
+/// The wallet would be given five minutes to answer for a call that cannot be
+/// placed.
+#[test]
+fn a_call_placed_without_a_connection_asks_the_wallet_for_nothing() {
+	futures::executor::block_on(async {
+		let endpoint = Endpoint::published(1, Wallet::NeverAnswers, &Store::default()).await;
+		endpoint.forget_connection();
+		let mut cx = CallContext::default();
+		cx.set_timeout(Duration::from_millis(200));
+
+		let prepared = endpoint.signaling.prepare_calling(&cx, 0).await;
+
+		assert_eq!((prepared, endpoint.registered()), (Err(MediaSignalingError::NotConnected), 0));
+	});
+}
+
+#[test]
+fn closing_ends_an_attempt_to_reconnect() {
+	futures::executor::block_on(async {
+		let endpoint = Endpoint::published(1, Wallet::Grants, &Store::default()).await;
+		endpoint.refuse_connections(1_000);
+		let timer = ManualTimer::default();
+
+		let close = async {
+			while timer.sleeps() == 0 {
+				futures_timer::Delay::new(Duration::from_millis(1)).await;
+			}
+			endpoint.signaling.close();
+		};
+		let reconnect = endpoint.signaling.inner.reconnect(&timer);
+		let (reconnected, ()) = within(Duration::from_secs(2), future::join(reconnect, close))
+			.await
+			.expect("the pause ends though its timer does not move");
+
+		assert_eq!(reconnected.err(), Some(MediaSignalingError::Closed));
 	});
 }
 
@@ -748,11 +878,10 @@ fn cancelling_a_setup_withdraws_the_review_from_the_wallet() {
 		let endpoint = Endpoint::published(1, Wallet::NeverAnswers, &Store::default()).await;
 		let cx = CallContext::default();
 
-		let (prepared, ()) =
-			futures::join!(endpoint.signaling.prepare_calling(&cx, 0), async {
-				futures_timer::Delay::new(Duration::from_millis(100)).await;
-				cx.cancel().cancel();
-			});
+		let (prepared, ()) = futures::join!(endpoint.signaling.prepare_calling(&cx, 0), async {
+			futures_timer::Delay::new(Duration::from_millis(100)).await;
+			cx.cancel().cancel();
+		});
 
 		assert_eq!(prepared, Err(MediaSignalingError::Closed));
 		assert!(endpoint.withdrawn.load(Ordering::SeqCst));
@@ -801,7 +930,7 @@ fn an_unanswered_wallet_leaves_the_endpoint_reachable() {
 			let prepared = endpoint.signaling.prepare_calling(&cx, 0).await;
 
 			assert_eq!(prepared, Err(MediaSignalingError::PermissionRequired));
-			assert!(endpoint.signaling.inner.reconnect().await.is_ok());
+			assert!(endpoint.signaling.inner.reconnect(&RealTimer).await.is_ok());
 			assert_eq!(store.lock().unwrap().len(), 1);
 		}
 	});
@@ -872,6 +1001,10 @@ fn an_expired_endpoint_stays_connected_and_is_found_again_once_the_wallet_answer
 		endpoint.certifier.silent.store(false, Ordering::SeqCst);
 		endpoint.advance(RENEWAL_RETRY);
 		wait_until(|| endpoint.signaling.advertisement().is_ok(), "the endpoint is reachable");
-		endpoint.signaling.send(&recipient, &[1], &CallContext::default()).await.unwrap();
+		endpoint
+			.signaling
+			.send(&recipient, &[1], &CallContext::default())
+			.await
+			.unwrap();
 	});
 }

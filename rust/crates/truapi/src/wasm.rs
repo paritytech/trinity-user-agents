@@ -250,6 +250,19 @@ impl<T> Drop for JsSubscriptionStream<T> {
 	}
 }
 
+/// Subscribes through `fn_`, which takes `args` and then the two listeners.
+fn call_js_subscription(
+	fn_: &Function,
+	args: &[JsValue],
+	send_item: &Closure<dyn FnMut(JsValue)>,
+	send_error: &Closure<dyn FnMut(JsValue)>,
+) -> Result<JsValue, JsValue> {
+	let arguments: Array = args.iter().collect();
+	arguments.push(send_item.as_ref());
+	arguments.push(send_error.as_ref());
+	fn_.apply(&JsValue::NULL, &arguments)
+}
+
 fn invoke_js_subscription_args<T>(
 	fn_: &Function,
 	args: &[JsValue],
@@ -268,13 +281,7 @@ where
 		let _ = tx.unbounded_send(Err(parse_generic_error(value)));
 	}) as Box<dyn FnMut(JsValue)>);
 
-	let arguments = Array::new();
-	for arg in args {
-		arguments.push(arg);
-	}
-	arguments.push(send_item.as_ref());
-	arguments.push(send_error.as_ref());
-	let call_result = fn_.apply(&JsValue::NULL, &arguments);
+	let call_result = call_js_subscription(fn_, args, &send_item, &send_error);
 
 	let dispose = match call_result {
 		Ok(value) if value.is_null() || value.is_undefined() => None,
@@ -332,14 +339,7 @@ where
 			media_backend_failure()
 		});
 	}) as Box<dyn FnMut(JsValue)>);
-	let arguments = Array::new();
-	for arg in args {
-		arguments.push(arg);
-	}
-	arguments.push(send_item.as_ref());
-	arguments.push(send_error.as_ref());
-	let dispose = fn_
-		.apply(&JsValue::NULL, &arguments)
+	let dispose = call_js_subscription(fn_, args, &send_item, &send_error)
 		.ok()
 		.and_then(|value| value.dyn_into::<Function>().ok())
 		.map(SendWrapper::new);

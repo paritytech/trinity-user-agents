@@ -22,9 +22,9 @@ use crate::{
 	chain_runtime::{ChainRuntime, HostChainProvider},
 	host_logic::statement_store::statement_expiry_elapsed,
 	platform::{
-		BalancePlatform, ChatPlatform, ContactsPlatform, GamePlatform, HostInfo, MediaPlatform, PaymentPlatform,
-		PermissionAuthorizationRequest, PermissionStatusHost, Platform, PocketPlatform, ProductId,
-		ScannerPlatform, Stack, TopUpPlatform,
+		BalancePlatform, ChatPlatform, ContactsPlatform, GamePlatform, HostInfo, MediaPlatform,
+		PaymentPlatform, PermissionAuthorizationRequest, PermissionStatusHost, Platform,
+		PocketPlatform, ProductId, ScannerPlatform, Stack, TopUpPlatform,
 	},
 	runtime::{
 		bulletin_rpc::BulletinRpc,
@@ -251,18 +251,16 @@ impl RuntimeServices {
 			.unwrap_or_default()
 	}
 
-	/// Reserve and return a new revision before a permission write, with the
-	/// gate held. Questions about other products and permissions stay current.
+	/// Count a change before its permission is written, with the gate held.
+	/// Questions about other products and permissions stay current.
 	pub fn advance_permission_revision(
 		&self,
 		product_id: &ProductId,
 		request: &PermissionAuthorizationRequest,
-	) -> u64 {
+	) {
 		let mut revisions =
 			self.permission_revisions.lock().expect("permission revisions mutex poisoned");
-		let revision = revisions.entry((product_id.clone(), request.encode())).or_default();
-		*revision += 1;
-		*revision
+		*revisions.entry((product_id.clone(), request.encode())).or_default() += 1;
 	}
 
 	/// End `product_id`'s use of what `request` no longer allows, with the

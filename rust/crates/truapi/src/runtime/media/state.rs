@@ -240,17 +240,10 @@ impl Operation {
 			cancel: CancellationToken::default(),
 			started,
 			deadline: started + OPERATION_TIMEOUT,
-			epoch,
-			session: None,
-			participant: None,
-			incoming: None,
-			new_session: false,
-			intent_revision: 0,
-			committing: None,
-			requested: None,
-			owns_participant: false,
+			..Self::tombstone(request.id(), epoch)
 		}
 	}
+	/// One that was cancelled before it was asked for.
 	pub fn tombstone(id: MediaOperationId, epoch: u64) -> Self {
 		let now = Instant::now();
 		let cancel = CancellationToken::default();
@@ -574,6 +567,25 @@ impl State {
 		} else {
 			Ok(session)
 		}
+	}
+	pub fn pending_operations(
+		&self,
+		matches: impl Fn(&Operation) -> bool,
+	) -> Vec<MediaOperationId> {
+		self.operations
+			.iter()
+			.filter(|(_, operation)| operation.pending() && matches(operation))
+			.map(|(id, _)| *id)
+			.collect()
+	}
+	/// The time of the bound signaling, in Unix seconds.
+	pub fn signaling_now(&self) -> Option<u64> {
+		self.signaling.as_ref()?.now().ok()
+	}
+	/// Whether one more message of `bytes` can wait to be sent.
+	pub fn has_signal_room(&self, bytes: usize) -> bool {
+		self.pending_signals.len() < MEDIA_MESSAGE_LIMIT &&
+			bytes <= MAX_BYTES.saturating_sub(self.pending_signal_bytes)
 	}
 	pub fn prune_listeners(&mut self) {
 		self.listeners

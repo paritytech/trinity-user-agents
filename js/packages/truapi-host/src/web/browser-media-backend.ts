@@ -198,7 +198,7 @@ interface Attachment {
   mount: Element;
   below: HTMLDivElement;
   above: HTMLDivElement;
-  /** Rendered pictures by placement, session key and surface id. */
+  /** Rendered pictures by placement, session id and surface id. */
   planes: Map<string, Plane>;
   geometry?: BrowserMediaGeometry;
   signature: string;
@@ -221,7 +221,6 @@ interface Consent {
   promise: Promise<MediaBackendResponse>;
 }
 interface Operation {
-  key: string;
   session?: Session;
   revision: bigint;
   requested?: MediaLocalTracks;
@@ -247,7 +246,6 @@ interface Operation {
 interface Session {
   runtime: Runtime;
   id: SessionId;
-  key: string;
   closed: boolean;
   committed: boolean;
   requested: MediaLocalTracks;
@@ -273,7 +271,6 @@ interface Session {
 }
 interface Peer {
   id: ParticipantId;
-  key: string;
   session: Session;
   closed: boolean;
   pc?: RTCPeerConnection;
@@ -344,23 +341,37 @@ function trackState(track: MediaStreamTrack | undefined): MediaTrackState {
 function emptyIntent(): MediaLocalTracks {
   return { microphone: false, camera: false, screen: false };
 }
+function isI32(value: number): boolean {
+  return Number.isInteger(value) && value >= -2147483648 && value <= 2147483647;
+}
+function isU32(value: number): boolean {
+  return Number.isInteger(value) && value >= 0 && value <= 4294967295;
+}
 function rectValid(rect: MediaRect): boolean {
   return (
-    Number.isInteger(rect.x) &&
-    rect.x >= -2147483648 &&
-    rect.x <= 2147483647 &&
-    Number.isInteger(rect.y) &&
-    rect.y >= -2147483648 &&
-    rect.y <= 2147483647 &&
-    Number.isInteger(rect.width) &&
-    rect.width >= 0 &&
-    rect.width <= 4294967295 &&
-    Number.isInteger(rect.height) &&
-    rect.height >= 0 &&
-    rect.height <= 4294967295 &&
-    Number.isSafeInteger(rect.x + rect.width) &&
-    Number.isSafeInteger(rect.y + rect.height)
+    isI32(rect.x) && isI32(rect.y) && isU32(rect.width) && isU32(rect.height)
   );
+}
+function sendDirection(
+  track: MediaStreamTrack | undefined,
+): RTCRtpTransceiverDirection {
+  return track ? "sendrecv" : "recvonly";
+}
+function isReceiving(slot: RTCRtpTransceiver | undefined): boolean {
+  const direction = slot?.currentDirection;
+  return direction === "recvonly" || direction === "sendrecv";
+}
+async function replaceSenderTracks(peer: Peer, tracks: Tracks): Promise<void> {
+  await Promise.all(
+    TRACK_KINDS.map((kind, index) =>
+      peer.slots[index]?.sender.replaceTrack(tracks[kind] ?? null),
+    ),
+  );
+}
+function setDirections(peer: Peer, tracks: Tracks): void {
+  TRACK_KINDS.forEach((kind, index) => {
+    peer.slots[index].direction = sendDirection(tracks[kind]);
+  });
 }
 function intersect(...rects: MediaRect[]): MediaRect {
   const x = Math.max(...rects.map((rect) => rect.x));
@@ -416,7 +427,6 @@ export function createBrowserMediaBackend(
   const videoProbe = html("video");
   function supported(): boolean {
     const devices = win.navigator.mediaDevices;
-    const video = videoProbe;
     const rtc = win.RTCPeerConnection?.prototype;
     const track = win.MediaStreamTrack?.prototype;
     return (
@@ -446,9 +456,9 @@ export function createBrowserMediaBackend(
       typeof win.RTCRtpSender?.prototype.replaceTrack === "function" &&
       typeof win.requestAnimationFrame === "function" &&
       typeof win.cancelAnimationFrame === "function" &&
-      typeof video.play === "function" &&
-      typeof video.pause === "function" &&
-      "srcObject" in video &&
+      typeof videoProbe.play === "function" &&
+      typeof videoProbe.pause === "function" &&
+      "srcObject" in videoProbe &&
       typeof win.DOMMatrixReadOnly === "function" &&
       win.CSS?.supports("object-fit", "cover") &&
       win.CSS.supports("isolation", "isolate") &&
@@ -656,17 +666,21 @@ export function createBrowserMediaBackend(
     op.status = "cancelled";
     op.activeConsent?.controller?.abort();
     op.cancel();
+    releaseOperation(op);
+  }
+  /** Frees what an operation that will not commit holds, and the call it was opening. */
+  function releaseOperation(op: Operation): void {
     stopTracks(op.tracks);
     op.tracks = {};
     op.pickerButton?.remove();
-    if (op.session?.pending === op) op.session.pending = undefined;
-    if (op.opening && op.session && !op.session.committed)
-      closeSession(op.session);
-    else if (op.session) updateIndicator(op.session);
+    const session = op.session;
+    if (!session) return;
+    if (session.pending === op) session.pending = undefined;
+    if (op.opening) closeSession(session);
+    else updateIndicator(session);
   }
   function operation(rt: Runtime, id: OperationId): Operation {
-    const opKey = id;
-    const existing = rt.operations.get(opKey);
+    const existing = rt.operations.get(id);
     if (existing) {
       if (existing.status === "cancelled") throw failure("OperationCancelled");
       if (existing.status !== "admitted") throw failure("OperationConflict");
@@ -684,7 +698,6 @@ export function createBrowserMediaBackend(
     // A cancellation can precede the first capture or the commit callback.
     void cancelled.catch(() => undefined);
     const op: Operation = {
-      key: opKey,
       revision: 0n,
       tracks: {},
       opening: false,
@@ -693,7 +706,7 @@ export function createBrowserMediaBackend(
       cancelled,
       consents: {},
     };
-    rt.operations.set(opKey, op);
+    rt.operations.set(id, op);
     return op;
   }
   async function requestConsent(
@@ -733,30 +746,27 @@ export function createBrowserMediaBackend(
       operationId: id,
       signal: controller.signal,
     });
+    const requireAsking = () => {
+      if (
+        disposed ||
+        rt.closed ||
+        op.status !== "consenting" ||
+        controller.signal.aborted
+      )
+        throw failure("OperationCancelled");
+    };
     op.status = "consenting";
     const consent: Consent = {
       fingerprint,
       controller,
       promise: Promise.resolve()
         .then(async (): Promise<MediaBackendResponse> => {
-          if (
-            disposed ||
-            rt.closed ||
-            op.status !== "consenting" ||
-            controller.signal.aborted
-          )
-            throw failure("OperationCancelled");
+          requireAsking();
           const granted = await Promise.race([
             options.requestConsent(question, context),
             op.cancelled,
           ]);
-          if (
-            disposed ||
-            rt.closed ||
-            op.status !== "consenting" ||
-            controller.signal.aborted
-          )
-            throw failure("OperationCancelled");
+          requireAsking();
           if (typeof granted !== "boolean") throw failure();
           op.status = granted ? "admitted" : "failed";
           return { tag: "Consent", value: { granted } };
@@ -908,12 +918,7 @@ export function createBrowserMediaBackend(
       return { tag: "Done" };
     } catch (error) {
       if (op.status !== "cancelled") op.status = "failed";
-      stopTracks(op.tracks);
-      op.tracks = {};
-      op.pickerButton?.remove();
-      if (session.pending === op) session.pending = undefined;
-      if (op.opening) closeSession(session);
-      else updateIndicator(session);
+      releaseOperation(op);
       if (op.status === "cancelled") throw failure("OperationCancelled");
       if (error instanceof CommandRejected) throw error;
       const name = error instanceof win.DOMException ? error.name : "";
@@ -961,7 +966,6 @@ export function createBrowserMediaBackend(
     const session: Session = {
       runtime: rt,
       id,
-      key: id,
       closed: false,
       committed: false,
       requested: emptyIntent(),
@@ -979,7 +983,7 @@ export function createBrowserMediaBackend(
       routeSerial: Promise.resolve(),
       listeners: [],
     };
-    rt.sessions.set(session.key, session);
+    rt.sessions.set(id, session);
     hangup.addEventListener("click", () => {
       if (!alive(session)) return;
       closeSession(session);
@@ -1060,14 +1064,7 @@ export function createBrowserMediaBackend(
           (peer) => peerAlive(peer) && peer.slots.length === TRACK_KINDS.length,
         );
         await Promise.all(
-          peers.map(async (peer) => {
-            if (!peerAlive(peer)) return;
-            await Promise.all(
-              TRACK_KINDS.map((kind, index) =>
-                peer.slots[index].sender.replaceTrack(op.tracks[kind] ?? null),
-              ),
-            );
-          }),
+          peers.map((peer) => replaceSenderTracks(peer, op.tracks)),
         );
         requireAlive(session);
         // Tracks stay disabled until every live sender has completed its swap.
@@ -1079,12 +1076,7 @@ export function createBrowserMediaBackend(
         session.committed = true;
         if (session.pending === op) session.pending = undefined;
         for (const peer of peers) {
-          if (!peerAlive(peer)) continue;
-          TRACK_KINDS.forEach((kind, index) => {
-            peer.slots[index].direction = session.tracks[kind]
-              ? "sendrecv"
-              : "recvonly";
-          });
+          if (peerAlive(peer)) setDirections(peer, session.tracks);
         }
         for (const track of Object.values(session.tracks))
           if (track) track.enabled = true;
@@ -1105,11 +1097,7 @@ export function createBrowserMediaBackend(
         for (const peer of session.peers.values()) {
           if (!peerAlive(peer)) continue;
           try {
-            await Promise.all(
-              TRACK_KINDS.map((kind, index) =>
-                peer.slots[index]?.sender.replaceTrack(previous[kind] ?? null),
-              ),
-            );
+            await replaceSenderTracks(peer, previous);
           } catch {
             failPeer(peer);
           }
@@ -1121,11 +1109,7 @@ export function createBrowserMediaBackend(
       }
     }).catch((error) => {
       op.status = "failed";
-      stopTracks(op.tracks);
-      op.tracks = {};
-      if (session.pending === op) session.pending = undefined;
-      if (op.opening) closeSession(session);
-      else updateIndicator(session);
+      releaseOperation(op);
       throw error instanceof CommandRejected ? error : failure();
     });
     return op.promise;
@@ -1198,11 +1182,9 @@ export function createBrowserMediaBackend(
     if (!peerAlive(peer)) return;
     const states = {} as MediaRemoteState;
     TRACK_KINDS.forEach((kind, index) => {
-      const direction = peer.slots[index]?.currentDirection;
-      const receiving = direction === "recvonly" || direction === "sendrecv";
       const track = peer.remote[kind];
       states[kind] =
-        !receiving || !track
+        !isReceiving(peer.slots[index]) || !track
           ? "Off"
           : track.readyState === "ended"
             ? "Interrupted"
@@ -1470,7 +1452,6 @@ export function createBrowserMediaBackend(
     session.indicator.append(audio);
     const peer: Peer = {
       id,
-      key: id,
       session,
       closed: false,
       serial: Promise.resolve(),
@@ -1487,7 +1468,7 @@ export function createBrowserMediaBackend(
       audio,
       playbackBlocked: false,
     };
-    session.peers.set(peer.key, peer);
+    session.peers.set(id, peer);
     deadline(peer);
     emit(session.runtime, {
       tag: "PeerStateChanged",
@@ -1501,27 +1482,22 @@ export function createBrowserMediaBackend(
           const iceTransportPolicy = options.iceTransportPolicy ?? "all";
           if (iceTransportPolicy === "relay" && iceServers.length === 0)
             throw failure();
-          let pc: RTCPeerConnection;
-          try {
-            pc = new win.RTCPeerConnection(
+          const connectionThrough = (servers: RTCIceServer[]) =>
+            new win.RTCPeerConnection(
               webIdl<RTCConfiguration>({
-                iceServers,
+                iceServers: servers,
                 iceTransportPolicy,
                 bundlePolicy: "max-bundle",
                 rtcpMuxPolicy: "require",
               }),
             );
+          let pc: RTCPeerConnection;
+          try {
+            pc = connectionThrough(iceServers);
           } catch (error) {
             if (iceTransportPolicy === "relay" || iceServers.length === 0)
               throw error;
-            pc = new win.RTCPeerConnection(
-              webIdl<RTCConfiguration>({
-                iceServers: [],
-                iceTransportPolicy,
-                bundlePolicy: "max-bundle",
-                rtcpMuxPolicy: "require",
-              }),
-            );
+            pc = connectionThrough([]);
           }
           peer.pc = pc;
           // Only the offerer creates slots. An answerer's addTransceiver() slots
@@ -1533,7 +1509,7 @@ export function createBrowserMediaBackend(
                 session.tracks[kind] ??
                   (kind === "microphone" ? "audio" : "video"),
                 webIdl<RTCRtpTransceiverInit>({
-                  direction: session.tracks[kind] ? "sendrecv" : "recvonly",
+                  direction: sendDirection(session.tracks[kind]),
                 }),
               ),
             );
@@ -1659,19 +1635,9 @@ export function createBrowserMediaBackend(
         // Serialize initial sender binding with local track commits. Even a
         // receive-only offer has slots, despite producing no incoming track event.
         if (offer) {
-          await Promise.all(
-            TRACK_KINDS.map((kind, index) =>
-              peer.slots[index].sender.replaceTrack(
-                peer.session.tracks[kind] ?? null,
-              ),
-            ),
-          );
+          await replaceSenderTracks(peer, peer.session.tracks);
           if (!peerAlive(peer)) return;
-          TRACK_KINDS.forEach((kind, index) => {
-            peer.slots[index].direction = peer.session.tracks[kind]
-              ? "sendrecv"
-              : "recvonly";
-          });
+          setDirections(peer, peer.session.tracks);
         }
         peer.remoteOfferSeen = true;
         for (const candidate of peer.candidates.splice(0)) {
@@ -1936,12 +1902,10 @@ export function createBrowserMediaBackend(
         geometry.clip.width,
         geometry.clip.height,
       ].every(Number.isFinite) &&
-      Number.isInteger(geometry.width) &&
-      Number.isInteger(geometry.height) &&
+      isU32(geometry.width) &&
+      isU32(geometry.height) &&
       geometry.width > 0 &&
       geometry.height > 0 &&
-      geometry.width <= 4294967295 &&
-      geometry.height <= 4294967295 &&
       geometry.scale > 0 &&
       Math.round(geometry.deviceScale * 1_000_000) > 0 &&
       geometry.deviceScale <= 1000 &&
@@ -2124,8 +2088,7 @@ export function createBrowserMediaBackend(
     if (surface.source.tag === "Local") return session.tracks[kind];
     const peer = session.peers.get(surface.source.value.participantId);
     if (!peer || !peerAlive(peer)) return undefined;
-    const direction = peer.slots[kind === "camera" ? 1 : 2]?.currentDirection;
-    return direction === "recvonly" || direction === "sendrecv"
+    return isReceiving(peer.slots[TRACK_KINDS.indexOf(kind)])
       ? peer.remote[kind]
       : undefined;
   }
@@ -2149,9 +2112,9 @@ export function createBrowserMediaBackend(
     entries.sort(
       (a, b) =>
         a.surface.depth - b.surface.depth ||
-        (a.session.key < b.session.key
+        (a.session.id < b.session.id
           ? -1
-          : a.session.key > b.session.key
+          : a.session.id > b.session.id
             ? 1
             : 0) ||
         a.surface.surfaceId - b.surface.surfaceId,
@@ -2198,7 +2161,7 @@ export function createBrowserMediaBackend(
       // A picture whose track is unchanged keeps its <video>: a fresh element
       // shows nothing until its first decoded frame, which blanks a picture on
       // every layout a scrolling product submits.
-      const key = `${surface.placement}:${session.key}:${surface.surfaceId}`;
+      const key = `${surface.placement}:${session.id}:${surface.surfaceId}`;
       let plane = attachment.planes.get(key);
       if (
         !plane ||
@@ -2261,18 +2224,12 @@ export function createBrowserMediaBackend(
     const seen = new Set<number>();
     for (const surface of surfaces) {
       if (
-        !Number.isInteger(surface.surfaceId) ||
-        surface.surfaceId < 0 ||
-        surface.surfaceId > 4294967295 ||
+        !isU32(surface.surfaceId) ||
         seen.has(surface.surfaceId) ||
         !rectValid(surface.rect) ||
         !rectValid(surface.clip) ||
-        !Number.isInteger(surface.cornerRadius) ||
-        surface.cornerRadius < 0 ||
-        surface.cornerRadius > 4294967295 ||
-        !Number.isInteger(surface.depth) ||
-        surface.depth < -2147483648 ||
-        surface.depth > 2147483647
+        !isU32(surface.cornerRadius) ||
+        !isI32(surface.depth)
       )
         throw failure("InvalidSurface");
       seen.add(surface.surfaceId);
@@ -2317,7 +2274,7 @@ export function createBrowserMediaBackend(
 
   async function command(
     rt: Runtime,
-    command: MediaBackendCommand,
+    command: Exclude<MediaBackendCommand, { tag: "CloseRuntime" }>,
   ): Promise<MediaBackendResponse> {
     switch (command.tag) {
       case "RequestConsent":
@@ -2423,9 +2380,6 @@ export function createBrowserMediaBackend(
         );
         return { tag: "Done" };
       }
-      case "CloseRuntime":
-        closeRuntime(rt);
-        return { tag: "Done" };
     }
   }
   function revokePermission(
@@ -2516,8 +2470,7 @@ export function createBrowserMediaBackend(
     async mediaBackendCommand(product, runtimeId, request) {
       authorize(product);
       if (request.tag === "CloseRuntime") {
-        const rt = runtimes.get(runtimeId) ?? runtime(runtimeId);
-        closeRuntime(rt);
+        closeRuntime(runtimes.get(runtimeId) ?? runtime(runtimeId));
         return { tag: "Done" };
       }
       try {

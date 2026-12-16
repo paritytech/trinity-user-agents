@@ -4,6 +4,12 @@ import WebRTC
 import TrUAPIHost
 import StructuredConcurrency
 
+extension RTCMediaConstraints {
+    static var unconstrained: RTCMediaConstraints {
+        RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
+    }
+}
+
 /// Only this trusted adapter sees descriptions/candidates. The existing low-level
 /// wrapper supplies serialized peer operations; no Chat signaling is involved.
 actor NativeMediaPeer {
@@ -162,10 +168,7 @@ private extension NativeMediaPeer {
         guard await wrapper.currentSignalingState() == .stable else { needsNegotiation = true; return }
         needsNegotiation = false; makingOffer = true
         defer { makingOffer = false }
-        let description = try await wrapper.offer(for: RTCMediaConstraints(
-            mandatoryConstraints: nil,
-            optionalConstraints: nil
-        ))
+        let description = try await wrapper.offer(for: .unconstrained)
         guard !closed else { throw NativeMediaFailure.cancelled }
         try await publishLocalDescription(description, kind: .offer)
     }
@@ -198,10 +201,7 @@ private extension NativeMediaPeer {
             try await wrapper.addRemoteCandidate(candidate)
         }
         if offer {
-            let answer = try await wrapper.answer(for: RTCMediaConstraints(
-                mandatoryConstraints: nil,
-                optionalConstraints: nil
-            ))
+            let answer = try await wrapper.answer(for: .unconstrained)
             guard !closed else { throw NativeMediaFailure.cancelled }
             try await publishLocalDescription(answer, kind: .answer)
         }

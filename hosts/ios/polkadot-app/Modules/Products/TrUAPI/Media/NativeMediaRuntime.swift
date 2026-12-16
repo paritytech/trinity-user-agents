@@ -172,13 +172,9 @@ final class NativeMediaRuntime {
         case let .createPeer(sessionId, participantId, offerer):
             return try await queueCreatePeer(sessionId: sessionId, participantId: participantId, offerer: offerer)
         case let .applyDescription(sessionId, participantId, description):
-            try requireSession(sessionId)
-            guard let peer = peers[participantId] else { throw NativeMediaFailure.domain(.invalidState) }
-            try await peer.apply(description); return .done
+            try await requirePeer(participantId, in: sessionId).apply(description); return .done
         case let .addIceCandidate(sessionId, participantId, candidate):
-            try requireSession(sessionId)
-            guard let peer = peers[participantId] else { throw NativeMediaFailure.domain(.invalidState) }
-            try await peer.add(candidate); return .done
+            try await requirePeer(participantId, in: sessionId).add(candidate); return .done
         case let .removePeer(sessionId, participantId):
             if self.sessionId == sessionId { await removePeer(participantId) }
             return .done

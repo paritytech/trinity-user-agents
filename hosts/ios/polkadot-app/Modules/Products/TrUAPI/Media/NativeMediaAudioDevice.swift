@@ -143,7 +143,6 @@ final class NativeMediaAudioDevice: NSObject, RTCAudioDevice, @unchecked Sendabl
             return true
         }
         let session = AVAudioSession.sharedInstance()
-        let records = microphone
         do {
             if microphone, AVAudioApplication.shared.recordPermission != .granted {
                 throw NativeMediaFailure.denied
@@ -157,7 +156,7 @@ final class NativeMediaAudioDevice: NSObject, RTCAudioDevice, @unchecked Sendabl
                 componentFlagsMask: 0
             ))
             unit = audioUnit
-            audioUnit.isInputEnabled = records
+            audioUnit.isInputEnabled = microphone
             audioUnit.isOutputEnabled = true
             audioUnit.maximumFramesToRender = 4_096
             guard let format = AVAudioFormat(
@@ -182,7 +181,7 @@ final class NativeMediaAudioDevice: NSObject, RTCAudioDevice, @unchecked Sendabl
                 }
                 return status
             }
-            if records {
+            if microphone {
                 try audioUnit.outputBusses[1].setFormat(format)
                 let render = audioUnit.renderBlock
                 let deliver = delegate.deliverRecordedData

@@ -36,6 +36,11 @@ import type {
 } from "../worker-protocol.js";
 import { bytesToHex } from "@parity/truapi/scale";
 import { startRawSubscription } from "../generated/worker-callbacks.js";
+import {
+  MEDIA_BACKEND_FAILURE,
+  MEDIA_EVENT_OVERFLOW,
+  redactedMediaReason,
+} from "../adapter-support.js";
 import { errorMessage, toError } from "../error.js";
 
 export type WebWorkerHostConfig = Omit<
@@ -571,7 +576,7 @@ function handleCallbackRequest(
             error:
               msg.name === "mediaBackendCapabilities" ||
               msg.name === "mediaBackendCommand"
-                ? "media backend failure"
+                ? MEDIA_BACKEND_FAILURE
                 : errorMessage(err),
           } satisfies MainToWorker);
         } catch {
@@ -606,7 +611,7 @@ function handleSubscriptionStart(
       try {
         dispose();
       } catch (error) {
-        throw privateMedia ? new Error("media backend failure") : error;
+        throw privateMedia ? new Error(MEDIA_BACKEND_FAILURE) : error;
       }
     }
   };
@@ -615,10 +620,7 @@ function handleSubscriptionStart(
     state.worker.postMessage({
       kind: "subscriptionError",
       subId: msg.subId,
-      error:
-        privateMedia && error.reason !== "media event overflow"
-          ? "media backend failure"
-          : error.reason,
+      error: privateMedia ? redactedMediaReason(error.reason) : error.reason,
     } satisfies MainToWorker);
     if (privateMedia) {
       try {
@@ -631,7 +633,7 @@ function handleSubscriptionStart(
   const sendItem = (value?: unknown): void => {
     if (state.disposed || closed) return;
     if (privateMedia && outstanding >= 128) {
-      sendError({ reason: "media event overflow" });
+      sendError({ reason: MEDIA_EVENT_OVERFLOW });
       return;
     }
     if (privateMedia) outstanding++;
@@ -659,7 +661,7 @@ function handleSubscriptionStart(
     if (closed && typeof dispose === "function") dispose();
   } catch (err) {
     sendError({
-      reason: privateMedia ? "media backend failure" : errorMessage(err),
+      reason: privateMedia ? MEDIA_BACKEND_FAILURE : errorMessage(err),
     });
     try {
       close();

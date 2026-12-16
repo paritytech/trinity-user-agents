@@ -89,7 +89,10 @@ struct WebRTCConfigFactoryTests {
         #expect(configuration.iceServers.isEmpty)
     }
 
-    @Test("TURN servers supplement rather than replace direct ICE", arguments: [[], ["turn:relay.example:3478"]])
+    @Test(
+        "TURN servers supplement rather than replace direct ICE",
+        arguments: [[], ["turn:relay.example:3478"], ["stun:relay.example:3478", "turn:relay.example:3478"]]
+    )
     func availableCredentials(servers: [String]) async throws {
         let credentials = TURNCredentials(servers: servers, username: "test", password: "test", ttl: 60)
         let factory = WebRTCConfigFactory(

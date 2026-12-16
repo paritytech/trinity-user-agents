@@ -8,7 +8,10 @@ use crate::{
 		ACCOUNT_SIGNING_CONTEXT, AuthenticatedMediaMessage, UnsignedAdvertisement,
 		VerifiedAdvertisement,
 	},
-	platform::{MediaBackendCapabilities, MediaBackendEvent, MediaIceCandidate},
+	platform::{
+		MediaBackendCapabilities, MediaBackendEvent, MediaBackendPeerState, MediaDescription,
+		MediaDescriptionKind, MediaIceCandidate,
+	},
 	runtime::{
 		HostRole, PairingHost, RemoteAccountHolder,
 		media_signaling::tests::{Endpoint, Wallet},
@@ -83,6 +86,36 @@ impl MediaPlatform for Backend {
 			},
 			_ => MediaBackendResponse::Done,
 		})
+	}
+}
+
+/// [`Backend`], except that no capture starts.
+struct FailsToCommit;
+#[async_trait::async_trait]
+impl MediaPlatform for FailsToCommit {
+	async fn media_backend_capabilities(
+		&self,
+		product: &ProductContext,
+	) -> std::result::Result<MediaBackendCapabilities, v::GenericError> {
+		Backend.media_backend_capabilities(product).await
+	}
+	fn media_backend_events(
+		&self,
+		product: &ProductContext,
+		runtime_id: u64,
+	) -> BoxStream<'static, std::result::Result<MediaBackendEvent, v::GenericError>> {
+		Backend.media_backend_events(product, runtime_id)
+	}
+	async fn media_backend_command(
+		&self,
+		product: &ProductContext,
+		runtime_id: u64,
+		command: MediaBackendCommand,
+	) -> std::result::Result<MediaBackendResponse, v::GenericError> {
+		if matches!(command, MediaBackendCommand::CommitOperation { .. }) {
+			return Err(v::GenericError { reason: "no capture".into() });
+		}
+		Backend.media_backend_command(product, runtime_id, command).await
 	}
 }
 
@@ -617,7 +650,15 @@ fn surfaces_accept_admitted_participants_before_their_peer_starts() {
 fn host_over(
 	endpoint: &Endpoint,
 ) -> (ProductRuntimeHost<RemoteAccountHolder>, PermissionAuthorizationRequest) {
-	let (host, _) = host_on_services(endpoint.services.clone(), Arc::new(Backend), PRODUCT);
+	host_over_on(endpoint, Arc::new(Backend))
+}
+
+/// Like [`host_over`], with calls that run on `backend`.
+fn host_over_on(
+	endpoint: &Endpoint,
+	backend: Arc<dyn MediaPlatform>,
+) -> (ProductRuntimeHost<RemoteAccountHolder>, PermissionAuthorizationRequest) {
+	let (host, _) = host_on_services(endpoint.services.clone(), backend, PRODUCT);
 	let identity = endpoint.identity();
 	let request = PermissionAuthorizationRequest::Calling {
 		network: identity.network,
@@ -664,16 +705,16 @@ fn only_an_explicit_request_asks_the_wallet_for_capacity() {
 	host.connection.close_media();
 }
 
-/// An invitation lapses long before a wallet could answer.
-#[test]
-fn answering_without_capacity_fails_at_once_and_asks_for_none() {
-	let endpoint = futures::executor::block_on(Endpoint::published(
-		1,
-		Wallet::NeverAnswers,
-		&Default::default(),
-	));
-	let (host, _) = host_over(&endpoint);
-	let mut subscription = subscribe(&host);
+/// The offer of a call that another account places to `endpoint`, whose calls
+/// `host` runs.
+fn hear_ringing(
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
+	endpoint: &Endpoint,
+	subscription: &mut Subscription<
+		wire::HostMediaSessionSubscribeItem,
+		CallError<wire::HostMediaSessionSubscribeError>,
+	>,
+) -> v::MediaIncomingId {
 	let local = endpoint.signaling.advertisement().unwrap();
 	let remote = advertisement(2, 21);
 	let now = current_unix_secs();
@@ -710,16 +751,24 @@ fn answering_without_capacity_fails_at_once_and_asks_for_none() {
 				.unwrap();
 		}
 	}
-	let incoming_id = loop {
+	loop {
 		if let v::MediaEvent::IncomingOffered { offer, .. } =
-			event(next_within(&mut subscription, Duration::from_secs(2)))
+			event(next_within(subscription, Duration::from_secs(2)))
 		{
 			break offer.incoming_id;
 		}
-	};
+	}
+}
 
-	let started = Instant::now();
-	let answered = futures::executor::block_on(host.respond_incoming(
+/// Answers `incoming_id` in a new session that captures nothing.
+fn answer(
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
+	incoming_id: v::MediaIncomingId,
+) -> std::result::Result<
+	wire::HostMediaRespondIncomingResponse,
+	CallError<wire::HostMediaRespondIncomingError>,
+> {
+	futures::executor::block_on(host.respond_incoming(
 		&CallContext::default(),
 		wire::HostMediaRespondIncomingRequest::V1(v::HostMediaRespondIncomingRequest {
 			incoming_id,
@@ -728,7 +777,23 @@ fn answering_without_capacity_fails_at_once_and_asks_for_none() {
 				tracks: state::off_tracks(),
 			},
 		}),
+	))
+}
+
+/// An invitation lapses long before a wallet could answer.
+#[test]
+fn answering_without_capacity_fails_at_once_and_asks_for_none() {
+	let endpoint = futures::executor::block_on(Endpoint::published(
+		1,
+		Wallet::NeverAnswers,
+		&Default::default(),
 	));
+	let (host, _) = host_over(&endpoint);
+	let mut subscription = subscribe(&host);
+	let incoming_id = hear_ringing(&host, &endpoint, &mut subscription);
+
+	let started = Instant::now();
+	let answered = answer(&host, incoming_id);
 
 	assert!(
 		matches!(
@@ -741,6 +806,36 @@ fn answering_without_capacity_fails_at_once_and_asks_for_none() {
 	);
 	assert!(started.elapsed() < Duration::from_secs(2));
 	assert_eq!(*endpoint.registrations.lock().unwrap(), 0);
+	host.connection.close_media();
+}
+
+/// Eight workers are all a runtime has, so one kept by each failed answer
+/// would leave the product unable to call.
+#[test]
+fn an_answer_that_fails_to_commit_frees_its_signal_worker() {
+	let endpoint = futures::executor::block_on(Endpoint::published(
+		1,
+		Wallet::SignsPackets,
+		&Default::default(),
+	));
+	let (host, _) = host_over_on(&endpoint, Arc::new(FailsToCommit));
+	let mut subscription = subscribe(&host);
+	let incoming_id = hear_ringing(&host, &endpoint, &mut subscription);
+
+	let answered = answer(&host, incoming_id);
+
+	assert!(
+		matches!(
+			&answered,
+			Ok(wire::HostMediaRespondIncomingResponse::V1(v::MediaIncomingResponse::Accepted {
+				session,
+				..
+			})) if session.outcome == Some(v::MediaCallOutcome::HostFailed)
+		),
+		"{answered:?}"
+	);
+	let service = host.connection.media.get().unwrap();
+	wait_until(|| service.lock().signal_workers == 0, "the signal worker is free again");
 	host.connection.close_media();
 }
 
@@ -948,6 +1043,48 @@ impl PlacedCall {
 		self.callee_hears(|action| matches!(action, GroupAction::StartPeer { .. }).then_some(()));
 	}
 
+	/// Answers the call and lets its media flow.
+	fn connect(&mut self) {
+		self.answer();
+		let (session_id, participant_id) = self.ids();
+		let service = self.host.connection.media.get().unwrap();
+		service.backend_event(MediaBackendEvent::PeerStateChanged {
+			session_id,
+			participant_id,
+			state: MediaBackendPeerState::Connected,
+		});
+	}
+
+	/// The host has a new offer for the peer, as for a camera turned on.
+	fn renegotiate(&self) {
+		self.describe(MediaDescriptionKind::Offer);
+	}
+
+	/// The host has a description for the peer.
+	fn describe(&self, kind: MediaDescriptionKind) {
+		let (session_id, participant_id) = self.ids();
+		let description = MediaDescription { kind, sdp: "v=0".into() };
+		let service = self.host.connection.media.get().unwrap();
+		service.backend_event(MediaBackendEvent::Description {
+			session_id,
+			participant_id,
+			description,
+		});
+	}
+
+	/// Has the store refuse what the caller sends, by using up its slots with
+	/// copies of its advertisement, the first statement there.
+	fn fill_store(&self) {
+		let mut store = self.store.lock().unwrap();
+		let advertisement = store[0].clone();
+		store.extend(std::iter::repeat_n(advertisement, 50));
+	}
+
+	fn ids(&self) -> (v::MediaSessionId, v::MediaParticipantId) {
+		let session = self.session();
+		(session.session_id, session.participants[0].participant_id)
+	}
+
 	fn session(&self) -> v::MediaSessionSnapshot {
 		self.host
 			.connection
@@ -981,27 +1118,96 @@ fn closing_the_product_stops_the_callee_ringing() {
 /// wallet renews the certificate. The media already flowing does not need it.
 #[test]
 fn a_running_call_outlives_an_expired_certificate() {
-	use crate::platform::{MediaBackendPeerState, MediaDescription, MediaDescriptionKind};
+	let mut call = PlacedCall::ringing();
+	call.connect();
+	let service = call.host.connection.media.get().unwrap().clone();
+
+	call.caller.age(600);
+	call.renegotiate();
+	wait_until(|| service.lock().signal_workers == 0, "the description is not sent");
+
+	assert_eq!(call.session().state, v::MediaSessionState::Connected);
+	call.host.connection.close_media();
+}
+
+/// Media does not flow through the Statement Store.
+#[test]
+fn a_running_call_outlives_the_statement_store() {
+	let mut call = PlacedCall::ringing();
+	call.connect();
+	let service = call.host.connection.media.get().unwrap().clone();
+	futures::executor::block_on(call.caller.run());
+
+	call.caller.lose_transport();
+	call.renegotiate();
+	wait_until(|| service.lock().signal_workers == 0, "the description is not sent");
+
+	assert_eq!(call.session().state, v::MediaSessionState::Connected);
+	call.host.connection.close_media();
+}
+
+/// The side that made the first offer takes no offer of its peer until it has
+/// the lost answer.
+#[test]
+fn a_new_track_gets_through_after_a_running_call_lost_an_answer_and_an_offer() {
+	let mut call = PlacedCall::ringing();
+	call.connect();
+	let service = call.host.connection.media.get().unwrap().clone();
+	futures::executor::block_on(call.caller.run());
+	let kept = call.store.lock().unwrap().clone();
+
+	call.fill_store();
+	call.describe(MediaDescriptionKind::Answer);
+	wait_until(|| service.lock().signal_workers == 0, "the store refuses the answer");
+	call.describe(MediaDescriptionKind::Offer);
+	wait_until(|| service.lock().signal_workers == 0, "the offer is not sent either");
+	*call.store.lock().unwrap() = kept;
+
+	let mut heard = Vec::new();
+	let several_pauses = Instant::now() + Duration::from_secs(10);
+	while heard.len() < 2 && Instant::now() < several_pauses {
+		for message in call.callee.receive(&call.store) {
+			for action in call.callee_group.receive(message, current_unix_secs()) {
+				if let GroupAction::Description { description, .. } = action {
+					heard.push(description.kind);
+				}
+			}
+		}
+		std::thread::sleep(Duration::from_millis(5));
+	}
+	assert_eq!(heard, [MediaDescriptionKind::Answer, MediaDescriptionKind::Offer]);
+	call.host.connection.close_media();
+}
+
+#[test]
+fn a_call_that_never_connected_ends_at_its_deadline_when_its_offer_is_lost() {
 	let mut call = PlacedCall::ringing();
 	call.answer();
 	let service = call.host.connection.media.get().unwrap().clone();
-	let session = call.session();
-	let (session_id, participant_id) = (session.session_id, session.participants[0].participant_id);
-	service.backend_event(MediaBackendEvent::PeerStateChanged {
-		session_id,
-		participant_id,
-		state: MediaBackendPeerState::Connected,
-	});
+	futures::executor::block_on(call.caller.run());
 
-	call.caller.age(600);
-	service.backend_event(MediaBackendEvent::Description {
-		session_id,
-		participant_id,
-		description: MediaDescription { kind: MediaDescriptionKind::Offer, sdp: "v=0".into() },
-	});
-	wait_until(|| service.lock().signal_workers == 0, "the description is given up");
+	call.fill_store();
+	call.renegotiate();
+	wait_until(|| service.lock().signal_workers == 0, "the store refuses the offer");
+	let waiting = call.session();
+	for session in service.lock().sessions.values_mut() {
+		for participant in session.participants.values_mut() {
+			assert!(participant.deadline.is_some());
+			participant.deadline = Some(Instant::now());
+		}
+	}
+	service.maintenance();
 
-	assert_eq!(call.session().state, v::MediaSessionState::Connected);
+	let states = |session: &v::MediaSessionSnapshot| {
+		(session.participants[0].state, session.participants[0].outcome)
+	};
+	assert_eq!(
+		(states(&waiting), states(&call.session())),
+		(
+			(v::MediaParticipantState::Connecting, None),
+			(v::MediaParticipantState::Left, Some(v::MediaCallOutcome::ConnectivityLost)),
+		)
+	);
 	call.host.connection.close_media();
 }
 

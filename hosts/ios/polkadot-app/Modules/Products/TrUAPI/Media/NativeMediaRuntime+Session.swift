@@ -43,7 +43,7 @@ extension NativeMediaRuntime {
         guard let connection = try makeNativeMediaPeerConnection(configuration: configuration, create: {
             factory.peerConnection(
                 with: $0,
-                constraints: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil),
+                constraints: .unconstrained,
                 delegate: nil
             )
         }) else { throw NativeMediaFailure.domain(.deviceUnavailable) }
@@ -102,6 +102,12 @@ extension NativeMediaRuntime {
         guard !closed, sessionId == id else { throw NativeMediaFailure.domain(.invalidState) }
     }
 
+    func requirePeer(_ participantId: Data, in sessionId: Data) throws -> NativeMediaPeer {
+        try requireSession(sessionId)
+        guard let peer = peers[participantId] else { throw NativeMediaFailure.domain(.invalidState) }
+        return peer
+    }
+
     func consent(operationId: Data, request: MediaConsentRequest) async throws -> MediaBackendResponse {
         guard !cancelled.contains(operationId), promptOperation == nil else { throw NativeMediaFailure.cancelled }
         if pending[operationId] == nil { pending[operationId] = Pending() }
@@ -109,8 +115,8 @@ extension NativeMediaRuntime {
         defer { if promptOperation == operationId { promptOperation = nil } }
         let granted: Bool =
             switch request {
-            case let .calling(network, account):
-                try await presentation.confirmCalling(network: network, account: account)
+            case .calling:
+                try await presentation.confirmCalling()
             case .microphone:
                 try await presentation.confirm(
                     title: String(localized: .Products.mediaPromptMicrophoneTitle),
@@ -169,7 +175,7 @@ extension NativeMediaRuntime {
     func prepare(operation: Pending, operationId: Data, tracks: MediaLocalTracks) async throws {
         try check(operation, operationId)
         let prepared = NativeMediaCapture(intent: tracks, audio: audioDevice)
-        operation.capture = prepared; pending[operationId] = operation
+        operation.capture = prepared
         try presentation.show(pending: true, state: capture?.state(interrupted: audioInterrupted))
         do {
             if tracks.microphone {
@@ -189,7 +195,6 @@ extension NativeMediaRuntime {
             operation.preparing = false
         } catch {
             prepared.stop(except: capture)
-            pending.removeValue(forKey: operationId)
             if let capture {
                 try? presentation.show(pending: false, state: capture.state(interrupted: audioInterrupted))
             }
@@ -201,10 +206,7 @@ extension NativeMediaRuntime {
         try await requireCaptureAccess(for: .audio, operation: operation, operationId: operationId)
         if let existing = capture?.microphone { return existing }
 
-        let source = factory.audioSource(with: RTCMediaConstraints(
-            mandatoryConstraints: nil,
-            optionalConstraints: nil
-        ))
+        let source = factory.audioSource(with: .unconstrained)
         let track = factory.audioTrack(with: source, trackId: UUID().uuidString)
         track.isEnabled = false
         return track
@@ -305,7 +307,7 @@ extension NativeMediaRuntime {
         configuration.sdpSemantics = .unifiedPlan
         audioHold = factory.peerConnection(
             with: configuration,
-            constraints: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil),
+            constraints: .unconstrained,
             delegate: nil
         )
         guard audioHold != nil else { throw NativeMediaFailure.domain(.deviceUnavailable) }
@@ -377,10 +379,14 @@ extension NativeMediaRuntime {
         if capture == nil, sessionId == nil || operation?.sessionId == sessionId {
             presentation.close(); sessionId = nil
             audioDevice.stop()
-            audioHold?.close(); audioHold = nil
-            CallAudioSessionManager.shared.releaseMedia(owner: owner)
-            if Self.captureOwner == owner { Self.captureOwner = nil }
+            releaseCapture()
         }
+    }
+
+    func releaseCapture() {
+        audioHold?.close(); audioHold = nil
+        CallAudioSessionManager.shared.releaseMedia(owner: owner)
+        if Self.captureOwner == owner { Self.captureOwner = nil }
     }
 
     func picture(_ source: MediaPictureSource) throws -> RTCVideoTrack? {
@@ -437,22 +443,23 @@ extension NativeMediaRuntime {
         observation = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self, !self.closed, sessionId != nil else { return }
-                if capture?.microphone != nil, AVCaptureDevice.authorizationStatus(for: .audio) != .authorized {
-                    emit(.permissionRevoked(
-                        permission: .microphone,
-                        source: .operatingSystem
-                    )); await closeSession(); return
-                }
-                if capture?.camera != nil, AVCaptureDevice.authorizationStatus(for: .video) != .authorized {
-                    emit(.permissionRevoked(
-                        permission: .camera,
-                        source: .operatingSystem
-                    )); await closeSession(); return
+                if let permission = permissionRevokedBySystem {
+                    emit(.permissionRevoked(permission: permission, source: .operatingSystem))
+                    await closeSession()
+                    return
                 }
                 publishLocal()
                 do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
             }
         }
+    }
+
+    var permissionRevokedBySystem: MediaRevokedPermission? {
+        if capture?.microphone != nil, AVCaptureDevice.authorizationStatus(for: .audio) != .authorized {
+            return .microphone
+        }
+        if capture?.camera != nil, AVCaptureDevice.authorizationStatus(for: .video) != .authorized { return .camera }
+        return nil
     }
 
     func publishLocal() {
@@ -479,9 +486,7 @@ extension NativeMediaRuntime {
         surfaces.removeAll(); remotePictures.removeAll(); compositor.resetSession()
         presentation.close()
         observation?.cancel(); observation = nil; lastState = nil
-        audioHold?.close(); audioHold = nil
-        CallAudioSessionManager.shared.releaseMedia(owner: owner)
-        if Self.captureOwner == owner { Self.captureOwner = nil }
+        releaseCapture()
         return peers
     }
 

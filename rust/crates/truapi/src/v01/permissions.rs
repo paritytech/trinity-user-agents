@@ -116,7 +116,15 @@ pub enum RemotePermission {
 	/// answering a call never asks for more, so a product that receives calls
 	/// requests this again whenever it starts.
 	///
-	/// Such a host keeps one product at a time reachable for incoming calls.
+	/// Such a host keeps one product at a time reachable for incoming calls. It
+	/// renews its endpoint through the signing host every five minutes. While
+	/// the signing host has not answered for ten minutes, the product places
+	/// and receives no call. A running call keeps its media, and a camera or
+	/// screen share turned on meanwhile reaches the peer once the signing host
+	/// answers again. The same holds on every host while it cannot reach the
+	/// Statement Store. A store that can be reached but refuses the product's
+	/// messages for over a minute can keep such a track from the peer for the
+	/// rest of the call.
 	#[display("media calling")]
 	Calling,
 }

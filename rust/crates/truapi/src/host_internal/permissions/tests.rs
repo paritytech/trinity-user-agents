@@ -2543,13 +2543,11 @@ impl CoreStorage for DeferredCasStorage<'_> {
 async fn persist_calling_decision<P: Permissions + ?Sized>(
 	service: &PermissionsService<'_, MemStorage, P>,
 	snapshot: PermissionAuthorizationSnapshot,
-	status: PermissionAuthorizationStatus,
+	decision: PermissionDecision,
 ) -> Result<PermissionAuthorizationStatus, GenericError> {
-	if service.set_authorization_status_if_unchanged(&snapshot, status).await? {
-		Ok(status)
-	} else {
-		Ok(PermissionAuthorizationStatus::NotDetermined)
-	}
+	service
+		.record_permission_decision_if_unchanged(&snapshot, decision, false)
+		.await
 }
 
 #[test]

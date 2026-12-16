@@ -33,6 +33,12 @@ data class NativeMediaPermissionStatus(
     val runtimeGeneration: Long,
 )
 
+internal fun HostDevicePermissionRequest.mediaManifestPermission(): String? = when (this) {
+    HostDevicePermissionRequest.CAMERA -> Manifest.permission.CAMERA
+    HostDevicePermissionRequest.MICROPHONE -> Manifest.permission.RECORD_AUDIO
+    else -> null
+}
+
 /** Trusted settings for the same process runtime and physical policy slots as live products. */
 @Singleton
 class NativeMediaPermissions @Inject constructor(
@@ -90,12 +96,8 @@ class NativeMediaPermissions @Inject constructor(
     private suspend fun askUser(product: ProductId, request: PermissionAuthorizationRequest): Boolean = when (request) {
         is PermissionAuthorizationRequest.Calling ->
             confirmationLauncher.awaitDecision(TrUAPIConfirmation.Calling(product))
-        is PermissionAuthorizationRequest.Device -> consent.device(product.value,
-            when (request.v1) {
-                HostDevicePermissionRequest.CAMERA -> Manifest.permission.CAMERA
-                HostDevicePermissionRequest.MICROPHONE -> Manifest.permission.RECORD_AUDIO
-                else -> error("Not a Media device permission")
-            })
+        is PermissionAuthorizationRequest.Device ->
+            consent.device(product.value, requireNotNull(request.v1.mediaManifestPermission()))
         else -> error("Not a Media permission")
     }
 

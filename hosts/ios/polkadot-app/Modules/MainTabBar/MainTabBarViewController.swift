@@ -189,7 +189,10 @@ final class MainTabBarViewController: UIViewController {
 
 private extension MainTabBarViewController {
     func installStatusBar() {
-        additionalSafeAreaInsets.top = ChainConnectionStatusBarView.preferredHeight
+        reserveTopSpace()
+        registerForTraitChanges([MediaCallBarHeightTrait.self]) { (controller: MainTabBarViewController, _) in
+            controller.reserveTopSpace()
+        }
 
         view.addSubview(statusStripContainer)
         statusStripContainer.snp.makeConstraints { make in
@@ -224,6 +227,11 @@ private extension MainTabBarViewController {
         }
 
         statusBarHost.didMove(toParent: self)
+    }
+
+    func reserveTopSpace() {
+        additionalSafeAreaInsets.top = ChainConnectionStatusBarView.preferredHeight
+            + traitCollection.mediaCallBarHeight
     }
 
     static var statusTitleCenterInset: CGFloat {

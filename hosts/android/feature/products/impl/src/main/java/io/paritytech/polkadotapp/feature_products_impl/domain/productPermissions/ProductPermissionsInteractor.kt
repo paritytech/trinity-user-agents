@@ -13,6 +13,8 @@ import kotlinx.coroutines.flow.map
 import uniffi.truapi.ProductId
 import javax.inject.Inject
 
+private val MEDIA_CAPABILITIES = setOf(DeviceCapabilityType.Camera, DeviceCapabilityType.Microphone)
+
 class ProductPermissionsInteractor @Inject constructor(
     private val productRepository: ProductRepository,
     private val permissionRepository: ProductPermissionRepository,
@@ -24,12 +26,7 @@ class ProductPermissionsInteractor @Inject constructor(
 
     fun observePermissions(productId: ProductId): Flow<List<ProductPermissionStatus>> {
         return permissionRepository.observeAllByProduct(productId).map { permissions ->
-            permissions.filterNot {
-                when ((it.permission as? ProductPermission.DeviceCapability)?.capability) {
-                    DeviceCapabilityType.Camera, DeviceCapabilityType.Microphone -> true
-                    else -> false
-                }
-            }
+            permissions.filterNot { (it.permission as? ProductPermission.DeviceCapability)?.capability in MEDIA_CAPABILITIES }
         }
     }
 

@@ -50,7 +50,7 @@ final class NativeMediaCompositor: NSObject {
               visibleInHierarchy(product), product.transform.isIdentity,
               product.bounds.width > 0, product.bounds.height > 0,
               product.scrollView.zoomScale.isFinite, product.scrollView.zoomScale > 0 else {
-            if viewport != nil { clear(); viewport = nil; revision += 1; onViewport?(nil) }
+            loseViewport()
             return
         }
         let frame = product.convert(product.bounds, to: parent)
@@ -60,7 +60,7 @@ final class NativeMediaCompositor: NSObject {
         guard width.isFinite, height.isFinite, scale.isFinite,
               width >= 1, height >= 1, scale >= 1,
               width <= CGFloat(UInt32.max), height <= CGFloat(UInt32.max), scale <= CGFloat(UInt32.max) else {
-            if viewport != nil { clear(); viewport = nil; revision += 1; onViewport?(nil) }
+            loseViewport()
             return
         }
         guard viewport == nil || frame != lastFrame || window !== lastWindow || zoom != lastZoom
@@ -76,6 +76,11 @@ final class NativeMediaCompositor: NSObject {
             deviceScaleDenominator: 1_000
         )
         onViewport?(viewport)
+    }
+
+    private func loseViewport() {
+        guard viewport != nil else { return }
+        clear(); viewport = nil; revision += 1; onViewport?(nil)
     }
 
     private func visibleInHierarchy(_ view: UIView) -> Bool {
@@ -191,7 +196,6 @@ final class NativeMediaCompositor: NSObject {
             } else if let renderer {
                 source?.add(renderer)
             }
-            container.tag = surface.placement == .belowProduct ? 0 : 1
             replacement.append(Picture(surface: surface, view: container, renderer: renderer, track: source))
         }
         // Layers are siblings of WKWebView, never children of its snapshot tree.
@@ -200,7 +204,7 @@ final class NativeMediaCompositor: NSObject {
             picture.view.removeFromSuperview()
         }
         for picture in replacement {
-            (picture.view.tag == 0 ? below : above).addSubview(picture.view)
+            (picture.surface.placement == .belowProduct ? below : above).addSubview(picture.view)
         }
         pictures = replacement; self.layoutRevision = layoutRevision
     }

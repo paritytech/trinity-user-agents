@@ -677,7 +677,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 	) -> Result<PermissionAuthorizationStatus, GenericError>
 	where
 		P: UserConfirmation,
-		F: FnOnce(PermissionAuthorizationSnapshot, PermissionAuthorizationStatus) -> Fut,
+		F: FnOnce(PermissionAuthorizationSnapshot, PermissionDecision) -> Fut,
 		Fut: core::future::Future<Output = Result<PermissionAuthorizationStatus, GenericError>>,
 	{
 		let _guard = self.temporary_permissions.authorization.lock().await;
@@ -698,12 +698,9 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 			Ok(confirmed) => confirmed,
 			Err(_) => return Ok(PermissionAuthorizationStatus::NotDetermined),
 		};
-		let status = if confirmed {
-			PermissionAuthorizationStatus::Authorized
-		} else {
-			PermissionAuthorizationStatus::Denied
-		};
-		commit(snapshot, status).await
+		let decision =
+			if confirmed { PermissionDecision::AllowAlways } else { PermissionDecision::Deny };
+		commit(snapshot, decision).await
 	}
 
 	/// Returns the current authorization statuses for permission requests

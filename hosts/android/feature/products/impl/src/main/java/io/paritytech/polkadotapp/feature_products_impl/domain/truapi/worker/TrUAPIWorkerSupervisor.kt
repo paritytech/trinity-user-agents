@@ -155,11 +155,8 @@ class TrUAPIWorkerSupervisor @Inject constructor(
                     null
                 },
             ) { bootstrap ->
-                val install = installBootstrap(bootstrap)
-                provider.addWebViewSetup { webView ->
-                    install(webView)
-                    bridge.attachMediaView(webView)
-                }
+                provider.addWebViewSetup(installBootstrap(bootstrap))
+                provider.addWebViewSetup(bridge::attachMediaView)
             }
             .flatMap { execution ->
                 runCatching {

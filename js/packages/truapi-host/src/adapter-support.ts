@@ -56,6 +56,14 @@ function toAsyncIterator<T>(stream: MaybeAsyncIterable<T>): AsyncIterator<T> {
   return asyncIterator;
 }
 
+/** What a media backend failure says outside the backend, which holds private data. */
+export const MEDIA_BACKEND_FAILURE = "media backend failure";
+export const MEDIA_EVENT_OVERFLOW = "media event overflow";
+
+export function redactedMediaReason(reason: string): string {
+  return reason === MEDIA_EVENT_OVERFLOW ? reason : MEDIA_BACKEND_FAILURE;
+}
+
 /**
  * Drain an async iterator into a sink until disposed. This is used for
  * callback streams where the Rust core owns cancellation but JS owns the
@@ -66,7 +74,6 @@ function pumpIterator<T>(
   onItem: (value: T) => void,
   label: string,
   onError?: (error: GenericError) => void,
-  onComplete?: () => void,
   privateMedia = false,
 ): () => void {
   let stopped = false;
@@ -89,7 +96,7 @@ function pumpIterator<T>(
         const next = await iterator.next();
         if (stopped) return;
         if (next.done) {
-          if (privateMedia) onError?.({ reason: "media backend failure" });
+          if (privateMedia) onError?.({ reason: MEDIA_BACKEND_FAILURE });
           return;
         }
         onItem(next.value);
@@ -98,20 +105,12 @@ function pumpIterator<T>(
       if (stopped) return;
       if (!privateMedia)
         console.error(`[truapi host callbacks] ${label} failed:`, err);
-      const reason = privateMedia
-        ? errorMessage(err) === "media event overflow"
-          ? "media event overflow"
-          : "media backend failure"
-        : errorMessage(err);
-      onError?.({ reason });
+      const reason = errorMessage(err);
+      onError?.({
+        reason: privateMedia ? redactedMediaReason(reason) : reason,
+      });
     } finally {
-      if (!stopped) {
-        try {
-          onComplete?.();
-        } finally {
-          close();
-        }
-      }
+      close();
     }
   })();
   return close;
@@ -133,7 +132,6 @@ export function driveResultStream<T>(
     (value) => sendItem(unwrapStreamResult(value)),
     "subscription",
     sendError,
-    undefined,
     privateMedia,
   );
 }

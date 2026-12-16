@@ -90,8 +90,8 @@ type ContactsPicker =
 use futures::{FutureExt, StreamExt, pin_mut};
 #[cfg(not(target_arch = "wasm32"))]
 pub use honour::with_honour;
-use host_accounts::MediaAccounts;
 pub use host_accounts::HostAccounts;
+use host_accounts::MediaAccounts;
 pub use pairing_host::PairingHost;
 use product_accounts::ProductAccounts;
 pub use renderer::renderer_access_for;

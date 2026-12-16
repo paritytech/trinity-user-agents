@@ -3,7 +3,6 @@ package io.paritytech.polkadotapp.tools_media_connection_impl.nativeMedia
 import android.Manifest
 import android.app.AppOpsManager
 import android.content.Context
-import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
@@ -11,8 +10,8 @@ import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import android.webkit.WebView
-import androidx.core.content.ContextCompat
 import dagger.hilt.android.qualifiers.ApplicationContext
+import io.paritytech.polkadotapp.common.utils.permissions.hasPermission
 import io.paritytech.polkadotapp.tools_media_connection_api.domain.CallAudioOwnership
 import io.paritytech.polkadotapp.tools_media_connection_api.domain.nativeMedia.NativeMediaBackend
 import io.paritytech.polkadotapp.tools_media_connection_api.domain.nativeMedia.NativeMediaBackendFactory
@@ -21,14 +20,8 @@ import io.paritytech.polkadotapp.tools_media_connection_impl.models.ExternalRtcC
 import io.paritytech.polkadotapp.tools_media_connection_impl.models.toIceServers
 import io.paritytech.polkadotapp.tools_media_connection_impl.turn.ExternalRtcConfigProvider
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.collect
 import org.webrtc.PeerConnection
 import uniffi.truapi.*
-import uniffi.truapi.MediaBackendCapabilities
-import uniffi.truapi.MediaBackendResponse
-import uniffi.truapi.NativeMediaEventSink
-import uniffi.truapi.NativeMediaException
-import uniffi.truapi.ProductContext
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -90,12 +83,13 @@ internal class RealNativeMediaBackend(
         val key = id.key()
         val lease = "${System.identityHashCode(this@RealNativeMediaBackend)}:${runtime.id}:$key"
         var revision = 0uL
-        var generation = 0uL
         var capture: NativeMediaCapture? = null
-        var committed = false
+        val committed get() = capture != null
         var screenStopped = false
-        var tracks = MediaLocalTracks(false, false, false, null, null)
         val peers = mutableMapOf<String, NativeMediaPeer>()
+
+        fun senderTracks() = capture?.tracks() ?: listOf(null, null, null)
+
         fun picture(source: MediaPictureSource) = when (source) {
             is MediaPictureSource.Local -> capture?.let { local ->
                 val state = local.state(runtime.audio.current())
@@ -106,7 +100,7 @@ internal class RealNativeMediaBackend(
         }
     }
 
-    private class Pending(val sessionKey: String, val generation: ULong, val revision: ULong, val tracks: MediaLocalTracks, val capture: NativeMediaCapture, val job: Job) {
+    private class Pending(val sessionKey: String, val revision: ULong, val tracks: MediaLocalTracks, val capture: NativeMediaCapture, val job: Job) {
         var ready = false
         var foregroundTypes = 0
 
@@ -222,7 +216,7 @@ internal class RealNativeMediaBackend(
                     val peer = NativeMediaPeer(core, servers, command.offerer, scope, { emit(runtime, it) }, session.id,
                         command.participantId.copyOf(), runtime.compositor::refresh, { session.peers.remove(command.participantId.key()) })
                     session.peers[command.participantId.key()] = peer
-                    peer.setTracks(session.capture?.tracks() ?: listOf(null, null, null))
+                    peer.setTracks(session.senderTracks())
                     peer.start()
                     MediaBackendResponse.Done
                 }
@@ -282,14 +276,11 @@ internal class RealNativeMediaBackend(
     private suspend fun prepare(runtime: Runtime, session: Session, operationId: ByteArray, revision: ULong, tracks: MediaLocalTracks): MediaBackendResponse = coroutineScope {
         val key = operationId.key()
         if (key in runtime.cancelled || runtime.closed) throw MediaDomainFailure(HostMediaError.OperationCancelled)
-        runtime.operations.filterValues { it.sessionKey == session.key }.keys.toList().forEach { cancel(runtime, it) }
-        session.generation++
+        runtime.operationsOf(session).keys.forEach { cancel(runtime, it) }
         val capture = NativeMediaCapture(context, core)
-        val pending = Pending(session.key, session.generation, revision, tracks, capture, currentCoroutineContext().job)
-        pending.microphoneAuthorized = tracks.microphone &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        pending.cameraAuthorized = tracks.camera &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val pending = Pending(session.key, revision, tracks, capture, currentCoroutineContext().job)
+        pending.microphoneAuthorized = tracks.microphone && context.hasPermission(Manifest.permission.RECORD_AUDIO)
+        pending.cameraAuthorized = tracks.camera && context.hasPermission(Manifest.permission.CAMERA)
         runtime.operations[key] = pending
         try {
             if (!NativeMediaService.indicatorAvailable(context)) throw SecurityException()
@@ -302,29 +293,26 @@ internal class RealNativeMediaBackend(
                 pending.cameraAuthorized = true
             }
             suspend fun foreground(projection: Boolean) {
-                var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-                if (tracks.microphone || session.capture?.microphone != null) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                if (tracks.camera || session.capture?.camera != null) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
-                if (projection || session.capture?.screen != null) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-                pending.foregroundTypes = types
-                MediaServiceLeases.acquire(context, session.lease, MediaServiceLeases.Lease(productId, types,
+                pending.foregroundTypes = foregroundTypes(tracks.microphone, tracks.camera, projection) or session.capture.foregroundTypes()
+                MediaServiceLeases.acquire(context, session.lease, MediaServiceLeases.Lease(productId, pending.foregroundTypes,
                     { scope.launch { endByHost(session) } },
                     { scope.launch { stopScreen(session) } }))
             }
+            val changed: () -> Unit = { scope.launch { localChanged(session) } }
             foreground(false)
             capture.reuse(session.capture, tracks)
             if (tracks.microphone && capture.microphone == null) capture.microphone()
             if (tracks.camera && capture.camera == null) {
                 session.capture?.pauseCamera()
-                capture.camera(tracks.cameraPreference) { scope.launch { session.capture?.let { localChanged(session, it) } } }
+                capture.camera(tracks.cameraPreference, changed)
             }
             if (tracks.screen && capture.screen == null) capture.screen({ stoppedTrack ->
                 scope.launch {
                     if (session.capture?.screen != null && session.capture?.screen === stoppedTrack) stopScreen(session)
                     else if (runtime.operations[key] === pending) cancel(runtime, key)
                 }
-            }, { foreground(true) }, { scope.launch { session.capture?.let { localChanged(session, it) } } })
-            if (runtime.closed || runtime.operations[key] !== pending || session.generation != pending.generation) throw MediaDomainFailure(HostMediaError.OperationCancelled)
+            }, { foreground(true) }, changed)
+            requireMedia(runtime.operations[key] === pending) { HostMediaError.OperationCancelled }
             pending.ready = true
             MediaBackendResponse.Done
         } catch (error: Throwable) {
@@ -341,7 +329,7 @@ internal class RealNativeMediaBackend(
         val key = operationId.key()
         val pending = runtime.operations[key].orMediaFailure(HostMediaError.OperationCancelled)
         val session = runtime.sessions[pending.sessionKey].orMediaFailure(HostMediaError.SessionEnded)
-        requireMedia(pending.ready && session.generation == pending.generation) { HostMediaError.InvalidState }
+        requireMedia(pending.ready) { HostMediaError.InvalidState }
         val old = session.capture
         // No coroutine suspension in this commit. New tracks remain disabled until every sender switched.
         old?.disable()
@@ -350,7 +338,7 @@ internal class RealNativeMediaBackend(
             runtime.audio.select(pending.tracks.audioPreference)
         } catch (failure: Throwable) {
             val restored = runCatching {
-                session.peers.values.forEach { it.setTracks(old?.tracks() ?: listOf(null, null, null)) }
+                session.peers.values.forEach { it.setTracks(session.senderTracks()) }
                 old?.enable()
             }
             pending.capture.close()
@@ -360,9 +348,7 @@ internal class RealNativeMediaBackend(
             throw failure
         }
         session.capture = pending.capture
-        session.tracks = pending.tracks
         session.revision = pending.revision
-        session.committed = true
         session.screenStopped = false
         runtime.operations.remove(key)
         try {
@@ -382,8 +368,7 @@ internal class RealNativeMediaBackend(
         val pending = runtime.operations.remove(key) ?: return
         pending.job.cancel()
         pending.capture.close()
-        val session = runtime.sessions[pending.sessionKey] ?: return
-        settle(session)
+        runtime.sessions[pending.sessionKey]?.let(::settle)
     }
 
     private fun settle(session: Session) {
@@ -395,7 +380,7 @@ internal class RealNativeMediaBackend(
     private fun stopScreen(session: Session) {
         if (session.screenStopped) return
         session.screenStopped = true
-        session.runtime.operations.filterValues { it.sessionKey == session.key && it.tracks.screen }.keys.toList().forEach { cancel(session.runtime, it) }
+        session.runtime.operationsOf(session).filterValues { it.tracks.screen }.keys.forEach { cancel(session.runtime, it) }
         val capture = session.capture
         if (capture?.screen != null) {
             session.peers.values.forEach { it.setTracks(listOf(capture.microphone, capture.camera, null)) }
@@ -409,40 +394,42 @@ internal class RealNativeMediaBackend(
     }
 
     private fun refreshLease(session: Session) {
-        var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-        if (session.capture?.microphone != null) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-        if (session.capture?.camera != null) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
-        if (session.capture?.screen != null) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-        session.runtime.operations.values.forEach {
-            if (it.sessionKey == session.key) types = types or it.foregroundTypes
-        }
+        val types = session.runtime.operationsOf(session).values
+            .fold(session.capture.foregroundTypes()) { types, operation -> types or operation.foregroundTypes }
         MediaServiceLeases.update(context, session.lease, types)
     }
 
-    private fun localChanged(session: Session, capture: NativeMediaCapture) {
-        if (session.capture !== capture || session.runtime.closed) return
+    private fun NativeMediaCapture?.foregroundTypes(): Int =
+        foregroundTypes(this?.microphone != null, this?.camera != null, this?.screen != null)
+
+    private fun foregroundTypes(microphone: Boolean, camera: Boolean, projection: Boolean): Int {
+        var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+        if (microphone) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        if (camera) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+        if (projection) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+        return types
+    }
+
+    private fun Runtime.operationsOf(session: Session) = operations.filterValues { it.sessionKey == session.key }
+
+    private fun localChanged(session: Session) {
+        if (session.capture == null || session.runtime.closed) return
         checkPermissions()
-        if (session.capture !== capture || session.runtime.sessions[session.key] !== session) return
+        val capture = session.capture ?: return
+        if (session.runtime.sessions[session.key] !== session) return
         emit(session.runtime, MediaBackendEvent.LocalStateChanged(session.id, session.revision, capture.state(session.runtime.audio.current())))
         session.runtime.compositor.refresh()
     }
 
-    private fun audioChanged() { scope.launch { runtimes.values.forEach { runtime -> runtime.sessions.values.forEach { session -> session.capture?.let { localChanged(session, it) } } } } }
+    private fun audioChanged() { scope.launch { runtimes.values.flatMap { it.sessions.values }.forEach(::localChanged) } }
+
     private fun checkPermissions() {
         for ((permission, revoked) in listOf(Manifest.permission.CAMERA to MediaRevokedPermission.CAMERA, Manifest.permission.RECORD_AUDIO to MediaRevokedPermission.MICROPHONE)) {
-            if (ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED) continue
+            if (context.hasPermission(permission)) continue
+            val camera = revoked == MediaRevokedPermission.CAMERA
             runtimes.values.toList().forEach { runtime ->
-                fun MediaLocalTracks.requiresPermission() =
-                    if (revoked == MediaRevokedPermission.CAMERA) camera else microphone
-                fun NativeMediaCapture?.usesPermission() =
-                    if (revoked == MediaRevokedPermission.CAMERA) this?.camera != null else this?.microphone != null
-                val sessions = runtime.sessions.values.filter {
-                    it.committed && (it.tracks.requiresPermission() || it.capture.usesPermission())
-                }
-                val operations = runtime.operations.filterValues {
-                    val authorized = if (revoked == MediaRevokedPermission.CAMERA) it.cameraAuthorized else it.microphoneAuthorized
-                    (it.tracks.requiresPermission() && authorized) || it.capture.usesPermission()
-                }.keys.toList()
+                val sessions = runtime.sessions.values.filter { (if (camera) it.capture?.camera else it.capture?.microphone) != null }
+                val operations = runtime.operations.filterValues { if (camera) it.cameraAuthorized else it.microphoneAuthorized }.keys
                 if (sessions.isNotEmpty() || operations.isNotEmpty()) {
                     operations.forEach { cancel(runtime, it) }
                     sessions.forEach(::end)
@@ -459,7 +446,12 @@ internal class RealNativeMediaBackend(
     }
 
     override fun endRuntimes() {
-        scope.launch { runtimes.values.toList().forEach(::release) }
+        scope.launch {
+            runtimes.values.toList().forEach { runtime ->
+                runtime.consentJobs.keys.toList().forEach { cancel(runtime, it) }
+                runtime.sessions.values.toList().forEach(::endByHost)
+            }
+        }
     }
 
     override fun viewportChanged() { runtimes.values.forEach { it.compositor.invalidateViewport() } }
@@ -474,8 +466,7 @@ internal class RealNativeMediaBackend(
         val runtime = session.runtime
         if (runtime.sessions[session.key] !== session) return
         runtime.sessions.remove(session.key)
-        session.generation++
-        runtime.operations.filterValues { it.sessionKey == session.key }.keys.toList().forEach { runCatching { cancel(runtime, it) } }
+        runtime.operationsOf(session).keys.forEach { runCatching { cancel(runtime, it) } }
         runCatching { runtime.compositor.remove(session.key) }
         session.peers.values.toList().forEach { runCatching { it.close() } }
         session.peers.clear()
@@ -509,8 +500,8 @@ internal class RealNativeMediaBackend(
         }
     }
     private fun owner(product: ProductContext) { if (product.productId.value != productId) throw NativeMediaException.BackendFailure() }
-    private fun session(runtime: Runtime, id: ByteArray): Session = runtime.sessions[id.key()] ?: throw MediaDomainFailure(HostMediaError.InvalidHandle)
-    private fun peer(runtime: Runtime, id: ByteArray, participant: ByteArray): NativeMediaPeer = session(runtime, id).peers[participant.key()] ?: throw MediaDomainFailure(HostMediaError.InvalidHandle)
+    private fun session(runtime: Runtime, id: ByteArray): Session = runtime.sessions[id.key()].orMediaFailure(HostMediaError.InvalidHandle)
+    private fun peer(runtime: Runtime, id: ByteArray, participant: ByteArray): NativeMediaPeer = session(runtime, id).peers[participant.key()].orMediaFailure(HostMediaError.InvalidHandle)
 
     override fun close() {
         scope.launch {
@@ -523,7 +514,7 @@ internal class RealNativeMediaBackend(
     }
 }
 
-internal fun ByteArray.key(): String = joinToString("") { "%02x".format(it) }
+internal fun ByteArray.key(): String = toHexString()
 
 /** Optional credentials must leave room within the core's five-second CreatePeer deadline. */
 internal suspend fun nativeMediaIceServers(

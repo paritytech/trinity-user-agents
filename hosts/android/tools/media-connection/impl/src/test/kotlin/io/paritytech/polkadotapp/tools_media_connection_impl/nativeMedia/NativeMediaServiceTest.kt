@@ -75,10 +75,9 @@ class NativeMediaServiceTest {
 
     @Test
     fun `a refused camera still reaches the foreground before the call ends`() {
-        val withCamera = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
         val ended = mutableListOf<String>()
-        MediaServiceLeases.leases["call"] = MediaServiceLeases.Lease("product.dot", withCamera, { ended += "call" }, {})
-        every { service.startForeground(any(), any(), withCamera) } throws SecurityException()
+        MediaServiceLeases.leases["call"] = lease(WITH_CAMERA) { ended += "call" }
+        every { service.startForeground(any(), any(), WITH_CAMERA) } throws SecurityException()
 
         service.onStartCommand(null, 0, 1)
 

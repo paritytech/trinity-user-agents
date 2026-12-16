@@ -300,19 +300,13 @@ fn trickle_budget_is_per_link_and_slides_across_restarts() {
 		relay(&a, &commit, &mut callee);
 		let mut sent = 0;
 		for generation in 0..4 {
-			assert_eq!(
-				caller
-					.local_description(
-						session(id),
-						participant(id),
-						MediaDescription {
-							kind: MediaDescriptionKind::Offer,
-							sdp: "v=0\r\n".into(),
-						},
-					)
-					.len(),
-				1,
-			);
+			let description = sends(&caller.local_description(
+				session(id),
+				participant(id),
+				MediaDescription { kind: MediaDescriptionKind::Offer, sdp: "v=0\r\n".into() },
+			));
+			assert_eq!(description.len(), 1);
+			assert!(caller.description_sent(&description[0].1, Ok(())).is_empty());
 			for candidate in multi_interface_candidates(generation) {
 				sent += caller.local_candidate(session(id), participant(id), candidate, NOW).len();
 			}
@@ -840,9 +834,15 @@ fn direct_and_relay_signaling_stays_private_before_and_after_commit() {
 	assert_eq!(callee.buffered_messages, 0);
 	assert_eq!(callee.buffered_bytes, 0);
 
+	let mut started_before = GroupEngine::new(b);
+	let offer = incoming(&relay(&a, &invite, &mut started_before));
+	started_before
+		.accept(offer, session(20), participant(21), &tracks(), NOW)
+		.unwrap();
+	relay(&a, &commit, &mut started_before);
 	let mut live = Vec::new();
 	for message in &messages {
-		live.extend(relay(&a, message, &mut callee));
+		live.extend(relay(&a, message, &mut started_before));
 	}
 	assert_private_ip_signaling(&live);
 }
@@ -984,4 +984,123 @@ fn a_full_offer_budget_forgets_finished_offers_that_can_no_longer_ring() {
 	assert!(!rings(&mut callee, &first, lapsed - 1), "a repeated invitation never rings twice");
 	assert!(rings(&mut callee, &third, lapsed), "a lapsed offer makes room");
 	assert!(!rings(&mut callee, &first, lapsed), "the forgotten invitation has expired");
+}
+
+/// A call between `a` and `b`, with what each side runs it on.
+fn started_call(
+	a: &VerifiedAdvertisement,
+	b: &VerifiedAdvertisement,
+) -> (GroupEngine, GroupEngine) {
+	let mut caller = GroupEngine::new(a.clone());
+	let mut callee = GroupEngine::new(b.clone());
+	caller.create_session(session(10)).unwrap();
+	let invite = caller
+		.invite(session(10), participant(11), peer(b), vec![b.clone()], &tracks(), NOW)
+		.unwrap();
+	let offer = incoming(&relay(a, &invite, &mut callee));
+	let accept = callee.accept(offer, session(20), participant(21), &tracks(), NOW).unwrap();
+	let commit = relay(b, &accept, &mut caller);
+	relay(a, &commit, &mut callee);
+	(caller, callee)
+}
+
+fn describe(caller: &mut GroupEngine, kind: MediaDescriptionKind, sdp: &str) -> Vec<GroupAction> {
+	caller.local_description(
+		session(10),
+		participant(11),
+		MediaDescription { kind, sdp: sdp.into() },
+	)
+}
+
+/// The SDP of each description in `actions`, handed to the host or sent.
+fn descriptions(actions: &[GroupAction]) -> Vec<String> {
+	actions
+		.iter()
+		.filter_map(|action| match action {
+			GroupAction::Description { description, .. } => Some(description.sdp.clone()),
+			GroupAction::Send { payload, .. } => match decode_wire(payload) {
+				Some(Wire::Description { description, .. }) => Some(description.sdp.to_owned()),
+				_ => None,
+			},
+			_ => None,
+		})
+		.collect()
+}
+
+/// The second copy of an answer would fail the peer connection.
+#[test]
+fn a_description_that_arrived_although_its_send_timed_out_is_applied_once() {
+	let (a, b) = (advertisement(1, 11), advertisement(2, 21));
+	let (mut caller, mut callee) = started_call(&a, &b);
+
+	let first = describe(&mut caller, MediaDescriptionKind::Answer, "answer");
+	let timed_out =
+		caller.description_sent(&sends(&first)[0].1, Err(MediaSignalingError::TimedOut));
+	let second = caller.tick(NOW + 1);
+
+	assert!(timed_out.is_empty());
+	assert_eq!(descriptions(&second), ["answer"]);
+	assert_eq!(descriptions(&relay(&a, &first, &mut callee)), ["answer"]);
+	assert!(descriptions(&relay(&a, &second, &mut callee)).is_empty());
+}
+
+#[test]
+fn descriptions_wait_out_an_outage_without_being_given_up() {
+	let (a, b) = (advertisement(1, 11), advertisement(2, 21));
+	let (mut caller, _) = started_call(&a, &b);
+	let answer = sends(&describe(&mut caller, MediaDescriptionKind::Answer, "answer"));
+
+	caller.set_signaling_ready(false);
+	caller.description_sent(&answer[0].1, Err(MediaSignalingError::NotConnected));
+	let offer = describe(&mut caller, MediaDescriptionKind::Offer, "offer");
+	let during = caller.tick(NOW + 3600);
+	caller.set_signaling_ready(true);
+	let after = caller.tick(NOW + 3600);
+	let next = caller.description_sent(&sends(&after)[0].1, Ok(()));
+
+	assert!(sends(&offer).is_empty() && sends(&during).is_empty());
+	assert_eq!(
+		(descriptions(&after), descriptions(&next)),
+		(vec!["answer".into()], vec!["offer".into()])
+	);
+}
+
+#[test]
+fn a_description_waits_for_a_new_certificate_without_being_given_up() {
+	let (a, b) = (advertisement(1, 11), advertisement(2, 21));
+	let (mut caller, _) = started_call(&a, &b);
+	let mut sent = describe(&mut caller, MediaDescriptionKind::Offer, "offer");
+
+	let mut now = NOW;
+	for _ in 0..=DESCRIPTION_ATTEMPTS {
+		caller.description_sent(&sends(&sent)[0].1, Err(MediaSignalingError::CertificateExpired));
+		let early = caller.tick(now + 29);
+		now += 30;
+		sent = caller.tick(now);
+		assert_eq!((descriptions(&early), descriptions(&sent)), (vec![], vec!["offer".into()]));
+	}
+}
+
+#[test]
+fn a_description_the_store_keeps_refusing_is_given_up_once_a_full_allowance_had_time_to_empty() {
+	let (a, b) = (advertisement(1, 11), advertisement(2, 21));
+	let (mut caller, _) = started_call(&a, &b);
+	let mut sent = describe(&mut caller, MediaDescriptionKind::Offer, "refused");
+	describe(&mut caller, MediaDescriptionKind::Offer, "next");
+
+	let mut now = NOW;
+	let mut sent_at = Vec::new();
+	while descriptions(&sent) == ["refused"] {
+		sent_at.push(now - NOW);
+		sent = caller.description_sent(&sends(&sent)[0].1, Err(MediaSignalingError::Unavailable));
+		while sent.is_empty() {
+			now += 1;
+			sent = caller.tick(now);
+		}
+	}
+
+	assert_eq!(sent_at, [0, 1, 3, 7, 15, 31, 63]);
+	assert_eq!(descriptions(&sent), ["next"]);
+	caller.end_session(session(10));
+	assert_eq!((caller.buffered_bytes, caller.buffered_messages), (0, 0));
 }

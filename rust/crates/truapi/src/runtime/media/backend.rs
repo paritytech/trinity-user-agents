@@ -1,6 +1,6 @@
 //! Ordered state transitions and bounded host-private media IO.
 
-use core::time::Duration;
+use core::{future::Future, time::Duration};
 use std::{collections::VecDeque, sync::Arc};
 
 use crate::platform::{
@@ -8,26 +8,30 @@ use crate::platform::{
 	MediaRevocationSource, MediaRevokedPermission, PermissionAuthorizationRequest,
 	PermissionAuthorizationStatus,
 };
-use futures::{FutureExt, future::join_all, pin_mut, select_biased};
+use futures::{
+	FutureExt,
+	future::{BoxFuture, join_all},
+	pin_mut, select_biased,
+};
 use truapi::{
 	CallContext, CallError, CancellationToken,
 	latest::{
-		HostDevicePermissionRequest, HostMediaError, MediaCallOutcome, MediaEvent,
-		MediaIncomingOffer, MediaIncomingResolution, MediaLocalTracks, MediaOperationId,
-		MediaParticipantId, MediaParticipantState, MediaSessionId, MediaTrackState,
+		HostDevicePermissionRequest, HostMediaError, MediaCallOutcome, MediaEvent, MediaIncomingId,
+		MediaIncomingOffer, MediaLocalTracks, MediaOperationId, MediaParticipantId,
+		MediaParticipantState, MediaSessionId, MediaTrackState,
 	},
 };
 use zeroize::{Zeroize, Zeroizing};
 
 use super::{
 	Instant, JobGuard, MediaService,
-	group::{GroupAction, GroupDecline, started_link_survives_losing},
+	group::{GroupAction, GroupDecline, GroupEngine, is_description, started_link_survives_losing},
 	operations::{abort_operation_locked, clamp_actual, operation_reply},
 	state::{
 		CONNECT_TIMEOUT, Error, INCOMING_LIFETIME, INCOMING_LIMIT, Incoming, IncomingPhase,
 		MAX_BYTES, MAX_CANDIDATE, MAX_DESCRIPTION, MAX_MID, MAX_PEER_BYTES, MEDIA_MESSAGE_LIMIT,
-		MEDIA_PEER_MESSAGE_LIMIT, OPERATION_TIMEOUT, Participant, PeerInput, State, domain,
-		host_failure, millis,
+		MEDIA_PEER_MESSAGE_LIMIT, OPERATION_TIMEOUT, Operation, Participant, PeerInput, State,
+		domain, host_failure, millis,
 	},
 };
 use crate::{
@@ -75,7 +79,39 @@ fn terminal_error(outcome: MediaCallOutcome) -> Error {
 	}
 }
 
-fn finish_committing(state: &mut State, id: MediaOperationId) {
+/// Lets the calls of the bound authority `act`, then does what they ask for.
+fn with_group_locked(
+	state: &mut State,
+	act: impl FnOnce(&mut GroupEngine) -> Vec<GroupAction>,
+) -> Vec<Effect> {
+	let actions = state.group.as_mut().map(act).unwrap_or_default();
+	apply_actions_locked(state, actions)
+}
+
+pub fn decline_incoming_locked(
+	state: &mut State,
+	id: MediaIncomingId,
+	reason: GroupDecline,
+) -> Vec<Effect> {
+	let effects = with_group_locked(state, |group| group.decline(id, reason));
+	state.resolve_incoming(id, reason.resolution());
+	effects
+}
+
+/// Tells the calls the time, and the certificate once it was renewed.
+fn tick_group_locked(state: &mut State) -> Vec<Effect> {
+	if let (Some(group), Some(signaling)) = (&mut state.group, &state.signaling) &&
+		let Ok(advertisement) = signaling.advertisement()
+	{
+		group.update_advertisement(advertisement);
+	}
+	let Some(now) = state.signaling_now() else {
+		return Vec::new();
+	};
+	with_group_locked(state, |group| group.tick(now))
+}
+
+pub fn finish_committing(state: &mut State, id: MediaOperationId) {
 	let Some(result) = state.operations.get(&id).and_then(|operation| operation.committing.clone())
 	else {
 		return;
@@ -84,6 +120,37 @@ fn finish_committing(state: &mut State, id: MediaOperationId) {
 	if let Some(operation) = state.operations.get_mut(&id) {
 		operation.finish(reply);
 	}
+}
+
+/// Ends an operation that went wrong. A decision already made stands, and its
+/// session ends instead.
+pub fn fail_operation_locked(state: &mut State, id: MediaOperationId, error: Error) -> Vec<Effect> {
+	let Some(operation) =
+		state.operations.get(&id).filter(|operation| operation.committing.is_some())
+	else {
+		return abort_operation_locked(state, id, error);
+	};
+	let effects = operation
+		.session
+		.map(|session| end_session_locked(state, session, MediaCallOutcome::HostFailed))
+		.unwrap_or_default();
+	finish_committing(state, id);
+	effects
+}
+
+/// Ends the pending operations that `matches` picks, because what they work on
+/// ended as `outcome`.
+fn end_operations_locked(
+	state: &mut State,
+	outcome: MediaCallOutcome,
+	matches: impl Fn(&Operation) -> bool,
+) -> Vec<Effect> {
+	let mut effects = Vec::new();
+	for id in state.pending_operations(matches) {
+		effects.extend(abort_operation_locked(state, id, terminal_error(outcome)));
+		finish_committing(state, id);
+	}
+	effects
 }
 
 pub fn end_session_locked(
@@ -98,19 +165,9 @@ pub fn end_session_locked(
 	session.end(outcome);
 	state.changed(id);
 	let mut effects = vec![Effect::Command(MediaBackendCommand::CloseSession { session_id: id })];
-	let operations: Vec<_> = state
-		.operations
-		.iter()
-		.filter_map(|(key, operation)| {
-			(operation.pending() && operation.session == Some(id)).then_some(*key)
-		})
-		.collect();
-	for operation in operations {
-		effects.extend(abort_operation_locked(state, operation, terminal_error(outcome)));
-		finish_committing(state, operation);
-	}
-	let actions = state.group.as_mut().map(|group| group.end_session(id)).unwrap_or_default();
-	effects.extend(apply_actions_locked(state, actions));
+	effects
+		.extend(end_operations_locked(state, outcome, |operation| operation.session == Some(id)));
+	effects.extend(with_group_locked(state, |group| group.end_session(id)));
 	effects
 }
 
@@ -134,22 +191,10 @@ pub fn end_peer_locked(
 		session_id: sid,
 		participant_id: pid,
 	})];
-	let operations: Vec<_> = state
-		.operations
-		.iter()
-		.filter_map(|(key, operation)| {
-			(operation.pending() &&
-				operation.session == Some(sid) &&
-				operation.participant == Some(pid))
-			.then_some(*key)
-		})
-		.collect();
-	for operation in operations {
-		effects.extend(abort_operation_locked(state, operation, terminal_error(outcome)));
-		finish_committing(state, operation);
-	}
-	let actions = state.group.as_mut().map(|group| group.remove(sid, pid)).unwrap_or_default();
-	effects.extend(apply_actions_locked(state, actions));
+	effects.extend(end_operations_locked(state, outcome, |operation| {
+		operation.session == Some(sid) && operation.participant == Some(pid)
+	}));
+	effects.extend(with_group_locked(state, |group| group.remove(sid, pid)));
 	effects
 }
 
@@ -166,15 +211,7 @@ pub fn end_all_locked(state: &mut State, outcome: MediaCallOutcome) -> Vec<Effec
 	for id in sessions {
 		effects.extend(end_session_locked(state, id, outcome));
 	}
-	let operations: Vec<_> = state
-		.operations
-		.iter()
-		.filter_map(|(id, operation)| operation.pending().then_some(*id))
-		.collect();
-	for id in operations {
-		effects.extend(abort_operation_locked(state, id, terminal_error(outcome)));
-		finish_committing(state, id);
-	}
+	effects.extend(end_operations_locked(state, outcome, |_| true));
 	let incoming: Vec<_> = state
 		.incoming
 		.iter()
@@ -183,13 +220,7 @@ pub fn end_all_locked(state: &mut State, outcome: MediaCallOutcome) -> Vec<Effec
 		})
 		.collect();
 	for id in incoming {
-		let actions = state
-			.group
-			.as_mut()
-			.map(|group| group.decline(id, GroupDecline::Cancelled))
-			.unwrap_or_default();
-		effects.extend(apply_actions_locked(state, actions));
-		state.resolve_incoming(id, MediaIncomingResolution::Cancelled);
+		effects.extend(decline_incoming_locked(state, id, GroupDecline::Cancelled));
 	}
 	effects
 }
@@ -229,15 +260,9 @@ pub fn revoke_permission_locked(
 	}
 	// Fence prepared/prompting capture as well, without tearing down its
 	// previously committed receive-only session. Late results are canceled.
-	let operations: Vec<_> = state
-		.operations
-		.iter()
-		.filter_map(|(id, operation)| {
-			(operation.pending() && operation.requested.as_ref().is_some_and(&requires_capture))
-				.then_some(*id)
-		})
-		.collect();
-	for id in operations {
+	for id in state
+		.pending_operations(|operation| operation.requested.as_ref().is_some_and(&requires_capture))
+	{
 		effects.extend(abort_operation_locked(state, id, CallError::Denied));
 	}
 	effects
@@ -373,9 +398,7 @@ pub fn apply_actions_locked(state: &mut State, actions: Vec<GroupAction>) -> Vec
 				let Some(signaling) = state.signaling.clone() else {
 					continue;
 				};
-				if state.pending_signals.len() >= MEDIA_MESSAGE_LIMIT ||
-					payload.len() > MAX_BYTES.saturating_sub(state.pending_signal_bytes)
-				{
+				if !state.has_signal_room(payload.len()) {
 					let failures = state
 						.group
 						.as_mut()
@@ -404,9 +427,7 @@ pub fn apply_actions_locked(state: &mut State, actions: Vec<GroupAction>) -> Vec
 					continue;
 				}
 				let rings_for = state
-					.signaling
-					.as_ref()
-					.and_then(|signaling| signaling.now().ok())
+					.signaling_now()
 					.and_then(|now| incoming.expires_at.checked_sub(now))
 					.filter(|seconds| *seconds > 0)
 					.map(|seconds| Duration::from_secs(seconds).min(INCOMING_LIFETIME));
@@ -528,23 +549,11 @@ impl MediaService {
 		for effect in effects {
 			match effect {
 				Effect::Command(command) => {
-					// Retain the real backend independently of the service: Drop
-					// cleanup must remain executable after Weak stops upgrading.
-					let backend = self.backend.clone();
-					let product = self.product.clone();
-					let runtime_id = self.runtime_id;
+					let call = self.detached_command(command);
 					let mut guard = JobGuard::new(self.weak.clone());
 					self.spawn(
 						async move {
-							let call =
-								backend.media_backend_command(&product, runtime_id, command).fuse();
-							let timeout = futures_timer::Delay::new(OPERATION_TIMEOUT).fuse();
-							pin_mut!(call, timeout);
-							let succeeded = select_biased! {
-								_ = timeout => false,
-								result = call => matches!(result, Ok(MediaBackendResponse::Done)),
-							};
-							if succeeded {
+							if call.await {
 								guard.complete();
 							}
 						}
@@ -552,48 +561,56 @@ impl MediaService {
 					);
 				},
 				Effect::StartPeer { session_id, participant_id, offerer, epoch } => {
-					let owner = self.weak.clone();
-					let mut guard = JobGuard::new(owner.clone());
-					self.spawn(
-						async move {
-							if let Some(service) = owner.upgrade() {
-								service
-									.start_peer(session_id, participant_id, offerer, epoch)
-									.await;
-							}
-							guard.complete();
-						}
-						.boxed(),
-					);
+					self.spawn_work(move |service| async move {
+						service.start_peer(session_id, participant_id, offerer, epoch).await;
+					});
 				},
 				Effect::DrainPeer { session_id, participant_id, epoch } => {
-					let owner = self.weak.clone();
-					let mut guard = JobGuard::new(owner.clone());
-					self.spawn(
-						async move {
-							if let Some(service) = owner.upgrade() {
-								service.drain_peer(session_id, participant_id, epoch).await;
-							}
-							guard.complete();
-						}
-						.boxed(),
-					);
+					self.spawn_work(move |service| async move {
+						service.drain_peer(session_id, participant_id, epoch).await;
+					});
 				},
 				Effect::DrainSignals => {
-					let owner = self.weak.clone();
-					let mut guard = JobGuard::new(owner.clone());
-					self.spawn(
-						async move {
-							if let Some(service) = owner.upgrade() {
-								service.drain_signals().await;
-							}
-							guard.complete();
-						}
-						.boxed(),
-					);
+					self.spawn_work(|service| async move { service.drain_signals().await });
 				},
 			}
 		}
+	}
+
+	/// Runs `work` on the service if it is still there by then.
+	fn spawn_work<F>(&self, work: impl FnOnce(Arc<Self>) -> F + Send + 'static)
+	where
+		F: Future<Output = ()> + Send + 'static,
+	{
+		let owner = self.weak.clone();
+		let mut guard = JobGuard::new(owner.clone());
+		self.spawn(
+			async move {
+				if let Some(service) = owner.upgrade() {
+					work(service).await;
+				}
+				guard.complete();
+			}
+			.boxed(),
+		);
+	}
+
+	/// Runs `command` and says whether the host did it. Holds the host and not
+	/// the service, since a dropping service still has to release what it holds.
+	pub fn detached_command(&self, command: MediaBackendCommand) -> BoxFuture<'static, bool> {
+		let backend = self.backend.clone();
+		let product = self.product.clone();
+		let runtime_id = self.runtime_id;
+		async move {
+			let call = backend.media_backend_command(&product, runtime_id, command).fuse();
+			let timeout = futures_timer::Delay::new(OPERATION_TIMEOUT).fuse();
+			pin_mut!(call, timeout);
+			select_biased! {
+				_ = timeout => false,
+				result = call => matches!(result, Ok(MediaBackendResponse::Done)),
+			}
+		}
+		.boxed()
 	}
 
 	async fn start_peer(
@@ -719,6 +736,16 @@ impl MediaService {
 		}
 	}
 
+	/// Whether the link of `signal` is still there and would still send it.
+	fn still_sends(&self, state: &State, signal: &PendingSignal) -> bool {
+		signal.epoch == state.epoch &&
+			self.current_authority(state) &&
+			state
+				.group
+				.as_ref()
+				.is_some_and(|group| group.send_current(&signal.recipient, &signal.payload))
+	}
+
 	async fn drain_signals(&self) {
 		loop {
 			let pending = {
@@ -728,11 +755,7 @@ impl MediaService {
 					return;
 				};
 				state.pending_signal_bytes -= pending.payload.len();
-				if pending.epoch != state.epoch ||
-					!self.current_authority(&state) ||
-					!state.group.as_ref().is_some_and(|group| {
-						group.send_current(&pending.recipient, &pending.payload)
-					}) {
+				if !self.still_sends(&state, &pending) {
 					continue;
 				}
 				pending
@@ -742,12 +765,7 @@ impl MediaService {
 			let wait = pending.not_before.saturating_duration_since(Instant::now());
 			if !wait.is_zero() {
 				futures_timer::Delay::new(wait).await;
-				let state = self.lock();
-				if pending.epoch != state.epoch ||
-					!self.current_authority(&state) ||
-					!state.group.as_ref().is_some_and(|group| {
-						group.send_current(&pending.recipient, &pending.payload)
-					}) {
+				if !self.still_sends(&self.lock(), &pending) {
 					continue;
 				}
 			}
@@ -759,11 +777,25 @@ impl MediaService {
 			} else {
 				pending.signaling.send(&pending.recipient, &pending.payload, &cx).await
 			};
+			if is_description(&pending.payload) {
+				if let Err(error) = sent {
+					tracing::debug!(%error, "description not sent; the link goes on");
+				}
+				let effects = {
+					let mut state = self.lock();
+					if state.epoch != pending.epoch {
+						continue;
+					}
+					with_group_locked(&mut state, |group| {
+						group.description_sent(&pending.payload, sent)
+					})
+				};
+				self.dispatch_effects(effects);
+				continue;
+			}
 			if let Err(error) = sent {
-				if error == MediaSignalingError::CertificateExpired &&
-					started_link_survives_losing(&pending.payload)
-				{
-					tracing::debug!(%error, "renegotiation not sent; the call goes on");
+				if started_link_survives_losing(&pending.payload) {
+					tracing::debug!(%error, "candidate not sent; the link goes on");
 					continue;
 				}
 				let effects = {
@@ -771,13 +803,11 @@ impl MediaService {
 					if state.epoch != pending.epoch {
 						continue;
 					}
-					let room = state.pending_signals.len() < MEDIA_MESSAGE_LIMIT &&
-						pending.payload.len() <=
-							MAX_BYTES.saturating_sub(state.pending_signal_bytes);
 					if pending.attempts < SIGNAL_ATTEMPTS &&
-						room && state.group.as_ref().is_some_and(|group| {
-						group.retries_send(&pending.recipient, &pending.payload)
-					}) {
+						state.has_signal_room(pending.payload.len()) &&
+						state.group.as_ref().is_some_and(|group| {
+							group.retries_send(&pending.recipient, &pending.payload)
+						}) {
 						// Same plaintext, new packet: the receiver deduplicates the
 						// handshake, so a copy that did land is harmless.
 						state.pending_signal_bytes += pending.payload.len();
@@ -790,12 +820,9 @@ impl MediaService {
 						});
 						Vec::new()
 					} else {
-						let actions = state
-							.group
-							.as_mut()
-							.map(|group| group.send_failed(&pending.recipient, &pending.payload))
-							.unwrap_or_default();
-						apply_actions_locked(&mut state, actions)
+						with_group_locked(&mut state, |group| {
+							group.send_failed(&pending.recipient, &pending.payload)
+						})
 					}
 				};
 				self.dispatch_effects(effects);
@@ -963,14 +990,9 @@ impl MediaService {
 							MediaCallOutcome::HostFailed,
 						)
 					} else {
-						let actions = state
-							.group
-							.as_mut()
-							.map(|group| {
-								group.local_description(session_id, participant_id, description)
-							})
-							.unwrap_or_default();
-						apply_actions_locked(&mut state, actions)
+						with_group_locked(&mut state, |group| {
+							group.local_description(session_id, participant_id, description)
+						})
 					}
 				},
 				MediaBackendEvent::IceCandidate { session_id, participant_id, candidate } => {
@@ -989,20 +1011,13 @@ impl MediaService {
 							MediaCallOutcome::HostFailed,
 						)
 					} else {
-						let Some(now) =
-							state.signaling.as_ref().and_then(|signaling| signaling.now().ok())
-						else {
+						let Some(now) = state.signaling_now() else {
 							discard_input(PeerInput::Candidate(candidate));
 							return;
 						};
-						let actions = state
-							.group
-							.as_mut()
-							.map(|group| {
-								group.local_candidate(session_id, participant_id, candidate, now)
-							})
-							.unwrap_or_default();
-						apply_actions_locked(&mut state, actions)
+						with_group_locked(&mut state, |group| {
+							group.local_candidate(session_id, participant_id, candidate, now)
+						})
 					}
 				},
 				MediaBackendEvent::ScreenStopped { session_id } => {
@@ -1019,18 +1034,10 @@ impl MediaService {
 					session.snapshot.requested.screen = false;
 					session.snapshot.actual.screen = MediaTrackState::Off;
 					let mut effects = Vec::new();
-					let operations: Vec<_> = state
-						.operations
-						.iter()
-						.filter_map(|(id, operation)| {
-							(operation.pending() &&
-								operation.committing.is_none() &&
-								operation.session == Some(session_id) &&
-								operation.requested.as_ref().is_some_and(|tracks| tracks.screen))
-							.then_some(*id)
-						})
-						.collect();
-					for id in operations {
+					for id in state.pending_operations(|operation| {
+						operation.session == Some(session_id) &&
+							operation.requested.as_ref().is_some_and(|tracks| tracks.screen)
+					}) {
 						effects.extend(abort_operation_locked(
 							&mut state,
 							id,
@@ -1150,30 +1157,27 @@ impl MediaService {
 			{
 				return;
 			}
-			let Some(signaling) = state.signaling.clone() else {
-				return;
-			};
-			let Ok(now) = signaling.now() else {
-				return;
-			};
-			let actions = match event {
-				MediaSignalingEvent::Message(message) => state
-					.group
-					.as_mut()
-					.map(|group| group.receive(*message, now))
-					.unwrap_or_default(),
-				// Signaling transport alone is not a media connectivity observation.
-				MediaSignalingEvent::Reconnecting => Vec::new(),
-				MediaSignalingEvent::Ready => {
-					if let (Some(group), Ok(advertisement)) =
-						(&mut state.group, signaling.advertisement())
-					{
-						group.update_advertisement(advertisement);
-					}
-					state.group.as_mut().map(|group| group.tick(now)).unwrap_or_default()
+			match event {
+				MediaSignalingEvent::Message(message) => {
+					let Some(now) = state.signaling_now() else {
+						return;
+					};
+					with_group_locked(&mut state, |group| group.receive(*message, now))
 				},
-			};
-			apply_actions_locked(&mut state, actions)
+				// Signaling transport alone is not a media connectivity observation.
+				MediaSignalingEvent::Reconnecting => {
+					if let Some(group) = &mut state.group {
+						group.set_signaling_ready(false);
+					}
+					return;
+				},
+				MediaSignalingEvent::Ready => {
+					if let Some(group) = &mut state.group {
+						group.set_signaling_ready(true);
+					}
+					tick_group_locked(&mut state)
+				},
+			}
 		};
 		self.dispatch_effects(effects);
 	}
@@ -1186,34 +1190,12 @@ impl MediaService {
 			}
 			let now = Instant::now();
 			let mut effects = Vec::new();
-			let expired: Vec<_> = state
-				.operations
-				.iter()
-				.filter_map(|(id, operation)| {
-					(operation.pending() && operation.deadline <= now).then_some(*id)
-				})
-				.collect();
-			for id in expired {
-				let committed = state
-					.operations
-					.get(&id)
-					.and_then(|operation| operation.committing.as_ref().map(|_| operation.session));
-				if let Some(session) = committed {
-					if let Some(session) = session {
-						effects.extend(end_session_locked(
-							&mut state,
-							session,
-							MediaCallOutcome::HostFailed,
-						));
-					}
-					finish_committing(&mut state, id);
-				} else {
-					effects.extend(abort_operation_locked(
-						&mut state,
-						id,
-						domain(HostMediaError::TimedOut),
-					));
-				}
+			for id in state.pending_operations(|operation| operation.deadline <= now) {
+				effects.extend(fail_operation_locked(
+					&mut state,
+					id,
+					domain(HostMediaError::TimedOut),
+				));
 			}
 			let expired: Vec<_> = state
 				.incoming
@@ -1225,13 +1207,7 @@ impl MediaService {
 				})
 				.collect();
 			for id in expired {
-				let actions = state
-					.group
-					.as_mut()
-					.map(|group| group.decline(id, GroupDecline::Expired))
-					.unwrap_or_default();
-				effects.extend(apply_actions_locked(&mut state, actions));
-				state.resolve_incoming(id, MediaIncomingResolution::Expired);
+				effects.extend(decline_incoming_locked(&mut state, id, GroupDecline::Expired));
 			}
 			let expired: Vec<_> = state
 				.sessions
@@ -1254,18 +1230,7 @@ impl MediaService {
 					MediaCallOutcome::ConnectivityLost,
 				));
 			}
-			if let Some(signaling) = state.signaling.clone() {
-				if let (Some(group), Ok(advertisement)) =
-					(&mut state.group, signaling.advertisement())
-				{
-					group.update_advertisement(advertisement);
-				}
-				if let Ok(now) = signaling.now() {
-					let actions =
-						state.group.as_mut().map(|group| group.tick(now)).unwrap_or_default();
-					effects.extend(apply_actions_locked(&mut state, actions));
-				}
-			}
+			effects.extend(tick_group_locked(&mut state));
 			effects
 		};
 		self.dispatch_effects(effects);

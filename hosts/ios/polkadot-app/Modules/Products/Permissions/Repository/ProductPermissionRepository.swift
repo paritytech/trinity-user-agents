@@ -179,11 +179,7 @@ private extension ProductPermissionRepository {
         case .deviceCapability(.microphone): revoked = .microphone
         default: return
         }
-        NotificationCenter.default.post(
-            name: NativeMediaBackend.permissionRevokedNotification,
-            object: nil,
-            userInfo: ["productId": productId.rawValue, "permission": revoked]
-        )
+        NativeMediaBackend.notifyPermissionRevoked(revoked, productId: productId.rawValue)
     }
 
     func hasOneTimeGrant(for key: String) -> Bool {

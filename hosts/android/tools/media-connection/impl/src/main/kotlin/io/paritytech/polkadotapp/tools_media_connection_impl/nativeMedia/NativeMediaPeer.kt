@@ -1,28 +1,33 @@
 package io.paritytech.polkadotapp.tools_media_connection_impl.nativeMedia
 
 import io.paritytech.polkadotapp.tools_media_connection_impl.WebRtcCore
-import kotlinx.coroutines.CancellableContinuation
+import io.paritytech.polkadotapp.tools_media_connection_impl.utils.SimplePeerConnectionObserver
+import io.paritytech.polkadotapp.tools_media_connection_impl.utils.createAnswer
+import io.paritytech.polkadotapp.tools_media_connection_impl.utils.createOffer
+import io.paritytech.polkadotapp.tools_media_connection_impl.utils.setLocalDescription
+import io.paritytech.polkadotapp.tools_media_connection_impl.utils.setRemoteDescription
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import org.webrtc.*
 import uniffi.truapi.*
-import uniffi.truapi.MediaRemoteState
-import uniffi.truapi.MediaTrackState
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 internal const val NATIVE_MEDIA_ICE_GATHERING_DEADLINE_MS = 1_000L
 internal const val NATIVE_MEDIA_LOCAL_CANDIDATE_LIMIT = 256
 private const val MAX_BUFFERED_REMOTE_CANDIDATES = 128
 private val nativeMediaIceFieldSeparator = Regex("\\s+")
+private val NAMED_ICE_FIELDS = setOf("raddr", "rport", "tcptype")
+private val SLOT_TYPES = listOf(
+    MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO,
+    MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
+    MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
+)
 
 /**
  * Confined to the peer's host dispatcher, like negotiation. Hold candidates until
@@ -92,18 +97,8 @@ internal class NativeMediaLocalIce {
     private fun key(mline: Int, fields: List<String>): Key {
         // WebRTC's SDP and callback serializers may differ in these extensions.
         // The ICE generation is checked separately against the SDP credentials.
-        val identity = ArrayList<String>(fields.size)
-        for (index in 0 until minOf(8, fields.size)) identity.add(fields[index])
-        var index = 8
-        while (index + 1 < fields.size) {
-            val name = fields[index]
-            if (name == "raddr" || name == "rport" || name == "tcptype") {
-                identity.add(name)
-                identity.add(fields[index + 1])
-            }
-            index += 2
-        }
-        return Key(mline, identity)
+        val named = fields.drop(8).chunked(2).filter { it.size == 2 && it.first() in NAMED_ICE_FIELDS }
+        return Key(mline, fields.take(8) + named.flatten())
     }
 }
 
@@ -121,7 +116,6 @@ internal class NativeMediaPeer(
 ) : AutoCloseable {
     private val negotiation = Mutex()
     private var closed = false
-    private var makingOffer = false
     private var ignoreOffer = false
     private var ready = false
     private var dirty = false
@@ -138,42 +132,33 @@ internal class NativeMediaPeer(
         private set
 
     init {
-        val observer = object : PeerConnection.Observer {
-            override fun onSignalingChange(state: PeerConnection.SignalingState?) {}
-            override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {}
-            override fun onIceConnectionReceivingChange(receiving: Boolean) {}
-            override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) {
+        val observer = object : SimplePeerConnectionObserver() {
+            override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) {
                 background {
-                    if (!closed && state == PeerConnection.IceGatheringState.COMPLETE &&
+                    if (state == PeerConnection.IceGatheringState.COMPLETE &&
                         connection.iceGatheringState() == PeerConnection.IceGatheringState.COMPLETE) {
                         gatheringComplete?.complete(Unit)
                     }
                 }
             }
-            override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) {}
-            override fun onAddStream(stream: MediaStream?) {}
-            override fun onRemoveStream(stream: MediaStream?) {}
-            override fun onDataChannel(channel: DataChannel?) { channel?.close(); channel?.dispose() }
+            override fun onDataChannel(channel: DataChannel) { channel.close(); channel.dispose() }
             override fun onRenegotiationNeeded() { renegotiateLater() }
-            override fun onAddTrack(receiver: RtpReceiver?, mediaStreams: Array<out MediaStream>?) {}
             override fun onTrack(transceiver: RtpTransceiver?) {
                 background {
-                    if (closed || applyingRemoteDescription || slots.isEmpty()) return@background
+                    if (applyingRemoteDescription || slots.isEmpty()) return@background
                     refreshRemoteTracks()
                     publishRemoteState()
                     picturesChanged()
                 }
             }
-            override fun onIceCandidate(candidate: IceCandidate?) {
-                if (candidate == null) return
+            override fun onIceCandidate(iceCandidate: IceCandidate) {
                 background {
-                    if (!closed && localIce.candidate(candidate)) emitCandidate(candidate)
+                    if (localIce.candidate(iceCandidate)) emitCandidate(iceCandidate)
                 }
             }
-            override fun onConnectionChange(state: PeerConnection.PeerConnectionState?) {
+            override fun onConnectionChange(newState: PeerConnection.PeerConnectionState) {
                 background {
-                    if (closed) return@background
-                    val mapped = when (state) {
+                    val mapped = when (newState) {
                         PeerConnection.PeerConnectionState.CONNECTED -> MediaBackendPeerState.CONNECTED
                         PeerConnection.PeerConnectionState.DISCONNECTED -> MediaBackendPeerState.RECONNECTING
                         PeerConnection.PeerConnectionState.FAILED -> MediaBackendPeerState.FAILED
@@ -191,8 +176,7 @@ internal class NativeMediaPeer(
             core.peerConnectionFactory.createPeerConnection(config, observer)
         }
         if (initialOfferer) slots = try {
-            listOf(MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO, MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO, MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO)
-                .map { requireNotNull(connection.addTransceiver(it, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY))) }
+            SLOT_TYPES.map { requireNotNull(connection.addTransceiver(it, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY))) }
         } catch (failure: Throwable) {
             connection.dispose()
             throw failure
@@ -217,10 +201,7 @@ internal class NativeMediaPeer(
     private fun adoptRemoteSlots() {
         // getTransceivers() disposes the wrappers it returned before, with the tracks the pictures draw.
         if (slots.isEmpty()) slots = connection.transceivers
-        check(slots.size == 3)
-        check(slots[0].mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO)
-        check(slots[1].mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO)
-        check(slots[2].mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO)
+        check(slots.map { it.mediaType } == SLOT_TYPES)
         check(slots.map { it.mid } == requireNotNull(connection.remoteDescription).mids())
         // A commit may have changed intent while SRD was suspended. Bind the latest
         // tracks now, without waiting for readiness or holding a session transaction.
@@ -239,40 +220,34 @@ internal class NativeMediaPeer(
 
     private suspend fun renegotiate() = negotiation.withLock {
         if (!ready || closed || !dirty || (!initialOfferer && connection.remoteDescription == null)) return@withLock
-        if (connection.signalingState() != PeerConnection.SignalingState.STABLE) { dirty = true; return@withLock }
-        makingOffer = true
+        if (connection.signalingState() != PeerConnection.SignalingState.STABLE) return@withLock
         dirty = false
-        try {
-            val description = create(true)
-            publishLocalDescription(description, MediaDescriptionKind.OFFER)
-        } finally {
-            makingOffer = false
-        }
+        publishLocalDescription(awaitWhileOpen { connection.createOffer() }, MediaDescriptionKind.OFFER)
     }
 
     suspend fun description(description: MediaDescription) = observeNegotiation { negotiation.withLock {
         check(!closed)
         val offer = description.kind == MediaDescriptionKind.OFFER
-        val collision = offer && (makingOffer || connection.signalingState() != PeerConnection.SignalingState.STABLE)
+        val collision = offer && connection.signalingState() != PeerConnection.SignalingState.STABLE
         ignoreOffer = initialOfferer && collision
         if (ignoreOffer) return@withLock
         if (collision) {
             localIce.cancel()
-            set(SessionDescription(SessionDescription.Type.ROLLBACK, ""), true)
+            awaitWhileOpen { connection.setLocalDescription(SessionDescription(SessionDescription.Type.ROLLBACK, "")) }
         }
         applyingRemoteDescription = true
         try {
-            set(SessionDescription(if (offer) SessionDescription.Type.OFFER else SessionDescription.Type.ANSWER, description.sdp), false)
+            val type = if (offer) SessionDescription.Type.OFFER else SessionDescription.Type.ANSWER
+            awaitWhileOpen { connection.setRemoteDescription(SessionDescription(type, description.sdp)) }
             adoptRemoteSlots()
         } finally {
             applyingRemoteDescription = false
         }
-        candidates.toList().forEach { check(connection.addIceCandidate(it)) }
+        candidates.forEach { check(connection.addIceCandidate(it)) }
         candidates.clear()
         if (offer) {
             dirty = false
-            val answer = create(false)
-            publishLocalDescription(answer, MediaDescriptionKind.ANSWER)
+            publishLocalDescription(awaitWhileOpen { connection.createAnswer() }, MediaDescriptionKind.ANSWER)
         }
         publishRemoteState()
         picturesChanged()
@@ -298,7 +273,7 @@ internal class NativeMediaPeer(
         if (closed) return
         try {
             action()
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Throwable) {
             if (!closed) {
@@ -325,29 +300,9 @@ internal class NativeMediaPeer(
         if (!closed) emit(MediaBackendEvent.RemoteStateChanged(sessionId, participantId, MediaRemoteState(remoteState(0), remoteState(1), remoteState(2))))
     }
 
-    private suspend fun create(offer: Boolean): SessionDescription = awaitWhileOpen { continuation ->
-        val observer = object : SdpObserver {
-            override fun onCreateSuccess(value: SessionDescription) { if (continuation.isActive) continuation.resume(value) }
-            override fun onCreateFailure(error: String?) { if (continuation.isActive) continuation.resumeWithException(IllegalStateException("Media negotiation failed")) }
-            override fun onSetSuccess() {}
-            override fun onSetFailure(error: String?) {}
-        }
-        if (offer) connection.createOffer(observer, MediaConstraints()) else connection.createAnswer(observer, MediaConstraints())
-    }
-
-    private suspend fun set(value: SessionDescription, local: Boolean): Unit = awaitWhileOpen { continuation ->
-        val observer = object : SdpObserver {
-            override fun onCreateSuccess(value: SessionDescription?) {}
-            override fun onCreateFailure(error: String?) {}
-            override fun onSetSuccess() { if (continuation.isActive) continuation.resume(Unit) }
-            override fun onSetFailure(error: String?) { if (continuation.isActive) continuation.resumeWithException(IllegalStateException("Media negotiation failed")) }
-        }
-        if (local) connection.setLocalDescription(observer, value) else connection.setRemoteDescription(observer, value)
-    }
-
     // close() frees the native connection, which can happen between the native callback and this coroutine resuming.
-    private suspend inline fun <T> awaitWhileOpen(crossinline start: (CancellableContinuation<T>) -> Unit): T {
-        val value = suspendCancellableCoroutine { start(it) }
+    private suspend inline fun <T> awaitWhileOpen(negotiate: () -> T): T {
+        val value = negotiate()
         check(!closed) { "Media peer closed" }
         return value
     }
@@ -362,7 +317,7 @@ internal class NativeMediaPeer(
         localIce.begin()
         var published = false
         try {
-            set(description, true)
+            awaitWhileOpen { connection.setLocalDescription(description) }
             currentCoroutineContext().ensureActive()
             // Install after SLD so a queued Complete from the previous ICE
             // generation cannot satisfy this generation's gathering wait.

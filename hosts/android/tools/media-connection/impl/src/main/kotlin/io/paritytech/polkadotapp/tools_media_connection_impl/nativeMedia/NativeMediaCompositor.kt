@@ -61,11 +61,16 @@ internal class NativeMediaCompositor(
         val parent = view.parent as? FrameLayout ?: return
         if (host === parent) return
         host = parent
-        below = FrameLayout(view.context).apply { isClickable = false; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }
-        above = FrameLayout(view.context).apply { isClickable = false; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }
+        below = layer(view.context)
+        above = layer(view.context)
         parent.addView(below, parent.indexOfChild(view), FrameLayout.LayoutParams(-1, -1))
         parent.addView(above, parent.indexOfChild(view) + 1, FrameLayout.LayoutParams(-1, -1))
         changed()
+    }
+
+    private fun layer(context: Context) = FrameLayout(context).apply {
+        isClickable = false
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
     }
 
     private fun changed() {
@@ -117,17 +122,14 @@ internal class NativeMediaCompositor(
     private fun sameSurfaces(a: List<MediaSurface>, b: List<MediaSurface>): Boolean =
         a.size == b.size && a.indices.all { sameSurface(a[it], b[it]) }
 
-    private fun sameSurface(a: MediaSurface, b: MediaSurface): Boolean {
-        val sameSource = when (val source = a.source) {
-            is MediaPictureSource.Local -> (b.source as? MediaPictureSource.Local)?.picture == source.picture
-            is MediaPictureSource.Remote -> (b.source as? MediaPictureSource.Remote)?.let {
-                it.picture == source.picture && it.participantId.contentEquals(source.participantId)
-            } == true
-        }
-        return sameSource && a.surfaceId == b.surfaceId && a.rect == b.rect && a.clip == b.clip &&
-            a.cornerRadius == b.cornerRadius && a.placement == b.placement && a.depth == b.depth &&
-            a.fit == b.fit && a.mirrored == b.mirrored && a.visible == b.visible
-    }
+    private fun sameSurface(a: MediaSurface, b: MediaSurface): Boolean =
+        sameSource(a.source, b.source) && a.copy(source = b.source) == b
+
+    // The generated equality compares the participant by array identity.
+    private fun sameSource(a: MediaPictureSource, b: MediaPictureSource): Boolean =
+        if (a is MediaPictureSource.Remote && b is MediaPictureSource.Remote) {
+            a.picture == b.picture && a.participantId.contentEquals(b.participantId)
+        } else a == b
 
     /** One main-thread view-tree transaction. A picture that stays keeps its renderer, so it never goes blank. */
     fun refresh() {

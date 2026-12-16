@@ -33,18 +33,8 @@ import kotlin.time.Instant
 class NativeMediaIceTest {
     @Test
     fun `slow TURN response warms the shared cache after Media returns direct ICE`() = runTest {
-        val api = mockk<TurnApi>()
-        var cancelled = false
-        coEvery { api.issueTurnCredentials(any()) } coAnswers {
-            try {
-                delay(3_000)
-                credentials()
-            } catch (failure: CancellationException) {
-                cancelled = true
-                throw failure
-            }
-        }
-        val provider = provider(api)
+        val turn = TurnServer { delay(3_000) }
+        val provider = provider(turn.api)
         val firstPeer = async { nativeMediaIceServers(provider::getConfig) }
         runCurrent()
         advanceTimeBy(1_999)
@@ -53,61 +43,45 @@ class NativeMediaIceTest {
         runCurrent()
         assertFalse(firstPeer.await().hasRelay())
         assertEquals(2_000L, currentTime)
-        assertFalse(cancelled)
+        assertFalse(turn.cancelled)
 
         advanceTimeBy(1_000)
         runCurrent()
         val secondPeer = nativeMediaIceServers(provider::getConfig)
         assertTrue(secondPeer.hasRelay())
         assertEquals(3_000L, currentTime)
-        assertFalse(cancelled)
-        coVerify(exactly = 1) { api.issueTurnCredentials(any()) }
+        assertFalse(turn.cancelled)
+        coVerify(exactly = 1) { turn.api.issueTurnCredentials(any()) }
     }
 
     @Test
     fun `a suspended shared request stops at its own fifteen second deadline`() = runTest {
-        val api = mockk<TurnApi>()
-        var cancelled = false
-        coEvery { api.issueTurnCredentials(any()) } coAnswers {
-            try {
-                awaitCancellation()
-            } finally {
-                cancelled = true
-            }
-        }
-        val provider = provider(api)
+        val turn = TurnServer { awaitCancellation() }
+        val provider = provider(turn.api)
         val firstPeer = async { nativeMediaIceServers(provider::getConfig) }
         runCurrent()
         advanceTimeBy(2_000)
         runCurrent()
         assertFalse(firstPeer.await().hasRelay())
-        assertFalse(cancelled)
+        assertFalse(turn.cancelled)
         advanceTimeBy(12_999)
         runCurrent()
-        assertFalse(cancelled)
+        assertFalse(turn.cancelled)
         advanceTimeBy(1)
         runCurrent()
-        assertTrue(cancelled)
-        coVerify(exactly = 1) { api.issueTurnCredentials(any()) }
+        assertTrue(turn.cancelled)
+        coVerify(exactly = 1) { turn.api.issueTurnCredentials(any()) }
 
-        coEvery { api.issueTurnCredentials(any()) } returns credentials()
+        coEvery { turn.api.issueTurnCredentials(any()) } returns credentials()
         assertTrue(nativeMediaIceServers(provider::getConfig).hasRelay())
-        coVerify(exactly = 2) { api.issueTurnCredentials(any()) }
+        coVerify(exactly = 2) { turn.api.issueTurnCredentials(any()) }
     }
 
     @Test
     fun `outer cancellation stops credential lookup without direct fallback`() = runTest {
-        val api = mockk<TurnApi>()
-        var cancelled = false
+        val turn = TurnServer { awaitCancellation() }
         var returned = false
-        coEvery { api.issueTurnCredentials(any()) } coAnswers {
-            try {
-                awaitCancellation()
-            } finally {
-                cancelled = true
-            }
-        }
-        val provider = provider(api)
+        val provider = provider(turn.api)
         val operation = async {
             nativeMediaIceServers(provider::getConfig)
             returned = true
@@ -116,55 +90,35 @@ class NativeMediaIceTest {
         operation.cancelAndJoin()
         runCurrent()
         assertTrue(operation.isCancelled)
-        assertTrue(cancelled)
+        assertTrue(turn.cancelled)
         assertFalse(returned)
         assertEquals(0L, currentTime)
     }
 
     @Test
     fun `cancelling Media does not cancel a concurrent Chat lookup`() = runTest {
-        val api = mockk<TurnApi>()
-        var cancelled = false
-        coEvery { api.issueTurnCredentials(any()) } coAnswers {
-            try {
-                delay(3_000)
-                credentials()
-            } catch (failure: CancellationException) {
-                cancelled = true
-                throw failure
-            }
-        }
-        val provider = provider(api)
+        val turn = TurnServer { delay(3_000) }
+        val provider = provider(turn.api)
         val media = async { nativeMediaIceServers(provider::getConfig) }
         val chat = async { provider.getConfig() }
         runCurrent()
         media.cancelAndJoin()
         runCurrent()
-        assertFalse(cancelled)
+        assertFalse(turn.cancelled)
         assertFalse(chat.isCompleted)
 
         advanceTimeBy(3_000)
         runCurrent()
         assertTrue(chat.await().turnCredentials.isNotEmpty())
         assertTrue(nativeMediaIceServers(provider::getConfig).hasRelay())
-        assertFalse(cancelled)
-        coVerify(exactly = 1) { api.issueTurnCredentials(any()) }
+        assertFalse(turn.cancelled)
+        coVerify(exactly = 1) { turn.api.issueTurnCredentials(any()) }
     }
 
     @Test
     fun `cancelling Chat does not cancel Media or its cache warmup`() = runTest {
-        val api = mockk<TurnApi>()
-        var cancelled = false
-        coEvery { api.issueTurnCredentials(any()) } coAnswers {
-            try {
-                delay(3_000)
-                credentials()
-            } catch (failure: CancellationException) {
-                cancelled = true
-                throw failure
-            }
-        }
-        val provider = provider(api)
+        val turn = TurnServer { delay(3_000) }
+        val provider = provider(turn.api)
         val chat = async { provider.getConfig() }
         val media = async { nativeMediaIceServers(provider::getConfig) }
         runCurrent()
@@ -172,42 +126,34 @@ class NativeMediaIceTest {
         advanceTimeBy(2_000)
         runCurrent()
         assertFalse(media.await().hasRelay())
-        assertFalse(cancelled)
+        assertFalse(turn.cancelled)
 
         advanceTimeBy(1_000)
         runCurrent()
         assertTrue(nativeMediaIceServers(provider::getConfig).hasRelay())
-        assertFalse(cancelled)
-        coVerify(exactly = 1) { api.issueTurnCredentials(any()) }
+        assertFalse(turn.cancelled)
+        coVerify(exactly = 1) { turn.api.issueTurnCredentials(any()) }
     }
 
     @Test
     fun `cancelling the last consumer stops the shared request`() = runTest {
-        val api = mockk<TurnApi>()
-        var cancelled = false
-        coEvery { api.issueTurnCredentials(any()) } coAnswers {
-            try {
-                awaitCancellation()
-            } finally {
-                cancelled = true
-            }
-        }
-        val provider = provider(api)
+        val turn = TurnServer { awaitCancellation() }
+        val provider = provider(turn.api)
         val media = async { nativeMediaIceServers(provider::getConfig) }
         val chat = async { provider.getConfig() }
         runCurrent()
         media.cancelAndJoin()
         runCurrent()
-        assertFalse(cancelled)
+        assertFalse(turn.cancelled)
         chat.cancelAndJoin()
         runCurrent()
-        assertTrue(cancelled)
+        assertTrue(turn.cancelled)
         assertEquals(0L, currentTime)
-        coVerify(exactly = 1) { api.issueTurnCredentials(any()) }
+        coVerify(exactly = 1) { turn.api.issueTurnCredentials(any()) }
 
-        coEvery { api.issueTurnCredentials(any()) } returns credentials()
+        coEvery { turn.api.issueTurnCredentials(any()) } returns credentials()
         assertTrue(provider.getConfig().turnCredentials.isNotEmpty())
-        coVerify(exactly = 2) { api.issueTurnCredentials(any()) }
+        coVerify(exactly = 2) { turn.api.issueTurnCredentials(any()) }
     }
 
     @Test
@@ -301,6 +247,22 @@ class NativeMediaIceTest {
         }
         assertSame(failure, thrown)
         assertEquals(1, attempts)
+    }
+
+    private inner class TurnServer(answering: suspend () -> Unit) {
+        var cancelled = false
+            private set
+        val api = mockk<TurnApi> {
+            coEvery { issueTurnCredentials(any()) } coAnswers {
+                try {
+                    answering()
+                    credentials()
+                } catch (failure: CancellationException) {
+                    cancelled = true
+                    throw failure
+                }
+            }
+        }
     }
 
     private fun List<PeerConnection.IceServer>.hasRelay() = any { "turn:relay.example:3478" in it.urls }

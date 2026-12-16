@@ -102,7 +102,7 @@ private extension TrUAPIConfirmationPresenter {
         let presentation = await NativeMediaPresentation(productId: review.productId.rawValue)
         return try await withTaskCancellationHandler {
             do {
-                let result = try await presentation.confirmCalling(network: review.network, account: review.account)
+                let result = try await presentation.confirmCalling()
                 await presentation.close()
                 return !Task.isCancelled && result
             } catch {
