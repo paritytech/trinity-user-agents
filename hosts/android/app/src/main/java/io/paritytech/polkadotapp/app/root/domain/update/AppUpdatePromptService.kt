@@ -1,10 +1,10 @@
 package io.paritytech.polkadotapp.app.root.domain.update
 
+import io.paritytech.polkadotapp.common.utils.Urls
 import io.paritytech.polkadotapp.tools_remoteconfig_api.RemoteConfigService
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
-import java.net.URI
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -35,7 +35,7 @@ class AppUpdatePromptService @Inject constructor(
         dismissedLatestBuild,
     ) { minimumBuild, latestBuild, updateUrl, dismissedBuild ->
         val latest = latestBuild.asBuildNumber()
-        val webLink = updateUrl.asWebLinkOrNull()
+        val webLink = updateUrl.trim().takeIf(Urls::isAbsoluteWebUrl)
         when {
             installedBuild < minimumBuild.asBuildNumber() -> AppUpdatePrompt.Required(webLink)
             installedBuild < latest && latest != dismissedBuild -> AppUpdatePrompt.Recommended(latest, webLink)
@@ -55,12 +55,5 @@ class AppUpdatePromptService @Inject constructor(
 }
 
 private val WholeNumber = Regex("\\d+")
-private val WebSchemes = setOf("https", "http")
 
 private fun String.asBuildNumber(): Long = trim().takeIf(WholeNumber::matches)?.toLongOrNull() ?: 0
-
-private fun String.asWebLinkOrNull(): String? {
-    val link = trim()
-    val uri = runCatching { URI(link) }.getOrNull() ?: return null
-    return link.takeIf { uri.scheme in WebSchemes && !uri.host.isNullOrEmpty() }
-}
