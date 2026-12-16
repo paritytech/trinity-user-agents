@@ -42,6 +42,7 @@ import io.paritytech.polkadotapp.app.BuildConfig
 import io.paritytech.polkadotapp.app.R
 import io.paritytech.polkadotapp.app.root.domain.update.AppUpdateMethod
 import io.paritytech.polkadotapp.app.root.domain.update.AppUpdatePrompt
+import io.paritytech.polkadotapp.app.root.domain.update.GooglePlayUpdater
 import io.paritytech.polkadotapp.app.root.navigation.NavigationHolder
 import io.paritytech.polkadotapp.app.root.presentation.debug.reportIssue.DebugScreenshotObserver
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.DevResetOverlay
@@ -76,6 +77,7 @@ import io.paritytech.polkadotapp.feature_chats_impl.share.MediaShareReader
 import io.paritytech.polkadotapp.feature_connection_status_api.presentation.ChainHealthBarDefaults
 import io.paritytech.polkadotapp.feature_connection_status_api.presentation.ChainHealthIndicatorsWithTooltip
 import io.paritytech.polkadotapp.feature_products_api.domain.funding.HostFunding
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import kotlin.math.roundToInt
@@ -112,6 +114,11 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
 
     @Inject
     lateinit var hostFunding: HostFunding
+
+    @Inject
+    lateinit var googlePlayUpdater: GooglePlayUpdater
+
+    private val googlePlayUpdateDownloaded = MutableStateFlow(false)
 
     private val viewModel by viewModels<RootViewModel>()
 
@@ -259,14 +266,18 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
             if (prompt is AppUpdatePrompt.Required) {
                 startActivity(AppUpdateRequiredActivity.newIntent(this))
             }
+            googlePlayUpdateDownloaded.value = prompt is AppUpdatePrompt.Recommended &&
+                prompt.method is AppUpdateMethod.GooglePlay &&
+                googlePlayUpdater.offerRecommendedUpdate(this)
         }
 
         val composeView = ComposeView(this).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
                 val recommended = viewModel.appUpdatePrompt.collectAsStateWithLifecycle().value as? AppUpdatePrompt.Recommended
+                val downloaded by googlePlayUpdateDownloaded.collectAsStateWithLifecycle()
                 RecommendedUpdateOverlay(
-                    isVisible = recommended != null,
+                    isVisible = recommended?.method is AppUpdateMethod.Link || downloaded,
                     onUpdateClick = recommended?.method?.let(::recommendedUpdateAction),
                     onLaterClick = viewModel::onAppUpdateLaterClick,
                 )
@@ -276,6 +287,7 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
     }
 
     private fun recommendedUpdateAction(method: AppUpdateMethod): (() -> Unit)? = when (method) {
+        AppUpdateMethod.GooglePlay -> googlePlayUpdater::installDownloadedUpdate
         is AppUpdateMethod.Link -> method.url?.let { url -> { browseUrl(url) } }
     }
 

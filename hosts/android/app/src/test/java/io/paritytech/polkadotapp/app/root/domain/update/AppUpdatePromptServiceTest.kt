@@ -19,7 +19,10 @@ class AppUpdatePromptServiceTest {
         every { observeString(AppUpdatePromptService.LATEST_BUILD_KEY) } returns latestBuild
         every { observeString(AppUpdatePromptService.UPDATE_URL_KEY) } returns updateUrl
     }
-    private val service = AppUpdatePromptService(remoteConfigService)
+    private val googlePlayUpdater = mockk<GooglePlayUpdater> {
+        every { installedThisApp } returns false
+    }
+    private val service = AppUpdatePromptService(remoteConfigService, googlePlayUpdater)
 
     private suspend fun promptFor(installedBuild: Long) = service.observe(installedBuild).first()
 
@@ -87,6 +90,22 @@ class AppUpdatePromptServiceTest {
 
             assertEquals(url, AppUpdatePrompt.Required(AppUpdateMethod.Link(url = null)), promptFor(1119))
         }
+    }
+
+    // Google Play cannot update an install it did not make, and a link cannot update one it did.
+    @Test
+    fun `an install made by Google Play updates through Google Play`() = runTest {
+        every { googlePlayUpdater.installedThisApp } returns true
+        minimumBuild.value = "1120"
+        latestBuild.value = "1121"
+
+        assertEquals(
+            listOf(
+                AppUpdatePrompt.Required(AppUpdateMethod.GooglePlay),
+                AppUpdatePrompt.Recommended(latestBuild = 1121, method = AppUpdateMethod.GooglePlay),
+            ),
+            listOf(promptFor(1119), promptFor(1120)),
+        )
     }
 
     // Remote Config pushes changes to a running app; lowering the minimum must lift the block.

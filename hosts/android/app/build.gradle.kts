@@ -182,6 +182,8 @@ dependencies {
     // Endregion tools
 
     "gpImplementation"(libs.google.play.services.mlkit)
+    "gpImplementation"(libs.google.app.update)
+    "gpImplementation"(project(":tools:common"))
     "vanillaImplementation"(libs.google.mlkit.barcode.scanning)
 
     testImplementation(project(":test-shared"))

@@ -42,6 +42,7 @@ play-services-fido = "21.3.1"
 play-services-mlkit = "18.3.1"
 mlkit-barcode-scanning = "17.3.0"
 google-inapp-review = "2.0.2"
+google-app-update = "2.1.0"
 google-tasks = "18.4.0"
 qrose = "1.0.1"
 junit = "4.13.2"
@@ -134,6 +135,7 @@ google-play-services-fido = { group = "com.google.android.gms", name = "play-ser
 google-tasks = { group = "com.google.android.gms", name = "play-services-tasks", version.ref = "google-tasks" }
 google-play-services-mlkit = { group = "com.google.android.gms", name = "play-services-mlkit-barcode-scanning", version.ref = "play-services-mlkit" }
 google-mlkit-barcode-scanning = { group = "com.google.mlkit", name = "barcode-scanning", version.ref = "mlkit-barcode-scanning" }
+google-app-update = { group = "com.google.android.play", name = "app-update", version.ref = "google-app-update" }
 google-inapp-review = { group = "com.google.android.play", name = "review", version.ref = "google-inapp-review" }
 google-inapp-review-ktx = { group = "com.google.android.play", name = "review-ktx", version.ref = "google-inapp-review" }
 google-integrity = { group = "com.google.android.play", name = "integrity", version.ref = "integrity" }

@@ -10,6 +10,9 @@ import javax.inject.Singleton
 
 /** How this install gets a newer build. */
 sealed interface AppUpdateMethod {
+    /** Google Play installed the app and updates it in place, through its own screens. */
+    data object GooglePlay : AppUpdateMethod
+
     /** The app shows its own prompt, whose update button opens [url] when there is one. */
     data class Link(val url: String?) : AppUpdateMethod
 }
@@ -30,6 +33,7 @@ sealed interface AppUpdatePrompt {
 @Singleton
 class AppUpdatePromptService @Inject constructor(
     private val remoteConfigService: RemoteConfigService,
+    private val googlePlayUpdater: GooglePlayUpdater,
 ) {
     // Held for the process rather than the screen, so "Later" lasts until the app is next launched.
     private val dismissedLatestBuild = MutableStateFlow<Long?>(null)
@@ -41,7 +45,11 @@ class AppUpdatePromptService @Inject constructor(
         dismissedLatestBuild,
     ) { minimumBuild, latestBuild, updateUrl, dismissedBuild ->
         val latest = latestBuild.asBuildNumber()
-        val method = AppUpdateMethod.Link(updateUrl.asWebLinkOrNull())
+        val method = if (googlePlayUpdater.installedThisApp) {
+            AppUpdateMethod.GooglePlay
+        } else {
+            AppUpdateMethod.Link(updateUrl.asWebLinkOrNull())
+        }
         when {
             installedBuild < minimumBuild.asBuildNumber() -> AppUpdatePrompt.Required(method)
             installedBuild < latest && latest != dismissedBuild -> AppUpdatePrompt.Recommended(latest, method)
