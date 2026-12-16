@@ -10,7 +10,7 @@ use crate::{
 		AuthPresenter, ChainProvider, CoreStorage, CoreStorageKey, DevicePermissionStatus,
 		ExtrinsicVersionHost, Features, JsonRpcConnection, LocaleHost, Navigation, Notifications,
 		PermissionDecision, Permissions, PreimageHost, ProductContext, ProductId, ProductStorage,
-		ProductStorageKey, ProviderError, StackFetchRequest, StackFetchResponse, StackHost,
+		ProductStorageKey, ProviderError, StackFetchAnswer, StackFetchRequest, StackHost,
 		StackStatus, ThemeHost, UserConfirmation, UserConfirmationReview,
 	},
 };
@@ -106,7 +106,7 @@ impl StackHost for StackCallbackHost {
 	async fn fetch_stack_descriptor(
 		&self,
 		request: StackFetchRequest,
-	) -> Result<StackFetchResponse, v01::GenericError> {
+	) -> Result<StackFetchAnswer, v01::GenericError> {
 		Ok(self.stack.fetch_stack_descriptor(request).await?)
 	}
 
