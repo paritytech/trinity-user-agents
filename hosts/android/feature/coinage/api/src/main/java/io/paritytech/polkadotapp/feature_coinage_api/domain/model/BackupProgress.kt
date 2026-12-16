@@ -18,4 +18,6 @@ sealed interface BackupProgress {
     data object Unknown : BackupProgress
 
     fun isInProgress() = this is Initial.Syncing || this is Deep.Syncing
+
+    fun isRestoredBalancePending() = this is Initial.Completed || this is Deep.Syncing || this is Deep.Completed
 }
