@@ -199,6 +199,62 @@ jobs:
       SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
       SENTRY_DSN_IOS: ${{ secrets.SENTRY_DSN_IOS }}
 
+  # The TestFlight build has finished processing and reached its group, so the
+  # app's update prompt may point at it; docs/app-update-prompt.md describes
+  # the values. A job of its own with its own service account, which holds only
+  # Remote Config Admin, because the template it rewrites also carries
+  # production settings.
+  update-prompt:
+    name: Publish the build to the update prompt
+    needs: testflight
+    if: >-
+      !cancelled()
+      && needs.testflight.outputs.succeeded == 'true'
+      && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      SERVICE_ACCOUNT: ${{ secrets.APP_UPDATE_SERVICE_ACCOUNT }}
+      REMOTE_CONFIG_PROJECT_ID: ${{ secrets.IOS_FIREBASE_PROJECT_ID }}
+      APP_UPDATE_CONDITION: ${{ vars.IOS_NIGHTLY_UPDATE_CONDITION }}
+      BUILD_NUMBER: ${{ needs.testflight.outputs.build_number }}
+    steps:
+      - name: Check publishing is set up
+        id: setup
+        run: |
+          if [ -n "${WORKLOAD_IDENTITY_PROVIDER}" ] && [ -n "${SERVICE_ACCOUNT}" ] \
+            && [ -n "${REMOTE_CONFIG_PROJECT_ID}" ] && [ -n "${APP_UPDATE_CONDITION}" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Update prompt publishing is not set up, see docs/app-update-prompt.md"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.setup.outputs.ready == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - if: steps.setup.outputs.ready == 'true'
+        id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ env.WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ env.SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/firebase.remoteconfig
+          create_credentials_file: false
+
+      - name: Rotate the nightly's build numbers
+        if: steps.setup.outputs.ready == 'true'
+        env:
+          REMOTE_CONFIG_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+        run: node scripts/publish-app-update-values.mjs
+
   # The same commit as the TestFlight build, published as a release asset so a
   # build is downloadable without being a registered tester. It runs alongside
   # TestFlight, and a failure here leaves the announcement to report the
