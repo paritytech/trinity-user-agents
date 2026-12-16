@@ -13,7 +13,7 @@ use std::{
 };
 
 use trinity_stack::Descriptor;
-use truapi::platform::{ChainProvider, JsonRpcConnection, ProviderError};
+use truapi::platform::{ChainProvider, JsonRpcConnection, ProviderError, StackAnswerError};
 use truapi_provider::{EmbeddedChainProvider, LightSpecSource, LightStack};
 
 use crate::{
@@ -78,7 +78,10 @@ pub enum MissingSpec {
 	},
 	/// The spec is larger than the CLI reads, so fetching it again gets
 	/// nowhere. A connect reports it as a refusal, not a transport failure.
-	#[display("the light spec of {role} at {url} is {}", FetchError::TooLarge(MAX_FETCH_BYTES))]
+	#[display(
+		"the light spec of {role} at {url} is {}",
+		StackAnswerError::TooLarge(MAX_FETCH_BYTES)
+	)]
 	TooLarge {
 		/// The chain's role in the descriptor.
 		role: String,
@@ -209,7 +212,7 @@ impl StackLightClient {
 
 		let bytes = match fetch(url, FETCH_TIMEOUT).await {
 			Ok(bytes) => bytes,
-			Err(FetchError::TooLarge(_)) => {
+			Err(FetchError::Refused(StackAnswerError::TooLarge(_))) => {
 				*last_failure = Some(FailedFetch::TooLarge);
 				return Err(MissingSpec::TooLarge { role: role.clone(), url: url.clone() });
 			},
