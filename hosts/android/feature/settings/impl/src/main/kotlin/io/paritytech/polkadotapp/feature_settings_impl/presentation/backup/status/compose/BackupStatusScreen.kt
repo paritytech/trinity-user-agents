@@ -25,7 +25,9 @@ import io.paritytech.polkadotapp.design.components.topbar.rememberTopBarAction
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 import io.paritytech.polkadotapp.feature_settings_impl.presentation.backup.status.BackupStatusViewModel
 import io.paritytech.polkadotapp.feature_settings_impl.presentation.backup.status.compose.components.BackupStatusContent
+import io.paritytech.polkadotapp.feature_settings_impl.presentation.backup.status.compose.components.DoneUpdatingBottomSheet
 import io.paritytech.polkadotapp.feature_settings_impl.presentation.backup.status.compose.components.MnemonicConfirmationContent
+import io.paritytech.polkadotapp.feature_settings_impl.presentation.backup.status.compose.components.WhyUpdateBottomSheet
 import io.paritytech.polkadotapp.feature_settings_impl.presentation.backup.status.models.BackupStatusKind
 import io.paritytech.polkadotapp.feature_settings_impl.presentation.backup.status.models.BackupStatusUiState
 import io.paritytech.polkadotapp.feature_settings_impl.presentation.backup.status.models.PasskeyCheckUiState
@@ -35,12 +37,28 @@ import io.paritytech.polkadotapp.common.R as RCommon
 fun BackupStatusScreen(viewModel: BackupStatusViewModel) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var isRecoveryPhraseConfirmationVisible by remember { mutableStateOf(false) }
+    var isWhyUpdateVisible by remember { mutableStateOf(false) }
+    var isDoneUpdatingVisible by remember { mutableStateOf(false) }
 
     BackupStatusScreenInternal(
         state = state,
         onBackAction = viewModel::back,
         onCheckPasskey = viewModel::onCheckPasskey,
-        onSecretPhraseAction = { isRecoveryPhraseConfirmationVisible = true }
+        onSecretPhraseAction = { isRecoveryPhraseConfirmationVisible = true },
+        onRestoredBalanceWhyClick = { isWhyUpdateVisible = true },
+        onRestoredBalanceCloseClick = { isDoneUpdatingVisible = true },
+        onRestoredBalanceUpdateClick = viewModel::onRestoredBalanceUpdateClick
+    )
+
+    WhyUpdateBottomSheet(
+        isVisible = isWhyUpdateVisible,
+        onDismissRequest = { isWhyUpdateVisible = false }
+    )
+
+    DoneUpdatingBottomSheet(
+        isVisible = isDoneUpdatingVisible,
+        onDismissRequest = { isDoneUpdatingVisible = false },
+        onConfirm = viewModel::onRestoredBalanceCloseConfirm
     )
 
     MnemonicConfirmationSheet(
@@ -66,6 +84,9 @@ private fun BackupStatusScreenInternal(
     onBackAction: () -> Unit,
     onCheckPasskey: () -> Unit,
     onSecretPhraseAction: () -> Unit,
+    onRestoredBalanceWhyClick: () -> Unit,
+    onRestoredBalanceCloseClick: () -> Unit,
+    onRestoredBalanceUpdateClick: () -> Unit,
 ) {
     PolkadotSurface {
         Column(modifier = Modifier.fillMaxSize().systemBarsPadding()) {
@@ -75,7 +96,10 @@ private fun BackupStatusScreenInternal(
                 BackupStatusContent(
                     state = loaded,
                     onCheckPasskey = onCheckPasskey,
-                    onSecretPhraseAction = onSecretPhraseAction
+                    onSecretPhraseAction = onSecretPhraseAction,
+                    onRestoredBalanceWhyClick = onRestoredBalanceWhyClick,
+                    onRestoredBalanceCloseClick = onRestoredBalanceCloseClick,
+                    onRestoredBalanceUpdateClick = onRestoredBalanceUpdateClick
                 )
             }
         }
@@ -96,7 +120,8 @@ private fun BackupStatusTopBar(onBackAction: () -> Unit) {
 private fun BackupStatusScreenPreview() {
     val state = BackupStatusUiState(
         status = BackupStatusKind.PASSKEY_MISSING,
-        passkeyCheck = PasskeyCheckUiState.Available(lastCheckedText = null)
+        passkeyCheck = PasskeyCheckUiState.Available(lastCheckedText = null),
+        restoredBalance = null
     )
 
     PolkadotTheme {
@@ -104,7 +129,10 @@ private fun BackupStatusScreenPreview() {
             state = LoadingState.Loaded(state),
             onBackAction = {},
             onCheckPasskey = {},
-            onSecretPhraseAction = {}
+            onSecretPhraseAction = {},
+            onRestoredBalanceWhyClick = {},
+            onRestoredBalanceCloseClick = {},
+            onRestoredBalanceUpdateClick = {}
         )
     }
 }
