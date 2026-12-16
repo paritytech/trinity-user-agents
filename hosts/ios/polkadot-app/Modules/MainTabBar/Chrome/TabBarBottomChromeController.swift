@@ -158,9 +158,9 @@ final class TabBarBottomChromeController: UIViewController {
     /// Builds the centre control's content. Called when the control first shows it, not when the panel commits.
     var makeCenterContent: (() -> UIViewController?)?
 
-    /// Declares the centre content's height. The control sizes itself from this
+    /// Declares the centre content's height for the open centre panel's width. The control sizes itself from this
     /// before any content exists, so it cannot be measured from the content.
-    var contentHeightForCenterPanel: (() -> TabBarCenterContentHeight)?
+    var contentHeightForCenterPanel: ((CGFloat) -> TabBarCenterContentHeight)?
 
     /// The published clearance depends on the chrome's own safe area, so the host has to
     /// recompute when that changes.
@@ -479,8 +479,10 @@ private extension TabBarBottomChromeController {
         }
         let rise = max(0, barModel.availablePanelHeight - Self.centerPanelTopGap)
         let cap = DSTabBarStyle.centerContentHeight(fittingRise: rise)
+        let rowWidth = DSTabBarStyle.rowWidth(inAvailableWidth: view.bounds.width)
+        let panelWidth = DSTabBarStyle.centerPanelWidth(inRowOfWidth: rowWidth)
         let contentHeight: CGFloat =
-            switch contentHeightForCenterPanel() {
+            switch contentHeightForCenterPanel(panelWidth) {
             case let .fits(declared):
                 min(declared, cap)
             case .fill:
