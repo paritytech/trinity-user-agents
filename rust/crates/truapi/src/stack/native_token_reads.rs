@@ -71,10 +71,8 @@ impl<C: ChainSpec, T: Timer> NativeTokenReads<C, T> {
 		let specs = &self.chain;
 		let mut backoff = Backoff::new(FIRST_RETRY, LONGEST_RETRY);
 		let attempt = || async move {
-			match specs.properties(H256(chain.genesis_hash)).await {
-				Ok(properties) => ControlFlow::Break(properties),
-				Err(failure) => ControlFlow::Continue(failure),
-			}
+			let properties = specs.properties(H256(chain.genesis_hash)).await;
+			properties.map_or_else(ControlFlow::Continue, ControlFlow::Break)
 		};
 		let pause_after = |failure: RuntimeFailure| {
 			tracing::info!(
