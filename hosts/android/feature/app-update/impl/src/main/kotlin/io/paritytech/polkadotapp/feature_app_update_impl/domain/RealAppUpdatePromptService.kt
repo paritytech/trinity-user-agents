@@ -4,6 +4,8 @@ import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.paritytech.polkadotapp.common.utils.Urls
 import io.paritytech.polkadotapp.feature_app_update_api.domain.AppUpdatePromptService
+import io.paritytech.polkadotapp.feature_app_update_api.domain.GooglePlayUpdater
+import io.paritytech.polkadotapp.feature_app_update_api.domain.model.AppUpdateMethod
 import io.paritytech.polkadotapp.feature_app_update_api.domain.model.AppUpdatePrompt
 import io.paritytech.polkadotapp.tools_remoteconfig_api.RemoteConfigService
 import kotlinx.coroutines.flow.Flow
@@ -16,6 +18,7 @@ import javax.inject.Singleton
 class RealAppUpdatePromptService @Inject constructor(
     @ApplicationContext context: Context,
     private val remoteConfigService: RemoteConfigService,
+    private val googlePlayUpdater: GooglePlayUpdater,
 ) : AppUpdatePromptService {
     private val installedBuild = context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode
 
@@ -29,10 +32,14 @@ class RealAppUpdatePromptService @Inject constructor(
         dismissedLatestBuild,
     ) { minimumBuild, latestBuild, updateUrl, dismissedBuild ->
         val latest = latestBuild.asBuildNumber()
-        val webLink = updateUrl.trim().takeIf(Urls::isAbsoluteWebUrl)
+        val method = if (googlePlayUpdater.installedThisApp) {
+            AppUpdateMethod.GooglePlay
+        } else {
+            AppUpdateMethod.Link(updateUrl.trim().takeIf(Urls::isAbsoluteWebUrl))
+        }
         when {
-            installedBuild < minimumBuild.asBuildNumber() -> AppUpdatePrompt.Required(webLink)
-            installedBuild < latest && latest != dismissedBuild -> AppUpdatePrompt.Recommended(latest, webLink)
+            installedBuild < minimumBuild.asBuildNumber() -> AppUpdatePrompt.Required(method)
+            installedBuild < latest && latest != dismissedBuild -> AppUpdatePrompt.Recommended(latest, method)
             else -> AppUpdatePrompt.None
         }
     }

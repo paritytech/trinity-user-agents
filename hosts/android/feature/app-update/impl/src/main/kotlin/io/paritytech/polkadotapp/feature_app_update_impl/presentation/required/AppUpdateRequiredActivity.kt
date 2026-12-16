@@ -11,13 +11,17 @@ import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import dagger.hilt.android.AndroidEntryPoint
 import io.paritytech.polkadotapp.common.utils.browseUrl
 import io.paritytech.polkadotapp.common.utils.observe
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 import io.paritytech.polkadotapp.feature_app_update_api.domain.AppUpdatePromptService
+import io.paritytech.polkadotapp.feature_app_update_api.domain.GooglePlayUpdater
+import io.paritytech.polkadotapp.feature_app_update_api.domain.model.AppUpdateMethod
 import io.paritytech.polkadotapp.feature_app_update_api.domain.model.AppUpdatePrompt
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 /**
@@ -29,7 +33,10 @@ class AppUpdateRequiredActivity : AppCompatActivity() {
     @Inject
     lateinit var appUpdatePromptService: AppUpdatePromptService
 
-    private val updateUrl = MutableStateFlow<String?>(null)
+    @Inject
+    lateinit var googlePlayUpdater: GooglePlayUpdater
+
+    private val updateMethod = MutableStateFlow<AppUpdateMethod?>(null)
 
     companion object {
         fun newIntent(context: Context) = Intent(context, AppUpdateRequiredActivity::class.java)
@@ -45,7 +52,8 @@ class AppUpdateRequiredActivity : AppCompatActivity() {
 
         appUpdatePromptService.observe().observe { prompt ->
             if (prompt is AppUpdatePrompt.Required) {
-                updateUrl.value = prompt.updateUrl
+                updateMethod.value = prompt.method
+                if (prompt.method is AppUpdateMethod.GooglePlay) googlePlayUpdater.offerRequiredUpdate(this)
             } else {
                 finish()
             }
@@ -54,10 +62,22 @@ class AppUpdateRequiredActivity : AppCompatActivity() {
         setContent {
             BackHandler {}
 
-            val url by updateUrl.collectAsStateWithLifecycle()
+            val method by updateMethod.collectAsStateWithLifecycle()
             PolkadotTheme {
-                RequiredUpdateScreen(updateUrl = url, onUpdateClick = { link -> browseUrl(link) })
+                RequiredUpdateScreen(onUpdateClick = method?.let(::updateAction))
             }
+        }
+    }
+
+    private fun updateAction(method: AppUpdateMethod): (() -> Unit)? = when (method) {
+        AppUpdateMethod.GooglePlay -> ::updateThroughGooglePlay
+        is AppUpdateMethod.Link -> method.url?.let { url -> { browseUrl(url) } }
+    }
+
+    private fun updateThroughGooglePlay() {
+        lifecycleScope.launch {
+            val shown = googlePlayUpdater.showRequiredUpdate(this@AppUpdateRequiredActivity)
+            if (!shown) browseUrl("https://play.google.com/store/apps/details?id=$packageName")
         }
     }
 }

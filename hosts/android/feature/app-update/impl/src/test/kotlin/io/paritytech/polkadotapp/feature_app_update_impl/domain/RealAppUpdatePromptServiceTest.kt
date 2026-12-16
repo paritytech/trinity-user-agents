@@ -3,6 +3,8 @@ package io.paritytech.polkadotapp.feature_app_update_impl.domain
 import android.content.Context
 import io.mockk.every
 import io.mockk.mockk
+import io.paritytech.polkadotapp.feature_app_update_api.domain.GooglePlayUpdater
+import io.paritytech.polkadotapp.feature_app_update_api.domain.model.AppUpdateMethod
 import io.paritytech.polkadotapp.feature_app_update_api.domain.model.AppUpdatePrompt
 import io.paritytech.polkadotapp.tools_remoteconfig_api.RemoteConfigService
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,6 +24,9 @@ class RealAppUpdatePromptServiceTest {
         every { observeString("app_update_latest_build_android") } returns latestBuild
         every { observeString("app_update_url_android") } returns updateUrl
     }
+    private val googlePlayUpdater = mockk<GooglePlayUpdater> {
+        every { installedThisApp } returns false
+    }
 
     private fun serviceOn(installedBuild: Long) = RealAppUpdatePromptService(
         context = mockk<Context> {
@@ -31,6 +36,7 @@ class RealAppUpdatePromptServiceTest {
             }
         },
         remoteConfigService = remoteConfigService,
+        googlePlayUpdater = googlePlayUpdater,
     )
 
     private suspend fun promptFor(installedBuild: Long) = serviceOn(installedBuild).observe().first()
@@ -40,7 +46,7 @@ class RealAppUpdatePromptServiceTest {
         minimumBuild.value = "1120"
         latestBuild.value = "1121"
 
-        assertEquals(AppUpdatePrompt.Required(TESTER_PAGE), promptFor(1119))
+        assertEquals(AppUpdatePrompt.Required(TESTER_LINK), promptFor(1119))
     }
 
     @Test
@@ -48,7 +54,7 @@ class RealAppUpdatePromptServiceTest {
         minimumBuild.value = "1120"
         latestBuild.value = "1121"
 
-        assertEquals(AppUpdatePrompt.Recommended(latestBuild = 1121, updateUrl = TESTER_PAGE), promptFor(1120))
+        assertEquals(AppUpdatePrompt.Recommended(latestBuild = 1121, method = TESTER_LINK), promptFor(1120))
     }
 
     @Test
@@ -87,7 +93,7 @@ class RealAppUpdatePromptServiceTest {
         minimumBuild.value = " 1120 "
         latestBuild.value = "soon"
 
-        assertEquals(AppUpdatePrompt.Required(TESTER_PAGE), promptFor(1119))
+        assertEquals(AppUpdatePrompt.Required(TESTER_LINK), promptFor(1119))
     }
 
     @Test
@@ -97,8 +103,24 @@ class RealAppUpdatePromptServiceTest {
         for (url in listOf("", "not a link", "ftp://example.com/app", "https://")) {
             updateUrl.value = url
 
-            assertEquals(url, AppUpdatePrompt.Required(updateUrl = null), promptFor(1119))
+            assertEquals(url, AppUpdatePrompt.Required(AppUpdateMethod.Link(url = null)), promptFor(1119))
         }
+    }
+
+    // Google Play cannot update an install it did not make, and a link cannot update one it did.
+    @Test
+    fun `an install made by Google Play updates through Google Play`() = runTest {
+        every { googlePlayUpdater.installedThisApp } returns true
+        minimumBuild.value = "1120"
+        latestBuild.value = "1121"
+
+        assertEquals(
+            listOf(
+                AppUpdatePrompt.Required(AppUpdateMethod.GooglePlay),
+                AppUpdatePrompt.Recommended(latestBuild = 1121, method = AppUpdateMethod.GooglePlay),
+            ),
+            listOf(promptFor(1119), promptFor(1120)),
+        )
     }
 
     // Remote Config pushes changes to a running app; lowering the minimum must lift the block.
@@ -106,7 +128,7 @@ class RealAppUpdatePromptServiceTest {
     fun `a lowered minimum lifts the block without a restart`() = runTest {
         minimumBuild.value = "1120"
         val prompts = serviceOn(installedBuild = 1119).observe()
-        assertEquals(AppUpdatePrompt.Required(TESTER_PAGE), prompts.first())
+        assertEquals(AppUpdatePrompt.Required(TESTER_LINK), prompts.first())
 
         minimumBuild.value = "1110"
 
@@ -126,7 +148,7 @@ class RealAppUpdatePromptServiceTest {
         val afterNewerNightly = service.observe().first()
 
         assertEquals(
-            listOf(AppUpdatePrompt.None, AppUpdatePrompt.Recommended(latestBuild = 1121, updateUrl = TESTER_PAGE)),
+            listOf(AppUpdatePrompt.None, AppUpdatePrompt.Recommended(latestBuild = 1121, method = TESTER_LINK)),
             listOf(afterDismiss, afterNewerNightly),
         )
     }
@@ -140,11 +162,12 @@ class RealAppUpdatePromptServiceTest {
 
         service.dismissRecommended(latestBuild = 1121)
 
-        assertEquals(AppUpdatePrompt.Required(TESTER_PAGE), service.observe().first())
+        assertEquals(AppUpdatePrompt.Required(TESTER_LINK), service.observe().first())
     }
 
     private companion object {
         const val PACKAGE = "io.parity.polkadotapp.nightly"
         const val TESTER_PAGE = "https://appdistribution.firebase.google.com/testerapps/example"
+        val TESTER_LINK = AppUpdateMethod.Link(TESTER_PAGE)
     }
 }

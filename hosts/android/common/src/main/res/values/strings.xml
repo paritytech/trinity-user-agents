@@ -665,6 +665,9 @@
     <string name="app_update_available_message">A newer build is ready to install.</string>
     <string name="app_update_action">Update</string>
     <string name="app_update_later">Later</string>
+    <string name="app_update_downloaded_title">Update downloaded</string>
+    <string name="app_update_downloaded_message">Relaunch the app to finish updating.</string>
+    <string name="app_update_relaunch_action">Relaunch</string>
 
     <string name="common_search">Search</string>
 

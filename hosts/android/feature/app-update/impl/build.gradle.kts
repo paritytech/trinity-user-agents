@@ -6,6 +6,13 @@ plugins {
 
 android {
     namespace = "io.paritytech.polkadotapp.feature_app_update_impl"
+
+    flavorDimensions += "distribution"
+
+    productFlavors {
+        create("gp") { dimension = "distribution" }
+        create("vanilla") { dimension = "distribution" }
+    }
 }
 
 dependencies {
@@ -13,6 +20,9 @@ dependencies {
 
     implementation(project(":design"))
     implementation(project(":tools:remoteconfig:api"))
+
+    "gpImplementation"(libs.google.app.update)
+    "gpImplementation"(project(":tools:common"))
 
     testImplementation(project(":test-shared"))
     testImplementation(libs.mockk)
