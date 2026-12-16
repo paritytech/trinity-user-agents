@@ -9,8 +9,8 @@ status: draft
 ## Summary
 
 A probe is one host-initiated TrUAPI call that the product's SDK answers with no product code. The host probes every
-connected product execution when the application becomes active, and reloads an execution that does not answer before
-the deadline.
+product execution when the application becomes active. It reloads an execution whose connection is gone, and offers
+the user a reload for one that is connected and does not answer before the deadline.
 
 ## Motivation
 
@@ -31,6 +31,7 @@ callback at all.
 - **Shared:** the probe, its deadline and its verdict live in the core, so each host implements only the reload.
 - **Compatible:** a product built before the probe existed is never reloaded for lacking it.
 - **Harmless:** a product gains nothing by answering falsely or by not answering.
+- **Preserving:** the host never discards the state of a running product without the user asking.
 
 ## Approach
 
@@ -55,9 +56,19 @@ unprobed and is never probed again, because an SDK that drops unknown calls cann
 
 ### Trigger
 
-The core exposes one operation per product execution that sends a probe and resolves to a verdict of alive or lost. The
-verdict is lost when the deadline passes with no answer, or when the transport cannot deliver the probe. The deadline is
-core policy and is the same on every host.
+The core exposes one operation per product execution that sends a probe and resolves to a verdict. The deadline is core
+policy and is the same on every host.
+
+Verdicts of one probe:
+
+| Verdict      | Condition                                                                             |
+| ------------ | ------------------------------------------------------------------------------------- |
+| Alive        | The product answered before the deadline.                                             |
+| Unresponsive | The execution's connection is open and the deadline passed with no answer.            |
+| Lost         | The execution has no connection, and the product opened none before the deadline.     |
+
+A product that is running keeps its connection or opens a new one, so a busy page is unresponsive and never lost. A
+transport that does not report its connection state never resolves to lost.
 
 The host runs the operation for each execution that answered its first probe, when the application becomes active. An
 execution that never completed a handshake, or is unprobed, always resolves to alive, so a page that cannot answer is
@@ -70,6 +81,9 @@ On a lost verdict the host reloads the execution through the path it already use
 view loads the product again and the core tears down the old execution's calls and subscriptions. A reloaded product
 starts from its entry point and restores what it needs from host storage, as after any restart.
 
+On an unresponsive verdict the host keeps the execution and offers the user a reload in its own chrome. The offer goes
+away when a later probe is answered.
+
 The host reloads an execution at most once per activation. An execution that is lost again after its reload stays as it
 is until the next activation or until the user reopens the product, so a product that never answers cannot hold the host
 in a reload loop.
@@ -77,12 +91,16 @@ in a reload loop.
 ### Permission model
 
 `ping` is called by the host, so it has no grant and no rejection. A product is untrusted and controls only its own
-answer. Answering while broken leaves the product in the state it was already in, and not answering reloads only that
-product, once per activation. The probe carries no data in either direction.
+answer. Answering while broken leaves the product in the state it was already in, and not answering shows a reload
+offer for that product only. The probe carries no data in either direction.
 
 ## Trade-offs
 
-- A page whose main thread is busy past the deadline is reloaded although it is running, and loses its in-memory state.
+- A product whose process is frozen with its connection open is not reloaded automatically. The user reloads it from
+  the offer.
+- Each host adds a reload offer to its chrome.
+- Considered and dropped: reloading on any unanswered probe, which discards the in-memory state of a page whose main
+  thread is busy past the deadline.
 - A product that answers the probe while its own code is stuck is not detected. The probe proves that the SDK's
   transport runs, not that the product works.
 - The probe runs only on activation. A product lost while the application stays active is detected only by the
@@ -93,8 +111,3 @@ product, once per activation. The probe carries no data in either direction.
   wire change and no first probe, but it gives a codec negotiation a second meaning and cannot be told apart from a real
   renegotiation in traces.
 - Considered and dropped: reloading every product on each activation, which discards the state of every healthy product.
-
-## Open questions
-
-- Should a Worker execution be probed on activation, or only when a holder next takes a reference to it under the
-  [worker lifecycle](worker-lifecycle.md)?
