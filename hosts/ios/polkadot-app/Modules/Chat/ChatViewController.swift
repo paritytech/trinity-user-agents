@@ -259,3 +259,5 @@ private extension ChatViewController {
         case done
     }
 }
+
+extension ChatViewController: TabBarChromeHidesWhenAlwaysShown {}

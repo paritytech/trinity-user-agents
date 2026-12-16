@@ -7,6 +7,7 @@ enum class BackupRowUiState(val tone: BackupRowTone) {
     PASSKEY_NOT_FOUND(BackupRowTone.WARNING),
     BACKED_UP_WITH_PHRASE(BackupRowTone.OK),
     IMPORTED_PHRASE(BackupRowTone.NEUTRAL),
+    RESTORED_BALANCE_PENDING(BackupRowTone.WARNING),
 }
 
 enum class BackupRowTone {
