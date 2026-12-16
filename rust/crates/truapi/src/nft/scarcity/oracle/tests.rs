@@ -9,7 +9,7 @@ use crate::{
 		keys::ItemIndex,
 		scarcity::{
 			chain::{KeyLocks, TransferContext},
-			transfer_params::{TransferMode, TransferSigner},
+			transfer_params::{SourceRevision, TransferMode, TransferSigner},
 		},
 	},
 };
@@ -78,7 +78,10 @@ impl ScarcityChain for InstanceStands {
 		instances: &[u64],
 	) -> Result<Vec<Option<ScarcityNft>>, StorageWatchError> {
 		let stands = self.at_finalized.filter(|_| at == FINALIZED.hash);
-		Ok(instances.iter().map(|instance| stands.filter(|nft| nft.instance == *instance)).collect())
+		Ok(instances
+			.iter()
+			.map(|instance| stands.filter(|nft| nft.instance == *instance))
+			.collect())
 	}
 
 	async fn locks_at(&self, _: H256, _: &[ItemKey]) -> Result<KeyLocks, StorageWatchError> {
@@ -111,8 +114,9 @@ fn landed() -> Option<ScarcityNft> {
 /// A transfer of [`INSTANCE`] to [`DESTINATION`] whose attempt signed
 /// `signed_state_nonce`, or none was built yet.
 fn transfer_entry(signed_state_nonce: Option<u64>) -> DurableTxEntry {
-	let source_revision =
-		signed_state_nonce.map(|state_nonce| InstanceRevision { instance: INSTANCE, state_nonce });
+	let source_revision = signed_state_nonce.map_or(SourceRevision::Unknown, |state_nonce| {
+		SourceRevision::Built(InstanceRevision { instance: INSTANCE, state_nonce })
+	});
 	let params = TransferParams {
 		source: SOURCE,
 		signer: TransferSigner::Derived(ItemSlot {

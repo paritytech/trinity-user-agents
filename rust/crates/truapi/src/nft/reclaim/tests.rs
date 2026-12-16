@@ -87,13 +87,14 @@ fn a_reclaim_moves_each_handed_off_key_into_a_fresh_key_of_its_purse() {
 	let slot =
 		|index| ItemSlot { purse: PURSE, installation: TEST_INSTALLATION, index: ItemIndex(index) };
 	let fresh = RootEntropy::new(TEST_ENTROPY).item_keys(&[slot(2), slot(3)]).unwrap();
-	let handed_off_revision = [100, 101].map(|instance| InstanceRevision { instance, state_nonce: 0 });
+	let handed_off_revision =
+		[100, 101].map(|instance| InstanceRevision { instance, state_nonce: 0 });
 	let expected: Vec<_> = (0..2)
 		.map(|index| TransferParams {
 			source: handed_off.keys[index],
 			signer: TransferSigner::Derived(slot(u32::try_from(index).expect("index fits in u32"))),
 			destination: fresh[index],
-			source_revision: Some(handed_off_revision[index]),
+			source_revision: SourceRevision::HandedOff(handed_off_revision[index]),
 			give_up_after: stored[index].give_up_after,
 			mode: TransferMode::FeeLess,
 		})

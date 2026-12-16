@@ -121,7 +121,7 @@ fn a_return_moves_each_landed_item_back_to_its_cheque_key() {
 				index: ItemIndex(u32::try_from(index).expect("index fits in u32")),
 			}),
 			destination: deposited.cheque_keys[index],
-			source_revision: None,
+			source_revision: SourceRevision::Unknown,
 			give_up_after: returns[index].give_up_after,
 			mode: TransferMode::FeeLess,
 		})

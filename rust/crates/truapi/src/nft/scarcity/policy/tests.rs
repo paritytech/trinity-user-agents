@@ -64,7 +64,8 @@ impl ScarcityChain for ScriptedScarcity {
 		instances: &[u64],
 	) -> Result<Vec<Option<ScarcityNft>>, StorageWatchError> {
 		assert_eq!(at, BEST.hash);
-		let found = |instance: &u64| self.held.values().find(|nft| nft.instance == *instance).copied();
+		let found =
+			|instance: &u64| self.held.values().find(|nft| nft.instance == *instance).copied();
 		Ok(instances.iter().map(found).collect())
 	}
 
@@ -111,7 +112,7 @@ fn registered_transfer_until(attempts: u32, give_up_after: u64) -> RegisteredTra
 		source,
 		signer: TransferSigner::Derived(slot),
 		destination: DESTINATION,
-		source_revision: None,
+		source_revision: SourceRevision::Unknown,
 		give_up_after,
 		mode: TransferMode::FeeLess,
 	};
@@ -120,20 +121,24 @@ fn registered_transfer_until(attempts: u32, give_up_after: u64) -> RegisteredTra
 
 /// [`registered_transfer`] after one attempt that moved [`INSTANCE`].
 fn retried_transfer() -> RegisteredTransfer {
-	with_held_nft_revision(registered_transfer(1))
+	with_held_nft_revision(registered_transfer(1), SourceRevision::Built)
 }
 
 /// A transfer never built whose source key was handed off holding
 /// [`held_nft`], as a reclaim of a cheque registers it.
 fn handed_off_transfer() -> RegisteredTransfer {
-	with_held_nft_revision(registered_transfer(0))
+	with_held_nft_revision(registered_transfer(0), SourceRevision::HandedOff)
 }
 
-/// `registered` with [`held_nft`] at its revision as its source revision.
-fn with_held_nft_revision(mut registered: RegisteredTransfer) -> RegisteredTransfer {
+/// `registered` with [`held_nft`] at its revision as its source revision,
+/// recorded as `recorded_as`.
+fn with_held_nft_revision(
+	mut registered: RegisteredTransfer,
+	recorded_as: fn(InstanceRevision) -> SourceRevision,
+) -> RegisteredTransfer {
 	let mut params = TransferParams::try_from(&registered.deferred.plan.params).unwrap();
 	let state_nonce = held_nft().state_nonce;
-	params.source_revision = Some(InstanceRevision { instance: INSTANCE, state_nonce });
+	params.source_revision = recorded_as(InstanceRevision { instance: INSTANCE, state_nonce });
 	registered.deferred.plan.params = params.into();
 	registered
 }
@@ -160,7 +165,7 @@ fn registered_import_until(give_up_after: u64) -> RegisteredTransfer {
 		source: imported_test_key(0).key(),
 		signer: TransferSigner::Imported,
 		destination: DESTINATION,
-		source_revision: None,
+		source_revision: SourceRevision::Unknown,
 		give_up_after,
 		mode: TransferMode::FeeLess,
 	};
@@ -264,7 +269,6 @@ fn still_waiting() -> Option<Preparation> {
 	Some(Preparation::Wait(WaitCondition::AskAgain))
 }
 
-
 /// An item is available once the best block holds it, so a transfer is judged
 /// there: an NFT minted at the best head and not finalized yet is built, its
 /// era born at the finalized head.
@@ -316,7 +320,10 @@ fn a_built_transfer_records_the_revision_it_signed() {
 	};
 	let recorded = TransferParams::try_from(&params).unwrap().source_revision;
 	let state_nonce = held_nft().state_nonce;
-	assert_eq!(recorded, Some(InstanceRevision { instance: INSTANCE, state_nonce }));
+	assert_eq!(
+		recorded,
+		SourceRevision::Built(InstanceRevision { instance: INSTANCE, state_nonce })
+	);
 }
 
 /// Products name items by key, so a first attempt moves whatever the key
@@ -333,7 +340,10 @@ fn a_first_attempt_moves_whatever_instance_its_key_holds() {
 	};
 	let recorded = TransferParams::try_from(&params).unwrap().source_revision;
 	let state_nonce = other.state_nonce;
-	assert_eq!(recorded, Some(InstanceRevision { instance: INSTANCE + 1, state_nonce }));
+	assert_eq!(
+		recorded,
+		SourceRevision::Built(InstanceRevision { instance: INSTANCE + 1, state_nonce })
+	);
 }
 
 /// A reorg can briefly show the source key without its NFT, and the oracle
@@ -501,7 +511,8 @@ fn an_import_waits_for_its_key_to_fill_and_records_the_instance_it_signed() {
 	};
 	let registered = TransferParams::try_from(&import.deferred.plan.params).unwrap();
 	let state_nonce = held_nft().state_nonce;
-	let source_revision = Some(InstanceRevision { instance: INSTANCE, state_nonce });
+	let source_revision =
+		SourceRevision::Built(InstanceRevision { instance: INSTANCE, state_nonce });
 	let expected = TransferParams { source_revision, ..registered };
 	assert_eq!(TransferParams::try_from(&params).unwrap(), expected);
 }
