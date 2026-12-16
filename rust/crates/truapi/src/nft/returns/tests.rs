@@ -12,7 +12,7 @@ use crate::{
 		testing::{
 			TEST_INSTALLATION, TEST_MAXIMUM_MOVES, fail_transfer, finalize_transfer,
 			holding_after_moves, imported_test_key, stored_transfer_params, test_ledger,
-			unmoved_holding,
+			unhinted_item, unmoved_holding,
 		},
 	},
 	store::{Db, open_temporary_core_db},
@@ -34,9 +34,9 @@ fn imported() -> Imported {
 	let (dir, db) = open_temporary_core_db();
 	let ledger = test_ledger(db.clone());
 	block_on(ledger.create_purse("tickets".to_owned(), PurseTag::default())).unwrap();
-	let keys: Vec<_> = (0..2).map(imported_test_key).collect();
-	let cheque_keys = keys.iter().map(|key| key.key()).collect();
-	let request = ImportRequest { operation: import(), into: PURSE, keys };
+	let items: Vec<_> = (0..2).map(imported_test_key).map(unhinted_item).collect();
+	let cheque_keys = items.iter().map(|item| item.key.key()).collect();
+	let request = ImportRequest { operation: import(), into: PURSE, items };
 	block_on(ledger.start_imports(request)).unwrap();
 	let minted = stored_transfer_params(&db).iter().map(|params| params.destination).collect();
 	Imported { _dir: dir, db, ledger, cheque_keys, minted }

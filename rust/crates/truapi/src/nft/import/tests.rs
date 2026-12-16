@@ -1,4 +1,7 @@
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+	collections::{BTreeMap, BTreeSet},
+	sync::Arc,
+};
 
 use futures::{StreamExt, executor::block_on};
 use tempfile::TempDir;
@@ -7,8 +10,9 @@ use super::*;
 use crate::{
 	encrypted_storage::MemoryEncryptedStorage,
 	nft::{
-		AllocateItemsError, ImportedSecretStore, NftLedger, NftLedgerDeps, PurseTag, UnknownPurse,
-		testing::{imported_test_key, test_ledger_deps},
+		AllocateItemsError, ImportedSecretStore, NftLedger, NftLedgerDeps, PurseTag,
+		RevokeDetectionHint, UnknownPurse,
+		testing::{imported_test_key, scarcity_revoke_hint, test_ledger_deps, unhinted_item},
 	},
 	store::{Db, open_temporary_core_db},
 };
@@ -37,7 +41,8 @@ fn operation(byte: u8) -> OperationKey {
 }
 
 fn import_request(operation: OperationKey, into: PurseId, count: u32) -> ImportRequest {
-	ImportRequest { operation, into, keys: (0..count).map(imported_test_key).collect() }
+	let items = (0..count).map(imported_test_key).map(unhinted_item).collect();
+	ImportRequest { operation, into, items }
 }
 
 /// The params of every registered move, as the policy reads them back.
@@ -100,6 +105,35 @@ fn an_import_registers_one_waiting_move_per_key_into_fresh_keys_of_the_purse() {
 		let limit = params.give_up_after - before;
 		assert!((IMPORT_WAIT_LIMIT_SECS..=IMPORT_WAIT_LIMIT_SECS + 5).contains(&limit), "{limit}");
 	}
+}
+
+/// The sender's hint gives the move the revision its NFT has at the key, so
+/// the move gives up once the sender's revoke takes the NFT. A key without a
+/// hint, or with a hint in another format, starts with no revision.
+#[test]
+fn an_import_starts_each_move_at_the_revision_its_hint_gives() {
+	let importer = importer();
+	let hinted = imported_test_key(0).key();
+	let other_format = imported_test_key(1).key();
+	let unknown_tag = RevokeDetectionHint { tag: *b"othernft", ..scarcity_revoke_hint(9, 9) };
+	let hints = [Some(scarcity_revoke_hint(42, 3)), Some(unknown_tag), None];
+	let items = (0..3)
+		.zip(hints)
+		.map(|(index, revoke_hint)| ImportedItem { key: imported_test_key(index), revoke_hint });
+	let request = ImportRequest { operation: operation(1), into: INTO, items: items.collect() };
+
+	block_on(importer.ledger.start_imports(request)).unwrap();
+
+	let revisions: BTreeMap<_, _> = stored_params(&importer)
+		.iter()
+		.map(|params| (params.source, params.source_revision))
+		.collect();
+	let expected = BTreeMap::from([
+		(hinted, SourceRevision::HandedOff(InstanceRevision { instance: 42, state_nonce: 3 })),
+		(other_format, SourceRevision::Unknown),
+		(imported_test_key(2).key(), SourceRevision::Unknown),
+	]);
+	assert_eq!(revisions, expected);
 }
 
 /// A deposit retried under the same key must not move the items twice.
