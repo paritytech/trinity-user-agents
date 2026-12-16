@@ -596,8 +596,8 @@ pub trait NativeStackCallbacks: Send + Sync {
 	/// token or address prefix, read from the stack's chains, differs from
 	/// what it had stored. Dropping a stored value a chain cannot give counts
 	/// too, as when the chain does not hold the asset. It comes at most once
-	/// per runtime for the payment asset, and once per chain for its native
-	/// token and once for its address prefix.
+	/// per runtime for the payment asset, and for each chain's token and
+	/// prefix.
 	///
 	/// If a sync that called `chain_config` is still running, sync again once
 	/// it finishes, since it may have used the old config. Arrives on a core

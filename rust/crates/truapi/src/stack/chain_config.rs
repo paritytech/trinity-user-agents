@@ -68,8 +68,8 @@ impl StackServices {
 }
 
 impl StackServices {
-	/// `config` with the stack's chains written into it, with what `kept`
-	/// holds of them.
+	/// `config` with the stack's chains, and what `kept` holds for them,
+	/// written in.
 	fn write_chain_config(&self, config: &str, kept: &Kept) -> Result<String, ChainConfigError> {
 		let malformed = |reason: String| ChainConfigError::Malformed { reason };
 		let entries: Vec<Map<String, Value>> =

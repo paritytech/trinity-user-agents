@@ -2890,8 +2890,7 @@ fn serve_chains(
 /// address prefix as the chains describe them only after the core has read
 /// them. Installing the stack callbacks starts those reads for the services
 /// the app launched with. Once the core keeps what it read, it tells the app
-/// to take its chain config again, and that config lists the asset, the
-/// token and the prefix as the chains do.
+/// to take its chain config again, which then lists them as the chains do.
 #[test]
 fn installing_the_stack_callbacks_reads_what_the_chains_say_and_tells_the_host() {
 	let address = |byte: u8| format!("0x{}", hex::encode([byte; 20]));

@@ -92,10 +92,10 @@ fn node_declaring(prefix: Option<u16>) -> Node {
 }
 
 /// What each chain's spec answers, by genesis hash, in order, and the
-/// scripted node that serves each chain's runtime. A chain answers its last
-/// answer again once it has given the others. A runtime cannot be reached for
-/// the number of reads `unreachable_runtimes` gives its chain. Reads wait on
-/// `timer`, real time unless `waiting_on` gives another clock.
+/// scripted node that serves each chain's runtime. A chain repeats its last
+/// answer once it has given the others. A chain's runtime fails its first
+/// reads, as many as `unreachable_runtimes` gives it. Reads wait on `timer`,
+/// real time unless `waiting_on` gives another clock.
 struct Specs {
 	answers: Mutex<HashMap<H256, VecDeque<Result<Value, RuntimeFailure>>>>,
 	runtimes: HashMap<H256, ChainRuntime>,
