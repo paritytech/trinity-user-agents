@@ -15,9 +15,11 @@ import io.paritytech.polkadotapp.test_shared.any
 import io.paritytech.polkadotapp.test_shared.testDispatchers
 import io.paritytech.polkadotapp.test_shared.whenever
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.mockito.Mockito.mock
@@ -73,6 +75,24 @@ class RealDotNsResolverTest {
         resolver.resolveToLocalUri(domain)
 
         verify(contractApi, times(2)).resolveContentHash(domain)
+    }
+
+    // A failure stays on record until an attempt reports past it, and a new attempt first waits on the
+    // resolver lock and the chain. A screen reading progress meanwhile would show the product failed while it loads.
+    @Test
+    fun `a new attempt for a domain that failed does not report the old failure`() = runTest {
+        whenever(contractApi.resolveContentHash(domain)).thenReturn(Result.failure(IllegalStateException("no node")))
+        val resolver = resolver()
+        resolver.resolveToLocalUri(domain)
+        val progressWhenTheNextAttemptStarts = mutableListOf<DotNsLoadProgress>()
+        whenever(contentHashOverrides.getContentHashOverride(domain)).thenAnswer {
+            progressWhenTheNextAttemptStarts += runBlocking { resolver.getProgressByDomain(domain).first() }
+            null
+        }
+
+        resolver.resolveToLocalUri(domain)
+
+        assertEquals(listOf(DotNsLoadProgress.Resolving), progressWhenTheNextAttemptStarts)
     }
 
     // A gateway can reset the stream of a large archive midway while the next download completes.

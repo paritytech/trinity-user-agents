@@ -5,6 +5,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
 import java.io.InputStream
 import javax.inject.Inject
 
@@ -13,6 +14,13 @@ class RealDotNsContentStorage @Inject constructor(
 ) : DotNsContentStorage {
     private val baseDir: File
         get() = File(context.filesDir, DOTNS_DIR)
+
+    private val stagingDir: File
+        get() = File(context.filesDir, STAGING_DIR)
+
+    // Written before archives were checked against their CIDs; it may hold files of 0 bytes.
+    private val uncheckedDir: File
+        get() = File(context.filesDir, UNCHECKED_DOTNS_DIR)
 
     override suspend fun saveContent(contentHash: String, files: Map<String, ByteArray>) {
         withContext(Dispatchers.IO) {
@@ -43,13 +51,16 @@ class RealDotNsContentStorage @Inject constructor(
 
     override suspend fun saveContentStreaming(contentHash: ContentHash, write: (CarContentWriter) -> Unit) {
         withContext(Dispatchers.IO) {
-            val contentPath = File(baseDir, contentHash)
+            uncheckedDir.deleteRecursively()
+            stagingDir.deleteRecursively()
+            val stagedPath = File(stagingDir, contentHash)
 
             try {
-                write { path, content -> writeEntry(contentPath, path, content) }
-            } catch (e: Throwable) {
-                contentPath.deleteRecursively()
-                throw e
+                write { path, content -> writeEntry(stagedPath, path, content) }
+                baseDir.mkdirs()
+                check(stagedPath.renameTo(File(baseDir, contentHash))) { "Could not move content $contentHash into place" }
+            } finally {
+                stagingDir.deleteRecursively()
             }
         }
     }
@@ -59,8 +70,8 @@ class RealDotNsContentStorage @Inject constructor(
 
         if (relativePath.isEmpty()) {
             // Single root file archive — save as a plain file
-            baseDir.mkdirs()
-            contentPath.outputStream().use { content.copyTo(it) }
+            contentPath.parentFile?.mkdirs()
+            writeToDisk(contentPath, content)
         } else {
             // Multi-file archive — save as a directory
             contentPath.mkdirs()
@@ -68,8 +79,16 @@ class RealDotNsContentStorage @Inject constructor(
             val file = File(contentPath, relativePath)
             file.parentFile?.mkdirs()
             if (!file.isDirectory) {
-                file.outputStream().use { content.copyTo(it) }
+                writeToDisk(file, content)
             }
+        }
+    }
+
+    // Synced before the folder is moved into place, so a power cut cannot leave it there with files of 0 bytes.
+    private fun writeToDisk(file: File, content: InputStream) {
+        FileOutputStream(file).use { output ->
+            content.copyTo(output)
+            output.fd.sync()
         }
     }
 
@@ -90,11 +109,13 @@ class RealDotNsContentStorage @Inject constructor(
 
     override suspend fun deleteAll() {
         withContext(Dispatchers.IO) {
-            baseDir.deleteRecursively()
+            listOf(baseDir, stagingDir, uncheckedDir).forEach { it.deleteRecursively() }
         }
     }
 
     companion object {
-        private const val DOTNS_DIR = "dotns_content"
+        private const val DOTNS_DIR = "dotns_verified_content"
+        private const val STAGING_DIR = "dotns_staging"
+        private const val UNCHECKED_DOTNS_DIR = "dotns_content"
     }
 }

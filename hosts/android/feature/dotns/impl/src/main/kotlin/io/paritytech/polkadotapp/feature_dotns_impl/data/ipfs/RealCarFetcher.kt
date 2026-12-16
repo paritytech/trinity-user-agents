@@ -6,6 +6,7 @@ import io.paritytech.polkadotapp.common.utils.flatMap
 import io.paritytech.polkadotapp.common.utils.readNBytesCompat
 import io.paritytech.polkadotapp.feature_dotns_impl.di.DotNsHttpClient
 import io.paritytech.polkadotapp.tools_car_parser.CarParser
+import io.paritytech.polkadotapp.tools_ipfs_api.Cid
 import io.paritytech.polkadotapp.tools_ipfs_api.Cids
 import io.paritytech.polkadotapp.tools_ipfs_api.IpfsContentLookup
 import io.paritytech.polkadotapp.tools_ipfs_api.getIpfsLinkFor
@@ -59,17 +60,20 @@ class RealCarFetcher @Inject constructor(
     ): Result<File> {
         return withContext(Dispatchers.IO) {
             Cids.castCatching(contentHash)
-                .flatMap { cid -> ipfsContentLookup.getIpfsLinkFor(cid) }
-                .mapCatching { baseUrl ->
+                .mapCatching { cid ->
+                    val baseUrl = ipfsContentLookup.getIpfsLinkFor(cid).getOrThrow()
+
                     // Phase 1: raw fetch — a legacy CID points directly at an uploaded CAR file.
                     val rawFile = fetchToFile(baseUrl, onProgress = onProgress)
 
                     if (looksLikeCarArchive(rawFile)) {
-                        rawFile
+                        // An upload addressed by a dag-pb CID is chunked by rules we cannot replay, so only a raw one is checked.
+                        rawFile.deletedIfThrows { file -> if (cid.codec == Cid.Codec.Raw) CarParser.requireRawContent(file, cid) }
                     } else {
                         // New format: the CID is a directory — re-fetch it exported as a CAR archive.
                         rawFile.delete()
                         fetchToFile("$baseUrl?format=car", accept = CAR_MEDIA_TYPE, onProgress = onProgress)
+                            .deletedIfThrows { carFile -> requireRootedAt(carFile, cid) }
                     }
                 }
         }
@@ -143,9 +147,24 @@ class RealCarFetcher @Inject constructor(
         onProgress(downloaded, total)
     }
 
-    private fun looksLikeCarArchive(file: File): Boolean {
-        val prefix = file.inputStream().use { it.readNBytesCompat(CAR_HEADER_PROBE_BYTES) }
-        return CarParser.looksLikeCarArchive(prefix)
+    private fun looksLikeCarArchive(file: File): Boolean = CarParser.looksLikeCarArchive(headerPrefix(file))
+
+    // The CAR's blocks are checked against their CIDs when it is unpacked; this ties them to the content asked for.
+    private fun requireRootedAt(carFile: File, cid: Cid) {
+        val root = CarParser.rootOrNull(headerPrefix(carFile))
+        require(root != null && root.codec == cid.codec && root.bareMultihash() == cid.bareMultihash()) {
+            "CAR archive is rooted at $root, not at the requested $cid"
+        }
+    }
+
+    private fun headerPrefix(file: File): ByteArray = file.inputStream().use { it.readNBytesCompat(CAR_HEADER_PROBE_BYTES) }
+
+    private inline fun File.deletedIfThrows(check: (File) -> Unit): File = try {
+        check(this)
+        this
+    } catch (e: Throwable) {
+        delete()
+        throw e
     }
 
     private companion object {
