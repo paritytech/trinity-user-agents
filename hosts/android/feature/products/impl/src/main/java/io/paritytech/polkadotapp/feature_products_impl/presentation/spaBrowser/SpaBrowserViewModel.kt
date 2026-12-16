@@ -63,6 +63,13 @@ class SpaBrowserViewModel @Inject constructor(
     private val activeTab: Flow<BrowserSessionInfo?> = productSessionController.activeTab
         .dropWhile { tab -> !isOpenedTab(tab) }
 
+    // The tab's progress follows whatever the page asked for last; only the archive the page itself is served
+    // from failing leaves it with nothing to show.
+    private val pageArchiveProgress: Flow<DotNsLoadProgress> = activeTab
+        .map { tab -> tab?.host }
+        .distinctUntilChanged()
+        .flatMapLatest { host -> host?.let(interactor::archiveProgress) ?: flowOf(DotNsLoadProgress.Idle) }
+
     // One load per tab, in two phases: resolve the manifest, then serve the archive. Both report
     // into this stream, so progress and page state are views of it rather than separate truths.
     private val pageLoad: Flow<PageLoad> = activeTab
@@ -77,13 +84,8 @@ class SpaBrowserViewModel @Inject constructor(
 
                     interactor.resolveProduct(productId).fold(
                         onSuccess = { resolved ->
-                            // The tab's progress follows whatever the page asked for last; only the product's own
-                            // archive failing leaves the page with nothing to show.
-                            val archiveProgress = resolved.executables.app?.host
-                                ?.let(interactor::archiveProgress)
-                                ?: flowOf(DotNsLoadProgress.Idle)
                             emitAll(
-                                combine(productSessionController.loadProgress, archiveProgress) { progress, archive ->
+                                combine(productSessionController.loadProgress, pageArchiveProgress) { progress, archive ->
                                     if (archive is DotNsLoadProgress.Failed) {
                                         PageLoad.Failed(productId, ProductResolutionError.Unknown)
                                     } else {

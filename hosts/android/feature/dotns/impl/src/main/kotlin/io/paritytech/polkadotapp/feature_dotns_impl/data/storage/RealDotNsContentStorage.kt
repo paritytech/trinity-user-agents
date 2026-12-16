@@ -3,6 +3,8 @@ package io.paritytech.polkadotapp.feature_dotns_impl.data.storage
 import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -18,9 +20,12 @@ class RealDotNsContentStorage @Inject constructor(
     private val stagingDir: File
         get() = File(context.filesDir, STAGING_DIR)
 
-    // Unchecked content from older installs, which may hold files of 0 bytes; deleted on the next save.
+    // Content saved without checks, which may hold files of 0 bytes: never served, and deleted on the next save.
     private val uncheckedDir: File
         get() = File(context.filesDir, UNCHECKED_DOTNS_DIR)
+
+    // Saves share one staging folder, and a clear in the middle of a save would let it move a partial archive in.
+    private val writeLock = Mutex()
 
     override suspend fun saveContent(contentHash: String, files: Map<String, ByteArray>) {
         withContext(Dispatchers.IO) {
@@ -49,7 +54,7 @@ class RealDotNsContentStorage @Inject constructor(
         }
     }
 
-    override suspend fun saveContentStreaming(contentHash: ContentHash, write: (CarContentWriter) -> Unit) {
+    override suspend fun saveContentStreaming(contentHash: ContentHash, write: (CarContentWriter) -> Unit) = writeLock.withLock {
         withContext(Dispatchers.IO) {
             uncheckedDir.deleteRecursively()
             stagingDir.deleteRecursively()
@@ -108,7 +113,7 @@ class RealDotNsContentStorage @Inject constructor(
         }
     }
 
-    override suspend fun deleteAll() {
+    override suspend fun deleteAll() = writeLock.withLock {
         withContext(Dispatchers.IO) {
             listOf(baseDir, stagingDir, uncheckedDir).forEach { it.deleteRecursively() }
         }

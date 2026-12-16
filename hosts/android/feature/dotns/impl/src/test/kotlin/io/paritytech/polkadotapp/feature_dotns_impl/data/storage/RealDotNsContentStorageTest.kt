@@ -3,6 +3,10 @@ package io.paritytech.polkadotapp.feature_dotns_impl.data.storage
 import android.content.Context
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Before
@@ -10,6 +14,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.util.concurrent.CountDownLatch
 
 class RealDotNsContentStorageTest {
     @get:Rule
@@ -67,6 +72,30 @@ class RealDotNsContentStorageTest {
         }
 
         assertEquals(listOf(true, false), listOf(result.isFailure, File(filesDir.root, "shared_prefs").exists()))
+    }
+
+    // Clearing the cache while an archive is written must not leave part of it behind to be moved into place
+    // and served as the whole product.
+    @Test
+    fun `clearing the cache while an archive is written leaves nothing to serve`() = runBlocking {
+        val writing = CountDownLatch(1)
+        val finishWriting = CountDownLatch(1)
+        val save = async(Dispatchers.IO) {
+            storage.saveContentStreaming(contentHash) { writer ->
+                writer.write("/index.html", "<html></html>".byteInputStream())
+                writing.countDown()
+                finishWriting.await()
+                writer.write("/app.js", "run()".byteInputStream())
+            }
+        }
+        writing.await()
+        val clear = async(Dispatchers.IO) { storage.deleteAll() }
+        delay(200)
+        finishWriting.countDown()
+        save.await()
+        clear.await()
+
+        assertEquals(null, storage.getContentDirectory(contentHash))
     }
 
     @Test

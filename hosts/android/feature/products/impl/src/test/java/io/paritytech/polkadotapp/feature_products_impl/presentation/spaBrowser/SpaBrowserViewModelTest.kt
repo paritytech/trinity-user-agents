@@ -11,10 +11,6 @@ import io.paritytech.polkadotapp.feature_products_api.domain.browser.BrowserSess
 import io.paritytech.polkadotapp.feature_products_api.domain.browser.ProductSessionController
 import io.paritytech.polkadotapp.feature_products_api.domain.browser.TabInfo
 import io.paritytech.polkadotapp.feature_products_api.domain.error.ProductResolutionError
-import io.paritytech.polkadotapp.feature_products_api.model.ExecutableHost
-import io.paritytech.polkadotapp.feature_products_api.model.Executables
-import io.paritytech.polkadotapp.feature_products_api.model.ProductExecutable
-import io.paritytech.polkadotapp.feature_products_api.model.ResolvedProduct
 import io.paritytech.polkadotapp.feature_products_impl.domain.spaBrowser.SpaBrowserInteractor
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
 import kotlinx.coroutines.Dispatchers
@@ -111,7 +107,7 @@ class SpaBrowserViewModelTest {
     // An archive that cannot be downloaded or fails its checks leaves the page with nothing to show. Said on
     // screen, the user knows to reload; left blank, it looks like a product that shows nothing.
     @Test
-    fun `a product whose own archive fails to load says so`() {
+    fun `a page whose own archive fails to load says so`() {
         val archive = MutableStateFlow<DotNsLoadProgress>(DotNsLoadProgress.Resolving)
         withProductTab(tabProgress = MutableStateFlow<DotNsLoadProgress>(DotNsLoadProgress.Resolving))
         val viewModel = viewModel(productInteractor(archive))
@@ -145,11 +141,9 @@ class SpaBrowserViewModelTest {
 
     private fun productInteractor(archiveProgress: MutableStateFlow<DotNsLoadProgress>): SpaBrowserInteractor = mockk {
         val productId = ProductId.parse(PRODUCT).getOrThrow()
-        val app = mockk<ProductExecutable.App> { every { host } returns ExecutableHost(APP_HOST) }
-        val resolved = mockk<ResolvedProduct> { every { executables } returns Executables(app = app, widget = null, worker = null) }
         coEvery { productIdOrNull(any()) } returns productId
-        coEvery { resolveProduct(productId) } returns Result.success(resolved)
-        every { archiveProgress(ExecutableHost(APP_HOST)) } returns archiveProgress
+        coEvery { resolveProduct(productId) } returns Result.success(mockk(relaxed = true))
+        every { archiveProgress(PRODUCT) } returns archiveProgress
     }
 
     private fun viewModel(interactor: SpaBrowserInteractor = mockk()) = SpaBrowserViewModel(
@@ -163,6 +157,5 @@ class SpaBrowserViewModelTest {
 
     private companion object {
         const val PRODUCT = "jollity.dot"
-        const val APP_HOST = "app.jollity.dot"
     }
 }

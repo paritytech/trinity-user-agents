@@ -20,7 +20,7 @@ interface DotNsContentStorage {
      * file into the supplied [CarContentWriter]) and applies the same single-root-file-vs-directory
      * layout as [saveContent]. The content is written aside and synced to disk, and only then moved to
      * where [getContentDirectory] finds it, so that never returns a half-written archive. If [write] throws,
-     * nothing is kept. Calls must not overlap: they share one folder to write aside in.
+     * nothing is kept.
      */
     suspend fun saveContentStreaming(contentHash: ContentHash, write: (CarContentWriter) -> Unit)
 

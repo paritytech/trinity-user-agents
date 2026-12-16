@@ -48,17 +48,12 @@ internal class RealDotNsResolver @Inject constructor(
 
     private val localDomainsCache: MapCache<DomainName, Result<Uri>> = MapCache(this) { domainName ->
         Timber.d("resolving content hash for $domainName")
-        // Inside the lock: a caller handed a failure that another call computed must not reset its report.
-        progressRegistry.markResolving(domainName)
 
         resolveContentHash(domainName)
             .logFailure("failed to resolve content hash for $domainName")
             .requireNotNull { IllegalStateException("Domain $domainName is not registered or has no content") }
             .flatMap { contentHash -> resolveContentHash(domainName, contentHash) }
             .logFailure("failed to resolve $domainName")
-            // A domain with nothing registered behind it never reaches the download that reports its
-            // own failures, and a host screen reading progress would wait on it for good.
-            .onFailure { progressRegistry.markFailed(domainName, it) }
     }
 
     // TODO v1: Currently always fetches the latest content hash from chain for session. In the target solution,
@@ -66,9 +61,15 @@ internal class RealDotNsResolver @Inject constructor(
     //  it should be pinned and never auto-updated. A separate UX flow will prompt the user to
     //  acknowledge and update to a newer version when available.
     override suspend fun resolveToLocalUri(dotNsName: String): Result<Uri> = withContext(dispatchers.computation) {
+        // This attempt can wait on another domain's download; until it reports, an old failure is not its own.
+        progressRegistry.clearFailure(dotNsName)
         localDomainsCache.getOrCompute(dotNsName)
-            // Usually a read that did not land; remembered, it would outlast the outage until restart.
-            .onFailure { localDomainsCache.remove(dotNsName) }
+            .onFailure {
+                // Usually a read that did not land; remembered, it would outlast the outage until restart.
+                localDomainsCache.remove(dotNsName)
+                // Every caller reports it: one may have cleared the failure while another call computed it.
+                progressRegistry.markFailed(dotNsName, it)
+            }
     }
 
     private suspend fun resolveContentHash(domainName: DomainName): Result<ContentHash?> {

@@ -1,6 +1,7 @@
 package io.paritytech.polkadotapp.feature_dotns_impl.domain.dotNs
 
 import android.net.Uri
+import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
@@ -14,9 +15,12 @@ import io.paritytech.polkadotapp.feature_dotns_impl.data.storage.DotNsContentSto
 import io.paritytech.polkadotapp.test_shared.any
 import io.paritytech.polkadotapp.test_shared.testDispatchers
 import io.paritytech.polkadotapp.test_shared.whenever
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -77,22 +81,27 @@ class RealDotNsResolverTest {
         verify(contractApi, times(2)).resolveContentHash(domain)
     }
 
-    // A failure stays on record until an attempt reports past it, and a new attempt first waits on the
-    // resolver lock and the chain. A screen reading progress meanwhile would show the product failed while it loads.
+    // A failure stays on record until an attempt reports past it, and a new attempt can wait a whole download of
+    // another domain for the resolver. A screen reading progress meanwhile would show the product failed while it loads.
     @Test
-    fun `a new attempt for a domain that failed does not report the old failure`() = runTest {
-        whenever(contractApi.resolveContentHash(domain)).thenReturn(Result.failure(IllegalStateException("no node")))
-        val resolver = resolver()
-        resolver.resolveToLocalUri(domain)
-        val progressWhenTheNextAttemptStarts = mutableListOf<DotNsLoadProgress>()
-        whenever(contentHashOverrides.getContentHashOverride(domain)).thenAnswer {
-            progressWhenTheNextAttemptStarts += runBlocking { resolver.getProgressByDomain(domain).first() }
-            null
+    fun `a new attempt for a domain that failed does not report the old failure while it waits`() = runTest {
+        val otherDomainRead = CompletableDeferred<Result<ByteArray?>>()
+        val contractApi = mockk<DotNsContractApi> {
+            coEvery { resolveContentHash(domain) } returns Result.failure(IllegalStateException("no node"))
+            coEvery { resolveContentHash(OTHER_DOMAIN) } coAnswers { otherDomainRead.await() }
         }
-
+        val resolver = resolver(contractApi)
         resolver.resolveToLocalUri(domain)
+        val other = async { resolver.resolveToLocalUri(OTHER_DOMAIN) }
+        runCurrent()
+        val retry = async { resolver.resolveToLocalUri(domain) }
+        runCurrent()
 
-        assertEquals(listOf(DotNsLoadProgress.Resolving), progressWhenTheNextAttemptStarts)
+        val progressWhileWaiting = resolver.getProgressByDomain(domain).first()
+        otherDomainRead.complete(Result.success(null))
+        listOf(other, retry).awaitAll()
+
+        assertEquals(DotNsLoadProgress.Resolving, progressWhileWaiting)
     }
 
     // A gateway can reset the stream of a large archive midway while the next download completes.
@@ -178,11 +187,15 @@ class RealDotNsResolverTest {
         every { Uri.fromFile(any()) } returns mockk()
     }
 
-    private fun TestScope.resolver() = RealDotNsResolver(
+    private fun TestScope.resolver(contractApi: DotNsContractApi = this@RealDotNsResolverTest.contractApi) = RealDotNsResolver(
         contractApi = contractApi,
         carFetcher = carFetcher,
         contentStorage = contentStorage,
         contentHashOverrides = contentHashOverrides,
         dispatchers = testDispatchers(),
     )
+
+    private companion object {
+        const val OTHER_DOMAIN = "other.testnet"
+    }
 }
