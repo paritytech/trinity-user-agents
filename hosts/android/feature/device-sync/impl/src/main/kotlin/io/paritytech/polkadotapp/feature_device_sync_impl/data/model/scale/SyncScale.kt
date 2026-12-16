@@ -4,8 +4,6 @@ import io.novasama.substrate_sdk_android.koltinx_serialization_scale.binary.anno
 import io.novasama.substrate_sdk_android.koltinx_serialization_scale.binary.annotations.FixedLength
 import io.paritytech.polkadotapp.common.domain.model.scale.X25519PublicKeyScale
 import io.paritytech.polkadotapp.feature_chats_transport_protocol.scale.LocalMessageScale
-import io.paritytech.polkadotapp.feature_chats_transport_protocol.scale.RichTextContent
-import io.paritytech.polkadotapp.feature_chats_transport_protocol.scale.TokenContent
 import io.paritytech.polkadotapp.feature_chats_transport_protocol.scale.VersionedRequestContent
 import kotlinx.serialization.Serializable
 
@@ -126,9 +124,8 @@ class IncomingChatRequestScale(
     val peer: ByteArray,
     val timestamp: ULong,
     val status: IncomingRequestStatusScale,
-    val peerDevice: LocalDeviceScale?,
-    val pushToken: TokenContent?,
-    val welcomeMessage: RichTextContent?,
+    val content: VersionedRequestContent?,
+    val order: ULong,
 )
 
 @Serializable
@@ -157,6 +154,7 @@ class OutgoingChatRequestScale(
     val timestamp: ULong,
     val status: OutgoingRequestStatusScale,
     val content: VersionedRequestContent,
+    val order: ULong,
 )
 
 @Serializable

@@ -46,6 +46,7 @@ fun newOutgoingChatRequest(peer: AccountId): ChatRequest {
         direction = ChatRequest.Direction.OUTGOING,
         status = ChatRequest.Status.PENDING,
         delivery = ChatRequest.Delivery.Undelivered,
+        encodedContent = null,
     )
 }
 
