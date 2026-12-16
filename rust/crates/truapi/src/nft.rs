@@ -25,6 +25,7 @@ mod scarcity;
 mod standing;
 #[cfg(test)]
 mod testing;
+mod transfer_failure;
 
 pub use handoff::{HandedOffItem, HandoffError, HandoffRequest, HandoffTag};
 pub use holding::{HeldItem, TrackedHolding, holding_change_tag};
@@ -56,3 +57,4 @@ pub use testing::{
 	TEST_INSTALLATION, TEST_MAXIMUM_MOVES, holding_after_moves, insert_item_row,
 	scarcity_revoke_hint, test_ledger, unmoved_holding,
 };
+pub use transfer_failure::TransferFailure;
