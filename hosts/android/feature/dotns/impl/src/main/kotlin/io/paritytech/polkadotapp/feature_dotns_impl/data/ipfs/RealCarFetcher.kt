@@ -67,8 +67,10 @@ class RealCarFetcher @Inject constructor(
                     val rawFile = fetchToFile(baseUrl, onProgress = onProgress)
 
                     if (looksLikeCarArchive(rawFile)) {
-                        // An upload addressed by a dag-pb CID is chunked by rules we cannot replay, so only a raw one is checked.
-                        rawFile.deletedIfThrows { file -> if (cid.codec == Cid.Codec.Raw) CarParser.requireRawContent(file, cid) }
+                        // Only a raw CID addresses an uploaded CAR file; anything else must be the directory itself.
+                        rawFile.deletedIfThrows { file ->
+                            if (cid.codec == Cid.Codec.Raw) CarParser.requireRawContent(file, cid) else requireRootedAt(file, cid)
+                        }
                     } else {
                         // New format: the CID is a directory — re-fetch it exported as a CAR archive.
                         rawFile.delete()

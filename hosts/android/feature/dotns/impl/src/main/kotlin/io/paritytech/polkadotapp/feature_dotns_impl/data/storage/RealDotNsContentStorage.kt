@@ -18,7 +18,7 @@ class RealDotNsContentStorage @Inject constructor(
     private val stagingDir: File
         get() = File(context.filesDir, STAGING_DIR)
 
-    // Written before archives were checked against their CIDs; it may hold files of 0 bytes.
+    // Unchecked content from older installs, which may hold files of 0 bytes; deleted on the next save.
     private val uncheckedDir: File
         get() = File(context.filesDir, UNCHECKED_DOTNS_DIR)
 
@@ -77,6 +77,7 @@ class RealDotNsContentStorage @Inject constructor(
             contentPath.mkdirs()
 
             val file = File(contentPath, relativePath)
+            require(file.canonicalPath.startsWith(contentPath.canonicalPath + File.separator)) { "Archive entry $path leaves its folder" }
             file.parentFile?.mkdirs()
             if (!file.isDirectory) {
                 writeToDisk(file, content)

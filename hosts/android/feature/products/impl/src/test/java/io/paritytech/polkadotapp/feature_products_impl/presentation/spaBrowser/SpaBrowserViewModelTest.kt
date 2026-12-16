@@ -11,6 +11,10 @@ import io.paritytech.polkadotapp.feature_products_api.domain.browser.BrowserSess
 import io.paritytech.polkadotapp.feature_products_api.domain.browser.ProductSessionController
 import io.paritytech.polkadotapp.feature_products_api.domain.browser.TabInfo
 import io.paritytech.polkadotapp.feature_products_api.domain.error.ProductResolutionError
+import io.paritytech.polkadotapp.feature_products_api.model.ExecutableHost
+import io.paritytech.polkadotapp.feature_products_api.model.Executables
+import io.paritytech.polkadotapp.feature_products_api.model.ProductExecutable
+import io.paritytech.polkadotapp.feature_products_api.model.ResolvedProduct
 import io.paritytech.polkadotapp.feature_products_impl.domain.spaBrowser.SpaBrowserInteractor
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
 import kotlinx.coroutines.Dispatchers
@@ -107,28 +111,24 @@ class SpaBrowserViewModelTest {
     // An archive that cannot be downloaded or fails its checks leaves the page with nothing to show. Said on
     // screen, the user knows to reload; left blank, it looks like a product that shows nothing.
     @Test
-    fun `a product whose archive fails to load says so`() {
-        val progress = withProductTab()
-        val viewModel = viewModel(productInteractor())
+    fun `a product whose own archive fails to load says so`() {
+        val archive = MutableStateFlow<DotNsLoadProgress>(DotNsLoadProgress.Resolving)
+        withProductTab(tabProgress = MutableStateFlow<DotNsLoadProgress>(DotNsLoadProgress.Resolving))
+        val viewModel = viewModel(productInteractor(archive))
         advance()
 
-        progress.value = DotNsLoadProgress.Failed(IllegalArgumentException("Content does not hash to its CID"))
+        archive.value = DotNsLoadProgress.Failed(IllegalArgumentException("Content does not hash to its CID"))
         advance()
 
         assertEquals(SpaBrowserPageState.Failed(ProductResolutionError.Unknown), viewModel.state.value.pageState)
     }
 
-    // Load progress follows whichever dotNS host the page asked for last. Once the product has loaded, that is
-    // something the page embeds, and its failure must not replace a working page.
+    // The tab's progress follows whichever dotNS host the page asked for last, which can be something the page
+    // embeds. Its failure must not replace a working page, also when the screen is opened again later.
     @Test
-    fun `a failure after the product loaded keeps the page`() {
-        val progress = withProductTab()
-        val viewModel = viewModel(productInteractor())
-        advance()
-
-        progress.value = DotNsLoadProgress.Completed
-        advance()
-        progress.value = DotNsLoadProgress.Failed(IllegalStateException("embedded.dot is not registered"))
+    fun `a failure in something the page embeds keeps the page`() {
+        withProductTab(tabProgress = MutableStateFlow<DotNsLoadProgress>(DotNsLoadProgress.Failed(IllegalStateException("embedded.dot is not registered"))))
+        val viewModel = viewModel(productInteractor(MutableStateFlow<DotNsLoadProgress>(DotNsLoadProgress.Completed)))
         advance()
 
         assertEquals(SpaBrowserPageState.Content, viewModel.state.value.pageState)
@@ -136,19 +136,20 @@ class SpaBrowserViewModelTest {
 
     private fun advance() = testDispatcher.scheduler.advanceUntilIdle()
 
-    private fun withProductTab(): MutableStateFlow<DotNsLoadProgress> {
-        val progress = MutableStateFlow<DotNsLoadProgress>(DotNsLoadProgress.Resolving)
+    private fun withProductTab(tabProgress: MutableStateFlow<DotNsLoadProgress>) {
         every { productSessionController.activeTab } returns MutableStateFlow(
             BrowserSessionInfo(title = "", host = PRODUCT, url = "https://$PRODUCT/", isLoading = false, loadFraction = null, isDevServer = false)
         )
-        every { productSessionController.loadProgress } returns progress
-        return progress
+        every { productSessionController.loadProgress } returns tabProgress
     }
 
-    private fun productInteractor(): SpaBrowserInteractor = mockk {
+    private fun productInteractor(archiveProgress: MutableStateFlow<DotNsLoadProgress>): SpaBrowserInteractor = mockk {
         val productId = ProductId.parse(PRODUCT).getOrThrow()
+        val app = mockk<ProductExecutable.App> { every { host } returns ExecutableHost(APP_HOST) }
+        val resolved = mockk<ResolvedProduct> { every { executables } returns Executables(app = app, widget = null, worker = null) }
         coEvery { productIdOrNull(any()) } returns productId
-        coEvery { resolveProduct(productId) } returns Result.success(mockk(relaxed = true))
+        coEvery { resolveProduct(productId) } returns Result.success(resolved)
+        every { archiveProgress(ExecutableHost(APP_HOST)) } returns archiveProgress
     }
 
     private fun viewModel(interactor: SpaBrowserInteractor = mockk()) = SpaBrowserViewModel(
@@ -162,5 +163,6 @@ class SpaBrowserViewModelTest {
 
     private companion object {
         const val PRODUCT = "jollity.dot"
+        const val APP_HOST = "app.jollity.dot"
     }
 }

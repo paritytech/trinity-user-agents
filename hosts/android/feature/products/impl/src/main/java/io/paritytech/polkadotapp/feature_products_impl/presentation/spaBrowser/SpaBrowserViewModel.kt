@@ -77,14 +77,14 @@ class SpaBrowserViewModel @Inject constructor(
 
                     interactor.resolveProduct(productId).fold(
                         onSuccess = { resolved ->
-                            // Progress follows the last dotNS host the page asked for: the product's own archive
-                            // until the page has loaded, and something the page embeds after that.
-                            var pageLoaded = false
+                            // The tab's progress follows whatever the page asked for last; only the product's own
+                            // archive failing leaves the page with nothing to show.
+                            val archiveProgress = resolved.executables.app?.host
+                                ?.let(interactor::archiveProgress)
+                                ?: flowOf(DotNsLoadProgress.Idle)
                             emitAll(
-                                productSessionController.loadProgress.map { progress ->
-                                    if (progress is DotNsLoadProgress.Completed) pageLoaded = true
-
-                                    if (progress is DotNsLoadProgress.Failed && !pageLoaded) {
+                                combine(productSessionController.loadProgress, archiveProgress) { progress, archive ->
+                                    if (archive is DotNsLoadProgress.Failed) {
                                         PageLoad.Failed(productId, ProductResolutionError.Unknown)
                                     } else {
                                         PageLoad.Serving(productId, resolved, progress)

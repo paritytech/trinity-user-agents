@@ -6,8 +6,11 @@ import io.paritytech.polkadotapp.common.utils.Urls
 import io.paritytech.polkadotapp.common.utils.runCancellableCatching
 import io.paritytech.polkadotapp.feature_chats_api.domain.ReadOnlyChatRoomRepository
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
+import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsLoadProgress
+import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsResolver
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTldProvider
 import io.paritytech.polkadotapp.feature_dotns_api.domain.getTldRetrying
+import io.paritytech.polkadotapp.feature_products_api.model.ExecutableHost
 import io.paritytech.polkadotapp.feature_products_api.model.ResolvedProduct
 import io.paritytech.polkadotapp.feature_products_api.model.productIdFromUrl
 import io.paritytech.polkadotapp.feature_products_api.model.toChatExtensionId
@@ -15,6 +18,7 @@ import io.paritytech.polkadotapp.feature_products_api.model.toUrl
 import io.paritytech.polkadotapp.feature_products_impl.data.repository.ProductIntegrationRepository
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.IntegrationType
 import io.paritytech.polkadotapp.feature_products_impl.domain.usecase.ResolveProductUseCase
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapNotNull
 import uniffi.truapi.ProductId
@@ -25,6 +29,9 @@ interface SpaBrowserInteractor {
     suspend fun productIdOrNull(url: String): ProductId?
 
     suspend fun resolveProduct(productId: ProductId): Result<ResolvedProduct>
+
+    /** Download and unpack progress of the archive served at [host]. */
+    fun archiveProgress(host: ExecutableHost): Flow<DotNsLoadProgress>
 
     suspend fun installChatAndAwaitRoomCreated(productId: ProductId): Result<ChatId>
 
@@ -37,6 +44,7 @@ class RealSpaBrowserInteractor @Inject constructor(
     private val chatRoomRepository: ReadOnlyChatRoomRepository,
     private val sharingManager: SharingManager,
     private val dotNsTldProvider: DotNsTldProvider,
+    private val dotNsResolver: DotNsResolver,
 ) : SpaBrowserInteractor {
     // Waits rather than guesses: a tab classified before the TLD lands would stick as "not a product"
     // for its whole lifetime.
@@ -45,6 +53,8 @@ class RealSpaBrowserInteractor @Inject constructor(
 
     override suspend fun resolveProduct(productId: ProductId): Result<ResolvedProduct> =
         resolveProductUseCase.resolve(productId)
+
+    override fun archiveProgress(host: ExecutableHost): Flow<DotNsLoadProgress> = dotNsResolver.getProgressByDomain(host.value)
 
     override suspend fun installChatAndAwaitRoomCreated(productId: ProductId): Result<ChatId> = runCancellableCatching {
         integrationRepository.install(productId, IntegrationType.Chat)

@@ -48,6 +48,8 @@ internal class RealDotNsResolver @Inject constructor(
 
     private val localDomainsCache: MapCache<DomainName, Result<Uri>> = MapCache(this) { domainName ->
         Timber.d("resolving content hash for $domainName")
+        // Inside the lock: a caller handed a failure that another call computed must not reset its report.
+        progressRegistry.markResolving(domainName)
 
         resolveContentHash(domainName)
             .logFailure("failed to resolve content hash for $domainName")
@@ -64,7 +66,6 @@ internal class RealDotNsResolver @Inject constructor(
     //  it should be pinned and never auto-updated. A separate UX flow will prompt the user to
     //  acknowledge and update to a newer version when available.
     override suspend fun resolveToLocalUri(dotNsName: String): Result<Uri> = withContext(dispatchers.computation) {
-        progressRegistry.clearFailure(dotNsName)
         localDomainsCache.getOrCompute(dotNsName)
             // Usually a read that did not land; remembered, it would outlast the outage until restart.
             .onFailure { localDomainsCache.remove(dotNsName) }

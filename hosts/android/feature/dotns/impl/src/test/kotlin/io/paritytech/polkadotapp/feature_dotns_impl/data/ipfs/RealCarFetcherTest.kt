@@ -65,6 +65,18 @@ class RealCarFetcherTest {
         assertEquals(true, result.isSuccess)
     }
 
+    // Which branch the fetcher takes is the gateway's choice: an archive in answer to the plain request for a
+    // directory must be held to the same root as the directory export.
+    @Test
+    fun `an archive answering the plain request for a directory is refused unless rooted at it`() = runTest {
+        serve(carRootedAt(dagPbCid(version = 1, digest = sha256("some other directory"))), carRootedAt(directory))
+
+        val refused = fetcher().fetchCarToFile(directory.toBytes()) { _, _ -> }
+        val accepted = fetcher().fetchCarToFile(directory.toBytes()) { _, _ -> }
+
+        assertEquals(listOf(true, true, 1), listOf(refused.isFailure, accepted.isSuccess, cacheDir.root.listFiles()!!.size))
+    }
+
     // An archive uploaded to Bulletin as a file is addressed by the hash of its bytes, so those bytes are
     // all there is to check it against.
     @Test

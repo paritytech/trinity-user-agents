@@ -17,6 +17,7 @@ class RealSpaBrowserInteractorTest {
         chatRoomRepository = mockk(),
         sharingManager = sharingManager,
         dotNsTldProvider = mockk(),
+        dotNsResolver = mockk(),
     )
 
     @Test

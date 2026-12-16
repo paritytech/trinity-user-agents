@@ -56,6 +56,19 @@ class RealDotNsContentStorageTest {
         assertEquals(listOf(true, null), listOf(result.isFailure, storage.getContentDirectory(contentHash)))
     }
 
+    // Entry names come from whoever published the archive. One that climbs out of the content folder would
+    // overwrite the app's own files, its settings among them.
+    @Test
+    fun `an archive entry cannot write outside its content folder`() = runTest {
+        val result = runCatching {
+            storage.saveContentStreaming(contentHash) { writer ->
+                writer.write("/../../shared_prefs/settings.xml", "<map/>".byteInputStream())
+            }
+        }
+
+        assertEquals(listOf(true, false), listOf(result.isFailure, File(filesDir.root, "shared_prefs").exists()))
+    }
+
     @Test
     fun `an archive of a single file is served as that file`() = runTest {
         storage.saveContentStreaming(contentHash) { writer -> writer.write("/", "just one file".byteInputStream()) }

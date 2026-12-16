@@ -91,7 +91,7 @@ class CarParserStreamingTest {
         assertThrows(IllegalArgumentException::class.java) { unpackToMap(buildCar(root, emptied)) }
     }
 
-    // A download cut inside the last block used to unpack that file short, with no error.
+    // A download cut inside the last block must not unpack that file short.
     @Test
     fun `unpack rejects a block cut off by the end of the archive`() {
         val rawFile = rawBlock(ByteArray(1_000) { it.toByte() })
