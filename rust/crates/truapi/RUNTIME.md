@@ -476,8 +476,8 @@ version and path. Web hosts do not compile the store.
 
 The database also holds the Pocket collection (`pocket_cards` module): the
 cards in the Pocket and the newest face of each side. The runtime pins the
-privileged products' cards on the stack's network (`pinned_pocket_cards` lists
-them for a host), the host adds the cards the user approves with
+privileged products' cards on the stack's network (the `Pocket` usages
+`privileged_products` lists for a host), the host adds the cards the user approves with
 `add_pocket_card`, and follows the collection with `observe_pocket_cards`. A
 card no longer pinned stays only if the user added it. The core keeps the
 newest face of a card from every `RenderContext::PocketCard` render, and of its back from every `PocketCardBack`
@@ -751,9 +751,13 @@ opens only for a served product.
 `PrivilegedProduct` names the privileged products (Humanity `peopl`, Jollity
 `dim2`, Collectibles `stash`) by the label reserved for each on every network,
 and `ProductId::privileged_product` reads one off an id. One counts only under
-an id the stack serves (`Stack::trusts`). The native exports give hosts each
-product's id and label, the cards every host pins in the Pocket and the chats
-every host places. These products bypass recorded permissions and permission
+an id the stack serves (`Stack::trusts`). The native export
+`privileged_products` lists them on a network, each with what a host uses it
+for: the chat every host places, the card every host pins in the Pocket and
+the Collectibles slot. `personhood_product_id` names the product a host
+derives the person keys and the identity account under.
+`privileged_product_id`, `privileged_product_label`, `pinned_pocket_cards` and
+`host_placed_chats` are deprecated and read the same list. These products bypass recorded permissions and permission
 prompts. Device permissions still need the OS grant. The runtime grants
 account access, username disclosure, signing with their own product accounts and
 AutoSigning without approval. Legacy-account signing still asks the user, except
