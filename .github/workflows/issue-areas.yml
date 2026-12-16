@@ -11,11 +11,12 @@ name: Issue areas
 # so an epic does not collect every area its pull requests touch. Labels are only
 # ever added, so one set by hand stays.
 #
-# pull_request_target, so a merged pull request from a fork works too. It reads
-# .github/areas.yml from the merge commit and checks out no pull request code.
+# It reads .github/areas.yml from the merge commit and checks out no pull
+# request code. A pull request from a fork runs with a read-only token, so it
+# labels nothing.
 
 on:
-  pull_request_target:
+  pull_request:
     types: [closed]
 
 permissions:
@@ -30,7 +31,7 @@ concurrency:
 jobs:
   areas:
     name: Label the closed issues by area
-    if: github.event.pull_request.merged == true
+    if: github.event.pull_request.merged == true && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

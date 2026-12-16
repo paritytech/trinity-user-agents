@@ -341,6 +341,7 @@ fun FundingFlowState.toDepositUiState(
             FundingLiveProgressUi(
                 timeline = FundingTimeline.live(live.steps, live.band, direction, failed = session.failure != null),
                 band = bandLine(live.band, (live.deposit as? FundingDeposit.Crypto)?.asset ?: asset),
+                moving = session.failure == null,
                 lastHeardAt = live.lastHeardAtMs?.let { Instant.fromEpochMilliseconds(it.toLong()) },
                 detail = live.detail,
             )
