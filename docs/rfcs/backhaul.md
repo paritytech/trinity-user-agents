@@ -243,12 +243,12 @@ flowchart TB
     product["Product (app or worker)"]
 
     subgraph core["Core"]
-        backhaul["Backhaul<br/>grants and refusals, consent prompt<br/>handle to contact resolution<br/>per-channel cursors, acknowledgement order<br/>datagrams waiting for a channel request<br/>worker hold"]
-        negotiation["Channel negotiation<br/>channel status per contact<br/>channel request carrying the first datagram"]
-        exchange["Datagram exchange<br/>datagram sent into an established channel<br/>status of a sent datagram<br/>received datagrams after a sequence"]
+        backhaul["Backhaul"]
+        negotiation["Channel negotiation"]
+        exchange["Datagram exchange"]
     end
 
-    transport["Statement Store<br/>base specification and multidevice specification"]
+    transport["Statement Store"]
 
     product -- "TrUAPI Backhaul" --> backhaul
     backhaul --> negotiation
