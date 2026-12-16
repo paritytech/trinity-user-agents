@@ -6,7 +6,6 @@ protocol AppUpdatePromptWireframeProtocol: AnyObject {
     func hide()
 }
 
-@MainActor
 protocol AppUpdatePromptInteractorInputProtocol: AnyObject {
     func setup()
 }

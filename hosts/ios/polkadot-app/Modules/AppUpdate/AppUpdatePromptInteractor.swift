@@ -1,7 +1,6 @@
 import Foundation
 
 /// Reports the update prompt that Remote Config's update builds call for on this build.
-@MainActor
 final class AppUpdatePromptInteractor {
     weak var presenter: AppUpdatePromptInteractorOutputProtocol?
 
@@ -24,11 +23,11 @@ extension AppUpdatePromptInteractor: AppUpdatePromptInteractorInputProtocol {
     func setup() {
         guard observation == nil else { return }
 
-        observation = Task { [configObserver, installedBuild, weak self] in
+        observation = Task { [weak self, configObserver, installedBuild] in
             do {
                 for try await config in configObserver.remoteConfigStream() {
                     let prompt = AppUpdatePrompt(installedBuild: installedBuild, builds: config.appUpdate)
-                    self?.presenter?.didReceive(prompt: prompt)
+                    await self?.presenter?.didReceive(prompt: prompt)
                 }
             } catch {
                 // The config stream only ends when the task is cancelled.
