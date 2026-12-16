@@ -90,9 +90,13 @@ class ProductsNavigator @Inject constructor(
     override suspend fun openPaymentRequestPrompt() =
         openSheet(R.id.action_global_to_paymentRequestBottomSheet, R.id.paymentRequestBottomSheet)
 
+    override fun closePaymentRequestPrompt() = closeIfShowing(R.id.paymentRequestBottomSheet)
+
     override suspend fun openTopUpRequestPrompt() = withContext(dispatchers.main) {
         tryPerformNavigation(R.id.action_global_to_topUpRequestBottomSheet)
     }
+
+    override fun closeTopUpRequestPrompt() = closeIfShowing(R.id.topUpRequestBottomSheet)
 
     override suspend fun openTrUAPIConfirmation() =
         openSheet(R.id.action_global_to_truapiConfirmationBottomSheet, R.id.truapiConfirmationBottomSheet)

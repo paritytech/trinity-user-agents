@@ -19,7 +19,6 @@ import javax.inject.Singleton
  */
 class TrUAPIConfirmationContext<C : TrUAPIConfirmation>(val confirmation: C) : HostPrompt<Boolean>(dismissed = false)
 
-/** The generic prompt sheet for a [TrUAPIConfirmation.Prompt]. */
 @Singleton
 class TrUAPIConfirmationPrompts @Inject constructor(
     private val productsRouter: ProductsRouter,
@@ -28,7 +27,6 @@ class TrUAPIConfirmationPrompts @Inject constructor(
         productsRouter.openTrUAPIConfirmation()
 }
 
-/** The signing sheet that shows a [TrUAPIConfirmation.Content]. */
 @Singleton
 class ContentConfirmationPrompts @Inject constructor(
     private val productsRouter: ProductsRouter,
@@ -44,7 +42,6 @@ class ContentConfirmationPrompts @Inject constructor(
  * A request ends with a no when its sheet cannot be shown, because nobody could answer it, and when the core
  * withdraws it by cancelling. The sheet closes itself once its request has an answer.
  */
-// Singleton so one confirmation shows at a time across every tab's bridge.
 @Singleton
 class TrUAPIConfirmationLauncher @Inject constructor(
     private val prompts: TrUAPIConfirmationPrompts,

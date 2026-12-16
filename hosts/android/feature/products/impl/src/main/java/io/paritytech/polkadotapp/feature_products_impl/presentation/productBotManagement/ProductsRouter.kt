@@ -26,11 +26,16 @@ interface ProductsRouter : ReturnableRouter, TabRouter {
     fun openProductChat(productId: ProductId)
     fun openChat(chatId: ChatId)
 
-    // Prompt openers return whether the prompt opened, for HostPrompts.
     suspend fun openPermissionPrompt(requestId: String): Boolean
     suspend fun closePermissionPrompt(requestId: String?)
     suspend fun openPaymentRequestPrompt(): Boolean
+
+    /** For the sheet to close itself, as [closeSignTransaction] is. */
+    fun closePaymentRequestPrompt()
     suspend fun openTopUpRequestPrompt(): Boolean
+
+    /** For the sheet to close itself, as [closeSignTransaction] is. */
+    fun closeTopUpRequestPrompt()
 
     /**
      * Confirmation prompt for an action the TrUAPI Rust core is about to take. Returns whether the sheet is

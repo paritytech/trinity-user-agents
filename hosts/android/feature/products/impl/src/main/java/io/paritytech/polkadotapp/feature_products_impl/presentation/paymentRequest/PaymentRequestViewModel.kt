@@ -40,15 +40,20 @@ class PaymentRequestViewModel @Inject constructor(
         .inBackground()
         .stateIn(this, SharingStarted.Eagerly, LoadingState.Loading)
 
+    /** The request's answer. A request that timed out or was withdrawn has one too, so the sheet closes on it. */
+    val answered = flowOf { context.await() }
+
     override fun onApproveClicked() = launchUnit {
         context.answer(PaymentRequestContext.Decision.Approved)
-        router.back()
+        close()
     }
 
     override fun onRejectClicked() = launchUnit {
         context.dismiss()
-        router.back()
+        close()
     }
+
+    fun close() = router.closePaymentRequestPrompt()
 
     override fun onCleared() {
         super.onCleared()

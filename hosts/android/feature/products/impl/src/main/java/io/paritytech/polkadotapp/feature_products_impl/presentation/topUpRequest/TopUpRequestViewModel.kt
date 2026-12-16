@@ -5,6 +5,7 @@ import io.paritytech.polkadotapp.chains.multiNetwork.chain.model.withAmount
 import io.paritytech.polkadotapp.common.presentation.loading.LoadingState
 import io.paritytech.polkadotapp.common.presentation.loading.asLoaded
 import io.paritytech.polkadotapp.common.presentation.screens.BaseViewModel
+import io.paritytech.polkadotapp.common.utils.flowOf
 import io.paritytech.polkadotapp.common.utils.launchUnit
 import io.paritytech.polkadotapp.feature_products_impl.domain.topUpRequest.TopUpAcknowledgement
 import io.paritytech.polkadotapp.feature_products_impl.domain.topUpRequest.TopUpRequestContext
@@ -33,10 +34,15 @@ class TopUpRequestViewModel @Inject constructor(
         }
     }
 
+    /** The prompt's answer. One that timed out or was withdrawn has it too, so the sheet closes on it. */
+    val answered = flowOf { context.await() }
+
     fun onDismissClicked() = launchUnit {
         context.dismiss()
-        router.back()
+        close()
     }
+
+    fun close() = router.closeTopUpRequestPrompt()
 
     override fun onCleared() {
         super.onCleared()
