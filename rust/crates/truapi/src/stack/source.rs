@@ -30,23 +30,82 @@ const MISMATCH_REFRESH_MAX_AGE_SECS: u64 = 5 * 60;
 
 /// A fetch of the stack's descriptor for the host to make.
 ///
-/// Send a `GET` to `url`. Do not follow redirects: the descriptor's URL rules
-/// hold only for the URL the stack's link names.
+/// Send a `GET` to `url` with the host's HTTP client, and answer with what the
+/// server sent as a [`StackFetchAnswer`]. Do not follow redirects: the
+/// descriptor's URL rules hold only for the URL the stack's link names, so
+/// answer with the redirect itself. The core decides what the answer serves.
+#[derive(Clone)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct StackFetchRequest {
 	/// The descriptor's URL.
 	pub url: String,
 	/// The `ETag` to send as `If-None-Match`, when the core holds one.
 	pub if_none_match: Option<String>,
-	/// The largest body to read. Stop reading and fail the fetch once a body
-	/// passes it.
+	/// The largest body the core takes. Stop reading once a body passes it:
+	/// the core refuses a longer body, so the rest only costs memory.
 	pub max_bytes: u32,
 }
 
-/// What a fetch of the stack's descriptor got. Anything but these two is a
-/// failed fetch: a transport error, a timeout, a redirect, another status, or
-/// a body larger than [`StackFetchRequest::max_bytes`].
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+/// What the server answered to a [`StackFetchRequest`].
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct StackFetchAnswer {
+	/// The HTTP status code.
+	pub status: u16,
+	/// The response's `ETag`.
+	pub etag: Option<String>,
+	/// The response's `Location`, where a redirect leads.
+	pub location: Option<String>,
+	/// The body, up to where the host stopped reading.
+	pub body: Vec<u8>,
+}
+
+impl StackFetchAnswer {
+	/// What this answer to `request` serves. Only a `200 OK` no longer than
+	/// `max_bytes` serves the document, and a `304 Not Modified` serves only a
+	/// request that sent an `ETag`, since it vouches for the copy that `ETag`
+	/// names.
+	pub fn into_response(
+		self,
+		request: &StackFetchRequest,
+	) -> Result<StackFetchResponse, StackAnswerError> {
+		let Self { status, etag, location, body } = self;
+		match status {
+			200 if u32::try_from(body.len()).is_ok_and(|length| length <= request.max_bytes) => {
+				Ok(StackFetchResponse::Document { bytes: body, etag })
+			},
+			200 => Err(StackAnswerError::TooLarge(request.max_bytes)),
+			304 if request.if_none_match.is_some() => Ok(StackFetchResponse::NotModified),
+			300..=399 if status != 304 => Err(StackAnswerError::Redirect { status, location }),
+			_ => Err(StackAnswerError::Status(status)),
+		}
+	}
+}
+
+/// Why a [`StackFetchAnswer`] serves no descriptor.
+#[derive(Debug, PartialEq, Eq, derive_more::Display)]
+pub enum StackAnswerError {
+	/// A `200 OK` body longer than the request's `max_bytes`.
+	#[display("larger than {_0} bytes")]
+	TooLarge(u32),
+	/// A redirect, which the fetch does not follow.
+	#[display(
+		"HTTP {status} to {}; redirects are not followed",
+		location.as_deref().unwrap_or("nowhere")
+	)]
+	Redirect {
+		/// The redirect's status.
+		status: u16,
+		/// Where it leads, when the server said.
+		location: Option<String>,
+	},
+	/// Any other status, or a `304` to a request that sent no `ETag`.
+	#[display("HTTP {_0}")]
+	Status(u16),
+}
+
+/// What a fetch of the stack's descriptor served, as
+/// [`StackFetchAnswer::into_response`] reads it.
+#[derive(Debug, PartialEq, Eq)]
 pub enum StackFetchResponse {
 	/// `200 OK`.
 	Document {
