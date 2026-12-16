@@ -15,8 +15,6 @@ final class SPASimplifiedViewLayout: UIView {
     private let statusStrip = StatusStripContainerView()
     private let chainStatusAnchorGuide = UILayoutGuide()
     private var chainStatusAnchorWidth: Constraint?
-    private var isPageBelowTopBars = false
-    private var restingOffset: CGFloat?
 
     let loadProgressView: UIProgressView = {
         let progressView = UIProgressView(progressViewStyle: .bar)
@@ -83,11 +81,13 @@ final class SPASimplifiedViewLayout: UIView {
         webView.scrollView.contentInsetAdjustmentBehavior = .never
     }
 
+    /// The page starts below the in-call bar, since a content inset would shift the pictures of a call off their place.
     func setupBrowserTabLayout() {
         addSubview(webView)
 
         webView.snp.makeConstraints { make in
-            make.edges.equalToSuperview()
+            make.top.equalTo(safeAreaLayoutGuide.snp.top)
+            make.leading.trailing.bottom.equalToSuperview()
         }
         webView.scrollView.contentInsetAdjustmentBehavior = .automatic
 
@@ -139,38 +139,6 @@ final class SPASimplifiedViewLayout: UIView {
         statusStrip.bindScrollEdge(to: webView.scrollView)
     }
 
-    /// A call places its pictures in page coordinates, which match the web view only while its content has no inset,
-    /// so during a call the page starts below the bars instead of scrolling under them.
-    func setPageBelowTopBars(_ isBelow: Bool) {
-        guard isBelow != isPageBelowTopBars else { return }
-        isPageBelowTopBars = isBelow
-
-        let scrollView = webView.scrollView
-        let isAtTop = window != nil && scrollView.contentOffset.y <= 0
-        if isBelow { restingOffset = isAtTop ? scrollView.contentOffset.y : nil }
-
-        let stripHeight = statusStrip.superview == nil ? 0 : ChainConnectionStatusBarView.preferredHeight
-        webView.snp.remakeConstraints { make in
-            make.leading.trailing.bottom.equalToSuperview()
-            if isBelow {
-                make.top.equalTo(safeAreaLayoutGuide.snp.top).offset(stripHeight)
-            } else {
-                make.top.equalToSuperview()
-            }
-        }
-        scrollView.contentInset.top = isBelow ? 0 : stripHeight
-        scrollView.verticalScrollIndicatorInsets.top = isBelow ? 0 : stripHeight
-        layoutIfNeeded()
-
-        // UIKit shifts the content by the inset it lost or gained, which leaves a page that rested at its top scrolled.
-        guard isAtTop else { return }
-        if isBelow {
-            scrollView.contentOffset.y = 0
-        } else {
-            restPageAtTop()
-        }
-    }
-
     /// Sizes the space the status title leaves for the rings, `ringsWidth` wide at the trailing end.
     func setChainStatusWidth(_ ringsWidth: CGFloat) {
         chainStatusAnchorWidth?.update(offset: ringsWidth)
@@ -180,26 +148,6 @@ final class SPASimplifiedViewLayout: UIView {
 // MARK: - Private
 
 private extension SPASimplifiedViewLayout {
-    /// A page with `viewport-fit=cover` pads the safe area itself, so it rests below the strip alone. The scroll view
-    /// reports the same insets for every page, so only the page can say which kind it is.
-    func restPageAtTop() {
-        let scrollView = webView.scrollView
-        scrollView.contentOffset.y = restingOffset ?? -scrollView.adjustedContentInset.top
-
-        // UIKit moves the offset of a page that fits the screen once more when the page lays out for its new size.
-        let script = """
-        await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
-        return /viewport-fit\\s*=\\s*cover/i.test(document.querySelector('meta[name=viewport i]')?.content);
-        """
-        webView.callAsyncJavaScript(script, in: nil, in: .defaultClient) { [weak self] result in
-            guard let self, !isPageBelowTopBars, !scrollView.isTracking, scrollView.contentOffset.y <= 0 else { return }
-
-            let coversSafeArea = (try? result.get()) as? Bool == true
-            let restingInset = coversSafeArea ? scrollView.contentInset : scrollView.adjustedContentInset
-            scrollView.contentOffset.y = restingOffset ?? -restingInset.top
-        }
-    }
-
     func setupActivityIndicatorLayout() {
         addSubview(activityIndicatorView)
         activityIndicatorView.snp.makeConstraints { make in

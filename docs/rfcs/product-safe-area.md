@@ -52,11 +52,11 @@ display cutout, or its navigation gesture area.
 
 Each inset counts the following areas:
 
-| Edge   | Areas counted                                                                 |
-| ------ | ----------------------------------------------------------------------------- |
-| Top    | System areas, host status strip, navigation bar while shown, Pocket card face |
-| Bottom | System areas, tab bar while shown at rest                                     |
-| Sides  | System areas only                                                             |
+| Edge   | Areas counted                                                                                          |
+| ------ | ------------------------------------------------------------------------------------------------------ |
+| Top    | System areas, host status strip, navigation bar while shown, Pocket card face, in-call bar while shown |
+| Bottom | System areas, tab bar while shown at rest                                                              |
+| Sides  | System areas only                                                                                      |
 
 A host builds the insets on its platform's own safe area mechanism, which the WebView already maps to
 `env(safe-area-inset-*)`. When a host overlay changes state, such as the tab bar tucking or showing, the host updates

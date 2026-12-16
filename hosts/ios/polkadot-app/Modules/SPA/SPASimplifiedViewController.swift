@@ -202,21 +202,20 @@ private extension SPASimplifiedViewController {
             rootView.setupDefaultLayout()
         }
 
-        reserveCallBarSpace()
+        reserveTopSpace()
         registerForTraitChanges([MediaCallBarHeightTrait.self]) { (controller: SPASimplifiedViewController, _) in
-            controller.reserveCallBarSpace()
+            controller.reserveTopSpace()
         }
     }
 
-    /// A presented screen does not inherit the space the tab bar container reserves.
-    func reserveCallBarSpace() {
-        let height = traitCollection.mediaCallBarHeight
-        additionalSafeAreaInsets.top = height
-        rootView.setPageBelowTopBars(height > 0)
+    func reserveTopSpace() {
+        let isFullScreen = configuration.presentation == .fullScreen
+        additionalSafeAreaInsets.top = isFullScreen
+            ? traitCollection.statusStripInset
+            : traitCollection.mediaCallBarHeight
     }
 
     func setupFullScreenLayout() {
-        additionalSafeAreaInsets.top = ChainConnectionStatusBarView.preferredHeight
         addChild(chainStatusHost)
         chainStatusHost.view.backgroundColor = .clear
         rootView.setupFullScreenLayout(chainStatusView: chainStatusHost.view)

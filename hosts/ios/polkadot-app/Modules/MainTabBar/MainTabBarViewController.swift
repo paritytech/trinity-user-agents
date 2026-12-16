@@ -231,8 +231,7 @@ private extension MainTabBarViewController {
     }
 
     func reserveTopSpace() {
-        additionalSafeAreaInsets.top = ChainConnectionStatusBarView.preferredHeight
-            + traitCollection.mediaCallBarHeight
+        additionalSafeAreaInsets.top = traitCollection.statusStripInset
     }
 
     static var statusTitleCenterInset: CGFloat {
