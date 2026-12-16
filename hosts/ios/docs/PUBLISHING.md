@@ -213,11 +213,12 @@ is passed. Parity's is `stacks/release.build.json`, and a fork passes its own. T
 refresh fails the run. When the installed `truapi-host` cannot check a build config, the pipeline warns and builds
 without the check. A fork's pipeline needs the same step with its own config.
 
-`TRINITY_STACK_TLD` names that stack's TLD: `testnet` for Debug and DevCI, `paseo` for Nightly and Safetynet, and
-`dot` for Release. Every build claims the `dot.li` share domain, and Debug, DevCI, Nightly and Safetynet also claim
-`<tld>.li`. Release claims only `dot.li`, so a fork that ships Release on another TLD sets `TRINITY_STACK_TLD` to it
-and adds `<tld>.li` to `polkadot-app/polkadotAppRelease.entitlements`. The "Bundle Trinity stacks" build phase fails
-when the bundled stack runs a TLD other than the one this setting names.
+Every build claims the `dot.li` share domain, and Debug, DevCI, Nightly and Safetynet also claim `<tld>.li` for the
+TLD of the stack they ship. Xcode resolves entitlements before any build phase runs, so the build pre-action of each
+app scheme reads that TLD from the stack copy and writes it as `TRINITY_STACK_TLD` to the gitignored
+`Configs/stack.generated.xcconfig`. The "Bundle Trinity stacks" build phase fails when that file was written for
+another build config, which happens when a build skips the schemes' pre-action. Release claims only `dot.li`, so a fork
+that ships Release on another TLD adds `<tld>.li` to `polkadot-app/polkadotAppRelease.entitlements`.
 
 Brand identity lives in `Configs/brand.xcconfig`, included by every
 `Configs/base.*.xcconfig`. Change it to your own identifiers before signing or
