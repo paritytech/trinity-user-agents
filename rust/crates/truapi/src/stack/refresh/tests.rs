@@ -49,7 +49,12 @@ fn manual_clock() -> Arc<ManualClock> {
 }
 
 fn published(descriptor: &serde_json::Value) -> Result<StackFetchAnswer, GenericError> {
-	Ok(StackFetchAnswer { status: 200, etag: None, location: None, body: sign_test_descriptor(descriptor).1 })
+	Ok(StackFetchAnswer {
+		status: 200,
+		etag: None,
+		location: None,
+		body: sign_test_descriptor(descriptor).1,
+	})
 }
 
 /// `descriptor` served with an `ETag`, which the core keeps with the copy.
@@ -734,6 +739,22 @@ fn a_document_past_the_size_cap_is_not_read() {
 		started.next_status().last_refresh,
 		unreachable_because("larger than 1048576 bytes")
 	);
+}
+
+/// An unchanged descriptor costs no body: the core sends the `ETag` it holds,
+/// and a `304` to it keeps the copy current. A `304` to a request without
+/// that `ETag` vouches for nothing, so the `ETag` has to reach the host.
+#[test]
+fn a_not_modified_answer_to_the_held_etag_keeps_the_copy_current() {
+	let not_modified =
+		StackFetchAnswer { status: 304, etag: None, location: None, body: Vec::new() };
+	let (host, _) = fetching_host(vec![published_with_etag(&bundled()), Ok(not_modified)]);
+	let refresh = load(Arc::default(), Arc::default(), manual_clock());
+
+	let outcomes =
+		[(); 2].map(|()| futures::executor::block_on(refresh.fetch_now(&host)).last_refresh);
+
+	assert_eq!(outcomes, [Some(StackRefreshOutcome::Current), Some(StackRefreshOutcome::Current)]);
 }
 
 /// A core that woke every minute to ask whether a fetch is due would keep a

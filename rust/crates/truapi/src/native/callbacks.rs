@@ -577,9 +577,9 @@ pub trait NativeScannerCallbacks: Send + Sync {
 pub trait NativeStackCallbacks: Send + Sync {
 	/// Send the `GET` `request` describes with the host's HTTP client, and
 	/// return what the server answered, a redirect included. Fail only when no
-	/// answer came: the status reports the failure's reason. The core awaits
-	/// this on a background thread, and counts a fetch that takes too long as
-	/// failed.
+	/// answer could be read: the status reports the failure's reason. The core
+	/// awaits this on a background thread, and counts a fetch that takes too
+	/// long as failed.
 	async fn fetch_stack_descriptor(
 		&self,
 		request: StackFetchRequest,

@@ -50,8 +50,8 @@ const RECORD_READ_TIMEOUT: Duration = Duration::from_secs(5);
 #[async_trait::async_trait]
 pub trait StackHost: Send + Sync {
 	/// Sends the `GET` [`StackFetchRequest`] describes and returns what the
-	/// server answered. Fails when no answer came. The core then keeps the
-	/// copy it holds and tries again later.
+	/// server answered. Fails when no answer could be read. The core then
+	/// keeps the copy it holds and tries again later.
 	async fn fetch_stack_descriptor(
 		&self,
 		request: StackFetchRequest,
@@ -474,9 +474,9 @@ async fn ask(
 	let request = StackFetchRequest { url, if_none_match, max_bytes: MAX_DESCRIPTOR_BYTES };
 	let answer = select(host.fetch_stack_descriptor(request.clone()), timer.sleep(FETCH_TIMEOUT));
 	let response = match answer.await {
-		Either::Left((answer, _)) => answer.map_err(|error| error.reason).and_then(|answer| {
-			answer.into_response(&request).map_err(|error| error.to_string())
-		}),
+		Either::Left((answer, _)) => answer
+			.map_err(|error| error.reason)
+			.and_then(|answer| answer.into_response(&request).map_err(|error| error.to_string())),
 		Either::Right(_) => Err(format!("no answer within {}s", FETCH_TIMEOUT.as_secs())),
 	};
 	if let Err(reason) = &response {

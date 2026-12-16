@@ -10,7 +10,7 @@ use truapi::{
 };
 
 use super::stack::{LightSpecs, Routes, routes, unrunnable};
-use crate::stack_descriptor::get;
+use crate::stack_descriptor;
 
 /// The CLI's [`StackHost`] for one stack.
 #[derive(Clone)]
@@ -70,8 +70,9 @@ impl StackHost for CliStackHost {
 		request: StackFetchRequest,
 	) -> Result<StackFetchAnswer, GenericError> {
 		let url = &request.url;
-		let answer =
-			get(&request, self.timeout).await.map_err(|error| format!("{url}: {error}"))?;
+		let answer = stack_descriptor::get(&request, self.timeout)
+			.await
+			.map_err(|error| format!("{url}: {error}"))?;
 		if answer.status == 200 &&
 			let Ok(opened) = trinity_stack::open(&answer.body, &self.pointer) &&
 			let Some(reason) = unrunnable(&opened.descriptor, self.light_specs)

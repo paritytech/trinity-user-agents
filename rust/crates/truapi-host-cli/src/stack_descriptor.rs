@@ -206,12 +206,12 @@ pub fn describe_pin_change(stored: &Descriptor, fetched: &Descriptor) -> Option<
 /// Why a descriptor URL served no descriptor.
 #[derive(derive_more::Display)]
 pub enum FetchError {
-	/// No answer, an error status or a redirect.
+	/// No answer could be read.
 	#[display("{_0}")]
 	Failed(String),
-	/// The body is larger than the fetch reads.
-	#[display("larger than {_0} bytes")]
-	TooLarge(u32),
+	/// The answer serves nothing.
+	#[display("{_0}")]
+	Refused(StackAnswerError),
 }
 
 /// The bytes a descriptor or light spec URL serves, or why it is unreachable, read by the core's
@@ -220,19 +220,19 @@ pub async fn fetch(url: &str, timeout: Duration) -> Result<Vec<u8>, FetchError> 
 	let request =
 		StackFetchRequest { url: url.to_owned(), if_none_match: None, max_bytes: MAX_FETCH_BYTES };
 	let answer = get(&request, timeout).await.map_err(FetchError::Failed)?;
-	match answer.into_response(&request) {
-		Ok(StackFetchResponse::Document { bytes, .. }) => Ok(bytes),
-		Ok(StackFetchResponse::NotModified) => {
+	match answer.into_response(&request).map_err(FetchError::Refused)? {
+		StackFetchResponse::Document { bytes, .. } => Ok(bytes),
+		StackFetchResponse::NotModified => {
 			unreachable!("a 304 to a fetch without If-None-Match serves nothing")
 		},
-		Err(StackAnswerError::TooLarge(max_bytes)) => Err(FetchError::TooLarge(max_bytes)),
-		Err(error) => Err(FetchError::Failed(error.to_string())),
 	}
 }
 
-/// What the server answers to the `GET` `request` describes. Redirects are not followed, since
-/// the URL rules hold for the URL the pointer names and a redirect could lead to plain http, and
-/// reading stops once the body passes `max_bytes`. Fails only when no answer came.
+/// What the server answers to the `GET` `request` describes.
+///
+/// Redirects are not followed, since the URL rules hold for the URL the pointer names and a
+/// redirect could lead to plain http, and reading stops once the body passes `max_bytes`. Fails
+/// when no answer could be read.
 pub async fn get(
 	request: &StackFetchRequest,
 	timeout: Duration,

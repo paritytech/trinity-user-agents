@@ -60,10 +60,12 @@ pub struct StackFetchAnswer {
 }
 
 impl StackFetchAnswer {
-	/// What this answer to `request` serves. Only a `200 OK` no longer than
-	/// `max_bytes` serves the document, and a `304 Not Modified` serves only a
-	/// request that sent an `ETag`, since it vouches for the copy that `ETag`
-	/// names.
+	/// What this answer to `request` serves.
+	///
+	/// Only a `200 OK` no longer than `max_bytes` serves the document, and a
+	/// `304 Not Modified` serves only a request that sent an `ETag`, since it
+	/// vouches for the copy that `ETag` names. Fails with the
+	/// [`StackAnswerError`] that says why any other answer serves nothing.
 	pub fn into_response(
 		self,
 		request: &StackFetchRequest,
@@ -82,6 +84,7 @@ impl StackFetchAnswer {
 }
 
 /// Why a [`StackFetchAnswer`] serves no descriptor.
+#[must_use]
 #[derive(Debug, PartialEq, Eq, derive_more::Display)]
 pub enum StackAnswerError {
 	/// A `200 OK` body longer than the request's `max_bytes`.
@@ -126,8 +129,8 @@ pub enum StackRefreshOutcome {
 	Current,
 	/// The descriptor could not be fetched. The core keeps the copy it holds.
 	Unreachable {
-		/// Why the fetch failed: the host's error, or the limit of the core's
-		/// that the answer broke.
+		/// Why the fetch failed: the host's error, or why its answer serves
+		/// no descriptor.
 		reason: String,
 	},
 	/// The published descriptor was refused. The core keeps the copy it holds.

@@ -1106,7 +1106,8 @@ fn only_a_capped_200_or_an_asked_for_304_serves_the_descriptor() {
 		location: Some("https://elsewhere.example/".to_string()),
 		..answer(302, b"")
 	};
-	let read = |answer: StackFetchAnswer, if_none_match| answer.into_response(&request(if_none_match));
+	let read =
+		|answer: StackFetchAnswer, if_none_match| answer.into_response(&request(if_none_match));
 
 	assert_eq!(
 		[

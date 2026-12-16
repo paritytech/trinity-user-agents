@@ -68,6 +68,7 @@ private extension StackCallbackAdapter {
         for try await byte in body {
             bytes.append(byte)
             if bytes.count > maxBytes {
+                body.task.cancel()
                 break
             }
         }
