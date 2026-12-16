@@ -33,15 +33,10 @@ The Remote Config API only publishes whole templates, and this template also car
 
 ## One-time setup
 
-1. In each Firebase project, for each platform it serves, create `app_update_minimum_build_<platform>` and `app_update_latest_build_<platform>` as Number parameters with default `0`, and `app_update_url_<platform>` as a String parameter with an empty default. Use the project's existing condition that matches nightly builds only, the one on the `environment` custom signal being `nightly`, which both apps send, and give `app_update_url_<platform>` its value under it. No platform condition is needed. Values under the condition that matches store builds make those builds prompt too.
-2. In Google Cloud, create a service account that holds only Firebase Remote Config Admin (`roles/cloudconfig.admin`) on each project. Grant Workload Identity User (`roles/iam.workloadIdentityUser`) on it to the GitHub pool named by the `GCP_WORKLOAD_IDENTITY_PROVIDER` secret, limited to `android-nightly.yml` and `ios-nightly.yml` on `main` in a run started by a schedule or by hand. The grant names the workflow file and the event, so an `update-prompt` job moved to another file, or started by another event, gets no credential until the grant names that too. Enable the Firebase Remote Config API.
-3. In the repository settings, add the secrets `APP_UPDATE_SERVICE_ACCOUNT` (the account's email), `ANDROID_FIREBASE_PROJECT_ID` and `IOS_FIREBASE_PROJECT_ID`, and the variables `ANDROID_NIGHTLY_UPDATE_CONDITION` and `IOS_NIGHTLY_UPDATE_CONDITION` (the name of the nightly condition in each platform's project). Until a platform has all three, its job logs a notice and publishes nothing.
+The devops team manages the service account the jobs publish with. It holds only Firebase Remote Config Admin (`roles/cloudconfig.admin`) on the project, and its Workload Identity grant trusts only `android-nightly.yml` and `ios-nightly.yml` on `main`, in a run started by a schedule or by hand. Ask them to change the grant before moving an `update-prompt` job to another file or starting it from another event, or the job gets no credential.
 
-To rehearse against the live template without publishing, `--dry-run` only asks the API to validate the result:
+To turn publishing on for a platform:
 
-```bash
-REMOTE_CONFIG_PROJECT_ID=<project> \
-REMOTE_CONFIG_ACCESS_TOKEN="$(gcloud auth print-access-token --impersonate-service-account=<account> --scopes=https://www.googleapis.com/auth/firebase.remoteconfig)" \
-APP_UPDATE_PLATFORM=<android|ios> APP_UPDATE_CONDITION='<condition>' BUILD_NUMBER=<build> \
-node scripts/publish-app-update-values.mjs --dry-run
-```
+1. Give `app_update_url_<platform>` its value under the condition that matches nightly builds only, the one on the `environment` custom signal being `nightly`. Without it the prompt shows no button.
+2. Add the repository secrets `APP_UPDATE_SERVICE_ACCOUNT` (the account's email), `ANDROID_FIREBASE_PROJECT_ID` and `IOS_FIREBASE_PROJECT_ID`.
+3. Add the platform's variable, `ANDROID_NIGHTLY_UPDATE_CONDITION` or `IOS_NIGHTLY_UPDATE_CONDITION`, set to that condition's name. Until a platform has the secrets and its variable, its job logs a notice and publishes nothing.
