@@ -3,7 +3,10 @@ package io.paritytech.polkadotapp.app.root.presentation.root
 import android.net.Uri
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import io.paritytech.polkadotapp.app.BuildConfig
 import io.paritytech.polkadotapp.app.root.domain.RootInteractor
+import io.paritytech.polkadotapp.app.root.domain.update.AppUpdatePrompt
+import io.paritytech.polkadotapp.app.root.domain.update.AppUpdatePromptService
 import io.paritytech.polkadotapp.app.root.navigation.NavigationHolder
 import io.paritytech.polkadotapp.common.data.memory.ComputationalScope
 import io.paritytech.polkadotapp.common.presentation.deeplink.DeepLinkHandler
@@ -71,6 +74,7 @@ class RootViewModel @Inject constructor(
     private val jwtAuthWarmUpService: JwtAuthWarmUpService,
     private val mediaShareHandler: MediaShareHandler,
     private val workerCrashNotifier: WorkerCrashNotifier,
+    private val appUpdatePromptService: AppUpdatePromptService,
     navigationHolder: NavigationHolder,
     appThemeSelector: AppThemeSelector,
     chatBotStateController: ChatBotStateController,
@@ -110,6 +114,9 @@ class RootViewModel @Inject constructor(
     ) { pending, onboarded, dismissed ->
         pending && onboarded && !dismissed
     }.stateInBackground(initialValue = false)
+
+    override val appUpdatePrompt = appUpdatePromptService.observe(installedBuild = BuildConfig.VERSION_CODE.toLong())
+        .stateInBackground(initialValue = AppUpdatePrompt.None)
 
     private val servicesScope = ComputationalScope(viewModelScope + coroutineDispatchers.computation)
 
@@ -171,6 +178,13 @@ class RootViewModel @Inject constructor(
 
     override fun dismissPaymentsSetupNotice() {
         paymentsSetupNoticeDismissed.value = true
+    }
+
+    override fun onAppUpdateLaterClick() {
+        val prompt = appUpdatePrompt.value
+        if (prompt is AppUpdatePrompt.Recommended) {
+            appUpdatePromptService.dismissRecommended(prompt.latestBuild)
+        }
     }
 
     private suspend fun checkDevReset() {

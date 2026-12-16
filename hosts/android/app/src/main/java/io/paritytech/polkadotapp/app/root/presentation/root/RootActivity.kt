@@ -40,14 +40,17 @@ import androidx.navigation.fragment.NavHostFragment
 import dagger.hilt.android.AndroidEntryPoint
 import io.paritytech.polkadotapp.app.BuildConfig
 import io.paritytech.polkadotapp.app.R
+import io.paritytech.polkadotapp.app.root.domain.update.AppUpdatePrompt
 import io.paritytech.polkadotapp.app.root.navigation.NavigationHolder
 import io.paritytech.polkadotapp.app.root.presentation.debug.reportIssue.DebugScreenshotObserver
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.DevResetOverlay
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.IdBar
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.PaymentsSetupNotice
+import io.paritytech.polkadotapp.app.root.presentation.root.compose.RecommendedUpdateOverlay
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.RootNavBarHost
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.StatusBarRow
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.chatoverlay.ChatExtensionOverlayHost
+import io.paritytech.polkadotapp.app.root.presentation.update.AppUpdateRequiredActivity
 import io.paritytech.polkadotapp.common.presentation.deeplink.DeeplinkProcessingOutcome
 import io.paritytech.polkadotapp.common.presentation.formatters.time.LocalTimeFormatter
 import io.paritytech.polkadotapp.common.presentation.formatters.time.TimeFormatter
@@ -61,6 +64,7 @@ import io.paritytech.polkadotapp.common.presentation.screens.ObserveViewModelEve
 import io.paritytech.polkadotapp.common.presentation.statusBar.StatusBarScrollHolder
 import io.paritytech.polkadotapp.common.presentation.statusBar.StatusBarTitleHolder
 import io.paritytech.polkadotapp.common.utils.FeatureOption
+import io.paritytech.polkadotapp.common.utils.browseUrl
 import io.paritytech.polkadotapp.common.utils.isEnabled
 import io.paritytech.polkadotapp.common.utils.observe
 import io.paritytech.polkadotapp.common.utils.observeWhenCreated
@@ -162,6 +166,7 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
         setupChatExtensionOverlay()
         setupPaymentsSetupNotice()
         setupChainHealthBar()
+        setupAppUpdatePrompts()
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
@@ -242,6 +247,28 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
                     isVisible = showPrompt,
                     onStartOverClick = viewModel::onDevResetStartOverClick,
                     onDismissClick = viewModel::onDevResetDismissClick,
+                )
+            }
+        }
+        addContentView(composeView, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    }
+
+    private fun setupAppUpdatePrompts() {
+        viewModel.appUpdatePrompt.observe { prompt ->
+            if (prompt is AppUpdatePrompt.Required) {
+                startActivity(AppUpdateRequiredActivity.newIntent(this))
+            }
+        }
+
+        val composeView = ComposeView(this).apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                val recommended = viewModel.appUpdatePrompt.collectAsStateWithLifecycle().value as? AppUpdatePrompt.Recommended
+                RecommendedUpdateOverlay(
+                    isVisible = recommended != null,
+                    updateUrl = recommended?.updateUrl,
+                    onUpdateClick = { url -> browseUrl(url) },
+                    onLaterClick = viewModel::onAppUpdateLaterClick,
                 )
             }
         }
