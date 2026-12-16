@@ -216,6 +216,7 @@ private extension SPASimplifiedViewController {
     }
 
     func setupFullScreenLayout() {
+        additionalSafeAreaInsets.top = ChainConnectionStatusBarView.preferredHeight
         addChild(chainStatusHost)
         chainStatusHost.view.backgroundColor = .clear
         rootView.setupFullScreenLayout(chainStatusView: chainStatusHost.view)

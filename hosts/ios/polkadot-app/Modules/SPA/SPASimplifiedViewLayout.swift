@@ -12,7 +12,7 @@ final class SPASimplifiedViewLayout: UIView {
     let activityIndicatorView = PolkadotLogoLoadingView()
 
     let statusBarTitleButton = StatusBarTitleButton()
-    private let statusStrip = UIView()
+    private let statusStrip = StatusStripContainerView()
     private let chainStatusAnchorGuide = UILayoutGuide()
     private var chainStatusAnchorWidth: Constraint?
     private var isPageBelowTopBars = false
@@ -97,52 +97,46 @@ final class SPASimplifiedViewLayout: UIView {
         setNeedsLayout()
     }
 
-    /// The strip floats over the top of the edge-to-edge web view, whose content is inset below it.
+    /// The strip floats over the top of the edge-to-edge web view. The controller adds the strip to the safe area,
+    /// which the page reads as `env(safe-area-inset-top)`.
     func setupFullScreenLayout(chainStatusView: UIView) {
         addSubview(webView)
         webView.snp.makeConstraints { make in
             make.edges.equalToSuperview()
         }
-        webView.scrollView.contentInsetAdjustmentBehavior = .automatic
-        webView.scrollView.contentInset.top = ChainConnectionStatusBarView.preferredHeight
-        webView.scrollView.verticalScrollIndicatorInsets.top = ChainConnectionStatusBarView.preferredHeight
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
 
         addSubview(statusStrip)
         statusStrip.snp.makeConstraints { make in
-            make.top.equalTo(safeAreaLayoutGuide.snp.top)
-            make.leading.trailing.equalToSuperview()
-            make.height.equalTo(ChainConnectionStatusBarView.preferredHeight)
+            make.leading.trailing.top.equalToSuperview()
+            make.bottom.equalTo(safeAreaLayoutGuide.snp.top)
         }
 
         statusStrip.addSubview(chainStatusView)
         chainStatusView.snp.makeConstraints { make in
-            make.edges.equalToSuperview()
+            make.leading.trailing.bottom.equalToSuperview()
         }
 
         statusStrip.addLayoutGuide(chainStatusAnchorGuide)
         chainStatusAnchorGuide.snp.makeConstraints { make in
             make.trailing.equalToSuperview().offset(-ChainConnectionStatusBarView.horizontalPadding)
-            make.top.bottom.equalToSuperview()
+            make.top.bottom.equalTo(chainStatusView)
             chainStatusAnchorWidth = make.width.equalTo(1).constraint
         }
 
         statusStrip.addSubview(statusBarTitleButton)
         statusBarTitleButton.snp.makeConstraints { make in
             make.leading.equalToSuperview().offset(ChainConnectionStatusBarView.horizontalPadding)
-            make.centerY.equalToSuperview()
+            make.centerY.equalTo(chainStatusView.snp.bottom).offset(
+                -(ChainConnectionStatusBarView.bottomPadding + ChainConnectionStatusBarView.preferredHeight / 2)
+            )
             make.height.equalTo(ChainConnectionStatusBarView.preferredHeight)
             make.trailing.lessThanOrEqualTo(chainStatusAnchorGuide.snp.leading).offset(-DSSpacings.small)
         }
 
         setupActivityIndicatorLayout()
         setupLoadProgressLayout(top: statusStrip.snp.bottom)
-
-        if #available(iOS 26.0, *) {
-            let interaction = UIScrollEdgeElementContainerInteraction()
-            interaction.edge = .top
-            interaction.scrollView = webView.scrollView
-            statusStrip.addInteraction(interaction)
-        }
+        statusStrip.bindScrollEdge(to: webView.scrollView)
     }
 
     /// A call places its pictures in page coordinates, which match the web view only while its content has no inset,

@@ -40,5 +40,6 @@ pub use model::{
 };
 pub use oracle::{CompletionOracle, DurableRegistry, PassScope, Unobservable};
 pub use policy::{
-	PendingSubmissionWaitTag, PolicyError, Preparation, SubmissionPolicy, WaitCondition,
+	GiveUpReason, PendingSubmissionWaitTag, PolicyError, Preparation, SubmissionPolicy,
+	WaitCondition,
 };
