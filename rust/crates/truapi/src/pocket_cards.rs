@@ -39,7 +39,7 @@ use crate::{
 };
 
 /// A card the host pins: listed first, and removable by nobody.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PinnedPocketCard {
 	/// Product that backs the card.
 	pub product_id: ProductId,

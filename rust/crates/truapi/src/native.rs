@@ -25,9 +25,11 @@ mod executor;
 mod funding;
 mod funding_feed;
 mod funding_page;
+mod host_placed_chat;
 mod materials;
 mod platform;
 mod pocket;
+mod privileged_product;
 mod product_archive;
 mod product_source;
 mod public_profile;
@@ -43,7 +45,7 @@ pub use crate::{
 		dotns::{NavigateDecision, PocketDeeplinkAction, ProductLink},
 		scanner::{ScanFilter, ScanVerdict},
 	},
-	pocket_cards::{PocketAddError, PocketCardRemoval, PocketEntry},
+	pocket_cards::{PinnedPocketCard, PocketAddError, PocketCardRemoval, PocketEntry},
 };
 pub use callbacks::{
 	HostCallbacks, NativeBalanceCallbacks, NativeChatCallbacks, NativeContactsCallbacks,
@@ -62,8 +64,12 @@ pub use funding_page::{
 	funding_page_allows_media, funding_page_allows_navigation, funding_page_matches_return,
 	funding_page_origin,
 };
+#[allow(deprecated)]
+pub use host_placed_chat::{HostPlacedChat, host_placed_chats};
 pub use materials::{NativeMaterialsObserver, NativeMaterialsResolution};
 pub use pocket::NativePocketObserver;
+#[allow(deprecated)]
+pub use privileged_product::{pinned_pocket_cards, privileged_product_id, privileged_product_label};
 pub use product_archive::{ArchiveFile, archive_files};
 pub use product_source::{ProductSource, product_source};
 pub use public_profile::NativePublicProfileObserver;
@@ -82,7 +88,7 @@ use serde::Deserialize;
 use truapi::latest;
 
 use crate::{
-	PairingProposal, PrivilegedProduct, PrivilegedProductEntry, ProductId, ProductIdError,
+	PairingProposal, PrivilegedProductEntry, ProductId, ProductIdError,
 	host_logic::dotns,
 	platform::UserConfirmationReview,
 	stack::{BuildConfig, Stack},
@@ -139,6 +145,23 @@ impl Stack {
 	pub fn has_trusted_remote_permissions(&self, product_id: ProductId) -> bool {
 		self.trusts(&product_id)
 	}
+
+	/// Every privileged product on this stack, with what a host uses it for:
+	/// the chat it places, the Pocket card it pins and the Collectibles slot it
+	/// fills.
+	pub fn privileged_products(&self) -> Vec<PrivilegedProductEntry> {
+		PrivilegedProductEntry::all(self.tld())
+			.expect("reserved labels under a validated stack TLD form valid product ids; qed")
+	}
+
+	/// The personhood product's id on this stack: `peopl.dot` on Polkadot.
+	///
+	/// Its ring-VRF domain holds the person keys and its account 0 is the
+	/// RFC-0028 identity account, so a host that derives either itself derives
+	/// under this id.
+	pub fn personhood_product_id(&self) -> ProductId {
+		crate::host_logic::product_account::personhood_product_id(self.tld())
+	}
 }
 
 /// The canonical app scheme used for deeplinks and native handoffs.
@@ -191,29 +214,6 @@ pub fn product_id_from_name(
 	ProductId::from_name(&name, &network_suffix)
 }
 
-/// Every privileged product on the network with `network_suffix`, with what
-/// a host uses it for: the chat it places, the Pocket card it pins and the
-/// Collectibles slot it fills.
-///
-/// Fails when `network_suffix` is not a dotNS TLD.
-#[uniffi::export]
-pub fn privileged_products(
-	network_suffix: String,
-) -> Result<Vec<PrivilegedProductEntry>, ProductIdError> {
-	PrivilegedProductEntry::all(&network_suffix)
-}
-
-/// The personhood product's id on the network with `network_suffix`:
-/// `peopl.dot` on Polkadot.
-///
-/// Its ring-VRF domain holds the person keys and its account 0 is the
-/// RFC-0028 identity account, so a host that derives either itself derives
-/// under this id. Fails when `network_suffix` is not a dotNS TLD.
-#[uniffi::export]
-pub fn personhood_product_id(network_suffix: String) -> Result<ProductId, ProductIdError> {
-	PrivilegedProduct::Personhood.product_id(&network_suffix)
-}
-
 /// The complete dotNS name above the network suffix, including nested labels.
 #[uniffi::export]
 pub fn product_id_name(product_id: ProductId) -> Option<String> {
@@ -224,6 +224,14 @@ pub fn product_id_name(product_id: ProductId) -> Option<String> {
 #[uniffi::export]
 pub fn product_id_matches_network(product_id: ProductId, network_suffix: String) -> bool {
 	product_id.matches_network(&network_suffix)
+}
+
+/// Whether `product_id` is the game product, Jollity, on any network.
+///
+/// `app.dim2.dot` is not.
+#[uniffi::export]
+pub fn product_id_is_game(product_id: ProductId) -> bool {
+	product_id.is_game_product()
 }
 
 /// Name an executable under its product's full dotNS namespace.
