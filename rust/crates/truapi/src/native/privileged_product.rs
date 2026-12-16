@@ -1,4 +1,4 @@
-//! Deprecated privileged product lookups. `privileged_products` replaces them.
+//! Deprecated privileged product lookups. `Stack::privileged_products` replaces them.
 
 #![allow(deprecated)]
 
@@ -12,7 +12,7 @@ use crate::{
 ///
 /// Fails when `network_suffix` is not a dotNS TLD.
 #[deprecated(
-	note = "read the product from `privileged_products` by its usage, name the personhood product with `personhood_product_id`, or tell the game product with `product_id_is_game`"
+	note = "read the product from `Stack::privileged_products` by its usage, name the personhood product with `Stack::personhood_product_id`, or tell the game product with `product_id_is_game`"
 )]
 #[uniffi::export]
 pub fn privileged_product_id(
@@ -23,7 +23,7 @@ pub fn privileged_product_id(
 }
 
 /// The dotNS label reserved for `product` on every network, without a TLD.
-#[deprecated(note = "read the product id from `privileged_products`")]
+#[deprecated(note = "read the product id from `Stack::privileged_products`")]
 #[uniffi::export]
 pub fn privileged_product_label(product: PrivilegedProduct) -> String {
 	product.label().to_owned()
@@ -34,7 +34,7 @@ pub fn privileged_product_label(product: PrivilegedProduct) -> String {
 /// a pinned card before the runtime lists it.
 ///
 /// Fails when `network_suffix` is not a dotNS TLD.
-#[deprecated(note = "read the `Pocket` usages of `privileged_products`")]
+#[deprecated(note = "read the `Pocket` usages of `Stack::privileged_products`")]
 #[uniffi::export]
 pub fn pinned_pocket_cards(network_suffix: String) -> Result<Vec<PinnedPocketCard>, ProductIdError> {
 	PinnedPocketCard::privileged(&network_suffix)
