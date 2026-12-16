@@ -1,6 +1,5 @@
 import Foundation
 import FoundationExt
-import IssueMonitoring
 import Products
 import TrUAPIHost
 
@@ -30,8 +29,6 @@ protocol ProductPresenceRegistering: AnyObject {
 
 @MainActor
 final class ProductUpdateCoordinator {
-    private static let privilegedProductsKey = "privilegedProducts"
-
     private struct Presence {
         let productId: ProductId
         let contentId: ProductId
@@ -44,7 +41,6 @@ final class ProductUpdateCoordinator {
     private let noticePresenter: ProductUpdateNoticePresenting
     private let activity: ApplicationActivityProviding
     private let privilegedProducts: PrivilegedProductsProviding
-    private let privilegedProductsDiagnostic: IssueDiagnostic
     private let logger: LoggerProtocol
 
     private var presences: [UUID: Presence] = [:]
@@ -60,15 +56,13 @@ final class ProductUpdateCoordinator {
         noticePresenter: ProductUpdateNoticePresenting,
         activity: ApplicationActivityProviding,
         privilegedProducts: PrivilegedProductsProviding,
-        logger: LoggerProtocol,
-        privilegedProductsDiagnostic: IssueDiagnostic = NoopIssueDiagnostic()
+        logger: LoggerProtocol
     ) {
         self.contentLoader = contentLoader
         self.workerReloader = workerReloader
         self.noticePresenter = noticePresenter
         self.activity = activity
         self.privilegedProducts = privilegedProducts
-        self.privilegedProductsDiagnostic = privilegedProductsDiagnostic
         self.logger = logger
     }
 
@@ -251,7 +245,7 @@ private extension ProductUpdateCoordinator {
     }
 
     func refreshProducts() async {
-        let privileged = await readPrivilegedTargets()
+        let privileged = privilegedProducts.refreshTargets()
         let presented = Set(presences.values.map(\.productId))
 
         for target in privileged {
@@ -261,21 +255,5 @@ private extension ProductUpdateCoordinator {
         }
 
         presented.subtracting(privileged.map(\.productId)).forEach(requestRefresh(of:))
-    }
-
-    /// Without the list no privileged product is downloaded ahead of its first open, and nothing
-    /// else shows that it was skipped.
-    func readPrivilegedTargets() async -> [PrivilegedProducts.RefreshTarget] {
-        do {
-            let targets = try await privilegedProducts.refreshTargets()
-            privilegedProductsDiagnostic.recordRecovery(for: Self.privilegedProductsKey)
-
-            return targets
-        } catch {
-            logger.error("Privileged products are unavailable for refresh: \(error)")
-            privilegedProductsDiagnostic.recordFailure(for: Self.privilegedProductsKey, error: error, counters: [:])
-
-            return []
-        }
     }
 }

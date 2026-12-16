@@ -27,7 +27,7 @@ enum WalletMainViewFactory {
 
         let interactor = WalletMainInteractor(
             pocket: .current,
-            tldProvider: DotNsTldProviderFacade.shared,
+            stack: TrUAPIBundledStack.opened,
             hostProvider: context.flowState.hostProvider,
             remoteConfig: FirebaseFacade.shared
         )

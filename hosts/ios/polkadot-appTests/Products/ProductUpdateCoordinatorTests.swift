@@ -2,6 +2,7 @@ import enum TrUAPIHost.ExecutableKind
 import struct TrUAPIHost.ProductId
 import Foundation
 import FoundationExt
+import os
 import Products
 import Testing
 @testable import polkadot_app
@@ -18,7 +19,6 @@ struct ProductUpdateCoordinatorTests {
     private let workerReloader = StubProductWorkerReloader()
     private let notice = StubProductUpdateNoticePresenter()
     private let privileged = StubPrivilegedProducts()
-    private let privilegedDiagnostic = RecordingIssueDiagnostic()
     private let activity = ApplicationActivityStub(isInBackground: true)
     private let coordinator: ProductUpdateCoordinator
     private let first = StubSPAProductReloader()
@@ -31,8 +31,7 @@ struct ProductUpdateCoordinatorTests {
             noticePresenter: notice,
             activity: activity,
             privilegedProducts: privileged,
-            logger: Logger.shared,
-            privilegedProductsDiagnostic: privilegedDiagnostic
+            logger: Logger.shared
         )
     }
 
@@ -219,20 +218,6 @@ struct ProductUpdateCoordinatorTests {
 
         #expect(privileged.readCount == 1)
     }
-
-    /// An unreadable list skips every privileged download with nothing on screen to show it, so it
-    /// is reported, and an open product is still refreshed.
-    @Test func unreadablePrivilegedProductsAreReportedAndOpenProductsStillRefresh() async {
-        privileged.failure = URLError(.notConnectedToInternet)
-        register(first)
-        coordinator.start()
-
-        activity.enterForeground()
-        await loader.waitForRefreshes(1)
-
-        #expect(loader.refreshedIds == [Self.productId])
-        #expect(privilegedDiagnostic.failureCount == 1)
-    }
 }
 
 private extension ProductUpdateCoordinatorTests {
@@ -262,19 +247,25 @@ private extension ProductUpdateCoordinatorTests {
     }
 }
 
-@MainActor
 private final class StubPrivilegedProducts: PrivilegedProductsProviding {
-    var targets: [PrivilegedProducts.RefreshTarget] = []
-    var failure: Error?
-    private(set) var readCount = 0
+    private struct State {
+        var targets: [PrivilegedProducts.RefreshTarget] = []
+        var readCount = 0
+    }
 
-    func refreshTargets() async throws -> [PrivilegedProducts.RefreshTarget] {
-        readCount += 1
+    private let state = OSAllocatedUnfairLock(initialState: State())
 
-        if let failure {
-            throw failure
+    var targets: [PrivilegedProducts.RefreshTarget] {
+        get { state.withLock { $0.targets } }
+        set { state.withLock { $0.targets = newValue } }
+    }
+
+    var readCount: Int { state.withLock { $0.readCount } }
+
+    func refreshTargets() -> [PrivilegedProducts.RefreshTarget] {
+        state.withLock { state in
+            state.readCount += 1
+            return state.targets
         }
-
-        return targets
     }
 }

@@ -117,7 +117,6 @@ flowchart TD
   restarts is dropped.
 - Chat cards redraw after a restart only through the render retry. A cell gives up after three
   renders that draw nothing.
-- The privileged refresh needs the network TLD. When it cannot be read, as offline on a first run,
-  the refresh is skipped and reported as the `productUpdate` / `privilegedProductsUnavailable`
-  issue, once until a later read succeeds. The next return to the foreground tries again.
+- The privileged refresh reads its list from the bundled stack. A build whose stack does not open
+  refreshes no privileged product ahead of its first open.
 - Uninstalled products keep their manifest and pointers.

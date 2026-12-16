@@ -1,6 +1,5 @@
 import Foundation
 import FoundationExt
-import IssueMonitoring
 import Products
 
 extension ServiceCoordinator {
@@ -20,13 +19,8 @@ extension ServiceCoordinator {
                 workerReloader: workerReloader,
                 noticePresenter: ProductUpdateNoticePresenter(application: .shared, iconFactory: iconFactory),
                 activity: ApplicationActivity(),
-                privilegedProducts: PrivilegedProductsProvider(tldProvider: DotNsTldProviderFacade.shared),
-                logger: logger,
-                privilegedProductsDiagnostic: ThresholdIssueDiagnostic(
-                    flow: "productUpdate",
-                    kind: "privilegedProductsUnavailable",
-                    reporter: IssueReportingFacade.shared
-                )
+                privilegedProducts: PrivilegedProductsProvider(stack: TrUAPIBundledStack.opened),
+                logger: logger
             )
 
             RootDependencyLocator.setDependency(coordinator as ProductPresenceRegistering)

@@ -21,8 +21,8 @@ enum PrivilegedProducts {
         let kinds: Set<ExecutableKind>
     }
 
-    static func chats(tld: String) throws -> [HostPlacedChat] {
-        try privilegedProducts(networkSuffix: tld).flatMap { entry in
+    static func chats(stack: Stack?) -> [HostPlacedChat] {
+        entries(stack).flatMap { entry in
             entry.usages.compactMap { usage -> HostPlacedChat? in
                 guard case let .chat(chat) = usage else { return nil }
 
@@ -31,8 +31,8 @@ enum PrivilegedProducts {
         }
     }
 
-    static func pinnedCards(tld: String) throws -> [PinnedPocketCard] {
-        try privilegedProducts(networkSuffix: tld).flatMap { entry in
+    static func pinnedCards(stack: Stack?) -> [PinnedPocketCard] {
+        entries(stack).flatMap { entry in
             entry.usages.compactMap { usage -> PinnedPocketCard? in
                 guard case let .pocket(card) = usage else { return nil }
 
@@ -41,12 +41,12 @@ enum PrivilegedProducts {
         }
     }
 
-    static func collectibles(tld: String) throws -> ProductId? {
-        try privilegedProducts(networkSuffix: tld).first { $0.usages.contains(.collectibles) }?.productId
+    static func collectibles(stack: Stack?) -> ProductId? {
+        entries(stack).first { $0.usages.contains(.collectibles) }?.productId
     }
 
-    static func refreshTargets(tld: String) throws -> [RefreshTarget] {
-        try privilegedProducts(networkSuffix: tld).map { entry in
+    static func refreshTargets(stack: Stack?) -> [RefreshTarget] {
+        entries(stack).map { entry in
             RefreshTarget(productId: entry.productId, kinds: executableKinds(for: entry.usages))
         }
     }
@@ -67,18 +67,24 @@ enum PrivilegedProducts {
     }
 }
 
+private extension PrivilegedProducts {
+    static func entries(_ stack: Stack?) -> [PrivilegedProductEntry] {
+        stack?.privilegedProducts() ?? []
+    }
+}
+
 protocol PrivilegedProductsProviding: Sendable {
-    func refreshTargets() async throws -> [PrivilegedProducts.RefreshTarget]
+    func refreshTargets() -> [PrivilegedProducts.RefreshTarget]
 }
 
 final class PrivilegedProductsProvider: PrivilegedProductsProviding {
-    private let tldProvider: DotNsTldProviding
+    private let stack: Stack?
 
-    init(tldProvider: DotNsTldProviding) {
-        self.tldProvider = tldProvider
+    init(stack: Stack?) {
+        self.stack = stack
     }
 
-    func refreshTargets() async throws -> [PrivilegedProducts.RefreshTarget] {
-        try await PrivilegedProducts.refreshTargets(tld: tldProvider.currentTldElseResolve())
+    func refreshTargets() -> [PrivilegedProducts.RefreshTarget] {
+        PrivilegedProducts.refreshTargets(stack: stack)
     }
 }
