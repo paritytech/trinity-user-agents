@@ -29,8 +29,8 @@ public extension BundledStack {
     }
 }
 
-/// Fetches with URLSession and reads People through the host's
-/// ``DubCheckHostBridge``.
+/// Sends the core's requests with URLSession and reads People through the
+/// host's ``DubCheckHostBridge``.
 final class DubCheckCallbackAdapter: NativeDubCheckCallbacks, Sendable {
     private let people: DubCheckHostBridge
     private let client = StackHTTPClient()
@@ -39,7 +39,7 @@ final class DubCheckCallbackAdapter: NativeDubCheckCallbacks, Sendable {
         self.people = people
     }
 
-    func fetchStackDescriptor(request: StackFetchRequest) async throws -> StackFetchResponse {
+    func fetchStackDescriptor(request: StackFetchRequest) async throws -> StackFetchAnswer {
         try await client.fetch(request)
     }
 
