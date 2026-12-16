@@ -694,7 +694,7 @@ async fn register_statement_account(
 			},
 		};
 
-		let context = slot::derive_slot_context(params.network_suffix, params.period, seq);
+		let context = slot::derive_slot_context(params.network_suffix, params.period, seq)?;
 		let alias =
 			slot::slot_alias(signer, collection, params.network_suffix, params.period, seq)?;
 		let proof = RingProof { signer, ring: params.ring, context, revision };
@@ -1090,7 +1090,7 @@ pub async fn claim_long_term_storage(
 		)
 		.await?;
 
-		let context = slot::derive_long_term_storage_context(network_suffix, period, counter);
+		let context = slot::derive_long_term_storage_context(network_suffix, period, counter)?;
 		let proof = RingProof { signer, ring, context, revision };
 		let call = extrinsic::ClaimLongTermStorageCallArgs { period, counter, account_id: *target };
 		let authorizer = AsResourcesExtension::long_term_storage(proof);

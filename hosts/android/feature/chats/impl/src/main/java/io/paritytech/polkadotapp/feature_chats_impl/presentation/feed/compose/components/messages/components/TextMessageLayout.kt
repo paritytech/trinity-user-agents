@@ -1,6 +1,8 @@
 package io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.compose.components.messages.components
 
-import android.util.Patterns
+import android.text.SpannableString
+import android.text.style.URLSpan
+import android.text.util.Linkify
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,6 +29,8 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.text.util.LinkifyCompat
+import io.paritytech.polkadotapp.common.utils.SYSTEM_EMAIL_ACTION_PREFIX
 import io.paritytech.polkadotapp.design.components.text.NovaText
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageOrigin
@@ -199,20 +203,23 @@ private fun rememberTextWithLinks(
     direction: ChatMessageUiModel.Direction
 ): AnnotatedString {
     return remember(text, direction) {
+        val spannable = SpannableString(text)
+        LinkifyCompat.addLinks(spannable, Linkify.WEB_URLS or Linkify.EMAIL_ADDRESSES)
+
         buildAnnotatedString {
             append(text)
 
-            val matcher = Patterns.WEB_URL.matcher(text)
-
-            while (matcher.find()) {
-                val start = matcher.start()
-                val end = matcher.end()
-                val url = matcher.group()
-                val normalizedUrl = normalize(url)
+            spannable.getSpans(0, spannable.length, URLSpan::class.java).forEach { span ->
+                val start = spannable.getSpanStart(span)
+                val end = spannable.getSpanEnd(span)
 
                 addLink(
                     url = LinkAnnotation.Url(
-                        url = normalizedUrl,
+                        url = if (span.url.startsWith(SYSTEM_EMAIL_ACTION_PREFIX)) {
+                            span.url
+                        } else {
+                            normalize(text.substring(start, end))
+                        },
                         styles = TextLinkStyles(
                             style = SpanStyle(
                                 textDecoration = TextDecoration.Underline

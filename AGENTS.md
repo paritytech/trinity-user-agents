@@ -11,7 +11,8 @@ rust/crates/
                          feature); ships as WASM (browser/node); its `platform` module
                          holds the host syscall traits (storage, navigation, consent, ...),
                          its `privileged_product` module names the products every host trusts
-                         (Humanity, Jollity, Collectibles),
+                         (Humanity, Jollity, Collectibles) and what a host uses each for
+                         (placed chat, pinned Pocket card, Collectibles slot),
                          its `stack` module resolves the Trinity stack the host runs, the
                          core's only chain configuration, from the descriptor its build
                          bundles or from one it imports by link, and reads the host build
@@ -38,6 +39,10 @@ rust/crates/
                          `pgas_claims` module claims PGAS as deferred durable transactions
                          for NFT transfers to depend on, at most one active claim per
                          destination, each built from the signed-in session;
+                         its `product_transactions` module keeps the durable transactions
+                         products hand over through `Signing`, on Asset Hub and People,
+                         signed and retried with a product account's key, or tracked as signed,
+                         under each product's group and key;
                          its `public_profile` domain resolves and caches
                          profile records, and its `image_loader` reads the images they name
                          from Bulletin by CID and checks them; its `materials` module keeps

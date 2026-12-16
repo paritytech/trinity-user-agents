@@ -16,7 +16,6 @@ import io.paritytech.polkadotapp.feature_transactions.api.data.origins.LitePeopl
 import io.paritytech.polkadotapp.feature_transactions.api.data.origins.SignedOrigins
 import io.paritytech.polkadotapp.feature_transactions.api.data.origins.TestnetTransactionOrigins
 import io.paritytech.polkadotapp.feature_transactions.api.data.retry.ResubmitWhenValidFactory
-import io.paritytech.polkadotapp.feature_transactions.api.data.tracked.TrackedExtrinsicService
 import io.paritytech.polkadotapp.feature_transactions.api.data.validation.ExtrinsicValidator
 import io.paritytech.polkadotapp.feature_transactions.api.di.ExtrinsicSerializer
 import io.paritytech.polkadotapp.feature_transactions_impl.data.DefaultExtrinsicVersionProvider
@@ -32,7 +31,6 @@ import io.paritytech.polkadotapp.feature_transactions_impl.data.origins.RealSign
 import io.paritytech.polkadotapp.feature_transactions_impl.data.origins.RealTestnetTransactionOrigins
 import io.paritytech.polkadotapp.feature_transactions_impl.data.retry.RealResubmitWhenValidFactory
 import io.paritytech.polkadotapp.feature_transactions_impl.data.signer.RealSignerProvider
-import io.paritytech.polkadotapp.feature_transactions_impl.data.tracked.RealTrackedExtrinsicService
 import io.paritytech.polkadotapp.feature_transactions_impl.data.validation.RealExtrinsicValidator
 import javax.inject.Singleton
 
@@ -50,10 +48,6 @@ internal interface TransactionsFeatureApiModule {
 
     @Binds
     fun bindResubmitWhenValidFactory(impl: RealResubmitWhenValidFactory): ResubmitWhenValidFactory
-
-    @Binds
-    @Singleton
-    fun bindTrackedExtrinsicService(impl: RealTrackedExtrinsicService): TrackedExtrinsicService
 
     @Binds
     fun bindSignerProvider(impl: RealSignerProvider): SignerProvider

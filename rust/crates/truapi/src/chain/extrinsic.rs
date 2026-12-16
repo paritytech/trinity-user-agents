@@ -8,6 +8,8 @@
 //! build; submitting the result is the caller's job.
 
 mod builder;
+mod call;
+mod decode;
 mod decoded_call;
 mod error;
 mod extension;
@@ -22,6 +24,8 @@ mod well_known;
 mod tests;
 
 pub use builder::{DEFAULT_MORTALITY_PERIOD, ExtrinsicBuilder};
+pub use call::PreencodedCallArgs;
+pub use decode::IntoMortalError;
 pub use decoded_call::{CallDecodeError, DecodedCall};
 pub use error::{ExtrinsicBuildError, ExtrinsicVersionError, UnfitVersion};
 pub use extension::{ExtensionError, InheritedImplication, TransactionExtension};
