@@ -1,16 +1,18 @@
 use super::*;
 use crate::{
+	host_internal::sso_messages::{RemoteMessageData, v1},
 	host_logic::{
 		media_protocol::{ACCOUNT_SIGNING_CONTEXT, UnsignedAdvertisement},
 		session::SessionState,
+		statement_store::SUBMIT_STATEMENT_METHOD,
 	},
 	runtime::{
 		HostRole, authority, pairing_host::PairingHost,
-		statement_allowance::statement_allowance_key,
+		statement_allowance::statement_allowance_key, tests::withdrawn_requests,
 	},
 	test_support::{
 		StubPlatform, new_statements_frame, runtime_config, sso_session_info,
-		subscribe_ack_frame, wait_until,
+		submitted_remote_message, subscribe_ack_frame, wait_until,
 	},
 	Spawner,
 };
@@ -162,7 +164,7 @@ fn a_full_page_never_overflows_the_endpoint() {
 }
 
 #[test]
-fn an_advertisement_lookup_runs_on_its_own_connection() {
+fn a_gossip_only_host_can_route_just_the_advertisement_snapshot() {
 	let (config, _) = runtime_config("vox.dot");
 	let now = current_unix_secs();
 	let (_, local) = endpoint(1, now);
@@ -196,10 +198,13 @@ fn an_advertisement_lookup_runs_on_its_own_connection() {
 				return Vec::new();
 			}
 			let request: Value = serde_json::from_str(request).unwrap();
-			vec![
-				subscribe_ack_frame(request["id"].as_str().unwrap(), "lookup"),
-				new_statements_frame("lookup", vec![statement.clone()]),
-			]
+			let id = request["id"].as_str().unwrap();
+			let snapshot = if id.starts_with("truapi:media-advertisement-lookup:") {
+				vec![statement.clone()]
+			} else {
+				Vec::new()
+			};
+			vec![subscribe_ack_frame(id, "lookup"), new_statements_frame("lookup", snapshot)]
 		})),
 		..StubPlatform::default()
 	};
@@ -245,8 +250,8 @@ fn an_advertisement_lookup_runs_on_its_own_connection() {
 	assert_eq!(
 		lookups,
 		[
-			("statement_subscribeStatement".to_owned(), "truapi:1".to_owned()),
-			("statement_unsubscribeStatement".to_owned(), "truapi:2".to_owned()),
+			("statement_subscribeStatement".to_owned(), "truapi:media-advertisement-lookup:1".to_owned()),
+			("statement_unsubscribeStatement".to_owned(), "truapi:media-advertisement-lookup:2".to_owned()),
 		]
 	);
 }
@@ -278,6 +283,7 @@ struct WalletAccounts {
 	product_key: StatementStoreAllowanceKey,
 	wallet: Wallet,
 	registrations: Arc<Mutex<u32>>,
+	kept_key: AtomicBool,
 	withdrawn: Arc<AtomicBool>,
 	certifier: Certifier,
 }
@@ -388,6 +394,7 @@ impl MediaAccounts for WalletAccounts {
 				if !served.swap(true, Ordering::SeqCst) => {},
 			(OnExistingAllowancePolicy::Increase, _) => self.register(cx)?,
 		}
+		self.kept_key.store(true, Ordering::SeqCst);
 		Ok(self.product_key.clone())
 	}
 
@@ -396,7 +403,10 @@ impl MediaAccounts for WalletAccounts {
 		_: &AuthoritySession,
 		_: &ProductContext,
 	) -> Result<Option<StatementStoreAllowanceKey>, AuthorityError> {
-		Ok((*self.registrations.lock().unwrap() > 0).then(|| self.product_key.clone()))
+		if *self.registrations.lock().unwrap() > 0 {
+			self.kept_key.store(true, Ordering::SeqCst);
+		}
+		Ok(self.kept_key.load(Ordering::SeqCst).then(|| self.product_key.clone()))
 	}
 }
 
@@ -431,7 +441,7 @@ impl Endpoint {
 		let registrations = Arc::new(Mutex::new(0));
 		let withdrawn = Arc::new(AtomicBool::new(false));
 		let (identity_key, product_key) = (allowance_key(seed + 50), allowance_key(seed + 100));
-		let identity_slots = if matches!(wallet, Wallet::SignsPackets) { 50 } else { 1 };
+		let identity_slots = if matches!(wallet, Wallet::SignsPackets) { 50 } else { 2 };
 		let platform = StubPlatform {
 			rpc_responder: Some(Arc::new(answer_rpc(
 				store.clone(),
@@ -460,6 +470,7 @@ impl Endpoint {
 			product_key: product_key.clone(),
 			wallet,
 			registrations: registrations.clone(),
+			kept_key: AtomicBool::new(false),
 			withdrawn: withdrawn.clone(),
 			certifier: certifier.clone(),
 		});
@@ -474,7 +485,7 @@ impl Endpoint {
 		);
 		let connection = inner.connect().await.unwrap();
 		let statement = inner.sign_advertisement(&advertisement).unwrap();
-		inner.submit(&connection, &statement).await.unwrap();
+		inner.submit(&connection, &statement, None).await.unwrap();
 		inner.install(&connection, advertisement, statement).unwrap();
 		Self {
 			signaling: Arc::new(MediaSignaling { inner }),
@@ -562,6 +573,16 @@ impl Endpoint {
 		found.into_iter().next().unwrap()
 	}
 
+	/// Occupy the other slot that discovery shares with the paired SSO catalog.
+	async fn publish_catalog(&self) {
+		let inner = &self.signaling.inner;
+		let expires_at = self.signaling.now().unwrap() + MAX_PACKET_LIFETIME;
+		let statement = inner.sign(None, vec![1], [42; 32], expires_at).unwrap();
+		let connection =
+			inner.with_live(|live, _| Ok(live.connection.clone().unwrap())).unwrap();
+		inner.submit(&connection, &statement, None).await.unwrap();
+	}
+
 	async fn send_all(&self, recipient: &VerifiedAdvertisement, count: u8) {
 		for packet in 0..count {
 			self.signaling.send(recipient, &[packet], &CallContext::default()).await.unwrap();
@@ -602,6 +623,11 @@ fn answer_rpc(
 					assert_eq!(signer, product_key);
 					2 * *registrations.lock().unwrap() as usize
 				};
+				if slots == 0 {
+					return vec![answer(
+						serde_json::json!({ "status": "rejected", "reason": "noAllowance" }),
+					)];
+				}
 				let mut store = store.lock().unwrap();
 				if store.contains(&statement) {
 					return vec![answer(serde_json::json!({ "status": "known" }))];
@@ -670,13 +696,71 @@ fn a_paired_call_keeps_every_packet_of_both_sides() {
 	});
 }
 
-/// The identity account of a paired host holds one advertisement and nothing
-/// more, so a newly signed one is refused.
+/// A paired key already carries the endpoint and the SSO catalog. Starting
+/// without a product grant must neither spend its quota nor break discovery.
+#[test]
+fn a_cold_paired_caller_never_submits_packets_with_the_bootstrap_key() {
+	futures::executor::block_on(async {
+		let store = Store::default();
+		let caller = Endpoint::published(1, Wallet::Grants, &store).await;
+		let callee = Endpoint::published(2, Wallet::Grants, &store).await;
+		caller.publish_catalog().await;
+		let recipient = caller.find(&callee).await;
+		let cx = CallContext::default();
+
+		let cold = caller.signaling.send(&recipient, &[1], &cx).await;
+
+		assert_eq!(cold, Err(MediaSignalingError::PermissionRequired));
+		assert_eq!(caller.registered(), 0);
+		assert_eq!(callee.receive(&store).len(), 0);
+		caller.signaling.prepare_calling(&cx, 0).await.unwrap();
+		caller.send_all(&recipient, 10).await;
+		assert_eq!(callee.receive(&store).len(), 10);
+	});
+}
+
+/// When a packet definitively loses its allowance, discovery stays online and
+/// answering must recheck capacity instead of trusting the previous result.
+#[test]
+fn a_lost_packet_allowance_is_rechecked_without_requesting_approval() {
+	futures::executor::block_on(async {
+		let store = Store::default();
+		let caller = Endpoint::published(1, Wallet::Grants, &store).await;
+		let callee = Endpoint::published(2, Wallet::NeverAnswers, &store).await;
+		let recipient = callee.find(&caller).await;
+		let cx = CallContext::default();
+		*callee.registrations.lock().unwrap() = 6;
+		// Answer directly from the kept grant, without ever placing a call.
+		callee.signaling.require_calling(&cx, 0).await.unwrap();
+		*callee.registrations.lock().unwrap() = 0;
+
+		assert_eq!(
+			callee.signaling.send(&recipient, &[1], &cx).await,
+			Err(MediaSignalingError::Unavailable),
+		);
+		assert_eq!(
+			callee.signaling.require_calling(&cx, 0).await,
+			Err(MediaSignalingError::InsufficientIncomingCapacity),
+		);
+		assert_eq!(callee.registered(), 0);
+		caller.find(&callee).await;
+
+		// External renewal of the kept grant restores the same connection; the
+		// receiving device still has not started any allocation.
+		*callee.registrations.lock().unwrap() = 6;
+		callee.signaling.require_calling(&cx, 0).await.unwrap();
+		callee.send_all(&recipient, 1).await;
+		assert_eq!(caller.receive(&store).len(), 1);
+		assert_eq!(callee.registered(), 6);
+	});
+}
+
 #[test]
 fn a_reconnect_submits_the_published_advertisement_again() {
 	futures::executor::block_on(async {
 		let store = Store::default();
 		let endpoint = Endpoint::published(1, Wallet::Grants, &store).await;
+		endpoint.publish_catalog().await;
 		let published = store.lock().unwrap().clone();
 
 		let reconnected = endpoint.signaling.inner.reconnect().await;
@@ -793,6 +877,7 @@ fn six_slow_registrations_fit_one_setup() {
 fn an_unanswered_wallet_leaves_the_endpoint_reachable() {
 	futures::executor::block_on(async {
 		for wallet in [Wallet::Declines, Wallet::NeverAnswers] {
+			let silent = matches!(wallet, Wallet::NeverAnswers);
 			let store = Store::default();
 			let endpoint = Endpoint::published(1, wallet, &store).await;
 			let mut cx = CallContext::default();
@@ -801,10 +886,74 @@ fn an_unanswered_wallet_leaves_the_endpoint_reachable() {
 			let prepared = endpoint.signaling.prepare_calling(&cx, 0).await;
 
 			assert_eq!(prepared, Err(MediaSignalingError::PermissionRequired));
+			assert_eq!(endpoint.withdrawn.load(Ordering::SeqCst), silent);
 			assert!(endpoint.signaling.inner.reconnect().await.is_ok());
 			assert_eq!(store.lock().unwrap().len(), 1);
 		}
 	});
+}
+
+/// A cold paired device asks the phone through the ordinary reviewed request.
+/// The same pending approval must neither delay answering nor survive a timeout.
+#[test]
+fn a_cold_paired_setup_is_reviewed_and_withdrawn_without_delaying_answer() {
+	let (config, product) = runtime_config("vox.dot");
+	let answers = |method: &'static str, result: &str| {
+		std::iter::repeat_n((method, result.to_string()), 4)
+	};
+	let platform = Arc::new(StubPlatform {
+		rpc_method_responses: answers("statement_subscribeStatement", r#""sub""#)
+			.chain(answers(SUBMIT_STATEMENT_METHOD, r#"{"status":"new"}"#))
+			.chain(answers("statement_unsubscribeStatement", "true"))
+			.collect(),
+		..Default::default()
+	});
+	let services = RuntimeServices::new(
+		platform.clone(),
+		config.host.host_info.clone(),
+		config.stack.clone(),
+		Spawner::for_test(),
+	);
+	let pairing = PairingHost::new(services.clone(), config);
+	let paired = sso_session_info();
+	futures::executor::block_on(
+		pairing.session().set_connected_session_for_tests(paired.clone()),
+	);
+	let authority = pairing.accounts().clone();
+	let session = authority.current_session().unwrap();
+	let (secrets, advertisement) = endpoint(1, current_unix_secs());
+	let signaling = MediaSignaling {
+		inner: Inner::new(services, authority, product, session, advertisement.identity(), secrets),
+	};
+	let timeout = Duration::from_secs(2);
+	let mut cx = CallContext::default();
+	cx.set_timeout(timeout);
+	let (prepared, answer, submitted) = std::thread::scope(|threads| {
+		let prepare = threads.spawn(|| {
+			futures::executor::block_on(signaling.prepare_calling(&cx, 0))
+		});
+		let submitted = submitted_remote_message(&platform, &paired);
+		let answer = signaling.require_calling(&CallContext::default(), 0).now_or_never();
+		cx.cancel().cancel_with_reason(CancellationReason::TimedOut { timeout });
+		(prepare.join().unwrap(), answer, submitted)
+	});
+
+	assert_eq!(prepared, Err(MediaSignalingError::PermissionRequired));
+	assert_eq!(answer, Some(Err(MediaSignalingError::InsufficientIncomingCapacity)));
+	let RemoteMessageData::V1(v1::RemoteMessage::ResourceAllocationRequest(request)) =
+		submitted.data
+	else {
+		panic!("expected the phone's reviewed resource allocation request");
+	};
+	assert_eq!(request.calling_product_id, "vox.dot");
+	assert_eq!(
+		request.resources,
+		[truapi::latest::AllocatableResource::StatementStoreAllowance],
+	);
+	assert_eq!(request.on_existing, OnExistingAllowancePolicy::Ignore);
+	let withdrawn = || withdrawn_requests(&platform, &paired);
+	wait_until(|| !withdrawn().is_empty(), "wallet review was not withdrawn");
+	assert_eq!(withdrawn(), [submitted.message_id]);
 }
 
 #[test]

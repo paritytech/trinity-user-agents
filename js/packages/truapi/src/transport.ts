@@ -288,6 +288,9 @@ export interface RequestParams<Ok, Err> {
 
   /** Override the transport's response deadline for this request, in milliseconds. */
   timeoutMs?: number;
+
+  /** Generated method default, used only if neither caller nor transport set a deadline. */
+  defaultTimeoutMs?: number;
 }
 
 /**

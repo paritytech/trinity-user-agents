@@ -88,7 +88,7 @@ pub trait Media: Send + Sync {
 	/// No peer is connected or signaled. Local self-preview can start only after
 	/// consent and stays in unreadable host composition; no view is required.
 	/// On a paired host the wallet may review the call setup first, for up to 300
-	/// seconds, so pass a `timeoutMs` above that.
+	/// seconds. The TypeScript client includes that time in its default deadline.
 	///
 	/// ```ts
 	/// import { firstValueFrom, from, shareReplay } from "rxjs";

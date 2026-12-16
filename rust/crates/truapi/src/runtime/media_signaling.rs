@@ -230,7 +230,7 @@ impl MediaSignaling {
 						.await
 						.map_err(|_| MediaSignalingError::Unavailable)?;
 				let statement = inner.sign_advertisement(&advertisement)?;
-				inner.submit(&connection, &statement).await?;
+				inner.submit(&connection, &statement, None).await?;
 				inner.install(&connection, advertisement, statement)?;
 				Ok((connection, subscription))
 			})
@@ -412,7 +412,12 @@ impl MediaSignaling {
 			.inner
 			.services
 			.statement_store
-			.client("media-advertisement-lookup")
+			// Gossip-only light clients need a retained snapshot for this lookup.
+			// The shell routes just the marked subscribe/unsubscribe pair.
+			.client_with_request_id_prefix(
+				"media-advertisement-lookup",
+				"truapi:media-advertisement-lookup:",
+			)
 			.await
 			.map_err(|_| MediaSignalingError::Unavailable)?;
 		self.inner.ensure_current()?;
@@ -515,7 +520,7 @@ impl MediaSignaling {
 						live.connection.clone().ok_or(MediaSignalingError::NotConnected)?;
 					Ok((connection, statement))
 				})?;
-				self.inner.submit(&connection, &statement).await
+				self.inner.submit(&connection, &statement, allowance.as_ref()).await
 			})
 			.await
 	}
@@ -635,8 +640,9 @@ impl Inner {
 		self.with_live(|live, _| Ok(live.allowance.clone()))
 	}
 
-	/// The product's key to sign a packet with. A refusal or a hang-up can
-	/// precede any setup, so the kept key serves those.
+	/// The product's key to sign a paired device's packets. A refusal or
+	/// hang-up can precede setup, so use the kept key if one exists. Never
+	/// fall back to the paired key: discovery and SSO need its two slots.
 	async fn packet_allowance(&self) -> Result<Option<StatementStoreAllowanceKey>> {
 		if self.authority.signs_packets() {
 			return Ok(None);
@@ -644,11 +650,13 @@ impl Inner {
 		if let Some(prepared) = self.prepared_allowance()? {
 			return Ok(Some(prepared.key));
 		}
-		Ok(self
+		let key = self
 			.authority
 			.kept_statement_allowance(&self.session, &self.product)
 			.await
-			.unwrap_or_default())
+			.map_err(allowance_error)?
+			.ok_or(MediaSignalingError::PermissionRequired)?;
+		Ok(Some(key))
 	}
 
 	/// The key in `held`, or the kept one, when it has capacity for a call.
@@ -804,32 +812,24 @@ impl Inner {
 		self.ensure_current()?;
 		let duration = caller.timeout().unwrap_or(budget).min(budget);
 		let cancellation = CancellationToken::default();
-		let cancel_on_drop = CancelOnDrop(cancellation.clone());
-		let mut operation = CallContext::with_parts(caller.request_id().to_owned(), cancellation);
+		let mut operation =
+			CallContext::with_parts(caller.request_id().to_owned(), cancellation.clone());
 		operation.set_timeout(duration);
 		let call = action(operation).fuse();
 		let cancelled = caller.cancel().cancelled().fuse();
 		let closed = self.closed.cancelled().fuse();
 		let deadline = futures_timer::Delay::new(duration).fuse();
 		pin_mut!(call, cancelled, closed, deadline);
+		// Dropping the SSO request only withdraws its review if the child
+		// token is already Cancelled, including when our outer deadline wins.
+		let _withdraw = CancelOnDrop(&cancellation);
 		let result = select_biased! {
-			_ = closed => {
-				cancel_on_drop.0.cancel();
-				Err(self.terminal())
-			},
-			reason = cancelled => {
-				// The wallet is asked to withdraw its review only when the call
-				// is dropped with its reason set.
-				cancel_on_drop.0.cancel_with_reason(reason.clone());
-				Err(match reason {
-					CancellationReason::TimedOut { .. } => MediaSignalingError::TimedOut,
-					_ => MediaSignalingError::Closed,
-				})
-			},
-			_ = deadline => {
-				cancel_on_drop.0.cancel_with_reason(CancellationReason::TimedOut { timeout: duration });
-				Err(MediaSignalingError::TimedOut)
-			},
+			_ = closed => Err(self.terminal()),
+			reason = cancelled => Err(match reason {
+				CancellationReason::TimedOut { .. } => MediaSignalingError::TimedOut,
+				_ => MediaSignalingError::Closed,
+			}),
+			_ = deadline => Err(MediaSignalingError::TimedOut),
 			result = call => result,
 		};
 		self.ensure_current()?;
@@ -921,7 +921,12 @@ impl Inner {
 			.map_err(|_| MediaSignalingError::Unavailable)
 	}
 
-	async fn submit(&self, connection: &Connection, statement: &[u8]) -> Result<()> {
+	async fn submit(
+		&self,
+		connection: &Connection,
+		statement: &[u8],
+		packet_key: Option<&StatementStoreAllowanceKey>,
+	) -> Result<()> {
 		self.ensure_current()?;
 		if connection.failed.is_cancelled() {
 			return Err(MediaSignalingError::NotConnected);
@@ -931,12 +936,31 @@ impl Inner {
 		// A cancelled in-flight request must not leave a pending request on a
 		// reused client forever. Retire that transport, retaining the key epoch.
 		let mut pending = FailConnectionOnDrop(Some(connection.failed.clone()));
-		if statement_store_rpc::submit(&connection.rpc, statement).await.is_err() {
-			connection.failed.cancel();
-			return Err(MediaSignalingError::Unavailable);
+		match statement_store_rpc::submit(&connection.rpc, statement).await {
+			Ok(_) => {
+				pending.0.take();
+				self.ensure_current()
+			},
+			Err(error) => {
+				if let Some(key) = packet_key &&
+					error.is_no_allowance()
+				{
+					// The node answered: only the packet's proof lost capacity.
+					// Keep discovery live and keep the grant, whose key can be
+					// sponsored again. Next admission must recheck its capacity.
+					pending.0.take();
+					self.with_live(|live, _| {
+						if live.allowance.as_ref().is_some_and(|prepared| {
+							prepared.key.public_key == key.public_key
+						}) {
+							live.allowance = None;
+						}
+						Ok(())
+					})?;
+				}
+				Err(MediaSignalingError::Unavailable)
+			},
 		}
-		pending.0.take();
-		self.ensure_current()
 	}
 
 	/// Never spends the product's allowance, whose slots the packets need.
@@ -1025,7 +1049,7 @@ impl Inner {
 			.bounded(&CallContext::default(), CALL_BUDGET, |cx| async {
 				let advertisement = self.certify(cx).await?;
 				let statement = self.sign_advertisement(&advertisement)?;
-				self.submit(&connection, &statement).await?;
+				self.submit(&connection, &statement, None).await?;
 				self.install(&connection, advertisement, statement)
 			})
 			.await;
@@ -1122,7 +1146,7 @@ impl Inner {
 								.await
 								.map_err(|_| MediaSignalingError::Unavailable)?;
 						if let Some(statement) = unexpired_statement {
-							self.submit(&connection, &statement).await?;
+							self.submit(&connection, &statement, None).await?;
 						}
 						self.with_live(|live, _| {
 							live.connection = Some(connection.clone());
@@ -1212,9 +1236,9 @@ impl Drop for FailConnectionOnDrop {
 	}
 }
 
-struct CancelOnDrop(CancellationToken);
+struct CancelOnDrop<'a>(&'a CancellationToken);
 
-impl Drop for CancelOnDrop {
+impl Drop for CancelOnDrop<'_> {
 	fn drop(&mut self) {
 		self.0.cancel();
 	}

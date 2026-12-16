@@ -97,8 +97,8 @@ export interface CreateTransportOptions {
   /**
    * Maximum time to wait for a matching response before rejecting the request.
    *
-   * Defaults to 120 seconds. This bounds dead hosts and missed transport
-   * handshakes while leaving interactive approval flows enough time to finish.
+   * Defaults to 120 seconds, or 450 seconds for outgoing Media setup and
+   * Calling permission on hosts that may need to prepare a paired device.
    * The handshake keeps its own shorter deadline, since a codec mismatch means
    * no answer is ever coming.
    */
@@ -256,9 +256,11 @@ export function createTransport(
   provider: WireProvider,
   options: CreateTransportOptions = {},
 ): TrUApiTransport {
-  const requestTimeoutMs =
-    options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
-  if (!Number.isFinite(requestTimeoutMs) || requestTimeoutMs <= 0) {
+  const { requestTimeoutMs } = options;
+  if (
+    requestTimeoutMs !== undefined &&
+    (!Number.isFinite(requestTimeoutMs) || requestTimeoutMs <= 0)
+  ) {
     throw new RangeError("requestTimeoutMs must be a positive finite number");
   }
   let idCounter = 0;
@@ -908,6 +910,7 @@ export function createTransport(
       decodeResponse,
       signal,
       timeoutMs: timeoutOverride,
+      defaultTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
     }: RequestParams<Ok, Err>): ResultAsync<Ok, Err | UnsupportedCallError> {
       const promise = new Promise<
         ResultPayload<Ok, Err | UnsupportedCallError>
@@ -923,10 +926,8 @@ export function createTransport(
           return;
         }
 
-        if (
-          timeoutOverride !== undefined &&
-          (!Number.isFinite(timeoutOverride) || timeoutOverride <= 0)
-        ) {
+        const deadlineMs = timeoutOverride ?? requestTimeoutMs ?? defaultTimeoutMs;
+        if (!Number.isFinite(deadlineMs) || deadlineMs <= 0) {
           reject(new RangeError("timeoutMs must be a positive finite number"));
           return;
         }
@@ -940,9 +941,7 @@ export function createTransport(
         const isHandshake =
           ids.trait === W.SYSTEM_HANDSHAKE.trait &&
           ids.method === W.SYSTEM_HANDSHAKE.method;
-        const timeoutMs = isHandshake
-          ? HANDSHAKE_TIMEOUT_MS
-          : (timeoutOverride ?? requestTimeoutMs);
+        const timeoutMs = isHandshake ? HANDSHAKE_TIMEOUT_MS : deadlineMs;
         const deadline = setTimeout(() => {
           const entry = takePending(requestId);
           if (!entry) return;

@@ -217,6 +217,50 @@ window.mediaFixture = {
     await openPair();
     await connectPair();
   },
+  async joinAudioMesh() {
+    const guest = createNode(nodes.length);
+    nodes.push(guest);
+    guest.observer = observe(guest);
+    guest.backend.attach(guest.runtime);
+    const operationId = id(200 + guest.index);
+    await command(guest, "OpenSession", { sessionId: guest.session, operationId,
+      tracks: { ...off, microphone: true } });
+    await command(guest, "CommitOperation", { operationId });
+    await Promise.all(nodes.map(async (peer) => {
+      if (peer === guest || peer.left) return;
+      await command(peer, "CreatePeer", {
+        sessionId: peer.session, participantId: id(guest.index + 1), offerer: false,
+      });
+      await command(guest, "CreatePeer", {
+        sessionId: guest.session, participantId: id(peer.index + 1), offerer: true,
+      });
+    }));
+  },
+  async leaveAudioMesh(index) {
+    const guest = nodes[index];
+    guest.left = true;
+    await command(guest, "CloseSession", { sessionId: guest.session });
+    await Promise.all(nodes.filter((peer) => !peer.left).map((peer) =>
+      command(peer, "RemovePeer", { sessionId: peer.session, participantId: id(index + 1) })));
+  },
+  async meshAudio() {
+    const live = nativePeers.filter(({ pc }) => pc.connectionState !== "closed");
+    const receiving = await Promise.all(live.map(async (peer) => {
+      const stats = await peer.pc.getStats();
+      const audio = [...stats.values()].find((entry) =>
+        entry.type === "inbound-rtp" && entry.kind === "audio");
+      const packets = audio?.packetsReceived ?? 0;
+      const progressed = packets > (peer.previousPackets ?? 0);
+      peer.previousPackets = packets;
+      return progressed;
+    }));
+    return {
+      failures, receiving: receiving.filter(Boolean).length,
+      live: live.length, closed: nativePeers.length - live.length,
+      microphones: captures.filter((stream) =>
+        stream.getAudioTracks().some((track) => track.readyState === "live")).length,
+    };
+  },
   async startPairWithEarlyPicture() {
     await openPair();
     const receiver = nodes[1];

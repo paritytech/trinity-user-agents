@@ -41,8 +41,11 @@ const account: HostAccountGetResponse = result.value;
 
 Request methods take the inner request value directly. The transport adds the wire-level version wrapper and unwraps versioned responses before the generated method returns.
 
-Requests reject with `RequestTimeoutError` when no matching response arrives within 120 seconds.
-Pass `{ requestTimeoutMs }` to `createTransport` to select a different positive deadline.
+Requests normally reject with `RequestTimeoutError` after 120 seconds. Requesting
+`Calling` permission, `media.createSession` and `media.addParticipant` allow 450
+seconds for first-time setup on a paired device. Answering never waits for setup.
+Pass `{ requestTimeoutMs }` to `createTransport` to replace those defaults, or
+`{ timeoutMs }` on one call to override both. The handshake has its own shorter deadline.
 
 ## Subscriptions
 

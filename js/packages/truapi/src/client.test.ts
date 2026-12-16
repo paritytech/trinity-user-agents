@@ -12,6 +12,7 @@ import {
 import * as T from "./generated/types.js";
 import * as W from "./generated/wire-table.js";
 import {
+  decodeWireMessage,
   encodeWireMessage,
   MESSAGE_TYPE_CANCEL,
   MESSAGE_TYPE_INTERRUPT,
@@ -873,6 +874,63 @@ describe("generated client transport", () => {
                     timeoutMs: 25,
                 });
             });
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
+    it("lets paired Calling setup finish without holding other permissions or answers open", async () => {
+        jest.useFakeTimers();
+        try {
+            const fixture = providerFixture();
+            const client = createClient(createTransport(fixture.provider));
+            const calling = client.permissions.requestRemotePermission({ permission: { tag: "Calling" } });
+            const other = client.permissions.requestRemotePermission({ permission: { tag: "ChainSubmit" } });
+            const id = `0x${"11".repeat(32)}` as const;
+            const answer = client.media.respondIncoming({ incomingId: id, decision: { tag: "Refuse" } });
+            const create = client.media.createSession({
+                operationId: id,
+                tracks: { microphone: false, camera: false, screen: false },
+            });
+            const add = client.media.addParticipant({
+                operationId: id,
+                sessionId: id,
+                peer: {
+                    productId: "vox.dot",
+                    network: { genesisHash: id },
+                    account: { tag: "Sr25519", value: id },
+                },
+            });
+            const outcomes = Promise.allSettled([calling, other, answer, create, add]);
+            jest.advanceTimersByTime(300_000);
+            const cancelled = () => fixture.sent.map(frame => decodeWireMessage(frame)._unsafeUnwrap())
+                .filter(frame => frame.payload.messageType === MESSAGE_TYPE_CANCEL)
+                .map(frame => frame.requestId);
+            expect(cancelled()).toEqual(["p:2", "p:3"]);
+            fixture.receive(wireFrame("p:1", W.PERMISSIONS_REQUEST_REMOTE_PERMISSION, MESSAGE_TYPE_RESPONSE,
+                S.Result(T.VersionedRemotePermissionResponse, S.CallError(T.VersionedRemotePermissionError))
+                    .enc({ success: true, value: { tag: "V1", value: { granted: true } } })));
+            expect((await calling)._unsafeUnwrap().granted).toBe(true);
+            jest.advanceTimersByTime(151_000);
+            expect(cancelled()).toEqual(["p:2", "p:3", "p:4", "p:5"]);
+            expect((await outcomes).slice(1).every(result =>
+                result.status === "rejected" && result.reason instanceof RequestTimeoutError)).toBe(true);
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
+    it("honours transport and per-call deadlines during Calling setup", async () => {
+        jest.useFakeTimers();
+        try {
+            const client = createClient(createTransport(providerFixture().provider, { requestTimeoutMs: 80 }));
+            const request = { permission: { tag: "Calling" } } as const;
+            const first = Promise.resolve(client.permissions.requestRemotePermission(request));
+            const second = Promise.resolve(client.permissions.requestRemotePermission(request, { timeoutMs: 25 }));
+            jest.advanceTimersByTime(26);
+            await expect(second).rejects.toMatchObject({ timeoutMs: 25 });
+            jest.advanceTimersByTime(55);
+            await expect(first).rejects.toMatchObject({ timeoutMs: 80 });
         } finally {
             jest.useRealTimers();
         }

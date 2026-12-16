@@ -1968,6 +1968,14 @@ fn emit_method(
 			};
 			let request_codec = format!("T.{}", versioned_wrapper_ts_name(request_name));
 			let is_handshake = trait_def.name == "System" && method.name == "handshake";
+			// Only outgoing setup may need a paired device's five-minute allocation
+			// window, with consent and discovery on either side. Answering never does.
+			let setup_deadline = match (trait_def.name.as_str(), method.name.as_str()) {
+				("Media", "create_session" | "add_participant") => "\n    defaultTimeoutMs: 450_000,",
+				("Permissions", "request_remote_permission") =>
+					"\n    defaultTimeoutMs: request.permission.tag === \"Calling\" ? 450_000 : undefined,",
+				_ => "",
+			};
 			let response = emit_response(ok, wrappers, wire_version)?;
 			let error = emit_error_response(err, wrappers, wire_version)?;
 			let ok_is_wrapper = versioned_wrapper_for(ok, wrappers).is_some();
@@ -2011,7 +2019,7 @@ fn emit_method(
                       ids: W.{wire_const},
                       payload: {request_payload},
                       signal: options?.signal,
-                      timeoutMs: options?.timeoutMs,
+                      timeoutMs: options?.timeoutMs,{setup_deadline}
                       decodeResponse: (payload) => {{
                         const result = S.Result({response_codec}, {error_codec}).dec(payload);
                 ",

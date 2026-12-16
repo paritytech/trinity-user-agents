@@ -135,10 +135,9 @@ fn up_vote_on_chess(runtime: HonourRuntime) -> String {
 fn reads_until_sheet(points: &str) -> Vec<(&'static str, String)> {
 	vec![
 		("chain_getFinalizedHead", hex_value([1; 32])),
+		// Included in ring 0, which has one page with the user's key and no status.
+		("state_getStorage", r#""0x01000000000000000000000000""#.to_string()),
 		("state_getStorage", LIVE_COLLECTION.to_string()),
-		// `CurrentRingIndex` is 0, and ring 0 has one page with the user's key
-		// and no status.
-		("state_getStorage", r#""0x00000000""#.to_string()),
 		("state_getStorage", hex_value(vec![user_member_key()].encode())),
 		("state_getStorage", "null".to_string()),
 		("state_getStorage", "null".to_string()),

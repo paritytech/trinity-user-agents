@@ -224,6 +224,24 @@ test("multi-candidate direct call stays within the initial signaling budget with
   }
 });
 
+test("six participants exchange audio on every link through a departure and rejoin", async ({ page }) => {
+  await page.evaluate("mediaFixture.configureIce('direct')");
+  for (let guest = 0; guest < 6; guest++) {
+    await page.evaluate("mediaFixture.joinAudioMesh()");
+  }
+  const expectMesh = async (participants: number, closed: number) => {
+    // Each pair must receive fresh RTP in both directions, not just report connected.
+    const directions = participants * (participants - 1);
+    await expect.poll(() => page.evaluate("mediaFixture.meshAudio()"), { timeout: 10_000 })
+      .toEqual({ failures: [], receiving: directions, live: directions, closed, microphones: participants });
+  };
+  await expectMesh(6, 0);
+  await page.evaluate("mediaFixture.leaveAudioMesh(2)");
+  await expectMesh(5, 10);
+  await page.evaluate("mediaFixture.joinAudioMesh()");
+  await expectMesh(6, 10);
+});
+
 test("peers connect directly without TURN and host signaling preserves host candidates", async ({
   page,
 }, testInfo) => {

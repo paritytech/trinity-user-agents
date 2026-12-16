@@ -114,16 +114,11 @@ pub fn people_chain(metadata: &[u8]) -> Vec<(&'static str, String)> {
 	]
 }
 
-/// A People chain whose `Honour` pallet has no `clear` call, and whose only
-/// People ring has no keys, so the signed-in user is not a full person.
+/// A People chain with no `Honour.clear` and no member record for the user.
 pub fn people_chain_with_empty_ring() -> Vec<(&'static str, String)> {
 	let mut answers = people_chain(PEOPLE_METADATA);
 	answers.extend([
 		("chain_getFinalizedHead", format!(r#""0x{}""#, hex::encode([1u8; 32]))),
-		("state_getStorage", LIVE_COLLECTION.to_string()),
-		// `CurrentRingIndex` is 0, and ring 0 has no keys and no status.
-		("state_getStorage", r#""0x00000000""#.to_string()),
-		("state_getStorage", "null".to_string()),
 		("state_getStorage", "null".to_string()),
 	]);
 	answers

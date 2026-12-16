@@ -177,8 +177,19 @@ impl StatementStoreRpc {
 		&self,
 		label: &'static str,
 	) -> Result<RpcClient, StatementStoreRpcClientError> {
+		self.client_with_request_id_prefix(label, "truapi:").await
+	}
+
+	/// A dedicated subscription can be routed separately from live gossip by
+	/// the host. Keep the genesis check and connection lifetime identical.
+	pub(super) async fn client_with_request_id_prefix(
+		&self,
+		label: &'static str,
+		prefix: &'static str,
+	) -> Result<RpcClient, StatementStoreRpcClientError> {
 		let connection = self.connect(label).await?;
-		let rpc_client = HostRpcClient::new(connection, self.spawner.clone());
+		let rpc_client =
+			HostRpcClient::with_request_id_prefix(connection, self.spawner.clone(), prefix);
 		self.chain.check_genesis(self.people_chain_genesis_hash, &rpc_client).await?;
 		Ok(RpcClient::new(rpc_client))
 	}

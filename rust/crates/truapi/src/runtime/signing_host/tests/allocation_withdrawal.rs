@@ -281,9 +281,14 @@ impl PeopleChain {
 		if bytes.starts_with(&prefix(b"Members", b"Collections")) {
 			return json!(LIVE_LITE_COLLECTION);
 		}
-		// Ring 0's first page holds the lite member; later pages, the ring
-		// index, the status and the root are absent, so the ring is that one
-		// member at revision 0.
+		if bytes.starts_with(&prefix(b"Members", b"Members")) &&
+			bytes.ends_with(&self.member)
+		{
+			// Included in ring 0, at position 0.
+			return json!("0x01000000000000000000000000");
+		}
+		// Only the first page, with the lite member, exists in ring 0.
+		// The missing status and root make it a one-member ring at revision 0.
 		if bytes.starts_with(&prefix(b"Members", b"RingKeys")) &&
 			bytes.ends_with(&0u32.to_le_bytes())
 		{

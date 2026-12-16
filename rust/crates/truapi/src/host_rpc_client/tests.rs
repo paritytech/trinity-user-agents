@@ -633,6 +633,7 @@ async fn loopback_client(
 		spawner,
 		silence_deadline,
 		MAX_REQUESTS_IN_FLIGHT,
+		"truapi:",
 	)
 }
 
@@ -725,6 +726,7 @@ fn a_request_on_a_silent_connection_fails_and_closes_it() {
 		Spawner::for_test(),
 		Duration::from_millis(100),
 		MAX_REQUESTS_IN_FLIGHT,
+		"truapi:",
 	);
 	let rpc_client = RpcClient::new(client.clone());
 
@@ -829,7 +831,7 @@ fn poll_until(
 fn a_request_past_the_limit_waits_for_an_answer_not_for_a_caller_to_give_up() {
 	let connection = TrackingConnection::new();
 	let client =
-		HostRpcClient::with_limits(connection.clone(), Spawner::for_test(), REQUEST_SILENCE_DEADLINE, 2);
+		HostRpcClient::with_limits(connection.clone(), Spawner::for_test(), REQUEST_SILENCE_DEADLINE, 2, "truapi:");
 	let request = |method| -> RequestFuture<'_> {
 		Box::pin(client.inner.request(method, None))
 	};
@@ -857,7 +859,7 @@ fn a_request_past_the_limit_waits_for_an_answer_not_for_a_caller_to_give_up() {
 fn subscription_upkeep_goes_out_while_every_slot_is_taken() {
 	let connection = TrackingConnection::new();
 	let client =
-		HostRpcClient::with_limits(connection.clone(), Spawner::for_test(), REQUEST_SILENCE_DEADLINE, 1);
+		HostRpcClient::with_limits(connection.clone(), Spawner::for_test(), REQUEST_SILENCE_DEADLINE, 1, "truapi:");
 	let mut read: RequestFuture<'_> = Box::pin(client.inner.request("chainHead_v1_storage", None));
 	poll_until(&mut read, || connection.sent().len() == 1);
 
@@ -874,7 +876,7 @@ fn subscription_upkeep_goes_out_while_every_slot_is_taken() {
 fn closing_the_connection_fails_a_request_waiting_for_a_slot() {
 	let connection = TrackingConnection::new();
 	let client =
-		HostRpcClient::with_limits(connection.clone(), Spawner::for_test(), REQUEST_SILENCE_DEADLINE, 1);
+		HostRpcClient::with_limits(connection.clone(), Spawner::for_test(), REQUEST_SILENCE_DEADLINE, 1, "truapi:");
 	let mut first: RequestFuture<'_> =
 		Box::pin(client.inner.request("a", None));
 	let mut second: RequestFuture<'_> =
