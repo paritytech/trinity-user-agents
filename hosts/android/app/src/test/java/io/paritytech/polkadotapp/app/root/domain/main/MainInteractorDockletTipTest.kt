@@ -16,7 +16,6 @@ class MainInteractorDockletTipTest {
     }
     private val interactor = MainInteractor(
         context = mockk(relaxed = true),
-        messageSender = mockk(relaxed = true),
         observeTabWarningsUseCase = mockk(relaxed = true),
         tooltipStorage = tooltipStorage,
         dockletAutoHideStorage = mockk(),
