@@ -122,12 +122,7 @@ impl<C: ChainSpec + WatchedStorage> ChainPropertyReads<C> {
 		let mut backoff = Backoff::new(FIRST_RETRY, LONGEST_RETRY);
 		let attempt = || {
 			let answer = attempt();
-			async move {
-				match answer.await {
-					Ok(value) => ControlFlow::Break(value),
-					Err(failure) => ControlFlow::Continue(failure),
-				}
-			}
+			async move { answer.await.map_or_else(ControlFlow::Continue, ControlFlow::Break) }
 		};
 		let pause_after = |failure: RuntimeFailure| {
 			tracing::info!(
