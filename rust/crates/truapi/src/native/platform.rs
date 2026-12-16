@@ -10,7 +10,7 @@ use crate::{
 		AuthPresenter, ChainProvider, CoreStorage, CoreStorageKey, DevicePermissionStatus,
 		ExtrinsicVersionHost, Features, JsonRpcConnection, LocaleHost, Navigation, Notifications,
 		PeopleStorage, PermissionDecision, Permissions, PreimageHost, ProductContext, ProductId,
-		ProductStorage, ProductStorageKey, ProviderError, StackFetchRequest, StackFetchResponse,
+		ProductStorage, ProductStorageKey, ProviderError, StackFetchAnswer, StackFetchRequest,
 		StackFetcher, StackHost, StackStatus, ThemeHost, UserConfirmation, UserConfirmationReview,
 	},
 };
@@ -106,7 +106,7 @@ impl StackFetcher for StackCallbackHost {
 	async fn fetch_stack_descriptor(
 		&self,
 		request: StackFetchRequest,
-	) -> Result<StackFetchResponse, v01::GenericError> {
+	) -> Result<StackFetchAnswer, v01::GenericError> {
 		Ok(self.stack.fetch_stack_descriptor(request).await?)
 	}
 }
@@ -130,7 +130,7 @@ impl StackFetcher for DubCheckCallbackHost {
 	async fn fetch_stack_descriptor(
 		&self,
 		request: StackFetchRequest,
-	) -> Result<StackFetchResponse, latest::GenericError> {
+	) -> Result<StackFetchAnswer, latest::GenericError> {
 		Ok(self.callbacks.fetch_stack_descriptor(request).await?)
 	}
 }

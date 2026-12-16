@@ -9,7 +9,7 @@ use crate::platform::{
 	HostChain,
 	LocaleHost, PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision,
 	PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey, ProviderError,
-	StackFetchRequest, StackFetchResponse, StackRefreshOutcome, StackServices, StackStatus,
+	StackFetchAnswer, StackFetchRequest, StackRefreshOutcome, StackServices, StackStatus,
 	ThemeHost, UserConfirmation, UserConfirmationReview,
 };
 use futures::stream::{BoxStream, StreamExt};
@@ -2469,8 +2469,13 @@ impl NativeStackCallbacks for PublishedStack {
 	async fn fetch_stack_descriptor(
 		&self,
 		_request: StackFetchRequest,
-	) -> Result<StackFetchResponse, HostRejection> {
-		Ok(StackFetchResponse::Document { bytes: self.document.clone(), etag: None })
+	) -> Result<StackFetchAnswer, HostRejection> {
+		Ok(StackFetchAnswer {
+			status: 200,
+			etag: None,
+			location: None,
+			body: self.document.clone(),
+		})
 	}
 
 	fn stack_changed(&self, status: StackStatus) {
@@ -2704,13 +2709,13 @@ impl NativeDubCheckCallbacks for ClaimHost {
 	async fn fetch_stack_descriptor(
 		&self,
 		request: StackFetchRequest,
-	) -> Result<StackFetchResponse, HostRejection> {
+	) -> Result<StackFetchAnswer, HostRejection> {
 		let bytes = if request.url == format!("{CLAIM_DUB}api/v1/attester") {
 			crate::test_support::dub_attester_answer(&CLAIM_ATTESTER)
 		} else {
 			crate::test_support::sign_test_descriptor(&self.served).1
 		};
-		Ok(StackFetchResponse::Document { bytes, etag: None })
+		Ok(StackFetchAnswer { status: 200, etag: None, location: None, body: bytes })
 	}
 
 	async fn people_storage(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection> {
@@ -2836,7 +2841,7 @@ impl NativeStackCallbacks for ChainConfigWatcher {
 	async fn fetch_stack_descriptor(
 		&self,
 		_request: StackFetchRequest,
-	) -> Result<StackFetchResponse, HostRejection> {
+	) -> Result<StackFetchAnswer, HostRejection> {
 		Err(HostRejection::Rejected { reason: "offline".to_owned() })
 	}
 

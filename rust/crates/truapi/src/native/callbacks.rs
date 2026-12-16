@@ -1,6 +1,6 @@
 use crate::platform::{
 	AuthState, ChatFeedOutcome, DevicePermissionStatus, PermissionDecision, ProductId,
-	StackFetchRequest, StackFetchResponse, StackStatus, UserConfirmationReview,
+	StackFetchAnswer, StackFetchRequest, StackStatus, UserConfirmationReview,
 };
 use truapi::latest;
 
@@ -575,14 +575,15 @@ pub trait NativeScannerCallbacks: Send + Sync {
 #[uniffi::export(rust, foreign)]
 #[async_trait::async_trait]
 pub trait NativeStackCallbacks: Send + Sync {
-	/// Fetch the stack's descriptor, or its DUB's attester, over HTTP with the
-	/// host's HTTP client, as `request` describes. Fail when the server gave
-	/// no usable answer. The core awaits this on a background thread and
-	/// counts a slow fetch as failed.
+	/// Send the `GET` `request` describes, for the stack's descriptor or its
+	/// DUB's attester, with the host's HTTP client, and return what the server
+	/// answered, a redirect included. Fail only when no answer could be read:
+	/// the status reports the failure's reason. The core awaits this on a
+	/// background thread, and counts a fetch that takes too long as failed.
 	async fn fetch_stack_descriptor(
 		&self,
 		request: StackFetchRequest,
-	) -> Result<StackFetchResponse, HostRejection>;
+	) -> Result<StackFetchAnswer, HostRejection>;
 
 	/// The stack's status, once when the callbacks are installed and again
 	/// whenever it changes. Arrives on a core thread: hand it off rather than
@@ -612,13 +613,13 @@ pub trait NativeStackCallbacks: Send + Sync {
 #[uniffi::export(rust, foreign)]
 #[async_trait::async_trait]
 pub trait NativeDubCheckCallbacks: Send + Sync {
-	/// Fetch the DUB's attester or the stack's descriptor the way
+	/// Send the `GET` for the DUB's attester or the stack's descriptor the way
 	/// [`NativeStackCallbacks::fetch_stack_descriptor`] does. The core counts
 	/// a slow fetch as failed.
 	async fn fetch_stack_descriptor(
 		&self,
 		request: StackFetchRequest,
-	) -> Result<StackFetchResponse, HostRejection>;
+	) -> Result<StackFetchAnswer, HostRejection>;
 
 	/// The raw SCALE value under `key` on the chain the host reads as People,
 	/// or `None` when there is none. Fail when People can't be read. The core
