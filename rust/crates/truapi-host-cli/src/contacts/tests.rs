@@ -57,3 +57,10 @@ fn the_usernames_are_the_configured_names_in_order() {
 	};
 	assert_eq!(usernames, ["alice", "bob.07"]);
 }
+
+#[test]
+fn a_contact_is_found_by_its_name() {
+	let contacts = development_contacts();
+	assert_eq!(named(&contacts, "bob").map(|contact| contact.account), Some([0xB0; 32]));
+	assert!(named(&contacts, "carol").is_none());
+}

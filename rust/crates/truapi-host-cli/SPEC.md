@@ -972,6 +972,13 @@ SDK imports discover the host automatically. The injected transport serves one
 client, so a script that imports an SDK built on it takes the connection over
 from the `truapi` global.
 
+A Worker execution (`--execution-kind worker`) opens no client of its own:
+the runner imports the worker at once, and the worker's SDK dials and
+handshakes when it first uses the transport or the port, so it is the only
+client and receives the calls the core sends as soon as it connects. `truapi`
+is built on first use, for a worker script that uses it instead of an SDK. The
+connection must come up within 15 seconds, and the worker runs until it drops.
+
 Scripts retain Bun/Node filesystem, environment, subprocess and module imports.
 Native networking APIs can bypass the web API wrappers; this is not
 operating-system isolation. No browser runtime or product bundler is involved.
