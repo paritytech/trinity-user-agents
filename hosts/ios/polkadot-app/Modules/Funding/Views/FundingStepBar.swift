@@ -40,6 +40,9 @@ struct FundingStepBar: View {
     private static let dot: CGFloat = 8
     private static let head: CGFloat = 10
     private static let line: CGFloat = 3
+    /// The bar sits on a `bgSurfaceMain` card, and the light themes give
+    /// `bgSurfaceNested` that same value.
+    private static let ahead = Color.strokePrimary
 
     /// Which dot towards the next milestone a band stands at.
     static func between(_ band: FundingBand?) -> Int {
@@ -123,7 +126,7 @@ private extension FundingStepBar {
     func track(span: CGFloat) -> some View {
         ZStack(alignment: .leading) {
             Capsule()
-                .fill(Color.bgSurfaceNested)
+                .fill(Self.ahead)
                 .frame(width: span, height: Self.line)
             Capsule()
                 .fill(Color.fgSuccess)
@@ -137,7 +140,7 @@ private extension FundingStepBar {
         ForEach(0 ... lastPoint, id: \.self) { point in
             if !point.isMultiple(of: Self.pointsPerStep) {
                 Circle()
-                    .fill(point <= position ? Color.fgSuccess : Color.bgSurfaceNested)
+                    .fill(point <= position ? Color.fgSuccess : Self.ahead)
                     .frame(width: Self.dot, height: Self.dot)
                     .offset(x: Self.size / 2 + offset(of: point, span: span) - Self.dot / 2)
             }
@@ -168,7 +171,7 @@ private extension FundingStepBar {
         case .current,
              .upcoming:
             symbol("checkmark", color: .fgTertiary)
-                .background(Color.bgSurfaceNested, in: Circle())
+                .background(Self.ahead, in: Circle())
         case .failed:
             symbol("xmark", color: .fgStaticWhite)
                 .background(Color.fgError, in: Circle())
