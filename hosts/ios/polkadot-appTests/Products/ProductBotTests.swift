@@ -11,7 +11,8 @@ struct ProductBotTests {
     /// A host-placed product is removable by nobody, so its rooms offer no way to leave.
     @Test
     func aHostPlacedProductOffersNoActions() throws {
-        let bot = try makeBot(productId: ProductId("dim2.paseo"))
+        let gameId = try #require(PrivilegedProducts.chats(stack: TrUAPIBundledStack.opened).first?.productId)
+        let bot = makeBot(productId: gameId)
 
         #expect(bot.peerMetadata.moreActions == [])
     }
