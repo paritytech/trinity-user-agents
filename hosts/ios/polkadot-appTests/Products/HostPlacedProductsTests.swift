@@ -15,11 +15,24 @@ struct HostPlacedProductsTests {
     }
 
     /// A reserved identity lives in each network's own namespace, so one entry has to answer for
-    /// whichever chain the build is pointed at. Writing the product id out would silently stop
-    /// placing it on Paseo.
-    @Test("A reserved identity matches across TLDs", arguments: ["dim2.dot", "dim2.paseo", "dim2.testnet"])
-    func reservedIdentityMatchesEveryTld(input: String) throws {
-        #expect(try HostPlacedProducts.contains(productId: ProductId(input)))
+    /// whichever stack the build runs. Writing the product id out would silently stop placing it
+    /// on Paseo.
+    @Test("A reserved identity matches under the stack's TLD", arguments: ["dot", "paseo", "testnet"])
+    func reservedIdentityMatchesTheStacksTld(tld: String) throws {
+        #expect(try HostPlacedProducts.contains(
+            productId: ProductId("dim2.\(tld)"),
+            tldProvider: StubDotNsTldProvider(tld: tld)
+        ))
+    }
+
+    /// Another network's reserved identity is a different product on this stack, so its chat can
+    /// be left like any other.
+    @Test("Another network's reserved identity is not host-placed")
+    func anotherNetworksReservedIdentityIsNotHostPlaced() throws {
+        #expect(try !HostPlacedProducts.contains(
+            productId: ProductId("dim2.dot"),
+            tldProvider: StubDotNsTldProvider(tld: "paseo")
+        ))
     }
 
     /// An exact match, so a subdomain is a separate product and a separate publisher, and a bare
@@ -27,10 +40,13 @@ struct HostPlacedProductsTests {
     /// in `truapi::platform::has_trusted_remote_permissions`.
     @Test(
         "Only the reserved identity itself is host-placed",
-        arguments: ["app.dim2.dot", "dim2x.dot", "xdim2.dot", "notdim2.paseo", "localhost", "localhost:3000"]
+        arguments: ["app.dim2.dot", "dim2x.dot", "xdim2.dot", "notdim2.dot", "localhost", "localhost:3000"]
     )
     func neighbouringIdentifiersAreNotHostPlaced(input: String) throws {
-        #expect(try !HostPlacedProducts.contains(productId: ProductId(input)))
+        #expect(try !HostPlacedProducts.contains(
+            productId: ProductId(input),
+            tldProvider: StubDotNsTldProvider(tld: "dot")
+        ))
     }
 }
 

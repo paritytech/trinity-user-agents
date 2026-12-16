@@ -11,7 +11,7 @@ struct ProductBotTests {
     /// A host-placed product is removable by nobody, so its rooms offer no way to leave.
     @Test
     func aHostPlacedProductOffersNoActions() throws {
-        let bot = try makeBot(productId: BuiltInProduct.dim2(for: "paseo"))
+        let bot = try makeBot(productId: BuiltInProduct.dim2(for: DotNsTldProviderFacade.shared.currentTldOrError()))
 
         #expect(bot.peerMetadata.moreActions == [])
     }

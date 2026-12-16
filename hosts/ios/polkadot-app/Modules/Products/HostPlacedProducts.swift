@@ -12,15 +12,17 @@ enum HostPlacedProducts {
         try hostPlacedChats(networkSuffix: tld)
     }
 
-    /// Read against the candidate's own TLD, as Pocket's `pinned(key:)` is. An exact match, not a
-    /// prefix test, so `app.dim2.dot` is a different publisher and is not host-placed.
-    static func contains(productId: ProductId) -> Bool {
-        let labels = productId.rawValue.split(separator: ".")
-        guard labels.count > 1, let tld = labels.last else {
+    /// An exact match under the stack's TLD, so `app.dim2.dot` is a different publisher and is not
+    /// host-placed, and neither is `dim2.dot` on a `paseo` stack.
+    static func contains(
+        productId: ProductId,
+        tldProvider: DotNsTldProviding = DotNsTldProviderFacade.shared
+    ) -> Bool {
+        guard let tld = tldProvider.currentTld() else {
             return false
         }
 
-        return (try? all(tld: String(tld)))?.contains { $0.productId == productId } ?? false
+        return (try? all(tld: tld))?.contains { $0.productId == productId } ?? false
     }
 }
 
