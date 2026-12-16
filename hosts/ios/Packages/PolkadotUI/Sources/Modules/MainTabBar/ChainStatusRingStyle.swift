@@ -82,9 +82,7 @@ enum ChainStatusRingStyle {
     }
 }
 
-/// The neutral colours a ring is drawn in. The status strip draws over any page, so its rings take the monochrome
-/// palette, which follows the light or dark context the strip gets from the page. Everywhere else rings follow the
-/// app theme.
+/// The neutral colours a ring is drawn in. The status strip draws over any page, so it takes `monochrome`.
 struct ChainStatusRingPalette: Hashable {
     let primary: Color
     let tertiary: Color

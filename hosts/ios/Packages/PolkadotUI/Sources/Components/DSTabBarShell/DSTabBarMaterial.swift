@@ -52,11 +52,9 @@ struct DSTabBarCenterMaterial: View {
     private var isDark: Bool { colorScheme == .dark }
 }
 
-/// The tab bar's Liquid Glass on iOS 26 and later: frost under clear Liquid Glass, under the theme's main surface
-/// at `DSTabBarStyle.glassFillOpacity`. The bar and the centre control both draw it, each in its own shape, so they
-/// read as one surface. Regular glass switches between light and dark on its own, and the bar and the centre
-/// control switch apart. The fill sits over the glass because glass under it would refract the notch's hole in the
-/// fill into the bar below the centre control.
+/// The tab bar's Liquid Glass on iOS 26 and later: frost under clear Liquid Glass, filled with the theme's main
+/// surface at `DSTabBarStyle.glassFillOpacity`. The bar and the centre control both draw it, each in its own
+/// shape, so they read as one surface.
 @available(iOS 26, *)
 private struct DSTabBarLiquidGlass<GlassShape: Shape>: View {
     let shape: GlassShape

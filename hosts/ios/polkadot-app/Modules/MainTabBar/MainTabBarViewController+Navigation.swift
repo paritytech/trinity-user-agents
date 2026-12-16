@@ -86,9 +86,10 @@ extension MainTabBarViewController: AppNavigationControllerTransitionObserving {
         animated: Bool
     ) {
         track(of: navigationController, showing: viewController, animated: animated)
-        if navigationController === container.selectedController {
-            bindScrollEdgeInteraction()
+        guard navigationController === container.selectedController else {
+            return
         }
+        bindScrollEdgeInteraction()
     }
 
     func appNavigationController(
@@ -101,8 +102,9 @@ extension MainTabBarViewController: AppNavigationControllerTransitionObserving {
             stack: navigationController.viewControllers,
             showing: viewController
         ))
-        if navigationController === container.selectedController {
-            bindScrollEdgeInteraction()
+        guard navigationController === container.selectedController else {
+            return
         }
+        bindScrollEdgeInteraction()
     }
 }
