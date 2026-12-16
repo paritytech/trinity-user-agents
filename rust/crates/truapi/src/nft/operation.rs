@@ -15,7 +15,7 @@ use super::{
 	keys::{ItemKey, ItemKeyDeriver},
 	paid_moves::{MovePayments, PaidMoveError, UnplannedSource},
 	purse::PurseId,
-	scarcity::{TRANSFER_WAIT_LIMIT_SECS, TransferParams, TransferSigner},
+	scarcity::{SourceRevision, TRANSFER_WAIT_LIMIT_SECS, TransferParams, TransferSigner},
 	standing::{IdleItem, ItemRefusal, idle_items},
 };
 use crate::{
@@ -177,7 +177,7 @@ pub fn plan_transfers(
 				source,
 				signer: TransferSigner::Derived(slot),
 				destination,
-				submitted_attempt: None,
+				source_revision: SourceRevision::Unknown,
 				give_up_after,
 				mode: payment.transfer_mode(),
 			};

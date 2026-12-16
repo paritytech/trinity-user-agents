@@ -11,6 +11,7 @@ use super::{
 	holding::TrackedHolding,
 	keys::{ItemIndex, ItemKey, ItemSlot},
 	purse::{PurseId, PurseRecord, PurseTag},
+	scarcity::InstanceRevision,
 };
 use crate::{
 	durable::{DurableTxId, LIVE_STATUSES},
@@ -289,10 +290,13 @@ pub fn handoff_tag_in_use(conn: &Connection, tag: &HandoffTag) -> Result<bool, D
 	Ok(statement.query_row(named_params! { ":tag": tag.0 }, |row| row.get(0))?)
 }
 
-const INSERT_HANDOFF: &str =
-	"INSERT INTO nft_consumption (key, kind, handoff_tag) VALUES (:key, 'HANDOFF', :tag)";
+const INSERT_HANDOFF: &str = "INSERT INTO nft_consumption
+	(key, kind, handoff_tag, instance, state_nonce)
+	SELECT :key, 'HANDOFF', :tag, holding.instance, holding.state_nonce
+	FROM (SELECT 1) LEFT JOIN nft_holding AS holding ON holding.key = :key";
 
-/// Records that each of `keys` is handed off under `tag`.
+/// Records that each of `keys` is handed off under `tag`, with the instance
+/// the key holds and its revision there, as the tracker last recorded them.
 pub fn insert_handoffs(
 	tx: &Transaction<'_>,
 	keys: &[ItemKey],
@@ -306,18 +310,38 @@ pub fn insert_handoffs(
 }
 
 const HANDOFF_KEYS: &str = "SELECT item.key AS key, item.purse AS purse,
-	item.installation AS installation, item.idx AS idx
+	item.installation AS installation, item.idx AS idx,
+	spent.instance AS instance, spent.state_nonce AS state_nonce
 	FROM nft_consumption AS spent JOIN nft_item AS item ON item.key = spent.key
 	WHERE spent.kind = 'HANDOFF' AND spent.handoff_tag = :tag ORDER BY item.idx";
 
-/// Every key handed off under `tag`, with its slot, ordered by slot.
-pub fn handoff_keys(
-	conn: &Connection,
-	tag: &HandoffTag,
-) -> Result<Vec<(ItemKey, ItemSlot)>, DbError> {
+/// A key handed off, and what it held then.
+pub struct HandedOffKey {
+	/// The key.
+	pub key: ItemKey,
+	/// Where the key sits in the derivation tree.
+	pub slot: ItemSlot,
+	/// The instance the key held when it was handed off and its revision
+	/// there, when the tracker had recorded them.
+	pub revision: Option<InstanceRevision>,
+}
+
+/// Every key handed off under `tag`, ordered by slot.
+pub fn handoff_keys(conn: &Connection, tag: &HandoffTag) -> Result<Vec<HandedOffKey>, DbError> {
 	let mut statement = conn.prepare_cached(HANDOFF_KEYS)?;
-	let rows = statement.query_map(named_params! { ":tag": tag.0 }, keyed_slot_from_row)?;
+	let rows = statement.query_map(named_params! { ":tag": tag.0 }, handed_off_key_from_row)?;
 	Ok(rows.collect::<Result<_, _>>()?)
+}
+
+fn handed_off_key_from_row(row: &Row<'_>) -> rusqlite::Result<HandedOffKey> {
+	let (key, slot) = keyed_slot_from_row(row)?;
+	let instance: Option<i64> = row.get("instance")?;
+	let state_nonce: Option<i64> = row.get("state_nonce")?;
+	let revision = instance.zip(state_nonce).map(|(instance, state_nonce)| InstanceRevision {
+		instance: u64::try_from(instance).expect("stored instance ids are non-negative"),
+		state_nonce: u64::try_from(state_nonce).expect("stored revisions are non-negative"),
+	});
+	Ok(HandedOffKey { key, slot, revision })
 }
 
 const UNCONSUMED_KEYS: &str = "SELECT item.key AS key, item.purse AS purse,
@@ -370,9 +394,10 @@ pub fn observe_item_keys(db: &Db) -> BoxStream<'static, Result<Vec<ItemKey>, DbE
 }
 
 const UPSERT_HOLDING: &str = "INSERT INTO nft_holding
-	(key, collection, item, instance, moves) VALUES (:key, :collection, :item, :instance, :moves)
+	(key, collection, item, instance, state_nonce, moves)
+	VALUES (:key, :collection, :item, :instance, :state_nonce, :moves)
 	ON CONFLICT (key) DO UPDATE SET collection = excluded.collection, item = excluded.item,
-		instance = excluded.instance, moves = excluded.moves";
+		instance = excluded.instance, state_nonce = excluded.state_nonce, moves = excluded.moves";
 
 /// Records that `key` holds `holding`. The instance is stored as the
 /// bit pattern of an `i64`, since SQLite integers are signed.
@@ -387,6 +412,7 @@ pub fn upsert_holding(
 		":collection": held.collection,
 		":item": held.item,
 		":instance": i64::try_from(held.instance).expect("instance ids fit in i64"),
+		":state_nonce": i64::try_from(holding.state_nonce).expect("revisions fit in i64"),
 		":moves": holding.moves,
 	})?;
 	Ok(())

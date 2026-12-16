@@ -537,7 +537,9 @@ enum RevokeChequeError {
 ```
 
 Each move waits up to 30 minutes for its key to hold an NFT. A key the recipient emptied first is reported in
-`Status::Incomplete.failed`.
+`Status::Incomplete.failed` as soon as the host sees the deposit. That is the best block that includes the deposit
+when the revoke's move was not submitted yet, and the finalized block otherwise. A reorg can drop a deposit seen in a
+best block, and the key is then reported failed while its NFT is back at it. Revoking again moves it.
 
 #### List cheques
 
@@ -611,7 +613,8 @@ derive the key listed there.
 
 A deposit does not need the items to be at the cheque's keys yet: each transfer waits up to an hour for its key to
 hold an NFT, so a product does not have to wait for the sender's mint or transfer to land. A key that holds nothing by
-then is reported in `Status::Incomplete.failed`.
+then is reported in `Status::Incomplete.failed`. A deposit whose move was already built and that the sender's revoke
+beat is reported failed as soon as the host sees the revoke, as a revoke is.
 
 #### Refund a cheque
 

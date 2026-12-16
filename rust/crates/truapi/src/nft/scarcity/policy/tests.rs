@@ -12,7 +12,7 @@ use crate::{
 	encrypted_storage::{EncryptedStorage, MemoryEncryptedStorage},
 	host_logic::root_entropy::RootEntropy,
 	nft::{
-		PurseId,
+		ItemSlot, PurseId,
 		keys::ItemIndex,
 		scarcity::{
 			chain::TransferContext,
@@ -58,6 +58,17 @@ impl ScarcityChain for ScriptedScarcity {
 		Ok(keys.iter().map(held).collect())
 	}
 
+	async fn instances_at(
+		&self,
+		at: H256,
+		instances: &[u64],
+	) -> Result<Vec<Option<ScarcityNft>>, StorageWatchError> {
+		assert_eq!(at, BEST.hash);
+		let found =
+			|instance: &u64| self.held.values().find(|nft| nft.instance == *instance).copied();
+		Ok(instances.iter().map(found).collect())
+	}
+
 	async fn locks_at(&self, at: H256, keys: &[ItemKey]) -> Result<KeyLocks, StorageWatchError> {
 		assert_eq!(at, BEST.hash);
 		let until = keys.iter().map(|key| self.locked_until.get(key).copied()).collect();
@@ -101,7 +112,7 @@ fn registered_transfer_until(attempts: u32, give_up_after: u64) -> RegisteredTra
 		source,
 		signer: TransferSigner::Derived(slot),
 		destination: DESTINATION,
-		submitted_attempt: None,
+		source_revision: SourceRevision::Unknown,
 		give_up_after,
 		mode: TransferMode::FeeLess,
 	};
@@ -110,12 +121,41 @@ fn registered_transfer_until(attempts: u32, give_up_after: u64) -> RegisteredTra
 
 /// [`registered_transfer`] after one attempt that moved [`INSTANCE`].
 fn retried_transfer() -> RegisteredTransfer {
-	let mut registered = registered_transfer(1);
+	with_held_nft_revision(registered_transfer(1), SourceRevision::Built)
+}
+
+/// A transfer never built whose source key was handed off holding
+/// [`held_nft`], as a reclaim of a cheque registers it.
+fn handed_off_transfer() -> RegisteredTransfer {
+	with_held_nft_revision(registered_transfer(0), SourceRevision::HandedOff)
+}
+
+/// `registered` with [`held_nft`] at its revision as its source revision,
+/// recorded as `recorded_as`.
+fn with_held_nft_revision(
+	mut registered: RegisteredTransfer,
+	recorded_as: fn(InstanceRevision) -> SourceRevision,
+) -> RegisteredTransfer {
 	let mut params = TransferParams::try_from(&registered.deferred.plan.params).unwrap();
 	let state_nonce = held_nft().state_nonce;
-	params.submitted_attempt = Some(TransferAttempt { instance: INSTANCE, state_nonce });
+	params.source_revision = recorded_as(InstanceRevision { instance: INSTANCE, state_nonce });
 	registered.deferred.plan.params = params.into();
 	registered
+}
+
+/// [`held_nft`] at `state_nonce`, held by a key that is neither the source
+/// nor the destination.
+fn held_elsewhere_at(state_nonce: u64) -> ScriptedScarcity {
+	let elsewhere = ScarcityNft { state_nonce, ..held_nft() };
+	let held = HashMap::from([(ItemKey([0xee; 32]), elsewhere)]);
+	ScriptedScarcity { held, ..ScriptedScarcity::default() }
+}
+
+/// The answer for a transfer that waits for what its source key holds to
+/// change.
+fn waiting_for_source(registered: &RegisteredTransfer) -> Option<Preparation> {
+	let tag = holding_change_tag(&registered.source);
+	Some(Preparation::Wait(WaitCondition::Tag(tag)))
 }
 
 /// A deferred import of [`imported_test_key`] 0 to [`DESTINATION`], as the
@@ -125,7 +165,7 @@ fn registered_import_until(give_up_after: u64) -> RegisteredTransfer {
 		source: imported_test_key(0).key(),
 		signer: TransferSigner::Imported,
 		destination: DESTINATION,
-		submitted_attempt: None,
+		source_revision: SourceRevision::Unknown,
 		give_up_after,
 		mode: TransferMode::FeeLess,
 	};
@@ -229,7 +269,6 @@ fn still_waiting() -> Option<Preparation> {
 	Some(Preparation::Wait(WaitCondition::AskAgain))
 }
 
-
 /// An item is available once the best block holds it, so a transfer is judged
 /// there: an NFT minted at the best head and not finalized yet is built, its
 /// era born at the finalized head.
@@ -279,9 +318,12 @@ fn a_built_transfer_records_the_revision_it_signed() {
 	let Some(Preparation::Ready { params: Some(params), .. }) = prepared else {
 		panic!("built without params: {prepared:?}")
 	};
-	let recorded = TransferParams::try_from(&params).unwrap().submitted_attempt;
+	let recorded = TransferParams::try_from(&params).unwrap().source_revision;
 	let state_nonce = held_nft().state_nonce;
-	assert_eq!(recorded, Some(TransferAttempt { instance: INSTANCE, state_nonce }));
+	assert_eq!(
+		recorded,
+		SourceRevision::Built(InstanceRevision { instance: INSTANCE, state_nonce })
+	);
 }
 
 /// Products name items by key, so a first attempt moves whatever the key
@@ -296,9 +338,12 @@ fn a_first_attempt_moves_whatever_instance_its_key_holds() {
 	let Some(Preparation::Ready { params: Some(params), .. }) = prepared else {
 		panic!("built without params: {prepared:?}")
 	};
-	let recorded = TransferParams::try_from(&params).unwrap().submitted_attempt;
+	let recorded = TransferParams::try_from(&params).unwrap().source_revision;
 	let state_nonce = other.state_nonce;
-	assert_eq!(recorded, Some(TransferAttempt { instance: INSTANCE + 1, state_nonce }));
+	assert_eq!(
+		recorded,
+		SourceRevision::Built(InstanceRevision { instance: INSTANCE + 1, state_nonce })
+	);
 }
 
 /// A reorg can briefly show the source key without its NFT, and the oracle
@@ -312,8 +357,52 @@ fn a_retry_waits_while_its_key_does_not_hold_the_attempted_instance() {
 	let gone = prepare_one(&registered, ScriptedScarcity::default());
 	let replaced = prepare_one(&registered, holding(&registered, moved_on));
 
-	assert_eq!(gone, still_waiting());
-	assert_eq!(replaced, still_waiting());
+	assert_eq!(gone, waiting_for_source(&registered));
+	assert_eq!(replaced, waiting_for_source(&registered));
+}
+
+/// Every attempt of the retry has a final verdict, so none of them moved
+/// the instance past the revision it signed. Someone else took it, such as
+/// the recipient depositing first. Waiting cannot bring it back.
+#[test]
+fn a_retry_gives_up_once_someone_else_moved_its_instance_on() {
+	let registered = retried_transfer();
+	let moved_on = held_elsewhere_at(held_nft().state_nonce + 1);
+
+	assert_eq!(prepare_one(&registered, moved_on), Some(Preparation::GiveUp));
+}
+
+/// A revoke registered after the recipient's deposit landed finds the
+/// cheque key empty. The revision recorded at handoff shows the NFT has
+/// moved on, so it gives up at once instead of waiting out its limit.
+#[test]
+fn a_handed_off_key_emptied_by_someone_else_gives_up_before_its_first_attempt() {
+	let registered = handed_off_transfer();
+	let moved_on = held_elsewhere_at(held_nft().state_nonce + 1);
+
+	assert_eq!(prepare_one(&registered, moved_on), Some(Preparation::GiveUp));
+}
+
+/// The NFT stands at a revision before the one the key held, so it has not
+/// reached the key yet, as after a reorg that dropped its arrival.
+#[test]
+fn a_handed_off_key_waits_while_its_nft_has_not_reached_it() {
+	let registered = handed_off_transfer();
+	let not_arrived = held_elsewhere_at(held_nft().state_nonce - 1);
+
+	assert_eq!(prepare_one(&registered, not_arrived), waiting_for_source(&registered));
+}
+
+/// Anyone can send another instance to a cheque key. The key is the
+/// sender's, so a revoke still brings home whatever it holds.
+#[test]
+fn a_first_attempt_moves_another_instance_its_handed_off_key_holds() {
+	let registered = handed_off_transfer();
+	let other_instance = ScarcityNft { instance: INSTANCE + 1, ..held_nft() };
+
+	let prepared = prepare_one(&registered, holding(&registered, other_instance));
+
+	std::assert_matches!(prepared, Some(Preparation::Ready { .. }));
 }
 
 /// Waiting is bounded, so an NFT that is gone for good does not keep its
@@ -416,14 +505,15 @@ fn an_import_waits_for_its_key_to_fill_and_records_the_instance_it_signed() {
 	let filled =
 		prepare_import(&import, holding(&import, held_nft()), storage_with_imported_secret());
 
-	assert_eq!(empty, still_waiting());
+	assert_eq!(empty, waiting_for_source(&import));
 	let Some(Preparation::Ready { params: Some(params), .. }) = filled else {
 		panic!("built without params: {filled:?}")
 	};
 	let registered = TransferParams::try_from(&import.deferred.plan.params).unwrap();
 	let state_nonce = held_nft().state_nonce;
-	let submitted_attempt = Some(TransferAttempt { instance: INSTANCE, state_nonce });
-	let expected = TransferParams { submitted_attempt, ..registered };
+	let source_revision =
+		SourceRevision::Built(InstanceRevision { instance: INSTANCE, state_nonce });
+	let expected = TransferParams { source_revision, ..registered };
 	assert_eq!(TransferParams::try_from(&params).unwrap(), expected);
 }
 

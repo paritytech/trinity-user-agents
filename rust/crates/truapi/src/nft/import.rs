@@ -13,7 +13,7 @@ use super::{
 		validate_not_moving, validate_operation_unused,
 	},
 	purse::PurseId,
-	scarcity::{TransferMode, TransferParams, TransferSigner},
+	scarcity::{SourceRevision, TransferMode, TransferParams, TransferSigner},
 };
 use crate::{
 	durable::{PolicyParams, RegistrationError},
@@ -102,7 +102,7 @@ fn import_params(source: ItemKey, destination: ItemKey, give_up_after: u64) -> P
 		source,
 		signer: TransferSigner::Imported,
 		destination,
-		submitted_attempt: None,
+		source_revision: SourceRevision::Unknown,
 		give_up_after,
 		mode: TransferMode::FeeLess,
 	}
