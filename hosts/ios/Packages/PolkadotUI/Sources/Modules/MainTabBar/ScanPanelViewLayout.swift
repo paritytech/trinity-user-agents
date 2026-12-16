@@ -105,7 +105,9 @@ public final class ScanPanelViewLayout: UIView {
     }
 
     /// Height the panel declares with search unfocused. The tab bar reads it before the panel lays out.
-    public static var declaredHeight: CGFloat { DSTabBarStyle.scanStateHeight }
+    public static func declaredHeight(forPanelWidth panelWidth: CGFloat) -> CGFloat {
+        DSTabBarStyle.scanStateHeight(forPanelWidth: panelWidth)
+    }
 
     public func setupScannerView(_ scannerView: UIView) {
         contentStack.addArrangedSubview(scannerView)
@@ -116,7 +118,7 @@ public final class ScanPanelViewLayout: UIView {
         }
 
         scannerView.snp.makeConstraints { make in
-            expandedCameraWidthConstraint = make.width.equalTo(DSTabBarStyle.scanCameraSide).constraint
+            expandedCameraWidthConstraint = make.width.equalTo(searchRow).constraint
             collapsedCameraWidthConstraint = make.width.equalTo(0).constraint
         }
 
@@ -124,9 +126,9 @@ public final class ScanPanelViewLayout: UIView {
     }
 
     /// When search is focused, the camera collapses away entirely and a scan button appears
-    /// to the left of the search field. Unfocused, the camera expands to its fixed square and the
-    /// button hides. The collapse is a constraint, not the stack's animated hide, so the layout
-    /// reaches its final height at once and `declaredHeight` matches it.
+    /// to the left of the search field. Unfocused, the camera expands to a square as wide as the search
+    /// field and the button hides. The collapse is a constraint, not the stack's animated hide, so the layout
+    /// reaches its final height at once and `declaredHeight(forPanelWidth:)` matches it.
     public func setSearchFocused(_ focused: Bool) {
         if focused {
             resultsCollapsedConstraint?.deactivate()
