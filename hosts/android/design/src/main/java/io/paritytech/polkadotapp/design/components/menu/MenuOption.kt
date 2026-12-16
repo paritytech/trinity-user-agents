@@ -9,21 +9,29 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import io.paritytech.polkadotapp.design.components.icon.NovaIcon
 import io.paritytech.polkadotapp.design.components.text.NovaText
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 
+enum class NovaMenuOptionStyle {
+    Default, Destructive
+}
+
 @Composable
 fun NovaMenuOption(
     modifier: Modifier = Modifier,
     text: String,
     icon: ImageVector,
-    color: Color,
+    style: NovaMenuOptionStyle = NovaMenuOptionStyle.Default,
     onClick: () -> Unit
 ) {
+    val iconColor = when (style) {
+        NovaMenuOptionStyle.Default -> PolkadotTheme.colors.fg.primary
+        NovaMenuOptionStyle.Destructive -> PolkadotTheme.colors.fg.error
+    }
+
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -38,12 +46,12 @@ fun NovaMenuOption(
         NovaIcon(
             modifier = Modifier.size(24.dp),
             imageVector = icon,
-            tint = color
+            tint = iconColor
         )
         NovaText(
             text = text,
             style = PolkadotTheme.typography.title.medium,
-            color = color
+            color = PolkadotTheme.colors.fg.primary
         )
     }
 }

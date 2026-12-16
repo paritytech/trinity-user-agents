@@ -15,6 +15,7 @@ struct ChainSyncServiceTests {
         let service: ChainSyncService
         let repository: AnyDataProviderRepository<ChainModel>
         let eventCenter: MockEventCenter
+        let remoteConfig: MockRemoteConfigManager
 
         func fetchAll() async throws -> [ChainModel] {
             try await repository.fetchAllOperation(with: .init()).asyncExecute()
@@ -36,8 +37,7 @@ struct ChainSyncServiceTests {
     private func makeSUT(
         localChains: [ChainModel] = [],
         remoteChains: [RemoteChainModel]? = nil,
-        remoteError: Error? = nil,
-        chainsSource: RemoteChainsProviding? = nil
+        remoteError: Error? = nil
     ) async throws -> SUTModel {
         let storageFacade = SubstrateStorageTestFacade()
         let mapper = ChainModelMapper()
@@ -57,7 +57,7 @@ struct ChainSyncServiceTests {
         }
 
         let service = ChainSyncService(
-            chainsSource: chainsSource ?? remoteConfig,
+            chainsSource: remoteConfig,
             chainConverter: ChainModelConverter(),
             repository: repository,
             eventCenter: eventCenter,
@@ -68,7 +68,8 @@ struct ChainSyncServiceTests {
         return SUTModel(
             service: service,
             repository: repository,
-            eventCenter: eventCenter
+            eventCenter: eventCenter,
+            remoteConfig: remoteConfig
         )
     }
 
@@ -331,15 +332,14 @@ struct ChainSyncServiceTests {
     @Test("Syncs at once when the stack's chain config changes between syncs")
     func syncsAChainConfigChangeBetweenSyncs() async throws {
         let (before, after) = Self.chainBeforeAndAfterTheChange()
-        let source = ChangingChainsSource(listing: [before])
-        let sut = try await makeSUT(chainsSource: source)
+        let sut = try await makeSUT(remoteChains: [before])
         sut.service.syncUpChains()
         _ = try await sut.awaitSyncComplete()
         while sut.service.getIsSyncing() {
             try await Task.sleep(for: .milliseconds(10))
         }
 
-        source.list([after])
+        sut.remoteConfig.chainsToReturn = [after]
         sut.eventCenter.notify(with: StackChainConfigChanged())
 
         _ = await sut.awaitSyncComplete(saving: after)
@@ -351,14 +351,13 @@ struct ChainSyncServiceTests {
     @Test("Syncs again after a running sync when the stack's chain config changes during it")
     func syncsAChainConfigChangeAfterTheRunningSync() async throws {
         let (before, after) = Self.chainBeforeAndAfterTheChange()
-        let source = ChangingChainsSource(listing: [before])
-        source.holdNextRead()
-        let sut = try await makeSUT(chainsSource: source)
+        let sut = try await makeSUT(remoteChains: [before])
+        sut.remoteConfig.holdsNextChainsRead = true
         sut.service.syncUpChains()
 
-        source.list([after])
+        sut.remoteConfig.chainsToReturn = [after]
         sut.eventCenter.notify(with: StackChainConfigChanged())
-        source.releaseHeldRead()
+        sut.remoteConfig.releaseHeldChainsRead()
 
         _ = await sut.awaitSyncComplete(saving: after)
         #expect(try await sut.fetchAll().map(\.name) == [after.name])
@@ -380,44 +379,5 @@ private extension ChainSyncServiceTests.SUTModel {
         await eventCenter.waitForEvent { event in
             (event as? ChainSyncDidComplete)?.newOrUpdatedChains.contains { $0.name == chain.name } == true
         }
-    }
-}
-
-/// Answers each sync with the chains it lists when the sync starts, as a sync that read the chain config before a
-/// change does, and can hold a sync's read until the test releases it.
-private final class ChangingChainsSource: RemoteChainsProviding, @unchecked Sendable {
-    private let lock = NSLock()
-    private let release = DispatchSemaphore(value: 0)
-    private var listed: [RemoteChainModel]
-    private var holdsNextRead = false
-
-    init(listing chains: [RemoteChainModel]) {
-        listed = chains
-    }
-
-    func list(_ chains: [RemoteChainModel]) {
-        lock.withLock { listed = chains }
-    }
-
-    func holdNextRead() {
-        lock.withLock { holdsNextRead = true }
-    }
-
-    func releaseHeldRead() {
-        release.signal()
-    }
-
-    func asyncWaitChains() -> CompoundOperationWrapper<[RemoteChainModel]> {
-        let (chains, held) = lock.withLock {
-            defer { holdsNextRead = false }
-            return (listed, holdsNextRead)
-        }
-        let read = ClosureOperation<[RemoteChainModel]> { [release] in
-            if held {
-                release.wait()
-            }
-            return chains
-        }
-        return CompoundOperationWrapper(targetOperation: read)
     }
 }

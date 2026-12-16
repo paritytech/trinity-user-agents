@@ -15,6 +15,8 @@
 mod build_config;
 #[cfg(not(target_arch = "wasm32"))]
 mod chain_config;
+#[cfg(test)]
+mod fixtures;
 mod held;
 mod host_chain;
 mod payment_asset;
@@ -34,7 +36,7 @@ use truapi::latest::{
 
 use crate::{CallError, ProductId, dotns_name::is_dns_label, product_id::PRODUCT_SHARE_SUFFIX};
 
-pub use build_config::{BuildConfig, BuildConfigError};
+pub use build_config::{AppIds, BuildConfig, BuildConfigError};
 #[cfg(not(target_arch = "wasm32"))]
 pub use chain_config::ChainConfigError;
 pub use host_chain::HostChain;

@@ -362,10 +362,9 @@ A native host's own features, such as a wallet's chains, sign-in through the
 DUB and dotNS resolution, take their chains, services and contracts from
 `BundledStack::launch_services` before the host builds the runtime, and the host
 keeps them until it restarts. That is why a copy that changes one of them waits
-for the next start. A copy that only moves a chain's endpoints, adds, drops or
-restarts a chain other than the relay, Asset Hub, People and Bulletin, or
-changes the payment asset still runs at once, and once it is stored a native
-host that passed its launch services is told to restart. The host passes them to each runtime it builds as
+for the next start. `StackStatus::restart_required` in
+[`src/stack/source.rs`](src/stack/source.rs) says which changes still run at
+once and when such a host is told to restart. The host passes them to each runtime it builds as
 `HostRuntimeConfig::launch_services`. [`src/native/config.rs`](src/native/config.rs)
 documents both, and [`StackServices`](src/stack/services.rs) says which copy each
 one comes from. `StackServices::chain_config` writes the stack's chains into the
@@ -443,8 +442,8 @@ version and path. Web hosts do not compile the store.
 
 The database also holds the Pocket collection (`pocket_cards` module): the
 cards in the Pocket and the newest face of each side. The runtime pins the
-privileged products' cards on the stack's network (`pinned_pocket_cards` lists
-them for a host), the host adds the cards the user approves with
+privileged products' cards on the stack's network (the `Pocket` usages
+`privileged_products` lists for a host), the host adds the cards the user approves with
 `add_pocket_card`, and follows the collection with `observe_pocket_cards`. A
 card no longer pinned stays only if the user added it. The core keeps the
 newest face of a card from every `RenderContext::PocketCard` render, and of its back from every `PocketCardBack`
@@ -508,7 +507,9 @@ each with a `SubmissionPlan`: the `PolicyParams` its domain's policy builds it
 from. They wait as `PENDING_SUBMISSION` rows until the
 submission executor builds them: one task per domain and group asks the
 policy to `prepare` its waiting rows, starts an attempt for each `Ready` answer
-and fails each `GiveUp`, backing off after rounds that decide nothing. A
+and fails each `GiveUp`, backing off after rounds that decide nothing. A `Wait`
+answer may name a tag, which the domain fires through
+`DurableTxEngine::on_wait_tag` to have the row asked about again at once. A
 presigned submission may carry a plan as well. When a verdict proves a
 transaction with a plan failed, the verdict writer asks the domain policy's
 `can_retry`, and a yes sends the row back to be built instead of failing it.
@@ -716,9 +717,13 @@ opens only for a served product.
 `PrivilegedProduct` names the privileged products (Humanity `peopl`, Jollity
 `dim2`, Collectibles `stash`) by the label reserved for each on every network,
 and `ProductId::privileged_product` reads one off an id. One counts only under
-an id the stack serves (`Stack::trusts`). The native exports give hosts each
-product's id and label, the cards every host pins in the Pocket and the chats
-every host places. These products bypass recorded permissions and permission
+an id the stack serves (`Stack::trusts`). The native export
+`privileged_products` lists them on a network, each with what a host uses it
+for: the chat every host places, the card every host pins in the Pocket and
+the Collectibles slot. `personhood_product_id` names the product a host
+derives the person keys and the identity account under.
+`privileged_product_id`, `privileged_product_label`, `pinned_pocket_cards` and
+`host_placed_chats` are deprecated and read the same list. These products bypass recorded permissions and permission
 prompts. Device permissions still need the OS grant. The runtime grants
 account access, username disclosure, signing with their own product accounts and
 AutoSigning without approval. Legacy-account signing still asks the user, except

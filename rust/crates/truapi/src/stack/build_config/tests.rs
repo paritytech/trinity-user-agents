@@ -53,6 +53,14 @@ fn parse_refuses_a_config_outside_the_format() {
 			refused(|config| config["chainIds"] = json!({ "People": "nightly-people" })),
 		),
 		("chain id not a string", refused(|config| config["chainIds"] = json!({ "People": 7 }))),
+		(
+			"with payment asset ids",
+			refused(|config| config["paymentAssetIds"] = json!({ "People": 65 })),
+		),
+		(
+			"payment asset id not a number",
+			refused(|config| config["paymentAssetIds"] = json!({ "People": "65" })),
+		),
 		("not an object", refused(|config| *config = json!([]))),
 		(
 			"misspelt policy field",
@@ -96,6 +104,8 @@ fn parse_refuses_a_config_outside_the_format() {
 			("with extra values", None),
 			("with chain ids", None),
 			("chain id not a string", Some("malformed")),
+			("with payment asset ids", None),
+			("payment asset id not a number", Some("malformed")),
 			("not an object", Some("malformed")),
 			("misspelt policy field", Some("malformed")),
 			("unknown field", Some("malformed")),
@@ -116,8 +126,8 @@ fn parse_refuses_a_config_outside_the_format() {
 
 /// `stack verify --config` checks the copy the config names under the policy
 /// it wrote, so the reader keeps every extra value and names `<name>.json`.
-/// The apps keep their data under these chain ids, so the reader keeps each
-/// one exactly as written.
+/// The apps keep their data under these chain ids and the payment asset under
+/// these asset ids, so the reader keeps each one exactly as written.
 #[test]
 fn parse_reads_the_policy_and_names_the_copy() {
 	let hash = [0xab; 32];
@@ -128,17 +138,20 @@ fn parse_reads_the_policy_and_names_the_copy() {
 		"extraTlds": ["test"],
 	});
 	written["chainIds"] = json!({ "People": "nightly-people", "Relay": "nightly-relay" });
+	written["paymentAssetIds"] = json!({ "AssetHub": 3, "People": 65 });
 
 	let read = BuildConfig::parse(written.to_string().as_bytes()).expect("config reads");
 
 	let ReservedValuesPolicy { allowed, extra_genesis_hashes, extra_tlds } = read.reserved_values();
+	let AppIds { chains, payment_asset } = read.app_ids();
 	assert_eq!(
 		(
 			read.descriptor_file_name(),
 			*allowed,
 			extra_genesis_hashes.clone(),
 			extra_tlds.clone(),
-			read.chain_ids().clone(),
+			chains.clone(),
+			payment_asset.clone(),
 		),
 		(
 			"paseo-next-v2.json".to_owned(),
@@ -149,6 +162,7 @@ fn parse_reads_the_policy_and_names_the_copy() {
 				("People".to_owned(), "nightly-people".to_owned()),
 				("Relay".to_owned(), "nightly-relay".to_owned()),
 			]),
+			BTreeMap::from([("AssetHub".to_owned(), 3), ("People".to_owned(), 65)]),
 		)
 	);
 }

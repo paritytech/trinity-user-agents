@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use trinity_stack::{FetchRequest, Served};
 
 use super::*;
@@ -30,7 +32,7 @@ fn load_reserving(
 ) -> StackSource {
 	let (link, bytes) = sign_test_descriptor(bundled);
 	let pointer = Pointer::from_link(&link).expect("test link reads");
-	StackSource::load(pointer, &bytes, stored, reserved_values, BTreeMap::new(), START)
+	StackSource::load(pointer, &bytes, stored, reserved_values, AppIds::default(), START)
 		.expect("bundled copy is valid")
 }
 
@@ -396,8 +398,15 @@ fn a_bundled_copy_the_policy_refuses_fails_the_start_with_or_without_a_stored_co
 	let newer = stored_test_record(&published_test_descriptor(2, "first", TEST_STACK_PEOPLE), 0);
 
 	let start = |stored, reserved_values| {
-		StackSource::load(pointer.clone(), &bytes, stored, reserved_values, BTreeMap::new(), START)
-			.err()
+		StackSource::load(
+			pointer.clone(),
+			&bytes,
+			stored,
+			reserved_values,
+			AppIds::default(),
+			START,
+		)
+		.err()
 	};
 	let refused = || Some(StackError::ReservedGenesis { genesis_hash: EXTRA_RESERVED_GENESIS });
 
@@ -1200,9 +1209,19 @@ fn a_changed_payment_asset_asks_only_a_host_held_to_its_launch_services_to_resta
 	};
 	let bundled = paying_in(1, 7);
 	let changed = paying_in(2, 8);
-	let mut took_none = load(&bundled, None);
+	let load_paying = || {
+		let (link, bytes) = sign_test_descriptor(&bundled);
+		let pointer = Pointer::from_link(&link).expect("test link reads");
+		let app_ids = AppIds {
+			payment_asset: BTreeMap::from([("AssetHub".to_owned(), 3), ("People".to_owned(), 1)]),
+			..AppIds::default()
+		};
+		StackSource::load(pointer, &bytes, None, ReservedValuesPolicy::default(), app_ids, START)
+			.expect("bundled copy is valid")
+	};
+	let mut took_none = load_paying();
 	serve_stored(&mut took_none, &changed, START);
-	let mut held = load(&bundled, None);
+	let mut held = load_paying();
 	let launched = held.launch_services().expect("the bundled copy names every service");
 	held.hold_host_to(launched).expect("the bundled copy names every service");
 	serve_stored(&mut held, &changed, START);

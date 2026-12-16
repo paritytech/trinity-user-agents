@@ -50,6 +50,28 @@ fn link_and_proof_message_match_reference_vectors() {
 	);
 }
 
+/// `blake2b256("product/peopl.paseo/" ‖ index_bytes(3))`, the context the
+/// gateway pallet builds from its `peopl` product name and network suffix.
+#[test]
+fn register_proof_context_is_the_personhood_products_gateway_context() {
+	let context = |suffix: &[u8]| register_proof_context(suffix).expect("a dotNS TLD");
+	assert_eq!(
+		hex::encode(context(b"paseo")),
+		"267f497835c695911cb5b719358ec3ba548343882313571735df9be0b8c856f1"
+	);
+	assert_ne!(context(b"paseo"), context(b"dot"));
+}
+
+/// A chain suffix that is not a dotNS TLD names no personhood product. One in
+/// upper case is refused rather than folded, since folding would hash other
+/// bytes than the pallet does.
+#[test]
+fn register_proof_context_rejects_a_suffix_that_is_not_a_tld() {
+	assert!(register_proof_context(b"pas.eo").is_err());
+	assert!(register_proof_context(b"PASEO").is_err());
+	assert!(register_proof_context(&[0xff]).is_err());
+}
+
 /// The call arguments encode by name against Asset Hub's metadata into the
 /// gateway's positional layout: account, label, link.
 #[test]

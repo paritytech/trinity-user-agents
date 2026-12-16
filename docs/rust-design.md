@@ -163,6 +163,10 @@ the emitted shape stays visible.
   variants it deliberately ignores.
 * In format strings, inline the variables: `"value: {value:?}"`, not
   `"value: {:?}", value`.
+* Write an SQL query as a raw string (`r#"..."#`) with each clause on its own
+  indented line, so it reads as SQL. Share a fragment between queries as a
+  `const` and join the pieces with `const_format::concatcp!`, not with
+  `macro_rules!`.
 
 ## Lints, features and unsafe
 

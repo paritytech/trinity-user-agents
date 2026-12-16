@@ -6,7 +6,8 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import io.parity.truapi.HostBridge
 import io.parity.truapi.HostCoreStorage
 import io.parity.truapi.HostStorage
-import io.parity.truapi.RpcChainProvider
+import io.parity.truapi.LightClient
+import io.parity.truapi.CoreChainConnections
 import io.parity.truapi.TrUAPIHostRuntime
 import io.paritytech.polkadotapp.common.data.app.AppLifecycleState
 import io.paritytech.polkadotapp.common.data.stack.StackServicesProvider
@@ -66,6 +67,7 @@ import javax.inject.Singleton
 class TrUAPIHostRuntimeProvider @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val chainDirectory: TrUAPIChainDirectory,
+    private val lightClient: LightClient,
     private val localSessionSource: TrUAPILocalSessionSource,
     private val accountRepository: AccountRepository,
     private val encryptedPreferences: EncryptedPreferences,
@@ -102,8 +104,9 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
     // dispatcher thread, where a suspending registry lookup is not allowed.
     private val cachedChains = AtomicReference(EMPTY_CHAINS)
 
-    private val chainProvider = RpcChainProvider(
+    private val chainConnections = CoreChainConnections(
         resolver = { genesisHash -> cachedChains.get().endpoints[genesisHash.hexKey()].orEmpty() },
+        lightClient = lightClient,
     )
 
     /**
@@ -132,7 +135,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
 
     private fun wire(runtime: TrUAPIHostRuntime) {
         // The core dials its chains as it boots, and the provider drops any frame that arrives before this.
-        chainProvider.attach(
+        chainConnections.attach(
             onResponse = runtime::notifyChainResponse,
             onClosed = runtime::notifyChainClosed,
         )
@@ -146,7 +149,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
         runtime.setStack(stackBridge)
         observeContacts()
         observeAppLifecycle(runtime)
-        scope.closeChainSocketsOnNetworkSwitch(networkStateService, chainProvider)
+        scope.closeChainSocketsOnNetworkSwitch(networkStateService, chainConnections)
         observeWalletAccount(runtime)
     }
 
@@ -206,7 +209,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
                 // closeAll reports each connection back to the core, so it
                 // evicts them and re-dials chainConnect on next use. Sockets do
                 // not idle in background and recover on foreground.
-                if (state == AppLifecycleState.BACKGROUND) chainProvider.closeAll()
+                if (state == AppLifecycleState.BACKGROUND) chainConnections.closeAll()
             }
         }
         // The core fetches the stack's descriptor on its own schedule from the
@@ -297,12 +300,12 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
         override suspend fun transactionExtensionVersions(): ExtensionVersionMap =
             extensionVersions.resolve().getOrElse { throw it }
 
-        override fun chainConnect(genesisHash: ByteArray): UInt? = chainProvider.connect(genesisHash)
+        override fun chainConnect(genesisHash: ByteArray): UInt? = chainConnections.connect(genesisHash)
 
         override fun chainSend(connectionId: UInt, request: String) =
-            chainProvider.send(connectionId, request)
+            chainConnections.send(connectionId, request)
 
-        override fun chainClose(connectionId: UInt) = chainProvider.close(connectionId)
+        override fun chainClose(connectionId: UInt) = chainConnections.close(connectionId)
 
         /**
          * Observed, not acted on. Rendering [AuthState.Pairing] as a pairing

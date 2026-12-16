@@ -1,40 +1,14 @@
 use super::*;
-use crate::stack::{KeptAsset, PaymentAsset};
-
-fn chain(role: &str, chain_id: &str, genesis: u8) -> HostChain {
-	HostChain {
-		role: role.to_owned(),
-		chain_id: chain_id.to_owned(),
-		genesis_hash: [genesis; 32],
-		rpc: vec![format!("wss://{chain_id}.test.invalid")],
-		cache_key: format!("first:{genesis}"),
-	}
-}
-
-/// The services of a stack with these chains and HOP nodes.
-fn services(chains: Vec<HostChain>, hop_nodes: Vec<&str>) -> StackServices {
-	StackServices {
-		chains,
-		hop_nodes: hop_nodes.into_iter().map(str::to_owned).collect(),
-		dub: "https://dub.test.invalid/".to_owned(),
-		turn: "https://turn.test.invalid/".to_owned(),
-		ipfs_gateway: "https://ipfs.test.invalid/ipfs/".to_owned(),
-		dotns_content_resolver: [0xd2; 20],
-		dotns_registry: None,
-		account_data_store: None,
-		coinage_instance: 3,
-		payment_asset: None,
-	}
-}
+use crate::stack::fixtures;
 
 /// The nightly stack's chains, with HOP nodes.
 fn nightly() -> StackServices {
-	services(
+	fixtures::services(
 		vec![
-			chain("Relay", "nightly-relay", 0x01),
-			chain("AssetHub", "nightly-ah", 0xcc),
-			chain("People", "nightly-people", 0xa1),
-			chain("Bulletin", "nightly-bulletin", 0xbb),
+			fixtures::chain("Relay", "nightly-relay", [0x01; 32], "first"),
+			fixtures::chain("AssetHub", "nightly-ah", [0xcc; 32], "first"),
+			fixtures::chain("People", "nightly-people", [0xa1; 32], "first"),
+			fixtures::chain("Bulletin", "nightly-bulletin", [0xbb; 32], "first"),
 		],
 		vec!["wss://hop.test.invalid"],
 	)
@@ -151,14 +125,92 @@ fn a_stack_chain_is_listed_once_and_other_chains_stay() {
 	);
 }
 
+/// Each entry's `chainId` and `parentId`, in order.
+fn parents(config: Value) -> Vec<(Value, Value)> {
+	config
+		.as_array()
+		.expect("the core writes a list")
+		.iter()
+		.map(|entry| (entry["chainId"].clone(), entry["parentId"].clone()))
+		.collect()
+}
+
+/// An app looks up a chain's parent by its id, as Android does for XCM. A
+/// chain whose parent was dropped as a second entry for a stack chain names
+/// the entry that stays.
+#[test]
+fn a_parent_dropped_as_a_second_entry_is_named_by_the_entry_that_stays() {
+	let config = json!([
+		{ "chainId": "nightly-relay" },
+		{ "chainId": "relay-copy", "genesisHash": hex::encode([0x01; 32]) },
+		{ "chainId": "hydration", "parentId": "relay-copy" },
+		{ "chainId": "nightly-ah", "parentId": "relay-copy" },
+		{ "chainId": "polkadot-ah", "parentId": "polkadot" },
+	]);
+
+	assert_eq!(
+		parents(chain_config(&nightly(), config)),
+		vec![
+			(json!("nightly-relay"), Value::Null),
+			(json!("hydration"), json!("nightly-relay")),
+			(json!("nightly-ah"), json!("nightly-relay")),
+			(json!("polkadot-ah"), json!("polkadot")),
+		]
+	);
+}
+
+/// When the config has no entry under the relay's id, a `parentId` with that
+/// id would name no chain, so the stack's other chains keep the parent the
+/// config gives them, such as the relay it lists by genesis hash.
+#[test]
+fn a_stack_chain_keeps_the_configs_parent_when_the_relay_has_no_entry() {
+	let config = json!([
+		{ "chainId": hex::encode([0x01; 32]), "name": "Relay by genesis" },
+		{ "chainId": "nightly-ah", "parentId": hex::encode([0x01; 32]) },
+		{ "chainId": "nightly-people" },
+	]);
+
+	assert_eq!(
+		parents(chain_config(&nightly(), config)),
+		vec![
+			(json!(hex::encode([0x01; 32])), Value::Null),
+			(json!("nightly-ah"), json!(hex::encode([0x01; 32]))),
+			(json!("nightly-people"), Value::Null),
+		]
+	);
+}
+
+/// The HOP nodes a config lists serve the Bulletin chain of the network the
+/// config was written for. A stack that publishes none leaves its Bulletin
+/// chain with none, so the app does not use another network's.
+#[test]
+fn a_stack_without_hop_nodes_takes_the_configs_away() {
+	let stack = fixtures::services(
+		vec![
+			fixtures::chain("Relay", "nightly-relay", [0x01; 32], "first"),
+			fixtures::chain("Bulletin", "nightly-bulletin", [0xbb; 32], "first"),
+		],
+		Vec::new(),
+	);
+	let config = json!([{
+		"chainId": "nightly-bulletin",
+		"externalApi": { "hop": ["wss://other-hop.test.invalid"], "transactionHistory": [] },
+	}]);
+
+	assert_eq!(chain_config(&stack, config)[0]["externalApi"], json!({ "transactionHistory": [] }));
+}
+
 /// A build can run a stack outside the known ones, such as a fork that keeps
 /// Polkadot's genesis hashes, and its chains then take ids of their own. The
 /// build's config still lists those chains under the ids it always had, so
 /// the wallet has to keep reaching them.
 #[test]
 fn a_stack_without_kept_ids_keeps_the_chains_its_config_lists_by_genesis_hash() {
-	let fork = services(
-		vec![chain("AssetHub", "fork/AssetHub", 0xcc), chain("People", "fork/People", 0xa1)],
+	let fork = fixtures::services(
+		vec![
+			fixtures::chain("AssetHub", "fork/AssetHub", [0xcc; 32], "first"),
+			fixtures::chain("People", "fork/People", [0xa1; 32], "first"),
+		],
 		Vec::new(),
 	);
 	let config = json!([
@@ -186,17 +238,9 @@ fn a_config_that_is_not_a_list_of_chains_is_refused() {
 	);
 }
 
-/// The nightly stack's chains, paying in asset 50000413 of Asset Hub 1500's
-/// `Assets` pallet.
+/// The nightly stack's chains, paying in pUSD.
 fn nightly_paying() -> StackServices {
-	let payment_asset = PaymentAsset {
-		paid: KeptAsset { chain_id: "nightly-people".to_owned(), asset_id: 1 },
-		issued: KeptAsset { chain_id: "nightly-ah".to_owned(), asset_id: 3 },
-		pallet: "Assets".to_owned(),
-		id: 50_000_413,
-		issuer_para_id: 1500,
-	};
-	StackServices { payment_asset: Some(payment_asset), ..nightly() }
+	StackServices { payment_asset: Some(fixtures::nightly_pusd()), ..nightly() }
 }
 
 /// The app pays in the asset its config lists, so once the core has read the

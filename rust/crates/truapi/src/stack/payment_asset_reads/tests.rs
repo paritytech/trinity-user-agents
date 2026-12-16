@@ -1,4 +1,7 @@
-use std::{collections::HashMap, sync::Mutex};
+use std::{
+	collections::HashMap,
+	sync::{Arc, Mutex},
+};
 
 use futures::{executor, future::BoxFuture, stream::BoxStream};
 use parity_scale_codec::{Decode, Encode};
@@ -11,9 +14,10 @@ use crate::{
 		StorageSnapshot, WatchedHead, serve,
 	},
 	chain_runtime::{ChainRuntime, RuntimeFailure},
-	stack::KeptAsset,
+	stack::fixtures,
 	store::open_memory_core_db,
 	test_support::{AssetMetadata, asset_details, assets_key},
+	time::Timer,
 };
 
 /// Metadata of Paseo Asset Hub Next at spec 3004000, whose `Assets` pallet
@@ -36,38 +40,15 @@ fn asset_hub_metadata() -> ArcMetadata {
 	ArcMetadata::from(subxt::Metadata::try_from(prefixed).expect("the fixture is subxt metadata"))
 }
 
-fn chain(role: &str, chain_id: &str, genesis: [u8; 32], cache_key: &str) -> HostChain {
-	HostChain {
-		role: role.to_owned(),
-		chain_id: chain_id.to_owned(),
-		genesis_hash: genesis,
-		rpc: Vec::new(),
-		cache_key: cache_key.to_owned(),
-	}
-}
-
 /// Paseo Next's services, paying in pUSD, with chains under `cache_key`.
 fn services(cache_key: &str) -> StackServices {
+	let chains = vec![
+		fixtures::chain("AssetHub", "nightly-ah", ASSET_HUB, cache_key),
+		fixtures::chain("People", "nightly-people", PEOPLE, cache_key),
+	];
 	StackServices {
-		chains: vec![
-			chain("AssetHub", "nightly-ah", ASSET_HUB, cache_key),
-			chain("People", "nightly-people", PEOPLE, cache_key),
-		],
-		hop_nodes: Vec::new(),
-		dub: "https://dub.test.invalid/".to_owned(),
-		turn: "https://turn.test.invalid/".to_owned(),
-		ipfs_gateway: "https://ipfs.test.invalid/ipfs/".to_owned(),
-		dotns_content_resolver: [0xd2; 20],
-		dotns_registry: None,
-		account_data_store: None,
-		coinage_instance: 0,
-		payment_asset: Some(PaymentAsset {
-			paid: KeptAsset { chain_id: "nightly-people".to_owned(), asset_id: 1 },
-			issued: KeptAsset { chain_id: "nightly-ah".to_owned(), asset_id: 3 },
-			pallet: "Assets".to_owned(),
-			id: 50_000_413,
-			issuer_para_id: 1500,
-		}),
+		payment_asset: Some(fixtures::nightly_pusd()),
+		..fixtures::services(chains, Vec::new())
 	}
 }
 
@@ -97,6 +78,7 @@ struct AssetChains {
 	chain: ChainRuntime,
 	values: HashMap<(H256, Vec<u8>), Vec<u8>>,
 	unanswered: Mutex<usize>,
+	timer: Arc<ImmediateTimer>,
 }
 
 impl AssetChains {
@@ -105,7 +87,12 @@ impl AssetChains {
 		node.metadata = ASSET_HUB_METADATA_BYTES;
 		let (_node, _provider, chain) = serve(node);
 		let values = values.into_iter().map(|(genesis, key, value)| ((H256(genesis), key), value));
-		Self { chain, values: values.collect(), unanswered: Mutex::new(unanswered) }
+		Self {
+			chain,
+			values: values.collect(),
+			unanswered: Mutex::new(unanswered),
+			timer: Arc::default(),
+		}
 	}
 }
 
@@ -173,7 +160,7 @@ impl WatchedStorage for AssetChains {
 	}
 
 	fn timer(&self) -> Arc<dyn Timer> {
-		Arc::new(ImmediateTimer::default())
+		self.timer.clone()
 	}
 }
 
@@ -250,6 +237,26 @@ fn a_missing_part_of_the_asset_is_named_and_not_retried() {
 	);
 }
 
+/// A value that does not decode as the entry's type fails the same way on
+/// the next try, since the chain still runs the same runtime. The read gives
+/// up at once, so it does not try again every thirty seconds for the rest of
+/// the session.
+#[test]
+fn a_value_that_does_not_decode_is_not_retried() {
+	let mut values = pusd();
+	values[1].2 = vec![0x01];
+
+	let error = read(&AssetChains::new(values, 0)).expect_err("the details do not decode");
+
+	assert_eq!(
+		(
+			matches!(error, PaymentAssetReadError::Chain(StorageWatchError::Decode { .. })),
+			error.is_permanent()
+		),
+		(true, true)
+	);
+}
+
 /// The host writes the facts kept for the chains it runs now. Facts kept for
 /// chains that restarted describe chains that are gone, and storing these
 /// replaces them.
@@ -299,8 +306,8 @@ struct Run {
 
 /// Runs a read over `chains` into `db`.
 fn run(chains: AssetChains, db: &Db) -> Run {
-	let timer = Arc::new(ImmediateTimer::default());
-	let reads = PaymentAssetReads { chain: chains, db: db.clone(), timer: timer.clone() };
+	let timer = chains.timer.clone();
+	let reads = PaymentAssetReads { chain: chains, db: db.clone() };
 	let services = services("first");
 	let host_told = Mutex::new(false);
 	executor::block_on(reads.run(chains_of(&services), || *host_told.lock().unwrap() = true));

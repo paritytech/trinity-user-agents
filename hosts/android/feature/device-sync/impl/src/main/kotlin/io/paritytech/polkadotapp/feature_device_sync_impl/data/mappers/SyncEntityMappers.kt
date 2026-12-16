@@ -5,9 +5,11 @@ import io.novasama.substrate_sdk_android.koltinx_serialization_scale.binary.enco
 import io.paritytech.polkadotapp.common.domain.model.AccountId
 import io.paritytech.polkadotapp.common.domain.model.scale.toDomain
 import io.paritytech.polkadotapp.common.domain.model.scale.toScale
+import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
 import io.paritytech.polkadotapp.common.utils.decodeFromByteArrayCatching
 import io.paritytech.polkadotapp.feature_chats_api.domain.interactors.ApplyRemoteChatMessageUseCase.MessageForSync
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRequestId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatStateForSync
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ContactDevice
 import io.paritytech.polkadotapp.feature_chats_transport_protocol.scale.ChatMessageStatement
@@ -177,15 +179,21 @@ private fun ChatStateForSync.IncomingRequest.toScale(): IncomingChatRequestScale
         peer = peer.value,
         timestamp = timestamp.toULong(),
         status = isAccepted.toIncomingStatusScale(),
-        peerDevice = null,
-        pushToken = null,
-        welcomeMessage = null,
+        content = encodedContent?.let { decodeRequestContentOrNull(id, it.value) },
+        order = order.toULong(),
     )
 }
 
 private fun IncomingChatRequestScale.toDomainOrNull(): ChatStateForSync.IncomingRequest? {
     val isAccepted = status.isAcceptedOrNull() ?: return null
-    return ChatStateForSync.IncomingRequest(requestId, AccountId(peer), timestamp.toLong(), isAccepted)
+    return ChatStateForSync.IncomingRequest(
+        id = requestId,
+        peer = AccountId(peer),
+        timestamp = timestamp.toLong(),
+        isAccepted = isAccepted,
+        encodedContent = content?.let { BinaryScale.encodeToByteArray(it).toDataByteArray() },
+        order = order.toLong(),
+    )
 }
 
 private fun ChatStateForSync.IncomingRequestUpdate.toScale(): IncomingRequestStatusUpdateScale {
@@ -208,23 +216,39 @@ private fun IncomingRequestStatusScale.isAcceptedOrNull(): Boolean? = when (this
 }
 
 private fun ChatStateForSync.OutgoingRequest.toScaleOrNull(): OutgoingChatRequestScale? {
-    return BinaryScale.decodeFromByteArrayCatching<VersionedRequestContent>(encodedContent)
-        .onFailure { Timber.w(it, "SyncEntityMappers: failed to decode content of outgoing request $id") }
-        .getOrNull()
-        ?.let { content ->
-            OutgoingChatRequestScale(
-                requestId = id,
-                peer = peer.value,
-                timestamp = timestamp.toULong(),
-                status = OutgoingRequestStatusScale.PENDING,
-                content = content,
-            )
-        }
+    return decodeRequestContentOrNull(id, encodedContent)?.let { content ->
+        OutgoingChatRequestScale(
+            requestId = id,
+            peer = peer.value,
+            timestamp = timestamp.toULong(),
+            status = if (isAccepted) OutgoingRequestStatusScale.ACCEPTED else OutgoingRequestStatusScale.PENDING,
+            content = content,
+            order = order.toULong(),
+        )
+    }
 }
 
 private fun OutgoingChatRequestScale.toDomainOrNull(): ChatStateForSync.OutgoingRequest? {
-    if (status != OutgoingRequestStatusScale.PENDING) return null
-    return ChatStateForSync.OutgoingRequest(requestId, AccountId(peer), timestamp.toLong(), BinaryScale.encodeToByteArray(content))
+    val isAccepted = when (status) {
+        OutgoingRequestStatusScale.PENDING -> false
+        OutgoingRequestStatusScale.ACCEPTED -> true
+        OutgoingRequestStatusScale.CANCELLED -> return null
+    }
+
+    return ChatStateForSync.OutgoingRequest(
+        id = requestId,
+        peer = AccountId(peer),
+        timestamp = timestamp.toLong(),
+        isAccepted = isAccepted,
+        encodedContent = BinaryScale.encodeToByteArray(content),
+        order = order.toLong(),
+    )
+}
+
+private fun decodeRequestContentOrNull(requestId: ChatRequestId, encodedContent: ByteArray): VersionedRequestContent? {
+    return BinaryScale.decodeFromByteArrayCatching<VersionedRequestContent>(encodedContent)
+        .onFailure { Timber.w(it, "SyncEntityMappers: failed to decode content of request $requestId") }
+        .getOrNull()
 }
 
 private fun ChatStateForSync.OutgoingRequestUpdate.toScale(): OutgoingRequestStatusUpdateScale {
