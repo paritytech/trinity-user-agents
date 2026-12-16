@@ -87,10 +87,9 @@ extension SceneDelegate {
         guard let installedBuild = Bundle.main.appBuild.flatMap(UInt64.init) else { return }
 
         appUpdatePromptPresenter = AppUpdatePromptPresenter(
+            wireframe: AppUpdatePromptWireframe(windowScene: scene, application: .shared),
             configObserver: FirebaseFacade.shared,
-            installedBuild: installedBuild,
-            windowScene: scene,
-            application: .shared
+            installedBuild: installedBuild
         )
         appUpdatePromptPresenter?.setup()
     }

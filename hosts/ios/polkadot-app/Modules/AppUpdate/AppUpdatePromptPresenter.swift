@@ -1,32 +1,25 @@
-import SwiftUI
-import UIKit
+import Foundation
 
-/// Shows the update prompt that Remote Config's update builds call for, in a window above the app's own, so
-/// nothing the app presents later can cover a required update. "Later" lasts until the app is next launched.
+/// Decides which update prompt Remote Config's update builds call for. "Later" lasts until the app is next launched.
 @MainActor
 final class AppUpdatePromptPresenter {
+    private let wireframe: AppUpdatePromptWireframeProtocol
     private let configObserver: RemoteConfigObserving
     private let installedBuild: UInt64
-    private let windowScene: UIWindowScene
-    private let application: UIApplication
 
     private var builds = AppUpdateBuilds()
     private var dismissedLatestBuild: UInt64?
     private var shownPrompt = AppUpdatePrompt.none
-    private var window: UIWindow?
-    private var appKeyWindow: UIWindow?
     private var observation: Task<Void, Never>?
 
     init(
+        wireframe: AppUpdatePromptWireframeProtocol,
         configObserver: RemoteConfigObserving,
-        installedBuild: UInt64,
-        windowScene: UIWindowScene,
-        application: UIApplication
+        installedBuild: UInt64
     ) {
+        self.wireframe = wireframe
         self.configObserver = configObserver
         self.installedBuild = installedBuild
-        self.windowScene = windowScene
-        self.application = application
     }
 
     deinit {
@@ -60,43 +53,16 @@ private extension AppUpdatePromptPresenter {
         shownPrompt = prompt
 
         guard prompt != .none else {
-            window?.isHidden = true
-            window = nil
-            appKeyWindow?.makeKey()
-            appKeyWindow = nil
+            wireframe.hide()
             return
         }
 
-        let window = window ?? makeWindow()
-        self.window = window
-        window.rootViewController = UIHostingController(rootView: AppUpdatePromptView(
-            prompt: prompt,
-            onUpdate: { [application] url in application.open(url) },
-            onLater: { [weak self] in self?.dismiss(prompt) }
-        ))
-        window.rootViewController?.view.backgroundColor = .clear
-        takeKeyboardFocus(for: window)
-    }
-
-    // A keyboard raised by the app underneath would otherwise stay above the prompt and could cover its buttons.
-    func takeKeyboardFocus(for window: UIWindow) {
-        guard !window.isKeyWindow else { return }
-
-        appKeyWindow = windowScene.keyWindow
-        windowScene.windows.forEach { $0.endEditing(true) }
-        window.makeKeyAndVisible()
+        wireframe.show(prompt, onLater: { [weak self] in self?.dismiss(prompt) })
     }
 
     func dismiss(_ prompt: AppUpdatePrompt) {
         guard case let .recommended(latestBuild, _) = prompt else { return }
         dismissedLatestBuild = latestBuild
         render()
-    }
-
-    func makeWindow() -> UIWindow {
-        let window = UIWindow(windowScene: windowScene)
-        window.windowLevel = .alert
-        window.backgroundColor = .clear
-        return window
     }
 }
