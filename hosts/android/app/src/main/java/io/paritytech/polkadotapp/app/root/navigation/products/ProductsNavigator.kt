@@ -87,8 +87,9 @@ class ProductsNavigator @Inject constructor(
         }
     }
 
-    override suspend fun openPaymentRequestPrompt() = withContext(dispatchers.main) {
+    override suspend fun openPaymentRequestPrompt(): Boolean = withContext(dispatchers.main) {
         performNavigation(R.id.action_global_to_paymentRequestBottomSheet)
+        isCurrentDestination(R.id.paymentRequestBottomSheet)
     }
 
     override suspend fun openTopUpRequestPrompt() = withContext(dispatchers.main) {
@@ -99,6 +100,11 @@ class ProductsNavigator @Inject constructor(
         openSheet(R.id.action_global_to_truapiConfirmationBottomSheet, R.id.truapiConfirmationBottomSheet)
 
     override fun closeTrUAPIConfirmation() = closeIfShowing(R.id.truapiConfirmationBottomSheet)
+
+    override suspend fun openContentConfirmation() =
+        openSheet(R.id.action_global_to_contentConfirmationBottomSheet, R.id.contentConfirmationBottomSheet)
+
+    override fun closeContentConfirmation() = closeIfShowing(R.id.contentConfirmationBottomSheet)
 
     override suspend fun openTrUAPIContactPick() = withContext(dispatchers.main) {
         performNavigation(R.id.action_global_to_truapiContactPickBottomSheet)

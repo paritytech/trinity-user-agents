@@ -83,26 +83,28 @@ pub mod latest {
 		ChatActions, ChatBotRegistrationStatus, ChatCustomMessage, ChatFile, ChatMedia,
 		ChatMessageContent, ChatReaction, ChatRichText, ChatRoom, ChatRoomParticipation,
 		CodeFormat, ColorToken, ColumnProps, ContactHandle, ContactPickOutcome, ContentAlignment,
-		ContextualAlias, DerivationIndex, Dimensions, FUNDING_DEPOSIT_URI_MAX_BYTES,
-		FUNDING_DETAIL_MAX_BYTES, FUNDING_DETAIL_MAX_CHARS, FundingAssignment, FundingCancelAnswer,
-		FundingCancelDecision, FundingDeposit, FundingDetail, FundingDirection, FundingFact,
-		FundingFailure, FundingFrameOutcome, FundingFrameTarget, FundingInboundUpdate,
-		FundingOutboundUpdate, FundingPayout, FundingQuote, FundingQuoteAnswer, FundingQuoteAsk,
-		FundingQuoteRefusal, FundingRail, FundingReceived, FundingUpdate, GenericError,
-		HorizontalAlignment, HostPlatform, HostSignPayloadData, ImageFit, ImageProps, ImageRef,
-		ImageSource, MaterialFailure, MaterialInstance, MaterialsProps, Modifier,
-		NFT_PURSE_MAX_NAME_BYTES, NftPurseCheque, NftPurseChequeDestination, NftPurseChequeId,
-		NftPurseChequeRecipient, NftPurseChequeRecord, NftPurseClearedItem,
+		ContextualAlias, DerivationIndex, Dimensions, DurableGroup, DurableTransactionFailure,
+		DurableTransactionName, DurableTransactionState, DurableTransactionStatus,
+		FUNDING_DEPOSIT_URI_MAX_BYTES, FUNDING_DETAIL_MAX_BYTES, FUNDING_DETAIL_MAX_CHARS,
+		FundingAssignment, FundingCancelAnswer, FundingCancelDecision, FundingDeposit,
+		FundingDetail, FundingDirection, FundingFact, FundingFailure, FundingFrameOutcome,
+		FundingFrameTarget, FundingInboundUpdate, FundingOutboundUpdate, FundingPayout,
+		FundingQuote, FundingQuoteAnswer, FundingQuoteAsk, FundingQuoteRefusal, FundingRail,
+		FundingReceived, FundingUpdate, GenericError, HonourAction, HonourDirection, HonourFailure,
+		HonourSubject, HorizontalAlignment, HostPlatform, HostSignPayloadData, ImageFit,
+		ImageProps, ImageRef, ImageSource, MaterialFailure, MaterialInstance, MaterialsProps,
+		Modifier, NFT_PURSE_MAX_NAME_BYTES, NftPurseCheque, NftPurseChequeDestination,
+		NftPurseChequeId, NftPurseChequeRecipient, NftPurseChequeRecord, NftPurseClearedItem,
 		NftPurseClearingReference, NftPurseId, NftPurseIdempotencyKey, NftPurseInfoPage,
 		NftPurseItemKey, NftPurseOwner, NftPursePaymentTransmissionChannel, NftPursePurse,
 		NftPurseReceiveKey, NftPurseStatus, OperationStartedResult, Parameter, PaymentTopUpSource,
 		PocketCard, PocketCardSide, ProductAccount, ProductAccountId, ProductProofContext,
 		RawPayload, RegisteredRingVrfKey, RemotePermission, RendererNode, ResourceAllocationError,
-		RingLocation, RingLocationJunction, RingVrfKeyDisclosure, RowProps, RuntimeApi,
-		RuntimeSpec, RuntimeType, ScanOutcome, Shape, SignedStatement, Size, Statement,
-		StatementProof, StatementTopic, StorageQueryItem, StorageQueryType, StorageResultItem,
-		TextFieldProps, TextProps, ThemeName, ThemeVariant, TxPayloadExtension, TypographyStyle,
-		VerticalAlignment, VrfSignature, X25519PublicKey,
+		RetryRules, RetryableFailures, RingLocation, RingLocationJunction, RingVrfKeyDisclosure,
+		RowProps, RuntimeApi, RuntimeSpec, RuntimeType, ScanOutcome, Shape, SignedStatement, Size,
+		Statement, StatementProof, StatementTopic, StorageQueryItem, StorageQueryType,
+		StorageResultItem, TextFieldProps, TextProps, ThemeName, ThemeVariant, TransactionOrigin,
+		TxPayloadExtension, TypographyStyle, VerticalAlignment, VrfSignature, X25519PublicKey,
 	};
 
 	pub use crate::v02::{
@@ -118,9 +120,9 @@ pub mod latest {
 	pub use crate::versioned::{
 		account::latest::*, chain::latest::*, chat::latest::*, coin_payment::latest::*,
 		contacts::latest::*, entropy::latest::*, expanded_card::latest::*, funding::latest::*,
-		funding_provider::latest::*, game::latest::*, local_storage::latest::*, locale::latest::*,
-		nft_purse::latest::*, notifications::latest::*, payment::latest::*, permissions::latest::*,
-		pocket::latest::*, preimage::latest::*, renderer::latest::*,
+		funding_provider::latest::*, game::latest::*, honour::latest::*, local_storage::latest::*,
+		locale::latest::*, nft_purse::latest::*, notifications::latest::*, payment::latest::*,
+		permissions::latest::*, pocket::latest::*, preimage::latest::*, renderer::latest::*,
 		resource_allocation::latest::*, scanner::latest::*, signing::latest::*,
 		statement_store::latest::*, system::latest::*, theme::latest::*,
 	};
@@ -458,7 +460,6 @@ cfg_select! {
 		pub mod store;
 
 		#[cfg(not(target_arch = "wasm32"))]
-		#[macro_use]
 		pub mod durable;
 
 		#[cfg(not(target_arch = "wasm32"))]
@@ -485,6 +486,9 @@ cfg_select! {
 		mod pocket_cards;
 
 		#[cfg(not(target_arch = "wasm32"))]
+		mod product_transactions;
+
+		#[cfg(not(target_arch = "wasm32"))]
 		mod bulletin_lookup;
 
 		#[cfg(not(target_arch = "wasm32"))]
@@ -499,10 +503,11 @@ cfg_select! {
 
 		pub use host_core::{
 			ChannelId, DebugEvent, DebugSink, FrameDirection, FrameSink, HostAdmin, HostRuntime,
-			ProductRuntime, ProductRuntimeControl, ProductRuntimeError,
+			PocketFaceRecorder, PocketFaceStore, ProductRuntime, ProductRuntimeControl,
+			ProductRuntimeError,
 		};
 		pub use host_internal::{
-			bulletin::{BitswapError, BulletinCid, BulletinCidError, bitswap_get, preimage_key},
+			bulletin::{BitswapError, bitswap_get, preimage_key},
 			extrinsic::Sr25519Signer,
 		};
 		pub use host_logic::{
@@ -513,7 +518,7 @@ cfg_select! {
 			worker::{WorkerLedger, WorkerTransition},
 		};
 		pub use host_rpc_client::HostRpcClient;
-		pub use image_loader::{ImageError, ImageFormat, ImageReference, LoadedImage, check_image};
+		pub use image_loader::{ImageError, LoadedImage, check_image};
 		#[cfg(not(target_arch = "wasm32"))]
 		pub use materials::{
 			KeepMaterialError, MaterialShader, MaterialsResolution, NodeFallback, NodeMaterials,
@@ -528,8 +533,9 @@ cfg_select! {
 		#[cfg(not(target_arch = "wasm32"))]
 		pub use native_debug::{DebugSinkError, WsDebugSink};
 		pub use platform::{
-			CoreStorageKeyDescription, CoreStorageKeyDescriptionError, CoreStorageKeyOwner,
-			HostIdentity, PairingHostConfig, PermissionAuthorizationRequest,
+			BulletinCid, BulletinCidError, CoreStorageKeyDescription,
+			CoreStorageKeyDescriptionError, CoreStorageKeyOwner, HostIdentity, ImageFormat,
+			ImageReference, PairingHostConfig, PermissionAuthorizationRequest,
 			PermissionAuthorizationStatus, Platform, ProductContext, SigningHostConfig,
 			describe_core_storage_key,
 		};

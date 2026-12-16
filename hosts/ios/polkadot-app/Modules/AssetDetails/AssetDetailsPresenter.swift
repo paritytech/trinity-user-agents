@@ -99,10 +99,6 @@ extension AssetDetailsPresenter: AssetDetailsPresenterProtocol {
         wireframe.showTransfer(from: view, chainAsset: chainAsset)
     }
 
-    func onAddMoney() {
-        wireframe.showAddTokens(from: view)
-    }
-
     func onTopUp() {
         view?.didReceive(topUpLoading: true)
 

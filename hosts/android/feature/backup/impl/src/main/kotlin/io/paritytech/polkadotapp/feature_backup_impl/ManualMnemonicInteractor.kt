@@ -1,28 +1,21 @@
 package io.paritytech.polkadotapp.feature_backup_impl
 
 import io.novasama.substrate_sdk_android.encrypt.mnemonic.MnemonicCreator
-import io.paritytech.polkadotapp.feature_account_api.data.repository.AccountRepository
+import io.paritytech.polkadotapp.common.utils.flatMap
+import io.paritytech.polkadotapp.common.utils.runCancellableCatching
+import io.paritytech.polkadotapp.feature_backup_impl.domain.InitWalletUseCase
+import io.paritytech.polkadotapp.feature_backup_impl.domain.NewWallet
 import javax.inject.Inject
 
 interface ManualMnemonicInteractor {
-    suspend fun createAccounts(entropy: ByteArray): Result<Unit>
-
     suspend fun restoreAccountWithEnteredMnemonic(words: String): Result<Unit>
 }
 
 class RealManualMnemonicInteractor @Inject constructor(
-    private val accountRepository: AccountRepository,
+    private val initWallet: InitWalletUseCase,
 ) : ManualMnemonicInteractor {
-    override suspend fun createAccounts(entropy: ByteArray): Result<Unit> {
-        return runCatching {
-            accountRepository.initAccounts(entropy)
-        }
-    }
-
     override suspend fun restoreAccountWithEnteredMnemonic(words: String): Result<Unit> {
-        return runCatching {
-            val mnemonic = MnemonicCreator.fromWords(words)
-            accountRepository.initAccounts(mnemonic.entropy)
-        }
+        return runCancellableCatching { MnemonicCreator.fromWords(words).entropy }
+            .flatMap { initWallet(NewWallet.FromImportedPhrase(it)) }
     }
 }

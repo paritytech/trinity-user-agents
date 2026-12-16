@@ -185,15 +185,21 @@ it cannot describe. Every variant is covered by
 ### Stack
 
 The core takes every chain it uses, and the chain info it reports to products,
-from the Trinity stack descriptor in `HostRuntimeConfig.stack`. `TrUAPIStack`
-maps the build's `TestnetEnvironment` to a stack: `TESTNET` runs previewnet,
-`NIGHTLY` paseo-next-v2 and `PRODUCTION` Polkadot, the only one allowed
-Polkadot's reserved genesis hashes and `dot` TLD. Each stack ships as its link
-and its signed descriptor under the `stacks/` assets, which
-`:bindings:truapi-host` syncs at build time from `stacks/` in the core
-checkout, so the app holds no copy. `scripts/update-stacks.sh` refreshes the
-descriptors there. The core checks each descriptor against its link's key, so
-a copy it refuses fails the runtime boot.
+from the Trinity stack descriptor in `HostRuntimeConfig.stack`. Each build
+type runs the one stack its build config names, and the
+`truapi.stackBuildConfig.<buildType>` Gradle property gives the config's path:
+debug takes previewnet's config, nightly and safetynet take paseo-next-v2's.
+Release has none, so a release build fails until one is passed. Parity's is
+`stacks/release.build.json`, which names Polkadot and is the only config in
+`stacks/` allowed Polkadot's reserved genesis hashes and `dot` TLD.
+`:bindings:truapi-host` copies the config and the descriptor copy it
+names, which sits beside it, into the `stacks/` assets at build time, so the
+app's source tree holds no copy. Parity's configs and copies are in `stacks/` in the core
+checkout, where `scripts/update-stacks.sh` refreshes the descriptors.
+`TrUAPIStack` reads both files into the `BundledStack` the
+core starts from. The core reads the stack's link from the config and checks
+the descriptor against the link's key if the link carries one. A copy it
+refuses fails the runtime boot.
 
 ### Chain agreement
 

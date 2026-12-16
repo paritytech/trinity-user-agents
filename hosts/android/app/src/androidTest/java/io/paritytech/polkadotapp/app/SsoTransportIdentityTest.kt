@@ -67,7 +67,7 @@ class SsoTransportIdentityTest {
             InertHostBridge,
             HostRuntimeConfig(
                 hostName = "Instrumented test host",
-                stack = TrUAPIStack.PASEO_NEXT_V2.bundled(context),
+                stack = TrUAPIStack.bundled(context),
                 databaseDirectory = createTempDirectory(context.cacheDir.toPath(), "truapi").toString(),
                 localSessionSecret = mnemonic.entropy,
             ),
@@ -76,7 +76,7 @@ class SsoTransportIdentityTest {
 
     // On a device mockk hands a suspend function's Result back wrapped twice, so this double is written by hand.
     private val tldProvider = object : DotNsTldProvider {
-        private val tld = requireNotNull(DotNsTld.parse(PASEO_NEXT_V2_TLD))
+        private val tld = requireNotNull(DotNsTld.parse(DEBUG_STACK_TLD))
 
         override fun currentTldOrNull() = tld
 
@@ -121,6 +121,8 @@ class SsoTransportIdentityTest {
 
     private companion object {
         const val WALLET_META_ID = 1L
-        const val PASEO_NEXT_V2_TLD = "paseo"
+
+        // The TLD of previewnet, the stack `stacks/preview.build.json` makes debug builds bundle.
+        const val DEBUG_STACK_TLD = "testnet"
     }
 }

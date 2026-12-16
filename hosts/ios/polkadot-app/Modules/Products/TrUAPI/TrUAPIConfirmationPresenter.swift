@@ -63,7 +63,8 @@ private extension TrUAPIConfirmationPresenter {
         case .signPayload,
              .signRaw,
              .createTransaction,
-             .signVrf:
+             .signVrf,
+             .content:
             try await confirmSigning(for: review)
         case let .statementStoreProductSign(statementReview):
             await confirmStatementSign(
@@ -73,6 +74,8 @@ private extension TrUAPIConfirmationPresenter {
             await confirmAction(promptMapper.makeActionRequest(from: subtreeReview))
         case let .nftPurseDrain(drainReview):
             await confirmAction(promptMapper.makeActionRequest(from: drainReview))
+        case let .honour(honourReview):
+            await confirmAction(promptMapper.makeActionRequest(from: honourReview))
         case .identityDisclosure,
              .accountAccess,
              .accountAlias:
@@ -96,45 +99,57 @@ private extension TrUAPIConfirmationPresenter {
             throw TrUAPIReviewMappingError.notASigningReview
         }
 
-        let askingProductName = confirmationAskingProduct(review: review)?.rawValue
-            ?? String(localized: .Products.signingUnknownCaller)
-
-        return await presentSigning(input: input, requester: askingProductName)
+        return await presentSigning(input: input, requester: signingRequester(for: review))
     }
 
-    func presentSigning(input: ProductsSignConfirmInput, requester: String) async -> Bool {
-        await awaitDecision(cancelled: false) { [routerFacade] _ in
+    /// The product asking. A review the core rendered names it with the brand its manifest gives it; any
+    /// other review is named by the asking product's id.
+    func signingRequester(for review: UserConfirmationReview) -> PolkadotSigningRequester {
+        if case let .content(content) = review {
+            let brand = content.requester.brand
+            return PolkadotSigningRequester(
+                name: brand?.displayName ?? content.requester.productId.rawValue,
+                icon: brand?.icon
+            )
+        }
+        let name = confirmationAskingProduct(review: review)?.rawValue
+            ?? String(localized: .Products.signingUnknownCaller)
+        return PolkadotSigningRequester(name: name, icon: nil)
+    }
+
+    func presentSigning(input: ProductsSignConfirmInput, requester: PolkadotSigningRequester) async -> Bool {
+        await awaitDecision(cancelled: false) { [routerFacade] pending in
             await withCheckedContinuation { continuation in
                 let context = ProductsSignConfirmContext(
-                    requester: PolkadotSigningRequester(name: requester, iconUrl: nil),
+                    requester: requester,
                     input: input
                 )
                 context.setContinuation(continuation)
-                routerFacade.productsRouter.showSignConfirmation(with: context)
+                pending.track(routerFacade.productsRouter.showSignConfirmation(with: context))
             }
         }
     }
 
     func confirmStatementSign(_ request: StatementSignConfirmationRequest) async -> Bool {
-        await awaitDecision(cancelled: false) { [routerFacade] _ in
+        await awaitDecision(cancelled: false) { [routerFacade] pending in
             let decision: StatementSignDecision = await withCheckedContinuation { continuation in
                 let context = StatementSignConfirmationContext(request: request)
                 context.setContinuation(continuation)
-                routerFacade.productsRouter.showStatementSignPrompt(context: context)
+                pending.track(routerFacade.productsRouter.showStatementSignPrompt(context: context))
             }
             return decision == .approved
         }
     }
 
     func presentPermission(_ request: TrUAPIPermissionRequest) async -> TrUAPIPermissionDecision {
-        await awaitDecision(cancelled: .deny) { [routerFacade] _ in
+        await awaitDecision(cancelled: .deny) { [routerFacade] pending in
             let decision: Products.PermissionDecision = await withCheckedContinuation { continuation in
                 let context = ProductPermissionContext(
                     productId: request.productId,
                     permissions: request.permissions
                 )
                 context.setContinuation(continuation)
-                routerFacade.productsRouter.showPrompt(context: context)
+                pending.track(routerFacade.productsRouter.showPrompt(context: context))
             }
 
             return decision.hostDecision
@@ -142,35 +157,35 @@ private extension TrUAPIConfirmationPresenter {
     }
 
     func confirmAction(_ request: TrUAPIActionConfirmationRequest) async -> Bool {
-        await awaitDecision(cancelled: false) { [routerFacade] _ in
+        await awaitDecision(cancelled: false) { [routerFacade] pending in
             await withCheckedContinuation { continuation in
                 let context = TrUAPIActionConfirmationContext(request: request)
                 context.setContinuation(continuation)
-                routerFacade.productsRouter.showActionConfirmation(context: context)
+                pending.track(routerFacade.productsRouter.showActionConfirmation(context: context))
             }
         }
     }
 
     func confirmCreateProof(_ request: CreateProofConfirmationRequest) async -> Bool {
-        await awaitDecision(cancelled: false) { [routerFacade] _ in
+        await awaitDecision(cancelled: false) { [routerFacade] pending in
             let decision: CreateProofDecision = await withCheckedContinuation { continuation in
                 let context = CreateProofConfirmationContext(request: request)
                 context.setContinuation(continuation)
-                routerFacade.productsRouter.showCreateProofPrompt(context: context)
+                pending.track(routerFacade.productsRouter.showCreateProofPrompt(context: context))
             }
             return decision == .approved
         }
     }
 
     func confirmAllowance(_ request: TrUAPIAllowanceRequest) async -> Bool {
-        await awaitDecision(cancelled: false) { [routerFacade] _ in
+        await awaitDecision(cancelled: false) { [routerFacade] pending in
             let decision: AllowancePromptDecision = await withCheckedContinuation { continuation in
                 let context = AllowancePromptContext(
                     productId: request.productId,
                     resources: request.resources
                 )
                 context.setContinuation(continuation)
-                routerFacade.productsRouter.showAllowancePrompt(context: context)
+                pending.track(routerFacade.productsRouter.showAllowancePrompt(context: context))
             }
             return decision == .approved
         }

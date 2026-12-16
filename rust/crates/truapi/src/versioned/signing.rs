@@ -43,6 +43,19 @@ truapi_macros::versioned_type! {
 	pub enum LegacyAccountTxPayload { V1 => v01::LegacyAccountTxPayload }
 	pub enum HostCreateTransactionWithLegacyAccountResponse { V1 => v01::HostCreateTransactionWithLegacyAccountResponse }
 	pub enum HostCreateTransactionWithLegacyAccountError { V1 => v01::HostCreateTransactionError }
+	pub enum HostCreateAndSubmitTransactionRequest { V1 => v01::HostCreateAndSubmitTransactionRequest }
+	pub enum HostCreateAndSubmitTransactionResponse { V1 }
+	pub enum HostCreateAndSubmitTransactionError { V1 => v01::HostCreateAndSubmitTransactionError }
+	pub enum HostSubmitTransactionRequest { V1 => v01::HostSubmitTransactionRequest }
+	pub enum HostSubmitTransactionResponse { V1 }
+	pub enum HostSubmitTransactionError { V1 => v01::HostSubmitTransactionError }
+	pub enum HostDurableGroupRequest { V1 => v01::HostDurableGroupRequest }
+	pub enum HostDurableGroupResponse { V1 => v01::DurableGroup }
+	pub enum HostDurableGroupItem { V1 => v01::DurableGroup }
+	pub enum HostDurableGroupError { V1 => v01::HostDurableGroupError }
+	pub enum HostListDurableGroupsRequest { V1 => v01::HostListDurableGroupsRequest }
+	pub enum HostListDurableGroupsResponse { V1 => Vec<String> }
+	pub enum HostDurableListError { V1 => v01::HostDurableListError }
 }
 
 impl ProductAccountTxPayload {

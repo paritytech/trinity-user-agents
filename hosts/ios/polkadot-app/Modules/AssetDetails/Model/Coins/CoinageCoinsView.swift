@@ -145,6 +145,7 @@ extension CoinageCoinsView {
     /// Owns the renderer, which owns the meshes and the studio, and the field, which owns where
     /// every coin has got to. It outlives both arrangements, which is what lets coins fly between
     /// them instead of being made afresh.
+    @MainActor
     final class Coordinator: NSObject, MTKViewDelegate {
         /// The device and its sample count are needed the moment the view is made; the renderer is
         /// not, because a view with nothing to draw simply draws nothing.
@@ -181,9 +182,9 @@ extension CoinageCoinsView {
         /// How tall the coins alone are as last laid out, for placing the band under or over them.
         private var coinsHeight: CGFloat = 0
 
-        private var renderer: CoinageMetalRenderer?
+        var renderer: CoinageMetalRenderer?
         private let field = CoinageCoinField()
-        private let tilt: CoinageTilt
+        let tilt: CoinageTilt
         private let report: (Metrics) -> Void
         private let stripHeight: CGFloat
         private var coins: [CoinageScene.Coin]
@@ -192,14 +193,14 @@ extension CoinageCoinsView {
         private var laidOut: CGSize = .zero
         private var lastFrame: CFTimeInterval?
         private var reported = Metrics()
-        private weak var view: MTKView?
-        private var isVisible = false
-        private var isAppActive = false
-        private var decision = GPUFramePolicyInputs(isVisible: false).decision
-        private let systemState: GPUSystemState
+        weak var view: MTKView?
+        var isVisible = false
+        var isAppActive = false
+        var decision = GPUFramePolicyInputs(isVisible: false).decision
+        let systemState: GPUSystemState
         private let loader: CoinageRendererLoading
         /// Off out of a window and once detached, so a renderer that arrives then is dropped.
-        private var wantsRenderer = true
+        var wantsRenderer = true
         private var systemStateToken: ObservationToken?
 
         init(
@@ -231,9 +232,7 @@ extension CoinageCoinsView {
             view.listensForSwipes = !isExpanded
             view.onTap = { [weak self] point in self?.tapped(at: point) }
             view.onSwipe = { [weak self] swipe in self?.onSwipe(swipe) }
-            systemStateToken = MainActor.assumeIsolated {
-                systemState.observe { [weak self] in self?.applyPolicy() }
-            }
+            systemStateToken = systemState.observe { [weak self] in self?.applyPolicy() }
             applyPolicy()
         }
 
@@ -243,27 +242,6 @@ extension CoinageCoinsView {
             view = nil
             wantsRenderer = false
             renderer = nil
-        }
-
-        func visibilityChanged(_ visible: Bool) {
-            isVisible = visible
-            applyPolicy()
-        }
-
-        /// A tab switch keeps the view alive out of the window, so the renderer and the drawables
-        /// are given back here rather than when the view is dismantled.
-        func windowPresenceChanged(_ inWindow: Bool) {
-            wantsRenderer = inWindow && view != nil
-
-            guard wantsRenderer else {
-                view?.isPaused = true
-                view?.releaseDrawables()
-                renderer = nil
-                endMovementReport()
-                return
-            }
-
-            if renderer == nil { loadRenderer() }
         }
 
         func update(coins: [CoinageScene.Coin], isExpanded: Bool, focus: CoinageArrangement.Focus?) {
@@ -350,7 +328,7 @@ extension CoinageCoinsView {
 
 // MARK: - Driving
 
-private extension CoinageCoinsView.Coordinator {
+extension CoinageCoinsView.Coordinator {
     func loadRenderer() {
         loader.load { [weak self] renderer in
             // Callers queued during one build are all delivered together, so the first holds it.
@@ -378,35 +356,9 @@ private extension CoinageCoinsView.Coordinator {
 
         view?.isPaused = false
     }
+}
 
-    /// Asks the frame policy whether this field draws now, and applies the answer to the tilt and the view.
-    func applyPolicy() {
-        let inputs = MainActor.assumeIsolated {
-            systemState.policyInputs(isVisible: isVisible)
-        }
-        isAppActive = inputs.isAppActive
-        decision = inputs.decision
-
-        if decision.isRunning, decision.motionEnabled {
-            startTilt()
-        } else {
-            tilt.stop()
-        }
-
-        if decision.isRunning {
-            run()
-        } else {
-            view?.isPaused = true
-        }
-    }
-
-    /// The studio turns with the phone even when nothing else is moving, and the view sleeps
-    /// whenever nothing is moving, so motion has to wake it rather than be waited for.
-    func startTilt() {
-        tilt.onMove = { [weak self] in self?.run() }
-        tilt.start()
-    }
-
+private extension CoinageCoinsView.Coordinator {
     /// Keeps the picked coin and its band at the bottom of the screen as the page scrolls: the
     /// coin is re-aimed, springs and all, and the card is told where the band now is.
     func follow() {

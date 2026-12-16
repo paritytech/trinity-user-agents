@@ -22,6 +22,7 @@ import io.paritytech.polkadotapp.common.data.network.SocketServiceFactory
 import io.paritytech.polkadotapp.common.data.network.TestnetEnvironment
 import io.paritytech.polkadotapp.common.data.network.WsConnectionLogger
 import io.paritytech.polkadotapp.common.data.network.addDebugLoggingInterceptor
+import kotlinx.serialization.json.Json
 import okhttp3.Cache
 import okhttp3.OkHttpClient
 import java.io.File
@@ -85,6 +86,13 @@ class NetworkModule {
     @Provides
     @Singleton
     fun provideGson(): Gson = GsonBuilder().disableHtmlEscaping().create()
+
+    @Provides
+    @Singleton
+    fun provideJson(): Json = Json {
+        ignoreUnknownKeys = true
+        explicitNulls = false
+    }
 
     @Provides
     fun provideSocketServiceFactory(jsonMapper: Gson): SocketServiceFactory = SocketServiceFactory { webSocketFactory ->

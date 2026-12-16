@@ -1,25 +1,35 @@
 //! Product-facing signing capability adapters.
 
+#[cfg(not(target_arch = "wasm32"))]
+mod durable_product_calls;
+#[cfg(target_arch = "wasm32")]
+mod unsupported_durable_product_calls;
+
 use tracing::{debug, instrument, warn};
 use truapi::{
-	CallContext, CallError,
+	CallContext, CallError, Subscription,
 	api::Signing,
 	latest,
 	versioned::signing::{
-		HostCreateTransactionError, HostCreateTransactionResponse,
-		HostCreateTransactionWithLegacyAccountError,
-		HostCreateTransactionWithLegacyAccountResponse, HostSignPayloadError,
-		HostSignPayloadRequest, HostSignPayloadResponse, HostSignPayloadWithLegacyAccountError,
-		HostSignPayloadWithLegacyAccountRequest, HostSignPayloadWithLegacyAccountResponse,
-		HostSignRawError, HostSignRawRequest, HostSignRawResponse,
-		HostSignRawWithLegacyAccountError, HostSignRawWithLegacyAccountRequest,
-		HostSignRawWithLegacyAccountResponse, LegacyAccountTxPayload, ProductAccountTxPayload,
+		HostCreateAndSubmitTransactionError, HostCreateAndSubmitTransactionRequest,
+		HostCreateAndSubmitTransactionResponse, HostCreateTransactionError,
+		HostCreateTransactionResponse, HostCreateTransactionWithLegacyAccountError,
+		HostCreateTransactionWithLegacyAccountResponse, HostDurableGroupError,
+		HostDurableGroupItem, HostDurableGroupRequest, HostDurableGroupResponse,
+		HostDurableListError, HostListDurableGroupsRequest, HostListDurableGroupsResponse,
+		HostSignPayloadError, HostSignPayloadRequest, HostSignPayloadResponse,
+		HostSignPayloadWithLegacyAccountError, HostSignPayloadWithLegacyAccountRequest,
+		HostSignPayloadWithLegacyAccountResponse, HostSignRawError, HostSignRawRequest,
+		HostSignRawResponse, HostSignRawWithLegacyAccountError,
+		HostSignRawWithLegacyAccountRequest, HostSignRawWithLegacyAccountResponse,
+		HostSubmitTransactionError, HostSubmitTransactionRequest, HostSubmitTransactionResponse,
+		LegacyAccountTxPayload, ProductAccountTxPayload,
 	},
 };
 
 use crate::runtime::{
-	AccountHolder, LEGACY_ACCOUNT_UNAVAILABLE_REASON,
-	LEGACY_PRODUCT_ACCOUNT_MISMATCH_REASON, LegacySigner, ProductRuntimeHost,
+	AccountHolder, LEGACY_ACCOUNT_UNAVAILABLE_REASON, LEGACY_PRODUCT_ACCOUNT_MISMATCH_REASON,
+	LegacySigner, ProductRuntimeHost,
 	authority::{
 		AuthorityError, CreateTransactionAuthorityRequest, SignPayloadAuthorityRequest,
 		SignRawAuthorityRequest,
@@ -117,6 +127,56 @@ impl<H: AccountHolder> Signing for ProductRuntimeHost<H> {
 					.map_err(transaction_call_error)
 			})
 			.await
+	}
+
+	#[instrument(skip_all, fields(runtime.method = "signing.create_and_submit_transaction"))]
+	async fn create_and_submit_transaction(
+		&self,
+		cx: &CallContext,
+		request: HostCreateAndSubmitTransactionRequest,
+	) -> Result<
+		HostCreateAndSubmitTransactionResponse,
+		CallError<HostCreateAndSubmitTransactionError>,
+	> {
+		version(request)
+			.exec(|request| self.confirm_and_register_call(cx, request))
+			.await
+	}
+
+	#[instrument(skip_all, fields(runtime.method = "signing.submit_transaction"))]
+	async fn submit_transaction(
+		&self,
+		_cx: &CallContext,
+		request: HostSubmitTransactionRequest,
+	) -> Result<HostSubmitTransactionResponse, CallError<HostSubmitTransactionError>> {
+		version(request).exec(|request| self.register_signed_transaction(request)).await
+	}
+
+	#[instrument(skip_all, fields(runtime.method = "signing.query_group"))]
+	async fn query_group(
+		&self,
+		_cx: &CallContext,
+		request: HostDurableGroupRequest,
+	) -> Result<HostDurableGroupResponse, CallError<HostDurableGroupError>> {
+		version(request).exec(|request| self.read_group(request)).await
+	}
+
+	#[instrument(skip_all, fields(runtime.method = "signing.observe_group"))]
+	async fn observe_group(
+		&self,
+		_cx: &CallContext,
+		request: HostDurableGroupRequest,
+	) -> Subscription<HostDurableGroupItem, CallError<HostDurableGroupError>> {
+		version(request).exec(|request| async move { self.follow_group(request) }).await
+	}
+
+	#[instrument(skip_all, fields(runtime.method = "signing.list_groups"))]
+	async fn list_groups(
+		&self,
+		_cx: &CallContext,
+		request: HostListDurableGroupsRequest,
+	) -> Result<HostListDurableGroupsResponse, CallError<HostDurableListError>> {
+		version(request).exec(|_request| self.list_product_groups()).await
 	}
 
 	#[instrument(skip_all, fields(runtime.method = "signing.sign_payload_with_legacy_account"))]

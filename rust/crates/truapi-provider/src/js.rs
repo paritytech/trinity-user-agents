@@ -32,6 +32,13 @@
 //!   if (state.phase.kind === "syncing") showProgress(state.phase.at, state.phase.target);
 //! }
 //! ```
+//!
+//! Its counters and gauges are read with `readMetrics`, on a timer the host
+//! keeps:
+//!
+//! ```js
+//! setInterval(async () => report((await provider.readMetrics("0x3740…")).metrics), 5000);
+//! ```
 
 use std::sync::Arc;
 
@@ -462,6 +469,19 @@ impl ChainProviderHandle {
 		Ok(LifecycleWatch { states: Arc::new(Mutex::new(states.boxed())), stop })
 	}
 
+	/// Read the counters and gauges the light client keeps for the chain
+	/// identified by the `0x`-prefixed genesis hash. Rejects when nothing is
+	/// connected to it. A host that follows them reads on a timer of its own.
+	///
+	/// Reading does not keep the chain running. Each read is a JSON-RPC
+	/// request on the chain, so reads count in `jsonrpcRequestsTotal`.
+	#[cfg(feature = "smoldot")]
+	#[wasm_bindgen(js_name = readMetrics, unchecked_return_type = "ChainMetrics")]
+	pub async fn read_metrics(&self, genesis_hash: &str) -> Result<JsValue, JsError> {
+		let genesis = parse_genesis(genesis_hash)?;
+		Ok(metrics_to_js(self.inner.read_metrics(genesis).await?))
+	}
+
 	/// Snapshot the finalized state of the chain and write it to storage.
 	/// Resolves with whether a blob was stored.
 	///
@@ -561,8 +581,24 @@ export interface ChainLifecycle {
     | { kind: "connecting" }
     | { kind: "syncing"; at: number; target: number }
     | { kind: "ready" };
-  peers: number;
+  /** Peers connected on the chain, per notifications protocol. */
+  peers: { blockAnnounces: number; transactions: number; grandpa: number; statement: number };
   health: { kind: "ok" } | { kind: "stalled"; reason: "noPeers" | "noProgress" };
+}
+
+/**
+ * One reading of every metric the light client reports for a chain. smoldot
+ * marks the list of metrics and their labels unstable.
+ */
+export interface ChainMetrics {
+  metrics: {
+    /** smoldot's name for the metric, such as `syncFinalizedBlockHeight`. */
+    name: string;
+    /** A counter only grows; a gauge is a current level. */
+    kind: "counter" | "gauge";
+    /** One value per combination of labels; a metric without labels has one entry. */
+    entries: { labels: Record<string, string>; value: number }[];
+  }[];
 }
 "#;
 
@@ -625,7 +661,38 @@ fn lifecycle_to_js(state: crate::ChainLifecycle) -> JsValue {
 			})
 		},
 	};
-	let object = serde_json::json!({ "phase": phase, "peers": state.peers, "health": health });
+	let peers = serde_json::json!({
+		"blockAnnounces": state.peers.block_announces,
+		"transactions": state.peers.transactions,
+		"grandpa": state.peers.grandpa,
+		"statement": state.peers.statement,
+	});
+	let object = serde_json::json!({ "phase": phase, "peers": peers, "health": health });
+	js_sys::JSON::parse(&object.to_string()).expect("serde_json emits valid JSON")
+}
+
+/// The `ChainMetrics` object the TypeScript declaration above describes.
+#[cfg(feature = "smoldot")]
+fn metrics_to_js(reading: crate::ChainMetrics) -> JsValue {
+	use crate::MetricKind;
+
+	let metrics: Vec<serde_json::Value> = reading
+		.metrics
+		.into_iter()
+		.map(|metric| {
+			let entries: Vec<serde_json::Value> = metric
+				.entries
+				.into_iter()
+				.map(|entry| serde_json::json!({ "labels": entry.labels, "value": entry.value }))
+				.collect();
+			let kind = match metric.kind {
+				MetricKind::Counter => "counter",
+				MetricKind::Gauge => "gauge",
+			};
+			serde_json::json!({ "name": metric.name, "kind": kind, "entries": entries })
+		})
+		.collect();
+	let object = serde_json::json!({ "metrics": metrics });
 	js_sys::JSON::parse(&object.to_string()).expect("serde_json emits valid JSON")
 }
 

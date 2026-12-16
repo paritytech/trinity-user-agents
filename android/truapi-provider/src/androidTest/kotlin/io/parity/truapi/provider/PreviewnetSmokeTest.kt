@@ -42,7 +42,7 @@ class PreviewnetSmokeTest {
                 provider.watchLifecycle(RELAY.hexToBytes(), object : ChainLifecycleListener {
                     override fun onLifecycle(state: ChainLifecycle) {
                         Log.i(TAG, "relay: $state")
-                        if (state.phase is ChainPhase.Ready && state.peers > 0u) relayReady.countDown()
+                        if (state.phase is ChainPhase.Ready && state.peers.blockAnnounces > 0u) relayReady.countDown()
                     }
 
                     override fun onEnded() = Unit

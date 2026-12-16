@@ -12,49 +12,61 @@ created: 2026-10-29
 
 ## Summary
 
-One table in the core decides which diagnostics may leave a device. Every host reads it rather than keeping its own copy. The table is exposed through a `#[uniffi::export]` function, so it reaches iOS and Android over the bindings that exist today with no new emitter and no change to the callback signature.
+One table in the core decides which diagnostics may leave a device. Every host reads it rather than keeping its own copy. The table is exposed through a `#[uniffi::export]` function, so it reaches iOS and Android over the bindings that exist today with no new emitter and no change to the callback signature. A marker the core raised leaves as a log, a marker a host raised leaves as a captured event, and either way it also goes on the trail a crash carries.
 
 ## Conventions
 
 These are the standards for anything that sends telemetry from a host, and `AGENTS.md` points here for them. The last part shows what adding one looks like, and the rest of this document is the design these came out of.
 
-**Logs, issues and metrics are three products, not three spellings of one.** Sentry stores and indexes a log line, a captured event and a gauge separately. A diagnostic line goes to the log sink, something that broke goes out as an event, and a device reading goes out as a gauge. Sending one as another leaves it unqueryable beside its own kind.
+**Logs, issues and metrics are three products, not three spellings of one.** Sentry stores and indexes a log line, a captured event and a gauge separately. A marker the core raised goes to the log sink, a marker a host raised goes out as a captured event, and a device reading goes out as a gauge. Sending one as another leaves it unqueryable beside its own kind. A breadcrumb is none of the three. It is a field on an event rather than a product, which is why the trail has a convention of its own below.
 
-**A feature reports through the host's capture, never to Sentry.** An Android feature takes `HostEventCapture` and an iOS feature takes `HostEventRecording` or `IssueReporting`. A feature module that depends on the Sentry SDK is itself the defect, because it is a second place deciding what leaves the device.
+**A feature reports through the host's own reporter, never to Sentry.** A feature on either host takes `HostMarkerReporter` for a signal the table names, and an iOS feature takes `IssueReporting` for a flow that broke. One iOS package is the exception: `Materials` records `host.materials.node_plain` through `HostEventRecording`, naming it and choosing its level itself, so it is the one signal in the tree the table does not decide. A feature module that depends on the Sentry SDK is itself the defect, because it is a second place deciding what leaves the device.
 
-**Tags are what a captured event is queried on.** Whatever a search, a dashboard or an alert needs to filter by belongs in tags. Extras carry the detail you read once you have already found the event, and `setExtra` is deprecated in favour of structured contexts, so detail that belongs together belongs on a context. On the log path tags and extras flatten into one namespace where everything is searchable and a key spelled as both resolves to the extra, so a mapping still puts what it filters on in tags and the event reads the same way in either product.
+**Tags are what a captured event is queried on.** Whatever a search, a dashboard or an alert needs to filter by belongs in tags. Extras carry the detail you read once you have already found the event, and `setExtra` is deprecated in favour of structured contexts, so detail that belongs together belongs on a context. A marker's attributes decide this for it: the table declares each one as text, a count or a flag, text becomes a tag and the other two become extras, so what a query filters on is settled in the table rather than per host. On the log route every attribute flattens into one searchable namespace, which is why one declaration reads the same way in either product.
 
 **Every captured event sets a fingerprint.** An event that sets none is grouped by the stack trace Sentry attaches, which splits one event name across several groups as its frames drift. One group per event name is the default, and an event supplies its own key only where its grouping is finer than its name, as an issue does on its flow and kind. A log line has no grouping at all, so a signal that leaves as a log is counted by name and its fingerprint never reaches Sentry.
 
-**Severity says whether something broke, and that decides where the signal lands.** A flow that broke carries `error` and a lifecycle step carries `info`. `SentryHostEventRecorder` on iOS and `RealHostEventCapture` on Android send an info event to Sentry Logs and capture anything above it, so a mapping that picks a level is also picking which product its signal is queried in.
+**Who raised a signal decides which product holds it, and a signal with no severity has no route at all.** A marker the core raised reaches Sentry Logs under the `truapi.core` tag, at the severity the table carries. A marker a host raised is captured as an event and read in issues. Nothing chooses between the two at a call site and no level routes between them: `Severity` in the table is `Warn` or `Error`, `HostEventLevel` on Android is `WARNING` or `ERROR`, and a step that merely went normally carries neither, so it can never be named in the table and never leaves the device.
 
-**The core's marker table decides what may leave the device.** A host matches a target against the table rather than keeping a list of its own, so the question of what is exportable is answered in one reviewable place.
+**The core's marker table decides what may leave the device.** A host matches a target against the table rather than keeping a list of its own, so the question of which marker is exportable is answered in one reviewable place.
+
+**An issue carries a trail, and only an exported marker is on it.** A gate on the SDK admits one category, `truapi.marker`, and the automatic sources are switched off beside it, so a source those switches miss or that someone turns back on later trails nothing. A crumb carries the marker as its message and the attributes the table declared for it, which is the material the event itself carries, so a trail holds no request URL, no screen name and nothing a person typed.
 
 **No free text in a tag.** A tag's value comes from a closed set the code already knows. `CriticalIssue` takes its flow and kind as `StaticString` so an interpolated value cannot become one, and the key a threshold diagnostic counts against stays on the device.
 
 ### Adding a signal
 
-**A host event on Android.** The feature takes `HostEventCapture` by constructor injection, and the Hilt binding for it already exists, so there is nothing to wire. It takes `HostEventOriginProvider` as well. The capture call sits inside `runCatching { ... }.logFailure(...)`, so a telemetry failure cannot reach the feature it is watching. The event is built by an extension that reads `baseTags()` and `baseExtras()` off the origin, either on `HostEventOrigin` or on the feature's own domain event when it has one, as `GameReminderTelemetry.kt` does. `HostEvent` takes its level with no default, so every factory states whether its signal lands in logs or in issues. It lives beside the feature, and moves to `HostTelemetry.kt` in `:common` only once a second Gradle module raises it.
+**A host signal on Android.** The feature takes `HostMarkerReporter` by constructor injection, and the Hilt graph already provides it, so there is nothing to wire. It calls `report(CoreMarker.SOME_MARKER, attributes)` and chooses nothing else: the table gives the name, the severity and which of the offered attributes survive, and answers nothing at all for a marker it keeps on the device. The reporter adds this build of this app from `HostEventOrigin`, wraps the call in `runCatching { ... }.logFailure(...)` so a telemetry failure cannot reach the feature it is watching, and asks the core inside the capture's lambda so a build with capture off never crosses the boundary. `ProductNotificationTelemetry.kt` and `ProductPaymentTelemetry.kt` are the pair to read.
 
-**A host event on iOS.** The feature takes `any HostEventRecording`, defaulted to `NoopHostEventRecorder()`, and the composition point passes `IssueMonitoringFactory.createHostEventRecorder()`. A feature left on the default builds, runs and sends nothing. The feature holds a `HostEventOrigin` and a monotonic clock, and maps its own domain event onto a `HostEvent` through `HostEvent.make`, which adds the shared tags for it. The level on that mapping is the routing decision, since info leaves as a log line and anything above it is captured, so a lifecycle step is looked for in logs. `record` takes an autoclosure, so a build without reporting support never builds the event at all. `GameReminderDiagnostics.swift` and `GameReminderEvent.swift` are the pair to read, one for the recording and one for the mapping. A flow that broke goes out as a `CriticalIssue` through `IssueReporting` instead, which is what carries `error` and groups on flow and kind.
+**A host signal on iOS.** The feature holds a `HostMarkerReporter`, built at the composition point from `IssueMonitoringFactory.createHostEventRecorder()`, `IssueMonitoringFactory.createHostBreadcrumbRecorder()` and `HostEventOrigin.current`, and calls `report(.someMarker, attributes:)`. As on Android it chooses the marker and what it knows about it, and nothing more. `record` takes an autoclosure, so a build without reporting support never asks the core at all, and the trail is written inside the reporter rather than inside the recorder, so only a record the table returned reaches it. `ProductNotificationDiagnostics.swift` and `ProductPaymentDiagnostics.swift` are the pair to read. A flow that broke, rather than a signal the table names, goes out as a `CriticalIssue` through `IssueReporting`, which carries `error` and groups on flow and kind.
 
-**Naming one, and testing one.** An event is named `host.<area>.<thing>`, and the name is spelled once in the code, as a constant or as the mapping that derives it, so a test can assert it rather than repeat the string. Every signal in the tree carries a unit test over the event it produces, asserting its name, its tags and its extras. The test pins the level along with them, because that is the field deciding which product the signal lands in. The Android ones add a second test proving the event is not built at all while capture is off, which is the whole reason the call is lazy.
+**Naming one, and testing one.** A host marker is named by its entry in the table, so nothing on a host spells one and a misspelling does not build. A `CriticalIssue` is named `<flow>.<kind>` from the two static strings it was given. Every signal in the tree carries a unit test over the event it produces, asserting its name, its level, its tags and its extras. The iOS tests assert the crumb beside each signal, and the Android tests cover the crumb once over the writer itself. Each host also pins a marker the table keeps on the device, proving it reaches neither the event nor the trail, because that branch is the one a test set otherwise misses. The Android tests add one proving the event is not built at all while capture is off, which is the whole reason the call is lazy.
 
-**A core log line.** It starts as an entry in the `markers!` table in `rust/crates/truapi/src/markers.rs`, which carries a constant, its dotted target and its class. The call site then names that constant's `target` field.
+**A core marker.** It starts as an entry in the `markers!` table in `rust/crates/truapi/src/markers.rs`, which carries a constant, its dotted target, its class and what it may carry. An exported marker is raised as a `CoreEvent`, which is what puts it on the trail as well as in logs. A local marker may instead name the constant's `target` field from a tracing macro, which reaches the device log alone.
 
 ```rust
-/// A chain refused another follow because the node's budget is spent. Detail
-/// names the chain and the budget, never an account or a call.
-CHAIN_FOLLOW_BUDGET_REACHED = "truapi.chain.follow_budget_reached" => Export(Warn);
+/// A chain refused another follow because the node's budget is spent.
+/// Carries `chain`, `held` and `budget`, then counts over the follows
+/// holding a slot. Never an account, a call or a product: the follows
+/// themselves are named only on the device.
+CHAIN_FOLLOW_BUDGET_REACHED = "truapi.chain.follow_budget_reached" => Export(Warn)
+	carries {
+		"chain": Text, "held": Count, "budget": Count, "oldest_open_s": Count,
+		"idlest_call_s": Count, "never_called": Count, "dropped": Count, "calls": Count,
+	};
 
-warn!(target: markers::CHAIN_FOLLOW_BUDGET_REACHED.target, "{line}");
+CoreEvent::new(markers::CHAIN_FOLLOW_BUDGET_REACHED)
+	.text("chain", chain)
+	.count("held", held)
+	.count("budget", budget)
+	.emit();
 ```
 
 A marker is `Local` unless its doc comment can say what the detail carries and why that may leave the device, and that comment is what a reviewer reads when deciding. A target the table does not list never reaches a host, though the console still prints it locally. The detail a host receives is cut to `HOST_SINK_DETAIL_MAX_CHARS`, so a line carrying a list gives each entry a share of that room rather than trusting the whole to fit.
 
-**A metric.** A gauge today is a device reading raised by the host's own monitor, `DeviceReadingsMonitor` on iOS and `DeviceReadingsReporter` on Android, and neither surface is open to a feature. A number a feature wants to watch rides on an event instead, rather than through a second caller into Sentry. Counters ride on a context, which only a captured event carries, so a number on an info event goes in extras and arrives as a log attribute.
+**A metric.** A gauge today is a device reading raised by the host's own monitor, `DeviceReadingsMonitor` on iOS and `DeviceReadingsReporter` on Android, and neither surface is open to a feature. A number a feature wants to watch is declared as a count on its marker instead, rather than sent through a second caller into Sentry. It arrives as an extra on the captured event, or as an attribute on the log line where the core raised the marker.
 
-**Checking it once it ships.** A captured event is found in issues by its name, and an event that left at info is found in logs by the same name, which is both the body and the `event.name` attribute. Those log lines carry `tag` as `host.telemetry` while core and host-originated log lines carry a `truapi.` tag on that same attribute, so a query scoped to one namespace sees none of the other. The fingerprint is the name unless the event supplies a finer key, as an issue does on its flow and kind, so one captured name is one group, and a name arriving as several groups means the grouping key never reached Sentry. `host.platform`, `host.app_variant` and `host.native_app_version` are on every event from either host, and Android adds `host.app_flavor`. iOS sets them centrally in `HostEvent.make` while Android leaves each factory to call `baseTags()`, so an Android event missing them is a factory that forgot. Anything you cannot filter on in issues went to extras when it belonged in tags.
+**Checking it once it ships.** A host marker is found in issues by the marker itself, which is the event's name and its grouping key, so one marker is one group and a marker arriving as several groups means the key never reached Sentry. Those events carry `host.telemetry` as their logger. A core marker is found in logs by the same spelling, which is the body, under `tag` as `truapi.core`, so a query scoped to one of the two sees none of the other. `host.platform`, `host.app_variant`, `host.os_version`, `host.native_app_version` and `host.app_build` are on every host marker from either host, because the table's shared origin group declares them and the reporter offers them on every call. iOS adds `host.launch_id` and Android adds `host.app_flavor`, since neither host has an equivalent of the other's. Text is indexed and a count is not, so a field you cannot filter on in issues was declared as a count rather than as text.
 
 ## Motivation
 
@@ -64,56 +76,55 @@ Three things follow from that.
 
 **It grows with the host count.** Two hosts mean two copies. Desktop and dot.li make four, in three languages. Nothing in CI notices them diverging.
 
-**Prefix matching exports by default.** Matching `truapi.chain.` and three sibling prefixes exports a marker added under one of them later, with no review and no test change. There are 48 distinct `truapi.*` markers, 45 of them in production.
+**Prefix matching exports by default.** Matching `truapi.chain.` and three sibling prefixes exports a marker added under one of them later, with no review and no test change. The table holds 82 markers today, 36 of them exported, and it grows every time the core learns to say something new.
 
-**Collapsing severity at the boundary loses the alert.** A host that logs every exported marker at info makes `truapi.wire.undecodable_frame` and `truapi.chain.follow_budget_reached` arrive identically, so a core error cannot be alerted on. Host-originated lines keep their severity, so two lines under one tag namespace mean different things depending on who raised them.
+**Collapsing severity at the boundary loses the alert.** A host that logs every exported marker at info makes `truapi.wire.undecodable_frame` and `truapi.chain.follow_budget_reached` arrive identically, so a core error cannot be alerted on. Severity has to belong to the marker for either to be worth sending.
 
 The detail string is also built at the call site, so what a marker may carry is decided there rather than by its type. `logging::Account` and `logging::HostText` cover the two values that must not be written out whole, an account and a string a host handed the core, and both redact under `Display` and `Debug` so either sigil is safe to reach for. A value that holds an account inside it redacts in its own `Debug` for the same reason.
 
 ## The pipeline
 
-A line travels two stages, and which one governs depends on who raised it.
+A signal travels one of three routes, and which one it takes depends on who raised it and whether it carries attributes the table declared.
 
 ```
- CORE (rust)                   BOUNDARY          HOST stage 1          HOST stage 2         SENTRY
- ---------------------------   ---------------   ------------------    -----------------    ------
- warn!/info!  --> HostSinkLayer --> on_core_log --> logCoreLine --> Timber / SwiftyBeaver --> logs
-  truapi.* or WARN+, capped,      (2 strings)      the table gives     HostLogSinkTree /
-  unlisted target refused                          the severity        HostLogSinkDestination
-                                                                       tag "truapi." + INFO+
-   only a marker the table exports reaches that last column
+ CORE (rust)                   BOUNDARY          HOST                      SENTRY
+ ---------------------------   ---------------   -----------------------   ----------------
+ warn!/info!  --> HostSinkLayer --> on_core_log --> logCoreLine          --> logs
+  truapi.* or WARN+, capped,      (2 strings)      Timber / SwiftyBeaver     tag truapi.core
+  unlisted target refused                          tag "truapi." + INFO+
+
+ CoreEvent::emit --> HOST_SINK     --> on_core_event --> CoreEventLogger  --> logs + trail
+  a marker plus the attributes it declared              HostLogSinkDestination
+
+ a signal the host itself raised --> export_host_event --> HostMarkerReporter --> issues + trail
+  the host calls into the core and is answered with the marker, its severity and
+  those attributes the table declares, or with nothing, and then reports nothing
 
  an untargeted warn! or error! arrives under truapi.tracing.*, which the table
-   keeps local, so it stops at the device log ---------------------> (device only)
-
- CoreEvent::emit --> HostSinkLayer --> on_core_event --> the host's own event sink --> logs
-   a marker plus typed attributes, the same table deciding whether it leaves
-
- host-originated lines (truapi.auth, truapi.chain, truapi.payments)
-   join at stage 2 and never cross the boundary -----------------------> logs
+   keeps local, so it stops at the device log -----------------------------> (device only)
 ```
 
-For a core line the table is the decision. `logCoreLine` logs a marker at the severity the table gives it, and a marker the table does not list at debug, and every core line carries the same `truapi.core` tag, so stage 2 only executes what the table already chose.
+For a core line the table is the decision. `logCoreLine` logs a marker at the severity the table gives it, and a marker the table does not list at debug, and every core line carries the same `truapi.core` tag, so the host's own tag filter only passes what the table already chose. Every exported marker is raised as an event today, so what travels this route is local and reaches the device log alone.
 
 ## What this does not touch
 
-For a host-originated line, stage 2 is the only gate there is. Those lines carry their own tags and their own severities, and nothing upstream filters them, which is why the two tag filters stay, the one in `HostLogSinkTree` and the one in `HostLogSinkDestination` beside its info `minLevel`.
+The two tag filters stay, the one in `HostLogSinkTree` and the one in `HostLogSinkDestination` beside its info `minLevel`. No host writes a `truapi.` log line of its own today, so what they hold is a route rather than a set of callers: a line reaching the logger under that prefix by a way nobody planned is turned away there rather than sent.
 
-Each tag sends at most 60 lines a minute, and each `truapi.core` marker 60 of its own, so one noisy tag or marker cannot hide the others. A core event counts against its marker, and on iOS a host event counts against its own name. A tag, marker or event name stuck in a loop therefore costs at most 60 lines a minute per device.
+Each tag sends at most 60 lines a minute, and each `truapi.core` marker 60 of its own, so one noisy tag or marker cannot hide the others. A core event counts against its marker, so a marker stuck in a loop costs at most 60 lines a minute per device and the first line of the next minute says how many it stood in for. That cap is on the log route alone. A host marker is a captured event, which `HostLogFilter` never sees, so nothing rate limits one on the way out, and what holds a repeat down is the collapse on the trail.
 
 Both hosts count at the SDK's own gate, in `HostLogFilter`, which the SDK calls on every log whatever route reached the logger. A log carrying no tag this host writes is turned away there, so a line reaching the logger by a route nobody planned never leaves. The first line after a minute that dropped some carries the count as a `dropped` attribute rather than following an extra line, since emitting a log from inside the callback would re-enter it.
 
-Android installs that gate in `SentryLogGate`, which starts the SDK itself so the gate is in place before the first log, and reads every other option from the manifest as the SDK does when it starts itself. A build whose manifest carries no DSN starts nothing.
+Android installs that gate in `SentryLogGate`, which starts the SDK itself so both it and the breadcrumb gate are in place before the first log, and reads every other option from the manifest as the SDK does when it starts itself. A build whose manifest carries no DSN starts nothing. iOS sets the same two callbacks where it starts the SDK, in `SentryIssueMonitoringService`.
 
 A product's console output never reaches the sink. `ProductWebChromeClient` on Android and `JSEngineLogger` on iOS log it untagged at its own level. Only a testing build keeps it on the device, in the Android debug log or the iOS testnet log file, and a release build drops it. A product reports to its own Sentry project.
 
-Telemetry also leaves through six senders, three on each host. iOS carries four protocols (`HostEventRecording`, `IssueReporting`, `HostLogSink`, `DeviceReadingsMonitoring`), and the first two reach the backend through one sender, which splits on level so a `CriticalIssue` leaves as a captured event and a lifecycle step leaves as a log. On Android the three are `HostProcessTelemetry`, `DeviceReadingsInitializer` and `SentryHostLogSink`, and both `HostLogSinkTree` and `CoreEventLogger` reach that last one through `HostLogSink`.
+Telemetry leaves through eight senders, four on each host, one per thing Sentry stores: a captured event, a log, a gauge and a breadcrumb. iOS carries five protocols (`HostEventRecording`, `IssueReporting`, `HostBreadcrumbRecording`, `HostLogSink`, `DeviceReadingsMonitoring`), and `IssueReporting` reaches the backend through the recorder rather than through a sender of its own. On Android the four are `SentryEventCapture`, `SentryHostBreadcrumbRecorder`, `SentryHostLogSink` and `SentryMetricsCapture`, and both `HostLogSinkTree` and `CoreEventLogger` reach the log one through `HostLogSink`.
 
-**The web host has no core-log channel at all.** `on_core_log` is declared in `native/callbacks.rs:37`, inside `truapi::native`, which is `#[cfg(not(target_arch = "wasm32"))]` at `lib.rs:898`. There is no `onCoreLog` in any TypeScript source, and `truapi-codegen` walks the `platform` modules, never `native`. So Desktop and dot.li receive no core diagnostics, under any design.
+**The web host has no core-log channel at all.** `on_core_log` is declared on `HostCallbacks` in `native/callbacks.rs`, inside `truapi::native`, which `lib.rs` gates behind `#[cfg(not(target_arch = "wasm32"))]`. There is no `onCoreLog` in any TypeScript source, and `truapi-codegen` walks the `platform` modules, never `native`. So Desktop and dot.li receive no core diagnostics, under any design.
 
 ## Approach
 
-The core owns a table of every marker it may address to a host, each saying whether it may leave the device and at what severity. What its detail may hold is the doc comment beside it, read by reviewers rather than by anything on a device. It exposes that table through a `#[uniffi::export]` function, the way `parse_navigate` at `native.rs:65-68` is already exposed, so it rides `uniffi-bindgen-cli` with every other binding and needs no new emitter and no new CI job. Each host reads it once at startup and matches a target exactly, instead of keeping a list of exported prefixes of its own.
+The core owns a table of every marker it may address to a host, each saying whether it may leave the device and at what severity. What its detail may hold is the doc comment beside it, read by reviewers rather than by anything on a device. It exposes that table through a `#[uniffi::export]` function, the way `parse_product_id` in `native.rs` is already exposed, so it rides `uniffi-bindgen-cli` with every other binding and needs no new emitter and no new CI job. Each host reads it once at startup and matches a target exactly, instead of keeping a list of exported prefixes of its own.
 
 Exact matching is what makes a marker local by default. A target the table does not hold stays on the device, so a marker added later cannot ship off-device until someone says what it carries. `HostSinkLayer` applies the same rule on the way out, and refuses a host-addressed target the table does not list.
 
@@ -156,7 +167,11 @@ pub fn export_host_event(
 
 A host marker needs a target the table can hold. Every target is `truapi.`-prefixed, and a marker recording that something went normally carries no severity, so a host signal reaches this only once it is named in that space and is a warning or an error.
 
-The table names its first of them for the product notification path. A booking that did not reach the system and the store together is an error, and one the host refused because its own store was full is a warning, so the two are separate entries. The cap counts every product's bookings together, so the refusal names which product was turned away and how many the store held. Severity belongs to the marker rather than the caller, so once a host reports through these the level is the table's rather than one each host picks for itself.
+A host marker is captured as an event and a core marker leaves as a log, and that split is the design rather than unfinished work. A host marker records one incident on one device and carries the shared origin group a query filters on, which is what an issue is for. A core marker records a rate rather than an incident, and capturing it would attach a host stack trace from whichever thread the core happened to call back on, which says nothing about what went wrong. Both hosts route the same way, so a marker lands in the same product whichever raised it, and the trail carries both. Alerting on a core marker is an alert rule on its name rather than a reason to capture it.
+
+The table names five of them today, two for product notifications and three for product payments, and both hosts raise the same five. A booking that did not reach the system and the store together is an error, and one the host refused because its own store was full is a warning, so the two are separate entries rather than one entry at two levels. The cap counts every product's bookings together, so the refusal names which product was turned away and how many the store held. Severity belongs to the marker rather than the caller, so a signal lands at one level on both hosts rather than at one each picks for itself.
+
+The table lives in `truapi::markers`, beside the logging layer that enforces it rather than in `truapi::platform` with the host-facing contracts, because the predicate and the list have to stay together. The UniFFI surface over it sits in `truapi::native` with the rest of the exported functions.
 
 The map is the lookup itself rather than a list a host has to index, so the bindings carry no mirror of the registry struct: only the enums cross, as `[String: MarkerClass]` in Swift and `Map<String, MarkerClass>` in Kotlin.
 
@@ -164,7 +179,7 @@ The map is the lookup itself rather than a list a host has to index, so the bind
 
 The web hosts read the same table as `CORE_MARKERS`, a `ReadonlyMap<string, MarkerClass>` that `@parity/truapi-host/markers` exports. It is its own entry point so a package that decides what to forward depends on the table alone and not on the host runtime. `truapi-codegen` links against the registry and writes it out, so the UniFFI surface and the TypeScript one are two spellings of one list.
 
-What a marker may carry is declared on its entry rather than left to prose. The declaration does not cross to a device: it is read inside the core, by the event builder for the core's own facts and by `export_host_event` for a host's, so both are held to one list. The reasoning behind a declaration stays as the doc comment on the entry, for reviewers.
+What an exported marker may carry is declared on its entry rather than left to prose, and a local one documents its attributes in its doc comment instead, since the builder holds only an exported marker to a declaration. The declaration does not cross to a device: it is read inside the core, by the event builder for the core's own facts and by `export_host_event` for a host's, so both are held to one list. The reasoning behind a declaration stays as the doc comment on the entry, for reviewers.
 
 A set several markers share is declared once and named by each of them, which is what `HOST_ORIGIN` is. It holds which host a signal came from, the platform, the build of the app, its version, the system under it and which run of the app raised it, so a marker a host raises keeps the fields a query groups by without restating them. The two hosts do not hold the same set, so a field one has no equivalent of is absent from its signals rather than empty. Every key in it is text or a count rather than a label, because a label is a standing claim that the core wrote the value in its own source, and `export_host_event` reads an attribute's kind from the shape of the value a host handed it. The bound and the escaping each host string passes through is what stands in for that guarantee.
 
@@ -180,7 +195,7 @@ That predicate is what actually enforces it for a target built at runtime. The n
 
 **What the table decides.** A marker absent from it is local, because lookup is exact. `MarkerClass::Export { severity }` is what keeps a core error an error at Sentry rather than flattening it to a warning. The rule exists once, in the core, whatever the host count.
 
-The two tag filters stay. They are the only gate on host-originated lines such as `truapi.payments`, which the core table says nothing about. Deleting them would ship every host debug line on any tag.
+The two tag filters stay. They gate a route rather than a set of callers, so a line arriving on a `truapi.` tag that nothing here planned is turned away by them. Deleting them would ship every host debug line on any tag.
 
 ## Core events
 
@@ -218,7 +233,23 @@ An attribute the core builds is bounded by `CORE_EVENT_TEXT_MAX_CHARS`, one a ho
 
 `HostBridge` defaults the callback to nothing on both hosts, so a host carries structured traffic once it says it wants it.
 
-Both apps send a marker the table exports to Sentry at the table's severity, as a log whose body is the marker, tagged `truapi.core`, with each attribute beside the tag. A marker the table keeps local or does not list never reaches Sentry. On Android both bridges call one injected `CoreEventLogger`, which writes the event to the device log at debug and hands an exported marker to `HostLogSink`, bound to `SentryHostLogSink`. `HostLogSinkTree` forwards the lines it matches to that same sink, so Sentry logs there leave from one place. On iOS both bridges call `logCoreEvent` on the logger they already hold, typed `CoreEventLoggerProtocol`. It logs the event as a `[truapi.core]` line at the marker's level, or at debug when the marker is not exported, and carries the attributes as SwiftyBeaver context. `HostLogSinkDestination`, the one destination that holds the `HostLogSink`, forwards that line at info and above as the marker with the attributes as fields.
+Both apps send a marker the table exports to Sentry at the table's severity, as a log whose body is the marker, tagged `truapi.core`, with each attribute beside the tag, and put the same marker on the trail an issue carries. A marker the table keeps local or does not list never reaches Sentry and goes on no trail. On Android both bridges call one injected `CoreEventLogger`, which writes the event to the device log at debug and hands an exported marker to `HostLogSink`, bound to `SentryHostLogSink`, and to `HostBreadcrumbRecorder`. `HostLogSinkTree` forwards the lines it matches to that same sink, so Sentry logs there leave from one place. On iOS both bridges call `logCoreEvent` on the logger they already hold, typed `CoreEventLoggerProtocol`. It logs the event as a `[truapi.core]` line at the marker's level, or at debug when the marker is not exported, and carries the attributes as SwiftyBeaver context. `HostLogSinkDestination`, the one destination that holds the `HostLogSink`, forwards that line at info and above as the marker with the attributes as fields, and writes the crumb.
+
+## The trail an issue carries
+
+A crash arrives with a stack trace and nothing before it. A trail is the only thing the reporting backend attaches to one, so an exported marker goes on the trail as well as wherever else it lands, and an issue then says what the core and the host were doing rather than only where the process stopped.
+
+**Only an exported marker is on it.** A gate on the SDK, `beforeBreadcrumb` on both hosts, admits one category, `truapi.marker`. The switches beside it are the saving rather than the rule: iOS clears `enableAutoBreadcrumbTracking` and `enableNetworkBreadcrumbs`, and Android calls `enableAllAutoBreadcrumbs(false)`, which reaches six of the SDK's flags and not the fragment, navigation or request ones. The gate is what holds, so a source those switches miss, or that someone turns back on later, trails nothing.
+
+**A crumb carries what the marker's entry declares.** Its message is the marker, its level is the table's severity, and its data is the attributes the table returned, through the same conversion the event itself takes. Nothing else is added, so a trail holds no request URL, no screen name, no provider text and nothing a person typed.
+
+**Four write points, two per host.** A core marker goes on the trail where it reaches the log sink, in `CoreEventLogger` on Android and `HostLogSinkDestination` on iOS. A host marker goes on it where the record comes back, in `RealHostEventCapture` on Android and `HostMarkerReporter` on iOS. iOS writes it on the thread that raised the marker, which is why `HostLogSinkDestination` sets `asynchronously = false`: the trail is read at the moment a crash is written, so a crumb queued behind the raising thread can miss its own crash.
+
+**A repeat collapses.** `CollapsingHostBreadcrumbRecorder` wraps the real recorder on both hosts and drops a crumb matching the one before it on marker, level and attributes. Both routes share the one recorder, so they agree on which crumb was last. A marker carrying a value that changes, a counter or an ephemeral port, is not a repeat and is not collapsed, which is the point of matching on the attributes too: what collapses is a loop saying the same thing.
+
+**A trail survives a native abort.** A crumb has to reach the scope a native crash is read from before the process goes, and it does, so an abort inside the core arrives carrying the markers raised before it. iOS writes that scope on the calling thread. Android hands it to the SDK's own executor, so the last marker before an abort can lose that race and the trail end one short.
+
+**How long it is.** Both hosts keep the newest 100 and the SDK drops the oldest past that, so a trail is the recent past rather than the session, which is what a crash wants. The log gate's cap of 60 lines a minute does not reach here, because the crumb is written whether or not that gate keeps the line beside it, so a burst the gate trims still fills the trail. The collapse is what stands in for it, and for a core marker the count of how often something repeated stays on the log route, since a crumb cannot be amended once added.
 
 ## Trade-offs
 
@@ -230,9 +261,9 @@ The benefit is that the number of places the rule is written stays at one as hos
 
 ## Funding events
 
-Funding's flow facts leave the core as core events under markers the table keeps on the device, so each app's `onCoreEvent` sink writes them to its own log at debug and they go no further. The exceptions are the faults, which are exported and reach Sentry through the gates the hosts already have. No host code is written for them beyond that sink. The apps log only their own UI events, named `host.funding.*`, through their own recorders.
+Funding's flow facts leave the core as core events under markers the table keeps on the device, so each app's `onCoreEvent` sink writes them to its own log at debug and they go no further. The exceptions are the faults, which are exported and reach Sentry through the gates the hosts already have. No host code is written for them beyond that sink.
 
-**The markers.** Each fact is a `truapi.funding.*` entry in the `markers!` table, `Local`, except `truapi.funding.ended_unexpectedly`, which is `Export(Error)` so a fault can be alerted on. What the store keeps between runs, and what a provider answered that does not fit, sit under `truapi.funding_store.` and `truapi.funding_provider.` instead, because they carry no session and no reference. The table gates the event path as it does the log path, so a local entry reaches a host's own log and nothing beyond it, and an entry missing from the table reaches no host at all. Each entry declares the attributes it carries, and its doc comment says the closed set each takes.
+**The markers.** Each fact is a `truapi.funding.*` entry in the `markers!` table, `Local`, except `truapi.funding.ended_unexpectedly`, which is `Export(Error)` so a fault can be alerted on. What the store keeps between runs, and what a provider answered that does not fit, sit under `truapi.funding_store.` and `truapi.funding_provider.` instead, because they carry no session and no reference. The table gates the event path as it does the log path, so a local entry reaches a host's own log and nothing beyond it, and an entry missing from the table reaches no host at all. Each entry documents the attributes it carries in its doc comment, and `ended_unexpectedly`, the one that is exported, declares them on the entry as well.
 
 | Marker | Logged when |
 |---|---|
@@ -265,10 +296,11 @@ That is the core's own console line; a host receives the same as typed attribute
 
 ## Open questions
 
-1. Does the registry belong beside the logging layer in `truapi`, or in the `truapi::platform` module with the other host-facing contracts?
-2. Do metrics want the same treatment that events have, or is a count on an event enough? Funding's measures are counts on its core events for now.
-3. When Desktop and dot.li get a core-log channel, does it carry the class on each line or read the table the way the native hosts do?
+1. Do metrics want the same treatment that events have, or is a count on an event enough? Funding's measures are counts on its core events for now.
+2. When Desktop and dot.li get a core-log channel, does it carry the class on each line or read the table the way the native hosts do?
+3. Android hands the native crash scope to the SDK's own executor, so the last marker before an abort can lose that race. Whether that wants a synchronous scope sync, and what it would cost on the raising thread, is open.
+4. A repeat collapses on the trail, so how many times something repeated survives on the log route for a core marker and nowhere at all for a host one. Whether a trail wants that count, which means amending a crumb the SDK has already taken, is open.
 
 ## Delivery
 
-The Rust table lands first, then iOS and Android read it and their own lists go with it. Desktop and dot.li read the same table once they have a core-log channel to carry it on. Tracked on #1796, which carries a task per host alongside the Rust ones.
+Both native hosts read the table and keep no list of their own. Desktop and dot.li read the same table once they have a core-log channel to carry it on, which is the work left. Tracked on #1796, and on #2330 for what reaches Sentry and by which route.

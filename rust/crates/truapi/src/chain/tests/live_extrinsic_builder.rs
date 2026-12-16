@@ -106,6 +106,15 @@ impl PersonhoodSigner for UnverifiableProofs {
 	) -> Result<Vec<u8>, StatementAllowanceError> {
 		Ok(UNVERIFIABLE_PROOF.to_vec())
 	}
+
+	fn prove_multi_context(
+		&self,
+		_ring: &RingParams,
+		_contexts: &[[u8; 32]],
+		_message: &[u8],
+	) -> Result<Vec<u8>, StatementAllowanceError> {
+		Ok(UNVERIFIABLE_PROOF.to_vec())
+	}
 }
 
 fn lite_people_ring() -> RingParams {

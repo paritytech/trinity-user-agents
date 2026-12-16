@@ -60,7 +60,7 @@ class ProductTrUAPIHostBridgeTest {
         productGameReminder = gameReminder,
         extensionVersions = mockk(),
         lightClient = LightClient(storage = mockk(), chains = emptySet()),
-        coreEventLogger = CoreEventLogger { _, _, _, _ -> },
+        coreEventLogger = CoreEventLogger(sink = { _, _, _, _ -> }, breadcrumbs = { _, _, _ -> }),
         scope = scope,
     )
 
@@ -172,7 +172,7 @@ class ProductTrUAPIHostBridgeTest {
 
         coVerify {
             gameReminder.schedule(game, 1_000)
-            gameReminder.cancelByProduct(game)
+            gameReminder.cancel(game)
         }
     }
 

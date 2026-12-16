@@ -11,6 +11,7 @@ import io.paritytech.polkadotapp.common.presentation.screens.BaseViewModel
 import io.paritytech.polkadotapp.common.presentation.ui.errors.PresentationError
 import io.paritytech.polkadotapp.common.presentation.ui.errors.PresentationThrowable
 import io.paritytech.polkadotapp.common.presentation.ui.errors.StringResPresentationError
+import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.flatMap
 import io.paritytech.polkadotapp.common.utils.launchUnit
 import io.paritytech.polkadotapp.common.utils.runCancellableCatching
@@ -50,6 +51,7 @@ class FundingProviderFrameViewModel @Inject constructor(
     private val router: ProductsRouter,
     private val contextManager: ContextManager,
     private val fileProvider: FileProvider,
+    private val coroutineDispatchers: CoroutineDispatchers,
 ) : BaseViewModel() {
     private val frame: FundingFrame? = frames.get(FundingFrameRequestId(savedStateHandle.get<String>(FundingProviderFrameBottomSheet.REQUEST_ID).orEmpty()))
 
@@ -118,7 +120,7 @@ class FundingProviderFrameViewModel @Inject constructor(
 
     // `null` when the picker was dismissed or failed, which releases the input so it can open again.
     suspend fun pickFiles(params: FileChooserParams): Array<Uri>? =
-        runCancellableCatching { WebFileChooserExecutor(contextManager.requireActivity(), params, fileProvider).execute() }
+        runCancellableCatching { WebFileChooserExecutor(contextManager, params, fileProvider, coroutineDispatchers).execute() }
             .flatMap { it }
             .getOrElse { failure ->
                 showPresentationError(FundingFilesPresentationError(failure))

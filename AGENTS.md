@@ -14,9 +14,12 @@ rust/crates/
                          (Humanity, Jollity, Collectibles),
                          its `stack` module resolves the Trinity stack the host runs, the
                          core's only chain configuration, from the descriptor its build
-                         bundles or from one it imports by link, its `chain` module
+                         bundles or from one it imports by link, and reads the host build
+                         configs (`*.build.json`) that name a bundled one, its `chain` module
                          builds the core's own extrinsics through
-                         `ExtrinsicService` and reads and writes contracts through
+                         `ExtrinsicService`, decodes the calls products hand over
+                         with `DecodedCall` for the `Content` confirmation review,
+                         and reads and writes contracts through
                          `EvmContractCaller` with signer-bound prepared transactions;
                          on native targets, its `durable` module follows presigned
                          transactions to a verdict over the core database and builds
@@ -35,6 +38,10 @@ rust/crates/
                          `pgas_claims` module claims PGAS as deferred durable transactions
                          for NFT transfers to depend on, at most one active claim per
                          destination, each built from the signed-in session;
+                         its `product_transactions` module keeps the durable transactions
+                         products hand over through `Signing`, on Asset Hub and People,
+                         signed and retried with a product account's key, or tracked as signed,
+                         under each product's group and key;
                          its `public_profile` domain resolves and caches
                          profile records, and its `image_loader` reads the images they name
                          from Bulletin by CID and checks them; its `materials` module keeps
@@ -121,7 +128,9 @@ hosts/dotli/               dotli submodule
 stacks/                    generated copies, which host builds bundle, of each signed known stack's
                            link and descriptor, and in `light-specs/` the light specs truapi-host
                            ships for its built-ins; `scripts/update-stacks.sh` writes them from
-                           `rust/crates/trinity-stack/known-stacks.json`
+                           `rust/crates/trinity-stack/known-stacks.json`. Beside them, Parity's
+                           host build configs (`*.build.json`), each naming one of those stacks,
+                           in the format the core reads and `truapi-host stack verify --config` checks
 docs/                      design docs, RFCs, feature proposals
 scripts/codegen.sh         regenerate the TS client from the Rust crate
 scripts/battery.sh         run the generated battery against both headless CLI host roles,
@@ -216,8 +225,8 @@ rust-toolchain.toml        pins every other cargo command in the repo to stable
   reproduces one archive locally, and `make e2e-cli-update` installs and
   self-updates it against a loopback release server.
 - The browser core does not link `verifiable`, whose ring prover compiles in
-  4.5 MiB of powers of tau. `truapi-verifiable` holds the four ring-VRF
-  operations truapi uses (member, sign, alias, prove). Native builds link
+  4.5 MiB of powers of tau. `truapi-verifiable` contains the five ring-VRF
+  operations truapi uses (member, sign, alias, prove, prove_multi_context). Native builds link
   it; the browser core loads it as a separate WASM module,
   `truapi_verifiable.js` and `truapi_verifiable_bg.wasm` beside the core's own
   files in each bundle (`dist/wasm/web/` or `dist/wasm/testing/`), in the
@@ -353,13 +362,14 @@ Two ways to lose work that involve no pushing at all:
 ## Host telemetry
 
 - Follow the Conventions section of `docs/design/host-telemetry.md` for anything
-  that sends telemetry from a host. Read it before adding an event, a log line
+  that sends telemetry from a host. Read it before adding a signal, a log line
   or a metric, and before touching a sender. It covers which Sentry product a
-  signal belongs in and how its level decides that, which field a captured
-  event is queried on, why every captured event sets a fingerprint, and what
-  the core's marker table decides. Its `Adding a signal` subsection shows what
-  a host event looks like on each host, how a core log line is registered and
-  raised, and how to check one in Sentry.
+  signal belongs in and why that follows from who raised it, which field a
+  captured event is queried on, why every captured event sets a fingerprint,
+  what goes on the trail an issue carries, and what the core's marker table
+  decides. Its `Adding a signal` subsection shows what a host signal looks like
+  on each host, how a core marker is registered and raised, and how to check
+  one in Sentry.
 - A funding fact the core emits is a `CoreEvent` under a `truapi.funding.*`
   marker whose entry in `markers.rs` documents its attributes, built in
   `runtime/funding_telemetry.rs`. The table keeps every one of them on the

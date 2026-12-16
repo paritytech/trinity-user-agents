@@ -10,7 +10,6 @@ import io.parity.truapi.LightClient
 import io.parity.truapi.CoreChainConnections
 import io.parity.truapi.TrUAPIHostRuntime
 import io.paritytech.polkadotapp.common.data.app.AppLifecycleState
-import io.paritytech.polkadotapp.common.data.network.TestnetEnvironment
 import io.paritytech.polkadotapp.common.data.storage.preferences.encrypted.EncryptedPreferences
 import io.paritytech.polkadotapp.common.presentation.AppLifecycleObserver
 import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
@@ -65,7 +64,6 @@ import javax.inject.Singleton
 @Singleton
 class TrUAPIHostRuntimeProvider @Inject constructor(
     @param:ApplicationContext private val context: Context,
-    private val environment: TestnetEnvironment,
     private val chainDirectory: TrUAPIChainDirectory,
     private val lightClient: LightClient,
     private val localSessionSource: TrUAPILocalSessionSource,
@@ -105,7 +103,6 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
     private val chainConnections = CoreChainConnections(
         resolver = { genesisHash -> cachedChains.get().endpoints[genesisHash.hexKey()].orEmpty() },
         lightClient = lightClient,
-        onLog = { Timber.tag("truapi.chain").i("%s", it) },
     )
 
     /**
@@ -161,7 +158,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
         return HostRuntimeConfig(
             hostName = HOST_NAME,
             hostVersion = hostVersion(),
-            stack = TrUAPIStack.of(environment).bundled(context),
+            stack = TrUAPIStack.bundled(context),
             localSessionSecret = localSession?.secret,
             localSessionLiteUsername = localSession?.liteUsername,
             databaseDirectory = truapiDatabaseDirectory(context).apply { mkdirs() }.absolutePath,
@@ -305,7 +302,6 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
          */
         override fun authStateChanged(state: AuthState) {
             authState.value = state
-            Timber.tag("truapi.auth").i("%s", state.marker())
         }
     }
 

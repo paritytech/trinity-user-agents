@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
@@ -96,8 +97,8 @@ fun UsernameTextField(
                             ),
                         textAlign = TextAlign.Center,
                         style = PolkadotTheme.typography.body.small,
-                        text = status.text.orEmpty(),
-                        color = statusColor(status.style)
+                        text = status.text ?: AnnotatedString(""),
+                        color = statusTextColor(status.style)
                     )
                 }
             }
@@ -136,6 +137,14 @@ private fun DigitsSuffix(
     }
 }
 
+// The neutral border colour is too faint on the pill's translucent background to read as text
+@Composable
+private fun statusTextColor(style: UsernameFieldStyle) = when (style) {
+    UsernameFieldStyle.Neutral -> PolkadotTheme.colors.fg.secondary
+    UsernameFieldStyle.Error,
+    UsernameFieldStyle.Success -> statusColor(style)
+}
+
 @Composable
 private fun statusColor(style: UsernameFieldStyle) = when (style) {
     UsernameFieldStyle.Neutral -> PolkadotTheme.colors.stroke.primary
@@ -151,7 +160,7 @@ fun PickUsernameAvailableScreenPreview() {
             username = "best_username",
             onUsernameChanged = {},
             onDigitsChanged = {},
-            status = UsernameFieldStatus(UsernameFieldStyle.Success, "It's yours!"),
+            status = UsernameFieldStatus(UsernameFieldStyle.Success, AnnotatedString("It's yours!")),
             digitsFieldState = DigitsFieldState.Visible(digits = "42", isValid = true),
             postfix = null,
             isEnabled = true
@@ -167,7 +176,7 @@ fun PickUsernameInvalidDigitsPreview() {
             username = "best_username",
             onUsernameChanged = {},
             onDigitsChanged = {},
-            status = UsernameFieldStatus(UsernameFieldStyle.Error, "Digits taken. Try again."),
+            status = UsernameFieldStatus(UsernameFieldStyle.Error, AnnotatedString("Digits taken. Try again.")),
             digitsFieldState = DigitsFieldState.Visible(digits = "77", isValid = false),
             postfix = null,
             isEnabled = true
@@ -199,7 +208,7 @@ fun PickUsernameTakenScreenPreview() {
             username = "best_username",
             onUsernameChanged = {},
             onDigitsChanged = {},
-            status = UsernameFieldStatus(UsernameFieldStyle.Error, "Taken. Try another."),
+            status = UsernameFieldStatus(UsernameFieldStyle.Error, AnnotatedString("Taken. Try another.")),
             digitsFieldState = DigitsFieldState.Hidden,
             postfix = null,
             isEnabled = true
