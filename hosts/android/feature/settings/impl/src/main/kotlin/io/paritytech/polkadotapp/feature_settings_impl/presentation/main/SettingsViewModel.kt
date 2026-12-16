@@ -17,7 +17,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import javax.inject.Inject
 
@@ -29,8 +28,16 @@ class SettingsViewModel @Inject constructor(
 ) : BaseViewModel() {
     private val isLanguageSettingsAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
 
-    private val observedBackupRow: Flow<BackupRowUiState?> = interactor.observeBackupStatus()
-        .map { status -> status.getOrNull()?.toBackupRowUiState() }
+    private val observedBackupRow: Flow<BackupRowUiState?> = combine(
+        interactor.observeBackupStatus(),
+        interactor.observeBackupProgress()
+    ) { status, progress ->
+        if (progress.isRestoredBalancePending()) {
+            BackupRowUiState.RESTORED_BALANCE_PENDING
+        } else {
+            status.getOrNull()?.toBackupRowUiState()
+        }
+    }
 
     val state: StateFlow<SettingsUiState> = combine(
         observedBackupRow,
