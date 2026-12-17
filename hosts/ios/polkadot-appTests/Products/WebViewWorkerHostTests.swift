@@ -15,7 +15,7 @@ struct WebViewWorkerHostTests {
         let gate = AsyncStream<Void>.makeStream()
         let first = Attempt(noHandle: .init())
         let second = Attempt(noHandle: .init())
-        let host = WebViewWorkerHost { attempt in
+        let builder = StubWorkerBuilder { attempt in
             if attempt === first {
                 entered.continuation.finish()
                 // Waiting on another task models a fetch that ignores its caller's cancellation.
@@ -26,6 +26,7 @@ struct WebViewWorkerHostTests {
             return replacement.runtime()
         }
 
+        let host = WebViewWorkerHost(builder: builder)
         let firstLaunch = host.start(attempt: first)
         try await withTimeout(.hangGuard) { for await _ in entered.stream {} }
         firstLaunch.stop()
@@ -47,7 +48,8 @@ struct WebViewWorkerHostTests {
     func aLostWebProcessReportsItsOwnAttempt() async throws {
         let view = WebViewFixture()
         let attempt = Attempt(noHandle: .init())
-        let host = WebViewWorkerHost { _ in view.runtime() }
+        let builder = StubWorkerBuilder { _ in view.runtime() }
+        let host = WebViewWorkerHost(builder: builder)
         let launch = host.start(attempt: attempt)
         #expect(try await attempt.nextEvent() == .started)
 
@@ -63,7 +65,8 @@ struct WebViewWorkerHostTests {
         let view = WebViewFixture()
         view.engine.moduleLoadFails = true
         let attempt = Attempt(noHandle: .init())
-        let host = WebViewWorkerHost { _ in view.runtime() }
+        let builder = StubWorkerBuilder { _ in view.runtime() }
+        let host = WebViewWorkerHost(builder: builder)
         let launch = host.start(attempt: attempt)
 
         #expect(try await attempt.nextEvent() == .failed(String(describing: JSEngineError.moduleLoadFailed)))
@@ -77,7 +80,8 @@ struct WebViewWorkerHostTests {
         struct MissingWorker: Error {}
 
         let attempt = Attempt(noHandle: .init())
-        let host = WebViewWorkerHost { _ in throw MissingWorker() }
+        let builder = StubWorkerBuilder { _ in throw MissingWorker() }
+        let host = WebViewWorkerHost(builder: builder)
         let launch = host.start(attempt: attempt)
         #expect(try await attempt.nextEvent() == .failed(String(describing: MissingWorker())))
         launch.stop()
@@ -89,7 +93,7 @@ struct WebViewWorkerHostTests {
     func aStartupTheCoreStoppedReportsNoFailure() async throws {
         let building = AsyncStream<Void>.makeStream()
         let fetch = AsyncStream<Void>.makeStream()
-        let host = WebViewWorkerHost { _ in
+        let builder = StubWorkerBuilder { _ in
             building.continuation.finish()
             // Waiting on the stream itself models a fetch that ends when its caller is cancelled.
             for await _ in fetch.stream {}
@@ -99,6 +103,7 @@ struct WebViewWorkerHostTests {
         do {
             let attempt = Attempt(noHandle: .init())
             events = attempt.events.stream
+            let host = WebViewWorkerHost(builder: builder)
             let launch = host.start(attempt: attempt)
             try await withTimeout(.hangGuard) { for await _ in building.stream {} }
             launch.stop()
@@ -107,6 +112,14 @@ struct WebViewWorkerHostTests {
         // The startup task holds the last reference to the attempt, so its events end when it does.
         let reported = try await withTimeout(.hangGuard) { await events.first { _ in true } }
         #expect(reported == nil)
+    }
+}
+
+private struct StubWorkerBuilder: TrUAPIWorkerBuilding {
+    let build: @Sendable (WorkerAttempt) async throws -> TrUAPIWorkerRuntime
+
+    func makeRuntime(attempt: WorkerAttempt) async throws -> TrUAPIWorkerRuntime {
+        try await build(attempt)
     }
 }
 

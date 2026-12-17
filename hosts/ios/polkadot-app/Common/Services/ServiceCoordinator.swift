@@ -224,11 +224,10 @@ extension ServiceCoordinator {
         let workerBuilder = TrUAPIWorkerBuilder(
             contentLoader: spaFlowState.contentLoader,
             dotNsResolver: spaFlowState.dotNsResolver,
-            productFileProvider: productFileProvider
+            productFileProvider: productFileProvider,
+            contexts: contexts,
+            services: workerServices
         )
-        let webViewHost = WebViewWorkerHost { attempt in
-            try await workerBuilder.makeRuntime(attempt: attempt, contexts: contexts, services: workerServices)
-        }
         let fundingService = FundingService(logger: logger)
         // The root locator lets the SPA factory and product updates reach
         // the same dashboard session as Chat.
@@ -241,7 +240,7 @@ extension ServiceCoordinator {
             settingsManager: SettingsManager.shared,
             coreStorage: TrUAPILocalStorage.createCoreLocalStorage(),
             confirmationRouterFacade: confirmationRouter,
-            workerEngine: webViewHost,
+            workerEngine: WebViewWorkerHost(builder: workerBuilder),
             fundingHandler: fundingService,
             remoteConfig: FirebaseFacade.shared,
             logger: logger

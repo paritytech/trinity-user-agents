@@ -1,10 +1,12 @@
 import Foundation
+import BulletinChain
 import Products
 import Testing
 import TrUAPIHost
 @testable import polkadot_app
 
 struct TrUAPIWorkerBuilderTests {
+    @MainActor
     @Test
     func fetchesThePublishedWorkerArchiveBeforeReturningItsEntry() async throws {
         let id = try ProductId("provider.dot")
@@ -20,7 +22,17 @@ struct TrUAPIWorkerBuilderTests {
         let builder = TrUAPIWorkerBuilder(
             contentLoader: loader,
             dotNsResolver: resolver,
-            productFileProvider: NoChatProductFiles()
+            productFileProvider: NoChatProductFiles(),
+            contexts: ProductWorkerContexts(presentationFallback: { nil }),
+            services: ProductExecutionServices(
+                hostProvider: StubProductHostProvider(syncHostResult: nil, asyncHostResult: .success(nil)),
+                gameReminders: nil,
+                logger: Logger.shared,
+                chainRegistry: MockChainRegistry(),
+                notificationScheduler: MockNotificationScheduler(),
+                ipfsFetcher: IpfsFetcher(ipfsBaseURL: .temporaryDirectory),
+                themeManager: MockThemeManager()
+            )
         )
 
         let source = try await builder.workerSource(for: id)
