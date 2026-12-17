@@ -20,7 +20,7 @@ extension TabBarFoldController {
     struct Outputs {
         /// Receives the Edge glow's rect and how its opacity is set. The glow is drawn outside the bar's transform.
         let glow: (CGRect, TabBarEdgeGlowOpacity) -> Void
-        /// Receives the tucked bar's tap target, or `.zero` when it is not tucked.
+        /// Receives the tucked bar's Grab zone, or `.zero` when there is none.
         let grabZone: (CGRect) -> Void
         /// A state other than `.shown` must dismiss any open panel.
         let closePanel: () -> Void

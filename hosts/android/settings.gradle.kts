@@ -41,6 +41,8 @@ include(":config:detekt:rules")
 
 include(":feature:account:api")
 include(":feature:account:impl")
+include(":feature:app-update:api")
+include(":feature:app-update:impl")
 include(":feature:balances:api")
 include(":feature:balances:impl")
 include(":feature:calls:api")

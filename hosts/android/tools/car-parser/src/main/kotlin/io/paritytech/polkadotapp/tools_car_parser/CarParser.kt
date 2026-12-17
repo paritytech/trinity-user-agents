@@ -39,29 +39,16 @@ import java.io.RandomAccessFile
  */
 object CarParser {
     /**
-     * Parses a CARv1 archive and reconstructs the file tree.
-     */
-    fun parse(carBytes: ByteArray): Result<UnpackedCarArchive> = runCatching {
-        val carFile = decode(carBytes)
-
-        require(carFile.roots.isNotEmpty()) { "CAR archive has no root CIDs" }
-        val rootCid = carFile.roots.first()
-
-        val files = UnixFsDecoder.reconstructFileTree(rootCid, carFile.blocks)
-        UnpackedCarArchive(files)
-    }
-
-    /**
      * Streams a CARv1 archive from disk and reconstructs the file tree, emitting each file to
      * [onFile] as it is reassembled rather than materializing the whole archive in memory.
      *
-     * Unlike [parse], this never holds the archive (or any whole file) in memory: a single
+     * This never holds the archive (or any whole file) in memory: a single
      * sequential scan builds a `CID -> offset` index ([CarBlockIndex]), then a DFS traversal
-     * streams each file's content straight from disk. Use this for large archives that would
-     * OOM the buffered path.
+     * streams each file's content straight from disk.
      *
      * The [content] stream passed to [onFile] is backed by the open archive file and must be
-     * fully consumed before [onFile] returns. Throws on malformed input (the caller is expected
+     * fully consumed before [onFile] returns. Throws on malformed input, including a block whose bytes do
+     * not hash to its CID or that the hash it names cannot check (the caller is expected
      * to wrap this in `runCatching` / `mapCatching`); a thrown exception lets the caller clean up
      * any partially-written output.
      */
@@ -77,50 +64,35 @@ object CarParser {
      * Used to detect legacy deployments where the CID points to an uploaded CAR file
      * rather than a directory.
      */
-    fun looksLikeCarArchive(data: ByteArray): Boolean {
-        if (data.size < 10) return false
+    fun looksLikeCarArchive(data: ByteArray): Boolean = rootOrNull(data) != null
+
+    /** The first root CID of the CARv1 header [data] starts with, or null if it does not start with one. */
+    fun rootOrNull(data: ByteArray): Cid? {
+        if (data.size < 10) return null
 
         return try {
             val input = ByteArrayInputStream(data)
             val codedInput = CodedInputStream.newInstance(input)
             val headerLength = codedInput.readRawVarint32()
-            if (headerLength <= 0 || headerLength > data.size) return false
+            if (headerLength <= 0 || headerLength > data.size) return null
 
             val headerBytes = codedInput.readRawBytes(headerLength)
             val header = CborHeaderDecoder.decode(headerBytes)
-            header.version == 1 && header.roots.isNotEmpty()
+            header.roots.firstOrNull()?.takeIf { header.version == 1 }
         } catch (_: Exception) {
-            false
+            null
         }
     }
 
-    private fun decode(carBytes: ByteArray): CarFile {
-        val input = ByteArrayInputStream(carBytes)
-        val codedInput = CodedInputStream.newInstance(input)
-
-        val headerLength = codedInput.readRawVarint32()
-        val headerBytes = codedInput.readRawBytes(headerLength)
-        val header = CborHeaderDecoder.decode(headerBytes)
-
-        val blocks = mutableMapOf<Cid, BlockData>()
-
-        while (!codedInput.isAtEnd) {
-            val blockLength = codedInput.readRawVarint32()
-            val blockBytes = codedInput.readRawBytes(blockLength)
-
-            val blockStream = ByteArrayInputStream(blockBytes)
-            val cid = Cid.cast(blockStream as java.io.InputStream)
-            val data = blockStream.readBytes()
-
-            blocks[cid] = data
-        }
-
-        return CarFile(roots = header.roots, blocks = blocks)
+    /** Throws unless the whole of [file] hashes to [cid], for content stored as a single raw block. */
+    fun requireRawContent(file: File, cid: Cid) {
+        file.inputStream().use { it.requireHashesTo(cid) }
     }
 
     /**
-     * Scans a CAR file sequentially, recording each block's data offset and length into a
-     * [CarBlockIndex] without copying block bytes. The returned index owns the open file handle.
+     * Scans a CAR file sequentially, checking each block's bytes against its CID and recording its data
+     * offset and length into a [CarBlockIndex] without keeping block bytes. The returned index owns the open
+     * file handle.
      */
     private fun buildIndex(carFile: File): CarBlockIndex {
         val file = RandomAccessFile(carFile, "r")
@@ -146,8 +118,12 @@ object CarParser {
                 val prefixStream = ByteArrayInputStream(prefix)
                 val cid = Cid.cast(prefixStream as InputStream)
                 val cidLength = prefixLength - prefixStream.available()
+                val block = BlockRef(offset = blockStart + cidLength, length = blockLength - cidLength)
 
-                blocks[cid] = BlockRef(offset = blockStart + cidLength, length = blockLength - cidLength)
+                if (blockStart + blockLength > fileLength) throw EOFException("Block $cid runs past the end of the CAR file")
+                CarBlockIndex.RegionInputStream(file, block.offset, block.length).requireHashesTo(cid)
+
+                blocks[cid] = block
                 file.seek(blockStart + blockLength)
             }
 
@@ -173,11 +149,6 @@ object CarParser {
             require(shift <= 35) { "Varint is too long" }
         }
     }
-
-    private class CarFile(
-        val roots: List<Cid>,
-        val blocks: Map<Cid, BlockData>
-    )
 
     // Comfortably larger than any IPFS CIDv1 (sha2-256 dag-pb/raw CIDs are ~36 bytes).
     private const val MAX_CID_PREFIX_BYTES = 256

@@ -1,42 +1,44 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.bot.external
 
-import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
-import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTld
-import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTldProvider
 import io.paritytech.polkadotapp.feature_products_api.model.Product
-import io.paritytech.polkadotapp.feature_products_api.model.derivation.ReservedProductIds
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import uniffi.truapi.PinnedCard
+import uniffi.truapi.PlacedChat
+import uniffi.truapi.PrivilegedProductEntry
+import uniffi.truapi.PrivilegedProductUsage
+import uniffi.truapi.ProductId
+import uniffi.truapi.Stack
 
 class HostPlacedProductsTest {
-    private val tld = requireNotNull(DotNsTld.parse("paseo"))
-    private val tldProvider: DotNsTldProvider = mockk()
+    private val jollityId = ProductId.parse("dim2.paseo").getOrThrow()
+    private val jollity = Product(jollityId, "Jollity", icon = null)
 
-    private val hostPlacedProducts = HostPlacedProducts(tldProvider)
-
-    private val jollity = Product(ReservedProductIds.game(tld), "Jollity", icon = null)
-
-    // The Jollity leg of #562: a build has to carry the game's chat with no add, install or
-    // discover step. A TLD persisted by a previous process costs no chain read, so the game's
-    // extension starts with the first list rather than a few seconds later.
-    @Test
-    fun `the host places Jollity alone, at once when the TLD is already known`() = runTest {
-        every { tldProvider.currentTldOrNull() } returns tld
-
-        assertEquals(listOf(listOf(jollity)), hostPlacedProducts.observe().toList())
+    private val stack: Stack = mockk {
+        every { privilegedProducts() } returns listOf(
+            PrivilegedProductEntry(
+                ProductId.parse("peopl.paseo").getOrThrow(),
+                listOf(PrivilegedProductUsage.Pocket(PinnedCard("humanity", "Humanity")))
+            ),
+            PrivilegedProductEntry(jollityId, listOf(PrivilegedProductUsage.Chat(PlacedChat("jollity", "Jollity"))))
+        )
     }
 
-    // Every other product's extension is combined with this list, so a device that has never read
-    // the TLD must not keep the chats it already has off the screen.
+    // The Jollity leg of #562: a build has to carry the game's chat with no add, install or
+    // discover step, while a product the stack pins in the Pocket stays out of chat.
     @Test
-    fun `nothing is placed until the TLD is read, so other products do not wait`() = runTest {
-        every { tldProvider.currentTldOrNull() } returns null
-        coEvery { tldProvider.getTld() } returns Result.success(tld)
+    fun `the host places the stack's chat products alone`() = runTest {
+        assertEquals(listOf(listOf(jollity)), HostPlacedProducts(stack).observe().toList())
+    }
 
-        assertEquals(listOf(emptyList(), listOf(jollity)), hostPlacedProducts.observe().toList())
+    // Every other product's extension is combined with this list, so a build whose stack cannot be
+    // opened must still list the chats a device already has.
+    @Test
+    fun `nothing is placed without a stack`() = runTest {
+        assertEquals(listOf(emptyList<Product>()), HostPlacedProducts(null).observe().toList())
     }
 }

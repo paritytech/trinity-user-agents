@@ -470,6 +470,10 @@ jobs:
   # layer on every push. It runs once the pull request is ready and targets
   # main or a release branch, and on-label.yml runs it before then for a pull
   # request labelled ci:ios-tests.
+  #
+  # Not for the release PR from release-pr.yml either: it changes only versions
+  # and changelogs and is rebuilt for every changeset that merges, and the push
+  # of its merge to main runs the app through ios-main.yml.
   ios-app:
     name: iOS app
     needs: changes
@@ -478,6 +482,7 @@ jobs:
       && needs.changes.outputs.trusted == 'true'
       && github.actor != 'dependabot[bot]'
       && !github.event.pull_request.draft
+      && github.head_ref != 'changeset-release/main'
       && (github.event.pull_request.base.ref == 'main'
           || startsWith(github.event.pull_request.base.ref, 'release/'))
       && (needs.changes.outputs.ios_core == 'true' || needs.changes.outputs.ios_tree == 'true'

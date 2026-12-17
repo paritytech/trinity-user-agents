@@ -17,9 +17,12 @@ pub use dependency::{
 	insert_dependency, observe_released_domains, registered_domain, released_submissions,
 };
 
-use super::model::{
-	DeferredDurableTx, DomainId, DurableTxEntry, DurableTxFailureKind, DurableTxId, DurableTxState,
-	DurableTxStatus, GroupId, PolicyParams, SubmissionPlan, Window,
+use super::{
+	model::{
+		DeferredDurableTx, DomainId, DurableTxEntry, DurableTxFailureKind, DurableTxId,
+		DurableTxState, DurableTxStatus, GroupId, PolicyParams, SubmissionPlan, Window,
+	},
+	policy::GiveUpReason,
 };
 use crate::{
 	chain::{HashAndNumber, MortalExtrinsic},
@@ -112,12 +115,18 @@ pub fn start_attempt(
 }
 
 const ABANDON_SUBMISSION: &str = "UPDATE durable_tx
-    SET status = 'FAILURE', failure_kind = 'ABANDONED'
+    SET status = 'FAILURE', failure_kind = 'ABANDONED', give_up_reason = :reason
     WHERE id = :id AND status = 'PENDING_SUBMISSION'";
 
-/// Fails a row that is still waiting to be built. Returns whether it was.
-pub fn abandon_submission(tx: &Transaction<'_>, id: DurableTxId) -> Result<bool, DbError> {
-	let changed = tx.prepare_cached(ABANDON_SUBMISSION)?.execute(named_params! { ":id": id.0 })?;
+/// Fails a row that is still waiting to be built, keeping `reason`. Returns
+/// whether it was waiting.
+pub fn abandon_submission(
+	tx: &Transaction<'_>,
+	id: DurableTxId,
+	reason: &GiveUpReason,
+) -> Result<bool, DbError> {
+	let params = named_params! { ":id": id.0, ":reason": reason.0 };
+	let changed = tx.prepare_cached(ABANDON_SUBMISSION)?.execute(params)?;
 	Ok(changed == 1)
 }
 
@@ -225,7 +234,7 @@ pub fn observe_status(
 }
 
 const GROUP: &str = concatcp!(
-	"SELECT id, tx_hash, attempts, policy_params, ",
+	"SELECT id, tx_hash, attempts, policy_params, give_up_reason, ",
 	STATUS_COLUMNS,
 	" FROM durable_tx WHERE domain = :domain AND group_id = :group_id ORDER BY id"
 );
@@ -372,7 +381,7 @@ impl SubmissionPlan {
 
 impl DurableTxState {
 	/// The state a row of a query reads: its `id`, `tx_hash`, `attempts`,
-	/// `policy_params` and status columns, by name.
+	/// `policy_params`, `give_up_reason` and status columns, by name.
 	pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
 		let tx_hash: Option<[u8; 32]> = row.get("tx_hash")?;
 		Ok(Self {
@@ -381,8 +390,15 @@ impl DurableTxState {
 			tx_hash: tx_hash.map(H256),
 			attempts: row.get("attempts")?,
 			plan: plan_from_row(row)?,
+			give_up_reason: give_up_reason_from_row(row)?,
 		})
 	}
+}
+
+/// The reason the row was given up with, empty when it has none.
+fn give_up_reason_from_row(row: &Row<'_>) -> rusqlite::Result<GiveUpReason> {
+	let reason: Option<Vec<u8>> = row.get("give_up_reason")?;
+	Ok(GiveUpReason(reason.unwrap_or_default()))
 }
 
 /// The row's plan, when a policy builds it.
