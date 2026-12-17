@@ -360,6 +360,19 @@ Two ways to lose work that involve no pushing at all:
   create one with `gh label` or the web UI. `docs/labels.md` describes the
   system.
 
+## Host apps
+
+- Before writing code under `hosts/ios` or `hosts/android`, read that host's
+  `CLAUDE.md` and load the docs its `.claude/docs/README.md` routing table
+  names for the task. Host reviewers check changes against those rules.
+- Give a new host feature its own module. On Android that is a
+  `feature/<name>/api` and `impl` pair created with
+  `developer-tools/create_module.kts` and listed in `.github/CODEOWNERS`, and
+  `app` only wires it in. On iOS it is a VIPER module under
+  `polkadot-app/Modules/` created with `generate-viper-module.sh`.
+- Look for an existing helper before writing one, such as the `Urls` object in
+  Android's `common` module for URL checks.
+
 ## Host telemetry
 
 - Follow the Conventions section of `docs/design/host-telemetry.md` for anything
