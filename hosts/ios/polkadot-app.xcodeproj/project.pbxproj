@@ -90,8 +90,6 @@
 /* Begin PBXFileReference section */
 		0C6EC9592EC629FB00C9B292 /* NotificationServiceExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = NotificationServiceExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		65E2C5D62E971DC0004FBA34 /* polkadot-appIntegrationTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "polkadot-appIntegrationTests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
-		A52CFA2830C1955D0070E4DA /* Foundation-iOS.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; path = "Foundation-iOS.xcodeproj"; sourceTree = "<group>"; };
-		A52CFA9730C1955D0070E4DA /* _Pods.xcodeproj */ = {isa = PBXFileReference; path = _Pods.xcodeproj; sourceTree = "<group>"; };
 		A5EDAAD52E93ECAF005DDA62 /* polkadot-app.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "polkadot-app.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		A5EDAAE32E93ECB0005DDA62 /* polkadot-appTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "polkadot-appTests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -389,27 +387,6 @@
 			name = Frameworks;
 			sourceTree = "<group>";
 		};
-		A52CFAA030C1955D0070E4DA /* Products */ = {
-			isa = PBXGroup;
-			children = (
-			);
-			name = Products;
-			sourceTree = "<group>";
-		};
-		A52CFAA230C1955D0070E4DA /* Products */ = {
-			isa = PBXGroup;
-			name = Products;
-			sourceTree = "<group>";
-		};
-		A5C94F8830C1956E00524435 /* Recovered References */ = {
-			isa = PBXGroup;
-			children = (
-				A52CFA9730C1955D0070E4DA /* _Pods.xcodeproj */,
-				A52CFA2830C1955D0070E4DA /* Foundation-iOS.xcodeproj */,
-			);
-			name = "Recovered References";
-			sourceTree = "<group>";
-		};
 		A5EDAACC2E93ECAF005DDA62 = {
 			isa = PBXGroup;
 			children = (
@@ -421,7 +398,6 @@
 				0C6EC95A2EC629FB00C9B292 /* NotificationServiceExtension */,
 				0CEC59AA2F08EBFC0009CC37 /* Frameworks */,
 				A5EDAAD62E93ECAF005DDA62 /* Products */,
-				A5C94F8830C1956E00524435 /* Recovered References */,
 			);
 			sourceTree = "<group>";
 		};
@@ -616,16 +592,6 @@
 			preferredProjectObjectVersion = 77;
 			productRefGroup = A5EDAAD62E93ECAF005DDA62 /* Products */;
 			projectDirPath = "";
-			projectReferences = (
-				{
-					ProductGroup = A52CFAA230C1955D0070E4DA /* Products */;
-					ProjectRef = A52CFA9730C1955D0070E4DA /* _Pods.xcodeproj */;
-				},
-				{
-					ProductGroup = A52CFAA030C1955D0070E4DA /* Products */;
-					ProjectRef = A52CFA2830C1955D0070E4DA /* Foundation-iOS.xcodeproj */;
-				},
-			);
 			projectRoot = "";
 			targets = (
 				A5EDAAD42E93ECAF005DDA62 /* polkadot-app */,
