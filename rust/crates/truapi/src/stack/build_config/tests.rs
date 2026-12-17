@@ -138,7 +138,7 @@ fn parse_reads_the_policy_and_names_the_copy() {
 			*allowed,
 			extra_genesis_hashes.clone(),
 			extra_tlds.clone(),
-			read.chain_ids().clone(),
+			read.app_ids().chains.clone(),
 		),
 		(
 			"paseo-next-v2.json".to_owned(),
