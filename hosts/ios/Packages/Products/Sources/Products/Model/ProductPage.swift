@@ -12,12 +12,12 @@ public struct ProductPage: Sendable {
 }
 
 extension ProductPage {
-    static func fromUrl(_ url: URL, tld: String) -> ProductPage? {
-        fromNavigationDestination(url.absoluteString, tld: tld)
+    static func fromUrl(_ url: URL, stack: Stack) -> ProductPage? {
+        fromNavigationDestination(url.absoluteString, stack: stack)
     }
 
-    static func fromNavigationDestination(_ dest: String, tld: String) -> ProductPage? {
-        guard let link = parseProductLink(input: dest, networkSuffix: tld) else { return nil }
+    static func fromNavigationDestination(_ dest: String, stack: Stack) -> ProductPage? {
+        guard let link = stack.parseProductLink(input: dest) else { return nil }
         return ProductPage(
             host: ProductHost(link: link),
             page: link.path == "/" ? nil : link.path

@@ -623,13 +623,13 @@ private extension ProductContentLoaderTests {
                     contractApi: suite.contracts,
                     carFetcher: fetcher,
                     storage: localStorage,
-                    hostProvider: ProductHostFactory(tld: "dot"),
+                    hostProvider: ProductHostFactory(stack: TestStack.polkadot),
                     resolverFactory: ProductResolverFactory(screening: .passingThrough, logger: SilentLogger())
                 ),
                 cache: ProductContentCache(
                     store: ProductManifestFileStore(directory: suite.manifestsDirectory),
                     storage: localStorage,
-                    tld: "dot",
+                    stack: TestStack.polkadot,
                     resolverFactory: ProductResolverFactory(screening: .passingThrough, logger: SilentLogger()),
                     logger: SilentLogger()
                 ),
