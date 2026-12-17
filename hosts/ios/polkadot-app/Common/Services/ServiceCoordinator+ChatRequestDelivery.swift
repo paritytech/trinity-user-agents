@@ -13,17 +13,17 @@ extension ServiceCoordinator {
     static func createNotificationAllocator(
         durable: DurableTxServices,
         keyResolver: BandersnatchKeyResolving,
-        tldProvider: DotNsTldProviding = DotNsTldProviderFacade.shared,
+        tld: String = TrUAPIBundledStack.tld,
         walletRepo: WalletManagerRepositoryProtocol = .shared,
         entropyManager: RootEntropyManaging = RootEntropyManager.shared
     ) throws -> NotificationStatementAccountAllocating {
-        let dependencies = makeNotificationSlotDependencies(keyResolver: keyResolver, tldProvider: tldProvider)
+        let dependencies = makeNotificationSlotDependencies(keyResolver: keyResolver, tld: tld)
 
         let originFactory = try AsResourcesOriginFactory(
             wallet: walletRepo.main(),
             keyResolver: keyResolver,
             chainRegistry: ChainRegistryFacade.sharedRegistry,
-            networkSuffixProvider: tldProvider,
+            networkSuffixProvider: StackNetworkSuffix(tld: tld),
             signerResolver: DerivationPathSignerResolver(entropyManager: entropyManager)
         )
 
@@ -42,7 +42,7 @@ extension ServiceCoordinator {
 private extension ServiceCoordinator {
     static func makeNotificationSlotDependencies(
         keyResolver: BandersnatchKeyResolving,
-        tldProvider: DotNsTldProviding
+        tld: String
     ) -> NotificationSlotDependencies {
         let chainId = AppConfig.Chains.chatChain
         let chainRegistry = ChainRegistryFacade.sharedRegistry
@@ -62,7 +62,7 @@ private extension ServiceCoordinator {
                     chainRegistry: chainRegistry,
                     keyResolver: keyResolver
                 ),
-                networkSuffixProvider: tldProvider
+                networkSuffixProvider: StackNetworkSuffix(tld: tld)
             ),
             parameters: NotificationParametersProvider(
                 chainId: chainId,

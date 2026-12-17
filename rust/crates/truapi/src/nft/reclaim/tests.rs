@@ -8,10 +8,11 @@ use crate::{
 	nft::{
 		HandoffRequest, ImportRequest, NftLedger, PurseId, PurseTag, StartImportError,
 		TransferProgress,
-		keys::{ImportedItemKey, ItemIndex},
+		keys::{ImportedItemKey, ItemIndex, ItemSlot},
+		scarcity::InstanceRevision,
 		testing::{
 			TEST_ENTROPY, TEST_INSTALLATION, allocate_held_items, fail_transfer,
-			stored_transfer_params, test_ledger,
+			stored_transfer_params, test_ledger, unhinted_item,
 		},
 	},
 	store::{Db, open_temporary_core_db},
@@ -65,7 +66,8 @@ fn deposit_cheque(ledger: &NftLedger) -> Result<(), StartImportError> {
 	let secrets = RootEntropy::new(TEST_ENTROPY).item_secrets(&slots).unwrap();
 	let keys = secrets.into_iter().map(|secret| ImportedItemKey::from_secret(secret).unwrap());
 	let operation = OperationKey::new(b"depositor", [8; 32]);
-	let request = ImportRequest { operation, into: PURSE, keys: keys.collect() };
+	let request =
+		ImportRequest { operation, into: PURSE, items: keys.map(unhinted_item).collect() };
 	block_on(ledger.start_imports(request))
 }
 
@@ -73,9 +75,9 @@ fn transfers_of(ledger: &NftLedger) -> Vec<TransferProgress> {
 	block_on(ledger.observe_operation(&operation()).next()).unwrap().unwrap()
 }
 
-/// The sender signs a reclaim with its own derived key, and a refund may
-/// bring back another instance than the one handed off, so the move takes
-/// whatever the key holds.
+/// The sender signs a reclaim with its own derived key, and records which
+/// instance the key held at handoff and at which revision, so the move can
+/// give up once that instance moves on without it.
 #[test]
 fn a_reclaim_moves_each_handed_off_key_into_a_fresh_key_of_its_purse() {
 	let handed_off = handed_off();
@@ -86,12 +88,14 @@ fn a_reclaim_moves_each_handed_off_key_into_a_fresh_key_of_its_purse() {
 	let slot =
 		|index| ItemSlot { purse: PURSE, installation: TEST_INSTALLATION, index: ItemIndex(index) };
 	let fresh = RootEntropy::new(TEST_ENTROPY).item_keys(&[slot(2), slot(3)]).unwrap();
+	let handed_off_revision =
+		[100, 101].map(|instance| InstanceRevision { instance, state_nonce: 0 });
 	let expected: Vec<_> = (0..2)
 		.map(|index| TransferParams {
 			source: handed_off.keys[index],
 			signer: TransferSigner::Derived(slot(u32::try_from(index).expect("index fits in u32"))),
 			destination: fresh[index],
-			submitted_attempt: None,
+			source_revision: SourceRevision::HandedOff(handed_off_revision[index]),
 			give_up_after: stored[index].give_up_after,
 			mode: TransferMode::FeeLess,
 		})
