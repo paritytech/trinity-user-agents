@@ -1,5 +1,6 @@
 import Foundation
 import Products
+import TrUAPIHost
 import Individuality
 import KeyDerivation
 import Operation_iOS
@@ -14,18 +15,22 @@ extension BulletInAllowanceManager {
         substrateStorageFacade: StorageFacadeProtocol = SubstrateDataStorageFacade.shared,
         entropyManager: RootEntropyManaging = RootEntropyManager.shared,
         walletRepo: WalletManagerRepositoryProtocol = .shared,
-        tld: String = TrUAPIBundledStack.tld
+        tld: String = TrUAPIBundledStack.tld,
+        stack: Stack? = TrUAPIBundledStack.opened
     ) -> BulletInAllowanceManager? {
         let operationQueue = OperationManagerFacade.sharedDefaultQueue
 
-        guard let wallet = try? walletRepo.main() else {
+        guard
+            let stack,
+            let wallet = try? walletRepo.main()
+        else {
             return nil
         }
 
-        guard let keyResolver = try? BandersnatchKeyResolver(
-            liteKeyManager: BandersnatchKeyManager.litePerson(for: tld, entropyManager: entropyManager),
-            fullKeyManager: BandersnatchKeyManager.fullPerson(for: tld, entropyManager: entropyManager)
-        ) else { return nil }
+        let keyResolver = BandersnatchKeyResolver(
+            liteKeyManager: BandersnatchKeyManager.litePerson(in: stack, entropyManager: entropyManager),
+            fullKeyManager: BandersnatchKeyManager.fullPerson(in: stack, entropyManager: entropyManager)
+        )
 
         let storageRequestFactory = StorageRequestFactory(
             remoteFactory: StorageKeyFactory(),

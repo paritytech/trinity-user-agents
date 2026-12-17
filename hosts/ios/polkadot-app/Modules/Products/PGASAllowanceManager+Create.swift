@@ -1,5 +1,6 @@
 import Foundation
 import Products
+import TrUAPIHost
 import ExtrinsicService
 import Individuality
 import KeyDerivation
@@ -15,14 +16,19 @@ extension PGASAllowanceManager {
         userStorageFacade: StorageFacadeProtocol = UserDataStorageFacade.shared,
         substrateStorageFacade: StorageFacadeProtocol = SubstrateDataStorageFacade.shared,
         entropyManager: RootEntropyManaging = RootEntropyManager.shared,
-        tld: String = TrUAPIBundledStack.tld
+        tld: String = TrUAPIBundledStack.tld,
+        stack: Stack? = TrUAPIBundledStack.opened
     ) -> PGASAllowanceManager? {
         let operationQueue = OperationManagerFacade.sharedDefaultQueue
 
-        guard let keyResolver = try? BandersnatchKeyResolver(
-            liteKeyManager: BandersnatchKeyManager.litePerson(for: tld, entropyManager: entropyManager),
-            fullKeyManager: BandersnatchKeyManager.fullPerson(for: tld, entropyManager: entropyManager)
-        ) else { return nil }
+        guard let stack else {
+            return nil
+        }
+
+        let keyResolver = BandersnatchKeyResolver(
+            liteKeyManager: BandersnatchKeyManager.litePerson(in: stack, entropyManager: entropyManager),
+            fullKeyManager: BandersnatchKeyManager.fullPerson(in: stack, entropyManager: entropyManager)
+        )
 
         let storageRequestFactory = StorageRequestFactory(
             remoteFactory: StorageKeyFactory(),

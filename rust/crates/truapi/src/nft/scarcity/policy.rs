@@ -3,22 +3,25 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use parity_scale_codec::{Decode, Encode};
 use subxt::utils::H256;
 
 use super::{
 	chain::{KeyLocks, ScarcityChain, ScarcityNft, TransferContext},
 	move_budget::{MoveBudget, MoveBudgetSource},
 	transfer::NftTransfer,
+	transfer_params::{
+		InstanceRevision, SourceRevision, TransferMode, TransferParams, TransferSigner,
+	},
 };
 use crate::{
 	chain::{ExtrinsicService, MortalExtrinsic},
 	durable::{
 		DeferredDurableTx, DependencyStatus, DependencyStatusRecord, DurableTxEntry, DurableTxId,
-		PolicyError, PolicyParams, Preparation, SubmissionPolicy, VerdictFailureKind, WaitCondition,
+		PolicyError, PolicyParams, Preparation, SubmissionPolicy, VerdictFailureKind,
+		WaitCondition,
 	},
 	host_internal::extrinsic::Sr25519Signer,
-	nft::{ImportedSecretStore, ItemKey, ItemSigner, ItemSlot},
+	nft::{ImportedSecretStore, ItemKey, ItemSigner, TransferFailure, holding_change_tag},
 	unix_time::current_unix_secs,
 };
 
@@ -29,72 +32,6 @@ const MAX_ATTEMPTS: u32 = 5;
 /// How long a registered transfer may keep waiting for its NFT or for a lock to
 /// end before it is given up, so its item never stays in use for good.
 pub const TRANSFER_WAIT_LIMIT_SECS: u64 = 30 * 60;
-
-/// Who signs a transfer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
-pub enum TransferSigner {
-	/// A key the host derives, at this slot.
-	Derived(ItemSlot),
-	/// A key whose secret is in the imported secret store.
-	Imported,
-}
-
-/// What the policy stores with each transfer: the key it spends and where
-/// that key sits, the key it goes to, the attempt it submitted, and when it
-/// stops waiting. Everything a build needs, so it reads no table.
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
-pub struct TransferParams {
-	/// The key the NFT leaves, which signs the transfer.
-	pub source: ItemKey,
-	/// How the secret of `source` is found.
-	pub signer: TransferSigner,
-	/// The key it goes to.
-	pub destination: ItemKey,
-	/// The live attempt. `None` until the first build, which moves whatever
-	/// instance `source` holds then.
-	pub submitted_attempt: Option<TransferAttempt>,
-	/// Unix time, in seconds of the host's clock, after which a transfer that
-	/// still waits is given up. Fixed at registration, so a restart never
-	/// extends it.
-	pub give_up_after: u64,
-	/// How the NFT moves, decided at registration.
-	pub mode: TransferMode,
-}
-
-/// How a transfer moves its NFT.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
-pub enum TransferMode {
-	/// `Scarcity::transfer` under `AsScarcity`: no fee and nonce 0, valid while
-	/// the NFT has a fee-less move left.
-	FeeLess,
-	/// `Scarcity::transfer_by_holder`, an ordinary signed transaction from the
-	/// item key, with its account nonce, whose fee the key pays.
-	Paid,
-}
-
-/// The live attempt of a transfer. Later attempts move the same instance.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
-pub struct TransferAttempt {
-	/// The instance the attempt moves.
-	pub instance: u64,
-	/// The `state_nonce` the attempt signed over, which the oracle proves its
-	/// landing by.
-	pub state_nonce: u64,
-}
-
-impl From<TransferParams> for PolicyParams {
-	fn from(params: TransferParams) -> Self {
-		PolicyParams(params.encode())
-	}
-}
-
-impl TryFrom<&PolicyParams> for TransferParams {
-	type Error = parity_scale_codec::Error;
-
-	fn try_from(params: &PolicyParams) -> Result<Self, Self::Error> {
-		Self::decode(&mut &params.0[..])
-	}
-}
 
 /// What the policy runs on.
 pub struct ScarcityTransferPolicyDeps {
@@ -151,6 +88,9 @@ struct TransferView {
 	destination: Option<ScarcityNft>,
 	/// Whether a failed transfer locked the source key.
 	locked: bool,
+	/// Where the instance of the transfer's `source_revision` stands now, at
+	/// whichever key holds it.
+	expected_now: Option<ScarcityNft>,
 }
 
 /// What every transfer of one batch is built with.
@@ -183,11 +123,11 @@ impl BatchBuild {
 /// What the chain says to do with one transfer this time.
 #[derive(Clone)]
 enum TransferDecision {
-	/// It can never land.
-	GiveUp,
-	/// Its NFT is not at the source, or the source is locked. It waits and
-	/// is asked about again.
-	Wait,
+	/// It can never land, for this cause.
+	GiveUp(TransferFailure),
+	/// Its NFT is not at the source, or the source is locked. It waits for
+	/// the condition, and then the engine asks the policy again.
+	Wait(WaitCondition),
 	/// Build this transfer of the instance the source holds, at its revision now.
 	Build(NftTransfer),
 }
@@ -230,8 +170,10 @@ impl SubmissionPolicy for ScarcityTransferPolicy {
 		let budget = self.deps.budget.current_budget().await.map_err(policy_error)?;
 		let build =
 			BatchBuild::born_at(&self.deps.extrinsics, self.deps.genesis, context, budget).await?;
-		let mut prepared: HashMap<DurableTxId, Preparation> =
-			undecodable.into_iter().map(|id| (id, Preparation::GiveUp)).collect();
+		let mut prepared: HashMap<DurableTxId, Preparation> = undecodable
+			.into_iter()
+			.map(|id| (id, give_up(TransferFailure::Other)))
+			.collect();
 		for (transfer, view) in planned.iter().zip(views) {
 			let answer = self.preparation_of(transfer, view, &build).await;
 			prepared.insert(transfer.id, answer);
@@ -250,15 +192,28 @@ impl ScarcityTransferPolicy {
 		let sources: Vec<ItemKey> = planned.iter().map(|planned| planned.params.source).collect();
 		let destinations: Vec<ItemKey> =
 			planned.iter().map(|planned| planned.params.destination).collect();
+		let expected: Vec<u64> = planned
+			.iter()
+			.filter_map(|planned| planned.params.source_revision.recorded())
+			.map(|revision| revision.instance)
+			.collect();
 		let chain = &self.deps.chain;
-		let (sources_held, destinations_held, locks) = futures::future::try_join3(
+		let (sources_held, destinations_held, locks, expected_held) = futures::future::try_join4(
 			chain.nfts_at(at, &sources),
 			chain.nfts_at(at, &destinations),
 			chain.locks_at(at, &sources),
+			chain.instances_at(at, &expected),
 		)
 		.await
 		.map_err(policy_error)?;
-		Ok(zip_views(sources_held, destinations_held, locks))
+		let expected_now = align_expected_instances(planned, expected_held);
+		let reads = ChainReads {
+			sources: sources_held,
+			destinations: destinations_held,
+			locks,
+			expected_now,
+		};
+		Ok(zip_views(reads))
 	}
 
 	/// The answer for `transfer`. A transfer that cannot be signed yet, as
@@ -271,19 +226,23 @@ impl ScarcityTransferPolicy {
 		build: &BatchBuild,
 	) -> Preparation {
 		let nft_transfer = match decide_from_chain(transfer, view, &build.budget) {
-			TransferDecision::GiveUp => return Preparation::GiveUp,
-			TransferDecision::Wait => return wait_within_limit(transfer, build.now),
+			TransferDecision::GiveUp(failure) => return give_up(failure),
+			TransferDecision::Wait(condition) => {
+				return wait_within_limit(transfer, build.now, condition);
+			},
 			TransferDecision::Build(nft_transfer) => nft_transfer,
 		};
 		match self.sign_transfer(transfer, &nft_transfer, build).await {
 			SignedTransfer::Ready(ready) => ready,
-			SignedTransfer::Unsignable => Preparation::GiveUp,
-			SignedTransfer::Unavailable => wait_within_limit(transfer, build.now),
+			SignedTransfer::Unsignable => give_up(TransferFailure::Other),
+			SignedTransfer::Unavailable => {
+				wait_within_limit(transfer, build.now, WaitCondition::AskAgain)
+			},
 		}
 	}
 
 	/// What signing `nft_transfer` for `transfer` came to: ready, with the
-	/// instance and revision it signed recorded in its params, or why not.
+	/// instance and revision it was built at recorded in its params, or why not.
 	async fn sign_transfer(
 		&self,
 		transfer: &PlannedTransfer,
@@ -339,15 +298,15 @@ impl ScarcityTransferPolicy {
 }
 
 /// `transfer` ready to submit as `extrinsic`, with the instance and revision
-/// `nft_transfer` signed recorded in its params.
+/// `nft_transfer` was built at recorded in its params.
 fn ready_preparation(
 	transfer: &PlannedTransfer,
 	nft_transfer: &NftTransfer,
 	extrinsic: MortalExtrinsic,
 ) -> Preparation {
 	let NftTransfer { instance, state_nonce, .. } = *nft_transfer;
-	let submitted_attempt = Some(TransferAttempt { instance, state_nonce });
-	let params = TransferParams { submitted_attempt, ..transfer.params };
+	let source_revision = SourceRevision::Built(InstanceRevision { instance, state_nonce });
+	let params = TransferParams { source_revision, ..transfer.params };
 	Preparation::Ready { extrinsic, params: Some(params.into()) }
 }
 
@@ -378,72 +337,133 @@ fn planned_transfer(deferred: &DeferredDurableTx) -> Result<PlannedTransfer, Dur
 		.map_err(|_| deferred.id)
 }
 
-/// One view per transfer from the three reads, which answer in the same order.
-fn zip_views(
+/// What the chain answers for one batch, one entry per transfer in order.
+struct ChainReads {
 	sources: Vec<Option<ScarcityNft>>,
 	destinations: Vec<Option<ScarcityNft>>,
 	locks: KeyLocks,
-) -> Vec<TransferView> {
-	let KeyLocks { now, until } = locks;
+	expected_now: Vec<Option<ScarcityNft>>,
+}
+
+/// One view per transfer from `reads`.
+fn zip_views(reads: ChainReads) -> Vec<TransferView> {
+	let ChainReads { sources, destinations, locks: KeyLocks { now, until }, expected_now } = reads;
 	let locked = until.into_iter().map(move |until| until.is_some_and(|until| until > now));
-	sources
-		.into_iter()
-		.zip(destinations)
-		.zip(locked)
-		.map(|((source, destination), locked)| TransferView { source, destination, locked })
+	let views = sources.into_iter().zip(destinations).zip(locked).zip(expected_now);
+	views
+		.map(|(((source, destination), locked), expected_now)| TransferView {
+			source,
+			destination,
+			locked,
+			expected_now,
+		})
+		.collect()
+}
+
+/// Where the instance of each of `planned` stands now, in order, from
+/// `found`, which answers only for the transfers with a source revision.
+fn align_expected_instances(
+	planned: &[PlannedTransfer],
+	found: Vec<Option<ScarcityNft>>,
+) -> Vec<Option<ScarcityNft>> {
+	let mut found = found.into_iter();
+	let mut next_found = || found.next().flatten();
+	planned
+		.iter()
+		.map(|transfer| transfer.params.source_revision.recorded().and_then(|_| next_found()))
 		.collect()
 }
 
 /// [`Preparation::GiveUp`] once `transfer` waited past its limit, at unix
-/// time `now`, and a wait before that.
-fn wait_within_limit(transfer: &PlannedTransfer, now: u64) -> Preparation {
+/// time `now`, and a wait for `condition` before that.
+fn wait_within_limit(
+	transfer: &PlannedTransfer,
+	now: u64,
+	condition: WaitCondition,
+) -> Preparation {
 	if now >= transfer.params.give_up_after {
-		return Preparation::GiveUp;
+		return give_up(TransferFailure::TimedOut);
 	}
-	Preparation::Wait(WaitCondition::AskAgain)
+	Preparation::Wait(condition)
+}
+
+/// The answer that gives a transfer up for `failure`.
+fn give_up(failure: TransferFailure) -> Preparation {
+	Preparation::GiveUp(failure.into())
 }
 
 /// What the chain says about `transfer`, against the move `budget`. A source
-/// that does not hold the instance waits, since a reorg can put it back, and a
-/// transfer with no submitted attempt yet waits for its source to hold any. An
-/// occupied destination, a paid move whose PGAS claim failed and a fee-less
-/// move of an exhausted NFT fail at once. A lock holds back only a fee-less
-/// move: a paid one clears it.
+/// that does not hold the instance waits for what it holds to change, unless
+/// the instance has moved on, and a transfer with nothing recorded yet waits
+/// for its source to hold any. An occupied destination, a paid move whose
+/// PGAS claim failed and a fee-less move of an exhausted NFT fail at once. A
+/// lock holds back only a fee-less move: a paid one clears it.
 fn decide_from_chain(
 	transfer: &PlannedTransfer,
 	view: TransferView,
 	budget: &MoveBudget,
 ) -> TransferDecision {
-	if can_never_land(transfer, &view) {
-		return TransferDecision::GiveUp;
+	if let Some(failure) = never_landing_failure(transfer, &view) {
+		return TransferDecision::GiveUp(failure);
 	}
 	let Some(held) = view.source.filter(|held| is_expected_instance(transfer, held)) else {
-		return TransferDecision::Wait;
+		return decide_without_instance(transfer, &view);
 	};
 	let fee_less = transfer.params.mode == TransferMode::FeeLess;
 	if fee_less && budget.is_exhausted(held.moves) {
-		return TransferDecision::GiveUp;
+		return TransferDecision::GiveUp(TransferFailure::MovesExhausted);
 	}
 	if fee_less && view.locked {
-		return TransferDecision::Wait;
+		return TransferDecision::Wait(WaitCondition::AskAgain);
 	}
 	let ScarcityNft { instance, state_nonce, .. } = held;
 	let destination = transfer.params.destination;
 	TransferDecision::Build(NftTransfer { instance, state_nonce, destination })
 }
 
-/// Whether `transfer` can never land, whatever its source holds: it used its
-/// attempts, its destination is taken, or it is paid and its claim failed.
-fn can_never_land(transfer: &PlannedTransfer, view: &TransferView) -> bool {
-	let unfunded = transfer.params.mode == TransferMode::Paid && transfer.has_failed_dependency();
-	transfer.attempts >= MAX_ATTEMPTS || view.destination.is_some() || unfunded
+/// Why `transfer` can never land, whatever its source holds, or `None` when
+/// it still can. It is paid and its claim failed, it used its attempts, or its
+/// destination is taken.
+fn never_landing_failure(
+	transfer: &PlannedTransfer,
+	view: &TransferView,
+) -> Option<TransferFailure> {
+	if transfer.params.mode == TransferMode::Paid && transfer.has_failed_dependency() {
+		return Some(TransferFailure::Unfunded);
+	}
+	let used_up = transfer.attempts >= MAX_ATTEMPTS || view.destination.is_some();
+	used_up.then_some(TransferFailure::Other)
 }
 
-/// Whether `held` is the instance `transfer` moves: the one its attempt
-/// signed, or any before its first attempt.
+/// Whether `held` is the instance `transfer` moves: the one its last
+/// attempt was built at, or any before its first attempt. The first build
+/// moves whatever the source holds. A revision recorded at handoff only lets
+/// the transfer give up once that instance moves on without it.
 fn is_expected_instance(transfer: &PlannedTransfer, held: &ScarcityNft) -> bool {
-	let expected = transfer.params.submitted_attempt.map(|attempt| attempt.instance);
-	expected.is_none_or(|instance| held.instance == instance)
+	let attempted = transfer.params.source_revision.built();
+	attempted.is_none_or(|revision| held.instance == revision.instance)
+}
+
+/// What to do with `transfer` while its source does not hold the instance it
+/// moves. It gives up once the instance has moved past the revision the
+/// source held it at. None of this transfer's attempts can have moved it,
+/// since each one has a final verdict before the engine builds the transfer
+/// again, so someone else took it. Otherwise it waits for what the source
+/// holds to change. A reorg can undo the move this sees at the best head, and
+/// then the transfer has given up early. Starting the operation again moves it.
+fn decide_without_instance(transfer: &PlannedTransfer, view: &TransferView) -> TransferDecision {
+	if has_moved_on(transfer, view) {
+		return TransferDecision::GiveUp(TransferFailure::MovedByOtherParty);
+	}
+	let tag = holding_change_tag(&transfer.params.source);
+	TransferDecision::Wait(WaitCondition::Tag(tag))
+}
+
+/// Whether the instance `transfer` moves now stands past the revision its
+/// source held it at.
+fn has_moved_on(transfer: &PlannedTransfer, view: &TransferView) -> bool {
+	let revision = transfer.params.source_revision.recorded();
+	revision.is_some_and(|revision| revision.is_passed_by(view.expected_now))
 }
 
 fn policy_error(error: impl core::fmt::Display) -> PolicyError {

@@ -1,6 +1,4 @@
 import Foundation
-import Keystore_iOS
-import Products
 import TrUAPIHost
 
 /// The products the host itself puts in chat: present on first run, with no add, install or discover
@@ -8,35 +6,13 @@ import TrUAPIHost
 /// (`docs/rfcs/pocket-modality.md`). The core decides which they are.
 enum HostPlacedProducts {
     /// Whether the host places these is ``SettingsManagerProtocol/isHostPlacementEnabled``.
-    static func all(tld: String) throws -> [HostPlacedChat] {
-        try hostPlacedChats(networkSuffix: tld)
+    static func all(stack: Stack?) -> [HostPlacedChat] {
+        PrivilegedProducts.chats(stack: stack)
     }
 
-    /// An exact match under the stack's TLD, so `app.dim2.dot` is a different publisher and is not
-    /// host-placed, and neither is `dim2.dot` on a `paseo` stack.
-    static func contains(productId: ProductId, tld: String = TrUAPIBundledStack.tld) -> Bool {
-        (try? all(tld: tld))?.contains { $0.productId == productId } ?? false
-    }
-}
-
-protocol HostPlacedProductsProviding: Sendable {
-    func placedProductIds() async -> [ProductId]
-}
-
-final class HostPlacedProductsProvider: HostPlacedProductsProviding, @unchecked Sendable {
-    private let settingsManager: SettingsManagerProtocol
-    private let tld: String
-
-    init(settingsManager: SettingsManagerProtocol, tld: String) {
-        self.settingsManager = settingsManager
-        self.tld = tld
-    }
-
-    func placedProductIds() async -> [ProductId] {
-        guard settingsManager.isHostPlacementEnabled else {
-            return []
-        }
-
-        return (try? HostPlacedProducts.all(tld: tld))?.map(\.productId) ?? []
+    /// An exact match, not a prefix test, so `app.dim2.dot` is a different publisher and is not
+    /// host-placed.
+    static func contains(productId: ProductId, stack: Stack? = TrUAPIBundledStack.opened) -> Bool {
+        all(stack: stack).contains { $0.productId == productId }
     }
 }

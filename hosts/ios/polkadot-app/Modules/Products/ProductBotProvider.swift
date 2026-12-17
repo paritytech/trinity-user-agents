@@ -1,4 +1,5 @@
 import struct TrUAPIHost.ProductId
+import class TrUAPIHost.Stack
 import AsyncExtensions
 import Foundation
 import FoundationExt
@@ -23,7 +24,7 @@ final class ProductBotProvider: ProductBotProviding {
     private let productProvider: StreamableProvider<Product>
     private let botFactory: ProductBotFactory
     private let contentLoader: ProductContentLoading
-    private let tld: String
+    private let stack: Stack?
     private let settingsManager: SettingsManagerProtocol
     private let logger: LoggerProtocol
 
@@ -31,14 +32,14 @@ final class ProductBotProvider: ProductBotProviding {
         productProvider: StreamableProvider<Product>,
         botFactory: ProductBotFactory,
         contentLoader: ProductContentLoading,
-        tld: String = TrUAPIBundledStack.tld,
+        stack: Stack? = TrUAPIBundledStack.opened,
         settingsManager: SettingsManagerProtocol = SettingsManager.shared,
         logger: LoggerProtocol = Logger.shared
     ) {
         self.productProvider = productProvider
         self.botFactory = botFactory
         self.contentLoader = contentLoader
-        self.tld = tld
+        self.stack = stack
         self.settingsManager = settingsManager
         self.logger = logger
     }
@@ -58,7 +59,7 @@ final class ProductBotProvider: ProductBotProviding {
 
             do {
                 for try await productDict in productDicts {
-                    let products = await listProducts(from: productDict)
+                    let products = listProducts(from: productDict)
                     continuation.yield(.listed(products))
 
                     await builds.keep(only: Set(products.map(\.id)))
@@ -110,7 +111,7 @@ final class ProductBotProvider: ProductBotProviding {
 }
 
 private extension ProductBotProvider {
-    func listProducts(from productDict: [String: Product]) async -> [Product] {
+    func listProducts(from productDict: [String: Product]) -> [Product] {
         var products = Array(productDict.values)
 
         #if targetEnvironment(simulator)
@@ -122,7 +123,7 @@ private extension ProductBotProvider {
 
         // After the E2E injection, so a launcher naming a host-placed product keeps the
         // display name it asked for.
-        for hostPlaced in await hostPlacedProducts() {
+        for hostPlaced in hostPlacedProducts() {
             guard !products.contains(where: { $0.identifier == hostPlaced.identifier }) else {
                 continue
             }
@@ -136,10 +137,10 @@ private extension ProductBotProvider {
     /// Unioned into the stream rather than written to the product repository: nothing installs
     /// them, so nothing can uninstall them either. Pocket refuses to remove a privileged card;
     /// this gets the same result without a second copy of the collection to keep in step.
-    func hostPlacedProducts() async -> [Product] {
+    func hostPlacedProducts() -> [Product] {
         guard settingsManager.isHostPlacementEnabled else { return [] }
 
-        return (try? HostPlacedProducts.all(tld: tld))?.map { Product(id: $0.productId, name: $0.name) } ?? []
+        return HostPlacedProducts.all(stack: stack).map { Product(id: $0.productId, name: $0.name) }
     }
 
     /// The last async seam before a bot is built: the file provider that serves the worker runs
