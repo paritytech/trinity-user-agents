@@ -15,14 +15,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.unit.dp
-import io.paritytech.polkadotapp.common.presentation.statusBar.IdBarPlateBackground
-import io.paritytech.polkadotapp.common.presentation.statusBar.LocalIdBarPlateBackground
 import io.paritytech.polkadotapp.common.presentation.statusBar.StatusBarScrollState
 import io.paritytech.polkadotapp.design.components.docklet.DockletBackdrop
 import io.paritytech.polkadotapp.design.components.docklet.DockletGlassTheme
 import io.paritytech.polkadotapp.design.components.docklet.dockletBackdrop
 import io.paritytech.polkadotapp.design.components.docklet.rememberDockletBackdrop
 import io.paritytech.polkadotapp.design.components.idBar.IdBarMetrics
+import io.paritytech.polkadotapp.design.components.idBar.IdBarPlateBackground
+import io.paritytech.polkadotapp.design.components.idBar.LocalIdBarPlateBackground
 import io.paritytech.polkadotapp.design.theme.PageUnderStatusBarEffect
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 

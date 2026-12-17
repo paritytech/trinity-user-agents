@@ -1,4 +1,4 @@
-package io.paritytech.polkadotapp.common.presentation.statusBar
+package io.paritytech.polkadotapp.design.components.idBar
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -13,14 +13,13 @@ import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.ViewConfiguration
 import androidx.compose.ui.unit.DpSize
 import io.paritytech.polkadotapp.design.components.icon.NovaIcon
-import io.paritytech.polkadotapp.design.components.idBar.IdBarMetrics
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 
 @Composable
 fun IdBarCircleButton(
     modifier: Modifier = Modifier,
     icon: ImageVector,
-    contentDescription: String,
+    contentDescription: String?,
     onClick: () -> Unit,
     highlighted: Boolean = false,
 ) {
@@ -41,7 +40,7 @@ fun IdBarCircleButton(
 @Composable
 fun IdBarCircleButton(
     modifier: Modifier = Modifier,
-    contentDescription: String,
+    contentDescription: String?,
     onClick: () -> Unit,
     highlighted: Boolean = false,
     content: @Composable BoxScope.() -> Unit,

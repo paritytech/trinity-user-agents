@@ -14,7 +14,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.paritytech.polkadotapp.common.presentation.loading.LoadingState
 import io.paritytech.polkadotapp.common.presentation.loading.dataOrNull
-import io.paritytech.polkadotapp.common.presentation.statusBar.IdBarCircleButton
 import io.paritytech.polkadotapp.common.presentation.statusBar.IdBarPill
 import io.paritytech.polkadotapp.design.components.avatar.PolkadotAvatar
 import io.paritytech.polkadotapp.design.components.icon.NovaIcon
@@ -24,6 +23,7 @@ import io.paritytech.polkadotapp.design.components.icon.vectors.CallFilled
 import io.paritytech.polkadotapp.design.components.icon.vectors.More
 import io.paritytech.polkadotapp.design.components.icon.vectors.ShieldBroken
 import io.paritytech.polkadotapp.design.components.icon.vectors.VideocamFilled
+import io.paritytech.polkadotapp.design.components.idBar.IdBarCircleButton
 import io.paritytech.polkadotapp.design.components.idBar.IdBarMetrics
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.ChatDisplayUiModel

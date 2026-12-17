@@ -22,10 +22,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.paritytech.polkadotapp.design.components.bottomsheet.NovaBottomSheetSurface
 import io.paritytech.polkadotapp.design.components.button.default.PolkadotTextButton
+import io.paritytech.polkadotapp.design.components.docklet.DockletGlassTheme
 import io.paritytech.polkadotapp.design.components.error.DefaultErrorState
 import io.paritytech.polkadotapp.design.components.icon.NovaIcons
 import io.paritytech.polkadotapp.design.components.icon.vectors.ArrowLeft
 import io.paritytech.polkadotapp.design.components.icon.vectors.Close
+import io.paritytech.polkadotapp.design.components.idBar.IdBarCircleButton
 import io.paritytech.polkadotapp.design.components.progress.NovaCircularProgressIndicator
 import io.paritytech.polkadotapp.design.components.surface.PolkadotSurface
 import io.paritytech.polkadotapp.design.components.text.NovaText
@@ -105,7 +107,13 @@ private fun FundingProviderFrameScreenInternal(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(PolkadotTheme.spacings.smallIncreased),
             ) {
-                FundingCircleButton(icon = NovaIcons.ArrowLeft, onClick = onBack)
+                DockletGlassTheme {
+                    IdBarCircleButton(
+                        icon = NovaIcons.ArrowLeft,
+                        contentDescription = stringResource(RCommon.string.common_back),
+                        onClick = onBack,
+                    )
+                }
 
                 // An external page names its origin in the host's own chrome, with a way out of it.
                 if (isExternalPage) {

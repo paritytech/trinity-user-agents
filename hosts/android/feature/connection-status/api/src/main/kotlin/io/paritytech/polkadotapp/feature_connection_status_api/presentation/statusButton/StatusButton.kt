@@ -22,8 +22,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
-import io.paritytech.polkadotapp.common.presentation.statusBar.IdBarCircleButton
 import io.paritytech.polkadotapp.design.components.icon.NovaIcon
+import io.paritytech.polkadotapp.design.components.idBar.IdBarCircleButton
 import io.paritytech.polkadotapp.design.components.idBar.IdBarMetrics
 import io.paritytech.polkadotapp.design.components.idBar.IdBarMotion
 import io.paritytech.polkadotapp.design.components.tooltip.NonFocusablePopupProperties

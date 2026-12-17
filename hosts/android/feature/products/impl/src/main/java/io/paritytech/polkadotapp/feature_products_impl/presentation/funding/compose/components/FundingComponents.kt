@@ -25,10 +25,12 @@ import coil.request.ImageRequest
 import io.paritytech.polkadotapp.design.components.button.common.PolkadotButtonStyle
 import io.paritytech.polkadotapp.design.components.button.icon.PolkadotIconButton
 import io.paritytech.polkadotapp.design.components.button.icon.PolkadotIconButtonSize
+import io.paritytech.polkadotapp.design.components.docklet.DockletGlassTheme
 import io.paritytech.polkadotapp.design.components.icon.NovaIcon
 import io.paritytech.polkadotapp.design.components.icon.NovaIcons
 import io.paritytech.polkadotapp.design.components.icon.vectors.ArrowLeft
 import io.paritytech.polkadotapp.design.components.icon.vectors.ArrowRight
+import io.paritytech.polkadotapp.design.components.idBar.IdBarCircleButton
 import io.paritytech.polkadotapp.design.components.spacer.HorizontalSpacer
 import io.paritytech.polkadotapp.design.components.surface.PolkadotSurface
 import io.paritytech.polkadotapp.design.components.text.NovaText
@@ -51,7 +53,13 @@ fun FundingHeader(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (onBack != null) {
-            FundingCircleButton(icon = NovaIcons.ArrowLeft, onClick = onBack)
+            DockletGlassTheme {
+                IdBarCircleButton(
+                    icon = NovaIcons.ArrowLeft,
+                    contentDescription = stringResource(RCommon.string.common_back),
+                    onClick = onBack,
+                )
+            }
             HorizontalSpacer { small }
         }
 

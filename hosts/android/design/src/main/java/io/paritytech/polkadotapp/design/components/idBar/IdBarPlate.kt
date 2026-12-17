@@ -1,4 +1,4 @@
-package io.paritytech.polkadotapp.common.presentation.statusBar
+package io.paritytech.polkadotapp.design.components.idBar
 
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf

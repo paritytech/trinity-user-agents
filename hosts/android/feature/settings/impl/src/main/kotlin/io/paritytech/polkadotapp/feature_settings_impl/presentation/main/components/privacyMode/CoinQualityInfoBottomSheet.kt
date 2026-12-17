@@ -32,10 +32,10 @@ import io.paritytech.polkadotapp.design.components.button.common.PolkadotButtonS
 import io.paritytech.polkadotapp.design.components.button.common.PolkadotButtonStyle
 import io.paritytech.polkadotapp.design.components.button.default.PolkadotButtonSize
 import io.paritytech.polkadotapp.design.components.button.default.PolkadotTextButton
-import io.paritytech.polkadotapp.design.components.button.icon.PolkadotIconButton
-import io.paritytech.polkadotapp.design.components.button.icon.PolkadotIconButtonSize
+import io.paritytech.polkadotapp.design.components.docklet.DockletGlassTheme
 import io.paritytech.polkadotapp.design.components.icon.NovaIcons
 import io.paritytech.polkadotapp.design.components.icon.vectors.ArrowLeft
+import io.paritytech.polkadotapp.design.components.idBar.IdBarCircleButton
 import io.paritytech.polkadotapp.design.components.text.NovaText
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 import io.paritytech.polkadotapp.design.utils.withSpanStyle
@@ -142,17 +142,17 @@ private fun WhyItMattersContent(
             .fillMaxWidth()
             .padding(top = PolkadotTheme.spacings.small)
     ) {
-        PolkadotIconButton(
-            modifier = Modifier.padding(
-                horizontal = PolkadotTheme.spacings.mediumIncreased,
-                vertical = PolkadotTheme.spacings.small
-            ),
-            icon = NovaIcons.ArrowLeft,
-            onClick = onBackClick,
-            style = PolkadotButtonStyle.ghost(),
-            size = PolkadotIconButtonSize.mediumIncreased(),
-            shape = PolkadotButtonShape.pill
-        )
+        DockletGlassTheme {
+            IdBarCircleButton(
+                modifier = Modifier.padding(
+                    horizontal = PolkadotTheme.spacings.mediumIncreased,
+                    vertical = PolkadotTheme.spacings.small
+                ),
+                icon = NovaIcons.ArrowLeft,
+                contentDescription = stringResource(RCommon.string.common_back),
+                onClick = onBackClick,
+            )
+        }
 
         ScrollableSheetContent {
             SheetTitle(text = stringResource(RCommon.string.payment_privacy_mode_why_it_matters_title))

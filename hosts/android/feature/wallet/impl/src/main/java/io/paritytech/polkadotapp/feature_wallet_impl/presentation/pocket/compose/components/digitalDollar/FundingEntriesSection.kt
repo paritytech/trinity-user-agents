@@ -32,12 +32,14 @@ import io.paritytech.polkadotapp.design.components.button.common.PolkadotButtonS
 import io.paritytech.polkadotapp.design.components.button.default.PolkadotTextButton
 import io.paritytech.polkadotapp.design.components.button.icon.PolkadotIconButton
 import io.paritytech.polkadotapp.design.components.button.icon.PolkadotIconButtonSize
+import io.paritytech.polkadotapp.design.components.docklet.DockletGlassTheme
 import io.paritytech.polkadotapp.design.components.icon.NovaIcon
 import io.paritytech.polkadotapp.design.components.icon.NovaIcons
 import io.paritytech.polkadotapp.design.components.icon.vectors.ArrowLeft
 import io.paritytech.polkadotapp.design.components.icon.vectors.ArrowUpRight
 import io.paritytech.polkadotapp.design.components.icon.vectors.Clock
 import io.paritytech.polkadotapp.design.components.icon.vectors.Close
+import io.paritytech.polkadotapp.design.components.idBar.IdBarCircleButton
 import io.paritytech.polkadotapp.design.components.progress.NovaCircularProgressIndicator
 import io.paritytech.polkadotapp.design.components.spacer.VerticalSpacer
 import io.paritytech.polkadotapp.design.components.surface.PolkadotSurface
@@ -169,14 +171,15 @@ internal fun FundingHistorySheetContent(
         verticalArrangement = Arrangement.spacedBy(PolkadotTheme.spacings.small),
     ) {
         Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            PolkadotIconButton(
-                modifier = Modifier.align(Alignment.CenterStart),
-                icon = NovaIcons.ArrowLeft,
-                onClick = onBack,
-                style = PolkadotButtonStyle.tertiary(),
-                size = PolkadotIconButtonSize.extraSmall(),
-                shape = PolkadotButtonShape.pill,
-            )
+            Box(modifier = Modifier.align(Alignment.CenterStart)) {
+                DockletGlassTheme {
+                    IdBarCircleButton(
+                        icon = NovaIcons.ArrowLeft,
+                        contentDescription = stringResource(RCommon.string.common_back),
+                        onClick = onBack,
+                    )
+                }
+            }
             NovaText(
                 text = stringResource(RCommon.string.funding_history_title),
                 style = PolkadotTheme.typography.title.small,
