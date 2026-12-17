@@ -109,34 +109,6 @@ class DockletHideStateTest {
     }
 
     @Test
-    fun `the peek turns the hidden dock out and back`() = runTest {
-        val state = hiddenState()
-
-        state.peek()
-        advanceTimeBy(700L + 200L)
-        runCurrent()
-        val middle = state.pose().angleDegrees
-        advanceUntilIdle()
-
-        assertTrue("angle $middle", middle < 90f - 5f)
-        assertEquals(90f, state.pose().angleDegrees, EPS)
-    }
-
-    @Test
-    fun `a touch on the dock cancels a pending peek`() = runTest {
-        val state = hiddenState()
-
-        state.peek()
-        advanceTimeBy(300L)
-        state.startRestore(DockletPoint(395f, 500f), time = 0.milliseconds)
-        state.cancelDrag()
-        advanceTimeBy(700L + 200L)
-        runCurrent()
-
-        assertEquals(90f, state.pose().angleDegrees, EPS)
-    }
-
-    @Test
     fun `the quiet hide lands without a haptic and fades the contents`() = runTest {
         val state = hideState()
 
@@ -426,17 +398,6 @@ class DockletHideStateTest {
     }
 
     @Test
-    fun `the glow follows the peek out and back`() = runTest {
-        val state = hiddenState()
-
-        state.peek()
-        advanceTimeBy(700L + 200L)
-        runCurrent()
-
-        assertTrue(state.glowAlpha < 1f)
-    }
-
-    @Test
     fun `a hide caught mid-flight and released past half still lands with the heavy haptic`() = runTest {
         val state = hideState()
         swipe(state, fromX = 50f, toX = 250f)
@@ -507,19 +468,12 @@ class DockletHideStateTest {
     }
 
     @Test
-    fun `the dock is off screen only while hidden at rest and not peeking`() = runTest {
+    fun `the dock is off screen only while hidden at rest`() = runTest {
         val state = hideState()
         assertFalse(state.isOffScreen)
 
         swipe(state, fromX = 50f, toX = 250f)
         state.releaseHide()
-        assertFalse(state.isOffScreen)
-        advanceUntilIdle()
-        assertTrue(state.isOffScreen)
-
-        state.peek()
-        advanceTimeBy(700L + 200L)
-        runCurrent()
         assertFalse(state.isOffScreen)
         advanceUntilIdle()
         assertTrue(state.isOffScreen)

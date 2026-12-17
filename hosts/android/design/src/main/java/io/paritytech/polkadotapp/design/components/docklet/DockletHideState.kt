@@ -38,7 +38,6 @@ class DockletHideState internal constructor(
 ) {
     private val progress = Animatable(0f, DockletSpring.Threshold)
     private val residual = Animatable(0f)
-    private val peek = Animatable(0f)
     private val barAlpha = Animatable(1f)
 
     val drawbridge: DockletDrawbridge get() = currentDrawbridge()
@@ -58,7 +57,6 @@ class DockletHideState internal constructor(
     private var zeroX = 0f
     private var pastHalf = false
     private var settleJob: Job? = null
-    private var peekJob: Job? = null
     private var pulseJob: Job? = null
     private var pulsesOnLanding = false
     private var glowPulsing by mutableStateOf(false)
@@ -73,7 +71,7 @@ class DockletHideState internal constructor(
 
     val isGlowBoosted: Boolean get() = isHeld || glowPulsing
 
-    val isOffScreen: Boolean get() = targetHidden && !isMoving && peek.value == 0f
+    val isOffScreen: Boolean get() = targetHidden && !isMoving
 
     val alpha: Float get() = barAlpha.value
 
@@ -86,7 +84,7 @@ class DockletHideState internal constructor(
     fun pose(): DockletPose {
         hold?.let { return it.pose() }
         aim?.let { return it.pose() }
-        return drawbridge.plainPose(screenProgress()).plus(residualPose, residual.value)
+        return drawbridge.plainPose(progress.value).plus(residualPose, residual.value)
     }
 
     fun startHide(touch: DockletPoint, time: Duration) {
@@ -210,7 +208,6 @@ class DockletHideState internal constructor(
         quiet = false
         targetHidden = hidden
         settleJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            peek.snapTo(0f)
             progress.snapTo(if (hidden) 1f else 0f)
             barAlpha.snapTo(1f)
         }
@@ -223,15 +220,6 @@ class DockletHideState internal constructor(
         settle(from = start, to = 0f, velocity = 0f, spec = DockletSpring.Move)
     }
 
-    fun peek() {
-        peekJob?.cancel()
-        peekJob = scope.launch {
-            delay(PeekDelay)
-            peek.animateTo(1f, tween(PeekMillis, easing = LinearEasing))
-            peek.snapTo(0f)
-        }
-    }
-
     private fun settle(from: Float, to: Float, velocity: Float, spec: SpringSpec<Float>) {
         val toHidden = to == 1f
         if (toHidden != targetHidden) landingPending = true
@@ -242,7 +230,6 @@ class DockletHideState internal constructor(
     }
 
     private suspend fun runSettle(from: Float, to: Float, velocity: Float, spec: AnimationSpec<Float>) {
-        peek.snapTo(0f)
         if (motionMode() == DockletMotionMode.CrossFade) {
             fadeTo(to)
         } else {
@@ -306,10 +293,9 @@ class DockletHideState internal constructor(
     }
 
     private fun stopMotion(): Float {
-        peekJob?.cancel()
         pulseJob?.cancel()
         pulsesOnLanding = false
-        val current = screenProgress().coerceIn(0f, 1f)
+        val current = progress.value.coerceIn(0f, 1f)
         settleJob?.cancel()
         settleJob = null
         settling = false
@@ -317,15 +303,11 @@ class DockletHideState internal constructor(
         return current
     }
 
-    private fun currentProgress(): Float = if (isHeld) dragProgress else screenProgress()
-
-    private fun screenProgress(): Float = progress.value - DockletDrawbridge.peekDip(peek.value)
+    private fun currentProgress(): Float = if (isHeld) dragProgress else progress.value
 
     private companion object {
         const val HalfWay = 0.5f
-        const val PeekMillis = 400
         const val ReducedFadeMillis = 220
-        val PeekDelay = 700.milliseconds
         val GlowPulse = 1_400.milliseconds
     }
 }

@@ -115,7 +115,6 @@ class DockletDrawbridge(dock: DockletFrame, screenWidth: Dp, screenHeight: Dp) {
         private const val MinEdgeTravel = 60f
         private const val OvershootCap = 0.25f
         private const val OvershootRate = 2.2f
-        private const val PeekDepth = 0.14f
         private const val QuietFadeScale = 1.12f
         private const val QuietFadePower = 1.15f
 
@@ -133,8 +132,6 @@ class DockletDrawbridge(dock: DockletFrame, screenWidth: Dp, screenHeight: Dp) {
             val clamped = value.coerceIn(0f, 1f)
             return clamped * clamped * (3f - 2f * clamped)
         }
-
-        fun peekDip(fraction: Float): Float = PeekDepth * (1f - cos(2f * PI.toFloat() * fraction.coerceIn(0f, 1f))) / 2f
 
         fun quietFadeAlpha(progress: Float): Float =
             (1f - QuietFadeScale * progress.coerceIn(0f, 1f).pow(QuietFadePower)).coerceIn(0f, 1f)

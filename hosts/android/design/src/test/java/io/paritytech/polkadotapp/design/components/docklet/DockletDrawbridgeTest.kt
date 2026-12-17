@@ -187,13 +187,6 @@ class DockletDrawbridgeTest {
     }
 
     @Test
-    fun `the peek dips 0_14 at its middle and is back at both ends`() {
-        assertEquals(0f, DockletDrawbridge.peekDip(0f), EPS)
-        assertEquals(0.14f, DockletDrawbridge.peekDip(0.5f), EPS)
-        assertEquals(0f, DockletDrawbridge.peekDip(1f), EPS)
-    }
-
-    @Test
     fun `the quiet fade is gone before the dock lands`() {
         assertEquals(1f, DockletDrawbridge.quietFadeAlpha(0f), EPS)
         assertEquals(0f, DockletDrawbridge.quietFadeAlpha(0.95f), EPS)

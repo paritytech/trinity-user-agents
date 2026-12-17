@@ -65,8 +65,6 @@ class RootNavBarViewModel @Inject constructor(
     val dockletTip: StateFlow<DockletTip?>
         field = MutableStateFlow(null)
 
-    private var sessionPeekShown = false
-
     // Selecting a tab always lands on Main (bringing the user there if needed).
     fun onTabSelected(tab: BottomTab) {
         tabSelection.onTapped(tab)
@@ -102,12 +100,6 @@ class RootNavBarViewModel @Inject constructor(
 
     fun dismissDockletTip() {
         dockletTip.value = null
-    }
-
-    fun takeSessionPeek(): Boolean {
-        val peek = !sessionPeekShown
-        sessionPeekShown = true
-        return peek
     }
 
     fun dismissScannerTooltip() {
