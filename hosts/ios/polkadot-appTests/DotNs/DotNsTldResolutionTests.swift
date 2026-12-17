@@ -18,7 +18,7 @@ struct DotNsTldResolutionTests {
         }
         let descriptor = try JSONDecoder().decode(DescriptorTld.self, from: plain)
 
-        #expect(TrUAPIBundledStack.tld == descriptor.tld)
+        #expect(TrUAPIBundledStack.stack.networkSuffix() == Data(descriptor.tld.utf8))
     }
 
     /// The repositories must refuse to vend personhood wallets/keys without a stack, which names
