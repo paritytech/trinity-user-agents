@@ -24,7 +24,7 @@ struct ProductSPAOpenServiceTests {
     private func makeService(navigator: ProductLinkNavigator) -> ProductSPAOpenService {
         ProductSPAOpenService(
             moduleNavigator: navigator,
-            hostProvider: ProductHostFactory(tld: "dot")
+            hostProvider: ProductHostFactory(stack: try! TestStacks.polkadot())
         )
     }
 }

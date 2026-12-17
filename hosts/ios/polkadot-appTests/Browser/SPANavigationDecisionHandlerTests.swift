@@ -5,7 +5,7 @@ import Testing
 
 @Suite("SPANavigationDecisionHandler Tests")
 struct SPANavigationDecisionHandlerTests {
-    private let hostProvider = ProductHostFactory(tld: "dot")
+    private let hostProvider = try! ProductHostFactory(stack: TestStacks.polkadot())
 
     private func makeDotNsHandler() throws -> DotNsNavigationDecisionHandler {
         let baseHost = try #require(hostProvider.host(rawString: "shop.dot"))
