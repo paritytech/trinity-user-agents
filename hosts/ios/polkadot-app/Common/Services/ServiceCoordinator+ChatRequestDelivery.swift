@@ -6,6 +6,7 @@ import Operation_iOS
 import Products
 import SubstrateSdk
 import SubstrateStorageQuery
+import TrUAPIHost
 
 extension ServiceCoordinator {
     /// Registers the notification slot claim domain with the shared durable engine — before the engine starts —
@@ -13,17 +14,17 @@ extension ServiceCoordinator {
     static func createNotificationAllocator(
         durable: DurableTxServices,
         keyResolver: BandersnatchKeyResolving,
-        tld: String = TrUAPIBundledStack.tld,
+        stack: Stack = TrUAPIBundledStack.stack,
         walletRepo: WalletManagerRepositoryProtocol = .shared,
         entropyManager: RootEntropyManaging = RootEntropyManager.shared
     ) throws -> NotificationStatementAccountAllocating {
-        let dependencies = makeNotificationSlotDependencies(keyResolver: keyResolver, tld: tld)
+        let dependencies = makeNotificationSlotDependencies(keyResolver: keyResolver, stack: stack)
 
         let originFactory = try AsResourcesOriginFactory(
             wallet: walletRepo.main(),
             keyResolver: keyResolver,
             chainRegistry: ChainRegistryFacade.sharedRegistry,
-            networkSuffixProvider: StackNetworkSuffix(tld: tld),
+            networkSuffixProvider: StackNetworkSuffix(stack: stack),
             signerResolver: DerivationPathSignerResolver(entropyManager: entropyManager)
         )
 
@@ -42,7 +43,7 @@ extension ServiceCoordinator {
 private extension ServiceCoordinator {
     static func makeNotificationSlotDependencies(
         keyResolver: BandersnatchKeyResolving,
-        tld: String
+        stack: Stack
     ) -> NotificationSlotDependencies {
         let chainId = AppConfig.Chains.chatChain
         let chainRegistry = ChainRegistryFacade.sharedRegistry
@@ -62,7 +63,7 @@ private extension ServiceCoordinator {
                     chainRegistry: chainRegistry,
                     keyResolver: keyResolver
                 ),
-                networkSuffixProvider: StackNetworkSuffix(tld: tld)
+                networkSuffixProvider: StackNetworkSuffix(stack: stack)
             ),
             parameters: NotificationParametersProvider(
                 chainId: chainId,

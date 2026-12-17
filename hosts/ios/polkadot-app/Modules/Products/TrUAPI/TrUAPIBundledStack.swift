@@ -37,11 +37,6 @@ enum TrUAPIBundledStack {
         return opened
     }()
 
-    /// The dotNS TLD of the stack this build runs, without the leading dot. The core
-    /// refuses any later copy of the stack that changes it, so it holds for as long as
-    /// the build is installed.
-    static let tld: String = stack.tld()
-
     /// The stack read from `bundle`, as the core takes it. A resource that cannot be read fails
     /// with its name only, since the open failure leaves the device and Foundation's errors
     /// carry the file's path.
