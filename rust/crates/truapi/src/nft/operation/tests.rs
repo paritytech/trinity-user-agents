@@ -5,7 +5,7 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::{
-	durable::RegistrationError,
+	durable::{GiveUpReason, RegistrationError},
 	nft::{
 		NftLedger, PageRequest, PurseTag,
 		testing::{test_ledger, unmoved_holding},
@@ -81,6 +81,31 @@ fn set_transfer_status(purses: &Purses, status: &str) {
 	block_on(purses.db.write(update)).unwrap();
 }
 
+/// Fails every transfer as its policy would on giving it up for `failure`.
+fn give_up_transfers(purses: &Purses, failure: TransferFailure) {
+	let reason = GiveUpReason::from(failure).0;
+	let update = move |tx: &rusqlite::Transaction<'_>| {
+		let sql = "UPDATE durable_tx SET status = 'FAILURE', failure_kind = 'ABANDONED',
+			give_up_reason = ?1";
+		tx.execute(sql, [reason])?;
+		Ok(())
+	};
+	block_on(purses.db.write(update)).unwrap();
+}
+
+/// The cause the policy gave a transfer up for reaches the operation's
+/// progress, where the status reads it.
+#[test]
+fn a_given_up_transfer_reports_the_cause_it_was_given_up_for() {
+	let purses = purses_holding(1);
+	start_operation(&purses, rebalance_request(operation(1), &purses.held)).unwrap();
+
+	give_up_transfers(&purses, TransferFailure::MovedByOtherParty);
+
+	let failed = TransferState::Failed(TransferFailure::MovedByOtherParty);
+	assert_eq!(transfers_of(&purses, &operation(1))[0].state, failed);
+}
+
 #[test]
 fn a_rebalance_registers_one_waiting_transfer_per_item_into_fresh_keys_of_the_destination() {
 	let purses = purses_holding(2);
@@ -113,7 +138,10 @@ fn an_item_is_available_again_once_its_transfer_failed() {
 	set_transfer_status(&purses, "FAILURE");
 
 	assert_eq!(available_keys(&purses, FROM), purses.held);
-	assert_eq!(transfers_of(&purses, &operation(1))[0].state, TransferState::Failed);
+	assert_eq!(
+		transfers_of(&purses, &operation(1))[0].state,
+		TransferState::Failed(TransferFailure::Other)
+	);
 }
 
 #[test]
@@ -224,7 +252,7 @@ fn only_the_latest_move_of_each_key_is_kept_in_registration_order() {
 		tx_hash: None,
 		state,
 	};
-	let first_failed = progress(1, TransferState::Failed);
+	let first_failed = progress(1, TransferState::Failed(TransferFailure::Other));
 	let other = progress(2, TransferState::Waiting);
 	let retried = progress(1, TransferState::Landed { finalized: true });
 
