@@ -35,7 +35,7 @@ struct ProductOpener: ProductOpening {
         // Opened directly: the product link is only routed when the products feature is on,
         // and a game product has to open without it.
         if tabBar != nil,
-           let host = ProductHostFactory(tld: TrUAPIBundledStack.tld)
+           let host = ProductHostFactory(stack: TrUAPIBundledStack.stack)
            .host(rawString: productId.rawValue) {
             navigator.openProduct(page: ProductPage(host: host))
             return true

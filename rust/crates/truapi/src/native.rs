@@ -134,6 +134,18 @@ impl Stack {
 		self.tld().to_owned()
 	}
 
+	/// A product link under a TLD this stack accepts, naming its product by the
+	/// id the stack serves it under: `game.dot.li` on a `paseo` stack links to
+	/// `game.paseo`.
+	pub fn parse_product_link(&self, input: String) -> Option<ProductLink> {
+		ProductLink::parse_served(&input, self)
+	}
+
+	/// The id of the product called `name` under this stack's TLD.
+	pub fn product_id_from_name(&self, name: String) -> Result<ProductId, ProductIdError> {
+		ProductId::from_name(&name, self.tld())
+	}
+
 	/// Share domains of the TLDs this stack accepts product names under.
 	pub fn product_share_hosts(&self) -> Vec<String> {
 		dotns::product_share_hosts(self)

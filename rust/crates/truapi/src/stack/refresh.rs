@@ -28,6 +28,7 @@ use super::{
 use crate::{
 	BackgroundTask, Spawner,
 	chain_runtime::{GenesisCheck, GenesisHashes},
+	markers,
 	time::{Clock, Timer},
 	wake::WakeSignal,
 };
@@ -340,6 +341,10 @@ impl StackRefresh {
 		let mut started = false;
 		self.task.get_or_init(|| {
 			started = true;
+			let changed: Box<dyn Fn(&StackStatus) + Send> = Box::new(move |status| {
+				log_status(status);
+				changed(status);
+			});
 			let chain_answers = self.shared.chain_answers.subscribe();
 			let reported = self.shared.source().status();
 			changed(&reported);
@@ -385,7 +390,10 @@ impl Shared {
 	async fn run(self: Arc<Self>, host: Box<dyn StackHost>, mut forced: mpsc::Receiver<()>) {
 		let mut chain_answers = self.chain_answers.subscribe();
 		let mut reported = self.source().status();
-		let tell = |status: &StackStatus| host.stack_changed(status.clone());
+		let tell = |status: &StackStatus| {
+			log_status(status);
+			host.stack_changed(status.clone());
+		};
 		tell(&reported);
 		let mut force = false;
 		loop {
@@ -485,6 +493,22 @@ async fn start_source(
 		None => None,
 	};
 	StackSource::load(pointer, bundled, stored.as_deref(), reserved_values, unix_now(clock))
+}
+
+/// Writes `status` to the device log as the host is told it. Each mismatch
+/// is logged in full as a warning when a chain's answer lists it, so this line
+/// counts them, and keeps the host's unbounded error text in `last_refresh`
+/// last, where the cut to `HOST_SINK_DETAIL_MAX_CHARS` falls.
+fn log_status(status: &StackStatus) {
+	let StackStatus {
+		generation, stale, expired, restart_required, last_refresh, mismatches, ..
+	} = status;
+	let mismatches = mismatches.len();
+	tracing::info!(
+		target: markers::STACK_STATUS.target,
+		"stack generation {generation}: stale {stale}, expired {expired}, restart required \
+		 {restart_required}, mismatches {mismatches}, last refresh {last_refresh:?}",
+	);
 }
 
 /// The record `records` holds for `stack_id`, or `None` when there is none,
