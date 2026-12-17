@@ -2551,8 +2551,16 @@ fn a_rebuilt_runtime_runs_the_descriptor_the_last_one_fetched() {
 /// stack's id in it for a role it does not.
 #[test]
 fn a_bundled_stack_gives_each_role_the_chain_id_its_launch_services_carry() {
-	let descriptor =
+	let mut descriptor =
 		crate::test_support::test_descriptor("paseo", [0xa2; 32], [0xbb; 32], [0xcc; 32]);
+	descriptor["services"] = serde_json::json!([
+		{ "kind": "dub", "urls": ["https://dub.invalid/"] },
+		{ "kind": "turn", "urls": ["https://turn.invalid/"] },
+		{ "kind": "ipfs-gateway", "urls": ["https://ipfs.invalid/ipfs/"] },
+	]);
+	let content_resolver = format!("0x{}", hex::encode([0xb2; 20]));
+	descriptor["dotns"] = serde_json::json!({ "contentResolver": content_resolver });
+	descriptor["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
 	let app_ids = crate::stack::AppIds {
 		chains: BTreeMap::from([("People".to_owned(), "nightly-people".to_owned())]),
 		payment_asset: BTreeMap::new(),
@@ -2566,10 +2574,11 @@ fn a_bundled_stack_gives_each_role_the_chain_id_its_launch_services_carry() {
 		),
 		descriptor: signed,
 	};
-	let pointer = Pointer::from_link(&link).expect("test link is a stack link");
-	let descriptor: Descriptor =
-		serde_json::from_value(descriptor).expect("a test descriptor parses");
-	let launched = HostChain::of_stack(&pointer.stack_id(), &descriptor, &app_ids.chains);
+	let directory = tempfile::tempdir().expect("a temporary directory");
+	let launched = stack
+		.launch_services(directory.path().to_string_lossy().into_owned())
+		.expect("the bundled stack gives launch services")
+		.chains;
 
 	let by_role: Vec<(String, String)> = launched
 		.iter()
