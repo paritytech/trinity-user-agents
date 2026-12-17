@@ -456,11 +456,11 @@ pub enum StackError {
 		/// it, or a few words for a part of its `chains`.
 		field: &'static str,
 	},
-	/// Neither the copy a host starts from nor the bundled copy names a
-	/// service or contract the host's own features need.
+	/// Neither the starting copy nor the bundled copy names a service or
+	/// contract the host needs.
 	#[display("stack descriptor names no {service}")]
 	MissingService {
-		/// What is missing, by the names the descriptor gives it.
+		/// The missing service or contract, as the descriptor names it.
 		service: &'static str,
 	},
 }

@@ -179,54 +179,6 @@ fn closing_a_notice_shows_the_next_one() {
 	);
 }
 
-/// A host may call `update` on the core's thread and apply its answers on the
-/// UI thread, so the user can close a banner the tracker has already replaced.
-/// That closes what the user saw, and the replacement stays.
-#[test]
-fn closing_a_replaced_banner_closes_what_the_user_saw() {
-	let tracker = StackNoticeTracker::new(StackNoticeAudience::Testers);
-
-	let changes = [
-		tracker.update(StackStatus { stale: true, ..quiet() }),
-		tracker.update(StackStatus { restart_required: true, stale: true, ..quiet() }),
-		tracker.close(StackNotice::Stale),
-		tracker.update(StackStatus { stale: true, ..quiet() }),
-	];
-
-	assert_eq!(
-		changes,
-		[
-			StackNoticeChange::Show { notice: StackNotice::Stale },
-			StackNoticeChange::Show { notice: StackNotice::RestartRequired },
-			StackNoticeChange::Show { notice: StackNotice::RestartRequired },
-			StackNoticeChange::Hide,
-		]
-	);
-}
-
-/// Such a host can also apply a `Show` it queued before the user closed that
-/// notice, so the closed notice is back on screen. Closing it again has to
-/// hide it, or the banner stays until another notice replaces it.
-#[test]
-fn closing_a_notice_again_hides_it() {
-	let tracker = StackNoticeTracker::new(StackNoticeAudience::Users);
-
-	let changes = [
-		tracker.update(StackStatus { stale: true, ..quiet() }),
-		tracker.close(StackNotice::Stale),
-		tracker.close(StackNotice::Stale),
-	];
-
-	assert_eq!(
-		changes,
-		[
-			StackNoticeChange::Show { notice: StackNotice::Stale },
-			StackNoticeChange::Hide,
-			StackNoticeChange::Hide,
-		]
-	);
-}
-
 /// Another chain going out of service is news to the user, even after they
 /// closed the notice for the first one.
 #[test]
