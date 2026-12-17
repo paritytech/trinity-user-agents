@@ -20,7 +20,6 @@ extension SSStoreAllowanceManager {
         substrateStorageFacade: StorageFacadeProtocol = SubstrateDataStorageFacade.shared,
         entropyManager: RootEntropyManaging = RootEntropyManager.shared,
         walletRepo: WalletManagerRepositoryProtocol = .shared,
-        tld: String = TrUAPIBundledStack.tld,
         stack: Stack? = TrUAPIBundledStack.opened
     ) -> SSStoreAllowanceManager? {
         let operationQueue = OperationManagerFacade.sharedDefaultQueue
@@ -46,7 +45,7 @@ extension SSStoreAllowanceManager {
             wallet: wallet,
             keyResolver: keyResolver,
             chainRegistry: chainRegistry,
-            networkSuffixProvider: StackNetworkSuffix(tld: tld),
+            networkSuffixProvider: StackNetworkSuffix(stack: stack),
             signerResolver: DerivationPathSignerResolver(entropyManager: entropyManager)
         )
 
@@ -80,7 +79,7 @@ extension SSStoreAllowanceManager {
             chainId: chatChain.chainId,
             chainRegistry: chainRegistry,
             storageRequestFactory: storageRequestFactory,
-            networkSuffixProvider: StackNetworkSuffix(tld: tld),
+            networkSuffixProvider: StackNetworkSuffix(stack: stack),
             resourcesParameters: ResourcesParametersFacade.shared,
             chainTimeProvider: timeProvider,
             originPersonProvider: ChainOriginPersonProvider(

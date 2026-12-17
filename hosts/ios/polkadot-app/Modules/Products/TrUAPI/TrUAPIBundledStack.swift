@@ -37,11 +37,6 @@ enum TrUAPIBundledStack {
         return opened
     }()
 
-    /// The dotNS TLD of the stack this build runs, without the leading dot. The core
-    /// refuses any later copy of the stack that changes it, so it holds for as long as
-    /// the build is installed.
-    static let tld: String = stack.tld()
-
     /// The chain id this build uses for `role`, such as `release-people` for `.people`. The app cannot run without
     /// it, so a build whose stack does not load stops at the first read.
     static func chainId(role: ChainIdentifier) -> String {
