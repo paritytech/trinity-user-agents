@@ -773,6 +773,8 @@
 			inputPaths = (
 				"$(SRCROOT)/../../stacks/nightly.build.json",
 				"$(SRCROOT)/../../stacks/paseo-next-v2.json",
+				"$(SRCROOT)/../../stacks/release.build.json",
+				"$(SRCROOT)/../../stacks/polkadot.json",
 			);
 			name = "Bundle Trinity test stacks";
 			outputFileListPaths = (
@@ -780,6 +782,8 @@
 			outputPaths = (
 				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/nightly.build.json",
 				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/paseo-next-v2.json",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/release.build.json",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/polkadot.json",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
