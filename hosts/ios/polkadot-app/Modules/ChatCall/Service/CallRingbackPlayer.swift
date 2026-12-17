@@ -22,11 +22,15 @@ protocol CallRingbackPlaying: AnyObject {
 final class CallRingbackPlayer {
     private let tone = CallRingbackTone.cept
     private let logger: LoggerProtocol
+    private let audioSession: AVAudioSession
 
     private var player: AVAudioPlayer?
+    private var playingOutputUID: String?
+    private var routeChangeTask: Task<Void, Never>?
 
-    init(logger: LoggerProtocol) {
+    init(logger: LoggerProtocol, audioSession: AVAudioSession = .sharedInstance()) {
         self.logger = logger
+        self.audioSession = audioSession
     }
 }
 
@@ -36,6 +40,30 @@ extension CallRingbackPlayer: CallRingbackPlaying {
             return
         }
 
+        startPlayer()
+
+        guard player != nil else {
+            return
+        }
+
+        observeRouteChanges()
+    }
+
+    func stop() {
+        routeChangeTask?.cancel()
+        routeChangeTask = nil
+        player?.stop()
+        player = nil
+        playingOutputUID = nil
+    }
+}
+
+private extension CallRingbackPlayer {
+    var currentOutputUID: String? {
+        audioSession.currentRoute.outputs.first?.uid
+    }
+
+    func startPlayer() {
         let fileURL = tone.fileURL
 
         guard FileManager.default.fileExists(atPath: fileURL.path) else {
@@ -53,13 +81,33 @@ extension CallRingbackPlayer: CallRingbackPlaying {
             }
 
             player = tonePlayer
+            playingOutputUID = currentOutputUID
         } catch {
             logger.error("Ringback player creation failed: \(error)")
         }
     }
 
-    func stop() {
-        player?.stop()
-        player = nil
+    // A playing AVAudioPlayer keeps the output it started on after a port override,
+    // so Ringback restarts on the new route.
+    func observeRouteChanges() {
+        let routeChanges = NotificationCenter.default.notifications(
+            named: AVAudioSession.routeChangeNotification
+        )
+
+        routeChangeTask = Task { [weak self] in
+            for await _ in routeChanges {
+                self?.restartIfOutputChanged()
+            }
+        }
+    }
+
+    func restartIfOutputChanged() {
+        guard let player, currentOutputUID != playingOutputUID else {
+            return
+        }
+
+        player.stop()
+        self.player = nil
+        startPlayer()
     }
 }
