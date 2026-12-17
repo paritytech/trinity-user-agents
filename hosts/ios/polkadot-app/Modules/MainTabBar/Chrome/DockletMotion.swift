@@ -221,10 +221,10 @@ struct DockletMotion {
         return frames
     }
 
-    /// The transform that poses the Docklet about `anchor`. A peek poses it `progressDip` back from its progress.
-    func transform(geometry: DockletGeometry, anchor: CGPoint, progressDip: CGFloat = 0) -> CGAffineTransform {
+    /// The transform that poses the Docklet about `anchor`.
+    func transform(geometry: DockletGeometry, anchor: CGPoint) -> CGAffineTransform {
         path.transform(
-            progress: progress - progressDip,
+            progress: progress,
             unwindShare: unwindFactor,
             geometry: geometry,
             anchor: anchor
