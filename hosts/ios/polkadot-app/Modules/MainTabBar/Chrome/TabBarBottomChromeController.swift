@@ -363,18 +363,6 @@ extension TabBarBottomChromeController {
     }
 }
 
-// MARK: - Auto-hide settings
-
-extension TabBarBottomChromeController {
-    func setAlwaysShown(_ isOn: Bool) {
-        foldController.setAlwaysShown(isOn)
-    }
-
-    func setSettingsOpen(_ isOpen: Bool) {
-        foldController.setSettingsOpen(isOpen)
-    }
-}
-
 // MARK: - Bar items and panel content
 
 extension TabBarBottomChromeController {

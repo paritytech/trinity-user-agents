@@ -51,6 +51,18 @@ extension TabBarBottomChromeController {
     }
 }
 
+// MARK: - Auto-hide settings
+
+extension TabBarBottomChromeController {
+    func setAlwaysShown(_ isOn: Bool) {
+        foldController.setAlwaysShown(isOn)
+    }
+
+    func setSettingsOpen(_ isOpen: Bool) {
+        foldController.setSettingsOpen(isOpen)
+    }
+}
+
 extension DockletEdge {
     /// The tip arrow side that points from the Docklet tip toward this edge.
     var popoverArrowDirection: UIPopoverArrowDirection {
