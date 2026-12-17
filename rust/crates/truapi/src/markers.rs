@@ -397,6 +397,15 @@ markers! {
 	FUNDING_PROVIDER_CANCEL_ANSWER_UNFIT = "truapi.funding_provider.cancel_answer_unfit" => Export(Warn)
 		carries { "kind": Label };
 
+	// ----------------------------------------------------------- permissions
+
+	/// A funding provider the host offers was granted a remote permission it
+	/// requested, with no prompt and no stored decision. Raised per permission
+	/// request, not per fetch or submission that uses the grant. `provider` is
+	/// its id as the host lists it. `permission`: `chain_submit`, `remote`.
+	/// `domains` counts the hosts a `remote` grant named.
+	PERMISSION_GRANTED_TO_FUNDING_PROVIDER = "truapi.permissions.granted_to_funding_provider" => Local;
+
 	// ------------------------------------------------------- funding facts
 	//
 	// One `CoreEvent` per fact of a funding session, built in

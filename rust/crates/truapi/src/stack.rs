@@ -670,8 +670,8 @@ impl Stack {
 	/// without a prompt, and first-party standing for consent and the
 	/// `Context` manifest scope.
 	///
-	/// A funding provider the host lists gets remote permissions without a
-	/// prompt too, but is not trusted here.
+	/// A funding provider the host offers gets chain submission and exact
+	/// hosts without a prompt, but is not trusted here.
 	pub fn trusts(&self, product_id: &ProductId) -> bool {
 		self.serves(product_id) && product_id.has_trusted_remote_permissions()
 	}

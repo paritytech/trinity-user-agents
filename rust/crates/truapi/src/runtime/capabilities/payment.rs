@@ -587,9 +587,7 @@ impl BalanceAccessCheck {
 				&self.product,
 				self.services.stack(),
 			)
-			.with_trusted_remote_permissions(
-				self.services.has_trusted_remote_permissions(&self.product.product_id),
-			)
+			.with_funding_provider(self.services.is_funding_provider(&self.product.product_id))
 			.with_status_host(self.status.as_deref())
 			.with_temporary_permissions(self.temporary.clone())
 			.peek_remote(&latest::RemotePermissionRequest {

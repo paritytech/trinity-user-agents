@@ -21,7 +21,7 @@ owner: "@johnthecat"
 > Products in `truapi::platform::PrivilegedProduct` get device permissions without a prompt. They still need the OS grant. Stored device decisions are not read or written for them.
 
 > **NOTE (2026-11-27): listed funding providers hold remote permissions without a prompt.**
-> A funding provider the host lists in its funding configuration holds every `RemotePermission` without a prompt, as a privileged product does. Stored remote decisions are not read or written for it. This lasts only while the host lists it: a provider the configuration drops is asked again like any other product. Nothing else extends to it: device permissions, identity disclosure, cross-product account access, signing reviews and the `Context` manifest scope treat it as any other product.
+> A funding provider the host lists in its funding configuration holds `ChainSubmit` and `Remote` access to exact hosts without a prompt. Wildcard domains and every other `RemotePermission` are prompted. An outbound request is authorized by its one host, so a provider reaches any host the user has not refused. A stored decision governs, so a `Denied` revokes the access, and nothing is written for a grant made this way. This lasts only while the host lists it and dotNS publishes a Worker manifest serving Funding for it: a provider the configuration drops, or one dotNS shows as withdrawn, is asked again like any other product. Nothing else extends to it: device permissions, identity disclosure, cross-product account access, signing reviews and the `Context` manifest scope treat it as any other product.
 
 ## Summary
 
