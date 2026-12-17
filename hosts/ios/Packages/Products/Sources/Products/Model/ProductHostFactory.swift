@@ -1,4 +1,5 @@
 import Foundation
+import TrUAPIHost
 
 public protocol ProductHostProviding: Sendable {
     /// Parses an already-suffixed host string.
@@ -13,33 +14,33 @@ public protocol ProductHostProviding: Sendable {
 }
 
 public final class ProductHostFactory: ProductHostProviding {
-    private let tld: String
+    private let stack: Stack
 
-    public init(tld: String) {
-        self.tld = tld
+    public init(stack: Stack) {
+        self.stack = stack
     }
 
     public func host(rawString: String) -> ProductHost? {
-        ProductHost.parse(rawString, tld: tld)
+        ProductHost.parse(rawString, stack: stack)
     }
 
     public func host(url: URL) -> ProductHost? {
-        ProductHost.fromUrl(url, tld: tld)
+        ProductHost.fromUrl(url, stack: stack)
     }
 
     public func host(navigationDestination: String) -> ProductHost? {
-        ProductHost.parse(navigationDestination, tld: tld)
+        ProductHost.parse(navigationDestination, stack: stack)
     }
 
     public func page(url: URL) -> ProductPage? {
-        ProductPage.fromUrl(url, tld: tld)
+        ProductPage.fromUrl(url, stack: stack)
     }
 
     public func page(navigationDestination: String) -> ProductPage? {
-        ProductPage.fromNavigationDestination(navigationDestination, tld: tld)
+        ProductPage.fromNavigationDestination(navigationDestination, stack: stack)
     }
 
     public func host(label: String) -> ProductHost? {
-        ProductHost(name: label, root: tld)
+        ProductHost(name: label, stack: stack)
     }
 }

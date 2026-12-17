@@ -9,7 +9,7 @@ import TrUAPIHost
 // MARK: - Helpers
 
 private func makeConfiguration(contentSource: SPAContentSource) throws -> SPAConfiguration {
-    let factory = ProductHostFactory(tld: "dot")
+    let factory = try ProductHostFactory(stack: TestStacks.polkadot())
     let host = try #require(factory.host(rawString: "test.dot"))
 
     return SPAConfiguration(

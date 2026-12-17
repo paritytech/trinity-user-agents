@@ -28,16 +28,19 @@ enum TrUAPIBundledStack {
         }
     }()
 
+    /// The stack this build runs. The app cannot run without it, so a build whose stack
+    /// does not open stops at the first read.
+    static let stack: Stack = {
+        guard let opened else {
+            preconditionFailure("The bundled Trinity stack did not open")
+        }
+        return opened
+    }()
+
     /// The dotNS TLD of the stack this build runs, without the leading dot. The core
     /// refuses any later copy of the stack that changes it, so it holds for as long as
-    /// the build is installed. The app cannot run without it, so a build whose stack
-    /// does not open stops at the first read.
-    static let tld: String = {
-        guard let opened else {
-            preconditionFailure("The bundled Trinity stack did not open, so the app has no dotNS TLD")
-        }
-        return opened.tld()
-    }()
+    /// the build is installed.
+    static let tld: String = stack.tld()
 
     /// The chain id this build uses for `role`, such as `release-people` for `.people`. The app cannot run without
     /// it, so a build whose stack does not load stops at the first read.
