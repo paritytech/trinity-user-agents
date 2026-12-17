@@ -50,7 +50,9 @@ rust/crates/
                          Bulletin by its `bulletin_lookup` module, checked against Shaderlab's
                          material format and the tree limits, built into the shaders apps
                          compile (GLSL ES, and Metal through naga), and resolved per tree for
-                         the apps to draw
+                         the apps to draw; its `media` module runs the calls products place
+                         on the host's `platform::media` backend, signaled between hosts by
+                         `media_signaling` in the formats of `media_protocol`
   truapi-codegen/        rustdoc JSON → TypeScript client + Rust dispatcher;
                          also links the truapi crate to emit the core marker
                          table as TypeScript, which rustdoc JSON does not carry
@@ -74,7 +76,8 @@ js/packages/
   truapi-host/            @parity/truapi-host: WASM-backed host runtime. Subpath entries:
                           `.` (shared host types), `/markers` (the core's
                           table of which log markers may leave the device),
-                          `/web` (iframe + Web Worker), `/node` (worker
+                          `/web` (iframe + Web Worker, and `createBrowserMediaBackend`
+                          for calls), `/node` (worker
                           thread), `/worker-runtime`
                           (Worker entry), and the test host `/testing`
                           (createMockHost), `/testing/playwright` (fixture),

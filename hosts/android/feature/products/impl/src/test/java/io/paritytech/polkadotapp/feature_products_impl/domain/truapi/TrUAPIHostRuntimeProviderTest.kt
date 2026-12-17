@@ -112,7 +112,10 @@ class TrUAPIHostRuntimeProviderTest {
         chainDirectory = mockk(relaxed = true),
         lightClient = LightClient(storage = mockk(), chains = emptySet()),
         localSessionSource = mockk { coEvery { resolve() } returns Result.failure(IllegalStateException()) },
-        accountRepository = mockk { every { walletAccountFlow() } returns emptyFlow() },
+        accountRepository = mockk {
+            every { walletAccountFlow() } returns emptyFlow()
+            coEvery { getWalletAccount() } returns mockk { every { id } returns 1L }
+        },
         encryptedPreferences = mockk(relaxed = true),
         confirmationLauncher = confirmationLauncher,
         appLifecycleObserver = mockk { every { subscribe() } returns emptyFlow() },

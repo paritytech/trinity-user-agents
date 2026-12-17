@@ -92,6 +92,7 @@ impl NamesProducts for RemotePermissionRequest {
 			RemotePermission::ChainSubmit |
 			RemotePermission::PreimageSubmit |
 			RemotePermission::StatementSubmit |
+			RemotePermission::Calling |
 			RemotePermission::BalanceAccess => vec![],
 		}
 	}

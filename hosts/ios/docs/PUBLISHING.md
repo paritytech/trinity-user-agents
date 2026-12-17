@@ -223,7 +223,7 @@ documents the key contract:
 | Key | Used for |
 |-----|----------|
 | `BRAND_DISPLAY_NAME` | App name; some configurations append a suffix (`Configs/base.*.xcconfig`) |
-| `BRAND_BUNDLE_ROOT` | Bundle id root; per-configuration suffixes and the `NotificationServiceExtension` id derive from it |
+| `BRAND_BUNDLE_ROOT` | Bundle id root; per-configuration suffixes and the `NotificationServiceExtension` and `MediaBroadcastExtension` ids derive from it |
 | `BRAND_DEEPLINK` | Custom URL scheme base; per-configuration suffixes are appended |
 | `BRAND_SHARE_ROOT`, `BRAND_SHARE_ROOT_TEST` | Universal-link (`applinks:`) domains for production and test builds — host only, no scheme |
 | `BRAND_CASH_SYMBOL`, `BRAND_FIAT_SYMBOL` | Currency symbols shown in the UI |
@@ -240,8 +240,9 @@ configuration values (compiler flags, icon suffix, bundle suffix) stay in
 
 ## 5. Code signing
 
-You need an Apple Developer account and a registered App ID for the app **and**
-its `NotificationServiceExtension`.
+You need an Apple Developer account and a registered App ID for the app, its
+`NotificationServiceExtension` and its `MediaBroadcastExtension`. The broadcast
+extension shares the screen in product calls and needs the App Group of the app.
 
 Recommended: **App Store Connect API key** (`.p8`) for non-interactive signing
 and uploads. Generate one in App Store Connect → Users and Access → Integrations

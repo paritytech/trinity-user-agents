@@ -95,6 +95,8 @@ fun UserConfirmationReview.toConfirmation(): TrUAPIConfirmation = when (this) {
 
     is UserConfirmationReview.ProductSubtree ->
         TrUAPIConfirmation.ProductSubtree(requesterProductId = v1.productId)
+    is UserConfirmationReview.Calling ->
+        TrUAPIConfirmation.Calling(v1.productId)
 
     is UserConfirmationReview.NftPurseDrain ->
         TrUAPIConfirmation.NftPurseDrain(

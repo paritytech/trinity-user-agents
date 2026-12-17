@@ -11,6 +11,18 @@ internal class RealEncryptedPreferences @Inject constructor(
     private val preferences: Preferences,
     private val encryptionUtil: EncryptionUtil
 ) : EncryptedPreferences {
+    override val storageIdentifier: String get() = preferences.storageIdentifier
+
+    override fun putEncryptedStringCommitted(field: String, value: String) {
+        val encrypted = encryptionUtil.encrypt(value)
+        check(encrypted.isNotEmpty()) { "Preference encryption failed" }
+        check(preferences.putStringNow(field, encrypted)) { "Preferences commit failed" }
+    }
+
+    override fun removeKeyCommitted(field: String) {
+        check(preferences.removeStringNow(field)) { "Preferences commit failed" }
+    }
+
     override fun putEncryptedString(
         field: String,
         value: String,

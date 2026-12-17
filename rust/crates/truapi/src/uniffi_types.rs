@@ -1,6 +1,9 @@
 //! How protocol values with no UniFFI counterpart cross FFI surfaces.
 
-use crate::{Bytes32, Bytes64};
+use crate::{
+	Bytes32, Bytes64,
+	latest::{MediaOperationId, MediaParticipantId, MediaSessionId},
+};
 
 uniffi::custom_type!(Bytes32, Vec<u8>, {
 	remote,
@@ -12,6 +15,21 @@ uniffi::custom_type!(Bytes64, Vec<u8>, {
 	remote,
 	lower: |bytes| bytes.to_vec(),
 	try_lift: |bytes| Ok(bytes.as_slice().try_into()?),
+});
+
+uniffi::custom_type!(MediaSessionId, Vec<u8>, {
+	lower: |id| id.0.to_vec(),
+	try_lift: |bytes| Ok(Self(bytes.as_slice().try_into()?)),
+});
+
+uniffi::custom_type!(MediaParticipantId, Vec<u8>, {
+	lower: |id| id.0.to_vec(),
+	try_lift: |bytes| Ok(Self(bytes.as_slice().try_into()?)),
+});
+
+uniffi::custom_type!(MediaOperationId, Vec<u8>, {
+	lower: |id| id.0.to_vec(),
+	try_lift: |bytes| Ok(Self(bytes.as_slice().try_into()?)),
 });
 
 // Swift and Kotlin have no 128-bit integer, so amounts cross FFI surfaces as

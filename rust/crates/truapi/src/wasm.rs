@@ -24,10 +24,13 @@ use std::{
 
 #[cfg(feature = "wasm-signing-host")]
 use crate::platform::SigningHostConfig;
-use crate::platform::{
-	ChainProvider, ChatPlatform, ContactsPlatform, ExecutableKind, HostInfo, JsonRpcConnection,
-	PairingHostConfig, PlatformInfo, ProductContext, ProductId, ProductIdError, ProviderError,
-	RuntimeConfigValidationError, Stack, StackRefresh,
+use crate::{
+	platform::{
+		ChainProvider, ChatPlatform, ContactsPlatform, ExecutableKind, HostInfo, JsonRpcConnection,
+		PairingHostConfig, PlatformInfo, ProductContext, ProductId, ProductIdError, ProviderError,
+		RuntimeConfigValidationError, Stack, StackRefresh,
+	},
+	terminating_queue::{MEDIA_BACKEND_EVENT_CAPACITY, MEDIA_EVENT_OVERFLOW, TerminatingQueue},
 };
 use futures::{
 	channel::mpsc,
@@ -158,6 +161,9 @@ impl WasmPlatform {
 		if self.bridge.has_scanner() {
 			runtime.set_scanner_platform(self.clone());
 		}
+		if self.bridge.has_media() {
+			runtime.set_media_platform(self.clone());
+		}
 		install_worker_controller(runtime.worker_ledger(), callbacks)
 	}
 }
@@ -244,9 +250,22 @@ impl<T> Drop for JsSubscriptionStream<T> {
 	}
 }
 
-fn invoke_js_subscription<T>(
+/// Subscribes through `fn_`, which takes `args` and then the two listeners.
+fn call_js_subscription(
 	fn_: &Function,
-	payload: Option<JsValue>,
+	args: &[JsValue],
+	send_item: &Closure<dyn FnMut(JsValue)>,
+	send_error: &Closure<dyn FnMut(JsValue)>,
+) -> Result<JsValue, JsValue> {
+	let arguments: Array = args.iter().collect();
+	arguments.push(send_item.as_ref());
+	arguments.push(send_error.as_ref());
+	fn_.apply(&JsValue::NULL, &arguments)
+}
+
+fn invoke_js_subscription_args<T>(
+	fn_: &Function,
+	args: &[JsValue],
 	parse_item: fn(JsValue) -> Result<T, String>,
 ) -> BoxStream<'static, Result<T, v01::GenericError>>
 where
@@ -262,19 +281,7 @@ where
 		let _ = tx.unbounded_send(Err(parse_generic_error(value)));
 	}) as Box<dyn FnMut(JsValue)>);
 
-	let call_result = match payload {
-		Some(arg) => fn_.call3(
-			&JsValue::NULL,
-			&arg,
-			send_item.as_ref().unchecked_ref(),
-			send_error.as_ref().unchecked_ref(),
-		),
-		None => fn_.call2(
-			&JsValue::NULL,
-			send_item.as_ref().unchecked_ref(),
-			send_error.as_ref().unchecked_ref(),
-		),
-	};
+	let call_result = call_js_subscription(fn_, args, &send_item, &send_error);
 
 	let dispose = match call_result {
 		Ok(value) if value.is_null() || value.is_undefined() => None,
@@ -298,6 +305,60 @@ where
 		_send_error: SendWrapper::new(send_error),
 		dispose,
 	})
+}
+
+/// Host-private Media streams have bounded buffering and finite diagnostics.
+/// The generated adapter supplies positional SCALE/native arguments, including
+/// the trusted product and runtime identity; none become product frames.
+fn invoke_js_media_subscription<T>(
+	fn_: &Function,
+	args: &[JsValue],
+	parse_item: fn(JsValue) -> Result<T, String>,
+) -> BoxStream<'static, Result<T, v01::GenericError>>
+where
+	T: Send + 'static,
+{
+	let queue = Arc::new(TerminatingQueue::new(
+		MEDIA_BACKEND_EVENT_CAPACITY,
+		GenericError::from(MEDIA_EVENT_OVERFLOW.to_string()),
+	));
+	let items = queue.clone();
+	let send_item = Closure::wrap(Box::new(move |value: JsValue| match parse_item(value) {
+		// A full queue has already ended the stream with its own error.
+		Ok(item) => drop(items.push(item)),
+		Err(_) => items.fail(media_backend_failure()),
+	}) as Box<dyn FnMut(JsValue)>);
+	let errors = queue.clone();
+	let send_error = Closure::wrap(Box::new(move |value: JsValue| {
+		// Preserve only the bridge's finite overflow signal, never arbitrary
+		// host exception text that could include SDP/candidates.
+		let error = parse_generic_error(value);
+		errors.fail(if error.reason == MEDIA_EVENT_OVERFLOW {
+			error
+		} else {
+			media_backend_failure()
+		});
+	}) as Box<dyn FnMut(JsValue)>);
+	let dispose = call_js_subscription(fn_, args, &send_item, &send_error)
+		.ok()
+		.and_then(|value| value.dyn_into::<Function>().ok())
+		.map(SendWrapper::new);
+	if dispose.is_none() {
+		queue.fail(media_backend_failure());
+	}
+	let callbacks = SendWrapper::new((send_item, send_error));
+	queue
+		.read(move || {
+			if let Some(dispose) = dispose {
+				let _ = dispose.call0(&JsValue::NULL);
+			}
+			drop(callbacks);
+		})
+		.boxed()
+}
+
+fn media_backend_failure() -> GenericError {
+	GenericError::from("media backend failure".to_string())
 }
 
 struct JsCallbackJsonRpcConnection {
@@ -1149,6 +1210,20 @@ impl WasmPairingHostRuntime {
 		self.runtime.notify_session_store_changed();
 	}
 
+	/// The calling permission of a product under the signed-in account, as a
+	/// SCALE-encoded `PermissionAuthorizationRequest`. Asks the user nothing.
+	#[wasm_bindgen(js_name = callingPermissionAuthorizationRequest)]
+	pub async fn calling_permission_authorization_request(
+		&self,
+		product_id: String,
+	) -> Result<Vec<u8>, JsValue> {
+		self.runtime
+			.calling_permission_authorization_request(&product_id_from_js(&product_id)?)
+			.await
+			.map(|request| request.encode())
+			.map_err(JsValue::from)
+	}
+
 	/// Read a permission authorization status for a product.
 	///
 	/// A device capability resolves the host application's OS gate as well as
@@ -1186,6 +1261,21 @@ impl WasmPairingHostRuntime {
 		status: String,
 	) -> Result<(), JsValue> {
 		set_permission_authorization_status(&self.runtime, &raw_product_id, &payload, &status).await
+	}
+
+	/// Read a product's permission again after another core sharing the storage
+	/// changed it, and end the calls it no longer allows.
+	#[wasm_bindgen(js_name = refreshPermissionAuthorization)]
+	pub async fn refresh_permission_authorization(
+		&self,
+		product_id: String,
+		payload: Vec<u8>,
+	) -> Result<(), JsValue> {
+		let request = decode_permission_authorization_request(&payload)?;
+		self.runtime
+			.refresh_permission_authorization(&product_id_from_js(&product_id)?, request)
+			.await
+			.map_err(JsValue::from)
 	}
 
 	/// Clear one product's durable and in-memory capability state and the
@@ -1260,7 +1350,7 @@ pub fn describe_core_storage_key_for_wasm(encoded: Vec<u8>) -> Result<JsValue, J
 	let description = crate::platform::describe_core_storage_key(&encoded)
 		.map_err(|error| JsValue::from_str(&error.to_string()))?;
 	let value = js_sys::Object::new();
-	Reflect::set(&value, &JsValue::from_str("kind"), &JsValue::from_str(description.kind))?;
+	Reflect::set(&value, &JsValue::from_str("kind"), &JsValue::from_str(&description.kind))?;
 	if let Some(owner) = description.owner {
 		let (name, owner) = match owner {
 			crate::platform::CoreStorageKeyOwner::Product(product_id) => {
@@ -1269,6 +1359,13 @@ pub fn describe_core_storage_key_for_wasm(encoded: Vec<u8>) -> Result<JsValue, J
 			crate::platform::CoreStorageKeyOwner::ProductLabel(label) => ("productLabel", label),
 		};
 		Reflect::set(&value, &JsValue::from_str(name), &JsValue::from_str(&owner))?;
+	}
+	if let Some(request) = description.permission_request {
+		Reflect::set(
+			&value,
+			&JsValue::from_str("permissionRequest"),
+			&Uint8Array::from(request.encode().as_slice()),
+		)?;
 	}
 	Ok(value.into())
 }
@@ -1432,6 +1529,20 @@ impl WasmSigningHostRuntime {
 		Ok(())
 	}
 
+	/// The calling permission of a product under the signed-in account, as a
+	/// SCALE-encoded `PermissionAuthorizationRequest`. Asks the user nothing.
+	#[wasm_bindgen(js_name = callingPermissionAuthorizationRequest)]
+	pub async fn calling_permission_authorization_request(
+		&self,
+		product_id: String,
+	) -> Result<Vec<u8>, JsValue> {
+		self.runtime
+			.calling_permission_authorization_request(&product_id_from_js(&product_id)?)
+			.await
+			.map(|request| request.encode())
+			.map_err(JsValue::from)
+	}
+
 	/// Revoke one product's grants from the current local activation and
 	/// clear the values it wrote to product storage.
 	#[wasm_bindgen(js_name = clearProductState)]
@@ -1452,6 +1563,21 @@ impl WasmSigningHostRuntime {
 		payload: Vec<u8>,
 	) -> Result<JsValue, JsValue> {
 		permission_authorization_status(&self.runtime, &raw_product_id, &payload).await
+	}
+
+	/// Read a product's permission again after another core sharing the storage
+	/// changed it, and end the calls it no longer allows.
+	#[wasm_bindgen(js_name = refreshPermissionAuthorization)]
+	pub async fn refresh_permission_authorization(
+		&self,
+		product_id: String,
+		payload: Vec<u8>,
+	) -> Result<(), JsValue> {
+		let request = decode_permission_authorization_request(&payload)?;
+		self.runtime
+			.refresh_permission_authorization(&product_id_from_js(&product_id)?, request)
+			.await
+			.map_err(JsValue::from)
 	}
 
 	/// Read permission authorization statuses for a product.
@@ -1684,6 +1810,24 @@ impl WasmProductRuntime {
 		Ok(Self::from_parts(core, channel.dispose))
 	}
 
+	/// Identifies this connection to the host's calling backend.
+	#[wasm_bindgen(getter, js_name = runtimeId)]
+	pub fn runtime_id(&self) -> u64 {
+		self.inner.core.runtime_id()
+	}
+
+	/// The calling permission of this product under the signed-in account, as a
+	/// SCALE-encoded `PermissionAuthorizationRequest`. Asks the user nothing.
+	#[wasm_bindgen(js_name = callingPermissionAuthorizationRequest)]
+	pub async fn calling_permission_authorization_request(&self) -> Result<Vec<u8>, JsValue> {
+		self.inner
+			.core
+			.calling_permission_authorization_request()
+			.await
+			.map(|request| request.encode())
+			.map_err(JsValue::from)
+	}
+
 	/// Push a SCALE-encoded protocol frame into the dispatcher. Responses
 	/// (and subscription items) flow back through the `emitFrame`
 	/// callback.
@@ -1733,6 +1877,18 @@ impl WasmProductRuntime {
 			values.push(&permission_authorization_status_to_js(status));
 		}
 		Ok(values)
+	}
+
+	/// Read a product's permission again after another core sharing the storage
+	/// changed it, and end the calls it no longer allows.
+	#[wasm_bindgen(js_name = refreshPermissionAuthorization)]
+	pub async fn refresh_permission_authorization(&self, payload: Vec<u8>) -> Result<(), JsValue> {
+		let request = decode_permission_authorization_request(&payload)?;
+		self.inner
+			.core
+			.refresh_permission_authorization(request)
+			.await
+			.map_err(JsValue::from)
 	}
 
 	/// Update a stored permission authorization status. Passing

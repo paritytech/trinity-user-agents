@@ -1,5 +1,6 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
+import android.content.Context
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -16,6 +17,7 @@ import io.paritytech.polkadotapp.feature_products_api.domain.game.ProductGameRem
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.HostApiInteractor
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.navigation.NavigationPolicy
 import io.paritytech.polkadotapp.feature_products_impl.presentation.spaHost.ExpandedCardCover
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,12 +31,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.mockito.Mockito.mock
 import org.mockito.stubbing.Answer
+import uniffi.truapi.CallingReview
 import uniffi.truapi.ExecutableKind
 import uniffi.truapi.ExpandedCardCoverOutcome
 import uniffi.truapi.GameReminderPermission
 import uniffi.truapi.HostRejection
 import uniffi.truapi.HostRemindNextGameResponse
 import uniffi.truapi.ProductId
+import uniffi.truapi.UserConfirmationReview
 import uniffi.truapi.WsBridgeEndpoint
 
 class ProductTrUAPIHostBridgeTest {
@@ -62,6 +66,8 @@ class ProductTrUAPIHostBridgeTest {
         lightClient = LightClient(storage = mockk(), chains = emptySet()),
         coreEventLogger = CoreEventLogger(sink = { _, _, _, _ -> }, breadcrumbs = { _, _, _ -> }),
         scope = scope,
+        context = mockk<Context>(),
+        mediaFactory = mockk { every { create(any(), any()) } returns mockk(relaxed = true) },
     )
 
     @Test
@@ -88,7 +94,7 @@ class ProductTrUAPIHostBridgeTest {
             every { startWsBridge(any()) } returns WsBridgeEndpoint(port = 1u, token = "token")
         }
         val runtime = mockk<TrUAPIHostRuntime> {
-            every { openProductExecution(any(), any(), any(), any()) } returns execution
+            every { openProductExecution(any(), any(), any(), any(), any()) } returns execution
         }
         val bridge = bridge(scope, hostApiInteractor = mockk { every { subscribeTheme() } returns emptyFlow() })
 
@@ -163,6 +169,34 @@ class ProductTrUAPIHostBridgeTest {
     }
 
     @Test
+    fun `a call is confirmed in the app's own sheet`() = runTest {
+        val hostBridge = attachCapturingBridge(card = null)
+
+        hostBridge.confirmUserAction(callingReview(game))
+
+        assertEquals(game, (askedConfirmation.captured as TrUAPIConfirmation.Calling).requesterProductId)
+    }
+
+    // The core stores a no, and leaves a rejected callback unanswered.
+    @Test
+    fun `a dismissed calling prompt is rejected, not refused`() = runTest {
+        val hostBridge = attachCapturingBridge(card = null)
+        coEvery { confirmationLauncher.awaitDecision(any()) } throws CancellationException("dismissed")
+
+        val outcome = runCatching { hostBridge.confirmUserAction(callingReview(game)) }
+
+        assertTrue(outcome.exceptionOrNull() is HostRejection)
+    }
+
+    @Test
+    fun `a product cannot ask to call for another product`() = runTest {
+        val hostBridge = attachCapturingBridge(card = null)
+
+        assertEquals(false, hostBridge.confirmUserAction(callingReview(SIGNER)))
+        coVerify(exactly = 0) { confirmationLauncher.awaitDecision(any()) }
+    }
+
+    @Test
     fun `the game bridge schedules and cancels for the calling product`() = runTest {
         withScheduleOutcome(Result.success(EVERY_PERMISSION_GRANTED))
         val gameBridge = bridge().gameBridge(game)
@@ -205,6 +239,9 @@ class ProductTrUAPIHostBridgeTest {
 
         assertEquals("notifications are not allowed", (outcome.exceptionOrNull() as? HostRejection.Rejected)?.reason)
     }
+
+    private fun callingReview(product: ProductId) =
+        UserConfirmationReview.Calling(CallingReview(product, network = ByteArray(32), account = ByteArray(32)))
 
     private fun withScheduleOutcome(outcome: Result<HostRemindNextGameResponse>) {
         coEvery { gameReminder.schedule(game, 1_000) } returns outcome

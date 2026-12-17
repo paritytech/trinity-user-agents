@@ -103,6 +103,30 @@ pub enum RemotePermission {
 		/// Whose purses.
 		owner: NftPurseOwner,
 	},
+	/// Host-owned Media calling, scoped to authenticated product/account/network.
+	///
+	/// Distinct from browser-realm WebRtc. Receive-only sessions still require
+	/// this grant; microphone and camera additionally require device grants.
+	/// Screen selection is exclusively a trusted host picker, not a permission
+	/// to enumerate or name capture sources. Revocation ends affected sessions.
+	///
+	/// On a host paired with a wallet, a request also gets the product enough
+	/// Statement Store allowance for a call, which can take several wallet
+	/// reviews and up to 300 seconds. That allowance lapses within days and
+	/// answering a call never asks for more, so a product that receives calls
+	/// requests this again whenever it starts.
+	///
+	/// Such a host keeps one product at a time reachable for incoming calls. It
+	/// renews its endpoint through the signing host every five minutes. While
+	/// the signing host has not answered for ten minutes, the product places
+	/// and receives no call. A running call keeps its media, and a camera or
+	/// screen share turned on meanwhile reaches the peer once the signing host
+	/// answers again. The same holds on every host while it cannot reach the
+	/// Statement Store. A store that can be reached but refuses the product's
+	/// messages for over a minute can keep such a track from the peer for the
+	/// rest of the call.
+	#[display("media calling")]
+	Calling,
 }
 
 /// remote-permission request (RFC 0002).

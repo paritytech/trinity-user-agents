@@ -29,12 +29,18 @@ use crate::{
 		transaction::ExtrinsicPayloadError,
 	},
 	host_logic::{
+		media_protocol::{
+			CLOCK_SKEW, MAX_ADVERTISEMENT_LIFETIME, MAX_PACKET_BYTES, UnsignedAdvertisement,
+		},
 		product_account::ProductAccountError,
 		raw_signing::RawPayloadError,
 		session::{SessionInfo, SessionState},
-		statement_store::statement_public_key_from_secret,
+		statement_store::{
+			StatementField, statement_fields_from_v01, statement_public_key_from_secret,
+		},
 	},
 	stack::UnservedProduct,
+	unix_time::current_unix_secs,
 };
 
 use super::sso_remote::{
@@ -589,7 +595,7 @@ impl SubtreeResolution<'_> {
 }
 
 /// How a host keeps the grants its account holder issues.
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum GrantKeeping {
 	/// The wallet's own host: grants last one wallet activation.
 	Wallet,
@@ -788,6 +794,64 @@ pub trait AccountHolder: Send + Sync + 'static {
 		session: &AuthoritySession,
 		product_id: &ProductId,
 	) -> Result<super::contacts::ContactHandleKey, AuthorityError>;
+
+	/// Sign a calling endpoint's advertisement with the `Index(0)` account of
+	/// the product it names, in a domain no product raw signing reaches.
+	///
+	/// The caller checks the advertisement against the product's account first,
+	/// and the returned signature after.
+	async fn certify_media_endpoint(
+		&self,
+		invocation: AccountInvocation<'_>,
+		advertisement: UnsignedAdvertisement,
+	) -> Result<[u8; 64], AuthorityError>;
+
+	/// Sign a calling packet as a statement of the key whose statement store
+	/// allowance this host already has, and encode it.
+	///
+	/// `expires_at` is UTC seconds, not an encoded statement expiry.
+	fn sign_media_statement(
+		&self,
+		session: &AuthoritySession,
+		payload: Vec<u8>,
+		topics: Vec<[u8; 32]>,
+		expires_at: u64,
+	) -> Result<Vec<u8>, AuthorityError>;
+}
+
+/// Deployed hosts drop a statement whose priority is not zero.
+const MEDIA_STATEMENT_PRIORITY: u32 = 0;
+
+/// The fields of a calling packet's statement, or `Rejected` when the packet
+/// is empty or too large, or expires outside an advertisement's lifetime.
+///
+/// It names no channel, because the packets waiting in one inbox must not
+/// replace one another.
+pub fn media_statement_fields(
+	payload: Vec<u8>,
+	topics: Vec<[u8; 32]>,
+	expires_at: u64,
+) -> Result<Vec<StatementField>, AuthorityError> {
+	let now = current_unix_secs();
+	let latest = now.saturating_add(MAX_ADVERTISEMENT_LIFETIME).saturating_add(CLOCK_SKEW);
+	if payload.is_empty() ||
+		payload.len() > MAX_PACKET_BYTES ||
+		!(1..=4).contains(&topics.len()) ||
+		expires_at <= now ||
+		expires_at > latest ||
+		expires_at > u64::from(u32::MAX)
+	{
+		return Err(AuthorityError::Rejected);
+	}
+	statement_fields_from_v01(truapi::latest::Statement {
+		expiry: Some((expires_at << 32) | u64::from(MEDIA_STATEMENT_PRIORITY)),
+		topics,
+		data: Some(payload),
+		proof: None,
+		decryption_key: None,
+		channel: None,
+	})
+	.map_err(|_| AuthorityError::Rejected)
 }
 
 /// Shows a review to the user and succeeds once they confirm it. Fails with

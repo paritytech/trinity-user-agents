@@ -98,6 +98,7 @@ Anything else is fair game. Convention: feature-prefix the ID (`"file_transfer_c
 - Signaling: `RealExternalCallSignaling` posts/observes chat messages.
 - Use case IDs: only the two reserved internal ones — calls don't add their own data-channel payloads (audio/video are media tracks, not data-channel messages).
 - Reconnection: on `DataTransportState.Closed` or a `Failed` peer-connection state, the session ends. The user has to start a new call.
+- Audio: `CallAudioRouteController` takes the call audio through `CallAudioOwnership` before it changes the mode, and only gives back audio it took. That ends the calls of products, which have no `DataTransport` and run in `RealNativeMediaBackend`. Products cannot start a call until the chat call is over.
 
 ---
 

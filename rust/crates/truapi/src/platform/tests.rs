@@ -718,8 +718,11 @@ fn core_storage_key_description_is_strict_and_product_scoped() {
 	assert_eq!(
 		describe_core_storage_key(&permission),
 		Ok(CoreStorageKeyDescription {
-			kind: "PermissionAuthorization",
+			kind: "PermissionAuthorization".to_string(),
 			owner: Some(CoreStorageKeyOwner::Product(ProductId::for_test("product.dot"))),
+			permission_request: Some(PermissionAuthorizationRequest::Device(
+				HostDevicePermissionRequest::Camera
+			)),
 		})
 	);
 	for (key, kind, owner) in [
@@ -766,7 +769,10 @@ fn core_storage_key_description_is_strict_and_product_scoped() {
 		),
 	] {
 		let description = describe_core_storage_key(&key.encode()).expect("valid key");
-		assert_eq!(description, CoreStorageKeyDescription { kind, owner });
+		assert_eq!(
+			description,
+			CoreStorageKeyDescription { kind: kind.to_string(), owner, permission_request: None }
+		);
 	}
 
 	assert_eq!(
@@ -824,7 +830,11 @@ fn persisted_permission_and_manifest_scopes_keep_their_string_encoding() {
 		assert_eq!(CoreStorageKey::decode(&mut encoded.as_slice()), Ok(key));
 		assert_eq!(
 			describe_core_storage_key(&encoded),
-			Ok(CoreStorageKeyDescription { kind, owner: Some(owner) })
+			Ok(CoreStorageKeyDescription {
+				kind: kind.to_string(),
+				owner: Some(owner),
+				permission_request: None,
+			})
 		);
 	}
 }

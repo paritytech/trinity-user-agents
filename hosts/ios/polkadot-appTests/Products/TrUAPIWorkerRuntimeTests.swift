@@ -120,7 +120,8 @@ private func makeRuntime(
         executionModel: RustRuntimeEnvironment.ExecutionModel(
             execution: execution,
             chainConnections: chainConnections,
-            osPermissionAsker: OSPermissionAsker()
+            osPermissionAsker: OSPermissionAsker(),
+            media: NativeMediaBackend(productId: try! ProductId("test.dot"))
         ),
         engineFactory: { engine },
         logger: logger

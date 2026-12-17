@@ -1,4 +1,5 @@
 import Foundation
+import TrUAPIHost
 @testable import polkadot_app
 
 func makeExecutionModel(
@@ -9,6 +10,7 @@ func makeExecutionModel(
     RustRuntimeEnvironment.ExecutionModel(
         execution: execution,
         chainConnections: chainConnections,
-        osPermissionAsker: osPermissionAsker
+        osPermissionAsker: osPermissionAsker,
+        media: NativeMediaBackend(productId: try! ProductId("test.dot"))
     )
 }

@@ -81,11 +81,13 @@ final class SPASimplifiedViewLayout: UIView {
         webView.scrollView.contentInsetAdjustmentBehavior = .never
     }
 
+    /// The page starts below the in-call bar, since a content inset would shift the pictures of a call off their place.
     func setupBrowserTabLayout() {
         addSubview(webView)
 
         webView.snp.makeConstraints { make in
-            make.edges.equalToSuperview()
+            make.top.equalTo(safeAreaLayoutGuide.snp.top)
+            make.leading.trailing.bottom.equalToSuperview()
         }
         webView.scrollView.contentInsetAdjustmentBehavior = .automatic
 

@@ -427,6 +427,36 @@ pub struct ProductSubtreeRequest {
 /// Account Holder response carrying a product subtree public key.
 pub type ProductSubtreeResponse = Result<[u8; 32], String>;
 
+/// Core-only request for a fixed-domain Media endpoint certificate.
+/// The outer canonical product must exactly match the encoded advertisement;
+/// the signer independently derives its Index(0) account.
+#[derive(Clone, PartialEq, Eq, Encode, Decode, derive_more::Debug)]
+#[debug("MediaEndpointCertificationRequest(<redacted>)")]
+pub struct MediaEndpointCertificationRequest {
+	pub product_id: String,
+	pub unsigned_advertisement: Vec<u8>,
+}
+
+/// Finite diagnostics for the private certification channel.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, derive_more::Display)]
+#[must_use]
+pub enum MediaEndpointCertificationError {
+	#[display("Disconnected")]
+	Disconnected,
+	#[display("Rejected")]
+	Rejected,
+	#[display("Media certification unavailable")]
+	Unavailable,
+}
+
+impl crate::host_internal::sso_wire::SsoError for MediaEndpointCertificationError {
+	fn not_connected() -> Self {
+		Self::Disconnected
+	}
+}
+
+pub type MediaEndpointCertificationResponse = Result<[u8; 64], MediaEndpointCertificationError>;
+
 /// Request sent when a product asks the signing host to create a transaction
 /// for a product-derived account.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]

@@ -10,6 +10,21 @@ use std::{
 use strum::VariantArray;
 use truapi::{latest::RemotePermission, v01, v01::GenericError};
 
+/// Resolves a device capability as the media and camera APIs do, saving the
+/// answer through the snapshot the question was asked on.
+async fn check_or_prompt_device<S: CoreStorage + ?Sized, P: Permissions + ?Sized>(
+	service: &PermissionsService<'_, S, P>,
+	permission: HostDevicePermissionRequest,
+) -> Result<PermissionAuthorizationStatus, GenericError> {
+	service
+		.check_or_prompt_device_fenced(permission, |snapshot, decision| async move {
+			service
+				.record_permission_decision_if_unchanged(&snapshot, decision, false)
+				.await
+		})
+		.await
+}
+
 static PRODUCT: LazyLock<ProductContext> =
 	LazyLock::new(|| ProductContext::new(ProductId::for_test("product.dot")));
 
@@ -27,6 +42,7 @@ static PEOPL: LazyLock<ProductContext> =
 
 #[derive(Default)]
 struct MemStorage {
+	changes: std::sync::Mutex<Vec<CoreStorageKey>>,
 	inner: Mutex<HashMap<String, Vec<u8>>>,
 }
 
@@ -49,6 +65,30 @@ impl CoreStorage for MemStorage {
 	async fn clear_core_storage(&self, key: CoreStorageKey) -> Result<(), v01::GenericError> {
 		self.inner.lock().await.remove(&test_key(key));
 		Ok(())
+	}
+	async fn compare_exchange_core_storage(
+		&self,
+		key: CoreStorageKey,
+		expected: Option<Vec<u8>>,
+		replacement: Vec<u8>,
+		notify_on_success: bool,
+	) -> Result<bool, GenericError> {
+		let encoded = test_key(key.clone());
+		let mut storage = self.inner.lock().await;
+		if storage.get(&encoded) != expected.as_ref() {
+			return Ok(false);
+		}
+		storage.insert(encoded, replacement);
+
+		drop(storage);
+		if notify_on_success {
+			self.core_storage_changed(key);
+		}
+		Ok(true)
+	}
+
+	fn core_storage_changed(&self, key: CoreStorageKey) {
+		self.changes.lock().expect("changes mutex poisoned").push(key);
 	}
 }
 
@@ -306,7 +346,8 @@ fn a_one_use_answer_to_an_operation_is_consumed_by_that_operation() {
 				PermissionAuthorizationStatus::NotDetermined,
 				PermissionAuthorizationStatus::Authorized,
 				PermissionAuthorizationStatus::NotDetermined,
-				0,
+				// A generation tombstone is persisted, never the one-use grant.
+				1,
 			),
 		);
 	});
@@ -422,6 +463,8 @@ struct ScriptedPrompt {
 	/// Domain bundles the remote callback was actually asked about, in call
 	/// order, so a test can assert which subset reached the user.
 	remote_domains_asked: Mutex<Vec<Vec<String>>>,
+	calling_answers: Mutex<Vec<Result<bool, GenericError>>>,
+	calling_reviews: Mutex<Vec<CallingReview>>,
 }
 
 impl ScriptedPrompt {
@@ -445,7 +488,14 @@ impl ScriptedPrompt {
 			device_calls: AtomicUsize::new(0),
 			remote_calls: AtomicUsize::new(0),
 			remote_domains_asked: Mutex::new(Vec::new()),
+			calling_answers: Mutex::new(Vec::new()),
+			calling_reviews: Mutex::new(Vec::new()),
 		}
+	}
+
+	fn with_calling_answers(mut self, answers: Vec<Result<bool, GenericError>>) -> Self {
+		self.calling_answers = Mutex::new(answers);
+		self
 	}
 
 	fn domains_asked(&self) -> Vec<Vec<String>> {
@@ -486,6 +536,31 @@ impl Permissions for ScriptedPrompt {
 			.pop()
 			.expect("ScriptedPrompt ran out of remote answers");
 		Ok(decision)
+	}
+}
+
+#[async_trait::async_trait]
+impl UserConfirmation for ScriptedPrompt {
+	async fn confirm_permission(
+		&self,
+		_review: UserConfirmationReview,
+	) -> Result<PermissionDecision, GenericError> {
+		Ok(self.remote_answers.lock().await.remove(0))
+	}
+
+	async fn confirm_user_action(
+		&self,
+		review: UserConfirmationReview,
+	) -> Result<bool, GenericError> {
+		let UserConfirmationReview::Calling(review) = review else {
+			panic!("unexpected confirmation review");
+		};
+		self.calling_reviews.lock().await.push(review);
+		self.calling_answers
+			.lock()
+			.await
+			.pop()
+			.expect("ScriptedPrompt ran out of calling answers")
 	}
 }
 
@@ -543,7 +618,7 @@ fn grant_stored(storage: &MemStorage, capability: HostDevicePermissionRequest) {
 	let prompt = ScriptedPrompt::new(vec![true], vec![]);
 	let service = PermissionsService::new(storage, &prompt, &PRODUCT, &STACK);
 	assert_eq!(
-		futures::executor::block_on(service.check_or_prompt_device(capability)).unwrap(),
+		futures::executor::block_on(check_or_prompt_device(&service, capability)).unwrap(),
 		PermissionAuthorizationStatus::Authorized,
 	);
 }
@@ -562,13 +637,15 @@ fn check_or_prompt_device_caches_grant() {
 	let prompt = ScriptedPrompt::new(vec![true], vec![]);
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
 
-	let first = futures::executor::block_on(
-		service.check_or_prompt_device(HostDevicePermissionRequest::Camera),
-	)
+	let first = futures::executor::block_on(check_or_prompt_device(
+		&service,
+		HostDevicePermissionRequest::Camera,
+	))
 	.unwrap();
-	let second = futures::executor::block_on(
-		service.check_or_prompt_device(HostDevicePermissionRequest::Camera),
-	)
+	let second = futures::executor::block_on(check_or_prompt_device(
+		&service,
+		HostDevicePermissionRequest::Camera,
+	))
 	.unwrap();
 
 	assert_eq!(first, PermissionAuthorizationStatus::Authorized);
@@ -1181,9 +1258,10 @@ fn trust_for_remote_permissions_covers_remote_permissions_alone() {
 				}),
 				status(PermissionAuthorizationRequest::Device(HostDevicePermissionRequest::Camera)),
 			],
-			futures::executor::block_on(
-				service.check_or_prompt_device(HostDevicePermissionRequest::Camera)
-			)
+			futures::executor::block_on(check_or_prompt_device(
+				&service,
+				HostDevicePermissionRequest::Camera
+			))
 			.unwrap(),
 			prompt.remote_calls.load(Ordering::SeqCst),
 			prompt.device_calls.load(Ordering::SeqCst),
@@ -1207,7 +1285,7 @@ fn a_trusted_product_holds_every_device_permission_without_prompting() {
 	for &permission in HostDevicePermissionRequest::VARIANTS {
 		assert_eq!(
 			[
-				futures::executor::block_on(service.check_or_prompt_device(permission)).unwrap(),
+				futures::executor::block_on(check_or_prompt_device(&service, permission)).unwrap(),
 				futures::executor::block_on(service.authorize_device(permission)).unwrap(),
 			],
 			[PermissionAuthorizationStatus::Authorized; 2],
@@ -1230,7 +1308,7 @@ fn a_trusted_product_is_denied_a_device_capability_the_os_refuses() {
 	);
 	let service = trusted_service(&storage, &prompt).with_status_host(Some(&status));
 	let request = |permission| {
-		futures::executor::block_on(service.check_or_prompt_device(permission)).unwrap()
+		futures::executor::block_on(check_or_prompt_device(&service, permission)).unwrap()
 	};
 
 	assert_eq!(
@@ -1263,9 +1341,10 @@ fn a_trusted_product_reads_no_permission_storage() {
 				target_product_id: ProductId::for_test("other.dot"),
 			}),
 			status(PermissionAuthorizationRequest::Device(HostDevicePermissionRequest::Camera)),
-			futures::executor::block_on(
-				service.check_or_prompt_device(HostDevicePermissionRequest::Notifications)
-			),
+			futures::executor::block_on(check_or_prompt_device(
+				&service,
+				HostDevicePermissionRequest::Notifications
+			)),
 		],
 		[
 			Ok(PermissionAuthorizationStatus::Authorized),
@@ -1303,9 +1382,10 @@ fn device_and_remote_caches_are_independent() {
 	let prompt = ScriptedPrompt::new(vec![false], vec![true]);
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
 
-	let device = futures::executor::block_on(
-		service.check_or_prompt_device(HostDevicePermissionRequest::Camera),
-	)
+	let device = futures::executor::block_on(check_or_prompt_device(
+		&service,
+		HostDevicePermissionRequest::Camera,
+	))
 	.unwrap();
 	let remote =
 		futures::executor::block_on(service.check_or_prompt_remote(RemotePermissionRequest {
@@ -1325,9 +1405,10 @@ fn device_prompt_does_not_invoke_remote_callback() {
 	let prompt = ScriptedPrompt::new(vec![true], vec![]);
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
 
-	let _ = futures::executor::block_on(
-		service.check_or_prompt_device(HostDevicePermissionRequest::Camera),
-	)
+	let _ = futures::executor::block_on(check_or_prompt_device(
+		&service,
+		HostDevicePermissionRequest::Camera,
+	))
 	.unwrap();
 	assert_eq!(prompt.device_calls.load(Ordering::SeqCst), 1);
 	assert_eq!(prompt.remote_calls.load(Ordering::SeqCst), 0);
@@ -1359,9 +1440,10 @@ fn peek_returns_not_determined_until_authorized() {
 			.unwrap();
 	assert_eq!(before, PermissionAuthorizationStatus::NotDetermined);
 
-	futures::executor::block_on(
-		service.check_or_prompt_device(HostDevicePermissionRequest::Camera),
-	)
+	futures::executor::block_on(check_or_prompt_device(
+		&service,
+		HostDevicePermissionRequest::Camera,
+	))
 	.unwrap();
 
 	let after =
@@ -1629,6 +1711,16 @@ impl CoreStorage for RefusingWrites {
 	async fn clear_core_storage(&self, key: CoreStorageKey) -> Result<(), truapi::latest::GenericError> {
 		self.0.clear_core_storage(key).await
 	}
+	async fn compare_exchange_core_storage(
+		&self,
+		_key: CoreStorageKey,
+		_expected: Option<Vec<u8>>,
+		_replacement: Vec<u8>,
+		_notify_on_success: bool,
+	) -> Result<bool, truapi::latest::GenericError> {
+		Err(truapi::latest::GenericError { reason: "write failed".into() })
+	}
+	fn core_storage_changed(&self, _key: CoreStorageKey) {}
 }
 
 // Clearing the refusal before the new decision is stored would let a failed
@@ -1681,9 +1773,10 @@ fn prompt_failure_stays_not_determined_without_persisting() {
 	let prompt = FailingPrompt;
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
 
-	let device_decision = futures::executor::block_on(
-		service.check_or_prompt_device(HostDevicePermissionRequest::Camera),
-	)
+	let device_decision = futures::executor::block_on(check_or_prompt_device(
+		&service,
+		HostDevicePermissionRequest::Camera,
+	))
 	.unwrap();
 	assert_eq!(device_decision, PermissionAuthorizationStatus::NotDetermined);
 
@@ -1763,6 +1856,18 @@ impl CoreStorage for FailingStorage {
 	async fn clear_core_storage(&self, _key: CoreStorageKey) -> Result<(), v01::GenericError> {
 		Err(v01::GenericError { reason: "clear failed".into() })
 	}
+	async fn compare_exchange_core_storage(
+		&self,
+		_key: CoreStorageKey,
+		_expected: Option<Vec<u8>>,
+		_replacement: Vec<u8>,
+		_notify_on_success: bool,
+	) -> Result<bool, GenericError> {
+		Err(GenericError { reason: "write failed".into() })
+	}
+	fn core_storage_changed(&self, _key: CoreStorageKey) {
+		unreachable!("failed storage cannot notify a successful change")
+	}
 }
 
 #[test]
@@ -1771,9 +1876,10 @@ fn storage_read_error_propagates() {
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
 
-	let err = futures::executor::block_on(
-		service.check_or_prompt_device(HostDevicePermissionRequest::Camera),
-	)
+	let err = futures::executor::block_on(check_or_prompt_device(
+		&service,
+		HostDevicePermissionRequest::Camera,
+	))
 	.expect_err("read failure must surface");
 	std::assert_matches!(err, v01::GenericError { .. });
 }
@@ -1792,9 +1898,10 @@ fn an_os_denial_overrides_a_stored_grant() {
 		.with_status_host(Some(&status));
 
 	assert_eq!(
-		futures::executor::block_on(
-			service.check_or_prompt_device(HostDevicePermissionRequest::Camera)
-		)
+		futures::executor::block_on(check_or_prompt_device(
+			&service,
+			HostDevicePermissionRequest::Camera
+		))
 		.unwrap(),
 		PermissionAuthorizationStatus::Denied,
 	);
@@ -1807,11 +1914,11 @@ fn an_os_denial_leaves_the_stored_grant_intact() {
 
 	let denied_prompt = ScriptedPrompt::new(vec![], vec![]);
 	let denied = ScriptedStatus::always(DevicePermissionStatus::Denied);
-	futures::executor::block_on(
-		PermissionsService::new(&storage, &denied_prompt, &PRODUCT, &STACK)
-			.with_status_host(Some(&denied))
-			.check_or_prompt_device(HostDevicePermissionRequest::Camera),
-	)
+	futures::executor::block_on(check_or_prompt_device(
+		&PermissionsService::new(&storage, &denied_prompt, &PRODUCT, &STACK)
+			.with_status_host(Some(&denied)),
+		HostDevicePermissionRequest::Camera,
+	))
 	.unwrap();
 
 	// The user restores the OS grant in settings. The product decision was
@@ -1822,9 +1929,10 @@ fn an_os_denial_leaves_the_stored_grant_intact() {
 		.with_status_host(Some(&restored));
 
 	assert_eq!(
-		futures::executor::block_on(
-			service.check_or_prompt_device(HostDevicePermissionRequest::Camera)
-		)
+		futures::executor::block_on(check_or_prompt_device(
+			&service,
+			HostDevicePermissionRequest::Camera
+		))
 		.unwrap(),
 		PermissionAuthorizationStatus::Authorized,
 	);
@@ -1848,9 +1956,10 @@ fn an_os_reset_never_reprompts_a_stored_grant() {
 	// Repeated, because a condition a prompt cannot clear re-fires forever.
 	for _ in 0..3 {
 		assert_eq!(
-			futures::executor::block_on(
-				service.check_or_prompt_device(HostDevicePermissionRequest::Camera)
-			)
+			futures::executor::block_on(check_or_prompt_device(
+				&service,
+				HostDevicePermissionRequest::Camera
+			))
 			.unwrap(),
 			PermissionAuthorizationStatus::Authorized,
 		);
@@ -1869,11 +1978,11 @@ fn an_os_reset_cannot_turn_a_stored_grant_into_a_permanent_denial() {
 	// restoring the capability in system settings could never recover it.
 	let declining = ScriptedPrompt::new(vec![false], vec![]);
 	let reset = ScriptedStatus::always(DevicePermissionStatus::NotDetermined);
-	futures::executor::block_on(
-		PermissionsService::new(&storage, &declining, &PRODUCT, &STACK)
-			.with_status_host(Some(&reset))
-			.check_or_prompt_device(HostDevicePermissionRequest::Camera),
-	)
+	futures::executor::block_on(check_or_prompt_device(
+		&PermissionsService::new(&storage, &declining, &PRODUCT, &STACK)
+			.with_status_host(Some(&reset)),
+		HostDevicePermissionRequest::Camera,
+	))
 	.unwrap();
 
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
@@ -1881,9 +1990,10 @@ fn an_os_reset_cannot_turn_a_stored_grant_into_a_permanent_denial() {
 	let after = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK)
 		.with_status_host(Some(&restored));
 	assert_eq!(
-		futures::executor::block_on(
-			after.check_or_prompt_device(HostDevicePermissionRequest::Camera)
-		)
+		futures::executor::block_on(check_or_prompt_device(
+			&after,
+			HostDevicePermissionRequest::Camera
+		))
 		.unwrap(),
 		PermissionAuthorizationStatus::Authorized,
 	);
@@ -1902,9 +2012,10 @@ fn a_prompt_failure_cannot_mask_a_stored_grant() {
 	let service = PermissionsService::new(&storage, &failing, &PRODUCT, &STACK)
 		.with_status_host(Some(&reset));
 	assert_eq!(
-		futures::executor::block_on(
-			service.check_or_prompt_device(HostDevicePermissionRequest::Camera)
-		)
+		futures::executor::block_on(check_or_prompt_device(
+			&service,
+			HostDevicePermissionRequest::Camera
+		))
 		.unwrap(),
 		PermissionAuthorizationStatus::Authorized,
 	);
@@ -1921,9 +2032,10 @@ fn a_first_request_still_prompts_while_the_os_is_undetermined() {
 		.with_status_host(Some(&status));
 
 	assert_eq!(
-		futures::executor::block_on(
-			service.check_or_prompt_device(HostDevicePermissionRequest::Camera)
-		)
+		futures::executor::block_on(check_or_prompt_device(
+			&service,
+			HostDevicePermissionRequest::Camera
+		))
 		.unwrap(),
 		PermissionAuthorizationStatus::Authorized,
 	);
@@ -1934,10 +2046,10 @@ fn a_first_request_still_prompts_while_the_os_is_undetermined() {
 fn an_os_reset_does_not_reprompt_a_stored_denial() {
 	let storage = MemStorage::default();
 	let seed = ScriptedPrompt::new(vec![false], vec![]);
-	futures::executor::block_on(
-		PermissionsService::new(&storage, &seed, &PRODUCT, &STACK)
-			.check_or_prompt_device(HostDevicePermissionRequest::Camera),
-	)
+	futures::executor::block_on(check_or_prompt_device(
+		&PermissionsService::new(&storage, &seed, &PRODUCT, &STACK),
+		HostDevicePermissionRequest::Camera,
+	))
 	.unwrap();
 
 	// The product-level "no" is still the user's answer. An OS that forgot
@@ -1948,9 +2060,10 @@ fn an_os_reset_does_not_reprompt_a_stored_denial() {
 		.with_status_host(Some(&status));
 
 	assert_eq!(
-		futures::executor::block_on(
-			service.check_or_prompt_device(HostDevicePermissionRequest::Camera)
-		)
+		futures::executor::block_on(check_or_prompt_device(
+			&service,
+			HostDevicePermissionRequest::Camera
+		))
 		.unwrap(),
 		PermissionAuthorizationStatus::Denied,
 	);
@@ -1970,9 +2083,10 @@ fn a_failed_status_query_falls_back_to_the_stored_grant() {
 		.with_status_host(Some(&status));
 
 	assert_eq!(
-		futures::executor::block_on(
-			service.check_or_prompt_device(HostDevicePermissionRequest::Camera)
-		)
+		futures::executor::block_on(check_or_prompt_device(
+			&service,
+			HostDevicePermissionRequest::Camera
+		))
 		.unwrap(),
 		PermissionAuthorizationStatus::Authorized,
 	);
@@ -1988,9 +2102,10 @@ fn an_os_denial_denies_before_any_prompt_and_persists_nothing() {
 		.with_status_host(Some(&denied));
 
 	assert_eq!(
-		futures::executor::block_on(
-			service.check_or_prompt_device(HostDevicePermissionRequest::Camera)
-		)
+		futures::executor::block_on(check_or_prompt_device(
+			&service,
+			HostDevicePermissionRequest::Camera
+		))
 		.unwrap(),
 		PermissionAuthorizationStatus::Denied,
 	);
@@ -2023,16 +2138,18 @@ fn os_status_is_read_for_the_capability_being_checked() {
 		.with_status_host(Some(&status));
 
 	assert_eq!(
-		futures::executor::block_on(
-			service.check_or_prompt_device(HostDevicePermissionRequest::Camera)
-		)
+		futures::executor::block_on(check_or_prompt_device(
+			&service,
+			HostDevicePermissionRequest::Camera
+		))
 		.unwrap(),
 		PermissionAuthorizationStatus::Denied,
 	);
 	assert_eq!(
-		futures::executor::block_on(
-			service.check_or_prompt_device(HostDevicePermissionRequest::Microphone)
-		)
+		futures::executor::block_on(check_or_prompt_device(
+			&service,
+			HostDevicePermissionRequest::Microphone
+		))
 		.unwrap(),
 		PermissionAuthorizationStatus::Authorized,
 	);
@@ -2049,13 +2166,15 @@ fn a_host_without_the_capability_resolves_from_stored_state_alone() {
 	let service =
 		PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK).with_status_host(None);
 
-	let first = futures::executor::block_on(
-		service.check_or_prompt_device(HostDevicePermissionRequest::Camera),
-	)
+	let first = futures::executor::block_on(check_or_prompt_device(
+		&service,
+		HostDevicePermissionRequest::Camera,
+	))
 	.unwrap();
-	let second = futures::executor::block_on(
-		service.check_or_prompt_device(HostDevicePermissionRequest::Camera),
-	)
+	let second = futures::executor::block_on(check_or_prompt_device(
+		&service,
+		HostDevicePermissionRequest::Camera,
+	))
 	.unwrap();
 
 	assert_eq!(first, PermissionAuthorizationStatus::Authorized);
@@ -2181,9 +2300,10 @@ fn a_device_request_and_a_status_read_agree_once_the_os_refuses() {
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK)
 		.with_status_host(Some(&refusing));
 
-	let requested = futures::executor::block_on(
-		service.check_or_prompt_device(HostDevicePermissionRequest::Camera),
-	)
+	let requested = futures::executor::block_on(check_or_prompt_device(
+		&service,
+		HostDevicePermissionRequest::Camera,
+	))
 	.unwrap();
 	let read = futures::executor::block_on(service.authorization_status(
 		&PermissionAuthorizationRequest::Device(HostDevicePermissionRequest::Camera),
@@ -2245,4 +2365,823 @@ fn a_signature_approval_is_administered_in_memory_only() {
 fn a_signature_approval_for_a_target_that_names_no_product_is_refused() {
 	let encoded = (4u8, "example", CrossProductSignatureKind::Payload).encode();
 	assert!(PermissionAuthorizationRequest::decode(&mut encoded.as_slice()).is_err());
+}
+
+#[test]
+fn calling_is_exact_scoped_and_never_trusted_or_unscoped() {
+	futures::executor::block_on(async {
+		let storage = MemStorage::default();
+		let prompt = ScriptedPrompt::new(vec![], vec![]);
+		let service = PermissionsService::new(&storage, &prompt, &PEOPL, &STACK);
+		let scoped = PermissionAuthorizationRequest::Calling { network: [1; 32], account: [2; 32] };
+		assert_eq!(
+			service.authorization_status(&scoped).await.unwrap(),
+			PermissionAuthorizationStatus::NotDetermined
+		);
+		let unscoped = RemotePermissionRequest { permission: RemotePermission::Calling };
+		assert_eq!(
+			service.authorize_remote(unscoped).await.unwrap(),
+			PermissionAuthorizationStatus::Denied
+		);
+		service
+			.set_authorization_status(&scoped, PermissionAuthorizationStatus::Authorized)
+			.await
+			.unwrap();
+		assert_eq!(
+			service.authorization_status(&scoped).await.unwrap(),
+			PermissionAuthorizationStatus::Authorized
+		);
+		for request in [
+			PermissionAuthorizationRequest::Calling { network: [3; 32], account: [2; 32] },
+			PermissionAuthorizationRequest::Calling { network: [1; 32], account: [3; 32] },
+		] {
+			assert_eq!(
+				service.authorization_status(&request).await.unwrap(),
+				PermissionAuthorizationStatus::NotDetermined
+			);
+		}
+		let executable = PermissionsService::new(&storage, &prompt, &PEOPL_APP, &STACK);
+		assert_eq!(
+			executable.authorization_status(&scoped).await.unwrap(),
+			PermissionAuthorizationStatus::NotDetermined
+		);
+	});
+}
+
+#[test]
+fn media_reset_discards_late_answers_and_one_use_device_grants() {
+	futures::executor::block_on(async {
+		let storage = MemStorage::default();
+		let prompt = ScriptedPrompt::new(vec![], vec![]);
+		let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
+		for request in [
+			PermissionAuthorizationRequest::Calling { network: [1; 32], account: [2; 32] },
+			PermissionAuthorizationRequest::Device(HostDevicePermissionRequest::Camera),
+		] {
+			let pending = service.authorization_snapshot(&request).await.unwrap();
+			service
+				.set_authorization_status(&request, PermissionAuthorizationStatus::NotDetermined)
+				.await
+				.unwrap();
+			assert!(
+				!service
+					.set_authorization_status_if_unchanged(
+						&pending,
+						PermissionAuthorizationStatus::Authorized
+					)
+					.await
+					.unwrap()
+			);
+			assert_eq!(
+				service
+					.record_permission_decision_if_unchanged(
+						&pending,
+						PermissionDecision::AllowOnce,
+						false
+					)
+					.await
+					.unwrap(),
+				PermissionAuthorizationStatus::NotDetermined
+			);
+		}
+		let request = PermissionAuthorizationRequest::Device(HostDevicePermissionRequest::Camera);
+		let pending = service.authorization_snapshot(&request).await.unwrap();
+		assert_eq!(
+			service
+				.record_permission_decision_if_unchanged(
+					&pending,
+					PermissionDecision::AllowOnce,
+					false
+				)
+				.await
+				.unwrap(),
+			PermissionAuthorizationStatus::Authorized
+		);
+		assert_eq!(
+			service.authorization_status(&request).await.unwrap(),
+			PermissionAuthorizationStatus::Authorized
+		);
+		let admin = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
+		admin
+			.set_authorization_status(&request, PermissionAuthorizationStatus::NotDetermined)
+			.await
+			.unwrap();
+		assert_eq!(
+			service.authorization_status(&request).await.unwrap(),
+			PermissionAuthorizationStatus::NotDetermined
+		);
+	});
+}
+
+struct PendingCas {
+	key: CoreStorageKey,
+	expected: Option<Vec<u8>>,
+	replacement: Vec<u8>,
+	notify_on_success: bool,
+	reply: futures::channel::oneshot::Sender<Result<bool, GenericError>>,
+}
+
+/// A foreign host owns dispatched storage work independently of the Rust
+/// future waiting for its reply.
+struct DeferredCasStorage<'a> {
+	inner: &'a MemStorage,
+	pending: Mutex<Option<PendingCas>>,
+}
+
+impl DeferredCasStorage<'_> {
+	async fn complete_host_job(&self) -> Result<bool, GenericError> {
+		let job = self.pending.lock().await.take().expect("CAS was dispatched");
+		let changed = self
+			.inner
+			.compare_exchange_core_storage(
+				job.key,
+				job.expected,
+				job.replacement,
+				job.notify_on_success,
+			)
+			.await?;
+		let _ = job.reply.send(Ok(changed));
+		Ok(changed)
+	}
+}
+
+#[async_trait::async_trait]
+impl CoreStorage for DeferredCasStorage<'_> {
+	async fn read_core_storage(
+		&self,
+		key: CoreStorageKey,
+	) -> Result<Option<Vec<u8>>, GenericError> {
+		self.inner.read_core_storage(key).await
+	}
+	async fn write_core_storage(
+		&self,
+		key: CoreStorageKey,
+		value: Vec<u8>,
+	) -> Result<(), GenericError> {
+		self.inner.write_core_storage(key, value).await
+	}
+	async fn clear_core_storage(&self, key: CoreStorageKey) -> Result<(), GenericError> {
+		self.inner.clear_core_storage(key).await
+	}
+	async fn compare_exchange_core_storage(
+		&self,
+		key: CoreStorageKey,
+		expected: Option<Vec<u8>>,
+		replacement: Vec<u8>,
+		notify_on_success: bool,
+	) -> Result<bool, GenericError> {
+		let (reply, receive) = futures::channel::oneshot::channel();
+		*self.pending.lock().await =
+			Some(PendingCas { key, expected, replacement, notify_on_success, reply });
+		receive.await.map_err(|_| GenericError { reason: "host job lost".into() })?
+	}
+	fn core_storage_changed(&self, key: CoreStorageKey) {
+		self.inner.core_storage_changed(key);
+	}
+}
+
+async fn persist_calling_decision<P: Permissions + ?Sized>(
+	service: &PermissionsService<'_, MemStorage, P>,
+	snapshot: PermissionAuthorizationSnapshot,
+	decision: PermissionDecision,
+) -> Result<PermissionAuthorizationStatus, GenericError> {
+	service
+		.record_permission_decision_if_unchanged(&snapshot, decision, false)
+		.await
+}
+
+#[test]
+fn calling_consent_is_scoped_to_product_network_and_account_even_for_trusted_products() {
+	futures::executor::block_on(async {
+		let storage = MemStorage::default();
+		let prompt =
+			ScriptedPrompt::new(vec![], vec![]).with_calling_answers(vec![Ok(false), Ok(true)]);
+		let service = trusted_service(&storage, &prompt);
+		let network = [1; 32];
+		let account = [2; 32];
+		let request = PermissionAuthorizationRequest::Calling { network, account };
+
+		assert_eq!(
+			service
+				.check_or_prompt_calling(network, account, |snapshot, status| {
+					persist_calling_decision(&service, snapshot, status)
+				})
+				.await
+				.unwrap(),
+			PermissionAuthorizationStatus::Authorized,
+		);
+		// Reconstructing the service must retain exactly this scope's answer.
+		let restored = trusted_service(&storage, &prompt);
+		assert_eq!(
+			restored
+				.check_or_prompt_calling(network, account, |_, _| async {
+					panic!("cached decision must not commit")
+				})
+				.await
+				.unwrap(),
+			PermissionAuthorizationStatus::Authorized,
+		);
+		for (product_id, network, account) in [
+			("other.dot", network, account),
+			("peopl.dot", [3; 32], account),
+			("peopl.dot", network, [4; 32]),
+		] {
+			let product = ProductContext::new(ProductId::for_test(product_id));
+			let isolated = PermissionsService::new(&storage, &prompt, &product, &STACK);
+			assert_eq!(
+				isolated
+					.authorization_status(&PermissionAuthorizationRequest::Calling {
+						network,
+						account,
+					})
+					.await
+					.unwrap(),
+				PermissionAuthorizationStatus::NotDetermined,
+			);
+		}
+		assert_eq!(
+			service
+				.check_or_prompt_calling(network, [4; 32], |snapshot, status| {
+					persist_calling_decision(&service, snapshot, status)
+				})
+				.await
+				.unwrap(),
+			PermissionAuthorizationStatus::Denied,
+		);
+		assert_eq!(
+			service
+				.check_or_prompt_calling(network, [4; 32], |_, _| async {
+					panic!("cached decision must not commit")
+				})
+				.await
+				.unwrap(),
+			PermissionAuthorizationStatus::Denied,
+		);
+		assert_eq!(
+			service.authorization_status(&request).await.unwrap(),
+			PermissionAuthorizationStatus::Authorized,
+		);
+		assert_eq!(
+			*prompt.calling_reviews.lock().await,
+			vec![
+				CallingReview { product_id: ProductId::for_test("peopl.dot"), network, account },
+				CallingReview {
+					product_id: ProductId::for_test("peopl.dot"),
+					network,
+					account: [4; 32],
+				},
+			],
+		);
+		// A host reset clears only the selected account's consent.
+		service
+			.set_authorization_status(&request, PermissionAuthorizationStatus::NotDetermined)
+			.await
+			.unwrap();
+		assert_eq!(
+			service.authorization_status(&request).await.unwrap(),
+			PermissionAuthorizationStatus::NotDetermined,
+		);
+		assert_eq!(
+			service
+				.check_or_prompt_calling(network, [4; 32], |_, _| async {
+					panic!("cached decision must not commit")
+				})
+				.await
+				.unwrap(),
+			PermissionAuthorizationStatus::Denied,
+		);
+	});
+}
+
+#[test]
+fn two_calling_requests_at_once_show_one_prompt() {
+	futures::executor::block_on(async {
+		let storage = MemStorage::default();
+		let prompt = ScriptedPrompt::new(vec![], vec![]).with_calling_answers(vec![Ok(true)]);
+		let service = trusted_service(&storage, &prompt);
+		let (network, account) = ([1; 32], [2; 32]);
+		let request = || {
+			service.check_or_prompt_calling(network, account, |snapshot, status| {
+				persist_calling_decision(&service, snapshot, status)
+			})
+		};
+		let unanswered = prompt.calling_answers.lock().await;
+
+		let (first, second, ()) =
+			futures::join!(request(), request(), async { drop(unanswered) });
+
+		assert_eq!(
+			(first, second, prompt.calling_reviews.lock().await.len()),
+			(
+				Ok(PermissionAuthorizationStatus::Authorized),
+				Ok(PermissionAuthorizationStatus::Authorized),
+				1
+			)
+		);
+	});
+}
+
+#[test]
+fn another_execution_reset_invalidates_an_unconsumed_device_grant() {
+	futures::executor::block_on(async {
+		let storage = MemStorage::default();
+		let prompt = ScriptedPrompt::decisions(
+			vec![PermissionDecision::Deny, PermissionDecision::AllowOnce],
+			vec![],
+		);
+		let execution = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
+		let admin = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
+		let device = HostDevicePermissionRequest::Camera;
+		assert_eq!(
+			check_or_prompt_device(&execution, device).await.unwrap(),
+			PermissionAuthorizationStatus::Authorized,
+		);
+		admin
+			.set_authorization_status(
+				&PermissionAuthorizationRequest::Device(device),
+				PermissionAuthorizationStatus::NotDetermined,
+			)
+			.await
+			.unwrap();
+		assert_eq!(
+			execution.authorize_device(device).await.unwrap(),
+			PermissionAuthorizationStatus::Denied,
+		);
+		assert_eq!(prompt.device_calls.load(Ordering::SeqCst), 2);
+	});
+}
+
+#[test]
+fn legacy_unscoped_calling_grants_and_trusted_labels_never_authorize_calling() {
+	futures::executor::block_on(async {
+		let storage = MemStorage::default();
+		let prompt = ScriptedPrompt::new(vec![], vec![]);
+		for product_id in ["product.dot", "peopl.dot"] {
+			let product = ProductContext::new(ProductId::for_test(product_id));
+			let service = PermissionsService::new(&storage, &prompt, &product, &STACK);
+			let remote_request = remote(RemotePermission::Calling);
+			let request = PermissionAuthorizationRequest::Remote(remote_request.clone());
+			assert_eq!(
+				service.check_or_prompt_remote(remote_request.clone()).await.unwrap(),
+				PermissionAuthorizationStatus::Denied,
+			);
+			assert!(
+				service
+					.set_authorization_status(&request, PermissionAuthorizationStatus::Authorized)
+					.await
+					.is_err()
+			);
+			let legacy_key = CoreStorageKey::remote_permission_authorization(
+				&product.product_id,
+				&remote_request,
+			);
+			assert!(storage.read_core_storage(legacy_key.clone()).await.unwrap().is_none());
+			// Simulate an old host that persisted a grant without authenticated scope.
+			storage
+				.write_core_storage(legacy_key, StoredAuthorizationStatus::Authorized.encode())
+				.await
+				.unwrap();
+			assert_eq!(
+				service.authorization_status(&request).await.unwrap(),
+				PermissionAuthorizationStatus::Denied,
+			);
+			assert_eq!(
+				service.check_or_prompt_remote(remote_request).await.unwrap(),
+				PermissionAuthorizationStatus::Denied,
+			);
+			assert_eq!(
+				service
+					.authorization_status(&PermissionAuthorizationRequest::Calling {
+						network: [1; 32],
+						account: [2; 32],
+					})
+					.await
+					.unwrap(),
+				PermissionAuthorizationStatus::NotDetermined,
+			);
+			for status in [
+				PermissionAuthorizationStatus::Denied,
+				PermissionAuthorizationStatus::NotDetermined,
+			] {
+				service.set_authorization_status(&request, status).await.unwrap();
+				assert_eq!(
+					authorization_status(
+						&storage,
+						CoreStorageKey::remote_permission_authorization(
+							&product.product_id,
+							&remote(RemotePermission::Calling)
+						)
+					)
+					.await
+					.unwrap(),
+					status,
+				);
+			}
+		}
+		assert_eq!(prompt.remote_calls.load(Ordering::SeqCst), 0);
+	});
+}
+
+#[test]
+fn a_transient_calling_prompt_error_does_not_persist_a_denial() {
+	futures::executor::block_on(async {
+		let storage = MemStorage::default();
+		let prompt = ScriptedPrompt::new(vec![], vec![]).with_calling_answers(vec![
+			Ok(true),
+			Err(GenericError { reason: "confirmation channel unavailable".to_string() }),
+		]);
+		let service = trusted_service(&storage, &prompt);
+		let network = [1; 32];
+		let account = [2; 32];
+		assert_eq!(
+			service
+				.check_or_prompt_calling(network, account, |_, _| async {
+					panic!("a failed review must not commit")
+				})
+				.await
+				.unwrap(),
+			PermissionAuthorizationStatus::NotDetermined,
+		);
+		assert_eq!(
+			service
+				.authorization_status(&PermissionAuthorizationRequest::Calling { network, account })
+				.await
+				.unwrap(),
+			PermissionAuthorizationStatus::NotDetermined,
+		);
+		assert_eq!(
+			service
+				.check_or_prompt_calling(network, account, |snapshot, status| {
+					persist_calling_decision(&service, snapshot, status)
+				})
+				.await
+				.unwrap(),
+			PermissionAuthorizationStatus::Authorized,
+		);
+	});
+}
+
+#[test]
+fn independent_permission_services_discard_answers_after_new_policy_generations() {
+	futures::executor::block_on(async {
+		for request in [
+			PermissionAuthorizationRequest::Calling { network: [1; 32], account: [2; 32] },
+			PermissionAuthorizationRequest::Device(HostDevicePermissionRequest::Microphone),
+		] {
+			for replacement in [
+				PermissionAuthorizationStatus::Denied,
+				PermissionAuthorizationStatus::NotDetermined,
+				PermissionAuthorizationStatus::Authorized,
+			] {
+				let storage = MemStorage::default();
+				let prompt = ScriptedPrompt::new(vec![], vec![]);
+				let pending = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
+				let admin = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
+				let snapshot = pending.authorization_snapshot(&request).await.unwrap();
+				assert_eq!(snapshot.status, PermissionAuthorizationStatus::NotDetermined);
+				assert_eq!(
+					storage.changes.lock().unwrap().len(),
+					0,
+					"initializing unanswered consent must not revoke another core's receive-only call"
+				);
+				admin.set_authorization_status(&request, replacement).await.unwrap();
+				assert!(
+					!pending
+						.set_authorization_status_if_unchanged(
+							&snapshot,
+							PermissionAuthorizationStatus::Authorized,
+						)
+						.await
+						.unwrap()
+				);
+				assert_eq!(pending.authorization_status(&request).await.unwrap(), replacement);
+				assert_eq!(
+					storage.changes.lock().unwrap().len(),
+					1,
+					"only the explicit policy change notifies other cores"
+				);
+			}
+		}
+	});
+}
+
+#[test]
+fn deleting_and_recreating_a_slot_cannot_resurrect_a_pending_consent() {
+	futures::executor::block_on(async {
+		let storage = MemStorage::default();
+		let prompt = ScriptedPrompt::new(vec![], vec![]);
+		let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
+		let request = PermissionAuthorizationRequest::Device(HostDevicePermissionRequest::Camera);
+		let old = service.authorization_snapshot(&request).await.unwrap();
+		let key = CoreStorageKey::device_permission_authorization(
+			&PRODUCT.product_id,
+			&HostDevicePermissionRequest::Camera,
+		);
+		storage.clear_core_storage(key).await.unwrap();
+		assert!(
+			!service
+				.set_authorization_status_if_unchanged(
+					&old,
+					PermissionAuthorizationStatus::Authorized,
+				)
+				.await
+				.unwrap(),
+			"a pre-prompt snapshot never expects a missing slot"
+		);
+		let fresh = service.authorization_snapshot(&request).await.unwrap();
+		assert!(
+			!service
+				.set_authorization_status_if_unchanged(
+					&old,
+					PermissionAuthorizationStatus::Authorized,
+				)
+				.await
+				.unwrap(),
+			"a recreated Ask is a new generation"
+		);
+		assert!(
+			service
+				.set_authorization_status_if_unchanged(
+					&fresh,
+					PermissionAuthorizationStatus::Denied,
+				)
+				.await
+				.unwrap()
+		);
+		assert_eq!(
+			service.authorization_status(&request).await.unwrap(),
+			PermissionAuthorizationStatus::Denied
+		);
+	});
+}
+
+#[test]
+fn consent_snapshot_is_bound_to_its_product() {
+	futures::executor::block_on(async {
+		let storage = MemStorage::default();
+		let prompt = ScriptedPrompt::new(vec![], vec![]);
+		let first = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
+		let second = PermissionsService::new(&storage, &prompt, &OTHER_PRODUCT, &STACK);
+		let camera = PermissionAuthorizationRequest::Device(HostDevicePermissionRequest::Camera);
+		let microphone =
+			PermissionAuthorizationRequest::Device(HostDevicePermissionRequest::Microphone);
+		let snapshot = first.authorization_snapshot(&camera).await.unwrap();
+		assert!(
+			!second
+				.set_authorization_status_if_unchanged(
+					&snapshot,
+					PermissionAuthorizationStatus::Authorized,
+				)
+				.await
+				.unwrap()
+		);
+		assert_eq!(
+			second.authorization_status(&camera).await.unwrap(),
+			PermissionAuthorizationStatus::NotDetermined
+		);
+		assert_eq!(
+			first.authorization_status(&microphone).await.unwrap(),
+			PermissionAuthorizationStatus::NotDetermined
+		);
+		assert!(
+			first
+				.set_authorization_status_if_unchanged(
+					&snapshot,
+					PermissionAuthorizationStatus::Authorized,
+				)
+				.await
+				.unwrap()
+		);
+	});
+}
+
+#[test]
+fn repeating_an_explicit_grant_still_invalidates_the_previous_generation() {
+	futures::executor::block_on(async {
+		let storage = MemStorage::default();
+		let prompt = ScriptedPrompt::new(vec![], vec![]);
+		let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
+		let request =
+			PermissionAuthorizationRequest::Calling { network: [1; 32], account: [2; 32] };
+		service
+			.set_authorization_status(&request, PermissionAuthorizationStatus::Authorized)
+			.await
+			.unwrap();
+		let snapshot = service.authorization_snapshot(&request).await.unwrap();
+		service
+			.set_authorization_status(&request, PermissionAuthorizationStatus::Authorized)
+			.await
+			.unwrap();
+		assert!(
+			!service
+				.set_authorization_status_if_unchanged(
+					&snapshot,
+					PermissionAuthorizationStatus::Denied,
+				)
+				.await
+				.unwrap()
+		);
+		assert_eq!(
+			service.authorization_status(&request).await.unwrap(),
+			PermissionAuthorizationStatus::Authorized
+		);
+	});
+}
+
+struct PolicyChangingPrompt<'a> {
+	storage: &'a MemStorage,
+	replacement: PermissionAuthorizationStatus,
+}
+
+#[async_trait::async_trait]
+impl Permissions for PolicyChangingPrompt<'_> {
+	async fn device_permission(
+		&self,
+		product: &ProductContext,
+		request: HostDevicePermissionRequest,
+	) -> Result<PermissionDecision, GenericError> {
+		PermissionsService::new(self.storage, self, product, &STACK)
+			.set_authorization_status(
+				&PermissionAuthorizationRequest::Device(request),
+				self.replacement,
+			)
+			.await?;
+		Ok(PermissionDecision::AllowAlways)
+	}
+
+	async fn remote_permission(
+		&self,
+		_product: &ProductContext,
+		_request: RemotePermissionRequest,
+	) -> Result<PermissionDecision, GenericError> {
+		panic!("only scoped consent should be prompted");
+	}
+}
+
+#[async_trait::async_trait]
+impl UserConfirmation for PolicyChangingPrompt<'_> {
+	async fn confirm_user_action(
+		&self,
+		review: UserConfirmationReview,
+	) -> Result<bool, GenericError> {
+		let UserConfirmationReview::Calling(review) = review else {
+			panic!("only Calling consent should be confirmed");
+		};
+		PermissionsService::new(self.storage, self, &PRODUCT, &STACK)
+			.set_authorization_status(
+				&PermissionAuthorizationRequest::Calling {
+					network: review.network,
+					account: review.account,
+				},
+				self.replacement,
+			)
+			.await?;
+		Ok(true)
+	}
+}
+
+#[test]
+fn calling_and_direct_device_prompts_capture_policy_before_showing_ui() {
+	futures::executor::block_on(async {
+		for replacement in
+			[PermissionAuthorizationStatus::Denied, PermissionAuthorizationStatus::NotDetermined]
+		{
+			let storage = MemStorage::default();
+			let prompt = PolicyChangingPrompt { storage: &storage, replacement };
+			let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
+			let device =
+				PermissionAuthorizationRequest::Device(HostDevicePermissionRequest::Camera);
+			assert_ne!(
+				check_or_prompt_device(&service, HostDevicePermissionRequest::Camera)
+					.await
+					.unwrap(),
+				PermissionAuthorizationStatus::Authorized
+			);
+			assert_eq!(service.authorization_status(&device).await.unwrap(), replacement);
+			let calling =
+				PermissionAuthorizationRequest::Calling { network: [1; 32], account: [2; 32] };
+			assert_eq!(
+				service
+					.check_or_prompt_calling([1; 32], [2; 32], |snapshot, status| {
+						persist_calling_decision(&service, snapshot, status)
+					})
+					.await
+					.unwrap(),
+				PermissionAuthorizationStatus::NotDetermined
+			);
+			assert_eq!(service.authorization_status(&calling).await.unwrap(), replacement);
+		}
+	});
+}
+
+#[test]
+fn authorization_records_reject_trailing_bytes_and_unknown_formats() {
+	assert_eq!(decode_authorization(&[0]), Some(PermissionAuthorizationStatus::Authorized));
+	assert_eq!(decode_authorization(&[1]), Some(PermissionAuthorizationStatus::Denied));
+	for malformed in
+		[vec![], vec![2], vec![0, 0], vec![1, 0], vec![2; 33], vec![2; 35], vec![3; 34]]
+	{
+		assert_eq!(decode_authorization(&malformed), None);
+	}
+	for (status, stored) in [
+		(PermissionAuthorizationStatus::Authorized, 0),
+		(PermissionAuthorizationStatus::Denied, 1),
+		(PermissionAuthorizationStatus::NotDetermined, 2),
+	] {
+		let record = stamped_authorization(status).unwrap();
+		assert_eq!((record.len(), record[0], record[33]), (34, 2, stored));
+		assert_eq!(decode_authorization(&record), Some(status));
+	}
+	let mut record = stamped_authorization(PermissionAuthorizationStatus::Authorized).unwrap();
+	record[33] = 3;
+	assert_eq!(decode_authorization(&record), None);
+}
+
+#[test]
+fn host_refresh_reads_product_policy_without_os_overlay() {
+	futures::executor::block_on(async {
+		let storage = MemStorage::default();
+		let prompt = ScriptedPrompt::new(vec![], vec![]);
+		let os = ScriptedStatus::always(DevicePermissionStatus::Denied);
+		let service =
+			PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK).with_status_host(Some(&os));
+		let request =
+			PermissionAuthorizationRequest::Device(HostDevicePermissionRequest::Microphone);
+		service
+			.set_authorization_status(&request, PermissionAuthorizationStatus::Authorized)
+			.await
+			.unwrap();
+		assert_eq!(
+			service.authorization_status(&request).await.unwrap(),
+			PermissionAuthorizationStatus::Denied
+		);
+		assert_eq!(
+			service.stored_authorization_status(request).await.unwrap(),
+			PermissionAuthorizationStatus::Authorized
+		);
+	});
+}
+
+#[test]
+fn accepted_foreign_cas_notifies_after_its_requester_is_dropped() {
+	futures::executor::block_on(async {
+		let storage = MemStorage::default();
+		let prompt = ScriptedPrompt::new(vec![], vec![]);
+		let reader = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
+		let request =
+			PermissionAuthorizationRequest::Calling { network: [1; 32], account: [2; 32] };
+		let snapshot = reader.authorization_snapshot(&request).await.unwrap();
+		let foreign = DeferredCasStorage { inner: &storage, pending: Mutex::new(None) };
+		let requester = PermissionsService::new(&foreign, &prompt, &PRODUCT, &STACK);
+		let mut decision = Box::pin(requester.set_authorization_status_if_unchanged(
+			&snapshot,
+			PermissionAuthorizationStatus::Denied,
+		));
+		assert!(futures::poll!(decision.as_mut()).is_pending());
+		drop(decision);
+		assert!(foreign.complete_host_job().await.unwrap());
+		assert_eq!(
+			reader.authorization_status(&request).await.unwrap(),
+			PermissionAuthorizationStatus::Denied
+		);
+		assert_eq!(
+			storage.changes.lock().unwrap().len(),
+			1,
+			"persisted revocation must notify even when Rust cannot resume after CAS"
+		);
+	});
+}
+
+#[test]
+fn dropped_foreign_approval_cannot_overwrite_a_newer_reset() {
+	futures::executor::block_on(async {
+		let storage = MemStorage::default();
+		let prompt = ScriptedPrompt::new(vec![], vec![]);
+		let admin = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
+		let request =
+			PermissionAuthorizationRequest::Device(HostDevicePermissionRequest::Microphone);
+		let snapshot = admin.authorization_snapshot(&request).await.unwrap();
+		let foreign = DeferredCasStorage { inner: &storage, pending: Mutex::new(None) };
+		let requester = PermissionsService::new(&foreign, &prompt, &PRODUCT, &STACK);
+		let mut decision = Box::pin(requester.set_authorization_status_if_unchanged(
+			&snapshot,
+			PermissionAuthorizationStatus::Authorized,
+		));
+		assert!(futures::poll!(decision.as_mut()).is_pending());
+		drop(decision);
+		admin
+			.set_authorization_status(&request, PermissionAuthorizationStatus::NotDetermined)
+			.await
+			.unwrap();
+		assert!(!foreign.complete_host_job().await.unwrap());
+		assert_eq!(
+			admin.authorization_status(&request).await.unwrap(),
+			PermissionAuthorizationStatus::NotDetermined
+		);
+		assert_eq!(
+			storage.changes.lock().unwrap().len(),
+			1,
+			"only the newer reset notifies; rejected late approval never does"
+		);
+	});
 }

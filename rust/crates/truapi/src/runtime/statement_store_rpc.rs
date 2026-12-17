@@ -427,7 +427,7 @@ pub async fn subscribe_match_all(
 /// A node answers `new`/`known` for a statement its store holds. The light
 /// provider marks its own `new`/`known` as [`UNVERIFIED_RETENTION`]: the
 /// statement went to its peers and no store answered for it.
-async fn submit(
+pub async fn submit(
 	rpc_client: &RpcClient,
 	statement: &[u8],
 ) -> Result<latest::RemoteStatementStoreSubmitResponse, StatementSubmitError> {

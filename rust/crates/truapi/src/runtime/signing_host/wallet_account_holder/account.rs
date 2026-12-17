@@ -16,6 +16,7 @@ use crate::{
 		transaction::sign_extrinsic_payload,
 	},
 	host_logic::{
+		media_protocol::UnsignedAdvertisement,
 		product_account::{SR25519_SIGNING_CONTEXT, personhood_product_id},
 		raw_signing::raw_payload_bytes,
 		session::{SessionInfo, SessionState},
@@ -724,6 +725,24 @@ impl AccountHolder for WalletAccountHolder {
 			let _ = (invocation, operation, prompt);
 			Err(HonourError::Unsupported)
 		}
+	}
+
+	async fn certify_media_endpoint(
+		&self,
+		invocation: AccountInvocation<'_>,
+		advertisement: UnsignedAdvertisement,
+	) -> Result<[u8; 64], AuthorityError> {
+		self.sign_media_advertisement(invocation.session, &advertisement)
+	}
+
+	fn sign_media_statement(
+		&self,
+		session: &AuthoritySession,
+		payload: Vec<u8>,
+		topics: Vec<[u8; 32]>,
+		expires_at: u64,
+	) -> Result<Vec<u8>, AuthorityError> {
+		self.sign_media_packet(session, payload, topics, expires_at)
 	}
 
 	async fn honour_status(

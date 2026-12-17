@@ -377,6 +377,32 @@ fn an_unreadable_storage_file_is_moved_aside_before_the_next_write() {
 	);
 }
 
+/// Two connections can ask for one permission at once. The exchange lets the
+/// first answer stand instead of the last one written.
+#[tokio::test]
+async fn an_exchange_replaces_only_the_value_it_expects() {
+	let platform = CliPlatform::new(&test_network(), None, ApprovalPolicy::AutoAccept, None);
+	let exchange = |expected: Option<Vec<u8>>, replacement: Vec<u8>| {
+		platform.compare_exchange_core_storage(
+			CoreStorageKey::AuthSession,
+			expected,
+			replacement,
+			true,
+		)
+	};
+
+	let outcomes = [
+		exchange(None, vec![]).await.unwrap(),
+		exchange(None, vec![1]).await.unwrap(),
+		exchange(Some(vec![]), vec![2]).await.unwrap(),
+	];
+
+	assert_eq!(
+		(outcomes, platform.read_core_storage(CoreStorageKey::AuthSession).await.unwrap()),
+		([true, false, true], Some(vec![2]))
+	);
+}
+
 fn test_storage_paths(root: &Path, session: &str) -> CliStoragePaths {
 	CliStoragePaths::new(root.to_path_buf(), root.join("storage").join(session))
 }

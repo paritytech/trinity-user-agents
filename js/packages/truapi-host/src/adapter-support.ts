@@ -56,6 +56,14 @@ function toAsyncIterator<T>(stream: MaybeAsyncIterable<T>): AsyncIterator<T> {
   return asyncIterator;
 }
 
+/** What a media backend failure says outside the backend, which holds private data. */
+export const MEDIA_BACKEND_FAILURE = "media backend failure";
+export const MEDIA_EVENT_OVERFLOW = "media event overflow";
+
+export function redactedMediaReason(reason: string): string {
+  return reason === MEDIA_EVENT_OVERFLOW ? reason : MEDIA_BACKEND_FAILURE;
+}
+
 /**
  * Drain an async iterator into a sink until disposed. This is used for
  * callback streams where the Rust core owns cancellation but JS owns the
@@ -66,24 +74,46 @@ function pumpIterator<T>(
   onItem: (value: T) => void,
   label: string,
   onError?: (error: GenericError) => void,
+  privateMedia = false,
 ): () => void {
   let stopped = false;
+  const close = (): void => {
+    if (stopped) return;
+    stopped = true;
+    try {
+      void Promise.resolve(iterator.return?.()).catch(() => {
+        if (!privateMedia)
+          console.error(`[truapi host callbacks] ${label} cleanup failed`);
+      });
+    } catch {
+      if (!privateMedia)
+        console.error(`[truapi host callbacks] ${label} cleanup failed`);
+    }
+  };
   void (async () => {
     try {
       while (!stopped) {
         const next = await iterator.next();
-        if (next.done) return;
+        if (stopped) return;
+        if (next.done) {
+          if (privateMedia) onError?.({ reason: MEDIA_BACKEND_FAILURE });
+          return;
+        }
         onItem(next.value);
       }
     } catch (err) {
-      console.error(`[truapi host callbacks] ${label} failed:`, err);
-      onError?.({ reason: errorMessage(err) });
+      if (stopped) return;
+      if (!privateMedia)
+        console.error(`[truapi host callbacks] ${label} failed:`, err);
+      const reason = errorMessage(err);
+      onError?.({
+        reason: privateMedia ? redactedMediaReason(reason) : reason,
+      });
+    } finally {
+      close();
     }
   })();
-  return () => {
-    stopped = true;
-    void iterator.return?.();
-  };
+  return close;
 }
 
 /**
@@ -95,12 +125,14 @@ export function driveResultStream<T>(
   stream: MaybeAsyncIterable<StreamResult<T, GenericError>>,
   sendItem: (value: T) => void,
   sendError: (error: GenericError) => void,
+  privateMedia = false,
 ): () => void {
   return pumpIterator(
     toAsyncIterator(stream),
     (value) => sendItem(unwrapStreamResult(value)),
     "subscription",
     sendError,
+    privateMedia,
   );
 }
 

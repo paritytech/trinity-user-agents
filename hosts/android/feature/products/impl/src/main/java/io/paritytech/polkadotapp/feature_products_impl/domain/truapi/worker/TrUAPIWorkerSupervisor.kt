@@ -140,7 +140,9 @@ class TrUAPIWorkerSupervisor @Inject constructor(
         }.getOrElse { return Result.failure(it) }
         provider.addOnWebViewDestroyedListener { reportRendererLoss(productId, worker) }
 
-        return hostBridgeFactory.create(worker.scope)
+        val bridge = hostBridgeFactory.create(worker.scope)
+        provider.bindTrUAPILifecycle(bridge)
+        return bridge
             .attach(
                 runtime,
                 productId,
@@ -152,7 +154,10 @@ class TrUAPIWorkerSupervisor @Inject constructor(
                 } else {
                     null
                 },
-            ) { bootstrap -> provider.addWebViewSetup(installBootstrap(bootstrap)) }
+            ) { bootstrap ->
+                provider.addWebViewSetup(installBootstrap(bootstrap))
+                provider.addWebViewSetup(bridge::attachMediaView)
+            }
             .flatMap { execution ->
                 runCatching {
                     provider.useTrUAPIPermissions(execution)

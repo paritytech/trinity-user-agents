@@ -82,8 +82,10 @@ class TrUAPISessionStarter @Inject constructor(
         return bridge
             .attach(runtime, productId, chainDirectory.resolve(), navigation, kind, card = card) { bootstrap ->
                 provider.addWebViewSetup(installBootstrap(bootstrap))
+                provider.addWebViewSetup(bridge::attachMediaView)
             }
             .mapCatching { execution ->
+                provider.bindTrUAPILifecycle(bridge)
                 provider.useTrUAPIPermissions(productId, execution)
                 provider.loadInitialContent()
             }

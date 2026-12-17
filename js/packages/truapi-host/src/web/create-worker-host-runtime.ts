@@ -36,6 +36,11 @@ import type {
 } from "../worker-protocol.js";
 import { bytesToHex } from "@parity/truapi/scale";
 import { startRawSubscription } from "../generated/worker-callbacks.js";
+import {
+  MEDIA_BACKEND_FAILURE,
+  MEDIA_EVENT_OVERFLOW,
+  redactedMediaReason,
+} from "../adapter-support.js";
 import { errorMessage, toError } from "../error.js";
 
 export type WebWorkerHostConfig = Omit<
@@ -136,6 +141,15 @@ export interface WorkerPairingHostRuntime {
     request: PermissionAuthorizationRequest,
     status: PermissionAuthorizationStatus,
   ): Promise<void>;
+  /**
+   * Read a product's permission again after another core sharing the storage
+   * changed it, and end the calls it no longer allows. Answers a host's
+   * `coreStorageChanged` callback.
+   */
+  refreshPermissionAuthorization(
+    productId: ProductId,
+    request: PermissionAuthorizationRequest,
+  ): Promise<void>;
   getSessionChatIdentityKey(): Promise<Uint8Array | undefined>;
   getDeviceStatementKey(): Promise<Uint8Array | undefined>;
   getDeviceEncryptionKey(): Promise<Uint8Array | undefined>;
@@ -200,6 +214,7 @@ interface RuntimeState {
   >;
   subscriptionDisposers: Map<number, () => void>;
   chainConnections: Map<number, ChainConnection>;
+  mediaSubscriptionAcks: Map<number, () => void>;
   pendingDisconnects: Map<
     number,
     { resolve: () => void; reject: (error: Error) => void }
@@ -226,6 +241,7 @@ interface RuntimeState {
     number,
     { resolve: () => void; reject: (error: Error) => void }
   >;
+  pendingPermissionAuthorizationRefreshes: Map<number, PendingEntry<void>>;
   pendingSessionChatIdentityKeys: Map<
     number,
     {
@@ -551,12 +567,25 @@ function handleCallbackRequest(
         } satisfies MainToWorker);
       },
       (err) => {
-        state.worker.postMessage({
-          kind: "callbackResponse",
-          requestId: msg.requestId,
-          ok: false,
-          error: errorMessage(err),
-        } satisfies MainToWorker);
+        if (state.disposed) return;
+        try {
+          state.worker.postMessage({
+            kind: "callbackResponse",
+            requestId: msg.requestId,
+            ok: false,
+            error:
+              msg.name === "mediaBackendCapabilities" ||
+              msg.name === "mediaBackendCommand"
+                ? MEDIA_BACKEND_FAILURE
+                : errorMessage(err),
+          } satisfies MainToWorker);
+        } catch {
+          teardown(
+            state,
+            new Error("Host callback transport is unavailable"),
+            true,
+          );
+        }
       },
     );
 }
@@ -566,40 +595,79 @@ function handleSubscriptionStart(
   msg: {
     subId: number;
     name: SubscriptionName;
-    payload: Uint8Array | string | null;
+    args: readonly unknown[];
   },
 ): void {
+  const privateMedia = msg.name === "mediaBackendEvents";
+  let closed = false;
+  let outstanding = 0;
+  let dispose: (() => void) | void;
+  const close = (): void => {
+    if (closed) return;
+    closed = true;
+    state.subscriptionDisposers.delete(msg.subId);
+    state.mediaSubscriptionAcks.delete(msg.subId);
+    if (typeof dispose === "function") {
+      try {
+        dispose();
+      } catch (error) {
+        throw privateMedia ? new Error(MEDIA_BACKEND_FAILURE) : error;
+      }
+    }
+  };
+  const sendError = (error: GenericError): void => {
+    if (state.disposed || closed) return;
+    state.worker.postMessage({
+      kind: "subscriptionError",
+      subId: msg.subId,
+      error: privateMedia ? redactedMediaReason(error.reason) : error.reason,
+    } satisfies MainToWorker);
+    if (privateMedia) {
+      try {
+        close();
+      } catch {
+        /* Private callback diagnostics are redacted. */
+      }
+    }
+  };
   const sendItem = (value?: unknown): void => {
-    if (state.disposed) return;
+    if (state.disposed || closed) return;
+    if (privateMedia && outstanding >= 128) {
+      sendError({ reason: MEDIA_EVENT_OVERFLOW });
+      return;
+    }
+    if (privateMedia) outstanding++;
     state.worker.postMessage({
       kind: "subscriptionItem",
       subId: msg.subId,
       value,
     } satisfies MainToWorker);
   };
-  const sendError = (error: GenericError): void => {
-    if (state.disposed) return;
-    state.worker.postMessage({
-      kind: "subscriptionError",
-      subId: msg.subId,
-      error: error.reason,
-    } satisfies MainToWorker);
-  };
-  let dispose: (() => void) | void = undefined;
+  state.subscriptionDisposers.set(msg.subId, close);
+  if (privateMedia) {
+    state.mediaSubscriptionAcks.set(msg.subId, () => {
+      if (outstanding > 0) outstanding--;
+    });
+  }
   try {
     dispose = startRawSubscription(
       state.rawCallbacks,
       msg.name,
-      msg.payload,
+      msg.args,
       sendItem,
       sendError,
     );
+    // A host can publish synchronously during subscribe, including overflow.
+    if (closed && typeof dispose === "function") dispose();
   } catch (err) {
-    console.error(`[truapi worker] ${msg.name} threw on start:`, err);
-    return;
-  }
-  if (typeof dispose === "function") {
-    state.subscriptionDisposers.set(msg.subId, dispose);
+    sendError({
+      reason: privateMedia ? MEDIA_BACKEND_FAILURE : errorMessage(err),
+    });
+    try {
+      close();
+    } catch {
+      /* Subscription startup has already failed. */
+    }
   }
 }
 
@@ -841,6 +909,7 @@ function rejectPendingRuntimeRequests(state: RuntimeState, error: Error): void {
   rejectAll(state.pendingPermissionAuthorizationStatuses, error);
   rejectAll(state.pendingPermissionAuthorizationStatusBatches, error);
   rejectAll(state.pendingSetPermissionAuthorizationStatuses, error);
+  rejectAll(state.pendingPermissionAuthorizationRefreshes, error);
   rejectAll(state.pendingSessionChatIdentityKeys, error);
   rejectAll(state.pendingDeviceStatementKeys, error);
   rejectAll(state.pendingDeviceEncryptionKeys, error);
@@ -925,6 +994,7 @@ function teardown(state: RuntimeState, error: Error, fault: boolean): void {
     }
   }
   state.subscriptionDisposers.clear();
+  state.mediaSubscriptionAcks.clear();
   for (const conn of state.chainConnections.values()) {
     try {
       conn.close();
@@ -997,12 +1067,14 @@ export function createWebWorkerPairingHostRuntime(
       cores: new Map(),
       pendingCores: new Map(),
       subscriptionDisposers: new Map(),
+      mediaSubscriptionAcks: new Map(),
       chainConnections: new Map(),
       pendingDisconnects: new Map(),
       pendingSessionActivations: new Map(),
       pendingPermissionAuthorizationStatuses: new Map(),
       pendingPermissionAuthorizationStatusBatches: new Map(),
       pendingSetPermissionAuthorizationStatuses: new Map(),
+      pendingPermissionAuthorizationRefreshes: new Map(),
       pendingSessionChatIdentityKeys: new Map(),
       pendingProductSubtreePublicKeys: new Map(),
       pendingProductIds: new Map(),
@@ -1070,6 +1142,15 @@ export function createWebWorkerPairingHostRuntime(
           break;
         case "setPermissionAuthorizationStatusResponse":
           handleSetPermissionAuthorizationStatusResponse(state, msg);
+          break;
+        case "refreshPermissionAuthorizationResponse":
+          settlePending(
+            state.pendingPermissionAuthorizationRefreshes,
+            msg.requestId,
+            msg.ok
+              ? { ok: true, value: undefined }
+              : { ok: false, error: msg.error },
+          );
           break;
         case "sessionChatIdentityKeyResponse":
           handleSessionChatIdentityKeyResponse(state, msg);
@@ -1145,6 +1226,9 @@ export function createWebWorkerPairingHostRuntime(
         case "subscriptionStop":
           handleSubscriptionStop(state, msg);
           break;
+        case "mediaSubscriptionAck":
+          state.mediaSubscriptionAcks.get(msg.subId)?.();
+          break;
         case "chainConnectStart":
           if (debugLoggingEnabled(state)) {
             console.debug("[truapi worker] chainConnectStart", msg.connId);
@@ -1217,6 +1301,10 @@ export function createWebWorkerPairingHostRuntime(
             game: host.game !== undefined,
             contacts: host.contacts !== undefined,
             scanner: host.scanner !== undefined,
+            media:
+              typeof host.media?.mediaBackendCapabilities === "function" &&
+              typeof host.media?.mediaBackendEvents === "function" &&
+              typeof host.media?.mediaBackendCommand === "function",
           },
           debuggerUrl: debuggerDial,
           role: options.role,
@@ -1537,6 +1625,11 @@ function buildRuntime(state: RuntimeState): WorkerPairingHostRuntime {
       );
     },
     setPermissionAuthorizationStatus(productId, request, status) {
+      if (state.disposed) {
+        return Promise.reject(
+          state.closedError ?? new Error("runtime disposed"),
+        );
+      }
       return sendWorkerRequest<void>(
         state,
         state.pendingSetPermissionAuthorizationStatuses,
@@ -1548,6 +1641,25 @@ function buildRuntime(state: RuntimeState): WorkerPairingHostRuntime {
           requestId,
           request: encodePermissionAuthorizationRequest(request),
           status,
+        }),
+      );
+    },
+    refreshPermissionAuthorization(productId, request) {
+      if (state.disposed) {
+        return Promise.reject(
+          state.closedError ?? new Error("runtime disposed"),
+        );
+      }
+      return sendWorkerRequest<void>(
+        state,
+        state.pendingPermissionAuthorizationRefreshes,
+        () => ++nextPermissionAuthorizationRequestId,
+        undefined,
+        (requestId) => ({
+          kind: "refreshPermissionAuthorization",
+          productId,
+          requestId,
+          request: encodePermissionAuthorizationRequest(request),
         }),
       );
     },
@@ -1748,12 +1860,24 @@ function buildProvider(
       );
     },
     setPermissionAuthorizationStatus(request, status) {
-      if (core.disposed) return Promise.resolve();
+      if (core.disposed) {
+        return Promise.reject(
+          core.closedError ?? new Error("product connection is closed"),
+        );
+      }
       return runtime.setPermissionAuthorizationStatus(
         core.productId,
         request,
         status,
       );
+    },
+    refreshPermissionAuthorization(request) {
+      if (core.disposed) {
+        return Promise.reject(
+          core.closedError ?? new Error("product connection is closed"),
+        );
+      }
+      return runtime.refreshPermissionAuthorization(core.productId, request);
     },
     setLogLevel(level): void {
       if (core.disposed) return;

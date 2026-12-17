@@ -65,9 +65,9 @@ use a stack that did not exist when that version shipped, such as a two-hour PPN
 - **Copies drift.** triangle-status carries three previewnet dotNS addresses that differ from the chain, and dotns-sdk
   carries a stale paseo-v2 StoreFactory. Within the core, the signing role reads Asset Hub's genesis hash from two
   sources that nothing reconciles ([#798](https://github.com/paritytech/host-rust-core/issues/798)).
-- **ICE** (STUN and TURN, which WebRTC uses to connect peers). Android and desktop hardcode Google's STUN servers. iOS
-  and Android ask the DUB for short-lived TURN credentials, while desktop derives them from a TURN relay secret compiled
-  into its build.
+- **ICE** (STUN and TURN, which WebRTC uses to connect peers). Android, desktop and iOS product calls hardcode Google's
+  STUN servers, iOS only as a fallback when the DUB returns none. iOS and Android ask the DUB for short-lived TURN
+  credentials, while desktop derives them from a TURN relay secret compiled into its build.
 
 ### Requirements
 

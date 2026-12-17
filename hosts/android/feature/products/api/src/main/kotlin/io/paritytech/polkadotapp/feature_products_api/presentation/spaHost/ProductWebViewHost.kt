@@ -29,7 +29,7 @@ fun ProductWebViewHost(modifier: Modifier = Modifier, webView: WebView?, safeAre
         factory = { context -> SafeAreaFrameLayout(context) },
         update = { host ->
             host.safeArea = safeArea
-            if (host.getChildAt(0) !== webView) {
+            if (webView?.parent !== host) {
                 host.removeAllViews()
                 webView?.let {
                     (it.parent as? ViewGroup)?.removeView(it)

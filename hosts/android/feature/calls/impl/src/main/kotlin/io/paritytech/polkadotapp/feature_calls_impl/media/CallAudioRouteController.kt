@@ -1,5 +1,6 @@
 package io.paritytech.polkadotapp.feature_calls_impl.media
 
+import io.paritytech.polkadotapp.tools_media_connection_api.domain.CallAudioOwnership
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,7 +17,10 @@ private val BUILTIN_TYPES = setOf(CallAudioDeviceType.Earpiece, CallAudioDeviceT
 @Singleton
 class CallAudioRouteController @Inject constructor(
     private val callAudioManager: CallAudioManager,
+    private val callAudioOwnership: CallAudioOwnership,
 ) {
+    private var holdsCallAudio = false
+
     private val userSelectedDeviceId = MutableStateFlow<Int?>(null)
 
     private val audioDevicesState = MutableStateFlow(CallAudioDevicesState.EMPTY)
@@ -26,6 +30,8 @@ class CallAudioRouteController @Inject constructor(
     fun start(defaultToSpeaker: Boolean) {
         userSelectedDeviceId.value = null
         audioDevicesState.value = CallAudioDevicesState.EMPTY
+        callAudioOwnership.startChatCall()
+        holdsCallAudio = true
         callAudioManager.enableCallMode()
 
         // A newly connected device auto-wins until the user picks one; the pick is then sticky.
@@ -49,8 +55,12 @@ class CallAudioRouteController @Inject constructor(
         callAudioManager.setMicrophoneMute(muted)
     }
 
+    // Runs for a call that was declined too. That one never took the audio, which a product call may still be using.
     fun stop() {
+        if (!holdsCallAudio) return
+        holdsCallAudio = false
         callAudioManager.disableCallMode()
+        callAudioOwnership.endChatCall()
         audioDevicesState.value = CallAudioDevicesState.EMPTY
     }
 

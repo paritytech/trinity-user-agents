@@ -92,6 +92,10 @@ final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
         .deny
     }
 
+    func devicePermissionStatus(request: HostDevicePermissionRequest) async throws -> DevicePermissionStatus {
+        NativeMediaBackend.devicePermissionStatus(request)
+    }
+
     func remotePermission(
         product _: ProductExecutionConfig,
         request _: RemotePermission
@@ -112,7 +116,7 @@ final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
     }
 
     func confirmUserAction(review: UserConfirmationReview) async throws -> Bool {
-        await confirmationPresenter.confirm(review: review)
+        try await confirmationPresenter.confirm(review: review)
     }
 
     func confirmPermission(review: UserConfirmationReview) async throws -> TrUAPIPermissionDecision {

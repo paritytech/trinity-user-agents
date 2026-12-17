@@ -44,6 +44,10 @@ import {
   HostContactPick,
   HostContactUsernames,
   HostScan,
+  MediaBackendCapabilities,
+  MediaBackendCommand,
+  MediaBackendEvent,
+  MediaBackendResponse,
   PermissionDecision,
   ProductContext,
   UserConfirmationReview,
@@ -103,6 +107,13 @@ export interface RawCallbacks {
   readCoreStorage(key: Uint8Array): Promise<Uint8Array | null | undefined>;
   writeCoreStorage(key: Uint8Array, value: Uint8Array): Promise<void>;
   clearCoreStorage(key: Uint8Array): Promise<void>;
+  compareExchangeCoreStorage(
+    key: Uint8Array,
+    expected: Uint8Array | null | undefined,
+    replacement: Uint8Array,
+    notifyOnSuccess: boolean,
+  ): Promise<boolean>;
+  coreStorageChanged(key: Uint8Array): void;
   transactionExtensionVersions(): Promise<Uint8Array>;
   featureSupported(request: Uint8Array): Promise<Uint8Array>;
   scheduleGameReminder?(
@@ -114,6 +125,18 @@ export interface RawCallbacks {
     sendItem: (item?: Uint8Array) => void,
     sendError: (error: GenericError) => void,
   ): (() => void) | void;
+  mediaBackendCapabilities?(product: Uint8Array): Promise<Uint8Array>;
+  mediaBackendEvents?(
+    product: Uint8Array,
+    runtimeId: bigint,
+    sendItem: (item?: Uint8Array) => void,
+    sendError: (error: GenericError) => void,
+  ): (() => void) | void;
+  mediaBackendCommand?(
+    product: Uint8Array,
+    runtimeId: bigint,
+    command: Uint8Array,
+  ): Promise<Uint8Array>;
   navigateTo(url: string): Promise<void>;
   pushNotification(notification: Uint8Array): Promise<Uint8Array>;
   cancelNotification(id: number): Promise<void>;
@@ -162,6 +185,7 @@ export function createWasmRawCallbacks(
   const chat = callbacks.chat;
   const contacts = callbacks.contacts;
   const game = callbacks.game;
+  const media = callbacks.media;
   const permissionStatus = callbacks.permissionStatus;
   const pocket = callbacks.pocket;
   const scanner = callbacks.scanner;
@@ -260,6 +284,20 @@ export function createWasmRawCallbacks(
       ),
     clearCoreStorage: async (key) =>
       await callbacks.coreStorage.clearCoreStorage(CoreStorageKey.dec(key)),
+    compareExchangeCoreStorage: async (
+      key,
+      expected,
+      replacement,
+      notifyOnSuccess,
+    ) =>
+      await callbacks.coreStorage.compareExchangeCoreStorage(
+        CoreStorageKey.dec(key),
+        expected ?? undefined,
+        replacement,
+        notifyOnSuccess,
+      ),
+    coreStorageChanged: async (key) =>
+      await callbacks.coreStorage.coreStorageChanged(CoreStorageKey.dec(key)),
     transactionExtensionVersions: async () =>
       ExtensionVersionMap.enc(
         await callbacks.extrinsicVersion.transactionExtensionVersions(),
@@ -289,6 +327,31 @@ export function createWasmRawCallbacks(
         (item) => sendItem(HostLocaleSubscribeItem.enc(item)),
         sendError,
       ),
+    ...(typeof media?.mediaBackendCapabilities === "function" &&
+    typeof media?.mediaBackendEvents === "function" &&
+    typeof media?.mediaBackendCommand === "function"
+      ? {
+          mediaBackendCapabilities: async (product) =>
+            MediaBackendCapabilities.enc(
+              await media.mediaBackendCapabilities(ProductContext.dec(product)),
+            ),
+          mediaBackendEvents: (product, runtimeId, sendItem, sendError) =>
+            driveResultStream(
+              media.mediaBackendEvents(ProductContext.dec(product), runtimeId),
+              (item) => sendItem(MediaBackendEvent.enc(item)),
+              sendError,
+              true,
+            ),
+          mediaBackendCommand: async (product, runtimeId, command) =>
+            MediaBackendResponse.enc(
+              await media.mediaBackendCommand(
+                ProductContext.dec(product),
+                runtimeId,
+                MediaBackendCommand.dec(command),
+              ),
+            ),
+        }
+      : {}),
     navigateTo: async (url) => await callbacks.navigation.navigateTo(url),
     pushNotification: async (notification) =>
       HostPushNotificationResponse.enc(

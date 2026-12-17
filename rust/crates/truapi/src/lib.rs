@@ -95,18 +95,26 @@ pub mod latest {
 		FundingReceived, FundingUpdate, GenericError, HonourAction, HonourDirection, HonourFailure,
 		HonourSubject, HorizontalAlignment, HostPlatform, HostSignPayloadData, ImageFit,
 		ImageProps, ImageRef, ImageSource, MaterialFailure, MaterialInstance, MaterialsProps,
-		Modifier, NFT_PURSE_MAX_NAME_BYTES, NftPurseCheque, NftPurseChequeDestination,
-		NftPurseChequeId, NftPurseChequeRecipient, NftPurseChequeRecord, NftPurseClearedItem,
-		NftPurseClearingReference, NftPurseId, NftPurseIdempotencyKey, NftPurseInfoPage,
-		NftPurseItemKey, NftPurseOwner, NftPursePaymentTransmissionChannel, NftPursePurse,
-		NftPurseReceiveKey, OperationStartedResult, Parameter, PaymentTopUpSource, PocketCard,
-		PocketCardSide, ProductAccount, ProductAccountId, ProductProofContext, RawPayload,
-		RegisteredRingVrfKey, RemotePermission, RendererNode, ResourceAllocationError, RetryRules,
-		RetryableFailures, RingLocation, RingLocationJunction, RingVrfKeyDisclosure, RowProps,
-		RuntimeApi, RuntimeSpec, RuntimeType, ScanOutcome, Shape, SignedStatement, Size, Statement,
-		StatementProof, StatementTopic, StorageQueryItem, StorageQueryType, StorageResultItem,
-		TextFieldProps, TextProps, ThemeName, ThemeVariant, TransactionOrigin, TxPayloadExtension,
-		TypographyStyle, VerticalAlignment, VrfSignature, X25519PublicKey,
+		MediaAccount, MediaAudioRoute, MediaCallOutcome, MediaCameraKind, MediaCapabilities,
+		MediaEvent, MediaFit, MediaIncomingDecision, MediaIncomingId, MediaIncomingOffer,
+		MediaIncomingResolution, MediaIncomingResponse, MediaLocalState, MediaLocalTracks,
+		MediaNetwork, MediaOperationFailure, MediaOperationId, MediaOperationKind,
+		MediaOperationResult, MediaOperationSnapshot, MediaOperationState, MediaParticipantId,
+		MediaParticipantSnapshot, MediaParticipantState, MediaPeer, MediaPictureKind,
+		MediaPictureSource, MediaPlacement, MediaRect, MediaRemoteState, MediaResource,
+		MediaRuntimeLimits, MediaSessionId, MediaSessionSnapshot, MediaSessionState, MediaSurface,
+		MediaTrackState, MediaViewport, Modifier, NFT_PURSE_MAX_NAME_BYTES, NftPurseCheque,
+		NftPurseChequeDestination, NftPurseChequeId, NftPurseChequeRecipient, NftPurseChequeRecord,
+		NftPurseClearedItem, NftPurseClearingReference, NftPurseId, NftPurseIdempotencyKey,
+		NftPurseInfoPage, NftPurseItemKey, NftPurseOwner, NftPursePaymentTransmissionChannel,
+		NftPursePurse, NftPurseReceiveKey, OperationStartedResult, Parameter, PaymentTopUpSource,
+		PocketCard, PocketCardSide, ProductAccount, ProductAccountId, ProductProofContext,
+		RawPayload, RegisteredRingVrfKey, RemotePermission, RendererNode, ResourceAllocationError,
+		RetryRules, RetryableFailures, RingLocation, RingLocationJunction, RingVrfKeyDisclosure,
+		RowProps, RuntimeApi, RuntimeSpec, RuntimeType, ScanOutcome, Shape, SignedStatement, Size,
+		Statement, StatementProof, StatementTopic, StorageQueryItem, StorageQueryType,
+		StorageResultItem, TextFieldProps, TextProps, ThemeName, ThemeVariant, TransactionOrigin,
+		TxPayloadExtension, TypographyStyle, VerticalAlignment, VrfSignature, X25519PublicKey,
 	};
 
 	pub use crate::v02::{
@@ -125,10 +133,10 @@ pub mod latest {
 		account::latest::*, chain::latest::*, chat::latest::*, coin_payment::latest::*,
 		contacts::latest::*, entropy::latest::*, expanded_card::latest::*, funding::latest::*,
 		funding_provider::latest::*, game::latest::*, honour::latest::*, local_storage::latest::*,
-		locale::latest::*, nft_purse::latest::*, notifications::latest::*, payment::latest::*,
-		permissions::latest::*, pocket::latest::*, preimage::latest::*, renderer::latest::*,
-		resource_allocation::latest::*, scanner::latest::*, signing::latest::*,
-		statement_store::latest::*, system::latest::*, theme::latest::*,
+		locale::latest::*, media::latest::*, nft_purse::latest::*, notifications::latest::*,
+		payment::latest::*, permissions::latest::*, pocket::latest::*, preimage::latest::*,
+		renderer::latest::*, resource_allocation::latest::*, scanner::latest::*,
+		signing::latest::*, statement_store::latest::*, system::latest::*, theme::latest::*,
 	};
 
 	/// Latest payload type of a versioned envelope.
@@ -438,6 +446,7 @@ cfg_select! {
 		mod stack;
 		mod stream_extensions;
 		pub mod subscription;
+		mod terminating_queue;
 		pub mod time;
 		pub mod transport;
 		mod truapi_core;

@@ -72,6 +72,7 @@ where
 /// to a cap.
 ///
 /// The pauses have no jitter, so clients that fail together retry together.
+#[derive(Clone)]
 pub struct Backoff {
 	first: Duration,
 	longest: Duration,

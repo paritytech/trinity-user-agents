@@ -13,6 +13,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.truapi.AccountAccessReview
 import uniffi.truapi.AllocatableResource
+import uniffi.truapi.CallingReview
 import uniffi.truapi.ConfirmationBlock
 import uniffi.truapi.ConfirmationOrigin
 import uniffi.truapi.ConfirmationRequester
@@ -22,10 +23,10 @@ import uniffi.truapi.CreateTransactionReview
 import uniffi.truapi.DerivationIndex
 import uniffi.truapi.HonourAction
 import uniffi.truapi.HonourDirection
-import uniffi.truapi.HonourVoteRemoval
 import uniffi.truapi.HonourReview
 import uniffi.truapi.HonourSheet
 import uniffi.truapi.HonourSubject
+import uniffi.truapi.HonourVoteRemoval
 import uniffi.truapi.HostAccountSignVrfRequest
 import uniffi.truapi.HostSignPayloadData
 import uniffi.truapi.HostSignPayloadRequest
@@ -65,6 +66,15 @@ class ConfirmationReviewMappingTest {
     @OptIn(ExperimentalStdlibApi::class)
     private fun aliceAccountId() =
         "d43593c715fdd31c61141abd04a99fd6822c8558854ccde39a5684e7a56da27d".hexToByteArray()
+
+    @Test
+    fun `calling names the product that wants to call`() {
+        val review = UserConfirmationReview.Calling(CallingReview(caller, network = ByteArray(32), account = ByteArray(32)))
+
+        val confirmation = review.toConfirmation() as TrUAPIConfirmation.Calling
+
+        assertEquals(caller, confirmation.requesterProductId)
+    }
 
     @Test
     fun `sign payload product maps to transaction`() {

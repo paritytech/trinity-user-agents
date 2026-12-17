@@ -1,7 +1,7 @@
-import struct TrUAPIHost.ProductId
 import Foundation
 import Operation_iOS
 import Products
+import TrUAPIHost
 
 final class ProductPermissionRepository: @unchecked Sendable {
     private let storageFacade: StorageFacadeProtocol
@@ -98,6 +98,7 @@ extension ProductPermissionRepository: ProductPermissionRepositoryProtocol {
         clearOneTimeGrant(for: grant.identifier)
 
         try await repository.saveOperation({ [grant] }, { [] }).asyncExecute()
+        notifyMediaRevocation(productId: productId, permission: permission)
     }
 
     func revoke(productId: ProductId, permission: ProductPermission) async throws {
@@ -126,6 +127,7 @@ extension ProductPermissionRepository: ProductPermissionRepositoryProtocol {
     }
 
     func revokeAllByProduct(productId: ProductId) async throws {
+        try await TrUAPIMediaPermissionSettings(productId: productId).revokeAll()
         let allGrants = try await getAllByProduct(productId: productId)
         let identifiers = allGrants.map(\.identifier)
 
@@ -170,6 +172,16 @@ extension ProductPermissionRepository: ProductPermissionRepositoryProtocol {
 }
 
 private extension ProductPermissionRepository {
+    func notifyMediaRevocation(productId: ProductId, permission: ProductPermission) {
+        let revoked: MediaRevokedPermission
+        switch permission {
+        case .deviceCapability(.camera): revoked = .camera
+        case .deviceCapability(.microphone): revoked = .microphone
+        default: return
+        }
+        NativeMediaBackend.notifyPermissionRevoked(revoked, productId: productId.rawValue)
+    }
+
     func hasOneTimeGrant(for key: String) -> Bool {
         oneTimeLock.lock()
         defer { oneTimeLock.unlock() }

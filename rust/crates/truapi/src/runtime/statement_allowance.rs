@@ -1025,15 +1025,11 @@ pub async fn wait_statement_allowance_at_best(
 	poll_interval: Duration,
 ) -> Result<String, StatementAllowanceError> {
 	let started = Instant::now();
-	let key = statement_allowance_key(target);
 	loop {
 		let best = rpc.best_head().await?;
-		if let Some(bytes) = rpc.get_storage_at(&key, &best).await? {
-			let allowance = StatementAllowance::decode(&mut &bytes[..])
-				.map_err(ChainStateError::StatementAllowanceDecode)?;
-			if allowance.max_count > 0 && allowance.max_size > 0 {
-				return Ok(best);
-			}
+		let allowance = read_statement_allowance(rpc, target, &best).await?;
+		if allowance.max_count > 0 && allowance.max_size > 0 {
+			return Ok(best);
 		}
 		wait_before_next_poll(
 			started,
@@ -1047,15 +1043,30 @@ pub async fn wait_statement_allowance_at_best(
 
 /// `sp_statement_store::StatementAllowance`; the store rejects every statement
 /// while either limit is 0.
-#[derive(Decode)]
-struct StatementAllowance {
-	max_count: u32,
-	max_size: u32,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Decode)]
+pub struct StatementAllowance {
+	/// Statements the account may keep in the store.
+	pub max_count: u32,
+	/// Bytes those statements may hold together.
+	pub max_size: u32,
+}
+
+/// `target`'s statement allowance at block `at`, zero when it has none.
+pub async fn read_statement_allowance(
+	rpc: &RpcClient,
+	target: &[u8; 32],
+	at: &str,
+) -> Result<StatementAllowance, StatementAllowanceError> {
+	let Some(bytes) = rpc.get_storage_at(&statement_allowance_key(target), at).await? else {
+		return Ok(StatementAllowance::default());
+	};
+	StatementAllowance::decode(&mut &bytes[..])
+		.map_err(|error| ChainStateError::StatementAllowanceDecode(error).into())
 }
 
 /// `sp_statement_store::statement_allowance_key`: where the statement store
 /// reads `account`'s allowance.
-fn statement_allowance_key(account: &[u8; 32]) -> Vec<u8> {
+pub fn statement_allowance_key(account: &[u8; 32]) -> Vec<u8> {
 	[b":statement_allowance:".as_slice(), account].concat()
 }
 

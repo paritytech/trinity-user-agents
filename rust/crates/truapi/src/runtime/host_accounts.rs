@@ -1,5 +1,9 @@
 //! Product account policy and retained grants, independent of account-holder transport.
 
+mod media;
+
+pub use media::MediaAccounts;
+
 use super::{
 	ProductConnection,
 	allowances::{AllowanceResource, current_unix_secs},
@@ -495,6 +499,24 @@ impl<H: AccountHolder> HostAccounts<H> {
 		session: &AuthoritySession,
 		product: &ProductContext,
 	) -> Result<StatementStoreAllowanceKey, AuthorityError> {
+		if let Some(key) = self.kept_statement_store_allowance_key(session, product).await? {
+			return Ok(key);
+		}
+		self.issue_statement_store_allowance_key(
+			cx,
+			session,
+			product,
+			OnExistingAllowancePolicy::Ignore,
+		)
+		.await
+	}
+
+	/// The product's kept Statement Store key for this allowance period.
+	async fn kept_statement_store_allowance_key(
+		&self,
+		session: &AuthoritySession,
+		product: &ProductContext,
+	) -> Result<Option<StatementStoreAllowanceKey>, AuthorityError> {
 		let (current, revision) = self.grant_session(session)?;
 		#[cfg(feature = "test-host")]
 		self.resource_controls
@@ -518,15 +540,28 @@ impl<H: AccountHolder> HostAccounts<H> {
 				None => true,
 			};
 			if current_period {
-				return Ok(key);
+				return Ok(Some(key));
 			}
 		}
+		Ok(None)
+	}
+
+	async fn issue_statement_store_allowance_key(
+		&self,
+		cx: &CallContext,
+		session: &AuthoritySession,
+		product: &ProductContext,
+		policy: OnExistingAllowancePolicy,
+	) -> Result<StatementStoreAllowanceKey, AuthorityError> {
+		#[cfg(feature = "test-host")]
+		self.resource_controls
+			.refuse_withheld(&api::AllocatableResource::StatementStoreAllowance)?;
 		self.issue_allowance(
 			cx,
 			session,
 			product,
 			AllowanceResource::StatementStore,
-			OnExistingAllowancePolicy::Ignore,
+			policy,
 			|allowance| match allowance {
 				Allowance::StatementStore { key, .. } => Some(key.clone()),
 				Allowance::Bulletin(_) => None,

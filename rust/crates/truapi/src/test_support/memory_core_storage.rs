@@ -33,4 +33,22 @@ impl CoreStorage for MemoryCoreStorage {
 		self.0.lock().expect("storage mutex poisoned").remove(&key.encode());
 		Ok(())
 	}
+
+	async fn compare_exchange_core_storage(
+		&self,
+		key: CoreStorageKey,
+		expected: Option<Vec<u8>>,
+		replacement: Vec<u8>,
+		_notify_on_success: bool,
+	) -> Result<bool, GenericError> {
+		let mut values = self.0.lock().expect("storage mutex poisoned");
+		let key = key.encode();
+		let unchanged = values.get(&key) == expected.as_ref();
+		if unchanged {
+			values.insert(key, replacement);
+		}
+		Ok(unchanged)
+	}
+
+	fn core_storage_changed(&self, _key: CoreStorageKey) {}
 }

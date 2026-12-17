@@ -106,6 +106,28 @@ class EncryptedTrUAPIStorageTest {
         assertArrayEquals(byteArrayOf(42), EncryptedHostCoreStorage(prefs).read(byteArrayOf(1)))
     }
 
+    /** The core asks the user again when a decision is missing, and cannot when reading it fails. */
+    @Test
+    fun `a permission that no longer decrypts reads as never decided`() = runTest {
+        val storage = EncryptedHostCoreStorage(prefs)
+        storage.write(CAMERA_PERMISSION_KEY, byteArrayOf(1))
+        prefs.corrupt()
+
+        assertNull(storage.read(CAMERA_PERMISSION_KEY))
+    }
+
+    /** A miss would make the core replace the key, and devices that know the old one could no longer reach this one. */
+    @Test
+    fun `a device key that no longer decrypts is an error`() = runTest {
+        val storage = EncryptedHostCoreStorage(prefs)
+        storage.write(DEVICE_ENCRYPTION_KEY, byteArrayOf(1))
+        prefs.corrupt()
+
+        val failure = runCatching { storage.read(DEVICE_ENCRYPTION_KEY) }.exceptionOrNull()
+
+        assertTrue("expected HostRejection, got $failure", failure is HostRejection)
+    }
+
     /** Secrets must not collide with, or be cleared as, a core storage slot of the same key. */
     @Test
     fun `encrypted values stay apart from core storage`() = runTest {
@@ -153,6 +175,14 @@ class EncryptedTrUAPIStorageTest {
         assertNull(encrypted.read(byteArrayOf(1)))
         assertArrayEquals(byteArrayOf(30), encrypted.read(byteArrayOf(2)))
     }
+
+    private companion object {
+        // SCALE `CoreStorageKey::PermissionAuthorization` for the camera of `a.dot`, whose compact length is 5 times 4.
+        val CAMERA_PERMISSION_KEY = byteArrayOf(2, 20) + "a.dot".encodeToByteArray() + byteArrayOf(0, 1)
+
+        // SCALE `CoreStorageKey::DeviceEncryptionKey`.
+        val DEVICE_ENCRYPTION_KEY = byteArrayOf(9)
+    }
 }
 
 private class FakeEncryptedPreferences(
@@ -160,6 +190,14 @@ private class FakeEncryptedPreferences(
     private val failCommits: Boolean = false,
 ) : EncryptedPreferences {
     private val values = mutableMapOf<String, String>()
+    override val storageIdentifier = "test-encrypted-${java.util.UUID.randomUUID()}"
+
+    override fun putEncryptedStringCommitted(field: String, value: String) {
+        check(!dropWrites) { "Commit failed" }
+        values[field] = value
+    }
+
+    override fun removeKeyCommitted(field: String) { values.remove(field) }
 
     /** Mirrors EncryptionUtil storing "" when it cannot encrypt. */
     fun swallowingWrites() = FakeEncryptedPreferences(dropWrites = true)

@@ -9,6 +9,7 @@ mod data_store;
 mod honour;
 #[cfg(not(target_arch = "wasm32"))]
 mod item_key_range;
+mod media;
 mod pairing;
 #[cfg(not(target_arch = "wasm32"))]
 mod pgas_claim;

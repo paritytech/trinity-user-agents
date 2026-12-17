@@ -5181,6 +5181,51 @@ fn device_authorization_concurrent_calls_cannot_share_one_use_grants() {
 }
 
 #[test]
+fn answering_one_prompt_keeps_the_answer_to_another() {
+	futures::executor::block_on(async {
+		let platform = stub_platform();
+		let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
+		let cx = CallContext::default();
+		let request = |capability| {
+			host.request_device_permission(&cx, HostDevicePermissionRequest::V1(capability))
+		};
+		let granted =
+			Ok(HostDevicePermissionResponse::V1(v01::HostDevicePermissionResponse { granted: true }));
+		assert_eq!(
+			futures::join!(
+				request(v01::HostDevicePermissionRequest::Camera),
+				request(v01::HostDevicePermissionRequest::Microphone),
+			),
+			(granted.clone(), granted),
+		);
+	});
+}
+
+#[test]
+fn one_answer_grants_every_request_that_waited_for_it() {
+	futures::executor::block_on(async {
+		let platform = Arc::new(StubPlatform {
+			device_permission_decisions: Mutex::new([PermissionDecision::AllowAlways].into()),
+			..Default::default()
+		});
+		let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
+		let cx = CallContext::default();
+		let camera = v01::HostDevicePermissionRequest::Camera;
+		let request =
+			|| host.request_device_permission(&cx, HostDevicePermissionRequest::V1(camera));
+		let granted =
+			Ok(HostDevicePermissionResponse::V1(v01::HostDevicePermissionResponse { granted: true }));
+
+		let responses = futures::join!(request(), request());
+
+		assert_eq!(
+			(responses, platform.device_permission_requests.lock().unwrap().clone()),
+			((granted.clone(), granted), vec![camera])
+		);
+	});
+}
+
+#[test]
 fn device_authorization_reuses_permanent_grants() {
 	futures::executor::block_on(async {
 		let platform = Arc::new(StubPlatform {

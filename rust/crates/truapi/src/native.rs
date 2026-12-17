@@ -26,6 +26,7 @@ mod funding;
 mod funding_feed;
 mod funding_page;
 mod materials;
+mod media;
 mod platform;
 mod pocket;
 mod product_archive;
@@ -63,6 +64,7 @@ pub use funding_page::{
 	funding_page_origin,
 };
 pub use materials::{NativeMaterialsObserver, NativeMaterialsResolution};
+pub use media::{NativeMediaCallbacks, NativeMediaError, NativeMediaEventSink};
 pub use pocket::NativePocketObserver;
 pub use product_archive::{ArchiveFile, archive_files};
 pub use product_source::{ProductSource, product_source};
@@ -84,7 +86,7 @@ use truapi::latest;
 use crate::{
 	PairingProposal, PrivilegedProductEntry, ProductId, ProductIdError,
 	host_logic::dotns,
-	platform::UserConfirmationReview,
+	platform::{CoreStorageKeyDescription, UserConfirmationReview},
 	stack::{BuildConfig, Stack},
 };
 
@@ -259,6 +261,15 @@ pub fn product_id_share_host(product_id: ProductId) -> Option<String> {
 #[uniffi::export]
 pub fn parse_dev_server(input: String) -> Result<DevServerProduct, DevServerError> {
 	input.parse()
+}
+
+/// Describe exactly one encoded storage key without duplicating SCALE in hosts.
+#[uniffi::export]
+pub fn native_describe_core_storage_key(
+	encoded: Vec<u8>,
+) -> Result<CoreStorageKeyDescription, HostRejection> {
+	crate::platform::describe_core_storage_key(&encoded)
+		.map_err(|error| HostRejection::Rejected { reason: error.to_string() })
 }
 
 /// The bridge script a host injects into a product's web view, for the `port`

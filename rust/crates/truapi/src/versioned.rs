@@ -62,6 +62,7 @@ pub mod game;
 pub mod honour;
 pub mod local_storage;
 pub mod locale;
+pub mod media;
 pub mod nft_purse;
 pub mod notifications;
 pub mod payment;

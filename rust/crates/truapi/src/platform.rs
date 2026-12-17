@@ -9,6 +9,14 @@
 //! Async capability traits use `async_trait` so the combined [`Platform`]
 //! surface can be used as a trait object by the runtime.
 
+mod media;
+
+pub use media::{
+	MediaBackendCapabilities, MediaBackendCommand, MediaBackendEvent, MediaBackendPeerState,
+	MediaBackendResponse, MediaConsentRequest, MediaDescription, MediaDescriptionKind,
+	MediaIceCandidate, MediaPlatform, MediaRevocationSource, MediaRevokedPermission,
+};
+
 use std::collections::BTreeSet;
 
 use futures::stream::BoxStream;
@@ -132,6 +140,7 @@ pub struct SigningHostConfig {
 /// runtime, each with its own product context.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct ProductContext {
 	/// Product identifier used for account derivation and product-scoped
 	/// storage/permission namespaces.
@@ -1514,6 +1523,14 @@ pub enum PermissionAuthorizationRequest {
 		/// Kind of signature the user approved.
 		kind: CrossProductSignatureKind,
 	},
+	/// Consent scoped to the authenticated calling network and product account.
+	#[codec(index = 6)]
+	Calling {
+		/// Configured network genesis.
+		network: [u8; 32],
+		/// Authority-derived product account.
+		account: [u8; 32],
+	},
 }
 
 /// The products a request names besides the one the status belongs to: the
@@ -1524,7 +1541,7 @@ impl NamesProducts for PermissionAuthorizationRequest {
 			Self::AccountAccess { target_product_id } |
 			Self::CrossProductSignature { target_product_id, .. } => vec![target_product_id],
 			Self::Remote(request) => request.products(),
-			Self::Device(_) | Self::IdentityDisclosure => vec![],
+			Self::Device(_) | Self::IdentityDisclosure | Self::Calling { .. } => vec![],
 		}
 	}
 }
@@ -1599,6 +1616,12 @@ pub trait CoreAdmin: Send + Sync {
 		&self,
 		request: PermissionAuthorizationRequest,
 		status: PermissionAuthorizationStatus,
+	) -> Result<(), GenericError>;
+
+	/// Refresh stored policy without prompting and fence revoked Media.
+	async fn refresh_permission_authorization(
+		&self,
+		request: PermissionAuthorizationRequest,
 	) -> Result<(), GenericError>;
 
 	/// Read the active session's X25519 chat identity private key, for hosts
@@ -1881,11 +1904,22 @@ pub enum StoredPermissionRequest {
 		/// Kind of signature approved.
 		kind: CrossProductSignatureKind,
 	},
+	/// Consent scoped to the authenticated calling network and product account.
+	#[codec(index = 6)]
+	Calling {
+		/// Configured network genesis.
+		network: [u8; 32],
+		/// Authority-derived product account.
+		account: [u8; 32],
+	},
 }
 
 impl From<PermissionAuthorizationRequest> for StoredPermissionRequest {
 	fn from(request: PermissionAuthorizationRequest) -> Self {
 		match request {
+			PermissionAuthorizationRequest::Calling { network, account } => {
+				Self::Calling { network, account }
+			},
 			PermissionAuthorizationRequest::Device(permission) => Self::Device(permission),
 			PermissionAuthorizationRequest::Remote(request) => Self::Remote(request),
 			PermissionAuthorizationRequest::IdentityDisclosure => Self::IdentityDisclosure,
@@ -1904,15 +1938,19 @@ impl From<PermissionAuthorizationRequest> for StoredPermissionRequest {
 /// `kind` is the Rust variant name and is part of the host embedding contract.
 /// `owner` distinguishes full product identities from shared manifest labels.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct CoreStorageKeyDescription {
 	/// Stable storage-key variant name.
-	pub kind: &'static str,
+	pub kind: String,
 	/// Product or manifest label that owns this slot.
 	pub owner: Option<CoreStorageKeyOwner>,
+	/// Exact authorization scope, when the slot controls Media.
+	pub permission_request: Option<PermissionAuthorizationRequest>,
 }
 
 /// The identity used to scope a persisted slot.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum CoreStorageKeyOwner {
 	/// An exact product executable.
 	Product(ProductId),
@@ -1942,6 +1980,17 @@ pub fn describe_core_storage_key(
 	if !input.is_empty() {
 		return Err(CoreStorageKeyDescriptionError::TrailingBytes);
 	}
+	let permission_request = match &key {
+		CoreStorageKey::PermissionAuthorization {
+			request: StoredPermissionRequest::Calling { network, account },
+			..
+		} => Some(PermissionAuthorizationRequest::Calling { network: *network, account: *account }),
+		CoreStorageKey::PermissionAuthorization {
+			request: StoredPermissionRequest::Device(permission),
+			..
+		} => Some(PermissionAuthorizationRequest::Device(*permission)),
+		_ => None,
+	};
 	let (kind, owner) = match key {
 		CoreStorageKey::AuthSession => ("AuthSession", None),
 		CoreStorageKey::PairingDeviceIdentity => ("PairingDeviceIdentity", None),
@@ -1981,10 +2030,22 @@ pub fn describe_core_storage_key(
 		CoreStorageKey::PendingSessionRotation => ("PendingSessionRotation", None),
 		CoreStorageKey::UndeliveredGrants => ("UndeliveredGrants", None),
 	};
-	Ok(CoreStorageKeyDescription { kind, owner })
+	Ok(CoreStorageKeyDescription { kind: kind.to_string(), owner, permission_request })
 }
 
 impl CoreStorageKey {
+	/// Calling consent for an exact authenticated product/account/network.
+	pub fn calling_authorization(
+		product_id: &ProductId,
+		network: [u8; 32],
+		account: [u8; 32],
+	) -> Self {
+		Self::permission_authorization(
+			product_id,
+			PermissionAuthorizationRequest::Calling { network, account },
+		)
+	}
+
 	/// Cache key for `product_id`'s root manifest.
 	///
 	/// Keyed by [`ProductId::bare_label`], which is what the lookup resolves on
@@ -2222,6 +2283,29 @@ pub trait CoreStorage: Send + Sync {
 
 	/// Clear a core-owned value by typed slot.
 	async fn clear_core_storage(&self, key: CoreStorageKey) -> Result<(), GenericError>;
+
+	/// Replace the slot's value with `replacement` if it is exactly `expected`,
+	/// and answer whether it did. `None` is a slot that holds nothing, which
+	/// is not an empty value.
+	///
+	/// One step for every core sharing the store: no write, clear or other
+	/// exchange of the slot happens until the value is persisted, even when the
+	/// returned future is dropped first. With `notify_on_success`, the host
+	/// then calls [`Self::core_storage_changed`], dropped future or not.
+	async fn compare_exchange_core_storage(
+		&self,
+		key: CoreStorageKey,
+		expected: Option<Vec<u8>>,
+		replacement: Vec<u8>,
+		notify_on_success: bool,
+	) -> Result<bool, GenericError>;
+
+	/// Report that the user's decision stored under `key` changed.
+	///
+	/// The host answers by having every core that shares the store, this one
+	/// too, read it again through `refresh_permission_authorization`. It queues
+	/// that and returns at once, without calling into a core.
+	fn core_storage_changed(&self, key: CoreStorageKey);
 }
 
 /// Decoded session fields a host shell needs to render account UI without
@@ -2681,6 +2765,22 @@ pub enum ConfirmationBlock {
 	Text(String),
 }
 
+/// Immutable calling-consent context resolved by the trusted core.
+///
+/// Approval applies only to this exact canonical product, authenticated network,
+/// and authority-derived account. It neither grants camera/microphone access nor
+/// carries over to another account or network.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct CallingReview {
+	/// Canonical product requesting calling authority.
+	pub product_id: ProductId,
+	/// Genesis hash of the authenticated network.
+	pub network: [u8; 32],
+	/// Product's authority-derived `Index(0)` sr25519 public key.
+	pub account: [u8; 32],
+}
+
 /// Review shown before a user-confirmed core action continues.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
@@ -2721,6 +2821,9 @@ pub enum UserConfirmationReview {
 	/// Content the core rendered.
 	#[codec(index = 14)]
 	Content(ContentReview),
+	/// Allow calling for the authenticated product, account and network.
+	#[codec(index = 15)]
+	Calling(CallingReview),
 }
 
 /// The products a review names to the user: the caller first when it has one,
@@ -2776,6 +2879,7 @@ impl NamesProducts for UserConfirmationReview {
 				vec![&mut review.calling_product_id, &mut review.request.account.dot_ns_identifier]
 			},
 			Self::ProductSubtree(review) => vec![&mut review.product_id],
+			Self::Calling(review) => vec![&mut review.product_id],
 			Self::Honour(review) => vec![&mut review.calling_product_id],
 			Self::NftPurseDrain(review) => match &mut review.owner {
 				NftPurseOwner::Product(owner) => vec![&mut review.calling_product_id, owner],
@@ -3675,6 +3779,7 @@ pub trait OptionalPlatform:
 	+ PocketPlatform
 	+ GamePlatform
 	+ ScannerPlatform
+	+ MediaPlatform
 {
 }
 
@@ -3685,5 +3790,6 @@ impl<T> OptionalPlatform for T where
 		+ PocketPlatform
 		+ GamePlatform
 		+ ScannerPlatform
+		+ MediaPlatform
 {
 }

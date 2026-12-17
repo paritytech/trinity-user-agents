@@ -507,6 +507,22 @@ impl CoreStorage for YieldingStorage {
 	) -> Result<(), GenericError> {
 		self.values.clear_core_storage(key).await
 	}
+
+	async fn compare_exchange_core_storage(
+		&self,
+		key: CoreStorageKey,
+		expected: Option<Vec<u8>>,
+		replacement: Vec<u8>,
+		notify_on_success: bool,
+	) -> Result<bool, GenericError> {
+		self.values
+			.compare_exchange_core_storage(key, expected, replacement, notify_on_success)
+			.await
+	}
+
+	fn core_storage_changed(&self, key: CoreStorageKey) {
+		self.values.core_storage_changed(key);
+	}
 }
 
 #[test]

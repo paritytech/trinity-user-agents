@@ -70,6 +70,7 @@ actor TrUAPIWorkerRuntime {
 
         engineMonitor?.stop()
         engineMonitor = nil
+        await executionModel.media.close()
 
         let moduleBridge = moduleBridge
         self.moduleBridge = nil
@@ -99,7 +100,10 @@ actor TrUAPIWorkerRuntime {
                     execution: executionModel.execution
                 )
             )
-            await jsEngine.onTermination(onEngineLost)
+            await jsEngine.onTermination { [media = executionModel.media] in
+                media.authorityLost()
+                onEngineLost()
+            }
             try checkNotDisposed()
             try await jsEngine.initialize(with: scripts)
             guard await jsEngine.getState() == .ready else { throw ScriptExecutorError.engineInitFailed }

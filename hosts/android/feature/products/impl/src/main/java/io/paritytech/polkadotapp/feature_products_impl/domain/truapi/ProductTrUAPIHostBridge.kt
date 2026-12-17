@@ -1,10 +1,13 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
+import android.content.Context
 import android.util.Log
+import android.webkit.WebView
 import androidx.core.net.toUri
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedFactory
 import dagger.assisted.AssistedInject
+import dagger.hilt.android.qualifiers.ApplicationContext
 import io.parity.truapi.ChatHostBridge
 import io.parity.truapi.CoreChainConnections
 import io.parity.truapi.GameHostBridge
@@ -20,6 +23,7 @@ import io.paritytech.polkadotapp.common.data.storage.preferences.encrypted.Encry
 import io.paritytech.polkadotapp.common.presentation.AppLifecycleObserver
 import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.common.utils.network.NetworkStateService
+import io.paritytech.polkadotapp.common.utils.permissions.hasPermission
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTldProvider
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsUtils
 import io.paritytech.polkadotapp.feature_products_api.domain.game.ProductGameReminder
@@ -27,19 +31,26 @@ import io.paritytech.polkadotapp.feature_products_api.model.toUri
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.HostApiInteractor
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.ProductTheme
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.ThemeVariant
+import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.mediaManifestPermission
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.navigation.NavigationPolicy
 import io.paritytech.polkadotapp.feature_products_impl.domain.notifications.NotificationId
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.DeviceCapabilityType
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.PermissionDecision
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.RemotePermissionRequest
 import io.paritytech.polkadotapp.feature_products_impl.presentation.spaHost.ExpandedCardCover
+import io.paritytech.polkadotapp.tools_media_connection_api.domain.nativeMedia.NativeMediaBackend
+import io.paritytech.polkadotapp.tools_media_connection_api.domain.nativeMedia.NativeMediaBackendFactory
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 import uniffi.truapi.CoreAttribute
+import uniffi.truapi.DevicePermissionStatus
 import uniffi.truapi.ExecutableKind
 import uniffi.truapi.ExpandedCardCoverOutcome
 import uniffi.truapi.ExtensionVersionMap
@@ -87,6 +98,8 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
     private val extensionVersions: TrUAPIExtensionVersions,
     private val lightClient: LightClient,
     private val coreEventLogger: CoreEventLogger,
+    @param:ApplicationContext private val context: Context,
+    private val mediaFactory: NativeMediaBackendFactory,
     @Assisted private val scope: CoroutineScope,
 ) {
     @AssistedFactory
@@ -113,6 +126,7 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
     )
 
     private var execution: TrUAPIProductExecution? = null
+    private var mediaBackend: NativeMediaBackend? = null
 
     init {
         // Tear the execution down with the owning scope: otherwise a closed
@@ -191,7 +205,18 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
             hostApiInteractor.lookupPreimage(key).getOrNull()
 
         override suspend fun confirmUserAction(review: UserConfirmationReview): Boolean =
-            confirmationLauncher.decide(review)
+            (review !is UserConfirmationReview.Calling || review.v1.productId == callingProductId) &&
+                try {
+                    confirmationLauncher.decide(review)
+                } catch (dismissed: CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    throw HostRejection.Rejected(dismissed.message.orEmpty())
+                }
+
+        override suspend fun devicePermissionStatus(request: HostDevicePermissionRequest): DevicePermissionStatus {
+            val permission = request.mediaManifestPermission() ?: return DevicePermissionStatus.NOT_APPLICABLE
+            return if (context.hasPermission(permission)) DevicePermissionStatus.GRANTED else DevicePermissionStatus.NOT_DETERMINED
+        }
 
         override suspend fun devicePermission(
             product: ProductExecutionConfig,
@@ -214,6 +239,8 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
             request: RemotePermission,
         ): TrUAPIPermissionDecision =
             when (request) {
+                // The core asks for calls through its own account-scoped review.
+                RemotePermission.Calling -> Result.success(PermissionDecision.Deny)
                 RemotePermission.BalanceAccess -> hostApiInteractor.requestBalanceAccessDecision(callingProductId)
                 is RemotePermission.NftPurseRead ->
                     hostApiInteractor.requestNftPurseReadDecision(callingProductId, request.owner.productId)
@@ -285,11 +312,16 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
         // and the callers launch this into scopes that have no handler for a throw.
         return runCatching {
             cachedChains.set(chains)
+            val media = mediaFactory.create(productId.value) {
+                confirmationLauncher.awaitDecision(TrUAPIConfirmation.Calling(productId))
+            }
+            mediaBackend = media
             val opened = runtime.openProductExecution(
                 bridge = buildBridge(productId, navigationPolicy, card),
                 configuration = ProductExecutionConfig(productId, kind),
                 chat = chat,
                 game = gameBridge(productId),
+                media = media,
             )
             execution = opened
             // Anything failing past this point leaves a live execution behind, and
@@ -331,6 +363,29 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
         execution?.notifyThemeChanged(theme)
     }
 
+    val hasLiveCall: Boolean get() = mediaBackend?.hasLiveCall == true
+
+    fun viewportChanged() {
+        mediaBackend?.viewportChanged()
+    }
+
+    /** Composites native media over [webView]; register through `addWebViewSetup` so a replacement WebView is attached too. */
+    fun attachMediaView(webView: WebView) {
+        mediaBackend?.attach(webView)
+    }
+
+    /** Ends the calls of a page that is gone. The page that replaces it can call again. */
+    fun endCalls() {
+        mediaBackend?.endRuntimes()
+    }
+
+    /** Settings use the same callbacks/storage and process runtime, without a second backend. */
+    fun openPermissionExecution(runtime: TrUAPIHostRuntime, productId: ProductId): TrUAPIProductExecution =
+        runtime.openProductExecution(
+            buildBridge(productId, NavigationPolicy.DeeplinkNavigation { error("Navigation unavailable in permission settings") }, card = null),
+            ProductExecutionConfig(productId, ExecutableKind.APP),
+        )
+
     /**
      * Tears down the execution and its chain connections; the shared runtime
      * stays up for other products. Idempotent. Detaches the provider before
@@ -338,6 +393,8 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
      * being disposed.
      */
     fun stop() {
+        mediaBackend?.close()
+        mediaBackend = null
         val opened = execution ?: return
         execution = null
         chainConnections.detach()
@@ -401,6 +458,7 @@ private fun RemotePermission.toRemoteAccessRequest(): RemotePermissionRequest = 
     RemotePermission.StatementSubmit -> RemotePermissionRequest.StatementSubmit
     RemotePermission.BalanceAccess -> error("balance access has its own prompt")
     is RemotePermission.NftPurseRead -> error("NFT purse reads have their own prompt")
+    RemotePermission.Calling -> error("Calling requires a scoped core review")
 }
 
 /** The owning product, or `null` for purses of the user's own account. */

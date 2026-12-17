@@ -201,10 +201,21 @@ private extension SPASimplifiedViewController {
         } else {
             rootView.setupDefaultLayout()
         }
+
+        reserveTopSpace()
+        registerForTraitChanges([MediaCallBarHeightTrait.self]) { (controller: SPASimplifiedViewController, _) in
+            controller.reserveTopSpace()
+        }
+    }
+
+    func reserveTopSpace() {
+        let isFullScreen = configuration.presentation == .fullScreen
+        additionalSafeAreaInsets.top = isFullScreen
+            ? traitCollection.statusStripInset
+            : traitCollection.mediaCallBarHeight
     }
 
     func setupFullScreenLayout() {
-        additionalSafeAreaInsets.top = ChainConnectionStatusBarView.preferredHeight
         addChild(chainStatusHost)
         chainStatusHost.view.backgroundColor = .clear
         rootView.setupFullScreenLayout(chainStatusView: chainStatusHost.view)

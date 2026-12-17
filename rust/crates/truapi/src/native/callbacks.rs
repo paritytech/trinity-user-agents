@@ -140,6 +140,24 @@ pub trait HostCallbacks: Send + Sync {
 	/// connection id, or `None` when unsupported.
 	fn chain_connect(&self, genesis_hash: Vec<u8>) -> Result<Option<u32>, HostRejection>;
 
+	/// Replace the slot's value with `replacement` if it is exactly `expected`,
+	/// and answer whether it did. See [`CoreStorage::compare_exchange_core_storage`]
+	/// for what the host must hold off, and for how long.
+	///
+	/// [`CoreStorage::compare_exchange_core_storage`]: crate::platform::CoreStorage::compare_exchange_core_storage
+	async fn compare_exchange_core_storage(
+		&self,
+		key: Vec<u8>,
+		expected: Option<Vec<u8>>,
+		replacement: Vec<u8>,
+		notify_on_success: bool,
+	) -> Result<bool, HostRejection>;
+
+	/// Report that the user's decision stored under `key` changed. Queue a
+	/// `refresh_permission_authorization` on every core sharing the store, the
+	/// reporting one too, and return at once without calling into a core.
+	fn core_storage_changed(&self, key: Vec<u8>);
+
 	/// Send one JSON-RPC request over a previously opened chain connection.
 	/// A rejection loses the request, so the core closes the connection.
 	fn chain_send(&self, connection_id: u32, request: String) -> Result<(), HostRejection>;

@@ -3,9 +3,14 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 import io.parity.truapi.HostCoreStorage
 import io.parity.truapi.HostStorage
 import io.paritytech.polkadotapp.common.data.storage.preferences.encrypted.EncryptedPreferences
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import timber.log.Timber
 import uniffi.truapi.HostLocalStorageReadException
 import uniffi.truapi.HostRejection
 import uniffi.truapi.ProductId
+import uniffi.truapi.nativeDescribeCoreStorageKey
 
 /**
  * Product-scoped storage for the Rust core, encrypted at rest.
@@ -47,22 +52,53 @@ class EncryptedHostStorage(
 class EncryptedHostCoreStorage(
     private val preferences: EncryptedPreferences,
 ) : HostCoreStorage {
-    override suspend fun read(key: ByteArray): ByteArray? = readValue(preferences, qualify(key))
+    override val storageIdentifier: String = "${preferences.storageIdentifier}/$CORE_NAMESPACE"
 
-    override suspend fun write(key: ByteArray, value: ByteArray) {
-        writeValue(preferences, qualify(key), value)
-            ?.let { throw HostRejection.Rejected("core storage: $it") }
+    override suspend fun read(key: ByteArray): ByteArray? = coreCall {
+        val field = qualify(key)
+        if (!preferences.hasKey(field)) return@coreCall null
+        readValue(preferences, field) ?: missIfRecoverable(key)
     }
 
-    override suspend fun clear(key: ByteArray) {
-        runCatching { preferences.removeKey(qualify(key)) }
-            .getOrElse { throw HostRejection.Rejected("failed to clear core storage key: ${it.message}") }
+    override suspend fun write(key: ByteArray, value: ByteArray) = coreCall {
+        preferences.putEncryptedStringCommitted(qualify(key), VALUE_TAG + value.toHex())
+        changes.update { it + 1 }
+    }
+
+    override suspend fun clear(key: ByteArray) = coreCall {
+        preferences.removeKeyCommitted(qualify(key))
+        changes.update { it + 1 }
+    }
+
+    // The core asks again or fetches again for these slots. For any other slot it would take a miss for a first run
+    // and replace a key, a session or a ledger that may only be unreadable right now.
+    private fun missIfRecoverable(key: ByteArray): ByteArray? {
+        val kind = nativeDescribeCoreStorageKey(key).kind
+        check(kind in RECOVERABLE_SLOTS) { "Core storage slot $kind does not decrypt" }
+        Timber.w("truapi.core_storage: %s does not decrypt, reading it as missing", kind)
+        return null
+    }
+
+    private inline fun <T> coreCall(block: () -> T): T = try {
+        block()
+    } catch (error: Exception) {
+        throw HostRejection.Rejected("Private host storage unavailable")
     }
 
     private fun qualify(key: ByteArray) = "$CORE_NAMESPACE/${key.toHex()}"
 
-    private companion object {
-        const val CORE_NAMESPACE = "truapi/core"
+    companion object {
+        private const val CORE_NAMESPACE = "truapi/core"
+        private val RECOVERABLE_SLOTS = setOf(
+            "PermissionAuthorization",
+            "ProductManifest",
+            "WorkerManifest",
+            "AppManifest",
+            "FundingSupport",
+            "ProductSubtree",
+        )
+        private val changes = MutableStateFlow(0L)
+        val storageChanges = changes.asStateFlow()
     }
 }
 
@@ -71,8 +107,8 @@ class EncryptedHostCoreStorage(
  * Shared preferences are excluded from backups, and the AndroidKeyStore key
  * wrapping them never leaves the device.
  *
- * Unlike core storage, a stored value that no longer decrypts is an error, not
- * a miss: the core must not mistake an unreadable secret for an unknown key.
+ * A stored value that no longer decrypts is an error, not a miss: the core must
+ * not mistake an unreadable secret for an unknown key.
  */
 class EncryptedHostValues(
     private val preferences: EncryptedPreferences,

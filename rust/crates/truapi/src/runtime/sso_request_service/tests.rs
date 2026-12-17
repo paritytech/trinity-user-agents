@@ -108,6 +108,21 @@ impl CoreStorage for CleanupStorage {
 		}
 		Ok(())
 	}
+
+	async fn compare_exchange_core_storage(
+		&self,
+		key: CoreStorageKey,
+		expected: Option<Vec<u8>>,
+		replacement: Vec<u8>,
+		_notify_on_success: bool,
+	) -> Result<bool, GenericError> {
+		if self.values.lock().unwrap().get(&key.encode()) != expected.as_ref() {
+			return Ok(false);
+		}
+		self.write_core_storage(key, replacement).await.map(|()| true)
+	}
+
+	fn core_storage_changed(&self, _key: CoreStorageKey) {}
 }
 
 /// The pause armed for `key`, taken so it applies to one call.

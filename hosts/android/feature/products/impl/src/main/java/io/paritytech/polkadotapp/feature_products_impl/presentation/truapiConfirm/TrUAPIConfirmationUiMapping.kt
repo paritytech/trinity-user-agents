@@ -5,8 +5,8 @@ import kotlinx.collections.immutable.toImmutableList
 import uniffi.truapi.HonourAction
 import uniffi.truapi.HonourDirection
 import uniffi.truapi.HonourNotice
-import uniffi.truapi.HonourVoteRemoval
 import uniffi.truapi.HonourSheet
+import uniffi.truapi.HonourVoteRemoval
 import kotlin.time.Instant
 import io.paritytech.polkadotapp.common.R as RCommon
 
@@ -51,6 +51,7 @@ fun TrUAPIConfirmation.Prompt.toUiState(): TrUAPIConfirmationUiState = when (thi
     is TrUAPIConfirmation.ProductSubtree -> build(
         RCommon.string.truapi_confirm_title_product_subtree,
     )
+    is TrUAPIConfirmation.Calling -> build(RCommon.string.truapi_confirm_title_calling)
 
     is TrUAPIConfirmation.NftPurseDrain -> build(
         RCommon.string.truapi_confirm_title_nft_purse_drain,

@@ -20,10 +20,12 @@ import io.paritytech.polkadotapp.design.components.topbar.PolkadotTopBar
 import io.paritytech.polkadotapp.design.components.topbar.TopBarTitleAlignment
 import io.paritytech.polkadotapp.design.components.topbar.rememberTopBarAction
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
+import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.NativeMediaPermissionStatus
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.DeviceCapabilityType
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.ProductPermission
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.ProductPermissionStatus
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productPermissions.ProductPermissionsViewModel
+import io.paritytech.polkadotapp.feature_products_impl.presentation.productPermissions.compose.components.NativeMediaPermissionItem
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productPermissions.compose.components.ProductPermissionItem
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productPermissions.models.ProductPermissionsUiModel
 import io.paritytech.polkadotapp.common.R as RCommon
@@ -35,7 +37,8 @@ fun ProductPermissionsScreen(viewModel: ProductPermissionsViewModel) {
     ProductPermissionsScreenInternal(
         state = state,
         onBack = viewModel::onBack,
-        onPermissionToggle = viewModel::onPermissionToggle
+        onPermissionToggle = viewModel::onPermissionToggle,
+        onMediaPermissionToggle = viewModel::onMediaPermissionToggle,
     )
 }
 
@@ -43,7 +46,8 @@ fun ProductPermissionsScreen(viewModel: ProductPermissionsViewModel) {
 private fun ProductPermissionsScreenInternal(
     state: LoadingState<ProductPermissionsUiModel>,
     onBack: () -> Unit,
-    onPermissionToggle: (ProductPermissionStatus) -> Unit
+    onPermissionToggle: (ProductPermissionStatus) -> Unit,
+    onMediaPermissionToggle: (NativeMediaPermissionStatus) -> Unit,
 ) {
     PolkadotSurface {
         Column(
@@ -67,6 +71,9 @@ private fun ProductPermissionsScreenInternal(
                                 onToggle = { onPermissionToggle(permissionStatus) }
                             )
                         }
+                        items(uiModel.mediaPermissions) { permission ->
+                            NativeMediaPermissionItem(permission) { onMediaPermissionToggle(permission) }
+                        }
                     }
                 }
                 .onLoading {
@@ -88,11 +95,13 @@ private fun ProductPermissionsScreenPreview() {
                         ProductPermissionStatus(ProductPermission.DeviceCapability(DeviceCapabilityType.Camera), granted = true),
                         ProductPermissionStatus(ProductPermission.DeviceCapability(DeviceCapabilityType.Location), granted = true),
                         ProductPermissionStatus(ProductPermission.RemotePermission.NetworkAccess("api.example.com"), granted = false)
-                    )
+                    ),
+                    mediaPermissions = emptyList(),
                 )
             ),
             onBack = {},
-            onPermissionToggle = { _ -> }
+            onPermissionToggle = { _ -> },
+            onMediaPermissionToggle = { _ -> },
         )
     }
 }
