@@ -246,10 +246,7 @@ extension ServiceCoordinator {
             remoteConfig: FirebaseFacade.shared,
             logger: logger
         )
-        let runtime: ProductWorkerRuntimeProvider = { [weak truapiRuntimeProvider] in
-            guard let truapiRuntimeProvider else { throw CancellationError() }
-            return try truapiRuntimeProvider.sharedRuntime()
-        }
+        let workerRuntimeProvider = ProductWorkerRuntimeProvider(host: truapiRuntimeProvider)
 
         RootDependencyLocator.setDependency(truapiRuntimeProvider as TrUAPIHostRuntimeProviding)
         RootDependencyLocator.setDependency(
@@ -263,7 +260,7 @@ extension ServiceCoordinator {
 
         let pocket = ProductPocketService.make(runtimeProvider: truapiRuntimeProvider)
         RootDependencyLocator.setDependency(pocket)
-        pocket.start(runtime: runtime, flowState: spaFlowState)
+        pocket.start(runtimeProvider: workerRuntimeProvider, flowState: spaFlowState)
 
         guard
             let signInHostCoordinator = createSignInHostCoordinator(
@@ -327,7 +324,7 @@ extension ServiceCoordinator {
         let chatExtensionsRegistry = createChatExtensionsRegistry(
             spaFlowState: spaFlowState,
             productFileProvider: productFileProvider,
-            runtime: runtime,
+            runtimeProvider: workerRuntimeProvider,
             contexts: contexts
         )
         registerProductUpdates(

@@ -11,7 +11,7 @@ import Products
 /// handler is decided by the collection and the product manifests alone, and by
 /// nothing else the session holds.
 final class PocketHandlers: PocketFaceStreamsResolving, @unchecked Sendable {
-    private let runtime: ProductWorkerRuntimeProvider
+    private let runtimeProvider: any ProductWorkerRuntimeProviding
     private let published: any PublishedPocketCardsResolving
     private let logger: LoggerProtocol
 
@@ -27,11 +27,11 @@ final class PocketHandlers: PocketFaceStreamsResolving, @unchecked Sendable {
     }
 
     init(
-        runtime: @escaping ProductWorkerRuntimeProvider,
+        runtimeProvider: any ProductWorkerRuntimeProviding,
         published: any PublishedPocketCardsResolving,
         logger: LoggerProtocol = Logger.shared
     ) {
-        self.runtime = runtime
+        self.runtimeProvider = runtimeProvider
         self.published = published
         self.logger = logger
     }
@@ -120,7 +120,8 @@ final class PocketHandlers: PocketFaceStreamsResolving, @unchecked Sendable {
             guard !Task.isCancelled else { return nil }
 
             do {
-                return try TrUAPIPocketHandler(productId: productId, runtime: runtime(), logger: logger)
+                let runtime = try runtimeProvider.sharedRuntime()
+                return try TrUAPIPocketHandler(productId: productId, runtime: runtime, logger: logger)
             } catch {
                 logger.error("[pocket] \(productId)'s cards have no worker to draw them: \(error)")
                 return nil

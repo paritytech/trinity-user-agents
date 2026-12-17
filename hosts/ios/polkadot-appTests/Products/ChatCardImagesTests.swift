@@ -54,13 +54,11 @@ struct ChatCardImagesTests {
 private func makeFactory(images: ProductImageSources) -> ProductBotFactory {
     ProductBotFactory(
         productFileProvider: NoChatProductFiles(),
-        runtime: { throw Unavailable() },
+        runtimeProvider: StubWorkerRuntime(),
         contexts: ProductWorkerContexts(presentationFallback: { nil }),
         productImages: images
     )
 }
-
-private struct Unavailable: Error {}
 
 private func gameProduct() -> ResolvedProduct {
     ResolvedProduct(

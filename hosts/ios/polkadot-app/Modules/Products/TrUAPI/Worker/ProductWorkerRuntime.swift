@@ -2,7 +2,22 @@ import Foundation
 import Products
 import TrUAPIHost
 
-typealias ProductWorkerRuntimeProvider = @Sendable () throws -> any ProductWorkerRuntime
+protocol ProductWorkerRuntimeProviding: Sendable {
+    func sharedRuntime() throws -> any ProductWorkerRuntime
+}
+
+struct ProductWorkerRuntimeProvider: ProductWorkerRuntimeProviding {
+    private weak var host: (any TrUAPIHostRuntimeProviding)?
+
+    init(host: any TrUAPIHostRuntimeProviding) {
+        self.host = host
+    }
+
+    func sharedRuntime() throws -> any ProductWorkerRuntime {
+        guard let host else { throw CancellationError() }
+        return try host.sharedRuntime()
+    }
+}
 
 protocol ProductWorkerRuntime: Sendable {
     func claimWorker(productId: ProductId) -> (any WorkerClaim)?

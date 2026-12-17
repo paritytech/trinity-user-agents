@@ -12,14 +12,14 @@ extension ServiceCoordinator {
     static func createChatExtensionsRegistry(
         spaFlowState: SPAFlowState,
         productFileProvider: any ChatProductFileProviding,
-        runtime: @escaping ProductWorkerRuntimeProvider,
+        runtimeProvider: any ProductWorkerRuntimeProviding,
         contexts: ProductWorkerContexts
     ) -> ChatExtensionsRegistering {
         let productRepositoryFactory = ProductRepositoryFactory()
 
         let botFactory = ProductBotFactory(
             productFileProvider: productFileProvider,
-            runtime: runtime,
+            runtimeProvider: runtimeProvider,
             contexts: contexts,
             productImages: spaFlowState.productImages
         )

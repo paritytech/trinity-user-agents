@@ -27,7 +27,7 @@ actor TrUAPIChatHandler: ChatRuntimeProtocol {
     }
 
     private let productId: ProductId
-    private let runtime: ProductWorkerRuntimeProvider
+    private let runtimeProvider: any ProductWorkerRuntimeProviding
     /// The product's own chat surface and routers, which outlive any one worker.
     private let context: ProductWorkerContext
     private let logger: LoggerProtocol
@@ -45,12 +45,12 @@ actor TrUAPIChatHandler: ChatRuntimeProtocol {
 
     init(
         productId: ProductId,
-        runtime: @escaping ProductWorkerRuntimeProvider,
+        runtimeProvider: any ProductWorkerRuntimeProviding,
         context: ProductWorkerContext,
         logger: LoggerProtocol = Logger.shared
     ) {
         self.productId = productId
-        self.runtime = runtime
+        self.runtimeProvider = runtimeProvider
         self.context = context
         self.logger = logger
     }
@@ -221,7 +221,7 @@ private extension TrUAPIChatHandler {
         // surface with no binding.
         context.chat.bind(messagingSupport, owner: self)
 
-        let host = try runtime()
+        let host = try runtimeProvider.sharedRuntime()
         guard let claim = host.claimWorker(productId: productId) else { throw ProductRuntimeError.Unsupported }
         workerClaim = claim
         startRoomsForwarding(host)
@@ -269,12 +269,13 @@ private extension TrUAPIChatHandler {
         try checkNotDisposed()
         if let workerClaim { return await workerClaim.waitForExecution() }
         // A cell can request a render before the Chat session takes its claim.
-        let states = try runtime().workerExecutionState(productId: productId)
+        let states = try runtimeProvider.sharedRuntime().workerExecutionState(productId: productId)
         return await states.first { $0.execution != nil }?.execution
     }
 
     func publishRendererAction(_ context: RenderContext, actionId: String, payload: String?) throws {
-        try runtime().publishWorkerRendererAction(productId: productId, action: HostRendererActionSubscribeItem(
+        let runtime = try runtimeProvider.sharedRuntime()
+        try runtime.publishWorkerRendererAction(productId: productId, action: HostRendererActionSubscribeItem(
             context: context,
             actionId: actionId,
             payload: payload.map { Data($0.utf8) } ?? Data()

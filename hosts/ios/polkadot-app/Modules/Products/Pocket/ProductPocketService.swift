@@ -111,9 +111,9 @@ final class ProductPocketService: @unchecked Sendable {
     }
 
     /// Follow the session's collection and draw its cards through the shared workers.
-    func start(runtime: @escaping ProductWorkerRuntimeProvider, flowState: SPAFlowState) {
+    func start(runtimeProvider: any ProductWorkerRuntimeProviding, flowState: SPAFlowState) {
         let handlers = PocketHandlers(
-            runtime: runtime,
+            runtimeProvider: runtimeProvider,
             published: PublishedPocketCards.makeDefault(products: flowState.productResolver),
             logger: logger
         )

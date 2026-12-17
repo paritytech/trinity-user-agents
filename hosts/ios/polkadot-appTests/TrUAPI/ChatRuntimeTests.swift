@@ -16,7 +16,7 @@ private func makeRustRuntime(
     workers: StubWorkerRuntime,
     context: ProductWorkerContext = ProductWorkerContext()
 ) -> TrUAPIChatHandler {
-    TrUAPIChatHandler(productId: chatProduct, runtime: { workers }, context: context)
+    TrUAPIChatHandler(productId: chatProduct, runtimeProvider: workers, context: context)
 }
 
 /// Runs `body` and disposes `runtime` however it ends. A started handler
