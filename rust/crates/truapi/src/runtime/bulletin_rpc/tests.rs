@@ -186,6 +186,7 @@ mod orchestration {
 	}
 
 	struct ScriptedState {
+		follows: Vec<String>,
 		transaction_outcomes: VecDeque<TransactionOutcome>,
 		validation_outcomes: VecDeque<ValidationOutcome>,
 		next_operation: usize,
@@ -221,6 +222,7 @@ mod orchestration {
 			let (sender, receiver) = mpsc::unbounded();
 			Self {
 				state: Arc::new(Mutex::new(ScriptedState {
+					follows: Vec::new(),
 					transaction_outcomes: outcomes.into_iter().collect(),
 					validation_outcomes: VecDeque::new(),
 					next_operation: 0,
@@ -384,6 +386,7 @@ mod orchestration {
 				request["method"] == "chainHead_v1_header" && request["params"][1] != BLOCK_HASH
 			});
 			let frames = scripted_frames(&request, &self.events, &mut state);
+			let frames = on_each_follow(&request, frames, &mut state.follows);
 			drop(state);
 			let Some(sender) = self.sender.lock().unwrap().clone() else { return };
 			let deliver = move || {
@@ -428,6 +431,22 @@ mod orchestration {
 		}
 	}
 
+	/// Gives each follow its own subscription id, and every follow the events
+	/// the script sends, since the core holds two follows on the connection.
+	fn on_each_follow(request: &str, frames: Vec<String>, follows: &mut Vec<String>) -> Vec<String> {
+		let scripted = format!(r#""{FOLLOW_ID}""#);
+		if request.contains(r#""chainHead_v1_follow""#) {
+			let follow = format!(r#""{FOLLOW_ID}-{}""#, follows.len());
+			follows.push(follow.clone());
+			return frames.iter().map(|frame| frame.replace(&scripted, &follow)).collect();
+		}
+		let copies = |frame: String| match frame.contains(&scripted) {
+			true => follows.iter().map(|follow| frame.replace(&scripted, follow)).collect(),
+			false => vec![frame],
+		};
+		frames.into_iter().flat_map(copies).collect()
+	}
+
 	fn scripted_frames(request: &str, events: &str, state: &mut ScriptedState) -> Vec<String> {
 		let request: JsonValue = serde_json::from_str(request).unwrap();
 		let id = request.get("id").cloned().unwrap_or(JsonValue::Null);
@@ -467,6 +486,14 @@ mod orchestration {
 				frames.push(follow_event(json!({
 					"event": "bestBlockChanged", "bestBlockHash": state.current_best_hash
 				})));
+				if let Some(finalized) = state.legacy_finalized_block {
+					frames.push(follow_event(json!({
+						"event": "finalized",
+						"finalizedBlockHashes":
+							(1..=finalized).map(scripted_block_hash).collect::<Vec<_>>(),
+						"prunedBlockHashes": []
+					})));
+				}
 				frames
 			},
 			"chainHead_v1_header" if state.stall_headers => Vec::new(),
@@ -734,7 +761,10 @@ mod orchestration {
 	}
 
 	fn rpc(provider: Arc<BulletinScriptedProvider>) -> BulletinRpc {
-		let chain = ChainRuntime::new(provider, Spawner::for_test());
+		rpc_over(ChainRuntime::new(provider, Spawner::for_test()))
+	}
+
+	fn rpc_over(chain: ChainRuntime) -> BulletinRpc {
 		let extrinsics = Arc::new(ExtrinsicService::over_chain(
 			chain.clone(),
 			Arc::new(crate::chain::V4OnlyHost),
@@ -854,8 +884,14 @@ mod orchestration {
 		);
 		let birth_hash: H256 = scripted_block_hash(2).parse().unwrap();
 		let value = b"finalized ahead of best";
+		let chain = ChainRuntime::new(provider.clone(), Spawner::for_test());
+		let finalized = || {
+			let heads = crate::chain::ChainHeads::finalized_block(&chain, H256([0x42; 32]));
+			futures::executor::block_on(heads).unwrap().hash
+		};
+		crate::test_support::wait_until(|| finalized() == birth_hash, "the hub reports block 2");
 
-		futures::executor::block_on(rpc(provider.clone()).submit_preimage(
+		futures::executor::block_on(rpc_over(chain.clone()).submit_preimage(
 			&CallContext::default(),
 			Instant::now() + Duration::from_secs(5),
 			&allowance_fixture(),

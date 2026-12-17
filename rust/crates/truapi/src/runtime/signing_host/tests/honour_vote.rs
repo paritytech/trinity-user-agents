@@ -156,20 +156,14 @@ fn reads_until_registration(metadata: &'static [u8]) -> Vec<(&'static str, Strin
 		let output = runtime_call_serving_metadata(metadata, method);
 		(method, hex_value(output.expect("the fixture does not serve the runtime call")))
 	};
-	let zero_hash = format!("0x{}", hex::encode([0u8; 32]));
-	let birth_header = serde_json::json!({
-		"parentHash": zero_hash,
-		"number": "0x1",
-		"stateRoot": zero_hash,
-		"extrinsicsRoot": zero_hash,
-		"digest": {"logs": []},
-	});
+	// Block 1, as the SCALE header the follow serves.
+	let birth_header = [&[0u8; 32][..], &[4], &[0; 65]].concat();
 	vec![
 		// The time the call is valid from.
 		("state_getStorage", hex_value(CHAIN_NOW_MILLIS.encode())),
 		// The extrinsic's birth block and its runtime.
-		("chain_getFinalizedHead", hex_value([1; 32])),
-		("chain_getHeader", birth_header.to_string()),
+		("chainHead_v1_follow", hex_value([1; 32])),
+		("chainHead_v1_header", hex_value(birth_header)),
 		runtime_call("Core_version"),
 		runtime_call("Metadata_metadata_versions"),
 		runtime_call("Metadata_metadata_at_version"),

@@ -43,12 +43,16 @@ while idle.
 
 ### Leases
 
-An operation runs as a closure the hub hands a lease. The lease pins the best block, the finalized block, or a hash the
-hub has reported, and never moves, so every read in the attempt sees one state. A lease on a hash waits within the
-deadline for the hub to report it, and fails if the hub has already unpinned it. Dropping the lease releases its block.
+An operation runs as a closure the hub hands a lease. The lease pins the best block or a hash the hub has reported, and
+never moves, so every read in the attempt sees one state. A lease on a hash waits within the deadline for the hub to
+report it, and fails if the hub has already unpinned it. Dropping the lease releases its block.
 
-Each operation has one 30 s deadline that counts its queue time and every attempt, and a lease past it fails only its
-operation. The deadline bounds how long a lease holds a block past finality, which keeps pins under the full node's 60 s
+A read waits at most 120 s for the follow's first block. The finalized block is known once the follow sends
+`initialized`, and the best block once it sends `bestBlockChanged`. A read of the finalized head or of a hash proceeds
+on the finalized block alone, and only a best lease or a read of the best head waits for the best block.
+
+Each operation has one 30 s deadline that starts after that wait and counts its queue time and every attempt, and a
+lease past it fails only its operation. The deadline bounds how long a lease holds a block past finality, which keeps pins under the full node's 60 s
 pin age and inside smoldot's 31 finalized or pruned pins per follow.
 
 The hub tracks every block the follow reports. It unpins all but the newest `initialized` hash at once, and any other
@@ -59,8 +63,7 @@ learns a hash from a transaction watch can still lease it.
 
 Storage, call and body operations share one limit per follow, below the 16 operations the spec guarantees. Each storage
 key counts against the limit, so the hub splits a read's keys into storage operations no larger than the limit, all on
-the same lease. Reads made for a product have a smaller cap inside the limit, so the host's own reads always find a
-slot. When a lease ends with operations running, the hub sends `chainHead_v1_stopOperation` for each.
+the same lease. When a lease ends with operations running, the hub sends `chainHead_v1_stopOperation` for each.
 
 `operationError` and `operationInaccessible` fail the lease. `limitReached` and `null` from `chainHead_v1_header` mean
 the follow is stale, `-32801` means the node no longer holds a block the hub pinned, and the hub handles all three as a
@@ -86,7 +89,7 @@ use crate::{
 
 /// A handle on the one shared chainHead follow of a core chain connection, cheap to clone.
 #[derive(Clone)]
-pub struct FollowHub { /* shared hub state, cap */ }
+pub struct FollowHub { /* shared hub state */ }
 
 impl ChainRuntime {
     /// The hub of the core connection to the chain with `genesis`, the only one live for that chain.
@@ -98,8 +101,6 @@ impl ChainRuntime {
 pub enum At {
     /// The newest best block the hub has reported.
     Best,
-    /// The newest finalized block the hub has reported.
-    Finalized,
     /// A block by hash, waited for within the deadline until the hub reports it.
     Hash(H256),
 }
@@ -112,11 +113,11 @@ impl FollowHub {
         F: FnMut(Lease) -> Fut + Send,
         Fut: Future<Output = Result<T, E>> + Send;
 
-    /// A handle on the same follow whose reads count against the product cap.
-    pub fn for_product(&self) -> FollowHub;
-
     /// The newest finalized and best heads, once the follow has reported them.
     pub async fn current(&self) -> Result<Heads, HubError>;
+
+    /// The newest finalized head, without waiting for the follow to name a best block.
+    pub async fn finalized(&self) -> Result<HashAndNumber, HubError>;
 
     /// Heads of one kind, starting with the current one and kept open across stops.
     pub fn heads(&self, kind: WatchedHead) -> BoxStream<'static, HashAndNumber>;
@@ -178,7 +179,7 @@ Every core legacy reader moves to the hub.
 | Reader | Through the hub |
 | --- | --- |
 | dotNS manifests, identities, public profiles | A lease wrapper implementing `DotnsTransport` and `RuntimeApiCaller`, used inside `run` |
-| Heads | `current` and `heads` |
+| Heads | `current`, `finalized` and `heads` |
 | Block header, body and events | `block`, `body` and `storage` on a lease |
 | Inclusion and allowance reads at a block | A lease at `At::Hash` |
 | Durable transaction search | `body` on a lease for each finalized block the hub reports, and `finalized_hash` for the canonicity check |
@@ -186,7 +187,7 @@ Every core legacy reader moves to the hub.
 | Runtime code hash for the metadata cache | A `hash` storage read of `:code` on the follow the call runs on |
 | Transaction validation | `TaggedTransactionQueue_validate_transaction` on a lease, with the leased hash |
 | Storage watches | `heads` and `storage` on a lease, with `WatchedStorage` returning metadata |
-| NFT purse scan and installation registry | A finalized lease per batch, so batches of one scan may read different blocks |
+| NFT purse scan and installation registry | A lease on the finalized hash per batch, so batches of one scan may read different blocks |
 | EVM dry run, allowance and Bulletin reads | `storage` and `call` on a lease |
 
 Readers already on the Subxt follow stay there: the current block, ring VRF and Bulletin submission.
@@ -199,8 +200,8 @@ and treats a retraction as a wait, not a rejection.
 ### Stops
 
 When the follow stops, the hub fails every lease's reads with `HubError::Stopped` and runs each operation's closure once
-more on a new follow, inside the same deadline. A `Best` or `Finalized` operation reruns on the new follow's block, and
-an `At::Hash` operation reruns only if the new follow reports that hash. The hub reopens after a backoff that grows
+more on a new follow, inside the same deadline. An `At::Best` operation reruns on the new follow's best block, and an
+`At::Hash` operation reruns only if the new follow reports that hash. The hub reopens after a backoff that grows
 while the follow keeps stopping. Best head subscribers wait for the new follow's first `bestBlockChanged`, and finalized
 head subscribers take its newest finalized block and may see a gap.
 

@@ -2178,16 +2178,22 @@ fn response_key(request: &serde_json::Value) -> Option<&str> {
 ///
 /// Exhausted method scripts panic so one read cannot reuse another's response.
 ///
+/// A hash scripted as the answer to `chainHead_v1_follow` is the finalized
+/// block: the follow opens and reports that block as finalized and best.
+///
 /// Waits indefinitely for the next request rather than giving up after a fixed
 /// number of polls, so work between requests cannot race the pump.
 fn method_keyed_responses(
 	sent: Arc<Mutex<Vec<String>>>,
 	answers: Vec<(&'static str, String)>,
 ) -> BoxStream<'static, String> {
-	Box::pin(stream::unfold(0usize, move |answered| {
+	Box::pin(stream::unfold((0usize, Vec::new()), move |(answered, mut follow_events)| {
 		let sent = sent.clone();
 		let answers = answers.clone();
 		async move {
+			if let Some(event) = follow_events.pop() {
+				return Some((event, (answered, follow_events)));
+			}
 			loop {
 				let request = sent.lock().expect("rpc list mutex poisoned").get(answered).cloned();
 				if let Some(request) = request {
@@ -2221,9 +2227,21 @@ fn method_keyed_responses(
 								scripted.len(),
 							)
 						});
+					if key == "chainHead_v1_follow" && result.starts_with(r#""0x"#) {
+						let initialized = format!(
+							r#"{{"jsonrpc":"2.0","method":"chainHead_v1_followEvent","params":{{"subscription":"follow","result":{{"event":"initialized","finalizedBlockHashes":[{result}],"finalizedBlockRuntime":null}}}}}}"#
+						);
+						let best = format!(
+							r#"{{"jsonrpc":"2.0","method":"chainHead_v1_followEvent","params":{{"subscription":"follow","result":{{"event":"bestBlockChanged","bestBlockHash":{result}}}}}}}"#
+						);
+						return Some((
+							format!(r#"{{"jsonrpc":"2.0","id":"{id}","result":"follow"}}"#),
+							(answered + 1, vec![best, initialized]),
+						));
+					}
 					return Some((
 						format!(r#"{{"jsonrpc":"2.0","id":"{id}","result":{result}}}"#),
-						answered + 1,
+						(answered + 1, Vec::new()),
 					));
 				}
 				futures_timer::Delay::new(Duration::from_millis(1)).await;
