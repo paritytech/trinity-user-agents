@@ -1,11 +1,12 @@
 import Foundation
 import Individuality
+import TrUAPIHost
 
-/// The stack's TLD as the network suffix that personhood proof contexts are built from.
+/// The network suffix that personhood proof contexts are built from, as the stack names it.
 struct StackNetworkSuffix: NetworkSuffixProviding {
-    let tld: String
+    let stack: Stack
 
     func networkSuffix() async throws -> Data {
-        Data(tld.utf8)
+        stack.networkSuffix()
     }
 }

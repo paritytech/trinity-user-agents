@@ -1,6 +1,7 @@
 import Foundation
 import IssueMonitoring
 import Keystore_iOS
+import TrUAPIHost
 
 /// Removes the TLD that older builds read from the contracts chain and saved.
 ///
@@ -12,7 +13,7 @@ enum SavedDotNsTldCleanup {
     static let key = "dotNsTld"
 
     static func run(
-        stackTld: String = TrUAPIBundledStack.tld,
+        stack: Stack = TrUAPIBundledStack.stack,
         settingsManager: SettingsManagerProtocol = SettingsManager.shared,
         issueReporter: IssueReporting = IssueReportingFacade.shared
     ) {
@@ -20,7 +21,7 @@ enum SavedDotNsTldCleanup {
             return
         }
 
-        if savedTld != stackTld {
+        if Data(savedTld.utf8) != stack.networkSuffix() {
             issueReporter.report(CriticalIssue(flow: "dotns-tld", kind: "saved-tld-differs"))
         }
 
