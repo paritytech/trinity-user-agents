@@ -723,9 +723,7 @@ an id the stack serves (`Stack::trusts`). The native export
 `privileged_products` lists them on a network, each with what a host uses it
 for: the chat every host places, the card every host pins in the Pocket and
 the Collectibles slot. `personhood_product_id` names the product a host
-derives the person keys and the identity account under.
-`privileged_product_id`, `privileged_product_label`, `pinned_pocket_cards` and
-`host_placed_chats` are deprecated and read the same list. These products bypass recorded permissions and permission
+derives the person keys and the identity account under. These products bypass recorded permissions and permission
 prompts. Device permissions still need the OS grant. The runtime grants
 account access, username disclosure, signing with their own product accounts and
 AutoSigning without approval. Legacy-account signing still asks the user, except
