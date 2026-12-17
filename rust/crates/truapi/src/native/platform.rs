@@ -10,8 +10,8 @@ use crate::{
 		AuthPresenter, ChainProvider, CoreStorage, CoreStorageKey, DevicePermissionStatus,
 		ExtrinsicVersionHost, Features, JsonRpcConnection, LocaleHost, Navigation, Notifications,
 		PermissionDecision, Permissions, PreimageHost, ProductContext, ProductId, ProductStorage,
-		ProductStorageKey, ProviderError, StackFetchAnswer, StackFetchRequest, StackHost,
-		StackStatus, ThemeHost, UserConfirmation, UserConfirmationReview,
+		ProductStorageKey, ProviderError, StackFetchAnswer, StackFetchRequest, StackFetcher,
+		StackHost, StackStatus, ThemeHost, UserConfirmation, UserConfirmationReview,
 	},
 };
 use futures::{
@@ -102,14 +102,16 @@ pub struct StackCallbackHost {
 }
 
 #[async_trait::async_trait]
-impl StackHost for StackCallbackHost {
+impl StackFetcher for StackCallbackHost {
 	async fn fetch_stack_descriptor(
 		&self,
 		request: StackFetchRequest,
 	) -> Result<StackFetchAnswer, v01::GenericError> {
 		Ok(self.stack.fetch_stack_descriptor(request).await?)
 	}
+}
 
+impl StackHost for StackCallbackHost {
 	fn stack_changed(&self, status: StackStatus) {
 		self.stack.stack_changed(status);
 	}

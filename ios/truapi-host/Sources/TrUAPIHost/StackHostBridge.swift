@@ -7,15 +7,33 @@ public protocol StackHostBridge: AnyObject, Sendable {
     func stackChanged(status: StackStatus)
 }
 
-/// Sends the core's descriptor requests with URLSession and hands back what the
-/// server answered. Passes each status to the host's ``StackHostBridge``.
+/// Sends the core's descriptor requests and passes each status to the host's
+/// ``StackHostBridge``.
 final class StackCallbackAdapter: NativeStackCallbacks, Sendable {
     private let bridge: StackHostBridge
-    private let session: URLSession
+    private let client: StackHTTPClient
 
-    /// Tests pass `protocolClasses` to answer the session's requests.
+    /// Tests pass `protocolClasses` to answer the client's requests.
     init(bridge: StackHostBridge, protocolClasses: [URLProtocol.Type] = []) {
         self.bridge = bridge
+        client = StackHTTPClient(protocolClasses: protocolClasses)
+    }
+
+    func fetchStackDescriptor(request: StackFetchRequest) async throws -> StackFetchAnswer {
+        try await client.fetch(request)
+    }
+
+    func stackChanged(status: StackStatus) {
+        bridge.stackChanged(status: status)
+    }
+}
+
+/// Sends the core's `StackFetchRequest`s with URLSession and hands back what
+/// the server answered.
+final class StackHTTPClient: Sendable {
+    private let session: URLSession
+
+    init(protocolClasses: [URLProtocol.Type] = []) {
         let configuration = URLSessionConfiguration.ephemeral
         // URLCache would answer a 304 with its own copy, and the core keeps the copy itself.
         configuration.urlCache = nil
@@ -30,21 +48,18 @@ final class StackCallbackAdapter: NativeStackCallbacks, Sendable {
         session.invalidateAndCancel()
     }
 
-    func fetchStackDescriptor(request: StackFetchRequest) async throws -> StackFetchAnswer {
+    /// Throws `HostRejection` when no answer could be read.
+    func fetch(_ request: StackFetchRequest) async throws -> StackFetchAnswer {
         do {
-            return try await fetch(request)
+            return try await send(request)
         } catch {
             throw HostRejection.Rejected(reason: hostRejectionReason(error))
         }
     }
-
-    func stackChanged(status: StackStatus) {
-        bridge.stackChanged(status: status)
-    }
 }
 
-private extension StackCallbackAdapter {
-    func fetch(_ request: StackFetchRequest) async throws -> StackFetchAnswer {
+private extension StackHTTPClient {
+    func send(_ request: StackFetchRequest) async throws -> StackFetchAnswer {
         guard let url = URL(string: request.url) else {
             throw StackFetchError.invalidURL(request.url)
         }

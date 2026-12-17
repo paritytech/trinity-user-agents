@@ -26,7 +26,7 @@ use crate::{
 	chain_runtime::encode_hex,
 	platform::{
 		BuildConfig, CoreStorage, CoreStorageRecords, Stack, StackFetchAnswer, StackFetchRequest,
-		StackHost, StackMismatch, StackRefresh, StackRefreshOutcome, StackStatus,
+		StackFetcher, StackHost, StackMismatch, StackRefresh, StackRefreshOutcome, StackStatus,
 	},
 	time::{RealTimer, SystemClock},
 };
@@ -248,7 +248,7 @@ struct JsStackHost {
 }
 
 #[async_trait::async_trait]
-impl StackHost for JsStackHost {
+impl StackFetcher for JsStackHost {
 	async fn fetch_stack_descriptor(
 		&self,
 		request: StackFetchRequest,
@@ -260,7 +260,9 @@ impl StackHost for JsStackHost {
 		});
 		Ok(answer.await?)
 	}
+}
 
+impl StackHost for JsStackHost {
 	fn stack_changed(&self, status: StackStatus) {
 		if let Some(changed) = &self.changed {
 			report_status(changed, &status);
