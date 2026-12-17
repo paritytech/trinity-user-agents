@@ -39,6 +39,16 @@ enum TrUAPIBundledStack {
         return opened.tld()
     }()
 
+    /// The chain id this build uses for `role`, such as `release-people` for `.people`. The app cannot run without
+    /// it, so a build whose stack does not load stops at the first read.
+    static func chainId(role: ChainIdentifier) -> String {
+        do {
+            return try load().chainId(role: role)
+        } catch {
+            preconditionFailure("The bundled Trinity stack did not load, so the app has no \(role) chain id: \(error)")
+        }
+    }
+
     /// The stack read from `bundle`, as the core takes it. A resource that cannot be read fails
     /// with its name only, since the open failure leaves the device and Foundation's errors
     /// carry the file's path.
