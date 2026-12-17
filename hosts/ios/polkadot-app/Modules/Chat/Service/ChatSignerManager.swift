@@ -20,14 +20,14 @@ protocol ChatRequestSignerManaging {
 
 final class ChatSignerManager {
     let entropyManager: RootEntropyManaging
-    let tldProvider: DotNsTldProviding
+    let tld: String
 
     init(
         entropyManager: RootEntropyManaging = RootEntropyManager.shared,
-        tldProvider: DotNsTldProviding = DotNsTldProviderFacade.shared
+        tld: String = TrUAPIBundledStack.tld
     ) {
         self.entropyManager = entropyManager
-        self.tldProvider = tldProvider
+        self.tld = tld
     }
 }
 
@@ -48,7 +48,7 @@ extension ChatSignerManager: ChatPeerStatementSignerManaging {
     }
 
     func statementSignerKeyId(with peerAccountId: AccountId) throws -> String {
-        try ChatKeyPaths.statement(tld: tldProvider.currentTldOrError(), peerAccountId: peerAccountId)
+        try ChatKeyPaths.statement(tld: tld, peerAccountId: peerAccountId)
     }
 }
 

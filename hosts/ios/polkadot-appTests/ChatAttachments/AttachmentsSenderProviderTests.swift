@@ -16,7 +16,7 @@ private extension AttachmentsSenderProviderTests {
     func makeProvider() -> AttachmentsSenderProvider {
         AttachmentsSenderProvider(
             entropyManager: entropyManager,
-            tldProvider: StubDotNsTldProvider(tld: "dot")
+            tld: "dot"
         )
     }
 

@@ -8,6 +8,7 @@ use crate::{
 			TransactionDependency,
 		},
 		oracle::{DurableRegistry, Unobservable},
+		policy::GiveUpReason,
 		testing::{
 			DeferredTxHarness, FakeChain, ScriptedPolicy, ServesTestDomains, engine_with,
 			extrinsic, insert, pending_presigned, test_engine, test_plan, test_submission,
@@ -233,6 +234,7 @@ fn a_deferred_transaction_waits_for_its_policy_and_broadcasts_nothing() {
 		tx_hash: None,
 		attempts: 0,
 		plan: Some(test_plan(vec![1])),
+		give_up_reason: GiveUpReason::default(),
 	};
 	assert_eq!(op_group(engine), ids.iter().map(waiting).collect::<Vec<_>>());
 	assert_eq!(harness.broadcast(), vec![]);
@@ -252,6 +254,7 @@ fn a_group_lists_the_attempts_a_policy_built() {
 		tx_hash: Some(harness.broadcast()[0].hash()),
 		attempts: 1,
 		plan: Some(test_plan(vec![1])),
+		give_up_reason: GiveUpReason::default(),
 	};
 	assert_eq!(op_group(harness.engine()), vec![built]);
 }
@@ -317,6 +320,7 @@ fn a_deferral_planned_in_the_write_records_one_waiting_row_per_params() {
 			tx_hash: None,
 			attempts: 0,
 			plan: Some(test_plan(vec![params])),
+			give_up_reason: GiveUpReason::default(),
 		})
 		.collect();
 	assert_eq!(op_group(engine), expected);

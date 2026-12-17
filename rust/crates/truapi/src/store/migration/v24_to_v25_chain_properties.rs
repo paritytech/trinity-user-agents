@@ -1,4 +1,4 @@
-//! Schema version 23: what the core reads from the stack's chains.
+//! Schema version 25: what the core reads from the stack's chains.
 
 use rusqlite_migration::M;
 

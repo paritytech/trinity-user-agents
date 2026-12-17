@@ -24,13 +24,9 @@ struct ProductSPAOpenServiceTests {
     private func makeService(navigator: ProductLinkNavigator) -> ProductSPAOpenService {
         ProductSPAOpenService(
             moduleNavigator: navigator,
-            hostProvider: ProductHostFactory(tldProvider: ProductLinkTldProvider())
+            hostProvider: ProductHostFactory(tld: "dot")
         )
     }
-}
-
-private struct ProductLinkTldProvider: DotNsTldProviding {
-    func currentTld() -> String? { "dot" }
 }
 
 @MainActor
