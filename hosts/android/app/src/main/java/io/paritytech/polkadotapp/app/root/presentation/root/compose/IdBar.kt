@@ -12,6 +12,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.unit.dp
 import io.paritytech.polkadotapp.common.presentation.statusBar.IdBarPlateBackground
@@ -22,6 +23,7 @@ import io.paritytech.polkadotapp.design.components.docklet.DockletGlassTheme
 import io.paritytech.polkadotapp.design.components.docklet.dockletBackdrop
 import io.paritytech.polkadotapp.design.components.docklet.rememberDockletBackdrop
 import io.paritytech.polkadotapp.design.components.idBar.IdBarMetrics
+import io.paritytech.polkadotapp.design.theme.PageUnderStatusBarEffect
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 
 private val ScrimBlurSigma = 2.dp
@@ -34,10 +36,16 @@ fun IdBar(
     bar: @Composable () -> Unit,
 ) {
     val backdrop = rememberDockletBackdrop(backdropSource)
+    val pageTone = rememberPageTone(backdropSource)
+    PageUnderStatusBarEffect(pageTone?.dark)
 
     Box {
         if (showsScrim) {
-            IdBarScrim(backdrop = backdrop, blurred = scroll.contentUnderBar)
+            IdBarScrim(
+                colour = pageTone?.colour ?: PolkadotTheme.colors.bg.surface.main,
+                backdrop = backdrop,
+                blurred = scroll.contentUnderBar,
+            )
         }
 
         DockletGlassTheme {
@@ -51,8 +59,7 @@ fun IdBar(
 }
 
 @Composable
-private fun IdBarScrim(backdrop: DockletBackdrop?, blurred: Boolean) {
-    val colour = PolkadotTheme.colors.bg.surface.main
+private fun IdBarScrim(colour: Color, backdrop: DockletBackdrop?, blurred: Boolean) {
     val brush = remember(colour) {
         Brush.verticalGradient(
             0f to colour.copy(alpha = IdBarMetrics.scrimAlphaAt(0.dp)),
