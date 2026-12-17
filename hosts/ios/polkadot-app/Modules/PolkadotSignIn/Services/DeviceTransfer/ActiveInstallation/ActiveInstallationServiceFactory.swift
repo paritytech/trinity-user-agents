@@ -54,7 +54,7 @@ extension ActiveInstallationServiceFactory: ActiveInstallationServiceMaking {
 
 private extension ActiveInstallationServiceFactory {
     func makeLightPersonWaiter(chainId: ChainId, registry: ChainRegistryProtocol) throws -> PersonStatusWaiter {
-        let tld = try DotNsTldProviderFacade.shared.currentTldOrError()
+        let vrfRepository: BandersnatchManagerRepositoryProtocol = .shared
         let subscriber = try ChainMembershipSubscriber(
             connection: registry.getRpcConnectionOrError(for: chainId),
             runtimeCodingService: registry.getRuntimeCodingServiceOrError(for: chainId)
@@ -63,7 +63,7 @@ private extension ActiveInstallationServiceFactory {
         return try PersonStatusWaiter(
             waiter: MembershipStatusWaiter(subscriber: subscriber),
             input: MembershipStatusInput(
-                memberKey: BandersnatchKeyManager.litePerson(for: tld).getMemberKey(),
+                memberKey: vrfRepository.litePerson().getMemberKey(),
                 collection: PeopleLitePallet.membersIdentifier
             )
         )

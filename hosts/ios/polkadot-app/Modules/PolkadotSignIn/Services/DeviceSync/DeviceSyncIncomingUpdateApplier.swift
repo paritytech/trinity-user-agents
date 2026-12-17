@@ -192,7 +192,7 @@ private extension DeviceSyncIncomingUpdateApplier {
 
                 var contact = try Chat.Contact(
                     remoteContact: remoteContact,
-                    ownKeyId: .main(tldProvider: tldProvider)
+                    ownKeyId: .main()
                 )
                 contact.acceptedAt = Date.fromChatTimestamp(updateTimePoint)
 

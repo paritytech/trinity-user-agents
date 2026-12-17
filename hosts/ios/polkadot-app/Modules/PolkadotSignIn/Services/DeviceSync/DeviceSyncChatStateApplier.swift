@@ -231,7 +231,7 @@ private extension DeviceSyncChatStateApplier {
             ),
             remoteContact: remoteContact,
             pushId: nil,
-            ownKeyId: .main(tldProvider: tldProvider)
+            ownKeyId: .main()
         )
 
         try await databaseService.performWrite { context in

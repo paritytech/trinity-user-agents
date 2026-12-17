@@ -68,10 +68,16 @@ final class DeviceEncryptionKeyManager: DeviceEncryptionKeyManaging {
         try getOrCreatePrivateKey().publicKey.rawRepresentation
     }
 
-    /// Stored where ``keyToHandOver()`` reads it, so the next runtime built adopts it.
+    /// Without a runtime provider, which a new phone has until its dashboard is built, the key is stored
+    /// where ``keyToHandOver()`` reads it and the first runtime adopts it.
     func importPrivateKey(_ rawKey: Data) throws {
         let privateKey = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: rawKey)
-        try keychain.saveKey(privateKey.rawRepresentation, with: appKeyTag)
+
+        if let runtimeProvider = runtimeProvider() {
+            try runtimeProvider.sharedRuntime().replaceDeviceEncryptionKey(secret: privateKey.rawRepresentation)
+        } else {
+            try keychain.saveKey(privateKey.rawRepresentation, with: appKeyTag)
+        }
     }
 }
 
