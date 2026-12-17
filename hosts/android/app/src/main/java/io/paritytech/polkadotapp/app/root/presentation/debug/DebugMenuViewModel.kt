@@ -68,6 +68,10 @@ class DebugMenuViewModel @Inject constructor(
         router.openProductBotsManagement()
     }
 
+    override fun onDeviceGroupsClick() {
+        router.openDeviceGroups()
+    }
+
     override fun onPocketFacePreviewClick() {
         router.openPocketFacePreview()
     }

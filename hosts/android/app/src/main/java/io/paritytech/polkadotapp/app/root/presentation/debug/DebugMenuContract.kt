@@ -15,6 +15,8 @@ interface DebugMenuContract {
 
     fun onProductBotsClick()
 
+    fun onDeviceGroupsClick()
+
     fun onPocketFacePreviewClick()
 
     fun onOpenSpaBrowserClick()

@@ -71,6 +71,11 @@
         android:label="ProductBotManagementFragment" />
 
     <fragment
+        android:id="@+id/deviceGroupsFragment"
+        android:name="io.paritytech.polkadotapp.app.root.presentation.debug.deviceGroups.DeviceGroupsFragment"
+        android:label="DeviceGroupsFragment" />
+
+    <fragment
         android:id="@+id/pocketFacePreviewFragment"
         android:name="io.paritytech.polkadotapp.feature_products_impl.presentation.pocketFacePreview.PocketFacePreviewFragment"
         android:label="PocketFacePreviewFragment" />
@@ -225,6 +230,11 @@
     <action
         android:id="@+id/action_global_to_product_bots_management"
         app:destination="@id/productBotManagementFragment"
+        app:launchSingleTop="true" />
+
+    <action
+        android:id="@+id/action_global_to_device_groups"
+        app:destination="@id/deviceGroupsFragment"
         app:launchSingleTop="true" />
 
     <action
