@@ -111,8 +111,9 @@ Both native hosts use Rust's `ExecutableKind` for executable selection and
 its label mapping for manifest discriminators.
 Product ID methods and their rule tests live in [product_id.rs](rust/crates/truapi/src/product_id.rs).
 Product links require an explicitly supplied network suffix; both direct names
-and `.li` links must match it. Share-host recognition and enumeration use one
-Rust suffix policy. Rust defines the `polkadotapp` deeplink and
+and `.li` links must match it. A host with a stack builds and reads share links
+on the stack's `web-gateway` through `Stack.productShareUrl` and
+`Stack.parseProductLink`. Rust defines the `polkadotapp` deeplink and
 `polkadot` content schemes shared by both native hosts. Both native hosts stop
 content loading on resolution errors or missing executables. Products without
 a manifest explicitly serve their app from the base name.

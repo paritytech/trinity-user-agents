@@ -30,7 +30,7 @@ class DeeplinkWebHostNormalizerTest {
     @Test
     fun `every network's share domains and the app scheme reach the app through its intent filters`() {
         val manifest = File("../app/src/main/AndroidManifest.xml").readText()
-        val hosts = CONFIGURED_STACKS.flatMap { it.productShareHosts() }.flatMap { listOf(it, "*.$it") }
+        val hosts = CONFIGURED_STACKS.mapNotNull { it.productShareHost() }.flatMap { listOf(it, "*.$it") }
         val schemes = Regex("""android:scheme="([^"]+)"""").findAll(manifest).map { it.groupValues[1] }.toSet()
 
         hosts.forEach { host -> assertTrue(host, manifest.contains("android:host=\"$host\"")) }
@@ -83,5 +83,6 @@ class DeeplinkWebHostNormalizerTest {
             sharedProductDeeplink("https", "https://paseo.li/app.dim2/play", PASEO),
         )
         assertNull(sharedProductDeeplink("https", "https://paseo.li/pair", PASEO))
+        assertNull(bareHostDeeplinkAction("https", "paseo.li", listOf("app.dim2.dot", "play"), PASEO))
     }
 }

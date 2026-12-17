@@ -129,5 +129,15 @@ fn is_private_v6(address: Ipv6Addr) -> bool {
 	address.is_loopback() || first & 0xfe00 == 0xfc00 || first & 0xffc0 == 0xfe80
 }
 
+/// One lowercase DNS label, so a TLD compares by its bytes and cannot pass as another (`.dot`,
+/// `DOT`).
+pub fn is_label(name: &str) -> bool {
+	let allowed = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';
+	(1..=63).contains(&name.len()) &&
+		name.bytes().all(allowed) &&
+		!name.starts_with('-') &&
+		!name.ends_with('-')
+}
+
 #[cfg(test)]
 mod tests;

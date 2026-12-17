@@ -20,7 +20,9 @@ const LOCALHOST_PRODUCT_LABEL: &str = "localhost";
 /// The start of a development product identifier that names a port.
 const LOCALHOST_PORT_PREFIX: &str = "localhost:";
 
-/// Public share hosts append this suffix to a complete dotNS identity.
+/// The suffix [`ProductId::from_share_host`] reads off a share host written
+/// as a complete dotNS identity plus `.li`. A stack's own share links follow its
+/// `web-gateway` instead.
 pub const PRODUCT_SHARE_SUFFIX: &str = ".li";
 
 /// A product identifier in normalized form: trimmed, lowercased, and either a

@@ -144,10 +144,10 @@ impl Stack {
 	/// The host this stack's products are shared on, its web gateway's, such
 	/// as `dot.li`. A share link puts a one-label name in front of it, so a
 	/// host claims it and every name under it, and a bare host link such as
-	/// `https://dot.li/pay` is the host's own. Empty when the stack names no
+	/// `https://dot.li/pay` is the host's own. `None` when the stack names no
 	/// gateway.
-	pub fn product_share_hosts(&self) -> Vec<String> {
-		dotns::product_share_hosts(self)
+	pub fn product_share_host(&self) -> Option<String> {
+		dotns::product_share_host(self)
 	}
 
 	/// The link that shares `product_id` on this stack's web gateway:

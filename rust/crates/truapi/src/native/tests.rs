@@ -4690,14 +4690,14 @@ fn a_host_reads_links_and_trust_from_the_bundled_stack() {
 	assert_eq!(
 		(
 			fork.network_suffix(),
-			fork.product_share_hosts(),
+			fork.product_share_host(),
 			fork.product_share_url(ProductId::for_test("browse.dot")),
 			fork.has_trusted_remote_permissions(ProductId::for_test("peopl.fork")),
 			fork.has_trusted_remote_permissions(ProductId::for_test("peopl.paseo")),
 		),
 		(
 			b"fork".to_vec(),
-			vec!["fork.li".to_owned()],
+			Some("fork.li".to_owned()),
 			Some("https://browse.fork.li/".to_owned()),
 			true,
 			false

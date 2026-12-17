@@ -13,7 +13,8 @@ private fun webDeeplinkHostOrNull(scheme: String?, host: String?): String? =
  * Rewrites a web App Link on the [stack]'s share domain to the app scheme: a product share link opens the product under
  * the id the stack serves it by (`browse.paseo.li/a` and `paseo.li/app.dim2/a` -> `polkadotapp://browse.paseo/a` and
  * `polkadotapp://app.dim2.paseo/a`), and any other link on the bare host carries the action in the path
- * (`paseo.li/pair` -> `polkadotapp://pair`). Null if not a web deeplink host the stack serves.
+ * (`paseo.li/pair` -> `polkadotapp://pair`). A first segment with a dot names a product, never an action, so a product
+ * link the stack refuses is not read as one. Null if not a web deeplink host the stack serves.
  */
 internal fun Uri.toAppSchemeDeeplinkOrNull(stack: Stack): Uri? {
     sharedProductDeeplink(scheme, toString(), stack)?.let { return Uri.parse(it) }
@@ -35,9 +36,9 @@ internal fun bareHostDeeplinkAction(
     stack: Stack,
 ): String? {
     val webHost = webDeeplinkHostOrNull(scheme, host) ?: return null
-    if (webHost !in stack.productShareHosts()) return null
+    if (webHost != stack.productShareHost()) return null
 
-    return pathSegments.firstOrNull()
+    return pathSegments.firstOrNull()?.takeIf { '.' !in it }
 }
 
 internal fun sharedProductDeeplink(scheme: String?, url: String, stack: Stack): String? {

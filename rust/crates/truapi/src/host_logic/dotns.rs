@@ -170,14 +170,10 @@ impl ProductLink {
 
 /// The host `stack`'s products are shared on: its web gateway's, such as
 /// `dot.li` for `https://dot.li/`. A share link puts a one-label name in
-/// front of it, so a host claims it and every name under it. Empty when the
+/// front of it, so a host claims it and every name under it. `None` when the
 /// stack names no gateway.
-pub fn product_share_hosts(stack: &Stack) -> Vec<String> {
-	stack
-		.web_gateway()
-		.map(|gateway| gateway.host().to_owned())
-		.into_iter()
-		.collect()
+pub fn product_share_host(stack: &Stack) -> Option<String> {
+	stack.web_gateway().map(|gateway| gateway.host().to_owned())
 }
 
 /// The link that shares `product_id` on `stack`'s web gateway, under the id

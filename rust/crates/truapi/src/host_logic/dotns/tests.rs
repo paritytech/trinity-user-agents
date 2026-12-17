@@ -96,14 +96,14 @@ fn product_links_reject_non_product_authorities() {
 /// Hosts claim the share host, so it is the gateway's own host, whatever the
 /// stack's TLD, and a stack with no gateway has none.
 #[test]
-fn share_hosts_are_the_gateway_host() {
+fn the_share_host_is_the_gateway_host() {
 	for (stack, expected) in [
-		(gateway_stack("paseo", "https://paseo.li/"), vec!["paseo.li"]),
-		(gateway_stack("testnet", "https://testnet.li/?network=previewnet"), vec!["testnet.li"]),
-		(gateway_stack("dot", "https://dev-dot.li/"), vec!["dev-dot.li"]),
-		(stack("paseo"), vec![]),
+		(gateway_stack("paseo", "https://paseo.li/"), Some("paseo.li")),
+		(gateway_stack("testnet", "https://testnet.li/?network=previewnet"), Some("testnet.li")),
+		(gateway_stack("dot", "https://dev-dot.li/"), Some("dev-dot.li")),
+		(stack("paseo"), None),
 	] {
-		assert_eq!(product_share_hosts(&stack), expected, "{:?}", stack.web_gateway());
+		assert_eq!(product_share_host(&stack).as_deref(), expected, "{:?}", stack.web_gateway());
 	}
 }
 
@@ -190,6 +190,9 @@ fn a_product_link_names_the_product_the_stack_serves() {
 		("game.dot/play?x=1", &fork, Some("game.fork")),
 		("https://game.dot.li/play?x=1", &dot, Some("game.dot")),
 		("https://dot.li/app.dim2/play?x=1", &dot, Some("app.dim2.dot")),
+		("https://dot.li/browse.dot/play?x=1", &dot, Some("browse.dot")),
+		("http://dot.li/app.dim2/play?x=1", &dot, Some("app.dim2.dot")),
+		("dot.li/app.dim2/play?x=1", &dot, Some("app.dim2.dot")),
 		("https://dot.li/pay?x=1", &dot, None),
 		("https://game.paseo.li/play?x=1", &dot, None),
 		("https://game.dev-dot.li/play?x=1", &devnet, Some("game.dot")),
