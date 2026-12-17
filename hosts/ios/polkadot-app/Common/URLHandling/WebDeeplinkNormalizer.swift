@@ -6,10 +6,12 @@ protocol WebDeeplinkNormalizing {
     func appSchemeDeeplink(from url: URL) -> URL?
 }
 
-/// Rewrites a bare share-host web link of the stack to the app scheme deeplink, taking
-/// the action from the first path segment (`https://dot.li/pay?x=1` -> `polkadotapp://pay?x=1`).
+/// Rewrites a link on the stack's bare share host to the app scheme deeplink, taking the action from the first path
+/// segment (`https://dot.li/pay?x=1` -> `polkadotapp://pay?x=1`). A product share link on that host
+/// (`https://dot.li/app.dim2`) is left to the product link handlers.
 struct WebDeeplinkNormalizer: WebDeeplinkNormalizing {
     private let appScheme: String
+    private let stack: Stack?
     private let shareHosts: Set<String>
     private let webSchemes: Set<String> = ["https", "http"]
 
@@ -18,6 +20,7 @@ struct WebDeeplinkNormalizer: WebDeeplinkNormalizing {
         stack: Stack? = TrUAPIBundledStack.opened
     ) {
         self.appScheme = appScheme
+        self.stack = stack
         shareHosts = Set(stack?.productShareHosts() ?? [])
     }
 
@@ -27,6 +30,7 @@ struct WebDeeplinkNormalizer: WebDeeplinkNormalizing {
             webSchemes.contains(scheme),
             let host = url.host()?.lowercased(),
             shareHosts.contains(host),
+            stack?.parseProductLink(input: url.absoluteString) == nil,
             var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         else {
             return nil

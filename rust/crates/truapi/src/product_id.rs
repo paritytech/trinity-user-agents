@@ -260,12 +260,6 @@ impl ProductId {
 		Some(identifier)
 	}
 
-	/// The public share host on this identity's network, excluding local development.
-	pub fn to_share_host(&self) -> Option<String> {
-		self.network_suffix()?;
-		Some(format!("{self}{PRODUCT_SHARE_SUFFIX}"))
-	}
-
 	/// Name an executable without changing its product's nested namespace.
 	pub fn executable(&self, kind: ExecutableKind) -> Result<Self, ProductIdError> {
 		format!("{}.{self}", <&str>::from(kind)).parse()

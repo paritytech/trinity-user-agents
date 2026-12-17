@@ -40,18 +40,18 @@ class DeeplinkWebHostNormalizerTest {
     @Test
     fun `bare app links take the first path segment as their action`() {
         listOf("http", "https").forEach { scheme ->
-            assertEquals("pay", bareHostDeeplinkAction(scheme, "dot.li", listOf("pay", "cheque"), PASEO))
+            assertEquals("pay", bareHostDeeplinkAction(scheme, "paseo.li", listOf("pay", "cheque"), PASEO))
         }
     }
 
     @Test
     fun `bare app links need an action path`() {
-        assertNull(bareHostDeeplinkAction("https", "dot.li", emptyList(), PASEO))
+        assertNull(bareHostDeeplinkAction("https", "paseo.li", emptyList(), PASEO))
     }
 
     @Test
     fun `only an app link apex host interprets its path as an action`() {
-        listOf("pair.dot.li", "example.com").forEach { host ->
+        listOf("pair.paseo.li", "example.com").forEach { host ->
             assertNull(bareHostDeeplinkAction("https", host, listOf("pair"), PASEO))
         }
     }
@@ -59,22 +59,29 @@ class DeeplinkWebHostNormalizerTest {
     @Test
     fun `bare app links require a web scheme and host`() {
         listOf("polkadotapp", "file", null).forEach { scheme ->
-            assertNull(bareHostDeeplinkAction(scheme, "dot.li", listOf("pair"), PASEO))
+            assertNull(bareHostDeeplinkAction(scheme, "paseo.li", listOf("pair"), PASEO))
         }
         assertNull(bareHostDeeplinkAction("https", null, listOf("pair"), PASEO))
     }
 
     @Test
-    fun `a stack reads its own and Polkadot's share domains and no other`() {
+    fun `a stack reads links only on its own gateway`() {
         assertEquals("pair", bareHostDeeplinkAction("https", "paseo.li", listOf("pair"), PASEO))
-        assertEquals("pair", bareHostDeeplinkAction("https", "dot.li", listOf("pair"), PASEO))
-        assertNull(bareHostDeeplinkAction("https", "testnet.li", listOf("pair"), PASEO))
-        assertEquals("browse.paseo", dotProductHost("https", "browse.paseo.li", PASEO))
-        assertNull(dotProductHost("https", "browse.testnet.li", PASEO))
+        assertNull(bareHostDeeplinkAction("https", "dot.li", listOf("pair"), PASEO))
+        assertEquals(
+            "${appDeeplinkScheme()}://browse.paseo/a?x=1",
+            sharedProductDeeplink("https", "https://browse.paseo.li/a?x=1", PASEO),
+        )
+        assertNull(sharedProductDeeplink("https", "https://browse.dot.li/a", PASEO))
+        assertNull(sharedProductDeeplink("https", "https://browse.testnet.li/a", PASEO))
     }
 
     @Test
-    fun `a product under Polkadot's share domain is the stack's own product`() {
-        assertEquals("browse.paseo", dotProductHost("https", "browse.dot.li", PASEO))
+    fun `a name of several labels in the gateway path is a product, not an action`() {
+        assertEquals(
+            "${appDeeplinkScheme()}://app.dim2.paseo/play",
+            sharedProductDeeplink("https", "https://paseo.li/app.dim2/play", PASEO),
+        )
+        assertNull(sharedProductDeeplink("https", "https://paseo.li/pair", PASEO))
     }
 }

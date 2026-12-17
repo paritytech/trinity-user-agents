@@ -18,7 +18,7 @@ mod wasm;
 pub use canonical::{canonical, content_hash};
 pub use descriptor::{
 	Asset, Block, Chain, Coinage, Descriptor, Fork, ForkSource, SERVICE_KINDS, Service, SpecFile,
-	VERSION,
+	VERSION, WebGateway, WebPage,
 };
 pub use envelope::{Document, Verified, open, public_key, sign};
 pub use error::Error;

@@ -14,7 +14,7 @@ struct WebDeeplinkNormalizerTests {
 
     @Test("Maps bare host first path segment to action")
     func mapsBareHostAction() throws {
-        let url = try #require(URL(string: "https://dot.li/pair?handshake=0xdeadbeef"))
+        let url = try #require(URL(string: "https://paseo.li/pair?handshake=0xdeadbeef"))
 
         let normalized = try #require(normalizer.appSchemeDeeplink(from: url))
 
@@ -24,19 +24,23 @@ struct WebDeeplinkNormalizerTests {
         #expect(normalized.query() == "handshake=0xdeadbeef")
     }
 
-    @Test("Maps bare paseo host first path segment to action")
-    func mapsBarePaseoHostAction() throws {
-        let url = try #require(URL(string: "https://paseo.li/pair"))
+    @Test("Ignores Polkadot's share host on another network")
+    func rejectsPolkadotHostOnAnotherNetwork() throws {
+        let url = try #require(URL(string: "https://dot.li/pair"))
 
-        let normalized = try #require(normalizer.appSchemeDeeplink(from: url))
+        #expect(normalizer.appSchemeDeeplink(from: url) == nil)
+    }
 
-        #expect(normalized.scheme == "polkadotapp")
-        #expect(normalized.host() == "pair")
+    @Test("Leaves a product share link in the gateway path to the product handlers")
+    func leavesProductShareLink() throws {
+        let url = try #require(URL(string: "https://paseo.li/app.dim2/play"))
+
+        #expect(normalizer.appSchemeDeeplink(from: url) == nil)
     }
 
     @Test("Keeps the rest of a nested action path")
     func keepsNestedActionPath() throws {
-        let url = try #require(URL(string: "https://dot.li/action/nested?id=1"))
+        let url = try #require(URL(string: "https://paseo.li/action/nested?id=1"))
 
         let normalized = try #require(normalizer.appSchemeDeeplink(from: url))
 
@@ -47,14 +51,14 @@ struct WebDeeplinkNormalizerTests {
 
     @Test("Maps bare host on http scheme too")
     func mapsHttpScheme() throws {
-        let url = try #require(URL(string: "http://dot.li/pair"))
+        let url = try #require(URL(string: "http://paseo.li/pair"))
 
         #expect(normalizer.appSchemeDeeplink(from: url)?.host() == "pair")
     }
 
     @Test("Returns nil without action path")
     func rejectsEmptyPath() throws {
-        let bare = try #require(URL(string: "https://dot.li"))
+        let bare = try #require(URL(string: "https://paseo.li"))
         let slash = try #require(URL(string: "https://paseo.li/"))
 
         #expect(normalizer.appSchemeDeeplink(from: bare) == nil)
@@ -63,7 +67,7 @@ struct WebDeeplinkNormalizerTests {
 
     @Test("Ignores subdomain hosts")
     func rejectsSubdomainHost() throws {
-        let url = try #require(URL(string: "https://pair.dot.li/x"))
+        let url = try #require(URL(string: "https://pair.paseo.li/x"))
 
         #expect(normalizer.appSchemeDeeplink(from: url) == nil)
     }
@@ -84,7 +88,7 @@ struct WebDeeplinkNormalizerTests {
 
     @Test("Rewrites nothing when the bundled stack could not be opened")
     func rewritesNothingWithoutAStack() throws {
-        let url = try #require(URL(string: "https://dot.li/pair"))
+        let url = try #require(URL(string: "https://paseo.li/pair"))
         let normalizer = WebDeeplinkNormalizer(appScheme: "polkadotapp", stack: nil)
 
         #expect(normalizer.appSchemeDeeplink(from: url) == nil)
