@@ -48,7 +48,8 @@ use crate::platform::{
 	is_valid_remote_domain_pattern, normalize_remote_domain, remote_domain_candidates,
 };
 use truapi::latest::{
-	GenericError, HostDevicePermissionRequest, RemotePermission, RemotePermissionRequest,
+	GenericError, HostDevicePermissionRequest, HostDevicePermissionResponse, RemotePermission,
+	RemotePermissionRequest,
 };
 
 /// Persisted answer for a single permission request. Keep `Authorized` at
@@ -229,18 +230,30 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		self
 	}
 
-	/// Whether the OS currently refuses this capability to the host
-	/// application, which is the only OS answer that overrides a stored
+	/// The answer a product gets while the OS refuses this capability to the
+	/// host application, which is the only OS answer that overrides a stored
 	/// decision.
 	///
-	/// False when the host serves no OS state, and also when the query fails: a
-	/// failed query is transient — a busy host, a dropped IPC — and reading it
-	/// as a refusal would let a flaky channel revoke a working capability.
-	async fn os_refuses(&self, permission: HostDevicePermissionRequest) -> bool {
-		let Some(status) = self.status else {
-			return false;
-		};
-		status.device_permission_status(permission).await == Ok(DevicePermissionStatus::Denied)
+	/// `None` when the OS does not refuse it, when the host serves no OS state,
+	/// and when the query fails. A failed query is transient, such as a busy
+	/// host or a dropped IPC, and reading it as a refusal would let a flaky
+	/// channel revoke a working capability.
+	async fn os_refusal(
+		&self,
+		permission: HostDevicePermissionRequest,
+	) -> Option<HostDevicePermissionResponse> {
+		match self.status?.device_permission_status(permission).await {
+			Ok(DevicePermissionStatus::Denied) => Some(HostDevicePermissionResponse::NotGranted),
+			Ok(DevicePermissionStatus::Restricted) => {
+				Some(HostDevicePermissionResponse::Restricted)
+			},
+			Ok(
+				DevicePermissionStatus::Granted |
+				DevicePermissionStatus::NotDetermined |
+				DevicePermissionStatus::NotApplicable,
+			) |
+			Err(_) => None,
+		}
 	}
 
 	/// Authorization status for a device permission, without prompting.
@@ -253,7 +266,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		&self,
 		permission: &HostDevicePermissionRequest,
 	) -> Result<PermissionAuthorizationStatus, GenericError> {
-		if self.os_refuses(*permission).await {
+		if self.os_refusal(*permission).await.is_some() {
 			return Ok(PermissionAuthorizationStatus::Denied);
 		}
 		if self.privileged_product {
@@ -528,7 +541,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 	pub async fn check_or_prompt_device(
 		&self,
 		permission: HostDevicePermissionRequest,
-	) -> Result<PermissionAuthorizationStatus, GenericError> {
+	) -> Result<HostDevicePermissionResponse, GenericError> {
 		self.device_authorization(permission, false).await
 	}
 
@@ -536,7 +549,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 	pub async fn authorize_device(
 		&self,
 		permission: HostDevicePermissionRequest,
-	) -> Result<PermissionAuthorizationStatus, GenericError> {
+	) -> Result<HostDevicePermissionResponse, GenericError> {
 		self.device_authorization(permission, true).await
 	}
 
@@ -544,26 +557,29 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		&self,
 		permission: HostDevicePermissionRequest,
 		consume: bool,
-	) -> Result<PermissionAuthorizationStatus, GenericError> {
+	) -> Result<HostDevicePermissionResponse, GenericError> {
 		let _guard = self.temporary_permissions.authorization.lock().await;
 		let key = CoreStorageKey::device_permission_authorization(self.product_id(), &permission);
-		if self.os_refuses(permission).await {
-			return Ok(PermissionAuthorizationStatus::Denied);
+		if let Some(refusal) = self.os_refusal(permission).await {
+			return Ok(refusal);
 		}
 		if self.privileged_product {
-			return Ok(PermissionAuthorizationStatus::Authorized);
+			return Ok(HostDevicePermissionResponse::Granted);
 		}
-		match self.cached_authorization(&key, consume).await? {
-			PermissionAuthorizationStatus::NotDetermined => {},
-			decided => return Ok(decided),
-		}
+		let mut decision = self.cached_authorization(&key, consume).await?;
 		// Only a genuine user authorization is persisted. A prompt-callback
 		// error is transient (dismissed UI, unavailable UI, IPC timeout), not
 		// a denial, so leave the authorization ask/default.
-		let Ok(authorization) = self.prompt.device_permission(self.product, permission).await else {
-			return Ok(PermissionAuthorizationStatus::NotDetermined);
-		};
-		self.record_decision(key, authorization, consume).await
+		if decision == PermissionAuthorizationStatus::NotDetermined &&
+			let Ok(authorization) = self.prompt.device_permission(self.product, permission).await
+		{
+			decision = self.record_decision(key, authorization, consume).await?;
+		}
+		Ok(match decision {
+			PermissionAuthorizationStatus::Authorized => HostDevicePermissionResponse::Granted,
+			PermissionAuthorizationStatus::Denied |
+			PermissionAuthorizationStatus::NotDetermined => HostDevicePermissionResponse::NotGranted,
+		})
 	}
 
 	/// Requests remote authorization without consuming a one-use grant.

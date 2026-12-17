@@ -7,9 +7,10 @@ extension OSPermissionStatus {
         switch mediaStatus {
         case .notDetermined:
             self = .notDetermined
-        case .denied,
-             .restricted:
+        case .denied:
             self = .denied
+        case .restricted:
+            self = .restricted
         case .authorized:
             self = .allowed
         @unknown default:

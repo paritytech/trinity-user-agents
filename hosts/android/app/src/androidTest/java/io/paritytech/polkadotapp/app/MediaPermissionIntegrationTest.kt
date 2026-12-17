@@ -123,7 +123,7 @@ class MediaPermissionIntegrationTest : BaseIntegrationTest() {
                         bridge.decisions.add(PermissionDecision.ALLOW_ONCE)
                         call(
                             "truapiTestSdk.getClientSync().permissions.requestDevicePermission('$name')" +
-                                ".match(value => value.granted, error => { throw error; })",
+                                ".match(value => value === 'Granted', error => { throw error; })",
                             "true",
                         )
                         call("capture('$name')", "captured")

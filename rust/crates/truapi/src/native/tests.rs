@@ -145,8 +145,9 @@ pub struct EventCallbacks {
 	pub paired_devices: Mutex<Vec<PairedSsoPeer>>,
 	/// Every `durable_work_changed` report, in order.
 	pub durable_work: Mutex<Vec<bool>>,
-	/// Capability this host reports as refused by the OS, if any.
-	pub os_refused: Option<v01::HostDevicePermissionRequest>,
+	/// Capability this host reports as refused by the OS, with the status it
+	/// answers, if any.
+	pub os_refused: Option<(v01::HostDevicePermissionRequest, DevicePermissionStatus)>,
 	/// Configurable prompt outcome for grant, denial, and callback failure tests.
 	pub remote_permission_result: Result<PermissionDecision, HostRejection>,
 	pub remote_permission_reply: Mutex<
@@ -163,9 +164,12 @@ pub struct EventCallbacks {
 }
 
 impl EventCallbacks {
-	/// Same as [`Self::new`], reporting `capability` as refused by the OS.
-	pub fn refusing(capability: v01::HostDevicePermissionRequest) -> Self {
-		Self { os_refused: Some(capability), ..Self::new() }
+	/// Same as [`Self::new`], answering `status` for the OS state of `capability`.
+	pub fn refusing(
+		capability: v01::HostDevicePermissionRequest,
+		status: DevicePermissionStatus,
+	) -> Self {
+		Self { os_refused: Some((capability, status)), ..Self::new() }
 	}
 
 	/// Record that the core handed `callback` a declaration for `room_id`.
@@ -311,10 +315,9 @@ impl HostCallbacks for EventCallbacks {
 		&self,
 		request: v01::HostDevicePermissionRequest,
 	) -> Result<DevicePermissionStatus, HostRejection> {
-		Ok(if self.os_refused == Some(request) {
-			DevicePermissionStatus::Denied
-		} else {
-			DevicePermissionStatus::NotApplicable
+		Ok(match self.os_refused {
+			Some((capability, status)) if capability == request => status,
+			_ => DevicePermissionStatus::NotApplicable,
 		})
 	}
 	async fn set_expanded_card_covered(
@@ -3859,7 +3862,10 @@ fn a_native_status_read_follows_the_os_gate() {
 	.expect("host runtime config should be valid");
 	let execution = host
 		.open_product_execution(
-			Arc::new(EventCallbacks::refusing(v01::HostDevicePermissionRequest::Camera)),
+			Arc::new(EventCallbacks::refusing(
+				v01::HostDevicePermissionRequest::Camera,
+				DevicePermissionStatus::Denied,
+			)),
 			None,
 			None,
 			native_execution_config("gated.dot", ExecutableKind::App),
@@ -3881,6 +3887,34 @@ fn a_native_status_read_follows_the_os_gate() {
 		(camera, microphone),
 		(PermissionAuthorizationStatus::Denied, PermissionAuthorizationStatus::NotDetermined,)
 	);
+}
+
+#[test]
+fn a_native_web_view_gate_stays_closed_under_a_system_block() {
+	let host = NativeTrUApiHostRuntime::with_runtime_config(
+		Arc::new(EventCallbacks::new()),
+		native_host_runtime_config(),
+	)
+	.expect("host runtime config should be valid");
+	let callbacks = Arc::new(EventCallbacks::refusing(
+		v01::HostDevicePermissionRequest::Camera,
+		DevicePermissionStatus::Restricted,
+	));
+	let execution = host
+		.open_product_execution(
+			callbacks.clone(),
+			None,
+			None,
+			native_execution_config("gated.dot", ExecutableKind::App),
+		)
+		.expect("execution should open");
+
+	let authorized = futures::executor::block_on(
+		execution.authorize_device_permission(v01::HostDevicePermissionRequest::Camera),
+	)
+	.expect("authorization should answer");
+
+	assert_eq!((authorized, callbacks.device_permission_calls.load(Ordering::SeqCst)), (false, 0));
 }
 
 /// A face a real product ships, kept here as well as in the iOS host so the

@@ -77,11 +77,11 @@ export function createPermissionAuthorization(
       if (!audio && !video) return false;
       if (video) {
         const result = await client.permissions.authorizeDevicePermission('Camera', { signal });
-        if (result.isErr() || result.value.granted !== true || signal.aborted) return false;
+        if (result.isErr() || result.value !== 'Granted' || signal.aborted) return false;
       }
       if (audio) {
         const result = await client.permissions.authorizeDevicePermission('Microphone', { signal });
-        if (result.isErr() || result.value.granted !== true) return false;
+        if (result.isErr() || result.value !== 'Granted') return false;
       }
       return true;
     }, decide) : false,

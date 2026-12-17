@@ -195,7 +195,7 @@ struct RustRuntimeBridgeTests {
 
     @Test func devicePermissionStatusReadsOSWithoutPrompting() async throws {
         for request in [HostDevicePermissionRequest.camera, .microphone, .notifications] {
-            for status in [OSPermissionStatus.allowed, .denied, .notDetermined] {
+            for status in [OSPermissionStatus.allowed, .denied, .restricted, .notDetermined] {
                 let osAsker = MockOSPermissionAsker()
                 osAsker.statusToReturn = status
                 let guard_ = MockPermissionGuard()
@@ -204,6 +204,7 @@ struct RustRuntimeBridgeTests {
                     switch status {
                     case .allowed: .granted
                     case .denied: .denied
+                    case .restricted: .restricted
                     case .notDetermined: .notDetermined
                     }
 

@@ -1329,7 +1329,7 @@ impl NativeProductExecution {
 				reason: "product execution is closed".to_string(),
 			});
 		}
-		Ok(response.into_latest().granted)
+		Ok(response.into_latest() == latest::HostDevicePermissionResponse::Granted)
 	}
 
 	/// Read a product-scoped permission authorization without prompting.

@@ -30,7 +30,7 @@ const transcript = () =>
 const permission =
   await truapi.permissions.requestDevicePermission("Notifications");
 assert(
-  permission.isOk() && permission.value.granted,
+  permission.isOk() && permission.value === "Granted",
   `Notifications was not granted: ${JSON.stringify(permission.isOk() ? permission.value : permission.error)}`,
 );
 

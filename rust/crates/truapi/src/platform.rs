@@ -3420,6 +3420,9 @@ pub enum DevicePermissionStatus {
 	/// This platform has no OS-level gate for the capability, so the
 	/// product-scoped decision alone governs it.
 	NotApplicable,
+	/// The OS blocks it, and the system settings of the host application cannot
+	/// restore it, as under parental controls.
+	Restricted,
 }
 
 /// Live OS permission state, read without prompting.
@@ -3428,8 +3431,8 @@ pub enum DevicePermissionStatus {
 /// grant behind it can be revoked in system settings, suspended by device
 /// policy, or reset by the platform — Android auto-resets runtime permissions
 /// for apps that go unused. Without this capability the core keeps answering
-/// from the stored grant alone and tells a product `granted` for a capability
-/// the OS has since taken away.
+/// from the stored grant alone and tells a product it holds a capability the OS
+/// has since taken away.
 ///
 /// This is deliberately separate from [`Permissions::device_permission`]: that
 /// call may show UI, so it cannot be used to re-check a decision the user has

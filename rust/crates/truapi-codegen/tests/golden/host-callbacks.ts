@@ -504,7 +504,8 @@ export type DevicePermissionStatus =
   | "Granted"
   | "Denied"
   | "NotDetermined"
-  | "NotApplicable";
+  | "NotApplicable"
+  | "Restricted";
 
 /**
  * What the host did with a request to cover or uncover the expanded card.
@@ -1611,7 +1612,13 @@ export const CrossProductSignatureKind: S.Codec<CrossProductSignatureKind> =
  */
 export const DevicePermissionStatus: S.Codec<DevicePermissionStatus> = S.lazy(
   (): S.Codec<DevicePermissionStatus> =>
-    S.Status("Granted", "Denied", "NotDetermined", "NotApplicable"),
+    S.Status(
+      "Granted",
+      "Denied",
+      "NotDetermined",
+      "NotApplicable",
+      "Restricted",
+    ),
 );
 
 /**
@@ -2865,8 +2872,8 @@ export interface PaymentPlatform {
  * grant behind it can be revoked in system settings, suspended by device
  * policy, or reset by the platform — Android auto-resets runtime permissions
  * for apps that go unused. Without this capability the core keeps answering
- * from the stored grant alone and tells a product `granted` for a capability
- * the OS has since taken away.
+ * from the stored grant alone and tells a product it holds a capability the OS
+ * has since taken away.
  *
  * This is deliberately separate from `Permissions::device_permission`: that
  * call may show UI, so it cannot be used to re-check a decision the user has

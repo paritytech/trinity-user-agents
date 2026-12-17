@@ -552,7 +552,7 @@ describe("changing an answer the core has already settled", () => {
 
         expect(host.getPermissionLog()).toHaveLength(2);
         expect(host.getPermissionLog().at(-1)?.approved).toBe(false);
-        expect(second._unsafeUnwrap().granted).toBe(false);
+        expect(second._unsafeUnwrap()).toBe("NotGranted");
       } finally {
         dispose();
       }

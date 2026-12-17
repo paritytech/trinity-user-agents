@@ -3,6 +3,7 @@ import Foundation
 public enum OSPermissionStatus: Equatable {
     case allowed
     case denied
+    case restricted
     case notDetermined
 
     public var isAllowed: Bool {
@@ -10,7 +11,7 @@ public enum OSPermissionStatus: Equatable {
     }
 
     public var isDenied: Bool {
-        self == .denied
+        self == .denied || self == .restricted
     }
 
     public var isNotDetermined: Bool {

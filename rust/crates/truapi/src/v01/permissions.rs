@@ -11,9 +11,9 @@ use super::NftPurseOwner;
 /// That decision is about this product. The OS grant behind it belongs to the
 /// host application and can move independently, so a host that can read OS
 /// state has the capability resolve only while both allow it: a stored grant
-/// whose OS grant was revoked answers `granted: false` without a prompt. An OS
-/// grant that is merely undetermined does not change the answer, because the OS
-/// resolves its own gate when the capability is used.
+/// whose OS grant was revoked is refused without a prompt. An OS grant that is
+/// merely undetermined does not change the answer, because the OS resolves its
+/// own gate when the capability is used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, Display)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 #[cfg_attr(test, derive(strum::VariantArray))]
