@@ -7,6 +7,7 @@ use truapi::latest::GenericError;
 
 use super::{
 	holding::{HeldItem, TrackedHolding},
+	import::ImportedItem,
 	imported_secrets::ImportedSecretStore,
 	keys::{
 		ImportedItemKey, ItemIndex, ItemKey, ItemKeyDeriver, ItemSecret, ItemSecrets, ItemSigner,
@@ -16,7 +17,8 @@ use super::{
 	operation::nft_domain,
 	purse::PurseId,
 	recovery::NftRecovery,
-	scarcity::{FixedMoveBudget, MoveBudget, TransferParams},
+	revoke_hint::RevokeDetectionHint,
+	scarcity::{FixedMoveBudget, InstanceRevision, MoveBudget, TransferParams},
 };
 use crate::{
 	durable::{
@@ -53,8 +55,13 @@ pub fn test_ledger(db: Db) -> NftLedger {
 /// What [`test_ledger`] runs on, for tests that replace one part. Transfers are
 /// registered with an engine that never builds them.
 pub fn test_ledger_deps(db: Db) -> NftLedgerDeps {
-	let entropy = Arc::new(FixedEntropy::new(TEST_ENTROPY));
 	let durable = unbuilt_transfers_engine(db.clone());
+	test_ledger_deps_with_engine(db, durable)
+}
+
+/// [`test_ledger_deps`] registering transfers with `durable`.
+pub fn test_ledger_deps_with_engine(db: Db, durable: Arc<DurableTxEngine>) -> NftLedgerDeps {
+	let entropy = Arc::new(FixedEntropy::new(TEST_ENTROPY));
 	NftLedgerDeps {
 		db,
 		installation: Arc::new(FixedInstallation(TEST_INSTALLATION)),
@@ -71,13 +78,15 @@ pub fn test_ledger_deps(db: Db) -> NftLedgerDeps {
 /// An engine over `db` that serves the NFT domain and the PGAS claims its
 /// paid moves wait for, whose transactions all stay waiting to be built.
 pub fn unbuilt_transfers_engine(db: Db) -> Arc<DurableTxEngine> {
+	nft_engine_with_policy(db, Arc::new(NeverBuilds))
+}
+
+/// An engine over `db` that serves the NFT domain with `policy`. It also
+/// serves the PGAS claims that paid moves wait for, and never builds them.
+pub fn nft_engine_with_policy(db: Db, policy: Arc<dyn SubmissionPolicy>) -> Arc<DurableTxEngine> {
 	let genesis = subxt::utils::H256::zero();
-	let registry = DurableRegistry::new().with_domain(
-		nft_domain(),
-		genesis,
-		Arc::new(Unobservable),
-		Arc::new(NeverBuilds),
-	);
+	let registry =
+		DurableRegistry::new().with_domain(nft_domain(), genesis, Arc::new(Unobservable), policy);
 	engine_on(db, with_pgas_claims(registry, genesis, Arc::new(NoSessionClaimBuilder)))
 }
 
@@ -169,6 +178,11 @@ pub fn imported_test_key(index: u32) -> ImportedItemKey {
 	ImportedItemKey::from_secret(secret).expect("a derived secret is valid")
 }
 
+/// `key` as a cheque item that carries no hint.
+pub fn unhinted_item(key: ImportedItemKey) -> ImportedItem {
+	ImportedItem { key, revoke_hint: None }
+}
+
 /// Records `key` at `index` of purse 0 under [`TEST_INSTALLATION`], as an
 /// allocation would, without deriving it.
 pub fn insert_item_row(db: &Db, key: ItemKey, index: u32) {
@@ -235,7 +249,13 @@ fn update_transfer(db: &Db, id: DurableTxId, statement: &'static str) {
 /// A holding of `instance` in collection 1, item 1, with every fee-less
 /// move left.
 pub fn unmoved_holding(instance: u64) -> TrackedHolding {
-	TrackedHolding { item: HeldItem { collection: 1, item: 1, instance }, moves: 0 }
+	TrackedHolding { item: HeldItem { collection: 1, item: 1, instance }, state_nonce: 0, moves: 0 }
+}
+
+/// The hint a cheque carries for a key holding the Scarcity `instance` at
+/// `state_nonce`.
+pub fn scarcity_revoke_hint(instance: u64, state_nonce: u64) -> RevokeDetectionHint {
+	RevokeDetectionHint::from(InstanceRevision { instance, state_nonce })
 }
 
 /// [`unmoved_holding`] of an NFT that used `moves` fee-less moves.

@@ -57,7 +57,13 @@ public actor ProductContentLoader {
     private let logger: SDKLoggerProtocol
     private let updatesSubject = AsyncPassthroughSubject<ExecutableRelease>()
 
-    private var refreshTasks: [ProductId: Task<[ExecutableRelease], Never>] = [:]
+    fileprivate struct RunningRefresh {
+        let id: UUID
+        let kinds: Set<ExecutableKind>
+        let task: Task<[ExecutableRelease], Never>
+    }
+
+    private var runningRefreshes: [ProductId: RunningRefresh] = [:]
 
     public init(
         fetcher: ProductUpdateFetching,
@@ -127,17 +133,24 @@ extension ProductContentLoader: ProductContentLoading {
     }
 
     @discardableResult
-    public func refresh(_ productId: ProductId) async -> [ExecutableRelease] {
-        if let running = refreshTasks[productId] {
-            return await running.value
+    public func refresh(_ productId: ProductId, including kinds: Set<ExecutableKind>) async -> [ExecutableRelease] {
+        // A refresh that needs more kinds runs after the one in flight, so two never commit at once.
+        while let running = runningRefreshes[productId] {
+            let updates = await finish(running, of: productId)
+
+            if kinds.isSubset(of: running.kinds) {
+                return updates
+            }
         }
 
-        let task = Task { await performRefresh(productId) }
-        refreshTasks[productId] = task
-        let updates = await task.value
-        refreshTasks[productId] = nil
+        let refresh = RunningRefresh(
+            id: UUID(),
+            kinds: kinds,
+            task: Task { await performRefresh(productId, including: kinds) }
+        )
+        runningRefreshes[productId] = refresh
 
-        return updates
+        return await finish(refresh, of: productId)
     }
 
     public func apply(_ release: ExecutableRelease) async {
@@ -183,6 +196,16 @@ private extension ProductContentLoader {
         return ProductContent(resolved: manifest.product, kind: kind, archive: archive)
     }
 
+    func finish(_ refresh: RunningRefresh, of productId: ProductId) async -> [ExecutableRelease] {
+        let updates = await refresh.task.value
+
+        if runningRefreshes[productId]?.id == refresh.id {
+            runningRefreshes[productId] = nil
+        }
+
+        return updates
+    }
+
     func scheduleRefresh(_ productId: ProductId) {
         Task { await self.refresh(productId) }
     }
@@ -206,14 +229,22 @@ private extension ProductContentLoader {
         }
     }
 
-    func performRefresh(_ productId: ProductId) async -> [ExecutableRelease] {
-        guard let applied = try? await cache.manifest(productId) else { return [] }
+    func performRefresh(_ productId: ProductId, including kinds: Set<ExecutableKind>) async -> [ExecutableRelease] {
+        let applied = try? await cache.manifest(productId)
 
-        let served = await servedContentIds(of: applied.product)
+        guard applied != nil || !kinds.isEmpty else { return [] }
+
+        var served: [ExecutableKind: ProductId] = [:]
+
+        if let applied {
+            served = await servedContentIds(of: applied.product)
+        }
+
+        let fetchedKinds = Array(kinds.union(served.keys))
 
         do {
             let latest = try await retrying(productId, policy: timing.refreshPolicy, trigger: .refresh) { [fetcher] in
-                try await Self.fetchLatest(productId, kinds: Array(served.keys), using: fetcher)
+                try await Self.fetchLatest(productId, kinds: fetchedKinds, using: fetcher)
             }
 
             return await commit(latest, served: Set(served.values))

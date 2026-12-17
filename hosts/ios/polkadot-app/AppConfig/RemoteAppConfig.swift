@@ -2,7 +2,8 @@ import Foundation
 
 // Built from individual Firebase RemoteConfig keys:
 //   chains_v2, coinage_privacy_config, payment_asset_config { symbol, iconSquareUrl, iconWideUrl },
-//   app_sharing_url, funding_config { providers }, materials_enabled
+//   app_sharing_url, funding_config { providers }, materials_enabled, app_update_minimum_build_ios,
+//   app_update_latest_build_ios, app_update_url_ios
 // Each field nil (or empty) if the corresponding key is missing or empty.
 struct RemoteAppConfig {
     /// Whether `chains_v2`, the app's chain list, is set.
@@ -19,6 +20,38 @@ struct RemoteAppConfig {
     var fundingProviders: [String] = []
     /// The `materials_enabled` remote switch. A missing key turns Materials off.
     var materialsEnabled = false
+    /// The builds the update prompt compares this app with, see docs/app-update-prompt.md.
+    var appUpdate = AppUpdateBuilds()
+}
+
+/// A value that is missing or not a whole number is no threshold, so a bad configuration never blocks the app.
+struct AppUpdateBuilds: Equatable {
+    var minimumBuild: UInt64 = 0
+    var latestBuild: UInt64 = 0
+    var updateUrl: URL?
+}
+
+extension AppUpdateBuilds {
+    init(minimumBuild: String, latestBuild: String, updateUrl: String) {
+        self.minimumBuild = Self.buildNumber(minimumBuild)
+        self.latestBuild = Self.buildNumber(latestBuild)
+        self.updateUrl = Self.webLink(updateUrl)
+    }
+
+    private static func buildNumber(_ text: String) -> UInt64 {
+        UInt64(text.trimmingCharacters(in: .whitespaces)) ?? 0
+    }
+
+    private static func webLink(_ text: String) -> URL? {
+        guard
+            let url = URL(string: text.trimmingCharacters(in: .whitespaces)),
+            ["https", "http"].contains(url.scheme),
+            url.host?.isEmpty == false
+        else {
+            return nil
+        }
+        return url
+    }
 }
 
 extension RemoteAppConfig {

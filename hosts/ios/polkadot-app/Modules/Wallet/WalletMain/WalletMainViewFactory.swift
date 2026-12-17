@@ -26,11 +26,8 @@ enum WalletMainViewFactory {
         )
 
         let interactor = WalletMainInteractor(
-            pocketPrewarmer: PocketPrewarmer(
-                products: context.flowState.productResolver,
-                dotNsResolver: context.flowState.dotNsResolver
-            ),
             pocket: .current,
+            stack: TrUAPIBundledStack.opened,
             hostProvider: context.flowState.hostProvider,
             remoteConfig: FirebaseFacade.shared
         )

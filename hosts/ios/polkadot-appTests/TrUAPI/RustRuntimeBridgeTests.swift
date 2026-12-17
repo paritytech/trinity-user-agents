@@ -57,14 +57,6 @@ private struct StubHostProvider: ProductHostProviding {
     func host(label _: String) -> ProductHost? {
         nil
     }
-
-    func resolveHost(label _: String) async throws -> ProductHost? {
-        nil
-    }
-
-    func resolveHost(rawString _: String) async throws -> ProductHost? {
-        nil
-    }
 }
 
 // MARK: - Bridge factory
@@ -128,7 +120,7 @@ struct RustRuntimeBridgeTests {
     @Test func navigateToHandsAPocketLinkToTheAppLinkPath() async throws {
         let router = MockNavigationRouter()
         let bridge = makeBridge(
-            hostProvider: ProductHostFactory(tldProvider: StubDotNsTldProvider(tld: "dot")),
+            hostProvider: ProductHostFactory(tld: "dot"),
             router: router
         )
         let link = "polkadotapp://pocket/add?product=game.dot&card=loyalty"

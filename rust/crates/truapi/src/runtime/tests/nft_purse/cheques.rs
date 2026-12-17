@@ -175,7 +175,7 @@ fn a_cheque_from_an_own_purse_needs_no_confirmation_and_spends_its_items() {
 	let mut sorted = items;
 	sorted.sort_by_key(|key| key.0);
 	let expected = v01::NftPurseCheque {
-		version: 0,
+		version: 1,
 		id: cheque.id,
 		recipient: v01::NftPurseChequeRecipient::Ephemeral(receive_key),
 		items: sorted,
