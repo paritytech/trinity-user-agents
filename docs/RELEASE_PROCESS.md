@@ -13,6 +13,17 @@ publish, and only when they bump the package version.
 
 ## How to release
 
+The `Release PR` workflow in `.github/workflows/release-pr.yml` opens and updates the release PR, the way the Changesets Version Packages PR works. On a push to `main` with changesets in `.changeset/`, it builds the `changeset-release/main` branch from `main` with step 1 below, and with step 2 when `@parity/truapi` changes version. It then opens or updates a PR titled `release: <package> <version>, ...` with every published package whose version changed, which takes the place of step 3. Releasing is reviewing and merging that PR, step 4 below.
+
+- The workflow rebuilds the branch only when the changesets on `main` change, the branch conflicts with `main`, or the PR title lists other npm packages than the branch publishes, so other pushes to `main` don't restart the PR's checks. Running the workflow from the Actions tab rebuilds it from current `main`.
+- A change to the release goes in a changeset on `main`, since a rebuild drops commits pushed to the branch.
+- It closes the PR when `main` doesn't have changesets left, or when they bump only private packages.
+- To publish `@parity/ios-host` or `@parity/android-host` too, add it to the PR title. A rebuild leaves it in the title.
+
+A pull request opened or pushed with `GITHUB_TOKEN` doesn't start a workflow, so the required checks would never report on it. The workflow therefore uses an installation token of a GitHub App, read from the `RELEASE_BOT_CLIENT_ID` and `RELEASE_BOT_PRIVATE_KEY` secrets of the `main` environment, which only `main` can use. The App needs Contents, Pull requests and Workflows write access on this repository; Workflows lets the force push move the branch onto a `main` whose workflow files changed.
+
+Steps 1 to 3 below are also how to cut a release by hand.
+
 ### 1. Bump the package version
 
 ```bash
@@ -104,11 +115,7 @@ prefix will silently skip the publish. If that does happen, open a
 follow-up `release:` PR with any trivial change (a CHANGELOG note tweak,
 say); the tag-already-exists guard makes re-runs safe.
 
-The merge queue checks the release against the queued merge result, so there
-is no required "rebase immediately before enqueueing" step. A changeset ahead
-of or grouped with the release can still reject the group. Rebuild the release
-from current `main` as described below, then enqueue it again; other PRs in a
-rejected group may also need to be requeued.
+The merge queue checks the release against the queued merge result, so there is no required "rebase immediately before enqueueing" step. A changeset ahead of or grouped with the release can still reject the group. Rebuild the release from current `main` by running the `Release PR` workflow from the Actions tab, or by hand as described below, then enqueue it again; other PRs in a rejected group may also need to be requeued.
 
 ### 5. Watch the publish
 
@@ -323,12 +330,7 @@ has to be one of ours rather than a personal one.
   It runs in the merge queue as well as on the pull request, so it sees the
   merge result rather than the branch, and a release
   branch that went stale while it waited fails before the bump reaches `main`.
-- Rebuild a stale release branch by resetting it to `main` and running
-  `npm run version-packages` and `scripts/cut-version.sh` again. Rebasing and
-  rerunning does not work: `version-packages` consumes the changeset files it
-  reads and bumps from whatever version the manifests currently hold, so a
-  second run on top of the first compounds the bump and writes a changelog entry
-  for a version nobody publishes.
+- Rebuild a stale release branch by running the `Release PR` workflow, or by resetting it to `main` and running `npm run version-packages` and `scripts/cut-version.sh` again. Rebasing and rerunning does not work: `version-packages` consumes the changeset files it reads and bumps from whatever version the manifests currently hold, so a second run on top of the first compounds the bump and writes a changelog entry for a version nobody publishes.
 - `Registry drift` compares every published manifest version against npm on a
   daily schedule, excluding documented exceptions for specific versions, and
   opens an issue when the registry does not serve one. Manual runs also check
