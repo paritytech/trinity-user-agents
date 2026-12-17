@@ -11,6 +11,7 @@ import TrUAPIHost
 enum TrUAPIBundledStack {
     enum Error: Swift.Error, Equatable {
         case missingResource(name: String)
+        case notOpened
     }
 
     /// The stack this build runs, opened on first use, which may come before the
@@ -41,5 +42,14 @@ private extension TrUAPIBundledStack {
             throw Error.missingResource(name: "\(resource).json")
         }
         return try Data(contentsOf: url)
+    }
+}
+
+extension Stack? {
+    /// The stack, or `TrUAPIBundledStack.Error.notOpened` when there is none.
+    func orNotOpened() throws -> Stack {
+        guard let self else { throw TrUAPIBundledStack.Error.notOpened }
+
+        return self
     }
 }
