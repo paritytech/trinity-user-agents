@@ -34,8 +34,8 @@ use subxt::{
 	extrinsics::ExtrinsicEvents,
 	metadata::ArcMetadata,
 	tx::{
-		SubmittableTransaction, TransactionInBlock, TransactionInvalid, TransactionStatus,
-		TransactionUnknown, ValidationResult,
+		SubmittableTransaction, TransactionInBlock, TransactionInvalid, TransactionProgress,
+		TransactionStatus, TransactionUnknown, ValidationResult,
 	},
 	utils::H256,
 };
@@ -378,7 +378,17 @@ impl BulletinRpc {
 		self.enter_phase(SubmissionPhase::Watch);
 		let mut broadcasts: usize = 1;
 		loop {
-			let (error, phase) = match watch_until_included(&signed).await {
+			// A failed send holds no nonce, and leaves an earlier broadcast its own.
+			let watched = async {
+				let progress = signed.submit_and_watch().await?;
+				self.chain.nonces.lock().unwrap().set_submitted(signed.hash(), true);
+				watch_until_included(progress).await
+			}
+			.await;
+			if watched.as_ref().is_err_and(BulletinSubmitError::is_node_rejection) {
+				self.chain.nonces.lock().unwrap().set_submitted(signed.hash(), false);
+			}
+			let (error, phase) = match watched {
 				Ok(in_block) => {
 					self.enter_phase(SubmissionPhase::Events);
 					match require_dispatch_success(&in_block).await {
@@ -600,12 +610,10 @@ async fn next_best_block(
 	}
 }
 
-/// Submit the signed transaction and watch its progress until it lands in a
-/// best or finalized block.
+/// Watch a submitted transaction until it lands in a best or finalized block.
 async fn watch_until_included(
-	signed: &SignedStore,
+	mut progress: TransactionProgress<SubstrateConfig, BulletinAtBlock>,
 ) -> Result<TransactionInBlock<SubstrateConfig, BulletinAtBlock>, BulletinSubmitError> {
-	let mut progress = signed.submit_and_watch().await?;
 	while let Some(status) = progress.next().await {
 		let status = status?;
 		match status {

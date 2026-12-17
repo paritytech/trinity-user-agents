@@ -51,11 +51,16 @@ pub async fn assemble(
 	let version =
 		choose_extrinsic_version(builder.version, source, genesis, signed, &runtime.metadata)
 			.await?;
+	let read_for = signer.filter(|_| builder.nonce.is_none()).map(|signer| signer.account_id());
 	let nonce = choose_nonce(builder.nonce, signer, source, genesis).await?;
-	encode_extrinsic(builder, runtime, version, nonce)
+	let built = encode_extrinsic(builder, runtime, version, nonce)?;
+	if let Some(account) = read_for {
+		source.note_signed(genesis, &account, nonce, &built);
+	}
+	Ok(built)
 }
 
-/// The nonce `CheckNonce` carries: the caller's, else the signer's next index
+/// The nonce `CheckNonce` carries: the caller's, else the signer's next nonce
 /// read from `source`, else 0 for a build nobody signs.
 async fn choose_nonce(
 	pinned: Option<u64>,

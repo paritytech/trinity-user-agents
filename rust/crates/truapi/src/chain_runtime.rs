@@ -74,6 +74,7 @@ use truapi::v01::{
 
 use crate::{
 	Spawner,
+	chain::NonceTracker,
 	host_rpc_client::HostRpcClient,
 	time::{RealTimer, Timer},
 };
@@ -460,6 +461,9 @@ pub struct ChainRuntime {
 	ended_follows: EndedFollows,
 	/// The follow hub of each chain the core reads, keyed by genesis hash.
 	follow_hubs: Arc<ParkingMutex<HashMap<H256, Arc<follow_hub::Shared>>>>,
+	/// The nonces the transactions submitted through this runtime hold, shared
+	/// by every scope.
+	pub(crate) nonces: Arc<Mutex<NonceTracker>>,
 }
 
 /// Record of ended follows, shared by every scope and connection a runtime
@@ -555,6 +559,7 @@ impl ChainRuntime {
 				VecDeque::new(),
 			)]))),
 			follow_hubs: Arc::default(),
+			nonces: Arc::default(),
 		}
 	}
 

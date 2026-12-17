@@ -175,6 +175,8 @@ mod orchestration {
 		Invalid,
 		InvalidWithMissingBody,
 		Dropped,
+		/// The node refuses the submission itself.
+		SendFailed,
 		FollowStop,
 		FollowStopWithMissingBody,
 	}
@@ -519,7 +521,7 @@ mod orchestration {
 				let output = if runtime_method == "AccountNonceApi_account_nonce" &&
 					request["params"][1] != BLOCK_HASH
 				{
-					7u32.encode()
+					BEST_NONCE.encode()
 				} else {
 					runtime_call_output(runtime_method, validation_outcome)
 				};
@@ -552,6 +554,11 @@ mod orchestration {
 				frames
 			},
 			"transactionWatch_v1_submitAndWatch" => {
+				if matches!(state.transaction_outcomes.front(), Some(TransactionOutcome::SendFailed)) {
+					state.transaction_outcomes.pop_front();
+					let error = json!({"code": -32603, "message": "scripted send failure"});
+					return vec![json!({"jsonrpc": "2.0", "id": id, "error": error}).to_string()];
+				}
 				state.next_transaction += 1;
 				state.last_transaction = request["params"][0].as_str().map(ToOwned::to_owned);
 				let subscription_id = format!("tx-{}", state.next_transaction);
@@ -580,6 +587,7 @@ mod orchestration {
 					TransactionOutcome::Dropped => {
 						json!({"event": "dropped", "error": "scripted dropped"})
 					},
+					TransactionOutcome::SendFailed => unreachable!("answered above"),
 					TransactionOutcome::FollowStop |
 					TransactionOutcome::FollowStopWithMissingBody => {
 						// The chainHead follow dies mid-watch instead of the
@@ -648,7 +656,6 @@ mod orchestration {
 				let output = runtime_call_output(runtime_method, ValidationOutcome::Valid);
 				vec![response(json!(format!("0x{}", hex::encode(output))))]
 			},
-			"system_accountNextIndex" => vec![response(json!(POOL_NONCE))],
 			"chainHead_v1_unpin" | "chainHead_v1_unfollow" | "transactionWatch_v1_unwatch" => {
 				vec![response(JsonValue::Null)]
 			},
@@ -680,8 +687,8 @@ mod orchestration {
 		format!("0x{}", hex::encode(bytes))
 	}
 
-	/// The nonce `system_accountNextIndex` answers.
-	const POOL_NONCE: u64 = 7;
+	/// The nonce `AccountNonceApi_account_nonce` answers above the first block.
+	const BEST_NONCE: u32 = 7;
 
 	/// The newest finalized block the follow subscription announces.
 	fn legacy_finalized_hash(state: &ScriptedState) -> String {
@@ -836,10 +843,10 @@ mod orchestration {
 		let nonce = Compact::<u64>::decode(&mut extra).unwrap().0;
 
 		assert_eq!(era, Era::mortal(64, 1));
-		assert_eq!(nonce, POOL_NONCE);
+		assert_eq!(nonce, u64::from(BEST_NONCE));
 		assert!(store_signature_verifies_at(&transaction, value, finalized_hash));
 		assert!(!store_signature_verifies_at(&transaction, value, best_hash));
-		assert_eq!(provider.method_count("system_accountNextIndex"), 1);
+		assert_eq!(provider.runtime_call_blocks("AccountNonceApi_account_nonce").len(), 1);
 		assert_eq!(
 			provider.runtime_call_blocks("TaggedTransactionQueue_validate_transaction"),
 			vec![best_hash]
@@ -866,7 +873,7 @@ mod orchestration {
 		let transactions = provider.submitted_transactions();
 		let transaction = hex::decode(transactions[0].trim_start_matches("0x")).unwrap();
 		assert!(store_signature_verifies_at(&transaction, value, finalized_hash));
-		assert_eq!(provider.method_count("system_accountNextIndex"), 1);
+		assert_eq!(provider.runtime_call_blocks("AccountNonceApi_account_nonce").len(), 1);
 		assert_eq!(
 			provider.runtime_call_blocks("TaggedTransactionQueue_validate_transaction"),
 			vec![finalized_hash]
@@ -921,6 +928,42 @@ mod orchestration {
 		assert_eq!(provider.runtime_call_count("TaggedTransactionQueue_validate_transaction"), 1);
 		assert_eq!(provider.method_count("transactionWatch_v1_submitAndWatch"), 1);
 		assert_eq!(provider.method_count("chainHead_v1_storage"), 1);
+	}
+
+	/// The runtime's nonce stays the same throughout, so only what the core
+	/// submitted moves the next one.
+	#[test]
+	fn uploads_in_a_row_take_distinct_nonces_and_a_failed_send_frees_its_own() {
+		let provider = Arc::new(
+			BulletinScriptedProvider::new([
+				TransactionOutcome::Included,
+				TransactionOutcome::SendFailed,
+				TransactionOutcome::SendFailed,
+				TransactionOutcome::Included,
+			])
+			.with_best_blocks(5),
+		);
+		let rpc = rpc(provider.clone());
+		let stored = [&b"first"[..], b"failed", b"second"].map(|value| {
+			let stored = futures::executor::block_on(rpc.submit_preimage(
+				&CallContext::default(),
+				Instant::now() + Duration::from_secs(5),
+				&allowance_fixture(),
+				value,
+			));
+			stored.is_ok()
+		});
+
+		assert_eq!(stored, [true, false, true]);
+		let nonces = provider.submitted_transactions().into_iter().map(|transaction| {
+			let transaction = hex::decode(transaction.trim_start_matches("0x")).unwrap();
+			let (_, _, tail) = split_v4(&transaction);
+			let mut extra = &tail[..];
+			Era::decode(&mut extra).unwrap();
+			Compact::<u32>::decode(&mut extra).unwrap().0
+		});
+		let next = BEST_NONCE + 1;
+		assert_eq!(nonces.collect::<Vec<_>>(), [BEST_NONCE, next, next, next]);
 	}
 
 	#[test]
