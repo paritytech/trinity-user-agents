@@ -28,23 +28,19 @@ struct TrackerState {
 	/// The states of the latest status the audience sees, the most serious
 	/// first.
 	seen: Vec<StackNotice>,
-	/// What the banner shows after the last change the tracker answered.
-	shown: Option<StackNotice>,
 	closed: Vec<StackNotice>,
 }
 
 impl TrackerState {
-	fn next(&self) -> Option<StackNotice> {
+	/// What the banner shows: the most serious state the audience sees that
+	/// the user has not closed.
+	fn shown(&self) -> Option<StackNotice> {
 		self.seen.iter().find(|notice| !self.closed.contains(notice)).cloned()
 	}
+}
 
-	fn show(&mut self, next: Option<StackNotice>) -> StackNoticeChange {
-		self.shown = next.clone();
-		match next {
-			Some(notice) => StackNoticeChange::Show { notice },
-			None => StackNoticeChange::Hide,
-		}
-	}
+fn show_or_hide(shown: Option<StackNotice>) -> StackNoticeChange {
+	shown.map_or(StackNoticeChange::Hide, |notice| StackNoticeChange::Show { notice })
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), uniffi::export)]
@@ -59,28 +55,27 @@ impl StackNoticeTracker {
 	#[must_use]
 	pub fn update(&self, status: StackStatus) -> StackNoticeChange {
 		let mut state = self.state.lock().expect("stack notice tracker mutex poisoned");
+		let before = state.shown();
 		state.seen = notices(&status, self.audience);
-		let next = state.next();
-		if next == state.shown {
+		let shown = state.shown();
+		if shown == before {
 			return StackNoticeChange::Keep;
 		}
-		state.show(next)
+		show_or_hide(shown)
 	}
 
 	/// What the banner does once the user closed it while it showed `notice`.
 	///
 	/// `notice` stays hidden until the tracker is dropped. The answer is the
 	/// next state the audience sees, or [`Hide`](StackNoticeChange::Hide),
-	/// never [`Keep`](StackNoticeChange::Keep). A host that applies answers on a
-	/// different thread from the one it calls [`update`](Self::update) on can put
-	/// a closed notice back on screen from an answer it queued earlier. Closing
-	/// it again then hides it or shows the next state.
+	/// never [`Keep`](StackNoticeChange::Keep).
 	#[must_use]
 	pub fn close(&self, notice: StackNotice) -> StackNoticeChange {
 		let mut state = self.state.lock().expect("stack notice tracker mutex poisoned");
-		state.closed.push(notice);
-		let next = state.next();
-		state.show(next)
+		if !state.closed.contains(&notice) {
+			state.closed.push(notice);
+		}
+		show_or_hide(state.shown())
 	}
 }
 
@@ -198,9 +193,7 @@ fn notices(status: &StackStatus, audience: StackNoticeAudience) -> Vec<StackNoti
 /// The name users know the chain of `role` by. The apps' chain status screens
 /// use the same names for Hub Chain, People Chain and Bulletin Chain.
 fn chain_name(role: &str) -> &str {
-	use core::str::FromStr;
-
-	let Ok(chain) = ChainIdentifier::from_str(role) else {
+	let Ok(chain) = role.parse::<ChainIdentifier>() else {
 		return role;
 	};
 	match chain {
