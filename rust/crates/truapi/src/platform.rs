@@ -46,7 +46,8 @@ pub use crate::{
 		PaymentAsset, PeopleStorage, Pinned, ReplaceCheck, ReservedValuesPolicy, Stack,
 		StackAnswerError, StackChains, StackError, StackFetchAnswer, StackFetchRequest,
 		StackFetchResponse, StackFetcher, StackHost, StackIdentity, StackMismatch, StackRecords,
-		StackRefresh, StackRefreshOutcome, StackRun, StackServices, StackStatus, UnservedProduct,
+		StackRefresh, StackRefreshOutcome, StackRun, StackServices, StackStatus, StaleChainCaches,
+		UnservedProduct, stale_chain_caches,
 	},
 };
 

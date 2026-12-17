@@ -57,7 +57,7 @@ pub use chain_property_reads::ChainPropertyReads;
 pub use claim_check::{DubCheckError, check_dub_for_claim};
 pub use dub_attester::PeopleStorage;
 pub use fetcher::StackFetcher;
-pub use host_chain::HostChain;
+pub use host_chain::{HostChain, StaleChainCaches, stale_chain_caches};
 pub use payment_asset::{KeptAsset, PaymentAsset};
 #[cfg(not(target_arch = "wasm32"))]
 pub use payment_asset_reads::{PaymentAssetChains, PaymentAssetReads};

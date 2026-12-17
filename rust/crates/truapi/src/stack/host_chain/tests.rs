@@ -94,3 +94,46 @@ fn the_cache_key_moves_with_the_chain_and_the_stack_not_with_its_endpoints() {
 		]
 	);
 }
+
+fn chain(chain_id: &str, cache_key: &str) -> HostChain {
+	HostChain {
+		role: "People".to_owned(),
+		chain_id: chain_id.to_owned(),
+		genesis_hash: TEST_STACK_PEOPLE,
+		rpc: Vec::new(),
+		cache_key: cache_key.to_owned(),
+	}
+}
+
+/// A host drops what it cached from a chain whose cache key moved, and from a
+/// chain it has no key for, since the id may have named another chain before.
+/// A record it cannot read and a sync without chains leave it no keys, so
+/// every chain after counts as moved. It stores a new record only when the
+/// keys changed, so a sync that moves nothing writes nothing.
+#[test]
+fn a_host_drops_the_caches_of_chains_whose_key_moved_or_is_unknown() {
+	let first = stale_chain_caches(vec![chain("people", "a"), chain("ah", "b")], None);
+	let unchanged =
+		stale_chain_caches(vec![chain("people", "a"), chain("ah", "b")], first.record.clone());
+	let moved = stale_chain_caches(
+		vec![chain("people", "a2"), chain("ah", "b"), chain("bulletin", "c")],
+		first.record.clone(),
+	);
+	let unreadable = stale_chain_caches(vec![chain("people", "a")], Some("[]".to_owned()));
+	let forgotten = stale_chain_caches(Vec::new(), first.record.clone());
+	let after_forgetting = stale_chain_caches(vec![chain("people", "a")], forgotten.record.clone());
+	let outcome = |stale: StaleChainCaches| (stale.chain_ids, stale.record.is_some());
+	let ids = |ids: &[&str]| -> Vec<String> { ids.iter().map(|id| (*id).to_owned()).collect() };
+
+	assert_eq!(
+		[first, unchanged, moved, unreadable, forgotten, after_forgetting].map(outcome),
+		[
+			(ids(&["ah", "people"]), true),
+			(ids(&[]), false),
+			(ids(&["bulletin", "people"]), true),
+			(ids(&["people"]), true),
+			(ids(&[]), true),
+			(ids(&["people"]), true),
+		]
+	);
+}

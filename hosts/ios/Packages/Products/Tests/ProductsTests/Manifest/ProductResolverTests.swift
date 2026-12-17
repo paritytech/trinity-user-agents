@@ -169,7 +169,7 @@ struct ProductResolverTests {
 private func makeResolver(_ stub: StubProductMetadataRepository) -> ProductResolver {
     ProductResolver(
         metadataRepository: stub,
-        hostProvider: ProductHostFactory(tld: "dot"),
+        hostProvider: ProductHostFactory(stack: TestStack.polkadot),
         logger: SilentLogger(),
         screening: .passingThrough
     )

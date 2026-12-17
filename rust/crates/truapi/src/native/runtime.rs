@@ -717,9 +717,9 @@ impl NativeTrUApiHostRuntime {
 			return true;
 		};
 		let payment_callbacks = callbacks.clone();
-		let payment_read = self
-			.runtime
-			.read_payment_asset(services, move || payment_callbacks.chain_config_changed());
+		let payment_read = self.runtime.read_payment_asset(services, move || {
+			tell_chain_config_changed(payment_callbacks.as_ref())
+		});
 		if let Some(read) = payment_read {
 			assert!(
 				self.payment_asset_read.set(read).is_ok(),
@@ -728,7 +728,7 @@ impl NativeTrUApiHostRuntime {
 		}
 		let chain_property_read = self
 			.runtime
-			.read_chain_properties(services, move || callbacks.chain_config_changed());
+			.read_chain_properties(services, move || tell_chain_config_changed(callbacks.as_ref()));
 		if let Some(read) = chain_property_read {
 			assert!(
 				self.chain_property_read.set(read).is_ok(),
@@ -1611,6 +1611,13 @@ impl Drop for NativeProductExecution {
 	fn drop(&mut self) {
 		self.shutdown();
 	}
+}
+
+/// Tells the host that the chain config [`StackServices::chain_config`]
+/// writes changed, and logs it.
+fn tell_chain_config_changed(callbacks: &dyn NativeStackCallbacks) {
+	tracing::info!("the stack's chain config changed");
+	callbacks.chain_config_changed();
 }
 
 #[cfg(test)]

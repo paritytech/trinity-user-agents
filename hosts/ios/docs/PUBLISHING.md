@@ -194,11 +194,13 @@ Optional — an absent key disables or degrades the feature it drives:
 | `app_update_minimum_build_ios`, `app_update_latest_build_ios`, `app_update_url_ios` | number, number, string | The update prompt. A build whose `CFBundleVersion` is below the minimum has to update before it can be used, and one below the latest is offered the update. "Update" opens the link, and without a web link the prompt has no "Update" button. Absent or `0` shows no prompt. Android reads keys of its own, so the values can differ per platform under one condition. |
 | `funding_config` | JSON object | `{"providers": ["ramp.dot", …]}` — `providers` are the dotNS names of the funding providers the overlay offers; the host lists only these, and the core reads each one's manifest and Worker from dotNS. Names that are not product ids are skipped and logged; repeats count once. A config refresh relists them without a restart. Without it no published provider is offered (test builds still offer the providers they bundle). |
 
-**Chain ids per environment.** `KnownChainId` (`polkadot-app/AppConfig/KnownChains.swift`)
-hardcodes the `chainId` strings the app looks up in `chains_v2`, and
-`SupportedAssets` the `assetId` indices it expects inside those chains. Which
-set a build uses is decided by its environment compiler flag (§4 shows which
-configuration sets which flag). Your chain set must use the same identifiers:
+**Chain ids per environment.** The app finds the People, Asset Hub and
+Bulletin chains in `chains_v2` under the ids in its build config's `chainIds`.
+`SupportedAssets` names each asset it expects by chain id and `assetId` index,
+and takes those chain ids from `KnownChainId`
+(`polkadot-app/AppConfig/KnownChains.swift`), which hardcodes them for each
+environment compiler flag (§4 shows which configuration sets which flag). Your
+chain set must use the same identifiers:
 
 | Environment flag | People chain | Asset Hub | Bulletin |
 |------------------|--------------|-----------|----------|

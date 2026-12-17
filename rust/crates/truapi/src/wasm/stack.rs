@@ -11,8 +11,8 @@ use truapi::latest::GenericError;
 use wasm_bindgen::{JsCast, JsValue};
 
 use super::{
-	await_optional_promise, call_js_function, get_optional_function, get_optional_string_at,
-	get_required_object, js_to_string,
+	await_optional_promise, call_js_function, get_optional_function, get_optional_property,
+	get_optional_string_at, get_required_object, js_to_string,
 };
 #[cfg(feature = "test-host")]
 use super::{
@@ -300,32 +300,31 @@ fn request_to_js(request: &StackFetchRequest) -> JsValue {
 	])
 }
 
-/// `{ status: "document", bytes, etag? }` or `{ status: "notModified" }`, as
-/// the `200` or `304` they report.
-fn answer_from_js(response: &JsValue) -> Result<StackFetchAnswer, String> {
+/// `{ status, etag?, location?, body? }`, what the server answered as the
+/// host read it. A missing `body` is an empty one.
+fn answer_from_js(answer: &JsValue) -> Result<StackFetchAnswer, String> {
 	const PATH: &str = "fetchStackDescriptor result";
+	let property = |name: &str| get_optional_property(answer, name).map_err(js_to_string);
 	let string_at = |name: &str| {
-		get_optional_string_at(response, name, &format!("{PATH}.{name}")).map_err(js_to_string)
+		get_optional_string_at(answer, name, &format!("{PATH}.{name}")).map_err(js_to_string)
 	};
-	let status = string_at("status")?.ok_or_else(|| format!("{PATH}.status is required"))?;
-	match status.as_str() {
-		"document" => {
-			let bytes = Reflect::get(response, &JsValue::from_str("bytes"))
-				.ok()
-				.and_then(|bytes| bytes.dyn_into::<Uint8Array>().ok())
-				.ok_or_else(|| format!("{PATH}.bytes must be a Uint8Array"))?;
-			Ok(StackFetchAnswer {
-				status: 200,
-				etag: string_at("etag")?,
-				location: None,
-				body: bytes.to_vec(),
-			})
-		},
-		"notModified" => {
-			Ok(StackFetchAnswer { status: 304, etag: None, location: None, body: Vec::new() })
-		},
-		other => Err(format!("{PATH}.status must be document or notModified, got {other:?}")),
-	}
+	let status = property("status")?
+		.and_then(|status| status.as_f64())
+		.filter(|status| status.fract() == 0.0 && (0.0..=f64::from(u16::MAX)).contains(status))
+		.ok_or_else(|| format!("{PATH}.status must be an HTTP status code"))?;
+	let body = match property("body")? {
+		Some(body) => body
+			.dyn_into::<Uint8Array>()
+			.map_err(|_| format!("{PATH}.body must be a Uint8Array"))?
+			.to_vec(),
+		None => Vec::new(),
+	};
+	Ok(StackFetchAnswer {
+		status: status as u16,
+		etag: string_at("etag")?,
+		location: string_at("location")?,
+		body,
+	})
 }
 
 /// `{ descriptor, generation, stale, expired, restartRequired,
