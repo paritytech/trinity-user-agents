@@ -1,27 +1,28 @@
 import Foundation
 import Products
+import TrUAPIHost
 
 extension Chat.Contact.Own {
-    static func main(tldProvider: DotNsTldProviding = DotNsTldProviderFacade.shared) throws -> Chat.Contact.Own {
+    static func main(stack: Stack? = TrUAPIBundledStack.opened) throws -> Chat.Contact.Own {
         try Chat.Contact.Own(
-            signKeyId: WalletDerivationPath.main(for: tldProvider.currentTldOrError()),
+            signKeyId: WalletDerivationPath.main(in: stack.orNotOpened()),
             encryptionKeyId: ChatEncryptionDomain.mainChat.rawValue
         )
     }
 
-    static func sso(tldProvider: DotNsTldProviding = DotNsTldProviderFacade.shared) throws -> Chat.Contact.Own {
+    static func sso(stack: Stack? = TrUAPIBundledStack.opened) throws -> Chat.Contact.Own {
         try Chat.Contact.Own(
-            signKeyId: WalletDerivationPath.main(for: tldProvider.currentTldOrError()),
+            signKeyId: WalletDerivationPath.main(in: stack.orNotOpened()),
             encryptionKeyId: ChatEncryptionDomain.sso.rawValue
         )
     }
 
     static func allPossibleIds(
-        tldProvider: DotNsTldProviding = DotNsTldProviderFacade.shared
+        stack: Stack? = TrUAPIBundledStack.opened
     ) throws -> Set<Chat.Contact.Own> {
         try [
-            main(tldProvider: tldProvider),
-            sso(tldProvider: tldProvider)
+            main(stack: stack),
+            sso(stack: stack)
         ]
     }
 }

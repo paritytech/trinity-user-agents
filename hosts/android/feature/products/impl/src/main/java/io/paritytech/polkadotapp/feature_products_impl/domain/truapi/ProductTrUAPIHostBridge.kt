@@ -6,12 +6,13 @@ import dagger.assisted.Assisted
 import dagger.assisted.AssistedFactory
 import dagger.assisted.AssistedInject
 import io.parity.truapi.ChatHostBridge
+import io.parity.truapi.CoreChainConnections
 import io.parity.truapi.GameHostBridge
 import io.parity.truapi.HostBridge
 import io.parity.truapi.HostCoreStorage
 import io.parity.truapi.HostStorage
+import io.parity.truapi.LightClient
 import io.parity.truapi.LocalhostBridgeBootstrap
-import io.parity.truapi.RpcChainProvider
 import io.parity.truapi.TrUAPIHostRuntime
 import io.parity.truapi.TrUAPIProductExecution
 import io.paritytech.polkadotapp.common.data.app.AppLifecycleState
@@ -38,7 +39,6 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import timber.log.Timber
-import uniffi.truapi.AuthState
 import uniffi.truapi.CoreAttribute
 import uniffi.truapi.ExecutableKind
 import uniffi.truapi.ExpandedCardCoverOutcome
@@ -85,6 +85,7 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
     private val dotNsTldProvider: DotNsTldProvider,
     private val productGameReminder: ProductGameReminder,
     private val extensionVersions: TrUAPIExtensionVersions,
+    private val lightClient: LightClient,
     private val coreEventLogger: CoreEventLogger,
     @Assisted private val scope: CoroutineScope,
 ) {
@@ -103,12 +104,12 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
     // where a suspending registry lookup is not allowed.
     private val cachedChains = AtomicReference(EMPTY_CHAINS)
 
-    private val chainProvider = RpcChainProvider(
+    private val chainConnections = CoreChainConnections(
         // Pure lookup against the snapshot resolved on attach(). The core calls
         // this inline on its dispatcher thread, where blocking on the registry
         // would stall unrelated TrUAPI traffic.
         resolver = { genesisHash -> cachedChains.get().endpoints[genesisHash.hexKey()].orEmpty() },
-        onLog = { Timber.tag("truapi.chain").i("%s", it) },
+        lightClient = lightClient,
     )
 
     private var execution: TrUAPIProductExecution? = null
@@ -189,14 +190,6 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
         override suspend fun lookupPreimage(key: ByteArray): ByteArray? =
             hostApiInteractor.lookupPreimage(key).getOrNull()
 
-        /**
-         * Session state belongs to the shared runtime and is observed there
-         * ([TrUAPIHostRuntimeProvider.sessionState]); an execution only logs it.
-         */
-        override fun authStateChanged(state: AuthState) {
-            Timber.tag("truapi.auth").i("%s: %s", callingProductId.value, state.marker())
-        }
-
         override suspend fun confirmUserAction(review: UserConfirmationReview): Boolean =
             confirmationLauncher.decide(review)
 
@@ -246,12 +239,12 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
         override suspend fun transactionExtensionVersions(): ExtensionVersionMap =
             extensionVersions.resolve().getOrElse { throw it }
 
-        override fun chainConnect(genesisHash: ByteArray): UInt? = chainProvider.connect(genesisHash)
+        override fun chainConnect(genesisHash: ByteArray): UInt? = chainConnections.connect(genesisHash)
 
         override fun chainSend(connectionId: UInt, request: String) =
-            chainProvider.send(connectionId, request)
+            chainConnections.send(connectionId, request)
 
-        override fun chainClose(connectionId: UInt) = chainProvider.close(connectionId)
+        override fun chainClose(connectionId: UInt) = chainConnections.close(connectionId)
 
         override suspend fun setExpandedCardCovered(covered: Boolean): ExpandedCardCoverOutcome =
             card?.setCovered(covered) ?: ExpandedCardCoverOutcome.UNSUPPORTED
@@ -262,7 +255,7 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
             productGameReminder.schedule(callingProductId, startsAt.toLong())
                 .getOrElse { throw HostRejection.Rejected(it.message.orEmpty()) }
 
-        override suspend fun cancelReminder() = productGameReminder.cancelByProduct(callingProductId)
+        override suspend fun cancelReminder() = productGameReminder.cancel(callingProductId)
     }
 
     /**
@@ -301,14 +294,14 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
             execution = opened
             // Anything failing past this point leaves a live execution behind, and
             // `execution != null` would then block every re-attach; tear it down.
-            chainProvider.attach(
+            chainConnections.attach(
                 onResponse = opened::notifyChainResponse,
                 onClosed = opened::notifyChainClosed,
             )
             val endpoint = opened.startWsBridge()
             observeAppTheme()
             observeAppLifecycle()
-            scope.closeChainSocketsOnNetworkSwitch(networkStateService, chainProvider)
+            scope.closeChainSocketsOnNetworkSwitch(networkStateService, chainConnections)
             onReadyToInject(LocalhostBridgeBootstrap.script(endpoint.port, endpoint.token))
             opened
         }.onFailure { stop() }
@@ -322,7 +315,7 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
                 // not idle in background and recover on foreground. Teardown
                 // takes the other path: stop() detaches first, so the core is
                 // not notified about an execution that is going away anyway.
-                if (state == AppLifecycleState.BACKGROUND) chainProvider.closeAll()
+                if (state == AppLifecycleState.BACKGROUND) chainConnections.closeAll()
             }
         }
     }
@@ -347,8 +340,8 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
     fun stop() {
         val opened = execution ?: return
         execution = null
-        chainProvider.detach()
-        chainProvider.closeAll()
+        chainConnections.detach()
+        chainConnections.closeAll()
         opened.stopWsBridge()
         // Shuts the connection down and releases the native handle. Without it
         // the execution outlives the product tab even though its bridge and
@@ -446,12 +439,4 @@ internal val CORE_MARKER_PRIORITIES: Map<String, Int> by lazy {
             MarkerClass.Local -> null
         }
     }.toMap()
-}
-
-internal fun AuthState.marker(): String = when (this) {
-    is AuthState.Disconnected -> "disconnected"
-    is AuthState.Pairing -> "pairing"
-    is AuthState.Connected -> "connected"
-    is AuthState.LoginFailed -> "login_failed: $reason"
-    is AuthState.Authenticating -> "authenticating"
 }

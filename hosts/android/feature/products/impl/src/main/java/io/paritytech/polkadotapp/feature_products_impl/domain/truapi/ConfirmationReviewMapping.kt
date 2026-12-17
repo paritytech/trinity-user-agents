@@ -21,6 +21,7 @@ import uniffi.truapi.ConfirmationTitle
 import uniffi.truapi.ContentReview
 import uniffi.truapi.CreateTransactionReview
 import uniffi.truapi.DerivationIndex
+import uniffi.truapi.HonourSubject
 import uniffi.truapi.HostSignPayloadData
 import uniffi.truapi.LegacySigningAccount
 import uniffi.truapi.NftPurseDrainDestination
@@ -105,7 +106,17 @@ fun UserConfirmationReview.toConfirmation(): TrUAPIConfirmation = when (this) {
         )
 
     is UserConfirmationReview.Content -> v1.toConfirmation()
-    is UserConfirmationReview.Honour -> throw UnsupportedReviewException("Honour")
+    is UserConfirmationReview.Honour ->
+        TrUAPIConfirmation.Honour(
+            requesterProductId = v1.callingProductId,
+            subject = when (val subject = v1.subject) {
+                is HonourSubject.DotNs -> subject.v1.value
+                is HonourSubject.Tag -> "#${subject.v1}"
+                is HonourSubject.Item -> "${subject.scope.value}/${subject.id}"
+            },
+            action = v1.action,
+            sheet = v1.sheet,
+        )
 }
 
 private fun ContentReview.toConfirmation() = TrUAPIConfirmation.Content(

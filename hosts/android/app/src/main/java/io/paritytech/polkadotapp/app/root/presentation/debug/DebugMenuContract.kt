@@ -34,4 +34,10 @@ interface DebugMenuContract {
     fun onClearJWTTokenClick()
 
     fun onCoinageDebugWidgetsToggled(enabled: Boolean)
+
+    fun onLightClientToggled(enabled: Boolean)
+
+    fun onLightClientRestartConfirmed()
+
+    fun onLightClientRestartCancelled()
 }
