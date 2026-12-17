@@ -17,7 +17,7 @@ The `Release PR` workflow in `.github/workflows/release-pr.yml` opens and update
 
 - The workflow rebuilds the branch only when the changesets on `main` change, the branch conflicts with `main`, or the PR title lists other npm packages than the branch publishes, so other pushes to `main` don't restart the PR's checks. Running the workflow from the Actions tab rebuilds it from current `main`.
 - A change to the release goes in a changeset on `main`, since a rebuild drops commits pushed to the branch.
-- It closes the PR when `main` doesn't have changesets left, or when they bump only private packages.
+- It closes the PR when `main` doesn't have changesets left, or when they bump only private packages. A PR closed by hand comes back as a new PR on the next push to `main` while changesets remain.
 - CI doesn't build the iOS app on the release PR, which changes only versions and changelogs. The push of its merge to `main` builds it through `ios-main.yml`.
 - To publish `@parity/ios-host` or `@parity/android-host` too, add it to the PR title. A rebuild leaves it in the title.
 
