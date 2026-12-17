@@ -6,8 +6,8 @@ import Keystore_iOS
 ///
 /// Accounts and keys derive under the TLD, so a saved TLD that differs from the stack's means
 /// this install's accounts moved to other keys. The app cannot show that otherwise, so it is
-/// reported as an issue, which names the build it happened in. Runs on every launch: a second
-/// run finds nothing to remove.
+/// reported as an issue, which names the build it happened in. Release links no issue reporter,
+/// so there the key is only removed. Runs on every launch: a second run finds nothing to remove.
 enum SavedDotNsTldCleanup {
     static let key = "dotNsTld"
 

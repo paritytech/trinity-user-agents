@@ -1,14 +1,14 @@
 import Foundation
 
 public protocol ProductHostProviding: Sendable {
-    /// Sync construction from an already-suffixed host string.
+    /// Parses an already-suffixed host string.
     func host(rawString: String) -> ProductHost?
     func host(url: URL) -> ProductHost?
     func host(navigationDestination: String) -> ProductHost?
     func page(url: URL) -> ProductPage?
     func page(navigationDestination: String) -> ProductPage?
 
-    /// Sync construction from a bare label ("browse"); appends the stack's TLD first.
+    /// Builds the host for a bare label ("browse") under the stack's TLD.
     func host(label: String) -> ProductHost?
 }
 

@@ -2,8 +2,8 @@
 #
 # Writes Configs/stack.generated.xcconfig, which every Configs/base.*.xcconfig includes. It sets
 # TRINITY_STACK_TLD to the dotNS TLD of the stack TRINITY_STACK_BUILD_CONFIG names, and
-# TRINITY_STACK_TLD_BUILD_CONFIG to that config. The entitlements claim <tld>.li, and Xcode resolves
-# entitlements from build settings before any build phase runs, so the app's schemes run this as a
+# TRINITY_STACK_TLD_BUILD_CONFIG to that config. The entitlements claim <tld>.li, and build settings
+# are fixed when the build starts, so no build phase can set it and the app's schemes run this as a
 # build pre-action. The "Bundle Trinity stacks" phase fails when the file was written for another
 # config. The file is gitignored.
 

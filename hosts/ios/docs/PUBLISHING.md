@@ -214,8 +214,8 @@ refresh fails the run. When the installed `truapi-host` cannot check a build con
 without the check. A fork's pipeline needs the same step with its own config.
 
 Every build claims the `dot.li` share domain, and Debug, DevCI, Nightly and Safetynet also claim `<tld>.li` for the
-TLD of the stack they ship. Xcode resolves entitlements before any build phase runs, so the build pre-action of each
-app scheme reads that TLD from the stack copy and writes it as `TRINITY_STACK_TLD` to the gitignored
+TLD of the stack they ship. Build settings are fixed when the build starts, so no build phase can set that TLD. The
+build pre-action of each app scheme reads it from the stack copy and writes it as `TRINITY_STACK_TLD` to the gitignored
 `Configs/stack.generated.xcconfig`. The "Bundle Trinity stacks" build phase fails when that file was written for
 another build config, which happens when a build skips the schemes' pre-action. Release claims only `dot.li`, so a fork
 that ships Release on another TLD adds `<tld>.li` to `polkadot-app/polkadotAppRelease.entitlements`.
