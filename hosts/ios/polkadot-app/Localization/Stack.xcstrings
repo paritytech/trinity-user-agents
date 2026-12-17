@@ -1,6 +1,54 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "claimUsername.outOfService.message" : {
+      "comment" : "Message of the alert shown when the app can't claim a username because the network's username service can't attest usernames on the People Chain, for example after the chain was reset",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This network can't register new usernames right now. Try again later."
+          }
+        }
+      }
+    },
+    "claimUsername.outOfService.title" : {
+      "comment" : "Title of the alert shown when the app can't claim a username because the network's username service can't attest usernames on the People Chain, for example after the chain was reset",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usernames unavailable"
+          }
+        }
+      }
+    },
+    "claimUsername.restartRequired.message" : {
+      "comment" : "Message of the alert shown when the app can't claim a username until it restarts, because the network now uses a different username service or People Chain from the one the app started with",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This network changed its username settings. Close the app from the app switcher and reopen it, then try again."
+          }
+        }
+      }
+    },
+    "claimUsername.restartRequired.title" : {
+      "comment" : "Title of the alert shown when the app can't claim a username until it restarts, because the network now uses a different username service or People Chain from the one the app started with",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restart the app"
+          }
+        }
+      }
+    },
     "notice.chainsOutOfService" : {
       "comment" : "Notice at the top of the app when some of the network's chains do not match its published details, so the app does not use them. The argument lists those chains by name, such as Hub Chain and People Chain",
       "extractionState" : "manual",
@@ -69,6 +117,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Network details are out of date. The app keeps using the ones it has."
+          }
+        }
+      }
+    },
+    "servicesFailure.subtitle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "We're working on a fix."
+          }
+        }
+      }
+    },
+    "servicesFailure.title" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Service configuration failed"
           }
         }
       }
