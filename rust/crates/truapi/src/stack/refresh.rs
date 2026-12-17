@@ -7,10 +7,7 @@
 //! [`StackRefresh::start_reporting`].
 
 use core::time::Duration;
-use std::{
-	collections::BTreeMap,
-	sync::{Arc, Mutex, OnceLock},
-};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use futures::{
 	FutureExt, StreamExt,
@@ -23,8 +20,9 @@ use truapi::latest::GenericError;
 #[cfg(not(target_arch = "wasm32"))]
 use super::StackServices;
 use super::{
-	ReservedValuesPolicy, Stack, StackError, StackFetchAnswer, StackFetchRequest,
-	StackFetchResponse, StackRecords, StackStatus,
+	AppIds, ReservedValuesPolicy, Stack, StackError, StackFetchRequest, StackFetchResponse,
+	StackRecords, StackStatus,
+	fetcher::{self, StackFetcher},
 	source::{Listing, StackSource},
 };
 use crate::{
@@ -37,9 +35,6 @@ use crate::{
 /// The largest descriptor the core reads.
 const MAX_DESCRIPTOR_BYTES: u32 = 1024 * 1024;
 
-/// How long the host has to answer a fetch before it counts as unreachable.
-const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
-
 /// How long a record's store has to finish before it counts as failed. A
 /// store that never finished would hold the loop, and no later fetch could
 /// start.
@@ -51,17 +46,9 @@ const STORE_TIMEOUT: Duration = Duration::from_secs(30);
 const RECORD_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What a host does for the stack the core runs: fetch its descriptor, and
-/// show what the core reports about it.
-#[async_trait::async_trait]
-pub trait StackHost: Send + Sync {
-	/// Sends the `GET` [`StackFetchRequest`] describes and returns what the
-	/// server answered. Fails when no answer could be read. The core then
-	/// keeps the copy it holds and tries again later.
-	async fn fetch_stack_descriptor(
-		&self,
-		request: StackFetchRequest,
-	) -> Result<StackFetchAnswer, GenericError>;
-
+/// show what the core reports about it. After a failed fetch the core keeps
+/// what it holds and tries again later.
+pub trait StackHost: StackFetcher {
 	/// The stack's status when the refresh starts, and again whenever it
 	/// changes. Return promptly: the refresh waits on it.
 	fn stack_changed(&self, status: StackStatus);
@@ -150,7 +137,7 @@ impl StackRefresh {
 		pointer: Pointer,
 		bundled: &[u8],
 		reserved_values: ReservedValuesPolicy,
-		chain_ids: BTreeMap<String, String>,
+		app_ids: AppIds,
 		records: Box<dyn StackRecords>,
 		timer: Arc<dyn Timer>,
 		clock: Box<dyn Clock>,
@@ -159,7 +146,7 @@ impl StackRefresh {
 			pointer,
 			bundled,
 			reserved_values,
-			chain_ids,
+			app_ids,
 			Some(records.as_ref()),
 			timer.as_ref(),
 			clock.as_ref(),
@@ -179,12 +166,12 @@ impl StackRefresh {
 		pointer: Pointer,
 		bundled: &[u8],
 		reserved_values: ReservedValuesPolicy,
-		chain_ids: BTreeMap<String, String>,
+		app_ids: AppIds,
 		records: Option<&dyn StackRecords>,
 		timer: &dyn Timer,
 		clock: &dyn Clock,
 	) -> Result<StackServices, StackError> {
-		start_source(pointer, bundled, reserved_values, chain_ids, records, timer, clock)
+		start_source(pointer, bundled, reserved_values, app_ids, records, timer, clock)
 			.await?
 			.launch_services()
 	}
@@ -223,7 +210,8 @@ impl StackRefresh {
 			Some(source) => source,
 			None => {
 				let request = FetchRequest { url: pointer.url().to_string(), if_none_match: None };
-				let response = ask(host, request, timer.as_ref()).await;
+				let response =
+					fetcher::ask(host, descriptor_request(request), timer.as_ref()).await;
 				let now = unix_now(clock.as_ref());
 				let (mut source, record) =
 					StackSource::first_fetched(pointer, reserved_values, served(&response), now)?;
@@ -288,8 +276,8 @@ impl StackRefresh {
 		self.shared.source().next_fetch_in(self.shared.now()) == Some(Duration::ZERO)
 	}
 
-	/// Fetches the descriptor through `host` now, whatever the copy's age, and
-	/// returns the status once any newer copy is stored.
+	/// Fetches the descriptor through `fetcher` now, whatever the copy's age,
+	/// and returns the status once any newer copy is stored.
 	///
 	/// A newer copy that changes the stack sets
 	/// [`StackStatus::restart_required`]. Does nothing while another fetch is
@@ -299,10 +287,10 @@ impl StackRefresh {
 	/// fetch is out waits for the next chain answer or [`Self::refresh_now`]
 	/// before it fetches again. Once the refresh runs, ask
 	/// [`Self::refresh_now`] instead.
-	pub async fn fetch_now(&self, host: &dyn StackHost) -> StackStatus {
+	pub async fn fetch_now(&self, fetcher: &dyn StackFetcher) -> StackStatus {
 		let request = self.shared.source().forced_fetch(self.shared.now());
 		if let Some(request) = request {
-			self.shared.fetch(host, request).await;
+			self.shared.fetch(fetcher, request).await;
 		}
 		self.status()
 	}
@@ -458,9 +446,10 @@ impl Shared {
 		}
 	}
 
-	/// Makes one fetch through the host and stores the record it changed.
-	async fn fetch(&self, host: &dyn StackHost, request: FetchRequest) {
-		let response = ask(host, request, self.timer.as_ref()).await;
+	/// Makes one fetch through `fetcher` and stores the record it changed.
+	async fn fetch(&self, fetcher: &dyn StackFetcher, request: FetchRequest) {
+		let response =
+			fetcher::ask(fetcher, descriptor_request(request), self.timer.as_ref()).await;
 		let (stack_id, write) = {
 			let mut source = self.source();
 			let write = source.fetched(served(&response), self.now()).map(|record| {
@@ -488,7 +477,7 @@ async fn start_source(
 	pointer: Pointer,
 	bundled: &[u8],
 	reserved_values: ReservedValuesPolicy,
-	chain_ids: BTreeMap<String, String>,
+	app_ids: AppIds,
 	records: Option<&dyn StackRecords>,
 	timer: &dyn Timer,
 	clock: &dyn Clock,
@@ -504,7 +493,7 @@ async fn start_source(
 		bundled,
 		stored.as_deref(),
 		reserved_values,
-		chain_ids,
+		app_ids,
 		unix_now(clock),
 	)
 }
@@ -530,26 +519,10 @@ async fn stored_record(
 	None
 }
 
-/// Asks `host` for the descriptor `request` names, within [`FETCH_TIMEOUT`].
-/// Fails with the host's reason, or why its answer serves no descriptor.
-async fn ask(
-	host: &dyn StackHost,
-	request: FetchRequest,
-	timer: &dyn Timer,
-) -> Result<StackFetchResponse, String> {
+/// The host's fetch for the descriptor `request` names.
+fn descriptor_request(request: FetchRequest) -> StackFetchRequest {
 	let FetchRequest { url, if_none_match } = request;
-	let request = StackFetchRequest { url, if_none_match, max_bytes: MAX_DESCRIPTOR_BYTES };
-	let answer = select(host.fetch_stack_descriptor(request.clone()), timer.sleep(FETCH_TIMEOUT));
-	let response = match answer.await {
-		Either::Left((answer, _)) => answer
-			.map_err(|error| error.reason)
-			.and_then(|answer| answer.into_response(&request).map_err(|error| error.to_string())),
-		Either::Right(_) => Err(format!("no answer within {}s", FETCH_TIMEOUT.as_secs())),
-	};
-	if let Err(reason) = &response {
-		tracing::debug!("stack descriptor fetch failed: {reason}");
-	}
-	response
+	StackFetchRequest { url, if_none_match, max_bytes: MAX_DESCRIPTOR_BYTES }
 }
 
 /// What `response` served, for the reader.

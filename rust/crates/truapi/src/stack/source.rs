@@ -6,7 +6,6 @@
 //! told.
 
 use core::time::Duration;
-use std::collections::BTreeMap;
 
 use trinity_stack::{
 	Accepted, CurrentStack, Descriptor, FetchRequest, Pointer, Refresh, Served, StackReader,
@@ -16,7 +15,7 @@ use trinity_stack::{
 #[cfg(not(target_arch = "wasm32"))]
 use super::StackServices;
 use super::{
-	ReplaceCheck, ReservedValuesPolicy, Stack, StackError,
+	AppIds, ReplaceCheck, ReservedValuesPolicy, Stack, StackError,
 	held::{CopyRules, HeldCopy},
 };
 use crate::chain_runtime::{GenesisHashes, encode_hex};
@@ -312,7 +311,7 @@ impl StackSource {
 	/// picks.
 	/// `reserved_values` is the build's policy, already checked. Every copy,
 	/// bundled, stored or fetched, is held to it, and keeps its chains under
-	/// `chain_ids`.
+	/// `app_ids`.
 	///
 	/// Fails when `bundled` is not a stack the core can run, or does not
 	/// verify under the pointer's key when the pointer carries one. A stored
@@ -323,10 +322,10 @@ impl StackSource {
 		bundled: &[u8],
 		stored: Option<&[u8]>,
 		reserved_values: ReservedValuesPolicy,
-		chain_ids: BTreeMap<String, String>,
+		app_ids: AppIds,
 		now_unix_seconds: i64,
 	) -> Result<Self, StackError> {
-		let rules = CopyRules::new(pointer, bundled, reserved_values, chain_ids)?;
+		let rules = CopyRules::new(pointer, bundled, reserved_values, app_ids)?;
 		let stored = stored.filter(|record| match rules.stored_copy(record) {
 			Ok(copy) => copy.is_some(),
 			Err(error) => {
@@ -467,10 +466,9 @@ impl StackSource {
 		&self.running.stack
 	}
 
-	/// The [`StackServices`] of the copy the core runs. A newer copy that
-	/// changes their services or contracts waits for the next start, while
-	/// their chains follow a copy the core switches to at once, as
-	/// [`HeldCopy::runs_as`] says.
+	/// The [`StackServices`] of the copy the core runs.
+	/// [`StackStatus::restart_required`] says which newer copies change them
+	/// at once and which wait for the next start.
 	///
 	/// Fails with [`StackError::MissingService`] when a service or contract the
 	/// host needs is still missing.
@@ -481,9 +479,7 @@ impl StackSource {
 
 	/// Says the host's own features run on `launch_services` until the host
 	/// restarts. From then on [`StackStatus::restart_required`] is set while
-	/// the copy the next start reads gives them others: at once when the
-	/// running copy already does, or once the core stores a newer copy that
-	/// changes their chains.
+	/// the copy the next start reads gives them others.
 	///
 	/// Fails as [`Self::launch_services`] does.
 	#[cfg(not(target_arch = "wasm32"))]

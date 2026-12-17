@@ -15,7 +15,7 @@ const VERSION: u32 = 1;
 
 /// A host build config: the stack the build runs, by its link and the file
 /// name of its descriptor copy, the build's policy on reserved values, and
-/// the ids its apps keep some of the stack's chains under.
+/// the [`AppIds`] its apps keep the stack's chains under.
 ///
 /// Its `name` is lowercase letters, digits and hyphens, starting with a letter
 /// or digit, so [`Self::descriptor_file_name`] is a bare file name that stays
@@ -24,7 +24,20 @@ pub struct BuildConfig {
 	name: String,
 	pointer: Pointer,
 	reserved_values: ReservedValuesPolicy,
-	chain_ids: BTreeMap<String, String>,
+	app_ids: AppIds,
+}
+
+/// The ids a build's apps keep the stack's chains under, by the chain's role
+/// in the descriptor.
+///
+/// The apps keep them in their chain config and stored data. Empty without a
+/// build config, as for a stack its build ships no copy of.
+#[derive(Clone, Default)]
+pub struct AppIds {
+	/// Chain ids, from the config's `chainIds`. A chain whose role is not
+	/// listed gets an id of its own, as
+	/// [`HostChain::chain_id`](super::HostChain::chain_id) says.
+	pub chains: BTreeMap<String, String>,
 }
 
 /// Why a build config was refused.
@@ -119,7 +132,8 @@ impl BuildConfig {
 			extra_genesis_hashes,
 			extra_tlds: file.reserved_values.extra_tlds,
 		};
-		Ok(Self { name: file.name, pointer, reserved_values, chain_ids: file.chain_ids })
+		let app_ids = AppIds { chains: file.chain_ids };
+		Ok(Self { name: file.name, pointer, reserved_values, app_ids })
 	}
 
 	/// The config's `name`: the file name of the descriptor copy without
@@ -138,12 +152,9 @@ impl BuildConfig {
 		&self.reserved_values
 	}
 
-	/// The ids the build's apps keep chains under, by the chain's role in the
-	/// descriptor, from the config's `chainIds`. A chain whose role is not
-	/// listed gets an id of its own, as
-	/// [`HostChain::chain_id`](super::HostChain::chain_id) says.
-	pub fn chain_ids(&self) -> &BTreeMap<String, String> {
-		&self.chain_ids
+	/// The ids the build's apps keep the stack's chains under.
+	pub fn app_ids(&self) -> &AppIds {
+		&self.app_ids
 	}
 
 	/// The file name of the stack's descriptor copy, `<name>.json`, which a

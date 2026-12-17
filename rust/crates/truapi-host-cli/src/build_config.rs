@@ -44,11 +44,12 @@ pub fn check(config: &BuildConfig, copy: &[u8]) -> Result<()> {
 			 bundled copy"
 		);
 	}
-	if let Some(role) = config.chain_ids().keys().find(|role| descriptor.chain(role).is_none()) {
+	let app_ids = config.app_ids();
+	if let Some(role) = app_ids.chains.keys().find(|role| descriptor.chain(role).is_none()) {
 		bail!("chainIds names the role {role}, but {copy_name} has no chain with it");
 	}
-	let ids: BTreeSet<&String> = config.chain_ids().values().collect();
-	if ids.len() < config.chain_ids().len() {
+	let ids: BTreeSet<&String> = app_ids.chains.values().collect();
+	if ids.len() < app_ids.chains.len() {
 		bail!("chainIds gives two roles the same id");
 	}
 	Ok(())
