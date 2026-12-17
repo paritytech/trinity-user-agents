@@ -68,21 +68,28 @@ struct ProductExecutionServices {
     let gameReminders: ProductGameReminderScheduling?
     let logger: CoreEventLoggerProtocol
 
-    private let chainRegistry = ChainRegistryFacade.sharedRegistry
-    private let notificationScheduler = ProductNotificationScheduler.shared
-    private let ipfsFetcher = IpfsFetcher(ipfsBaseURL: AppConfig.KnownIPFS.main)
+    private let chainRegistry: ChainRegistryProtocol
+    private let notificationScheduler: ProductNotificationScheduling
+    private let ipfsFetcher: IpfsFetching
     private let themeManager: ThemeManagerProtocol
 
     @MainActor
     init(
         hostProvider: ProductHostProviding,
         gameReminders: ProductGameReminderScheduling?,
-        logger: CoreEventLoggerProtocol
+        logger: CoreEventLoggerProtocol,
+        chainRegistry: ChainRegistryProtocol = ChainRegistryFacade.sharedRegistry,
+        notificationScheduler: ProductNotificationScheduling = ProductNotificationScheduler.shared,
+        ipfsFetcher: IpfsFetching = IpfsFetcher(ipfsBaseURL: AppConfig.KnownIPFS.main),
+        themeManager: ThemeManagerProtocol? = nil
     ) {
         self.hostProvider = hostProvider
         self.gameReminders = gameReminders
         self.logger = logger
-        themeManager = ThemeManager.shared
+        self.chainRegistry = chainRegistry
+        self.notificationScheduler = notificationScheduler
+        self.ipfsFetcher = ipfsFetcher
+        self.themeManager = themeManager ?? ThemeManager.shared
     }
 
     func makeExecution(
