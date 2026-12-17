@@ -41,7 +41,7 @@ pub use build_config::{AppIds, BuildConfig, BuildConfigError};
 #[cfg(not(target_arch = "wasm32"))]
 pub use chain_config::ChainConfigError;
 pub use fetcher::StackFetcher;
-pub use host_chain::HostChain;
+pub use host_chain::{HostChain, StaleChainCaches, stale_chain_caches};
 pub use payment_asset::{KeptAsset, PaymentAsset};
 #[cfg(not(target_arch = "wasm32"))]
 pub use payment_asset_reads::{PaymentAssetChains, PaymentAssetReads};
