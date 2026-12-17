@@ -48,19 +48,26 @@ fn manual_clock() -> Arc<ManualClock> {
 	Arc::new(ManualClock(AtomicU64::new(START)))
 }
 
-fn published(descriptor: &serde_json::Value) -> Result<StackFetchResponse, GenericError> {
-	Ok(StackFetchResponse::Document { bytes: sign_test_descriptor(descriptor).1, etag: None })
-}
-
-/// `descriptor` served with an `ETag`, which the core keeps with the copy.
-fn published_with_etag(descriptor: &serde_json::Value) -> Result<StackFetchResponse, GenericError> {
-	Ok(StackFetchResponse::Document {
-		bytes: sign_test_descriptor(descriptor).1,
-		etag: Some("\"held\"".to_string()),
+fn published(descriptor: &serde_json::Value) -> Result<StackFetchAnswer, GenericError> {
+	Ok(StackFetchAnswer {
+		status: 200,
+		etag: None,
+		location: None,
+		body: sign_test_descriptor(descriptor).1,
 	})
 }
 
-fn unreachable() -> Result<StackFetchResponse, GenericError> {
+/// `descriptor` served with an `ETag`, which the core keeps with the copy.
+fn published_with_etag(descriptor: &serde_json::Value) -> Result<StackFetchAnswer, GenericError> {
+	Ok(StackFetchAnswer {
+		status: 200,
+		etag: Some("\"held\"".to_string()),
+		location: None,
+		body: sign_test_descriptor(descriptor).1,
+	})
+}
+
+fn unreachable() -> Result<StackFetchAnswer, GenericError> {
 	Err("connection refused".to_string().into())
 }
 
@@ -112,7 +119,7 @@ impl StackRecords for Arc<MemoryRecords> {
 /// answers once the queue is empty, and passes on every status it is told.
 struct QueuedHost {
 	fetches: Arc<AtomicUsize>,
-	responses: Mutex<VecDeque<Result<StackFetchResponse, GenericError>>>,
+	responses: Mutex<VecDeque<Result<StackFetchAnswer, GenericError>>>,
 	statuses: Mutex<Sender<StackStatus>>,
 }
 
@@ -121,7 +128,7 @@ impl StackHost for QueuedHost {
 	async fn fetch_stack_descriptor(
 		&self,
 		_request: StackFetchRequest,
-	) -> Result<StackFetchResponse, GenericError> {
+	) -> Result<StackFetchAnswer, GenericError> {
 		self.fetches.fetch_add(1, Ordering::SeqCst);
 		let response = self.responses.lock().expect("responses mutex poisoned").pop_front();
 		match response {
@@ -248,7 +255,7 @@ fn load_stack(
 /// A core on the bundled copy whose host answers fetches with `responses`.
 fn start(
 	records: Arc<MemoryRecords>,
-	responses: Vec<Result<StackFetchResponse, GenericError>>,
+	responses: Vec<Result<StackFetchAnswer, GenericError>>,
 ) -> Started {
 	start_stack(&bundled(), ReservedValuesPolicy::default(), records, responses)
 }
@@ -259,7 +266,7 @@ fn start_stack(
 	bundled: &serde_json::Value,
 	reserved_values: ReservedValuesPolicy,
 	records: Arc<MemoryRecords>,
-	responses: Vec<Result<StackFetchResponse, GenericError>>,
+	responses: Vec<Result<StackFetchAnswer, GenericError>>,
 ) -> Started {
 	let timer = Arc::new(ManualTimer::default());
 	let clock = manual_clock();
@@ -272,7 +279,7 @@ fn start_stack(
 /// and the loop waits for the copy to be an hour old.
 fn start_fetched(
 	records: Arc<MemoryRecords>,
-	responses: Vec<Result<StackFetchResponse, GenericError>>,
+	responses: Vec<Result<StackFetchAnswer, GenericError>>,
 ) -> Started {
 	let started = start(records, responses);
 	let _at_start = started.next_status();
@@ -287,7 +294,7 @@ fn start_loaded(
 	refresh: StackRefresh,
 	timer: Arc<ManualTimer>,
 	clock: Arc<ManualClock>,
-	responses: Vec<Result<StackFetchResponse, GenericError>>,
+	responses: Vec<Result<StackFetchAnswer, GenericError>>,
 ) -> Started {
 	let (told, statuses) = channel();
 	let fetches = Arc::<AtomicUsize>::default();
@@ -719,17 +726,35 @@ fn requests_made_during_a_fetch_lead_to_one_more_fetch() {
 /// ignores `max_bytes` cannot make the core parse an unbounded body.
 #[test]
 fn a_document_past_the_size_cap_is_not_read() {
-	let oversized = Ok(StackFetchResponse::Document {
-		bytes: vec![b' '; usize::try_from(MAX_DESCRIPTOR_BYTES).expect("fits usize") + 1],
+	let oversized = Ok(StackFetchAnswer {
+		status: 200,
 		etag: None,
+		location: None,
+		body: vec![b' '; usize::try_from(MAX_DESCRIPTOR_BYTES).expect("fits usize") + 1],
 	});
 	let started = start(Arc::default(), vec![oversized]);
 	let _at_start = started.next_status();
 
 	assert_eq!(
 		started.next_status().last_refresh,
-		unreachable_because("1048577 bytes is larger than 1048576")
+		unreachable_because("larger than 1048576 bytes")
 	);
+}
+
+/// An unchanged descriptor costs no body: the core sends the `ETag` it holds,
+/// and a `304` to it keeps the copy current. A `304` to a request without
+/// that `ETag` vouches for nothing, so the `ETag` has to reach the host.
+#[test]
+fn a_not_modified_answer_to_the_held_etag_keeps_the_copy_current() {
+	let not_modified =
+		StackFetchAnswer { status: 304, etag: None, location: None, body: Vec::new() };
+	let (host, _) = fetching_host(vec![published_with_etag(&bundled()), Ok(not_modified)]);
+	let refresh = load(Arc::default(), Arc::default(), manual_clock());
+
+	let outcomes =
+		[(); 2].map(|()| futures::executor::block_on(refresh.fetch_now(&host)).last_refresh);
+
+	assert_eq!(outcomes, [Some(StackRefreshOutcome::Current), Some(StackRefreshOutcome::Current)]);
 }
 
 /// A core that woke every minute to ask whether a fetch is due would keep a
@@ -1351,7 +1376,7 @@ fn the_refreshed_stack_equals_the_bundled_one() {
 /// A host for [`StackRefresh::import`] and [`StackRefresh::fetch_now`] that
 /// answers fetches with `responses`, and the count of fetches it was asked for.
 fn fetching_host(
-	responses: Vec<Result<StackFetchResponse, GenericError>>,
+	responses: Vec<Result<StackFetchAnswer, GenericError>>,
 ) -> (QueuedHost, Arc<AtomicUsize>) {
 	let (told, _statuses) = channel();
 	let fetches = Arc::<AtomicUsize>::default();
@@ -1427,9 +1452,11 @@ fn an_imported_stack_that_cannot_be_fetched_is_refused_with_the_reason() {
 #[test]
 fn an_unsigned_stack_is_imported_under_the_id_of_its_url() {
 	let records = Arc::<MemoryRecords>::default();
-	let unsigned = Ok(StackFetchResponse::Document {
-		bytes: serde_json::to_vec(&bundled()).unwrap(),
+	let unsigned = Ok(StackFetchAnswer {
+		status: 200,
 		etag: None,
+		location: None,
+		body: serde_json::to_vec(&bundled()).unwrap(),
 	});
 	let (host, _) = fetching_host(vec![unsigned]);
 	let link = crate::test_support::test_stack_link(None);
@@ -1549,7 +1576,7 @@ fn fetch_now_keeps_the_copy_when_the_fetch_fails() {
 fn an_unsigned_copy_with_a_lower_sequence_is_taken_and_kept() {
 	let unsigned = |sequence: u32| {
 		let bytes = serde_json::to_vec(&published_test_descriptor_at(sequence)).unwrap();
-		Ok(StackFetchResponse::Document { bytes, etag: None })
+		Ok(StackFetchAnswer { status: 200, etag: None, location: None, body: bytes })
 	};
 	let records = Arc::<MemoryRecords>::default();
 	let link = crate::test_support::test_stack_link(None);
@@ -1574,9 +1601,11 @@ fn an_unsigned_copy_with_a_lower_sequence_is_taken_and_kept() {
 fn an_unsigned_server_below_the_bundled_copy_asks_for_one_restart() {
 	let unsigned = |descriptor: &serde_json::Value| serde_json::to_vec(descriptor).unwrap();
 	let serving = |descriptor: &serde_json::Value| {
-		fetching_host(vec![Ok(StackFetchResponse::Document {
-			bytes: unsigned(descriptor),
+		fetching_host(vec![Ok(StackFetchAnswer {
+			status: 200,
 			etag: None,
+			location: None,
+			body: unsigned(descriptor),
 		})])
 		.0
 	};

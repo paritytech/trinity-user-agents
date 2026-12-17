@@ -41,9 +41,9 @@ pub use crate::{
 	product_id::{ExecutableKind, PRODUCT_ID_MAX_BYTES, ProductId, ProductIdError},
 	stack::{
 		BuildConfig, BuildConfigError, CoreStorageRecords, Pinned, ReplaceCheck,
-		ReservedValuesPolicy, Stack, StackChains, StackError, StackFetchRequest,
-		StackFetchResponse, StackHost, StackIdentity, StackMismatch, StackRecords, StackRefresh,
-		StackRefreshOutcome, StackRun, StackStatus, UnservedProduct,
+		ReservedValuesPolicy, Stack, StackAnswerError, StackChains, StackError, StackFetchAnswer,
+		StackFetchRequest, StackFetchResponse, StackHost, StackIdentity, StackMismatch,
+		StackRecords, StackRefresh, StackRefreshOutcome, StackRun, StackStatus, UnservedProduct,
 	},
 };
 
