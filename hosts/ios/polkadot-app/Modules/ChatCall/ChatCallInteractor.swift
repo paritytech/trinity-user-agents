@@ -280,10 +280,10 @@ private extension ChatCallInteractor {
 
         await applyInitialVideoState()
 
+        setupAudioSession()
         callKitManager.startOutgoingCall(with: makeCallKitInput())
         discoverCapabilities()
         callEngine.connect()
-        setupAudioSession()
         operatingSystemMediator.disableScreenSleep()
     }
 
@@ -297,6 +297,8 @@ private extension ChatCallInteractor {
 
         await applyInitialVideoState()
 
+        setupAudioSession()
+
         if notifiesCallKit {
             callKitManager.answerFromAppOrEnsureStarted(with: makeCallKitInput())
         }
@@ -305,7 +307,6 @@ private extension ChatCallInteractor {
 
         discoverCapabilities()
         callEngine.connect()
-        setupAudioSession()
         operatingSystemMediator.disableScreenSleep()
     }
 
