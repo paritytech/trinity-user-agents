@@ -2524,28 +2524,6 @@
         }
       }
     },
-    "root.init.failure.services.subtitle" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "We're working on a fix."
-          }
-        }
-      }
-    },
-    "root.init.failure.services.title" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Service configuration failed"
-          }
-        }
-      }
-    },
     "root.init.failure.unknown.subtitle" : {
       "extractionState" : "manual",
       "localizations" : {
