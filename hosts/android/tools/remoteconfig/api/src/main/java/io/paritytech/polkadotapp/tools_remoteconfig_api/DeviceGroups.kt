@@ -1,0 +1,17 @@
+package io.paritytech.polkadotapp.tools_remoteconfig_api
+
+import kotlinx.coroutines.flow.Flow
+
+interface DeviceGroups {
+    /**
+     * Groups defined in Remote Config, each with the membership Firebase last reported for this device
+     */
+    fun groups(): Flow<List<DeviceGroup>>
+
+    /**
+     * Joins or leaves [groupId], then refetches the config so that [groups] carries what Firebase decided
+     */
+    suspend fun setMember(groupId: String, isMember: Boolean): Result<Unit>
+}
+
+data class DeviceGroup(val id: String, val isMember: Boolean)

@@ -73,13 +73,21 @@ class FirebaseRemoteConfigDataSource @Inject constructor(
         return remoteConfig.getLong(key)
     }
 
+    override suspend fun keysWithPrefix(prefix: String): Set<String> {
+        return remoteConfig.getKeysByPrefix(prefix)
+    }
+
+    override suspend fun setCustomSignal(key: String, value: String?): Result<Unit> {
+        val signals = CustomSignals.Builder()
+            .put(key, value)
+            .build()
+        return remoteConfig.setCustomSignals(signals).executeSuspend().coerceToUnit()
+    }
+
     override fun configUpdates(): Flow<Set<String>> = configUpdates
 
     private suspend fun setEnvironmentSignal(): Result<Unit> {
-        val signals = CustomSignals.Builder()
-            .put(ENVIRONMENT_SIGNAL, testnetEnvironment.toEnvironmentSignal())
-            .build()
-        return remoteConfig.setCustomSignals(signals).executeSuspend().coerceToUnit()
+        return setCustomSignal(ENVIRONMENT_SIGNAL, testnetEnvironment.toEnvironmentSignal())
     }
 
     private fun TestnetEnvironment.toEnvironmentSignal(): String {
