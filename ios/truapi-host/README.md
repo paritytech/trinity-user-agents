@@ -131,6 +131,9 @@ runtime as `HostRuntimeConfig.launchServices`. Both are documented in
 `StackServices.chainConfig(config:)` writes the stack's chains into the app's own
 chain config, as
 [chain_config.rs](../../rust/crates/truapi/src/stack/chain_config.rs) describes.
+`staleChainCaches(chains:record:)` names the chains whose cached data the app drops, and
+`BundledStack.chainId(role:)` gives the id of a role's chain before the app reads its launch services. Both are documented in
+[host_chain.rs](../../rust/crates/truapi/src/stack/host_chain.rs) and config.rs.
 
 Run the package tests in their UIKit host on an iOS simulator (the xcframework has no macOS slice). The helper installs pinned XcodeGen under `.agent/tools`, generates the project, and selects an available simulator:
 

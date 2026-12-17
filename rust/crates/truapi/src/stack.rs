@@ -36,7 +36,7 @@ use crate::{CallError, ProductId, dotns_name::is_dns_label, product_id::PRODUCT_
 pub use build_config::{AppIds, BuildConfig, BuildConfigError};
 pub use chain_config::ChainConfigError;
 pub use fetcher::StackFetcher;
-pub use host_chain::HostChain;
+pub use host_chain::{HostChain, StaleChainCaches, stale_chain_caches};
 pub use pinned::Pinned;
 pub use records::{CoreStorageRecords, ReplaceCheck, StackRecords};
 pub use refresh::{StackChecks, StackHost, StackRefresh};

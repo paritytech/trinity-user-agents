@@ -373,7 +373,9 @@ once and when such a host is told to restart. The host passes them to each runti
 documents both, and [`StackServices`](src/stack/services.rs) says which copy each
 one comes from. `StackServices::chain_config` writes the stack's chains into the
 app's own chain config, as [`src/stack/chain_config.rs`](src/stack/chain_config.rs)
-describes.
+describes. `stale_chain_caches` in [`src/stack/host_chain.rs`](src/stack/host_chain.rs)
+names the chains whose cached data the host drops, and `BundledStack::chain_id`
+gives the id of a role's chain before the host reads its launch services.
 
 #### After a wipe
 
