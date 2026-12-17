@@ -6,24 +6,27 @@ import TrUAPIHost
 @testable import polkadot_app
 
 struct AssetPinnedPocketCardsTests {
-    let pinned = AssetPinnedPocketCards(tld: "paseo")
+    let pinned: AssetPinnedPocketCards
 
-    /// The core pins the card on its stack's network.
-    @Test(arguments: ["dot", "paseo", "testnet"])
-    func namesAPinnedCardOnTheStacksNetwork(tld: String) throws {
-        let key = try PocketCardKey(productId: ProductId("peopl.\(tld)"), cardId: PocketCardId(value: "humanity"))
-        let pinned = AssetPinnedPocketCards(tld: tld)
+    init() throws {
+        pinned = try AssetPinnedPocketCards(stack: TestStacks.paseoNextV2())
+    }
+
+    /// The stack pins the card under its own network's product.
+    @Test
+    func namesAPinnedCardOnTheStackNetwork() throws {
+        let key = try PocketCardKey(productId: ProductId("peopl.paseo"), cardId: PocketCardId(value: "humanity"))
 
         #expect(pinned.pinned(key) == PocketCardEntry(key: key, title: "Humanity", privileged: true))
     }
 
-    /// Another network's personhood product is a different product on this
-    /// stack, so its card is not pinned here.
-    @Test
-    func doesNotPinTheCardOfAnotherNetworksProduct() {
-        let otherNetwork = PocketCardKey(productId: try! ProductId("peopl.dot"), cardId: PocketCardId(value: "humanity"))
+    /// The same label on another network is another publisher, so it does not
+    /// borrow the stack's pin.
+    @Test(arguments: ["peopl.dot", "peopl.testnet"])
+    func doesNotPinTheCardOnAnotherNetwork(productId: String) throws {
+        let key = try PocketCardKey(productId: ProductId(productId), cardId: PocketCardId(value: "humanity"))
 
-        #expect(pinned.pinned(otherNetwork) == nil)
+        #expect(pinned.pinned(key) == nil)
     }
 
     /// The same card id on a product that does not back it is not pinned, so a
