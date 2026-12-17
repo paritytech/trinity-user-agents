@@ -7,13 +7,13 @@ extension DubCheckError: @retroactive ErrorContentConvertible {
         switch self {
         case .OutOfService:
             ErrorContent(
-                title: String(localized: .claimUsernameOutOfServiceTitle),
-                message: String(localized: .claimUsernameOutOfServiceMessage)
+                title: String(localized: .Stack.claimUsernameOutOfServiceTitle),
+                message: String(localized: .Stack.claimUsernameOutOfServiceMessage)
             )
         case .RestartRequired:
             ErrorContent(
-                title: String(localized: .claimUsernameRestartRequiredTitle),
-                message: String(localized: .claimUsernameRestartRequiredMessage)
+                title: String(localized: .Stack.claimUsernameRestartRequiredTitle),
+                message: String(localized: .Stack.claimUsernameRestartRequiredMessage)
             )
         case .Unreachable:
             ErrorContent(

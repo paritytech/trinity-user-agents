@@ -1344,30 +1344,6 @@
         }
       }
     },
-    "claim.username.out.of.service.message" : {
-      "comment" : "Message of the alert shown when the app can't claim a username because the network's username service can't attest usernames on the People Chain, for example after the chain was reset",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "This network can't register new usernames right now. Try again later."
-          }
-        }
-      }
-    },
-    "claim.username.out.of.service.title" : {
-      "comment" : "Title of the alert shown when the app can't claim a username because the network's username service can't attest usernames on the People Chain, for example after the chain was reset",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Usernames unavailable"
-          }
-        }
-      }
-    },
     "claim.username.placeholder" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1408,30 +1384,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Recover here"
-          }
-        }
-      }
-    },
-    "claim.username.restart.required.message" : {
-      "comment" : "Message of the alert shown when the app can't claim a username until it restarts, because the network now uses a different username service or People Chain from the one the app started with",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "This network changed its username settings. Close the app from the app switcher and reopen it, then try again."
-          }
-        }
-      }
-    },
-    "claim.username.restart.required.title" : {
-      "comment" : "Title of the alert shown when the app can't claim a username until it restarts, because the network now uses a different username service or People Chain from the one the app started with",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Restart the app"
           }
         }
       }
