@@ -119,8 +119,8 @@ struct RustRuntimeBridgeTests {
     /// reach the router's app-link path, which takes it to the Pocket.
     @Test func navigateToHandsAPocketLinkToTheAppLinkPath() async throws {
         let router = MockNavigationRouter()
-        let bridge = makeBridge(
-            hostProvider: ProductHostFactory(tld: "dot"),
+        let bridge = try makeBridge(
+            hostProvider: ProductHostFactory(stack: TestStacks.polkadot()),
             router: router
         )
         let link = "polkadotapp://pocket/add?product=game.dot&card=loyalty"

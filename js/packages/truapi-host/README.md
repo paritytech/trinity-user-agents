@@ -63,11 +63,14 @@ Ids the core hands to a host are ids the stack serves, also when a product wrote
 A pairing or signing host runtime keeps the descriptor current when the host passes two raw callbacks to `create`, typed
 as `StackCallbacks`. A `WasmProductRuntime` built on its own starts from the stored copy but does not refresh it.
 
-- `fetchStackDescriptor(request)`: fetch `request.url` with a `GET`, without following redirects, and answer `document`
-  or `notModified`. Throw for anything else. `notModified` counts only for a request with `ifNoneMatch`, and fails the
-  fetch otherwise. The core asks once its copy is an hour old, which is at start unless the copy it stored was fetched
-  less than an hour ago, and on `refreshStack()`. A sleeping device can stretch that hour, so call `refreshStack()` when
-  the page becomes visible again. The core also fetches the DUB's attester through this callback.
+- `fetchStackDescriptor(request)`: send a `GET` to `request.url` with `redirect: "manual"` and `If-None-Match` set to
+  `request.ifNoneMatch` when it has one. Answer with the status, the `ETag` and `Location` headers and, for a `200`, the
+  body, read up to `request.maxBytes`. Throw only when no answer came. The core decides what the answer serves: a `200`
+  within `maxBytes` is the descriptor, a `304` counts only for a request with `ifNoneMatch`, and a redirect or any other
+  status fails the fetch. A browser reports a redirect as status `0`, without its `Location`. The core asks once its
+  copy is an hour old, which is at start unless the copy it stored was fetched less than an hour ago, and on
+  `refreshStack()`. A sleeping device can stretch that hour, so call `refreshStack()` when the page becomes visible
+  again. The core also fetches the DUB's attester through this callback.
 - `stackChanged(status)`: the `StackStatus` at start, and on each change. For a host without `fetchStackDescriptor` only
   `mismatches` changes, when a chain's answer changes it. `restartRequired` means a newer copy changes the genesis hash
   of the relay, Asset Hub, People or Bulletin chain, the network, the generation, or a service or contract a native

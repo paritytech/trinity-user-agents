@@ -9,10 +9,8 @@ protocol StackChainCachesDropping: AnyObject {
     func dropCaches(ofChainsIn chains: [HostChain]) -> CompoundOperationWrapper<Void>
 }
 
-/// Drops what the app cached from a stack chain once its `cacheKey` moves: the chain restarted from genesis, the stack
-/// started a new generation, or the build runs another stack. A chain the app has no key for counts as moved, because
-/// the id may have named another chain before, and a sync without stack chains forgets every key. The storage cache
-/// is keyed by a hash of chain id and storage key, so it is dropped whole.
+/// Drops the cached data of the stack chains `staleChainCaches` names, and stores the core's record only once the
+/// drops succeed. The storage cache is keyed by a hash of chain id and storage key, so it is dropped whole.
 final class StackChainCaches: StackChainCachesDropping {
     private let settings: SettingsManagerProtocol
     private let runtimeMetadataRepository: AnyDataProviderRepository<RuntimeMetadataItem>
@@ -29,31 +27,21 @@ final class StackChainCaches: StackChainCachesDropping {
     }
 
     func dropCaches(ofChainsIn chains: [HostChain]) -> CompoundOperationWrapper<Void> {
-        let cachedUnder = storedCacheKeys()
-        let cacheKeys = chains.reduce(into: [String: String]()) { $0[$1.chainId] = $1.cacheKey }
-        guard cacheKeys != cachedUnder else {
+        let stale = staleChainCaches(chains: chains, record: settings.string(for: .stackChainCacheKeys))
+        guard let record = stale.record else {
             return .createWithResult(())
         }
 
-        let moved = chains.filter { cachedUnder[$0.chainId] != $0.cacheKey }.map(\.chainId)
-        let dropOperations = moved.isEmpty ? [] : [
-            runtimeMetadataRepository.saveOperation({ [] }, { moved }),
+        let dropOperations = stale.chainIds.isEmpty ? [] : [
+            runtimeMetadataRepository.saveOperation({ [] }, { stale.chainIds }),
             storageRepository.deleteAllOperation()
         ]
         let recordOperation = ClosureOperation<Void> { [settings] in
             try dropOperations.forEach { try $0.extractNoCancellableResultData() }
-            settings.set(anyValue: cacheKeys, for: Self.settingsKey)
+            settings.set(string: record, for: .stackChainCacheKeys)
         }
         dropOperations.forEach(recordOperation.addDependency)
 
         return CompoundOperationWrapper(targetOperation: recordOperation, dependencies: dropOperations)
-    }
-}
-
-private extension StackChainCaches {
-    static var settingsKey: String { SettingsKey.stackChainCacheKeys.rawValue }
-
-    func storedCacheKeys() -> [String: String] {
-        settings.anyValue(for: Self.settingsKey) as? [String: String] ?? [:]
     }
 }

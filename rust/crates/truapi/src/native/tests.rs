@@ -2546,6 +2546,46 @@ fn a_rebuilt_runtime_runs_the_descriptor_the_last_one_fetched() {
 	);
 }
 
+/// A host keeps a chain's data under the id it reads by role, before it reads
+/// its launch services, so that id is the one the launch services give the
+/// chain: the build config's for a role the config lists, and one with the
+/// stack's id in it for a role it does not.
+#[test]
+fn a_bundled_stack_gives_each_role_the_chain_id_its_launch_services_carry() {
+	let descriptor =
+		crate::test_support::test_descriptor("paseo", [0xa2; 32], [0xbb; 32], [0xcc; 32]);
+	let app_ids = crate::stack::AppIds {
+		chains: BTreeMap::from([("People".to_owned(), "nightly-people".to_owned())]),
+		payment_asset: BTreeMap::new(),
+	};
+	let (link, signed) = crate::test_support::sign_test_descriptor(&descriptor);
+	let stack = BundledStack {
+		config: crate::test_support::test_build_config(
+			&link,
+			serde_json::json!({ "allowed": false }),
+			&app_ids,
+		),
+		descriptor: signed,
+	};
+	let pointer = Pointer::from_link(&link).expect("test link is a stack link");
+	let descriptor: Descriptor =
+		serde_json::from_value(descriptor).expect("a test descriptor parses");
+	let launched = HostChain::of_stack(&pointer.stack_id(), &descriptor, &app_ids.chains);
+
+	let by_role: Vec<(String, String)> = launched
+		.iter()
+		.map(|chain| {
+			let role: truapi::latest::ChainIdentifier =
+				chain.role.parse().expect("the test stack's roles are chain identifiers");
+			let chain_id = stack.chain_id(role).expect("the build config parses");
+			(chain.role.clone(), chain_id)
+		})
+		.collect();
+	let launched_ids: Vec<(String, String)> =
+		launched.into_iter().map(|chain| (chain.role, chain.chain_id)).collect();
+	assert_eq!(by_role, launched_ids);
+}
+
 /// The app's own features start before its runtime, and must use the stack
 /// the runtime will run: after a wipe that is the copy the last runtime
 /// stored, not the bundled one, or the app would call the old stack's DUB
