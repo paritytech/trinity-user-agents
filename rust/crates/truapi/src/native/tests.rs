@@ -2595,17 +2595,14 @@ fn a_bundled_stack_gives_each_role_the_chain_id_its_launch_services_carry() {
 	assert_eq!(by_role, launched_ids);
 }
 
-/// The app's own features start before its runtime, and must use the stack
-/// the runtime will run: after a wipe that is the copy the last runtime
-/// stored, not the bundled one, or the app would call the old stack's DUB
-/// while its core runs the new chains. What that copy lacks still comes from
-/// the bundled copy, and a database that does not open leaves the bundled
-/// copy's services, so the app can start. An app keeps its services for the
-/// process and can build a second runtime in it, so a runtime that starts
-/// from a copy giving other services than the app kept asks for a restart.
-/// Every copy keeps the chain ids the build config gives, or the app and the
-/// runtime would disagree on them and the app would be told to restart on
-/// every launch.
+/// The app's own features start before its runtime and must use the stack it
+/// will run. After a wipe the runtime starts from the stored copy, so the app
+/// must too, or it would call the old DUB while the core runs the new chains.
+/// Gaps still come from the bundled copy, and a database that does not open
+/// gives the bundled services so the app can start. A second runtime in the
+/// same process that starts from a copy with other services asks for a restart.
+/// Every copy keeps the build config's chain ids, or the app would be told to
+/// restart on every launch.
 #[test]
 fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 	let address = |byte: u8| format!("0x{}", hex::encode([byte; 20]));

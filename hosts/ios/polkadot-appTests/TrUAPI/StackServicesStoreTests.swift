@@ -6,9 +6,8 @@ import TrUAPIHost
 @testable import polkadot_app
 
 struct StackServicesStoreTests {
-    /// The app reads the copy its core will start from, so both call the same stack. Features such as Coinage capture
-    /// what they read when they start, so the store reads once and keeps it for the run, and each runtime checks its
-    /// copy against that same read.
+    /// Features such as Coinage capture the services when they start, so the store reads once per run and every runtime
+    /// checks its copy against that read.
     @Test
     func theServicesAreReadOncePerRun() {
         let reads = CallCounter()
@@ -27,10 +26,9 @@ struct StackServicesStoreTests {
         #expect(issues.reported.isEmpty)
     }
 
-    /// A failed read stops setup on the services screen, which has no Try Again because another read in the same
-    /// launch reads the same stack. The store keeps the failure for the run and reports it once as a critical issue,
-    /// because the line it writes to the device log stays on the device. The issue carries the error's type and leaves
-    /// out its text, which can hold the stack's URLs.
+    /// A retry would read the same stack, so a failure is kept for the run. It is reported once as a critical issue,
+    /// since the log line never leaves the device. The issue carries the error's type but not its text, which can hold
+    /// the stack's URLs.
     @Test
     func aFailedReadGivesNoServicesForTheRunAndIsReportedOnce() {
         let reads = CallCounter()
