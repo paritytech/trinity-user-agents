@@ -357,7 +357,8 @@ hands back what the server answered as a `StackFetchAnswer`, and
 `StackFetchAnswer::into_response` decides what that answer serves, so every
 native host gets the same status, size and redirect rules from the core. A
 browser host passes the `fetchStackDescriptor` and `stackChanged` raw
-callbacks, and the core keeps the descriptor in core storage under
+callbacks. Its `fetchStackDescriptor` answers with the same fields and gets
+the same rules. The core keeps that host's descriptor in core storage under
 `CoreStorageKey::StackRecord`.
 Without the callbacks the core stays on the descriptor it started from.
 
@@ -410,6 +411,9 @@ stack's chains, as [`src/stack/chain_config.rs`](src/stack/chain_config.rs)
 describes. The core reads the asset once per launch, after the host installs its
 stack callbacks, and calls `NativeStackCallbacks::chain_config_changed` when a
 read changes that config.
+`stale_chain_caches` in [`src/stack/host_chain.rs`](src/stack/host_chain.rs)
+names the chains whose cached data the host drops, and `BundledStack::chain_id`
+gives the id of a role's chain before the host reads its launch services.
 
 #### After a wipe
 

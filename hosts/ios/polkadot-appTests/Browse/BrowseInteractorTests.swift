@@ -8,7 +8,7 @@ import UIKit
 
 final class BrowseInteractorTests {
     private func makeHost() -> ProductHost? {
-        ProductHost.parse("browse.dot", tld: "dot")
+        try? ProductHost.parse("browse.dot", stack: TestStacks.polkadot())
     }
 
     @Test

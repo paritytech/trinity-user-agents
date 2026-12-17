@@ -129,7 +129,7 @@ private final class RecordingOutput: ExpandedPocketCardInteractorOutputProtocol 
 }
 
 private func makeConfiguration() throws -> SPAConfiguration {
-    let hosts = ProductHostFactory(tld: "dot")
+    let hosts = try ProductHostFactory(stack: TestStacks.polkadot())
     let host = try #require(hosts.host(rawString: "test.dot"))
 
     return SPAConfiguration(title: nil, isRootScreen: false, showMoreButton: false, page: ProductPage(host: host))

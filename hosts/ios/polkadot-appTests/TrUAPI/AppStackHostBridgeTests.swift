@@ -12,7 +12,7 @@ struct AppStackHostBridgeTests {
     @Test
     func theStatusesReachThePresenterInTheOrderTheCoreReportedThem() async {
         let presenter = RecordingNoticePresenter()
-        let bridge = AppStackHostBridge(logger: StubLogger(), notices: presenter, eventCenter: MockEventCenter())
+        let bridge = AppStackHostBridge(notices: presenter, eventCenter: MockEventCenter())
         let statuses = ["1", "2", "3"].map { makeStackStatus(generation: $0) }
 
         await Task.detached {
@@ -32,11 +32,7 @@ struct AppStackHostBridgeTests {
         let eventCenter = MockEventCenter()
         let syncs = ChainConfigChanges()
         eventCenter.add(observer: syncs, dispatchIn: nil)
-        let bridge = AppStackHostBridge(
-            logger: StubLogger(),
-            notices: RecordingNoticePresenter(),
-            eventCenter: eventCenter
-        )
+        let bridge = AppStackHostBridge(notices: RecordingNoticePresenter(), eventCenter: eventCenter)
 
         bridge.chainConfigChanged()
 

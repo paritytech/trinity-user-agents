@@ -364,7 +364,7 @@ private extension ProductExecutableCacheTests {
         ProductContentCache(
             store: ProductManifestFileStore(directory: manifestsDirectory ?? self.manifestsDirectory),
             storage: DotNsLocalStorage(content: storage, contentHashes: contentHashCache),
-            tld: "dot",
+            stack: TestStack.polkadot,
             resolverFactory: ProductResolverFactory(screening: .passingThrough, logger: SilentLogger()),
             logger: SilentLogger()
         )
@@ -375,7 +375,7 @@ private extension ProductExecutableCacheTests {
             contractApi: contracts,
             carFetcher: carFetcher ?? fetcher,
             storage: DotNsLocalStorage(content: storage, contentHashes: contentHashCache),
-            hostProvider: ProductHostFactory(tld: "dot"),
+            hostProvider: ProductHostFactory(stack: TestStack.polkadot),
             resolverFactory: ProductResolverFactory(screening: .passingThrough, logger: SilentLogger())
         )
     }
