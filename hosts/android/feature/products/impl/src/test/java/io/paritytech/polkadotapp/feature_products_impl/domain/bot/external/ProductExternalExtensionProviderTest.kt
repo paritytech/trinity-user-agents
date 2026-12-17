@@ -4,10 +4,7 @@ import android.content.Context
 import io.mockk.every
 import io.mockk.mockk
 import io.paritytech.polkadotapp.feature_chats_api.domain.ProductChatStoreAccess
-import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTld
-import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTldProvider
 import io.paritytech.polkadotapp.feature_products_api.model.Product
-import io.paritytech.polkadotapp.feature_products_api.model.derivation.ReservedProductIds
 import io.paritytech.polkadotapp.feature_products_impl.data.repository.ProductIntegrationRepository
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductBotFactory
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductChatExtension
@@ -18,11 +15,14 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import uniffi.truapi.PlacedChat
+import uniffi.truapi.PrivilegedProductEntry
+import uniffi.truapi.PrivilegedProductUsage
 import uniffi.truapi.ProductId
+import uniffi.truapi.Stack
 
 class ProductExternalExtensionProviderTest {
-    private val tld = requireNotNull(DotNsTld.parse("paseo"))
-    private val jollity = Product(ReservedProductIds.game(tld), "Jollity", icon = null)
+    private val jollity = Product(ProductId.parse("dim2.paseo").getOrThrow(), "Jollity", icon = null)
     private val playground = Product(ProductId.parse("truapi-playground.paseo").getOrThrow(), "TrUAPI Playground", icon = null)
 
     private val integrationRepository: ProductIntegrationRepository = mockk()
@@ -47,23 +47,26 @@ class ProductExternalExtensionProviderTest {
         assertEquals(listOf(playground to ProductChatExtensionOrigin.InstalledByUser), extensions.map { it.product to it.origin })
     }
 
-    // On a fork, the host places the fork's game product, not Polkadot's.
+    // The stack names the chat products, so a host chat appears without any install.
     @Test
-    fun `a fork places its own network's game product in host chats`() = runTest {
+    fun `places the stack's chat product in host chats`() = runTest {
         val context: Context = mockk(relaxed = true)
-        val tldProvider: DotNsTldProvider = mockk {
-            every { currentTldOrNull() } returns DotNsTld.parse("test")!!
+        val stackGame = ProductId.parse("dim2.test").getOrThrow()
+        val stack: Stack = mockk {
+            every { privilegedProducts() } returns listOf(
+                PrivilegedProductEntry(stackGame, listOf(PrivilegedProductUsage.Chat(PlacedChat("jollity", "Jollity"))))
+            )
         }
         val provider = ProductExternalExtensionProvider(
             integrationRepository,
             ProductBotFactory(context, mockk(), mockk(), mockk(), mockk<ProductChatStoreAccess>(relaxed = true)),
-            HostPlacedProducts(tldProvider),
+            HostPlacedProducts(stack),
         )
         every { integrationRepository.observeProductsByType(IntegrationType.Chat) } returns flowOf(emptyList())
 
         val placed = provider.observeExtensions().first().map { (it as ProductChatExtension).product.id }
 
-        assertEquals(listOf(ProductId.parse("dim2.test").getOrThrow()), placed)
+        assertEquals(listOf(stackGame), placed)
     }
 
     // Unioned rather than written to the product tables, as Pocket does with its pinned card:

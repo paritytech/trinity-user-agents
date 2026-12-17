@@ -407,25 +407,7 @@ class PocketViewModelTest {
         assertNull(viewModel.shownProduct.value)
     }
 
-    /**
-     * A host-placed card is the one most likely to be opened, and only the host places one, so the
-     * set cannot grow with use. Fetching its pages when the collection arrives spends the time the
-     * user spends looking at the cards; waiting for [PocketViewModel.selectCard] offers only the
-     * half second the card takes to travel.
-     */
-    @Test
-    fun `a privileged card's product is fetched as soon as the collection arrives`() = runTest(testDispatcher) {
-        val card = privilegedCard("humanity")
-        every { interactor.observeProductCards() } returns flowOf(listOf(card))
-
-        val viewModel = createViewModel()
-        settledCards(viewModel)
-
-        coVerify(exactly = 1) { interactor.warmUpProduct(card.key) }
-    }
-
-    // The cost of warming every card is what the privileged set exists to avoid: a user holding
-    // cards from a dozen products would otherwise fetch a dozen archives on opening the tab.
+    // A user holding cards from a dozen products would otherwise fetch a dozen archives on opening the tab.
     @Test
     fun `a card the user added is fetched only once it is selected`() = runTest(testDispatcher) {
         val card = productCard("loyalty")
@@ -439,23 +421,6 @@ class PocketViewModelTest {
         advanceUntilIdle()
 
         coVerify(exactly = 1) { interactor.warmUpProduct(card.key) }
-    }
-
-    // The collection re-emits whenever it changes, and a fetch answered from cache still costs a
-    // chain read to reach that cache.
-    @Test
-    fun `a privileged product is fetched once however often the collection changes`() = runTest(testDispatcher) {
-        val privileged = privilegedCard("humanity")
-        val collection = MutableStateFlow(listOf(privileged))
-        every { interactor.observeProductCards() } returns collection
-
-        val viewModel = createViewModel()
-        settledCards(viewModel)
-
-        collection.value = listOf(privileged, productCard("loyalty"))
-        advanceUntilIdle()
-
-        coVerify(exactly = 1) { interactor.warmUpProduct(privileged.key) }
     }
 
     // Expanding a card draws a second copy of it, and that copy's first frame shows whatever face it
