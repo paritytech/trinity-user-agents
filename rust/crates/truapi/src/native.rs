@@ -25,11 +25,9 @@ mod executor;
 mod funding;
 mod funding_feed;
 mod funding_page;
-mod host_placed_chat;
 mod materials;
 mod platform;
 mod pocket;
-mod privileged_product;
 mod product_archive;
 mod product_source;
 mod public_profile;
@@ -45,7 +43,7 @@ pub use crate::{
 		dotns::{NavigateDecision, PocketDeeplinkAction, ProductLink},
 		scanner::{ScanFilter, ScanVerdict},
 	},
-	pocket_cards::{PinnedPocketCard, PocketAddError, PocketCardRemoval, PocketEntry},
+	pocket_cards::{PocketAddError, PocketCardRemoval, PocketEntry},
 };
 pub use callbacks::{
 	HostCallbacks, NativeBalanceCallbacks, NativeChatCallbacks, NativeContactsCallbacks,
@@ -64,12 +62,8 @@ pub use funding_page::{
 	funding_page_allows_media, funding_page_allows_navigation, funding_page_matches_return,
 	funding_page_origin,
 };
-#[allow(deprecated)]
-pub use host_placed_chat::{HostPlacedChat, host_placed_chats};
 pub use materials::{NativeMaterialsObserver, NativeMaterialsResolution};
 pub use pocket::NativePocketObserver;
-#[allow(deprecated)]
-pub use privileged_product::{pinned_pocket_cards, privileged_product_id, privileged_product_label};
 pub use product_archive::{ArchiveFile, archive_files};
 pub use product_source::{ProductSource, product_source};
 pub use public_profile::NativePublicProfileObserver;
@@ -234,14 +228,6 @@ pub fn product_id_name(product_id: ProductId) -> Option<String> {
 #[uniffi::export]
 pub fn product_id_matches_network(product_id: ProductId, network_suffix: String) -> bool {
 	product_id.matches_network(&network_suffix)
-}
-
-/// Whether `product_id` is the game product, Jollity, on any network.
-///
-/// `app.dim2.dot` is not.
-#[uniffi::export]
-pub fn product_id_is_game(product_id: ProductId) -> bool {
-	product_id.is_game_product()
 }
 
 /// Name an executable under its product's full dotNS namespace.
