@@ -14,8 +14,8 @@ import SQLite3
 /// When the file is missing, not on the expected schema, or cannot be read, the snapshot is empty:
 /// native rows still exist as the backup and are counted natively, and Rust adds nothing.
 struct ChatStoreSnapshot: Equatable, Sendable {
-    /// The schema version of `chat_store/schema.rs` the views below belong to.
-    static let expectedSchemaVersion: UInt32 = 3
+    /// Must match `CHAT_SCHEMA_VERSION` in `chat_store/migration.rs`.
+    static let expectedSchemaVersion: UInt32 = 1
 
     /// Whether the file was read on the expected schema version.
     let ready: Bool

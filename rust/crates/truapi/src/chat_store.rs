@@ -15,7 +15,7 @@
 //! readers use [`check_chat_store`] and [`chat_store_badge_projection`], which
 //! open the file read-only and never migrate or boot the runtime.
 
-mod schema;
+mod migration;
 
 use std::{
 	collections::{BTreeMap, BTreeSet},
@@ -58,8 +58,7 @@ use crate::{
 	unix_time::current_unix_millis,
 };
 
-pub use schema::CHAT_SCHEMA_VERSION;
-use schema::chat_migrations;
+pub use migration::CHAT_SCHEMA_VERSION;
 
 /// What this store keeps of a room configuration. The mobile hosts refuse a
 /// configuration other than the default, so the store refuses it too.
@@ -139,7 +138,7 @@ pub struct ChatStoreStatus {
 	pub schema_version: u32,
 	/// Schema version this build creates.
 	pub expected_schema_version: u32,
-	/// The file has the schema version this build serves.
+	/// The file has the expected version and room ownership and badge schema.
 	pub ready: bool,
 	/// The last committed chat revision, when the file is ready.
 	pub commit_revision: Option<u64>,
@@ -465,7 +464,12 @@ pub fn check_chat_store(path: String) -> Result<ChatStoreStatus, ChatStoreError>
 	let conn = open_read_only(Path::new(&path))?;
 	let schema_version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
 	let ready = schema_version == CHAT_SCHEMA_VERSION;
-	let commit_revision = if ready { some_commit_revision(&conn)? } else { None };
+	let commit_revision = if ready {
+		validate_room_schema(&conn)?;
+		some_commit_revision(&conn)?
+	} else {
+		None
+	};
 	Ok(ChatStoreStatus {
 		path,
 		schema_version,
@@ -487,7 +491,25 @@ pub fn chat_store_badge_projection(path: String) -> Result<ChatBadgeProjection, 
 			expected: CHAT_SCHEMA_VERSION,
 		});
 	}
+	validate_room_schema(&conn)?;
 	query_badge_projection(&conn)
+}
+
+fn validate_room_schema(conn: &Connection) -> Result<(), ChatStoreError> {
+	// The version alone does not guarantee that readers can determine room ownership.
+	conn.prepare(
+		r#"SELECT retryable
+		   FROM chat_legacy_room_blocks"#,
+	)?;
+	conn.prepare(
+		r#"SELECT owner
+		   FROM chat_legacy_room_ownership"#,
+	)?;
+	conn.prepare(
+		r#"SELECT contribution
+		   FROM chat_badge_contributions"#,
+	)?;
+	Ok(())
 }
 
 #[uniffi::export]
@@ -780,10 +802,11 @@ impl SqliteChatStore {
 	pub async fn open(path: &Path) -> Result<Self, ChatStoreError> {
 		let config = DbConfig {
 			location: DbLocation::File(path.to_path_buf()),
-			migrations: chat_migrations,
+			migrations: migration::chat_migrations,
 			readers: 2,
 		};
 		let db = Db::open(config).await?;
+		db.read_interactive(validate_room_schema).await?;
 		Ok(Self { db, subscriptions: Arc::new(Mutex::new(Vec::new())) })
 	}
 

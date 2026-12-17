@@ -122,6 +122,9 @@ The Android app's fixed reserved identities also return `ProductId` directly;
 an unsupported configured network is a bug and fails the internal unwrap.
 
 Native hosts can store product Chat rooms in a dedicated Rust SQLite database.
+The app applies [chat migrations](rust/crates/truapi/src/chat_store/migration.rs)
+to `chat.sqlite3` independently of `core.sqlite3`. The iOS notification extension
+reads the ownership and badge views without migrating the file.
 Android and iOS import each legacy room separately. If a room has an invalid
 footer, its history stays read-only in native storage.
 Native screens observe the current revision and subsequent commits through

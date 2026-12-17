@@ -107,7 +107,7 @@ struct ChatStoreSnapshotTests {
     @Test("one snapshot reads ownership, badge contributions and products together")
     func readsViews() throws {
         let path = try makeDatabase { db in
-            try exec("PRAGMA user_version = 3", on: db)
+            try exec("PRAGMA user_version = 1", on: db)
             try exec("CREATE TABLE chat_legacy_room_ownership (product_id TEXT, room_id TEXT, owner TEXT)", on: db)
             try exec("CREATE TABLE chat_badge_contributions (product_id TEXT, room_id TEXT, contribution INTEGER)", on: db)
             try exec("CREATE TABLE chat_rooms (product_id TEXT)", on: db)
@@ -130,12 +130,23 @@ struct ChatStoreSnapshotTests {
         #expect(snapshot.productIds == ["jollity.paseo"])
     }
 
-    @Test("a file on another schema version reads as empty")
-    func wrongSchema() throws {
+    @Test("a file on another schema version reads as empty", arguments: [0, 2, 3])
+    func wrongSchema(version: Int) throws {
         let path = try makeDatabase { db in
-            try exec("PRAGMA user_version = 1", on: db)
+            try exec("PRAGMA user_version = \(version)", on: db)
             try exec("CREATE TABLE chat_legacy_room_ownership (product_id TEXT, room_id TEXT, owner TEXT)", on: db)
             try exec("CREATE TABLE chat_badge_contributions (product_id TEXT, room_id TEXT, contribution INTEGER)", on: db)
+            try exec("CREATE TABLE chat_rooms (product_id TEXT)", on: db)
+        }
+        defer { try? FileManager.default.removeItem(atPath: path) }
+
+        #expect(ChatStoreSnapshot.load(at: path) == .empty)
+    }
+
+    @Test("the version alone does not establish room ownership")
+    func missingViews() throws {
+        let path = try makeDatabase { db in
+            try exec("PRAGMA user_version = 1", on: db)
             try exec("CREATE TABLE chat_rooms (product_id TEXT)", on: db)
         }
         defer { try? FileManager.default.removeItem(atPath: path) }

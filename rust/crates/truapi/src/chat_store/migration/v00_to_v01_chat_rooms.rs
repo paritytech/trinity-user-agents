@@ -1,24 +1,16 @@
-//! Schema of the dedicated chat SQLite file.
-//!
-//! The chat file has its own migrations, independent of the core database.
-//! Product rooms are explicit rows keyed by `(product_id, room_id)`: a
-//! `ChatExtension:` prefix in a chat id is not enough to make a product room.
+//! Schema version 1: product rooms, their history and native reader views.
 
-use rusqlite_migration::{M, Migrations};
+use rusqlite_migration::M;
 
-/// Version of the chat schema that the core creates and checks.
-pub const CHAT_SCHEMA_VERSION: u32 = 3;
-
-/// The chat database's migrations, applied by the app-owned opener.
-pub fn chat_migrations() -> Migrations<'static> {
-	Migrations::new(vec![
-		M::up(INITIAL_SCHEMA),
-		M::up(LEGACY_ROOM_OWNERSHIP),
-		M::up(LEGACY_ROOM_RETRYABLE),
-	])
+/// Creates the product-room store and its ownership and badge views.
+///
+/// Import markers survive deletion. Blocked rooms stay native and read-only;
+/// only a retryable block permits another import attempt.
+pub fn create_chat_rooms() -> M<'static> {
+	M::up(CHAT_ROOMS)
 }
 
-const INITIAL_SCHEMA: &str = "
+const CHAT_ROOMS: &str = r#"
 CREATE TABLE chat_meta (
 	id INTEGER PRIMARY KEY CHECK (id = 1),
 	commit_revision INTEGER NOT NULL,
@@ -91,13 +83,12 @@ CREATE TABLE chat_message_reactions (
 	PRIMARY KEY (stored_id, participant_id, emoji)
 );
 CREATE INDEX chat_message_reactions_message ON chat_message_reactions (stored_id);
-";
 
-const LEGACY_ROOM_OWNERSHIP: &str = "
 CREATE TABLE chat_legacy_room_blocks (
 	product_id TEXT NOT NULL,
 	room_id TEXT NOT NULL,
 	blocked_at INTEGER NOT NULL,
+	retryable INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (product_id, room_id)
 );
 
@@ -147,10 +138,4 @@ WHERE NOT EXISTS (
 	SELECT 1 FROM chat_rooms r
 	WHERE r.product_id = b.product_id AND r.room_id = b.room_id
 );
-";
-
-/// Retryable legacy rooms: a transient import failure blocks the Rust copy
-/// exactly like a permanent block, but a later launch may import it again.
-const LEGACY_ROOM_RETRYABLE: &str = "
-ALTER TABLE chat_legacy_room_blocks ADD COLUMN retryable INTEGER NOT NULL DEFAULT 0;
-";
+"#;

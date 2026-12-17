@@ -1290,6 +1290,70 @@ fn seen_search_summaries_and_badges() {
 }
 
 #[test]
+fn a_matching_version_does_not_make_an_incomplete_room_schema_usable() {
+	for change in [
+		r#"ALTER TABLE chat_legacy_room_blocks DROP COLUMN retryable"#,
+		r#"DROP VIEW chat_legacy_room_ownership"#,
+		r#"DROP VIEW chat_badge_contributions"#,
+	] {
+		let (_dir, path, store) = open_store();
+		block_on(store.close()).unwrap();
+		let path = path.to_string_lossy().into_owned();
+		let conn = Connection::open(&path).unwrap();
+		conn.execute_batch(change).unwrap();
+		std::assert_matches!(check_chat_store(path.clone()), Err(ChatStoreError::Database { .. }));
+		std::assert_matches!(
+			chat_store_badge_projection(path.clone()),
+			Err(ChatStoreError::Database { .. })
+		);
+		assert!(
+			matches!(open_chat_store(path), Err(ChatStoreError::Database { .. })),
+			"the writer must refuse the file after {change}"
+		);
+	}
+}
+
+#[test]
+fn a_newer_chat_file_is_neither_downgraded_nor_reset() {
+	let (_dir, path, store) = open_store();
+	let ctx = product_ctx("example.dot");
+	block_on(store.mark_legacy_room_pending(&ctx.product_id, ROOM)).unwrap();
+	block_on(store.close()).unwrap();
+	let path = path.to_string_lossy().into_owned();
+	let conn = Connection::open(&path).unwrap();
+	let newer = CHAT_SCHEMA_VERSION + 1;
+	conn.pragma_update(None, "user_version", newer).unwrap();
+	assert!(
+		matches!(open_chat_store(path.clone()), Err(ChatStoreError::Database { .. })),
+		"the app must not write to a newer schema"
+	);
+	assert_eq!(
+		check_chat_store(path.clone()).unwrap(),
+		ChatStoreStatus {
+			path: path.clone(),
+			schema_version: newer,
+			expected_schema_version: CHAT_SCHEMA_VERSION,
+			ready: false,
+			commit_revision: None,
+		}
+	);
+	assert_eq!(
+		chat_store_badge_projection(path),
+		Err(ChatStoreError::SchemaNotReady { found: newer, expected: CHAT_SCHEMA_VERSION })
+	);
+	let retryable: bool = conn
+		.query_row(
+			r#"SELECT retryable
+			   FROM chat_legacy_room_blocks
+			   WHERE product_id = ?1 AND room_id = ?2"#,
+			params![ctx.product_id.as_str(), ROOM],
+			|row| row.get(0),
+		)
+		.unwrap();
+	assert!(retryable, "the pending import must survive the refused open");
+}
+
+#[test]
 fn check_is_light_and_does_not_migrate() {
 	let (dir, path, store) = open_store();
 	let status = check_chat_store(path.to_string_lossy().into_owned()).unwrap();
