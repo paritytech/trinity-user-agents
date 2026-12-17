@@ -39,6 +39,8 @@
 //! exact hosts it names ([`PermissionsService::with_funding_provider`]). A
 //! decision the user stored still governs, so a refusal stands. Every other
 //! remote permission, and any wildcard domain, is asked as for any product.
+//! An outbound request is authorized by its one host, which is an exact host,
+//! so a provider reaches any host the user has not refused.
 
 use std::{collections::HashSet, sync::Arc};
 
@@ -203,9 +205,6 @@ pub struct PermissionsService<'a, S: CoreStorage + ?Sized, P: Permissions + ?Siz
 	/// Whether the product is privileged: every permission is granted without
 	/// a prompt or a stored record.
 	privileged_product: bool,
-	/// Whether every remote permission is granted without a prompt or a stored
-	/// record, as for a privileged product.
-	trusted_remote_permissions: bool,
 	/// Whether the host offers the product as a funding provider.
 	funding_provider: bool,
 	/// One-use grants remain local to the execution that requested them.
@@ -230,7 +229,6 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 			product,
 			status: None,
 			privileged_product,
-			trusted_remote_permissions: privileged_product,
 			funding_provider: false,
 			temporary_permissions: Arc::default(),
 		}
@@ -318,7 +316,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		request: &RemotePermissionRequest,
 	) -> Result<PermissionAuthorizationStatus, GenericError> {
 		let Some(domains) = requested_domains(request) else {
-			if self.trusted_remote_permissions {
+			if self.privileged_product {
 				return Ok(PermissionAuthorizationStatus::Authorized);
 			}
 			let key = CoreStorageKey::remote_permission_authorization(self.product_id(), request);
@@ -350,7 +348,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		{
 			return Ok(ResolvedBundle::of(BundleResolution::Denied));
 		}
-		if self.trusted_remote_permissions {
+		if self.privileged_product {
 			return Ok(ResolvedBundle::of(BundleResolution::Authorized));
 		}
 		// The domains with no decision of their own, in the order asked.
@@ -656,7 +654,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		request: RemotePermissionRequest,
 		consume: bool,
 	) -> Result<PermissionAuthorizationStatus, GenericError> {
-		if self.trusted_remote_permissions {
+		if self.privileged_product {
 			return self.peek_remote(&request).await;
 		}
 		let _guard = self.temporary_permissions.authorization.lock().await;

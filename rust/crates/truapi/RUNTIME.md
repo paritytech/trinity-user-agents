@@ -73,10 +73,13 @@ exact hosts without a prompt or a recorded decision
 (`RuntimeServices::is_funding_provider`). That holds while the host lists it and
 dotNS publishes a Worker manifest serving Funding for it. A decision the user
 stored still governs, so a refusal stands. Wildcard domains and every other
-`RemotePermission` are asked as for any product. It is otherwise an ordinary
-product: device permissions, account access, signing and the `Context` manifest
-scope follow `Stack::trusts`, which covers privileged products only. Each grant
-made this way raises `truapi.permissions.granted_to_funding_provider`.
+`RemotePermission` are asked as for any product. An outbound request is
+authorized by its one host, so a provider reaches any host the user has not
+refused. It is otherwise an ordinary product: device permissions, account
+access, signing and the `Context` manifest scope follow `Stack::trusts`, which
+covers privileged products only. Each permission request granted this way
+raises `truapi.permissions.granted_to_funding_provider`; a fetch or a
+submission that uses the grant does not.
 
 ```text
 Product app

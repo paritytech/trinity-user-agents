@@ -400,9 +400,10 @@ markers! {
 	// ----------------------------------------------------------- permissions
 
 	/// A funding provider the host offers was granted a remote permission it
-	/// asked for, with no prompt and no stored decision. `provider` is its id
-	/// as the host lists it. `permission`: `chain_submit`, `remote`. `domains`
-	/// counts the hosts a `remote` grant named.
+	/// requested, with no prompt and no stored decision. Raised per permission
+	/// request, not per fetch or submission that uses the grant. `provider` is
+	/// its id as the host lists it. `permission`: `chain_submit`, `remote`.
+	/// `domains` counts the hosts a `remote` grant named.
 	PERMISSION_GRANTED_TO_FUNDING_PROVIDER = "truapi.permissions.granted_to_funding_provider" => Local;
 
 	// ------------------------------------------------------- funding facts
