@@ -4,10 +4,11 @@
 //! Each capability is its own trait, and a consumer takes only the ones it
 //! uses as `Arc<dyn …>`. Every method names the chain by its genesis hash, so
 //! one implementation serves every chain. The runtime's `ChainRuntime`
-//! implements all of them over its per-chain subxt clients: reads, storage
-//! watches and validation go through the legacy JSON-RPC methods, which
-//! reach any block the node still keeps, and submission goes through the
-//! shared chainHead client.
+//! implements all of them over its per-chain clients: heads, validation and
+//! reads of blocks the follow hub pins go through the hub's shared chainHead
+//! follow, storage watches and blocks the hub cannot report go through the
+//! legacy JSON-RPC methods, which reach any block the node still keeps, and
+//! submission goes through the shared chainHead client.
 //!
 //! Contract calls are the exception: a [`RuntimeApiCaller`] is taken as
 //! `&mut impl` and its transport selects the chain and block, and an
