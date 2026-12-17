@@ -22,15 +22,15 @@ private extension StackNoticeView {
     var message: LocalizedStringResource {
         switch notice {
         case .expired:
-            .stackNoticeExpired
+            .Stack.noticeExpired
         case .restartRequired:
-            .stackNoticeRestartRequired
+            .Stack.noticeRestartRequired
         case let .chainsOutOfService(chains):
-            .stackNoticeChainsOutOfService(chains: chains.formatted(.list(type: .and)))
+            .Stack.noticeChainsOutOfService(chains: chains.formatted(.list(type: .and)))
         case .misconfigured:
-            .stackNoticeMisconfigured
+            .Stack.noticeMisconfigured
         case .stale:
-            .stackNoticeStale
+            .Stack.noticeStale
         }
     }
 }
