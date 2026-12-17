@@ -85,6 +85,25 @@ enum InstanceLocation {
 	Contract { holder: AccountId32, collection: u32 },
 }
 
+impl InstanceLocation {
+	/// The `NftsByOwner` key of a purse location, or `None` for a contract.
+	fn nfts_by_owner_key(&self) -> Option<(AccountId32,)> {
+		match self {
+			Self::Purse(owner) => Some((*owner,)),
+			Self::Contract { .. } => None,
+		}
+	}
+
+	/// The `ContractNfts` key of `instance` at a contract location, or
+	/// `None` for a purse.
+	fn contract_nfts_key(&self, instance: u64) -> Option<(AccountId32, u32, u64)> {
+		match self {
+			Self::Contract { holder, collection } => Some((*holder, *collection, instance)),
+			Self::Purse(_) => None,
+		}
+	}
+}
+
 /// A lock a failed transfer put on a key, decoded from `Scarcity::Locked`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, DecodeAsType)]
 struct ScarcityLock {
@@ -161,8 +180,9 @@ impl ScarcityStorage {
 		Self { storage, heads, genesis }
 	}
 
-	/// What the purse keys and contracts that `locations` name for
-	/// `instances` hold at `at`, read from the map each location names.
+	/// Reads, at `at`, the `NftsByOwner` entry of each purse location in
+	/// `locations` and the `ContractNfts` entry of each contract location,
+	/// where `locations` names where each of `instances` is held.
 	async fn read_held_at_locations(
 		&self,
 		at: H256,
@@ -222,13 +242,7 @@ impl ScarcityChain for ScarcityStorage {
 
 /// The `NftsByOwner` keys of the purse locations in `locations`, in order.
 fn nfts_by_owner_keys(locations: &[Option<InstanceLocation>]) -> Vec<(AccountId32,)> {
-	locations
-		.iter()
-		.filter_map(|location| match location {
-			Some(InstanceLocation::Purse(owner)) => Some((*owner,)),
-			Some(InstanceLocation::Contract { .. }) | None => None,
-		})
-		.collect()
+	locations.iter().flatten().filter_map(InstanceLocation::nfts_by_owner_key).collect()
 }
 
 /// The `ContractNfts` keys of the contract locations in `locations`, which
@@ -240,24 +254,20 @@ fn contract_nfts_keys(
 	instances
 		.iter()
 		.zip(locations)
-		.filter_map(|(instance, location)| match location {
-			Some(InstanceLocation::Contract { holder, collection }) => {
-				Some((*holder, *collection, *instance))
-			},
-			Some(InstanceLocation::Purse(_)) | None => None,
-		})
+		.filter_map(|(instance, location)| location.as_ref()?.contract_nfts_key(*instance))
 		.collect()
 }
 
-/// What `NftsByOwner` and `ContractNfts` hold at the locations `Instances`
-/// named, each in the order of the locations in its map.
+/// The values read from `NftsByOwner` and `ContractNfts` at the locations
+/// `Instances` named. Each iterator yields its values in the order its
+/// locations appear in the `Instances` read.
 struct HeldAtLocations {
 	purses: vec::IntoIter<Option<ScarcityNft>>,
 	contracts: vec::IntoIter<Option<ScarcityNft>>,
 }
 
 impl HeldAtLocations {
-	/// What the map `location` names holds there, taken in order.
+	/// Returns the next value read from the map that `location` names.
 	fn take_next(&mut self, location: &InstanceLocation) -> Option<ScarcityNft> {
 		let held = match location {
 			InstanceLocation::Purse(_) => self.purses.next(),
@@ -267,10 +277,10 @@ impl HeldAtLocations {
 	}
 }
 
-/// Each of `instances` as `held` reports it at the location `locations`
-/// names for it. `None` for an instance with no location. Fails when the map
-/// a location names does not hold the instance there, which a read at one
-/// block never sees unless the pallet's maps disagree.
+/// Returns each of `instances` from the value `held` read at the location
+/// `locations` names for it, or `None` for an instance with no location.
+/// Fails when the map a location names does not hold the instance there,
+/// which a read at one block never sees unless the pallet's maps disagree.
 fn match_held_instances(
 	instances: &[u64],
 	locations: &[Option<InstanceLocation>],

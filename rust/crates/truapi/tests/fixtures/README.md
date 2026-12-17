@@ -46,9 +46,13 @@ and replace both together. Re-capturing metadata alone will fail
 
 The tests decode every storage value here against the 3007000 metadata, which
 `ASSET_HUB_METADATA_BYTES` names. The first `NftsByOwner` value was captured at 3004000 and
-holds instance 330 of item 13 in collection 27. The `Nft` layout did not change between the
-two runtimes. The tracker tests feed it through the real key encoding and value decoding,
-so a pallet change that renames or retypes a field fails them.
+holds instance 330 of item 13 in collection 27. It still pairs with the 3007000 metadata,
+because `Nft` has the same layout in both runtimes. Replace it once that layout changes.
+The tracker tests feed it through the real key encoding and value decoding, so a pallet
+change that renames or retypes a field fails them.
+
+The 3004000 metadata stays for the extrinsic, EVM contract and product transaction tests,
+which load it directly.
 
 The `Instances` value is a `Location::Purse` naming the key `0x789f…201d`, and the second
 `NftsByOwner` value is what that key holds: instance 66853 of item 6 in collection 27. The

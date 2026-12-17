@@ -20,7 +20,8 @@ const GENESIS: H256 = H256([0xab; 32]);
 const AT: H256 = H256([0x05; 32]);
 
 /// What `HOLDER` holds on Paseo Asset Hub Next: instance 330 of item 13 in
-/// collection 27.
+/// collection 27. The contract tests store the same value in `ContractNfts`,
+/// which holds the same `Nft` record.
 const HOLDER_NFT: &[u8] =
 	include_bytes!("../../../../tests/fixtures/paseo-next-asset-hub-nfts-by-owner.scale");
 
@@ -43,9 +44,19 @@ fn map_key(entry: (&str, &str), hashed_key: Vec<u8>) -> Vec<u8> {
 	[twox_128(pallet.as_bytes()).to_vec(), twox_128(name.as_bytes()).to_vec(), hashed_key].concat()
 }
 
+/// `key` hashed under `Blake2_128Concat`.
+fn blake2_128_concat(key: &[u8]) -> Vec<u8> {
+	[blake2_128(key).as_slice(), key].concat()
+}
+
+/// `key` hashed under `Twox64Concat`.
+fn twox_64_concat(key: &[u8]) -> Vec<u8> {
+	[twox_64(key).as_slice(), key].concat()
+}
+
 /// A key under `Blake2_128Concat`, as `NftsByOwner` and `Locked` hash theirs.
 fn account_key(entry: (&str, &str), key: ItemKey) -> Vec<u8> {
-	map_key(entry, [blake2_128(&key.0).to_vec(), key.0.to_vec()].concat())
+	map_key(entry, blake2_128_concat(&key.0))
 }
 
 /// Storage served at [`AT`] by raw key. Keys are encoded with the Asset Hub
@@ -127,57 +138,44 @@ fn reads_what_each_key_holds() {
 
 /// A key under `Twox64Concat`, as `Instances` hashes its instance ids.
 fn instance_key(instance: u64) -> Vec<u8> {
-	let encoded = instance.encode();
-	map_key(("Scarcity", "Instances"), [twox_64(&encoded).to_vec(), encoded].concat())
+	map_key(("Scarcity", "Instances"), twox_64_concat(&instance.encode()))
 }
 
 /// The `ContractNfts` key of `instance` of `collection` held by `contract`,
 /// under the pallet's `Blake2_128Concat`, `Twox64Concat` and `Twox64Concat`.
 fn contract_nft_key(contract: [u8; 32], collection: u32, instance: u64) -> Vec<u8> {
-	let (collection, instance) = (collection.encode(), instance.encode());
 	let hashed_key = [
-		blake2_128(&contract).to_vec(),
-		contract.to_vec(),
-		twox_64(&collection).to_vec(),
-		collection,
-		twox_64(&instance).to_vec(),
-		instance,
+		blake2_128_concat(&contract),
+		twox_64_concat(&collection.encode()),
+		twox_64_concat(&instance.encode()),
 	]
 	.concat();
 	map_key(("Scarcity", "ContractNfts"), hashed_key)
 }
 
-/// The read finds an instance through the purse key that holds it, so the
-/// caller does not need to know where the instance moved. The location is
-/// the value the chain stores, so a change to its type fails this test.
+/// The read finds each instance at the purse key or contract that holds it,
+/// so the caller does not need to know where the instance moved. The purse
+/// location is the value the chain stores, so a change to its type fails
+/// this test, and the instances interleave so that the read must keep each
+/// map's values apart.
 #[test]
-fn reads_each_instance_from_the_purse_key_that_holds_it() {
-	let owner = ItemKey(PURSE_INSTANCE_LOCATION[1..].try_into().unwrap());
+fn reads_each_instance_from_the_purse_key_or_contract_that_holds_it() {
+	let purse_key_bytes: [u8; 32] = PURSE_INSTANCE_LOCATION[1..].try_into().unwrap();
+	let purse_key = ItemKey(purse_key_bytes);
+	let contract_location = LocationFixture::Contract { holder: CONTRACT, collection: 27 };
 	let reads = scarcity(vec![
-		(instance_key(66853), PURSE_INSTANCE_LOCATION.to_vec()),
-		(account_key(("Scarcity", "NftsByOwner"), owner), PURSE_INSTANCE_NFT.to_vec()),
-	]);
-
-	let nfts = block_on(reads.instances_at(AT, &[331, 66853])).unwrap();
-
-	let held: Vec<Option<HeldItem>> = nfts.into_iter().map(|nft| nft.map(HeldItem::from)).collect();
-	assert_eq!(held, vec![None, Some(HeldItem { collection: 27, item: 6, instance: 66853 })]);
-}
-
-/// An instance a contract holds lives in `ContractNfts`, not in a purse, and
-/// its revision there still tells a transfer that it moved on.
-#[test]
-fn reads_an_instance_a_contract_holds() {
-	let location = LocationFixture::Contract { holder: CONTRACT, collection: 27 };
-	let reads = scarcity(vec![
-		(instance_key(330), location.encode()),
+		(instance_key(330), contract_location.encode()),
 		(contract_nft_key(CONTRACT, 27, 330), HOLDER_NFT.to_vec()),
+		(instance_key(66853), PURSE_INSTANCE_LOCATION.to_vec()),
+		(account_key(("Scarcity", "NftsByOwner"), purse_key), PURSE_INSTANCE_NFT.to_vec()),
 	]);
 
-	let nfts = block_on(reads.instances_at(AT, &[330])).unwrap();
+	let nfts = block_on(reads.instances_at(AT, &[330, 331, 66853])).unwrap();
 
 	let held: Vec<Option<HeldItem>> = nfts.into_iter().map(|nft| nft.map(HeldItem::from)).collect();
-	assert_eq!(held, vec![Some(HeldItem { collection: 27, item: 13, instance: 330 })]);
+	let contract_item = HeldItem { collection: 27, item: 13, instance: 330 };
+	let purse_item = HeldItem { collection: 27, item: 6, instance: 66853 };
+	assert_eq!(held, vec![Some(contract_item), None, Some(purse_item)]);
 }
 
 /// The two maps must agree at one block. A key named for an instance it
@@ -230,14 +228,14 @@ fn next_instance_id_entry() -> DynamicAddress<(), u64> {
 /// How many of the newest instances the live read asks for.
 const NEWEST_INSTANCES: u64 = 64;
 
-/// The newest instances on the live chain read from wherever it holds them.
-/// A change to the type the chain stores in `Instances` fails this read, as
-/// it fails every deposit and revoke whose transfer reads its instance.
-/// Run with `cargo test -p truapi --lib nft::scarcity::chain -- --ignored`.
+/// Reads the newest instances from the live Asset Hub, wherever each is
+/// held. A change to the type the chain stores in `Instances` fails this
+/// read, as it fails every deposit and revoke whose transfer reads its
+/// instance. Run with `cargo test -p truapi --lib nft::scarcity::chain -- --ignored`.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a live Asset Hub"]
-async fn the_live_chain_reads_where_it_holds_its_newest_instances() {
-	use crate::chain::{ChainHeads, live_asset_hub, live_asset_hub_genesis};
+async fn reads_the_newest_instances_on_the_live_chain() {
+	use crate::chain::{live_asset_hub, live_asset_hub_genesis};
 
 	let genesis = live_asset_hub_genesis();
 	let chain = Arc::new(live_asset_hub(genesis));
