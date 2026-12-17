@@ -1600,7 +1600,10 @@ impl Drop for NativeProductExecution {
 /// Tells the host that the chain config [`StackServices::chain_config`]
 /// writes changed, and logs it.
 fn tell_chain_config_changed(callbacks: &dyn NativeStackCallbacks) {
-	tracing::info!("the stack's chain config changed");
+	tracing::info!(
+		target: markers::STACK_CHAIN_CONFIG_CHANGED.target,
+		"the stack's chain config changed"
+	);
 	callbacks.chain_config_changed();
 }
 
