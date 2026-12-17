@@ -378,7 +378,12 @@ impl BulletinRpc {
 		self.enter_phase(SubmissionPhase::Watch);
 		let mut broadcasts: usize = 1;
 		loop {
-			let (error, phase) = match watch_until_included(&signed).await {
+			self.chain.nonces.lock().unwrap().set_submitted(signed.hash(), true);
+			let watched = watch_until_included(&signed).await;
+			if watched.as_ref().is_err_and(BulletinSubmitError::is_node_rejection) {
+				self.chain.nonces.lock().unwrap().set_submitted(signed.hash(), false);
+			}
+			let (error, phase) = match watched {
 				Ok(in_block) => {
 					self.enter_phase(SubmissionPhase::Events);
 					match require_dispatch_success(&in_block).await {

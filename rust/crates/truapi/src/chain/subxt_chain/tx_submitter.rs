@@ -23,8 +23,15 @@ impl TxSubmitter for ChainRuntime {
 		genesis: H256,
 		extrinsic: &EncodedExtrinsic,
 	) -> Result<BoxStream<'static, WatchEvent>, RuntimeFailure> {
+		let (hash, nonces) = (extrinsic.hash(), self.nonces.clone());
+		nonces.lock().unwrap().set_submitted(hash, true);
 		let progress = self.submit(genesis, extrinsic).await?;
-		Ok(watch_events(progress))
+		let events = watch_events(progress).inspect(move |event| {
+			if matches!(event, WatchEvent::Invalid(_) | WatchEvent::Dropped(_)) {
+				nonces.lock().unwrap().set_submitted(hash, false);
+			}
+		});
+		Ok(events.boxed())
 	}
 }
 

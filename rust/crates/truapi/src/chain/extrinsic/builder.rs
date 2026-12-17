@@ -56,6 +56,18 @@ pub trait BuildSource: Send + Sync {
 		genesis: H256,
 		account: AccountId32,
 	) -> Result<u64, ExtrinsicBuildError>;
+
+	/// Records that `extrinsic` was signed for `account` with a `nonce` read
+	/// from [`Self::account_nonce`]. A source that tracks no nonces records
+	/// nothing.
+	fn note_signed(
+		&self,
+		_genesis: H256,
+		_account: &AccountId32,
+		_nonce: u64,
+		_extrinsic: &MortalExtrinsic,
+	) {
+	}
 }
 
 /// What a caller asks one extrinsic to contain.
@@ -136,7 +148,7 @@ impl<'a> ExtrinsicBuilder<'a> {
 	}
 
 	/// Overrides the nonce. Without it, a signed build reads the signer's
-	/// next index from the transaction pool, and an unsigned one uses 0.
+	/// next nonce from its source, and an unsigned one uses 0.
 	pub fn with_nonce(mut self, nonce: u64) -> Self {
 		self.nonce = Some(nonce);
 		self

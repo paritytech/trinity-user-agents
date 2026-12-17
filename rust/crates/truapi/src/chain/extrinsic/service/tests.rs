@@ -5,7 +5,8 @@ use std::sync::{
 	atomic::{AtomicUsize, Ordering},
 };
 
-use futures::executor::block_on;
+use futures::{StreamExt, executor::block_on};
+use serde_json::json;
 use subxt::{
 	dynamic::{Value, tx},
 	utils::H256,
@@ -16,7 +17,7 @@ use super::ExtrinsicService;
 use crate::{
 	chain::{
 		BlockBackend, ChainHeads, ExtrinsicBuildError, ExtrinsicVersion, HashAndNumber,
-		MortalExtrinsic, Node, WatchedHead, method_count, serve,
+		MortalExtrinsic, Node, TxSubmitter, WatchEvent, WatchedHead, method_count, serve,
 	},
 	host_internal::extrinsic::{Sr25519Signer, tests::split_v4},
 	platform::{ChainExtensionVersion, ExtensionVersionMap, ExtrinsicVersionHost},
@@ -101,29 +102,41 @@ fn an_extrinsic_is_born_at_the_finalized_head_for_64_blocks() {
 	assert_eq!(built.mortality.period(), 64);
 }
 
-/// A signed build takes the pool's next index, so it does not reuse the
-/// nonce of a transaction still waiting in the pool.
+/// The runtime's nonce does not count the pool, so the node answers 9
+/// throughout and only a submitted extrinsic moves the next nonce. It keeps
+/// its nonce with its watch dropped, and frees it once the node rejects it.
 #[test]
-fn a_signed_build_takes_the_pool_nonce() {
+fn back_to_back_submits_take_distinct_nonces_and_a_rejected_one_frees_its_own() {
 	let mut node = Node::new(FINALIZED, 8);
-	node.account_next_index = 9;
-	let (service, _) = service_over(node, no_v5_chains());
+	node.account_nonce = 9;
+	let (node, _provider, chain) = serve(node);
+	let service = ExtrinsicService::over_chain(chain.clone(), no_v5_chains());
+	let build = || build_remark(&service, &test_signer(), None).unwrap();
 
-	let built = build_remark(&service, &test_signer(), None).unwrap();
+	let first = build();
+	let unsubmitted = build();
+	drop(block_on(chain.submit_and_watch(GENESIS, &first.extrinsic)).unwrap());
+	let second = build();
+	node.lock().unwrap().watch_events = vec![json!({"event": "invalid", "error": "scripted"})];
+	let rejected = block_on(chain.submit_and_watch(GENESIS, &second.extrinsic)).unwrap();
+	let rejected: Vec<WatchEvent> = block_on(rejected.collect());
+	let third = build();
 
-	assert_eq!(bulletin_nonce(&built), 9);
+	assert_eq!(rejected, vec![WatchEvent::Invalid("scripted".into())]);
+	let nonces = [first, unsubmitted, second, third].map(|built| bulletin_nonce(&built));
+	assert_eq!(nonces, [9, 9, 10, 10]);
 }
 
 #[test]
-fn a_caller_nonce_skips_the_pool_read() {
+fn a_caller_nonce_skips_the_nonce_read() {
 	let mut node = Node::new(FINALIZED, 8);
-	node.account_next_index = 9;
+	node.account_nonce = 9;
 	let (service, provider) = service_over(node, no_v5_chains());
 
 	let built = build_remark(&service, &test_signer(), Some(3)).unwrap();
 
 	assert_eq!(bulletin_nonce(&built), 3);
-	assert_eq!(method_count(&provider, "system_accountNextIndex"), 0);
+	assert_eq!(method_count(&provider, "AccountNonceApi_account_nonce"), 0);
 }
 
 /// The host is asked once; its answer holds for the life of the service.

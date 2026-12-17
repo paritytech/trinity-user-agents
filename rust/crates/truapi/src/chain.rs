@@ -30,6 +30,7 @@ mod block_backend;
 mod extrinsic;
 mod heads;
 mod mortality;
+mod nonce_tracker;
 mod runtime_api;
 mod storage_watch;
 mod subxt_chain;
@@ -47,6 +48,7 @@ pub use extrinsic::{
 };
 pub use heads::{ChainHeads, HeadEvent, Heads};
 pub use mortality::{MortalExtrinsic, Mortality, MortalityError};
+pub use nonce_tracker::NonceTracker;
 pub use runtime_api::{RpcClientAtBlock, RuntimeApiCaller};
 pub use storage_watch::{
 	DecodableAtBlock, DecodedEntryChanges, RawStorageChanges, StorageEntryName, StorageSnapshot,

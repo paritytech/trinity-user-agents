@@ -30,7 +30,7 @@ fn test_transfer() -> NftTransfer {
 fn signed_test_transfer() -> MortalExtrinsic {
 	let mut node = Node::new(4, 6);
 	node.metadata = ASSET_HUB_METADATA_BYTES;
-	node.account_next_index = 5;
+	node.account_nonce = 5;
 	let extrinsics = extrinsic_service_over_node(node, ASSET_HUB_PIPELINE);
 	block_on(extrinsics.sign_nft_transfer(GENESIS, &test_signer(), &test_transfer())).unwrap()
 }

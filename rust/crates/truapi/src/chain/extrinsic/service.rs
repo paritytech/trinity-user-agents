@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
 	Spawner,
-	chain::{AccountNonces, HashAndNumber, WatchedStorage},
+	chain::{AccountNonces, HashAndNumber, MortalExtrinsic, WatchedStorage},
 	chain_runtime::{ChainRuntime, HostChainProvider},
 	platform::{ChainProvider, ExtrinsicVersionHost},
 };
@@ -155,5 +155,15 @@ impl BuildSource for ExtrinsicService {
 		account: AccountId32,
 	) -> Result<u64, ExtrinsicBuildError> {
 		Ok(self.nonces.next_nonce(genesis, &account).await?)
+	}
+
+	fn note_signed(
+		&self,
+		genesis: H256,
+		account: &AccountId32,
+		nonce: u64,
+		extrinsic: &MortalExtrinsic,
+	) {
+		self.nonces.note_signed(genesis, account, nonce, extrinsic);
 	}
 }
