@@ -1,5 +1,12 @@
 import Foundation
 
+private extension CallAudioRoute {
+    // Tuned on a device to match the loudness of a native call on the loudspeaker.
+    var remoteAudioGain: Double {
+        self == .builtInSpeaker ? 4 : 1
+    }
+}
+
 extension ChatCallInteractor {
     func observeAudioRoute() {
         audioRouteTask?.cancel()
@@ -9,6 +16,7 @@ extension ChatCallInteractor {
             }
             do {
                 for try await state in sequence {
+                    await self?.callEngine.setRemoteAudioGain(state.selectedRoute?.remoteAudioGain ?? 1)
                     await self?.presenter?.didUpdateAudioRoute(state)
                 }
             } catch {

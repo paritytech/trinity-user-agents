@@ -24,7 +24,10 @@ final class CallRingbackPlayer {
     private let logger: LoggerProtocol
     private let audioSession: AVAudioSession
 
-    private var player: AVAudioPlayer?
+    // Tuned on a device to match the loudness of a native call on the loudspeaker.
+    private let loudspeakerGainDecibels: Float = 9
+
+    private var engine: AVAudioEngine?
     private var playingOutputUID: String?
     private var routeChangeTask: Task<Void, Never>?
 
@@ -36,13 +39,13 @@ final class CallRingbackPlayer {
 
 extension CallRingbackPlayer: CallRingbackPlaying {
     func play() {
-        guard player == nil else {
+        guard engine == nil else {
             return
         }
 
-        startPlayer()
+        startEngine()
 
-        guard player != nil else {
+        guard engine != nil else {
             return
         }
 
@@ -52,9 +55,7 @@ extension CallRingbackPlayer: CallRingbackPlaying {
     func stop() {
         routeChangeTask?.cancel()
         routeChangeTask = nil
-        player?.stop()
-        player = nil
-        playingOutputUID = nil
+        stopEngine()
     }
 }
 
@@ -63,7 +64,11 @@ private extension CallRingbackPlayer {
         audioSession.currentRoute.outputs.first?.uid
     }
 
-    func startPlayer() {
+    var currentGainDecibels: Float {
+        audioSession.currentRoute.outputs.first?.portType == .builtInSpeaker ? loudspeakerGainDecibels : 0
+    }
+
+    func startEngine() {
         let fileURL = tone.fileURL
 
         guard FileManager.default.fileExists(atPath: fileURL.path) else {
@@ -72,22 +77,46 @@ private extension CallRingbackPlayer {
         }
 
         do {
-            let tonePlayer = try AVAudioPlayer(contentsOf: fileURL)
-            tonePlayer.numberOfLoops = -1
+            let file = try AVAudioFile(forReading: fileURL)
 
-            guard tonePlayer.play() else {
-                logger.error("Ringback playback refused")
+            guard let buffer = AVAudioPCMBuffer(
+                pcmFormat: file.processingFormat,
+                frameCapacity: AVAudioFrameCount(file.length)
+            ) else {
+                logger.error("Ringback buffer creation failed")
                 return
             }
 
-            player = tonePlayer
+            try file.read(into: buffer)
+
+            let toneEngine = AVAudioEngine()
+            let playerNode = AVAudioPlayerNode()
+            let equalizer = AVAudioUnitEQ(numberOfBands: 0)
+            equalizer.globalGain = currentGainDecibels
+
+            toneEngine.attach(playerNode)
+            toneEngine.attach(equalizer)
+            toneEngine.connect(playerNode, to: equalizer, format: buffer.format)
+            toneEngine.connect(equalizer, to: toneEngine.mainMixerNode, format: buffer.format)
+
+            try toneEngine.start()
+            playerNode.scheduleBuffer(buffer, at: nil, options: .loops)
+            playerNode.play()
+
+            engine = toneEngine
             playingOutputUID = currentOutputUID
         } catch {
-            logger.error("Ringback player creation failed: \(error)")
+            logger.error("Ringback playback failed: \(error)")
         }
     }
 
-    // A playing AVAudioPlayer keeps the output it started on after a port override,
+    func stopEngine() {
+        engine?.stop()
+        engine = nil
+        playingOutputUID = nil
+    }
+
+    // Playback keeps the output it started on after a port override,
     // so Ringback restarts on the new route.
     func observeRouteChanges() {
         let routeChanges = NotificationCenter.default.notifications(
@@ -102,12 +131,11 @@ private extension CallRingbackPlayer {
     }
 
     func restartIfOutputChanged() {
-        guard let player, currentOutputUID != playingOutputUID else {
+        guard engine != nil, currentOutputUID != playingOutputUID else {
             return
         }
 
-        player.stop()
-        self.player = nil
-        startPlayer()
+        stopEngine()
+        startEngine()
     }
 }
