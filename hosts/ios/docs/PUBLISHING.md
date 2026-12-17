@@ -191,6 +191,7 @@ Optional — an absent key disables or degrades the feature it drives:
 | `materials_enabled` | bool | Remote switch for Materials on Pocket card faces. Read once at launch, from the config applied when the core runtime is built, and passed to the core. `false` draws every Materials node Plain from the next launch, and the core answers products that Materials are unsupported. Without the key Materials stay off. |
 | `payment_asset_config` | JSON object | `{"symbol": "CASH", "iconSquareUrl": "https://…/square.svg", "iconWideUrl": "https://…/wide.svg"}` — the payment asset's symbol and logos: a square mark for amounts and payment messages, a wide mark-plus-wordmark for the balance card, as absolute web URLs (SVG or PNG; an SVG must not set `fill="none"` on its root element, which the iOS renderer cannot draw). Each field is optional; anything missing or failing to load falls back to the bundled brand (`BRAND_CASH_SYMBOL` and the built-in mark). Logos are fetched as soon as the config is applied and kept cached by URL, so a change shows on the next config refresh without an app update; publish a changed logo under a new URL. Test assets live in `docs/assets/payment-asset/`. |
 | `app_sharing_url` | string | Download link included in the message the ID card's Share button composes ("Download it at {link} and add me – my username is {username}."). Without it the message is shared without the link sentence. |
+| `app_update_minimum_build_ios`, `app_update_latest_build_ios`, `app_update_url_ios` | number, number, string | The update prompt. A build whose `CFBundleVersion` is below the minimum has to update before it can be used, and one below the latest is offered the update. "Update" opens the link, and without a web link the prompt has no "Update" button. Absent or `0` shows no prompt. Android reads keys of its own, so the values can differ per platform under one condition. |
 | `funding_config` | JSON object | `{"providers": ["ramp.dot", …]}` — `providers` are the dotNS names of the funding providers the overlay offers; the host lists only these, and the core reads each one's manifest and Worker from dotNS. Names that are not product ids are skipped and logged; repeats count once. A config refresh relists them without a restart. Without it no published provider is offered (test builds still offer the providers they bundle). |
 
 **Chain ids per environment.** `KnownChainId` (`polkadot-app/AppConfig/KnownChains.swift`)
@@ -229,12 +230,14 @@ is passed. Parity's is `stacks/release.build.json`, and a fork passes its own. T
 refresh fails the run. When the installed `truapi-host` cannot check a build config, the pipeline warns and builds
 without the check. A fork's pipeline needs the same step with its own config.
 
-`TRINITY_STACK_TLD` names that stack's TLD: `testnet` for Debug and DevCI, `paseo` for Nightly and Safetynet, and
-`dot` for Release. Every build claims the `dot.li` share domain, and Debug, DevCI, Nightly and Safetynet also claim
-`<tld>.li`. Release claims only `dot.li`, so a fork that ships Release on another TLD sets `TRINITY_STACK_TLD` to it
-and adds `<tld>.li` to `polkadot-app/polkadotAppRelease.entitlements`. The "Bundle Trinity stacks" build phase fails
-when the bundled stack runs a TLD other than the one this setting names, and when it names no `dub`, `turn` or
-`ipfs-gateway` service, no DotNS `contentResolver` or no Coinage instance, which the app cannot run without.
+Every build claims the `dot.li` share domain, and Debug, DevCI, Nightly and Safetynet also claim `<tld>.li` for the
+TLD of the stack they ship. Build settings are fixed when the build starts, so no build phase can set that TLD. The
+build pre-action of each app scheme reads it from the stack copy and writes it as `TRINITY_STACK_TLD` to the gitignored
+`Configs/stack.generated.xcconfig`. The "Bundle Trinity stacks" build phase fails when that file was written for
+another build config, which happens when a build skips the schemes' pre-action. It also fails when the stack names no
+`dub`, `turn` or `ipfs-gateway` service, no DotNS `contentResolver` or no Coinage instance, which the app cannot run
+without. Release claims only `dot.li`, so a fork that ships Release on another TLD adds `<tld>.li` to
+`polkadot-app/polkadotAppRelease.entitlements`.
 
 Brand identity lives in `Configs/brand.xcconfig`, included by every
 `Configs/base.*.xcconfig`. Change it to your own identifiers before signing or

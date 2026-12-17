@@ -12,9 +12,6 @@ extension AppConfig {
     enum DotNs {
         static let dotNsBrowse = "browse"
 
-        static let dotNsGameWebview = "game-webview"
-        static let dotNsCollectibles = privilegedProductLabel(product: .collectibles)
-
         static func config() throws -> DotNsConfig {
             guard let services = StackServicesStore.shared.services() else {
                 throw StackServicesUnavailable()
