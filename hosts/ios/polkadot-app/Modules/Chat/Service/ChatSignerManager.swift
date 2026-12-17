@@ -5,6 +5,7 @@ import NovaCrypto
 import KeyDerivation
 import Products
 import SubstrateSdk
+import TrUAPIHost
 
 protocol ChatPeerStatementSignerManaging: StatementStoreSignerManaging {
     func makeSigner(with peerAccountId: AccountId) throws -> StatementStoreSigning
@@ -20,14 +21,14 @@ protocol ChatRequestSignerManaging {
 
 final class ChatSignerManager {
     let entropyManager: RootEntropyManaging
-    let tld: String
+    let stack: Stack
 
     init(
         entropyManager: RootEntropyManaging = RootEntropyManager.shared,
-        tld: String = TrUAPIBundledStack.tld
+        stack: Stack = TrUAPIBundledStack.stack
     ) {
         self.entropyManager = entropyManager
-        self.tld = tld
+        self.stack = stack
     }
 }
 
@@ -48,7 +49,7 @@ extension ChatSignerManager: ChatPeerStatementSignerManaging {
     }
 
     func statementSignerKeyId(with peerAccountId: AccountId) throws -> String {
-        try ChatKeyPaths.statement(tld: tld, peerAccountId: peerAccountId)
+        try ChatKeyPaths.statement(stack: stack, peerAccountId: peerAccountId)
     }
 }
 

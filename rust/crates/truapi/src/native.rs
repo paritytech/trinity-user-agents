@@ -124,14 +124,13 @@ impl Stack {
 		ProductId::from_share_host(&input).and_then(|product_id| self.served_id(&product_id).ok())
 	}
 
-	/// The dotNS TLD without the leading dot, as `tld` in Swift and Kotlin.
+	/// The network suffix that personhood proof contexts are built from: the
+	/// bytes of this stack's TLD, `paseo` on Paseo.
 	///
-	/// The core refuses any later copy of the stack that changes it, so it is
-	/// the TLD of every runtime built on this stack, and the one the wallet's
-	/// reserved identities derive under.
-	#[uniffi::method(name = "tld")]
-	pub fn owned_tld(&self) -> String {
-		self.tld().to_owned()
+	/// The core refuses any later copy of the stack that changes its TLD, so
+	/// every runtime built on this stack has the same suffix.
+	pub fn network_suffix(&self) -> Vec<u8> {
+		self.tld().as_bytes().to_vec()
 	}
 
 	/// A product link under a TLD this stack accepts, naming its product by the
