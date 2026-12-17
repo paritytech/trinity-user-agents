@@ -15,9 +15,7 @@ interface RemoteConfigDataSource {
 
     suspend fun getLong(key: String): Long
 
-    suspend fun keysWithPrefix(prefix: String): Set<String>
-
-    suspend fun setCustomSignal(key: String, value: String?): Result<Unit>
+    suspend fun keys(): Set<String>
 
     suspend fun installationId(): Result<String>
 

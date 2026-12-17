@@ -1,4 +1,4 @@
-package io.paritytech.polkadotapp.app.root.presentation.debug.deviceGroups.compose
+package io.paritytech.polkadotapp.app.root.presentation.debug.featureFlags.compose
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -12,8 +12,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.paritytech.polkadotapp.app.root.presentation.debug.deviceGroups.DeviceGroupsContract
-import io.paritytech.polkadotapp.app.root.presentation.debug.deviceGroups.DeviceGroupsState
+import io.paritytech.polkadotapp.app.root.presentation.debug.featureFlags.FeatureFlagsContract
+import io.paritytech.polkadotapp.app.root.presentation.debug.featureFlags.FeatureFlagsState
 import io.paritytech.polkadotapp.design.components.compound.NovaSwitch
 import io.paritytech.polkadotapp.design.components.icon.NovaIcons
 import io.paritytech.polkadotapp.design.components.icon.vectors.Close
@@ -26,28 +26,28 @@ import io.paritytech.polkadotapp.design.components.topbar.PolkadotTopBar
 import io.paritytech.polkadotapp.design.components.topbar.TopBarTitleAlignment
 import io.paritytech.polkadotapp.design.components.topbar.rememberTopBarAction
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
-import io.paritytech.polkadotapp.tools_remoteconfig_api.DeviceGroup
+import io.paritytech.polkadotapp.tools_remoteconfig_api.RemoteConfigFlag
 import kotlinx.collections.immutable.persistentListOf
 import io.paritytech.polkadotapp.common.R as RCommon
 
 @Composable
-fun DeviceGroupsScreen(contract: DeviceGroupsContract) {
+fun FeatureFlagsScreen(contract: FeatureFlagsContract) {
     val state by contract.state.collectAsStateWithLifecycle()
 
-    DeviceGroupsScreenInternal(
+    FeatureFlagsScreenInternal(
         state = state,
         onBackClick = contract::onBackClick,
         onInstallationIdClick = contract::onInstallationIdClick,
-        onMembershipToggled = contract::onMembershipToggled,
+        onFlagToggled = contract::onFlagToggled,
     )
 }
 
 @Composable
-private fun DeviceGroupsScreenInternal(
-    state: DeviceGroupsState,
+private fun FeatureFlagsScreenInternal(
+    state: FeatureFlagsState,
     onBackClick: () -> Unit,
     onInstallationIdClick: () -> Unit,
-    onMembershipToggled: (groupId: String, isMember: Boolean) -> Unit,
+    onFlagToggled: (key: String, value: Boolean) -> Unit,
 ) {
     PolkadotSurface {
         Column(
@@ -57,7 +57,7 @@ private fun DeviceGroupsScreenInternal(
                 .verticalScroll(rememberScrollState())
         ) {
             PolkadotTopBar(
-                title = stringResource(RCommon.string.debug_menu_device_groups),
+                title = stringResource(RCommon.string.debug_menu_feature_flags),
                 navigationAction = rememberTopBarAction(
                     action = onBackClick,
                     icon = NovaIcons.Close
@@ -69,51 +69,69 @@ private fun DeviceGroupsScreenInternal(
 
             PolkadotMenuList(modifier = Modifier.padding(horizontal = PolkadotTheme.spacings.large)) {
                 PolkadotMenuListItem(
-                    title = { NovaText(text = stringResource(RCommon.string.device_groups_installation_id)) },
-                    trailing = { DeviceValue(state.installationId) },
+                    title = { NovaText(text = stringResource(RCommon.string.feature_flags_installation_id)) },
+                    trailing = { SecondaryText(state.installationId) },
                     onClick = onInstallationIdClick
                 )
                 PolkadotMenuListItem(
-                    title = { NovaText(text = stringResource(RCommon.string.device_groups_environment)) },
-                    trailing = { DeviceValue(state.environment) },
+                    title = { NovaText(text = stringResource(RCommon.string.feature_flags_environment)) },
+                    trailing = { SecondaryText(state.environment) },
                     onClick = null
                 )
             }
 
             VerticalSpacer { large }
 
-            if (state.groups.isEmpty()) {
-                NovaText(
+            if (state.flags.isEmpty()) {
+                SecondaryText(
                     modifier = Modifier.padding(horizontal = PolkadotTheme.spacings.large),
-                    text = stringResource(RCommon.string.device_groups_empty),
-                    style = PolkadotTheme.typography.body.large,
-                    color = PolkadotTheme.colors.fg.secondary
+                    text = stringResource(RCommon.string.feature_flags_empty)
                 )
             } else {
                 PolkadotMenuList(modifier = Modifier.padding(horizontal = PolkadotTheme.spacings.large)) {
-                    state.groups.forEach { group ->
-                        PolkadotMenuListItem(
-                            title = { NovaText(text = group.id) },
-                            trailing = {
-                                NovaSwitch(
-                                    checked = group.isMember,
-                                    onCheckedChange = { isMember -> onMembershipToggled(group.id, isMember) },
-                                    enabled = !state.isChanging
-                                )
-                            },
-                            onClick = { onMembershipToggled(group.id, !group.isMember) }.takeUnless { state.isChanging }
-                        )
+                    state.flags.forEach { flag ->
+                        FlagItem(flag = flag, onToggled = { value -> onFlagToggled(flag.key, value) })
                     }
                 }
+
+                VerticalSpacer { large }
+
+                SecondaryText(
+                    modifier = Modifier.padding(horizontal = PolkadotTheme.spacings.large),
+                    text = stringResource(RCommon.string.feature_flags_restart_hint)
+                )
             }
         }
     }
 }
 
 @Composable
-private fun DeviceValue(value: String) {
+private fun FlagItem(
+    flag: RemoteConfigFlag,
+    onToggled: (Boolean) -> Unit,
+) {
+    val remoteValueNote: (@Composable () -> Unit)? = if (flag.value != flag.remoteValue) {
+        { SecondaryText(stringResource(RCommon.string.feature_flags_remote_value, flag.remoteValue.toString())) }
+    } else {
+        null
+    }
+
+    PolkadotMenuListItem(
+        title = { NovaText(text = flag.key) },
+        description = remoteValueNote,
+        trailing = { NovaSwitch(checked = flag.value, onCheckedChange = onToggled) },
+        onClick = { onToggled(!flag.value) }
+    )
+}
+
+@Composable
+private fun SecondaryText(
+    text: String,
+    modifier: Modifier = Modifier,
+) {
     NovaText(
-        text = value,
+        modifier = modifier,
+        text = text,
         style = PolkadotTheme.typography.body.mediumEmphasized,
         color = PolkadotTheme.colors.fg.secondary
     )
@@ -121,21 +139,20 @@ private fun DeviceValue(value: String) {
 
 @Preview
 @Composable
-private fun DeviceGroupsScreenPreview() {
+private fun FeatureFlagsScreenPreview() {
     PolkadotTheme {
-        DeviceGroupsScreenInternal(
-            state = DeviceGroupsState(
+        FeatureFlagsScreenInternal(
+            state = FeatureFlagsState(
                 installationId = "eXa7kq2Vt0u5mPz1RbN3fQ",
                 environment = "nightly",
-                groups = persistentListOf(
-                    DeviceGroup(id = "payments", isMember = false),
-                    DeviceGroup(id = "tester", isMember = true),
+                flags = persistentListOf(
+                    RemoteConfigFlag(key = "collectibles_enabled", value = true, remoteValue = true),
+                    RemoteConfigFlag(key = "materials_enabled", value = true, remoteValue = false),
                 ),
-                isChanging = false,
             ),
             onBackClick = {},
             onInstallationIdClick = {},
-            onMembershipToggled = { _, _ -> },
+            onFlagToggled = { _, _ -> },
         )
     }
 }

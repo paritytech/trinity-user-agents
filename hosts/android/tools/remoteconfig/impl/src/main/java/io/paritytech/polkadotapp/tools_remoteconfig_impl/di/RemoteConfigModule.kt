@@ -4,11 +4,11 @@ import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
-import io.paritytech.polkadotapp.tools_remoteconfig_api.DeviceGroups
+import io.paritytech.polkadotapp.tools_remoteconfig_api.RemoteConfigFlags
 import io.paritytech.polkadotapp.tools_remoteconfig_api.RemoteConfigService
 import io.paritytech.polkadotapp.tools_remoteconfig_impl.data.RemoteConfigDataSource
 import io.paritytech.polkadotapp.tools_remoteconfig_impl.data.sources.FirebaseRemoteConfigDataSource
-import io.paritytech.polkadotapp.tools_remoteconfig_impl.domain.RealDeviceGroups
+import io.paritytech.polkadotapp.tools_remoteconfig_impl.domain.RealRemoteConfigFlags
 import io.paritytech.polkadotapp.tools_remoteconfig_impl.domain.RealRemoteConfigService
 import javax.inject.Singleton
 
@@ -24,6 +24,5 @@ interface RemoteConfigModule {
     fun bindRemoteConfigService(impl: RealRemoteConfigService): RemoteConfigService
 
     @Binds
-    @Singleton
-    fun bindDeviceGroups(impl: RealDeviceGroups): DeviceGroups
+    fun bindRemoteConfigFlags(impl: RealRemoteConfigFlags): RemoteConfigFlags
 }

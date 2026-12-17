@@ -16,7 +16,7 @@ interface RootRouter : ReturnableRouter {
 
     fun openProductBotsManagement()
 
-    fun openDeviceGroups()
+    fun openFeatureFlags()
 
     /** Debug: draw a renderer tree served over HTTP at Pocket card size. */
     fun openPocketFacePreview()

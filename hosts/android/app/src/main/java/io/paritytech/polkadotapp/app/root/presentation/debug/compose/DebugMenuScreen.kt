@@ -50,7 +50,7 @@ fun DebugMenuScreen(contract: DebugMenuContract) {
         onCopyWalletAccountClick = contract::onCopyWalletAccountClick,
         onCopyWalletMnemonicClick = contract::onCopyWalletMnemonicClick,
         onProductBotsClick = contract::onProductBotsClick,
-        onDeviceGroupsClick = contract::onDeviceGroupsClick,
+        onFeatureFlagsClick = contract::onFeatureFlagsClick,
         onPocketFacePreviewClick = contract::onPocketFacePreviewClick,
         onOpenSpaBrowserClick = contract::onOpenSpaBrowserClick,
         onSpaBrowserUrlEntered = contract::onSpaBrowserUrlEntered,
@@ -73,7 +73,7 @@ private fun DebugMenuScreenInternal(
     onCopyWalletMnemonicClick: () -> Unit,
     onShareLogsClick: () -> Unit,
     onProductBotsClick: () -> Unit,
-    onDeviceGroupsClick: () -> Unit,
+    onFeatureFlagsClick: () -> Unit,
     onPocketFacePreviewClick: () -> Unit,
     onOpenSpaBrowserClick: () -> Unit,
     onSpaBrowserUrlEntered: (String) -> Unit,
@@ -144,9 +144,9 @@ private fun DebugMenuScreenInternal(
             VerticalSpacer { mediumIncreased }
 
             DebugMenuItem(
-                title = stringResource(RCommon.string.debug_menu_device_groups),
+                title = stringResource(RCommon.string.debug_menu_feature_flags),
                 enabled = true,
-                onClick = onDeviceGroupsClick
+                onClick = onFeatureFlagsClick
             )
 
             VerticalSpacer { mediumIncreased }
@@ -325,7 +325,7 @@ private fun DebugMenuScreenPreview() {
             onShareLogsClick = {},
             onPocketFacePreviewClick = {},
             onProductBotsClick = {},
-            onDeviceGroupsClick = {},
+            onFeatureFlagsClick = {},
             onOpenSpaBrowserClick = {},
             onSpaBrowserUrlEntered = {},
             onSpaBrowserDialogDismissed = {},

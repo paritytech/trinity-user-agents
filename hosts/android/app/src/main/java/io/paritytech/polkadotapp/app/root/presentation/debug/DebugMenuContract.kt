@@ -15,7 +15,7 @@ interface DebugMenuContract {
 
     fun onProductBotsClick()
 
-    fun onDeviceGroupsClick()
+    fun onFeatureFlagsClick()
 
     fun onPocketFacePreviewClick()
 
