@@ -26,12 +26,12 @@ public struct ProductHost: Sendable {
     }
 }
 
-extension ProductHost {
-    static func parse(_ rawString: String, stack: Stack) -> ProductHost? {
-        stack.parseProductLink(input: rawString).map { ProductHost(link: $0) }
+extension Stack {
+    func productHost(rawString: String) -> ProductHost? {
+        parseProductLink(input: rawString).map { ProductHost(link: $0) }
     }
 
-    static func fromUrl(_ url: URL, stack: Stack) -> ProductHost? {
-        parse(url.absoluteString, stack: stack)
+    func productHost(url: URL) -> ProductHost? {
+        productHost(rawString: url.absoluteString)
     }
 }
