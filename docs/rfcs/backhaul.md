@@ -78,8 +78,8 @@ The contacts RFC SHOULD extend `contacts.pick` with a purpose:
   asks to exchange datagrams with the contact. When the user selects a contact, they also grant
   the product the use of the backhaul with that contact.
 
-The UA also records a grant when a datagram arrives. For a datagram whose product the user has
-not decided on for its sender:
+When a datagram arrives, the UA checks for a saved decision about this product and sender.
+If there is none, it records a grant only if the user allows access.
 
 - The UA raises a permission prompt with Allow and Don't allow before the product is downloaded
   or run.
