@@ -21,23 +21,23 @@ public final class ProductHostFactory: ProductHostProviding {
     }
 
     public func host(rawString: String) -> ProductHost? {
-        ProductHost.parse(rawString, stack: stack)
+        stack.productHost(rawString: rawString)
     }
 
     public func host(url: URL) -> ProductHost? {
-        ProductHost.fromUrl(url, stack: stack)
+        stack.productHost(url: url)
     }
 
     public func host(navigationDestination: String) -> ProductHost? {
-        ProductHost.parse(navigationDestination, stack: stack)
+        stack.productHost(rawString: navigationDestination)
     }
 
     public func page(url: URL) -> ProductPage? {
-        ProductPage.fromUrl(url, stack: stack)
+        stack.productPage(url: url)
     }
 
     public func page(navigationDestination: String) -> ProductPage? {
-        ProductPage.fromNavigationDestination(navigationDestination, stack: stack)
+        stack.productPage(navigationDestination: navigationDestination)
     }
 
     public func host(label: String) -> ProductHost? {
