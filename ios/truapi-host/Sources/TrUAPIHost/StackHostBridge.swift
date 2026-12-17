@@ -67,7 +67,7 @@ final class StackHTTPClient: Sendable {
         do {
             return try await send(request)
         } catch {
-            throw HostRejection.Rejected(reason: hostRejectionReason(error))
+            throw HostRejection.Rejected(reason: error.hostRejectionReason)
         }
     }
 }
