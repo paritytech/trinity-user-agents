@@ -16,6 +16,11 @@ class RealDeviceGroups @Inject constructor(
 ) : DeviceGroups {
     private val membershipChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
+    override val environment: String
+        get() = dataSource.environmentSignal
+
+    override suspend fun installationId(): Result<String> = dataSource.installationId()
+
     override fun groups(): Flow<List<DeviceGroup>> {
         return merge(membershipChanges, dataSource.configUpdates().map { })
             .onStart { emit(Unit) }

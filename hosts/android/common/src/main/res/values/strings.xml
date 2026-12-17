@@ -284,6 +284,8 @@
     <string name="debug_menu_product_bots">Product bots</string>
     <string name="debug_menu_device_groups">Device groups</string>
     <string name="device_groups_empty">No device groups in Remote Config</string>
+    <string name="device_groups_installation_id">Installation ID</string>
+    <string name="device_groups_environment">Environment</string>
     <string name="product_bot_management_title">Product bots</string>
     <string name="product_bot_management_add">Add product</string>
     <string name="product_bot_management_edit_title">Edit product</string>

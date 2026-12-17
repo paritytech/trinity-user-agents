@@ -7,5 +7,7 @@ interface DeviceGroupsContract {
 
     fun onBackClick()
 
+    fun onInstallationIdClick()
+
     fun onMembershipToggled(groupId: String, isMember: Boolean)
 }

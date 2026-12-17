@@ -6,6 +6,8 @@ import kotlinx.collections.immutable.ImmutableList
 
 @Immutable
 data class DeviceGroupsState(
+    val installationId: String,
+    val environment: String,
     val groups: ImmutableList<DeviceGroup>,
     val isChanging: Boolean,
 )

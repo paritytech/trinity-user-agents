@@ -37,6 +37,7 @@ fun DeviceGroupsScreen(contract: DeviceGroupsContract) {
     DeviceGroupsScreenInternal(
         state = state,
         onBackClick = contract::onBackClick,
+        onInstallationIdClick = contract::onInstallationIdClick,
         onMembershipToggled = contract::onMembershipToggled,
     )
 }
@@ -45,6 +46,7 @@ fun DeviceGroupsScreen(contract: DeviceGroupsContract) {
 private fun DeviceGroupsScreenInternal(
     state: DeviceGroupsState,
     onBackClick: () -> Unit,
+    onInstallationIdClick: () -> Unit,
     onMembershipToggled: (groupId: String, isMember: Boolean) -> Unit,
 ) {
     PolkadotSurface {
@@ -62,6 +64,21 @@ private fun DeviceGroupsScreenInternal(
                 ),
                 titleAlignment = TopBarTitleAlignment.Center,
             )
+
+            VerticalSpacer { large }
+
+            PolkadotMenuList(modifier = Modifier.padding(horizontal = PolkadotTheme.spacings.large)) {
+                PolkadotMenuListItem(
+                    title = { NovaText(text = stringResource(RCommon.string.device_groups_installation_id)) },
+                    trailing = { DeviceValue(state.installationId) },
+                    onClick = onInstallationIdClick
+                )
+                PolkadotMenuListItem(
+                    title = { NovaText(text = stringResource(RCommon.string.device_groups_environment)) },
+                    trailing = { DeviceValue(state.environment) },
+                    onClick = null
+                )
+            }
 
             VerticalSpacer { large }
 
@@ -93,12 +110,23 @@ private fun DeviceGroupsScreenInternal(
     }
 }
 
+@Composable
+private fun DeviceValue(value: String) {
+    NovaText(
+        text = value,
+        style = PolkadotTheme.typography.body.mediumEmphasized,
+        color = PolkadotTheme.colors.fg.secondary
+    )
+}
+
 @Preview
 @Composable
 private fun DeviceGroupsScreenPreview() {
     PolkadotTheme {
         DeviceGroupsScreenInternal(
             state = DeviceGroupsState(
+                installationId = "eXa7kq2Vt0u5mPz1RbN3fQ",
+                environment = "nightly",
                 groups = persistentListOf(
                     DeviceGroup(id = "payments", isMember = false),
                     DeviceGroup(id = "tester", isMember = true),
@@ -106,6 +134,7 @@ private fun DeviceGroupsScreenPreview() {
                 isChanging = false,
             ),
             onBackClick = {},
+            onInstallationIdClick = {},
             onMembershipToggled = { _, _ -> },
         )
     }

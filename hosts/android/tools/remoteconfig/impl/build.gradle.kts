@@ -14,6 +14,7 @@ dependencies {
 
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.remote.config)
+    implementation(libs.firebase.installations)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

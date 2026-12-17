@@ -4,6 +4,16 @@ import kotlinx.coroutines.flow.Flow
 
 interface DeviceGroups {
     /**
+     * Value of the environment signal this build sends to Remote Config
+     */
+    val environment: String
+
+    /**
+     * Firebase installation id of this device, which a Remote Config condition can match
+     */
+    suspend fun installationId(): Result<String>
+
+    /**
      * Groups defined in Remote Config, each with the membership Firebase last reported for this device
      */
     fun groups(): Flow<List<DeviceGroup>>
