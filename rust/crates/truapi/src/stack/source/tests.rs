@@ -196,9 +196,8 @@ fn a_moved_account_data_store_runs_from_the_next_start() {
 	);
 }
 
-/// A host's own features take their services at launch and keep them, so a
-/// copy that moves one also runs from the next start, when the host takes the
-/// new ones. Switching at once would leave the core running a copy whose
+/// A host keeps the services it took at launch, so a copy that moves one runs
+/// from the next start. Switching at once would leave the core on a copy whose
 /// services the app does not call.
 #[test]
 fn a_moved_service_runs_from_the_next_start() {
@@ -220,9 +219,8 @@ fn a_moved_service_runs_from_the_next_start() {
 	);
 }
 
-/// A host takes the URL a descriptor prefers for each service, so a copy that
-/// only adds a fallback changes nothing the host took, and the core switches
-/// to it at once.
+/// A host takes only the URL a descriptor prefers, so a copy that adds a
+/// fallback changes nothing the host took, and the core switches to it at once.
 #[test]
 fn a_new_fallback_url_is_used_at_once() {
 	let mut bundled = published_test_descriptor(1, "first", TEST_STACK_PEOPLE);
@@ -240,10 +238,9 @@ fn a_new_fallback_url_is_used_at_once() {
 	assert_eq!(source.status(), stack_status(&newer, Some(StackRefreshOutcome::Current)));
 }
 
-/// A host takes what a copy lacks from the bundled copy, so a newer copy that
-/// drops a service the running copy shares with the bundled copy changes
-/// nothing the host takes. The core switches to it at once and asks for no
-/// restart.
+/// A service a newer copy drops is filled from the bundled copy. When the
+/// running copy named the same one, nothing the host took changes, so the core
+/// switches at once and asks for no restart.
 #[test]
 fn a_copy_that_drops_a_service_the_bundled_copy_names_is_used_at_once() {
 	let mut bundled = published_test_descriptor(1, "first", TEST_STACK_PEOPLE);
@@ -798,10 +795,10 @@ fn a_chain_that_stays_wrong_is_asked_about_every_five_minutes() {
 	);
 }
 
-/// A copy that only moves a service waits for the next start too, but the
-/// chain is still wrong on that copy. Fetching every five minutes goes on, so
-/// the copy with the new genesis hash can be stored before the host restarts
-/// and one restart brings both.
+/// A copy that only moves a service waits for the next start but leaves the
+/// chain wrong, so fetching every five minutes goes on. The copy with the new
+/// genesis hash can then be stored before the host restarts, and one restart
+/// brings both.
 #[test]
 fn a_copy_that_only_moves_a_service_keeps_the_fetch_every_five_minutes_while_a_chain_is_wrong() {
 	let (_, mut source) = fetched_at_start();
