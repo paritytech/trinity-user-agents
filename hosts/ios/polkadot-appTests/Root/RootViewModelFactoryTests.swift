@@ -11,8 +11,8 @@ struct RootViewModelFactoryTests {
         let viewModel = RootViewModelFactory().makeFailure(kind: .configuration(.services))
 
         #expect(viewModel == .failed(RootViewLayout.ViewModel.Issue(
-            title: String(localized: .rootInitFailureServicesTitle),
-            subtitle: String(localized: .rootInitFailureServicesSubtitle),
+            title: String(localized: .Stack.servicesFailureTitle),
+            subtitle: String(localized: .Stack.servicesFailureSubtitle),
             actionTitle: nil
         )))
     }
