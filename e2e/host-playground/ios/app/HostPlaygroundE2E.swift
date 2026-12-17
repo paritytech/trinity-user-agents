@@ -194,7 +194,7 @@
                 throw HostPlaygroundE2EError("unparseable product \(product)")
             }
 
-            guard let host = ProductHostFactory(tld: TrUAPIBundledStack.tld).host(label: label) else {
+            guard let host = ProductHostFactory(stack: TrUAPIBundledStack.stack).host(label: label) else {
                 throw HostPlaygroundE2EError("no product host for \(label)")
             }
             log.info("product is \(host.toDotDomain(), privacy: .public)")
