@@ -12,6 +12,7 @@ enum TrUAPIBundledStack {
     enum Error: Swift.Error, Equatable {
         case missingResource(name: String)
         case unreadableResource(name: String)
+        case notOpened
     }
 
     /// The stack this build runs, opened on first use, which may come before the
@@ -58,5 +59,14 @@ private extension TrUAPIBundledStack {
             throw Error.unreadableResource(name: "\(resource).json")
         }
         return data
+    }
+}
+
+extension Stack? {
+    /// The stack, or `TrUAPIBundledStack.Error.notOpened` when there is none.
+    func orNotOpened() throws -> Stack {
+        guard let self else { throw TrUAPIBundledStack.Error.notOpened }
+
+        return self
     }
 }

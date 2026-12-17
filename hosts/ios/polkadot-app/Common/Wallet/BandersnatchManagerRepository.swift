@@ -1,8 +1,11 @@
 import Foundation
 import KeyDerivation
 import Individuality
+import Products
+import TrUAPIHost
 
-/// Resolves personhood ring-VRF key managers against the build's DotNs TLD.
+/// Resolves personhood ring-VRF key managers under the stack's personhood id. Throws without a
+/// stack.
 protocol BandersnatchManagerRepositoryProtocol {
     func fullPerson() throws -> BandersnatchKeyManager
     func litePerson() throws -> BandersnatchKeyManager
@@ -18,34 +21,28 @@ extension BandersnatchManagerRepositoryProtocol {
 }
 
 struct BandersnatchManagerRepository: BandersnatchManagerRepositoryProtocol {
-    private let tld: String
+    private let stack: Stack?
     private let entropyManager: RootEntropyManaging
 
     init(
-        tld: String,
+        stack: Stack?,
         entropyManager: RootEntropyManaging = RootEntropyManager.shared
     ) {
-        self.tld = tld
+        self.stack = stack
         self.entropyManager = entropyManager
     }
 
     func fullPerson() throws -> BandersnatchKeyManager {
-        try BandersnatchKeyManager.fullPerson(
-            for: tld,
-            entropyManager: entropyManager
-        )
+        try BandersnatchKeyManager.fullPerson(in: stack.orNotOpened(), entropyManager: entropyManager)
     }
 
     func litePerson() throws -> BandersnatchKeyManager {
-        try BandersnatchKeyManager.litePerson(
-            for: tld,
-            entropyManager: entropyManager
-        )
+        try BandersnatchKeyManager.litePerson(in: stack.orNotOpened(), entropyManager: entropyManager)
     }
 }
 
 extension BandersnatchManagerRepositoryProtocol where Self == BandersnatchManagerRepository {
     static var shared: BandersnatchManagerRepositoryProtocol {
-        BandersnatchManagerRepository(tld: TrUAPIBundledStack.tld)
+        BandersnatchManagerRepository(stack: TrUAPIBundledStack.opened)
     }
 }
