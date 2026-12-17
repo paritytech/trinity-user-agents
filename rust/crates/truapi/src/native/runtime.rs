@@ -31,6 +31,7 @@ use super::{
 use crate::{
 	HostRuntime, ImageError, ImageReference, LoadedImage, PairedSsoPeer,
 	PublicProfileResolutionOptions, ResponderExit, SigningHost, Spawner,
+	chat_store::{ChatStoreError, NativeChatStore},
 	durable::RecoveryError,
 	host_internal::{
 		permissions::TemporaryPermissions,
@@ -59,8 +60,8 @@ use super::{
 	executor::shared_native_executor,
 	platform::{
 		BalanceCallbackPlatform, CallbackPlatform, ChatCallbackPlatform, ContactsCallbackPlatform,
-		FundingCallbackPlatform, GameCallbackPlatform, PaymentCallbackPlatform,
-		ScannerCallbackPlatform, StackCallbackHost, TopUpCallbackPlatform,
+		FundingCallbackPlatform, GameCallbackPlatform, NativeChatStorePlatform,
+		PaymentCallbackPlatform, ScannerCallbackPlatform, StackCallbackHost, TopUpCallbackPlatform,
 	},
 };
 
@@ -125,6 +126,8 @@ pub struct NativeTrUApiHostRuntime {
 	stack_refresh: StackRefresh,
 	/// The core database directory, which holds the funding resume marker.
 	database_directory: std::path::PathBuf,
+	/// Rust-owned product-room storage, installed once before executions open.
+	chat_store: OnceLock<Arc<NativeChatStore>>,
 	/// Forwards core warnings to the host of this runtime until the runtime drops.
 	_host_sink: crate::logging::HostSinkRegistration,
 }
@@ -256,6 +259,7 @@ impl NativeTrUApiHostRuntime {
 			pocket,
 			stack_refresh,
 			database_directory: runtime_config.database_directory.clone(),
+			chat_store: OnceLock::new(),
 			_host_sink: host_sink,
 		}))
 	}
@@ -277,10 +281,17 @@ impl NativeTrUApiHostRuntime {
 			callback_platform.clone();
 		let expanded_card: Arc<dyn crate::platform::ExpandedCardHost> = callback_platform.clone();
 		let platform: Arc<dyn crate::platform::Platform> = callback_platform;
+		let chat_store = self.chat_store.get();
 		let chat: Option<Arc<dyn crate::platform::ChatPlatform>> =
-			chat_callbacks.map(|chat| -> Arc<dyn crate::platform::ChatPlatform> {
-				Arc::new(ChatCallbackPlatform { chat, events: events.clone() })
-			});
+			match (chat_store, chat_callbacks) {
+				(Some(store), Some(callbacks)) => {
+					Some(Arc::new(NativeChatStorePlatform { store: store.core(), callbacks }))
+				},
+				(_, Some(chat)) => {
+					Some(Arc::new(ChatCallbackPlatform { chat, events: events.clone() }))
+				},
+				(_, None) => None,
+			};
 		let game: Option<Arc<dyn crate::platform::GamePlatform>> =
 			game_callbacks.map(|game| -> Arc<dyn crate::platform::GamePlatform> {
 				Arc::new(GameCallbackPlatform { game })
@@ -300,7 +311,11 @@ impl NativeTrUApiHostRuntime {
 			spawner: self.spawner.clone(),
 			callbacks,
 			closed: AtomicBool::new(false),
-			chat_connection: Arc::new(crate::runtime::ActionChannel::chat()),
+			chat_connection: Arc::new(if chat_store.is_some() {
+				crate::runtime::ChatChannel::unbound()
+			} else {
+				crate::runtime::ChatChannel::enabled()
+			}),
 			renderer_connection: Arc::new(crate::runtime::ActionChannel::renderer()),
 			renderer_failures: Arc::new(crate::runtime::ActionChannel::renderer_failures()),
 			ws_bridge: self.ws_bridge.clone(),
@@ -376,6 +391,25 @@ pub struct NativeAnnouncedPairing {
 
 #[uniffi::export]
 impl NativeTrUApiHostRuntime {
+	/// Install the Rust-owned chat store that serves product rooms for every
+	/// execution opened after this call. Set-once; answers whether this call
+	/// installed it. The store is opened by the app through `open_chat_store`.
+	///
+	/// The store serves product-room storage only for executions whose host
+	/// still passes `NativeChatCallbacks`: the callbacks remain the marker for
+	/// which executions may use Chat, and serve bot registration and bot-room
+	/// checks. A host without callbacks keeps Chat unavailable even while the
+	/// store is installed. Non-chat callbacks, permissions and the rest of
+	/// the host runtime are unchanged.
+	pub fn set_chat_store(&self, store: Arc<NativeChatStore>) -> bool {
+		self.chat_store.set(store).is_ok()
+	}
+
+	/// The Rust chat store handle installed with [`Self::set_chat_store`].
+	pub fn chat_store(&self) -> Result<Arc<NativeChatStore>, ChatStoreError> {
+		self.chat_store.get().cloned().ok_or(ChatStoreError::NotConfigured)
+	}
+
 	/// Install the host's funding overlay. Set-once; answers whether this
 	/// call installed it. Call it before opening any product execution.
 	pub fn set_funding_callbacks(&self, callbacks: Arc<dyn NativeFundingCallbacks>) -> bool {
@@ -1185,10 +1219,8 @@ pub struct NativeProductExecution {
 	shared_events: Arc<NativeEventBus>,
 	spawner: Spawner,
 	callbacks: Arc<dyn HostCallbacks>,
-	/// Single Chat action buffer shared with every product connection this
-	/// execution opens; survives bridge restarts until [`Self::shutdown`].
-	chat_connection:
-		Arc<crate::runtime::ActionChannel<truapi::latest::HostChatActionSubscribeItem>>,
+	/// Chat binding shared by the execution's transport connections.
+	chat_connection: Arc<crate::runtime::ChatChannel>,
 	/// Single renderer action buffer shared with every product connection this
 	/// execution opens; survives bridge restarts until [`Self::shutdown`].
 	renderer_connection:
@@ -1226,16 +1258,16 @@ impl NativeProductExecution {
 		self.runtime.product_admin_with(self.product.clone(), self.adapters())
 	}
 
-	fn require_chat(&self) -> Result<(), crate::ProductRuntimeError> {
+	fn require_chat(&self) -> Result<crate::runtime::ChatAccess, crate::ProductRuntimeError> {
 		if self.closed.load(Ordering::Acquire) {
 			return Err(crate::ProductRuntimeError::Closed);
 		}
 		crate::runtime::chat_platform_for(
 			self.product.execution_kind,
-			self.runtime.has_active_session(),
+			self.runtime.session_lifetime(),
 			self.chat.as_ref(),
+			&self.chat_connection,
 		)
-		.map(drop)
 	}
 
 	fn require_renderer(&self) -> Result<(), crate::ProductRuntimeError> {
@@ -1411,6 +1443,14 @@ impl NativeProductExecution {
 		}
 	}
 
+	/// Bind or unbind Chat without stopping the worker's other modalities.
+	/// Store-backed executions start unbound. Repeating the current state is a no-op.
+	pub fn set_chat_enabled(&self, enabled: bool) {
+		if self.chat.is_some() && !self.closed.load(Ordering::Acquire) {
+			self.chat_connection.set_enabled(enabled);
+		}
+	}
+
 	/// Push a complete native Chat room-list replacement to this execution.
 	pub fn notify_chat_rooms_changed(&self, rooms: Vec<v01::ChatRoom>) {
 		self.events.notify_chat_rooms_changed(rooms);
@@ -1422,8 +1462,7 @@ impl NativeProductExecution {
 		&self,
 		action: v01::HostChatActionSubscribeItem,
 	) -> Result<(), crate::ProductRuntimeError> {
-		self.require_chat()?;
-		self.chat_connection.publish(action)
+		self.require_chat()?.streams.publish(action)
 	}
 
 	/// Ask the product to draw one body, delivering each replacement tree to
@@ -1500,7 +1539,7 @@ impl NativeProductExecution {
 		}
 		self.stop_bridge();
 		self.permission_grants.clear();
-		self.chat_connection.close();
+		self.chat_connection.set_enabled(false);
 		self.renderer_connection.close();
 		self.renderer_failures.close();
 	}

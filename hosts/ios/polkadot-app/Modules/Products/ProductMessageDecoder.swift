@@ -11,8 +11,15 @@ final class ProductMessageDecoder: ChatMessageCustomDecoding {
     private let runtime: ChatRuntimeProtocol
     private let description: String?
     private let logger: LoggerProtocol
-    private var viewModels: [String: ProductWidgetViewModel] = [:]
+    private var viewModels: [MessageKey: ProductWidgetViewModel] = [:]
     private var roomFooterCards: [String: (footer: Chat.RoomFooter, viewModel: ProductWidgetViewModel)] = [:]
+
+    private struct MessageKey: Hashable {
+        let roomId: String?
+        let messageId: String
+        let identifier: String
+        let data: Data
+    }
 
     init(
         runtime: ChatRuntimeProtocol,
@@ -27,15 +34,32 @@ final class ProductMessageDecoder: ChatMessageCustomDecoding {
     }
 
     func decode(data: Data, context: ChatMessageDecodingContext) -> [any HashableContentConfiguration] {
-        let viewModel = viewModels[context.messageId] ?? ProductWidgetViewModel(
+        let key = MessageKey(
             roomId: context.roomId,
             messageId: context.messageId,
-            messageType: context.identifier,
-            messageData: data,
-            runtime: runtime,
-            logger: logger
+            identifier: context.identifier,
+            data: data
         )
-        viewModels[context.messageId] = viewModel
+        let viewModel: ProductWidgetViewModel
+        if let existing = viewModels[key] {
+            viewModel = existing
+        } else {
+            let staleKeys = viewModels.keys.filter {
+                $0.roomId == key.roomId && $0.messageId == key.messageId
+            }
+            for staleKey in staleKeys {
+                viewModels.removeValue(forKey: staleKey)?.renderTask?.cancel()
+            }
+            viewModel = ProductWidgetViewModel(
+                roomId: context.roomId,
+                messageId: context.messageId,
+                messageType: context.identifier,
+                messageData: data,
+                runtime: runtime,
+                logger: logger
+            )
+            viewModels[key] = viewModel
+        }
 
         let messageId = context.messageId
         let processAction = context.processAction

@@ -5,7 +5,9 @@ import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
+import io.paritytech.polkadotapp.feature_chats_api.domain.ProductChatStoreAccess
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.ProductsMessageContent
 import io.paritytech.polkadotapp.feature_products_api.model.Executables
 import io.paritytech.polkadotapp.feature_products_api.model.Product
 import io.paritytech.polkadotapp.feature_products_api.model.ResolvedProduct
@@ -50,7 +52,14 @@ class ProductsMessageRendererDescriptionTest {
             )
         }
 
-        return ProductsMessageRenderer(context, product, RecordingWorker(), mockk(), resolveProduct).formatNotificationContent(message)
+        return ProductsMessageRenderer(
+            context,
+            product,
+            RecordingWorker(),
+            mockk(),
+            resolveProduct,
+            mockk<ProductChatStoreAccess>(relaxed = true),
+        ).formatNotificationContent(message)
     }
 
     private fun custom(alt: String?) = ChatMessage.Content.Custom(

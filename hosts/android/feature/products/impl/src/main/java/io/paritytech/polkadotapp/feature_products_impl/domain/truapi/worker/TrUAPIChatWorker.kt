@@ -61,6 +61,7 @@ class TrUAPIChatWorker(
                 .onFailure { Timber.w(it, "TrUAPI worker claim release failed for %s", productId.value) }
         }
         scope.launch {
+            if (runtime.hasChatStore) return@launch
             workers.executionState(productId)
                 .map { (it as? WorkerExecutionState.Running)?.execution }
                 .distinctUntilChanged()

@@ -2,19 +2,28 @@ package io.paritytech.polkadotapp.feature_chats_impl.presentation.feed
 
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import io.mockk.coEvery
+import io.mockk.every
+import io.mockk.mockk
 import io.paritytech.polkadotapp.common.domain.model.AccountId
 import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
 import io.paritytech.polkadotapp.common.presentation.clipboard.ClipboardService
 import io.paritytech.polkadotapp.common.presentation.loading.LoadingState
 import io.paritytech.polkadotapp.common.utils.permissions.PermissionAsker
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRequest
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.ContactWithChatRequest
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ChatFeedPayload
+import io.paritytech.polkadotapp.feature_chats_api.presentation.model.toOpenChatRequest
 import io.paritytech.polkadotapp.feature_chats_impl.ChatsRouter
 import io.paritytech.polkadotapp.feature_chats_impl.domain.interactors.ChatFeedInteractor
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatAvatar
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatDisplay
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatUserInputState
+import io.paritytech.polkadotapp.feature_chats_impl.domain.usecase.SubscribeUserInputStateUseCase
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.draft.ChatDraftController
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.mappers.ChatMessageUiMapper
+import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.ChatInputUiState
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.ChatMenuType
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.utils.AttachmentExecutor
 import io.paritytech.polkadotapp.test_shared.TestCoroutineDispatchers
@@ -29,6 +38,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -41,6 +51,7 @@ import org.junit.Test
 import org.mockito.Mockito.RETURNS_DEFAULTS
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.never
+import org.mockito.Mockito.timeout
 import org.mockito.Mockito.verify
 import org.mockito.Mockito.withSettings
 import kotlin.time.Duration.Companion.seconds
@@ -68,6 +79,7 @@ class ChatFeedViewModelTest {
         whenever(interactor.declineIncomingRequest(any())).thenReturn(Result.success(Unit))
         whenever(draftControllerFactory.create(any(), any(), any())).thenReturn(mock(ChatDraftController::class.java))
         viewModel = createViewModel()
+        viewModel.setChatActive()
         withLoadedChatDisplay()
     }
 
@@ -75,6 +87,69 @@ class ChatFeedViewModelTest {
     fun tearDown() {
         viewModel.viewModelScope.cancel()
         Dispatchers.resetMain()
+    }
+
+    @Test
+    fun `a retained room stops observing when hidden and resumes only once`() = runBlocking<Unit> {
+        viewModel.viewModelScope.cancel()
+        viewModel = createViewModel(ChatFeedPayload.existingChat(ChatId.forExtensionRoom("extension", "room")))
+        viewModel.setChatActive()
+        withLoadedChatDisplay()
+        viewModel.setChatInactive()
+        withTimeout(STATE_TIMEOUT) {
+            chatDisplay.subscriptionCount.first { it == 0 }
+            userInputState.subscriptionCount.first { it == 0 }
+        }
+        viewModel.setChatActive()
+        viewModel.setChatActive()
+        withTimeout(STATE_TIMEOUT) {
+            chatDisplay.subscriptionCount.first { it == 1 }
+            userInputState.subscriptionCount.first { it == 1 }
+        }
+    }
+
+    @Test
+    fun `an incoming request cancelled while hidden does not become a new outgoing request`() = runBlocking<Unit> {
+        viewModel.viewModelScope.cancel()
+        val request = ChatRequest(
+            "welcome", contactAccountId, 1, ChatRequest.Direction.INCOMING,
+            ChatRequest.Status.PENDING, ChatRequest.Delivery.DeliveredUntracked, null,
+        )
+        val contact = MutableStateFlow<ContactWithChatRequest?>(ContactWithChatRequest(mockk(), request))
+        val input = SubscribeUserInputStateUseCase(
+            chatEngine = mockk(),
+            contactsRepository = mockk { every { subscribeContactWithChatRequest(contactAccountId) } returns contact },
+            chatRequestRepository = mockk { coEvery { getById(request.id) } returns request.copy(status = ChatRequest.Status.CANCELLED) },
+            identitySigningConsent = mockk { every { subscribe(contactAccountId) } returns flowOf(null) },
+        )
+        val payload = ChatFeedPayload.existingContactChat(contactAccountId)
+        whenever(interactor.subscribeUserInputState(any())).thenReturn(input(payload.toOpenChatRequest()))
+        viewModel = createViewModel(payload)
+        viewModel.setChatActive()
+        withTimeout(STATE_TIMEOUT) { viewModel.chatInputUiState.first { it is ChatInputUiState.AcceptChatRequest } }
+        viewModel.setChatInactive()
+        withTimeout(STATE_TIMEOUT) { chatDisplay.subscriptionCount.first { it == 0 } }
+        contact.value = null
+        viewModel.setChatActive()
+        withTimeout(STATE_TIMEOUT) { viewModel.chatInputUiState.first { it is ChatInputUiState.ChatRequestCancelled } }
+        verify(router, never()).back()
+    }
+
+    @Test
+    fun `an invalid new request on an existing DM does not discard the draft`() = runBlocking<Unit> {
+        viewModel.onMessageChange("draft")
+        userInputState.value = ChatUserInputState.SendChatRequest
+        withTimeout(STATE_TIMEOUT) {
+            viewModel.chatInputUiState.first {
+                it is ChatInputUiState.SendMessage && it.isChatRequest && it.messageState.inputMessage == "draft"
+            }
+        }
+        viewModel.onSendMessageClick()
+        userInputState.value = ChatUserInputState.SendMessage(ChatUserInputState.SendMessage.Payment.NotAvailable, true)
+        val restored = withTimeout(STATE_TIMEOUT) {
+            viewModel.chatInputUiState.first { it is ChatInputUiState.SendMessage && !it.isChatRequest }
+        }
+        assertEquals("draft", (restored as ChatInputUiState.SendMessage).messageState.inputMessage)
     }
 
     @Test
@@ -89,7 +164,7 @@ class ChatFeedViewModelTest {
         verify(interactor).declineIncomingRequest(eq(contactAccountId))
 
         userInputState.value = ChatUserInputState.ChatRemoved
-        verify(router).back()
+        verify(router, timeout(STATE_TIMEOUT.inWholeMilliseconds)).back()
     }
 
     private suspend fun withLoadedChatDisplay() {
@@ -106,9 +181,9 @@ class ChatFeedViewModelTest {
         verify(interactor, never()).declineIncomingRequest(any())
     }
 
-    private fun createViewModel() = ChatFeedViewModel(
+    private fun createViewModel(payload: ChatFeedPayload = ChatFeedPayload.existingContactChat(contactAccountId)) = ChatFeedViewModel(
         savedStateHandle = SavedStateHandle(
-            mapOf(ChatFeedPayload::class.java.name to ChatFeedPayload.existingContactChat(contactAccountId))
+            mapOf(ChatFeedPayload::class.java.name to payload)
         ),
         router = router,
         interactor = interactor,

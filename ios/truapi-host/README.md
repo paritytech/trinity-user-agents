@@ -157,6 +157,37 @@ these, except `createRoom` and `deleteRoom`, and bounds and screens every
 field. It calls `deleteRoom` for every room except one that the product takes
 part in as a bot, so a room that does not exist is not an error.
 
+### Rust chat store
+
+`TrUAPIHostRuntime.setChatStore(_:)` installs the Rust-owned SQLite room store
+before any product execution opens. Open the file with `openChatStore(path:)`
+and install the handle; keep passing the execution's `ChatHostBridge`, which
+stays the Chat permission marker and answers bot registration and bot-room
+checks. Product-room storage, declarations and feed updates then go through the
+store. A host without a store keeps the callback path.
+
+Store-backed workers start with Chat disabled. Call `execution.setChatEnabled(true)`
+when the Chat surface binds, including on a worker restart. Call it with `false`
+when the current owner unbinds. Unbinding or changing sessions ends Chat streams
+and prevents action replay without stopping Pocket. Use `markMessagesSeen` with
+separate lists of visible message ids and reaction targets, not sender timestamps.
+
+Before a host switches product rooms to the store, it imports each existing
+native product room once with `NativeChatStore.importProductRoom`. The import
+stores the room and its history in one transaction, keeps the exact room,
+message and reply ids, and records a marker per room, so a retry or a restart
+after deleting the room never brings the legacy rows back. It accepts only
+text and custom message bodies, refuses collisions and data it cannot keep
+faithfully, and changes nothing on refusal. Record a refused room with
+`blockLegacyRoom` before serving the store. If that write fails, do not enable Chat.
+
+The iOS app's `HostStoredRoomWorkerTests` simulator test runs the Playground
+worker in a web view with a temporary store. After building `@parity/truapi`, run
+`(cd playground && yarn install --frozen-lockfile && yarn vite build --config vite.config.worker.ts)`
+from the repo root. The test requires `playground/out/worker/index.js`. It sends
+through the app's chat engine and checks stored rooms and messages, not the
+rendered chat screen.
+
 ```swift
 // Called from a shared dispatch pool, so the backing store must be
 // thread-safe, and a slow call here stalls other product executions.

@@ -6,6 +6,7 @@ import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.childScope
 import io.paritytech.polkadotapp.common.utils.flatMap
 import io.paritytech.polkadotapp.common.utils.logFailure
+import io.paritytech.polkadotapp.feature_chats_api.domain.ProductChatStoreAccess
 import io.paritytech.polkadotapp.feature_products_impl.domain.jsRuntime.WebViewRuntime
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.ProductScriptResolver
 import io.paritytech.polkadotapp.feature_products_impl.domain.scriptExecutor.WorkerScript
@@ -58,6 +59,7 @@ class TrUAPIWorkerSupervisor @Inject constructor(
     private val webViewProviderFactory: ChatWebViewProvider.Factory,
     private val bootstrapInstaller: TrUAPIBootstrapInstaller,
     private val refCounter: Lazy<ProductWorkerRefCounter>,
+    private val chatStoreAccess: ProductChatStoreAccess,
     private val navigation: ChatWorkerNavigation,
     dispatchers: CoroutineDispatchers,
 ) {
@@ -140,6 +142,11 @@ class TrUAPIWorkerSupervisor @Inject constructor(
         }.getOrElse { return Result.failure(it) }
         provider.addOnWebViewDestroyedListener { reportRendererLoss(productId, worker) }
 
+        val messaging = if (script.includesChat && chatStoreAccess.awaitStore() != null) {
+            refCounter.get().chatMessaging(productId)
+        } else {
+            null
+        }
         return hostBridgeFactory.create(worker.scope)
             .attach(
                 runtime,
@@ -147,14 +154,11 @@ class TrUAPIWorkerSupervisor @Inject constructor(
                 chainDirectory.resolve(),
                 navigation.policy(productId, worker.scope),
                 ExecutableKind.WORKER,
-                chat = if (script.includesChat) {
-                    ProductChatHostBridge(productId, refCounter.get().chatMessaging(productId))
-                } else {
-                    null
-                },
+                chat = messaging?.let { ProductChatHostBridge(productId, it) },
             ) { bootstrap -> provider.addWebViewSetup(installBootstrap(bootstrap)) }
             .flatMap { execution ->
                 runCatching {
+                    messaging?.attach(execution)
                     provider.useTrUAPIPermissions(execution)
                     webViewRuntime.loadInitialPage()
                     // A page that never reports ready would otherwise hold the boot open forever,

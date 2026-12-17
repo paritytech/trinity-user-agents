@@ -60,6 +60,11 @@ actor ChatInteractorState {
         return model
     }
 
+    func reactionTargets(in visible: [Chat.MessageId]) -> Set<Chat.MessageId> {
+        guard let model else { return [] }
+        return Set(visible.filter { model.reactionsByMessageId[$0] != nil })
+    }
+
     /// Finds all edits and reactions for the provided messages and returns Set of **Chat.MessageId**
     /// - Parameter messageIds: Message identifiers to mark as read
     /// - Returns: all connected message ids (edits, reactions) that were marked as seen

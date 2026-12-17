@@ -5,6 +5,22 @@ extension Chat {
         let chatRelativeId: String
         let name: String?
         let icon: String?
+        let description: String?
+        let placeholder: String?
+
+        init(
+            chatRelativeId: String,
+            name: String?,
+            icon: String?,
+            description: String? = nil,
+            placeholder: String? = nil
+        ) {
+            self.chatRelativeId = chatRelativeId
+            self.name = name
+            self.icon = icon
+            self.description = description
+            self.placeholder = placeholder
+        }
     }
 
     /// Whether registering a room created it or found it already there.

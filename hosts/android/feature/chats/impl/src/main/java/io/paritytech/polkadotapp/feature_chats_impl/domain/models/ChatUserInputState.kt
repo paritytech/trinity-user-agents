@@ -37,6 +37,8 @@ sealed class ChatUserInputState {
 
     data object Nothing : ChatUserInputState()
 
+    data object ReadOnlyHistory : ChatUserInputState()
+
     data class ExtensionCard(val renderer: CustomChatInputSlotRenderer) : ChatUserInputState()
 }
 

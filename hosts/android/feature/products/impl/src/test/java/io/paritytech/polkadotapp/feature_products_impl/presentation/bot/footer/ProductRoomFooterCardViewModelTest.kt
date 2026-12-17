@@ -5,6 +5,7 @@ import io.mockk.mockk
 import io.mockk.verify
 import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
 import io.paritytech.polkadotapp.common.presentation.loading.LoadingState
+import io.paritytech.polkadotapp.feature_chats_api.domain.ProductChatStoreAccess
 import io.paritytech.polkadotapp.feature_products_api.model.JsUiEvent
 import io.paritytech.polkadotapp.feature_products_api.model.JsWidget
 import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParameter
@@ -22,11 +23,18 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Test
+import uniffi.truapi.LegacyRoomOwnership
+import uniffi.truapi.ProductId
 
 private const val ROOM = "jollity"
+private val productId = ProductId.parse("dim2.dot").getOrThrow()
 
 class ProductRoomFooterCardViewModelTest {
     private val testDispatcher = StandardTestDispatcher()
+    private var ownership: LegacyRoomOwnership? = LegacyRoomOwnership.IMPORTED
+    private val chatStoreAccess = mockk<ProductChatStoreAccess> {
+        every { legacyRoomOwnership(any(), any()) } answers { ownership }
+    }
     private val register = ProductRoomFooter.Card("register", byteArrayOf(1).toDataByteArray())
     private val confirm = ProductRoomFooter.Card("confirm", byteArrayOf(2).toDataByteArray())
 
@@ -43,7 +51,7 @@ class ProductRoomFooterCardViewModelTest {
         val worker = mockk<ProductWorker> {
             every { renderRoomFooter(any(), any(), any()) } returns flowOf(Result.failure(failure))
         }
-        val viewModel = ProductRoomFooterCardViewModel(ROOM, worker)
+        val viewModel = ProductRoomFooterCardViewModel(productId, ROOM, worker, chatStoreAccess)
 
         viewModel.show(register)
         advanceUntilIdle()
@@ -59,7 +67,7 @@ class ProductRoomFooterCardViewModelTest {
             every { renderRoomFooter(any(), "register", any()) } returns registerRender
             every { renderRoomFooter(any(), "confirm", any()) } returns flowOf(Result.success(JsWidget.Spacer()))
         }
-        val viewModel = ProductRoomFooterCardViewModel(ROOM, worker)
+        val viewModel = ProductRoomFooterCardViewModel(productId, ROOM, worker, chatStoreAccess)
         viewModel.show(register)
         advanceUntilIdle()
 
@@ -69,13 +77,47 @@ class ProductRoomFooterCardViewModelTest {
         assertEquals(listOf(0, LoadingState.Loaded(JsWidget.Spacer())), listOf(registerRender.subscriptionCount.value, viewModel.state.value))
     }
 
+    /** An archived room still draws the docked card, but its buttons and input dispatch nothing. */
+    @Test
+    fun `a blocked room renders its card without dispatching events`() = runTest(testDispatcher) {
+        val worker = mockk<ProductWorker>(relaxed = true) {
+            every { renderRoomFooter(any(), any(), any()) } returns flowOf(Result.success(JsWidget.Spacer()))
+        }
+        ownership = LegacyRoomOwnership.BLOCKED
+        val viewModel = ProductRoomFooterCardViewModel(productId, ROOM, worker, chatStoreAccess)
+
+        viewModel.show(register)
+        advanceUntilIdle()
+        viewModel.handleUiEvent("join", JsUiEvent.Type.ButtonClick)
+
+        assertEquals(LoadingState.Loaded(JsWidget.Spacer()), viewModel.state.value)
+        verify(exactly = 0) { worker.dispatchRoomFooterEvent(any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `a stale handler stops dispatching once the room becomes pending`() = runTest(testDispatcher) {
+        val worker = mockk<ProductWorker>(relaxed = true) {
+            every { renderRoomFooter(any(), any(), any()) } returns flowOf(Result.success(JsWidget.Spacer()))
+        }
+        val viewModel = ProductRoomFooterCardViewModel(productId, ROOM, worker, chatStoreAccess)
+        viewModel.show(register)
+        advanceUntilIdle()
+        val staleHandler: (String, JsUiEvent.Type) -> Unit = viewModel::handleUiEvent
+
+        staleHandler("join", JsUiEvent.Type.ButtonClick)
+        ownership = LegacyRoomOwnership.PENDING
+        staleHandler("join", JsUiEvent.Type.ButtonClick)
+
+        verify(exactly = 1) { worker.dispatchRoomFooterEvent(any(), any(), "join", JsUiEvent.Type.ButtonClick) }
+    }
+
     /** The screen shows the same card again on every return to the chat, and that must not draw it again. */
     @Test
     fun `showing the same card again keeps its render`() = runTest(testDispatcher) {
         val worker = mockk<ProductWorker>(relaxed = true) {
             every { renderRoomFooter(any(), any(), any()) } returns flowOf(Result.success(JsWidget.Spacer()))
         }
-        val viewModel = ProductRoomFooterCardViewModel(ROOM, worker)
+        val viewModel = ProductRoomFooterCardViewModel(productId, ROOM, worker, chatStoreAccess)
 
         viewModel.show(register)
         viewModel.show(ProductRoomFooter.Card("register", byteArrayOf(1).toDataByteArray()))

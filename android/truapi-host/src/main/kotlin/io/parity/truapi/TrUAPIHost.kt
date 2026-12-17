@@ -100,6 +100,9 @@ import uniffi.truapi.DevicePermissionStatus
 import uniffi.truapi.ExpandedCardCoverOutcome
 import uniffi.truapi.ExpandedCardTurnOutcome
 import uniffi.truapi.ExtensionVersionMap
+import uniffi.truapi.ChatStoreException
+import uniffi.truapi.NativeChatRevisionObserver
+import uniffi.truapi.NativeChatStore
 import uniffi.truapi.NativeProductExecution
 import uniffi.truapi.NativeTrUApiHostRuntime
 import uniffi.truapi.NativeWorkerClaim
@@ -1349,6 +1352,23 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
         return inner.setFundingCallbacks(adapter)
     }
 
+    // Co-owns the chat store handle for as long as the runtime holds it.
+    private var chatStoreRetainer: NativeChatStore? = null
+
+    /** Store-backed executions subscribe directly to the core's room list. */
+    val hasChatStore: Boolean get() = chatStoreRetainer != null
+
+    /**
+     * Install the Rust-owned chat store that serves product rooms for every
+     * execution opened after this call. Set-once: returns whether this call
+     * installed it. Call it before opening any product execution. Without
+     * one, a host that passes chat callbacks keeps the callback path.
+     */
+    fun setChatStore(store: NativeChatStore): Boolean {
+        chatStoreRetainer = store
+        return inner.setChatStore(store)
+    }
+
     /**
      * Open a funding session on the host's own behalf and show the overlay.
      * Returns the session id, or `null` when the user dismissed it.
@@ -1883,6 +1903,15 @@ private fun <T> observedFlow(subscribe: ProducerScope<T>.() -> NativeSubscriptio
         }
     }.conflate()
 
+/** The initial revision and the latest committed changes through this store handle. */
+fun NativeChatStore.revisions(): Flow<ULong> = observedFlow {
+    observeRevisions(object : NativeChatRevisionObserver {
+        override fun onRevision(revision: ULong) { trySend(revision) }
+        override fun onComplete() { channel.close() }
+        override fun onError(error: ChatStoreException) { channel.close(error) }
+    })
+}
+
 /**
  * The resolved materials of one tree, now and after each change, and the
  * reports the app makes against them. Close it to stop.
@@ -1954,6 +1983,12 @@ class TrUAPIProductExecution internal constructor(
     /** Revoke this execution's bridge registration while leaving it reusable. */
     fun stopWsBridge() {
         inner.stopWsBridge()
+    }
+
+    /** Bind Chat to a live surface or revoke its streams without stopping Pocket. */
+    @Synchronized
+    fun setChatEnabled(enabled: Boolean) {
+        if (!shutDown.get()) inner.setChatEnabled(enabled)
     }
 
     /**

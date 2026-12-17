@@ -1325,6 +1325,12 @@ impl HostRuntime<SigningHost> {
 		self.role.session_state().current().is_some()
 	}
 
+	/// Lifetime of the session that authorizes native Chat actions.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn session_lifetime(&self) -> Option<truapi::CancellationToken> {
+		self.role.session_state().lifetime()
+	}
+
 	/// Revoke one product's grants from the current local activation and
 	/// clear the values it wrote to product storage, while preserving
 	/// unrelated products.
@@ -1778,7 +1784,7 @@ pub struct ConnectionAdapters {
 	pub permission_status: Option<Arc<dyn PermissionStatusHost>>,
 	/// SDK and internal network connections must share an execution's one-use grants.
 	pub permission_grants: Arc<crate::host_internal::permissions::TemporaryPermissions>,
-	pub chat: Arc<ActionChannel<truapi::latest::HostChatActionSubscribeItem>>,
+	pub chat: Arc<crate::runtime::ChatChannel>,
 	pub renderer: Arc<ActionChannel<truapi::latest::HostRendererActionSubscribeItem>>,
 	pub renderer_failures: Arc<ActionChannel<truapi::latest::HostRendererFailureSubscribeItem>>,
 	pub pocket_platform: Option<Arc<dyn PocketPlatform>>,
@@ -1795,7 +1801,7 @@ impl ConnectionAdapters {
 			chat_platform: services.chat_platform.clone(),
 			permission_status: services.permission_status_host(),
 			permission_grants: Arc::default(),
-			chat: Arc::new(ActionChannel::chat()),
+			chat: Arc::new(crate::runtime::ChatChannel::enabled()),
 			renderer: Arc::new(ActionChannel::renderer()),
 			renderer_failures: Arc::new(ActionChannel::renderer_failures()),
 			pocket_platform: services.pocket_platform(),

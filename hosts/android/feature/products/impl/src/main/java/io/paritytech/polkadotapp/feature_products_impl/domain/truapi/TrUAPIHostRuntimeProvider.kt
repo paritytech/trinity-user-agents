@@ -3,11 +3,11 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 import android.content.Context
 import dagger.Lazy
 import dagger.hilt.android.qualifiers.ApplicationContext
+import io.parity.truapi.CoreChainConnections
 import io.parity.truapi.HostBridge
 import io.parity.truapi.HostCoreStorage
 import io.parity.truapi.HostStorage
 import io.parity.truapi.LightClient
-import io.parity.truapi.CoreChainConnections
 import io.parity.truapi.TrUAPIHostRuntime
 import io.paritytech.polkadotapp.common.data.app.AppLifecycleState
 import io.paritytech.polkadotapp.common.data.storage.preferences.encrypted.EncryptedPreferences
@@ -16,6 +16,7 @@ import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.common.utils.network.NetworkStateService
 import io.paritytech.polkadotapp.feature_account_api.data.repository.AccountRepository
+import io.paritytech.polkadotapp.feature_chats_api.domain.ProductChatStoreAccess
 import io.paritytech.polkadotapp.feature_coinage_api.domain.service.CurrentInstallationProvider
 import io.paritytech.polkadotapp.feature_products_impl.data.config.RemoteConfigMaterialsSwitch
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.CoreDurableRecoveryWorker
@@ -82,6 +83,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
     private val coreEventLogger: CoreEventLogger,
     private val deviceKeyHandOver: TrUAPIDeviceKeyHandOver,
     private val materialsSwitch: RemoteConfigMaterialsSwitch,
+    private val chatStoreAccess: ProductChatStoreAccess,
     // Lazy: the supervisor boots workers on this runtime, and reports back through this bridge.
     private val workerSupervisor: Lazy<TrUAPIWorkerSupervisor>,
     private val workerCrashes: WorkerCrashes,
@@ -121,11 +123,19 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
     }
 
     private suspend fun build(): Result<TrUAPIHostRuntime> = runCatching {
+        // Before the runtime exists: legacy native product rooms are imported into the one store
+        // handle that every execution opened from this runtime writes to. When chat storage is
+        // unavailable the runtime still boots, so unrelated products keep working; chat callers
+        // fail closed instead of falling back to the native product-room tables.
+        val chatStore = chatStoreAccess.awaitStore()
         val handedOverKey = deviceKeyHandOver.keyToHandOver()
         val config = buildRuntimeConfig(handedOverKey)
         cachedChains.set(chainDirectory.resolve())
-        TrUAPIHostRuntime(HostRuntimeBridge(), config).also {
+        TrUAPIHostRuntime(HostRuntimeBridge(), config).also { runtime ->
             if (handedOverKey != null) deviceKeyHandOver.forgetHandedOverKey()
+            if (chatStore != null) {
+                check(runtime.setChatStore(chatStore)) { "the Rust chat store was already installed" }
+            }
         }
     }
 

@@ -38,7 +38,12 @@ extension ServiceCoordinator {
 
         // Detached from the registry: the row is the host's own, drawn before the product runs.
         // It gives up rather than waiting forever, so a second assembly leaves no task behind.
-        Task { await HostPlacedRoomPlacer().placeRooms() }
+        // Build the shared runtime first so the chat store handle is installed before the placer
+        // writes a room.
+        Task {
+            _ = try? truapiRuntimeProvider.sharedRuntime()
+            await HostPlacedRoomPlacer().placeRooms()
+        }
 
         return registry
     }

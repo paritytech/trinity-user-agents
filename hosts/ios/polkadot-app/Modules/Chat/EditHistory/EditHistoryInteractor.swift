@@ -6,7 +6,8 @@ final class EditHistoryInteractor {
     weak var presenter: EditHistoryInteractorOutputProtocol?
 
     private let messageId: String
-    private let repository: AnyDataProviderRepository<Chat.LocalMessage>
+    private let repository: AnyDataProviderRepository<Chat.LocalMessage>?
+    private let messageLoader: (() async -> [Chat.LocalMessage])?
     private let diffCalculator: TextDiffCalculator
 
     init(
@@ -16,6 +17,18 @@ final class EditHistoryInteractor {
     ) {
         self.messageId = messageId
         self.repository = repository
+        messageLoader = nil
+        self.diffCalculator = diffCalculator
+    }
+
+    init(
+        messageId: String,
+        messageLoader: @escaping () async -> [Chat.LocalMessage],
+        diffCalculator: TextDiffCalculator = TextDiffCalculator()
+    ) {
+        self.messageId = messageId
+        repository = nil
+        self.messageLoader = messageLoader
         self.diffCalculator = diffCalculator
     }
 }
@@ -23,8 +36,14 @@ final class EditHistoryInteractor {
 extension EditHistoryInteractor: EditHistoryInteractorInputProtocol {
     func fetchEditHistory() {
         Task {
-            guard let messages = try? await repository.fetchAllOperation(with: RepositoryFetchOptions())
-                .asyncExecute() else {
+            let messages: [Chat.LocalMessage]?
+            if let messageLoader {
+                messages = await messageLoader()
+            } else {
+                messages = try? await repository?.fetchAllOperation(with: RepositoryFetchOptions())
+                    .asyncExecute()
+            }
+            guard let messages else {
                 return
             }
 
@@ -38,7 +57,8 @@ extension EditHistoryInteractor: EditHistoryInteractorInputProtocol {
             var textItems: [(text: String, timestamp: Date)] = messages.compactMap { message -> (String, Date)? in
                 switch message.content {
                 case let .edited(editedContent):
-                    guard let text = editedContent.newContent.text else { return nil }
+                    guard editedContent.messageId == self.messageId,
+                          let text = editedContent.newContent.text else { return nil }
                     return (text, Date.fromChatTimestamp(message.timestamp))
                 default:
                     return nil

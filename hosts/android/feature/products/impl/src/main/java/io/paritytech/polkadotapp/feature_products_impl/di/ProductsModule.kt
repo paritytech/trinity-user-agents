@@ -16,6 +16,7 @@ import io.paritytech.polkadotapp.common.presentation.deeplink.DeepLinkHandler
 import io.paritytech.polkadotapp.common.utils.FeatureOption
 import io.paritytech.polkadotapp.common.utils.isEnabled
 import io.paritytech.polkadotapp.design.components.avatar.PublicProfileAvatarSource
+import io.paritytech.polkadotapp.feature_chats_api.domain.LegacyProductChatSource
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ExternalExtensionProvider
 import io.paritytech.polkadotapp.feature_chats_api.domain.search.ChatSearchResultProvider
 import io.paritytech.polkadotapp.feature_dotns_api.presentation.DotNsServingHostResolver
@@ -46,6 +47,7 @@ import io.paritytech.polkadotapp.feature_products_impl.data.repository.RealTopUp
 import io.paritytech.polkadotapp.feature_products_impl.data.repository.TopUpRepository
 import io.paritytech.polkadotapp.feature_products_impl.data.scheduledNotification.RealScheduledProductNotificationRepository
 import io.paritytech.polkadotapp.feature_products_impl.data.scheduledNotification.ScheduledProductNotificationRepository
+import io.paritytech.polkadotapp.feature_products_impl.data.storage.LegacyProductChatSourceImpl
 import io.paritytech.polkadotapp.feature_products_impl.data.storage.ProductRoomFooterStorage
 import io.paritytech.polkadotapp.feature_products_impl.data.storage.RealProductRoomFooterStorage
 import io.paritytech.polkadotapp.feature_products_impl.data.storage.RealTopUpSourceStorage
@@ -188,6 +190,9 @@ internal interface ProductsModule {
     @Binds
     @Singleton
     fun bindProductRepository(impl: RealProductRepository): ProductRepository
+
+    @Binds
+    fun bindLegacyProductChatSource(impl: LegacyProductChatSourceImpl): LegacyProductChatSource
 
     @Binds
     @Singleton

@@ -5,6 +5,7 @@ public struct DSChatListBadge: View, Equatable {
     public enum Kind: Hashable {
         case reaction
         case counter(Int)
+        case image(Data)
     }
 
     private let kind: Kind
@@ -22,6 +23,13 @@ public struct DSChatListBadge: View, Equatable {
     @ViewBuilder
     private var content: some View {
         switch kind {
+        case let .image(bytes):
+            if let image = UIImage(data: bytes) {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: DSChatListBadgeMetrics.badgeMinSize, height: DSChatListBadgeMetrics.badgeMinSize)
+            }
         case .reaction:
             ZStack {
                 Circle()

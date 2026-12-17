@@ -76,7 +76,7 @@ use std::{
 pub use actions::ActionChannel;
 use authority::AuthorityCancelError;
 pub use authority::{AccountHolder, AuthorityError, AuthoritySession, BulletinAllowanceKey};
-pub use chat::chat_platform_for;
+pub use chat::{ChatAccess, ChatChannel, chat_platform_for};
 pub use funding::{FundingFeed, FundingProviderLink};
 pub use host_session::HostSession;
 pub use remote_account_holder::RemoteAccountHolder;
@@ -433,7 +433,7 @@ pub struct ProductConnection {
 	/// concurrent operations per connection, so a connection shared with another
 	/// product makes those budgets collide.
 	chain: crate::chain_runtime::ChainRuntime,
-	chat: Arc<ActionChannel<latest::HostChatActionSubscribeItem>>,
+	chat: Arc<ChatChannel>,
 	renderer: Arc<ActionChannel<latest::HostRendererActionSubscribeItem>>,
 	renderer_failures: Arc<ActionChannel<latest::HostRendererFailureSubscribeItem>>,
 	pocket_platform: Option<Arc<dyn crate::platform::PocketPlatform>>,
@@ -677,17 +677,20 @@ impl ProductConnection {
 	}
 
 	/// Chat access policy for this connection; see [`chat_platform_for`].
-	fn native_chat_platform(
-		&self,
-	) -> Result<Arc<dyn crate::platform::ChatPlatform>, crate::host_core::ProductRuntimeError> {
+	fn native_chat_platform(&self) -> Result<ChatAccess, crate::host_core::ProductRuntimeError> {
 		chat_platform_for(
 			self.product.execution_kind,
-			self.session_state.current().is_some(),
+			self.session_state.lifetime(),
 			self.chat_platform.as_ref(),
+			&self.chat,
 		)
 	}
 
 	fn chat_platform<E>(&self) -> Result<Arc<dyn crate::platform::ChatPlatform>, CallError<E>> {
+		Ok(self.chat_access()?.platform)
+	}
+
+	fn chat_access<E>(&self) -> Result<ChatAccess, CallError<E>> {
 		self.native_chat_platform().map_err(|error| match error {
 			crate::host_core::ProductRuntimeError::Denied => CallError::Denied,
 			_ => CallError::Unsupported,
@@ -705,8 +708,7 @@ impl ProductConnection {
 		&self,
 		action: truapi::versioned::chat::HostChatActionSubscribeItem,
 	) -> Result<(), crate::host_core::ProductRuntimeError> {
-		self.native_chat_platform()?;
-		self.chat.publish(action.into_latest())
+		self.native_chat_platform()?.streams.publish(action.into_latest())
 	}
 
 	/// Open one more Chat action stream for this connection's product.
@@ -718,8 +720,8 @@ impl ProductConnection {
 	pub fn subscribe_chat_actions<E: Send + 'static>(
 		&self,
 	) -> Subscription<latest::HostChatActionSubscribeItem, CallError<E>> {
-		match self.chat_platform::<E>() {
-			Ok(_) => self.chat.subscribe(self.core_instance),
+		match self.chat_access::<E>() {
+			Ok(access) => access.streams.subscribe(self.core_instance),
 			Err(error) => Subscription::interrupted(error),
 		}
 	}

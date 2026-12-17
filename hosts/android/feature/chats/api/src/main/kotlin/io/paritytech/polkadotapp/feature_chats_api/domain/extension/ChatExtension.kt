@@ -67,6 +67,9 @@ sealed interface ChatExtensionInputSlot {
 
     data object Hidden : ChatExtensionInputSlot
 
+    /** The room is a legacy product history kept read-only in native storage. */
+    data object ReadOnly : ChatExtensionInputSlot
+
     /** A card the extension draws itself, in place of the input. */
     data class Card(val renderer: CustomChatInputSlotRenderer) : ChatExtensionInputSlot
 }

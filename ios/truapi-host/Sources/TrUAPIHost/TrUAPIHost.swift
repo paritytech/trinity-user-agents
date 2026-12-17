@@ -1258,6 +1258,7 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     private var paymentsRetainer: NativePaymentCallbacks?
     private var balanceRetainer: NativeBalanceCallbacks?
     private var scannerRetainer: NativeScannerCallbacks?
+    private var chatStoreRetainer: NativeChatStore?
 
     public convenience init(bridge: HostBridge, runtimeConfig: HostRuntimeConfig) throws {
         try self.init(bridge: bridge, runtimeConfig: runtimeConfig, notificationCenter: .default)
@@ -1508,6 +1509,20 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         let adapter = PaymentCallbackAdapter(bridge: payments)
         guard inner.setPaymentCallbacks(callbacks: adapter) else { return false }
         paymentsRetainer = adapter
+        return true
+    }
+
+    /// Install the Rust-owned chat store that serves product rooms for every
+    /// execution opened after this call.
+    ///
+    /// Set-once: answers whether this call installed it. The store is opened
+    /// by the host through `openChatStore(path:)`; the runtime serves room
+    /// persistence from it and keeps every non-chat callback unchanged. Call
+    /// it before opening any product execution.
+    @discardableResult
+    public func setChatStore(_ store: NativeChatStore) -> Bool {
+        guard inner.setChatStore(store: store) else { return false }
+        chatStoreRetainer = store
         return true
     }
 
@@ -1994,6 +2009,11 @@ public final class TrUAPIProductExecution: TrUAPIProductExecutionProtocol, @unch
 
     public func sessionChatIdentityKey() throws -> Data? {
         try inner.sessionChatIdentityKey()
+    }
+
+    /// Bind Chat to a live surface or revoke its streams without stopping Pocket.
+    public func setChatEnabled(_ enabled: Bool) {
+        inner.setChatEnabled(enabled: enabled)
     }
 
     public func notifyChatRoomsChanged(rooms: [ChatRoom]) {

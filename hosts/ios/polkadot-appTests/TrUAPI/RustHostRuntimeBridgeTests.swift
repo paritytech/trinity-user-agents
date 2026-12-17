@@ -14,7 +14,7 @@ private func makeHostDefaults() -> UserDefaults {
     UserDefaults(suiteName: "io.polkadotapp.tests.truapi-host-bridge") ?? .standard
 }
 
-private func makeHostBridge(
+func makeHostBridge(
     chainRegistry: ChainRegistryProtocol = MockChainRegistry(),
     confirmationPresenter: MockConfirmationPresenter = MockConfirmationPresenter()
 ) -> RustHostRuntimeBridge {
@@ -140,6 +140,50 @@ private func makeDatabaseDirectory() throws -> String {
 }
 
 struct TrUAPIHostRuntimeProviderConfigTests {
+    @MainActor
+    @Test func unavailableChatStoreLeavesAppAndDeviceKeyUsableWithoutChatCallbacks() async throws {
+        let facade = UserDataStorageTestFacade()
+        let provider = ProductChatStoreProvider(
+            makeStore: { throw ProductRoomStoreError.failedToOpen },
+            importer: LegacyProductRoomImporter(databaseService: facade.databaseService)
+        )
+        await #expect(throws: ProductRoomStoreError.failedToOpen) { try await provider.prepare() }
+        let secret = Data(repeating: 7, count: 32)
+        let directory = try makeDatabaseDirectory()
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let config = try TrUAPIHostRuntimeProvider.makeRuntimeConfig(
+            secret: secret, liteUsername: nil, databaseDirectory: directory,
+            deviceEncryptionKey: nil, materialsEnabled: false
+        )
+        let runtime = try TrUAPIHostRuntime(bridge: makeHostBridge(), runtimeConfig: config)
+        #expect(!provider.install(on: runtime))
+        try runtime.activateLocalSession(secret: secret)
+        #expect(try runtime.deviceEncryptionKey().count == 32)
+        let product = try ProductId("sample.testnet")
+        let dependencies = makeChatBridgeDependencies(productId: product)
+        let installed = provider.isInstalled(on: runtime)
+        let app = try runtime.openProductExecution(
+            bridge: ExecutionPurpose.app.makeBridges(dependencies: dependencies, chatInstalled: installed).host,
+            configuration: ProductExecutionConfig(productId: product, executionKind: .app)
+        )
+        defer { app.close() }
+        let bridges = ExecutionPurpose.worker(chatMessaging: ProductChatSurface()).makeBridges(
+            dependencies: dependencies, chatInstalled: installed
+        )
+        #expect(bridges.chat == nil)
+        let worker = try runtime.openProductExecution(
+            bridge: bridges.host, configuration: ProductExecutionConfig(productId: product, executionKind: .worker),
+            chat: bridges.chat
+        )
+        defer { worker.close() }
+        worker.setChatEnabled(true)
+        #expect(throws: ProductRuntimeError.Unsupported) {
+            try worker.publishChatAction(HostChatActionSubscribeItem(
+                roomId: "room", peer: "native", payload: .messagePosted(.text(text: "hello"))
+            ))
+        }
+    }
+
     /// The core reads the build config and verifies the bundled descriptor
     /// under its link before it starts, so a stack the core refuses leaves the
     /// app with no runtime and no product can open.

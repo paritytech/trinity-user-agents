@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Operation_iOS
 import AsyncExtensions
 import AsyncAlgorithms
@@ -10,7 +11,7 @@ protocol ChatEngineProtocol {
     func subscribe() async throws -> AsyncExtensions.AnyAsyncSequence<[Chat.LocalMessage]>
     func sendUserMessage(with content: Chat.LocalMessage.Content) async throws
     func storedMessage(withId messageId: Chat.MessageId) async throws -> Chat.LocalMessage?
-    func markAsSeen(messageIds: Set<Chat.MessageId>) async throws
+    func markAsSeen(messageIds: Set<Chat.MessageId>, reactionMessageIds: Set<Chat.MessageId>) async throws
     func leaveChat() async throws
     func blockUser() async throws
     func unblockUser() async throws
@@ -25,6 +26,7 @@ protocol ChatEngineProtocol {
 
 enum ChatEngineError: Error {
     case missingChat
+    case readOnlyChat
 }
 
 enum ChatRemovalReason {
@@ -48,6 +50,7 @@ final class ChatEngine {
     let blockUserService: BlockUserServicing
     let seenReceiptService: SeenReceiptSending
     let logger: LoggerProtocol
+    let roomStoreProvider: ProductChatStoreProvider
 
     init(
         chatId: Chat.Id,
@@ -60,7 +63,8 @@ final class ChatEngine {
         leaveChatService: LeaveChatServicing,
         blockUserService: BlockUserServicing,
         seenReceiptService: SeenReceiptSending,
-        logger: LoggerProtocol = Logger.shared
+        logger: LoggerProtocol = Logger.shared,
+        roomStoreProvider: ProductChatStoreProvider = .shared
     ) {
         self.chatId = chatId
         self.chatRequestContext = chatRequestContext
@@ -72,6 +76,7 @@ final class ChatEngine {
         self.seenReceiptService = seenReceiptService
         self.chatProvider = chatProvider
         self.logger = logger
+        self.roomStoreProvider = roomStoreProvider
 
         historyRepository = AnyDataProviderRepository(
             storageFacade.createRepository(
@@ -117,22 +122,20 @@ final class ChatEngine {
 
 extension ChatEngine: ChatEngineProtocol {
     func subscribe() async throws -> AsyncExtensions.AnyAsyncSequence<[Chat.LocalMessage]> {
+        if let ref = rustRoomRef {
+            return try roomStoreProvider.store().roomMessagesStream(productId: ref.productId, roomId: ref.roomId)
+        }
+        if roomStoreProvider.isReadOnlyRoom(chatId) {
+            return messageProviderFactory.subscribeChatMessages(chatId).eraseToAnyAsyncSequence()
+        }
+
         let chatProcessingHistory = try await historyRepository.fetchAllOperation(
             with: RepositoryFetchOptions()
         )
         .asyncExecute()
 
-        let processingContext = ChatExtensionProcessingContext(
-            chatId: chatId,
-            initialHistory: chatProcessingHistory,
-            messageRepository: messageRepository,
-            attachmentsUpdateRepository: attachmentsUpdateRepository,
-            processingHistoryRepository: historyRepository,
-            logger: logger
-        )
-
-        let messageSequence = messageProviderFactory
-            .subscribeChatMessages(chatId)
+        let processingContext = makeProcessingContext(history: chatProcessingHistory)
+        let messageSequence = messageProviderFactory.subscribeChatMessages(chatId)
             .handleEvents(onElement: { messages in
                 let extensions = self.chatExtensionRegistry.getExtensions(for: self.chatId)
 
@@ -175,10 +178,23 @@ extension ChatEngine: ChatEngineProtocol {
     }
 
     func storedMessage(withId messageId: Chat.MessageId) async throws -> Chat.LocalMessage? {
-        try await messageRepository.fetchOperation(by: { messageId }, options: .init()).asyncExecute()
+        if let ref = rustRoomRef {
+            let store = try roomStoreProvider.store()
+            return try await store.message(productId: ref.productId, roomId: ref.roomId, messageId: messageId)
+        }
+
+        return try await messageRepository.fetchOperation(by: { messageId }, options: .init()).asyncExecute()
     }
 
     func sendUserMessage(with content: Chat.LocalMessage.Content) async throws {
+        if roomStoreProvider.isReadOnlyRoom(chatId) {
+            throw ChatEngineError.readOnlyChat
+        }
+        if let ref = rustRoomRef {
+            try await sendUserMessage(content, to: ref)
+            return
+        }
+
         if await chatRequestContext.hasPendingRequest() {
             try await chatRequestContext.submitPendingOutgoingRequest(with: content)
         } else {
@@ -186,7 +202,22 @@ extension ChatEngine: ChatEngineProtocol {
         }
     }
 
-    func markAsSeen(messageIds: Set<Chat.MessageId>) async throws {
+    func markAsSeen(messageIds: Set<Chat.MessageId>, reactionMessageIds: Set<Chat.MessageId>) async throws {
+        if roomStoreProvider.isReadOnlyRoom(chatId) {
+            return
+        }
+        if let ref = rustRoomRef {
+            guard !messageIds.isEmpty || !reactionMessageIds.isEmpty else { return }
+            let store = try roomStoreProvider.store()
+            try await store.markMessagesSeen(
+                productId: ref.productId,
+                roomId: ref.roomId,
+                messageIds: Array(messageIds),
+                reactionMessageIds: Array(reactionMessageIds)
+            )
+            return
+        }
+
         let updates = messageIds.map { Chat.ChatMessageStatusUpdate(messageId: $0, status: .incoming(.seen)) }
 
         guard !updates.isEmpty else {
@@ -220,6 +251,9 @@ extension ChatEngine: ChatEngineProtocol {
     }
 
     func footerStream() async throws -> AnyAsyncSequence<(any HashableContentConfiguration)?>? {
+        if roomStoreProvider.isReadOnlyRoom(chatId) {
+            return nil
+        }
         switch chatId {
         case .person:
             return nil
@@ -233,6 +267,14 @@ extension ChatEngine: ChatEngineProtocol {
     }
 
     func leaveChat() async throws {
+        if roomStoreProvider.isReadOnlyRoom(chatId) {
+            throw ChatEngineError.readOnlyChat
+        }
+        if let ref = rustRoomRef {
+            try await leaveChatService.leaveRustRoom(productId: ref.productId, roomId: ref.roomId)
+            return
+        }
+
         let chat = try await chatRepository
             .fetchOperation(
                 by: { [chatId] in chatId.rawRepresentation },
@@ -273,8 +315,11 @@ extension ChatEngine: ChatEngineProtocol {
     }
 
     func processAction(_ action: Chat.Action) async {
+        guard !roomStoreProvider.isReadOnlyRoom(chatId) else { return }
         let actionContext = ChatExtensionActionContext(
-            messageRepository: messageRepository
+            messageRepository: messageRepository,
+            rustRoom: rustRoomRef,
+            roomStoreProvider: roomStoreProvider
         )
         let extensions = chatExtensionRegistry.getExtensions(for: chatId)
         for chatExtension in extensions {
@@ -284,6 +329,78 @@ extension ChatEngine: ChatEngineProtocol {
 }
 
 private extension ChatEngine {
+    func makeProcessingContext(history: [ChatExtension.ProcessingHistory]) -> ChatExtensionProcessingContext {
+        ChatExtensionProcessingContext(
+            chatId: chatId,
+            initialHistory: history,
+            messageRepository: messageRepository,
+            attachmentsUpdateRepository: attachmentsUpdateRepository,
+            processingHistoryRepository: historyRepository,
+            logger: logger
+        )
+    }
+
+    var rustRoomRef: ProductRoomRef? {
+        guard
+            roomStoreProvider.isRustRoom(chatId),
+            let productId = chatId.extensionId,
+            let roomId = chatId.roomId
+        else {
+            return nil
+        }
+        return ProductRoomRef(productId: productId, roomId: roomId)
+    }
+
+    func sendUserMessage(_ content: Chat.LocalMessage.Content, to ref: ProductRoomRef) async throws {
+        let store = try roomStoreProvider.store()
+        switch content {
+        case .text, .reply:
+            guard let bot = chatExtensionRegistry.getChatExtensionBot(for: ref.productId) else {
+                throw ChatEngineError.missingChat
+            }
+            let committed = try await store.appendUserMessage(
+                productId: ref.productId,
+                roomId: ref.roomId,
+                messageId: nil,
+                content: content,
+                replyTo: nil,
+                timestamp: nil
+            )
+            // Only the committing send owns delivery. Screens may close or subscribe more than once.
+            _ = await bot.process(
+                message: committed,
+                lastProcessingOutcome: .firstEncounter,
+                context: makeProcessingContext(history: [])
+            )
+        case let .reacted(reaction):
+            try await store.placeUserReaction(
+                productId: ref.productId,
+                roomId: ref.roomId,
+                messageId: reaction.messageId,
+                emoji: reaction.emoji
+            )
+        case let .reactionRemoved(reaction):
+            try await store.removeUserReaction(
+                productId: ref.productId,
+                roomId: ref.roomId,
+                messageId: reaction.messageId,
+                emoji: reaction.emoji
+            )
+        case let .edited(edit):
+            guard let text = edit.newContent.text else {
+                throw ProductRoomStoreError.unsupportedUserContent
+            }
+            _ = try await store.editUserMessage(
+                productId: ref.productId,
+                roomId: ref.roomId,
+                messageId: edit.messageId,
+                newText: text
+            )
+        default:
+            throw ProductRoomStoreError.unsupportedUserContent
+        }
+    }
+
     func sendUserMessageToExistingChat(with content: Chat.LocalMessage.Content) async throws {
         let status = determineInitialMessageStatus(chatId: chatId)
         let newMessage = Chat.LocalMessage

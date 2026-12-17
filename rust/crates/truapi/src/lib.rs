@@ -82,8 +82,8 @@ pub mod latest {
 	pub use crate::v01::{
 		AllocatableResource, AllocationOutcome, Arrangement, Background, BlendingMode, BorderStyle,
 		BoxProps, ButtonProps, ButtonVariant, ChainIdentifier, ChatAction, ChatActionLayout,
-		ChatActions, ChatBotRegistrationStatus, ChatCustomMessage, ChatFile, ChatMedia,
-		ChatMessageContent, ChatReaction, ChatRichText, ChatRoom, ChatRoomParticipation,
+		ChatActionPayload, ChatActions, ChatBotRegistrationStatus, ChatCustomMessage, ChatFile,
+		ChatMedia, ChatMessageContent, ChatReaction, ChatRichText, ChatRoom, ChatRoomParticipation,
 		CodeFormat, ColorToken, ColumnProps, ContactHandle, ContactPickOutcome, ContentAlignment,
 		ContextualAlias, DerivationIndex, Dimensions, DurableGroup, DurableTransactionFailure,
 		DurableTransactionName, DurableTransactionState, DurableTransactionStatus,
@@ -459,6 +459,9 @@ cfg_select! {
 
 		#[cfg(not(target_arch = "wasm32"))]
 		pub mod native_debug;
+
+		#[cfg(not(target_arch = "wasm32"))]
+		pub mod chat_store;
 
 		#[cfg(not(target_arch = "wasm32"))]
 		pub mod store;

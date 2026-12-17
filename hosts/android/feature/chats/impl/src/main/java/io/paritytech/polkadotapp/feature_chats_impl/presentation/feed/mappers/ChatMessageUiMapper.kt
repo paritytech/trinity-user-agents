@@ -47,23 +47,25 @@ class ChatMessageUiMapper @Inject constructor(
         reclaimRequestedMessageIds: Set<ChatMessageId>,
         customMessageRenderers: Map<String, CustomChatMessageRenderer<*>> = emptyMap(),
         activeCall: ActiveCallState? = null,
-        userInputState: ChatUserInputState
+        userInputState: ChatUserInputState,
+        reactionSummaries: Map<ChatMessageId, List<ChatMessageUiModel.Reaction>> = emptyMap(),
     ): ImmutableList<ChatMessageUiModel> {
         val messagesById: Map<String, ChatMessage> = messages.associateBy { it.id }
         val callContext = buildCallResolutionContext(messages, activeCall)
         val canCall = !userInputState.isPeerLeft()
 
         return messages.mapNotNull { message ->
-            val messageReactions = reactions[message.id].orEmpty()
-                .groupBy { it.content.emoji }
-                .map { (emoji, reactions) ->
-                    ChatMessageUiModel.Reaction(
-                        count = reactions.size,
-                        emoji = emoji,
-                        reactedByUser = reactions.any { it.origin.isUser() }
-                    )
-                }
-                .toImmutableList()
+            val messageReactions = reactionSummaries[message.id]?.toImmutableList()
+                ?: reactions[message.id].orEmpty()
+                    .groupBy { it.content.emoji }
+                    .map { (emoji, messageReactions) ->
+                        ChatMessageUiModel.Reaction(
+                            count = messageReactions.size,
+                            emoji = emoji,
+                            reactedByUser = messageReactions.any { it.origin.isUser() }
+                        )
+                    }
+                    .toImmutableList()
 
             val revision = revisions[message.id]
             val latestContent = revision?.content ?: message.content
@@ -91,9 +93,16 @@ class ChatMessageUiMapper @Inject constructor(
         originDisplayResolver: MessageOriginDisplayResolver,
         messages: List<ChatMessageUiModel>,
         userInputState: ChatUserInputState,
+        reactionSummaries: Map<ChatMessageId, List<ChatMessageUiModel.Reaction>> = emptyMap(),
     ): MessagePopUpUiState? {
         return when (selection.type) {
-            MessagePopUpSelection.Type.ACTIONS -> constructActionMenuPopUpState(selection.messageId, reactions, messages, userInputState)
+            MessagePopUpSelection.Type.ACTIONS -> constructActionMenuPopUpState(
+                selection.messageId,
+                reactions,
+                messages,
+                userInputState,
+                reactionSummaries[selection.messageId],
+            )
             MessagePopUpSelection.Type.REACTION_DETAILS -> constructReactionDetailsPopUpState(selection.messageId, reactions, originDisplayResolver)
         }
     }
@@ -307,20 +316,29 @@ class ChatMessageUiMapper @Inject constructor(
         reactions: Map<ChatMessageId, List<ChatMessageReaction>>,
         messages: List<ChatMessageUiModel>,
         userInputState: ChatUserInputState,
+        reactionSummaries: List<ChatMessageUiModel.Reaction>?,
     ): MessagePopUpUiState.ActionMenu? {
         val messageReactions = reactions[messageId].orEmpty()
-        val userReactedEmojis = messageReactions
-            .filter { it.origin.isUser() }
-            .mapToSet { it.content.emoji }
-            .toImmutableSet()
+        val userReactedEmojis = if (reactionSummaries != null) {
+            reactionSummaries
+                .filter { it.reactedByUser }
+                .mapToSet { it.emoji }
+                .toImmutableSet()
+        } else {
+            messageReactions
+                .filter { it.origin.isUser() }
+                .mapToSet { it.content.emoji }
+                .toImmutableSet()
+        }
 
         val message = messages.find { it.id == messageId } ?: return null
+        val allowedMenuActions = chatMenuActionsProvider.getMessageActions(message, userInputState)
 
         return MessagePopUpUiState.ActionMenu(
             message = message,
             userReactedEmojis = userReactedEmojis,
             canLeaveReactions = chatMenuActionsProvider.canLeaveMenuReactions(userInputState),
-            allowedMenuActions = chatMenuActionsProvider.getMessageActions(message, userInputState).toImmutableList(),
+            allowedMenuActions = allowedMenuActions.toImmutableList(),
         )
     }
 }

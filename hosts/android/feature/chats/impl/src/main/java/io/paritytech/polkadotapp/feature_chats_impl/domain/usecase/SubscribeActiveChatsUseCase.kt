@@ -52,6 +52,7 @@ class SubscribeActiveChatsUseCase @Inject constructor(
                         timestamp = summary.timestamp,
                         unreadBadge = summary.badge,
                         hasUnseenReaction = summary.hasUnseenReaction,
+                        activity = summary.activity,
                         customPreviewRenderer = summary.customPreviewRenderer
                     )
                 }

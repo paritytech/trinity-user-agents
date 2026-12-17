@@ -46,7 +46,6 @@ actor TrUAPIChatHandler: ChatRuntimeProtocol {
     /// What this session holds of the product's worker request, so dispose
     /// gives back exactly what start asked for and never more.
     private var workerClaim: (any TrUAPIWorkerClaiming)?
-    private var roomsForwardingTask: Task<Void, Never>?
     private var started = false
     private var disposed = false
 
@@ -183,9 +182,6 @@ actor TrUAPIChatHandler: ChatRuntimeProtocol {
         // point observes it and unwinds.
         disposed = true
 
-        roomsForwardingTask?.cancel()
-        roomsForwardingTask = nil
-
         // The core keeps the bridge, and the bridge keeps the surface: unbinding
         // is what releases the chat context. Only this runtime's own binding,
         // because the surface is the product's and another runtime may hold it.
@@ -212,7 +208,6 @@ private extension TrUAPIChatHandler {
         try await workers.waitUntilReady(productId)
 
         try checkNotDisposed()
-        startRoomsForwarding()
 
         logger.debug("Rust chat runtime started for: \(productId)")
     }
@@ -285,24 +280,5 @@ private extension TrUAPIChatHandler {
             throw ChatSeamError.notStarted
         }
         return execution
-    }
-
-    /// Mirror the native room list into the core so product-side
-    /// `chat.listSubscribe` sees native changes as they happen. The execution is
-    /// read each time rather than captured, so a worker that restarts under this
-    /// session keeps being told.
-    func startRoomsForwarding() {
-        roomsForwardingTask = Task { [logger, workers, productId, chat = context.chat] in
-            do {
-                for try await rooms in try await chat.subscribeRooms() {
-                    guard !Task.isCancelled else { return }
-                    workers.currentExecution(of: productId)?
-                        .notifyChatRoomsChanged(rooms: rooms.map { $0.toChatRoom() })
-                }
-            } catch {
-                guard !Task.isCancelled else { return }
-                logger.error("Rust chat runtime rooms forwarding ended: \(error)")
-            }
-        }
     }
 }

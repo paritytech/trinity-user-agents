@@ -322,12 +322,6 @@ struct ChatRuntimeTests {
         }
     }
 
-    /// The rust path opts out of the native bot's typing delay: its callbacks are
-    /// synchronous and hold a core dispatch thread for the whole wait.
-    @Test func rustChatSurfaceSendsWithoutTheTypingDelay() {
-        #expect(ProductChatSurface().messageDeliveryDelay.delayDuration == 0)
-    }
-
     /// The core rejects an empty room id coming back, so a roomless chat must fail
     /// here rather than reach the product as an unanswerable message.
     @Test func rustRuntimeRejectsRoomlessChats() async throws {

@@ -207,11 +207,28 @@ private extension SPARustRuntimeInteractor {
     }
 
     func waitProductChat(for extensionId: ChatExtension.Id) async throws -> Chat.Id? {
-        let stream = chatProviderFactory.subscribeChatsWithPredicate(.roomChatsForExtension(extensionId))
+        let provider = ProductChatStoreProvider.shared
+        guard let store = try? provider.store() else {
+            return nil
+        }
 
-        for try await chats in stream {
-            if let chat = chats.first {
-                return chat.chatId
+        var checkedNative = false
+        for try await rooms in store.roomListStream(productId: extensionId) {
+            if let room = rooms.first {
+                return room.chatId
+            }
+
+            if !checkedNative {
+                checkedNative = true
+                let stream = chatProviderFactory.subscribeChatsWithPredicate(
+                    .roomChatsForExtension(extensionId)
+                )
+                for try await chats in stream {
+                    if let native = chats.first(where: { !provider.isRustRoom($0.chatId) }) {
+                        return native.chatId
+                    }
+                    break
+                }
             }
         }
 

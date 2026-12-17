@@ -38,5 +38,9 @@
         func didCompleteReset() {
             wireframe.navigateToFreshStart()
         }
+
+        func didFailReset() {
+            wireframe.showRetry { self.interactor.performReset() }
+        }
     }
 #endif

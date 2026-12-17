@@ -14,6 +14,7 @@ extension Chat {
         case cancelledRequest
         case blockedUser
         case peerLeft
+        case readOnlyHistory
         case productCard(messageType: String, payload: Data)
         case empty
 

@@ -6,6 +6,8 @@ import ChainRegistry
 protocol AppSharedInitializing: AnyObject {
     func start()
 
+    func prepareChatStore() async
+
     func refetchConfig()
 }
 
@@ -14,6 +16,7 @@ struct AppSharedInitializerDependencies {
     let chainRegistryClosure: ChainRegistryLazyClosure
     let remoteConfigManager: RemoteConfigManaging
     let chainRegistryConfigurator: ChainRegistryConfiguring
+    var prepareChatStore: () async throws -> Void = {}
 }
 
 @MainActor
@@ -36,6 +39,14 @@ extension AppSharedInitializer: AppSharedInitializing {
         runMigrations()
         dependencies.chainRegistryConfigurator.set(chainRegistry: dependencies.chainRegistryClosure())
         refetchConfig()
+    }
+
+    func prepareChatStore() async {
+        do {
+            try await dependencies.prepareChatStore()
+        } catch {
+            logger.error("Product room storage unavailable: \(error)")
+        }
     }
 
     func refetchConfig() {

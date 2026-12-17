@@ -158,6 +158,10 @@ internal fun ChatInputRow(
                     ChatFooterLeave(username = username)
                 }
 
+                ChatInputUiState.ReadOnlyHistory -> {
+                    ChatFooterReadOnly()
+                }
+
                 ChatInputUiState.ChatRequestCancelled -> {
                     ChatFooterRequestCancelled(username = username)
                 }
@@ -194,12 +198,29 @@ private fun footerBackgroundBrush(state: ChatInputUiState): Brush = when (state)
     is ChatInputUiState.AcceptChatRequest,
     is ChatInputUiState.WaitChatRequestApproval,
     is ChatInputUiState.ChatRequestCancelled,
-    is ChatInputUiState.IdentitySigningConsent -> SolidColor(PolkadotTheme.colors.bg.surface.container)
+    is ChatInputUiState.IdentitySigningConsent,
+    is ChatInputUiState.ReadOnlyHistory -> SolidColor(PolkadotTheme.colors.bg.surface.container)
 
     is ChatInputUiState.Hidden,
     is ChatInputUiState.ExtensionCard,
     is ChatInputUiState.PeerLeft,
     is ChatInputUiState.UnblockUser -> SolidColor(Color.Transparent)
+}
+
+@Composable
+private fun ChatFooterReadOnly() {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = PolkadotTheme.spacings.mediumIncreased),
+        horizontalArrangement = Arrangement.Center
+    ) {
+        NovaText(
+            text = stringResource(RCommon.string.chat_history_read_only),
+            style = PolkadotTheme.typography.body.large,
+            color = PolkadotTheme.colors.fg.tertiary
+        )
+    }
 }
 
 @Composable

@@ -12,6 +12,7 @@ import io.mockk.verify
 import io.parity.truapi.LightClient
 import io.paritytech.polkadotapp.common.BuildConfig
 import io.paritytech.polkadotapp.common.data.network.TestnetEnvironment
+import io.paritytech.polkadotapp.feature_chats_api.domain.ProductChatStoreAccess
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.WorkerCrashes
 import io.paritytech.polkadotapp.test_shared.testDispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,6 +31,7 @@ import org.junit.rules.TemporaryFolder
 import uniffi.truapi.BundledStack
 import uniffi.truapi.HostCallbacks
 import uniffi.truapi.HostRuntimeConfig
+import uniffi.truapi.NativeChatStore
 import uniffi.truapi.NativeTrUApiHostRuntime
 import uniffi.truapi.ProductId
 import uniffi.truapi.Stack
@@ -48,6 +50,7 @@ class TrUAPIHostRuntimeProviderTest {
     fun captureRuntimeConfig() {
         mockkObject(NativeTrUApiHostRuntime.Companion)
         every { NativeTrUApiHostRuntime.withRuntimeConfig(capture(callbacks), capture(runtimeConfig)) } returns nativeRuntime
+        every { nativeRuntime.setChatStore(any()) } returns true
     }
 
     @After
@@ -105,8 +108,35 @@ class TrUAPIHostRuntimeProviderTest {
         return Json.parseToJsonElement(payload.decodeToString()).jsonObject.getValue("tld").jsonPrimitive.content
     }
 
+    @Test
+    fun `the runtime still boots when the chat store cannot open and installs no store`() = runTest {
+        val access = mockk<ProductChatStoreAccess> {
+            coEvery { awaitStore() } returns null
+        }
+
+        provider(chatStoreAccess = access).runtime().getOrThrow()
+
+        verify(exactly = 0) { nativeRuntime.setChatStore(any()) }
+    }
+
+    @Test
+    fun `installs the shared chat store before handing the runtime out`() = runTest {
+        val store = mockk<NativeChatStore>()
+        every { nativeRuntime.setChatStore(store) } returns true
+        val access = mockk<ProductChatStoreAccess> {
+            coEvery { awaitStore() } returns store
+        }
+
+        provider(chatStoreAccess = access).runtime().getOrThrow()
+
+        verify(exactly = 1) { nativeRuntime.setChatStore(store) }
+    }
+
     private fun TestScope.provider(
         confirmationLauncher: TrUAPIConfirmationLauncher = mockk(relaxed = true),
+        chatStoreAccess: ProductChatStoreAccess = mockk {
+            coEvery { awaitStore() } returns mockk<NativeChatStore>()
+        },
     ) = TrUAPIHostRuntimeProvider(
         context = context(),
         chainDirectory = mockk(relaxed = true),
@@ -127,6 +157,7 @@ class TrUAPIHostRuntimeProviderTest {
         coreEventLogger = CoreEventLogger(sink = { _, _, _, _ -> }, breadcrumbs = { _, _, _ -> }),
         deviceKeyHandOver = mockk { every { keyToHandOver() } returns null },
         materialsSwitch = mockk(relaxed = true),
+        chatStoreAccess = chatStoreAccess,
         workerSupervisor = { mockk(relaxed = true) },
         workerCrashes = WorkerCrashes(),
         dispatchers = testDispatchers(),

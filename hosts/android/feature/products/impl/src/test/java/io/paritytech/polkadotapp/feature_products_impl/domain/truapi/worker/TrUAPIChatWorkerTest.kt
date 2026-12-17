@@ -527,6 +527,21 @@ class TrUAPIChatWorkerTest {
     }
 
     @Test
+    fun `a store backed worker does not keep the native room list subscribed`() = runTest {
+        val runtime: TrUAPIHostRuntime = mock()
+        val claim: NativeWorkerClaim = mock()
+        val workers: TrUAPIWorkerSupervisor = mock()
+        val execution: TrUAPIProductExecution = mock()
+        whenever(runtime.hasChatStore).thenReturn(true)
+        whenever(runtime.claimWorker(productId)).thenReturn(claim)
+        whenever(workers.executionState(productId)).thenReturn(flowOf(WorkerExecutionState.Running(execution)))
+        val rooms = MutableSharedFlow<List<ProductChatRoom>>()
+        worker(runtime, workers, FakeChatMessaging(rooms = rooms), backgroundScope)
+        runCurrent()
+        assertEquals(0, rooms.subscriptionCount.value)
+    }
+
+    @Test
     fun `forwarding starts on the execution that follows a failed boot, and moves to a replacement`() = runTest {
         val first: TrUAPIProductExecution = mock()
         val replacement: TrUAPIProductExecution = mock()

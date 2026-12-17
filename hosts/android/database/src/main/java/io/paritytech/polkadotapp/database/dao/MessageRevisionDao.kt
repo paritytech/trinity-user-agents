@@ -32,4 +32,7 @@ interface MessageRevisionDao {
 
     @Query("SELECT * FROM message_revisions WHERE messageId = :messageId ORDER BY timestamp DESC")
     suspend fun getRevisionsForMessage(messageId: String): List<MessageRevisionLocal>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM message_revisions WHERE chatId = :chatId)")
+    suspend fun hasRevisionsForChat(chatId: ByteArray): Boolean
 }

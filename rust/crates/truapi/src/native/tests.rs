@@ -5053,3 +5053,264 @@ fn privileged_products_are_named_under_the_stack_tld() {
 	assert_eq!(product_ids, ["peopl.testnet", "dim2.testnet", "stash.testnet"]);
 	assert_eq!(stack.personhood_product_id(), ProductId::for_test("peopl.testnet"));
 }
+
+/// Whether the product chat call goes through the runtime to the Rust chat
+/// store, with the execution's callbacks kept as the permission marker and for
+/// bot registration.
+#[test]
+fn native_runtime_routes_product_chat_calls_to_the_rust_store() {
+	use futures::SinkExt;
+	use parity_scale_codec::{Decode, Encode};
+	use tokio_tungstenite::tungstenite::Message as WsMessage;
+	use truapi::versioned::chat::{
+		HostChatCreateRoomRequest, HostChatCreateRoomResponse, HostChatPostMessageRequest,
+		HostChatPostMessageResponse, HostChatRegisterBotRequest, HostChatRegisterBotResponse,
+		HostChatUpdateFeedRequest, HostChatUpdateFeedResponse,
+	};
+
+	use crate::frame::{
+		MESSAGE_TYPE_REQUEST, MESSAGE_TYPE_RESPONSE, Payload, ProtocolMessage, request_ids,
+	};
+
+	let dir = tempfile::tempdir().expect("temporary directory");
+	let chat_path = dir.path().join("chat.sqlite3");
+	let store = crate::chat_store::open_chat_store(chat_path.to_string_lossy().into_owned())
+		.expect("chat store opens");
+	let mut config = native_host_runtime_config();
+	config.local_session_secret = Some(vec![7; 32]);
+	let host =
+		NativeTrUApiHostRuntime::with_runtime_config(Arc::new(EventCallbacks::new()), config)
+			.expect("host runtime config should be valid");
+	assert!(host.set_chat_store(store.clone()));
+	assert!(!host.set_chat_store(store.clone()), "a chat store installs once");
+	let callbacks = Arc::new(EventCallbacks::new());
+	let execution = host
+		.open_product_execution(
+			callbacks.clone(),
+			Some(callbacks.clone()),
+			None,
+			native_execution_config("chat-product.dot", ExecutableKind::Worker),
+		)
+		.expect("Chat execution should open");
+	std::assert_matches!(
+		execution.publish_chat_action(text_chat_action("unbound")),
+		Err(crate::ProductRuntimeError::Denied)
+	);
+	let endpoint = execution.start_ws_bridge(0).expect("start bridge");
+	let url = format!("ws://127.0.0.1:{}/?t={}", endpoint.port, endpoint.token);
+
+	let rt = tokio::runtime::Builder::new_current_thread()
+		.enable_all()
+		.build()
+		.expect("test runtime");
+	let room_id = rt.block_on(async {
+		let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.expect("dial");
+		async fn send(
+			ws: &mut tokio_tungstenite::WebSocketStream<
+				tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+			>,
+			method: &str,
+			request_id: &str,
+			value: Vec<u8>,
+		) {
+			let ids = request_ids(method).expect("known chat request method");
+			let frame = ProtocolMessage {
+				request_id: request_id.into(),
+				payload: Payload {
+					trait_id: ids.trait_id,
+					method_id: ids.method_id,
+					message_type: MESSAGE_TYPE_REQUEST,
+					value,
+				},
+			};
+			ws.send(WsMessage::Binary(frame.encode())).await.expect("send request");
+		}
+		async fn read_answer(
+			ws: &mut tokio_tungstenite::WebSocketStream<
+				tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+			>,
+			request_id: &str,
+		) -> ProtocolMessage {
+			tokio::time::timeout(std::time::Duration::from_secs(10), async {
+				loop {
+					match ws.next().await {
+						Some(Ok(WsMessage::Binary(bytes))) => {
+							let frame =
+								ProtocolMessage::decode(&mut &bytes[..]).expect("decode frame");
+							if frame.request_id == request_id {
+								return frame;
+							}
+						},
+						Some(Ok(_)) => continue,
+						Some(Err(error)) => panic!("ws error: {error}"),
+						None => panic!("connection closed before answer"),
+					}
+				}
+			})
+			.await
+			.expect("response arrives")
+		}
+
+		let create = HostChatCreateRoomRequest::V2(truapi::latest::HostChatCreateRoomRequest {
+			room_id_source: "lobby".into(),
+			name: "Lobby".into(),
+			icon: None,
+			config: truapi::latest::ChatRoomConfig::default(),
+		});
+		send(&mut ws, "chat_create_room", "c:card", create.encode()).await;
+		let denied = read_answer(&mut ws, "c:card").await;
+		let result: Result<
+			HostChatCreateRoomResponse,
+			truapi::CallError<truapi::versioned::chat::HostChatCreateRoomError>,
+		> = Decode::decode(&mut &denied.payload.value[..]).expect("decode card-only answer");
+		std::assert_matches!(result, Err(truapi::CallError::Denied));
+		execution.set_chat_enabled(true);
+		send(&mut ws, "chat_create_room", "c:create", create.encode()).await;
+		let response = read_answer(&mut ws, "c:create").await;
+		assert_eq!(response.payload.message_type, MESSAGE_TYPE_RESPONSE);
+		let created: Result<
+			HostChatCreateRoomResponse,
+			truapi::CallError<truapi::versioned::chat::HostChatCreateRoomError>,
+		> = Decode::decode(&mut &response.payload.value[..]).expect("decode create room answer");
+		let room_id = match created.expect("create room is accepted") {
+			HostChatCreateRoomResponse::V2(response) => response.room_id,
+			HostChatCreateRoomResponse::V1(_) => panic!("the answer keeps the request version"),
+		};
+
+		let update = HostChatUpdateFeedRequest::V2(truapi::latest::HostChatUpdateFeedRequest {
+			room_id: room_id.clone(),
+			update: truapi::latest::ChatFeedUpdate::New(truapi::latest::ChatMessage {
+				message_id: "m1".into(),
+				origin: truapi::latest::ChatMessageOrigin { participant_id: "product".into() },
+				timestamp: 1,
+				body: truapi::latest::ChatMessageBody::Text { text: "hello".into() },
+				status: truapi::latest::ChatMessageStatus::Sent,
+				reply: None,
+				edited_at: None,
+				reactions: Vec::new(),
+				request: false,
+			}),
+		});
+		send(&mut ws, "chat_update_feed", "c:feed", update.encode()).await;
+		let response = read_answer(&mut ws, "c:feed").await;
+		let fed: Result<
+			HostChatUpdateFeedResponse,
+			truapi::CallError<truapi::versioned::chat::HostChatUpdateFeedError>,
+		> = Decode::decode(&mut &response.payload.value[..]).expect("decode update feed answer");
+		assert!(matches!(fed, Ok(HostChatUpdateFeedResponse::V2)));
+
+		let posted = HostChatPostMessageRequest::V2(truapi::latest::HostChatPostMessageRequest {
+			room_id: room_id.clone(),
+			payload: v01::ChatMessageContent::Text { text: "posted".into() },
+			alt: None,
+		});
+		send(&mut ws, "chat_post_message", "c:post", posted.encode()).await;
+		let response = read_answer(&mut ws, "c:post").await;
+		let post: Result<
+			HostChatPostMessageResponse,
+			truapi::CallError<truapi::versioned::chat::HostChatPostMessageError>,
+		> = Decode::decode(&mut &response.payload.value[..]).expect("decode post answer");
+		assert!(matches!(post, Ok(HostChatPostMessageResponse::V2(_))));
+
+		let bot = HostChatRegisterBotRequest::V1(v01::HostChatRegisterBotRequest {
+			bot_id: "bot".into(),
+			name: "Bot".into(),
+			icon: "".into(),
+		});
+		send(&mut ws, "chat_register_bot", "c:bot", bot.encode()).await;
+		let response = read_answer(&mut ws, "c:bot").await;
+		let registered: Result<
+			HostChatRegisterBotResponse,
+			truapi::CallError<truapi::versioned::chat::HostChatRegisterBotError>,
+		> = Decode::decode(&mut &response.payload.value[..]).expect("decode bot answer");
+		assert!(matches!(registered, Ok(HostChatRegisterBotResponse::V1(_))));
+
+		execution.set_chat_enabled(false);
+		send(&mut ws, "chat_post_message", "c:revoked", posted.encode()).await;
+		let denied = read_answer(&mut ws, "c:revoked").await;
+		let result: Result<
+			HostChatPostMessageResponse,
+			truapi::CallError<truapi::versioned::chat::HostChatPostMessageError>,
+		> = Decode::decode(&mut &denied.payload.value[..]).expect("decode revoked answer");
+		std::assert_matches!(result, Err(truapi::CallError::Denied));
+
+		room_id
+	});
+
+	execution.stop_ws_bridge();
+	let product_id = ProductId::for_test("chat-product.dot");
+	let rooms = futures::executor::block_on(store.list_rooms(product_id.clone()))
+		.expect("rooms read through the native handle");
+	assert_eq!(rooms.len(), 1);
+	assert_eq!(rooms[0].room_id, room_id);
+	assert_eq!(rooms[0].name, "Lobby");
+	assert_eq!(rooms[0].stored_config, None);
+	let messages = futures::executor::block_on(store.messages(
+		product_id.clone(),
+		room_id.clone(),
+		None,
+		None,
+	))
+	.expect("messages read through the native handle");
+	assert_eq!(messages.len(), 2);
+	assert_eq!(messages[0].message_id, "m1");
+	assert_eq!(messages[0].room_id, room_id);
+	assert_eq!(messages[0].body, truapi::latest::ChatMessageBody::Text { text: "hello".into() });
+	assert_eq!(messages[1].body, truapi::latest::ChatMessageBody::Text { text: "posted".into() });
+	assert!(
+		callbacks
+			.chat_created_rooms
+			.lock()
+			.expect("created rooms mutex poisoned")
+			.is_empty(),
+		"product room storage is bypassed into the Rust store"
+	);
+	assert!(
+		callbacks.chat_posted.lock().expect("posted mutex poisoned").is_empty(),
+		"product posts are stored by the Rust store"
+	);
+	assert_eq!(
+		*callbacks.chat_registered_bots.lock().expect("bots mutex poisoned"),
+		vec![("bot".to_string(), "Bot".to_string(), String::new())],
+		"native bot registration keeps its callback side effects"
+	);
+}
+
+#[test]
+fn a_native_chat_callback_cannot_claim_a_missing_store_room_as_hosted() {
+	use crate::platform::{ChatPlatform, ChatRoomState};
+
+	let dir = tempfile::tempdir().unwrap();
+	let path = dir.path().join("chat.sqlite3");
+	let store = crate::chat_store::open_chat_store(path.to_string_lossy().into_owned()).unwrap();
+	let callbacks = Arc::new(EventCallbacks::new());
+	callbacks.chat_created_rooms.lock().unwrap().push(("old".into(), "Room".into(), None));
+	let platform = super::platform::NativeChatStorePlatform { store: store.core(), callbacks };
+	let product = ProductContext::new(ProductId::for_test("example.dot"));
+	let state = futures::executor::block_on(platform.chat_room(&product, "old".into()));
+	assert_eq!(state, Ok(ChatRoomState::Unknown));
+}
+
+#[test]
+fn installing_the_chat_store_does_not_enable_chat_without_callbacks() {
+	let dir = tempfile::tempdir().expect("temporary directory");
+	let path = dir.path().join("chat.sqlite3");
+	let store = crate::chat_store::open_chat_store(path.to_string_lossy().into_owned())
+		.expect("chat store opens");
+	let mut config = native_host_runtime_config();
+	config.local_session_secret = Some(vec![7; 32]);
+	let host =
+		NativeTrUApiHostRuntime::with_runtime_config(Arc::new(EventCallbacks::new()), config)
+			.expect("host runtime config should be valid");
+	assert!(host.set_chat_store(store));
+	let execution = host
+		.open_product_execution(
+			Arc::new(EventCallbacks::new()),
+			None,
+			None,
+			native_execution_config("chat-product.dot", ExecutableKind::Worker),
+		)
+		.expect("execution should open");
+	let result = execution.publish_chat_action(text_chat_action("hello"));
+	std::assert_matches!(result, Err(crate::ProductRuntimeError::Unsupported));
+}

@@ -800,6 +800,133 @@ impl crate::platform::ChatPlatform for ChatCallbackPlatform {
 	}
 }
 
+/// Product-room storage served by the Rust chat store for an allowed native
+/// execution, with callbacks kept for the non-storage parts: bot registration
+/// and bot-room checks.
+pub struct NativeChatStorePlatform {
+	/// Rust-owned product-room store.
+	pub store: Arc<crate::chat_store::SqliteChatStore>,
+	/// The execution's native chat adapter. It marks the execution as allowed
+	/// to use Chat and answers the parts the store does not own.
+	pub callbacks: Arc<dyn NativeChatCallbacks>,
+}
+
+#[async_trait::async_trait]
+impl crate::platform::ChatPlatform for NativeChatStorePlatform {
+	async fn create_chat_room(
+		&self,
+		product: &ProductContext,
+		room_id: String,
+		request: truapi::latest::HostChatCreateRoomRequest,
+	) -> Result<truapi::latest::ChatRoomRegistrationStatus, truapi::latest::HostChatCreateRoomError>
+	{
+		crate::platform::ChatPlatform::create_chat_room(&*self.store, product, room_id, request)
+			.await
+	}
+
+	async fn register_chat_bot(
+		&self,
+		_product: &ProductContext,
+		request: v01::HostChatRegisterBotRequest,
+	) -> Result<v01::HostChatRegisterBotResponse, v01::HostChatRegisterBotError> {
+		let status = self
+			.callbacks
+			.register_bot(request.bot_id, request.name, request.icon)
+			.await
+			.map_err(|error| v01::HostChatRegisterBotError::Unknown {
+				reason: error.to_string(),
+			})?;
+		Ok(v01::HostChatRegisterBotResponse { status })
+	}
+
+	async fn post_chat_message(
+		&self,
+		product: &ProductContext,
+		request: truapi::latest::HostChatPostMessageRequest,
+	) -> Result<truapi::latest::HostChatPostMessageResponse, truapi::latest::HostChatPostMessageError>
+	{
+		crate::platform::ChatPlatform::post_chat_message(&*self.store, product, request).await
+	}
+
+	async fn set_chat_room_footer(
+		&self,
+		product: &ProductContext,
+		request: truapi::latest::HostChatSetRoomFooterRequest,
+	) -> Result<(), v01::GenericError> {
+		crate::platform::ChatPlatform::set_chat_room_footer(&*self.store, product, request).await
+	}
+
+	fn subscribe_chat_rooms(
+		&self,
+		product: &ProductContext,
+	) -> BoxStream<'static, Result<v01::HostChatListSubscribeItem, v01::GenericError>> {
+		crate::platform::ChatPlatform::subscribe_chat_rooms(&*self.store, product)
+	}
+
+	async fn chat_room(
+		&self,
+		product: &ProductContext,
+		room_id: String,
+	) -> Result<crate::platform::ChatRoomState, truapi::latest::GenericError> {
+		match crate::platform::ChatPlatform::chat_room(&*self.store, product, room_id.clone()).await
+		{
+			Ok(crate::platform::ChatRoomState::Hosted { config }) => {
+				Ok(crate::platform::ChatRoomState::Hosted { config })
+			},
+			Ok(crate::platform::ChatRoomState::Unknown) => {
+				use crate::platform::ChatRoomState;
+				match self
+					.callbacks
+					.room(room_id)
+					.await
+					.map_err(truapi::latest::GenericError::from)?
+				{
+					ChatRoomState::Bot => Ok(ChatRoomState::Bot),
+					ChatRoomState::Unknown | ChatRoomState::Hosted { .. } => {
+						Ok(ChatRoomState::Unknown)
+					},
+				}
+			},
+			Ok(state @ crate::platform::ChatRoomState::Bot) => Ok(state),
+			Err(error) => Err(error),
+		}
+	}
+
+	async fn set_chat_room_metadata(
+		&self,
+		product: &ProductContext,
+		request: truapi::latest::HostChatSetRoomMetadataRequest,
+	) -> Result<crate::platform::ChatRoomChangeOutcome, truapi::latest::GenericError> {
+		crate::platform::ChatPlatform::set_chat_room_metadata(&*self.store, product, request).await
+	}
+
+	async fn set_chat_room_preview(
+		&self,
+		product: &ProductContext,
+		request: truapi::latest::HostChatSetRoomPreviewRequest,
+	) -> Result<crate::platform::ChatRoomChangeOutcome, truapi::latest::GenericError> {
+		crate::platform::ChatPlatform::set_chat_room_preview(&*self.store, product, request).await
+	}
+
+	async fn delete_chat_room(
+		&self,
+		product: &ProductContext,
+		request: truapi::latest::HostChatDeleteRoomRequest,
+	) -> Result<crate::platform::ChatRoomChangeOutcome, truapi::latest::GenericError> {
+		crate::platform::ChatPlatform::delete_chat_room(&*self.store, product, request).await
+	}
+
+	async fn update_chat_feed(
+		&self,
+		product: &ProductContext,
+		request: truapi::latest::HostChatUpdateFeedRequest,
+		persist: bool,
+	) -> Result<crate::platform::ChatFeedOutcome, truapi::latest::GenericError> {
+		crate::platform::ChatPlatform::update_chat_feed(&*self.store, product, request, persist)
+			.await
+	}
+}
+
 /// [`crate::platform::GamePlatform`] served by host-provided
 /// [`NativeGameCallbacks`]; constructed only when the host passed one.
 pub struct GameCallbackPlatform {

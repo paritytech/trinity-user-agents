@@ -17,6 +17,7 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.ContactChatSessionMana
 import io.paritytech.polkadotapp.feature_chats_api.domain.ContactDirectory
 import io.paritytech.polkadotapp.feature_chats_api.domain.ContactDisplayProvider
 import io.paritytech.polkadotapp.feature_chats_api.domain.PeerLeftChatRepository
+import io.paritytech.polkadotapp.feature_chats_api.domain.ProductChatStoreAccess
 import io.paritytech.polkadotapp.feature_chats_api.domain.ReadOnlyChatRoomRepository
 import io.paritytech.polkadotapp.feature_chats_api.domain.chatRequest.ChatRequestServiceCoordinator
 import io.paritytech.polkadotapp.feature_chats_api.domain.devices.BroadcastDeviceLifecycleUseCase
@@ -83,6 +84,7 @@ import io.paritytech.polkadotapp.feature_chats_impl.data.repository.RealMessageR
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.RealProcessedChatMessageRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.RealRemovedChatsRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.RemovedChatsRepository
+import io.paritytech.polkadotapp.feature_chats_impl.data.rustchat.RealProductChatStoreAccess
 import io.paritytech.polkadotapp.feature_chats_impl.data.worker.ChatRequestRenewalScheduler
 import io.paritytech.polkadotapp.feature_chats_impl.deeplink.RealChatDeeplinkMapper
 import io.paritytech.polkadotapp.feature_chats_impl.domain.ChatActiveTrackerInternal
@@ -285,6 +287,10 @@ internal interface ChatsFeatureApiModule {
     @Binds
     @Singleton
     fun bindContactDisplayProvider(impl: RealContactDisplayProvider): ContactDisplayProvider
+
+    @Binds
+    @Singleton
+    fun bindProductChatStoreAccess(impl: RealProductChatStoreAccess): ProductChatStoreAccess
 
     @Binds
     @Singleton

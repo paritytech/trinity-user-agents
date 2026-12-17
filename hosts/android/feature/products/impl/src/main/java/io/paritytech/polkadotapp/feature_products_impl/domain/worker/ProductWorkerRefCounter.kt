@@ -31,7 +31,7 @@ import javax.inject.Singleton
 interface ProductWorkerRefCounter {
     suspend fun acquire(productId: ProductId, label: String): ProductWorkerReference
 
-    fun chatMessaging(productId: ProductId): ProductChatMessaging
+    fun chatMessaging(productId: ProductId): BindableProductsBotApi
 }
 
 interface ProductWorkerReference {
@@ -58,7 +58,7 @@ class RealProductWorkerRefCounter @Inject constructor(
         return handle(productId).acquire(label)
     }
 
-    override fun chatMessaging(productId: ProductId): ProductChatMessaging = handle(productId).botApi
+    override fun chatMessaging(productId: ProductId): BindableProductsBotApi = handle(productId).botApi
 
     private fun handle(productId: ProductId) = handles.computeIfAbsent(productId) { ProductWorkerHandle(it) }
 
@@ -160,7 +160,7 @@ class RealProductWorkerRefCounter @Inject constructor(
                 check(!released.get()) { "Worker reference for $productId already released" }
                 when (api) {
                     is WorkerModalityApi.Chat -> {
-                        botApi.chatSlot.set(api.messaging)
+                        botApi.bind(api.messaging)
                         boundChat = api.messaging
                     }
                 }
@@ -168,7 +168,7 @@ class RealProductWorkerRefCounter @Inject constructor(
 
             override fun release() {
                 if (!released.compareAndSet(false, true)) return
-                boundChat?.let(botApi.chatSlot::clear)
+                boundChat?.let(botApi::unbind)
                 refCount.update { (it - 1).coerceAtLeast(0) }
                 demand.update { it + 1 }
                 Timber.d("Released worker for $productId by '$label', refCount=${refCount.value}")

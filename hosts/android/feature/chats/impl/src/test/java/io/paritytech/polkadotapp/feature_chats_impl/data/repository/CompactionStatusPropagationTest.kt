@@ -1,5 +1,6 @@
 package io.paritytech.polkadotapp.feature_chats_impl.data.repository
 
+import io.mockk.mockk
 import io.paritytech.polkadotapp.common.utils.RealCoroutineDispatchers
 import io.paritytech.polkadotapp.database.dao.ChatMessageCompactionDao
 import io.paritytech.polkadotapp.database.dao.ChatMessageDao
@@ -26,7 +27,8 @@ class CompactionStatusPropagationTest {
         chatMessageCompactionDao = chatMessageCompactionDao,
         chatMessageReactionDao = chatMessageReactionDao,
         chatRoomRepository = chatRoomRepository,
-        coroutineDispatchers = RealCoroutineDispatchers()
+        coroutineDispatchers = RealCoroutineDispatchers(),
+        rustProductChatReader = mockk(relaxed = true),
     )
 
     @Test

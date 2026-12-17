@@ -41,11 +41,33 @@ extension ChatContactDataProviderMaking {
     }
 
     func subscribeAllChats() -> AnyAsyncSequence<[Chat.LocalModel]> {
-        subscribeChatsWithPredicate(nil)
+        subscribeChatsWithPredicate(nil, mergesRustRooms: true)
     }
 
     func subscribeChat(by chatId: Chat.Id) -> AnyAsyncSequence<Chat.LocalModel?> {
-        subscribeChatsWithPredicate(
+        let provider = ProductChatStoreProvider.shared
+        if
+            provider.isRustRoom(chatId),
+            let productId = chatId.extensionId,
+            let roomId = chatId.roomId {
+            return AsyncThrowingStream<Chat.LocalModel?, Error> { continuation in
+                let task = Task {
+                    do {
+                        let store = try provider.store()
+                        for try await room in store.roomStream(productId: productId, roomId: roomId) {
+                            continuation.yield(room)
+                        }
+                        continuation.finish()
+                    } catch {
+                        continuation.finish(throwing: error)
+                    }
+                }
+                continuation.onTermination = { _ in task.cancel() }
+            }
+            .eraseToAnyAsyncSequence()
+        }
+
+        return subscribeChatsWithPredicate(
             .chat(for: chatId.rawRepresentation)
         )
         .map { chats in
@@ -61,7 +83,8 @@ extension ChatContactDataProviderMaking {
     }
 
     func subscribeChatsWithPredicate(
-        _ predicate: NSPredicate?
+        _ predicate: NSPredicate?,
+        mergesRustRooms: Bool = false
     ) -> AnyAsyncSequence<[Chat.LocalModel]> {
         let syncQueue = DispatchQueue(label: "io.chats.provider.async.updates")
 
@@ -70,6 +93,7 @@ extension ChatContactDataProviderMaking {
 
             let provider = subscribeChatsSnapshot(
                 for: predicate,
+                mergesRustRooms: mergesRustRooms,
                 deliverOn: syncQueue,
                 update: { models in
                     continuation.yield(models)

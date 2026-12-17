@@ -77,8 +77,8 @@ extension ChatPresenter: ChatPresenterProtocol {
         wireframe.showSendAsset(from: view, chatMetadata: chatMetadata)
     }
 
-    func readTillMessage(identifier: String) {
-        interactor.readAllBefore(identifier: identifier)
+    func readVisibleMessages(_ identifiers: [String]) {
+        interactor.readMessages(identifiers, visible: true)
     }
 
     func startCall(_ callType: ChatCallType) {
@@ -90,11 +90,8 @@ extension ChatPresenter: ChatPresenterProtocol {
     }
 
     func onScrollToBottom() {
-        guard let messages = listModel?.allMessages.map(\.messageId) else {
-            return
-        }
-
-        interactor.readMessages(messages)
+        guard let messages = listModel?.allMessages.map(\.messageId) else { return }
+        interactor.readMessages(messages, visible: false)
     }
 
     func showAttachmentSelection() {
@@ -112,7 +109,7 @@ extension ChatPresenter: ChatPresenterProtocol {
             return
         }
 
-        interactor.readMessages([targetMessageId])
+        interactor.readMessages([targetMessageId], visible: true)
     }
 }
 
@@ -404,9 +401,11 @@ private extension ChatPresenter {
 
     func handleShowEditHistory(for messageId: String) {
         MainActor.assumeIsolated {
+            guard let chatId else { return }
             wireframe.showEditHistory(
                 from: view,
-                messageId: messageId
+                messageId: messageId,
+                chatId: chatId
             )
         }
     }
@@ -480,7 +479,7 @@ private extension ChatPresenter {
             return
         }
 
-        interactor.readMessages(invisibleMessageIds)
+        interactor.readMessages(invisibleMessageIds, visible: false)
     }
 
     func confirmSelectedAttachment(_ attachmentProviders: [ChatAttachmentProviding]) {

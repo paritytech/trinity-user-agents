@@ -133,7 +133,8 @@ extension ChatExtensionsRegistry: ChatExtensionDelegate {
                 settings: settingsManager,
                 storageFacade: storageFacade,
                 operationQueue: operationQueue,
-                logger: logger
+                logger: logger,
+                roomStoreProvider: ProductChatStoreProvider.shared
             )
 
             bot.deliverAutomaticMessages(context)
@@ -157,7 +158,8 @@ extension ChatExtensionsRegistry: ChatExtensionsRegistering {
             settings: settingsManager,
             storageFacade: storageFacade,
             operationQueue: operationQueue,
-            logger: logger
+            logger: logger,
+            roomStoreProvider: ProductChatStoreProvider.shared
         )
 
         extensionStore.allExtensions.forEach { chatExtension in

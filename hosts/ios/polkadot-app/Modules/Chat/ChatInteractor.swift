@@ -24,6 +24,8 @@ final class ChatInteractor {
     private var messagesTask: Task<Void, Never>?
     private var metadataTask: Task<Void, Never>?
     private var footerTask: Task<Void, Never>?
+    private let observation = ChatScreenObservation()
+    private var lastMetadata: MessageListMetadata?
     /// Taps are queued in tap order and run one at a time, each reading the row the previous one stored.
     private let reactionToggles = CommandQueue<ReactionToggle>()
     private let state = ChatInteractorState()
@@ -67,7 +69,8 @@ final class ChatInteractor {
 
 private extension ChatInteractor {
     func subscribeMetadata() {
-        metadataTask = Task { [weak self, logger, engine, usernameStorage] in
+        metadataTask = Task { @MainActor [weak self, logger, engine, usernameStorage] in
+            guard !Task.isCancelled else { return }
             guard let currentUsername = usernameStorage.username?.value else {
                 logger.error("Unexpected missing username")
                 return
@@ -75,16 +78,16 @@ private extension ChatInteractor {
 
             do {
                 let metadataStream = engine.chatMetadataStream()
-                var lastMetadata: MessageListMetadata?
                 for try await chatMetadata in metadataStream {
+                    guard !Task.isCancelled else { return }
                     if let chatMetadata {
                         let isIncomingRequest = chatMetadata.peerMetadata.input == .incomingRequest
                         self?.feedPolicy.withLock { $0.isIncomingRequest = isIncomingRequest }
                         self?.isPeerLeft.withLock { $0 = chatMetadata.peerMetadata.input == .peerLeft }
                         let metadata = MessageListMetadata(chatMetadata: chatMetadata, myUsername: currentUsername)
-                        lastMetadata = metadata
-                        await self?.presenter?.didReceive(metadata: metadata)
-                    } else if let lastMetadata {
+                        self?.lastMetadata = metadata
+                        self?.presenter?.didReceive(metadata: metadata)
+                    } else if let lastMetadata = self?.lastMetadata {
                         await self?.handleChatRemoval(lastMetadata: lastMetadata)
                         break
                     }
@@ -105,6 +108,7 @@ private extension ChatInteractor {
                 }
 
                 for try await footer in footerSeq {
+                    guard !Task.isCancelled else { return }
                     await self?.presenter?.didReceiveFooter(footer)
                 }
             } catch {
@@ -121,6 +125,7 @@ private extension ChatInteractor {
                 }
 
                 for try await messages in messageSeq {
+                    guard !Task.isCancelled else { return }
                     let hadMessages = await self?.state.model?.allMessages.isEmpty == false
 
                     guard let model = await self?.state.onMessagesUpdate(messages) else {
@@ -128,7 +133,7 @@ private extension ChatInteractor {
                     }
 
                     let isAllowed = self?.feedPolicy.withLock { $0.allows(model, hadMessages: hadMessages) } ?? true
-                    guard isAllowed else { continue }
+                    guard isAllowed, !Task.isCancelled else { continue }
 
                     await self?.presenter?.didReceive(listModel: model)
                 }
@@ -138,24 +143,38 @@ private extension ChatInteractor {
         }
     }
 
-    func handleChatRemoval(lastMetadata: MessageListMetadata) async {
+    @MainActor func handleChatRemoval(lastMetadata: MessageListMetadata) async {
         feedPolicy.withLock { $0.isFrozen = true }
         messagesTask?.cancel()
 
-        switch await engine.removalReason() {
+        let reason = await engine.removalReason()
+        guard !Task.isCancelled else { return }
+        switch reason {
         case .requestCancelled:
-            await presenter?.didReceive(metadata: lastMetadata.withCancelledRequest())
+            presenter?.didReceive(metadata: lastMetadata.withCancelledRequest())
         case .other:
-            await presenter?.didRemoveChat()
+            presenter?.didRemoveChat()
         }
     }
 }
 
 extension ChatInteractor: ChatInteractorInputProtocol {
-    func setup() {
-        subscribeMetadata()
-        subscribeMessages()
-        subscribeFooter()
+    @MainActor func setup() {
+        observation.bind(foreground: UIApplication.shared.applicationState != .background) { [weak self] active in
+            guard let self else { return }
+            if active {
+                subscribeMetadata()
+                subscribeMessages()
+                subscribeFooter()
+            } else {
+                metadataTask?.cancel()
+                messagesTask?.cancel()
+                footerTask?.cancel()
+                metadataTask = nil
+                messagesTask = nil
+                footerTask = nil
+            }
+        }
     }
 
     func isMicrophoneDenied() -> Bool {
@@ -212,26 +231,23 @@ extension ChatInteractor: ChatInteractorInputProtocol {
     }
 
     func notifyViewAppeared() {
+        observation.setVisible(true)
         updateForegroundVisibility(isVisible: true)
     }
 
     func notifyViewDisappeared() {
+        observation.setVisible(false)
         updateForegroundVisibility(isVisible: false)
     }
 
-    func readAllBefore(identifier: Chat.MessageId) {
-        readMessages([identifier])
-    }
-
-    func readMessages(_ identifiers: [Chat.MessageId]) {
+    func readMessages(_ identifiers: [Chat.MessageId], visible: Bool) {
         Task { [engine, notificationsCleaner] in
             do {
                 let messageIdsToMark = await self.state.markAsSeen(messageIds: identifiers)
-
-                guard !messageIdsToMark.isEmpty else {
-                    return
-                }
-                try await engine.markAsSeen(messageIds: messageIdsToMark)
+                let targets = visible ? await self.state.reactionTargets(in: identifiers) : []
+                guard !messageIdsToMark.isEmpty || !targets.isEmpty else { return }
+                try await engine.markAsSeen(messageIds: messageIdsToMark, reactionMessageIds: targets)
+                guard !messageIdsToMark.isEmpty else { return }
                 self.logger.debug("Marked as seen: \(messageIdsToMark.count) messages")
 
                 try await notificationsCleaner.cleanNotifications(

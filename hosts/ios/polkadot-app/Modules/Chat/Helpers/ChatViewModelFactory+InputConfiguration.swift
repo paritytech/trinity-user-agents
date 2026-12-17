@@ -21,6 +21,9 @@ extension ChatViewModelFactory {
             return makeBlockedUserInputConfiguration(for: metadata.peerMetadata, actions: actions)
         case .peerLeft:
             return ChatPeerLeftBannerView.ViewModel(username: metadata.peerName)
+        case .readOnlyHistory:
+            clearRoomFooterCard(of: metadata.chatMetadata.chatId)
+            return ChatReadOnlyBannerView.ViewModel()
         case let .productCard(messageType, payload):
             guard case let .chatExtension(_, roomId?) = metadata.chatMetadata.chatId else { return nil }
             return productMessageDecoder?

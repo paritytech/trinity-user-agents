@@ -785,6 +785,7 @@
     <string name="chat_message_multimedia_downloading_progress">Downloading %1$d%%</string>
     <string name="chat_message_multimedia_downloading_failed">Download failed · retry</string>
     <string name="chat_feed_new_messages">New messages</string>
+    <string name="chat_history_read_only">Chat history is read-only</string>
     <string name="chat_user_left_chat">%1$s left the chat</string>
     <string name="chat_last_message_left_chat_incoming">%1$s left the chat</string>
     <string name="chat_last_message_left_chat_outgoing">You left the chat</string>

@@ -70,7 +70,7 @@ struct RustRuntimeEnvironment {
     func makeWorkerExecution(
         productId: ProductId,
         routers: ProductRoutersFacadeProtocol,
-        chatMessaging: any ProductChatMessaging
+        chatMessaging: ProductChatSurface
     ) throws -> ExecutionModel {
         try makeExecution(
             productId: productId,
@@ -85,7 +85,7 @@ enum ExecutionPurpose {
     case app
     case expandedCard(card: any ExpandedCardCovering)
     /// The product's one worker, serving its chat bot and its Pocket cards.
-    case worker(chatMessaging: any ProductChatMessaging)
+    case worker(chatMessaging: ProductChatSurface)
 }
 
 private extension RustRuntimeEnvironment {
@@ -108,7 +108,10 @@ private extension RustRuntimeEnvironment {
             osPermissionAsker: osPermissionAsker
         )
 
-        let bridges = purpose.makeBridges(dependencies: dependencies)
+        let bridges = purpose.makeBridges(
+            dependencies: dependencies,
+            chatInstalled: ProductChatStoreProvider.shared.isInstalled(on: runtime)
+        )
 
         let execution = try runtime.openProductExecution(
             bridge: bridges.host,
@@ -118,6 +121,9 @@ private extension RustRuntimeEnvironment {
         )
 
         bridges.host.attach(execution)
+        if case let .worker(surface) = purpose, bridges.chat != nil {
+            surface.attach(execution)
+        }
 
         return ExecutionModel(
             execution: execution,
@@ -173,10 +179,11 @@ extension ExecutionPurpose {
     }
 }
 
-private extension ExecutionPurpose {
+extension ExecutionPurpose {
     /// A worker's bridge also answers its chat callbacks, so it is handed back twice.
     func makeBridges(
-        dependencies: RustProductExecutionBridge.Dependencies
+        dependencies: RustProductExecutionBridge.Dependencies,
+        chatInstalled: Bool
     ) -> (host: RustProductExecutionBridge, chat: RustChatExecutionBridge?) {
         switch self {
         case .app:
@@ -184,6 +191,8 @@ private extension ExecutionPurpose {
         case let .expandedCard(card):
             return (RustProductExecutionBridge(dependencies: dependencies, card: card), nil)
         case let .worker(chatMessaging):
+            // A chat bridge without a store would enable the native storage callbacks.
+            guard chatInstalled else { return (RustProductExecutionBridge(dependencies: dependencies), nil) }
             let chat = RustChatExecutionBridge(dependencies: dependencies, chatMessaging: chatMessaging)
             return (chat, chat)
         }

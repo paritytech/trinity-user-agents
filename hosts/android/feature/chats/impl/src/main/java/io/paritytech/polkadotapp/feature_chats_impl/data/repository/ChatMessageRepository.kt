@@ -11,6 +11,7 @@ import io.paritytech.polkadotapp.database.model.ChatMessageLocal
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.RoomMetadata
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.*
 import io.paritytech.polkadotapp.feature_chats_impl.data.mappers.toLocal
+import io.paritytech.polkadotapp.feature_chats_impl.data.rustchat.RustProductChatReader
 import io.paritytech.polkadotapp.feature_chats_impl.domain.ChatMessagePlacement
 import io.paritytech.polkadotapp.feature_chats_impl.domain.ChatMessageSaveConflictStrategy
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatMessageSearchHit
@@ -20,6 +21,8 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.models.toDomain
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.toLocal
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.toLocalType
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
@@ -158,7 +161,8 @@ class RealChatMessageRepository @Inject constructor(
     private val chatMessageCompactionDao: ChatMessageCompactionDao,
     private val chatMessageReactionDao: ChatMessageReactionDao,
     private val chatRoomRepository: ChatRoomRepository,
-    private val coroutineDispatchers: CoroutineDispatchers
+    private val coroutineDispatchers: CoroutineDispatchers,
+    private val rustProductChatReader: RustProductChatReader,
 ) : ChatMessageRepository {
     override suspend fun saveMessage(
         chatMessage: ChatMessage,
@@ -167,6 +171,10 @@ class RealChatMessageRepository @Inject constructor(
         placement: ChatMessagePlacement,
         onSaved: suspend () -> Unit,
     ): Boolean {
+        if (rustProductChatReader.ref(chatMessage.chatId) != null) {
+            throw IllegalStateException("Product room message writes go through the Rust chat store")
+        }
+        checkNotReadOnlyProductRoom(chatMessage.chatId)
         val local = chatMessage.toLocal(customContentDecoder)
 
         return when (onConflict) {
@@ -188,6 +196,10 @@ class RealChatMessageRepository @Inject constructor(
         placement: ChatMessagePlacement,
     ): List<ChatMessage> {
         if (chatMessages.isEmpty()) return emptyList()
+        if (chatMessages.any { rustProductChatReader.ref(it.chatId) != null }) {
+            throw IllegalStateException("Product room message writes go through the Rust chat store")
+        }
+        chatMessages.forEach { checkNotReadOnlyProductRoom(it.chatId) }
 
         val locals = chatMessages.map { it.toLocal(customContentDecoder) }
 
@@ -245,6 +257,7 @@ class RealChatMessageRepository @Inject constructor(
         fromStatus: ChatMessage.Status,
         toStatus: ChatMessage.Status
     ) {
+        if (rustProductChatReader.isReadOnlyRoom(chatId)) return
         chatMessageDao.updateOutgoingMessagesStatusForChat(chatId.toLocal(), fromStatus.toLocal(), toStatus.toLocal())
     }
 
@@ -254,6 +267,7 @@ class RealChatMessageRepository @Inject constructor(
         toStatus: ChatMessage.Status,
         contentTypes: List<KClass<out ChatMessage.Content>>
     ) {
+        if (rustProductChatReader.isReadOnlyRoom(chatId)) return
         chatMessageDao.updateOutgoingMessagesStatusForChatWithTypes(chatId.toLocal(), fromStatus.toLocal(), toStatus.toLocal(), contentTypes.map { it.toLocalType() })
     }
 
@@ -263,10 +277,12 @@ class RealChatMessageRepository @Inject constructor(
         toStatus: ChatMessage.Status,
         contentTypes: List<KClass<out ChatMessage.Content>>
     ) {
+        if (rustProductChatReader.isReadOnlyRoom(chatId)) return
         chatMessageDao.updateOutgoingMessagesStatusForChatExcludingTypes(chatId.toLocal(), fromStatus.toLocal(), toStatus.toLocal(), contentTypes.map { it.toLocalType() })
     }
 
     override suspend fun shiftChatMessagesToTimestamp(chatId: ChatId, timestamp: Timestamp) {
+        if (rustProductChatReader.isReadOnlyRoom(chatId)) return
         chatMessageDao.updateTimestamps(chatId.toLocal(), timestamp)
     }
 
@@ -275,10 +291,18 @@ class RealChatMessageRepository @Inject constructor(
     }
 
     override suspend fun markMessagesAsReadUpToTimestamp(chatId: ChatId, timestamp: Timestamp) {
+        if (rustProductChatReader.ref(chatId) != null) return
+        if (rustProductChatReader.isReadOnlyRoom(chatId)) return
         chatMessageDao.markMessagesAsReadUpToTimestamp(chatId.toLocal(), timestamp)
     }
 
     override suspend fun markMessagesByTypesAsRead(chatId: ChatId, types: List<String>) {
+        val roomRef = rustProductChatReader.ref(chatId)
+        if (roomRef != null) {
+            rustProductChatReader.markHiddenSeen(roomRef)
+            return
+        }
+        if (rustProductChatReader.isReadOnlyRoom(chatId)) return
         chatMessageDao.markMessagesByTypesAsRead(chatId.toLocal(), types)
     }
 
@@ -309,16 +333,27 @@ class RealChatMessageRepository @Inject constructor(
     override fun subscribeMessages(
         chatId: ChatId,
         customContentDecoder: CustomContentDecoder,
-    ): Flow<List<ChatMessage>> {
-        return chatMessageDao
-            .subscribeMessages(chatId.toLocal())
-            .mapList { it.toDomain(customContentDecoder) }
+    ): Flow<List<ChatMessage>> = flow {
+        val roomRef = rustProductChatReader.ref(chatId)
+        if (roomRef != null) {
+            emitAll(rustProductChatReader.messagesFlow(chatId, roomRef))
+        } else {
+            emitAll(
+                chatMessageDao
+                    .subscribeMessages(chatId.toLocal())
+                    .mapList { it.toDomain(customContentDecoder) }
+            )
+        }
     }
 
     override suspend fun getMessages(
         chatId: ChatId,
         customContentDecoder: CustomContentDecoder
     ): List<ChatMessage> {
+        val roomRef = rustProductChatReader.ref(chatId)
+        if (roomRef != null) {
+            return rustProductChatReader.persistedMessages(chatId, roomRef)
+        }
         return chatMessageDao.getMessages(chatId.toLocal())
             .map { it.toDomain(customContentDecoder) }
     }
@@ -402,17 +437,27 @@ class RealChatMessageRepository @Inject constructor(
             .map { it?.status?.toDomain() }
     }
 
-    override fun subscribeReactions(chatId: ChatId): Flow<List<ChatMessageReaction>> {
-        return chatMessageReactionDao
-            .subscribeReactions(chatId.toLocal())
-            .mapList { it.toDomain() }
+    override fun subscribeReactions(chatId: ChatId): Flow<List<ChatMessageReaction>> = flow {
+        if (rustProductChatReader.ref(chatId) != null) {
+            emit(emptyList())
+        } else {
+            emitAll(
+                chatMessageReactionDao
+                    .subscribeReactions(chatId.toLocal())
+                    .mapList { it.toDomain() }
+            )
+        }
     }
 
     override suspend fun addReaction(reaction: ChatMessageReaction, chatId: ChatId) {
+        if (rustProductChatReader.ref(chatId) != null) return
+        if (rustProductChatReader.isReadOnlyRoom(chatId)) return
         chatMessageReactionDao.insertReaction(reaction.toLocal(chatId))
     }
 
     override suspend fun removeMessageReaction(reaction: ChatMessageReaction, chatId: ChatId) {
+        if (rustProductChatReader.ref(chatId) != null) return
+        if (rustProductChatReader.isReadOnlyRoom(chatId)) return
         chatMessageReactionDao.deleteReaction(reaction.toLocal(chatId))
     }
 
@@ -431,7 +476,15 @@ class RealChatMessageRepository @Inject constructor(
     }
 
     override suspend fun deleteAllChatMessages(chatId: ChatId) {
+        if (rustProductChatReader.ref(chatId) != null) return
+        if (rustProductChatReader.isReadOnlyRoom(chatId)) return
         chatMessageDao.deleteAllMessages(chatId.toLocal())
+    }
+
+    private fun checkNotReadOnlyProductRoom(chatId: ChatId) {
+        if (rustProductChatReader.isReadOnlyRoom(chatId)) {
+            throw IllegalStateException("Product room history is read-only")
+        }
     }
 
     override suspend fun hasConversationMessages(chatId: ChatId): Boolean {
@@ -456,6 +509,10 @@ class RealChatMessageRepository @Inject constructor(
         messageId: ChatMessageId,
         customContentDecoder: CustomContentDecoder
     ): ChatMessage? {
+        val roomRef = rustProductChatReader.ref(chatId)
+        if (roomRef != null) {
+            return rustProductChatReader.messageById(chatId, roomRef, messageId)
+        }
         return chatMessageDao.getMessage(messageId)?.toDomain(customContentDecoder)
     }
 
@@ -485,6 +542,26 @@ class RealChatMessageRepository @Inject constructor(
     override suspend fun searchMessages(query: String, chatIds: List<ChatId>): Result<List<ChatMessageSearchHit>> {
         if (chatIds.isEmpty()) return Result.success(emptyList())
 
+        val nativeChatIds = mutableListOf<ChatId>()
+        val rustChatIds = mutableListOf<ChatId>()
+        for (chatId in chatIds) {
+            if (rustProductChatReader.ref(chatId) != null) {
+                rustChatIds += chatId
+            } else {
+                nativeChatIds += chatId
+            }
+        }
+        val nativeHits = if (nativeChatIds.isEmpty()) {
+            Result.success(emptyList())
+        } else {
+            searchNativeMessages(query, nativeChatIds)
+        }
+        return nativeHits.map { hits ->
+            hits + if (rustChatIds.isEmpty()) emptyList() else rustProductChatReader.searchHits(query, rustChatIds)
+        }
+    }
+
+    private suspend fun searchNativeMessages(query: String, chatIds: List<ChatId>): Result<List<ChatMessageSearchHit>> {
         return runCatching {
             val rawChatIds = chatIds.map { it.value.value }
 

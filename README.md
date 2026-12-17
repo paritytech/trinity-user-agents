@@ -121,6 +121,16 @@ validated network suffix.
 The Android app's fixed reserved identities also return `ProductId` directly;
 an unsupported configured network is a bug and fails the internal unwrap.
 
+Native hosts can store product Chat rooms in a dedicated Rust SQLite database.
+Android and iOS import each legacy room separately. If a room has an invalid
+footer, its history stays read-only in native storage.
+Native screens observe the current revision and subsequent commits through
+`NativeChatStore.observeRevisions` and refresh their views without polling.
+Chat access follows the live binding and signed-in session, independently of
+Pocket on the same worker. See the [Android](android/truapi-host/README.md#rust-chat-store)
+and [iOS](ios/truapi-host/README.md#rust-chat-store) setup guides and the
+[Android Worker integration test](hosts/android/README.md#host-stored-room-integration-test).
+
 The transport retries iframe bootstrap until the host channel arrives and rejects unanswered
 requests after a bounded deadline; pass `requestTimeoutMs` to `createTransport` to override it.
 

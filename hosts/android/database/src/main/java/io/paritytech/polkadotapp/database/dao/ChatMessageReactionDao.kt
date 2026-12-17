@@ -18,4 +18,7 @@ interface ChatMessageReactionDao {
 
     @Query("SELECT * FROM chat_message_reactions WHERE chatId = :chatId")
     fun subscribeReactions(chatId: ByteArray): Flow<List<ChatMessageReactionLocal>>
+
+    @Query("SELECT * FROM chat_message_reactions WHERE messageId IN (:messageIds) ORDER BY messageId ASC, emoji ASC")
+    suspend fun getReactionsForMessages(messageIds: List<String>): List<ChatMessageReactionLocal>
 }

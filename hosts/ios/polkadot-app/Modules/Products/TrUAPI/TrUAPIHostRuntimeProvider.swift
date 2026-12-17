@@ -179,6 +179,9 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         )
 
         let runtime = try TrUAPIHostRuntime(bridge: bridge, runtimeConfig: runtimeConfig)
+        if !ProductChatStoreProvider.shared.install(on: runtime) {
+            logger.error("[truapi] product Chat unavailable on this runtime")
+        }
         if handedOverKey != nil {
             deviceEncryptionKeys.forgetHandedOverKey()
         }
