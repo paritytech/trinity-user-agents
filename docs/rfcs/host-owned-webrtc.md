@@ -1,10 +1,10 @@
 ---
-title: "Host-owned calls for products"
+title: "Host-owned WebRTC for products"
 owner: "@BigTava"
 status: draft
 ---
 
-# RFC — Host-owned calls for products
+# RFC — Host-owned WebRTC for products
 
 ## Summary
 
