@@ -33,19 +33,7 @@ label or correcting a title to `release:`, select **Re-run failed jobs** on CI;
 the guard reads the current PR metadata, so no new commit or full CI run is
 needed. The label is defined in `.github/labels.yml`, like every other.
 
-The first command writes a markdown file under `.changeset/`; the second
-consumes it, bumps the selected package `package.json`, appends the package
-`CHANGELOG.md`, deletes the changeset file, and then runs
-`scripts/sync-release-versions.mjs`. That script keeps
-`rust/crates/truapi/Cargo.toml`, the host package's `@parity/truapi`
-dependency and the `@parity/truapi` version recorded in
-`js/container/package-lock.json` aligned with `js/packages/truapi/package.json`,
-and `rust/crates/trinity-stack/Cargo.toml` aligned with
-`js/packages/trinity-stack/package.json`; the command then refreshes
-`package-lock.json` and the workspace members' versions in `Cargo.lock`. A protocol release should
-therefore include the `@parity/truapi` package, its changelog, the Cargo
-version, the host dependency, and the lockfiles. A host-runtime-only release can bump
-`@parity/truapi-host` without changing the Rust crate version.
+The first command writes a markdown file under `.changeset/`; the second consumes it, bumps the selected package `package.json`, appends the package `CHANGELOG.md` and deletes the changeset file. Changesets moves a package below 1.0 with a major changeset to 1.0.0, so `scripts/pin-zero-majors.mjs` then gives it the next minor version instead: breaking changes ship as a minor version while a package is below 1.0, and 0.34.0 becomes 0.35.0. The command then runs `scripts/sync-release-versions.mjs`. That script keeps `rust/crates/truapi/Cargo.toml`, the host package's `@parity/truapi` dependency and the `@parity/truapi` version recorded in `js/container/package-lock.json` aligned with `js/packages/truapi/package.json`, and `rust/crates/trinity-stack/Cargo.toml` aligned with `js/packages/trinity-stack/package.json`; the command then refreshes `package-lock.json` and the workspace members' versions in `Cargo.lock`. A protocol release should therefore include the `@parity/truapi` package, its changelog, the Cargo version, the host dependency, and the lockfiles. A host-runtime-only release can bump `@parity/truapi-host` without changing the Rust crate version.
 
 `@parity/trinity-stack` ships the `rust/crates/trinity-stack` crate built to
 WebAssembly, so a change to that crate needs a changeset for the package. Its
