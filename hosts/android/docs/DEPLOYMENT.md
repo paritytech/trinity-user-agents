@@ -215,7 +215,10 @@ without it. JSON values are stored as Remote Config strings.
 | `collectibles_enabled` | boolean | collectibles (optional) | `feature/wallet` | Feature gate for the Collectibles card on the Pocket tab. The card opens the `stash` product on the network's dotNS suffix. |
 | `materials_enabled` | boolean | Pocket card materials (optional) | `feature/products` | Lets the TrUAPI core draw shader materials on Pocket cards. Read from the last activated values when the core runtime starts, so a change applies at the next app start; unset or unreadable reads as off. |
 
-Builds with the debug menu can override any boolean value on the device, from the menu's Feature flags screen. The override is saved on the device and wins over the value Firebase sends until the flag is switched back.
+`debug`, `nightly` and `safetynet` builds have a Feature flags screen in the debug menu. It lists
+every value Remote Config serves as `true` or `false`. A flag switched there is saved on the device and
+read in place of the Firebase value until it is switched back. The screen also shows the installation ID
+and the environment signal the build sends, which Remote Config conditions match on.
 
 A chain descriptor in `chains` / `chains_v2` is a JSON object deserialised into
 `chains/src/main/java/io/paritytech/polkadotapp/chains/multiNetwork/chain/remote/model/ChainRemote.kt`

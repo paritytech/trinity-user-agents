@@ -1,5 +1,6 @@
 plugins {
     id("polkadotapp.android.library")
+    id("polkadotapp.android.compose")
     id("polkadotapp.android.hilt")
 }
 
@@ -10,7 +11,11 @@ android {
 dependencies {
     api(project(":tools:remoteconfig:api"))
 
+    implementation(project(":design"))
     implementation(project(":tools:common"))
+
+    implementation(libs.hilt.lifecycle.viewmodel.compose)
+    implementation(libs.androidx.fragment.ktx)
 
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.remote.config)

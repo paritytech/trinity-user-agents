@@ -72,7 +72,7 @@
 
     <fragment
         android:id="@+id/featureFlagsFragment"
-        android:name="io.paritytech.polkadotapp.app.root.presentation.debug.featureFlags.FeatureFlagsFragment"
+        android:name="io.paritytech.polkadotapp.tools_remoteconfig_impl.presentation.featureFlags.FeatureFlagsFragment"
         android:label="FeatureFlagsFragment" />
 
     <fragment

@@ -1,10 +1,10 @@
-package io.paritytech.polkadotapp.app.root.presentation.debug.featureFlags
+package io.paritytech.polkadotapp.tools_remoteconfig_impl.presentation.featureFlags
 
 import androidx.compose.runtime.Composable
 import androidx.fragment.app.viewModels
 import dagger.hilt.android.AndroidEntryPoint
-import io.paritytech.polkadotapp.app.root.presentation.debug.featureFlags.compose.FeatureFlagsScreen
 import io.paritytech.polkadotapp.common.presentation.screens.BaseComposeFragment
+import io.paritytech.polkadotapp.tools_remoteconfig_impl.presentation.featureFlags.compose.FeatureFlagsScreen
 
 @AndroidEntryPoint
 class FeatureFlagsFragment : BaseComposeFragment<FeatureFlagsViewModel>() {
