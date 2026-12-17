@@ -86,6 +86,7 @@ const GROUP: &str = concatcp!(
 		tx.tx_hash AS tx_hash,
 		tx.attempts AS attempts,
 		tx.policy_params AS policy_params,
+		tx.give_up_reason AS give_up_reason,
 		"#,
 	STATUS_COLUMNS,
 	r#"

@@ -69,8 +69,8 @@ private extension ProductContentPrewarmer {
     }
 
     func warm(label: String, flowState: SPAFlowState) async {
-        guard let host = try? await flowState.hostProvider.resolveHost(label: label) else {
-            logger.error("Product prewarm skipped: could not resolve TLD for \(label)")
+        guard let host = flowState.hostProvider.host(label: label) else {
+            logger.error("Product prewarm skipped: \(label) is not a product label")
             return
         }
 

@@ -9,8 +9,7 @@ import TrUAPIHost
 // MARK: - Helpers
 
 private func makeConfiguration(contentSource: SPAContentSource) throws -> SPAConfiguration {
-    let tldProvider = StubTldProvider()
-    let factory = ProductHostFactory(tldProvider: tldProvider)
+    let factory = ProductHostFactory(tld: "dot")
     let host = try #require(factory.host(rawString: "test.dot"))
 
     return SPAConfiguration(
@@ -20,12 +19,6 @@ private func makeConfiguration(contentSource: SPAContentSource) throws -> SPACon
         page: ProductPage(host: host),
         contentSource: contentSource
     )
-}
-
-private struct StubTldProvider: DotNsTldProviding {
-    func currentTld() -> String? {
-        "dot"
-    }
 }
 
 private func productPublishingAWidget() throws -> ResolvedProduct {
