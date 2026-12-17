@@ -310,9 +310,9 @@ markers! {
 	// ----------------------------------------------------------------- stack
 
 	/// The core told the host the status of the stack it runs, at start and on
-	/// each change. Detail carries the generation, the status flags, the last
-	/// fetch's outcome and each chain mismatch. Most of these describe a stack
-	/// running normally, so it stays on the device.
+	/// each change. Detail carries the generation, the status flags, the
+	/// number of chain mismatches and the last fetch's outcome. Most of these
+	/// describe a stack running normally, so it stays on the device.
 	STACK_STATUS = "truapi.stack.status" => Local;
 
 	// --------------------------------------------------------- wire dispatch
