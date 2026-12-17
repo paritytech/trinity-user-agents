@@ -55,8 +55,7 @@ extension AppUpdateBuilds {
 }
 
 extension RemoteAppConfig {
-    /// The app cannot start without its chain list. Its services and contracts come from the Trinity stack
-    /// (`StackServicesStore`).
+    /// Only the chain list is required. Services and contracts come from `StackServicesStore`.
     var isValid: Bool {
         hasChains
     }
