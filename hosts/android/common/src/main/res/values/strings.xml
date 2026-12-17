@@ -977,6 +977,14 @@
     <string name="chain_health_tooltip_title">Network status</string>
     <string name="chain_health_tooltip_message">These rings track your connection to each chain and to the statement store.</string>
 
+    <string name="id_bar_networks">Networks</string>
+    <string name="id_bar_networks_problem">Networks, %1$s</string>
+    <string name="id_bar_product_menu">%1$s, product menu</string>
+    <string name="id_bar_cash_title">Cash</string>
+    <string name="id_bar_video_call">Video call</string>
+    <string name="id_bar_call">Call</string>
+    <string name="id_bar_more">More</string>
+
     <string name="splash_waiting_for_network_title">Waiting for network connection…</string>
     <string name="splash_waiting_for_network_message">Turn off airplane mode or check your internet connection</string>
 

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -25,6 +26,7 @@ import io.paritytech.polkadotapp.common.presentation.loading.dataOrNull
 import io.paritytech.polkadotapp.common.presentation.loading.onLoaded
 import io.paritytech.polkadotapp.common.presentation.paymentAsset.LocalPaymentAssetBrand
 import io.paritytech.polkadotapp.common.presentation.paymentAsset.PaymentAssetBrand
+import io.paritytech.polkadotapp.common.presentation.statusBar.StatusBarTitle
 import io.paritytech.polkadotapp.common.presentation.tabbar.LocalTabBarHiddenFraction
 import io.paritytech.polkadotapp.common.presentation.tabbar.ShowTabBarTuckedIfAutoHideOn
 import io.paritytech.polkadotapp.design.components.avatar.AvatarUiModel
@@ -225,19 +227,22 @@ private fun ChatFeedScreenInternal(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .statusBarsPadding()
                 .blur(feedBlur)
         ) {
-            ChatToolbarThemeScope(palette = customAppearance?.toolbarPalette) {
-                ChatFeedToolbar(
-                    displayState = displayState,
-                    toolbarActions = toolbarActions,
-                    showAvatar = config.showAvatar,
-                    showPrivacyWarning = showPrivacyWarning,
-                    onBack = onBackClick,
-                    onStartCallClick = onStartCallClick,
-                    onMenuClick = onMenuClick,
-                    onPrivacyWarningClick = onPrivacyWarningClick,
-                )
+            StatusBarTitle {
+                ChatToolbarThemeScope(palette = customAppearance?.toolbarPalette) {
+                    ChatFeedToolbar(
+                        displayState = displayState,
+                        toolbarActions = toolbarActions,
+                        showAvatar = config.showAvatar,
+                        showPrivacyWarning = showPrivacyWarning,
+                        onBack = onBackClick,
+                        onStartCallClick = onStartCallClick,
+                        onMenuClick = onMenuClick,
+                        onPrivacyWarningClick = onPrivacyWarningClick,
+                    )
+                }
             }
 
             Box(

@@ -31,7 +31,7 @@ data class DockletPalette(
     val handle: Color,
 )
 
-private fun dockletPalette(colors: PolkadotColorsPalette): DockletPalette {
+internal fun dockletPalette(colors: PolkadotColorsPalette): DockletPalette {
     val inverted = colors.bg.surface.containerInverted
     return DockletPalette(
         glassFill = colors.bg.surface.container.copy(alpha = GlassFillAlpha),

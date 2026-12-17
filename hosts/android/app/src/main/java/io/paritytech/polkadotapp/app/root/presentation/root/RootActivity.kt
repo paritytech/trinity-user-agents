@@ -18,7 +18,6 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
@@ -66,14 +65,14 @@ import io.paritytech.polkadotapp.common.utils.isEnabled
 import io.paritytech.polkadotapp.common.utils.observe
 import io.paritytech.polkadotapp.common.utils.observeWhenCreated
 import io.paritytech.polkadotapp.design.components.docklet.DockletGestures
+import io.paritytech.polkadotapp.design.components.idBar.IdBarMetrics
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 import io.paritytech.polkadotapp.designsystem.themes.PolkadotAppTheme
 import io.paritytech.polkadotapp.feature_app_update_api.domain.model.AppUpdatePrompt
 import io.paritytech.polkadotapp.feature_app_update_impl.presentation.recommended.RecommendedUpdateOverlay
 import io.paritytech.polkadotapp.feature_app_update_impl.presentation.required.AppUpdateRequiredActivity
 import io.paritytech.polkadotapp.feature_chats_impl.share.MediaShareReader
-import io.paritytech.polkadotapp.feature_connection_status_api.presentation.ChainHealthBarDefaults
-import io.paritytech.polkadotapp.feature_connection_status_api.presentation.ChainHealthIndicatorsWithTooltip
+import io.paritytech.polkadotapp.feature_connection_status_api.presentation.statusButton.StatusButton
 import io.paritytech.polkadotapp.feature_products_api.domain.funding.HostFunding
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -301,24 +300,20 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
             setContent {
                 val model by viewModel.chainsHealth.collectAsStateWithLifecycle()
                 val tooltipVisible by viewModel.isNetworkStatusTooltipVisible.collectAsStateWithLifecycle()
-                val currentTab by viewModel.currentTab.collectAsStateWithLifecycle()
                 val currentEntry by navController.currentBackStackEntryFlow.collectAsStateWithLifecycle(initialValue = null)
                 val scroll = statusBarScrollHolder.state
                 val titleShown = statusBarTitleHolder.isShown && currentEntry?.destination !is DialogFragmentNavigator.Destination
-
-                LaunchedEffect(currentEntry?.id, currentTab) { statusBarScrollHolder.reset() }
 
                 PolkadotTheme {
                     IdBar(
                         scroll = scroll,
                         backdropSource = navHost,
                         showsScrim = titleShown,
-                        pinned = tooltipVisible,
                     ) {
                         StatusBarRow(
                             title = { if (titleShown) statusBarTitleHolder.Title() },
                             indicators = {
-                                ChainHealthIndicatorsWithTooltip(
+                                StatusButton(
                                     model = model,
                                     tooltipVisible = tooltipVisible,
                                     onTooltipDismiss = viewModel::dismissNetworkStatusTooltip,
@@ -330,7 +325,7 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
             }
         }
 
-        val barHeightPx = (ChainHealthBarDefaults.ContentHeight.value * resources.displayMetrics.density).roundToInt()
+        val barHeightPx = (IdBarMetrics.ContentInset.value * resources.displayMetrics.density).roundToInt()
 
         // Keyboard animation frames reach the subtree through this callback and never through the apply
         // listener below, so both have to inflate or the content jumps while the IME slides in.
