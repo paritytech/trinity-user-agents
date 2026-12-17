@@ -130,8 +130,7 @@ On merge, CI runs as usual. When CI passes, the `Release` workflow:
    dispatches to `npm_publish_automation`.
 5. Polls the registry until every version being released is installable, for up
    to ten minutes.
-6. Creates and pushes tags and publishes GitHub Releases, for the confirmed
-   versions only.
+6. Creates and pushes tags and publishes GitHub Releases, for the confirmed versions only. A release's notes are its package's changelog entry for the version, and the newest `@parity/truapi` release is the repository's latest release.
 7. Opens a bump issue on each repository that
    [`.github/consumers.json`](../.github/consumers.json) lists under a confirmed
    package.
