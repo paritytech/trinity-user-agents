@@ -6,7 +6,10 @@ use std::time::Duration;
 use trinity_stack::{Descriptor, Pointer};
 use truapi::{
 	latest::GenericError,
-	platform::{StackFetchAnswer, StackFetchRequest, StackHost, StackRefreshOutcome, StackStatus},
+	platform::{
+		StackFetchAnswer, StackFetchRequest, StackFetcher, StackHost, StackRefreshOutcome,
+		StackStatus,
+	},
 };
 
 use super::stack::{LightSpecs, Routes, routes, unrunnable};
@@ -61,7 +64,7 @@ impl CliStackHost {
 }
 
 #[async_trait::async_trait]
-impl StackHost for CliStackHost {
+impl StackFetcher for CliStackHost {
 	/// Refuses a copy the CLI cannot run as a failed fetch, so the core keeps
 	/// the one it holds. A copy that does not open under the pointer is passed
 	/// on for the core to refuse with its own reason.
@@ -83,7 +86,9 @@ impl StackHost for CliStackHost {
 		}
 		Ok(answer)
 	}
+}
 
+impl StackHost for CliStackHost {
 	fn stack_changed(&self, status: StackStatus) {
 		let url = self.pointer.url();
 		if status.restart_required {

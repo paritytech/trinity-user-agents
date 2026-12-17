@@ -42,9 +42,9 @@ pub use crate::{
 	stack::{
 		BuildConfig, BuildConfigError, CoreStorageRecords, Pinned, ReplaceCheck,
 		ReservedValuesPolicy, Stack, StackAnswerError, StackChains, StackError, StackFetchAnswer,
-		StackFetchRequest, StackFetchResponse, StackHost, StackIdentity, StackMismatch,
-		StackRecords, StackRefresh, StackRefreshOutcome, StackRun, StackServices, StackStatus,
-		UnservedProduct,
+		StackFetchRequest, StackFetchResponse, StackFetcher, StackHost, StackIdentity,
+		StackMismatch, StackRecords, StackRefresh, StackRefreshOutcome, StackRun, StackServices,
+		StackStatus, UnservedProduct,
 	},
 };
 
