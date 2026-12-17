@@ -29,7 +29,6 @@ final class TabBarFoldController {
     private var isKeyboardUp = false
     /// The user keeps the Docklet always shown, so no drag may fold it.
     private var isAlwaysShown = false
-    private var isSettingsOpen = false
     /// The user has just turned auto-hide on in Settings. The next auto-hide tuck glides to the edge, and its landing
     /// pulses the Edge glow. Any other move away from shown drops it.
     private var introducesAutoHide = false
@@ -253,32 +252,40 @@ final class TabBarFoldController {
     }
 
     /// Turns the always-shown setting on or off. Turning it on restores a tucked Docklet to Shown along its Path and
-    /// drops any tuck the user chose. Turning it off moves nothing: a Shown Docklet on a tucked-derived screen stays
-    /// Shown as the screen's override, and the next auto-hide tuck introduces auto-hide.
+    /// drops any tuck the user chose. Turning it off introduces auto-hide; until the introduction tucks, a Shown
+    /// Docklet
+    /// on a tucked-derived screen stays Shown as the screen's override.
     func setAlwaysShown(_ isOn: Bool) {
-        if isOn != isAlwaysShown {
-            introducesAutoHide = !isOn && isSettingsOpen
-        }
+        let turnsAutoHideOn = isAlwaysShown && !isOn
         isAlwaysShown = isOn
         setAutoHideBlocked(.alwaysShown, isOn)
         if isOn {
+            introducesAutoHide = false
             userOverride = .none
             apply(state: policyState, isUserDriven: true)
         } else if state == .shown, foldDerived == .tucked {
             userOverride = .shown
         }
+        if turnsAutoHideOn {
+            introduceAutoHide(at: CACurrentMediaTime())
+        }
     }
 
     /// Settings holds the auto-hide while it is open, so the touch that closes it does not tuck the Docklet. Once it
     /// closes after the user turned auto-hide on, the introduction is due shortly.
-    func setSettingsOpen(_ isOpen: Bool) {
-        isSettingsOpen = isOpen
+    func setSettingsSheetOpen(_ isOpen: Bool) {
         let now = CACurrentMediaTime()
-        autoHide.setBlocked(.settingsOpen, isOpen, at: now)
+        autoHide.setBlocked(.settingsSheet, isOpen, at: now)
         if !isOpen, introducesAutoHide {
-            autoHide.hide(at: now + Self.introductionDelay)
+            introduceAutoHide(at: now + Self.introductionDelay)
+        } else {
+            rescheduleAutoHide()
         }
-        rescheduleAutoHide()
+    }
+
+    /// The Settings tab holds the auto-hide too, so the tap that turns auto-hide off leaves a Shown Docklet in place.
+    func setSettingsTabSelected(_ isSelected: Bool) {
+        setAutoHideBlocked(.settingsTab, isSelected)
     }
 
     /// Records whether the keyboard is up, which blocks the auto-hide. A rising keyboard tucks a shown bar on the
@@ -654,6 +661,15 @@ private extension TabBarFoldController {
         autoHideTask = Task.delayed(by: max(0, deadline - CACurrentMediaTime())) { [weak self] in
             self?.autoHideFired()
         }
+    }
+
+    /// Makes the introduction's glide due at `time`. A Settings sheet holds it until the sheet closes, and any blocker
+    /// other than Settings skips it.
+    func introduceAutoHide(at time: TimeInterval) {
+        syncAutoHideBlockers()
+        introducesAutoHide = !autoHide.isBlocked(ignoring: [.settingsTab, .settingsSheet])
+        autoHide.hide(at: time)
+        rescheduleAutoHide()
     }
 
     func autoHideFired() {

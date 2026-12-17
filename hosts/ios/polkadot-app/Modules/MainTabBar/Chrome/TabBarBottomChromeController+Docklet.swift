@@ -58,8 +58,12 @@ extension TabBarBottomChromeController {
         foldController.setAlwaysShown(isOn)
     }
 
-    func setSettingsOpen(_ isOpen: Bool) {
-        foldController.setSettingsOpen(isOpen)
+    func setSettingsSheetOpen(_ isOpen: Bool) {
+        foldController.setSettingsSheetOpen(isOpen)
+    }
+
+    func setSettingsTabSelected(_ isSelected: Bool) {
+        foldController.setSettingsTabSelected(isSelected)
     }
 }
 

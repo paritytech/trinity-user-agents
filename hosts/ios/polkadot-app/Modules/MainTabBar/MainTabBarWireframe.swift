@@ -180,14 +180,14 @@ private extension MainTabBarWireframe {
         over view: MainTabBarViewProtocol?
     ) {
         presentedSettings = settings
-        view?.setSettingsOpen(true)
+        view?.setSettingsSheetOpen(true)
         settings.onDismiss = { [weak view] in
-            view?.setSettingsOpen(false)
+            view?.setSettingsSheetOpen(false)
         }
         presenter?.present(settings, animated: true)
         // UIKit refuses a presentation while the presenter is mid-transition, and then never calls `onDismiss`.
         if settings.presentingViewController == nil {
-            view?.setSettingsOpen(false)
+            view?.setSettingsSheetOpen(false)
         }
     }
 }

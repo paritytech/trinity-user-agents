@@ -441,8 +441,8 @@ extension MainTabBarViewController: MainTabBarViewProtocol {
         chromeController.setAlwaysShown(isOn)
     }
 
-    func setSettingsOpen(_ isOpen: Bool) {
-        chromeController.setSettingsOpen(isOpen)
+    func setSettingsSheetOpen(_ isOpen: Bool) {
+        chromeController.setSettingsSheetOpen(isOpen)
     }
 
     func view(for tab: TabBarItem) -> UIViewController? {
@@ -524,6 +524,13 @@ extension MainTabBarViewController {
 }
 
 private extension MainTabBarViewController {
+    var isSettingsTabSelected: Bool {
+        guard let index = tabs.firstIndex(of: .settings) else {
+            return false
+        }
+        return container.selection == .tab(index)
+    }
+
     func beginSearchSwipe() {
         isSearchSwipePending = true
         scanPanel?.setSearchPending(true)
@@ -557,6 +564,7 @@ extension MainTabBarViewController {
     }
 
     func applyChrome(_ context: TabBarChromeContext) {
+        chromeController.setSettingsTabSelected(isSettingsTabSelected)
         chromeController.apply(context)
         applyWidgetLayout(for: context)
         refreshStatusBarTitle(showing: context.screen)

@@ -16,8 +16,10 @@ enum DockletHideBlocker: Hashable {
     case voiceOver
     /// The user keeps the Docklet always shown.
     case alwaysShown
-    /// Settings is open over the Docklet. A touch in it is not a touch beside the bar.
-    case settingsOpen
+    /// The Settings tab is selected. A touch in it is not a touch beside the bar, but a scheduled hide still tucks it.
+    case settingsTab
+    /// Settings covers the Docklet as a sheet.
+    case settingsSheet
 }
 
 /// When the Docklet tucks itself. The first outside touch tucks it at once. Every touch and key press restarts an
@@ -36,12 +38,12 @@ struct DockletAutoHide {
         lastActivity = time
     }
 
-    /// The time the Docklet tucks, or nil while a blocker holds it.
+    /// The time the Docklet tucks, or nil while a blocker holds it. On the Settings tab only a scheduled hide is due.
     var deadline: TimeInterval? {
-        guard blockers.isEmpty else {
-            return nil
+        if blockers.isEmpty {
+            return pendingHide ?? lastActivity + Self.idleSeconds
         }
-        return pendingHide ?? lastActivity + Self.idleSeconds
+        return blockers == [.settingsTab] ? pendingHide : nil
     }
 
     /// Whether the Docklet should tuck at `time`.
@@ -57,17 +59,22 @@ struct DockletAutoHide {
         lastActivity = time
         if isOnDocklet {
             pendingHide = nil
-        } else {
-            hide(at: time)
+        } else if blockers.isEmpty {
+            pendingHide = min(pendingHide ?? time, time)
         }
     }
 
-    /// Makes a hide due at `time` unless a blocker holds. A hide already due sooner stays.
+    /// Makes a hide due at `time` unless a blocker other than the Settings tab holds. A hide already due sooner stays.
     mutating func hide(at time: TimeInterval) {
-        guard blockers.isEmpty else {
+        guard !isBlocked(ignoring: [.settingsTab]) else {
             return
         }
         pendingHide = min(pendingHide ?? time, time)
+    }
+
+    /// Whether a blocker outside `ignored` holds.
+    func isBlocked(ignoring ignored: Set<DockletHideBlocker>) -> Bool {
+        !blockers.subtracting(ignored).isEmpty
     }
 
     mutating func keyPress(at time: TimeInterval) {
@@ -83,7 +90,8 @@ struct DockletAutoHide {
             }
             return
         }
-        blockers.insert(blocker)
-        pendingHide = nil
+        if blockers.insert(blocker).inserted {
+            pendingHide = nil
+        }
     }
 }
