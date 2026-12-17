@@ -19,7 +19,7 @@ final class ProductUpdateCoordinatorTests {
     private let notice = StubProductUpdateNoticePresenter()
     private let hostPlaced = StubHostPlacedProducts()
     private let notificationCenter = NotificationCenter()
-    private lazy var coordinator = makeCoordinator(loader: loader) { [workerReloader] in workerReloader }
+    private lazy var coordinator = makeCoordinator(loader: loader, workerReloader: workerReloader)
     private let first = StubSPAProductReloader()
     private let second = StubSPAProductReloader()
 
@@ -29,7 +29,8 @@ final class ProductUpdateCoordinatorTests {
         let loader = StubProductContentLoader(applyGate: gate.stream)
         let replacement = StubProductWorkerReloader()
         var active: StubProductWorkerReloader? = workerReloader
-        let coordinator = makeCoordinator(loader: loader) { active }
+        let reloader = CurrentSessionWorkerReloader { active }
+        let coordinator = makeCoordinator(loader: loader, workerReloader: reloader)
         _ = coordinator.register(productId: Self.productId, contentId: Self.appId, displayName: "Shop", reloader: first)
         let update = Self.makeUpdate(contentId: Self.workerId)
         coordinator.start()
@@ -162,11 +163,11 @@ final class ProductUpdateCoordinatorTests {
 private extension ProductUpdateCoordinatorTests {
     func makeCoordinator(
         loader: StubProductContentLoader,
-        currentWorkerReloader: @escaping () -> ProductWorkerReloading?
+        workerReloader: ProductWorkerReloading
     ) -> ProductUpdateCoordinator {
         ProductUpdateCoordinator(
             contentLoader: loader,
-            currentWorkerReloader: currentWorkerReloader,
+            workerReloader: workerReloader,
             noticePresenter: notice,
             refreshSources: .init(
                 applicationStateStreams: ApplicationStateStreamFactory(notificationCenter: notificationCenter),
