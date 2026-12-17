@@ -1,7 +1,6 @@
 import Foundation
 import IssueMonitoring
 import Keystore_iOS
-import os
 import Testing
 
 @testable import polkadot_app
@@ -20,7 +19,7 @@ struct SavedDotNsTldCleanupTests {
         runCleanup(stackTld: "dot")
 
         #expect(settings.string(for: SavedDotNsTldCleanup.key) == nil)
-        #expect(reporter.names.isEmpty)
+        #expect(reporter.reported.isEmpty)
     }
 
     @Test("a saved TLD that differs from the stack's is reported and removed")
@@ -30,7 +29,7 @@ struct SavedDotNsTldCleanupTests {
         runCleanup(stackTld: "dot")
 
         #expect(settings.string(for: SavedDotNsTldCleanup.key) == nil)
-        #expect(reporter.names == ["dotns-tld.saved-tld-differs"])
+        #expect(reporter.reported.map { "\($0.flow).\($0.kind)" } == ["dotns-tld.saved-tld-differs"])
     }
 
     /// New installs and every launch after the first cleanup have no saved TLD.
@@ -38,22 +37,12 @@ struct SavedDotNsTldCleanupTests {
     func ignoresMissingSavedTld() {
         runCleanup(stackTld: "dot")
 
-        #expect(reporter.names.isEmpty)
+        #expect(reporter.reported.isEmpty)
     }
 }
 
 private extension SavedDotNsTldCleanupTests {
     func runCleanup(stackTld: String) {
         SavedDotNsTldCleanup.run(stackTld: stackTld, settingsManager: settings, issueReporter: reporter)
-    }
-}
-
-private final class RecordingIssueReporter: IssueReporting, Sendable {
-    private let issues = OSAllocatedUnfairLock(initialState: [String]())
-
-    var names: [String] { issues.withLock { $0 } }
-
-    func report(_ issue: CriticalIssue) {
-        issues.withLock { $0.append("\(issue.flow).\(issue.kind)") }
     }
 }
