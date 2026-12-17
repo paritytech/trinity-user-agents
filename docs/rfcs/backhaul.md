@@ -104,7 +104,7 @@ The UA routes each send depending on the state of the channel with the contact:
 | ------------------------------ | ---------------------------------------------------------- |
 | Established                    | goes into the channel.                                     |
 | No channel and no request      | goes inside the channel request the UA sends.              |
-| A request pending either way   | waits in the UA, and goes once the channel is established. |
+| A request pending either way   | The UA queues the datagram and sends it once the channel is established. |
 | Refused or blocked             | is refused with `ChannelRefused`.                          |
 | Not a contact                  | is refused with `UnknownChannel`.                          |
 
