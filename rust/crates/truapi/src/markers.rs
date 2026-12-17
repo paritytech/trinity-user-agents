@@ -315,6 +315,11 @@ markers! {
 	/// describe a stack running normally, so it stays on the device.
 	STACK_STATUS = "truapi.stack.status" => Local;
 
+	/// The core told the host that the chain config `StackServices::chain_config`
+	/// writes changed, after it read the stack's chains. Carries nothing. A
+	/// normal launch can cause it, so it stays on the device.
+	STACK_CHAIN_CONFIG_CHANGED = "truapi.stack.chain_config_changed" => Local;
+
 	// --------------------------------------------------------- wire dispatch
 	//
 	// A frame the core could not act on. Every value is a count: a trait or
