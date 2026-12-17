@@ -54,13 +54,11 @@ pub struct HostRuntimeConfig {
 	/// core holds, or generates one.
 	#[uniffi(default)]
 	pub device_encryption_key: Option<Bytes32>,
-	/// The services and contracts the host's own features run with, as
-	/// [`BundledStack::launch_services`] gave them. When the copy the runtime
-	/// starts from gives others,
-	/// [`StackStatus::restart_required`](crate::platform::StackStatus::restart_required)
-	/// is set from the first status. That happens, for example, when an
-	/// earlier runtime in the same process stored a newer copy after the host
-	/// read them. `None` for a host whose features read none.
+	/// The services the host's own features run with, from
+	/// [`BundledStack::launch_services`]. If the copy the runtime starts from
+	/// gives others, the first status sets
+	/// [`StackStatus::restart_required`](crate::platform::StackStatus::restart_required).
+	/// `None` for a host that reads none.
 	#[uniffi(default)]
 	pub launch_services: Option<StackServices>,
 }
@@ -82,18 +80,14 @@ pub struct BundledStack {
 impl BundledStack {
 	/// The [`StackServices`] the host's own features use for this launch.
 	///
-	/// They come from the copy a runtime built on this stack and
-	/// `database_directory` starts with: the bundled copy, or a newer one the
-	/// core stored in that directory. When the database does not open, they
-	/// come from the bundled copy, and building the runtime fails too. A host
-	/// reads them before it builds the runtime, keeps them until it restarts,
-	/// and passes them to each runtime as
+	/// They come from the copy a runtime on `database_directory` would start
+	/// from, or from the bundled copy when the database does not open. A host
+	/// reads them once and passes them to each runtime as
 	/// [`HostRuntimeConfig::launch_services`].
 	///
-	/// Blocks the calling thread while it opens the database, which creates
-	/// it and applies pending migrations, and reads the stored copy. Fails
-	/// with `Invalid` when the config or the bundled copy is refused, or when
-	/// neither copy names a service the host needs.
+	/// Blocks while it opens the database. Fails with `Invalid` when the config
+	/// or the bundled copy is refused, or when neither copy names a service the
+	/// host needs.
 	pub fn launch_services(
 		&self,
 		database_directory: String,
@@ -119,11 +113,11 @@ impl BundledStack {
 }
 
 impl BundledStack {
-	/// Starts this stack from the newer copy `core_db` holds, or else from the
+	/// Starts this stack from the newer copy in `core_db`, or else from the
 	/// bundled one.
 	///
-	/// Blocks the calling thread while it reads `core_db`. Fails with
-	/// `Invalid` when the build config or the bundled copy is refused.
+	/// Blocks while it reads `core_db`. Fails with `Invalid` when the build
+	/// config or the bundled copy is refused.
 	pub fn load(&self, core_db: Db) -> Result<StackRefresh, NativeRuntimeConfigError> {
 		let config = BuildConfig::parse(&self.config)?;
 		let stack_refresh = futures::executor::block_on(StackRefresh::load(
@@ -138,11 +132,11 @@ impl BundledStack {
 	}
 }
 
-/// Opens the core database in `directory`, creating it and applying pending
+/// Opens the core database in `directory`, creating it and running pending
 /// migrations.
 ///
 /// Blocks the calling thread. Fails with `DatabaseUnavailable`, naming the
-/// directory, when the database does not open.
+/// directory.
 pub fn open_core_db(directory: &Path) -> Result<Db, NativeRuntimeConfigError> {
 	futures::executor::block_on(Db::open(core_db_config(directory)))
 		.map_err(|error| NativeRuntimeConfigError::database_unavailable(directory, error))

@@ -9,45 +9,39 @@ use super::{StackError, held::HeldCopy};
 
 /// The services and contracts a host's own features use for one launch.
 ///
-/// They serve features such as sign-in through the DUB and dotNS resolution,
-/// and come from the copy of the descriptor the host starts from. When the
-/// build ships a copy, what the starting copy lacks comes from the bundled
-/// one: the DUB together with its TURN issuer, the dotNS content resolver
-/// together with its registry, and the IPFS gateway and the Coinage instance
-/// each on their own. The `AccountDataStore` contract comes from the starting
-/// copy alone. A service is the base URL its descriptor prefers.
+/// They come from the copy the host starts from, with gaps filled from the
+/// bundled copy: the DUB with its TURN issuer, the dotNS content resolver with
+/// its registry, and the IPFS gateway and Coinage instance on their own.
+/// `AccountDataStore` is never filled. A service is the base URL its descriptor
+/// prefers.
 #[derive(Clone, PartialEq)]
 #[cfg_attr(test, derive(Debug))]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct StackServices {
 	/// The Device Uniqueness Backend, which usernames and sign-in go through.
 	pub dub: String,
-	/// The issuer of the short-lived TURN credentials calls use. It takes the
-	/// DUB's tokens, so it comes from the same copy of the descriptor as
-	/// [`Self::dub`].
+	/// The issuer of the TURN credentials calls use. It takes the DUB's tokens,
+	/// so it comes from the same copy as [`Self::dub`].
 	pub turn: String,
 	/// The IPFS gateway, which serves content at `${url}${cid}`.
 	pub ipfs_gateway: String,
 	/// The dotNS resolver for any name the registry gives no resolver for.
 	pub dotns_content_resolver: Bytes20,
-	/// The dotNS registry on Asset Hub, which names the resolver of a name,
-	/// from the same copy as [`Self::dotns_content_resolver`]. `None` leaves
-	/// every name on the content resolver.
+	/// The dotNS registry on Asset Hub, from the same copy as
+	/// [`Self::dotns_content_resolver`]. `None` leaves every name on the
+	/// content resolver.
 	pub dotns_registry: Option<Bytes20>,
-	/// The `AccountDataStore` contract on Asset Hub, `None` when the copy the
-	/// host starts from names none or the all-zero address, which no contract
-	/// has.
+	/// The `AccountDataStore` contract on Asset Hub. `None` when the starting
+	/// copy names none or the zero address.
 	pub account_data_store: Option<Bytes20>,
 	/// The instance of the Coinage pallet.
 	pub coinage_instance: u32,
 }
 
-/// What a copy of a descriptor gives of [`StackServices`], on its own or
-/// [filled](Self::filled_from) from the bundled copy. The `AccountDataStore`
-/// contract is not among them, as [`Stack`](super::Stack) holds it.
-///
-/// A service is the base URL the copy prefers. A service or contract is `None`
-/// when the copy it is taken from names none.
+/// The [`StackServices`] one copy names, as they are or
+/// [filled](Self::filled_from) from the bundled copy, each `None` when not
+/// named. [`Stack`](super::Stack) holds the `AccountDataStore` contract
+/// instead.
 #[derive(Clone, PartialEq)]
 pub struct NamedServices {
 	dub: Option<String>,
@@ -59,8 +53,7 @@ pub struct NamedServices {
 }
 
 impl NamedServices {
-	/// These, with what they lack taken from `bundled` as [`StackServices`]
-	/// says.
+	/// These, with gaps filled from `bundled` as [`StackServices`] says.
 	pub fn filled_from(&self, bundled: &Self) -> Self {
 		let dub_with_turn = if self.dub.is_some() && self.turn.is_some() { self } else { bundled };
 		let dotns = if self.dotns_content_resolver.is_some() { self } else { bundled };
@@ -75,11 +68,10 @@ impl NamedServices {
 	}
 }
 
-/// The services a host launches with from `copy`, whose services are already
-/// filled from the bundled copy when the build ships one.
+/// The services a host launches with from `copy`, already filled from the
+/// bundled copy.
 ///
-/// Fails with [`StackError::MissingService`] naming one that is still
-/// missing.
+/// Fails with [`StackError::MissingService`] for one still missing.
 #[cfg(not(target_arch = "wasm32"))]
 impl TryFrom<&HeldCopy> for StackServices {
 	type Error = StackError;
