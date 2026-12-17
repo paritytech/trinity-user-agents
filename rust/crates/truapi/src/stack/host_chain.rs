@@ -65,8 +65,6 @@ impl HostChain {
 
 /// What a host drops from the data it cached from a stack's chains, and what
 /// it stores to compare with next time.
-#[derive(Clone, PartialEq)]
-#[cfg_attr(test, derive(Debug))]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct StaleChainCaches {
 	/// The ids of the chains whose cached data, such as metadata and storage,
