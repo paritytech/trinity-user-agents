@@ -158,9 +158,9 @@ final class TabBarBottomChromeController: UIViewController {
     /// Builds the centre control's content. Called when the control first shows it, not when the panel commits.
     var makeCenterContent: (() -> UIViewController?)?
 
-    /// Declares the centre content's height. The control sizes itself from this
+    /// Declares the centre content's height for the open centre panel's width. The control sizes itself from this
     /// before any content exists, so it cannot be measured from the content.
-    var contentHeightForCenterPanel: (() -> TabBarCenterContentHeight)?
+    var contentHeightForCenterPanel: ((CGFloat) -> TabBarCenterContentHeight)?
 
     /// The published clearance depends on the chrome's own safe area, so the host has to
     /// recompute when that changes.
@@ -338,6 +338,32 @@ final class TabBarBottomChromeController: UIViewController {
     }
 }
 
+// MARK: - Navigation carry
+
+extension TabBarBottomChromeController {
+    func beginNavigationCarry() {
+        foldController.beginNavigationCarry()
+    }
+
+    func endNavigationCarry() {
+        view.mask = nil
+        foldController.endNavigationCarry()
+    }
+
+    func setNavigationOffset(_ offset: CGFloat) {
+        foldController.setNavigationOffset(offset)
+    }
+
+    /// Shows only the chrome left of `visibleWidth`, so a screen sliding in from the right covers the Docklet.
+    /// The mask sits on the untransformed full-screen view, so it ignores the Docklet's pose.
+    func setNavigationMask(visibleWidth: CGFloat) {
+        let mask = view.mask ?? UIView()
+        mask.backgroundColor = .black
+        mask.frame = CGRect(x: 0, y: 0, width: visibleWidth, height: view.bounds.height)
+        view.mask = mask
+    }
+}
+
 // MARK: - Bar items and panel content
 
 extension TabBarBottomChromeController {
@@ -453,8 +479,10 @@ private extension TabBarBottomChromeController {
         }
         let rise = max(0, barModel.availablePanelHeight - Self.centerPanelTopGap)
         let cap = DSTabBarStyle.centerContentHeight(fittingRise: rise)
+        let rowWidth = DSTabBarStyle.rowWidth(inAvailableWidth: view.bounds.width)
+        let panelWidth = DSTabBarStyle.centerPanelWidth(inRowOfWidth: rowWidth)
         let contentHeight: CGFloat =
-            switch contentHeightForCenterPanel() {
+            switch contentHeightForCenterPanel(panelWidth) {
             case let .fits(declared):
                 min(declared, cap)
             case .fill:
