@@ -231,16 +231,14 @@ pub struct StackStatus {
 	/// The newest copy was past `expiresAt` when the core last looked, at
 	/// start and after each fetch: the stack has shut down.
 	pub expired: bool,
-	/// The core stored a newer copy that changes the genesis hash of the
-	/// relay, Asset Hub, People or Bulletin chain, the network, the
-	/// generation, or a service or contract a host's own features take at
-	/// launch, [`StackServices`]. It runs that copy from its next start, so
-	/// build the runtime and read the host's services again to follow it. A
-	/// native host also gets it when the `launch_services` it passes differ
-	/// from those of the copy the core runs: from the first status when the
-	/// runtime starts from such a copy, or once the core stores a newer copy
-	/// that changes their chains. The core runs such a copy at once when it
-	/// only moves a chain's endpoints, or adds, drops or restarts a chain
+	/// The core stored a newer copy that changes the genesis hash of the relay,
+	/// Asset Hub, People or Bulletin chain, the network, the generation, or one
+	/// of the host's [`StackServices`]. It runs that copy from its next start,
+	/// so build the runtime and read the host's services again to follow it. A
+	/// native host also gets it when its `launch_services` differ from the
+	/// running copy's: from the first status, or once the core stores a newer
+	/// copy that changes their chains. The core runs such a copy at once when
+	/// it only moves a chain's endpoints, or adds, drops or restarts a chain
 	/// other than those four. A copy that changes a field the first copy pins,
 	/// such as the TLD, never sets it: the core refuses that copy.
 	pub restart_required: bool,
@@ -292,12 +290,11 @@ pub struct StackSource {
 	/// Whether the last copy the server gave changes a pinned field. Only a
 	/// new build takes such a copy, so fetching it sooner brings nothing.
 	needs_a_new_build: bool,
-	/// What the host's own features launched with, when the host said.
+	/// What the host's own features launched with, once the host says.
 	#[cfg(not(target_arch = "wasm32"))]
 	host_launched_with: Option<StackServices>,
-	/// Whether the copy the next start reads gives the host's own features
-	/// something other than they launched with. Only a restart of the host
-	/// brings them in line.
+	/// Whether the copy the next start reads gives the host other services than
+	/// it launched with, which only a host restart fixes.
 	host_must_restart: bool,
 	/// The `sequence` of the last copy refused for changing a pinned field.
 	/// The server keeps serving such a copy, and every hourly fetch refuses it
@@ -466,20 +463,19 @@ impl StackSource {
 		&self.running.stack
 	}
 
-	/// The [`StackServices`] of the copy the core runs.
-	/// [`StackStatus::restart_required`] says which newer copies change them
-	/// at once and which wait for the next start.
+	/// The [`StackServices`] of the running copy.
+	/// [`StackStatus::restart_required`] says which newer copies change them at
+	/// once.
 	///
-	/// Fails with [`StackError::MissingService`] when a service or contract the
-	/// host needs is still missing.
+	/// Fails with [`StackError::MissingService`] when one is still missing.
 	#[cfg(not(target_arch = "wasm32"))]
 	pub fn launch_services(&self) -> Result<StackServices, StackError> {
 		StackServices::try_from(&self.running)
 	}
 
-	/// Says the host's own features run on `launch_services` until the host
-	/// restarts. From then on [`StackStatus::restart_required`] is set while
-	/// the copy the next start reads gives them others.
+	/// Tells the source the host runs on `launch_services` until it restarts.
+	/// From then on [`StackStatus::restart_required`] is set while the next
+	/// start's copy gives others.
 	///
 	/// Fails as [`Self::launch_services`] does.
 	#[cfg(not(target_arch = "wasm32"))]
@@ -623,9 +619,9 @@ impl StackSource {
 			return Some(Duration::ZERO);
 		}
 		let until_an_hour_old = self.reader.due_in(self.rules.pointer(), now_unix_seconds)?;
-		// Once a copy that names other genesis hashes for the wrong chains
-		// waits for the next start, fetching sooner has done its job. One
-		// that only moves a service waits too, but fixes no chain.
+		// Fetching sooner stops helping once the copy waiting for the next
+		// start fixes the wrong chains. A copy that only moves a service fixes
+		// none.
 		let chain_is_wrong = self.wrong_chains().next().is_some();
 		let waiting_copy_fixes =
 			self.next_start.as_ref().is_some_and(|next| !self.names_a_wrong_chain(next));

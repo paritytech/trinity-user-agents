@@ -5,8 +5,7 @@ import Testing
 
 @Suite("Root view model factory")
 struct RootViewModelFactoryTests {
-    /// The app reads the stack's services once per launch and keeps the result, a failed read included, so a
-    /// retry in the same launch gets the same failure. The screen must not offer one.
+    /// A failed services read is kept for the launch and a retry would fail the same way, so the screen offers none.
     @Test("the services failure offers no retry")
     func servicesFailureHasNoAction() {
         let viewModel = RootViewModelFactory().makeFailure(kind: .configuration(.services))
