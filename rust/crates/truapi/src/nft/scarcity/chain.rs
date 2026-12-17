@@ -1,7 +1,7 @@
 //! The pallet's storage entries, the values they store, and reading them at
 //! one block.
 
-use std::sync::Arc;
+use std::{sync::Arc, vec};
 
 use subxt::{
 	ext::scale_decode::DecodeAsType,
@@ -20,9 +20,15 @@ pub fn nfts_by_owner() -> DynamicAddress<(AccountId32,), ScarcityNft> {
 	dynamic("Scarcity", "NftsByOwner")
 }
 
-/// The `Scarcity::Instances` entry, naming the key that holds each instance.
-fn instances_entry() -> DynamicAddress<(u64,), AccountId32> {
+/// The `Scarcity::Instances` entry, naming where each instance is held.
+fn instances_entry() -> DynamicAddress<(u64,), InstanceLocation> {
 	dynamic("Scarcity", "Instances")
+}
+
+/// The `Scarcity::ContractNfts` entry, naming the instances each contract
+/// holds, keyed by contract, collection and instance.
+fn contract_nfts_entry() -> DynamicAddress<(AccountId32, u32, u64), ScarcityNft> {
+	dynamic("Scarcity", "ContractNfts")
 }
 
 /// The `Scarcity::Locked` entry, naming the keys a failed transfer locked.
@@ -69,6 +75,16 @@ impl From<ScarcityNft> for TrackedHolding {
 	}
 }
 
+/// Where an instance is held, decoded from `Scarcity::Instances`.
+#[derive(Debug, DecodeAsType)]
+enum InstanceLocation {
+	/// The purse key holds the instance in `NftsByOwner`.
+	Purse(AccountId32),
+	/// The contract `holder` holds the instance in `ContractNfts`, under the
+	/// instance's collection.
+	Contract { holder: AccountId32, collection: u32 },
+}
+
 /// A lock a failed transfer put on a key, decoded from `Scarcity::Locked`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, DecodeAsType)]
 struct ScarcityLock {
@@ -98,9 +114,9 @@ pub trait ScarcityChain: Send + Sync {
 		keys: &[ItemKey],
 	) -> Result<Vec<Option<ScarcityNft>>, StorageWatchError>;
 
-	/// Each of `instances` at `at`, as read from the key that holds it, or
-	/// `None` for an instance no key holds. Fails when `Instances` names a
-	/// key that does not hold the instance.
+	/// Each of `instances` at `at`, as read from the purse key or contract
+	/// that holds it, or `None` for an instance nobody holds. Fails when
+	/// `Instances` names a holder that does not hold the instance.
 	async fn instances_at(
 		&self,
 		at: H256,
@@ -144,6 +160,24 @@ impl ScarcityStorage {
 	) -> Self {
 		Self { storage, heads, genesis }
 	}
+
+	/// What the purse keys and contracts that `locations` name for
+	/// `instances` hold at `at`, read from the map each location names.
+	async fn read_held_at_locations(
+		&self,
+		at: H256,
+		instances: &[u64],
+		locations: &[Option<InstanceLocation>],
+	) -> Result<HeldAtLocations, StorageWatchError> {
+		let owner_keys = nfts_by_owner_keys(locations);
+		let contract_keys = contract_nfts_keys(instances, locations);
+		let (owner_entry, contract_entry) = (nfts_by_owner(), contract_nfts_entry());
+		let read_purses = self.storage.read_entries_at(self.genesis, at, &owner_entry, &owner_keys);
+		let read_contracts =
+			self.storage.read_entries_at(self.genesis, at, &contract_entry, &contract_keys);
+		let (purses, contracts) = futures::future::try_join(read_purses, read_contracts).await?;
+		Ok(HeldAtLocations { purses: purses.into_iter(), contracts: contracts.into_iter() })
+	}
 }
 
 #[async_trait::async_trait]
@@ -163,11 +197,10 @@ impl ScarcityChain for ScarcityStorage {
 		instances: &[u64],
 	) -> Result<Vec<Option<ScarcityNft>>, StorageWatchError> {
 		let keys: Vec<(u64,)> = instances.iter().map(|instance| (*instance,)).collect();
-		let owners =
+		let locations =
 			self.storage.read_entries_at(self.genesis, at, &instances_entry(), &keys).await?;
-		let owned: Vec<(AccountId32,)> = owners.iter().flatten().map(|owner| (*owner,)).collect();
-		let held = self.storage.read_entries_at(self.genesis, at, &nfts_by_owner(), &owned).await?;
-		match_held_instances(instances, &owners, held)
+		let held = self.read_held_at_locations(at, instances, &locations).await?;
+		match_held_instances(instances, &locations, held)
 	}
 
 	async fn locks_at(&self, at: H256, keys: &[ItemKey]) -> Result<KeyLocks, StorageWatchError> {
@@ -187,32 +220,80 @@ impl ScarcityChain for ScarcityStorage {
 	}
 }
 
-/// Each of `instances` as `held` reports it, where `held` lists what each
-/// owner in `owners` holds, in order. `None` for an instance with no owner.
-/// Fails when an owner does not hold the instance `Instances` names it for,
-/// which a read at one block never sees unless the pallet's maps disagree.
-fn match_held_instances(
-	instances: &[u64],
-	owners: &[Option<AccountId32>],
-	held: Vec<Option<ScarcityNft>>,
-) -> Result<Vec<Option<ScarcityNft>>, StorageWatchError> {
-	let mut held = held.into_iter();
-	let mut held_instance = |instance: u64, owner: &AccountId32| {
-		let nft = held.next().flatten().filter(|nft| nft.instance == instance);
-		nft.ok_or_else(|| owner_without_instance(instance, owner))
-	};
-	instances
+/// The `NftsByOwner` keys of the purse locations in `locations`, in order.
+fn nfts_by_owner_keys(locations: &[Option<InstanceLocation>]) -> Vec<(AccountId32,)> {
+	locations
 		.iter()
-		.zip(owners)
-		.map(|(instance, owner)| owner.as_ref().map(|owner| held_instance(*instance, owner)).transpose())
+		.filter_map(|location| match location {
+			Some(InstanceLocation::Purse(owner)) => Some((*owner,)),
+			Some(InstanceLocation::Contract { .. }) | None => None,
+		})
 		.collect()
 }
 
-/// The error for an `owner` that `Scarcity::Instances` names for `instance`
-/// but whose `NftsByOwner` entry does not hold it.
-fn owner_without_instance(instance: u64, owner: &AccountId32) -> StorageWatchError {
+/// The `ContractNfts` keys of the contract locations in `locations`, which
+/// name where each of `instances` is held, in order.
+fn contract_nfts_keys(
+	instances: &[u64],
+	locations: &[Option<InstanceLocation>],
+) -> Vec<(AccountId32, u32, u64)> {
+	instances
+		.iter()
+		.zip(locations)
+		.filter_map(|(instance, location)| match location {
+			Some(InstanceLocation::Contract { holder, collection }) => {
+				Some((*holder, *collection, *instance))
+			},
+			Some(InstanceLocation::Purse(_)) | None => None,
+		})
+		.collect()
+}
+
+/// What `NftsByOwner` and `ContractNfts` hold at the locations `Instances`
+/// named, each in the order of the locations in its map.
+struct HeldAtLocations {
+	purses: vec::IntoIter<Option<ScarcityNft>>,
+	contracts: vec::IntoIter<Option<ScarcityNft>>,
+}
+
+impl HeldAtLocations {
+	/// What the map `location` names holds there, taken in order.
+	fn take_next(&mut self, location: &InstanceLocation) -> Option<ScarcityNft> {
+		let held = match location {
+			InstanceLocation::Purse(_) => self.purses.next(),
+			InstanceLocation::Contract { .. } => self.contracts.next(),
+		};
+		held.flatten()
+	}
+}
+
+/// Each of `instances` as `held` reports it at the location `locations`
+/// names for it. `None` for an instance with no location. Fails when the map
+/// a location names does not hold the instance there, which a read at one
+/// block never sees unless the pallet's maps disagree.
+fn match_held_instances(
+	instances: &[u64],
+	locations: &[Option<InstanceLocation>],
+	mut held: HeldAtLocations,
+) -> Result<Vec<Option<ScarcityNft>>, StorageWatchError> {
+	let mut held_instance = |instance: u64, location: &InstanceLocation| {
+		let nft = held.take_next(location).filter(|nft| nft.instance == instance);
+		nft.ok_or_else(|| location_without_instance(instance, location))
+	};
+	instances
+		.iter()
+		.zip(locations)
+		.map(|(instance, location)| {
+			location.as_ref().map(|location| held_instance(*instance, location)).transpose()
+		})
+		.collect()
+}
+
+/// The error for a `location` that `Scarcity::Instances` names for
+/// `instance` but whose map does not hold it there.
+fn location_without_instance(instance: u64, location: &InstanceLocation) -> StorageWatchError {
 	let reason = format!(
-		"Scarcity::Instances names {owner} for instance {instance}, expected its NftsByOwner entry to hold that instance"
+		"Scarcity::Instances places instance {instance} at {location:?}, expected the map it names to hold that instance there"
 	);
 	StorageWatchError::Chain(RuntimeFailure::host_failure("scarcity_instances_at", reason))
 }
