@@ -6,13 +6,13 @@ import SnapKit
 final class StatusBarTitleButton: UIButton {
     private let logoView: UIImageView = .create {
         $0.image = UIImage(resource: .polkadotLogoLoading).withRenderingMode(.alwaysTemplate)
-        $0.tintColor = .fgPrimary
+        $0.tintColor = .monochrome(.fgPrimary)
         $0.contentMode = .scaleAspectFit
     }
 
     private let nameLabel: Label = .create {
         $0.typography = .titleSmall
-        $0.textColor = .fgPrimary
+        $0.textColor = .monochrome(.fgPrimary)
     }
 
     private let menuAnchorView: UIView = .create {

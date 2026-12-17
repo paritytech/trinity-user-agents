@@ -29,7 +29,7 @@ A pull request usually carries a size and a status, and nothing else.
 
 ## area
 
-[`.github/areas.yml`](../.github/areas.yml) maps paths to areas. When a pull request merges, `issue-areas.yml` adds the areas of the paths it changed to every issue it closes. Only closing references count: `Closes #12`, `Fixes #12`, or an issue linked under Development. A mention like "part of #12" does not, so an epic does not collect every area its pull requests touch, and a pull request that never merges labels nothing. Areas are only added, so one set by hand when the issue is filed stays.
+[`.github/areas.yml`](../.github/areas.yml) maps paths to areas. When a pull request merges, `issue-areas.yml` adds the areas of the paths it changed to every issue it closes. Only closing references count: `Closes #12`, `Fixes #12`, or an issue linked under Development. A mention like "part of #12" does not, so an epic does not collect every area its pull requests touch, and a pull request that never merges labels nothing. Areas are only added, so one set by hand when the issue is filed stays. A pull request from a fork labels nothing.
 
 | Label | Paths |
 | --- | --- |
@@ -78,7 +78,7 @@ One at a time on a pull request, named for who has to act next. All but `status:
 | `status:ready-to-merge` | Approved, and waiting only to be queued. Set when it is approved, and moved back if a push dismisses the approval. |
 | `status:blocked` | Cannot move until something else lands. Say what in a comment. Set and cleared by hand, and while it is on the status is not changed automatically. |
 
-A draft carries no status, and converting a pull request back to draft removes it. A comment review leaves the status as it is, so a reviewer can still set `status:waiting-on-author` by hand. A review on a pull request from a fork cannot change labels, so its status catches up on the next push.
+A draft carries no status, and converting a pull request back to draft removes it. A comment review leaves the status as it is, so a reviewer can still set `status:waiting-on-author` by hand. A pull request from a fork runs with a read-only token, so it gets no size or status.
 
 ## size
 

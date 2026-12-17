@@ -52,7 +52,8 @@ actor ProductNotificationScheduler: ProductNotificationScheduling {
         storageFacade: StorageFacadeProtocol = UserDataStorageFacade.shared,
         notificationCenter: any ScheduledNotificationCentering = UNUserNotificationCenter.current(),
         diagnostics: ProductNotificationDiagnostics = ProductNotificationDiagnostics(
-            recorder: IssueMonitoringFactory.createHostEventRecorder()
+            recorder: IssueMonitoringFactory.createHostEventRecorder(),
+            breadcrumbs: IssueMonitoringFactory.createHostBreadcrumbRecorder()
         ),
         applicationStateStreams: ApplicationStateStreamFactory = ApplicationStateStreamFactory(),
         logger: LoggerProtocol = Logger.shared

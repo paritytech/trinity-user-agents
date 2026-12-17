@@ -9,6 +9,7 @@ import io.paritytech.polkadotapp.common.domain.model.AccountId
 import io.paritytech.polkadotapp.common.domain.model.CurrentTimeContext
 import io.paritytech.polkadotapp.common.utils.coerceToUnit
 import io.paritytech.polkadotapp.common.utils.flatMap
+import io.paritytech.polkadotapp.common.utils.mapCancellableCatching
 import io.paritytech.polkadotapp.common.utils.mapErrorNotInstance
 import io.paritytech.polkadotapp.common.utils.mapToSet
 import io.paritytech.polkadotapp.common.utils.progressStallReport.StalenessReportCollector
@@ -148,7 +149,7 @@ class RealStatementStoreSlotAllocator @Inject constructor(
                 Result.success(Unit)
             } else {
                 claimSlot(context, slots, holder.accountId, priority)
-                    .mapCatching { pick -> recordAllocation(context, pick, holder, priority, tag) }
+                    .mapCancellableCatching { pick -> recordAllocation(context, pick, holder, priority, tag) }
             }
         }
     }

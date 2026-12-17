@@ -35,4 +35,7 @@ class PocketNavigator @Inject constructor(
 
     override fun openScanAddressQr() =
         performNavigation(R.id.action_sendPaymentFragment_to_scanAddressQrFragment)
+
+    override fun openBackupSettings() =
+        performNavigation(R.id.action_global_to_backup_graph)
 }
