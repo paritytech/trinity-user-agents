@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="480" viewBox="0 0 1080 480" role="img" aria-labelledby="copy-window-title copy-window-desc" font-family="Noto Sans, sans-serif">
+  <title id="copy-window-title">How long a one-time copy of the session keys works</title>
+  <desc id="copy-window-desc">A copy taken on day 10 stops working at the pairing host's next key change, within a day. Where keys never change, it works until the pairing ends at day 30. Without enforcement it works until the user signs out.</desc>
+  <style>
+    :root {
+      --card: #DCE5EB;
+      --ink: #142D40;
+      --caption: #435C6A;
+      --lifeline: #758B98;
+      --tick: #16384B;
+      --alert: #A3361F;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --card: #2A3A47;
+        --ink: #DCE7EF;
+        --caption: #B8CBD7;
+        --lifeline: #768B99;
+        --tick: #9FB6C5;
+        --alert: #F2967F;
+      }
+    }
+    .name { font-size: 16px; font-weight: 700; fill: var(--ink); }
+    .sub { font-size: 13px; font-weight: 545; fill: var(--caption); }
+    .note { font-size: 14px; font-weight: 650; fill: var(--alert); }
+  </style>
+
+  <path d="M 960 52 V 268" stroke="var(--alert)" stroke-width="1.4" stroke-dasharray="5 4" />
+  <text x="960" y="42" text-anchor="middle" class="note">Pairing ends</text>
+  <path d="M 531.0 62 V 340" stroke="var(--lifeline)" stroke-width="1.2" stroke-dasharray="3 4" />
+  <text x="531.0" y="42" text-anchor="middle" font-size="14" font-weight="650" fill="var(--ink)">Keys copied</text>
+
+  <text x="20" y="106" class="name">Host changes keys</text>
+  <text x="20" y="126" class="sub">dot.li and CLI, once a day</text>
+  <rect x="300" y="100" width="660" height="20" rx="3" fill="var(--card)" />
+  <path d="M 322 96 V 124" stroke="var(--tick)" stroke-width="1.6" />
+  <path d="M 344 96 V 124" stroke="var(--tick)" stroke-width="1.6" />
+  <path d="M 366 96 V 124" stroke="var(--tick)" stroke-width="1.6" />
+  <path d="M 388 96 V 124" stroke="var(--tick)" stroke-width="1.6" />
+  <path d="M 410 96 V 124" stroke="var(--tick)" stroke-width="1.6" />
+  <path d="M 432 96 V 124" stroke="var(--tick)" stroke-width="1.6" />
+  <path d="M 454 96 V 124" stroke="var(--tick)" stroke-width="1.6" />
+  <path d="M 476 96 V 124" stroke="var(--tick)" stroke-width="1.6" />
+  <path d="M 498 96 V 124" stroke="var(--tick)" stroke-width="1.6" />
+  <path d="M 520 96 V 124" stroke="var(--tick)" stroke-width="1.6" />
+  <path d="M 542 96 V 124" stroke="var(--tick)" stroke-width="1.6" />
+  <path d="M 564 96 V 124" stroke="var(--tick)" stroke-width="1.6" />
+  <path d="M 586 96 V 124" stroke="var(--tick)" stroke-width="1.6" />
+  <path d="M 608 96 V 124" stroke="var(--tick)" stroke-width="1.6" />
+  <path d="M 630 96 V 124" stroke="var(--tick)" stroke-width="1.6" />
+  <path d="M 652 96 V 124" stroke="var(--tick)" stroke-width="1.6" />
+  <path d="M 674 96 V 124" stroke="var(--tick)" stroke-width="1.6" />
+  <path d="M 696 96 V 124" stroke="var(--tick)" stroke-width="1.6" />
+  <path d="M 718 96 V 124" stroke="var(--tick)" stroke-width="1.6" />
+  <path d="M 740 96 V 124" stroke="var(--tick)" stroke-width="1.6" />
+  <path d="M 762 96 V 124" stroke="var(--tick)" stroke-width="1.6" />
+  <path d="M 784 96 V 124" stroke="var(--tick)" stroke-width="1.6" />
+  <path d="M 806 96 V 124" stroke="var(--tick)" stroke-width="1.6" />
+  <path d="M 828 96 V 124" stroke="var(--tick)" stroke-width="1.6" />
+  <path d="M 850 96 V 124" stroke="var(--tick)" stroke-width="1.6" />
+  <path d="M 872 96 V 124" stroke="var(--tick)" stroke-width="1.6" />
+  <path d="M 894 96 V 124" stroke="var(--tick)" stroke-width="1.6" />
+  <path d="M 916 96 V 124" stroke="var(--tick)" stroke-width="1.6" />
+  <path d="M 938 96 V 124" stroke="var(--tick)" stroke-width="1.6" />
+  <rect x="531.0" y="100" width="11.0" height="20" fill="var(--alert)" />
+  <text x="531.0" y="148" class="note">Cut off at the next key change, within a day</text>
+
+  <text x="20" y="206" class="name">Keys never change</text>
+  <text x="20" y="226" class="sub">host-papp, older builds,</text>
+  <text x="20" y="244" class="sub">browser signing host</text>
+  <rect x="300" y="200" width="660" height="20" rx="3" fill="var(--card)" />
+  <rect x="531.0" y="200" width="429.0" height="20" fill="var(--alert)" />
+  <text x="531.0" y="248" class="note">Works until day 30</text>
+
+  <text x="20" y="306" class="name">Without enforcement</text>
+  <text x="20" y="326" class="sub">Nothing ends a pairing</text>
+  <rect x="300" y="300" width="740" height="20" fill="var(--card)" />
+  <rect x="531.0" y="300" width="509.0" height="20" fill="var(--alert)" />
+  <path d="M 1040 294 l 16 16 l -16 16 Z" fill="var(--alert)" />
+  <text x="531.0" y="348" class="note">Works until the user signs out</text>
+
+  <path d="M 300 380 H 960" stroke="var(--lifeline)" stroke-width="1.2" />
+  <path d="M 300 376 V 384" stroke="var(--lifeline)" stroke-width="1.2" />
+  <text x="300" y="402" text-anchor="middle" class="sub">Day 0</text>
+  <path d="M 410 376 V 384" stroke="var(--lifeline)" stroke-width="1.2" />
+  <text x="410" y="402" text-anchor="middle" class="sub">Day 5</text>
+  <path d="M 520 376 V 384" stroke="var(--lifeline)" stroke-width="1.2" />
+  <text x="520" y="402" text-anchor="middle" class="sub">Day 10</text>
+  <path d="M 630 376 V 384" stroke="var(--lifeline)" stroke-width="1.2" />
+  <text x="630" y="402" text-anchor="middle" class="sub">Day 15</text>
+  <path d="M 740 376 V 384" stroke="var(--lifeline)" stroke-width="1.2" />
+  <text x="740" y="402" text-anchor="middle" class="sub">Day 20</text>
+  <path d="M 850 376 V 384" stroke="var(--lifeline)" stroke-width="1.2" />
+  <text x="850" y="402" text-anchor="middle" class="sub">Day 25</text>
+  <path d="M 960 376 V 384" stroke="var(--lifeline)" stroke-width="1.2" />
+  <text x="960" y="402" text-anchor="middle" class="sub">Day 30</text>
+  <text x="300" y="420" text-anchor="middle" class="sub">Paired</text>
+
+  <rect x="300" y="446" width="28" height="14" rx="3" fill="var(--card)" />
+  <text x="336" y="458" class="sub">Pairing served</text>
+  <path d="M 470 444 V 462" stroke="var(--tick)" stroke-width="1.6" />
+  <text x="482" y="458" class="sub">Key change, at least 12 h apart</text>
+  <rect x="730" y="446" width="28" height="14" fill="var(--alert)" />
+  <text x="766" y="458" class="sub">Copy's keys still served</text>
+</svg>
