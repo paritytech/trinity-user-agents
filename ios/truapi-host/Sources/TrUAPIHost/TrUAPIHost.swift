@@ -791,7 +791,7 @@ private final class ChatCallbackAdapter: NativeChatCallbacks, @unchecked Sendabl
         } catch HostRejection.Rejected(let reason) {
             throw HostChatCreateRoomError.Unknown(reason: reason)
         } catch {
-            throw HostChatCreateRoomError.Unknown(reason: hostRejectionReason(error))
+            throw HostChatCreateRoomError.Unknown(reason: error.hostRejectionReason)
         }
     }
 }
@@ -923,7 +923,7 @@ private final class TopUpCallbackAdapter: NativeTopUpCallbacks, @unchecked Senda
         } catch let error as HostPaymentTopUpError {
             throw error
         } catch {
-            throw HostPaymentTopUpError.Unknown(reason: hostRejectionReason(error))
+            throw HostPaymentTopUpError.Unknown(reason: error.hostRejectionReason)
         }
     }
 
@@ -933,7 +933,7 @@ private final class TopUpCallbackAdapter: NativeTopUpCallbacks, @unchecked Senda
         } catch let error as HostPaymentTopUpStatusSubscribeError {
             throw error
         } catch {
-            throw HostPaymentTopUpStatusSubscribeError.Unknown(reason: hostRejectionReason(error))
+            throw HostPaymentTopUpStatusSubscribeError.Unknown(reason: error.hostRejectionReason)
         }
     }
 }
@@ -953,7 +953,7 @@ private final class PaymentCallbackAdapter: NativePaymentCallbacks, @unchecked S
         } catch let error as HostPaymentError {
             throw error
         } catch {
-            throw HostPaymentError.Unknown(reason: hostRejectionReason(error))
+            throw HostPaymentError.Unknown(reason: error.hostRejectionReason)
         }
     }
 
@@ -963,7 +963,7 @@ private final class PaymentCallbackAdapter: NativePaymentCallbacks, @unchecked S
         } catch let error as HostPaymentStatusSubscribeError {
             throw error
         } catch {
-            throw HostPaymentStatusSubscribeError.Unknown(reason: hostRejectionReason(error))
+            throw HostPaymentStatusSubscribeError.Unknown(reason: error.hostRejectionReason)
         }
     }
 }
@@ -983,7 +983,7 @@ private final class BalanceCallbackAdapter: NativeBalanceCallbacks, @unchecked S
         } catch let error as HostRejection {
             throw error
         } catch {
-            throw HostRejection.Rejected(reason: hostRejectionReason(error))
+            throw HostRejection.Rejected(reason: error.hostRejectionReason)
         }
     }
 }
@@ -1220,7 +1220,7 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
         } catch let error as HostNavigateToError {
             throw error
         } catch {
-            throw HostNavigateToError.Unknown(reason: hostRejectionReason(error))
+            throw HostNavigateToError.Unknown(reason: error.hostRejectionReason)
         }
     }
 
@@ -1230,7 +1230,7 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
         } catch let error as HostNavigateToError {
             throw error
         } catch {
-            throw HostNavigateToError.Unknown(reason: hostRejectionReason(error))
+            throw HostNavigateToError.Unknown(reason: error.hostRejectionReason)
         }
     }
 
@@ -1240,7 +1240,7 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
         } catch let error as HostLocalStorageReadError {
             throw error
         } catch {
-            throw HostLocalStorageReadError.Unknown(reason: hostRejectionReason(error))
+            throw HostLocalStorageReadError.Unknown(reason: error.hostRejectionReason)
         }
     }
 }
@@ -2029,7 +2029,7 @@ private func withHostRejection<T>(_ operation: () throws -> T) throws -> T {
     } catch let error as HostRejection {
         throw error
     } catch {
-        throw HostRejection.Rejected(reason: hostRejectionReason(error))
+        throw HostRejection.Rejected(reason: error.hostRejectionReason)
     }
 }
 
@@ -2039,31 +2039,33 @@ private func withHostRejection<T>(_ operation: () async throws -> T) async throw
     } catch let error as HostRejection {
         throw error
     } catch {
-        throw HostRejection.Rejected(reason: hostRejectionReason(error))
+        throw HostRejection.Rejected(reason: error.hostRejectionReason)
     }
 }
 
-/// Reason text for an error a host threw from a callback.
-///
-/// A value that is not a `LocalizedError` has no author-written description,
-/// and `localizedDescription` renders it as "The operation couldn't be
-/// completed. (Module.Type error 1.)" — which names the host's module and says
-/// nothing about the failure. That string reaches the product, so prefer what
-/// the host actually wrote.
-func hostRejectionReason(_ error: Error) -> String {
-    let reason: String
-    if let described = (error as? LocalizedError)?.errorDescription {
-        reason = described
-    } else if type(of: error) is NSError.Type {
-        // Foundation writes these, and the text describes the failure rather
-        // than the host's internals.
-        reason = error.localizedDescription
-    } else {
-        // A plain value's `String(describing:)` prints its stored properties,
-        // so only the type name crosses to the product.
-        reason = String(describing: type(of: error))
+extension Error {
+    /// Reason text for an error a host threw from a callback.
+    ///
+    /// A value that is not a `LocalizedError` has no author-written description,
+    /// and `localizedDescription` renders it as "The operation couldn't be
+    /// completed. (Module.Type error 1.)" — which names the host's module and says
+    /// nothing about the failure. That string reaches the product, so prefer what
+    /// the host actually wrote.
+    var hostRejectionReason: String {
+        let reason: String
+        if let described = (self as? LocalizedError)?.errorDescription {
+            reason = described
+        } else if type(of: self) is NSError.Type {
+            // Foundation writes these, and the text describes the failure rather
+            // than the host's internals.
+            reason = localizedDescription
+        } else {
+            // A plain value's `String(describing:)` prints its stored properties,
+            // so only the type name crosses to the product.
+            reason = String(describing: type(of: self))
+        }
+        return String(reason.prefix(hostRejectionReasonMaxCharacters))
     }
-    return String(reason.prefix(hostRejectionReasonMaxCharacters))
 }
 
 /// Bounded: the reason reaches the product, and a host message can carry a

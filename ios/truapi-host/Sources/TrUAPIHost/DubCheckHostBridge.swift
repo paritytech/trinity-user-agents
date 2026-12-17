@@ -47,7 +47,7 @@ final class DubCheckCallbackAdapter: NativeDubCheckCallbacks, Sendable {
         do {
             return try await people.peopleStorage(key: key)
         } catch {
-            throw HostRejection.Rejected(reason: hostRejectionReason(error))
+            throw HostRejection.Rejected(reason: error.hostRejectionReason)
         }
     }
 }
