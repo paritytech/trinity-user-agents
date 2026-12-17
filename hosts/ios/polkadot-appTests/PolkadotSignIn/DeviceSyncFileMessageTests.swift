@@ -53,7 +53,7 @@ struct DeviceSyncFileMessageTests {
                 ),
                 "07" + "09000000" + "08" + "002c01000000000000" + "0100"
             )
-        ]
+        ] as [(Message, String)]
     )
     func scaleLayout(message: Message, hex: String) throws {
         let bytes = try hex.fromHex()
@@ -70,7 +70,7 @@ struct DeviceSyncFileMessageTests {
             "03" + "07000000" + "01000000" + "02",
             "00" + "07000000" + "04" + "01086d3108aabb" + "0000000000000000",
             "07" + "09000000" + "04" + "02"
-        ]
+        ] as [String]
     )
     func unknownIndexThrows(hex: String) throws {
         let bytes = try hex.fromHex()
