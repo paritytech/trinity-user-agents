@@ -1,74 +1,59 @@
 import Foundation
-import Testing
+import IssueMonitoring
 import Keystore_iOS
-import Products
+import os
+import Testing
 
 @testable import polkadot_app
 
 /// Accounts derive under the TLD, so a saved TLD that differs from the stack's is the one sign
-/// that an update moved this install's accounts. It must reach the log that leaves the device.
+/// that an update moved this install's accounts. It must reach the issues the team watches.
 @Suite("Saved dotNS TLD cleanup")
 struct SavedDotNsTldCleanupTests {
     private let settings = InMemorySettingsManager()
-    private let logger = RecordingLogger()
+    private let reporter = RecordingIssueReporter()
 
-    @Test("a saved TLD equal to the stack's is removed without a log line")
+    @Test("a saved TLD equal to the stack's is removed without an issue")
     func removesMatchingTld() {
         settings.set(string: "dot", for: SavedDotNsTldCleanup.key)
 
         runCleanup(stackTld: "dot")
 
         #expect(settings.string(for: SavedDotNsTldCleanup.key) == nil)
-        #expect(logger.lines.isEmpty)
+        #expect(reporter.names.isEmpty)
     }
 
-    @Test("a saved TLD that differs from the stack's is logged and removed")
-    func logsAndRemovesDifferingTld() {
+    @Test("a saved TLD that differs from the stack's is reported and removed")
+    func reportsAndRemovesDifferingTld() {
         settings.set(string: "paseo", for: SavedDotNsTldCleanup.key)
 
         runCleanup(stackTld: "dot")
 
         #expect(settings.string(for: SavedDotNsTldCleanup.key) == nil)
-        #expect(logger.lines == [
-            .warning("[truapi.stack] The saved dotNS TLD paseo differs from the stack's TLD dot")
-        ])
+        #expect(reporter.names == ["dotns-tld.saved-tld-differs"])
     }
 
-    /// New installs and every launch after the first cleanup have no saved TLD. The cleanup runs on
-    /// the main thread at launch, so those launches must neither log nor open the bundled stack.
-    @Test("no saved TLD logs nothing and leaves the stack unopened")
+    /// New installs and every launch after the first cleanup have no saved TLD.
+    @Test("no saved TLD reports nothing")
     func ignoresMissingSavedTld() {
-        SavedDotNsTldCleanup.run(tldProvider: UnaskedTldProvider(), settingsManager: settings, logger: logger)
+        runCleanup(stackTld: "dot")
 
-        #expect(logger.lines.isEmpty)
-    }
-
-    /// Without the stack's TLD there is nothing to compare against, and the saved value is the only
-    /// record of the TLD this install derived under.
-    @Test("the saved TLD stays while the stack's TLD is unknown")
-    func keepsTldWhileStackTldUnknown() {
-        settings.set(string: "dot", for: SavedDotNsTldCleanup.key)
-
-        runCleanup(stackTld: nil)
-
-        #expect(settings.string(for: SavedDotNsTldCleanup.key) == "dot")
-        #expect(logger.lines.isEmpty)
+        #expect(reporter.names.isEmpty)
     }
 }
 
 private extension SavedDotNsTldCleanupTests {
-    func runCleanup(stackTld: String?) {
-        SavedDotNsTldCleanup.run(
-            tldProvider: StubDotNsTldProvider(tld: stackTld),
-            settingsManager: settings,
-            logger: logger
-        )
+    func runCleanup(stackTld: String) {
+        SavedDotNsTldCleanup.run(stackTld: stackTld, settingsManager: settings, issueReporter: reporter)
     }
 }
 
-private struct UnaskedTldProvider: DotNsTldProviding {
-    func currentTld() -> String? {
-        Issue.record("The cleanup asked for the stack's TLD with no saved TLD")
-        return "dot"
+private final class RecordingIssueReporter: IssueReporting, Sendable {
+    private let issues = OSAllocatedUnfairLock(initialState: [String]())
+
+    var names: [String] { issues.withLock { $0 } }
+
+    func report(_ issue: CriticalIssue) {
+        issues.withLock { $0.append("\(issue.flow).\(issue.kind)") }
     }
 }

@@ -14,14 +14,11 @@ extension BulletInAllowanceManager {
         substrateStorageFacade: StorageFacadeProtocol = SubstrateDataStorageFacade.shared,
         entropyManager: RootEntropyManaging = RootEntropyManager.shared,
         walletRepo: WalletManagerRepositoryProtocol = .shared,
-        tldProvider: DotNsTldProviding = DotNsTldProviderFacade.shared
+        tld: String = TrUAPIBundledStack.tld
     ) -> BulletInAllowanceManager? {
         let operationQueue = OperationManagerFacade.sharedDefaultQueue
 
-        guard
-            let tld = try? tldProvider.currentTldOrError(),
-            let wallet = try? walletRepo.main()
-        else {
+        guard let wallet = try? walletRepo.main() else {
             return nil
         }
 
@@ -39,7 +36,7 @@ extension BulletInAllowanceManager {
             wallet: wallet,
             keyResolver: keyResolver,
             chainRegistry: chainRegistry,
-            networkSuffixProvider: tldProvider,
+            networkSuffixProvider: StackNetworkSuffix(tld: tld),
             signerResolver: DerivationPathSignerResolver(entropyManager: entropyManager)
         )
 
@@ -70,7 +67,7 @@ extension BulletInAllowanceManager {
             operationQueue: operationQueue,
             chainTimeProvider: chainTimeProvider,
             resourcesParameters: ResourcesParametersFacade.shared,
-            networkSuffixProvider: tldProvider
+            networkSuffixProvider: StackNetworkSuffix(tld: tld)
         )
 
         let allocator = BulletinSlotAllocator(

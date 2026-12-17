@@ -50,11 +50,3 @@ extension ProductResolutionError: ReportableError {
         }
     }
 }
-
-extension ProductUpdateFetchError: ReportableError {
-    public var reportCode: String {
-        switch self {
-        case .tldUnavailable: "tldUnavailable"
-        }
-    }
-}

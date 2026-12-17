@@ -1,29 +1,27 @@
 import Foundation
+import IssueMonitoring
 import Keystore_iOS
-import Products
 
 /// Removes the TLD that older builds read from the contracts chain and saved.
 ///
 /// Accounts and keys derive under the TLD, so a saved TLD that differs from the stack's means
 /// this install's accounts moved to other keys. The app cannot show that otherwise, so it is
-/// logged where it leaves the device. Runs on every launch: a second run finds nothing to remove.
+/// reported as an issue, which names the build it happened in. Release links no issue reporter,
+/// so there the key is only removed. Runs on every launch: a second run finds nothing to remove.
 enum SavedDotNsTldCleanup {
     static let key = "dotNsTld"
 
     static func run(
-        tldProvider: DotNsTldProviding = DotNsTldProviderFacade.shared,
+        stackTld: String = TrUAPIBundledStack.tld,
         settingsManager: SettingsManagerProtocol = SettingsManager.shared,
-        logger: LoggerProtocol = Logger.shared
+        issueReporter: IssueReporting = IssueReportingFacade.shared
     ) {
-        guard
-            let savedTld = settingsManager.string(for: key),
-            let stackTld = tldProvider.currentTld()
-        else {
+        guard let savedTld = settingsManager.string(for: key) else {
             return
         }
 
         if savedTld != stackTld {
-            logger.warning("[truapi.stack] The saved dotNS TLD \(savedTld) differs from the stack's TLD \(stackTld)")
+            issueReporter.report(CriticalIssue(flow: "dotns-tld", kind: "saved-tld-differs"))
         }
 
         settingsManager.removeValue(for: key)

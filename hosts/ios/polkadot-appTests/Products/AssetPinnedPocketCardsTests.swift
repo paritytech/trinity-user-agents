@@ -6,15 +6,24 @@ import TrUAPIHost
 @testable import polkadot_app
 
 struct AssetPinnedPocketCardsTests {
-    let pinned = AssetPinnedPocketCards()
+    let pinned = AssetPinnedPocketCards(tld: "paseo")
 
-    /// The core pins the card on its stack's network, which the app may not
-    /// have read yet, so the key's own product says which network to look on.
-    @Test(arguments: ["peopl.dot", "peopl.paseo", "peopl.testnet"])
-    func namesAPinnedCardOnTheNetworkItsProductNames(productId: String) throws {
-        let key = try PocketCardKey(productId: ProductId(productId), cardId: PocketCardId(value: "humanity"))
+    /// The core pins the card on its stack's network.
+    @Test(arguments: ["dot", "paseo", "testnet"])
+    func namesAPinnedCardOnTheStacksNetwork(tld: String) throws {
+        let key = try PocketCardKey(productId: ProductId("peopl.\(tld)"), cardId: PocketCardId(value: "humanity"))
+        let pinned = AssetPinnedPocketCards(tld: tld)
 
         #expect(pinned.pinned(key) == PocketCardEntry(key: key, title: "Humanity", privileged: true))
+    }
+
+    /// Another network's personhood product is a different product on this
+    /// stack, so its card is not pinned here.
+    @Test
+    func doesNotPinTheCardOfAnotherNetworksProduct() {
+        let otherNetwork = PocketCardKey(productId: try! ProductId("peopl.dot"), cardId: PocketCardId(value: "humanity"))
+
+        #expect(pinned.pinned(otherNetwork) == nil)
     }
 
     /// The same card id on a product that does not back it is not pinned, so a
