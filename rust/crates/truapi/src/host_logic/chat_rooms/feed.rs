@@ -227,7 +227,7 @@ pub fn chat_feed_decision(
 	if !room.persist {
 		return Ok(apply(ChatFeedWrite::Nothing));
 	}
-	let update = &prepared.update;
+	let update = prepared.update();
 	if update.names_the_user() {
 		return Ok(refuse(HostChatUpdateFeedError::NotOwner));
 	}
