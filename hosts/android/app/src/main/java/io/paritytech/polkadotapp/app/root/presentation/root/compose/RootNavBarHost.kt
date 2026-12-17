@@ -52,7 +52,6 @@ fun RootNavBarHost(
         onTabSelected = viewModel::onTabSelected,
         onScannerTooltipDismiss = viewModel::dismissScannerTooltip,
         onDockletHidden = viewModel::onDockletHidden,
-        takeSessionPeek = viewModel::takeSessionPeek,
         onDockletTipDismiss = viewModel::dismissDockletTip,
         onAppClick = viewModel::onAppClick,
         onAppClose = viewModel::onAppClose,

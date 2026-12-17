@@ -77,7 +77,7 @@ fun DockletEdgeGlow(
     val shimmer = remember { Animatable(0f) }
     val phase = remember { Animatable(0f) }
     val hidden = state.countsAsHidden
-    val boosted = state.isHeld
+    val boosted = state.isGlowBoosted
 
     var fadeWidth by remember { mutableFloatStateOf(1f) }
     LaunchedEffect(hidden) {

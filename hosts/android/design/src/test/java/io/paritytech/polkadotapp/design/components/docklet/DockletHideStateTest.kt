@@ -109,34 +109,6 @@ class DockletHideStateTest {
     }
 
     @Test
-    fun `the peek turns the hidden dock out and back`() = runTest {
-        val state = hiddenState()
-
-        state.peek()
-        advanceTimeBy(700L + 200L)
-        runCurrent()
-        val middle = state.pose().angleDegrees
-        advanceUntilIdle()
-
-        assertTrue("angle $middle", middle < 90f - 5f)
-        assertEquals(90f, state.pose().angleDegrees, EPS)
-    }
-
-    @Test
-    fun `a touch on the dock cancels a pending peek`() = runTest {
-        val state = hiddenState()
-
-        state.peek()
-        advanceTimeBy(300L)
-        state.startRestore(DockletPoint(395f, 500f), time = 0.milliseconds)
-        state.cancelDrag()
-        advanceTimeBy(700L + 200L)
-        runCurrent()
-
-        assertEquals(90f, state.pose().angleDegrees, EPS)
-    }
-
-    @Test
     fun `the quiet hide lands without a haptic and fades the contents`() = runTest {
         val state = hideState()
 
@@ -149,6 +121,38 @@ class DockletHideStateTest {
         assertTrue(midFade > 0f)
         assertEquals(listOf(DockletLanding.HiddenQuietly), landings)
         assertEquals(emptyList<DockletMoment>(), moments)
+    }
+
+    @Test
+    fun `the introduction glides the dock away without a haptic and pulses the glow once it lands`() = runTest {
+        val state = hideState()
+
+        state.introduce()
+        advanceTimeBy(FrameMillis * 20)
+        runCurrent()
+        val boostedWhileGliding = state.isGlowBoosted
+        advanceTimeBy(GlideMillis)
+        runCurrent()
+        val boostedOnLanding = state.isGlowBoosted
+        advanceTimeBy(PulseMillis)
+        runCurrent()
+
+        assertFalse(boostedWhileGliding)
+        assertTrue(boostedOnLanding)
+        assertFalse(state.isGlowBoosted)
+        assertEquals(listOf(DockletLanding.HiddenQuietly), landings)
+        assertEquals(emptyList<DockletMoment>(), moments)
+    }
+
+    @Test
+    fun `a quiet hide lands without the introduction's pulse`() = runTest {
+        val state = hideState()
+
+        state.quietHide()
+        advanceUntilIdle()
+
+        assertTrue(state.countsAsHidden)
+        assertFalse(state.isGlowBoosted)
     }
 
     @Test
@@ -394,17 +398,6 @@ class DockletHideStateTest {
     }
 
     @Test
-    fun `the glow follows the peek out and back`() = runTest {
-        val state = hiddenState()
-
-        state.peek()
-        advanceTimeBy(700L + 200L)
-        runCurrent()
-
-        assertTrue(state.glowAlpha < 1f)
-    }
-
-    @Test
     fun `a hide caught mid-flight and released past half still lands with the heavy haptic`() = runTest {
         val state = hideState()
         swipe(state, fromX = 50f, toX = 250f)
@@ -475,19 +468,12 @@ class DockletHideStateTest {
     }
 
     @Test
-    fun `the dock is off screen only while hidden at rest and not peeking`() = runTest {
+    fun `the dock is off screen only while hidden at rest`() = runTest {
         val state = hideState()
         assertFalse(state.isOffScreen)
 
         swipe(state, fromX = 50f, toX = 250f)
         state.releaseHide()
-        assertFalse(state.isOffScreen)
-        advanceUntilIdle()
-        assertTrue(state.isOffScreen)
-
-        state.peek()
-        advanceTimeBy(700L + 200L)
-        runCurrent()
         assertFalse(state.isOffScreen)
         advanceUntilIdle()
         assertTrue(state.isOffScreen)
@@ -586,5 +572,7 @@ class DockletHideStateTest {
         const val EPS = 1e-2f
         const val FrameMillis = 16L
         const val HalfFadeMillis = 110L
+        const val GlideMillis = 900L
+        const val PulseMillis = 1_400L
     }
 }

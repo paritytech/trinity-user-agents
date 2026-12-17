@@ -121,7 +121,6 @@ fun RootNavBarOverlay(
     onTabSelected: (BottomTab) -> Unit,
     onScannerTooltipDismiss: () -> Unit,
     onDockletHidden: (DockletTip) -> Unit,
-    takeSessionPeek: () -> Boolean,
     onDockletTipDismiss: () -> Unit,
     onAppClick: (Long) -> Unit,
     onAppClose: (Long) -> Unit,
@@ -185,7 +184,6 @@ fun RootNavBarOverlay(
                 DockletLanding.HiddenBySwipe, DockletLanding.HiddenQuietly -> {
                     pull.collapsePanels()
                     onDockletHidden(if (landing == DockletLanding.HiddenQuietly) DockletTip.AutoHidden else DockletTip.Tucked)
-                    if (barShown && takeSessionPeek()) peek()
                 }
                 DockletLanding.Shown -> {
                     onDockletTipDismiss()
@@ -344,6 +342,7 @@ fun RootNavBarOverlay(
                 DockletAutoHideEffect(
                     hideState = hideState,
                     enabled = dockletAutoHideEnabled,
+                    settingsOpen = currentTab == BottomTab.SETTINGS,
                     searchOpen = pull.scanExpanded,
                     keyboardUp = keyboardUp,
                     tipShown = (hideState.countsAsHidden && dockletTip != null) || tooltipVisible,

@@ -1,6 +1,7 @@
 package io.paritytech.polkadotapp.design.components.docklet
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.tween
@@ -37,7 +38,6 @@ class DockletHideState internal constructor(
 ) {
     private val progress = Animatable(0f, DockletSpring.Threshold)
     private val residual = Animatable(0f)
-    private val peek = Animatable(0f)
     private val barAlpha = Animatable(1f)
 
     val drawbridge: DockletDrawbridge get() = currentDrawbridge()
@@ -57,7 +57,9 @@ class DockletHideState internal constructor(
     private var zeroX = 0f
     private var pastHalf = false
     private var settleJob: Job? = null
-    private var peekJob: Job? = null
+    private var pulseJob: Job? = null
+    private var pulsesOnLanding = false
+    private var glowPulsing by mutableStateOf(false)
 
     val countsAsHidden: Boolean get() = targetHidden
 
@@ -67,7 +69,9 @@ class DockletHideState internal constructor(
 
     val isHeld: Boolean get() = hold != null || aim != null
 
-    val isOffScreen: Boolean get() = targetHidden && !isMoving && peek.value == 0f
+    val isGlowBoosted: Boolean get() = isHeld || glowPulsing
+
+    val isOffScreen: Boolean get() = targetHidden && !isMoving
 
     val alpha: Float get() = barAlpha.value
 
@@ -80,7 +84,7 @@ class DockletHideState internal constructor(
     fun pose(): DockletPose {
         hold?.let { return it.pose() }
         aim?.let { return it.pose() }
-        return drawbridge.plainPose(screenProgress()).plus(residualPose, residual.value)
+        return drawbridge.plainPose(progress.value).plus(residualPose, residual.value)
     }
 
     fun startHide(touch: DockletPoint, time: Duration) {
@@ -166,6 +170,14 @@ class DockletHideState internal constructor(
         hideAfterTwoFrames(from = 0f, spec = DockletSpring.Quiet)
     }
 
+    fun introduce() {
+        if (!isShownAtRest) return
+        quiet = true
+        landingPending = true
+        pulsesOnLanding = true
+        hideAfterTwoFrames(from = 0f, spec = tween(DockletMotion.GlideDuration.inWholeMilliseconds.toInt(), easing = DockletMotion.GlideEasing))
+    }
+
     fun tuck() = snapTo(hidden = true)
 
     fun slideTuck() {
@@ -176,7 +188,7 @@ class DockletHideState internal constructor(
         hideAfterTwoFrames(from = start, spec = DockletSpring.Move) { quiet = false }
     }
 
-    private fun hideAfterTwoFrames(from: Float, spec: SpringSpec<Float>, onHidden: () -> Unit = {}) {
+    private fun hideAfterTwoFrames(from: Float, spec: AnimationSpec<Float>, onHidden: () -> Unit = {}) {
         targetHidden = true
         settling = true
         settleJob = scope.launch {
@@ -196,7 +208,6 @@ class DockletHideState internal constructor(
         quiet = false
         targetHidden = hidden
         settleJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            peek.snapTo(0f)
             progress.snapTo(if (hidden) 1f else 0f)
             barAlpha.snapTo(1f)
         }
@@ -209,15 +220,6 @@ class DockletHideState internal constructor(
         settle(from = start, to = 0f, velocity = 0f, spec = DockletSpring.Move)
     }
 
-    fun peek() {
-        peekJob?.cancel()
-        peekJob = scope.launch {
-            delay(PeekDelay)
-            peek.animateTo(1f, tween(PeekMillis, easing = LinearEasing))
-            peek.snapTo(0f)
-        }
-    }
-
     private fun settle(from: Float, to: Float, velocity: Float, spec: SpringSpec<Float>) {
         val toHidden = to == 1f
         if (toHidden != targetHidden) landingPending = true
@@ -227,8 +229,7 @@ class DockletHideState internal constructor(
         settleJob = scope.launch { runSettle(from, to, velocity, spec) }
     }
 
-    private suspend fun runSettle(from: Float, to: Float, velocity: Float, spec: SpringSpec<Float>) {
-        peek.snapTo(0f)
+    private suspend fun runSettle(from: Float, to: Float, velocity: Float, spec: AnimationSpec<Float>) {
         if (motionMode() == DockletMotionMode.CrossFade) {
             fadeTo(to)
         } else {
@@ -263,7 +264,10 @@ class DockletHideState internal constructor(
 
     private fun land(to: Float) {
         when {
-            to == 1f && quiet -> onLanded(DockletLanding.HiddenQuietly)
+            to == 1f && quiet -> {
+                if (pulsesOnLanding) pulseGlow()
+                onLanded(DockletLanding.HiddenQuietly)
+            }
             to == 1f -> {
                 haptics.perform(DockletMoment.Hidden)
                 onLanded(DockletLanding.HiddenBySwipe)
@@ -276,9 +280,22 @@ class DockletHideState internal constructor(
         }
     }
 
+    private fun pulseGlow() {
+        pulsesOnLanding = false
+        pulseJob = scope.launch {
+            glowPulsing = true
+            try {
+                delay(GlowPulse)
+            } finally {
+                glowPulsing = false
+            }
+        }
+    }
+
     private fun stopMotion(): Float {
-        peekJob?.cancel()
-        val current = screenProgress().coerceIn(0f, 1f)
+        pulseJob?.cancel()
+        pulsesOnLanding = false
+        val current = progress.value.coerceIn(0f, 1f)
         settleJob?.cancel()
         settleJob = null
         settling = false
@@ -286,15 +303,12 @@ class DockletHideState internal constructor(
         return current
     }
 
-    private fun currentProgress(): Float = if (isHeld) dragProgress else screenProgress()
-
-    private fun screenProgress(): Float = progress.value - DockletDrawbridge.peekDip(peek.value)
+    private fun currentProgress(): Float = if (isHeld) dragProgress else progress.value
 
     private companion object {
         const val HalfWay = 0.5f
-        const val PeekMillis = 400
         const val ReducedFadeMillis = 220
-        val PeekDelay = 700.milliseconds
+        val GlowPulse = 1_400.milliseconds
     }
 }
 
