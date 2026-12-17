@@ -43,7 +43,7 @@ final class SPAFlowStateProvider: SPAFlowStateProviding {
             configProvider: { config }
         )
 
-        let hostProvider = ProductHostFactory(tld: TrUAPIBundledStack.tld)
+        let hostProvider = ProductHostFactory(stack: TrUAPIBundledStack.stack)
 
         let carFetcher = CarFetcher(gatewayBaseUrl: config.ipfsGatewayBaseUrl)
         let contentStorage = DotNsContentStorage()
@@ -115,7 +115,7 @@ private extension SPAFlowStateProvider {
             cache: ProductContentCache(
                 store: ProductManifestFileStore(),
                 storage: storage,
-                tld: TrUAPIBundledStack.tld,
+                stack: TrUAPIBundledStack.stack,
                 resolverFactory: resolverFactory,
                 logger: Logger.shared
             ),

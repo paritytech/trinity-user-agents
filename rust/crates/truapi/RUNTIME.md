@@ -324,7 +324,8 @@ hands back what the server answered as a `StackFetchAnswer`, and
 `StackFetchAnswer::into_response` decides what that answer serves, so every
 native host gets the same status, size and redirect rules from the core. A
 browser host passes the `fetchStackDescriptor` and `stackChanged` raw
-callbacks, and the core keeps the descriptor in core storage under
+callbacks. Its `fetchStackDescriptor` answers with the same fields and gets
+the same rules. The core keeps that host's descriptor in core storage under
 `CoreStorageKey::StackRecord`.
 Without the callbacks the core stays on the descriptor it started from.
 

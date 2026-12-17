@@ -94,7 +94,7 @@ private func makeInteractor(
     let interactor = WalletMainInteractor(
         pocket: ProductPocketService(collection: collection),
         stack: stack,
-        hostProvider: ProductHostFactory(tld: "paseo"),
+        hostProvider: ProductHostFactory(stack: try! TestStacks.paseoNextV2()),
         remoteConfig: remoteConfig
     )
     interactor.presenter = presenter
