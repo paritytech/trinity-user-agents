@@ -58,7 +58,7 @@ final class TabBarFoldController {
     private var displayLink: CADisplayLink?
     private var foldAnimator: UIViewPropertyAnimator?
     private var foldOffsetWidth: CGFloat?
-    private var isFoldInterpolating = false
+    private var outsidePose = OutsidePose.settled
     private let heavyImpact = UIImpactFeedbackGenerator(style: .heavy)
     private let mediumImpact = UIImpactFeedbackGenerator(style: .medium)
     private let selectionFeedback = UISelectionFeedbackGenerator()
@@ -97,7 +97,7 @@ final class TabBarFoldController {
     /// width is unchanged and nothing needed doing.
     @discardableResult
     func reapplyForWidthChange() -> Bool {
-        guard chromeBounds().width != foldOffsetWidth else { return false }
+        guard !isNavigationCarrying, chromeBounds().width != foldOffsetWidth else { return false }
         foldOffsetWidth = chromeBounds().width
         applyVisibility(state, from: state, animated: false, isUserDriven: false)
         rescheduleAutoHide()
@@ -126,15 +126,31 @@ final class TabBarFoldController {
         if state == .tucked, foldSurface.layer.isPlayingDockletSettleCopy {
             return
         }
-        isFoldInterpolating = true
+        outsidePose = .interpolated
         isTucked = state == .tucked
-        stopSettling()
-        cancelFoldAnimator()
-        cancelPeek()
+        stopMotion()
         motion.snap(to: state == .tucked ? .tucked : .shown)
         syncContentFade()
         writeTransform(pose(for: state))
         rescheduleAutoHide()
+    }
+
+    /// Shifts the docklet pose by `offset` along the screen's x axis, so a navigation transition can carry the bar
+    /// with the screen that shows it. An offset of 0 writes the plain pose.
+    func setNavigationOffset(_ offset: CGFloat) {
+        stopMotion()
+        writeTransform(dockletTransform().concatenating(CGAffineTransform(translationX: offset, y: 0)))
+    }
+
+    /// Holds every other pose writer while a navigation transition carries the Docklet. The user's choices, the
+    /// keyboard and the auto-hide are still recorded; the apply that follows `endNavigationCarry` acts on them.
+    func beginNavigationCarry() {
+        outsidePose = .carried
+    }
+
+    /// Ends the carry. The next apply runs even when the state is unchanged, so it replaces the carried pose.
+    func endNavigationCarry() {
+        outsidePose = .interpolated
     }
 
     /// Records the user's choice for the current screen and moves the bar to it. Tapping a tucked bar restores it.
@@ -158,6 +174,7 @@ final class TabBarFoldController {
     }
 
     func foldPanChanged(location: CGPoint, translation: CGVector) {
+        guard !isNavigationCarrying else { return }
         if let haptic = motion.move(location: location, translation: translation, time: CACurrentMediaTime()) {
             playHaptic(haptic)
         }
@@ -169,6 +186,7 @@ final class TabBarFoldController {
     func foldPanEnded() {
         isDragging = false
         motion.end(time: CACurrentMediaTime(), geometry: geometry, reduceMotion: isReduceMotionEnabled)
+        guard !isNavigationCarrying else { return }
         syncContentFade()
         if motion.isSettling {
             startSettling()
@@ -182,12 +200,12 @@ final class TabBarFoldController {
 
     /// Whether a pan with `translation` may fold the Docklet. A bar still settling takes a wider cone.
     func acceptsPan(translation: CGVector) -> Bool {
-        !isAlwaysShown && motion.acceptsPan(translation: translation)
+        !isAlwaysShown && !isNavigationCarrying && motion.acceptsPan(translation: translation)
     }
 
     /// Whether a drag from the Grab zone may bring the Docklet back.
     var acceptsGrabPan: Bool {
-        !isAlwaysShown
+        !isAlwaysShown && !isNavigationCarrying
     }
 
     /// The screen edge the Docklet rests past when tucked.
@@ -201,7 +219,7 @@ final class TabBarFoldController {
 
     /// Ends a running settle at its rest when Reduce Motion turns on, so the rest of it does not swing.
     func reduceMotionChanged() {
-        guard isReduceMotionEnabled, motion.isSettling else {
+        guard isReduceMotionEnabled, motion.isSettling, !isNavigationCarrying else {
             return
         }
         stopSettling()
@@ -274,7 +292,7 @@ final class TabBarFoldController {
             tuckQuietly(announcing: nil)
         } else if !isUp, isAlwaysShown {
             releaseKeyboardTuck()
-        } else if state == .tucked, !isDragging, !motion.isSettling {
+        } else if state == .tucked, !isDragging, !motion.isSettling, !isNavigationCarrying {
             writeTransform(dockletTransform())
         }
     }
@@ -294,6 +312,10 @@ private extension TabBarFoldController {
         )
     }
 
+    var isRestingTucked: Bool {
+        state == .tucked && !isDragging && !motion.isSettling
+    }
+
     var geometry: DockletGeometry {
         let bounds = chromeBounds()
         let rowWidth = DSTabBarStyle.rowWidth(inAvailableWidth: bounds.width)
@@ -308,10 +330,10 @@ private extension TabBarFoldController {
     }
 
     func apply(state newState: TabBarVisibilityState, isUserDriven: Bool = false) {
-        guard newState != state || isFoldInterpolating else {
+        guard !isNavigationCarrying, newState != state || outsidePose == .interpolated else {
             return
         }
-        isFoldInterpolating = false
+        outsidePose = .settled
 
         let previous = state
         commit(newState)
@@ -393,6 +415,13 @@ private extension TabBarFoldController {
         pulsesGlowOnLanding = false
         isDragging = true
         rescheduleAutoHide()
+    }
+
+    /// Stops every source that writes the pose, so a pose written next is not overwritten.
+    func stopMotion() {
+        stopSettling()
+        cancelFoldAnimator()
+        cancelPeek()
     }
 
     func cancelFoldAnimator() {
@@ -491,9 +520,11 @@ private extension TabBarFoldController {
     }
 
     /// The only writer of the chrome's transform. The Edge glow and Grab zone follow the same progress. While the
-    /// keyboard is up, neither is shown.
+    /// keyboard is up, neither is shown. A tucked bar at rest takes no touches, so a tap on its end, which shows
+    /// during the peek, reaches the content under it.
     func writeTransform(_ transform: CGAffineTransform) {
         foldSurface.transform = transform
+        foldSurface.isUserInteractionEnabled = !isRestingTucked
         outputs.glow(motion.edgeGlowRect(geometry: geometry), isKeyboardUp ? .fadeOut : glowOpacity)
         let showsGrabZone = motion.destination == .tucked && !isKeyboardUp
         outputs.grabZone(showsGrabZone ? motion.grabZoneRect(geometry: geometry) : .zero)
@@ -545,6 +576,9 @@ private extension TabBarFoldController {
     /// A tuck with no kind is not announced, so it shows no tip and arms no peek. The auto-hide introduction glides
     /// on the display link instead, so the Edge glow follows the bar to the edge.
     func tuckQuietly(announcing kind: DockletTuckKind?, introducing: Bool = false) {
+        guard !isNavigationCarrying else {
+            return
+        }
         userOverride = .tucked
         pendingTuckKind = kind
         pulsesGlowOnLanding = introducing
@@ -597,6 +631,9 @@ private extension TabBarFoldController {
 
     func startPeek() {
         peekTask = nil
+        guard !isNavigationCarrying else {
+            return
+        }
         peek.start(at: CACurrentMediaTime())
         startSettling()
     }
@@ -634,5 +671,20 @@ private extension TabBarFoldController {
         let now = CACurrentMediaTime()
         autoHide.setBlocked(.motionRunning, isDragging || motion.isSettling, at: now)
         autoHide.setBlocked(.notShown, state != .shown, at: now)
+    }
+}
+
+private extension TabBarFoldController {
+    /// A pose written outside `apply(state:)`.
+    enum OutsidePose {
+        case settled
+        /// A navigation transition moved the bar, so the next apply replaces its pose even when the state is unchanged.
+        case interpolated
+        /// A navigation transition carries the Docklet, so only the carry writes its pose.
+        case carried
+    }
+
+    var isNavigationCarrying: Bool {
+        outsidePose == .carried
     }
 }

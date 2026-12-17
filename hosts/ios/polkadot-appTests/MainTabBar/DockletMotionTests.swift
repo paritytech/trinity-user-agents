@@ -13,6 +13,10 @@ struct DockletMotionTests {
         DockletDrawbridge(geometry: geometry)
     }
 
+    private var dockCentre: CGPoint {
+        CGPoint(x: geometry.dockFrame.midX, y: geometry.dockFrame.midY)
+    }
+
     /// Drags from `touchX` by `translationX`, then releases with no velocity at time zero.
     private func release(from touchX: CGFloat, translationX: CGFloat, reduceMotion: Bool = false) -> DockletMotion {
         var motion = DockletMotion()
@@ -33,6 +37,16 @@ struct DockletMotionTests {
         _ = motion.move(location: CGPoint(x: 110, y: 816), translation: CGVector(dx: 70, dy: 0), time: 0.05)
         _ = motion.move(location: CGPoint(x: 180, y: 816), translation: CGVector(dx: 140, dy: 0), time: 0.1)
         return motion
+    }
+
+    /// Grabs at `touch` at `time`, then drags straight up by `distance` a tenth of a second later.
+    private func lift(_ motion: inout DockletMotion, from touch: CGPoint, by distance: CGFloat, time: Double) {
+        motion.begin(touch: touch, time: time, geometry: geometry)
+        _ = motion.move(
+            location: CGPoint(x: touch.x, y: touch.y - distance),
+            translation: CGVector(dx: 0, dy: -distance),
+            time: time + 0.1
+        )
     }
 
     private func isNear(_ transform: CGAffineTransform, _ expected: CGAffineTransform) -> Bool {
@@ -189,6 +203,62 @@ struct DockletMotionTests {
         #expect(rising == .selection)
         #expect(staying == nil)
         #expect(falling == .selection)
+    }
+
+    @Test("A held Docklet lifted far rises less than the lift limit")
+    func liftedHoldRisesLessThanLimit() {
+        var motion = DockletMotion()
+        lift(&motion, from: dockCentre, by: 330, time: 0)
+        let position = dockCentre.applying(motion.transform(geometry: geometry, anchor: .zero))
+        let rise = dockCentre.y - position.y
+        #expect(rise > 20)
+        #expect(rise < 24)
+        #expect(motion.progress == 0)
+    }
+
+    @Test("A lift followed by release settles to shown")
+    func liftedReleaseSettlesShown() {
+        var motion = DockletMotion()
+        lift(&motion, from: dockCentre, by: 330, time: 0)
+        motion.end(time: 0.1, geometry: geometry)
+        #expect(motion.destination == .shown)
+        _ = motion.tick(now: 1.4)
+        #expect(!motion.isSettling)
+        #expect(motion.progress == 0)
+    }
+
+    @Test("A Docklet caught while it settles keeps the lift limit")
+    func caughtSettleKeepsLiftLimit() {
+        var motion = release(from: 40, translationX: 200)
+        _ = motion.tick(now: 0.05)
+        #expect(motion.isSettling)
+        let catchPoint = dockCentre.applying(motion.transform(geometry: geometry, anchor: .zero))
+        lift(&motion, from: catchPoint, by: 330, time: 0.05)
+        let position = dockCentre.applying(motion.transform(geometry: geometry, anchor: .zero))
+        let rise = catchPoint.y - position.y
+        #expect(rise > 20)
+        #expect(rise < 24)
+    }
+
+    @Test("A swipe toward the edge follows the finger without resistance")
+    func swipeFollowsFingerUnresisted() {
+        var motion = DockletMotion()
+        motion.begin(touch: dockCentre, time: 0, geometry: geometry)
+        _ = motion.move(
+            location: CGPoint(x: dockCentre.x + 60, y: dockCentre.y),
+            translation: CGVector(dx: 60, dy: 0),
+            time: 0.05
+        )
+        let progressAfterSwipe = motion.progress
+        _ = motion.move(
+            location: CGPoint(x: dockCentre.x + 60, y: dockCentre.y + 4),
+            translation: CGVector(dx: 60, dy: 4),
+            time: 0.1
+        )
+        let position = dockCentre.applying(motion.transform(geometry: geometry, anchor: .zero))
+        #expect(position.x >= dockCentre.x + 60)
+        #expect(position.y >= dockCentre.y - 0.5)
+        #expect(motion.progress == progressAfterSwipe)
     }
 
     /// A tucked bar grabbed at `touch`, with no movement yet.

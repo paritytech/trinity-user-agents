@@ -44,7 +44,9 @@ pub mod api;
 mod dotns_name;
 pub mod markers;
 mod privileged_product;
-pub use privileged_product::PrivilegedProduct;
+pub use privileged_product::{
+	PinnedCard, PlacedChat, PrivilegedProduct, PrivilegedProductEntry, PrivilegedProductUsage,
+};
 mod product_id;
 pub use product_id::{ExecutableKind, PRODUCT_ID_MAX_BYTES, ProductId, ProductIdError};
 pub mod v01;
@@ -97,14 +99,14 @@ pub mod latest {
 		NftPurseChequeId, NftPurseChequeRecipient, NftPurseChequeRecord, NftPurseClearedItem,
 		NftPurseClearingReference, NftPurseId, NftPurseIdempotencyKey, NftPurseInfoPage,
 		NftPurseItemKey, NftPurseOwner, NftPursePaymentTransmissionChannel, NftPursePurse,
-		NftPurseReceiveKey, NftPurseStatus, OperationStartedResult, Parameter, PaymentTopUpSource,
-		PocketCard, PocketCardSide, ProductAccount, ProductAccountId, ProductProofContext,
-		RawPayload, RegisteredRingVrfKey, RemotePermission, RendererNode, ResourceAllocationError,
-		RetryRules, RetryableFailures, RingLocation, RingLocationJunction, RingVrfKeyDisclosure,
-		RowProps, RuntimeApi, RuntimeSpec, RuntimeType, ScanOutcome, Shape, SignedStatement, Size,
-		Statement, StatementProof, StatementTopic, StorageQueryItem, StorageQueryType,
-		StorageResultItem, TextFieldProps, TextProps, ThemeName, ThemeVariant, TransactionOrigin,
-		TxPayloadExtension, TypographyStyle, VerticalAlignment, VrfSignature, X25519PublicKey,
+		NftPurseReceiveKey, OperationStartedResult, Parameter, PaymentTopUpSource, PocketCard,
+		PocketCardSide, ProductAccount, ProductAccountId, ProductProofContext, RawPayload,
+		RegisteredRingVrfKey, RemotePermission, RendererNode, ResourceAllocationError, RetryRules,
+		RetryableFailures, RingLocation, RingLocationJunction, RingVrfKeyDisclosure, RowProps,
+		RuntimeApi, RuntimeSpec, RuntimeType, ScanOutcome, Shape, SignedStatement, Size, Statement,
+		StatementProof, StatementTopic, StorageQueryItem, StorageQueryType, StorageResultItem,
+		TextFieldProps, TextProps, ThemeName, ThemeVariant, TransactionOrigin, TxPayloadExtension,
+		TypographyStyle, VerticalAlignment, VrfSignature, X25519PublicKey,
 	};
 
 	pub use crate::v02::{
@@ -116,6 +118,8 @@ pub mod latest {
 		ChatRoomFooter, ChatRoomMetadata, ChatRoomPreview, ChatRoomRegistrationStatus,
 		ChatUserAction, GameReminderPermission, RenderContext,
 	};
+
+	pub use crate::v03::{NftPurseFailedItem, NftPurseFailureReason, NftPurseStatus};
 
 	pub use crate::versioned::{
 		account::latest::*, chain::latest::*, chat::latest::*, coin_payment::latest::*,

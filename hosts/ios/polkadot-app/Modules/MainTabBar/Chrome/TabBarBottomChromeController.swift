@@ -13,6 +13,16 @@ final class TabBarBottomChromeController: UIViewController {
     let edgeGlowView = TabBarEdgeGlowView(frame: .zero)
     let centerButtonAnchorGuide = UILayoutGuide()
     let dockletTouchObserver = DockletTouchObserver(target: nil, action: nil)
+    let grabPanRecognizer = UIPanGestureRecognizer()
+    /// The tucked bar's Grab zone in the chrome view's coordinates, or `.zero` when there is none.
+    private(set) var grabZone: CGRect = .zero {
+        didSet { syncTipGrabZone() }
+    }
+
+    private var isTipShown = false {
+        didSet { syncTipGrabZone() }
+    }
+
     let barModel = TabBarBarViewModel()
     lazy var barHost = UIHostingController(rootView: TabBarBarView(model: barModel))
     lazy var dimHost = UIHostingController(rootView: TabBarDimView(model: barModel))
@@ -52,7 +62,7 @@ final class TabBarBottomChromeController: UIViewController {
                 }
             },
             grabZone: { [weak self] zone in
-                (self?.viewIfLoaded as? TabBarChromePassthroughView)?.foldGrabZone = zone
+                self?.grabZone = zone
             },
             closePanel: { [weak self] in
                 self?.barModel.setCenterPanelOpen(false)
@@ -94,7 +104,10 @@ final class TabBarBottomChromeController: UIViewController {
         docklet: .init(
             edgeGlowAnchor: edgeGlowView,
             edgeGlowArrowDirection: foldController.edge.popoverArrowDirection,
-            onTipShown: { [weak self] isShown in self?.foldController.setAutoHideBlocked(.tipShown, isShown) }
+            onTipShown: { [weak self] isShown in
+                self?.isTipShown = isShown
+                self?.foldController.setAutoHideBlocked(.tipShown, isShown)
+            }
         )
     )
 
@@ -148,9 +161,9 @@ final class TabBarBottomChromeController: UIViewController {
     /// Builds the centre control's content. Called when the control first shows it, not when the panel commits.
     var makeCenterContent: (() -> UIViewController?)?
 
-    /// Declares the centre content's height. The control sizes itself from this
+    /// Declares the centre content's height for the open centre panel's width. The control sizes itself from this
     /// before any content exists, so it cannot be measured from the content.
-    var contentHeightForCenterPanel: (() -> TabBarCenterContentHeight)?
+    var contentHeightForCenterPanel: ((CGFloat) -> TabBarCenterContentHeight)?
 
     /// The published clearance depends on the chrome's own safe area, so the host has to
     /// recompute when that changes.
@@ -214,6 +227,7 @@ final class TabBarBottomChromeController: UIViewController {
         super.viewDidLayoutSubviews()
 
         attachTouchObserver()
+        attachGrabRecognizer()
 
         // Order matters: the centre content height is clamped to the available height the first call writes.
         refreshAvailablePanelHeight()
@@ -278,14 +292,6 @@ final class TabBarBottomChromeController: UIViewController {
         panelController.setPanel(kind)
     }
 
-    /// Opens `kind`, first restoring a tucked Docklet so the panel opens on a shown bar.
-    func openPanelShowingDocklet(_ kind: TabBarPanelKind) {
-        if foldController.isTucked {
-            foldController.setUserOverride(.shown)
-        }
-        setPanel(kind)
-    }
-
     /// Fades the bar row out or back in. An open centre panel stays. `playsFeedback` false skips the medium impact.
     func setBarHidden(_ hidden: Bool, playsFeedback: Bool = true) {
         barModel.playsBarHiddenFeedback = playsFeedback
@@ -329,17 +335,31 @@ final class TabBarBottomChromeController: UIViewController {
         foldController.refresh()
         tipController.setBarShown(foldController.state == .shown)
     }
+}
 
-    /// Resolves the visibility state a context would settle on, without committing it, used to
-    /// drive the offset alongside a navigation transition.
-    func resolvedState(for context: TabBarChromeContext) -> TabBarVisibilityState {
-        foldController.resolvedState(for: context)
+// MARK: - Navigation carry
+
+extension TabBarBottomChromeController {
+    func beginNavigationCarry() {
+        foldController.beginNavigationCarry()
     }
 
-    /// Moves the chrome toward `state` in sync with a navigation transition. Unlike `apply(state:)`
-    /// it runs no animator of its own, so the caller's transition coordinator owns the timing.
-    func setInteractiveTarget(_ state: TabBarVisibilityState) {
-        foldController.setInteractiveTarget(state)
+    func endNavigationCarry() {
+        view.mask = nil
+        foldController.endNavigationCarry()
+    }
+
+    func setNavigationOffset(_ offset: CGFloat) {
+        foldController.setNavigationOffset(offset)
+    }
+
+    /// Shows only the chrome left of `visibleWidth`, so a screen sliding in from the right covers the Docklet.
+    /// The mask sits on the untransformed full-screen view, so it ignores the Docklet's pose.
+    func setNavigationMask(visibleWidth: CGFloat) {
+        let mask = view.mask ?? UIView()
+        mask.backgroundColor = .black
+        mask.frame = CGRect(x: 0, y: 0, width: visibleWidth, height: view.bounds.height)
+        view.mask = mask
     }
 }
 
@@ -470,13 +490,19 @@ private extension TabBarBottomChromeController {
         }
         let rise = max(0, barModel.availablePanelHeight - Self.centerPanelTopGap)
         let cap = DSTabBarStyle.centerContentHeight(fittingRise: rise)
+        let rowWidth = DSTabBarStyle.rowWidth(inAvailableWidth: view.bounds.width)
+        let panelWidth = DSTabBarStyle.centerPanelWidth(inRowOfWidth: rowWidth)
         let contentHeight: CGFloat =
-            switch contentHeightForCenterPanel() {
+            switch contentHeightForCenterPanel(panelWidth) {
             case let .fits(declared):
                 min(declared, cap)
             case .fill:
                 cap
             }
         return contentHeight != barModel.centerContentHeight ? contentHeight : nil
+    }
+
+    func syncTipGrabZone() {
+        (viewIfLoaded as? TabBarChromePassthroughView)?.tipGrabZone = isTipShown ? grabZone : .zero
     }
 }
