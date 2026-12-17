@@ -276,7 +276,7 @@ A pushed screen without the flag derives no state, so the Docklet stays Shown on
 
 **Animation.** A release starts a spring (`DockletSpring`) with the release velocity, driven by a `CADisplayLink`. `TabBarFoldController` is the only writer of the chrome surface transform.
 
-**Auto-hide.** Off until the user turns on Auto-hide docklet in Settings, stored inverted as `tabBarAlwaysShownEnabled` (`TabBarAlwaysShownStore`), which defaults to always shown. While always shown, the bar also takes no drag. With auto-hide on, a shown bar tucks itself without a drag, in two cases:
+**Auto-hide.** Off until the user turns on Auto-hide docklet in Settings. With auto-hide on, a shown bar tucks itself without a drag, in two cases:
 
 - Any touch that begins outside the Docklet tucks it at once: a tap, the start of a scroll or swipe, or a long press. The touch still reaches the screen beneath it.
 - Otherwise it tucks 3 s after the last touch or hardware key press.
