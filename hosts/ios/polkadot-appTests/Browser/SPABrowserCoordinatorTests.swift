@@ -8,7 +8,7 @@ import UIKitExt
 
 @MainActor
 struct SPABrowserCoordinatorTests {
-    private let host = ProductHost.parse("browse.dot", tld: "dot")!
+    private let host = ProductHost.parse("browse.dot", stack: try! TestStacks.polkadot())!
 
     private func makeSUT(existing: SPATab?) -> (SPABrowserCoordinator, StubSPATabManager, StubSPAView) {
         let tabManager = StubSPATabManager(tabs: existing.map { [$0] } ?? [])

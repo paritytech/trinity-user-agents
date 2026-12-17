@@ -128,6 +128,32 @@ fn a_host_reads_only_its_own_and_the_reserved_tld_as_dotns() {
 	}
 }
 
+/// A link names the product a host opens by the id its stack serves it under,
+/// as navigation does, so a `dot` share link on a fork opens the fork's
+/// product and a name under another network's TLD is no product link.
+#[test]
+fn a_product_link_names_the_product_the_stack_serves() {
+	for (input, stack_tld, served_as) in [
+		("https://game.fork.li/play?x=1", "fork", Some("game.fork")),
+		("https://game.dot.li/play?x=1", "fork", Some("game.fork")),
+		("game.dot/play?x=1", "paseo", Some("game.paseo")),
+		("https://game.dot.li/play?x=1", "dot", Some("game.dot")),
+		("https://game.paseo.li/play?x=1", "fork", None),
+		("https://game.paseo.li/play?x=1", "dot", None),
+	] {
+		let expected = served_as.map(|served| ProductLink {
+			identifier: ProductId::for_test(served),
+			path: "/play?x=1".to_string(),
+			canonical_url: format!("https://{served}/play?x=1"),
+		});
+		assert_eq!(
+			ProductLink::parse_served(input, &stack(stack_tld)),
+			expected,
+			"{input} on a {stack_tld} stack"
+		);
+	}
+}
+
 /// A Pocket deeplink always belongs to the host, so one for a product the
 /// stack does not serve is refused, not opened as a web link. The card is
 /// the served product's: a `dot` name on a fork names the fork's product.
