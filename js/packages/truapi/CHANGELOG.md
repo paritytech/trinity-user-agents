@@ -1,5 +1,41 @@
 # @parity/truapi
 
+## 0.35.0
+
+### Major Changes
+
+- 0d76980: A deposit that loses to the sender's revoke ends as `Incomplete`, with the emptied keys in `failed`, within
+  about 30 seconds of the revoke landing, before its one-hour limit. A cheque carries, with each item's secret, the
+  instance and revision its NFT had at the cheque key. Cheques are version 1, and a host refuses a cheque of another
+  version as corrupted, so a cheque made by a host on one side of this change cannot be deposited by a host on the
+  other.
+- d1828ce: At protocol v0.3, each failed item of an NFT purse operation's `Incomplete` status carries why it failed:
+  `MovedByOtherParty`, `TimedOut`, `Unfunded`, `MovesExhausted` or `Other`. A product reads `MovedByOtherParty` to learn
+  that the other side of a cheque took the item, without waiting for a timeout. `Incomplete.failed` holds
+  `{ key, reason }` items in the v0.3 types, so code that reads it as keys has to change. A v0.1 or v0.2 product still
+  receives the keys alone.
+- 320d14e: `statementStore.submit` version 2 answers with how far the statement got: `Stored` when a Statement Store
+  node accepted it, `Broadcast` when a host on the light client handed it to the network and no store confirmed holding
+  it. A store can still drop a broadcast statement, for instance when the signer's account is full, and the product is
+  not told. A version 1 caller still gets an empty success. A product built against this version needs a host that
+  serves version 2 of `statementStore.submit`. Hosts from 0.27 refuse it with `UnsupportedVersion`, which products see
+  as `Unsupported`, and earlier ones answer with `MalformedFrame`. A web host on the light client updates
+  `@parity/truapi-host` and `@parity/truapi-provider` together: with an older provider, a statement that was only
+  broadcast is reported as `Stored`.
+
+### Patch Changes
+
+- 855f4fc: truapi-host ships refreshed stack descriptors for previewnet (sequence 1797401126) and polkadot (sequence
+  1796737835).
+- 07bbc56: A `revokeCheque` that loses to the recipient's deposit ends as `Incomplete`, with the emptied keys in
+  `failed`, about one block after the deposit lands. It used to take 30 minutes. When the revoke's own move was already
+  submitted, the revoke ends once the deposit is finalized. A deposit whose move was already built and that a revoke
+  beat ends the same way, instead of after an hour. A reorg can drop a deposit seen in a best block. The revoke then
+  reports the key failed while its NFT is back at it, and revoking again moves it.
+- ec6d88d: `truapi-host register-name` proves People-ring membership in the context the `DotnsGateway` pallet verifies:
+  the personhood product's context at index 3, `blake2b256("product/peopl." ‖ network suffix ‖ "/" ‖ index_bytes(3))`,
+  with the suffix read from Asset Hub's `NetworkSuffix` storage.
+
 ## 0.34.0
 
 ### Major Changes

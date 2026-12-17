@@ -1,5 +1,55 @@
 # @parity/truapi-host
 
+## 0.35.0
+
+### Major Changes
+
+- d1828ce: At protocol v0.3, each failed item of an NFT purse operation's `Incomplete` status carries why it failed:
+  `MovedByOtherParty`, `TimedOut`, `Unfunded`, `MovesExhausted` or `Other`. A product reads `MovedByOtherParty` to learn
+  that the other side of a cheque took the item, without waiting for a timeout. `Incomplete.failed` holds
+  `{ key, reason }` items in the v0.3 types, so code that reads it as keys has to change. A v0.1 or v0.2 product still
+  receives the keys alone.
+- ff57cc9: The native exports `privileged_product_id`, `privileged_product_label`, `pinned_pocket_cards`,
+  `host_placed_chats` and `product_id_is_game` are removed, with the `HostPlacedChat`, `PinnedPocketCard` and
+  `PrivilegedProduct` binding types. A host reads its privileged products from `Stack.privileged_products()` and the
+  personhood product from `Stack.personhood_product_id()`.
+
+### Minor Changes
+
+- 320d14e: `statementStore.submit` version 2 answers with how far the statement got: `Stored` when a Statement Store
+  node accepted it, `Broadcast` when a host on the light client handed it to the network and no store confirmed holding
+  it. A store can still drop a broadcast statement, for instance when the signer's account is full, and the product is
+  not told. A version 1 caller still gets an empty success. A product built against this version needs a host that
+  serves version 2 of `statementStore.submit`. Hosts from 0.27 refuse it with `UnsupportedVersion`, which products see
+  as `Unsupported`, and earlier ones answer with `MalformedFrame`. A web host on the light client updates
+  `@parity/truapi-host` and `@parity/truapi-provider` together: with an older provider, a statement that was only
+  broadcast is reported as `Stored`.
+
+### Patch Changes
+
+- 320d14e: On the light client, `statement_submit` reads the signer's Statement Store allowance at the verified best
+  People-chain block before it broadcasts. A missing or depleted allowance answers `rejected` / `noAllowance` and data
+  larger than the allowance answers `rejected` / `dataTooLarge`, as a node does. An allowance that cannot be read within
+  15 seconds answers `unknown` / `allowanceUnavailable`, which the core treats as unsent and the SSO paths send again.
+  Nothing is broadcast in those cases. A statement that is broadcast answers `new` with `"retention":"unverified"`,
+  since no store confirmed holding it.
+- 9f10899: Native hosts read every privileged product of their stack from `Stack.privileged_products()`. Each entry
+  carries the product id and what a host uses the product for: the chat it places (`Chat`, with the room id and name),
+  the Pocket card it pins (`Pocket`, with the card id and title) and the Collectibles slot (`Collectibles`).
+  `Stack.personhood_product_id()` names the product a host derives the person keys and the identity account under, and
+  `product_id_is_game` tells whether a product id is the game product.
+
+  `privileged_product_id`, `privileged_product_label`, `pinned_pocket_cards` and `host_placed_chats` are deprecated.
+  They stay exported and return what they returned before, now read from the same list.
+
+- Updated dependencies [855f4fc]
+- Updated dependencies [0d76980]
+- Updated dependencies [d1828ce]
+- Updated dependencies [07bbc56]
+- Updated dependencies [ec6d88d]
+- Updated dependencies [320d14e]
+  - @parity/truapi@0.35.0
+
 ## 0.34.0
 
 ### Major Changes
