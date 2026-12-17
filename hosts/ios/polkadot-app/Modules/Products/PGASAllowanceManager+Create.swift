@@ -15,13 +15,9 @@ extension PGASAllowanceManager {
         userStorageFacade: StorageFacadeProtocol = UserDataStorageFacade.shared,
         substrateStorageFacade: StorageFacadeProtocol = SubstrateDataStorageFacade.shared,
         entropyManager: RootEntropyManaging = RootEntropyManager.shared,
-        tldProvider: DotNsTldProviding = DotNsTldProviderFacade.shared
+        tld: String = TrUAPIBundledStack.tld
     ) -> PGASAllowanceManager? {
         let operationQueue = OperationManagerFacade.sharedDefaultQueue
-
-        guard let tld = try? tldProvider.currentTldOrError() else {
-            return nil
-        }
 
         guard let keyResolver = try? BandersnatchKeyResolver(
             liteKeyManager: BandersnatchKeyManager.litePerson(for: tld, entropyManager: entropyManager),
@@ -37,7 +33,7 @@ extension PGASAllowanceManager {
             keyResolver: keyResolver,
             chainRegistry: chainRegistry,
             storageRequestFactory: storageRequestFactory,
-            networkSuffixProvider: tldProvider
+            networkSuffixProvider: StackNetworkSuffix(tld: tld)
         )
 
         let extrinsicFacade = ExtrinsicSubmissionMonitorFacade(
@@ -73,7 +69,7 @@ extension PGASAllowanceManager {
             peopleChainId: AppConfig.Chains.peopleChain,
             chainRegistry: chainRegistry,
             storageRequestFactory: storageRequestFactory,
-            networkSuffixProvider: tldProvider,
+            networkSuffixProvider: StackNetworkSuffix(tld: tld),
             keyResolver: keyResolver,
             chainTimeProvider: chainTimeProvider
         )

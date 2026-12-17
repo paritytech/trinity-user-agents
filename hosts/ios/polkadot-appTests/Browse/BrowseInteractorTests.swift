@@ -13,47 +13,10 @@ final class BrowseInteractorTests {
 
     @Test
     @MainActor
-    func syncHostReturnsWithoutAsyncCall() async throws {
-        guard let host = makeHost() else {
-            Issue.record("Failed to create ProductHost")
-            return
-        }
-
-        let stub = StubProductHostProvider(
-            syncHostResult: nil,
-            asyncHostResult: .success(host)
-        )
+    func resolvesTheBrowseHost() async throws {
+        let host = try #require(makeHost())
         let presenter = StubPresenter()
-        let logger = Logger.shared
-
-        let interactor = BrowseInteractor(hostProvider: stub, logger: logger)
-        interactor.presenter = presenter
-
-        interactor.resolveBrowseHost()
-
-        try await presenter.waitForOutcome()
-
-        #expect(presenter.didResolveCallCount == 1)
-        #expect(presenter.lastResolvedHost?.name == host.name)
-        #expect(stub.resolveHostCallCount == 1)
-    }
-
-    @Test
-    @MainActor
-    func syncNilThenAsyncSuccessResolves() async throws {
-        guard let host = makeHost() else {
-            Issue.record("Failed to create ProductHost")
-            return
-        }
-
-        let stub = StubProductHostProvider(
-            syncHostResult: nil,
-            asyncHostResult: .success(host)
-        )
-        let presenter = StubPresenter()
-        let logger = Logger.shared
-
-        let interactor = BrowseInteractor(hostProvider: stub, logger: logger)
+        let interactor = BrowseInteractor(hostProvider: StubProductHostProvider(labelHost: host))
         interactor.presenter = presenter
 
         interactor.resolveBrowseHost()
@@ -66,38 +29,9 @@ final class BrowseInteractorTests {
 
     @Test
     @MainActor
-    func syncNilThenAsyncThrowFails() async throws {
-        struct TestError: Error {}
-
-        let stub = StubProductHostProvider(
-            syncHostResult: nil,
-            asyncHostResult: .failure(TestError())
-        )
+    func failsWhenTheLabelNamesNoHost() async throws {
         let presenter = StubPresenter()
-        let logger = Logger.shared
-
-        let interactor = BrowseInteractor(hostProvider: stub, logger: logger)
-        interactor.presenter = presenter
-
-        interactor.resolveBrowseHost()
-
-        try await presenter.waitForOutcome()
-
-        #expect(presenter.didFailResolveCallCount == 1)
-        #expect(presenter.didResolveCallCount == 0)
-    }
-
-    @Test
-    @MainActor
-    func syncNilThenAsyncNilFails() async throws {
-        let stub = StubProductHostProvider(
-            syncHostResult: nil,
-            asyncHostResult: .success(nil)
-        )
-        let presenter = StubPresenter()
-        let logger = Logger.shared
-
-        let interactor = BrowseInteractor(hostProvider: stub, logger: logger)
+        let interactor = BrowseInteractor(hostProvider: StubProductHostProvider(labelHost: nil))
         interactor.presenter = presenter
 
         interactor.resolveBrowseHost()
@@ -111,14 +45,9 @@ final class BrowseInteractorTests {
     @Test
     @MainActor
     func passesCorrectLabel() async throws {
-        let stub = StubProductHostProvider(
-            syncHostResult: nil,
-            asyncHostResult: .success(nil)
-        )
+        let stub = StubProductHostProvider(labelHost: nil)
         let presenter = StubPresenter()
-        let logger = Logger.shared
-
-        let interactor = BrowseInteractor(hostProvider: stub, logger: logger)
+        let interactor = BrowseInteractor(hostProvider: stub)
         interactor.presenter = presenter
 
         interactor.resolveBrowseHost()

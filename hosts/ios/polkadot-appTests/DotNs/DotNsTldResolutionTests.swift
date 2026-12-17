@@ -21,31 +21,7 @@ struct DotNsTldResolutionTests {
         }
         let descriptor = try JSONDecoder().decode(DescriptorTld.self, from: plain)
 
-        #expect(BundledStackTldProvider().currentTld() == descriptor.tld)
-    }
-
-    /// `currentTldOrError()` is the guard that stops derivation against an unknown TLD: it returns
-    /// the TLD when there is one and throws otherwise, instead of silently assuming `.dot`.
-    @Test
-    func currentTldOrErrorReturnsTheTldOrThrows() throws {
-        #expect(try StubDotNsTldProvider(tld: "ksm").currentTldOrError() == "ksm")
-        #expect(throws: DotNsTldError.self) {
-            try StubDotNsTldProvider(tld: nil).currentTldOrError()
-        }
-    }
-
-    /// The repositories must refuse to vend TLD-dependent wallets/keys when there is no TLD, while
-    /// TLD-independent pallet-context wallets stay available.
-    @Test
-    func repositoriesThrowForTldDependentAccessorsWhenTldMissing() throws {
-        let walletRepo = WalletManagerRepository(tldProvider: StubDotNsTldProvider(tld: nil))
-        #expect(throws: DotNsTldError.self) { try walletRepo.main() }
-        // TLD-independent accessors derive from fixed pallet-context paths and never fail.
-        _ = walletRepo.resourcesAlias()
-
-        let vrfRepo = BandersnatchManagerRepository(tldProvider: StubDotNsTldProvider(tld: nil))
-        #expect(throws: DotNsTldError.self) { try vrfRepo.fullPerson() }
-        #expect(throws: DotNsTldError.self) { try vrfRepo.litePerson() }
+        #expect(TrUAPIBundledStack.tld == descriptor.tld)
     }
 
     /// End-to-end proof that the TLD flows into real key material: two TLDs over the same root

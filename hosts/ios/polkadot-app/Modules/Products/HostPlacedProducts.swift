@@ -12,15 +12,10 @@ enum HostPlacedProducts {
         try hostPlacedChats(networkSuffix: tld)
     }
 
-    /// Read against the candidate's own TLD, as Pocket's `pinned(key:)` is. An exact match, not a
-    /// prefix test, so `app.dim2.dot` is a different publisher and is not host-placed.
-    static func contains(productId: ProductId) -> Bool {
-        let labels = productId.rawValue.split(separator: ".")
-        guard labels.count > 1, let tld = labels.last else {
-            return false
-        }
-
-        return (try? all(tld: String(tld)))?.contains { $0.productId == productId } ?? false
+    /// An exact match under the stack's TLD, so `app.dim2.dot` is a different publisher and is not
+    /// host-placed, and neither is `dim2.dot` on a `paseo` stack.
+    static func contains(productId: ProductId, tld: String = TrUAPIBundledStack.tld) -> Bool {
+        (try? all(tld: tld))?.contains { $0.productId == productId } ?? false
     }
 }
 
@@ -30,16 +25,15 @@ protocol HostPlacedProductsProviding: Sendable {
 
 final class HostPlacedProductsProvider: HostPlacedProductsProviding, @unchecked Sendable {
     private let settingsManager: SettingsManagerProtocol
-    private let tldProvider: DotNsTldProviding
+    private let tld: String
 
-    init(settingsManager: SettingsManagerProtocol, tldProvider: DotNsTldProviding) {
+    init(settingsManager: SettingsManagerProtocol, tld: String) {
         self.settingsManager = settingsManager
-        self.tldProvider = tldProvider
+        self.tld = tld
     }
 
     func placedProductIds() async -> [ProductId] {
-        guard settingsManager.isHostPlacementEnabled,
-              let tld = tldProvider.currentTld() else {
+        guard settingsManager.isHostPlacementEnabled else {
             return []
         }
 

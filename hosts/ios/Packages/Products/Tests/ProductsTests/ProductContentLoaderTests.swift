@@ -560,13 +560,13 @@ private extension ProductContentLoaderTests {
                     contractApi: suite.contracts,
                     carFetcher: fetcher,
                     storage: localStorage,
-                    hostProvider: ProductHostFactory(tldProvider: StubTldProvider()),
+                    hostProvider: ProductHostFactory(tld: "dot"),
                     resolverFactory: ProductResolverFactory(screening: .passingThrough, logger: SilentLogger())
                 ),
                 cache: ProductContentCache(
                     store: ProductManifestFileStore(directory: suite.manifestsDirectory),
                     storage: localStorage,
-                    tldProvider: StubTldProvider(),
+                    tld: "dot",
                     resolverFactory: ProductResolverFactory(screening: .passingThrough, logger: SilentLogger()),
                     logger: SilentLogger()
                 ),

@@ -23,7 +23,7 @@ extension ServiceCoordinator {
                     applicationStateStreams: ApplicationStateStreamFactory(),
                     hostPlacedProducts: HostPlacedProductsProvider(
                         settingsManager: SettingsManager.shared,
-                        tldProvider: DotNsTldProviderFacade.shared
+                        tld: TrUAPIBundledStack.tld
                     )
                 ),
                 logger: logger

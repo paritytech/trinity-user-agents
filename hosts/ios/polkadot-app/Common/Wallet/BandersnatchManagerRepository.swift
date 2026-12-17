@@ -1,10 +1,8 @@
 import Foundation
 import KeyDerivation
 import Individuality
-import Products
 
-/// Resolves personhood ring-VRF key managers against the build's DotNs TLD. Throws if the TLD is
-/// missing, which the root screen rules out before onboarding.
+/// Resolves personhood ring-VRF key managers against the build's DotNs TLD.
 protocol BandersnatchManagerRepositoryProtocol {
     func fullPerson() throws -> BandersnatchKeyManager
     func litePerson() throws -> BandersnatchKeyManager
@@ -20,27 +18,27 @@ extension BandersnatchManagerRepositoryProtocol {
 }
 
 struct BandersnatchManagerRepository: BandersnatchManagerRepositoryProtocol {
-    private let tldProvider: DotNsTldProviding
+    private let tld: String
     private let entropyManager: RootEntropyManaging
 
     init(
-        tldProvider: DotNsTldProviding,
+        tld: String,
         entropyManager: RootEntropyManaging = RootEntropyManager.shared
     ) {
-        self.tldProvider = tldProvider
+        self.tld = tld
         self.entropyManager = entropyManager
     }
 
     func fullPerson() throws -> BandersnatchKeyManager {
         try BandersnatchKeyManager.fullPerson(
-            for: tldProvider.currentTldOrError(),
+            for: tld,
             entropyManager: entropyManager
         )
     }
 
     func litePerson() throws -> BandersnatchKeyManager {
         try BandersnatchKeyManager.litePerson(
-            for: tldProvider.currentTldOrError(),
+            for: tld,
             entropyManager: entropyManager
         )
     }
@@ -48,6 +46,6 @@ struct BandersnatchManagerRepository: BandersnatchManagerRepositoryProtocol {
 
 extension BandersnatchManagerRepositoryProtocol where Self == BandersnatchManagerRepository {
     static var shared: BandersnatchManagerRepositoryProtocol {
-        BandersnatchManagerRepository(tldProvider: DotNsTldProviderFacade.shared)
+        BandersnatchManagerRepository(tld: TrUAPIBundledStack.tld)
     }
 }

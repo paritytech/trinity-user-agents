@@ -1,27 +1,26 @@
 import Foundation
 import KeyDerivation
-import Products
 
 protocol AttachmentsSenderProviding {
     func getWallet() async throws -> WalletManaging
 }
 
 final class AttachmentsSenderProvider {
-    let tldProvider: DotNsTldProviding
+    let tld: String
     let entropyManager: RootEntropyManaging
 
     init(
         entropyManager: RootEntropyManaging = RootEntropyManager.shared,
-        tldProvider: DotNsTldProviding = DotNsTldProviderFacade.shared
+        tld: String = TrUAPIBundledStack.tld
     ) {
         self.entropyManager = entropyManager
-        self.tldProvider = tldProvider
+        self.tld = tld
     }
 }
 
 extension AttachmentsSenderProvider: AttachmentsSenderProviding {
     func getWallet() async throws -> WalletManaging {
-        let path = try ChatKeyPaths.hop(tld: tldProvider.currentTldOrError())
+        let path = try ChatKeyPaths.hop(tld: tld)
         return DynamicDerivedWallet(derivationPath: path, entropyManager: entropyManager)
     }
 }

@@ -40,13 +40,13 @@ extension AllowanceManagerFacade {
     private static func makeCleanupService(
         sssManager: any AllowanceManaging,
         entropyManager: RootEntropyManaging = RootEntropyManager.shared,
-        tldProvider: DotNsTldProviding = DotNsTldProviderFacade.shared
+        tld: String = TrUAPIBundledStack.tld
     ) -> AllowanceCleanupServicing {
         let chatFilter = ChatAllowanceFilter(
             contactsStorageService: ContactsLocalStorageService(),
             signerManager: ChatSignerManager(
                 entropyManager: entropyManager,
-                tldProvider: tldProvider
+                tld: tld
             )
         )
 

@@ -15,18 +15,18 @@ import TrUAPIHost
 /// the product's own name and icon until its bot is built.
 struct HostPlacedRoomPlacer {
     private let chatRepository: AnyDataProviderRepository<Chat.LocalModel>
-    private let tldProvider: DotNsTldProviding
+    private let tld: String
     private let settingsManager: SettingsManagerProtocol
     private let logger: LoggerProtocol
 
     init(
         chatRepositoryFactory: ChatRepositoryMaking = ChatRepositoryFactory(),
-        tldProvider: DotNsTldProviding = DotNsTldProviderFacade.shared,
+        tld: String = TrUAPIBundledStack.tld,
         settingsManager: SettingsManagerProtocol = SettingsManager.shared,
         logger: LoggerProtocol = Logger.shared
     ) {
         chatRepository = chatRepositoryFactory.createRepository(forFilter: nil)
-        self.tldProvider = tldProvider
+        self.tld = tld
         self.settingsManager = settingsManager
         self.logger = logger
     }
@@ -34,8 +34,6 @@ struct HostPlacedRoomPlacer {
     /// Places every missing room. Safe to run on every launch.
     func placeRooms() async {
         guard settingsManager.isHostPlacementEnabled else { return }
-
-        guard let tld = tldProvider.currentTld() else { return }
 
         do {
             for hostPlaced in try HostPlacedProducts.all(tld: tld) {

@@ -1,9 +1,7 @@
 import Foundation
 import KeyDerivation
-import Products
 
-/// Resolves built-in account wallets. TLD-dependent accessors read the build's DotNs TLD and throw
-/// if it is missing, which the root screen rules out before onboarding;
+/// Resolves built-in account wallets. TLD-dependent accessors derive under the build's DotNs TLD;
 /// TLD-independent accessors derive from fixed pallet-context paths and never fail.
 protocol WalletManagerRepositoryProtocol {
     func main() throws -> WalletManaging
@@ -13,14 +11,14 @@ protocol WalletManagerRepositoryProtocol {
 }
 
 struct WalletManagerRepository: WalletManagerRepositoryProtocol {
-    private let tldProvider: DotNsTldProviding
+    private let tld: String
 
-    init(tldProvider: DotNsTldProviding) {
-        self.tldProvider = tldProvider
+    init(tld: String) {
+        self.tld = tld
     }
 
     func main() throws -> WalletManaging {
-        try SelectedWallet.main(for: tldProvider.currentTldOrError())
+        try SelectedWallet.main(for: tld)
     }
 
     func resourcesAlias() -> WalletManaging {
@@ -38,6 +36,6 @@ struct WalletManagerRepository: WalletManagerRepositoryProtocol {
 
 extension WalletManagerRepositoryProtocol where Self == WalletManagerRepository {
     static var shared: WalletManagerRepositoryProtocol {
-        WalletManagerRepository(tldProvider: DotNsTldProviderFacade.shared)
+        WalletManagerRepository(tld: TrUAPIBundledStack.tld)
     }
 }
