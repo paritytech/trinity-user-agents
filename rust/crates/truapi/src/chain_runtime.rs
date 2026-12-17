@@ -82,6 +82,7 @@ use crate::{
 mod chain_access;
 mod chain_halt;
 mod current_block;
+mod follow_hub;
 mod follow_retry;
 mod genesis_check;
 
@@ -89,6 +90,8 @@ mod genesis_check;
 pub use chain_access::ChainAccess;
 pub use chain_halt::{retry_while_halted, says_chain_halted};
 pub use current_block::CurrentBlockError;
+#[allow(unused_imports, reason = "`FollowHub` names the return type of `ChainRuntime::follow_hub`")]
+pub use follow_hub::{At, FollowHub, HubError, Lease, RunError};
 use follow_retry::{FollowReport, FollowRetryingRpcClient};
 pub use genesis_check::{GenesisCheck, GenesisHashes};
 
@@ -455,6 +458,8 @@ pub struct ChainRuntime {
 	/// Bounded: the oldest is forgotten rather than grown without limit, and
 	/// forgetting one only costs the better message.
 	ended_follows: EndedFollows,
+	/// The follow hub of each chain the core reads, keyed by genesis hash.
+	follow_hubs: Arc<ParkingMutex<HashMap<H256, Arc<follow_hub::Shared>>>>,
 }
 
 /// Record of ended follows, shared by every scope and connection a runtime
@@ -549,6 +554,7 @@ impl ChainRuntime {
 				ConnectionScope::Core,
 				VecDeque::new(),
 			)]))),
+			follow_hubs: Arc::default(),
 		}
 	}
 

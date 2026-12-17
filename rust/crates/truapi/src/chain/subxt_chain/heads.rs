@@ -1,83 +1,37 @@
 //! [`ChainHeads`] for `ChainRuntime`.
 
-use futures::{
-	Stream,
-	stream::{self, BoxStream, StreamExt},
-};
-use sp_crypto_hashing::blake2_256;
-use subxt::{config::Header, utils::H256};
-use subxt_rpcs::Error as RpcError;
+use futures::stream::{self, BoxStream, StreamExt};
+use subxt::utils::H256;
 
-use super::{best_block, failure, finalized_block};
 use crate::{
-	chain::{ChainHeads, HashAndNumber, HeadEvent, Heads},
-	chain_runtime::{ChainRuntime, LegacyConnection, RuntimeFailure},
+	chain::{ChainHeads, HashAndNumber, HeadEvent, Heads, WatchedHead},
+	chain_runtime::{ChainRuntime, RuntimeFailure},
 };
 
 const HEADS: &str = "chain_heads";
-const FINALIZED_BLOCK: &str = "chain_finalized_block";
 const HEAD_EVENTS: &str = "chain_head_events";
-
-type HeadEvents = BoxStream<'static, Result<HeadEvent, RuntimeFailure>>;
 
 #[async_trait::async_trait]
 impl ChainHeads for ChainRuntime {
 	async fn heads(&self, genesis: H256) -> Result<Heads, RuntimeFailure> {
-		let legacy = self.legacy(genesis).await?;
-		Ok(Heads {
-			finalized: finalized_block(&legacy, HEADS).await?,
-			best: best_block(&legacy, HEADS).await?,
-		})
+		let hub = self.follow_hub(genesis).await?;
+		hub.current().await.map_err(|error| error.into_failure(HEADS))
 	}
 
 	async fn finalized_block(&self, genesis: H256) -> Result<HashAndNumber, RuntimeFailure> {
-		let legacy = self.legacy(genesis).await?;
-		finalized_block(&legacy, FINALIZED_BLOCK).await
+		let hub = self.follow_hub(genesis).await?;
+		hub.finalized().await.map_err(|error| error.into_failure(HEADS))
 	}
 
-	async fn head_events(&self, genesis: H256) -> Result<HeadEvents, RuntimeFailure> {
-		let legacy = self.legacy(genesis).await?;
-		let finalized = finalized_heads(&legacy).await?;
-		let best = best_heads(&legacy).await?;
-		Ok(stream::select(finalized, best).boxed())
+	async fn head_events(
+		&self,
+		genesis: H256,
+	) -> Result<BoxStream<'static, Result<HeadEvent, RuntimeFailure>>, RuntimeFailure> {
+		let hub = self.follow_hub(genesis).await?;
+		// A chain that cannot be reached fails the call.
+		hub.finalized().await.map_err(|error| error.into_failure(HEAD_EVENTS))?;
+		let finalized = hub.heads(WatchedHead::Finalized).map(HeadEvent::Finalized);
+		let best = hub.heads(WatchedHead::Best).map(HeadEvent::Best);
+		Ok(stream::select(finalized, best).map(Ok).boxed())
 	}
-}
-
-/// Finalized heads exactly as the node announces them. Filling gaps by height
-/// would ask for hashes a light client cannot give.
-async fn finalized_heads(legacy: &LegacyConnection) -> Result<HeadEvents, RuntimeFailure> {
-	let headers = legacy
-		.methods
-		.chain_subscribe_finalized_heads()
-		.await
-		.map_err(|error| failure(HEAD_EVENTS, error))?;
-	Ok(announced(headers, HeadEvent::Finalized))
-}
-
-/// Best heads as the node announces them.
-async fn best_heads(legacy: &LegacyConnection) -> Result<HeadEvents, RuntimeFailure> {
-	let headers = legacy
-		.methods
-		.chain_subscribe_new_heads()
-		.await
-		.map_err(|error| failure(HEAD_EVENTS, error))?;
-	Ok(announced(headers, HeadEvent::Best))
-}
-
-/// Head events for the announced `headers`, each block hashed with
-/// Blake2-256 like every block of the chains the core talks to.
-fn announced<Headers, H>(headers: Headers, event: fn(HashAndNumber) -> HeadEvent) -> HeadEvents
-where
-	Headers: Stream<Item = Result<H, RpcError>> + Send + 'static,
-	H: Header,
-{
-	headers
-		.map(move |header| {
-			let header = header.map_err(|error| failure(HEAD_EVENTS, error))?;
-			Ok(event(HashAndNumber {
-				hash: H256(blake2_256(&header.encode())),
-				number: header.number(),
-			}))
-		})
-		.boxed()
 }
