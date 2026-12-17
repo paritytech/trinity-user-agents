@@ -16,6 +16,10 @@ enum DockletHideBlocker: Hashable {
     case voiceOver
     /// The user keeps the Docklet always shown.
     case alwaysShown
+    /// The Settings tab is selected. A touch in it is not a touch beside the bar, but a scheduled hide still tucks it.
+    case settingsTab
+    /// Settings covers the Docklet as a sheet.
+    case settingsSheet
 }
 
 /// When the Docklet tucks itself. The first outside touch tucks it at once. Every touch and key press restarts an
@@ -27,19 +31,19 @@ struct DockletAutoHide {
     private var blockers: Set<DockletHideBlocker> = []
     /// The time of the latest touch or key press.
     private var lastActivity: TimeInterval
-    /// The time of the outside touch whose hide is pending. That hide is due at once.
-    private var pendingOutsideTouch: TimeInterval?
+    /// When a pending hide is due: at once for an outside touch, or at the time `hide(at:)` was given.
+    private var pendingHide: TimeInterval?
 
     init(startedAt time: TimeInterval) {
         lastActivity = time
     }
 
-    /// The time the Docklet tucks, or nil while a blocker holds it.
+    /// The time the Docklet tucks, or nil while a blocker holds it. On the Settings tab only a scheduled hide is due.
     var deadline: TimeInterval? {
-        guard blockers.isEmpty else {
-            return nil
+        if blockers.isEmpty {
+            return pendingHide ?? lastActivity + Self.idleSeconds
         }
-        return pendingOutsideTouch ?? lastActivity + Self.idleSeconds
+        return blockers == [.settingsTab] ? pendingHide : nil
     }
 
     /// Whether the Docklet should tuck at `time`.
@@ -50,22 +54,34 @@ struct DockletAutoHide {
         return deadline <= time
     }
 
-    /// A touch on the Docklet cancels a pending outside-touch hide. An outside touch starts one unless a blocker
-    /// holds, and a further outside touch leaves that hide where it is.
+    /// A touch on the Docklet cancels a pending hide. An outside touch makes one due at once unless a blocker holds.
     mutating func touch(isOnDocklet: Bool, at time: TimeInterval) {
         lastActivity = time
         if isOnDocklet {
-            pendingOutsideTouch = nil
-        } else if blockers.isEmpty, pendingOutsideTouch == nil {
-            pendingOutsideTouch = time
+            pendingHide = nil
+        } else if blockers.isEmpty {
+            pendingHide = min(pendingHide ?? time, time)
         }
+    }
+
+    /// Makes a hide due at `time` unless a blocker other than the Settings tab holds. A hide already due sooner stays.
+    mutating func hide(at time: TimeInterval) {
+        guard !isBlocked(ignoring: [.settingsTab]) else {
+            return
+        }
+        pendingHide = min(pendingHide ?? time, time)
+    }
+
+    /// Whether a blocker outside `ignored` holds.
+    func isBlocked(ignoring ignored: Set<DockletHideBlocker>) -> Bool {
+        !blockers.subtracting(ignored).isEmpty
     }
 
     mutating func keyPress(at time: TimeInterval) {
         lastActivity = time
     }
 
-    /// Holding a blocker drops a pending outside-touch hide. Clearing the last blocker restarts the idle countdown
+    /// Holding a blocker drops a pending hide. Clearing the last blocker restarts the idle countdown
     /// at `time`, so a blocked stretch never counts as idle time.
     mutating func setBlocked(_ blocker: DockletHideBlocker, _ isBlocked: Bool, at time: TimeInterval) {
         guard isBlocked else {
@@ -74,7 +90,8 @@ struct DockletAutoHide {
             }
             return
         }
-        blockers.insert(blocker)
-        pendingOutsideTouch = nil
+        if blockers.insert(blocker).inserted {
+            pendingHide = nil
+        }
     }
 }

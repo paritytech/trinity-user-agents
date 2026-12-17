@@ -5,7 +5,7 @@ import Keystore_iOS
 @MainActor
 protocol TabFactoryProtocol {
     func view(for item: TabBarItem) -> UIViewController?
-    func makeSettingsNavigation() -> UINavigationController?
+    func makeSettingsNavigation() -> AppNavigationController?
     func makeScanController() -> ScanPanelViewController?
 }
 
@@ -46,7 +46,7 @@ final class TabFactory: TabFactoryProtocol {
         return mainContentVC
     }
 
-    func makeSettingsNavigation() -> UINavigationController? {
+    func makeSettingsNavigation() -> AppNavigationController? {
         guard let view = SettingsViewFactory.createView(
             serviceCoordinator: serviceCoordinator,
             flowStateProvider: flowStateProvider

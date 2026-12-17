@@ -89,6 +89,9 @@ final class TabBarBottomChromeController: UIViewController {
             },
             tuckLanded: { [weak self] kind in
                 self?.tipController.dockletTuckLanded(kind)
+            },
+            glowPulse: { [weak self] in
+                self?.edgeGlowView.pulse()
             }
         )
     )
@@ -258,10 +261,6 @@ final class TabBarBottomChromeController: UIViewController {
         }
         showsLabels = visible
         rebuildItems()
-    }
-
-    func setAlwaysShown(_ isOn: Bool) {
-        foldController.setAlwaysShown(isOn)
     }
 
     #if !FEATURE_PRODUCTS

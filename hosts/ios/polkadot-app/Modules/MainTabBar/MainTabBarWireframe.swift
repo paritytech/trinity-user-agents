@@ -9,7 +9,7 @@ final class MainTabBarWireframe: MainTabBarWireframeProtocol {
     private let serviceCoordinator: ServiceCoordinatorProtocol
     private let tabFactory: TabFactoryProtocol
     private let moduleNavigator: ModuleNavigating
-    private weak var presentedSettings: UINavigationController?
+    private weak var presentedSettings: AppNavigationController?
     /// Injected rather than read from the tab bar's view, which leaves the window under a full-screen modal.
     private weak var windowScene: UIWindowScene?
     private var paymentsSetupNotice: TopNoticeWindow?
@@ -76,8 +76,7 @@ final class MainTabBarWireframe: MainTabBarWireframeProtocol {
         guard let settings = tabFactory.makeSettingsNavigation() else {
             return
         }
-        presentedSettings = settings
-        view?.controller.topmostPresented.present(settings, animated: true)
+        present(settings, from: view?.controller.topmostPresented, over: view)
     }
 
     func showBackupSettings(from view: MainTabBarViewProtocol?) {
@@ -96,9 +95,8 @@ final class MainTabBarWireframe: MainTabBarWireframeProtocol {
         guard let settings = tabFactory.makeSettingsNavigation() else {
             return
         }
-        presentedSettings = settings
         settings.pushViewController(backup.controller, animated: false)
-        presenter.present(settings, animated: true)
+        present(settings, from: presenter, over: view)
     }
 }
 
@@ -171,9 +169,25 @@ private extension MainTabBarWireframe {
         guard let settings = tabFactory.makeSettingsNavigation() else {
             return
         }
-        presentedSettings = settings
         settings.pushViewController(linkedDevicesView.controller, animated: false)
         settings.pushViewController(detailsView.controller, animated: false)
-        presenter.present(settings, animated: true)
+        present(settings, from: presenter, over: view)
+    }
+
+    func present(
+        _ settings: AppNavigationController,
+        from presenter: UIViewController?,
+        over view: MainTabBarViewProtocol?
+    ) {
+        presentedSettings = settings
+        view?.setSettingsSheetOpen(true)
+        settings.onDismiss = { [weak view] in
+            view?.setSettingsSheetOpen(false)
+        }
+        presenter?.present(settings, animated: true)
+        // UIKit refuses a presentation while the presenter is mid-transition, and then never calls `onDismiss`.
+        if settings.presentingViewController == nil {
+            view?.setSettingsSheetOpen(false)
+        }
     }
 }

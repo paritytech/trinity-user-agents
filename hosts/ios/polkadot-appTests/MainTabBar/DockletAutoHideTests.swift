@@ -58,6 +58,8 @@ struct DockletAutoHideTests {
         .notShown,
         .tipShown,
         .voiceOver,
+        .settingsTab,
+        .settingsSheet,
     ])
     func blockerSuppressesHide(_ blocker: DockletHideBlocker) {
         var autoHide = DockletAutoHide(startedAt: 0)
@@ -149,5 +151,76 @@ struct DockletAutoHideTests {
         #expect(autoHide.deadline == 20 + idle)
         #expect(!autoHide.isDue(at: 20 + idle - 0.1))
         #expect(autoHide.isDue(at: 20 + idle))
+    }
+
+    @Test("A scheduled hide is due at its time, before the idle countdown runs out")
+    func scheduledHideIsDueAtItsTime() {
+        var autoHide = DockletAutoHide(startedAt: 0)
+        autoHide.hide(at: 0.3)
+        #expect(!autoHide.isDue(at: 0.29))
+        #expect(autoHide.isDue(at: 0.3))
+    }
+
+    @Test("An outside touch before a scheduled hide makes the hide due at once")
+    func outsideTouchBringsScheduledHideForward() {
+        var autoHide = DockletAutoHide(startedAt: 0)
+        autoHide.hide(at: 0.3)
+        autoHide.touch(isOnDocklet: false, at: 0.1)
+        #expect(autoHide.deadline == 0.1)
+    }
+
+    @Test("A touch on the Docklet cancels a scheduled hide and restarts the idle countdown")
+    func touchOnDockletCancelsScheduledHide() {
+        var autoHide = DockletAutoHide(startedAt: 0)
+        autoHide.hide(at: 0.3)
+        autoHide.touch(isOnDocklet: true, at: 0.1)
+        #expect(autoHide.deadline == 0.1 + idle)
+    }
+
+    @Test("A hide scheduled while a blocker holds never becomes due")
+    func scheduledHideWhileBlockedIsDropped() {
+        var autoHide = DockletAutoHide(startedAt: 0)
+        autoHide.setBlocked(.panelOpen, true, at: 0)
+        autoHide.hide(at: 0.3)
+        autoHide.setBlocked(.panelOpen, false, at: 1)
+        #expect(autoHide.deadline == 1 + idle)
+    }
+
+    @Test("On the Settings tab a scheduled hide still tucks, so the introduction plays there")
+    func settingsTabLetsScheduledHideThrough() {
+        var autoHide = DockletAutoHide(startedAt: 0)
+        autoHide.setBlocked(.settingsTab, true, at: 0)
+        autoHide.hide(at: 0.3)
+        #expect(autoHide.deadline == 0.3)
+    }
+
+    @Test("On the Settings tab a tap does not tuck, so turning auto-hide off moves nothing")
+    func settingsTabHoldsOutsideTouch() {
+        var autoHide = DockletAutoHide(startedAt: 0)
+        autoHide.setBlocked(.settingsTab, true, at: 0)
+        autoHide.touch(isOnDocklet: false, at: 1)
+        #expect(autoHide.deadline == nil)
+    }
+
+    @Test("A Settings sheet holds a scheduled hide, which goes through once it closes over the Settings tab")
+    func settingsSheetHoldsScheduledHide() {
+        var autoHide = DockletAutoHide(startedAt: 0)
+        autoHide.setBlocked(.settingsTab, true, at: 0)
+        autoHide.setBlocked(.settingsSheet, true, at: 0)
+        autoHide.hide(at: 0.3)
+        #expect(autoHide.deadline == nil)
+
+        autoHide.setBlocked(.settingsSheet, false, at: 2)
+        autoHide.hide(at: 2.3)
+        #expect(autoHide.deadline == 2.3)
+    }
+
+    @Test("Reporting a blocker that already holds keeps a pending hide")
+    func reHeldBlockerKeepsPendingHide() {
+        var autoHide = DockletAutoHide(startedAt: 0)
+        autoHide.setBlocked(.settingsTab, true, at: 0)
+        autoHide.hide(at: 0.3)
+        autoHide.setBlocked(.settingsTab, true, at: 0.1)
+        #expect(autoHide.deadline == 0.3)
     }
 }

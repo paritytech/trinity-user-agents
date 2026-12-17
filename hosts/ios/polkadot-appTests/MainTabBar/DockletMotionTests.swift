@@ -390,6 +390,28 @@ struct DockletMotionTests {
         #expect(motion.contentOpacity == 1)
     }
 
+    @Test("A glide moves on its first frame and lands tucked at its full length with no haptic")
+    func glideLandsSilently() {
+        var motion = DockletMotion()
+        motion.glide(to: .tucked, now: 0, reduceMotion: false)
+        #expect(motion.tick(now: 1.0 / 60) == nil)
+        #expect(motion.progress > 0)
+        #expect(motion.tick(now: DockletGlide.duration / 2) == nil)
+        #expect(motion.isSettling)
+        #expect(motion.tick(now: DockletGlide.duration) == nil)
+        #expect(!motion.isSettling)
+        #expect(motion.progress == 1)
+    }
+
+    @Test("Under Reduce Motion a glide fades the content instead of moving the bar")
+    func reducedGlideFades() {
+        var motion = DockletMotion()
+        motion.glide(to: .tucked, now: 0, reduceMotion: true)
+        #expect(motion.isFading)
+        #expect(motion.tick(now: 0.11) == nil)
+        #expect(motion.progress == 0)
+    }
+
     @Test("A Reduce Motion tuck holds its pose, fades the content out over 0.22 s, then lands tucked")
     func reducedTuckFadesThenLands() {
         var motion = release(from: 40, translationX: 200, reduceMotion: true)
