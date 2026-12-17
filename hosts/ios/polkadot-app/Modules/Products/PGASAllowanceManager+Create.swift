@@ -16,7 +16,6 @@ extension PGASAllowanceManager {
         userStorageFacade: StorageFacadeProtocol = UserDataStorageFacade.shared,
         substrateStorageFacade: StorageFacadeProtocol = SubstrateDataStorageFacade.shared,
         entropyManager: RootEntropyManaging = RootEntropyManager.shared,
-        tld: String = TrUAPIBundledStack.tld,
         stack: Stack? = TrUAPIBundledStack.opened
     ) -> PGASAllowanceManager? {
         let operationQueue = OperationManagerFacade.sharedDefaultQueue
@@ -39,7 +38,7 @@ extension PGASAllowanceManager {
             keyResolver: keyResolver,
             chainRegistry: chainRegistry,
             storageRequestFactory: storageRequestFactory,
-            networkSuffixProvider: StackNetworkSuffix(tld: tld)
+            networkSuffixProvider: StackNetworkSuffix(stack: stack)
         )
 
         let extrinsicFacade = ExtrinsicSubmissionMonitorFacade(
@@ -75,7 +74,7 @@ extension PGASAllowanceManager {
             peopleChainId: AppConfig.Chains.peopleChain,
             chainRegistry: chainRegistry,
             storageRequestFactory: storageRequestFactory,
-            networkSuffixProvider: StackNetworkSuffix(tld: tld),
+            networkSuffixProvider: StackNetworkSuffix(stack: stack),
             keyResolver: keyResolver,
             chainTimeProvider: chainTimeProvider
         )
