@@ -63,6 +63,21 @@ pub trait FrameSink: Send + Sync {
 	fn emit_frame(&self, frame: Vec<u8>);
 }
 
+/// Receives each tree delivered by one Pocket render. Dropping it flushes the last face.
+pub type PocketFaceRecorder = Box<dyn FnMut(&latest::RendererNode) + Send>;
+
+/// Storage for the latest rendered faces that Pocket displays offline.
+pub trait PocketFaceStore: Send + Sync {
+	/// Start recording one side of a card until its render ends.
+	fn open_recorder(
+		&self,
+		product_id: &ProductId,
+		card_id: &str,
+		side: latest::PocketCardSide,
+		spawner: &Spawner,
+	) -> PocketFaceRecorder;
+}
+
 /// Dev-only sink that observes host debug events at the core's two frame choke
 /// points. A host that does not enable the debugger leaves it unset and the tap
 /// is inert. Fire-and-forget by construction: [`DebugSink::emit`] must not block
@@ -230,6 +245,12 @@ impl<Role> HostRuntime<Role> {
 	#[instrument(skip_all, fields(runtime.method = "host_runtime.set_pocket_platform"))]
 	pub fn set_pocket_platform(&self, platform: Arc<dyn PocketPlatform>) -> bool {
 		self.services.install_pocket_platform(platform)
+	}
+
+	/// Install storage for Pocket renders started after this call. Returns whether this
+	/// call installed the store. A host keeps the same store for its lifetime.
+	pub fn set_pocket_face_store(&self, store: Arc<dyn PocketFaceStore>) -> bool {
+		self.services.install_pocket_face_store(store)
 	}
 
 	/// Install the host's [`FundingPlatform`], the native funding overlay.
@@ -740,6 +761,21 @@ impl HostRuntime<SigningHost> {
 		self.role.adopt_device_encryption_secret(secret).await.map_err(Into::into)
 	}
 
+	/// Make `secret` this device's X25519 encryption secret while a wallet
+	/// session may be active, for a device that takes over the key of the
+	/// device it replaces in a device transfer.
+	///
+	/// An active session's `AuthState::Connected` is announced again with the
+	/// new public key. Fails when the host storage write fails, and the
+	/// previous key then stays in effect.
+	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.replace_device_encryption_key"))]
+	pub async fn replace_device_encryption_key(
+		&self,
+		secret: [u8; 32],
+	) -> Result<(), latest::GenericError> {
+		self.role.replace_device_encryption_secret(secret).await.map_err(Into::into)
+	}
+
 	/// End funding session `intent` with `stage` as though its funds had
 	/// moved, so a test host can drive the flow with no chain behind it.
 	/// Returns whether it was still in flight.
@@ -1090,10 +1126,13 @@ impl HostRuntime<SigningHost> {
 			return;
 		};
 		start_materials(&self.services, db.clone());
-		let signer = Arc::new(Arc::downgrade(&self.role));
-		let claim_builder = Arc::new(Arc::downgrade(&self.role));
-		let Some(engine) = start_durable_engine(&self.services, db.clone(), signer, claim_builder)
-		else {
+		let role = Arc::downgrade(&self.role);
+		let signers = DurableSigners {
+			items: Arc::new(role.clone()),
+			claims: Arc::new(role.clone()),
+			products: Arc::new(role),
+		};
+		let Some(engine) = start_durable_engine(&self.services, db.clone(), signers) else {
 			return;
 		};
 		self.start_nft_purses(db, engine);
@@ -1457,23 +1496,68 @@ fn materials(services: &Arc<RuntimeServices>, db: crate::store::Db) -> crate::ma
 	crate::materials::Materials::new(db, Arc::new(bulletin), timer, services.spawner.clone())
 }
 
-/// Installs the durable transaction engine over `db` and the PGAS claims
-/// registered with it, reports its pending work and starts its submissions.
-/// `None` when an engine is already installed.
+/// What signs the attempts the durable engine's domains build.
+#[cfg(not(target_arch = "wasm32"))]
+struct DurableSigners {
+	/// Item keys, for NFT transfers.
+	items: Arc<dyn crate::nft::ItemSigner>,
+	/// PGAS claims.
+	claims: Arc<dyn crate::pgas_claims::PgasClaimBuilder>,
+	/// Product account keys, for products' calls.
+	products: Arc<dyn crate::product_transactions::ProductSigner>,
+}
+
+/// Installs the durable transaction engine over `db`, with the PGAS claims
+/// and products' transactions registered with it, reports its pending work
+/// and starts its submissions. `None` when an engine is already installed.
 #[cfg(not(target_arch = "wasm32"))]
 fn start_durable_engine(
 	services: &Arc<RuntimeServices>,
 	db: crate::store::Db,
-	signer: Arc<dyn crate::nft::ItemSigner>,
-	claim_builder: Arc<dyn crate::pgas_claims::PgasClaimBuilder>,
+	signers: DurableSigners,
 ) -> Option<Arc<crate::durable::DurableTxEngine>> {
-	let engine = durable_engine(services, db, signer, claim_builder);
+	let product_signer = signers.products.clone();
+	let engine = durable_engine(services, db.clone(), signers);
 	if !services.install_durable_engine(engine.clone()) {
 		return None;
 	}
 	services.install_pgas_claims(crate::pgas_claims::PgasClaims::new(engine.clone()));
+	let transactions = product_transactions(services, db, &engine, product_signer);
+	services.install_product_transactions(transactions);
 	forward_durable_work(services, &engine);
 	Some(engine)
+}
+
+/// Products' durable transactions over `engine`, whose calls `signer` signs.
+#[cfg(not(target_arch = "wasm32"))]
+fn product_transactions(
+	services: &RuntimeServices,
+	db: crate::store::Db,
+	engine: &Arc<crate::durable::DurableTxEngine>,
+	signer: Arc<dyn crate::product_transactions::ProductSigner>,
+) -> crate::product_transactions::ProductTransactions {
+	use crate::product_transactions::{ProductTransactions, ProductTransactionsDeps};
+
+	let chain = Arc::new(services.chain.clone());
+	ProductTransactions::new(ProductTransactionsDeps {
+		db,
+		engine: engine.clone(),
+		domains: product_domains(services),
+		signer,
+		extrinsics: services.extrinsics.clone(),
+		heads: chain.clone(),
+		blocks: chain,
+	})
+}
+
+/// The chains of the stack the host runs that take products' transactions.
+#[cfg(not(target_arch = "wasm32"))]
+fn product_domains(services: &RuntimeServices) -> crate::product_transactions::ProductDomains {
+	let chains = services.stack().chains();
+	crate::product_transactions::ProductDomains {
+		asset_hub: chains.asset_hub.into(),
+		people: chains.people.into(),
+	}
 }
 
 /// The durable transaction engine over `db`, reading and submitting through
@@ -1483,8 +1567,7 @@ fn start_durable_engine(
 fn durable_engine(
 	services: &RuntimeServices,
 	db: crate::store::Db,
-	signer: Arc<dyn crate::nft::ItemSigner>,
-	claim_builder: Arc<dyn crate::pgas_claims::PgasClaimBuilder>,
+	signers: DurableSigners,
 ) -> Arc<crate::durable::DurableTxEngine> {
 	use crate::{
 		durable::{DurableDeps, DurableTxEngine},
@@ -1492,7 +1575,7 @@ fn durable_engine(
 	};
 
 	let chain = Arc::new(services.chain.clone());
-	let registry = durable_registry(services, signer, claim_builder);
+	let registry = durable_registry(services, signers);
 	DurableTxEngine::new(DurableDeps {
 		db,
 		registry,
@@ -1505,25 +1588,43 @@ fn durable_engine(
 	})
 }
 
-/// The domains the durable engine serves: on Asset Hub, PGAS claims that
-/// `claim_builder` builds and NFT transfers on the Scarcity pallet, and on
-/// People, Honour votes and clears. NFT transfers need encrypted storage,
-/// which stores the secrets of imported item keys.
+/// The domains the durable engine serves: PGAS claims on Asset Hub,
+/// products' calls on Asset Hub and People, Honour votes and clears on
+/// People, and NFT transfers on the Scarcity pallet. NFT transfers need
+/// encrypted storage, which stores the secrets of imported item keys.
 #[cfg(not(target_arch = "wasm32"))]
 fn durable_registry(
 	services: &RuntimeServices,
-	signer: Arc<dyn crate::nft::ItemSigner>,
-	claim_builder: Arc<dyn crate::pgas_claims::PgasClaimBuilder>,
+	signers: DurableSigners,
 ) -> crate::durable::DurableRegistry {
 	use crate::{
-		nft::{ImportedSecretStore, ScarcityTransfersDeps, with_scarcity_transfers},
-		pgas_claims::with_pgas_claims,
+		pgas_claims::with_pgas_claims, product_transactions::with_product_transactions,
 		runtime::with_honour,
 	};
 
 	let genesis = services.asset_hub_chain_genesis_hash().into();
-	let registry = with_pgas_claims(crate::durable::DurableRegistry::new(), genesis, claim_builder);
+	let registry =
+		with_pgas_claims(crate::durable::DurableRegistry::new(), genesis, signers.claims);
+	let registry = with_product_transactions(
+		registry,
+		&product_domains(services),
+		signers.products,
+		services.extrinsics.clone(),
+	);
 	let registry = with_honour(registry, services.stack().chains().people.into());
+	with_nft_transfers(registry, services, signers.items)
+}
+
+/// `registry` with NFT transfers on the Scarcity pallet, signed by `items`,
+/// when encrypted storage keeps the secrets of imported item keys.
+#[cfg(not(target_arch = "wasm32"))]
+fn with_nft_transfers(
+	registry: crate::durable::DurableRegistry,
+	services: &RuntimeServices,
+	items: Arc<dyn crate::nft::ItemSigner>,
+) -> crate::durable::DurableRegistry {
+	use crate::nft::{ImportedSecretStore, ScarcityTransfersDeps, with_scarcity_transfers};
+
 	let Some(encrypted) = services.encrypted_storage() else {
 		tracing::warn!("no encrypted storage set, NFT transfers are off");
 		return registry;
@@ -1532,8 +1633,8 @@ fn durable_registry(
 	let deps = ScarcityTransfersDeps {
 		storage: chain.clone(),
 		heads: chain,
-		genesis,
-		signer,
+		genesis: services.asset_hub_chain_genesis_hash().into(),
+		signer: items,
 		imported: ImportedSecretStore::new(encrypted),
 		extrinsics: services.extrinsics.clone(),
 		budget: scarcity_move_budget(services),
@@ -1986,31 +2087,48 @@ impl ProductRuntimeControl {
 		truapi::Subscription<v01::RendererNode, truapi::CallError<v01::GenericError>>,
 		ProductRuntimeError,
 	> {
-		self.connection()?.renderer_access()?;
-		let mut back = match &request.context {
-			truapi::latest::RenderContext::PocketCardBack { card_id } => {
-				Some((self.connection.clone(), card_id.clone()))
+		use core::task::{Poll, ready};
+		use latest::{PocketCardSide, RenderContext};
+		let connection = self.connection()?;
+		connection.renderer_access()?;
+		let (mut record, mut back) = match &request.context {
+			RenderContext::PocketCard { card_id } => {
+				(connection.record_pocket_face(card_id, PocketCardSide::Front), None)
 			},
-			_ => None,
+			RenderContext::PocketCardBack { card_id } => (
+				connection.record_pocket_face(card_id, PocketCardSide::Back),
+				Some((self.connection.clone(), card_id.clone())),
+			),
+			_ => (None, None),
 		};
 		let request = truapi::versioned::renderer::ProductRendererRenderRequest::from_latest(
 			request,
 			RENDER_REQUEST_VERSION_EVERY_PRODUCT_DECODES,
 		);
 		let transport: Arc<dyn Transport> = self.transport.clone();
-		let stream = crate::generated::dispatcher::renderer_render(
+		let mut stream = crate::generated::dispatcher::renderer_render(
 			&self.host_subscriptions,
 			transport,
 			request,
 		);
-		let stream = stream.map(move |item| {
-			let first_back = back.take();
-			let mut node = item.map_err(crate::interrupt::interrupt_into_latest)?.into_latest();
-			node.clear_refused_inline_images();
-			if let Some((connection, card_id)) = first_back {
-				connection.mark_back_drawn(card_id);
-			}
-			Ok(node)
+		let stream = futures::stream::poll_fn(move |cx| {
+			let end = match ready!(stream.poll_next_unpin(cx)) {
+				Some(Ok(item)) => {
+					let mut node = item.into_latest();
+					node.clear_refused_inline_images();
+					if let Some((connection, card_id)) = back.take() {
+						connection.mark_back_drawn(card_id);
+					}
+					if let Some(record) = &mut record {
+						record(&node);
+					}
+					return Poll::Ready(Some(Ok(node)));
+				},
+				Some(Err(error)) => Some(Err(crate::interrupt::interrupt_into_latest(error))),
+				None => None,
+			};
+			record.take();
+			Poll::Ready(end)
 		});
 		Ok(truapi::Subscription::new(stream))
 	}

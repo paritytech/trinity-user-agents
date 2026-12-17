@@ -19,11 +19,13 @@ final class MainTabBarInteractor {
     private let productGamePills: ProductGamePillProviding?
     private let browserCoordinator: SPABrowserCoordinating
     private let tabBarLabelsStore: any TabBarLabelsProviding
+    private let tabBarAlwaysShownStore: any TabBarAlwaysShownProviding
 
     private var extensionWidgetSubscription: Task<Void, Never>?
     private var productGamePillSubscription: Task<Void, Never>?
     private var chainStatusSubscription: Task<Void, Never>?
     private var tabBarLabelsSubscription: Task<Void, Never>?
+    private var tabBarAlwaysShownSubscription: Task<Void, Never>?
     private var paymentsSetupSubscription: Task<Void, Never>?
     private var transferRequestSubscription: Task<Void, Never>?
     private var installationStatusSubscription: Task<Void, Never>?
@@ -40,7 +42,8 @@ final class MainTabBarInteractor {
         productGamePills: ProductGamePillProviding?,
         logger: LoggerProtocol = Logger.shared,
         extensionWidgetStreamProvider: ChatExtensionWidgetStreaming? = nil,
-        tabBarLabelsStore: any TabBarLabelsProviding = TabBarLabelsStore.shared
+        tabBarLabelsStore: any TabBarLabelsProviding = TabBarLabelsStore.shared,
+        tabBarAlwaysShownStore: any TabBarAlwaysShownProviding = TabBarAlwaysShownStore.shared
     ) {
         self.servicesLease = servicesLease
         self.chainStatusProvider = chainStatusProvider
@@ -55,6 +58,7 @@ final class MainTabBarInteractor {
             logger: logger
         )
         self.tabBarLabelsStore = tabBarLabelsStore
+        self.tabBarAlwaysShownStore = tabBarAlwaysShownStore
     }
 
     deinit {
@@ -63,6 +67,7 @@ final class MainTabBarInteractor {
         servicesLease.release()
         chainStatusSubscription?.cancel()
         tabBarLabelsSubscription?.cancel()
+        tabBarAlwaysShownSubscription?.cancel()
         paymentsSetupSubscription?.cancel()
         transferRequestSubscription?.cancel()
         installationStatusSubscription?.cancel()
@@ -80,6 +85,7 @@ extension MainTabBarInteractor: MainTabBarInteractorInputProtocol {
         subscribeToSPATabs()
         subscribeToChainStatus()
         subscribeToTabBarLabels()
+        subscribeToTabBarAlwaysShown()
         subscribeToPaymentsSetup()
         subscribeToTransferRequests()
         subscribeToInstallationStatus()
@@ -247,6 +253,18 @@ private extension MainTabBarInteractor {
                 }
             } catch {
                 logger.error("Tab bar labels subscription error: \(error)")
+            }
+        }
+    }
+
+    func subscribeToTabBarAlwaysShown() {
+        tabBarAlwaysShownSubscription = Task { [weak self, tabBarAlwaysShownStore, logger] in
+            do {
+                for try await isOn in tabBarAlwaysShownStore.stream() {
+                    await self?.presenter?.didReceiveTabBarAlwaysShown(isOn)
+                }
+            } catch {
+                logger.error("Tab bar always shown subscription error: \(error)")
             }
         }
     }

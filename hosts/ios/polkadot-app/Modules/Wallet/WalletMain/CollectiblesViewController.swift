@@ -93,6 +93,10 @@ final class CollectiblesViewController: UIViewController {
             origin.setOpenItem(nil)
         }
     }
+
+    override func contentScrollView(for edge: NSDirectionalRectEdge) -> UIScrollView? {
+        product.controller.contentScrollView(for: edge) ?? super.contentScrollView(for: edge)
+    }
 }
 
 extension CollectiblesViewController: PocketItemScreen {

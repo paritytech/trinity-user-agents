@@ -7,7 +7,7 @@ import MessageExchangeKit
 import Operation_iOS
 import SubstrateSdk
 
-private let ownSignKeyId = try! WalletDerivationPath.main(for: "dot")
+private let ownSignKeyId = try! WalletDerivationPath.main(in: TestStacks.paseoNextV2())
 
 extension DeviceSyncExchangeTests {
     func makeSession(

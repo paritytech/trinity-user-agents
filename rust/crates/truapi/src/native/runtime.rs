@@ -22,7 +22,7 @@ use truapi::{Bytes32, latest, v01, versioned::IntoLatest};
 
 use super::{
 	materials::{NativeMaterialsObserver, NativeMaterialsResolution, resolve_materials},
-	pocket::{NativePocketObserver, card_side, keeping_faces, observe_pocket_cards},
+	pocket::{NativePocketObserver, observe_pocket_cards},
 	public_profile::NativePublicProfileObserver,
 	reject_undecodable_deeplink,
 	renderer::{NativeRendererObserver, NativeSubscription, observe_renderer},
@@ -202,6 +202,10 @@ impl NativeTrUApiHostRuntime {
 		assert!(
 			runtime.worker_ledger().install_worker_controller(platform.clone()),
 			"a freshly built runtime installs its worker controller once"
+		);
+		assert!(
+			runtime.set_pocket_face_store(Arc::new(pocket.clone())),
+			"a freshly built runtime installs its Pocket face store once"
 		);
 		assert!(
 			runtime.set_durable_work_observer(platform.clone()),
@@ -923,6 +927,18 @@ impl NativeTrUApiHostRuntime {
 		Ok(futures::executor::block_on(self.runtime.device_encryption_key())?)
 	}
 
+	/// Make `secret` this device's X25519 encryption secret while the host
+	/// runs, for a device that takes over the key of the device it replaces in
+	/// a device transfer, so contacts that encrypt to that key stay readable.
+	///
+	/// [`Self::device_encryption_key`] and `SessionUiInfo.deviceEncPublicKey`
+	/// give the new key from then on. Hosts that paired with this device before
+	/// keep the public key their pairing answer named. Fails when the host
+	/// storage write fails, and the previous key then stays in effect.
+	pub fn replace_device_encryption_key(&self, secret: Bytes32) -> Result<(), HostRejection> {
+		Ok(futures::executor::block_on(self.runtime.replace_device_encryption_key(secret))?)
+	}
+
 	/// Stop renewing one fixed statement account, returning whether the ledger
 	/// held it.
 	///
@@ -1436,23 +1452,11 @@ impl NativeProductExecution {
 	) -> Result<Arc<NativeSubscription>, crate::ProductRuntimeError> {
 		self.require_renderer()?;
 		let control = self.live_control().ok_or(crate::ProductRuntimeError::NotConnected)?;
-		let card = card_side(&request.context);
 		let stream = control.render(request).map_err(|error| match error {
 			crate::ProductRuntimeError::Closed if !self.closed.load(Ordering::Acquire) =>
 				crate::ProductRuntimeError::NotConnected,
 			other => other,
 		})?;
-		let observer = match card {
-			Some((card_id, side)) => keeping_faces(
-				self.pocket.clone(),
-				self.product.product_id.clone(),
-				card_id,
-				side,
-				observer,
-				&self.spawner,
-			),
-			None => observer,
-		};
 		Ok(observe_renderer(stream, observer, self.spawner.clone()))
 	}
 
