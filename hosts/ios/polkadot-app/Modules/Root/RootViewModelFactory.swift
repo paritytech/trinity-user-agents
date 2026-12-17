@@ -52,8 +52,8 @@ private extension RootViewModelFactory {
             )
         case .services:
             makeIssue(
-                title: .rootInitFailureServicesTitle,
-                subtitle: .rootInitFailureServicesSubtitle,
+                title: .Stack.servicesFailureTitle,
+                subtitle: .Stack.servicesFailureSubtitle,
                 actionTitle: nil
             )
         }

@@ -72,6 +72,28 @@
           }
         }
       }
+    },
+    "servicesFailure.subtitle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "We're working on a fix."
+          }
+        }
+      }
+    },
+    "servicesFailure.title" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Service configuration failed"
+          }
+        }
+      }
     }
   },
   "version" : "1.1"
