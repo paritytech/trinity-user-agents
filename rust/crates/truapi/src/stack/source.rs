@@ -465,10 +465,15 @@ impl StackSource {
 		StackServices::try_from(&self.running)
 	}
 
-	/// Asks the host to restart from now on: its own features run something
-	/// the running copy does not give them.
-	pub fn ask_host_to_restart(&mut self) {
-		self.host_must_restart = true;
+	/// Says the host's own features run on `launch_services` until the host
+	/// restarts, and sets [`StackStatus::restart_required`] when the running
+	/// copy gives them others.
+	///
+	/// Fails as [`Self::launch_services`] does.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn hold_host_to(&mut self, launch_services: StackServices) -> Result<(), StackError> {
+		self.host_must_restart = self.launch_services()? != launch_services;
+		Ok(())
 	}
 
 	/// What the host is told about the stack.
