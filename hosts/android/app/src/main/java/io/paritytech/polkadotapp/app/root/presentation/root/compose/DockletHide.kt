@@ -48,6 +48,7 @@ private val TipAnchorWidth = 1.dp
 fun DockletAutoHideEffect(
     hideState: DockletHideState,
     enabled: Boolean,
+    settingsOpen: Boolean,
     searchOpen: Boolean,
     keyboardUp: Boolean,
     tipShown: Boolean,
@@ -66,6 +67,7 @@ fun DockletAutoHideEffect(
 
     val blockers = DockletAutoHideBlockers(
         enabled = enabled,
+        settingsOpen = settingsOpen,
         shownAtRest = shownAtRest,
         searchOpen = searchOpen,
         keyboardUp = keyboardUp,
@@ -76,10 +78,15 @@ fun DockletAutoHideEffect(
     )
     SideEffect { autoHide.blocked = blockers.blocked }
 
-    // Turning the switch off brings back a hidden docklet, including the quiet hide its own tap queues before the new value reaches here.
     val currentEnabled by rememberUpdatedState(enabled)
+    val currentBlockers by rememberUpdatedState(blockers)
     LaunchedEffect(hideState) {
-        snapshotFlow { currentEnabled }.drop(1).collect { if (!it) hideState.restore() }
+        snapshotFlow { currentEnabled }.drop(1).collect { autoHideOn ->
+            when {
+                !autoHideOn -> hideState.restore()
+                !currentBlockers.blocksIntroduction -> hideState.introduce()
+            }
+        }
     }
 
     inputs.collectAsEffect { _, input ->

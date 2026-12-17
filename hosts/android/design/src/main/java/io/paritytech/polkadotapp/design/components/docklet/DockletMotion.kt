@@ -24,6 +24,8 @@ object DockletMotion {
     val PressOutDuration = 221.milliseconds
     val MinPressHold = 150.milliseconds
     const val PressedScale = 0.96f
+    val GlideDuration = 900.milliseconds
+    val GlideEasing = CubicBezierEasing(0.4f, 0f, 0.12f, 1f)
 
     val HeightEasing = Easing { heightProgress(it) }
     val WidthEasing = Easing { widthProgress(it) }

@@ -152,6 +152,38 @@ class DockletHideStateTest {
     }
 
     @Test
+    fun `the introduction glides the dock away without a haptic and pulses the glow once it lands`() = runTest {
+        val state = hideState()
+
+        state.introduce()
+        advanceTimeBy(FrameMillis * 20)
+        runCurrent()
+        val boostedWhileGliding = state.isGlowBoosted
+        advanceTimeBy(GlideMillis)
+        runCurrent()
+        val boostedOnLanding = state.isGlowBoosted
+        advanceTimeBy(PulseMillis)
+        runCurrent()
+
+        assertFalse(boostedWhileGliding)
+        assertTrue(boostedOnLanding)
+        assertFalse(state.isGlowBoosted)
+        assertEquals(listOf(DockletLanding.HiddenQuietly), landings)
+        assertEquals(emptyList<DockletMoment>(), moments)
+    }
+
+    @Test
+    fun `a quiet hide lands without the introduction's pulse`() = runTest {
+        val state = hideState()
+
+        state.quietHide()
+        advanceUntilIdle()
+
+        assertTrue(state.countsAsHidden)
+        assertFalse(state.isGlowBoosted)
+    }
+
+    @Test
     fun `restoring mid-way through a quiet hide brings the dock back without an auto-hide landing`() = runTest {
         val state = hideState()
         state.quietHide()
@@ -586,5 +618,7 @@ class DockletHideStateTest {
         const val EPS = 1e-2f
         const val FrameMillis = 16L
         const val HalfFadeMillis = 110L
+        const val GlideMillis = 900L
+        const val PulseMillis = 1_400L
     }
 }

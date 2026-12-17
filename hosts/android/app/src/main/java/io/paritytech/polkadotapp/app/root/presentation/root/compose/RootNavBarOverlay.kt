@@ -344,6 +344,7 @@ fun RootNavBarOverlay(
                 DockletAutoHideEffect(
                     hideState = hideState,
                     enabled = dockletAutoHideEnabled,
+                    settingsOpen = currentTab == BottomTab.SETTINGS,
                     searchOpen = pull.scanExpanded,
                     keyboardUp = keyboardUp,
                     tipShown = (hideState.countsAsHidden && dockletTip != null) || tooltipVisible,
