@@ -10,7 +10,7 @@ struct ChatAllowanceFilterTests {
     private let blockedPeer = Data(repeating: 0x0E, count: 32)
     private let signerManager = ChatSignerManager(
         entropyManager: FixedRootEntropyManager(),
-        tldProvider: StubDotNsTldProvider(tld: "dot")
+        tld: "dot"
     )
 
     @Test func releasesChatRecordsWithoutEstablishedChat() async throws {

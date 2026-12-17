@@ -94,7 +94,7 @@ final class DebugSettingsWireframe: DebugSettingsWireframeProtocol {
 
                 Task { @MainActor in
                     do {
-                        guard let spaView = try await DevServerViewFactory.createView(
+                        guard let spaView = try DevServerViewFactory.createView(
                             address: address,
                             flowStateProvider: self.flowStateProvider
                         ) else {
@@ -141,7 +141,7 @@ final class DebugSettingsWireframe: DebugSettingsWireframeProtocol {
 
             Task {
                 guard
-                    let productHost = try? await flowState.hostProvider.resolveHost(rawString: input),
+                    let productHost = flowState.hostProvider.host(rawString: input),
                     let spaView = SPAViewFactory.createView(
                         page: ProductPage(host: productHost),
                         flowState: flowState

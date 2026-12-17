@@ -16,20 +16,20 @@ public protocol ProductContentCaching: Sendable {
 public actor ProductContentCache {
     private let store: ProductManifestStoring
     private let storage: DotNsLocalStorage
-    private let tldProvider: DotNsTldProviding
+    private let tld: String
     private let resolverFactory: ProductResolverFactory
     private let logger: SDKLoggerProtocol
 
     public init(
         store: ProductManifestStoring,
         storage: DotNsLocalStorage,
-        tldProvider: DotNsTldProviding,
+        tld: String,
         resolverFactory: ProductResolverFactory,
         logger: SDKLoggerProtocol
     ) {
         self.store = store
         self.storage = storage
-        self.tldProvider = tldProvider
+        self.tld = tld
         self.resolverFactory = resolverFactory
         self.logger = logger
     }
@@ -37,7 +37,7 @@ public actor ProductContentCache {
 
 extension ProductContentCache: ProductContentCaching {
     public func manifest(_ productId: ProductId) async throws -> ProductManifest {
-        let hostProvider = ProductHostFactory(tldProvider: tldProvider)
+        let hostProvider = ProductHostFactory(tld: tld)
 
         return try await resolverFactory.makeResolver(
             metadataRepository: CachedProductMetadataRepository(store: store),
