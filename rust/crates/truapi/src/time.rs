@@ -79,10 +79,14 @@ pub async fn within_on<T>(
 
 #[cfg(test)]
 mod manual;
+#[cfg(test)]
+mod recording;
 mod retry;
 #[cfg(test)]
 mod tests;
 
 #[cfg(test)]
 pub use manual::ManualTimer;
+#[cfg(test)]
+pub use recording::RecordingTimer;
 pub use retry::{Backoff, retry, retry_on, retry_until_cancelled};
