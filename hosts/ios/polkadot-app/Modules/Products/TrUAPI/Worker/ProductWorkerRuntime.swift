@@ -58,57 +58,51 @@ extension ProductWorkerRuntime {
         await running?.value
     }
 
-    /// Draws `request` on the product's worker for as long as the caller listens.
-    ///
-    /// The stream is silent while the worker is not running. It opens on each
-    /// execution the worker publishes, and again on the same one when a render
-    /// ends or fails, so a worker that restarts or reconnects keeps drawing.
+    /// A completed render leaves the last tree in place until the worker runs again.
     func renderFollowingWorker(
         _ productId: ProductId,
         _ request: ProductRendererRenderRequest,
         logger: LoggerProtocol,
-        clock: any Clock<Duration> = ContinuousClock()
-    ) -> AsyncThrowingStream<RendererNode, Error> {
-        AsyncThrowingStream { continuation in
-            let task = Task {
-                await withRunningWorker(productId) { execution in
-                    await reopening(execution, request, logger: logger, clock: clock) { continuation.yield($0) }
-                }
-                continuation.finish()
-            }
-            continuation.onTermination = { _ in task.cancel() }
+        clock: any Clock<Duration> = ContinuousClock(),
+        yield: @escaping @Sendable (RendererNode) -> Void
+    ) async {
+        await withRunningWorker(productId) { execution in
+            await execution.renderWithRetry(request, logger: logger, clock: clock, yield: yield)
         }
     }
 }
 
-/// A render that ends or fails is opened again on the same execution. Ending
-/// here instead would leave what it drew static for the worker's whole life: a
-/// new render is only opened when the worker is published again, and a render
-/// that stops publishes nothing.
-private func reopening(
-    _ execution: WorkerExecution,
-    _ request: ProductRendererRenderRequest,
-    logger: LoggerProtocol,
-    clock: any Clock<Duration>,
-    yield: @Sendable (RendererNode) -> Void
-) async {
-    var attempt = 0
-    while !Task.isCancelled {
-        do {
-            for try await node in try execution.render(request) {
-                try Task.checkCancellation()
-                yield(node)
-                attempt = 0
+extension WorkerExecution {
+    func renderWithRetry(
+        _ request: ProductRendererRenderRequest,
+        logger: LoggerProtocol,
+        clock: any Clock<Duration>,
+        yield: @Sendable (RendererNode) -> Void
+    ) async {
+        var attempt = 0
+        while !Task.isCancelled {
+            do {
+                var needsFirstDraw =
+                    switch request.context {
+                    case .chatMessage,
+                         .chatRoomFooter: true
+                    default: false
+                    }
+                for try await node in try render(request) {
+                    try Task.checkCancellation()
+                    yield(node)
+                    needsFirstDraw = false
+                }
+                if !needsFirstDraw { return }
+            } catch is CancellationError {
+                return
+            } catch {
+                logger.warning("[worker] the render of \(request.context) ended, reopening: \(error)")
             }
-            attempt = 0
-        } catch is CancellationError {
-            return
-        } catch {
-            logger.warning("[worker] the render of \(request.context) ended, reopening: \(error)")
-        }
 
-        try? await clock.sleep(for: reopenDelay(after: attempt))
-        attempt += 1
+            try? await clock.sleep(for: reopenDelay(after: attempt))
+            attempt += 1
+        }
     }
 }
 

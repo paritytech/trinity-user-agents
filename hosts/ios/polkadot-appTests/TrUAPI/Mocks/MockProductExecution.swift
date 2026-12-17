@@ -36,8 +36,7 @@ final class MockProductExecution: WorkerExecution, TrUAPIProductExecutionProtoco
     /// Nodes the render stream yields before finishing.
     var renderNodes: [RendererNode] = []
     /// Keeps the render stream open after those nodes, the way a live worker
-    /// does. A stream that finishes is reopened after a wall-clock backoff, so
-    /// a test counting `render` calls has to hold it open to be deterministic.
+    /// does.
     var keepsRenderStreamOpen = false
 
     private let renderSignal: AsyncStream<Void>.Continuation

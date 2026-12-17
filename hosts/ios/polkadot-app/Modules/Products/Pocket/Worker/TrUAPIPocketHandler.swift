@@ -18,9 +18,6 @@ protocol PocketFaceStreaming: Sendable {
 /// Started by ``ProductPocketService`` while the user holds at least one of
 /// this product's cards, which is what asks for the worker. One handler serves
 /// every card its product draws, so three of them on screen run one worker.
-///
-/// A render stream that ends or fails leaves the last face on screen and is
-/// opened again; a worker that restarts gets a fresh stream.
 final class TrUAPIPocketHandler: PocketFaceStreaming, Sendable {
     let productId: ProductId
     private let runtime: any ProductWorkerRuntime
@@ -46,7 +43,13 @@ final class TrUAPIPocketHandler: PocketFaceStreaming, Sendable {
 
     func renderFaces(for key: PocketCardKey) -> AsyncThrowingStream<RendererNode, Error> {
         let request = ProductRendererRenderRequest(context: .pocketCard(cardId: key.cardId.value), payload: Data())
-        return runtime.renderFollowingWorker(productId, request, logger: logger)
+        return AsyncThrowingStream { continuation in
+            let task = Task { [runtime, productId, logger] in
+                await runtime.renderFollowingWorker(productId, request, logger: logger) { continuation.yield($0) }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
     }
 
     func send(action: String, payload: Data, for key: PocketCardKey) {
