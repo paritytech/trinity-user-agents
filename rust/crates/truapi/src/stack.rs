@@ -20,6 +20,8 @@ mod chain_config;
 #[cfg(not(target_arch = "wasm32"))]
 mod chain_property;
 #[cfg(not(target_arch = "wasm32"))]
+mod chain_property_reads;
+#[cfg(not(target_arch = "wasm32"))]
 mod claim_check;
 mod dub_attester;
 mod fetcher;
@@ -29,8 +31,6 @@ mod held;
 mod host_chain;
 #[cfg(not(target_arch = "wasm32"))]
 mod native_token;
-#[cfg(not(target_arch = "wasm32"))]
-mod native_token_reads;
 mod payment_asset;
 #[cfg(not(target_arch = "wasm32"))]
 mod payment_asset_reads;
@@ -52,12 +52,12 @@ pub use build_config::{AppIds, BuildConfig, BuildConfigError};
 #[cfg(not(target_arch = "wasm32"))]
 pub use chain_config::ChainConfigError;
 #[cfg(not(target_arch = "wasm32"))]
+pub use chain_property_reads::ChainPropertyReads;
+#[cfg(not(target_arch = "wasm32"))]
 pub use claim_check::{DubCheckError, check_dub_for_claim};
 pub use dub_attester::PeopleStorage;
 pub use fetcher::StackFetcher;
 pub use host_chain::HostChain;
-#[cfg(not(target_arch = "wasm32"))]
-pub use native_token_reads::NativeTokenReads;
 pub use payment_asset::{KeptAsset, PaymentAsset};
 #[cfg(not(target_arch = "wasm32"))]
 pub use payment_asset_reads::{PaymentAssetChains, PaymentAssetReads};

@@ -1,7 +1,7 @@
 use core::pin::pin;
 use std::{
 	collections::{BTreeMap, HashMap, VecDeque},
-	sync::Mutex,
+	sync::{Arc, Mutex},
 };
 
 use futures::{
@@ -9,14 +9,17 @@ use futures::{
 	channel::mpsc,
 	executor,
 	future::{Either, select},
+	stream::BoxStream,
 };
 use serde_json::{Value, json};
+use subxt::{client::OnlineClientAtBlock, config::SubstrateConfig};
 
 use super::*;
 use crate::{
+	chain::{HashAndNumber, RawStorageChanges, StorageSnapshot, WatchedHead},
 	stack::{chain_property::ChainProperty, fixtures},
 	store::open_memory_core_db,
-	time::{PendingTimer, RecordingTimer, within},
+	time::{PendingTimer, RealTimer, RecordingTimer, Timer, within},
 };
 
 const RELAY: [u8; 32] = [0x91; 32];
@@ -48,10 +51,12 @@ fn kept(chain_ids: &[&str]) -> BTreeMap<String, NativeToken> {
 	chain_ids.iter().map(|chain_id| ((*chain_id).to_owned(), dot())).collect()
 }
 
-/// What each chain answers, by genesis hash, in order. A chain answers its
-/// last answer again once it has given the others.
+/// What each chain's spec answers, by genesis hash, in order. A chain
+/// repeats its last answer once it has given the others. Reads wait on
+/// `timer`, real time unless `waiting_on` gives another clock.
 struct Specs {
 	answers: Mutex<HashMap<H256, VecDeque<Result<Value, RuntimeFailure>>>>,
+	timer: Arc<dyn Timer>,
 }
 
 impl Specs {
@@ -60,7 +65,11 @@ impl Specs {
 		bulletin: Vec<Result<Value, RuntimeFailure>>,
 	) -> Self {
 		let answers = [(H256(RELAY), relay.into()), (H256(BULLETIN), bulletin.into())];
-		Self { answers: Mutex::new(answers.into()) }
+		Self { answers: Mutex::new(answers.into()), timer: Arc::new(RealTimer) }
+	}
+
+	fn waiting_on(self, timer: impl Timer + 'static) -> Self {
+		Self { timer: Arc::new(timer), ..self }
 	}
 }
 
@@ -76,22 +85,62 @@ impl ChainSpec for Specs {
 	}
 }
 
+#[async_trait::async_trait]
+impl WatchedStorage for Specs {
+	async fn client_at_finalized_head(
+		&self,
+		_genesis: H256,
+	) -> Result<OnlineClientAtBlock<SubstrateConfig>, RuntimeFailure> {
+		Err(RuntimeFailure::host_failure("test", "this fake serves no runtime"))
+	}
+
+	async fn client_at(
+		&self,
+		_genesis: H256,
+		_at: HashAndNumber,
+	) -> Result<OnlineClientAtBlock<SubstrateConfig>, RuntimeFailure> {
+		Err(RuntimeFailure::host_failure("test", "this fake serves no runtime"))
+	}
+
+	async fn watch_raw_key_changes(
+		&self,
+		_genesis: H256,
+		_head: WatchedHead,
+		_keys: Vec<Vec<u8>>,
+	) -> Result<BoxStream<'static, Result<RawStorageChanges, RuntimeFailure>>, RuntimeFailure> {
+		Err(RuntimeFailure::host_failure("test", "this fake reads no storage"))
+	}
+
+	async fn read_raw_keys_at(
+		&self,
+		_genesis: H256,
+		_at: H256,
+		_keys: Vec<Vec<u8>>,
+	) -> Result<StorageSnapshot, RuntimeFailure> {
+		Err(RuntimeFailure::host_failure("test", "this fake reads no storage"))
+	}
+
+	fn timer(&self) -> Arc<dyn Timer> {
+		self.timer.clone()
+	}
+}
+
 /// What a read did: how long it waited, what it kept, and how often it told
 /// the host.
 #[derive(Debug, PartialEq)]
 struct Run {
 	waits: Vec<Duration>,
-	stored: BTreeMap<String, NativeToken>,
+	tokens: BTreeMap<String, NativeToken>,
 	host_told: usize,
 }
 
 fn run(specs: Specs, db: &Db) -> Run {
 	let timer = RecordingTimer::default();
-	let reads = NativeTokenReads { chain: specs, timer: timer.clone(), db: db.clone() };
+	let reads = ChainPropertyReads { chain: specs.waiting_on(timer.clone()), db: db.clone() };
 	let host_told = Mutex::new(0);
 	executor::block_on(reads.run(chains(), || *host_told.lock().unwrap() += 1));
-	let stored = executor::block_on(NativeToken::stored(db, &chains())).unwrap();
-	Run { waits: timer.waits(), stored, host_told: host_told.into_inner().unwrap() }
+	let tokens = executor::block_on(NativeToken::stored(db, &chains())).unwrap();
+	Run { waits: timer.waits(), tokens, host_told: host_told.into_inner().unwrap() }
 }
 
 /// Chains connect after the core starts, and a native host refuses a chain
@@ -107,7 +156,7 @@ fn a_chain_is_asked_again_until_it_answers_and_the_host_is_told_of_each_token() 
 		run(specs, &db),
 		Run {
 			waits: vec![FIRST_RETRY, FIRST_RETRY * 2],
-			stored: kept(&["release-bulletin", "release-relay"]),
+			tokens: kept(&["release-bulletin", "release-relay"]),
 			host_told: 2,
 		}
 	);
@@ -124,7 +173,7 @@ fn the_host_is_told_only_of_tokens_that_changed() {
 
 	assert_eq!(
 		run(Specs::new(vec![Ok(dot())], vec![Ok(json!({}))]), &db),
-		Run { waits: Vec::new(), stored: kept(&["release-relay"]), host_told: 1 }
+		Run { waits: Vec::new(), tokens: kept(&["release-relay"]), host_told: 1 }
 	);
 }
 
@@ -137,7 +186,7 @@ fn a_chain_that_cannot_be_read_keeps_its_token_and_holds_up_no_other() {
 	let db = open_memory_core_db();
 	run(Specs::new(vec![Ok(dot())], vec![Ok(json!({}))]), &db);
 	let specs = Specs::new(vec![refused()], vec![Ok(dot())]);
-	let reads = NativeTokenReads { chain: specs, timer: PendingTimer, db: db.clone() };
+	let reads = ChainPropertyReads { chain: specs.waiting_on(PendingTimer), db: db.clone() };
 	let (tell, mut told) = mpsc::unbounded();
 	let run = pin!(reads.run(chains(), move || tell.unbounded_send(()).unwrap()));
 
