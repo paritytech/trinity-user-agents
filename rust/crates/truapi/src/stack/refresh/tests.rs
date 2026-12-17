@@ -20,7 +20,7 @@ use crate::{
 		services::RuntimeServices,
 		statement_allowance::{self, ChainClient, StatementAllowanceError, slot::SlotError},
 	},
-	stack::{ReplaceCheck, StackMismatch, StackRefreshOutcome},
+	stack::{ReplaceCheck, StackFetchAnswer, StackMismatch, StackRefreshOutcome},
 	test_support::{
 		StubPlatform, TEST_STACK_PEOPLE, TEST_STACK_WIPED_PEOPLE, finish, on_testnet,
 		published_test_descriptor, published_test_descriptor_at, recorded_rpc_method_count,
@@ -124,7 +124,7 @@ struct QueuedHost {
 }
 
 #[async_trait::async_trait]
-impl StackHost for QueuedHost {
+impl StackFetcher for QueuedHost {
 	async fn fetch_stack_descriptor(
 		&self,
 		_request: StackFetchRequest,
@@ -136,7 +136,9 @@ impl StackHost for QueuedHost {
 			None => core::future::pending().await,
 		}
 	}
+}
 
+impl StackHost for QueuedHost {
 	fn stack_changed(&self, status: StackStatus) {
 		let _ = self.statuses.lock().expect("statuses mutex poisoned").send(status);
 	}
@@ -697,7 +699,7 @@ fn a_host_that_never_answers_counts_as_unreachable() {
 	let _at_start = started.next_status();
 
 	started.wait_for_sleeps(1);
-	started.advance(FETCH_TIMEOUT);
+	started.advance(fetcher::FETCH_TIMEOUT);
 
 	assert_eq!(started.next_status().last_refresh, unreachable_because("no answer within 30s"));
 }
@@ -714,11 +716,11 @@ fn requests_made_during_a_fetch_lead_to_one_more_fetch() {
 	for _ in 0..3 {
 		started.refresh.refresh_now();
 	}
-	started.advance(FETCH_TIMEOUT);
+	started.advance(fetcher::FETCH_TIMEOUT);
 	// The first fetch gave up; the loop waited, woke for the requests and
 	// started the second.
 	started.wait_for_sleeps(3);
-	started.advance(FETCH_TIMEOUT);
+	started.advance(fetcher::FETCH_TIMEOUT);
 	started.wait_for_sleeps(4);
 	std::thread::sleep(Duration::from_millis(50));
 
@@ -885,7 +887,7 @@ fn a_chain_that_restarted_is_reported_before_the_fetch_it_brings_forward() {
 
 	assert_eq!(
 		(once_told.mismatches, started.timer.remaining().last()),
-		(people_gave(TEST_STACK_WIPED_PEOPLE), Some(&FETCH_TIMEOUT))
+		(people_gave(TEST_STACK_WIPED_PEOPLE), Some(&fetcher::FETCH_TIMEOUT))
 	);
 }
 

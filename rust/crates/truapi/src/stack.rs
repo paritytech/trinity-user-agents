@@ -15,6 +15,7 @@
 mod build_config;
 #[cfg(not(target_arch = "wasm32"))]
 mod chain_config;
+mod fetcher;
 #[cfg(test)]
 mod fixtures;
 mod held;
@@ -39,6 +40,7 @@ use crate::{CallError, ProductId, dotns_name::is_dns_label, product_id::PRODUCT_
 pub use build_config::{AppIds, BuildConfig, BuildConfigError};
 #[cfg(not(target_arch = "wasm32"))]
 pub use chain_config::ChainConfigError;
+pub use fetcher::StackFetcher;
 pub use host_chain::HostChain;
 pub use payment_asset::{KeptAsset, PaymentAsset};
 #[cfg(not(target_arch = "wasm32"))]
