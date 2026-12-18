@@ -1790,6 +1790,11 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
     @Throws(HostRejection::class)
     fun deviceEncryptionKey(): ByteArray = inner.deviceEncryptionKey()
 
+    @Throws(HostRejection::class)
+    fun replaceDeviceEncryptionKey(secret: ByteArray) {
+        inner.replaceDeviceEncryptionKey(secret)
+    }
+
     /** Push a JSON-RPC response from a native chain connection into the runtime. */
     fun notifyChainResponse(connectionId: UInt, json: String) {
         inner.notifyChainResponse(connectionId, json)

@@ -218,6 +218,11 @@ without it. JSON values are stored as Remote Config strings.
 | `app_update_latest_build_android` | number | update prompt (optional) | `feature/app-update` — `RealAppUpdatePromptService` | A build below it, but not below the minimum, is offered the update. |
 | `app_update_url_android` | string | update prompt (optional) | `feature/app-update` — `RealAppUpdatePromptService` | Where "Update" goes. Without a web link the prompt has no "Update" button. |
 
+`debug`, `nightly` and `safetynet` builds have a Feature flags screen in the debug menu. It lists
+every value Remote Config serves as `true` or `false`. A flag switched there is saved on the device and
+read in place of the Firebase value until it is switched back. The screen also shows the Firebase
+installation ID and the environment signal the build sends, which Remote Config conditions match on.
+
 A chain descriptor in `chains` / `chains_v2` is a JSON object deserialised into
 `chains/src/main/java/io/paritytech/polkadotapp/chains/multiNetwork/chain/remote/model/ChainRemote.kt`
 (`chainId`, `genesisHash`, `name`, `addressPrefix`, `nodes[{url,name}]`, `assets[]`,
