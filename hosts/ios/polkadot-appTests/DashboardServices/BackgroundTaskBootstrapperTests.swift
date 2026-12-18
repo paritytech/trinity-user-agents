@@ -16,20 +16,12 @@ struct BackgroundTaskBootstrapperTests {
         #expect(migrator.migratedOnMainThread)
     }
 
-    @Test func readyForDashboardWhenConfigChainsTldAndUserAreInPlace() async {
+    @Test func readyForDashboardWhenConfigChainsAndUserAreInPlace() async {
         let bootstrapper = makeBootstrapper()
 
         let readiness = await bootstrapper.waitWhenReady(deadline: .seconds(5))
 
         #expect(readiness == .dashboard)
-    }
-
-    @Test func notReadyWithoutATld() async {
-        let bootstrapper = makeBootstrapper(tld: nil)
-
-        let readiness = await bootstrapper.waitWhenReady(deadline: .seconds(5))
-
-        #expect(readiness == .tldUnavailable)
     }
 
     @Test func notReadyBeforeOnboardingFinishes() async {
@@ -64,7 +56,6 @@ private extension BackgroundTaskBootstrapperTests {
 
     func makeBootstrapper(
         migrator: MockMigrator = MockMigrator(),
-        tld: String? = "dot",
         destination: RootDestination = .dashboard,
         appliedConfig: RemoteAppConfig? = Self.validConfig
     ) -> BackgroundTaskBootstrapper {
@@ -90,7 +81,6 @@ private extension BackgroundTaskBootstrapperTests {
                 initializer: initializer,
                 chainRegistryClosure: { chainRegistry },
                 remoteConfigManager: remoteConfigManager,
-                tldProvider: StubDotNsTldProvider(tld: tld),
                 appliedConfigReader: { appliedConfig },
                 destinationResolver: MockDecisionResolver(destination: destination)
             ),

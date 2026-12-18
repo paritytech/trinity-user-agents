@@ -33,32 +33,6 @@ struct RootInteractorSetupTests {
         #expect(remoteConfigManager.fetchCallCount == 2)
     }
 
-    @Test("a missing TLD gates destination")
-    @MainActor
-    func missingTldGatesDestination() async throws {
-        let spy = RootSetupOutputSpy()
-        let chainRegistry = MockChainRegistry()
-        chainRegistry.chainsOnSubscribe = [
-            makeChain(id: AppConfig.Chains.peopleChain),
-            makeChain(id: AppConfig.Chains.bulletInChain),
-            makeChain(id: AppConfig.Chains.assethubChain)
-        ]
-
-        let interactor = makeInteractor(
-            chainRegistry: chainRegistry,
-            tldProvider: StubDotNsTldProvider(tld: nil)
-        )
-        interactor.presenter = spy
-
-        interactor.setup()
-
-        let kind = await spy.nextFailureKind()
-
-        #expect(kind == .configuration(.tld), "Expected the configuration failure at the tld stage")
-        #expect(spy.didFailSetupCallCount == 1, "Expected one setup failure to be reported")
-        #expect(spy.didDecideCallCount == 0, "Expected no destination decision (gate holds)")
-    }
-
     @Test("a hanging config does not fail at the setup deadline")
     @MainActor
     func hangingConfigDoesNotFailAtSetupDeadline() async throws {
@@ -392,7 +366,6 @@ private extension RootInteractorSetupTests {
         chainRegistry: MockChainRegistry = MockChainRegistry(),
         pathMonitor: NetworkPathMonitoring = MockNetworkPathMonitor(),
         remoteConfigManager: MockRemoteConfigManager = MockRemoteConfigManager(),
-        tldProvider: DotNsTldProviding = StubDotNsTldProvider(tld: "dot"),
         appliedConfigReader: @escaping () -> RemoteAppConfig? = {
             RemoteAppConfig(
                 identityBackendUrl: URL(string: "https://example.com"),
@@ -427,7 +400,6 @@ private extension RootInteractorSetupTests {
             remoteConfigManager: remoteConfigManager,
             productPrewarmer: MockProductContentPrewarmer(),
             observer: RootSetupObserver(pathMonitor: pathMonitor),
-            tldProvider: tldProvider,
             appliedConfigReader: appliedConfigReader,
             clock: clock
         )

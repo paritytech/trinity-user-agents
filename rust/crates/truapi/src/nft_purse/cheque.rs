@@ -19,15 +19,16 @@ use crate::{
 	durable::RegistrationError,
 	host_logic::x25519_seal::{SealError, SealedBox, X25519PrivateKey},
 	nft::{
-		HandoffError, HandoffRequest, HandoffTag, ImportedItemKey, ItemKey, ItemSecret, NftLedger,
-		OperationKey, PurseId, ReclaimRequest, StartOperationError,
+		HandedOffItem, HandoffError, HandoffRequest, HandoffTag, ImportedItem, ImportedItemKey,
+		ItemKey, ItemSecret, NftLedger, OperationKey, PurseId, ReclaimRequest, RevokeDetectionHint,
+		StartOperationError,
 	},
 	platform::ProductId,
 	store::DbError,
 };
 
 /// Version of the cheque format this host writes.
-const CHEQUE_VERSION: u8 = 0;
+const CHEQUE_VERSION: u8 = 1;
 
 /// Domain of the hash that derives an ephemeral cheque's id from its receive key.
 const CHEQUE_ID_DOMAIN: &[u8] = b"nft-purse/cheque-id";
@@ -145,16 +146,32 @@ fn handoff_tag(creator: &ProductId, id: &NftPurseChequeId) -> HandoffTag {
 	HandoffTag([creator.as_str().as_bytes(), HANDOFF_TAG_SEPARATOR, &id.0].concat())
 }
 
+/// One item's entry in the plaintext a cheque seals.
+#[derive(Encode, Decode, zeroize::ZeroizeOnDrop)]
+struct SealedChequeItem {
+	/// The secret of the item's key.
+	secret: [u8; 64],
+	/// Where the item's NFT stood at its key when the cheque was made.
+	#[zeroize(skip)]
+	revoke_hint: Option<RevokeDetectionHint>,
+}
+
+impl From<&HandedOffItem> for SealedChequeItem {
+	fn from(handed_off: &HandedOffItem) -> Self {
+		let secret = *handed_off.secret.as_bytes();
+		Self { secret, revoke_hint: handed_off.revoke_hint.clone() }
+	}
+}
+
 /// The cheque for `to` carrying `items`, whose `secrets` are in the same order.
 fn seal_cheque(
 	to: &NftPurseChequeDestination,
 	id: NftPurseChequeId,
 	items: &BTreeSet<ItemKey>,
-	secrets: &[ItemSecret],
+	secrets: &[HandedOffItem],
 ) -> Result<NftPurseCheque, SealError> {
-	let secret_bytes: Zeroizing<Vec<[u8; 64]>> =
-		Zeroizing::new(secrets.iter().map(|secret| *secret.as_bytes()).collect());
-	let plaintext = Zeroizing::new(secret_bytes.encode());
+	let entries: Vec<SealedChequeItem> = secrets.iter().map(SealedChequeItem::from).collect();
+	let plaintext = Zeroizing::new(entries.encode());
 	let sealed = SealedBox::seal(recipient_key(to), &plaintext)?;
 	Ok(NftPurseCheque {
 		version: CHEQUE_VERSION,
@@ -220,25 +237,29 @@ pub enum CorruptedCheque {
 	},
 }
 
-/// Each item of `cheque` with its secret, opened with the recipient's X25519
-/// `secret`. Fails unless every listed item comes with the secret that signs
-/// for it, in the listed order.
+/// Each item of `cheque` with its secret and the sender's hint, opened with
+/// the recipient's X25519 `secret`. Fails unless every listed item comes with
+/// the secret that signs for it, in the listed order.
 pub fn open_cheque(
 	secret: &X25519PrivateKey,
 	cheque: &NftPurseCheque,
-) -> Result<Vec<ImportedItemKey>, CorruptedCheque> {
+) -> Result<Vec<ImportedItem>, CorruptedCheque> {
 	if cheque.version != CHEQUE_VERSION {
 		return Err(CorruptedCheque::UnknownVersion(cheque.version));
 	}
 	reject_duplicate_items(&cheque.items)?;
-	let secrets = decrypt_secrets(secret, &cheque.encrypted_secrets)?;
-	let keys = secrets
+	let entries = decrypt_items(secret, &cheque.encrypted_secrets)?;
+	let keys = entries
 		.iter()
 		.enumerate()
-		.map(|(position, secret)| imported_key_at(position, secret))
+		.map(|(position, entry)| imported_key_at(position, &entry.secret))
 		.collect::<Result<Vec<_>, _>>()?;
 	validate_metadata_matches_secrets(&cheque.items, &keys)?;
-	Ok(keys)
+	let items = keys
+		.into_iter()
+		.zip(&entries)
+		.map(|(key, entry)| ImportedItem { key, revoke_hint: entry.revoke_hint.clone() });
+	Ok(items.collect())
 }
 
 /// Fails on the first item of `items` listed twice.
@@ -248,15 +269,15 @@ fn reject_duplicate_items(items: &[NftPurseItemKey]) -> Result<(), CorruptedCheq
 	duplicate.map_or(Ok(()), |item| Err(CorruptedCheque::DuplicateItem(*item)))
 }
 
-/// The secrets sealed in `encrypted_secrets`, which is `ephemeral public key ‖
-/// nonce ‖ ciphertext`.
-fn decrypt_secrets(
+/// The item entries sealed in `encrypted_secrets`, which is `ephemeral public
+/// key ‖ nonce ‖ ciphertext`.
+fn decrypt_items(
 	secret: &X25519PrivateKey,
 	encrypted_secrets: &[u8],
-) -> Result<Zeroizing<Vec<[u8; 64]>>, CorruptedCheque> {
+) -> Result<Vec<SealedChequeItem>, CorruptedCheque> {
 	let sealed = SealedBox::from_bytes(encrypted_secrets)?;
 	let plaintext = Zeroizing::new(sealed.open(secret)?);
-	Ok(Zeroizing::new(Vec::<[u8; 64]>::decode(&mut plaintext.as_slice())?))
+	Ok(Vec::<SealedChequeItem>::decode(&mut plaintext.as_slice())?)
 }
 
 /// The key the secret at `position` of a cheque signs for, with that secret.

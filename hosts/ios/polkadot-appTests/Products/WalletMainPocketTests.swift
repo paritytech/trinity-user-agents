@@ -1,3 +1,4 @@
+import class TrUAPIHost.Stack
 import struct TrUAPIHost.ProductId
 import ChainRegistry
 import Foundation
@@ -14,30 +15,6 @@ import UIKit
 /// including the core removing one through a product's own bridge.
 @MainActor
 struct WalletMainPocketTests {
-    /// Warming fetches an archive per host-placed product. A change that landed
-    /// while the tab was still busy warming the last one must still reach it,
-    /// or the tab sits on a collection that has already moved.
-    @Test
-    func showsAChangeThatLandedWhileItWasStillWarmingTheLastOne() async throws {
-        let collection = InMemoryPocketCardStore()
-        let presenter = RecordingPresenter()
-        let interactor = makeInteractor(
-            collection: collection,
-            presenter: presenter,
-            warmDelay: .milliseconds(400)
-        )
-
-        interactor.setup()
-        try await presenter.waitForCards { _ in true }
-        let beforeTheChange = presenter.pocketCards.count
-
-        try await collection.add(loyalty, face: .nil)
-        try await presenter.waitForCards { $0.contains(loyalty.key) }
-
-        #expect(presenter.pocketCards.count > beforeTheChange)
-        #expect(presenter.pocketCards.last?.contains { $0.key == loyalty.key } == true)
-    }
-
     /// A removal the core made through a product's bridge writes to the same
     /// storage and nothing announces it, so the tab has to see it by following.
     @Test
@@ -56,26 +33,26 @@ struct WalletMainPocketTests {
         #expect(presenter.pocketCards.last?.contains { $0.key == loyalty.key } == false)
     }
 
-    /// The collectibles page is the stash product, named under each network's
-    /// own suffix, so a fixed suffix opens a page that exists on one network
-    /// only. It reads the collection over the host's chain connection, which it
-    /// gets only when opened as a product.
-    @Test(arguments: ["paseo", "testnet"])
-    func viewingCollectiblesOpensStashOnTheActiveNetworkAsAProduct(network: String) async throws {
-        let screen = CollectiblesScreen(tld: StubDotNsTldProvider(tld: network))
+    /// The collectibles page is the stash product, named under the stack's own
+    /// suffix, so a fixed suffix opens a page that exists on one network only.
+    /// It reads the collection over the host's chain connection, which it gets
+    /// only when opened as a product.
+    @Test
+    func viewingCollectiblesOpensStashOnTheStackNetworkAsAProduct() async throws {
+        let screen = try CollectiblesScreen(stack: TestStacks.paseoNextV2())
 
         screen.presenter.setup()
         try await screen.view.waitForCollectibles()
         screen.presenter.showCollectibles()
 
         #expect(screen.view.showsCollectibles)
-        #expect(try screen.wireframe.openedProduct == ProductId("stash.\(network)"))
+        #expect(try screen.wireframe.openedProduct == ProductId("stash.paseo"))
     }
 
     /// The Balance card opens its screen from the Wallet, so a tap on it must reach the wireframe that pushes it.
     @Test
     func openingTheBalanceCardShowsItsScreen() {
-        let screen = CollectiblesScreen(tld: StubDotNsTldProvider(tld: nil))
+        let screen = CollectiblesScreen(stack: nil)
 
         screen.presenter.showBalanceCard()
 
@@ -85,8 +62,8 @@ struct WalletMainPocketTests {
     /// The remote switch pulls the card from every installed app without a
     /// release.
     @Test
-    func theRemoteSwitchPullsTheCollectiblesCard() async {
-        let screen = CollectiblesScreen(tld: StubDotNsTldProvider(tld: "paseo"), collectiblesEnabled: false)
+    func theRemoteSwitchPullsTheCollectiblesCard() async throws {
+        let screen = try CollectiblesScreen(stack: TestStacks.paseoNextV2(), collectiblesEnabled: false)
 
         screen.presenter.setup()
 
@@ -108,20 +85,16 @@ private let loyalty = PocketCardEntry(
 private func makeInteractor(
     collection: InMemoryPocketCardStore = InMemoryPocketCardStore(),
     presenter: RecordingPresenter? = nil,
-    warmDelay: Duration = .zero,
-    tld: DotNsTldProviding = StubDotNsTldProvider(tld: nil),
+    stack: Stack? = nil,
     collectiblesEnabled: Bool = false
 ) -> WalletMainInteractor {
     let remoteConfig = MockRemoteConfigManager()
     remoteConfig.collectiblesEnabled = collectiblesEnabled
 
     let interactor = WalletMainInteractor(
-        pocketPrewarmer: PocketPrewarmer(
-            products: StubProductResolver(),
-            dotNsResolver: SlowArchives(delay: warmDelay)
-        ),
         pocket: ProductPocketService(collection: collection),
-        hostProvider: ProductHostFactory(tldProvider: tld),
+        stack: stack,
+        hostProvider: ProductHostFactory(stack: try! TestStacks.paseoNextV2()),
         remoteConfig: remoteConfig
     )
     interactor.presenter = presenter
@@ -165,8 +138,11 @@ private struct CollectiblesScreen {
     let wireframe = RecordingWireframe()
     let presenter: WalletMainPresenter
 
-    init(tld: DotNsTldProviding, collectiblesEnabled: Bool = true) {
-        let interactor = makeInteractor(tld: tld, collectiblesEnabled: collectiblesEnabled)
+    init(
+        stack: Stack?,
+        collectiblesEnabled: Bool = true
+    ) {
+        let interactor = makeInteractor(stack: stack, collectiblesEnabled: collectiblesEnabled)
         presenter = WalletMainPresenter(
             interactor: interactor,
             wireframe: wireframe
@@ -228,22 +204,4 @@ private final class RecordingWireframe: WalletMainWireframeProtocol {
 
     func showPocketCard(_: PocketCardViewModel) {}
     func confirmPocketCardRemoval(_: PocketCardViewModel, onConfirm _: @escaping () -> Void) {}
-}
-
-/// Stands in for the archive fetch a warm performs, which is the slow part the
-/// collection must not be read behind.
-private final class SlowArchives: DotNsResolverProtocol, @unchecked Sendable {
-    let delay: Duration
-
-    init(delay: Duration) {
-        self.delay = delay
-    }
-
-    func resolveToLocalURL(dotNsName: String) async throws -> URL {
-        if delay > .zero { try await Task.sleep(for: delay) }
-
-        return URL(fileURLWithPath: "/tmp/\(dotNsName)")
-    }
-
-    func clearCache() throws {}
 }

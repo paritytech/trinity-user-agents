@@ -664,6 +664,13 @@
     <string name="dev_reset_start_over">Start over</string>
     <string name="dev_reset_dismiss">Dismiss</string>
 
+    <string name="app_update_required_title">Update required</string>
+    <string name="app_update_required_message">This build is too old.</string>
+    <string name="app_update_available_title">Update available</string>
+    <string name="app_update_available_message">A newer build is ready to install.</string>
+    <string name="app_update_action">Update</string>
+    <string name="app_update_later">Later</string>
+
     <string name="common_search">Search</string>
 
     <string name="app_not_found_error">Couldn\'t find an app to open this</string>

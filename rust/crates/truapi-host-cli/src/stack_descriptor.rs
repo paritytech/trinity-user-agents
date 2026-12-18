@@ -9,7 +9,10 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 use reqwest::Url;
 use trinity_stack::{Chain, Descriptor, Fetched, Pointer, accept};
-use truapi::platform::{Pinned, ReservedValuesPolicy, Stack, StackError, StackFetchResponse};
+use truapi::platform::{
+	Pinned, ReservedValuesPolicy, Stack, StackAnswerError, StackError, StackFetchAnswer,
+	StackFetchRequest, StackFetchResponse,
+};
 
 /// A local file has no URL of its own; the pointer only carries the key to check. Every local
 /// file is read under it, so its `stack_id` does not tell one file's stack from another's.
@@ -17,7 +20,7 @@ const LOCAL_FILE_URL: &str = "https://local-file.invalid/";
 pub const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 /// The largest body `fetch` reads. A descriptor is a few kilobytes, and the
 /// largest light spec, a relay's with its checkpoint, is under 300 KiB.
-pub const MAX_FETCH_BYTES: usize = 1024 * 1024;
+pub const MAX_FETCH_BYTES: u32 = 1024 * 1024;
 
 pub fn refused(error: trinity_stack::Error) -> anyhow::Error {
 	anyhow!("refused ({}): {error}", error.code())
@@ -203,76 +206,66 @@ pub fn describe_pin_change(stored: &Descriptor, fetched: &Descriptor) -> Option<
 /// Why a descriptor URL served no descriptor.
 #[derive(derive_more::Display)]
 pub enum FetchError {
-	/// No answer, an error status or a redirect.
+	/// No answer could be read.
 	#[display("{_0}")]
 	Failed(String),
-	/// The body is larger than the fetch reads.
-	#[display("larger than {_0} bytes")]
-	TooLarge(usize),
+	/// The answer serves nothing.
+	#[display("{_0}")]
+	Refused(StackAnswerError),
 }
 
-/// The bytes a descriptor or light spec URL serves, or why it is unreachable. Redirects are
-/// refused: the URL rules hold for the URL the pointer names, and a redirect could lead to plain
-/// http.
+/// The bytes a descriptor or light spec URL serves, or why it is unreachable, read by the core's
+/// rules for what an answer serves.
 pub async fn fetch(url: &str, timeout: Duration) -> Result<Vec<u8>, FetchError> {
-	match fetch_if_changed(url, timeout, None, MAX_FETCH_BYTES).await? {
+	let request =
+		StackFetchRequest { url: url.to_owned(), if_none_match: None, max_bytes: MAX_FETCH_BYTES };
+	let answer = get(&request, timeout).await.map_err(FetchError::Failed)?;
+	match answer.into_response(&request).map_err(FetchError::Refused)? {
 		StackFetchResponse::Document { bytes, .. } => Ok(bytes),
 		StackFetchResponse::NotModified => {
-			unreachable!("a fetch without If-None-Match is never answered 304")
+			unreachable!("a 304 to a fetch without If-None-Match serves nothing")
 		},
 	}
 }
 
-/// [`fetch`], sending `if_none_match` as `If-None-Match` when it is given and reading at most
-/// `max_bytes`.
-pub async fn fetch_if_changed(
-	url: &str,
+/// What the server answers to the `GET` `request` describes.
+///
+/// Redirects are not followed, since the URL rules hold for the URL the pointer names and a
+/// redirect could lead to plain http. Only a `200`'s body is read, and reading stops once it
+/// passes `max_bytes`. Fails when no answer could be read.
+pub async fn get(
+	request: &StackFetchRequest,
 	timeout: Duration,
-	if_none_match: Option<&str>,
-	max_bytes: usize,
-) -> Result<StackFetchResponse, FetchError> {
-	let failed = |error: reqwest::Error| FetchError::Failed(error.to_string());
+) -> Result<StackFetchAnswer, String> {
 	let client = reqwest::Client::builder()
 		.timeout(timeout)
 		.redirect(reqwest::redirect::Policy::none())
 		.build()
-		.map_err(failed)?;
-	let mut request = client.get(url);
-	if let Some(etag) = if_none_match {
-		request = request.header(reqwest::header::IF_NONE_MATCH, etag);
+		.map_err(|error| error.to_string())?;
+	let mut get = client.get(&request.url);
+	if let Some(etag) = &request.if_none_match {
+		get = get.header(reqwest::header::IF_NONE_MATCH, etag);
 	}
-	let response = request.send().await.map_err(|error| match error.is_timeout() {
-		true => FetchError::Failed(format!("no answer within {}s", timeout.as_secs())),
-		false => failed(error),
-	})?;
-	let status = response.status();
-	if status == reqwest::StatusCode::NOT_MODIFIED && if_none_match.is_some() {
-		return Ok(StackFetchResponse::NotModified);
+	let failed = |error: reqwest::Error| match error.is_timeout() {
+		true => format!("no answer within {}s", timeout.as_secs()),
+		false => error.to_string(),
+	};
+	let mut response = get.send().await.map_err(failed)?;
+	let header = |name| {
+		let value = response.headers().get(name)?;
+		value.to_str().ok().map(str::to_owned)
+	};
+	let (etag, location) = (header(reqwest::header::ETAG), header(reqwest::header::LOCATION));
+	let status = response.status().as_u16();
+	let max_bytes = usize::try_from(request.max_bytes).unwrap_or(usize::MAX);
+	let mut body = Vec::new();
+	while status == 200 &&
+		body.len() <= max_bytes &&
+		let Some(chunk) = response.chunk().await.map_err(failed)?
+	{
+		body.extend_from_slice(&chunk);
 	}
-	if status.is_redirection() {
-		let location = response.headers().get(reqwest::header::LOCATION);
-		let location = location.and_then(|value| value.to_str().ok()).unwrap_or("nowhere");
-		return Err(FetchError::Failed(format!(
-			"HTTP {status} to {location}; redirects are not followed"
-		)));
-	}
-	if !status.is_success() {
-		return Err(FetchError::Failed(format!("HTTP {status}")));
-	}
-	if response.content_length().is_some_and(|length| length > max_bytes as u64) {
-		return Err(FetchError::TooLarge(max_bytes));
-	}
-	let etag = response.headers().get(reqwest::header::ETAG);
-	let etag = etag.and_then(|value| value.to_str().ok()).map(str::to_owned);
-	let mut response = response;
-	let mut bytes = Vec::new();
-	while let Some(chunk) = response.chunk().await.map_err(failed)? {
-		bytes.extend_from_slice(&chunk);
-		if bytes.len() > max_bytes {
-			return Err(FetchError::TooLarge(max_bytes));
-		}
-	}
-	Ok(StackFetchResponse::Document { bytes, etag })
+	Ok(StackFetchAnswer { status, etag, location, body })
 }
 
 /// Seconds since the Unix epoch, or 0 when the clock is before it.

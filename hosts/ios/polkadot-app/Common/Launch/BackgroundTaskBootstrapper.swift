@@ -7,7 +7,6 @@ enum BackgroundTaskReadiness: Equatable {
     case dashboard
     case notOnboarded
     case configUnavailable
-    case tldUnavailable
     case timedOut
 }
 
@@ -19,7 +18,6 @@ struct BackgroundTaskBootstrapDependencies {
     let initializer: AppSharedInitializing
     let chainRegistryClosure: ChainRegistryLazyClosure
     let remoteConfigManager: RemoteConfigManaging
-    let tldProvider: DotNsTldProviding
     let appliedConfigReader: () -> RemoteAppConfig?
     let destinationResolver: any DecisionResolver<RootDestination>
 }
@@ -63,10 +61,6 @@ private extension BackgroundTaskBootstrapper {
     func evaluateReadiness() -> BackgroundTaskReadiness {
         guard dependencies.appliedConfigReader()?.isValid == true else {
             return .configUnavailable
-        }
-
-        guard dependencies.tldProvider.currentTld() != nil else {
-            return .tldUnavailable
         }
 
         guard (try? dependencies.destinationResolver.resolve()) == .dashboard else {
