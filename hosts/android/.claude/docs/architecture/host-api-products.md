@@ -201,6 +201,54 @@ core starts from. The core reads the stack's link from the config and checks
 the descriptor against the link's key if the link carries one. A copy it
 refuses fails the runtime boot.
 
+`TrUAPIHostRuntimeProvider` installs `AppStackHostBridge` with `setStack` when
+it builds the runtime, on first use, so the core fetches the descriptor the
+stack's operator publishes and stores each newer copy. A copy that changes the
+chains runs from the next launch, as `restartRequired` in the status says; the
+app does not build the runtime again while it runs. The provider asks for a
+fetch each time the app returns to the foreground, and the core logs each
+`StackStatus` it reports under the marker `truapi.stack.status`. `logCoreLine`
+writes the line at debug level under the `truapi.core` tag, so it stays on the
+device, in the log of the builds with the debug menu.
+
+The bridge passes each status to `StackNotices`, which asks the core's
+`StackNoticeTracker` what the stack banner shows and holds the answer.
+`RootActivity` shows it above the payments notice, under the chain health bar.
+Release and Safetynet builds make the tracker for users, the other builds for
+testers, who also see a stack that has shut down, chains out of service and a
+fault in the stack. The app builds `StackNotices` on the main thread at start,
+so it makes the tracker, which loads the core, only when the first status
+arrives off the main thread. One `StackNotices` serves the whole process, so a
+notice the user closed stays closed until the app is started again.
+
+The app's dotNS TLD is the bundled stack's: `BundledStackTldProvider`, which
+`ProductsModule` binds as the `DotNsTldProvider`, reads it from the
+`networkSuffix()` of the `Stack` it opens, the TLD's bytes, and reads no chain.
+It opens the stack, which loads the core, on the first read rather than when
+the app builds its initializers on the main thread at start, and `getTld()`
+opens it on the IO dispatcher, since those initializers read the TLD from
+coroutines on the main thread. The core refuses any copy of the stack that
+changes the TLD, so it stays the same for as long as the build is installed,
+and the wallet derives its reserved identities under the TLD the core runs. A
+build whose stack does not open has no TLD.
+
+The services and contracts the app's own features use come from the stack too:
+the DUB, the TURN issuer, the IPFS gateway, the dotNS content resolver and
+registry, the Coinage instance and the AccountDataStore contract.
+`StackServicesStore`, which `ProductsModule` binds as the
+`StackServicesProvider` in `common`, reads them once per launch with
+`BundledStack.launchServices`, from the copy the core starts from: the bundled
+one, or a newer one the core stored, with what a stored copy lacks taken from
+the bundled one. Every later read in the launch gets that answer, a failure
+included, so a newer copy that changes a service takes effect at the next
+launch. The runtime gets the same answer as `HostRuntimeConfig.launchServices`,
+so the core can set `restartRequired` when the copy it starts from gives other
+services. The read fails when neither copy names the DUB with its TURN issuer,
+the IPFS gateway, the dotNS content resolver or the Coinage instance; the
+registry and the AccountDataStore contract are optional. The splash reads the
+services before it opens the first screen, and a launch without them stays on
+the splash with the services failure message.
+
 ### Chain agreement
 
 `featureSupported(Chain)` and `chainConnect` both answer from one

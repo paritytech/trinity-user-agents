@@ -46,7 +46,7 @@ import io.paritytech.polkadotapp.feature_coinage_impl.data.dataStore.AccountData
 import io.paritytech.polkadotapp.feature_coinage_impl.data.dataStore.DataStoreAccountKeys
 import io.paritytech.polkadotapp.feature_coinage_impl.data.dataStore.RealAccountDataStoreRepository
 import io.paritytech.polkadotapp.feature_coinage_impl.data.dataStore.RealDataStoreAccountKeys
-import io.paritytech.polkadotapp.feature_coinage_impl.data.dataStore.RemoteConfigAccountDataStoreConfigProvider
+import io.paritytech.polkadotapp.feature_coinage_impl.data.dataStore.StackAccountDataStoreConfigProvider
 import io.paritytech.polkadotapp.feature_coinage_impl.data.debug.RealCoinageDebugSettings
 import io.paritytech.polkadotapp.feature_coinage_impl.data.derivation.CoinKeypairDerivation
 import io.paritytech.polkadotapp.feature_coinage_impl.data.derivation.RealCoinKeypairDerivation
@@ -251,7 +251,7 @@ interface CoinageFeatureModule {
     fun bindDataStoreAccountKeys(impl: RealDataStoreAccountKeys): DataStoreAccountKeys
 
     @Binds
-    fun bindAccountDataStoreConfigProvider(impl: RemoteConfigAccountDataStoreConfigProvider): AccountDataStoreConfigProvider
+    fun bindAccountDataStoreConfigProvider(impl: StackAccountDataStoreConfigProvider): AccountDataStoreConfigProvider
 
     @Binds
     fun bindCoinagePrivacyConfigProvider(impl: RemoteConfigCoinagePrivacyConfigProvider): CoinagePrivacyConfigProvider
