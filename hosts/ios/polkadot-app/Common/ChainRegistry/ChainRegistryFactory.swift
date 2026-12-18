@@ -121,8 +121,7 @@ enum ChainRegistryFactory {
         return StackChainsSource(
             remoteConfig: FirebaseFacade.shared,
             stackServices: StackServicesStore.shared,
-            chainCaches: chainCaches,
-            operationQueue: OperationManagerFacade.runtimeSyncQueue
+            chainCaches: chainCaches
         )
     }
 

@@ -4,6 +4,7 @@ import SubstrateSdk
 import CommonService
 import ChainRegistry
 import EventCenter
+import StructuredConcurrency
 
 final class ChainSyncService: BaseSyncService {
     struct SyncModel {
@@ -42,84 +43,53 @@ final class ChainSyncService: BaseSyncService {
     override func performSyncUp() {
         logger.debug("[ChainSync] Did start chains sync")
 
-        let localChainsOperation = repository.fetchAllOperation(with: .init())
-        let remoteChainsWrapper = chainsSource.asyncWaitChains()
+        Task { [weak self] in
+            guard let self else { return }
 
-        let mappingOperation = createMappingOperation(
-            localChainsOperation: localChainsOperation,
-            remoteChainsWrapper: remoteChainsWrapper
-        )
-        mappingOperation.addDependency(remoteChainsWrapper.targetOperation)
-        mappingOperation.addDependency(localChainsOperation)
-
-        let saveOperation = createSaveOperation(mappingOperation: mappingOperation)
-        saveOperation.addDependency(mappingOperation)
-
-        let totalWrapper = remoteChainsWrapper
-            .insertingHead(operations: [localChainsOperation])
-            .insertingTail(operation: mappingOperation)
-            .insertingTail(operation: saveOperation)
-
-        execute(
-            wrapper: totalWrapper,
-            inOperationQueue: operationQueue,
-            runningCallbackIn: nil
-        ) { [weak self] result in
-            switch result {
-            case .success:
-                try? self?.complete(result: .success(mappingOperation.extractNoCancellableResultData()))
-            case let .failure(error):
-                self?.complete(result: .failure(error))
+            do {
+                let syncModel = try await fetchSyncModel()
+                let removedIds = syncModel.removed.map(\.chainId)
+                try await repository.saveOperation({ syncModel.newOrUpdated }, { removedIds }).asyncExecute()
+                complete(result: .success(syncModel))
+            } catch {
+                complete(result: .failure(error))
             }
         }
     }
 
     // MARK: Private methods
 
-    private func createMappingOperation(
-        localChainsOperation: BaseOperation<[ChainModel]>,
-        remoteChainsWrapper: CompoundOperationWrapper<[RemoteChainModel]>
-    ) -> ClosureOperation<SyncModel> {
-        ClosureOperation<SyncModel> {
-            let localModels = try localChainsOperation.extractNoCancellableResultData()
-            do {
-                let remoteModels = try remoteChainsWrapper.targetOperation.extractNoCancellableResultData()
+    private func fetchSyncModel() async throws -> SyncModel {
+        let localModels = try await repository.fetchAllOperation(with: .init()).asyncExecute()
+        do {
+            let remoteModels = try await chainsSource.chains()
 
-                self.logger.debug("[ChainSync] remote chains found \(remoteModels.count)")
+            logger.debug("[ChainSync] remote chains found \(remoteModels.count)")
 
-                remoteModels.forEach { model in
-                    self.logger.debug(
-                        "[ChainSync] remote chain id=\(model.chainId) name=\(model.name) nodes=\(model.nodes.map(\.url))"
-                    )
-                }
-
-                let newOrUpdated = remoteModels.enumerated().compactMap { index, object in
-                    self.chainConverter.update(
-                        localModel: localModels.first(where: { $0.chainId == object.chainId }),
-                        remoteModel: object,
-                        additionalAssets: [],
-                        order: Int64(index)
-                    )
-                }
-
-                let remoteIds = Set(remoteModels.map(\.chainId))
-                let chainsToRemove = localModels
-                    .filter { !remoteIds.contains($0.chainId) }
-
-                return SyncModel(newOrUpdated: newOrUpdated, removed: chainsToRemove)
-            } catch {
-                self.logger.error("[ChainSync] Keeping the local chains because the remote ones are unavailable: \(error)")
-                return SyncModel(newOrUpdated: localModels, removed: [])
+            remoteModels.forEach { model in
+                logger.debug(
+                    "[ChainSync] remote chain id=\(model.chainId) name=\(model.name) nodes=\(model.nodes.map(\.url))"
+                )
             }
-        }
-    }
 
-    private func createSaveOperation(
-        mappingOperation: ClosureOperation<SyncModel>
-    ) -> BaseOperation<Void> {
-        repository.saveOperation {
-            try mappingOperation.extractNoCancellableResultData().newOrUpdated
-        } _: { try mappingOperation.extractNoCancellableResultData().removed.map(\.chainId) }
+            let newOrUpdated = remoteModels.enumerated().compactMap { index, object in
+                chainConverter.update(
+                    localModel: localModels.first(where: { $0.chainId == object.chainId }),
+                    remoteModel: object,
+                    additionalAssets: [],
+                    order: Int64(index)
+                )
+            }
+
+            let remoteIds = Set(remoteModels.map(\.chainId))
+            let chainsToRemove = localModels
+                .filter { !remoteIds.contains($0.chainId) }
+
+            return SyncModel(newOrUpdated: newOrUpdated, removed: chainsToRemove)
+        } catch {
+            logger.error("[ChainSync] Keeping the local chains because the remote ones are unavailable: \(error)")
+            return SyncModel(newOrUpdated: localModels, removed: [])
+        }
     }
 
     private func complete(result: Result<SyncModel, Error>) {

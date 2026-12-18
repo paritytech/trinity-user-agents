@@ -1,10 +1,9 @@
 import Foundation
-import Operation_iOS
 import ChainRegistry
 import TrUAPIHost
 
 protocol StackChainsSourceProtocol: AnyObject {
-    func asyncWaitChains() -> CompoundOperationWrapper<[RemoteChainModel]>
+    func chains() async throws -> [RemoteChainModel]
 }
 
 /// Remote Config's chain list with each stack chain's entry filled in from the stack, so the wallet reaches a chain on
@@ -14,49 +13,26 @@ final class StackChainsSource: StackChainsSourceProtocol {
     private unowned let remoteConfig: RemoteConfigManaging
     private let stackServices: StackServicesStoreProtocol
     private let chainCaches: StackChainCachesProtocol
-    private let operationQueue: OperationQueue
 
     init(
         remoteConfig: RemoteConfigManaging,
         stackServices: StackServicesStoreProtocol,
-        chainCaches: StackChainCachesProtocol,
-        operationQueue: OperationQueue
+        chainCaches: StackChainCachesProtocol
     ) {
         self.remoteConfig = remoteConfig
         self.stackServices = stackServices
         self.chainCaches = chainCaches
-        self.operationQueue = operationQueue
     }
 
-    func asyncWaitChains() -> CompoundOperationWrapper<[RemoteChainModel]> {
+    func chains() async throws -> [RemoteChainModel] {
         let services = stackServices.services()
-        let configWrapper = remoteConfig.asyncWaitChainConfig()
-        let decodeOperation = ClosureOperation<[RemoteChainModel]> {
-            let config = try configWrapper.targetOperation.extractNoCancellableResultData()
-            let chains = try Self.chainConfig(config, takingStackChainsFrom: services)
-            return try JSONDecoder().decode([RemoteChainModel].self, from: chains)
-        }
-        decodeOperation.addDependency(configWrapper.targetOperation)
+        let config = try Self.chainConfig(remoteConfig.syncedChainConfig(), takingStackChainsFrom: services)
+        let chains = try JSONDecoder().decode([RemoteChainModel].self, from: config)
 
         // The sync keeps the chains it has when this read fails, so drop the caches only after the chains decode, and
         // fail the read when the drop fails.
-        let dropWrapper = OperationCombiningService<Void>.compoundNonOptionalWrapper(
-            operationQueue: operationQueue
-        ) { [chainCaches] in
-            _ = try decodeOperation.extractNoCancellableResultData()
-            return chainCaches.dropCaches(ofChainsIn: services?.chains ?? [])
-        }
-        dropWrapper.addDependency(operations: [decodeOperation])
-
-        let chainsOperation = ClosureOperation<[RemoteChainModel]> {
-            try dropWrapper.targetOperation.extractNoCancellableResultData()
-            return try decodeOperation.extractNoCancellableResultData()
-        }
-        chainsOperation.addDependency(dropWrapper.targetOperation)
-
-        return dropWrapper
-            .insertingHead(operations: configWrapper.allOperations + [decodeOperation])
-            .insertingTail(operation: chainsOperation)
+        try await chainCaches.dropCaches(ofChainsIn: services?.chains ?? [])
+        return chains
     }
 }
 
