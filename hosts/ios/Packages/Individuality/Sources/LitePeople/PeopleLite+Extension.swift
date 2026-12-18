@@ -54,10 +54,6 @@ public extension PeopleLitePallet {
     }
 }
 
-public extension Extrinsic.TransactionExtensionId {
-    static let peopleLiteAuth = "PeopleLiteAuth"
-}
-
 extension PeopleLitePallet.TransactionExtension: OnlyExplicitTransactionExtending {
-    public var txExtensionId: String { Extrinsic.TransactionExtensionId.peopleLiteAuth }
+    public var txExtensionId: String { "PeopleLiteAuth" }
 }

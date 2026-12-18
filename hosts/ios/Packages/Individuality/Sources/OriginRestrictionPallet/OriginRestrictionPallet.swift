@@ -21,10 +21,6 @@ public extension OriginRestrictionPallet {
     }
 }
 
-public extension Extrinsic.TransactionExtensionId {
-    static let restrictOrigins = "RestrictOrigins"
-}
-
 extension OriginRestrictionPallet.TransactionExtension: OnlyExplicitTransactionExtending {
-    public var txExtensionId: String { Extrinsic.TransactionExtensionId.restrictOrigins }
+    public var txExtensionId: String { "RestrictOrigins" }
 }

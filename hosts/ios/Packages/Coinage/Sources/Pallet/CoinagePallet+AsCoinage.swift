@@ -183,16 +183,12 @@ extension CoinagePallet {
 
 // MARK: - TransactionExtending
 
-public extension Extrinsic.TransactionExtensionId {
-    static let asCoinage = "AsCoinage"
-}
-
 extension CoinagePallet.AsCoinageTxExtension: TransactionExtending {
     private enum AsCoinageTxExtensionError: Error {
         case missingRequiredData
     }
 
-    var txExtensionId: String { Extrinsic.TransactionExtensionId.asCoinage }
+    var txExtensionId: String { "AsCoinage" }
 
     func implicit(
         using _: DynamicScaleEncodingFactoryProtocol,

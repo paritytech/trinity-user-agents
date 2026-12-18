@@ -119,12 +119,8 @@ public extension PGASPallet.AsPgasTxExtension {
 
 // MARK: - TransactionExtending
 
-public extension Extrinsic.TransactionExtensionId {
-    static let asPgas = "AsPgas"
-}
-
 extension PGASPallet.AsPgasTxExtension: TransactionExtending {
-    public var txExtensionId: String { Extrinsic.TransactionExtensionId.asPgas }
+    public var txExtensionId: String { "AsPgas" }
 
     public func implicit(
         using _: DynamicScaleEncodingFactoryProtocol,
