@@ -170,6 +170,7 @@ js/packages/
   trinity-stack/           @parity/trinity-stack: the trinity-stack crate as WASM, plus
                           reading with a store and publishing; `/reader` keeps stacks
                           current from build copies the `trinity-stack` CLI writes
+js/quickjs-worker/         TrUAPI client and frame transport embedded in native QuickJS workers
 js/container/              TS lockdown container for the iOS host web view; bundles into
                            ios/truapi-host/Sources/TrUAPIHost/Resources/truapi-container.js;
                            owns the host connection whose frame channel products encode over
@@ -253,9 +254,17 @@ funding calls share the newest live connection and fall back to a surviving one.
 Native and web engines receive a `WorkerAttempt` for each start. The engine opens
 its execution through the attempt and returns a `WorkerLaunch` whose `stop()`
 cancels startup or stops the running worker.
-The [iOS host](hosts/ios/polkadot-app/Modules/Products/TrUAPI/Worker/WebViewWorkerHost.swift)
+Android and iOS run JavaScript workers in a hidden WebView by default.
+To run the next worker in the Rust core, enable **QuickJS workers** on Android
+or **Run JavaScript workers in QuickJS** on iOS in debug settings. QuickJS loads
+a single bundled ES module and provides the
+[TrUAPI client](js/quickjs-worker/README.md) as `globalThis.truapi`.
+The [Playground echo worker](playground/public/worker/quickjs-echo.js) shows how
+to reply to a Chat action without browser APIs.
+
+The [iOS host](hosts/ios/polkadot-app/Modules/Products/TrUAPI/Worker/ProductWorkerHost.swift)
 uses a [worker builder](hosts/ios/polkadot-app/Modules/Products/TrUAPI/Worker/TrUAPIWorkerBuilder.swift)
-to create one headless WebView per attempt. Chat and Pocket share the same worker
+to create one runtime per attempt. Chat and Pocket share the same worker
 when both hold a claim for the same product. Their [render subscriptions](hosts/ios/polkadot-app/Modules/Products/TrUAPI/Worker/ProductWorkerRuntime.swift)
 keep the last tree on screen and draw again when the worker reconnects or restarts.
 Failed renders retry with a delay that grows from one to thirty seconds. Chat also
@@ -263,7 +272,7 @@ retries a render that completes without drawing. Pocket keeps its cached face.
 On Android, Chat binds its messaging surface before `ProductChatWorkerFactory`
 claims the worker. The claim ends with the Chat extension. A worker already
 running for Pocket uses the same surface.
-The entry module and its same-origin imports can fail startup.
+In a WebView, the entry module and its same-origin imports can fail startup.
 An exception in a separate page script leaves the worker running.
 The [Android SDK](android/truapi-host/README.md#shared-product-workers) closes
 worker state streams and rejects new worker commands when the runtime closes.
