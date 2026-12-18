@@ -127,9 +127,3 @@ describe("the host page publishes the compatibility global", () => {
     });
   });
 });
-
-// The inbound Chat action path is not covered here. It had three source-level
-// assertions, of which only the `publishChatAction` declaration check could be
-// made to fail at all, and that one proved nothing a type error would not. No
-// product in reach subscribes to Chat actions, so `injectChatAction` is
-// declared and untested.
