@@ -748,7 +748,7 @@ pub fn test_build_config(
 		"name": "test",
 		"link": link,
 		"reservedValues": reserved_values,
-		"chainIds": app_ids.chains,
+		"chainIds": app_ids.chains(),
 	});
 	serde_json::to_vec(&config).expect("a JSON value serialises")
 }

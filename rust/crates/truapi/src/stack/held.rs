@@ -35,7 +35,7 @@ impl HeldCopy {
 
 	/// The chains of this copy as a host's own features keep them.
 	pub fn host_chains(&self) -> Vec<HostChain> {
-		HostChain::of_stack(self.stack.id(), &self.descriptor, &self.app_ids.chains)
+		HostChain::of_stack(self.stack.id(), &self.descriptor, self.app_ids.chains())
 	}
 }
 

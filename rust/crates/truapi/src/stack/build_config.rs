@@ -34,10 +34,33 @@ pub struct BuildConfig {
 /// build config, as for a stack its build ships no copy of.
 #[derive(Clone, Default)]
 pub struct AppIds {
-	/// Chain ids, from the config's `chainIds`. A chain whose role is not
-	/// listed gets an id of its own, as
+	chains: BTreeMap<String, String>,
+}
+
+impl AppIds {
+	/// The ids `chains` gives, by role.
+	///
+	/// Fails with [`BuildConfigError::SharedChainId`] when two roles in
+	/// `chains` share an id.
+	pub fn new(chains: BTreeMap<String, String>) -> Result<Self, BuildConfigError> {
+		let mut roles_by_id: BTreeMap<&str, &str> = BTreeMap::new();
+		for (role, id) in &chains {
+			if let Some(first_role) = roles_by_id.insert(id, role) {
+				return Err(BuildConfigError::SharedChainId {
+					id: id.clone(),
+					roles: [first_role.to_owned(), role.clone()],
+				});
+			}
+		}
+		Ok(Self { chains })
+	}
+
+	/// Chain ids, from the config's `chainIds`, no two of them the same. A
+	/// chain whose role is not listed gets an id of its own, as
 	/// [`HostChain::chain_id`](super::HostChain::chain_id) says.
-	pub chains: BTreeMap<String, String>,
+	pub fn chains(&self) -> &BTreeMap<String, String> {
+		&self.chains
+	}
 }
 
 /// Why a build config was refused.
@@ -130,15 +153,7 @@ impl BuildConfig {
 			return Err(BuildConfigError::InvalidName { name: file.name });
 		}
 		let pointer = Pointer::from_link(&file.link).map_err(BuildConfigError::Link)?;
-		let mut roles_by_id: BTreeMap<&str, &str> = BTreeMap::new();
-		for (role, id) in &file.chain_ids {
-			if let Some(first_role) = roles_by_id.insert(id, role) {
-				return Err(BuildConfigError::SharedChainId {
-					id: id.clone(),
-					roles: [first_role.to_owned(), role.clone()],
-				});
-			}
-		}
+		let app_ids = AppIds::new(file.chain_ids)?;
 		let extra_genesis_hashes = file
 			.reserved_values
 			.extra_genesis_hashes
@@ -150,7 +165,6 @@ impl BuildConfig {
 			extra_genesis_hashes,
 			extra_tlds: file.reserved_values.extra_tlds,
 		};
-		let app_ids = AppIds { chains: file.chain_ids };
 		Ok(Self { name: file.name, pointer, reserved_values, app_ids })
 	}
 

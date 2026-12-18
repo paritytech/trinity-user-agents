@@ -2547,9 +2547,11 @@ fn a_bundled_stack_gives_each_role_the_chain_id_its_launch_services_carry() {
 	let content_resolver = format!("0x{}", hex::encode([0xb2; 20]));
 	descriptor["dotns"] = serde_json::json!({ "contentResolver": content_resolver });
 	descriptor["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
-	let app_ids = crate::stack::AppIds {
-		chains: BTreeMap::from([("People".to_owned(), "nightly-people".to_owned())]),
-	};
+	let app_ids = crate::stack::AppIds::new(BTreeMap::from([(
+		"People".to_owned(),
+		"nightly-people".to_owned(),
+	)]))
+	.expect("one role has one id");
 	let (link, signed) = crate::test_support::sign_test_descriptor(&descriptor);
 	let stack = BundledStack {
 		config: crate::test_support::test_build_config(
@@ -2599,9 +2601,11 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 	]);
 	bundled["dotns"] = serde_json::json!({ "contentResolver": address(0xb2) });
 	bundled["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
-	let app_ids = crate::stack::AppIds {
-		chains: BTreeMap::from([("People".to_owned(), "nightly-people".to_owned())]),
-	};
+	let app_ids = crate::stack::AppIds::new(BTreeMap::from([(
+		"People".to_owned(),
+		"nightly-people".to_owned(),
+	)]))
+	.expect("one role has one id");
 	let (link, signed_bundled) = crate::test_support::sign_test_descriptor(&bundled);
 	let config = HostRuntimeConfig {
 		stack: BundledStack {
@@ -2671,7 +2675,7 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 		let pointer = Pointer::from_link(&link).expect("test link is a stack link");
 		let descriptor: Descriptor =
 			serde_json::from_value(descriptor.clone()).expect("a test descriptor parses");
-		HostChain::of_stack(&pointer.stack_id(), &descriptor, &app_ids.chains)
+		HostChain::of_stack(&pointer.stack_id(), &descriptor, app_ids.chains())
 	};
 	let bundled_services = StackServices {
 		chains: chains_of(&bundled),

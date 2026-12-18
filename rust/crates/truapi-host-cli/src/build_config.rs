@@ -60,7 +60,7 @@ pub fn check(config: &BuildConfig, copy: &[u8]) -> Result<()> {
 		);
 	}
 	let app_ids = config.app_ids();
-	if let Some(role) = app_ids.chains.keys().find(|role| descriptor.chain(role).is_none()) {
+	if let Some(role) = app_ids.chains().keys().find(|role| descriptor.chain(role).is_none()) {
 		bail!("chainIds names the role {role}, but {copy_name} has no chain with it");
 	}
 	Ok(())
