@@ -143,8 +143,8 @@ fn decode_call_checked(
 }
 
 /// The chain's address prefix from its `System::SS58Prefix` constant, or the
-/// generic prefix when the chain declares none, or one that is not a `u16` up
-/// to [`ss58::MAX_PREFIX`].
+/// generic prefix when the chain declares none or declares one that is not a
+/// `u16` up to [`ss58::MAX_PREFIX`].
 fn ss58_prefix(metadata: &Metadata) -> u16 {
 	ss58::declared_prefix(metadata).unwrap_or(GENERIC_SS58_PREFIX)
 }
