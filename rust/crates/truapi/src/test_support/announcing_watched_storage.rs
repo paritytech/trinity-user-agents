@@ -19,9 +19,9 @@ use crate::{
 	time::{ManualTimer, Timer},
 };
 
-/// Metadata of Paseo Asset Hub Next at spec 3004000.
+/// Metadata of Paseo Asset Hub Next at spec 3007000.
 pub const ASSET_HUB_METADATA_BYTES: &[u8] =
-	include_bytes!("../../tests/fixtures/paseo-next-asset-hub-3004000-metadata.scale");
+	include_bytes!("../../tests/fixtures/paseo-next-asset-hub-3007000-metadata.scale");
 
 /// [`ASSET_HUB_METADATA_BYTES`], decoded.
 pub fn asset_hub_metadata() -> ArcMetadata {
