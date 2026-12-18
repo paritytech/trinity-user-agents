@@ -38,8 +38,8 @@ fn dot() -> Result<Value, &'static str> {
 	Ok(json!({ "tokenSymbol": "DOT", "tokenDecimals": 10 }))
 }
 
-/// An error, as a node that cannot serve the request answers, and as a
-/// native host answers for a chain its own chain list does not have yet. The
+/// The error a node answers when it cannot serve the request, and that a
+/// native host answers for a chain its chain list does not have yet. The
 /// core cannot tell the two apart.
 fn failed() -> Result<Value, &'static str> {
 	Err("the chain cannot be read")

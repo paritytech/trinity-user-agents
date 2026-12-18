@@ -599,7 +599,7 @@ pub trait NativeStackCallbacks: Send + Sync {
 	/// too, as when the chain does not hold the asset. The config can come out
 	/// the same, as for a chain whose entry has no asset with `assetId` 0 to
 	/// take its token. It comes at most once per runtime for the payment
-	/// asset, and for each chain's token and prefix.
+	/// asset, and once for each chain's token and each chain's prefix.
 	///
 	/// If a sync that called `chain_config` is still running, sync again once
 	/// it finishes, since it may have used the old config. Arrives on a core
