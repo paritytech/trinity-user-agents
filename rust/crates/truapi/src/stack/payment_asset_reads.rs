@@ -305,9 +305,7 @@ impl PaymentAssetChains {
 			tx.execute("DELETE FROM payment_asset_facts", [])?;
 			if let Some(facts) = facts {
 				tx.execute(
-					"INSERT INTO payment_asset_facts (read_for, pallet_index, symbol, decimals,
-						sufficient_where_issued, sufficient_where_paid)
-					 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+					STORE_FACTS,
 					rusqlite::params![
 						read_for,
 						facts.pallet_index,
@@ -339,24 +337,32 @@ impl PaymentAssetChains {
 	}
 }
 
+const STORE_FACTS: &str = r#"
+	INSERT INTO payment_asset_facts (
+		read_for, pallet_index, symbol, decimals, sufficient_where_issued, sufficient_where_paid
+	)
+	VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+"#;
+
+const STORED_FACTS: &str = r#"
+	SELECT pallet_index, symbol, decimals, sufficient_where_issued, sufficient_where_paid
+	FROM payment_asset_facts
+	WHERE read_for = ?1
+"#;
+
 /// The facts stored under `read_for`, read in the caller's transaction.
 fn stored_facts(conn: &Connection, read_for: &str) -> rusqlite::Result<Option<PaymentAssetFacts>> {
 	use rusqlite::OptionalExtension;
 
-	conn.query_row(
-		"SELECT pallet_index, symbol, decimals, sufficient_where_issued, sufficient_where_paid
-		 FROM payment_asset_facts WHERE read_for = ?1",
-		[read_for],
-		|row| {
-			Ok(PaymentAssetFacts {
-				pallet_index: row.get(0)?,
-				symbol: row.get(1)?,
-				decimals: row.get(2)?,
-				sufficient_where_issued: row.get(3)?,
-				sufficient_where_paid: row.get(4)?,
-			})
-		},
-	)
+	conn.query_row(STORED_FACTS, [read_for], |row| {
+		Ok(PaymentAssetFacts {
+			pallet_index: row.get(0)?,
+			symbol: row.get(1)?,
+			decimals: row.get(2)?,
+			sufficient_where_issued: row.get(3)?,
+			sufficient_where_paid: row.get(4)?,
+		})
+	})
 	.optional()
 }
 
