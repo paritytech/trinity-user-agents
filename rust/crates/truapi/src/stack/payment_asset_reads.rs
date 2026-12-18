@@ -17,7 +17,10 @@ use subxt::{
 };
 
 use super::{
-	StackServices, chain_config::Token, host_chain::HostChain, payment_asset::PaymentAsset,
+	StackServices,
+	chain_config::{self, Token},
+	host_chain::HostChain,
+	payment_asset::PaymentAsset,
 };
 use crate::{
 	chain::{ChainHeads, StorageWatchError, WatchedStorage},
@@ -142,25 +145,16 @@ fn write_asset(
 	facts: &PaymentAssetFacts,
 	type_extras: [(&str, Value); 3],
 ) {
-	let assets = entry.entry("assets").or_insert_with(|| json!([]));
-	if !assets.is_array() {
-		*assets = json!([]);
+	if chain_config::asset_mut(entry, asset_id).is_none() {
+		let assets = entry.entry("assets").or_insert_with(|| json!([]));
+		if !assets.is_array() {
+			*assets = json!([]);
+		}
+		let assets = assets.as_array_mut().expect("the assets were made a list above");
+		assets.push(json!({ "assetId": asset_id }));
 	}
-	let assets = assets.as_array_mut().expect("the assets were made a list above");
-	let kept =
-		|asset: &Value| asset.get("assetId").and_then(Value::as_u64) == Some(asset_id.into());
-	let asset = match assets.iter().position(kept) {
-		Some(index) => &mut assets[index],
-		None => {
-			assets.push(json!({ "assetId": asset_id }));
-			assets.last_mut().expect("an asset was pushed above")
-		},
-	};
-	let asset = asset
-		.as_object_mut()
-		.expect("only an object carries an assetId, and the pushed asset is one");
-	asset.insert("symbol".to_owned(), facts.token.symbol().into());
-	asset.insert("precision".to_owned(), facts.token.decimals().into());
+	let asset = chain_config::asset_mut(entry, asset_id).expect("the asset was added above");
+	chain_config::write_token(asset, &facts.token);
 	asset.insert("type".to_owned(), "statemine".into());
 	let extras = asset.entry("typeExtras").or_insert_with(|| json!({}));
 	if !extras.is_object() {

@@ -405,11 +405,12 @@ once and when such a host is told to restart. The host passes them to each runti
 `HostRuntimeConfig::launch_services`. [`src/native/config.rs`](src/native/config.rs)
 documents both, and [`StackServices`](src/stack/services.rs) says which copy each
 one comes from. `StackServices::chain_config` writes the stack's chains into the
-app's own chain config, with the payment asset as the core last read it from the
-stack's chains, as [`src/stack/chain_config.rs`](src/stack/chain_config.rs)
-describes. The core reads the asset once per launch, after the host installs its
-stack callbacks, and calls `NativeStackCallbacks::chain_config_changed` when a
-read changes that config.
+app's own chain config, with each chain's native token and the payment asset as
+the core last read them from the stack's chains, as
+[`src/stack/chain_config.rs`](src/stack/chain_config.rs) describes. The core
+reads them once per launch, after the host installs its stack callbacks, and
+calls `NativeStackCallbacks::chain_config_changed` when a read may have changed
+that config.
 `stale_chain_caches` in [`src/stack/host_chain.rs`](src/stack/host_chain.rs)
 names the chains whose cached data the host drops, and `BundledStack::chain_id`
 gives the id of a role's chain before the host reads its launch services.

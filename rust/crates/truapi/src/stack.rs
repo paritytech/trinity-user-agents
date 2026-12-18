@@ -18,6 +18,10 @@ mod build_config;
 #[cfg(not(target_arch = "wasm32"))]
 mod chain_config;
 #[cfg(not(target_arch = "wasm32"))]
+mod chain_property;
+#[cfg(not(target_arch = "wasm32"))]
+mod chain_property_reads;
+#[cfg(not(target_arch = "wasm32"))]
 mod claim_check;
 mod dub_attester;
 mod fetcher;
@@ -25,6 +29,8 @@ mod fetcher;
 mod fixtures;
 mod held;
 mod host_chain;
+#[cfg(not(target_arch = "wasm32"))]
+mod native_token;
 mod payment_asset;
 #[cfg(not(target_arch = "wasm32"))]
 mod payment_asset_reads;
@@ -45,6 +51,8 @@ use crate::{CallError, ProductId, dotns_name::is_dns_label, product_id::PRODUCT_
 pub use build_config::{AppIds, BuildConfig, BuildConfigError};
 #[cfg(not(target_arch = "wasm32"))]
 pub use chain_config::ChainConfigError;
+#[cfg(not(target_arch = "wasm32"))]
+pub use chain_property_reads::ChainPropertyReads;
 #[cfg(not(target_arch = "wasm32"))]
 pub use claim_check::{DubCheckError, check_dub_for_claim};
 pub use dub_attester::PeopleStorage;

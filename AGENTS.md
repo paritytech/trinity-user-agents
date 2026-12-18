@@ -18,8 +18,9 @@ rust/crates/
                          bundles or from one it imports by link, reads the host build
                          configs (`*.build.json`) that name a bundled one, and gives a native
                          host's own features the stack's chains under the ids the apps
-                         keep, written into their chain config with the payment asset
-                         as the stack's chains describe it, its `chain` module
+                         keep, written into their chain config with each chain's native
+                         token and the payment asset as the stack's chains describe
+                         them, its `chain` module
                          builds the core's own extrinsics through
                          `ExtrinsicService`, decodes the calls products hand over
                          with `DecodedCall` for the `Content` confirmation review,

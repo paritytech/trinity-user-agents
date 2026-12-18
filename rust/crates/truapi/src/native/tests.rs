@@ -2939,13 +2939,14 @@ fn serve_chains(
 	})
 }
 
-/// The app lists the payment asset as its chains describe it only after the
-/// core has read it. Installing the stack callbacks starts that read for the
-/// services the app launched with. Once the core keeps what it read, it tells
-/// the app to take its chain config again, and that config lists the asset
-/// as the chains do.
+/// The app lists the payment asset and each chain's native token as the
+/// chains describe them only after the core has read them. Installing the
+/// stack callbacks starts those reads for the services the app launched with.
+/// Once the core keeps what it read, it tells the app to take its chain
+/// config again, and that config lists the asset and the token as the chains
+/// do.
 #[test]
-fn installing_the_stack_callbacks_reads_the_payment_asset_and_tells_the_host() {
+fn installing_the_stack_callbacks_reads_the_payment_asset_and_native_tokens_and_tells_the_host() {
 	let address = |byte: u8| format!("0x{}", hex::encode([byte; 20]));
 	let mut bundled =
 		crate::test_support::test_descriptor("paseo", [0xa2; 32], [0xbb; 32], [0xcc; 32]);
@@ -3009,6 +3010,7 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_tells_the_host() {
 		assets_key("Asset", &asset.id.encode()),
 		asset_details(Sufficiency::Sufficient),
 	);
+	asset_hub.spec_properties = serde_json::json!({ "tokenSymbol": "DOT", "tokenDecimals": 10 });
 	let mut people = crate::chain::Node::new(3, 5);
 	people.metadata = ASSET_HUB_METADATA;
 	people.store_at_every_block(
@@ -3034,13 +3036,23 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_tells_the_host() {
 		runtime.set_stack_callbacks(Arc::new(ChainConfigWatcher { chain_configs: told })),
 		"a fresh runtime has no stack callbacks yet, so this install is the first"
 	);
-	chain_configs
-		.recv_timeout(std::time::Duration::from_secs(10))
-		.expect("the host is told to take its chain config again");
-	let listed = serde_json::json!([{
-		"chainId": asset.paid.chain_id,
-		"assets": [{ "assetId": asset.paid.asset_id, "symbol": "SEEDED", "precision": 2 }],
-	}]);
+	for read in ["the payment asset", "Asset Hub's native token"] {
+		chain_configs
+			.recv_timeout(std::time::Duration::from_secs(10))
+			.unwrap_or_else(|_| {
+				panic!("the host is told to take its chain config again after {read}")
+			});
+	}
+	let listed = serde_json::json!([
+		{
+			"chainId": asset.paid.chain_id,
+			"assets": [{ "assetId": asset.paid.asset_id, "symbol": "SEEDED", "precision": 2 }],
+		},
+		{
+			"chainId": asset.issued.chain_id,
+			"assets": [{ "assetId": 0, "symbol": "PAS", "precision": 12 }],
+		},
+	]);
 	let written = services
 		.chain_config(&listed.to_string(), config.database_directory.clone())
 		.expect("the config is a chain list");
@@ -3050,18 +3062,21 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_tells_the_host() {
 
 	let written: serde_json::Value = serde_json::from_str(&written).expect("the core writes JSON");
 	assert_eq!(
-		written[0]["assets"],
-		serde_json::json!([{
-			"assetId": asset.paid.asset_id,
-			"symbol": "pUSD",
-			"precision": 6,
-			"type": "statemine",
-			"typeExtras": {
-				"assetId": location.to_string(),
-				"palletName": "Assets",
-				"isSufficient": false,
-			},
-		}])
+		(written[1]["assets"][0].clone(), written[0]["assets"].clone()),
+		(
+			serde_json::json!({ "assetId": 0, "symbol": "DOT", "precision": 10 }),
+			serde_json::json!([{
+				"assetId": asset.paid.asset_id,
+				"symbol": "pUSD",
+				"precision": 6,
+				"type": "statemine",
+				"typeExtras": {
+					"assetId": location.to_string(),
+					"palletName": "Assets",
+					"isSufficient": false,
+				},
+			}])
+		)
 	);
 }
 

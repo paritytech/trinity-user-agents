@@ -120,9 +120,9 @@ pub struct NativeTrUApiHostRuntime {
 	pocket: PocketCards,
 	/// The stack the runtime runs and the refresh of its descriptor.
 	stack_refresh: StackRefresh,
-	/// The read of the payment asset's facts, once the stack callbacks are
-	/// installed.
-	payment_asset_read: OnceLock<BackgroundTask>,
+	/// The read of the payment asset's facts and the chains' native tokens,
+	/// once the stack callbacks are installed.
+	chain_read: OnceLock<BackgroundTask>,
 	/// The core database directory, which holds the funding resume marker.
 	database_directory: std::path::PathBuf,
 	/// Forwards core warnings to the host of this runtime until the runtime drops.
@@ -244,7 +244,7 @@ impl NativeTrUApiHostRuntime {
 			balance: OnceLock::new(),
 			pocket,
 			stack_refresh,
-			payment_asset_read: OnceLock::new(),
+			chain_read: OnceLock::new(),
 			database_directory: runtime_config.database_directory.clone(),
 			_host_sink: host_sink,
 		}))
@@ -686,15 +686,15 @@ impl NativeTrUApiHostRuntime {
 	/// the stack's DUB in the background. Reports the current status to
 	/// `callbacks` first.
 	///
-	/// Also starts reading the payment asset of the
-	/// [`HostRuntimeConfig::launch_services`] from its chains, which tells
-	/// `callbacks` through [`NativeStackCallbacks::chain_config_changed`]
-	/// when the chain config [`StackServices::chain_config`] writes changes.
+	/// Also starts reading the payment asset and the chains' native tokens
+	/// of the [`HostRuntimeConfig::launch_services`], and calls
+	/// [`NativeStackCallbacks::chain_config_changed`] when either may change
+	/// the result of [`StackServices::chain_config`].
 	///
 	/// Set-once: answers whether this call installed them. A runtime without
-	/// them stays on the copy it started from, and reads no payment asset.
+	/// them stays on the copy it started from, and reads neither.
 	///
-	/// The refresh and the read hold `callbacks` until this runtime drops.
+	/// The refresh and the reads hold `callbacks` until this runtime drops.
 	/// Hold the runtime weakly from them: a strong reference keeps it, and
 	/// its refresh, running after the host builds a new one.
 	///
@@ -707,13 +707,12 @@ impl NativeTrUApiHostRuntime {
 			return false;
 		}
 		let read = self.stack_refresh.host_launched_with().and_then(|services| {
-			self.runtime.read_payment_asset(&services, move || {
-				tell_chain_config_changed(callbacks.as_ref())
-			})
+			self.runtime
+				.read_from_chains(&services, move || tell_chain_config_changed(callbacks.as_ref()))
 		});
 		if let Some(read) = read {
 			assert!(
-				self.payment_asset_read.set(read).is_ok(),
+				self.chain_read.set(read).is_ok(),
 				"only the call that starts the refresh starts the read"
 			);
 		}
@@ -1278,7 +1277,10 @@ impl NativeProductExecution {
 		if let Some(token) = token {
 			self.ws_bridge.revoke(&token);
 		}
-		self.product_controls.lock().expect("native product control mutex poisoned").clear();
+		self.product_controls
+			.lock()
+			.expect("native product control mutex poisoned")
+			.clear();
 	}
 
 	/// The control of the newest product connection that is still open.
@@ -1468,8 +1470,9 @@ impl NativeProductExecution {
 		self.require_renderer()?;
 		let control = self.live_control().ok_or(crate::ProductRuntimeError::NotConnected)?;
 		let stream = control.render(request).map_err(|error| match error {
-			crate::ProductRuntimeError::Closed if !self.closed.load(Ordering::Acquire) =>
-				crate::ProductRuntimeError::NotConnected,
+			crate::ProductRuntimeError::Closed if !self.closed.load(Ordering::Acquire) => {
+				crate::ProductRuntimeError::NotConnected
+			},
 			other => other,
 		})?;
 		Ok(observe_renderer(stream, observer, self.spawner.clone()))
@@ -1608,13 +1611,13 @@ impl Drop for NativeProductExecution {
 }
 
 /// Tells the host that the chain config [`StackServices::chain_config`]
-/// writes changed, and logs it.
+/// writes may have changed, and logs it.
 ///
 /// [`StackServices::chain_config`]: crate::platform::StackServices::chain_config
 fn tell_chain_config_changed(callbacks: &dyn NativeStackCallbacks) {
 	tracing::info!(
 		target: markers::STACK_CHAIN_CONFIG_CHANGED.target,
-		"the stack's chain config changed"
+		"the stack's chain config may have changed"
 	);
 	callbacks.chain_config_changed();
 }
