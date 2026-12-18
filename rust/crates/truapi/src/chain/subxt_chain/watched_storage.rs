@@ -25,7 +25,7 @@ use futures::stream::{self, BoxStream, StreamExt, TryStreamExt};
 use subxt::{client::OnlineClientAtBlock, config::SubstrateConfig, utils::H256};
 use subxt_rpcs::methods::legacy::StorageChangeSet;
 
-use super::{finalized_block, numbered};
+use super::numbered;
 use crate::{
 	chain::{
 		ChainHeads, HashAndNumber, HeadEvent, RawStorageChanges, WatchedHead, WatchedStorage,
@@ -60,7 +60,7 @@ impl WatchedStorage for ChainRuntime {
 		genesis: H256,
 	) -> Result<OnlineClientAtBlock<SubstrateConfig>, RuntimeFailure> {
 		let legacy = self.legacy(genesis).await?;
-		let finalized = finalized_block(&legacy, CLIENT_AT_FINALIZED_HEAD).await?;
+		let finalized = ChainHeads::finalized_block(self, genesis).await?;
 		reader::client_at_block(&legacy, finalized, CLIENT_AT_FINALIZED_HEAD).await
 	}
 

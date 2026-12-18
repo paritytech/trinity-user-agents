@@ -121,7 +121,6 @@ impl EvmNode {
 					.to_string()
 				};
 				let mut frames = vec![response(json!(subscription))];
-				let parent = self.node.block(self.node.finalized).hash;
 				let block = self.node.block(self.node.finalized + 1).hash;
 				let body = if matches!(outcome, Outcome::MissingExtrinsic) {
 					Vec::new()
@@ -140,25 +139,22 @@ impl EvmNode {
 					Outcome::SubmitError => unreachable!(),
 				};
 				self.node.events.insert(block, dispatch_events(dispatch));
-				frames.extend([
-					follow_event(json!({"event": "newBlock", "blockHash": block, "parentBlockHash": parent, "newRuntime": null})),
-					follow_event(json!({"event": "bestBlockChanged", "bestBlockHash": block})),
-					notification(json!({"event": "bestChainBlockIncluded", "block": {"hash": block, "index": "0"}})),
-				]);
+				let best = json!({"event": "bestBlockChanged", "bestBlockHash": block});
+				frames.extend(self.node.on_every_follow(&best));
+				frames.push(notification(
+					json!({"event": "bestChainBlockIncluded", "block": {"hash": block, "index": "0"}}),
+				));
 				if matches!(outcome, Outcome::Dropped) {
 					frames
 						.push(notification(json!({"event": "dropped", "error": "scripted stop"})));
 					return frames;
 				}
 				self.node.finalized += 1;
-				frames.extend([
-					follow_event(
-						json!({"event": "finalized", "finalizedBlockHashes": [block], "prunedBlockHashes": []}),
-					),
-					notification(
-						json!({"event": "finalized", "block": {"hash": block, "index": "0"}}),
-					),
-				]);
+				let finalized = json!({"event": "finalized", "finalizedBlockHashes": [block], "prunedBlockHashes": []});
+				frames.extend(self.node.on_every_follow(&finalized));
+				frames.push(notification(
+					json!({"event": "finalized", "block": {"hash": block, "index": "0"}}),
+				));
 				frames
 			},
 			_ => self.node.respond(request),

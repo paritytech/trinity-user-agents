@@ -284,6 +284,13 @@ closed product IDs are not retained.
 Statement submissions and allowance operations reuse the core's People-chain RPC
 client. Statement subscriptions each open their own connection.
 
+The core's own connection to a chain carries two `chainHead_v1_follow`
+subscriptions, which is all a light client allows: the Subxt client's, which
+submits transactions, and the follow hub's
+([shared chain follow RFC](docs/rfcs/shared-chain-follow.md)). Heads, transaction
+validation, the birth block of a built extrinsic, and reads of blocks the hub
+pins go through the hub. The legacy methods serve blocks older than the follow.
+
 A host that serves chain traffic itself embeds the `truapi-provider` crate: an
 embedded smoldot light client addressed by genesis hash. A provider built for a
 Trinity stack runs the chains of the stack's descriptor: the provider lists

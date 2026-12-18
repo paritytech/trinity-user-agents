@@ -1,12 +1,17 @@
 //! [`TxValidator`] for `ChainRuntime`.
 
-use subxt::{tx::ValidationResult, utils::H256};
+use parity_scale_codec::Decode;
+use subxt::{
+	tx::{TransactionInvalid, TransactionUnknown, TransactionValid, ValidationResult},
+	utils::H256,
+};
 
-use super::{best_block, failure};
 use crate::{
 	chain::{EncodedExtrinsic, TxValidator},
-	chain_runtime::{ChainRuntime, RuntimeFailure},
+	chain_runtime::{At, ChainRuntime, Lease, RuntimeFailure},
 };
+
+const METHOD: &str = "validate";
 
 #[async_trait::async_trait]
 impl TxValidator for ChainRuntime {
@@ -15,18 +20,34 @@ impl TxValidator for ChainRuntime {
 		genesis: H256,
 		extrinsic: &EncodedExtrinsic,
 	) -> Result<ValidationResult, RuntimeFailure> {
-		const METHOD: &str = "validate";
-		let legacy = self.legacy(genesis).await?;
-		let best = best_block(&legacy, METHOD).await?;
-		legacy
-			.client
-			.at_block_hash_and_number(best.hash, best.number)
-			.await
-			.map_err(|error| failure(METHOD, error))?
-			.tx()
-			.from_bytes(extrinsic.bytes().to_vec())
-			.validate()
-			.await
-			.map_err(|error| failure(METHOD, error))
+		let hub = self.follow_hub(genesis).await?;
+		let validated = |lease: Lease| async move {
+			// `TransactionSource::External`, the extrinsic, and the block it
+			// is validated against.
+			let mut args = vec![2u8];
+			args.extend_from_slice(extrinsic.bytes());
+			args.extend_from_slice(lease.block().hash.as_bytes());
+			lease.call("TaggedTransactionQueue_validate_transaction", &args).await
+		};
+		let output = hub.run(At::Best, validated).await.map_err(|error| error.into_failure(METHOD))?;
+		validation_result(&output)
 	}
+}
+
+/// The verdict in the output of `TaggedTransactionQueue_validate_transaction`,
+/// a `Result<ValidTransaction, TransactionValidityError>`.
+fn validation_result(output: &[u8]) -> Result<ValidationResult, RuntimeFailure> {
+	let verdict = match output {
+		[0, valid @ ..] => TransactionValid::decode(&mut &*valid).map(ValidationResult::Valid),
+		[1, 0, invalid @ ..] => {
+			TransactionInvalid::decode(&mut &*invalid).map(ValidationResult::Invalid)
+		},
+		[1, 1, unknown @ ..] => {
+			TransactionUnknown::decode(&mut &*unknown).map(ValidationResult::Unknown)
+		},
+		_ => Err("neither a valid nor an invalid transaction".into()),
+	};
+	verdict.map_err(|error| {
+		RuntimeFailure::host_failure(METHOD, format!("undecodable validation result: {error}"))
+	})
 }

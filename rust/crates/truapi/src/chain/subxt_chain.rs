@@ -1,6 +1,7 @@
 //! The chain capabilities implemented directly on `ChainRuntime`, over its
-//! per-chain subxt clients: the legacy client for reads, storage watches
-//! and validation, the shared chainHead client for submission. One file per
+//! per-chain clients: the follow hub for heads, validation and the blocks it
+//! pins, the legacy client for storage watches and blocks the hub cannot
+//! report, the shared chainHead client for submission. One file per
 //! capability.
 
 use core::error::Error;
@@ -37,34 +38,6 @@ async fn numbered(
 		.map_err(|error| failure(method, error))?
 		.ok_or_else(|| RuntimeFailure::host_failure(method, format!("unknown block {hash:?}")))?;
 	Ok(HashAndNumber { hash, number: header.number() })
-}
-
-/// The best block, as the node sees it now.
-async fn best_block(
-	legacy: &LegacyConnection,
-	method: &'static str,
-) -> Result<HashAndNumber, RuntimeFailure> {
-	let best = legacy
-		.methods
-		.chain_get_block_hash(None)
-		.await
-		.map_err(|error| failure(method, error))?
-		.ok_or_else(|| RuntimeFailure::host_failure(method, "node reported no best block"))?;
-	numbered(legacy, best, method).await
-}
-
-/// The latest finalized block.
-async fn finalized_block(
-	legacy: &LegacyConnection,
-	method: &'static str,
-) -> Result<HashAndNumber, RuntimeFailure> {
-	let finalized = legacy
-		.backend
-		.latest_finalized_block_ref()
-		.await
-		.map_err(|error| failure(method, error))?
-		.hash();
-	numbered(legacy, finalized, method).await
 }
 
 /// A transport that failed or closed means the chain is unavailable for now;

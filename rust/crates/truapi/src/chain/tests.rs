@@ -15,7 +15,7 @@ use subxt::{
 
 use super::{
 	BlockBackend, ChainHeads, DispatchOutcome, EncodedExtrinsic, HashAndNumber, HeadEvent, Heads,
-	TxSubmitter, TxValidator, WatchEvent,
+	TxSubmitter, TxValidator, WatchEvent, WatchedHead,
 };
 use crate::{
 	Spawner,
@@ -23,10 +23,11 @@ use crate::{
 	host_internal::extrinsic::tests::{
 		BULLETIN_METADATA_BYTES, bulletin_chain_state, runtime_call_serving_metadata, system_events,
 	},
-	test_support::{ScriptedProvider, notification_sender, wait_for_sent},
+	test_support::{ScriptedProvider, notification_sender},
 };
 
 mod evm_contract_caller;
+mod follow_hub;
 mod live_extrinsic_builder;
 mod live_storage_watch;
 
@@ -37,9 +38,6 @@ pub use live_storage_watch::{
 mod watched_storage;
 
 const GENESIS: H256 = H256([0xab; 32]);
-const FOLLOW_ID: &str = "follow-1";
-const FINALIZED_SUBSCRIPTION: &str = "finalized-heads";
-const BEST_SUBSCRIPTION: &str = "best-heads";
 const STORAGE_SUBSCRIPTION: &str = "storage";
 
 /// A linear chain the scripted node serves over both the legacy methods and
@@ -65,6 +63,18 @@ pub struct Node {
 	/// the chainHead backend reports an inclusion only once it saw the block.
 	follow_events: Vec<Value>,
 	watch_events: Vec<Value>,
+	/// Subscription ids of the follows opened so far.
+	follows: Vec<String>,
+	/// Whether a follow opens without sending an event.
+	silent_follows: bool,
+	/// Whether `chainHead_v1_storage` answers `limitReached`.
+	storage_limit_reached: bool,
+	/// Whether a `chainHead_v1_call` is started and never finished.
+	unfinished_calls: bool,
+	/// Whether a `chainHead_v1_stopOperation` goes unanswered.
+	unanswered_stops: bool,
+	/// How many blocks before the finalized one `initialized` also names.
+	replayed_finalized: u64,
 	next_operation: usize,
 	/// The `RuntimeMetadataPrefixed` bytes the node serves, the bulletin
 	/// fixture unless a test sets another.
@@ -94,6 +104,12 @@ impl Node {
 			validation: Validation::Valid,
 			follow_events: Vec::new(),
 			watch_events: Vec::new(),
+			follows: Vec::new(),
+			silent_follows: false,
+			storage_limit_reached: false,
+			unfinished_calls: false,
+			unanswered_stops: false,
+			replayed_finalized: 0,
 			next_operation: 0,
 			metadata: BULLETIN_METADATA_BYTES,
 			account_next_index: 0,
@@ -155,6 +171,46 @@ impl Node {
 			})
 			.collect();
 		json!({"block": at, "changes": changes})
+	}
+
+	/// `event` as a frame on each follow opened so far.
+	pub fn on_every_follow(&self, event: &Value) -> Vec<String> {
+		self.follows.iter().map(|follow| follow_event(follow, event.clone())).collect()
+	}
+
+	/// The follow event making block `number` the new head of `kind`.
+	fn head_event(&self, kind: WatchedHead, number: u64) -> Value {
+		let hash = self.block(number).hash;
+		match kind {
+			WatchedHead::Best => json!({"event": "bestBlockChanged", "bestBlockHash": hash}),
+			WatchedHead::Finalized => {
+				json!({"event": "finalized", "finalizedBlockHashes": [hash], "prunedBlockHashes": []})
+			},
+		}
+	}
+
+	/// The frames announcing block `number` as the new head of `kind` on
+	/// each follow opened so far.
+	pub fn head_frames(&self, kind: WatchedHead, number: u64) -> Vec<String> {
+		self.on_every_follow(&self.head_event(kind, number))
+	}
+
+	/// The frames of an operation started on the follow in `params`: the
+	/// reply naming it, then `events` with its id filled in.
+	fn operation(
+		&mut self,
+		response: &dyn Fn(Value) -> String,
+		params: &Value,
+		events: Vec<Value>,
+	) -> Vec<String> {
+		self.next_operation += 1;
+		let operation_id = format!("operation-{}", self.next_operation);
+		let mut frames = vec![response(json!({"result": "started", "operationId": operation_id}))];
+		frames.extend(events.into_iter().map(|mut event| {
+			event["operationId"] = json!(operation_id);
+			follow_event(params[0].as_str().unwrap(), event)
+		}));
+		frames
 	}
 
 	/// The frames the node answers one JSON-RPC request frame with: the
@@ -224,17 +280,68 @@ impl Node {
 					self.initial_storage_notification(params),
 				]
 			},
-			"chain_subscribeFinalizedHeads" => vec![response(json!(FINALIZED_SUBSCRIPTION))],
-			"chain_subscribeNewHeads" => vec![response(json!(BEST_SUBSCRIPTION))],
 			"chainHead_v1_follow" => {
-				vec![
-					response(json!(FOLLOW_ID)),
-					follow_event(json!({
+				let follow = format!("follow-{}", self.follows.len() + 1);
+				self.follows.push(follow.clone());
+				if self.silent_follows {
+					return vec![response(json!(follow))];
+				}
+				let mut frames = vec![
+					response(json!(follow)),
+					follow_event(&follow, json!({
 						"event": "initialized",
-						"finalizedBlockHashes": [self.block(self.finalized).hash],
+						"finalizedBlockHashes": (self.finalized - self.replayed_finalized..=self.finalized)
+							.map(|number| self.block(number).hash)
+							.collect::<Vec<_>>(),
 						"finalizedBlockRuntime": null
 					})),
-				]
+				];
+				for number in self.finalized + 1..=self.best {
+					frames.push(follow_event(&follow, json!({
+						"event": "newBlock",
+						"blockHash": self.block(number).hash,
+						"parentBlockHash": self.block(number - 1).hash,
+						"newRuntime": null
+					})));
+				}
+				let best = self.block(self.best).hash;
+				frames.push(follow_event(&follow, json!({"event": "bestBlockChanged", "bestBlockHash": best})));
+				frames
+			},
+			"chainHead_v1_body" => {
+				let hash = parse_hash(&params[1]).unwrap();
+				let done = if self.unservable_bodies.contains(&hash) {
+					json!({"event": "operationInaccessible"})
+				} else {
+					let body: Vec<String> = self
+						.bodies
+						.get(&hash)
+						.into_iter()
+						.flatten()
+						.map(|extrinsic| format!("0x{}", hex::encode(extrinsic)))
+						.collect();
+					json!({"event": "operationBodyDone", "value": body})
+				};
+				self.operation(&response, params, vec![done])
+			},
+			"chainHead_v1_storage" if self.storage_limit_reached => {
+				vec![response(json!({"result": "limitReached"}))]
+			},
+			"chainHead_v1_storage" => {
+				let hash = parse_hash(&params[1]).unwrap();
+				let items: Vec<Value> = params[2]
+					.as_array()
+					.unwrap()
+					.iter()
+					.filter_map(|item| {
+						let key = hex::decode(item["key"].as_str()?.trim_start_matches("0x")).ok()?;
+						let stored = self.storage.get(&hash).and_then(|stored| stored.get(&key));
+						let value = stored.or_else(|| self.events.get(&hash))?;
+						Some(json!({"key": item["key"], "value": format!("0x{}", hex::encode(value))}))
+					})
+					.collect();
+				let items = json!({"event": "operationStorageItems", "items": items});
+				self.operation(&response, params, vec![items, json!({"event": "operationStorageDone"})])
 			},
 			"chainHead_v1_header" => {
 				let header = self
@@ -242,22 +349,17 @@ impl Node {
 					.map(|header| json!(format!("0x{}", hex::encode(header.encode()))));
 				vec![response(header.unwrap_or(Value::Null))]
 			},
+			"chainHead_v1_call" if self.unfinished_calls => self.operation(&response, params, vec![]),
 			"chainHead_v1_call" => {
-				self.next_operation += 1;
-				let operation_id = format!("call-{}", self.next_operation);
 				let output = self.runtime_call(params[2].as_str().unwrap(), &params[1]);
-				vec![
-					response(json!({"result": "started", "operationId": operation_id})),
-					follow_event(json!({
-						"event": "operationCallDone",
-						"operationId": operation_id,
-						"output": format!("0x{}", hex::encode(output))
-					})),
-				]
+				let output = format!("0x{}", hex::encode(output));
+				self.operation(&response, params, vec![json!({"event": "operationCallDone", "output": output})])
 			},
 			"transactionWatch_v1_submitAndWatch" => {
 				let mut frames = vec![response(json!("tx-1"))];
-				frames.extend(self.follow_events.iter().cloned().map(follow_event));
+				for event in &self.follow_events {
+					frames.extend(self.on_every_follow(event));
+				}
 				frames.extend(self.watch_events.iter().map(|event| {
 					json!({
 						"jsonrpc": "2.0",
@@ -268,12 +370,12 @@ impl Node {
 				}));
 				frames
 			},
+			"chainHead_v1_stopOperation" if self.unanswered_stops => vec![],
 			"state_unsubscribeStorage" |
 			"chainHead_v1_unpin" |
+			"chainHead_v1_unfollow" |
 			"chainHead_v1_stopOperation" |
-			"transactionWatch_v1_unwatch" |
-			"chain_unsubscribeFinalizedHeads" |
-			"chain_unsubscribeNewHeads" => vec![response(Value::Null)],
+			"transactionWatch_v1_unwatch" => vec![response(Value::Null)],
 			other => {
 				vec![
 					json!({
@@ -318,11 +420,11 @@ fn parse_hash(value: &Value) -> Option<H256> {
 	(bytes.len() == 32).then(|| H256::from_slice(&bytes))
 }
 
-fn follow_event(result: Value) -> String {
+fn follow_event(follow: &str, result: Value) -> String {
 	json!({
 		"jsonrpc": "2.0",
 		"method": "chainHead_v1_followEvent",
-		"params": {"subscription": FOLLOW_ID, "result": result}
+		"params": {"subscription": follow, "result": result}
 	})
 	.to_string()
 }
@@ -333,15 +435,6 @@ fn storage_notification(change_set: Value) -> String {
 		"jsonrpc": "2.0",
 		"method": "state_storage",
 		"params": {"subscription": STORAGE_SUBSCRIPTION, "result": change_set}
-	})
-	.to_string()
-}
-
-fn head_notification(subscription: &str, header: &SubstrateHeader<H256>) -> String {
-	json!({
-		"jsonrpc": "2.0",
-		"method": "chain_newHead",
-		"params": {"subscription": subscription, "result": header}
 	})
 	.to_string()
 }
@@ -430,8 +523,7 @@ pub fn method_count(provider: &ScriptedProvider, method: &str) -> usize {
 
 const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Poll `events` on a thread, since the node only announces heads after the
-/// subscriptions are open, and hand back the first `count` of them.
+/// Poll `events` on a thread and hand back the first `count` of them.
 fn collect_in_background(
 	mut events: futures::stream::BoxStream<
 		'static,
@@ -451,14 +543,6 @@ fn collect_in_background(
 		let _ = sender.send(received);
 	});
 	receiver
-}
-
-fn wait_for_subscriptions(provider: &ScriptedProvider) {
-	let subscribed = |sent: &[String]| {
-		sent.iter().any(|request| request.contains("chain_subscribeFinalizedHeads")) &&
-			sent.iter().any(|request| request.contains("chain_subscribeNewHeads"))
-	};
-	assert!(subscribed(&wait_for_sent(provider, subscribed)), "head subscriptions not opened");
 }
 
 fn extrinsic(tag: u8) -> EncodedExtrinsic {
@@ -552,30 +636,28 @@ fn dispatch_outcome_without_a_dispatch_event_is_an_error() {
 }
 
 #[test]
-fn head_events_report_finalized_and_best_blocks() {
+fn head_events_report_the_current_heads_and_then_each_new_one() {
 	let (node, provider, chain) = serve(Node::new(3, 5));
 	let events = block_on(chain.head_events(GENESIS)).unwrap();
-	// The streams subscribe when first polled, so poll them before the node
-	// announces anything.
-	let received = collect_in_background(events, 2);
-	wait_for_subscriptions(&provider);
-	let (finalized, best) = {
-		let node = node.lock().unwrap();
-		(node.headers[4].clone(), node.headers[5].clone())
-	};
-	let notifications = notification_sender(&provider);
-	notifications
-		.unbounded_send(head_notification(FINALIZED_SUBSCRIPTION, &finalized))
-		.unwrap();
-	notifications
-		.unbounded_send(head_notification(BEST_SUBSCRIPTION, &best))
-		.unwrap();
+	let received = collect_in_background(events, 4);
+	let heads = [WatchedHead::Best, WatchedHead::Finalized];
+	for frame in heads.into_iter().flat_map(|kind| node.lock().unwrap().head_frames(kind, 4)) {
+		notification_sender(&provider).unbounded_send(frame).unwrap();
+	}
 
-	let mut received = received.recv_timeout(TIMEOUT).expect("two head events");
+	let mut received = received.recv_timeout(TIMEOUT).expect("four head events");
 	received.sort_by_key(|event| matches!(event, HeadEvent::Best(_)));
 	let node = node.lock().unwrap();
 
-	assert_eq!(received, vec![HeadEvent::Finalized(node.block(4)), HeadEvent::Best(node.block(5))],);
+	assert_eq!(
+		received,
+		vec![
+			HeadEvent::Finalized(node.block(3)),
+			HeadEvent::Finalized(node.block(4)),
+			HeadEvent::Best(node.block(5)),
+			HeadEvent::Best(node.block(4)),
+		],
+	);
 }
 
 #[test]
@@ -592,11 +674,8 @@ fn validate_reports_the_pool_verdict() {
 #[test]
 fn submit_and_watch_sends_the_bytes_once_and_ends_after_finalization() {
 	let mut node = Node::new(3, 5);
-	let (third, first, second) = (node.block(3).hash, node.block(4).hash, node.block(5).hash);
+	let (first, second) = (node.block(4).hash, node.block(5).hash);
 	node.follow_events = vec![
-		json!({"event": "newBlock", "blockHash": first, "parentBlockHash": third, "newRuntime": null}),
-		json!({"event": "newBlock", "blockHash": second, "parentBlockHash": first, "newRuntime": null}),
-		json!({"event": "bestBlockChanged", "bestBlockHash": second}),
 		json!({"event": "finalized", "finalizedBlockHashes": [first, second], "prunedBlockHashes": []}),
 	];
 	node.watch_events = vec![
@@ -695,16 +774,19 @@ fn head_events_report_only_blocks_the_node_announced() {
 	node.unservable_heights.extend([4, 5]);
 	let (node, provider, chain) = serve(node);
 	let events = block_on(chain.head_events(GENESIS)).unwrap();
-	let received = collect_in_background(events, 1);
-	wait_for_subscriptions(&provider);
-	let finalized = node.lock().unwrap().headers[6].clone();
-	notification_sender(&provider)
-		.unbounded_send(head_notification(FINALIZED_SUBSCRIPTION, &finalized))
-		.unwrap();
+	let received = collect_in_background(events, 3);
+	for frame in node.lock().unwrap().head_frames(WatchedHead::Finalized, 6) {
+		notification_sender(&provider).unbounded_send(frame).unwrap();
+	}
 
-	let received = received.recv_timeout(TIMEOUT).expect("a head event");
+	let mut received = received.recv_timeout(TIMEOUT).expect("three head events");
+	received.retain(|event| matches!(event, HeadEvent::Finalized(_)));
+	let node = node.lock().unwrap();
 
-	assert_eq!(received, vec![HeadEvent::Finalized(node.lock().unwrap().block(6))]);
+	assert_eq!(
+		received,
+		vec![HeadEvent::Finalized(node.block(3)), HeadEvent::Finalized(node.block(6))]
+	);
 }
 
 #[test]
@@ -746,19 +828,13 @@ fn submit_and_watch_ends_when_the_node_stops_tracking() {
 
 #[test]
 fn head_events_need_no_runtime_metadata() {
-	// Heads are hashed with Blake2-256 like extrinsics, so watching heads
-	// costs no metadata download.
+	// The hub numbers blocks from their headers, so watching heads costs no
+	// metadata download.
 	let (node, provider, chain) = serve(Node::new(3, 5));
 	let events = block_on(chain.head_events(GENESIS)).unwrap();
-	let received = collect_in_background(events, 1);
-	wait_for_subscriptions(&provider);
-	let best = node.lock().unwrap().headers[5].clone();
-	notification_sender(&provider)
-		.unbounded_send(head_notification(BEST_SUBSCRIPTION, &best))
-		.unwrap();
 
-	let received = received.recv_timeout(TIMEOUT).expect("a head event");
+	let received = collect_in_background(events, 2).recv_timeout(TIMEOUT).expect("two heads");
 
-	assert_eq!(received, vec![HeadEvent::Best(node.lock().unwrap().block(5))]);
+	assert!(received.contains(&HeadEvent::Best(node.lock().unwrap().block(5))));
 	assert_eq!(method_count(&provider, "Metadata_metadata_at_version"), 0);
 }
