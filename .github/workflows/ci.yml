@@ -751,6 +751,9 @@ jobs:
       - name: Test
         run: npm test --prefix js/packages/truapi
 
+      - name: Test the QuickJS product client
+        run: node --test js/quickjs-worker/bootstrap.test.mjs
+
       - name: Test shared product container
         run: |
           npm ci --prefix js/container --ignore-scripts
