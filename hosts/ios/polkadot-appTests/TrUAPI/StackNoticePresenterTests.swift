@@ -17,7 +17,7 @@ struct StackNoticePresenterTests {
 
         presenter.update(to: makeStackStatus(stale: true))
         presenter.update(to: makeStackStatus(stale: true))
-        display.closeByUser()
+        display.simulateClose()
         presenter.update(to: makeStackStatus())
         presenter.update(to: makeStackStatus(stale: true))
         presenter.update(to: makeStackStatus(restartRequired: true))
@@ -50,28 +50,4 @@ private func makePresenter(display: RecordingNoticeDisplay) -> StackNoticePresen
         tracker: StackNoticeTracker(audience: .testers),
         appStateStreamFactory: ApplicationStateStreamFactory(notificationCenter: NotificationCenter())
     )
-}
-
-@MainActor
-private final class RecordingNoticeDisplay: StackNoticeBannerProtocol {
-    enum Event: Equatable {
-        case shown(StackNotice)
-        case hidden
-    }
-
-    private(set) var events: [Event] = []
-    private var onClose: (() -> Void)?
-
-    func show(_ notice: StackNotice, onClose: @escaping () -> Void) {
-        events.append(.shown(notice))
-        self.onClose = onClose
-    }
-
-    func hide() {
-        events.append(.hidden)
-    }
-
-    func closeByUser() {
-        onClose?()
-    }
 }
