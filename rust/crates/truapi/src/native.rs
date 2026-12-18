@@ -25,11 +25,9 @@ mod executor;
 mod funding;
 mod funding_feed;
 mod funding_page;
-mod host_placed_chat;
 mod materials;
 mod platform;
 mod pocket;
-mod privileged_product;
 mod product_archive;
 mod product_source;
 mod public_profile;
@@ -45,7 +43,7 @@ pub use crate::{
 		dotns::{NavigateDecision, PocketDeeplinkAction, ProductLink},
 		scanner::{ScanFilter, ScanVerdict},
 	},
-	pocket_cards::{PinnedPocketCard, PocketAddError, PocketCardRemoval, PocketEntry},
+	pocket_cards::{PocketAddError, PocketCardRemoval, PocketEntry},
 };
 pub use callbacks::{
 	HostCallbacks, NativeBalanceCallbacks, NativeChatCallbacks, NativeContactsCallbacks,
@@ -64,12 +62,8 @@ pub use funding_page::{
 	funding_page_allows_media, funding_page_allows_navigation, funding_page_matches_return,
 	funding_page_origin,
 };
-#[allow(deprecated)]
-pub use host_placed_chat::{HostPlacedChat, host_placed_chats};
 pub use materials::{NativeMaterialsObserver, NativeMaterialsResolution};
 pub use pocket::NativePocketObserver;
-#[allow(deprecated)]
-pub use privileged_product::{pinned_pocket_cards, privileged_product_id, privileged_product_label};
 pub use product_archive::{ArchiveFile, archive_files};
 pub use product_source::{ProductSource, product_source};
 pub use public_profile::NativePublicProfileObserver;
@@ -130,14 +124,25 @@ impl Stack {
 		ProductId::from_share_host(&input).and_then(|product_id| self.served_id(&product_id).ok())
 	}
 
-	/// The dotNS TLD without the leading dot, as `tld` in Swift and Kotlin.
+	/// The network suffix that personhood proof contexts are built from: the
+	/// bytes of this stack's TLD, `paseo` on Paseo.
 	///
-	/// The core refuses any later copy of the stack that changes it, so it is
-	/// the TLD of every runtime built on this stack, and the one the wallet's
-	/// reserved identities derive under.
-	#[uniffi::method(name = "tld")]
-	pub fn owned_tld(&self) -> String {
-		self.tld().to_owned()
+	/// The core refuses any later copy of the stack that changes its TLD, so
+	/// every runtime built on this stack has the same suffix.
+	pub fn network_suffix(&self) -> Vec<u8> {
+		self.tld().as_bytes().to_vec()
+	}
+
+	/// A product link under a TLD this stack accepts, naming its product by the
+	/// id the stack serves it under: `game.dot.li` on a `paseo` stack links to
+	/// `game.paseo`.
+	pub fn parse_product_link(&self, input: String) -> Option<ProductLink> {
+		ProductLink::parse_served(&input, self)
+	}
+
+	/// The id of the product called `name` under this stack's TLD.
+	pub fn product_id_from_name(&self, name: String) -> Result<ProductId, ProductIdError> {
+		ProductId::from_name(&name, self.tld())
 	}
 
 	/// Share domains of the TLDs this stack accepts product names under.
@@ -234,14 +239,6 @@ pub fn product_id_name(product_id: ProductId) -> Option<String> {
 #[uniffi::export]
 pub fn product_id_matches_network(product_id: ProductId, network_suffix: String) -> bool {
 	product_id.matches_network(&network_suffix)
-}
-
-/// Whether `product_id` is the game product, Jollity, on any network.
-///
-/// `app.dim2.dot` is not.
-#[uniffi::export]
-pub fn product_id_is_game(product_id: ProductId) -> bool {
-	product_id.is_game_product()
 }
 
 /// Name an executable under its product's full dotNS namespace.

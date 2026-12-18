@@ -40,9 +40,11 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
         UserNotificationService.shared.startGatheringNotifications()
 
+        // A build whose bundled stack does not open stops here, before root setup waits on the network.
+        _ = TrUAPIBundledStack.stack
+
         LegacyGameAlarmCleanup.run()
         LegacyOnrampStateCleanup.run()
-        SavedDotNsTldCleanup.run()
 
         PushKitService.shared.register(for: [.voIP])
         application.registerForRemoteNotifications()

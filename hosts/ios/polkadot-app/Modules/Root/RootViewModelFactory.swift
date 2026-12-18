@@ -50,12 +50,6 @@ private extension RootViewModelFactory {
                 subtitle: .rootInitFailureChainsSubtitle,
                 actionTitle: .rootInitFailureAction
             )
-        case .tld:
-            makeIssue(
-                title: .rootInitFailureTldTitle,
-                subtitle: .rootInitFailureTldSubtitle,
-                actionTitle: nil
-            )
         }
     }
 

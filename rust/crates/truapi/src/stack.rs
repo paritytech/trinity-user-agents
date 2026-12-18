@@ -13,6 +13,7 @@
 //! differs from the descriptor.
 
 mod build_config;
+mod fetcher;
 mod held;
 mod pinned;
 mod records;
@@ -28,11 +29,13 @@ use truapi::latest::{
 use crate::{CallError, ProductId, dotns_name::is_dns_label, product_id::PRODUCT_SHARE_SUFFIX};
 
 pub use build_config::{BuildConfig, BuildConfigError};
+pub use fetcher::StackFetcher;
 pub use pinned::Pinned;
 pub use records::{CoreStorageRecords, ReplaceCheck, StackRecords};
 pub use refresh::{StackChecks, StackHost, StackRefresh};
 pub use source::{
-	StackFetchRequest, StackFetchResponse, StackMismatch, StackRefreshOutcome, StackStatus,
+	StackAnswerError, StackFetchAnswer, StackFetchRequest, StackFetchResponse, StackMismatch,
+	StackRefreshOutcome, StackStatus,
 };
 
 const POLKADOT_RELAY_GENESIS: [u8; 32] = [
@@ -593,10 +596,10 @@ impl Stack {
 	/// Polkadot's reserved TLD, then its own when it is another one.
 	///
 	/// Navigation and share hosts recognise a name under either, and
-	/// [`Self::served_id`] gives the id the stack serves it under. The native
-	/// helpers that take a `network_suffix`, such as `parse_product_link` and
-	/// `product_id_matches_network`, judge against the suffix the host passes
-	/// instead.
+	/// [`Self::served_id`] gives the id the stack serves it under. The free
+	/// native functions that take a `network_suffix`, such as
+	/// `parse_product_link` and `product_id_matches_network`, judge against
+	/// the suffix the host passes instead.
 	pub fn accepted_tlds(&self) -> impl Iterator<Item = &str> {
 		let own = (self.tld != RESERVED_TLD).then_some(self.tld.as_str());
 		[RESERVED_TLD].into_iter().chain(own)
