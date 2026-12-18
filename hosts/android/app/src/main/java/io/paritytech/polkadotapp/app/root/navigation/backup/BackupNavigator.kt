@@ -47,7 +47,12 @@ class BackupNavigator @Inject constructor(
     }
 
     override fun returnCreatedWallet() {
-        backToWithResult(R.id.claimUsernameFragment, CreateWalletPayload.REQUEST_KEY, CreateWalletPayload.Result.CREATED)
+        val claimingScreen = if (isOnBackStack(R.id.minimalOnboardingFragment)) {
+            R.id.minimalOnboardingFragment
+        } else {
+            R.id.claimUsernameFragment
+        }
+        backToWithResult(claimingScreen, CreateWalletPayload.REQUEST_KEY, CreateWalletPayload.Result.CREATED)
     }
 
     private fun startSystemScreen(intent: Intent) {

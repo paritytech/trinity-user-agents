@@ -66,8 +66,8 @@ import io.paritytech.polkadotapp.common.utils.isEnabled
 import io.paritytech.polkadotapp.common.utils.observe
 import io.paritytech.polkadotapp.common.utils.observeWhenCreated
 import io.paritytech.polkadotapp.design.components.docklet.DockletGestures
+import io.paritytech.polkadotapp.design.theme.AppTheme
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
-import io.paritytech.polkadotapp.designsystem.themes.PolkadotAppTheme
 import io.paritytech.polkadotapp.feature_app_update_api.domain.model.AppUpdatePrompt
 import io.paritytech.polkadotapp.feature_app_update_impl.presentation.recommended.RecommendedUpdateOverlay
 import io.paritytech.polkadotapp.feature_app_update_impl.presentation.required.AppUpdateRequiredActivity
@@ -429,11 +429,11 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
 }
 
 @get:StyleRes
-private val PolkadotAppTheme.splashScreenTheme: Int
+private val AppTheme.splashScreenTheme: Int
     get() = when (this) {
-        PolkadotAppTheme.BerlinNight -> Resources.ID_NULL
-        PolkadotAppTheme.BerlinDay -> RCommon.style.Theme_PolkadotApp_Splash_BerlinDay
-        PolkadotAppTheme.Lisbon -> RCommon.style.Theme_PolkadotApp_Splash_Lisbon
-        PolkadotAppTheme.Malta -> RCommon.style.Theme_PolkadotApp_Splash_Malta
-        PolkadotAppTheme.Tokyo -> RCommon.style.Theme_PolkadotApp_Splash_Tokyo
+        is AppTheme.Berlin -> if (night) Resources.ID_NULL else RCommon.style.Theme_PolkadotApp_Splash_BerlinDay
+        AppTheme.Designed.Lisbon -> RCommon.style.Theme_PolkadotApp_Splash_Lisbon
+        AppTheme.Designed.Malta -> RCommon.style.Theme_PolkadotApp_Splash_Malta
+        AppTheme.Designed.Tokyo -> RCommon.style.Theme_PolkadotApp_Splash_Tokyo
+        is AppTheme.Hue -> if (night) Resources.ID_NULL else RCommon.style.Theme_PolkadotApp_Splash_BerlinDay
     }

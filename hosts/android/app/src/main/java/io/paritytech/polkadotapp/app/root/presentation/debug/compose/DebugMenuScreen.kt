@@ -64,6 +64,7 @@ fun DebugMenuScreen(contract: DebugMenuContract) {
         onLightClientToggled = contract::onLightClientToggled,
         onLightClientRestartConfirmed = contract::onLightClientRestartConfirmed,
         onLightClientRestartCancelled = contract::onLightClientRestartCancelled,
+        onMinimalOnboardingToggled = contract::onMinimalOnboardingToggled,
     )
 }
 
@@ -90,6 +91,7 @@ private fun DebugMenuScreenInternal(
     onLightClientToggled: (Boolean) -> Unit,
     onLightClientRestartConfirmed: () -> Unit,
     onLightClientRestartCancelled: () -> Unit,
+    onMinimalOnboardingToggled: (Boolean) -> Unit,
 ) {
     PolkadotSurface {
         Column(
@@ -121,6 +123,14 @@ private fun DebugMenuScreenInternal(
                 title = stringResource(RCommon.string.debug_menu_light_client),
                 checked = state.lightClientEnabled,
                 onCheckedChange = onLightClientToggled
+            )
+
+            VerticalSpacer { large }
+
+            DebugMenuToggleItem(
+                title = stringResource(RCommon.string.debug_menu_minimal_onboarding),
+                checked = state.minimalOnboardingEnabled,
+                onCheckedChange = onMinimalOnboardingToggled
             )
 
             VerticalSpacer { extraLargeIncreased }
@@ -408,6 +418,7 @@ private fun DebugMenuScreenPreview() {
             onLightClientToggled = {},
             onLightClientRestartConfirmed = {},
             onLightClientRestartCancelled = {},
+            onMinimalOnboardingToggled = {},
         )
     }
 }
