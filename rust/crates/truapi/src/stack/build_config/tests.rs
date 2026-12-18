@@ -20,6 +20,7 @@ fn refusal(config: &Value) -> Option<&'static str> {
 		BuildConfigError::UnknownVersion { .. } => "unknown version",
 		BuildConfigError::InvalidName { .. } => "invalid name",
 		BuildConfigError::Link(_) => "not a link",
+		BuildConfigError::SharedChainId { .. } => "shared chain id",
 		BuildConfigError::NativeAssetId { .. } => "native asset id",
 		BuildConfigError::InvalidGenesisHash { .. } => "invalid genesis hash",
 	})
@@ -27,10 +28,11 @@ fn refusal(config: &Value) -> Option<&'static str> {
 
 /// `stack verify --config` passes a config only once this reads it, so a
 /// misspelt field that would drop part of the policy, or a name that is a
-/// path or a config's own file name, has to be refused here. A config in a
-/// newer format is refused for its version rather than for a field it adds,
-/// so the error names the version. Each case changes one thing in a config
-/// that reads.
+/// path or a config's own file name, has to be refused here. So does an id
+/// two roles share: every host reads the config here, and its apps would
+/// keep two chains under that id. A config in a newer format is refused for
+/// its version rather than for a field it adds, so the error names the
+/// version. Each case changes one thing in a config that reads.
 #[test]
 fn parse_refuses_a_config_outside_the_format() {
 	let refused = |edit: fn(&mut Value)| {
@@ -65,6 +67,13 @@ fn parse_refuses_a_config_outside_the_format() {
 		(
 			"payment asset id not a number",
 			refused(|config| config["paymentAssetIds"] = json!({ "People": "65" })),
+		),
+		(
+			"chain id two roles share",
+			refused(|config| {
+				config["chainIds"] =
+					json!({ "People": "nightly-people", "Relay": "nightly-people" });
+			}),
 		),
 		("not an object", refused(|config| *config = json!([]))),
 		(
@@ -112,6 +121,7 @@ fn parse_refuses_a_config_outside_the_format() {
 			("with payment asset ids", None),
 			("payment asset under the native token's id", Some("native asset id")),
 			("payment asset id not a number", Some("malformed")),
+			("chain id two roles share", Some("shared chain id")),
 			("not an object", Some("malformed")),
 			("misspelt policy field", Some("malformed")),
 			("unknown field", Some("malformed")),

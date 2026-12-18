@@ -30,6 +30,10 @@ pub fn write_token(asset: &mut Map<String, Value>, symbol: &str, decimals: u8) {
 	asset.insert("precision".to_owned(), decimals.into());
 }
 
+/// The longest symbol, in bytes, a token in a chain config can have: the most
+/// Asset Hub allows for an asset's symbol.
+pub const MAX_SYMBOL_BYTES: usize = 50;
+
 /// Why a host's chain config could not take the stack's chains.
 #[must_use]
 #[derive(Debug, derive_more::Display, derive_more::Error, uniffi::Error)]

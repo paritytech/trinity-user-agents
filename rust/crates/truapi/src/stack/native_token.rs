@@ -3,12 +3,12 @@
 use parity_scale_codec::{Decode, Encode, Input};
 use serde_json::{Map, Value};
 
-use super::{AppIds, chain_config, chain_property::ChainProperty};
+use super::{
+	AppIds,
+	chain_config::{self, MAX_SYMBOL_BYTES},
+	chain_property::ChainProperty,
+};
 use crate::host_logic::funding::DECIMALS_LIMIT;
-
-/// The longest symbol a token can have, in bytes: the most Asset Hub's
-/// Assets pallet allows for an asset's symbol.
-const MAX_SYMBOL_BYTES: usize = 50;
 
 /// The token a chain's balances are in, as the chain's spec names it.
 ///
