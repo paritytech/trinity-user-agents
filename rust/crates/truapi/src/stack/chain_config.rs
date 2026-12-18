@@ -6,8 +6,9 @@ use serde_json::{Map, Value, json};
 use truapi::latest::ChainIdentifier;
 
 use super::{
-	StackServices, host_chain::HostChain, payment_asset::PaymentAssetFacts,
-	payment_asset_reads::PaymentAssetChains,
+	StackServices,
+	host_chain::HostChain,
+	payment_asset_reads::{PaymentAssetChains, PaymentAssetFacts},
 };
 use crate::store::{Db, core_db_config};
 
@@ -35,17 +36,21 @@ impl StackServices {
 	/// hash of one of those entries is dropped, and any `parentId` naming it
 	/// is changed to that entry's id. Other entries stay as they are.
 	///
-	/// The payment asset goes in as [`PaymentAsset::write_into`] describes,
-	/// with the values the core read from the chains and stored in the core
-	/// database in `database_directory`. While the core has none stored, or
-	/// the database does not open, the asset stays as `config` lists it.
+	/// The payment asset goes into the entries of the chain that issues it
+	/// and the chain that runs Coinage, under the ids [`Self::payment_asset`]
+	/// gives, and an entry without it gets it. It takes the symbol, decimals
+	/// and sufficiency the core read from the chains and stored in the core
+	/// database in `database_directory`, and `typeExtras` naming its id on the
+	/// chain that issues it and its location on the chain that runs Coinage.
+	/// Its name, icon and other fields stay as `config` has them. While the
+	/// core has none stored, or the database does not open, the asset stays as
+	/// `config` lists it.
 	/// [`NativeStackCallbacks::chain_config_changed`] tells the host when the
 	/// result changes.
 	///
 	/// Blocks while it opens and reads the core database. Fails with
 	/// [`ChainConfigError::Malformed`] when `config` does not parse.
 	///
-	/// [`PaymentAsset::write_into`]: super::PaymentAsset::write_into
 	/// [`NativeStackCallbacks::chain_config_changed`]: crate::native::NativeStackCallbacks::chain_config_changed
 	pub fn chain_config(
 		&self,
@@ -108,7 +113,7 @@ impl StackServices {
 			);
 		}
 		if let (Some(asset), Some(facts)) = (&self.payment_asset, facts) {
-			asset.write_into(&mut taken, facts);
+			facts.write_into(asset, &mut taken);
 		}
 		Ok(serde_json::to_string(&taken).expect("JSON values always serialise"))
 	}

@@ -19,8 +19,16 @@ pub struct AssetMetadata {
 	pub is_frozen: bool,
 }
 
+/// Whether the pallet counts an asset as sufficient, so an account holding
+/// only that asset exists.
+pub enum Sufficiency {
+	Sufficient,
+	Insufficient,
+}
+
 /// `AssetDetails` as the pallet encodes it, with a live status.
-pub fn asset_details(is_sufficient: bool) -> Vec<u8> {
+pub fn asset_details(sufficiency: Sufficiency) -> Vec<u8> {
+	let is_sufficient = matches!(sufficiency, Sufficiency::Sufficient);
 	let account = [0x11_u8; 32];
 	(account, account, account, account, 1_000_000_u128, 0_u128, 1_u128)
 		.encode()

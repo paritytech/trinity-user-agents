@@ -6,7 +6,10 @@ enum MissingLaunchInput: Equatable {
     case stackServices
 
     /// The first missing input, or `nil` when nothing is missing.
-    static func first(appliedConfig: RemoteAppConfig?, stackServices: StackServicesProviding) -> MissingLaunchInput? {
+    static func first(
+        appliedConfig: RemoteAppConfig?,
+        stackServices: StackServicesStoreProtocol
+    ) -> MissingLaunchInput? {
         guard appliedConfig?.isValid == true else {
             return .remoteConfig
         }

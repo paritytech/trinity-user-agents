@@ -18,7 +18,7 @@ struct BackgroundTaskBootstrapDependencies {
     let initializer: AppSharedInitializing
     let chainRegistryClosure: ChainRegistryLazyClosure
     let remoteConfigManager: RemoteConfigManaging
-    let stackServices: StackServicesProviding
+    let stackServices: StackServicesStoreProtocol
     let appliedConfigReader: () -> RemoteAppConfig?
     let destinationResolver: any DecisionResolver<RootDestination>
 }

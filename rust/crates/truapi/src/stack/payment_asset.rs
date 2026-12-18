@@ -1,21 +1,14 @@
 //! The asset a stack pays in, as a host's own features keep it in their
 //! chain config.
 
-use core::fmt;
 use std::collections::BTreeMap;
 
-use parity_scale_codec::{Decode, Encode};
-use serde_json::{Map, Value, json};
 use trinity_stack::Descriptor;
 
 use super::host_chain::HostChain;
 
 /// The `role` of the asset a stack pays in.
 const PAYMENT_ROLE: &str = "payment";
-
-/// The pallet that holds the payment asset on the chain that runs Coinage,
-/// keyed by the asset's location.
-pub const PAID_ASSETS_PALLET: &str = "Assets";
 
 /// The asset a stack pays in, as a host's own features keep it.
 ///
@@ -52,25 +45,6 @@ pub struct KeptAsset {
 	pub asset_id: u32,
 }
 
-/// What the chains say of a stack's payment asset that its descriptor does
-/// not.
-#[derive(PartialEq)]
-#[cfg_attr(test, derive(Clone, Debug))]
-pub struct PaymentAssetFacts {
-	/// The index of the issuing pallet in the runtime of the chain that issues
-	/// the asset, which the asset's location names.
-	pub pallet_index: u8,
-	/// The asset's symbol, from its metadata on the chain that issues it.
-	pub symbol: String,
-	/// The number of decimals of its amounts, from the same metadata.
-	pub decimals: u8,
-	/// Whether the chain that issues it counts it as sufficient, so an
-	/// account holding only this asset exists.
-	pub sufficient_where_issued: bool,
-	/// Whether the chain that runs Coinage counts its copy as sufficient.
-	pub sufficient_where_paid: bool,
-}
-
 impl PaymentAsset {
 	/// The payment asset of `descriptor`, whose chains a host keeps as
 	/// `chains`, paid in on the chain with role `coinage_chain`, and kept
@@ -101,122 +75,6 @@ impl PaymentAsset {
 			issuer_para_id: descriptor.chain(&asset.chain)?.para_id?,
 		})
 	}
-
-	/// The asset's location, as the chain that runs Coinage keys its copy:
-	/// the issuing chain as a sibling parachain, its pallet at
-	/// `pallet_index`, and the asset's id in it.
-	pub fn location(&self, pallet_index: u8) -> AssetLocation {
-		AssetLocation {
-			parents: 1,
-			interior: Junctions::X3([
-				Junction::Parachain(self.issuer_para_id),
-				Junction::PalletInstance(pallet_index),
-				Junction::GeneralIndex(self.id.into()),
-			]),
-		}
-	}
-
-	/// Writes what `facts` say of the asset into `config`, the entries of a
-	/// chain config in the apps' `chains_v2` format.
-	///
-	/// Each of the two chains' entries gets the asset under its kept id, with
-	/// its symbol, decimals and the `typeExtras` that name it: the asset's id
-	/// on the chain that issues it, and its location on the chain that runs
-	/// Coinage. Everything else an asset carries, such as its name and icon,
-	/// stays. An entry that lists no asset under the kept id gets one. A
-	/// chain without an entry in `config` gets nothing.
-	pub fn write_into(&self, config: &mut [Map<String, Value>], facts: &PaymentAssetFacts) {
-		let paid: [(&str, Value); 3] = [
-			("assetId", self.location(facts.pallet_index).to_string().into()),
-			("palletName", PAID_ASSETS_PALLET.into()),
-			("isSufficient", facts.sufficient_where_paid.into()),
-		];
-		let issued: [(&str, Value); 3] = [
-			("assetId", self.id.to_string().into()),
-			("palletName", self.pallet.clone().into()),
-			("isSufficient", facts.sufficient_where_issued.into()),
-		];
-		for (kept, type_extras) in [(&self.paid, paid), (&self.issued, issued)] {
-			let entry = config.iter_mut().find(|entry| {
-				entry.get("chainId").and_then(Value::as_str) == Some(kept.chain_id.as_str())
-			});
-			if let Some(entry) = entry {
-				write_asset(entry, kept.asset_id, facts, type_extras);
-			}
-		}
-	}
-}
-
-/// Writes the asset `asset_id` into `entry`, a chain's entry, with the
-/// symbol and decimals of `facts` and `type_extras`.
-fn write_asset(
-	entry: &mut Map<String, Value>,
-	asset_id: u32,
-	facts: &PaymentAssetFacts,
-	type_extras: [(&str, Value); 3],
-) {
-	let assets = entry.entry("assets").or_insert_with(|| json!([]));
-	if !assets.is_array() {
-		*assets = json!([]);
-	}
-	let assets = assets.as_array_mut().expect("the assets were made a list above");
-	let kept =
-		|asset: &Value| asset.get("assetId").and_then(Value::as_u64) == Some(asset_id.into());
-	let asset = match assets.iter().position(kept) {
-		Some(index) => &mut assets[index],
-		None => {
-			assets.push(json!({ "assetId": asset_id }));
-			assets.last_mut().expect("an asset was pushed above")
-		},
-	};
-	let asset = asset
-		.as_object_mut()
-		.expect("only an object carries an assetId, and the pushed asset is one");
-	asset.insert("symbol".to_owned(), facts.symbol.clone().into());
-	asset.insert("precision".to_owned(), facts.decimals.into());
-	asset.insert("type".to_owned(), "statemine".into());
-	let extras = asset.entry("typeExtras").or_insert_with(|| json!({}));
-	if !extras.is_object() {
-		*extras = json!({});
-	}
-	let extras = extras.as_object_mut().expect("the type extras were made an object above");
-	for (key, value) in type_extras {
-		extras.insert(key.to_owned(), value);
-	}
-}
-
-/// An XCM `Location` of the one shape a payment asset's copy is keyed by,
-/// SCALE-encoded as XCM encodes it. It displays as `0x`-prefixed hex of that
-/// encoding, as chain configs write it.
-#[derive(Clone, Debug, Encode, Decode)]
-pub struct AssetLocation {
-	parents: u8,
-	interior: Junctions,
-}
-
-impl fmt::Display for AssetLocation {
-	fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-		write!(formatter, "0x{}", hex::encode(self.encode()))
-	}
-}
-
-/// The `Junctions` of an [`AssetLocation`], under XCM's variant index.
-#[derive(Clone, Debug, Encode, Decode)]
-enum Junctions {
-	#[codec(index = 3)]
-	X3([Junction; 3]),
-}
-
-/// The XCM `Junction`s an [`AssetLocation`] uses, under XCM's variant
-/// indices.
-#[derive(Clone, Debug, Encode, Decode)]
-enum Junction {
-	#[codec(index = 0)]
-	Parachain(#[codec(compact)] u32),
-	#[codec(index = 4)]
-	PalletInstance(u8),
-	#[codec(index = 5)]
-	GeneralIndex(#[codec(compact)] u128),
 }
 
 #[cfg(test)]
