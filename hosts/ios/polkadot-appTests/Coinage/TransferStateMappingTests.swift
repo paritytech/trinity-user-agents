@@ -209,7 +209,7 @@ struct TransferStateMappingTests {
         #expect(try !world.states([.reclaiming]).isSettled)
         #expect(try !world.states([.reclaimFailed]).isSettled)
         #expect(try !world.states([.claimed(finalized: true), .awaitingClaim(finalized: true)]).isSettled)
-        #expect(![:].isSettled)
+        #expect(!([:] as [PublicKey: CoinageTransferState]).isSettled)
     }
 
     @Test("finalized claims and failures are the terminal statuses on both sides")
