@@ -7,9 +7,8 @@ use super::{callbacks::NativeDubCheckCallbacks, platform::DubCheckCallbackHost};
 use crate::{
 	platform::{
 		BuildConfig, BuildConfigError, DubCheckError, ExecutableKind, HostChain, HostIdentity,
-		HostInfo,
-		PlatformInfo, ProductContext, ProductId, RuntimeConfigValidationError, StackError,
-		StackRefresh, StackServices,
+		HostInfo, PlatformInfo, ProductContext, ProductId, RuntimeConfigValidationError,
+		StackError, StackRefresh, StackServices,
 	},
 	stack,
 	store::{Db, DbError, core_db_config},
@@ -144,8 +143,9 @@ impl BundledStack {
 /// the claim should stop. When the database doesn't open or the stack doesn't
 /// load from it, nothing is fetched. `check_dub_for_claim` in
 /// `stack/claim_check.rs` describes the check.
-// Not a `BundledStack` method: a record method that takes a foreign trait
-// drops the record's `Equatable` and `Hashable` conformance in Swift.
+///
+/// This is a free function so that `BundledStack` stays `Equatable` and
+/// `Hashable` in Swift. A record method that takes a foreign trait drops both.
 #[uniffi::export]
 pub async fn check_stack_dub_for_claim(
 	stack: BundledStack,
