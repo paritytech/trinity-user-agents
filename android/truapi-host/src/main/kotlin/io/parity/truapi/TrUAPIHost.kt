@@ -158,8 +158,8 @@ import uniffi.truapi.NativePaymentCallbacks
 import uniffi.truapi.NativeScannerCallbacks
 import uniffi.truapi.NativeTopUpCallbacks
 import uniffi.truapi.NativeStackCallbacks
+import uniffi.truapi.StackFetchAnswer
 import uniffi.truapi.StackFetchRequest
-import uniffi.truapi.StackFetchResponse
 import uniffi.truapi.StackStatus
 import uniffi.truapi.ExecutableKind
 import uniffi.truapi.ImageSource
@@ -1291,7 +1291,7 @@ interface StackHostBridge {
 
 /** Fetches the stack's descriptor with [HttpURLConnection][java.net.HttpURLConnection] and passes each status to [bridge]. */
 internal class StackCallbackAdapter(private val bridge: StackHostBridge) : NativeStackCallbacks {
-    override suspend fun fetchStackDescriptor(request: StackFetchRequest): StackFetchResponse =
+    override suspend fun fetchStackDescriptor(request: StackFetchRequest): StackFetchAnswer =
         withHostRejection { downloadStackDescriptor(request) }
 
     // Infallible across the FFI, as `onCoreLog` is.

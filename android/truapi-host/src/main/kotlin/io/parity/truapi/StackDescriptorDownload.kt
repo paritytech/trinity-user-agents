@@ -6,8 +6,8 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.truapi.StackFetchAnswer
 import uniffi.truapi.StackFetchRequest
-import uniffi.truapi.StackFetchResponse
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
@@ -15,12 +15,13 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * Fetch the stack's descriptor as [request] describes, with the platform's [HttpURLConnection].
+ * Send the `GET` [request] describes with the platform's [HttpURLConnection], and return what the server answered for
+ * the core to judge. Fails only when no answer could be read.
  *
- * Redirects are refused, because the descriptor's URL rules cover only the URL in the stack's link, and no cache
- * answers, because the core keeps the copy itself and sends its ETag.
+ * A redirect is the answer, not followed, because the descriptor's URL rules cover only the URL in the stack's link, and
+ * no cache answers, because the core keeps the copy itself and sends its ETag.
  */
-internal suspend fun downloadStackDescriptor(request: StackFetchRequest): StackFetchResponse =
+internal suspend fun downloadStackDescriptor(request: StackFetchRequest): StackFetchAnswer =
     withContext(Dispatchers.IO) {
         val connection = URL(request.url).openConnection() as? HttpURLConnection
             ?: throw IOException("${request.url} is not an HTTP URL")
@@ -39,7 +40,7 @@ internal suspend fun downloadStackDescriptor(request: StackFetchRequest): StackF
             }
         }
         try {
-            connection.descriptorResponse(request)
+            connection.answer(request.maxBytes.toLong())
         } catch (error: IOException) {
             // A fetch the core gave up on fails on its closed connection: report the cancellation instead.
             ensureActive()
@@ -52,27 +53,27 @@ internal suspend fun downloadStackDescriptor(request: StackFetchRequest): StackF
 /** As URLSession's default on iOS. It bounds a blocked read should closing the connection not end it. */
 private const val SOCKET_TIMEOUT_MILLIS = 60_000
 
-private fun HttpURLConnection.descriptorResponse(request: StackFetchRequest): StackFetchResponse {
+private fun HttpURLConnection.answer(maxBytes: Long): StackFetchAnswer {
     val status = responseCode
-    return when {
-        status == HttpURLConnection.HTTP_OK ->
-            StackFetchResponse.Document(
-                bytes = inputStream.use { it.readWithin(request.maxBytes.toLong()) },
-                etag = getHeaderField("ETag"),
-            )
-        // A 304 vouches for the copy whose ETag the request sent, so without one it vouches for none.
-        status == HttpURLConnection.HTTP_NOT_MODIFIED && request.ifNoneMatch != null -> StackFetchResponse.NotModified
-        else -> throw IOException("the server answered HTTP $status")
-    }
+    if (status < 0) throw IOException("the answer is not an HTTP response")
+    return StackFetchAnswer(
+        status = status.toUShort(),
+        etag = getHeaderField("ETag"),
+        location = getHeaderField("Location"),
+        // The core reads only a 200's body, so an error page is not waited for.
+        body = if (status == HttpURLConnection.HTTP_OK) inputStream.use { it.readPast(maxBytes) } else ByteArray(0),
+    )
 }
 
-private fun InputStream.readWithin(maxBytes: Long): ByteArray {
+/** Stops once the body passes [maxBytes], since the core refuses a longer one. */
+private fun InputStream.readPast(maxBytes: Long): ByteArray {
+    val limit = maxBytes + 1
     val body = ByteArrayOutputStream()
     val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-    while (true) {
-        val read = read(buffer)
-        if (read < 0) return body.toByteArray()
-        if (body.size() + read > maxBytes) throw IOException("the body is larger than $maxBytes bytes")
+    while (body.size() < limit) {
+        val read = read(buffer, 0, minOf(buffer.size.toLong(), limit - body.size()).toInt())
+        if (read < 0) break
         body.write(buffer, 0, read)
     }
+    return body.toByteArray()
 }

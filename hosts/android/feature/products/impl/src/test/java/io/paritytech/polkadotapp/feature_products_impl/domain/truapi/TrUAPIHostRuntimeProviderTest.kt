@@ -103,19 +103,20 @@ class TrUAPIHostRuntimeProviderTest {
 
     // The core derives the wallet's identities under the stack's TLD, while the app's own chains follow the build's
     // chain environment, so a build config that names another network's stack mints keys for that network. The core
-    // opening the stack is what proves the config allows the reserved values a Polkadot stack names.
+    // opening the stack is what proves the config allows the reserved values a Polkadot stack names. The app takes its
+    // TLD from the opened stack's network suffix, so that has to name the same TLD.
     @Test
     fun `starts the core on the stack of the build's chain environment`() = runTest {
         provider().runtime().getOrThrow()
         val stack = runtimeConfig.captured.stack
-        Stack.openBundled(stack)
+        val opened = Stack.openBundled(stack)
 
         val tld = when (TestnetEnvironment.fromNameOrDefault(BuildConfig.TESTNET_ENVIRONMENT)) {
             TestnetEnvironment.TESTNET -> "testnet"
             TestnetEnvironment.NIGHTLY -> "paseo"
             TestnetEnvironment.PRODUCTION -> "dot"
         }
-        assertEquals(tld, stack.tld())
+        assertEquals(listOf(tld, tld), listOf(stack.tld(), opened.networkSuffix().decodeToString()))
     }
 
     // The core asks for a restart when the copy it starts from gives other services than the app's features run with,

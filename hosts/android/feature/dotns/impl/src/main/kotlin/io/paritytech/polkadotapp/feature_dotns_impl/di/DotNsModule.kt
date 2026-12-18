@@ -4,8 +4,6 @@ import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
-import dagger.multibindings.IntoSet
-import io.paritytech.polkadotapp.common.presentation.AppInitializer
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsResolver
 import io.paritytech.polkadotapp.feature_dotns_impl.data.config.DotNsConfigProvider
 import io.paritytech.polkadotapp.feature_dotns_impl.data.config.StackDotNsConfigProvider
@@ -18,7 +16,6 @@ import io.paritytech.polkadotapp.feature_dotns_impl.data.storage.DotNsContentSto
 import io.paritytech.polkadotapp.feature_dotns_impl.data.storage.RealDotNsContentStorage
 import io.paritytech.polkadotapp.feature_dotns_impl.data.storage.SharedPrefsContentHashOverrides
 import io.paritytech.polkadotapp.feature_dotns_impl.domain.dotNs.RealDotNsResolver
-import io.paritytech.polkadotapp.feature_dotns_impl.presentation.SavedDotNsTldCleanup
 import javax.inject.Singleton
 
 @Module
@@ -47,8 +44,4 @@ internal interface DotNsModule {
     @Binds
     @Singleton
     fun bindDotNsConfigProvider(impl: StackDotNsConfigProvider): DotNsConfigProvider
-
-    @Binds
-    @IntoSet
-    fun bindSavedDotNsTldCleanup(impl: SavedDotNsTldCleanup): AppInitializer
 }
