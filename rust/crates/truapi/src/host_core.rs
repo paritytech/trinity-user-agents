@@ -1155,9 +1155,9 @@ impl HostRuntime<SigningHost> {
 	/// Both run at once, each asking again on its own schedule: the payment
 	/// asset until it has the facts or a failure that is permanent, and a
 	/// chain's token until the chain answers. The read stops when the
-	/// returned task drops. `None`, and nothing is read, without a core
-	/// database. When `services` names no payment asset, only the tokens are
-	/// read.
+	/// returned task drops. Without a core database nothing is read and this
+	/// answers `None`. When `services` names no payment asset, only the tokens
+	/// are read.
 	///
 	/// [`StackServices::chain_config`]: crate::platform::StackServices::chain_config
 	#[cfg(not(target_arch = "wasm32"))]
