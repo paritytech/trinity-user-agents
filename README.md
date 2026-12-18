@@ -235,7 +235,8 @@ operations and the built-ins that remain mutable for product compatibility.
 Native bindings expose the canonical Rust domain and protocol value types;
 native-only adapter types are limited to lifecycle and callback behavior.
 Rust hosts access their shared `WorkerManager` through `host.workers()`. The first
-claim starts a worker and the last release stops it. On native and web, Rust
+claim requests a worker. The last release cancels a queued start or stops
+the worker if startup has begun. On native and web, Rust
 publishes an attempt as running once its module has started and its transport has
 a live connection. A reload keeps consumers pending until the replacement runs.
 The manager resets its retry delay after more than a minute of uninterrupted

@@ -543,15 +543,16 @@ impl WorkerManager {
 			let mut ledger = self.ledger();
 			match ledger.pending.pop_front() {
 				Some(LedgerEvent::Start(product, id)) => {
+					let Some(generation) = ledger
+						.current(&product, id)
+						.and_then(|demand| demand.readiness.as_ref()?.pending_generation())
+					else {
+						continue;
+					};
 					let started = Arc::new(StartedWorker::default());
 					ledger.started.insert(id, started.clone());
-					let deadline = ledger
-						.current(&product, id)
-						.and_then(|demand| demand.readiness.as_ref()?.pending_generation());
 					drop(ledger);
-					if let Some(generation) = deadline {
-						self.arm_deadline(&product, id, generation);
-					}
+					self.arm_deadline(&product, id, generation);
 					let attempt = readiness::issue(product, id, Arc::downgrade(self));
 					let launch = engine.start(attempt);
 					assert!(started.launch.set(launch).is_ok(), "a start returns one launch");
