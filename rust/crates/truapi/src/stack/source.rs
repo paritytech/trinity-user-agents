@@ -89,7 +89,7 @@ impl StackFetchAnswer {
 
 /// Why a [`StackFetchAnswer`] serves no descriptor.
 #[must_use]
-#[derive(Debug, PartialEq, Eq, derive_more::Display)]
+#[derive(Debug, PartialEq, derive_more::Display)]
 pub enum StackAnswerError {
 	/// A `200 OK` body longer than the request's `max_bytes`.
 	#[display("larger than {_0} bytes")]
@@ -112,7 +112,7 @@ pub enum StackAnswerError {
 
 /// What a fetch of the stack's descriptor served, as
 /// [`StackFetchAnswer::into_response`] reads it.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub enum StackFetchResponse {
 	/// `200 OK`.
 	Document {
@@ -233,15 +233,15 @@ pub struct StackStatus {
 	pub expired: bool,
 	/// The core stored a newer copy that changes the genesis hash of the relay,
 	/// Asset Hub, People or Bulletin chain, the network, the generation, or one
-	/// of the host's [`StackServices`]. It runs that copy from its next start,
-	/// so build the runtime and read the host's services again to follow it. A
-	/// native host also gets it when its `launch_services` differ from the
-	/// running copy's: from the first status, or once the core stores a newer
-	/// copy that changes their chains or payment asset. The core runs such a
-	/// copy at once when it only moves a chain's endpoints, adds, drops or
-	/// restarts a chain other than those four, or changes the payment asset. A
-	/// copy that changes a field the first copy pins, such as the TLD, never
-	/// sets it: the core refuses that copy.
+	/// of the host's [`StackServices`](super::StackServices). It runs that copy
+	/// from its next start, so build the runtime and read the host's services
+	/// again to follow it. A native host also gets it when its
+	/// `launch_services` differ from the running copy's: from the first status,
+	/// or once the core stores a newer copy that changes their chains or
+	/// payment asset. The core runs such a copy at once when it only moves a
+	/// chain's endpoints, adds, drops or restarts a chain other than those four,
+	/// or changes the payment asset. A copy that changes a field the first copy
+	/// pins, such as the TLD, never sets it: the core refuses that copy.
 	pub restart_required: bool,
 	/// The last finished fetch, or `None` before the first one. A fetch that
 	/// changed the stored record finishes once that record is stored or its

@@ -1,5 +1,8 @@
 use super::*;
-use crate::test_support::{TEST_STACK_PEOPLE, published_test_descriptor};
+use crate::{
+	stack::fixtures,
+	test_support::{TEST_STACK_PEOPLE, published_test_descriptor},
+};
 
 /// The test stack's descriptor in `generation`, with People on `people`.
 fn descriptor(generation: &str, people: [u8; 32]) -> Descriptor {
@@ -95,16 +98,6 @@ fn the_cache_key_moves_with_the_chain_and_the_stack_not_with_its_endpoints() {
 	);
 }
 
-fn chain(chain_id: &str, cache_key: &str) -> HostChain {
-	HostChain {
-		role: "People".to_owned(),
-		chain_id: chain_id.to_owned(),
-		genesis_hash: TEST_STACK_PEOPLE,
-		rpc: Vec::new(),
-		cache_key: cache_key.to_owned(),
-	}
-}
-
 /// A host drops what it cached from a chain whose cache key moved, and from a
 /// chain it has no key for, since the id may have named another chain before.
 /// A record it cannot read and a sync without chains leave it no keys, so
@@ -112,6 +105,8 @@ fn chain(chain_id: &str, cache_key: &str) -> HostChain {
 /// keys changed, so a sync that moves nothing writes nothing.
 #[test]
 fn a_host_drops_the_caches_of_chains_whose_key_moved_or_is_unknown() {
+	let chain =
+		|chain_id, cache_key| fixtures::chain("People", chain_id, TEST_STACK_PEOPLE, cache_key);
 	let first = stale_chain_caches(vec![chain("people", "a"), chain("ah", "b")], None);
 	let unchanged =
 		stale_chain_caches(vec![chain("people", "a"), chain("ah", "b")], first.record.clone());

@@ -139,7 +139,7 @@ private extension StackChainsSourceTests {
     }
 }
 
-private final class RecordingChainCaches: StackChainCachesDropping {
+private final class RecordingChainCaches: StackChainCachesProtocol {
     private(set) var droppedFor: [[HostChain]] = []
     var failure: Error?
 
