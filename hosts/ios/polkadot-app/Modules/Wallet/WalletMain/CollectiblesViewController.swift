@@ -13,9 +13,7 @@ final class CollectiblesViewController: UIViewController {
     private let product: SPAViewProtocol
     private weak var origin: PocketOrigin?
 
-    private let pageView = UIView()
-    /// Crops a page that is not full screen to the book's size. Unset while the page fills the screen.
-    private let pageMask = UIView()
+    private let pageView = CollectiblesPageView()
     private let skeleton = CollectiblesSkeletonView(frame: .zero)
     private let book = CollectiblesBookView(frame: .zero)
 
@@ -233,8 +231,6 @@ private extension CollectiblesViewController {
         pageTopAtScreenTop?.deactivate()
         pageView.alpha = 0
         pageView.clipsToBounds = true
-        pageMask.backgroundColor = .black
-        pageMask.layer.cornerCurve = .continuous
 
         addChild(product.controller)
         pageView.addSubview(product.controller.view)
@@ -287,7 +283,7 @@ private extension CollectiblesViewController {
         setPageReachesScreenTop(true)
         book.isHidden = true
         pageView.transform = .identity
-        pageView.mask = nil
+        pageView.removeCrop()
         pageView.alpha = 1
         skeleton.startSweep()
         coverDidOpen()
@@ -354,12 +350,11 @@ private extension CollectiblesViewController {
         ) { [self] in
             pageView.transform = .identity
             setPageReachesScreenTop(true)
-            pageMask.frame = pageView.bounds
-            pageMask.layer.cornerRadius = 0
+            pageView.cropToFullPage()
             skeleton.alpha = 0
         }
         expand.addCompletion { [self] _ in
-            pageView.mask = nil
+            pageView.removeCrop()
             skeleton.stopSweep()
             skeleton.removeFromSuperview()
             apply(.pageExpanded)
@@ -399,18 +394,12 @@ private extension CollectiblesViewController {
 
     /// Crops the page, in its own unscaled coordinates, to the book's frame once the resting scale applies.
     func shapePageAsBook() {
-        pageView.mask = pageMask
-        pageMask.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: book.bounds.height / restingPageScale)
-        pageMask.layer.cornerRadius = CollectiblesBookTiming.pageCornerRadius / restingPageScale
+        pageView.cropToBook(bookHeight: book.bounds.height, scale: restingPageScale)
     }
 
     /// Puts the crop on a full-screen page without cropping anything, so a shrink can animate it to the book.
     func maskFullPage() {
-        UIView.performWithoutAnimation {
-            pageView.mask = pageMask
-            pageMask.frame = pageView.bounds
-            pageMask.layer.cornerRadius = 0
-        }
+        UIView.performWithoutAnimation { pageView.cropToFullPage() }
     }
 
     /// The scale that fits an expanded page inside the book's inset on each side.
@@ -498,7 +487,7 @@ private extension CollectiblesViewController {
             isPageShrunkBySwipe = true
         } else {
             pageView.transform = .identity
-            pageView.mask = nil
+            pageView.removeCrop()
         }
         completion()
     }
