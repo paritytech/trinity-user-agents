@@ -1,6 +1,6 @@
 //! The checks that make a descriptor a [`Stack`] the CLI can run on.
 
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
@@ -14,10 +14,10 @@ use crate::{
 
 /// What the CLI reads from a descriptor to reach the stack's chains and
 /// services.
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 pub struct Routes {
-	/// People, Asset Hub and Bulletin: each one's genesis hash and the RPC URL
-	/// [`endpoint_of_this_run`] picked.
+	/// People, Asset Hub and Bulletin: each one's genesis hash and one of its
+	/// RPC URLs, picked at random so the runs on a stack spread over them.
 	pub chains: Roles<ChainEndpoint>,
 	/// The identity backend: the `dub` service's URL with `/api/v1`.
 	pub identity_backend: String,
@@ -33,6 +33,8 @@ pub struct Routes {
 /// terminal UI and logs, and the descriptor's `id` is not checked anywhere
 /// else.
 pub fn routes(descriptor: &Descriptor) -> Result<Routes> {
+	use rand::seq::SliceRandom;
+
 	let id = &descriptor.id;
 	ensure!(
 		id != POLKADOT_NAMESPACE,
@@ -47,7 +49,11 @@ pub fn routes(descriptor: &Descriptor) -> Result<Routes> {
 		let chain = descriptor
 			.chain(role)
 			.with_context(|| format!("the {id} stack has no {role} chain"))?;
-		let ws = endpoint_of_this_run(&chain.rpc).to_owned();
+		let ws = chain
+			.rpc
+			.choose(&mut rand::thread_rng())
+			.expect("a verified descriptor lists an endpoint for every chain")
+			.clone();
 		anyhow::Ok(ChainEndpoint { genesis: chain.genesis(), ws })
 	})?;
 	let dub = descriptor.service("dub").with_context(|| {
@@ -60,25 +66,6 @@ pub fn routes(descriptor: &Descriptor) -> Result<Routes> {
 		)
 	})?;
 	Ok(Routes { chains, identity_backend, pop_controller })
-}
-
-/// The endpoint of `rpc` this run connects to.
-///
-/// A stack's endpoints have no order of preference, so each run picks one at
-/// random and the runs on a stack spread evenly over them. The pick ranks every
-/// endpoint by a hash of the URL and a seed drawn once per process, so it stays
-/// the same for the whole run. A refreshed descriptor that adds or drops other
-/// endpoints keeps the pick, and the CLI does not warn that the route moved.
-fn endpoint_of_this_run(rpc: &[String]) -> &str {
-	static SEED: LazyLock<[u8; 32]> = LazyLock::new(|| {
-		let mut seed = [0; 32];
-		getrandom::getrandom(&mut seed).expect("the OS provides randomness");
-		seed
-	});
-	let rank = |url: &&String| Sha256::new().chain_update(*SEED).chain_update(url).finalize();
-	rpc.iter()
-		.max_by_key(rank)
-		.expect("a verified descriptor lists an endpoint for every chain")
 }
 
 /// Whether a descriptor the CLI runs must name a light spec for each chain the
@@ -130,7 +117,12 @@ impl Stack {
 		descriptor: Descriptor,
 		chain_access: &ChainAccess,
 	) -> Result<Self> {
-		let Routes { chains, identity_backend, pop_controller } = routes(&descriptor)?;
+		let routes = routes(&descriptor)?;
+		let refresh = refresh.map(|refresh| DescriptorRefresh {
+			host: refresh.host.started_on(routes.clone()),
+			..refresh
+		});
+		let Routes { chains, identity_backend, pop_controller } = routes;
 		let light_client = match chain_access {
 			ChainAccess::Rpc => None,
 			ChainAccess::LightClient { spec_directory } => {

@@ -99,9 +99,10 @@ async fn the_host_reads_no_more_than_the_request_allows() {
 }
 
 /// The CLI reads RPC URLs and services once, when the command starts, and the
-/// core asks for no restart when only they move. A run that kept going on the
-/// old endpoints would give no hint that a newer copy has the fix, so a moved
-/// endpoint is reported. A republish that moves nothing is not.
+/// core asks for no restart when only they move. A run that kept going on an
+/// endpoint the newer copy dropped would give no hint that the copy has the
+/// fix, so that is reported. A republish that only adds an endpoint, or moves
+/// nothing, keeps the run's endpoints listed and is not.
 #[test]
 fn a_newer_copy_that_moves_an_endpoint_is_reported() {
 	let started = edit_descriptor(|_| {});
@@ -115,10 +116,18 @@ fn a_newer_copy_that_moves_an_endpoint_is_reported() {
 		let people = chains.iter_mut().find(|chain| chain["role"] == "People").expect("People");
 		people["rpc"] = serde_json::json!(["wss://moved.example"]);
 	});
+	let added = edit_descriptor(|descriptor| {
+		let chains = descriptor["chains"].as_array_mut().expect("chains is an array");
+		let people = chains.iter_mut().find(|chain| chain["role"] == "People").expect("People");
+		people["rpc"]
+			.as_array_mut()
+			.expect("rpc is an array")
+			.insert(0, "wss://added.example".into());
+	});
 	let republished = edit_descriptor(|descriptor| descriptor["sequence"] = 1_000.into());
 	let moves = |descriptor: Vec<u8>| {
 		host.moves_routes(&String::from_utf8(descriptor).expect("JSON is UTF-8"))
 	};
 
-	assert_eq!((moves(moved), moves(republished)), (true, false));
+	assert_eq!((moves(moved), moves(added), moves(republished)), (true, false, false));
 }

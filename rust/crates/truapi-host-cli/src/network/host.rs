@@ -12,7 +12,7 @@ use truapi::{
 };
 
 use super::stack::{LightSpecs, Routes, routes, unrunnable};
-use crate::stack_descriptor::fetch_if_changed;
+use crate::stack_descriptor::{ROLE_NAMES, fetch_if_changed};
 
 /// The CLI's [`StackHost`] for one stack.
 #[derive(Clone)]
@@ -52,13 +52,20 @@ impl CliStackHost {
 		}
 	}
 
-	/// Whether `descriptor`, the copy the core runs now, moves a chain's RPC
-	/// URL, the identity backend or `dotns.popController` from the ones the
-	/// command started on.
+	/// Whether `descriptor`, the copy the core runs now, no longer lists the
+	/// RPC URL a chain started on, or moves the identity backend or
+	/// `dotns.popController` from the ones the command started on.
 	fn moves_routes(&self, descriptor: &str) -> bool {
 		let Some(started_on) = &self.started_on else { return false };
 		let Ok(descriptor) = serde_json::from_str::<Descriptor>(descriptor) else { return false };
-		routes(&descriptor).is_ok_and(|now| now != *started_on)
+		let Ok(now) = routes(&descriptor) else { return false };
+		let drops_an_endpoint =
+			ROLE_NAMES.iter().zip(started_on.chains.iter()).any(|(role, started)| {
+				descriptor.chain(role).is_some_and(|chain| !chain.rpc.contains(&started.ws))
+			});
+		drops_an_endpoint ||
+			now.identity_backend != started_on.identity_backend ||
+			now.pop_controller != started_on.pop_controller
 	}
 }
 

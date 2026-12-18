@@ -19,7 +19,7 @@ use super::{
 	checks::verify_chains,
 	host::CliStackHost,
 	records::StackRecordFile,
-	stack::{LightSpecs, routes, state_directory_of},
+	stack::{LightSpecs, state_directory_of},
 };
 use crate::{
 	chain::ChainAccess,
@@ -251,8 +251,7 @@ impl NetworkSource {
 			);
 		}
 		let (core, descriptor) = (refresh.stack(), refresh.descriptor());
-		let host = self.host(pointer, FETCH_TIMEOUT).started_on(routes(&descriptor)?);
-		let refresh = DescriptorRefresh { refresh, host };
+		let refresh = DescriptorRefresh { refresh, host: self.host(pointer, FETCH_TIMEOUT) };
 		Stack::new(core, Some(refresh), descriptor, &self.chain_access)
 	}
 

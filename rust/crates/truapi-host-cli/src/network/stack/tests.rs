@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use super::{
 	super::{
 		ChainEndpoint, Network,
@@ -42,27 +44,17 @@ fn test_stack_from_descriptor() {
 }
 
 /// Every run starting at a chain's first RPC endpoint would put the whole load
-/// of a stack's users on one provider, so a run picks one at random. The CLI
-/// warns that a route moved when a refreshed descriptor picks another, so the
-/// pick holds while its endpoint is listed, whatever else the list gains or
-/// loses.
+/// of a stack's users on one provider, so each run picks one at random.
 #[test]
-fn test_a_run_picks_its_rpc_endpoint_at_random_and_keeps_it() {
-	let endpoints: Vec<String> =
-		(0..64).map(|index| format!("wss://node-{index}.test.invalid")).collect();
-	let first_of_pair_picked =
-		endpoints.chunks(2).filter(|pair| endpoint_of_this_run(pair) == pair[0]).count();
-	assert!(
-		(1..32).contains(&first_of_pair_picked),
-		"32 fair coin flips all landing the same way is a bug"
-	);
+fn test_a_run_picks_any_rpc_endpoint() {
+	let endpoints = ["wss://a.test.invalid", "wss://b.test.invalid"];
+	let descriptor = edit_chain("People", |chain| chain["rpc"] = serde_json::json!(endpoints));
 
-	let picked = endpoint_of_this_run(&endpoints);
-	for removed in endpoints.iter().filter(|endpoint| *endpoint != picked) {
-		let rest: Vec<String> =
-			endpoints.iter().filter(|endpoint| *endpoint != removed).cloned().collect();
-		assert_eq!(endpoint_of_this_run(&rest), picked);
-	}
+	let picked: BTreeSet<String> = (0..64)
+		.map(|_| routes(&descriptor).expect("the descriptor runs").chains.people.ws)
+		.collect();
+
+	assert_eq!(picked, endpoints.map(String::from).into());
 }
 
 /// The core serves names under a stack's TLD without knowing that TLD
