@@ -18,6 +18,7 @@ TrUAPI (Triangle User-Agent Programming Interface) is the API surface that hosts
 - [Labels](docs/labels.md)
 - [Rust rules](docs/rust-design.md)
 - [Building the apps for development](docs/local-app-builds.md)
+- [App update prompt](docs/app-update-prompt.md)
 - [Moving an e2e suite to the TrUAPI test host](docs/migration/test-host.md)
 - [Funding modality](docs/design/funding-modality.md)
 - [Building a funding provider](docs/guides/funding-provider.md)
@@ -214,6 +215,8 @@ scripts/cli-backends-e2e.ts
 scripts/bundle-size.mjs    Measure the JS and WASM the truapi-* packages ship, against a baseline
 scripts/ci-gates.py        Evaluate .github/hosts.json, what each host is built from, into the
                            ci.yml change gates
+scripts/publish-app-update-values.mjs
+                           Set a nightly app's latest update-prompt build in Remote Config
 ```
 
 Taking a screenshot opens **Report app issue** wherever the shake-opened Debug
@@ -1299,7 +1302,7 @@ Pushes to `main` build and deploy:
 
 See [`docs/RELEASE_PROCESS.md`](docs/RELEASE_PROCESS.md) for how to ship
 `@parity/truapi` and `@parity/truapi-host` to npm, and the iOS host and
-Android host artifacts alongside them. A release also opens a bump issue on each
+Android host artifacts alongside them. The `Release PR` workflow opens and updates a release PR with the changesets on `main` applied, and merging it publishes them. A release also opens a bump issue on each
 repository listed in [`.github/consumers.json`](.github/consumers.json) that pins
 one of the published packages.
 

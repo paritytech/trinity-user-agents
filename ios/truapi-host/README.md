@@ -272,8 +272,8 @@ untrusted: they may name a message in another room, or one that never existed.
 The core keeps the Pocket collection in its database: the cards in the Pocket
 and the newest face of each. Products reach it only from a Worker execution
 with an active session. The runtime pins the privileged products' cards on its
-stack's network, which `pinnedPocketCards(networkSuffix:)` lists, and the host
-reads and edits the collection on the runtime.
+stack's network, which the `pocket` usages of `Stack.privilegedProducts()` list,
+and the host reads and edits the collection on the runtime.
 
 ```swift
 // Every card, pinned first, now and after each change.
@@ -589,6 +589,8 @@ Confirmation-gated requests suspend on `confirmUserAction` or `confirmPermission
 The core keeps this device's X25519 encryption key. Chat and device sync encrypt with `deviceEncryptionKey()`, and `SessionUiInfo.deviceEncPublicKey` carries its public key on every `AuthState.connected`. The core generates the key on first read.
 
 A host that announced a key of its own before the core kept one passes it as `HostRuntimeConfig.deviceEncryptionKey`. The core adopts it before the local session activates, so contacts addressing that key stay reachable, and the host can delete its own copy once the runtime is built.
+
+A device that takes over another device's key in a device transfer calls `replaceDeviceEncryptionKey(secret:)` while it runs. The core stores the key, `deviceEncryptionKey()` returns it from then on, and an active session's `AuthState.connected` is announced again with the new public key. The core keeps no copy of the previous secret, and the host app has to unregister hosts paired under the previous key so they pair again. Hosts paired with the device it replaces keep that device's key, which this device now holds.
 
 ## Statement-store allowance renewal
 
