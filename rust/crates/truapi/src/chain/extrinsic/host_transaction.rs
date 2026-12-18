@@ -3,6 +3,7 @@
 use super::{
 	error::ExtrinsicVersionError,
 	version::{self, ExtrinsicVersion, TransactionSigning},
+	well_known::AS_RESOURCES,
 };
 
 /// A kind of transaction a host builds with its own builder.
@@ -57,11 +58,9 @@ impl HostTransaction {
 			Self::Coinage => (&["AsCoinage"], TransactionSigning::Sometimes),
 			Self::InstallationRegistration => (&[], TransactionSigning::Always),
 			Self::PgasClaim => (&["AsPgas"], TransactionSigning::Never),
-			Self::Resources => (&["AsResources"], TransactionSigning::Never),
-			Self::StatementStore => {
-				(&["AsResources", "RestrictOrigins"], TransactionSigning::Never)
-			},
-			Self::PeopleDurable => (&["AsCoinage", "AsResources"], TransactionSigning::Sometimes),
+			Self::Resources => (&[AS_RESOURCES], TransactionSigning::Never),
+			Self::StatementStore => (&[AS_RESOURCES, "RestrictOrigins"], TransactionSigning::Never),
+			Self::PeopleDurable => (&["AsCoinage", AS_RESOURCES], TransactionSigning::Sometimes),
 			Self::PeopleLite => {
 				(&["PeopleLiteAuth", "RestrictOrigins"], TransactionSigning::Always)
 			},

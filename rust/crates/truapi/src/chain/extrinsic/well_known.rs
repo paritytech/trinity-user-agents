@@ -23,6 +23,9 @@ pub const VERIFY_MULTI_SIGNATURE: &str = "VerifyMultiSignature";
 /// The era extension's name in metadata.
 pub const CHECK_MORTALITY: &str = "CheckMortality";
 
+/// Signed-extension identifier that carries the `AsResources` authorization.
+pub const AS_RESOURCES: &str = "AsResources";
+
 /// What the build knows when it fills well-known extensions.
 #[derive(Clone)]
 pub struct ChainValues {
