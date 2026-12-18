@@ -8,6 +8,7 @@ use truapi::latest::ChainIdentifier;
 
 use super::{
 	StackServices,
+	address_prefix::AddressPrefix,
 	host_chain::HostChain,
 	native_token::NativeToken,
 	payment_asset_reads::{PaymentAssetChains, PaymentAssetFacts},
@@ -93,7 +94,8 @@ pub enum ChainConfigError {
 #[uniffi::export]
 impl StackServices {
 	/// `config`, the host's `chains_v2` JSON array, with the stack's chains,
-	/// their native tokens and the stack's payment asset written in.
+	/// their native tokens and address prefixes, and the stack's payment
+	/// asset written in.
 	///
 	/// Entries under [`Self::chains`]' ids take `genesisHash`, `nodes`,
 	/// `externalApi.hop` and, when the relay has an entry under its id,
@@ -103,16 +105,17 @@ impl StackServices {
 	///
 	/// Each stack chain's entry takes the native token its spec names as the
 	/// `symbol` and `precision` of its asset with `assetId` 0, and an entry
-	/// without that asset gets none. The payment asset goes into the entries of
-	/// the chain that issues it and the chain that runs Coinage, under the ids
-	/// [`Self::payment_asset`] gives, and an entry without it gets it. It takes
-	/// `typeExtras` naming its id on the chain that issues it and its location
-	/// on the chain that runs Coinage, and its name, icon and other fields stay
-	/// as `config` has them. The token's symbol and decimals, and the asset's
-	/// symbol, decimals and sufficiency, are what the core read from the chains
-	/// and stored in the core database in `database_directory`. While the core
-	/// has nothing stored for one of them, or the database does not open, it
-	/// stays as `config` lists it.
+	/// without that asset gets none. Each takes as `addressPrefix` the address
+	/// prefix the core read from its runtime. The payment asset goes into the
+	/// entries of the chain that issues it and the chain that runs Coinage,
+	/// under the ids [`Self::payment_asset`] gives, and an entry without it
+	/// gets it. It takes `typeExtras` naming its id on the chain that issues it
+	/// and its location on the chain that runs Coinage, and its name, icon and
+	/// other fields stay as `config` has them. The token's symbol and decimals,
+	/// the address prefix, and the asset's symbol, decimals and sufficiency are
+	/// what the core read from the chains and stored in the core database in
+	/// `database_directory`. While the core has nothing stored for one of them,
+	/// or the database does not open, it stays as `config` lists it.
 	/// [`NativeStackCallbacks::chain_config_changed`] tells the host when the
 	/// result may have changed.
 	///
@@ -126,25 +129,19 @@ impl StackServices {
 		database_directory: String,
 	) -> Result<String, ChainConfigError> {
 		let stored = futures::executor::block_on(self.stored(Path::new(&database_directory)));
-		let (facts, native_tokens) = stored
+		let kept = stored
 			.inspect_err(|error| {
 				tracing::warn!("writing the chain config without what the core read: {error}");
 			})
 			.unwrap_or_default();
-		self.write_chain_config(config, facts.as_ref(), &native_tokens)
+		self.write_chain_config(config, &kept)
 	}
 }
 
 impl StackServices {
-	/// `config` with the stack's chains written in, the tokens in
-	/// `native_tokens` by chain id, and the payment asset when `facts` holds
-	/// what its chains say of it.
-	fn write_chain_config(
-		&self,
-		config: &str,
-		facts: Option<&PaymentAssetFacts>,
-		native_tokens: &BTreeMap<String, NativeToken>,
-	) -> Result<String, ChainConfigError> {
+	/// `config` with the stack's chains, and what `kept` holds for them,
+	/// written in.
+	fn write_chain_config(&self, config: &str, kept: &Kept) -> Result<String, ChainConfigError> {
 		let malformed = |reason: String| ChainConfigError::Malformed { reason };
 		let entries: Vec<Map<String, Value>> =
 			serde_json::from_str(config).map_err(|error| malformed(error.to_string()))?;
@@ -166,8 +163,11 @@ impl StackServices {
 				.ok_or_else(|| malformed("an entry has no string chainId".to_owned()))?;
 			if let Some(chain) = self.chains.iter().find(|chain| chain.chain_id == chain_id) {
 				self.write_stack_fields(chain, parent, &mut entry);
-				if let Some(token) = native_tokens.get(&chain.chain_id) {
+				if let Some(token) = kept.native_tokens.get(&chain.chain_id) {
 					token.write_into(&mut entry);
+				}
+				if let Some(prefix) = kept.address_prefixes.get(&chain.chain_id) {
+					prefix.write_into(&mut entry);
 				}
 				taken.push(entry);
 			} else if let Some(chain) = repeated_chain(&listed, chain_id, &entry) {
@@ -190,28 +190,39 @@ impl StackServices {
 				chain.role,
 			);
 		}
-		if let (Some(asset), Some(facts)) = (&self.payment_asset, facts) {
+		if let (Some(asset), Some(facts)) = (&self.payment_asset, &kept.payment_asset) {
 			facts.write_into(asset, &mut taken);
 		}
 		Ok(serde_json::to_string(&taken).expect("JSON values always serialise"))
 	}
 
 	/// What the core database in `directory` keeps for these services'
-	/// chains: the payment asset's facts, `None` when it keeps none, and the
-	/// chains' native tokens by chain id.
-	async fn stored(
-		&self,
-		directory: &Path,
-	) -> Result<(Option<PaymentAssetFacts>, BTreeMap<String, NativeToken>), DbError> {
+	/// chains.
+	async fn stored(&self, directory: &Path) -> Result<Kept, DbError> {
 		use super::chain_property::ChainProperty;
 
 		let db = Db::open(core_db_config(directory)).await?;
-		let facts = match PaymentAssetChains::of(self) {
+		let payment_asset = match PaymentAssetChains::of(self) {
 			Some(chains) => chains.stored_facts(&db).await?,
 			None => None,
 		};
-		Ok((facts, NativeToken::stored(&db, &self.chains).await?))
+		Ok(Kept {
+			payment_asset,
+			native_tokens: NativeToken::stored(&db, &self.chains).await?,
+			address_prefixes: AddressPrefix::stored(&db, &self.chains).await?,
+		})
 	}
+}
+
+/// What the core read from a stack's chains and keeps for its chain config.
+#[derive(Default)]
+struct Kept {
+	/// The payment asset's facts, `None` when the core keeps none.
+	payment_asset: Option<PaymentAssetFacts>,
+	/// The chains' native tokens, by chain id.
+	native_tokens: BTreeMap<String, NativeToken>,
+	/// The chains' address prefixes, by chain id.
+	address_prefixes: BTreeMap<String, AddressPrefix>,
 }
 
 /// The chain in `chains` with the genesis hash of the entry under `chain_id`,

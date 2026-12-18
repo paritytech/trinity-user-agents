@@ -120,8 +120,8 @@ pub struct NativeTrUApiHostRuntime {
 	pocket: PocketCards,
 	/// The stack the runtime runs and the refresh of its descriptor.
 	stack_refresh: StackRefresh,
-	/// The read of the payment asset's facts and the chains' native tokens,
-	/// once the stack callbacks are installed.
+	/// The read of the payment asset's facts and the chains' native tokens
+	/// and address prefixes, once the stack callbacks are installed.
 	chain_read: OnceLock<BackgroundTask>,
 	/// The core database directory, which holds the funding resume marker.
 	database_directory: std::path::PathBuf,
@@ -687,12 +687,12 @@ impl NativeTrUApiHostRuntime {
 	/// `callbacks` first.
 	///
 	/// Also starts reading the payment asset and the chains' native tokens
-	/// of the [`HostRuntimeConfig::launch_services`], and calls
-	/// [`NativeStackCallbacks::chain_config_changed`] when either may change
-	/// the result of [`StackServices::chain_config`].
+	/// and address prefixes of the [`HostRuntimeConfig::launch_services`],
+	/// and calls [`NativeStackCallbacks::chain_config_changed`] when any of
+	/// them may change the result of [`StackServices::chain_config`].
 	///
 	/// Set-once: answers whether this call installed them. A runtime without
-	/// them stays on the copy it started from, and reads neither.
+	/// them stays on the copy it started from, and reads none of them.
 	///
 	/// The refresh and the reads hold `callbacks` until this runtime drops.
 	/// Hold the runtime weakly from them: a strong reference keeps it, and

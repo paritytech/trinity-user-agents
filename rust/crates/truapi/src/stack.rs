@@ -14,6 +14,8 @@
 //! check before a username claim. The refresh reports what differs from the
 //! descriptor.
 
+#[cfg(not(target_arch = "wasm32"))]
+mod address_prefix;
 mod build_config;
 #[cfg(not(target_arch = "wasm32"))]
 mod chain_config;

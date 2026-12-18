@@ -129,9 +129,9 @@ with `BundledStack.launchServices(databaseDirectory:)`, and pass them to each
 runtime as `HostRuntimeConfig.launchServices`. Both are documented in
 [config.rs](../../rust/crates/truapi/src/native/config.rs).
 `StackServices.chainConfig(config:databaseDirectory:)` writes the stack's chains
-into the app's own chain config, with each chain's native token and the payment
-asset as the core read them from the stack's chains, as
-[chain_config.rs](../../rust/crates/truapi/src/stack/chain_config.rs) describes.
+into the app's own chain config, with what the core read from them: each
+chain's native token and address prefix, and the payment asset
+([chain_config.rs](../../rust/crates/truapi/src/stack/chain_config.rs)).
 Pass the directory the runtime keeps its database in. When a read of the core
 may have changed that config, the bridge's `chainConfigChanged()` asks the app to
 write it again.

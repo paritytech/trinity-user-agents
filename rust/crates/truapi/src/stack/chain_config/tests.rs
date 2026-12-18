@@ -16,7 +16,7 @@ fn nightly() -> StackServices {
 
 fn chain_config(services: &StackServices, config: Value) -> Value {
 	let written = services
-		.write_chain_config(&config.to_string(), None, &BTreeMap::new())
+		.write_chain_config(&config.to_string(), &Kept::default())
 		.expect("the config is a chain list");
 	serde_json::from_str(&written).expect("the core writes JSON")
 }
@@ -225,8 +225,7 @@ fn a_stack_without_kept_ids_keeps_the_chains_its_config_lists_by_genesis_hash() 
 /// core refuses a config that is not a list of chains.
 #[test]
 fn a_config_that_is_not_a_list_of_chains_is_refused() {
-	let refused =
-		|config: &str| nightly().write_chain_config(config, None, &BTreeMap::new()).is_err();
+	let refused = |config: &str| nightly().write_chain_config(config, &Kept::default()).is_err();
 
 	assert_eq!(
 		(
@@ -306,12 +305,13 @@ fn the_payment_asset_takes_the_facts_kept_for_the_running_chains() {
 	);
 }
 
-/// A Release build whose config still describes another network's token
-/// shows the token the running chain's spec names. Once the chain restarts
-/// from genesis or its stack starts a new generation, the entry goes back to
-/// the config's token until the core has read the token again.
+/// A Release build whose config still describes another network's token and
+/// address format shows the token the running chain's spec names, and shows
+/// addresses in the format its runtime declares. Once the chain restarts from
+/// genesis or its stack starts a new generation, the entry falls back to the
+/// config's values until the core has read the chain again.
 #[test]
-fn a_stack_chain_takes_the_native_token_kept_for_the_running_chain() {
+fn a_stack_chain_takes_the_native_token_and_address_prefix_kept_for_the_running_chain() {
 	use crate::stack::chain_property::ChainProperty;
 
 	let directory = tempfile::tempdir().expect("a temporary directory");
@@ -323,24 +323,27 @@ fn a_stack_chain_takes_the_native_token_kept_for_the_running_chain() {
 		..services.clone()
 	};
 	let as_listed = json!({ "assetId": 0, "symbol": "PAS", "precision": 12 });
-	let config = json!([{ "chainId": "nightly-ah", "assets": [as_listed] }]);
-	let native_asset = |services: &StackServices| {
+	let config = json!([{ "chainId": "nightly-ah", "addressPrefix": 42, "assets": [as_listed] }]);
+	let token_and_prefix = |services: &StackServices| {
 		let directory = directory.path().to_string_lossy().into_owned();
 		let written = services.chain_config(&config.to_string(), directory).expect("a chain list");
 		let written: Value = serde_json::from_str(&written).expect("the core writes JSON");
-		written[0]["assets"][0].clone()
+		(written[0]["assets"][0].clone(), written[0]["addressPrefix"].clone())
 	};
-	let before_any_read = native_asset(&services);
+	let before_any_read = token_and_prefix(&services);
 	let asset_hub = &services.chains[1];
 	let dot = NativeToken::from_properties(&json!({ "tokenSymbol": "DOT", "tokenDecimals": 10 }));
 	futures::executor::block_on(async {
 		let db = Db::open(core_db_config(directory.path())).await?;
-		NativeToken::store(&db, asset_hub, dot).await
+		NativeToken::store(&db, asset_hub, dot).await?;
+		AddressPrefix::store(&db, asset_hub, AddressPrefix::try_new(0)).await
 	})
-	.expect("the token is kept");
+	.expect("the token and prefix are kept");
 
+	let as_read = (json!({ "assetId": 0, "symbol": "DOT", "precision": 10 }), json!(0));
+	let as_listed = (as_listed, json!(42));
 	assert_eq!(
-		[before_any_read, native_asset(&services), native_asset(&next_generation)],
-		[as_listed.clone(), json!({ "assetId": 0, "symbol": "DOT", "precision": 10 }), as_listed]
+		[before_any_read, token_and_prefix(&services), token_and_prefix(&next_generation)],
+		[as_listed.clone(), as_read, as_listed]
 	);
 }

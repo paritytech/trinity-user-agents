@@ -593,13 +593,13 @@ pub trait NativeStackCallbacks: Send + Sync {
 	/// The result of [`StackServices::chain_config`] may have changed: call
 	/// it again and use the new config.
 	///
-	/// The core calls this when the payment asset or one chain's native
-	/// token, read from the stack's chains, differs from what it had stored.
-	/// Dropping a stored value a chain cannot give counts too, as when the
-	/// chain does not hold the asset. The config can come out the same, as
-	/// for a chain whose entry has no asset with `assetId` 0 to take its
-	/// token. It comes at most once per runtime for the payment asset, and
-	/// once per chain for the native tokens.
+	/// The core calls this when the payment asset, or one chain's native
+	/// token or address prefix, read from the stack's chains, differs from
+	/// what it had stored. Dropping a stored value a chain cannot give counts
+	/// too, as when the chain does not hold the asset. The config can come out
+	/// the same, as for a chain whose entry has no asset with `assetId` 0 to
+	/// take its token. It comes at most once per runtime for the payment
+	/// asset, and once for each chain's token and each chain's prefix.
 	///
 	/// If a sync that called `chain_config` is still running, sync again once
 	/// it finishes, since it may have used the old config. Arrives on a core
