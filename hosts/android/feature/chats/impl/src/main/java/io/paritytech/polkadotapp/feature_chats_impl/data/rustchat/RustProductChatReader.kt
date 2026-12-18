@@ -32,6 +32,7 @@ import uniffi.truapi.ChatStoreException
 import uniffi.truapi.LegacyRoomOwnership
 import uniffi.truapi.NativeChatMessage
 import uniffi.truapi.NativeChatRoom
+import uniffi.truapi.NativeChatSendRoute
 import uniffi.truapi.NativeChatStore
 import uniffi.truapi.ProductId
 import uniffi.truapi.chatRoomIconText
@@ -185,10 +186,10 @@ class RustProductChatReader @Inject constructor(
     }
 
     /**
-     * Stores a message the user wrote and answers it as stored. Text posts only; a reply id is the
-     * app message id and is translated to the store's stored id.
+     * Stores a message the user wrote and answers it as stored, with who tells the product of it. Text
+     * posts only; a reply id is the app message id and is translated to the store's stored id.
      */
-    suspend fun appendUserMessage(chatId: ChatId, roomRef: ProductRoomRef, message: ChatMessage): ChatMessage {
+    suspend fun appendUserMessage(chatId: ChatId, roomRef: ProductRoomRef, message: ChatMessage): SavedUserMessage {
         val store = requireStore()
         val body = message.content.toRustBody()
         val replyTo = message.replyToMessageId?.let { replyId ->
@@ -205,7 +206,10 @@ class RustProductChatReader @Inject constructor(
             replyTo = replyTo,
             timestamp = message.timestamp.takeIf { it > 0 }?.toULong(),
         )
-        return stored.toChatMessage(chatId, roomRef.extensionId)
+        return SavedUserMessage(
+            message = stored.message.toChatMessage(chatId, roomRef.extensionId),
+            hostPostsToProduct = stored.route == NativeChatSendRoute.MESSAGE_POSTED,
+        )
     }
 
     suspend fun markSeenForMessageIds(roomRef: ProductRoomRef, messageIds: List<ChatMessageId>) {
@@ -412,3 +416,5 @@ class RustProductChatReader @Inject constructor(
         val SEARCH_LIMIT = 50u
     }
 }
+
+data class SavedUserMessage(val message: ChatMessage, val hostPostsToProduct: Boolean)

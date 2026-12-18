@@ -34,9 +34,10 @@ struct RustNativeProductRoomStoreTests {
         #expect(try await list.next()?.count == 1)
         var feed = store.roomMessagesStream(productId: product, roomId: "room").makeAsyncIterator()
         #expect(try await feed.next()?.isEmpty == true)
-        _ = try await store.appendUserMessage(
+        let sent = try await store.appendUserMessage(
             productId: product, roomId: "room", messageId: "one", content: .text("hello"), replyTo: nil, timestamp: nil
         )
+        #expect(sent.hostPostsToProduct, "a room that did not register for user actions keeps MessagePosted")
         #expect(try await feed.next()?.map(\.messageId) == ["one"])
         #expect(try await list.next()?.first?.message?.messageId == "one")
         _ = try await store.deleteRoom(productId: product, roomId: "room")

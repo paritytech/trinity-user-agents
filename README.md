@@ -132,6 +132,11 @@ its latest text and the one revision that edit replaced, as an edit in the
 store does; older revisions stay only in the native tables.
 Native screens observe the current revision and subsequent commits through
 `NativeChatStore.observeRevisions` and refresh their views without polling.
+A product can register a room for user actions with `chat.registerUserActions`.
+The store then picks one route per message of the user: the core sends it, with
+its id, time and quote, as a `user_action`, instead of the host posting it as
+`MessagePosted`. Edits, reactions and seen marks go the same
+way, and a product reports delivery and reading back as status changes.
 Chat access follows the live binding and signed-in session, independently of
 Pocket on the same worker. See the [Android](android/truapi-host/README.md#rust-chat-store)
 and [iOS](ios/truapi-host/README.md#rust-chat-store) setup guides and the

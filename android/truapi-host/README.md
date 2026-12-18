@@ -119,6 +119,14 @@ when the current owner unbinds. Unbinding or changing sessions ends Chat streams
 and prevents action replay without stopping Pocket. Use `markMessagesSeen` with
 separate lists of visible message ids and reaction targets, not sender timestamps.
 
+A product can register a room for user actions. `appendUserMessage` then
+answers `route == NativeChatSendRoute.USER_ACTION`, and the core sends the message to the product:
+do not post it as `MessagePosted` as well. The core also sends the user's edits,
+reactions and seen marks of that room, and marks a message `Failed` or undoes an
+edit or reaction the product refuses. The core sends each action once: a
+message whose answer is lost, or that was on its way when the app stopped, is
+marked `Failed`, and a later delivery or read receipt still moves it on.
+
 Before a host switches product rooms to the store, it imports each existing
 native product room once with `NativeChatStore.importProductRoom`. The import
 stores the room and its history in one transaction, keeps the exact room,

@@ -5314,3 +5314,247 @@ fn installing_the_chat_store_does_not_enable_chat_without_callbacks() {
 	let result = execution.publish_chat_action(text_chat_action("hello"));
 	std::assert_matches!(result, Err(crate::ProductRuntimeError::Unsupported));
 }
+
+/// A product that registered a room hears of the user's message once, as a
+/// user action with the message's own id, and its acknowledgement makes the
+/// message `Sent`. Before the registration and after the next declaration,
+/// the message takes the `MessagePosted` route and no user action goes out.
+#[test]
+fn a_registered_room_sends_the_users_message_once_as_a_user_action() {
+	use futures::SinkExt;
+	use parity_scale_codec::{Decode, Encode};
+	use tokio_tungstenite::tungstenite::Message as WsMessage;
+	use truapi::versioned::chat::{
+		HostChatCreateRoomRequest, HostChatCreateRoomResponse, HostChatRegisterUserActionsError,
+		HostChatRegisterUserActionsRequest, HostChatRegisterUserActionsResponse,
+		ProductChatUserActionRequest, ProductChatUserActionResponse,
+	};
+
+	use crate::{
+		chat_store::NativeChatSendRoute,
+		frame::{
+			MESSAGE_TYPE_RECEIVE, MESSAGE_TYPE_REQUEST, MESSAGE_TYPE_START, Payload,
+			ProtocolMessage, request_ids,
+		},
+		generated::wire_table::CHAT_USER_ACTION,
+	};
+
+	type Socket =
+		tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+	async fn call(ws: &mut Socket, method: &str, request_id: &str, value: Vec<u8>) -> Vec<u8> {
+		let ids = request_ids(method).expect("known chat request method");
+		let frame = ProtocolMessage {
+			request_id: request_id.into(),
+			payload: Payload {
+				trait_id: ids.trait_id,
+				method_id: ids.method_id,
+				message_type: MESSAGE_TYPE_REQUEST,
+				value,
+			},
+		};
+		ws.send(WsMessage::Binary(frame.encode())).await.expect("send request");
+		next_frame(ws, |frame| frame.request_id == request_id).await.payload.value
+	}
+
+	async fn next_frame(
+		ws: &mut Socket,
+		wanted: impl Fn(&ProtocolMessage) -> bool,
+	) -> ProtocolMessage {
+		tokio::time::timeout(std::time::Duration::from_secs(10), async {
+			loop {
+				match ws.next().await {
+					Some(Ok(WsMessage::Binary(bytes))) => {
+						let frame =
+							ProtocolMessage::decode(&mut &bytes[..]).expect("decode frame");
+						if wanted(&frame) {
+							return frame;
+						}
+					},
+					Some(Ok(_)) => continue,
+					Some(Err(error)) => panic!("ws error: {error}"),
+					None => panic!("connection closed"),
+				}
+			}
+		})
+		.await
+		.expect("the frame arrives")
+	}
+
+	fn is_user_action(frame: &ProtocolMessage) -> bool {
+		(frame.payload.trait_id, frame.payload.method_id) ==
+			(CHAT_USER_ACTION.trait_id, CHAT_USER_ACTION.method_id) &&
+			frame.payload.message_type == MESSAGE_TYPE_START
+	}
+
+	let dir = tempfile::tempdir().expect("temporary directory");
+	let store = crate::chat_store::open_chat_store(
+		dir.path().join("chat.sqlite3").to_string_lossy().into_owned(),
+	)
+	.expect("chat store opens");
+	let mut config = native_host_runtime_config();
+	config.local_session_secret = Some(vec![7; 32]);
+	let host =
+		NativeTrUApiHostRuntime::with_runtime_config(Arc::new(EventCallbacks::new()), config)
+			.expect("host runtime config should be valid");
+	assert!(host.set_chat_store(store.clone()), "a fresh runtime takes the chat store");
+	let callbacks = Arc::new(EventCallbacks::new());
+	let execution = host
+		.open_product_execution(
+			callbacks.clone(),
+			Some(callbacks),
+			None,
+			native_execution_config("chat-product.dot", ExecutableKind::Worker),
+		)
+		.expect("Chat execution should open");
+	execution.set_chat_enabled(true);
+	let endpoint = execution.start_ws_bridge(0).expect("start bridge");
+	let url = format!("ws://127.0.0.1:{}/?t={}", endpoint.port, endpoint.token);
+	let product_id = ProductId::for_test("chat-product.dot");
+	let append = |id: &str, room_id: &str| {
+		futures::executor::block_on(store.append_user_message(
+			product_id.clone(),
+			room_id.into(),
+			Some(id.into()),
+			truapi::latest::ChatMessageBody::Text { text: id.into() },
+			None,
+			Some(9),
+		))
+		.expect("the user message is stored")
+	};
+
+	let rt = tokio::runtime::Builder::new_current_thread()
+		.enable_all()
+		.build()
+		.expect("test runtime");
+	rt.block_on(async {
+		let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.expect("dial");
+		let create = HostChatCreateRoomRequest::V2(truapi::latest::HostChatCreateRoomRequest {
+			room_id_source: "lobby".into(),
+			name: "Lobby".into(),
+			icon: None,
+			config: truapi::latest::ChatRoomConfig::default(),
+		});
+		let created: Result<
+			HostChatCreateRoomResponse,
+			truapi::CallError<truapi::versioned::chat::HostChatCreateRoomError>,
+		> = Decode::decode(&mut &call(&mut ws, "chat_create_room", "c:create", create.encode())
+			.await[..])
+		.expect("decode create room answer");
+		let Ok(HostChatCreateRoomResponse::V2(created)) = created else {
+			panic!("the room is created: {created:?}");
+		};
+		let room_id = created.room_id;
+		assert_eq!(append("before", &room_id).route, NativeChatSendRoute::MessagePosted);
+
+		let register = |request_id: &'static str| {
+			let request = HostChatRegisterUserActionsRequest::V3(
+				truapi::latest::HostChatRegisterUserActionsRequest { room_id: room_id.clone() },
+			);
+			(request_id, request.encode())
+		};
+		let (request_id, value) = register("c:register");
+		let registered: Result<
+			HostChatRegisterUserActionsResponse,
+			truapi::CallError<HostChatRegisterUserActionsError>,
+		> = Decode::decode(&mut &call(&mut ws, "chat_register_user_actions", request_id, value)
+			.await[..])
+		.expect("decode registration answer");
+		assert!(
+			matches!(registered, Ok(HostChatRegisterUserActionsResponse::V3)),
+			"the Worker registers a room of its product: {registered:?}"
+		);
+
+		let sent = append("m1", &room_id);
+		assert_eq!(
+			(sent.route, sent.message.status),
+			(NativeChatSendRoute::UserAction, truapi::latest::ChatMessageStatus::Preparing)
+		);
+		let start = next_frame(&mut ws, is_user_action).await;
+		let ProductChatUserActionRequest::V2(request) =
+			Decode::decode(&mut &start.payload.value[..]).expect("a v0.2 user action decodes");
+		assert_eq!(
+			(request.room_id.as_str(), request.action),
+			(
+				room_id.as_str(),
+				truapi::latest::ChatUserAction::NewMessage {
+					body: truapi::latest::ChatMessageBody::Text { text: "m1".into() },
+					reply_to: None,
+					message_id: Some("m1".into()),
+					timestamp: Some(9),
+				}
+			)
+		);
+		let answer = ProtocolMessage {
+			request_id: start.request_id,
+			payload: Payload {
+				message_type: MESSAGE_TYPE_RECEIVE,
+				value: ProductChatUserActionResponse::V2(
+					truapi::latest::ProductChatUserActionResponse::Acknowledged,
+				)
+				.encode(),
+				..start.payload
+			},
+		};
+		ws.send(WsMessage::Binary(answer.encode())).await.expect("send the answer");
+		let status = || {
+			futures::executor::block_on(store.messages(
+				product_id.clone(),
+				room_id.clone(),
+				None,
+				None,
+			))
+			.unwrap()
+			.into_iter()
+			.find(|message| message.message_id == "m1")
+			.unwrap()
+			.status
+		};
+		tokio::time::timeout(std::time::Duration::from_secs(10), async {
+			while status() != truapi::latest::ChatMessageStatus::Sent {
+				tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+			}
+		})
+		.await
+		.expect("the acknowledged send is Sent");
+
+		// A Worker whose Chat surface is unbound never receives the action, so
+		// the message fails instead of waiting.
+		execution.set_chat_enabled(false);
+		assert_eq!(append("unbound", &room_id).route, NativeChatSendRoute::UserAction);
+		let failed = || {
+			futures::executor::block_on(store.messages(
+				product_id.clone(),
+				room_id.clone(),
+				None,
+				None,
+			))
+			.unwrap()
+			.into_iter()
+			.any(|message| {
+				message.message_id == "unbound" &&
+					message.status == truapi::latest::ChatMessageStatus::Failed
+			})
+		};
+		tokio::time::timeout(std::time::Duration::from_secs(10), async {
+			while !failed() {
+				tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+			}
+		})
+		.await
+		.expect("the unsent message fails");
+		execution.set_chat_enabled(true);
+
+		call(&mut ws, "chat_create_room", "c:again", create.encode()).await;
+		assert_eq!(append("after", &room_id).route, NativeChatSendRoute::MessagePosted);
+		let quiet = tokio::time::timeout(
+			std::time::Duration::from_millis(200),
+			next_frame(&mut ws, is_user_action),
+		)
+		.await;
+		assert!(quiet.is_err(), "a room declared again sends no user action");
+	});
+	execution.stop_ws_bridge();
+}
+
+mod two_devices;

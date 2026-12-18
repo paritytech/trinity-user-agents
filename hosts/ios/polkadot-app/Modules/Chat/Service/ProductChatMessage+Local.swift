@@ -5,8 +5,8 @@ import TrUAPIHost
 let productUserParticipantId = "user"
 
 extension ChatMessageStatus {
-    /// The tick of an outgoing message. `Preparing` is a message on its way. The native chat has no read tick,
-    /// so it draws `Read` as delivered.
+    /// The tick of an outgoing message. `Preparing` is a message on its way. The native chat marks reading on the
+    /// room rather than on each message, so `Read` is delivered here and the room's `peerReadOrder` draws it seen.
     var outgoingStatus: Chat.LocalMessage.Status.OutgoingStatus {
         switch self {
         case .preparing: .new

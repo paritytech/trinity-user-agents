@@ -616,7 +616,7 @@ fn post_and_user_messages_keep_author_body_and_identity() {
 		ChatMessageBody::Text { text: "mine".into() },
 		Some(posted.message_id.clone()),
 		Some(42),
-	))
+	)).map(|sent| sent.message)
 	.unwrap();
 	assert_eq!(user.stored_id, "u1");
 	assert_eq!(user.message_id, "u1");
@@ -632,7 +632,7 @@ fn post_and_user_messages_keep_author_body_and_identity() {
 			ChatMessageBody::Text { text: "duplicate".into() },
 			None,
 			None,
-		)),
+		)).map(|sent| sent.message),
 		Err(ChatStoreError::InvalidData { .. })
 	));
 
@@ -746,7 +746,7 @@ fn feed_replies_edits_replacements_reactions_status_and_delete() {
 		ChatMessageBody::Text { text: "mine".into() },
 		None,
 		None,
-	))
+	)).map(|sent| sent.message)
 	.unwrap();
 	assert_eq!(user.author, ChatMessageAuthor::User);
 	assert_eq!(
@@ -1133,7 +1133,7 @@ fn a_host_stored_conversation_round_trips_without_duplicate_replies() {
 		reply_body.clone(),
 		None,
 		Some(10),
-	))
+	)).map(|sent| sent.message)
 	.unwrap();
 	assert_eq!(user.message_id, "u1");
 	let retried = block_on(store.append_user_message(
@@ -1143,7 +1143,7 @@ fn a_host_stored_conversation_round_trips_without_duplicate_replies() {
 		reply_body,
 		None,
 		Some(10),
-	));
+	)).map(|sent| sent.message);
 	assert!(matches!(retried, Err(ChatStoreError::InvalidData { .. })));
 	// The worker answers the one reply with a product message.
 	assert_eq!(
@@ -1173,7 +1173,7 @@ fn a_host_stored_conversation_round_trips_without_duplicate_replies() {
 		ChatMessageBody::Text { text: "hello back".into() },
 		None,
 		Some(10),
-	));
+	)).map(|sent| sent.message);
 	assert!(matches!(retried_after_restart, Err(ChatStoreError::InvalidData { .. })));
 	assert_eq!(messages(&reopened, &ctx, ROOM).len(), 3);
 }
@@ -1195,7 +1195,7 @@ fn a_second_store_sees_commits_and_commit_revision() {
 		ChatMessageBody::Text { text: "from the second opener".into() },
 		None,
 		None,
-	))
+	)).map(|sent| sent.message)
 	.unwrap();
 	assert_eq!(message.stored_id, "u1");
 	let after = block_on(first.commit_revision()).unwrap();
@@ -1220,7 +1220,7 @@ fn seen_search_summaries_and_badges() {
 		ChatMessageBody::Text { text: "my reply".into() },
 		None,
 		None,
-	))
+	)).map(|sent| sent.message)
 	.unwrap();
 	let summary = room(&store, &ctx, ROOM).unwrap();
 	assert_eq!(summary.unseen_count, 2);
@@ -1617,7 +1617,7 @@ fn an_imported_room_keeps_ids_order_reactions_replies_unread_and_declaration() {
 		ChatMessageBody::Text { text: "new".into() },
 		Some("legacy-1".into()),
 		None,
-	))
+	)).map(|sent| sent.message)
 	.unwrap();
 	assert_eq!(reply.reply_to_message_id.as_deref(), Some("legacy-1"));
 	drop(dir);
@@ -1999,7 +1999,7 @@ fn imported_rooms_stay_isolated_from_other_rooms_and_products() {
 		ChatMessageBody::Text { text: "x".into() },
 		Some("m1".into()),
 		None,
-	));
+	)).map(|sent| sent.message);
 	assert!(matches!(reply, Err(ChatStoreError::UnknownMessage)), "{reply:?}");
 	// A new message in room-b may reuse the product-visible id; its stored id
 	// stays in room-b and leaves room-a's history alone.
@@ -2289,7 +2289,7 @@ fn room_and_message_separators_do_not_alias_and_visible_ids_are_unique() {
 					ChatMessageBody::Text { text: "duplicate".into() },
 					None,
 					None
-				)),
+				)).map(|sent| sent.message),
 				Err(ChatStoreError::InvalidData { .. })
 			),
 			"a host id cannot shadow a product id"
@@ -2344,7 +2344,7 @@ fn the_user_edits_their_text_and_places_and_removes_a_reaction() {
 		ChatMessageBody::Text { text: "first".into() },
 		None,
 		Some(100),
-	))
+	)).map(|sent| sent.message)
 	.unwrap();
 
 	block_on(store.place_user_reaction(&ctx.product_id, ROOM, "user-1", "👍")).unwrap();
@@ -2387,3 +2387,5 @@ fn the_user_edits_their_text_and_places_and_removes_a_reaction() {
 	.unwrap_err();
 	assert!(matches!(error, ChatStoreError::InvalidData { .. }), "{error:?}");
 }
+
+mod user_actions;

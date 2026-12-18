@@ -1,0 +1,398 @@
+//! A room registered for user actions: one route for each change of the user,
+//! the verdict on each action, and what peers report back.
+
+use futures::channel::mpsc::UnboundedReceiver;
+use truapi::latest::{ChatContactEvent, ChatMessageStatus, ChatUserAction};
+
+use super::*;
+use crate::host_logic::chat_rooms::ChatUserActionVerdict;
+
+const PRODUCT: &str = "actions.dot";
+
+/// A store that hands its user actions to the receiver, with a room of
+/// `PRODUCT` registered for them.
+fn registered_room() -> (
+	tempfile::TempDir,
+	SqliteChatStore,
+	ProductContext,
+	UnboundedReceiver<PendingChatUserAction>,
+) {
+	let (dir, _path, store) = open_store();
+	let (sender, actions) = mpsc::unbounded();
+	assert!(store.install_user_actions(sink(sender)), "a fresh store takes a sink");
+	let ctx = product_ctx(PRODUCT);
+	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
+	assert_eq!(block_on(store.register_user_actions(&ctx.product_id, ROOM)), Ok(true));
+	(dir, store, ctx, actions)
+}
+
+/// A sink that hands each action to `sender`.
+fn sink(sender: mpsc::UnboundedSender<PendingChatUserAction>) -> UserActionSink {
+	Box::new(move |action| sender.unbounded_send(action).expect("the test keeps the receiver"))
+}
+
+fn send(store: &SqliteChatStore, ctx: &ProductContext, id: &str) -> NativeChatSentMessage {
+	block_on(store.append_user_message(
+		&ctx.product_id,
+		ROOM,
+		Some(id.into()),
+		ChatMessageBody::Text { text: format!("text of {id}") },
+		None,
+		Some(1_700_000_000_000),
+	))
+	.expect("the user message is stored")
+}
+
+/// The actions handed over so far, without waiting for more.
+fn handed(actions: &mut UnboundedReceiver<PendingChatUserAction>) -> Vec<PendingChatUserAction> {
+	let mut handed = Vec::new();
+	while let Ok(action) = actions.try_recv() {
+		handed.push(action);
+	}
+	handed
+}
+
+fn handed_actions(actions: &mut UnboundedReceiver<PendingChatUserAction>) -> Vec<ChatUserAction> {
+	handed(actions).into_iter().map(|pending| pending.request.action).collect()
+}
+
+fn status_of(store: &SqliteChatStore, ctx: &ProductContext, id: &str) -> ChatMessageStatus {
+	messages(store, ctx, ROOM)
+		.into_iter()
+		.find(|message| message.message_id == id)
+		.expect("the message is stored")
+		.status
+}
+
+fn refused() -> ChatUserActionVerdict {
+	ChatUserActionVerdict::Refused { reason: "no" }
+}
+
+#[test]
+fn each_message_of_the_user_takes_exactly_one_route() {
+	// The legacy bot path and the user-action path must never both carry one
+	// message, and a room only takes the new path while its latest declaration
+	// registered for it.
+	let (_dir, store, ctx, mut actions) = registered_room();
+
+	let sent = send(&store, &ctx, "m1");
+	assert_eq!(
+		(sent.route, sent.message.status),
+		(NativeChatSendRoute::UserAction, ChatMessageStatus::Preparing)
+	);
+	assert_eq!(
+		handed_actions(&mut actions),
+		[ChatUserAction::NewMessage {
+			body: ChatMessageBody::Text { text: "text of m1".into() },
+			reply_to: None,
+			message_id: Some("m1".into()),
+			timestamp: Some(1_700_000_000_000),
+		}]
+	);
+
+	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
+	let sent = send(&store, &ctx, "m2");
+	assert_eq!(
+		(sent.route, sent.message.status),
+		(NativeChatSendRoute::MessagePosted, ChatMessageStatus::Sent)
+	);
+	assert_eq!(handed_actions(&mut actions), []);
+}
+
+#[test]
+fn a_store_the_core_does_not_send_from_keeps_the_message_posted_route() {
+	let (_dir, _path, store) = open_store();
+	let ctx = product_ctx(PRODUCT);
+	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
+	assert_eq!(block_on(store.register_user_actions(&ctx.product_id, ROOM)), Ok(true));
+	assert_eq!(block_on(store.register_user_actions(&ctx.product_id, "elsewhere")), Ok(false));
+
+	let sent = send(&store, &ctx, "m1");
+
+	assert_eq!(
+		(sent.route, sent.message.status),
+		(NativeChatSendRoute::MessagePosted, ChatMessageStatus::Sent)
+	);
+}
+
+#[test]
+fn a_quote_names_the_products_id_of_the_message() {
+	let (_dir, store, ctx, mut actions) = registered_room();
+	update(&store, &ctx, ROOM, new_message("p1", "contact", "hello")).unwrap();
+
+	block_on(store.append_user_message(
+		&ctx.product_id,
+		ROOM,
+		Some("m1".into()),
+		ChatMessageBody::Text { text: "hi back".into() },
+		Some(stored_id(&ctx, ROOM, "p1")),
+		Some(5),
+	))
+	.unwrap();
+	block_on(store.place_user_reaction(&ctx.product_id, ROOM, "p1", "👍")).unwrap();
+
+	let handed = handed(&mut actions);
+	let ChatUserAction::NewMessage { reply_to, .. } = &handed[0].request.action else {
+		panic!("the send comes first: {handed:?}");
+	};
+	assert_eq!(reply_to.as_deref(), Some("p1"), "the product knows the quote by its own id");
+	assert_eq!(handed[1].request.room_id, ROOM);
+}
+
+#[test]
+fn the_verdict_on_a_send_sets_its_status_and_an_unknown_one_fails_until_a_receipt() {
+	// A lost answer must not leave the message `Preparing` for good, and
+	// must not hide a later receipt proving that the message arrived.
+	let (_dir, store, ctx, mut actions) = registered_room();
+	for id in ["taken", "refused", "unknown"] {
+		send(&store, &ctx, id);
+	}
+	let verdicts = [
+		ChatUserActionVerdict::Accepted,
+		refused(),
+		ChatUserActionVerdict::Unknown { reason: "lost" },
+	];
+
+	for (action, verdict) in handed(&mut actions).into_iter().zip(verdicts) {
+		block_on(store.settle_user_action(action, verdict)).unwrap();
+	}
+
+	assert_eq!(
+		["taken", "refused", "unknown"].map(|id| status_of(&store, &ctx, id)),
+		[ChatMessageStatus::Sent, ChatMessageStatus::Failed, ChatMessageStatus::Failed]
+	);
+
+	let delivered = ChatFeedUpdate::StatusChanged {
+		message_id: "unknown".into(),
+		status: ChatMessageStatus::Delivered,
+	};
+	update(&store, &ctx, ROOM, delivered).unwrap();
+	assert_eq!(status_of(&store, &ctx, "unknown"), ChatMessageStatus::Delivered);
+}
+
+#[test]
+fn a_late_verdict_leaves_a_message_the_room_keeps_again_under_its_id() {
+	// The product deletes and declares the room again while its answers are
+	// on their way. Its messages and the user's next send reuse their ids, and
+	// a refusal of what the user did in the old room must not touch them.
+	let (_dir, store, ctx, mut actions) = registered_room();
+	update(&store, &ctx, ROOM, new_message("p1", "contact", "hello")).unwrap();
+	send(&store, &ctx, "m1");
+	block_on(store.place_user_reaction(&ctx.product_id, ROOM, "p1", "👍")).unwrap();
+	let late = handed(&mut actions);
+
+	assert_eq!(block_on(store.delete_room(&ctx.product_id, ROOM)), Ok(true));
+	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
+	assert_eq!(block_on(store.register_user_actions(&ctx.product_id, ROOM)), Ok(true));
+	update(&store, &ctx, ROOM, new_message("p1", "contact", "hello again")).unwrap();
+	send(&store, &ctx, "m1");
+	block_on(store.place_user_reaction(&ctx.product_id, ROOM, "p1", "👍")).unwrap();
+	assert_eq!(handed(&mut actions).len(), 2, "the new room sends its own actions");
+
+	for action in late {
+		block_on(store.settle_user_action(action, refused())).unwrap();
+	}
+
+	let reacted = messages(&store, &ctx, ROOM)
+		.iter()
+		.find(|message| message.message_id == "p1")
+		.is_some_and(|message| message.reactions.iter().any(|summary| summary.reacted_by_user));
+	assert_eq!((status_of(&store, &ctx, "m1"), reacted), (ChatMessageStatus::Preparing, true));
+}
+
+#[test]
+fn a_send_the_app_stopped_during_fails_when_the_app_opens_the_store_again() {
+	let (dir, path, store) = open_store();
+	let (sender, _actions) = mpsc::unbounded();
+	assert!(store.install_user_actions(sink(sender)), "a fresh store takes a sink");
+	let ctx = product_ctx(PRODUCT);
+	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
+	assert_eq!(block_on(store.register_user_actions(&ctx.product_id, ROOM)), Ok(true));
+	update(&store, &ctx, ROOM, new_message("p1", "contact", "hello")).unwrap();
+	send(&store, &ctx, "m1");
+	block_on(store.close()).unwrap();
+
+	let reopened = open_chat_store(path.to_string_lossy().into_owned()).unwrap();
+
+	let store = reopened.core();
+	assert_eq!(
+		[status_of(&store, &ctx, "m1"), status_of(&store, &ctx, "p1")],
+		[ChatMessageStatus::Failed, ChatMessageStatus::Sent],
+		"only the user's interrupted send changes"
+	);
+	drop(dir);
+}
+
+#[test]
+fn a_room_names_the_newest_message_of_the_user_another_read() {
+	let (_dir, store, ctx, _actions) = registered_room();
+	for id in ["m1", "m2", "m3"] {
+		send(&store, &ctx, id);
+	}
+	let status = |id: &str, status| ChatFeedUpdate::StatusChanged { message_id: id.into(), status };
+	let read_order = || room(&store, &ctx, ROOM).expect("the room is stored").peer_read_order;
+	assert_eq!(read_order(), None);
+
+	update(&store, &ctx, ROOM, status("m2", ChatMessageStatus::Read)).unwrap();
+	update(&store, &ctx, ROOM, status("m3", ChatMessageStatus::Delivered)).unwrap();
+
+	let order_of = |id: &str| {
+		messages(&store, &ctx, ROOM).into_iter().find(|message| message.message_id == id).unwrap().order
+	};
+	assert_eq!(read_order(), Some(order_of("m2")));
+}
+
+#[test]
+fn refused_edits_return_to_the_last_body_the_product_took() {
+	// Both edits are refused: the product never took "second", so undoing
+	// "third" must not bring it back.
+	let (_dir, store, ctx, mut actions) = registered_room();
+	send(&store, &ctx, "m1");
+	let edit = |text: &str, at: u64| {
+		block_on(store.edit_user_message(
+			&ctx.product_id,
+			ROOM,
+			"m1",
+			ChatMessageBody::Text { text: text.into() },
+			Some(at),
+		))
+		.unwrap();
+	};
+	edit("second", 10);
+	edit("third", 10);
+	let [_send, older, mut newer] = <[PendingChatUserAction; 3]>::try_from(handed(&mut actions))
+		.expect("one send and two edits");
+
+	// The core leaves a refusal whose undo a later action inherited
+	// unsettled, so only the later refusal reaches the store.
+	assert!(newer.inherit_undo(&older), "both edits change the body of m1");
+	block_on(store.settle_user_action(newer, refused())).unwrap();
+	let shown = &messages(&store, &ctx, ROOM)[0];
+	assert_eq!(
+		(&shown.body, shown.edited_at, &shown.revision),
+		(&ChatMessageBody::Text { text: "text of m1".into() }, None, &None)
+	);
+}
+
+#[test]
+fn refused_reactions_return_to_the_state_before_them() {
+	let (_dir, store, ctx, mut actions) = registered_room();
+	update(&store, &ctx, ROOM, new_message("p1", "contact", "hello")).unwrap();
+	let reacted =
+		|| messages(&store, &ctx, ROOM)[0].reactions.iter().any(|summary| summary.reacted_by_user);
+
+	block_on(store.place_user_reaction(&ctx.product_id, ROOM, "p1", "👍")).unwrap();
+	let [placed] = <[PendingChatUserAction; 1]>::try_from(handed(&mut actions)).unwrap();
+	block_on(store.settle_user_action(placed, refused())).unwrap();
+	assert!(!reacted(), "a refused reaction is taken back");
+
+	block_on(store.place_user_reaction(&ctx.product_id, ROOM, "p1", "👍")).unwrap();
+	block_on(store.settle_user_action(handed(&mut actions).remove(0), refused())).unwrap();
+	block_on(store.place_user_reaction(&ctx.product_id, ROOM, "p1", "👍")).unwrap();
+	block_on(store.remove_user_reaction(&ctx.product_id, ROOM, "p1", "👍")).unwrap();
+	let [placed, mut removed] = <[PendingChatUserAction; 2]>::try_from(handed(&mut actions)).unwrap();
+	assert!(removed.inherit_undo(&placed), "both name the same emoji on p1");
+	block_on(store.settle_user_action(removed, refused())).unwrap();
+	assert!(!reacted(), "the product took neither, so the reaction stays off");
+
+	block_on(store.remove_user_reaction(&ctx.product_id, ROOM, "p1", "👍")).unwrap();
+	assert_eq!(handed(&mut actions).len(), 0, "removing what is not there sends nothing");
+	block_on(store.place_user_reaction(&ctx.product_id, ROOM, "p1", "👍")).unwrap();
+	block_on(store.remove_user_reaction(&ctx.product_id, ROOM, "p1", "👍")).unwrap();
+	let [_placed, removed] = <[PendingChatUserAction; 2]>::try_from(handed(&mut actions)).unwrap();
+	block_on(store.settle_user_action(removed, refused())).unwrap();
+	assert!(reacted(), "a refused removal places the reaction again");
+}
+
+#[test]
+fn seen_names_exactly_each_message_of_another_the_user_saw() {
+	let (_dir, store, ctx, mut actions) = registered_room();
+	for id in ["seen", "neighbour", "later"] {
+		update(&store, &ctx, ROOM, new_message(id, "contact", "hello")).unwrap();
+	}
+	let mut event = message("event", "contact", "");
+	event.body = ChatMessageBody::Event(ChatContactEvent::ContactAdded);
+	update(&store, &ctx, ROOM, ChatFeedUpdate::New(event)).unwrap();
+	send(&store, &ctx, "mine");
+	handed(&mut actions);
+	let native = NativeChatStore { store: Arc::new(store.clone()), revisions: Mutex::default() };
+	let seen = |ids: &[&str]| {
+		let ids = ids.iter().map(|id| id.to_string()).collect();
+		block_on(native.mark_messages_seen(ctx.product_id.clone(), ROOM.into(), ids, vec![]))
+			.unwrap();
+	};
+
+	seen(&["seen", "mine", "unknown"]);
+	seen(&["seen"]);
+	let first = handed_actions(&mut actions);
+	block_on(store.mark_room_seen(&ctx.product_id, ROOM, None)).unwrap();
+
+	assert_eq!(
+		(first, handed_actions(&mut actions)),
+		(
+			vec![ChatUserAction::Seen { message_id: "seen".into() }],
+			vec![
+				ChatUserAction::Seen { message_id: "neighbour".into() },
+				ChatUserAction::Seen { message_id: "later".into() },
+			]
+		)
+	);
+}
+
+#[test]
+fn a_reported_status_never_moves_back() {
+	// Receipts travel over separate paths, so a delivery receipt can arrive
+	// after the read receipt of the same message.
+	let (_dir, store, ctx, mut actions) = registered_room();
+	send(&store, &ctx, "m1");
+	let status = |status| ChatFeedUpdate::StatusChanged { message_id: "m1".into(), status };
+
+	update(&store, &ctx, ROOM, status(ChatMessageStatus::Read)).unwrap();
+	update(&store, &ctx, ROOM, status(ChatMessageStatus::Delivered)).unwrap();
+	let [send] = <[PendingChatUserAction; 1]>::try_from(handed(&mut actions)).unwrap();
+	block_on(store.settle_user_action(send, ChatUserActionVerdict::Accepted)).unwrap();
+
+	assert_eq!(status_of(&store, &ctx, "m1"), ChatMessageStatus::Read);
+}
+
+#[test]
+fn a_quote_that_arrives_before_its_message_finds_it_when_it_arrives() {
+	let (_dir, store, ctx, _actions) = registered_room();
+	update(&store, &ctx, ROOM, new_reply("reply", "about that", "original")).unwrap();
+	let quote = |store: &SqliteChatStore| {
+		let reply = messages(store, &ctx, ROOM)
+			.into_iter()
+			.find(|message| message.message_id == "reply")
+			.unwrap();
+		(reply.reply_to, reply.reply_to_message_id)
+	};
+	assert_eq!(quote(&store), (None, Some("original".into())));
+
+	update(&store, &ctx, ROOM, new_message("original", "contact", "first")).unwrap();
+
+	assert_eq!(quote(&store), (Some(stored_id(&ctx, ROOM, "original")), Some("original".into())));
+}
+
+#[test]
+fn a_file_of_the_first_schema_migrates_with_its_rooms_unregistered() {
+	let dir = tempfile::tempdir().unwrap();
+	let path = dir.path().join("chat.sqlite3");
+	{
+		let mut conn = Connection::open(&path).unwrap();
+		migration::chat_migrations().to_version(&mut conn, 1).unwrap();
+		conn.execute(
+			"INSERT INTO chat_rooms (product_id, room_id, chat_key, name, created_at, updated_at) VALUES (?1, ?2, ?3, 'Lobby', 1, 1)",
+			params![PRODUCT, ROOM, "key"],
+		)
+		.unwrap();
+	}
+	let store = block_on(SqliteChatStore::open(&path)).unwrap();
+	let (sender, mut actions) = mpsc::unbounded();
+	assert!(store.install_user_actions(sink(sender)), "a fresh store takes a sink");
+	let ctx = product_ctx(PRODUCT);
+
+	let sent = send(&store, &ctx, "m1");
+
+	assert_eq!(sent.route, NativeChatSendRoute::MessagePosted);
+	assert_eq!(handed_actions(&mut actions), []);
+}

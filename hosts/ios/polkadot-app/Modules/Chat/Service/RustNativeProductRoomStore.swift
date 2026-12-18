@@ -121,7 +121,7 @@ extension RustNativeProductRoomStore {
         content: Chat.LocalMessage.Content,
         replyTo: String?,
         timestamp: UInt64?
-    ) async throws -> Chat.LocalMessage {
+    ) async throws -> ProductRoomSentMessage {
         var contentReplyTarget: String?
         let body = try ChatMessageBody.userBody(for: content, replyTo: &contentReplyTarget)
         var replyTarget = replyTo ?? contentReplyTarget
@@ -133,9 +133,9 @@ extension RustNativeProductRoomStore {
             }
             replyTarget = stored.storedId
         }
-        let stored: NativeChatMessage
+        let sent: NativeChatSentMessage
         do {
-            stored = try await handle.appendUserMessage(
+            sent = try await handle.appendUserMessage(
                 productId: try ProductId(productId),
                 roomId: roomId,
                 messageId: messageId,
@@ -148,11 +148,12 @@ extension RustNativeProductRoomStore {
         } catch ChatStoreError.UnknownMessage {
             throw ProductRoomStoreError.unknownMessage
         }
-        return Self.localMessage(
-            from: stored,
+        let message = Self.localMessage(
+            from: sent.message,
             chatId: .chatExtension(productId, roomId: roomId),
             productId: productId
         )
+        return ProductRoomSentMessage(message: message, hostPostsToProduct: sent.route == .messagePosted)
     }
 
     func editUserMessage(
@@ -321,7 +322,7 @@ extension RustNativeProductRoomStore {
                 description: room.description,
                 placeholder: room.placeholder
             ),
-            peerSeenOrder: 0,
+            peerSeenOrder: UInt64(max(0, room.peerReadOrder ?? 0)),
             roomFooter: Chat.RoomFooter(room.footer),
             roomDeclarations: Chat.RoomDeclarations(
                 config: room.storedConfig,

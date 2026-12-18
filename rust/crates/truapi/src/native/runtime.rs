@@ -401,8 +401,17 @@ impl NativeTrUApiHostRuntime {
 	/// checks. A host without callbacks keeps Chat unavailable even while the
 	/// store is installed. Non-chat callbacks, permissions and the rest of
 	/// the host runtime are unchanged.
+	///
+	/// From this call on, the core sends the user actions of the rooms that
+	/// products register for them, unless another runtime already sends the
+	/// store's user actions.
 	pub fn set_chat_store(&self, store: Arc<NativeChatStore>) -> bool {
-		self.chat_store.set(store).is_ok()
+		let core = store.core();
+		if self.chat_store.set(store).is_err() {
+			return false;
+		}
+		self.runtime.install_chat_user_actions(core);
+		true
 	}
 
 	/// The Rust chat store handle installed with [`Self::set_chat_store`].

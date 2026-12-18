@@ -9,6 +9,8 @@
 //! Target-specific shells such as wasm-bindgen, iOS FFI, or desktop IPC should
 //! keep their conversion code outside this module.
 
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Weak;
 use std::{
 	collections::HashMap,
 	sync::{
@@ -342,6 +344,13 @@ impl<Role> HostRuntime<Role> {
 	/// this host.
 	pub fn worker_ledger(&self) -> &WorkerLedger {
 		&self.services.worker_ledger
+	}
+
+	/// Send the user actions of the rooms products register from `store`, the
+	/// host's chat store. Set-once; answers whether this call installed it.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn install_chat_user_actions(&self, store: Arc<crate::chat_store::SqliteChatStore>) -> bool {
+		self.services.chat_user_actions().install(store)
 	}
 
 	/// Hold the product's worker until this reference is dropped.
@@ -2140,6 +2149,52 @@ impl ProductRuntimeControl {
 	}
 }
 
+/// Sends user actions to a product's Worker through its connection, each
+/// awaiting the Worker's one answer, while the connection may take them.
+#[cfg(not(target_arch = "wasm32"))]
+struct WorkerChatLink {
+	connection: Weak<ProductConnection>,
+	transport: Arc<SinkTransport>,
+	host_subscriptions: Arc<HostInitiatedSubscriptionManager>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl crate::runtime::ChatUserActionLink for WorkerChatLink {
+	fn user_action(
+		&self,
+		request: latest::ProductChatUserActionRequest,
+	) -> BoxFuture<
+		'static,
+		Result<
+			latest::ProductChatUserActionResponse,
+			truapi::CallError<latest::ProductChatUserActionError>,
+		>,
+	> {
+		use truapi::versioned::chat::ProductChatUserActionRequest;
+		// A connection that ended or whose Chat surface is unbound never
+		// receives the action, so the refusal is certain.
+		let allowed = match self.connection.upgrade() {
+			Some(connection) => connection.chat_user_actions_allowed(),
+			None => Err(truapi::CallError::Denied),
+		};
+		if let Err(refused) = allowed {
+			return Box::pin(futures::future::ready(Err(refused)));
+		}
+		let subscriptions = self.host_subscriptions.clone();
+		let transport: Arc<dyn Transport> = self.transport.clone();
+		Box::pin(async move {
+			crate::generated::dispatcher::chat_user_action(
+				&subscriptions,
+				transport,
+				ProductChatUserActionRequest::V2(request),
+			)
+			.await
+			.map(truapi::versioned::IntoLatest::into_latest)
+			.map_err(crate::interrupt::interrupt_into_latest)
+		})
+	}
+}
+
 /// Calls a funding provider's worker through its product connection, each
 /// call awaiting the worker's one answer.
 struct WorkerFundingLink {
@@ -2340,6 +2395,15 @@ impl ProductRuntime {
 			debug: Mutex::new(None),
 		});
 		let host_subscriptions = Arc::new(HostInitiatedSubscriptionManager::new());
+		#[cfg(not(target_arch = "wasm32"))]
+		if worker.is_some() {
+			let connection = admin.product_runtime.connection();
+			connection.link_chat_user_actions(Arc::new(WorkerChatLink {
+				connection: Arc::downgrade(connection),
+				transport: transport.clone(),
+				host_subscriptions: host_subscriptions.clone(),
+			}));
+		}
 		let funding_link = worker.map(|product_id| {
 			let link: Arc<dyn FundingProviderLink> = Arc::new(WorkerFundingLink {
 				transport: transport.clone(),
@@ -2519,6 +2583,8 @@ impl ProductRuntime {
 		}
 		let connection = self.admin.product_runtime.connection();
 		connection.detach_chat();
+		#[cfg(not(target_arch = "wasm32"))]
+		connection.unlink_chat_user_actions();
 		connection.detach_renderer();
 		if let Some((product_id, link)) = &self.funding_link {
 			connection.services().funding().unlink(product_id, link);

@@ -366,9 +366,12 @@ private extension ChatEngine {
                 replyTo: nil,
                 timestamp: nil
             )
+            // The store picks one route per message: a room registered for user actions hears of it from the
+            // core, so posting it here too would deliver it twice.
+            guard committed.hostPostsToProduct else { return }
             // Only the committing send owns delivery. Screens may close or subscribe more than once.
             _ = await bot.process(
-                message: committed,
+                message: committed.message,
                 lastProcessingOutcome: .firstEncounter,
                 context: makeProcessingContext(history: [])
             )

@@ -446,9 +446,11 @@ class ChatEngine @Inject constructor(
         if (roomRef != null) {
             val saved = rustProductChatReader.appendUserMessage(chatId, roomRef, message)
             onSaved()
-            savedMessagesFlow.tryEmit(saved)
+            // The store picks one route per message: a room registered for user actions hears of it from the
+            // core, so handing it to the bot as well would deliver it twice.
+            if (saved.hostPostsToProduct) savedMessagesFlow.tryEmit(saved.message)
             messagesChangedFlow.tryEmit(Unit)
-            return saved
+            return saved.message
         }
         saveMessage(message, onSaved = onSaved)
         return message
