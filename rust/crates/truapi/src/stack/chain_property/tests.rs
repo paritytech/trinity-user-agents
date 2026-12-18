@@ -66,7 +66,9 @@ fn a_value_that_no_longer_decodes_counts_as_none() {
 /// that shares its genesis hash may answer differently, and the stack RFC
 /// has a host start its chain caches fresh for each, so what was read before
 /// is not taken for them. Storing answers whether the host's chain config
-/// changes, since taking it again costs the host a chain sync.
+/// changes, since taking it again costs the host a chain sync. The same
+/// value stored under a new cache key is a change, because until then the
+/// config held no value read from the chain.
 #[test]
 fn a_value_is_kept_for_the_chain_it_was_read_from() {
 	let db = open_memory_core_db();
@@ -84,14 +86,20 @@ fn a_value_is_kept_for_the_chain_it_was_read_from() {
 		store(&first, Some(Height(7))),
 		store(&first, Some(Height(7))),
 		store(&first, Some(Height(8))),
+		store(&next_generation, Some(Height(8))),
 	];
 	let read = [stored(&first), stored(&next_generation), stored(&restarted)];
-	let dropped = store(&first, None);
+	let dropped = store(&next_generation, None);
 	let kept = || BTreeMap::from([("release-ah".to_owned(), Height(8))]);
 
 	assert_eq!(
-		(changes, read, dropped, stored(&first)),
-		([true, false, true], [kept(), BTreeMap::new(), BTreeMap::new()], true, BTreeMap::new())
+		(changes, read, dropped, stored(&next_generation)),
+		(
+			[true, false, true, true],
+			[BTreeMap::new(), kept(), BTreeMap::new()],
+			true,
+			BTreeMap::new()
+		)
 	);
 }
 
