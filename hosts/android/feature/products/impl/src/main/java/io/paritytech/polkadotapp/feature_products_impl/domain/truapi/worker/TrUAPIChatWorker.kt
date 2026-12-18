@@ -1,10 +1,9 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker
 
-import io.parity.truapi.render
+import io.parity.truapi.MaterialsResolution
 import io.parity.truapi.TrUAPIHostRuntime
 import io.parity.truapi.WorkerClaim
-import uniffi.truapi.WorkerExecution
-import uniffi.truapi.WorkerState
+import io.parity.truapi.render
 import io.paritytech.polkadotapp.common.domain.model.DataByteArray
 import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.logFailure
@@ -17,6 +16,7 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductChatMes
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.renderer.hasMaterials
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.renderer.toJsWidget
 import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductWorker
+import io.paritytech.polkadotapp.feature_products_impl.domain.worker.RenderedMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
@@ -38,6 +39,8 @@ import uniffi.truapi.ProductId
 import uniffi.truapi.ProductRendererRenderRequest
 import uniffi.truapi.RenderContext
 import uniffi.truapi.RendererNode
+import uniffi.truapi.WorkerExecution
+import uniffi.truapi.WorkerState
 import kotlin.time.Duration.Companion.seconds
 
 class TrUAPIChatWorker(
@@ -77,7 +80,7 @@ class TrUAPIChatWorker(
         messageId: ChatMessageId,
         messageType: String,
         messageData: DataByteArray,
-    ): Flow<Result<JsWidget>> {
+    ): Flow<Result<RenderedMessage>> {
         if (roomId == null) return flowOf(roomlessFailure("render"))
         return render(
             RenderContext.ChatMessage(roomId = roomId.value, messageId = messageId, messageType = messageType),
@@ -92,9 +95,9 @@ class TrUAPIChatWorker(
             RenderContext.ChatRoomFooter(roomId = roomId.value, messageType = messageType),
             payload.value,
             "${productId.value} footer of ${roomId.value}",
-        )
+        ).map { drawn -> drawn.map { it.widget } }
 
-    private fun render(context: RenderContext, payload: ByteArray, label: String): Flow<Result<JsWidget>> =
+    private fun render(context: RenderContext, payload: ByteArray, label: String): Flow<Result<RenderedMessage>> =
         runtime.renderFollowingWorker(productId, "TrUAPI chat render for $label") {
             chatRender(context, payload, label)
         }
@@ -128,21 +131,49 @@ class TrUAPIChatWorker(
         return Result.failure(IllegalArgumentException(reason))
     }
 
-    private fun WorkerExecution.chatRender(context: RenderContext, payload: ByteArray, label: String): Flow<Result<JsWidget>> =
+    private fun WorkerExecution.chatRender(context: RenderContext, payload: ByteArray, label: String): Flow<Result<RenderedMessage>> =
         flow {
             var drew = false
-            render(ProductRendererRenderRequest(context, payload))
-                .collect { node ->
-                    drew = true
-                    emit(Result.success(node.toJsWidget()))
-                    if (node.hasMaterials()) scope.launch { reportMaterialsUnsupported(node, context, label) }
-                }
+            var shown: MaterialsResolution? = null
+            try {
+                render(ProductRendererRenderRequest(context, payload))
+                    .collect { node ->
+                        drew = true
+                        // Resolved before the shown ones close, so materials both trees share keep their fetch.
+                        val materials = when {
+                            !node.hasMaterials() -> null
+                            context is RenderContext.ChatMessage -> resolveMessageMaterials(node, context, label)
+                            else -> {
+                                scope.launch { reportMaterialsUnsupported(node, context, label) }
+                                null
+                            }
+                        }
+                        val replaced = shown
+                        shown = materials
+                        try {
+                            emit(Result.success(RenderedMessage(node.toJsWidget(), materials)))
+                        } finally {
+                            replaced?.close()
+                        }
+                    }
+            } finally {
+                shown?.close()
+            }
             // A stream closed before its first tree would otherwise leave the cell loading for the
             // execution's whole life; a card keeps its last face, a cell has none.
             if (!drew) throw StreamDrewNothing()
         }
             // The execution went away, not the render: end quietly and let the replacement draw.
             .catch { cause -> if (cause !is CancellationException) throw cause }
+
+    private fun WorkerExecution.resolveMessageMaterials(
+        tree: RendererNode,
+        context: RenderContext.ChatMessage,
+        label: String,
+    ): MaterialsResolution? =
+        runCancellableCatching { runtime.resolveWorkerMaterials(this, tree, context, floatFilterable = false) }
+            .logFailure("TrUAPI chat materials for $label")
+            .getOrNull()
 
     // A chat-context resolution settles every node `Unsupported` and reports it before its first value.
     private suspend fun WorkerExecution.reportMaterialsUnsupported(tree: RendererNode, context: RenderContext, label: String) {
