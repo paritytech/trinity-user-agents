@@ -12,6 +12,7 @@ final class StubProductContentLoader: ProductContentLoading, @unchecked Sendable
         var openedStrategies: [ExecutableKindStrategy] = []
         var openedWorkerIds: [ProductId] = []
         var refreshedIds: [ProductId] = []
+        var refreshedKinds: [Set<ExecutableKind>] = []
         var appliedUpdates: [ExecutableRelease] = []
         var contentHash = "00"
         var refreshWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
@@ -35,6 +36,7 @@ final class StubProductContentLoader: ProductContentLoading, @unchecked Sendable
     var openedStrategies: [ExecutableKindStrategy] { state.withLock { $0.openedStrategies } }
     var openedWorkerIds: [ProductId] { state.withLock { $0.openedWorkerIds } }
     var refreshedIds: [ProductId] { state.withLock { $0.refreshedIds } }
+    var refreshedKinds: [Set<ExecutableKind>] { state.withLock { $0.refreshedKinds } }
     var appliedUpdates: [ExecutableRelease] { state.withLock { $0.appliedUpdates } }
     var keptHashesOnRemoval: [Set<String>] { state.withLock { $0.keptHashesOnRemoval } }
 
@@ -88,9 +90,10 @@ final class StubProductContentLoader: ProductContentLoading, @unchecked Sendable
     }
 
     @discardableResult
-    func refresh(_ productId: ProductId) async -> [ExecutableRelease] {
+    func refresh(_ productId: ProductId, including kinds: Set<ExecutableKind>) async -> [ExecutableRelease] {
         let ready = state.withLock { state in
             state.refreshedIds.append(productId)
+            state.refreshedKinds.append(kinds)
             let count = state.refreshedIds.count
             let ready = state.refreshWaiters.filter { $0.count <= count }
             state.refreshWaiters.removeAll { $0.count <= count }

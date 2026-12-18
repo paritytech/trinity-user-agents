@@ -22,8 +22,8 @@ struct DockletPose: Equatable {
 }
 
 /// A finger holding the Docklet. The bar turns about the point under the finger and follows the finger, leading it
-/// towards the right edge. It resists past the wrong-way limit and above the tucked bar, and it cannot sink through
-/// the floor.
+/// towards the right edge. It resists a lift from the first point and movement past the wrong-way limit, and it
+/// cannot sink through the floor.
 struct DockletHold {
     /// How far outside the bar's frame a touch may land and still grab the bar.
     private static let grabSlop: CGFloat = 16
@@ -37,8 +37,8 @@ struct DockletHold {
     private static let leadInset: CGFloat = 14
     /// Furthest the bar follows a finger that moves left of the x where its progress reaches shown.
     private static let wrongWayLimit: CGFloat = 40
-    /// Furthest the bar follows a finger above the tucked bar's top.
-    private static let ceilingLimit: CGFloat = 40
+    /// Furthest the bar rises under a finger that lifts it.
+    private static let liftLimit: CGFloat = 24
     /// Furthest the bar sinks below the floor under a finger that drags below it.
     private static let floorLimit: CGFloat = 36
 
@@ -46,6 +46,8 @@ struct DockletHold {
     private let grabbed: CGPoint?
     /// The finger x at which progress reaches shown. Movement left of it is the wrong way.
     private let zeroX: CGFloat
+    /// The finger y at the grab. Movement above it is a lift.
+    private let startY: CGFloat
     private let startAngle: CGFloat
     private let startProgress: CGFloat
     private var finger: CGPoint
@@ -56,6 +58,7 @@ struct DockletHold {
         let reach = drawbridge.geometry.dockFrame.insetBy(dx: -Self.grabSlop, dy: -Self.grabSlop)
         grabbed = reach.contains(local) ? local : nil
         zeroX = touch.x - progress * travel
+        startY = touch.y
         startAngle = screenPose.angle
         startProgress = progress
         finger = touch
@@ -119,13 +122,11 @@ private extension DockletHold {
     }
 
     func targetPoint(grabbed: CGPoint, drawbridge: DockletDrawbridge) -> CGPoint {
-        let glowTop = drawbridge.glowTop
         let fingerX = finger.x >= zeroX
             ? finger.x
             : zeroX - (zeroX - finger.x).rubberBanded(limit: Self.wrongWayLimit)
-        let fingerY = finger.y < glowTop
-            ? glowTop - (glowTop - finger.y).rubberBanded(limit: Self.ceilingLimit)
-            : finger.y
+        let lift = startY - finger.y
+        let fingerY = lift > 0 ? startY - lift.rubberBanded(limit: Self.liftLimit) : finger.y
         return CGPoint(x: fingerX + lead(grabbed: grabbed, drawbridge: drawbridge), y: fingerY)
     }
 

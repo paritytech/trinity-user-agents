@@ -2,6 +2,7 @@ mod batching;
 mod dependencies;
 mod pacing;
 mod races;
+mod wait_tags;
 
 use std::sync::{
 	Arc,
@@ -13,8 +14,9 @@ use futures::{StreamExt, executor::block_on};
 use super::*;
 use crate::{
 	durable::{
+		DeferredSubmission, DurableRequest, GroupId, PolicyParams,
 		model::{DurableTxFailureKind, DurableTxId, DurableTxStatus, SubmissionPlan},
-		policy::{PolicyError, Preparation},
+		policy::{GiveUpReason, PolicyError, Preparation, WaitCondition},
 		testing::{
 			DeferredTxHarness, PrepareAnswer, ScriptedPolicy, answer_all_with, extrinsic,
 			extrinsic_for_index, first_builds, other_domain, test_domain, test_plan,
@@ -51,6 +53,25 @@ fn a_policy_that_gives_up_fails_the_transaction_without_broadcasting() {
 
 	harness.wait_for(id, DurableTxStatus::Failure(DurableTxFailureKind::Abandoned));
 	assert_eq!(harness.broadcast(), vec![]);
+}
+
+/// Only the policy knows why it gave a transaction up, so the engine keeps
+/// that reason for the domain to read back with the failure.
+#[test]
+fn a_given_up_transaction_keeps_the_reason_its_policy_gave() {
+	let reason = GiveUpReason(vec![4, 2]);
+	let harness = DeferredTxHarness::with_policy(ScriptedPolicy::giving_up_for(reason.clone()));
+	let group = GroupId::new("op");
+	let submissions =
+		vec![DeferredSubmission { params: PolicyParams(vec![1]), depends_on: vec![] }];
+	let request =
+		DurableRequest::deferred(test_domain(), Some(group.clone()), submissions).unwrap();
+
+	let id = harness.defer(request)[0];
+
+	harness.wait_for(id, DurableTxStatus::Failure(DurableTxFailureKind::Abandoned));
+	let states = block_on(harness.engine().group(&test_domain(), &group)).unwrap();
+	assert_eq!(states[0].give_up_reason, reason);
 }
 
 /// The domain that rows from an earlier run name is not registered on this

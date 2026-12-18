@@ -25,7 +25,6 @@ mod executor;
 mod funding;
 mod funding_feed;
 mod funding_page;
-mod host_placed_chat;
 mod materials;
 mod platform;
 mod pocket;
@@ -44,7 +43,7 @@ pub use crate::{
 		dotns::{NavigateDecision, PocketDeeplinkAction, ProductLink},
 		scanner::{ScanFilter, ScanVerdict},
 	},
-	pocket_cards::{PinnedPocketCard, PocketAddError, PocketCardRemoval, PocketEntry},
+	pocket_cards::{PocketAddError, PocketCardRemoval, PocketEntry},
 };
 pub use callbacks::{
 	ExecutionCallbacks, HostCallbacks, NativeBalanceCallbacks, NativeChatCallbacks,
@@ -63,7 +62,6 @@ pub use funding_page::{
 	funding_page_allows_media, funding_page_allows_navigation, funding_page_matches_return,
 	funding_page_origin,
 };
-pub use host_placed_chat::{HostPlacedChat, host_placed_chats};
 pub use materials::{NativeMaterialsObserver, NativeMaterialsResolution};
 pub use pocket::NativePocketObserver;
 pub use product_archive::{ArchiveFile, archive_files};
@@ -83,7 +81,7 @@ use serde::Deserialize;
 use truapi::latest;
 
 use crate::{
-	PairingProposal, PrivilegedProduct, ProductId, ProductIdError,
+	PairingProposal, PrivilegedProductEntry, ProductId, ProductIdError,
 	host_logic::dotns,
 	platform::UserConfirmationReview,
 	stack::{BuildConfig, Stack},
@@ -140,6 +138,23 @@ impl Stack {
 	pub fn has_trusted_remote_permissions(&self, product_id: ProductId) -> bool {
 		self.trusts(&product_id)
 	}
+
+	/// Every privileged product on this stack, with what a host uses it for:
+	/// the chat it places, the Pocket card it pins and the Collectibles slot it
+	/// fills.
+	pub fn privileged_products(&self) -> Vec<PrivilegedProductEntry> {
+		PrivilegedProductEntry::all(self.tld())
+			.expect("reserved labels under a validated stack TLD form valid product ids; qed")
+	}
+
+	/// The personhood product's id on this stack: `peopl.dot` on Polkadot.
+	///
+	/// Its ring-VRF domain holds the person keys and its account 0 is the
+	/// RFC-0028 identity account, so a host that derives either itself derives
+	/// under this id.
+	pub fn personhood_product_id(&self) -> ProductId {
+		crate::host_logic::product_account::personhood_product_id(self.tld())
+	}
 }
 
 /// The canonical app scheme used for deeplinks and native handoffs.
@@ -190,33 +205,6 @@ pub fn product_id_from_name(
 	network_suffix: String,
 ) -> Result<ProductId, ProductIdError> {
 	ProductId::from_name(&name, &network_suffix)
-}
-
-/// The id of `product` on the network with `network_suffix`.
-///
-/// Fails when `network_suffix` is not a dotNS TLD.
-#[uniffi::export]
-pub fn privileged_product_id(
-	product: PrivilegedProduct,
-	network_suffix: String,
-) -> Result<ProductId, ProductIdError> {
-	product.product_id(&network_suffix)
-}
-
-/// The dotNS label reserved for `product` on every network, without a TLD.
-#[uniffi::export]
-pub fn privileged_product_label(product: PrivilegedProduct) -> String {
-	product.label().to_owned()
-}
-
-/// The cards every host pins in the Pocket on the network with
-/// `network_suffix`. The runtime pins them itself; a host reads them to draw
-/// a pinned card before the runtime lists it.
-///
-/// Fails when `network_suffix` is not a dotNS TLD.
-#[uniffi::export]
-pub fn pinned_pocket_cards(network_suffix: String) -> Result<Vec<PinnedPocketCard>, ProductIdError> {
-	PinnedPocketCard::privileged(&network_suffix)
 }
 
 /// The complete dotNS name above the network suffix, including nested labels.

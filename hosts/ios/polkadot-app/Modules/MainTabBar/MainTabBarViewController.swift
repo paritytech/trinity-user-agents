@@ -56,6 +56,7 @@ final class MainTabBarViewController: UIViewController {
     private var landsSearchOnOpen = false
     /// The Tab index the user tapped while an outgoing navigation transition was running.
     private var pendingSelectionIndex: Int?
+    private(set) var isAlwaysShown = false
 
     init(
         presenter: MainTabBarPresenterProtocol,
@@ -87,13 +88,14 @@ final class MainTabBarViewController: UIViewController {
 
         chromeController.statusStripAnchorProvider = { [weak self] in self?.chainStatusAnchorGuide }
         chromeController.makeCenterContent = { [weak self] in self?.makeScanPanel() }
-        chromeController.contentHeightForCenterPanel = { [weak self] in
+        chromeController.contentHeightForCenterPanel = { [weak self] panelWidth in
+            let unfocusedHeight = ScanPanelViewLayout.declaredHeight(forPanelWidth: panelWidth)
             guard let self else {
-                return .fits(ScanPanelViewLayout.declaredHeight)
+                return .fits(unfocusedHeight)
             }
             return isSearchSwipePending
                 ? .fill
-                : scanPanel?.declaredContentHeight() ?? .fits(ScanPanelViewLayout.declaredHeight)
+                : scanPanel?.declaredContentHeight(forPanelWidth: panelWidth) ?? .fits(unfocusedHeight)
         }
         chromeController.onCenterPanelWillClose = { [weak self] in
             self?.cancelSearchSwipe()
@@ -432,6 +434,11 @@ extension MainTabBarViewController: MainTabBarViewProtocol {
 
     func setLabels(visible: Bool) {
         chromeController.setLabels(visible: visible)
+    }
+
+    func setAlwaysShown(_ isOn: Bool) {
+        isAlwaysShown = isOn
+        chromeController.setAlwaysShown(isOn)
     }
 
     func view(for tab: TabBarItem) -> UIViewController? {

@@ -13,7 +13,7 @@ final class CollectiblesViewController: UIViewController {
     private let product: SPAViewProtocol
     private weak var origin: PocketOrigin?
 
-    private let pageView = UIView()
+    private let pageView = CollectiblesPageView()
     private let skeleton = CollectiblesSkeletonView(frame: .zero)
     private let book = CollectiblesBookView(frame: .zero)
 
@@ -93,6 +93,10 @@ final class CollectiblesViewController: UIViewController {
             origin.setOpenItem(nil)
         }
     }
+
+    override func contentScrollView(for edge: NSDirectionalRectEdge) -> UIScrollView? {
+        product.controller.contentScrollView(for: edge) ?? super.contentScrollView(for: edge)
+    }
 }
 
 extension CollectiblesViewController: PocketItemScreen {
@@ -167,12 +171,13 @@ extension CollectiblesViewController {
     func beginScrub() {
         guard pageExpanded else { return }
 
+        maskFullPage()
         let shrink = UIViewPropertyAnimator(
             duration: CollectiblesBookTiming.pageExpandDuration,
             curve: .easeIn
         ) { [self] in
             pageView.transform = shrinkTransform()
-            pageView.layer.cornerRadius = CollectiblesBookTiming.pageCornerRadius / restingPageScale
+            shapePageAsBook()
         }
         pageScrub = shrink
         shrink.pauseAnimation()
@@ -226,7 +231,6 @@ private extension CollectiblesViewController {
         pageTopAtScreenTop?.deactivate()
         pageView.alpha = 0
         pageView.clipsToBounds = true
-        pageView.layer.cornerCurve = .continuous
 
         addChild(product.controller)
         pageView.addSubview(product.controller.view)
@@ -279,7 +283,7 @@ private extension CollectiblesViewController {
         setPageReachesScreenTop(true)
         book.isHidden = true
         pageView.transform = .identity
-        pageView.layer.cornerRadius = 0
+        pageView.removeCrop()
         pageView.alpha = 1
         skeleton.startSweep()
         coverDidOpen()
@@ -346,10 +350,11 @@ private extension CollectiblesViewController {
         ) { [self] in
             pageView.transform = .identity
             setPageReachesScreenTop(true)
-            pageView.layer.cornerRadius = 0
+            pageView.cropToFullPage()
             skeleton.alpha = 0
         }
         expand.addCompletion { [self] _ in
+            pageView.removeCrop()
             skeleton.stopSweep()
             skeleton.removeFromSuperview()
             apply(.pageExpanded)
@@ -380,10 +385,21 @@ private extension CollectiblesViewController {
         book.center = CGPoint(x: view.bounds.midX, y: view.safeAreaInsets.top + inset + size.height / 2)
     }
 
-    /// Shrinks the page to the book's inset, scaling from its top centre, so the page sits under the book.
+    /// Shrinks the page to the book's inset, scaling from its top centre, and crops it to the book's height, so the
+    /// page sits under the book at its size.
     func layoutRestingPage() {
         pageView.transform = restingPageTransform()
-        pageView.layer.cornerRadius = CollectiblesBookTiming.pageCornerRadius / restingPageScale
+        shapePageAsBook()
+    }
+
+    /// Crops the page, in its own unscaled coordinates, to the book's frame once the resting scale applies.
+    func shapePageAsBook() {
+        pageView.cropToBook(bookHeight: book.bounds.height, scale: restingPageScale)
+    }
+
+    /// Puts the crop on a full-screen page without cropping anything, so a shrink can animate it to the book.
+    func maskFullPage() {
+        UIView.performWithoutAnimation { pageView.cropToFullPage() }
     }
 
     /// The scale that fits an expanded page inside the book's inset on each side.
@@ -392,11 +408,13 @@ private extension CollectiblesViewController {
         return (width - 2 * CollectiblesBookTiming.pageInset) / width
     }
 
+    /// A view's transform applies about its centre, so the page's top edge is moved to the centre, scaled, and put
+    /// back one inset lower, where the book's top sits.
     func restingPageTransform() -> CGAffineTransform {
-        let width = view.bounds.width
-        return CGAffineTransform(translationX: -width / 2, y: 0)
+        let halfHeight = (view.bounds.height - view.safeAreaInsets.top) / 2
+        return CGAffineTransform(translationX: 0, y: CollectiblesBookTiming.pageInset - halfHeight)
             .scaledBy(x: restingPageScale, y: restingPageScale)
-            .translatedBy(x: width / 2, y: CollectiblesBookTiming.pageInset)
+            .translatedBy(x: 0, y: halfHeight)
     }
 
     /// The transform that draws an expanded page where it rests, without laying its content out again.
@@ -437,7 +455,8 @@ private extension CollectiblesViewController {
 
     /// The shrink of an expanded page to its resting inset, which the timed close runs.
     func makeCollapseAnimator() -> UIViewPropertyAnimator {
-        UIViewPropertyAnimator(
+        maskFullPage()
+        return UIViewPropertyAnimator(
             duration: CollectiblesBookTiming.pageExpandDuration,
             curve: .easeIn
         ) { [self] in
@@ -468,7 +487,7 @@ private extension CollectiblesViewController {
             isPageShrunkBySwipe = true
         } else {
             pageView.transform = .identity
-            pageView.layer.cornerRadius = 0
+            pageView.removeCrop()
         }
         completion()
     }

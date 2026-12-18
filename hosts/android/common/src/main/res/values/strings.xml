@@ -90,7 +90,8 @@
     <string name="pick_username_action_clear">Clear</string>
     <string name="pick_username_action_claim">Get username</string>
 
-    <string name="username_error_verification_unavailable">Google Play services aren\'t available on this device, so it can\'t be verified. Contact support for a build that works without them.</string>
+    <string name="username_error_verification_unavailable">Google Play services aren\'t available on this device, so it can\'t be verified. Get the version that works without them at %1$s.</string>
+    <string name="polkadot_downloads_address" translatable="false">polkadot.com/downloads</string>
     <string name="username_error_verification_rejected">We couldn\'t verify this device. Rooted devices and custom ROMs aren\'t supported.</string>
     <string name="username_error_verification_busy">Device verification is temporarily unavailable. Try again in a moment.</string>
     <string name="username_error_unknown">Couldn\'t check this username. Try again.</string>
@@ -232,9 +233,6 @@
     <string name="chat_file_download_worker_notification_title">Downloading attachment…</string>
     <string name="chat_file_download_worker_notification_message">Downloading an attachment</string>
 
-    <string name="tracked_extrinsic_worker_notification_title">Submitting transaction…</string>
-    <string name="tracked_extrinsic_worker_notification_message">Waiting for confirmation</string>
-
     <string name="video_game_pill_waiting_countdown_label">Game starting in</string>
     <string name="video_game_pill_in_progress_label">Game live</string>
     <string name="video_game_pill_round_template">Round %1$d / %2$d</string>
@@ -248,24 +246,21 @@
     <string name="workers_notification_channel_name">Background tasks</string>
 
     <string name="settings_backup_title">Backup</string>
-    <string name="settings_backup_secret_phrase_action">View recovery phrase</string>
-    <string name="settings_backup_check_passkey_action">Check my passkey</string>
+    <string name="settings_backup_recovery">Recovery</string>
+    <string name="settings_backup_secret_phrase">Secret phrase</string>
+    <string name="settings_backup_cloud">Cloud backup</string>
+    <string name="settings_backup_cloud_on">On</string>
+    <string name="settings_backup_cloud_off">Off</string>
     <string name="settings_backup_passkey_check_failed">Couldn\'t check your passkey. Try again.</string>
     <string name="settings_backup_passkey_check_found">Your passkey is in place</string>
     <string name="settings_backup_passkey_last_checked">Last checked %1$s.</string>
-    <string name="settings_backup_passkey_header">Backed up with your passkey</string>
-    <string name="settings_backup_passkey_description">Saved in Google Password Manager. Use it on a new phone.</string>
-    <string name="settings_backup_passkey_missing_header">Passkey not found</string>
-    <string name="settings_backup_passkey_missing_description">It may have been deleted. Write down your recovery phrase to keep access.</string>
     <string name="settings_backup_passkey_missing_note">Turned off Google Password Manager? Turn it back on and we\'ll find the passkey again.</string>
-    <string name="settings_backup_phrase_header">Backed up with your recovery phrase</string>
-    <string name="settings_backup_phrase_description">You wrote it down. Keep it safe.</string>
-    <string name="settings_backup_imported_phrase_header">Restored from a recovery phrase</string>
-    <string name="settings_backup_imported_phrase_description">Keep that phrase safe. It restores your account.</string>
     <string name="settings_backup_row_passkey">Backed up with passkey</string>
     <string name="settings_backup_row_passkey_not_found">Passkey not found</string>
     <string name="settings_backup_row_phrase">Backed up with recovery phrase</string>
     <string name="settings_backup_row_imported_phrase">Recovery phrase</string>
+    <string name="settings_backup_row_restored_balance">Check your restored balance</string>
+    <string name="settings_backup_restored_balance_completed">Balance updated. You\'re all set.</string>
 
     <string name="settings_payments_backup">Payments backup</string>
     <string name="settings_payments_backup_in_progress">In progress</string>
@@ -285,6 +280,12 @@
     <string name="debug_menu_copy_deposit_account">Copy wallet account address</string>
     <string name="debug_menu_copy_deposit_mnemonic">Copy wallet mnemonic</string>
     <string name="debug_menu_product_bots">Product bots</string>
+    <string name="debug_menu_feature_flags">Feature flags</string>
+    <string name="feature_flags_empty">No on/off values in Remote Config</string>
+    <string name="feature_flags_firebase_installation_id">Firebase installation ID</string>
+    <string name="feature_flags_environment">Environment</string>
+    <string name="feature_flags_remote_value">Firebase value: %1$s</string>
+    <string name="feature_flags_restart_hint">Some flags are read at app start. Restart the app after a change.</string>
     <string name="product_bot_management_title">Product bots</string>
     <string name="product_bot_management_add">Add product</string>
     <string name="product_bot_management_edit_title">Edit product</string>
@@ -322,6 +323,10 @@
     <string name="debug_menu_clear_jwt_token">Clear JWT token (none)</string>
     <string name="debug_menu_clear_jwt_token_stored">Clear JWT token (stored)</string>
     <string name="debug_menu_coinage_debug_widgets">Coinage debug overlays</string>
+    <string name="debug_menu_runtime_restart_title">Restart required</string>
+    <string name="debug_menu_runtime_restart_confirm">Restart</string>
+    <string name="debug_menu_light_client">Light client for this build\'s network</string>
+    <string name="debug_menu_light_client_restart_message">The light client setting changed. Restart the app to apply it.</string>
     <string name="debug_spa_browser_title">Open SPA URL</string>
     <string name="debug_spa_browser_url_hint">Enter SPA URL</string>
     <string name="debug_spa_browser_open">Open</string>
@@ -660,6 +665,13 @@
     <string name="dev_reset_start_over">Start over</string>
     <string name="dev_reset_dismiss">Dismiss</string>
 
+    <string name="app_update_required_title">Update required</string>
+    <string name="app_update_required_message">This build is too old.</string>
+    <string name="app_update_available_title">Update available</string>
+    <string name="app_update_available_message">A newer build is ready to install.</string>
+    <string name="app_update_action">Update</string>
+    <string name="app_update_later">Later</string>
+
     <string name="common_search">Search</string>
 
     <string name="app_not_found_error">Couldn\'t find an app to open this</string>
@@ -822,6 +834,7 @@
     <string name="asset_details_balance_close_confirm_title">Done updating your balance?</string>
     <string name="asset_details_balance_close_confirm_description">Once you close this, you won\'t be able to update it manually again</string>
     <string name="asset_details_balance_close_confirm_confirm">Yes, I\'m done</string>
+    <string name="pocket_restored_balance_hint">Balance restored - check it in Settings</string>
     <string name="asset_details_balance_CTA_close">Close</string>
     <string name="asset_details_balance_CTA_update">Update</string>
 

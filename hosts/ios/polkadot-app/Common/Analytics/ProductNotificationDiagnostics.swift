@@ -20,9 +20,10 @@ struct ProductNotificationDiagnostics: Sendable {
 
     init(
         recorder: any HostEventRecording = NoopHostEventRecorder(),
+        breadcrumbs: any HostBreadcrumbRecording,
         origin: HostEventOrigin = .current
     ) {
-        markers = HostMarkerReporter(recorder: recorder, origin: origin)
+        markers = HostMarkerReporter(recorder: recorder, breadcrumbs: breadcrumbs, origin: origin)
     }
 
     /// The host booked nothing because its own store was already full, holding `booked` of them.

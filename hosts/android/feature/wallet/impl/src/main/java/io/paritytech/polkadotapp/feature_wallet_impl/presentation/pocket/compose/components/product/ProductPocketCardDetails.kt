@@ -9,6 +9,7 @@ import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -33,12 +35,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.paritytech.polkadotapp.design.components.navigationbar.LocalAppNavigationBarInsets
 import io.paritytech.polkadotapp.design.components.progress.NovaCircularProgressIndicator
 import io.paritytech.polkadotapp.design.components.spacer.VerticalSpacer
 import io.paritytech.polkadotapp.design.components.text.NovaText
@@ -47,6 +49,7 @@ import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsLoadProgress
 import io.paritytech.polkadotapp.feature_products_api.presentation.spaHost.CardCoverAnswer
 import io.paritytech.polkadotapp.feature_products_api.presentation.spaHost.ProductWebViewHost
 import io.paritytech.polkadotapp.feature_products_api.presentation.spaHost.SpaHostSession
+import io.paritytech.polkadotapp.feature_products_api.presentation.spaHost.rememberProductSafeArea
 import io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.PocketTestTags
 import io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.ProductFaceBindings
 import io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.ShownProduct
@@ -133,12 +136,25 @@ fun ProductPocketCardDetails(
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top))
-    ) {
-        FoldableCard(fold = fold, closeDrag = closeDrag, onClose = onBack) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        ExpandedProductContent(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    translationY = closeDrag.offsetPx
+                    alpha = 1f - closeDrag.progress
+                },
+            session = session,
+            showLoading = slowToOpen,
+            overlayTop = { fold.shownPx },
+            overlaySettled = { fold.settled && closeDrag.offsetPx == 0f },
+        )
+
+        FoldableCard(
+            fold = fold,
+            closeDrag = closeDrag,
+            onClose = onBack
+        ) {
             VerticalSpacer { mediumIncreased }
 
             ProductPocketCard(
@@ -153,26 +169,14 @@ fun ProductPocketCardDetails(
 
             VerticalSpacer { mediumIncreased }
         }
-
-        ExpandedProductContent(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    translationY = closeDrag.offsetPx
-                    alpha = 1f - closeDrag.progress
-                },
-            session = session,
-            showLoading = slowToOpen,
-        )
     }
 }
 
 /**
  * The card above the product, draggable out of the way, or down past its unfolded rest to close it.
  *
- * Reporting a shorter height as it folds is what grows the product: the column hands on whatever the
- * card stops asking for. The drag lives here rather than on the product, because the product is a
- * WebView and forwards no scrolling to Compose.
+ * The drag lives here rather than on the product, because the product is a WebView and forwards no
+ * scrolling to Compose.
  */
 @Composable
 private fun FoldableCard(
@@ -183,6 +187,7 @@ private fun FoldableCard(
 ) {
     Column(
         modifier = Modifier
+            .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top))
             .fillMaxWidth()
             .offset { IntOffset(0, closeDrag.offsetPx.roundToInt()) }
             .clipToBounds()
@@ -219,6 +224,8 @@ private fun ExpandedProductContent(
     modifier: Modifier = Modifier,
     session: SpaHostSession?,
     showLoading: Boolean,
+    overlayTop: () -> Int,
+    overlaySettled: () -> Boolean,
 ) {
     // Stand-ins for a product that has not been asked for yet, so the card still has ground under it
     // on its way up. Remembered unconditionally: a composable cannot remember only sometimes.
@@ -234,30 +241,40 @@ private fun ExpandedProductContent(
         if (loadProgress == DotNsLoadProgress.Completed) productShowing = true
     }
 
+    val settledOverlayTop by remember(overlayTop, overlaySettled) {
+        derivedStateOf { if (overlaySettled()) overlayTop() else null }
+    }
+    val safeArea = rememberProductSafeArea(
+        overlayTop = settledOverlayTop ?: 0,
+        overlaySettled = settledOverlayTop != null,
+    )
+    val density = LocalDensity.current
+    val uncovered = remember(safeArea, density) {
+        with(density) { PaddingValues(top = safeArea.top.toDp(), bottom = safeArea.bottom.toDp()) }
+    }
+
     // The app's own ground under the card until the product has something to show, so a page that
     // paints white does not flash through the arrival.
-    Box(
-        modifier = modifier.background(PolkadotTheme.colors.bg.surface.main),
-        contentAlignment = Alignment.Center,
-    ) {
-        when {
-            // The product lays itself out into the viewport it is given. Left running under the app's
-            // navigation bar, a page built to fit `100vh` hides its last rows behind it with nothing
-            // to scroll, since the page is the size of the viewport by construction.
-            productShowing -> ProductWebViewHost(
+    Box(modifier = modifier.background(PolkadotTheme.colors.bg.surface.main)) {
+        if (productShowing) {
+            ProductWebViewHost(modifier = Modifier.fillMaxSize(), webView = webView, safeArea = safeArea)
+        } else {
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .windowInsetsPadding(LocalAppNavigationBarInsets.current),
-                webView = webView,
-            )
+                    .padding(uncovered),
+                contentAlignment = Alignment.Center,
+            ) {
+                when {
+                    loadProgress is DotNsLoadProgress.Failed -> NovaText(
+                        text = stringResource(RCommon.string.product_resolution_error_unknown),
+                        style = PolkadotTheme.typography.body.medium,
+                        color = PolkadotTheme.colors.fg.secondary
+                    )
 
-            loadProgress is DotNsLoadProgress.Failed -> NovaText(
-                text = stringResource(RCommon.string.product_resolution_error_unknown),
-                style = PolkadotTheme.typography.body.medium,
-                color = PolkadotTheme.colors.fg.secondary
-            )
-
-            showLoading -> ProductLoadProgress(progress = loadProgress)
+                    showLoading -> ProductLoadProgress(progress = loadProgress)
+                }
+            }
         }
     }
 }

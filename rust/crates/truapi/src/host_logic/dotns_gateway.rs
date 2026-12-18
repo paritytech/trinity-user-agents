@@ -18,7 +18,11 @@ use alloy_primitives::{Address, B256, U256};
 use alloy_sol_types::SolCall;
 use parity_scale_codec::Encode;
 use sp_crypto_hashing::{blake2_128, blake2_256, keccak_256, twox_128};
-use subxt::{ext::scale_encode::EncodeAsType, utils::MultiSignature};
+use subxt::{
+	ext::{scale_encode::EncodeAsType, scale_value::Value},
+	storage::{DynamicAddress, dynamic},
+	utils::{AccountId32, MultiSignature},
+};
 use thiserror::Error;
 use tracing::warn;
 
@@ -29,18 +33,25 @@ use crate::{
 		SubstrateSigner, TransactionExtension,
 	},
 	dotns_views::{declares_release_at_least, network_tld, protocol_component, tld_node},
-	platform::{MAX_DNS_LABEL_LEN, is_dns_label},
+	host_logic::product_account::{index_bytes, personhood_context},
+	platform::{MAX_DNS_LABEL_LEN, ProductIdError, is_dns_label},
 };
 
 pub use crate::dotns_views::read_view;
 
 alloy_sol_types::sol!("src/host_logic/dotns_gateway/contracts.sol");
 
-/// Ring-VRF context for `register_name` proofs.
+/// Derivation index the personhood product allocates to the gateway.
+const GATEWAY_CONTEXT_INDEX: u32 = 3;
+
+/// Ring-VRF context for `register_name` proofs on the network whose product
+/// names end in `network_suffix`. Matches `Pallet::proof_context` in the
+/// gateway pallet.
 ///
-/// The ASCII label, space-padded to 32 bytes. Matches `DOTNS_GATEWAY_CONTEXT`
-/// in the gateway pallet.
-pub const DOTNS_GATEWAY_CONTEXT: [u8; 32] = *b"pop:polkadot.network/dotns      ";
+/// Fails when `network_suffix` is not a dotNS TLD.
+pub fn register_proof_context(network_suffix: &[u8]) -> Result<[u8; 32], ProductIdError> {
+	personhood_context(network_suffix, &index_bytes(GATEWAY_CONTEXT_INDEX))
+}
 
 /// Reservation message prefix, matching `RESERVE_MSG_PREFIX` in the gateway
 /// pallet.
@@ -918,6 +929,13 @@ pub fn account_alias_key(account: &[u8; 32]) -> Vec<u8> {
 /// The value is the account's gateway names, each with its chat key.
 pub fn account_names_key(account: &[u8; 32]) -> Vec<u8> {
 	gateway_map_key(b"AccountNames", account)
+}
+
+/// The `DotnsGateway.AccountNames` entry, for watching whether the gateway
+/// registered a name for an account. The value decodes as a dynamic value, so
+/// a change of the record's layout does not stop the watch.
+pub fn account_names_entry() -> DynamicAddress<(AccountId32,), Value> {
+	dynamic("DotnsGateway", "AccountNames")
 }
 
 /// `DotnsGateway.LiteLabelOwner[lite_label]` storage key, the dotted lite
