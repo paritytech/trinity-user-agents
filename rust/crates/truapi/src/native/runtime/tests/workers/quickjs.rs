@@ -39,6 +39,7 @@ fn an_idle_module_can_receive_its_first_host_call_without_initiating_a_call() {
 	std::assert_matches!(owner.start_ws_bridge(0), Err(WsBridgeStartError::AlreadyRunning));
 	let exited = interpreter_exited(&owner);
 	claim.release();
+	drop(render);
 	test_support::wait_until(exited, "releasing the worker interrupts executing JavaScript");
 	assert_eq!(running(&host, &product), None);
 	assert!(
