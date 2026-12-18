@@ -48,7 +48,7 @@ use crate::{
 	pgas_claims::PgasClaims,
 	product_transactions::ProductTransactions,
 };
-use truapi::{latest, v01::HostLocalStorageReadError};
+use truapi::latest;
 
 /// Upper bound on the in-core preimage cache. The cache is a bridge until
 /// content propagates to the lookup backend, not a store, so it stays small.
@@ -727,9 +727,9 @@ impl RuntimeServices {
 		product_id: &ProductId,
 		scope: ProductStorageScope,
 		move_values: impl FnOnce() -> F,
-	) -> Result<(), HostLocalStorageReadError>
+	) -> Result<(), latest::HostLocalStorageWriteError>
 	where
-		F: Future<Output = Result<(), HostLocalStorageReadError>>,
+		F: Future<Output = Result<(), latest::HostLocalStorageWriteError>>,
 	{
 		let moved = self
 			.unscoped_storage_moves
@@ -752,10 +752,11 @@ impl RuntimeServices {
 	pub async fn unscoped_storage_owner(
 		&self,
 		current: ProductStorageScope,
-	) -> Result<Option<ProductStorageScope>, HostLocalStorageReadError> {
+	) -> Result<Option<ProductStorageScope>, latest::HostLocalStorageWriteError> {
 		use parity_scale_codec::{DecodeAll, Encode};
 
-		let core_storage_failed = |reason: String| HostLocalStorageReadError::Unknown { reason };
+		let core_storage_failed =
+			|reason: String| latest::HostLocalStorageWriteError::Unknown { reason };
 		let _deciding = self.unscoped_storage_owner.lock().await;
 		let key = CoreStorageKey::UnscopedProductStorageOwner;
 		let stored = self

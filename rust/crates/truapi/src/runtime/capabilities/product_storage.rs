@@ -5,9 +5,9 @@ use core::future;
 use std::sync::Arc;
 
 use futures::stream::{self, BoxStream};
-use truapi::{
-	latest::{GenericError, HostLocalStorageChangeItem},
-	v01::HostLocalStorageReadError,
+use truapi::latest::{
+	GenericError, HostLocalStorageChangeItem, HostLocalStorageClearError,
+	HostLocalStorageWriteError,
 };
 
 use crate::{
@@ -26,7 +26,7 @@ impl RuntimeServices {
 	pub async fn clear_product_storage(
 		&self,
 		product_id: &ProductId,
-	) -> Result<(), HostLocalStorageReadError> {
+	) -> Result<(), HostLocalStorageClearError> {
 		let unscoped =
 			self.platform.keys(ProductStorageKey::unscoped_owner_prefix(product_id)).await?;
 		for key in unscoped {
@@ -47,7 +47,7 @@ impl ProductConnection {
 		&self,
 		owner: &ProductId,
 		key: String,
-	) -> Result<String, HostLocalStorageReadError> {
+	) -> Result<String, HostLocalStorageWriteError> {
 		self.session_state.restored().await;
 		let scope = scope_of(self.session_state.current().as_ref());
 		// Writes land in this product's store, so another product's values
@@ -110,7 +110,7 @@ impl ProductConnection {
 	async fn move_unscoped_values(
 		&self,
 		scope: ProductStorageScope,
-	) -> Result<(), HostLocalStorageReadError> {
+	) -> Result<(), HostLocalStorageWriteError> {
 		if scope == ProductStorageScope::Anonymous && !self.session_state.signed_out_confirmed() {
 			return Ok(());
 		}
@@ -128,7 +128,7 @@ impl ProductConnection {
 	async fn adopt_unscoped_values(
 		&self,
 		scope: ProductStorageScope,
-	) -> Result<(), HostLocalStorageReadError> {
+	) -> Result<(), HostLocalStorageWriteError> {
 		let product_id = self.product_id();
 		let prefix = ProductStorageKey::unscoped_owner_prefix(product_id);
 		let unscoped: Vec<(String, String)> = self
