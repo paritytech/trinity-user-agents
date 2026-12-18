@@ -65,7 +65,7 @@ impl CliStackHost {
 		let now = routes(&descriptor).ok()?;
 		let over_rpc = match self.backend {
 			ChainBackend::Rpc => true,
-			// A light-client run reaches its chains through light specs, not the URL it picked.
+			// The light client never connects to the picked URL.
 			ChainBackend::LightClient => false,
 		};
 		let dropped = ROLE_NAMES
