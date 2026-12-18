@@ -50,12 +50,17 @@ fn services(cache_key: &str) -> StackServices {
 /// What Paseo Next's chains hold of pUSD: its metadata and details on Asset
 /// Hub, and People's copy, which People does not count as sufficient.
 fn pusd() -> Vec<([u8; 32], Vec<u8>, Vec<u8>)> {
+	pusd_with_metadata(b"pUSD", 6)
+}
+
+/// What [`pusd`] holds, with `symbol` and `decimals` in the asset's metadata.
+fn pusd_with_metadata(symbol: &[u8], decimals: u8) -> Vec<([u8; 32], Vec<u8>, Vec<u8>)> {
 	let id = 50_000_413_u32.encode();
 	let metadata = AssetMetadata {
 		deposit: 0,
 		name: b"Digital Dollar".to_vec(),
-		symbol: b"pUSD".to_vec(),
-		decimals: 6,
+		symbol: symbol.to_vec(),
+		decimals,
 		is_frozen: false,
 	};
 	let location = hex::decode(PUSD_LOCATION).expect("hex");
@@ -232,6 +237,65 @@ fn a_value_that_does_not_decode_is_not_retried() {
 			error.is_permanent()
 		),
 		(true, true)
+	);
+}
+
+/// The app shows the symbol and reads amounts with the decimals, and an
+/// amount with more than 38 decimals does not fit a `u128`. Metadata past
+/// those limits stays until the asset's owner changes it, so the read gives
+/// up at once. Metadata without a symbol is what the chain answers for an
+/// asset it holds no metadata for.
+#[test]
+fn metadata_outside_a_tokens_limits_is_refused_and_not_retried() {
+	let read_with = |symbol: &[u8], decimals: u8| {
+		read(&AssetChains::new(pusd_with_metadata(symbol, decimals), 0))
+			.map_err(|error| (error.to_string(), error.is_permanent()))
+	};
+	let outside = || {
+		Err((
+			"the payment asset's symbol or decimals are outside a token's limits".to_owned(),
+			true,
+		))
+	};
+
+	assert_eq!(
+		[
+			read_with(&[b'P'; 50], 38),
+			read_with(&[b'P'; 51], 6),
+			read_with(b"pUSD", 39),
+			read_with(b"", 6),
+		],
+		[
+			Ok(PaymentAssetFacts { symbol: "P".repeat(50), decimals: 38, ..pusd_facts() }),
+			outside(),
+			outside(),
+			Err(("Assets holds no asset 50000413 with a symbol".to_owned(), true)),
+		]
+	);
+}
+
+/// Facts outside a token's limits would write a symbol the app cannot show,
+/// or amounts it cannot hold, into the chain config, so a stored row outside
+/// them counts as none and the asset stays as the host's config lists it
+/// until a read stores facts within them.
+#[test]
+fn stored_facts_outside_a_tokens_limits_count_as_none() {
+	let db = open_memory_core_db();
+	let chains = chains_of(&services("first"));
+	let stored = |facts: PaymentAssetFacts| {
+		executor::block_on(chains.store_facts(&db, Some(facts))).unwrap();
+		executor::block_on(chains.stored_facts(&db)).unwrap()
+	};
+	let at_the_limits = PaymentAssetFacts { symbol: "P".repeat(50), decimals: 38, ..pusd_facts() };
+
+	assert_eq!(
+		[
+			stored(at_the_limits.clone()),
+			stored(PaymentAssetFacts { symbol: String::new(), ..pusd_facts() }),
+			stored(PaymentAssetFacts { symbol: "P".repeat(51), ..pusd_facts() }),
+			stored(PaymentAssetFacts { decimals: 39, ..pusd_facts() }),
+		],
+		[Some(at_the_limits), None, None, None]
 	);
 }
 
