@@ -47,7 +47,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
     private let appliedConfig: () -> RemoteAppConfig?
     private let deviceEncryptionKeys: DeviceEncryptionKeyManager
     private let stackServices: StackServicesStoreProtocol
-    private let stackNotices: StackNoticePresenterProtocol
+    private let stackNotices: StackStatusReceiving
     private let logger: CoreEventLoggerProtocol
 
     private let lock = NSLock()
@@ -74,7 +74,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         appliedConfig: @escaping () -> RemoteAppConfig? = { AppConfigProvider.shared.getRemoteConfig() },
         deviceEncryptionKeys: DeviceEncryptionKeyManager = .shared,
         stackServices: StackServicesStoreProtocol,
-        stackNotices: StackNoticePresenterProtocol,
+        stackNotices: StackStatusReceiving,
         logger: CoreEventLoggerProtocol
     ) {
         self.chainRegistry = chainRegistry
