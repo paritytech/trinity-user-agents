@@ -25,7 +25,7 @@ use crate::{
 		self, CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION,
 		Severity, WIRE_UNKNOWN_DISCRIMINANT,
 	},
-	test_support::{AssetMetadata, asset_details, assets_key},
+	test_support::{AssetMetadata, Sufficiency, asset_details, assets_key},
 };
 
 use super::{
@@ -2908,10 +2908,16 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_tells_the_host() {
 		}
 		.encode(),
 	);
-	asset_hub.store_at_every_block(assets_key("Asset", &asset.id.encode()), asset_details(true));
+	asset_hub.store_at_every_block(
+		assets_key("Asset", &asset.id.encode()),
+		asset_details(Sufficiency::Sufficient),
+	);
 	let mut people = crate::chain::Node::new(3, 5);
 	people.metadata = ASSET_HUB_METADATA;
-	people.store_at_every_block(assets_key("Asset", &location.encode()), asset_details(false));
+	people.store_at_every_block(
+		assets_key("Asset", &location.encode()),
+		asset_details(Sufficiency::Insufficient),
+	);
 	let runtime = NativeTrUApiHostRuntime::with_runtime_config(
 		callbacks.clone(),
 		HostRuntimeConfig { launch_services: Some(services.clone()), ..config.clone() },

@@ -58,7 +58,7 @@ mod memory_core_storage;
 mod scripted_chain;
 mod tests;
 
-pub use assets_pallet::{AssetMetadata, asset_details, assets_key};
+pub use assets_pallet::{AssetMetadata, Sufficiency, asset_details, assets_key};
 pub use dotns_usernames::{
 	DOTNS_NAMED_ACCOUNT, DOTNS_SQUATTER, dotns_usernames_frames, dotns_usernames_responder,
 };

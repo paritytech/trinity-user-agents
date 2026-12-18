@@ -4,8 +4,8 @@ use std::{
 };
 
 use futures::{executor, stream::BoxStream};
-use parity_scale_codec::{Decode, Encode};
-use subxt::{ArcMetadata, client::OnlineClientAtBlock, config::SubstrateConfig};
+use parity_scale_codec::Encode;
+use subxt::{client::OnlineClientAtBlock, config::SubstrateConfig};
 
 use super::*;
 use crate::{
@@ -16,7 +16,9 @@ use crate::{
 	chain_runtime::{ChainRuntime, RuntimeFailure},
 	stack::fixtures,
 	store::open_memory_core_db,
-	test_support::{AssetMetadata, asset_details, assets_key},
+	test_support::{
+		AssetMetadata, Sufficiency, asset_details, asset_hub_fixture_metadata, assets_key,
+	},
 	time::{RecordingTimer, Timer},
 };
 
@@ -32,13 +34,6 @@ const PEOPLE: [u8; 32] = [0xa1; 32];
 /// Where Paseo Next's People keeps its copy of pUSD, Asset Hub 1500's asset
 /// 50000413 in pallet 50.
 const PUSD_LOCATION: &str = "010300711704320576c8eb0b";
-
-fn asset_hub_metadata() -> ArcMetadata {
-	let prefixed =
-		frame_metadata::RuntimeMetadataPrefixed::decode(&mut &ASSET_HUB_METADATA_BYTES[..])
-			.expect("the Asset Hub fixture decodes");
-	ArcMetadata::from(subxt::Metadata::try_from(prefixed).expect("the fixture is subxt metadata"))
-}
 
 /// Paseo Next's services, paying in pUSD, with chains under `cache_key`.
 fn services(cache_key: &str) -> StackServices {
@@ -66,8 +61,8 @@ fn pusd() -> Vec<([u8; 32], Vec<u8>, Vec<u8>)> {
 	let location = hex::decode(PUSD_LOCATION).expect("hex");
 	vec![
 		(ASSET_HUB, assets_key("Metadata", &id), metadata.encode()),
-		(ASSET_HUB, assets_key("Asset", &id), asset_details(true)),
-		(PEOPLE, assets_key("Asset", &location), asset_details(false)),
+		(ASSET_HUB, assets_key("Asset", &id), asset_details(Sufficiency::Sufficient)),
+		(PEOPLE, assets_key("Asset", &location), asset_details(Sufficiency::Insufficient)),
 	]
 }
 
@@ -156,7 +151,7 @@ impl WatchedStorage for AssetChains {
 		let value: Vec<Option<Vec<u8>>> =
 			keys.into_iter().map(|key| self.values.get(&(genesis, key)).cloned()).collect();
 		let at = HashAndNumber { hash: at, number: 3 };
-		Ok(DecodableAtBlock { at, metadata: asset_hub_metadata(), value })
+		Ok(DecodableAtBlock { at, metadata: asset_hub_fixture_metadata(), value })
 	}
 
 	fn timer(&self) -> Arc<dyn Timer> {
