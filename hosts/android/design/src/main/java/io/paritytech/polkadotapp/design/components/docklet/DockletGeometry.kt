@@ -56,7 +56,6 @@ object DockletGeometry {
     val CardCornerRadius = 32.dp
     val LobeDepth = 31.dp
     val LobeHalfWidth = 44.dp
-    val Step1BodyHeight = 204.dp
     val Step1Rise = 2.dp
     val CardBodyBelowDockTop = 22.dp
     val KeyboardGap = 4.dp
@@ -74,6 +73,11 @@ object DockletGeometry {
     private val MinHighlightWidth = SlotIconSize + HighlightIconClearance * 2
 
     val FieldHeight = 48.dp
+    val ScanFrameTop = 14.dp
+    val ScanFrameInset = 15.dp
+    val ScanFrameRadius = 24.dp
+    val ScanFrameSearchGap = 13.5.dp
+    val ScanStepBottom = 19.5.dp
     val Step2ContentTop = 18.dp
     val Step2ContentBottom = 14.dp
     private val Step2HeaderLine = 16.dp
@@ -159,9 +163,13 @@ object DockletGeometry {
         )
     }
 
-    fun step1CardFrame(dock: DockletFrame): DockletFrame {
+    fun step1BodyHeight(cardWidth: Dp): Dp =
+        ScanFrameTop + (cardWidth - ScanFrameInset * 2) + ScanFrameSearchGap + FieldHeight + ScanStepBottom
+
+    fun step1CardFrame(dock: DockletFrame, statusInset: Dp): DockletFrame {
         val bodyBottom = dock.top - Step1Rise + CardBodyBelowDockTop
-        return DockletFrame(dock.left, bodyBottom - Step1BodyHeight, dock.width, Step1BodyHeight)
+        val top = max((statusInset + Step2TopGap).value, (bodyBottom - step1BodyHeight(dock.width)).value).dp
+        return DockletFrame(dock.left, top, dock.width, (bodyBottom - top).coerceAtLeast(0.dp))
     }
 
     fun step1DockTop(dock: DockletFrame): Dp = dock.top - Step1Rise

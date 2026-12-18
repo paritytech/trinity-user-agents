@@ -1,25 +1,27 @@
 import Foundation
 import TrUAPIHost
 
+protocol TrUAPIWorkerBuilding: Sendable {
+    func makeRuntime(attempt: WorkerAttempt) async throws -> TrUAPIWorkerRuntime
+}
+
 final class WebViewWorkerHost: WorkerEngine, Sendable {
-    typealias Builder = @Sendable (WorkerAttempt) async throws -> TrUAPIWorkerRuntime
+    private let builder: any TrUAPIWorkerBuilding
 
-    private let build: Builder
-
-    init(build: @escaping Builder) {
-        self.build = build
+    init(builder: any TrUAPIWorkerBuilding) {
+        self.builder = builder
     }
 
     func start(attempt: WorkerAttempt) -> any WorkerLaunch {
-        Launch(attempt: attempt, build: build)
+        Launch(attempt: attempt, builder: builder)
     }
 
     private final class Launch: WorkerLaunch, Sendable {
         private let building: Task<TrUAPIWorkerRuntime, Error>
         private let startup: Task<Void, Never>
 
-        init(attempt: WorkerAttempt, build: @escaping Builder) {
-            let building = Task { try await build(attempt) }
+        init(attempt: WorkerAttempt, builder: any TrUAPIWorkerBuilding) {
+            let building = Task { try await builder.makeRuntime(attempt: attempt) }
             self.building = building
             startup = Task {
                 do {

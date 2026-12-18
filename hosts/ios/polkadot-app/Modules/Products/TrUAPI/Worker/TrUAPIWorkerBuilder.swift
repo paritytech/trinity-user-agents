@@ -15,16 +15,28 @@ enum TrUAPIWorkerError: Error, CustomStringConvertible {
 
 /// Assembles one product's worker: its archive, its Worker execution, and the
 /// headless engine its entry module runs in.
-struct TrUAPIWorkerBuilder {
-    let contentLoader: any ProductContentLoading
-    let dotNsResolver: any DotNsResolverProtocol
-    let productFileProvider: any ChatProductFileProviding
+actor TrUAPIWorkerBuilder: TrUAPIWorkerBuilding {
+    private let contentLoader: any ProductContentLoading
+    private let dotNsResolver: any DotNsResolverProtocol
+    private let productFileProvider: any ChatProductFileProviding
+    private let contexts: ProductWorkerContexts
+    private let services: ProductExecutionServices
 
-    func makeRuntime(
-        attempt: WorkerAttempt,
+    init(
+        contentLoader: any ProductContentLoading,
+        dotNsResolver: any DotNsResolverProtocol,
+        productFileProvider: any ChatProductFileProviding,
         contexts: ProductWorkerContexts,
         services: ProductExecutionServices
-    ) async throws -> TrUAPIWorkerRuntime {
+    ) {
+        self.contentLoader = contentLoader
+        self.dotNsResolver = dotNsResolver
+        self.productFileProvider = productFileProvider
+        self.contexts = contexts
+        self.services = services
+    }
+
+    func makeRuntime(attempt: WorkerAttempt) async throws -> TrUAPIWorkerRuntime {
         let productId = attempt.productId()
         let source = try await workerSource(for: productId)
         let context = contexts.context(for: productId)

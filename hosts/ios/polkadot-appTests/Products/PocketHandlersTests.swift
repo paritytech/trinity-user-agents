@@ -31,7 +31,11 @@ struct PocketHandlersTests {
     @Test
     func removingAndReaddingAPocketCardReleasesOnlyItsOwnClaim() async throws {
         let workers = StubWorkerRuntime()
-        let chat = TrUAPIChatHandler(productId: gameProductId, runtime: { workers }, context: ProductWorkerContext())
+        let chat = TrUAPIChatHandler(
+            productId: gameProductId,
+            runtimeProvider: workers,
+            context: ProductWorkerContext()
+        )
         try await chat.start(messagingSupport: .init(bot: nil, context: nil))
         let handlers = makeHandlers(workers: workers)
 
@@ -171,7 +175,7 @@ private func makeHandlers(
     workers: StubWorkerRuntime,
     published: StubPublishedCards = StubPublishedCards()
 ) -> PocketHandlers {
-    PocketHandlers(runtime: { workers }, published: published)
+    PocketHandlers(runtimeProvider: workers, published: published)
 }
 
 /// Looks every card up successfully unless a failure is queued for it.

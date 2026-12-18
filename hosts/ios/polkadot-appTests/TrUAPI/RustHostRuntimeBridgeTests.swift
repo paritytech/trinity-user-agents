@@ -141,10 +141,26 @@ private func makeDatabaseDirectory() throws -> String {
 
 struct TrUAPIHostRuntimeProviderConfigTests {
     @Test func aWorkerUpdateLeavesAnUnopenedSessionRuntimeUnopened() throws {
-        let provider = TrUAPIHostRuntimeProvider(
+        let provider = makeUnopenedProvider()
+
+        try provider.reloadWorker(of: ProductId("shop.dot"))
+    }
+
+    @Test func aWorkerConsumerCannotKeepItsSessionAlive() {
+        let workers: ProductWorkerRuntimeProvider
+        do {
+            let session = makeUnopenedProvider()
+            workers = ProductWorkerRuntimeProvider(host: session)
+        }
+
+        #expect(throws: CancellationError.self) { try workers.sharedRuntime() }
+    }
+
+    private func makeUnopenedProvider() -> TrUAPIHostRuntimeProvider {
+        TrUAPIHostRuntimeProvider(
             chainRegistry: MockChainRegistry(),
             entropyManager: FixedRootEntropyManager {
-                Issue.record("A worker update requested the session's root entropy")
+                Issue.record("Unexpectedly opened the session runtime")
                 throw CancellationError()
             },
             settingsManager: InMemorySettingsManager(),
@@ -154,8 +170,6 @@ struct TrUAPIHostRuntimeProviderConfigTests {
             fundingHandler: FundingService(logger: MockLogger()),
             logger: Logger.shared
         )
-
-        try provider.reloadWorker(of: ProductId("shop.dot"))
     }
 
     /// The core reads the build config and verifies the bundled descriptor

@@ -5,7 +5,7 @@ import Products
 import TrUAPIHost
 @testable import polkadot_app
 
-final class StubWorkerRuntime: ProductWorkerRuntime, @unchecked Sendable {
+final class StubWorkerRuntime: ProductWorkerRuntime, ProductWorkerRuntimeProviding, @unchecked Sendable {
     private let states = AsyncCurrentValueSubject<[ProductId: WorkerState]>([:])
     private let observations = OSAllocatedUnfairLock(initialState: (started: 0, cancelled: 0))
     private let delivered = AsyncStream<Void>.makeStream()
@@ -15,6 +15,8 @@ final class StubWorkerRuntime: ProductWorkerRuntime, @unchecked Sendable {
 
     var readinessObservations: (started: Int, cancelled: Int) { observations.withLock { $0 } }
     var executionsDelivered: AsyncStream<Void> { delivered.stream }
+
+    func sharedRuntime() -> any ProductWorkerRuntime { self }
 
     func claimWorker(productId: ProductId) -> (any WorkerClaim)? {
         defer { duringClaim() }

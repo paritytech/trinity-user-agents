@@ -16,7 +16,7 @@ private func makeRustRuntime(
     workers: StubWorkerRuntime,
     context: ProductWorkerContext = ProductWorkerContext()
 ) -> TrUAPIChatHandler {
-    TrUAPIChatHandler(productId: chatProduct, runtime: { workers }, context: context)
+    TrUAPIChatHandler(productId: chatProduct, runtimeProvider: workers, context: context)
 }
 
 /// Runs `body` and disposes `runtime` however it ends. A started handler
@@ -58,6 +58,14 @@ private func dockedCard(
             as? ProductRoomFooterCardConfiguration
     )
     return try #require(card.nodeProvider as? ProductWidgetViewModel)
+}
+
+private extension ChatRendererOutput {
+    var node: RendererNode {
+        switch self {
+        case let .native(node): node
+        }
+    }
 }
 
 // MARK: - Tests
@@ -214,23 +222,22 @@ struct ChatRuntimeTests {
         await runtime.dispose()
     }
 
-    /// The handler opens a render once: reopening is the cell's to decide, so
-    /// an error from the worker has to reach it on the first attempt.
-    @Test func rustRuntimeDoesNotRetryTerminalRenderErrors() async throws {
+    @Test(.timeLimit(.minutes(1)))
+    func aMessageRecoversWhenOpeningItsRenderFails() async throws {
         let execution = MockProductExecution()
         execution.renderErrors = [ProductRuntimeError.Closed]
+        execution.renderNodes = [.string(text: "recovered")]
         let runtime = makeRustRuntime(workers: workersRunning(execution))
-        try await runtime.start(messagingSupport: .init(bot: nil, context: nil))
 
-        let stream = await runtime.renderMessage(
-            roomId: "room", messageId: "m1", messageType: "t", messageData: Data()
-        )
-        await #expect(throws: ProductRuntimeError.Closed) {
-            for try await _ in stream {}
+        try await disposing(runtime) {
+            try await runtime.start(messagingSupport: .init(bot: nil, context: nil))
+            let stream = await runtime.renderMessage(
+                roomId: "room", messageId: "m1", messageType: "t", messageData: Data()
+            )
+            var outputs = stream.makeAsyncIterator()
+            #expect(try await outputs.next()?.node == .string(text: "recovered"))
+            #expect(execution.renderRequests.count == 2)
         }
-        #expect(execution.renderRequests.count == 1)
-
-        await runtime.dispose()
     }
 
     /// A render waits for the worker without a limit, so dispose has to be
@@ -250,35 +257,56 @@ struct ChatRuntimeTests {
         }
     }
 
-    @Test func rustRuntimeYieldsTypedNodesToTheConsumer() async throws {
+    @Test(.timeLimit(.minutes(1)))
+    func disposingChatCancelsItsRenderWhilePocketKeepsTheWorkerRunning() async throws {
         let execution = MockProductExecution()
-        execution.renderNodes = [.string(text: "hello")]
-        let runtime = makeRustRuntime(workers: workersRunning(execution))
+        execution.keepsRenderStreamOpen = true
+        let workers = workersRunning(execution)
+        let pocket = try TrUAPIPocketHandler(productId: chatProduct, runtime: workers)
+        defer { pocket.dispose() }
+        let runtime = makeRustRuntime(workers: workers)
+        try await runtime.start(messagingSupport: .init(bot: nil, context: nil))
+        let render = await runtime.renderMessage(
+            roomId: "room", messageId: "m1", messageType: "t", messageData: Data()
+        )
+        await execution.awaitRenderRequest()
+
+        await runtime.dispose()
+
+        var cancellation = execution.renders[0].cancellation.makeAsyncIterator()
+        try #require(await cancellation.next())
+        await #expect(throws: CancellationError.self) {
+            for try await _ in render {}
+        }
+        #expect(workers.references.releaseCounts == [0, 1])
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aCompletedMessageDrawsAgainOnTheReplacementWorker() async throws {
+        let first = MockProductExecution()
+        first.renderNodes = [.string(text: "hello")]
+        let replacement = MockProductExecution()
+        replacement.renderNodes = [.string(text: "updated")]
+        let workers = workersRunning(first)
+        let runtime = makeRustRuntime(workers: workers)
+
         try await disposing(runtime) {
             try await runtime.start(messagingSupport: .init(bot: nil, context: nil))
+            let stream = await runtime.renderMessage(
+                roomId: "room", messageId: "m1", messageType: "t", messageData: Data([1])
+            )
+            var outputs = stream.makeAsyncIterator()
+            #expect(try await outputs.next()?.node == .string(text: "hello"))
 
-            var outputs: [ChatRendererOutput] = []
-            for try await output in await runtime.renderMessage(
-                roomId: "room", messageId: "m1", messageType: "t", messageData: Data()
-            ) {
-                outputs.append(output)
-            }
-
-            #expect(outputs.count == 1)
-            if case let .native(node) = outputs.first, case let .string(text: text) = node {
-                #expect(text == "hello")
-            } else {
-                Issue.record("the runtime must yield the typed node it rendered")
-            }
-
-            if case let .chatMessage(roomId, messageId, messageType) =
-                execution.renderRequests.first?.context {
-                #expect(roomId == "room")
-                #expect(messageId == "m1")
-                #expect(messageType == "t")
-            } else {
-                Issue.record("a chat body must be rendered under a chatMessage context")
-            }
+            workers.publish([:])
+            workers.publish([chatProduct: replacement])
+            #expect(try await outputs.next()?.node == .string(text: "updated"))
+            let request = ProductRendererRenderRequest(
+                context: .chatMessage(roomId: "room", messageId: "m1", messageType: "t"),
+                payload: Data([1])
+            )
+            #expect(first.renderRequests == [request])
+            #expect(replacement.renderRequests == first.renderRequests)
         }
     }
 
@@ -300,20 +328,13 @@ struct ChatRuntimeTests {
             workers.publish([chatProduct: execution])
             try await runtime.start(messagingSupport: .init(bot: nil, context: nil))
 
-            var texts: [String] = []
-            for try await output in render {
-                guard case let .native(.string(text)) = output else {
-                    Issue.record("Expected a native text node")
-                    continue
-                }
-                texts.append(text)
-            }
-
-            #expect(texts == ["late"])
-            #expect(execution.renderRequests == [ProductRendererRenderRequest(
+            var outputs = render.makeAsyncIterator()
+            #expect(try await outputs.next()?.node == .string(text: "late"))
+            let request = ProductRendererRenderRequest(
                 context: .chatMessage(roomId: "room", messageId: "m1", messageType: "t"),
                 payload: Data([1])
-            )])
+            )
+            #expect(execution.renderRequests == [request])
         }
     }
 
@@ -426,26 +447,24 @@ struct ChatRuntimeTests {
         #expect(workers.references.released == [chatProduct])
     }
 
-    @Test func rustRuntimeRendersADockedFooterCardUnderTheFooterContext() async throws {
+    @Test(.timeLimit(.minutes(1)))
+    func rustRuntimeRendersADockedFooterCardUnderTheFooterContext() async throws {
         let execution = MockProductExecution()
         execution.renderNodes = [.string(text: "docked")]
         let runtime = makeRustRuntime(workers: workersRunning(execution))
-        try await runtime.start(messagingSupport: .init(bot: nil, context: nil))
-
-        for try await _ in await runtime.renderRoomFooter(
-            roomId: "room", messageType: "register", payload: Data([1])
-        ) {}
-
-        let request = try #require(execution.renderRequests.first)
-        #expect(request.payload == Data([1]))
-        if case let .chatRoomFooter(roomId, messageType) = request.context {
-            #expect(roomId == "room")
-            #expect(messageType == "register")
-        } else {
-            Issue.record("a footer card must be rendered under a chatRoomFooter context")
+        try await disposing(runtime) {
+            try await runtime.start(messagingSupport: .init(bot: nil, context: nil))
+            let stream = await runtime.renderRoomFooter(
+                roomId: "room", messageType: "register", payload: Data([1])
+            )
+            var outputs = stream.makeAsyncIterator()
+            #expect(try await outputs.next()?.node == .string(text: "docked"))
+            let request = ProductRendererRenderRequest(
+                context: .chatRoomFooter(roomId: "room", messageType: "register"),
+                payload: Data([1])
+            )
+            #expect(execution.renderRequests == [request])
         }
-
-        await runtime.dispose()
     }
 
     /// The core routes a press by context, so a footer press addressed as a chat
@@ -475,21 +494,23 @@ struct ChatRuntimeTests {
 
     /// A footer stream can end before the product has drawn, and the card has
     /// to appear once the product can draw it.
-    @Test func aDockedCardWhoseFirstStreamDrewNothingIsReopened() async throws {
+    @Test(.timeLimit(.minutes(1)))
+    func aDockedCardWhoseFirstStreamDrewNothingIsReopened() async throws {
         let execution = MockProductExecution()
         let runtime = makeRustRuntime(workers: workersRunning(execution))
-        try await runtime.start(messagingSupport: .init(bot: nil, context: nil))
-        let viewModel = try dockedCard(from: makeFooterDecoder(runtime: runtime))
 
-        await execution.awaitRenderRequest()
-        execution.renderNodes = [.spacer(modifiers: [])]
-        await viewModel.renderTask?.value
+        try await disposing(runtime) {
+            try await runtime.start(messagingSupport: .init(bot: nil, context: nil))
+            let viewModel = try dockedCard(from: makeFooterDecoder(runtime: runtime))
 
-        #expect(execution.renderRequests.count == 2)
-        let node = await MainActor.run { viewModel.node }
-        #expect(node != nil)
+            await execution.awaitRenderRequest()
+            execution.renderNodes = [.spacer(modifiers: [])]
+            await execution.awaitRenderRequest()
+            try await waitUntil { await viewModel.node != nil }
 
-        await runtime.dispose()
+            #expect(execution.renderRequests.count == 2)
+            #expect(await viewModel.node != nil)
+        }
     }
 
     /// The chat rebuilds its input configuration on every feed update, and each

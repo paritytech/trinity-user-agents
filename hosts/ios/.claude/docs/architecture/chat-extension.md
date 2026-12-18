@@ -71,6 +71,11 @@ The optional `thumbnail: Data` field in image and video metadata contains a Blur
    source. Reaction rows carry `contentKey = target id`; rows without it are indexed by the next fold. No interactor,
    extension or transport writes the aggregate; the interactor only sends the reaction messages.
 
+6. **Contact state from messages has one home** — the peer's departure (`peerLeftAt`) and the chat's `acceptedAt`
+   are derived in `ChatMessageEntityMapper` from the chat's stored `leftChat` and acceptance rows, newest wins; request
+   acceptance side effects live in the accept mappers, with explicit synced options. Transports (inbox, notification
+   extension, device sync, device transfer) store rows and never derive contact state themselves.
+
 ## Anti-Patterns
 
 | Anti-pattern                              | Do instead                                              |

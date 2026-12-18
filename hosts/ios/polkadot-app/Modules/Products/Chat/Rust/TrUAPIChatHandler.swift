@@ -27,7 +27,7 @@ actor TrUAPIChatHandler: ChatRuntimeProtocol {
     }
 
     private let productId: ProductId
-    private let runtime: ProductWorkerRuntimeProvider
+    private let runtimeProvider: any ProductWorkerRuntimeProviding
     /// The product's own chat surface and routers, which outlive any one worker.
     private let context: ProductWorkerContext
     private let logger: LoggerProtocol
@@ -45,12 +45,12 @@ actor TrUAPIChatHandler: ChatRuntimeProtocol {
 
     init(
         productId: ProductId,
-        runtime: @escaping ProductWorkerRuntimeProvider,
+        runtimeProvider: any ProductWorkerRuntimeProviding,
         context: ProductWorkerContext,
         logger: LoggerProtocol = Logger.shared
     ) {
         self.productId = productId
-        self.runtime = runtime
+        self.runtimeProvider = runtimeProvider
         self.context = context
         self.logger = logger
     }
@@ -187,10 +187,11 @@ actor TrUAPIChatHandler: ChatRuntimeProtocol {
 
         roomsForwardingTask?.cancel()
         messageDeliveryTask?.cancel()
-        for render in renders.values {
+        let activeRenders = renders.values
+        renders = [:]
+        for render in activeRenders {
             render.cancel()
         }
-        renders = [:]
 
         // The core keeps the bridge, and the bridge keeps the surface: unbinding
         // is what releases the chat context. Only this runtime's own binding,
@@ -202,6 +203,9 @@ actor TrUAPIChatHandler: ChatRuntimeProtocol {
         workerClaim?.release()
         workerClaim = nil
 
+        for render in activeRenders {
+            await render.value
+        }
         await roomsForwardingTask?.value
         roomsForwardingTask = nil
         await messageDeliveryTask?.value
@@ -221,7 +225,7 @@ private extension TrUAPIChatHandler {
         // surface with no binding.
         context.chat.bind(messagingSupport, owner: self)
 
-        let host = try runtime()
+        let host = try runtimeProvider.sharedRuntime()
         guard let claim = host.claimWorker(productId: productId) else { throw ProductRuntimeError.Unsupported }
         workerClaim = claim
         startRoomsForwarding(host)
@@ -234,26 +238,27 @@ private extension TrUAPIChatHandler {
         guard !disposed else { throw CancellationError() }
     }
 
-    /// A persisted message can decode before the product's worker runs, and
-    /// `ProductMessageDecoder` never evicts, so the render waits for the worker
-    /// instead of failing the cell. Dispose ends the wait.
+    /// A persisted message can decode before Chat takes its worker claim.
     func render(
         _ context: RenderContext,
         payload: Data
     ) -> AsyncThrowingStream<ChatRendererOutput, Error> {
+        let runtime: any ProductWorkerRuntime
+        do {
+            try checkNotDisposed()
+            runtime = try runtimeProvider.sharedRuntime()
+        } catch {
+            return AsyncThrowingStream { $0.finish(throwing: error) }
+        }
+
         let request = ProductRendererRenderRequest(context: context, payload: payload)
         let id = UUID()
         return AsyncThrowingStream { continuation in
-            let task = Task { [weak self] in
-                do {
-                    guard let execution = try await self?.waitForRenderExecution() else { throw CancellationError() }
-                    for try await node in try execution.render(request) {
-                        continuation.yield(.native(node))
-                    }
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
+            let task = Task { [weak self, productId, logger] in
+                await runtime.renderFollowingWorker(productId, request, logger: logger) {
+                    continuation.yield(.native($0))
                 }
+                continuation.finish(throwing: Task.isCancelled ? CancellationError() : nil)
                 await self?.renderEnded(id)
             }
             renders[id] = task
@@ -265,16 +270,9 @@ private extension TrUAPIChatHandler {
         renders[id] = nil
     }
 
-    func waitForRenderExecution() async throws -> WorkerExecution? {
-        try checkNotDisposed()
-        if let workerClaim { return await workerClaim.waitForExecution() }
-        // A cell can request a render before the Chat session takes its claim.
-        let states = try runtime().workerExecutionState(productId: productId)
-        return await states.first { $0.execution != nil }?.execution
-    }
-
     func publishRendererAction(_ context: RenderContext, actionId: String, payload: String?) throws {
-        try runtime().publishWorkerRendererAction(productId: productId, action: HostRendererActionSubscribeItem(
+        let runtime = try runtimeProvider.sharedRuntime()
+        try runtime.publishWorkerRendererAction(productId: productId, action: HostRendererActionSubscribeItem(
             context: context,
             actionId: actionId,
             payload: payload.map { Data($0.utf8) } ?? Data()

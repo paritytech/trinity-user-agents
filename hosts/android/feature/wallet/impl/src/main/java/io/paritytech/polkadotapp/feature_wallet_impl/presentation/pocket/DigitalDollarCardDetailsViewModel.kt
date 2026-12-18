@@ -128,12 +128,8 @@ class DigitalDollarCardDetailsViewModel @Inject constructor(
 
     fun onFundingRowClick(id: String) = funding.onRowClick(id)
 
-    fun onBackupUpdateClick() {
-        interactor.startDeepSearch()
-    }
-
-    fun onBackupCloseClick() {
-        interactor.markBackupCompleted()
+    fun onRestoredBalanceHintClick() {
+        router.openBackupSettings()
     }
 
     /**
@@ -196,11 +192,6 @@ class DigitalDollarCardDetailsViewModel @Inject constructor(
     private class Presentation(val expanded: Boolean, val focused: String?, val debug: DebugState)
 
     private fun BackupProgress.toBalanceRestoreUiState(): BalanceRestoreUiState {
-        return when (this) {
-            is BackupProgress.Deep.Completed,
-            is BackupProgress.Deep.Syncing,
-            is BackupProgress.Initial.Completed -> BalanceRestoreUiState.Restore(inProgress = isInProgress())
-            else -> BalanceRestoreUiState.SendCash
-        }
+        return if (isRestoredBalancePending()) BalanceRestoreUiState.Restore else BalanceRestoreUiState.SendCash
     }
 }

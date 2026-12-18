@@ -9,20 +9,20 @@ import Products
 /// A bot binds Chat to the product's worker for the active dashboard session.
 final class ProductBotFactory {
     private let productFileProvider: ChatProductFileProviding
-    private let runtime: ProductWorkerRuntimeProvider
+    private let runtimeProvider: any ProductWorkerRuntimeProviding
     private let contexts: ProductWorkerContexts
     private let productImages: ProductImageSources
     private let logger: LoggerProtocol
 
     init(
         productFileProvider: ChatProductFileProviding,
-        runtime: @escaping ProductWorkerRuntimeProvider,
+        runtimeProvider: any ProductWorkerRuntimeProviding,
         contexts: ProductWorkerContexts,
         productImages: ProductImageSources,
         logger: LoggerProtocol = Logger.shared
     ) {
         self.productFileProvider = productFileProvider
-        self.runtime = runtime
+        self.runtimeProvider = runtimeProvider
         self.contexts = contexts
         self.productImages = productImages
         self.logger = logger
@@ -38,7 +38,7 @@ final class ProductBotFactory {
 
         let handler = TrUAPIChatHandler(
             productId: product.id,
-            runtime: runtime,
+            runtimeProvider: runtimeProvider,
             context: contexts.context(for: product.id),
             logger: logger
         )

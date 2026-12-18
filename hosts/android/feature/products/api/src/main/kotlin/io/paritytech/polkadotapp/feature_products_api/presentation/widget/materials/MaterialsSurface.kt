@@ -2,6 +2,7 @@ package io.paritytech.polkadotapp.feature_products_api.presentation.widget.mater
 
 import android.animation.ValueAnimator
 import android.graphics.Bitmap
+import android.graphics.Matrix
 import android.opengl.EGLSurface
 import android.opengl.GLES30
 import android.view.Choreographer
@@ -25,11 +26,16 @@ import kotlin.time.Duration.Companion.nanoseconds
  */
 class MaterialsSurface(
     private val gl: MaterialsGl,
-    private val onFirstFrame: () -> Unit,
+    private val onDrawn: (layers: List<ReadyLayer>, picture: Bitmap?) -> Unit,
     private val onFailure: (material: ByteArray?, reason: MaterialFailure) -> Unit,
     private val onTooSlow: () -> Unit,
 ) : Choreographer.FrameCallback {
     private val released = AtomicBoolean(false)
+
+    // Its view tears the window down without waiting for this thread: work that used a window no longer live
+    // failed because of the window, not the material.
+    @Volatile private var liveSurface: Surface? = null
+    private var drawingInto: Surface? = null
 
     private val schedule = FrameSchedule()
     private val budget = GpuBudget()
@@ -60,25 +66,30 @@ class MaterialsSurface(
     private var uploadedBase: Bitmap? = null
     private var uploadedNoise: ByteArray? = null
     private var uploadedImages: Map<Pair<Int, Int>, Bitmap> = emptyMap()
-    private var uploadBuffer: ByteBuffer? = null
+    private var scratchBuffer: ByteBuffer? = null
     private val argumentValues = FloatArray(MAX_ARGUMENT_FLOATS)
 
     private var scheduled = false
     private var broken = false
-    private var showedFirstFrame = false
+    private var pictureDue = false
     private var attachedToGl = false
 
-    fun attach(surface: Surface, width: Int, height: Int) = post {
-        this.width = width
-        this.height = height
-        window = gl.windowSurface(surface)
-        if (window == null) return@post fail(null, MaterialFailure.UNSUPPORTED)
-        if (!attachedToGl) gl.surfaceAttached()
-        attachedToGl = true
-        reducedMotion = !ValueAnimator.areAnimatorsEnabled()
-        schedule.resume(System.nanoTime())
-        listenIfMoving()
-        requestFrame()
+    fun attach(surface: Surface, width: Int, height: Int) {
+        liveSurface = surface
+        post {
+            drawingInto = surface
+            this.width = width
+            this.height = height
+            window = gl.windowSurface(surface)
+            if (window == null) return@post fail(null, MaterialFailure.UNSUPPORTED)
+            if (!attachedToGl) gl.surfaceAttached()
+            attachedToGl = true
+            pictureDue = true
+            reducedMotion = !ValueAnimator.areAnimatorsEnabled()
+            schedule.resume(System.nanoTime())
+            listenIfMoving()
+            requestFrame()
+        }
     }
 
     fun resize(width: Int, height: Int) = post {
@@ -88,14 +99,19 @@ class MaterialsSurface(
         requestFrame()
     }
 
-    fun detach() = post {
-        sensor.stop()
-        window?.let(gl::destroy)
-        window = null
+    fun detach() {
+        liveSurface = null
+        post {
+            sensor.stop()
+            window?.let(gl::destroy)
+            window = null
+            drawingInto = null
+        }
     }
 
     fun setBase(bitmap: Bitmap) = post {
         base = bitmap
+        pictureDue = true
         schedule.onChange()
         requestFrame()
     }
@@ -105,6 +121,7 @@ class MaterialsSurface(
         this.layers = layers
         this.images = images
         this.noise = noise
+        pictureDue = true
         listenIfMoving()
         schedule.onChange()
         requestFrame()
@@ -202,10 +219,12 @@ class MaterialsSurface(
         val frameTime = (System.nanoTime() - started).nanoseconds
 
         if (GLES30.glGetError() != GLES30.GL_NO_ERROR) return fail(null, MaterialFailure.UNSUPPORTED)
+        // A picture only stands in for a copy that has not drawn yet, so failing to take one fails nothing.
+        val picture = if (pictureDue) runCatching { picture() }.getOrNull() else null
         if (!gl.swap(surface)) return
-        if (!showedFirstFrame) {
-            showedFirstFrame = true
-            onFirstFrame()
+        if (pictureDue) {
+            pictureDue = false
+            onDrawn(layers, picture)
         }
         if (timed && budget.record(frameTime)) {
             broken = true
@@ -258,6 +277,15 @@ class MaterialsSurface(
         GLES30.glEnableVertexAttribArray(position)
         GLES30.glVertexAttribPointer(position, 2, GLES30.GL_FLOAT, false, 0, 0)
         GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, QUAD_VERTICES)
+    }
+
+    // GL reads the window from its bottom row up, and the picture is a bitmap like any other: top row first.
+    private fun picture(): Bitmap {
+        val pixels = pixelBuffer(width * height * BYTES_PER_PIXEL)
+        GLES30.glReadPixels(0, 0, width, height, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, pixels)
+        val bottomUp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply { copyPixelsFromBuffer(pixels) }
+        return Bitmap.createBitmap(bottomUp, 0, 0, width, height, Matrix().apply { preScale(1f, -1f) }, false)
+            .also { bottomUp.recycle() }
     }
 
     private fun texture(index: Int, layer: ReadyLayer, role: TextureRole): Int = when (role) {
@@ -324,9 +352,7 @@ class MaterialsSurface(
     private fun uploadBitmap(existing: Int, bitmap: Bitmap): Int {
         val pixels = bitmap.takeIf { it.config == Bitmap.Config.ARGB_8888 }
             ?: checkNotNull(bitmap.copy(Bitmap.Config.ARGB_8888, false)) { "materials: no ARGB copy of an image" }
-        val buffer = uploadBuffer?.takeIf { it.capacity() >= pixels.byteCount }
-            ?: ByteBuffer.allocateDirect(pixels.byteCount).order(ByteOrder.nativeOrder()).also { uploadBuffer = it }
-        buffer.clear()
+        val buffer = pixelBuffer(pixels.byteCount)
         pixels.copyPixelsToBuffer(buffer)
         buffer.position(0)
         val texture = if (existing != 0) existing else newTexture(GLES30.GL_LINEAR, GLES30.GL_CLAMP_TO_EDGE)
@@ -339,6 +365,12 @@ class MaterialsSurface(
         )
         GLES30.glPixelStorei(GLES30.GL_UNPACK_ROW_LENGTH, 0)
         return texture
+    }
+
+    private fun pixelBuffer(bytes: Int): ByteBuffer {
+        val buffer = scratchBuffer?.takeIf { it.capacity() >= bytes }
+            ?: ByteBuffer.allocateDirect(bytes).order(ByteOrder.nativeOrder()).also { scratchBuffer = it }
+        return buffer.apply { clear() }
     }
 
     private fun newTexture(filter: Int, wrap: Int): Int {
@@ -377,7 +409,7 @@ class MaterialsSurface(
     }
 
     private fun fail(material: ByteArray?, reason: MaterialFailure) {
-        if (broken) return
+        if (broken || released.get() || liveSurface !== drawingInto) return
         broken = true
         onFailure(material, reason)
     }

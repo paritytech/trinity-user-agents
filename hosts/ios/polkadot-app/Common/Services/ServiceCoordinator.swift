@@ -38,6 +38,7 @@ protocol ServiceCoordinatorProtocol: DashboardServicesCoordinating {
     var chainStatusProvider: ChainStatusProviding { get }
     var truapiRuntimeProvider: TrUAPIHostRuntimeProviding { get }
     var durabilityRenewal: StatementDurabilityRenewing { get }
+    var deviceTransferRequestListener: DeviceTransferRequestListening { get }
     var chatRequestCancelService: ChatRequestCancelServicing { get }
 }
 
@@ -66,6 +67,8 @@ final class ServiceCoordinator {
     let durabilityRenewal: StatementDurabilityRenewing
     let turnService: TURNCredentialsProviding
     let deviceSyncService: DeviceSyncServicing
+    let activeInstallationService: ActiveInstallationServicing
+    let deviceTransferRequestListener: DeviceTransferRequestListening
     let networkStatusService: NetworkStatusProviding
     let chainStatusProvider: ChainStatusProviding
     let truapiRuntimeProvider: TrUAPIHostRuntimeProviding
@@ -112,6 +115,8 @@ final class ServiceCoordinator {
         paymentsSupport: PaymentsSupport,
         turnService: TURNCredentialsProviding,
         deviceSyncService: DeviceSyncServicing,
+        activeInstallationService: ActiveInstallationServicing,
+        deviceTransferRequestListener: DeviceTransferRequestListening,
         networkStatusService: NetworkStatusProviding,
         chainStatusProvider: ChainStatusProviding,
         truapiRuntimeProvider: TrUAPIHostRuntimeProviding,
@@ -142,6 +147,8 @@ final class ServiceCoordinator {
         self.statementRenewalLoop = statementRenewalLoop
         self.durabilityRenewal = durabilityRenewal
         self.deviceSyncService = deviceSyncService
+        self.activeInstallationService = activeInstallationService
+        self.deviceTransferRequestListener = deviceTransferRequestListener
         self.networkStatusService = networkStatusService
         self.chainStatusProvider = chainStatusProvider
         self.truapiRuntimeProvider = truapiRuntimeProvider
@@ -224,11 +231,10 @@ extension ServiceCoordinator {
         let workerBuilder = TrUAPIWorkerBuilder(
             contentLoader: spaFlowState.contentLoader,
             dotNsResolver: spaFlowState.dotNsResolver,
-            productFileProvider: productFileProvider
+            productFileProvider: productFileProvider,
+            contexts: contexts,
+            services: workerServices
         )
-        let webViewHost = WebViewWorkerHost { attempt in
-            try await workerBuilder.makeRuntime(attempt: attempt, contexts: contexts, services: workerServices)
-        }
         let fundingService = FundingService(logger: logger)
         // The root locator lets the SPA factory and product updates reach
         // the same dashboard session as Chat.
@@ -241,15 +247,12 @@ extension ServiceCoordinator {
             settingsManager: SettingsManager.shared,
             coreStorage: TrUAPILocalStorage.createCoreLocalStorage(),
             confirmationRouterFacade: confirmationRouter,
-            workerEngine: webViewHost,
+            workerEngine: WebViewWorkerHost(builder: workerBuilder),
             fundingHandler: fundingService,
             remoteConfig: FirebaseFacade.shared,
             logger: logger
         )
-        let runtime: ProductWorkerRuntimeProvider = { [weak truapiRuntimeProvider] in
-            guard let truapiRuntimeProvider else { throw CancellationError() }
-            return try truapiRuntimeProvider.sharedRuntime()
-        }
+        let workerRuntimeProvider = ProductWorkerRuntimeProvider(host: truapiRuntimeProvider)
 
         RootDependencyLocator.setDependency(truapiRuntimeProvider as TrUAPIHostRuntimeProviding)
         RootDependencyLocator.setDependency(
@@ -263,7 +266,7 @@ extension ServiceCoordinator {
 
         let pocket = ProductPocketService.make(runtimeProvider: truapiRuntimeProvider)
         RootDependencyLocator.setDependency(pocket)
-        pocket.start(runtime: runtime, flowState: spaFlowState)
+        pocket.start(runtimeProvider: workerRuntimeProvider, flowState: spaFlowState)
 
         guard
             let signInHostCoordinator = createSignInHostCoordinator(
@@ -327,7 +330,7 @@ extension ServiceCoordinator {
         let chatExtensionsRegistry = createChatExtensionsRegistry(
             spaFlowState: spaFlowState,
             productFileProvider: productFileProvider,
-            runtime: runtime,
+            runtimeProvider: workerRuntimeProvider,
             contexts: contexts
         )
         registerProductUpdates(
@@ -390,6 +393,8 @@ extension ServiceCoordinator {
         )
         RootDependencyLocator.setDependency(chainStatusProvider as ChainStatusProviding)
 
+        let activeInstallationService = createActiveInstallationService(logger: logger)
+
         return ServiceCoordinator(
             chatCoordinator: chatCoordinator,
             fundingService: fundingService,
@@ -422,6 +427,11 @@ extension ServiceCoordinator {
             paymentsSupport: paymentsSupport,
             turnService: turnService,
             deviceSyncService: deviceSyncService,
+            activeInstallationService: activeInstallationService,
+            deviceTransferRequestListener: createDeviceTransferRequestListener(
+                installationObserver: activeInstallationService,
+                logger: logger
+            ),
             networkStatusService: networkStatusService,
             chainStatusProvider: chainStatusProvider,
             truapiRuntimeProvider: truapiRuntimeProvider,
