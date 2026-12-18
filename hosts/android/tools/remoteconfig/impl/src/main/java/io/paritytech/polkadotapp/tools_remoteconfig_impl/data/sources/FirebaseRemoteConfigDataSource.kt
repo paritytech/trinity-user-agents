@@ -1,6 +1,7 @@
 package io.paritytech.polkadotapp.tools_remoteconfig_impl.data.sources
 
 import com.google.firebase.Firebase
+import com.google.firebase.installations.FirebaseInstallations
 import com.google.firebase.remoteconfig.ConfigUpdate
 import com.google.firebase.remoteconfig.ConfigUpdateListener
 import com.google.firebase.remoteconfig.CustomSignals
@@ -32,6 +33,13 @@ class FirebaseRemoteConfigDataSource @Inject constructor(
 ) : RemoteConfigDataSource {
     private val remoteConfig = Firebase.remoteConfig
     private val scope = CoroutineScope(SupervisorJob() + coroutineDispatchers.io)
+
+    override val environmentSignal: String
+        get() = when (testnetEnvironment) {
+            TestnetEnvironment.TESTNET -> "unstable"
+            TestnetEnvironment.NIGHTLY -> if (BuildConfig.SAFETY_MODE) "safetynet" else "nightly"
+            TestnetEnvironment.PRODUCTION -> "release"
+        }
 
     private val configUpdates: Flow<Set<String>> = callbackFlow {
         val registration = remoteConfig.addOnConfigUpdateListener(object : ConfigUpdateListener {
@@ -73,21 +81,21 @@ class FirebaseRemoteConfigDataSource @Inject constructor(
         return remoteConfig.getLong(key)
     }
 
+    override suspend fun keys(): Set<String> {
+        return remoteConfig.all.keys
+    }
+
+    override suspend fun firebaseInstallationId(): Result<String> {
+        return FirebaseInstallations.getInstance().id.executeSuspend()
+    }
+
     override fun configUpdates(): Flow<Set<String>> = configUpdates
 
     private suspend fun setEnvironmentSignal(): Result<Unit> {
         val signals = CustomSignals.Builder()
-            .put(ENVIRONMENT_SIGNAL, testnetEnvironment.toEnvironmentSignal())
+            .put(ENVIRONMENT_SIGNAL, environmentSignal)
             .build()
         return remoteConfig.setCustomSignals(signals).executeSuspend().coerceToUnit()
-    }
-
-    private fun TestnetEnvironment.toEnvironmentSignal(): String {
-        return when (this) {
-            TestnetEnvironment.TESTNET -> "unstable"
-            TestnetEnvironment.NIGHTLY -> if (BuildConfig.SAFETY_MODE) "safetynet" else "nightly"
-            TestnetEnvironment.PRODUCTION -> "release"
-        }
     }
 
     private companion object {

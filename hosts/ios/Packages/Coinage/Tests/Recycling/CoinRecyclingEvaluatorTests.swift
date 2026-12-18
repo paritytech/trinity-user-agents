@@ -29,7 +29,6 @@ struct CoinRecyclingEvaluatorTests {
         recycler.hold()
         database.trackedCoins.send([ExternalPaymentTestFactory.tracked(coin)])
         evaluator.start()
-        defer { evaluator.stop() }
 
         try await firstValue(of: recycler.subscribeSubmissions()) { $0.count == 1 }
         #expect(evaluator.currentVerdicts()?[coin.derivationIndex] == .toRecycle)
@@ -37,6 +36,23 @@ struct CoinRecyclingEvaluatorTests {
         settings.select(.minPrivacy)
 
         try await firstValue(of: evaluator.verdicts) { $0[coin.derivationIndex] == .allowUse }
+        await evaluator.stop()
+    }
+
+    @Test("stop then start evaluates and recycles again; a second start is a no-op")
+    func restartsAfterStop() async throws {
+        recycler.hold()
+        database.trackedCoins.send([ExternalPaymentTestFactory.tracked(coin)])
+        evaluator.start()
+        try await firstValue(of: recycler.subscribeSubmissions()) { $0.count == 1 }
+
+        await evaluator.stop()
+        evaluator.start()
+        evaluator.start()
+
+        try await firstValue(of: recycler.subscribeSubmissions()) { $0.count == 2 }
+        #expect(recycler.submissions.count == 2)
+        await evaluator.stop()
     }
 }
 
