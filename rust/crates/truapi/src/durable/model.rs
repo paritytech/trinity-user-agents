@@ -2,6 +2,7 @@
 
 use subxt::utils::H256;
 
+use super::policy::GiveUpReason;
 use crate::chain::{HashAndNumber, Mortality};
 
 /// The domain a transaction belongs to; selects the oracle that decides it.
@@ -320,6 +321,10 @@ pub struct DurableTxState {
 	pub attempts: u32,
 	/// How it is built, when a policy builds it.
 	pub plan: Option<SubmissionPlan>,
+	/// Why its policy gave it up. Empty unless it failed as
+	/// [`DurableTxFailureKind::Abandoned`] because its policy gave up with a
+	/// reason.
+	pub give_up_reason: GiveUpReason,
 }
 
 /// A decision about one transaction, written only against the status and

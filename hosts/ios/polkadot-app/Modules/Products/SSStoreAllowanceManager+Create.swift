@@ -1,6 +1,7 @@
 import Foundation
 import FoundationExt
 import Products
+import TrUAPIHost
 import Individuality
 import ExtrinsicService
 import KeyDerivation
@@ -19,21 +20,21 @@ extension SSStoreAllowanceManager {
         substrateStorageFacade: StorageFacadeProtocol = SubstrateDataStorageFacade.shared,
         entropyManager: RootEntropyManaging = RootEntropyManager.shared,
         walletRepo: WalletManagerRepositoryProtocol = .shared,
-        tldProvider: DotNsTldProviding = DotNsTldProviderFacade.shared
+        stack: Stack? = TrUAPIBundledStack.opened
     ) -> SSStoreAllowanceManager? {
         let operationQueue = OperationManagerFacade.sharedDefaultQueue
 
         guard
-            let tld = try? tldProvider.currentTldOrError(),
+            let stack,
             let wallet = try? walletRepo.main()
         else {
             return nil
         }
 
-        guard let keyResolver = try? BandersnatchKeyResolver(
-            liteKeyManager: BandersnatchKeyManager.litePerson(for: tld, entropyManager: entropyManager),
-            fullKeyManager: BandersnatchKeyManager.fullPerson(for: tld, entropyManager: entropyManager)
-        ) else { return nil }
+        let keyResolver = BandersnatchKeyResolver(
+            liteKeyManager: BandersnatchKeyManager.litePerson(in: stack, entropyManager: entropyManager),
+            fullKeyManager: BandersnatchKeyManager.fullPerson(in: stack, entropyManager: entropyManager)
+        )
 
         let storageRequestFactory = StorageRequestFactory(
             remoteFactory: StorageKeyFactory(),
@@ -44,7 +45,7 @@ extension SSStoreAllowanceManager {
             wallet: wallet,
             keyResolver: keyResolver,
             chainRegistry: chainRegistry,
-            networkSuffixProvider: tldProvider,
+            networkSuffixProvider: StackNetworkSuffix(stack: stack),
             signerResolver: DerivationPathSignerResolver(entropyManager: entropyManager)
         )
 
@@ -78,7 +79,7 @@ extension SSStoreAllowanceManager {
             chainId: chatChain.chainId,
             chainRegistry: chainRegistry,
             storageRequestFactory: storageRequestFactory,
-            networkSuffixProvider: tldProvider,
+            networkSuffixProvider: StackNetworkSuffix(stack: stack),
             resourcesParameters: ResourcesParametersFacade.shared,
             chainTimeProvider: timeProvider,
             originPersonProvider: ChainOriginPersonProvider(

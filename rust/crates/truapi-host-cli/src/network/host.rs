@@ -7,12 +7,13 @@ use trinity_stack::{Descriptor, Pointer};
 use truapi::{
 	latest::GenericError,
 	platform::{
-		StackFetchRequest, StackFetchResponse, StackHost, StackRefreshOutcome, StackStatus,
+		StackFetchAnswer, StackFetchRequest, StackFetcher, StackHost, StackRefreshOutcome,
+		StackStatus,
 	},
 };
 
 use super::stack::{LightSpecs, Routes, routes, unrunnable};
-use crate::stack_descriptor::fetch_if_changed;
+use crate::stack_descriptor;
 
 /// The CLI's [`StackHost`] for one stack.
 #[derive(Clone)]
@@ -63,33 +64,31 @@ impl CliStackHost {
 }
 
 #[async_trait::async_trait]
-impl StackHost for CliStackHost {
+impl StackFetcher for CliStackHost {
 	/// Refuses a copy the CLI cannot run as a failed fetch, so the core keeps
 	/// the one it holds. A copy that does not open under the pointer is passed
 	/// on for the core to refuse with its own reason.
 	async fn fetch_stack_descriptor(
 		&self,
 		request: StackFetchRequest,
-	) -> Result<StackFetchResponse, GenericError> {
-		let StackFetchRequest { url, if_none_match, max_bytes } = request;
-		let max_bytes = usize::try_from(max_bytes).unwrap_or(usize::MAX);
-		let fetched = fetch_if_changed(&url, self.timeout, if_none_match.as_deref(), max_bytes)
+	) -> Result<StackFetchAnswer, GenericError> {
+		let url = &request.url;
+		let answer = stack_descriptor::get(&request, self.timeout)
 			.await
-			.map_err(|error| GenericError::from(format!("{url}: {error}")))?;
-		let (bytes, etag) = match fetched {
-			StackFetchResponse::Document { bytes, etag } => (bytes, etag),
-			StackFetchResponse::NotModified => return Ok(StackFetchResponse::NotModified),
-		};
-		if let Ok(opened) = trinity_stack::open(&bytes, &self.pointer) &&
+			.map_err(|error| format!("{url}: {error}"))?;
+		if answer.status == 200 &&
+			let Ok(opened) = trinity_stack::open(&answer.body, &self.pointer) &&
 			let Some(reason) = unrunnable(&opened.descriptor, self.light_specs)
 		{
 			let refused = format!("{url} is a copy the CLI cannot run: {reason}");
 			tracing::warn!("{refused}; the CLI keeps the copy it holds");
 			return Err(refused.into());
 		}
-		Ok(StackFetchResponse::Document { bytes, etag })
+		Ok(answer)
 	}
+}
 
+impl StackHost for CliStackHost {
 	fn stack_changed(&self, status: StackStatus) {
 		let url = self.pointer.url();
 		if status.restart_required {

@@ -13,16 +13,15 @@ pub struct HeldCopy {
 	pub descriptor: Descriptor,
 	/// The stack the descriptor names.
 	pub stack: Stack,
-	/// The services this copy names, with what it lacks taken from the
-	/// bundled copy when the build ships one.
+	/// The services this copy names, filled from the bundled copy when the
+	/// build ships one.
 	pub services: NamedServices,
 }
 
 impl HeldCopy {
-	/// Whether the core can switch to `newer` while it runs: nothing it built
-	/// its services from differs, the generation included, so the chains did
-	/// not restart, and the [`StackServices`](super::StackServices) a host's
-	/// own features took at launch are the same.
+	/// Whether the core can switch to `newer` without restarting the chains or
+	/// the host: the stack, generation included, and the host's
+	/// [`StackServices`](super::StackServices) are the same.
 	pub fn runs_as(&self, newer: &Self) -> bool {
 		self.stack == newer.stack && self.services == newer.services
 	}
@@ -38,8 +37,8 @@ pub struct CopyRules {
 	pointer: Pointer,
 	reserved_values: ReservedValuesPolicy,
 	pinned: Pinned,
-	/// What the bundled copy names, which fills what a held copy lacks.
-	/// `None` for a stack its build ships no copy of.
+	/// What the bundled copy names, to fill what a held copy lacks. `None` when
+	/// the build ships no copy.
 	bundled_services: Option<NamedServices>,
 }
 

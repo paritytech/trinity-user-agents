@@ -14,7 +14,7 @@ final class DebugProductsViewModel {
     private let scriptDownloader: ProductScriptDownloaderProtocol
     private let scriptStorage: ChatScriptStorageProtocol
     private let notificationScheduler: ProductNotificationScheduling
-    private let tldProvider: DotNsTldProviding
+    private let stack: Stack
 
     init(
         productRepository: AnyDataProviderRepository<Product>,
@@ -22,14 +22,14 @@ final class DebugProductsViewModel {
         scriptDownloader: ProductScriptDownloaderProtocol = HTTPProductScriptDownloader(),
         scriptStorage: ChatScriptStorageProtocol = FileChatScriptStorage(),
         notificationScheduler: ProductNotificationScheduling = ProductNotificationScheduler.shared,
-        tldProvider: DotNsTldProviding = DotNsTldProviderFacade.shared
+        stack: Stack = TrUAPIBundledStack.stack
     ) {
         self.productRepository = productRepository
         self.chatRepositoryFactory = chatRepositoryFactory
         self.scriptDownloader = scriptDownloader
         self.scriptStorage = scriptStorage
         self.notificationScheduler = notificationScheduler
-        self.tldProvider = tldProvider
+        self.stack = stack
     }
 
     func loadProducts() {
@@ -47,9 +47,8 @@ final class DebugProductsViewModel {
             downloadError = nil
 
             do {
-                let suffix = try tldProvider.currentTldOrError()
                 let product = try Product(
-                    id: productIdFromName(name: UUID().uuidString, networkSuffix: suffix),
+                    id: stack.productIdFromName(name: UUID().uuidString),
                     name: name
                 )
                 let content = try await scriptDownloader.download(url: scriptURL)

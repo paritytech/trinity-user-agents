@@ -327,7 +327,7 @@ private fun DockletCardRestPreview() {
             val pill = DockletGeometry.pillFrame(dock)
             val frames = DockletCardFrames(
                 rest = DockletFrame(pill.left, pill.top, pill.width, pill.height - DockletGeometry.LobeDepth),
-                step1 = DockletGeometry.step1CardFrame(dock),
+                step1 = DockletGeometry.step1CardFrame(dock, statusInset = 24.dp),
                 step2 = DockletGeometry.step2CardFrame(dock, keyboardTop = 240.dp, statusInset = 24.dp),
             )
             DockletCard(

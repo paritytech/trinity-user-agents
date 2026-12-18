@@ -49,25 +49,6 @@ final class ProductExecutableCacheTests {
         #expect(resolved == fetched.product)
     }
 
-    @Test func cachedManifestNeedsAKnownTldInsteadOfFallingBackToLegacy() async throws {
-        publishManifestProduct()
-        try await makeCache().adopt(makeFetcher().fetchManifest(baseName))
-
-        await #expect(throws: DotNsTldError.unavailable) {
-            try await self.makeCache(tldProvider: FailingTldProvider()).manifest(self.baseName)
-        }
-    }
-
-    @Test func fetchNeedsAReadableTldInsteadOfFallingBackToLegacy() async throws {
-        publishManifestProduct()
-
-        await #expect(throws: ProductUpdateFetchError.tldUnavailable) {
-            try await self.makeFetcher(tldProvider: FailingTldProvider()).fetchManifest(self.baseName)
-        }
-
-        #expect(contracts.callCount == 0)
-    }
-
     @Test func openingTheAppDownloadsOnlyTheAppArchive() async throws {
         publishManifestProduct()
 
@@ -379,28 +360,22 @@ private extension ProductExecutableCacheTests {
         )
     }
 
-    func makeCache(
-        tldProvider: DotNsTldProviding = StubTldProvider(),
-        manifestsDirectory: URL? = nil
-    ) -> ProductContentCache {
+    func makeCache(manifestsDirectory: URL? = nil) -> ProductContentCache {
         ProductContentCache(
             store: ProductManifestFileStore(directory: manifestsDirectory ?? self.manifestsDirectory),
             storage: DotNsLocalStorage(content: storage, contentHashes: contentHashCache),
-            tldProvider: tldProvider,
+            stack: TestStack.polkadot,
             resolverFactory: ProductResolverFactory(screening: .passingThrough, logger: SilentLogger()),
             logger: SilentLogger()
         )
     }
 
-    func makeFetcher(
-        tldProvider: DotNsTldProviding = StubTldProvider(),
-        carFetcher: StubCarFetcher? = nil
-    ) -> ProductUpdateFetcher {
+    func makeFetcher(carFetcher: StubCarFetcher? = nil) -> ProductUpdateFetcher {
         ProductUpdateFetcher(
             contractApi: contracts,
             carFetcher: carFetcher ?? fetcher,
             storage: DotNsLocalStorage(content: storage, contentHashes: contentHashCache),
-            hostProvider: ProductHostFactory(tldProvider: tldProvider),
+            hostProvider: ProductHostFactory(stack: TestStack.polkadot),
             resolverFactory: ProductResolverFactory(screening: .passingThrough, logger: SilentLogger())
         )
     }
@@ -408,7 +383,7 @@ private extension ProductExecutableCacheTests {
     func makeLoader(carFetcher: StubCarFetcher? = nil) -> ProductContentLoader {
         ProductContentLoader(
             fetcher: makeFetcher(carFetcher: carFetcher),
-            cache: makeCache(tldProvider: StubTldProvider()),
+            cache: makeCache(),
             environment: ProductContentLoader.Environment(
                 pathProvider: StubNetworkPath(),
                 backgroundExecutor: StubBackgroundExecutor()

@@ -11,7 +11,11 @@ final class PushNotificationChatMessageEntityMapper {
     typealias DataProviderModel = Chat.LocalMessage
     typealias CoreDataEntity = CDChatMessage
 
-    private let baseMapper = ChatMessageEntityMapper()
+    private let baseMapper: ChatMessageEntityMapper
+
+    init(orderAllocator: ChatMessageOrderAllocating = FileChatMessageOrderAllocator.shared) {
+        baseMapper = ChatMessageEntityMapper(orderAllocator: orderAllocator)
+    }
 
     var entityIdentifierFieldName: String {
         baseMapper.entityIdentifierFieldName

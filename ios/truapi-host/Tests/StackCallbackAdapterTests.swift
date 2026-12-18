@@ -8,60 +8,49 @@ struct StackCallbackAdapterTests {
     private static let descriptorURL = "https://stack.example/.well-known/trinity-stack.json"
 
     @Test
-    func aDocumentComesWithTheETagTheNextFetchSendsBack() async throws {
+    func theAnswerComesBackWithItsETag() async throws {
         StubServer.answer { _ in .init(status: 200, headers: ["ETag": "\"7\""], body: Data("{}".utf8)) }
 
-        let response = try await Self.fetch(ifNoneMatch: nil)
+        let answer = try await Self.fetch(ifNoneMatch: nil)
 
-        #expect(response == .document(bytes: Data("{}".utf8), etag: "\"7\""))
+        #expect(answer == StackFetchAnswer(status: 200, etag: "\"7\"", location: nil, body: Data("{}".utf8)))
         #expect(StubServer.requests().map { $0.value(forHTTPHeaderField: "If-None-Match") } == [nil])
     }
 
     @Test
-    func anUnchangedDescriptorCostsNoBody() async throws {
+    func theETagTheCoreHoldsIsSentAsIfNoneMatch() async throws {
         StubServer.answer { request in
             request.value(forHTTPHeaderField: "If-None-Match") == "\"7\""
                 ? .init(status: 304)
                 : .init(status: 200, body: Data("{}".utf8))
         }
 
-        #expect(try await Self.fetch(ifNoneMatch: "\"7\"") == .notModified)
+        #expect(try await Self.fetch(ifNoneMatch: "\"7\"").status == 304)
     }
 
-    /// The core takes a 304 as the server vouching for the copy it holds, which
-    /// only the ETag sent with the request names.
+    /// The core refuses a body past `maxBytes`, so the rest of it is not read.
     @Test
-    func aNotModifiedNobodyAskedForFails() async throws {
-        StubServer.answer { _ in .init(status: 304) }
+    func readingStopsOnceTheBodyPassesTheLimit() async throws {
+        StubServer.answer { _ in .init(status: 200, body: Data("abcdef".utf8)) }
 
-        let error = await #expect(throws: HostRejection.self) { try await Self.fetch(ifNoneMatch: nil) }
-
-        #expect(error == .Rejected(reason: "the server answered HTTP 304"))
+        #expect(try await Self.fetch(ifNoneMatch: nil, maxBytes: 3).body == Data("abcd".utf8))
     }
 
+    /// The core reads only a 200's body, so the host does not wait for an error
+    /// page to finish.
     @Test
-    func aBodyPastTheLimitFails() async throws {
-        StubServer.answer { _ in .init(status: 200, body: Data("abcd".utf8)) }
-        #expect(try await Self.fetch(ifNoneMatch: nil, maxBytes: 4) == .document(bytes: Data("abcd".utf8), etag: nil))
+    func anErrorStatusComesBackWithoutItsBody() async throws {
+        StubServer.answer { _ in .init(status: 503, body: Data("<html>".utf8)) }
 
-        let error = await #expect(throws: HostRejection.self) {
-            try await Self.fetch(ifNoneMatch: nil, maxBytes: 3)
-        }
-        #expect(error == .Rejected(reason: "the body is larger than 3 bytes"))
+        let answer = try await Self.fetch(ifNoneMatch: nil)
+
+        #expect(answer == StackFetchAnswer(status: 503, etag: nil, location: nil, body: Data()))
     }
 
+    /// The descriptor's URL rules cover only the URL in the stack's link, so
+    /// the redirect itself is the answer.
     @Test
-    func anotherStatusFailsWithItsCode() async throws {
-        StubServer.answer { _ in .init(status: 503) }
-
-        let error = await #expect(throws: HostRejection.self) { try await Self.fetch(ifNoneMatch: nil) }
-
-        #expect(error == .Rejected(reason: "the server answered HTTP 503"))
-    }
-
-    /// The descriptor's URL rules cover only the URL in the stack's link.
-    @Test
-    func aRedirectIsNotFollowed() async throws {
+    func aRedirectIsAnsweredNotFollowed() async throws {
         let elsewhere = "https://elsewhere.example/trinity-stack.json"
         StubServer.answer { request in
             request.url?.absoluteString == elsewhere
@@ -69,15 +58,15 @@ struct StackCallbackAdapterTests {
                 : .init(status: 302, headers: ["Location": elsewhere])
         }
 
-        let error = await #expect(throws: HostRejection.self) { try await Self.fetch(ifNoneMatch: nil) }
+        let answer = try await Self.fetch(ifNoneMatch: nil)
 
-        #expect(error == .Rejected(reason: "the server answered HTTP 302"))
+        #expect(answer == StackFetchAnswer(status: 302, etag: nil, location: elsewhere, body: Data()))
         #expect(StubServer.requests().map(\.url?.absoluteString) == [Self.descriptorURL])
     }
 }
 
 private extension StackCallbackAdapterTests {
-    static func fetch(ifNoneMatch: String?, maxBytes: UInt32 = 1_024) async throws -> StackFetchResponse {
+    static func fetch(ifNoneMatch: String?, maxBytes: UInt32 = 1_024) async throws -> StackFetchAnswer {
         let adapter = StackCallbackAdapter(bridge: IgnoredStatus(), protocolClasses: [StubServer.self])
         return try await adapter.fetchStackDescriptor(
             request: StackFetchRequest(url: descriptorURL, ifNoneMatch: ifNoneMatch, maxBytes: maxBytes)

@@ -2,7 +2,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use futures::{executor::block_on, stream::BoxStream};
 use parity_scale_codec::Encode;
-use sp_crypto_hashing::{blake2_128, twox_128};
+use sp_crypto_hashing::{blake2_128, twox_64, twox_128};
 use subxt::{client::OnlineClientAtBlock, config::SubstrateConfig, utils::H256};
 
 use super::*;
@@ -112,6 +112,41 @@ fn reads_what_each_key_holds() {
 	let held = nfts[0].map(HeldItem::from);
 	assert_eq!(held, Some(HeldItem { collection: 27, item: 13, instance: 330 }));
 	assert_eq!(nfts[1], None);
+}
+
+/// A key under `Twox64Concat`, as `Instances` hashes its instance ids.
+fn instance_key(instance: u64) -> Vec<u8> {
+	let encoded = instance.encode();
+	map_key(("Scarcity", "Instances"), [twox_64(&encoded).to_vec(), encoded].concat())
+}
+
+/// The read finds an instance through the key that holds it, so the caller
+/// does not need to know where the instance moved.
+#[test]
+fn reads_each_instance_from_the_key_that_holds_it() {
+	let reads = scarcity(vec![
+		(instance_key(330), HOLDER.0.to_vec()),
+		(account_key(("Scarcity", "NftsByOwner"), HOLDER), HOLDER_NFT.to_vec()),
+	]);
+
+	let nfts = block_on(reads.instances_at(AT, &[331, 330])).unwrap();
+
+	let held: Vec<Option<HeldItem>> = nfts.into_iter().map(|nft| nft.map(HeldItem::from)).collect();
+	assert_eq!(held, vec![None, Some(HeldItem { collection: 27, item: 13, instance: 330 })]);
+}
+
+/// The two maps must agree at one block. A key named for an instance it
+/// does not hold is an inconsistent read, not an instance no key holds.
+#[test]
+fn an_owner_that_does_not_hold_its_instance_fails_the_read() {
+	let reads = scarcity(vec![
+		(instance_key(331), HOLDER.0.to_vec()),
+		(account_key(("Scarcity", "NftsByOwner"), HOLDER), HOLDER_NFT.to_vec()),
+	]);
+
+	let read = block_on(reads.instances_at(AT, &[331]));
+
+	assert!(read.is_err(), "the owner holds instance 330, not 331");
 }
 
 #[test]

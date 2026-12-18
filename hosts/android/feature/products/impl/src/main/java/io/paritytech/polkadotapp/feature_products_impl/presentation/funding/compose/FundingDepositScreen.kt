@@ -1,5 +1,8 @@
 package io.paritytech.polkadotapp.feature_products_impl.presentation.funding.compose
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -8,8 +11,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -30,6 +36,7 @@ import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.Fund
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.FundingCryptoIcon
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.FundingDepositContent
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.FundingDepositUiState
+import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.FundingDotState
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.FundingLiveProgressUi
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.compose.components.FundingCircleButton
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.compose.components.FundingCryptoIconImage
@@ -49,6 +56,9 @@ private val INDICATOR_STROKE = 2.dp
 private val LIVE_ICON_SIZE = 48.dp
 private val LIVE_GLYPH_SIZE = 24.dp
 private val COPY_ROW_ICON_SIZE = 20.dp
+private const val FULL_CHARGE = 0.8f
+private const val CHARGE_SETTLE_MILLIS = 350
+private const val CHARGE_MILLIS = 30_000
 
 @Composable
 fun FundingDepositScreen(
@@ -150,6 +160,15 @@ fun FundingDepositScreen(
 
 @Composable
 private fun LiveProgress(figure: String, progress: FundingLiveProgressUi, now: Instant) {
+    val position = progress.timeline.dots.count { it == FundingDotState.DONE }
+    // Between reports the line charges towards the next dot without reaching it: only a report moves the session there.
+    val charge = remember { Animatable(0f) }
+    LaunchedEffect(position, progress.moving) {
+        charge.animateTo(0f, tween(CHARGE_SETTLE_MILLIS))
+        if (progress.moving && coroutineContext[MotionDurationScale]?.scaleFactor != 0f) {
+            charge.animateTo(FULL_CHARGE, tween(CHARGE_MILLIS, easing = LinearOutSlowInEasing))
+        }
+    }
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -175,6 +194,8 @@ private fun LiveProgress(figure: String, progress: FundingLiveProgressUi, now: I
             timeline = progress.timeline,
             band = progress.band?.let { band -> band.arg?.let { stringResource(band.text, it) } ?: stringResource(band.text) },
             bandWarning = progress.band?.warning == true,
+            moving = progress.moving,
+            charge = { charge.value },
         )
         FundingLiveLine(
             modifier = Modifier.fillMaxWidth(),
