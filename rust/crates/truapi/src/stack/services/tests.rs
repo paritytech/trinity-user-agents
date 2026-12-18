@@ -160,7 +160,7 @@ fn the_payment_asset_is_paid_in_on_the_chain_that_runs_coinage() {
 		},
 		&bundled(),
 	);
-	stored.app_ids = AppIds::new(
+	stored.app_ids = AppIds::try_new(
 		BTreeMap::new(),
 		BTreeMap::from([("AssetHub".to_owned(), 3), ("People".to_owned(), 1)]),
 	)

@@ -2561,7 +2561,7 @@ fn a_bundled_stack_gives_each_role_the_chain_id_its_launch_services_carry() {
 	let content_resolver = format!("0x{}", hex::encode([0xb2; 20]));
 	descriptor["dotns"] = serde_json::json!({ "contentResolver": content_resolver });
 	descriptor["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
-	let app_ids = crate::stack::AppIds::new(
+	let app_ids = crate::stack::AppIds::try_new(
 		BTreeMap::from([("People".to_owned(), "nightly-people".to_owned())]),
 		BTreeMap::new(),
 	)
@@ -2615,7 +2615,7 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 	]);
 	bundled["dotns"] = serde_json::json!({ "contentResolver": address(0xb2) });
 	bundled["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
-	let app_ids = crate::stack::AppIds::new(
+	let app_ids = crate::stack::AppIds::try_new(
 		BTreeMap::from([("People".to_owned(), "nightly-people".to_owned())]),
 		BTreeMap::new(),
 	)
@@ -2865,7 +2865,7 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_tells_the_host() {
 	bundled["assets"] = serde_json::json!([
 		{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": 7 },
 	]);
-	let app_ids = crate::stack::AppIds::new(
+	let app_ids = crate::stack::AppIds::try_new(
 		BTreeMap::new(),
 		BTreeMap::from([("AssetHub".to_owned(), 3), ("People".to_owned(), 1)]),
 	)
