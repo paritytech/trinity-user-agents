@@ -21,17 +21,19 @@ class FeatureFlagsInteractorTest {
     private val interactor = FeatureFlagsInteractor(dataSource, overrideStorage)
 
     @Test
-    fun `lists only the on off values, with the value saved on the device over the Firebase one`() = runTest {
+    fun `lists only the on off values, each with the override saved on the device`() = runTest {
         coEvery { dataSource.keys() } returns setOf("materials_enabled", "identity_backend_url", "collectibles_enabled")
         coEvery { dataSource.getString("materials_enabled") } returns "false"
         coEvery { dataSource.getString("identity_backend_url") } returns "https://example.invalid"
         coEvery { dataSource.getString("collectibles_enabled") } returns "true"
-        every { overrideStorage.overridesFlow() } returns flowOf(mapOf("materials_enabled" to true))
+        every { overrideStorage.overridesFlow() } returns flowOf(
+            mapOf("materials_enabled" to true, "collectibles_enabled" to true)
+        )
 
         assertEquals(
             listOf(
-                FeatureFlag(key = "collectibles_enabled", value = true, remoteValue = true),
-                FeatureFlag(key = "materials_enabled", value = true, remoteValue = false),
+                FeatureFlag(key = "collectibles_enabled", remoteValue = true, override = true),
+                FeatureFlag(key = "materials_enabled", remoteValue = false, override = true),
             ),
             interactor.flags().first()
         )
@@ -41,7 +43,7 @@ class FeatureFlagsInteractorTest {
     fun `a value that differs from the Firebase one is saved as an override`() = runTest {
         coEvery { overrideStorage.overrides() } returns emptyMap()
 
-        interactor.setValue(FeatureFlag(key = "materials_enabled", value = false, remoteValue = false), true)
+        interactor.setValue(FeatureFlag(key = "materials_enabled", remoteValue = false, override = null), true)
 
         coVerify { overrideStorage.save(mapOf("materials_enabled" to true)) }
     }
@@ -50,7 +52,7 @@ class FeatureFlagsInteractorTest {
     fun `setting a flag back to the Firebase value removes its override`() = runTest {
         coEvery { overrideStorage.overrides() } returns mapOf("materials_enabled" to true)
 
-        interactor.setValue(FeatureFlag(key = "materials_enabled", value = true, remoteValue = false), false)
+        interactor.setValue(FeatureFlag(key = "materials_enabled", remoteValue = false, override = true), false)
 
         coVerify { overrideStorage.save(emptyMap()) }
     }

@@ -24,7 +24,7 @@ class FeatureFlagsInteractor @Inject constructor(
 
         return combine(remoteValues, overrideStorage.overridesFlow()) { remote, overrides ->
             remote.map { (key, remoteValue) ->
-                FeatureFlag(key = key, value = overrides[key] ?: remoteValue, remoteValue = remoteValue)
+                FeatureFlag(key = key, remoteValue = remoteValue, override = overrides[key])
             }
         }
     }

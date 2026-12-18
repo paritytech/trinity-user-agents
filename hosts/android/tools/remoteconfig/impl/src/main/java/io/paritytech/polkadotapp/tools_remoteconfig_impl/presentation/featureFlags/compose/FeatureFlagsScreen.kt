@@ -111,7 +111,7 @@ private fun PolkadotMenuListScope.FlagItem(
     flag: FeatureFlag,
     onToggled: (Boolean) -> Unit,
 ) {
-    val remoteValueNote: (@Composable () -> Unit)? = if (flag.value != flag.remoteValue) {
+    val remoteValueNote: (@Composable () -> Unit)? = if (flag.override != null) {
         { NovaText(text = stringResource(RCommon.string.feature_flags_remote_value, flag.remoteValue.toString())) }
     } else {
         null
@@ -147,8 +147,8 @@ private fun FeatureFlagsScreenPreview() {
                 firebaseInstallationId = "eXa7kq2Vt0u5mPz1RbN3fQ",
                 environment = "nightly",
                 flags = persistentListOf(
-                    FeatureFlag(key = "collectibles_enabled", value = true, remoteValue = true),
-                    FeatureFlag(key = "materials_enabled", value = true, remoteValue = false),
+                    FeatureFlag(key = "collectibles_enabled", remoteValue = true, override = null),
+                    FeatureFlag(key = "materials_enabled", remoteValue = false, override = true),
                 ),
             ),
             onBackClick = {},
