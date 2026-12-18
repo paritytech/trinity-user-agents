@@ -27,6 +27,8 @@ protocol CallEngineProtocol: AnyObject {
 
     var isVideoEnabled: Bool { get async }
     func setVideoEnabled(_ isEnabled: Bool) async
+
+    func setRemoteAudioGain(_ gain: Double) async
 }
 
 private extension RTCVideoCapturer {
@@ -57,6 +59,7 @@ private actor CallEngineActor {
 
     var isMuted: Bool = false
     var isVideoEnabled: Bool
+    var remoteAudioGain: Double = 1
     var hasEnded: Bool = false
 
     init(isVideoEnabled: Bool) {
@@ -105,6 +108,7 @@ private actor CallEngineActor {
     func setRemoteTracks(_ tracks: CallTracks?) -> CallEngine.RemoteVideoTrackChange {
         let oldVideoTrack = remoteTracks?.videoTrack
         remoteTracks = tracks
+        tracks?.audioTrack?.source.volume = remoteAudioGain
 
         return CallEngine.RemoteVideoTrackChange(
             oldVideoTrack: oldVideoTrack,
@@ -187,6 +191,11 @@ private actor CallEngineActor {
 
     func getMuteState() -> Bool {
         isMuted
+    }
+
+    func setRemoteAudioGain(_ gain: Double) {
+        remoteAudioGain = gain
+        remoteTracks?.audioTrack?.source.volume = gain
     }
 
     func setVideoEnabled(_ isEnabled: Bool) {
@@ -864,5 +873,10 @@ extension CallEngine: CallEngineProtocol {
 
     func observeVideoCaptureFailure() -> AnyAsyncSequence<Void> {
         videoCaptureFailureSubject.eraseToAnyAsyncSequence()
+    }
+
+    func setRemoteAudioGain(_ gain: Double) async {
+        await stateModel.setRemoteAudioGain(gain)
+        logger.debug("Remote audio gain: \(gain)")
     }
 }
