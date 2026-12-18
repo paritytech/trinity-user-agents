@@ -7588,8 +7588,8 @@ fn a_storage_subscription_whose_move_fails_ends_with_the_failure() {
 	let mut subscription = subscribe_storage_key(&host, "k");
 
 	assert_eq!(
-		next_ready(&mut subscription),
-		Some(Err(CallError::HostFailure { reason: "store unavailable".to_string() }))
+		(next_ready(&mut subscription), next_ready(&mut subscription)),
+		(Some(Err(CallError::HostFailure { reason: "store unavailable".to_string() })), None)
 	);
 }
 
