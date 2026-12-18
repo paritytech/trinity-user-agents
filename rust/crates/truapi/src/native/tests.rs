@@ -3053,22 +3053,21 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_native_tokens_and_
 
 	let written: serde_json::Value = serde_json::from_str(&written).expect("the core writes JSON");
 	assert_eq!(
-		written[1]["assets"][0],
-		serde_json::json!({ "assetId": 0, "symbol": "DOT", "precision": 10 })
-	);
-	assert_eq!(
-		written[0]["assets"],
-		serde_json::json!([{
-			"assetId": asset.paid.asset_id,
-			"symbol": "pUSD",
-			"precision": 6,
-			"type": "statemine",
-			"typeExtras": {
-				"assetId": location.to_string(),
-				"palletName": "Assets",
-				"isSufficient": false,
-			},
-		}])
+		(written[1]["assets"][0].clone(), written[0]["assets"].clone()),
+		(
+			serde_json::json!({ "assetId": 0, "symbol": "DOT", "precision": 10 }),
+			serde_json::json!([{
+				"assetId": asset.paid.asset_id,
+				"symbol": "pUSD",
+				"precision": 6,
+				"type": "statemine",
+				"typeExtras": {
+					"assetId": location.to_string(),
+					"palletName": "Assets",
+					"isSufficient": false,
+				},
+			}])
+		)
 	);
 }
 
