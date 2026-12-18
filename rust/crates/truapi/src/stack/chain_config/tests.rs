@@ -270,8 +270,12 @@ fn the_payment_asset_takes_the_facts_kept_for_the_running_chains() {
 		written[0]["assets"].clone()
 	};
 	let before_any_read = people_assets(&services, directory.path());
-	let facts = PaymentAssetFacts::try_new(50, "pUSD".to_owned(), 6, true, true)
-		.expect("pUSD is within a token's limits");
+	let facts = PaymentAssetFacts {
+		pallet_index: 50,
+		token: Token::try_new("pUSD".to_owned(), 6).expect("pUSD is within a token's limits"),
+		sufficient_where_issued: true,
+		sufficient_where_paid: true,
+	};
 	let chains = PaymentAssetChains::of(&services).expect("the services name a payment asset");
 	futures::executor::block_on(async {
 		let db = Db::open(core_db_config(directory.path())).await?;
