@@ -27,11 +27,11 @@ pub struct Routes {
 
 /// The chains and services the CLI reads from `descriptor`.
 ///
-/// Fails when People, Asset Hub or Bulletin is missing, when the namespace is
-/// not a lowercase label or is the `polkadot` one, and when the stack has no
-/// `dub` service or no `dotns.popController`. The namespace is printed in the
-/// terminal UI and logs, and the descriptor's `id` is not checked anywhere
-/// else.
+/// Each call picks every chain's RPC URL again. Fails when People, Asset Hub
+/// or Bulletin is missing, when the namespace is not a lowercase label or is
+/// the `polkadot` one, and when the stack has no `dub` service or no
+/// `dotns.popController`. The namespace is printed in the terminal UI and
+/// logs, and the descriptor's `id` is not checked anywhere else.
 ///
 /// # Panics
 ///
@@ -115,6 +115,10 @@ impl Stack {
 	/// local file. The core runs it without its relay, which the CLI does not
 	/// serve. Fails as [`routes`] does, and on the light client as
 	/// [`StackLightClient::new`] does.
+	///
+	/// # Panics
+	///
+	/// As [`routes`] does.
 	pub fn new(
 		core: truapi::platform::Stack,
 		refresh: Option<DescriptorRefresh>,

@@ -1179,12 +1179,12 @@ A command reaches its chains in one of two ways:
   command fetches again. A newer copy the fetch stores is run at once. The
   descriptor is also refreshed in the background while a command runs, and a
   running host logs when a newer copy needs a restart, no longer lists the RPC URL
-  a chain runs on, or moves the `dub` service or `dotns.popController`, which it
-  reads only when it starts. A
-  published descriptor that changes the stack's `tld` is not kept, since every
-  account derives under the TLD, and neither is one the CLI cannot run on, for
-  instance one without a `dub` service, `dotns.popController` or one of the chains
-  it serves, or on the light client one without a light spec for a chain it runs.
+  the run picked for a chain, or moves the `dub` service or `dotns.popController`,
+  which it reads only when it starts. A published descriptor that changes the
+  stack's `tld` is not kept, since every account derives under the TLD, and
+  neither is one the CLI cannot run on, for instance one without a `dub` service,
+  `dotns.popController` or one of the chains it serves, or on the light client one
+  without a light spec for a chain it runs.
   pcf-devnet runs on `dot`, so it is the one built-in network allowed Polkadot's
   reserved values, and the core pins it to the shipped copy: a published copy that
   changes the chain roles, a chain's genesis hash, `assets`, `contracts`, `dotns`
@@ -1237,10 +1237,10 @@ a signed stack must verify against the key. A URL alone is read unsigned, and so
 a local descriptor file, signed or not, which suits a local network: its `rpc` and
 `dub` URLs may be `ws://` and `http://` on loopback and private addresses. The stack's
 People, Asset Hub and Bulletin chains (`genesisHash` and one `rpc` entry of each
-role, picked at random once per run), its `dub` service as the identity backend
-(the `dub` URL with `/api/v1` appended), its `tld` and its `dotns.popController` replace the network's. A
-stack that lacks one of those roles, gives two of them one genesis hash, has a
-`tld` that is not a lowercase DNS label, has no `dub` service or no
+role, picked at random once per run), its `dub` service as the identity backend (the
+`dub` URL with `/api/v1` appended), its `tld` and its `dotns.popController` replace
+the network's. A stack that lacks one of those roles, gives two of them one genesis
+hash, has a `tld` that is not a lowercase DNS label, has no `dub` service or no
 `dotns.popController`, cannot be fetched while none is kept, or is past `expiresAt`
 is an error for every command. The CLI's own username reads go through that `popController` without
 looking it up on chain; the signing host's core still discovers its controller on

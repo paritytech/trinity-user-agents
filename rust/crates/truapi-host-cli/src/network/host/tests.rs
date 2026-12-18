@@ -100,11 +100,12 @@ async fn the_host_reads_no_more_than_the_request_allows() {
 
 /// The CLI reads RPC URLs and services once, when the command starts, and the
 /// core asks for no restart when only they move. A run that kept going on an
-/// endpoint the newer copy dropped would give no hint that the copy has the
-/// fix, so that is reported. A republish that only adds an endpoint, or moves
-/// nothing, keeps the run's endpoints listed and is not.
+/// endpoint the newer copy dropped, or on a service it moved, would give no
+/// hint that the copy has the fix, so that is reported. A republish that only
+/// adds an endpoint, or moves nothing, keeps the run's endpoints listed and is
+/// not.
 #[test]
-fn a_newer_copy_that_moves_an_endpoint_is_reported() {
+fn a_newer_copy_that_moves_a_route_is_reported() {
 	let started = edit_descriptor(|_| {});
 	let started_on = routes(&serde_json::from_slice(&started).expect("a descriptor"))
 		.expect("the bundled copy runs");
@@ -115,6 +116,14 @@ fn a_newer_copy_that_moves_an_endpoint_is_reported() {
 		let chains = descriptor["chains"].as_array_mut().expect("chains is an array");
 		let people = chains.iter_mut().find(|chain| chain["role"] == "People").expect("People");
 		people["rpc"] = serde_json::json!(["wss://moved.example"]);
+	});
+	let dub_moved = edit_descriptor(|descriptor| {
+		let services = descriptor["services"].as_array_mut().expect("services is an array");
+		let dub = services.iter_mut().find(|service| service["kind"] == "dub").expect("dub");
+		dub["urls"] = serde_json::json!(["https://moved-dub.example/"]);
+	});
+	let pop_controller_moved = edit_descriptor(|descriptor| {
+		descriptor["dotns"]["popController"] = format!("0x{}", "11".repeat(20)).into();
 	});
 	let added = edit_descriptor(|descriptor| {
 		let chains = descriptor["chains"].as_array_mut().expect("chains is an array");
@@ -138,8 +147,15 @@ fn a_newer_copy_that_moves_an_endpoint_is_reported() {
 	};
 
 	assert_eq!(
-		(moves(moved), moves(added), moves(appended), moves(republished)),
-		(true, false, false, false)
+		(
+			moves(moved),
+			moves(dub_moved),
+			moves(pop_controller_moved),
+			moves(added),
+			moves(appended),
+			moves(republished)
+		),
+		(true, true, true, false, false, false)
 	);
 }
 

@@ -1883,8 +1883,8 @@ once; without one the command runs on the copy it holds, so a server that does
 not answer stops nothing. Each command also refreshes the descriptor in the
 background while it runs, and a host that runs logs when a newer copy changes a
 chain, the network or the `generation` and needs a restart, and when one no
-longer lists the RPC URL a chain runs on or moves the `dub` service or
-`dotns.popController`, which the host reads only when it starts. A copy that
+longer lists the RPC URL the run picked for a chain or moves the `dub` service
+or `dotns.popController`, which the host reads only when it starts. A copy that
 changes the `tld`, one that changes a field the core
 pins on a stack allowed reserved values, or one that the CLI cannot run on (for
 instance one without a `dub` service, `dotns.popController` or People, Asset
