@@ -1,0 +1,100 @@
+import type { PeerEvent, PeerLink } from "./user-actions-room";
+
+const RECONNECT_DELAY_MS = 3_000;
+
+/**
+ * A `PeerLink` through the relay `playground/scripts/peer-relay.ts` runs on
+ * the developer's machine, for a conversation between two test devices that
+ * reaches no public service. Each event is one JSON text frame; the relay
+ * hands it to the other device on the same channel of its URL.
+ */
+export function relayPeerLink(url: string): PeerLink {
+  const handlers: ((event: PeerEvent) => void)[] = [];
+  let socket: Promise<WebSocket> | undefined;
+
+  const connect = (): Promise<WebSocket> => {
+    socket ??= new Promise<WebSocket>((resolve, reject) => {
+      const ws = new WebSocket(url);
+      ws.onopen = () => resolve(ws);
+      ws.onerror = () =>
+        reject(new Error(`the relay at ${url} is not reachable`));
+      ws.onclose = () => {
+        socket = undefined;
+        setTimeout(() => void connect().catch(() => {}), RECONNECT_DELAY_MS);
+      };
+      ws.onmessage = (frame) => {
+        const event =
+          typeof frame.data === "string"
+            ? parsePeerEvent(frame.data)
+            : undefined;
+        if (event) for (const handler of handlers) handler(event);
+      };
+    });
+    return socket;
+  };
+
+  return {
+    async send(event) {
+      const ws = await connect();
+      if (ws.readyState !== WebSocket.OPEN) {
+        throw new Error(`the relay at ${url} closed`);
+      }
+      ws.send(JSON.stringify(event));
+    },
+    onEvent(handler) {
+      handlers.push(handler);
+      void connect().catch((error: unknown) =>
+        console.error("conversation room: relay not reachable", error),
+      );
+    },
+  };
+}
+
+/** The event in one relay frame, or nothing for a frame of another shape. */
+export function parsePeerEvent(frame: string): PeerEvent | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(frame);
+  } catch {
+    return undefined;
+  }
+  if (typeof value !== "object" || value === null) return undefined;
+  const event = value as Record<string, unknown>;
+  if (typeof event.messageId !== "string") return undefined;
+  const { messageId } = event;
+  switch (event.kind) {
+    case "message":
+      if (typeof event.text !== "string" || typeof event.at !== "number") {
+        return undefined;
+      }
+      return {
+        kind: "message",
+        messageId,
+        text: event.text,
+        ...(typeof event.replyTo === "string"
+          ? { replyTo: event.replyTo }
+          : {}),
+        at: event.at,
+      };
+    case "edit":
+      return typeof event.text === "string" && typeof event.at === "number"
+        ? { kind: "edit", messageId, text: event.text, at: event.at }
+        : undefined;
+    case "reaction":
+      return typeof event.emoji === "string" &&
+        typeof event.placed === "boolean"
+        ? {
+            kind: "reaction",
+            messageId,
+            emoji: event.emoji,
+            placed: event.placed,
+          }
+        : undefined;
+    case "status":
+      return event.status === "Delivered" || event.status === "Read"
+        ? { kind: "status", messageId, status: event.status }
+        : undefined;
+    default:
+      return undefined;
+  }
+}

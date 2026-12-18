@@ -1,5 +1,5 @@
 import { expect, mock, test } from "bun:test";
-import { okAsync } from "neverthrow";
+import { errAsync, okAsync } from "neverthrow";
 import type {
   ChatMessageContent,
   HostChatActionSubscribeItem,
@@ -111,6 +111,11 @@ test("worker diagnosis completes after !diagnose alone, without a renderer actio
       setRoomPreview: () => okAsync<undefined, never>(undefined),
       updateFeed: () => okAsync<undefined, never>(undefined),
       deleteRoom: () => okAsync<undefined, never>(undefined),
+      registerUserActions: () =>
+        errAsync({
+          tag: "Domain" as const,
+          value: { tag: "V3" as const, value: "UnknownRoom" as const },
+        }),
       postMessage(request: HostChatPostMessageRequest) {
         postMessageCalls.push(request);
         const payload: ChatMessageContent = request.payload;
