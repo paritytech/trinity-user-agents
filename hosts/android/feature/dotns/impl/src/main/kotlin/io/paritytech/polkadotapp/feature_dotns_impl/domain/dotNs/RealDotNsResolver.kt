@@ -49,8 +49,8 @@ internal class RealDotNsResolver @Inject constructor(
 
     private val progressRegistry = DotNsLoadProgressRegistry()
 
-    // Content is unpacked straight into the directory readers are served from, so no reader may
-    // look while a download for the same hash is writing it. Taken after the cache lock, never before.
+    // One download of a hash at a time, so the second finds the first's content instead of fetching it
+    // again and failing to move it into place. Taken after the cache lock, never before.
     private val downloadLocks = ConcurrentHashMap<ContentHash, Mutex>()
 
     private val localDomainsCache: MapCache<DomainName, Result<Uri>> = MapCache(this) { domainName ->
@@ -61,9 +61,6 @@ internal class RealDotNsResolver @Inject constructor(
             .requireNotNull { IllegalStateException("Domain $domainName is not registered or has no content") }
             .flatMap { contentHash -> resolveContentHash(domainName, contentHash, progressRegistry) }
             .logFailure("failed to resolve $domainName")
-            // A domain with nothing registered behind it never reaches the download that reports its
-            // own failures, and a host screen reading progress would wait on it for good.
-            .onFailure { progressRegistry.markFailed(domainName, it) }
     }
 
     // TODO v1: Currently always fetches the latest content hash from chain for session. In the target solution,
@@ -71,9 +68,15 @@ internal class RealDotNsResolver @Inject constructor(
     //  it should be pinned and never auto-updated. A separate UX flow will prompt the user to
     //  acknowledge and update to a newer version when available.
     override suspend fun resolveToLocalUri(dotNsName: String): Result<Uri> = withContext(dispatchers.computation) {
+        // This attempt can wait on another domain's download; until it reports, an old failure is not its own.
+        progressRegistry.clearFailure(dotNsName)
         localDomainsCache.getOrCompute(dotNsName)
-            // Usually a read that did not land; remembered, it would outlast the outage until restart.
-            .onFailure { localDomainsCache.remove(dotNsName) }
+            .onFailure {
+                // Usually a read that did not land; remembered, it would outlast the outage until restart.
+                localDomainsCache.remove(dotNsName)
+                // Every caller reports it: one may have cleared the failure while another call computed it.
+                progressRegistry.markFailed(dotNsName, it)
+            }
     }
 
     override suspend fun prefetch(dotNsName: String): Result<Unit> = withContext(dispatchers.computation) {
