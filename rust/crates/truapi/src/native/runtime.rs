@@ -1,4 +1,8 @@
+mod native_worker_engine;
+mod quickjs;
 mod worker_execution;
+
+pub use native_worker_engine::{WorkerEnvironment, WorkerHost, WorkerSource, native_worker_engine};
 
 use std::sync::{
 	Arc, Mutex, OnceLock, Weak,
@@ -300,6 +304,7 @@ impl NativeTrUApiHostRuntime {
 			closed: AtomicBool::new(false),
 			ws_bridge: self.ws_bridge.clone(),
 			bridge_token: Mutex::new(None),
+			worker_resources: Mutex::new(None),
 		});
 		Arc::new(NativeProductExecution {
 			worker: worker_execution,
@@ -1205,6 +1210,7 @@ struct NativeExecutionTransport {
 	closed: AtomicBool,
 	ws_bridge: Arc<SharedWsBridge>,
 	bridge_token: Mutex<Option<String>>,
+	worker_resources: Mutex<Option<Arc<native_worker_engine::Resources>>>,
 }
 
 impl NativeExecutionTransport {
@@ -1230,6 +1236,9 @@ impl crate::WorkerTransport for NativeExecutionTransport {
 			return;
 		}
 		self.stop_bridge();
+		let resources =
+			self.worker_resources.lock().expect("worker resources mutex poisoned").take();
+		drop(resources);
 		self.adapters.permission_grants.clear();
 		if self.worker.is_none() {
 			self.adapters.actions.close();
