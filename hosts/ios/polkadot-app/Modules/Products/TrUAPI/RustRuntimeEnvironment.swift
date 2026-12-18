@@ -8,6 +8,12 @@ import SubstrateSdk
 import BulletinChain
 import DesignSystem
 
+protocol ProductExecution: TrUAPIProductExecutionProtocol {
+    func startQuickJsWorker(entryUrl: String, source: Data) throws
+}
+
+extension TrUAPIProductExecution: ProductExecution {}
+
 /// Opens app and widget executions on the shared host runtime.
 struct RustRuntimeEnvironment {
     let runtime: TrUAPIHostRuntime
@@ -16,7 +22,7 @@ struct RustRuntimeEnvironment {
     /// The rust pieces a runtime needs: the opened execution and its chain
     /// connection pool for lifecycle control.
     struct ExecutionModel {
-        let execution: TrUAPIProductExecutionProtocol
+        let execution: any ProductExecution
         let chainConnections: TrUAPIChainConnecting
         let osPermissionAsker: OSPermissionAsking
 

@@ -1,9 +1,11 @@
 import Foundation
 import TrUAPIHost
+@testable import polkadot_app
 
 /// Test double for one product execution. Records ws-bridge lifecycle and
 /// chain notify-backs; unused notify surfaces are inert.
-final class MockProductExecution: WorkerExecution, TrUAPIProductExecutionProtocol, @unchecked Sendable {
+final class MockProductExecution: WorkerExecution, ProductExecution, @unchecked Sendable {
+    private(set) var quickJsModule: (url: String, source: Data)?
     private(set) var startWsBridgeCallCount = 0
     private(set) var stopWsBridgeCallCount = 0
     private(set) var closeCallCount = 0
@@ -64,6 +66,10 @@ final class MockProductExecution: WorkerExecution, TrUAPIProductExecutionProtoco
     /// Returns once a theme notification has happened that no earlier call to this method consumed.
     func awaitThemeChange() async {
         _ = await themeSignals.next()
+    }
+
+    func startQuickJsWorker(entryUrl: String, source: Data) throws {
+        quickJsModule = (entryUrl, source)
     }
 
     func startWsBridge(bindPort _: UInt16) throws -> WsBridgeEndpoint {

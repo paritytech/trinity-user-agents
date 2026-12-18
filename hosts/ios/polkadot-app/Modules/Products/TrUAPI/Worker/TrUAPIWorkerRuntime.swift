@@ -6,22 +6,23 @@ import TrUAPIHost
 
 /// One product's worker, running headless behind a Worker execution.
 ///
-/// The script runs in a web view with no screen of its own: the bootstrap
-/// publishes the execution's loopback bridge before the page exists, the entry
-/// module connects to it, and everything the worker draws comes back over the
-/// execution rather than through any view. Every modality is served from this
-/// one runtime, so a worker script is given the same engine whichever surface
-/// asked for it.
+/// Every modality shares one engine. The web view connects over the loopback
+/// bridge. A QuickJS worker connects directly to its execution in Rust.
 ///
 /// A stop can interrupt startup at any suspension, including a navigation
 /// that never returns.
 actor TrUAPIWorkerRuntime {
+    enum Engine: Sendable {
+        case webView(@Sendable () -> JSEngineProtocol)
+        case quickJs(@Sendable () async throws -> Data)
+    }
+
     private let productUrl: URL
     private let executionModel: RustRuntimeEnvironment.ExecutionModel
-    private let engineFactory: @Sendable () -> JSEngineProtocol
+    private let engine: Engine
     private let logger: LoggerProtocol
 
-    private var engine: JSEngineProtocol?
+    private var webView: JSEngineProtocol?
     private var engineMonitor: JSEngineMonitor?
     private var moduleBridge: JSESModuleBridge?
     private var disposed = false
@@ -29,25 +30,43 @@ actor TrUAPIWorkerRuntime {
     init(
         productUrl: URL,
         executionModel: RustRuntimeEnvironment.ExecutionModel,
-        engineFactory: @escaping @Sendable () -> JSEngineProtocol,
+        engine: Engine,
         logger: LoggerProtocol = Logger.shared
     ) {
         self.productUrl = productUrl
         self.executionModel = executionModel
-        self.engineFactory = engineFactory
+        self.engine = engine
         self.logger = logger
     }
 
-    /// `onEngineLost` runs if the engine dies once it is up. For example,
-    /// iOS might kill engine once the app goes background.
-    func start(onEngineLost: @escaping @Sendable () -> Void) async throws {
+    /// The callbacks belong to the web view. Rust reports QuickJS readiness and failures directly.
+    func start(
+        onEngineLost: @escaping @Sendable () -> Void,
+        onModuleStarted: @Sendable () -> Void = {}
+    ) async throws {
         try checkNotDisposed()
 
         logger.debug("Memory at product launch \(productUrl.logDescription): \(ProcessMemoryReader().read().logLine)")
 
+        switch engine {
+        case let .quickJs(load):
+            let source = try await load()
+            try checkNotDisposed()
+            try executionModel.execution.startQuickJsWorker(entryUrl: productUrl.absoluteString, source: source)
+        case let .webView(factory):
+            try await startWebView(factory: factory, onEngineLost: onEngineLost)
+            onModuleStarted()
+        }
+    }
+
+    private func startWebView(
+        factory: @Sendable () -> JSEngineProtocol,
+        onEngineLost: @escaping @Sendable () -> Void
+    ) async throws {
         let bootstrap = try executionModel.startBridge()
         let scripts = try RustRuntimeScriptsFactory(bootstrapScript: bootstrap).makeScripts()
-        let jsEngine = try await bootEngine(scripts: scripts, onEngineLost: onEngineLost)
+        let jsEngine = factory()
+        try await bootEngine(jsEngine, scripts: scripts, onEngineLost: onEngineLost)
         try checkNotDisposed()
 
         let bridge = JSESModuleBridge(engine: jsEngine)
@@ -72,9 +91,9 @@ actor TrUAPIWorkerRuntime {
         self.moduleBridge = nil
         await moduleBridge?.dispose()
 
-        let engine = engine
-        self.engine = nil
-        await engine?.destroy()
+        let webView = webView
+        self.webView = nil
+        await webView?.destroy()
 
         executionModel.chainConnections.closeAll()
 
@@ -84,11 +103,11 @@ actor TrUAPIWorkerRuntime {
     /// The capability handler is installed before the page exists, so a script
     /// that asks for a camera on its first line is prompted rather than denied.
     private func bootEngine(
+        _ jsEngine: JSEngineProtocol,
         scripts: [JSEngineScript],
         onEngineLost: @escaping @Sendable () -> Void
-    ) async throws -> JSEngineProtocol {
-        let jsEngine = engineFactory()
-        engine = jsEngine
+    ) async throws {
+        webView = jsEngine
         await jsEngine.registerJSDeviceCapabilityHandler(
             executionModel.osPermissionAsker.makeDeviceCapabilityHandler(
                 execution: executionModel.execution
@@ -108,8 +127,6 @@ actor TrUAPIWorkerRuntime {
         )
         monitor.start()
         engineMonitor = monitor
-
-        return jsEngine
     }
 
     private func checkNotDisposed() throws {

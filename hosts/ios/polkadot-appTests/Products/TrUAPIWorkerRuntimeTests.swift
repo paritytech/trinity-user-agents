@@ -7,6 +7,30 @@ import TrUAPIHost
 /// One headless worker runtime serves every modality, so a worker script is
 /// given the same engine whichever surface asked for it.
 struct TrUAPIWorkerRuntimeTests {
+    @Test
+    func quickJsLeavesReadinessToTheCoreAndOpensNoWebViewBridge() async throws {
+        let source = Data("await Promise.resolve()".utf8)
+        let url = URL(string: "https://product.invalid/worker.js")!
+        let execution = MockProductExecution()
+        let connections = MockChainConnections()
+        let runtime = TrUAPIWorkerRuntime(
+            productUrl: url,
+            executionModel: makeExecutionModel(execution: execution, chainConnections: connections),
+            engine: .quickJs { source }
+        )
+
+        try await runtime.start(
+            onEngineLost: { Issue.record("QuickJS has no web process") },
+            onModuleStarted: { Issue.record("The entry may still be awaiting a promise") }
+        )
+
+        #expect(execution.quickJsModule?.url == url.absoluteString)
+        #expect(execution.quickJsModule?.source == source)
+        #expect(execution.startWsBridgeCallCount == 0)
+        await runtime.dispose()
+        #expect(connections.closeAllCallCount == 1)
+    }
+
     /// The handler is what turns a `getUserMedia` call into the host's own
     /// permission prompt. Without it the engine denies the request outright, so
     /// the same worker script would be prompted under chat and refused here.
@@ -143,7 +167,7 @@ private func makeRuntime(
             chainConnections: chainConnections,
             osPermissionAsker: OSPermissionAsker()
         ),
-        engineFactory: { engine },
+        engine: .webView { engine },
         logger: logger
     )
 }

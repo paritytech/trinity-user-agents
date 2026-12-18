@@ -1,6 +1,7 @@
 import Foundation
 import BulletinChain
 @preconcurrency import Products
+import Keystore_iOS
 import TrUAPIHost
 
 enum TrUAPIWorkerError: Error, CustomStringConvertible {
@@ -37,6 +38,7 @@ actor TrUAPIWorkerBuilder: TrUAPIWorkerBuilding {
     }
 
     func makeRuntime(attempt: WorkerAttempt) async throws -> TrUAPIWorkerRuntime {
+        let quickJs = SettingsManager.shared.value(for: .quickJsWorkersEnabled)
         let productId = attempt.productId()
         let source = try await workerSource(for: productId)
         let context = contexts.context(for: productId)
@@ -54,9 +56,19 @@ actor TrUAPIWorkerBuilder: TrUAPIWorkerBuilding {
                 routers: context.routers,
                 purpose: .worker(chatMessaging: context.chat, attempt: attempt)
             ),
-            engineFactory: engine.engineFactory,
+            engine: quickJs ? .quickJs { try await self.loadModule(source) } : .webView(engine.engineFactory),
             logger: services.logger
         )
+    }
+
+    private func loadModule(_ source: ProductWorkerSource) throws -> Data {
+        let path = source.entryRelativePath
+        guard !path.hasPrefix("/"), !path.split(separator: "/").contains(".."),
+              let data = productFileProvider.load(for: source.contentId, relativePath: path) else {
+            throw URLError(.fileDoesNotExist)
+        }
+
+        return data
     }
 
     /// The published worker or a script installed through debug settings.

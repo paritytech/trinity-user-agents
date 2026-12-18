@@ -1919,6 +1919,11 @@ public final class TrUAPIProductExecution: TrUAPIProductExecutionProtocol, @unch
         inner.shutdown()
     }
 
+    /// Start a bundled JavaScript worker in the core. Rust reports module readiness and failure.
+    public func startQuickJsWorker(entryUrl: String, source: Data) throws {
+        try inner.startQuickJsWorker(entryUrl: entryUrl, source: source)
+    }
+
     public func startWsBridge(bindPort: UInt16 = 0) throws -> WsBridgeEndpoint {
         try inner.startWsBridge(bindPort: bindPort)
     }

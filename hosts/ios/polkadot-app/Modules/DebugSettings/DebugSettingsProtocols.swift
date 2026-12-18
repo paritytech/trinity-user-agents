@@ -6,6 +6,7 @@ protocol DebugSettingsViewProtocol: ControllerBackedProtocol {
     func didReceive(canClearReferral: Bool)
     func didReceive(hasJWTToken: Bool)
     func didReceive(strategyDebugEnabled: Bool)
+    func didReceive(quickJsWorkersEnabled: Bool)
     func didReceive(hostPlacementEnabled: Bool)
 }
 
@@ -22,6 +23,7 @@ protocol DebugSettingsPresenterProtocol: AnyObject {
     func showThemeSelection()
     func showFeatureFlags()
     func toggleStrategyDebug()
+    func toggleQuickJsWorkers()
     func toggleHostPlacement()
     func openTrUAPIPlayground()
     #if DEBUG
@@ -40,6 +42,7 @@ protocol DebugSettingsInteractorInputProtocol: AnyObject {
     func makeLogsDraft() -> EmailDraft?
     func replaceWithRandomEntropy()
     func toggleStrategyDebug()
+    func toggleQuickJsWorkers()
     func toggleHostPlacement()
     func restartApp()
     func resetTips()
@@ -51,6 +54,7 @@ protocol DebugSettingsInteractorOutputProtocol: AnyObject {
     func didReceive(canClearReferral: Bool)
     func didReceive(hasJWTToken: Bool)
     func didReceive(strategyDebugEnabled: Bool)
+    func didReceive(quickJsWorkersEnabled: Bool)
     func didReceive(hostPlacementEnabled: Bool)
 }
 

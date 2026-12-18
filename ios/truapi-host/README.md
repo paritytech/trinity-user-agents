@@ -123,7 +123,9 @@ Run the package tests in their UIKit host on an iOS simulator (the xcframework h
 
 ## Shared product workers
 
-Pass the worker engine when constructing the runtime. For each start, the Swift engine returns a `WorkerLaunch` while its task opens the execution through the attempt, loads the module in its WKWebView and calls `attempt.moduleStarted()`. Rust discards late acknowledgements if demand ended or a replacement has started.
+Pass the worker engine when constructing the runtime. For each start, the Swift engine returns a `WorkerLaunch` while its task opens the execution through the attempt. A WKWebView engine loads its module and calls `attempt.moduleStarted()`. Rust discards late acknowledgements if demand ended or a replacement has started.
+
+For a bundled JavaScript module, call `execution.startQuickJsWorker(entryUrl:source:)` and retain the execution until the launch stops. Rust runs the module in QuickJS, provides the SDK as `globalThis.truapi` and reports readiness and failures. The iOS app uses WKWebView by default. Turning on **Run JavaScript workers in QuickJS** in Debug Settings applies to the next worker start.
 
 `claimWorker(productId:)` returns a claim for a product the stack serves, or `nil` for an unserved product and for any product after `shutdownProductWorkers()`. Call `await claim.waitForExecution()` to get that product’s ready execution and use it to send Chat actions or render. Each consumer calls `release()` on its own claim. Pending and future waits on a released claim return `nil`, even when another consumer keeps the worker running. Rust calls `stop()` on that launch after the final reference ends.
 

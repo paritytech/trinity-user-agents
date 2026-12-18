@@ -6,7 +6,7 @@ import Testing
 import TrUAPIHost
 @testable import polkadot_app
 
-struct WebViewWorkerHostTests {
+struct ProductWorkerHostTests {
     @Test
     func stoppingAnEarlierBootDisposesOnlyItsWebView() async throws {
         let slow = WebViewFixture()
@@ -26,7 +26,7 @@ struct WebViewWorkerHostTests {
             return replacement.runtime()
         }
 
-        let host = WebViewWorkerHost(builder: builder)
+        let host = ProductWorkerHost(builder: builder)
         let firstLaunch = host.start(attempt: first)
         try await withTimeout(.hangGuard) { for await _ in entered.stream {} }
         firstLaunch.stop()
@@ -49,7 +49,7 @@ struct WebViewWorkerHostTests {
         let view = WebViewFixture()
         let attempt = Attempt(noHandle: .init())
         let builder = StubWorkerBuilder { _ in view.runtime() }
-        let host = WebViewWorkerHost(builder: builder)
+        let host = ProductWorkerHost(builder: builder)
         let launch = host.start(attempt: attempt)
         #expect(try await attempt.nextEvent() == .started)
 
@@ -66,7 +66,7 @@ struct WebViewWorkerHostTests {
         view.engine.moduleLoadFails = true
         let attempt = Attempt(noHandle: .init())
         let builder = StubWorkerBuilder { _ in view.runtime() }
-        let host = WebViewWorkerHost(builder: builder)
+        let host = ProductWorkerHost(builder: builder)
         let launch = host.start(attempt: attempt)
 
         #expect(try await attempt.nextEvent() == .failed(String(describing: JSEngineError.moduleLoadFailed)))
@@ -81,7 +81,7 @@ struct WebViewWorkerHostTests {
 
         let attempt = Attempt(noHandle: .init())
         let builder = StubWorkerBuilder { _ in throw MissingWorker() }
-        let host = WebViewWorkerHost(builder: builder)
+        let host = ProductWorkerHost(builder: builder)
         let launch = host.start(attempt: attempt)
         #expect(try await attempt.nextEvent() == .failed(String(describing: MissingWorker())))
         launch.stop()
@@ -103,7 +103,7 @@ struct WebViewWorkerHostTests {
         do {
             let attempt = Attempt(noHandle: .init())
             events = attempt.events.stream
-            let host = WebViewWorkerHost(builder: builder)
+            let host = ProductWorkerHost(builder: builder)
             let launch = host.start(attempt: attempt)
             try await withTimeout(.hangGuard) { for await _ in building.stream {} }
             launch.stop()
@@ -162,7 +162,7 @@ private struct WebViewFixture: Sendable {
                 chainConnections: chainConnections,
                 osPermissionAsker: OSPermissionAsker()
             ),
-            engineFactory: { engine }
+            engine: .webView { engine }
         )
     }
 }

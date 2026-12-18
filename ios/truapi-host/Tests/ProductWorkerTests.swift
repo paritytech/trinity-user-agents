@@ -53,6 +53,30 @@ struct ProductWorkerTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
+    func quickJsRendersThroughTheExecutionWithoutAWebSocket() async throws {
+        let host = RecordingWebViews()
+        let runtime = try makeRuntime(host)
+        defer { runtime.shutdownProductWorkers() }
+        let product = try ProductId("worker.testnet")
+        let claim = try #require(runtime.claimWorker(productId: product))
+        let attempt = try #require(await host.starts.stream.first { _ in true })
+        let owner = try attempt.openExecution(bridge: StubHostBridge())
+        defer { withExtendedLifetime(owner) { claim.release() } }
+        let source = """
+        await Promise.resolve();
+        truapi.renderer.onRender((request, send) => {
+            send({ tag: "String", value: { text: "ready" } });
+        });
+        """
+        try owner.startQuickJsWorker(entryUrl: "worker.js", source: Data(source.utf8))
+
+        let execution = try #require(await claim.waitForExecution())
+        let request = ProductRendererRenderRequest(context: .pocketCard(cardId: "live"), payload: Data())
+        var nodes = try execution.render(request).makeAsyncIterator()
+        #expect(try await nodes.next() == .string(text: "ready"))
+    }
+
+    @Test(.timeLimit(.minutes(1)))
     func aPendingWaitEndsWhenTheSessionEnds() async throws {
         let runtime = try makeRuntime(NoWorkers())
         let product = try ProductId("worker.testnet")

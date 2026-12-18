@@ -23,6 +23,7 @@ enum SettingsKey: String {
     case localNetworkPermissionRequested
     case backendSessionId = "backendSessionId.v3"
     case showTransferStrategyDebug
+    case quickJsWorkersEnabled
     case hostPlacementEnabled
     case coinageRecyclingStrategy
     case tabBarLabelsEnabled

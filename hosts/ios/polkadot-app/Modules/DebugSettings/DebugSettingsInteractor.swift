@@ -33,6 +33,7 @@ extension DebugSettingsInteractor: DebugSettingsInteractorInputProtocol {
             provideClearReferral()
             provideJWTTokenState()
             provideStrategyDebugState()
+            provideQuickJsWorkersState()
             provideHostPlacementState()
         }
     }
@@ -80,6 +81,12 @@ extension DebugSettingsInteractor: DebugSettingsInteractorInputProtocol {
         let current = SettingsManager.shared.bool(for: SettingsKey.showTransferStrategyDebug.rawValue) ?? true
         SettingsManager.shared.set(value: !current, for: SettingsKey.showTransferStrategyDebug.rawValue)
         provideStrategyDebugState()
+    }
+
+    func toggleQuickJsWorkers() {
+        let current = SettingsManager.shared.value(for: .quickJsWorkersEnabled)
+        SettingsManager.shared.set(value: !current, for: .quickJsWorkersEnabled)
+        provideQuickJsWorkersState()
     }
 
     func toggleHostPlacement() {
@@ -131,6 +138,13 @@ private extension DebugSettingsInteractor {
         let enabled = SettingsManager.shared.bool(for: SettingsKey.showTransferStrategyDebug.rawValue) ?? true
         Task { @MainActor [weak presenter] in
             presenter?.didReceive(strategyDebugEnabled: enabled)
+        }
+    }
+
+    func provideQuickJsWorkersState() {
+        let enabled = SettingsManager.shared.value(for: .quickJsWorkersEnabled)
+        Task { @MainActor [weak presenter] in
+            presenter?.didReceive(quickJsWorkersEnabled: enabled)
         }
     }
 

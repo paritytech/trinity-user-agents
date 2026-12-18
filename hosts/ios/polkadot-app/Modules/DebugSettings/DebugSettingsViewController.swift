@@ -103,6 +103,12 @@ final class DebugSettingsViewController: UIViewController, ViewHolder {
             for: .valueChanged
         )
 
+        rootView.quickJsWorkersSwitch.addTarget(
+            self,
+            action: #selector(actionToggleQuickJsWorkers),
+            for: .valueChanged
+        )
+
         rootView.hostPlacedSwitch.addTarget(
             self,
             action: #selector(actionToggleHostPlacement),
@@ -185,6 +191,10 @@ final class DebugSettingsViewController: UIViewController, ViewHolder {
         presenter.toggleStrategyDebug()
     }
 
+    @objc func actionToggleQuickJsWorkers() {
+        presenter.toggleQuickJsWorkers()
+    }
+
     @objc func actionToggleHostPlacement() {
         presenter.toggleHostPlacement()
     }
@@ -226,6 +236,10 @@ extension DebugSettingsViewController: DebugSettingsViewProtocol {
 
     func didReceive(strategyDebugEnabled: Bool) {
         rootView.strategyDebugSwitch.isOn = strategyDebugEnabled
+    }
+
+    func didReceive(quickJsWorkersEnabled: Bool) {
+        rootView.quickJsWorkersSwitch.isOn = quickJsWorkersEnabled
     }
 
     func didReceive(hostPlacementEnabled: Bool) {

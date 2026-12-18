@@ -247,7 +247,7 @@ extension ServiceCoordinator {
             settingsManager: SettingsManager.shared,
             coreStorage: TrUAPILocalStorage.createCoreLocalStorage(),
             confirmationRouterFacade: confirmationRouter,
-            workerEngine: WebViewWorkerHost(builder: workerBuilder),
+            workerEngine: ProductWorkerHost(builder: workerBuilder),
             fundingHandler: fundingService,
             remoteConfig: FirebaseFacade.shared,
             logger: logger

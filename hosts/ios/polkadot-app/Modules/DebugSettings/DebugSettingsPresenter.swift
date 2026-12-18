@@ -94,6 +94,10 @@ extension DebugSettingsPresenter: DebugSettingsPresenterProtocol {
         interactor.toggleStrategyDebug()
     }
 
+    func toggleQuickJsWorkers() {
+        interactor.toggleQuickJsWorkers()
+    }
+
     /// Asks for a restart: the bot list is rebuilt when the product stream emits, which a settings
     /// write does not make it do.
     func toggleHostPlacement() {
@@ -158,6 +162,10 @@ extension DebugSettingsPresenter: DebugSettingsInteractorOutputProtocol {
 
     func didReceive(strategyDebugEnabled: Bool) {
         view?.didReceive(strategyDebugEnabled: strategyDebugEnabled)
+    }
+
+    func didReceive(quickJsWorkersEnabled: Bool) {
+        view?.didReceive(quickJsWorkersEnabled: quickJsWorkersEnabled)
     }
 
     func didReceive(hostPlacementEnabled: Bool) {

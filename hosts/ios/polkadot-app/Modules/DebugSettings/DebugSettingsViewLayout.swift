@@ -99,6 +99,20 @@ final class DebugSettingsViewLayout: UIView {
         }
     #endif
 
+    let quickJsWorkersSwitch = UISwitch()
+
+    private let quickJsWorkersLabel: Label = .create { (view: Label) in
+        view.typography = .bodyMedium
+        view.textColor = .fgPrimary
+        view.text = "Run JavaScript workers in QuickJS"
+    }
+
+    private let quickJsWorkersRow: UIStackView = .create { stack in
+        stack.axis = .horizontal
+        stack.alignment = .center
+        stack.distribution = .equalSpacing
+    }
+
     let hostPlacedSwitch = UISwitch()
 
     private let hostPlacedLabel: Label = .create { (view: Label) in
@@ -164,6 +178,7 @@ final class DebugSettingsViewLayout: UIView {
         }
 
         strategyDebugRow.addArrangedSubviews([strategyDebugLabel, strategyDebugSwitch])
+        quickJsWorkersRow.addArrangedSubviews([quickJsWorkersLabel, quickJsWorkersSwitch])
         hostPlacedRow.addArrangedSubviews([hostPlacedLabel, hostPlacedSwitch])
 
         var rows: [UIView] = [
@@ -191,7 +206,7 @@ final class DebugSettingsViewLayout: UIView {
             ])
         #endif
 
-        rows.append(contentsOf: [strategyDebugRow, hostPlacedRow])
+        rows.append(contentsOf: [strategyDebugRow, quickJsWorkersRow, hostPlacedRow])
 
         stackView.addArrangedSubviews(rows)
 

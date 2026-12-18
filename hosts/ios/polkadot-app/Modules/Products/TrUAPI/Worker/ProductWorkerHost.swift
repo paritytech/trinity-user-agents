@@ -5,7 +5,7 @@ protocol TrUAPIWorkerBuilding: Sendable {
     func makeRuntime(attempt: WorkerAttempt) async throws -> TrUAPIWorkerRuntime
 }
 
-final class WebViewWorkerHost: WorkerEngine, Sendable {
+final class ProductWorkerHost: WorkerEngine, Sendable {
     private let builder: any TrUAPIWorkerBuilding
 
     init(builder: any TrUAPIWorkerBuilding) {
@@ -25,10 +25,12 @@ final class WebViewWorkerHost: WorkerEngine, Sendable {
             self.building = building
             startup = Task {
                 do {
-                    let view = try await building.value
+                    let runtime = try await building.value
                     try Task.checkCancellation()
-                    try await view.start { _ = attempt.failed(reason: "WebView process terminated") }
-                    _ = attempt.moduleStarted()
+                    try await runtime.start(
+                        onEngineLost: { _ = attempt.failed(reason: "WebView process terminated") },
+                        onModuleStarted: { _ = attempt.moduleStarted() }
+                    )
                 } catch {
                     guard !Task.isCancelled else { return }
                     _ = attempt.failed(reason: String(describing: error))
