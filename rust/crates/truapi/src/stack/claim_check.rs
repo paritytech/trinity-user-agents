@@ -65,9 +65,9 @@ pub enum DubCheckError {
 pub async fn check_dub_for_claim(
 	services: &StackServices,
 	stack: Option<&StackRefresh>,
-	fetcher: &dyn StackFetcher,
-	people: &dyn PeopleStorage,
-	timer: &dyn Timer,
+	fetcher: &impl StackFetcher,
+	people: &impl PeopleStorage,
+	timer: &impl Timer,
 ) -> Result<[u8; 32], DubCheckError> {
 	let ends = timer.now() + CLAIM_CHECK_TIMEOUT;
 	let asks_end = ends - FETCH_SHARE;
@@ -89,13 +89,14 @@ pub async fn check_dub_for_claim(
 	};
 
 	let read = time::within_on(timer, left(asks_end), people_answer(attester, people, timer)).await;
-	let (host_people, attestations_left) = match read.unwrap_or_else(|| Err(out_of_time())) {
-		Ok(read) => read,
-		Err(error) => {
-			tracing::debug!("the claim goes ahead without People's answer: {error}");
-			return Ok(attester);
-		},
-	};
+	let PeopleAnswer { genesis: host_people, attestations_left } =
+		match read.unwrap_or_else(|| Err(out_of_time())) {
+			Ok(answer) => answer,
+			Err(error) => {
+				tracing::debug!("the claim goes ahead without People's answer: {error}");
+				return Ok(attester);
+			},
+		};
 	if attestations_left > 0 {
 		return Ok(attester);
 	}
@@ -122,26 +123,34 @@ pub async fn check_dub_for_claim(
 /// Asks the DUB at `dub` for its attester. Fails with the reason it gave none.
 async fn ask_attester(
 	dub: &str,
-	fetcher: &dyn StackFetcher,
-	timer: &dyn Timer,
+	fetcher: &impl StackFetcher,
+	timer: &impl Timer,
 ) -> Result<[u8; 32], DubReadError> {
 	let url = dub_attester::attester_url(dub)
 		.ok_or_else(|| DubReadError::NotAUrl { dub: dub.to_owned() })?;
 	dub_attester::ask_attester(&url, fetcher, timer).await
 }
 
+/// What a People chain answered about the DUB's attester.
+struct PeopleAnswer {
+	/// The chain's genesis hash.
+	genesis: [u8; 32],
+	/// The attestations the attester has left there.
+	attestations_left: u32,
+}
+
 /// The genesis hash of the chain `people` reads, and the attestations
 /// `attester` has left there.
 async fn people_answer(
 	attester: [u8; 32],
-	people: &dyn PeopleStorage,
-	timer: &dyn Timer,
-) -> Result<([u8; 32], u32), DubReadError> {
+	people: &impl PeopleStorage,
+	timer: &impl Timer,
+) -> Result<PeopleAnswer, DubReadError> {
 	let (genesis, attestations_left) = futures::join!(
 		dub_attester::read_genesis(people, timer),
 		dub_attester::read_attestations(attester, people, timer),
 	);
-	Ok((genesis?, attestations_left?))
+	Ok(PeopleAnswer { genesis: genesis?, attestations_left: attestations_left? })
 }
 
 /// Fetches the descriptor of `stack` until `ends`, then returns the services
@@ -149,9 +158,9 @@ async fn people_answer(
 /// a service the host needs.
 async fn fetch_next_start(
 	stack: Option<&StackRefresh>,
-	fetcher: &dyn StackFetcher,
+	fetcher: &impl StackFetcher,
 	ends: Duration,
-	timer: &dyn Timer,
+	timer: &impl Timer,
 ) -> Option<StackServices> {
 	let stack = stack?;
 	let left = ends.saturating_sub(timer.now());
