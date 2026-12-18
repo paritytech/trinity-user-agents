@@ -2547,7 +2547,7 @@ fn a_bundled_stack_gives_each_role_the_chain_id_its_launch_services_carry() {
 	let content_resolver = format!("0x{}", hex::encode([0xb2; 20]));
 	descriptor["dotns"] = serde_json::json!({ "contentResolver": content_resolver });
 	descriptor["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
-	let app_ids = crate::stack::AppIds::new(BTreeMap::from([(
+	let app_ids = crate::stack::AppIds::try_new(BTreeMap::from([(
 		"People".to_owned(),
 		"nightly-people".to_owned(),
 	)]))
@@ -2601,7 +2601,7 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 	]);
 	bundled["dotns"] = serde_json::json!({ "contentResolver": address(0xb2) });
 	bundled["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
-	let app_ids = crate::stack::AppIds::new(BTreeMap::from([(
+	let app_ids = crate::stack::AppIds::try_new(BTreeMap::from([(
 		"People".to_owned(),
 		"nightly-people".to_owned(),
 	)]))

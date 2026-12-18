@@ -42,7 +42,7 @@ impl AppIds {
 	///
 	/// Fails with [`BuildConfigError::SharedChainId`] when two roles in
 	/// `chains` share an id.
-	pub fn new(chains: BTreeMap<String, String>) -> Result<Self, BuildConfigError> {
+	pub fn try_new(chains: BTreeMap<String, String>) -> Result<Self, BuildConfigError> {
 		let mut roles_by_id: BTreeMap<&str, &str> = BTreeMap::new();
 		for (role, id) in &chains {
 			if let Some(first_role) = roles_by_id.insert(id, role) {
@@ -153,7 +153,7 @@ impl BuildConfig {
 			return Err(BuildConfigError::InvalidName { name: file.name });
 		}
 		let pointer = Pointer::from_link(&file.link).map_err(BuildConfigError::Link)?;
-		let app_ids = AppIds::new(file.chain_ids)?;
+		let app_ids = AppIds::try_new(file.chain_ids)?;
 		let extra_genesis_hashes = file
 			.reserved_values
 			.extra_genesis_hashes
