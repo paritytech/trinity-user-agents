@@ -318,10 +318,15 @@ and waits a few seconds at most for the stored copy before it starts from the
 bundled one.
 
 The core has no HTTP client. A native host installs `NativeStackCallbacks` with
-`set_stack_callbacks` to make the fetch and receive the stack's `StackStatus`,
-and the core keeps the last descriptor it verified in its database. A browser
-host passes the `fetchStackDescriptor` and `stackChanged` raw callbacks, and the
-core keeps the descriptor in core storage under `CoreStorageKey::StackRecord`.
+`set_stack_callbacks` to send the `GET` and receive the stack's `StackStatus`,
+and the core keeps the last descriptor it verified in its database. The host
+hands back what the server answered as a `StackFetchAnswer`, and
+`StackFetchAnswer::into_response` decides what that answer serves, so every
+native host gets the same status, size and redirect rules from the core. A
+browser host passes the `fetchStackDescriptor` and `stackChanged` raw
+callbacks. Its `fetchStackDescriptor` answers with the same fields and gets
+the same rules. The core keeps that host's descriptor in core storage under
+`CoreStorageKey::StackRecord`.
 Without the callbacks the core stays on the descriptor it started from.
 
 The core fetches once the callbacks are installed, unless the last fetch was
@@ -362,15 +367,16 @@ A native host's own features, such as a wallet's chains, sign-in through the
 DUB and dotNS resolution, take their chains, services and contracts from
 `BundledStack::launch_services` before the host builds the runtime, and the host
 keeps them until it restarts. That is why a copy that changes one of them waits
-for the next start. A copy that only moves a chain's endpoints, or adds, drops
-or restarts a chain other than the relay, Asset Hub, People and Bulletin, still
-runs at once, and once it is stored a native host that passed its launch
-services is told to restart. The host passes them to each runtime it builds as
+for the next start. `StackStatus::restart_required` in
+[`src/stack/source.rs`](src/stack/source.rs) says which changes still run at
+once and when such a host is told to restart. The host passes them to each runtime it builds as
 `HostRuntimeConfig::launch_services`. [`src/native/config.rs`](src/native/config.rs)
 documents both, and [`StackServices`](src/stack/services.rs) says which copy each
 one comes from. `StackServices::chain_config` writes the stack's chains into the
 app's own chain config, as [`src/stack/chain_config.rs`](src/stack/chain_config.rs)
-describes.
+describes. `stale_chain_caches` in [`src/stack/host_chain.rs`](src/stack/host_chain.rs)
+names the chains whose cached data the host drops, and `BundledStack::chain_id`
+gives the id of a role's chain before the host reads its launch services.
 
 #### After a wipe
 
@@ -505,7 +511,8 @@ each with a `SubmissionPlan`: the `PolicyParams` its domain's policy builds it
 from. They wait as `PENDING_SUBMISSION` rows until the
 submission executor builds them: one task per domain and group asks the
 policy to `prepare` its waiting rows, starts an attempt for each `Ready` answer
-and fails each `GiveUp`, backing off after rounds that decide nothing. A `Wait`
+and fails each `GiveUp`. The failure keeps the reason the policy gave, for its
+domain to read. The task backs off after rounds that decide nothing. A `Wait`
 answer may name a tag, which the domain fires through
 `DurableTxEngine::on_wait_tag` to have the row asked about again at once. A
 presigned submission may carry a plan as well. When a verdict proves a
@@ -719,9 +726,7 @@ an id the stack serves (`Stack::trusts`). The native export
 `privileged_products` lists them on a network, each with what a host uses it
 for: the chat every host places, the card every host pins in the Pocket and
 the Collectibles slot. `personhood_product_id` names the product a host
-derives the person keys and the identity account under.
-`privileged_product_id`, `privileged_product_label`, `pinned_pocket_cards` and
-`host_placed_chats` are deprecated and read the same list. These products bypass recorded permissions and permission
+derives the person keys and the identity account under. These products bypass recorded permissions and permission
 prompts. Device permissions still need the OS grant. The runtime grants
 account access, username disclosure, signing with their own product accounts and
 AutoSigning without approval. Legacy-account signing still asks the user, except

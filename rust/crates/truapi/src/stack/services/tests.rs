@@ -1,10 +1,8 @@
-use std::collections::BTreeMap;
-
 use serde_json::json;
 
 use super::*;
 use crate::{
-	stack::{ReservedValuesPolicy, Stack, StackError},
+	stack::{AppIds, ReservedValuesPolicy, Stack, StackError},
 	test_support::{TEST_STACK_ID, TEST_STACK_PEOPLE, published_test_descriptor},
 };
 
@@ -35,7 +33,7 @@ fn held(edit: impl FnOnce(&mut serde_json::Value), bundled: &NamedServices) -> H
 	)
 	.expect("the test stack's descriptor names a stack");
 	let services = NamedServices::from(&descriptor).filled_from(bundled);
-	HeldCopy { descriptor, stack, services, chain_ids: BTreeMap::new() }
+	HeldCopy { descriptor, stack, services, app_ids: AppIds::default() }
 }
 
 /// A bundled copy that names everything a host needs.
@@ -53,11 +51,9 @@ fn bundled() -> NamedServices {
 	})
 }
 
-/// A host's own features call each service and contract by its role, so each
-/// has to come from its own entry: a DUB read from the TURN entry, or a
-/// registry read from another dotNS key, sends the app to the wrong endpoint
-/// or contract. Of a service's URLs, the host takes the one the descriptor
-/// prefers.
+/// Features call each service by its role, so one read from another's entry,
+/// such as a DUB from the TURN entry, sends the app to the wrong endpoint or
+/// contract. Of a service's URLs, the host takes the preferred one.
 #[test]
 fn each_service_comes_from_its_own_entry() {
 	let started_from = held(
@@ -95,13 +91,11 @@ fn each_service_comes_from_its_own_entry() {
 	);
 }
 
-/// A copy the core stored can lack what the bundled copy names, and the host
-/// still has to start, so it takes what is missing from the bundled copy. The
-/// TURN issuer takes the DUB's tokens and a registry names resolvers of its
-/// own deployment, so each pair comes from one copy: a DUB without its TURN
-/// issuer and a registry without its content resolver are not taken. The
-/// `AccountDataStore` contract is optional, so a copy that dropped it keeps it
-/// dropped.
+/// A stored copy can lack what the bundled copy names and the host still has to
+/// start, so the gaps come from the bundled copy. The TURN issuer takes the
+/// DUB's tokens and a registry names its own deployment's resolvers, so each
+/// pair comes from one copy. `AccountDataStore` is optional, so a copy that
+/// dropped it keeps it dropped.
 #[test]
 fn what_the_stored_copy_lacks_comes_from_the_bundled_copy_in_pairs() {
 	let stored = held(

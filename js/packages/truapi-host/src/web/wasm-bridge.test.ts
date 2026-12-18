@@ -15,8 +15,8 @@ import { createMockHost, mockRuntimeConfig } from "./create-mock-host.js";
 import type {
   BundledStack,
   StackCallbacks,
+  StackFetchAnswer,
   StackFetchRequest,
-  StackFetchResponse,
   StackStatus,
 } from "../runtime.js";
 import { bundledTestStack } from "../test-support.js";
@@ -355,8 +355,12 @@ suite("real WASM core ↔ createMockHost bridge", () => {
     const { productId: _productId, ...hostConfig } = bundledRuntimeConfig();
     const requests: StackFetchRequest[] = [];
     const statuses: StackStatus[] = [];
-    const answers: StackFetchResponse[] = [
-      { status: "document", bytes: hostConfig.stack.descriptor, etag: '"v1"' },
+    // The first answer is a redirect. The host passes it on as it came, and
+    // the core refuses it.
+    const mirror = "https://mirror.example/trinity-stack.json";
+    const answers: StackFetchAnswer[] = [
+      { status: 302, location: mirror },
+      { status: 200, body: hostConfig.stack.descriptor, etag: '"v1"' },
     ];
     let online = false;
     const stackCallbacks: StackCallbacks = {
@@ -387,6 +391,8 @@ suite("real WASM core ↔ createMockHost bridge", () => {
     online = true;
     runtime.refreshStack();
     await settled();
+    runtime.refreshStack();
+    await settled();
 
     const { link } = JSON.parse(
       new TextDecoder().decode(hostConfig.stack.config),
@@ -395,15 +401,19 @@ suite("real WASM core ↔ createMockHost bridge", () => {
       url: new URL(link).searchParams.get("url"),
       maxBytes: 1024 * 1024,
     };
-    expect(requests).toEqual([request, request]);
+    expect(requests).toEqual([request, request, request]);
     expect(statuses.map((status) => status.lastRefresh)).toEqual([
       undefined,
       { outcome: "unreachable", reason: "offline" },
+      {
+        outcome: "unreachable",
+        reason: `HTTP 302 to ${mirror}; redirects are not followed`,
+      },
       { outcome: "current" },
     ]);
-    expect(runtime.stackStatus()).toEqual(statuses[2]);
-    const descriptor = JSON.parse(statuses[2].descriptor);
-    expect([descriptor.id, statuses[2].generation]).toEqual([
+    expect(runtime.stackStatus()).toEqual(statuses[3]);
+    const descriptor = JSON.parse(statuses[3].descriptor);
+    expect([descriptor.id, statuses[3].generation]).toEqual([
       "previewnet",
       descriptor.generation,
     ]);
@@ -414,8 +424,8 @@ suite("real WASM core ↔ createMockHost bridge", () => {
     const restarted = await start();
     await settled();
     expect([requests.length, restarted.stackStatus().descriptor]).toEqual([
-      2,
-      statuses[2].descriptor,
+      3,
+      statuses[3].descriptor,
     ]);
   });
 

@@ -8,7 +8,7 @@ use crate::platform::{
 	AuthPresenter, AuthState, ChainProvider, DevicePermissionStatus, ExecutableKind, HostChain,
 	LocaleHost, PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision,
 	PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey, ProviderError,
-	StackFetchRequest, StackFetchResponse, StackRefreshOutcome, StackServices, StackStatus,
+	StackFetchAnswer, StackFetchRequest, StackRefreshOutcome, StackServices, StackStatus,
 	ThemeHost, UserConfirmation, UserConfirmationReview,
 };
 use futures::stream::{BoxStream, StreamExt};
@@ -739,7 +739,11 @@ pub fn native_bundled_stack(
 	reserved_values: serde_json::Value,
 ) -> crate::native::BundledStack {
 	let (link, descriptor) = crate::test_support::sign_test_descriptor(descriptor);
-	let config = crate::test_support::test_build_config(&link, reserved_values, &BTreeMap::new());
+	let config = crate::test_support::test_build_config(
+		&link,
+		reserved_values,
+		&crate::stack::AppIds::default(),
+	);
 	crate::native::BundledStack { config, descriptor }
 }
 
@@ -2452,8 +2456,13 @@ impl NativeStackCallbacks for PublishedStack {
 	async fn fetch_stack_descriptor(
 		&self,
 		_request: StackFetchRequest,
-	) -> Result<StackFetchResponse, HostRejection> {
-		Ok(StackFetchResponse::Document { bytes: self.document.clone(), etag: None })
+	) -> Result<StackFetchAnswer, HostRejection> {
+		Ok(StackFetchAnswer {
+			status: 200,
+			etag: None,
+			location: None,
+			body: self.document.clone(),
+		})
 	}
 
 	fn stack_changed(&self, status: StackStatus) {
@@ -2522,17 +2531,62 @@ fn a_rebuilt_runtime_runs_the_descriptor_the_last_one_fetched() {
 	);
 }
 
-/// The app's own features start before its runtime, and must use the stack
-/// the runtime will run: after a wipe that is the copy the last runtime
-/// stored, not the bundled one, or the app would call the old stack's DUB
-/// while its core runs the new chains. What that copy lacks still comes from
-/// the bundled copy, and a database that does not open leaves the bundled
-/// copy's services, so the app can start. An app keeps its services for the
-/// process and can build a second runtime in it, so a runtime that starts
-/// from a copy giving other services than the app kept asks for a restart.
-/// Every copy keeps the chain ids the build config gives, or the app and the
-/// runtime would disagree on them and the app would be told to restart on
-/// every launch.
+/// A host keeps a chain's data under the id it reads by role, before it reads
+/// its launch services, so that id is the one the launch services give the
+/// chain: the build config's for a role the config lists, and one with the
+/// stack's id in it for a role it does not.
+#[test]
+fn a_bundled_stack_gives_each_role_the_chain_id_its_launch_services_carry() {
+	let mut descriptor =
+		crate::test_support::test_descriptor("paseo", [0xa2; 32], [0xbb; 32], [0xcc; 32]);
+	descriptor["services"] = serde_json::json!([
+		{ "kind": "dub", "urls": ["https://dub.invalid/"] },
+		{ "kind": "turn", "urls": ["https://turn.invalid/"] },
+		{ "kind": "ipfs-gateway", "urls": ["https://ipfs.invalid/ipfs/"] },
+	]);
+	let content_resolver = format!("0x{}", hex::encode([0xb2; 20]));
+	descriptor["dotns"] = serde_json::json!({ "contentResolver": content_resolver });
+	descriptor["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
+	let app_ids = crate::stack::AppIds {
+		chains: BTreeMap::from([("People".to_owned(), "nightly-people".to_owned())]),
+	};
+	let (link, signed) = crate::test_support::sign_test_descriptor(&descriptor);
+	let stack = BundledStack {
+		config: crate::test_support::test_build_config(
+			&link,
+			serde_json::json!({ "allowed": false }),
+			&app_ids,
+		),
+		descriptor: signed,
+	};
+	let directory = tempfile::tempdir().expect("a temporary directory");
+	let launched = stack
+		.launch_services(directory.path().to_string_lossy().into_owned())
+		.expect("the bundled stack gives launch services")
+		.chains;
+
+	let by_role: Vec<(String, String)> = launched
+		.iter()
+		.map(|chain| {
+			let role: truapi::latest::ChainIdentifier =
+				chain.role.parse().expect("the test stack's roles are chain identifiers");
+			let chain_id = stack.chain_id(role).expect("the build config parses");
+			(chain.role.clone(), chain_id)
+		})
+		.collect();
+	let launched_ids: Vec<(String, String)> =
+		launched.into_iter().map(|chain| (chain.role, chain.chain_id)).collect();
+	assert_eq!(by_role, launched_ids);
+}
+
+/// The app's own features start before its runtime and must use the stack it
+/// will run. After a wipe the runtime starts from the stored copy, so the app
+/// must too, or it would call the old DUB while the core runs the new chains.
+/// Gaps still come from the bundled copy, and a database that does not open
+/// gives the bundled services so the app can start. A second runtime in the
+/// same process that starts from a copy with other services asks for a restart.
+/// Every copy keeps the build config's chain ids, or the app would be told to
+/// restart on every launch.
 #[test]
 fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 	let address = |byte: u8| format!("0x{}", hex::encode([byte; 20]));
@@ -2545,14 +2599,16 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 	]);
 	bundled["dotns"] = serde_json::json!({ "contentResolver": address(0xb2) });
 	bundled["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
-	let chain_ids = BTreeMap::from([("People".to_owned(), "nightly-people".to_owned())]);
+	let app_ids = crate::stack::AppIds {
+		chains: BTreeMap::from([("People".to_owned(), "nightly-people".to_owned())]),
+	};
 	let (link, signed_bundled) = crate::test_support::sign_test_descriptor(&bundled);
 	let config = HostRuntimeConfig {
 		stack: BundledStack {
 			config: crate::test_support::test_build_config(
 				&link,
 				serde_json::json!({ "allowed": false }),
-				&chain_ids,
+				&app_ids,
 			),
 			descriptor: signed_bundled,
 		},
@@ -2615,7 +2671,7 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 		let pointer = Pointer::from_link(&link).expect("test link is a stack link");
 		let descriptor: Descriptor =
 			serde_json::from_value(descriptor.clone()).expect("a test descriptor parses");
-		HostChain::of_stack(&pointer.stack_id(), &descriptor, &chain_ids)
+		HostChain::of_stack(&pointer.stack_id(), &descriptor, &app_ids.chains)
 	};
 	let bundled_services = StackServices {
 		chains: chains_of(&bundled),
@@ -2734,7 +2790,7 @@ fn runtime_config_takes_an_unsigned_stack_only_without_reserved_values() {
 				config: crate::test_support::test_build_config(
 					&crate::test_support::test_stack_link(None),
 					reserved_values,
-					&BTreeMap::new(),
+					&crate::stack::AppIds::default(),
 				),
 				descriptor: serde_json::to_vec(&descriptor).expect("a JSON value serialises"),
 			},
@@ -4819,9 +4875,9 @@ fn share_hosts_require_a_tld_the_stack_accepts() {
 }
 
 /// A host opens the stack its build bundles before the runtime starts and
-/// takes its TLD, share hosts and trusted products from it, so it never
-/// supplies a TLD of its own. A copy the build does not allow is refused the
-/// same way the runtime refuses it.
+/// takes its network suffix, share hosts and trusted products from it, so it
+/// never supplies a TLD of its own. A copy the build does not allow is refused
+/// the same way the runtime refuses it.
 #[test]
 fn a_host_reads_links_and_trust_from_the_bundled_stack() {
 	let open = |tld: &str| {
@@ -4836,12 +4892,12 @@ fn a_host_reads_links_and_trust_from_the_bundled_stack() {
 	let fork = open("fork").expect("a fork's stack opens");
 	assert_eq!(
 		(
-			fork.owned_tld(),
+			fork.network_suffix(),
 			fork.product_share_hosts(),
 			fork.has_trusted_remote_permissions(ProductId::for_test("peopl.fork")),
 			fork.has_trusted_remote_permissions(ProductId::for_test("peopl.paseo")),
 		),
-		("fork".to_owned(), vec!["dot.li".to_owned(), "fork.li".to_owned()], true, false)
+		(b"fork".to_vec(), vec!["dot.li".to_owned(), "fork.li".to_owned()], true, false)
 	);
 	std::assert_matches!(open("dot"), Err(NativeRuntimeConfigError::Invalid { .. }));
 }

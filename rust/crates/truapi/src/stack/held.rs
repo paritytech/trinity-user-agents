@@ -3,12 +3,10 @@
 //! A [`HeldCopy`] is a copy that passed [`CopyRules`]. Start, fetch and the
 //! record store all ask the same rules, so they agree on which copies count.
 
-use std::collections::BTreeMap;
-
 use trinity_stack::{Descriptor, Pointer, Refresh, StackReader, Verified, open};
 
 use super::{
-	ReservedValuesPolicy, Stack, StackError, host_chain::HostChain, pinned::Pinned,
+	AppIds, ReservedValuesPolicy, Stack, StackError, host_chain::HostChain, pinned::Pinned,
 	services::NamedServices,
 };
 
@@ -18,29 +16,26 @@ pub struct HeldCopy {
 	pub descriptor: Descriptor,
 	/// The stack the descriptor names.
 	pub stack: Stack,
-	/// The services this copy names, with what it lacks taken from the
-	/// bundled copy when the build ships one.
+	/// The services this copy names, filled from the bundled copy when the
+	/// build ships one.
 	pub services: NamedServices,
-	/// The ids the build config gives chains by role, as
-	/// [`BuildConfig::chain_ids`](super::BuildConfig::chain_ids) says. Empty
-	/// without a build config, as for a stack its build ships no copy of.
-	pub chain_ids: BTreeMap<String, String>,
+	/// The ids the build's apps keep its chains under.
+	pub app_ids: AppIds,
 }
 
 impl HeldCopy {
 	/// Whether the core can switch to `newer` while it runs: nothing it built
-	/// its services from differs, the generation included, so the chains it
-	/// uses did not restart. The [`StackServices`](super::StackServices) a
-	/// host's own features took at launch stay the same apart from their
-	/// chains: `newer` may move a chain's endpoints, or add, drop or restart a
-	/// chain other than the relay, Asset Hub, People and Bulletin.
+	/// its services from differs, generation included, so its chains did not
+	/// restart.
+	/// [`StackStatus::restart_required`](super::StackStatus::restart_required)
+	/// says what such a copy may still change.
 	pub fn runs_as(&self, newer: &Self) -> bool {
 		self.stack == newer.stack && self.services == newer.services
 	}
 
 	/// The chains of this copy as a host's own features keep them.
 	pub fn host_chains(&self) -> Vec<HostChain> {
-		HostChain::of_stack(self.stack.id(), &self.descriptor, &self.chain_ids)
+		HostChain::of_stack(self.stack.id(), &self.descriptor, &self.app_ids.chains)
 	}
 }
 
@@ -54,16 +49,16 @@ pub struct CopyRules {
 	pointer: Pointer,
 	reserved_values: ReservedValuesPolicy,
 	pinned: Pinned,
-	/// What the bundled copy names, which fills what a held copy lacks.
-	/// `None` for a stack its build ships no copy of.
+	/// What the bundled copy names, to fill what a held copy lacks. `None` when
+	/// the build ships no copy.
 	bundled_services: Option<NamedServices>,
-	chain_ids: BTreeMap<String, String>,
+	app_ids: AppIds,
 }
 
 impl CopyRules {
 	/// The rules for `pointer`'s stack, pinned to `bundled`, the copy the
 	/// build ships, under `reserved_values`, the build's policy, already
-	/// checked. Each copy held keeps its chains under `chain_ids`.
+	/// checked. Each copy held keeps its chains under `app_ids`.
 	///
 	/// Fails when `bundled` does not verify under the pointer or is not a
 	/// stack the core can run under `reserved_values`, even when a newer stored
@@ -72,13 +67,13 @@ impl CopyRules {
 		pointer: Pointer,
 		bundled: &[u8],
 		reserved_values: ReservedValuesPolicy,
-		chain_ids: BTreeMap<String, String>,
+		app_ids: AppIds,
 	) -> Result<Self, StackError> {
 		let bundled = open(bundled, &pointer).map_err(StackError::Descriptor)?;
 		Stack::from_descriptor(pointer.stack_id(), &bundled.descriptor, &reserved_values)?;
 		Ok(Self {
 			bundled_services: Some(NamedServices::from(&bundled.descriptor)),
-			chain_ids,
+			app_ids,
 			..Self::pinned_to(pointer, &bundled.descriptor, reserved_values)
 		})
 	}
@@ -99,7 +94,7 @@ impl CopyRules {
 			reserved_values,
 			pinned: Pinned::new(first),
 			bundled_services: None,
-			chain_ids: BTreeMap::new(),
+			app_ids: AppIds::default(),
 		}
 	}
 
@@ -125,7 +120,7 @@ impl CopyRules {
 			Some(bundled) => named.filled_from(bundled),
 			None => named,
 		};
-		Ok(HeldCopy { descriptor, stack, services, chain_ids: self.chain_ids.clone() })
+		Ok(HeldCopy { descriptor, stack, services, app_ids: self.app_ids.clone() })
 	}
 
 	/// The copy in `record`, a record from the stack's store.

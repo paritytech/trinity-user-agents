@@ -39,7 +39,7 @@ fn check_known(path: &Path) -> Result<Known> {
 		bail!("{name} is not a known stack with the link the config carries");
 	}
 	check(&config, &fs::read(path.with_file_name(config.descriptor_file_name()))?)?;
-	Ok(Known { stack: name.to_owned(), chain_ids: config.chain_ids().clone() })
+	Ok(Known { stack: name.to_owned(), chain_ids: config.app_ids().chains.clone() })
 }
 
 /// Each of Parity's configs has to pass the check a build runs, and name the

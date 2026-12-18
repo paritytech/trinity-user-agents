@@ -11,8 +11,8 @@ use truapi::latest::GenericError;
 use wasm_bindgen::{JsCast, JsValue};
 
 use super::{
-	await_optional_promise, call_js_function, get_optional_function, get_optional_string_at,
-	get_required_object, js_to_string,
+	await_optional_promise, call_js_function, get_optional_function, get_optional_property,
+	get_optional_string_at, get_required_object, js_to_string,
 };
 #[cfg(feature = "test-host")]
 use super::{
@@ -25,8 +25,8 @@ use crate::{
 	Spawner,
 	chain_runtime::encode_hex,
 	platform::{
-		BuildConfig, CoreStorage, CoreStorageRecords, Stack, StackFetchRequest, StackFetchResponse,
-		StackHost, StackMismatch, StackRefresh, StackRefreshOutcome, StackStatus,
+		BuildConfig, CoreStorage, CoreStorageRecords, Stack, StackFetchAnswer, StackFetchRequest,
+		StackFetcher, StackHost, StackMismatch, StackRefresh, StackRefreshOutcome, StackStatus,
 	},
 	time::{RealTimer, SystemClock},
 };
@@ -62,7 +62,7 @@ pub async fn stack_from_js(
 		config.pointer().clone(),
 		&descriptor,
 		config.reserved_values().clone(),
-		config.chain_ids().clone(),
+		config.app_ids().clone(),
 		Box::new(CoreStorageRecords::new(storage)),
 		Arc::new(RealTimer),
 		Box::new(SystemClock),
@@ -248,19 +248,21 @@ struct JsStackHost {
 }
 
 #[async_trait::async_trait]
-impl StackHost for JsStackHost {
+impl StackFetcher for JsStackHost {
 	async fn fetch_stack_descriptor(
 		&self,
 		request: StackFetchRequest,
-	) -> Result<StackFetchResponse, GenericError> {
+	) -> Result<StackFetchAnswer, GenericError> {
 		let fetch = self.fetch.clone();
 		let answer = SendWrapper::new(async move {
 			let returned = call_js_function(&fetch, &[request_to_js(&request)])?;
-			response_from_js(&await_optional_promise(returned).await?)
+			answer_from_js(&await_optional_promise(returned).await?)
 		});
 		Ok(answer.await?)
 	}
+}
 
+impl StackHost for JsStackHost {
 	fn stack_changed(&self, status: StackStatus) {
 		if let Some(changed) = &self.changed {
 			report_status(changed, &status);
@@ -295,24 +297,31 @@ fn request_to_js(request: &StackFetchRequest) -> JsValue {
 	])
 }
 
-/// `{ status: "document", bytes, etag? }` or `{ status: "notModified" }`.
-fn response_from_js(response: &JsValue) -> Result<StackFetchResponse, String> {
+/// `{ status, etag?, location?, body? }`, what the server answered as the
+/// host read it. A missing `body` is an empty one.
+fn answer_from_js(answer: &JsValue) -> Result<StackFetchAnswer, String> {
 	const PATH: &str = "fetchStackDescriptor result";
+	let property = |name: &str| get_optional_property(answer, name).map_err(js_to_string);
 	let string_at = |name: &str| {
-		get_optional_string_at(response, name, &format!("{PATH}.{name}")).map_err(js_to_string)
+		get_optional_string_at(answer, name, &format!("{PATH}.{name}")).map_err(js_to_string)
 	};
-	let status = string_at("status")?.ok_or_else(|| format!("{PATH}.status is required"))?;
-	match status.as_str() {
-		"document" => {
-			let bytes = Reflect::get(response, &JsValue::from_str("bytes"))
-				.ok()
-				.and_then(|bytes| bytes.dyn_into::<Uint8Array>().ok())
-				.ok_or_else(|| format!("{PATH}.bytes must be a Uint8Array"))?;
-			Ok(StackFetchResponse::Document { bytes: bytes.to_vec(), etag: string_at("etag")? })
-		},
-		"notModified" => Ok(StackFetchResponse::NotModified),
-		other => Err(format!("{PATH}.status must be document or notModified, got {other:?}")),
-	}
+	let status = property("status")?
+		.and_then(|status| status.as_f64())
+		.filter(|status| status.fract() == 0.0 && (0.0..=f64::from(u16::MAX)).contains(status))
+		.ok_or_else(|| format!("{PATH}.status must be an HTTP status code"))?;
+	let body = match property("body")? {
+		Some(body) => body
+			.dyn_into::<Uint8Array>()
+			.map_err(|_| format!("{PATH}.body must be a Uint8Array"))?
+			.to_vec(),
+		None => Vec::new(),
+	};
+	Ok(StackFetchAnswer {
+		status: status as u16,
+		etag: string_at("etag")?,
+		location: string_at("location")?,
+		body,
+	})
 }
 
 /// `{ descriptor, generation, stale, expired, restartRequired,

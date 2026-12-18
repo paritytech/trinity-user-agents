@@ -14,6 +14,9 @@
 
 mod build_config;
 mod chain_config;
+mod fetcher;
+#[cfg(test)]
+mod fixtures;
 mod held;
 mod host_chain;
 mod pinned;
@@ -30,15 +33,17 @@ use truapi::latest::{
 
 use crate::{CallError, ProductId, dotns_name::is_dns_label, product_id::PRODUCT_SHARE_SUFFIX};
 
-pub use build_config::{BuildConfig, BuildConfigError};
+pub use build_config::{AppIds, BuildConfig, BuildConfigError};
 pub use chain_config::ChainConfigError;
-pub use host_chain::HostChain;
+pub use fetcher::StackFetcher;
+pub use host_chain::{HostChain, StaleChainCaches, stale_chain_caches};
 pub use pinned::Pinned;
 pub use records::{CoreStorageRecords, ReplaceCheck, StackRecords};
 pub use refresh::{StackChecks, StackHost, StackRefresh};
 pub use services::StackServices;
 pub use source::{
-	StackFetchRequest, StackFetchResponse, StackMismatch, StackRefreshOutcome, StackStatus,
+	StackAnswerError, StackFetchAnswer, StackFetchRequest, StackFetchResponse, StackMismatch,
+	StackRefreshOutcome, StackStatus,
 };
 
 const POLKADOT_RELAY_GENESIS: [u8; 32] = [
@@ -425,11 +430,11 @@ pub enum StackError {
 		/// it, or a few words for a part of its `chains`.
 		field: &'static str,
 	},
-	/// Neither the copy a host starts from nor the bundled copy names a
-	/// service or contract the host's own features need.
+	/// Neither the starting copy nor the bundled copy names a service or
+	/// contract the host needs.
 	#[display("stack descriptor names no {service}")]
 	MissingService {
-		/// What is missing, by the names the descriptor gives it.
+		/// The missing service or contract, as the descriptor names it.
 		service: &'static str,
 	},
 }
@@ -607,10 +612,10 @@ impl Stack {
 	/// Polkadot's reserved TLD, then its own when it is another one.
 	///
 	/// Navigation and share hosts recognise a name under either, and
-	/// [`Self::served_id`] gives the id the stack serves it under. The native
-	/// helpers that take a `network_suffix`, such as `parse_product_link` and
-	/// `product_id_matches_network`, judge against the suffix the host passes
-	/// instead.
+	/// [`Self::served_id`] gives the id the stack serves it under. The free
+	/// native functions that take a `network_suffix`, such as
+	/// `parse_product_link` and `product_id_matches_network`, judge against
+	/// the suffix the host passes instead.
 	pub fn accepted_tlds(&self) -> impl Iterator<Item = &str> {
 		let own = (self.tld != RESERVED_TLD).then_some(self.tld.as_str());
 		[RESERVED_TLD].into_iter().chain(own)
