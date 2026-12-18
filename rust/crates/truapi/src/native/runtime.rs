@@ -696,7 +696,7 @@ impl NativeTrUApiHostRuntime {
 	/// them changes the result of [`StackServices::chain_config`].
 	///
 	/// Set-once: answers whether this call installed them. A runtime without
-	/// them stays on the copy it started from, and reads neither.
+	/// them stays on the copy it started from, and reads none of them.
 	///
 	/// The refresh and the reads hold `callbacks` until this runtime drops.
 	/// Hold the runtime weakly from them: a strong reference keeps it, and
