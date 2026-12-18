@@ -11,7 +11,7 @@ use crate::{
 	markers,
 	platform::{
 		CoreAdmin, ExecutableKind, PermissionAuthorizationRequest, PermissionAuthorizationStatus,
-		ProductContext, ProductId, SigningHostConfig, StackRefresh, StackServices, StackStatus,
+		ProductContext, ProductId, SigningHostConfig, StackRefresh, StackStatus,
 	},
 };
 use futures::StreamExt;
@@ -120,9 +120,6 @@ pub struct NativeTrUApiHostRuntime {
 	pocket: PocketCards,
 	/// The stack the runtime runs and the refresh of its descriptor.
 	stack_refresh: StackRefresh,
-	/// The services the host's own features launched with, whose payment
-	/// asset the runtime reads from its chains.
-	launch_services: Option<StackServices>,
 	/// The read of the payment asset's facts, once the stack callbacks are
 	/// installed.
 	payment_asset_read: OnceLock<BackgroundTask>,
@@ -169,8 +166,8 @@ impl NativeTrUApiHostRuntime {
 		let directory = &runtime_config.database_directory;
 		let core_db = open_core_db(directory)?;
 		let stack_refresh = runtime_config.stack.load(core_db.clone())?;
-		if let Some(launch_services) = &runtime_config.launch_services {
-			stack_refresh.hold_host_to(launch_services.clone())?;
+		if let Some(launch_services) = runtime_config.launch_services {
+			stack_refresh.hold_host_to(launch_services)?;
 		}
 		let stack = stack_refresh.stack();
 		let pinned = PinnedPocketCard::privileged(stack.tld())
@@ -247,7 +244,6 @@ impl NativeTrUApiHostRuntime {
 			balance: OnceLock::new(),
 			pocket,
 			stack_refresh,
-			launch_services: runtime_config.launch_services,
 			payment_asset_read: OnceLock::new(),
 			database_directory: runtime_config.database_directory.clone(),
 			_host_sink: host_sink,
@@ -702,14 +698,16 @@ impl NativeTrUApiHostRuntime {
 	/// its refresh, running after the host builds a new one.
 	///
 	/// [`HostRuntimeConfig::launch_services`]: super::HostRuntimeConfig::launch_services
+	/// [`StackServices::chain_config`]: crate::platform::StackServices::chain_config
 	pub fn set_stack_callbacks(&self, callbacks: Arc<dyn NativeStackCallbacks>) -> bool {
 		let host = Box::new(StackCallbackHost { stack: callbacks.clone() });
 		if !self.stack_refresh.start(host, &self.spawner) {
 			return false;
 		}
-		let read = self.launch_services.as_ref().and_then(|services| {
-			self.runtime
-				.read_payment_asset(services, move || tell_chain_config_changed(callbacks.as_ref()))
+		let read = self.stack_refresh.host_launched_with().and_then(|services| {
+			self.runtime.read_payment_asset(&services, move || {
+				tell_chain_config_changed(callbacks.as_ref())
+			})
 		});
 		if let Some(read) = read {
 			assert!(
@@ -1596,6 +1594,8 @@ impl Drop for NativeProductExecution {
 
 /// Tells the host that the chain config [`StackServices::chain_config`]
 /// writes changed, and logs it.
+///
+/// [`StackServices::chain_config`]: crate::platform::StackServices::chain_config
 fn tell_chain_config_changed(callbacks: &dyn NativeStackCallbacks) {
 	tracing::info!(
 		target: markers::STACK_CHAIN_CONFIG_CHANGED.target,

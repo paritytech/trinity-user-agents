@@ -265,6 +265,13 @@ impl StackRefresh {
 		self.shared.source().hold_host_to(launch_services)
 	}
 
+	/// The services [`Self::hold_host_to`] held the host to, or `None` before
+	/// that call.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn host_launched_with(&self) -> Option<StackServices> {
+		self.shared.source().host_launched_with().cloned()
+	}
+
 	/// Whether the copy is due for a fetch: an hour old, or never fetched, as
 	/// a bundled copy is.
 	///

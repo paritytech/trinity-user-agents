@@ -486,6 +486,13 @@ impl StackSource {
 		Ok(())
 	}
 
+	/// What the host's own features launched with, `None` until
+	/// [`Self::hold_host_to`] sets it.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn host_launched_with(&self) -> Option<&StackServices> {
+		self.host_launched_with.as_ref()
+	}
+
 	/// Compares what the host's own features launched with against the
 	/// running copy, once its record is the one the next start reads.
 	#[cfg(not(target_arch = "wasm32"))]
