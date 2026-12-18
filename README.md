@@ -250,6 +250,13 @@ funding calls share the newest live connection and fall back to a surviving one.
 Native and web engines receive a `WorkerAttempt` for each start. The engine opens
 its execution through the attempt and returns a `WorkerLaunch` whose `stop()`
 cancels startup or stops the running worker.
+The [iOS host](hosts/ios/polkadot-app/Modules/Products/TrUAPI/Worker/WebViewWorkerHost.swift)
+uses a [worker builder](hosts/ios/polkadot-app/Modules/Products/TrUAPI/Worker/TrUAPIWorkerBuilder.swift)
+to create one headless WebView per attempt. Chat and Pocket share the same worker
+when both hold a claim for the same product. Their [render subscriptions](hosts/ios/polkadot-app/Modules/Products/TrUAPI/Worker/ProductWorkerRuntime.swift)
+keep the last tree on screen and draw again when the worker reconnects or restarts.
+Failed renders retry with a delay that grows from one to thirty seconds. Chat also
+retries a render that completes without drawing. Pocket keeps its cached face.
 A native wallet that runs its own SSO transport opens one SSO service per peer with `openSsoService` and passes it each incoming message; `prepareDisconnectRequest` builds a wallet-initiated disconnect. The core binds each service to the wallet activation that authenticated the peer. The [iOS SDK guide](ios/truapi-host/README.md#sso-session-handling) and the [Android SDK guide](android/truapi-host/README.md#sso-session-handling) give the call sequence.
 See the core's [inter-host SSO design](rust/crates/truapi/RUNTIME.md#inter-host-sso)
 for typed handlers, canonical resource types, and consent bound to the signing session.
