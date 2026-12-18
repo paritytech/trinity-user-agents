@@ -67,6 +67,15 @@ pub enum BuildConfigError {
 	/// `link` is not a stack link.
 	#[display("build config link is not a stack link: {_0}")]
 	Link(#[error(not(source))] trinity_stack::Error),
+	/// `chainIds` gives two roles the same id, so the apps would keep two
+	/// chains under one id.
+	#[display("chainIds gives {} and {} the same id {id}", roles[0], roles[1])]
+	SharedChainId {
+		/// The id.
+		id: String,
+		/// Two of the roles the config gives it.
+		roles: [String; 2],
+	},
 	/// An extra genesis hash is not 32 bytes of 0x-prefixed hex.
 	#[display("extra genesis hash {value} is not 32 bytes of 0x-prefixed hex")]
 	InvalidGenesisHash {
@@ -121,6 +130,15 @@ impl BuildConfig {
 			return Err(BuildConfigError::InvalidName { name: file.name });
 		}
 		let pointer = Pointer::from_link(&file.link).map_err(BuildConfigError::Link)?;
+		let mut roles_by_id: BTreeMap<&str, &str> = BTreeMap::new();
+		for (role, id) in &file.chain_ids {
+			if let Some(first_role) = roles_by_id.insert(id, role) {
+				return Err(BuildConfigError::SharedChainId {
+					id: id.clone(),
+					roles: [first_role.to_owned(), role.clone()],
+				});
+			}
+		}
 		let extra_genesis_hashes = file
 			.reserved_values
 			.extra_genesis_hashes
