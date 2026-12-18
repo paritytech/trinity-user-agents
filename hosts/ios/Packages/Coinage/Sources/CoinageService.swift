@@ -42,6 +42,9 @@ public protocol CoinageServicing: Actor {
     /// - Throws: Errors from context loading
     func setup(with asset: AssetProtocol) async throws
 
+    /// Nothing coinage writes or submits afterwards; the next `setup(with:)` resumes everything.
+    func throttle() async
+
     /// Load vouchers for a given amount, signed by the wallet that holds the external asset.
     /// Suspends and waits if the service has not been configured with an asset yet.
     /// - Parameters:
@@ -318,7 +321,7 @@ extension CoinageService: CoinageServicing {
             externalPaymentService.setup(with: context)
             incomingPaymentService.setup(with: context)
 
-            ensureRecyclingEvaluator(context: context)
+            ensureRecyclingEvaluator(context: context).start()
 
             // Before the engine's first recovery pass, which the app starts once setup returns, so nothing
             // is decided against a mark that is about to disappear.
@@ -333,6 +336,15 @@ extension CoinageService: CoinageServicing {
             contextSubject.send(.failure(error))
             throw error
         }
+    }
+
+    public func throttle() async {
+        coinStateSyncService.throttle()
+        voucherLocationService.throttle()
+        await externalPaymentService.throttle()
+        incomingPaymentService.throttle()
+        await recyclingEvaluator?.stop()
+        await recoveryService.stop()
     }
 
     // MARK: Coinage Transfers
