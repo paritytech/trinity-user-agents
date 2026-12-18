@@ -10,6 +10,7 @@ extension BackgroundTaskBootstrapper {
                 initializer: AppSharedInitializer.shared,
                 chainRegistryClosure: { ChainRegistryFacade.sharedRegistry },
                 remoteConfigManager: FirebaseFacade.shared,
+                stackServices: StackServicesStore.shared,
                 appliedConfigReader: { AppConfigProvider.shared.getRemoteConfig() },
                 destinationResolver: makeDestinationResolver()
             ),

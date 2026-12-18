@@ -43,8 +43,8 @@ pub use crate::{
 		BuildConfig, BuildConfigError, CoreStorageRecords, Pinned, ReplaceCheck,
 		ReservedValuesPolicy, Stack, StackAnswerError, StackChains, StackError, StackFetchAnswer,
 		StackFetchRequest, StackFetchResponse, StackFetcher, StackHost, StackIdentity,
-		StackMismatch, StackRecords, StackRefresh, StackRefreshOutcome, StackRun, StackStatus,
-		UnservedProduct,
+		StackMismatch, StackRecords, StackRefresh, StackRefreshOutcome, StackRun, StackServices,
+		StackStatus, UnservedProduct,
 	},
 };
 

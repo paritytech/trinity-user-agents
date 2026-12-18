@@ -16,6 +16,7 @@ final class RootInteractor {
         case deadlineExpired
         case chainsIncomplete
         case configurationBroken
+        case stackServicesUnavailable
 
         /// The failure to report for this outcome, or nil when setup may continue.
         var failureFallback: RootSetupFailureKind? {
@@ -24,6 +25,7 @@ final class RootInteractor {
             case .deadlineExpired: .unknown
             case .chainsIncomplete: .configuration(.chains)
             case .configurationBroken: .configuration(.config)
+            case .stackServicesUnavailable: .configuration(.services)
             }
         }
     }
@@ -51,6 +53,7 @@ final class RootInteractor {
     let logger: LoggerProtocol
     let resolver: any DecisionResolver<RootDestination>
     let tokenManager: JWTTokenManaging
+    let stackServices: StackServicesStoreProtocol
 
     let remoteConfigManager: RemoteConfigManaging
     let productPrewarmer: ProductContentPrewarming
@@ -79,6 +82,7 @@ final class RootInteractor {
         remoteConfigManager: RemoteConfigManaging,
         productPrewarmer: ProductContentPrewarming,
         observer: RootSetupObserver,
+        stackServices: StackServicesStoreProtocol = StackServicesStore.shared,
         appliedConfigReader: @escaping () -> RemoteAppConfig? = { AppConfigProvider.shared.getRemoteConfig() },
         paymentAssetBranding: PaymentAssetBranding = .shared,
         coinagePrivacyConfigStore: CoinagePrivacyConfigStore = .shared,
@@ -93,6 +97,7 @@ final class RootInteractor {
         self.remoteConfigManager = remoteConfigManager
         self.productPrewarmer = productPrewarmer
         self.observer = observer
+        self.stackServices = stackServices
         self.appliedConfigReader = appliedConfigReader
         self.paymentAssetBranding = paymentAssetBranding
         self.coinagePrivacyConfigStore = coinagePrivacyConfigStore
@@ -161,13 +166,12 @@ final class RootInteractor {
             try await waitForChains(chainRegistry)
 
             // The wait tolerates non-invalidity errors, so reaching this point does not by itself
-            // prove a config was applied. If no valid config landed, the force-unwrapping accessors
-            // would trap, so verify the invariant here before setup continues.
-            guard appliedConfigReader()?.isValid == true else {
-                return .configurationBroken
+            // prove a config was applied.
+            switch MissingLaunchInput.first(appliedConfig: appliedConfigReader(), stackServices: stackServices) {
+            case .remoteConfig: return .configurationBroken
+            case .stackServices: return .stackServicesUnavailable
+            case nil: return .ready
             }
-
-            return .ready
         } catch RemoteConfigError.invalidConfig {
             return .configurationBroken
         } catch {

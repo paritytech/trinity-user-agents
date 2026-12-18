@@ -44,9 +44,8 @@ decode models (`ReviveDryRunResult`, `ReviveStorageDeposit`, `ReviveExecResult`,
    as it does for empty output.
 3. **`EvmAddress` at every contract seam.** Contract addresses, `Revive.call`'s `dest`, and H160s are
    `EvmAddress`. Because it is an alias, bytes that come from outside pass `EvmAddressFormat.validate`
-   at the boundary: the remote-config readers (`FirebaseApplicationService`, `AppConfig.DotNs.config()`)
-   and `DotNsAbi.decodeResolver`. `RemoteAppConfig` keeps `Data?` only because the notification
-   extension compiles it without linking `Revive`; its value is validated before it is stored.
+   at the boundary, as in `DotNsAbi.decodeResolver`. Addresses from the Trinity stack (`StackServicesStore`)
+   arrive from the core as 20-byte `Data`, which it builds from 20-byte arrays.
 4. **Both pallet-revive namings are live.** `Revive.call` takes `weight_limit` or `gas_limit`
    (`RevivePallet.weightLimitArgument(in:)`), and the dry run reports `weight_required` or `gas_required`
    (`ReviveDryRunResult`). Read the runtime; never assume one.

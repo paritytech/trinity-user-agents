@@ -70,9 +70,11 @@ plists. Select the **polkadot-app** scheme and an iOS 17+ simulator, then build
 and run (`Cmd+R`).
 
 To get past the startup screen the app needs a **Firebase project of your own**:
-the chain set, the identity-backend URL, the DotNS contract addresses and the
-other runtime endpoints are all delivered through Firebase Remote Config, and
-the placeholder plists point at nothing. [docs/PUBLISHING.md](./docs/PUBLISHING.md)
+the chain set and the other runtime settings are delivered through Firebase
+Remote Config, and the placeholder plists point at nothing. The identity
+backend and its TURN issuer, the IPFS gateway, the DotNS contracts, the Coinage
+instance and the `AccountDataStore` contract come from the Trinity stack the
+build ships. [docs/PUBLISHING.md](./docs/PUBLISHING.md)
 lists every Remote Config parameter and build-time variable and the brand
 identity keys in `Configs/brand.xcconfig`; the identity backend is open source
 as [device-uniqueness-backend-community](https://github.com/paritytech/device-uniqueness-backend-community). Optional
@@ -115,7 +117,7 @@ Polkadot iOS is a self-custodial superapp: your keys are created on your phone, 
 
 ### Centralised dependencies
 
-- **Runtime configuration (Firebase Remote Config).** The chain list and RPC nodes, the identity-backend URL, DotNS and other contract addresses, the IPFS gateway and the on/off-ramp URLs are fetched from Firebase Remote Config. This repository ships no defaults: the first start needs a successful fetch, and later starts use the last fetched values while a new fetch runs in the background. So the owner of the Firebase project can change these values without an app update, and a fresh install cannot start without Firebase. Forks point the same build at their own project ([docs/PUBLISHING.md §3](./docs/PUBLISHING.md#remote-config-parameters)). This is a known trade-off, tracked in [#414](https://github.com/paritytech/polkadot-ios-community/issues/414).
+- **Runtime configuration (Firebase Remote Config).** The chain list and RPC nodes and the on/off-ramp URLs are fetched from Firebase Remote Config. This repository ships no defaults for them: the first start needs a successful fetch, and later starts use the last fetched values while a new fetch runs in the background. So the owner of the Firebase project can change these values without an app update, and a fresh install cannot start without Firebase. The identity backend and its TURN issuer, the IPFS gateway, the DotNS contracts, the Coinage instance and the `AccountDataStore` contract come from the Trinity stack the build ships, which the core keeps current from the stack's published descriptor; the app picks up a newer copy's values at its next launch. Forks point the same build at their own project ([docs/PUBLISHING.md §3](./docs/PUBLISHING.md#remote-config-parameters)). This is a known trade-off, tracked in [#414](https://github.com/paritytech/polkadot-ios-community/issues/414).
 
 ### Under the hood
 

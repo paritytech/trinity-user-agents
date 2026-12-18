@@ -46,6 +46,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
     private let remoteConfig: RemoteConfigObserving?
     private let appliedConfig: () -> RemoteAppConfig?
     private let deviceEncryptionKeys: DeviceEncryptionKeyManager
+    private let stackServices: StackServicesStoreProtocol
     private let stackNotices: StackStatusReceiving
     private let logger: CoreEventLoggerProtocol
 
@@ -72,6 +73,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         remoteConfig: RemoteConfigObserving? = nil,
         appliedConfig: @escaping () -> RemoteAppConfig? = { AppConfigProvider.shared.getRemoteConfig() },
         deviceEncryptionKeys: DeviceEncryptionKeyManager = .shared,
+        stackServices: StackServicesStoreProtocol,
         stackNotices: StackStatusReceiving,
         logger: CoreEventLoggerProtocol
     ) {
@@ -84,6 +86,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         self.remoteConfig = remoteConfig
         self.appliedConfig = appliedConfig
         self.deviceEncryptionKeys = deviceEncryptionKeys
+        self.stackServices = stackServices
         self.stackNotices = stackNotices
         self.logger = logger
     }
@@ -161,7 +164,8 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
             liteUsername: settingsManager.string(for: .username),
             databaseDirectory: Self.coreDatabaseDirectory(),
             deviceEncryptionKey: handedOverKey,
-            materialsEnabled: appliedConfig()?.materialsEnabled ?? false
+            materialsEnabled: appliedConfig()?.materialsEnabled ?? false,
+            launchServices: stackServices.services()
         )
 
         let chainConnections = TrUAPIV2SpecConnectionPool(
@@ -233,7 +237,8 @@ extension TrUAPIHostRuntimeProvider {
         liteUsername: String?,
         databaseDirectory: String,
         deviceEncryptionKey: Data?,
-        materialsEnabled: Bool
+        materialsEnabled: Bool,
+        launchServices: StackServices?
     ) throws -> HostRuntimeConfig {
         let bundle = Bundle.main
         let version = bundle.appVersion.map { version in
@@ -250,7 +255,8 @@ extension TrUAPIHostRuntimeProvider {
             materialsEnabled: materialsEnabled,
             localSessionSecret: secret,
             localSessionLiteUsername: liteUsername,
-            deviceEncryptionKey: deviceEncryptionKey
+            deviceEncryptionKey: deviceEncryptionKey,
+            launchServices: launchServices
         )
     }
 
