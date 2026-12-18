@@ -541,16 +541,26 @@ Observing a product's state does not take a claim.
 The manager calls `WorkerEngine.start(attempt)` with a fresh `WorkerAttempt` and
 keeps the returned `WorkerLaunch`. The engine reads the product from the attempt,
 opens its execution, and reports module startup or failure through that same
-attempt. Swift, Kotlin and JavaScript use `attempt.openExecution(callbacks)`.
-UniFFI and wasm-bindgen export the same Rust attempt. Its issuing host checks
-that the attempt is current and accepts one open. An in-core engine calls
-`host.workers().open_execution` and creates each connection with
-`host.worker_product_runtime`. Only the issuing host accepts the execution,
-and only until the manager retires it. The execution owns the
-attached transport. Native supplies an authenticated WebSocket bridge and web a
-frame channel. On both, the product's handshake marks its connection live. On
-retirement the manager closes the execution and calls
-`stop()` on that launch after `start` returns, including during startup.
+attempt. Only the issuing host accepts the execution, and only until
+the manager retires it. On retirement the manager closes the execution
+and calls `stop()` on that launch after `start` returns, including during startup.
+
+The iOS and Android apps install `nativeWorkerEngine`. The core asks
+`WorkerHost.prepare` for the worker location and platform services. The host
+binds its product callbacks through `attempt.openExecution` and returns them
+in a `WorkerEnvironment`. The core checks that the execution belongs to that
+attempt. It reads a file inside the resolved archive, downloads an explicitly
+configured development URL or uses the host's installed script bytes.
+
+Each worker runs a single UTF-8 module of at most 16 MiB on its own QuickJS
+thread. The interpreter has a 64 MiB heap and a 512 KiB stack. The
+[bootstrap](../../../js/quickjs-worker/README.md) handshakes over the
+in-process frame channel before the entry runs. The core reports startup
+after top-level await completes. Retirement cancels a pending load or
+interrupts the interpreter and releases the host services.
+
+Web workers use their own frame channel. A WebView engine can open the
+authenticated WebSocket bridge. Each connection becomes live on handshake.
 
 Observers receive `WorkerState::Running { execution }` once the attempt's module
 has started and its execution has a live connection. UniFFI delivers this same
