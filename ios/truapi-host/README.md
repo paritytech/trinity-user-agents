@@ -95,23 +95,23 @@ manifest PR to keep `main` current. SPM pins the resolved revision in the app's
 `xcodebuild -resolvePackageDependencies` after the tag is published.
 
 `HostRuntimeConfig.stack` is required. It is the Trinity stack the build runs,
-as a `BundledStack`:
+as a `BundledStack` of two byte arrays, each a file the build ships as is:
 
-- `pointer` is the stack's link, `polkadotapp://stack?key=0x…&url=…`. It must
-  carry a key.
-- `descriptor` is the signed descriptor the build bundles, byte for byte as
-  served. The core verifies it under the pointer's key.
-- `reservedValues` is the build's `ReservedValuesPolicy`. Its
-  [doc](../../rust/crates/truapi/src/stack.rs) says what the core reserves and
-  which policies it refuses. Each `extraGenesisHashes` entry must be 32 bytes:
-  the bindings reject any other length before the core sees the config, so the
-  initializer throws the bindings' internal error, which is `fileprivate` and
-  can only be caught as a plain `Error`, without naming the field.
+- `config` is the build config, a `*.build.json` file. It names the stack's
+  link and the build's policy on reserved values, and the core reads both from
+  it. `BuildConfig` in
+  [build_config.rs](../../rust/crates/truapi/src/stack/build_config.rs) has the
+  format, and `truapi-host stack verify --config` checks a config against its
+  descriptor before a build ships them.
+- `descriptor` is the descriptor copy the config names, byte for byte as
+  served. When the config's link carries a key, the core verifies the copy
+  under it. Only a config that does not allow reserved values may name an
+  unsigned stack.
 
 The core takes every chain it uses from the descriptor, and answers products'
 chain info queries from its `chains` and `network`. The descriptor's TLD is the
 one the wallet's reserved identities derive under. An invalid stack makes
-`TrUAPIHostRuntime(bridge:runtimeConfig:)` throw
+`TrUAPIHostRuntime(bridge:runtimeConfig:workerEngine:)` throw
 `NativeRuntimeConfigError.Invalid(reason:)`.
 
 Run the package tests in their UIKit host on an iOS simulator (the xcframework has no macOS slice). The helper installs pinned XcodeGen under `.agent/tools`, generates the project, and selects an available simulator:
@@ -121,11 +121,46 @@ Run the package tests in their UIKit host on an iOS simulator (the xcframework h
 ./ios/truapi-host/scripts/test.sh
 ```
 
+## Shared product workers
+
+Pass the worker engine when constructing the runtime. For each start, the Swift engine returns a `WorkerLaunch` while its task opens the execution through the attempt, loads the module in its WKWebView and calls `attempt.moduleStarted()`. Rust discards late acknowledgements if demand ended or a replacement has started.
+
+`claimWorker(productId:)` returns a claim for a product the stack serves, or `nil` for an unserved product and for any product after `shutdownProductWorkers()`. Call `await claim.waitForExecution()` to get that product’s ready execution and use it to send Chat actions or render. Each consumer calls `release()` on its own claim. Pending and future waits on a released claim return `nil`, even when another consumer keeps the worker running. Rust calls `stop()` on that launch after the final reference ends.
+
 ## Chat
 
-A host serving the Chat modality implements `ChatHostBridge` and opens the
-execution with `ExecutableKind.worker`. Hosts without it pass nothing and
-Chat calls answer unsupported.
+A host serving Chat passes a `ChatHostBridge` when its WebView host opens
+the worker attempt. Chat requires an active session.
+
+The bridge carries the requests of Chat Extension v2. `registerBot`,
+`postMessage`, `setRoomFooter` and `listRooms` have no default, and a host
+implements one of the two `createRoom` methods: the default
+`createRoom(roomId:name:icon:)` refuses the room. The other requests have
+defaults for a host that does not serve them yet:
+`createRoom(roomId:name:icon:config:)` creates the room only with
+`ChatRoomConfig.hostDefault`, through `createRoom(roomId:name:icon:)`, and
+refuses any other configuration before it creates anything, `room(roomId:)`
+finds the room in `listRooms()` and pairs a room that the product hosts with
+`ChatRoomConfig.hostDefault`, `setRoomMetadata`, `setRoomPreview` and
+`deleteRoom` answer `ChatRoomChangeOutcome.unsupported`, and `updateFeed`
+answers `ChatFeedOutcome.unsupported`, which the product receives as
+`Unsupported`. A host that serves one of them answers `.applied`. A room the
+product declares nothing for is a room the host stores, with the name and icon
+of `createRoom` and the text input.
+
+| Request | What the host does |
+| --- | --- |
+| `createRoom(roomId:name:icon:config:)` | Creates or resolves the room and keeps its configuration in the same step, across restarts. A room id is unique only among the rooms of one product, so the host keeps each room under the product and the id, and never changes a room that the product does not host: a room of another product with the same id, or a room that the product takes part in as a bot. The icon is an `ImageSource` the core accepted (inline PNG, JPEG or WebP bytes of at most 64 KiB, a Bulletin CID, or a path in the product archive), or nil for no icon. For a request of the earlier client, an icon that the earlier rules refuse still fails the request. Of the icons they accept, an inline PNG, JPEG or WebP image sent as a `data:` URL with a Base64 payload arrives as its bytes, and any other, such as an `https` URL, an inline GIF or AVIF image, or an image `data:` URL without a Base64 payload, creates the room without a custom icon. The default passes the icon to the three-argument `createRoom` as text, made by `chatRoomIconText`. Throw `HostChatCreateRoomError.UnsupportedConfig` for a configuration the host cannot keep, before it creates anything |
+| `room(roomId:)` | Answers how the product takes part in the room: `.unknown` for a room the product never created, `.bot` for a room it takes part in as a bot, or `.hosted(config:)` with the configuration of the last `createRoom` of a room it hosts. The host looks the room up among the rooms of the product only, and throws when it cannot read its rooms. The core reads it once before each change to a room |
+| `setRoomMetadata`, `setRoomPreview` | Replace the name, description and empty-room text, and keep, remove or replace the icon (`ChatIconChange`); and how the room shows in the chat list (sort time, pinning, badge, which can be an image, the newest message and reaction the preview line is made from, or an activity line that replaces it) |
+| `deleteRoom` | Deletes the room with its messages, cache and declarations, and closes its screen. The core has not checked that the product created the room, so the host deletes only a room that the product hosts, and does nothing for any other id |
+| `updateFeed` | Applies one change to the messages, a deletion included; `persist` is `true` for a room the host stores. Answers `ChatFeedOutcome.applied`, or `.refused(error:)` with the `HostChatUpdateFeedError` that names why it did not apply the change |
+| `setRoomFooter` | Shows the text input, nothing, or a card that the product draws |
+
+The core checks that the product created the room before it calls any of
+these, except `createRoom` and `deleteRoom`, and bounds and screens every
+field. It calls `deleteRoom` for every room except one that the product takes
+part in as a bot, so a room that does not exist is not an error.
 
 ```swift
 // Called from a shared dispatch pool, so the backing store must be
@@ -135,10 +170,11 @@ final class MyChatBridge: ChatHostBridge, @unchecked Sendable {
 
     init(store: ChatStore) { self.store = store }
 
-    func createRoom(roomId: String, name: String, icon: String) throws
+    // The room and its configuration land in one write.
+    func createRoom(roomId: String, name: String, icon: ImageSource?, config: ChatRoomConfig) throws
         -> ChatRoomRegistrationStatus
     {
-        store.putRoom(roomId, name: name, icon: icon) ? .new : .exists
+        store.putRoom(roomId, name: name, icon: icon, config: config) ? .new : .exists
     }
 
     func registerBot(botId: String, name: String, icon: String) throws
@@ -162,23 +198,18 @@ final class MyChatBridge: ChatHostBridge, @unchecked Sendable {
     }
 
     func listRooms() throws -> [ChatRoom] { store.rooms() }
+
+    // How the product takes part in the room, and its configuration, in one
+    // read: `.unknown`, `.bot` or `.hosted(config:)`.
+    func room(roomId: String) throws -> ChatRoomState { store.room(roomId) }
+
+    func updateFeed(roomId: String, update: ChatFeedUpdate, persist: Bool) throws -> ChatFeedOutcome {
+        store.apply(update, to: roomId, persist: persist) ? .applied : .refused(error: .unknownMessage)
+    }
 }
 
-let runtime = try TrUAPIHostRuntime(
-    bridge: bridge,
-    runtimeConfig: HostRuntimeConfig(
-        hostName: "My Chat Host",
-        stack: bundledStack
-    )
-)
-// Chat needs an active session; without one every Chat call answers denied.
-try runtime.activateLocalSession(secret: secret)
-
-let execution = try runtime.openProductExecution(
-    bridge: bridge,
-    configuration: ProductExecutionConfig(productId: try ProductId("chat.paseo"), executionKind: .chat),
-    chat: MyChatBridge(store: store)
-)
+// In the WebView host's start(attempt:) callback.
+let execution = try attempt.openExecution(bridge: bridge, chat: MyChatBridge(store: store))
 let endpoint = try execution.startWsBridge()
 ```
 
@@ -202,8 +233,8 @@ untrusted: they may name a message in another room, or one that never existed.
 The core keeps the Pocket collection in its database: the cards in the Pocket
 and the newest face of each. Products reach it only from a Worker execution
 with an active session. The runtime pins the privileged products' cards on its
-stack's network, which `pinnedPocketCards(networkSuffix:)` lists, and the host
-reads and edits the collection on the runtime.
+stack's network, which the `pocket` usages of `Stack.privilegedProducts()` list,
+and the host reads and edits the collection on the runtime.
 
 ```swift
 // Every card, pinned first, now and after each change.
@@ -224,11 +255,13 @@ card has one to show while its worker is down and at cold start.
 With `HostRuntimeConfig.materialsEnabled`, the core resolves the `Materials`
 nodes of any tree: for each, in order, whether it loads, draws its layers (each with
 its Metal shaders and where each value and texture goes) or draws plain and
-why. Resolve a saved face or a preview on the runtime, and a body a product
-rendered on its execution, which also reports what falls back to the product.
+why. Pass the execution that drew a worker body so the runtime can report material
+fallbacks to the product. For a saved face or a preview, call the overload that takes the tree alone.
 
 ```swift
-let resolution = execution.resolveMaterials(tree: face, context: .pocketCard(cardId: "loyalty"), floatFilterable: false)
+let resolution = try runtime.resolveMaterials(
+    for: execution, tree: face, context: .pocketCard(cardId: "loyalty"), floatFilterable: false
+)
 for await materials in resolution.resolved { draw(materials) }
 
 // A shader that did not compile, or an image argument that could not be used.
@@ -240,16 +273,16 @@ let noise = materialNoise(seed: materials.noiseSeed)
 Start resolving a new tree before cancelling the old one, so the materials
 they share keep their fetch.
 
-On the execution: `publishChatAction` delivers a user's action back to the
-product, buffering up to 64 before it subscribes; `notifyChatRoomsChanged`
-republishes the room list; `render` returns a stream of `RendererNode` trees
-for one render context; `publishRendererAction` delivers a renderer action
-back to the product; and `sessionChatIdentityKey` reads the session's X25519
+On the observed worker execution, `publishChatAction` delivers a user's action
+to the product and buffers up to 64 actions before it subscribes. `notifyChatRoomsChanged`
+republishes the room list. `render` streams `RendererNode` trees for one render
+context. `runtime.publishWorkerRendererAction(productId:action:)` delivers a
+press to the product's running worker, whichever execution that is. On the
+owning product connection, `sessionChatIdentityKey` reads the session's X25519
 chat identity private key, which must not be logged or persisted. A feature calls
 `runtime.claimWorker(productId:)` when it needs the worker and calls `release()`
-on that claim when its work ends. Starting, replacing or ending a render stream
-leaves the reference count unchanged. The first claim and final release reach
-the runtime bridge through `requestWorkerTransition`. Two rules the core
+on that claim when its work ends. The first claim starts the worker on the
+runtime's worker engine and the last release stops it. Two rules the core
 cannot check are the host's to keep: send a render context only for a surface
 the product's manifest `includes`, and publish a renderer action only from the
 current tree of an open render stream.
@@ -325,8 +358,8 @@ that runs no durable work.
 
 ## Game
 
-A host that can hold reminders implements `GameHostBridge`, passed as `game:`
-to `openProductExecution`. Hosts without the bridge pass nothing and Game
+A host that can hold reminders implements `GameHostBridge` and passes it
+as `game:` when opening the execution. Hosts without the bridge pass nothing and Game
 calls answer unsupported, as they do for every product but the game product,
 `dim2`.
 
@@ -346,11 +379,8 @@ final class MyGameBridge: GameHostBridge, @unchecked Sendable {
     }
 }
 
-let execution = try runtime.openProductExecution(
-    bridge: bridge,
-    configuration: ProductExecutionConfig(productId: try ProductId("dim2.paseo"), executionKind: .worker),
-    game: MyGameBridge(reminders: reminderStore)
-)
+// In the WebView host's start(attempt:) callback for dim2.
+let execution = try attempt.openExecution(bridge: bridge, game: MyGameBridge(reminders: reminderStore))
 ```
 
 The host holds one reminder per product: a `scheduleReminder` replaces the
@@ -483,6 +513,8 @@ Both return `PermissionDecision`: `.allowOnce`, `.allowAlways`, or `.deny`. Pres
 
 Identity and account access reviews use `confirmPermission(review:)`, which also returns `PermissionDecision`. Override it to preserve Allow once. Its compatibility default maps `confirmUserAction`'s Boolean approval to `.allowAlways`; signing and other single-action reviews continue to use that Boolean callback.
 
+Title each prompt with the product `confirmationAskingProduct(review:)` returns, so every host names the same product for the same review. It is nil only for a relayed signature with the wallet's identity account, which names no product.
+
 Fetch, XHR, WebSocket connections, notification scheduling, external navigation and existing remote-operation gates consume temporary grants. The shared container authorizes each `getUserMedia` call through `authorize_device_permission`, camera before microphone. Each approval consumes its one-use grant for that attempt: a later microphone denial or native capture failure does not restore the camera grant. The returned stream remains usable until stopped; another capture requires new authorization.
 
 Motion has no container gate: WebKit consults its `requestDeviceOrientationAndMotionPermissionFor` delegate only during the product's user gesture, which a round trip through the container would lose. The embedder's delegate answers it with `TrUAPIProductExecution.authorizeDevicePermission(.motion)`, which resolves the saved decision, consumes a one-use grant, or prompts. WebKit caches the answer per origin in the web view's data store and offers no API to clear it, so within one app launch a product's first motion answer also applies to later requests.
@@ -517,6 +549,8 @@ Confirmation-gated requests suspend on `confirmUserAction` or `confirmPermission
 The core keeps this device's X25519 encryption key. Chat and device sync encrypt with `deviceEncryptionKey()`, and `SessionUiInfo.deviceEncPublicKey` carries its public key on every `AuthState.connected`. The core generates the key on first read.
 
 A host that announced a key of its own before the core kept one passes it as `HostRuntimeConfig.deviceEncryptionKey`. The core adopts it before the local session activates, so contacts addressing that key stay reachable, and the host can delete its own copy once the runtime is built.
+
+A device that takes over another device's key in a device transfer calls `replaceDeviceEncryptionKey(secret:)` while it runs. The core stores the key, `deviceEncryptionKey()` returns it from then on, and an active session's `AuthState.connected` is announced again with the new public key. The core keeps no copy of the previous secret, and the host app has to unregister hosts paired under the previous key so they pair again. Hosts paired with the device it replaces keep that device's key, which this device now holds.
 
 ## Statement-store allowance renewal
 
@@ -694,27 +728,30 @@ final class MyBridge: HostBridge, @unchecked Sendable {
 
 }
 
+// This host runs no workers. One that does boots each worker in `start`, as
+// "Shared product workers" describes.
+final class NoWorkers: WorkerEngine, WorkerLaunch, Sendable {
+    func start(attempt: WorkerAttempt) -> any WorkerLaunch { self }
+    func stop() {}
+}
+
 let bridge = MyBridge()
-let descriptorURL = Bundle.main.url(forResource: "trinity-stack", withExtension: "json")!
+let configURL = Bundle.main.url(forResource: "stack.build", withExtension: "json")!
+let descriptorURL = Bundle.main.url(forResource: "stack", withExtension: "json")!
 let runtimeConfig = HostRuntimeConfig(
     hostName: "My Host",
     hostIcon: "https://host.example/icon.png",
     stack: BundledStack(
-        // The link the bundled descriptor was published under.
-        pointer: "polkadotapp://stack?key=0x…&url=…",
-        descriptor: try Data(contentsOf: descriptorURL),
-        reservedValues: ReservedValuesPolicy(allowed: false)
+        config: try Data(contentsOf: configURL),
+        descriptor: try Data(contentsOf: descriptorURL)
     )
 )
-let runtime = try TrUAPIHostRuntime(bridge: bridge, runtimeConfig: runtimeConfig)
+let runtime = try TrUAPIHostRuntime(bridge: bridge, runtimeConfig: runtimeConfig, workerEngine: NoWorkers())
 try runtime.activateLocalSession(secret: entropyBytes, liteUsername: nil)
-let execution = try runtime.openProductExecution(
+let execution = try runtime.openAppExecution(
     bridge: bridge,
-    configuration: ProductExecutionConfig(
-        // An id the bundled stack serves: a name under the stack's TLD.
-        productId: try ProductId("my-product.paseo"),
-        executionKind: .app
-    )
+    // An id the bundled stack serves: a name under the stack's TLD.
+    productId: ProductId("my-product.paseo")
 )
 // The endpoint stays valid across backgrounding: iOS reclaims a suspended
 // app's listening socket, and the runtime rebinds it on the same port when
@@ -754,7 +791,7 @@ execution.close()
 runtime.disconnect()
 ```
 
-The updated `@parity/truapi` SDK keeps the same client across connection loss. The container replaces the socket. Operations the host may have started fail with `ConnectionResetError`. A call not yet sent goes out on the replacement once its handshake completes, or fails the same way when the container stops redialing. Recreate read/watch subscriptions in the provider that owns them. SDKs that predate the injected transport encode their frames over the minimal `__HOST_API_PORT__` adapter. It survives connection loss too, and ends what the lost connection carried with a `HostFailure` error.
+The `@parity/truapi` SDK keeps the same client across connection loss. The container replaces the socket. Operations the host may have started fail with `ConnectionResetError`. A call not yet sent goes out on the replacement once its handshake completes, or fails the same way when the container stops redialing. Recreate read/watch subscriptions in the provider that owns them.
 
 The shared container uses the same WebSocket as SDK calls and asks Rust to authorize each fetch or XHR before sending it, and each remote WebSocket before connecting. It parses the URL with captured browser primitives and sends its hostname to `authorize_remote_permission`; Rust normalizes and checks the domain. Swift supplies the endpoint and handles native permission prompts; it does not relay individual network permission messages. An upfront permission request and a network operation are separate, so an Allow once decision is consumed by the next permitted operation rather than persisted.
 

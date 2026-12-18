@@ -39,7 +39,7 @@ struct ChatKeyPathsTests {
         let otherPeer = Data(repeating: 0xCD, count: 32)
 
         let paths = try [
-            WalletDerivationPath.main(for: "dot"),
+            WalletDerivationPath.main(in: TestStacks.paseoNextV2()),
             ChatKeyPaths.statement(tld: "dot", peerAccountId: peerAccountId),
             ChatKeyPaths.hop(tld: "dot"),
             ChatKeyPaths.statement(tld: "dot", peerAccountId: otherPeer),

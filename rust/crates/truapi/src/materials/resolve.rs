@@ -276,15 +276,17 @@ impl Resolver {
 				_ => missing.push(id),
 			}
 		}
-		let mut last = self.current();
-		if updates.unbounded_send(last.clone()).is_err() {
-			return;
-		}
+		// Joined before the first update, so a resolution the app replaces once
+		// it sees that update still shares the fetches this one started.
 		let texts = select_all(
 			missing
 				.into_iter()
 				.map(|id| self.materials.observe(id).map(move |text| Event::Text(id, text))),
 		);
+		let mut last = self.current();
+		if updates.unbounded_send(last.clone()).is_err() {
+			return;
+		}
 		let mut events = select(texts, reports.map(Event::Report));
 		while let Some(event) = events.next().await {
 			self.apply(event);

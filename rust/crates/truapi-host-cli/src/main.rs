@@ -11,9 +11,13 @@
 //! username, `alloc-check` for statement-store allowance, `pgas-check` for
 //! an Asset Hub PGAS allowance claim, and `stack` for Trinity stack descriptors.
 
+// Proving that the host runtime is `Sync` walks its worker connections, past the default limit.
+#![recursion_limit = "256"]
+
 mod accounts;
 mod attestation;
 mod bootstrap;
+mod build_config;
 mod bulletin_lookup;
 mod chain;
 mod chat;
@@ -2268,7 +2272,7 @@ async fn run_dev(
 		product_config: args.product_config,
 		frame_listen: Some(SocketAddr::from((Ipv4Addr::LOCALHOST, args.port))),
 		// A process with no terminal cannot prompt, so `dev` approves every
-		// confirmation.
+		// confirmation except an Honour sheet.
 		serve: true,
 		auto_accept: true,
 		..Default::default()

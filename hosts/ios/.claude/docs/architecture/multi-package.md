@@ -61,6 +61,8 @@ The project uses local SPM packages under `Packages/`, with `AppDependencies` as
 ### UI & Design
 - **PolkadotUI** — Design system: typography, colors, shared components
 - **BlurHash** — BlurHash encode/decode using Wolt's reference implementation, with a typed `BlurHash` value boundary
+- **GPURendering** — Shared Metal device, command queues, motion input and frame policy
+- **Materials** — Draws Materials nodes on `GPURendering`; Pocket wiring stays in the app
 
 ## Hard Rules
 

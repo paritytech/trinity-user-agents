@@ -10,14 +10,14 @@ use crate::{
 	platform::{
 		AccountAccessReview, AuthState, CoreStorage as PlatformCoreStorage, CoreStorageKey,
 		CreateTransactionReview, ExecutableKind, HostScan, LegacySigningAccount,
-		PermissionAuthorizationRequest, ProductSubtreeReview, SignPayloadReview, SignRawReview,
+		PermissionAuthorizationRequest, ProductSubtreeReview, SignRawReview,
 	},
 };
 use parity_scale_codec::{Decode, Encode};
 use truapi::{
 	api::{
-		Account, Chain, Entropy, ExpandedCard, Game, LocalStorage, Notifications, Permissions,
-		Preimage, ResourceAllocation, Scanner, Signing, StatementStore, System, Theme,
+		Account, Chain, Chat, Entropy, ExpandedCard, Game, LocalStorage, Notifications,
+		Permissions, Preimage, ResourceAllocation, Scanner, Signing, StatementStore, System, Theme,
 	},
 	latest::PocketCardSide,
 	v01, v02,
@@ -36,6 +36,12 @@ use truapi::{
 			RemoteChainInfoError, RemoteChainInfoRequest, RemoteChainInfoResponse,
 			RemoteChainTransactionBroadcastError, RemoteChainTransactionBroadcastRequest,
 			RemoteChainTransactionBroadcastResponse,
+		},
+		chat::{
+			HostChatCreateRoomError, HostChatCreateRoomRequest, HostChatCreateRoomResponse,
+			HostChatPostMessageError, HostChatPostMessageRequest, HostChatRegisterBotError,
+			HostChatRegisterBotRequest, HostChatRegisterBotResponse, HostChatSetRoomFooterError,
+			HostChatSetRoomFooterRequest,
 		},
 		contacts::{
 			HostContactsUsernamesError, HostContactsUsernamesRequest, HostContactsUsernamesResponse,
@@ -142,6 +148,17 @@ pub fn signing_runtime_on_asset_hub(
 	platform: Arc<dyn Platform>,
 	asset_hub_chain_genesis_hash: [u8; 32],
 ) -> (Arc<RuntimeServices>, Arc<SigningHost>) {
+	let services = services_on_asset_hub(platform, asset_hub_chain_genesis_hash);
+	let signing_host = SigningHost::new(services.clone());
+	(services, signing_host)
+}
+
+/// The services of a signing host on `.dot` whose Asset Hub has the genesis
+/// `asset_hub_chain_genesis_hash`.
+pub fn services_on_asset_hub(
+	platform: Arc<dyn Platform>,
+	asset_hub_chain_genesis_hash: [u8; 32],
+) -> Arc<RuntimeServices> {
 	let config = crate::platform::SigningHostConfig::new(
 		crate::platform::HostInfo {
 			name: "Polkadot Mobile".to_string(),
@@ -153,14 +170,12 @@ pub fn signing_runtime_on_asset_hub(
 		crate::test_support::test_stack("dot", [0; 32], [0xbb; 32], asset_hub_chain_genesis_hash),
 	)
 	.expect("signing host config is valid");
-	let services = RuntimeServices::new(
+	RuntimeServices::new(
 		platform.clone(),
 		config.host.host_info.clone(),
 		config.stack.clone(),
 		Spawner::for_test(),
-	);
-	let signing_host = SigningHost::new(services.clone());
-	(services, signing_host)
+	)
 }
 
 /// A signing host whose wallet is active under [`ENTROPY`].
@@ -740,8 +755,9 @@ fn host_in_generation(
 	let identity = StackIdentity { id: "stack".to_string(), generation: generation.to_string() };
 	let chains = dot_test_stack().chains().clone();
 	let allowed = crate::platform::ReservedValuesPolicy::ALLOWED;
-	let stack = Stack::new(identity, "paseo".to_string(), "dot".to_string(), chains, &allowed)
-		.expect("test stack is valid");
+	let stack =
+		Stack::new(identity, "paseo".to_string(), "dot".to_string(), chains, Vec::new(), &allowed)
+			.expect("test stack is valid");
 	let product = ProductContext::new(ProductId::for_test("unknown.dot"));
 	ProductRuntimeHost::new_pairing_for_tests(
 		platform,
@@ -1589,6 +1605,27 @@ impl crate::platform::ChatPlatform for RecordingChatPlatform {
 			.collect();
 		Box::pin(futures::stream::iter([Ok(truapi::latest::HostChatListSubscribeItem { rooms })]))
 	}
+
+	async fn chat_room(
+		&self,
+		_product: &ProductContext,
+		room_id: String,
+	) -> Result<crate::platform::ChatRoomState, truapi::latest::GenericError> {
+		let created = self
+			.created_rooms
+			.lock()
+			.expect("created rooms mutex poisoned")
+			.contains(&room_id);
+		Ok(if created {
+			crate::platform::ChatRoomState::Hosted {
+				config: truapi::latest::ChatRoomConfig::default(),
+			}
+		} else if self.bot_rooms.contains(&room_id) {
+			crate::platform::ChatRoomState::Bot
+		} else {
+			crate::platform::ChatRoomState::Unknown
+		})
+	}
 }
 
 /// A request whose statement never went out is not on the channel, so a
@@ -1866,7 +1903,7 @@ fn a_room_footer_reaches_the_host_for_the_room_the_product_created() {
 		HostChatCreateRoomRequest::V2(v02::HostChatCreateRoomRequest {
 			room_id_source: "cafe".to_string(),
 			name: "Cafe".to_string(),
-			icon: String::new(),
+			icon: None,
 			config: Default::default(),
 		}),
 	))
@@ -1994,7 +2031,7 @@ fn a_card_docks_in_the_footer_of_the_room_the_product_created() {
 		HostChatCreateRoomRequest::V2(v02::HostChatCreateRoomRequest {
 			room_id_source: "room".to_string(),
 			name: "Room".to_string(),
-			icon: String::new(),
+			icon: None,
 			config: Default::default(),
 		}),
 	))
@@ -2114,7 +2151,7 @@ fn chat_post_message_screens_the_alt_before_it_reaches_a_host() {
 }
 
 #[test]
-fn each_spelling_of_a_room_source_names_one_room() {
+fn a_room_source_names_one_room() {
 	let (host_config, _) = runtime_config("chat.dot");
 	let product = ProductContext::new_with_execution(
 		ProductId::for_test("chat.dot"),
@@ -2141,27 +2178,51 @@ fn each_spelling_of_a_room_source_names_one_room() {
 	);
 	install_pairing_session(&host, session_info());
 
-	// Precomposed, then decomposed: both spellings must resolve one room, or
-	// a product that sends the other spelling gets a second room.
-	let room_ids = ["caf\u{e9}", "cafe\u{301}"].map(|room_id_source| {
-		let created = futures::executor::block_on(Chat::create_room(
+	// A v0.2 room source is refused rather than rewritten: the decomposed
+	// spelling of the precomposed one gets no room of its own, and no answer
+	// names a source the product did not write.
+	let create = |room_id_source: &str| {
+		futures::executor::block_on(Chat::create_room(
 			&host,
 			&CallContext::default(),
 			HostChatCreateRoomRequest::V2(v02::HostChatCreateRoomRequest {
 				room_id_source: room_id_source.to_string(),
 				name: "Cafe".to_string(),
-				icon: String::new(),
+				icon: None,
 				config: Default::default(),
 			}),
 		))
-		.expect("create_room accepts a normalizable source");
-		let HostChatCreateRoomResponse::V2(created) = created else {
-			panic!("a V2 request gets a V2 answer, got {created:?}");
-		};
-		created.room_id
-	});
+	};
+	let created = create("caf\u{e9}").expect("create_room accepts a source in NFC");
+	let HostChatCreateRoomResponse::V2(created) = created else {
+		panic!("a V2 request gets a V2 answer, got {created:?}");
+	};
 	let room_id = ProductId::for_test("chat.dot").chat_room_id("caf\u{e9}");
-	assert_eq!(room_ids, [room_id.clone(), room_id.clone()]);
+	assert_eq!(created.room_id, room_id);
+	assert_eq!(
+		create("cafe\u{301}"),
+		Err(CallError::Domain(HostChatCreateRoomError::V2(
+			v02::HostChatCreateRoomError::Unknown {
+				reason: crate::platform::ChatFieldError::NotCanonical { field: "roomIdSource" }
+					.to_string(),
+			}
+		)))
+	);
+
+	// A v0.1 product names its room itself, and keeps the screen it was built
+	// against: both spellings resolve one room.
+	for room_id in ["caf\u{e9}", "cafe\u{301}"] {
+		futures::executor::block_on(Chat::create_room(
+			&host,
+			&CallContext::default(),
+			HostChatCreateRoomRequest::V1(v01::HostChatCreateRoomRequest {
+				room_id: room_id.to_string(),
+				name: "Cafe".to_string(),
+				icon: String::new(),
+			}),
+		))
+		.expect("a v0.1 create_room rewrites its id to NFC");
+	}
 
 	futures::executor::block_on(Chat::post_message(
 		&host,
@@ -2180,7 +2241,7 @@ fn each_spelling_of_a_room_source_names_one_room() {
 		.expect("created rooms mutex poisoned")
 		.clone();
 	let posted = chat_platform.posted_rooms.lock().expect("posted rooms mutex poisoned").clone();
-	assert_eq!(created, [room_id.clone(), room_id.clone()]);
+	assert_eq!(created, [room_id.clone(), "caf\u{e9}".to_string(), "caf\u{e9}".to_string()]);
 	assert_eq!(posted, [room_id]);
 
 	// create_room screens the same fields register_bot does.
@@ -2277,7 +2338,7 @@ fn a_room_of_the_earlier_client_keeps_the_id_the_product_gives() {
 		HostChatCreateRoomRequest::V2(v02::HostChatCreateRoomRequest {
 			room_id_source: "jollity".to_string(),
 			name: "Jollity".to_string(),
-			icon: String::new(),
+			icon: None,
 			config: Default::default(),
 		}),
 	))
@@ -3989,11 +4050,14 @@ impl crate::runtime::FundingFeed for GatedFundingPlatform {
 // asked of it, and is let go once the user leaves without picking one.
 #[test]
 fn provider_workers_run_while_the_overlay_is_up() {
-	use crate::host_logic::worker::WorkerTransition::{Start, Stop};
+	use WorkerTransition::{Start, Stop};
 	let services = funding_services();
 	offer_provider(&services, "ramp.dot", RAMP_MANIFEST);
 	let workers = Arc::new(DemandRecorder::default());
-	assert!(services.worker_ledger.install_worker_controller(workers.clone()));
+	assert!(
+		services.workers().install_engine(workers.clone()),
+		"a host installs its worker engine once"
+	);
 	let (answer, answered) = futures::channel::oneshot::channel();
 	let platform = GatedFundingPlatform::new(&services, Some(answered));
 	assert!(services.funding().install_feed(platform.clone()));
@@ -4034,7 +4098,7 @@ fn provider_workers_run_while_the_overlay_is_up() {
 // worker that would be refused each time it connects.
 #[test]
 fn the_overlay_starts_no_worker_for_a_provider_the_stack_does_not_serve() {
-	use crate::host_logic::worker::WorkerTransition::{Start, Stop};
+	use WorkerTransition::{Start, Stop};
 	let tasks = HeldTasks::default();
 	let services = funding_services_on(&crate::store::open_memory_core_db(), tasks.spawner());
 	let entry = |provider_id: &str| crate::host_logic::funding_providers::FundingProviderEntry {
@@ -4046,7 +4110,10 @@ fn the_overlay_starts_no_worker_for_a_provider_the_stack_does_not_serve() {
 	drop(tasks.take());
 	let offered = services.funding_providers().quote_targets();
 	let workers = Arc::new(DemandRecorder::default());
-	assert!(services.worker_ledger.install_worker_controller(workers.clone()));
+	assert!(
+		services.workers().install_engine(workers.clone()),
+		"a host installs its worker engine once"
+	);
 	assert!(services.funding().install_platform(RecordingFundingPlatform::answering(
 		crate::platform::FundingPresentOutcome::Dismissed,
 	)));
@@ -4078,7 +4145,10 @@ fn a_quote_starts_no_worker_for_a_provider_the_stack_does_not_serve() {
 	let services = funding_services_on(&crate::store::open_memory_core_db(), tasks.spawner());
 	offer_provider(&services, "ramp.elsewhere", RAMP_MANIFEST);
 	let workers = Arc::new(DemandRecorder::default());
-	assert!(services.worker_ledger.install_worker_controller(workers.clone()));
+	assert!(
+		services.workers().install_engine(workers.clone()),
+		"a host installs its worker engine once"
+	);
 	assert!(services.funding().install_platform(RecordingFundingPlatform::answering(
 		crate::platform::FundingPresentOutcome::Started,
 	)));
@@ -4124,7 +4194,7 @@ fn a_quote_starts_no_worker_for_a_provider_the_stack_does_not_serve() {
 // the host is not asked to start it, while a provider still served is held.
 #[test]
 fn a_restored_session_starts_no_worker_for_a_provider_the_stack_does_not_serve() {
-	use crate::host_logic::worker::WorkerTransition::Start;
+	use WorkerTransition::Start;
 	let db = crate::store::open_memory_core_db();
 	let (host_config, _) = runtime_config("funding.dot");
 	// Each session is stored by a host on its provider's TLD.
@@ -4171,7 +4241,10 @@ fn a_restored_session_starts_no_worker_for_a_provider_the_stack_does_not_serve()
 	let tasks = HeldTasks::default();
 	let after = funding_services_on(&db, tasks.spawner());
 	let workers = Arc::new(DemandRecorder::default());
-	assert!(after.worker_ledger.install_worker_controller(workers.clone()));
+	assert!(
+		after.workers().install_engine(workers.clone()),
+		"a host installs its worker engine once"
+	);
 	assert!(after.install_funding_platform(RecordingFundingPlatform::answering(
 		crate::platform::FundingPresentOutcome::Started,
 	)));
@@ -7128,28 +7201,32 @@ fn local_storage_subscribe_interrupts_on_a_platform_stream_failure() {
 	);
 }
 
-/// Records every worker-demand transition the ledger reports.
+/// Records every transition the worker manager requests.
 #[derive(Default)]
 struct DemandRecorder {
-	transitions: Mutex<Vec<(String, crate::host_logic::worker::WorkerTransition)>>,
+	transitions: Arc<Mutex<Vec<(String, WorkerTransition)>>>,
+	attempts: Mutex<std::collections::HashMap<String, Arc<crate::WorkerAttempt>>>,
 }
 
 impl DemandRecorder {
-	fn seen(&self) -> Vec<(String, crate::host_logic::worker::WorkerTransition)> {
+	fn seen(&self) -> Vec<(String, WorkerTransition)> {
 		self.transitions.lock().expect("demand recorder mutex poisoned").clone()
+	}
+
+	fn attempt(&self, product: &str) -> Arc<crate::WorkerAttempt> {
+		self.attempts.lock().expect("demand recorder mutex poisoned")[product].clone()
 	}
 }
 
-impl crate::host_logic::worker::WorkerController for DemandRecorder {
-	fn request_worker_transition(
-		&self,
-		product_id: &ProductId,
-		transition: crate::host_logic::worker::WorkerTransition,
-	) {
-		self.transitions
-			.lock()
-			.expect("demand recorder mutex poisoned")
-			.push((product_id.to_string(), transition));
+impl crate::WorkerEngine for DemandRecorder {
+	fn start(&self, attempt: Arc<crate::WorkerAttempt>) -> Arc<dyn crate::WorkerLaunch> {
+		let product = attempt.product().to_string();
+		self.attempts.lock().unwrap().insert(product.clone(), attempt);
+		let transitions = self.transitions.clone();
+		transitions.lock().unwrap().push((product.clone(), WorkerTransition::Start));
+		Arc::new(move || {
+			transitions.lock().unwrap().push((product.clone(), WorkerTransition::Stop))
+		})
 	}
 }
 
@@ -7312,13 +7389,8 @@ fn legacy_create_transaction_accepts_derived_key_then_returns_sso_response() {
 		derivation_index: v01::DerivationIndex::Index(0),
 	};
 	assert_eq!(payload.signer, product_account);
-	assert_eq!(
-		*platform.create_transaction_reviews.lock().unwrap(),
-		vec![CreateTransactionReview::LegacyAccount {
-			account: LegacySigningAccount::Product(product_account),
-			payload: tx_payload,
-		}]
-	);
+	let reviews = platform.create_transaction_reviews.lock().unwrap();
+	assert!(reviews.is_empty(), "the product's own account signs without a review");
 }
 
 #[test]
@@ -7730,15 +7802,17 @@ fn a_declared_contact_is_signed_as_given() {
 		Some(StubContactsPlatform::picking(ALICE)),
 		true,
 	);
+	cache_manifest(&platform, "other-product.dot", r#"{"myapp":["context"]}"#, 0);
 	let handle = picked_contact(&host);
 	assert_ne!(handle.bytes, ALICE, "the handle is not the account");
 	let call = transfer_naming(&handle.bytes);
 
-	// The fixture serves no metadata for this chain, so assembly fails after the prompt.
+	// Another product's account, so the prompt shows the call. The fixture
+	// serves no metadata for this chain, so assembly fails after the prompt.
 	let _ = futures::executor::block_on(host.create_transaction(
 		&CallContext::default(),
 		ProductAccountTxPayload::V1(v01::ProductAccountTxPayload {
-			signer: account_id("myapp.dot", 0),
+			signer: account_id("other-product.dot", 0),
 			genesis_hash: [1; 32],
 			call_data: call.clone(),
 			extensions: vec![],
@@ -7952,33 +8026,25 @@ fn a_broken_auto_signing_slot_fails_sign_raw_rather_than_prompting() {
 	);
 }
 
+/// The deprecated API's signatures are not domain-separated from transaction
+/// signatures, so the kept key never makes one. The paired host does not ask
+/// for the product's own account, and the phone reviews the request.
 #[test]
-fn an_unwatermarked_sign_raw_still_prompts_under_a_grant() {
+fn an_unwatermarked_sign_raw_under_a_grant_goes_to_the_phone() {
 	let (platform, host) = granted_pairing_host();
+	let cx = CallContext::default();
 
 	#[allow(deprecated)]
-	let error = futures::executor::block_on(host.sign_raw_unwatermarked_deprecated(
-		&CallContext::default(),
+	let call = host.sign_raw_unwatermarked_deprecated(
+		&cx,
 		HostSignRawRequest::V1(v01::HostSignRawRequest {
 			account: account_id("myapp.dot", 0),
 			payload: v01::RawPayload::Bytes { bytes: b"hello world".to_vec() },
 		}),
-	))
-	.expect_err("the stub declines the confirmation");
+	);
 
-	std::assert_matches!(
-		error,
-		CallError::Domain(HostSignRawError::V1(v01::HostSignPayloadError::Rejected))
-	);
-	assert_eq!(
-		platform
-			.sign_raw_reviews
-			.lock()
-			.expect("raw signing review list mutex poisoned")
-			.len(),
-		1,
-		"the deprecated API prompts whatever the capability says",
-	);
+	assert!(call.now_or_never().is_none(), "the kept key does not sign it");
+	assert_eq!(platform.sign_raw_reviews.lock().unwrap().len(), 0);
 }
 
 #[test]
@@ -8515,6 +8581,7 @@ fn feature_supported_encodes_response_to_known_bytes() {
 }
 
 mod nft_purse;
+mod product_call;
 mod signing;
 
 /// A pairing host's `HostAccounts` holds a grantee's proof context to the same
@@ -9047,11 +9114,73 @@ fn a_detached_connection_leaves_later_failures_for_the_next_one() {
 	};
 
 	host.connection.detach_renderer();
-	failures.publish(failure.clone().into()).unwrap();
+	failures.publish(failure.clone()).unwrap();
 	let mut second = failures.subscribe::<truapi::latest::GenericError>(host.connection.core_instance);
 
 	let delivered = crate::test_support::next(&mut second).expect("a failure").unwrap();
-	assert_eq!(delivered.into_latest(), failure);
+	assert_eq!(delivered, failure);
+}
+
+#[test]
+fn a_product_that_draws_no_bodies_hears_no_renderer_actions_or_failures() {
+	// Only a Worker draws bodies, so only a Worker hears the presses on them and
+	// the materials that fell back in them. Any other product reads why.
+	let app = scanner_host_for(ExecutableKind::App, None);
+	let mut actions = futures::executor::block_on(truapi::api::Renderer::action_subscribe(
+		&app,
+		&CallContext::default(),
+		truapi::versioned::renderer::HostRendererActionSubscribeRequest::V1,
+	));
+	let mut failures = futures::executor::block_on(truapi::api::Renderer::failure_subscribe(
+		&app,
+		&CallContext::default(),
+		truapi::versioned::renderer::HostRendererFailureSubscribeRequest::V1,
+	));
+
+	let mut cx = core::task::Context::from_waker(futures::task::noop_waker_ref());
+	assert_eq!(
+		actions.poll_next_unpin(&mut cx),
+		core::task::Poll::Ready(Some(Err(CallError::Denied)))
+	);
+	assert_eq!(
+		failures.poll_next_unpin(&mut cx),
+		core::task::Poll::Ready(Some(Err(CallError::Denied)))
+	);
+}
+
+#[test]
+fn a_product_hears_the_renderer_actions_and_failures_published_before_it_subscribed() {
+	// The user can tap a card drawn from a cached tree, and a body can fall
+	// back, before the product listens, so the connection keeps both until the
+	// product subscribes.
+	let host = scanner_host_for(ExecutableKind::Worker, None);
+	let failure = truapi::versioned::renderer::HostRendererFailureSubscribeItem::V1(
+		v01::HostRendererFailureSubscribeItem {
+			context: v01::RenderContext::PocketCard { card_id: "receipts".into() },
+			node: 0,
+			material: None,
+			reason: v01::MaterialFailure::NotFound,
+		},
+	);
+
+	// When
+	host.connection.publish_renderer_action(card_tap()).unwrap();
+	host.connection.publish_renderer_failure(failure.clone()).unwrap();
+	let mut actions = futures::executor::block_on(truapi::api::Renderer::action_subscribe(
+		&host,
+		&CallContext::default(),
+		truapi::versioned::renderer::HostRendererActionSubscribeRequest::V1,
+	));
+	let mut failures = futures::executor::block_on(truapi::api::Renderer::failure_subscribe(
+		&host,
+		&CallContext::default(),
+		truapi::versioned::renderer::HostRendererFailureSubscribeRequest::V1,
+	));
+
+	// Then
+	let mut cx = core::task::Context::from_waker(futures::task::noop_waker_ref());
+	assert_eq!(actions.poll_next_unpin(&mut cx), core::task::Poll::Ready(Some(Ok(card_tap()))));
+	assert_eq!(failures.poll_next_unpin(&mut cx), core::task::Poll::Ready(Some(Ok(failure))));
 }
 
 #[test]
@@ -9750,14 +9879,17 @@ fn a_provider_closes_its_screen_for_a_session_it_serves() {
 // once it connects.
 #[test]
 fn a_provider_worker_that_crashes_mid_session_is_started_and_assigned_again() {
-	use crate::host_logic::worker::WorkerTransition::Start;
+	use WorkerTransition::Start;
 	let services = funding_services();
 	assert!(services.funding().install_platform(RecordingFundingPlatform::answering(
 		crate::platform::FundingPresentOutcome::Started,
 	)));
 	offer_provider(&services, "ramp.dot", RAMP_MANIFEST);
 	let workers = Arc::new(DemandRecorder::default());
-	assert!(services.worker_ledger.install_worker_controller(workers.clone()));
+	assert!(
+		services.workers().install_engine(workers.clone()),
+		"a host installs its worker engine once"
+	);
 	let intent = futures::executor::block_on(services.open_funding(
 		None,
 		new_intent(),
@@ -9780,12 +9912,15 @@ fn a_provider_worker_that_crashes_mid_session_is_started_and_assigned_again() {
 	services.funding().unlink(&ProductId::for_test("ramp.dot"), &crashed);
 	let before_crash = workers.seen().len();
 
-	services.worker_exited(&ProductId::for_test("ramp.dot"));
+	workers.attempt("ramp.dot").failed("provider exited");
 	let restarted = connect_provider(&services, "ramp.dot").calls(1);
 
 	assert_eq!(
 		(workers.seen().split_off(before_crash), restarted),
-		(vec![("ramp.dot".to_string(), Start)], assigned)
+		(
+			vec![("ramp.dot".to_string(), WorkerTransition::Stop), ("ramp.dot".to_string(), Start)],
+			assigned
+		)
 	);
 }
 
@@ -11132,7 +11267,7 @@ fn ending_quotes_mid_ask_releases_the_worker() {
 		Duration::from_mins(1),
 		Duration::from_mins(10),
 	);
-	let mid_ask = eventually(5, || services.worker_ledger.count(&ramp) == 1);
+	let mid_ask = eventually(5, || services.workers().count(&ramp) == 1);
 	let pending = services
 		.funding_quotes()
 		.shown(&intent)
@@ -11141,7 +11276,7 @@ fn ending_quotes_mid_ask_releases_the_worker() {
 	services.funding_quotes().end(&intent);
 
 	assert_eq!(
-		(pending, mid_ask, eventually(5, || services.worker_ledger.count(&ramp) == 0)),
+		(pending, mid_ask, eventually(5, || services.workers().count(&ramp) == 0)),
 		(Some(vec![crate::platform::FundingQuoteState::Pending]), true, true)
 	);
 }
@@ -11179,7 +11314,7 @@ fn quotes_in_flight_end_once_a_provider_takes_the_session() {
 		rows.iter()
 			.any(|row| matches!(row.state, crate::platform::FundingQuoteState::Quoted { .. }))
 	});
-	let before_taken = services.worker_ledger.count(&other);
+	let before_taken = services.workers().count(&other);
 
 	assert!(
 		futures::executor::block_on(services.select_funding_provider(
@@ -11190,10 +11325,7 @@ fn quotes_in_flight_end_once_a_provider_takes_the_session() {
 		.expect("selected")
 	);
 
-	assert_eq!(
-		(before_taken, eventually(5, || services.worker_ledger.count(&other) == 0)),
-		(1, true)
-	);
+	assert_eq!((before_taken, eventually(5, || services.workers().count(&other) == 0)), (1, true));
 }
 
 // Only providers whose routes carry the ask's rail are asked, and what their
@@ -11592,7 +11724,7 @@ fn a_second_cancel_ends_the_session_and_releases_the_worker() {
 	let intent = served_session(&services, 500);
 	let cancel = || futures::executor::block_on(services.cancel_funding(&intent)).expect("cancel");
 	let held_count = |count| {
-		eventually(5, || services.worker_ledger.count(&ProductId::for_test("ramp.dot")) == count)
+		eventually(5, || services.workers().count(&ProductId::for_test("ramp.dot")) == count)
 	};
 	let held = held_count(1);
 
@@ -11686,7 +11818,7 @@ fn a_cancel_after_money_moved_is_negotiated_with_the_provider() {
 			lapsed,
 			futures::executor::block_on(services.confirm_funding_cancel(&lapsing, None))
 				.expect("confirm"),
-			services.worker_ledger.count(&ProductId::for_test("ramp.dot")),
+			services.workers().count(&ProductId::for_test("ramp.dot")),
 		),
 		(
 			2,
@@ -12569,7 +12701,7 @@ fn a_docked_card_is_screened_like_a_posted_custom_message() {
 		HostChatCreateRoomRequest::V2(v02::HostChatCreateRoomRequest {
 			room_id_source: "room".to_string(),
 			name: "Room".to_string(),
-			icon: String::new(),
+			icon: None,
 			config: Default::default(),
 		}),
 	))
@@ -13209,28 +13341,22 @@ fn a_cancel_offer_lapses_on_time_once_money_moved() {
 	assert_eq!((offered, lapsed), (true, true));
 }
 
-/// A worker controller that, as `ramp.dot`'s worker starts, ends session
+/// A worker engine that, as `ramp.dot`'s worker starts, ends session
 /// `ends`, the way a worker that calls back while starting can.
-struct EndingWorkerController {
+struct EndingWorkerEngine {
 	services: std::sync::Weak<RuntimeServices>,
 	ends: Mutex<Option<String>>,
 }
 
-impl crate::host_logic::worker::WorkerController for EndingWorkerController {
-	fn request_worker_transition(
-		&self,
-		product_id: &ProductId,
-		transition: crate::host_logic::worker::WorkerTransition,
-	) {
-		if product_id.as_str() != "ramp.dot" ||
-			transition != crate::host_logic::worker::WorkerTransition::Start
-		{
-			return;
+impl crate::WorkerEngine for EndingWorkerEngine {
+	fn start(&self, attempt: Arc<crate::WorkerAttempt>) -> Arc<dyn crate::WorkerLaunch> {
+		if attempt.product().as_str() != "ramp.dot" {
+			return Arc::new(|| {});
 		}
 		let (Some(services), Some(intent)) =
 			(self.services.upgrade(), self.ends.lock().expect("ends mutex poisoned").take())
 		else {
-			return;
+			return Arc::new(|| {});
 		};
 		// Ended before the callback returns, on a thread of its own as the
 		// callback runs on the core's executor.
@@ -13246,6 +13372,7 @@ impl crate::host_logic::worker::WorkerController for EndingWorkerController {
 		})
 		.join()
 		.expect("ending thread");
+		Arc::new(|| {})
 	}
 }
 
@@ -13286,25 +13413,24 @@ fn a_session_ended_while_workers_start_lets_its_worker_go() {
 	);
 
 	let after = funding_services_on(&db, Spawner::for_test());
-	let controller = Arc::new(EndingWorkerController {
+	let engine = Arc::new(EndingWorkerEngine {
 		services: Arc::downgrade(&after),
 		ends: Mutex::new(Some(second.clone())),
 	});
-	assert!(after.worker_ledger.install_worker_controller(controller));
+	assert!(after.workers().install_engine(engine), "a host installs its worker engine once");
 	assert!(after.install_funding_platform(RecordingFundingPlatform::answering(
 		crate::platform::FundingPresentOutcome::Started,
 	)));
 	let ended =
 		eventually(5, || after.funding().get(&second).is_some_and(|session| session.is_terminal()));
-	let released =
-		eventually(5, || after.worker_ledger.count(&ProductId::for_test("other.dot")) == 0);
+	let released = eventually(5, || after.workers().count(&ProductId::for_test("other.dot")) == 0);
 
 	assert_eq!(
 		(
 			after.funding().get(&first).map(|session| session.is_terminal()),
 			ended,
 			released,
-			after.worker_ledger.count(&ProductId::for_test("ramp.dot")),
+			after.workers().count(&ProductId::for_test("ramp.dot")),
 		),
 		(Some(false), true, true, 1)
 	);
@@ -13701,7 +13827,7 @@ fn an_ask_holds_a_bounded_number_of_workers_at_once() {
 	let held = || {
 		providers
 			.iter()
-			.filter(|provider| services.worker_ledger.count(&ProductId::for_test(provider)) > 0)
+			.filter(|provider| services.workers().count(&ProductId::for_test(provider)) > 0)
 			.count()
 	};
 	assert!(eventually(5, || held() == 8), "eight asked");

@@ -2,16 +2,7 @@
 appId: ${APP_ID}
 name: Settings and wallet smoke
 ---
-- launchApp
-# First-run tips can appear a few seconds in, over the screen, so each attempt closes them first.
-- retry:
-    maxRetries: 3
-    commands:
-      - runFlow: flows/dismiss-tips.yaml
-      - extendedWaitUntil:
-          visible:
-            id: chats_new_chat_button
-          timeout: 15000
+- runFlow: flows/launch.yaml
 
 - runFlow:
     file: flows/open-tab.yaml

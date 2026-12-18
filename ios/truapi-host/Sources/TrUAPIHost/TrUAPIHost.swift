@@ -168,22 +168,6 @@ public protocol HostBridge: AnyObject, Sendable {
     /// core builds its own extrinsics the same way. Defaults to none.
     func transactionExtensionVersions() async throws -> ExtensionVersionMap
 
-    /// Request a product worker transition. `.start` means run the worker now;
-    /// `.stop` means it is no longer needed and may stop. Every
-    /// transition arrives here in ledger order, the ones the app asks for by
-    /// taking a reference of its own included.
-    ///
-    /// Demand is runtime-wide, so the core invokes this only on the bridge
-    /// ``TrUAPIHostRuntime/init(bridge:runtimeConfig:)`` was given, never on
-    /// the per-execution bridge passed to
-    /// ``TrUAPIHostRuntime/openProductExecution(bridge:configuration:chat:game:)``.
-    /// Can arrive on any thread, including synchronously on the calling
-    /// thread when a worker claim is acquired or released, often the main thread
-    /// and re-entrantly: hand the transition off rather than blocking on
-    /// another thread from inside it. Defaults to a no-op for a host that
-    /// runs no workers.
-    func requestWorkerTransition(productId: ProductId, transition: WorkerTransition)
-
     /// The product's worker crashed `crashes` times in a row while it was
     /// needed: tell the user that product is not working. The core keeps
     /// starting it again, waiting longer each time, so this needs no answer.
@@ -207,8 +191,8 @@ public protocol HostBridge: AnyObject, Sendable {
     /// While `pending` is true, keep a background task running that awaits
     /// ``TrUAPIHostRuntime/runDurableRecovery()``; false means nothing needs
     /// it. Reported on change, starting with the state the runtime finds at
-    /// launch. Runtime-wide, like `requestWorkerTransition`, and arrives on a
-    /// core thread: hand it off rather than blocking. Defaults to a no-op
+    /// launch. The runtime delivers it on a core thread. Hand it off without
+    /// blocking that thread. Defaults to a no-op
     /// for a host that runs no durable work.
     func durableWorkChanged(pending: Bool)
 
@@ -258,7 +242,7 @@ public protocol HostBridge: AnyObject, Sendable {
 }
 
 /// Native Chat storage and UI surface. Implement and pass to
-/// ``TrUAPIHostRuntime/openProductExecution(bridge:configuration:chat:game:)``
+/// ``WorkerAttempt/openExecution(bridge:chat:game:)``
 /// when the host supports the Chat modality; hosts without it pass nothing.
 /// Native Chat storage and UI surface, called from the process-wide dispatch
 /// pool shared by every product execution: implementations must be safe to
@@ -274,7 +258,41 @@ public protocol ChatHostBridge: AnyObject, Sendable {
     /// earlier client, the id that the product gave. The core has bounded and
     /// normalized these arguments and screened the icon scheme; escaping them
     /// for the surface that renders them is still the host's job.
+    ///
+    /// A room id is unique only among the rooms of one product, so the host
+    /// keeps each room under the product and the id. A product built against
+    /// the earlier client chooses its room ids freely. The host never changes a
+    /// room that the product does not host: a room of another product with the
+    /// same id, or a room that the product takes part in as a bot.
+    ///
+    /// The icon is the text form of the room icon: empty for no icon, a
+    /// `data:` URL with a Base64 PNG, JPEG or WebP payload, or the CID of a
+    /// Bulletin preimage. ``chatRoomIconText(icon:)`` makes it from the
+    /// ``ImageSource`` of ``createRoom(roomId:name:icon:config:)``; an archive
+    /// icon has no text form, so it is empty here.
+    ///
+    /// The default ``createRoom(roomId:name:icon:config:)`` calls it for a
+    /// room with ``ChatRoomConfig/hostDefault``, so a host that keeps only the
+    /// default configuration implements this one. A host that implements
+    /// ``createRoom(roomId:name:icon:config:)`` needs nothing here. The default
+    /// refuses the room.
     func createRoom(roomId: String, name: String, icon: String) async throws
+        -> ChatRoomRegistrationStatus
+
+    /// Create or resolve a room as ``createRoom(roomId:name:icon:)`` does, and
+    /// keep `config` for it in the same step, across restarts, for a new room
+    /// and for a room that exists. A change of `productSource` discards the
+    /// stored messages or the cached pages of the room, and its preview.
+    ///
+    /// `icon` is an image that the core accepted, or `nil` for no icon. The
+    /// icon of a product built against the earlier client is an inline PNG,
+    /// JPEG or WebP image or `nil`.
+    ///
+    /// Throw ``HostChatCreateRoomError/UnsupportedConfig`` for a configuration
+    /// the host cannot keep, before it creates or changes anything. The
+    /// default keeps only ``ChatRoomConfig/hostDefault``. A host that keeps
+    /// other configurations also overrides ``room(roomId:)`` to answer them.
+    func createRoom(roomId: String, name: String, icon: ImageSource?, config: ChatRoomConfig) async throws
         -> ChatRoomRegistrationStatus
 
     /// Register or resolve a native product Chat bot. The core has bounded and
@@ -300,15 +318,125 @@ public protocol ChatHostBridge: AnyObject, Sendable {
     func postMessage(roomId: String, content: ChatMessageContent, alt: String?) async throws -> String
 
     /// Set what a product's native Chat room shows below its messages, and
-    /// keep it until the product sets another.
+    /// keep it until the product sets another. A room without a footer shows
+    /// the text input.
     func setRoomFooter(roomId: String, footer: ChatRoomFooter) async throws
 
-    /// Return the current product-scoped native Chat rooms.
+    /// Return the current product-scoped native Chat rooms. The default
+    /// ``room(roomId:)`` reads the room of each change to a room from this
+    /// list, so a host that cannot read its rooms throws: an empty list makes
+    /// the core answer `UnknownRoom` for a room that exists.
     func listRooms() async throws -> [ChatRoom]
+
+    /// Return how the product takes part in one room: ``ChatRoomState/unknown``
+    /// for a room that the product never created, ``ChatRoomState/bot`` for a
+    /// room that it takes part in as a bot, or ``ChatRoomState/hosted(config:)``
+    /// with the configuration of the last `createRoom` of a room that it hosts.
+    /// The core reads it once before each change to a room. The host looks the
+    /// room up among the rooms of the product only, and throws when it cannot
+    /// read its rooms. The default finds the room in ``listRooms()`` and pairs
+    /// a room that the product hosts with ``ChatRoomConfig/hostDefault``. A
+    /// host that serves a Chat Extension v2 request implements `room` with a
+    /// read of one room, because the default reads the whole room list for
+    /// each change to a room.
+    func room(roomId: String) async throws -> ChatRoomState
+
+    /// Replace the name, description, icon and empty-room text of a room, and
+    /// answer ``ChatRoomChangeOutcome/applied``. The icon change keeps,
+    /// removes or replaces the icon. The default answers
+    /// ``ChatRoomChangeOutcome/unsupported``.
+    func setRoomMetadata(roomId: String, metadata: ChatRoomMetadata) async throws -> ChatRoomChangeOutcome
+
+    /// Replace how a room shows in the chat list, and answer
+    /// ``ChatRoomChangeOutcome/applied``. The default answers
+    /// ``ChatRoomChangeOutcome/unsupported``.
+    func setRoomPreview(roomId: String, preview: ChatRoomPreview) async throws -> ChatRoomChangeOutcome
+
+    /// Delete a room with its messages, cache and declarations, close its
+    /// screen, and answer ``ChatRoomChangeOutcome/applied``. A room that does
+    /// not exist is not an error. The core has not checked that the product
+    /// created the room, so the host deletes only a room that the product
+    /// hosts, and does nothing for any other id. The default answers
+    /// ``ChatRoomChangeOutcome/unsupported``.
+    func deleteRoom(roomId: String) async throws -> ChatRoomChangeOutcome
+
+    /// Apply one change to the messages of a room. With `persist` the host
+    /// stores the change. Without it the host applies the change only to an
+    /// open room screen and to the chat list preview.
+    ///
+    /// Return ``ChatFeedOutcome/applied``, or ``ChatFeedOutcome/refused(error:)``
+    /// with the error that names why the host did not apply the change. The
+    /// product receives that error as its own. Throw only for a failure of the
+    /// host, which the product
+    /// receives as `HostFailure`. The default answers
+    /// ``ChatFeedOutcome/unsupported``.
+    func updateFeed(roomId: String, update: ChatFeedUpdate, persist: Bool) async throws -> ChatFeedOutcome
+}
+
+/// Defaults for a host that does not serve the Chat Extension v2 requests yet.
+/// The product receives `Unsupported` for each request, with one exception:
+/// the host creates a room with the configuration that keeps the behaviour
+/// that it serves, and refuses any other before it creates anything. The
+/// three-argument `createRoom` refuses the room, so a host implements it or
+/// the four-argument one.
+public extension ChatHostBridge {
+    func createRoom(roomId _: String, name _: String, icon _: String) async throws -> ChatRoomRegistrationStatus {
+        throw HostRejection.Rejected(reason: "this host does not create chat rooms")
+    }
+
+    func createRoom(
+        roomId: String,
+        name: String,
+        icon: ImageSource?,
+        config: ChatRoomConfig
+    ) async throws -> ChatRoomRegistrationStatus {
+        guard config == .hostDefault else { throw HostChatCreateRoomError.UnsupportedConfig }
+        return try await createRoom(roomId: roomId, name: name, icon: chatRoomIconText(icon: icon))
+    }
+
+    func room(roomId: String) async throws -> ChatRoomState {
+        guard let room = try await listRooms().first(where: { $0.roomId == roomId }) else {
+            return .unknown
+        }
+        switch room.participatingAs {
+        case .roomHost:
+            return .hosted(config: .hostDefault)
+        case .bot:
+            return .bot
+        }
+    }
+
+    func setRoomMetadata(roomId _: String, metadata _: ChatRoomMetadata) async throws -> ChatRoomChangeOutcome {
+        .unsupported
+    }
+
+    func setRoomPreview(roomId _: String, preview _: ChatRoomPreview) async throws -> ChatRoomChangeOutcome {
+        .unsupported
+    }
+
+    func deleteRoom(roomId _: String) async throws -> ChatRoomChangeOutcome {
+        .unsupported
+    }
+
+    func updateFeed(
+        roomId _: String,
+        update _: ChatFeedUpdate,
+        persist _: Bool
+    ) async throws -> ChatFeedOutcome {
+        .unsupported
+    }
+}
+
+public extension ChatRoomConfig {
+    /// The configuration of a room that declares nothing: the host stores the
+    /// messages and serves every part of the room itself.
+    static var hostDefault: ChatRoomConfig {
+        ChatRoomConfig(productSource: false, reactionDetails: false)
+    }
 }
 
 /// Native game-reminder surface. Implement and pass to
-/// ``TrUAPIHostRuntime/openProductExecution(bridge:configuration:chat:game:)``
+/// ``TrUAPIHostRuntime/openAppExecution(bridge:productId:chat:game:)``
 /// when the host can hold reminders; hosts without one pass nothing. Both
 /// calls are async, so an implementation may hop to the main actor to answer;
 /// implementations must be safe to enter concurrently.
@@ -533,7 +661,6 @@ public extension HostBridge {
     func transactionExtensionVersions() async throws -> ExtensionVersionMap {
         ExtensionVersionMap(chains: [])
     }
-    func requestWorkerTransition(productId: ProductId, transition: WorkerTransition) {}
     func workerCrashing(productId: ProductId, crashes: UInt32) {}
     func devicePaired(device: PairedSsoPeer) {}
     func durableWorkChanged(pending: Bool) {}
@@ -576,10 +703,11 @@ private final class ChatCallbackAdapter: NativeChatCallbacks, @unchecked Sendabl
     func createRoom(
         roomId: String,
         name: String,
-        icon: String
+        icon: ImageSource?,
+        config: ChatRoomConfig
     ) async throws -> ChatRoomRegistrationStatus {
-        try await withHostRejection {
-            try await bridge.createRoom(roomId: roomId, name: name, icon: icon)
+        try await withRoomRejection {
+            try await bridge.createRoom(roomId: roomId, name: name, icon: icon, config: config)
         }
     }
 
@@ -607,6 +735,47 @@ private final class ChatCallbackAdapter: NativeChatCallbacks, @unchecked Sendabl
 
     func listRooms() async throws -> [ChatRoom] {
         try await withHostRejection { try await bridge.listRooms() }
+    }
+
+    func room(roomId: String) async throws -> ChatRoomState {
+        try await withHostRejection { try await bridge.room(roomId: roomId) }
+    }
+
+    func setRoomMetadata(roomId: String, metadata: ChatRoomMetadata) async throws -> ChatRoomChangeOutcome {
+        try await withHostRejection {
+            try await bridge.setRoomMetadata(roomId: roomId, metadata: metadata)
+        }
+    }
+
+    func setRoomPreview(roomId: String, preview: ChatRoomPreview) async throws -> ChatRoomChangeOutcome {
+        try await withHostRejection {
+            try await bridge.setRoomPreview(roomId: roomId, preview: preview)
+        }
+    }
+
+    func deleteRoom(roomId: String) async throws -> ChatRoomChangeOutcome {
+        try await withHostRejection { try await bridge.deleteRoom(roomId: roomId) }
+    }
+
+    func updateFeed(roomId: String, update: ChatFeedUpdate, persist: Bool) async throws -> ChatFeedOutcome {
+        try await withHostRejection {
+            try await bridge.updateFeed(roomId: roomId, update: update, persist: persist)
+        }
+    }
+
+    /// Pass a ``HostChatCreateRoomError`` to the product as it is, and any
+    /// other error as ``HostChatCreateRoomError/Unknown(reason:)``. A
+    /// ``HostRejection`` keeps the reason that the host wrote.
+    private func withRoomRejection<T>(_ operation: () async throws -> T) async throws -> T {
+        do {
+            return try await operation()
+        } catch let refusal as HostChatCreateRoomError {
+            throw refusal
+        } catch HostRejection.Rejected(let reason) {
+            throw HostChatCreateRoomError.Unknown(reason: reason)
+        } catch {
+            throw HostChatCreateRoomError.Unknown(reason: hostRejectionReason(error))
+        }
     }
 }
 
@@ -818,10 +987,6 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
 
     func onCoreEvent(marker: String, attributes: [CoreAttribute]) {
         bridge.onCoreEvent(marker: marker, attributes: attributes)
-    }
-
-    func requestWorkerTransition(productId: ProductId, transition: WorkerTransition) {
-        bridge.requestWorkerTransition(productId: productId, transition: transition)
     }
 
     func workerCrashing(productId: ProductId, crashes: UInt32) {
@@ -1073,20 +1238,26 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     private var balanceRetainer: NativeBalanceCallbacks?
     private var scannerRetainer: NativeScannerCallbacks?
 
-    public convenience init(bridge: HostBridge, runtimeConfig: HostRuntimeConfig) throws {
-        try self.init(bridge: bridge, runtimeConfig: runtimeConfig, notificationCenter: .default)
+    public convenience init(
+        bridge: HostBridge,
+        runtimeConfig: HostRuntimeConfig,
+        workerEngine: WorkerEngine
+    ) throws {
+        try self.init(
+            bridge: bridge, runtimeConfig: runtimeConfig, notificationCenter: .default, workerEngine: workerEngine
+        )
     }
 
     init(
         bridge: HostBridge,
         runtimeConfig: HostRuntimeConfig,
-        notificationCenter: NotificationCenter
+        notificationCenter: NotificationCenter,
+        workerEngine: WorkerEngine
     ) throws {
         let adapter = HostCallbackAdapter(bridge: bridge)
         callbackRetainer = adapter
         let inner = try NativeTrUApiHostRuntime.withRuntimeConfig(
-            callbacks: adapter,
-            runtimeConfig: runtimeConfig
+            callbacks: adapter, runtimeConfig: runtimeConfig, workerEngine: workerEngine
         )
         self.inner = inner
         self.notificationCenter = notificationCenter
@@ -1347,49 +1518,67 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         inner.notifyBalance(available: available)
     }
 
-    /// Open one executable connection with a host-assigned immutable context.
+    /// Open one App connection for a product.
     /// Pass `chat` to install the host's Chat adapter; hosts without the Chat
     /// modality omit it. Pass `game` to hold game reminders, and omit it
-    /// where the host cannot.
-    public func openProductExecution(
+    /// where the host cannot. A worker opens its execution through its `WorkerAttempt`.
+    /// Throws if the stack does not serve `productId`.
+    public func openAppExecution(
         bridge: HostBridge,
-        configuration: ProductExecutionConfig,
+        productId: ProductId,
         chat: ChatHostBridge? = nil,
         game: GameHostBridge? = nil
     ) throws -> TrUAPIProductExecution {
-        let adapter = HostCallbackAdapter(bridge: bridge)
-        let chatAdapter = chat.map { ChatCallbackAdapter(bridge: $0) }
-        let gameAdapter = game.map { GameCallbackAdapter(bridge: $0) }
-        let execution = try inner.openProductExecution(
-            callbacks: adapter,
-            chatCallbacks: chatAdapter,
-            gameCallbacks: gameAdapter,
-            executionConfig: configuration
-        )
-        return TrUAPIProductExecution(
-            inner: execution,
-            callbackRetainer: adapter,
-            chatRetainer: chatAdapter,
-            gameRetainer: gameAdapter
-        )
+        try TrUAPIProductExecution(bridge: bridge, chat: chat, game: game) { callbacks in
+            try inner.openAppExecution(productId: productId, callbacks: callbacks)
+        }
+    }
+
+    /// Open one Widget connection for a product, with the same adapters as
+    /// ``openAppExecution(bridge:productId:chat:game:)``.
+    public func openWidgetExecution(
+        bridge: HostBridge,
+        productId: ProductId,
+        chat: ChatHostBridge? = nil,
+        game: GameHostBridge? = nil
+    ) throws -> TrUAPIProductExecution {
+        try TrUAPIProductExecution(bridge: bridge, chat: chat, game: game) { callbacks in
+            try inner.openWidgetExecution(productId: productId, callbacks: callbacks)
+        }
     }
 
     public func disconnect() {
         inner.disconnect()
     }
 
-    /// Take one reference on the worker until this consumer releases its claim.
-    /// A claim under an id the stack does not serve holds nothing.
-    public func claimWorker(productId: ProductId) -> NativeWorkerClaim {
+    /// Keep the worker running until this consumer releases its claim.
+    /// Returns nil for a product this stack cannot serve, and for any product
+    /// after ``shutdownProductWorkers()``.
+    public func claimWorker(productId: ProductId) -> (any WorkerClaim)? {
         inner.claimWorker(productId: productId)
     }
 
-    /// Report that the product's worker stopped without the host asking, as
-    /// on a crash or a system kill. While references remain, `.start` is
-    /// reported again through
-    /// ``HostBridge/requestWorkerTransition(productId:transition:)``.
-    public func workerExited(productId: ProductId) {
-        inner.workerExited(productId: productId)
+    /// Observe the current startup and its replacements without holding the worker open.
+    public func workerExecutionState(productId: ProductId) -> AsyncStream<WorkerState> {
+        WorkerStateObserver.stream { observer in
+            inner.observeWorkerExecution(productId: productId, observer: observer)
+        }
+    }
+
+    /// Deliver a press inside a body the product's worker drew. Throws
+    /// `ProductRuntimeError.NotConnected` while the worker is not running.
+    public func publishWorkerRendererAction(productId: ProductId, action: HostRendererActionSubscribeItem) throws {
+        try inner.publishWorkerRendererAction(productId: productId, action: action)
+    }
+
+    /// Restart a worker in use after its entry changes.
+    public func reloadWorker(productId: ProductId) {
+        inner.reloadWorker(productId: productId)
+    }
+
+    /// Revoke this session's workers and finish their observations.
+    public func shutdownProductWorkers() {
+        inner.shutdownProductWorkers()
     }
 
     /// Forget one product: revoke its grants and Allow once answers, then
@@ -1505,6 +1694,14 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         }
     }
 
+    /// Keeps `text` on the device as a material and returns its 32-byte ID, for
+    /// resolutions started afterwards to draw without Bulletin. Keep it before
+    /// anything resolves the material: a resolution already waiting on Bulletin
+    /// for it does not get the kept text. Throws `NativeKeepMaterialError`.
+    public func keepMaterial(text: Data) async throws -> Bytes32 {
+        try await inner.keepMaterial(text: text)
+    }
+
     /// The materials of `tree`, a saved face or a preview, in `context`: for each
     /// `Materials` node, whether it loads, draws its layers or draws plain.
     /// Unless `floatFilterable`, the shaders filter 32-bit float images
@@ -1513,6 +1710,17 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     public func resolveMaterials(tree: RendererNode, context: RenderContext, floatFilterable: Bool) -> MaterialsResolution {
         MaterialsResolution { observer in
             inner.resolveMaterials(tree: tree, context: context, floatFilterable: floatFilterable, observer: observer)
+        }
+    }
+
+    /// Resolve a live worker's tree and report material fallbacks to the execution that drew it.
+    public func resolveMaterials(
+        for execution: WorkerExecution, tree: RendererNode, context: RenderContext, floatFilterable: Bool
+    ) throws -> MaterialsResolution {
+        try MaterialsResolution { observer in
+            try inner.resolveWorkerMaterials(
+                execution: execution, tree: tree, context: context, floatFilterable: floatFilterable, observer: observer
+            )
         }
     }
 
@@ -1556,6 +1764,10 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     /// `SessionUiInfo.deviceEncPublicKey`.
     public func deviceEncryptionKey() throws -> Data {
         try inner.deviceEncryptionKey()
+    }
+
+    public func replaceDeviceEncryptionKey(secret: Data) throws {
+        try inner.replaceDeviceEncryptionKey(secret: secret)
     }
 
     /// Bind one peer to the wallet matching the transport's public keys.
@@ -1667,9 +1879,6 @@ public protocol TrUAPIProductExecutionProtocol: AnyObject, Sendable {
     func startWsBridge(bindPort: UInt16) throws -> WsBridgeEndpoint
     func stopWsBridge()
     func close()
-    func publishChatAction(_ action: HostChatActionSubscribeItem) throws
-    func render(_ request: ProductRendererRenderRequest) throws -> AsyncThrowingStream<RendererNode, Error>
-    func publishRendererAction(_ item: HostRendererActionSubscribeItem) throws
     func permissionAuthorizationStatus(
         request: PermissionAuthorizationRequest
     ) async throws -> PermissionAuthorizationStatus
@@ -1684,7 +1893,6 @@ public protocol TrUAPIProductExecutionProtocol: AnyObject, Sendable {
     func notifyPreimageChanged(key: Data, value: Data?)
     func notifyChainResponse(connectionId: UInt32, json: String)
     func notifyChainClosed(connectionId: UInt32)
-    func notifyChatRoomsChanged(rooms: [ChatRoom])
     func sessionChatIdentityKey() throws -> Data?
 }
 
@@ -1696,15 +1904,15 @@ public final class TrUAPIProductExecution: TrUAPIProductExecutionProtocol, @unch
     private let gameRetainer: NativeGameCallbacks?
 
     fileprivate init(
-        inner: NativeProductExecution,
-        callbackRetainer: HostCallbacks,
-        chatRetainer: NativeChatCallbacks?,
-        gameRetainer: NativeGameCallbacks?
-    ) {
-        self.inner = inner
-        self.callbackRetainer = callbackRetainer
-        self.chatRetainer = chatRetainer
-        self.gameRetainer = gameRetainer
+        bridge: HostBridge,
+        chat: ChatHostBridge?,
+        game: GameHostBridge?,
+        open: (ExecutionCallbacks) throws -> NativeProductExecution
+    ) rethrows {
+        callbackRetainer = HostCallbackAdapter(bridge: bridge)
+        chatRetainer = chat.map { ChatCallbackAdapter(bridge: $0) }
+        gameRetainer = game.map { GameCallbackAdapter(bridge: $0) }
+        inner = try open(ExecutionCallbacks(host: callbackRetainer, chat: chatRetainer, game: gameRetainer))
     }
 
     deinit {
@@ -1721,22 +1929,6 @@ public final class TrUAPIProductExecution: TrUAPIProductExecutionProtocol, @unch
 
     public func close() {
         inner.shutdown()
-    }
-
-    public func publishChatAction(_ action: HostChatActionSubscribeItem) throws {
-        try inner.publishChatAction(action: action)
-    }
-
-    public func render(
-        _ request: ProductRendererRenderRequest
-    ) throws -> AsyncThrowingStream<RendererNode, Error> {
-        try observedStream(RendererStreamObserver.init(continuation:)) { observer in
-            try inner.render(request: request, observer: observer)
-        }
-    }
-
-    public func publishRendererAction(_ item: HostRendererActionSubscribeItem) throws {
-        try inner.publishRendererAction(item: item)
     }
 
     /// The materials of `tree`, a body this execution's product rendered in
@@ -1801,9 +1993,26 @@ public final class TrUAPIProductExecution: TrUAPIProductExecutionProtocol, @unch
     public func sessionChatIdentityKey() throws -> Data? {
         try inner.sessionChatIdentityKey()
     }
+}
 
-    public func notifyChatRoomsChanged(rooms: [ChatRoom]) {
-        inner.notifyChatRoomsChanged(rooms: rooms)
+extension WorkerAttempt {
+    /// Open the execution belonging to this startup, with the product and kind fixed by Rust.
+    public func openExecution(
+        bridge: HostBridge,
+        chat: ChatHostBridge? = nil,
+        game: GameHostBridge? = nil
+    ) throws -> TrUAPIProductExecution {
+        try TrUAPIProductExecution(bridge: bridge, chat: chat, game: game) { callbacks in
+            try openExecution(callbacks: callbacks)
+        }
+    }
+}
+
+extension WorkerExecution {
+    public func render(_ request: ProductRendererRenderRequest) throws -> AsyncThrowingStream<RendererNode, Error> {
+        try observedStream(RendererStreamObserver.init(continuation:)) { observer in
+            try render(request: request, observer: observer)
+        }
     }
 }
 
@@ -1887,7 +2096,7 @@ private final class PublicProfileStreamObserver: NativePublicProfileObserver {
     }
 }
 
-private final class RendererStreamObserver: NativeRendererObserver, @unchecked Sendable {
+private final class RendererStreamObserver: RendererObserver, @unchecked Sendable {
     private let continuation: AsyncThrowingStream<RendererNode, Error>.Continuation
 
     init(continuation: AsyncThrowingStream<RendererNode, Error>.Continuation) {
@@ -1918,12 +2127,12 @@ public final class MaterialsResolution: @unchecked Sendable {
     private let handle: NativeMaterialsResolution
     private let continuation: AsyncStream<ResolvedMaterials>.Continuation
 
-    fileprivate init(_ subscribe: (NativeMaterialsObserver) -> NativeMaterialsResolution) {
+    fileprivate init(_ subscribe: (NativeMaterialsObserver) throws -> NativeMaterialsResolution) rethrows {
         let (resolved, continuation) = AsyncStream.makeStream(
             of: ResolvedMaterials.self,
             bufferingPolicy: .bufferingNewest(1)
         )
-        let handle = subscribe(MaterialsStreamObserver(continuation: continuation))
+        let handle = try subscribe(MaterialsStreamObserver(continuation: continuation))
         continuation.onTermination = { @Sendable _ in
             handle.cancel()
         }

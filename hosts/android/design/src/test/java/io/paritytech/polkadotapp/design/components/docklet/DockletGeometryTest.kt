@@ -128,6 +128,39 @@ class DockletGeometryTest {
     }
 
     @Test
+    fun `highlight keeps 80 dp when the dock is 440 dp wide`() {
+        assertDp(80f, DockletGeometry.highlightWidth(440.dp))
+    }
+
+    @Test
+    fun `highlight keeps 80 dp when the screen is 378 dp wide`() {
+        assertDp(80f, DockletGeometry.highlightWidth(gestureDock(screenWidth = 378f).width))
+    }
+
+    @Test
+    fun `highlight shrinks below 80 dp when the screen is 377 dp wide`() {
+        assertDp(79f, DockletGeometry.highlightWidth(gestureDock(screenWidth = 377f).width))
+    }
+
+    @Test
+    fun `highlight is 62 dp and clears the neighbouring icon when the screen is 360 dp wide`() {
+        val dock = gestureDock(screenWidth = 360f)
+        val centres = DockletGeometry.slotCentres(dock.width)
+        val half = DockletGeometry.highlightWidth(dock.width) / 2
+        val iconHalf = DockletGeometry.SlotIconSize / 2
+
+        assertDp(62f, DockletGeometry.highlightWidth(dock.width))
+        assertTrue(centres[0] + half <= centres[1] - iconHalf)
+        assertTrue(centres[1] - half >= centres[0] + iconHalf)
+        assertTrue(centres[2] + half <= centres[3] - iconHalf)
+    }
+
+    @Test
+    fun `highlight never gets narrower than the icon plus clearance when the screen is 300 dp wide`() {
+        assertDp(36f, DockletGeometry.highlightWidth(gestureDock(screenWidth = 300f).width))
+    }
+
+    @Test
     fun `touch spans meet at the midpoint when the dock is 372 7 dp wide`() {
         assertSpans(
             listOf(4f to 76.675f, 76.675f to 149.35f, 223.35f to 296.025f, 296.025f to 368.7f),
@@ -168,14 +201,38 @@ class DockletGeometryTest {
     @Test
     fun `card body ends 22 dp below the risen dock top when step 1 lays out`() {
         val dock = phoneRestDock()
-        val card = DockletGeometry.step1CardFrame(dock)
+        val card = DockletGeometry.step1CardFrame(dock, statusInset = 37.8f.dp)
         val risenTop = DockletGeometry.step1DockTop(dock)
 
         assertDp((dock.top - 2.dp).value, risenTop)
         assertDp((risenTop + 22.dp).value, card.bottom)
-        assertDp(204f, card.height)
+        assertDp(437.7f, card.height)
         assertDp(dock.left.value, card.left)
         assertDp(dock.width.value, card.width)
+    }
+
+    @Test
+    fun `step 1 body is the card width plus 65 dp on every card width`() {
+        val widths = listOf(372.7f, 380f, 382f, 406.7f, 428f, 440f)
+
+        assertDps(widths.map { it + 65f }, widths.map { DockletGeometry.step1BodyHeight(it.dp) })
+    }
+
+    @Test
+    fun `step 1 card top stops 12 dp below the status inset when the screen is too short`() {
+        val dock = DockletGeometry.dockFrame(PhoneWidth.dp, 420.dp, 16.dp, threeButtonNavigation = true)
+        val card = DockletGeometry.step1CardFrame(dock, statusInset = 37.8f.dp)
+
+        assertDp(49.8f, card.top)
+        assertDp((DockletGeometry.step1DockTop(dock) + 22.dp).value, card.bottom)
+    }
+
+    @Test
+    fun `step 1 card height is 0 when the keyboard lifts the dock above the status inset`() {
+        val dock = DockletGeometry.keyboardDock(phoneRestDock(), keyboardTop = 80.dp)
+        val card = DockletGeometry.step1CardFrame(dock, statusInset = 37.8f.dp)
+
+        assertDp(0f, card.height)
     }
 
     @Test

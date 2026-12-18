@@ -35,14 +35,16 @@ core storage, which answers asynchronously.
 
 `ProductRuntimeConfig` configures both host roles. `stack` is the Trinity stack the host build runs:
 
-- `pointer`: the stack's link, `polkadotapp://stack?key=0x…&url=…`.
-- `descriptor`: the bytes of the signed copy the build bundles. The core checks it against the pointer's key.
-- `reservedValues`: the build's `ReservedValuesPolicy`. Its doc in [`src/runtime.ts`](src/runtime.ts) says what the core
-  reserves and which policies it refuses.
+- `config`: the bytes of the build config, a `*.build.json` file. The core reads the stack's link and the build's policy
+  on reserved values from it. The [truapi-host CLI README](../../../rust/crates/truapi-host-cli/README.md#trinity-stacks)
+  describes the format.
+- `descriptor`: the bytes of the descriptor copy the config names, as served. When the config's link carries a key, the
+  core checks the copy against it.
 
 The core takes every chain it uses, the network `getChainInfo` reports and the signing host's TLD from the descriptor.
-It refuses a pointer without a key, a descriptor without an Asset Hub, People or Bulletin chain, a field `stack` does
-not have, and the TLDs `li`, which share hosts end in, and `localhost`, whose names all resolve to the local machine.
+It refuses a config it cannot read, a link without a key in a config that allows reserved values, a descriptor without
+an Asset Hub, People or Bulletin chain, a field `stack` does not have, and the TLDs `li`, which share hosts end in, and
+`localhost`, whose names all resolve to the local machine.
 
 The core runs products under the stack's TLD. A product can also be named under `dot`: on a stack with another TLD that
 name is the stack's own product, so on `paseo` `chat-bot.dot` is `chat-bot.paseo`. `runtime.parseProductId(name)`
@@ -87,10 +89,12 @@ because it answers from its own chain spec. A `WasmProductRuntime` built on its 
 different hash, but has no status to report it in.
 
 The core keeps the last copy it verified in core storage, under the `StackRecord` key. It starts from that copy when it
-is newer than the bundled one and passes the checks a fetched copy has to pass. A stored copy the core would refuse,
-such as one that names a value `reservedValues` reserves or changes a field the bundled descriptor pins, the TLD among
-them, is ignored, and the core starts from the bundled copy. `create` waits a few seconds at most for that read, then
-starts from the bundled copy.
+passes the checks a fetched copy has to pass and is newer than the bundled one. For an unsigned stack, whose server may
+serve a lower `sequence`, it also starts from that copy when the server served it after a build on the same storage had
+the same bundled copy or one with a higher `sequence`. A stored copy the core would refuse, such as one that names a
+value the build config reserves or changes a field the bundled descriptor pins, the TLD among them, is ignored, and the
+core starts from the bundled copy. `create` waits a few seconds at most for that read, then starts from the bundled
+copy.
 
 Without `fetchStackDescriptor` the core stays on the copy it started from. The `/web` and `/node` hosts run the core in
 a worker, `worker-runtime`, that does not pass these callbacks yet and exposes no `stackStatus()` to the host, so a host
@@ -98,12 +102,14 @@ on them sees a refused chain only as failing calls.
 
 Apart from `StackRecord`, the keys the storage callbacks receive do not name the stack. A host that can run more than
 one stack keeps `coreStorage` and `productStorage` apart per stack, for example under a prefix made from
-`stackId(decodeLink(pointer))` of `@parity/trinity-stack`, so a session, a permission or a product's data stored on one
+`stackId(decodeLink(link))` of `@parity/trinity-stack`, where `link` is the build config's, so a session, a permission
+or a product's data stored on one
 stack is not read on another.
 
 The test host has no descriptor, so it passes `testStack` instead: an `id` and a `generation`, the network, the TLD and
-each chain's genesis hash. Only the `wasm/testing` bundle reads it, and refuses a field it does not have. A runtime
-built from it does not refresh: it calls neither stack callback, and `stackStatus()` returns `undefined`.
+each chain's genesis hash, and optionally `hopNodes`, the HOP node URLs that chat media may name. Without `hopNodes` the
+core refuses every HOP media item. Only the `wasm/testing` bundle reads it, and refuses a field it does not have. A
+runtime built from it does not refresh: it calls neither stack callback, and `stackStatus()` returns `undefined`.
 `mockRuntimeConfig` fills it with the `MOCK_GENESIS` chains, and the Playwright fixture builds it from `networks`.
 
 A wipe restarts a stack's chains from new genesis blocks and keeps the stack's id, so the host hands the core the same
@@ -224,45 +230,57 @@ message, so the core sees the same capability set on both sides of the boundary.
 
 ### Product-rendered bodies
 
-A host can ask a product to draw one body — a chat message, an input-widget candidate, a Pocket card or its back — and
-send back what the user does with it. Both entry points live on the product provider and are present only on runtimes
-holding a live channel to the core:
+A host can ask a product to draw one body — a chat message, an input-widget
+candidate, a Pocket card or its back — and send back what the user does with it.
+The running worker execution provides both operations. A surface keeps its
+claim for as long as it needs the worker.
 
 ```ts
 import type { RenderContext } from "@parity/truapi";
 
-// `payload` here is the product-defined body, hex-encoded.
-const context: RenderContext = {
-  tag: "ChatMessage",
-  value: { roomId, messageId, messageType },
-};
+const claim = await runtime.claimWorker(productId);
+if (!claim) return;
+let stop: (() => void) | undefined;
+try {
+  const execution = await claim.waitForExecution();
+  if (!execution) return;
 
-const stop = provider.render!(
-  { context, payload },
-  {
-    onUpdate: (node) => setTree(node), // complete replacement tree each time
-    onComplete: () => setTree(null),
-    onError: (error) => console.warn(error),
-  },
-);
+  // `payload` here is the product-defined body, hex-encoded.
+  const context: RenderContext = {
+    tag: "ChatMessage",
+    value: { roomId, messageId, messageType },
+  };
 
-// A button inside the rendered tree was tapped:
-await provider.publishRendererAction!({
-  context,
-  actionId,
-  payload: "0x", // a `Button` press carries no data
-});
+  stop = execution.render(
+    { context, payload },
+    {
+      onUpdate: (node) => setTree(node), // complete replacement tree each time
+      onComplete: () => markComplete(),
+      onError: (error) => console.warn(error),
+    },
+  );
 
-stop(); // stop rendering; safe to call more than once
+  // A button inside the rendered tree was tapped:
+  await execution.publishRendererAction({
+    context,
+    actionId,
+    payload: "0x", // a `Button` press carries no data
+  });
+} finally {
+  stop?.();
+  claim.release();
+}
 ```
 
 A `TextField` value change instead carries the UTF-8 bytes of the new value, with no length prefix.
 
-`render` reports failure through `onError` rather than throwing, so one dead render cannot take the surrounding surface
-with it. Exactly one terminal fires per render: `onComplete` means the last tree delivered stands, `onError` means it is
-partial and must not be shown as final. A product that declines the render, a tree that fails to decode, a closed
-connection, and a throwing renderer all arrive as `onError`. A surface that needs the worker takes a claim and releases
-it when the surface leaves. It can end or replace a render without changing worker demand.
+`render` reports failure through `onError` rather than throwing, so one dead
+render cannot take the surrounding surface with it. A completed stream calls
+`onComplete` and leaves the last tree displayed. A failed stream calls
+`onError`. Stopping the stream cancels further callbacks. A product that declines the
+render, a tree that fails to decode, a closed connection, and a throwing
+renderer all arrive as `onError`. A surface that needs the worker takes a claim and releases it when the surface leaves.
+It can end or replace a render without changing worker demand.
 
 `publishChatAction` is the path for posted messages, commands and host-drawn `Actions` buttons. Each action entry point
 sits behind its own service's access policy: the renderer refuses a connection that is not a `Worker` execution, and
@@ -439,6 +457,11 @@ fetched again. A signing host that refuses the change, or cannot decode the requ
 until the next restore asks again. A signing host that served another change of the same keys first ends the session,
 unless within a minute the store holds the session on other keys, as it does when another instance made that change.
 
+A signing host records every allowance registration that reaches the chain in the `UndeliveredGrants` slot, and clears
+the record once a request that was granted the resource ends with its answer on the way to the product, so a request
+withdrawn or failed after its registration landed is served from that registration next time. Back it with the same
+store as `AuthSession`, shared the same way, so every instance serves the same debt.
+
 | Runtime method                  | Use it to                                                                    |
 | ------------------------------- | ---------------------------------------------------------------------------- |
 | `activateStoredSession()`       | Await the restore of the `AuthSession` slot before opening providers.        |
@@ -483,28 +506,52 @@ sign-ins. The paired wallet device's own encryption key is `SessionUiInfo.peerDe
 
 ## Worker lifecycle
 
-A product has one worker, and the core keeps one reference count per worker. The host takes a reference while a modality
-holder is on screen or in flight, such as a chat room the product serves, and releases it when the holder leaves. The
-host runs and stops the worker executable itself; the runtime only tells it when demand crosses zero.
-
-| Runtime method                    | Use it to                                                        |
-| --------------------------------- | ---------------------------------------------------------------- |
-| `claimWorker(productId)`          | Hold one reference until the returned handle's `release()` runs. |
-| `subscribeWorkerDemand(listener)` | Learn which workers to run: current set first, then each change. |
+The first claim for a product asks the Rust manager to start its worker. Supply a
+`workerEngine` when constructing a host runtime that runs product workers. The engine
+receives one attempt for each start. The page chooses how to load the module and
+connects its channel to the provider opened for that attempt.
 
 ```ts
-const stop = runtime.subscribeWorkerDemand(({ productId, wanted }) => {
-  if (wanted) startProductWorker(productId);
-  else stopProductWorker(productId);
+const runtime = await createWebWorkerPairingHostRuntime(new HostWorker(), callbacks, {
+  hostConfig,
+  workerEngine: {
+    start(attempt) {
+      const worker = createProductWorker(attempt.productId);
+      void attempt.openExecution()
+        .then(provider => worker.start(provider))
+        .then(() => attempt.moduleStarted(), error => attempt.failed(String(error)));
+      return { stop: () => worker.dispose() };
+    },
+  },
 });
-
-const productId = await runtime.parseProductId("chat-bot.dot");
-const room = runtime.claimWorker(productId); // the room came on screen
-room.release(); // the room left the screen
 ```
 
-Two holders of one product hold one worker: the listener hears `wanted: true` once, on the first, and `wanted: false`
-once, after the last. A `wanted: false` is permission to stop, not an order: a host may keep the worker warm.
+In this example the embedding host's `createProductWorker` allocates a worker. Its
+`start` connects the provider and resolves when the entry module has started. Return
+a launch handle immediately so the manager can call `stop()` during startup or after
+the module has started. `dispose()` cancels the startup work and releases this worker.
+Report any later worker failure with `attempt.failed(reason)`.
+
+The product handshake establishes the live connection. The core retries a failed attempt
+while the product is claimed. On the third consecutive failure in a streak it calls the
+host’s optional `callbacks.workerCrashing(productId, crashes)`.
+
+Direct Wasm integrations return the launch handle from `startWorker(attempt)` and open
+the frame channel with `attempt.openExecution(callbacks)`. A direct Wasm claim's
+`waitForExecution(listener)` delivers at most one `"running"` execution, then
+`"finished"`. Free the returned observation to cancel the wait. An already released
+claim returns no observation.
+
+Take a claim with `await runtime.claimWorker(productId)`. An unserved product returns
+`undefined`. Call `claim.release()` when the consumer is finished.
+Use `await claim.waitForExecution()` to get the next ready execution. It resolves to
+`undefined` if the claim is released or the runtime closes while waiting.
+
+Use `for await (const state of runtime.workerExecutionState(productId))` to observe the
+current state and subsequent changes. Leaving the loop ends that observation. A running
+state carries `state.execution`. Reload preserves the claim and closes the old execution.
+The next running state carries the replacement execution. The last release returns the
+product to idle.
 
 ## Debugging (dev-only)
 

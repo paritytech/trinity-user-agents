@@ -913,9 +913,13 @@ fn a_stored_session_past_its_lifetime_is_cleared_with_its_grants() {
 		let (platform, host) = stored_session_host(storage.clone());
 		let session = sso_session_info();
 		let sso = session.sso.as_ref().unwrap();
+		// Keys changed just now, so restoring the kept session starts no key
+		// change that would write to the storage this test compares.
+		let now = current_unix_secs();
+		let times = SessionTimes::paired(sso, now - age).rotated(sso, now).to_stored();
 		let stored = BTreeMap::from([
 			(CoreStorageKey::AuthSession.encode(), encode_persisted_session(&session)),
-			(CoreStorageKey::SessionTimes.encode(), stored_times(&session, age)),
+			(CoreStorageKey::SessionTimes.encode(), times),
 			(CoreStorageKey::AutoSigningKeys.encode(), Vec::<()>::new().encode()),
 			(
 				CoreStorageKey::AllowanceKeys { session_id: allowances::session_storage_id(sso) }

@@ -58,6 +58,22 @@ extension CoreEventLoggerProtocol {
     }
 }
 
+extension CoreAttributeValue {
+    /// The shape a declared attribute takes once it leaves the core, so a core
+    /// marker and a host marker reach the sink and the trail converted the same
+    /// way rather than by two copies of this switch.
+    var hostLogAttribute: HostLogAttribute {
+        switch self {
+        case let .text(value):
+            .text(value)
+        case let .count(value):
+            .count(Int(clamping: value))
+        case let .flag(value):
+            .flag(value)
+        }
+    }
+}
+
 private extension CoreAttributeValue {
     var logText: String {
         switch self {
@@ -67,17 +83,6 @@ private extension CoreAttributeValue {
             String(value)
         case let .flag(value):
             String(value)
-        }
-    }
-
-    var hostLogAttribute: HostLogAttribute {
-        switch self {
-        case let .text(value):
-            .text(value)
-        case let .count(value):
-            .count(Int(clamping: value))
-        case let .flag(value):
-            .flag(value)
         }
     }
 }

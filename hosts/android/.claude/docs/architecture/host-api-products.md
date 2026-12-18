@@ -144,6 +144,26 @@ constructor, so `TrUAPIHostRuntimeProvider` builds it off the main thread. A
 wallet with no readable passphrase logs and boots without a session — products
 still load, signing still fails.
 
+### Paired hosts
+
+`feature/sso` keeps the transport to paired hosts: pairing, session records,
+the statement store, encryption and dropping redelivered messages. The core
+answers what arrives. `SsoCommunicationSession` opens one
+`SsoAccountHolderService` per paired host through `PairedHostCore`
+(`feature/products/api`), with the statement account id and encryption public
+key the transport uses; the core refuses keys that are not the active wallet's
+own. `SsoService` gives every message to `handleSsoControl` first, so a
+`Cancel` reaches a request that still waits on the user, and answers the rest
+one at a time with `handleSsoRequest`. Do not decode SSO requests on the Kotlin
+side.
+
+The confirmations those requests raise arrive at the runtime-level bridge and
+name the product asking, not the paired host. The signing sheet takes it from
+the core's `confirmationAskingProduct`: the caller, or else the product whose
+account signs. A signature with the wallet's identity account names no product
+and is titled "A connected app". A confirmation the core withdraws cancels the
+launcher's coroutine, which closes the sheet.
+
 ### Typed FFI payloads
 
 Structured payloads cross the FFI **typed** (UniFFI records/enums:
@@ -159,21 +179,27 @@ it cannot describe. Every variant is covered by
 ### Threading contract
 
 - **Prompt-driven callbacks** (`confirmUserAction`, `devicePermission`, `remotePermission`, `navigateTo`, `featureSupported`) are `suspend` and awaited by the core — they may stay pending until the user decides.
-- **Dispatcher-thread callbacks** (chain, theme, storage, core log) run inline and **must return promptly** — no blocking work. Chain I/O goes through the non-blocking `WebSocketChainProvider`, one per bridge so each notifies the runtime or execution it dials for; theme is served from a cached value.
+- **Dispatcher-thread callbacks** (chain, theme, storage, core log) run inline and **must return promptly** — no blocking work. Chain I/O goes through `CoreChainConnections`, which opens a chain on the shared `LightClient` when it serves the chain and otherwise dials each node through a truapi-provider `ChainProvider.withRpcNodes`, off the dispatcher thread, one per bridge so each notifies the runtime or execution it dials for; theme is served from a cached value.
 - `devicePermissionStatus` and `currentLocale` are left on the shell defaults (not applicable / system locale) — wire them when a product needs them.
 
 ### Stack
 
 The core takes every chain it uses, and the chain info it reports to products,
-from the Trinity stack descriptor in `HostRuntimeConfig.stack`. `TrUAPIStack`
-maps the build's `TestnetEnvironment` to a stack: `TESTNET` runs previewnet,
-`NIGHTLY` paseo-next-v2 and `PRODUCTION` Polkadot, the only one allowed
-Polkadot's reserved genesis hashes and `dot` TLD. Each stack ships as its link
-and its signed descriptor under the `stacks/` assets, which
-`:bindings:truapi-host` syncs at build time from `stacks/` in the core
-checkout, so the app holds no copy. `scripts/update-stacks.sh` refreshes the
-descriptors there. The core checks each descriptor against its link's key, so
-a copy it refuses fails the runtime boot.
+from the Trinity stack descriptor in `HostRuntimeConfig.stack`. Each build
+type runs the one stack its build config names, and the
+`truapi.stackBuildConfig.<buildType>` Gradle property gives the config's path:
+debug takes previewnet's config, nightly and safetynet take paseo-next-v2's.
+Release has none, so a release build fails until one is passed. Parity's is
+`stacks/release.build.json`, which names Polkadot and is the only config in
+`stacks/` allowed Polkadot's reserved genesis hashes and `dot` TLD.
+`:bindings:truapi-host` copies the config and the descriptor copy it
+names, which sits beside it, into the `stacks/` assets at build time, so the
+app's source tree holds no copy. Parity's configs and copies are in `stacks/` in the core
+checkout, where `scripts/update-stacks.sh` refreshes the descriptors.
+`TrUAPIStack` reads both files into the `BundledStack` the
+core starts from. The core reads the stack's link from the config and checks
+the descriptor against the link's key if the link carries one. A copy it
+refuses fails the runtime boot.
 
 ### Chain agreement
 
@@ -196,7 +222,7 @@ namespaced per product. Don't bypass them. The `Prefs*` pair in the binding's
 ## JsRuntime — abstraction over the JS engine
 
 `feature/products/impl/.../jsRuntime/JsRuntime.kt` runs a product's worker in the hidden WebView that
-`TrUAPIWorkerSupervisor` drives. Today there's `WebViewRuntime` (Android WebView). **Code consuming a
+`WebViewWorkerHost` launches. Today there's `WebViewRuntime` (Android WebView). **Code consuming a
 `JsRuntime` must not assume WebView semantics.**
 
 ### WebView ownership
@@ -250,7 +276,7 @@ Seams, all in `feature/products/api/.../domain/pocket/`:
 - `PocketCollection` — `observeCards()` and user removal, backed by the collection the core keeps in its database
   (`CorePocketCardRepository` over the runtime's `pocketCards()`, `addPocketCard`, `removePocketCard` and
   `pocketCardFace`). One pinned card, Humanity on the personhood product, is pinned by the core itself on its stack's
-  network (`pinnedPocketCards` lists it) and has a bundled face in `AssetPinnedPocketCards`; added cards are stored with the face they were
+  network (`PrivilegedProducts.pinnedCards` reads it from the stack's `privilegedProducts()`) and has a bundled face in `AssetPinnedPocketCards`; added cards are stored with the face they were
   approved with. Balance and Scarcity are not pinned: the products behind them publish no Pocket cards, and the host
   already draws its own native cards for that ground. The core keeps the newest face of every card, pinned ones
   included, from each Pocket card render, so a card wears what its product last drew rather than the bundled
@@ -280,14 +306,11 @@ Seams, all in `feature/products/api/.../domain/pocket/`:
   served the product's `widget` executable, or its app when the product publishes no widget.
 
 Core side (`feature/products/impl/.../domain/truapi/`):
-- `TrUAPIWorkerSupervisor` starts a product's worker on the core's `Start` transition (runtime bridge
-  `requestWorkerTransition`): hidden `ChatWebViewProvider` WebView, `openProductExecution(WORKER)` through
-  `ProductTrUAPIHostBridge.attach(kind = WORKER)`, bootstrap at document start, entry module by URL. `Stop` tears it
-  down.
-- `TrUAPIPocketFaceStreams` takes one `claimWorker` claim per collected face, opens `render` on
-  `RenderContext.PocketCard`, retries the first `render` while the worker's client is still connecting, and publishes
-  renderer actions. The core serves a product's Pocket calls from its own collection, so the worker's execution takes
-  no Pocket callback.
+- Rust calls `WebViewWorkerHost.start(attempt)`. The host returns a launch while its coroutine builds
+  the hidden WebView, opens the execution through the attempt and starts the entry module. Chat and Pocket can
+  share that worker. Rust calls `stop()` on the returned launch to cancel startup and dispose its WebView.
+- `TrUAPIPocketFaceStreams` holds a claim while a face is collected. It observes `workerExecutionState` and
+  opens the render stream on each running execution. The core serves Pocket calls from its own collection.
 - Deeplinks are classified by the core's `parse_navigate` behind `PocketDeeplinkParser`; card ids and titles are
   screened at manifest load by the core's `screenPocketCardId` and `screenPocketCardTitle`.
 
@@ -297,12 +320,25 @@ draws its face live and gives it up on its Remove button.
 ### Host-placed chat
 
 The chat analogue of the pinned card. `HostPlacedProducts` (`feature/products/impl/.../domain/bot/external/`) lists
-the products the core places in chat (`hostPlacedChats`), Jollity on the game product, and `ProductExternalExtensionProvider`
+the products the core places in chat (`PrivilegedProducts.chats`, read from the stack's `privilegedProducts()`), Jollity on the game product, and `ProductExternalExtensionProvider`
 unions them with the installed chat products, placed first and listed once when the user also installed one. Nothing
 is written to the product tables, so nothing can uninstall them, and the product the registry sees never changes, so
 the worker is not restarted over a resolved name. A placed product's chat extension holds the worker like any other,
 and the product registers its rooms through its own `createRoom`. A host-placed chat is pinned above the rest
 (`ProductChatPreviewDelegate`, through `Order.PinToTop`, for the `PlacedByHost` origin) and its menu offers no removal.
+
+### Privileged product archives
+
+`PrivilegedProducts` reads `privilegedProducts()` on the injected `Stack?`, the one the app bundles; with no stack it
+names none. The placed chats, the pinned cards, the Collectibles page and `ReservedProductIds.game` come from it, and
+`ReservedProductIds.personhood` is the stack's `personhoodProductId()`. A product the host derives keys under is told
+by its id (`productIdName`, `personhoodProductId()`), never by its place in the list or by its usage.
+
+`PrivilegedProductArchivesRefresher` downloads their archives before first open: at launch in the foreground and on
+every return to the foreground. Each refresh downloads the latest version through `DotNsResolver.prefetch`, which is
+used from the next launch; an open product keeps the version it opened with. A failure is logged, and the next return
+tries again; a return also cancels a round still downloading. `RealDotNsResolver` locks a download per content hash,
+so a prefetch never holds back a product the user opens under another hash.
 
 ---
 

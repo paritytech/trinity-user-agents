@@ -1,27 +1,31 @@
 package io.paritytech.polkadotapp.feature_settings_impl.domain.settings
 
+import io.paritytech.polkadotapp.feature_backup_api.domain.WalletBackupStatus
+import io.paritytech.polkadotapp.feature_backup_api.domain.WalletBackupStatusService
 import io.paritytech.polkadotapp.feature_chats_api.domain.BlockedContactsRepository
+import io.paritytech.polkadotapp.feature_coinage_api.domain.model.BackupProgress
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.CoinageAccountBackupStatus
 import io.paritytech.polkadotapp.feature_coinage_api.domain.recycling.CoinageRecyclingStrategySettings
 import io.paritytech.polkadotapp.feature_coinage_api.domain.recycling.RecyclingStrategyType
 import io.paritytech.polkadotapp.feature_coinage_api.domain.service.CoinageAccountBackupObserver
+import io.paritytech.polkadotapp.feature_coinage_api.domain.service.CoinageBackupService
 import io.paritytech.polkadotapp.feature_settings_api.data.storage.DockletAutoHideStorage
-import io.paritytech.polkadotapp.tools_backup_api.data.BackupExistsStorage
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.onStart
 import javax.inject.Inject
 
 class SettingsInteractor @Inject constructor(
-    private val backupExistsStorage: BackupExistsStorage,
+    private val walletBackupStatusService: WalletBackupStatusService,
     private val blockedContactsRepository: BlockedContactsRepository,
     private val recyclingStrategySettings: CoinageRecyclingStrategySettings,
     private val coinageAccountBackupObserver: CoinageAccountBackupObserver,
     private val dockletAutoHideStorage: DockletAutoHideStorage,
+    private val coinageBackupService: CoinageBackupService,
 ) {
-    fun observeBackupExists(): Flow<Boolean> {
-        return backupExistsStorage.observeBackupExists()
-    }
+    fun observeBackupStatus(): Flow<Result<WalletBackupStatus>> = walletBackupStatusService.observeStatus()
+
+    fun observeBackupProgress(): Flow<BackupProgress> = coinageBackupService.subscribeProgress()
 
     fun subscribeHasBlockedContacts(): Flow<Boolean> = blockedContactsRepository.subscribeHasBlockedContacts()
 

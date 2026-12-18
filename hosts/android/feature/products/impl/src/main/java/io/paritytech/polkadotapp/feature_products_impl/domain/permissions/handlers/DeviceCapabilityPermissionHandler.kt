@@ -58,7 +58,7 @@ class DeviceCapabilityPermissionHandler @Inject constructor(
         } else {
             null
         }
-        DeviceCapabilityType.Location -> Manifest.permission.ACCESS_FINE_LOCATION
+        DeviceCapabilityType.Location -> Manifest.permission.ACCESS_COARSE_LOCATION
         DeviceCapabilityType.Notifications -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             Manifest.permission.POST_NOTIFICATIONS
         } else {

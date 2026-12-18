@@ -17,6 +17,20 @@ public struct AvatarViewModel: Hashable {
         )
     }
 
+    /// `icon`, or while there is none `monogram` on a set colour, for marks
+    /// that are not tied to a person.
+    public static func iconOrMonogram(
+        _ icon: UIImage?,
+        monogram: String,
+        background: UIColor,
+        textColor: UIColor
+    ) -> AvatarViewModel {
+        guard let icon else {
+            return AvatarViewModel(backgroundColor: background, image: nil, textColor: textColor, text: monogram)
+        }
+        return image(icon)
+    }
+
     public static func image(_ image: UIImage) -> AvatarViewModel {
         AvatarViewModel(
             backgroundColor: nil,

@@ -364,7 +364,7 @@ fn pgas_context_matches_mobile_clients_and_runtime() {
 			.try_into()
 			.unwrap();
 
-	assert_eq!(derive_pgas_context(NETWORK_SUFFIX, 100, 3), expected);
+	assert_eq!(derive_pgas_context(NETWORK_SUFFIX, 100, 3).unwrap(), expected);
 }
 
 /// `ClaimedGasAliases` is `Identity(u32be day) ‖ Blake2_128Concat(alias)`.
@@ -385,7 +385,7 @@ fn statement_slot_context_matches_mobile_clients_and_runtime() {
 	let vector = |hex: &str| -> [u8; 32] { hex::decode(hex).unwrap().try_into().unwrap() };
 
 	assert_eq!(
-		(derive_slot_context(NETWORK_SUFFIX, 100, 3), derive_slot_context(NETWORK_SUFFIX, 0, 0),),
+		(derive_slot_context(NETWORK_SUFFIX, 100, 3).unwrap(), derive_slot_context(NETWORK_SUFFIX, 0, 0).unwrap(),),
 		(
 			vector("b6c21225dcf4c2aeeca32b6db1fc93b6942ca0e8ff5c3cb1b2c5d8f0b4647ee3"),
 			vector("deee1c90cf0d31093d318ac6629b4c4ab08650d4a4164511cc2496205f20f067"),
@@ -397,10 +397,10 @@ fn statement_slot_context_matches_mobile_clients_and_runtime() {
 fn product_contexts_are_scoped_to_the_network() {
 	assert_eq!(
 		[
-			derive_slot_context(b"paseo", 100, 3) != derive_slot_context(b"polkadot", 100, 3),
-			derive_long_term_storage_context(b"paseo", 100, 3) !=
-				derive_long_term_storage_context(b"polkadot", 100, 3),
-			derive_pgas_context(b"paseo", 100, 3) != derive_pgas_context(b"polkadot", 100, 3),
+			derive_slot_context(b"paseo", 100, 3).unwrap() != derive_slot_context(b"polkadot", 100, 3).unwrap(),
+			derive_long_term_storage_context(b"paseo", 100, 3).unwrap() !=
+				derive_long_term_storage_context(b"polkadot", 100, 3).unwrap(),
+			derive_pgas_context(b"paseo", 100, 3).unwrap() != derive_pgas_context(b"polkadot", 100, 3).unwrap(),
 		],
 		[true; 3],
 	);
@@ -478,7 +478,7 @@ fn long_term_storage_context_matches_mobile_clients_and_runtime() {
 			.try_into()
 			.unwrap();
 
-	assert_eq!(derive_long_term_storage_context(NETWORK_SUFFIX, 100, 3), expected,);
+	assert_eq!(derive_long_term_storage_context(NETWORK_SUFFIX, 100, 3).unwrap(), expected,);
 }
 
 #[test]

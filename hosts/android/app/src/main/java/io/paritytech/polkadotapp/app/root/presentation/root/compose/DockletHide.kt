@@ -25,6 +25,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import io.paritytech.polkadotapp.app.root.domain.main.DockletTip
 import io.paritytech.polkadotapp.app.root.presentation.main.compose.components.DockletTipPopup
+import io.paritytech.polkadotapp.app.root.presentation.root.DockletCatchStrip
 import io.paritytech.polkadotapp.app.root.presentation.root.DockletInput
 import io.paritytech.polkadotapp.design.components.docklet.DockletAutoHide
 import io.paritytech.polkadotapp.design.components.docklet.DockletAutoHideBlockers
@@ -75,7 +76,7 @@ fun DockletAutoHideEffect(
     )
     SideEffect { autoHide.blocked = blockers.blocked }
 
-    // The tap on the switch is an outside touch that starts a quiet hide on ACTION_DOWN, before the switch flips on ACTION_UP.
+    // The tap that turns the switch off is an outside touch, and it queues a quiet hide before the new value reaches here.
     val currentEnabled by rememberUpdatedState(enabled)
     LaunchedEffect(hideState) {
         snapshotFlow { currentEnabled }.drop(1).collect { if (!it) hideState.undoQuietHide() }
@@ -91,13 +92,27 @@ fun DockletAutoHideEffect(
 }
 
 @Composable
-fun HiddenDockGlow(hideState: DockletHideState, glowMasks: DockletGlowMasks, dockletTip: DockletTip?, onTipDismiss: () -> Unit) {
+fun HiddenDockGlow(
+    hideState: DockletHideState,
+    glowMasks: DockletGlowMasks,
+    dockletTip: DockletTip?,
+    onTipDismiss: () -> Unit,
+    onCatchStrip: (DockletCatchStrip?) -> Unit,
+) {
+    val density = LocalDensity.current
     LaunchedEffect(hideState.countsAsHidden, dockletTip) {
         if (!hideState.countsAsHidden && dockletTip != null) onTipDismiss()
     }
 
     val drawbridge = hideState.drawbridge
-    DockletEdgeGlow(state = hideState, grabZone = drawbridge.grabZone, masks = glowMasks, label = stringResource(RCommon.string.docklet_show_dock))
+    DockletEdgeGlow(
+        state = hideState,
+        glowFrame = drawbridge.glowFrame,
+        catchStrip = drawbridge.catchStrip,
+        masks = glowMasks,
+        label = stringResource(RCommon.string.docklet_show_dock),
+        onCatchStripBounds = { bounds -> onCatchStrip(bounds?.let { DockletCatchStrip(it, hideState, density) }) },
+    )
     val glow = drawbridge.glowFrame
     Box(modifier = Modifier.offset(glow.left, glow.top).size(TipAnchorWidth, glow.height)) {
         DockletTipPopup(tip = dockletTip.takeIf { hideState.countsAsHidden }, onRestore = hideState::restore, onDismiss = onTipDismiss)

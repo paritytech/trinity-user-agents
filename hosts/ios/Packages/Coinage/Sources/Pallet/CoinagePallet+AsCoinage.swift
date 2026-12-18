@@ -75,8 +75,8 @@ extension CoinagePallet {
         ///
         /// The same entry also gates spendability, and not only for the fee alias: the chain runs
         /// `ensure_alias_available` inside every alias proof validation, rejecting a `.locked` alias
-        /// while `now < LockInfo.until`. `.locked` is written only when a from-output-fee unload
-        /// fails after prepare, and the lock period grows as `2^retries * base`.
+        /// while `now < LockInfo.until`. `.locked` is written only when a
+        /// from-output-fee unload fails after prepare, and the lock period grows as `2^retries * base`.
         ///
         /// Wiring this path therefore also requires excluding locked vouchers from the spendable
         /// set (`VoucherLocationService`, `VoucherService`, `ExternalPaymentPlanner`), which needs a

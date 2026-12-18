@@ -16,7 +16,6 @@ final class NewIncomingChatRequestMapper {
 extension NewIncomingChatRequestMapper: CoreDataMapperProtocol {
     enum MappingError: Error {
         case existingRequest
-        case existingContact
         case existingChat
     }
 
@@ -33,10 +32,24 @@ extension NewIncomingChatRequestMapper: CoreDataMapperProtocol {
             throw MappingError.existingRequest
         }
 
+        let existingContact: CDChatContact? = try context.first(
+            for: .contact(for: model.remoteRequest.peerAccountId)
+        )
+
+        guard existingContact == nil else {
+            try ReplaceIncomingChatRequestMapper().populate(
+                entity: entity,
+                from: ChatRequest.ReplaceIncoming(remoteRequest: model.remoteRequest),
+                using: context
+            )
+            return
+        }
+
         entity.identifier = model.identifier
         entity.timestamp = Int64(bitPattern: model.remoteRequest.message.timestamp)
         entity.contactId = model.remoteContact.accountId.toHex()
         entity.status = Chat.RequestStatus.incoming(.new).rawValue
+        entity.markModified()
 
         let contact = try setupContact(
             model: model,
@@ -60,11 +73,6 @@ private extension NewIncomingChatRequestMapper {
         model: ChatRequest.NewIncoming,
         context: NSManagedObjectContext
     ) throws -> CDChatContact {
-        let optContact: CDChatContact? = try context.first(for: .contact(for: model.remoteRequest.peerAccountId))
-        guard optContact == nil else {
-            throw MappingError.existingContact
-        }
-
         var contactModel = Chat.Contact(remoteContact: model.remoteContact, ownKeyId: model.ownKeyId)
         let versionedContent = model.remoteRequest.message.content
         let pushToken = versionedContent.ensureV1().pushToken

@@ -21,13 +21,14 @@
 // localhost WebSocket bridge. Start it with `execution.startWsBridge()` and load
 // the product page after injecting `LocalhostBridgeBootstrap.script(...)` and
 // `ContainerScriptBundle.load(...)` at document start. The container publishes
-// `window.__HOST_API_TRANSPORT__`, and a MessagePort for SDKs that predate it.
+// `window.__HOST_API_TRANSPORT__`.
 
 package io.parity.truapi
 
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ProducerScope
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -36,7 +37,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.flow.conflate
+import uniffi.truapi.ChatFeedOutcome
+import uniffi.truapi.ChatFeedUpdate
 import uniffi.truapi.ChatMessageContent
 import uniffi.truapi.RenderContext
 import uniffi.truapi.NativeMaterialsObserver
@@ -44,15 +46,20 @@ import uniffi.truapi.NativeMaterialsResolution
 import uniffi.truapi.ResolvedMaterials
 import uniffi.truapi.MaterialFailure
 import uniffi.truapi.ChatRoom
+import uniffi.truapi.ChatRoomChangeOutcome
+import uniffi.truapi.ChatRoomConfig
 import uniffi.truapi.ChatRoomFooter
+import uniffi.truapi.ChatRoomMetadata
+import uniffi.truapi.ChatRoomParticipation
+import uniffi.truapi.ChatRoomPreview
+import uniffi.truapi.ChatRoomState
 import uniffi.truapi.HostRemindNextGameResponse
-import uniffi.truapi.HostChatActionSubscribeItem
+import uniffi.truapi.HostRendererActionSubscribeItem
+import uniffi.truapi.HostChatCreateRoomException
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostLocaleSubscribeItem
 import uniffi.truapi.HostPushNotificationRequest
-import uniffi.truapi.HostRendererActionSubscribeItem
-import uniffi.truapi.ProductRendererRenderRequest
 import uniffi.truapi.RemotePermission
 import uniffi.truapi.RemotePermissionRequest
 import uniffi.truapi.RendererNode
@@ -81,22 +88,28 @@ import uniffi.truapi.ChatRoomRegistrationStatus
 import uniffi.truapi.NativeGameCallbacks
 import uniffi.truapi.NativePocketObserver
 import uniffi.truapi.NativePublicProfileObserver
-import uniffi.truapi.NativeRendererObserver
+import uniffi.truapi.ProductRendererRenderRequest
+import uniffi.truapi.RendererObserver
 import uniffi.truapi.NativeSubscription
 import uniffi.truapi.PocketAddException
 import uniffi.truapi.PocketCardRemoval
 import uniffi.truapi.PocketCardSide
 import uniffi.truapi.PocketEntry
 import uniffi.truapi.DevicePermissionStatus
+import uniffi.truapi.ExecutionCallbacks
 import uniffi.truapi.ExpandedCardCoverOutcome
 import uniffi.truapi.ExpandedCardTurnOutcome
 import uniffi.truapi.ExtensionVersionMap
 import uniffi.truapi.NativeProductExecution
 import uniffi.truapi.NativeTrUApiHostRuntime
-import uniffi.truapi.NativeWorkerClaim
+import uniffi.truapi.WorkerEngine
+import uniffi.truapi.WorkerState
+import uniffi.truapi.WorkerExecution
+import uniffi.truapi.WorkerObserver
 import uniffi.truapi.NativeAnnouncedPairing
 import uniffi.truapi.PairedSsoPeer
 import uniffi.truapi.ResponderExit
+import uniffi.truapi.SsoAccountHolderService
 import uniffi.truapi.ProductRuntimeException
 import uniffi.truapi.HostNavigateToException
 import uniffi.truapi.HostRejection
@@ -106,7 +119,6 @@ import uniffi.truapi.NativeRuntimeConfigException
 import uniffi.truapi.StatementRenewalTarget
 import uniffi.truapi.TrackedStatementRenewalTarget
 import uniffi.truapi.StatementRenewalReport
-import uniffi.truapi.WorkerTransition
 import uniffi.truapi.WsBridgeEndpoint
 import uniffi.truapi.WsBridgeStartException
 import uniffi.truapi.HostRuntimeConfig
@@ -148,6 +160,8 @@ import uniffi.truapi.NativePaymentCallbacks
 import uniffi.truapi.NativeScannerCallbacks
 import uniffi.truapi.NativeTopUpCallbacks
 import uniffi.truapi.ExecutableKind
+import uniffi.truapi.ImageSource
+import uniffi.truapi.chatRoomIconText
 
 /** Package metadata. */
 object TrUAPIHost {
@@ -378,22 +392,6 @@ interface HostBridge {
     suspend fun transactionExtensionVersions(): ExtensionVersionMap = ExtensionVersionMap(chains = emptyList())
 
     /**
-     * Request a product worker transition. `Start` means run the worker now;
-     * `Stop` means it is no longer needed and may stop. Every transition
-     * arrives here in ledger order, the ones the app asks for by taking a
-     * reference of its own included.
-     *
-     * Demand is runtime-wide, so the core invokes this only on the bridge
-     * [TrUAPIHostRuntime] was built with, never on the per-execution bridge
-     * passed to [TrUAPIHostRuntime.openProductExecution]. Can arrive on any
-     * thread, including synchronously on the calling thread during
-     * `claimWorker` or a claim's `release`, often the main thread and
-     * re-entrantly: marshal the work off rather than blocking on another
-     * thread from inside it.
-     */
-    fun requestWorkerTransition(productId: ProductId, transition: WorkerTransition) {}
-
-    /**
      * The product's worker crashed [crashes] times in a row while it was
      * needed: tell the user that product is not working. The core keeps
      * starting it again, waiting longer each time, so this needs no answer.
@@ -419,8 +417,7 @@ interface HostBridge {
      * While [pending] is true, keep a background task running that awaits
      * [TrUAPIHostRuntime.runDurableRecovery]; false means nothing needs it.
      * Reported on change, starting with the state the runtime finds at
-     * launch. Runtime-wide, like [requestWorkerTransition], and arrives on a core
-     * thread: marshal the work off rather than blocking.
+     * launch. This runtime-wide callback arrives on a core thread.
      */
     fun durableWorkChanged(pending: Boolean) {}
 
@@ -486,7 +483,7 @@ interface HostBridge {
 
 /**
  * Native Chat storage and UI surface. Implement and pass to
- * [TrUAPIHostRuntime.openProductExecution] when the host supports the Chat
+ * [TrUAPIHostRuntime.openAppExecution] when the host supports the Chat
  * modality; hosts without it pass nothing.
  *
  * Threading: these run on the process-wide dispatch pool shared by every
@@ -501,9 +498,55 @@ interface ChatHostBridge {
      * client, the id that the product gave. The core has bounded and normalized
      * these arguments and screened the icon scheme; escaping them for the
      * surface that renders them is still the host's job.
+     *
+     * A room id is unique only among the rooms of one product, so the host
+     * keeps each room under the product and the id. A product built against
+     * the earlier client chooses its room ids freely. The host never changes a
+     * room that the product does not host: a room of another product with the
+     * same id, or a room that the product takes part in as a bot.
+     *
+     * The icon is the text form of the room icon: empty for no icon, a `data:`
+     * URL with a Base64 PNG, JPEG or WebP payload, or the CID of a Bulletin
+     * preimage. [chatRoomIconText] makes it from the [ImageSource] of the
+     * four-argument [createRoom]; an archive icon has no text form, so it is
+     * empty here.
+     *
+     * The default four-argument [createRoom] calls it for a room with
+     * [HOST_DEFAULT_CHAT_ROOM_CONFIG], so a host that keeps only the default
+     * configuration implements this one. A host that implements the
+     * four-argument [createRoom] needs nothing here. The default refuses the
+     * room.
      */
     @Throws(HostRejection::class)
-    suspend fun createRoom(roomId: String, name: String, icon: String): ChatRoomRegistrationStatus
+    suspend fun createRoom(roomId: String, name: String, icon: String): ChatRoomRegistrationStatus =
+        throw HostRejection.Rejected("this host does not create chat rooms")
+
+    /**
+     * Create or resolve a room as the three-argument [createRoom] does, and
+     * keep [config] for it in the same step, across restarts, for a new room
+     * and for a room that exists. A change of `productSource` discards the
+     * stored messages or the cached pages of the room, and its preview.
+     *
+     * [icon] is an image that the core accepted, or `null` for no icon. The
+     * icon of a product built against the earlier client is an inline PNG,
+     * JPEG or WebP image or `null`.
+     *
+     * Throw [HostChatCreateRoomException.UnsupportedConfig] for a
+     * configuration the host cannot keep, before it creates or changes
+     * anything. The default keeps only [HOST_DEFAULT_CHAT_ROOM_CONFIG]. A
+     * host that keeps other configurations also overrides [room] to answer
+     * them.
+     */
+    @Throws(HostChatCreateRoomException::class)
+    suspend fun createRoom(
+        roomId: String,
+        name: String,
+        icon: ImageSource?,
+        config: ChatRoomConfig,
+    ): ChatRoomRegistrationStatus {
+        if (config != HOST_DEFAULT_CHAT_ROOM_CONFIG) throw HostChatCreateRoomException.UnsupportedConfig()
+        return createRoom(roomId, name, chatRoomIconText(icon))
+    }
 
     /**
      * Register or resolve a native product Chat bot. The core has bounded and
@@ -534,19 +577,105 @@ interface ChatHostBridge {
 
     /**
      * Set what a product's native Chat room shows below its messages, and keep
-     * it until the product sets another.
+     * it until the product sets another. A room without a footer shows the
+     * text input.
      */
     @Throws(HostRejection::class)
     suspend fun setRoomFooter(roomId: String, footer: ChatRoomFooter)
 
-    /** Return the current product-scoped native Chat rooms. */
+    /**
+     * Return the current product-scoped native Chat rooms. The default [room]
+     * reads the room of each change to a room from this list, so a host that
+     * cannot read its rooms throws: an empty list makes the core answer
+     * `UnknownRoom` for a room that exists.
+     */
     @Throws(HostRejection::class)
     suspend fun listRooms(): List<ChatRoom>
+
+    // The members below have defaults for a host that does not serve the Chat
+    // Extension v2 requests yet. The product receives `Unsupported` for each
+    // request, with one exception: the host creates a room with the
+    // configuration that keeps the behaviour that it serves, and refuses any
+    // other before it creates anything.
+
+    /**
+     * Return how the product takes part in one room: [ChatRoomState.Unknown]
+     * for a room that the product never created, [ChatRoomState.Bot] for a
+     * room that it takes part in as a bot, or [ChatRoomState.Hosted] with the
+     * configuration of the last `createRoom` of a room that it hosts. The core
+     * reads it once before each change to a room. The host looks the room up
+     * among the rooms of the product only, and throws when it cannot read its
+     * rooms. The default finds the room in [listRooms] and pairs a room that
+     * the product hosts with [HOST_DEFAULT_CHAT_ROOM_CONFIG]. A host that
+     * serves a Chat Extension v2 request implements [room] with a read of one
+     * room, because the default reads the whole room list for each change to
+     * a room.
+     */
+    @Throws(HostRejection::class)
+    suspend fun room(roomId: String): ChatRoomState =
+        when (listRooms().firstOrNull { it.roomId == roomId }?.participatingAs) {
+            null -> ChatRoomState.Unknown
+            ChatRoomParticipation.BOT -> ChatRoomState.Bot
+            ChatRoomParticipation.ROOM_HOST -> ChatRoomState.Hosted(HOST_DEFAULT_CHAT_ROOM_CONFIG)
+        }
+
+    /**
+     * Replace the name, description, icon and empty-room text of a room, and
+     * answer [ChatRoomChangeOutcome.APPLIED]. The icon change keeps, removes
+     * or replaces the icon. The default answers
+     * [ChatRoomChangeOutcome.UNSUPPORTED].
+     */
+    @Throws(HostRejection::class)
+    suspend fun setRoomMetadata(roomId: String, metadata: ChatRoomMetadata): ChatRoomChangeOutcome =
+        ChatRoomChangeOutcome.UNSUPPORTED
+
+    /**
+     * Replace how a room shows in the chat list, and answer
+     * [ChatRoomChangeOutcome.APPLIED]. The default answers
+     * [ChatRoomChangeOutcome.UNSUPPORTED].
+     */
+    @Throws(HostRejection::class)
+    suspend fun setRoomPreview(roomId: String, preview: ChatRoomPreview): ChatRoomChangeOutcome =
+        ChatRoomChangeOutcome.UNSUPPORTED
+
+    /**
+     * Delete a room with its messages, cache and declarations, close its
+     * screen, and answer [ChatRoomChangeOutcome.APPLIED]. A room that does not
+     * exist is not an error. The core has not checked that the product created
+     * the room, so the host deletes only a room that the product hosts, and
+     * does nothing for any other id. The default answers
+     * [ChatRoomChangeOutcome.UNSUPPORTED].
+     */
+    @Throws(HostRejection::class)
+    suspend fun deleteRoom(roomId: String): ChatRoomChangeOutcome = ChatRoomChangeOutcome.UNSUPPORTED
+
+    /**
+     * Apply one change to the messages of a room. With [persist] the host
+     * stores the change. Without it the host applies the change only to an
+     * open room screen and to the chat list preview.
+     *
+     * Return [ChatFeedOutcome.Applied], or [ChatFeedOutcome.Refused] with the
+     * error that names why the host did not apply the change. The product
+     * receives that error as its own. Throw only for a failure of the host,
+     * which the product receives as `HostFailure`. The default answers
+     * [ChatFeedOutcome.Unsupported].
+     */
+    @Throws(HostRejection::class)
+    suspend fun updateFeed(roomId: String, update: ChatFeedUpdate, persist: Boolean): ChatFeedOutcome =
+        ChatFeedOutcome.Unsupported
 }
 
 /**
+ * The configuration of a room that declares nothing: the host stores the
+ * messages and serves every part of the room itself. Each read builds a new
+ * value, because the generated record is mutable.
+ */
+val HOST_DEFAULT_CHAT_ROOM_CONFIG: ChatRoomConfig
+    get() = ChatRoomConfig(productSource = false, reactionDetails = false)
+
+/**
  * Native game-reminder surface. Implement and pass to
- * [TrUAPIHostRuntime.openProductExecution] when the host can hold reminders;
+ * [TrUAPIHostRuntime.openAppExecution] when the host can hold reminders;
  * hosts without one pass nothing.
  *
  * The host holds one reminder per product: a schedule replaces the reminder
@@ -591,11 +720,6 @@ private class HostCallbackAdapter(private val bridge: HostBridge) : HostCallback
     // Infallible across the FFI for the same reason `onCoreLog` is.
     override fun onCoreEvent(marker: String, attributes: List<CoreAttribute>) {
         runCatching { bridge.onCoreEvent(marker, attributes) }
-    }
-
-    // Infallible across the FFI for the same reason `onCoreLog` is.
-    override fun requestWorkerTransition(productId: ProductId, transition: WorkerTransition) {
-        runCatching { bridge.requestWorkerTransition(productId, transition) }
     }
 
     // Infallible across the FFI for the same reason `onCoreLog` is.
@@ -759,6 +883,25 @@ private inline fun <T> withNavigateRejection(operation: () -> T): T =
             .apply { initCause(error) }
     }
 
+/**
+ * Pass a [HostChatCreateRoomException] to the product as it is, and any other
+ * exception as [HostChatCreateRoomException.Unknown]. A [HostRejection] keeps
+ * the reason that the host wrote.
+ */
+private inline fun <T> withRoomRejection(operation: () -> T): T =
+    try {
+        operation()
+    } catch (refusal: HostChatCreateRoomException) {
+        throw refusal
+    } catch (rejection: HostRejection.Rejected) {
+        throw HostChatCreateRoomException.Unknown(rejection.reason).apply { initCause(rejection) }
+    } catch (cancellation: CancellationException) {
+        throw cancellation
+    } catch (error: Throwable) {
+        throw HostChatCreateRoomException.Unknown(hostRejectionReason(error))
+            .apply { initCause(error) }
+    }
+
 private inline fun <T> withStorageException(operation: () -> T): T =
     try {
         operation()
@@ -779,8 +922,9 @@ private class ChatCallbackAdapter(private val bridge: ChatHostBridge) : NativeCh
     override suspend fun createRoom(
         roomId: String,
         name: String,
-        icon: String,
-    ): ChatRoomRegistrationStatus = withHostRejection { bridge.createRoom(roomId, name, icon) }
+        icon: ImageSource?,
+        config: ChatRoomConfig,
+    ): ChatRoomRegistrationStatus = withRoomRejection { bridge.createRoom(roomId, name, icon, config) }
 
     override suspend fun registerBot(
         botId: String,
@@ -795,6 +939,19 @@ private class ChatCallbackAdapter(private val bridge: ChatHostBridge) : NativeCh
         withHostRejection { bridge.setRoomFooter(roomId, footer) }
 
     override suspend fun listRooms(): List<ChatRoom> = withHostRejection { bridge.listRooms() }
+
+    override suspend fun room(roomId: String): ChatRoomState = withHostRejection { bridge.room(roomId) }
+
+    override suspend fun setRoomMetadata(roomId: String, metadata: ChatRoomMetadata) =
+        withHostRejection { bridge.setRoomMetadata(roomId, metadata) }
+
+    override suspend fun setRoomPreview(roomId: String, preview: ChatRoomPreview) =
+        withHostRejection { bridge.setRoomPreview(roomId, preview) }
+
+    override suspend fun deleteRoom(roomId: String) = withHostRejection { bridge.deleteRoom(roomId) }
+
+    override suspend fun updateFeed(roomId: String, update: ChatFeedUpdate, persist: Boolean): ChatFeedOutcome =
+        withHostRejection { bridge.updateFeed(roomId, update, persist) }
 }
 
 /**
@@ -1118,16 +1275,18 @@ object LocalhostBridgeBootstrap {
 /**
  * Process-owned Rust host runtime. Product executables open independent
  * connections from this object and share its authentication and core services.
+ * [workerEngine] runs the products' workers. A host that runs them in WebViews passes its WebView host.
  */
 class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor(
     bridge: HostBridge,
     runtimeConfig: HostRuntimeConfig,
+    workerEngine: WorkerEngine,
 ) : AutoCloseable {
     // Co-owns the adapter alongside the generated FfiConverter handle map,
     // which is what actually keeps the callback object alive for the runtime.
     private val callbackRetainer: HostCallbacks = HostCallbackAdapter(bridge)
-    private val inner: NativeTrUApiHostRuntime =
-        NativeTrUApiHostRuntime.withRuntimeConfig(callbackRetainer, runtimeConfig)
+    private val closed = AtomicBoolean(false)
+    private val inner = NativeTrUApiHostRuntime.withRuntimeConfig(callbackRetainer, runtimeConfig, workerEngine)
 
     // Co-owns the contacts adapter for as long as the runtime holds it.
     private var contactsRetainer: NativeContactsCallbacks? = null
@@ -1345,47 +1504,73 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
     }
 
     /**
-     * Open one executable connection with a host-assigned immutable context.
+     * Open an app connection for [productId].
      * Pass [chat] to install the host's Chat adapter; hosts without the Chat
      * modality omit it. Pass [game] to hold game reminders, and omit it where
-     * the host cannot.
+     * the host cannot. The worker engine opens its execution on the issuing host.
      */
-    @Throws(NativeRuntimeConfigException::class)
-    fun openProductExecution(
+    fun openAppExecution(
         bridge: HostBridge,
-        configuration: ProductExecutionConfig,
+        productId: ProductId,
         chat: ChatHostBridge? = null,
         game: GameHostBridge? = null,
-    ): TrUAPIProductExecution {
-        val adapter = HostCallbackAdapter(bridge)
-        val chatAdapter = chat?.let { ChatCallbackAdapter(it) }
-        val gameAdapter = game?.let { GameCallbackAdapter(it) }
-        val execution =
-            inner.openProductExecution(
-                adapter,
-                chatAdapter,
-                gameAdapter,
-                configuration,
-            )
-        return TrUAPIProductExecution(execution, adapter, chatAdapter, gameAdapter)
+    ): TrUAPIProductExecution = openExecutionWithBridges(bridge, chat, game) { callbacks ->
+        inner.openAppExecution(productId, callbacks)
+    }
+
+    /** Open a widget connection for [productId], with the same adapters as [openAppExecution]. */
+    fun openWidgetExecution(
+        bridge: HostBridge,
+        productId: ProductId,
+        chat: ChatHostBridge? = null,
+        game: GameHostBridge? = null,
+    ): TrUAPIProductExecution = openExecutionWithBridges(bridge, chat, game) { callbacks ->
+        inner.openWidgetExecution(productId, callbacks)
+    }
+
+    /** Report the current state and every subsequent change until shutdown. */
+    fun workerExecutionState(productId: ProductId): Flow<WorkerState> =
+        workerStates { observer ->
+            workerCall(onClosed = { null }) { inner.observeWorkerExecution(productId, observer) }
+        }
+
+    private inline fun <T> workerCall(
+        onClosed: () -> T = { error("TrUAPIHostRuntime is closed") },
+        call: () -> T,
+    ): T {
+        if (closed.get()) return onClosed()
+        return try {
+            call()
+        } catch (failure: IllegalStateException) {
+            // UniFFI keeps the handle alive during a call, but close can win before entry.
+            if (!inner.uniffiIsDestroyed) throw failure
+            onClosed()
+        }
+    }
+
+    /** The first claim requests a start. Returns null for a product outside the host's stack. */
+    fun claimWorker(productId: ProductId): WorkerClaim? =
+        workerCall { inner.claimWorker(productId) }?.let(::WorkerClaim)
+
+    /** Resolve a worker's tree and report material failures to the execution that drew it. */
+    fun resolveWorkerMaterials(
+        execution: WorkerExecution,
+        tree: RendererNode,
+        context: RenderContext,
+        floatFilterable: Boolean,
+    ): MaterialsResolution = MaterialsResolution { observer ->
+        workerCall { inner.resolveWorkerMaterials(execution, tree, context, floatFilterable, observer) }
     }
 
     /**
-     * The first claim requests a worker start. Releasing the last claim requests a stop.
-     * A claim under an id the stack does not serve holds nothing.
+     * Deliver a press inside a body the product's worker drew. Throws
+     * [ProductRuntimeException.NotConnected] while the worker is not running.
      */
-    fun claimWorker(productId: ProductId): NativeWorkerClaim = inner.claimWorker(productId)
+    fun publishWorkerRendererAction(productId: ProductId, action: HostRendererActionSubscribeItem) =
+        workerCall { inner.publishWorkerRendererAction(productId, action) }
 
-    /**
-     * Report that the product's worker stopped without the host asking: it
-     * crashed, its JS engine failed, or the system killed it. While references
-     * remain, a start transition follows through
-     * [HostBridge.requestWorkerTransition]. Not for a stop the host made after
-     * a stop transition.
-     */
-    fun workerExited(productId: ProductId) {
-        inner.workerExited(productId)
-    }
+    /** Replace a claimed worker while keeping its claims active. */
+    fun reloadWorker(productId: ProductId) = workerCall { inner.reloadWorker(productId) }
 
     /**
      * Forget one product: revoke its grants and Allow once answers, then
@@ -1472,6 +1657,27 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
     suspend fun disconnectPairedHost(peer: PairedSsoPeer) {
         inner.disconnectPairedHost(peer)
     }
+
+    /**
+     * Bind one paired host to the active wallet, for a host that owns the SSO
+     * transport itself.
+     *
+     * The two keys are the ones the transport answers that peer with. The
+     * call is rejected unless they are the active wallet's own, so a service
+     * can only answer for the wallet its peer paired with.
+     */
+    @Throws(HostRejection::class)
+    fun openSsoService(
+        ownStatementAccountId: ByteArray,
+        ownEncryptionPublicKey: ByteArray,
+    ): SsoAccountHolderService = inner.openSsoService(ownStatementAccountId, ownEncryptionPublicKey)
+
+    /**
+     * Build the SCALE-encoded `Disconnected` message to post over a session
+     * the wallet is ending. Posting it and dropping the stored pairing stay
+     * with the caller.
+     */
+    fun prepareDisconnectRequest(): ByteArray = inner.prepareDisconnectRequest()
 
     /** Core-owned logout for the process-wide authentication session. */
     fun disconnect() {
@@ -1592,6 +1798,11 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
     @Throws(HostRejection::class)
     fun deviceEncryptionKey(): ByteArray = inner.deviceEncryptionKey()
 
+    @Throws(HostRejection::class)
+    fun replaceDeviceEncryptionKey(secret: ByteArray) {
+        inner.replaceDeviceEncryptionKey(secret)
+    }
+
     /** Push a JSON-RPC response from a native chain connection into the runtime. */
     fun notifyChainResponse(connectionId: UInt, json: String) {
         inner.notifyChainResponse(connectionId, json)
@@ -1667,23 +1878,42 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
     fun nextStatementRenewalDelay(): java.time.Duration = inner.nextStatementRenewalDelay()
 
     override fun close() {
-        inner.close()
+        if (!closed.compareAndSet(false, true)) return
+        try {
+            inner.shutdownProductWorkers()
+        } finally {
+            inner.close()
+        }
     }
 }
 
-/**
- * A core stream that the observer [subscribe] installs feeds, cancelled when
- * collection ends. Each emission replaces the last, so only the latest is kept
- * when the collector falls behind.
- */
-private fun <T> observedFlow(subscribe: ProducerScope<T>.() -> NativeSubscription): Flow<T> =
-    callbackFlow {
-        val subscription = subscribe()
+internal fun workerStates(subscribe: (WorkerObserver) -> NativeSubscription?): Flow<WorkerState> =
+    observedFlow(Channel.UNLIMITED) {
+        subscribe(object : WorkerObserver {
+            override fun changed(state: WorkerState) {
+                runCatching { trySend(state) }
+            }
+
+            override fun finished() {
+                runCatching { close() }
+            }
+        })
+    }
+
+private fun <T> observedFlow(
+    capacity: Int = Channel.CONFLATED,
+    subscribe: ProducerScope<T>.() -> NativeSubscription?,
+): Flow<T> = callbackFlow {
+    val subscription = subscribe()
+    if (subscription == null) {
+        close()
+    } else {
         awaitClose {
             subscription.cancel()
             subscription.close()
         }
-    }.conflate()
+    }
+}.buffer(capacity)
 
 /**
  * The resolved materials of one tree, now and after each change, and the
@@ -1733,6 +1963,37 @@ class RendererStreamException(
     val reason: String,
 ) : Exception(reason)
 
+internal fun openExecutionWithBridges(
+    bridge: HostBridge,
+    chat: ChatHostBridge?,
+    game: GameHostBridge?,
+    open: (ExecutionCallbacks) -> NativeProductExecution,
+): TrUAPIProductExecution {
+    val hostAdapter = HostCallbackAdapter(bridge)
+    val chatAdapter = chat?.let(::ChatCallbackAdapter)
+    val gameAdapter = game?.let(::GameCallbackAdapter)
+    val execution = open(ExecutionCallbacks(hostAdapter, chatAdapter, gameAdapter))
+    return TrUAPIProductExecution(execution, hostAdapter, chatAdapter, gameAdapter)
+}
+
+/** Stream redraws from this execution until the renderer finishes or collection ends. */
+fun WorkerExecution.render(request: ProductRendererRenderRequest): Flow<RendererNode> =
+    observedFlow {
+        render(request, object : RendererObserver {
+            override fun onUpdate(node: RendererNode) {
+                runCatching { trySend(node) }
+            }
+
+            override fun onComplete() {
+                runCatching { close() }
+            }
+
+            override fun onError(reason: String) {
+                runCatching { close(RendererStreamException(reason)) }
+            }
+        })
+    }
+
 /**
  * One SPA or Chat executable connected to a shared [TrUAPIHostRuntime]. Closing
  * it shuts the connection down permanently; the runtime stays usable.
@@ -1756,66 +2017,6 @@ class TrUAPIProductExecution internal constructor(
     /** Revoke this execution's bridge registration while leaving it reusable. */
     fun stopWsBridge() {
         inner.stopWsBridge()
-    }
-
-    /**
-     * Publish one native Chat action, buffering it until the product
-     * connection subscribes.
-     */
-    @Throws(ProductRuntimeException::class)
-    fun publishChatAction(action: HostChatActionSubscribeItem) {
-        inner.publishChatAction(action)
-    }
-
-    /**
-     * Republish the product-scoped native Chat room list. Call it whenever the
-     * host's own rooms change, including when a host joins a registered bot to
-     * a room.
-     */
-    fun notifyChatRoomsChanged(rooms: List<ChatRoom>) {
-        inner.notifyChatRoomsChanged(rooms)
-    }
-
-    /**
-     * Request a native renderer tree for one render context. The flow
-     * subscribes on collection, so a closed or non-Worker execution fails the
-     * collector with [ProductRuntimeException] rather than this call. It
-     * cancels the renderer when collection ends;
-     * each emission is a complete replacement tree, so only the latest is kept
-     * when the collector falls behind.
-     */
-    fun render(request: ProductRendererRenderRequest): Flow<RendererNode> =
-        observedFlow {
-            inner.render(
-                request,
-                object : NativeRendererObserver {
-                    // The core declares all three infallible, so uniffi has no
-                    // error type to convert a throw into and panics -- which
-                    // aborts under `panic = "abort"`.
-                    override fun onUpdate(node: RendererNode) {
-                        runCatching { trySend(node) }
-                    }
-
-                    override fun onComplete() {
-                        runCatching { close() }
-                    }
-
-                    // The last tree sent is partial, so closing with a cause
-                    // keeps this distinct from a clean end for the collector.
-                    override fun onError(reason: String) {
-                        runCatching { close(RendererStreamException(reason)) }
-                    }
-                },
-            )
-        }
-
-    /**
-     * Publish one native renderer action, buffering it until the product
-     * connection subscribes.
-     */
-    @Throws(ProductRuntimeException::class)
-    fun publishRendererAction(item: HostRendererActionSubscribeItem) {
-        inner.publishRendererAction(item)
     }
 
     /**

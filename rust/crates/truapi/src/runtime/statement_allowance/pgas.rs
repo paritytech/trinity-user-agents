@@ -285,14 +285,15 @@ pub async fn build_pgas_claim_extrinsic(
 	revision: u32,
 ) -> Result<MortalExtrinsic, StatementAllowanceError> {
 	let PgasClaim { asset_hub_target, signer, network_suffix, target, ring, .. } = *params;
-	let context = slot::derive_pgas_context(network_suffix, day, slot_index);
+	let context = slot::derive_pgas_context(network_suffix, day, slot_index)?;
 	let proof = super::RingProof { signer, ring, context, revision };
 	let call = extrinsic::ClaimPgasCallArgs { slot_index, target: *target };
+	let authorizer = super::AsPgasExtension::new(proof, day);
 	Ok(asset_hub_target
 		.extrinsics
 		.build_mortal_extrinsic(asset_hub_target.genesis)
 		.with_call_args("Pgas", "claim_pgas", call)
-		.with_extension(super::AsPgasExtension::new(proof, day))
+		.with_origin(&authorizer)
 		.build()
 		.await?)
 }

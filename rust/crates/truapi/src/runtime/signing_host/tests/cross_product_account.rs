@@ -23,7 +23,7 @@ use truapi::versioned::{
 };
 
 /// Seed `owner`'s manifest cache, so the grant resolves without a chain.
-fn cache_grant(platform: &StubPlatform, owner: &str, trusted: &str) {
+pub fn cache_grant(platform: &StubPlatform, owner: &str, trusted: &str) {
 	let entry = encode_cached_root_manifest(
 		&test_run(UNSERVED_GENESIS),
 		Some(&format!(r#"{{"$v":1,"trustedProducts":{trusted}}}"#)),
@@ -383,21 +383,23 @@ fn a_product_is_asked_on_its_own_connection() {
 		ProductContext::new(ProductId::for_test("myapp.dot")),
 	);
 
+	cache_grant(&connection_platform, "dim2.dot", r#"{"myapp":["context"]}"#);
+
 	let _ = futures::executor::block_on(
 		runtime.get_account(&CallContext::default(), peopl_account_request()),
 	);
 	let _ = futures::executor::block_on(
-		runtime.sign_payload(&CallContext::default(), payload_request(account_id("myapp.dot", 0))),
+		runtime.sign_raw(&CallContext::default(), raw_request(dim2_account())),
 	);
 	let _ = futures::executor::block_on(runtime.sign_vrf(
 		&CallContext::default(),
-		truapi::versioned::account::HostAccountSignVrfRequest::V1(vrf_request("myapp.dot")),
+		truapi::versioned::account::HostAccountSignVrfRequest::V1(vrf_request("dim2.dot")),
 	));
 
 	let reviews = |platform: &StubPlatform| {
 		(
 			platform.account_access_reviews.lock().unwrap().len(),
-			platform.sign_payload_reviews.lock().unwrap().len(),
+			platform.sign_raw_reviews.lock().unwrap().len(),
 			platform.sign_vrf_reviews.lock().unwrap().len(),
 		)
 	};

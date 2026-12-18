@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 
 import { asProductId, createClient, createTransport } from "@parity/truapi";
 
+import type { WorkerAttempt } from "./runtime.js";
 import { createMockHost, mockRuntimeConfig } from "./web/create-mock-host.js";
 import { createWebWorkerPairingHostRuntime } from "./web/index.js";
 import { DEV_ACCOUNTS } from "./testing/dev-accounts.js";
@@ -68,6 +69,7 @@ suite("worker serving a signing host", () => {
     const host = createMockHost();
     const coreStorageReads: string[] = [];
     const { coreStorage } = host.callbacks;
+    let workerStart = Promise.withResolvers<WorkerAttempt>();
     const runtime = await createWebWorkerPairingHostRuntime(
       worker as unknown as Worker,
       {
@@ -82,11 +84,38 @@ suite("worker serving a signing host", () => {
         // The browser has blocked every device capability for this origin.
         permissionStatus: { devicePermissionStatus: async () => "Denied" },
       },
-      { hostConfig: hostConfig as never, role: "signing" },
+      {
+        hostConfig: hostConfig as never,
+        role: "signing",
+        workerEngine: {
+          start(attempt) {
+            workerStart.resolve(attempt);
+            return { stop() {} };
+          },
+        },
+      },
     );
     const readsBeforeReady = [...coreStorageReads];
     await runtime.activateLocalSession(DEV_ACCOUNTS.alice);
-    return { runtime, host, productId, readsBeforeReady };
+    // The suite shares one runtime, so each test waits for its own start.
+    const nextWorkerStart = () =>
+      (workerStart = Promise.withResolvers<WorkerAttempt>()).promise;
+    return { runtime, host, productId, readsBeforeReady, nextWorkerStart };
+  }
+
+  /** A client on the connection the core opens for the product's worker. */
+  async function workerClient({
+    runtime,
+    productId,
+    nextWorkerStart,
+  }: Awaited<ReturnType<typeof signingHost>>) {
+    const started = nextWorkerStart();
+    const claim = await runtime.claimWorker(productId);
+    if (!claim) throw new Error("expected a worker claim");
+    const attempt = await started;
+    const provider = await attempt.openExecution();
+    attempt.moduleStarted();
+    return { client: createClient(createTransport(provider)), claim };
   }
 
   it("answers the stack record read before the worker is ready", async () => {
@@ -120,22 +149,18 @@ suite("worker serving a signing host", () => {
     ).toEqual(["Authorized", "Denied"]);
   });
 
-  it("hands a Worker product's chat calls to the host", async () => {
-    const { runtime, host, productId } = await signingHost();
-    const provider = await runtime.createProvider({
-      productId,
-      executionKind: "Worker",
-    });
+  it("connects the worker to host Chat and buffers actions until the worker subscribes", async () => {
+    const signing = await signingHost();
+    const { host } = signing;
+    const { client, claim } = await workerClient(signing);
     try {
-      const client = createClient(createTransport(provider));
+      (await client.system.handshake())._unsafeUnwrap();
       const created = await client.chat.createRoom({
         roomIdSource: "lobby",
         name: "Lobby",
-        icon: "",
         config: {
           productSource: false,
           reactionDetails: false,
-          reportSeen: false,
         },
       });
       const { status, roomId } = created._unsafeUnwrap();
@@ -145,8 +170,114 @@ suite("worker serving a signing host", () => {
       expect(host.getChatRooms()).toEqual([
         { roomId, participatingAs: "RoomHost" },
       ]);
+      const action = {
+        roomId,
+        peer: "alice",
+        payload: {
+          tag: "ActionTriggered",
+          value: { messageId: "message", actionId: "confirm" },
+        },
+      } as const;
+      const execution = await claim.waitForExecution();
+      if (!execution) throw new Error("Chat lost its worker claim");
+      await execution.publishChatAction(action);
+      const received = Promise.withResolvers<unknown>();
+      const subscription = client.chat.actionSubscribe().subscribe({
+        next: received.resolve,
+        error: received.reject,
+      });
+      try {
+        expect(await received.promise).toEqual(action);
+      } finally {
+        subscription.unsubscribe();
+      }
     } finally {
-      provider.dispose();
+      claim.release();
+    }
+  });
+
+  it("stores a feed update only in a room the host keeps", async () => {
+    // The core reads the configuration of the room and tells the host, across
+    // the wasm bridge, whether to store each update: a room whose messages the
+    // product keeps only shows it.
+    const signing = await signingHost();
+    const { host } = signing;
+    const { client, claim } = await workerClient(signing);
+    try {
+      const update = { tag: "Deleted", value: { messageId: "m1" } } as const;
+      for (const productSource of [false, true]) {
+        const created = await client.chat.createRoom({
+          roomIdSource: `feed-${productSource}`,
+          name: "Feed",
+          config: { productSource, reactionDetails: false },
+        });
+        const { roomId } = created._unsafeUnwrap();
+        (await client.chat.updateFeed({ roomId, update }))._unsafeUnwrap();
+        expect(host.chatRoomDeclarations(roomId)?.feed).toEqual([
+          { update, persist: !productSource },
+        ]);
+
+        (await client.chat.deleteRoom({ roomId }))._unsafeUnwrap();
+        expect(host.chatRoomDeclarations(roomId)).toBeUndefined();
+        // The host answers no room for the deleted one, across the wasm bridge:
+        // a second delete succeeds, and a feed update names an unknown room.
+        (await client.chat.deleteRoom({ roomId }))._unsafeUnwrap();
+        expect(
+          (await client.chat.updateFeed({ roomId, update }))._unsafeUnwrapErr(),
+        ).toEqual({
+          tag: "Domain",
+          value: { tag: "V2", value: "UnknownRoom" },
+        });
+      }
+    } finally {
+      claim.release();
+    }
+  });
+
+  it("drops a preview that shows the user when the host takes the messages over", async () => {
+    // A product that keeps the messages may show the user in the preview. Once
+    // the host stores the messages, it shows the user from its own store, so
+    // the preview must not stay, and the product cannot set it again.
+    const signing = await signingHost();
+    const { host } = signing;
+    const { client, claim } = await workerClient(signing);
+    try {
+      const create = (productSource: boolean) =>
+        client.chat.createRoom({
+          roomIdSource: "preview",
+          name: "Preview",
+          config: { productSource, reactionDetails: false },
+        });
+      const preview = {
+        timestamp: undefined,
+        badge: undefined,
+        lastMessage: {
+          messageId: "m1",
+          origin: { participantId: "user" },
+          timestamp: 1_700_000_000_000n,
+          body: { tag: "Text", value: { text: "On my way" } },
+          status: "Sent",
+          replyTo: undefined,
+          editedAt: undefined,
+          request: false,
+        },
+        lastReaction: undefined,
+        unseenReactions: 0,
+        pinned: false,
+        activity: undefined,
+      } as const;
+      const { roomId } = (await create(true))._unsafeUnwrap();
+      (await client.chat.setRoomPreview({ roomId, preview }))._unsafeUnwrap();
+
+      (await create(false))._unsafeUnwrap();
+      expect(host.chatRoomDeclarations(roomId)?.preview).toBeUndefined();
+      expect(
+        (
+          await client.chat.setRoomPreview({ roomId, preview })
+        )._unsafeUnwrapErr(),
+      ).toEqual({ tag: "Domain", value: { tag: "V2", value: "NotOwner" } });
+    } finally {
+      claim.release();
     }
   });
 

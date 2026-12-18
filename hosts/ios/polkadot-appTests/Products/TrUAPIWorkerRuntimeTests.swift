@@ -22,6 +22,27 @@ struct TrUAPIWorkerRuntimeTests {
         await runtime.dispose()
     }
 
+    @Test
+    func logsMemoryAtLaunchWhenTheEngineFailsToBoot() async {
+        // Given
+        let logger = RecordingLogger()
+        let runtime = makeRuntime(engine: FailingJSEngine(), logger: logger)
+
+        // When
+        await #expect(throws: ScriptExecutorError.self) {
+            try await runtime.start {}
+        }
+
+        // Then
+        let launchLines = logger.lines.filter {
+            $0.level == .debug &&
+                $0.message.hasPrefix("Memory at product launch https://product.invalid/worker.js: process=")
+        }
+        #expect(launchLines.count == 1)
+
+        await runtime.dispose()
+    }
+
     /// The bootstrap carries the loopback port and token, so it has to be in
     /// place before the page exists rather than evaluated into a live page.
     @Test
@@ -54,7 +75,10 @@ struct TrUAPIWorkerRuntimeTests {
         let engine = MockJSEngine()
         let execution = MockProductExecution()
         let runtime = makeRuntime(engine: engine, execution: execution)
-        engine.onInitialize = { await runtime.dispose() }
+        engine.onInitialize = { [weak engine] in
+            await runtime.dispose()
+            #expect(engine?.destroyCallCount == 1)
+        }
 
         await #expect(throws: CancellationError.self) {
             try await runtime.start {}
@@ -62,18 +86,33 @@ struct TrUAPIWorkerRuntimeTests {
 
         #expect(engine.destroyCallCount == 1)
         #expect(engine.evaluatedScripts.isEmpty)
-        #expect(execution.closeCallCount == 1)
-        #expect(execution.stopWsBridgeCallCount == 1)
+        #expect(execution.closeCallCount == 0)
+        #expect(execution.stopWsBridgeCallCount == 0)
     }
 
-    /// The worker owns the execution, so stopping it is what closes the
-    /// execution, its bridge and its chain pool, exactly once.
     @Test
-    func tearsDownTheExecutionOnce() async throws {
+    func aWebViewCannotStartAfterItsLaunchWasStopped() async {
+        let engine = WKWebViewJSEngine(
+            engineBaseUrl: URL(fileURLWithPath: "/"),
+            scriptHandlers: [],
+            hostWindowProvider: { nil },
+            logger: MockLogger()
+        )
+        await engine.destroy()
+
+        await #expect(throws: CancellationError.self) {
+            try await engine.initialize(with: [])
+        }
+        #expect(await engine.getState() == .destroyed)
+    }
+
+    @Test
+    func disposesItsWebViewAndChainPoolOnceWithoutClosingTheCoreExecution() async throws {
+        let engine = MockJSEngine()
         let execution = MockProductExecution()
         let chainConnections = MockChainConnections()
         let runtime = makeRuntime(
-            engine: MockJSEngine(),
+            engine: engine,
             execution: execution,
             chainConnections: chainConnections
         )
@@ -82,16 +121,18 @@ struct TrUAPIWorkerRuntimeTests {
         await runtime.dispose()
         await runtime.dispose()
 
-        #expect(execution.stopWsBridgeCallCount == 1)
-        #expect(execution.closeCallCount == 1)
+        #expect(engine.destroyCallCount == 1)
+        #expect(execution.stopWsBridgeCallCount == 0)
+        #expect(execution.closeCallCount == 0)
         #expect(chainConnections.closeAllCallCount == 1)
     }
 }
 
 private func makeRuntime(
-    engine: MockJSEngine,
+    engine: JSEngineProtocol,
     execution: MockProductExecution = MockProductExecution(),
-    chainConnections: MockChainConnections = MockChainConnections()
+    chainConnections: MockChainConnections = MockChainConnections(),
+    logger: LoggerProtocol = Logger.shared
 ) -> TrUAPIWorkerRuntime {
     TrUAPIWorkerRuntime(
         productUrl: URL(string: "https://product.invalid/worker.js")!,
@@ -100,6 +141,7 @@ private func makeRuntime(
             chainConnections: chainConnections,
             osPermissionAsker: OSPermissionAsker()
         ),
-        engineFactory: { engine }
+        engineFactory: { engine },
+        logger: logger
     )
 }

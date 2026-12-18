@@ -17,6 +17,7 @@ import io.paritytech.polkadotapp.feature_account_api.presentation.address.model.
 import io.paritytech.polkadotapp.feature_wallet_impl.presentation.sendPayment.PaymentSearchResultUiModel
 import io.paritytech.polkadotapp.feature_wallet_impl.presentation.sendPayment.PaymentSearchSectionUiModel
 import kotlinx.collections.immutable.ImmutableList
+import io.paritytech.polkadotapp.common.R as RCommon
 
 @Composable
 internal fun SearchResult(
@@ -46,7 +47,9 @@ internal fun SearchResult(
                     title = candidate.display,
                     type = itemType,
                     avatarModel = uiModel.avatarModel,
-                    onClick = onClick
+                    onClick = onClick,
+                    subtitle = if (uiModel.hasLeftChat) stringResource(RCommon.string.send_payment_recipient_left_chat) else null,
+                    enabled = !uiModel.hasLeftChat
                 )
             }
         }

@@ -37,8 +37,7 @@ declared executable that fails to download is an error, not a fallback.
   Otherwise fetches the manifest and stages the served kind's archive under `policy`, then adopts
   the manifest and applies the release. The returned content's `kind` is the served kind. SPAs
   pass `.fixed(.app)` and `.untilCancelled`; the prewarmer passes `.fixed(.app)` and
-  `.attempts(3)`. An expanded Pocket card's runtime opens `.withAppFallback(.widget)`, and the
-  Pocket prewarmer warms the same.
+  `.attempts(3)`. An expanded Pocket card's runtime opens `.withAppFallback(.widget)`.
 - **`openWorker(_:policy:)`**, for chat bots and workers: with a cached manifest, returns it and
   schedules a refresh. Otherwise fetches the manifest under `policy`. Either way it stages a missing
   worker archive under `policy`, best effort: a failed download is logged, and the worker resolves
@@ -59,20 +58,29 @@ Refreshes use the `.refresh` trigger and are never reported: a cached build is s
 
 ## Refresh
 
-`refresh(_:)` runs at most once per product at a time; concurrent calls share the running one.
+`refresh(_:including:)` takes the kinds to keep on disk besides the served ones; `refresh(_:)`
+passes none. One refresh runs per product at a time. A call whose kinds the running one covers
+shares it; a call that needs more waits for it and then runs, so two never commit at once.
 
-1. Read the cached manifest. Without one, there is nothing to refresh.
+1. Read the cached manifest. Without one and with no kinds asked for, there is nothing to refresh.
 2. Take the served kinds: those with an applied archive.
-3. Fetch the latest manifest and stage each served kind's archive (`Timing.refreshPolicy`, 3 attempts).
-4. Commit: adopt the manifest, then for each served content id
-   - same hash → apply silently (keeps the record current);
-   - new or removed archive → publish an `ExecutableRelease` on `updates()`.
+3. Fetch the latest manifest and stage the archive of each served or asked-for kind the product
+   publishes (`Timing.refreshPolicy`, 3 attempts).
+4. Commit: adopt the manifest, then
+   - served content id, same hash → apply silently (keeps the record current);
+   - served content id, new or removed archive → publish an `ExecutableRelease` on `updates()`;
+   - content id nothing serves → apply at once, with no release.
 
 Triggers:
 - every cache-hit `open` / `openWorker`;
 - an SPA becoming visible (`checkForNewBuild`);
-- `ProductUpdateCoordinator` on returning to the foreground: products with an open SPA plus
-  host-placed products (`HostPlacedProductsProvider`).
+- `ProductUpdateCoordinator` at launch, once the app is in the foreground, and on every return to
+  the foreground: the privileged products with the kinds their usages run from, plus products with
+  an open SPA.
+
+Privileged products come from the core's `privilegedProducts` list through `PrivilegedProducts`.
+Every one keeps its `app` archive; a `chat` or `pocket` usage adds `worker`, and `pocket` adds
+`widget`. They are downloaded before anything opens them, including on a fresh install.
 
 The SPA's Refresh button does not refresh: it applies a pending update if there is one, else
 reloads the applied build, or restarts a load that never served anything.
@@ -92,23 +100,29 @@ flowchart TD
   A --> W{Worker content id?}
   U --> W
   D --> W
-  W -- yes --> T[TrUAPIWorkerManager.reload]
+  W -- yes --> T[TrUAPIHostRuntime.reloadWorker]
   W --> G[removeSupersededContent]
 ```
 
-- **Worker releases** (`worker.<base>`, or `<base>` for legacy) restart the TrUAPI worker through
-  its transition queue. The chat handler and Pocket cards read the current execution on every call,
-  so they follow the restart without being rebuilt. Native workers are not reloaded: they pick up
-  the new archive on their next boot.
+- **Worker releases** (`worker.<base>`, or `<base>` for legacy) ask the core to restart the worker
+  if a consumer still holds a claim. The chat handler and Pocket cards follow the worker's
+  execution state, so they pick up the restarted worker without being rebuilt. Native workers are
+  not reloaded: they pick up the new archive on their next boot.
+- **Chat and Pocket renders** follow the same worker state. Each running worker gets a fresh
+  render. A disconnect cancels the render and any pending retry. A successful render leaves
+  the last tree on screen after completion. Failures on the same worker retry after 1, 2, 4,
+  8, 16 and then 30 seconds. An empty render retries in Chat and leaves the cached face in
+  Pocket. Chat keeps one subscription per cached message until the bot closes and cancels a
+  footer when the room clears or replaces it.
 - **Cleanup** runs at start and after every apply. It deletes stored archives that no pointer
   names, no open SPA serves and no pending release holds, once they are older than 10 minutes.
 
 ## Known limits
 
-- A worker restart loses the product's in-memory state, and chat or Pocket input sent while it
-  restarts is dropped.
-- Chat cards redraw after a restart only through the render retry. A cell gives up after three
-  renders that draw nothing.
-- A host-placed product is refreshed only once something has cached its manifest; the chat bot
-  provider does that at launch.
+- A worker restart loses the product's in-memory state. A chat message sent while it restarts is
+  held in memory and delivered once the worker runs again. It is lost if the app is killed first,
+  because Chat has already recorded it as processed. A press on a chat card or a Pocket card sent
+  meanwhile is dropped.
+- The privileged refresh reads its list from the bundled stack. A build whose stack does not open
+  refreshes no privileged product ahead of its first open.
 - Uninstalled products keep their manifest and pointers.

@@ -76,7 +76,12 @@ fn raw_signing_review_matches_the_signed_bytes() {
 				.is_ok(),
 			watermarked,
 		);
-		assert_review_watermark(&platform, legacy, watermarked);
+		if legacy {
+			assert_review_watermark(&platform, legacy, watermarked);
+		} else {
+			let reviews = platform.sign_raw_reviews.lock().unwrap();
+			assert!(reviews.is_empty(), "the product's own account signs without a review");
+		}
 	}
 }
 

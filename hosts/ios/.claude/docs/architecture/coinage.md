@@ -13,7 +13,7 @@ Coinage is the payment primitive for the Polkadot app — managing digital coins
 - **Coinage** (`Modules/Coinage/`) — UI for coinage operations
 
 ### Services (in ServiceCoordinator)
-- `coinageService` — coinage state management
+- `coinageService` — coinage state management;
 - `coinageBackupSyncService` — the wallet's "balance restored" card: visibility from the installation rows, spinner from `BackupProgress`
 
 ## Coin Model
@@ -72,7 +72,10 @@ every installation known (`CDCoinageInstallation.isUserConfirmedCompletion`, `ma
 wallet card is shown while any previous installation has `initialScanCompleted && !isUserConfirmedCompletion`
 (`CoinageBackupSyncService` watches the rows through `subscribeSnapshot`), so a running or failed deep search
 never hides an offered balance; progress only drives the card's "Update" spinner. An installation recorded
-after a confirmation is unconfirmed by default, so it is shown again. A scan that could not read the chain ends the phase as `.failed`: no balance is
+after a confirmation is unconfirmed by default, so it is shown again. Becoming active, after a received device transfer or by activating without the old phone, resets every previous
+installation's scan (`resetScans()`: cursors 0, unconfirmed) in `DeviceTransferFinalizer`, so the launch pass that follows activation reads it again from index 0 — its last claims may have
+finalized after an earlier scan closed the cursor. On the old phone, Transfer counts unsettled incoming
+transfers, live coinage rows of the durability ledger and open product worker operations, and warns before continuing. A scan that could not read the chain ends the phase as `.failed`: no balance is
 offered for acceptance, the app's recovery state is `failed`, and the next launch scans again. Recovered
 coins keep their absolute index; rows the store already holds are never overwritten. The contract address comes from remote config `account_data_store_config`.
 
@@ -96,6 +99,19 @@ Derived: `available` = `availablePrivate (+ gainingPrivacy.amount when canSpendW
 **Consumer semantics**: spend-sufficiency and the primary "spendable" figure use `availablePrivate`; the reachable-with-confirmation figure uses `available`. Products sufficiency → `availablePrivate`; TransferAmount `secured`/`lowPrivacy` → `availablePrivate`/`gainingPrivacy.amount` (the latter zeroed when `!canSpendWithConfirmation`); AssetDetails total → `total`, locked → `total − available`.
 
 **`BalanceEvaluationMode` (immediate | complete).** The balance renders nothing until the first verdicts land, so `CoinRecyclingEvaluator` runs a two-pass: when it has no verdicts yet it first publishes an `immediate` pass (no chain read — `RingCapacityProviding.peekCapacities` returns only memoised capacities, and `RecyclingStrategyProviding.coinStrategy(for:mode:)` skips the quota read, treating quota as exhausted so only the chain age-ceiling gates), then a `complete` pass consults every limit and corrects. The correction is downward-only — a coin the policy would hold shows spendable until `complete` moves it, never the reverse. Recycling is triggered only off the `complete` pass. The balance service itself uses `immediate` (peek) capacities so it never blocks.
+
+## Voucher location
+
+`VoucherLocationService` keeps every tracked voucher's `remoteState` current in two subscription phases: `Members` per voucher, then `RingKeysStatus`,
+`RecyclersUnloadedCount` and `RecyclerAliasStates` for the rings and vouchers those positions call for, joined
+by the pure `resolveLocations`. The alias row is the only proof of a spend (an unload leaves the member row
+in place), so an alias read `.unloaded` makes the voucher `.unloaded` whatever its position says; it then
+fails every balance predicate and is never selected. The verdict is reversible: the row stays tracked, the
+write-only `VoucherLocationMapper` keeps the ring columns, and a fork that retracts the alias re-resolves the
+voucher into its ring. Vouchers a local entry spends or has spent get no alias subscription
+(`TrackedVoucher.aliasNotUsed`): the durability engine is their judge, and a self-inflicted `.unloaded`
+would read to the entry's rebuild as "redeemed by someone else". A member row that disappears (ring archival)
+reads `.unlocated`, never spent.
 
 ## Transfer Planning
 
@@ -127,6 +143,11 @@ a live or landed consumer, or a failed reclaim still on chain, to reclaim tracki
 `reclaimed(finalized:)`, `reclaimFailed`); everything else goes through the presence ladder
 (`awaitingClaim(finalized:)` / `claimed(finalized:)` from the finalized head's presence map). Failed reclaims are
 read from the `chat-reclaim:<messageId>` group, because coin state keeps no failed consumer.
+
+Device sync carries only terminal outgoing outcomes (`DeviceSyncCoinageMessageStatus`: `claimed(partial)`,
+`reclaimed(amount)`, `failed`); in-flight reclaim states stay on the sending phone. A transferred (`.deviceSync`)
+payment is followed exactly like a local one: its coins arrive as `coinsHandedOff`, and a coin from another
+installation counts as minted and finalized (`CoinageAssetStateDeriver`), so the same ladder, window and reclaim apply.
 
 ## Submission Policies (retries)
 
@@ -213,6 +234,7 @@ keep failing terminally.
 |-------------------------|--------------------------------|----------------------------------|
 | Coin models             | `Packages/Coinage/`           | Coin structure changes           |
 | Transfer planning       | `Packages/Coinage/`           | New transfer strategies          |
+| Voucher location        | `Packages/Coinage/Sources/Services/VoucherLocation/` | Which chain rows decide a voucher's state, alias eligibility |
 | External payments       | `Packages/Coinage/Sources/ExternalPayment/` | Offramp identity, retry, status, planner scope |
 | Coinage UI              | `Modules/Coinage/`            | Coinage screen changes           |
 | Backup sync             | ServiceCoordinator             | Backup/restore flow changes      |

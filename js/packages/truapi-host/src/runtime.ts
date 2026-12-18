@@ -57,13 +57,13 @@ export interface ChainConnection {
 export type LogLevel = string;
 
 /**
- * A host build's policy on reserved values for its stack. The core reserves
- * Polkadot's genesis hashes and the `dot` TLD, and a build can reserve more.
- * A stack that names a reserved value starts only when `allowed` is set, and
- * with `allowed` a `stack`, not a `testStack`, is pinned to its bundled
- * descriptor. The core refuses a policy it cannot read or that would reserve
- * less than it says, before it checks the stack. `ReservedValuesPolicy` in
- * `rust/crates/truapi/src/stack.rs` has the rules.
+ * A test stack's policy on reserved values. The core reserves Polkadot's
+ * genesis hashes and the `dot` TLD, and a policy can reserve more. A stack
+ * that names a reserved value starts only when `allowed` is set. The core
+ * refuses a policy it cannot read or that would reserve less than it says,
+ * before it checks the stack. `ReservedValuesPolicy` in
+ * `rust/crates/truapi/src/stack.rs` has the rules. A bundled stack's policy
+ * is in its build config.
  */
 export interface ReservedValuesPolicy {
   /**
@@ -84,20 +84,21 @@ export interface ReservedValuesPolicy {
   extraTlds?: string[];
 }
 
-/** The Trinity stack a host build bundles. */
+/**
+ * The Trinity stack a host build bundles: the bytes of its build config and
+ * of the descriptor copy the config names, as the build ships them. The core
+ * reads the stack's link and the build's policy on reserved values from the
+ * config, and refuses a config it cannot read. `BuildConfig` in
+ * `rust/crates/truapi/src/stack/build_config.rs` has the format.
+ */
 export interface BundledStack {
+  /** The build config's bytes, a `*.build.json` file. */
+  config: Uint8Array;
   /**
-   * The stack's link, `polkadotapp://stack?key=0x…&url=…`. It must carry a key:
-   * the core refuses an unsigned stack.
-   */
-  pointer: string;
-  /**
-   * The bundled descriptor's bytes as served: a signed envelope that verifies
-   * under the pointer's key.
+   * The bundled descriptor's bytes as served. When the config's link carries
+   * a key, they are a signed envelope that verifies under it.
    */
   descriptor: Uint8Array;
-  /** The build's policy on reserved values. Defaults to refusing the core's. */
-  reservedValues?: ReservedValuesPolicy;
 }
 
 /** A fetch of the stack's descriptor for the host to make. */
@@ -170,12 +171,13 @@ export interface StackStatus {
    * The verified descriptor the core runs, as plain descriptor JSON. The
    * host's own features read their chains and services from it. On a `stack`
    * allowed reserved values each chain's `lightSpec` is the bundled
-   * descriptor's. It carries no signature, so a light client opens from a
-   * signed copy instead. On a `stack` allowed reserved values that is the
-   * bundled one. On any other stack the bundled copy names the chains from
-   * before a wipe, and the core hands out no signed copy it took: a host that
-   * follows a wipe on its light client runs its own stack reader, such as
-   * `@parity/trinity-stack/reader`, and opens from the copy it accepted.
+   * descriptor's. It carries no signature, so a light client opens from the
+   * served bytes of a copy instead. On a `stack` allowed reserved values that
+   * is the bundled one. On any other stack the bundled copy names the chains
+   * from before a wipe, and the core does not hand out the served bytes of a
+   * copy it took: a host that follows a wipe on its light client runs its own
+   * stack reader, such as `@parity/trinity-stack/reader`, and opens from the
+   * copy it accepted.
    */
   descriptor: string;
   /**
@@ -272,8 +274,8 @@ export interface ProductRuntimeConfig {
    * a stack with another TLD.
    */
   productId: ProductId;
-  /** Trusted executable kind selected by the host; defaults to `App`. */
-  executionKind?: ExecutableKind;
+  /** Defaults to `App`. Workers open their connection through a `WorkerAttempt`. */
+  executionKind?: Exclude<ExecutableKind, "Worker">;
   /** Metadata describing the host application. */
   host: {
     /** Human-readable host name. */
@@ -328,15 +330,35 @@ export interface RenderSink {
   onError?(error: Error): void;
 }
 
-/**
- * Demand on one product's worker crossed zero. `wanted: true` when the first
- * reference formed, so the host runs the worker; `wanted: false` when the last
- * one left, so the host may stop it.
- */
-export interface WorkerDemandChange {
-  productId: ProductId;
-  wanted: boolean;
+/** Starts one product worker and returns its launch immediately. */
+export interface WorkerEngine {
+  start(attempt: WorkerAttempt): WorkerLaunch;
 }
+
+/** Owns the platform resources for one start, including startup work still in progress. */
+export interface WorkerLaunch {
+  stop(): void;
+}
+
+/** The product and connection for one start. */
+export interface WorkerAttempt {
+  readonly productId: ProductId;
+  /** Open this attempt’s product channel once, while the attempt is current. */
+  openExecution(): Promise<TrUApiProductProvider>;
+  moduleStarted(): void;
+  failed(reason: string): void;
+}
+
+export interface WorkerClaim {
+  /** Returns the next ready execution, or undefined when the claim or host closes. */
+  waitForExecution(): Promise<WorkerExecution | undefined>;
+  release(): void;
+}
+
+/** Availability reported by the shared Rust manager. */
+export type WorkerExecutionState =
+  | { state: "idle" | "pending" }
+  | { state: "running"; execution: WorkerExecution };
 
 export interface TrUApiProductProvider extends WireProvider, CoreAdmin {
   /**
@@ -345,33 +367,30 @@ export interface TrUApiProductProvider extends WireProvider, CoreAdmin {
    * one-shot constructions that only accept `logLevel` up front.
    */
   setLogLevel?(level: LogLevel): void;
+}
 
+/** Operations on the worker execution published by the manager. */
+export interface WorkerExecution {
   /**
    * Publish one host-authored Chat action into the product's action stream —
    * the path a posted message, a command, or a host-drawn `Actions` button
    * takes back to the product. Buffered until the product subscribes. Rejects
    * when this connection may not reach Chat.
-   *
-   * Present only on runtimes that keep a live channel to the core.
    */
-  publishChatAction?(action: HostChatActionSubscribeItem): Promise<void>;
+  publishChatAction(action: HostChatActionSubscribeItem): Promise<void>;
 
   /**
    * Publish one action triggered inside a product-rendered body. Buffered
    * until the product subscribes. Rejects when this connection may not reach
    * the product's renderer.
-   *
-   * Present only on runtimes that keep a live channel to the core.
    */
-  publishRendererAction?(item: HostRendererActionSubscribeItem): Promise<void>;
+  publishRendererAction(item: HostRendererActionSubscribeItem): Promise<void>;
 
   /**
    * Ask the product to draw one body, streaming replacement trees until the
    * returned disposer is called. Reports failure through `sink.onError` rather
    * than throwing, so a dead render never takes the host's surrounding surface
    * with it.
-   *
-   * Present only on runtimes that keep a live channel to the core.
    */
-  render?(request: ProductRendererRenderRequest, sink: RenderSink): () => void;
+  render(request: ProductRendererRenderRequest, sink: RenderSink): () => void;
 }

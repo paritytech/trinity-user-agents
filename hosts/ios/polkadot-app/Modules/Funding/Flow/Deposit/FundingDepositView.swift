@@ -6,29 +6,34 @@ import TrUAPIHost
 /// Where to send the funds, as the provider reported it, while the session
 /// waits for them.
 struct FundingDepositView: View {
+    struct Actions {
+        let close: () -> Void
+        let confirmCancel: () -> Void
+        let showProgress: () -> Void
+        let didCopy: () -> Void
+    }
+
     let viewModel: FundingDepositViewModel
     /// The deposit's QR code, once drawn.
     let qrCode: UIImage?
-    let presenter: FundingDepositPresenterProtocol
+    let actions: Actions
 
     var body: some View {
         VStack(spacing: DSSpacings.mediumIncreased) {
-            FundingScreenHeader(title: viewModel.title, onBack: presenter.back)
-
             ScrollView {
                 content
             }
 
             switch viewModel.action {
             case .close:
-                DSButton(.Common.close, expands: true, action: presenter.close)
+                DSButton(.Common.close, expands: true, action: actions.close)
             case .cancel:
                 HStack(spacing: DSSpacings.small) {
                     DSButton(
                         .Common.cancel,
                         style: .destructive,
                         expands: true,
-                        action: presenter.confirmCancel
+                        action: actions.confirmCancel
                     )
                     waitingPill
                 }
@@ -37,9 +42,10 @@ struct FundingDepositView: View {
             }
         }
         .onChange(of: viewModel.paymentSeen, initial: true) { _, seen in
-            if seen { presenter.showProgress() }
+            if seen { actions.showProgress() }
         }
         .fundingScreen()
+        .navigationTitle(viewModel.title)
     }
 }
 
@@ -90,14 +96,14 @@ private extension FundingDepositView {
     }
 
     func copyRow(_ title: String, _ value: String, shown: String? = nil) -> some View {
-        FundingCopyRow(title: title, text: value, onCopy: presenter.didCopy, shown: shown)
+        CopyValueRow(title: title, text: value, shown: shown, onCopy: actions.didCopy)
             .padding(.vertical, DSSpacings.small)
             .overlay(alignment: .bottom) { Divider().overlay(Color.strokePrimary) }
     }
 
     /// Opens the progress screen the deposit sits over.
     var waitingPill: some View {
-        Button(action: presenter.showProgress) {
+        Button(action: actions.showProgress) {
             HStack(spacing: DSSpacings.extraSmall) {
                 ProgressView().controlSize(.small).tint(.fgPrimary)
                 Text(.Funding.depositWaiting)

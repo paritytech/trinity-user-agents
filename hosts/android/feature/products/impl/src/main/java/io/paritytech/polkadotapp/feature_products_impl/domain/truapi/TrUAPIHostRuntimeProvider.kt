@@ -1,15 +1,14 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
 import android.content.Context
-import dagger.Lazy
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.parity.truapi.HostBridge
 import io.parity.truapi.HostCoreStorage
 import io.parity.truapi.HostStorage
+import io.parity.truapi.LightClient
+import io.parity.truapi.CoreChainConnections
 import io.parity.truapi.TrUAPIHostRuntime
-import io.parity.truapi.WebSocketChainProvider
 import io.paritytech.polkadotapp.common.data.app.AppLifecycleState
-import io.paritytech.polkadotapp.common.data.network.TestnetEnvironment
 import io.paritytech.polkadotapp.common.data.storage.preferences.encrypted.EncryptedPreferences
 import io.paritytech.polkadotapp.common.presentation.AppLifecycleObserver
 import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
@@ -18,13 +17,12 @@ import io.paritytech.polkadotapp.common.utils.network.NetworkStateService
 import io.paritytech.polkadotapp.feature_account_api.data.repository.AccountRepository
 import io.paritytech.polkadotapp.feature_coinage_api.domain.service.CurrentInstallationProvider
 import io.paritytech.polkadotapp.feature_products_impl.data.config.RemoteConfigMaterialsSwitch
-import io.paritytech.polkadotapp.feature_products_impl.di.TrUAPIChainHttpClient
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.CoreDurableRecoveryWorker
-import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.TrUAPIWorkerSupervisor
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.WebViewWorkerHost
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.WorkerCrashes
-import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.WorkerDemand
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,7 +35,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import okhttp3.OkHttpClient
 import timber.log.Timber
 import uniffi.truapi.AuthState
 import uniffi.truapi.CoreAttribute
@@ -52,10 +49,10 @@ import uniffi.truapi.ProductExecutionConfig
 import uniffi.truapi.ProductId
 import uniffi.truapi.RemotePermission
 import uniffi.truapi.UserConfirmationReview
-import uniffi.truapi.WorkerTransition
 import java.io.File
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
+import javax.inject.Provider
 import javax.inject.Singleton
 
 /**
@@ -66,12 +63,11 @@ import javax.inject.Singleton
 @Singleton
 class TrUAPIHostRuntimeProvider @Inject constructor(
     @param:ApplicationContext private val context: Context,
-    private val environment: TestnetEnvironment,
     private val chainDirectory: TrUAPIChainDirectory,
+    private val lightClient: LightClient,
     private val localSessionSource: TrUAPILocalSessionSource,
     private val accountRepository: AccountRepository,
     private val encryptedPreferences: EncryptedPreferences,
-    @param:TrUAPIChainHttpClient private val chainHttpClient: OkHttpClient,
     private val confirmationLauncher: TrUAPIConfirmationLauncher,
     private val appLifecycleObserver: AppLifecycleObserver,
     private val networkStateService: NetworkStateService,
@@ -85,14 +81,14 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
     private val coreEventLogger: CoreEventLogger,
     private val deviceKeyHandOver: TrUAPIDeviceKeyHandOver,
     private val materialsSwitch: RemoteConfigMaterialsSwitch,
-    // Lazy: the supervisor boots workers on this runtime, and reports back through this bridge.
-    private val workerSupervisor: Lazy<TrUAPIWorkerSupervisor>,
+    private val webViewWorkerHost: Provider<WebViewWorkerHost>,
     private val workerCrashes: WorkerCrashes,
     dispatchers: CoroutineDispatchers,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.computation)
     private val bootMutex = Mutex()
-    private var boot: Deferred<Result<TrUAPIHostRuntime>>? = null
+
+    @Volatile private var boot: Deferred<Result<TrUAPIHostRuntime>>? = null
 
     private val authState = MutableStateFlow<AuthState>(AuthState.Disconnected)
 
@@ -103,10 +99,9 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
     // dispatcher thread, where a suspending registry lookup is not allowed.
     private val cachedChains = AtomicReference(EMPTY_CHAINS)
 
-    private val chainProvider = WebSocketChainProvider(
+    private val chainConnections = CoreChainConnections(
         resolver = { genesisHash -> cachedChains.get().endpoints[genesisHash.hexKey()].orEmpty() },
-        client = chainHttpClient,
-        onLog = { Timber.tag("truapi.chain").i("%s", it) },
+        lightClient = lightClient,
     )
 
     /**
@@ -124,11 +119,16 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
         }
     }
 
+    /** The runtime if it has booted, for a caller that cannot wait for the boot. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun currentRuntime(): TrUAPIHostRuntime? =
+        boot?.takeIf { it.isCompleted && !it.isCancelled }?.getCompleted()?.getOrNull()
+
     private suspend fun build(): Result<TrUAPIHostRuntime> = runCatching {
         val handedOverKey = deviceKeyHandOver.keyToHandOver()
         val config = buildRuntimeConfig(handedOverKey)
         cachedChains.set(chainDirectory.resolve())
-        TrUAPIHostRuntime(HostRuntimeBridge(), config).also {
+        TrUAPIHostRuntime(HostRuntimeBridge(), config, webViewWorkerHost.get()).also {
             if (handedOverKey != null) deviceKeyHandOver.forgetHandedOverKey()
         }
     }
@@ -142,12 +142,12 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
         fundingProviders.install(runtime, scope)
         runtime.setScanner(scannerBridge)
         observeContacts()
-        chainProvider.attach(
+        chainConnections.attach(
             onResponse = runtime::notifyChainResponse,
             onClosed = runtime::notifyChainClosed,
         )
         observeAppLifecycle()
-        scope.closeChainSocketsOnNetworkSwitch(networkStateService, chainProvider)
+        scope.closeChainSocketsOnNetworkSwitch(networkStateService, chainConnections)
         observeWalletAccount(runtime)
     }
 
@@ -162,7 +162,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
         return HostRuntimeConfig(
             hostName = HOST_NAME,
             hostVersion = hostVersion(),
-            stack = TrUAPIStack.of(environment).bundled(context),
+            stack = TrUAPIStack.bundled(context),
             localSessionSecret = localSession?.secret,
             localSessionLiteUsername = localSession?.liteUsername,
             databaseDirectory = truapiDatabaseDirectory(context).apply { mkdirs() }.absolutePath,
@@ -206,7 +206,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
                 // closeAll reports each connection back to the core, so it
                 // evicts them and re-dials chainConnect on next use. Sockets do
                 // not idle in background and recover on foreground.
-                if (state == AppLifecycleState.BACKGROUND) chainProvider.closeAll()
+                if (state == AppLifecycleState.BACKGROUND) chainConnections.closeAll()
             }
         }
     }
@@ -229,15 +229,6 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
 
         override fun onCoreEvent(marker: String, attributes: List<CoreAttribute>) {
             coreEventLogger.log(marker, attributes)
-        }
-
-        // Runtime-wide demand from the core's worker ledger; the supervisor marshals it off this thread.
-        override fun requestWorkerTransition(productId: ProductId, transition: WorkerTransition) {
-            val demand = when (transition) {
-                WorkerTransition.START -> WorkerDemand.START
-                WorkerTransition.STOP -> WorkerDemand.STOP
-            }
-            workerSupervisor.get().onDemandChanged(productId, demand)
         }
 
         override fun workerCrashing(productId: ProductId, crashes: UInt) {
@@ -289,12 +280,12 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
         override suspend fun transactionExtensionVersions(): ExtensionVersionMap =
             extensionVersions.resolve().getOrElse { throw it }
 
-        override fun chainConnect(genesisHash: ByteArray): UInt? = chainProvider.connect(genesisHash)
+        override fun chainConnect(genesisHash: ByteArray): UInt? = chainConnections.connect(genesisHash)
 
         override fun chainSend(connectionId: UInt, request: String) =
-            chainProvider.send(connectionId, request)
+            chainConnections.send(connectionId, request)
 
-        override fun chainClose(connectionId: UInt) = chainProvider.close(connectionId)
+        override fun chainClose(connectionId: UInt) = chainConnections.close(connectionId)
 
         /**
          * Observed, not acted on. Rendering [AuthState.Pairing] as a pairing
@@ -306,7 +297,6 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
          */
         override fun authStateChanged(state: AuthState) {
             authState.value = state
-            Timber.tag("truapi.auth").i("%s", state.marker())
         }
     }
 

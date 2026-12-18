@@ -21,8 +21,7 @@ private func makeHostBridge(
     let chainConnections = TrUAPIV2SpecConnectionPool(
         chainRegistry: chainRegistry,
         applicationHandler: MockApplicationHandler(),
-        dateProvider: MockDateProvider(),
-        logger: Logger.shared
+        dateProvider: MockDateProvider()
     )
     return RustHostRuntimeBridge(
         chainRegistry: chainRegistry,
@@ -85,7 +84,6 @@ struct RustHostRuntimeBridgeTests {
 
         #expect(result)
         #expect(presenter.receivedReview == review)
-        #expect(presenter.receivedRequesterName == "host")
     }
 
     @Test func permissionsDenyAtHostLevel() async throws {
@@ -111,7 +109,6 @@ struct RustHostRuntimeBridgeTests {
 
         #expect(result == decision)
         #expect(presenter.receivedReview == review)
-        #expect(presenter.receivedRequesterName == "host")
     }
 
     /// Core storage is the real host-global backend: writes round-trip.
@@ -143,31 +140,50 @@ private func makeDatabaseDirectory() throws -> String {
 }
 
 struct TrUAPIHostRuntimeProviderConfigTests {
-    /// The core verifies the bundled descriptor under the build's stack link
-    /// before it starts, so a config the core refuses leaves the app with no
-    /// runtime and no product can open.
+    @Test func aWorkerUpdateLeavesAnUnopenedSessionRuntimeUnopened() throws {
+        let provider = makeUnopenedProvider()
+
+        try provider.reloadWorker(of: ProductId("shop.dot"))
+    }
+
+    @Test func aWorkerConsumerCannotKeepItsSessionAlive() {
+        let workers: ProductWorkerRuntimeProvider
+        do {
+            let session = makeUnopenedProvider()
+            workers = ProductWorkerRuntimeProvider(host: session)
+        }
+
+        #expect(throws: CancellationError.self) { try workers.sharedRuntime() }
+    }
+
+    private func makeUnopenedProvider() -> TrUAPIHostRuntimeProvider {
+        TrUAPIHostRuntimeProvider(
+            chainRegistry: MockChainRegistry(),
+            entropyManager: FixedRootEntropyManager {
+                Issue.record("Unexpectedly opened the session runtime")
+                throw CancellationError()
+            },
+            settingsManager: InMemorySettingsManager(),
+            coreStorage: TrUAPILocalStorage.createCoreLocalStorage(defaults: makeHostDefaults()),
+            confirmationRouterFacade: ProductRoutersFacade.worker(),
+            workerEngine: NoWorkerEngine(),
+            fundingHandler: FundingService(logger: MockLogger()),
+            logger: Logger.shared
+        )
+    }
+
+    /// The core reads the build config and verifies the bundled descriptor
+    /// under its link before it starts, so a stack the core refuses leaves the
+    /// app with no runtime and no product can open.
     @Test func runtimeStartsFromTheAssembledConfig() throws {
         let config = try TrUAPIHostRuntimeProvider.makeRuntimeConfig(
             secret: Data(repeating: 7, count: 32),
             liteUsername: nil,
             databaseDirectory: makeDatabaseDirectory(),
-            deviceEncryptionKey: nil
+            deviceEncryptionKey: nil,
+            materialsEnabled: true
         )
 
-        _ = try TrUAPIHostRuntime(bridge: makeHostBridge(), runtimeConfig: config)
-    }
-
-    /// Tests run in one build only, so the stacks the other builds run are
-    /// started here as well: a copy refreshed without its link, or a
-    /// reserved-values flag that refuses its stack, fails before it ships.
-    @Test(arguments: [TrUAPIBundledStack.previewnet, TrUAPIBundledStack.paseoNextV2, TrUAPIBundledStack.polkadot])
-    func everyBundledStackStartsTheCore(stack: TrUAPIBundledStack.Definition) throws {
-        let config = try HostRuntimeConfig(
-            hostName: "Polkadot App",
-            stack: stack.load(),
-            databaseDirectory: makeDatabaseDirectory()
-        )
-
-        _ = try TrUAPIHostRuntime(bridge: makeHostBridge(), runtimeConfig: config)
+        _ = try TrUAPIHostRuntime(bridge: makeHostBridge(), runtimeConfig: config, workerEngine: NoWorkerEngine())
     }
 }

@@ -7,10 +7,9 @@ import io.paritytech.polkadotapp.common.BuildConfig
 import io.paritytech.polkadotapp.common.presentation.loading.LoadingState
 import io.paritytech.polkadotapp.common.presentation.screens.BaseViewModel
 import io.paritytech.polkadotapp.common.utils.FeatureOption
-import io.paritytech.polkadotapp.common.utils.disable
-import io.paritytech.polkadotapp.common.utils.enable
 import io.paritytech.polkadotapp.common.utils.isEnabled
 import io.paritytech.polkadotapp.common.utils.launchUnit
+import io.paritytech.polkadotapp.common.utils.stateInBackground
 import io.paritytech.polkadotapp.common.utils.withLoading
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.BackupProgress
 import io.paritytech.polkadotapp.feature_products_api.domain.funding.FundingDirection
@@ -47,7 +46,6 @@ class DigitalDollarCardDetailsViewModel @Inject constructor(
     private val tokenAmountMapper: TokenAmountMapper,
     fundingEntriesMixinFactory: FundingEntriesMixin.Factory,
 ) : BaseViewModel() {
-
     /**
      * Owned here rather than remembered in the card, so the spread grid outlives the holdings updating
      * underneath it.
@@ -96,11 +94,7 @@ class DigitalDollarCardDetailsViewModel @Inject constructor(
         }
     }
         .withLoading("CoinageCard")
-        .stateIn(
-            scope = this,
-            started = SharingStarted.Eagerly,
-            initialValue = LoadingState.Loading
-        )
+        .stateInBackground(initialValue = LoadingState.Loading)
 
     val state: StateFlow<DigitalDollarCardDetailsUiState> = interactor.observeBackupProgress()
         .map { DigitalDollarCardDetailsUiState(balanceRestore = it.toBalanceRestoreUiState()) }
@@ -134,12 +128,8 @@ class DigitalDollarCardDetailsViewModel @Inject constructor(
 
     fun onFundingRowClick(id: String) = funding.onRowClick(id)
 
-    fun onBackupUpdateClick() {
-        interactor.startDeepSearch()
-    }
-
-    fun onBackupCloseClick() {
-        interactor.markBackupCompleted()
+    fun onRestoredBalanceHintClick() {
+        router.openBackupSettings()
     }
 
     /**
@@ -202,11 +192,6 @@ class DigitalDollarCardDetailsViewModel @Inject constructor(
     private class Presentation(val expanded: Boolean, val focused: String?, val debug: DebugState)
 
     private fun BackupProgress.toBalanceRestoreUiState(): BalanceRestoreUiState {
-        return when (this) {
-            is BackupProgress.Deep.Completed,
-            is BackupProgress.Deep.Syncing,
-            is BackupProgress.Initial.Completed -> BalanceRestoreUiState.Restore(inProgress = isInProgress())
-            else -> BalanceRestoreUiState.SendCash
-        }
+        return if (isRestoredBalancePending()) BalanceRestoreUiState.Restore else BalanceRestoreUiState.SendCash
     }
 }

@@ -56,15 +56,19 @@ class RealProductNotificationScheduler @Inject constructor(
     ): Result<NotificationId> =
         book(productId, title, text, deeplink, scheduledAt)
             .onFailure { error ->
-                if (error is ProductPushNotificationException) {
-                    telemetry.notScheduled(productId, error.notificationId, error.reason, error.cause ?: error)
+                when (error) {
+                    is ProductPushNotificationException.ScheduleLimitReached ->
+                        telemetry.refused(productId, error.booked)
+                    is ProductPushNotificationException.Failed ->
+                        telemetry.notScheduled(productId, error.notificationId, error.reason, error.cause ?: error)
+                    else -> Unit
                 }
             }
             .logFailure("Failed to schedule product notification")
 
     override suspend fun cancel(productId: ProductId, notificationId: NotificationId): Result<Unit> = runCancellableCatching {
         alarmManager.cancel(buildAlarmPendingIntent(productId, notificationId))
-        if (repository.delete(productId, notificationId)) telemetry.cancelled(productId, notificationId)
+        repository.delete(productId, notificationId)
     }
 
     override suspend fun cancelAllForProduct(productId: ProductId): Result<Unit> = runCancellableCatching {
@@ -73,7 +77,6 @@ class RealProductNotificationScheduler @Inject constructor(
             alarmManager.cancel(buildAlarmPendingIntent(row.productId, row.notificationId))
         }
         repository.deleteAllByProduct(productId)
-        pending.forEach { row -> telemetry.cancelled(row.productId, row.notificationId) }
     }
 
     override suspend fun restoreAll(): Result<Unit> = runCancellableCatching {
@@ -93,7 +96,7 @@ class RealProductNotificationScheduler @Inject constructor(
     ): Result<NotificationId> {
         val bookedCount = readBookings { repository.countAll() }.getOrElse { return Result.failure(it) }
         if (bookedCount >= GLOBAL_SCHEDULE_CAPACITY) {
-            return Result.failure(ProductPushNotificationException.ScheduleLimitReached)
+            return Result.failure(ProductPushNotificationException.ScheduleLimitReached(bookedCount))
         }
 
         val notificationId = NotificationId.generate(productId)
@@ -117,10 +120,7 @@ class RealProductNotificationScheduler @Inject constructor(
                 runCancellableCatching { repository.insert(scheduled) }
                     .mapError { ProductPushNotificationException.StoreFailed(notificationId, it) }
             }
-            .map {
-                telemetry.scheduled(scheduled)
-                notificationId
-            }
+            .map { notificationId }
     }
 
     private suspend fun <T> readBookings(read: suspend () -> T): Result<T> =

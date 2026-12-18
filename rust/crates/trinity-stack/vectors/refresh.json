@@ -533,7 +533,7 @@
   },
   {
     "build": "refresh/42.json",
-    "name": "an-unsigned-store-never-moves-back-past-its-build-copy",
+    "name": "a-newer-build-copy-moves-an-unsigned-store-forward",
     "pointer": {
       "key": null,
       "url": "https://previewnet.substrate.dev/.well-known/trinity-stack.json"
@@ -575,6 +575,149 @@
       },
       {
         "build": "refresh/42.json",
+        "restart": 1792065600
+      },
+      {
+        "expect": {
+          "fetch": null,
+          "serves": 43
+        },
+        "get": 1792065600
+      }
+    ]
+  },
+  {
+    "build": "refresh/44.json",
+    "name": "an-unsigned-store-keeps-an-older-copy-served-after-its-build-copy",
+    "pointer": {
+      "key": null,
+      "url": "https://previewnet.substrate.dev/.well-known/trinity-stack.json"
+    },
+    "refresh": "never",
+    "steps": [
+      {
+        "expect": {
+          "fetch": {
+            "ifNoneMatch": null
+          }
+        },
+        "refresh": 1792065600
+      },
+      {
+        "expect": {
+          "newGeneration": false,
+          "serves": 42,
+          "status": "updated",
+          "stores": true
+        },
+        "fetched": {
+          "document": "refresh/42.json",
+          "etag": null,
+          "notModified": false
+        },
+        "now": 1792065600
+      },
+      {
+        "build": "refresh/44.json",
+        "restart": 1792065600
+      },
+      {
+        "expect": {
+          "fetch": null,
+          "serves": 42
+        },
+        "get": 1792065600
+      },
+      {
+        "build": "refresh/43.json",
+        "restart": 1792065600
+      },
+      {
+        "expect": {
+          "fetch": null,
+          "serves": 42
+        },
+        "get": 1792065600
+      },
+      {
+        "expect": {
+          "fetch": {
+            "ifNoneMatch": null
+          }
+        },
+        "refresh": 1792065600
+      },
+      {
+        "expect": {
+          "newGeneration": false,
+          "serves": 42,
+          "status": "unchanged",
+          "stores": true
+        },
+        "fetched": {
+          "document": "refresh/42.json",
+          "etag": null,
+          "notModified": false
+        },
+        "now": 1792065600
+      },
+      {
+        "build": "refresh/44.json",
+        "restart": 1792065600
+      },
+      {
+        "expect": {
+          "fetch": null,
+          "serves": 42
+        },
+        "get": 1792065600
+      },
+      {
+        "build": "refresh/44-plain.json",
+        "restart": 1792065600
+      },
+      {
+        "expect": {
+          "fetch": null,
+          "serves": 42
+        },
+        "get": 1792065600
+      }
+    ]
+  },
+  {
+    "build": "refresh/43.json",
+    "name": "a-new-build-copy-of-the-same-sequence-moves-an-unsigned-store-forward",
+    "pointer": {
+      "key": null,
+      "url": "https://previewnet.substrate.dev/.well-known/trinity-stack.json"
+    },
+    "refresh": "never",
+    "steps": [
+      {
+        "expect": {
+          "fetch": {
+            "ifNoneMatch": null
+          }
+        },
+        "refresh": 1792065600
+      },
+      {
+        "expect": {
+          "newGeneration": false,
+          "serves": 42,
+          "status": "updated",
+          "stores": true
+        },
+        "fetched": {
+          "document": "refresh/42.json",
+          "etag": null,
+          "notModified": false
+        },
+        "now": 1792065600
+      },
+      {
+        "build": "refresh/43-new-generation.json",
         "restart": 1792065600
       },
       {

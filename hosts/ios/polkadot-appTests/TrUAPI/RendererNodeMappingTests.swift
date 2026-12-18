@@ -384,7 +384,7 @@ struct RendererNodeMappingTests {
         }
     }
 
-    @Test func materialsDrawTheirChildrenPlain() throws {
+    @Test func materialsKeepTheirChildrenForTheHostToDraw() throws {
         let materials = RendererNode.materials(
             props: MaterialsProps(layers: []),
             children: [
@@ -392,14 +392,61 @@ struct RendererNodeMappingTests {
             ]
         )
 
-        guard case let .box(props, children) = try #require(materials.toWidgetNode()).content,
+        guard case let .materials(index, children) = try #require(materials.toWidgetNode()).content,
               case let .text(textProps) = children.first?.content
         else {
-            Issue.record("a materials node should draw as a box around its children")
+            Issue.record("a materials node should map to its own case around its children")
             return
         }
-        #expect(props.alignment == .topLeading)
+        #expect(index == 0)
         #expect(textProps.text == "kept")
+    }
+
+    /// The core reports each Materials node by its depth-first index, counting the ones inside a Text or a Button
+    /// that the face does not draw. An index off by one draws one node's layers over another's children.
+    @Test func materialsAreNumberedAsTheCoreNumbersThem() throws {
+        let face = RendererNode.column(
+            modifiers: [],
+            props: ColumnProps(horizontalAlignment: nil, verticalArrangement: nil),
+            children: [
+                materials([.box(modifiers: [], props: BoxProps(contentAlignment: nil), children: [materials([])])]),
+                .text(modifiers: [], props: TextProps(style: nil, color: nil), children: [materials([])]),
+                .button(
+                    modifiers: [],
+                    props: ButtonProps(text: "Stamp", variant: nil, enabled: nil, loading: nil, clickAction: nil),
+                    children: [materials([materials([])])]
+                ),
+                .row(modifiers: [], props: RowProps(verticalAlignment: nil, horizontalArrangement: nil), children: [
+                    materials([])
+                ])
+            ]
+        )
+
+        let widget = try #require(face.toWidgetNode())
+
+        #expect(materialsIndices(in: widget) == [0, 1, 5])
+    }
+}
+
+private func materials(_ children: [RendererNode]) -> RendererNode {
+    .materials(props: MaterialsProps(layers: []), children: children)
+}
+
+/// The Materials indices a widget tree draws, depth first.
+private func materialsIndices(in node: CustomMessageWidgetNode) -> [Int] {
+    switch node.content {
+    case let .materials(index, children):
+        [index] + children.flatMap(materialsIndices(in:))
+    case let .box(_, children),
+         let .column(_, children),
+         let .row(_, children):
+        children.flatMap(materialsIndices(in:))
+    case .spacer,
+         .text,
+         .button,
+         .textField,
+         .image:
+        []
     }
 }
 

@@ -61,7 +61,7 @@ internal class RealResolveProductUseCase @Inject constructor(
     }
 
     override suspend fun invalidate(productId: ProductId) {
-        cache.remove(productId)
+        resolveMutex.withLock { cache.remove(productId) }
     }
 
     private suspend fun resolveFromChain(productId: ProductId): Result<ResolvedProduct> {

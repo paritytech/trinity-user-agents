@@ -49,6 +49,12 @@ final class DebugSettingsWireframe: DebugSettingsWireframeProtocol {
         view?.controller.navigationController?.pushViewController(hostingController, animated: true)
     }
 
+    func showFeatureFlags(from view: ControllerBackedProtocol?) {
+        let featureFlagsView = DebugFeatureFlagsViewFactory.createView()
+
+        view?.controller.navigationController?.pushViewController(featureFlagsView.controller, animated: true)
+    }
+
     func showTrUAPIPlayground(from view: ControllerBackedProtocol?) {
         #if DEBUG
             guard let playgroundView = TrUAPIPlaygroundViewFactory.createView(

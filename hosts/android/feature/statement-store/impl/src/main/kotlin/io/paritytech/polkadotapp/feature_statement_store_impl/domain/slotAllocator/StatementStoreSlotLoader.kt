@@ -6,6 +6,7 @@ import io.paritytech.polkadotapp.bandersnatch_crypto.BandersnatchAlias
 import io.paritytech.polkadotapp.bandersnatch_crypto.BandersnatchContext
 import io.paritytech.polkadotapp.common.utils.flattenResult
 import io.paritytech.polkadotapp.common.utils.mapAsync
+import io.paritytech.polkadotapp.common.utils.mapCancellableCatching
 import io.paritytech.polkadotapp.common.utils.runCancellableCatching
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTld
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTldProvider
@@ -41,7 +42,7 @@ class StatementStoreSlotLoader @Inject constructor(
         context: AllocateContext,
         collection: PeopleCollection,
     ): Result<StatementSlotsForCollection> {
-        return statementStoreSlotRepository.maxSlotsPerPeriod(collection).mapCatching { maxSlots ->
+        return statementStoreSlotRepository.maxSlotsPerPeriod(collection).mapCancellableCatching { maxSlots ->
             val tld = dotNsTldProvider.getTldRetrying()
             val aliasesByIndex = (0u until maxSlots).associateWith { seq ->
                 aliasInContext(collection, tld, context.period, seq)

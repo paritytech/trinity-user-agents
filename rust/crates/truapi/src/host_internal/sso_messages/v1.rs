@@ -15,7 +15,8 @@ use truapi::latest::{
 
 use super::{
 	CreateAccountProofResponse, CreateTransactionRequest, CreateTransactionResponse,
-	CreateTransactionWithLegacyAccountRequest, GetAccountAliasResponse, ListRingVrfKeysResponse,
+	CreateTransactionWithLegacyAccountRequest, GetAccountAliasResponse, HonourOperation,
+	HonourResponse, HonourStatusQuery, HonourStatusResponse, ListRingVrfKeysResponse,
 	ProductRequest, ProductSubtreeRequest, ProductSubtreeResponse, RegisterRingVrfKeyResponse,
 	ResourceAllocationRequest, ResourceAllocationResponse, Response, RingVrfSignResponse,
 	RotateSessionRequest, RotateSessionResponse, SignRawWithLegacyAccountRequest,
@@ -97,4 +98,16 @@ pub enum RemoteMessage {
 	/// Signing host's answer to [`RemoteMessage::RotateSessionRequest`].
 	#[codec(index = 26)]
 	RotateSessionResponse(Response<RotateSessionResponse>),
+	/// Cast or clear the user's Honour vote with the personhood key.
+	#[codec(index = 27)]
+	HonourRequest(ProductRequest<HonourOperation>),
+	/// Account Holder's answer to [`RemoteMessage::HonourRequest`].
+	#[codec(index = 28)]
+	HonourResponse(Response<HonourResponse>),
+	/// Requests the status of an Honour vote or clear.
+	#[codec(index = 29)]
+	HonourStatusRequest(ProductRequest<HonourStatusQuery>),
+	/// Account Holder's answer to [`RemoteMessage::HonourStatusRequest`].
+	#[codec(index = 30)]
+	HonourStatusResponse(Response<HonourStatusResponse>),
 }

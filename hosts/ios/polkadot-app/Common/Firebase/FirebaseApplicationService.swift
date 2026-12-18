@@ -1,6 +1,7 @@
 import Foundation
 import Operation_iOS
 import FirebaseCore
+import FirebaseInstallations
 import FirebaseRemoteConfig
 import Combine
 import ChainRegistry
@@ -23,9 +24,11 @@ final class FirebaseApplicationService: RemoteConfigManaging {
     // MARK: Properties
 
     private let remoteConfig: FirebaseRemoteConfig.RemoteConfig
+    private var appUpdateListener: ConfigUpdateListenerRegistration?
 
     weak var delegate: (any RemoteConfigDelegate)?
     private let logger: LoggerProtocol = Logger.shared
+    private let flagOverrideStore = RemoteConfigFlagOverrideStore()
 
     // MARK: Initial methods
 
@@ -71,20 +74,12 @@ final class FirebaseApplicationService: RemoteConfigManaging {
         asyncWaitForRemoteConfigValues(for: .chains)
     }
 
-    func asyncWaitXcmTransfers<T: Decodable>() -> CompoundOperationWrapper<T> {
-        asyncWaitForRemoteConfigValues(for: .xcmTransfers)
-    }
-
-    func asyncWaitXcmGeneralConfig<T: Decodable>() -> CompoundOperationWrapper<T> {
-        asyncWaitForRemoteConfigValues(for: .generalXcmConfig)
-    }
-
     func asyncWaitW3sMerchants<T: Decodable>() -> CompoundOperationWrapper<T> {
         asyncWaitForRemoteConfigValues(for: .w3sMerchants)
     }
 
     func syncedCollectiblesEnabled() -> Bool {
-        remoteConfig[.collectiblesEnabled].boolValue
+        flagValue(for: .collectiblesEnabled)
     }
 
     func syncedTxExtensionVersions() -> [ChainModel.Id: UInt8] {
@@ -109,8 +104,28 @@ final class FirebaseApplicationService: RemoteConfigManaging {
             paymentAsset: paymentAssetConfig(),
             appSharingUrl: url(for: .appSharingUrl),
             coinagePrivacyConfig: coinagePrivacyConfigData(),
-            fundingProviders: fundingProviders()
+            fundingProviders: fundingProviders(),
+            materialsEnabled: materialsEnabled(),
+            appUpdate: AppUpdateBuilds(
+                minimumBuild: remoteConfig[.appUpdateMinimumBuild].stringValue,
+                latestBuild: remoteConfig[.appUpdateLatestBuild].stringValue,
+                updateUrl: remoteConfig[.appUpdateUrl].stringValue
+            )
         )
+    }
+
+    /// Remote Config pushes template changes to running apps, so a lowered minimum unblocks testers without a
+    /// restart.
+    func listenForAppUpdateChanges(_ onChange: @escaping @Sendable () -> Void) {
+        let keys: Set<String> = [.appUpdateMinimumBuild, .appUpdateLatestBuild, .appUpdateUrl]
+        appUpdateListener = remoteConfig.addOnConfigUpdateListener { [logger] update, error in
+            if let error {
+                logger.warning("Remote Config update listener failed: \(error.localizedDescription)")
+                return
+            }
+            guard let update, !update.updatedKeys.isDisjoint(with: keys) else { return }
+            onChange()
+        }
     }
 
     func asyncWaitRemoteConfig() async throws -> RemoteAppConfig {
@@ -205,6 +220,20 @@ private extension FirebaseApplicationService {
         FundingConfig.providers(in: remoteConfig[.fundingConfig].jsonValue as? [String: Any], logger: logger)
     }
 
+    func materialsEnabled() -> Bool {
+        flagValue(for: .materialsEnabled)
+    }
+
+    func flagValue(for key: String) -> Bool {
+        #if TESTNET_FEATURE
+            if let override = flagOverrideStore.overrides()[key] {
+                return override
+            }
+        #endif
+
+        return remoteConfig[key].boolValue
+    }
+
     func dotNsResolverAddress() -> String? {
         let config: DotNsConfigPayload? = payload(for: .dotNsResolver)
         return config?.resolverContractAddress
@@ -257,6 +286,10 @@ private extension FirebaseApplicationService {
         }
 
         var value: FirebaseRemoteConfig.CustomSignalValue {
+            .string(name)
+        }
+
+        var name: String {
             switch self {
             case .environment:
                 #if UNSTABLE
@@ -273,6 +306,27 @@ private extension FirebaseApplicationService {
     }
 }
 
+extension FirebaseApplicationService: RemoteConfigFlagsManaging {
+    var environment: String {
+        CustomSignal.environment.name
+    }
+
+    func flags() -> [RemoteConfigFlag] {
+        let keys = Set(remoteConfig.allKeys(from: .remote) + remoteConfig.allKeys(from: .default))
+        let remoteValues = Dictionary(uniqueKeysWithValues: keys.map { ($0, remoteConfig[$0].stringValue) })
+
+        return RemoteConfigFlag.flags(remoteValues: remoteValues, overrides: flagOverrideStore.overrides())
+    }
+
+    func save(value: Bool, for flag: RemoteConfigFlag) {
+        flagOverrideStore.save(value: value, for: flag)
+    }
+
+    func firebaseInstallationId() async throws -> String {
+        try await Installations.installations().installationID()
+    }
+}
+
 // MARK: - Constants
 
 // These keys have no bundled defaults: values come from Firebase Remote Config at runtime.
@@ -280,8 +334,6 @@ private extension FirebaseApplicationService {
 private extension String {
     static let latestAppVersion = "latest_ios_version"
     static let chains = "chains_v2"
-    static let xcmTransfers = "cross_chain_transfers"
-    static let generalXcmConfig = "xcm_general_config"
     static let w3sMerchants = "w3s_merchants"
     static let collectiblesEnabled = "collectibles_enabled"
     static let txExtensionVersions = "transaction_extension_versions"
@@ -294,6 +346,10 @@ private extension String {
     static let paymentAssetConfig = "payment_asset_config"
     static let coinagePrivacyConfig = "coinage_privacy_config"
     static let appSharingUrl = "app_sharing_url"
+    static let materialsEnabled = "materials_enabled"
+    static let appUpdateMinimumBuild = "app_update_minimum_build_ios"
+    static let appUpdateLatestBuild = "app_update_latest_build_ios"
+    static let appUpdateUrl = "app_update_url_ios"
     static let issueProxyUrl = "issue_proxy_url"
     static let issueProxyApiKey = "issue_proxy_api_key"
 }

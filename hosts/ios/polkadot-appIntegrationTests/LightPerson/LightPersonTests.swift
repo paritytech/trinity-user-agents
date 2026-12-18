@@ -1,3 +1,5 @@
+import class TrUAPIHost.Stack
+import struct TrUAPIHost.ProductId
 import SubstrateSdkExt
 @testable import polkadot_app
 import XCTest
@@ -42,7 +44,10 @@ final class LightPersonTests: XCTestCase {
             let factory = try LitePersonParamsFactory(
                 mainWallet: setupResult.main,
                 liteVrfManager: BandersnatchKeyManager(
-                    entropyDeriver: RingVrfEntropyDeriver(domain: BuiltInProduct.personhood(for: "dot"), index: 1),
+                    entropyDeriver: RingVrfEntropyDeriver(
+                        domain: XCTUnwrap(TrUAPIBundledStack.opened).personhoodProductId().rawValue,
+                        index: 1
+                    ),
                     entropyManager: setupResult.entropyManager
                 ),
                 chatEncryptorManager: ChatEncryptionManager(
@@ -55,7 +60,10 @@ final class LightPersonTests: XCTestCase {
                 attester: verifierAddress,
                 signedAt: 0,
                 reservedUsername: nil,
-                signingContexts: AccountSigningContexts(peopleLite: nil, dotnsGateway: nil)
+                signingRuntime: LitePersonSigningRuntime(
+                    contexts: AccountSigningContexts(peopleLite: nil, dotnsGateway: nil),
+                    consumerRegistrationFormat: .accountOnly
+                )
             ).litePerson
 
             let mainAddress = try params.accountId.toAddress(using: .substrate(42))
@@ -171,7 +179,7 @@ private extension LightPersonTests {
 
         return try SetupParams(
             main: DynamicDerivedWallet(
-                derivationPath: WalletDerivationPath.main(for: "dot"),
+                derivationPath: WalletDerivationPath.main(in: XCTUnwrap(TrUAPIBundledStack.opened)),
                 entropyManager: entropyManager
             ),
             storageFacade: userStorageFacade,

@@ -66,6 +66,15 @@ The optional `thumbnail: Data` field in image and video metadata contains a Blur
 2. **Message rendering state in dedicated handlers, not in main chat** — keeps chat module manageable
 3. **Encryption is mandatory** — all messages go through MessageExchangeKit
 4. **Persisted key ids**: `signKeyId` is a substrate derivation path (product-account ids use the hex index segment — build via `WalletDerivationPath`/`ProductDerivationPath`, never hand-format); `encryptionKeyId` is a `ChatEncryptionDomain` raw value, not a path.
+5. **Reactions have one home** — `CDChatMessageReaction` rows are the fold of the chat's `.reacted` /
+   `.reactionRemoved` rows naming the message, in row order, derived in `ChatMessageEntityMapper` on every save from any
+   source. Reaction rows carry `contentKey = target id`; rows without it are indexed by the next fold. No interactor,
+   extension or transport writes the aggregate; the interactor only sends the reaction messages.
+
+6. **Contact state from messages has one home** — the peer's departure (`peerLeftAt`) and the chat's `acceptedAt`
+   are derived in `ChatMessageEntityMapper` from the chat's stored `leftChat` and acceptance rows, newest wins; request
+   acceptance side effects live in the accept mappers, with explicit synced options. Transports (inbox, notification
+   extension, device sync, device transfer) store rows and never derive contact state themselves.
 
 ## Anti-Patterns
 

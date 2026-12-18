@@ -7,6 +7,8 @@ import AsyncExtensions
 final class RecordingChatMessaging: ProductChatMessaging, @unchecked Sendable {
     var createRoomStatus: Chat.RoomCreationStatus = .new
     var roomsToReturn: [Chat.RoomMetadata] = []
+    /// The room stream ends before it yields a list, as a cancelled subscription does.
+    var endsRoomListWithoutRooms = false
     var sendMessageError: Error?
 
     private(set) var sentMessages: [Chat.LocalMessage.Content] = []
@@ -34,8 +36,11 @@ final class RecordingChatMessaging: ProductChatMessaging, @unchecked Sendable {
     func subscribeRooms() async throws -> AnyAsyncSequence<[Chat.RoomMetadata]> {
         subscribeRoomsCallCount += 1
         let rooms = roomsToReturn
+        let endsWithoutRooms = endsRoomListWithoutRooms
         return AsyncStream<[Chat.RoomMetadata]> { continuation in
-            continuation.yield(rooms)
+            if !endsWithoutRooms {
+                continuation.yield(rooms)
+            }
             continuation.finish()
         }.eraseToAnyAsyncSequence()
     }

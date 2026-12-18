@@ -2,19 +2,17 @@ import Foundation
 import Products
 import TrUAPIHost
 
-/// The cards the core pins, each drawn from a face bundled with the app until
+/// The cards the stack pins, each drawn from a face bundled with the app until
 /// its product streams its own.
 struct AssetPinnedPocketCards: PinnedPocketCards {
-    /// Read on the network the key's own product names, so it answers without
-    /// knowing the app's network.
-    func pinned(_ key: PocketCardKey) -> PocketCardEntry? {
-        guard let tld = key.productId.rawValue.split(separator: ".").last,
-              let cards = try? pinnedPocketCards(networkSuffix: String(tld))
-        else {
-            return nil
-        }
+    private let stack: Stack?
 
-        return cards
+    init(stack: Stack? = TrUAPIBundledStack.opened) {
+        self.stack = stack
+    }
+
+    func pinned(_ key: PocketCardKey) -> PocketCardEntry? {
+        PrivilegedProducts.pinnedCards(stack: stack)
             .first { $0.productId == key.productId && $0.cardId == key.cardId.value }
             .map { PocketCardEntry(key: key, title: $0.title, privileged: true) }
     }
@@ -36,7 +34,7 @@ struct AssetPinnedPocketCards: PinnedPocketCards {
     ///
     /// shortcut: the app's copy shadows the product's file at the same path
     /// until the next app release.
-    static func image(at path: String) -> URL? {
+    nonisolated static func image(at path: String) -> URL? {
         guard path.hasPrefix("pocket/") else { return nil }
 
         return Bundle.main.url(forResource: path.replacingOccurrences(of: "/", with: "-"), withExtension: nil)

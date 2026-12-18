@@ -9,7 +9,6 @@
 //! defer a transaction for a [`SubmissionPolicy`] to build, and a policy
 //! builds again any failure it accepts to retry.
 
-#[macro_use]
 mod dao;
 mod engine;
 mod ladder;
@@ -18,15 +17,17 @@ mod oracle;
 mod ownership;
 mod policy;
 mod search;
+mod wait_tag_signals;
 
 #[cfg(test)]
 mod testing;
 #[cfg(test)]
 pub use testing::{
-	FakeChain, GENESIS, block, block_hash, engine_on, engine_with, extrinsic, live_engine,
+	FakeChain, GENESIS, ScriptedPolicy, block, block_hash, engine_on, engine_with, extrinsic,
+	live_engine,
 };
 
-pub use dao::{group, group_exists};
+pub use dao::{LIVE_STATUSES, STATUS_COLUMNS, group, group_exists, undecided_entries};
 pub use engine::{
 	DeferredSubmission, DurableDeps, DurableRequest, DurableSubmission, DurableTxEngine,
 	DurableWorkObserver, EmptyRequest, RecoveryError, RegistrationError,
@@ -38,4 +39,7 @@ pub use model::{
 	VerdictFailureKind, VerdictStatus, Window,
 };
 pub use oracle::{CompletionOracle, DurableRegistry, PassScope, Unobservable};
-pub use policy::{PolicyError, Preparation, SubmissionPolicy};
+pub use policy::{
+	GiveUpReason, PendingSubmissionWaitTag, PolicyError, Preparation, SubmissionPolicy,
+	WaitCondition,
+};
