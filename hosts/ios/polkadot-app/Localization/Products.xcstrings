@@ -254,6 +254,28 @@
         }
       }
     },
+    "action.preimage.body": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$(productId)@ wants to upload %2$(size)@ bytes of data."
+          }
+        }
+      }
+    },
+    "action.preimage.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upload Data"
+          }
+        }
+      }
+    },
     "action.productSubtree.body": {
       "extractionState": "manual",
       "localizations": {

@@ -166,7 +166,10 @@ describe("createWebWorkerPairingHostRuntime", () => {
     const runtime = await runtimePromise;
     const old = await finishProviderReady(
       worker,
-      runtime.createProvider({ productId: asProductId("test.dot") }, callbacks("old")),
+      runtime.createProvider(
+        { productId: asProductId("test.dot") },
+        callbacks("old"),
+      ),
     );
     const oldId = lastMessageOfKind(worker, "createCore").coreId;
     const replacement = await finishProviderReady(
@@ -2037,7 +2040,8 @@ describe("wallet allowance inspection isolation", () => {
     const mismatched = runtime.getWalletAllowanceSnapshot([]);
     worker.emit({
       kind: "walletAllowanceSnapshotResponse",
-      requestId: lastMessageOfKind(worker, "getWalletAllowanceSnapshot").requestId,
+      requestId: lastMessageOfKind(worker, "getWalletAllowanceSnapshot")
+        .requestId,
       ok: true,
       snapshot: { ...snapshot, networkSuffix: "testnet" },
     });

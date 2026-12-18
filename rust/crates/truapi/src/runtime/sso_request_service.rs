@@ -12,7 +12,7 @@ use super::{
 	authority::{AuthoritySession, authority_session},
 	connected_session_ui_info, device_enc_public_key,
 	host_grants::GrantBarrier,
-	identity::{lookup_session_identity, resolve_session_identity_with_chain},
+	identity::lookup_session_identity,
 	services::{DotnsReads, RuntimeServices},
 	sso_remote::{SSO_PEER_DISCONNECT_REASON, SessionDisconnects, SsoSessionKey},
 	statement_store_rpc::StatementStoreRpc,

@@ -308,13 +308,12 @@ extension ProductPermission {
     }
 
     func authorizationRequest() throws -> PermissionAuthorizationRequest {
-        switch try canonicalPermission() {
+        let permission = try canonicalPermission()
+        switch permission {
         case let .deviceCapability(capability):
             return .device(capability.authorizationRequest)
-        case let .networkAccess(domain):
-            return .remote(.init(permission: .remote(domains: [domain])))
-        case let .networkAccessBundle(domains):
-            return .remote(.init(permission: .remote(domains: domains)))
+        case .networkAccess, .networkAccessBundle:
+            return permission.networkAuthorizationRequest()
         case let .accountAccess(target):
             return .accountAccess(targetProductId: target)
         case .userIdentityAccess:
@@ -332,6 +331,16 @@ extension ProductPermission {
         case let .nftPurseRead(owner):
             return .remote(.init(permission: .nftPurseRead(owner: owner.map { .product($0) } ?? .root)))
         }
+    }
+
+    private func networkAuthorizationRequest() -> PermissionAuthorizationRequest {
+        let domains = if case let .networkAccessBundle(domains) = self {
+            domains
+        } else {
+            [key] // For single-domain access, the key is the canonical domain.
+        }
+
+        return .remote(.init(permission: .remote(domains: domains)))
     }
 
     static func fromAuthorization(_ request: PermissionAuthorizationRequest) throws -> [ProductPermission] {

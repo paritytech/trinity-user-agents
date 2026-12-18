@@ -31,13 +31,11 @@ private extension AppPermissionsViewModelFactory {
         switch permission {
         case let .deviceCapability(capability):
             (capabilityTitle(capability), capabilityDescription(capability))
-        case let .networkAccess(domain):
+        case .networkAccess, .networkAccessBundle:
             (
                 String(localized: .Products.appPermissionNetworkTitle),
-                String(localized: .Products.permissionBodyNetworkAccess(domain: domain))
+                NetworkAccessCopy.description(for: permission)
             )
-        case let .networkAccessBundle(domains):
-            displayInfo(for: .networkAccess(domain: domains.joined(separator: ", ")))
         case let .accountAccess(targetProductId):
             (
                 String(localized: .Products.appPermissionAccountTitle),

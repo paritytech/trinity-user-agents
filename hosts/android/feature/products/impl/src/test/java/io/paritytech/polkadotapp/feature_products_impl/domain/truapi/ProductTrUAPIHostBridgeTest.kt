@@ -77,7 +77,7 @@ class ProductTrUAPIHostBridgeTest {
         networkStateService = mockk { every { defaultNetwork } returns MutableStateFlow(null) },
         dotNsTldProvider = mock(DotNsTldProvider::class.java),
         hostLocale = mockk {
-            coEvery { current() } returns HostLocaleSubscribeItem("en-US", "UTC")
+            every { current() } returns HostLocaleSubscribeItem("en-US", "UTC")
             every { updates } returns emptyFlow()
         },
         permissionRepository = Lazy { mockk(relaxed = true) },
