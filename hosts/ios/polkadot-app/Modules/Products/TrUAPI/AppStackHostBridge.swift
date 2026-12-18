@@ -3,9 +3,9 @@ import TrUAPIHost
 
 /// Passes each status of the stack the core runs to the stack notice presenter. The core logs each one itself.
 final class AppStackHostBridge: StackHostBridge, @unchecked Sendable {
-    private let notices: StackNoticePresenting
+    private let notices: StackNoticePresenterProtocol
 
-    init(notices: StackNoticePresenting) {
+    init(notices: StackNoticePresenterProtocol) {
         self.notices = notices
     }
 

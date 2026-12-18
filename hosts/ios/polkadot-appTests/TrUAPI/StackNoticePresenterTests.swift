@@ -24,7 +24,7 @@ struct StackNoticePresenterTests {
 }
 
 @MainActor
-private final class RecordingNoticeDisplay: StackNoticeDisplaying {
+private final class RecordingNoticeDisplay: StackNoticeBannerProtocol {
     enum Event: Equatable {
         case shown(StackNotice)
         case hidden

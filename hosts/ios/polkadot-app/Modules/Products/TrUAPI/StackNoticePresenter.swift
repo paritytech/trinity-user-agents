@@ -4,13 +4,13 @@ import UIKit
 
 /// Takes each status of the stack the core runs.
 @MainActor
-protocol StackNoticePresenting: AnyObject, Sendable {
+protocol StackNoticePresenterProtocol: AnyObject, Sendable {
     func update(to status: StackStatus)
 }
 
 /// Where a stack notice appears.
 @MainActor
-protocol StackNoticeDisplaying: AnyObject {
+protocol StackNoticeBannerProtocol: AnyObject {
     /// Shows `notice` until ``hide()``.
     func show(_ notice: StackNotice, onClose: @escaping () -> Void)
     func hide()
@@ -20,16 +20,16 @@ protocol StackNoticeDisplaying: AnyObject {
 /// serves the whole process, so a runtime built again does not show a second banner or bring back one the user
 /// closed.
 @MainActor
-final class StackNoticePresenter: StackNoticePresenting {
+final class StackNoticePresenter: StackNoticePresenterProtocol {
     static let shared = StackNoticePresenter(
         display: StackNoticeBanner(application: .shared),
         tracker: StackNoticeTracker(audience: .ofThisBuild)
     )
 
-    private let display: StackNoticeDisplaying
+    private let display: StackNoticeBannerProtocol
     private let tracker: StackNoticeTracker
 
-    init(display: StackNoticeDisplaying, tracker: StackNoticeTracker) {
+    init(display: StackNoticeBannerProtocol, tracker: StackNoticeTracker) {
         self.display = display
         self.tracker = tracker
     }
@@ -73,7 +73,7 @@ extension StackNoticeAudience {
 /// active: a notice that came while no scene was connected, or whose scene the system has since disconnected,
 /// still reaches the user.
 @MainActor
-final class StackNoticeBanner: StackNoticeDisplaying {
+final class StackNoticeBanner: StackNoticeBannerProtocol {
     private let application: UIApplication
     private var window: TopNoticeWindow?
     private var content: StackNoticeView?

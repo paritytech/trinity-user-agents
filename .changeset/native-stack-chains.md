@@ -1,5 +1,5 @@
 ---
-"@parity/truapi-host": minor
+"@parity/truapi-host": major
 ---
 
 Native hosts get the stack's chains along with their launch services. `StackServices` has `chains`, one `HostChain`
