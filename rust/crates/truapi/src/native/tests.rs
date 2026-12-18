@@ -3060,26 +3060,28 @@ fn installing_the_stack_callbacks_reads_what_the_chains_say_and_tells_the_host()
 
 	let written: serde_json::Value = serde_json::from_str(&written).expect("the core writes JSON");
 	assert_eq!(
-		(&written[1]["assets"][0], &written[0]["addressPrefix"], &written[1]["addressPrefix"]),
 		(
-			&serde_json::json!({ "assetId": 0, "symbol": "DOT", "precision": 10 }),
-			&0.into(),
-			&0.into()
+			written[1]["assets"][0].clone(),
+			written[0]["addressPrefix"].clone(),
+			written[1]["addressPrefix"].clone(),
+			written[0]["assets"].clone(),
+		),
+		(
+			serde_json::json!({ "assetId": 0, "symbol": "DOT", "precision": 10 }),
+			serde_json::json!(0),
+			serde_json::json!(0),
+			serde_json::json!([{
+				"assetId": asset.paid.asset_id,
+				"symbol": "pUSD",
+				"precision": 6,
+				"type": "statemine",
+				"typeExtras": {
+					"assetId": location.to_string(),
+					"palletName": "Assets",
+					"isSufficient": false,
+				},
+			}])
 		)
-	);
-	assert_eq!(
-		written[0]["assets"],
-		serde_json::json!([{
-			"assetId": asset.paid.asset_id,
-			"symbol": "pUSD",
-			"precision": 6,
-			"type": "statemine",
-			"typeExtras": {
-				"assetId": location.to_string(),
-				"palletName": "Assets",
-				"isSufficient": false,
-			},
-		}])
 	);
 }
 
