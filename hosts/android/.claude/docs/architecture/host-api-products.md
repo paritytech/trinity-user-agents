@@ -206,11 +206,12 @@ it builds the runtime, on first use, so the core fetches the descriptor the
 stack's operator publishes and stores each newer copy. A copy that changes the
 chains runs from the next launch, as `restartRequired` in the status says; the
 app does not build the runtime again while it runs. The provider asks for a
-fetch each time the app returns to the foreground, and the bridge writes each
-`StackStatus` to the app's log. That line stays on the device, since a failed
-fetch names what the device could not reach.
+fetch each time the app returns to the foreground, and the core logs each
+`StackStatus` it reports under the marker `truapi.stack.status`. `logCoreLine`
+writes the line at debug level under the `truapi.core` tag, so it stays on the
+device, in the log of the builds with the debug menu.
 
-The bridge also passes each status to `StackNotices`, which asks the core's
+The bridge passes each status to `StackNotices`, which asks the core's
 `StackNoticeTracker` what the stack banner shows and holds the answer.
 `RootActivity` shows it above the payments notice, under the chain health bar.
 Release and Safetynet builds make the tracker for users, the other builds for
