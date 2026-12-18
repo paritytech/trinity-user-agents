@@ -116,7 +116,8 @@ private extension StackServicesStoreTests {
         dotnsContentResolver: Data(repeating: 0x11, count: 20),
         dotnsRegistry: Data(repeating: 0x10, count: 20),
         accountDataStore: Data(repeating: 0x12, count: 20),
-        coinageInstance: 3
+        coinageInstance: 3,
+        paymentAsset: nil
     )
 
     /// The stack's services with one URL Foundation cannot read, and the code the issue reports for it.

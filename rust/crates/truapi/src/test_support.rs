@@ -53,6 +53,7 @@ use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519SecretKey
 
 #[cfg(not(target_arch = "wasm32"))]
 mod announcing_watched_storage;
+mod assets_pallet;
 mod dotns_usernames;
 mod legacy_asset_hub;
 mod memory_core_storage;
@@ -63,6 +64,7 @@ mod tests;
 pub use announcing_watched_storage::{
 	ASSET_HUB_METADATA_BYTES, AnnouncingWatchedStorage, WatchAnnouncement, asset_hub_metadata,
 };
+pub use assets_pallet::{AssetMetadata, Sufficiency, asset_details, assets_key};
 pub use dotns_usernames::{
 	DOTNS_NAMED_ACCOUNT, DOTNS_SQUATTER, dotns_usernames_frames, dotns_usernames_frames_for,
 	dotns_usernames_responder, respond_to_lookup_reads,
@@ -737,7 +739,8 @@ pub fn sign_test_descriptor(descriptor: &serde_json::Value) -> (String, Vec<u8>)
 }
 
 /// The build config a host build ships for the stack at `link`, with
-/// `reserved_values` as its `reservedValues` and `app_ids` as its `chainIds`.
+/// `reserved_values` as its `reservedValues` and `app_ids` as its `chainIds`
+/// and `paymentAssetIds`.
 pub fn test_build_config(
 	link: &str,
 	reserved_values: serde_json::Value,
@@ -749,6 +752,7 @@ pub fn test_build_config(
 		"link": link,
 		"reservedValues": reserved_values,
 		"chainIds": app_ids.chains(),
+		"paymentAssetIds": app_ids.payment_asset(),
 	});
 	serde_json::to_vec(&config).expect("a JSON value serialises")
 }

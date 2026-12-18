@@ -237,11 +237,11 @@ pub struct StackStatus {
 	/// from its next start, so build the runtime and read the host's services
 	/// again to follow it. A native host also gets it when its
 	/// `launch_services` differ from the running copy's: from the first status,
-	/// or once the core stores a newer copy that changes their chains. The core
-	/// runs such a copy at once when it only moves a chain's endpoints, or adds,
-	/// drops or restarts a chain other than those four. A copy that changes a
-	/// field the first copy pins, such as the TLD, never sets it: the core
-	/// refuses that copy.
+	/// or once the core stores a newer copy that changes their chains or
+	/// payment asset. The core runs such a copy at once when it only moves a
+	/// chain's endpoints, adds, drops or restarts a chain other than those four,
+	/// or changes the payment asset. A copy that changes a field the first copy
+	/// pins, such as the TLD, never sets it: the core refuses that copy.
 	pub restart_required: bool,
 	/// The last finished fetch, or `None` before the first one. A fetch that
 	/// changed the stored record finishes once that record is stored or its
@@ -484,6 +484,13 @@ impl StackSource {
 		self.host_must_restart = self.launch_services()? != launch_services;
 		self.host_launched_with = Some(launch_services);
 		Ok(())
+	}
+
+	/// What the host's own features launched with, `None` until
+	/// [`Self::hold_host_to`] sets it.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn host_launched_with(&self) -> Option<&StackServices> {
+		self.host_launched_with.as_ref()
 	}
 
 	/// Compares what the host's own features launched with against the

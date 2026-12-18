@@ -27,7 +27,7 @@ use super::{
 	ws_bridge::{BridgeLogger, SharedWsBridge, WsBridgeEndpoint, WsBridgeStartError},
 };
 use crate::{
-	HostRuntime, ImageError, ImageReference, LoadedImage, PairedSsoPeer,
+	BackgroundTask, HostRuntime, ImageError, ImageReference, LoadedImage, PairedSsoPeer,
 	PublicProfileResolutionOptions, ResponderExit, SigningHost, Spawner,
 	durable::RecoveryError,
 	host_internal::{
@@ -120,6 +120,9 @@ pub struct NativeTrUApiHostRuntime {
 	pocket: PocketCards,
 	/// The stack the runtime runs and the refresh of its descriptor.
 	stack_refresh: StackRefresh,
+	/// The read of the payment asset's facts, once the stack callbacks are
+	/// installed.
+	payment_asset_read: OnceLock<BackgroundTask>,
 	/// The core database directory, which holds the funding resume marker.
 	database_directory: std::path::PathBuf,
 	/// Forwards core warnings to the host of this runtime until the runtime drops.
@@ -241,6 +244,7 @@ impl NativeTrUApiHostRuntime {
 			balance: OnceLock::new(),
 			pocket,
 			stack_refresh,
+			payment_asset_read: OnceLock::new(),
 			database_directory: runtime_config.database_directory.clone(),
 			_host_sink: host_sink,
 		}))
@@ -681,15 +685,37 @@ impl NativeTrUApiHostRuntime {
 	/// stack status observer, and start refreshing the descriptor in the
 	/// background. Reports the current status to `callbacks` first.
 	///
-	/// Set-once: answers whether this call installed them. A runtime without
-	/// them stays on the copy it started from.
+	/// Also starts reading the payment asset of the
+	/// [`HostRuntimeConfig::launch_services`] from its chains, which tells
+	/// `callbacks` through [`NativeStackCallbacks::chain_config_changed`]
+	/// when the chain config [`StackServices::chain_config`] writes changes.
 	///
-	/// The refresh holds `callbacks` until this runtime drops. Hold the
-	/// runtime weakly from them: a strong reference keeps it, and its
-	/// refresh, running after the host builds a new one.
+	/// Set-once: answers whether this call installed them. A runtime without
+	/// them stays on the copy it started from, and reads no payment asset.
+	///
+	/// The refresh and the read hold `callbacks` until this runtime drops.
+	/// Hold the runtime weakly from them: a strong reference keeps it, and
+	/// its refresh, running after the host builds a new one.
+	///
+	/// [`HostRuntimeConfig::launch_services`]: super::HostRuntimeConfig::launch_services
+	/// [`StackServices::chain_config`]: crate::platform::StackServices::chain_config
 	pub fn set_stack_callbacks(&self, callbacks: Arc<dyn NativeStackCallbacks>) -> bool {
-		self.stack_refresh
-			.start(Box::new(StackCallbackHost { stack: callbacks }), &self.spawner)
+		let host = Box::new(StackCallbackHost { stack: callbacks.clone() });
+		if !self.stack_refresh.start(host, &self.spawner) {
+			return false;
+		}
+		let read = self.stack_refresh.host_launched_with().and_then(|services| {
+			self.runtime.read_payment_asset(&services, move || {
+				tell_chain_config_changed(callbacks.as_ref())
+			})
+		});
+		if let Some(read) = read {
+			assert!(
+				self.payment_asset_read.set(read).is_ok(),
+				"only the call that starts the refresh starts the read"
+			);
+		}
+		true
 	}
 
 	/// The stack the runtime runs: its verified descriptor, whether it is
@@ -1576,6 +1602,18 @@ impl Drop for NativeProductExecution {
 	fn drop(&mut self) {
 		self.shutdown();
 	}
+}
+
+/// Tells the host that the chain config [`StackServices::chain_config`]
+/// writes changed, and logs it.
+///
+/// [`StackServices::chain_config`]: crate::platform::StackServices::chain_config
+fn tell_chain_config_changed(callbacks: &dyn NativeStackCallbacks) {
+	tracing::info!(
+		target: markers::STACK_CHAIN_CONFIG_CHANGED.target,
+		"the stack's chain config changed"
+	);
+	callbacks.chain_config_changed();
 }
 
 #[cfg(test)]

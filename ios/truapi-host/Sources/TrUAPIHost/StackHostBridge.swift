@@ -5,6 +5,16 @@ import Foundation
 public protocol StackHostBridge: AnyObject, Sendable {
     /// Called on install and on every change, on a core thread, so don't block.
     func stackChanged(status: StackStatus)
+
+    /// The result of `StackServices.chainConfig(config:databaseDirectory:)` changed: call it again and use the new
+    /// config. If a sync that called it is still running, sync again once it finishes. Called on a core thread, so
+    /// don't block.
+    func chainConfigChanged()
+}
+
+public extension StackHostBridge {
+    /// A host that does not call `StackServices.chainConfig(config:databaseDirectory:)` can ignore this.
+    func chainConfigChanged() {}
 }
 
 /// Sends the core's descriptor requests and passes each status to the host's
@@ -25,6 +35,10 @@ final class StackCallbackAdapter: NativeStackCallbacks, Sendable {
 
     func stackChanged(status: StackStatus) {
         bridge.stackChanged(status: status)
+    }
+
+    func chainConfigChanged() {
+        bridge.chainConfigChanged()
     }
 }
 

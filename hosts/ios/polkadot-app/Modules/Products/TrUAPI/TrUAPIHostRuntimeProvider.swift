@@ -4,6 +4,7 @@ import UIKit
 import UIKitExt
 import TrUAPIHost
 import ChainRegistry
+import EventCenter
 import Foundation_iOS
 import FoundationExt
 import Products
@@ -202,7 +203,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
             routerFacade: confirmationRouterFacade,
             visibility: ProductVisibility(application: UIApplication.shared)
         ))
-        runtime.setStack(AppStackHostBridge(notices: stackNotices))
+        runtime.setStack(AppStackHostBridge(notices: stackNotices, eventCenter: EventCenter.shared))
         paymentsBridge?.install(on: runtime)
         // Also before any execution opens, so a product's Funding request
         // never answers unsupported. The core offers only the providers the

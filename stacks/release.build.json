@@ -10,5 +10,9 @@
     "AssetHub": "release-ah",
     "People": "release-people",
     "Bulletin": "release-bulletin"
+  },
+  "paymentAssetIds": {
+    "AssetHub": 3,
+    "People": 1
   }
 }

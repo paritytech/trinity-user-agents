@@ -1,4 +1,5 @@
 import Foundation
+import EventCenter
 import Testing
 import TrUAPIHost
 
@@ -14,7 +15,7 @@ struct AppStackHostBridgeTests {
         let interactor = makeStackNoticeInteractor()
         interactor.presenter = presenter
         interactor.setup()
-        let bridge = AppStackHostBridge(notices: interactor)
+        let bridge = AppStackHostBridge(notices: interactor, eventCenter: MockEventCenter())
         let statuses = ["1", "2", "3"].map { makeStackStatus(generation: $0) }
 
         await Task.detached {
@@ -25,5 +26,27 @@ struct AppStackHostBridgeTests {
         await presenter.changes.wait { presenter.statuses.count == 3 }
 
         #expect(presenter.statuses.map(\.generation) == ["1", "2", "3"])
+    }
+
+    /// The chain sync takes the chain config again only when it hears of the change, or the wallet keeps the payment
+    /// asset Remote Config lists until the next launch.
+    @Test
+    func aChangedChainConfigReachesTheChainSync() {
+        let eventCenter = MockEventCenter()
+        let syncs = ChainConfigChanges()
+        eventCenter.add(observer: syncs, dispatchIn: nil)
+        let bridge = AppStackHostBridge(notices: makeStackNoticeInteractor(), eventCenter: eventCenter)
+
+        bridge.chainConfigChanged()
+
+        #expect(syncs.count == 1)
+    }
+}
+
+private final class ChainConfigChanges: AppEventVisiting {
+    private(set) var count = 0
+
+    func processStackChainConfigChanged(event _: StackChainConfigChanged) {
+        count += 1
     }
 }

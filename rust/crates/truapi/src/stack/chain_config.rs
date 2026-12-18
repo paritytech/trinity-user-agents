@@ -1,14 +1,57 @@
 //! A host's own chain config with the stack's chains written into it.
 
+use std::path::Path;
+
 use serde_json::{Map, Value, json};
 use truapi::latest::ChainIdentifier;
 
-use super::{StackServices, host_chain::HostChain};
+use super::{
+	StackServices,
+	host_chain::HostChain,
+	payment_asset_reads::{PaymentAssetChains, PaymentAssetFacts},
+};
+use crate::{
+	host_logic::funding::DECIMALS_LIMIT,
+	store::{Db, core_db_config},
+};
+
+/// The longest symbol, in bytes, a token in a chain config can have: the most
+/// Asset Hub allows for an asset's symbol.
+pub const MAX_SYMBOL_BYTES: usize = 50;
+
+/// A token's symbol and the number of decimals of its amounts, as a chain
+/// config shows them.
+///
+/// Its symbol is 1 to [`MAX_SYMBOL_BYTES`] bytes long and it has at most
+/// [`DECIMALS_LIMIT`] decimals.
+#[derive(PartialEq)]
+#[cfg_attr(test, derive(Clone, Debug))]
+pub struct Token {
+	symbol: String,
+	decimals: u8,
+}
+
+impl Token {
+	/// `symbol` with `decimals`, `None` outside the limits [`Token`] names.
+	pub fn try_new(symbol: String, decimals: u8) -> Option<Self> {
+		let fits = (1..=MAX_SYMBOL_BYTES).contains(&symbol.len()) && decimals <= DECIMALS_LIMIT;
+		fits.then_some(Self { symbol, decimals })
+	}
+
+	/// The token's symbol.
+	pub fn symbol(&self) -> &str {
+		&self.symbol
+	}
+
+	/// The number of decimals of the token's amounts.
+	pub fn decimals(&self) -> u8 {
+		self.decimals
+	}
+}
 
 /// Why a host's chain config could not take the stack's chains.
 #[must_use]
-#[derive(Debug, derive_more::Display, derive_more::Error)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Error))]
+#[derive(Debug, derive_more::Display, derive_more::Error, uniffi::Error)]
 pub enum ChainConfigError {
 	/// The config is not a JSON array of chain objects that each carry a
 	/// string `chainId`.
@@ -19,10 +62,10 @@ pub enum ChainConfigError {
 	},
 }
 
-#[cfg_attr(not(target_arch = "wasm32"), uniffi::export)]
+#[uniffi::export]
 impl StackServices {
 	/// `config`, the host's `chains_v2` JSON array, with the stack's chains
-	/// written in.
+	/// and its payment asset written in.
 	///
 	/// Entries under [`Self::chains`]' ids take `genesisHash`, `nodes`,
 	/// `externalApi.hop` and, when the relay has an entry under its id,
@@ -30,8 +73,40 @@ impl StackServices {
 	/// hash of one of those entries is dropped, and any `parentId` naming it
 	/// is changed to that entry's id. Other entries stay as they are.
 	///
-	/// Fails with [`ChainConfigError::Malformed`] when `config` does not parse.
-	pub fn chain_config(&self, config: &str) -> Result<String, ChainConfigError> {
+	/// The payment asset goes into the entries of the chain that issues it
+	/// and the chain that runs Coinage, under the ids [`Self::payment_asset`]
+	/// gives, and an entry without it gets it. It takes the symbol, decimals
+	/// and sufficiency the core read from the chains and stored in the core
+	/// database in `database_directory`, and `typeExtras` naming its id on the
+	/// chain that issues it and its location on the chain that runs Coinage.
+	/// Its name, icon and other fields stay as `config` has them. While the
+	/// core has none stored, or the database does not open, the asset stays as
+	/// `config` lists it.
+	/// [`NativeStackCallbacks::chain_config_changed`] tells the host when the
+	/// result changes.
+	///
+	/// Blocks while it opens and reads the core database. Fails with
+	/// [`ChainConfigError::Malformed`] when `config` does not parse.
+	///
+	/// [`NativeStackCallbacks::chain_config_changed`]: crate::native::NativeStackCallbacks::chain_config_changed
+	pub fn chain_config(
+		&self,
+		config: &str,
+		database_directory: String,
+	) -> Result<String, ChainConfigError> {
+		let facts = self.stored_payment_asset_facts(Path::new(&database_directory));
+		self.write_chain_config(config, facts.as_ref())
+	}
+}
+
+impl StackServices {
+	/// `config` with the stack's chains written into it, and the payment
+	/// asset when `facts` gives what its chains say of it.
+	fn write_chain_config(
+		&self,
+		config: &str,
+		facts: Option<&PaymentAssetFacts>,
+	) -> Result<String, ChainConfigError> {
 		let malformed = |reason: String| ChainConfigError::Malformed { reason };
 		let entries: Vec<Map<String, Value>> =
 			serde_json::from_str(config).map_err(|error| malformed(error.to_string()))?;
@@ -74,7 +149,27 @@ impl StackServices {
 				chain.role,
 			);
 		}
+		if let (Some(asset), Some(facts)) = (&self.payment_asset, facts) {
+			facts.write_into(asset, &mut taken);
+		}
 		Ok(serde_json::to_string(&taken).expect("JSON values always serialise"))
+	}
+
+	/// The payment asset's facts the core database in `directory` keeps for
+	/// these services' chains. `None` when it keeps none, and when the
+	/// database does not open or read, which is logged.
+	fn stored_payment_asset_facts(&self, directory: &Path) -> Option<PaymentAssetFacts> {
+		let chains = PaymentAssetChains::of(self)?;
+		let stored = futures::executor::block_on(async {
+			let db = Db::open(core_db_config(directory)).await?;
+			chains.stored_facts(&db).await
+		});
+		stored
+			.inspect_err(|error| {
+				tracing::warn!("writing the payment asset as the chain config lists it: {error}");
+			})
+			.ok()
+			.flatten()
 	}
 }
 

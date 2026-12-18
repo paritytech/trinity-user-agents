@@ -87,6 +87,10 @@ The design has five parts:
     "AssetHub": "nightly-ah",
     "People": "nightly-people",
     "Bulletin": "nightly-bulletin"
+  },
+  "paymentAssetIds": {
+    "AssetHub": 3,
+    "People": 1
   }
 }
 ```
@@ -102,6 +106,9 @@ The design has five parts:
   their chain config and stored data. A native host gets the chain under that id whichever copy of the descriptor the
   core runs. A chain whose role the map leaves out gets the stack's id and its role joined by `/`. The core refuses a
   config that gives two roles the same id, since the apps would then keep two chains under one id.
+- `paymentAssetIds` is optional and maps a chain's role to the `assetId` the build's apps keep the stack's payment
+  asset under in that chain's entry. The core writes the asset into a native host's chain config only when the map
+  lists both the chain that issues it and the chain that runs Coinage.
 - The core refuses a config with an unknown field or a `$v` other than 1. It reads `$v` first, so a config in a newer
   format gets a version error instead of an unknown-field error.
 
@@ -216,7 +223,8 @@ next to it and checks them together, without using the network:
   `expiresAt`.
 - The descriptor passes the config's policy, which the command checks with the core's own `Stack::bundled`.
 - A config with `allowed: true` is refused if its descriptor names no reserved genesis hash or TLD.
-- Each role in `chainIds` names a chain of the descriptor.
+- Each role in `chainIds` and `paymentAssetIds` names a chain of the descriptor. A `paymentAssetIds` that is set lists
+  both the chain that issues the payment asset and the chain that runs Coinage, so the core has an asset to write.
 - The descriptor names every service a native app launches with: the DUB with a TURN service, an IPFS gateway, the
   dotNS content resolver and the Coinage instance. The command asks the core for the services a fresh install would
   launch with, and an app missing one of them stops at launch.

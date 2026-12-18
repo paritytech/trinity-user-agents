@@ -1,6 +1,7 @@
 //! Host build configs: the stack a host build runs, the build's policy on
-//! reserved values and the ids its apps keep the stack's chains under, in a
-//! `*.build.json` file with the stack's descriptor copy beside it.
+//! reserved values and the ids its apps keep the stack's chains and payment
+//! asset under, in a `*.build.json` file with the stack's descriptor copy
+//! beside it.
 //! [`BuildConfig::parse`] reads one.
 
 use std::collections::BTreeMap;
@@ -15,7 +16,7 @@ const VERSION: u32 = 1;
 
 /// A host build config: the stack the build runs, by its link and the file
 /// name of its descriptor copy, the build's policy on reserved values, and
-/// the [`AppIds`] its apps keep the stack's chains under.
+/// the [`AppIds`] its apps keep the stack's chains and payment asset under.
 ///
 /// Its `name` is lowercase letters, digits and hyphens, starting with a letter
 /// or digit, so [`Self::descriptor_file_name`] is a bare file name that stays
@@ -27,22 +28,27 @@ pub struct BuildConfig {
 	app_ids: AppIds,
 }
 
-/// The ids a build's apps keep the stack's chains under, by the chain's role
-/// in the descriptor.
+/// The ids a build's apps keep the stack's chains and payment asset under, by
+/// the chain's role in the descriptor.
 ///
 /// The apps keep them in their chain config and stored data. Empty without a
 /// build config, as for a stack its build ships no copy of.
 #[derive(Clone, Default)]
 pub struct AppIds {
 	chains: BTreeMap<String, String>,
+	payment_asset: BTreeMap<String, u32>,
 }
 
 impl AppIds {
-	/// The ids `chains` gives, by role.
+	/// The chain ids `chains` and the payment asset ids `payment_asset`
+	/// give, by role.
 	///
 	/// Fails with [`BuildConfigError::SharedChainId`] when two roles in
 	/// `chains` share an id.
-	pub fn try_new(chains: BTreeMap<String, String>) -> Result<Self, BuildConfigError> {
+	pub fn try_new(
+		chains: BTreeMap<String, String>,
+		payment_asset: BTreeMap<String, u32>,
+	) -> Result<Self, BuildConfigError> {
 		let mut roles_by_id: BTreeMap<&str, &str> = BTreeMap::new();
 		for (role, id) in &chains {
 			if let Some(first_role) = roles_by_id.insert(id, role) {
@@ -52,7 +58,7 @@ impl AppIds {
 				});
 			}
 		}
-		Ok(Self { chains })
+		Ok(Self { chains, payment_asset })
 	}
 
 	/// Chain ids, from the config's `chainIds`, no two of them the same. A
@@ -60,6 +66,14 @@ impl AppIds {
 	/// [`HostChain::chain_id`](super::HostChain::chain_id) says.
 	pub fn chains(&self) -> &BTreeMap<String, String> {
 		&self.chains
+	}
+
+	/// The `assetId` of the payment asset in a chain's entry, from the
+	/// config's `paymentAssetIds`. The core writes the asset into the chain
+	/// config only under the ids listed here, as
+	/// [`PaymentAsset::of_stack`](super::PaymentAsset::of_stack) says.
+	pub fn payment_asset(&self) -> &BTreeMap<String, u32> {
+		&self.payment_asset
 	}
 }
 
@@ -123,6 +137,8 @@ struct ConfigFile {
 	reserved_values: ReservedValuesFile,
 	#[serde(default)]
 	chain_ids: BTreeMap<String, String>,
+	#[serde(default)]
+	payment_asset_ids: BTreeMap<String, u32>,
 }
 
 #[derive(Deserialize)]
@@ -153,7 +169,7 @@ impl BuildConfig {
 			return Err(BuildConfigError::InvalidName { name: file.name });
 		}
 		let pointer = Pointer::from_link(&file.link).map_err(BuildConfigError::Link)?;
-		let app_ids = AppIds::try_new(file.chain_ids)?;
+		let app_ids = AppIds::try_new(file.chain_ids, file.payment_asset_ids)?;
 		let extra_genesis_hashes = file
 			.reserved_values
 			.extra_genesis_hashes
@@ -184,7 +200,8 @@ impl BuildConfig {
 		&self.reserved_values
 	}
 
-	/// The ids the build's apps keep the stack's chains under.
+	/// The ids the build's apps keep the stack's chains and payment asset
+	/// under.
 	pub fn app_ids(&self) -> &AppIds {
 		&self.app_ids
 	}
