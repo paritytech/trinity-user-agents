@@ -4,7 +4,7 @@ import UIKit
 
 /// Takes each status of the stack the core runs.
 @MainActor
-protocol StackNoticePresenting: AnyObject, Sendable {
+protocol StackNoticePresenterProtocol: AnyObject, Sendable {
     func update(to status: StackStatus)
 }
 
@@ -20,7 +20,7 @@ protocol StackNoticeDisplaying: AnyObject {
 /// serves the whole process, so a runtime built again does not show a second banner or bring back one the user
 /// closed.
 @MainActor
-final class StackNoticePresenter: StackNoticePresenting {
+final class StackNoticePresenter: StackNoticePresenterProtocol {
     static let shared = StackNoticePresenter(
         display: StackNoticeBanner(application: .shared),
         tracker: StackNoticeTracker(audience: .ofThisBuild)
