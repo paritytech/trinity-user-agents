@@ -65,7 +65,7 @@ fn status_of(store: &SqliteChatStore, ctx: &ProductContext, id: &str) -> ChatMes
 }
 
 fn refused() -> ChatUserActionVerdict {
-	ChatUserActionVerdict::Refused { reason: "no" }
+	ChatUserActionVerdict::Refused { reason: "no", product_reason: None }
 }
 
 #[test]
@@ -189,9 +189,11 @@ fn a_late_verdict_leaves_a_message_the_room_keeps_again_under_its_id() {
 	block_on(store.place_user_reaction(&ctx.product_id, ROOM, "p1", "👍")).unwrap();
 	assert_eq!(handed(&mut actions).len(), 2, "the new room sends its own actions");
 
+	let mut refusals = store.subscribe_refusals(&ctx.product_id, ROOM);
 	for action in late {
 		block_on(store.settle_user_action(action, refused())).unwrap();
 	}
+	assert!(refusals.try_recv().is_err(), "a stale refusal is not news for the user");
 
 	let reacted = messages(&store, &ctx, ROOM)
 		.iter()
@@ -395,4 +397,57 @@ fn a_file_of_the_first_schema_migrates_with_its_rooms_unregistered() {
 
 	assert_eq!(sent.route, NativeChatSendRoute::MessagePosted);
 	assert_eq!(handed_actions(&mut actions), []);
+}
+
+#[test]
+fn the_open_room_hears_each_refusal_with_the_reason_of_the_product_once() {
+	// The user reads why the product refused what they did, in the room
+	// they have open, and nowhere else. A lost answer is not a refusal.
+	let (_dir, store, ctx, mut actions) = registered_room();
+	create_room(&store, &ctx, "other", ChatRoomConfig::default()).unwrap();
+	update(&store, &ctx, ROOM, new_message("p1", "contact", "hello")).unwrap();
+	let mut open = store.subscribe_refusals(&ctx.product_id, ROOM);
+	let mut other = store.subscribe_refusals(&ctx.product_id, "other");
+	send(&store, &ctx, "m1");
+	send(&store, &ctx, "m2");
+	block_on(store.place_user_reaction(&ctx.product_id, ROOM, "p1", "👍")).unwrap();
+	let [send_one, send_two, reaction] =
+		<[PendingChatUserAction; 3]>::try_from(handed(&mut actions)).unwrap();
+	let rejected = |text: &str| ChatUserActionVerdict::Refused {
+		reason: "the product rejected the action",
+		product_reason: ProductReason::new(text),
+	};
+
+	block_on(store.settle_user_action(send_one, rejected("No links, please."))).unwrap();
+	block_on(store.settle_user_action(send_two, ChatUserActionVerdict::Unknown { reason: "lost" }))
+		.unwrap();
+	block_on(store.settle_user_action(reaction, refused())).unwrap();
+	let mut late = store.subscribe_refusals(&ctx.product_id, ROOM);
+
+	let mut heard = Vec::new();
+	while let Ok(refusal) = open.try_recv() {
+		heard.push(refusal);
+	}
+	assert_eq!(
+		heard,
+		[
+			NativeChatRefusal {
+				message_id: "m1".into(),
+				action: NativeChatRefusedAction::Message,
+				reason: Some("No links, please.".into()),
+			},
+			NativeChatRefusal {
+				message_id: "p1".into(),
+				action: NativeChatRefusedAction::Reaction,
+				reason: None,
+			},
+		]
+	);
+	assert!(other.try_recv().is_err(), "another room hears nothing");
+	assert!(late.try_recv().is_err(), "a room opened later does not replay a refusal");
+	assert_eq!(
+		[status_of(&store, &ctx, "m1"), status_of(&store, &ctx, "m2")],
+		[ChatMessageStatus::Failed, ChatMessageStatus::Failed],
+		"a lost answer fails the send too, without a refusal"
+	);
 }

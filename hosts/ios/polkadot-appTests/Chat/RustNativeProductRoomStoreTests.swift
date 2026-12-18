@@ -23,6 +23,13 @@ struct RustNativeProductRoomStoreTests {
         #expect(changes == [false, true, false, true, false])
     }
 
+    @Test func aRefusalShowsTheReasonOfTheProductOrWhatItRefused() {
+        let explained = NativeChatRefusal(messageId: "m1", action: .message, reason: "No links, please.")
+        let unexplained = NativeChatRefusal(messageId: "m2", action: .edit, reason: nil)
+        #expect(explained.notice == "No links, please.")
+        #expect(unexplained.notice == String(localized: .ChatExtension.refusedEdit))
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func revisionStreamsRefreshTheListAndFeedAndEndOnReset() async throws {
         let (store, handle, _, directory) = try await makeStore()

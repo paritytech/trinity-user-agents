@@ -100,9 +100,11 @@ import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import timber.log.Timber
+import uniffi.truapi.NativeChatRefusedAction
 import javax.inject.Inject
 import kotlin.math.max
 import kotlin.time.Duration.Companion.milliseconds
+import io.paritytech.polkadotapp.common.R as RCommon
 
 private const val MAX_CHAT_MESSAGE_LENGTH = 500
 private const val NEWEST_MESSAGE_POSITION = 0
@@ -325,6 +327,7 @@ class ChatFeedViewModel @Inject constructor(
         draftController.start()
         jumpToTargetMessageIfNeeded()
         closeScreenWhenChatRemoved()
+        showRefusals()
     }
 
     override fun onCleared() {
@@ -813,6 +816,20 @@ class ChatFeedViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Only while the room is on screen: a refusal made meanwhile shows as the failed message or the undone change,
+     * never as a late notice. The reason is the product's own text, so it is shown and never logged.
+     */
+    private fun showRefusals() {
+        interactor.observeRefusals(chatId)
+            .whileActive()
+            .onEach { refusal ->
+                val reason = refusal.reason
+                if (reason != null) showMessage(reason) else showMessage(refusal.action.noticeRes())
+            }
+            .launchIn(this)
+    }
+
     private fun closeScreenWhenChatRemoved() {
         chatInputStateType
             .filter { it is ChatUserInputState.ChatRemoved }
@@ -886,3 +903,9 @@ private data class GatedMessages(
 // (custom renderers, payments, system events) appears instantly and must not gate the reveal.
 private val ChatMessage.animatesReveal: Boolean
     get() = content is ChatMessage.Content.Text || content is ChatMessage.Content.RichText
+
+private fun NativeChatRefusedAction.noticeRes(): Int = when (this) {
+    NativeChatRefusedAction.MESSAGE -> RCommon.string.chat_refused_message
+    NativeChatRefusedAction.EDIT -> RCommon.string.chat_refused_edit
+    NativeChatRefusedAction.REACTION -> RCommon.string.chat_refused_reaction
+}

@@ -123,7 +123,10 @@ A product can register a room for user actions. `appendUserMessage` then
 answers `route == NativeChatSendRoute.USER_ACTION`, and the core sends the message to the product:
 do not post it as `MessagePosted` as well. The core also sends the user's edits,
 reactions and seen marks of that room, and marks a message `Failed` or undoes an
-edit or reaction the product refuses. The core sends each action once: a
+edit or reaction the product refuses. `observeRefusals` reports each refusal
+of one room, with the product's reason, for the screen that shows the room to
+tell the user; the reason can quote the user, so never log it. The core sends
+each action once: a
 message whose answer is lost, or that was on its way when the app stopped, is
 marked `Failed`, and a later delivery or read receipt still moves it on.
 

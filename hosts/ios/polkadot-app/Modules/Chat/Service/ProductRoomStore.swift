@@ -1,4 +1,5 @@
 import Foundation
+import TrUAPIHost
 
 #if canImport(AsyncExtensions)
     import AsyncExtensions
@@ -86,6 +87,10 @@ protocol ProductRoomStoring: Sendable {
     func searchMessages(productId: String, query: String, limit: Int) async throws -> [Chat.LocalMessage]
 
     func revisions() -> AsyncThrowingStream<UInt64, Error>
+
+    /// Each refusal of the product of one room from now on, while the caller keeps iterating. Its reason can
+    /// quote what the user wrote: show it, never log it.
+    func refusals(productId: String, roomId: String) -> AsyncStream<NativeChatRefusal>
 
     /// What the store's rooms add to the app badge, excluding rooms the caller already counts.
     func badgeContribution(excludingRoomIdentifiers: Set<String>) async throws -> Int

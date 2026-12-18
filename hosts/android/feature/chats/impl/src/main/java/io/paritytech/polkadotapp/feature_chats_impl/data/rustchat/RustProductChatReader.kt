@@ -1,5 +1,6 @@
 package io.paritytech.polkadotapp.feature_chats_impl.data.rustchat
 
+import io.parity.truapi.refusals
 import io.parity.truapi.revisions
 import io.paritytech.polkadotapp.feature_chats_api.domain.ProductChatStoreAccess
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.RoomMetadata
@@ -31,6 +32,7 @@ import uniffi.truapi.ChatMessageBody
 import uniffi.truapi.ChatStoreException
 import uniffi.truapi.LegacyRoomOwnership
 import uniffi.truapi.NativeChatMessage
+import uniffi.truapi.NativeChatRefusal
 import uniffi.truapi.NativeChatRoom
 import uniffi.truapi.NativeChatSendRoute
 import uniffi.truapi.NativeChatStore
@@ -156,6 +158,12 @@ class RustProductChatReader @Inject constructor(
                 .filter { room -> !isReadOnly(productId, room.roomId) }
                 .map { room -> ChatId.forExtensionRoom(extensionId, room.roomId) }
         }.distinctUntilChanged()
+
+    /** Each refusal of the product of the room from now on; nothing when the store is unavailable. */
+    fun refusalsFlow(roomRef: ProductRoomRef): Flow<NativeChatRefusal> = flow {
+        val store = access.awaitStore() ?: return@flow
+        emitAll(store.refusals(roomRef.productId, roomRef.roomId))
+    }
 
     fun placeholderFlow(roomRef: ProductRoomRef): Flow<String?> =
         metadataFlow(roomRef).map { it.placeholder }.distinctUntilChanged()

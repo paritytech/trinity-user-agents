@@ -67,6 +67,8 @@ protocol ChatInteractorOutputProtocol: AnyObject {
 
     func didReceiveFooter(_ footer: (any HashableContentConfiguration)?)
 
+    func didReceiveRefusal(_ notice: String)
+
     func didLeftChat()
 
     func didBlockUser()

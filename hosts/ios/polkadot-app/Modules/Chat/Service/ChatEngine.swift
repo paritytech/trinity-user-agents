@@ -6,6 +6,7 @@ import AsyncAlgorithms
 import PolkadotUI
 import Keystore_iOS
 import Foundation_iOS
+import TrUAPIHost
 
 protocol ChatEngineProtocol {
     func subscribe() async throws -> AsyncExtensions.AnyAsyncSequence<[Chat.LocalMessage]>
@@ -21,6 +22,9 @@ protocol ChatEngineProtocol {
     func chatMetadataStream() -> AnyAsyncSequence<ChatMetadata?>
     func removalReason() async -> ChatRemovalReason
     func footerStream() async throws -> AnyAsyncSequence<(any HashableContentConfiguration)?>?
+    /// What to tell the user each time the product of the room refuses something they did, or nil for a chat
+    /// whose product hears of nothing the user does.
+    func refusalNotices() -> AsyncStream<String>?
     func processAction(_ action: Chat.Action) async
 }
 
@@ -250,6 +254,22 @@ extension ChatEngine: ChatEngineProtocol {
         await chatRequestContext.removalReason()
     }
 
+    func refusalNotices() -> AsyncStream<String>? {
+        guard let ref = rustRoomRef, let store = try? roomStoreProvider.store() else {
+            return nil
+        }
+        let refusals = store.refusals(productId: ref.productId, roomId: ref.roomId)
+        return AsyncStream { continuation in
+            let forwarding = Task {
+                for await refusal in refusals {
+                    continuation.yield(refusal.notice)
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in forwarding.cancel() }
+        }
+    }
+
     func footerStream() async throws -> AnyAsyncSequence<(any HashableContentConfiguration)?>? {
         if roomStoreProvider.isReadOnlyRoom(chatId) {
             return nil
@@ -419,6 +439,20 @@ private extension ChatEngine {
             .outgoing(.delivered)
         case .person:
             .outgoing(.new)
+        }
+    }
+}
+
+extension NativeChatRefusal {
+    /// The product's own reason when it gave one, otherwise what the user did that it refused.
+    var notice: String {
+        if let reason {
+            return reason
+        }
+        return switch action {
+        case .message: String(localized: .ChatExtension.refusedMessage)
+        case .edit: String(localized: .ChatExtension.refusedEdit)
+        case .reaction: String(localized: .ChatExtension.refusedReaction)
         }
     }
 }

@@ -1,10 +1,15 @@
 //! What the answer of a product to one user action means for a room the host
 //! stores, and which status changes of a message of the user the host keeps.
 
+use core::fmt;
+
 use crate::{
 	CallError,
 	latest::{ChatMessageStatus, ProductChatUserActionError, ProductChatUserActionResponse},
 };
+
+/// The longest reason of a product the host shows, in characters.
+const SHOWN_REASON_LIMIT: usize = 200;
 
 /// What the host knows about one user action it sent to the product.
 #[must_use]
@@ -19,6 +24,8 @@ pub enum ChatUserActionVerdict {
 		/// Why, for the log. It never holds text the product or the user
 		/// wrote.
 		reason: &'static str,
+		/// The reason the product gave, for the user to read.
+		product_reason: Option<ProductReason>,
 	},
 	/// The host cannot tell whether the product took the action: the answer
 	/// did not arrive or did not decode. The host does not send the action
@@ -28,6 +35,32 @@ pub enum ChatUserActionVerdict {
 		/// Why, for the log.
 		reason: &'static str,
 	},
+}
+
+/// The reason a product gave for refusing an action, which the host shows the
+/// user. It can quote what the user wrote, so its `Debug` hides the text and
+/// it never reaches a log.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ProductReason(String);
+
+impl ProductReason {
+	/// The reason to show for `text`, cut to a length a notice can hold, or
+	/// `None` for a blank one.
+	pub fn new(text: &str) -> Option<Self> {
+		let text = text.trim();
+		(!text.is_empty()).then(|| Self(text.chars().take(SHOWN_REASON_LIMIT).collect()))
+	}
+
+	/// The text to show.
+	pub fn into_text(self) -> String {
+		self.0
+	}
+}
+
+impl fmt::Debug for ProductReason {
+	fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+		formatter.write_str("ProductReason(..)")
+	}
 }
 
 /// The verdict on the answer of a product to a user action in a room the host
@@ -41,13 +74,19 @@ pub enum ChatUserActionVerdict {
 pub fn chat_user_action_verdict(
 	answer: Result<ProductChatUserActionResponse, CallError<ProductChatUserActionError>>,
 ) -> ChatUserActionVerdict {
-	let refused = |reason| ChatUserActionVerdict::Refused { reason };
+	let refused = |reason| ChatUserActionVerdict::Refused { reason, product_reason: None };
 	match answer {
 		Ok(ProductChatUserActionResponse::Acknowledged) => ChatUserActionVerdict::Accepted,
 		Ok(ProductChatUserActionResponse::MessageCreated(_)) => {
 			refused("the product created a message in a room the host stores")
 		},
-		Err(CallError::Domain(error)) => refused(refusal(&error)),
+		Err(CallError::Domain(error)) => ChatUserActionVerdict::Refused {
+			reason: refusal(&error),
+			product_reason: match &error {
+				ProductChatUserActionError::Rejected { reason } => ProductReason::new(reason),
+				_ => None,
+			},
+		},
 		Err(CallError::Denied) => refused("the product denied the action"),
 		Err(CallError::Unsupported) => refused("the product takes no user action"),
 		Err(CallError::Cancelled) => {

@@ -18,7 +18,9 @@ answers the message with its `route`. The core sends the message with its own
 id, time and quoted message id, and sends edits, reactions placed and removed,
 and a `Seen` for each message of another participant that the user saw. The
 product answers `Acknowledged` once it took the action; an error refuses it,
-and the host marks the message failed or undoes the edit or reaction. The core
+and the host marks the message failed or undoes the edit or reaction, and
+shows the product's `Rejected` reason in the room while the user has it open
+(`NativeChatStore.observeRefusals`). The core
 sends each action once: a message whose answer is lost, or that was on its way
 when the app stopped, is marked failed, and a later delivery or read receipt
 still moves it on. Status changes a product reports only move a message

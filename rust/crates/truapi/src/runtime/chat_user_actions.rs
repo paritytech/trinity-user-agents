@@ -221,7 +221,7 @@ impl ChatUserActions {
 			let kind = action.kind();
 			match &verdict {
 				ChatUserActionVerdict::Accepted => {},
-				ChatUserActionVerdict::Refused { reason } => {
+				ChatUserActionVerdict::Refused { reason, .. } => {
 					warn!(%room_id, kind, %reason, "the product refused a chat user action");
 				},
 				ChatUserActionVerdict::Unknown { reason } => {
@@ -251,6 +251,7 @@ impl ChatUserActions {
 		let Some(link) = ready.await else {
 			return ChatUserActionVerdict::Refused {
 				reason: "no Worker of the product registered the room in time",
+				product_reason: None,
 			};
 		};
 		match self.within(ANSWER_LIMIT, link.user_action(action.request.clone())).await {

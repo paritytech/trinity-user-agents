@@ -65,19 +65,38 @@ fn only_an_acknowledgement_accepts_an_action() {
 	.into_iter()
 	.map(chat_user_action_verdict)
 	.collect();
-	let refused = |reason| ChatUserActionVerdict::Refused { reason };
+	let refused = |reason| ChatUserActionVerdict::Refused { reason, product_reason: None };
 	let unknown = |reason| ChatUserActionVerdict::Unknown { reason };
 	assert_eq!(
 		verdicts,
 		[
 			ChatUserActionVerdict::Accepted,
 			refused("the product created a message in a room the host stores"),
-			refused("the product rejected the action"),
+			ChatUserActionVerdict::Refused {
+				reason: "the product rejected the action",
+				product_reason: ProductReason::new("spam"),
+			},
 			refused("the product takes no user action"),
 			refused("the product denied the action"),
 			unknown("the call failed before an answer"),
 			unknown("the answer did not decode"),
 			unknown("the request was cancelled"),
 		]
+	);
+}
+
+#[test]
+fn a_reason_to_show_is_trimmed_bounded_and_kept_out_of_the_log() {
+	let long = "x".repeat(SHOWN_REASON_LIMIT + 10);
+	let shown = ProductReason::new(&long).map(ProductReason::into_text);
+
+	assert_eq!(
+		(
+			ProductReason::new("  too long  ").map(ProductReason::into_text),
+			ProductReason::new(" \n "),
+			shown.map(|text| text.chars().count()),
+			format!("{:?}", ProductReason::new("a secret")),
+		),
+		(Some("too long".into()), None, Some(SHOWN_REASON_LIMIT), "Some(ProductReason(..))".into())
 	);
 }

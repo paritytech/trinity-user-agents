@@ -17,6 +17,7 @@
 
 mod migration;
 
+use core::fmt;
 use std::{
 	collections::{BTreeMap, BTreeSet},
 	path::Path,
@@ -48,7 +49,7 @@ use crate::{
 	host_logic::chat_rooms::{
 		ChatFeedDecision, ChatFeedMatches, ChatFeedRead, ChatFeedRoomSnapshot, ChatFeedWrite,
 		ChatHostRoomSupport, ChatMessageAuthor, ChatRoomConfigDecision, ChatStoredMessage,
-		ChatUserActionVerdict, chat_feed_decision, chat_product_message_id,
+		ChatUserActionVerdict, ProductReason, chat_feed_decision, chat_product_message_id,
 		chat_room_config_decision, chat_status_advances, chat_stored_message_id,
 		decode_chat_room_config, encode_chat_room_preview, prepare_chat_feed_update,
 	},
@@ -314,6 +315,49 @@ pub struct NativeChatSentMessage {
 	/// Who tells the product. The store decides it in the transaction that
 	/// keeps the message, so exactly one of them does.
 	pub route: NativeChatSendRoute,
+}
+
+/// What the user did that the product of a room refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum NativeChatRefusedAction {
+	/// A message the user sent, now marked failed.
+	Message,
+	/// An edit, now undone.
+	Edit,
+	/// A reaction placed or removed, now undone.
+	Reaction,
+}
+
+/// A refusal of the product to show the user of the room while it is open.
+///
+/// Its `reason` can quote what the user wrote: show it, never log it.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NativeChatRefusal {
+	/// The message the refused action was about.
+	pub message_id: String,
+	/// What the user did.
+	pub action: NativeChatRefusedAction,
+	/// The reason the product gave, already cut to a length a notice holds.
+	/// `None` when it gave none.
+	pub reason: Option<String>,
+}
+
+impl fmt::Debug for NativeChatRefusal {
+	fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+		formatter
+			.debug_struct("NativeChatRefusal")
+			.field("message_id", &self.message_id)
+			.field("action", &self.action)
+			.field("reason", &self.reason.as_ref().map(|_| ".."))
+			.finish()
+	}
+}
+
+/// Hears the refusals of one room.
+#[uniffi::export(foreign)]
+pub trait NativeChatRefusalObserver: Send + Sync {
+	/// The product refused something the user did in the room.
+	fn on_refusal(&self, refusal: NativeChatRefusal);
 }
 
 /// A user action the core sends to the product of a room registered for user
@@ -813,6 +857,26 @@ impl NativeChatStore {
 		self.store.badge_projection().await
 	}
 
+	/// Tell `observer` of each refusal of the product of `room_id` from now
+	/// on, while the user has the room open. Refusals made before this call,
+	/// or that a later change of the user replaced, never arrive. Cancel the
+	/// subscription when the room closes. Fails if the executor cannot start.
+	pub fn observe_refusals(
+		&self,
+		product_id: ProductId,
+		room_id: String,
+		observer: Arc<dyn NativeChatRefusalObserver>,
+	) -> Result<Arc<NativeSubscription>, ChatStoreError> {
+		let spawner = Spawner::shared_native()
+			.map_err(|error| ChatStoreError::Database { reason: error.to_string() })?;
+		let mut refusals = self.store.subscribe_refusals(&product_id, &room_id);
+		Ok(spawner.spawn_observation(async move {
+			while let Some(refusal) = refusals.next().await {
+				observer.on_refusal(refusal);
+			}
+		}))
+	}
+
 	/// Import one existing native product room with its history into the
 	/// store, in one transaction.
 	///
@@ -924,6 +988,14 @@ pub struct SqliteChatStore {
 	/// and while a verdict is written, so the core sees the actions in the
 	/// order of their commits and a verdict sees every later action.
 	user_action_order: Arc<async_lock::Mutex<()>>,
+	/// Who hears the refusals of each room while the user has it open.
+	refusals: Arc<Mutex<Vec<RefusalSubscription>>>,
+}
+
+struct RefusalSubscription {
+	product_id: ProductId,
+	room_id: String,
+	sender: mpsc::UnboundedSender<NativeChatRefusal>,
 }
 
 /// Takes each user action the store makes, in the order of the commits.
@@ -949,7 +1021,31 @@ impl SqliteChatStore {
 			subscriptions: Arc::new(Mutex::new(Vec::new())),
 			user_actions: Arc::new(OnceLock::new()),
 			user_action_order: Arc::new(async_lock::Mutex::new(())),
+			refusals: Arc::new(Mutex::new(Vec::new())),
 		})
+	}
+
+	/// The refusals of `room_id` of `product_id` from now on. A refusal made
+	/// before this call, or after the receiver is dropped, never arrives.
+	pub fn subscribe_refusals(
+		&self,
+		product_id: &ProductId,
+		room_id: &str,
+	) -> mpsc::UnboundedReceiver<NativeChatRefusal> {
+		let (sender, receiver) = mpsc::unbounded();
+		let subscription =
+			RefusalSubscription { product_id: product_id.clone(), room_id: room_id.to_owned(), sender };
+		self.refusals.lock().expect("chat refusals lock poisoned").push(subscription);
+		receiver
+	}
+
+	fn publish_refusal(&self, product_id: &ProductId, room_id: &str, refusal: NativeChatRefusal) {
+		self.refusals.lock().expect("chat refusals lock poisoned").retain(|subscription| {
+			if subscription.product_id != *product_id || subscription.room_id != room_id {
+				return !subscription.sender.is_closed();
+			}
+			subscription.sender.unbounded_send(refusal.clone()).is_ok()
+		});
 	}
 
 	/// Hand every user action the store makes from now on to `sink`.
@@ -1628,23 +1724,49 @@ impl SqliteChatStore {
 		action: PendingChatUserAction,
 		verdict: ChatUserActionVerdict,
 	) -> Result<(), ChatStoreError> {
-		self.write(move |conn| {
-			let changed = match (verdict, action.undo) {
-				(ChatUserActionVerdict::Accepted, ChatActionUndo::FailMessage { message }) => {
-					advance_acted_status(conn, &message, ChatMessageStatus::Sent)?
-				},
-				(ChatUserActionVerdict::Unknown { .. }, ChatActionUndo::FailMessage { message }) => {
-					advance_acted_status(conn, &message, ChatMessageStatus::Failed)?
-				},
-				(ChatUserActionVerdict::Accepted | ChatUserActionVerdict::Unknown { .. }, _) => false,
-				(ChatUserActionVerdict::Refused { .. }, undo) => undo_user_action(conn, undo)?,
-			};
-			if changed {
-				bump_revision(conn)?;
-			}
-			Ok(())
-		})
-		.await
+		let product_id = action.product_id.clone();
+		let room_id = action.request.room_id.clone();
+		let refusal = match &verdict {
+			ChatUserActionVerdict::Refused { product_reason, .. } => {
+				refusal_of(&action.request.action, product_reason.clone())
+			},
+			ChatUserActionVerdict::Accepted | ChatUserActionVerdict::Unknown { .. } => None,
+		};
+		let undone = self
+			.write(move |conn| {
+				let changed = match (verdict, action.undo) {
+					(ChatUserActionVerdict::Accepted, ChatActionUndo::FailMessage { message }) => {
+						advance_acted_status(conn, &message, ChatMessageStatus::Sent)?
+					},
+					(
+						ChatUserActionVerdict::Unknown { .. },
+						ChatActionUndo::FailMessage { message },
+					) => advance_acted_status(conn, &message, ChatMessageStatus::Failed)?,
+					(ChatUserActionVerdict::Accepted | ChatUserActionVerdict::Unknown { .. }, _) => {
+						false
+					},
+					(ChatUserActionVerdict::Refused { .. }, undo) => {
+						return undo_user_action(conn, undo).and_then(|undone| {
+							if undone {
+								bump_revision(conn)?;
+							}
+							Ok(undone)
+						});
+					},
+				};
+				if changed {
+					bump_revision(conn)?;
+				}
+				Ok(false)
+			})
+			.await?;
+		// Only a refusal that still changed what the user sees is news: a later
+		// change, or a message the room keeps again under the same id, makes it
+		// stale.
+		if let Some(refusal) = refusal.filter(|_| undone) {
+			self.publish_refusal(&product_id, &room_id, refusal);
+		}
+		Ok(())
 	}
 
 	/// Mark `Failed` every message of the user still `Preparing`. Only the
@@ -2887,6 +3009,30 @@ fn undo_user_action(conn: &Connection, undo: ChatActionUndo) -> Result<bool, Cha
 			Ok(placed > 0)
 		},
 	}
+}
+
+/// What the user sees of a refused action, or nothing for an action the user
+/// sees no change of, such as a seen mark.
+fn refusal_of(
+	action: &ChatUserAction,
+	product_reason: Option<ProductReason>,
+) -> Option<NativeChatRefusal> {
+	let (message_id, action) = match action {
+		ChatUserAction::NewMessage { message_id: Some(message_id), .. } => {
+			(message_id, NativeChatRefusedAction::Message)
+		},
+		ChatUserAction::EditMessage { message_id, .. } => (message_id, NativeChatRefusedAction::Edit),
+		ChatUserAction::ReactionPlaced { message_id, .. } |
+		ChatUserAction::ReactionRemoved { message_id, .. } => {
+			(message_id, NativeChatRefusedAction::Reaction)
+		},
+		_ => return None,
+	};
+	Some(NativeChatRefusal {
+		message_id: message_id.clone(),
+		action,
+		reason: product_reason.map(ProductReason::into_text),
+	})
 }
 
 /// The message at `stored_id` with the order it has now.

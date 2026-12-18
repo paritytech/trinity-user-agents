@@ -73,6 +73,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import uniffi.truapi.NativeChatRefusal
 import javax.inject.Inject
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.ExperimentalTime
@@ -368,6 +369,9 @@ class ChatFeedInteractor @Inject internal constructor(
     suspend fun sendEdit(chatId: ChatId, messageId: ChatMessageId, newText: String) {
         chatEngine.editMessage(chatId, messageId, newText)
     }
+
+    /** Each refusal of the product of the room from now on. Empty for a person chat. */
+    fun observeRefusals(chatId: ChatId): Flow<NativeChatRefusal> = chatEngine.observeRefusals(chatId)
 
     /** The placeholder that the product of the room gives, while the room holds no message. Null for a person chat. */
     fun observeEmptyRoomText(chatId: ChatId, holdsMessages: Flow<Boolean>): Flow<String?> =

@@ -15,6 +15,16 @@ private final class RevisionObserver: NativeChatRevisionObserver {
     func onError(error: ChatStoreError) { continuation.finish(throwing: error) }
 }
 
+private final class RefusalObserver: NativeChatRefusalObserver {
+    private let continuation: AsyncStream<NativeChatRefusal>.Continuation
+
+    init(_ continuation: AsyncStream<NativeChatRefusal>.Continuation) {
+        self.continuation = continuation
+    }
+
+    func onRefusal(refusal: NativeChatRefusal) { continuation.yield(refusal) }
+}
+
 /// The Rust chat store behind ``ProductRoomStoring``.
 ///
 /// This is the one file that speaks to the generated bindings: it opens the app-group chat file
@@ -256,6 +266,24 @@ extension RustNativeProductRoomStore {
                 continuation.onTermination = { _ in subscription.cancel() }
             } catch {
                 continuation.finish(throwing: error)
+            }
+        }
+    }
+
+    func refusals(productId: String, roomId: String) -> AsyncStream<NativeChatRefusal> {
+        AsyncStream { continuation in
+            do {
+                let subscription = try shuttingDown.withLock { closing in
+                    guard !closing else { throw ProductRoomStoreError.shuttingDown }
+                    return try handle.observeRefusals(
+                        productId: try ProductId(productId),
+                        roomId: roomId,
+                        observer: RefusalObserver(continuation)
+                    )
+                }
+                continuation.onTermination = { _ in subscription.cancel() }
+            } catch {
+                continuation.finish()
             }
         }
     }
