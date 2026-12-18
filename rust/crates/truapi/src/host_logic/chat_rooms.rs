@@ -15,6 +15,9 @@
 //!   store's write transaction.
 //! - [`chat_user_action_verdict`] reads the answer of a product to a user action, and
 //!   [`chat_status_advances`] keeps the status of a message of the user moving forward.
+//! - [`ChatOutboxEntry`], [`chat_outbox_step`], [`chat_outbox_next`], [`chat_outbox_route`] and
+//!   [`chat_outbox_view`] keep the messages the user sent until the product has them, whoever
+//!   stores the room.
 //!
 //! The fact and decision types are host-internal: no product sees them.
 
@@ -22,6 +25,7 @@ mod declarations;
 mod feed;
 mod list;
 mod message_id;
+mod outbox;
 mod room;
 mod user_actions;
 
@@ -31,5 +35,6 @@ pub use declarations::{
 pub use feed::*;
 pub use list::*;
 pub use message_id::*;
+pub use outbox::*;
 pub use room::*;
 pub use user_actions::*;

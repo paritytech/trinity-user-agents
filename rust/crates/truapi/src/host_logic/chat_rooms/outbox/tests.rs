@@ -1,0 +1,421 @@
+use super::*;
+
+fn text(text: &str) -> ChatMessageBody {
+	ChatMessageBody::Text { text: text.into() }
+}
+
+fn entry(id: &str, sent_at: u64) -> ChatOutboxEntry {
+	ChatOutboxEntry::new(id.into(), sent_at, text(&format!("text of {id}")), None)
+}
+
+fn message(id: &str, participant_id: &str, timestamp: u64) -> ChatMessage {
+	ChatMessage {
+		message_id: id.into(),
+		origin: ChatMessageOrigin { participant_id: participant_id.into() },
+		timestamp,
+		body: text(id),
+		status: ChatMessageStatus::Read,
+		reply: None,
+		edited_at: None,
+		reactions: vec![],
+		request: false,
+	}
+}
+
+fn summary(emoji: &str, count: u32, reacted_by_user: bool, unseen: bool) -> ChatReactionSummary {
+	ChatReactionSummary { emoji: emoji.into(), count, reacted_by_user, unseen }
+}
+
+fn acknowledged() -> ChatOutboxAttempt {
+	ChatOutboxAttempt::Answered(Ok(ProductChatUserActionResponse::Acknowledged))
+}
+
+fn failed(error: CallError<ProductChatUserActionError>) -> ChatOutboxAttempt {
+	ChatOutboxAttempt::Answered(Err(error))
+}
+
+fn rejected(reason: &str) -> ChatOutboxAttempt {
+	failed(CallError::Domain(ProductChatUserActionError::Rejected { reason: reason.into() }))
+}
+
+/// Send `action` of `entry` in a room the product keeps and write what
+/// `attempt` means.
+fn answer(
+	entry: &mut ChatOutboxEntry,
+	action: &ChatUserAction,
+	attempt: ChatOutboxAttempt,
+) -> Option<ChatOutboxUndo> {
+	let step = chat_outbox_step(action, ChatRoomStorage::Product, entry.refusals, attempt);
+	entry.settle(action, &step)
+}
+
+/// Send each action of `entry` in turn, each answered `Acknowledged`, and give
+/// the actions sent.
+fn acknowledge_all(entry: &mut ChatOutboxEntry) -> Vec<ChatUserAction> {
+	let mut sent = Vec::new();
+	while let Some(action) = entry.next_action() {
+		assert!(sent.len() < 16, "an acknowledged action must never come back");
+		answer(entry, &action, acknowledged());
+		sent.push(action);
+	}
+	sent
+}
+
+/// An entry the product took: only its changes still go.
+fn taken(id: &str) -> ChatOutboxEntry {
+	let mut entry = entry(id, 1);
+	let new_message = entry.next_action().expect("a new entry sends its message");
+	answer(&mut entry, &new_message, acknowledged());
+	entry
+}
+
+#[test]
+fn changes_made_before_the_product_has_the_message_go_after_it_in_order() {
+	// The product must get the message as the user first wrote it and at the
+	// time the user sent it, then the newest edit, then the reactions the
+	// user still has. A reaction placed and removed before it left never goes.
+	let mut entry = entry("m1", 100);
+	entry.edit(text("edited"), 150);
+	entry.place_reaction("👍");
+	entry.place_reaction("🔥");
+	entry.remove_reaction("🔥");
+
+	let sent = acknowledge_all(&mut entry);
+
+	assert_eq!(
+		(sent, entry.body.clone(), entry.is_done()),
+		(
+			vec![
+				ChatUserAction::NewMessage {
+					body: text("text of m1"),
+					reply_to: None,
+					message_id: Some("m1".into()),
+					timestamp: Some(100),
+				},
+				ChatUserAction::EditMessage { message_id: "m1".into(), body: text("edited") },
+				ChatUserAction::ReactionPlaced { message_id: "m1".into(), emoji: "👍".into() },
+			],
+			text("edited"),
+			true,
+		)
+	);
+}
+
+#[test]
+fn a_change_made_while_an_action_is_on_its_way_goes_after_it() {
+	// The answer to an action must not swallow a newer change of the user:
+	// the product would keep the older state while the user sees the newer.
+	let mut entry = taken("m1");
+	entry.edit(text("first"), 10);
+	let first = entry.next_action().expect("the edit goes");
+	entry.edit(text("second"), 20);
+	answer(&mut entry, &first, acknowledged());
+	let second = entry.next_action().expect("the newer edit goes");
+	answer(&mut entry, &second, acknowledged());
+
+	entry.place_reaction("👍");
+	let placed = entry.next_action().expect("the reaction goes");
+	entry.remove_reaction("👍");
+	answer(&mut entry, &placed, acknowledged());
+	let removed = entry.next_action().expect("the removal goes");
+	answer(&mut entry, &removed, acknowledged());
+
+	assert_eq!(
+		(second, removed, entry.body.clone(), entry.is_done()),
+		(
+			ChatUserAction::EditMessage { message_id: "m1".into(), body: text("second") },
+			ChatUserAction::ReactionRemoved { message_id: "m1".into(), emoji: "👍".into() },
+			text("second"),
+			true,
+		)
+	);
+}
+
+#[test]
+fn the_answer_to_a_new_message_depends_on_who_stores_the_room() {
+	let new_message = entry("m1", 1).next_action().expect("a new entry sends its message");
+	let created = message("m1", "user", 1);
+	let attempts = vec![
+		(ChatRoomStorage::Host, acknowledged()),
+		(ChatRoomStorage::Product, acknowledged()),
+		(
+			ChatRoomStorage::Product,
+			ChatOutboxAttempt::Answered(Ok(ProductChatUserActionResponse::MessageCreated(
+				created.clone(),
+			))),
+		),
+		(
+			ChatRoomStorage::Host,
+			ChatOutboxAttempt::Answered(Ok(ProductChatUserActionResponse::MessageCreated(
+				created.clone(),
+			))),
+		),
+		(ChatRoomStorage::Host, rejected(" spam ")),
+		(
+			ChatRoomStorage::Product,
+			failed(CallError::Domain(ProductChatUserActionError::UnknownRoom)),
+		),
+		(ChatRoomStorage::Host, failed(CallError::Domain(ProductChatUserActionError::UnknownRoom))),
+		(ChatRoomStorage::Host, ChatOutboxAttempt::NoWorker),
+		(ChatRoomStorage::Product, ChatOutboxAttempt::NoAnswer),
+		(ChatRoomStorage::Product, failed(CallError::Cancelled)),
+	];
+
+	let steps: Vec<ChatOutboxStep> = attempts
+		.into_iter()
+		.map(|(storage, attempt)| chat_outbox_step(&new_message, storage, 0, attempt))
+		.collect();
+
+	let delay =
+		|reason| ChatOutboxStep::Retry { reason, refusals: 1, after: ChatOutboxWait::Delay };
+	assert_eq!(
+		steps,
+		[
+			ChatOutboxStep::Taken { created: None },
+			ChatOutboxStep::Taken { created: None },
+			ChatOutboxStep::Taken { created: Some(created) },
+			ChatOutboxStep::Refused {
+				reason: "the product created a message in a room the host stores",
+				product_reason: None,
+			},
+			ChatOutboxStep::Refused {
+				reason: "the product rejected the action",
+				product_reason: ProductReason::new("spam"),
+			},
+			ChatOutboxStep::Dropped,
+			delay("the product knows no such room"),
+			ChatOutboxStep::Retry {
+				reason: "no Worker of the product took the room in time",
+				refusals: 0,
+				after: ChatOutboxWait::Worker,
+			},
+			delay("the product did not answer in time"),
+			delay("the request was cancelled"),
+		]
+	);
+}
+
+#[test]
+fn only_a_new_message_goes_again_after_the_product_does_not_know_its_target() {
+	// A new message can quote a message the product has not stored yet, so
+	// it goes again. An edit or a reaction on a message the product does not
+	// know, or in a room that takes no such change, never will.
+	let unknown_message = || failed(CallError::Domain(ProductChatUserActionError::UnknownMessage));
+	let not_available = || failed(CallError::Domain(ProductChatUserActionError::NotAvailable));
+	let new_message = entry("m1", 1).next_action().expect("a new entry sends its message");
+	let edit = ChatUserAction::EditMessage { message_id: "m1".into(), body: text("x") };
+	let storage = ChatRoomStorage::Product;
+
+	let steps = [
+		chat_outbox_step(&new_message, storage, 0, unknown_message()),
+		chat_outbox_step(&new_message, storage, 0, not_available()),
+		chat_outbox_step(&edit, storage, 0, unknown_message()),
+		chat_outbox_step(&edit, storage, 0, not_available()),
+	];
+
+	assert_eq!(
+		steps.map(|step| matches!(step, ChatOutboxStep::Retry { .. })),
+		[true, true, false, false]
+	);
+}
+
+#[test]
+fn an_open_outcome_sends_the_message_again_under_its_id_until_the_limit() {
+	// The same id on every send lets the product keep the message once. A
+	// product that never settles it must not hold the room forever, and the
+	// user may try once more.
+	let mut entry = entry("m1", 1);
+	let mut sent = Vec::new();
+	while let Some(action) = entry.next_action() {
+		assert!(sent.len() < 16, "an open outcome must stop at the limit");
+		let attempt = failed(CallError::HostFailure { reason: "worker stopped".into() });
+		answer(&mut entry, &action, attempt);
+		sent.push(action);
+	}
+	let limit = usize::try_from(CHAT_OUTBOX_REFUSAL_LIMIT).expect("the limit is small");
+	let failure = entry.state.clone();
+	let retried = entry.retry();
+
+	assert_eq!(
+		(sent.len(), sent.iter().all(|action| *action == sent[0]), failure, retried, entry.state),
+		(
+			limit,
+			true,
+			ChatOutboxState::Failed(ChatOutboxFailure::GaveUp),
+			true,
+			ChatOutboxState::Sending
+		)
+	);
+}
+
+#[test]
+fn a_refused_message_fails_for_good_and_holds_back_no_other() {
+	let mut refused = entry("m1", 1);
+	let new_message = refused.next_action().expect("a new entry sends its message");
+	answer(&mut refused, &new_message, rejected("too long"));
+	let mut retrying = entry("m2", 2);
+	let new_message = retrying.next_action().expect("a new entry sends its message");
+	answer(&mut retrying, &new_message, ChatOutboxAttempt::NoAnswer);
+	let waiting = entry("m3", 3);
+
+	let next = |entries: &[ChatOutboxEntry]| {
+		chat_outbox_next(entries).map(|entry| entry.message_id.clone())
+	};
+	let state = refused.state.clone();
+
+	assert_eq!(
+		(
+			state,
+			refused.retry(),
+			next(&[refused.clone(), retrying.clone(), waiting.clone()]),
+			next(&[refused, waiting]),
+		),
+		(
+			ChatOutboxState::Failed(ChatOutboxFailure::Refused {
+				product_reason: ProductReason::new("too long"),
+			}),
+			false,
+			Some("m2".into()),
+			Some("m3".into()),
+		)
+	);
+}
+
+#[test]
+fn a_refused_change_undoes_only_what_the_user_still_shows() {
+	// Undoing a change the user replaced meanwhile would throw away the newer
+	// change.
+	let mut edited = taken("m1");
+	edited.edit(text("first"), 10);
+	let first = edited.next_action().expect("the edit goes");
+	let undo_first = answer(&mut edited, &first, rejected("no"));
+	edited.edit(text("second"), 20);
+	let second = edited.next_action().expect("the edit goes");
+	edited.edit(text("third"), 30);
+	let undo_second = answer(&mut edited, &second, rejected("no"));
+
+	let mut reacted = taken("m2");
+	reacted.place_reaction("👍");
+	let placed = reacted.next_action().expect("the reaction goes");
+	let undo_placed = answer(&mut reacted, &placed, rejected("no"));
+	reacted.place_reaction("🔥");
+	let placed = reacted.next_action().expect("the reaction goes");
+	answer(&mut reacted, &placed, acknowledged());
+	reacted.remove_reaction("🔥");
+	let removed = reacted.next_action().expect("the removal goes");
+	let undo_removed = answer(&mut reacted, &removed, rejected("no"));
+
+	assert_eq!(
+		(
+			undo_first,
+			undo_second,
+			edited.next_action(),
+			undo_placed,
+			undo_removed,
+			reacted.reactions.clone(),
+			reacted.is_done(),
+		),
+		(
+			Some(ChatOutboxUndo::Edit { body: text("text of m1") }),
+			None,
+			Some(ChatUserAction::EditMessage { message_id: "m1".into(), body: text("third") }),
+			Some(ChatOutboxUndo::RemoveReaction { emoji: "👍".into() }),
+			Some(ChatOutboxUndo::RestoreReaction { emoji: "🔥".into() }),
+			vec!["🔥".to_owned()],
+			true,
+		)
+	);
+}
+
+#[test]
+fn a_room_waits_longer_after_each_send_that_does_not_settle() {
+	let delays: Vec<u64> =
+		(0..=8).map(|retries| chat_outbox_retry_delay(retries).as_secs()).collect();
+
+	assert_eq!(
+		(delays, chat_outbox_retry_delay(u32::MAX)),
+		(vec![2, 2, 4, 8, 16, 32, 60, 60, 60], Duration::from_secs(60))
+	);
+}
+
+#[test]
+fn the_view_shows_each_waiting_message_once_at_its_time() {
+	// A waiting message shows where the user sent it, and the product's copy
+	// replaces it as soon as the window holds it, with the changes that still
+	// wait shown on that copy.
+	let mut early = entry("early", 100);
+	early.edit(text("early, edited"), 150);
+	let mut reacted = taken("reacted");
+	reacted.sent_at = 300;
+	reacted.place_reaction("👍");
+	let mut late = entry("late", 400);
+	let new_message = late.next_action().expect("a new entry sends its message");
+	answer(&mut late, &new_message, rejected("no"));
+	let window = vec![message("contact", "contact", 200), message("reacted", "user", 300)];
+
+	let view = chat_outbox_view(window, &[early, reacted, late]);
+
+	let shown: Vec<(String, ChatMessageStatus, ChatMessageBody, Vec<(String, bool)>)> = view
+		.into_iter()
+		.map(|message| {
+			let reactions = message
+				.reactions
+				.into_iter()
+				.map(|summary| (summary.emoji, summary.reacted_by_user))
+				.collect();
+			(message.message_id, message.status, message.body, reactions)
+		})
+		.collect();
+	assert_eq!(
+		shown,
+		[
+			("early".into(), ChatMessageStatus::Preparing, text("early, edited"), vec![]),
+			("contact".into(), ChatMessageStatus::Read, text("contact"), vec![]),
+			("reacted".into(), ChatMessageStatus::Read, text("reacted"), vec![("👍".into(), true)]),
+			("late".into(), ChatMessageStatus::Failed, text("text of late"), vec![]),
+		]
+	);
+}
+
+#[test]
+fn the_view_counts_the_users_reaction_once_beside_the_others() {
+	let mut reacted = taken("m1");
+	reacted.place_reaction("👍");
+	let placed = reacted.next_action().expect("the reaction goes");
+	answer(&mut reacted, &placed, acknowledged());
+	reacted.remove_reaction("👍");
+	reacted.place_reaction("🔥");
+	let mut copy = message("m1", "user", 1);
+	copy.reactions = vec![summary("👍", 2, true, false), summary("🔥", 1, false, true)];
+
+	reacted.show_changes(&mut copy);
+
+	assert_eq!(copy.reactions, [summary("👍", 1, false, false), summary("🔥", 2, true, true)]);
+}
+
+#[test]
+fn the_route_follows_where_the_room_keeps_its_messages_now() {
+	// A message never takes the legacy route from the outbox: a host-stored
+	// room waits for a registration rather than fall back to `MessagePosted`.
+	let sending = entry("m1", 1);
+	let delivered = taken("m2");
+	let facts = |storage, registered, stored| ChatOutboxFacts { storage, registered, stored };
+	let routes = [
+		chat_outbox_route(&sending, facts(ChatRoomStorage::Product, false, false)),
+		chat_outbox_route(&sending, facts(ChatRoomStorage::Host, true, true)),
+		chat_outbox_route(&sending, facts(ChatRoomStorage::Host, false, true)),
+		chat_outbox_route(&sending, facts(ChatRoomStorage::Host, true, false)),
+		chat_outbox_route(&delivered, facts(ChatRoomStorage::Host, true, false)),
+	];
+
+	assert_eq!(
+		routes,
+		[
+			ChatOutboxRoute::Send,
+			ChatOutboxRoute::Send,
+			ChatOutboxRoute::AwaitRegistration,
+			ChatOutboxRoute::StoreFirst,
+			ChatOutboxRoute::Drop,
+		]
+	);
+}

@@ -1,0 +1,641 @@
+//! The outbox: the messages the user sent that the product does not have yet,
+//! in a room whoever stores its messages.
+//!
+//! The host keeps each such message under the id it chose until the product
+//! answers that it has it, and sends it again under that id until then. A
+//! product answers a message whose id it already holds as it did the first
+//! time, so the message is kept once however often it arrives. The messages
+//! of a room go in the order the user sent them: one that has to go again
+//! holds back the ones after it, and one that cannot go does not. An edit or a
+//! reaction the user makes while the entry is in the outbox waits on the entry
+//! and goes after the message and the changes before it.
+//!
+//! The answer of the product says only that it has the message, not that
+//! another participant has it: delivery and reading arrive later as status
+//! changes of the message.
+//!
+//! The outbox keeps only what has not reached the product. Once the product
+//! has a message and every change of the user on it, the entry goes. In a room
+//! the product keeps, the product's pages show the message from then on, so
+//! the host never keeps a second history of that room.
+//!
+//! These functions decide what one answer means, which action of a room goes
+//! next, how it reaches the product, how long a room waits before it sends
+//! again, and what the user sees while a message waits. They keep no state.
+
+use core::time::Duration;
+
+use super::ProductReason;
+use crate::{
+	CallError,
+	latest::{
+		ChatMessage, ChatMessageBody, ChatMessageOrigin, ChatMessageStatus, ChatReactionSummary,
+		ChatReply, ChatRoomConfig, ChatUserAction, ProductChatUserActionError,
+		ProductChatUserActionResponse,
+	},
+};
+
+/// Sends of one action in a row that the product does not settle before the
+/// outbox stops sending it.
+pub const CHAT_OUTBOX_REFUSAL_LIMIT: u32 = 5;
+
+/// The wait before a room sends again after one send that did not settle.
+/// Each further send that does not settle doubles it.
+const FIRST_RETRY_DELAY: Duration = Duration::from_secs(2);
+
+/// The longest wait before a room sends again.
+const LONGEST_RETRY_DELAY: Duration = Duration::from_secs(60);
+
+/// The participant id of the user of the host.
+const USER_PARTICIPANT_ID: &str = "user";
+
+/// Who stores the messages of a room.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatRoomStorage {
+	/// The host stores them: `productSource` is off.
+	Host,
+	/// The product keeps them, and the host asks it for pages:
+	/// `productSource` is on.
+	Product,
+}
+
+impl From<&ChatRoomConfig> for ChatRoomStorage {
+	fn from(config: &ChatRoomConfig) -> Self {
+		if config.product_source { Self::Product } else { Self::Host }
+	}
+}
+
+/// A message the user sent that the product does not have yet, or whose
+/// later changes it does not have yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatOutboxEntry {
+	/// The id the host chose. The product keeps the message under it.
+	pub message_id: String,
+	/// Milliseconds since the Unix epoch when the user sent the message: the
+	/// time `NewMessage` carries.
+	pub sent_at: u64,
+	/// The body the product has, or takes with `NewMessage`: what the user
+	/// wrote, then each edit the product took.
+	pub body: ChatMessageBody,
+	/// The product's id of the message the user replied to.
+	pub reply_to: Option<String>,
+	/// The newest edit of the user that the product does not have yet.
+	pub edit: Option<ChatOutboxEdit>,
+	/// The reactions the user has on the message, in the order placed.
+	pub reactions: Vec<String>,
+	/// The reactions of the user that the product has.
+	pub taken_reactions: Vec<String>,
+	/// Where the message is.
+	pub state: ChatOutboxState,
+	/// Sends in a row of the action on its way that the product did not
+	/// settle, up to [`CHAT_OUTBOX_REFUSAL_LIMIT`].
+	pub refusals: u32,
+}
+
+/// The newest edit of a message of the outbox.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatOutboxEdit {
+	/// The new body.
+	pub body: ChatMessageBody,
+	/// Milliseconds since the Unix epoch.
+	pub edited_at: u64,
+}
+
+/// Where a message of the outbox is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChatOutboxState {
+	/// The product does not have the message. The host sends it, or waits to
+	/// send it again.
+	Sending,
+	/// The product has the message. The changes of the user that wait for it
+	/// go next.
+	Taken,
+	/// The message cannot go. It stays until the user sends it again or drops
+	/// it, and it holds back no other message.
+	Failed(ChatOutboxFailure),
+}
+
+/// Why a message of the outbox cannot go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChatOutboxFailure {
+	/// The product refused the message. Sending it again gets the same answer.
+	Refused {
+		/// The reason the product gave, for the user to read.
+		product_reason: Option<ProductReason>,
+	},
+	/// The host stopped after [`CHAT_OUTBOX_REFUSAL_LIMIT`] sends the product
+	/// did not settle. Sending it again can succeed.
+	GaveUp,
+}
+
+impl ChatOutboxFailure {
+	/// Whether the user can send the message again with a chance of success.
+	pub fn is_retryable(&self) -> bool {
+		matches!(self, Self::GaveUp)
+	}
+}
+
+/// What came of one send of an action of the outbox.
+#[derive(Debug)]
+pub enum ChatOutboxAttempt {
+	/// The product answered.
+	Answered(Result<ProductChatUserActionResponse, CallError<ProductChatUserActionError>>),
+	/// No Worker of the product took the room in time. The action did not
+	/// leave the host.
+	NoWorker,
+	/// The product did not answer in time. It may have the action.
+	NoAnswer,
+}
+
+/// What one attempt means for the action it sent.
+#[must_use]
+#[derive(Debug, PartialEq)]
+pub enum ChatOutboxStep {
+	/// The product took the action. For `NewMessage` in a room the product
+	/// keeps, `created` is the message as the product stored it.
+	Taken {
+		/// The message the product stored.
+		created: Option<ChatMessage>,
+	},
+	/// The product refused the action. Sending it again gets the same answer.
+	Refused {
+		/// Why, for the log. It never holds text the product or the user
+		/// wrote.
+		reason: &'static str,
+		/// The reason the product gave, for the user to read.
+		product_reason: Option<ProductReason>,
+	},
+	/// Send the action again later, under the same id, before the actions
+	/// after it.
+	Retry {
+		/// Why, for the log.
+		reason: &'static str,
+		/// The new count of sends in a row the product did not settle.
+		refusals: u32,
+		/// What the room waits for before it sends again.
+		after: ChatOutboxWait,
+	},
+	/// Stop sending the action: the product did not settle it
+	/// [`CHAT_OUTBOX_REFUSAL_LIMIT`] times in a row. Whether the product has
+	/// it is unknown.
+	GaveUp {
+		/// Why the last send did not settle, for the log.
+		reason: &'static str,
+	},
+	/// Drop the entry: the product has no such room, in a room it keeps.
+	Dropped,
+}
+
+/// What a room waits for before it sends again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatOutboxWait {
+	/// The delay [`chat_outbox_retry_delay`] gives.
+	Delay,
+	/// A Worker of the product that takes the room.
+	Worker,
+}
+
+/// How the next action of an entry reaches the product.
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatOutboxRoute {
+	/// Send it to the product as a user action.
+	Send,
+	/// Store the message as the user's in the host store first, then route
+	/// it again: the room moved to the host store while the message waited.
+	StoreFirst,
+	/// Wait until a Worker of the product registers the room for user
+	/// actions. The outbox never falls back to `MessagePosted`, so each
+	/// message takes one route.
+	AwaitRegistration,
+	/// Drop the entry: the room moved to the host store after the product
+	/// took the message, and the host store holds no copy of it.
+	Drop,
+}
+
+/// What the host knows about a room and the message of an entry when the
+/// entry's next action goes.
+#[derive(Debug, Clone, Copy)]
+pub struct ChatOutboxFacts {
+	/// Who stores the messages of the room now.
+	pub storage: ChatRoomStorage,
+	/// The room is registered for user actions since its latest declaration.
+	pub registered: bool,
+	/// The host store holds the message of the entry as the user's.
+	pub stored: bool,
+}
+
+/// A change of the user the product refused, which the user's view undoes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChatOutboxUndo {
+	/// Show `body` again: the body the product has.
+	Edit {
+		/// The body the product has.
+		body: ChatMessageBody,
+	},
+	/// Remove the reaction `emoji` of the user: the product refused to place
+	/// it.
+	RemoveReaction {
+		/// The emoji.
+		emoji: String,
+	},
+	/// Place the reaction `emoji` of the user again: the product refused to
+	/// remove it.
+	RestoreReaction {
+		/// The emoji.
+		emoji: String,
+	},
+}
+
+/// How a step settled the action it answers.
+enum Settled<'step> {
+	Taken,
+	Refused(Option<&'step ProductReason>),
+	GaveUp,
+}
+
+impl ChatOutboxEntry {
+	/// A message the user just sent, waiting to go.
+	pub fn new(
+		message_id: String,
+		sent_at: u64,
+		body: ChatMessageBody,
+		reply_to: Option<String>,
+	) -> Self {
+		Self {
+			message_id,
+			sent_at,
+			body,
+			reply_to,
+			edit: None,
+			reactions: Vec::new(),
+			taken_reactions: Vec::new(),
+			state: ChatOutboxState::Sending,
+			refusals: 0,
+		}
+	}
+
+	/// The action that goes next for this entry, or `None` when nothing
+	/// waits: the message while the product does not have it, then the newest
+	/// edit, then each reaction the product does not have as the user has
+	/// it. A failed message sends nothing.
+	pub fn next_action(&self) -> Option<ChatUserAction> {
+		match &self.state {
+			ChatOutboxState::Sending => Some(ChatUserAction::NewMessage {
+				body: self.body.clone(),
+				reply_to: self.reply_to.clone(),
+				message_id: Some(self.message_id.clone()),
+				timestamp: Some(self.sent_at),
+			}),
+			ChatOutboxState::Taken => self.next_change(),
+			ChatOutboxState::Failed(_) => None,
+		}
+	}
+
+	/// Whether the product has the message and every change of the user on
+	/// it. The outbox then drops the entry.
+	pub fn is_done(&self) -> bool {
+		matches!(self.state, ChatOutboxState::Taken) && self.next_change().is_none()
+	}
+
+	/// Keep `body` as the newest edit of the user. It goes after the message
+	/// and after the edits before it.
+	pub fn edit(&mut self, body: ChatMessageBody, edited_at: u64) {
+		self.edit = Some(ChatOutboxEdit { body, edited_at });
+	}
+
+	/// Place the reaction `emoji` of the user. Answers whether the user did
+	/// not have it yet.
+	pub fn place_reaction(&mut self, emoji: &str) -> bool {
+		if self.reactions.iter().any(|placed| placed == emoji) {
+			return false;
+		}
+		self.reactions.push(emoji.to_owned());
+		true
+	}
+
+	/// Remove the reaction `emoji` of the user. Answers whether the user had
+	/// it.
+	pub fn remove_reaction(&mut self, emoji: &str) -> bool {
+		let placed = self.reactions.len();
+		self.reactions.retain(|reaction| reaction != emoji);
+		self.reactions.len() != placed
+	}
+
+	/// Send a failed message again. Answers whether its failure allows it.
+	pub fn retry(&mut self) -> bool {
+		match &self.state {
+			ChatOutboxState::Failed(failure) if failure.is_retryable() => {
+				self.state = ChatOutboxState::Sending;
+				self.refusals = 0;
+				true
+			},
+			ChatOutboxState::Sending | ChatOutboxState::Taken | ChatOutboxState::Failed(_) => false,
+		}
+	}
+
+	/// Write `step`, what came of sending `sent`. Answers what the user's
+	/// view undoes, if anything.
+	///
+	/// A change the user replaced while `sent` was on its way stays: the
+	/// step decides only what `sent` still stands for. A `Dropped` step
+	/// changes nothing; the caller drops the entry.
+	pub fn settle(
+		&mut self,
+		sent: &ChatUserAction,
+		step: &ChatOutboxStep,
+	) -> Option<ChatOutboxUndo> {
+		let settled = match step {
+			ChatOutboxStep::Retry { refusals, .. } => {
+				self.refusals = *refusals;
+				return None;
+			},
+			ChatOutboxStep::Dropped => return None,
+			ChatOutboxStep::Taken { .. } => Settled::Taken,
+			ChatOutboxStep::Refused { product_reason, .. } => {
+				Settled::Refused(product_reason.as_ref())
+			},
+			ChatOutboxStep::GaveUp { .. } => Settled::GaveUp,
+		};
+		self.refusals = 0;
+		match sent {
+			ChatUserAction::NewMessage { .. } => {
+				if matches!(self.state, ChatOutboxState::Sending) {
+					self.state = match settled {
+						Settled::Taken => ChatOutboxState::Taken,
+						Settled::Refused(product_reason) => {
+							ChatOutboxState::Failed(ChatOutboxFailure::Refused {
+								product_reason: product_reason.cloned(),
+							})
+						},
+						Settled::GaveUp => ChatOutboxState::Failed(ChatOutboxFailure::GaveUp),
+					};
+				}
+				None
+			},
+			ChatUserAction::EditMessage { body, .. } => {
+				let current = self.edit.as_ref().is_some_and(|edit| edit.body == *body);
+				if current {
+					self.edit = None;
+				}
+				match settled {
+					Settled::Taken | Settled::GaveUp => {
+						self.body = body.clone();
+						None
+					},
+					Settled::Refused(_) => {
+						current.then(|| ChatOutboxUndo::Edit { body: self.body.clone() })
+					},
+				}
+			},
+			ChatUserAction::ReactionPlaced { emoji, .. } => match settled {
+				Settled::Taken | Settled::GaveUp => {
+					if !self.taken_reactions.contains(emoji) {
+						self.taken_reactions.push(emoji.clone());
+					}
+					None
+				},
+				Settled::Refused(_) => self
+					.remove_reaction(emoji)
+					.then(|| ChatOutboxUndo::RemoveReaction { emoji: emoji.clone() }),
+			},
+			ChatUserAction::ReactionRemoved { emoji, .. } => match settled {
+				Settled::Taken | Settled::GaveUp => {
+					self.taken_reactions.retain(|taken| taken != emoji);
+					None
+				},
+				Settled::Refused(_) => self
+					.place_reaction(emoji)
+					.then(|| ChatOutboxUndo::RestoreReaction { emoji: emoji.clone() }),
+			},
+			_ => None,
+		}
+	}
+
+	/// The message as the user sees it while the product's copy is not in
+	/// view: the user's, at the time the user sent it, with the changes that
+	/// wait for it.
+	pub fn pending_message(&self) -> ChatMessage {
+		let status = match &self.state {
+			ChatOutboxState::Sending => ChatMessageStatus::Preparing,
+			ChatOutboxState::Taken => ChatMessageStatus::Sent,
+			ChatOutboxState::Failed(_) => ChatMessageStatus::Failed,
+		};
+		let mut message = ChatMessage {
+			message_id: self.message_id.clone(),
+			origin: ChatMessageOrigin { participant_id: USER_PARTICIPANT_ID.to_owned() },
+			timestamp: self.sent_at,
+			body: self.body.clone(),
+			status,
+			reply: self.reply_to.clone().map(|message_id| ChatReply { message_id, preview: None }),
+			edited_at: None,
+			reactions: Vec::new(),
+			request: false,
+		};
+		self.show_changes(&mut message);
+		message
+	}
+
+	/// Show on `message`, the copy of this message in view, the changes of
+	/// the user that the product does not have yet: the newest edit, and the
+	/// reactions as the user has them.
+	pub fn show_changes(&self, message: &mut ChatMessage) {
+		if let Some(edit) = &self.edit {
+			message.body = edit.body.clone();
+			message.edited_at = Some(edit.edited_at);
+		}
+		for emoji in self.reactions.iter().chain(&self.taken_reactions) {
+			set_user_reaction(&mut message.reactions, emoji, self.reactions.contains(emoji));
+		}
+	}
+
+	/// The change that goes next once the product has the message.
+	fn next_change(&self) -> Option<ChatUserAction> {
+		let message_id = self.message_id.clone();
+		if let Some(edit) = &self.edit {
+			return Some(ChatUserAction::EditMessage { message_id, body: edit.body.clone() });
+		}
+		let placed = self.reactions.iter().find(|emoji| !self.taken_reactions.contains(emoji));
+		if let Some(emoji) = placed {
+			return Some(ChatUserAction::ReactionPlaced { message_id, emoji: emoji.clone() });
+		}
+		let removed = self.taken_reactions.iter().find(|emoji| !self.reactions.contains(emoji));
+		removed.map(|emoji| ChatUserAction::ReactionRemoved { message_id, emoji: emoji.clone() })
+	}
+}
+
+/// What `attempt`, one send of `action` from the outbox of a room `storage`
+/// stores, means. `refusals` counts the sends of the action before it that
+/// the product did not settle.
+///
+/// A product that takes the action settles it. A definite refusal, such as a
+/// `Rejected` answer or a message created in a room the host stores, settles
+/// it for good. A product that has no such room, in a room it keeps, drops
+/// the entry. Every other answer, and no answer in time,
+/// leaves the outcome open: the action goes again under the same id until
+/// [`CHAT_OUTBOX_REFUSAL_LIMIT`] such sends in a row. An edit or a reaction on
+/// a message the product does not know, or in a room that takes no such
+/// action, is refused at once. No Worker in time sends nothing, so it counts
+/// nothing and waits for a Worker.
+pub fn chat_outbox_step(
+	action: &ChatUserAction,
+	storage: ChatRoomStorage,
+	refusals: u32,
+	attempt: ChatOutboxAttempt,
+) -> ChatOutboxStep {
+	let new_message = matches!(action, ChatUserAction::NewMessage { .. });
+	let open = |reason| {
+		let refusals = refusals.saturating_add(1);
+		if refusals < CHAT_OUTBOX_REFUSAL_LIMIT {
+			ChatOutboxStep::Retry { reason, refusals, after: ChatOutboxWait::Delay }
+		} else {
+			ChatOutboxStep::GaveUp { reason }
+		}
+	};
+	let refused = |reason| ChatOutboxStep::Refused { reason, product_reason: None };
+	let answer = match attempt {
+		ChatOutboxAttempt::Answered(answer) => answer,
+		ChatOutboxAttempt::NoWorker => {
+			return ChatOutboxStep::Retry {
+				reason: "no Worker of the product took the room in time",
+				refusals,
+				after: ChatOutboxWait::Worker,
+			};
+		},
+		ChatOutboxAttempt::NoAnswer => return open("the product did not answer in time"),
+	};
+	match answer {
+		Ok(ProductChatUserActionResponse::Acknowledged) => ChatOutboxStep::Taken { created: None },
+		Ok(ProductChatUserActionResponse::MessageCreated(message)) => match storage {
+			ChatRoomStorage::Product if new_message => {
+				ChatOutboxStep::Taken { created: Some(message) }
+			},
+			ChatRoomStorage::Host if new_message => {
+				refused("the product created a message in a room the host stores")
+			},
+			ChatRoomStorage::Host | ChatRoomStorage::Product => {
+				ChatOutboxStep::Taken { created: None }
+			},
+		},
+		Err(CallError::Domain(ProductChatUserActionError::Rejected { reason })) => {
+			ChatOutboxStep::Refused {
+				reason: "the product rejected the action",
+				product_reason: ProductReason::new(&reason),
+			}
+		},
+		Err(CallError::Domain(ProductChatUserActionError::UnknownRoom)) => match storage {
+			ChatRoomStorage::Product => ChatOutboxStep::Dropped,
+			ChatRoomStorage::Host => open("the product knows no such room"),
+		},
+		Err(CallError::Domain(ProductChatUserActionError::UnknownMessage)) if new_message => {
+			open("the product knows no such message")
+		},
+		Err(CallError::Domain(ProductChatUserActionError::UnknownMessage)) => {
+			refused("the product knows no such message")
+		},
+		Err(CallError::Domain(ProductChatUserActionError::NotAvailable)) if new_message => {
+			open("the product takes no such action here")
+		},
+		Err(CallError::Domain(ProductChatUserActionError::NotAvailable)) => {
+			refused("the product takes no such action here")
+		},
+		Err(CallError::Denied) => open("the product denied the action"),
+		Err(CallError::Unsupported) => open("the product takes no user action"),
+		Err(CallError::MalformedFrame { .. }) => open("the answer did not decode"),
+		Err(CallError::HostFailure { .. }) => open("the call failed before an answer"),
+		Err(CallError::Cancelled) => open("the request was cancelled"),
+	}
+}
+
+/// The entry of a room whose action goes next: the oldest one that has an
+/// action. `entries` are oldest first. A failed entry does not hold back the
+/// ones after it.
+pub fn chat_outbox_next(entries: &[ChatOutboxEntry]) -> Option<&ChatOutboxEntry> {
+	entries.iter().find(|entry| entry.next_action().is_some())
+}
+
+/// How the next action of `entry` reaches the product, given `facts`.
+///
+/// A room the product keeps takes every action. A room the host stores takes
+/// them once it is registered for user actions, and only for a message the
+/// host store holds: a message that has not reached the product yet is
+/// stored first, and the entry of one that has is dropped.
+pub fn chat_outbox_route(entry: &ChatOutboxEntry, facts: ChatOutboxFacts) -> ChatOutboxRoute {
+	match facts.storage {
+		ChatRoomStorage::Product => ChatOutboxRoute::Send,
+		ChatRoomStorage::Host if !facts.stored => match entry.state {
+			ChatOutboxState::Taken => ChatOutboxRoute::Drop,
+			ChatOutboxState::Sending | ChatOutboxState::Failed(_) => ChatOutboxRoute::StoreFirst,
+		},
+		ChatRoomStorage::Host if facts.registered => ChatOutboxRoute::Send,
+		ChatRoomStorage::Host => ChatOutboxRoute::AwaitRegistration,
+	}
+}
+
+/// How long a room waits before it sends again after `retries` sends in a row
+/// that did not settle: two seconds after the first, doubling, at most a
+/// minute.
+pub fn chat_outbox_retry_delay(retries: u32) -> Duration {
+	let doublings = retries.saturating_sub(1);
+	let factor = 1_u32.checked_shl(doublings).unwrap_or(u32::MAX);
+	FIRST_RETRY_DELAY.saturating_mul(factor).min(LONGEST_RETRY_DELAY)
+}
+
+/// The messages a view of a room the product keeps shows: `window`, oldest
+/// first as the product gave it, with the outbox of the room.
+///
+/// A message the window holds shows the changes of the user that wait for it.
+/// An entry whose message the window does not hold yet shows as the user's
+/// message at the time the user sent it, after the window's messages of that
+/// time or earlier. An entry never shows twice: once the window holds its id,
+/// the product's copy takes its place. Pass the entries only to a window that
+/// reaches the newest message of the room, so a waiting message never shows
+/// among older pages.
+pub fn chat_outbox_view(
+	mut window: Vec<ChatMessage>,
+	entries: &[ChatOutboxEntry],
+) -> Vec<ChatMessage> {
+	for entry in entries {
+		match window.iter_mut().find(|message| message.message_id == entry.message_id) {
+			Some(message) => entry.show_changes(message),
+			None => {
+				let message = entry.pending_message();
+				let at = window
+					.iter()
+					.rposition(|shown| shown.timestamp <= message.timestamp)
+					.map_or(0, |index| index + 1);
+				window.insert(at, message);
+			},
+		}
+	}
+	window
+}
+
+/// Set whether the user reacted with `emoji` among `reactions`, keeping the
+/// reactions of the others.
+fn set_user_reaction(reactions: &mut Vec<ChatReactionSummary>, emoji: &str, reacted: bool) {
+	let Some(index) = reactions.iter().position(|summary| summary.emoji == emoji) else {
+		if reacted {
+			reactions.push(ChatReactionSummary {
+				emoji: emoji.to_owned(),
+				count: 1,
+				reacted_by_user: true,
+				unseen: false,
+			});
+		}
+		return;
+	};
+	let summary = &mut reactions[index];
+	if summary.reacted_by_user == reacted {
+		return;
+	}
+	summary.reacted_by_user = reacted;
+	summary.count =
+		if reacted { summary.count.saturating_add(1) } else { summary.count.saturating_sub(1) };
+	if summary.count == 0 {
+		reactions.remove(index);
+	}
+}
+
+#[cfg(test)]
+mod tests;
