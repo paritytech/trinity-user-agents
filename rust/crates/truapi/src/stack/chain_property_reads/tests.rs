@@ -34,18 +34,14 @@ fn chains() -> Vec<HostChain> {
 	]
 }
 
-/// What a chain's node answers to `chainSpec_v1_properties`: the spec's
-/// properties, or an error.
-type Answer = Result<Value, &'static str>;
-
-fn dot() -> Answer {
+fn dot() -> Result<Value, &'static str> {
 	Ok(json!({ "tokenSymbol": "DOT", "tokenDecimals": 10 }))
 }
 
 /// An error, as a node that cannot serve the request answers, and as a
 /// native host answers for a chain its own chain list does not have yet. The
 /// core cannot tell the two apart.
-fn failed() -> Answer {
+fn failed() -> Result<Value, &'static str> {
 	Err("the chain cannot be read")
 }
 
@@ -54,11 +50,11 @@ const RELAY_PREFIX: u16 = 42;
 const BULLETIN_PREFIX: u16 = 0;
 
 fn kept(chain_ids: &[&str]) -> BTreeMap<String, NativeToken> {
-	let dot = || {
+	let token = || {
 		let properties = dot().expect("the properties of a chain that answers");
 		NativeToken::from_properties(&properties).expect("a token")
 	};
-	chain_ids.iter().map(|chain_id| ((*chain_id).to_owned(), dot())).collect()
+	chain_ids.iter().map(|chain_id| ((*chain_id).to_owned(), token())).collect()
 }
 
 fn prefixes(chain_ids: &[&str]) -> BTreeMap<String, AddressPrefix> {
@@ -96,12 +92,13 @@ fn node_declaring(prefix: Option<u16>) -> Node {
 }
 
 /// The nodes of the stack's chains, by genesis hash. Each answers
-/// `chainSpec_v1_properties` with its chain's answers in order, repeating
-/// its last once it has given the others, and serves its chain's runtime.
+/// `chainSpec_v1_properties` with its chain's answers in order, the spec's
+/// properties or an error, repeating its last once it has given the others,
+/// and serves its chain's runtime.
 /// A chain's runtime fails its first reads, as many as
 /// `unreachable_runtimes` gives it.
 struct Nodes {
-	answers: HashMap<Vec<u8>, VecDeque<Answer>>,
+	answers: HashMap<Vec<u8>, VecDeque<Result<Value, &'static str>>>,
 	runtimes: HashMap<Vec<u8>, Node>,
 	unreachable_runtimes: HashMap<Vec<u8>, usize>,
 	/// How often the core read a chain's runtime, counted by the finalized
@@ -110,12 +107,19 @@ struct Nodes {
 }
 
 impl Nodes {
-	fn new(relay: Vec<Answer>, bulletin: Vec<Answer>) -> Self {
+	fn new(
+		relay: Vec<Result<Value, &'static str>>,
+		bulletin: Vec<Result<Value, &'static str>>,
+	) -> Self {
 		Self::serving([node_declaring(Some(RELAY_PREFIX)), Node::new(3, 5)], relay, bulletin)
 	}
 
 	/// `runtimes` serve the relay's runtime and the Bulletin's.
-	fn serving(runtimes: [Node; 2], relay: Vec<Answer>, bulletin: Vec<Answer>) -> Self {
+	fn serving(
+		runtimes: [Node; 2],
+		relay: Vec<Result<Value, &'static str>>,
+		bulletin: Vec<Result<Value, &'static str>>,
+	) -> Self {
 		let [relay_runtime, bulletin_runtime] = runtimes;
 		Self {
 			answers: HashMap::from([

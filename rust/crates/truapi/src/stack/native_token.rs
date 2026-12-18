@@ -49,7 +49,9 @@ impl NativeToken {
 	/// icon and price id, stays. An entry without that asset is left as it
 	/// is, so the app still shows no native token for that chain.
 	pub fn write_into(&self, entry: &mut Map<String, Value>) {
-		chain_config::write_token(entry, AppIds::NATIVE_ASSET_ID, &self.symbol, self.decimals);
+		if let Some(asset) = chain_config::asset_mut(entry, AppIds::NATIVE_ASSET_ID) {
+			chain_config::write_token(asset, &self.symbol, self.decimals);
+		}
 	}
 
 	/// `symbol` with `decimals`, `None` outside the limits [`NativeToken`]
