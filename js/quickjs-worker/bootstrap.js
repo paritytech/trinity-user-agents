@@ -1,9 +1,18 @@
 import { createClient, createTransport } from "@parity/truapi";
-import { provider } from "./connection.js";
+import { productTransport, provider } from "./connection.js";
+import * as globals from "./sdk-globals.js";
 
-const client = createClient(createTransport(provider));
+const transport = createTransport(provider, { requestIdPrefix: "host:" });
+const client = createClient(transport);
 const handshake = await client.system.handshake();
 if (handshake.isErr()) {
   throw new Error(`TrUAPI handshake failed: ${handshake.error.tag}`);
 }
-Object.defineProperty(globalThis, "truapi", { value: client });
+Object.assign(globalThis, globals, {
+  console: { debug() {}, log() {}, info() {}, warn() {}, error() {} },
+});
+Object.defineProperties(globalThis, {
+  window: { value: globalThis },
+  __HOST_API_TRANSPORT__: { value: productTransport(transport) },
+  truapi: { value: client },
+});
