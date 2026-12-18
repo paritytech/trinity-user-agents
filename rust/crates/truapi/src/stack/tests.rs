@@ -586,6 +586,20 @@ fn a_bundled_stack_is_identified_by_its_key_and_its_descriptors_generation() {
 	);
 }
 
+/// Hosts share links on the gateway of the copy their build bundles, so a
+/// newer copy that only moves the gateway is the same stack and needs no
+/// restart.
+#[test]
+fn a_copy_that_only_moves_its_gateway_is_the_same_stack() {
+	let with_gateway = |gateway: &str| {
+		let mut descriptor = test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
+		descriptor["services"] = serde_json::json!([{ "kind": "web-gateway", "urls": [gateway] }]);
+		bundled(&descriptor, &ReservedValuesPolicy::default()).expect("stack is valid")
+	};
+
+	assert_eq!(with_gateway("https://paseo.li/"), with_gateway("https://paseo.example/"));
+}
+
 /// An empty id or generation names no stack and no run of its chains, so
 /// either is refused.
 #[test]

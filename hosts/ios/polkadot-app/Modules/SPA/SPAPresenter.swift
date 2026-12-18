@@ -94,7 +94,7 @@ extension SPAPresenter: SPAPresenterProtocol {
     }
 
     func didTapShare() {
-        guard let url = AppConfig.ProductUniversalLink.url(for: configuration.page.host) else {
+        guard let url = hostProvider.shareURL(for: configuration.page.host) else {
             return
         }
         wireframe.shareURL(url, from: view)

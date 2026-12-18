@@ -255,47 +255,13 @@ impl Descriptor {
 		)
 	}
 
-	/// The URL a dotNS name opens at on the stack's most preferred `web-gateway`, or `None` when
-	/// the stack names none. The name is one label, or several ending in the stack's `tld`; fails
-	/// with [`Error::InvalidName`] otherwise, so `my-app.dot` on a `testnet` stack is refused
-	/// rather than opened as a subname under `dot`. A one-label name goes in front of the
-	/// gateway's host, the only level its wildcard certificate covers, and a longer one after its
-	/// path.
-	pub fn web_url(&self, name: &str) -> Result<Option<String>, Error> {
-		let invalid = || Error::InvalidName(name.to_owned());
-		let bare =
-			match name.strip_suffix(self.tld.as_str()).and_then(|rest| rest.strip_suffix('.')) {
-				Some(rest) => rest,
-				None if !name.contains('.') => name,
-				None => return Err(invalid()),
-			};
-		if !bare.split('.').all(is_label) {
-			return Err(invalid());
-		}
-		let Some(gateway) = self.service("web-gateway").and_then(|service| service.urls.first())
-		else {
-			return Ok(None);
-		};
-		let mut url = format::url(gateway, Schemes::Gateway)?;
-		if bare.contains('.') {
-			url.path_segments_mut()
-				.map_err(|()| Error::InvalidUrl(gateway.clone()))?
-				.pop_if_empty()
-				.push(bare);
-		} else {
-			let host = format!("{bare}.{}", url.host_str().unwrap_or_default());
-			url.set_host(Some(&host)).map_err(|_| invalid())?;
-		}
-		Ok(Some(url.into()))
-	}
-
 	/// Checks the RFC's format rules on known fields, as [`Descriptor::from_json`] does. A
 	/// descriptor built in code has not passed them, so a reader that takes one checks it here.
 	pub fn validate(&self) -> Result<(), Error> {
 		if self.generation.is_empty() {
 			return Err(Error::Empty("generation"));
 		}
-		if !is_label(&self.tld) {
+		if !format::is_label(&self.tld) {
 			return Err(Error::InvalidTld(self.tld.clone()));
 		}
 		self.validate_chains()?;
@@ -461,16 +427,6 @@ pub fn version_of(document: &serde_json::Value) -> Result<u64, Error> {
 		.get("$v")
 		.and_then(|version| version.as_u64())
 		.ok_or_else(|| Error::Malformed("$v must be a non-negative integer".into()))
-}
-
-/// One lowercase DNS label, so a TLD compares by its bytes and cannot pass as another (`.dot`,
-/// `DOT`).
-fn is_label(name: &str) -> bool {
-	let allowed = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';
-	(1..=63).contains(&name.len()) &&
-		name.bytes().all(allowed) &&
-		!name.starts_with('-') &&
-		!name.ends_with('-')
 }
 
 fn is_known_kind(kind: &str) -> bool {

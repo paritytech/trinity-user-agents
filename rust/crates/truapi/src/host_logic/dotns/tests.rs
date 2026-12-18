@@ -9,6 +9,18 @@ fn stack(tld: &str) -> crate::stack::Stack {
 	crate::test_support::test_stack(tld, [0xa1; 32], [0xb2; 32], [0xc3; 32])
 }
 
+/// A stack on `tld` whose products are shared on `gateway`, as a bundled
+/// descriptor names it.
+fn gateway_stack(tld: &str, gateway: &str) -> Stack {
+	let mut descriptor =
+		crate::test_support::test_descriptor(tld, [0xa1; 32], [0xb2; 32], [0xc3; 32]);
+	descriptor["services"] = serde_json::json!([{ "kind": "web-gateway", "urls": [gateway] }]);
+	let descriptor: trinity_stack::Descriptor =
+		serde_json::from_value(descriptor).expect("the test descriptor is valid");
+	let allowed = crate::platform::ReservedValuesPolicy::ALLOWED;
+	Stack::local("test".to_owned(), &descriptor, &allowed).expect("the test stack is valid")
+}
+
 fn navigate(input: &str) -> NavigateDecision {
 	parse_navigate(input, &stack(STACK_TLD))
 }
@@ -81,11 +93,45 @@ fn product_links_reject_non_product_authorities() {
 	}
 }
 
+/// Hosts claim the share host, so it is the gateway's own host, whatever the
+/// stack's TLD, and a stack with no gateway has none.
 #[test]
-fn share_hosts_are_the_reserved_tld_and_the_stacks_own() {
-	assert_eq!(product_share_hosts(&stack("paseo")), ["dot.li", "paseo.li"]);
-	assert_eq!(product_share_hosts(&stack("fork")), ["dot.li", "fork.li"]);
-	assert_eq!(product_share_hosts(&stack("dot")), ["dot.li"]);
+fn the_share_host_is_the_gateway_host() {
+	for (stack, expected) in [
+		(gateway_stack("paseo", "https://paseo.li/"), Some("paseo.li")),
+		(gateway_stack("testnet", "https://testnet.li/?network=previewnet"), Some("testnet.li")),
+		(gateway_stack("dot", "https://dev-dot.li/"), Some("dev-dot.li")),
+		(stack("paseo"), None),
+	] {
+		assert_eq!(product_share_host(&stack).as_deref(), expected, "{:?}", stack.web_gateway());
+	}
+}
+
+/// A shared link opens on the gateway of the network it was shared on, so a
+/// name of several labels goes in the path, which the gateway's certificate
+/// covers, and the product is named by the id the stack serves it under.
+#[test]
+fn a_share_url_is_on_the_stack_gateway() {
+	let dot = gateway_stack("dot", "https://dot.li/");
+	let paseo = gateway_stack("paseo", "https://paseo.li/");
+	let previewnet = gateway_stack("testnet", "https://testnet.li/?network=previewnet");
+	for (stack, product, expected) in [
+		(&dot, "browse.dot", Some("https://browse.dot.li/")),
+		(&dot, "app.dim2.dot", Some("https://dot.li/app.dim2")),
+		(&dot, "browse.paseo", None),
+		(&dot, "localhost:3000", None),
+		(&paseo, "browse.dot", Some("https://browse.paseo.li/")),
+		(&previewnet, "browse.testnet", Some("https://browse.testnet.li/?network=previewnet")),
+		(&stack("dot"), "browse.dot", None),
+	] {
+		let product = ProductId::for_test(product);
+		let url = product_share_url(stack, &product);
+		assert_eq!(url.as_deref(), expected, "{product}");
+		if let Some(url) = url {
+			let opened = ProductLink::parse_served(&url, stack).map(|link| link.identifier);
+			assert_eq!(opened, stack.served_id(&product).ok(), "{url} opens what was shared");
+		}
+	}
 }
 
 /// A name on a network whose TLD is the share suffix is that network's
@@ -129,17 +175,31 @@ fn a_host_reads_only_its_own_and_the_reserved_tld_as_dotns() {
 }
 
 /// A link names the product a host opens by the id its stack serves it under,
-/// as navigation does, so a `dot` share link on a fork opens the fork's
-/// product and a name under another network's TLD is no product link.
+/// as navigation does. A share link is read only on the stack's own gateway:
+/// one shared on another network names a product of that network, which may
+/// not be the one this stack serves under the same name.
 #[test]
 fn a_product_link_names_the_product_the_stack_serves() {
-	for (input, stack_tld, served_as) in [
-		("https://game.fork.li/play?x=1", "fork", Some("game.fork")),
-		("https://game.dot.li/play?x=1", "fork", Some("game.fork")),
-		("game.dot/play?x=1", "paseo", Some("game.paseo")),
-		("https://game.dot.li/play?x=1", "dot", Some("game.dot")),
-		("https://game.paseo.li/play?x=1", "fork", None),
-		("https://game.paseo.li/play?x=1", "dot", None),
+	let dot = gateway_stack("dot", "https://dot.li/");
+	let fork = gateway_stack("fork", "https://fork.li/");
+	let devnet = gateway_stack("dot", "https://dev-dot.li/");
+	let previewnet = gateway_stack("testnet", "https://testnet.li/?network=previewnet");
+	for (input, stack, served_as) in [
+		("https://game.fork.li/play?x=1", &fork, Some("game.fork")),
+		("https://game.dot.li/play?x=1", &fork, None),
+		("game.dot/play?x=1", &fork, Some("game.fork")),
+		("https://game.dot.li/play?x=1", &dot, Some("game.dot")),
+		("https://dot.li/app.dim2/play?x=1", &dot, Some("app.dim2.dot")),
+		("https://dot.li/browse.dot/play?x=1", &dot, Some("browse.dot")),
+		("http://dot.li/app.dim2/play?x=1", &dot, Some("app.dim2.dot")),
+		("dot.li/app.dim2/play?x=1", &dot, Some("app.dim2.dot")),
+		("https://dot.li/pay?x=1", &dot, None),
+		("https://game.paseo.li/play?x=1", &dot, None),
+		("https://game.dev-dot.li/play?x=1", &devnet, Some("game.dot")),
+		("https://game.dot.li/play?x=1", &devnet, None),
+		("https://game.testnet.li/play?network=previewnet&x=1", &previewnet, Some("game.testnet")),
+		("https://game.testnet.li/play?x=1", &previewnet, None),
+		("https://game.fork.li/play?x=1", &stack("fork"), None),
 	] {
 		let expected = served_as.map(|served| ProductLink {
 			identifier: ProductId::for_test(served),
@@ -147,9 +207,10 @@ fn a_product_link_names_the_product_the_stack_serves() {
 			canonical_url: format!("https://{served}/play?x=1"),
 		});
 		assert_eq!(
-			ProductLink::parse_served(input, &stack(stack_tld)),
+			ProductLink::parse_served(input, stack),
 			expected,
-			"{input} on a {stack_tld} stack"
+			"{input} on {:?}",
+			stack.web_gateway()
 		);
 	}
 }

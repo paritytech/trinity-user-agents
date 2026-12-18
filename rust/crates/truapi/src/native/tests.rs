@@ -4669,37 +4669,17 @@ fn presses_reach_an_open_connection_after_another_one_closes() {
 	assert_eq!(client.block_on(next_press(&mut first, "presses", wait)), Some("after".to_string()));
 }
 
-/// A share host names a product by the id the stack serves it under, so a
-/// `dot.li` link opens the stack's own product.
-#[test]
-fn share_hosts_require_a_tld_the_stack_accepts() {
-	let stack = crate::test_support::test_stack("testnet", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
-	for (input, expected) in [
-		("BROWSE.TESTNET.LI", Some("browse.testnet")),
-		("browse.dot.li", Some("browse.testnet")),
-		("browse.paseo.li", None),
-		("browse.test.li", None),
-		("browse.dot", None),
-		("https://browse.dot.li", None),
-		("localhost.li", None),
-	] {
-		assert_eq!(
-			stack.parse_product_share_host(input.to_string()),
-			expected.map(ProductId::for_test),
-			"{input}"
-		);
-	}
-}
-
 /// A host opens the stack its build bundles before the runtime starts and
-/// takes its network suffix, share hosts and trusted products from it, so it
+/// takes its network suffix, share links and trusted products from it, so it
 /// never supplies a TLD of its own. A copy the build does not allow is refused
 /// the same way the runtime refuses it.
 #[test]
 fn a_host_reads_links_and_trust_from_the_bundled_stack() {
 	let open = |tld: &str| {
-		let descriptor =
+		let mut descriptor =
 			crate::test_support::test_descriptor(tld, [0xa1; 32], [0xb2; 32], [0xc3; 32]);
+		descriptor["services"] =
+			serde_json::json!([{ "kind": "web-gateway", "urls": [format!("https://{tld}.li/")] }]);
 		Stack::open_bundled(native_bundled_stack(
 			&descriptor,
 			serde_json::json!({ "allowed": false }),
@@ -4710,11 +4690,18 @@ fn a_host_reads_links_and_trust_from_the_bundled_stack() {
 	assert_eq!(
 		(
 			fork.network_suffix(),
-			fork.product_share_hosts(),
+			fork.product_share_host(),
+			fork.product_share_url(ProductId::for_test("browse.dot")),
 			fork.has_trusted_remote_permissions(ProductId::for_test("peopl.fork")),
 			fork.has_trusted_remote_permissions(ProductId::for_test("peopl.paseo")),
 		),
-		(b"fork".to_vec(), vec!["dot.li".to_owned(), "fork.li".to_owned()], true, false)
+		(
+			b"fork".to_vec(),
+			Some("fork.li".to_owned()),
+			Some("https://browse.fork.li/".to_owned()),
+			true,
+			false
+		)
 	);
 	std::assert_matches!(open("dot"), Err(NativeRuntimeConfigError::Invalid { .. }));
 }

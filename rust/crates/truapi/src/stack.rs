@@ -21,7 +21,7 @@ mod refresh;
 mod source;
 
 use parity_scale_codec::{Decode, Encode};
-use trinity_stack::{Chain, Descriptor, Pointer, open};
+use trinity_stack::{Chain, Descriptor, Pointer, WebGateway, open};
 use truapi::latest::{
 	ChainIdentifier, RemoteChainInfoError, RemoteChainInfoRequest, RemoteChainInfoResponse,
 };
@@ -216,7 +216,10 @@ impl ReservedValuesPolicy {
 /// the Asset Hub contracts the core reads, and the HOP nodes it lists.
 ///
 /// Two stacks are equal when all of these are. The stack a [`StackRefresh`]
-/// hands out also carries the checks of its chains, which equality ignores.
+/// hands out also carries the checks of its chains, and a stack read from a
+/// descriptor carries its `web-gateway`. Equality ignores both: hosts share
+/// product links on the gateway of the copy their build bundles, so a newer
+/// copy that only moves the gateway needs no restart.
 #[derive(derive_more::Debug, Clone, derive_more::PartialEq, derive_more::Eq)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Object))]
 pub struct Stack {
@@ -226,6 +229,8 @@ pub struct Stack {
 	chains: StackChains,
 	account_data_store: Option<[u8; 20]>,
 	hop_nodes: Vec<String>,
+	#[partial_eq(skip)]
+	web_gateway: Option<WebGateway>,
 	#[debug(skip)]
 	#[partial_eq(skip)]
 	checks: Option<StackChecks>,
@@ -490,6 +495,7 @@ impl Stack {
 		Ok(Self {
 			account_data_store: account_data_store_in(descriptor),
 			hop_nodes: hop_nodes_in(descriptor),
+			web_gateway: descriptor.web_gateway().map_err(StackError::Descriptor)?,
 			..stack
 		})
 	}
@@ -551,6 +557,7 @@ impl Stack {
 			chains,
 			account_data_store: None,
 			hop_nodes: Vec::new(),
+			web_gateway: None,
 			checks: None,
 		})
 	}
@@ -592,10 +599,16 @@ impl Stack {
 		&self.tld
 	}
 
+	/// The `web-gateway` this stack's products open and are shared on, when
+	/// it was read from a descriptor that names one.
+	pub fn web_gateway(&self) -> Option<&WebGateway> {
+		self.web_gateway.as_ref()
+	}
+
 	/// The dotNS TLDs a product name can be written under on this stack:
 	/// Polkadot's reserved TLD, then its own when it is another one.
 	///
-	/// Navigation and share hosts recognise a name under either, and
+	/// Navigation recognises a name under either, and
 	/// [`Self::served_id`] gives the id the stack serves it under. The free
 	/// native functions that take a `network_suffix`, such as
 	/// `parse_product_link` and `product_id_matches_network`, judge against

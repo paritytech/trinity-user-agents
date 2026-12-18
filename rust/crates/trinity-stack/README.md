@@ -99,7 +99,8 @@ descriptor names.
 - `light_spec_genesis` and `Chain::check_light_spec` check a light spec against its chain's genesis hash.
 - `StackReader` refreshes each stack's copy by a `Refresh` policy: it serves the copy it has, decides when to fetch, and
   takes the answer, so a descriptor is never a live dependency.
-- `Descriptor::web_url` gives the URL a dotNS name opens at on the stack's `web-gateway`.
+- `Descriptor::web_gateway` gives the stack's `web-gateway`. Its `url` gives the URL a dotNS name opens at, and its
+  `page` reads such a URL back as the name and the page within it. `Descriptor::web_url` does the first in one call.
 - `Chain::genesis`, `Descriptor::service`, `Descriptor::dotns_address` and `Descriptor::contract_address` return a
   chain's genesis hash, a service by kind, a dotNS address and a named contract's address as bytes. They decode hex that validation already checked, and panic only on a descriptor that
   skipped validation.

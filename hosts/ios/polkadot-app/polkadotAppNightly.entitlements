@@ -6,8 +6,6 @@
 	<string>development</string>
 	<key>com.apple.developer.associated-domains</key>
 	<array>
-		<string>applinks:$(BRAND_SHARE_ROOT)</string>
-		<string>applinks:*.$(BRAND_SHARE_ROOT)</string>
 		<string>applinks:$(TRINITY_STACK_TLD).li</string>
 		<string>applinks:*.$(TRINITY_STACK_TLD).li</string>
 	</array>

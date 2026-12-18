@@ -666,18 +666,18 @@ reserved values can run one.
 
 The core reads a name this way where a product or a person writes it: a call
 that names a product (answered `MalformedFrame` when the stack does not serve
-it), every product a paired host's request names, and a link, share host or
-Pocket deeplink read through a `Stack` (`parse_navigate`,
-`parse_product_share_host`). `runtime::served` describes how a served value
-reaches the account calls. `parse_product_link` and `parse_dev_server` do not
-take a stack and answer the id as written.
+it), every product a paired host's request names, and a link or Pocket
+deeplink read through a `Stack` (`parse_navigate`, `Stack::parse_product_link`).
+`runtime::served` describes how a served value reaches the account calls. The
+free `parse_product_link` and `parse_dev_server` do not take a stack and answer
+the id as written.
 
 A host and the core hold one id for a product. `ProductContext::served_by`
 opens a product only under an id the stack serves and refuses a `dot` name on
 another stack, naming the id to open instead. A host that is given a name asks
 for the id first: a wasm pairing or signing host runtime's `parseProductId`, or
 `Stack::served_id` in Rust, which the CLI applies to `--product-id`. A native
-host gets served ids from `parse_navigate` and `parse_product_share_host` and
+host gets served ids from `parse_navigate` and `Stack::parse_product_link` and
 builds any other id under the stack's TLD. Every other id a host passes is
 taken as written, and a worker claim under an id the stack does not serve
 holds nothing. The subtree lookup, `HostAccounts::derive_entropy`, every key the
