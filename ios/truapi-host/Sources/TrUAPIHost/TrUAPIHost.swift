@@ -1919,6 +1919,26 @@ public final class TrUAPIProductExecution: TrUAPIProductExecutionProtocol, @unch
         inner.shutdown()
     }
 
+    /// Keep the execution's callbacks alive until the core retires this worker.
+    public func workerEnvironment(
+        source: WorkerSource,
+        onStop: @escaping @Sendable () -> Void = {}
+    ) throws -> WorkerEnvironment {
+        try inner.workerEnvironment(source: source, resources: WorkerResources(owner: self, onStop: onStop))
+    }
+
+    private final class WorkerResources: WorkerLaunch {
+        let owner: TrUAPIProductExecution
+        let onStop: @Sendable () -> Void
+
+        init(owner: TrUAPIProductExecution, onStop: @escaping @Sendable () -> Void) {
+            self.owner = owner
+            self.onStop = onStop
+        }
+
+        func stop() { onStop() }
+    }
+
     public func startWsBridge(bindPort: UInt16 = 0) throws -> WsBridgeEndpoint {
         try inner.startWsBridge(bindPort: bindPort)
     }

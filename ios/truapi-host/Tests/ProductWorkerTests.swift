@@ -53,6 +53,22 @@ struct ProductWorkerTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
+    func nativeWorkerRendersAndReleasesItsHostResourcesWithTheLastClaim() async throws {
+        let host = InstalledWorkerHost()
+        let runtime = try makeRuntime(nativeWorkerEngine(host: host))
+        defer { runtime.shutdownProductWorkers() }
+        let product = try ProductId("worker.testnet")
+        let claim = try #require(runtime.claimWorker(productId: product))
+        let execution = try #require(await claim.waitForExecution())
+        let request = ProductRendererRenderRequest(context: .pocketCard(cardId: "live"), payload: Data())
+        let node = try await execution.render(request).first { _ in true }
+        #expect(node == .string(text: "ready"))
+
+        claim.release()
+        #expect(await host.stopped.stream.first { _ in true } == product)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
     func aPendingWaitEndsWhenTheSessionEnds() async throws {
         let runtime = try makeRuntime(NoWorkers())
         let product = try ProductId("worker.testnet")
@@ -116,5 +132,22 @@ private final class RecordingWebViews: WorkerEngine, Sendable {
         }
 
         func stop() { stops.yield(attempt) }
+    }
+}
+
+private final class InstalledWorkerHost: WorkerHost {
+    let stopped = AsyncStream<ProductId>.makeStream()
+
+    func prepare(attempt: WorkerAttempt) async throws -> WorkerEnvironment {
+        let owner = try attempt.openExecution(bridge: StubHostBridge())
+        let module = """
+        await Promise.resolve();
+        truapi.renderer.onRender((request, send) => {
+            send({ tag: "String", value: { text: "ready" } });
+        });
+        """
+        return try owner.workerEnvironment(source: .installed(source: Data(module.utf8))) { [stopped] in
+            stopped.continuation.yield(attempt.productId())
+        }
     }
 }

@@ -17,6 +17,7 @@ import Individuality
 import UniqueDevice
 import ChainRegistry
 import StructuredConcurrency
+import func TrUAPIHost.nativeWorkerEngine
 
 protocol ServiceCoordinatorProtocol: DashboardServicesCoordinating {
     var fundingService: FundingServiceProtocol { get }
@@ -247,7 +248,7 @@ extension ServiceCoordinator {
             settingsManager: SettingsManager.shared,
             coreStorage: TrUAPILocalStorage.createCoreLocalStorage(),
             confirmationRouterFacade: confirmationRouter,
-            workerEngine: WebViewWorkerHost(builder: workerBuilder),
+            workerEngine: nativeWorkerEngine(host: workerBuilder),
             fundingHandler: fundingService,
             remoteConfig: FirebaseFacade.shared,
             logger: logger

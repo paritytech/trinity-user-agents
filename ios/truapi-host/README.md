@@ -123,13 +123,13 @@ Run the package tests in their UIKit host on an iOS simulator (the xcframework h
 
 ## Shared product workers
 
-Pass the worker engine when constructing the runtime. For each start, the Swift engine returns a `WorkerLaunch` while its task opens the execution through the attempt, loads the module in its WKWebView and calls `attempt.moduleStarted()`. Rust discards late acknowledgements if demand ended or a replacement has started.
+The iOS app passes `nativeWorkerEngine(host:)` when constructing the runtime. Its `WorkerHost` resolves the worker archive or installed script and opens the product execution through the attempt. Return `try execution.workerEnvironment(source:onStop:)` from `prepare(attempt:)` to retain the host callbacks until the last claim ends. Rust loads the module, reports readiness and stops the worker. Use `onStop` to release per-worker resources such as chain connections.
 
 `claimWorker(productId:)` returns a claim for a product the stack serves, or `nil` for an unserved product and for any product after `shutdownProductWorkers()`. Call `await claim.waitForExecution()` to get that product’s ready execution and use it to send Chat actions or render. Each consumer calls `release()` on its own claim. Pending and future waits on a released claim return `nil`, even when another consumer keeps the worker running. Rust calls `stop()` on that launch after the final reference ends.
 
 ## Chat
 
-A host serving Chat passes a `ChatHostBridge` when its WebView host opens
+A host serving Chat passes a `ChatHostBridge` when it opens
 the worker attempt. Chat requires an active session.
 
 The bridge carries the requests of Chat Extension v2. `registerBot`,
