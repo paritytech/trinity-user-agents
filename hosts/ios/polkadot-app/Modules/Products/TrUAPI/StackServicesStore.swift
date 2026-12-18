@@ -10,21 +10,31 @@ struct StackServiceUrls {
 }
 
 extension StackServiceUrls {
-    /// Fails when Foundation cannot read one of the URLs `services` names.
+    /// Throws for the first URL in `services` that Foundation cannot read.
     init(_ services: StackServices) throws {
-        guard
-            let dub = URL(string: services.dub),
-            let turn = URL(string: services.turn),
-            let ipfsGateway = URL(string: services.ipfsGateway)
-        else {
-            throw StackServicesUnavailable()
+        guard let dub = URL(string: services.dub) else {
+            throw StackServicesError.unreadableDubUrl
+        }
+        guard let turn = URL(string: services.turn) else {
+            throw StackServicesError.unreadableTurnUrl
+        }
+        guard let ipfsGateway = URL(string: services.ipfsGateway) else {
+            throw StackServicesError.unreadableIpfsGatewayUrl
         }
         self.init(dub: dub, turn: turn, ipfsGateway: ipfsGateway)
     }
 }
 
-/// The stack's services could not be read, or lack one the app needs.
-struct StackServicesUnavailable: Error {}
+/// Which URL of the stack's services Foundation cannot read.
+enum StackServicesError: Error {
+    case unreadableDubUrl
+    case unreadableTurnUrl
+    case unreadableIpfsGatewayUrl
+}
+
+extension StackServicesError: ReportableError {
+    var reportCode: String { "\(self)" }
+}
 
 protocol StackServicesStoreProtocol: AnyObject, Sendable {
     /// The services of the stack the core starts from, or `nil` when the app cannot read them.
@@ -63,9 +73,18 @@ final class StackServicesStore: StackServicesStoreProtocol, @unchecked Sendable 
     func urls() -> StackServiceUrls? {
         lock.withLock { launched?.urls }
     }
+
+    /// ``services()`` and ``urls()`` for code that runs after the launch checked them: `MissingLaunchInput` stops the
+    /// launch when they are `nil`, and `truapi-host stack verify --config` refuses a build whose stack lacks one.
+    func launchedServices() -> LaunchedServices {
+        guard let launched = lock.withLock({ self.launched }) else {
+            preconditionFailure("the launch stops before this when the stack's services are unreadable")
+        }
+        return launched
+    }
 }
 
-private struct LaunchedServices {
+struct LaunchedServices {
     let services: StackServices
     let urls: StackServiceUrls
 }
