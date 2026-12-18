@@ -11,11 +11,18 @@ import io.parity.truapi.LightClient
 import io.parity.truapi.TrUAPIHostRuntime
 import io.parity.truapi.TrUAPIProductExecution
 import io.paritytech.polkadotapp.common.data.storage.preferences.encrypted.EncryptedPreferences
+import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsResolver
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTldProvider
 import io.paritytech.polkadotapp.feature_products_api.domain.game.ProductGameReminder
+import io.paritytech.polkadotapp.feature_products_api.model.ProductExecutable
+import io.paritytech.polkadotapp.feature_products_api.model.SemVer
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.HostApiInteractor
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.navigation.NavigationPolicy
+import io.paritytech.polkadotapp.feature_products_impl.domain.product.ProductWorkerArchive
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.ProductWorkerHost
 import io.paritytech.polkadotapp.feature_products_impl.presentation.spaHost.ExpandedCardCover
+import io.paritytech.polkadotapp.test_shared.testDispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,6 +32,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.mockito.Mockito.mock
@@ -36,6 +44,9 @@ import uniffi.truapi.HostRemindNextGameResponse
 import uniffi.truapi.NativeProductExecution
 import uniffi.truapi.ProductId
 import uniffi.truapi.WorkerAttempt
+import uniffi.truapi.WorkerEnvironment
+import uniffi.truapi.WorkerLaunch
+import uniffi.truapi.WorkerSource
 import uniffi.truapi.WsBridgeEndpoint
 
 class ProductTrUAPIHostBridgeTest {
@@ -99,6 +110,92 @@ class ProductTrUAPIHostBridgeTest {
         scope.coroutineContext.job.cancelAndJoin()
 
         verify { execution.close() }
+    }
+
+    private fun TestScope.workerHost(script: ProductExecutable.Worker, resolver: DotNsResolver = mockk()) = ProductWorkerHost(
+        hostBridgeFactory = mockk {
+            every { create(any()) } answers {
+                bridge(firstArg(), hostApiInteractor = mockk { every { subscribeTheme() } returns emptyFlow() })
+            }
+        },
+        chainDirectory = mockk { coEvery { resolve() } returns EMPTY_CHAINS },
+        scriptResolver = mockk { coEvery { resolveWorker(game) } returns Result.success(script) },
+        archive = ProductWorkerArchive(resolver),
+        chatSurfaces = mockk(relaxed = true),
+        navigation = mockk(relaxed = true),
+        dispatchers = testDispatchers(),
+    )
+
+    private val worker = ProductExecutable.Worker(
+        scriptUrl = "https://worker.game.dot/chat/entry%20point.js?v=1",
+        appVersion = SemVer.ZERO,
+        includesChat = true,
+        includesPocket = false,
+        pocketCards = emptyList(),
+    )
+
+    private val workerResources = slot<WorkerLaunch>()
+
+    private fun workerAttempt(execution: NativeProductExecution = mockk(relaxUnitFun = true)): WorkerAttempt {
+        every { execution.workerEnvironment(any(), capture(workerResources)) } answers {
+            WorkerEnvironment(execution, firstArg())
+        }
+        return mockk {
+            every { productId() } returns game
+            every { openExecution(any()) } returns execution
+        }
+    }
+
+    @Test
+    fun `the core receives the worker archive and keeps the execution without a loopback socket until stop`() = runTest {
+        val resolver = mockk<DotNsResolver> {
+            coEvery { resolveToLocalUri("worker.game.dot") } returns Result.success(mockk { every { path } returns "/game" })
+        }
+        val execution = mockk<NativeProductExecution>(relaxUnitFun = true)
+        val environment = workerHost(worker, resolver).prepare(workerAttempt(execution))
+
+        assertEquals(WorkerSource.Archive("/game", "chat/entry point.js"), environment.source)
+        assertSame(execution, environment.execution)
+        verify(exactly = 0) { execution.startWsBridge(any()) }
+        verify(exactly = 0) { execution.shutdown() }
+        workerResources.captured.stop()
+        testScheduler.advanceUntilIdle()
+        verify(exactly = 1) { execution.shutdown() }
+    }
+
+    @Test
+    fun `development workers pass the configured URL to the core without resolving an archive`() = runTest {
+        val url = "http://127.0.0.1:8080/worker.js?test=1"
+
+        val environment = workerHost(worker.copy(scriptUrl = url, isDevelopment = true)).prepare(workerAttempt())
+
+        assertEquals(WorkerSource.Development(url), environment.source)
+        workerResources.captured.stop()
+    }
+
+    @Test
+    fun `an unavailable archive rejects preparation before opening an execution`() = runTest {
+        val resolver = mockk<DotNsResolver> {
+            coEvery { resolveToLocalUri("worker.game.dot") } returns Result.failure(IllegalStateException("missing archive"))
+        }
+        val attempt = mockk<WorkerAttempt> { every { productId() } returns game }
+
+        val result = runCatching { workerHost(worker, resolver).prepare(attempt) }
+
+        assertEquals("missing archive", (result.exceptionOrNull() as HostRejection.Rejected).reason)
+        verify(exactly = 0) { attempt.openExecution(any()) }
+    }
+
+    @Test
+    fun `cancelling preparation does not report a rejected worker`() = runTest {
+        val cancelled = CancellationException("claim released")
+        val resolver = mockk<DotNsResolver> { coEvery { resolveToLocalUri(any()) } throws cancelled }
+        val attempt = mockk<WorkerAttempt> { every { productId() } returns game }
+
+        val result = runCatching { workerHost(worker, resolver).prepare(attempt) }
+
+        assertSame(cancelled, result.exceptionOrNull())
+        verify(exactly = 0) { attempt.openExecution(any()) }
     }
 
     @Test

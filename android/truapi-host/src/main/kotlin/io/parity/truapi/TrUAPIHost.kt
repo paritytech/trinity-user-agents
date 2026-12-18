@@ -103,6 +103,9 @@ import uniffi.truapi.ExtensionVersionMap
 import uniffi.truapi.NativeProductExecution
 import uniffi.truapi.NativeTrUApiHostRuntime
 import uniffi.truapi.WorkerEngine
+import uniffi.truapi.WorkerEnvironment
+import uniffi.truapi.WorkerLaunch
+import uniffi.truapi.WorkerSource
 import uniffi.truapi.WorkerState
 import uniffi.truapi.WorkerExecution
 import uniffi.truapi.WorkerObserver
@@ -1275,7 +1278,7 @@ object LocalhostBridgeBootstrap {
 /**
  * Process-owned Rust host runtime. Product executables open independent
  * connections from this object and share its authentication and core services.
- * [workerEngine] runs the products' workers. A host that runs them in WebViews passes its WebView host.
+ * [workerEngine] runs the products' workers. The Android app passes `nativeWorkerEngine(host)`.
  */
 class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor(
     bridge: HostBridge,
@@ -2005,6 +2008,11 @@ class TrUAPIProductExecution internal constructor(
     private val gameRetainer: NativeGameCallbacks?,
 ) : AutoCloseable {
     private val shutDown = AtomicBoolean(false)
+
+    /** Keep this execution's callbacks alive until the core calls [WorkerLaunch.stop]. */
+    @Throws(HostRejection::class)
+    fun workerEnvironment(source: WorkerSource, resources: WorkerLaunch): WorkerEnvironment =
+        inner.workerEnvironment(source, resources)
 
     /**
      * Register this execution against the host runtime's shared localhost
