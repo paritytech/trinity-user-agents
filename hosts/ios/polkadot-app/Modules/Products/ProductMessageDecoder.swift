@@ -3,6 +3,7 @@ import Materials
 import PolkadotUI
 import Products
 import SwiftUI
+import TrUAPIHost
 
 final class ProductMessageDecoder: ChatMessageCustomDecoding {
     let identifier: MessageDecoderIdentifier = .product
@@ -80,7 +81,8 @@ final class ProductMessageDecoder: ChatMessageCustomDecoding {
             viewModel = ProductWidgetViewModel(
                 messageId: roomId,
                 render: { await handler.renderRoomFooter(roomId: roomId, messageType: messageType, payload: payload) },
-                logger: logger
+                logger: logger,
+                makeMaterialsFace: roomFooterMaterialsFaceMaker(roomId: roomId, messageType: messageType)
             )
             roomFooterCards[roomId] = (footer, viewModel)
         }
@@ -100,7 +102,9 @@ final class ProductMessageDecoder: ChatMessageCustomDecoding {
                     )
                 }
             },
-            resolveImage: resolveImage
+            resolveImage: resolveImage,
+            materialsDrawer: viewModel.materialsDrawer,
+            touchAreas: viewModel.touchAreas
         )
     }
 
@@ -114,16 +118,23 @@ final class ProductMessageDecoder: ChatMessageCustomDecoding {
     }
 }
 
-/// Makes the Materials face of one message card, by room, message and message type.
-typealias ChatMaterialsFaceMaking = @MainActor (_ roomId: String, _ messageId: String, _ messageType: String)
-    -> MaterialsFace
+/// Makes the Materials face of one chat body, by its render context.
+typealias ChatMaterialsFaceMaking = @MainActor (_ context: RenderContext) -> MaterialsFace
 
 private extension ProductMessageDecoder {
-    /// Only a message card draws Materials. The room footer card gets no face and draws its nodes Plain.
     func materialsFaceMaker(context: ChatMessageDecodingContext) -> (@MainActor () -> MaterialsFace)? {
         guard let makeMaterialsFace, let roomId = context.roomId else { return nil }
-        let messageId = context.messageId
-        let messageType = context.identifier
-        return { makeMaterialsFace(roomId, messageId, messageType) }
+        let renderContext = RenderContext.chatMessage(
+            roomId: roomId,
+            messageId: context.messageId,
+            messageType: context.identifier
+        )
+        return { makeMaterialsFace(renderContext) }
+    }
+
+    func roomFooterMaterialsFaceMaker(roomId: String, messageType: String) -> (@MainActor () -> MaterialsFace)? {
+        guard let makeMaterialsFace else { return nil }
+        let renderContext = RenderContext.chatRoomFooter(roomId: roomId, messageType: messageType)
+        return { makeMaterialsFace(renderContext) }
     }
 }

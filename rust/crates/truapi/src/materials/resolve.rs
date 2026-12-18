@@ -240,7 +240,8 @@ impl Resolver {
 				context,
 				RenderContext::PocketCard { .. } |
 					RenderContext::PocketCardBack { .. } |
-					RenderContext::ChatMessage { .. }
+					RenderContext::ChatMessage { .. } |
+					RenderContext::ChatRoomFooter { .. }
 			);
 		let nodes = materials_nodes(tree)
 			.into_iter()

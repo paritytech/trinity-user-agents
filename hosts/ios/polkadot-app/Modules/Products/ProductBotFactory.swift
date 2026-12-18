@@ -68,12 +68,8 @@ private extension ProductBotFactory {
     ) -> ChatMaterialsFaceMaking? {
         guard let factory = MaterialsFaceFactory.make(runtimeProvider: runtimeProvider) else { return nil }
         let resolver = ChatMaterialsResolver(productId: productId, workers: workers)
-        return { roomId, messageId, messageType in
-            factory.face(
-                context: .chatMessage(roomId: roomId, messageId: messageId, messageType: messageType),
-                images: images,
-                resolver: resolver
-            )
+        return { context in
+            factory.face(context: context, images: images, resolver: resolver)
         }
     }
 
