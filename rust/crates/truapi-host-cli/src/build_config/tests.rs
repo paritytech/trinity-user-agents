@@ -232,3 +232,41 @@ fn check_refuses_a_config_a_build_should_not_ship() {
 		]
 	);
 }
+
+/// An app built with a copy that lacks one of its launch services stops at
+/// launch on a fresh install, so the check refuses that copy before a build
+/// ships it. The copy is unsigned so the test can remove the Coinage instance
+/// from previewnet's descriptor; with the instance kept, the same copy passes.
+#[test]
+fn check_refuses_a_copy_an_app_cannot_launch_with() {
+	let previewnet = known_stack("previewnet").expect("known stack");
+	let descriptor =
+		trinity_stack::open(PREVIEWNET, &previewnet).expect("copy verifies").descriptor;
+	let complete = serde_json::to_value(&descriptor).expect("a descriptor is JSON");
+	let mut without_coinage = complete.clone();
+	without_coinage
+		.as_object_mut()
+		.expect("a descriptor is an object")
+		.remove("coinage");
+	let config = parse(&json!({
+		"$v": 1,
+		"name": "unsigned",
+		"link": "polkadotapp://stack?url=https%3A%2F%2Fstack.example%2Fstack.json",
+		"reservedValues": { "allowed": false },
+	}))
+	.expect("the config parses");
+	let checked = |copy: &Value| {
+		let bytes = serde_json::to_vec(copy).expect("JSON serialises");
+		check(&config, &bytes).map_err(|error| format!("{error:#}"))
+	};
+
+	assert_eq!(
+		(checked(&complete), checked(&without_coinage)),
+		(
+			Ok(()),
+			Err("a native app built with unsigned.json would stop at launch: stack descriptor \
+			     names no coinage instance"
+				.to_owned())
+		)
+	);
+}
