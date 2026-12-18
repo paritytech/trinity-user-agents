@@ -81,7 +81,7 @@ pub fn generate_wasm_bridge(
 		out,
 		r#"
         impl JsBridge {{
-            pub fn from_js(callbacks: &JsValue) -> Result<Self, JsValue> {{
+            pub fn from_js(callbacks: &JsValue, has_chat_feed_storage: bool) -> Result<Self, JsValue> {{
                 Ok(Self {{
         "#,
 	)
@@ -108,7 +108,13 @@ pub fn generate_wasm_bridge(
 			.into_iter()
 			.filter(|field| field.namespace.as_deref() == Some(namespace.as_str()))
 			.map(|field| {
-				format!("get_optional_function(callbacks, \"{}\")?.is_some()", field.raw_name)
+				let probe =
+					format!("get_optional_function(callbacks, \"{}\")?.is_some()", field.raw_name);
+				if field.raw_name == "updateChatFeed" {
+					format!("(has_chat_feed_storage || {probe})")
+				} else {
+					probe
+				}
 			})
 			.collect::<Vec<_>>()
 			.join("\n                && ");

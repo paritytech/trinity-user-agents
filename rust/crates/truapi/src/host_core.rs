@@ -19,11 +19,11 @@ use std::{
 };
 
 use crate::platform::{
-	BalancePlatform, ChatPlatform, ContactsPlatform, CoreAdmin, ExecutableKind, ExpandedCardHost,
-	FundingPlatform, GamePlatform, PairingHostAdmin, PairingHostConfig, PaymentPlatform,
-	PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionStatusHost, Platform,
-	PocketPlatform, ProductContext, ProductId, ScannerPlatform, SigningHostConfig, Stack,
-	TopUpPlatform,
+	BalancePlatform, ChatFeedStorage, ChatPlatform, ContactsPlatform, CoreAdmin, ExecutableKind,
+	ExpandedCardHost, FundingPlatform, GamePlatform, PairingHostAdmin, PairingHostConfig,
+	PaymentPlatform, PermissionAuthorizationRequest, PermissionAuthorizationStatus,
+	PermissionStatusHost, Platform, PocketPlatform, ProductContext, ProductId, ScannerPlatform,
+	SigningHostConfig, Stack, TopUpPlatform,
 };
 use futures::{
 	StreamExt,
@@ -245,6 +245,16 @@ impl<Role> HostRuntime<Role> {
 	#[instrument(skip_all, fields(runtime.method = "host_runtime.set_pocket_platform"))]
 	pub fn set_pocket_platform(&self, platform: Arc<dyn PocketPlatform>) -> bool {
 		self.services.install_pocket_platform(platform)
+	}
+
+	/// Install the store through which the core decides feed updates for
+	/// every product connection served after this call.
+	///
+	/// Set-once. Returns whether this call installed it. Without one, feed
+	/// updates go to `ChatPlatform::update_chat_feed`.
+	#[instrument(skip_all, fields(runtime.method = "host_runtime.set_chat_feed_storage"))]
+	pub fn set_chat_feed_storage(&self, storage: Arc<dyn ChatFeedStorage>) -> bool {
+		self.services.install_chat_feed_storage(storage)
 	}
 
 	/// Install storage for Pocket renders started after this call. Returns whether this
@@ -1786,6 +1796,9 @@ impl HostRuntime<SigningHost> {
 pub struct ConnectionAdapters {
 	pub platform: Arc<dyn Platform>,
 	pub chat_platform: Option<Arc<dyn ChatPlatform>>,
+	/// The store of the product rooms' messages, when the core decides feed
+	/// updates through it rather than through `chat_platform`.
+	pub chat_feed_storage: Option<Arc<dyn ChatFeedStorage>>,
 	/// Live OS permission state for this connection. It travels here rather
 	/// than on the host runtime because a native host builds one platform per
 	/// product execution, so the object that reports OS state has to be the
@@ -1808,6 +1821,7 @@ impl ConnectionAdapters {
 		Self {
 			platform: services.platform.clone(),
 			chat_platform: services.chat_platform.clone(),
+			chat_feed_storage: services.chat_feed_storage(),
 			permission_status: services.permission_status_host(),
 			permission_grants: Arc::default(),
 			chat: Arc::new(ActionChannel::chat()),

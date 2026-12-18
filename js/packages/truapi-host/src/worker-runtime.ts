@@ -13,6 +13,8 @@ import type { ProductId } from "@parity/truapi";
 import type {
   MainToWorker,
   SubscriptionName,
+  CallbackName,
+  ChatFeedStorageOptions,
   WorkerToMain,
 } from "./worker-protocol.js";
 import type { GenericError } from "@parity/truapi";
@@ -22,9 +24,9 @@ import {
 } from "./worker-debugger-link.js";
 import {
   createWorkerRawCallbacks,
-  type CallbackName,
   type OptionalCapabilities,
 } from "./generated/worker-callbacks.js";
+import type { ChatFeedStorageCallbacks } from "./chat-room-rules.js";
 import {
   handleGetPermissionAuthorizationStatus,
   handleGetPermissionAuthorizationStatuses,
@@ -178,9 +180,26 @@ function chainConnect(
   });
 }
 
-/** Build the host-level callback object passed to the WASM runtime. */
-function buildRawCallbacks(capabilities: OptionalCapabilities) {
+/** Proxy the feed store to the main thread. */
+function chatFeedStorageCallbacks(
+  options: ChatFeedStorageOptions,
+): ChatFeedStorageCallbacks {
   return {
+    recordChatFeedNoOps: options.recordChatFeedNoOps,
+    readChatFeed: (...args) =>
+      callbackRequest("readChatFeed", args) as Promise<Uint8Array>,
+    applyChatFeed: (...args) =>
+      callbackRequest("applyChatFeed", args) as Promise<Uint8Array>,
+  };
+}
+
+/** Build the host-level callback object passed to the WASM runtime. */
+function buildRawCallbacks(
+  capabilities: OptionalCapabilities,
+  chatFeedStorage: ChatFeedStorageOptions | undefined,
+) {
+  return {
+    ...(chatFeedStorage && chatFeedStorageCallbacks(chatFeedStorage)),
     ...createWorkerRawCallbacks(
       {
         callbackRequest,
@@ -702,7 +721,7 @@ async function handleInit(
       host = {
         role: "signing",
         runtime: await SigningRuntime.create(
-          buildRawCallbacks(msg.capabilities),
+          buildRawCallbacks(msg.capabilities, msg.chatFeedStorage),
           msg.hostConfig,
         ),
       };
@@ -710,7 +729,7 @@ async function handleInit(
       host = {
         role: "pairing",
         runtime: await glue.WasmPairingHostRuntime.create(
-          buildRawCallbacks(msg.capabilities),
+          buildRawCallbacks(msg.capabilities, msg.chatFeedStorage),
           msg.hostConfig,
         ),
       };

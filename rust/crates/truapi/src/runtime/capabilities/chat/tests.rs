@@ -221,6 +221,16 @@ fn product_runtime(
 	execution_kind: ExecutableKind,
 	chat: Option<Arc<dyn ChatPlatform>>,
 ) -> ProductRuntimeHost<RemoteAccountHolder> {
+	product_runtime_with_storage(execution_kind, chat, None)
+}
+
+/// [`product_runtime`], with the store through which the core decides feed
+/// updates.
+fn product_runtime_with_storage(
+	execution_kind: ExecutableKind,
+	chat: Option<Arc<dyn ChatPlatform>>,
+	chat_feed_storage: Option<Arc<dyn crate::runtime::ChatFeedStorage>>,
+) -> ProductRuntimeHost<RemoteAccountHolder> {
 	let (host_config, _) = runtime_config("chat.dot");
 	let product =
 		ProductContext::new_with_execution(ProductId::for_test("chat.dot"), execution_kind);
@@ -233,6 +243,7 @@ fn product_runtime(
 	let pairing_host = PairingHost::new(services.clone(), host_config);
 	let mut adapters = crate::host_core::ConnectionAdapters::from_services(&services);
 	adapters.chat_platform = chat;
+	adapters.chat_feed_storage = chat_feed_storage;
 	let host = ProductRuntimeHost::from_services(
 		services,
 		adapters,
@@ -1376,5 +1387,59 @@ fn a_product_without_chat_hears_no_actions() {
 	assert_eq!(
 		subscribe_actions(&without_chat).next().now_or_never(),
 		Some(Some(Err(CallError::Unsupported)))
+	);
+}
+
+// A connection with a feed store has the core decide its feed updates: the
+// core reads, decides and asks the store for the write. The same coordinator
+// serves a store that a host adapter backs and one that the core owns.
+#[cfg(feature = "mock")]
+#[test]
+fn the_core_decides_feed_updates_through_feed_storage() {
+	use crate::{
+		host_logic::chat_rooms::{ChatMessageAuthor, ChatStoredMessage},
+		platform::mock::MockPlatform,
+	};
+
+	let mock = MockPlatform::new();
+	block_on(mock.create_chat_room(
+		&ProductContext::new(ProductId::for_test("chat.dot")),
+		"lobby".to_string(),
+		latest::HostChatCreateRoomRequest {
+			room_id_source: "lobby".to_string(),
+			name: "lobby room".to_string(),
+			icon: None,
+			config: Default::default(),
+		},
+	))
+	.expect("the mock creates the room");
+	let chat = RecordingHost::with_rooms(&[hosted("lobby")]);
+	let runtime = product_runtime_with_storage(
+		ExecutableKind::Worker,
+		Some(chat.clone()),
+		Some(Arc::new(mock.clone())),
+	);
+
+	assert_eq!(
+		update_feed(&runtime, "lobby", text_message("product")),
+		Ok(HostChatUpdateFeedResponse::V2)
+	);
+	assert_eq!(
+		update_feed(&runtime, "lobby", text_message("product")),
+		Err(CallError::Domain(HostChatUpdateFeedError::V2(
+			latest::HostChatUpdateFeedError::DuplicateMessage
+		)))
+	);
+	assert!(chat.feed.lock().unwrap().is_empty(), "the fallback must not receive storage updates");
+	assert_eq!(
+		mock.chat_room_declarations("lobby")
+			.map(|room| (room.messages, room.feed.len())),
+		Some((
+			vec![ChatStoredMessage {
+				stored_id: "lobby/m1".to_string(),
+				author: ChatMessageAuthor::Product
+			}],
+			1
+		))
 	);
 }

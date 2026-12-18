@@ -23,7 +23,7 @@
 // has no UI to keep responsive, and one less moving part is one less thing to
 // debug when a suite fails.
 
-import type { ProductId } from "@parity/truapi";
+import type { ExecutableKind, ProductId } from "@parity/truapi";
 import { DerivationIndex } from "@parity/truapi";
 import {
   createLoginRequests,
@@ -40,6 +40,7 @@ import {
   type MockRuntimeConfig,
 } from "../web/create-mock-host.js";
 import { stackGenesisHashes } from "./networks.js";
+import { requireChatRoomRule, type ChatRoomRule } from "../chat-room-rules.js";
 import {
   checkDerivationIndex,
   resolveAccount,
@@ -126,6 +127,11 @@ export interface TestHostPageOptions {
    * before it starts.
    */
   productStorage?: Record<string, string>;
+  /**
+   * How the product runs. Defaults to `"App"`. The core serves Chat only to a
+   * `"Worker"`.
+   */
+  executionKind?: ExecutableKind;
 }
 
 /** How the test host answers login at boot. */
@@ -261,8 +267,25 @@ export async function startTestHost(
   const { productId: requestedProduct, ...hostConfig } = mockRuntimeConfig(
     options.runtimeConfig ?? {},
   );
+  // The derivation, storage-key and chat room helpers are pure: they need
+  // `default()` and no session. So the worker topology, which keeps the core
+  // off this thread, loads the glue here just to call them, and the mock
+  // decides chat changes without a round trip to the worker.
+  const wasmUrl = options.wasmUrl ?? "./wasm/testing/truapi_server.js";
+  let derivation: Promise<ProductAccountDerivation> | undefined;
+  const deriveHelpers = (): Promise<ProductAccountDerivation> => {
+    derivation ??= (async () => {
+      const glue = (await import(/* @vite-ignore */ wasmUrl)) as {
+        default: () => Promise<unknown>;
+      } & ProductAccountDerivation;
+      await glue.default();
+      return glue;
+    })();
+    return derivation;
+  };
   const host = createMockHost({
     servedChains: stackGenesisHashes(hostConfig.testStack),
+    chatRoomRule: async () => requireChatRoomRule(await deriveHelpers()),
     ...options.mock,
   });
 
@@ -281,21 +304,6 @@ export async function startTestHost(
     ): Promise<void>;
     disconnectSession(): Promise<void>;
   };
-  // The derivation and storage-key helpers are pure: they need `default()` and
-  // no session. So the worker topology, which keeps the core off this thread,
-  // loads the glue here just to call them.
-  const wasmUrl = options.wasmUrl ?? "./wasm/testing/truapi_server.js";
-  let derivation: Promise<ProductAccountDerivation> | undefined;
-  const deriveHelpers = (): Promise<ProductAccountDerivation> => {
-    derivation ??= (async () => {
-      const glue = (await import(/* @vite-ignore */ wasmUrl)) as {
-        default: () => Promise<unknown>;
-      } & ProductAccountDerivation;
-      await glue.default();
-      return glue;
-    })();
-    return derivation;
-  };
 
   if ((options.topology ?? "worker") === "worker") {
     // Production topology: the core runs in a Web Worker, reached over the
@@ -306,7 +314,11 @@ export async function startTestHost(
     workerRuntime = (await createWebWorkerPairingHostRuntime(
       worker,
       host.callbacks,
-      { hostConfig: hostConfig as never, role: "signing" },
+      {
+        hostConfig: hostConfig as never,
+        role: "signing",
+        chatFeedStorage: host.chatFeedStorage,
+      },
     )) as unknown as WorkerSigningRuntime;
     if (options.logLevel) workerRuntime.setLogLevel?.(options.logLevel);
     if ((options.allowances ?? "granted") === "granted") {
@@ -337,6 +349,7 @@ export async function startTestHost(
         // is supplied here the way the worker runtime does. The test host runs
         // one product and starts no workers.
         ...createWasmRawCallbacks(host.callbacks),
+        ...host.chatFeedStorage,
         requestWorkerTransition: () => {},
       },
       hostConfig,
@@ -450,6 +463,7 @@ export async function startTestHost(
         if (workerRuntime) {
           const provider = await workerRuntime.createProvider({
             productId: hostProduct,
+            executionKind: options.executionKind,
           });
           if (retired) {
             provider.dispose();
@@ -479,7 +493,7 @@ export async function startTestHost(
           };
         } else {
           const core = directRuntime!.productRuntime(
-            { productId: hostProduct },
+            { productId: hostProduct, executionKind: options.executionKind },
             {
               emitFrame(frame: Uint8Array) {
                 port.postMessage(frame);
@@ -627,6 +641,7 @@ interface ProductAccountDerivation {
   ): Uint8Array;
   productAccountAddress(publicKey: Uint8Array): string;
   productStorageKey(productId: string, key: string): string;
+  chatRoomRule?: ChatRoomRule;
 }
 
 /** The main-thread signing runtime: hands back a product core directly. */
@@ -645,7 +660,7 @@ interface DirectSigningRuntime {
   ): Promise<void>;
   disconnectSession(): Promise<void>;
   productRuntime(
-    product: { productId: ProductId },
+    product: { productId: ProductId; executionKind?: ExecutableKind },
     sink: { emitFrame(frame: Uint8Array): void },
   ): ProductCore;
 }
@@ -665,7 +680,10 @@ interface WorkerSigningRuntime {
     timeoutMs?: number,
   ): Promise<Uint8Array | undefined>;
   setWithheldResources?(tags: string[]): Promise<void>;
-  createProvider(product: { productId: ProductId }): Promise<{
+  createProvider(product: {
+    productId: ProductId;
+    executionKind?: ExecutableKind;
+  }): Promise<{
     postMessage(frame: Uint8Array): void;
     subscribe(listener: (frame: Uint8Array) => void): () => void;
     dispose(): void;

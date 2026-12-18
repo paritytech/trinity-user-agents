@@ -137,9 +137,10 @@ defaults for a host that does not serve them yet:
 refuses any other configuration before it creates anything, `room(roomId:)`
 finds the room in `listRooms()` and pairs a room that the product hosts with
 `ChatRoomConfig.hostDefault`, `setRoomMetadata`, `setRoomPreview` and
-`deleteRoom` answer `ChatRoomChangeOutcome.unsupported`, and `updateFeed`
-answers `ChatFeedOutcome.unsupported`, which the product receives as
-`Unsupported`. A host that serves one of them answers `.applied`. A room the
+`deleteRoom` answer `ChatRoomChangeOutcome.unsupported`, and `servesFeed` is
+`false`, so a feed update answers `Unsupported` without reaching the host. A
+host that serves one of them answers `.applied`, or sets `servesFeed` to `true`
+and implements `readFeed` and `applyFeed`. A room the
 product declares nothing for is a room the host stores, with the name and icon
 of `createRoom` and the text input.
 
@@ -149,7 +150,8 @@ of `createRoom` and the text input.
 | `room(roomId:)` | Answers how the product takes part in the room: `.unknown` for a room the product never created, `.bot` for a room it takes part in as a bot, or `.hosted(config:)` with the configuration of the last `createRoom` of a room it hosts. The host looks the room up among the rooms of the product only, and throws when it cannot read its rooms. The core reads it once before each change to a room |
 | `setRoomMetadata`, `setRoomPreview` | Replace the name, description and empty-room text, and keep, remove or replace the icon (`ChatIconChange`); and how the room shows in the chat list (sort time, pinning, badge, which can be an image, the newest message and reaction the preview line is made from, or an activity line that replaces it) |
 | `deleteRoom` | Deletes the room with its messages, cache and declarations, and closes its screen. The core has not checked that the product created the room, so the host deletes only a room that the product hosts, and does nothing for any other id |
-| `updateFeed` | Applies one change to the messages, a deletion included; `persist` is `true` for a room the host stores. Answers `ChatFeedOutcome.applied`, or `.refused(error:)` with the `HostChatUpdateFeedError` that names why it did not apply the change |
+| `readFeed(roomId:read:)` | The core decides each feed update itself. It first reads the room: nil for a room the product does not host, else its chat key, `persist` (the current configuration has no `productSource`), and for the message the update names and the one it replies to, the message at `chatStoredMessageId(chatKey:messageId:)` and the one at the bare id, apart, skipping stored revisions. Keep no transaction open after answering |
+| `applyFeed(roomId:apply:)` | In one write transaction, read `apply.read` again and compare the whole snapshot with `apply.expected`. Different: write nothing and answer `.changed(current:)`. Equal: make `apply.write` with the body of `apply.update`, commit, answer `.committed`, and only then tell open screens and the chat list. The core asks again from the fresh snapshot at most once more; a throw is a `HostFailure` that it never retries, because the write may have committed |
 | `setRoomFooter` | Shows the text input, nothing, or a card that the product draws |
 
 The core checks that the product created the room before it calls any of
@@ -198,8 +200,15 @@ final class MyChatBridge: ChatHostBridge, @unchecked Sendable {
     // read: `.unknown`, `.bot` or `.hosted(config:)`.
     func room(roomId: String) throws -> ChatRoomState { store.room(roomId) }
 
-    func updateFeed(roomId: String, update: ChatFeedUpdate, persist: Bool) throws -> ChatFeedOutcome {
-        store.apply(update, to: roomId, persist: persist) ? .applied : .refused(error: .unknownMessage)
+    var servesFeed: Bool { true }
+
+    func readFeed(roomId: String, read: ChatFeedRead) throws -> ChatFeedRoomSnapshot? {
+        store.snapshot(of: read, in: roomId)
+    }
+
+    // Compare and write in one transaction of the store.
+    func applyFeed(roomId: String, apply: ChatFeedApply) throws -> ChatFeedApplyOutcome {
+        try store.write(apply, in: roomId)
     }
 }
 

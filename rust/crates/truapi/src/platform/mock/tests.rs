@@ -619,6 +619,20 @@ fn empty_preview() -> latest::ChatRoomPreview {
 	}
 }
 
+fn new_message(message_id: &str) -> latest::ChatFeedUpdate {
+	latest::ChatFeedUpdate::New(latest::ChatMessage {
+		message_id: message_id.to_string(),
+		origin: latest::ChatMessageOrigin { participant_id: "product".to_string() },
+		timestamp: 1,
+		body: latest::ChatMessageBody::Text { text: "hi".to_string() },
+		status: latest::ChatMessageStatus::Sent,
+		reply: None,
+		edited_at: None,
+		reactions: Vec::new(),
+		request: false,
+	})
+}
+
 fn read_status(message_id: &str) -> latest::ChatFeedUpdate {
 	latest::ChatFeedUpdate::StatusChanged {
 		message_id: message_id.to_string(),
@@ -664,6 +678,32 @@ fn posting_records_the_message_against_the_id_the_product_was_given() {
 	assert_eq!(posted[0].message_id, first.message_id);
 	assert_eq!(posted[0].payload, latest::ChatMessageContent::Text { text: "hello".to_string() });
 	assert_eq!(posted[1].message_id, second.message_id);
+}
+
+// A feed update finds a message by its scoped id, then by its bare id. A
+// posted id is free in both forms, so an update of the post reaches the
+// product's own message, not the user's.
+#[test]
+fn a_posted_id_takes_no_id_the_room_holds_bare_or_scoped() {
+	let p = MockPlatform::new();
+	let product = mock_product();
+	create_room(&p, "lobby");
+	p.store_user_chat_message("lobby", "mock-message:0")
+		.expect("the product hosts the room");
+	let update = |update: latest::ChatFeedUpdate| {
+		block_on(p.update_chat_feed(
+			&product,
+			latest::HostChatUpdateFeedRequest { room_id: "lobby".to_string(), update },
+			true,
+		))
+		.expect("the mock answers the update")
+	};
+	assert_eq!(update(new_message("mock-message:1")), ChatFeedOutcome::Applied);
+
+	let posted = post_text(&p, "lobby", "hello").expect("post succeeds").message_id;
+	let deleted = update(latest::ChatFeedUpdate::Deleted { message_id: posted.clone() });
+
+	assert_eq!((posted.as_str(), deleted), ("mock-message:2", ChatFeedOutcome::Applied));
 }
 
 #[test]
@@ -872,7 +912,8 @@ fn a_simulated_disconnect_ends_the_response_stream_and_blocks_reconnect() {
 
 	assert_eq!(p.chain_status(), ChainStatus::Disconnected);
 	std::assert_matches!(
-		responses.next().now_or_never(), Some(None),
+		responses.next().now_or_never(),
+		Some(None),
 		"the disconnect must end the stream, not leave it pending",
 	);
 	assert!(
@@ -1051,10 +1092,7 @@ fn chat_room_declarations_are_recorded_until_the_room_is_deleted() {
 		pinned: false,
 		activity: None,
 	};
-	let update = latest::ChatFeedUpdate::StatusChanged {
-		message_id: "m1".to_string(),
-		status: latest::ChatMessageStatus::Read,
-	};
+	let update = new_message("m1");
 
 	assert_eq!(
 		block_on(p.set_chat_room_metadata(
@@ -1088,6 +1126,10 @@ fn chat_room_declarations_are_recorded_until_the_room_is_deleted() {
 			metadata: Some(metadata),
 			preview: Some(preview),
 			feed: vec![ChatFeedRecord { update, persist: true }],
+			messages: vec![ChatStoredMessage {
+				stored_id: "lobby/m1".to_string(),
+				author: ChatMessageAuthor::Product,
+			}],
 		})
 	);
 
@@ -1121,11 +1163,11 @@ fn a_change_of_product_source_drops_what_the_room_holds() {
 			&product,
 			latest::HostChatUpdateFeedRequest {
 				room_id: room_id.to_string(),
-				update: read_status("m1"),
+				update: new_message("m1"),
 			},
 			true,
 		))
-		.expect("the mock applies the update")
+		.expect("the mock answers the update")
 	};
 	let preview = |room_id: &str| {
 		block_on(p.set_chat_room_preview(
@@ -1209,4 +1251,222 @@ fn a_deleted_room_keeps_no_declarations() {
 	.expect("the mock accepts a late update");
 
 	assert_eq!(p.chat_room_declarations("lobby"), None);
+}
+
+// The mock decides feed updates with the core's chat room rules, so a test
+// against it sees the answers a native host gives.
+#[test]
+fn the_mock_answers_feed_updates_as_a_host_does() {
+	let p = MockPlatform::new();
+	let product = mock_product();
+	create_room(&p, "lobby");
+	p.store_user_chat_message("lobby", "u1").expect("the product hosts the room");
+	let update = |update: latest::ChatFeedUpdate| {
+		block_on(p.update_chat_feed(
+			&product,
+			latest::HostChatUpdateFeedRequest { room_id: "lobby".to_string(), update },
+			true,
+		))
+		.expect("the mock answers the update")
+	};
+	let refused = |error| ChatFeedOutcome::Refused { error };
+
+	assert_eq!(update(new_message("m1")), ChatFeedOutcome::Applied);
+	assert_eq!(
+		update(new_message("m1")),
+		refused(latest::HostChatUpdateFeedError::DuplicateMessage)
+	);
+	assert_eq!(
+		update(read_status("gone")),
+		refused(latest::HostChatUpdateFeedError::UnknownMessage)
+	);
+	assert_eq!(update(read_status("u1")), ChatFeedOutcome::Applied);
+	assert_eq!(
+		update(latest::ChatFeedUpdate::Deleted { message_id: "u1".to_string() }),
+		refused(latest::HostChatUpdateFeedError::NotOwner)
+	);
+	assert_eq!(
+		update(latest::ChatFeedUpdate::Deleted { message_id: "m1".to_string() }),
+		ChatFeedOutcome::Applied
+	);
+	assert_eq!(
+		update(latest::ChatFeedUpdate::Deleted { message_id: "m1".to_string() }),
+		refused(latest::HostChatUpdateFeedError::UnknownMessage)
+	);
+	assert_eq!(
+		p.chat_room_declarations("lobby").map(|room| (room.feed.len(), room.messages)),
+		Some((
+			3,
+			vec![ChatStoredMessage {
+				stored_id: "u1".to_string(),
+				author: ChatMessageAuthor::User
+			}]
+		)),
+		"only the applied updates are recorded, and the delete removed the message"
+	);
+}
+
+#[test]
+fn a_feed_update_to_a_deleted_room_is_an_unknown_room() {
+	let p = MockPlatform::new();
+	let product = mock_product();
+	create_room(&p, "lobby");
+	block_on(p.delete_chat_room(
+		&product,
+		latest::HostChatDeleteRoomRequest { room_id: "lobby".to_string() },
+	))
+	.expect("the mock deletes the room");
+
+	assert_eq!(
+		block_on(p.update_chat_feed(
+			&product,
+			latest::HostChatUpdateFeedRequest {
+				room_id: "lobby".to_string(),
+				update: new_message("m1"),
+			},
+			true,
+		)),
+		Ok(ChatFeedOutcome::Refused { error: latest::HostChatUpdateFeedError::UnknownRoom })
+	);
+}
+
+// A host stores a message the product posted under the id it answers, so a
+// later feed update names it by that id, as a native host finds it.
+#[test]
+fn a_feed_update_finds_a_message_the_product_posted() {
+	let p = MockPlatform::new();
+	let product = mock_product();
+	create_room(&p, "lobby");
+	let posted = post_text(&p, "lobby", "hi").expect("the mock stores the message").message_id;
+	let update = |update: latest::ChatFeedUpdate| {
+		block_on(p.update_chat_feed(
+			&product,
+			latest::HostChatUpdateFeedRequest { room_id: "lobby".to_string(), update },
+			true,
+		))
+		.expect("the mock answers the update")
+	};
+	let delete = || latest::ChatFeedUpdate::Deleted { message_id: posted.clone() };
+
+	assert_eq!(
+		update(new_message(&posted)),
+		ChatFeedOutcome::Refused { error: latest::HostChatUpdateFeedError::DuplicateMessage }
+	);
+	assert_eq!(
+		update(latest::ChatFeedUpdate::Edited {
+			message_id: posted.clone(),
+			body: latest::ChatMessageBody::Text { text: "edited".to_string() },
+			edited_at: 2,
+		}),
+		ChatFeedOutcome::Applied
+	);
+	assert_eq!(update(delete()), ChatFeedOutcome::Applied);
+	assert_eq!(
+		update(delete()),
+		ChatFeedOutcome::Refused { error: latest::HostChatUpdateFeedError::UnknownMessage }
+	);
+	assert_eq!(
+		p.posted_chat_messages().len(),
+		1,
+		"the log keeps what the product posted after the room deleted it"
+	);
+}
+
+#[test]
+fn a_refused_feed_update_is_not_recorded() {
+	let p = MockPlatform::new();
+	let product = mock_product();
+	create_room(&p, "lobby");
+	let update = || {
+		block_on(p.update_chat_feed(
+			&product,
+			latest::HostChatUpdateFeedRequest {
+				room_id: "lobby".to_string(),
+				update: new_message("m1"),
+			},
+			true,
+		))
+		.expect("the mock answers the update")
+	};
+
+	assert_eq!(update(), ChatFeedOutcome::Applied);
+	assert_eq!(
+		update(),
+		ChatFeedOutcome::Refused { error: latest::HostChatUpdateFeedError::DuplicateMessage }
+	);
+	assert_eq!(p.chat_room_declarations("lobby").map(|room| room.feed.len()), Some(1));
+}
+
+#[test]
+fn a_message_of_the_user_is_stored_once_in_a_room_the_product_hosts() {
+	let p = MockPlatform::new();
+	create_room(&p, "lobby");
+
+	assert_eq!(p.store_user_chat_message("lobby", "u1"), Ok(()));
+	assert_eq!(
+		p.store_user_chat_message("lobby", "u1"),
+		Err(UserChatMessageError::DuplicateId { room_id: "lobby".into(), message_id: "u1".into() })
+	);
+	assert_eq!(
+		p.store_user_chat_message("other", "u1"),
+		Err(UserChatMessageError::UnhostedRoom { room_id: "other".into() })
+	);
+
+	let faulty = MockPlatform::with_config(MockConfig {
+		faults: MockFaults { chat_error: Some("chat down".into()), ..Default::default() },
+		..Default::default()
+	});
+	assert_eq!(
+		faulty.store_user_chat_message("lobby", "u1"),
+		Err(UserChatMessageError::Fault { reason: "chat down".into() })
+	);
+}
+
+// The core passes `persist` from the room it read before the call, and the
+// room can change its source in between. The direct call follows the
+// `persist` it is given, as the `update_chat_feed` contract says, and not the
+// configuration the mock holds when the call arrives.
+#[test]
+fn a_direct_feed_update_follows_the_persist_it_is_given() {
+	let p = MockPlatform::new();
+	let product = mock_product();
+	let sourced = latest::ChatRoomConfig { product_source: true, ..Default::default() };
+	block_on(p.create_chat_room(
+		&product,
+		"sourced".to_string(),
+		latest::HostChatCreateRoomRequest { config: sourced, ..mock_room_request("sourced") },
+	))
+	.expect("room registration succeeds");
+	create_room(&p, "stored");
+	let update = |room_id: &str, persist: bool| {
+		block_on(p.update_chat_feed(
+			&product,
+			latest::HostChatUpdateFeedRequest {
+				room_id: room_id.to_string(),
+				update: new_message("m1"),
+			},
+			persist,
+		))
+		.expect("the mock answers the update")
+	};
+	let held = |room_id: &str| {
+		p.chat_room_declarations(room_id).map(|room| {
+			(room.messages, room.feed.iter().map(|record| record.persist).collect::<Vec<_>>())
+		})
+	};
+
+	assert_eq!(update("sourced", true), ChatFeedOutcome::Applied);
+	assert_eq!(update("stored", false), ChatFeedOutcome::Applied);
+
+	assert_eq!(
+		held("sourced"),
+		Some((
+			vec![ChatStoredMessage {
+				stored_id: "sourced/m1".into(),
+				author: ChatMessageAuthor::Product,
+			}],
+			vec![true]
+		))
+	);
+	assert_eq!(held("stored"), Some((vec![], vec![false])));
 }

@@ -56,6 +56,8 @@ const ALIASES: Record<string, string> = {
  */
 const JS_ONLY: Record<string, string> = {
   callbacks: "the host seam the core calls, not a control surface",
+  chatFeedStorage:
+    "the raw feed store callbacks the core calls, a host seam like `callbacks`; Rust implements `ChatFeedStorage` on the mock itself",
   dispose: "lifecycle, not state; `reset` is what clears the recordings",
   getHostCallCount: "host-api-test-sdk readiness signal, no Rust caller",
   getIsAuthenticated: "host-api-test-sdk reader over the auth-state log",
@@ -73,6 +75,8 @@ const JS_ONLY: Record<string, string> = {
   clearStatements: "loopback statement store, refused on both sides",
   payment: "unimplemented by every host; the mock refuses and explains",
   coinPayment: "unimplemented by every host; the mock refuses and explains",
+  chatRoomMessages:
+    "the stored messages of a room; the Rust mock returns them in `chat_room_declarations(..).messages`",
 };
 
 /** snake_case -> camelCase, unless the name is an explicit alias. */

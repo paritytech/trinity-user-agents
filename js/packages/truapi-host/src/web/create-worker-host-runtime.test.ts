@@ -27,6 +27,70 @@ import {
 import { makeHostCallbacks } from "../test-support.js";
 import { createWebWorkerPairingHostRuntime } from "./index.js";
 
+it("rejects a partial feed store before starting the worker runtime", async () => {
+  const worker = new FakeWorker();
+  const storage = {
+    readChatFeed: async () => new Uint8Array(),
+    applyChatFeed: async () => new Uint8Array(),
+  };
+  Reflect.deleteProperty(storage, "applyChatFeed");
+  await expect(
+    createWebWorkerPairingHostRuntime(asWorker(worker), makeHostCallbacks(), {
+      hostConfig: hostConfigFromRuntimeConfig(runtimeConfig()),
+      chatFeedStorage: storage,
+    }),
+  ).rejects.toThrow("supply readChatFeed and applyChatFeed together");
+  expect(worker.terminated).toBe(true);
+});
+
+it("calls feed storage methods on the instance that owns the room state", async () => {
+  class Store {
+    readonly recordChatFeedNoOps = true;
+    #calls = 0;
+    async readChatFeed() {
+      return Uint8Array.of(++this.#calls);
+    }
+    async applyChatFeed() {
+      return Uint8Array.of(++this.#calls);
+    }
+  }
+  const worker = new FakeWorker();
+  const opening = createWebWorkerPairingHostRuntime(
+    asWorker(worker),
+    makeHostCallbacks(),
+    {
+      hostConfig: hostConfigFromRuntimeConfig(runtimeConfig()),
+      chatFeedStorage: new Store(),
+    },
+  );
+  worker.emit({ kind: "loaded" });
+  expect(worker.messages.at(-1)).toMatchObject({
+    kind: "init",
+    chatFeedStorage: { recordChatFeedNoOps: true },
+  });
+  worker.emit({ kind: "ready" });
+  const runtime = await opening;
+  try {
+    for (const [index, name] of ["readChatFeed", "applyChatFeed"].entries()) {
+      worker.emit({
+        kind: "callbackRequest",
+        requestId: index,
+        name,
+        args: [],
+      });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(worker.messages.at(-1)).toEqual({
+        kind: "callbackResponse",
+        requestId: index,
+        ok: true,
+        value: Uint8Array.of(index + 1),
+      });
+    }
+  } finally {
+    runtime.dispose();
+  }
+});
+
 it("constructs product IDs through the worker and reports parsing failures", async () => {
   const worker = new FakeWorker();
   const runtime = await readyRuntime(worker);

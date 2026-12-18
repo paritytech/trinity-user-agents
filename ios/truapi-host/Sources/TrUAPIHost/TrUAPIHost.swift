@@ -376,17 +376,36 @@ public protocol ChatHostBridge: AnyObject, Sendable {
     /// ``ChatRoomChangeOutcome/unsupported``.
     func deleteRoom(roomId: String) async throws -> ChatRoomChangeOutcome
 
-    /// Apply one change to the messages of a room. With `persist` the host
-    /// stores the change. Without it the host applies the change only to an
-    /// open room screen and to the chat list preview.
+    /// Whether the host serves ``readFeed(roomId:read:)`` and
+    /// ``applyFeed(roomId:apply:)``, through which the core decides each feed
+    /// update itself. The core asks once, when the execution opens. The
+    /// default is `false`: a product's feed update then answers `Unsupported`.
+    var servesFeed: Bool { get }
+
+    /// Read a room of this product and the messages that `read` names, for the
+    /// core to decide one feed update.
     ///
-    /// Return ``ChatFeedOutcome/applied``, or ``ChatFeedOutcome/refused(error:)``
-    /// with the error that names why the host did not apply the change. The
-    /// product receives that error as its own. Throw only for a failure of the
-    /// host, which the product
-    /// receives as `HostFailure`. The default answers
-    /// ``ChatFeedOutcome/unsupported``.
-    func updateFeed(roomId: String, update: ChatFeedUpdate, persist: Bool) async throws -> ChatFeedOutcome
+    /// The answer is `nil` when this product hosts no room with this id;
+    /// `persist` is `true` when the room's current configuration does not have
+    /// `productSource`. For each id of `read`, look among the messages of this
+    /// room only, at `chatStoredMessageId(chatKey:messageId:)` and at the id
+    /// itself, and skip stored revisions. Keep no transaction open after
+    /// answering. Throw only for a failure of the host. The default throws.
+    func readFeed(roomId: String, read: ChatFeedRead) async throws -> ChatFeedRoomSnapshot?
+
+    /// Write one feed update the core decided, if the room still reads as it
+    /// did.
+    ///
+    /// In one write transaction, read `apply.read` as ``readFeed(roomId:read:)``
+    /// does and compare the whole snapshot with `apply.expected`. When they
+    /// differ, write nothing and return ``ChatFeedApplyOutcome/changed(current:)``
+    /// with what you read. When they are equal, make `apply.write` with the
+    /// body of `apply.update`, commit, and return
+    /// ``ChatFeedApplyOutcome/committed``. Tell open screens and the chat list
+    /// only after the commit. A throw means the host may have committed: the
+    /// core does not send the write again, and the product receives
+    /// `HostFailure`. The default throws.
+    func applyFeed(roomId: String, apply: ChatFeedApply) async throws -> ChatFeedApplyOutcome
 }
 
 /// Defaults for a host that does not serve the Chat Extension v2 requests yet.
@@ -434,12 +453,14 @@ public extension ChatHostBridge {
         .unsupported
     }
 
-    func updateFeed(
-        roomId _: String,
-        update _: ChatFeedUpdate,
-        persist _: Bool
-    ) async throws -> ChatFeedOutcome {
-        .unsupported
+    var servesFeed: Bool { false }
+
+    func readFeed(roomId _: String, read _: ChatFeedRead) async throws -> ChatFeedRoomSnapshot? {
+        throw HostRejection.Rejected(reason: "this host does not serve feed updates")
+    }
+
+    func applyFeed(roomId _: String, apply _: ChatFeedApply) async throws -> ChatFeedApplyOutcome {
+        throw HostRejection.Rejected(reason: "this host does not serve feed updates")
     }
 }
 
@@ -774,10 +795,16 @@ private final class ChatCallbackAdapter: NativeChatCallbacks, @unchecked Sendabl
         try await withHostRejection { try await bridge.deleteRoom(roomId: roomId) }
     }
 
-    func updateFeed(roomId: String, update: ChatFeedUpdate, persist: Bool) async throws -> ChatFeedOutcome {
-        try await withHostRejection {
-            try await bridge.updateFeed(roomId: roomId, update: update, persist: persist)
-        }
+    func servesFeed() -> Bool {
+        bridge.servesFeed
+    }
+
+    func readFeed(roomId: String, read: ChatFeedRead) async throws -> ChatFeedRoomSnapshot? {
+        try await withHostRejection { try await bridge.readFeed(roomId: roomId, read: read) }
+    }
+
+    func applyFeed(roomId: String, apply: ChatFeedApply) async throws -> ChatFeedApplyOutcome {
+        try await withHostRejection { try await bridge.applyFeed(roomId: roomId, apply: apply) }
     }
 
     /// Pass a ``HostChatCreateRoomError`` to the product as it is, and any

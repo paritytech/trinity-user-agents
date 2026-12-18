@@ -52,9 +52,11 @@ use crate::{
 	runtime::HostRole,
 };
 
+mod chat_feed_storage;
 mod generated_bridge;
 mod stack;
 
+use chat_feed_storage::WasmChatFeedStorage;
 use generated_bridge::JsBridge;
 use stack::{stack_from_js, stack_status_to_js, start_refresh};
 
@@ -125,12 +127,14 @@ impl DebugSink for WasmDebugSink {
 
 struct WasmPlatform {
 	bridge: SendWrapper<Arc<JsBridge>>,
+	chat_feed_storage: Option<Arc<WasmChatFeedStorage>>,
 }
 
 impl WasmPlatform {
 	fn from_callbacks(callbacks: &JsValue) -> Result<Arc<Self>, JsValue> {
-		let bridge = Arc::new(JsBridge::from_js(callbacks)?);
-		Ok(Arc::new(Self { bridge: SendWrapper::new(bridge) }))
+		let chat_feed_storage = WasmChatFeedStorage::from_callbacks(callbacks)?.map(Arc::new);
+		let bridge = Arc::new(JsBridge::from_js(callbacks, chat_feed_storage.is_some())?);
+		Ok(Arc::new(Self { bridge: SendWrapper::new(bridge), chat_feed_storage }))
 	}
 
 	fn chat(self: &Arc<Self>) -> Option<Arc<dyn ChatPlatform>> {
@@ -157,6 +161,9 @@ impl WasmPlatform {
 		}
 		if self.bridge.has_scanner() {
 			runtime.set_scanner_platform(self.clone());
+		}
+		if let Some(storage) = &self.chat_feed_storage {
+			runtime.set_chat_feed_storage(storage.clone());
 		}
 		install_worker_controller(runtime.worker_ledger(), callbacks)
 	}
@@ -712,7 +719,6 @@ fn string_from_js(value: JsValue, path: &str) -> Result<String, JsValue> {
 		.ok_or_else(|| JsValue::from_str(&format!("{path} must be a string")))
 }
 
-#[cfg(feature = "test-host")]
 fn get_optional_bool_at(value: &JsValue, name: &str, path: &str) -> Result<Option<bool>, JsValue> {
 	get_optional_property(value, name)?
 		.map(|property| {
@@ -1252,6 +1258,19 @@ fn has_trusted_remote_permissions<Role>(runtime: &HostRuntime<Role>, raw_product
 	raw_product_id
 		.parse::<ProductId>()
 		.is_ok_and(|product_id| runtime.has_trusted_remote_permissions(&product_id))
+}
+
+/// Run one rule of the product rooms that a host stores.
+///
+/// `call` is one SCALE-encoded rule call, as
+/// `host_logic::chat_rooms::answer_chat_room_rule_call` lists them, and the
+/// answer is its SCALE-encoded answer. The rules are pure, so a host calls
+/// this inside its own write transaction. Throws for bytes that are not one
+/// call.
+#[wasm_bindgen(js_name = chatRoomRule)]
+pub fn chat_room_rule_for_wasm(call: Vec<u8>) -> Result<Vec<u8>, JsValue> {
+	crate::host_logic::chat_rooms::answer_chat_room_rule_call(&call)
+		.ok_or_else(|| JsValue::from_str("not one complete chat room rule call"))
 }
 
 /// Strictly decode a SCALE-encoded core-storage key for host storage policy.

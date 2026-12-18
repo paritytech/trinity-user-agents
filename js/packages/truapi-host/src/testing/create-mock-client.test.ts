@@ -4,6 +4,7 @@ import { describe, expect, it } from "bun:test";
 
 import {
   asProductId,
+  type ChatFeedUpdate,
   type RemotePreimageLookupSubscribeItem,
 } from "@parity/truapi";
 
@@ -285,6 +286,50 @@ suite("createMockClient", () => {
     } finally {
       listing.dispose();
       bare.dispose();
+    }
+  });
+
+  it("answers a feed update with the decision of the core's room rules", async () => {
+    // The core and the rules run in one WASM instance here, and the core
+    // calls the mock from inside it, so this also proves the mock does not
+    // call the rules re-entrantly.
+    const { client, host, dispose } = await createMockClient({
+      executionKind: "Worker",
+    });
+    try {
+      const created = await client.chat.createRoom({
+        roomIdSource: "stored",
+        name: "Stored",
+        config: { productSource: false, reactionDetails: false },
+      });
+      const roomId = created._unsafeUnwrap().roomId;
+      const update: ChatFeedUpdate = {
+        tag: "New",
+        value: {
+          messageId: "m1",
+          origin: { participantId: "contact" },
+          timestamp: 1_700_000_000_000n,
+          body: { tag: "Text", value: { text: "hi" } },
+          status: "Sent",
+          reply: undefined,
+          editedAt: undefined,
+          reactions: [],
+          request: false,
+        },
+      };
+
+      (await client.chat.updateFeed({ roomId, update }))._unsafeUnwrap();
+      const repeated = await client.chat.updateFeed({ roomId, update });
+
+      expect(repeated._unsafeUnwrapErr()).toEqual({
+        tag: "Domain",
+        value: { tag: "V2", value: "DuplicateMessage" },
+      });
+      expect(
+        host.chatRoomMessages(roomId)?.map((held) => held.storedId),
+      ).toEqual([`${roomId}/m1`]);
+    } finally {
+      dispose();
     }
   });
 });

@@ -76,12 +76,12 @@ struct ChatHostBridgeDefaultsTests {
         )
         #expect(try await bridge.setRoomPreview(roomId: "room", preview: preview) == .unsupported)
         #expect(try await bridge.deleteRoom(roomId: "room") == .unsupported)
-        let fed = try await bridge.updateFeed(
-            roomId: "room",
-            update: .statusChanged(messageId: "message", status: .read),
-            persist: true
-        )
-        #expect(fed == .unsupported)
+        // A host that does not serve the feed store says so, and the core
+        // answers a feed update `Unsupported` without calling it.
+        #expect(!bridge.servesFeed)
+        await #expect(throws: HostRejection.self) {
+            _ = try await bridge.readFeed(roomId: "room", read: ChatFeedRead(messageId: "message", replyTo: nil))
+        }
     }
 
     /// The core reaches a bridge as `any ChatHostBridge`. A host that keeps

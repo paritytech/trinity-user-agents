@@ -45,12 +45,19 @@ use futures::{
 
 use truapi::latest;
 
-use crate::platform::{
-	AuthPresenter, AuthState, ChainProvider, ChatFeedOutcome, ChatPlatform, ChatRoomChangeOutcome,
-	ChatRoomState, CoreStorage, CoreStorageKey, Features, HostScan, JsonRpcConnection, LocaleHost,
-	Navigation, Notifications, PermissionDecision, Permissions, PreimageHost, ProductContext,
-	ProductId, ProductStorage, ProductStorageKey, ProviderError, ScannerPlatform, ThemeHost,
-	UserConfirmation, UserConfirmationReview,
+use crate::{
+	host_logic::chat_rooms::{
+		self, ChatFeedApply, ChatFeedApplyOutcome, ChatFeedMatches, ChatFeedRead,
+		ChatFeedRoomSnapshot, ChatFeedWrite, ChatMessageAuthor, ChatStoredMessage,
+	},
+	platform::{
+		AuthPresenter, AuthState, ChainProvider, ChatFeedOutcome, ChatPlatform,
+		ChatRoomChangeOutcome, ChatRoomState, CoreStorage, CoreStorageKey, Features, HostScan,
+		JsonRpcConnection, LocaleHost, Navigation, Notifications, PermissionDecision, Permissions,
+		PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey, ProviderError,
+		ScannerPlatform, ThemeHost, UserConfirmation, UserConfirmationReview,
+	},
+	runtime::ChatFeedStorage,
 };
 
 /// How the mock answers a permission prompt for one capability.
@@ -160,6 +167,35 @@ pub enum ChainStatus {
 	Disconnected,
 }
 
+/// Why [`MockPlatform::store_user_chat_message`] stored nothing.
+///
+/// Each variant is a case a test can set up and expect. A failed call leaves
+/// the room's stored messages as they were.
+#[must_use]
+#[derive(Debug, PartialEq, thiserror::Error)]
+pub enum UserChatMessageError {
+	/// The injected chat fault.
+	#[error("{reason}")]
+	Fault {
+		/// The reason the fault was injected with.
+		reason: String,
+	},
+	/// The product hosts no room under this id.
+	#[error("the product hosts no chat room {room_id}")]
+	UnhostedRoom {
+		/// The room asked for.
+		room_id: String,
+	},
+	/// The room holds a message under this id already.
+	#[error("chat room {room_id} holds {message_id}")]
+	DuplicateId {
+		/// The room asked for.
+		room_id: String,
+		/// The id the room holds.
+		message_id: String,
+	},
+}
+
 /// One chat message the product posted through the mock.
 #[derive(Clone)]
 pub struct ChatMessageRecord {
@@ -185,8 +221,80 @@ pub struct ChatRoomDeclarations {
 	pub metadata: Option<latest::ChatRoomMetadata>,
 	/// The last chat list preview since the last change of `product_source`.
 	pub preview: Option<latest::ChatRoomPreview>,
-	/// Every feed update since the last change of `product_source`, in order.
+	/// Every feed update the mock applied since the last change of
+	/// `product_source`, in order.
 	pub feed: Vec<ChatFeedRecord>,
+	/// The messages the mock stores for the room, as the chat room rules see
+	/// them: the messages that feed updates inserted and the messages of the
+	/// user that a test stored.
+	pub messages: Vec<ChatStoredMessage>,
+}
+
+/// Whether the product hosts the room `room_id` in `rooms`.
+fn hosts_chat_room(rooms: &BTreeMap<String, latest::ChatRoom>, room_id: &str) -> bool {
+	rooms
+		.get(room_id)
+		.is_some_and(|room| room.participating_as == latest::ChatRoomParticipation::RoomHost)
+}
+
+/// What the mock holds for `read` in room `room_id`. The mock uses the room
+/// id as the chat key. `persist` replaces the one the room's configuration
+/// gives, when set.
+fn read_chat_feed_locked(
+	rooms: &BTreeMap<String, latest::ChatRoom>,
+	declarations: &BTreeMap<String, ChatRoomDeclarations>,
+	room_id: &str,
+	read: &ChatFeedRead,
+	persist: Option<bool>,
+) -> Option<ChatFeedRoomSnapshot> {
+	if !hosts_chat_room(rooms, room_id) {
+		return None;
+	}
+	let stored = declarations
+		.get(room_id)
+		.map(|room| room.messages.as_slice())
+		.unwrap_or_default();
+	let find = |id: &str| stored.iter().find(|message| message.stored_id == id).cloned();
+	let matches = |message_id: &str| ChatFeedMatches {
+		pushed: find(&chat_rooms::chat_stored_message_id(room_id, message_id)),
+		bare: find(message_id),
+	};
+	let product_source = declarations
+		.get(room_id)
+		.and_then(|room| room.config.as_ref())
+		.is_some_and(|config| config.product_source);
+	Some(ChatFeedRoomSnapshot {
+		chat_key: room_id.to_owned(),
+		persist: persist.unwrap_or(!product_source),
+		target: matches(&read.message_id),
+		reply_to: read.reply_to.as_deref().map(matches).unwrap_or_default(),
+	})
+}
+
+/// Make `write` in `room`, and record `update` as applied.
+fn write_chat_feed(
+	room: &mut ChatRoomDeclarations,
+	write: ChatFeedWrite,
+	update: latest::ChatFeedUpdate,
+) {
+	let persist = write != ChatFeedWrite::ShowOnly;
+	match write {
+		ChatFeedWrite::Insert { stored_id, .. } => {
+			room.messages
+				.push(ChatStoredMessage { stored_id, author: ChatMessageAuthor::Product });
+		},
+		ChatFeedWrite::Delete { stored_id } => {
+			room.messages.retain(|message| message.stored_id != stored_id);
+		},
+		ChatFeedWrite::Edit { .. } |
+		ChatFeedWrite::Replace { .. } |
+		ChatFeedWrite::PlaceReaction { .. } |
+		ChatFeedWrite::RemoveReaction { .. } |
+		ChatFeedWrite::SetStatus { .. } |
+		ChatFeedWrite::Nothing |
+		ChatFeedWrite::ShowOnly => {},
+	}
+	room.feed.push(ChatFeedRecord { update, persist });
 }
 
 /// One feed update that the product sent through the mock.
@@ -774,9 +882,44 @@ impl MockPlatform {
 		Ok(())
 	}
 
+	/// Store a message of the host's user in `room_id`, under `message_id`, as
+	/// a host stores a message the user sent.
+	///
+	/// Later feed updates find the message by that id, authored by the user.
+	/// Fails with [`UserChatMessageError::Fault`] while a chat fault is
+	/// injected, [`UserChatMessageError::UnhostedRoom`] for a room the product
+	/// does not host, and [`UserChatMessageError::DuplicateId`] for an id the
+	/// room holds already.
+	pub fn store_user_chat_message(
+		&self,
+		room_id: &str,
+		message_id: &str,
+	) -> Result<(), UserChatMessageError> {
+		if let Some(reason) = &self.config.faults.chat_error {
+			return Err(UserChatMessageError::Fault { reason: reason.clone() });
+		}
+		let rooms = self.chat_rooms.lock().expect("chat rooms poisoned");
+		if !hosts_chat_room(&rooms, room_id) {
+			return Err(UserChatMessageError::UnhostedRoom { room_id: room_id.to_string() });
+		}
+		let mut declarations = self.chat_declarations.lock().expect("chat declarations poisoned");
+		let room = declarations.entry(room_id.to_string()).or_default();
+		if room.messages.iter().any(|message| message.stored_id == message_id) {
+			return Err(UserChatMessageError::DuplicateId {
+				room_id: room_id.to_string(),
+				message_id: message_id.to_string(),
+			});
+		}
+		room.messages.push(ChatStoredMessage {
+			stored_id: message_id.to_string(),
+			author: ChatMessageAuthor::User,
+		});
+		Ok(())
+	}
+
 	/// Keep `config` as the configuration of `room_id`. A change of
 	/// `product_source` drops the messages, the feed updates and the preview
-	/// of the room, as the `create_chat_room` contract asks.
+	/// of the room, as `chat_room_config_decision` decides for a host.
 	fn configure_chat_room(&self, room_id: &str, config: latest::ChatRoomConfig) {
 		let source_changed = {
 			let mut declarations =
@@ -786,6 +929,7 @@ impl MockPlatform {
 			let source_changed = product_source != config.product_source;
 			if source_changed {
 				room.feed.clear();
+				room.messages.clear();
 				room.preview = None;
 			}
 			room.config = Some(config);
@@ -1423,19 +1567,45 @@ impl ChatPlatform for MockPlatform {
 			return Err(latest::HostChatPostMessageError::Unknown { reason: reason.clone() });
 		}
 		// Posting to a room the product never registered is a product bug, and
-		// a mock that silently accepted it would hide one.
-		if !self
-			.chat_rooms
-			.lock()
-			.expect("chat rooms poisoned")
-			.contains_key(&request.room_id)
-		{
+		// a mock that silently accepted it would hide one. The room list stays
+		// locked through every write, in the order a delete takes the locks, so
+		// a delete cannot leave part of the post behind.
+		let rooms = self.chat_rooms.lock().expect("chat rooms poisoned");
+		if !rooms.contains_key(&request.room_id) {
 			return Err(latest::HostChatPostMessageError::Unknown {
 				reason: format!("unknown chat room {}", request.room_id),
 			});
 		}
-		let message_id =
-			format!("mock-message:{}", self.next_chat_message_id.fetch_add(1, Ordering::SeqCst));
+		let mut declarations = self.chat_declarations.lock().expect("chat declarations poisoned");
+		// A feed update finds a message by its scoped id, then by its bare id,
+		// so a new id is free in both forms: one message, one author.
+		let stored = declarations
+			.get(&request.room_id)
+			.map(|room| room.messages.as_slice())
+			.unwrap_or_default();
+		let message_id = loop {
+			let candidate = format!(
+				"mock-message:{}",
+				self.next_chat_message_id.fetch_add(1, Ordering::SeqCst)
+			);
+			let scoped = chat_rooms::chat_stored_message_id(&request.room_id, &candidate);
+			if !stored
+				.iter()
+				.any(|message| message.stored_id == candidate || message.stored_id == scoped)
+			{
+				break candidate;
+			}
+		};
+		// A host stores a posted message as one the product wrote, under the id
+		// it answers, so later feed updates find it by that id.
+		if hosts_chat_room(&rooms, &request.room_id) {
+			declarations.entry(request.room_id.clone()).or_default().messages.push(
+				ChatStoredMessage {
+					stored_id: message_id.clone(),
+					author: ChatMessageAuthor::Product,
+				},
+			);
+		}
 		self.chat_messages
 			.lock()
 			.expect("chat messages poisoned")
@@ -1550,16 +1720,96 @@ impl ChatPlatform for MockPlatform {
 		Ok(ChatRoomChangeOutcome::Applied)
 	}
 
+	/// The mock serves the update through the core's feed decision, as a
+	/// connection with a feed store does, but with the `persist` the core
+	/// passes rather than the configuration the mock holds now.
 	async fn update_chat_feed(
 		&self,
-		_product: &ProductContext,
+		product: &ProductContext,
 		request: latest::HostChatUpdateFeedRequest,
 		persist: bool,
 	) -> Result<ChatFeedOutcome, latest::GenericError> {
-		self.declare_chat_room(request.room_id, |room| {
-			room.feed.push(ChatFeedRecord { update: request.update, persist })
-		})?;
-		Ok(ChatFeedOutcome::Applied)
+		let storage = MockFeedStorage { mock: self, persist: Some(persist) };
+		crate::runtime::update_feed_through_storage(&storage, product, request).await
+	}
+}
+
+/// The mock's store of room messages. `persist` replaces the one the room's
+/// configuration gives, for a direct `update_chat_feed` call.
+struct MockFeedStorage<'a> {
+	mock: &'a MockPlatform,
+	persist: Option<bool>,
+}
+
+#[async_trait::async_trait]
+impl ChatFeedStorage for MockFeedStorage<'_> {
+	fn records_noop_updates(&self) -> bool {
+		true
+	}
+
+	async fn read_chat_feed(
+		&self,
+		_product: &ProductContext,
+		room_id: &str,
+		read: ChatFeedRead,
+	) -> Result<Option<ChatFeedRoomSnapshot>, latest::GenericError> {
+		if let Some(reason) = &self.mock.config.faults.chat_error {
+			return Err(latest::GenericError { reason: reason.clone() });
+		}
+		let rooms = self.mock.chat_rooms.lock().expect("chat rooms poisoned");
+		let declarations = self.mock.chat_declarations.lock().expect("chat declarations poisoned");
+		Ok(read_chat_feed_locked(&rooms, &declarations, room_id, &read, self.persist))
+	}
+
+	async fn apply_chat_feed(
+		&self,
+		_product: &ProductContext,
+		room_id: &str,
+		apply: ChatFeedApply,
+	) -> Result<ChatFeedApplyOutcome, latest::GenericError> {
+		if let Some(reason) = &self.mock.config.faults.chat_error {
+			return Err(latest::GenericError { reason: reason.clone() });
+		}
+		// Both locks stay held from the read to the write, as a host keeps
+		// one write transaction around both.
+		let rooms = self.mock.chat_rooms.lock().expect("chat rooms poisoned");
+		let mut declarations =
+			self.mock.chat_declarations.lock().expect("chat declarations poisoned");
+		let current = read_chat_feed_locked(&rooms, &declarations, room_id, &apply.read, self.persist);
+		if current != apply.expected {
+			return Ok(ChatFeedApplyOutcome::Changed { current });
+		}
+		write_chat_feed(
+			declarations.entry(room_id.to_owned()).or_default(),
+			apply.write,
+			apply.update,
+		);
+		Ok(ChatFeedApplyOutcome::Committed)
+	}
+}
+
+#[async_trait::async_trait]
+impl ChatFeedStorage for MockPlatform {
+	fn records_noop_updates(&self) -> bool {
+		true
+	}
+
+	async fn read_chat_feed(
+		&self,
+		product: &ProductContext,
+		room_id: &str,
+		read: ChatFeedRead,
+	) -> Result<Option<ChatFeedRoomSnapshot>, latest::GenericError> {
+		MockFeedStorage { mock: self, persist: None }.read_chat_feed(product, room_id, read).await
+	}
+
+	async fn apply_chat_feed(
+		&self,
+		product: &ProductContext,
+		room_id: &str,
+		apply: ChatFeedApply,
+	) -> Result<ChatFeedApplyOutcome, latest::GenericError> {
+		MockFeedStorage { mock: self, persist: None }.apply_chat_feed(product, room_id, apply).await
 	}
 }
 

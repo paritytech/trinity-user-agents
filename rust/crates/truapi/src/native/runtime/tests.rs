@@ -182,6 +182,63 @@ fn process_runtime_shares_authority_and_replaces_one_chat_execution_per_product(
 		.expect("replacement execution has a fresh buffer");
 }
 
+// A native host that serves chat has the core decide its feed updates: the
+// execution hands its connections the chat callbacks as the feed store, so a
+// feed update reaches the host as `read_feed` and `apply_feed`.
+#[test]
+fn a_chat_execution_decides_feed_updates_through_the_host_store() {
+	let host = NativeTrUApiHostRuntime::with_runtime_config(
+		Arc::new(EventCallbacks::new()),
+		native_host_runtime_config(),
+	)
+	.expect("host runtime config should be valid");
+	let chat_host = Arc::new(EventCallbacks::new());
+	let chat = host
+		.open_product_execution(
+			chat_host.clone(),
+			Some(chat_host.clone()),
+			None,
+			native_execution_config("chat.dot", ExecutableKind::Worker),
+		)
+		.expect("Chat execution should open");
+	let without_chat = host
+		.open_product_execution(
+			Arc::new(EventCallbacks::new()),
+			None,
+			None,
+			native_execution_config("plain.dot", ExecutableKind::Worker),
+		)
+		.expect("Worker execution should open");
+	let unserved_host = Arc::new(EventCallbacks::new());
+	*unserved_host.chat_unserved.lock().expect("unserved mutex poisoned") = true;
+	let unserved = host
+		.open_product_execution(
+			unserved_host.clone(),
+			Some(unserved_host),
+			None,
+			native_execution_config("unserved.dot", ExecutableKind::Worker),
+		)
+		.expect("Chat execution should open");
+
+	let store = chat.adapters().chat_feed_storage.expect("a chat host serves the feed store");
+	futures::executor::block_on(store.read_chat_feed(
+		&chat.product,
+		"support",
+		crate::host_logic::chat_rooms::ChatFeedRead {
+			message_id: "m1".to_string(),
+			reply_to: None,
+		},
+	))
+	.expect("the host answers the read");
+
+	assert_eq!(*chat_host.chat_feed.lock().expect("feed mutex poisoned"), ["read support"]);
+	assert!(without_chat.adapters().chat_feed_storage.is_none());
+	assert!(
+		unserved.adapters().chat_feed_storage.is_none(),
+		"a host that does not serve the store keeps feed updates on `update_chat_feed`, which answers `Unsupported`"
+	);
+}
+
 #[test]
 fn a_renderer_action_reaches_the_product_that_rendered_it() {
 	let host = NativeTrUApiHostRuntime::with_runtime_config(

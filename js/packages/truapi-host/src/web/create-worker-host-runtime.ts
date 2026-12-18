@@ -24,6 +24,7 @@ import {
   RendererNode as RendererNodeCodec,
 } from "@parity/truapi";
 import { PermissionAuthorizationRequest as PermissionAuthorizationRequestCodec } from "../generated/host-callbacks.js";
+import type { ChatFeedStorageCallbacks } from "../chat-room-rules.js";
 import { createWasmRawCallbacks } from "../generated/host-callbacks-adapter.js";
 import type { RawCallbacks } from "../generated/host-callbacks-adapter.js";
 import { isLoopbackWsUrl } from "../worker-protocol.js";
@@ -953,6 +954,12 @@ function teardown(state: RuntimeState, error: Error, fault: boolean): void {
 
 export interface CreateWebWorkerPairingHostRuntimeOptions {
   logLevel?: LogLevel;
+  /**
+   * The store through which the core decides feed updates. Its callbacks
+   * answer the worker next to the generated ones. Without it, feed updates go
+   * to `chat.updateChatFeed`.
+   */
+  chatFeedStorage?: ChatFeedStorageCallbacks;
   hostConfig: WebWorkerHostConfig;
   initTimeoutMs?: number;
   /**
@@ -988,7 +995,24 @@ export function createWebWorkerPairingHostRuntime(
   host: WebWorkerHostCallbacks,
   options: CreateWebWorkerPairingHostRuntimeOptions,
 ): Promise<WorkerPairingHostRuntime> {
-  const callbacks = createWasmRawCallbacks(host);
+  const storage = options.chatFeedStorage;
+  if (
+    storage !== undefined &&
+    (typeof storage?.readChatFeed !== "function" ||
+      typeof storage?.applyChatFeed !== "function")
+  ) {
+    worker.terminate();
+    return Promise.reject(
+      new TypeError("supply readChatFeed and applyChatFeed together"),
+    );
+  }
+  const callbacks = {
+    ...createWasmRawCallbacks(host),
+    ...(storage && {
+      readChatFeed: storage.readChatFeed.bind(storage),
+      applyChatFeed: storage.applyChatFeed.bind(storage),
+    }),
+  };
 
   return new Promise((resolve, reject) => {
     const state: RuntimeState = {
@@ -1217,6 +1241,9 @@ export function createWebWorkerPairingHostRuntime(
             game: host.game !== undefined,
             contacts: host.contacts !== undefined,
             scanner: host.scanner !== undefined,
+          },
+          chatFeedStorage: storage && {
+            recordChatFeedNoOps: storage.recordChatFeedNoOps,
           },
           debuggerUrl: debuggerDial,
           role: options.role,

@@ -422,11 +422,13 @@ final class StubChatHostBridge: ChatHostBridge {
 
     func deleteRoom(roomId _: String) async throws -> ChatRoomChangeOutcome { .applied }
 
-    func updateFeed(
-        roomId _: String,
-        update _: ChatFeedUpdate,
-        persist _: Bool
-    ) async throws -> ChatFeedOutcome { .applied }
+    var servesFeed: Bool { true }
+
+    func readFeed(roomId _: String, read _: ChatFeedRead) async throws -> ChatFeedRoomSnapshot? {
+        nil
+    }
+
+    func applyFeed(roomId _: String, apply _: ChatFeedApply) async throws -> ChatFeedApplyOutcome { .committed }
 }
 
 private extension CoreAttributeValue {
