@@ -5,6 +5,6 @@ package io.paritytech.polkadotapp.feature_chats_api.domain.derivation
  * that owns product derivation, so chats never has to know how product paths are built.
  */
 interface ChatProductSubtreeProvider {
-    /** Suspends until the network's TLD is settled: a path built from a guessed TLD would mint keys of no network. */
+    /** Suspends until the network's TLD is known: a path built from a guessed TLD would mint keys of no network. */
     suspend fun subtreePath(): String
 }
