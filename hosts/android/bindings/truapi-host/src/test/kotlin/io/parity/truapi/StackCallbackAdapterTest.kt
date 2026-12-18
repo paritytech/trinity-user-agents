@@ -12,8 +12,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import uniffi.truapi.HostRejection
+import uniffi.truapi.StackFetchAnswer
 import uniffi.truapi.StackFetchRequest
-import uniffi.truapi.StackFetchResponse
 import uniffi.truapi.StackStatus
 import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.milliseconds
@@ -32,68 +32,63 @@ class StackCallbackAdapterTest {
     fun tearDown() = server.close()
 
     @Test
-    fun `a document comes with the ETag the next fetch sends back`() {
+    fun `the answer comes back with its ETag`() {
         server.enqueue(MockResponse.Builder().code(200).addHeader("ETag", "\"7\"").body("{}").build())
 
-        val response = fetch(ifNoneMatch = null) as StackFetchResponse.Document
-
         assertEquals(
-            listOf("{}", "\"7\"", null),
-            listOf(response.bytes.decodeToString(), response.etag, server.takeRequest().headers["If-None-Match"]),
+            listOf(answered(200, etag = "\"7\"", body = "{}"), null),
+            listOf(fetch(ifNoneMatch = null).fields(), server.takeRequest().headers["If-None-Match"]),
         )
     }
 
     @Test
-    fun `an unchanged descriptor costs no body`() {
+    fun `the ETag the core holds is sent as If-None-Match`() {
         server.enqueue(MockResponse.Builder().code(304).build())
 
-        val response = fetch(ifNoneMatch = "\"7\"")
-
         assertEquals(
-            listOf<Any?>(StackFetchResponse.NotModified, "\"7\""),
-            listOf(response, server.takeRequest().headers["If-None-Match"]),
+            listOf(answered(304), "\"7\""),
+            listOf(fetch(ifNoneMatch = "\"7\"").fields(), server.takeRequest().headers["If-None-Match"]),
         )
     }
 
-    // The core takes a 304 as the server vouching for the copy it holds, which only the ETag sent with the request
-    // names.
+    // The core refuses a body past `maxBytes`, so the rest of it is not read.
     @Test
-    fun `a not modified nobody asked for fails`() {
-        server.enqueue(MockResponse.Builder().code(304).build())
+    fun `reading stops once the body passes the limit`() {
+        server.enqueue(MockResponse.Builder().code(200).body("abcdef").build())
 
-        assertEquals("the server answered HTTP 304", rejection { fetch(ifNoneMatch = null) })
+        assertEquals(answered(200, body = "abcd"), fetch(ifNoneMatch = null, maxBytes = 3u).fields())
     }
 
+    // The core reads only a 200's body, so the host does not wait for an error page to finish.
     @Test
-    fun `a body past the limit fails`() {
-        server.enqueue(MockResponse.Builder().code(200).body("abcd").build())
-        server.enqueue(MockResponse.Builder().code(200).body("abcd").build())
+    fun `an error status comes back without its body`() {
+        server.enqueue(MockResponse.Builder().code(503).body("<html>").build())
 
-        val atTheLimit = fetch(ifNoneMatch = null, maxBytes = 4u) as StackFetchResponse.Document
-
-        assertEquals(
-            listOf("abcd", "the body is larger than 3 bytes"),
-            listOf(atTheLimit.bytes.decodeToString(), rejection { fetch(ifNoneMatch = null, maxBytes = 3u) }),
-        )
+        assertEquals(answered(503), fetch(ifNoneMatch = null).fields())
     }
 
+    // The descriptor's URL rules cover only the URL in the stack's link, so the redirect itself is the answer.
     @Test
-    fun `another status fails with its code`() {
-        server.enqueue(MockResponse.Builder().code(503).build())
-
-        assertEquals("the server answered HTTP 503", rejection { fetch(ifNoneMatch = null) })
-    }
-
-    // The descriptor's URL rules cover only the URL in the stack's link.
-    @Test
-    fun `a redirect is not followed`() {
-        server.enqueue(MockResponse.Builder().code(302).addHeader("Location", server.url("/elsewhere")).build())
+    fun `a redirect is answered, not followed`() {
+        val elsewhere = server.url("/elsewhere").toString()
+        server.enqueue(MockResponse.Builder().code(302).addHeader("Location", elsewhere).build())
         server.enqueue(MockResponse.Builder().code(200).body("{}").build())
 
         assertEquals(
-            listOf<Any>("the server answered HTTP 302", 1),
-            listOf(rejection { fetch(ifNoneMatch = null) }, server.requestCount),
+            listOf<Any>(answered(302, location = elsewhere), 1),
+            listOf(fetch(ifNoneMatch = null).fields(), server.requestCount),
         )
+    }
+
+    // A fetch fails only when no answer could be read; every answer goes to the core.
+    @Test
+    fun `a server that cannot be reached fails`() {
+        val url = server.url("/trinity-stack.json").toString()
+        server.close()
+
+        assertThrows(HostRejection.Rejected::class.java) {
+            runBlocking { adapter.fetchStackDescriptor(StackFetchRequest(url = url, ifNoneMatch = null, maxBytes = 1_024u)) }
+        }
     }
 
     // The core stops waiting for a fetch that takes too long. A blocked socket read ignores the coroutine's
@@ -131,13 +126,17 @@ class StackCallbackAdapterTest {
         assertEquals(1, changes)
     }
 
-    private fun fetch(ifNoneMatch: String?, maxBytes: UInt = 1_024u): StackFetchResponse =
+    private fun fetch(ifNoneMatch: String?, maxBytes: UInt = 1_024u): StackFetchAnswer =
         runBlocking { adapter.fetchStackDescriptor(request(ifNoneMatch, maxBytes)) }
+
+    // The generated record compares its body by reference, so tests compare the body's text.
+    private fun StackFetchAnswer.fields() = listOf(status, etag, location, body.decodeToString())
+
+    private fun answered(status: Int, etag: String? = null, location: String? = null, body: String = "") =
+        listOf(status.toUShort(), etag, location, body)
 
     private fun request(ifNoneMatch: String?, maxBytes: UInt) =
         StackFetchRequest(url = server.url("/trinity-stack.json").toString(), ifNoneMatch = ifNoneMatch, maxBytes = maxBytes)
-
-    private fun rejection(fetch: () -> Unit): String = assertThrows(HostRejection.Rejected::class.java, fetch).reason
 
     private object IgnoredStatus : StackHostBridge {
         override fun stackChanged(status: StackStatus) {}

@@ -206,11 +206,12 @@ it builds the runtime, on first use, so the core fetches the descriptor the
 stack's operator publishes and stores each newer copy. A copy that changes the
 chains runs from the next launch, as `restartRequired` in the status says; the
 app does not build the runtime again while it runs. The provider asks for a
-fetch each time the app returns to the foreground, and the bridge writes each
-`StackStatus` to the app's log. That line stays on the device, since a failed
-fetch names what the device could not reach.
+fetch each time the app returns to the foreground, and the core logs each
+`StackStatus` it reports under the marker `truapi.stack.status`. `logCoreLine`
+writes the line at debug level under the `truapi.core` tag, so it stays on the
+device, in the log of the builds with the debug menu.
 
-The bridge also passes each status to `StackNotices`, which asks the core's
+The bridge passes each status to `StackNotices`, which asks the core's
 `StackNoticeTracker` what the stack banner shows and holds the answer.
 `RootActivity` shows it above the payments notice, under the chain health bar.
 Release and Safetynet builds make the tracker for users, the other builds for
@@ -221,19 +222,15 @@ arrives off the main thread. One `StackNotices` serves the whole process, so a
 notice the user closed stays closed until the app is started again.
 
 The app's dotNS TLD is the bundled stack's: `BundledStackTldProvider`, which
-`ProductsModule` binds as the `DotNsTldProvider`, reads `tld()` from the
-`Stack` it opens, and reads no chain. It opens the stack, which loads the core,
-on the first read rather than when the app builds its initializers on the main
-thread at start, and `getTld()` opens it on the IO dispatcher, since those
-initializers read the TLD from coroutines on the main thread. The core refuses
-any copy of the stack that changes the TLD, so it stays the same for as long as
-the build is installed, and the wallet derives its reserved identities under
-the TLD the core runs. A build whose stack does not open has no TLD. Older
-builds read the TLD from the People chain and saved it. `SavedDotNsTldCleanup`
-removes that copy at launch, on the IO dispatcher, and when it differs from the
-stack's TLD it writes a warning under `truapi.stack`, which leaves the device
-on builds that report to Sentry: the install's accounts then derive under other
-keys, which the app cannot show otherwise.
+`ProductsModule` binds as the `DotNsTldProvider`, reads it from the
+`networkSuffix()` of the `Stack` it opens, the TLD's bytes, and reads no chain.
+It opens the stack, which loads the core, on the first read rather than when
+the app builds its initializers on the main thread at start, and `getTld()`
+opens it on the IO dispatcher, since those initializers read the TLD from
+coroutines on the main thread. The core refuses any copy of the stack that
+changes the TLD, so it stays the same for as long as the build is installed,
+and the wallet derives its reserved identities under the TLD the core runs. A
+build whose stack does not open has no TLD.
 
 The services and contracts the app's own features use come from the stack too:
 the DUB, the TURN issuer, the IPFS gateway, the dotNS content resolver and
@@ -257,18 +254,19 @@ passes the Remote Config chain list through `StackServices.chainConfig`, so the
 stack's relay, Asset Hub, People and Bulletin entries take their genesis hash,
 nodes, parent and HOP nodes from the stack and keep their name, icon and assets
 from Remote Config. Once the list parses, `ChainSyncService` has
-`StackChainCaches` compare each stack chain's `cacheKey` with the one it
-stored. For a chain whose key moved or was never stored, it drops the chain's
-`chain_runtimes` row and its rows in the storage cache, then reconnects the
-chain's socket to the node it is on. The update systems may already be running,
-and an updater writes its key again only when the value changes, so until the
-reconnect sends every subscription again, a reader waiting for a dropped key
-(`DbStorageCache.getEntry`, `observeEntries`) blocks. The runtime version
-subscription is sent again too, which recreates the row and has the runtime
-sync fetch the metadata again. The sync then writes the chains, and only then
-records the new keys: a sync that fails to write them leaves the old keys, so
-the next one drops again. A failed read leaves the chains the database holds,
-and the chain sync tries again.
+`StackChainCaches` ask the core's `staleChainCaches` which stack chains'
+`cacheKey` moved from the record the app stored. For a chain whose key moved or
+was never stored, it drops the chain's `chain_runtimes` row and its rows in the
+storage cache, then reconnects the chain's socket to the node it is on. The
+update systems may already be running, and an updater writes its key again only
+when the value changes, so until the reconnect sends every subscription again,
+a reader waiting for a dropped key (`DbStorageCache.getEntry`,
+`observeEntries`) blocks. The runtime version subscription is sent again too,
+which recreates the row and has the runtime sync fetch the metadata again. The
+sync then writes the chains, and only then stores the core's new record: a sync
+that fails to write them leaves the old record, so the next one drops again. A
+failed read leaves the chains the database holds, and the chain sync tries
+again.
 
 ### Chain agreement
 
