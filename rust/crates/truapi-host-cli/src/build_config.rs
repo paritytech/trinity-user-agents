@@ -2,7 +2,7 @@
 //! a `*.build.json` file with the core's reader, and [`check`] checks it
 //! against its descriptor copy.
 
-use std::{collections::BTreeSet, path::Path};
+use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use truapi::{
@@ -31,10 +31,9 @@ pub fn read(path: &Path) -> Result<BuildConfig> {
 /// allowed them would no longer follow a wipe. It also fails when `chainIds`
 /// names a role the copy has no chain for. The core ignores such a role, so
 /// a misspelt one would leave the app's data under an id no chain has. It
-/// fails too when two roles share an id, which would mix two chains' data,
-/// and when the copy lacks a service a native app launches with, such as the
-/// DUB or the Coinage instance, since a fresh install of that app would stop
-/// at launch.
+/// fails too when the copy lacks a service a native app launches with, such
+/// as the DUB or the Coinage instance, since a fresh install of that app
+/// would stop at launch.
 /// `validUntil` and `expiresAt` are not checked.
 pub fn check(config: &BuildConfig, copy: &[u8]) -> Result<()> {
 	let copy_name = config.descriptor_file_name();
@@ -63,10 +62,6 @@ pub fn check(config: &BuildConfig, copy: &[u8]) -> Result<()> {
 	let app_ids = config.app_ids();
 	if let Some(role) = app_ids.chains.keys().find(|role| descriptor.chain(role).is_none()) {
 		bail!("chainIds names the role {role}, but {copy_name} has no chain with it");
-	}
-	let ids: BTreeSet<&String> = app_ids.chains.values().collect();
-	if ids.len() < app_ids.chains.len() {
-		bail!("chainIds gives two roles the same id");
 	}
 	Ok(())
 }
