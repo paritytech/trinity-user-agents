@@ -55,6 +55,30 @@ one the wallet's reserved identities derive under. A config the core cannot
 read, or a stack that fails its checks, makes the `TrUAPIHostRuntime`
 constructor throw `NativeRuntimeConfigException.Invalid`.
 
+Install a `StackHostBridge` with `runtime.setStack(bridge)` to follow the
+descriptor the stack's operator publishes. The runtime fetches the descriptor
+again on the core's schedule and whenever the host calls `refreshStack()`, as
+when the app returns to the foreground. It fetches with the platform's
+`HttpURLConnection`, so the host supplies no HTTP client. It passes the bridge a
+`StackStatus` when the bridge is installed and each time the status changes,
+and `stackStatus()` returns the current one. A `StackNoticeTracker` made for
+users or testers turns each status into what the app's stack banner shows.
+Without a bridge, the runtime keeps the copy it started from. `StackStatus` in
+[source.rs](../../rust/crates/truapi/src/stack/source.rs) documents its fields.
+
+Before building the runtime, read the services and contracts the app's own
+features use, such as the DUB and the dotNS contracts, with
+`BundledStack.launchServices(databaseDirectory)`, and pass them to each runtime
+as `HostRuntimeConfig.launchServices`. Both are documented in
+[config.rs](../../rust/crates/truapi/src/native/config.rs).
+`StackServices.chainConfig(config, databaseDirectory)` writes the stack's chains
+into the app's own chain config, with the payment asset as the core read it from
+the stack's chains, as
+[chain_config.rs](../../rust/crates/truapi/src/stack/chain_config.rs) describes.
+Pass the directory the runtime keeps its database in. When a read of the core
+changes that config, the bridge's `chainConfigChanged()` asks the app to write it
+again.
+
 ### Compatibility
 
 - **minSdk**: 29 (Android 10). Aligns with the polkadot-app-android-v2 floor.

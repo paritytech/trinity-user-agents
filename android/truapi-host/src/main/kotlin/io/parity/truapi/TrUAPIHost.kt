@@ -157,6 +157,10 @@ import uniffi.truapi.NativeBalanceCallbacks
 import uniffi.truapi.NativePaymentCallbacks
 import uniffi.truapi.NativeScannerCallbacks
 import uniffi.truapi.NativeTopUpCallbacks
+import uniffi.truapi.NativeStackCallbacks
+import uniffi.truapi.StackFetchAnswer
+import uniffi.truapi.StackFetchRequest
+import uniffi.truapi.StackStatus
 import uniffi.truapi.ExecutableKind
 import uniffi.truapi.ImageSource
 import uniffi.truapi.chatRoomIconText
@@ -1279,6 +1283,35 @@ private class BalanceCallbackAdapter(private val bridge: BalanceHostBridge) : Na
     override suspend fun followBalance() = withHostRejection { bridge.followBalance() }
 }
 
+/** Receives the status of the Trinity stack the runtime runs. Install it with [TrUAPIHostRuntime.setStack]. */
+interface StackHostBridge {
+    /** Called on install and on every change, on a core thread, so return promptly. */
+    fun stackChanged(status: StackStatus)
+
+    /**
+     * Called when the chain config that `StackServices.chainConfig(config, databaseDirectory)` writes changes, as when
+     * the core first reads the payment asset from its chains. Take it again, even while a sync that took it earlier is
+     * still running. Called on a core thread, so return promptly. A host that writes no chain config has nothing to
+     * take again.
+     */
+    fun chainConfigChanged() {}
+}
+
+/** Fetches the stack's descriptor with [HttpURLConnection][java.net.HttpURLConnection] and passes each status to [bridge]. */
+internal class StackCallbackAdapter(private val bridge: StackHostBridge) : NativeStackCallbacks {
+    override suspend fun fetchStackDescriptor(request: StackFetchRequest): StackFetchAnswer =
+        withHostRejection { downloadStackDescriptor(request) }
+
+    // Infallible across the FFI, as `onCoreLog` is.
+    override fun stackChanged(status: StackStatus) {
+        runCatching { bridge.stackChanged(status) }
+    }
+
+    override fun chainConfigChanged() {
+        runCatching { bridge.chainConfigChanged() }
+    }
+}
+
 /**
  * Bootstrap helper for the native localhost WebSocket bridge that a product
  * execution starts.
@@ -1334,6 +1367,30 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
         val adapter = ScannerCallbackAdapter(scanner)
         scannerRetainer = adapter
         return inner.setScannerCallbacks(adapter)
+    }
+
+    // Co-owns the stack adapter for as long as the runtime holds it.
+    private var stackRetainer: NativeStackCallbacks? = null
+
+    /**
+     * Follow the descriptor the stack's operator publishes, fetched on the core's schedule and on [refreshStack].
+     * Without it the runtime keeps the copy it started from.
+     *
+     * Set-once: returns whether this call installed [stack]. The runtime keeps [stack] alive, so [stack] must not
+     * hold the runtime.
+     */
+    fun setStack(stack: StackHostBridge): Boolean {
+        val adapter = StackCallbackAdapter(stack)
+        stackRetainer = adapter
+        return inner.setStackCallbacks(adapter)
+    }
+
+    /** The current status of the stack the runtime runs. */
+    fun stackStatus(): StackStatus = inner.stackStatus()
+
+    /** Fetch the descriptor now without waiting, as when the app returns to the foreground. Does nothing before [setStack]. */
+    fun refreshStack() {
+        inner.refreshStack()
     }
 
     // Co-owns the funding adapter for as long as the runtime holds it.

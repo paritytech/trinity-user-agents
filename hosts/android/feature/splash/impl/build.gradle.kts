@@ -18,8 +18,12 @@ dependencies {
     implementation(project(":design"))
     implementation(project(":chains"))
     implementation(project(":tools:remoteconfig:api"))
+    implementation(project(":bindings:truapi-host"))
 
     implementation(project(":feature:account:api"))
     implementation(project(":feature:usernames:api"))
     implementation(project(":feature:statement-store:api"))
+
+    testImplementation(project(":test-shared"))
+    testImplementation(libs.mockk)
 }

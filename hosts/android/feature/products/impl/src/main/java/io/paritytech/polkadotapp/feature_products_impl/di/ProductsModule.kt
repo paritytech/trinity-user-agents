@@ -11,13 +11,16 @@ import dagger.multibindings.IntoSet
 import dagger.multibindings.Multibinds
 import io.paritytech.polkadotapp.common.BuildConfig
 import io.paritytech.polkadotapp.common.data.image.ImageLoaderComponentRegistrar
+import io.paritytech.polkadotapp.common.data.stack.StackServicesProvider
 import io.paritytech.polkadotapp.common.presentation.AppInitializer
 import io.paritytech.polkadotapp.common.presentation.deeplink.DeepLinkHandler
+import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.FeatureOption
 import io.paritytech.polkadotapp.common.utils.isEnabled
 import io.paritytech.polkadotapp.design.components.avatar.PublicProfileAvatarSource
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ExternalExtensionProvider
 import io.paritytech.polkadotapp.feature_chats_api.domain.search.ChatSearchResultProvider
+import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTldProvider
 import io.paritytech.polkadotapp.feature_dotns_api.presentation.DotNsServingHostResolver
 import io.paritytech.polkadotapp.feature_products_api.domain.browser.DevServerAddresses
 import io.paritytech.polkadotapp.feature_products_api.domain.browser.ProductSessionController
@@ -120,11 +123,14 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.topUpRequest.Execu
 import io.paritytech.polkadotapp.feature_products_impl.domain.topUpRequest.RealExecuteTopUpUseCase
 import io.paritytech.polkadotapp.feature_products_impl.domain.topUpRequest.RealTopUpService
 import io.paritytech.polkadotapp.feature_products_impl.domain.topUpRequest.TopUpService
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.BundledStackTldProvider
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.StackServicesStore
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIFundingCore
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIHostFunding
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIOurDeviceKeypairProvider
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIPairedHostCore
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIStack
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.truapiDatabaseDirectory
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.TrUAPIPocketFaceStreams
 import io.paritytech.polkadotapp.feature_products_impl.domain.usecase.RealResolveProductUseCase
 import io.paritytech.polkadotapp.feature_products_impl.domain.usecase.ResolveProductUseCase
@@ -149,6 +155,8 @@ import io.paritytech.polkadotapp.feature_statement_store_api.domain.OurDeviceKey
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import uniffi.truapi.Stack
+import uniffi.truapi.StackNoticeAudience
+import uniffi.truapi.StackNoticeTracker
 import javax.inject.Singleton
 
 @Module
@@ -159,6 +167,12 @@ internal interface ProductsModule {
 
     @Binds
     fun bindOurDeviceKeypairProvider(impl: TrUAPIOurDeviceKeypairProvider): OurDeviceKeypairProvider
+
+    @Binds
+    fun bindDotNsTldProvider(impl: BundledStackTldProvider): DotNsTldProvider
+
+    @Binds
+    fun bindStackServicesProvider(impl: StackServicesStore): StackServicesProvider
 
     @Binds
     @Singleton
@@ -406,6 +420,24 @@ internal interface ProductsModule {
         @Provides
         @Singleton
         fun provideStack(@ApplicationContext context: Context): Stack? = TrUAPIStack.openedOrNull(context)
+
+        @Provides
+        @Singleton
+        fun provideStackServicesStore(
+            @ApplicationContext context: Context,
+            coroutineDispatchers: CoroutineDispatchers,
+        ): StackServicesStore = StackServicesStore(
+            read = { TrUAPIStack.launchServices(context) },
+            coroutineDispatchers = coroutineDispatchers,
+            databaseDirectory = { truapiDatabaseDirectory(context).apply { mkdirs() }.absolutePath },
+        )
+
+        // Release builds are run by users, and Safetynet shows what Release ships. The other builds are run by
+        // testers, who see every state of the stack.
+        @Provides
+        @Singleton
+        fun provideStackNoticeTracker(): StackNoticeTracker =
+            StackNoticeTracker(if (BuildConfig.SAFETY_MODE) StackNoticeAudience.USERS else StackNoticeAudience.TESTERS)
 
         @Provides
         @SpaBrowserFragmentClass
