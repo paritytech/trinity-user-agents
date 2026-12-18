@@ -254,7 +254,7 @@ jobs:
           access_token_scopes: https://www.googleapis.com/auth/firebase.remoteconfig
           create_credentials_file: false
 
-      - name: Rotate the nightly's build numbers
+      - name: Publish the nightly as the latest build
         if: steps.setup.outputs.ready == 'true'
         env:
           REMOTE_CONFIG_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}

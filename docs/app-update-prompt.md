@@ -1,6 +1,6 @@
 # App update prompt
 
-The iOS and Android apps ask testers to install a newer nightly, and stop them using a build that is too far behind. Two Remote Config values per platform drive the prompt, and the nightly workflows set them after each build. The pattern follows Firebase's [minimum version guide](https://firebase.google.com/docs/remote-config/use-cases/minimum-version), comparing build numbers instead of version names.
+The iOS and Android apps ask testers to install a newer nightly, and can stop them using a build that is too far behind. Two Remote Config values per platform drive the prompt: the nightly workflows set the latest build after each nightly, and the minimum is set by hand. The pattern follows Firebase's [minimum version guide](https://firebase.google.com/docs/remote-config/use-cases/minimum-version), comparing build numbers instead of version names.
 
 ## Values
 
@@ -16,21 +16,18 @@ The build is `versionCode` on Android and `CFBundleVersion` on iOS. A missing va
 
 ## How a nightly sets them
 
-Once testers can install a nightly, the `update-prompt` job of `android-nightly.yml` (after the App Distribution upload) or `ios-nightly.yml` (after TestFlight has processed the build and handed it to its group) runs `scripts/publish-app-update-values.mjs` for its platform and that platform's condition with the new build number:
+Once testers can install a nightly, the `update-prompt` job of `android-nightly.yml` (after the App Distribution upload) or `ios-nightly.yml` (after TestFlight has processed the build and handed it to its group) runs `scripts/publish-app-update-values.mjs` for its platform and that platform's condition with the new build number. The new build becomes the latest, unless the current latest is already at or above it, so a rerun or a late build never lowers it.
 
-- A build that is not above the current latest changes nothing, so a rerun or a late build never lowers a value.
-- Otherwise the minimum becomes the larger of the current minimum and the current latest, and the latest becomes the new build.
-
-A tester one nightly behind is asked to update, and two nightlies behind is blocked. A block only ever starts once a newer build that lifts it has been installable for a night.
+Every tester on an older build is then asked to update. A nightly never changes the minimum, so it never blocks anyone.
 
 Only a build of `main` publishes. An iOS night started with another `source_ref` builds that branch and leaves the values alone.
 
-The Remote Config API only publishes whole templates, and this template also carries every other setting the apps read. The script reads the live template, changes the platform's two values for the condition, and refuses to publish if anything else differs. It validates the result, then publishes against the etag it read, and reads again if someone edited the template in the meantime. Each publish is described as `Nightly <platform> build <n> for <condition>` in the console's version history.
+The Remote Config API only publishes whole templates, and this template also carries every other setting the apps read. The script reads the live template, changes the platform's latest build for the condition, and refuses to publish if anything else differs. It validates the result, then publishes against the etag it read, and reads again if someone edited the template in the meantime. Each publish is described as `Nightly <platform> build <n> for <condition>` in the console's version history.
 
 ## Changing the values by hand
 
-- To force a fix out, raise the platform's `app_update_minimum_build_<platform>` for the condition to that build in the Firebase console. A nightly never lowers a minimum set by hand.
-- To unblock testers after a bad build, lower the platform's values for the condition in the console. The next nightly rotates from the values it finds.
+- To force a fix out, or to stop testers using builds that no longer work, raise the platform's `app_update_minimum_build_<platform>` for the condition to the first build they need. Testers below it are blocked until they update.
+- To unblock testers after a bad build, lower the platform's values for the condition in the console. The next nightly raises the latest from the value it finds.
 - To stop publishing for a platform, clear its condition variable in the repository settings.
 
 ## One-time setup
@@ -39,7 +36,7 @@ The devops team manages the service account the jobs publish with. It holds only
 
 To turn publishing on for a platform:
 
-1. Create `app_update_minimum_build_<platform>` and `app_update_latest_build_<platform>` as Number parameters with the default value `0`. The script refuses to run when either is missing.
+1. Create `app_update_latest_build_<platform>` as a Number parameter with the default value `0`. The script refuses to run when it is missing. Create `app_update_minimum_build_<platform>` the same way when you first need to block a build.
 2. Give `app_update_url_<platform>` its value under the condition that matches nightly builds only, the one on the `environment` custom signal being `nightly`. Without it the prompt shows no button.
 3. Add the repository secrets `APP_UPDATE_SERVICE_ACCOUNT` (the account's email), `ANDROID_FIREBASE_PROJECT_ID` and `IOS_FIREBASE_PROJECT_ID`.
 4. Add the platform's variable, `ANDROID_NIGHTLY_UPDATE_CONDITION` or `IOS_NIGHTLY_UPDATE_CONDITION`, set to that condition's name. Until a platform has the secrets and its variable, its job logs a notice and publishes nothing.

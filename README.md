@@ -203,7 +203,7 @@ scripts/bundle-size.mjs    Measure the JS and WASM the truapi-* packages ship, a
 scripts/ci-gates.py        Evaluate .github/hosts.json, what each host is built from, into the
                            ci.yml change gates
 scripts/publish-app-update-values.mjs
-                           Move a nightly app's update-prompt builds in Remote Config
+                           Set a nightly app's latest update-prompt build in Remote Config
 ```
 
 Taking a screenshot opens **Report app issue** wherever the shake-opened Debug

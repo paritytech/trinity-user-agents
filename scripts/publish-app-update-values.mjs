@@ -6,8 +6,8 @@ import {
 } from "./lib/app-update-values.mjs";
 
 /**
- * Publish a nightly's build number to the Remote Config values that drive the
- * apps' update prompt, after the build can be installed:
+ * Publish a nightly's build number as the latest build in the Remote Config
+ * value that drives the apps' update prompt, after the build can be installed:
  *
  *   REMOTE_CONFIG_PROJECT_ID=<project> REMOTE_CONFIG_ACCESS_TOKEN=<token> \
  *   APP_UPDATE_PLATFORM=<android|ios> APP_UPDATE_CONDITION='<condition name>' \
@@ -15,7 +15,7 @@ import {
  *
  * The token belongs to a service account holding only Firebase Remote Config
  * Admin; the nightly workflows mint it through workload identity. `--dry-run`
- * asks the API to validate the rotated template without publishing it.
+ * asks the API to validate the updated template without publishing it.
  * docs/app-update-prompt.md describes the values and the one-time setup.
  */
 
