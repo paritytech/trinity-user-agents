@@ -395,16 +395,10 @@ fn a_reentrant_call_from_the_engine_does_not_deadlock() {
 	manager.acquire(&ProductId::for_test("a.dot"));
 	manager.release(&ProductId::for_test("a.dot"));
 
-	// The nested pair runs while the outer `Stop` is still on the stack, so
-	// its own `Start`/`Stop` are delivered after it, by the outer drain.
 	assert_eq!(
 		*engine.seen.lock().expect("recorder mutex poisoned"),
-		vec![
-			WorkerTransition::Start,
-			WorkerTransition::Stop,
-			WorkerTransition::Start,
-			WorkerTransition::Stop,
-		]
+		vec![WorkerTransition::Start, WorkerTransition::Stop],
+		"the nested claim ended before its start could reach the engine"
 	);
 	assert_eq!(manager.count(&ProductId::for_test("a.dot")), 0);
 }
@@ -507,23 +501,24 @@ impl WorkerEngine for Counter {
 }
 
 #[test]
-fn a_reference_taken_before_the_engine_is_reported_once_it_arrives() {
+fn installing_the_engine_only_starts_the_current_attempt() {
 	let manager = manager();
-	// A host that counts before it listens still owns the reference, so
-	// the transition has to survive the wait rather than be dropped: the
-	// count never crosses zero again to produce a second one.
-	manager.acquire(&ProductId::for_test("a.dot"));
+	let product = ProductId::for_test("a.dot");
+	manager.acquire(&product);
+	manager.release(&product);
+	manager.acquire(&product);
 
 	let recorder = Arc::new(Recorder::default());
 	assert!(manager.install_engine(recorder.clone()), "a manager accepts its first engine");
-	assert_eq!(recorder.seen(), vec![("a.dot".to_string(), WorkerTransition::Start)]);
+	assert_eq!(recorder.seen(), vec![(product.to_string(), WorkerTransition::Start)]);
+	assert_eq!(recorder.latest().id(), current(&manager, &product));
 
-	manager.release(&ProductId::for_test("a.dot"));
+	manager.release(&product);
 	assert_eq!(
 		recorder.seen(),
 		vec![
-			("a.dot".to_string(), WorkerTransition::Start),
-			("a.dot".to_string(), WorkerTransition::Stop),
+			(product.to_string(), WorkerTransition::Start),
+			(product.to_string(), WorkerTransition::Stop),
 		]
 	);
 }
@@ -551,19 +546,21 @@ fn nothing_stays_queued_once_the_manager_falls_quiet() {
 	// after both are done, so a transition left queued is not drained by
 	// the next round's traffic before the check sees it missing.
 	let start = Arc::new(std::sync::Barrier::new(THREADS + 1));
+	let acquired = Arc::new(std::sync::Barrier::new(THREADS));
 	let finished = Arc::new(std::sync::Barrier::new(THREADS + 1));
 	let threads: Vec<_> = (0..THREADS)
 		.map(|index| {
 			let manager = manager.clone();
 			let start = start.clone();
+			let acquired = acquired.clone();
 			let finished = finished.clone();
 			std::thread::spawn(move || {
-				// One product per thread, so each round owes exactly one
-				// `Start` and one `Stop` per thread whatever the order.
 				let product_id = ProductId::for_test(&format!("product-{index}.dot"));
 				for _ in 0..ROUNDS {
 					start.wait();
 					manager.acquire(&product_id);
+					// Keep both claims live until the drain has delivered both starts.
+					acquired.wait();
 					manager.release(&product_id);
 					finished.wait();
 				}
