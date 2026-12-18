@@ -133,9 +133,12 @@ struct SPARustRuntimeTests {
         )
         let runtime = makeRuntime(configuration: configuration, logger: logger)
 
+        let engine = MockJSEngine()
+        engine.onInitialize = { throw ScriptExecutorError.engineInitFailed }
+
         // When
         await #expect(throws: ScriptExecutorError.self) {
-            try await runtime.start(with: FailingJSEngine())
+            try await runtime.start(with: engine)
         }
 
         // Then

@@ -26,7 +26,9 @@ struct TrUAPIWorkerRuntimeTests {
     func logsMemoryAtLaunchWhenTheEngineFailsToBoot() async {
         // Given
         let logger = RecordingLogger()
-        let runtime = makeRuntime(engine: FailingJSEngine(), logger: logger)
+        let engine = MockJSEngine()
+        engine.onInitialize = { throw ScriptExecutorError.engineInitFailed }
+        let runtime = makeRuntime(engine: engine, logger: logger)
 
         // When
         await #expect(throws: ScriptExecutorError.self) {
