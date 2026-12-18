@@ -519,7 +519,7 @@ mod orchestration {
 				let output = if runtime_method == "AccountNonceApi_account_nonce" &&
 					request["params"][1] != BLOCK_HASH
 				{
-					7u32.encode()
+					BEST_NONCE.encode()
 				} else {
 					runtime_call_output(runtime_method, validation_outcome)
 				};
@@ -648,7 +648,6 @@ mod orchestration {
 				let output = runtime_call_output(runtime_method, ValidationOutcome::Valid);
 				vec![response(json!(format!("0x{}", hex::encode(output))))]
 			},
-			"system_accountNextIndex" => vec![response(json!(POOL_NONCE))],
 			"chainHead_v1_unpin" | "chainHead_v1_unfollow" | "transactionWatch_v1_unwatch" => {
 				vec![response(JsonValue::Null)]
 			},
@@ -680,8 +679,8 @@ mod orchestration {
 		format!("0x{}", hex::encode(bytes))
 	}
 
-	/// The nonce `system_accountNextIndex` answers.
-	const POOL_NONCE: u64 = 7;
+	/// The nonce `AccountNonceApi_account_nonce` answers above the first block.
+	const BEST_NONCE: u32 = 7;
 
 	/// The newest finalized block the follow subscription announces.
 	fn legacy_finalized_hash(state: &ScriptedState) -> String {
@@ -836,10 +835,10 @@ mod orchestration {
 		let nonce = Compact::<u64>::decode(&mut extra).unwrap().0;
 
 		assert_eq!(era, Era::mortal(64, 1));
-		assert_eq!(nonce, POOL_NONCE);
+		assert_eq!(nonce, u64::from(BEST_NONCE));
 		assert!(store_signature_verifies_at(&transaction, value, finalized_hash));
 		assert!(!store_signature_verifies_at(&transaction, value, best_hash));
-		assert_eq!(provider.method_count("system_accountNextIndex"), 1);
+		assert_eq!(provider.runtime_call_blocks("AccountNonceApi_account_nonce").len(), 1);
 		assert_eq!(
 			provider.runtime_call_blocks("TaggedTransactionQueue_validate_transaction"),
 			vec![best_hash]
@@ -866,7 +865,7 @@ mod orchestration {
 		let transactions = provider.submitted_transactions();
 		let transaction = hex::decode(transactions[0].trim_start_matches("0x")).unwrap();
 		assert!(store_signature_verifies_at(&transaction, value, finalized_hash));
-		assert_eq!(provider.method_count("system_accountNextIndex"), 1);
+		assert_eq!(provider.runtime_call_blocks("AccountNonceApi_account_nonce").len(), 1);
 		assert_eq!(
 			provider.runtime_call_blocks("TaggedTransactionQueue_validate_transaction"),
 			vec![finalized_hash]

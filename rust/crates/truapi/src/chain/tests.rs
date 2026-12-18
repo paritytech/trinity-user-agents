@@ -62,7 +62,8 @@ pub struct Node {
 	/// Follow events announcing the blocks the submitted extrinsic lands in;
 	/// the chainHead backend reports an inclusion only once it saw the block.
 	follow_events: Vec<Value>,
-	watch_events: Vec<Value>,
+	/// The events the node sends on the watch of a submitted extrinsic.
+	pub watch_events: Vec<Value>,
 	/// Subscription ids of the follows opened so far.
 	follows: Vec<String>,
 	/// Whether a follow opens without sending an event.
@@ -79,8 +80,8 @@ pub struct Node {
 	/// The `RuntimeMetadataPrefixed` bytes the node serves, the bulletin
 	/// fixture unless a test sets another.
 	pub metadata: &'static [u8],
-	/// What `system_accountNextIndex` answers for every account.
-	pub account_next_index: u64,
+	/// What `AccountNonceApi_account_nonce` answers for every account.
+	pub account_nonce: u32,
 }
 
 impl Node {
@@ -112,7 +113,7 @@ impl Node {
 			replayed_finalized: 0,
 			next_operation: 0,
 			metadata: BULLETIN_METADATA_BYTES,
-			account_next_index: 0,
+			account_nonce: 0,
 		}
 	}
 
@@ -131,6 +132,9 @@ impl Node {
 	}
 
 	fn runtime_call(&self, method: &str, at: &Value) -> Vec<u8> {
+		if method == "AccountNonceApi_account_nonce" {
+			return self.account_nonce.encode();
+		}
 		if method != "TaggedTransactionQueue_validate_transaction" {
 			return runtime_call_serving_metadata(self.metadata, method).unwrap();
 		}
@@ -262,7 +266,6 @@ impl Node {
 				vec![response(block.unwrap_or(Value::Null))]
 			},
 			"chain_getFinalizedHead" => vec![response(json!(self.block(self.finalized).hash))],
-			"system_accountNextIndex" => vec![response(json!(self.account_next_index))],
 			"state_call" => {
 				let output = self.runtime_call(params[0].as_str().unwrap(), &params[2]);
 				vec![response(json!(format!("0x{}", hex::encode(output))))]
