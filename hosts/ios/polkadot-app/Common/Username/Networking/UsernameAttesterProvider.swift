@@ -25,7 +25,7 @@ final class StackDubAttesterProvider: UsernameAttesterProviderProtocol {
 
     func attester() async throws -> AccountId {
         guard let services = services.services() else {
-            throw StackServicesUnavailable()
+            throw StackServicesError.unavailable
         }
         return try await stackProvider.bundledStack().checkDubForClaim(
             databaseDirectory: stackProvider.coreDatabaseDirectory(),

@@ -5,7 +5,10 @@
 use std::{collections::BTreeSet, path::Path};
 
 use anyhow::{Context, Result, bail};
-use truapi::platform::{BuildConfig, HostChain, PaymentAsset, Stack};
+use truapi::{
+	platform::{BuildConfig, HostChain, PaymentAsset, Stack, StackRefresh},
+	time::{RealTimer, SystemClock},
+};
 
 use crate::stack_descriptor::{needs_reserved_values, refused};
 
@@ -33,11 +36,24 @@ pub fn read(path: &Path) -> Result<BuildConfig> {
 /// data, or when `paymentAssetIds` is set but leaves the core no payment asset
 /// to write, as when it lacks the chain that issues the asset or the chain
 /// that runs Coinage.
+/// It fails when the copy lacks a service a native app launches with, such
+/// as the DUB or the Coinage instance, since a fresh install of that app
+/// would stop at launch.
 /// `validUntil` and `expiresAt` are not checked.
 pub fn check(config: &BuildConfig, copy: &[u8]) -> Result<()> {
 	let copy_name = config.descriptor_file_name();
 	Stack::bundled(config.pointer(), copy, config.reserved_values())
 		.with_context(|| format!("the core refuses this config with {copy_name}"))?;
+	futures::executor::block_on(StackRefresh::launch_services_on(
+		config.pointer().clone(),
+		copy,
+		config.reserved_values().clone(),
+		config.app_ids().clone(),
+		None,
+		&RealTimer,
+		&SystemClock,
+	))
+	.with_context(|| format!("a native app built with {copy_name} would stop at launch"))?;
 	let descriptor = trinity_stack::open(copy, config.pointer()).map_err(refused)?.descriptor;
 	if config.reserved_values().allowed &&
 		!needs_reserved_values(&config.pointer().stack_id(), &descriptor)

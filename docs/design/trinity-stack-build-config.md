@@ -225,6 +225,9 @@ next to it and checks them together, without using the network:
 - Each role in `chainIds` and `paymentAssetIds` names a chain of the descriptor, and no two roles in `chainIds` share
   an id. A `paymentAssetIds` that is set lists both the chain that issues the payment asset and the chain that runs
   Coinage, so the core has an asset to write.
+- The descriptor names every service a native app launches with: the DUB with a TURN service, an IPFS gateway, the
+  dotNS content resolver and the Coinage instance. The command asks the core for the services a fresh install would
+  launch with, and an app missing one of them stops at launch.
 
 The refresh refuses an expired descriptor, but a copy can expire after the last refresh. Every pipeline that ships a
 build to users runs `stack verify --config` on its config first, and fails on an expired copy or on a config the core
