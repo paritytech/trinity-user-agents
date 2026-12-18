@@ -146,7 +146,9 @@ const unsubscribe = subscribeConnectionStatus((status) => {
 | `connectWebSocketHost(url): TrUApiClient`   | Use a host that serves frames over a WebSocket. |
 
 Native and CLI browser hosts inject a frame channel, and the SDK builds its
-client over it. Keep the client returned by `getClientSync()`:
+client over it. A host whose runtime has no `window` installs the channel as
+`__HOST_API_TRANSPORT__` on the global object, and `getClientSync()` finds it
+there. Keep the client returned by `getClientSync()`:
 it remains usable when the host replaces a disconnected connection. A request or
 subscription whose frame reached the host fails: the request rejects with
 `ConnectionResetError` and the subscription ends with that error as its cause. A

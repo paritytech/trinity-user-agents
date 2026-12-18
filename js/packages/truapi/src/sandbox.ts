@@ -30,7 +30,8 @@ import { tryCreateLegacyIframeProvider } from "./sandbox-legacy.js";
 export type ConnectionStatus = "disconnected" | "connecting" | "connected";
 
 /**
- * Frame channel a webview host injects as `window.__HOST_API_TRANSPORT__`.
+ * Frame channel a host injects as `__HOST_API_TRANSPORT__`: on `window` in a
+ * webview, on the global object in a runtime without a window.
  *
  * The host owns the connection to its core and recovers it. The product's own
  * client encodes every frame it sends, so a product speaks the protocol
@@ -60,6 +61,8 @@ declare global {
     /** Frame channel supplied by the embedding host. */
     __HOST_API_TRANSPORT__?: HostTransport;
   }
+  /** Frame channel supplied by a host whose runtime has no window. */
+  var __HOST_API_TRANSPORT__: HostTransport | undefined;
 }
 
 /** Endpoint explicitly selected by {@link connectWebSocketHost}. */
@@ -67,6 +70,11 @@ let webSocketEndpoint: string | null = null;
 
 function hostWindow(): Window | null {
   return typeof window === "undefined" ? null : window;
+}
+
+function injectedTransport(): HostTransport | undefined {
+  const win = hostWindow();
+  return win ? win.__HOST_API_TRANSPORT__ : globalThis.__HOST_API_TRANSPORT__;
 }
 
 /** The iframe host's `MessagePort`, which a rebuilt client reuses. */
@@ -93,10 +101,8 @@ function isIframe(): boolean {
  */
 export function isCorrectEnvironment(): boolean {
   if (webSocketEndpoint !== null) return true;
-  const win = hostWindow();
-  if (!win) return false;
-  if (win.__HOST_API_TRANSPORT__) return true;
-  return isIframe();
+  if (injectedTransport()) return true;
+  return hostWindow() !== null && isIframe();
 }
 
 /**
@@ -337,8 +343,7 @@ export function getClientSync(): TrUApiClient | null {
   if (!isCorrectEnvironment()) return null;
   try {
     const endpoint = webSocketEndpoint;
-    const injected =
-      endpoint === null ? hostWindow()?.__HOST_API_TRANSPORT__ : undefined;
+    const injected = endpoint === null ? injectedTransport() : undefined;
     if (injected) {
       cachedConnection = {
         client: createInjectedClient(injected),
