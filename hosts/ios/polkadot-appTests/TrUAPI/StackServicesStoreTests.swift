@@ -54,6 +54,22 @@ struct StackServicesStoreTests {
         ])
     }
 
+    /// A URL Foundation cannot read leaves the services unreadable for the run, so the launch stops on its error
+    /// screen instead of trapping in the feature that opens the URL.
+    @Test
+    func aServiceUrlFoundationCannotReadGivesNoServices() {
+        var services = Self.services
+        services.turn = ""
+        let store = StackServicesStore(
+            read: { [services] in services },
+            logger: StubLogger(),
+            issues: RecordingIssueReporter()
+        )
+
+        #expect(store.services() == nil)
+        #expect(store.urls() == nil)
+    }
+
     /// On a fresh install the app runs on the stack this build ships, which must name every service the app needs.
     @Test
     func aFreshInstallGetsEveryServiceTheAppNeeds() throws {
@@ -63,9 +79,7 @@ struct StackServicesStoreTests {
 
         let services = try TrUAPIBundledStack.load().launchServices(databaseDirectory: directory.path)
 
-        // The URL accessors trap on a URL Foundation cannot read.
-        let urls = [services.dub, services.turn, services.ipfsGateway].map { URL(string: $0) }
-        #expect(!urls.contains(nil), "the bundled stack names \(services)")
+        #expect((try? StackServiceUrls(services)) != nil, "the bundled stack names \(services)")
     }
 }
 
