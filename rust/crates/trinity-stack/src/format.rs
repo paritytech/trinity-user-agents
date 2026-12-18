@@ -1,4 +1,4 @@
-//! The value formats the RFC fixes: hex and URLs.
+//! The value formats the RFC fixes: hex, URLs and DNS labels.
 
 use crate::Error;
 use std::net::{Ipv4Addr, Ipv6Addr};
