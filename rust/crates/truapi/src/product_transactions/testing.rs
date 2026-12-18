@@ -10,7 +10,6 @@ use super::signer::ProductSigner;
 use crate::{
 	chain::{ExtrinsicService, Node, extrinsic_service_over_node},
 	host_internal::extrinsic::Sr25519Signer,
-	nft::ASSET_HUB_PIPELINE,
 	runtime::AuthorityError,
 };
 
@@ -78,5 +77,5 @@ impl ProductSigner for SwitchableSigner {
 pub fn offline_asset_hub() -> Arc<ExtrinsicService> {
 	let mut node = Node::new(4, 6);
 	node.metadata = ASSET_HUB_METADATA;
-	Arc::new(extrinsic_service_over_node(node, ASSET_HUB_PIPELINE))
+	Arc::new(extrinsic_service_over_node(node))
 }

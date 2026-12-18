@@ -15,11 +15,10 @@ use subxt::utils::{AccountId32, H256};
 use trinity_stack::{Chain, Descriptor};
 
 use crate::{
-	chain::{ExtrinsicService, FixedExtensionVersions, bundled_paseo_next_v2, live_chains},
+	chain::{ExtrinsicService, bundled_paseo_next_v2, live_chains},
 	chain_runtime::ChainRuntime,
 	durable::{DurableRegistry, DurableTxEngine, DurableTxId, DurableTxStatus, live_engine},
 	host_logic::root_entropy::RootEntropy,
-	nft::ASSET_HUB_PIPELINE,
 	pgas_claims::{
 		BuiltClaim, ClaimBuildError, ClaimSlot, PgasClaimBuilder, PgasClaims,
 		build_claim_in_free_slot, with_pgas_claims,
@@ -58,7 +57,6 @@ impl LivePerson {
 		let asset_hub = allowance_rpc(&chain, asset_hub_chain).await;
 		let people = allowance_rpc(&chain, people_chain).await;
 		let genesis = H256(asset_hub_chain.genesis());
-		let versions = FixedExtensionVersions::one_chain(genesis, ASSET_HUB_PIPELINE);
 		Self {
 			entropy,
 			network_suffix: alloc::slot::read_network_suffix(&asset_hub).await.unwrap(),
@@ -66,7 +64,7 @@ impl LivePerson {
 			people_metadata: alloc::fetch_metadata(&people).await.unwrap(),
 			asset_hub,
 			people,
-			extrinsics: ExtrinsicService::over_chain(chain.clone(), Arc::new(versions)),
+			extrinsics: ExtrinsicService::over_chain(chain.clone()),
 			chain,
 			genesis,
 		}

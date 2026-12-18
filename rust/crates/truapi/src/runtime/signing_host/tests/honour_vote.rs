@@ -177,8 +177,7 @@ fn reads_until_registration(metadata: &'static [u8]) -> Vec<(&'static str, Strin
 }
 
 /// A host whose People chain, after its client opens, answers `answers`. The
-/// chain's `Honour` pallet has no `clear` call, and the host builds People
-/// extrinsics as V5, which `Honour.bestow` must be.
+/// chain's `Honour` pallet has no `clear` call.
 fn host_on(answers: impl IntoIterator<Item = (&'static str, String)>) -> StubPlatform {
 	host_with_metadata(PEOPLE_METADATA, answers)
 }
@@ -190,16 +189,7 @@ fn host_with_metadata(
 ) -> StubPlatform {
 	let mut rpc_method_responses = people_chain(metadata);
 	rpc_method_responses.extend(answers);
-	// The test stack's People chain.
-	let people =
-		crate::platform::ChainExtensionVersion { genesis_hash: [0; 32], extension_version: 0 };
-	StubPlatform {
-		rpc_method_responses,
-		transaction_extension_versions: crate::platform::ExtensionVersionMap {
-			chains: vec![people],
-		},
-		..Default::default()
-	}
+	StubPlatform { rpc_method_responses, ..Default::default() }
 }
 
 /// A host on whose People chain the only People ring contains the user's key
@@ -533,15 +523,7 @@ fn clear_call() {
 	let reads = reads_until_sheet(&up_vote_on_chess(HonourRuntime::WithClear))
 		.into_iter()
 		.chain(reads_until_registration(PEOPLE_METADATA_WITH_CLEAR));
-	let people =
-		crate::platform::ChainExtensionVersion { genesis_hash: [0; 32], extension_version: 1 };
-	let platform = Arc::new(StubPlatform {
-		// This runtime lists `HonourAuth` in its individuality pipeline, version 1.
-		transaction_extension_versions: crate::platform::ExtensionVersionMap {
-			chains: vec![people],
-		},
-		..host_with_metadata(PEOPLE_METADATA_WITH_CLEAR, reads)
-	});
+	let platform = Arc::new(host_with_metadata(PEOPLE_METADATA_WITH_CLEAR, reads));
 	let (_dir, _, runtime) = active_host_on(platform.clone(), &chain);
 
 	let clear_result =

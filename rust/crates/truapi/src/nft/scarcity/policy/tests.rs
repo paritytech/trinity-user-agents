@@ -14,10 +14,7 @@ use crate::{
 	nft::{
 		ItemSlot, PurseId,
 		keys::ItemIndex,
-		scarcity::{
-			chain::TransferContext,
-			testing::{ASSET_HUB_PIPELINE, FixedMoveBudget},
-		},
+		scarcity::{chain::TransferContext, testing::FixedMoveBudget},
 		testing::{FixedEntropy, TEST_ENTROPY, TEST_INSTALLATION, imported_test_key},
 	},
 	runtime::AuthorityError,
@@ -36,7 +33,7 @@ const GENESIS: H256 = H256([0xab; 32]);
 
 /// Builds transfers over a scripted node serving the Asset Hub fixture.
 fn transfer_extrinsics() -> Arc<ExtrinsicService> {
-	Arc::new(extrinsic_service_serving(ASSET_HUB_METADATA_BYTES, ASSET_HUB_PIPELINE))
+	Arc::new(extrinsic_service_serving(ASSET_HUB_METADATA_BYTES))
 }
 
 /// Scarcity storage a test writes by hand, held at [`BEST`] only.

@@ -158,10 +158,6 @@ final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
     func encryptedStorageDelete(key: Data) async throws {
         try encryptedStorage.delete(key: key)
     }
-
-    func transactionExtensionVersions() async throws -> ExtensionVersionMap {
-        try TrUAPIExtensionVersions.make(chainRegistry: chainRegistry)
-    }
 }
 
 // MARK: - Notify-back event handlers

@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use futures::executor::block_on;
 use parity_scale_codec::Decode;
 use subxt::{
@@ -11,7 +9,7 @@ use subxt::{
 };
 
 use super::*;
-use crate::chain::{Node, V4OnlyHost, serve};
+use crate::chain::{Node, serve};
 
 const GENESIS: H256 = H256([0xab; 32]);
 
@@ -31,7 +29,7 @@ fn signer_fixture() -> Sr25519Signer {
 /// A service over a scripted node serving the Bulletin fixture runtime.
 fn bulletin_service() -> ExtrinsicService {
 	let (_node, _provider, chain) = serve(Node::new(4, 6));
-	ExtrinsicService::over_chain(chain, Arc::new(V4OnlyHost))
+	ExtrinsicService::over_chain(chain)
 }
 
 /// Decode the fixture metadata down to its mutable v14 representation.

@@ -26,7 +26,6 @@ export const CALLBACK_NAMES = [
   "readCoreStorage",
   "writeCoreStorage",
   "clearCoreStorage",
-  "transactionExtensionVersions",
   "featureSupported",
   "scheduleGameReminder",
   "cancelGameReminder",
@@ -80,7 +79,6 @@ function rawCallbacks(
     | "readCoreStorage"
     | "writeCoreStorage"
     | "clearCoreStorage"
-    | "transactionExtensionVersions"
     | "featureSupported"
     | "navigateTo"
     | "pushNotification"
@@ -109,10 +107,6 @@ function rawCallbacks(
     clearCoreStorage: (key) =>
       bridge.callbackRequest("clearCoreStorage", [key]) as ReturnType<
         Required<RawCallbacks>["clearCoreStorage"]
-      >,
-    transactionExtensionVersions: () =>
-      bridge.callbackRequest("transactionExtensionVersions", []) as ReturnType<
-        Required<RawCallbacks>["transactionExtensionVersions"]
       >,
     featureSupported: (request) =>
       bridge.callbackRequest("featureSupported", [request]) as ReturnType<

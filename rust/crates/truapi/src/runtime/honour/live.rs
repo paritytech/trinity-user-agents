@@ -4,7 +4,7 @@
 //! `TRUAPI_LIVE_PEOPLE_GENESIS` pick the node. Run with
 //! `cargo test -p truapi --lib honour::live -- --ignored --nocapture`.
 
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 use subxt::utils::H256;
 use truapi::latest::{HonourAction, HonourDirection, HonourSubject, HostHonourStatusSubscribeItem};
@@ -15,7 +15,7 @@ use super::{
 };
 use crate::{
 	ProductId,
-	chain::{ExtrinsicService, FixedExtensionVersions, live_chain},
+	chain::{ExtrinsicService, live_chain},
 	durable::{DurableRegistry, live_engine},
 	platform::HonourNotice,
 	runtime::statement_allowance::{
@@ -90,8 +90,7 @@ async fn live_vote_finality_and_point_record() {
 			.await
 			.unwrap();
 	let call_valid_from = chain.read_now().await.unwrap();
-	let versions = Arc::new(FixedExtensionVersions::one_chain(genesis, 1));
-	let extrinsics = ExtrinsicService::over_chain(people.clone(), versions);
+	let extrinsics = ExtrinsicService::over_chain(people.clone());
 	let contexts = [subject_context(&subject_id), point_context(point)];
 	let extrinsic = extrinsics
 		.build_mortal_extrinsic(genesis)

@@ -63,11 +63,10 @@ pub fn people() -> &'static Metadata {
 	&PEOPLE
 }
 
-/// An extrinsic service over a scripted node serving the People fixture, on a
-/// host that builds People as V5 on pipeline 0.
+/// An extrinsic service over a scripted node serving the People fixture.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn people_extrinsics() -> crate::chain::ExtrinsicService {
-	crate::chain::extrinsic_service_serving(PEOPLE_METADATA, 0)
+	crate::chain::extrinsic_service_serving(PEOPLE_METADATA)
 }
 
 /// Where allowance tests build their People extrinsics.

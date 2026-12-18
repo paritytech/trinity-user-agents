@@ -8,10 +8,10 @@ use crate::{
 	markers,
 	platform::{
 		AuthPresenter, ChainProvider, CoreStorage, CoreStorageKey, DevicePermissionStatus,
-		ExtrinsicVersionHost, Features, JsonRpcConnection, LocaleHost, Navigation, Notifications,
-		PermissionDecision, Permissions, PreimageHost, ProductContext, ProductId, ProductStorage,
-		ProductStorageKey, ProviderError, StackFetchRequest, StackFetchResponse, StackHost,
-		StackStatus, ThemeHost, UserConfirmation, UserConfirmationReview,
+		Features, JsonRpcConnection, LocaleHost, Navigation, Notifications, PermissionDecision,
+		Permissions, PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey,
+		ProviderError, StackFetchRequest, StackFetchResponse, StackHost, StackStatus, ThemeHost,
+		UserConfirmation, UserConfirmationReview,
 	},
 };
 use futures::{
@@ -304,22 +304,6 @@ impl Features for CallbackPlatform {
 
 		let supported = self.callbacks.feature_supported(request).await?;
 		Ok(v01::HostFeatureSupportedResponse { supported })
-	}
-}
-
-#[async_trait::async_trait]
-impl ExtrinsicVersionHost for CallbackPlatform {
-	async fn transaction_extension_versions(
-		&self,
-	) -> Result<crate::platform::ExtensionVersionMap, v01::GenericError> {
-		self.callbacks.on_core_log(
-			markers::NATIVE_TRANSACTION_EXTENSION_VERSIONS.target.to_string(),
-			String::new(),
-		);
-		self.callbacks
-			.transaction_extension_versions()
-			.await
-			.map_err(v01::GenericError::from)
 	}
 }
 

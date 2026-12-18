@@ -45,8 +45,6 @@ pub use reclaim::ReclaimRequest;
 pub use recovery::{AssetHubRecoveryChain, NftRecovery, NftRecoveryDeps, recovery_scan_config};
 pub use returns::ReturnRequest;
 pub use revoke_hint::RevokeDetectionHint;
-#[cfg(test)]
-pub use scarcity::ASSET_HUB_PIPELINE;
 pub use scarcity::{
 	HoldingTracker, HoldingTrackerDeps, ScarcityMoveBudget, ScarcityTransfersDeps,
 	with_scarcity_transfers,

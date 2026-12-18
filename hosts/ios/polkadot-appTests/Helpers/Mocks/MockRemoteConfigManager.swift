@@ -8,7 +8,6 @@ final class MockRemoteConfigManager: RemoteConfigManaging {
     var chainsToReturn: [RemoteChainModel] = []
     var errorToThrow: Error?
     var collectiblesEnabled = false
-    var txExtensionVersions: [ChainModel.Id: UInt8] = [:]
     var hangs = false
     private(set) var fetchCallCount = 0
     var remoteConfig = RemoteAppConfig(
@@ -39,10 +38,6 @@ final class MockRemoteConfigManager: RemoteConfigManaging {
 
     func syncedCollectiblesEnabled() -> Bool {
         collectiblesEnabled
-    }
-
-    func syncedTxExtensionVersions() -> [ChainModel.Id: UInt8] {
-        txExtensionVersions
     }
 
     func asyncWaitChainsForRemoteConfigValues() -> CompoundOperationWrapper<[RemoteChainModel]> {

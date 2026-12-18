@@ -27,8 +27,10 @@ extension ServiceCoordinator {
             chainTools: DurableChainToolsProvider(
                 chainRegistry: chainRegistry,
                 extrinsicFacade: extrinsicFacade,
-                versionProvider: ExtrinsicVersionProvider(),
-                signedChains: [AppConfig.Chains.assethubChain]
+                transactions: [
+                    AppConfig.Chains.assethubChain: .installationRegistration,
+                    AppConfig.Chains.peopleChain: .peopleDurable
+                ]
             ),
             backgroundExecutor: ConnectionRetainingExecutor(provider: chainRegistry),
             logger: Logger.shared

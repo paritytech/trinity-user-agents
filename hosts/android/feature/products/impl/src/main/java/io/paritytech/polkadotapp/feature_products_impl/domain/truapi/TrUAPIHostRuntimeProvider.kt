@@ -39,7 +39,6 @@ import kotlinx.coroutines.sync.withLock
 import timber.log.Timber
 import uniffi.truapi.AuthState
 import uniffi.truapi.CoreAttribute
-import uniffi.truapi.ExtensionVersionMap
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostLocalStorageReadException
@@ -78,7 +77,6 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
     private val paymentPlatforms: TrUAPIPaymentPlatforms,
     private val scannerBridge: TrUAPIProductScans,
     private val installations: CurrentInstallationProvider,
-    private val extensionVersions: TrUAPIExtensionVersions,
     private val coreEventLogger: CoreEventLogger,
     private val deviceKeyHandOver: TrUAPIDeviceKeyHandOver,
     private val materialsSwitch: RemoteConfigMaterialsSwitch,
@@ -281,9 +279,6 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
                 is HostFeatureSupportedRequest.Chain -> cachedChains.get().canDial(request.genesisHash)
                 is HostFeatureSupportedRequest.Materials -> false
             }
-
-        override suspend fun transactionExtensionVersions(): ExtensionVersionMap =
-            extensionVersions.resolve().getOrElse { throw it }
 
         override fun chainConnect(genesisHash: ByteArray): UInt? = chainConnections.connect(genesisHash)
 

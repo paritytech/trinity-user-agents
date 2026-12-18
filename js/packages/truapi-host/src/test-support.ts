@@ -27,9 +27,6 @@ export function makeHostCallbacks(
     features: {
       featureSupported: async () => ({ supported: false }),
     },
-    extrinsicVersion: {
-      transactionExtensionVersions: async () => ({ chains: [] }),
-    },
     productStorage: {
       read: async () => undefined,
       write: async () => {},
@@ -72,10 +69,6 @@ export function makeHostCallbacks(
       ...overrides.permissions,
     },
     features: { ...defaults.features, ...overrides.features },
-    extrinsicVersion: {
-      ...defaults.extrinsicVersion,
-      ...overrides.extrinsicVersion,
-    },
     productStorage: {
       ...defaults.productStorage,
       ...overrides.productStorage,

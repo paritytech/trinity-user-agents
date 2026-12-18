@@ -64,7 +64,10 @@ final class PGASSlotAllocatorTests: XCTestCase {
         )
 
         let chain = try chainRegistry.getChainOrError(for: AppConfig.Chains.assethubChain)
-        let monitorFactory = try facade.createMonitorFactory(chain: chain)
+        let monitorFactory = try facade.createMonitorFactory(
+            chain: chain,
+            building: .pgasClaim
+        )
 
         let chainTimeProvider = ChainTimeProvider(
             chainId: chain.chainId,

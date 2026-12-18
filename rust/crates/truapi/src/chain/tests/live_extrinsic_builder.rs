@@ -15,11 +15,10 @@ use truapi_provider::{ChainSource, EmbeddedChainProvider};
 
 use crate::{
 	Spawner,
-	chain::{EncodedExtrinsic, ExtrinsicService, FixedExtensionVersions, TxValidator},
+	chain::{EncodedExtrinsic, ExtrinsicService, TxValidator},
 	chain_runtime::{ChainRuntime, HostChainProvider},
 	host_internal::{bulletin::build_signed_store_transaction, extrinsic::Sr25519Signer},
 	host_logic::dotns_gateway::{AsDotnsGatewayExtension, Link, RegisterNameCallArgs},
-	platform::{ChainExtensionVersion, ExtensionVersionMap},
 	runtime::statement_allowance::{
 		AsPgasExtension, AsResourcesExtension, PersonhoodSigner, RingProof,
 		StatementAllowanceError,
@@ -63,19 +62,6 @@ impl LiveChain {
 		let spawner = Spawner::new(tokio::runtime::Handle::current());
 		ChainRuntime::new(Arc::new(HostChainProvider::new(Arc::new(provider))), spawner)
 	}
-}
-
-/// A service following the host map the CLI answers: People and Asset Hub on
-/// pipeline 1.
-fn extrinsic_service(chain: &ChainRuntime) -> ExtrinsicService {
-	let chains = [(PEOPLE.genesis(), 1), (ASSET_HUB.genesis(), 1)]
-		.map(|(genesis, extension_version)| ChainExtensionVersion {
-			genesis_hash: genesis.0,
-			extension_version,
-		})
-		.to_vec();
-	let versions = FixedExtensionVersions(ExtensionVersionMap { chains });
-	ExtrinsicService::over_chain(chain.clone(), Arc::new(versions))
 }
 
 /// Answers every proof with [`UNVERIFIABLE_PROOF`], so no personhood keys are
@@ -143,7 +129,7 @@ async fn dry_run(chain: &ChainRuntime, genesis: H256, extrinsic: Vec<u8>) -> Val
 #[ignore = "needs network access to the live People chain"]
 async fn a_statement_store_registration_is_judged_by_people() {
 	let chain = PEOPLE.chain_runtime();
-	let extrinsics = extrinsic_service(&chain);
+	let extrinsics = ExtrinsicService::over_chain(chain.clone());
 	let ring = lite_people_ring();
 	let proof =
 		RingProof { signer: &UnverifiableProofs, ring: &ring, context: [0; 32], revision: 0 };
@@ -165,7 +151,7 @@ async fn a_statement_store_registration_is_judged_by_people() {
 #[ignore = "needs network access to the live Asset Hub"]
 async fn a_pgas_claim_is_judged_by_asset_hub() {
 	let chain = ASSET_HUB.chain_runtime();
-	let extrinsics = extrinsic_service(&chain);
+	let extrinsics = ExtrinsicService::over_chain(chain.clone());
 	let ring = lite_people_ring();
 	let proof =
 		RingProof { signer: &UnverifiableProofs, ring: &ring, context: [0; 32], revision: 0 };
@@ -187,7 +173,7 @@ async fn a_pgas_claim_is_judged_by_asset_hub() {
 #[ignore = "needs network access to the live Asset Hub"]
 async fn a_dotns_registration_is_judged_by_asset_hub() {
 	let chain = ASSET_HUB.chain_runtime();
-	let extrinsics = extrinsic_service(&chain);
+	let extrinsics = ExtrinsicService::over_chain(chain.clone());
 	let keypair = schnorrkel::MiniSecretKey::from_bytes(&[0x09; 32])
 		.expect("a mini secret")
 		.expand_to_keypair(schnorrkel::ExpansionMode::Ed25519);
@@ -219,7 +205,7 @@ async fn a_dotns_registration_is_judged_by_asset_hub() {
 #[ignore = "needs network access to the live Bulletin chain"]
 async fn a_signed_store_is_judged_by_bulletin() {
 	let chain = BULLETIN.chain_runtime();
-	let extrinsics = extrinsic_service(&chain);
+	let extrinsics = ExtrinsicService::over_chain(chain.clone());
 	let signer = Sr25519Signer::from_secret_bytes(&[0x07; 64]).expect("a signer");
 
 	let built = build_signed_store_transaction(&extrinsics, BULLETIN.genesis(), &signer, b"live")

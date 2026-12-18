@@ -67,7 +67,10 @@ final class BulletinSlotAllocatorTests: XCTestCase {
         )
 
         let chain = try chainRegistry.getChainOrError(for: KnownChainId.previewNetPeople)
-        let monitorFactory = try facade.createMonitorFactory(chain: chain)
+        let monitorFactory = try facade.createMonitorFactory(
+            chain: chain,
+            building: .resources
+        )
 
         let chainTimeProvider = ChainTimeProvider(
             chainId: AppConfig.Chains.bulletInChain,

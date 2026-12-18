@@ -20,7 +20,7 @@ pub use holdings::ScarcityHoldings;
 pub use move_budget::{DestinationKind, MoveBudget, MoveBudgetSource, ScarcityMoveBudget};
 pub use policy::TRANSFER_WAIT_LIMIT_SECS;
 #[cfg(test)]
-pub use testing::{ASSET_HUB_PIPELINE, FixedMoveBudget};
+pub use testing::FixedMoveBudget;
 pub use tracker::{HoldingTracker, HoldingTrackerDeps};
 pub use transfer_params::{
 	InstanceRevision, SourceRevision, TransferMode, TransferParams, TransferSigner,
