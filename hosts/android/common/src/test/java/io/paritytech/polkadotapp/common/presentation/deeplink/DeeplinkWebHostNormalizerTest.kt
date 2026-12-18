@@ -3,7 +3,6 @@ package io.paritytech.polkadotapp.common.presentation.deeplink
 import com.google.gson.JsonParser
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.truapi.BundledStack
 import uniffi.truapi.Stack
@@ -22,18 +21,18 @@ private fun configuredStack(config: File): Stack {
 
 private val PASEO = configuredStack(File(STACKS, "nightly.build.json"))
 
-// The stack of every build config in `stacks/`: each network a build of the app can run.
-private val CONFIGURED_STACKS = STACKS.listFiles { file -> file.name.endsWith(".build.json") }.orEmpty()
-    .map(::configuredStack)
-
 class DeeplinkWebHostNormalizerTest {
     @Test
-    fun `every network's share domains and the app scheme reach the app through its intent filters`() {
+    fun `the app claims web links only on the share host its build fills in`() {
         val manifest = File("../app/src/main/AndroidManifest.xml").readText()
-        val hosts = CONFIGURED_STACKS.mapNotNull { it.productShareHost() }.flatMap { listOf(it, "*.$it") }
+        val webHosts = Regex("""<intent-filter.*?</intent-filter>""", RegexOption.DOT_MATCHES_ALL).findAll(manifest)
+            .map { it.value }
+            .filter { "android:scheme=\"https\"" in it }
+            .flatMap { filter -> Regex("""android:host="([^"]+)"""").findAll(filter).map { it.groupValues[1] } }
+            .toSet()
         val schemes = Regex("""android:scheme="([^"]+)"""").findAll(manifest).map { it.groupValues[1] }.toSet()
 
-        hosts.forEach { host -> assertTrue(host, manifest.contains("android:host=\"$host\"")) }
+        assertEquals(setOf("\${shareHost}", "*.\${shareHost}"), webHosts)
         assertEquals(setOf("https", appDeeplinkScheme()), schemes)
     }
 

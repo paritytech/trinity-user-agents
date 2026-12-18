@@ -199,7 +199,9 @@ checkout, where `scripts/update-stacks.sh` refreshes the descriptors.
 `TrUAPIStack` reads both files into the `BundledStack` the
 core starts from. The core reads the stack's link from the config and checks
 the descriptor against the link's key if the link carries one. A copy it
-refuses fails the runtime boot.
+refuses fails the runtime boot. The app's manifest claims share links on the
+host of the descriptor's web gateway, which `app/build.gradle.kts` fills in
+per build type, because the core reads them on no other host.
 
 ### Chain agreement
 

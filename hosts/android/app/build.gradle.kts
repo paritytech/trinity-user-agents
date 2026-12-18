@@ -107,6 +107,13 @@ android {
     }
 }
 
+// The app claims share links only on the host the core reads them on: the web gateway host of the stack the build
+// ships.
+androidComponents.onVariants { variant ->
+    val buildType = variant.buildType ?: return@onVariants
+    variant.manifestPlaceholders.put("shareHost", stackShareHost(stackDescriptor(stackBuildConfig(buildType))))
+}
+
 dependencies {
     implementation(libs.hilt.androidx.work)
     ksp(libs.hilt.androidx.compiler)
