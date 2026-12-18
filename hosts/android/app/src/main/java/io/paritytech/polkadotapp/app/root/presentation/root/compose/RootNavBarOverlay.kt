@@ -180,7 +180,7 @@ fun RootNavBarOverlay(
         }
         var searchAfterRestore by remember { mutableStateOf(false) }
         var dockletAreas by remember { mutableStateOf<ImmutableList<DockletFrame>>(persistentListOf()) }
-        val hideState = rememberDockletHideState(drawbridge) { landing ->
+        val hideState = rememberDockletHideState(drawbridge, swipeHides = dockletAutoHideEnabled) { landing ->
             when (landing) {
                 DockletLanding.HiddenBySwipe, DockletLanding.HiddenQuietly -> {
                     pull.collapsePanels()
@@ -206,9 +206,7 @@ fun RootNavBarOverlay(
         barVisibility.targetState = barShown
         var previousBarMode by remember { mutableStateOf<TabBarMode?>(null) }
         LaunchedEffect(barMode) {
-            val tucksOnArrival = barMode is TabBarMode.TuckedOverScreen ||
-                (barMode is TabBarMode.TuckedOverScreenIfAutoHideOn && dockletAutoHideEnabled)
-            if (tucksOnArrival) {
+            if (barMode is TabBarMode.TuckedOverScreen && dockletAutoHideEnabled) {
                 val barWasShown = previousBarMode?.showsBar == true && barVisibility.isIdle && barVisibility.currentState
                 if (barWasShown) hideState.slideTuck() else hideState.tuck()
             }
