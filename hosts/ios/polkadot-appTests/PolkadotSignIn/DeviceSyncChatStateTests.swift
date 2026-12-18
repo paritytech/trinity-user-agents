@@ -511,7 +511,6 @@ private extension DeviceSyncChatStateTests {
         DeviceSyncChatStateApplier(
             databaseService: receiver.databaseService,
             remoteContactResolver: MockRemoteContactResolver(result: .success(remoteContact)),
-            tldProvider: StubDotNsTldProvider(tld: "dot"),
             orderAllocator: orderAllocator,
             logger: MockLogger()
         )
