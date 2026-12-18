@@ -802,14 +802,30 @@ function jumpTo(roomId, messageId, tries) {
   } else setStatus(`message ${messageId} is not loaded`, "warn");
 }
 
-// The newest message on screen is reported once each time it changes.
+// The newest message the person can see: the last one whose top is above the
+// bottom of the thread. A send the product did not answer yet is not one.
+function newestOnScreen() {
+  const thread = $("thread");
+  const bottom = thread.getBoundingClientRect().bottom;
+  let newest = null;
+  for (const row of thread.querySelectorAll(".msg[data-message-id]")) {
+    if (row.getBoundingClientRect().top >= bottom) break;
+    if (!row.dataset.temp) newest = row.dataset.messageId;
+  }
+  return newest;
+}
+
+// The newest message on screen is reported each time it changes, and again
+// while a reaction on screen is unseen, as a phone does while the room is open.
 function reportSeen(room) {
-  if (state.opened !== room.roomId || document.hidden) return;
-  const messages = messagesOf(room.roomId);
-  const newest = messages[messages.length - 1];
-  if (!newest || state.seenSent.get(room.roomId) === newest.messageId) return;
-  state.seenSent.set(room.roomId, newest.messageId);
-  ask("seen", { roomId: room.roomId, messageId: newest.messageId });
+  if (state.opened !== room.roomId || document.hidden || !layout.chat) return;
+  const newest = newestOnScreen();
+  if (!newest) return;
+  const unseen = messagesOf(room.roomId).reduce((count, m) => count + (m.reactions || []).filter((r) => r.unseen).length, 0);
+  const report = `${newest}\n${unseen}`;
+  if (state.seenSent.get(room.roomId) === report) return;
+  state.seenSent.set(room.roomId, report);
+  ask("seen", { roomId: room.roomId, messageId: newest });
 }
 
 // ---------------------------------------------------------------- footer
@@ -1044,6 +1060,7 @@ function handle(frame) {
       state.worker = frame.worker || { configured: false, connected: 0 };
       state.rooms = new Map((frame.rooms || []).map((room) => [room.roomId, room]));
       state.messages = new Map();
+      state.seenSent = new Map();
       for (const entry of frame.messages || []) upsertMessage(entry.roomId, entry.message);
       // A reconnected socket is a new screen: open the room again.
       state.opened = null;
@@ -1058,6 +1075,7 @@ function handle(frame) {
         const room = rooms.get(roomId);
         if (!room || isSource(before) !== isSource(room)) {
           state.messages.delete(roomId);
+          state.seenSent.delete(roomId);
           if (state.opened === roomId) state.opened = null;
         }
       }
@@ -1079,9 +1097,12 @@ function handle(frame) {
     }
     case "messageDeleted": {
       state.messages.set(frame.roomId, messagesOf(frame.roomId).filter((m) => m.messageId !== frame.messageId));
-      if (state.editing === frame.messageId) state.editing = null;
-      if (state.replyTo === frame.messageId) state.replyTo = null;
-      if (frame.roomId === state.selected) renderRoom(false);
+      // A message id is unique in its room only.
+      if (frame.roomId === state.selected) {
+        if (state.editing === frame.messageId) state.editing = null;
+        if (state.replyTo === frame.messageId) state.replyTo = null;
+        renderRoom(false);
+      }
       break;
     }
     case "refusal": {
@@ -1117,6 +1138,7 @@ $("thread").onscroll = () => {
   const room = roomOf(state.selected);
   const paging = room && state.paging.get(room.roomId);
   if (paging && paging.next && !paging.loading && $("thread").scrollTop < 20) loadPage(room.roomId, paging.next);
+  if (room) reportSeen(room);
 };
 document.addEventListener("click", (event) => { if (!$("menu").contains(event.target)) closeMenu(); });
 $("sheet").onclick = (event) => { if (event.target === $("sheet")) closeSheet(); };
@@ -1167,6 +1189,8 @@ function togglePane(pane) {
   saveLayout();
   renderLayout();
   if (pane === "log" && layout.log) renderLog();
+  const room = roomOf(state.selected);
+  if (pane === "chat" && layout.chat && room) reportSeen(room);
 }
 
 function dragGutter(gutter, pane, sign) {

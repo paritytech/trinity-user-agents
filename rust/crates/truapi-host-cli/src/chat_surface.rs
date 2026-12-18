@@ -755,6 +755,7 @@ fn message_json(message: &NativeChatMessage) -> Value {
 			"emoji": reaction.emoji,
 			"count": reaction.count,
 			"reactedByUser": reaction.reacted_by_user,
+			"unseen": reaction.unseen,
 		})).collect::<Vec<_>>(),
 		"preview": preview_text(&message.body),
 		"request": message.request,

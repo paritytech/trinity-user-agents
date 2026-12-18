@@ -1453,6 +1453,9 @@ async fn run_signing_host(
 	source: &NetworkSource,
 ) -> Result<()> {
 	if let Err(error) = validate_signing_args(&args) {
+		// `exit` runs no destructor, and the dev chat removes its store when
+		// it drops.
+		drop(args.dev_chat);
 		invalid_invocation(error);
 	}
 	let exec_input =
@@ -1563,7 +1566,14 @@ async fn run_signing_host(
 		let serve_deeplink = args.deeplink.clone();
 		let serve_frame_url = frame_url.clone();
 		let auto_accept = args.auto_accept;
-		let dev_store = args.dev_chat.as_ref().map(|dev| dev.chat.store().clone());
+		if let Some(dev) = &args.dev_chat {
+			// The store hands its user actions to one runtime only, and
+			// `ensure_signer` can build the runtime again. Install them in the
+			// runtime that serves from here on, before a worker can connect
+			// and register a room.
+			ensure_signer(&mut session).await?;
+			session.runtime.install_chat_user_actions(dev.chat.store().clone());
+		}
 		let code = with_frame_server(
 			runtime_for_frames,
 			product.clone(),
@@ -1571,12 +1581,6 @@ async fn run_signing_host(
 			dev_surface,
 			async move {
 				ensure_signer(&mut session).await?;
-				// The store hands its user actions to one runtime only, and
-				// `ensure_signer` can build the runtime again: install them in
-				// the one that serves from here on.
-				if let Some(store) = dev_store {
-					session.runtime.install_chat_user_actions(store);
-				}
 				restore_paired_responders(&mut session).await;
 				if let Some(deeplink) = serve_deeplink {
 					start_deeplink_responder(&mut session, deeplink).await?;
