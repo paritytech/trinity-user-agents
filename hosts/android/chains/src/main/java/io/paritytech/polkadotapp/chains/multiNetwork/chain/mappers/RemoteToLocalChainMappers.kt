@@ -103,7 +103,7 @@ fun mapRemoteAssetToLocal(
 }
 
 fun mapRemoteNodesToLocal(chainRemote: ChainRemote): List<ChainNodeLocal> {
-    return chainRemote.nodes.mapIndexed { index, chainNodeRemote ->
+    return chainRemote.nodes.distinctBy { it.url }.mapIndexed { index, chainNodeRemote ->
         ChainNodeLocal(
             url = chainNodeRemote.url,
             name = chainNodeRemote.name,
@@ -138,7 +138,7 @@ fun mapExternalApisToLocal(chainRemote: ChainRemote): List<ChainExternalApiLocal
                 url = url
             )
         }
-    }.orEmpty()
+    }.orEmpty().distinctBy { it.apiType to it.url }
 }
 
 private fun mapApiTypeRemoteToLocal(apiType: String): ApiType =

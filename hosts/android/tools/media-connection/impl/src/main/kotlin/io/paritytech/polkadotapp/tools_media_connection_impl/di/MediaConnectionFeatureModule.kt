@@ -6,6 +6,7 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import io.paritytech.polkadotapp.common.data.network.NetworkApiCreator
+import io.paritytech.polkadotapp.common.data.network.TURN_ISSUER_SENTINEL_URL
 import io.paritytech.polkadotapp.tools_jwt_auth_api.BearerAuth
 import io.paritytech.polkadotapp.tools_media_connection_api.domain.PeerChannelFactory
 import io.paritytech.polkadotapp.tools_media_connection_impl.RealPeerChannelFactory
@@ -26,7 +27,7 @@ internal interface MediaConnectionFeatureModule {
             networkApiCreator: NetworkApiCreator,
             @BearerAuth bearerOkHttpClient: OkHttpClient,
         ): TurnApi = networkApiCreator
-            .createRetrofit(customOkHttpClient = bearerOkHttpClient)
+            .createRetrofit(baseUrl = TURN_ISSUER_SENTINEL_URL, customOkHttpClient = bearerOkHttpClient)
             .create(TurnApi::class.java)
     }
 }

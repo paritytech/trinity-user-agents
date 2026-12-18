@@ -9,7 +9,7 @@ import io.paritytech.polkadotapp.common.data.image.ImageLoaderComponentRegistrar
 import io.paritytech.polkadotapp.tools_ipfs_api.IpfsContentLookup
 import io.paritytech.polkadotapp.tools_ipfs_impl.data.RealIpfsContentLookup
 import io.paritytech.polkadotapp.tools_ipfs_impl.data.config.IpfsGatewayUrlProvider
-import io.paritytech.polkadotapp.tools_ipfs_impl.data.config.RemoteConfigIpfsGatewayUrlProvider
+import io.paritytech.polkadotapp.tools_ipfs_impl.data.config.StackIpfsGatewayUrlProvider
 import io.paritytech.polkadotapp.tools_ipfs_impl.data.image.IpfsImageLoaderRegistrar
 
 @Module
@@ -19,7 +19,7 @@ internal interface IpfsModule {
     fun bindIpfsContentLookup(impl: RealIpfsContentLookup): IpfsContentLookup
 
     @Binds
-    fun bindIpfsGatewayUrlProvider(impl: RemoteConfigIpfsGatewayUrlProvider): IpfsGatewayUrlProvider
+    fun bindIpfsGatewayUrlProvider(impl: StackIpfsGatewayUrlProvider): IpfsGatewayUrlProvider
 
     @Binds
     @IntoSet

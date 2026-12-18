@@ -18,32 +18,38 @@ class SplashViewModel @Inject constructor(
     private val router: SplashRouter,
     private val splashPassedObserver: SplashPassedObserver,
 ) : BaseViewModel(), SplashContract {
-    val waitingForNetworkVisible: StateFlow<Boolean>
-        field = MutableStateFlow(false)
+    val state: StateFlow<SplashState>
+        field = MutableStateFlow<SplashState>(SplashState.Starting)
 
     init {
         launch { interactor.syncRemoteConfigWhenOnline() }
 
         val timeoutJob = launch {
             delay(5.seconds)
-            waitingForNetworkVisible.value = true
+            state.value = SplashState.WaitingForNetwork
         }
 
         launch {
-            val status = interactor.observeAccountOnboardingStatus()
-                .first()
-
-            when {
-                status.isOnboarded -> router.openMain()
-                status.isWaitingInQueue -> router.openRegistrationQueue()
-                status.accountCreated -> router.openClaimUsername()
-                else -> router.openThemeSelection()
-            }
-
-            splashPassedObserver.setSplashPassed()
+            // Another read in this launch would read the same stack, so a failure stays on screen with no retry.
+            val hasServices = interactor.hasStackServices()
+            if (hasServices) openFirstScreen()
 
             timeoutJob.cancel()
-            waitingForNetworkVisible.value = false
+            state.value = if (hasServices) SplashState.Starting else SplashState.ServicesUnavailable
         }
+    }
+
+    private suspend fun openFirstScreen() {
+        val status = interactor.observeAccountOnboardingStatus()
+            .first()
+
+        when {
+            status.isOnboarded -> router.openMain()
+            status.isWaitingInQueue -> router.openRegistrationQueue()
+            status.accountCreated -> router.openClaimUsername()
+            else -> router.openThemeSelection()
+        }
+
+        splashPassedObserver.setSplashPassed()
     }
 }
