@@ -12,13 +12,13 @@ protocol StackChainsSourceProtocol: AnyObject {
 final class StackChainsSource: StackChainsSourceProtocol {
     // The facade holds the chain registry that holds this source.
     private unowned let remoteConfig: RemoteConfigManaging
-    private let stackServices: StackServicesProviding
+    private let stackServices: StackServicesStoreProtocol
     private let chainCaches: StackChainCachesProtocol
     private let operationQueue: OperationQueue
 
     init(
         remoteConfig: RemoteConfigManaging,
-        stackServices: StackServicesProviding,
+        stackServices: StackServicesStoreProtocol,
         chainCaches: StackChainCachesProtocol,
         operationQueue: OperationQueue
     ) {
