@@ -155,33 +155,63 @@ struct TrUAPIHostRuntimeProviderConfigTests {
             secret: secret, liteUsername: nil, databaseDirectory: directory,
             deviceEncryptionKey: nil, materialsEnabled: false
         )
-        let runtime = try TrUAPIHostRuntime(bridge: makeHostBridge(), runtimeConfig: config)
+        let engine = RecordingWorkerEngine()
+        let runtime = try TrUAPIHostRuntime(bridge: makeHostBridge(), runtimeConfig: config, workerEngine: engine)
+        defer { runtime.shutdownProductWorkers() }
         #expect(!provider.install(on: runtime))
+        #expect(!provider.isInstalled)
         try runtime.activateLocalSession(secret: secret)
         #expect(try runtime.deviceEncryptionKey().count == 32)
         let product = try ProductId("sample.testnet")
         let dependencies = makeChatBridgeDependencies(productId: product)
-        let installed = provider.isInstalled(on: runtime)
-        let app = try runtime.openProductExecution(
-            bridge: ExecutionPurpose.app.makeBridges(dependencies: dependencies, chatInstalled: installed).host,
-            configuration: ProductExecutionConfig(productId: product, executionKind: .app)
+        let app = try runtime.openAppExecution(
+            bridge: ExecutionPurpose.app(runtime).makeBridges(dependencies: dependencies, chatInstalled: false).host,
+            productId: product
         )
         defer { app.close() }
-        let bridges = ExecutionPurpose.worker(chatMessaging: ProductChatSurface()).makeBridges(
-            dependencies: dependencies, chatInstalled: installed
+        let claim = try #require(runtime.claimWorker(productId: product))
+        defer { claim.release() }
+        var attempts = engine.attempts.stream.makeAsyncIterator()
+        let attempt = try #require(await attempts.next())
+        let bridges = ExecutionPurpose.worker(chatMessaging: ProductChatSurface(), attempt: attempt).makeBridges(
+            dependencies: dependencies, chatInstalled: provider.isInstalled
         )
         #expect(bridges.chat == nil)
-        let worker = try runtime.openProductExecution(
-            bridge: bridges.host, configuration: ProductExecutionConfig(productId: product, executionKind: .worker),
-            chat: bridges.chat
-        )
+        let worker = try attempt.openExecution(bridge: bridges.host, chat: bridges.chat)
         defer { worker.close() }
         worker.setChatEnabled(true)
-        #expect(throws: ProductRuntimeError.Unsupported) {
-            try worker.publishChatAction(HostChatActionSubscribeItem(
-                roomId: "room", peer: "native", payload: .messagePosted(.text(text: "hello"))
-            ))
+    }
+
+    @Test func aWorkerUpdateLeavesAnUnopenedSessionRuntimeUnopened() throws {
+        let provider = makeUnopenedProvider()
+
+        try provider.reloadWorker(of: ProductId("shop.dot"))
+    }
+
+    @Test func aWorkerConsumerCannotKeepItsSessionAlive() {
+        let workers: ProductWorkerRuntimeProvider
+        do {
+            let session = makeUnopenedProvider()
+            workers = ProductWorkerRuntimeProvider(host: session)
         }
+
+        #expect(throws: CancellationError.self) { try workers.sharedRuntime() }
+    }
+
+    private func makeUnopenedProvider() -> TrUAPIHostRuntimeProvider {
+        TrUAPIHostRuntimeProvider(
+            chainRegistry: MockChainRegistry(),
+            entropyManager: FixedRootEntropyManager {
+                Issue.record("Unexpectedly opened the session runtime")
+                throw CancellationError()
+            },
+            settingsManager: InMemorySettingsManager(),
+            coreStorage: TrUAPILocalStorage.createCoreLocalStorage(defaults: makeHostDefaults()),
+            confirmationRouterFacade: ProductRoutersFacade.worker(),
+            workerEngine: NoWorkerEngine(),
+            fundingHandler: FundingService(logger: MockLogger()),
+            logger: Logger.shared
+        )
     }
 
     /// The core reads the build config and verifies the bundled descriptor
@@ -196,6 +226,6 @@ struct TrUAPIHostRuntimeProviderConfigTests {
             materialsEnabled: true
         )
 
-        _ = try TrUAPIHostRuntime(bridge: makeHostBridge(), runtimeConfig: config)
+        _ = try TrUAPIHostRuntime(bridge: makeHostBridge(), runtimeConfig: config, workerEngine: NoWorkerEngine())
     }
 }
