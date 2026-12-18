@@ -257,6 +257,13 @@ when both hold a claim for the same product. Their [render subscriptions](hosts/
 keep the last tree on screen and draw again when the worker reconnects or restarts.
 Failed renders retry with a delay that grows from one to thirty seconds. Chat also
 retries a render that completes without drawing. Pocket keeps its cached face.
+On Android, Chat binds its messaging surface before `ProductChatWorkerFactory`
+claims the worker. The claim ends with the Chat extension. A worker already
+running for Pocket uses the same surface.
+The entry module and its same-origin imports can fail startup.
+An exception in a separate page script leaves the worker running.
+The [Android SDK](android/truapi-host/README.md#shared-product-workers) closes
+worker state streams and rejects new worker commands when the runtime closes.
 A native wallet that runs its own SSO transport opens one SSO service per peer with `openSsoService` and passes it each incoming message; `prepareDisconnectRequest` builds a wallet-initiated disconnect. The core binds each service to the wallet activation that authenticated the peer. The [iOS SDK guide](ios/truapi-host/README.md#sso-session-handling) and the [Android SDK guide](android/truapi-host/README.md#sso-session-handling) give the call sequence.
 See the core's [inter-host SSO design](rust/crates/truapi/RUNTIME.md#inter-host-sso)
 for typed handlers, canonical resource types, and consent bound to the signing session.
@@ -925,7 +932,8 @@ pausing between failed attempts instead of retrying in a tight loop; other accep
 When WebKit loses its networking process, every MessagePort a page already holds stops
 delivering; the container detects this after a disconnect and reloads the page.
 On Android, a product whose WebView renderer dies reloads in a fresh WebView with the same
-bootstrap, and a running worker whose renderer dies boots again.
+bootstrap. If a worker's renderer dies, the Rust core restarts the worker while it has claims.
+Chat and Pocket open their renders on the replacement immediately, even during a retry delay.
 The container routes fetch, XHR and WebSocket permission checks to Rust.
 WebRTC and camera/microphone access use the same live permission checks.
 `/script` shares these wrappers for the APIs available in Bun. CLI permission
