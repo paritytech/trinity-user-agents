@@ -4054,7 +4054,7 @@ fn provider_workers_run_while_the_overlay_is_up() {
 	let services = funding_services();
 	offer_provider(&services, "ramp.dot", RAMP_MANIFEST);
 	let workers = Arc::new(DemandRecorder::default());
-	assert!(services.worker_ledger.install_worker_controller(workers.clone()));
+	assert!(services.workers().install_worker_controller(workers.clone()));
 	let (answer, answered) = futures::channel::oneshot::channel();
 	let platform = GatedFundingPlatform::new(&services, Some(answered));
 	assert!(services.funding().install_feed(platform.clone()));
@@ -4107,7 +4107,7 @@ fn the_overlay_starts_no_worker_for_a_provider_the_stack_does_not_serve() {
 	drop(tasks.take());
 	let offered = services.funding_providers().quote_targets();
 	let workers = Arc::new(DemandRecorder::default());
-	assert!(services.worker_ledger.install_worker_controller(workers.clone()));
+	assert!(services.workers().install_worker_controller(workers.clone()));
 	assert!(services.funding().install_platform(RecordingFundingPlatform::answering(
 		crate::platform::FundingPresentOutcome::Dismissed,
 	)));
@@ -4139,7 +4139,7 @@ fn a_quote_starts_no_worker_for_a_provider_the_stack_does_not_serve() {
 	let services = funding_services_on(&crate::store::open_memory_core_db(), tasks.spawner());
 	offer_provider(&services, "ramp.elsewhere", RAMP_MANIFEST);
 	let workers = Arc::new(DemandRecorder::default());
-	assert!(services.worker_ledger.install_worker_controller(workers.clone()));
+	assert!(services.workers().install_worker_controller(workers.clone()));
 	assert!(services.funding().install_platform(RecordingFundingPlatform::answering(
 		crate::platform::FundingPresentOutcome::Started,
 	)));
@@ -4232,7 +4232,7 @@ fn a_restored_session_starts_no_worker_for_a_provider_the_stack_does_not_serve()
 	let tasks = HeldTasks::default();
 	let after = funding_services_on(&db, tasks.spawner());
 	let workers = Arc::new(DemandRecorder::default());
-	assert!(after.worker_ledger.install_worker_controller(workers.clone()));
+	assert!(after.workers().install_worker_controller(workers.clone()));
 	assert!(after.install_funding_platform(RecordingFundingPlatform::answering(
 		crate::platform::FundingPresentOutcome::Started,
 	)));
@@ -9870,7 +9870,7 @@ fn a_provider_worker_that_crashes_mid_session_is_started_and_assigned_again() {
 	)));
 	offer_provider(&services, "ramp.dot", RAMP_MANIFEST);
 	let workers = Arc::new(DemandRecorder::default());
-	assert!(services.worker_ledger.install_worker_controller(workers.clone()));
+	assert!(services.workers().install_worker_controller(workers.clone()));
 	let intent = futures::executor::block_on(services.open_funding(
 		None,
 		new_intent(),
@@ -11245,7 +11245,7 @@ fn ending_quotes_mid_ask_releases_the_worker() {
 		Duration::from_mins(1),
 		Duration::from_mins(10),
 	);
-	let mid_ask = eventually(5, || services.worker_ledger.count(&ramp) == 1);
+	let mid_ask = eventually(5, || services.workers().count(&ramp) == 1);
 	let pending = services
 		.funding_quotes()
 		.shown(&intent)
@@ -11254,7 +11254,7 @@ fn ending_quotes_mid_ask_releases_the_worker() {
 	services.funding_quotes().end(&intent);
 
 	assert_eq!(
-		(pending, mid_ask, eventually(5, || services.worker_ledger.count(&ramp) == 0)),
+		(pending, mid_ask, eventually(5, || services.workers().count(&ramp) == 0)),
 		(Some(vec![crate::platform::FundingQuoteState::Pending]), true, true)
 	);
 }
@@ -11292,7 +11292,7 @@ fn quotes_in_flight_end_once_a_provider_takes_the_session() {
 		rows.iter()
 			.any(|row| matches!(row.state, crate::platform::FundingQuoteState::Quoted { .. }))
 	});
-	let before_taken = services.worker_ledger.count(&other);
+	let before_taken = services.workers().count(&other);
 
 	assert!(
 		futures::executor::block_on(services.select_funding_provider(
@@ -11303,10 +11303,7 @@ fn quotes_in_flight_end_once_a_provider_takes_the_session() {
 		.expect("selected")
 	);
 
-	assert_eq!(
-		(before_taken, eventually(5, || services.worker_ledger.count(&other) == 0)),
-		(1, true)
-	);
+	assert_eq!((before_taken, eventually(5, || services.workers().count(&other) == 0)), (1, true));
 }
 
 // Only providers whose routes carry the ask's rail are asked, and what their
@@ -11705,7 +11702,7 @@ fn a_second_cancel_ends_the_session_and_releases_the_worker() {
 	let intent = served_session(&services, 500);
 	let cancel = || futures::executor::block_on(services.cancel_funding(&intent)).expect("cancel");
 	let held_count = |count| {
-		eventually(5, || services.worker_ledger.count(&ProductId::for_test("ramp.dot")) == count)
+		eventually(5, || services.workers().count(&ProductId::for_test("ramp.dot")) == count)
 	};
 	let held = held_count(1);
 
@@ -11799,7 +11796,7 @@ fn a_cancel_after_money_moved_is_negotiated_with_the_provider() {
 			lapsed,
 			futures::executor::block_on(services.confirm_funding_cancel(&lapsing, None))
 				.expect("confirm"),
-			services.worker_ledger.count(&ProductId::for_test("ramp.dot")),
+			services.workers().count(&ProductId::for_test("ramp.dot")),
 		),
 		(
 			2,
@@ -13403,21 +13400,20 @@ fn a_session_ended_while_workers_start_lets_its_worker_go() {
 		services: Arc::downgrade(&after),
 		ends: Mutex::new(Some(second.clone())),
 	});
-	assert!(after.worker_ledger.install_worker_controller(controller));
+	assert!(after.workers().install_worker_controller(controller));
 	assert!(after.install_funding_platform(RecordingFundingPlatform::answering(
 		crate::platform::FundingPresentOutcome::Started,
 	)));
 	let ended =
 		eventually(5, || after.funding().get(&second).is_some_and(|session| session.is_terminal()));
-	let released =
-		eventually(5, || after.worker_ledger.count(&ProductId::for_test("other.dot")) == 0);
+	let released = eventually(5, || after.workers().count(&ProductId::for_test("other.dot")) == 0);
 
 	assert_eq!(
 		(
 			after.funding().get(&first).map(|session| session.is_terminal()),
 			ended,
 			released,
-			after.worker_ledger.count(&ProductId::for_test("ramp.dot")),
+			after.workers().count(&ProductId::for_test("ramp.dot")),
 		),
 		(Some(false), true, true, 1)
 	);
@@ -13814,7 +13810,7 @@ fn an_ask_holds_a_bounded_number_of_workers_at_once() {
 	let held = || {
 		providers
 			.iter()
-			.filter(|provider| services.worker_ledger.count(&ProductId::for_test(provider)) > 0)
+			.filter(|provider| services.workers().count(&ProductId::for_test(provider)) > 0)
 			.count()
 	};
 	assert!(eventually(5, || held() == 8), "eight asked");

@@ -138,7 +138,6 @@ impl<Item: Clone + Send + 'static> ActionChannel<Item> {
 	}
 
 	/// Close the channel and discard buffered items.
-	#[cfg(any(test, not(target_arch = "wasm32")))]
 	pub fn close(&self) {
 		let mut state = self.state.lock().expect("action channel mutex poisoned");
 		state.closed = true;

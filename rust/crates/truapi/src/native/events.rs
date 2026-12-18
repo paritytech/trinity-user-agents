@@ -3,7 +3,7 @@ use futures::{
 	stream::{self, BoxStream, StreamExt},
 };
 use std::{collections::HashMap, sync::Mutex};
-use truapi::v01;
+use truapi::latest;
 
 use super::subscribers::Subscribers;
 
@@ -11,13 +11,16 @@ use super::subscribers::Subscribers;
 /// connections that wait on them.
 #[derive(Default)]
 pub struct NativeEventBus {
-	theme_changes: Mutex<Subscribers<(), Result<v01::HostThemeSubscribeItem, v01::GenericError>>>,
-	locale_changes: Mutex<Subscribers<(), Result<v01::HostLocaleSubscribeItem, v01::GenericError>>>,
+	theme_changes:
+		Mutex<Subscribers<(), Result<latest::HostThemeSubscribeItem, latest::GenericError>>>,
+	locale_changes:
+		Mutex<Subscribers<(), Result<latest::HostLocaleSubscribeItem, latest::GenericError>>>,
 	preimage_changes: Mutex<Subscribers<Vec<u8>, Option<Vec<u8>>>>,
-	storage_changes:
-		Mutex<Subscribers<String, Result<v01::HostLocalStorageChangeItem, v01::GenericError>>>,
+	storage_changes: Mutex<
+		Subscribers<String, Result<latest::HostLocalStorageChangeItem, latest::GenericError>>,
+	>,
 	chain_events: Mutex<NativeChainEvents>,
-	chat_room_changes: Mutex<Subscribers<(), v01::HostChatListSubscribeItem>>,
+	chat_room_changes: Mutex<Subscribers<(), latest::HostChatListSubscribeItem>>,
 }
 
 #[derive(Default)]
@@ -30,8 +33,8 @@ impl NativeEventBus {
 	/// Stream the theme: `current` first, then every host change.
 	pub fn subscribe_theme(
 		&self,
-		current: Result<v01::HostThemeSubscribeItem, v01::GenericError>,
-	) -> BoxStream<'static, Result<v01::HostThemeSubscribeItem, v01::GenericError>> {
+		current: Result<latest::HostThemeSubscribeItem, latest::GenericError>,
+	) -> BoxStream<'static, Result<latest::HostThemeSubscribeItem, latest::GenericError>> {
 		let (tx, rx) = mpsc::unbounded();
 		self.theme_changes
 			.lock()
@@ -41,7 +44,7 @@ impl NativeEventBus {
 	}
 
 	/// Deliver a host theme change to every live theme subscriber.
-	pub fn notify_theme_changed(&self, theme: v01::HostThemeSubscribeItem) {
+	pub fn notify_theme_changed(&self, theme: latest::HostThemeSubscribeItem) {
 		self.theme_changes
 			.lock()
 			.expect("native theme subscribers mutex poisoned")
@@ -51,8 +54,8 @@ impl NativeEventBus {
 	/// Stream the locale: `current` first, then every host change.
 	pub fn subscribe_locale(
 		&self,
-		current: Result<v01::HostLocaleSubscribeItem, v01::GenericError>,
-	) -> BoxStream<'static, Result<v01::HostLocaleSubscribeItem, v01::GenericError>> {
+		current: Result<latest::HostLocaleSubscribeItem, latest::GenericError>,
+	) -> BoxStream<'static, Result<latest::HostLocaleSubscribeItem, latest::GenericError>> {
 		let (tx, rx) = mpsc::unbounded();
 		self.locale_changes
 			.lock()
@@ -62,7 +65,7 @@ impl NativeEventBus {
 	}
 
 	/// Deliver a host locale change to every live locale subscriber.
-	pub fn notify_locale_changed(&self, locale: v01::HostLocaleSubscribeItem) {
+	pub fn notify_locale_changed(&self, locale: latest::HostLocaleSubscribeItem) {
 		self.locale_changes
 			.lock()
 			.expect("native locale subscribers mutex poisoned")
@@ -94,7 +97,8 @@ impl NativeEventBus {
 	pub fn subscribe_storage_changes(
 		&self,
 		key: String,
-	) -> mpsc::UnboundedReceiver<Result<v01::HostLocalStorageChangeItem, v01::GenericError>> {
+	) -> mpsc::UnboundedReceiver<Result<latest::HostLocalStorageChangeItem, latest::GenericError>>
+	{
 		let (tx, rx) = mpsc::unbounded();
 		self.storage_changes
 			.lock()
@@ -105,7 +109,7 @@ impl NativeEventBus {
 
 	/// Deliver a product storage change to the subscribers of `key`.
 	pub fn notify_storage_changed(&self, key: &str, value: Option<Vec<u8>>) {
-		let item = v01::HostLocalStorageChangeItem { value };
+		let item = latest::HostLocalStorageChangeItem { value };
 		self.storage_changes
 			.lock()
 			.expect("native storage subscribers mutex poisoned")
@@ -115,7 +119,7 @@ impl NativeEventBus {
 	/// Deliver `None` to the subscribers of every product storage key that
 	/// starts with `prefix`.
 	pub fn notify_storage_cleared_under(&self, prefix: &str) {
-		let item = v01::HostLocalStorageChangeItem { value: None };
+		let item = latest::HostLocalStorageChangeItem { value: None };
 		self.storage_changes
 			.lock()
 			.expect("native storage subscribers mutex poisoned")
@@ -201,7 +205,7 @@ impl NativeEventBus {
 
 	/// Register for later room changes, separately from the snapshot: a mutex
 	/// cannot be held across the host's await the way `subscribe_pocket_cards` does.
-	pub fn chat_room_changes(&self) -> BoxStream<'static, v01::HostChatListSubscribeItem> {
+	pub fn chat_room_changes(&self) -> BoxStream<'static, latest::HostChatListSubscribeItem> {
 		let (tx, rx) = mpsc::unbounded();
 		self.chat_room_changes
 			.lock()
@@ -211,8 +215,8 @@ impl NativeEventBus {
 	}
 
 	/// Deliver a full room-list replacement to every live Chat subscriber.
-	pub fn notify_chat_rooms_changed(&self, rooms: Vec<v01::ChatRoom>) {
-		let item = v01::HostChatListSubscribeItem { rooms };
+	pub fn notify_chat_rooms_changed(&self, rooms: Vec<latest::ChatRoom>) {
+		let item = latest::HostChatListSubscribeItem { rooms };
 		self.chat_room_changes
 			.lock()
 			.expect("native Chat room subscribers mutex poisoned")

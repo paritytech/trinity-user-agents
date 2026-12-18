@@ -35,6 +35,7 @@ mod renderer;
 mod runtime;
 mod sso;
 mod subscribers;
+mod subscription;
 mod ws_bridge;
 
 pub use crate::{
@@ -67,12 +68,13 @@ pub use pocket::NativePocketObserver;
 pub use product_archive::{ArchiveFile, archive_files};
 pub use product_source::{ProductSource, product_source};
 pub use public_profile::NativePublicProfileObserver;
-pub use renderer::{NativeRendererObserver, NativeSubscription};
+pub use renderer::NativeRendererObserver;
 pub use runtime::{
 	NativeAnnouncedPairing, NativePairingError, NativeProductExecution, NativeTrUApiHostRuntime,
 	NativeWorkerClaim,
 };
 pub use sso::SsoRequestOutcome;
+pub use subscription::NativeSubscription;
 pub use ws_bridge::{WsBridgeEndpoint, WsBridgeStartError};
 
 use std::sync::Arc;

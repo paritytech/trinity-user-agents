@@ -32,7 +32,7 @@ pub mod statement_store;
 pub mod worker {
 	//! Worker demand and transitions reported to the host.
 
-	pub use crate::runtime::worker_manager::{WorkerController, WorkerLedger};
+	pub use crate::runtime::worker_manager::{WorkerController, WorkerManager};
 
 	/// What the host does with a product's worker after demand on it changed.
 	#[derive(Debug, Clone, Copy, PartialEq, Eq)]
