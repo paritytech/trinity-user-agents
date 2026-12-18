@@ -49,8 +49,8 @@ impl AppIds {
 	///
 	/// Fails with [`BuildConfigError::SharedChainId`] when two roles in
 	/// `chains` share an id, and with [`BuildConfigError::NativeAssetId`]
-	/// when `payment_asset` gives a chain [`AppIds::NATIVE_ASSET_ID`].
-	pub fn new(
+	/// when `payment_asset` gives a chain [`Self::NATIVE_ASSET_ID`].
+	pub fn try_new(
 		chains: BTreeMap<String, String>,
 		payment_asset: BTreeMap<String, u32>,
 	) -> Result<Self, BuildConfigError> {
@@ -186,7 +186,7 @@ impl BuildConfig {
 			return Err(BuildConfigError::InvalidName { name: file.name });
 		}
 		let pointer = Pointer::from_link(&file.link).map_err(BuildConfigError::Link)?;
-		let app_ids = AppIds::new(file.chain_ids, file.payment_asset_ids)?;
+		let app_ids = AppIds::try_new(file.chain_ids, file.payment_asset_ids)?;
 		let extra_genesis_hashes = file
 			.reserved_values
 			.extra_genesis_hashes
