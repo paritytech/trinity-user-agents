@@ -4,7 +4,10 @@ use serde_json::json;
 use super::*;
 
 fn token(symbol: &str, decimals: u8) -> NativeToken {
-	NativeToken { symbol: symbol.to_owned(), decimals }
+	NativeToken(
+		Token::try_new(symbol.to_owned(), decimals)
+			.expect("the test token is within a token's limits"),
+	)
 }
 
 /// Chain specs write the token in several shapes: most as a string and a

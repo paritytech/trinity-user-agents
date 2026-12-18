@@ -2,6 +2,7 @@
 
 use std::{collections::BTreeMap, path::Path};
 
+use parity_scale_codec::{Decode, Encode, Input};
 use serde_json::{Map, Value, json};
 use truapi::latest::ChainIdentifier;
 
@@ -26,11 +27,11 @@ pub fn asset_mut(entry: &mut Map<String, Value>, asset_id: u32) -> Option<&mut M
 	asset.as_object_mut()
 }
 
-/// Writes `symbol` and `decimals` as the `symbol` and `precision` of `asset`,
-/// an asset of a chain's entry in the apps' `chains_v2` format.
-pub fn write_token(asset: &mut Map<String, Value>, symbol: &str, decimals: u8) {
-	asset.insert("symbol".to_owned(), symbol.into());
-	asset.insert("precision".to_owned(), decimals.into());
+/// Writes `token` as the `symbol` and `precision` of `asset`, an asset of a
+/// chain's entry in the apps' `chains_v2` format.
+pub fn write_token(asset: &mut Map<String, Value>, token: &Token) {
+	asset.insert("symbol".to_owned(), token.symbol().into());
+	asset.insert("precision".to_owned(), token.decimals().into());
 }
 
 /// The longest symbol, in bytes, a token in a chain config can have: the most
@@ -41,8 +42,9 @@ pub const MAX_SYMBOL_BYTES: usize = 50;
 /// config shows them.
 ///
 /// Its symbol is 1 to [`MAX_SYMBOL_BYTES`] bytes long and it has at most
-/// [`DECIMALS_LIMIT`] decimals.
-#[derive(PartialEq)]
+/// [`DECIMALS_LIMIT`] decimals, whether it was read from a chain or decoded
+/// from the core database.
+#[derive(Encode, PartialEq)]
 #[cfg_attr(test, derive(Clone, Debug))]
 pub struct Token {
 	symbol: String,
@@ -64,6 +66,14 @@ impl Token {
 	/// The number of decimals of the token's amounts.
 	pub fn decimals(&self) -> u8 {
 		self.decimals
+	}
+}
+
+impl Decode for Token {
+	fn decode<I: Input>(input: &mut I) -> Result<Self, parity_scale_codec::Error> {
+		let symbol = String::decode(input)?;
+		let decimals = u8::decode(input)?;
+		Self::try_new(symbol, decimals).ok_or_else(|| "the token is outside the limits".into())
 	}
 }
 

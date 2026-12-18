@@ -154,7 +154,7 @@ fn write_asset(
 		assets.push(json!({ "assetId": asset_id }));
 	}
 	let asset = chain_config::asset_mut(entry, asset_id).expect("the asset was added above");
-	chain_config::write_token(asset, facts.token.symbol(), facts.token.decimals());
+	chain_config::write_token(asset, &facts.token);
 	asset.insert("type".to_owned(), "statemine".into());
 	let extras = asset.entry("typeExtras").or_insert_with(|| json!({}));
 	if !extras.is_object() {
