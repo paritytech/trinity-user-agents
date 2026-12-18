@@ -24,6 +24,14 @@ product, and the rendering API it uses such as chat, define what a datagram mean
   accepted. A product has no access to the channel lifecycle, so it has no way to hold a message
   until the request is accepted.
 
+Some datagrams are for the user to see. When Alice sends Bob an NFT with Scarcity, Bob sees
+"Alice sent you an NFT" in the chat and in a push notification before he opens Scarcity. A
+datagram with a preview covers this.
+
+Other datagrams are for the product only. The chat product negotiates a double ratchet session
+with the contact's chat product, and the user never sees those messages. A datagram without a
+preview covers this.
+
 ## Vocabulary
 
 - **User agent (UA).** The host application of one user across their devices. It holds the
@@ -78,16 +86,18 @@ The contacts RFC SHOULD extend `contacts.pick` with a purpose:
   asks to exchange datagrams with the contact. When the user selects a contact, they also grant
   the product the use of the backhaul with that contact.
 
-When a datagram arrives, the UA checks for a saved decision about this product and sender.
-If there is none, it records a grant only if the user allows access.
+When a datagram arrives, the UA checks for a grant for this product and sender. If there is
+none, the consent is part of the datagram's message in the channel:
 
-- The UA raises a permission prompt with Allow and Don't allow before the product is downloaded
-  or run.
-- The UA asks once per product and contact, and shows one prompt at a time.
-- Once the user allows, the UA runs the product's worker and serves it the waiting datagrams.
-- A refusal is kept, so the contact's next datagrams do not ask again.
-- Settings can change either decision.
-- A privileged product is allowed without asking.
+- A datagram with a preview shows as a message with the preview and an Allow button. The UA
+  neither downloads nor runs the product before the user allows.
+- When the user allows, the UA records a grant for the product and contact. It then runs the
+  product's worker and serves it the waiting datagrams, and every later datagram of that product
+  from that contact is allowed too.
+- A datagram without a preview shows nothing, so it cannot carry the consent. It waits until the
+  user allows the product and contact through a datagram with a preview.
+- A builtin product, one the UA ships with and trusts, skips the consent.
+- Settings can revoke a grant.
 
 The UA serves a product only the datagrams of contacts it holds a grant for. Likewise, a product
 can send datagrams only to the contacts it holds a grant for.
@@ -108,12 +118,26 @@ The UA routes each send depending on the state of the channel with the contact:
 | Refused or blocked             | is refused with `ChannelRefused`.                          |
 | Not a contact                  | is refused with `UnknownChannel`.                          |
 
-A request carries one datagram and its preview. The receiving UA delivers that datagram to the
-product as it delivers any other.
+A request carries one datagram and its preview. Until the user accepts the request, the
+receiving UA neither shows the consent on that datagram nor delivers it to the product. Once the
+user accepts, the UA handles the datagram as any other.
 
 If a channel request is pending when a product sends another datagram, the UA buffers that
 datagram and delivers it later. The UA keeps at most 64 pending datagrams per contact. The
 payload of each datagram is bounded too. The suggested bound is 8 KiB.
+
+A product reserves datagram ids before it sends, and passes a reserved id to each send. If a
+product crashes after sending a datagram it still knows the id to follow. The rules are:
+
+- A product holds at most 64 unused reserved ids. A reservation returns the product's unused ids
+  first, and new ones only up to that limit.
+- The UA keeps reservations in memory only. After the UA restarts, a send with an id reserved
+  before the restart fails with `UnknownDatagramId`, and the product reserves again.
+- The backhaul releases an id once it forwards the datagram to the datagram exchange. A send
+  with an already used id always succeeds automatically without sending the datagram again.
+
+To use the backhaul, a product declares `includes.messageRendering` in its worker manifest. The modality
+is not declared then UA forbids any access to the backhaul with `Unsupported` error.
 
 ### Reading datagrams in order
 
@@ -127,6 +151,9 @@ When datagrams arrive for a product, the UA holds its worker until the product a
 them, so the worker can act on them without the user opening the product. The UA bounds how
 long it holds the worker for this. The suggested bound is 30 seconds.
 
+Thus keep tracking unacknowledged datagram inside a backhaul allows UA to justify whether product's
+worker for message processing should be run and how long.
+
 ### API
 
 ```rust
@@ -136,7 +163,14 @@ long it holds the worker for this. The suggested bound is 30 seconds.
 #[wire_trait(id = 28)]
 #[async_trait::async_trait]
 pub trait Backhaul: Send + Sync {
-    /// Send a datagram to a contact. Returns the id the UA gave it.
+    /// Reserve ids for datagrams the product is about to send: its unused
+    /// reserved ids first, then new ones, at most 64 unused in total.
+    #[wire(id = 4)]
+    async fn reserve_datagram_ids(&self, cx: &CallContext, request: HostBackhaulReserveDatagramIdsRequest)
+        -> Result<HostBackhaulReserveDatagramIdsResponse, CallError<HostBackhaulReserveDatagramIdsError>>;
+
+    /// Send a datagram to a contact under a reserved id. Sending an id the
+    /// backhaul already forwarded succeeds without sending the datagram again.
     #[wire(id = 0)]
     async fn send(&self, cx: &CallContext, request: HostBackhaulSendRequest)
         -> Result<HostBackhaulSendResponse, CallError<HostBackhaulSendError>>;
@@ -162,6 +196,8 @@ pub trait Backhaul: Send + Sync {
 
 ```rust
 pub struct HostBackhaulSendRequest {
+    /// An id from `reserve_datagram_ids`.
+    pub datagram_id: String,
     pub destination: ContactHandle,
     /// Opaque to every UA.
     pub payload: Vec<u8>,
@@ -169,9 +205,12 @@ pub struct HostBackhaulSendRequest {
     /// welcome text of a channel request that carries it. `None` keeps it hidden.
     pub preview: Option<String>,
 }
-pub struct HostBackhaulSendResponse { pub datagram_id: String }
+pub struct HostBackhaulSendResponse {}
 pub enum HostBackhaulSendError {
     NotConnected,
+    /// The id is not reserved for this product, for example because the UA
+    /// restarted since the reservation.
+    UnknownDatagramId,
     /// The handle names no contact the user allowed the product.
     UnknownChannel,
     /// The user declined the contact's request or blocked the contact.
@@ -206,6 +245,10 @@ pub enum HostBackhaulSubscribeUnacknowledgedError { NotConnected }
 pub struct HostBackhaulAcknowledgeRequest { pub datagram_id: String }
 pub enum HostBackhaulAcknowledgeError { NotConnected, OutOfOrder }
 
+pub struct HostBackhaulReserveDatagramIdsRequest { pub count: u32 }
+pub struct HostBackhaulReserveDatagramIdsResponse { pub datagram_ids: Vec<String> }
+pub enum HostBackhaulReserveDatagramIdsError { NotConnected }
+
 /// Ranks are monotonic in declaration order; `Delivered` and `Failed` are final.
 pub enum OutgoingDatagramStatus {
     /// Kept by the UA: waiting for the channel request to be accepted, or not
@@ -225,9 +268,9 @@ pub enum DatagramFailure { ChannelRefused, Expired }
 
 The implementation has four layers:
 
-- Backhaul. It holds the grants and refusals and raises the consent prompt. It resolves a contact
-  handle to a contact, keeps the per-channel cursors and the acknowledgement order, buffers the
-  datagrams waiting for a channel request, and holds the product's worker.
+- Backhaul. It holds the grants and reserved datagram ids, and asks for the consent. It resolves
+  a contact handle to a contact, keeps the per-channel cursors and the acknowledgement order,
+  buffers the datagrams waiting for a channel request, and holds the product's worker.
 - Channel negotiation. It observes changes to the channel status and sends the channel request
   that carries the first datagram.
 - Datagram exchange. It sends a datagram into an established channel, reports the status of a
@@ -271,11 +314,10 @@ carries the product id, which the sending UA stamps, the payload and an optional
 A datagram with a preview is a message of the person chat. The UA shows it as a card with the
 sending product's name, its icon and the preview.
 
-The UA assigns each datagram a string id, for example a UUID. It is the message id, or the request
-id for a datagram a request carries.
+A datagram's reserved id, for example a UUID, is the message id, or the request id for a
+datagram a request carries.
 
-A product that declares `includes.messageExtension` in its worker manifest draws the card itself
-through the [unified renderer](unified-renderer.md). The UA builds the render context from the
-message id it stores, as it does for a chat message. The product looks the datagram up in what it
-sent or received, and keeps what it wants to draw. When the product includes no message
-extension, cannot find the datagram, or its render fails, the UA keeps its own default card.
+The product draws the card itself through the [unified renderer](unified-renderer.md). The UA
+builds the render context from the message id it stores, as it does for a chat message. The
+product looks the datagram up in what it sent or received, and keeps what it wants to draw. When
+the product cannot find the datagram or its render fails, the UA keeps its own default card.
