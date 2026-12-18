@@ -30,6 +30,7 @@ enum SettingsKey: String {
     case debugPocketCards
     case issueReportGitHubUsername
     case remoteConfigFlagOverrides
+    case minimalOnboardingEnabled
     #if TESTNET_FEATURE
         case tipsResetPending
     #endif

@@ -1,0 +1,25 @@
+.DS_Store
+.build/
+.swiftpm/
+Packages/
+*.xcodeproj
+xcuserdata/
+DerivedData/
+.netrc
+Package.resolved
+
+# Environment
+.env*
+!.env.example
+*.local
+
+# IDE
+.idea/
+.vscode/
+
+# AI tooling state
+.claude/settings.local.json
+.claude/sessions/
+.claude/cache/
+.cursor/
+.mcp.json

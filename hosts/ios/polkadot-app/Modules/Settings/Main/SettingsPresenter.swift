@@ -40,19 +40,12 @@ private extension SettingsPresenter {
         return hasBlockedUsers ? all : all.subtracting([.blockedUsers])
     }
 
-    var selectedThemeName: String {
-        switch themeManager.mode {
-        case let .app(selection): selection.displayName
-        }
-    }
-
     func refreshContent() {
         let input = SettingsContentInput(
             visibleCells: visibleCells(),
             attentionItems: attentionItems,
             isRestoredBalanceWaiting: isRestoredBalanceWaiting,
             selectedCurrencyCode: selectedCurrencyCode,
-            selectedThemeName: selectedThemeName,
             selectedPrivacyStrategy: selectedPrivacyStrategy,
             paymentsBackupStatus: paymentsBackupStatus,
             appVersion: appVersion,

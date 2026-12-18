@@ -6,10 +6,12 @@ final class MockMnemonicBackupHelper {
     private var mnemonic: IRMnemonicProtocol?
     private let mutex = NSLock()
     var isAvailable: Bool
+    var hasBackup: Bool
 
-    init(mnemonic: IRMnemonicProtocol? = nil, isAvailable: Bool = true) {
+    init(mnemonic: IRMnemonicProtocol? = nil, isAvailable: Bool = true, hasBackup: Bool = true) {
         self.mnemonic = mnemonic
         self.isAvailable = isAvailable
+        self.hasBackup = hasBackup
     }
 }
 
@@ -23,7 +25,7 @@ extension MockMnemonicBackupHelper: MnemonicBackupHelperProtocol {
     }
 
     func checkForBackup() throws -> Bool {
-        true
+        hasBackup
     }
 
     func saveMnemonic(_ mnemonic: IRMnemonicProtocol) throws {

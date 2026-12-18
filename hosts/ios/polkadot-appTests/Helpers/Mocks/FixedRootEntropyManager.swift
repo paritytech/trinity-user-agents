@@ -3,9 +3,11 @@ import KeyDerivation
 
 final class FixedRootEntropyManager: RootEntropyManaging {
     private var entropy: Data
+    var hasEntropy: Bool
 
-    init(entropy: Data = Data(repeating: 0x01, count: 16)) {
+    init(entropy: Data = Data(repeating: 0x01, count: 16), hasEntropy: Bool = true) {
         self.entropy = entropy
+        self.hasEntropy = hasEntropy
     }
 
     func fetchRootEntropy() throws -> Data {
@@ -17,6 +19,6 @@ final class FixedRootEntropyManager: RootEntropyManaging {
     }
 
     func hasRootEntropy() throws -> Bool {
-        true
+        hasEntropy
     }
 }

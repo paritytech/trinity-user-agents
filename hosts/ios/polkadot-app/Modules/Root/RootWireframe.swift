@@ -1,3 +1,4 @@
+import Keystore_iOS
 import UIKit
 
 final class RootWireframe: RootWireframeProtocol {
@@ -62,7 +63,9 @@ final class RootWireframe: RootWireframeProtocol {
     }
 
     func showThemeSelection(with observer: RootStateObserving) {
-        let view = ThemeSelectionViewFactory.createView(observer: observer)
+        let view = SettingsManager.shared.isMinimalOnboardingEnabled
+            ? MinimalOnboardingViewFactory.createView(observer: observer)
+            : ThemeSelectionViewFactory.createView(observer: observer)
         animation.animateTransition(to: view, in: window)
     }
 

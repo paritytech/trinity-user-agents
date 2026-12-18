@@ -7,6 +7,7 @@ struct ThemeSelectionView: View {
     @State private var model: ThemeSelectionViewModel
 
     @State private var swatchCenters: [ThemeSelection: CGPoint] = [:]
+    @State private var themeLineFrame: CGRect = .zero
     @State private var containerSize: CGSize = .zero
     @State private var sheetHeight: CGFloat = 0
     @State private var bottomSafeInset: CGFloat = 0
@@ -27,7 +28,7 @@ struct ThemeSelectionView: View {
     var body: some View {
         GeometryReader { proxy in
             ZStack {
-                screenContent(titleSelection: model.committed)
+                screenContent()
                     .environment(\.appTheme, model.committed)
 
                 ForEach(revealQueue.descriptors) { reveal in
@@ -41,7 +42,7 @@ struct ThemeSelectionView: View {
                             revealQueue.removeUpThrough(id: reveal.id)
                         },
                         content: {
-                            screenContent(titleSelection: reveal.selection)
+                            screenContent()
                                 .environment(\.appTheme, reveal.selection)
                         }
                     )
@@ -54,6 +55,11 @@ struct ThemeSelectionView: View {
             .frame(width: proxy.size.width, height: proxy.size.height)
             .coordinateSpace(name: Self.revealSpace)
             .onPreferenceChange(SwatchCenterPreferenceKey.self) { swatchCenters = $0 }
+            .onPreferenceChange(ThemeLineFramePreferenceKey.self) { themeLineFrame = $0 }
+            .onChange(of: model.line.settledTheme) { _, theme in
+                let knob = DSThemeLine.knobCenter(in: themeLineFrame, position: model.line.position)
+                revealTheme(theme, from: themeLineFrame == .zero ? nil : knob)
+            }
             .onChange(of: proxy.size, initial: true) { _, newSize in containerSize = newSize }
             .onChange(of: proxy.safeAreaInsets.bottom, initial: true) { _, inset in bottomSafeInset = inset }
             .sensoryFeedback(.selection, trigger: model.selected)
@@ -65,16 +71,9 @@ struct ThemeSelectionView: View {
 // MARK: - Helper
 
 private extension ThemeSelectionView {
-    @ViewBuilder
-    func screenContent(
-        swatchOnly: Bool = false,
-        titleSelection: ThemeSelection? = nil
-    ) -> some View {
+    func screenContent(swatchOnly: Bool = false) -> some View {
         VStack(spacing: 0) {
-            topRegion(
-                swatchOnly: swatchOnly,
-                titleSelection: titleSelection
-            )
+            topRegion(swatchOnly: swatchOnly)
             bottomSheet
                 .opacity(swatchOnly ? 0 : 1)
                 .allowsHitTesting(!swatchOnly)
@@ -115,15 +114,19 @@ private extension ThemeSelectionView {
     }
 
     func revealTheme(_ swatch: ThemeSelectionViewModel.Swatch) {
-        model.select(swatch.id)
+        revealTheme(swatch.id, from: swatchCenters[swatch.id])
+    }
 
-        guard let center = swatchCenters[swatch.id], containerSize.width > 0 else {
-            model.commit(swatch.id)
+    func revealTheme(_ selection: ThemeSelection, from center: CGPoint?) {
+        model.select(selection)
+
+        guard let center, containerSize.width > 0 else {
+            model.commit(selection)
             return
         }
 
         revealQueue.add(
-            selection: swatch.id,
+            selection: selection,
             center: center,
             targetDiameter: revealDiameter(from: center, in: containerSize)
         )
@@ -143,21 +146,23 @@ private extension ThemeSelectionView {
 // MARK: - Top region
 
 private extension ThemeSelectionView {
-    func topRegion(swatchOnly: Bool, titleSelection: ThemeSelection?) -> some View {
+    func topRegion(swatchOnly: Bool) -> some View {
         VStack(spacing: DSSpacings.large) {
             Spacer(minLength: 0)
             chatPreview
                 .opacity(swatchOnly ? 0 : 1)
                 .allowsHitTesting(!swatchOnly)
             Spacer(minLength: 0)
-            // Circles/dots draw only in the top (swatchOnly) layer so their tap and selection
+            // Circles/dots and the theme line draw only in the top (swatchOnly) layer so their tap and selection
             // animations stay above the reveal.
-            // The selected title draws in the content layers below the reveal
-            // so the expanding theme sweeps over and recolors it.
-            swatchSection(
-                swatchOnly: swatchOnly,
-                titleSelection: titleSelection
-            )
+            Group {
+                if model.showsThemeLine {
+                    themeLine
+                        .opacity(swatchOnly ? 1 : 0)
+                } else {
+                    swatchSection(swatchOnly: swatchOnly)
+                }
+            }
             .allowsHitTesting(swatchOnly)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -183,7 +188,6 @@ private extension ThemeSelectionView {
         .padding(.horizontal, DSSpacings.large)
     }
 
-    @ViewBuilder
     func bubbleRow(_ sender: DSChatMessageBubble.Sender, @ViewBuilder _ bubble: () -> some View) -> some View {
         HStack(spacing: 0) {
             switch sender {
@@ -197,25 +201,31 @@ private extension ThemeSelectionView {
         }
     }
 
-    func swatchSection(
-        swatchOnly: Bool,
-        titleSelection: ThemeSelection?
-    ) -> some View {
+    var themeLine: some View {
+        DSThemeLine(model: model.line)
+            .background(
+                GeometryReader { geometry in
+                    Color.clear.preference(
+                        key: ThemeLineFramePreferenceKey.self,
+                        value: geometry.frame(in: .named(Self.revealSpace))
+                    )
+                }
+            )
+            .padding(.horizontal, DSSpacings.large)
+    }
+
+    func swatchSection(swatchOnly: Bool) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(alignment: .top, spacing: DSSpacings.large) {
                 ForEach(model.swatches) { swatch in
-                    swatchView(
-                        swatch,
-                        swatchOnly: swatchOnly,
-                        titleSelection: titleSelection
-                    )
-                    .scaleEffect(swatchesAppeared ? 1 : 0)
-                    .animation(
-                        ThemeSelectionEntrance
-                            .swatchPop
-                            .delay(Double(swatch.index) * ThemeSelectionEntrance.swatchStagger),
-                        value: swatchesAppeared
-                    )
+                    swatchView(swatch, swatchOnly: swatchOnly)
+                        .scaleEffect(swatchesAppeared ? 1 : 0)
+                        .animation(
+                            ThemeSelectionEntrance
+                                .swatchPop
+                                .delay(Double(swatch.index) * ThemeSelectionEntrance.swatchStagger),
+                            value: swatchesAppeared
+                        )
                 }
             }
             .padding(.horizontal, DSSpacings.large)
@@ -223,11 +233,7 @@ private extension ThemeSelectionView {
         .scrollClipDisabled()
     }
 
-    func swatchView(
-        _ swatch: ThemeSelectionViewModel.Swatch,
-        swatchOnly: Bool,
-        titleSelection: ThemeSelection?
-    ) -> some View {
+    func swatchView(_ swatch: ThemeSelectionViewModel.Swatch, swatchOnly: Bool) -> some View {
         let isSelected = model.selected == swatch.id
         return Button {
             revealTheme(swatch)
@@ -257,17 +263,11 @@ private extension ThemeSelectionView {
                     }
                 )
                 .opacity(swatchOnly ? 1 : 0)
-
-                Text(swatch.name)
-                    .typography(.titleSmall)
-                    .foregroundStyle(Color.fgPrimary)
-                    .lineLimit(1)
-                    .fixedSize()
-                    .frame(width: ThemeSelectionMetrics.swatchSize)
-                    .opacity(swatch.id == titleSelection ? 1 : 0)
             }
         }
         .buttonStyle(SwatchButtonStyle())
+        .accessibilityLabel(Text(verbatim: "Theme colour"))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 

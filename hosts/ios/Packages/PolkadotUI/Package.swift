@@ -19,10 +19,7 @@ let package = Package(
         .package(path: "../UIKitExt"),
         .package(path: "../ExternalAccessibility"),
         .package(path: "../Materials"),
-        .package(
-            url: "https://github.com/paritytech/polkadot-app-design-system-ios",
-            from: "0.0.18"
-        ),
+        .package(path: "../polkadot-app-design-system-ios"),
         .package(
             url: "https://github.com/novasamatech/Foundation-iOS",
             from: "1.4.0"

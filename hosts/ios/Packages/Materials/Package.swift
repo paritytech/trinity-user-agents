@@ -21,10 +21,7 @@ let package = Package(
         .package(path: "../FoundationExt"),
         .package(path: "../IssueMonitoring"),
         .package(path: "../StructuredConcurrency"),
-        .package(
-            url: "https://github.com/paritytech/polkadot-app-design-system-ios",
-            from: "0.0.18"
-        ),
+        .package(path: "../polkadot-app-design-system-ios"),
         .package(
             url: "https://github.com/novasamatech/substrate-sdk-ios",
             from: "5.7.0"

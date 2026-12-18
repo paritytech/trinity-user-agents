@@ -2,21 +2,6 @@ import DesignSystem
 import SwiftUI
 import UIKit
 
-// MARK: - Theme Selection
-
-extension ThemeSelection {
-    var displayName: String {
-        var result = ""
-        for scalar in rawValue.unicodeScalars {
-            if CharacterSet.uppercaseLetters.contains(scalar), !result.isEmpty {
-                result.unicodeScalars.append(" ")
-            }
-            result.unicodeScalars.append(scalar)
-        }
-        return result.capitalized
-    }
-}
-
 // MARK: - Entrance
 
 enum ThemeSelectionMetrics {
@@ -127,6 +112,17 @@ struct SwatchButtonStyle: ButtonStyle {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.88 : 1)
             .animation(.spring(response: 0.3, dampingFraction: 0.55), value: configuration.isPressed)
+    }
+}
+
+struct ThemeLineFramePreferenceKey: PreferenceKey {
+    static let defaultValue: CGRect = .zero
+
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        let next = nextValue()
+        if next != .zero {
+            value = next
+        }
     }
 }
 

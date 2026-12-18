@@ -65,6 +65,16 @@ extension ClaimUsernamePresenter {
         }
     }
 
+    /// The digits the name came with go first when they are still free.
+    private func preferringPrefilledDigits(_ available: [Int]) -> [Int] {
+        guard
+            let preferred = prefilledUsername?.digits.flatMap(Int.init),
+            available.contains(preferred)
+        else { return available }
+
+        return [preferred] + available.filter { $0 != preferred }
+    }
+
     private func resetDigitsState() {
         selectedDigits = nil
         digitsFieldState = .hidden
@@ -157,13 +167,9 @@ extension ClaimUsernamePresenter: ClaimUsernamePresenterProtocol {
     }
 
     func confirm() {
-        guard claimTask == nil else {
-            return
-        }
-
-        guard
-            let usernameViewModel,
-            usernameViewModel.inputHandler.completed
+        guard claimTask == nil,
+              let usernameViewModel,
+              usernameViewModel.inputHandler.completed
         else {
             return
         }
@@ -230,7 +236,8 @@ private extension ClaimUsernamePresenter {
         usernameCheckResult = result
 
         switch result {
-        case let .available(digits):
+        case let .available(availableDigits):
+            let digits = preferringPrefilledDigits(availableDigits)
             if let first = digits.first {
                 selectedDigits = first
                 digitsFieldState = .shown
