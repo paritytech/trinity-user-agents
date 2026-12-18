@@ -1,23 +1,30 @@
-//! What a host's own features use from its stack, such as the DUB and the
-//! dotNS contracts.
+//! What a host's own features use from its stack, such as its chains, the
+//! DUB and the dotNS contracts.
 
 use trinity_stack::Descriptor;
 use truapi::Bytes20;
 
+use super::host_chain::HostChain;
 #[cfg(not(target_arch = "wasm32"))]
 use super::{StackError, held::HeldCopy};
 
-/// The services and contracts a host's own features use for one launch.
+/// The chains, services and contracts a host's own features use for one
+/// launch.
 ///
 /// They come from the copy the host starts from, with gaps filled from the
 /// bundled copy: the DUB with its TURN issuer, the dotNS content resolver with
-/// its registry, and the IPFS gateway and Coinage instance on their own.
-/// `AccountDataStore` is never filled. A service is the base URL its descriptor
-/// prefers.
+/// its registry, and the IPFS gateway and Coinage instance on their own. The
+/// chains, the HOP nodes and `AccountDataStore` are never filled. A service is
+/// the base URL its descriptor prefers.
 #[derive(Clone, PartialEq)]
 #[cfg_attr(test, derive(Debug))]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct StackServices {
+	/// The stack's chains, in the descriptor's order.
+	pub chains: Vec<HostChain>,
+	/// The URLs of the HOP nodes the stack lists, as its `hop` service writes
+	/// them. Empty when it lists none.
+	pub hop_nodes: Vec<String>,
 	/// The Device Uniqueness Backend, which usernames and sign-in go through.
 	pub dub: String,
 	/// The issuer of the TURN credentials calls use. It takes the DUB's tokens,
@@ -38,10 +45,8 @@ pub struct StackServices {
 	pub coinage_instance: u32,
 }
 
-/// The [`StackServices`] one copy names, as they are or
-/// [filled](Self::filled_from) from the bundled copy, each `None` when not
-/// named. [`Stack`](super::Stack) holds the `AccountDataStore` contract
-/// instead.
+/// The parts of [`StackServices`] that can be [filled](Self::filled_from)
+/// from the bundled copy, as one copy names them, each `None` when not named.
 #[derive(Clone, PartialEq)]
 pub struct NamedServices {
 	dub: Option<String>,
@@ -82,6 +87,8 @@ impl TryFrom<&HeldCopy> for StackServices {
 		let (dub, turn) = (services.dub.clone().zip(services.turn.clone()))
 			.ok_or(missing("dub service together with a turn service"))?;
 		Ok(Self {
+			chains: copy.host_chains(),
+			hop_nodes: copy.stack.hop_nodes().to_vec(),
 			dub,
 			turn,
 			ipfs_gateway: services.ipfs_gateway.clone().ok_or(missing("ipfs-gateway service"))?,

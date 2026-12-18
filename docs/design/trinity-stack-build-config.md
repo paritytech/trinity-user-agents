@@ -62,7 +62,8 @@ flowchart LR
 
 The design has five parts:
 
-- A config is a JSON file with the stack's name, its link and its reserved-values policy.
+- A config is a JSON file with the stack's name, its link, its reserved-values policy and, optionally, the ids the
+  build's apps keep its chains under.
 - The refresh commits each descriptor copy, and an app build downloads nothing.
 - Each build system has one setting that holds the path to a config.
 - A host copies the config and its descriptor into the app and passes their bytes to the core, which reads the config.
@@ -80,6 +81,12 @@ The design has five parts:
     "allowed": false,
     "extraGenesisHashes": [],
     "extraTlds": []
+  },
+  "chainIds": {
+    "Relay": "nightly-relay",
+    "AssetHub": "nightly-ah",
+    "People": "nightly-people",
+    "Bulletin": "nightly-bulletin"
   }
 }
 ```
@@ -91,6 +98,10 @@ The design has five parts:
 - `reservedValues` has the fields of the core's `ReservedValuesPolicy`, and only `allowed` is required.
 - `extraGenesisHashes` and `extraTlds` name more genesis hashes and TLDs that the build's stack may not use. The core
   refuses them together with `allowed: true`.
+- `chainIds` is optional and maps a chain's role in the descriptor to the id the build's apps use for that chain in
+  their chain config and stored data. A native host gets the chain under that id whichever copy of the descriptor the
+  core runs. A chain whose role the map leaves out gets the stack's id and its role joined by `/`. The core refuses a
+  config that gives two roles the same id, since the apps would then keep two chains under one id.
 - The core refuses a config with an unknown field or a `$v` other than 1. It reads `$v` first, so a config in a newer
   format gets a version error instead of an unknown-field error.
 
@@ -205,6 +216,7 @@ next to it and checks them together, without using the network:
   `expiresAt`.
 - The descriptor passes the config's policy, which the command checks with the core's own `Stack::bundled`.
 - A config with `allowed: true` is refused if its descriptor names no reserved genesis hash or TLD.
+- Each role in `chainIds` names a chain of the descriptor.
 - The descriptor names every service a native app launches with: the DUB with a TURN service, an IPFS gateway, the
   dotNS content resolver and the Coinage instance. The command asks the core for the services a fresh install would
   launch with, and an app missing one of them stops at launch.

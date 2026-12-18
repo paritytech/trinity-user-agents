@@ -1,18 +1,19 @@
 use super::*;
 use std::{
-	collections::HashMap,
+	collections::{BTreeMap, HashMap},
 	sync::{Arc, Mutex, atomic::Ordering, mpsc},
 };
 
 use crate::platform::{
-	AuthPresenter, AuthState, ChainProvider, DevicePermissionStatus, ExecutableKind, LocaleHost,
-	PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision,
+	AuthPresenter, AuthState, ChainProvider, DevicePermissionStatus, ExecutableKind, HostChain,
+	LocaleHost, PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision,
 	PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey, ProviderError,
 	StackFetchAnswer, StackFetchRequest, StackRefreshOutcome, StackServices, StackStatus,
 	ThemeHost, UserConfirmation, UserConfirmationReview,
 };
 use futures::stream::{BoxStream, StreamExt};
 use parity_scale_codec::Encode;
+use trinity_stack::{Descriptor, Pointer};
 use truapi::v01;
 
 use super::ws_bridge::WsBridgeStartError;
@@ -738,7 +739,11 @@ pub fn native_bundled_stack(
 	reserved_values: serde_json::Value,
 ) -> crate::native::BundledStack {
 	let (link, descriptor) = crate::test_support::sign_test_descriptor(descriptor);
-	let config = crate::test_support::test_build_config(&link, reserved_values);
+	let config = crate::test_support::test_build_config(
+		&link,
+		reserved_values,
+		&crate::stack::AppIds::default(),
+	);
 	crate::native::BundledStack { config, descriptor }
 }
 
@@ -2526,12 +2531,64 @@ fn a_rebuilt_runtime_runs_the_descriptor_the_last_one_fetched() {
 	);
 }
 
+/// A host keeps a chain's data under the id it reads by role, before it reads
+/// its launch services, so that id is the one the launch services give the
+/// chain: the build config's for a role the config lists, and one with the
+/// stack's id in it for a role it does not.
+#[test]
+fn a_bundled_stack_gives_each_role_the_chain_id_its_launch_services_carry() {
+	let mut descriptor =
+		crate::test_support::test_descriptor("paseo", [0xa2; 32], [0xbb; 32], [0xcc; 32]);
+	descriptor["services"] = serde_json::json!([
+		{ "kind": "dub", "urls": ["https://dub.invalid/"] },
+		{ "kind": "turn", "urls": ["https://turn.invalid/"] },
+		{ "kind": "ipfs-gateway", "urls": ["https://ipfs.invalid/ipfs/"] },
+	]);
+	let content_resolver = format!("0x{}", hex::encode([0xb2; 20]));
+	descriptor["dotns"] = serde_json::json!({ "contentResolver": content_resolver });
+	descriptor["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
+	let app_ids = crate::stack::AppIds::try_new(BTreeMap::from([(
+		"People".to_owned(),
+		"nightly-people".to_owned(),
+	)]))
+	.expect("one role has one id");
+	let (link, signed) = crate::test_support::sign_test_descriptor(&descriptor);
+	let stack = BundledStack {
+		config: crate::test_support::test_build_config(
+			&link,
+			serde_json::json!({ "allowed": false }),
+			&app_ids,
+		),
+		descriptor: signed,
+	};
+	let directory = tempfile::tempdir().expect("a temporary directory");
+	let launched = stack
+		.launch_services(directory.path().to_string_lossy().into_owned())
+		.expect("the bundled stack gives launch services")
+		.chains;
+
+	let by_role: Vec<(String, String)> = launched
+		.iter()
+		.map(|chain| {
+			let role: truapi::latest::ChainIdentifier =
+				chain.role.parse().expect("the test stack's roles are chain identifiers");
+			let chain_id = stack.chain_id(role).expect("the build config parses");
+			(chain.role.clone(), chain_id)
+		})
+		.collect();
+	let launched_ids: Vec<(String, String)> =
+		launched.into_iter().map(|chain| (chain.role, chain.chain_id)).collect();
+	assert_eq!(by_role, launched_ids);
+}
+
 /// The app's own features start before its runtime and must use the stack it
 /// will run. After a wipe the runtime starts from the stored copy, so the app
 /// must too, or it would call the old DUB while the core runs the new chains.
 /// Gaps still come from the bundled copy, and a database that does not open
 /// gives the bundled services so the app can start. A second runtime in the
 /// same process that starts from a copy with other services asks for a restart.
+/// Every copy keeps the build config's chain ids, or the app would be told to
+/// restart on every launch.
 #[test]
 fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 	let address = |byte: u8| format!("0x{}", hex::encode([byte; 20]));
@@ -2544,8 +2601,21 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 	]);
 	bundled["dotns"] = serde_json::json!({ "contentResolver": address(0xb2) });
 	bundled["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
+	let app_ids = crate::stack::AppIds::try_new(BTreeMap::from([(
+		"People".to_owned(),
+		"nightly-people".to_owned(),
+	)]))
+	.expect("one role has one id");
+	let (link, signed_bundled) = crate::test_support::sign_test_descriptor(&bundled);
 	let config = HostRuntimeConfig {
-		stack: native_bundled_stack(&bundled, serde_json::json!({ "allowed": false })),
+		stack: BundledStack {
+			config: crate::test_support::test_build_config(
+				&link,
+				serde_json::json!({ "allowed": false }),
+				&app_ids,
+			),
+			descriptor: signed_bundled,
+		},
 		local_session_secret: None,
 		local_session_lite_username: None,
 		..native_host_runtime_config()
@@ -2600,7 +2670,16 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 	let keeping_the_services_from_before = next_runtime_keeping(&before_any_runtime);
 	let keeping_the_services_read_again = next_runtime_keeping(&after_the_fetch);
 
+	let chains_of = |descriptor: &serde_json::Value| {
+		let (link, _) = crate::test_support::sign_test_descriptor(descriptor);
+		let pointer = Pointer::from_link(&link).expect("test link is a stack link");
+		let descriptor: Descriptor =
+			serde_json::from_value(descriptor.clone()).expect("a test descriptor parses");
+		HostChain::of_stack(&pointer.stack_id(), &descriptor, app_ids.chains())
+	};
 	let bundled_services = StackServices {
+		chains: chains_of(&bundled),
+		hop_nodes: Vec::new(),
 		dub: "https://dub.bundled.invalid/".to_owned(),
 		turn: "https://turn.bundled.invalid/".to_owned(),
 		ipfs_gateway: "https://ipfs.bundled.invalid/ipfs/".to_owned(),
@@ -2620,6 +2699,7 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 		(
 			bundled_services.clone(),
 			StackServices {
+				chains: chains_of(&wiped),
 				dub: "https://dub.wiped.invalid/".to_owned(),
 				turn: "https://turn.wiped.invalid/".to_owned(),
 				..bundled_services.clone()
@@ -2714,6 +2794,7 @@ fn runtime_config_takes_an_unsigned_stack_only_without_reserved_values() {
 				config: crate::test_support::test_build_config(
 					&crate::test_support::test_stack_link(None),
 					reserved_values,
+					&crate::stack::AppIds::default(),
 				),
 				descriptor: serde_json::to_vec(&descriptor).expect("a JSON value serialises"),
 			},

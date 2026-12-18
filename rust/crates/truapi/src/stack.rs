@@ -13,8 +13,12 @@
 //! differs from the descriptor.
 
 mod build_config;
+mod chain_config;
 mod fetcher;
+#[cfg(test)]
+mod fixtures;
 mod held;
+mod host_chain;
 mod pinned;
 mod records;
 mod refresh;
@@ -29,8 +33,10 @@ use truapi::latest::{
 
 use crate::{CallError, ProductId, dotns_name::is_dns_label, product_id::PRODUCT_SHARE_SUFFIX};
 
-pub use build_config::{BuildConfig, BuildConfigError};
+pub use build_config::{AppIds, BuildConfig, BuildConfigError};
+pub use chain_config::ChainConfigError;
 pub use fetcher::StackFetcher;
+pub use host_chain::{HostChain, StaleChainCaches, stale_chain_caches};
 pub use pinned::Pinned;
 pub use records::{CoreStorageRecords, ReplaceCheck, StackRecords};
 pub use refresh::{StackChecks, StackHost, StackRefresh};

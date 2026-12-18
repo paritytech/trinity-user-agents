@@ -1,6 +1,9 @@
-//! Host build configs: the stack a host build runs and the build's policy on
-//! reserved values, in a `*.build.json` file with the stack's descriptor copy
-//! beside it. [`BuildConfig::parse`] reads one.
+//! Host build configs: the stack a host build runs, the build's policy on
+//! reserved values and the ids its apps keep the stack's chains under, in a
+//! `*.build.json` file with the stack's descriptor copy beside it.
+//! [`BuildConfig::parse`] reads one.
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, de::IgnoredAny};
 use trinity_stack::Pointer;
@@ -11,7 +14,8 @@ use super::ReservedValuesPolicy;
 const VERSION: u32 = 1;
 
 /// A host build config: the stack the build runs, by its link and the file
-/// name of its descriptor copy, and the build's policy on reserved values.
+/// name of its descriptor copy, the build's policy on reserved values, and
+/// the [`AppIds`] its apps keep the stack's chains under.
 ///
 /// Its `name` is lowercase letters, digits and hyphens, starting with a letter
 /// or digit, so [`Self::descriptor_file_name`] is a bare file name that stays
@@ -20,6 +24,43 @@ pub struct BuildConfig {
 	name: String,
 	pointer: Pointer,
 	reserved_values: ReservedValuesPolicy,
+	app_ids: AppIds,
+}
+
+/// The ids a build's apps keep the stack's chains under, by the chain's role
+/// in the descriptor.
+///
+/// The apps keep them in their chain config and stored data. Empty without a
+/// build config, as for a stack its build ships no copy of.
+#[derive(Clone, Default)]
+pub struct AppIds {
+	chains: BTreeMap<String, String>,
+}
+
+impl AppIds {
+	/// The ids `chains` gives, by role.
+	///
+	/// Fails with [`BuildConfigError::SharedChainId`] when two roles in
+	/// `chains` share an id.
+	pub fn try_new(chains: BTreeMap<String, String>) -> Result<Self, BuildConfigError> {
+		let mut roles_by_id: BTreeMap<&str, &str> = BTreeMap::new();
+		for (role, id) in &chains {
+			if let Some(first_role) = roles_by_id.insert(id, role) {
+				return Err(BuildConfigError::SharedChainId {
+					id: id.clone(),
+					roles: [first_role.to_owned(), role.clone()],
+				});
+			}
+		}
+		Ok(Self { chains })
+	}
+
+	/// Chain ids, from the config's `chainIds`, no two of them the same. A
+	/// chain whose role is not listed gets an id of its own, as
+	/// [`HostChain::chain_id`](super::HostChain::chain_id) says.
+	pub fn chains(&self) -> &BTreeMap<String, String> {
+		&self.chains
+	}
 }
 
 /// Why a build config was refused.
@@ -49,6 +90,15 @@ pub enum BuildConfigError {
 	/// `link` is not a stack link.
 	#[display("build config link is not a stack link: {_0}")]
 	Link(#[error(not(source))] trinity_stack::Error),
+	/// `chainIds` gives two roles the same id, so the apps would keep two
+	/// chains under one id.
+	#[display("chainIds gives {} and {} the same id {id}", roles[0], roles[1])]
+	SharedChainId {
+		/// The id.
+		id: String,
+		/// Two of the roles the config gives it.
+		roles: [String; 2],
+	},
 	/// An extra genesis hash is not 32 bytes of 0x-prefixed hex.
 	#[display("extra genesis hash {value} is not 32 bytes of 0x-prefixed hex")]
 	InvalidGenesisHash {
@@ -71,6 +121,8 @@ struct ConfigFile {
 	name: String,
 	link: String,
 	reserved_values: ReservedValuesFile,
+	#[serde(default)]
+	chain_ids: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -101,6 +153,7 @@ impl BuildConfig {
 			return Err(BuildConfigError::InvalidName { name: file.name });
 		}
 		let pointer = Pointer::from_link(&file.link).map_err(BuildConfigError::Link)?;
+		let app_ids = AppIds::try_new(file.chain_ids)?;
 		let extra_genesis_hashes = file
 			.reserved_values
 			.extra_genesis_hashes
@@ -112,7 +165,7 @@ impl BuildConfig {
 			extra_genesis_hashes,
 			extra_tlds: file.reserved_values.extra_tlds,
 		};
-		Ok(Self { name: file.name, pointer, reserved_values })
+		Ok(Self { name: file.name, pointer, reserved_values, app_ids })
 	}
 
 	/// The config's `name`: the file name of the descriptor copy without
@@ -129,6 +182,11 @@ impl BuildConfig {
 	/// The build's policy on reserved values.
 	pub fn reserved_values(&self) -> &ReservedValuesPolicy {
 		&self.reserved_values
+	}
+
+	/// The ids the build's apps keep the stack's chains under.
+	pub fn app_ids(&self) -> &AppIds {
+		&self.app_ids
 	}
 
 	/// The file name of the stack's descriptor copy, `<name>.json`, which a

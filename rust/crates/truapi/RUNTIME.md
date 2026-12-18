@@ -362,14 +362,20 @@ the chain data it caches by.
 A native host passes each status to a `StackNoticeTracker`, which tells it what
 its stack banner shows users of a release build or testers.
 
-A native host's own features, such as sign-in through the DUB and dotNS
-resolution, take their services and contracts from
+A native host's own features, such as a wallet's chains, sign-in through the
+DUB and dotNS resolution, take their chains, services and contracts from
 `BundledStack::launch_services` before the host builds the runtime, and the host
 keeps them until it restarts. That is why a copy that changes one of them waits
-for the next start. The host passes them to each runtime it builds as
+for the next start. `StackStatus::restart_required` in
+[`src/stack/source.rs`](src/stack/source.rs) says which changes still run at
+once and when such a host is told to restart. The host passes them to each runtime it builds as
 `HostRuntimeConfig::launch_services`. [`src/native/config.rs`](src/native/config.rs)
 documents both, and [`StackServices`](src/stack/services.rs) says which copy each
-one comes from.
+one comes from. `StackServices::chain_config` writes the stack's chains into the
+app's own chain config, as [`src/stack/chain_config.rs`](src/stack/chain_config.rs)
+describes. `stale_chain_caches` in [`src/stack/host_chain.rs`](src/stack/host_chain.rs)
+names the chains whose cached data the host drops, and `BundledStack::chain_id`
+gives the id of a role's chain before the host reads its launch services.
 
 #### After a wipe
 

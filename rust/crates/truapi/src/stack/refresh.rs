@@ -20,8 +20,8 @@ use truapi::latest::GenericError;
 #[cfg(not(target_arch = "wasm32"))]
 use super::StackServices;
 use super::{
-	ReservedValuesPolicy, Stack, StackError, StackFetchRequest, StackFetchResponse, StackRecords,
-	StackStatus,
+	AppIds, ReservedValuesPolicy, Stack, StackError, StackFetchRequest, StackFetchResponse,
+	StackRecords, StackStatus,
 	fetcher::{self, StackFetcher},
 	source::{Listing, StackSource},
 };
@@ -138,6 +138,7 @@ impl StackRefresh {
 		pointer: Pointer,
 		bundled: &[u8],
 		reserved_values: ReservedValuesPolicy,
+		app_ids: AppIds,
 		records: Box<dyn StackRecords>,
 		timer: Arc<dyn Timer>,
 		clock: Box<dyn Clock>,
@@ -146,6 +147,7 @@ impl StackRefresh {
 			pointer,
 			bundled,
 			reserved_values,
+			app_ids,
 			Some(records.as_ref()),
 			timer.as_ref(),
 			clock.as_ref(),
@@ -163,11 +165,12 @@ impl StackRefresh {
 		pointer: Pointer,
 		bundled: &[u8],
 		reserved_values: ReservedValuesPolicy,
+		app_ids: AppIds,
 		records: Option<&dyn StackRecords>,
 		timer: &dyn Timer,
 		clock: &dyn Clock,
 	) -> Result<StackServices, StackError> {
-		start_source(pointer, bundled, reserved_values, records, timer, clock)
+		start_source(pointer, bundled, reserved_values, app_ids, records, timer, clock)
 			.await?
 			.launch_services()
 	}
@@ -479,6 +482,7 @@ async fn start_source(
 	pointer: Pointer,
 	bundled: &[u8],
 	reserved_values: ReservedValuesPolicy,
+	app_ids: AppIds,
 	records: Option<&dyn StackRecords>,
 	timer: &dyn Timer,
 	clock: &dyn Clock,
@@ -489,7 +493,14 @@ async fn start_source(
 		Some(records) => stored_record(records, &pointer.stack_id(), timer).await,
 		None => None,
 	};
-	StackSource::load(pointer, bundled, stored.as_deref(), reserved_values, unix_now(clock))
+	StackSource::load(
+		pointer,
+		bundled,
+		stored.as_deref(),
+		reserved_values,
+		app_ids,
+		unix_now(clock),
+	)
 }
 
 /// Writes `status` to the device log as the host is told it. Each mismatch
