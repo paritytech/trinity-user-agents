@@ -49,6 +49,11 @@ public extension View {
 
 // MARK: Shimmering
 
+public enum ShimmerTiming {
+    /// One run of `shimmering`, for motion that keeps its pace.
+    public static let duration: TimeInterval = 1.2
+}
+
 private struct ShimmerModifier: ViewModifier {
     @State private var phase: CGFloat = -0.3
     let color: Color
@@ -69,7 +74,7 @@ private struct ShimmerModifier: ViewModifier {
             )
             .mask(content)
             .onAppear {
-                withAnimation(.linear(duration: 1.2).repeatForever(autoreverses: false)) {
+                withAnimation(.linear(duration: ShimmerTiming.duration).repeatForever(autoreverses: false)) {
                     phase = 1.3
                 }
             }
@@ -78,9 +83,9 @@ private struct ShimmerModifier: ViewModifier {
 
 public extension View {
     @ViewBuilder
-    func shimmering(active: Bool) -> some View {
+    func shimmering(active: Bool, color: Color = .black) -> some View {
         if active {
-            modifier(ShimmerModifier(color: .black))
+            modifier(ShimmerModifier(color: color))
         } else {
             self
         }
