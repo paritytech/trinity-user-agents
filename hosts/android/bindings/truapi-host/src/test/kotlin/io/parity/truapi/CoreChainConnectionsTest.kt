@@ -27,10 +27,12 @@ class CoreChainConnectionsTest {
     private fun provider(
         urls: List<String>,
         cleartextPermitted: (host: String) -> Boolean = { true },
+        firstEndpoint: (endpointCount: Int) -> Int = { 0 },
     ) = CoreChainConnections(
         resolver = { urls },
         cleartextPermitted = cleartextPermitted,
         onLog = { lines.add(it) },
+        firstEndpoint = firstEndpoint,
     ).apply {
         attach(
             onResponse = { id, frame -> responses.add(id to frame) },
@@ -94,6 +96,25 @@ class CoreChainConnectionsTest {
             listOf(lines.next(), lines.next()),
         )
         assertTrue(closed.isEmpty())
+    }
+
+    // Every user starting at a chain's first endpoint would put the chain's whole
+    // load on one provider, and a reconnect after a drop should start at another node.
+    @Test
+    fun `each connection to a chain starts one endpoint further on from a random first one`() {
+        val urls = listOf("ws://127.0.0.1:1/", "ws://127.0.0.1:2/", "ws://127.0.0.1:3/")
+        val provider = provider(urls, firstEndpoint = { endpointCount -> endpointCount - 1 })
+
+        val firstDials = List(2) {
+            val id = provider.connect(ByteArray(32))!!
+            closed.next()
+            lines.first { it.startsWith("chain connection $id dialling") }.also { lines.clear() }
+        }
+
+        assertEquals(
+            listOf("chain connection 1 dialling ${urls[2]}", "chain connection 2 dialling ${urls[0]}"),
+            firstDials,
+        )
     }
 
     @Test

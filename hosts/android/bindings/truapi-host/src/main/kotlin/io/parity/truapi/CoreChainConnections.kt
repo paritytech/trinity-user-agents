@@ -7,11 +7,12 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.random.Random
 import uniffi.truapi_provider.ChainConnection
 
 /**
  * Resolves a 32-byte chain genesis hash to its JSON-RPC WebSocket endpoints, in
- * preference order. Return an empty list for an unknown genesis; the core
+ * no order of preference. Return an empty list for an unknown genesis; the core
  * surfaces that as a per-chain failure.
  *
  * Called on the core's dispatcher thread, so implementations must answer from
@@ -28,6 +29,12 @@ fun interface ChainEndpointResolver {
  * nodes, each dial building a [ChainProvider] for that one node, so no request
  * can reach a node the resolver did not name.
  *
+ * A chain's endpoints have no order of preference. The first connection to a
+ * chain starts at a random endpoint, so the users of a chain spread over all of
+ * them. Each later connection starts one endpoint further on, so a reconnect
+ * after a drop starts at another node unless the chain has fewer endpoints than
+ * the connections opened since.
+ *
  * An endpoint that fails before it ever opens is treated as a dead node rather
  * than a dead connection: the next candidate is tried under the same connection
  * id, so the core sees one connection attempt regardless of how many nodes it
@@ -42,6 +49,7 @@ class CoreChainConnections(
     private val lightClient: LightClient? = null,
     private val cleartextPermitted: (host: String) -> Boolean = ::systemPermitsCleartext,
     private val onLog: (message: String) -> Unit = {},
+    private val firstEndpoint: (endpointCount: Int) -> Int = { Random.nextInt(it) },
 ) {
     private class EventSink(
         val onResponse: (connectionId: UInt, frame: String) -> Unit,
@@ -50,6 +58,7 @@ class CoreChainConnections(
 
     private val nextId = AtomicInteger(1)
     private val connections = ConcurrentHashMap<UInt, Connection>()
+    private val nextStarts = ConcurrentHashMap<String, AtomicInteger>()
 
     // Set via attach() rather than the constructor because the consumer usually
     // exists only after the provider. Cleared by detach() so callbacks that race
@@ -87,11 +96,18 @@ class CoreChainConnections(
         }
 
         val id = nextId.getAndIncrement().toUInt()
-        val connection = Connection(id, genesisHash, urls, light)
+        val connection = Connection(id, genesisHash, startingAtNext(genesisHash, urls), light)
         // Registered before dialling so a close that lands mid-dial finds it.
         connections[id] = connection
         dialler.execute(connection::dial)
         return id
+    }
+
+    private fun startingAtNext(genesisHash: ByteArray, urls: List<String>): List<String> {
+        if (urls.isEmpty()) return urls
+        val nextStart = nextStarts.getOrPut(genesisHash.toHexString()) { AtomicInteger(firstEndpoint(urls.size)) }
+        val start = Math.floorMod(nextStart.getAndIncrement(), urls.size)
+        return urls.drop(start) + urls.take(start)
     }
 
     fun send(connectionId: UInt, request: String) {

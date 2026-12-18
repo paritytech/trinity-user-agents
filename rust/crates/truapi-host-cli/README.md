@@ -1234,8 +1234,8 @@ For `--stack`, a link on any scheme or domain is read for its `url` and `key`, a
 a signed stack must verify against the key. A URL alone is read unsigned, and so is
 a local descriptor file, signed or not, which suits a local network: its `rpc` and
 `dub` URLs may be `ws://` and `http://` on loopback and private addresses. The stack's
-People, Asset Hub and Bulletin chains (first `rpc` and `genesisHash` of each
-role), its `dub` service as the identity backend (the `dub` URL with `/api/v1`
+People, Asset Hub and Bulletin chains (`genesisHash` and one `rpc` entry of each
+role, picked at random once per run), its `dub` service as the identity backend (the `dub` URL with `/api/v1`
 appended), its `tld` and its `dotns.popController` replace the network's. A
 stack that lacks one of those roles, gives two of them one genesis hash, has a
 `tld` that is not a lowercase DNS label, has no `dub` service or no

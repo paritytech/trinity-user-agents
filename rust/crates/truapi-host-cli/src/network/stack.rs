@@ -1,6 +1,6 @@
 //! The checks that make a descriptor a [`Stack`] the CLI can run on.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
@@ -16,8 +16,8 @@ use crate::{
 /// services.
 #[derive(Clone, PartialEq)]
 pub struct Routes {
-	/// People, Asset Hub and Bulletin: each one's genesis hash and first RPC
-	/// URL.
+	/// People, Asset Hub and Bulletin: each one's genesis hash and the RPC URL
+	/// [`endpoint_of_this_run`] picked.
 	pub chains: Roles<ChainEndpoint>,
 	/// The identity backend: the `dub` service's URL with `/api/v1`.
 	pub identity_backend: String,
@@ -47,7 +47,8 @@ pub fn routes(descriptor: &Descriptor) -> Result<Routes> {
 		let chain = descriptor
 			.chain(role)
 			.with_context(|| format!("the {id} stack has no {role} chain"))?;
-		anyhow::Ok(ChainEndpoint { genesis: chain.genesis(), ws: chain.rpc[0].clone() })
+		let ws = endpoint_of_this_run(&chain.rpc).to_owned();
+		anyhow::Ok(ChainEndpoint { genesis: chain.genesis(), ws })
 	})?;
 	let dub = descriptor.service("dub").with_context(|| {
 		format!("the {id} stack has no dub service, which the CLI uses as its identity backend")
@@ -59,6 +60,25 @@ pub fn routes(descriptor: &Descriptor) -> Result<Routes> {
 		)
 	})?;
 	Ok(Routes { chains, identity_backend, pop_controller })
+}
+
+/// The endpoint of `rpc` this run connects to.
+///
+/// A stack's endpoints have no order of preference, so each run picks one at
+/// random and the runs on a stack spread evenly over them. The pick ranks every
+/// endpoint by a hash of the URL and a seed drawn once per process, so it stays
+/// the same for the whole run. A refreshed descriptor that adds or drops other
+/// endpoints keeps the pick, and the CLI does not warn that the route moved.
+fn endpoint_of_this_run(rpc: &[String]) -> &str {
+	static SEED: LazyLock<[u8; 32]> = LazyLock::new(|| {
+		let mut seed = [0; 32];
+		getrandom::getrandom(&mut seed).expect("the OS provides randomness");
+		seed
+	});
+	let rank = |url: &&String| Sha256::new().chain_update(*SEED).chain_update(url).finalize();
+	rpc.iter()
+		.max_by_key(rank)
+		.expect("a verified descriptor lists an endpoint for every chain")
 }
 
 /// Whether a descriptor the CLI runs must name a light spec for each chain the

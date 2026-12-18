@@ -1805,7 +1805,7 @@ Every network comes from a Trinity stack descriptor
 
 | Network field | Descriptor source |
 | --- | --- |
-| People, Asset Hub, Bulletin RPC | `rpc[0]` of the chain with role `People`, `AssetHub`, `Bulletin` |
+| People, Asset Hub, Bulletin RPC | one entry of `rpc` of the chain with role `People`, `AssetHub`, `Bulletin`, picked at random once per run |
 | People, Asset Hub, Bulletin genesis | `genesisHash` of the same chain |
 | Identity backend | the `dub` service's first URL with `/api/v1` appended |
 | Reserved-identity suffix | `tld` |

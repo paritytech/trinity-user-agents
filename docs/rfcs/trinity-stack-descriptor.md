@@ -160,7 +160,7 @@ type Chain = {
   role: "Relay" | "AssetHub" | "People" | "Bulletin" | string; // RFC 0026 roles; other roles, such as "Web3Storage", serve tools.
   genesisHash: string;
   paraId?: number; // Required on every chain but the relay, and absent on the relay.
-  rpc: string[]; // WebSocket endpoints, most preferred first. Not empty.
+  rpc: string[]; // WebSocket endpoints, in no order of preference. Not empty. See below for how readers pick one.
   statementStore?: boolean; // The chain's nodes serve the statement store.
   lightSpec?: SpecFile; // Light-client chain spec, the kind smoldot loads.
   fullSpec?: SpecFile; // Full chain spec with the whole genesis storage, for running a node.
@@ -243,6 +243,9 @@ schemes.
   URL MUST consist of printable ASCII characters, with no spaces or control characters, a host outside ASCII written in
   its `xn--` form and any other non-ASCII character percent-encoded as UTF-8: IDNA readers map some names differently,
   so `faß.example` would reach `xn--fa-hia.example` in a browser and `fass.example` in Python's standard library.
+- A chain's `rpc` list has no order of preference. A reader that connects to a chain over RPC MUST start at an endpoint
+  it picks at random, so the readers of a stack spread evenly over the chain's endpoints. When a connection fails or
+  drops, the reader SHOULD connect to another endpoint of the list next.
 - An HTTP service URL is a base URL ending in `/`, and readers resolve paths relative to it. `eth-rpc` URLs are JSON-RPC
   endpoints used as given.
 - A `web-gateway` URL MUST name a host, never an address, use `https`, carry no fragment, and have a path that ends in

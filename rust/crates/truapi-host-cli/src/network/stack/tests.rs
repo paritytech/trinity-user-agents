@@ -29,7 +29,7 @@ fn test_stack_from_descriptor() {
 				serde_json::json!({ "popController": format!("0x{}", "ab".repeat(20)) });
 		})
 		.with_chain_edit("People", |chain| {
-			chain["rpc"] = serde_json::json!(["ws://127.0.0.1:9944", "wss://b.example"]);
+			chain["rpc"] = serde_json::json!(["ws://127.0.0.1:9944"]);
 			chain["genesisHash"] = format!("0x{}", "11".repeat(32)).into();
 		});
 
@@ -39,6 +39,30 @@ fn test_stack_from_descriptor() {
 	assert_eq!(stack.pop_controller(), [0xab; 20]);
 	let people = ChainEndpoint { genesis: [0x11; 32], ws: "ws://127.0.0.1:9944".to_owned() };
 	assert_eq!(*stack.chains(), Roles { people, ..paseo.chains().clone() });
+}
+
+/// Every run starting at a chain's first RPC endpoint would put the whole load
+/// of a stack's users on one provider, so a run picks one at random. The CLI
+/// warns that a route moved when a refreshed descriptor picks another, so the
+/// pick holds while its endpoint is listed, whatever else the list gains or
+/// loses.
+#[test]
+fn test_a_run_picks_its_rpc_endpoint_at_random_and_keeps_it() {
+	let endpoints: Vec<String> =
+		(0..64).map(|index| format!("wss://node-{index}.test.invalid")).collect();
+	let first_of_pair_picked =
+		endpoints.chunks(2).filter(|pair| endpoint_of_this_run(pair) == pair[0]).count();
+	assert!(
+		(1..32).contains(&first_of_pair_picked),
+		"32 fair coin flips all landing the same way is a bug"
+	);
+
+	let picked = endpoint_of_this_run(&endpoints);
+	for removed in endpoints.iter().filter(|endpoint| *endpoint != picked) {
+		let rest: Vec<String> =
+			endpoints.iter().filter(|endpoint| *endpoint != removed).cloned().collect();
+		assert_eq!(endpoint_of_this_run(&rest), picked);
+	}
 }
 
 /// The core serves names under a stack's TLD without knowing that TLD
