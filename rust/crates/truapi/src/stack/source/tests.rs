@@ -4,9 +4,10 @@ use trinity_stack::{FetchRequest, Served};
 
 use super::*;
 use crate::test_support::{
-	TEST_STACK_PEOPLE, TEST_STACK_WIPED_PEOPLE, on_testnet, published_test_descriptor,
-	redeployed_reserved_test_descriptor, refused_for_pinned, reserved_test_descriptor,
-	sign_test_descriptor, stack_status, stored_test_record, test_chain, test_light_spec,
+	TEST_STACK_DUB, TEST_STACK_PEOPLE, TEST_STACK_WIPED_PEOPLE, on_testnet,
+	published_test_descriptor, published_test_descriptor_at, redeployed_reserved_test_descriptor,
+	refused_for_pinned, reserved_test_descriptor, sign_test_descriptor, stack_status,
+	stored_test_record, test_chain, test_light_spec, with_dub, with_host_services,
 	without_bulletin,
 };
 
@@ -1175,18 +1176,147 @@ fn the_suffix_is_listed_after_the_chains_and_as_text() {
 	);
 }
 
-/// `descriptor` naming every service and contract a native host's own
-/// features take at launch.
-fn with_services(mut descriptor: serde_json::Value) -> serde_json::Value {
-	descriptor["services"] = serde_json::json!([
-		{ "kind": "dub", "urls": ["https://dub.test.invalid/"] },
-		{ "kind": "turn", "urls": ["https://turn.test.invalid/"] },
-		{ "kind": "ipfs-gateway", "urls": ["https://ipfs.test.invalid/ipfs/"] },
-	]);
-	descriptor["dotns"] =
-		serde_json::json!({ "contentResolver": format!("0x{}", hex::encode([0xd2; 20])) });
-	descriptor["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
-	descriptor
+/// The account the test DUB gives as its attester.
+const ATTESTER: [u8; 32] = [0xa7; 32];
+
+/// The test DUB's entry once People held no attestations for its attester.
+fn unattested(dub: &str) -> StackMismatch {
+	StackMismatch::DubAttester { dub: dub.to_string(), attester: ATTESTER }
+}
+
+/// A stack on [`TEST_STACK_DUB`] whose bundled copy the core has just fetched
+/// again, as [`fetched_at_start`] does.
+fn fetched_with_a_dub() -> (serde_json::Value, StackSource) {
+	let bundled =
+		with_dub(published_test_descriptor(1, "first", TEST_STACK_PEOPLE), TEST_STACK_DUB);
+	let mut source = load(&bundled, None);
+	source.due_fetch(START).expect("a build copy is due at once");
+	serve_stored(&mut source, &bundled, START);
+	(bundled, source)
+}
+
+/// After a People wipe, People refuses the usernames the DUB attests until
+/// the DUB is attested again. The host shows that, and the core fetches every
+/// five minutes in case the operator publishes a copy with another DUB.
+#[test]
+fn an_unattested_dub_is_reported_and_brings_the_fetch_forward() {
+	let (bundled, mut source) = fetched_with_a_dub();
+
+	let listing = source.dub_attester_answered(ATTESTER, 0);
+
+	assert_eq!(
+		(listing, source.status(), source.next_fetch_in(START)),
+		(
+			Listing::Listed(unattested(TEST_STACK_DUB)),
+			StackStatus {
+				mismatches: vec![unattested(TEST_STACK_DUB)],
+				..stack_status(&bundled, Some(StackRefreshOutcome::Current))
+			},
+			Some(Duration::from_mins(5)),
+		)
+	);
+}
+
+/// An attested DUB changes neither the status nor when the core fetches.
+#[test]
+fn an_attested_dub_is_not_reported() {
+	let (bundled, mut source) = fetched_with_a_dub();
+
+	let listing = source.dub_attester_answered(ATTESTER, 1);
+
+	assert_eq!(
+		(listing, source.status(), source.next_fetch_in(START)),
+		(
+			Listing::Unchanged,
+			stack_status(&bundled, Some(StackRefreshOutcome::Current)),
+			Some(Duration::from_hours(1)),
+		)
+	);
+}
+
+/// Once the DUB is attested again, the host stops showing it and the core goes
+/// back to hourly fetches.
+#[test]
+fn a_dub_attested_again_is_no_longer_reported() {
+	let (bundled, mut source) = fetched_with_a_dub();
+	source.dub_attester_answered(ATTESTER, 0);
+
+	let listing = source.dub_attester_answered(ATTESTER, 3);
+
+	assert_eq!(
+		(listing, source.status(), source.next_fetch_in(START)),
+		(
+			Listing::Cleared,
+			stack_status(&bundled, Some(StackRefreshOutcome::Current)),
+			Some(Duration::from_hours(1)),
+		)
+	);
+}
+
+/// The sooner fetches look for a copy with another DUB. Once one waits for the
+/// next start, the host is told to restart and fetches go back to hourly. A
+/// copy that only moves another service keeps them five minutes apart.
+#[test]
+fn only_a_waiting_copy_that_names_another_dub_ends_the_sooner_fetches() {
+	let (_, mut source) = fetched_with_a_dub();
+	source.dub_attester_answered(ATTESTER, 0);
+	let mut other_service = with_dub(published_test_descriptor_at(2), TEST_STACK_DUB);
+	other_service["services"].as_array_mut().expect("services is an array").push(
+		serde_json::json!({ "kind": "ipfs-gateway", "urls": ["https://ipfs.test.invalid/"] }),
+	);
+	let another_dub = with_dub(published_test_descriptor_at(3), "https://dub2.test.invalid/");
+
+	let waits = [other_service, another_dub].map(|copy| {
+		source.forced_fetch(START).expect("no fetch is out");
+		serve_stored(&mut source, &copy, START).expect("the newer copy is stored");
+		(source.status().restart_required, source.next_fetch_in(START))
+	});
+
+	assert_eq!(
+		waits,
+		[(true, Some(Duration::from_mins(5))), (true, Some(Duration::from_hours(1)))]
+	);
+}
+
+/// With no DUB in the copy, an answer about one changes nothing.
+#[test]
+fn a_stack_that_names_no_dub_reports_none() {
+	let (bundled, mut source) = fetched_at_start();
+
+	let listing = source.dub_attester_answered(ATTESTER, 0);
+
+	assert_eq!(
+		(listing, source.status()),
+		(Listing::Unchanged, stack_status(&bundled, Some(StackRefreshOutcome::Current)))
+	);
+}
+
+/// Hosts show the chains to keep off first, then the suffix, then the DUB. A
+/// native host logs the DUB's entry as its warning text.
+#[test]
+fn the_dub_is_listed_last_and_reads_as_the_warning_the_core_logs() {
+	let (_, mut source) = fetched_with_a_dub();
+
+	source.dub_attester_answered(ATTESTER, 0);
+	source.people_suffix_answered(b"testnet");
+	source.chain_answered(PEOPLE_WIPED);
+
+	let mismatches = source.status().mismatches;
+	let warning = mismatches.last().map(ToString::to_string);
+	assert_eq!(
+		(mismatches, warning),
+		(
+			vec![
+				people_gave(TEST_STACK_WIPED_PEOPLE),
+				suffix_is("testnet"),
+				unattested(TEST_STACK_DUB)
+			],
+			Some(format!(
+				"the DUB at {TEST_STACK_DUB} gave attester 0x{}, which holds no attestations on People",
+				hex::encode(ATTESTER)
+			)),
+		)
+	);
 }
 
 /// A copy that only changes the payment asset runs at once, like one that
@@ -1198,7 +1328,7 @@ fn with_services(mut descriptor: serde_json::Value) -> serde_json::Value {
 fn a_changed_payment_asset_asks_only_a_host_held_to_its_launch_services_to_restart() {
 	let paying_in = |sequence, asset_id: u32| {
 		let mut descriptor =
-			with_services(published_test_descriptor(sequence, "first", TEST_STACK_PEOPLE));
+			with_host_services(published_test_descriptor_at(sequence), TEST_STACK_DUB);
 		descriptor["assets"] = serde_json::json!([
 			{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": asset_id },
 		]);
@@ -1241,8 +1371,8 @@ fn a_changed_payment_asset_asks_only_a_host_held_to_its_launch_services_to_resta
 /// is stored: a restart before that would start from the old copy again.
 #[test]
 fn a_moved_endpoint_asks_only_a_host_held_to_its_launch_chains_to_restart() {
-	let bundled = with_services(published_test_descriptor(1, "first", TEST_STACK_PEOPLE));
-	let mut moved = with_services(published_test_descriptor(2, "first", TEST_STACK_PEOPLE));
+	let bundled = with_host_services(published_test_descriptor_at(1), TEST_STACK_DUB);
+	let mut moved = with_host_services(published_test_descriptor_at(2), TEST_STACK_DUB);
 	test_chain(&mut moved, "People")["rpc"] = serde_json::json!(["wss://moved.test.invalid"]);
 	let mut took_none = load(&bundled, None);
 	serve_stored(&mut took_none, &moved, START);

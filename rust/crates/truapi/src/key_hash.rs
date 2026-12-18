@@ -1,4 +1,4 @@
-//! Substrate storage-key hashers shared by the allowance storage readers.
+//! Substrate storage-key hashers for the chain storage the core reads by key.
 
 use sp_crypto_hashing::{blake2_128, twox_64};
 

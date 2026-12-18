@@ -33,6 +33,7 @@ mod identity;
 pub mod login_failure;
 mod pairing_host;
 mod payment_id;
+mod people_chain_storage;
 mod product_accounts;
 mod product_consent;
 pub mod product_manifest;

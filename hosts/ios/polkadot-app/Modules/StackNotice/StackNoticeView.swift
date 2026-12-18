@@ -26,6 +26,8 @@ private extension StackNoticeView {
             .Stack.noticeRestartRequired
         case let .chainsOutOfService(chains):
             .Stack.noticeChainsOutOfService(chains: chains.formatted(.list(type: .and)))
+        case .dubOutOfService:
+            .Stack.noticeDubOutOfService
         case .misconfigured:
             .Stack.noticeMisconfigured
         case .stale:

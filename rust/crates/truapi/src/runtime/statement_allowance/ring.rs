@@ -14,9 +14,9 @@ use super::{
 	StatementAllowanceError,
 	collection::PersonhoodCollection,
 	extension::{Metadata, MetadataError},
-	key_hash::{blake2_128_concat, twox_64_concat},
 	rpc::RpcClient,
 };
+use crate::key_hash::{blake2_128_concat, twox_64_concat};
 
 /// Error while reading or decoding ring storage.
 #[derive(Debug, Error)]

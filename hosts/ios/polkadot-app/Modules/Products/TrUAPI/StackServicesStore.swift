@@ -26,8 +26,10 @@ extension StackServiceUrls {
     }
 }
 
-/// Which URL of the stack's services Foundation cannot read.
+/// Why the app has no services from the stack: the launch could not read them (`unavailable`), or Foundation cannot
+/// read one of their URLs.
 enum StackServicesError: Error {
+    case unavailable
     case unreadableDubUrl
     case unreadableTurnUrl
     case unreadableIpfsGatewayUrl

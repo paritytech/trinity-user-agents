@@ -10,7 +10,6 @@ mod authorizers;
 pub mod collection;
 pub mod extension;
 pub mod extrinsic;
-mod key_hash;
 pub mod pgas;
 pub mod proof;
 pub mod renewal;
@@ -54,7 +53,7 @@ use tracing::{debug, warn};
 use collection::PersonhoodCollection;
 use subxt::utils::H256;
 
-use crate::chain::ExtrinsicService;
+use crate::{chain::ExtrinsicService, key_hash};
 use extension::{Metadata, MetadataError};
 use ring::RingParams;
 use rpc::RpcClient;

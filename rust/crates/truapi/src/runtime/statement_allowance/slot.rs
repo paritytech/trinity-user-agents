@@ -14,8 +14,9 @@ use crate::{host_logic::product_account::personhood_context, platform::ProductId
 
 use super::{
 	PersonhoodSigner, StatementAllowanceError, collection::PersonhoodCollection,
-	extension::Metadata, key_hash::blake2_128_concat, proof::ProofError, rpc::RpcClient, view,
+	extension::Metadata, proof::ProofError, rpc::RpcClient, view,
 };
+use crate::key_hash::blake2_128_concat;
 
 /// StatementStore allowance period: one UTC day, in seconds.
 pub const STATEMENT_STORE_PERIOD_SECONDS: u64 = 86_400;

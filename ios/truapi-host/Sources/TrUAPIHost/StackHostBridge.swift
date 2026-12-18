@@ -17,8 +17,8 @@ public extension StackHostBridge {
     func chainConfigChanged() {}
 }
 
-/// Sends the core's descriptor requests and passes each status to the host's
-/// ``StackHostBridge``.
+/// Sends the core's requests for the stack descriptor and the attester of the
+/// stack's DUB, and passes each status to the host's ``StackHostBridge``.
 final class StackCallbackAdapter: NativeStackCallbacks, Sendable {
     private let bridge: StackHostBridge
     private let client: StackHTTPClient
