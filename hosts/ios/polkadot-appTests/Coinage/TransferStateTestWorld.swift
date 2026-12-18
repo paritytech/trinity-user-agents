@@ -41,7 +41,8 @@ final class TransferStateTestWorld {
     func saveTransfer(
         _ direction: Direction,
         totalValue: Balance = 10,
-        coinKeys: [Data] = [Data(repeating: 0x07, count: 32)]
+        coinKeys: [Data] = [Data(repeating: 0x07, count: 32)],
+        creationSource: Chat.LocalMessage.CreationSource = .localDevice
     ) async throws -> Chat.LocalMessage {
         let content = Chat.LocalMessage.Content.Transfer(totalValue: totalValue, coinKeys: coinKeys)
         let status: Chat.LocalMessage.Status =
@@ -49,7 +50,7 @@ final class TransferStateTestWorld {
             case .incoming: .incoming(.new)
             case .outgoing: .outgoing(.sent)
             }
-        return try await chatManager.sendMessage(.coinageSend(content), status: status)
+        return try await chatManager.sendMessage(.coinageSend(content), status: status, creationSource: creationSource)
     }
 
     func transfer(_ messageId: Chat.MessageId) async throws -> Chat.LocalMessage.Content.Transfer? {
@@ -75,6 +76,15 @@ final class TransferStateTestWorld {
                 return .some(transfer.state)
             }
             .eraseToAnyAsyncSequence()
+    }
+
+    /// Mappers stamp `modifiedAt` from the wall clock; this pins it so sync cutoffs compare deterministically.
+    func setModifiedAt(_ date: Date, of messageId: Chat.MessageId) async throws {
+        try await facade.databaseService.performWrite { context in
+            let request = NSFetchRequest<CDChatMessage>(entityName: "CDChatMessage")
+            request.predicate = NSPredicate(format: "%K == %@", #keyPath(CDChatMessage.messageId), messageId)
+            try context.fetch(request).forEach { $0.modifiedAt = Int64(bitPattern: date.toChatTimestamp()) }
+        }
     }
 
     func incomingRowCount() async throws -> Int {

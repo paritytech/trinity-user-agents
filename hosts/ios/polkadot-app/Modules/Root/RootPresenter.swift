@@ -75,8 +75,12 @@ private extension RootPresenter {
             wireframe.showRestoreFromCloud(with: self)
         case .usernameCheck:
             wireframe.showUsernameCheck(with: self)
+        case .installationCheck:
+            wireframe.showInstallationCheck(with: self)
+        case .deviceTransfer:
+            wireframe.showDeviceTransfer(with: self)
         case .dashboard:
-            wireframe.showDashboard()
+            wireframe.showDashboard(with: self)
         case .broken:
             wireframe.showBroken()
         }
@@ -122,5 +126,13 @@ extension RootPresenter: RootStateObserving {
 
     func didSelectTheme() {
         interactor.reevaluate()
+    }
+
+    func didSettleInstallationStatus() {
+        interactor.reevaluate()
+    }
+
+    func didConfirmDeviceTransfer(_ request: DeviceTransferRequest) {
+        wireframe.showDeviceTransferSender(for: request, with: self)
     }
 }

@@ -367,16 +367,13 @@ jobs:
           STEPS_CONFIRM_OUTPUTS_PUBLISHED: ${{ steps.confirm.outputs.published }}
         run: |
           set -euo pipefail
-          while IFS='|' read -r name _path version tag; do
+          while IFS='|' read -r name path version tag; do
             tarball_name="${name#@}"
             tarball_name="${tarball_name//\//-}-${version}.tgz"
             if gh release view "${tag}" >/dev/null 2>&1; then
               gh release upload "${tag}" "artifacts/${tarball_name}" --clobber
             else
-              gh release create "${tag}" \
-                --title "${name} ${version}" \
-                --generate-notes \
-                "artifacts/${tarball_name}"
+              scripts/create-github-release.sh "${name}" "${path}" "${version}" "artifacts/${tarball_name}" </dev/null
             fi
           done <<< "${STEPS_CONFIRM_OUTPUTS_PUBLISHED}"
 
