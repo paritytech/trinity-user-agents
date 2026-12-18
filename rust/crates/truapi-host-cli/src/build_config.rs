@@ -64,19 +64,19 @@ pub fn check(config: &BuildConfig, copy: &[u8]) -> Result<()> {
 		);
 	}
 	let app_ids = config.app_ids();
-	let chain_roles = app_ids.chains.keys().map(|role| ("chainIds", role));
-	let asset_roles = app_ids.payment_asset.keys().map(|role| ("paymentAssetIds", role));
+	let chain_roles = app_ids.chains().keys().map(|role| ("chainIds", role));
+	let asset_roles = app_ids.payment_asset().keys().map(|role| ("paymentAssetIds", role));
 	if let Some((field, role)) = chain_roles
 		.chain(asset_roles)
 		.find(|(_, role)| descriptor.chain(role).is_none())
 	{
 		bail!("{field} names the role {role}, but {copy_name} has no chain with it");
 	}
-	if !app_ids.payment_asset.is_empty() {
+	if !app_ids.payment_asset().is_empty() {
 		let chains =
-			HostChain::of_stack(&config.pointer().stack_id(), &descriptor, &app_ids.chains);
+			HostChain::of_stack(&config.pointer().stack_id(), &descriptor, app_ids.chains());
 		let kept = descriptor.coinage.as_ref().and_then(|coinage| {
-			PaymentAsset::of_stack(&descriptor, &chains, &coinage.chain, &app_ids.payment_asset)
+			PaymentAsset::of_stack(&descriptor, &chains, &coinage.chain, app_ids.payment_asset())
 		});
 		if kept.is_none() {
 			bail!(

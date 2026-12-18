@@ -164,11 +164,14 @@ impl WatchedStorage for AssetChains {
 	}
 }
 
+fn token(symbol: &str, decimals: u8) -> Token {
+	Token::try_new(symbol.to_owned(), decimals).expect("the test token is within a token's limits")
+}
+
 fn pusd_facts() -> PaymentAssetFacts {
 	PaymentAssetFacts {
 		pallet_index: 50,
-		symbol: "pUSD".to_owned(),
-		decimals: 6,
+		token: token("pUSD", 6),
 		sufficient_where_issued: true,
 		sufficient_where_paid: false,
 	}
@@ -266,7 +269,7 @@ fn metadata_outside_a_tokens_limits_is_refused_and_not_retried() {
 			read_with(b"", 6),
 		],
 		[
-			Ok(PaymentAssetFacts { symbol: "P".repeat(50), decimals: 38, ..pusd_facts() }),
+			Ok(PaymentAssetFacts { token: token(&"P".repeat(50), 38), ..pusd_facts() }),
 			outside(),
 			outside(),
 			Err(("Assets holds no asset 50000413 with a symbol".to_owned(), true)),
@@ -275,27 +278,41 @@ fn metadata_outside_a_tokens_limits_is_refused_and_not_retried() {
 }
 
 /// Facts outside a token's limits would write a symbol the app cannot show,
-/// or amounts it cannot hold, into the chain config, so a stored row outside
-/// them counts as none and the asset stays as the host's config lists it
+/// or amounts it cannot hold, into the chain config. The core database
+/// outlives a build, so a row a build with other limits wrote, or one changed
+/// on disk, counts as none, and the asset stays as the host's config lists it
 /// until a read stores facts within them.
 #[test]
 fn stored_facts_outside_a_tokens_limits_count_as_none() {
 	let db = open_memory_core_db();
 	let chains = chains_of(&services("first"));
-	let stored = |facts: PaymentAssetFacts| {
-		executor::block_on(chains.store_facts(&db, Some(facts))).unwrap();
+	let stored = |symbol: String, decimals: u8| {
+		let read_for = chains.read_for();
+		executor::block_on(db.write(move |tx| {
+			tx.execute(DELETE_FACTS, [])?;
+			tx.execute(
+				STORE_FACTS,
+				rusqlite::params![read_for, 50, symbol, decimals, true, false],
+			)?;
+			Ok(())
+		}))
+		.unwrap();
 		executor::block_on(chains.stored_facts(&db)).unwrap()
 	};
-	let at_the_limits = PaymentAssetFacts { symbol: "P".repeat(50), decimals: 38, ..pusd_facts() };
 
 	assert_eq!(
 		[
-			stored(at_the_limits.clone()),
-			stored(PaymentAssetFacts { symbol: String::new(), ..pusd_facts() }),
-			stored(PaymentAssetFacts { symbol: "P".repeat(51), ..pusd_facts() }),
-			stored(PaymentAssetFacts { decimals: 39, ..pusd_facts() }),
+			stored("P".repeat(50), 38),
+			stored(String::new(), 6),
+			stored("P".repeat(51), 6),
+			stored("pUSD".to_owned(), 39),
 		],
-		[Some(at_the_limits), None, None, None]
+		[
+			Some(PaymentAssetFacts { token: token(&"P".repeat(50), 38), ..pusd_facts() }),
+			None,
+			None,
+			None
+		]
 	);
 }
 
@@ -327,7 +344,7 @@ fn facts_are_kept_for_the_chains_they_were_read_from() {
 fn storing_facts_answers_whether_they_changed() {
 	let db = open_memory_core_db();
 	let chains = chains_of(&services("first"));
-	let renamed = PaymentAssetFacts { symbol: "dotUSD".to_owned(), ..pusd_facts() };
+	let renamed = PaymentAssetFacts { token: token("dotUSD", 6), ..pusd_facts() };
 
 	let stores = [pusd_facts(), pusd_facts(), renamed.clone()]
 		.map(|facts| executor::block_on(chains.store_facts(&db, Some(facts))).unwrap());

@@ -43,8 +43,8 @@ fn check_known(path: &Path) -> Result<Known> {
 	let app_ids = config.app_ids();
 	Ok(Known {
 		stack: name.to_owned(),
-		chain_ids: app_ids.chains.clone(),
-		payment_asset_ids: app_ids.payment_asset.clone(),
+		chain_ids: app_ids.chains().clone(),
+		payment_asset_ids: app_ids.payment_asset().clone(),
 	})
 }
 
