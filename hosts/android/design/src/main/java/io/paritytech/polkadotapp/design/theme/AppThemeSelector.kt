@@ -1,10 +1,9 @@
 package io.paritytech.polkadotapp.design.theme
 
-import io.paritytech.polkadotapp.designsystem.themes.PolkadotAppTheme
 import kotlinx.coroutines.flow.StateFlow
 
 interface AppThemeSelector {
-    val selectedTheme: StateFlow<PolkadotAppTheme>
+    val selectedTheme: StateFlow<AppTheme>
 
-    fun select(theme: PolkadotAppTheme)
+    fun select(theme: AppTheme)
 }

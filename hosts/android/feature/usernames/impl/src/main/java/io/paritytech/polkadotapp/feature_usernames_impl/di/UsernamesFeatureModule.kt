@@ -8,6 +8,7 @@ import dagger.hilt.components.SingletonComponent
 import io.paritytech.polkadotapp.common.data.network.NetworkApiCreator
 import io.paritytech.polkadotapp.common.data.storage.SingleValueStorageFactory
 import io.paritytech.polkadotapp.feature_usernames_api.data.LocalUsernameStorage
+import io.paritytech.polkadotapp.feature_usernames_api.data.MinimalOnboardingSettings
 import io.paritytech.polkadotapp.feature_usernames_api.domain.usecase.ObserveAccountOnboardingStatusUseCase
 import io.paritytech.polkadotapp.feature_usernames_api.domain.usecase.ObservePeerUsernameUseCase
 import io.paritytech.polkadotapp.feature_usernames_api.domain.usecase.RecoverUsernameUseCase
@@ -19,6 +20,7 @@ import io.paritytech.polkadotapp.feature_usernames_api.presentation.address.User
 import io.paritytech.polkadotapp.feature_usernames_impl.data.claim.RealUsernameRepository
 import io.paritytech.polkadotapp.feature_usernames_impl.data.claim.UsernameRepository
 import io.paritytech.polkadotapp.feature_usernames_impl.data.claim.network.api.UsernameApi
+import io.paritytech.polkadotapp.feature_usernames_impl.data.minimalOnboarding.RealMinimalOnboardingSettings
 import io.paritytech.polkadotapp.feature_usernames_impl.data.signing.AccountSigningContextRepository
 import io.paritytech.polkadotapp.feature_usernames_impl.data.signing.ConsumerRegistrationFormatRepository
 import io.paritytech.polkadotapp.feature_usernames_impl.data.signing.RealAccountSigningContextRepository
@@ -128,4 +130,7 @@ interface UsernamesFeatureApiModule {
 
     @Binds
     fun bindObserveAccountOnboardingStatusUseCase(implementation: RealObserveAccountOnboardingStatusUseCase): ObserveAccountOnboardingStatusUseCase
+
+    @Binds
+    fun bindMinimalOnboardingSettings(implementation: RealMinimalOnboardingSettings): MinimalOnboardingSettings
 }

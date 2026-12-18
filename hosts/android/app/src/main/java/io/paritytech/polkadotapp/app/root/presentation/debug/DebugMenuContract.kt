@@ -42,4 +42,6 @@ interface DebugMenuContract {
     fun onLightClientRestartConfirmed()
 
     fun onLightClientRestartCancelled()
+
+    fun onMinimalOnboardingToggled(enabled: Boolean)
 }

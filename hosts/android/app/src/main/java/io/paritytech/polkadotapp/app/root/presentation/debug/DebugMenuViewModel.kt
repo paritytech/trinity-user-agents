@@ -17,6 +17,7 @@ import io.paritytech.polkadotapp.feature_coinage_api.domain.debug.CoinageDebugSe
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsResolver
 import io.paritytech.polkadotapp.feature_products_api.domain.browser.DevServerAddresses
 import io.paritytech.polkadotapp.feature_products_api.presentation.SpaBrowserPayload
+import io.paritytech.polkadotapp.feature_usernames_api.data.MinimalOnboardingSettings
 import io.paritytech.polkadotapp.tools_jwt_auth_impl.data.store.JWTTokenStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -34,6 +35,7 @@ class DebugMenuViewModel @Inject constructor(
     private val coinageDebugSettings: CoinageDebugSettings,
     private val devServerAddresses: DevServerAddresses,
     private val lightClientSettings: LightClientSettings,
+    private val minimalOnboardingSettings: MinimalOnboardingSettings,
     private val restartAppUseCase: RestartAppUseCase,
 ) : BaseViewModel(), DebugMenuContract {
     override val state = MutableStateFlow(
@@ -46,6 +48,7 @@ class DebugMenuViewModel @Inject constructor(
         refreshJWTTokenState()
         refreshCoinageDebugWidgetsState()
         refreshLightClientState()
+        refreshMinimalOnboardingState()
     }
 
     override fun onBackClick() {
@@ -141,6 +144,15 @@ class DebugMenuViewModel @Inject constructor(
         state.value.lightClientRestartRevertsTo?.let(lightClientSettings::setEnabled)
         state.update { it.copy(lightClientRestartRevertsTo = null) }
         refreshLightClientState()
+    }
+
+    override fun onMinimalOnboardingToggled(enabled: Boolean) {
+        minimalOnboardingSettings.setEnabled(enabled)
+        refreshMinimalOnboardingState()
+    }
+
+    private fun refreshMinimalOnboardingState() {
+        state.update { it.copy(minimalOnboardingEnabled = minimalOnboardingSettings.isEnabled()) }
     }
 
     private fun refreshLightClientState() {

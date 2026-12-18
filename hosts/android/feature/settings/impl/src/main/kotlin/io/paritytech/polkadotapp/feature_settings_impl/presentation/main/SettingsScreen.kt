@@ -41,7 +41,6 @@ import io.paritytech.polkadotapp.design.components.navigationbar.LocalAppNavigat
 import io.paritytech.polkadotapp.design.components.spacer.VerticalSpacer
 import io.paritytech.polkadotapp.design.components.surface.PolkadotSurface
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
-import io.paritytech.polkadotapp.designsystem.themes.PolkadotAppTheme
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.CoinageAccountBackupStatus
 import io.paritytech.polkadotapp.feature_coinage_api.domain.recycling.RecyclingStrategyType
 import io.paritytech.polkadotapp.feature_settings_impl.presentation.common.BackupSettingsMenuItem
@@ -117,7 +116,6 @@ private fun SettingsScreenInternal(
                 SettingsMenuItem(
                     icon = NovaIcons.PaletteOutlined,
                     title = stringResource(RCommon.string.settings_theme),
-                    label = state.selectedTheme.id,
                     onClick = onThemeClick
                 )
                 SettingsSwitchMenuItem(
@@ -228,7 +226,6 @@ private fun SettingsScreenPreview() = CompositionLocalProvider(
                 debugMenuEnabled = true,
                 linkedDevicesEnabled = true,
                 productSettingsEnabled = true,
-                selectedTheme = PolkadotAppTheme.DEFAULT,
                 dockletAutoHideEnabled = true,
                 privacyMode = RecyclingStrategyType.BALANCED,
                 paymentsBackupStatus = CoinageAccountBackupStatus.Delayed,

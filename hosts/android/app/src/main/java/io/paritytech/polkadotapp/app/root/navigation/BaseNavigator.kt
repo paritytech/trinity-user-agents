@@ -107,6 +107,9 @@ abstract class BaseNavigator(private val navigationHolder: NavigationHolder) : R
     protected fun isCurrentDestination(@IdRes destinationId: Int): Boolean =
         navigationHolder.navController?.currentDestination?.id == destinationId
 
+    protected fun isOnBackStack(@IdRes destinationId: Int): Boolean =
+        runCatching { navigationHolder.navController?.getBackStackEntry(destinationId) }.getOrNull() != null
+
     protected fun NavController.performNavigation(
         @IdRes actionId: Int,
         args: Bundle? = null,
