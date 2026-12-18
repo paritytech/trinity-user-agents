@@ -186,6 +186,8 @@ class ContainerHttpAuthorizationTest {
         override suspend fun read(key: String): ByteArray? = values[key]
         override suspend fun write(key: String, value: ByteArray) { values[key] = value }
         override suspend fun clear(key: String) { values.remove(key) }
+        override suspend fun keys(prefix: String): List<String> =
+            values.keys.filterIsInstance<String>().filter { it.startsWith(prefix) }
         override suspend fun read(key: ByteArray): ByteArray? = values[key.toList()]
         override suspend fun write(key: ByteArray, value: ByteArray) { values[key.toList()] = value }
         override suspend fun clear(key: ByteArray) { values.remove(key.toList()) }

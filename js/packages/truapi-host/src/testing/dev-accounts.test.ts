@@ -76,6 +76,25 @@ suite("dev accounts against the real signing host", () => {
     await runtime.disconnectSession();
   });
 
+  it("names its session by the key a product storage seed for it uses", async () => {
+    // The core keeps product storage per wallet, under the root public key
+    // the session reports. A seed keyed by any other key for `alice` would
+    // land where a product signed in as alice never reads.
+    const { runtime, mock } = await signingRuntime();
+    const { productStorageKey } = await import(glueUrl.href);
+    await runtime.activateLocalSession(DEV_ACCOUNTS.alice);
+    const connected = mock
+      .authStates()
+      .findLast((state) => state.tag === "Connected");
+    if (connected?.tag !== "Connected")
+      throw new Error("activating alice reported no session");
+    const rootPublicKey = connected.value.publicKey.replace(/^0x/, "");
+
+    expect(productStorageKey("calc.dot", "theme", DEV_ACCOUNTS.alice)).toBe(
+      `truapi:product-storage:v2:8:calc.dot:${rootPublicKey.toLowerCase()}:theme`,
+    );
+  });
+
   it("refuses entropy it cannot derive a key from", async () => {
     const { runtime } = await signingRuntime();
     // An empty secret is not valid BIP-39 entropy; a host that accepted it

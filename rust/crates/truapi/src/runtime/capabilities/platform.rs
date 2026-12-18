@@ -304,9 +304,14 @@ impl<H: AccountHolder> LocalStorage for ProductRuntimeHost<H> {
 					None => self.connection.product_id().clone(),
 				};
 
+				let key = self
+					.connection
+					.product_storage_key(&owner, key)
+					.await
+					.map_err(|err| CallError::Domain(err.into()))?;
 				self.connection
 					.platform
-					.read(self.connection.product_storage_key(&owner, key))
+					.read(key)
 					.await
 					.map(|value| latest::HostLocalStorageReadResponse { value })
 					.map_err(|err| CallError::Domain(err.into()))
@@ -322,8 +327,11 @@ impl<H: AccountHolder> LocalStorage for ProductRuntimeHost<H> {
 	) -> Result<HostLocalStorageWriteResponse, CallError<HostLocalStorageWriteError>> {
 		version(request)
 			.exec(|latest::HostLocalStorageWriteRequest { key, value }| async move {
-				let storage_key =
-					self.connection.product_storage_key(self.connection.product_id(), key);
+				let storage_key = self
+					.connection
+					.product_storage_key(self.connection.product_id(), key)
+					.await
+					.map_err(CallError::Domain)?;
 				self.connection
 					.platform
 					.write(storage_key, value)
@@ -341,11 +349,12 @@ impl<H: AccountHolder> LocalStorage for ProductRuntimeHost<H> {
 	) -> Result<HostLocalStorageClearResponse, CallError<HostLocalStorageClearError>> {
 		version(request)
 			.exec(|latest::HostLocalStorageClearRequest { key }| async move {
-				self.connection
-					.platform
-					.clear(self.connection.product_storage_key(self.connection.product_id(), key))
+				let key = self
+					.connection
+					.product_storage_key(self.connection.product_id(), key)
 					.await
-					.map_err(CallError::Domain)
+					.map_err(CallError::Domain)?;
+				self.connection.platform.clear(key).await.map_err(CallError::Domain)
 			})
 			.await
 	}
@@ -363,29 +372,23 @@ impl<H: AccountHolder> LocalStorage for ProductRuntimeHost<H> {
 				// know whether one reports repeats, and withholding the write instead
 				// would hide it from a host hanging quota or sync off it.
 				let mut delivered: Option<Option<Vec<u8>>> = None;
-				let stream = self
-					.connection
-					.platform
-					.subscribe_storage(
-						self.connection.product_storage_key(self.connection.product_id(), key),
-					)
-					.filter_map(move |item| {
-						let next = match item {
-							Ok(item) if delivered.as_ref() == Some(&item.value) => None,
-							Ok(item) => {
-								delivered = Some(item.value.clone());
-								Some(Ok(item))
-							},
-							Err(error) => {
-								warn!(
-									reason = %error.reason,
-									"local storage subscription platform stream failed"
-								);
-								Some(Err(CallError::HostFailure { reason: error.reason }))
-							},
-						};
-						core::future::ready(next)
-					});
+				let stream = self.connection.subscribe_own_storage(key).filter_map(move |item| {
+					let next = match item {
+						Ok(item) if delivered.as_ref() == Some(&item.value) => None,
+						Ok(item) => {
+							delivered = Some(item.value.clone());
+							Some(Ok(item))
+						},
+						Err(error) => {
+							warn!(
+								reason = %error.reason,
+								"local storage subscription platform stream failed"
+							);
+							Some(Err(CallError::HostFailure { reason: error.reason }))
+						},
+					};
+					core::future::ready(next)
+				});
 				Subscription::new(stream)
 			})
 			.await

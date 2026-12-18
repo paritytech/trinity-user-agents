@@ -213,7 +213,9 @@ export interface TestHostFixtureOptions {
    * Product storage the host holds before the product loads, by the product's
    * own keys, stored as UTF-8. Use it for state a product reads once at
    * startup, which `seedProductStorage` can land too late for. A reload of
-   * the host page and `reset()` both start from it again.
+   * the host page and `reset()` both start from it again. Held for the
+   * account signed in at boot and at each reset, or for the signed-out state
+   * when nobody is.
    */
   productStorage?: Record<string, string>;
   /** How long to wait for the host page to publish its control surface. */
@@ -246,7 +248,10 @@ export interface TestHost {
   getChatBots(): Promise<unknown[]>;
   getChatMessageLog(): Promise<ChatMessageRecord[]>;
   clearChatState(): Promise<void>;
-  /** Product-scoped storage the core has written, keyed without the prefix. */
+  /**
+   * Product-scoped storage the core has written for the account signed in
+   * now, or for the signed-out state, keyed without the prefix.
+   */
   getProductStorage(): Promise<Record<string, Uint8Array>>;
   getPreimages(): Promise<Uint8Array[]>;
   seedPreimage(value: Uint8Array): Promise<Uint8Array>;
@@ -264,7 +269,8 @@ export interface TestHost {
    * as an entry persisted from an earlier session would be. It reaches a
    * product that subscribes to the key or reads it afterwards, not a read the
    * product already made at startup; boot-time state goes in `productStorage`.
-   * A string is stored as UTF-8.
+   * A string is stored as UTF-8. Held for the account signed in now, or for
+   * the signed-out state.
    */
   seedProductStorage(
     key: string,
