@@ -10,7 +10,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Serves the TLD of [stack], the Trinity stack the build bundles, or none when it could not be opened.
+ * Serves the TLD of [stack], the Trinity stack the build bundles, or none when it could not be opened. The stack
+ * gives it as its network suffix, the TLD's bytes.
  *
  * Opening the stack loads the core, so it waits for the first read, and [getTld] opens it on the IO dispatcher: the
  * app builds this provider on the main thread at start, and its initializers read the TLD from coroutines on the
@@ -21,7 +22,7 @@ class BundledStackTldProvider @Inject constructor(
     stack: Lazy<Stack?>,
     private val coroutineDispatchers: CoroutineDispatchers,
 ) : DotNsTldProvider {
-    private val tld = lazy { stack.get()?.let { DotNsTld.parse(it.tld()) } }
+    private val tld = lazy { stack.get()?.let { DotNsTld.parse(it.networkSuffix().decodeToString()) } }
 
     override fun currentTldOrNull(): DotNsTld? = tld.value
 

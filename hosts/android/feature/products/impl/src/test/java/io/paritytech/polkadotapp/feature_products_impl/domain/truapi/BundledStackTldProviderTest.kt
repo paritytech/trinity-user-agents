@@ -75,5 +75,5 @@ class BundledStackTldProviderTest {
         assertEquals(listOf(PASEO, ioThread), listOf(tld, openedOn))
     }
 
-    private fun paseoStack() = mockk<Stack> { every { tld() } returns "paseo" }
+    private fun paseoStack() = mockk<Stack> { every { networkSuffix() } returns "paseo".encodeToByteArray() }
 }
