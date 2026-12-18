@@ -9,17 +9,16 @@ use futures::{
 	channel::mpsc,
 	executor,
 	future::{Either, select},
-	stream::BoxStream,
 };
 use serde_json::{Value, json};
-use subxt::{client::OnlineClientAtBlock, config::SubstrateConfig};
 
 use super::*;
 use crate::{
-	chain::{HashAndNumber, RawStorageChanges, StorageSnapshot, WatchedHead},
+	Spawner,
 	stack::{chain_property::ChainProperty, fixtures},
 	store::open_memory_core_db,
-	time::{PendingTimer, RealTimer, RecordingTimer, Timer, within},
+	test_support::ScriptedProvider,
+	time::{ManualTimer, RecordingTimer, within},
 };
 
 const RELAY: [u8; 32] = [0x91; 32];
@@ -32,97 +31,62 @@ fn chains() -> Vec<HostChain> {
 	]
 }
 
-fn dot() -> Value {
-	json!({ "tokenSymbol": "DOT", "tokenDecimals": 10 })
+/// What a chain's node answers to `chainSpec_v1_properties`: the spec's
+/// properties, or an error.
+type Answer = Result<Value, &'static str>;
+
+fn dot() -> Answer {
+	Ok(json!({ "tokenSymbol": "DOT", "tokenDecimals": 10 }))
 }
 
-fn unreachable() -> Result<Value, RuntimeFailure> {
-	Err(RuntimeFailure::unavailable_with_reason("test", "the chain cannot be reached"))
-}
-
-/// What the core gets when a native host does not connect it to a chain.
-/// The core cannot tell it from a node that answers with an error.
-fn refused() -> Result<Value, RuntimeFailure> {
-	Err(RuntimeFailure::host_failure("test", "chain provider unavailable"))
+/// An error, as a node that cannot serve the request answers, and as a
+/// native host answers for a chain its own chain list does not have yet. The
+/// core cannot tell the two apart.
+fn failed() -> Answer {
+	Err("the chain cannot be read")
 }
 
 fn kept(chain_ids: &[&str]) -> BTreeMap<String, NativeToken> {
-	let dot = || NativeToken { symbol: "DOT".to_owned(), decimals: 10 };
+	let dot = || {
+		let properties = dot().expect("the properties of a chain that answers");
+		NativeToken::from_properties(&properties).expect("a token")
+	};
 	chain_ids.iter().map(|chain_id| ((*chain_id).to_owned(), dot())).collect()
 }
 
-/// What each chain's spec answers, by genesis hash, in order. A chain
-/// repeats its last answer once it has given the others. Reads wait on
-/// `timer`, real time unless `waiting_on` gives another clock.
-struct Specs {
-	answers: Mutex<HashMap<H256, VecDeque<Result<Value, RuntimeFailure>>>>,
-	timer: Arc<dyn Timer>,
-}
-
-impl Specs {
-	fn new(
-		relay: Vec<Result<Value, RuntimeFailure>>,
-		bulletin: Vec<Result<Value, RuntimeFailure>>,
-	) -> Self {
-		let answers = [(H256(RELAY), relay.into()), (H256(BULLETIN), bulletin.into())];
-		Self { answers: Mutex::new(answers.into()), timer: Arc::new(RealTimer) }
-	}
-
-	fn waiting_on(self, timer: impl Timer + 'static) -> Self {
-		Self { timer: Arc::new(timer), ..self }
-	}
-}
-
-#[async_trait::async_trait]
-impl ChainSpec for Specs {
-	async fn properties(&self, genesis: H256) -> Result<Value, RuntimeFailure> {
-		let mut answers = self.answers.lock().unwrap();
-		let answers = answers.get_mut(&genesis).expect("a stack chain");
-		match answers.len() {
+/// The stack's chains, whose nodes give each chain's answers in order. A
+/// chain repeats its last answer once it has given the others.
+fn nodes(relay: Vec<Answer>, bulletin: Vec<Answer>) -> ChainRuntime {
+	let answers = Mutex::new(HashMap::from([
+		(RELAY.to_vec(), VecDeque::from(relay)),
+		(BULLETIN.to_vec(), VecDeque::from(bulletin)),
+	]));
+	let provider = ScriptedProvider::per_chain(move |genesis_hash, request| {
+		let request: Value = serde_json::from_str(request).expect("a JSON-RPC request");
+		if request["method"] != "chainSpec_v1_properties" {
+			return vec![
+				json!({ "jsonrpc": "2.0", "id": request["id"], "result": null }).to_string(),
+			];
+		}
+		let mut answers = answers.lock().unwrap();
+		let answers = answers.get_mut(genesis_hash).expect("a stack chain");
+		let answer = match answers.len() {
 			1 => answers[0].clone(),
 			_ => answers.pop_front().expect("every chain has an answer"),
-		}
-	}
-}
-
-#[async_trait::async_trait]
-impl WatchedStorage for Specs {
-	async fn client_at_finalized_head(
-		&self,
-		_genesis: H256,
-	) -> Result<OnlineClientAtBlock<SubstrateConfig>, RuntimeFailure> {
-		Err(RuntimeFailure::host_failure("test", "this fake serves no runtime"))
-	}
-
-	async fn client_at(
-		&self,
-		_genesis: H256,
-		_at: HashAndNumber,
-	) -> Result<OnlineClientAtBlock<SubstrateConfig>, RuntimeFailure> {
-		Err(RuntimeFailure::host_failure("test", "this fake serves no runtime"))
-	}
-
-	async fn watch_raw_key_changes(
-		&self,
-		_genesis: H256,
-		_head: WatchedHead,
-		_keys: Vec<Vec<u8>>,
-	) -> Result<BoxStream<'static, Result<RawStorageChanges, RuntimeFailure>>, RuntimeFailure> {
-		Err(RuntimeFailure::host_failure("test", "this fake reads no storage"))
-	}
-
-	async fn read_raw_keys_at(
-		&self,
-		_genesis: H256,
-		_at: H256,
-		_keys: Vec<Vec<u8>>,
-	) -> Result<StorageSnapshot, RuntimeFailure> {
-		Err(RuntimeFailure::host_failure("test", "this fake reads no storage"))
-	}
-
-	fn timer(&self) -> Arc<dyn Timer> {
-		self.timer.clone()
-	}
+		};
+		let reply = match answer {
+			Ok(properties) => {
+				json!({ "jsonrpc": "2.0", "id": request["id"], "result": properties })
+			},
+			Err(message) => json!({
+				"jsonrpc": "2.0",
+				"id": request["id"],
+				"error": { "code": -32000, "message": message },
+			}),
+		};
+		vec![reply.to_string()]
+	});
+	ChainRuntime::new(Arc::new(provider), Spawner::for_test())
 }
 
 /// What a read did: how long it waited, what it kept, and how often it told
@@ -134,9 +98,9 @@ struct Run {
 	host_told: usize,
 }
 
-fn run(specs: Specs, db: &Db) -> Run {
+fn run(chain: ChainRuntime, db: &Db) -> Run {
 	let timer = RecordingTimer::default();
-	let reads = ChainPropertyReads { chain: specs.waiting_on(timer.clone()), db: db.clone() };
+	let reads = ChainPropertyReads { chain, timer: timer.clone(), db: db.clone() };
 	let host_told = Mutex::new(0);
 	executor::block_on(reads.run(chains(), || *host_told.lock().unwrap() += 1));
 	let tokens = executor::block_on(NativeToken::stored(db, &chains())).unwrap();
@@ -144,16 +108,16 @@ fn run(specs: Specs, db: &Db) -> Run {
 }
 
 /// Chains connect after the core starts, and a native host refuses a chain
-/// until its own chain list has it, so a chain that cannot be reached or is
-/// refused is asked again, less often each time. The host is told once per
-/// token kept, since its chain config changes with each.
+/// until its own chain list has it, so a chain that cannot be read is asked
+/// again, less often each time. The host is told once per token kept, since
+/// its chain config changes with each.
 #[test]
 fn a_chain_is_asked_again_until_it_answers_and_the_host_is_told_of_each_token() {
 	let db = open_memory_core_db();
-	let specs = Specs::new(vec![unreachable(), refused(), Ok(dot())], vec![Ok(dot())]);
+	let chain = nodes(vec![failed(), failed(), dot()], vec![dot()]);
 
 	assert_eq!(
-		run(specs, &db),
+		run(chain, &db),
 		Run {
 			waits: vec![FIRST_RETRY, FIRST_RETRY * 2],
 			tokens: kept(&["release-bulletin", "release-relay"]),
@@ -169,10 +133,10 @@ fn a_chain_is_asked_again_until_it_answers_and_the_host_is_told_of_each_token() 
 #[test]
 fn the_host_is_told_only_of_tokens_that_changed() {
 	let db = open_memory_core_db();
-	run(Specs::new(vec![Ok(dot())], vec![Ok(dot())]), &db);
+	run(nodes(vec![dot()], vec![dot()]), &db);
 
 	assert_eq!(
-		run(Specs::new(vec![Ok(dot())], vec![Ok(json!({}))]), &db),
+		run(nodes(vec![dot()], vec![Ok(json!({}))]), &db),
 		Run { waits: Vec::new(), tokens: kept(&["release-relay"]), host_told: 1 }
 	);
 }
@@ -180,13 +144,16 @@ fn the_host_is_told_only_of_tokens_that_changed() {
 /// A chain the host refuses, such as one it keeps no entry for, must not
 /// keep the host from learning the tokens of the chains that answer. While
 /// it is asked again it keeps the token read at an earlier launch, since a
-/// chain's spec does not change while its genesis hash stays the same.
+/// chain's spec does not change while its cache key stays the same.
 #[test]
 fn a_chain_that_cannot_be_read_keeps_its_token_and_holds_up_no_other() {
 	let db = open_memory_core_db();
-	run(Specs::new(vec![Ok(dot())], vec![Ok(json!({}))]), &db);
-	let specs = Specs::new(vec![refused()], vec![Ok(dot())]);
-	let reads = ChainPropertyReads { chain: specs.waiting_on(PendingTimer), db: db.clone() };
+	run(nodes(vec![dot()], vec![Ok(json!({}))]), &db);
+	let reads = ChainPropertyReads {
+		chain: nodes(vec![failed()], vec![dot()]),
+		timer: ManualTimer::default(),
+		db: db.clone(),
+	};
 	let (tell, mut told) = mpsc::unbounded();
 	let run = pin!(reads.run(chains(), move || tell.unbounded_send(()).unwrap()));
 

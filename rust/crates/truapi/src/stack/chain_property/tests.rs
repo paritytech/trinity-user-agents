@@ -62,11 +62,11 @@ fn a_value_that_no_longer_decodes_counts_as_none() {
 	);
 }
 
-/// A chain restarted from genesis may answer differently, so what was read
-/// before is not taken for it. A new stack generation over the same chain
-/// keeps the value, so the config does not fall back to the app's own until
-/// the next read. Storing answers whether the host's chain config changes,
-/// since taking it again costs the host a chain sync.
+/// A chain restarted from genesis, a new generation of its stack, or a fork
+/// that shares its genesis hash may answer differently, and the stack RFC
+/// has a host start its chain caches fresh for each, so what was read before
+/// is not taken for them. Storing answers whether the host's chain config
+/// changes, since taking it again costs the host a chain sync.
 #[test]
 fn a_value_is_kept_for_the_chain_it_was_read_from() {
 	let db = open_memory_core_db();
@@ -91,7 +91,7 @@ fn a_value_is_kept_for_the_chain_it_was_read_from() {
 
 	assert_eq!(
 		(changes, read, dropped, stored(&first)),
-		([true, false, true], [kept(), kept(), BTreeMap::new()], true, BTreeMap::new())
+		([true, false, true], [kept(), BTreeMap::new(), BTreeMap::new()], true, BTreeMap::new())
 	);
 }
 

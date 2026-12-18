@@ -1,7 +1,7 @@
 //! The chain capabilities implemented directly on `ChainRuntime`, over its
 //! per-chain subxt clients: the legacy client for reads, storage watches
-//! and validation, the shared chainHead client for submission, and
-//! `chainSpec_v1_properties` for spec properties. One file per capability.
+//! and validation, the shared chainHead client for submission. One file per
+//! capability.
 
 use core::error::Error;
 
@@ -13,7 +13,6 @@ use crate::chain_runtime::{ChainRuntime, LegacyConnection, RuntimeFailure};
 
 mod account_nonces;
 mod block_backend;
-mod chain_spec;
 mod heads;
 mod tx_submitter;
 mod tx_validator;

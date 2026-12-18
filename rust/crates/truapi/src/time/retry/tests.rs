@@ -3,7 +3,7 @@ use core::iter;
 use futures::{executor::block_on, future::ready};
 
 use super::*;
-use crate::time::{PendingTimer, RecordingTimer};
+use crate::time::{ManualTimer, RecordingTimer};
 
 fn pauses(backoff: &mut Backoff, count: usize) -> Vec<Duration> {
 	iter::repeat_with(|| backoff.next_pause()).take(count).collect()
@@ -41,7 +41,7 @@ fn retry_attempts_at_once_then_waits_the_pause_each_failure_asks_for() {
 /// further attempt is made.
 #[test]
 fn retry_on_until_stops_at_a_cancelled_pause() {
-	let timer = PendingTimer;
+	let timer = ManualTimer::default();
 	let cancel = CancellationToken::default();
 	let mut attempts = 0;
 

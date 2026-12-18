@@ -1092,7 +1092,7 @@ fields of the core's `ReservedValuesPolicy`: `allowed`, and optionally
 `extraGenesisHashes` and `extraTlds`. The optional `chainIds` maps a chain's
 role to the id the build's apps keep that chain under, and the optional
 `paymentAssetIds` maps it to the `assetId` they keep the payment asset under
-in that chain's entry. `truapi-host stack verify --config
+in that chain's entry, which may not be 0, the chain's native token. `truapi-host stack verify --config
 stacks/nightly.build.json` checks a config and its copy together without the
 network, and exits non-zero on, for instance, a copy the core would refuse
 under the config or one past `expiresAt`. It cannot check the link's URL.

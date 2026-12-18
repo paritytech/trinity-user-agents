@@ -120,12 +120,9 @@ pub struct NativeTrUApiHostRuntime {
 	pocket: PocketCards,
 	/// The stack the runtime runs and the refresh of its descriptor.
 	stack_refresh: StackRefresh,
-	/// The read of the payment asset's facts, once the stack callbacks are
-	/// installed.
-	payment_asset_read: OnceLock<BackgroundTask>,
-	/// The read of the chains' native tokens, once the stack callbacks are
-	/// installed.
-	chain_property_read: OnceLock<BackgroundTask>,
+	/// The read of the payment asset's facts and the chains' native tokens,
+	/// once the stack callbacks are installed.
+	chain_read: OnceLock<BackgroundTask>,
 	/// The core database directory, which holds the funding resume marker.
 	database_directory: std::path::PathBuf,
 	/// Forwards core warnings to the host of this runtime until the runtime drops.
@@ -247,8 +244,7 @@ impl NativeTrUApiHostRuntime {
 			balance: OnceLock::new(),
 			pocket,
 			stack_refresh,
-			payment_asset_read: OnceLock::new(),
-			chain_property_read: OnceLock::new(),
+			chain_read: OnceLock::new(),
 			database_directory: runtime_config.database_directory.clone(),
 			_host_sink: host_sink,
 		}))
@@ -692,7 +688,7 @@ impl NativeTrUApiHostRuntime {
 	///
 	/// Also starts reading the payment asset and the chains' native tokens
 	/// of the [`HostRuntimeConfig::launch_services`], and calls
-	/// [`NativeStackCallbacks::chain_config_changed`] when either changes
+	/// [`NativeStackCallbacks::chain_config_changed`] when either may change
 	/// the result of [`StackServices::chain_config`].
 	///
 	/// Set-once: answers whether this call installed them. A runtime without
@@ -710,25 +706,13 @@ impl NativeTrUApiHostRuntime {
 		if !self.stack_refresh.start(host, Some(people), &self.spawner) {
 			return false;
 		}
-		let Some(services) = self.stack_refresh.host_launched_with() else {
-			return true;
-		};
-		let payment_callbacks = callbacks.clone();
-		let payment_read = self.runtime.read_payment_asset(&services, move || {
-			tell_chain_config_changed(payment_callbacks.as_ref())
+		let read = self.stack_refresh.host_launched_with().and_then(|services| {
+			self.runtime
+				.read_from_chains(&services, move || tell_chain_config_changed(callbacks.as_ref()))
 		});
-		if let Some(read) = payment_read {
+		if let Some(read) = read {
 			assert!(
-				self.payment_asset_read.set(read).is_ok(),
-				"only the call that starts the refresh starts the read"
-			);
-		}
-		let chain_property_read = self
-			.runtime
-			.read_chain_properties(&services, move || tell_chain_config_changed(callbacks.as_ref()));
-		if let Some(read) = chain_property_read {
-			assert!(
-				self.chain_property_read.set(read).is_ok(),
+				self.chain_read.set(read).is_ok(),
 				"only the call that starts the refresh starts the read"
 			);
 		}
@@ -1293,7 +1277,10 @@ impl NativeProductExecution {
 		if let Some(token) = token {
 			self.ws_bridge.revoke(&token);
 		}
-		self.product_controls.lock().expect("native product control mutex poisoned").clear();
+		self.product_controls
+			.lock()
+			.expect("native product control mutex poisoned")
+			.clear();
 	}
 
 	/// The control of the newest product connection that is still open.
@@ -1483,8 +1470,9 @@ impl NativeProductExecution {
 		self.require_renderer()?;
 		let control = self.live_control().ok_or(crate::ProductRuntimeError::NotConnected)?;
 		let stream = control.render(request).map_err(|error| match error {
-			crate::ProductRuntimeError::Closed if !self.closed.load(Ordering::Acquire) =>
-				crate::ProductRuntimeError::NotConnected,
+			crate::ProductRuntimeError::Closed if !self.closed.load(Ordering::Acquire) => {
+				crate::ProductRuntimeError::NotConnected
+			},
 			other => other,
 		})?;
 		Ok(observe_renderer(stream, observer, self.spawner.clone()))

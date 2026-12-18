@@ -309,17 +309,17 @@ fn the_payment_asset_takes_the_facts_kept_for_the_running_chains() {
 
 /// A Release build whose config still describes another network's token
 /// shows the token the running chain's spec names. Once the chain restarts
-/// from genesis, the entry goes back to the config's token until the core
-/// has read the new chain's.
+/// from genesis or its stack starts a new generation, the entry goes back to
+/// the config's token until the core has read the token again.
 #[test]
 fn a_stack_chain_takes_the_native_token_kept_for_the_running_chain() {
 	use crate::stack::chain_property::ChainProperty;
 
 	let directory = tempfile::tempdir().expect("a temporary directory");
 	let services = nightly();
-	let restarted = StackServices {
+	let next_generation = StackServices {
 		chains: (services.chains.iter())
-			.map(|chain| HostChain { genesis_hash: [0xee; 32], ..chain.clone() })
+			.map(|chain| HostChain { cache_key: "next generation".to_owned(), ..chain.clone() })
 			.collect(),
 		..services.clone()
 	};
@@ -333,15 +333,15 @@ fn a_stack_chain_takes_the_native_token_kept_for_the_running_chain() {
 	};
 	let before_any_read = native_asset(&services);
 	let asset_hub = &services.chains[1];
-	let dot = NativeToken { symbol: "DOT".to_owned(), decimals: 10 };
+	let dot = NativeToken::from_properties(&json!({ "tokenSymbol": "DOT", "tokenDecimals": 10 }));
 	futures::executor::block_on(async {
 		let db = Db::open(core_db_config(directory.path())).await?;
-		NativeToken::store(&db, asset_hub, Some(dot)).await
+		NativeToken::store(&db, asset_hub, dot).await
 	})
 	.expect("the token is kept");
 
 	assert_eq!(
-		[before_any_read, native_asset(&services), native_asset(&restarted)],
+		[before_any_read, native_asset(&services), native_asset(&next_generation)],
 		[as_listed.clone(), json!({ "assetId": 0, "symbol": "DOT", "precision": 10 }), as_listed]
 	);
 }

@@ -5,14 +5,11 @@
 
 use core::{future::Future, ops::ControlFlow, time::Duration};
 
-use subxt::utils::H256;
-
 use super::{host_chain::HostChain, native_token::NativeToken};
 use crate::{
-	chain::{ChainSpec, WatchedStorage},
-	chain_runtime::RuntimeFailure,
+	chain_runtime::{ChainRuntime, RuntimeFailure},
 	store::{Db, DbError},
-	time::{self, Backoff},
+	time::{self, Backoff, Timer},
 };
 
 /// The pause before a chain that could not be read is asked again. It
@@ -23,15 +20,16 @@ const FIRST_RETRY: Duration = Duration::from_secs(30);
 const LONGEST_RETRY: Duration = Duration::from_secs(30 * 60);
 
 /// Reads the native token of a stack's chains into the core database.
-pub struct ChainPropertyReads<C> {
-	/// The stack's chains, by genesis hash, and the clock a read waits on
-	/// before it asks one again.
-	pub chain: C,
+pub struct ChainPropertyReads<T> {
+	/// The stack's chains, by genesis hash.
+	pub chain: ChainRuntime,
+	/// The clock a read waits on before it asks a chain again.
+	pub timer: T,
 	/// The core database the tokens are kept in.
 	pub db: Db,
 }
 
-impl<C: ChainSpec + WatchedStorage> ChainPropertyReads<C> {
+impl<T: Timer> ChainPropertyReads<T> {
 	/// Reads the native token of each of `chains` from its spec into the
 	/// database, all chains at once, and calls `changed` whenever a stored
 	/// token changes. A chain that gives no token drops the stored one.
@@ -46,9 +44,10 @@ impl<C: ChainSpec + WatchedStorage> ChainPropertyReads<C> {
 	async fn keep_token(&self, chain: &HostChain, changed: &impl Fn()) {
 		use super::chain_property::ChainProperty;
 
-		let genesis = H256(chain.genesis_hash);
 		let properties = self
-			.until_answered(chain, "native token", || self.chain.properties(genesis))
+			.until_answered(chain, "native token", || {
+				self.chain.spec_properties("chain_spec_properties", &chain.genesis_hash)
+			})
 			.await;
 		let token = NativeToken::from_properties(&properties);
 		if token.is_none() {
@@ -81,8 +80,7 @@ impl<C: ChainSpec + WatchedStorage> ChainPropertyReads<C> {
 			);
 			backoff.next_pause()
 		};
-		let timer = self.chain.timer();
-		time::retry_on(&*timer, attempt, pause_after).await
+		time::retry_on(&self.timer, attempt, pause_after).await
 	}
 }
 

@@ -6,8 +6,8 @@ public protocol StackHostBridge: AnyObject, Sendable {
     /// Called on install and on every change, on a core thread, so don't block.
     func stackChanged(status: StackStatus)
 
-    /// The result of `StackServices.chainConfig(config:databaseDirectory:)` changed: call it again and use the new
-    /// config. If a sync that called it is still running, sync again once it finishes. Called on a core thread, so
+    /// The result of `StackServices.chainConfig(config:databaseDirectory:)` may have changed: call it again and use the
+    /// new config. If a sync that called it is still running, sync again once it finishes. Called on a core thread, so
     /// don't block.
     func chainConfigChanged()
 }

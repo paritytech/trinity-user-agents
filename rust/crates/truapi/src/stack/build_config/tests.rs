@@ -20,6 +20,7 @@ fn refusal(config: &Value) -> Option<&'static str> {
 		BuildConfigError::UnknownVersion { .. } => "unknown version",
 		BuildConfigError::InvalidName { .. } => "invalid name",
 		BuildConfigError::Link(_) => "not a link",
+		BuildConfigError::NativeAssetId { .. } => "native asset id",
 		BuildConfigError::InvalidGenesisHash { .. } => "invalid genesis hash",
 	})
 }
@@ -56,6 +57,10 @@ fn parse_refuses_a_config_outside_the_format() {
 		(
 			"with payment asset ids",
 			refused(|config| config["paymentAssetIds"] = json!({ "People": 65 })),
+		),
+		(
+			"payment asset under the native token's id",
+			refused(|config| config["paymentAssetIds"] = json!({ "AssetHub": 0, "People": 65 })),
 		),
 		(
 			"payment asset id not a number",
@@ -105,6 +110,7 @@ fn parse_refuses_a_config_outside_the_format() {
 			("with chain ids", None),
 			("chain id not a string", Some("malformed")),
 			("with payment asset ids", None),
+			("payment asset under the native token's id", Some("native asset id")),
 			("payment asset id not a number", Some("malformed")),
 			("not an object", Some("malformed")),
 			("misspelt policy field", Some("malformed")),

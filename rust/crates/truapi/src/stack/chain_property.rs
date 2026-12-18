@@ -12,20 +12,19 @@ use super::host_chain::HostChain;
 use crate::store::{Db, DbError};
 
 /// A value the core reads from each of a stack's chains, and keeps in the
-/// core database by chain id and genesis hash.
+/// core database by chain id and [`HostChain::cache_key`].
 ///
 /// A kept value that no longer decodes, as after the type changes shape,
 /// counts as none and is logged. The core can ask the chain again, and the
 /// next [`Self::store`] replaces it.
-#[async_trait::async_trait]
 pub trait ChainProperty: Encode + Decode + PartialEq + Send + 'static {
 	/// The name the core database keeps the value under.
 	const NAME: &'static str;
 
 	/// The values `db` keeps for `chains`, by chain id.
 	///
-	/// A chain whose value was read when it had another genesis hash, as
-	/// before it restarted from genesis, has none.
+	/// A chain whose value was read under another cache key, as before it
+	/// restarted from genesis or its stack started a new generation, has none.
 	async fn stored(db: &Db, chains: &[HostChain]) -> Result<BTreeMap<String, Self>, DbError> {
 		let chains = chains.to_vec();
 		db.read(move |conn| {
@@ -43,7 +42,7 @@ pub trait ChainProperty: Encode + Decode + PartialEq + Send + 'static {
 	/// Replaces the value `db` keeps for `chain` with `value`.
 	///
 	/// `None` removes it. Answers whether that differs from what it kept for
-	/// the chain's current genesis hash.
+	/// the chain's current cache key.
 	async fn store(db: &Db, chain: &HostChain, value: Option<Self>) -> Result<bool, DbError> {
 		let chain = chain.clone();
 		db.write(move |tx| {
@@ -58,15 +57,10 @@ pub trait ChainProperty: Encode + Decode + PartialEq + Send + 'static {
 			if let Some(value) = value {
 				tx.execute(
 					r#"
-					INSERT INTO chain_properties (chain_id, property, genesis_hash, value)
+					INSERT INTO chain_properties (chain_id, property, cache_key, value)
 					VALUES (?1, ?2, ?3, ?4)
 					"#,
-					rusqlite::params![
-						chain.chain_id,
-						Self::NAME,
-						&chain.genesis_hash[..],
-						value.encode()
-					],
+					rusqlite::params![chain.chain_id, Self::NAME, chain.cache_key, value.encode()],
 				)?;
 			}
 			Ok(changed)
@@ -75,8 +69,8 @@ pub trait ChainProperty: Encode + Decode + PartialEq + Send + 'static {
 	}
 }
 
-/// The value of `P` kept for `chain` under its current genesis hash, read in
-/// the caller's transaction.
+/// The value of `P` kept for `chain` under its current cache key, read in the
+/// caller's transaction.
 fn stored_for<P: ChainProperty>(
 	conn: &Connection,
 	chain: &HostChain,
@@ -89,9 +83,9 @@ fn stored_for<P: ChainProperty>(
 			r#"
 			SELECT value
 			FROM chain_properties
-			WHERE chain_id = ?1 AND property = ?2 AND genesis_hash = ?3
+			WHERE chain_id = ?1 AND property = ?2 AND cache_key = ?3
 			"#,
-			rusqlite::params![chain.chain_id, P::NAME, &chain.genesis_hash[..]],
+			rusqlite::params![chain.chain_id, P::NAME, chain.cache_key],
 			|row| row.get(0),
 		)
 		.optional()?;
