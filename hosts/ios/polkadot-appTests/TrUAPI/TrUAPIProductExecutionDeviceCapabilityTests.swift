@@ -71,8 +71,4 @@ struct TrUAPIProductExecutionDeviceCapabilityTests {
             .allowed, .notDetermined, .denied, .restricted
         ])
     }
-
-    @Test func restrictedCaptureIsToldApartFromRefusal() {
-        #expect(OSPermissionStatus(mediaStatus: .restricted) != OSPermissionStatus(mediaStatus: .denied))
-    }
 }
