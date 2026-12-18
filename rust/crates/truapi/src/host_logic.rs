@@ -28,6 +28,7 @@ pub mod session;
 pub mod session_store;
 pub mod session_times;
 pub mod sso;
+pub mod stack_notice;
 pub mod statement_store;
 pub mod worker {
 	//! Worker demand and transitions reported to the host.
