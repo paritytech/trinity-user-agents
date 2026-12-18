@@ -94,7 +94,7 @@ private struct Fixture {
     }
 
     func drop(_ chains: [HostChain]) async throws {
-        try await subject.dropCaches(ofChainsIn: chains).asyncExecute()
+        try await subject.dropCaches(ofChainsIn: chains)
     }
 
     func seed(metadataFor chainIds: [String]) async throws {

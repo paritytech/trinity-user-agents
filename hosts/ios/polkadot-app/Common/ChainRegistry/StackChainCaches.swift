@@ -4,9 +4,10 @@ import ChainRegistry
 import SubstrateStorageSubscription
 @preconcurrency import Keystore_iOS
 import TrUAPIHost
+import StructuredConcurrency
 
 protocol StackChainCachesProtocol: AnyObject {
-    func dropCaches(ofChainsIn chains: [HostChain]) -> CompoundOperationWrapper<Void>
+    func dropCaches(ofChainsIn chains: [HostChain]) async throws
 }
 
 /// Drops the cached data of the stack chains `staleChainCaches` names, and stores the core's record only once the
@@ -26,22 +27,16 @@ final class StackChainCaches: StackChainCachesProtocol {
         self.storageRepository = storageRepository
     }
 
-    func dropCaches(ofChainsIn chains: [HostChain]) -> CompoundOperationWrapper<Void> {
+    func dropCaches(ofChainsIn chains: [HostChain]) async throws {
         let stale = staleChainCaches(chains: chains, record: settings.string(for: .stackChainCacheKeys))
         guard let record = stale.record else {
-            return .createWithResult(())
+            return
         }
 
-        let dropOperations = stale.chainIds.isEmpty ? [] : [
-            runtimeMetadataRepository.saveOperation({ [] }, { stale.chainIds }),
-            storageRepository.deleteAllOperation()
-        ]
-        let recordOperation = ClosureOperation<Void> { [settings] in
-            try dropOperations.forEach { try $0.extractNoCancellableResultData() }
-            settings.set(string: record, for: .stackChainCacheKeys)
+        if !stale.chainIds.isEmpty {
+            try await runtimeMetadataRepository.saveOperation({ [] }, { stale.chainIds }).asyncExecute()
+            try await storageRepository.deleteAllOperation().asyncExecute()
         }
-        dropOperations.forEach(recordOperation.addDependency)
-
-        return CompoundOperationWrapper(targetOperation: recordOperation, dependencies: dropOperations)
+        settings.set(string: record, for: .stackChainCacheKeys)
     }
 }

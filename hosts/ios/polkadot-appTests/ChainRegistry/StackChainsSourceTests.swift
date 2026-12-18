@@ -1,6 +1,5 @@
 import Foundation
 import Operation_iOS
-import StructuredConcurrency
 import Testing
 import ChainRegistry
 import SubstrateSdk
@@ -20,7 +19,7 @@ struct StackChainsSourceTests {
         let chainCaches = RecordingChainCaches()
         let source = Self.source(remoteConfig: remoteConfig, stackChains: [Self.stackPeople], chainCaches: chainCaches)
 
-        let chains = try await source.asyncWaitChains().asyncExecute()
+        let chains = try await source.chains()
 
         let stackPeople = RemoteChainModel(
             chainId: "release-people",
@@ -51,22 +50,23 @@ struct StackChainsSourceTests {
         let chainCaches = RecordingChainCaches()
         let source = Self.source(remoteConfig: remoteConfig, stackChains: nil, chainCaches: chainCaches)
 
-        let chains = try await source.asyncWaitChains().asyncExecute()
+        let chains = try await source.chains()
 
         #expect(chains == [people])
         #expect(chainCaches.droppedFor == [[]])
     }
 
     /// When the read fails the sync keeps the chains it has, which still match their caches, so nothing is dropped.
+    /// Remote Config gives empty bytes for a key it does not hold.
     @Test
     func aListThatCannotBeReadDropsNoCache() async throws {
         let remoteConfig = Self.remoteConfig(listing: [])
-        remoteConfig.errorToThrow = BaseOperationError.unexpectedDependentResult
+        remoteConfig.chainConfigToReturn = Data()
         let chainCaches = RecordingChainCaches()
         let source = Self.source(remoteConfig: remoteConfig, stackChains: [Self.stackPeople], chainCaches: chainCaches)
 
-        await #expect(throws: BaseOperationError.unexpectedDependentResult) {
-            try await source.asyncWaitChains().asyncExecute()
+        await #expect(throws: ChainConfigError.self) {
+            try await source.chains()
         }
         #expect(chainCaches.droppedFor == [])
     }
@@ -81,7 +81,7 @@ struct StackChainsSourceTests {
         let source = Self.source(remoteConfig: remoteConfig, stackChains: [Self.stackPeople], chainCaches: chainCaches)
 
         await #expect(throws: StackChainsSourceError.configNotUtf8) {
-            try await source.asyncWaitChains().asyncExecute()
+            try await source.chains()
         }
         #expect(chainCaches.droppedFor == [])
     }
@@ -96,7 +96,7 @@ struct StackChainsSourceTests {
         let source = Self.source(remoteConfig: remoteConfig, stackChains: [Self.stackPeople], chainCaches: chainCaches)
 
         await #expect(throws: BaseOperationError.unexpectedDependentResult) {
-            try await source.asyncWaitChains().asyncExecute()
+            try await source.chains()
         }
     }
 }
@@ -133,8 +133,7 @@ private extension StackChainsSourceTests {
             remoteConfig: remoteConfig,
             stackServices: StubStackServices(services),
             databaseDirectory: { FileManager.default.temporaryDirectory.path },
-            chainCaches: chainCaches,
-            operationQueue: OperationManagerFacade.sharedDefaultQueue
+            chainCaches: chainCaches
         )
     }
 }
@@ -143,11 +142,10 @@ private final class RecordingChainCaches: StackChainCachesProtocol {
     private(set) var droppedFor: [[HostChain]] = []
     var failure: Error?
 
-    func dropCaches(ofChainsIn chains: [HostChain]) -> CompoundOperationWrapper<Void> {
+    func dropCaches(ofChainsIn chains: [HostChain]) async throws {
         droppedFor.append(chains)
         if let failure {
-            return .createWithError(failure)
+            throw failure
         }
-        return .createWithResult(())
     }
 }
