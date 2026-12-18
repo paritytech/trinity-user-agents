@@ -9,7 +9,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -25,6 +28,7 @@ import io.paritytech.polkadotapp.design.components.idBar.IdBarPlateBackground
 import io.paritytech.polkadotapp.design.components.idBar.LocalIdBarPlateBackground
 import io.paritytech.polkadotapp.design.theme.PageUnderStatusBarEffect
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
+import io.paritytech.polkadotapp.designsystem.themes.PolkadotAppTheme
 
 private val ScrimBlurSigma = 2.dp
 
@@ -37,7 +41,10 @@ fun IdBar(
 ) {
     val backdrop = rememberDockletBackdrop(backdropSource)
     val pageTone = rememberPageTone(backdropSource)
-    PageUnderStatusBarEffect(pageTone?.dark)
+    val pageDark = pageTone?.dark
+    PageUnderStatusBarEffect(pageDark)
+    val currentBar by rememberUpdatedState(bar)
+    val movableBar = remember { movableContentOf { currentBar() } }
 
     Box {
         if (showsScrim) {
@@ -51,7 +58,11 @@ fun IdBar(
         DockletGlassTheme {
             CompositionLocalProvider(LocalIdBarPlateBackground provides IdBarPlateBackground(backdrop = backdrop)) {
                 Box(modifier = Modifier.padding(bottom = PolkadotTheme.spacings.extraTiny)) {
-                    bar()
+                    when (pageDark) {
+                        null -> movableBar()
+                        true -> PolkadotTheme(theme = PolkadotAppTheme.BerlinNight, content = movableBar)
+                        false -> PolkadotTheme(theme = PolkadotAppTheme.BerlinDay, content = movableBar)
+                    }
                 }
             }
         }

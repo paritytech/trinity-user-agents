@@ -33,8 +33,8 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
-private val SampleDelay = 200.milliseconds
-private val SampleMaxWait = 1.seconds
+private val SAMPLE_DELAY = 200.milliseconds
+private val SAMPLE_MAX_WAIT = 1.seconds
 private const val SAMPLE_WIDTH = 40
 private const val SAMPLE_HEIGHT = 8
 private val MinimumBandHeight = 44.dp
@@ -96,9 +96,9 @@ internal class PageToneSchedule(
     fun request() {
         val now = uptime()
         val since = waitingSince ?: now.also { waitingSince = it }
-        if (now - since >= SampleMaxWait) return
+        if (now - since >= SAMPLE_MAX_WAIT) return
         cancel()
-        post(SampleDelay)
+        post(SAMPLE_DELAY)
     }
 
     fun onSampled(foundPage: Boolean) {

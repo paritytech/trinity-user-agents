@@ -1752,6 +1752,10 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         try inner.deviceEncryptionKey()
     }
 
+    public func replaceDeviceEncryptionKey(secret: Data) throws {
+        try inner.replaceDeviceEncryptionKey(secret: secret)
+    }
+
     /// Bind one peer to the wallet matching the transport's public keys.
     public func openSsoService(
         ownStatementAccountId: Data,
