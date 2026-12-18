@@ -2,7 +2,7 @@
 //! a `*.build.json` file with the core's reader, and [`check`] checks it
 //! against its descriptor copy.
 
-use std::{collections::BTreeSet, path::Path};
+use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use truapi::{
@@ -32,8 +32,7 @@ pub fn read(path: &Path) -> Result<BuildConfig> {
 /// or `paymentAssetIds` names a role the copy has no chain for. The core
 /// ignores such a role, so a misspelt one would leave the app's data under an
 /// id no chain has, or keep the payment asset as the app's config lists it. It
-/// fails too when two roles share a chain id, which would mix two chains'
-/// data, or when `paymentAssetIds` is set but leaves the core no payment asset
+/// fails too when `paymentAssetIds` is set but leaves the core no payment asset
 /// to write, as when it lacks the chain that issues the asset or the chain
 /// that runs Coinage.
 /// It fails when the copy lacks a service a native app launches with, such
@@ -72,10 +71,6 @@ pub fn check(config: &BuildConfig, copy: &[u8]) -> Result<()> {
 		.find(|(_, role)| descriptor.chain(role).is_none())
 	{
 		bail!("{field} names the role {role}, but {copy_name} has no chain with it");
-	}
-	let ids: BTreeSet<&String> = app_ids.chains.values().collect();
-	if ids.len() < app_ids.chains.len() {
-		bail!("chainIds gives two roles the same id");
 	}
 	if !app_ids.payment_asset.is_empty() {
 		let chains =
