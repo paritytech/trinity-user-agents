@@ -54,7 +54,8 @@ pub use config::{
 	BundledStack, HostRuntimeConfig, NativeRuntimeConfigError, ProductExecutionConfig,
 };
 pub use errors::{
-	HostRejection, NativeChatFieldError, NativeCoreDatabaseError, NativeKeepMaterialError, NativeRendererError,
+	HostRejection, NativeChatFieldError, NativeCoreDatabaseError, NativeKeepMaterialError,
+	NativeRendererError,
 };
 pub use funding::funding_status_in_flight;
 pub use funding_feed::{FundingChangeKind, funding_resume_pending};
@@ -136,11 +137,18 @@ impl Stack {
 	/// A product link under a TLD this stack accepts, naming its product by the
 	/// id the stack serves it under: `game.dot.li` on a `paseo` stack links to
 	/// `game.paseo`.
+	///
+	/// `None` when `input` is not one: a scheme other than `http`, `https`,
+	/// `polkadot` or `polkadotapp`, a port or user info, or a host that names
+	/// no product under those TLDs.
 	pub fn parse_product_link(&self, input: String) -> Option<ProductLink> {
 		ProductLink::parse_served(&input, self)
 	}
 
 	/// The id of the product called `name` under this stack's TLD.
+	///
+	/// Fails when `name` is not dot-separated DNS labels, is `localhost`, or
+	/// makes an id longer than [`crate::PRODUCT_ID_MAX_BYTES`].
 	pub fn product_id_from_name(&self, name: String) -> Result<ProductId, ProductIdError> {
 		ProductId::from_name(&name, self.tld())
 	}

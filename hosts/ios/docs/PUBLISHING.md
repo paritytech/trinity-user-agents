@@ -223,7 +223,7 @@ that ships Release on another TLD adds `<tld>.li` to `polkadot-app/polkadotAppRe
 
 Brand identity lives in `Configs/brand.xcconfig`, included by every
 `Configs/base.*.xcconfig`. Change it to your own identifiers before signing or
-distributing — the bundle id, App Group, keychain access group and `dot.li`
+distributing. The bundle id, App Group, keychain access group and `dot.li`
 universal-link domain of every build derive from it. `Configs/brand.template.xcconfig`
 documents the key contract:
 
