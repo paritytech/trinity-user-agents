@@ -259,7 +259,7 @@ fn a_refused_message_fails_for_good_and_holds_back_no_other() {
 	let waiting = entry("m3", 3);
 
 	let next = |entries: &[ChatOutboxEntry]| {
-		chat_outbox_next(entries).map(|entry| entry.message_id.clone())
+		chat_outbox_next(entries).map(|index| entries[index].message_id.clone())
 	};
 	let state = refused.state.clone();
 
@@ -324,6 +324,30 @@ fn a_refused_change_undoes_only_what_the_user_still_shows() {
 			vec!["🔥".to_owned()],
 			true,
 		)
+	);
+}
+
+#[test]
+fn a_change_that_replaces_the_next_action_starts_its_count_again() {
+	// A new edit must get every send the limit allows. A late open answer to
+	// the edit it replaced must not count against it.
+	let unsettled = || failed(CallError::HostFailure { reason: "worker stopped".into() });
+	let mut entry = taken("m1");
+	entry.edit(text("first"), 10);
+	let first = entry.next_action().expect("the edit goes");
+	for _ in 1..CHAT_OUTBOX_REFUSAL_LIMIT {
+		answer(&mut entry, &first, unsettled());
+	}
+	let counted = entry.refusals;
+	entry.edit(text("second"), 20);
+	let replaced = entry.refusals;
+	answer(&mut entry, &first, unsettled());
+	let second = entry.next_action().expect("the newer edit goes");
+	let step = chat_outbox_step(&second, ChatRoomStorage::Product, entry.refusals, unsettled());
+
+	assert_eq!(
+		(counted, replaced, entry.refusals, matches!(step, ChatOutboxStep::Retry { .. })),
+		(CHAT_OUTBOX_REFUSAL_LIMIT - 1, 0, 0, true)
 	);
 }
 

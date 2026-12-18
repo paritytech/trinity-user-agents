@@ -301,25 +301,32 @@ impl ChatOutboxEntry {
 	/// Keep `body` as the newest edit of the user. It goes after the message
 	/// and after the edits before it.
 	pub fn edit(&mut self, body: ChatMessageBody, edited_at: u64) {
-		self.edit = Some(ChatOutboxEdit { body, edited_at });
+		self.change(|entry| {
+			entry.edit = Some(ChatOutboxEdit { body, edited_at });
+			true
+		});
 	}
 
 	/// Place the reaction `emoji` of the user. Answers whether the user did
 	/// not have it yet.
 	pub fn place_reaction(&mut self, emoji: &str) -> bool {
-		if self.reactions.iter().any(|placed| placed == emoji) {
-			return false;
-		}
-		self.reactions.push(emoji.to_owned());
-		true
+		self.change(|entry| {
+			if entry.reactions.iter().any(|placed| placed == emoji) {
+				return false;
+			}
+			entry.reactions.push(emoji.to_owned());
+			true
+		})
 	}
 
 	/// Remove the reaction `emoji` of the user. Answers whether the user had
 	/// it.
 	pub fn remove_reaction(&mut self, emoji: &str) -> bool {
-		let placed = self.reactions.len();
-		self.reactions.retain(|reaction| reaction != emoji);
-		self.reactions.len() != placed
+		self.change(|entry| {
+			let placed = entry.reactions.len();
+			entry.reactions.retain(|reaction| reaction != emoji);
+			entry.reactions.len() != placed
+		})
 	}
 
 	/// Send a failed message again. Answers whether its failure allows it.
@@ -338,8 +345,9 @@ impl ChatOutboxEntry {
 	/// view undoes, if anything.
 	///
 	/// A change the user replaced while `sent` was on its way stays: the
-	/// step decides only what `sent` still stands for. A `Dropped` step
-	/// changes nothing; the caller drops the entry.
+	/// step decides only what `sent` still stands for, and a `Retry` counts
+	/// only while `sent` is still the next action. A `Dropped` step changes
+	/// nothing; the caller drops the entry.
 	pub fn settle(
 		&mut self,
 		sent: &ChatUserAction,
@@ -347,7 +355,9 @@ impl ChatOutboxEntry {
 	) -> Option<ChatOutboxUndo> {
 		let settled = match step {
 			ChatOutboxStep::Retry { refusals, .. } => {
-				self.refusals = *refusals;
+				if self.next_action().as_ref() == Some(sent) {
+					self.refusals = *refusals;
+				}
 				return None;
 			},
 			ChatOutboxStep::Dropped => return None,
@@ -449,6 +459,17 @@ impl ChatOutboxEntry {
 		}
 	}
 
+	/// Apply a change of the user. An action that replaces the one that would
+	/// have gone next starts its count of refusals again.
+	fn change(&mut self, change: impl FnOnce(&mut Self) -> bool) -> bool {
+		let before = self.next_action();
+		let changed = change(self);
+		if self.next_action() != before {
+			self.refusals = 0;
+		}
+		changed
+	}
+
 	/// The change that goes next once the product has the message.
 	fn next_change(&self) -> Option<ChatUserAction> {
 		let message_id = self.message_id.clone();
@@ -547,11 +568,11 @@ pub fn chat_outbox_step(
 	}
 }
 
-/// The entry of a room whose action goes next: the oldest one that has an
-/// action. `entries` are oldest first. A failed entry does not hold back the
-/// ones after it.
-pub fn chat_outbox_next(entries: &[ChatOutboxEntry]) -> Option<&ChatOutboxEntry> {
-	entries.iter().find(|entry| entry.next_action().is_some())
+/// The position in `entries`, oldest first, of the entry whose action goes
+/// next: the oldest one that has an action. A failed entry does not hold back
+/// the ones after it.
+pub fn chat_outbox_next(entries: &[ChatOutboxEntry]) -> Option<usize> {
+	entries.iter().position(|entry| entry.next_action().is_some())
 }
 
 /// How the next action of `entry` reaches the product, given `facts`.
