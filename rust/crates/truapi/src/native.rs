@@ -54,7 +54,8 @@ pub use config::{
 	BundledStack, HostRuntimeConfig, NativeRuntimeConfigError, ProductExecutionConfig,
 };
 pub use errors::{
-	HostRejection, NativeChatFieldError, NativeCoreDatabaseError, NativeKeepMaterialError, NativeRendererError,
+	HostRejection, NativeChatFieldError, NativeCoreDatabaseError, NativeKeepMaterialError,
+	NativeRendererError,
 };
 pub use funding::funding_status_in_flight;
 pub use funding_feed::{FundingChangeKind, funding_resume_pending};
@@ -131,12 +132,20 @@ impl Stack {
 	/// stack serves it under: a share link on the stack's web gateway, in
 	/// either form [`Self::product_share_url`] gives, or a direct link under a
 	/// TLD the stack accepts, so `game.dot/play` on a `paseo` stack links to
-	/// `game.paseo`. A share link on another network's gateway is none.
+	/// `game.paseo`.
+	///
+	/// `None` when `input` is neither: a share link on another network's
+	/// gateway, a scheme other than `http`, `https`, `polkadot` or
+	/// `polkadotapp`, a port or user info, or a host that names no product
+	/// under a TLD the stack accepts.
 	pub fn parse_product_link(&self, input: String) -> Option<ProductLink> {
 		ProductLink::parse_served(&input, self)
 	}
 
 	/// The id of the product called `name` under this stack's TLD.
+	///
+	/// Fails when `name` is not dot-separated DNS labels, is `localhost`, or
+	/// makes an id longer than [`crate::PRODUCT_ID_MAX_BYTES`].
 	pub fn product_id_from_name(&self, name: String) -> Result<ProductId, ProductIdError> {
 		ProductId::from_name(&name, self.tld())
 	}
