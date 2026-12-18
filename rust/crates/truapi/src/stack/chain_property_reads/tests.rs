@@ -31,32 +31,32 @@ fn chains() -> Vec<HostChain> {
 	]
 }
 
-/// What a chain's node answers to `chainSpec_v1_properties`: the spec's
-/// properties, or an error.
-type Answer = Result<Value, &'static str>;
-
-fn dot() -> Answer {
+fn dot() -> Result<Value, &'static str> {
 	Ok(json!({ "tokenSymbol": "DOT", "tokenDecimals": 10 }))
 }
 
 /// An error, as a node that cannot serve the request answers, and as a
 /// native host answers for a chain its own chain list does not have yet. The
 /// core cannot tell the two apart.
-fn failed() -> Answer {
+fn failed() -> Result<Value, &'static str> {
 	Err("the chain cannot be read")
 }
 
 fn kept(chain_ids: &[&str]) -> BTreeMap<String, NativeToken> {
-	let dot = || {
+	let token = || {
 		let properties = dot().expect("the properties of a chain that answers");
 		NativeToken::from_properties(&properties).expect("a token")
 	};
-	chain_ids.iter().map(|chain_id| ((*chain_id).to_owned(), dot())).collect()
+	chain_ids.iter().map(|chain_id| ((*chain_id).to_owned(), token())).collect()
 }
 
-/// The stack's chains, whose nodes give each chain's answers in order. A
+/// The stack's chains, whose nodes answer `chainSpec_v1_properties` with
+/// each chain's answers in order: the spec's properties, or an error. A
 /// chain repeats its last answer once it has given the others.
-fn nodes(relay: Vec<Answer>, bulletin: Vec<Answer>) -> ChainRuntime {
+fn nodes(
+	relay: Vec<Result<Value, &'static str>>,
+	bulletin: Vec<Result<Value, &'static str>>,
+) -> ChainRuntime {
 	let answers = Mutex::new(HashMap::from([
 		(RELAY.to_vec(), VecDeque::from(relay)),
 		(BULLETIN.to_vec(), VecDeque::from(bulletin)),

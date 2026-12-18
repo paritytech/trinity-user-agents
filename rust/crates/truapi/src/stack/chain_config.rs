@@ -13,24 +13,21 @@ use super::{
 };
 use crate::store::{Db, DbError, core_db_config};
 
-/// Writes `symbol` and `decimals` as the `symbol` and `precision` of the
-/// asset `asset_id` among the assets of `entry`, a chain's entry in the apps'
-/// `chains_v2` format, and answers that asset. `None`, and nothing is
-/// written, when the entry has no such asset.
-pub fn write_token<'entry>(
-	entry: &'entry mut Map<String, Value>,
-	asset_id: u32,
-	symbol: &str,
-	decimals: u8,
-) -> Option<&'entry mut Map<String, Value>> {
+/// The asset `asset_id` among the assets of `entry`, a chain's entry in the
+/// apps' `chains_v2` format. `None` when the entry lists no such asset.
+pub fn asset_mut(entry: &mut Map<String, Value>, asset_id: u32) -> Option<&mut Map<String, Value>> {
 	let assets = entry.get_mut("assets")?.as_array_mut()?;
 	let asset = assets
 		.iter_mut()
 		.find(|asset| asset.get("assetId").and_then(Value::as_u64) == Some(asset_id.into()))?;
-	let asset = asset.as_object_mut()?;
+	asset.as_object_mut()
+}
+
+/// Writes `symbol` and `decimals` as the `symbol` and `precision` of `asset`,
+/// an asset of a chain's entry in the apps' `chains_v2` format.
+pub fn write_token(asset: &mut Map<String, Value>, symbol: &str, decimals: u8) {
 	asset.insert("symbol".to_owned(), symbol.into());
 	asset.insert("precision".to_owned(), decimals.into());
-	Some(asset)
 }
 
 /// Why a host's chain config could not take the stack's chains.

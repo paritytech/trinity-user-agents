@@ -135,18 +135,16 @@ fn write_asset(
 	facts: &PaymentAssetFacts,
 	type_extras: [(&str, Value); 3],
 ) {
-	let assets = entry.entry("assets").or_insert_with(|| json!([]));
-	if !assets.is_array() {
-		*assets = json!([]);
-	}
-	let assets = assets.as_array_mut().expect("the assets were made a list above");
-	let kept =
-		|asset: &Value| asset.get("assetId").and_then(Value::as_u64) == Some(asset_id.into());
-	if !assets.iter().any(kept) {
+	if chain_config::asset_mut(entry, asset_id).is_none() {
+		let assets = entry.entry("assets").or_insert_with(|| json!([]));
+		if !assets.is_array() {
+			*assets = json!([]);
+		}
+		let assets = assets.as_array_mut().expect("the assets were made a list above");
 		assets.push(json!({ "assetId": asset_id }));
 	}
-	let asset = chain_config::write_token(entry, asset_id, &facts.symbol, facts.decimals)
-		.expect("only an object carries an assetId, and the pushed asset is one");
+	let asset = chain_config::asset_mut(entry, asset_id).expect("the asset was added above");
+	chain_config::write_token(asset, &facts.symbol, facts.decimals);
 	asset.insert("type".to_owned(), "statemine".into());
 	let extras = asset.entry("typeExtras").or_insert_with(|| json!({}));
 	if !extras.is_object() {
