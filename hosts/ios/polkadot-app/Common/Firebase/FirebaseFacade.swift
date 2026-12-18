@@ -70,8 +70,8 @@ extension FirebaseFacade: RemoteConfigManaging, ChainRegistryConfiguring {
         scheduleRemoteFetch()
     }
 
-    func asyncWaitChainsForRemoteConfigValues() -> CompoundOperationWrapper<[RemoteChainModel]> {
-        firebaseService.asyncWaitChainsForRemoteConfigValues()
+    func syncedChainConfig() -> Data {
+        firebaseService.syncedChainConfig()
     }
 
     func asyncWaitW3sMerchants<T: Decodable>() -> CompoundOperationWrapper<T> {

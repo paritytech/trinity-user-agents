@@ -177,7 +177,7 @@ Required for the app to start:
 
 | Parameter | Type | Value |
 |-----------|------|-------|
-| `chains_v2` | JSON array | The chain set. Decoded as `[RemoteChainModel]` (`Packages/ChainRegistry/Sources/ChainRegistry/Model/RemoteChain/`): each entry carries `chainId`, `name`, `addressPrefix`, `assets` (`assetId`, `symbol`, `precision`, …), `nodes` (`url`, `name`) and optional `genesisHash`, `options`, `explorers`, `types`, `additional`. The `chainId` values and asset indices are fixed by the build configuration — see below. |
+| `chains_v2` | JSON array | The chain set. Decoded as `[RemoteChainModel]` (`Packages/ChainRegistry/Sources/ChainRegistry/Model/RemoteChain/`): each entry carries `chainId`, `name`, `addressPrefix`, `assets` (`assetId`, `symbol`, `precision`, …), `nodes` (`url`, `name`) and optional `genesisHash`, `options`, `explorers`, `types`, `additional`. The `chainId` values and asset indices are fixed by the build configuration — see below. For a chain of the Trinity stack the app launched on, `genesisHash`, `nodes`, `parentId` and `externalApi.hop` come from the stack, and only the Bulletin entry gets HOP nodes. Everything else, such as `name`, `icon`, `assets` and `options`, comes from the entry. The app drops an entry that names a stack chain's genesis hash under another `chainId` when the stack chain also has an entry under its own `chainId`. Otherwise that entry stays as it is, nodes included. A stack chain with no entry is not listed. |
 
 Optional — an absent key disables or degrades the feature it drives:
 
@@ -201,17 +201,26 @@ on the device and read in place of the Firebase value until it is switched
 back. The screen also shows the Firebase installation ID and the environment
 signal the build sends, which Remote Config conditions match on.
 
-**Chain ids per environment.** `KnownChainId` (`polkadot-app/AppConfig/KnownChains.swift`)
-hardcodes the `chainId` strings the app looks up in `chains_v2`, and
-`SupportedAssets` the `assetId` indices it expects inside those chains. Which
-set a build uses is decided by its environment compiler flag (§4 shows which
-configuration sets which flag). Your chain set must use the same identifiers:
+**Chain ids per environment.** The app finds the People, Asset Hub and
+Bulletin chains in `chains_v2` under the ids in its build config's `chainIds`.
+`SupportedAssets` names each asset it expects by chain id and `assetId` index,
+and takes those chain ids from `KnownChainId`
+(`polkadot-app/AppConfig/KnownChains.swift`), which hardcodes them for each
+environment compiler flag (§4 shows which configuration sets which flag). Your
+chain set must use the same identifiers:
 
 | Environment flag | People chain | Asset Hub | Bulletin |
 |------------------|--------------|-----------|----------|
 | `UNSTABLE` | `preview-people` | `preview-ah` | `preview-bulletin` |
 | `NIGHTLY` | `nightly-people` | `nightly-ah` | `nightly-bulletin` |
 | neither (release) | `release-people` | `release-ah` | `release-bulletin` |
+
+The core takes these ids from the `chainIds` of the build config each environment ships:
+`stacks/preview.build.json` under `UNSTABLE`, `stacks/nightly.build.json` under `NIGHTLY` and Parity's
+`stacks/release.build.json` in release. The same configs name the relay chain `preview-relay`, `nightly-relay` and
+`release-relay`. A chain the config does not list gets its stack id and role joined by `/`, such as
+`<stack id>/People`. A fork that ships its own stack lists the same ids in its config's `chainIds`, so `KnownChainId`
+needs no change.
 
 Asset Hub entries must expose the native asset at index `0`, USDT at `1`, USDC at
 `2`, the funded stable asset at `3` (not used in `UNSTABLE`) and PGAS at `4`; the
