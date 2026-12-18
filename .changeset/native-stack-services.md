@@ -1,5 +1,6 @@
 ---
 "@parity/truapi-host": minor
+"@parity/truapi": minor
 ---
 
 Native hosts can take the services and contracts their own features use from the stack the core runs.
@@ -12,3 +13,6 @@ neither copy names a service the host needs. A host reads them before it builds 
 A newer copy that changes any of them runs from the next start, and `StackStatus` sets `restartRequired` once that copy
 is stored. Web hosts get `restartRequired` for such a copy too. When the copy a runtime starts from gives other services
 than the ones passed in, the runtime sets `restartRequired` from its first status.
+
+`truapi-host stack verify --config` refuses a copy that lacks a service a native app launches with, since a fresh
+install of that app would stop at launch.
