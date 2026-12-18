@@ -110,17 +110,20 @@ fn limit_reached_stops_the_follow_and_the_operation_reruns_once() {
 	let (_node, provider, chain, timer) = serve_timed(node);
 	let hub = &block_on(chain.follow_hub(GENESIS)).unwrap();
 
-	let read = thread::scope(|scope| {
+	let (read, follows, storage) = thread::scope(|scope| {
 		let op = |lease: Lease| async move { lease.storage(vec![vec![1]]).await };
 		let _end = EndRuns(&timer);
 		let run = scope.spawn(move || block_on(hub.run(At::Best, op)));
 		end_reopen_pause(&timer);
-		joined(run)
+		let read = joined(run);
+		// Counted while the hub still pauses before its third follow.
+		let follows = method_count(&provider, "chainHead_v1_follow");
+		(read, follows, method_count(&provider, "chainHead_v1_storage"))
 	});
 
 	assert!(matches!(read, Err(RunError::Op(HubError::Stopped))), "{read:?}");
-	assert_eq!(method_count(&provider, "chainHead_v1_follow"), 2);
-	assert_eq!(method_count(&provider, "chainHead_v1_storage"), 2);
+	assert_eq!(follows, 2);
+	assert_eq!(storage, 2);
 }
 
 #[test]
