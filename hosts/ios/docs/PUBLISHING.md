@@ -229,7 +229,7 @@ People chain exposes the native asset at `0` and the app's main asset at `1`
 payment asset, and the core takes those two ids from the `paymentAssetIds` of the
 same build configs. Once the core has read the asset from the chains, it writes it
 into both entries as
-[`PaymentAsset::write_into`](../../../rust/crates/truapi/src/stack/payment_asset.rs)
+[`PaymentAssetFacts::write_into`](../../../rust/crates/truapi/src/stack/payment_asset_reads.rs)
 describes.
 
 ---
