@@ -67,7 +67,7 @@ impl StackServices {
 	/// has nothing stored for one of them, or the database does not open, it
 	/// stays as `config` lists it.
 	/// [`NativeStackCallbacks::chain_config_changed`] tells the host when the
-	/// result changes.
+	/// result may have changed.
 	///
 	/// Blocks while it opens and reads the core database. Fails with
 	/// [`ChainConfigError::Malformed`] when `config` does not parse.
