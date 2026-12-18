@@ -47,7 +47,7 @@ required-features = ["runtime"]
 runtime = ["core_runtime/runtime", "dep:futures", "dep:hex"]
 
 [dependencies]
-core_runtime = {{ package = "truapi", path = {core:?}, default-features = false }}
+core_runtime = {{ package = "truapi", path = {core:?}, default-features = false, features = ["host-api"] }}
 async-trait = {{ workspace = true }}
 parity-scale-codec = {{ workspace = true, features = ["derive"] }}
 futures = {{ workspace = true, optional = true }}
