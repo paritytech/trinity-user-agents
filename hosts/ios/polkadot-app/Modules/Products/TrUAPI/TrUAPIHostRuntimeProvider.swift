@@ -195,6 +195,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
             routerFacade: confirmationRouterFacade,
             visibility: ProductVisibility(application: UIApplication.shared)
         ))
+        runtime.setStack(AppStackHostBridge(logger: logger))
         paymentsBridge?.install(on: runtime)
         // Also before any execution opens, so a product's Funding request
         // never answers unsupported. The core offers only the providers the
@@ -220,7 +221,8 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
 
 extension TrUAPIHostRuntimeProvider {
     /// Assemble the immutable host-wide config. Every chain fact the core uses
-    /// comes from the stack this build bundles, ``TrUAPIBundledStack``.
+    /// comes from the stack ``TrUAPIBundledStack`` bundles: the copy this build
+    /// ships, or a newer one the core fetched and stored.
     /// `materialsEnabled` holds for the whole launch: with false the core draws
     /// every Materials node Plain.
     static func makeRuntimeConfig(

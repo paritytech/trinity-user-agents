@@ -108,21 +108,34 @@ export interface StackFetchRequest {
   /** The `ETag` to send as `If-None-Match`, when the core holds one. */
   ifNoneMatch?: string;
   /**
-   * The largest body to read. Stop reading and throw once a body passes it.
+   * The largest body the core takes. Stop reading once a body passes it: the
+   * core refuses a longer body, so the rest only costs memory.
    */
   maxBytes: number;
 }
 
 /**
- * What a fetch of the stack's descriptor got. Anything but these two is a
- * failed fetch, which the callback throws: a transport error, a timeout, a
- * redirect, another status or a body larger than `maxBytes`.
+ * What the server answered to a `StackFetchRequest`. The core decides what it
+ * serves: a `200` within `maxBytes` is the descriptor, a `304` counts only
+ * for a request with `ifNoneMatch`, and a redirect or any other status is a
+ * failed fetch.
  */
-export type StackFetchResponse =
-  /** `200 OK`: the body as served and the response's `ETag`. */
-  | { status: "document"; bytes: Uint8Array; etag?: string }
-  /** `304 Not Modified`. */
-  | { status: "notModified" };
+export interface StackFetchAnswer {
+  /**
+   * The HTTP status code. A browser's `fetch` with `redirect: "manual"`
+   * reports a redirect as `0`, without its `Location`.
+   */
+  status: number;
+  /** The response's `ETag`. */
+  etag?: string;
+  /** The response's `Location`, where a redirect leads. */
+  location?: string;
+  /**
+   * The body of a `200`, up to where the host stopped reading. The core reads
+   * no other answer's body.
+   */
+  body?: Uint8Array;
+}
 
 /**
  * A difference between the stack's descriptor and what one of its chains
@@ -248,15 +261,16 @@ export interface StackStatus {
  */
 export interface StackCallbacks {
   /**
-   * Fetch the stack's descriptor over HTTP. Throw or reject when the server
-   * gave no usable answer: the core keeps its copy and reports
+   * Send `request` as a `GET` with `redirect: "manual"` and answer with what
+   * the server sent, whatever its status. Throw or reject only when no answer
+   * came, such as on a network error: the core keeps its copy and reports
    * `unreachable`. The core gives up after 30 seconds. It asks once its
    * copy is an hour old, which is at start unless the copy it stored was
    * fetched less than an hour ago.
    */
   fetchStackDescriptor?(
     request: StackFetchRequest,
-  ): StackFetchResponse | Promise<StackFetchResponse>;
+  ): StackFetchAnswer | Promise<StackFetchAnswer>;
   /**
    * The stack's status when the runtime starts, and on each change. For a
    * host without `fetchStackDescriptor` only `mismatches` can change. A
