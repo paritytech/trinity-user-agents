@@ -5,13 +5,13 @@ import SubstrateStorageSubscription
 @preconcurrency import Keystore_iOS
 import TrUAPIHost
 
-protocol StackChainCachesDropping: AnyObject {
+protocol StackChainCachesProtocol: AnyObject {
     func dropCaches(ofChainsIn chains: [HostChain]) -> CompoundOperationWrapper<Void>
 }
 
 /// Drops the cached data of the stack chains `staleChainCaches` names, and stores the core's record only once the
 /// drops succeed. The storage cache is keyed by a hash of chain id and storage key, so it is dropped whole.
-final class StackChainCaches: StackChainCachesDropping {
+final class StackChainCaches: StackChainCachesProtocol {
     private let settings: SettingsManagerProtocol
     private let runtimeMetadataRepository: AnyDataProviderRepository<RuntimeMetadataItem>
     private let storageRepository: AnyDataProviderRepository<ChainStorageItem>

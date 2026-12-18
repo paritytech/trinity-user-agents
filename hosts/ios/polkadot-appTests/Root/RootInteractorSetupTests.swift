@@ -390,7 +390,7 @@ private extension RootInteractorSetupTests {
         chainRegistry: MockChainRegistry = MockChainRegistry(),
         pathMonitor: NetworkPathMonitoring = MockNetworkPathMonitor(),
         remoteConfigManager: MockRemoteConfigManager = MockRemoteConfigManager(),
-        stackServices: StackServicesProviding = StubStackServices(),
+        stackServices: StackServicesStoreProtocol = StubStackServices(),
         appliedConfigReader: @escaping () -> RemoteAppConfig? = {
             RemoteAppConfig(
                 hasChains: true,

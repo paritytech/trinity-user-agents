@@ -7,7 +7,8 @@ use crate::test_support::{
 	TEST_STACK_DUB, TEST_STACK_PEOPLE, TEST_STACK_WIPED_PEOPLE, on_testnet,
 	published_test_descriptor, published_test_descriptor_at, redeployed_reserved_test_descriptor,
 	refused_for_pinned, reserved_test_descriptor, sign_test_descriptor, stack_status,
-	stored_test_record, test_chain, test_light_spec, with_dub, without_bulletin,
+	stored_test_record, test_chain, test_light_spec, with_dub, with_host_services,
+	without_bulletin,
 };
 
 const START: i64 = 1_800_000_000;
@@ -1318,20 +1319,6 @@ fn the_dub_is_listed_last_and_reads_as_the_warning_the_core_logs() {
 	);
 }
 
-/// `descriptor` naming every service and contract a native host's own
-/// features take at launch.
-fn with_services(mut descriptor: serde_json::Value) -> serde_json::Value {
-	descriptor["services"] = serde_json::json!([
-		{ "kind": "dub", "urls": ["https://dub.test.invalid/"] },
-		{ "kind": "turn", "urls": ["https://turn.test.invalid/"] },
-		{ "kind": "ipfs-gateway", "urls": ["https://ipfs.test.invalid/ipfs/"] },
-	]);
-	descriptor["dotns"] =
-		serde_json::json!({ "contentResolver": format!("0x{}", hex::encode([0xd2; 20])) });
-	descriptor["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
-	descriptor
-}
-
 /// A copy that only changes the payment asset runs at once, like one that
 /// only moves a chain's endpoints, because the core reads the asset only for
 /// a native host's own features, from the services they took at launch. That
@@ -1341,7 +1328,7 @@ fn with_services(mut descriptor: serde_json::Value) -> serde_json::Value {
 fn a_changed_payment_asset_asks_only_a_host_held_to_its_launch_services_to_restart() {
 	let paying_in = |sequence, asset_id: u32| {
 		let mut descriptor =
-			with_services(published_test_descriptor(sequence, "first", TEST_STACK_PEOPLE));
+			with_host_services(published_test_descriptor_at(sequence), TEST_STACK_DUB);
 		descriptor["assets"] = serde_json::json!([
 			{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": asset_id },
 		]);
@@ -1383,8 +1370,8 @@ fn a_changed_payment_asset_asks_only_a_host_held_to_its_launch_services_to_resta
 /// is stored: a restart before that would start from the old copy again.
 #[test]
 fn a_moved_endpoint_asks_only_a_host_held_to_its_launch_chains_to_restart() {
-	let bundled = with_services(published_test_descriptor(1, "first", TEST_STACK_PEOPLE));
-	let mut moved = with_services(published_test_descriptor(2, "first", TEST_STACK_PEOPLE));
+	let bundled = with_host_services(published_test_descriptor_at(1), TEST_STACK_DUB);
+	let mut moved = with_host_services(published_test_descriptor_at(2), TEST_STACK_DUB);
 	test_chain(&mut moved, "People")["rpc"] = serde_json::json!(["wss://moved.test.invalid"]);
 	let mut took_none = load(&bundled, None);
 	serve_stored(&mut took_none, &moved, START);

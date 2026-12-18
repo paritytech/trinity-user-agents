@@ -53,7 +53,7 @@ final class RootInteractor {
     let logger: LoggerProtocol
     let resolver: any DecisionResolver<RootDestination>
     let tokenManager: JWTTokenManaging
-    let stackServices: StackServicesProviding
+    let stackServices: StackServicesStoreProtocol
 
     let remoteConfigManager: RemoteConfigManaging
     let productPrewarmer: ProductContentPrewarming
@@ -82,7 +82,7 @@ final class RootInteractor {
         remoteConfigManager: RemoteConfigManaging,
         productPrewarmer: ProductContentPrewarming,
         observer: RootSetupObserver,
-        stackServices: StackServicesProviding = StackServicesStore.shared,
+        stackServices: StackServicesStoreProtocol = StackServicesStore.shared,
         appliedConfigReader: @escaping () -> RemoteAppConfig? = { AppConfigProvider.shared.getRemoteConfig() },
         paymentAssetBranding: PaymentAssetBranding = .shared,
         coinagePrivacyConfigStore: CoinagePrivacyConfigStore = .shared,

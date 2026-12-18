@@ -50,7 +50,7 @@ private func mainQueueRan() async {
 }
 
 @MainActor
-private final class RecordingNoticePresenter: StackNoticePresenting {
+private final class RecordingNoticePresenter: StackNoticePresenterProtocol {
     private(set) var statuses: [StackStatus] = []
 
     func update(to status: StackStatus) {

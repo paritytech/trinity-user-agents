@@ -16,7 +16,7 @@ struct ClaimLiteUsernameDependency {
     let signingContextProvider: () -> AccountSigningContextProviding
     let consumerRegistrationFormatProvider: () -> ConsumerRegistrationFormatProviding
     let usernameOperationFactory: () -> UsernameOperationFactoryProtocol
-    let attesterProvider: () -> UsernameAttesterProviding
+    let attesterProvider: () -> UsernameAttesterProviderProtocol
     let usernameStorage: () -> UsernameStoring
     let walletRepo: WalletManagerRepositoryProtocol
     let vrfRepo: BandersnatchManagerRepositoryProtocol

@@ -61,6 +61,8 @@ pub use dub_attester::PeopleStorage;
 pub use fetcher::StackFetcher;
 pub use host_chain::{HostChain, StaleChainCaches, stale_chain_caches};
 pub use payment_asset::{KeptAsset, PaymentAsset};
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub use payment_asset_reads::AssetLocation;
 #[cfg(not(target_arch = "wasm32"))]
 pub use payment_asset_reads::{PaymentAssetChains, PaymentAssetReads};
 pub use pinned::Pinned;
@@ -460,7 +462,8 @@ pub enum StackError {
 	/// contract the host needs.
 	#[display("stack descriptor names no {service}")]
 	MissingService {
-		/// The missing service or contract, as the descriptor names it.
+		/// What is missing, such as `ipfs-gateway service` or
+		/// `coinage instance`.
 		service: &'static str,
 	},
 }

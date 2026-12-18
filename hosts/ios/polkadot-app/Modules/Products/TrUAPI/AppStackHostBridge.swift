@@ -5,10 +5,10 @@ import TrUAPIHost
 /// Passes each status of the stack the core runs to the stack notice presenter, and tells the chain sync when the
 /// stack's chain config changes. The core logs both itself.
 final class AppStackHostBridge: StackHostBridge, @unchecked Sendable {
-    private let notices: StackNoticePresenting
+    private let notices: StackNoticePresenterProtocol
     private let eventCenter: EventCenterProtocol
 
-    init(notices: StackNoticePresenting, eventCenter: EventCenterProtocol) {
+    init(notices: StackNoticePresenterProtocol, eventCenter: EventCenterProtocol) {
         self.notices = notices
         self.eventCenter = eventCenter
     }
