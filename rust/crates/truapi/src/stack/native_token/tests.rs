@@ -1,3 +1,4 @@
+use parity_scale_codec::DecodeAll;
 use serde_json::json;
 
 use super::*;
@@ -50,6 +51,22 @@ fn the_token_is_read_from_each_shape_a_spec_writes_it_in() {
 			None,
 			None,
 		]
+	);
+}
+
+/// The core database outlives a build. A row written by a build with other
+/// limits, or changed on disk, must not put a token into the chain config
+/// that the same token read from a spec would not, so decoding a stored
+/// token applies the limits a spec's token gets.
+#[test]
+fn a_stored_token_outside_the_limits_does_not_decode() {
+	let stored = |symbol: &str, decimals: u8| {
+		NativeToken::decode_all(&mut (symbol.to_owned(), decimals).encode().as_slice()).ok()
+	};
+
+	assert_eq!(
+		[stored("DOT", 10), stored("DOT", 255), stored("", 10), stored(&"D".repeat(51), 10)],
+		[Some(token("DOT", 10)), None, None, None]
 	);
 }
 

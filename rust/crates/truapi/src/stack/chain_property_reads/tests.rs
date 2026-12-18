@@ -10,19 +10,18 @@ use futures::{
 	channel::mpsc,
 	executor,
 	future::{Either, select},
-	stream::BoxStream,
 };
 use parity_scale_codec::{Decode, Encode};
 use serde_json::{Value, json};
-use subxt::{client::OnlineClientAtBlock, config::SubstrateConfig};
 
 use super::*;
 use crate::{
-	chain::{HashAndNumber, Node, RawStorageChanges, StorageSnapshot, WatchedHead, serve},
-	chain_runtime::ChainRuntime,
+	Spawner,
+	chain::Node,
 	stack::fixtures,
 	store::open_memory_core_db,
-	time::{PendingTimer, RealTimer, RecordingTimer, Timer, within},
+	test_support::ScriptedProvider,
+	time::{ManualTimer, RecordingTimer, within},
 };
 
 const RELAY: [u8; 32] = [0x91; 32];
@@ -35,18 +34,19 @@ fn chains() -> Vec<HostChain> {
 	]
 }
 
-fn dot() -> Value {
-	json!({ "tokenSymbol": "DOT", "tokenDecimals": 10 })
+/// What a chain's node answers to `chainSpec_v1_properties`: the spec's
+/// properties, or an error.
+type Answer = Result<Value, &'static str>;
+
+fn dot() -> Answer {
+	Ok(json!({ "tokenSymbol": "DOT", "tokenDecimals": 10 }))
 }
 
-fn unreachable() -> Result<Value, RuntimeFailure> {
-	Err(RuntimeFailure::unavailable_with_reason("test", "the chain cannot be reached"))
-}
-
-/// What the core gets when a native host does not connect it to a chain.
-/// The core cannot tell it from a node that answers with an error.
-fn refused() -> Result<Value, RuntimeFailure> {
-	Err(RuntimeFailure::host_failure("test", "chain provider unavailable"))
+/// An error, as a node that cannot serve the request answers, and as a
+/// native host answers for a chain its own chain list does not have yet. The
+/// core cannot tell the two apart.
+fn failed() -> Answer {
+	Err("the chain cannot be read")
 }
 
 /// The address prefix each chain's runtime declares.
@@ -54,16 +54,20 @@ const RELAY_PREFIX: u16 = 42;
 const BULLETIN_PREFIX: u16 = 0;
 
 fn kept(chain_ids: &[&str]) -> BTreeMap<String, NativeToken> {
-	let dot = || NativeToken { symbol: "DOT".to_owned(), decimals: 10 };
+	let dot = || {
+		let properties = dot().expect("the properties of a chain that answers");
+		NativeToken::from_properties(&properties).expect("a token")
+	};
 	chain_ids.iter().map(|chain_id| ((*chain_id).to_owned(), dot())).collect()
 }
 
 fn prefixes(chain_ids: &[&str]) -> BTreeMap<String, AddressPrefix> {
 	let prefix =
 		|chain_id| if chain_id == "release-relay" { RELAY_PREFIX } else { BULLETIN_PREFIX };
+	let kept = |chain_id| AddressPrefix::try_new(prefix(chain_id)).expect("a prefix SS58 holds");
 	chain_ids
 		.iter()
-		.map(|chain_id| ((*chain_id).to_owned(), AddressPrefix(prefix(*chain_id))))
+		.map(|chain_id| ((*chain_id).to_owned(), kept(*chain_id)))
 		.collect()
 }
 
@@ -91,110 +95,96 @@ fn node_declaring(prefix: Option<u16>) -> Node {
 	node
 }
 
-/// What each chain's spec answers, by genesis hash, in order, and the
-/// scripted node that serves each chain's runtime. A chain repeats its last
-/// answer once it has given the others. A chain's runtime fails its first
-/// reads, as many as `unreachable_runtimes` gives it. Reads wait on `timer`,
-/// real time unless `waiting_on` gives another clock.
-struct Specs {
-	answers: Mutex<HashMap<H256, VecDeque<Result<Value, RuntimeFailure>>>>,
-	runtimes: HashMap<H256, ChainRuntime>,
-	unreachable_runtimes: Mutex<HashMap<H256, usize>>,
-	runtime_reads: Arc<Mutex<usize>>,
-	timer: Arc<dyn Timer>,
+/// The nodes of the stack's chains, by genesis hash. Each answers
+/// `chainSpec_v1_properties` with its chain's answers in order, repeating
+/// its last once it has given the others, and serves its chain's runtime.
+/// A chain's runtime fails its first reads, as many as
+/// `unreachable_runtimes` gives it.
+struct Nodes {
+	answers: HashMap<Vec<u8>, VecDeque<Answer>>,
+	runtimes: HashMap<Vec<u8>, Node>,
+	unreachable_runtimes: HashMap<Vec<u8>, usize>,
+	/// How often the core read a chain's runtime, counted by the finalized
+	/// head it asks for first.
+	runtime_reads: usize,
 }
 
-impl Specs {
-	fn new(
-		relay: Vec<Result<Value, RuntimeFailure>>,
-		bulletin: Vec<Result<Value, RuntimeFailure>>,
-	) -> Self {
+impl Nodes {
+	fn new(relay: Vec<Answer>, bulletin: Vec<Answer>) -> Self {
 		Self::serving([node_declaring(Some(RELAY_PREFIX)), Node::new(3, 5)], relay, bulletin)
 	}
 
-	/// `nodes` serve the relay's runtime and the Bulletin's.
-	fn serving(
-		nodes: [Node; 2],
-		relay: Vec<Result<Value, RuntimeFailure>>,
-		bulletin: Vec<Result<Value, RuntimeFailure>>,
-	) -> Self {
-		let answers = [(H256(RELAY), relay.into()), (H256(BULLETIN), bulletin.into())];
-		let [relay_runtime, bulletin_runtime] = nodes.map(|node| serve(node).2);
+	/// `runtimes` serve the relay's runtime and the Bulletin's.
+	fn serving(runtimes: [Node; 2], relay: Vec<Answer>, bulletin: Vec<Answer>) -> Self {
+		let [relay_runtime, bulletin_runtime] = runtimes;
 		Self {
-			answers: Mutex::new(answers.into()),
-			runtimes: [(H256(RELAY), relay_runtime), (H256(BULLETIN), bulletin_runtime)].into(),
-			unreachable_runtimes: Mutex::default(),
-			runtime_reads: Arc::default(),
-			timer: Arc::new(RealTimer),
+			answers: HashMap::from([
+				(RELAY.to_vec(), relay.into()),
+				(BULLETIN.to_vec(), bulletin.into()),
+			]),
+			runtimes: HashMap::from([
+				(RELAY.to_vec(), relay_runtime),
+				(BULLETIN.to_vec(), bulletin_runtime),
+			]),
+			unreachable_runtimes: HashMap::new(),
+			runtime_reads: 0,
 		}
 	}
 
-	fn waiting_on(self, timer: impl Timer + 'static) -> Self {
-		Self { timer: Arc::new(timer), ..self }
-	}
-
-	fn runtime_unreachable(self, genesis: [u8; 32], reads: usize) -> Self {
-		self.unreachable_runtimes.lock().unwrap().insert(H256(genesis), reads);
+	fn runtime_unreachable(mut self, genesis_hash: [u8; 32], reads: usize) -> Self {
+		self.unreachable_runtimes.insert(genesis_hash.to_vec(), reads);
 		self
 	}
-}
 
-#[async_trait::async_trait]
-impl ChainSpec for Specs {
-	async fn properties(&self, genesis: H256) -> Result<Value, RuntimeFailure> {
-		let mut answers = self.answers.lock().unwrap();
-		let answers = answers.get_mut(&genesis).expect("a stack chain");
-		match answers.len() {
-			1 => answers[0].clone(),
-			_ => answers.pop_front().expect("every chain has an answer"),
+	/// The frames the node of the chain with `genesis_hash` answers `request`
+	/// with.
+	fn respond(&mut self, genesis_hash: &[u8], request: &str) -> Vec<String> {
+		let parsed: Value = serde_json::from_str(request).expect("a JSON-RPC request");
+		let error = |message: &str| {
+			let error = json!({ "code": -32000, "message": message });
+			vec![json!({ "jsonrpc": "2.0", "id": parsed["id"], "error": error }).to_string()]
+		};
+		match parsed["method"].as_str() {
+			Some("chainSpec_v1_properties") => {
+				let answers = self.answers.get_mut(genesis_hash).expect("a stack chain");
+				let answer = match answers.len() {
+					1 => answers[0].clone(),
+					_ => answers.pop_front().expect("every chain has an answer"),
+				};
+				match answer {
+					Ok(properties) => vec![
+						json!({ "jsonrpc": "2.0", "id": parsed["id"], "result": properties })
+							.to_string(),
+					],
+					Err(message) => error(message),
+				}
+			},
+			Some("chain_getFinalizedHead") => {
+				self.runtime_reads += 1;
+				let unreachable =
+					self.unreachable_runtimes.entry(genesis_hash.to_vec()).or_default();
+				if *unreachable > 0 {
+					*unreachable -= 1;
+					return error("the runtime cannot be read");
+				}
+				self.runtime(genesis_hash).respond(request)
+			},
+			_ => self.runtime(genesis_hash).respond(request),
 		}
 	}
-}
 
-#[async_trait::async_trait]
-impl WatchedStorage for Specs {
-	async fn client_at_finalized_head(
-		&self,
-		genesis: H256,
-	) -> Result<OnlineClientAtBlock<SubstrateConfig>, RuntimeFailure> {
-		*self.runtime_reads.lock().unwrap() += 1;
-		if let Some(unreachable) = self.unreachable_runtimes.lock().unwrap().get_mut(&genesis) &&
-			*unreachable > 0
-		{
-			*unreachable -= 1;
-			return Err(RuntimeFailure::unavailable("test"));
-		}
-		self.runtimes[&genesis].client_at_finalized_head(genesis).await
+	fn runtime(&mut self, genesis_hash: &[u8]) -> &mut Node {
+		self.runtimes.get_mut(genesis_hash).expect("a stack chain")
 	}
 
-	async fn client_at(
-		&self,
-		genesis: H256,
-		at: HashAndNumber,
-	) -> Result<OnlineClientAtBlock<SubstrateConfig>, RuntimeFailure> {
-		self.runtimes[&genesis].client_at(genesis, at).await
-	}
-
-	async fn watch_raw_key_changes(
-		&self,
-		_genesis: H256,
-		_head: WatchedHead,
-		_keys: Vec<Vec<u8>>,
-	) -> Result<BoxStream<'static, Result<RawStorageChanges, RuntimeFailure>>, RuntimeFailure> {
-		Err(RuntimeFailure::host_failure("test", "this fake reads no storage"))
-	}
-
-	async fn read_raw_keys_at(
-		&self,
-		_genesis: H256,
-		_at: H256,
-		_keys: Vec<Vec<u8>>,
-	) -> Result<StorageSnapshot, RuntimeFailure> {
-		Err(RuntimeFailure::host_failure("test", "this fake reads no storage"))
-	}
-
-	fn timer(&self) -> Arc<dyn Timer> {
-		self.timer.clone()
+	/// A runtime over these nodes, and the nodes, to see what they were asked.
+	fn serve(self) -> (ChainRuntime, Arc<Mutex<Self>>) {
+		let nodes = Arc::new(Mutex::new(self));
+		let answering = nodes.clone();
+		let provider = ScriptedProvider::per_chain(move |genesis_hash, request| {
+			answering.lock().unwrap().respond(genesis_hash, request)
+		});
+		(ChainRuntime::new(Arc::new(provider), Spawner::for_test()), nodes)
 	}
 }
 
@@ -209,31 +199,30 @@ struct Run {
 	host_told: usize,
 }
 
-fn run(specs: Specs, db: &Db) -> Run {
+fn run(nodes: Nodes, db: &Db) -> Run {
 	let timer = RecordingTimer::default();
-	let specs = specs.waiting_on(timer.clone());
-	let runtime_reads = specs.runtime_reads.clone();
-	let reads = ChainPropertyReads { chain: specs, db: db.clone() };
+	let (chain, nodes) = nodes.serve();
+	let reads = ChainPropertyReads { chain, timer: timer.clone(), db: db.clone() };
 	let host_told = Mutex::new(0);
 	executor::block_on(reads.run(chains(), || *host_told.lock().unwrap() += 1));
 	let tokens = executor::block_on(NativeToken::stored(db, &chains())).unwrap();
 	let prefixes = executor::block_on(AddressPrefix::stored(db, &chains())).unwrap();
-	let runtime_reads = *runtime_reads.lock().unwrap();
+	let runtime_reads = nodes.lock().unwrap().runtime_reads;
 	let host_told = host_told.into_inner().unwrap();
 	Run { waits: timer.waits(), runtime_reads, tokens, prefixes, host_told }
 }
 
 /// Chains connect after the core starts, and a native host refuses a chain
-/// until its own chain list has it, so a chain that cannot be reached or is
-/// refused is asked again, less often each time. The host is told once per
-/// token and prefix kept, since its chain config changes with each.
+/// until its own chain list has it, so a chain that cannot be read is asked
+/// again, less often each time. The host is told once per token and prefix
+/// kept, since its chain config changes with each.
 #[test]
 fn a_chain_is_asked_again_until_it_answers_and_the_host_is_told_of_each_value() {
 	let db = open_memory_core_db();
-	let specs = Specs::new(vec![unreachable(), refused(), Ok(dot())], vec![Ok(dot())]);
+	let nodes = Nodes::new(vec![failed(), failed(), dot()], vec![dot()]);
 
 	assert_eq!(
-		run(specs, &db),
+		run(nodes, &db),
 		Run {
 			waits: vec![FIRST_RETRY, FIRST_RETRY * 2],
 			runtime_reads: 2,
@@ -248,15 +237,15 @@ fn a_chain_is_asked_again_until_it_answers_and_the_host_is_told_of_each_value() 
 /// ones that changed, since taking the chain config again costs a chain
 /// sync. A spec that no longer names a token drops the one kept for its
 /// chain, so the host's own config applies again. A prefix kept for the
-/// chain's genesis hash is not read again, because reading it downloads the
+/// chain's cache key is not read again, because reading it downloads the
 /// whole runtime metadata.
 #[test]
 fn the_host_is_told_only_of_tokens_that_changed_and_prefixes_are_read_once() {
 	let db = open_memory_core_db();
-	run(Specs::new(vec![Ok(dot())], vec![Ok(dot())]), &db);
+	run(Nodes::new(vec![dot()], vec![dot()]), &db);
 
 	assert_eq!(
-		run(Specs::new(vec![Ok(dot())], vec![Ok(json!({}))]), &db),
+		run(Nodes::new(vec![dot()], vec![Ok(json!({}))]), &db),
 		Run {
 			waits: Vec::new(),
 			runtime_reads: 0,
@@ -272,10 +261,10 @@ fn the_host_is_told_only_of_tokens_that_changed_and_prefixes_are_read_once() {
 #[test]
 fn a_runtime_is_asked_again_until_it_answers() {
 	let db = open_memory_core_db();
-	let specs = Specs::new(vec![Ok(dot())], vec![Ok(dot())]).runtime_unreachable(BULLETIN, 2);
+	let nodes = Nodes::new(vec![dot()], vec![dot()]).runtime_unreachable(BULLETIN, 2);
 
 	assert_eq!(
-		run(specs, &db),
+		run(nodes, &db),
 		Run {
 			waits: vec![FIRST_RETRY, FIRST_RETRY * 2],
 			runtime_reads: 4,
@@ -292,14 +281,14 @@ fn a_runtime_is_asked_again_until_it_answers() {
 #[test]
 fn a_runtime_without_a_usable_prefix_keeps_none_and_is_read_again() {
 	let db = open_memory_core_db();
-	let specs = || {
-		let nodes = [node_declaring(None), node_declaring(Some(1 << 14))];
-		Specs::serving(nodes, vec![Ok(dot())], vec![Ok(dot())])
+	let nodes = || {
+		let runtimes = [node_declaring(None), node_declaring(Some(1 << 14))];
+		Nodes::serving(runtimes, vec![dot()], vec![dot()])
 	};
-	run(specs(), &db);
+	run(nodes(), &db);
 
 	assert_eq!(
-		run(specs(), &db),
+		run(nodes(), &db),
 		Run {
 			waits: Vec::new(),
 			runtime_reads: 2,
@@ -315,31 +304,32 @@ fn a_runtime_without_a_usable_prefix_keeps_none_and_is_read_again() {
 #[test]
 fn every_runtime_is_read_when_the_kept_prefixes_cannot_be_looked_up() {
 	let db = open_memory_core_db();
-	run(Specs::new(vec![Ok(dot())], vec![Ok(dot())]), &db);
+	run(Nodes::new(vec![dot()], vec![dot()]), &db);
 	executor::block_on(
 		db.write(|tx| Ok(tx.execute("ALTER TABLE chain_properties RENAME TO gone", [])?)),
 	)
 	.expect("the table is renamed");
-	let specs = Specs::new(vec![Ok(dot())], vec![Ok(dot())]).waiting_on(RecordingTimer::default());
-	let runtime_reads = specs.runtime_reads.clone();
+	let (chain, nodes) = Nodes::new(vec![dot()], vec![dot()]).serve();
+	let reads = ChainPropertyReads { chain, timer: RecordingTimer::default(), db };
 
-	executor::block_on(ChainPropertyReads { chain: specs, db }.run(chains(), || {}));
+	executor::block_on(reads.run(chains(), || {}));
 
-	assert_eq!(*runtime_reads.lock().unwrap(), 2);
+	assert_eq!(nodes.lock().unwrap().runtime_reads, 2);
 }
 
 /// A chain the host refuses, or whose runtime cannot be reached, must not
 /// keep the host from learning the tokens and prefixes of the chains that
 /// answer. While it is asked again it keeps the token read at an earlier
-/// launch, since a chain's spec does not change while its genesis hash stays
+/// launch, since a chain's spec does not change while its cache key stays
 /// the same.
 #[test]
 fn a_chain_that_cannot_be_read_keeps_its_token_and_holds_up_no_other() {
 	let db = open_memory_core_db();
-	let earlier = NativeToken { symbol: "DOT".to_owned(), decimals: 10 };
-	executor::block_on(NativeToken::store(&db, &chains()[0], Some(earlier))).unwrap();
-	let specs = Specs::new(vec![refused()], vec![Ok(dot())]).runtime_unreachable(RELAY, usize::MAX);
-	let reads = ChainPropertyReads { chain: specs.waiting_on(PendingTimer), db: db.clone() };
+	let earlier = NativeToken::from_properties(&dot().expect("the properties of a chain"));
+	executor::block_on(NativeToken::store(&db, &chains()[0], earlier)).unwrap();
+	let nodes = Nodes::new(vec![failed()], vec![dot()]).runtime_unreachable(RELAY, usize::MAX);
+	let (chain, _nodes) = nodes.serve();
+	let reads = ChainPropertyReads { chain, timer: ManualTimer::default(), db: db.clone() };
 	let (tell, told) = mpsc::unbounded();
 	let run = pin!(reads.run(chains(), move || tell.unbounded_send(()).unwrap()));
 

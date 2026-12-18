@@ -653,7 +653,9 @@ conformance vectors. The plan for it and the tools on top of it is in
 [docs/design/trinity-stack-library.md](docs/design/trinity-stack-library.md).
 
 The core takes all of its chain configuration from one stack, and fetches newer copies of its descriptor through the
-host while it runs. See [RUNTIME.md](rust/crates/truapi/RUNTIME.md#stack).
+host while it runs. On native hosts it also reads each stack chain's native token from the chain's spec and its
+address prefix from its runtime, and writes them into the app's own chain config. See
+[RUNTIME.md](rust/crates/truapi/RUNTIME.md#stack) for both.
 
 ### Wire debugger
 

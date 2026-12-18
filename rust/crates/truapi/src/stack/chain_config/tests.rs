@@ -309,17 +309,17 @@ fn the_payment_asset_takes_the_facts_kept_for_the_running_chains() {
 /// A Release build whose config still describes another network's token and
 /// address format shows the token the running chain's spec names, and shows
 /// addresses in the format its runtime declares. Once the chain restarts from
-/// genesis, the entry falls back to the config's values until the core has
-/// read the new chain.
+/// genesis or its stack starts a new generation, the entry falls back to the
+/// config's values until the core has read the chain again.
 #[test]
 fn a_stack_chain_takes_the_native_token_and_address_prefix_kept_for_the_running_chain() {
 	use crate::stack::chain_property::ChainProperty;
 
 	let directory = tempfile::tempdir().expect("a temporary directory");
 	let services = nightly();
-	let restarted = StackServices {
+	let next_generation = StackServices {
 		chains: (services.chains.iter())
-			.map(|chain| HostChain { genesis_hash: [0xee; 32], ..chain.clone() })
+			.map(|chain| HostChain { cache_key: "next generation".to_owned(), ..chain.clone() })
 			.collect(),
 		..services.clone()
 	};
@@ -333,18 +333,18 @@ fn a_stack_chain_takes_the_native_token_and_address_prefix_kept_for_the_running_
 	};
 	let before_any_read = token_and_prefix(&services);
 	let asset_hub = &services.chains[1];
-	let dot = NativeToken { symbol: "DOT".to_owned(), decimals: 10 };
+	let dot = NativeToken::from_properties(&json!({ "tokenSymbol": "DOT", "tokenDecimals": 10 }));
 	futures::executor::block_on(async {
 		let db = Db::open(core_db_config(directory.path())).await?;
-		NativeToken::store(&db, asset_hub, Some(dot)).await?;
-		AddressPrefix::store(&db, asset_hub, Some(AddressPrefix(0))).await
+		NativeToken::store(&db, asset_hub, dot).await?;
+		AddressPrefix::store(&db, asset_hub, AddressPrefix::try_new(0)).await
 	})
 	.expect("the token and prefix are kept");
 
 	let as_read = (json!({ "assetId": 0, "symbol": "DOT", "precision": 10 }), json!(0));
 	let as_listed = (as_listed, json!(42));
 	assert_eq!(
-		[before_any_read, token_and_prefix(&services), token_and_prefix(&restarted)],
+		[before_any_read, token_and_prefix(&services), token_and_prefix(&next_generation)],
 		[as_listed.clone(), as_read, as_listed]
 	);
 }

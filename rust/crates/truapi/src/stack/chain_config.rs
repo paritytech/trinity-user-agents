@@ -6,10 +6,33 @@ use serde_json::{Map, Value, json};
 use truapi::latest::ChainIdentifier;
 
 use super::{
-	StackServices, address_prefix::AddressPrefix, host_chain::HostChain, native_token::NativeToken,
+	StackServices,
+	address_prefix::AddressPrefix,
+	host_chain::HostChain,
+	native_token::NativeToken,
 	payment_asset_reads::{PaymentAssetChains, PaymentAssetFacts},
 };
 use crate::store::{Db, DbError, core_db_config};
+
+/// Writes `symbol` and `decimals` as the `symbol` and `precision` of the
+/// asset `asset_id` among the assets of `entry`, a chain's entry in the apps'
+/// `chains_v2` format, and answers that asset. `None`, and nothing is
+/// written, when the entry has no such asset.
+pub fn write_token<'entry>(
+	entry: &'entry mut Map<String, Value>,
+	asset_id: u32,
+	symbol: &str,
+	decimals: u8,
+) -> Option<&'entry mut Map<String, Value>> {
+	let assets = entry.get_mut("assets")?.as_array_mut()?;
+	let asset = assets
+		.iter_mut()
+		.find(|asset| asset.get("assetId").and_then(Value::as_u64) == Some(asset_id.into()))?;
+	let asset = asset.as_object_mut()?;
+	asset.insert("symbol".to_owned(), symbol.into());
+	asset.insert("precision".to_owned(), decimals.into());
+	Some(asset)
+}
 
 /// Why a host's chain config could not take the stack's chains.
 #[must_use]
@@ -99,8 +122,8 @@ impl StackServices {
 				if let Some(token) = kept.native_tokens.get(&chain.chain_id) {
 					token.write_into(&mut entry);
 				}
-				if let Some(AddressPrefix(prefix)) = kept.address_prefixes.get(&chain.chain_id) {
-					entry.insert("addressPrefix".to_owned(), (*prefix).into());
+				if let Some(prefix) = kept.address_prefixes.get(&chain.chain_id) {
+					prefix.write_into(&mut entry);
 				}
 				taken.push(entry);
 			} else if let Some(chain) = repeated_chain(&listed, chain_id, &entry) {

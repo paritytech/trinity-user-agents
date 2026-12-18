@@ -133,8 +133,8 @@ into the app's own chain config, with what the core read from them: each
 chain's native token and address prefix, and the payment asset
 ([chain_config.rs](../../rust/crates/truapi/src/stack/chain_config.rs)).
 Pass the directory the runtime keeps its database in. When a read of the core
-changes that config, the bridge's `chainConfigChanged()` asks the app to write it
-again.
+may have changed that config, the bridge's `chainConfigChanged()` asks the app to
+write it again.
 `staleChainCaches(chains:record:)` names the chains whose cached data the app drops, and
 `BundledStack.chainId(role:)` gives the id of a role's chain before the app reads its launch services. Both are documented in
 [host_chain.rs](../../rust/crates/truapi/src/stack/host_chain.rs) and config.rs.

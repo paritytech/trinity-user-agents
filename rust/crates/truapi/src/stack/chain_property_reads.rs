@@ -13,11 +13,10 @@ use super::{
 	native_token::NativeToken,
 };
 use crate::{
-	chain::{ChainSpec, WatchedStorage},
-	chain_runtime::RuntimeFailure,
+	chain_runtime::{ChainRuntime, RuntimeFailure},
 	ss58,
 	store::{Db, DbError},
-	time::{self, Backoff},
+	time::{self, Backoff, Timer},
 };
 
 /// The pause before a chain that could not be read is asked again. It
@@ -29,15 +28,16 @@ const LONGEST_RETRY: Duration = Duration::from_secs(30 * 60);
 
 /// Reads the native token and address prefix of a stack's chains into the
 /// core database.
-pub struct ChainPropertyReads<C> {
-	/// The stack's chains, by genesis hash, and the clock a read waits on
-	/// before it asks one again.
-	pub chain: C,
+pub struct ChainPropertyReads<T> {
+	/// The stack's chains, by genesis hash.
+	pub chain: ChainRuntime,
+	/// The clock a read waits on before it asks a chain again.
+	pub timer: T,
 	/// The core database the tokens and prefixes are kept in.
 	pub db: Db,
 }
 
-impl<C: ChainSpec + WatchedStorage> ChainPropertyReads<C> {
+impl<T: Timer> ChainPropertyReads<T> {
 	/// Reads the native token and the address prefix of each of `chains` into
 	/// the database, all chains at once, and calls `changed` whenever a stored
 	/// value changes. A chain that gives no token or no prefix drops the
@@ -45,10 +45,11 @@ impl<C: ChainSpec + WatchedStorage> ChainPropertyReads<C> {
 	///
 	/// The token is read from the chain's spec at every launch. The prefix
 	/// needs the runtime metadata, hundreds of kilobytes, so a launch reads it
-	/// only for a chain with none stored under its current genesis hash, and
-	/// an upgrade that changes it takes effect once the chain restarts from
-	/// genesis. A chain that does not answer keeps its stored values and is
-	/// asked again after [`FIRST_RETRY`], less often each time.
+	/// only for a chain with none stored under its current cache key, and an
+	/// upgrade that changes it takes effect once the chain restarts from
+	/// genesis or its stack starts a new generation. A chain that does not
+	/// answer keeps its stored values and is asked again after
+	/// [`FIRST_RETRY`], less often each time.
 	pub async fn run(self, chains: Vec<HostChain>, changed: impl Fn()) {
 		let known_prefixes =
 			AddressPrefix::stored(&self.db, &chains).await.unwrap_or_else(|error| {
@@ -66,9 +67,10 @@ impl<C: ChainSpec + WatchedStorage> ChainPropertyReads<C> {
 	}
 
 	async fn keep_token(&self, chain: &HostChain, changed: &impl Fn()) {
-		let genesis = H256(chain.genesis_hash);
 		let properties = self
-			.until_answered(chain, "native token", || self.chain.properties(genesis))
+			.until_answered(chain, "native token", || {
+				self.chain.spec_properties("chain_spec_properties", &chain.genesis_hash)
+			})
 			.await;
 		let token = NativeToken::from_properties(&properties);
 		if token.is_none() {
@@ -78,6 +80,8 @@ impl<C: ChainSpec + WatchedStorage> ChainPropertyReads<C> {
 	}
 
 	async fn keep_prefix(&self, chain: &HostChain, changed: &impl Fn()) {
+		use crate::chain::WatchedStorage;
+
 		let genesis = H256(chain.genesis_hash);
 		let read_metadata = || async move {
 			self.chain
@@ -86,7 +90,7 @@ impl<C: ChainSpec + WatchedStorage> ChainPropertyReads<C> {
 				.map(|client| client.metadata())
 		};
 		let metadata = self.until_answered(chain, "address prefix", read_metadata).await;
-		let prefix = ss58::declared_prefix(&metadata).map(AddressPrefix);
+		let prefix = ss58::declared_prefix(&metadata).and_then(AddressPrefix::try_new);
 		if prefix.is_none() {
 			tracing::warn!(
 				"the runtime of the stack's {} chain declares no usable address prefix",
@@ -125,8 +129,7 @@ impl<C: ChainSpec + WatchedStorage> ChainPropertyReads<C> {
 			);
 			backoff.next_pause()
 		};
-		let timer = self.chain.timer();
-		time::retry_on(&*timer, attempt, pause_after).await
+		time::retry_on(&self.timer, attempt, pause_after).await
 	}
 }
 

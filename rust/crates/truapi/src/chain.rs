@@ -1,14 +1,13 @@
-//! Chain capabilities shared by host services: heads, block data, spec
-//! properties, storage watches, transaction validation and submission, and
-//! contract calls.
+//! Chain capabilities shared by host services: heads, block data, storage
+//! watches, transaction validation and submission, and contract calls.
 //!
 //! Each capability is its own trait, and a consumer takes only the ones it
 //! uses as `Arc<dyn …>`. Every method names the chain by its genesis hash, so
 //! one implementation serves every chain. The runtime's `ChainRuntime`
 //! implements all of them over its per-chain subxt clients: reads, storage
 //! watches and validation go through the legacy JSON-RPC methods, which
-//! reach any block the node still keeps, submission goes through the shared
-//! chainHead client, and spec properties through `chainSpec_v1_properties`.
+//! reach any block the node still keeps, and submission goes through the
+//! shared chainHead client.
 //!
 //! Contract calls are the exception: a [`RuntimeApiCaller`] is taken as
 //! `&mut impl` and its transport selects the chain and block, and an
@@ -27,7 +26,6 @@ use subxt::utils::H256;
 
 mod account_nonces;
 mod block_backend;
-mod chain_spec;
 mod extrinsic;
 mod heads;
 mod mortality;
@@ -40,7 +38,6 @@ mod tx_validator;
 pub use crate::evm_contract::{EvmContractCaller, EvmContractError, PreparedEvmTransaction};
 pub use account_nonces::AccountNonces;
 pub use block_backend::{BlockBackend, DispatchOutcome};
-pub use chain_spec::ChainSpec;
 pub use extrinsic::{
 	CallDecodeError, DEFAULT_MORTALITY_PERIOD, DecodedCall, ExtensionError, ExtrinsicBuildError,
 	ExtrinsicBuilder, ExtrinsicOrigin, ExtrinsicService, ExtrinsicServiceDeps, ExtrinsicVersion,

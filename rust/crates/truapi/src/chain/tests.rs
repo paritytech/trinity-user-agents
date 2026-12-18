@@ -500,14 +500,12 @@ fn heads_reports_finalized_and_best_with_their_numbers() {
 /// The core reads each stack chain's native token from these properties.
 #[test]
 fn spec_properties_are_the_ones_the_node_answers() {
-	use crate::chain::ChainSpec;
-
 	let properties = json!({ "tokenSymbol": "DOT", "tokenDecimals": 10 });
 	let mut node = Node::new(0, 0);
 	node.spec_properties = properties.clone();
 	let (_, _, chain) = serve(node);
 
-	assert_eq!(block_on(chain.properties(GENESIS)).unwrap(), properties);
+	assert_eq!(block_on(chain.spec_properties("test", GENESIS.as_bytes())).unwrap(), properties);
 }
 
 #[test]

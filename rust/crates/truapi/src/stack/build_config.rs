@@ -46,6 +46,12 @@ pub struct AppIds {
 	pub payment_asset: BTreeMap<String, u32>,
 }
 
+impl AppIds {
+	/// The `assetId` the apps keep a chain's native token under in its entry,
+	/// which `paymentAssetIds` may not give the payment asset.
+	pub const NATIVE_ASSET_ID: u32 = 0;
+}
+
 /// Why a build config was refused.
 #[must_use]
 #[derive(Debug, derive_more::Display, derive_more::Error)]
@@ -73,6 +79,13 @@ pub enum BuildConfigError {
 	/// `link` is not a stack link.
 	#[display("build config link is not a stack link: {_0}")]
 	Link(#[error(not(source))] trinity_stack::Error),
+	/// `paymentAssetIds` gives a chain's payment asset the `assetId` its
+	/// native token is kept under, [`AppIds::NATIVE_ASSET_ID`].
+	#[display("paymentAssetIds gives {role} assetId 0, which its native token is kept under")]
+	NativeAssetId {
+		/// The role of the chain the config gives that id.
+		role: String,
+	},
 	/// An extra genesis hash is not 32 bytes of 0x-prefixed hex.
 	#[display("extra genesis hash {value} is not 32 bytes of 0x-prefixed hex")]
 	InvalidGenesisHash {
@@ -129,6 +142,10 @@ impl BuildConfig {
 			return Err(BuildConfigError::InvalidName { name: file.name });
 		}
 		let pointer = Pointer::from_link(&file.link).map_err(BuildConfigError::Link)?;
+		let native = file.payment_asset_ids.iter().find(|(_, id)| **id == AppIds::NATIVE_ASSET_ID);
+		if let Some((role, _)) = native {
+			return Err(BuildConfigError::NativeAssetId { role: role.clone() });
+		}
 		let extra_genesis_hashes = file
 			.reserved_values
 			.extra_genesis_hashes
