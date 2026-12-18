@@ -99,9 +99,9 @@ async fn the_host_reads_no_more_than_the_request_allows() {
 /// core asks for no restart when only they move. A run that kept going on an
 /// endpoint the newer copy dropped, or on a service it moved, would give no
 /// hint that the copy has the fix, so that is reported, naming what moved. A
-/// light-client run reaches its chains through light specs, so it is told
-/// only about services. A republish that only adds an endpoint, or moves
-/// nothing, keeps the run's endpoints listed and is not reported.
+/// light-client run never connects to its picked URLs, so it hears only about
+/// services. A republish that only adds an endpoint, or moves nothing, keeps
+/// the run's endpoints listed and is not reported.
 #[test]
 fn a_newer_copy_that_moves_a_route_is_reported() {
 	let started = edit_descriptor(|_| {});
