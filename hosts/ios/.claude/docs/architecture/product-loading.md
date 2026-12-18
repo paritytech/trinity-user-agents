@@ -37,8 +37,7 @@ declared executable that fails to download is an error, not a fallback.
   Otherwise fetches the manifest and stages the served kind's archive under `policy`, then adopts
   the manifest and applies the release. The returned content's `kind` is the served kind. SPAs
   pass `.fixed(.app)` and `.untilCancelled`; the prewarmer passes `.fixed(.app)` and
-  `.attempts(3)`. An expanded Pocket card's runtime opens `.withAppFallback(.widget)`, and the
-  Pocket prewarmer warms the same.
+  `.attempts(3)`. An expanded Pocket card's runtime opens `.withAppFallback(.widget)`.
 - **`openWorker(_:policy:)`**, for chat bots and workers: with a cached manifest, returns it and
   schedules a refresh. Otherwise fetches the manifest under `policy`. Either way it stages a missing
   worker archive under `policy`, best effort: a failed download is logged, and the worker resolves
@@ -59,20 +58,29 @@ Refreshes use the `.refresh` trigger and are never reported: a cached build is s
 
 ## Refresh
 
-`refresh(_:)` runs at most once per product at a time; concurrent calls share the running one.
+`refresh(_:including:)` takes the kinds to keep on disk besides the served ones; `refresh(_:)`
+passes none. One refresh runs per product at a time. A call whose kinds the running one covers
+shares it; a call that needs more waits for it and then runs, so two never commit at once.
 
-1. Read the cached manifest. Without one, there is nothing to refresh.
+1. Read the cached manifest. Without one and with no kinds asked for, there is nothing to refresh.
 2. Take the served kinds: those with an applied archive.
-3. Fetch the latest manifest and stage each served kind's archive (`Timing.refreshPolicy`, 3 attempts).
-4. Commit: adopt the manifest, then for each served content id
-   - same hash → apply silently (keeps the record current);
-   - new or removed archive → publish an `ExecutableRelease` on `updates()`.
+3. Fetch the latest manifest and stage the archive of each served or asked-for kind the product
+   publishes (`Timing.refreshPolicy`, 3 attempts).
+4. Commit: adopt the manifest, then
+   - served content id, same hash → apply silently (keeps the record current);
+   - served content id, new or removed archive → publish an `ExecutableRelease` on `updates()`;
+   - content id nothing serves → apply at once, with no release.
 
 Triggers:
 - every cache-hit `open` / `openWorker`;
 - an SPA becoming visible (`checkForNewBuild`);
-- `ProductUpdateCoordinator` on returning to the foreground: products with an open SPA plus
-  host-placed products (`HostPlacedProductsProvider`).
+- `ProductUpdateCoordinator` at launch, once the app is in the foreground, and on every return to
+  the foreground: the privileged products with the kinds their usages run from, plus products with
+  an open SPA.
+
+Privileged products come from the core's `privilegedProducts` list through `PrivilegedProducts`.
+Every one keeps its `app` archive; a `chat` or `pocket` usage adds `worker`, and `pocket` adds
+`widget`. They are downloaded before anything opens them, including on a fresh install.
 
 The SPA's Refresh button does not refresh: it applies a pending update if there is one, else
 reloads the applied build, or restarts a load that never served anything.
@@ -109,6 +117,6 @@ flowchart TD
   restarts is dropped.
 - Chat cards redraw after a restart only through the render retry. A cell gives up after three
   renders that draw nothing.
-- A host-placed product is refreshed only once something has cached its manifest; the chat bot
-  provider does that at launch.
+- The privileged refresh reads its list from the bundled stack. A build whose stack does not open
+  refreshes no privileged product ahead of its first open.
 - Uninstalled products keep their manifest and pointers.

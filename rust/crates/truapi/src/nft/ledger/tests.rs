@@ -9,15 +9,17 @@ use crate::{
 	host_logic::root_entropy::RootEntropy,
 	installation::InstallationId,
 	nft::{
-		ItemSlot, UnknownPurse,
+		ItemSlot, TransferType, UnknownPurse,
 		keys::ItemIndex,
 		testing::{
 			FixedInstallation, TEST_ENTROPY, TEST_INSTALLATION, insert_item_row, test_ledger_deps,
-			unmoved_holding,
+			test_ledger_deps_with_engine, nft_engine_with_policy, unmoved_holding,
 		},
 	},
+	durable::{Preparation, ScriptedPolicy, WaitCondition},
 	runtime::AuthorityError,
 	store::open_temporary_core_db,
+	test_support::wait_until,
 };
 
 /// A ledger over a fresh database with one product purse, id 0.
@@ -244,4 +246,34 @@ impl InstallationIdProvider for NoInstallation {
 	async fn current_installation(&self) -> Result<InstallationId, GenericError> {
 		Err(GenericError { reason: "no installation".to_owned() })
 	}
+}
+
+/// A transfer waiting for its source key to hold its NFT waits for that
+/// key's tag. The tracker records holdings through the ledger, so recording
+/// what the key holds asks the policy again at once. The engine's timer
+/// never moves here, and no durable row changes, so nothing else asks the
+/// policy again.
+#[test]
+fn recording_a_holding_wakes_the_transfers_waiting_for_that_key() {
+	let [source] = expected_keys(0..1)[..] else { panic!("one key") };
+	let waiting = Preparation::Wait(WaitCondition::Tag(holding_change_tag(&source)));
+	let policy = Arc::new(ScriptedPolicy::answering_with(move |ids| {
+		Ok(ids.iter().map(|id| (*id, waiting.clone())).collect())
+	}));
+	let engine_policy = policy.clone();
+	let (_dir, ledger) = ledger_with_purse(move |db| {
+		let durable = nft_engine_with_policy(db.clone(), engine_policy);
+		test_ledger_deps_with_engine(db, durable)
+	});
+	allocate(&ledger, 1).unwrap();
+	block_on(ledger.record_holdings(vec![(source, Some(unmoved_holding(100)))])).unwrap();
+	let transfer = TransferType::Foreign { input: source, into: ItemKey([0xee; 32]) };
+	let operation = OperationKey::new(b"product", [1; 32]);
+	block_on(ledger.start_transfers(TransferRequest { operation, from: PurseId(0), transfer }))
+		.unwrap();
+	wait_until(|| policy.batches().len() == 1, "the policy is asked");
+
+	block_on(ledger.record_holdings(vec![(source, None)])).unwrap();
+
+	wait_until(|| policy.batches().len() == 2, "the policy is asked again at once");
 }

@@ -44,6 +44,9 @@ final class FirebaseFacade {
         firebaseService.delegate = self
 
         startForegroundRefresh()
+        firebaseService.listenForAppUpdateChanges { [weak self] in
+            Task { @MainActor in self?.scheduleRemoteFetch() }
+        }
     }
 
     func set(chainRegistry registry: ChainRegistryProtocol) {

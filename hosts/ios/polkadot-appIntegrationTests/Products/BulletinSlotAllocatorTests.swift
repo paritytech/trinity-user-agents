@@ -34,11 +34,11 @@ final class BulletinSlotAllocatorTests: XCTestCase {
         )
 
         let liteVrfManager = try BandersnatchKeyManager.litePerson(
-            for: "dot",
+            in: XCTUnwrap(TrUAPIBundledStack.opened),
             entropyManager: setupResult.entropyManager
         )
         let fullVrfManager = try BandersnatchKeyManager.fullPerson(
-            for: "dot",
+            in: XCTUnwrap(TrUAPIBundledStack.opened),
             entropyManager: setupResult.entropyManager
         )
 

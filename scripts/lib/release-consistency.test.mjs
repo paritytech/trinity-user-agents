@@ -648,3 +648,99 @@ test("the crate publish fails when the version is not on crates.io by the deadli
   assert.equal(result.status, 1);
   assert.match(result.stdout, /trinity-stack 0\.3\.0 is not on crates\.io/);
 });
+
+// A `gh` that records each `gh release create` call with its notes.
+const releaseRecorder = `
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+const notes = fs.readFileSync(args[args.indexOf("--notes-file") + 1], "utf8");
+fs.appendFileSync(process.env.GH_LOG, JSON.stringify({ args, notes }) + "\\n");
+`;
+
+function createReleaseFixture(context, tags) {
+  const repository = fixture(context);
+  repository.write(
+    "scripts/create-github-release.sh",
+    readFileSync(new URL("../create-github-release.sh", import.meta.url)),
+  );
+  chmodSync(join(repository.cwd, "scripts/create-github-release.sh"), 0o755);
+  repository.write(
+    "js/packages/truapi/CHANGELOG.md",
+    "# @parity/truapi\n\n## 0.10.0\n\n### Minor Changes\n\n- New call.\n\n## 0.9.0\n\n- Earlier call.\n",
+  );
+  repository.write(
+    "js/packages/truapi-host/CHANGELOG.md",
+    "# @parity/truapi-host\n\n## 0.10.0\n\n### Patch Changes\n\n- Host fix.\n",
+  );
+  repository.commit();
+  for (const tag of tags) repository.git("tag", tag);
+  repository.stub("gh", releaseRecorder);
+  const log = join(repository.root, "gh.log");
+  const createRelease = (...args) =>
+    repository.execute(`scripts/create-github-release.sh ${args.join(" ")}`, {
+      GH_LOG: log,
+    });
+  const readReleases = () =>
+    readFileSync(log, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line))
+      .map(({ args, notes }) => {
+        const latest = args.findIndex((arg) => arg.startsWith("--latest"));
+        return {
+          tag: args[2],
+          latest: args[latest],
+          extraArgs: args.slice(latest + 1),
+          notes,
+        };
+      });
+  return { createRelease, readReleases };
+}
+
+// GitHub's generated notes and latest pick follow the newest tag of any kind,
+// a nightly's in this repository, so they leave out most of a release.
+test("changelog notes and latest flag of GitHub releases", (context) => {
+  const release = createReleaseFixture(context, ["@parity/truapi@0.9.0"]);
+  passed(
+    release.createRelease(
+      "@parity/truapi",
+      "js/packages/truapi",
+      "0.10.0",
+      "artifacts/parity-truapi-0.10.0.tgz",
+    ),
+  );
+  passed(
+    release.createRelease(
+      "@parity/truapi-host",
+      "js/packages/truapi-host",
+      "0.10.0",
+      "--target",
+      "abc1234",
+    ),
+  );
+  assert.deepEqual(release.readReleases(), [
+    {
+      tag: "@parity/truapi@0.10.0",
+      latest: "--latest=true",
+      extraArgs: ["artifacts/parity-truapi-0.10.0.tgz"],
+      notes: "\n### Minor Changes\n\n- New call.\n\n",
+    },
+    {
+      tag: "@parity/truapi-host@0.10.0",
+      latest: "--latest=false",
+      extraArgs: ["--target", "abc1234"],
+      notes: "\n### Patch Changes\n\n- Host fix.\n",
+    },
+  ]);
+});
+
+test("no latest flag for @parity/truapi older than its newest tag", (context) => {
+  const release = createReleaseFixture(context, ["@parity/truapi@0.11.0"]);
+  passed(
+    release.createRelease("@parity/truapi", "js/packages/truapi", "0.10.0"),
+  );
+  assert.deepEqual(
+    release.readReleases().map(({ latest }) => latest),
+    ["--latest=false"],
+  );
+});

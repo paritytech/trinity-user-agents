@@ -1,6 +1,7 @@
 import Foundation
 import Operation_iOS
 import FirebaseCore
+import FirebaseInstallations
 import FirebaseRemoteConfig
 import Combine
 import ChainRegistry
@@ -23,9 +24,11 @@ final class FirebaseApplicationService: RemoteConfigManaging {
     // MARK: Properties
 
     private let remoteConfig: FirebaseRemoteConfig.RemoteConfig
+    private var appUpdateListener: ConfigUpdateListenerRegistration?
 
     weak var delegate: (any RemoteConfigDelegate)?
     private let logger: LoggerProtocol = Logger.shared
+    private let flagOverrideStore = RemoteConfigFlagOverrideStore()
 
     // MARK: Initial methods
 
@@ -76,7 +79,7 @@ final class FirebaseApplicationService: RemoteConfigManaging {
     }
 
     func syncedCollectiblesEnabled() -> Bool {
-        remoteConfig[.collectiblesEnabled].boolValue
+        flagValue(for: .collectiblesEnabled)
     }
 
     func syncedAppConfig() -> RemoteAppConfig {
@@ -91,8 +94,27 @@ final class FirebaseApplicationService: RemoteConfigManaging {
             appSharingUrl: url(for: .appSharingUrl),
             coinagePrivacyConfig: coinagePrivacyConfigData(),
             fundingProviders: fundingProviders(),
-            materialsEnabled: materialsEnabled()
+            materialsEnabled: materialsEnabled(),
+            appUpdate: AppUpdateBuilds(
+                minimumBuild: remoteConfig[.appUpdateMinimumBuild].stringValue,
+                latestBuild: remoteConfig[.appUpdateLatestBuild].stringValue,
+                updateUrl: remoteConfig[.appUpdateUrl].stringValue
+            )
         )
+    }
+
+    /// Remote Config pushes template changes to running apps, so a lowered minimum unblocks testers without a
+    /// restart.
+    func listenForAppUpdateChanges(_ onChange: @escaping @Sendable () -> Void) {
+        let keys: Set<String> = [.appUpdateMinimumBuild, .appUpdateLatestBuild, .appUpdateUrl]
+        appUpdateListener = remoteConfig.addOnConfigUpdateListener { [logger] update, error in
+            if let error {
+                logger.warning("Remote Config update listener failed: \(error.localizedDescription)")
+                return
+            }
+            guard let update, !update.updatedKeys.isDisjoint(with: keys) else { return }
+            onChange()
+        }
     }
 
     func asyncWaitRemoteConfig() async throws -> RemoteAppConfig {
@@ -188,7 +210,17 @@ private extension FirebaseApplicationService {
     }
 
     func materialsEnabled() -> Bool {
-        remoteConfig[.materialsEnabled].boolValue
+        flagValue(for: .materialsEnabled)
+    }
+
+    func flagValue(for key: String) -> Bool {
+        #if TESTNET_FEATURE
+            if let override = flagOverrideStore.overrides()[key] {
+                return override
+            }
+        #endif
+
+        return remoteConfig[key].boolValue
     }
 
     func dotNsResolverAddress() -> String? {
@@ -243,6 +275,10 @@ private extension FirebaseApplicationService {
         }
 
         var value: FirebaseRemoteConfig.CustomSignalValue {
+            .string(name)
+        }
+
+        var name: String {
             switch self {
             case .environment:
                 #if UNSTABLE
@@ -256,6 +292,27 @@ private extension FirebaseApplicationService {
                 #endif
             }
         }
+    }
+}
+
+extension FirebaseApplicationService: RemoteConfigFlagsManaging {
+    var environment: String {
+        CustomSignal.environment.name
+    }
+
+    func flags() -> [RemoteConfigFlag] {
+        let keys = Set(remoteConfig.allKeys(from: .remote) + remoteConfig.allKeys(from: .default))
+        let remoteValues = Dictionary(uniqueKeysWithValues: keys.map { ($0, remoteConfig[$0].stringValue) })
+
+        return RemoteConfigFlag.flags(remoteValues: remoteValues, overrides: flagOverrideStore.overrides())
+    }
+
+    func save(value: Bool, for flag: RemoteConfigFlag) {
+        flagOverrideStore.save(value: value, for: flag)
+    }
+
+    func firebaseInstallationId() async throws -> String {
+        try await Installations.installations().installationID()
     }
 }
 
@@ -278,6 +335,9 @@ private extension String {
     static let coinagePrivacyConfig = "coinage_privacy_config"
     static let appSharingUrl = "app_sharing_url"
     static let materialsEnabled = "materials_enabled"
+    static let appUpdateMinimumBuild = "app_update_minimum_build_ios"
+    static let appUpdateLatestBuild = "app_update_latest_build_ios"
+    static let appUpdateUrl = "app_update_url_ios"
     static let issueProxyUrl = "issue_proxy_url"
     static let issueProxyApiKey = "issue_proxy_api_key"
 }
