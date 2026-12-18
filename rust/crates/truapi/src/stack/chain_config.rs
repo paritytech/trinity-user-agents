@@ -2,6 +2,7 @@
 
 use std::{collections::BTreeMap, path::Path};
 
+use parity_scale_codec::{Decode, Encode, Input};
 use serde_json::{Map, Value, json};
 use truapi::latest::ChainIdentifier;
 
@@ -12,7 +13,10 @@ use super::{
 	native_token::NativeToken,
 	payment_asset_reads::{PaymentAssetChains, PaymentAssetFacts},
 };
-use crate::store::{Db, DbError, core_db_config};
+use crate::{
+	host_logic::funding::DECIMALS_LIMIT,
+	store::{Db, DbError, core_db_config},
+};
 
 /// The asset `asset_id` among the assets of `entry`, a chain's entry in the
 /// apps' `chains_v2` format. `None` when the entry lists no such asset.
@@ -24,16 +28,55 @@ pub fn asset_mut(entry: &mut Map<String, Value>, asset_id: u32) -> Option<&mut M
 	asset.as_object_mut()
 }
 
-/// Writes `symbol` and `decimals` as the `symbol` and `precision` of `asset`,
-/// an asset of a chain's entry in the apps' `chains_v2` format.
-pub fn write_token(asset: &mut Map<String, Value>, symbol: &str, decimals: u8) {
-	asset.insert("symbol".to_owned(), symbol.into());
-	asset.insert("precision".to_owned(), decimals.into());
+/// Writes `token` as the `symbol` and `precision` of `asset`, an asset of a
+/// chain's entry in the apps' `chains_v2` format.
+pub fn write_token(asset: &mut Map<String, Value>, token: &Token) {
+	asset.insert("symbol".to_owned(), token.symbol().into());
+	asset.insert("precision".to_owned(), token.decimals().into());
 }
 
 /// The longest symbol, in bytes, a token in a chain config can have: the most
 /// Asset Hub allows for an asset's symbol.
 pub const MAX_SYMBOL_BYTES: usize = 50;
+
+/// A token's symbol and the number of decimals of its amounts, as a chain
+/// config shows them.
+///
+/// Its symbol is 1 to [`MAX_SYMBOL_BYTES`] bytes long and it has at most
+/// [`DECIMALS_LIMIT`] decimals, whether it was read from a chain or decoded
+/// from the core database.
+#[derive(Encode, PartialEq)]
+#[cfg_attr(test, derive(Clone, Debug))]
+pub struct Token {
+	symbol: String,
+	decimals: u8,
+}
+
+impl Token {
+	/// `symbol` with `decimals`, `None` outside the limits [`Token`] names.
+	pub fn try_new(symbol: String, decimals: u8) -> Option<Self> {
+		let fits = (1..=MAX_SYMBOL_BYTES).contains(&symbol.len()) && decimals <= DECIMALS_LIMIT;
+		fits.then_some(Self { symbol, decimals })
+	}
+
+	/// The token's symbol.
+	pub fn symbol(&self) -> &str {
+		&self.symbol
+	}
+
+	/// The number of decimals of the token's amounts.
+	pub fn decimals(&self) -> u8 {
+		self.decimals
+	}
+}
+
+impl Decode for Token {
+	fn decode<I: Input>(input: &mut I) -> Result<Self, parity_scale_codec::Error> {
+		let symbol = String::decode(input)?;
+		let decimals = u8::decode(input)?;
+		Self::try_new(symbol, decimals).ok_or_else(|| "the token is outside the limits".into())
+	}
+}
 
 /// Why a host's chain config could not take the stack's chains.
 #[must_use]
