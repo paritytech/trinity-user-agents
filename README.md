@@ -377,7 +377,7 @@ build that no V5 pipeline can carry. `choose_extrinsic_version` in
 `rust/crates/truapi/src/chain/extrinsic/version.rs` states the rule. A native
 host that builds its own transactions names their kind, a `HostTransaction`,
 and gets their version from `HostTransaction::extrinsic_version`
-(`extrinsicVersionForHostTransaction` in the bindings). The core keeps the
+(`extrinsicVersion` in the bindings). The core keeps the
 extensions each kind carries and whether it is signed. It applies the same rule
 to the metadata the host stored and refuses V4 unless every transaction of that
 kind is signed. Each

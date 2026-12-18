@@ -679,9 +679,9 @@ fn each_host_transaction_needs_what_it_names() {
 			bytes_with_pipelines(base, &[kept])
 		};
 		without_signature
-			.push(kind.extrinsic_version(&only_pipeline_without("VerifyMultiSignature")));
+			.push(kind.extrinsic_version(only_pipeline_without("VerifyMultiSignature")));
 		for name in names {
-			let version = kind.extrinsic_version(&only_pipeline_without(name));
+			let version = kind.extrinsic_version(only_pipeline_without(name));
 			if !matches!(version, Err(ExtrinsicVersionError::NoFitVersion { .. })) {
 				carried_without.push(*name);
 			}

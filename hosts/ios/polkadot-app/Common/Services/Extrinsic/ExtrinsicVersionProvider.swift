@@ -37,7 +37,7 @@ final class ExtrinsicVersionProvider: @unchecked Sendable {
         chainRegistry: ChainRegistryProtocol,
         metadataItemProvider: RuntimeMetadataItemProviding,
         versionForMetadata: @escaping VersionForMetadata = { metadata, transaction in
-            try extrinsicVersionForHostTransaction(transaction: transaction, metadata: metadata)
+            try transaction.extrinsicVersion(metadata: metadata)
         }
     ) {
         self.chainRegistry = chainRegistry

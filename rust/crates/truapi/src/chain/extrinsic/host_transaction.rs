@@ -36,6 +36,7 @@ pub enum HostTransaction {
 	PeopleLite,
 }
 
+#[cfg_attr(not(target_arch = "wasm32"), uniffi::export)]
 impl HostTransaction {
 	/// The version this kind of transaction is built as on the runtime
 	/// `metadata` describes.
@@ -52,7 +53,7 @@ impl HostTransaction {
 	/// kind is not always signed.
 	pub fn extrinsic_version(
 		self,
-		metadata: &[u8],
+		metadata: Vec<u8>,
 	) -> Result<ExtrinsicVersion, ExtrinsicVersionError> {
 		let (extensions, signing): (&[&str], _) = match self {
 			Self::Coinage => (&["AsCoinage"], TransactionSigning::Sometimes),
@@ -65,6 +66,6 @@ impl HostTransaction {
 				(&["PeopleLiteAuth", "RestrictOrigins"], TransactionSigning::Always)
 			},
 		};
-		version::for_metadata(metadata, extensions, signing)
+		version::for_metadata(&metadata, extensions, signing)
 	}
 }
