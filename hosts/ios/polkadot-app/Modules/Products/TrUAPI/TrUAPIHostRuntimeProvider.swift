@@ -160,14 +160,14 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
 
         let secret = try entropyManager.fetchRootEntropy()
         let handedOverKey = try deviceEncryptionKeys.keyToHandOver()
-        var runtimeConfig = try Self.makeRuntimeConfig(
+        let runtimeConfig = try Self.makeRuntimeConfig(
             secret: secret,
             liteUsername: settingsManager.string(for: .username),
             databaseDirectory: Self.coreDatabaseDirectory(),
             deviceEncryptionKey: handedOverKey,
-            materialsEnabled: appliedConfig()?.materialsEnabled ?? false
+            materialsEnabled: appliedConfig()?.materialsEnabled ?? false,
+            launchServices: stackServices.services()
         )
-        runtimeConfig.launchServices = stackServices.services()
 
         let chainConnections = TrUAPIV2SpecConnectionPool(
             chainRegistry: chainRegistry,
@@ -238,7 +238,8 @@ extension TrUAPIHostRuntimeProvider {
         liteUsername: String?,
         databaseDirectory: String,
         deviceEncryptionKey: Data?,
-        materialsEnabled: Bool
+        materialsEnabled: Bool,
+        launchServices: StackServices?
     ) throws -> HostRuntimeConfig {
         let bundle = Bundle.main
         let version = bundle.appVersion.map { version in
@@ -255,7 +256,8 @@ extension TrUAPIHostRuntimeProvider {
             materialsEnabled: materialsEnabled,
             localSessionSecret: secret,
             localSessionLiteUsername: liteUsername,
-            deviceEncryptionKey: deviceEncryptionKey
+            deviceEncryptionKey: deviceEncryptionKey,
+            launchServices: launchServices
         )
     }
 
