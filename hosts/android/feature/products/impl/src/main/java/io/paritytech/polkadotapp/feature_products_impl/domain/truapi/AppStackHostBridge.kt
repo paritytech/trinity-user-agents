@@ -4,7 +4,6 @@ import io.parity.truapi.StackHostBridge
 import io.paritytech.polkadotapp.chains.multiNetwork.chain.ChainSyncService
 import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.feature_products_impl.presentation.stackNotice.StackNotices
-import timber.log.Timber
 import uniffi.truapi.StackStatus
 import javax.inject.Inject
 
@@ -21,7 +20,6 @@ class AppStackHostBridge @Inject constructor(
     }
 
     override fun chainConfigChanged() {
-        Timber.i("truapi: the stack's chain config changed")
         chainSync.requestSync()
     }
 }
