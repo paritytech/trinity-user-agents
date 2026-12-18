@@ -16,7 +16,7 @@ async fn a_copy_the_cli_cannot_run_is_a_failed_fetch() {
 	let url = format!("{server}/stack.json");
 	let host = CliStackHost::new(
 		Pointer::new(&url, None).expect("a loopback pointer"),
-		LightSpecs::NotRequired,
+		ChainBackend::Rpc,
 		FETCH_TIMEOUT,
 	);
 	let request = StackFetchRequest { url, if_none_match: None, max_bytes: 1024 * 1024 };
@@ -34,7 +34,7 @@ async fn an_unchanged_descriptor_is_answered_not_modified() {
 	let url = format!("{server}/stack.json");
 	let host = CliStackHost::new(
 		Pointer::new(&url, None).expect("a loopback pointer"),
-		LightSpecs::NotRequired,
+		ChainBackend::Rpc,
 		FETCH_TIMEOUT,
 	);
 	let request = |if_none_match: Option<String>| StackFetchRequest {
@@ -68,15 +68,15 @@ async fn the_host_needs_light_specs_only_on_the_light_client() {
 	let (server, _) = serve_stack_and_light_specs(vec![without_specs]).await;
 	let url = format!("{server}/stack.json");
 	let pointer = Pointer::new(&url, None).expect("a loopback pointer");
-	let fetch = |light_specs| {
-		let host = CliStackHost::new(pointer.clone(), light_specs, FETCH_TIMEOUT);
+	let fetch = |backend| {
+		let host = CliStackHost::new(pointer.clone(), backend, FETCH_TIMEOUT);
 		let request =
 			StackFetchRequest { url: url.clone(), if_none_match: None, max_bytes: 1 << 20 };
 		async move { host.fetch_stack_descriptor(request).await.is_ok() }
 	};
 
 	assert_eq!(
-		(fetch(LightSpecs::NotRequired).await, fetch(LightSpecs::Required).await),
+		(fetch(ChainBackend::Rpc).await, fetch(ChainBackend::LightClient).await),
 		(true, false)
 	);
 }
@@ -86,11 +86,8 @@ async fn the_host_needs_light_specs_only_on_the_light_client() {
 async fn the_host_reads_no_more_than_the_request_allows() {
 	let (server, _) = serve_stack_and_light_specs(vec![edit_descriptor(|_| {})]).await;
 	let url = format!("{server}/stack.json");
-	let host = CliStackHost::new(
-		Pointer::new(&url, None).unwrap(),
-		LightSpecs::NotRequired,
-		FETCH_TIMEOUT,
-	);
+	let host =
+		CliStackHost::new(Pointer::new(&url, None).unwrap(), ChainBackend::Rpc, FETCH_TIMEOUT);
 	let request = StackFetchRequest { url: url.clone(), if_none_match: None, max_bytes: 10 };
 
 	let refused = host.fetch_stack_descriptor(request).await.err().map(|error| error.reason);
@@ -101,17 +98,21 @@ async fn the_host_reads_no_more_than_the_request_allows() {
 /// The CLI reads RPC URLs and services once, when the command starts, and the
 /// core asks for no restart when only they move. A run that kept going on an
 /// endpoint the newer copy dropped, or on a service it moved, would give no
-/// hint that the copy has the fix, so that is reported. A republish that only
-/// adds an endpoint, or moves nothing, keeps the run's endpoints listed and is
-/// not.
+/// hint that the copy has the fix, so that is reported, naming what moved. A
+/// light-client run reaches its chains through light specs, so it is told
+/// only about services. A republish that only adds an endpoint, or moves
+/// nothing, keeps the run's endpoints listed and is not reported.
 #[test]
 fn a_newer_copy_that_moves_a_route_is_reported() {
 	let started = edit_descriptor(|_| {});
 	let started_on = routes(&serde_json::from_slice(&started).expect("a descriptor"))
 		.expect("the bundled copy runs");
+	let people = started_on.chains.people.ws.clone();
 	let pointer = Pointer::new("https://stack.example/stack.json", None).expect("a pointer");
-	let host =
-		CliStackHost::new(pointer, LightSpecs::NotRequired, FETCH_TIMEOUT).started_on(started_on);
+	let host = |backend| {
+		CliStackHost::new(pointer.clone(), backend, FETCH_TIMEOUT).started_on(started_on.clone())
+	};
+	let (over_rpc, on_light_client) = (host(ChainBackend::Rpc), host(ChainBackend::LightClient));
 	let moved = edit_descriptor(|descriptor| {
 		let chains = descriptor["chains"].as_array_mut().expect("chains is an array");
 		let people = chains.iter_mut().find(|chain| chain["role"] == "People").expect("People");
@@ -142,20 +143,22 @@ fn a_newer_copy_that_moves_a_route_is_reported() {
 			.push("wss://appended.example".into());
 	});
 	let republished = edit_descriptor(|descriptor| descriptor["sequence"] = 1_000.into());
-	let moves = |descriptor: Vec<u8>| {
-		host.moves_routes(&String::from_utf8(descriptor).expect("JSON is UTF-8"))
+	let moved_routes = |descriptor: Vec<u8>| {
+		let descriptor = String::from_utf8(descriptor).expect("JSON is UTF-8");
+		(over_rpc.moved_routes(&descriptor), on_light_client.moved_routes(&descriptor))
 	};
+	let both = |moved: &str| (Some(moved.to_owned()), Some(moved.to_owned()));
 
 	assert_eq!(
-		(
-			moves(moved),
-			moves(dub_moved),
-			moves(pop_controller_moved),
-			moves(added),
-			moves(appended),
-			moves(republished)
-		),
-		(true, true, true, false, false, false)
+		[moved, dub_moved, pop_controller_moved, added, appended, republished].map(moved_routes),
+		[
+			(Some(format!("no longer lists People's RPC URL {people}")), None),
+			both("moves the dub service"),
+			both("moves dotns.popController"),
+			(None, None),
+			(None, None),
+			(None, None),
+		]
 	);
 }
 
