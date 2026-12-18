@@ -81,7 +81,7 @@ impl AppIds {
 	/// config's `paymentAssetIds`. The core writes the asset into the chain
 	/// config only under the ids listed here, as
 	/// [`PaymentAsset::of_stack`](super::PaymentAsset::of_stack) says. None
-	/// of them is [`AppIds::NATIVE_ASSET_ID`].
+	/// of them is [`Self::NATIVE_ASSET_ID`].
 	pub fn payment_asset(&self) -> &BTreeMap<String, u32> {
 		&self.payment_asset
 	}
