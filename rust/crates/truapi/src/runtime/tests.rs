@@ -148,6 +148,17 @@ pub fn signing_runtime_on_asset_hub(
 	platform: Arc<dyn Platform>,
 	asset_hub_chain_genesis_hash: [u8; 32],
 ) -> (Arc<RuntimeServices>, Arc<SigningHost>) {
+	let services = services_on_asset_hub(platform, asset_hub_chain_genesis_hash);
+	let signing_host = SigningHost::new(services.clone());
+	(services, signing_host)
+}
+
+/// The services of a signing host on `.dot` whose Asset Hub has the genesis
+/// `asset_hub_chain_genesis_hash`.
+pub fn services_on_asset_hub(
+	platform: Arc<dyn Platform>,
+	asset_hub_chain_genesis_hash: [u8; 32],
+) -> Arc<RuntimeServices> {
 	let config = crate::platform::SigningHostConfig::new(
 		crate::platform::HostInfo {
 			name: "Polkadot Mobile".to_string(),
@@ -159,14 +170,12 @@ pub fn signing_runtime_on_asset_hub(
 		crate::test_support::test_stack("dot", [0; 32], [0xbb; 32], asset_hub_chain_genesis_hash),
 	)
 	.expect("signing host config is valid");
-	let services = RuntimeServices::new(
+	RuntimeServices::new(
 		platform.clone(),
 		config.host.host_info.clone(),
 		config.stack.clone(),
 		Spawner::for_test(),
-	);
-	let signing_host = SigningHost::new(services.clone());
-	(services, signing_host)
+	)
 }
 
 /// A signing host whose wallet is active under [`ENTROPY`].

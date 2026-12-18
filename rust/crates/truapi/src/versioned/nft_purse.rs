@@ -1,6 +1,12 @@
 //! Versioned wrappers for [`NftPurse`](crate::api::NftPurse) methods.
+//!
+//! v0.3 gives each failed item of an operation status the reason it failed.
+//! A v0.1 or v0.2 product keeps getting the failed items' keys alone.
 
-use crate::v01;
+use crate::{
+	v01, v03,
+	versioned::{FromLatest, IntoLatest},
+};
 
 truapi_macros::versioned_type! {
 	pub enum HostNftPurseCreatePurseRequest { V1 => v01::HostNftPurseCreatePurseRequest }
@@ -42,9 +48,21 @@ truapi_macros::versioned_type! {
 	pub enum HostNftPurseTransferItemRequest { V1 => v01::HostNftPurseTransferItemRequest }
 	pub enum HostNftPurseTransferItemResponse { V1 }
 	pub enum HostNftPurseTransferItemError { V1 => v01::NftPurseTransferItemError }
-	pub enum HostNftPurseObserveOperationStatusRequest { V1 => v01::HostNftPurseObserveOperationStatusRequest }
-	pub enum HostNftPurseObserveOperationStatusItem { V1 => v01::NftPurseStatus }
-	pub enum HostNftPurseObserveOperationStatusError { V1 => v01::NftPurseObserveOperationStatusError }
+	pub enum HostNftPurseObserveOperationStatusRequest {
+		V1 => v01::HostNftPurseObserveOperationStatusRequest,
+		V2 => v01::HostNftPurseObserveOperationStatusRequest,
+		V3 => v01::HostNftPurseObserveOperationStatusRequest,
+	}
+	pub enum HostNftPurseObserveOperationStatusItem {
+		V1 => v01::NftPurseStatus,
+		V2 => v01::NftPurseStatus,
+		V3 => v03::NftPurseStatus,
+	}
+	pub enum HostNftPurseObserveOperationStatusError {
+		V1 => v01::NftPurseObserveOperationStatusError,
+		V2 => v01::NftPurseObserveOperationStatusError,
+		V3 => v01::NftPurseObserveOperationStatusError,
+	}
 	pub enum HostNftPurseStaticReceiveKeyRequest { V1 => v01::HostNftPurseStaticReceiveKeyRequest }
 	pub enum HostNftPurseStaticReceiveKeyResponse { V1 => v01::HostNftPurseStaticReceiveKeyResponse }
 	pub enum HostNftPurseStaticReceiveKeyError { V1 => v01::NftPurseStaticReceiveKeyError }
@@ -52,3 +70,101 @@ truapi_macros::versioned_type! {
 	pub enum HostNftPurseListenPaymentInboxItem { V1 => v01::HostNftPurseListenPaymentInboxItem }
 	pub enum HostNftPurseListenPaymentInboxError { V1 => v01::NftPurseListenPaymentInboxError }
 }
+
+// The request and error keep their v0.1 shape. They still gain V2 and V3
+// variants, because a method's version is uniform across its request, item
+// and error.
+
+impl IntoLatest for HostNftPurseObserveOperationStatusRequest {
+	fn into_latest(self) -> Self::Latest {
+		match self {
+			Self::V1(request) | Self::V2(request) | Self::V3(request) => request,
+		}
+	}
+}
+
+impl FromLatest for HostNftPurseObserveOperationStatusRequest {
+	fn from_latest(latest: Self::Latest, target: u8) -> Self {
+		match target {
+			3.. => Self::V3(latest),
+			2 => Self::V2(latest),
+			_ => Self::V1(latest),
+		}
+	}
+}
+
+impl IntoLatest for HostNftPurseObserveOperationStatusError {
+	fn into_latest(self) -> Self::Latest {
+		match self {
+			Self::V1(error) | Self::V2(error) | Self::V3(error) => error,
+		}
+	}
+}
+
+impl FromLatest for HostNftPurseObserveOperationStatusError {
+	fn from_latest(latest: Self::Latest, target: u8) -> Self {
+		match target {
+			3.. => Self::V3(latest),
+			2 => Self::V2(latest),
+			_ => Self::V1(latest),
+		}
+	}
+}
+
+impl IntoLatest for HostNftPurseObserveOperationStatusItem {
+	fn into_latest(self) -> Self::Latest {
+		match self {
+			Self::V1(status) | Self::V2(status) => status.into(),
+			Self::V3(latest) => latest,
+		}
+	}
+}
+
+impl FromLatest for HostNftPurseObserveOperationStatusItem {
+	fn from_latest(latest: Self::Latest, target: u8) -> Self {
+		match target {
+			3.. => Self::V3(latest),
+			2 => Self::V2(latest.into()),
+			_ => Self::V1(latest.into()),
+		}
+	}
+}
+
+/// A status with each failed item's reason unknown.
+impl From<v01::NftPurseStatus> for v03::NftPurseStatus {
+	fn from(status: v01::NftPurseStatus) -> Self {
+		let unknown_reason =
+			|key| v03::NftPurseFailedItem { key, reason: v03::NftPurseFailureReason::Other };
+		match status {
+			v01::NftPurseStatus::InProgress => v03::NftPurseStatus::InProgress,
+			v01::NftPurseStatus::Clearing { cleared } => v03::NftPurseStatus::Clearing { cleared },
+			v01::NftPurseStatus::Cleared { cleared, reference } => {
+				v03::NftPurseStatus::Cleared { cleared, reference }
+			},
+			v01::NftPurseStatus::Incomplete { cleared, failed, reference } => {
+				let failed = failed.into_iter().map(unknown_reason).collect();
+				v03::NftPurseStatus::Incomplete { cleared, failed, reference }
+			},
+		}
+	}
+}
+
+/// A status with each failed item's key alone.
+impl From<v03::NftPurseStatus> for v01::NftPurseStatus {
+	fn from(status: v03::NftPurseStatus) -> Self {
+		match status {
+			v03::NftPurseStatus::InProgress => v01::NftPurseStatus::InProgress,
+			v03::NftPurseStatus::Clearing { cleared } => v01::NftPurseStatus::Clearing { cleared },
+			v03::NftPurseStatus::Cleared { cleared, reference } => {
+				v01::NftPurseStatus::Cleared { cleared, reference }
+			},
+			v03::NftPurseStatus::Incomplete { cleared, failed, reference } => {
+				let failed = failed.into_iter().map(|item| item.key).collect();
+				v01::NftPurseStatus::Incomplete { cleared, failed, reference }
+			},
+		}
+	}
+}
+
+#[cfg(test)]
+mod tests;

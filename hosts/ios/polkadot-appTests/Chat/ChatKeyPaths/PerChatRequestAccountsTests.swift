@@ -9,7 +9,7 @@ import Testing
 struct PerChatRequestAccountsTests {
     private let entropyManager = FixedRootEntropyManager()
     private let peerAccountId = Data(repeating: 0xAB, count: 32)
-    private let ownSignKeyId = try! WalletDerivationPath.main(for: "dot")
+    private let ownSignKeyId = try! WalletDerivationPath.main(in: TestStacks.paseoNextV2())
 
     @Test func innerRequestProofIsSignedByIdentityAccount() throws {
         let acceptorKey = Curve25519.KeyAgreement.PrivateKey()
@@ -140,7 +140,7 @@ struct PerChatRequestAccountsTests {
 
     @Test func acceptorAdvertisesIdentityAccountAsDevice() throws {
         let deviceKeyManager = StubDeviceEncryptionKeyManager()
-        let service = ChatRequestStoreService(
+        let service = try ChatRequestStoreService(
             storageFacade: UserDataStorageTestFacade(),
             pushIdFactory: ChatPushIdFactory(
                 encryptionManager: ChatEncryptionManager(entropyManager: entropyManager),
@@ -203,7 +203,7 @@ private extension PerChatRequestAccountsTests {
         senderKey: Curve25519.KeyAgreement.PrivateKey,
         acceptorKey: Curve25519.KeyAgreement.PrivateKey
     ) async throws -> ChatRequest.ValidatedRemoteModel {
-        let acceptorSignKeyId = try WalletDerivationPath.main(for: "paseo")
+        let acceptorSignKeyId = "//acceptor"
         let acceptorAccountId = try ChatSignerManager(entropyManager: entropyManager)
             .makeSigner(for: acceptorSignKeyId)
             .accountId

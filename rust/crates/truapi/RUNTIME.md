@@ -174,8 +174,7 @@ without touching the session or other products. Calling the wrong operation is
 a compile error, not a runtime `Unavailable`. Stop a product's executions
 before clearing its state, since a value written after the clear is kept.
 
-A local session's usernames come from the dotNS contracts on Asset Hub, read
-after activation. A name the host passes is shown until a record answers.
+A local session's usernames come from the dotNS contracts on Asset Hub, read after activation. A session left without a username is read again when the gateway records a name for its identity account or root key in `DotnsGateway.AccountNames`, as of a finalized block, until it has one or the session ends. A read that fails then is tried again after five seconds. A name the host passes is shown until a record answers.
 
 ### Stack
 
@@ -422,8 +421,8 @@ version and path. Web hosts do not compile the store.
 
 The database also holds the Pocket collection (`pocket_cards` module): the
 cards in the Pocket and the newest face of each side. The runtime pins the
-privileged products' cards on the stack's network (`pinned_pocket_cards` lists
-them for a host), the host adds the cards the user approves with
+privileged products' cards on the stack's network (the `Pocket` usages
+`privileged_products` lists for a host), the host adds the cards the user approves with
 `add_pocket_card`, and follows the collection with `observe_pocket_cards`. A
 card no longer pinned stays only if the user added it. The core keeps the
 newest face of a card from every `RenderContext::PocketCard` render, and of its back from every `PocketCardBack`
@@ -487,7 +486,8 @@ each with a `SubmissionPlan`: the `PolicyParams` its domain's policy builds it
 from. They wait as `PENDING_SUBMISSION` rows until the
 submission executor builds them: one task per domain and group asks the
 policy to `prepare` its waiting rows, starts an attempt for each `Ready` answer
-and fails each `GiveUp`, backing off after rounds that decide nothing. A `Wait`
+and fails each `GiveUp`. The failure keeps the reason the policy gave, for its
+domain to read. The task backs off after rounds that decide nothing. A `Wait`
 answer may name a tag, which the domain fires through
 `DurableTxEngine::on_wait_tag` to have the row asked about again at once. A
 presigned submission may carry a plan as well. When a verdict proves a
@@ -697,9 +697,11 @@ opens only for a served product.
 `PrivilegedProduct` names the privileged products (Humanity `peopl`, Jollity
 `dim2`, Collectibles `stash`) by the label reserved for each on every network,
 and `ProductId::privileged_product` reads one off an id. One counts only under
-an id the stack serves (`Stack::trusts`). The native exports give hosts each
-product's id and label, the cards every host pins in the Pocket and the chats
-every host places. These products bypass recorded permissions and permission
+an id the stack serves (`Stack::trusts`). The native export
+`privileged_products` lists them on a network, each with what a host uses it
+for: the chat every host places, the card every host pins in the Pocket and
+the Collectibles slot. `personhood_product_id` names the product a host
+derives the person keys and the identity account under. These products bypass recorded permissions and permission
 prompts. Device permissions still need the OS grant. The runtime grants
 account access, username disclosure, signing with their own product accounts and
 AutoSigning without approval. Legacy-account signing still asks the user, except

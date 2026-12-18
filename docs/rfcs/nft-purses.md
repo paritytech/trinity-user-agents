@@ -135,8 +135,8 @@ PGAS budget.
 | `deposit`, `revoke_cheque` | never: a sender leaves every handed-off item a fee-less move |
 
 A move whose claim fails, for example when the user has no personhood or no claim slot left today, is
-reported in `Status::Incomplete.failed`. So is a `deposit` or `revoke_cheque` move of an item with no
-fee-less move left. A call over an item whose moves the host has not read from the chain yet answers
+reported in `Status::Incomplete.failed` as `Unfunded`. A `deposit` or `revoke_cheque` move of an item with no
+fee-less move left is reported there as `MovesExhausted`. A call over an item whose moves the host has not read from the chain yet answers
 `ItemUnavailable`, and the product calls again.
 
 ### Purse management
@@ -287,10 +287,29 @@ enum Status {
     // Terminal. All transactions are settled and some of them failed.
     Incomplete {
         cleared: Vec<ClearedItem>,
-        // Source keys of the failed items
-        failed: Vec<ItemKey>,
+        failed: Vec<FailedItem>,
         reference: ClearingReference,
     },
+}
+
+struct FailedItem {
+    // Source item, from the origin purse or from the cheque
+    key: ItemKey,
+    reason: FailureReason,
+}
+
+enum FailureReason {
+    // Someone else moved the item first, such as the sender's revoke beating a deposit,
+    // or the recipient's deposit beating a revoke
+    MovedByOtherParty,
+    // The wait limit passed while the item had not reached its source key, its key was locked,
+    // or the host could not sign its move
+    TimedOut,
+    // The move needed a PGAS claim to pay its fee, and the claim failed
+    Unfunded,
+    // The move had to be fee-less, and the item has no fee-less move left
+    MovesExhausted,
+    Other,
 }
 
 struct ClearedItem {
@@ -348,7 +367,7 @@ enum ChequeRecipient {
 }
 
 struct Cheque {
-    version: u8, // 0
+    version: u8, // 1
     id: ChequeId,
     recipient: ChequeRecipient,
     items: Vec<ItemKey>,
@@ -356,14 +375,32 @@ struct Cheque {
 }
 ```
 
-For version 0, `encrypted_secrets` is `E ‖ nonce ‖ ciphertext`:
+For version 1, `encrypted_secrets` is `E ‖ nonce ‖ ciphertext`:
 
 - `E` is a fresh ephemeral X25519 public key (32 bytes), and `nonce` is 12 random bytes.
 - The key is HKDF-SHA256 with no salt and empty info over the X25519 shared secret of the ephemeral secret and the
   recipient key: the `ReceiveKey` for `Ephemeral`, `encryption_key` for `Static`. A low-order recipient key is refused.
 - `ciphertext` is ChaCha20-Poly1305 under that key and nonce, with no associated data, of the SCALE-encoded
-  `Vec<[u8; 64]>` holding the 64-byte sr25519 secret key of each item, in the order of `items`. Each is the scalar,
-  then the nonce, as schnorrkel's `SecretKey::to_bytes` writes it, not the ed25519-expanded form.
+  `Vec<SealedChequeItem>` holding one entry per item, in the order of `items`.
+
+```rust
+struct SealedChequeItem {
+    // The item's 64-byte sr25519 secret key: the scalar, then the nonce, as schnorrkel's
+    // `SecretKey::to_bytes` writes it, not the ed25519-expanded form
+    secret: [u8; 64],
+    // Where the item's NFT stood at its key when the cheque was created, if the host knew
+    revoke_hint: Option<RevokeDetectionHint>,
+}
+
+struct RevokeDetectionHint {
+    // The NFT format `value` is in. A host ignores a hint whose tag it does not know
+    tag: [u8; 8],
+    // At most 64 bytes. For tag `scarcity`, SCALE((instance: u64, state_nonce: u64))
+    value: Vec<u8>,
+}
+```
+
+A deposit that finds a key empty uses the hint to tell an NFT that has not arrived from one the sender's revoke took.
 
 The cleartext `items` are not bound to the ciphertext, so the recipient checks that each secret derives the key listed
 at its position.
@@ -536,8 +573,11 @@ enum RevokeChequeError {
 }
 ```
 
-Each move waits up to 30 minutes for its key to hold an NFT. A key the recipient emptied first is reported in
-`Status::Incomplete.failed`.
+Each move waits up to 30 minutes for its key to hold an NFT, and a key that holds nothing by then is reported in
+`Status::Incomplete.failed` as `TimedOut`. A key the recipient emptied first is reported there as `MovedByOtherParty`
+as soon as the host sees the deposit. That is the best block that includes the deposit
+when the revoke's move was not submitted yet, and the finalized block otherwise. A reorg can drop a deposit seen in a
+best block, and the key is then reported failed while its NFT is back at it. Revoking again moves it.
 
 #### List cheques
 
@@ -604,14 +644,16 @@ moved at most once on a host: by another product depositing the same `Static` ch
 id (a `Static` cheque's id is not sealed), or by a revoke of a cheque this host created. Once that operation fails, the
 items can be deposited again.
 
-`CorruptedCheque` covers a cheque whose `version` is not 0, whose `items` list a key twice, whose `id` is not the one
+`CorruptedCheque` covers a cheque whose `version` is not 1, whose `items` list a key twice, whose `id` is not the one
 its `ReceiveKey` derives, whose `encrypted_secrets` do not decrypt with the recipient's key or do not decode, that holds
 a different number of secrets than `items`, or whose secret at some position is not a valid secret key or does not
 derive the key listed there.
 
 A deposit does not need the items to be at the cheque's keys yet: each transfer waits up to an hour for its key to
 hold an NFT, so a product does not have to wait for the sender's mint or transfer to land. A key that holds nothing by
-then is reported in `Status::Incomplete.failed`.
+then is reported in `Status::Incomplete.failed` as `TimedOut`. A deposit that the sender's revoke beat is reported
+there as `MovedByOtherParty` within about 30 seconds of the host seeing the revoke. The host tells the revoke from an
+NFT that has not arrived by the hint the sender sealed with the item's secret.
 
 #### Refund a cheque
 
