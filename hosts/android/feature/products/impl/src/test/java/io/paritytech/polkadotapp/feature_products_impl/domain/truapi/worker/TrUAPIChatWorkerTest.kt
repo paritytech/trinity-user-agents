@@ -3,10 +3,10 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.slot
+import io.mockk.verify
 import io.parity.truapi.TrUAPIHostRuntime
-import uniffi.truapi.WorkerExecution
 import io.parity.truapi.WorkerClaim
-import uniffi.truapi.WorkerState
 import io.paritytech.polkadotapp.common.domain.model.DataByteArray
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageId
 import io.paritytech.polkadotapp.feature_products_api.model.JsUiEvent
@@ -16,11 +16,8 @@ import io.paritytech.polkadotapp.feature_products_api.model.RoomParticipation
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.FakeChatMessaging
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductChatMessaging
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.ProductChatRoom
-import io.paritytech.polkadotapp.test_shared.any
-import io.paritytech.polkadotapp.test_shared.argThat
-import io.paritytech.polkadotapp.test_shared.eq
+import io.paritytech.polkadotapp.feature_products_impl.domain.worker.RenderedMessage
 import io.paritytech.polkadotapp.test_shared.testDispatchers
-import io.paritytech.polkadotapp.test_shared.whenever
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -44,21 +41,19 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import org.mockito.Mockito.mock
-import org.mockito.Mockito.never
-import org.mockito.Mockito.times
-import org.mockito.Mockito.verify
 import uniffi.truapi.ChatActionPayload
 import uniffi.truapi.ChatMessageContent
 import uniffi.truapi.HostChatActionSubscribeItem
 import uniffi.truapi.HostRendererActionSubscribeItem
+import uniffi.truapi.NativeSubscription
 import uniffi.truapi.ProductId
 import uniffi.truapi.ProductRendererRenderRequest
 import uniffi.truapi.ProductRuntimeException
 import uniffi.truapi.RenderContext
-import uniffi.truapi.NativeSubscription
-import uniffi.truapi.RendererObserver
 import uniffi.truapi.RendererNode
+import uniffi.truapi.RendererObserver
+import uniffi.truapi.WorkerExecution
+import uniffi.truapi.WorkerState
 import kotlin.time.Duration.Companion.minutes
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -68,20 +63,21 @@ class TrUAPIChatWorkerTest {
     private val messageId: ChatMessageId = "msg-1"
     private val messageType = "custom.widget"
     private val messageData = DataByteArray.empty()
+    private val drawnSpacer = Result.success(RenderedMessage(JsWidget.Spacer(), materials = null))
 
     private val claim = mockk<WorkerClaim>(relaxUnitFun = true)
 
     private fun TestScope.worker(
-        runtime: TrUAPIHostRuntime = mock(),
+        runtime: TrUAPIHostRuntime = mockk(relaxed = true),
         chatMessaging: ProductChatMessaging = FakeChatMessaging(),
         scope: CoroutineScope = CoroutineScope(StandardTestDispatcher(testScheduler)),
     ) = TrUAPIChatWorker(productId, runtime, claim, chatMessaging, scope, testDispatchers())
 
     private fun WorkerExecution.renders(vararg replies: RendererObserver.() -> Unit): NativeSubscription {
-        val subscription: NativeSubscription = mock()
+        val subscription = mockk<NativeSubscription>(relaxed = true)
         var attempt = 0
-        whenever(render(any(), any())).thenAnswer { invocation ->
-            replies[minOf(attempt++, replies.lastIndex)](invocation.getArgument(1))
+        every { render(any(), any()) } answers {
+            replies[minOf(attempt++, replies.lastIndex)](secondArg())
             subscription
         }
         return subscription
@@ -93,60 +89,60 @@ class TrUAPIChatWorkerTest {
     }
 
     private fun runningRuntime(execution: WorkerExecution): TrUAPIHostRuntime {
-        val runtime: TrUAPIHostRuntime = mock()
-        whenever(runtime.workerExecutionState(productId)).thenReturn(flowOf(WorkerState.Running(execution)))
+        val runtime = mockk<TrUAPIHostRuntime>(relaxed = true)
+        every { runtime.workerExecutionState(productId) } returns flowOf(WorkerState.Running(execution))
         coEvery { claim.waitForExecution() } returns execution
         return runtime
     }
 
     @Test
     fun `a stream that draws renders once, against the room and message it was given`() = runTest {
-        val execution: WorkerExecution = mock()
+        val execution = mockk<WorkerExecution>(relaxed = true)
         val subscription = execution.renders({ drawOnce() })
         val worker = worker(runtime = runningRuntime(execution))
 
         val results = worker.renderMessage(roomId, messageId, messageType, messageData).toList()
 
-        assertEquals(listOf(Result.success(JsWidget.Spacer())), results)
-        verify(subscription).cancel()
-        verify(subscription).close()
-        var captured: ProductRendererRenderRequest? = null
-        verify(execution, times(1)).render(argThat { captured = it; true }, any())
+        assertEquals(listOf(drawnSpacer), results)
+        verify(exactly = 1) { subscription.cancel() }
+        verify(exactly = 1) { subscription.close() }
+        val captured = slot<ProductRendererRenderRequest>()
+        verify(exactly = 1) { execution.render(capture(captured), any()) }
         assertEquals(
             RenderContext.ChatMessage(roomId = roomId.value, messageId = messageId, messageType = messageType),
-            requireNotNull(captured).context,
+            captured.captured.context,
         )
     }
 
     @Test
     fun `a stream that ends without drawing is reopened`() = runTest {
-        val execution: WorkerExecution = mock()
+        val execution = mockk<WorkerExecution>(relaxed = true)
         execution.renders({ onComplete() }, { drawOnce() })
         val worker = worker(runtime = runningRuntime(execution))
 
         val results = worker.renderMessage(roomId, messageId, messageType, messageData).toList()
 
-        assertEquals(listOf(Result.success(JsWidget.Spacer())), results)
-        verify(execution, times(2)).render(any(), any())
+        assertEquals(listOf(drawnSpacer), results)
+        verify(exactly = 2) { execution.render(any(), any()) }
     }
 
     @Test
     fun `a stream that fails outright is reopened`() = runTest {
-        val execution: WorkerExecution = mock()
+        val execution = mockk<WorkerExecution>(relaxed = true)
         val subscription = execution.renders({ onError("boom") }, { drawOnce() })
         val worker = worker(runtime = runningRuntime(execution))
 
         val results = worker.renderMessage(roomId, messageId, messageType, messageData).toList()
 
-        assertEquals(listOf(Result.success(JsWidget.Spacer())), results)
-        verify(subscription, times(2)).cancel()
-        verify(subscription, times(2)).close()
-        verify(execution, times(2)).render(any(), any())
+        assertEquals(listOf(drawnSpacer), results)
+        verify(exactly = 2) { subscription.cancel() }
+        verify(exactly = 2) { subscription.close() }
+        verify(exactly = 2) { execution.render(any(), any()) }
     }
 
     @Test
     fun `a stream that fails after drawing keeps the drawn node and reopens without emitting a failure`() = runTest {
-        val execution: WorkerExecution = mock()
+        val execution = mockk<WorkerExecution>(relaxed = true)
         execution.renders({
             onUpdate(RendererNode.Nil)
             onError("boom")
@@ -155,13 +151,13 @@ class TrUAPIChatWorkerTest {
 
         val results = worker.renderMessage(roomId, messageId, messageType, messageData).toList()
 
-        assertEquals(listOf(Result.success(JsWidget.Spacer()), Result.success(JsWidget.Spacer())), results)
-        verify(execution, times(2)).render(any(), any())
+        assertEquals(listOf(drawnSpacer, drawnSpacer), results)
+        verify(exactly = 2) { execution.render(any(), any()) }
     }
 
     @Test
     fun `a stream that keeps failing is reopened for as long as the cell is collected`() = runTest {
-        val execution: WorkerExecution = mock()
+        val execution = mockk<WorkerExecution>(relaxed = true)
         var opened = 0
         execution.renders({
             opened++
@@ -170,7 +166,7 @@ class TrUAPIChatWorkerTest {
         })
         val worker = worker(runtime = runningRuntime(execution), scope = CoroutineScope(StandardTestDispatcher(testScheduler)))
 
-        val results = mutableListOf<Result<JsWidget>>()
+        val results = mutableListOf<Result<RenderedMessage>>()
         val collector = launch {
             worker.renderMessage(roomId, messageId, messageType, messageData).collect { results += it }
         }
@@ -184,34 +180,34 @@ class TrUAPIChatWorkerTest {
 
     @Test
     fun `a disposed worker stops retrying instead of reopening`() = runTest {
-        val execution: WorkerExecution = mock()
+        val execution = mockk<WorkerExecution>(relaxed = true)
         val subscription = execution.renders({})
         val states = MutableStateFlow<WorkerState>(WorkerState.Running(execution))
-        val runtime: TrUAPIHostRuntime = mock()
-        whenever(runtime.workerExecutionState(productId)).thenReturn(states)
+        val runtime = mockk<TrUAPIHostRuntime>(relaxed = true)
+        every { runtime.workerExecutionState(productId) } returns states
         val worker = worker(runtime = runtime, scope = CoroutineScope(StandardTestDispatcher(testScheduler)))
 
-        val results = mutableListOf<Result<JsWidget>>()
+        val results = mutableListOf<Result<RenderedMessage>>()
         val collector = launch {
             worker.renderMessage(roomId, messageId, messageType, messageData).collect { results += it }
         }
         advanceUntilIdle()
-        verify(execution, times(1)).render(any(), any())
+        verify(exactly = 1) { execution.render(any(), any()) }
 
         states.value = WorkerState.Idle
         advanceUntilIdle()
 
-        verify(subscription).cancel()
-        verify(subscription).close()
+        verify(exactly = 1) { subscription.cancel() }
+        verify(exactly = 1) { subscription.close() }
         assertTrue(results.isEmpty())
-        verify(execution, times(1)).render(any(), any())
+        verify(exactly = 1) { execution.render(any(), any()) }
 
         collector.cancel()
     }
 
     @Test
     fun `a render on a worker whose scope is already cancelled still draws`() = runTest {
-        val execution: WorkerExecution = mock()
+        val execution = mockk<WorkerExecution>(relaxed = true)
         execution.renders({ drawOnce() })
         val workerScope = CoroutineScope(StandardTestDispatcher(testScheduler))
         val worker = worker(runtime = runningRuntime(execution), scope = workerScope)
@@ -221,22 +217,22 @@ class TrUAPIChatWorkerTest {
 
         val results = worker.renderMessage(roomId, messageId, messageType, messageData).toList()
 
-        assertEquals(listOf(Result.success(JsWidget.Spacer())), results)
-        verify(execution, times(1)).render(any(), any())
+        assertEquals(listOf(drawnSpacer), results)
+        verify(exactly = 1) { execution.render(any(), any()) }
     }
 
     @Test
     fun `a render whose execution dies before drawing is redrawn on the replacement execution`() = runTest {
-        val dying: WorkerExecution = mock()
-        val replacement: WorkerExecution = mock()
+        val dying = mockk<WorkerExecution>(relaxed = true)
+        val replacement = mockk<WorkerExecution>(relaxed = true)
         dying.renders({ throw CancellationException("execution disposed") })
         replacement.renders({ drawOnce() })
         val states = MutableStateFlow<WorkerState>(WorkerState.Running(dying))
-        val runtime: TrUAPIHostRuntime = mock()
-        whenever(runtime.workerExecutionState(productId)).thenReturn(states)
+        val runtime = mockk<TrUAPIHostRuntime>(relaxed = true)
+        every { runtime.workerExecutionState(productId) } returns states
         val worker = worker(runtime = runtime, scope = CoroutineScope(StandardTestDispatcher(testScheduler)))
 
-        val results = mutableListOf<Result<JsWidget>>()
+        val results = mutableListOf<Result<RenderedMessage>>()
         val collector = launch {
             worker.renderMessage(roomId, messageId, messageType, messageData).collect { results += it }
         }
@@ -248,16 +244,16 @@ class TrUAPIChatWorkerTest {
         advanceUntilIdle()
 
         // The whole list, not lastOrNull(): a failure emitted here is a visible flash in the cell.
-        assertEquals(listOf(Result.success(JsWidget.Spacer())), results)
-        verify(replacement, times(1)).render(any(), any())
-        verify(dying, times(1)).render(any(), any())
+        assertEquals(listOf(drawnSpacer), results)
+        verify(exactly = 1) { replacement.render(any(), any()) }
+        verify(exactly = 1) { dying.render(any(), any()) }
 
         collector.cancel()
     }
 
     @Test
     fun `an exception from the collector propagates instead of reopening the render`() = runTest {
-        val execution: WorkerExecution = mock()
+        val execution = mockk<WorkerExecution>(relaxed = true)
         execution.renders({ drawOnce() })
         val worker = worker(runtime = runningRuntime(execution))
         val boom = IllegalStateException("the feed blew up")
@@ -268,41 +264,41 @@ class TrUAPIChatWorkerTest {
 
         // kotlinx copies the exception for stack-trace recovery, so identity is not preserved.
         assertEquals(boom.message, thrown?.message)
-        verify(execution, times(1)).render(any(), any())
+        verify(exactly = 1) { execution.render(any(), any()) }
     }
 
     @Test
     fun `cancelling the collector stops the render instead of leaking it`() = runTest {
-        val execution: WorkerExecution = mock()
-        val replacement: WorkerExecution = mock()
+        val execution = mockk<WorkerExecution>(relaxed = true)
+        val replacement = mockk<WorkerExecution>(relaxed = true)
         val subscription = execution.renders({})
         val states = MutableStateFlow<WorkerState>(WorkerState.Running(execution))
-        val runtime: TrUAPIHostRuntime = mock()
-        whenever(runtime.workerExecutionState(productId)).thenReturn(states)
+        val runtime = mockk<TrUAPIHostRuntime>(relaxed = true)
+        every { runtime.workerExecutionState(productId) } returns states
         val worker = worker(runtime = runtime, scope = CoroutineScope(StandardTestDispatcher(testScheduler)))
 
         val collector = launch {
             worker.renderMessage(roomId, messageId, messageType, messageData).collect { }
         }
         advanceUntilIdle()
-        verify(execution).render(any(), any())
-        verify(subscription, never()).cancel()
+        verify(exactly = 1) { execution.render(any(), any()) }
+        verify(exactly = 0) { subscription.cancel() }
 
         collector.cancel()
         advanceUntilIdle()
 
-        verify(subscription).cancel()
-        verify(subscription).close()
+        verify(exactly = 1) { subscription.cancel() }
+        verify(exactly = 1) { subscription.close() }
         states.value = WorkerState.Running(replacement)
         advanceUntilIdle()
-        verify(replacement, never()).render(any(), any())
+        verify(exactly = 0) { replacement.render(any(), any()) }
     }
 
     @Test
     fun `dispatchEvent publishes a renderer action addressed by RenderContext ChatMessage`() = runTest {
-        val execution: WorkerExecution = mock()
-        val runtime: TrUAPIHostRuntime = mock()
-        whenever(runtime.workerExecutionState(productId)).thenReturn(flowOf(WorkerState.Running(execution)))
+        val execution = mockk<WorkerExecution>(relaxed = true)
+        val runtime = mockk<TrUAPIHostRuntime>(relaxed = true)
+        every { runtime.workerExecutionState(productId) } returns flowOf(WorkerState.Running(execution))
         val worker = worker(runtime = runtime)
         advanceUntilIdle()
 
@@ -320,7 +316,7 @@ class TrUAPIChatWorkerTest {
         )
 
         val captured = mutableListOf<HostRendererActionSubscribeItem>()
-        verify(runtime, times(2)).publishWorkerRendererAction(any(), argThat { captured += it; true })
+        verify(exactly = 2) { runtime.publishWorkerRendererAction(any(), capture(captured)) }
         assertEquals(RenderContext.ChatMessage(roomId.value, messageId, messageType), captured[0].context)
         assertEquals("onTap", captured[0].actionId)
         assertTrue(captured[0].payload.isEmpty())
@@ -349,38 +345,40 @@ class TrUAPIChatWorkerTest {
     // message would reach no card the product drew.
     @Test
     fun `a footer press publishes a renderer action addressed by RenderContext ChatRoomFooter`() = runTest {
-        val runtime = runningRuntime(mock())
+        val runtime = runningRuntime(mockk(relaxed = true))
         val worker = worker(runtime = runtime)
 
         worker.dispatchRoomFooterEvent(roomId, "register", "join", JsUiEvent.Type.ButtonClick)
 
-        verify(runtime).publishWorkerRendererAction(
-            eq(productId),
-            argThat { it.context == RenderContext.ChatRoomFooter(roomId.value, "register") && it.actionId == "join" },
-        )
+        verify(exactly = 1) {
+            runtime.publishWorkerRendererAction(
+                productId,
+                match { it.context == RenderContext.ChatRoomFooter(roomId.value, "register") && it.actionId == "join" },
+            )
+        }
     }
 
     @Test
     fun `onUserMessage publishes a chat action with peer native`() = runTest {
-        val execution: WorkerExecution = mock()
+        val execution = mockk<WorkerExecution>(relaxed = true)
         val worker = worker(runtime = runningRuntime(execution))
 
         val result = worker.onUserMessage(roomId, "hello")
 
         assertTrue(result.isSuccess)
-        var captured: HostChatActionSubscribeItem? = null
-        verify(execution).publishChatAction(argThat { captured = it; true })
+        val captured = slot<HostChatActionSubscribeItem>()
+        verify(exactly = 1) { execution.publishChatAction(capture(captured)) }
         assertEquals(
             HostChatActionSubscribeItem(roomId.value, "native", ChatActionPayload.MessagePosted(ChatMessageContent.Text("hello"))),
-            captured,
+            captured.captured,
         )
     }
 
     @Test
     fun `onUserMessage fails when the claim ends before the worker runs`() = runTest {
-        val runtime: TrUAPIHostRuntime = mock()
+        val runtime = mockk<TrUAPIHostRuntime>(relaxed = true)
         coEvery { claim.waitForExecution() } returns null
-        whenever(runtime.workerExecutionState(productId)).thenReturn(MutableStateFlow(WorkerState.Pending))
+        every { runtime.workerExecutionState(productId) } returns MutableStateFlow(WorkerState.Pending)
         val worker = worker(runtime = runtime)
 
         val result = worker.onUserMessage(roomId, "hello")
@@ -390,9 +388,9 @@ class TrUAPIChatWorkerTest {
 
     @Test
     fun `a publishChatAction failure is returned, not thrown`() = runTest {
-        val execution: WorkerExecution = mock()
+        val execution = mockk<WorkerExecution>(relaxed = true)
         val boom = ProductRuntimeException.Denied()
-        whenever(execution.publishChatAction(any())).thenThrow(boom)
+        every { execution.publishChatAction(any()) } throws boom
         val worker = worker(runtime = runningRuntime(execution))
 
         val result = worker.onUserMessage(roomId, "hello")
@@ -402,41 +400,41 @@ class TrUAPIChatWorkerTest {
 
     @Test
     fun `a message with no room id is refused instead of reaching the core`() = runTest {
-        val execution: WorkerExecution = mock()
+        val execution = mockk<WorkerExecution>(relaxed = true)
         val worker = worker(runtime = runningRuntime(execution))
 
         val result = worker.onUserMessage(null, "hello")
 
         assertTrue(result.exceptionOrNull() is IllegalArgumentException)
-        verify(execution, never()).publishChatAction(any())
+        verify(exactly = 0) { execution.publishChatAction(any()) }
     }
 
     @Test
     fun `a render with no room id fails instead of waiting on the core`() = runTest {
-        val execution: WorkerExecution = mock()
+        val execution = mockk<WorkerExecution>(relaxed = true)
         val worker = worker(runtime = runningRuntime(execution))
 
         val result = worker.renderMessage(null, messageId, messageType, messageData).first()
 
         assertTrue(result.exceptionOrNull() is IllegalArgumentException)
-        verify(execution, never()).render(any(), any())
+        verify(exactly = 0) { execution.render(any(), any()) }
     }
 
     @Test
     fun `an event with no room id is dropped instead of reaching the core`() = runTest {
-        val runtime = runningRuntime(mock())
+        val runtime = runningRuntime(mockk(relaxed = true))
         val worker = worker(runtime = runtime)
 
         worker.dispatchEvent(JsUiEvent(messageId, messageType, "action", JsUiEvent.Type.ButtonClick, roomId = null))
 
-        verify(runtime, never()).publishWorkerRendererAction(any(), any())
+        verify(exactly = 0) { runtime.publishWorkerRendererAction(any(), any()) }
     }
 
     @Test
     fun `onUserMessage propagates a genuine cancellation instead of returning a Result`() = runTest {
-        val runtime: TrUAPIHostRuntime = mock()
+        val runtime = mockk<TrUAPIHostRuntime>(relaxed = true)
         coEvery { claim.waitForExecution() } coAnswers { awaitCancellation() }
-        whenever(runtime.workerExecutionState(productId)).thenReturn(flow { awaitCancellation() })
+        every { runtime.workerExecutionState(productId) } returns flow { awaitCancellation() }
         val worker = worker(runtime = runtime)
 
         var result: Result<Unit>? = null
@@ -454,13 +452,13 @@ class TrUAPIChatWorkerTest {
 
     @Test
     fun `forwarding starts on the execution that follows a pending start, and moves to a replacement`() = runTest {
-        val first: WorkerExecution = mock()
-        val replacement: WorkerExecution = mock()
+        val first = mockk<WorkerExecution>(relaxed = true)
+        val replacement = mockk<WorkerExecution>(relaxed = true)
         val rooms = MutableSharedFlow<List<ProductChatRoom>>()
         val chatMessaging = FakeChatMessaging(rooms = rooms)
         val states = MutableStateFlow<WorkerState>(WorkerState.Pending)
-        val runtime: TrUAPIHostRuntime = mock()
-        whenever(runtime.workerExecutionState(productId)).thenReturn(states)
+        val runtime = mockk<TrUAPIHostRuntime>(relaxed = true)
+        every { runtime.workerExecutionState(productId) } returns states
 
         worker(runtime = runtime, chatMessaging = chatMessaging, scope = CoroutineScope(StandardTestDispatcher(testScheduler)))
         advanceUntilIdle()
@@ -469,14 +467,14 @@ class TrUAPIChatWorkerTest {
         advanceUntilIdle()
         rooms.emit(listOf(ProductChatRoom(roomId.value, RoomParticipation.ROOM_HOST)))
         advanceUntilIdle()
-        verify(first, times(1)).notifyChatRoomsChanged(any())
+        verify(exactly = 1) { first.notifyChatRoomsChanged(any()) }
 
         states.value = WorkerState.Running(replacement)
         advanceUntilIdle()
         rooms.emit(listOf(ProductChatRoom(roomId.value, RoomParticipation.ROOM_HOST)))
         advanceUntilIdle()
 
-        verify(replacement, times(1)).notifyChatRoomsChanged(any())
-        verify(first, times(1)).notifyChatRoomsChanged(any())
+        verify(exactly = 1) { replacement.notifyChatRoomsChanged(any()) }
+        verify(exactly = 1) { first.notifyChatRoomsChanged(any()) }
     }
 }

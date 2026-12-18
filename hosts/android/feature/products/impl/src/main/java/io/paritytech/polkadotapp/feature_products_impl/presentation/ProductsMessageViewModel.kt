@@ -9,12 +9,16 @@ import io.paritytech.polkadotapp.common.presentation.screens.BaseViewModel
 import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageId
 import io.paritytech.polkadotapp.feature_products_api.model.JsUiEvent
-import io.paritytech.polkadotapp.feature_products_api.model.JsWidget
 import io.paritytech.polkadotapp.feature_products_api.model.Product
 import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParameter
+import io.paritytech.polkadotapp.feature_products_api.presentation.widget.JsImageResolver
+import io.paritytech.polkadotapp.feature_products_api.presentation.widget.materials.CardMaterialsSlot
+import io.paritytech.polkadotapp.feature_products_api.presentation.widget.materials.MaterialImages
+import io.paritytech.polkadotapp.feature_products_api.presentation.widget.materials.MaterialsGl
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.message.ProductMessageRenderObserver
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.message.ProductsMessageContent
 import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductWorker
+import io.paritytech.polkadotapp.feature_products_impl.domain.worker.RenderedMessage
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,7 +29,7 @@ import kotlinx.coroutines.flow.onEach
  * ViewModel for rendering a single Products message.
  *
  * Takes the message content (scriptId + data bytes) and asynchronously
- * invokes the script executor to produce a widget tree.
+ * invokes the script executor to produce a widget tree, with the materials its `Materials` nodes draw.
  */
 @HiltViewModel(assistedFactory = ProductsMessageViewModel.Factory::class)
 class ProductsMessageViewModel @AssistedInject constructor(
@@ -35,12 +39,17 @@ class ProductsMessageViewModel @AssistedInject constructor(
     @Assisted private val product: Product,
     // Dagger cannot take a value class here: Kotlin mangles the factory method name.
     @Assisted("roomId") private val roomId: String?,
+    @Assisted imageResolver: JsImageResolver,
+    materialsGl: MaterialsGl,
+    materialImages: MaterialImages,
     private val renderObservers: Set<@JvmSuppressWildcards ProductMessageRenderObserver>,
 ) : BaseViewModel() {
     private val room = roomId?.let(::ProductChatIdParameter)
 
-    private val _state = MutableStateFlow<LoadingState<JsWidget>>(LoadingState.Loading)
-    val state: StateFlow<LoadingState<JsWidget>> = _state.asStateFlow()
+    private val _state = MutableStateFlow<LoadingState<RenderedMessage>>(LoadingState.Loading)
+    val state: StateFlow<LoadingState<RenderedMessage>> = _state.asStateFlow()
+
+    val materials = CardMaterialsSlot(materialsGl, { source -> materialImages.load(imageResolver, source) }, this, keepsPixelsWhenHidden = false)
 
     init {
         loadWidget()
@@ -63,11 +72,11 @@ class ProductsMessageViewModel @AssistedInject constructor(
             .launchIn(this)
     }
 
-    private fun handleRenderUpdate(result: Result<JsWidget>) {
+    private fun handleRenderUpdate(result: Result<RenderedMessage>) {
         result
             .logFailure("Error receiving render update  for message $messageId in ${product.id}")
-            .onSuccess { widget ->
-                _state.value = LoadingState.Loaded(widget)
+            .onSuccess { message ->
+                _state.value = LoadingState.Loaded(message)
                 renderObservers.forEach { it.onMessageRendered(product.id) }
             }
             .onFailure { error ->
@@ -83,6 +92,7 @@ class ProductsMessageViewModel @AssistedInject constructor(
             product: Product,
             worker: ProductWorker,
             @Assisted("roomId") roomId: String?,
+            imageResolver: JsImageResolver,
         ): ProductsMessageViewModel
     }
 }
