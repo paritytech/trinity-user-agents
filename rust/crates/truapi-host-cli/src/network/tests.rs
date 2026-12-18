@@ -4,10 +4,10 @@ use super::*;
 use crate::stack_descriptor::ROLE_NAMES;
 
 /// Hosts a built-in may route to, matched exactly: the paseo-next-v2 chains
-/// and identity backend, the previewnet stack, and every RPC endpoint of the
-/// pcf-devnet chains, since a run may pick any of them, and its identity
-/// backend. A refreshed bundled copy that routes elsewhere fails here
-/// on purpose.
+/// and identity backend, the previewnet stack, and the pcf-devnet identity
+/// backend and every RPC endpoint of its People, Asset Hub and Bulletin
+/// chains, since a run may pick any of them. A refreshed bundled copy that
+/// routes elsewhere fails here on purpose.
 const TEST_NETWORK_HOSTS: &[&str] = &[
 	"paseo-asset-hub-next-rpc.polkadot.io",
 	"paseo-people-next-system-rpc.polkadot.io",

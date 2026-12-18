@@ -1883,7 +1883,7 @@ once; without one the command runs on the copy it holds, so a server that does
 not answer stops nothing. Each command also refreshes the descriptor in the
 background while it runs, and a host that runs logs when a newer copy changes a
 chain, the network or the `generation` and needs a restart, and when one no
-longer lists the RPC URL a run over RPC picked for a chain or moves the `dub`
+longer lists the endpoint a run over RPC picked for a chain or moves the `dub`
 service or `dotns.popController`, which the host reads only when it starts. A
 copy that changes the `tld`, one that changes a field the core pins on a stack
 allowed reserved values, or one that the CLI cannot run on (for instance one
@@ -1898,18 +1898,18 @@ warning.
 `--out`, and a built-in network's copy the CLI cannot run on over either chain
 backend, so a shipped copy runs on both.
 
-Before a command runs, the endpoint the run picked for each chain of a
-stack-derived network (a built-in or a `--stack`) reached over RPC is asked for
-its genesis in parallel, and People, on the same connection once its genesis
-matches, for its `NetworkSuffix`. An endpoint that reports another genesis fails
-the checks, since its chain may have restarted from genesis after the descriptor
-in use was published. The CLI then fetches the descriptor once (10-second
-timeout), and when that brings another copy it starts the core on it, picks its
-endpoints again and repeats the checks once; otherwise the first error stands. A
-local file is not fetched again. A `NetworkSuffix` other than the `tld` fails
-the checks the same way, with an error that prints both. An endpoint that does
-not answer within 3 seconds, or a People chain without the storage item, is
-logged and left to fail on first use.
+Before a command runs on a stack-derived network (a built-in or a `--stack`)
+reached over RPC, the CLI asks the endpoint the run picked for each chain for
+its genesis, all in parallel, and People, on the same connection once its
+genesis matches, for its `NetworkSuffix`. An endpoint that reports another
+genesis fails the checks, since its chain may have restarted from genesis after
+the descriptor in use was published. The CLI then fetches the descriptor once
+(10-second timeout), and when that brings another copy it starts the core on
+it, picks its endpoints again and repeats the checks once; otherwise the first
+error stands. A local file is not fetched again. A `NetworkSuffix` other than
+the `tld` fails the checks the same way, with an error that prints both. An
+endpoint that does not answer within 3 seconds, or a People chain without the
+storage item, is logged and left to fail on first use.
 
 With `--chain-backend light-client` the endpoints are not used, and the light
 specs are checked instead (§14.3). A spec whose bytes differ from the

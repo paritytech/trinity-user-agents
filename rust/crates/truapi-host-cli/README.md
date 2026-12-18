@@ -1178,8 +1178,8 @@ A command reaches its chains in one of two ways:
   the current copy or a newer one, for instance while the server is down, every
   command fetches again. A newer copy the fetch stores is run at once. The
   descriptor is also refreshed in the background while a command runs, and a
-  running host logs when a newer copy needs a restart, no longer lists the RPC URL a
-  run over RPC picked for a chain, or moves the `dub` service or
+  running host logs when a newer copy needs a restart, no longer lists the
+  endpoint a run over RPC picked for a chain, or moves the `dub` service or
   `dotns.popController`, which it reads only when it starts. A published
   descriptor that changes the stack's `tld` is not kept, since every account
   derives under the TLD, and neither is one the CLI cannot run on, for instance
@@ -1198,15 +1198,15 @@ A command reaches its chains in one of two ways:
   the first command and kept like a built-in's copy; a local file is read on every
   run. Details below.
 
-Before anything runs, the endpoint the run picked for each chain of a stack reached
-over RPC is asked for its genesis, and People, once its genesis matches, for its
+Before anything runs on a stack reached over RPC, the CLI asks the endpoint the run
+picked for each chain for its genesis, and People, once its genesis matches, for its
 `NetworkSuffix`. An endpoint that reports a genesis other than the one it is routed
 as, or a `NetworkSuffix` other than the `tld`, fails the checks. The chain may have
 restarted after the descriptor was published, so the CLI fetches the descriptor once
-more and repeats the checks on the copy that brings, with its endpoints picked
-again; without one it is an error. An endpoint that does not answer within 3 seconds
-is logged and left to fail on first use. On the light client the light specs are
-checked instead, and the `NetworkSuffix` is not.
+more and, when that brings a newer copy, picks its endpoints again and repeats the
+checks on it; otherwise the failed check is an error. An endpoint that does not
+answer within 3 seconds is logged and left to fail on first use. On the light client
+the light specs are checked instead, and the `NetworkSuffix` is not.
 A fork of Polkadot may keep Polkadot's genesis hashes and use the `dot` TLD. Such a
 stack runs only with `--allow-reserved-values` (or `HOST_CLI_ALLOW_RESERVED_VALUES`),
 which is refused for a stack that names neither. The core then pins the stack to the

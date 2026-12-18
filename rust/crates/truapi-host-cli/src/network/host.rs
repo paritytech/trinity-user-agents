@@ -55,9 +55,10 @@ impl CliStackHost {
 	}
 
 	/// What `descriptor`, the copy the core runs now, moves from what the
-	/// command started on, for the log: each chain whose picked RPC URL it no
-	/// longer lists, on a run over RPC, then the identity backend and
-	/// `dotns.popController`. `None` when it moves nothing.
+	/// command started on, worded for the log. On a run over RPC that is each
+	/// chain whose picked RPC URL it no longer lists; on either backend, the
+	/// identity backend and `dotns.popController` when they change. `None`
+	/// when it moves nothing.
 	fn moved_routes(&self, descriptor: &str) -> Option<String> {
 		let started_on = self.started_on.as_ref()?;
 		let descriptor = serde_json::from_str::<Descriptor>(descriptor).ok()?;
