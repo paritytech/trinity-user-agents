@@ -434,7 +434,8 @@ pub enum StackError {
 	/// contract the host needs.
 	#[display("stack descriptor names no {service}")]
 	MissingService {
-		/// The missing service or contract, as the descriptor names it.
+		/// What is missing, in a few words that use the descriptor's names,
+		/// such as `ipfs-gateway service`.
 		service: &'static str,
 	},
 }
