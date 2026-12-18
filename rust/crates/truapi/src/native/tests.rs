@@ -2893,7 +2893,7 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_tells_the_host() {
 			.find(|chain| chain.chain_id == chain_id)
 			.expect("a stack chain")
 	};
-	let location = asset.location(50);
+	let location = crate::stack::AssetLocation::new(&asset, 50);
 	let callbacks = Arc::new(EventCallbacks::new());
 	let mut asset_hub = crate::chain::Node::new(3, 5);
 	asset_hub.metadata = ASSET_HUB_METADATA;

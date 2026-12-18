@@ -352,6 +352,131 @@ fn facts_the_chains_no_longer_confirm_are_dropped() {
 	);
 }
 
+/// People keys its copy of the asset by this location, so these bytes are
+/// what the live chains hold the copy under: Paseo Next's pUSD from Asset Hub
+/// 1500, and Polkadot's 7873 from Asset Hub 1000, both in pallet 50.
+#[test]
+fn the_location_is_the_key_the_chains_hold_the_copy_under() {
+	let paseo_next = fixtures::nightly_pusd();
+	let polkadot = PaymentAsset { id: 7873, issuer_para_id: 1000, ..fixtures::nightly_pusd() };
+
+	assert_eq!(
+		[
+			AssetLocation::new(&paseo_next, 50).to_string(),
+			AssetLocation::new(&polkadot, 50).to_string()
+		],
+		["0x010300711704320576c8eb0b", "0x010300a10f043205057b"]
+	);
+}
+
+/// The chains decide what names the asset and how its amounts read: a config
+/// that names another asset or the wrong decimals sends payments to the wrong
+/// asset or shows amounts off by orders of magnitude. How the app shows the
+/// asset, and every other asset and chain, stay as the config has them.
+#[test]
+fn the_asset_takes_what_the_chains_say_and_keeps_how_the_app_shows_it() {
+	let mut config: Vec<Map<String, Value>> = serde_json::from_value(json!([
+		{
+			"chainId": "nightly-ah",
+			"assets": [
+				{ "assetId": 0, "symbol": "PAS", "precision": 12, "type": "native" },
+				{
+					"assetId": 3,
+					"symbol": "pUSD",
+					"precision": 18,
+					"name": "Digital dollar",
+					"type": "statemine",
+					"typeExtras": { "assetId": "50000413", "isSufficient": true, "other": 1 },
+				},
+			],
+		},
+		{
+			"chainId": "nightly-people",
+			"assets": [{
+				"assetId": 1,
+				"symbol": "pUSD",
+				"precision": 6,
+				"icon": "https://icons.test.invalid/pusd.svg",
+				"type": "statemine",
+				"typeExtras": { "assetId": "0x0102", "palletName": "Assets", "isSufficient": true },
+			}],
+		},
+		{ "chainId": "other", "assets": [{ "assetId": 3, "symbol": "OTH", "precision": 10 }] },
+	]))
+	.expect("a chain list");
+	pusd_facts().write_into(&fixtures::nightly_pusd(), &mut config);
+
+	let expected = json!([
+		{
+			"chainId": "nightly-ah",
+			"assets": [
+				{ "assetId": 0, "symbol": "PAS", "precision": 12, "type": "native" },
+				{
+					"assetId": 3,
+					"symbol": "pUSD",
+					"precision": 6,
+					"name": "Digital dollar",
+					"type": "statemine",
+					"typeExtras": {
+						"assetId": "50000413",
+						"palletName": "Assets",
+						"isSufficient": true,
+						"other": 1,
+					},
+				},
+			],
+		},
+		{
+			"chainId": "nightly-people",
+			"assets": [{
+				"assetId": 1,
+				"symbol": "pUSD",
+				"precision": 6,
+				"icon": "https://icons.test.invalid/pusd.svg",
+				"type": "statemine",
+				"typeExtras": {
+					"assetId": format!("0x{PUSD_LOCATION}"),
+					"palletName": "Assets",
+					"isSufficient": false,
+				},
+			}],
+		},
+		{ "chainId": "other", "assets": [{ "assetId": 3, "symbol": "OTH", "precision": 10 }] },
+	]);
+	assert_eq!(Value::from(config), expected);
+}
+
+/// Without the asset under its kept id the app has nothing to pay in, so a
+/// chain's entry that lacks it gets it. A chain the config has no entry for
+/// gets none, since the app would not reach it.
+#[test]
+fn an_entry_without_the_asset_gets_it() {
+	let mut config: Vec<Map<String, Value>> = serde_json::from_value(json!([
+		{ "chainId": "nightly-people", "assets": [{ "assetId": 0, "symbol": "PAS", "precision": 10 }] },
+	]))
+	.expect("a chain list");
+	pusd_facts().write_into(&fixtures::nightly_pusd(), &mut config);
+
+	let expected = json!([{
+		"chainId": "nightly-people",
+		"assets": [
+			{ "assetId": 0, "symbol": "PAS", "precision": 10 },
+			{
+				"assetId": 1,
+				"symbol": "pUSD",
+				"precision": 6,
+				"type": "statemine",
+				"typeExtras": {
+					"assetId": format!("0x{PUSD_LOCATION}"),
+					"palletName": "Assets",
+					"isSufficient": false,
+				},
+			},
+		],
+	}]);
+	assert_eq!(Value::from(config), expected);
+}
+
 /// What [`pusd`] holds without People's copy of the asset.
 fn pusd_without_the_copy() -> Vec<([u8; 32], Vec<u8>, Vec<u8>)> {
 	let mut values = pusd();
