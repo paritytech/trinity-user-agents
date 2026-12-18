@@ -10,11 +10,44 @@ use super::{
 	host_chain::HostChain,
 	payment_asset_reads::{PaymentAssetChains, PaymentAssetFacts},
 };
-use crate::store::{Db, core_db_config};
+use crate::{
+	host_logic::funding::DECIMALS_LIMIT,
+	store::{Db, core_db_config},
+};
 
 /// The longest symbol, in bytes, a token in a chain config can have: the most
 /// Asset Hub allows for an asset's symbol.
 pub const MAX_SYMBOL_BYTES: usize = 50;
+
+/// A token's symbol and the number of decimals of its amounts, as a chain
+/// config shows them.
+///
+/// Its symbol is 1 to [`MAX_SYMBOL_BYTES`] bytes long and it has at most
+/// [`DECIMALS_LIMIT`] decimals.
+#[derive(PartialEq)]
+#[cfg_attr(test, derive(Clone, Debug))]
+pub struct Token {
+	symbol: String,
+	decimals: u8,
+}
+
+impl Token {
+	/// `symbol` with `decimals`, `None` outside the limits [`Token`] names.
+	pub fn try_new(symbol: String, decimals: u8) -> Option<Self> {
+		let fits = (1..=MAX_SYMBOL_BYTES).contains(&symbol.len()) && decimals <= DECIMALS_LIMIT;
+		fits.then_some(Self { symbol, decimals })
+	}
+
+	/// The token's symbol.
+	pub fn symbol(&self) -> &str {
+		&self.symbol
+	}
+
+	/// The number of decimals of the token's amounts.
+	pub fn decimals(&self) -> u8 {
+		self.decimals
+	}
+}
 
 /// Why a host's chain config could not take the stack's chains.
 #[must_use]
