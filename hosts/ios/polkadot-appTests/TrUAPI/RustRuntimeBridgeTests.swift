@@ -784,6 +784,23 @@ struct RustRuntimeBridgeTests {
         #expect(current.variant == ThemeVariant.light)
     }
 
+    /// Products read a theme made from a hue by its key and its variant, so a night hue must reach them as dark.
+    @Test(arguments: [(false, ThemeVariant.light), (true, ThemeVariant.dark)])
+    func hueThemeReachesProductsByKeyAndVariant(night: Bool, variant: ThemeVariant) async throws {
+        let selection = ThemeSelection.hue(230, night: night)
+        let themeManager = MockThemeManager(selection: selection)
+        let bridge = makeBridge(themeManager: themeManager)
+        let execution = MockProductExecution()
+        bridge.attach(execution)
+
+        try await withTimeout(.hangGuard) { await execution.awaitThemeChange() }
+
+        #expect(try bridge.currentTheme() == HostThemeSubscribeItem(
+            name: ThemeName.custom(selection.rawValue),
+            variant: variant
+        ))
+    }
+
     /// Core storage keys (`Data`) are hex-encoded for the underlying store;
     /// a write then read round-trips through the hex key.
     @Test func coreStorageBackendHexEncodesKeys() throws {

@@ -1,4 +1,5 @@
 import DesignSystem
+import Keystore_iOS
 import SwiftUI
 
 struct DebugThemeSelectionView: View {
@@ -7,6 +8,8 @@ struct DebugThemeSelectionView: View {
 
     @State private var mode: ThemeMode
     @State private var typography: TypographySelection
+    @State private var minimalOnboarding = SettingsManager.shared.isMinimalOnboardingEnabled
+    @State private var onboardingReset = false
 
     init(
         themeManager: ThemeManagerProtocol,
@@ -21,6 +24,7 @@ struct DebugThemeSelectionView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
+                onboardingSection
                 themeModeSection
                 typographyFamilySection
                 colorsSection
@@ -33,6 +37,24 @@ struct DebugThemeSelectionView: View {
     }
 
     // MARK: Sections
+
+    private var onboardingSection: some View {
+        section(title: "Onboarding") {
+            VStack(alignment: .leading, spacing: 12) {
+                Toggle("Minimal: name and theme on one screen", isOn: $minimalOnboarding)
+                    .onChange(of: minimalOnboarding) { _, enabled in
+                        SettingsManager.shared.set(value: enabled, for: SettingsKey.minimalOnboardingEnabled.rawValue)
+                    }
+                Button(onboardingReset ? "Restart the app to see it" : "Show the theme step again") {
+                    SettingsManager.shared.set(value: false, for: .themeSelected)
+                    onboardingReset = true
+                }
+            }
+            .typography(.bodyLarge)
+            .foregroundStyle(.fgPrimary)
+            .padding(16)
+        }
+    }
 
     private var themeModeSection: some View {
         section(title: "Theme Mode") {
@@ -148,7 +170,6 @@ struct DebugThemeSelectionView: View {
 
     // MARK: Pieces
 
-    @ViewBuilder
     private func section(title: String, @ViewBuilder content: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title.uppercased())

@@ -13,7 +13,6 @@ final class ThemeSelectionViewModel {
     struct Swatch: Identifiable {
         let id: ThemeSelection
         let index: Int
-        let name: String
         let backgroundColor: Color
         let foregroundColor: Color
     }
@@ -28,6 +27,7 @@ final class ThemeSelectionViewModel {
     }
 
     let swatches: [Swatch]
+    let line: DSThemeLineModel
     let previewMessages: [PreviewMessage]
     private(set) var selected: ThemeSelection
     private(set) var committed: ThemeSelection
@@ -42,6 +42,8 @@ final class ThemeSelectionViewModel {
     var showsConfirmButton: Bool { confirmsOnButton }
 
     var waitsForBubblesBeforeChrome: Bool { context == .onboarding }
+
+    var showsThemeLine: Bool { context == .settings }
 
     private let context: Context
     private let themeManager: ThemeManagerProtocol
@@ -62,6 +64,7 @@ final class ThemeSelectionViewModel {
         let current = Self.selection(from: themeManager.mode)
         selected = current
         committed = current
+        line = DSThemeLineModel(initialTheme: current)
         previewMessages = Self.makePreviewMessages()
 
         // Each swatch shows its own theme's colors
@@ -70,7 +73,6 @@ final class ThemeSelectionViewModel {
             return Swatch(
                 id: selection,
                 index: index,
-                name: selection.displayName,
                 backgroundColor: Color(uiColor: colors.bgActionSecondary),
                 foregroundColor: Color(uiColor: colors.bgSurfaceContainerInverted)
             )

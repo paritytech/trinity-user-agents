@@ -14,11 +14,8 @@ enum ClaimUsernameViewFactory {
     static func createLiteClaimView(
         observer: RootStateObserving
     ) -> ClaimUsernameViewProtocol? {
-        guard let hasWallets = try? RootEntropyManager.shared.hasRootEntropy() else {
-            return nil
-        }
-
-        guard let interactor = createLiteInteractor(hasWallets: hasWallets) else {
+        guard let hasWallets = try? RootEntropyManager.shared.hasRootEntropy(),
+              let interactor = createLiteInteractor(hasWallets: hasWallets) else {
             return nil
         }
 
@@ -33,7 +30,7 @@ enum ClaimUsernameViewFactory {
                 recoverable: !hasWallets,
                 full: false
             ),
-            prefilledUsername: nil,
+            prefilledUsername: MinimalOnboardingDraft.takeUsername(),
             logger: Logger.shared
         )
 
@@ -46,7 +43,7 @@ enum ClaimUsernameViewFactory {
         return view
     }
 
-    private static func createLiteInteractor(hasWallets: Bool) -> ClaimLiteUsernameInteractor? {
+    static func createLiteInteractor(hasWallets: Bool) -> ClaimLiteUsernameInteractor? {
         let operationQueue = OperationManagerFacade.sharedDefaultQueue
         let timeProvider = ChainTimeProvider(
             chainId: AppConfig.Chains.chatChain,

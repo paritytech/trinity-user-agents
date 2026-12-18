@@ -9,7 +9,6 @@ struct SettingsContentInput {
     let attentionItems: Set<SettingsViewModel.CellType>
     let isRestoredBalanceWaiting: Bool
     let selectedCurrencyCode: String?
-    let selectedThemeName: String?
     let selectedPrivacyStrategy: RecyclingStrategyType?
     let paymentsBackupStatus: CoinageAccountBackupStatus?
     let appVersion: String?
@@ -120,7 +119,7 @@ private extension SettingsViewModelFactory {
     ) -> DSMenuListItemRightSlot.Style? {
         switch cellType {
         case .theme:
-            input.selectedThemeName.map(DSMenuListItemRightSlot.Style.labelChevron)
+            .chevron
         case .paymentsBackup:
             input.paymentsBackupStatus.map { .labelOnly(statusText(for: $0)) }
         case .tabBarLabels:
