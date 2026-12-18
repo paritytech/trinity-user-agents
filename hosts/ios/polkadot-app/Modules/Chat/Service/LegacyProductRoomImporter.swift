@@ -60,8 +60,8 @@ final class LegacyProductRoomImporter: @unchecked Sendable {
                 let port = String(header.roomId[..<colon])
                 let roomName = String(header.roomId[header.roomId.index(after: colon)...])
                 if let local = try? ProductId("localhost:\(port)"), !roomName.isEmpty {
-                    try await blockPermanently(productId: local, roomId: roomName, store: store)
-                    try await blockPermanently(productId: productId, roomId: header.roomId, store: store)
+                    _ = try await blockPermanently(productId: local, roomId: roomName, store: store)
+                    _ = try await blockPermanently(productId: productId, roomId: header.roomId, store: store)
                     outcomes[ProductRoomRef(productId: local.rawValue, roomId: roomName)] = .blocked
                     outcomes[ref] = .blocked
                     continue

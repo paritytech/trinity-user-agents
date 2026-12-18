@@ -62,6 +62,7 @@
         let handler: TrUAPIChatHandler
         let bot: ProductBot
         let webView: WKWebView
+        let hostWindow: UIWindow
 
         init(
             product: ProductId, provider: ProductChatStoreProvider, store: RustNativeProductRoomStore,
@@ -100,7 +101,14 @@
             workers.publish([product: execution])
             let configuration = WKWebViewConfiguration()
             configuration.websiteDataStore = .nonPersistent()
-            webView = WKWebView(frame: .zero, configuration: configuration)
+            webView = WKWebView(frame: CGRect(x: -1, y: -1, width: 1, height: 1), configuration: configuration)
+            webView.alpha = 0
+            webView.isUserInteractionEnabled = false
+            // Like the app's worker engine, keep the Worker's web view in a window so WebKit does not throttle it.
+            let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            hostWindow = UIWindow(windowScene: scene)
+            hostWindow.isHidden = false
+            hostWindow.addSubview(webView)
             try TrUAPIHost.installProductScripts(into: webView, endpoint: execution.startWsBridge(bindPort: 0))
         }
 
@@ -119,6 +127,8 @@
         func stop() async {
             await handler.dispose()
             webView.stopLoading()
+            webView.removeFromSuperview()
+            hostWindow.isHidden = true
             execution.close()
         }
 
