@@ -221,19 +221,15 @@ arrives off the main thread. One `StackNotices` serves the whole process, so a
 notice the user closed stays closed until the app is started again.
 
 The app's dotNS TLD is the bundled stack's: `BundledStackTldProvider`, which
-`ProductsModule` binds as the `DotNsTldProvider`, reads `tld()` from the
-`Stack` it opens, and reads no chain. It opens the stack, which loads the core,
-on the first read rather than when the app builds its initializers on the main
-thread at start, and `getTld()` opens it on the IO dispatcher, since those
-initializers read the TLD from coroutines on the main thread. The core refuses
-any copy of the stack that changes the TLD, so it stays the same for as long as
-the build is installed, and the wallet derives its reserved identities under
-the TLD the core runs. A build whose stack does not open has no TLD. Older
-builds read the TLD from the People chain and saved it. `SavedDotNsTldCleanup`
-removes that copy at launch, on the IO dispatcher, and when it differs from the
-stack's TLD it writes a warning under `truapi.stack`, which leaves the device
-on builds that report to Sentry: the install's accounts then derive under other
-keys, which the app cannot show otherwise.
+`ProductsModule` binds as the `DotNsTldProvider`, reads it from the
+`networkSuffix()` of the `Stack` it opens, the TLD's bytes, and reads no chain.
+It opens the stack, which loads the core, on the first read rather than when
+the app builds its initializers on the main thread at start, and `getTld()`
+opens it on the IO dispatcher, since those initializers read the TLD from
+coroutines on the main thread. The core refuses any copy of the stack that
+changes the TLD, so it stays the same for as long as the build is installed,
+and the wallet derives its reserved identities under the TLD the core runs. A
+build whose stack does not open has no TLD.
 
 ### Chain agreement
 
