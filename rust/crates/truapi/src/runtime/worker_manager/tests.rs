@@ -245,6 +245,49 @@ fn the_wait_before_a_restart_does_not_end_the_run_of_crashes() {
 	);
 }
 
+fn running_after_one_crash() -> (Arc<WorkerManager>, Arc<WorkerExecution>) {
+	let (manager, engine) = observed();
+	let product = ProductId::for_test("a.dot");
+	manager.acquire(&product);
+	assert_eq!(run_then_crash(&manager, &engine, 0, 0), None);
+
+	let attempt = engine.latest();
+	let execution = open(&manager, &attempt).unwrap();
+	attempt.module_started();
+	execution.connected();
+	(manager, execution)
+}
+
+#[test]
+fn waiting_to_reconnect_does_not_end_the_run_of_crashes() {
+	let retry_after_disconnect = |running_ms| {
+		let (manager, execution) = running_after_one_crash();
+		NOW_MS.set(running_ms);
+		execution.disconnected();
+		NOW_MS.set(running_ms + 90_000);
+		let retry =
+			manager.fail(execution.product(), execution.id(), WorkerFailure::Timeout, Some(1));
+		match retry.expect("the deadline must fail the disconnected worker") {
+			Retry::Now => Duration::ZERO,
+			Retry::After(wait) => wait,
+		}
+	};
+
+	assert_eq!(retry_after_disconnect(2_000), RESTART_BACKOFF_FIRST);
+	assert_eq!(retry_after_disconnect(CRASH_RUN_WINDOW_MS + 1), Duration::ZERO);
+}
+
+#[test]
+fn reconnecting_starts_a_fresh_interval_of_healthy_time() {
+	let (manager, execution) = running_after_one_crash();
+	NOW_MS.set(35_000);
+	execution.disconnected();
+	NOW_MS.set(36_000);
+	execution.connected();
+
+	assert_eq!(exited(&manager, execution.product(), execution.id(), 71_000), Some(1_000));
+}
+
 // A reload starts the product afresh, so the crashes of the version it replaces
 // do not count against the one that follows.
 #[test]

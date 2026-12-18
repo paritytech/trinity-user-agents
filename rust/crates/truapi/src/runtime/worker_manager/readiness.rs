@@ -182,7 +182,7 @@ impl WorkerManager {
 				execution::live_socket(execution).and_then(|socket| socket.select_funding());
 			if !was_running {
 				let execution = execution.clone();
-				demand.running_since_ms.get_or_insert((self.now_ms)());
+				demand.running_since_ms = Some((self.now_ms)());
 				demand.timer.take();
 				ledger.observers.send(&attempt.product, WorkerState::Running { execution });
 			}
@@ -193,6 +193,7 @@ impl WorkerManager {
 		} else if was_running {
 			readiness.generation += 1;
 			let generation = readiness.generation;
+			demand.finish_running((self.now_ms)());
 			ledger.observers.send(&attempt.product, WorkerState::Pending);
 			drop(ledger);
 			self.arm_deadline(&attempt.product, attempt.id, generation);

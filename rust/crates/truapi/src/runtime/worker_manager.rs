@@ -135,6 +135,14 @@ struct Demand {
 }
 
 impl Demand {
+	fn finish_running(&mut self, now: u64) {
+		if let Some(since) = self.running_since_ms.take() &&
+			now.saturating_sub(since) > CRASH_RUN_WINDOW_MS
+		{
+			self.crash_run = None;
+		}
+	}
+
 	fn state(&self) -> WorkerState {
 		self.readiness
 			.as_ref()
@@ -434,12 +442,7 @@ impl WorkerManager {
 	}
 
 	fn record_crash(demand: &mut Demand, now: u64) -> (u32, Retry) {
-		if demand
-			.running_since_ms
-			.is_some_and(|since| now.saturating_sub(since) > CRASH_RUN_WINDOW_MS)
-		{
-			demand.crash_run = None;
-		}
+		demand.finish_running(now);
 		let run = demand.crash_run.get_or_insert_with(|| CrashRun {
 			crashes: 0,
 			backoff: Backoff::new(RESTART_BACKOFF_FIRST, RESTART_BACKOFF_LONGEST),
@@ -579,7 +582,7 @@ impl WorkerManager {
 		self.ledger().references.get(product).map_or(0, |demand| demand.count)
 	}
 
-	/// Whether this attempt has ever reached Running.
+	/// Whether the manager is timing this attempt's current run.
 	#[cfg(test)]
 	pub fn ran(&self, product: &ProductId) -> bool {
 		self.ledger()
