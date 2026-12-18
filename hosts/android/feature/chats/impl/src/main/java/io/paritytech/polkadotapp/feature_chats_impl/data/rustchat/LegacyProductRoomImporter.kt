@@ -9,6 +9,7 @@ import io.paritytech.polkadotapp.database.dao.MessageRevisionDao
 import io.paritytech.polkadotapp.database.model.ChatMessageLocal
 import io.paritytech.polkadotapp.database.model.ChatMessageReactionLocal
 import io.paritytech.polkadotapp.database.model.ChatRoomLocal
+import io.paritytech.polkadotapp.database.model.MessageRevisionLocal
 import io.paritytech.polkadotapp.feature_chats_api.domain.LegacyProductChatSource
 import io.paritytech.polkadotapp.feature_chats_api.domain.LegacyProductRoomFooter
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatExtensionId
@@ -32,6 +33,7 @@ import uniffi.truapi.ImportedChatMessage
 import uniffi.truapi.ImportedChatReaction
 import uniffi.truapi.ImportedProductRoom
 import uniffi.truapi.LegacyRoomOwnership
+import uniffi.truapi.NativeChatRevision
 import uniffi.truapi.NativeChatStore
 import uniffi.truapi.ProductId
 import java.util.Base64
@@ -161,14 +163,9 @@ class LegacyProductRoomImporter @Inject constructor(
     }
 
     private suspend fun readRoom(room: ChatRoomLocal, ref: ProductRoomRef): ImportedProductRoom {
-        if (messageRevisionDao.hasRevisionsForChat(room.id)) {
-            throw UnsupportedLegacyRoomException("room holds edit revisions")
-        }
-        // The reaction table holds the current state. Add/remove events are not separate bubbles.
-        val rows = chatMessageDao.getMessagesForImport(room.id).filterNot { row ->
-            row.type == ChatMessageLocal.Type.REACTED || row.type == ChatMessageLocal.Type.REACTION_REMOVED
-        }
+        val rows = displayRows(chatMessageDao.getMessagesForImport(room.id))
         val messageIds = rows.map { it.id }
+        val revisionsByMessage = revisionsByMessage(room.id, messageIds.toSet())
         val reactionsByMessage = if (messageIds.isEmpty()) {
             emptyMap()
         } else {
@@ -176,7 +173,13 @@ class LegacyProductRoomImporter @Inject constructor(
                 .flatMap { chatMessageReactionDao.getReactionsForMessages(it) }
                 .groupBy { it.messageId }
         }
-        val messages = rows.map { row -> row.toImported(ref.extensionId, reactionsByMessage[row.id].orEmpty()) }
+        val messages = rows.map { row ->
+            row.toImported(
+                ref.extensionId,
+                reactionsByMessage[row.id].orEmpty(),
+                revisionsByMessage[row.id].orEmpty(),
+            )
+        }
         val name = room.name?.takeIf { it.isNotEmpty() }
             ?: source.productName(ref.productId)?.takeIf { it.isNotEmpty() }
             ?: throw UnsupportedLegacyRoomException("room has no name")
@@ -191,6 +194,30 @@ class LegacyProductRoomImporter @Inject constructor(
         )
     }
 
+    // The reaction table holds the current reactions and message_revisions the edits: their event rows are not bubbles.
+    private fun displayRows(rows: List<ChatMessageLocal>): List<ChatMessageLocal> = rows.filter { row ->
+        when (row.type) {
+            ChatMessageLocal.Type.REACTED, ChatMessageLocal.Type.REACTION_REMOVED -> false
+            ChatMessageLocal.Type.EDITED -> if (row.origin.type == ChatMessageLocal.OriginType.USER) {
+                false
+            } else {
+                throw UnsupportedLegacyRoomException("edit ${row.id} was not made by the user")
+            }
+            else -> true
+        }
+    }
+
+    private suspend fun revisionsByMessage(
+        chatId: ByteArray,
+        messageIds: Set<String>,
+    ): Map<String, List<MessageRevisionLocal>> {
+        val revisions = messageRevisionDao.getRevisionsForChat(chatId).groupBy { it.messageId }
+        revisions.keys.sorted().firstOrNull { it !in messageIds }?.let { target ->
+            throw UnsupportedLegacyRoomException("an edit targets $target, which is not a message of the room")
+        }
+        return revisions
+    }
+
     private fun footerForImport(ref: ProductRoomRef): ChatRoomFooter = when (val footer = source.roomFooter(ref.productId, ref.roomId)) {
         LegacyProductRoomFooter.Missing -> ChatRoomFooter.TextInput
         is LegacyProductRoomFooter.Stored -> footer.footer
@@ -200,18 +227,20 @@ class LegacyProductRoomImporter @Inject constructor(
     private fun ChatMessageLocal.toImported(
         extensionId: ChatExtensionId,
         reactionRows: List<ChatMessageReactionLocal>,
+        revisions: List<MessageRevisionLocal>,
     ): ImportedChatMessage {
         val (author, participantId) = originParticipant(origin, extensionId)
-        val body = decodeBody(this, extensionId)
+        val edited = editedState(id, author, decodeBody(this, extensionId), revisions)
         return ImportedChatMessage(
             messageId = id,
             author = author,
             originParticipantId = participantId,
             timestamp = timestamp.toULongTimestamp("message timestamp"),
-            body = body,
+            body = edited.body,
             status = status.toCoreStatus(),
             replyTo = replyToMessageId,
-            editedAt = null,
+            editedAt = edited.editedAt,
+            revision = edited.revision,
             order = sortOrder,
             unread = status == ChatMessageLocal.Status.NEW && origin.type != ChatMessageLocal.OriginType.USER,
             reactions = reactionRows
@@ -219,6 +248,52 @@ class LegacyProductRoomImporter @Inject constructor(
                 .sortedWith(compareBy<ImportedChatReaction> { it.emoji }.thenBy { it.participantId }),
         )
     }
+
+    /**
+     * Room keeps each edit of a message as a message_revisions row, one per time, and the chat draws the revision
+     * with the latest time. The store keeps an edited message as it keeps any edit: the latest text, its time, and
+     * the one revision that edit replaced, with the time it had. Older revisions are not imported.
+     */
+    private fun editedState(
+        messageId: String,
+        author: ChatMessageAuthor,
+        original: ChatMessageBody,
+        revisions: List<MessageRevisionLocal>,
+    ): EditedState {
+        if (revisions.isEmpty()) return EditedState(original, editedAt = null, revision = null)
+        if (author != ChatMessageAuthor.USER || original !is ChatMessageBody.Text) {
+            throw UnsupportedLegacyRoomException("message $messageId has edits but is not the user's text")
+        }
+        val chain = revisions.sortedBy { it.timestamp }
+        val latest = chain.last()
+        val previous = chain.getOrNull(chain.size - 2)
+        return EditedState(
+            body = ChatMessageBody.Text(revisionText(latest)),
+            editedAt = latest.timestamp.toULongTimestamp("edit time"),
+            revision = NativeChatRevision(
+                body = previous?.let { ChatMessageBody.Text(revisionText(it)) } ?: original,
+                editedAt = previous?.timestamp?.toULongTimestamp("edit time"),
+            ),
+        )
+    }
+
+    private fun revisionText(revision: MessageRevisionLocal): String {
+        val content = try {
+            BinaryScale.decodeFromByteArray<ChatMessageContentLocal>(revision.content)
+        } catch (error: Exception) {
+            throw UnsupportedLegacyRoomException("an edit of message ${revision.messageId} does not decode", error)
+        }
+        val text = when (content) {
+            is ChatMessageContentLocal.Text -> content.text
+            is ChatMessageContentLocal.RichText ->
+                content.content.text.takeIf { content.content.attachments.isNullOrEmpty() }
+            else -> null
+        }
+        return text
+            ?: throw UnsupportedLegacyRoomException("an edit of message ${revision.messageId} is not plain text")
+    }
+
+    private class EditedState(val body: ChatMessageBody, val editedAt: ULong?, val revision: NativeChatRevision?)
 
     private fun decodeBody(row: ChatMessageLocal, extensionId: ChatExtensionId): ChatMessageBody {
         if (row.type != ChatMessageLocal.Type.TEXT && row.type != ChatMessageLocal.Type.CUSTOM) {

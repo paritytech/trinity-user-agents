@@ -1400,6 +1400,7 @@ fn imported_message(
 		status: ChatMessageStatus::Sent,
 		reply_to: None,
 		edited_at: None,
+		revision: None,
 		order,
 		unread: false,
 		reactions: Vec::new(),
@@ -1669,6 +1670,186 @@ fn an_imported_room_that_was_deleted_does_not_come_back() {
 		Ok(ChatImportOutcome::AlreadyImported)
 	);
 	assert!(messages(&store, &ctx, "gone").is_empty());
+}
+
+#[test]
+fn an_imported_edit_keeps_the_last_revision_and_later_edits_follow_the_store_rule() {
+	let (_dir, path, store) = open_store();
+	let ctx = product_ctx("edits.dot");
+	let text = |text: &str| ChatMessageBody::Text { text: text.into() };
+	let card_body = ChatMessageBody::Custom {
+		message: ChatCustomBody { message_type: "game.card".into(), payload: vec![4, 2] },
+		alt: Some("Card".into()),
+	};
+
+	// A user message edited from "first" to "second", "third" and "fourth" keeps
+	// "fourth" and the revision it replaced.
+	let mut edited_three_times =
+		imported_message("u1", ChatMessageAuthor::User, "user", 10, text("fourth"));
+	edited_three_times.edited_at = Some(1_700_000_000_300);
+	edited_three_times.revision =
+		Some(NativeChatRevision { body: text("third"), edited_at: Some(1_700_000_000_200) });
+	let mut card =
+		imported_message("p1", ChatMessageAuthor::Product, "product", 20, card_body.clone());
+	card.unread = true;
+	card.reactions = vec![ImportedChatReaction {
+		participant_id: "product".into(),
+		emoji: "🎲".into(),
+		seen: false,
+	}];
+	let mut reply_to_edited =
+		imported_message("u2", ChatMessageAuthor::User, "user", 30, text("ok"));
+	reply_to_edited.reply_to = Some("u1".into());
+	// A message edited once keeps its original body, which had no edit mark.
+	let mut edited_once =
+		imported_message("u3", ChatMessageAuthor::User, "user", 40, text("after"));
+	edited_once.edited_at = Some(1_700_000_000_500);
+	edited_once.revision = Some(NativeChatRevision { body: text("before"), edited_at: None });
+	let legacy = imported_room(
+		&ctx,
+		ROOM,
+		vec![edited_once.clone(), card, reply_to_edited, edited_three_times],
+	);
+
+	assert_eq!(
+		block_on(store.import_product_room(legacy.clone())),
+		Ok(ChatImportOutcome::Imported)
+	);
+
+	let stored = messages(&store, &ctx, ROOM);
+	assert_eq!(
+		stored
+			.iter()
+			.map(|message| (
+				message.message_id.as_str(),
+				message.body.clone(),
+				message.edited_at,
+				message.revision.clone()
+			))
+			.collect::<Vec<_>>(),
+		vec![
+			(
+				"u1",
+				text("fourth"),
+				Some(1_700_000_000_300),
+				Some(NativeChatRevision {
+					body: text("third"),
+					edited_at: Some(1_700_000_000_200)
+				})
+			),
+			("p1", card_body, None, None),
+			("u2", text("ok"), None, None),
+			(
+				"u3",
+				text("after"),
+				Some(1_700_000_000_500),
+				Some(NativeChatRevision { body: text("before"), edited_at: None })
+			),
+		]
+	);
+	assert_eq!(stored[0].timestamp, 1_700_000_000_010);
+	assert_eq!(stored[2].reply_to_message_id.as_deref(), Some("u1"));
+	assert!(stored[1].unread, "an edit elsewhere must not mark the unread card seen");
+	assert!(stored[1].reactions[0].unseen, "the product reaction stays unseen after the import");
+
+	// The chat list draws the current body with its edit mark and revision.
+	let summary = room(&store, &ctx, ROOM).unwrap();
+	let last = summary.last_message.unwrap();
+	assert_eq!(
+		(last.message_id.as_str(), last.body, last.edited_at),
+		("u3", text("after"), Some(1_700_000_000_500))
+	);
+	assert_eq!(
+		summary.last_revision,
+		Some(NativeChatRevision { body: text("before"), edited_at: None })
+	);
+	assert_eq!(summary.unseen_count, 1);
+
+	// Only the current body is searchable.
+	let found = |query: &str| {
+		block_on(store.search_messages(&ctx.product_id, query, 10))
+			.unwrap()
+			.into_iter()
+			.map(|message| message.message_id)
+			.collect::<Vec<_>>()
+	};
+	assert_eq!(found("fourth"), ["u1"]);
+	assert!(found("third").is_empty(), "a replaced text must not match a search");
+
+	// A later edit keeps exactly one earlier revision: the imported current body.
+	let reedited = block_on(store.edit_user_message(
+		&ctx.product_id,
+		ROOM,
+		"u1",
+		text("fifth"),
+		Some(1_700_000_000_900),
+	))
+	.unwrap();
+	assert_eq!(
+		(reedited.body, reedited.edited_at, reedited.revision),
+		(
+			text("fifth"),
+			Some(1_700_000_000_900),
+			Some(NativeChatRevision { body: text("fourth"), edited_at: Some(1_700_000_000_300) })
+		)
+	);
+
+	// A reopen keeps the state, and the import never runs twice.
+	let current = messages(&store, &ctx, ROOM);
+	block_on(store.close()).unwrap();
+	let reopened = block_on(SqliteChatStore::open(&path)).unwrap();
+	assert_eq!(messages(&reopened, &ctx, ROOM), current);
+	assert_eq!(
+		block_on(reopened.import_product_room(legacy)),
+		Ok(ChatImportOutcome::AlreadyImported)
+	);
+	assert_eq!(messages(&reopened, &ctx, ROOM), current);
+}
+
+#[test]
+fn an_imported_revision_must_belong_to_an_edit() {
+	let (_dir, _path, store) = open_store();
+	let ctx = product_ctx("bad-revision.dot");
+	let edited = |revision: NativeChatRevision| {
+		let mut message = imported_message(
+			"u1",
+			ChatMessageAuthor::User,
+			"user",
+			1,
+			ChatMessageBody::Text { text: "now".into() },
+		);
+		message.edited_at = Some(1_700_000_000_100);
+		message.revision = Some(revision);
+		message
+	};
+	let before = block_on(store.commit_revision()).unwrap();
+
+	let mut unmarked = edited(NativeChatRevision {
+		body: ChatMessageBody::Text { text: "then".into() },
+		edited_at: None,
+	});
+	unmarked.edited_at = None;
+	let unsupported_body = edited(NativeChatRevision {
+		body: ChatMessageBody::RichText { text: Some("then".into()), media: Vec::new() },
+		edited_at: None,
+	});
+	let newer = edited(NativeChatRevision {
+		body: ChatMessageBody::Text { text: "then".into() },
+		edited_at: Some(1_700_000_000_101),
+	});
+	for (room_id, message) in [("unmarked", unmarked), ("rich", unsupported_body), ("newer", newer)]
+	{
+		let error =
+			block_on(store.import_product_room(imported_room(&ctx, room_id, vec![message])))
+				.unwrap_err();
+		assert!(matches!(error, ChatStoreError::InvalidData { .. }), "{room_id}: {error:?}");
+		assert!(room(&store, &ctx, room_id).is_none(), "a refused import must store no room");
+		assert_eq!(
+			block_on(store.legacy_room_ownership(&ctx.product_id, room_id)),
+			Ok(LegacyRoomOwnership::Unknown)
+		);
+	}
+	assert_eq!(block_on(store.commit_revision()).unwrap(), before);
 }
 
 #[test]

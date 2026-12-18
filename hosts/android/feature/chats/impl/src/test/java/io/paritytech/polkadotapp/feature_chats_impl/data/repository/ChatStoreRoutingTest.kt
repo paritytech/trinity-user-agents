@@ -209,6 +209,7 @@ class ChatStoreRoutingTest {
                         status = ChatMessageStatus.SENT,
                         replyTo = null,
                         editedAt = null,
+                        revision = null,
                         order = 1,
                         unread = false,
                         reactions = emptyList(),

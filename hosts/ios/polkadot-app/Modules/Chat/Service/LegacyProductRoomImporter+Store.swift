@@ -71,20 +71,16 @@ extension LegacyProductRoomImporter {
             ]
             let entities = try context.fetch(messageRequest)
 
-            if entities.contains(where: { entity in
-                entity.contentType == Int16(Chat.LocalMessage.Content.ContentType.edited.rawValue)
-                    || ((entity.relatedMessages as? Set<CDChatMessage>)?.isEmpty == false)
-            }) {
-                throw UnsupportedRoomError(reason: "room holds edit revisions")
-            }
-
+            let edits = try Self.editsByMessage(in: entities)
+            try Self.checkEditLinks(of: entities, edits: edits)
             let reactions = try Self.unseenReactions(in: entities, unreadIds: header.unreadMessageIds)
-            let messages = try entities.filter { !Self.isReaction($0) }.map { entity in
+            let messages = try entities.filter { !Self.isReaction($0) && !Self.isEdit($0) }.map { entity in
                 try self.importMessage(
                     entity: entity,
                     productId: productId,
                     unreadIds: header.unreadMessageIds,
-                    unseenReactions: reactions
+                    unseenReactions: reactions,
+                    edits: entity.messageId.flatMap { edits[$0] } ?? []
                 )
             }
 

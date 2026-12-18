@@ -36,6 +36,9 @@ protocol ProductRoomStoring: Sendable {
         limit: Int?
     ) async throws -> [Chat.LocalMessage]
 
+    /// The versions of one message the edit history sheet lists, newest first, each at the time it was saved.
+    func editHistory(productId: String, roomId: String, messageId: String) async throws -> [Chat.LocalMessage]
+
     /// Inserts a room the host places itself, when absent. Answers whether it inserted.
     func placeRoom(productId: String, roomId: String, name: String) async throws -> Bool
 

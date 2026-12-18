@@ -41,7 +41,7 @@ struct LegacyProductRoomImporterTests {
         try await provider.closeForReset()
     }
 
-    @Test("model 61 product rooms import once, and a room with edit history stays native")
+    @Test("model 61 product rooms import once, and a room with content the store cannot keep stays native")
     func importsProductRooms() async throws {
         try await insertRoom(
             identifier: "1:jollity.paseo:lobby",
@@ -104,16 +104,13 @@ struct LegacyProductRoomImporterTests {
             footer: .textInput,
             messages: [
                 (
-                    id: "e1",
+                    id: "u1",
                     order: 1,
                     timestamp: 1_000,
                     originType: 2,
                     originKey: productId,
                     status: 4,
-                    content: .edited(.init(
-                        messageId: "m1",
-                        newContent: .init(text: "edit", attachments: nil)
-                    )),
+                    content: .unsupported(Data([0x2A])),
                     unread: false
                 )
             ]
@@ -357,16 +354,13 @@ struct LegacyProductRoomImporterTests {
             footer: .textInput,
             messages: [
                 (
-                    id: "e1",
+                    id: "u1",
                     order: 1,
                     timestamp: 1_000,
                     originType: 2,
                     originKey: productId,
                     status: 4,
-                    content: .edited(.init(
-                        messageId: "m1",
-                        newContent: .init(text: "edit", attachments: nil)
-                    )),
+                    content: .unsupported(Data([0x2A])),
                     unread: false
                 )
             ]
@@ -390,9 +384,240 @@ struct LegacyProductRoomImporterTests {
         try await provider.closeForReset()
     }
 
+    @Test("edited user messages import with their latest text and the revision it replaced")
+    func importsEditedMessages() async throws {
+        let chatId = Chat.Id.chatExtension(productId, roomId: "lobby")
+        try await insertRoom(
+            identifier: chatId.rawRepresentation,
+            productId: productId,
+            roomId: "lobby",
+            name: "Lobby",
+            footer: .card(messageType: "next-game", payload: Data([7])),
+            messages: []
+        )
+        // Rows as the app's chat engine writes them, through the message repository and its order counter.
+        let writer = NativeChatWriter(facade: facade, chatId: chatId)
+        try await writer.save("welcome", .text("Pick a time"), at: 1_000, from: .chatExtension(productId))
+        try await writer.save("answer", .text("first"), at: 2_000)
+        try await writer.edit("answer", to: "second", at: 3_000)
+        try await writer.edit("answer", to: "third", at: 4_000)
+        try await writer.edit("answer", to: "fourth", at: 5_000)
+        try await writer.save(
+            "card",
+            .customRendered(.init(
+                decoderId: MessageDecoderIdentifier.product.rawValue,
+                data: Data([4, 2]),
+                identifier: "game",
+                alt: "Game ended"
+            )),
+            at: 6_000,
+            from: .chatExtension(productId),
+            status: .incoming(.new)
+        )
+        try await writer.save(
+            "thanks",
+            .reply(.init(messageId: "answer", ownContent: .init(text: "thanks", attachments: nil))),
+            at: 7_000
+        )
+        try await writer.save("typo", .text("helo"), at: 8_000)
+        try await writer.edit("typo", to: "hello", at: 9_000)
+        try await addReaction(to: "card", order: 100)
+
+        // What the native chat draws: the newest edit, and the history sheet newest first.
+        let native = try await writer.messages()
+        let nativeList = await ChatInteractorState().onMessagesUpdate(native)
+        #expect(nativeList.getLatestEdit(for: "answer")?.newText == "fourth")
+        #expect(nativeList.getLatestEdit(for: "typo")?.newText == "hello")
+        let history = try await editHistory(of: "answer")
+        #expect(history.currentMessage.text == "fourth")
+        #expect(history.historyItems.map(\.timestamp) == [5_000, 4_000, 3_000].map(Date.fromChatTimestamp))
+        #expect(history.originalTimestamp == Date.fromChatTimestamp(2_000))
+        let nativeRowCount = native.count
+
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("chat-import-edits-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("chat.sqlite3").path
+        let handle = try openChatStore(path: path)
+        do {
+            let importer = LegacyProductRoomImporter(databaseService: facade.databaseService)
+            let ref = ProductRoomRef(productId: productId, roomId: "lobby")
+            #expect(try await importer.importAll(store: handle).ownership[ref] == .imported)
+
+            let stored = try await handle.messages(
+                productId: try ProductId(productId), roomId: "lobby", afterOrder: nil, limit: nil
+            )
+            #expect(stored.map(\.messageId) == ["welcome", "answer", "card", "thanks", "typo"])
+            #expect(stored.map(\.body) == [
+                .text(text: "Pick a time"),
+                .text(text: "fourth"),
+                .custom(message: ChatCustomBody(messageType: "game", payload: Data([4, 2])), alt: "Game ended"),
+                .text(text: "thanks"),
+                .text(text: "hello")
+            ])
+            #expect(stored.map(\.editedAt) == [nil, 5_000, nil, nil, 9_000])
+            #expect(stored.map(\.revision) == [
+                nil,
+                NativeChatRevision(body: .text(text: "third"), editedAt: 4_000),
+                nil,
+                nil,
+                NativeChatRevision(body: .text(text: "helo"), editedAt: nil)
+            ])
+            #expect(stored[1].timestamp == 2_000)
+            #expect(stored[3].replyToMessageId == "answer")
+            #expect(stored[2].unread)
+            #expect(stored[2].reactions.first?.unseen == true)
+
+            // The app draws the same bubbles and current texts from the store, with the product's footer.
+            let store = RustNativeProductRoomStore(handle: handle)
+            let room = try await store.roomModel(productId: productId, roomId: "lobby")
+            #expect(room?.roomFooter == .card(messageType: "next-game", payload: Data([7])))
+            #expect(room?.unreadDisplayMessageCount == 1)
+            let drawn = try await store.messages(productId: productId, roomId: "lobby", afterOrder: nil, limit: nil)
+            #expect(
+                drawn.filter(\.isIndependentMessageInChat).map(\.messageId)
+                    == native.filter(\.isIndependentMessageInChat).map(\.messageId)
+            )
+            let drawnList = await ChatInteractorState().onMessagesUpdate(drawn)
+            #expect(drawnList.getLatestEdit(for: "answer")?.newText == "fourth")
+            #expect(drawnList.getLatestEdit(for: "typo")?.newText == "hello")
+
+            // The history sheet lists the last two texts at the times they were saved, the original at its send
+            // time, while the conversation keeps each message at its send time.
+            let answerHistory = await editHistory(of: "answer", in: store)
+            #expect(answerHistory.currentMessage.text == "fourth")
+            #expect(answerHistory.currentMessage.timestamp == Date.fromChatTimestamp(5_000))
+            #expect(answerHistory.historyItems.map(\.timestamp) == [Date.fromChatTimestamp(5_000)])
+            #expect(answerHistory.originalTimestamp == Date.fromChatTimestamp(4_000))
+            let typoHistory = await editHistory(of: "typo", in: store)
+            #expect(typoHistory.currentMessage.text == "hello")
+            #expect(typoHistory.currentMessage.timestamp == Date.fromChatTimestamp(9_000))
+            #expect(typoHistory.originalTimestamp == Date.fromChatTimestamp(8_000))
+            let sendTimes = drawn.filter(\.isIndependentMessageInChat).map(\.timestamp)
+            #expect(sendTimes == native.filter(\.isIndependentMessageInChat).map(\.timestamp))
+
+            // The room is writable: a later edit keeps the imported text as its one revision.
+            _ = try await store.editUserMessage(productId: productId, roomId: "lobby", messageId: "answer", newText: "fifth")
+            let reedited = try await handle.messages(
+                productId: try ProductId(productId), roomId: "lobby", afterOrder: nil, limit: nil
+            )
+            #expect(reedited[1].body == .text(text: "fifth"))
+            #expect(reedited[1].revision == NativeChatRevision(body: .text(text: "fourth"), editedAt: 5_000))
+
+            // A reopen keeps the room, a later launch imports nothing twice, and the native rows stay as they were.
+            try await handle.closeDatabase()
+            let reopened = try openChatStore(path: path)
+            #expect(try await importer.importAll(store: reopened).ownership[ref] == .imported)
+            let afterReopen = try await reopened.messages(
+                productId: try ProductId(productId), roomId: "lobby", afterOrder: nil, limit: nil
+            )
+            #expect(afterReopen == reedited)
+            #expect(try await writer.messages().count == nativeRowCount)
+            try await reopened.closeDatabase()
+        } catch {
+            try? await handle.closeDatabase()
+            throw error
+        }
+    }
+
+    @Test("edits that cannot be ordered or that change a product card keep their room native")
+    func refusesEditsTheStoreCannotKeep() async throws {
+        let tie = Chat.Id.chatExtension(productId, roomId: "tie")
+        let sameText = Chat.Id.chatExtension(productId, roomId: "same-text")
+        let card = Chat.Id.chatExtension(productId, roomId: "card")
+        for chatId in [tie, sameText, card] {
+            try await insertRoom(
+                identifier: chatId.rawRepresentation,
+                productId: productId,
+                roomId: chatId.roomId ?? "",
+                name: "Room",
+                footer: .textInput,
+                messages: []
+            )
+        }
+        // Two different texts at one time: the chat and the history sheet do not agree on the latest.
+        let tieWriter = NativeChatWriter(facade: facade, chatId: tie)
+        try await tieWriter.save("tie-1", .text("a"), at: 1_000)
+        try await tieWriter.edit("tie-1", to: "b", at: 2_000)
+        try await tieWriter.edit("tie-1", to: "c", at: 2_000)
+        // The same text twice at one time is one order of the same texts.
+        let sameWriter = NativeChatWriter(facade: facade, chatId: sameText)
+        try await sameWriter.save("same-1", .text("a"), at: 1_000)
+        try await sameWriter.edit("same-1", to: "b", at: 2_000)
+        try await sameWriter.edit("same-1", to: "b", at: 2_000)
+        // Only the user's text can be edited.
+        let cardWriter = NativeChatWriter(facade: facade, chatId: card)
+        try await cardWriter.save(
+            "card-1",
+            .customRendered(.init(
+                decoderId: MessageDecoderIdentifier.product.rawValue,
+                data: Data([1]),
+                identifier: "game",
+                alt: nil
+            )),
+            at: 1_000,
+            from: .chatExtension(productId)
+        )
+        try await cardWriter.edit("card-1", to: "changed", at: 2_000)
+
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("chat-import-bad-edits-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let handle = try openChatStore(path: directory.appendingPathComponent("chat.sqlite3").path)
+        do {
+            let report = try await LegacyProductRoomImporter(databaseService: facade.databaseService)
+                .importAll(store: handle)
+            #expect(report.ownership == [
+                ProductRoomRef(productId: productId, roomId: "tie"): .blocked,
+                ProductRoomRef(productId: productId, roomId: "same-text"): .imported,
+                ProductRoomRef(productId: productId, roomId: "card"): .blocked
+            ])
+            let kept = try await handle.messages(
+                productId: try ProductId(productId), roomId: "same-text", afterOrder: nil, limit: nil
+            )
+            #expect(kept.map(\.body) == [.text(text: "b")])
+            #expect(kept.map(\.revision) == [NativeChatRevision(body: .text(text: "b"), editedAt: 2_000)])
+            #expect(try await handle.listRooms(productId: try ProductId(productId)).map(\.roomId) == ["same-text"])
+        } catch {
+            try? await handle.closeDatabase()
+            throw error
+        }
+        try? await handle.closeDatabase()
+    }
 }
 
 private extension LegacyProductRoomImporterTests {
+    /// The native history sheet's result for `messageId`, read the way `EditHistoryViewFactory` reads Core Data.
+    @MainActor
+    func editHistory(of messageId: String) async throws -> EditHistoryResult {
+        let repository = ChatMessageRepositoryFactory(storageFacade: facade).createRepository(
+            forFilter: .editHistory(for: messageId),
+            sortDescriptors: [NSSortDescriptor(key: #keyPath(CDChatMessage.timestamp), ascending: false)]
+        )
+        return await historyResult(EditHistoryInteractor(messageId: messageId, repository: repository))
+    }
+
+    /// The history sheet's result for a message of an imported room, read the way `EditHistoryViewFactory`
+    /// reads the store.
+    @MainActor
+    func editHistory(of messageId: String, in store: RustNativeProductRoomStore) async -> EditHistoryResult {
+        await historyResult(EditHistoryInteractor(messageId: messageId) {
+            (try? await store.editHistory(productId: productId, roomId: "lobby", messageId: messageId)) ?? []
+        })
+    }
+
+    @MainActor
+    func historyResult(_ interactor: EditHistoryInteractor) async -> EditHistoryResult {
+        let output = EditHistoryOutput()
+        interactor.presenter = output
+        return await withCheckedContinuation { continuation in
+            output.continuation = continuation
+            interactor.fetchEditHistory()
+        }
+    }
+
     func addReaction(to target: String, order: Int64, removed: Bool = false, seen: Bool = false) async throws {
         let content = Chat.RemoteMessageContentV1.MessageContent.ReactionContent(messageId: target, emoji: "❤️")
         let message = Chat.LocalMessage(
@@ -470,6 +695,76 @@ private extension LegacyProductRoomImporterTests {
     }
 }
 
+
+/// Writes chat rows the way the chat engine does: through the message repository, which allocates
+/// their order, links an edit to the message it edits, and records unread incoming rows.
+private struct NativeChatWriter {
+    let facade: UserDataStorageTestFacade
+    let chatId: Chat.Id
+    private let factory: ChatMessageRepositoryFactory
+
+    init(facade: UserDataStorageTestFacade, chatId: Chat.Id) {
+        self.facade = facade
+        self.chatId = chatId
+        factory = ChatMessageRepositoryFactory(
+            storageFacade: facade,
+            orderAllocator: InMemoryChatMessageOrderAllocator()
+        )
+    }
+
+    func save(
+        _ messageId: String,
+        _ content: Chat.LocalMessage.Content,
+        at timestamp: UInt64,
+        from origin: Chat.LocalMessage.Origin = .user,
+        status: Chat.LocalMessage.Status? = nil
+    ) async throws {
+        let message = Chat.LocalMessage(
+            messageId: messageId,
+            chatId: chatId,
+            origin: origin,
+            creationSource: .localDevice,
+            status: status ?? (origin == .user ? .outgoing(.delivered) : .incoming(.seen)),
+            timestamp: timestamp,
+            content: content,
+            reactions: [],
+            compactionId: nil,
+            relatedMessages: []
+        )
+        try await factory.createRepository(forFilter: nil).saveOperation({ [message] }, { [] }).asyncExecute()
+    }
+
+    func edit(_ messageId: String, to text: String, at timestamp: UInt64) async throws {
+        let edit = Chat.RemoteMessageContentV1.MessageContent.EditedContent(
+            messageId: messageId,
+            newContent: .init(text: text, attachments: nil)
+        )
+        try await save("\(messageId)-edit-\(UUID().uuidString)", .edited(edit), at: timestamp)
+    }
+
+    /// The room's rows in the order the chat feed reads them.
+    func messages() async throws -> [Chat.LocalMessage] {
+        try await factory.createRepository(
+            forFilter: .localMessages(from: chatId),
+            sortDescriptors: [
+                NSSortDescriptor(key: #keyPath(CDChatMessage.order), ascending: true),
+                NSSortDescriptor(key: #keyPath(CDChatMessage.timestamp), ascending: true)
+            ]
+        )
+        .fetchAllOperation(with: RepositoryFetchOptions())
+        .asyncExecute()
+    }
+}
+
+@MainActor
+private final class EditHistoryOutput: EditHistoryInteractorOutputProtocol {
+    var continuation: CheckedContinuation<EditHistoryResult, Never>?
+
+    func didReceive(result: EditHistoryResult) {
+        continuation?.resume(returning: result)
+        continuation = nil
+    }
+}
 
 /// Fails selected `performRead` calls before they reach the store, leaving
 /// every other operation untouched.

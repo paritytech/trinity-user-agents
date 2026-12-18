@@ -13,12 +13,19 @@ import io.paritytech.polkadotapp.database.dao.MessageRevisionDao
 import io.paritytech.polkadotapp.database.model.ChatMessageLocal
 import io.paritytech.polkadotapp.database.model.ChatMessageReactionLocal
 import io.paritytech.polkadotapp.database.model.ChatRoomLocal
+import io.paritytech.polkadotapp.database.model.MessageRevisionLocal
 import io.paritytech.polkadotapp.feature_chats_api.domain.LegacyProductChatSource
 import io.paritytech.polkadotapp.feature_chats_api.domain.LegacyProductRoomFooter
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageOrigin
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ProductsMessageContent
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.productChatExtensionId
+import io.paritytech.polkadotapp.feature_chats_impl.data.repository.CustomContentDecoder
+import io.paritytech.polkadotapp.feature_chats_impl.data.repository.RealMessageRevisionRepository
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.scale.ChatMessageContentLocal
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.scale.RichTextContentLocal
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.toLocal
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -37,6 +44,8 @@ import uniffi.truapi.ChatRoomFooter
 import uniffi.truapi.ImageSource
 import uniffi.truapi.ImportedProductRoom
 import uniffi.truapi.LegacyRoomOwnership
+import uniffi.truapi.NativeChatMessage
+import uniffi.truapi.NativeChatRevision
 import uniffi.truapi.NativeChatStore
 import uniffi.truapi.ProductId
 import uniffi.truapi.openChatStore
@@ -44,8 +53,9 @@ import java.util.Base64
 
 /**
  * Reads a synthetic native Room v81 product room into the real Rust store over a temp file, and
- * checks the import keeps ids, bodies, order, reactions, unread state, icon and the native card
- * footer. Runs on the JVM against the generated bindings and the built host cdylib.
+ * checks the import keeps ids, bodies, order, reactions, unread state, icon, the native card
+ * footer, and the latest text and one revision of edited messages. Runs on the JVM against the
+ * generated bindings and the built host cdylib.
  */
 class LegacyProductRoomImporterTest {
     @get:Rule
@@ -131,7 +141,7 @@ class LegacyProductRoomImporterTest {
             ChatRoomLocal(id = ByteArray(32) { 9 }, createdAt = 1, name = "DM", icon = null),
             ChatRoomLocal(id = ChatId.forExtension("OtherExtension").value.value, createdAt = 1, name = "Other", icon = null),
         )
-        coEvery { messageRevisionDao.hasRevisionsForChat(any()) } returns false
+        coEvery { messageRevisionDao.getRevisionsForChat(any()) } returns emptyList()
         coEvery { chatMessageDao.getMessagesForImport(any()) } returns emptyList()
         coEvery { chatMessageDao.getMessagesForImport(roomBytes) } returns messages
         coEvery { chatMessageReactionDao.getReactionsForMessages(any()) } returns reactions
@@ -202,30 +212,172 @@ class LegacyProductRoomImporterTest {
     }
 
     @Test
-    fun `a room whose native data cannot be kept is left native and stores nothing`() = runTest {
-        val revisionRoomId = "revised"
-        val revisedChatId = ChatId.forExtensionRoom(extensionId, revisionRoomId)
-        val revisedRoom = ChatRoomLocal(id = revisedChatId.value.value, createdAt = 1, name = "Revised", icon = null)
-        val unsupportedRoomId = "edited"
-        val unsupportedChatId = ChatId.forExtensionRoom(extensionId, unsupportedRoomId)
-        val unsupportedRoom = ChatRoomLocal(id = unsupportedChatId.value.value, createdAt = 1, name = "Edited", icon = null)
+    fun `edited user messages import with their latest text and the revision it replaced`() = runTest {
+        // Rows as the app's writers keep them: ChatEngine.editMessage saves a revision through the revision
+        // repository and sends the edit as a user message, which Room keeps as an EDITED row.
+        val savedRevisions = mutableListOf<MessageRevisionLocal>()
+        coEvery { messageRevisionDao.insert(capture(savedRevisions)) } returns Unit
+        coEvery { messageRevisionDao.getRevisionsForChat(roomBytes) } answers { savedRevisions.toList() }
+        val revisionRepository = RealMessageRevisionRepository(messageRevisionDao)
+        val decoder = mockk<CustomContentDecoder>()
+        val rows = mutableListOf<ChatMessageLocal>()
+        fun keep(message: ChatMessage) {
+            rows += message.toLocal(decoder).withSortOrder(rows.size + 1L)
+        }
+        fun userText(id: String, text: String, at: Long, replyTo: String? = null) = ChatMessage(
+            id = id,
+            chatId = roomChatId,
+            timestamp = at,
+            origin = ChatMessageOrigin.User,
+            content = ChatMessage.Content.Text(text),
+            status = ChatMessage.Status.IS_DELIVERED,
+            sortOrder = null,
+            replyToMessageId = replyTo,
+        )
+        suspend fun edit(messageId: String, text: String, at: Long) {
+            val content = ChatMessage.Content.RichText(text, emptyList())
+            revisionRepository.saveRevision(messageId, content, roomChatId, at, decoder)
+            keep(
+                ChatMessage(
+                    id = "edit-$at",
+                    chatId = roomChatId,
+                    timestamp = at + 1,
+                    origin = ChatMessageOrigin.User,
+                    content = ChatMessage.Content.Edited(messageId, content),
+                    status = ChatMessage.Status.IS_DELIVERED,
+                    sortOrder = null,
+                )
+            )
+        }
 
-        coEvery { chatRoomDao.getAllRooms() } returns listOf(revisedRoom, unsupportedRoom)
-        coEvery { messageRevisionDao.hasRevisionsForChat(revisedChatId.value.value) } returns true
-        coEvery { messageRevisionDao.hasRevisionsForChat(unsupportedChatId.value.value) } returns false
-        coEvery { chatMessageDao.getMessagesForImport(unsupportedChatId.value.value) } returns listOf(
-            message(
-                id = "edited-1",
-                chatId = unsupportedChatId.value.value,
-                origin = origin(ChatMessageLocal.OriginType.USER),
-                status = ChatMessageLocal.Status.IS_READ,
-                type = ChatMessageLocal.Type.EDITED,
-                content = textContent("edited"),
-                timestamp = 10,
-                sortOrder = 1,
-                searchable = "edited",
+        keep(
+            ChatMessage(
+                id = "welcome",
+                chatId = roomChatId,
+                timestamp = 1_000,
+                origin = ChatMessageOrigin.Extension(extensionId),
+                content = ChatMessage.Content.Text("Pick a time"),
+                status = ChatMessage.Status.IS_READ,
+                sortOrder = null,
             )
         )
+        keep(userText("answer", "first", 2_000))
+        edit("answer", "second", 3_000)
+        edit("answer", "third", 4_000)
+        edit("answer", "fourth", 5_000)
+        rows += message(
+            id = "card",
+            origin = origin(ChatMessageLocal.OriginType.MIDDLEWARE, extensionId),
+            status = ChatMessageLocal.Status.NEW,
+            type = ChatMessageLocal.Type.CUSTOM,
+            content = customContent("game", byteArrayOf(4, 2), "Game ended"),
+            timestamp = 6_000,
+            sortOrder = rows.size + 1L,
+            searchable = "Game ended",
+        )
+        keep(userText("thanks", "thanks", 7_000, replyTo = "answer"))
+        keep(userText("typo", "helo", 8_000))
+        edit("typo", "hello", 9_000)
+
+        coEvery { chatRoomDao.getAllRooms() } returns listOf(ChatRoomLocal(roomBytes, 1_000L, "Lobby", null))
+        coEvery { chatMessageDao.getMessagesForImport(roomBytes) } returns rows
+        coEvery { chatMessageReactionDao.getReactionsForMessages(any()) } returns listOf(
+            reaction("card", "🎲", origin(ChatMessageLocal.OriginType.MIDDLEWARE, extensionId)),
+        )
+
+        val store = openChatStore(dbPath())
+        val report = importer().importAll(store)
+
+        assertEquals(mapOf(LegacyRoomKey(productId.value, roomId) to LegacyRoomOwnership.IMPORTED), report.ownership)
+        val imported = store.messages(productId, roomId, null, null)
+        assertEquals(
+            listOf(
+                ImportedState("welcome", "Pick a time", null, null),
+                ImportedState("answer", "fourth", 5_000uL, NativeChatRevision(ChatMessageBody.Text("third"), 4_000uL)),
+                ImportedState("card", null, null, null),
+                ImportedState("thanks", "thanks", null, null),
+                ImportedState("typo", "hello", 9_000uL, NativeChatRevision(ChatMessageBody.Text("helo"), null)),
+            ),
+            imported.map { it.importedState() },
+        )
+        assertEquals(2_000uL, imported[1].timestamp)
+        assertEquals("answer", imported[3].replyToMessageId)
+        assertTrue(imported[2].unread)
+        assertTrue(imported[2].reactions.single().unseen)
+        val room = store.room(productId, roomId)!!
+        // The product's card stays the footer: the import does not put a text input in its place.
+        assertEquals("register", (room.footer as ChatRoomFooter.Card).v1.messageType)
+        assertEquals("hello", (room.lastMessage!!.body as ChatMessageBody.Text).text)
+        assertEquals(1, room.unseenCount.toInt())
+
+        // The room stays writable: a later edit keeps the imported text as its one revision.
+        val reedited = store.editUserMessage(productId, roomId, "answer", "fifth", 10_000uL)
+        assertEquals(
+            ImportedState("answer", "fifth", 10_000uL, NativeChatRevision(ChatMessageBody.Text("fourth"), 5_000uL)),
+            reedited.importedState(),
+        )
+
+        // A reopen keeps the room, and a later launch neither reads nor duplicates the legacy rows.
+        val current = store.messages(productId, roomId, null, null).map { it.importedState() }
+        store.closeDatabase()
+        val reopened = openChatStore(dbPath())
+        assertEquals(
+            LegacyRoomOwnership.IMPORTED,
+            importer().importAll(reopened).ownership[LegacyRoomKey(productId.value, roomId)],
+        )
+        assertEquals(current, reopened.messages(productId, roomId, null, null).map { it.importedState() })
+        coVerify(exactly = 1) { chatMessageDao.getMessagesForImport(roomBytes) }
+        reopened.closeDatabase()
+    }
+
+    @Test
+    fun `edits the store cannot keep leave the room native and store nothing`() = runTest {
+        val revisedCard = "revised-card"
+        val revisedCardChatId = ChatId.forExtensionRoom(extensionId, revisedCard)
+        val missingTarget = "missing-target"
+        val missingTargetChatId = ChatId.forExtensionRoom(extensionId, missingTarget)
+        val productEdit = "product-edit"
+        val productEditChatId = ChatId.forExtensionRoom(extensionId, productEdit)
+        coEvery { chatRoomDao.getAllRooms() } returns listOf(
+            ChatRoomLocal(revisedCardChatId.value.value, 1, "Card", null),
+            ChatRoomLocal(missingTargetChatId.value.value, 1, "Missing", null),
+            ChatRoomLocal(productEditChatId.value.value, 1, "Product edit", null),
+        )
+        // Only the user's text can be edited: a revision of a product card cannot be kept.
+        coEvery { chatMessageDao.getMessagesForImport(revisedCardChatId.value.value) } returns listOf(
+            message(
+                id = "card-1",
+                chatId = revisedCardChatId.value.value,
+                origin = origin(ChatMessageLocal.OriginType.MIDDLEWARE, extensionId),
+                status = ChatMessageLocal.Status.IS_READ,
+                type = ChatMessageLocal.Type.CUSTOM,
+                content = customContent("game", byteArrayOf(1), "Card"),
+                timestamp = 10,
+                sortOrder = 1,
+            )
+        )
+        coEvery { messageRevisionDao.getRevisionsForChat(revisedCardChatId.value.value) } returns listOf(
+            revision("card-1", "changed", 20, revisedCardChatId.value.value),
+        )
+        // A revision of a message the room does not hold.
+        coEvery { chatMessageDao.getMessagesForImport(missingTargetChatId.value.value) } returns emptyList()
+        coEvery { messageRevisionDao.getRevisionsForChat(missingTargetChatId.value.value) } returns listOf(
+            revision("elsewhere", "changed", 20, missingTargetChatId.value.value),
+        )
+        // An edit event from the product, which the legacy hosts never wrote.
+        coEvery { chatMessageDao.getMessagesForImport(productEditChatId.value.value) } returns listOf(
+            message(
+                id = "product-edit-1",
+                chatId = productEditChatId.value.value,
+                origin = origin(ChatMessageLocal.OriginType.MIDDLEWARE, extensionId),
+                status = ChatMessageLocal.Status.NEW,
+                type = ChatMessageLocal.Type.EDITED,
+                content = textContent("changed"),
+                timestamp = 10,
+                sortOrder = 1,
+            )
+        )
+        coEvery { messageRevisionDao.getRevisionsForChat(productEditChatId.value.value) } returns emptyList()
         coEvery { chatMessageReactionDao.getReactionsForMessages(any()) } returns emptyList()
 
         val store = openChatStore(dbPath())
@@ -233,13 +385,12 @@ class LegacyProductRoomImporterTest {
 
         assertEquals(
             mapOf(
-                LegacyRoomKey(productId.value, revisionRoomId) to LegacyRoomOwnership.BLOCKED,
-                LegacyRoomKey(productId.value, unsupportedRoomId) to LegacyRoomOwnership.BLOCKED,
+                LegacyRoomKey(productId.value, revisedCard) to LegacyRoomOwnership.BLOCKED,
+                LegacyRoomKey(productId.value, missingTarget) to LegacyRoomOwnership.BLOCKED,
+                LegacyRoomKey(productId.value, productEdit) to LegacyRoomOwnership.BLOCKED,
             ),
             report.ownership,
         )
-        assertNull(store.room(productId, revisionRoomId))
-        assertNull(store.room(productId, unsupportedRoomId))
         assertTrue(store.listRooms(productId).isEmpty())
     }
 
@@ -250,7 +401,7 @@ class LegacyProductRoomImporterTest {
         coEvery { chatRoomDao.getAllRooms() } returns listOf(
             ChatRoomLocal(id = chatId.value.value, createdAt = 1, name = null, icon = null)
         )
-        coEvery { messageRevisionDao.hasRevisionsForChat(chatId.value.value) } returns false
+        coEvery { messageRevisionDao.getRevisionsForChat(chatId.value.value) } returns emptyList()
         coEvery { chatMessageDao.getMessagesForImport(chatId.value.value) } returns emptyList()
         coEvery { chatMessageReactionDao.getReactionsForMessages(any()) } returns emptyList()
         productName = "Dim2"
@@ -269,7 +420,19 @@ class LegacyProductRoomImporterTest {
         coEvery { chatRoomDao.getAllRooms() } returns listOf(ChatRoomLocal(roomBytes, 1, "Lobby", null))
         coEvery { store.legacyRoomOwnership(productId, roomId) } returns LegacyRoomOwnership.UNKNOWN
         coEvery { store.markLegacyRoomPending(productId, roomId) } returns Unit
-        coEvery { messageRevisionDao.hasRevisionsForChat(roomBytes) } returns true
+        coEvery { chatMessageDao.getMessagesForImport(roomBytes) } returns listOf(
+            message(
+                id = "bad-1",
+                origin = origin(ChatMessageLocal.OriginType.USER),
+                status = ChatMessageLocal.Status.IS_READ,
+                type = ChatMessageLocal.Type.TEXT,
+                content = byteArrayOf(1, 2),
+                timestamp = 10,
+                sortOrder = 1,
+            )
+        )
+        coEvery { messageRevisionDao.getRevisionsForChat(roomBytes) } returns emptyList()
+        coEvery { chatMessageReactionDao.getReactionsForMessages(any()) } returns emptyList()
         coEvery { store.blockLegacyRoom(productId, roomId) } throws failure
 
         assertEquals(failure, runCatching { importer().importAll(store) }.exceptionOrNull())
@@ -300,7 +463,7 @@ class LegacyProductRoomImporterTest {
         val dmRoom = ChatRoomLocal(id = ByteArray(32) { 9 }, createdAt = 1, name = "Alice", icon = null)
 
         coEvery { chatRoomDao.getAllRooms() } returns listOf(badRoom, goodRoom, dmRoom)
-        coEvery { messageRevisionDao.hasRevisionsForChat(any()) } returns false
+        coEvery { messageRevisionDao.getRevisionsForChat(any()) } returns emptyList()
         coEvery { chatMessageDao.getMessagesForImport(badChatId.value.value) } returns listOf(
             message(
                 id = "bad-1",
@@ -386,6 +549,41 @@ class LegacyProductRoomImporterTest {
         isInternal = false,
     )
 
+    private data class ImportedState(
+        val messageId: String,
+        val text: String?,
+        val editedAt: ULong?,
+        val revision: NativeChatRevision?,
+    )
+
+    private fun NativeChatMessage.importedState() =
+        ImportedState(messageId, (body as? ChatMessageBody.Text)?.text, editedAt, revision)
+
+    private fun ChatMessageLocal.withSortOrder(order: Long) = ChatMessageLocal(
+        id = id,
+        chatId = chatId,
+        timestamp = timestamp,
+        updatedAt = updatedAt,
+        sortOrder = order,
+        origin = origin,
+        status = status,
+        type = type,
+        searchableContent = searchableContent,
+        content = content,
+        replyToMessageId = replyToMessageId,
+        isInternal = isInternal,
+    )
+
+    private fun revision(messageId: String, text: String, timestamp: Long, chatId: ByteArray) = MessageRevisionLocal(
+        messageId = messageId,
+        type = ChatMessageLocal.Type.RICH_TEXT,
+        content = BinaryScale.encodeToByteArray<ChatMessageContentLocal>(
+            ChatMessageContentLocal.RichText(RichTextContentLocal(text, null))
+        ),
+        chatId = chatId,
+        timestamp = timestamp,
+    )
+
     private fun reaction(messageId: String, emoji: String, origin: ChatMessageLocal.Origin) =
         ChatMessageReactionLocal(
             messageId = messageId,
@@ -425,7 +623,7 @@ class LegacyProductRoomImporterTest {
         val badRoom = ChatRoomLocal(id = badChatId.value.value, createdAt = 1, name = "Broken footer", icon = null)
         malformedFooterRoom = badId
         coEvery { chatRoomDao.getAllRooms() } returns listOf(badRoom)
-        coEvery { messageRevisionDao.hasRevisionsForChat(badChatId.value.value) } returns false
+        coEvery { messageRevisionDao.getRevisionsForChat(badChatId.value.value) } returns emptyList()
         coEvery { chatMessageDao.getMessagesForImport(badChatId.value.value) } returns emptyList()
         coEvery { chatMessageReactionDao.getReactionsForMessages(any()) } returns emptyList()
 
@@ -444,7 +642,7 @@ class LegacyProductRoomImporterTest {
         val retryChatId = ChatId.forExtensionRoom(extensionId, retryId)
         val retryRoom = ChatRoomLocal(id = retryChatId.value.value, createdAt = 1, name = "Recover", icon = null)
         coEvery { chatRoomDao.getAllRooms() } returns listOf(retryRoom)
-        coEvery { messageRevisionDao.hasRevisionsForChat(retryChatId.value.value) } returns false
+        coEvery { messageRevisionDao.getRevisionsForChat(retryChatId.value.value) } returns emptyList()
         coEvery { chatMessageDao.getMessagesForImport(retryChatId.value.value) } throws RuntimeException("busy")
         coEvery { chatMessageReactionDao.getReactionsForMessages(any()) } returns emptyList()
 
@@ -471,7 +669,7 @@ class LegacyProductRoomImporterTest {
     @Test
     fun `a deleted imported room stays a tombstone and is not imported again`() = runTest {
         coEvery { chatRoomDao.getAllRooms() } returns listOf(ChatRoomLocal(id = roomBytes, 1, "Lobby", null))
-        coEvery { messageRevisionDao.hasRevisionsForChat(roomBytes) } returns false
+        coEvery { messageRevisionDao.getRevisionsForChat(roomBytes) } returns emptyList()
         coEvery { chatMessageDao.getMessagesForImport(roomBytes) } returns emptyList()
         coEvery { chatMessageReactionDao.getReactionsForMessages(any()) } returns emptyList()
 

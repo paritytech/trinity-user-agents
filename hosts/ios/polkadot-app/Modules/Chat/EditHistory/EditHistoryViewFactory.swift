@@ -16,18 +16,7 @@ enum EditHistoryViewFactory {
             let roomId = chatId.roomId {
             interactor = EditHistoryInteractor(messageId: messageId) {
                 guard let store = try? ProductChatStoreProvider.shared.store() else { return [] }
-                let messages = (try? await store.messages(
-                    productId: productId,
-                    roomId: roomId,
-                    afterOrder: nil,
-                    limit: nil
-                )) ?? []
-                return messages.sorted { left, right in
-                    if left.timestamp == right.timestamp {
-                        return left.messageId.hasSuffix("/edit") && !right.messageId.hasSuffix("/edit")
-                    }
-                    return left.timestamp > right.timestamp
-                }
+                return (try? await store.editHistory(productId: productId, roomId: roomId, messageId: messageId)) ?? []
             }
         } else {
             let sortDescriptor = NSSortDescriptor(

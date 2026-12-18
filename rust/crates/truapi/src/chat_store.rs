@@ -319,6 +319,13 @@ pub struct ImportedChatMessage {
 	pub reply_to: Option<String>,
 	/// Milliseconds since the Unix epoch of the last edit, when edited.
 	pub edited_at: Option<u64>,
+	/// The revision the last edit replaced, when the message was edited.
+	///
+	/// It holds what the store keeps after its own edit: the text or custom
+	/// body before the last edit, and the edit mark that body had, no later
+	/// than `edited_at`. A revision without `edited_at` is refused. Older
+	/// revisions are not imported.
+	pub revision: Option<NativeChatRevision>,
 	/// Native display order in the room; smaller is older.
 	pub order: i64,
 	/// The user has not seen this message yet.
@@ -2478,6 +2485,9 @@ fn import_room_in(conn: &Connection, room: ImportedProductRoom) -> Result<bool, 
 				.map_err(|error| ChatStoreError::InvalidData { reason: error.to_string() })?;
 	}
 	let chat_key = product_chat_key(&product_id, &room_id);
+	let importable = |body: &ChatMessageBody| {
+		matches!(body, ChatMessageBody::Text { .. } | ChatMessageBody::Custom { .. })
+	};
 	let mut message_ids = BTreeSet::new();
 	for message in &messages {
 		if message.message_id.is_empty() {
@@ -2508,13 +2518,42 @@ fn import_room_in(conn: &Connection, room: ImportedProductRoom) -> Result<bool, 
 				reason: format!("message id {} is already stored", message.message_id),
 			});
 		}
-		if !matches!(message.body, ChatMessageBody::Text { .. } | ChatMessageBody::Custom { .. }) {
+		if !importable(&message.body) {
 			return Err(ChatStoreError::InvalidData {
 				reason: format!(
 					"message {} has a body kind the store does not import",
 					message.message_id
 				),
 			});
+		}
+		if let Some(revision) = &message.revision {
+			let Some(edited_at) = message.edited_at else {
+				return Err(ChatStoreError::InvalidData {
+					reason: format!(
+						"message {} has an earlier revision but no edit mark",
+						message.message_id
+					),
+				});
+			};
+			if !importable(&revision.body) {
+				return Err(ChatStoreError::InvalidData {
+					reason: format!(
+						"message {} has a revision body kind the store does not import",
+						message.message_id
+					),
+				});
+			}
+			if revision
+				.edited_at
+				.is_some_and(|revision_edited_at| revision_edited_at > edited_at)
+			{
+				return Err(ChatStoreError::InvalidData {
+					reason: format!(
+						"message {} has a revision edited after its last edit",
+						message.message_id
+					),
+				});
+			}
 		}
 		let mut reactions = BTreeSet::new();
 		for reaction in &message.reactions {
@@ -2571,8 +2610,16 @@ fn import_room_in(conn: &Connection, room: ImportedProductRoom) -> Result<bool, 
 	for message in ordered {
 		let (body_bytes, body_kind, searchable) = encode_body_parts(&message.body);
 		let order = next_order(conn)?;
+		let revision_body = message.revision.as_ref().map(|revision| revision.body.encode());
+		let revision_edited_at =
+			message.revision.as_ref().and_then(|revision| revision.edited_at).map(to_i64);
 		conn.execute(
-			"INSERT INTO chat_messages (stored_id, chat_key, room_id, author, origin_participant_id, timestamp, body, body_kind, searchable_content, status, reply_to, edited_at, request, unread, order_seq, revision_body, revision_edited_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?14, NULL, NULL)",
+			r#"INSERT INTO chat_messages (
+			       stored_id, chat_key, room_id, author, origin_participant_id, timestamp,
+			       body, body_kind, searchable_content, status, reply_to, edited_at,
+			       request, unread, order_seq, revision_body, revision_edited_at
+			   )
+			   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?14, ?15, ?16)"#,
 			params![
 				message.message_id,
 				chat_key,
@@ -2588,6 +2635,8 @@ fn import_room_in(conn: &Connection, room: ImportedProductRoom) -> Result<bool, 
 				message.edited_at.map(to_i64),
 				i64::from(message.unread),
 				order,
+				revision_body,
+				revision_edited_at,
 			],
 		)?;
 		for reaction in &message.reactions {

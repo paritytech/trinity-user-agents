@@ -1,4 +1,5 @@
 import Foundation
+import PolkadotUI
 import Testing
 import TrUAPIHost
 import UIKit
@@ -69,6 +70,84 @@ struct RustNativeProductRoomStoreTests {
         #expect(result.historyItems.count == 1)
     }
 
+    @MainActor
+    @Test("the edit history shows each kept version at the time it was saved, and the feed keeps the send time")
+    func editHistoryUsesSavedRevisionTimes() async throws {
+        let (store, handle, _, directory) = try await makeStore()
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let product = "jollity.paseo"
+        func edited(
+            _ messageId: String,
+            sentAt: UInt64,
+            current: String,
+            editedAt: UInt64,
+            revision: NativeChatRevision,
+            order: Int64
+        ) -> ImportedChatMessage {
+            ImportedChatMessage(
+                messageId: messageId,
+                author: .user,
+                originParticipantId: "user",
+                timestamp: sentAt,
+                body: .text(text: current),
+                status: .delivered,
+                replyTo: nil,
+                editedAt: editedAt,
+                revision: revision,
+                order: order,
+                unread: false,
+                reactions: []
+            )
+        }
+        // "many" was edited A, B, C, D: the store keeps D and C, saved at 3_000. "once" was edited A to B.
+        _ = try await handle.importProductRoom(room: ImportedProductRoom(
+            productId: try ProductId(product),
+            roomId: "lobby",
+            name: "Lobby",
+            icon: nil,
+            footer: .textInput,
+            createdAt: 1_000,
+            messages: [
+                edited(
+                    "many",
+                    sentAt: 1_000,
+                    current: "D",
+                    editedAt: 4_000,
+                    revision: NativeChatRevision(body: .text(text: "C"), editedAt: 3_000),
+                    order: 1
+                ),
+                edited(
+                    "once",
+                    sentAt: 5_000,
+                    current: "B",
+                    editedAt: 6_000,
+                    revision: NativeChatRevision(body: .text(text: "A"), editedAt: nil),
+                    order: 2
+                )
+            ]
+        ))
+
+        let many = try await editHistory(of: "many", in: store, productId: product)
+        #expect(many.currentMessage.text == "D")
+        #expect(many.currentMessage.timestamp == Date.fromChatTimestamp(4_000))
+        #expect(many.historyItems.map(\.diffParts) == [TextDiffCalculator().computeDiff(from: "C", to: "D")])
+        #expect(many.historyItems.map(\.timestamp) == [Date.fromChatTimestamp(4_000)])
+        #expect(many.originalTimestamp == Date.fromChatTimestamp(3_000))
+
+        let once = try await editHistory(of: "once", in: store, productId: product)
+        #expect(once.currentMessage.text == "B")
+        #expect(once.currentMessage.timestamp == Date.fromChatTimestamp(6_000))
+        #expect(once.historyItems.map(\.diffParts) == [TextDiffCalculator().computeDiff(from: "A", to: "B")])
+        #expect(once.historyItems.map(\.timestamp) == [Date.fromChatTimestamp(6_000)])
+        #expect(once.originalTimestamp == Date.fromChatTimestamp(5_000))
+
+        // The conversation keeps each message at its send time, with the edit mark at the edit time.
+        let feed = try await store.messages(productId: product, roomId: "lobby", afterOrder: nil, limit: nil)
+        #expect(feed.map(\.messageId) == ["many", "many/edit", "once", "once/edit"])
+        #expect(feed.map(\.timestamp) == [1_000, 4_000, 5_000, 6_000])
+        try await handle.closeDatabase()
+    }
+
     @Test("an imported room keeps its reply, custom card, footer, unread state and reactions")
     func importedRoom() async throws {
         let (store, handle, path, directory) = try await makeStore()
@@ -91,6 +170,7 @@ struct RustNativeProductRoomStoreTests {
                         status: .sent,
                         replyTo: nil,
                         editedAt: nil,
+                        revision: nil,
                         order: 1,
                         unread: true,
                         reactions: [
@@ -110,6 +190,7 @@ struct RustNativeProductRoomStoreTests {
                         status: .sent,
                         replyTo: nil,
                         editedAt: nil,
+                        revision: nil,
                         order: 2,
                         unread: true,
                         reactions: []
@@ -123,6 +204,7 @@ struct RustNativeProductRoomStoreTests {
                         status: .read,
                         replyTo: "p1",
                         editedAt: nil,
+                        revision: nil,
                         order: 3,
                         unread: false,
                         reactions: []
@@ -246,6 +328,20 @@ private final class HistoryOutput: EditHistoryInteractorOutputProtocol {
 }
 
 private extension RustNativeProductRoomStoreTests {
+    /// The history sheet's result, read through the same store call as `EditHistoryViewFactory`.
+    @MainActor
+    func editHistory(of messageId: String, in store: RustNativeProductRoomStore, productId: String) async throws
+        -> EditHistoryResult {
+        let interactor = EditHistoryInteractor(messageId: messageId) {
+            (try? await store.editHistory(productId: productId, roomId: "lobby", messageId: messageId)) ?? []
+        }
+        let output = HistoryOutput()
+        interactor.presenter = output
+        interactor.fetchEditHistory()
+        for _ in 0 ..< 100 where output.result == nil { try await Task.sleep(for: .milliseconds(20)) }
+        return try #require(output.result)
+    }
+
     func makeStore() async throws -> (
         store: RustNativeProductRoomStore,
         handle: NativeChatStore,

@@ -304,6 +304,7 @@ class RustProductChatReaderTest {
         status = status,
         replyTo = replyTo,
         editedAt = null,
+        revision = null,
         order = order,
         unread = unread,
         reactions = emptyList(),

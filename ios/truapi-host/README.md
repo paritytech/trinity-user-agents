@@ -178,7 +178,9 @@ stores the room and its history in one transaction, keeps the exact room,
 message and reply ids, and records a marker per room, so a retry or a restart
 after deleting the room never brings the legacy rows back. It accepts only
 text and custom message bodies, refuses collisions and data it cannot keep
-faithfully, and changes nothing on refusal. Record a refused room with
+faithfully, and changes nothing on refusal. Pass an edited message with its
+latest body and `editedAt`, and the one revision that edit replaced in
+`revision`; older revisions are not kept. Record a refused room with
 `blockLegacyRoom` before serving the store. If that write fails, do not enable Chat.
 
 The iOS app's `HostStoredRoomWorkerTests` simulator test runs the Playground

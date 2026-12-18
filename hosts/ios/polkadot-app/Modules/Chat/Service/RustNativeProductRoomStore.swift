@@ -55,6 +55,41 @@ extension RustNativeProductRoomStore {
         limit: Int?
     ) async throws -> [Chat.LocalMessage] {
         let chatId = Chat.Id.chatExtension(productId, roomId: roomId)
+        let rows = try await nativeMessages(productId: productId, roomId: roomId, afterOrder: afterOrder, limit: limit)
+        return Self.localMessages(from: rows, chatId: chatId, productId: productId)
+    }
+
+    /// The edit history sheet lists the current text at its edit time, then the one kept revision. A revision an
+    /// earlier edit wrote carries that edit's time; only the original text carries the send time. The feed keeps
+    /// the send time on the message itself.
+    func editHistory(productId: String, roomId: String, messageId: String) async throws -> [Chat.LocalMessage] {
+        let rows = try await nativeMessages(productId: productId, roomId: roomId, afterOrder: nil, limit: nil)
+        guard let native = rows.first(where: { $0.messageId == messageId }) else { return [] }
+        let chatId = Chat.Id.chatExtension(productId, roomId: roomId)
+        return Self.localMessages(from: [native], chatId: chatId, productId: productId).reversed().map { version in
+            guard version.messageId == messageId, let savedAt = native.revision?.editedAt else { return version }
+            return Chat.LocalMessage(
+                messageId: version.messageId,
+                chatId: version.chatId,
+                origin: version.origin,
+                creationSource: version.creationSource,
+                status: version.status,
+                timestamp: savedAt,
+                content: version.content,
+                reactions: version.reactions,
+                compactionId: version.compactionId,
+                relatedMessages: version.relatedMessages,
+                order: version.order
+            )
+        }
+    }
+
+    private func nativeMessages(
+        productId: String,
+        roomId: String,
+        afterOrder: Int64?,
+        limit: Int?
+    ) async throws -> [NativeChatMessage] {
         let product = try ProductId(productId)
         var rows: [NativeChatMessage] = []
         var cursor = afterOrder
@@ -72,7 +107,7 @@ extension RustNativeProductRoomStore {
             }
             cursor = last
         }
-        return Self.localMessages(from: rows, chatId: chatId, productId: productId)
+        return rows
     }
 
     func placeRoom(productId: String, roomId: String, name: String) async throws -> Bool {

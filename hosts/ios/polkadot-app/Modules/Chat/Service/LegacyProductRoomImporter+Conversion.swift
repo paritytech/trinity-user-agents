@@ -52,7 +52,8 @@ extension LegacyProductRoomImporter {
         entity: CDChatMessage,
         productId: ProductId,
         unreadIds: Set<String>,
-        unseenReactions: Set<ReactionKey>
+        unseenReactions: Set<ReactionKey>,
+        edits: [LegacyEdit]
     ) throws -> ImportedChatMessage {
         guard let messageId = entity.messageId, !messageId.isEmpty else {
             throw UnsupportedRoomError(reason: "message has no id")
@@ -89,7 +90,17 @@ extension LegacyProductRoomImporter {
             participantId = "other"
         }
 
-        let (body, replyTo) = try Self.body(content, messageId: messageId)
+        let (originalBody, replyTo) = try Self.body(content, messageId: messageId)
+        let isUserText: Bool = switch (origin, content) {
+        case (.user, .text), (.user, .reply): true
+        default: false
+        }
+        let edited = try Self.editedState(
+            original: originalBody,
+            edits: edits,
+            messageId: messageId,
+            isUserText: isUserText
+        )
         let reactions = Self.importReactions(
             entity.reactions as? Set<CDChatMessageReaction> ?? [],
             target: messageId,
@@ -101,10 +112,11 @@ extension LegacyProductRoomImporter {
             author: author,
             originParticipantId: participantId,
             timestamp: UInt64(bitPattern: entity.timestamp),
-            body: body,
+            body: edited.body,
             status: Self.coreStatus(status),
             replyTo: replyTo,
-            editedAt: nil,
+            editedAt: edited.editedAt,
+            revision: edited.revision,
             order: entity.order,
             unread: author != .user && unreadIds.contains(messageId),
             reactions: reactions
