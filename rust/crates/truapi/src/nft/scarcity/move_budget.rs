@@ -6,7 +6,7 @@ use std::sync::Arc;
 use parity_scale_codec::Decode;
 use subxt::{Metadata, utils::H256};
 
-use super::policy::TransferMode;
+use super::transfer_params::TransferMode;
 use crate::{
 	chain::{ChainHeads, StorageWatchError, WatchedStorage},
 	chain_runtime::RuntimeFailure,

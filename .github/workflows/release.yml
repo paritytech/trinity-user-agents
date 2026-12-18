@@ -1,8 +1,8 @@
 name: Release
 
 # workflow_run is the intended gate for "release only after green CI". It is
-# safe here: it fires only for CI runs on main or release branches (post-merge,
-# trusted code), is
+# safe here: the job runs only for a CI run that a push to main or a release
+# branch of this repository started (post-merge, trusted code), is
 # guarded by conclusion == success and a release: commit subject, and checks
 # out the pinned head_sha with persist-credentials: false. No untrusted PR code
 # ever runs in this privileged context.
@@ -23,8 +23,13 @@ jobs:
   release:
     # Only run on green CI and only for commits whose subject starts with
     # "release:" — guards against accidental version bumps in unrelated PRs.
+    # The branch filter also matches a pull request whose head branch has one
+    # of the listed names, and that run's commit, message and conclusion are
+    # the author's, so only a run that a push to this repository started counts.
     if: |
       github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
       startsWith(github.event.workflow_run.head_commit.message, 'release:')
     runs-on: ubuntu-latest
     permissions:

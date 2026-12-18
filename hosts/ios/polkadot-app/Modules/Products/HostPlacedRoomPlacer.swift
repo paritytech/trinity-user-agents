@@ -15,18 +15,18 @@ import TrUAPIHost
 /// the product's own name and icon until its bot is built.
 struct HostPlacedRoomPlacer {
     private let chatRepository: AnyDataProviderRepository<Chat.LocalModel>
-    private let tldProvider: DotNsTldProviding
+    private let stack: Stack?
     private let settingsManager: SettingsManagerProtocol
     private let logger: LoggerProtocol
 
     init(
         chatRepositoryFactory: ChatRepositoryMaking = ChatRepositoryFactory(),
-        tldProvider: DotNsTldProviding = DotNsTldProviderFacade.shared,
+        stack: Stack? = TrUAPIBundledStack.opened,
         settingsManager: SettingsManagerProtocol = SettingsManager.shared,
         logger: LoggerProtocol = Logger.shared
     ) {
         chatRepository = chatRepositoryFactory.createRepository(forFilter: nil)
-        self.tldProvider = tldProvider
+        self.stack = stack
         self.settingsManager = settingsManager
         self.logger = logger
     }
@@ -35,23 +35,13 @@ struct HostPlacedRoomPlacer {
     func placeRooms() async {
         guard settingsManager.isHostPlacementEnabled else { return }
 
-        // Bounded: this runs detached, so it must not outlive the reason it was started.
-        guard let tld = await tldProvider.tldRetrying(attempts: Self.tldAttempts) else { return }
-
-        do {
-            for hostPlaced in try HostPlacedProducts.all(tld: tld) {
-                await place(hostPlaced)
-            }
-        } catch {
-            logger.error("Failed to list the host-placed rooms on \(tld): \(error)")
+        for hostPlaced in HostPlacedProducts.all(stack: stack) {
+            await place(hostPlaced)
         }
     }
 }
 
 private extension HostPlacedRoomPlacer {
-    /// Roughly a minute, after which the rooms are left to the next launch.
-    static var tldAttempts: Int { 20 }
-
     /// A failure costs the placeholder, not the room: the product's own `createRoom` still runs.
     func place(_ hostPlaced: HostPlacedChat) async {
         do {

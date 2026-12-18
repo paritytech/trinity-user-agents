@@ -2,12 +2,9 @@ import Testing
 import Foundation
 @testable import polkadot_app
 import KeyDerivation
-import Keystore_iOS
 import Products
-import SubstrateSdk
 
-/// Covers the fix that replaced the hardcoded `.dot` product TLD with the network-resolved, cached
-/// DotNs TLD across built-in account and personhood-key derivation.
+/// The cached DotNs TLD guard, and the stack guard that personhood derivation sits behind.
 @Suite("DotNs TLD resolution")
 struct DotNsTldResolutionTests {
     /// `currentTldOrError()` is the guard that stops derivation against an unknown TLD: it returns
@@ -20,48 +17,49 @@ struct DotNsTldResolutionTests {
         }
     }
 
-    /// The repositories must refuse to vend TLD-dependent wallets/keys when no TLD is cached (the
-    /// post-onboarding invariant), while TLD-independent pallet-context wallets stay available.
+    /// The repositories must refuse to vend personhood wallets/keys without a stack, which names
+    /// the personhood id, while stack-independent pallet-context wallets stay available.
     @Test
-    func repositoriesThrowForTldDependentAccessorsWhenTldMissing() throws {
-        let walletRepo = WalletManagerRepository(tldProvider: StubDotNsTldProvider(tld: nil))
-        #expect(throws: DotNsTldError.self) { try walletRepo.main() }
-        // TLD-independent accessors derive from fixed pallet-context paths and never fail.
+    func repositoriesThrowForStackDependentAccessorsWithoutAStack() throws {
+        let walletRepo = WalletManagerRepository(stack: nil)
+        #expect(throws: TrUAPIBundledStack.Error.notOpened) { try walletRepo.main() }
+        // Stack-independent accessors derive from fixed pallet-context paths and never fail.
         _ = walletRepo.resourcesAlias()
 
-        let vrfRepo = BandersnatchManagerRepository(tldProvider: StubDotNsTldProvider(tld: nil))
-        #expect(throws: DotNsTldError.self) { try vrfRepo.fullPerson() }
-        #expect(throws: DotNsTldError.self) { try vrfRepo.litePerson() }
+        let vrfRepo = BandersnatchManagerRepository(stack: nil)
+        #expect(throws: TrUAPIBundledStack.Error.notOpened) { try vrfRepo.fullPerson() }
+        #expect(throws: TrUAPIBundledStack.Error.notOpened) { try vrfRepo.litePerson() }
     }
 
-    /// End-to-end proof that the TLD flows into real key material: two TLDs over the same root
-    /// entropy derive different main accounts and different personhood member keys. Also exercises
-    /// the shared repository mocks.
+    /// The main account is the user's identity, so the stack's personhood id must derive the same
+    /// path the network suffix did: a different path is a different account.
     @Test
-    func differentTldsDeriveDifferentKeyMaterial() throws {
-        let entropyManager = try makeEntropyManager()
+    func mainAccountPathOnPaseoMatchesTheSuffixDerivedPath() throws {
+        let path = try WalletDerivationPath.main(in: TestStacks.paseoNextV2())
 
-        let dotMain = try MockWalletManagerRepository(tld: "dot", entropyManager: entropyManager)
-            .main().getRawPublicKey()
-        let testnetMain = try MockWalletManagerRepository(tld: "testnet", entropyManager: entropyManager)
-            .main().getRawPublicKey()
-        #expect(dotMain != testnetMain)
+        #expect(path == "//product//peopl.paseo/0x0000000012e86013736c5498f050b03cdc16957dff0e422fb92ca77ec3ab168f")
+    }
 
-        let dotMember = try MockBandersnatchManagerRepository(tld: "dot", entropyManager: entropyManager)
-            .fullPerson().getMemberKey()
-        let testnetMember = try MockBandersnatchManagerRepository(tld: "testnet", entropyManager: entropyManager)
-            .fullPerson().getMemberKey()
-        #expect(dotMember != testnetMember)
+    /// Person keys are registered on chain, so the stack's personhood id must derive the same
+    /// ring-VRF keys the `peopl.<suffix>` domain did.
+    @Test
+    func personKeysOnPaseoDeriveUnderThePeoplDomain() throws {
+        let stack = try TestStacks.paseoNextV2()
+        let entropyManager = FixedRootEntropyManager()
+
+        let fullPerson = BandersnatchKeyManager.fullPerson(in: stack, entropyManager: entropyManager)
+        let litePerson = BandersnatchKeyManager.litePerson(in: stack, entropyManager: entropyManager)
+
+        #expect(try fullPerson.getMemberKey() == memberKey(domain: "peopl.paseo", index: 0, entropyManager))
+        #expect(try litePerson.getMemberKey() == memberKey(domain: "peopl.paseo", index: 1, entropyManager))
     }
 }
 
 private extension DotNsTldResolutionTests {
-    func makeEntropyManager() throws -> RootEntropyManaging {
-        let manager = RootEntropyManager(
-            keychain: InMemoryKeychain(),
-            installationKeyIdStore: MockInstallationKeyIdStore()
-        )
-        try manager.createRootEntropy(Data.randomOrError(of: 32))
-        return manager
+    func memberKey(domain: String, index: UInt32, _ entropyManager: RootEntropyManaging) throws -> Data {
+        try BandersnatchKeyManager(
+            entropyDeriver: RingVrfEntropyDeriver(domain: domain, index: index),
+            entropyManager: entropyManager
+        ).getMemberKey()
     }
 }

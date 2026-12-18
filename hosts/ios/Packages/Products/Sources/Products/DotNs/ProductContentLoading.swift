@@ -66,9 +66,10 @@ public protocol ProductContentLoading: Sendable {
     ) async throws -> ProductContent
     /// A failed worker download keeps the declared worker instead of falling back to legacy.
     func openWorker(_ productId: ProductId, policy: ProductLoadPolicy) async throws -> ResolvedProduct
-    /// Covers only applied executables; the rest are downloaded when first opened.
+    /// Covers applied executables, plus `kinds` the product publishes: one of those with no applied
+    /// archive is downloaded and applied without a release.
     @discardableResult
-    func refresh(_ productId: ProductId) async -> [ExecutableRelease]
+    func refresh(_ productId: ProductId, including kinds: Set<ExecutableKind>) async -> [ExecutableRelease]
     func apply(_ release: ExecutableRelease) async
     /// Applied archives are always kept; `pinnedHashes` adds pending and served ones.
     func removeSupersededContent(keeping pinnedHashes: Set<String>) async
@@ -76,6 +77,11 @@ public protocol ProductContentLoading: Sendable {
 }
 
 public extension ProductContentLoading {
+    @discardableResult
+    func refresh(_ productId: ProductId) async -> [ExecutableRelease] {
+        await refresh(productId, including: [])
+    }
+
     func open(
         _ productId: ProductId,
         strategy: ExecutableKindStrategy,
