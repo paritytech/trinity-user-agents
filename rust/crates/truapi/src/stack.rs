@@ -52,7 +52,7 @@ pub use fetcher::StackFetcher;
 pub use host_chain::{HostChain, StaleChainCaches, stale_chain_caches};
 pub use payment_asset::{KeptAsset, PaymentAsset};
 #[cfg(all(test, not(target_arch = "wasm32")))]
-pub use payment_asset_reads::AssetLocation;
+pub(crate) use payment_asset_reads::AssetLocation;
 #[cfg(not(target_arch = "wasm32"))]
 pub use payment_asset_reads::{PaymentAssetChains, PaymentAssetReads};
 pub use pinned::Pinned;
