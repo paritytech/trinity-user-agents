@@ -217,8 +217,8 @@ without it. JSON values are stored as Remote Config strings.
 
 `debug`, `nightly` and `safetynet` builds have a Feature flags screen in the debug menu. It lists
 every value Remote Config serves as `true` or `false`. A flag switched there is saved on the device and
-read in place of the Firebase value until it is switched back. The screen also shows the installation ID
-and the environment signal the build sends, which Remote Config conditions match on.
+read in place of the Firebase value until it is switched back. The screen also shows the Firebase
+installation ID and the environment signal the build sends, which Remote Config conditions match on.
 
 A chain descriptor in `chains` / `chains_v2` is a JSON object deserialised into
 `chains/src/main/java/io/paritytech/polkadotapp/chains/multiNetwork/chain/remote/model/ChainRemote.kt`

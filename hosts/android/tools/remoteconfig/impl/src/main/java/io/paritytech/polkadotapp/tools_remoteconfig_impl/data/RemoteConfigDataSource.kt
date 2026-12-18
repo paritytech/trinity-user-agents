@@ -17,7 +17,7 @@ interface RemoteConfigDataSource {
 
     suspend fun keys(): Set<String>
 
-    suspend fun installationId(): Result<String>
+    suspend fun firebaseInstallationId(): Result<String>
 
     fun configUpdates(): Flow<Set<String>>
 }

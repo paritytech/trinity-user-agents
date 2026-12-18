@@ -85,7 +85,7 @@ class FirebaseRemoteConfigDataSource @Inject constructor(
         return remoteConfig.all.keys
     }
 
-    override suspend fun installationId(): Result<String> {
+    override suspend fun firebaseInstallationId(): Result<String> {
         return FirebaseInstallations.getInstance().id.executeSuspend()
     }
 

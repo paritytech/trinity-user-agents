@@ -15,7 +15,7 @@ class FeatureFlagsInteractor @Inject constructor(
     val environment: String
         get() = dataSource.environmentSignal
 
-    suspend fun installationId(): Result<String> = dataSource.installationId()
+    suspend fun firebaseInstallationId(): Result<String> = dataSource.firebaseInstallationId()
 
     fun flags(): Flow<List<FeatureFlag>> {
         val remoteValues = dataSource.configUpdates().map { }

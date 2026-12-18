@@ -38,7 +38,7 @@ fun FeatureFlagsScreen(contract: FeatureFlagsContract) {
     FeatureFlagsScreenInternal(
         state = state,
         onBackClick = contract::onBackClick,
-        onInstallationIdClick = contract::onInstallationIdClick,
+        onFirebaseInstallationIdClick = contract::onFirebaseInstallationIdClick,
         onFlagToggled = contract::onFlagToggled,
     )
 }
@@ -47,7 +47,7 @@ fun FeatureFlagsScreen(contract: FeatureFlagsContract) {
 private fun FeatureFlagsScreenInternal(
     state: FeatureFlagsState,
     onBackClick: () -> Unit,
-    onInstallationIdClick: () -> Unit,
+    onFirebaseInstallationIdClick: () -> Unit,
     onFlagToggled: (flag: FeatureFlag, value: Boolean) -> Unit,
 ) {
     PolkadotSurface {
@@ -70,9 +70,9 @@ private fun FeatureFlagsScreenInternal(
 
             PolkadotMenuList(modifier = Modifier.padding(horizontal = PolkadotTheme.spacings.large)) {
                 PolkadotMenuListItem(
-                    title = { NovaText(text = stringResource(RCommon.string.feature_flags_installation_id)) },
-                    trailing = { SecondaryText(text = state.installationId) },
-                    onClick = onInstallationIdClick.takeIf { state.installationId.isNotEmpty() }
+                    title = { NovaText(text = stringResource(RCommon.string.feature_flags_firebase_installation_id)) },
+                    trailing = { SecondaryText(text = state.firebaseInstallationId) },
+                    onClick = onFirebaseInstallationIdClick.takeIf { state.firebaseInstallationId.isNotEmpty() }
                 )
                 PolkadotMenuListItem(
                     title = { NovaText(text = stringResource(RCommon.string.feature_flags_environment)) },
@@ -144,7 +144,7 @@ private fun FeatureFlagsScreenPreview() {
     PolkadotTheme {
         FeatureFlagsScreenInternal(
             state = FeatureFlagsState(
-                installationId = "eXa7kq2Vt0u5mPz1RbN3fQ",
+                firebaseInstallationId = "eXa7kq2Vt0u5mPz1RbN3fQ",
                 environment = "nightly",
                 flags = persistentListOf(
                     FeatureFlag(key = "collectibles_enabled", value = true, remoteValue = true),
@@ -152,7 +152,7 @@ private fun FeatureFlagsScreenPreview() {
                 ),
             ),
             onBackClick = {},
-            onInstallationIdClick = {},
+            onFirebaseInstallationIdClick = {},
             onFlagToggled = { _, _ -> },
         )
     }

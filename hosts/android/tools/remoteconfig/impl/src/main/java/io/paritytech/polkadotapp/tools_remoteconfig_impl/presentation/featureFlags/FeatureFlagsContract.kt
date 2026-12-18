@@ -8,7 +8,7 @@ interface FeatureFlagsContract {
 
     fun onBackClick()
 
-    fun onInstallationIdClick()
+    fun onFirebaseInstallationIdClick()
 
     fun onFlagToggled(flag: FeatureFlag, value: Boolean)
 }

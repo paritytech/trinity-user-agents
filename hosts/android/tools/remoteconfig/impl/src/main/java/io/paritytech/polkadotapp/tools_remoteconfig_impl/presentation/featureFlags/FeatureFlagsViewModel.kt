@@ -24,19 +24,19 @@ class FeatureFlagsViewModel @Inject constructor(
     private val router: RemoteConfigRouter,
     private val clipboardService: ClipboardService,
 ) : BaseViewModel(), FeatureFlagsContract {
-    private val installationId = flowOf {
-        interactor.installationId()
+    private val firebaseInstallationId = flowOf {
+        interactor.firebaseInstallationId()
             .onFailure { showPresentationError(UnexpectedPresentationError(it)) }
             .getOrNull()
             .orEmpty()
     }.onStart { emit("") }
 
     override val state: StateFlow<FeatureFlagsState> = combine(
-        installationId,
+        firebaseInstallationId,
         interactor.flags()
-    ) { installationId, flags ->
+    ) { firebaseInstallationId, flags ->
         FeatureFlagsState(
-            installationId = installationId,
+            firebaseInstallationId = firebaseInstallationId,
             environment = interactor.environment,
             flags = flags.toImmutableList(),
         )
@@ -44,7 +44,7 @@ class FeatureFlagsViewModel @Inject constructor(
         this,
         SharingStarted.Eagerly,
         FeatureFlagsState(
-            installationId = "",
+            firebaseInstallationId = "",
             environment = interactor.environment,
             flags = persistentListOf(),
         )
@@ -54,8 +54,8 @@ class FeatureFlagsViewModel @Inject constructor(
         router.back()
     }
 
-    override fun onInstallationIdClick() {
-        clipboardService.setPrimaryClip(state.value.installationId)
+    override fun onFirebaseInstallationIdClick() {
+        clipboardService.setPrimaryClip(state.value.firebaseInstallationId)
     }
 
     override fun onFlagToggled(flag: FeatureFlag, value: Boolean) = launchUnit {
