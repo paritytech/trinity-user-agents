@@ -111,7 +111,7 @@ enum ChainRegistryFactory {
         from repositoryFacade: StorageFacadeProtocol,
         settings: SettingsManagerProtocol,
         runtimeMetadataRepository: CoreDataRepository<RuntimeMetadataItem, CDRuntimeMetadataItem>
-    ) -> RemoteChainsProviding {
+    ) -> StackChainsSourceProtocol {
         let chainCaches = StackChainCaches(
             settings: settings,
             runtimeMetadataRepository: AnyDataProviderRepository(runtimeMetadataRepository),

@@ -61,7 +61,7 @@ final class MockRemoteConfigManager: RemoteConfigManaging {
     }
 }
 
-extension MockRemoteConfigManager: RemoteChainsProviding {
+extension MockRemoteConfigManager: StackChainsSourceProtocol {
     func asyncWaitChains() -> CompoundOperationWrapper<[RemoteChainModel]> {
         if let error = errorToThrow {
             return CompoundOperationWrapper.createWithError(error)

@@ -13,7 +13,7 @@ final class ChainSyncService: BaseSyncService {
 
     // MARK: Properties
 
-    private let chainsSource: RemoteChainsProviding
+    private let chainsSource: StackChainsSourceProtocol
     private let chainConverter: ChainModelConversionProtocol
     private let repository: AnyDataProviderRepository<ChainModel>
     private let eventCenter: EventCenterProtocol
@@ -22,7 +22,7 @@ final class ChainSyncService: BaseSyncService {
     // MARK: Initial methods
 
     init(
-        chainsSource: RemoteChainsProviding,
+        chainsSource: StackChainsSourceProtocol,
         chainConverter: ChainModelConversionProtocol,
         repository: AnyDataProviderRepository<ChainModel>,
         eventCenter: EventCenterProtocol,

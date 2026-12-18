@@ -3,23 +3,23 @@ import Operation_iOS
 import ChainRegistry
 import TrUAPIHost
 
-protocol RemoteChainsProviding: AnyObject {
+protocol StackChainsSourceProtocol: AnyObject {
     func asyncWaitChains() -> CompoundOperationWrapper<[RemoteChainModel]>
 }
 
 /// Remote Config's chain list with each stack chain's entry filled in from the stack, so the wallet reaches a chain on
 /// the same nodes the core uses. Without stack services the list stays as Remote Config holds it.
-final class StackChainsSource: RemoteChainsProviding {
+final class StackChainsSource: StackChainsSourceProtocol {
     // The facade holds the chain registry that holds this source.
     private unowned let remoteConfig: RemoteConfigManaging
     private let stackServices: StackServicesProviding
-    private let chainCaches: StackChainCachesDropping
+    private let chainCaches: StackChainCachesProtocol
     private let operationQueue: OperationQueue
 
     init(
         remoteConfig: RemoteConfigManaging,
         stackServices: StackServicesProviding,
-        chainCaches: StackChainCachesDropping,
+        chainCaches: StackChainCachesProtocol,
         operationQueue: OperationQueue
     ) {
         self.remoteConfig = remoteConfig
