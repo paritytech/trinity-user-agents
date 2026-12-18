@@ -12,15 +12,25 @@ export function relayPeerLink(url: string): PeerLink {
   const handlers: ((event: PeerEvent) => void)[] = [];
   let socket: Promise<WebSocket> | undefined;
 
+  // Reconnects only after an open socket closes. A socket that never opens,
+  // for example because the user did not allow the relay's address, waits for
+  // the next send, so a refusal is not asked again in a loop.
   const connect = (): Promise<WebSocket> => {
     socket ??= new Promise<WebSocket>((resolve, reject) => {
       const ws = new WebSocket(url);
-      ws.onopen = () => resolve(ws);
+      let opened = false;
+      ws.onopen = () => {
+        opened = true;
+        resolve(ws);
+      };
       ws.onerror = () =>
         reject(new Error(`the relay at ${url} is not reachable`));
       ws.onclose = () => {
         socket = undefined;
-        setTimeout(() => void connect().catch(() => {}), RECONNECT_DELAY_MS);
+        reject(new Error(`the relay at ${url} closed`));
+        if (opened) {
+          setTimeout(() => void connect().catch(() => {}), RECONNECT_DELAY_MS);
+        }
       };
       ws.onmessage = (frame) => {
         const event =

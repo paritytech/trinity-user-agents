@@ -277,7 +277,11 @@ them:
    `PLAYGROUND_PEER_RELAY=ws://127.0.0.1:9977/<channel> npx vite build --config vite.config.worker.ts`.
 3. Load `out/worker/index.js` on each device as you load the Chat diagnosis.
    An Android device reaches the relay after `adb reverse tcp:9977 tcp:9977`;
-   the iOS simulator reaches it directly.
+   the iOS simulator reaches it directly. A physical iPhone does not: its
+   `127.0.0.1` is the phone itself.
+4. The host asks whether the product may reach `127.0.0.1`. Choose **Allow
+   Always**: **Allow once** asks again each time the worker reconnects. After
+   a refusal the worker tries again only when its user sends something.
 
 `TrUAPI Playground · conversation` then appears on both devices. A host that
 does not send user actions leaves the room one-sided and logs a warning.
