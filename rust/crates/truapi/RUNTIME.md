@@ -410,7 +410,7 @@ native token and address prefix, and the payment asset
 ([`src/stack/chain_config.rs`](src/stack/chain_config.rs)). The core starts
 these reads once the host installs its stack callbacks. It reads the tokens and
 the payment asset at every launch, and a chain's address prefix only when it
-has none stored for the chain's current genesis hash and stack generation. When
+has none stored for the chain's current stack, generation and genesis hash. When
 a read may have changed that config, it calls
 `NativeStackCallbacks::chain_config_changed`.
 `stale_chain_caches` in [`src/stack/host_chain.rs`](src/stack/host_chain.rs)
