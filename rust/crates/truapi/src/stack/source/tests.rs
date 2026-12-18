@@ -1209,10 +1209,11 @@ fn a_changed_payment_asset_asks_only_a_host_held_to_its_launch_services_to_resta
 	let load_paying = || {
 		let (link, bytes) = sign_test_descriptor(&bundled);
 		let pointer = Pointer::from_link(&link).expect("test link reads");
-		let app_ids = AppIds {
-			payment_asset: BTreeMap::from([("AssetHub".to_owned(), 3), ("People".to_owned(), 1)]),
-			..AppIds::default()
-		};
+		let app_ids = AppIds::new(
+			BTreeMap::new(),
+			BTreeMap::from([("AssetHub".to_owned(), 3), ("People".to_owned(), 1)]),
+		)
+		.expect("no chain ids to share");
 		StackSource::load(pointer, &bytes, None, ReservedValuesPolicy::default(), app_ids, START)
 			.expect("bundled copy is valid")
 	};
