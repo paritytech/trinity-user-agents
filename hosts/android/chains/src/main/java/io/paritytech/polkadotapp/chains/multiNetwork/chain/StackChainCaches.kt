@@ -1,27 +1,25 @@
 package io.paritytech.polkadotapp.chains.multiNetwork.chain
 
-import com.google.gson.Gson
 import io.paritytech.polkadotapp.chains.multiNetwork.connection.ConnectionPool
 import io.paritytech.polkadotapp.common.data.storage.preferences.Preferences
-import io.paritytech.polkadotapp.common.utils.fromJson
 import io.paritytech.polkadotapp.database.dao.ChainDao
 import io.paritytech.polkadotapp.database.dao.StorageDao
 import uniffi.truapi.HostChain
+import uniffi.truapi.staleChainCaches
 import javax.inject.Inject
 
 private const val CACHE_KEYS_FIELD = "StackChainCacheKeys"
 
 /**
  * Drops what the app cached from a stack chain once its `cacheKey` moves: the chain restarted from genesis, the stack
- * started a new generation, or the build runs another stack. A chain the app has no key for counts as moved, because
- * the id may have named another chain before, and a sync without stack chains forgets every key.
+ * started a new generation, or the build runs another stack. The core's [staleChainCaches] compares the keys with the
+ * record the app stored last.
  */
 class StackChainCaches @Inject constructor(
     private val preferences: Preferences,
     private val chainDao: ChainDao,
     private val storageDao: StorageDao,
     private val connectionPool: ConnectionPool,
-    private val gson: Gson,
 ) {
     /**
      * Drops the runtime info and the storage of each chain in [chains] whose key moved, then reconnects the chain. A
@@ -30,8 +28,7 @@ class StackChainCaches @Inject constructor(
      * metadata is fetched again within the session.
      */
     suspend fun dropMoved(chains: List<HostChain>) {
-        val cachedUnder = storedCacheKeys()
-        val moved = chains.filter { cachedUnder[it.chainId] != it.cacheKey }.map { it.chainId }
+        val moved = stale(chains).chainIds
         if (moved.isEmpty()) return
 
         chainDao.deleteRuntimeInfos(moved)
@@ -41,9 +38,8 @@ class StackChainCaches @Inject constructor(
 
     /** Records the keys of [chains], once the chain sync has written the chains they belong to. */
     fun record(chains: List<HostChain>) {
-        preferences.putString(CACHE_KEYS_FIELD, gson.toJson(chains.associate { it.chainId to it.cacheKey }))
+        stale(chains).record?.let { preferences.putString(CACHE_KEYS_FIELD, it) }
     }
 
-    private fun storedCacheKeys(): Map<String, String> =
-        preferences.getString(CACHE_KEYS_FIELD)?.let { gson.fromJson<Map<String, String>>(it) }.orEmpty()
+    private fun stale(chains: List<HostChain>) = staleChainCaches(chains, preferences.getString(CACHE_KEYS_FIELD))
 }

@@ -254,18 +254,19 @@ passes the Remote Config chain list through `StackServices.chainConfig`, so the
 stack's relay, Asset Hub, People and Bulletin entries take their genesis hash,
 nodes, parent and HOP nodes from the stack and keep their name, icon and assets
 from Remote Config. Once the list parses, `ChainSyncService` has
-`StackChainCaches` compare each stack chain's `cacheKey` with the one it
-stored. For a chain whose key moved or was never stored, it drops the chain's
-`chain_runtimes` row and its rows in the storage cache, then reconnects the
-chain's socket to the node it is on. The update systems may already be running,
-and an updater writes its key again only when the value changes, so until the
-reconnect sends every subscription again, a reader waiting for a dropped key
-(`DbStorageCache.getEntry`, `observeEntries`) blocks. The runtime version
-subscription is sent again too, which recreates the row and has the runtime
-sync fetch the metadata again. The sync then writes the chains, and only then
-records the new keys: a sync that fails to write them leaves the old keys, so
-the next one drops again. A failed read leaves the chains the database holds,
-and the chain sync tries again.
+`StackChainCaches` ask the core's `staleChainCaches` which stack chains'
+`cacheKey` moved from the record the app stored. For a chain whose key moved or
+was never stored, it drops the chain's `chain_runtimes` row and its rows in the
+storage cache, then reconnects the chain's socket to the node it is on. The
+update systems may already be running, and an updater writes its key again only
+when the value changes, so until the reconnect sends every subscription again,
+a reader waiting for a dropped key (`DbStorageCache.getEntry`,
+`observeEntries`) blocks. The runtime version subscription is sent again too,
+which recreates the row and has the runtime sync fetch the metadata again. The
+sync then writes the chains, and only then stores the core's new record: a sync
+that fails to write them leaves the old record, so the next one drops again. A
+failed read leaves the chains the database holds, and the chain sync tries
+again.
 
 ### Chain agreement
 

@@ -1,6 +1,5 @@
 package io.paritytech.polkadotapp.chains.multiNetwork.chain
 
-import com.google.gson.Gson
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
@@ -35,7 +34,7 @@ class StackChainCachesTest {
         every { getConnectionOrNull(any()) } answers { connection(firstArg()) }
     }
 
-    private val caches = StackChainCaches(preferences, chainDao, storageDao, connectionPool, Gson())
+    private val caches = StackChainCaches(preferences, chainDao, storageDao, connectionPool)
 
     // The app may hold metadata and storage under a stack chain's id from before it read chains from the stack, and
     // they may belong to another chain than the stack's. With no key to compare, the app drops them once. The updaters
@@ -87,6 +86,17 @@ class StackChainCachesTest {
         caches.dropMoved(listOf(people(cacheKey = "a")))
 
         assertEquals(droppedFor(PEOPLE), dropped)
+    }
+
+    // Installed apps hold their keys as a JSON object of chain id to cache key. The core reads that as its record, so
+    // an update drops no cache whose key stayed.
+    @Test
+    fun `keys stored as a JSON object still count`() = runTest {
+        preferenceValues["StackChainCacheKeys"] = """{"$PEOPLE":"a"}"""
+
+        caches.dropMoved(listOf(people(cacheKey = "a")))
+
+        assertEquals(emptyList<Pair<String, List<String>>>(), dropped)
     }
 
     private suspend fun sync(chains: List<HostChain>) {
