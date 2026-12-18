@@ -1,6 +1,7 @@
 import Foundation
 import WebRTC
 import SubstrateSdk
+import SubstrateSdkExt
 import AsyncExtensions
 
 enum DeviceSyncDataChannelState {
@@ -13,20 +14,26 @@ enum DeviceSyncDataChannelError: Error {
     case notConnected
 }
 
-protocol DeviceSyncPeerConnectionFlowing: Actor {
+protocol DevicePeerConnectionFlowing: Actor {
     var updates: AnyAsyncSequence<Chat.DeviceSyncUpdate> { get async }
     var acks: AnyAsyncSequence<Chat.DeviceSyncUpdateAck> { get async }
     var states: AnyAsyncSequence<DeviceSyncDataChannelState> { get async }
+    var fileMessages: AnyAsyncSequence<Chat.DeviceSyncFileMessage> { get async }
+    var transferControls: AnyAsyncSequence<DeviceTransferControl> { get async }
 
     func start() async throws
     func sendUpdate(_ update: Chat.DeviceSyncUpdate) async throws
     func sendAck(_ ack: Chat.DeviceSyncUpdateAck) async throws
+    func sendFileMessage(_ message: Chat.DeviceSyncFileMessage) async throws
+    func sendTransferControl(_ control: DeviceTransferControl) async throws
     func cancel() async
 }
 
-actor DeviceSyncPeerConnectionFlow {
+actor DevicePeerConnectionFlow {
     private static let purpose = "sync"
     private static let useCaseId = "device-sync"
+    private static let fileUseCaseId = "device-sync-file"
+    private static let transferUseCaseId = "deviceTransfer"
 
     private let signaler: DeviceSyncSignalingSession
     private let role: CallRole
@@ -42,6 +49,8 @@ actor DeviceSyncPeerConnectionFlow {
     private let updateSubject = AsyncPassthroughSubject<Chat.DeviceSyncUpdate>()
     private let ackSubject = AsyncPassthroughSubject<Chat.DeviceSyncUpdateAck>()
     private let stateSubject = AsyncPassthroughSubject<DeviceSyncDataChannelState>()
+    private let fileMessageSubject = AsyncPassthroughSubject<Chat.DeviceSyncFileMessage>()
+    private let transferControlSubject = AsyncPassthroughSubject<DeviceTransferControl>()
 
     private var connectTask: Task<PeerDataConnectionState.Connected?, Never>?
     private var receiveTask: Task<Void, Never>?
@@ -69,7 +78,7 @@ actor DeviceSyncPeerConnectionFlow {
 
 // MARK: - Public API
 
-extension DeviceSyncPeerConnectionFlow: DeviceSyncPeerConnectionFlowing {
+extension DevicePeerConnectionFlow: DevicePeerConnectionFlowing {
     var updates: AnyAsyncSequence<Chat.DeviceSyncUpdate> {
         updateSubject.eraseToAnyAsyncSequence()
     }
@@ -80,6 +89,14 @@ extension DeviceSyncPeerConnectionFlow: DeviceSyncPeerConnectionFlowing {
 
     var states: AnyAsyncSequence<DeviceSyncDataChannelState> {
         stateSubject.eraseToAnyAsyncSequence()
+    }
+
+    var fileMessages: AnyAsyncSequence<Chat.DeviceSyncFileMessage> {
+        fileMessageSubject.eraseToAnyAsyncSequence()
+    }
+
+    var transferControls: AnyAsyncSequence<DeviceTransferControl> {
+        transferControlSubject.eraseToAnyAsyncSequence()
     }
 
     func start() async throws {
@@ -156,6 +173,14 @@ extension DeviceSyncPeerConnectionFlow: DeviceSyncPeerConnectionFlowing {
         try await sendSyncMessage(syncMessage)
     }
 
+    func sendFileMessage(_ message: Chat.DeviceSyncFileMessage) async throws {
+        try await send(message.scaleEncoded(), useCaseId: Self.fileUseCaseId)
+    }
+
+    func sendTransferControl(_ control: DeviceTransferControl) async throws {
+        try await send(control.scaleEncoded(), useCaseId: Self.transferUseCaseId)
+    }
+
     func cancel() async {
         isClosed = true
         cancelConnectTask()
@@ -185,7 +210,7 @@ extension DeviceSyncPeerConnectionFlow: DeviceSyncPeerConnectionFlowing {
 
 // MARK: - Connection
 
-private extension DeviceSyncPeerConnectionFlow {
+private extension DevicePeerConnectionFlow {
     /// Releases the in-flight `dataConnectionCreator` when `connect()` fails
     /// partway through. Without this the RTCPeerConnection it built remains
     /// a zombie on the shared factory's signaling thread — exactly the leak
@@ -205,6 +230,7 @@ private extension DeviceSyncPeerConnectionFlow {
                 peerConnectionFactory: peerConnectionFactory,
                 configFactory: configFactory,
                 purpose: Self.purpose,
+                reliability: .reliable,
                 logger: peerLogger
             )
         case .acceptor:
@@ -267,7 +293,7 @@ private extension DeviceSyncPeerConnectionFlow {
 
 // MARK: - Sending / Receiving
 
-private extension DeviceSyncPeerConnectionFlow {
+private extension DevicePeerConnectionFlow {
     func startConnectionMonitoring(_ connectedState: PeerDataConnectionState.Connected) {
         connectionMonitorTask?.cancel()
 
@@ -334,20 +360,65 @@ private extension DeviceSyncPeerConnectionFlow {
 
     func startReceiving(from muxChannel: MultiplexedDataChannel) {
         let syncStream = muxChannel.subscribe(useCaseId: Self.useCaseId)
+        let fileStream = muxChannel.subscribe(useCaseId: Self.fileUseCaseId)
+        let transferStream = muxChannel.subscribe(useCaseId: Self.transferUseCaseId)
 
         receiveTask = Task { [weak self] in
-            do {
-                for try await data in syncStream {
-                    guard !Task.isCancelled else { return }
-                    await self?.handleReceivedData(data)
-                }
-
-                guard !Task.isCancelled else { return }
-                await self?.handleReceiveTermination()
-            } catch {
-                guard !Task.isCancelled else { return }
-                await self?.handleReceiveTermination(error)
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { await self?.receiveSyncData(from: syncStream) }
+                group.addTask { await self?.receiveFileData(from: fileStream) }
+                group.addTask { await self?.receiveTransferData(from: transferStream) }
             }
+        }
+    }
+
+    func receiveSyncData(from syncStream: AnyAsyncSequence<Data>) async {
+        do {
+            for try await data in syncStream {
+                guard !Task.isCancelled else { return }
+                handleReceivedData(data)
+            }
+
+            guard !Task.isCancelled else { return }
+            handleReceiveTermination()
+        } catch {
+            guard !Task.isCancelled else { return }
+            handleReceiveTermination(error)
+        }
+    }
+
+    // Always drained: the mux awaits each subscriber, so an unread file stream would stall sync.
+    // Its end is not reported, the sync stream already signals the channel loss.
+    func receiveFileData(from fileStream: AnyAsyncSequence<Data>) async {
+        do {
+            for try await data in fileStream {
+                guard !Task.isCancelled else { return }
+                handleReceivedFileData(data)
+            }
+        } catch {
+            guard !Task.isCancelled else { return }
+            peerLogger.error("Sync file stream failed: \(error)")
+        }
+    }
+
+    /// Drained for the same reason as the file stream, also on sync connections that never use it.
+    func receiveTransferData(from transferStream: AnyAsyncSequence<Data>) async {
+        do {
+            for try await data in transferStream {
+                guard !Task.isCancelled else { return }
+                handleReceivedTransferData(data)
+            }
+        } catch {
+            guard !Task.isCancelled else { return }
+            peerLogger.error("Transfer control stream failed: \(error)")
+        }
+    }
+
+    func handleReceivedTransferData(_ data: Data) {
+        do {
+            try transferControlSubject.send(DeviceTransferControl.fromScaleEncoded(data))
+        } catch {
+            peerLogger.error("Transfer control decoding failed: \(error)")
         }
     }
 
@@ -361,14 +432,26 @@ private extension DeviceSyncPeerConnectionFlow {
     }
 
     func sendSyncMessage(_ syncMessage: Chat.DeviceSyncMessage) async throws {
+        try await send(syncMessage.scaleEncoded(), useCaseId: Self.useCaseId)
+    }
+
+    func send(_ data: Data, useCaseId: String) async throws {
         guard let muxChannel = multiplexedChannel else {
-            peerLogger.warning("Cannot send sync data: channel not connected")
+            peerLogger.warning("Cannot send \(useCaseId) data: channel not connected")
             throw DeviceSyncDataChannelError.notConnected
         }
 
-        let syncData = try syncMessage.scaleEncoded()
-        peerLogger.debug("Sending \(syncData.count) bytes")
-        try await muxChannel.send(data: syncData, useCaseId: Self.useCaseId)
+        peerLogger.debug("Sending \(data.count) bytes on \(useCaseId)")
+        try await muxChannel.send(data: data, useCaseId: useCaseId)
+    }
+
+    func handleReceivedFileData(_ data: Data) {
+        do {
+            let fileMessage = try Chat.DeviceSyncFileMessage.fromScaleEncoded(data)
+            fileMessageSubject.send(fileMessage)
+        } catch {
+            peerLogger.error("Sync file message decoding failed: \(error)")
+        }
     }
 
     func handleReceivedData(_ data: Data) {

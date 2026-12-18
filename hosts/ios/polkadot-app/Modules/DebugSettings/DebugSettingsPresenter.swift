@@ -72,6 +72,10 @@ extension DebugSettingsPresenter: DebugSettingsPresenterProtocol {
         wireframe.showThemeSelection(from: view)
     }
 
+    func showFeatureFlags() {
+        wireframe.showFeatureFlags(from: view)
+    }
+
     func replaceWithRandomEntropy() {
         let alert = UIAlertController(
             title: "Replace Entropy",
