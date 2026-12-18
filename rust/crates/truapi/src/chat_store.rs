@@ -1,9 +1,10 @@
 //! Dedicated Rust-owned chat storage over SQLite.
 //!
-//! The store owns product-room lifecycle, declarations, messages, reactions
-//! and the feed update transaction. It uses its own SQLite file with its own
-//! migrations, opened by the app and supplied by path through the native host
-//! configuration. The core database (`core.sqlite3`) keeps no chat tables.
+//! The store owns product-room lifecycle, declarations, messages, reactions,
+//! the feed update transaction and the outbox of the user's sends. It uses its
+//! own SQLite file with its own migrations, opened by the app and supplied by
+//! path through the native host configuration. The core database
+//! (`core.sqlite3`) keeps no chat tables.
 //!
 //! Product rooms are keyed by `(product_id, room_id)`. A chat key is stored on
 //! each room and namespaces product-pushed message ids; a `ChatExtension:`
@@ -16,6 +17,7 @@
 //! open the file read-only and never migrate or boot the runtime.
 
 mod migration;
+mod outbox;
 
 use core::fmt;
 use std::{
@@ -61,6 +63,7 @@ use crate::{
 };
 
 pub use migration::CHAT_SCHEMA_VERSION;
+pub use outbox::{ChatOutboxNext, ChatOutboxRoom};
 
 /// What this store keeps of a room configuration. The mobile hosts refuse a
 /// configuration other than the default, so the store refuses it too.
@@ -629,9 +632,10 @@ impl NativeChatStore {
 /// Open or create the chat database at `path`, applying its migrations. The
 /// app calls this once for its own process; light readers never migrate.
 ///
-/// A message of the user still `Preparing` was on its way to the product when
-/// the app last stopped, and nothing sends it any more, so the store marks it
-/// `Failed` here.
+/// A message of the user still `Preparing` that the outbox does not hold was
+/// on its way to the product when the app last stopped, and nothing sends it
+/// any more, so the store marks it `Failed` here. A message the outbox holds
+/// goes again.
 #[uniffi::export]
 pub fn open_chat_store(path: String) -> Result<Arc<NativeChatStore>, ChatStoreError> {
 	let store = futures::executor::block_on(async {
@@ -1769,14 +1773,24 @@ impl SqliteChatStore {
 		Ok(())
 	}
 
-	/// Mark `Failed` every message of the user still `Preparing`. Only the
-	/// process that opened the store, before it sends anything, calls this:
-	/// such a message was on its way when an earlier process stopped. Answers
+	/// Mark `Failed` every message of the user still `Preparing` that the
+	/// outbox does not hold. Only the process that opened the store, before it
+	/// sends anything, calls this: such a message was on its way when an
+	/// earlier process stopped. A message the outbox holds goes again. Answers
 	/// how many it marked.
 	pub async fn fail_interrupted_sends(&self) -> Result<usize, ChatStoreError> {
 		self.write(|conn| {
 			let failed = conn.execute(
-				"UPDATE chat_messages SET status = ?1 WHERE author = ?2 AND status = ?3",
+				r#"
+					UPDATE chat_messages
+					SET status = ?1
+					WHERE author = ?2 AND status = ?3 AND NOT EXISTS (
+						SELECT 1
+						FROM chat_outbox o
+						WHERE o.stored_id = chat_messages.stored_id
+							AND o.stored_order = chat_messages.order_seq
+					)
+				"#,
 				params![
 					status_code(ChatMessageStatus::Failed),
 					author_code(ChatMessageAuthor::User),
