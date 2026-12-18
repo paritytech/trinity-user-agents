@@ -2123,6 +2123,70 @@ fn a_review_names_its_caller_or_else_the_signing_accounts_product() {
 
 	assert_eq!(
 		asking,
-		[Some("owner.dot".to_string()), Some("caller.dot".to_string()), None, Some("caller.dot".to_string())]
+		[
+			Some("owner.dot".to_string()),
+			Some("caller.dot".to_string()),
+			None,
+			Some("caller.dot".to_string())
+		]
+	);
+}
+
+#[test]
+fn a_query_asks_a_bounded_page() {
+	let messages = |page_size, cursor: usize| ProductChatMessagesQueryRequest {
+		room_id: "room".to_string(),
+		anchor: ChatPageAnchor::Before { cursor: Some("c".repeat(cursor)) },
+		page_size,
+	};
+	assert!(
+		validate_chat_messages_query(messages(CHAT_MESSAGES_PAGE_MAX, CHAT_CURSOR_MAX_BYTES))
+			.is_ok()
+	);
+	for page_size in [0, CHAT_MESSAGES_PAGE_MAX + 1] {
+		assert_eq!(
+			validate_chat_messages_query(messages(page_size, 1)),
+			Err(ChatFieldError::OutOfRange {
+				field: "pageSize",
+				min: 1,
+				max: CHAT_MESSAGES_PAGE_MAX.into()
+			})
+		);
+	}
+	assert_eq!(
+		validate_chat_messages_query(messages(1, CHAT_CURSOR_MAX_BYTES + 1)),
+		Err(ChatFieldError::TooLong { field: "cursor", limit: CHAT_CURSOR_MAX_BYTES })
+	);
+}
+
+// A product answers no more than the host asked for, so a page cannot grow
+// the window past what the screen requested, and two messages of one page
+// under one id would leave the window unable to address either.
+#[test]
+fn an_answer_holds_no_more_than_the_page_asked_once_each() {
+	let page = |ids: &[&str]| ProductChatMessagesQueryResponse {
+		messages: ids.iter().map(|id| text_message(id)).collect(),
+		next: None,
+	};
+	assert!(validate_chat_messages_page(page(&["m1", "m2", "m3"]), 3, &[]).is_ok());
+	assert_eq!(
+		validate_chat_messages_page(page(&["m1", "m2", "m3", "m4"]), 3, &[]),
+		Err(ChatFieldError::TooMany { field: "messages", limit: 3 })
+	);
+	assert_eq!(
+		validate_chat_messages_page(page(&["m1", "m1"]), 3, &[]),
+		Err(ChatFieldError::Duplicate { field: "messageId" })
+	);
+}
+
+#[test]
+fn a_page_cursor_cannot_hide_a_control_character() {
+	let page = ProductChatMessagesQueryResponse {
+		messages: Vec::new(),
+		next: Some("next\u{202e}page".to_string()),
+	};
+	assert_eq!(
+		validate_chat_messages_page(page, 1, &[]),
+		Err(ChatFieldError::UnsafeCharacter { field: "next" })
 	);
 }
