@@ -1257,7 +1257,9 @@ without contacting a chain, so a harness can check it before starting a session:
 `schema_version`; `network`, the product namespace; `state_directory`, the name
 the stack's state is kept under; `namespace`, the network's `tld`;
 `identity_backend_base`; and `ws` and `genesis` for `people`, `asset_hub` and
-`bulletin`.
+`bulletin`. Each run picks its own `rpc` entry, so where a chain lists several,
+a session started afterwards may connect to an endpoint other than the printed
+`ws`.
 
 `HOST_CLI_IDENTITY_BACKEND_TOKEN` supplies the identity backend's bearer token
 instead of the CLI minting one. For username registration, an injected token's
