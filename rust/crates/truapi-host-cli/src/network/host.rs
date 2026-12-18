@@ -24,7 +24,8 @@ pub struct CliStackHost {
 	/// How long a fetch waits for the server.
 	timeout: Duration,
 	/// The chains and services the command started on, when this host keeps
-	/// its stack current. A newer copy that moves one is reported.
+	/// its stack current. A newer copy that no longer lists a chain's RPC URL
+	/// or moves a service is reported.
 	started_on: Option<Routes>,
 }
 
@@ -106,8 +107,9 @@ impl StackHost for CliStackHost {
 			);
 		} else if self.moves_routes(&status.descriptor) {
 			tracing::warn!(
-				"a newer descriptor of the stack at {url} moves an RPC URL, the dub service or \
-				 dotns.popController; restart truapi-host to use them"
+				"a newer descriptor of the stack at {url} no longer lists an RPC URL this run is \
+				 on, or moves the dub service or dotns.popController; restart truapi-host to run \
+				 on it"
 			);
 		}
 		if status.expired {

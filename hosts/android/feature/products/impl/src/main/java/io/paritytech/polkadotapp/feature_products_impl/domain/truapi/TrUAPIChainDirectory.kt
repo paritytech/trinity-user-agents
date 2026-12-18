@@ -29,7 +29,7 @@ class TrUAPIChainDirectory @Inject constructor(
 }
 
 class TrUAPIChains(
-    /** Genesis hash, lower-case hex, to its JSON-RPC endpoints in preference order. */
+    /** Genesis hash, lower-case hex, to its JSON-RPC endpoints in dial order, shuffled so users spread over the nodes. */
     val endpoints: Map<String, List<String>>,
 ) {
     /**

@@ -32,6 +32,10 @@ pub struct Routes {
 /// `dub` service or no `dotns.popController`. The namespace is printed in the
 /// terminal UI and logs, and the descriptor's `id` is not checked anywhere
 /// else.
+///
+/// # Panics
+///
+/// When a chain lists no RPC URL, which a verified descriptor never does.
 pub fn routes(descriptor: &Descriptor) -> Result<Routes> {
 	use rand::seq::SliceRandom;
 

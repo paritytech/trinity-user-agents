@@ -1,9 +1,9 @@
 use trinity_stack::Pointer;
 
-use crate::stack_descriptor::FETCH_TIMEOUT;
+use crate::{chain::ChainBackend, stack_descriptor::FETCH_TIMEOUT};
 
 use super::{
-	super::testing::{edit_descriptor, serve_stack_and_light_specs, served_etag},
+	super::testing::{edit_descriptor, serve_stack_and_light_specs, served_etag, stack_source},
 	*,
 };
 
@@ -124,10 +124,45 @@ fn a_newer_copy_that_moves_an_endpoint_is_reported() {
 			.expect("rpc is an array")
 			.insert(0, "wss://added.example".into());
 	});
+	let appended = edit_descriptor(|descriptor| {
+		let chains = descriptor["chains"].as_array_mut().expect("chains is an array");
+		let people = chains.iter_mut().find(|chain| chain["role"] == "People").expect("People");
+		people["rpc"]
+			.as_array_mut()
+			.expect("rpc is an array")
+			.push("wss://appended.example".into());
+	});
 	let republished = edit_descriptor(|descriptor| descriptor["sequence"] = 1_000.into());
 	let moves = |descriptor: Vec<u8>| {
 		host.moves_routes(&String::from_utf8(descriptor).expect("JSON is UTF-8"))
 	};
 
-	assert_eq!((moves(moved), moves(added), moves(republished)), (true, false, false));
+	assert_eq!(
+		(moves(moved), moves(added), moves(appended), moves(republished)),
+		(true, false, false, false)
+	);
+}
+
+/// A run picks one endpoint per chain at random, and the refresh reports a
+/// newer copy against the endpoints the run is on. A refresh that picked its
+/// own would report a copy that drops an endpoint nobody connected to, and
+/// miss one that drops the run's.
+#[tokio::test]
+async fn the_refresh_holds_the_endpoints_the_stack_runs_on() {
+	let endpoints: Vec<String> =
+		(0..64).map(|index| format!("wss://node-{index}.example")).collect();
+	let copy = edit_descriptor(|descriptor| {
+		descriptor["id"] = "imported".into();
+		for chain in descriptor["chains"].as_array_mut().expect("chains is an array") {
+			chain["rpc"] = endpoints.clone().into();
+		}
+	});
+	let (server, _) = serve_stack_and_light_specs(vec![copy]).await;
+	let state = tempfile::tempdir().expect("temporary directory");
+	let source = stack_source(&format!("{server}/stack.json"), ChainBackend::Rpc, state.path());
+
+	let stack = source.resolve().await.expect("the served copy runs");
+
+	let started_on = stack.refresh.as_ref().and_then(|refresh| refresh.host.started_on.as_ref());
+	assert_eq!(started_on.map(|routes| &routes.chains), Some(stack.chains()));
 }
