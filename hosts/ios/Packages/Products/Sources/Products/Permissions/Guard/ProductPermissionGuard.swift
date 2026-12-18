@@ -121,6 +121,7 @@ public final class ProductPermissionGuard: ProductPermissionGuarding, @unchecked
         var undecided: [ProductPermission] = []
         for permission in permissions.removingDuplicates() {
             let state = try await repository.getPermissionState(productId: productId, permission: permission)
+            if state == .denied { return .deny }
             if state != .allowedOnce, try await check(productId: productId, permission: permission) {
                 continue
             }

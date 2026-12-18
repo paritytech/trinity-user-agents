@@ -2,17 +2,19 @@
 
 use std::{collections::HashMap, rc::Rc};
 
+use const_format::concatcp;
 use futures::stream::BoxStream;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, named_params, types::Value};
 
 use super::{
 	handoff::HandoffTag,
-	holding::HeldItem,
+	holding::TrackedHolding,
 	keys::{ItemIndex, ItemKey, ItemSlot},
 	purse::{PurseId, PurseRecord, PurseTag},
+	scarcity::InstanceRevision,
 };
 use crate::{
-	durable::DurableTxId,
+	durable::{DurableTxId, LIVE_STATUSES},
 	installation::InstallationId,
 	store::{Db, DbError},
 };
@@ -22,12 +24,16 @@ use crate::{
 pub enum KeyStanding {
 	/// It holds an NFT but is handed off or the input of a live transaction.
 	Spent,
-	/// It holds `instance` at `slot` and nothing spends it.
+	/// It holds an NFT at `slot` and nothing spends it.
 	Idle {
-		/// The instance it holds.
-		instance: u64,
+		/// The instance it holds and its revision there, or `None` before
+		/// the tracker recorded the revision.
+		revision: Option<InstanceRevision>,
 		/// Where it sits in the derivation tree.
 		slot: ItemSlot,
+		/// Fee-less moves the NFT used, or `None` before the tracker
+		/// recorded them.
+		moves: Option<u16>,
 	},
 }
 
@@ -189,24 +195,20 @@ fn execute_for_each_item(
 
 /// Whether the key of `item` is spent: handed off, or the input of a live
 /// transaction. An input of a failed transaction no longer counts.
-macro_rules! spent {
-	() => {
-		concat!(
-			"EXISTS (SELECT 1 FROM nft_consumption AS spent
-			LEFT JOIN durable_tx AS tx ON tx.id = spent.tx
-			WHERE spent.key = item.key
-			AND (spent.kind = 'HANDOFF' OR tx.status IN ",
-			live_statuses!(),
-			"))"
-		)
-	};
-}
+const SPENT: &str = concatcp!(
+	"EXISTS (SELECT 1 FROM nft_consumption AS spent
+	LEFT JOIN durable_tx AS tx ON tx.id = spent.tx
+	WHERE spent.key = item.key
+	AND (spent.kind = 'HANDOFF' OR tx.status IN ",
+	LIVE_STATUSES,
+	"))"
+);
 
-const AVAILABLE_ITEMS: &str = concat!(
+const AVAILABLE_ITEMS: &str = concatcp!(
 	"SELECT item.key FROM nft_item AS item
 	JOIN nft_holding AS holding ON holding.key = item.key
 	WHERE item.purse = :purse AND NOT ",
-	spent!(),
+	SPENT,
 	" ORDER BY item.idx
 	LIMIT :limit OFFSET :offset"
 );
@@ -225,10 +227,11 @@ pub fn available_items(
 	Ok(rows.collect::<Result<_, _>>()?)
 }
 
-const KEY_STANDINGS: &str = concat!(
+const KEY_STANDINGS: &str = concatcp!(
 	"SELECT item.key AS key, item.purse AS purse, item.installation AS installation,
-	item.idx AS idx, holding.instance AS instance, ",
-	spent!(),
+	item.idx AS idx, holding.instance AS instance, holding.state_nonce AS state_nonce,
+	holding.moves AS moves, ",
+	SPENT,
 	" AS spent FROM nft_item AS item
 	JOIN nft_holding AS holding ON holding.key = item.key
 	WHERE item.purse = :purse AND item.key IN rarray(:keys)"
@@ -247,11 +250,11 @@ pub fn key_standings(
 	Ok(rows.collect::<Result<_, _>>()?)
 }
 
-const MOVING_KEYS: &str = concat!(
+const MOVING_KEYS: &str = concatcp!(
 	"SELECT DISTINCT spent.key AS key FROM nft_consumption AS spent
 	JOIN durable_tx AS tx ON tx.id = spent.tx
 	WHERE spent.kind = 'INPUT' AND tx.status IN ",
-	live_statuses!(),
+	LIVE_STATUSES,
 	" AND spent.key IN rarray(:keys)"
 );
 
@@ -289,54 +292,97 @@ pub fn handoff_tag_in_use(conn: &Connection, tag: &HandoffTag) -> Result<bool, D
 	Ok(statement.query_row(named_params! { ":tag": tag.0 }, |row| row.get(0))?)
 }
 
-const INSERT_HANDOFF: &str =
-	"INSERT INTO nft_consumption (key, kind, handoff_tag) VALUES (:key, 'HANDOFF', :tag)";
+const INSERT_HANDOFF: &str = "INSERT INTO nft_consumption
+	(key, kind, handoff_tag, instance, state_nonce)
+	VALUES (:key, 'HANDOFF', :tag, :instance, :state_nonce)";
 
-/// Records that each of `keys` is handed off under `tag`.
-pub fn insert_handoffs(
+/// Records that `key` is handed off under `tag`, holding `revision`, the
+/// revision the cheque tells the recipient.
+pub fn insert_handoff(
 	tx: &Transaction<'_>,
-	keys: &[ItemKey],
+	key: &ItemKey,
+	revision: Option<InstanceRevision>,
 	tag: &HandoffTag,
 ) -> Result<(), DbError> {
-	let mut statement = tx.prepare_cached(INSERT_HANDOFF)?;
-	for key in keys {
-		statement.execute(named_params! { ":key": key.0, ":tag": tag.0 })?;
-	}
+	let instance =
+		revision.map(|revision| i64::try_from(revision.instance).expect("instance ids fit in i64"));
+	let state_nonce =
+		revision.map(|revision| i64::try_from(revision.state_nonce).expect("revisions fit in i64"));
+	let params = named_params! {
+		":key": key.0, ":tag": tag.0, ":instance": instance, ":state_nonce": state_nonce,
+	};
+	tx.prepare_cached(INSERT_HANDOFF)?.execute(params)?;
 	Ok(())
 }
 
 const HANDOFF_KEYS: &str = "SELECT item.key AS key, item.purse AS purse,
-	item.installation AS installation, item.idx AS idx
+	item.installation AS installation, item.idx AS idx,
+	spent.instance AS instance, spent.state_nonce AS state_nonce
 	FROM nft_consumption AS spent JOIN nft_item AS item ON item.key = spent.key
 	WHERE spent.kind = 'HANDOFF' AND spent.handoff_tag = :tag ORDER BY item.idx";
 
-/// Every key handed off under `tag`, with its slot, ordered by slot.
-pub fn handoff_keys(
-	conn: &Connection,
-	tag: &HandoffTag,
-) -> Result<Vec<(ItemKey, ItemSlot)>, DbError> {
+/// A key handed off, and what it held then.
+pub struct HandedOffKey {
+	/// The key.
+	pub key: ItemKey,
+	/// Where the key sits in the derivation tree.
+	pub slot: ItemSlot,
+	/// The instance the key held when it was handed off and its revision
+	/// there, when the tracker had recorded them.
+	pub revision: Option<InstanceRevision>,
+}
+
+/// Every key handed off under `tag`, ordered by slot.
+pub fn handoff_keys(conn: &Connection, tag: &HandoffTag) -> Result<Vec<HandedOffKey>, DbError> {
 	let mut statement = conn.prepare_cached(HANDOFF_KEYS)?;
-	let rows = statement.query_map(named_params! { ":tag": tag.0 }, keyed_slot_from_row)?;
+	let rows = statement.query_map(named_params! { ":tag": tag.0 }, handed_off_key_from_row)?;
 	Ok(rows.collect::<Result<_, _>>()?)
 }
 
+fn handed_off_key_from_row(row: &Row<'_>) -> rusqlite::Result<HandedOffKey> {
+	let (key, slot) = keyed_slot_from_row(row)?;
+	let revision = revision_from_row(row)?;
+	Ok(HandedOffKey { key, slot, revision })
+}
+
+/// The row's `instance` at its `state_nonce`, or `None` when either is null.
+fn revision_from_row(row: &Row<'_>) -> rusqlite::Result<Option<InstanceRevision>> {
+	let instance: Option<i64> = row.get("instance")?;
+	let state_nonce: Option<i64> = row.get("state_nonce")?;
+	Ok(instance.zip(state_nonce).map(|(instance, state_nonce)| InstanceRevision {
+		instance: u64::try_from(instance).expect("stored instance ids are non-negative"),
+		state_nonce: u64::try_from(state_nonce).expect("stored revisions are non-negative"),
+	}))
+}
+
 const UNCONSUMED_KEYS: &str = "SELECT item.key AS key, item.purse AS purse,
-	item.installation AS installation, item.idx AS idx FROM nft_item AS item
+	item.installation AS installation, item.idx AS idx, holding.moves AS moves
+	FROM nft_item AS item LEFT JOIN nft_holding AS holding ON holding.key = item.key
 	WHERE item.key IN rarray(:keys) AND NOT EXISTS (SELECT 1 FROM nft_consumption AS spent
 	LEFT JOIN durable_tx AS tx ON tx.id = spent.tx
 	WHERE spent.key = item.key AND (spent.kind = 'HANDOFF' OR tx.status != 'FAILURE'))
 	ORDER BY item.key";
 
-/// Each of `keys` that is ours and that nothing consumed, with its slot,
-/// ordered by key. A key is consumed once it is handed off or spent by a
-/// transaction that did not fail, landed or not. No holding is needed.
+/// An item key that nothing consumed.
+pub struct UnconsumedItem {
+	/// Where the key sits in the derivation tree.
+	pub slot: ItemSlot,
+	/// Fee-less moves its NFT used, when the tracker recorded a holding.
+	pub moves: Option<u16>,
+}
+
+/// Each of `keys` that is ours and that nothing consumed, ordered by key. A
+/// key is consumed once it is handed off or spent by a transaction that did
+/// not fail, landed or not. No holding is needed.
 pub fn unconsumed_keys(
 	conn: &Connection,
 	keys: &[ItemKey],
-) -> Result<Vec<(ItemKey, ItemSlot)>, DbError> {
+) -> Result<Vec<(ItemKey, UnconsumedItem)>, DbError> {
 	let mut statement = conn.prepare_cached(UNCONSUMED_KEYS)?;
-	let rows =
-		statement.query_map(named_params! { ":keys": key_array(keys) }, keyed_slot_from_row)?;
+	let rows = statement.query_map(named_params! { ":keys": key_array(keys) }, |row| {
+		let (key, slot) = keyed_slot_from_row(row)?;
+		Ok((key, UnconsumedItem { slot, moves: row.get("moves")? }))
+	})?;
 	Ok(rows.collect::<Result<_, _>>()?)
 }
 
@@ -359,18 +405,26 @@ pub fn observe_item_keys(db: &Db) -> BoxStream<'static, Result<Vec<ItemKey>, DbE
 }
 
 const UPSERT_HOLDING: &str = "INSERT INTO nft_holding
-	(key, collection, item, instance) VALUES (:key, :collection, :item, :instance)
+	(key, collection, item, instance, state_nonce, moves)
+	VALUES (:key, :collection, :item, :instance, :state_nonce, :moves)
 	ON CONFLICT (key) DO UPDATE SET collection = excluded.collection, item = excluded.item,
-		instance = excluded.instance";
+		instance = excluded.instance, state_nonce = excluded.state_nonce, moves = excluded.moves";
 
-/// Records that `key` holds `held`. The instance is stored as the
+/// Records that `key` holds `holding`. The instance is stored as the
 /// bit pattern of an `i64`, since SQLite integers are signed.
-pub fn upsert_holding(tx: &Transaction<'_>, key: &ItemKey, held: &HeldItem) -> Result<(), DbError> {
+pub fn upsert_holding(
+	tx: &Transaction<'_>,
+	key: &ItemKey,
+	holding: &TrackedHolding,
+) -> Result<(), DbError> {
+	let held = &holding.item;
 	tx.prepare_cached(UPSERT_HOLDING)?.execute(named_params! {
 		":key": key.0,
 		":collection": held.collection,
 		":item": held.item,
 		":instance": i64::try_from(held.instance).expect("instance ids fit in i64"),
+		":state_nonce": i64::try_from(holding.state_nonce).expect("revisions fit in i64"),
+		":moves": holding.moves,
 	})?;
 	Ok(())
 }
@@ -388,15 +442,9 @@ fn key_standing_from_row(row: &Row<'_>) -> rusqlite::Result<(ItemKey, KeyStandin
 	if row.get("spent")? {
 		return Ok((key, KeyStanding::Spent));
 	}
-	let instance: i64 = row.get("instance")?;
 	let (_, slot) = keyed_slot_from_row(row)?;
-	Ok((
-		key,
-		KeyStanding::Idle {
-			instance: u64::try_from(instance).expect("stored instance ids are non-negative"),
-			slot,
-		},
-	))
+	let revision = revision_from_row(row)?;
+	Ok((key, KeyStanding::Idle { revision, slot, moves: row.get("moves")? }))
 }
 
 /// `keys` as the value of an `rarray` parameter.

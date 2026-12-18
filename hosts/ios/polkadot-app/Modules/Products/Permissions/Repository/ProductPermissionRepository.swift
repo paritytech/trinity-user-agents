@@ -192,17 +192,24 @@ extension ProductPermissionRepository: ProductPermissionRepositoryProtocol {
     ) async throws -> Bool {
         let runtime = try authority()
         let revision = try runtime.permissionAuthorizationRevision(productId: productId)
+        let requests = try permissions.map { try $0.authorizationRequest() }
+        let legacy = try await legacyGrants(productId: productId)
+        let entries = try await canonicalEntries(productId: productId, legacy: legacy)
+        guard !entries.contains(where: { $0.status == .denied && requests.contains($0.request) }) else {
+            return false
+        }
+
         let decision: Products.PermissionDecision
         if permissions.count == 1, let permission = permissions.first {
             decision = await requester.prompt(productId: productId, permission: permission)
         } else {
             decision = await requester.promptBatched(productId: productId, permissions: permissions)
         }
-        for permission in permissions {
+        for (permission, request) in zip(permissions, requests) {
             if decision != .allowOnce {
                 guard try await runtime.setPermissionAuthorizationStatusIfCurrent(
                     productId: productId,
-                    request: permission.authorizationRequest(),
+                    request: request,
                     status: decision == .allowAlways ? .authorized : .denied,
                     revision: revision
                 ) else { return false }

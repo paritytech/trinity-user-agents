@@ -22,22 +22,17 @@ use schnorrkel::{
 use std::str::FromStr;
 use thiserror::Error;
 
-use crate::platform::ProductId;
+use super::keyed_hash;
+use crate::platform::{PrivilegedProduct, ProductId, ProductIdError};
 
 const JUNCTION_ID_LEN: usize = 32;
-/// Reserved RFC-0022 dotNS label of the personhood product: its ring-VRF
-/// domain holds the person keys and its account 0 is the RFC-0028 identity
-/// account; the product id is `peopl.<network suffix>`, see
-/// [`personhood_product_id`].
-pub const PERSONHOOD_LABEL: &str = "peopl";
-
 /// The reserved personhood product id on the network with `network_suffix`:
 /// `peopl.dot` on Polkadot, `peopl.paseo` on paseo-next-v2, `peopl.testnet` on
 /// previewnet. It is the product id a personhood app is opened under on that
 /// network, so the keys derived here are the ones such an app owns through
-/// the RFC-0024 registry. Requires a supported dotNS suffix from validated configuration.
+/// the RFC-0024 registry. Requires the TLD of a validated stack.
 pub fn personhood_product_id(network_suffix: &str) -> ProductId {
-	format!("{PERSONHOOD_LABEL}.{network_suffix}").parse().expect(
+	PrivilegedProduct::Personhood.product_id(network_suffix).expect(
 		"reserved personhood label and validated network suffix form a valid product id; qed",
 	)
 }
@@ -81,6 +76,39 @@ pub fn index_bytes(index: u32) -> [u8; 32] {
 	bytes
 }
 
+/// Ring-VRF proof context `product_id` owns at the 32-byte `suffix`:
+/// `blake2b256("product/" ‖ product_id ‖ "/" ‖ suffix)`. Every product-scoped
+/// context, built-in or product-requested, is this one derivation.
+///
+/// RFC-0022 `ProductProofContext`:
+/// <https://github.com/paritytech/trinity-user-agents/blob/main/docs/rfcs/0022-account-derivations.md#productproofcontext-rfc-0004>
+pub fn product_context(product_id: &ProductId, suffix: &[u8; 32]) -> [u8; 32] {
+	const PREFIX: &[u8] = b"product/";
+	let product_id = product_id.as_str().as_bytes();
+	let mut preimage =
+		Vec::with_capacity(PREFIX.len() + product_id.len() + b"/".len() + suffix.len());
+	preimage.extend_from_slice(PREFIX);
+	preimage.extend_from_slice(product_id);
+	preimage.push(b'/');
+	preimage.extend_from_slice(suffix);
+	sp_crypto_hashing::blake2_256(&preimage)
+}
+
+/// Ring-VRF context the personhood product `peopl.<network_suffix>` owns at
+/// `suffix`, for a `network_suffix` read from chain storage.
+///
+/// Fails when `network_suffix` is not a dotNS TLD.
+pub fn personhood_context(
+	network_suffix: &[u8],
+	suffix: &[u8; 32],
+) -> Result<[u8; 32], ProductIdError> {
+	let network_suffix = core::str::from_utf8(network_suffix).map_err(|_| {
+		ProductIdError::Invalid { input: String::from_utf8_lossy(network_suffix).into_owned() }
+	})?;
+	let personhood = PrivilegedProduct::Personhood.product_id(network_suffix)?;
+	Ok(product_context(&personhood, suffix))
+}
+
 /// Internal 32-byte derivation index for a wire-level account selector.
 pub fn derivation_index_bytes(index: &truapi::v01::DerivationIndex) -> [u8; 32] {
 	match index {
@@ -94,17 +122,7 @@ pub fn derive_ring_vrf_entropy_from_domain(
 	domain_entropy: &[u8; 32],
 	derivation_index: &truapi::v01::DerivationIndex,
 ) -> [u8; 32] {
-	blake2b256_keyed(domain_entropy, &derivation_index_bytes(derivation_index))
-}
-
-fn blake2b256_keyed(message: &[u8], key: &[u8]) -> [u8; 32] {
-	blake2b_simd::Params::new()
-		.hash_length(32)
-		.key(key)
-		.hash(message)
-		.as_bytes()
-		.try_into()
-		.expect("hash_length(32) configures BLAKE2b output to exactly 32 bytes; qed")
+	keyed_hash::blake2b_256_keyed(domain_entropy, &derivation_index_bytes(derivation_index))
 }
 
 /// Soft-derive a product account from an allocated 64-byte subtree secret.

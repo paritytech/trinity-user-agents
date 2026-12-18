@@ -32,6 +32,8 @@ final class PolkadotSigningViewController: UIViewController, ViewHolder {
 extension PolkadotSigningViewController: PolkadotSigningViewProtocol {
     func didReceive(viewModel: PolkadotSigningViewLayout.ViewModel) {
         rootView.bind(viewModel: viewModel)
+        // The sheet sizes itself to its content only when its container lays out.
+        presentationController?.containerView?.setNeedsLayout()
     }
 }
 

@@ -14,22 +14,29 @@ use std::time::Duration;
 #[cfg(target_arch = "wasm32")]
 use web_time::Duration;
 
+use std::sync::Arc;
+
 use crate::{
+	chain::{WatchedHead, WatchedStorage},
 	chain_runtime::ChainRuntime,
 	host_logic::{
-		dotns_gateway::{DotnsIdentity, classify_labels, discover_pop_controller, resolve_labels},
+		dotns_gateway::{
+			DotnsError, DotnsIdentity, account_names_entry, classify_labels,
+			discover_pop_controller, resolve_labels,
+		},
 		session::SessionInfo,
 	},
 	runtime::{dotns_lookup::DotnsLookup, services::DotnsReads},
 	session_usernames::SessionUsernames,
 };
 
-use futures::{FutureExt, pin_mut};
+use futures::{FutureExt, StreamExt, future::ready, pin_mut, stream::BoxStream};
+use subxt::utils::{AccountId32, H256};
 use tracing::{debug, instrument, warn};
 
 /// Budget for the whole username resolution of one session: every attempt for
 /// the identity account plus the root-key fallback share it, so a slow or dead
-/// endpoint delays session installation by at most this long.
+/// endpoint delays a login by at most this long.
 const LOOKUP_BUDGET: Duration = Duration::from_secs(45);
 
 /// Fills in missing usernames by querying the dotNS contracts on Asset Hub.
@@ -44,25 +51,22 @@ pub async fn resolve_session_identity_with_chain(
 	if session.has_username() {
 		return session;
 	}
-	match lookup_session_identity(reads, chain, asset_hub_chain_genesis_hash, &session).await {
-		Some(identity) => {
-			let (lite_username, full_username) = identity.into_usernames();
-			SessionInfo { lite_username, full_username, ..session }
-		},
-		None => session,
-	}
+	lookup_session_identity(reads, chain, asset_hub_chain_genesis_hash, &session)
+		.await
+		.named(&session)
+		.unwrap_or(session)
 }
 
 /// Reads `session`'s usernames from the dotNS contracts on Asset Hub, whatever
 /// usernames it already carries. The identity account is tried first, then the
-/// root key when the identity account holds no username. Returns `None` when
-/// neither account holds a username or the lookup fails.
+/// root key when the identity account holds no username. Running out of
+/// [`LOOKUP_BUDGET`] is a failed lookup.
 #[instrument(skip_all, fields(runtime.method = "session.identity.lookup_session"))]
 async fn read_session_identity(
 	chain: &ChainRuntime,
 	asset_hub_chain_genesis_hash: [u8; 32],
 	session: &SessionInfo,
-) -> Result<Option<DotnsIdentity>, String> {
+) -> LookupOutcome {
 	let budget = futures_timer::Delay::new(LOOKUP_BUDGET).fuse();
 	pin_mut!(budget);
 	let lookup = async {
@@ -75,34 +79,25 @@ async fn read_session_identity(
 		)
 		.await
 		{
-			LookupOutcome::Found(identity) => Ok(Some(identity)),
 			LookupOutcome::NoRecord if preferred_account != session.public_key => {
-				match lookup_with_retries(
+				lookup_with_retries(
 					chain,
 					asset_hub_chain_genesis_hash,
 					session.public_key,
 					"root identity",
 				)
 				.await
-				{
-					LookupOutcome::Found(identity) => Ok(Some(identity)),
-					LookupOutcome::NoRecord => Ok(None),
-					LookupOutcome::Failed => Err("dotNS root username lookup unavailable".into()),
-				}
 			},
-			LookupOutcome::NoRecord => Ok(None),
-			LookupOutcome::Failed => Err("dotNS identity username lookup unavailable".into()),
+			outcome => outcome,
 		}
 	}
 	.fuse();
 	pin_mut!(lookup);
 	futures::select! {
-		identity = lookup => identity,
+		outcome = lookup => outcome,
 		() = budget => {
-			warn!(
-				"dotNS username resolution ran out of budget; the session installs without one"
-			);
-			Err("dotNS username lookup unavailable: deadline elapsed".into())
+			warn!("dotNS username resolution ran out of budget");
+			LookupOutcome::Failed
 		}
 	}
 }
@@ -130,20 +125,7 @@ pub async fn lookup_session_identity(
 	chain: &ChainRuntime,
 	asset_hub_chain_genesis_hash: [u8; 32],
 	session: &SessionInfo,
-) -> Option<DotnsIdentity> {
-	lookup_session_identity_checked(reads, chain, asset_hub_chain_genesis_hash, session)
-		.await
-		.ok()
-		.flatten()
-}
-
-/// Share the lookup while keeping transport failure distinct from an absent name.
-pub(super) async fn lookup_session_identity_checked(
-	reads: &DotnsReads,
-	chain: &ChainRuntime,
-	asset_hub_chain_genesis_hash: [u8; 32],
-	session: &SessionInfo,
-) -> Result<Option<DotnsIdentity>, String> {
+) -> LookupOutcome {
 	let (chain, owned) = (chain.clone(), session.clone());
 	reads
 		.identities
@@ -151,7 +133,42 @@ pub(super) async fn lookup_session_identity_checked(
 			read_session_identity(&chain, asset_hub_chain_genesis_hash, &owned).await
 		})
 		.await
-		.unwrap_or_else(|| Err("dotNS username lookup was cancelled".into()))
+		.unwrap_or(LookupOutcome::Failed)
+}
+
+/// Yields when the gateway records a name for `session`'s identity account or
+/// root key in `DotnsGateway.AccountNames`, and first when such a record exists
+/// as the watch starts. The records are read at finalized heads, so a lookup at
+/// the best block after an item includes the registration.
+pub fn watch_gateway_registrations(
+	chain_storage: Arc<dyn WatchedStorage>,
+	asset_hub_chain_genesis_hash: [u8; 32],
+	session: &SessionInfo,
+) -> BoxStream<'static, ()> {
+	let accounts: Vec<(AccountId32,)> = [session.identity_account_id, Some(session.public_key)]
+		.into_iter()
+		.flatten()
+		.map(|account| (AccountId32(account),))
+		.collect();
+	chain_storage
+		.watch_entry_changes(
+			H256(asset_hub_chain_genesis_hash),
+			WatchedHead::Finalized,
+			account_names_entry(),
+			accounts,
+		)
+		.filter_map(|read| {
+			ready(match read {
+				Ok(records) => {
+					records.changed.iter().any(|(_, record)| record.is_some()).then_some(())
+				},
+				Err(error) => {
+					warn!(%error, "reading DotnsGateway.AccountNames failed");
+					None
+				},
+			})
+		})
+		.boxed()
 }
 
 /// Maximum lookup attempts per account on transient failure. The first attempt
@@ -159,14 +176,29 @@ pub(super) async fn lookup_session_identity_checked(
 /// timeout therefore usually resolves immediately.
 const IDENTITY_LOOKUP_MAX_ATTEMPTS: usize = 3;
 
+/// What a dotNS username lookup found.
 #[derive(Clone)]
-enum LookupOutcome {
+pub enum LookupOutcome {
 	/// A username record was found.
 	Found(DotnsIdentity),
 	/// The account has no dotNS username. Definitive, not worth a retry.
 	NoRecord,
 	/// The lookup failed transiently after exhausting retries.
 	Failed,
+}
+
+impl LookupOutcome {
+	/// `session` with the usernames this lookup answered, none when dotNS
+	/// holds no username for it, or `None` when the lookup failed and says
+	/// nothing about them.
+	pub fn named(self, session: &SessionInfo) -> Option<SessionInfo> {
+		let (lite_username, full_username) = match self {
+			Self::Found(identity) => identity.into_usernames(),
+			Self::NoRecord => (None, None),
+			Self::Failed => return None,
+		};
+		Some(SessionInfo { lite_username, full_username, ..session.clone() })
+	}
 }
 
 /// Looks up `account`'s dotNS identity, retrying transient failures against the
@@ -201,7 +233,7 @@ async fn lookup_with_retries(
 				warn!(
 					account = %crate::logging::Account::new(&account),
 					attempt,
-					%reason,
+					reason = %reason.reason(),
 					"dotNS {label} lookup failed"
 				);
 			},
@@ -219,25 +251,13 @@ async fn lookup_dotns_identity(
 	chain: &ChainRuntime,
 	asset_hub_chain_genesis_hash: [u8; 32],
 	account_id: [u8; 32],
-) -> Result<Option<DotnsIdentity>, String> {
-	let lookup = async {
-		let mut lookup = DotnsLookup::at_best_block(chain, asset_hub_chain_genesis_hash)
-			.await
-			.map_err(|error| error.reason())?;
-		let controller = discover_pop_controller(&mut lookup)
-			.await
-			.map_err(|error| error.reason())?
-			.ok_or("dotNS gateway is not deployed on the configured Asset Hub")?;
-		let labels = resolve_labels(&mut lookup, &controller, &account_id)
-			.await
-			.map_err(|error| error.reason())?;
-		classify_labels(&mut lookup, &controller, labels)
-			.await
-			.map_err(|error| error.reason())
-	}
-	.fuse();
-	pin_mut!(lookup);
-	lookup.await
+) -> Result<Option<DotnsIdentity>, DotnsError> {
+	let mut lookup = DotnsLookup::at_best_block(chain, asset_hub_chain_genesis_hash).await?;
+	let Some(controller) = discover_pop_controller(&mut lookup).await? else {
+		return Ok(None);
+	};
+	let labels = resolve_labels(&mut lookup, &controller, &account_id).await?;
+	classify_labels(&mut lookup, &controller, &account_id, labels).await
 }
 
 /// Confirm a Lite username on the selected account, not on the wallet root.
@@ -280,7 +300,7 @@ pub(super) async fn lookup_local_identity(
 				owned.push(label);
 			}
 		}
-		classify_labels(&mut lookup, &controller, owned)
+		classify_labels(&mut lookup, &controller, &account, owned)
 			.await
 			.map_err(|error| error.reason())
 	}

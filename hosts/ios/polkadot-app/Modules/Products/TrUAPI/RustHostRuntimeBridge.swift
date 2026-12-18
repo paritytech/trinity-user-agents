@@ -70,7 +70,7 @@ final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
     }
 
     /// Demand is runtime-wide, so it arrives here rather than on a product's
-    /// own bridge, and can arrive re-entrantly from inside `acquireWorker`,
+    /// own bridge, and can arrive re-entrantly while a worker claim is acquired,
     /// the manager hands the transition off rather than acting on it here.
     func requestWorkerTransition(productId: ProductId, transition: WorkerTransition) {
         workerManager?.demandChanged(productId: productId, transition: transition)
@@ -118,12 +118,11 @@ final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
     }
 
     func confirmUserAction(review: UserConfirmationReview) async throws -> Bool {
-        // TODO: pass the real SSO host identity once it is available at host level.
-        await confirmationPresenter.confirm(review: review, from: "host")
+        await confirmationPresenter.confirm(review: review)
     }
 
     func confirmPermission(review: UserConfirmationReview) async throws -> TrUAPIPermissionDecision {
-        await confirmationPresenter.confirmPermission(review: review, from: "host")
+        await confirmationPresenter.confirmPermission(review: review)
     }
 
     func featureSupported(request: HostFeatureSupportedRequest) async throws -> Bool {
@@ -168,10 +167,6 @@ final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
 
     func transactionExtensionVersions() async throws -> ExtensionVersionMap {
         try TrUAPIExtensionVersions.make(chainRegistry: chainRegistry)
-    }
-
-    func authStateChanged(state: AuthState) {
-        logger.info("[truapi.auth] \(state.logMarker)")
     }
 }
 

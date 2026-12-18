@@ -15,10 +15,6 @@ type HostCallbackOverrides = {
 export function makeHostCallbacks(
   overrides: HostCallbackOverrides = {},
 ): CompleteHostCallbacks {
-  // An operation id names one operation, so the default hands out a fresh one
-  // per call rather than a constant: the core keys the worker reference it
-  // holds by that id, and a shared id loses all but the first.
-  let nextOperationId = 1;
   const defaults: CompleteHostCallbacks = {
     navigation: { navigateTo: async () => {} },
     notifications: {
@@ -41,10 +37,6 @@ export function makeHostCallbacks(
       clear: async () => {},
       clearProduct: async () => {},
       async *subscribeStorage() {},
-    },
-    productOperations: {
-      beginOperation: async () => ({ id: nextOperationId++ }),
-      endOperation: async () => {},
     },
     coreStorage: {
       readCoreStorage: async () => undefined,
@@ -89,10 +81,6 @@ export function makeHostCallbacks(
       ...defaults.productStorage,
       ...overrides.productStorage,
     },
-    productOperations: {
-      ...defaults.productOperations,
-      ...overrides.productOperations,
-    },
     coreStorage: {
       ...defaults.coreStorage,
       ...overrides.coreStorage,
@@ -116,6 +104,12 @@ export function makeHostCallbacks(
             postChatMessage: async () => ({ messageId: "message" }),
             setChatRoomFooter: async () => {},
             async *subscribeChatRooms() {},
+            // No room exists until a fixture overrides this.
+            chatRoom: async () => ({ tag: "Unknown" }),
+            setChatRoomMetadata: async () => "Applied",
+            setChatRoomPreview: async () => "Applied",
+            deleteChatRoom: async () => "Applied",
+            updateChatFeed: async () => ({ tag: "Applied" }),
             ...overrides.chat,
           },
         }
@@ -146,7 +140,11 @@ export function makeHostCallbacks(
     ...(overrides.game
       ? {
           game: {
-            scheduleGameReminder: async () => {},
+            scheduleGameReminder: async () => ({
+              alarm: "NotAsked",
+              notifications: "NotAsked",
+              calendar: "NotAsked",
+            }),
             cancelGameReminder: async () => {},
             ...overrides.game,
           },
@@ -171,15 +169,15 @@ export function settle(): Promise<void> {
 }
 
 /**
- * The previewnet stack as a host build bundles it: the link and signed copy
- * in the repository's `stacks/`.
+ * The stack the preview build bundles: its config and the signed copy the
+ * config names, in the repository's `stacks/`.
  */
 export function bundledTestStack(): BundledStack {
   const stacks = new URL("../../../../stacks/", import.meta.url);
+  const config = readFileSync(new URL("preview.build.json", stacks));
+  const { name } = JSON.parse(config.toString("utf8")) as { name: string };
   return {
-    pointer: readFileSync(new URL("previewnet.link", stacks), "utf8").trim(),
-    descriptor: new Uint8Array(
-      readFileSync(new URL("previewnet.json", stacks)),
-    ),
+    config: new Uint8Array(config),
+    descriptor: new Uint8Array(readFileSync(new URL(`${name}.json`, stacks))),
   };
 }

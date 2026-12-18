@@ -421,7 +421,7 @@ fn rust_params(method: &PlatformMethod, ctx: &BridgeCtx<'_>) -> Result<String> {
 }
 
 fn method_header(keyword: &str, name: &str, params: &str, ret: Option<&str>) -> String {
-	let ret = ret.map(|ret| format!(" -> {ret}")).unwrap_or_default();
+	let ret = ret.map_or_default(|ret| format!(" -> {ret}"));
 	if params.is_empty() {
 		return format!("    {keyword}fn {name}(&self){ret} {{");
 	}

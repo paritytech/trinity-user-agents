@@ -240,7 +240,7 @@ struct NetworkAccessPermissionHandlerTests {
 
     private func makeGuard(
         repository: MockProductPermissionRepository,
-        requester: MockProductPermissionRequester
+        requester: ProductPermissionRequesting
     ) -> ProductPermissionGuard {
         ProductPermissionGuard(
             networkHandler: NetworkAccessPermissionHandler(repository: repository, requester: requester),
@@ -261,6 +261,21 @@ struct NetworkAccessPermissionHandlerTests {
         let result = try await guardService.requestPermissionsDecision(productId: productId, permissions: [permission])
         #expect(result == decision)
         #expect(try await repository.getPermissionState(productId: productId, permission: permission) == .notDetermined)
+    }
+
+    @Test
+    func storedDenialTakesPrecedenceOverTrustedRemotePermission() async throws {
+        let (_, repository, requester) = makeSUT()
+        let trusted = TrustedRemoteProductPermissionRequester(isTrustedForRemoteAccess: { _ in true }, wrapped: requester)
+        let guardService = makeGuard(repository: repository, requester: trusted)
+        let blocked = ProductPermission.networkAccess(domain: "blocked.example.com")
+        try await repository.deny(productId: productId, permission: blocked)
+
+        let result = try await guardService.requestPermissionsDecision(
+            productId: productId, permissions: [.webRtcAccess, blocked]
+        )
+
+        #expect(result == .deny)
     }
 
     @Test

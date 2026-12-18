@@ -1,4 +1,6 @@
 import Foundation
+import FoundationExt
+import IssueMonitoring
 import Products
 import TrUAPIHost
 
@@ -44,6 +46,8 @@ actor TrUAPIWorkerRuntime {
     /// iOS might kill engine once the app goes background.
     func start(onEngineLost: @escaping @Sendable () -> Void) async throws {
         try checkNotDisposed()
+
+        logger.debug("Memory at product launch \(productUrl.logDescription): \(ProcessMemoryReader().read().logLine)")
 
         let bootstrap = try executionModel.startBridge()
         let scripts = try RustRuntimeScriptsFactory(bootstrapScript: bootstrap).makeScripts()

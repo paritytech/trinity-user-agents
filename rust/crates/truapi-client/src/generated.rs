@@ -5,7 +5,7 @@
 use super::*;
 
 /// Fingerprint of the generated wire contract.
-pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "6a637bda0646c075";
+pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "66cdd0ce2d17f033";
 
 /// `account_connection_status_subscribe` method marker.
 pub struct AccountConnectionStatusSubscribe;
@@ -1207,51 +1207,51 @@ impl RequestMethod for EntropyDerive {
 	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
 }
 
-/// `expanded_card_set_face_shown` method marker.
-pub struct ExpandedCardSetFaceShown;
-impl ExpandedCardSetFaceShown {
+/// `expanded_card_set_card_covered` method marker.
+pub struct ExpandedCardSetCardCovered;
+impl ExpandedCardSetCardCovered {
 	/// Canonical metadata and frame ids for this method.
 	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
 		service: "ExpandedCard",
-		method: "set_face_shown",
-		wire_name: "expanded_card_set_face_shown",
-		request_type: "truapi::versioned::expanded_card::HostExpandedCardSetFaceShownRequest",
-		response_type: "truapi::versioned::expanded_card::HostExpandedCardSetFaceShownResponse",
-		error_type: Some("truapi::versioned::expanded_card::HostExpandedCardSetFaceShownError"),
+		method: "set_card_covered",
+		wire_name: "expanded_card_set_card_covered",
+		request_type: "truapi::versioned::expanded_card::HostExpandedCardSetCardCoveredRequest",
+		response_type: "truapi::versioned::expanded_card::HostExpandedCardSetCardCoveredResponse",
+		error_type: Some("truapi::versioned::expanded_card::HostExpandedCardSetCardCoveredError"),
 		kind: MethodKind::Request,
 		direction: Direction::ProductToHost,
 		required_execution: Some(ExecutionKind::Widget),
 		wire: MethodWire::Request(MethodIds { trait_id: 23, method_id: 0 }),
 	};
 }
-impl RequestMethod for ExpandedCardSetFaceShown {
-	type Request = truapi::versioned::expanded_card::HostExpandedCardSetFaceShownRequest;
-	type Response = truapi::versioned::expanded_card::HostExpandedCardSetFaceShownResponse;
-	type Error = truapi::versioned::expanded_card::HostExpandedCardSetFaceShownError;
+impl RequestMethod for ExpandedCardSetCardCovered {
+	type Request = truapi::versioned::expanded_card::HostExpandedCardSetCardCoveredRequest;
+	type Response = truapi::versioned::expanded_card::HostExpandedCardSetCardCoveredResponse;
+	type Error = truapi::versioned::expanded_card::HostExpandedCardSetCardCoveredError;
 	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
 }
 
-/// `expanded_card_set_back_shown` method marker.
-pub struct ExpandedCardSetBackShown;
-impl ExpandedCardSetBackShown {
+/// `expanded_card_turn_card` method marker.
+pub struct ExpandedCardTurnCard;
+impl ExpandedCardTurnCard {
 	/// Canonical metadata and frame ids for this method.
 	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
 		service: "ExpandedCard",
-		method: "set_back_shown",
-		wire_name: "expanded_card_set_back_shown",
-		request_type: "truapi::versioned::expanded_card::HostExpandedCardSetBackShownRequest",
-		response_type: "truapi::versioned::expanded_card::HostExpandedCardSetBackShownResponse",
-		error_type: Some("truapi::versioned::expanded_card::HostExpandedCardSetBackShownError"),
+		method: "turn_card",
+		wire_name: "expanded_card_turn_card",
+		request_type: "truapi::versioned::expanded_card::HostExpandedCardTurnCardRequest",
+		response_type: "truapi::versioned::expanded_card::HostExpandedCardTurnCardResponse",
+		error_type: Some("truapi::versioned::expanded_card::HostExpandedCardTurnCardError"),
 		kind: MethodKind::Request,
 		direction: Direction::ProductToHost,
 		required_execution: Some(ExecutionKind::Widget),
 		wire: MethodWire::Request(MethodIds { trait_id: 23, method_id: 1 }),
 	};
 }
-impl RequestMethod for ExpandedCardSetBackShown {
-	type Request = truapi::versioned::expanded_card::HostExpandedCardSetBackShownRequest;
-	type Response = truapi::versioned::expanded_card::HostExpandedCardSetBackShownResponse;
-	type Error = truapi::versioned::expanded_card::HostExpandedCardSetBackShownError;
+impl RequestMethod for ExpandedCardTurnCard {
+	type Request = truapi::versioned::expanded_card::HostExpandedCardTurnCardRequest;
+	type Response = truapi::versioned::expanded_card::HostExpandedCardTurnCardResponse;
+	type Error = truapi::versioned::expanded_card::HostExpandedCardTurnCardError;
 	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
 }
 
@@ -1516,6 +1516,78 @@ impl RequestMethod for FundingProviderCloseFrame {
 	type Request = truapi::versioned::funding_provider::HostFundingCloseFrameRequest;
 	type Response = truapi::versioned::funding_provider::HostFundingCloseFrameResponse;
 	type Error = truapi::versioned::funding_provider::HostFundingCloseFrameError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `honour_vote` method marker.
+pub struct HonourVote;
+impl HonourVote {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Honour",
+		method: "vote",
+		wire_name: "honour_vote",
+		request_type: "truapi::versioned::honour::HostHonourVoteRequest",
+		response_type: "truapi::versioned::honour::HostHonourVoteResponse",
+		error_type: Some("truapi::versioned::honour::HostHonourVoteError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 27, method_id: 0 }),
+	};
+}
+impl RequestMethod for HonourVote {
+	type Request = truapi::versioned::honour::HostHonourVoteRequest;
+	type Response = truapi::versioned::honour::HostHonourVoteResponse;
+	type Error = truapi::versioned::honour::HostHonourVoteError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `honour_clear` method marker.
+pub struct HonourClear;
+impl HonourClear {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Honour",
+		method: "clear",
+		wire_name: "honour_clear",
+		request_type: "truapi::versioned::honour::HostHonourClearRequest",
+		response_type: "truapi::versioned::honour::HostHonourClearResponse",
+		error_type: Some("truapi::versioned::honour::HostHonourClearError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 27, method_id: 1 }),
+	};
+}
+impl RequestMethod for HonourClear {
+	type Request = truapi::versioned::honour::HostHonourClearRequest;
+	type Response = truapi::versioned::honour::HostHonourClearResponse;
+	type Error = truapi::versioned::honour::HostHonourClearError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `honour_status_subscribe` method marker.
+pub struct HonourStatusSubscribe;
+impl HonourStatusSubscribe {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Honour",
+		method: "status_subscribe",
+		wire_name: "honour_status_subscribe",
+		request_type: "truapi::versioned::honour::HostHonourStatusSubscribeRequest",
+		response_type: "truapi::versioned::honour::HostHonourStatusSubscribeItem",
+		error_type: Some("truapi::versioned::honour::HostHonourStatusSubscribeError"),
+		kind: MethodKind::Subscription,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Subscription(MethodIds { trait_id: 27, method_id: 2 }),
+	};
+}
+impl SubscriptionMethod for HonourStatusSubscribe {
+	type Request = truapi::versioned::honour::HostHonourStatusSubscribeRequest;
+	type Error = truapi::versioned::honour::HostHonourStatusSubscribeError;
+	type Item = truapi::versioned::honour::HostHonourStatusSubscribeItem;
 	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
 }
 
@@ -2721,6 +2793,126 @@ impl RequestMethod for SigningSignRawUnwatermarkedDeprecatedWithLegacyAccount {
 	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
 }
 
+/// `signing_create_and_submit_transaction` method marker.
+pub struct SigningCreateAndSubmitTransaction;
+impl SigningCreateAndSubmitTransaction {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Signing",
+		method: "create_and_submit_transaction",
+		wire_name: "signing_create_and_submit_transaction",
+		request_type: "truapi::versioned::signing::HostCreateAndSubmitTransactionRequest",
+		response_type: "truapi::versioned::signing::HostCreateAndSubmitTransactionResponse",
+		error_type: Some("truapi::versioned::signing::HostCreateAndSubmitTransactionError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 13, method_id: 8 }),
+	};
+}
+impl RequestMethod for SigningCreateAndSubmitTransaction {
+	type Request = truapi::versioned::signing::HostCreateAndSubmitTransactionRequest;
+	type Response = truapi::versioned::signing::HostCreateAndSubmitTransactionResponse;
+	type Error = truapi::versioned::signing::HostCreateAndSubmitTransactionError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `signing_submit_transaction` method marker.
+pub struct SigningSubmitTransaction;
+impl SigningSubmitTransaction {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Signing",
+		method: "submit_transaction",
+		wire_name: "signing_submit_transaction",
+		request_type: "truapi::versioned::signing::HostSubmitTransactionRequest",
+		response_type: "truapi::versioned::signing::HostSubmitTransactionResponse",
+		error_type: Some("truapi::versioned::signing::HostSubmitTransactionError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 13, method_id: 9 }),
+	};
+}
+impl RequestMethod for SigningSubmitTransaction {
+	type Request = truapi::versioned::signing::HostSubmitTransactionRequest;
+	type Response = truapi::versioned::signing::HostSubmitTransactionResponse;
+	type Error = truapi::versioned::signing::HostSubmitTransactionError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `signing_query_group` method marker.
+pub struct SigningQueryGroup;
+impl SigningQueryGroup {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Signing",
+		method: "query_group",
+		wire_name: "signing_query_group",
+		request_type: "truapi::versioned::signing::HostDurableGroupRequest",
+		response_type: "truapi::versioned::signing::HostDurableGroupResponse",
+		error_type: Some("truapi::versioned::signing::HostDurableGroupError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 13, method_id: 10 }),
+	};
+}
+impl RequestMethod for SigningQueryGroup {
+	type Request = truapi::versioned::signing::HostDurableGroupRequest;
+	type Response = truapi::versioned::signing::HostDurableGroupResponse;
+	type Error = truapi::versioned::signing::HostDurableGroupError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `signing_observe_group` method marker.
+pub struct SigningObserveGroup;
+impl SigningObserveGroup {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Signing",
+		method: "observe_group",
+		wire_name: "signing_observe_group",
+		request_type: "truapi::versioned::signing::HostDurableGroupRequest",
+		response_type: "truapi::versioned::signing::HostDurableGroupItem",
+		error_type: Some("truapi::versioned::signing::HostDurableGroupError"),
+		kind: MethodKind::Subscription,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Subscription(MethodIds { trait_id: 13, method_id: 11 }),
+	};
+}
+impl SubscriptionMethod for SigningObserveGroup {
+	type Request = truapi::versioned::signing::HostDurableGroupRequest;
+	type Error = truapi::versioned::signing::HostDurableGroupError;
+	type Item = truapi::versioned::signing::HostDurableGroupItem;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `signing_list_groups` method marker.
+pub struct SigningListGroups;
+impl SigningListGroups {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Signing",
+		method: "list_groups",
+		wire_name: "signing_list_groups",
+		request_type: "truapi::versioned::signing::HostListDurableGroupsRequest",
+		response_type: "truapi::versioned::signing::HostListDurableGroupsResponse",
+		error_type: Some("truapi::versioned::signing::HostDurableListError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 13, method_id: 12 }),
+	};
+}
+impl RequestMethod for SigningListGroups {
+	type Request = truapi::versioned::signing::HostListDurableGroupsRequest;
+	type Response = truapi::versioned::signing::HostListDurableGroupsResponse;
+	type Error = truapi::versioned::signing::HostDurableListError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
 /// `statement_store_subscribe` method marker.
 pub struct StatementStoreSubscribe;
 impl StatementStoreSubscribe {
@@ -2967,54 +3159,6 @@ impl SubscriptionMethod for ThemeSubscribe {
 	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
 }
 
-/// `worker_begin_operation` method marker.
-pub struct WorkerBeginOperation;
-impl WorkerBeginOperation {
-	/// Canonical metadata and frame ids for this method.
-	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
-		service: "Worker",
-		method: "begin_operation",
-		wire_name: "worker_begin_operation",
-		request_type: "truapi::versioned::worker::HostWorkerBeginOperationRequest",
-		response_type: "truapi::versioned::worker::HostWorkerBeginOperationResponse",
-		error_type: Some("truapi::versioned::worker::HostWorkerBeginOperationError"),
-		kind: MethodKind::Request,
-		direction: Direction::ProductToHost,
-		required_execution: Some(ExecutionKind::Worker),
-		wire: MethodWire::Request(MethodIds { trait_id: 19, method_id: 0 }),
-	};
-}
-impl RequestMethod for WorkerBeginOperation {
-	type Request = truapi::versioned::worker::HostWorkerBeginOperationRequest;
-	type Response = truapi::versioned::worker::HostWorkerBeginOperationResponse;
-	type Error = truapi::versioned::worker::HostWorkerBeginOperationError;
-	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
-}
-
-/// `worker_end_operation` method marker.
-pub struct WorkerEndOperation;
-impl WorkerEndOperation {
-	/// Canonical metadata and frame ids for this method.
-	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
-		service: "Worker",
-		method: "end_operation",
-		wire_name: "worker_end_operation",
-		request_type: "truapi::versioned::worker::HostWorkerEndOperationRequest",
-		response_type: "truapi::versioned::worker::HostWorkerEndOperationResponse",
-		error_type: Some("truapi::versioned::worker::HostWorkerEndOperationError"),
-		kind: MethodKind::Request,
-		direction: Direction::ProductToHost,
-		required_execution: Some(ExecutionKind::Worker),
-		wire: MethodWire::Request(MethodIds { trait_id: 19, method_id: 1 }),
-	};
-}
-impl RequestMethod for WorkerEndOperation {
-	type Request = truapi::versioned::worker::HostWorkerEndOperationRequest;
-	type Response = truapi::versioned::worker::HostWorkerEndOperationResponse;
-	type Error = truapi::versioned::worker::HostWorkerEndOperationError;
-	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
-}
-
 /// Generated `APP_METHODS` execution catalog.
 pub const APP_METHODS: &[MethodDescriptor] = &[
 	AccountConnectionStatusSubscribe::DESCRIPTOR,
@@ -3058,6 +3202,9 @@ pub const APP_METHODS: &[MethodDescriptor] = &[
 	FundingStatusSubscribe::DESCRIPTOR,
 	GameRemindNextGame::DESCRIPTOR,
 	GameCancelNextGame::DESCRIPTOR,
+	HonourVote::DESCRIPTOR,
+	HonourClear::DESCRIPTOR,
+	HonourStatusSubscribe::DESCRIPTOR,
 	LocalStorageRead::DESCRIPTOR,
 	LocalStorageWrite::DESCRIPTOR,
 	LocalStorageClear::DESCRIPTOR,
@@ -3103,6 +3250,11 @@ pub const APP_METHODS: &[MethodDescriptor] = &[
 	SigningSignPayload::DESCRIPTOR,
 	SigningSignRawUnwatermarkedDeprecated::DESCRIPTOR,
 	SigningSignRawUnwatermarkedDeprecatedWithLegacyAccount::DESCRIPTOR,
+	SigningCreateAndSubmitTransaction::DESCRIPTOR,
+	SigningSubmitTransaction::DESCRIPTOR,
+	SigningQueryGroup::DESCRIPTOR,
+	SigningObserveGroup::DESCRIPTOR,
+	SigningListGroups::DESCRIPTOR,
 	StatementStoreSubscribe::DESCRIPTOR,
 	StatementStoreCreateProof::DESCRIPTOR,
 	StatementStoreCreateProofAuthorized::DESCRIPTOR,
@@ -3154,12 +3306,15 @@ pub const WIDGET_METHODS: &[MethodDescriptor] = &[
 	ContactsPick::DESCRIPTOR,
 	ContactsUsernames::DESCRIPTOR,
 	EntropyDerive::DESCRIPTOR,
-	ExpandedCardSetFaceShown::DESCRIPTOR,
-	ExpandedCardSetBackShown::DESCRIPTOR,
+	ExpandedCardSetCardCovered::DESCRIPTOR,
+	ExpandedCardTurnCard::DESCRIPTOR,
 	FundingRequest::DESCRIPTOR,
 	FundingStatusSubscribe::DESCRIPTOR,
 	GameRemindNextGame::DESCRIPTOR,
 	GameCancelNextGame::DESCRIPTOR,
+	HonourVote::DESCRIPTOR,
+	HonourClear::DESCRIPTOR,
+	HonourStatusSubscribe::DESCRIPTOR,
 	LocalStorageRead::DESCRIPTOR,
 	LocalStorageWrite::DESCRIPTOR,
 	LocalStorageClear::DESCRIPTOR,
@@ -3205,6 +3360,11 @@ pub const WIDGET_METHODS: &[MethodDescriptor] = &[
 	SigningSignPayload::DESCRIPTOR,
 	SigningSignRawUnwatermarkedDeprecated::DESCRIPTOR,
 	SigningSignRawUnwatermarkedDeprecatedWithLegacyAccount::DESCRIPTOR,
+	SigningCreateAndSubmitTransaction::DESCRIPTOR,
+	SigningSubmitTransaction::DESCRIPTOR,
+	SigningQueryGroup::DESCRIPTOR,
+	SigningObserveGroup::DESCRIPTOR,
+	SigningListGroups::DESCRIPTOR,
 	StatementStoreSubscribe::DESCRIPTOR,
 	StatementStoreCreateProof::DESCRIPTOR,
 	StatementStoreCreateProofAuthorized::DESCRIPTOR,
@@ -3280,6 +3440,9 @@ pub const WORKER_METHODS: &[MethodDescriptor] = &[
 	FundingProviderReport::DESCRIPTOR,
 	FundingProviderPresentFrame::DESCRIPTOR,
 	FundingProviderCloseFrame::DESCRIPTOR,
+	HonourVote::DESCRIPTOR,
+	HonourClear::DESCRIPTOR,
+	HonourStatusSubscribe::DESCRIPTOR,
 	LocalStorageRead::DESCRIPTOR,
 	LocalStorageWrite::DESCRIPTOR,
 	LocalStorageClear::DESCRIPTOR,
@@ -3330,6 +3493,11 @@ pub const WORKER_METHODS: &[MethodDescriptor] = &[
 	SigningSignPayload::DESCRIPTOR,
 	SigningSignRawUnwatermarkedDeprecated::DESCRIPTOR,
 	SigningSignRawUnwatermarkedDeprecatedWithLegacyAccount::DESCRIPTOR,
+	SigningCreateAndSubmitTransaction::DESCRIPTOR,
+	SigningSubmitTransaction::DESCRIPTOR,
+	SigningQueryGroup::DESCRIPTOR,
+	SigningObserveGroup::DESCRIPTOR,
+	SigningListGroups::DESCRIPTOR,
 	StatementStoreSubscribe::DESCRIPTOR,
 	StatementStoreCreateProof::DESCRIPTOR,
 	StatementStoreCreateProofAuthorized::DESCRIPTOR,
@@ -3340,8 +3508,6 @@ pub const WORKER_METHODS: &[MethodDescriptor] = &[
 	SystemHostInfo::DESCRIPTOR,
 	SystemGetProductContext::DESCRIPTOR,
 	ThemeSubscribe::DESCRIPTOR,
-	WorkerBeginOperation::DESCRIPTOR,
-	WorkerEndOperation::DESCRIPTOR,
 ];
 
 /// Generated `WORKER_ONLY_METHODS` execution catalog.
@@ -3371,6 +3537,4 @@ pub const WORKER_ONLY_METHODS: &[MethodDescriptor] = &[
 	RendererRender::DESCRIPTOR,
 	RendererActionSubscribe::DESCRIPTOR,
 	RendererFailureSubscribe::DESCRIPTOR,
-	WorkerBeginOperation::DESCRIPTOR,
-	WorkerEndOperation::DESCRIPTOR,
 ];

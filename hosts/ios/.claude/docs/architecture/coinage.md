@@ -13,7 +13,7 @@ Coinage is the payment primitive for the Polkadot app — managing digital coins
 - **Coinage** (`Modules/Coinage/`) — UI for coinage operations
 
 ### Services (in ServiceCoordinator)
-- `coinageService` — coinage state management
+- `coinageService` — coinage state management;
 - `coinageBackupSyncService` — the wallet's "balance restored" card: visibility from the installation rows, spinner from `BackupProgress`
 
 ## Coin Model
@@ -55,11 +55,10 @@ installation in the same Room table under an `isCurrent` flag; iOS keeps a separ
 counters in the Keychain.
 
 Backup: the seed's `//datastore` sr25519 account (public key, 64-byte secret and encryption key pinned
-against polkadot-js and Android in `DataStoreKeyParityTests`; the encryption key is keyed by the secret in
-schnorrkel's ed25519 form via `DataStoreAccountKeys.ed25519Form(of:)` over NovaCrypto's `SNPrivateKey.toEd25519Data()`,
-since the iOS SDK holds the canonical scalar) registers each installation in the `AccountDataStore`
-contract on Asset Hub (record = ChaCha20-Poly1305 of the id under `"encryption".blake2b32WithKey(secret64)`,
-deterministic nonce). Contract reads and the `Revive.call` extrinsic go through the `Revive` package
+against Android's `DataStoreKeyParityTest` in `DataStoreKeyParityTests`) registers each installation in the
+`AccountDataStore` contract on Asset Hub (record = ChaCha20-Poly1305 of the id under
+`"encryption".blake2b32WithKey(secret64)`, deterministic nonce). `secret64` is the SDK's canonical secret —
+scalar (mod l) followed by the nonce, `SNPrivateKey.rawData()`. Contract reads and the `Revive.call` extrinsic go through the `Revive` package
 (`ReviveContractApiProtocol`, `RevivePallet.Call`; see architecture/revive.md); the contract ABI table is
 `AccountDataStoreAbi` over `EvmAbi`, and the address is an `EvmAddress`. Registration is a durable-transaction domain (`coinage-installation`, see
 architecture/durable-transactions.md); `CoinageInstallationRegistrar` runs it once per process and
@@ -73,7 +72,10 @@ every installation known (`CDCoinageInstallation.isUserConfirmedCompletion`, `ma
 wallet card is shown while any previous installation has `initialScanCompleted && !isUserConfirmedCompletion`
 (`CoinageBackupSyncService` watches the rows through `subscribeSnapshot`), so a running or failed deep search
 never hides an offered balance; progress only drives the card's "Update" spinner. An installation recorded
-after a confirmation is unconfirmed by default, so it is shown again. A scan that could not read the chain ends the phase as `.failed`: no balance is
+after a confirmation is unconfirmed by default, so it is shown again. Becoming active, after a received device transfer or by activating without the old phone, resets every previous
+installation's scan (`resetScans()`: cursors 0, unconfirmed) in `DeviceTransferFinalizer`, so the launch pass that follows activation reads it again from index 0 — its last claims may have
+finalized after an earlier scan closed the cursor. On the old phone, Transfer counts unsettled incoming
+transfers, live coinage rows of the durability ledger and open product worker operations, and warns before continuing. A scan that could not read the chain ends the phase as `.failed`: no balance is
 offered for acceptance, the app's recovery state is `failed`, and the next launch scans again. Recovered
 coins keep their absolute index; rows the store already holds are never overwritten. The contract address comes from remote config `account_data_store_config`.
 
@@ -98,6 +100,19 @@ Derived: `available` = `availablePrivate (+ gainingPrivacy.amount when canSpendW
 
 **`BalanceEvaluationMode` (immediate | complete).** The balance renders nothing until the first verdicts land, so `CoinRecyclingEvaluator` runs a two-pass: when it has no verdicts yet it first publishes an `immediate` pass (no chain read — `RingCapacityProviding.peekCapacities` returns only memoised capacities, and `RecyclingStrategyProviding.coinStrategy(for:mode:)` skips the quota read, treating quota as exhausted so only the chain age-ceiling gates), then a `complete` pass consults every limit and corrects. The correction is downward-only — a coin the policy would hold shows spendable until `complete` moves it, never the reverse. Recycling is triggered only off the `complete` pass. The balance service itself uses `immediate` (peek) capacities so it never blocks.
 
+## Voucher location
+
+`VoucherLocationService` keeps every tracked voucher's `remoteState` current in two subscription phases: `Members` per voucher, then `RingKeysStatus`,
+`RecyclersUnloadedCount` and `RecyclerAliasStates` for the rings and vouchers those positions call for, joined
+by the pure `resolveLocations`. The alias row is the only proof of a spend (an unload leaves the member row
+in place), so an alias read `.unloaded` makes the voucher `.unloaded` whatever its position says; it then
+fails every balance predicate and is never selected. The verdict is reversible: the row stays tracked, the
+write-only `VoucherLocationMapper` keeps the ring columns, and a fork that retracts the alias re-resolves the
+voucher into its ring. Vouchers a local entry spends or has spent get no alias subscription
+(`TrackedVoucher.aliasNotUsed`): the durability engine is their judge, and a self-inflicted `.unloaded`
+would read to the entry's rebuild as "redeemed by someone else". A member row that disappears (ring archival)
+reads `.unlocated`, never spent.
+
 ## Transfer Planning
 
 Transfer plans determine how coins are spent:
@@ -116,12 +131,23 @@ Transfer plans determine how coins are spent:
 `CoinageTransferMonitor` writes one row per coinage message (`CDIncomingTransferState` /
 `CDOutgoingTransferState`, `Modules/Coinage/Model/TransferState.swift`) and subscribes to every message whose
 row is not terminal (`NSPredicate.withoutTerminalTransferState`). Statuses come in best-head and finalized pairs:
-incoming `claimed` → `claimedFinalized`, outgoing `sent` → `sentFinalized` and `claimed` → `claimedFinalized`.
-A best-head reading is one a fork can still undo, so only `claimedFinalized` and `failed` are terminal — an
-explicit set (`Status.terminal`). A relaunch while a row is `claimed`/`sent` therefore tracks the message again until the finalized chain
-agrees; the bubbles render a finalized status like its best-head twin. Per coin, the package ladder
-(`CoinageTransferStatusService.transferStatus`) reports `awaitingClaim(finalized:)` / `claimed(finalized:)` from the
-finalized head's presence map.
+incoming `claimed` → `claimedFinalized`, outgoing `sent` → `sentFinalized`, `claimed` → `claimedFinalized` and
+`reclaimed` → `reclaimedFinalized`. A best-head reading is one a fork can still undo, so only the finalized
+variants and `failed` are terminal — an explicit set (`Status.terminal`). A relaunch while a row is
+`claimed`/`sent`/`reclaimed` therefore tracks the message again until the finalized chain agrees; the bubbles
+render a finalized status like its best-head twin. The incoming `returnedToSender` (coins absent after the
+6h claim window, from the claim's `noCoinsOnChain` look or its give-up) is not terminal either: the claim keeps
+running, so a late mint still turns it into a claim. Outgoing `unclaimed`, `reclaiming` and `reclaimFailed` are
+best-head readings too. Per coin, the package ladder (`CoinageTransferStatusService.status`) routes a coin with
+a live or landed consumer, or a failed reclaim still on chain, to reclaim tracking (`reclaiming`,
+`reclaimed(finalized:)`, `reclaimFailed`); everything else goes through the presence ladder
+(`awaitingClaim(finalized:)` / `claimed(finalized:)` from the finalized head's presence map). Failed reclaims are
+read from the `chat-reclaim:<messageId>` group, because coin state keeps no failed consumer.
+
+Device sync carries only terminal outgoing outcomes (`DeviceSyncCoinageMessageStatus`: `claimed(partial)`,
+`reclaimed(amount)`, `failed`); in-flight reclaim states stay on the sending phone. A transferred (`.deviceSync`)
+payment is followed exactly like a local one: its coins arrive as `coinsHandedOff`, and a coin from another
+installation counts as minted and finalized (`CoinageAssetStateDeriver`), so the same ladder, window and reclaim apply.
 
 ## Submission Policies (retries)
 
@@ -208,6 +234,7 @@ keep failing terminally.
 |-------------------------|--------------------------------|----------------------------------|
 | Coin models             | `Packages/Coinage/`           | Coin structure changes           |
 | Transfer planning       | `Packages/Coinage/`           | New transfer strategies          |
+| Voucher location        | `Packages/Coinage/Sources/Services/VoucherLocation/` | Which chain rows decide a voucher's state, alias eligibility |
 | External payments       | `Packages/Coinage/Sources/ExternalPayment/` | Offramp identity, retry, status, planner scope |
 | Coinage UI              | `Modules/Coinage/`            | Coinage screen changes           |
 | Backup sync             | ServiceCoordinator             | Backup/restore flow changes      |

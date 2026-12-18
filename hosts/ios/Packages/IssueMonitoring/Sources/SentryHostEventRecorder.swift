@@ -3,11 +3,14 @@
     import Sentry
 
     struct SentryHostEventRecorder: HostEventRecording {
-        func record(_ event: @autoclosure () -> HostEvent) {
-            let event = event()
+        func record(_ event: @autoclosure () -> HostEvent?) {
+            guard let event = event() else {
+                return
+            }
+
             let sentryEvent = Event(level: event.level.sentryLevel)
             sentryEvent.message = SentryMessage(formatted: event.name)
-            sentryEvent.logger = "host.telemetry"
+            sentryEvent.logger = HostEvent.logTag
             sentryEvent.fingerprint = event.fingerprint
             sentryEvent.tags = event.tags
             sentryEvent.extra = event.extras.mapValues(\.sentryValue)
@@ -19,16 +22,6 @@
             }
 
             SentrySDK.capture(event: sentryEvent)
-        }
-    }
-
-    private extension HostLogLevel {
-        var sentryLevel: SentryLevel {
-            switch self {
-            case .info: .info
-            case .warning: .warning
-            case .error: .error
-            }
         }
     }
 

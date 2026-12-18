@@ -13,6 +13,7 @@ import io.paritytech.polkadotapp.feature_connection_status_api.presentation.mixi
 import io.paritytech.polkadotapp.feature_connection_status_api.presentation.mixin.ChainHealthItemModel
 import io.paritytech.polkadotapp.feature_connection_status_api.presentation.mixin.IndicatorRow
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.StatementStorePeer
+import io.paritytech.polkadotapp.feature_statement_store_api.domain.models.StatementStoreActivity
 import io.paritytech.polkadotapp.test_shared.whenever
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -39,7 +40,7 @@ import kotlin.time.Duration.Companion.seconds
 class RealChainHealthMixinTest {
     private val monitor: ChainHealthMonitor = mock(ChainHealthMonitor::class.java)
     private val peer: StatementStorePeer = mock(StatementStorePeer::class.java)
-    private val answered = MutableStateFlow(true)
+    private val activity = MutableStateFlow(StatementStoreActivity.Answered)
     private val lifecycle = FakeAppLifecycleObserver()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -49,7 +50,7 @@ class RealChainHealthMixinTest {
     @Before
     fun setUp() {
         whenever(peer.chainId).thenReturn(PEOPLE)
-        whenever(peer.observeAnswered()).thenReturn(answered)
+        whenever(peer.observeActivity()).thenReturn(activity)
     }
 
     @After
@@ -153,8 +154,8 @@ class RealChainHealthMixinTest {
     }
 
     @Test
-    fun `a connected chain the peer has not answered leaves the statement store connecting`() = runBlocking<Unit> {
-        answered.value = false
+    fun `shows the statement store connecting when a subscription still waits on a connected chain`() = runBlocking<Unit> {
+        activity.value = StatementStoreActivity.Waiting
         withMonitorEmitting(health(PEOPLE, blockProduction(produced = 10)))
         val mixin = createMixin()
 

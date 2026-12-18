@@ -204,6 +204,7 @@ private extension SPASimplifiedViewController {
     }
 
     func setupFullScreenLayout() {
+        additionalSafeAreaInsets.top = ChainConnectionStatusBarView.preferredHeight
         addChild(chainStatusHost)
         chainStatusHost.view.backgroundColor = .clear
         rootView.setupFullScreenLayout(chainStatusView: chainStatusHost.view)
@@ -216,7 +217,8 @@ private extension SPASimplifiedViewController {
         rootView.statusBarTitleButton.bind(viewModel: StatusBarTitleViewModel(
             title: navigationItem.title ?? configuration.page.host.name,
             showsLogo: true,
-            menu: makeStatusBarMenu()
+            menu: makeStatusBarMenu(),
+            backAction: nil
         ))
     }
 

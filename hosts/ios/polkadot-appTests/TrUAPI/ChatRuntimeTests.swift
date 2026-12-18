@@ -11,54 +11,6 @@ import UIKitExt
 
 // MARK: - Helpers
 
-private final class FakeChatWorker: ProductChatWorking, @unchecked Sendable {
-    struct Calls {
-        var botStarted = 0
-        var bound = 0
-        var unbound = 0
-        var lastUserMessage: (text: String, roomId: String?)?
-        var disposed = 0
-    }
-
-    let calls = OSAllocatedUnfairLock(initialState: Calls())
-
-    func dispose() async { calls.withLock { $0.disposed += 1 } }
-    func bindMessaging(_: ProductsNativeApi.MessagingSupport) { calls.withLock { $0.bound += 1 } }
-    func unbindMessaging() { calls.withLock { $0.unbound += 1 } }
-    func onBotStarted() async throws { calls.withLock { $0.botStarted += 1 } }
-
-    func onUserMessage(text: String, roomId: String?) async throws {
-        calls.withLock { $0.lastUserMessage = (text, roomId) }
-    }
-
-    func renderMessage(
-        messageId _: String,
-        messageType _: String,
-        messageData _: Data
-    ) async -> AsyncThrowingStream<String, Error> {
-        AsyncThrowingStream { $0.finish() }
-    }
-
-    func dispatchEvent(roomId _: String?, messageId _: String, actionId _: String, payload _: String?) async {}
-
-    @MainActor func attach(presentationView _: ControllerBackedProtocol) {}
-}
-
-private final class FakeWorkerManager: ProductWorkerManaging, @unchecked Sendable {
-    private let active = OSAllocatedUnfairLock(initialState: 0)
-    private let worker: ProductChatWorking
-
-    init(worker: ProductChatWorking) { self.worker = worker }
-
-    var activeCount: Int { active.withLock { $0 } }
-
-    func acquire(productId _: ProductId) async -> ProductWorkerLease {
-        active.withLock { $0 += 1 }
-        let token = ProductWorkerToken { [active] in active.withLock { $0 -= 1 } }
-        return ProductWorkerLease(token: token, result: .success(worker))
-    }
-}
-
 private let chatProduct: ProductId = try! ProductId("test.dot")
 
 private func makeRustRuntime(
@@ -96,7 +48,6 @@ private func workersRunning(_ execution: MockProductExecution) -> StubWorkerMana
 private func makeFooterDecoder(runtime: TrUAPIChatHandler) -> ProductMessageDecoder {
     ProductMessageDecoder(
         runtime: runtime,
-        tokenResolver: StubWidgetDesignTokenResolver(),
         description: nil,
         resolveImage: WidgetImageResolver { _ in nil },
         logger: Logger.shared
@@ -117,43 +68,6 @@ private func dockedCard(
 // MARK: - Tests
 
 struct ChatRuntimeTests {
-    @Test func nativeRuntimeStartBindsMessagingAndStartsBot() async throws {
-        let worker = FakeChatWorker()
-        let manager = FakeWorkerManager(worker: worker)
-        let runtime = ManagedChatRuntime(productId: try! ProductId("test.dot"), manager: manager)
-
-        try await runtime.start(messagingSupport: .init(bot: nil, context: nil))
-
-        #expect(worker.calls.withLock { $0.bound } == 1)
-        #expect(worker.calls.withLock { $0.botStarted } == 1)
-        #expect(manager.activeCount == 1)
-    }
-
-    @Test func nativeRuntimeForwardsUserMessage() async throws {
-        let worker = FakeChatWorker()
-        let manager = FakeWorkerManager(worker: worker)
-        let runtime = ManagedChatRuntime(productId: try! ProductId("test.dot"), manager: manager)
-
-        try await runtime.onUserMessage(text: "hi", roomId: "r1")
-
-        #expect(worker.calls.withLock { $0.lastUserMessage?.text } == "hi")
-        #expect(worker.calls.withLock { $0.lastUserMessage?.roomId } == "r1")
-    }
-
-    @Test func nativeRuntimeDisposeUnbindsAndReleasesLock() async throws {
-        let worker = FakeChatWorker()
-        let manager = FakeWorkerManager(worker: worker)
-        let runtime = ManagedChatRuntime(productId: try! ProductId("test.dot"), manager: manager)
-
-        try await runtime.start(messagingSupport: .init(bot: nil, context: nil))
-        #expect(manager.activeCount == 1)
-
-        await runtime.dispose()
-
-        #expect(worker.calls.withLock { $0.unbound } == 1)
-        #expect(manager.activeCount == 0)
-    }
-
     /// Chat is one holder of the product's worker, not its owner. A chat
     /// session that closed while a card still shows the same product must hand
     /// its reference back and leave the worker running; closing the execution
@@ -217,8 +131,8 @@ struct ChatRuntimeTests {
         try await disposing(runtime) {
             let start = Task { try await runtime.start(messagingSupport: .init(bot: nil, context: nil)) }
             try await withTimeout(.hangGuard) {
-                var asks = workers.asks.makeAsyncIterator()
-                _ = await asks.next()
+                var checks = workers.readinessChecks.makeAsyncIterator()
+                _ = await checks.next()
             }
 
             workers.publish([chatProduct: execution])
@@ -231,21 +145,19 @@ struct ChatRuntimeTests {
         }
     }
 
-    /// A chat session can close while the worker is still coming up. Giving the
-    /// request back there would reach the core before the ask registered it,
-    /// dropping the count of a worker another holder is drawing from.
-    @Test func rustRuntimeDoesNotGiveBackARequestItHasNotTakenYet() async throws {
-        let workers = StubWorkerManager(startupWindow: .milliseconds(100))
-        workers.holdsTheAsk = true
+    @Test(.timeLimit(.minutes(1))) func rustRuntimeReleasesItsClaimWhileReadinessIsPending() async throws {
+        let workers = workersRunning(MockProductExecution())
+        workers.suspendsReadiness = true
         let runtime = makeRustRuntime(workers: workers)
 
-        var asks = workers.asks.makeAsyncIterator()
+        var checks = workers.readinessChecks.makeAsyncIterator()
         let starting = Task { try await runtime.start(messagingSupport: .init(bot: nil, context: nil)) }
-        await asks.next()
+        await checks.next()
 
         await runtime.dispose()
-        workers.openTheAsk()
-        _ = try? await starting.value
+        #expect(workers.references.released == [chatProduct])
+        workers.resumeReadiness()
+        await #expect(throws: CancellationError.self) { try await starting.value }
 
         #expect(workers.references.log == ["acquire \(chatProduct)", "release \(chatProduct)"])
     }
@@ -363,7 +275,7 @@ struct ChatRuntimeTests {
             if case let .native(node) = outputs.first, case let .string(text: text) = node {
                 #expect(text == "hello")
             } else {
-                Issue.record("the rust runtime must yield typed nodes, not SCALE hex")
+                Issue.record("the runtime must yield the typed node it rendered")
             }
 
             if case let .chatMessage(roomId, messageId, messageType) =
@@ -581,36 +493,6 @@ struct ChatRuntimeTests {
         #expect(first === second)
 
         await runtime.dispose()
-    }
-
-    /// The native runtime cannot draw a docked card, and a room that shows
-    /// neither its input nor its card must say why in the host log, once per
-    /// card rather than on every feed update.
-    @Test func aCardDockedUnderTheNativeRuntimeIsLoggedAsRefused() throws {
-        let runtime = try ManagedChatRuntime(
-            productId: ProductId("test.dot"),
-            manager: FakeWorkerManager(worker: FakeChatWorker())
-        )
-        let logger = RecordingLogger()
-        let decoder = ProductMessageDecoder(
-            runtime: runtime,
-            tokenResolver: StubWidgetDesignTokenResolver(),
-            description: nil,
-            resolveImage: WidgetImageResolver { _ in nil },
-            logger: logger
-        )
-
-        let card = decoder.makeRoomFooterCard(roomId: "room", messageType: "register", payload: Data([1]))
-        let sameCard = decoder.makeRoomFooterCard(roomId: "room", messageType: "register", payload: Data([1]))
-        let nextCard = decoder.makeRoomFooterCard(roomId: "room", messageType: "register", payload: Data([2]))
-
-        #expect(card == nil)
-        #expect(sameCard == nil)
-        #expect(nextCard == nil)
-        #expect(logger.lines == [
-            .warning("[truapi.product] A register card is docked, but only the TrUAPI chat runtime can draw one"),
-            .warning("[truapi.product] A register card is docked, but only the TrUAPI chat runtime can draw one"),
-        ])
     }
 
     /// The product replaces its card on every update and may clear it, and each

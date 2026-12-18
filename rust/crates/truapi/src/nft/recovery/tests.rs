@@ -106,7 +106,7 @@ impl RecoveryChain for TestChain {
 /// arithmetic is tested in `gap_scan`, so these tests only need a scan that
 /// is cheap to derive.
 fn shallow_scan_config() -> GapScanConfig {
-	GapScanConfig { gap_size: 10, batch_size: NonZeroU32::new(5).unwrap() }
+	GapScanConfig { gap_size: 10, batch_size: const { NonZeroU32::new(5).unwrap() } }
 }
 
 /// Recovery over a fresh database, with the test seed and installation.
@@ -216,10 +216,10 @@ fn a_failed_run_leaves_the_installation_pending_and_the_retry_finds_its_items() 
 	let seed = TestSeed { failing_derivation: Some(4), ..TestSeed::default() };
 	let harness = Harness::with_seed(TestChain::new(&[EARLIER], [in_main, in_purse_0]), seed);
 
-	assert!(matches!(
+	std::assert_matches!(
 		harness.recover(),
 		Err(NftRecoveryError::Scan(PurseScanError::Scan { .. }))
-	));
+	);
 	let pending = block_on(harness.deps.db.read(dao::pending_recoveries)).unwrap();
 	let recorded_before_the_failure = harness.purse_of(in_main);
 	harness.recover().unwrap();

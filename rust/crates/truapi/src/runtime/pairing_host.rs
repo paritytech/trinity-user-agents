@@ -6,7 +6,7 @@ mod tests;
 use std::sync::Arc;
 
 use super::{
-	AccountHolder, HostAccounts, HostRole, HostSession, RemoteAccountHolder,
+	HostAccounts, HostRole, HostSession, RemoteAccountHolder,
 	host_grants::{GrantBarrier, HostGrantStore},
 	product_consent::ProductConsent,
 	ring_vrf_registry::RingVrfRegistryStore,
@@ -84,10 +84,12 @@ impl PairingHost {
 		let platform = services.platform.clone();
 		let session_state = SessionState::new();
 		let consent = Arc::new(
-			ProductConsent::new(platform.clone()).with_authority(services.permissions.clone()),
+			ProductConsent::new(platform.clone(), services.stack().clone())
+				.with_authority(services.permissions.clone()),
 		);
 		let grants = Arc::new(HostGrantStore::new(
 			platform.clone(),
+			services.stack().run(),
 			RemoteAccountHolder::GRANT_KEEPING,
 			session_state.clone(),
 		));
@@ -97,7 +99,7 @@ impl PairingHost {
 			session_state,
 			Arc::new(PairedGrants { grants: grants.clone(), consent: consent.clone() }),
 		);
-		let ring_vrf_registry = RingVrfRegistryStore::new(platform);
+		let ring_vrf_registry = RingVrfRegistryStore::new(platform, services.stack());
 		let accounts = Arc::new(HostAccounts::new(
 			services.clone(),
 			Arc::new(RemoteAccountHolder::new(

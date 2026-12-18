@@ -7,8 +7,6 @@ interface DebugMenuContract {
 
     fun onBackClick()
 
-    fun onClearBackupClick()
-
     fun onShareLogsClick()
 
     fun onCopyWalletAccountClick()
@@ -17,9 +15,9 @@ interface DebugMenuContract {
 
     fun onProductBotsClick()
 
-    fun onPocketFacePreviewClick()
+    fun onFeatureFlagsClick()
 
-    fun onRandomizeAccountClick()
+    fun onPocketFacePreviewClick()
 
     fun onOpenSpaBrowserClick()
 
@@ -39,9 +37,9 @@ interface DebugMenuContract {
 
     fun onCoinageDebugWidgetsToggled(enabled: Boolean)
 
-    fun onTruapiRuntimeToggled(enabled: Boolean)
+    fun onLightClientToggled(enabled: Boolean)
 
-    fun onRuntimeRestartConfirmed()
+    fun onLightClientRestartConfirmed()
 
-    fun onRuntimeRestartCancelled()
+    fun onLightClientRestartCancelled()
 }

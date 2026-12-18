@@ -283,8 +283,14 @@ describe("createWasmRawCallbacks", () => {
                   review.value.resources[0]?.tag === "StatementStoreAllowance"
                 );
               case "PreimageSubmit":
-                calls.push(["confirmUserAction:PreimageSubmit", review.value.size]);
-                return review.value.size === 42n;
+                calls.push([
+                  "confirmUserAction:PreimageSubmit",
+                  review.value.size,
+                ]);
+                return (
+                  review.value.callingProductId === "playground.dot" &&
+                  review.value.size === 42n
+                );
               default:
                 return false;
             }
@@ -371,7 +377,6 @@ describe("createWasmRawCallbacks", () => {
                 callData: "0x0506",
                 extensions: [],
                 txExtVersion: 0,
-                contacts: [],
               },
             },
           },
@@ -429,7 +434,10 @@ describe("createWasmRawCallbacks", () => {
       await raw.confirmUserAction?.(
         UserConfirmationReview.enc({
           tag: "PreimageSubmit",
-          value: { size: 42n },
+          value: {
+            callingProductId: asProductId("playground.dot"),
+            size: 42n,
+          },
         }),
       ),
     ).toBe(true);
@@ -480,11 +488,9 @@ describe("createWasmRawCallbacks", () => {
     const request = HostChatCreateRoomRequest.enc({
       roomIdSource: "support",
       name: "Support",
-      icon: "",
       config: {
         productSource: false,
         reactionDetails: false,
-        reportSeen: false,
       },
     });
     const response = await raw.createChatRoom!(product, "0x01", request);

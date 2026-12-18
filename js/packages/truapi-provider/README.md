@@ -135,15 +135,15 @@ builder.setConnectionTypes({ unsecure: false }); // mixed content on an https pa
 ```
 
 A light-client connection holds its requests until the chain first syncs, then
-sends them in order. Chain-spec queries, statement-store and Bitswap calls are
-answered at once. To show sync
+sends them in order. Chain-spec queries, `sudo_unstable_*` calls, statement-store
+and Bitswap calls are answered at once. To show sync
 progress, watch the chain once something is connected to it:
 
 ```js
 const watch = provider.lifecycle(chains.relay);
 for (let state; (state = await watch.next()); ) {
   // state.phase: { kind: "connecting" } | { kind: "syncing", at, target } | { kind: "ready" }
-  // state.peers: connected peer count
+  // state.peers: { blockAnnounces, transactions, grandpa, statement }, peers per protocol
   // state.health: { kind: "ok" } | { kind: "stalled", reason: "noPeers" | "noProgress" }
 }
 ```
@@ -152,6 +152,20 @@ The first `next()` resolves with the current state, and each later one with the
 next change. It resolves `undefined` after `watch.close()` or once nothing holds
 the chain. A parachain goes from `connecting` straight to `ready`, so watch its
 relay for warp sync progress. `lifecycle` throws for a chain nothing is
+connected to.
+
+The counters and gauges the light client keeps for a chain are read on
+request. To follow them, read on a timer of your own:
+
+```js
+const reading = await provider.readMetrics(chains.relay);
+// reading.metrics: [{ name, kind: "counter" | "gauge", entries: [{ labels, value }] }]
+```
+
+The names are smoldot's, such as `syncFinalizedBlockHeight`, and smoldot marks
+the list of metrics and their labels unstable, so match on names and tolerate
+ones you do not know. Reading does not keep the chain running, and reads count
+in `jsonrpcRequestsTotal`. `readMetrics` rejects for a chain nothing is
 connected to.
 
 ## Native hosts

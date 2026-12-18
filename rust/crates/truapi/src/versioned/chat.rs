@@ -14,11 +14,11 @@
 //! The room, preview, feed and query methods are new in v0.2, so their
 //! envelopes start at `V2`.
 
-use alloc::string::String;
 use crate::{
 	v01, v02,
 	versioned::{FromLatest, IntoLatest},
 };
+use alloc::string::{String, ToString};
 
 truapi_macros::versioned_type! {
 	pub enum HostChatCreateRoomRequest {
@@ -88,11 +88,15 @@ truapi_macros::versioned_type! {
 impl IntoLatest for HostChatCreateRoomRequest {
 	fn into_latest(self) -> Self::Latest {
 		match self {
-			Self::V1(v01::HostChatCreateRoomRequest { room_id, name, icon }) => {
+			// The latest request has no form for the v0.1 icon text, a URL or
+			// a `data:` URL, so the conversion leaves the icon out. The
+			// `create_room` of the runtime does not upgrade a request here: it
+			// screens a v0.1 request by the v0.1 rules, icon text included.
+			Self::V1(v01::HostChatCreateRoomRequest { room_id, name, icon: _ }) => {
 				v02::HostChatCreateRoomRequest {
 					room_id_source: room_id,
 					name,
-					icon,
+					icon: None,
 					config: v02::ChatRoomConfig::default(),
 				}
 			},
@@ -159,6 +163,11 @@ impl FromLatest for HostChatCreateRoomError {
 			},
 			v02::HostChatCreateRoomError::Unknown { reason } => {
 				v01::HostChatCreateRoomError::Unknown { reason }
+			},
+			// A v0.1 request carries the default configuration, which every
+			// host keeps. v0.1 has no variant for this refusal.
+			error @ v02::HostChatCreateRoomError::UnsupportedConfig => {
+				v01::HostChatCreateRoomError::Unknown { reason: error.to_string() }
 			},
 		})
 	}

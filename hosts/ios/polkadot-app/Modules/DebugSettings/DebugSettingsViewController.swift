@@ -85,6 +85,12 @@ final class DebugSettingsViewController: UIViewController, ViewHolder {
             for: .touchUpInside
         )
 
+        rootView.featureFlagsButton.addTarget(
+            self,
+            action: #selector(actionShowFeatureFlags),
+            for: .touchUpInside
+        )
+
         rootView.resetTipsButton.addTarget(
             self,
             action: #selector(actionResetTips),
@@ -94,12 +100,6 @@ final class DebugSettingsViewController: UIViewController, ViewHolder {
         rootView.strategyDebugSwitch.addTarget(
             self,
             action: #selector(actionToggleStrategyDebug),
-            for: .valueChanged
-        )
-
-        rootView.truApiRuntimeSwitch.addTarget(
-            self,
-            action: #selector(actionToggleTruApiRuntime),
             for: .valueChanged
         )
 
@@ -173,16 +173,16 @@ final class DebugSettingsViewController: UIViewController, ViewHolder {
         presenter.showThemeSelection()
     }
 
+    @objc func actionShowFeatureFlags() {
+        presenter.showFeatureFlags()
+    }
+
     @objc func actionResetTips() {
         presenter.resetTips()
     }
 
     @objc func actionToggleStrategyDebug() {
         presenter.toggleStrategyDebug()
-    }
-
-    @objc func actionToggleTruApiRuntime() {
-        presenter.toggleTruApiRuntime()
     }
 
     @objc func actionToggleHostPlacement() {
@@ -230,9 +230,5 @@ extension DebugSettingsViewController: DebugSettingsViewProtocol {
 
     func didReceive(hostPlacementEnabled: Bool) {
         rootView.hostPlacedSwitch.isOn = hostPlacementEnabled
-    }
-
-    func didReceive(truApiRuntimeEnabled: Bool) {
-        rootView.truApiRuntimeSwitch.isOn = truApiRuntimeEnabled
     }
 }

@@ -17,7 +17,7 @@ use thiserror::Error;
 use super::StatementAllowanceError;
 
 /// Timeout for an allowance registration extrinsic to reach a block.
-const SUBMIT_TIMEOUT: Duration = Duration::from_secs(120);
+const SUBMIT_TIMEOUT: Duration = Duration::from_mins(2);
 
 /// Error from the host-backed JSON-RPC surface used by allowance allocation.
 #[derive(Debug, Error)]
@@ -56,6 +56,9 @@ pub enum RpcError {
 	/// A read-only snapshot response was incomplete or malformed.
 	#[error("invalid snapshot RPC response: {0}")]
 	InvalidSnapshot(String),
+	/// `chain_getBlockHash` without a height did not return a hash string.
+	#[error("chain_getBlockHash returned non-string")]
+	BestHeadNotString,
 	/// Extrinsic status subscription ended before inclusion.
 	#[error("author_submitAndWatchExtrinsic subscription ended")]
 	SubmitSubscriptionEnded,
@@ -217,6 +220,15 @@ impl RpcClient {
 			.ok_or_else(|| RpcError::FinalizedHeadNotString.into())
 	}
 
+	/// `chain_getBlockHash` without a height -> hash of the node's best block.
+	pub async fn best_head(&self) -> Result<String, StatementAllowanceError> {
+		let value = self.call("chain_getBlockHash", json!([])).await?;
+		value
+			.as_str()
+			.map(str::to_owned)
+			.ok_or_else(|| RpcError::BestHeadNotString.into())
+	}
+
 	/// Submit an extrinsic and wait for `inBlock` or `finalized`; returns the block hash.
 	pub async fn submit_and_watch(
 		&self,
@@ -271,10 +283,12 @@ enum ExtrinsicStatus {
 
 fn extrinsic_status(status: TransactionStatus<String>) -> ExtrinsicStatus {
 	match status {
-		TransactionStatus::InBlock(hash) | TransactionStatus::Finalized(hash) =>
-			ExtrinsicStatus::Included(hash),
-		TransactionStatus::Future | TransactionStatus::Ready | TransactionStatus::Broadcast(_) =>
-			ExtrinsicStatus::Pending,
+		TransactionStatus::InBlock(hash) | TransactionStatus::Finalized(hash) => {
+			ExtrinsicStatus::Included(hash)
+		},
+		TransactionStatus::Future | TransactionStatus::Ready | TransactionStatus::Broadcast(_) => {
+			ExtrinsicStatus::Pending
+		},
 		TransactionStatus::Invalid => ExtrinsicStatus::Rejected("invalid"),
 		TransactionStatus::Dropped => ExtrinsicStatus::Rejected("dropped"),
 		TransactionStatus::Usurped(_) => ExtrinsicStatus::Rejected("usurped"),

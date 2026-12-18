@@ -119,6 +119,7 @@ impl Builder {
 					Some(read) => BuilderEvent::Waiting(read),
 					None => {
 						error!("durable submissions can no longer be observed");
+						crate::logging::CoreEvent::new(crate::markers::DURABLE_SUBMISSIONS_UNOBSERVABLE).emit();
 						return;
 					},
 				},

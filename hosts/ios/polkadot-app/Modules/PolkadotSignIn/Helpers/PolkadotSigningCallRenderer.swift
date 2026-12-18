@@ -4,8 +4,7 @@ import SubstrateSdkExt
 
 /// Wallet-independent rendering of a signing payload for display: call decoding
 /// (with raw-hex fallback), call-details JSON, and the `<Bytes>`-wrapped raw
-/// message. Shared by the interactive SSO signing factory and the confirm-only
-/// product signing model factory so both render payloads identically.
+/// message, for the confirm-only product signing review.
 struct PolkadotSigningCallRenderer {
     private let jsonPrinter: JSONPrettyPrinting
 
@@ -89,5 +88,35 @@ private extension PolkadotSigningCallRenderer {
         }
 
         return prefixData + message + suffixData
+    }
+}
+
+enum PolkadotSigningError: Error {
+    case missingRuntimeProvider
+    case rawDataCorrupted
+}
+
+enum PolkadotParsedTransactionCall {
+    case raw(bytes: Data)
+    case callable(value: RuntimeCall<JSON>)
+
+    var descriptionText: String {
+        switch self {
+        case .raw:
+            "Raw call"
+        case let .callable(value):
+            "\(value.moduleName).\(value.callName)"
+        }
+    }
+}
+
+extension PolkadotParsedTransactionCall: Encodable {
+    func encode(to encoder: Encoder) throws {
+        switch self {
+        case let .raw(bytes):
+            try bytes.toHex(includePrefix: true).encode(to: encoder)
+        case let .callable(value):
+            try value.encode(to: encoder)
+        }
     }
 }

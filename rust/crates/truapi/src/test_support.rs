@@ -2,6 +2,7 @@
 //! recording json-rpc connection, and SSO statement/frame builders.
 
 use std::{
+	collections::VecDeque,
 	sync::{
 		Arc, Mutex,
 		atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -15,6 +16,7 @@ use std::time::Duration;
 use web_time::Duration;
 
 use crate::{
+	chain_runtime::{GenesisCheck, GenesisHashes},
 	host_internal::sso_messages::{RemoteMessage, RemoteMessageData, v1},
 	host_logic::{
 		session::{SessionInfo, SsoSessionInfo},
@@ -24,15 +26,15 @@ use crate::{
 };
 
 use crate::platform::{
-	AccountAccessReview, AuthPresenter, AuthState, ChainProvider,
+	AccountAccessReview, AuthPresenter, AuthState, ChainProvider, ContentReview,
 	CoreStorage as PlatformCoreStorage, CoreStorageKey, CreateTransactionReview,
 	Features as PlatformFeatures, HostInfo, JsonRpcConnection, LocaleHost,
 	Navigation as PlatformNavigation, NftPurseDrainReview, Notifications as PlatformNotifications,
 	PairingHostConfig, Permissions as PlatformPermissions, PlatformInfo, PreimageHost,
-	ProductContext, ProductId, ProductOperations as PlatformProductOperations,
-	ProductStorage as PlatformProductStorage, ProductStorageKey, ProductSubtreeReview, ProviderError,
-	ResourceAllocationReview, SignPayloadReview, SignRawReview, SignVrfReview,
-	StatementStoreProductSignReview, ThemeHost, UserConfirmation, UserConfirmationReview,
+	ProductContext, ProductId, ProductStorage as PlatformProductStorage, ProductStorageKey,
+	ProductSubtreeReview, ProviderError, ResourceAllocationReview, SignPayloadReview,
+	SignRawReview, SignVrfReview, StatementStoreProductSignReview, ThemeHost, UserConfirmation,
+	UserConfirmationReview,
 };
 use futures::{
 	Stream,
@@ -49,11 +51,24 @@ use truapi::{
 };
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519SecretKey};
 
+#[cfg(not(target_arch = "wasm32"))]
+mod announcing_watched_storage;
+mod dotns_usernames;
 mod legacy_asset_hub;
+mod memory_core_storage;
 mod scripted_chain;
 mod tests;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use announcing_watched_storage::{
+	ASSET_HUB_METADATA_BYTES, AnnouncingWatchedStorage, WatchAnnouncement, asset_hub_metadata,
+};
+pub use dotns_usernames::{
+	DOTNS_NAMED_ACCOUNT, DOTNS_SQUATTER, dotns_usernames_frames, dotns_usernames_frames_for,
+	dotns_usernames_responder, respond_to_lookup_reads,
+};
 pub use legacy_asset_hub::{legacy_asset_hub_frames, view_output};
+pub use memory_core_storage::MemoryCoreStorage;
 
 pub use scripted_chain::{
 	FollowRefusal, ScriptedChainHead, ScriptedProvider, extract_id, later_notification_sender,
@@ -62,6 +77,64 @@ pub use scripted_chain::{
 
 /// Response frames produced for an incoming JSON-RPC request.
 pub type RpcResponder = Arc<dyn Fn(&str) -> Vec<String> + Send + Sync>;
+
+/// Gates holding the answer to the next request whose frame contains the
+/// key, usually a method name, until the receiver fires; each is spent by
+/// the first request it matches.
+pub type MethodGates = Arc<Mutex<Vec<(&'static str, futures::channel::oneshot::Receiver<()>)>>>;
+
+/// Response frames produced for an incoming JSON-RPC request on a connection
+/// opened for the chain with this genesis hash.
+pub type ChainRpcResponder = Arc<dyn Fn([u8; 32], &str) -> Vec<String> + Send + Sync>;
+
+/// People metadata whose `Honour` pallet has no `clear` call and stores every
+/// point as a vote.
+pub const PEOPLE_METADATA: &[u8] =
+	include_bytes!("../tests/fixtures/paseo-next-v2-metadata-v16.scale");
+
+/// Metadata of `next-people-paseo` at individuality-community `96a2438`, whose
+/// `Honour` pallet has `clear` and stores a point as a vote or a cleared point.
+pub const PEOPLE_METADATA_WITH_CLEAR: &[u8] =
+	include_bytes!("../tests/fixtures/next-people-paseo-metadata-v16.scale");
+
+/// People metadata without the `Honour` pallet.
+pub const PEOPLE_METADATA_WITHOUT_HONOUR: &[u8] =
+	include_bytes!("../tests/fixtures/paseo-next-v2-metadata.scale");
+
+/// A real `Members.Collections` value from the live People chain.
+/// Hand-encoding one means encoding `CollectionOwner` and `RingMode` too, and
+/// a wrong guess would make a test pass for the wrong reason.
+pub const LIVE_COLLECTION: &str = r#""0x000001043e000900""#;
+
+/// The answers a People chain client needs to open on `metadata`.
+pub fn people_chain(metadata: &[u8]) -> Vec<(&'static str, String)> {
+	vec![
+		(
+			"state_getRuntimeVersion",
+			r#"{"specVersion":1000000,"transactionVersion":1}"#.to_string(),
+		),
+		("chain_getBlockHash", format!(r#""0x{}""#, hex::encode([0u8; 32]))),
+		(
+			"Metadata_metadata_at_version",
+			format!(r#""0x{}""#, hex::encode(Some(metadata.to_vec()).encode())),
+		),
+	]
+}
+
+/// A People chain whose `Honour` pallet has no `clear` call, and whose only
+/// People ring has no keys, so the signed-in user is not a full person.
+pub fn people_chain_with_empty_ring() -> Vec<(&'static str, String)> {
+	let mut answers = people_chain(PEOPLE_METADATA);
+	answers.extend([
+		("chain_getFinalizedHead", format!(r#""0x{}""#, hex::encode([1u8; 32]))),
+		("state_getStorage", LIVE_COLLECTION.to_string()),
+		// `CurrentRingIndex` is 0, and ring 0 has no keys and no status.
+		("state_getStorage", r#""0x00000000""#.to_string()),
+		("state_getStorage", "null".to_string()),
+		("state_getStorage", "null".to_string()),
+	]);
+	answers
+}
 
 /// Block until `condition` holds, failing with `message` after two seconds.
 /// Background runtime tasks run on their own threads, so a test that observes
@@ -82,6 +155,23 @@ pub fn next<S: Stream + Unpin>(stream: &mut S) -> Option<S::Item> {
 	match futures::executor::block_on(futures::future::select(stream.next(), timeout)) {
 		futures::future::Either::Left((item, _)) => item,
 		futures::future::Either::Right(_) => panic!("nothing came"),
+	}
+}
+
+/// The wait [`finish`] is given for work that ends once a scripted node has
+/// answered.
+#[cfg(not(target_arch = "wasm32"))]
+pub const ANSWER_WAIT: Duration = Duration::from_secs(2);
+
+/// The output of `future`, failing the test rather than hanging when it does
+/// not finish within `wait`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn finish<F: core::future::Future>(wait: Duration, future: F) -> F::Output {
+	let timeout = futures_timer::Delay::new(wait);
+	let future = core::pin::pin!(future);
+	match futures::executor::block_on(futures::future::select(future, timeout)) {
+		futures::future::Either::Left((output, _)) => output,
+		futures::future::Either::Right(_) => panic!("the future did not finish within {wait:?}"),
 	}
 }
 
@@ -127,6 +217,18 @@ pub struct StubPlatform {
 	pub product_subtree_reviews: Arc<Mutex<Vec<ProductSubtreeReview>>>,
 	pub nft_purse_drain_confirmed: bool,
 	pub nft_purse_drain_reviews: Arc<Mutex<Vec<NftPurseDrainReview>>>,
+	pub content_confirmed: bool,
+	/// Every `Content` review passed to `confirm_user_action`, in order.
+	pub content_reviews: Arc<Mutex<Vec<ContentReview>>>,
+	/// Every Honour sheet shown, in order.
+	pub honour_reviews: Arc<Mutex<Vec<crate::platform::HonourReview>>>,
+	/// Every Honour sheet is declined instead of confirmed.
+	pub honour_declined: bool,
+	/// Pause the first Honour sheet until the test releases it.
+	pub honour_confirmation_gate: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
+	/// Pause the first RPC answer after the user confirms an Honour sheet until
+	/// the test releases it, through `rpc_method_responses_gate`.
+	pub honour_registration_gate: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
 	pub identity_disclosure_confirmed: bool,
 	pub identity_disclosure_error: Option<&'static str>,
 	pub identity_disclosure_calls: Arc<AtomicUsize>,
@@ -197,6 +299,10 @@ pub struct StubPlatform {
 	pub rpc_responses: Vec<String>,
 	/// Frames keyed by request contents, including subscription events.
 	pub rpc_responder: Option<RpcResponder>,
+	/// Like `rpc_responder`, and also told which chain the connection was
+	/// opened for, so one platform can serve several chains differently.
+	/// `rpc_responder` wins when both are set.
+	pub chain_rpc_responder: Option<ChainRpcResponder>,
 	/// Responses keyed by JSON-RPC method, answered as each request arrives with
 	/// that request's own id echoed back. A `state_call` is keyed by the runtime
 	/// API it names instead, so metadata and view-function reads stay separable.
@@ -206,9 +312,17 @@ pub struct StubPlatform {
 	/// cannot outrun the response pump. Prefer it whenever a test drives a path
 	/// that decodes metadata or does other work between calls.
 	pub rpc_method_responses: Vec<(&'static str, String)>,
-	/// Hold the first connection's `rpc_method_responses` answers until the
-	/// test releases them.
+	/// Pause the next `rpc_method_responses` answer until the test releases
+	/// it.
 	pub rpc_method_responses_gate: Arc<Mutex<Option<futures::channel::oneshot::Receiver<()>>>>,
+	/// Hold the frames answering the next request whose frame contains each
+	/// key, usually a method name, until its receiver fires, so a chain
+	/// answer stays in flight while the test acts on the host. Applies to
+	/// `rpc_responder` answers.
+	pub rpc_method_gates: MethodGates,
+	/// The chains the core builds as V5 general transactions; none by
+	/// default, so every chain is built as V4.
+	pub transaction_extension_versions: crate::platform::ExtensionVersionMap,
 	pub sso_response_script: Option<SsoResponseScript>,
 	/// How many SSO subscriptions get dotli's halt error before any is
 	/// acknowledged.
@@ -240,6 +354,12 @@ pub struct StubPlatform {
 	pub chain_connect_pending: bool,
 	/// Set when a `chain_connect_pending` connect future is dropped.
 	pub pending_connect_dropped: Arc<AtomicBool>,
+	/// When set, a chain connect hands its connection over only once this
+	/// fires, as a browser host's `chainConnect` settles after it dialled.
+	pub chain_connect_handover:
+		Option<futures::future::Shared<futures::channel::oneshot::Receiver<()>>>,
+	/// How many chain connections were closed.
+	pub chain_closes: Arc<AtomicUsize>,
 	/// Value returned by `lookup_preimage`, if any. Tests set this to a
 	/// forged value to exercise the in-core integrity check.
 	pub preimage_lookup_value: Option<Vec<u8>>,
@@ -250,18 +370,6 @@ pub struct StubPlatform {
 	/// Open `subscribe_storage` streams by namespaced key; `write` and
 	/// `clear` push each change to the matching ones.
 	pub storage_subscribers: Arc<Mutex<Vec<(String, StorageChangeSender)>>>,
-	/// Every `begin_operation` as `(product_id, label)`, in order. The
-	/// returned id is the call's 1-based position.
-	pub begun_operations: Arc<Mutex<Vec<(ProductId, String)>>>,
-	/// Every `end_operation` as `(product_id, id)`, in order.
-	pub ended_operations: Arc<Mutex<Vec<(ProductId, u32)>>>,
-	/// Held open by a test so `begin_operation` is still in flight while the
-	/// dispatch awaiting it goes away.
-	pub begin_operation_gate: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
-	/// When set, `end_operation` records the call and then fails with this
-	/// reason, standing in for a host that drops the operation and still
-	/// reports an error.
-	pub end_operation_error: Option<&'static str>,
 	/// When set, product/core storage reads fail with this reason.
 	pub local_storage_error: Option<&'static str>,
 	/// When set, only `PermissionAuthorization` reads fail. Narrower than
@@ -312,6 +420,9 @@ impl StubPlatform {
 pub enum SsoResponseScript {
 	/// Peer acknowledges the request and replies with `response`.
 	Success { session: SessionInfo, response: Box<RemoteMessage> },
+	/// Peer acknowledges each request and replies with the next of
+	/// `responses`, one request per connection.
+	Sequence { session: SessionInfo, responses: Arc<Mutex<VecDeque<RemoteMessage>>> },
 	/// Peer acknowledges the request and then sends `Disconnected`.
 	PeerDisconnect { session: SessionInfo },
 }
@@ -370,8 +481,22 @@ pub fn test_stack(
 		generation: "test-generation".to_string(),
 	};
 	let chains = crate::platform::StackChains { relay: None, asset_hub, people, bulletin };
-	crate::platform::Stack::new(identity, "paseo".to_string(), tld.to_string(), chains, true)
-		.expect("test stack is valid")
+	let allowed = crate::platform::ReservedValuesPolicy::ALLOWED;
+	crate::platform::Stack::new(
+		identity,
+		"paseo".to_string(),
+		tld.to_string(),
+		chains,
+		Vec::new(),
+		&allowed,
+	)
+	.expect("test stack is valid")
+}
+
+/// The run of a [`test_stack`] over People `[0; 32]`, Bulletin `[0xbb; 32]`
+/// and `asset_hub`: what a cached manifest must name to be read on it.
+pub fn test_run(asset_hub: [u8; 32]) -> crate::platform::StackRun {
+	test_stack("paseo", [0; 32], [0xbb; 32], asset_hub).run()
 }
 
 /// A genesis hash no [`StubPlatform`] serves: `connect` to it always fails.
@@ -381,8 +506,15 @@ pub fn test_stack(
 /// nothing to the stub's chain.
 pub const UNSERVED_GENESIS: [u8; 32] = [0xfe; 32];
 
-/// The stack most runtime tests run on: [`test_stack`] on `paseo` with People
-/// `[0; 32]`, Bulletin `[0xbb; 32]` and Asset Hub `[0xcc; 32]`.
+/// The stack most runtime tests run on: [`test_stack`] on `dot`, the TLD
+/// their products are under, with People `[0; 32]`, Bulletin `[0xbb; 32]` and
+/// Asset Hub `[0xcc; 32]`.
+pub fn dot_test_stack() -> crate::platform::Stack {
+	test_stack("dot", [0; 32], [0xbb; 32], [0xcc; 32])
+}
+
+/// [`dot_test_stack`]'s chains on `paseo`, for a test of a stack with a TLD
+/// of its own.
 pub fn paseo_test_stack() -> crate::platform::Stack {
 	test_stack("paseo", [0; 32], [0xbb; 32], [0xcc; 32])
 }
@@ -435,6 +567,23 @@ pub fn test_descriptor_chain(
 	chain
 }
 
+/// What a genesis check heard, in order.
+#[derive(Default)]
+pub struct HeardAnswers(Mutex<Vec<GenesisHashes>>);
+
+impl GenesisCheck for HeardAnswers {
+	fn chain_answered(&self, hashes: GenesisHashes) {
+		self.0.lock().expect("heard answers mutex poisoned").push(hashes);
+	}
+}
+
+impl HeardAnswers {
+	/// Every answer heard so far.
+	pub fn heard(&self) -> Vec<GenesisHashes> {
+		self.0.lock().expect("heard answers mutex poisoned").clone()
+	}
+}
+
 /// The People chain the test stack is published on.
 pub const TEST_STACK_PEOPLE: [u8; 32] = [0xa1; 32];
 
@@ -457,6 +606,134 @@ pub fn published_test_descriptor(
 	descriptor
 }
 
+/// The test stack's descriptor at `sequence`, on the bundled chains and
+/// generation.
+pub fn published_test_descriptor_at(sequence: u32) -> serde_json::Value {
+	published_test_descriptor(sequence, "first", TEST_STACK_PEOPLE)
+}
+
+/// `descriptor` moved to the `testnet` TLD.
+pub fn on_testnet(mut descriptor: serde_json::Value) -> serde_json::Value {
+	descriptor["tld"] = "testnet".into();
+	descriptor
+}
+
+/// `descriptor` without its Bulletin chain. It still passes the descriptor
+/// rules, but the core cannot run it.
+pub fn without_bulletin(mut descriptor: serde_json::Value) -> serde_json::Value {
+	descriptor["chains"]
+		.as_array_mut()
+		.expect("chains is an array")
+		.retain(|chain| chain["role"] != "Bulletin");
+	descriptor
+}
+
+/// The `ETag` every [`stored_test_record`] carries.
+const STORED_TEST_ETAG: &str = "\"stored\"";
+
+/// The record a store holds once a reader stored `descriptor`, fetched at
+/// the Unix time `fetched_at` and served with an `ETag`.
+pub fn stored_test_record(descriptor: &serde_json::Value, fetched_at: i64) -> Vec<u8> {
+	let (link, bytes) = sign_test_descriptor(descriptor);
+	let pointer = trinity_stack::Pointer::from_link(&link).expect("test link is a stack link");
+	let served = trinity_stack::Served::Document { bytes: &bytes, etag: Some(STORED_TEST_ETAG) };
+	trinity_stack::StackReader::new(trinity_stack::Refresh::Never)
+		.fetched(&pointer, served, fetched_at)
+		.expect("the copy passes the descriptor rules")
+		.stored
+		.expect("a first copy is stored")
+}
+
+/// The status of a core running `descriptor`, neither stale nor expired, with
+/// no restart pending.
+pub fn stack_status(
+	descriptor: &serde_json::Value,
+	last_refresh: Option<crate::platform::StackRefreshOutcome>,
+) -> crate::platform::StackStatus {
+	let plain: trinity_stack::Descriptor =
+		serde_json::from_value(descriptor.clone()).expect("test descriptor is valid");
+	crate::platform::StackStatus {
+		descriptor: serde_json::to_string(&plain).expect("a descriptor always serialises"),
+		generation: plain.generation,
+		stale: false,
+		expired: false,
+		restart_required: false,
+		last_refresh,
+		mismatches: Vec::new(),
+	}
+}
+
+/// The outcome of fetching a copy on another TLD.
+pub fn refused_for_its_tld() -> Option<crate::platform::StackRefreshOutcome> {
+	refused_for_pinned("tld")
+}
+
+/// The outcome of fetching a copy that changes `field`, which the bundled
+/// copy pins.
+pub fn refused_for_pinned(field: &str) -> Option<crate::platform::StackRefreshOutcome> {
+	Some(crate::platform::StackRefreshOutcome::Refused {
+		reason: format!("stack descriptor changes {field}, which its first copy pins"),
+	})
+}
+
+/// The `chains` entry of `descriptor` with this role.
+pub fn test_chain<'a>(
+	descriptor: &'a mut serde_json::Value,
+	role: &str,
+) -> &'a mut serde_json::Value {
+	descriptor["chains"]
+		.as_array_mut()
+		.expect("chains is an array")
+		.iter_mut()
+		.find(|chain| chain["role"] == role)
+		.expect("the test descriptor has the role")
+}
+
+/// A `lightSpec` entry whose digest is 32 bytes of `digest`.
+pub fn test_light_spec(digest: u8) -> serde_json::Value {
+	serde_json::json!({
+		"url": "https://stack.test.invalid/spec.json",
+		"sha256": format!("0x{}", hex::encode([digest; 32])),
+	})
+}
+
+/// A stack on the reserved `dot` TLD as published at `sequence`, which starts
+/// only under a build that allows it reserved values. It sets every field
+/// such a stack pins, two `assets`, `contracts`, `dotns` and `coinage`, and
+/// the relay light spec it runs from the bundled copy. Its chains are
+/// `Collectives`, a role the core never reads, listed ahead of the Relay with
+/// a light spec of its own, then those of [`published_test_descriptor`].
+pub fn reserved_test_descriptor(sequence: u32) -> serde_json::Value {
+	let mut descriptor = test_descriptor("dot", TEST_STACK_PEOPLE, [0xbb; 32], [0xcc; 32]);
+	descriptor["sequence"] = sequence.into();
+	descriptor["generation"] = "first".into();
+	test_chain(&mut descriptor, "Relay")["lightSpec"] = test_light_spec(0x5a);
+	let mut collectives = test_descriptor_chain("Collectives", [0xc0; 32], Some(1001));
+	collectives["lightSpec"] = test_light_spec(0xc5);
+	descriptor["chains"]
+		.as_array_mut()
+		.expect("chains is an array")
+		.insert(0, collectives);
+	descriptor["assets"] = serde_json::json!([
+		{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": 1984 },
+		{ "role": "fee", "chain": "AssetHub", "pallet": "Assets", "id": 1337 },
+	]);
+	descriptor["contracts"] =
+		serde_json::json!({ "multicall": format!("0x{}", hex::encode([0xc1; 20])) });
+	descriptor["dotns"] =
+		serde_json::json!({ "popController": format!("0x{}", hex::encode([0xd1; 20])) });
+	descriptor["coinage"] = serde_json::json!({ "chain": "People", "instance": 0 });
+	descriptor
+}
+
+/// [`reserved_test_descriptor`] at `sequence` with its dotNS contract at
+/// another address, a field such a stack pins.
+pub fn redeployed_reserved_test_descriptor(sequence: u32) -> serde_json::Value {
+	let mut descriptor = reserved_test_descriptor(sequence);
+	descriptor["dotns"]["popController"] = format!("0x{}", hex::encode([0xee; 20])).into();
+	descriptor
+}
+
 /// `descriptor` signed with [`TEST_STACK_SECRET`], and the pointer link that
 /// verifies it.
 pub fn sign_test_descriptor(descriptor: &serde_json::Value) -> (String, Vec<u8>) {
@@ -465,32 +742,50 @@ pub fn sign_test_descriptor(descriptor: &serde_json::Value) -> (String, Vec<u8>)
 	(test_stack_link(Some(&TEST_STACK_SECRET)), signed)
 }
 
+/// The build config a host build ships for the stack at `link`, with
+/// `reserved_values` as its `reservedValues`.
+pub fn test_build_config(link: &str, reserved_values: serde_json::Value) -> Vec<u8> {
+	let config = serde_json::json!({
+		"$v": 1,
+		"name": "test",
+		"link": link,
+		"reservedValues": reserved_values,
+	});
+	serde_json::to_vec(&config).expect("a JSON value serialises")
+}
+
 /// The link to the test stack's URL, keyed with the public key of `secret`
 /// when one is given.
 pub fn test_stack_link(secret: Option<&[u8; 32]>) -> String {
+	test_stack_pointer(secret).to_link(trinity_stack::DEFAULT_LINK_BASE)
+}
+
+/// The pointer [`test_stack_link`] writes.
+pub fn test_stack_pointer(secret: Option<&[u8; 32]>) -> trinity_stack::Pointer {
 	let key = secret.map(|secret| format!("0x{}", hex::encode(trinity_stack::public_key(secret))));
 	trinity_stack::Pointer::new("https://stack.test.invalid/stack.json", key.as_deref())
 		.expect("test pointer is valid")
-		.to_link(trinity_stack::DEFAULT_LINK_BASE)
 }
 
 /// Runtime configuration used by platform-backed runtime tests.
 pub fn runtime_config(product_id: &str) -> (PairingHostConfig, ProductContext) {
-	(
-		PairingHostConfig::new(
-			HostInfo {
-				name: "Polkadot Web".to_string(),
-				icon: Some("https://example.invalid/dotli.png".to_string()),
-				version: None,
-				platform: truapi::latest::HostPlatform::Web,
-			},
-			PlatformInfo::default(),
-			paseo_test_stack(),
-			"polkadotapp".to_string(),
-		)
-		.expect("test host runtime config is valid"),
-		ProductContext::new(ProductId::for_test(product_id)),
+	(pairing_config_on(dot_test_stack()), ProductContext::new(ProductId::for_test(product_id)))
+}
+
+/// The pairing host of [`runtime_config`] on `stack`.
+pub fn pairing_config_on(stack: crate::platform::Stack) -> PairingHostConfig {
+	PairingHostConfig::new(
+		HostInfo {
+			name: "Polkadot Web".to_string(),
+			icon: Some("https://example.invalid/dotli.png".to_string()),
+			version: None,
+			platform: truapi::latest::HostPlatform::Web,
+		},
+		PlatformInfo::default(),
+		stack,
+		"polkadotapp".to_string(),
 	)
+	.expect("test host runtime config is valid")
 }
 
 /// Basic connected session fixture without SSO channel material.
@@ -541,7 +836,7 @@ pub fn sso_host_and_responder_sessions() -> (SsoSessionInfo, SsoSessionInfo) {
 			platform: truapi::latest::HostPlatform::Unknown,
 		},
 		PlatformInfo::default(),
-		paseo_test_stack(),
+		dot_test_stack(),
 		"polkadotapp".to_string(),
 	)
 	.expect("test pairing config is valid");
@@ -570,6 +865,15 @@ pub fn sso_host_and_responder_sessions() -> (SsoSessionInfo, SsoSessionInfo) {
 	)
 	.unwrap();
 	(host_session, responder_session)
+}
+
+/// [`sso_session_info`] without usernames, as for an account that has none.
+pub fn unnamed_sso_session_info() -> crate::host_logic::session::SessionInfo {
+	crate::host_logic::session::SessionInfo {
+		lite_username: None,
+		full_username: None,
+		..sso_session_info()
+	}
 }
 
 /// Connected session fixture with deterministic SSO channel material.
@@ -663,7 +967,9 @@ pub fn submitted_remote_messages(
 		.collect()
 }
 
-fn submitted_sso_request_from_submit(
+/// Statement request id and message of the SSO request in one
+/// `statement_submit` call, decrypted with `session`.
+pub fn submitted_sso_request_from_submit(
 	submit: &str,
 	session: &SessionInfo,
 ) -> (String, RemoteMessage) {
@@ -755,6 +1061,18 @@ pub fn sso_success_response_script(
 	SsoResponseScript::Success { session: session.clone(), response: Box::new(response) }
 }
 
+/// Dynamic JSON-RPC response script whose SSO peer answers successive requests
+/// with `responses` in order.
+pub fn sso_response_sequence_script(
+	session: &SessionInfo,
+	responses: impl IntoIterator<Item = RemoteMessage>,
+) -> SsoResponseScript {
+	SsoResponseScript::Sequence {
+		session: session.clone(),
+		responses: Arc::new(Mutex::new(responses.into_iter().collect())),
+	}
+}
+
 /// Dynamic JSON-RPC response script where the SSO peer sends `Disconnected`.
 pub fn sso_peer_disconnect_response_script(session: &SessionInfo) -> SsoResponseScript {
 	SsoResponseScript::PeerDisconnect { session: session.clone() }
@@ -829,7 +1147,8 @@ pub fn subscribe_ack_frame(request_id: &str, subscription_id: &str) -> String {
 	.to_string()
 }
 
-fn statement_submit_ack_frame(request_id: &str) -> String {
+/// JSON-RPC answer accepting the `statement_submit` call `request_id`.
+pub fn statement_submit_ack_frame(request_id: &str) -> String {
 	// Mirror the real `statement_submit` result shape (`SubmitResult`); `submit`
 	// treats only `new`/`known` as accepted.
 	serde_json::json!({
@@ -872,7 +1191,9 @@ pub fn statement_page_frame(
 	.to_string()
 }
 
-fn sso_statement(
+/// Session statement carrying `data`, encrypted for `session` and signed by
+/// the peer's statement key.
+pub fn sso_statement(
 	session: &crate::host_logic::session::SessionInfo,
 	data: pairing::SsoStatementData,
 	nonce_seed: u8,
@@ -1209,59 +1530,6 @@ impl PlatformProductStorage for StubPlatform {
 }
 
 #[async_trait::async_trait]
-impl PlatformProductOperations for StubPlatform {
-	async fn begin_operation(
-		&self,
-		product: &ProductContext,
-		label: String,
-	) -> Result<v01::HostWorkerBeginOperationResponse, v01::HostWorkerOperationError> {
-		let gate = self
-			.begin_operation_gate
-			.lock()
-			.expect("begin operation gate mutex poisoned")
-			.take();
-		if let Some(gate) = gate {
-			let _ = gate.await;
-		}
-		// The stub has no worker lifecycle to keep alive; it only records the
-		// call and hands back its position as the id.
-		let id = {
-			let mut begun = self.begun_operations.lock().expect("begun operations mutex poisoned");
-			begun.push((product.product_id.clone(), label));
-			u32::try_from(begun.len()).expect("test product count fits in u32")
-		};
-		// The operation exists host-side from here on, so a test holding the
-		// gate keeps only the answer in flight.
-		let gate = self
-			.begin_operation_gate
-			.lock()
-			.expect("begin operation gate mutex poisoned")
-			.take();
-		if let Some(gate) = gate {
-			let _ = gate.await;
-		}
-		Ok(v01::HostWorkerBeginOperationResponse { id })
-	}
-
-	async fn end_operation(
-		&self,
-		product: &ProductContext,
-		id: u32,
-	) -> Result<(), v01::HostWorkerOperationError> {
-		self.ended_operations
-			.lock()
-			.expect("ended operations mutex poisoned")
-			.push((product.product_id.clone(), id));
-		match self.end_operation_error {
-			Some(reason) => {
-				Err(v01::HostWorkerOperationError::Unknown { reason: reason.to_string() })
-			},
-			None => Ok(()),
-		}
-	}
-}
-
-#[async_trait::async_trait]
 impl PlatformCoreStorage for StubPlatform {
 	async fn read_core_storage(
 		&self,
@@ -1271,7 +1539,7 @@ impl PlatformCoreStorage for StubPlatform {
 			return storage.read_core_storage(key).await;
 		}
 		if self.core_storage_pending {
-			futures::future::pending::<()>().await;
+			core::future::pending::<()>().await;
 		}
 		if let CoreStorageKey::AuthSession = key {
 			if let Some(reason) = self.session_error {
@@ -1444,7 +1712,14 @@ impl PlatformPermissions for StubPlatform {
 	}
 }
 
-impl crate::platform::ExtrinsicVersionHost for StubPlatform {}
+#[async_trait::async_trait]
+impl crate::platform::ExtrinsicVersionHost for StubPlatform {
+	async fn transaction_extension_versions(
+		&self,
+	) -> Result<crate::platform::ExtensionVersionMap, v01::GenericError> {
+		Ok(self.transaction_extension_versions.clone())
+	}
+}
 
 #[async_trait::async_trait]
 impl PlatformFeatures for StubPlatform {
@@ -1463,6 +1738,7 @@ struct RecordingConnection {
 	rpc_responder: Option<RpcResponder>,
 	method_responses: Vec<(&'static str, String)>,
 	method_responses_gate: Arc<Mutex<Option<futures::channel::oneshot::Receiver<()>>>>,
+	method_gates: MethodGates,
 	sso_response_script: Option<SsoResponseScript>,
 	sso_halted_subscribes: usize,
 	auth_states: Arc<Mutex<Vec<AuthState>>>,
@@ -1472,6 +1748,7 @@ struct RecordingConnection {
 	pairing_success_via_query: bool,
 	pairing_silent_after_subscribe: bool,
 	chain_responses_end: bool,
+	closes: Arc<AtomicUsize>,
 }
 
 async fn wait_for_statement_subscribe_id(sent: Arc<Mutex<Vec<String>>>, index: usize) -> String {
@@ -1508,6 +1785,28 @@ fn retarget_sso_response(mut response: RemoteMessage, message_id: &str) -> Remot
 	let RemoteMessageData::V1(data) = response.data;
 	response.data = RemoteMessageData::V1(data.with_responding_to(message_id.to_string()));
 	response
+}
+
+/// Peer statement frame that answers the connection's submitted request with
+/// `response`.
+fn sso_response_frame(
+	sent: &Arc<Mutex<Vec<String>>>,
+	session: &SessionInfo,
+	response: RemoteMessage,
+) -> String {
+	let (_, request) = submitted_sso_request(sent, session);
+	let response = retarget_sso_response(response, &request.message_id);
+	new_statements_frame(
+		"peer-sub",
+		vec![sso_statement(
+			session,
+			pairing::SsoStatementData::Request {
+				request_id: format!("wallet-response-{}", request.message_id),
+				data: vec![response.encode()],
+			},
+			2,
+		)],
+	)
 }
 
 fn sso_scripted_responses(
@@ -1548,6 +1847,7 @@ fn sso_scripted_responses(
 				},
 				3 => match &script {
 					SsoResponseScript::Success { session, .. } |
+					SsoResponseScript::Sequence { session, .. } |
 					SsoResponseScript::PeerDisconnect { session } => {
 						let (statement_request_id, _) = submitted_sso_request(&sent, session);
 						Some((
@@ -1568,25 +1868,15 @@ fn sso_scripted_responses(
 				},
 				4 => match script {
 					SsoResponseScript::Success { session, response } => {
-						let (_, request) = submitted_sso_request(&sent, &session);
-						let response = retarget_sso_response(*response, &request.message_id);
-						Some((
-							new_statements_frame(
-								"peer-sub",
-								vec![sso_statement(
-									&session,
-									pairing::SsoStatementData::Request {
-										request_id: format!(
-											"wallet-response-{}",
-											request.message_id
-										),
-										data: vec![response.encode()],
-									},
-									2,
-								)],
-							),
-							5,
-						))
+						Some((sso_response_frame(&sent, &session, *response), 5))
+					},
+					SsoResponseScript::Sequence { session, responses } => {
+						let response = responses
+							.lock()
+							.expect("response list mutex poisoned")
+							.pop_front()
+							.expect("the SSO script has no response left");
+						Some((sso_response_frame(&sent, &session, response), 5))
 					},
 					SsoResponseScript::PeerDisconnect { session } => {
 						let (_, request) = submitted_sso_request(&sent, &session);
@@ -1615,7 +1905,7 @@ fn sso_scripted_responses(
 						))
 					},
 				},
-				_ => futures::future::pending().await,
+				_ => core::future::pending().await,
 			}
 		}
 	});
@@ -1630,14 +1920,20 @@ impl JsonRpcConnection for RecordingConnection {
 	fn responses(&self) -> BoxStream<'static, String> {
 		if let Some(responder) = self.rpc_responder.clone() {
 			let sent = self.sent.clone();
+			let gates = self.method_gates.clone();
 			return stream::unfold(0, move |index| {
 				let sent = sent.clone();
 				let responder = responder.clone();
+				let gates = gates.clone();
 				async move {
 					loop {
 						let request = sent.lock().unwrap().get(index).cloned();
 						if let Some(request) = request {
-							return Some((responder(&request), index + 1));
+							let frames = responder(&request);
+							if let Some(gate) = take_method_gate(&gates, &request) {
+								let _ = gate.await;
+							}
+							return Some((frames, index + 1));
 						}
 						futures_timer::Delay::new(Duration::from_millis(1)).await;
 					}
@@ -1656,7 +1952,7 @@ impl JsonRpcConnection for RecordingConnection {
 							let id = wait_for_statement_subscribe_id(sent.clone(), 0).await;
 							Some((subscribe_ack_frame(&id, "pairing-sub"), 1))
 						},
-						_ => futures::future::pending().await,
+						_ => core::future::pending().await,
 					}
 				}
 			}));
@@ -1692,7 +1988,7 @@ impl JsonRpcConnection for RecordingConnection {
 							}
 							panic!("pairing deeplink was not presented");
 						},
-						_ => futures::future::pending().await,
+						_ => core::future::pending().await,
 					}
 				}
 			}));
@@ -1727,7 +2023,7 @@ impl JsonRpcConnection for RecordingConnection {
 							}
 							panic!("pairing deeplink was not presented");
 						},
-						_ => futures::future::pending().await,
+						_ => core::future::pending().await,
 					}
 				}
 			}));
@@ -1759,7 +2055,7 @@ impl JsonRpcConnection for RecordingConnection {
 							}
 							panic!("pairing deeplink was not presented");
 						},
-						_ => futures::future::pending().await,
+						_ => core::future::pending().await,
 					}
 				}
 			}));
@@ -1791,7 +2087,7 @@ impl JsonRpcConnection for RecordingConnection {
 							}
 							panic!("pairing deeplink was not presented");
 						},
-						_ => futures::future::pending().await,
+						_ => core::future::pending().await,
 					}
 				}
 			}));
@@ -1800,22 +2096,21 @@ impl JsonRpcConnection for RecordingConnection {
 			return sso_scripted_responses(self.sent.clone(), script, self.sso_halted_subscribes);
 		}
 		if !self.method_responses.is_empty() {
-			let answers = method_keyed_responses(self.sent.clone(), self.method_responses.clone());
-			let gate = self
-				.method_responses_gate
-				.lock()
-				.expect("method responses gate mutex poisoned")
-				.take();
-			return match gate {
-				Some(gate) => Box::pin(
-					stream::once(async move {
-						gate.await.expect("method responses gate was released");
-						answers
-					})
-					.flatten(),
+			let gate = self.method_responses_gate.clone();
+			return Box::pin(
+				method_keyed_responses(self.sent.clone(), self.method_responses.clone()).then(
+					move |answer| {
+						let gate =
+							gate.lock().expect("method responses gate mutex poisoned").take();
+						async move {
+							if let Some(gate) = gate {
+								let _ = gate.await;
+							}
+							answer
+						}
+					},
 				),
-				None => answers,
-			};
+			);
 		}
 		if self.responses.is_empty() {
 			if self.chain_responses_end {
@@ -1841,7 +2136,7 @@ impl JsonRpcConnection for RecordingConnection {
 				let sent = sent.clone();
 				async move {
 					let Some(response) = responses.get(index).cloned() else {
-						return futures::future::pending().await;
+						return core::future::pending().await;
 					};
 					wait_for_matching_request_id(sent, &response).await;
 					Some((response, index + 1))
@@ -1850,7 +2145,20 @@ impl JsonRpcConnection for RecordingConnection {
 		}
 	}
 
-	fn close(&self) {}
+	fn close(&self) {
+		self.closes.fetch_add(1, Ordering::SeqCst);
+	}
+}
+
+/// The gate queued for `request`, if any, removed from `gates`: the first
+/// whose key the request frame contains.
+fn take_method_gate(
+	gates: &MethodGates,
+	request: &str,
+) -> Option<futures::channel::oneshot::Receiver<()>> {
+	let mut gates = gates.lock().expect("method gate mutex poisoned");
+	let index = gates.iter().position(|(gated, _)| request.contains(gated))?;
+	Some(gates.remove(index).1)
 }
 
 /// The scripting key for one request: a `state_call` is keyed by the runtime API
@@ -1994,15 +2302,22 @@ impl ChainProvider for StubPlatform {
 		}
 		if self.chain_connect_pending {
 			let _guard = DropFlagGuard(self.pending_connect_dropped.clone());
-			futures::future::pending::<()>().await;
+			core::future::pending::<()>().await;
 		}
+		if let Some(handover) = &self.chain_connect_handover {
+			let _ = handover.clone().await;
+		}
+		let chain_rpc_responder = self.chain_rpc_responder.clone().map(|responder| {
+			Arc::new(move |request: &str| responder(genesis_hash, request)) as RpcResponder
+		});
 		Ok(Box::new(RecordingConnection {
 			sent: Arc::default(),
 			all_sent: self.sent_rpc.clone(),
 			responses: self.rpc_responses.clone(),
-			rpc_responder: self.rpc_responder.clone(),
+			rpc_responder: self.rpc_responder.clone().or(chain_rpc_responder),
 			method_responses: self.rpc_method_responses.clone(),
 			method_responses_gate: self.rpc_method_responses_gate.clone(),
+			method_gates: self.rpc_method_gates.clone(),
 			sso_response_script: self.sso_response_script.clone(),
 			sso_halted_subscribes: self.sso_halted_subscribes,
 			auth_states: self.auth_states.clone(),
@@ -2012,6 +2327,7 @@ impl ChainProvider for StubPlatform {
 			pairing_success_via_query: self.pairing_success_via_query,
 			pairing_silent_after_subscribe: self.pairing_silent_after_subscribe,
 			chain_responses_end: self.chain_responses_end,
+			closes: self.chain_closes.clone(),
 		}))
 	}
 }
@@ -2158,6 +2474,43 @@ impl UserConfirmation for StubPlatform {
 					.push(review);
 				(None, self.nft_purse_drain_confirmed)
 			},
+			UserConfirmationReview::Content(review) => {
+				self.content_reviews
+					.lock()
+					.expect("content review list mutex poisoned")
+					.push(review);
+				(None, self.content_confirmed)
+			},
+			UserConfirmationReview::Honour(review) => {
+				self.honour_reviews
+					.lock()
+					.expect("Honour review list mutex poisoned")
+					.push(review);
+				let gate = self
+					.honour_confirmation_gate
+					.lock()
+					.expect("Honour confirmation gate mutex poisoned")
+					.take();
+				if let Some(gate) = gate {
+					gate.await.expect("the test dropped the Honour confirmation gate");
+				}
+				let confirmed = !self.honour_declined;
+				if confirmed {
+					// Moved under this lock, so a test that finds both gates empty
+					// knows a request waits for it.
+					let mut registration_gate = self
+						.honour_registration_gate
+						.lock()
+						.expect("Honour registration gate mutex poisoned");
+					if let Some(gate) = registration_gate.take() {
+						*self
+							.rpc_method_responses_gate
+							.lock()
+							.expect("method responses gate mutex poisoned") = Some(gate);
+					}
+				}
+				(None, confirmed)
+			},
 		};
 		if let Some(reason) = error {
 			return Err(v01::GenericError { reason: reason.to_string() });
@@ -2206,4 +2559,40 @@ impl PreimageHost for StubPlatform {
 		let value = self.preimage_lookup_value.clone();
 		Box::pin(stream::once(async move { Ok(value) }))
 	}
+}
+
+/// The Paseo Next Asset Hub metadata the decoding tests read calls against.
+pub fn asset_hub_fixture_metadata() -> subxt::ArcMetadata {
+	let bytes = include_bytes!(concat!(
+		env!("CARGO_MANIFEST_DIR"),
+		"/tests/fixtures/paseo-next-asset-hub-3004000-metadata.scale"
+	));
+	subxt::Metadata::decode_from(&bytes[..])
+		.expect("the Asset Hub fixture decodes")
+		.arc()
+}
+
+/// `System::remark(b"hi")` on the Asset Hub fixture: pallet 0, call 0, then
+/// the compact length and the bytes.
+pub const REMARK_HI_CALL: [u8; 5] = [0x00, 0x00, 0x08, 0x68, 0x69];
+
+/// A `create_and_submit_transaction` request for [`REMARK_HI_CALL`] on
+/// `genesis_hash`, signed by `origin_owner`'s first account.
+pub fn remark_hand_over_request(
+	origin_owner: &str,
+	genesis_hash: [u8; 32],
+) -> truapi::versioned::signing::HostCreateAndSubmitTransactionRequest {
+	truapi::versioned::signing::HostCreateAndSubmitTransactionRequest::V1(
+		v01::HostCreateAndSubmitTransactionRequest {
+			name: v01::DurableTransactionName { group: "group".into(), key: "key".into() },
+			origin: v01::TransactionOrigin::ProductAccount(account_id(origin_owner, 0)),
+			genesis_hash,
+			call_data: REMARK_HI_CALL.to_vec(),
+			retry_rules: v01::RetryRules {
+				max_retries: 1,
+				deadline: None,
+				retry_on: v01::RetryableFailures { expired: true, rejected: true },
+			},
+		},
+	)
 }

@@ -1,7 +1,6 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.permissions
 
 import io.mockk.coEvery
-import io.mockk.coVerify
 import io.mockk.mockk
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.handlers.ProductPermissionHandler
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.PermissionDecision
@@ -36,7 +35,6 @@ class RealProductPermissionGuardTest {
     private val identityHandler: ProductPermissionHandler<ProductPermission.UserIdentityAccess> = mock()
     private val repository: ProductPermissionRepository = mockk(relaxed = true)
     private val nftPurseReadHandler: ProductPermissionHandler<ProductPermission.NftPurseRead> = mock()
-    private val requester: ProductPermissionRequester = mock()
 
     private val productId = ProductId.parse("acme.dot").getOrThrow()
     private val permission = RemotePermission.WebRtcAccess
@@ -48,59 +46,18 @@ class RealProductPermissionGuardTest {
         coEvery { repository.withPermissionRequest(any(), any()) } coAnswers {
             secondArg<suspend () -> Boolean>().invoke()
         }
-        guard = guardWith(remoteHandler, requester)
+        guard = guardWith(remoteHandler)
     }
 
     @Test
-    fun `requestPermission returns true without prompting when already granted`() = runBlocking<Unit> {
-        withAlreadyGranted()
-
-        val result = guard.requestPermission(productId, permission)
-
-        assertTrue(result)
-        verifyNoHandlerRequest()
-    }
-
-    @Test
-    fun `requestPermission prompts handler when not granted`() = runBlocking<Unit> {
+    fun `consumePermission prompts handler when not granted`() = runBlocking<Unit> {
         withNotGranted()
         withHandlerGranting()
 
-        val result = guard.requestPermission(productId, permission)
+        val result = guard.consumePermission(productId, permission)
 
         assertTrue(result)
         verifyHandlerRequested()
-    }
-
-    @Test
-    fun `requestPermission skips handler when permission is granted while waiting for the lock`() = runBlocking<Unit> {
-        withGrantedWhileWaitingForLock()
-
-        val result = guard.requestPermission(productId, permission)
-
-        assertTrue(result)
-        verifyNoHandlerRequest()
-    }
-
-    @Test
-    fun `requestPermissionsBatched skips prompt when permissions are granted while waiting for the lock`() = runBlocking<Unit> {
-        withGrantedWhileWaitingForLock()
-
-        val result = guard.requestPermissionsBatched(productId, listOf(permission))
-
-        assertTrue(result)
-        verifyNoBatchedPrompt()
-    }
-
-    @Test
-    fun `requestPermissionsBatched grants permanently when decision is AllowAlways`() = runBlocking<Unit> {
-        withNotGranted()
-        withBatchedDecision(PermissionDecision.AllowAlways)
-
-        val result = guard.requestPermissionsBatched(productId, listOf(permission))
-
-        assertTrue(result)
-        verifyGrantedPermanently()
     }
 
     @Test
@@ -126,16 +83,15 @@ class RealProductPermissionGuardTest {
     @Test
     fun `only one request enters the lock at a time when calls are concurrent`() = runBlocking<Unit> {
         val coordinator = PromptCoordinator()
-        val serializedGuard = guardWith(CoordinatedHandler(coordinator), CoordinatedRequester(coordinator))
+        val serializedGuard = guardWith(CoordinatedHandler(coordinator))
         withNoExistingGrant()
 
-        // Mix both entry points to prove they serialize against each other, not just within a single method
         val jobs = listOf(
-            launch { serializedGuard.requestPermission(productId, RemotePermission.WebRtcAccess) },
-            launch { serializedGuard.requestPermissionsBatched(productId, listOf(RemotePermission.NetworkAccess("a.example"))) },
-            launch { serializedGuard.requestPermission(productId, RemotePermission.ChainSubmitAccess) },
-            launch { serializedGuard.requestPermissionsBatched(productId, listOf(RemotePermission.NetworkAccess("b.example"))) },
-            launch { serializedGuard.requestPermission(productId, RemotePermission.StatementSubmitAccess) },
+            launch { serializedGuard.consumePermission(productId, RemotePermission.WebRtcAccess) },
+            launch { serializedGuard.consumePermission(productId, RemotePermission.NetworkAccess("a.example")) },
+            launch { serializedGuard.consumePermission(productId, RemotePermission.ChainSubmitAccess) },
+            launch { serializedGuard.consumePermission(productId, RemotePermission.NetworkAccess("b.example")) },
+            launch { serializedGuard.consumePermission(productId, RemotePermission.StatementSubmitAccess) },
         )
 
         // Release parked requests one at a time; if the lock let two in at once, maxConcurrent (a running peak) records it
@@ -151,10 +107,10 @@ class RealProductPermissionGuardTest {
     @Test
     fun `check completes while a request is parked holding the lock`() = runBlocking<Unit> {
         val coordinator = PromptCoordinator()
-        val lockedGuard = guardWith(CoordinatedHandler(coordinator), CoordinatedRequester(coordinator))
+        val lockedGuard = guardWith(CoordinatedHandler(coordinator))
         withNoExistingGrant()
 
-        val requestJob = launch { lockedGuard.requestPermission(productId, RemotePermission.WebRtcAccess) }
+        val requestJob = launch { lockedGuard.consumePermission(productId, RemotePermission.WebRtcAccess) }
         val pendingRequest = coordinator.awaitParkedRequest() // request now parked, holding the mutex
 
         // check touches no lock, so it must complete while the request stays parked under the mutex
@@ -171,10 +127,6 @@ class RealProductPermissionGuardTest {
         coEvery { repository.hasOneTimeGrant(any(), any()) } returns false
     }
 
-    private fun withAlreadyGranted() {
-        coEvery { repository.hasOneTimeGrant(any(), any()) } returns true
-    }
-
     private suspend fun withNotGranted() {
         withNoExistingGrant()
         whenever(remoteHandler.isGranted(any(), any())).thenReturn(false)
@@ -184,12 +136,6 @@ class RealProductPermissionGuardTest {
         whenever(remoteHandler.request(any(), any())).thenReturn(true)
     }
 
-    /** Pre-lock check sees the permission ungranted; the under-lock re-check sees it granted. */
-    private suspend fun withGrantedWhileWaitingForLock() {
-        coEvery { repository.hasOneTimeGrant(any(), any()) } returnsMany listOf(false, true)
-        whenever(remoteHandler.isGranted(any(), any())).thenReturn(false)
-    }
-
     private fun withExistingOneTimeGrant() {
         coEvery { repository.consumeOneTimeGrant(any(), any()) } returns true
     }
@@ -197,10 +143,6 @@ class RealProductPermissionGuardTest {
     /** First consume attempt (pre-lock) finds nothing; the under-lock retry finds a freshly issued grant. */
     private fun withOneTimeGrantIssuedWhileWaiting() {
         coEvery { repository.consumeOneTimeGrant(any(), any()) } returnsMany listOf(false, true)
-    }
-
-    private suspend fun withBatchedDecision(decision: PermissionDecision) {
-        whenever(requester.promptBatched(any(), any())).thenReturn(decision)
     }
 
     // endregion
@@ -215,19 +157,10 @@ class RealProductPermissionGuardTest {
         verify(remoteHandler, never()).request(any(), any())
     }
 
-    private suspend fun verifyNoBatchedPrompt() {
-        verify(requester, never()).promptBatched(any(), any())
-    }
-
-    private suspend fun verifyGrantedPermanently() {
-        coVerify { repository.grant(any(), any()) }
-    }
-
     // endregion
 
     private fun guardWith(
         remotePermissionHandler: ProductPermissionHandler<RemotePermission>,
-        requester: ProductPermissionRequester,
     ) = RealProductPermissionGuard(
         remotePermissionHandler,
         accountHandler,
@@ -236,11 +169,10 @@ class RealProductPermissionGuardTest {
         identityHandler,
         nftPurseReadHandler,
         repository,
-        requester,
     )
 
     /**
-     * A fake handler/requester backing store: it parks every request/prompt on a stored continuation instead of
+     * A fake handler backing store: it parks every request on a stored continuation instead of
      * resolving it, so a test can observe how many requests are concurrently inside the lock and release them one at a
      * time. Mockito can't suspend a stubbed `suspend` call, so a fake is the only way to control the suspension point
      * deterministically — no sleep-based timing windows.
@@ -273,12 +205,5 @@ class RealProductPermissionGuardTest {
         override suspend fun isGranted(productId: ProductId, permission: T) = false
         override suspend fun request(productId: ProductId, permission: T) = coordinator.park() != PermissionDecision.Deny
         override suspend fun revoke(productId: ProductId, permission: T) = Unit
-    }
-
-    private class CoordinatedRequester(
-        private val coordinator: PromptCoordinator,
-    ) : ProductPermissionRequester {
-        override suspend fun prompt(productId: ProductId, permission: ProductPermission) = coordinator.park()
-        override suspend fun promptBatched(productId: ProductId, permissions: List<RemotePermission>) = coordinator.park()
     }
 }

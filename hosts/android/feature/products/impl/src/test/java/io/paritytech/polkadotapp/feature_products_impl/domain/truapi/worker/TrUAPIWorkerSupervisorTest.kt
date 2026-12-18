@@ -2,12 +2,14 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker
 
 import android.net.Uri
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
 import io.mockk.verify
 import io.parity.truapi.ChatHostBridge
+import io.parity.truapi.TrUAPIHostRuntime
 import io.parity.truapi.TrUAPIProductExecution
 import io.paritytech.polkadotapp.feature_products_api.model.ProductExecutable
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.navigation.NavigationPolicy
@@ -28,6 +30,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
 import uniffi.truapi.ProductId
@@ -37,6 +40,7 @@ class TrUAPIWorkerSupervisorTest {
     private val rendererGoneListeners = mutableMapOf<ChatWebViewProvider, MutableList<() -> Unit>>()
     private val providers = mutableListOf<ChatWebViewProvider>()
     private val executions = mutableListOf<TrUAPIProductExecution>()
+    private val revokePermissions = mutableListOf<suspend () -> Unit>()
     private val chatBridges = mutableListOf<ChatHostBridge?>()
     private val bootstrapInstaller = mockk<TrUAPIBootstrapInstaller>(relaxed = true)
     private val policies = mutableListOf<NavigationPolicy>()
@@ -44,6 +48,8 @@ class TrUAPIWorkerSupervisorTest {
     private val workerScopes = mutableListOf<CoroutineScope>()
     private val policyScopes = mutableListOf<CoroutineScope>()
     private var includesChat = true
+    private var attachFailure: Throwable? = null
+    private val runtime = mockk<TrUAPIHostRuntime>(relaxed = true)
 
     @Before
     fun parseScriptUrls() {
@@ -59,11 +65,13 @@ class TrUAPIWorkerSupervisorTest {
     @After
     fun restoreUri() = unmockkStatic(Uri::class)
 
-    // A dead renderer takes the worker's running script with it, and the core still wants the worker,
-    // so nothing else would ever bring it back: its card would sit on a dead execution.
+    // A dead renderer takes the worker's running script with it. The core is told the worker exited,
+    // and asks for it again while it still holds it, so its card does not sit on a dead execution.
     @Test
-    fun `a running worker whose renderer died boots again`() = runTest {
+    fun `a running worker whose renderer died is reported exited and boots again`() = runTest {
         val supervisor = supervisor()
+        // The core still holds the worker, so it answers the exit with a start.
+        every { runtime.workerExited(PRODUCT) } answers { supervisor.onDemandChanged(PRODUCT, WorkerDemand.START) }
         val seen = mutableListOf<TrUAPIProductExecution?>()
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { supervisor.execution(PRODUCT).toList(seen) }
 
@@ -72,7 +80,54 @@ class TrUAPIWorkerSupervisorTest {
         rendererGoneListeners.getValue(providers.single()).forEach { it() }
         advanceUntilIdle()
 
+        verify(exactly = 1) { runtime.workerExited(PRODUCT) }
         assertEquals(listOf(null, executions[0], null, executions[1]), seen)
+    }
+
+    // A script that fails to boot is a crash too; the core restarts it with backoff while it is held.
+    @Test
+    fun `a worker that fails to boot is reported exited`() = runTest {
+        attachFailure = IllegalStateException("boot failed")
+        val supervisor = supervisor()
+
+        supervisor.onDemandChanged(PRODUCT, WorkerDemand.START)
+        advanceUntilIdle()
+
+        verify(exactly = 1) { runtime.workerExited(PRODUCT) }
+    }
+
+    // The core asked for the stop, so it knows; reporting it as an exit would start the worker again.
+    @Test
+    fun `a worker the core stopped is not reported exited`() = runTest {
+        val supervisor = supervisor()
+
+        supervisor.onDemandChanged(PRODUCT, WorkerDemand.START)
+        advanceUntilIdle()
+        supervisor.onDemandChanged(PRODUCT, WorkerDemand.STOP)
+        advanceUntilIdle()
+        rendererGoneListeners.getValue(providers.single()).forEach { it() }
+        advanceUntilIdle()
+
+        verify(exactly = 0) { runtime.workerExited(any()) }
+    }
+
+    @Test
+    fun `revocation disposes the worker without reporting a crash or stopping a replacement`() = runTest {
+        val supervisor = supervisor()
+        supervisor.onDemandChanged(PRODUCT, WorkerDemand.START)
+        advanceUntilIdle()
+
+        val revokeFirst = revokePermissions.single()
+        revokeFirst()
+        assertNull(supervisor.currentExecution(PRODUCT))
+        coVerify(exactly = 1) { providers.single().disposeRevokedExecution() }
+
+        supervisor.onDemandChanged(PRODUCT, WorkerDemand.START)
+        advanceUntilIdle()
+        revokeFirst()
+
+        assertEquals(executions[1], supervisor.currentExecution(PRODUCT))
+        verify(exactly = 0) { runtime.workerExited(any()) }
     }
 
     @Test
@@ -121,7 +176,7 @@ class TrUAPIWorkerSupervisorTest {
 
     private fun TestScope.supervisor() = TrUAPIWorkerSupervisor(
         runtimeProvider = {
-            mockk<TrUAPIHostRuntimeProvider> { coEvery { runtime() } returns Result.success(mockk()) }
+            mockk<TrUAPIHostRuntimeProvider> { coEvery { runtime() } returns Result.success(runtime) }
         },
         hostBridgeFactory = object : ProductTrUAPIHostBridge.Factory {
             override fun create(scope: CoroutineScope) = bridge()
@@ -146,10 +201,10 @@ class TrUAPIWorkerSupervisorTest {
 
     private fun bridge(): ProductTrUAPIHostBridge = mockk {
         val execution = mockk<TrUAPIProductExecution>().also { executions += it }
-        coEvery { attach(any(), any(), any(), any(), any(), any(), any(), any()) } answers {
+        coEvery { attach(any(), any(), any(), any(), any(), any(), any(), capture(revokePermissions), any()) } answers {
             policies += arg<NavigationPolicy>(3)
             chatBridges += arg<ChatHostBridge?>(5)
-            Result.success(execution)
+            attachFailure?.let { Result.failure(it) } ?: Result.success(execution)
         }
     }
 

@@ -9,22 +9,18 @@ final class ProductMessageDecoder: ChatMessageCustomDecoding {
     let resolveImage: WidgetImageResolver
 
     private let runtime: ChatRuntimeProtocol
-    private let tokenResolver: any WidgetDesignTokenResolving
     private let description: String?
     private let logger: LoggerProtocol
     private var viewModels: [String: ProductWidgetViewModel] = [:]
     private var roomFooterCards: [String: (footer: Chat.RoomFooter, viewModel: ProductWidgetViewModel)] = [:]
-    private var refusedRoomFooters: [String: Chat.RoomFooter] = [:]
 
     init(
         runtime: ChatRuntimeProtocol,
-        tokenResolver: any WidgetDesignTokenResolving,
         description: String?,
         resolveImage: WidgetImageResolver,
         logger: LoggerProtocol
     ) {
         self.runtime = runtime
-        self.tokenResolver = tokenResolver
         self.description = description
         self.resolveImage = resolveImage
         self.logger = logger
@@ -37,7 +33,6 @@ final class ProductMessageDecoder: ChatMessageCustomDecoding {
             messageType: context.identifier,
             messageData: data,
             runtime: runtime,
-            tokenResolver: tokenResolver,
             logger: logger
         )
         viewModels[context.messageId] = viewModel
@@ -68,16 +63,7 @@ final class ProductMessageDecoder: ChatMessageCustomDecoding {
         payload: Data
     ) -> (any ChatInputViewConfigurationProtocol)? {
         let footer = Chat.RoomFooter.card(messageType: messageType, payload: payload)
-        guard let handler = runtime as? TrUAPIChatHandler else {
-            if refusedRoomFooters[roomId] != footer {
-                refusedRoomFooters[roomId] = footer
-                logger
-                    .warning(
-                        "[truapi.product] A \(messageType) card is docked, but only the TrUAPI chat runtime can draw one"
-                    )
-            }
-            return nil
-        }
+        guard let handler = runtime as? TrUAPIChatHandler else { return nil }
 
         let viewModel: ProductWidgetViewModel
         if let docked = roomFooterCards[roomId], docked.footer == footer {
@@ -87,7 +73,6 @@ final class ProductMessageDecoder: ChatMessageCustomDecoding {
             viewModel = ProductWidgetViewModel(
                 messageId: roomId,
                 render: { await handler.renderRoomFooter(roomId: roomId, messageType: messageType, payload: payload) },
-                tokenResolver: tokenResolver,
                 logger: logger
             )
             roomFooterCards[roomId] = (footer, viewModel)
@@ -114,7 +99,6 @@ final class ProductMessageDecoder: ChatMessageCustomDecoding {
 
     /// Stops drawing the card docked in the footer of `roomId`, once the room docks another or none.
     func clearRoomFooterCard(roomId: String) {
-        refusedRoomFooters.removeValue(forKey: roomId)
         roomFooterCards.removeValue(forKey: roomId)?.viewModel.renderTask?.cancel()
     }
 

@@ -488,6 +488,20 @@ extension ProductPermissionRepositoryTests {
         #expect(entries.first?.status == .notDetermined)
     }
 
+    @Test("A legacy prompt cannot replace a stored denial with a trusted default")
+    func legacyPromptPreservesStoredDenial() async throws {
+        let sut = makeSUT()
+        let permission = ProductPermission.networkAccess(domain: "blocked.example.com")
+        try await sut.deny(productId: demo, permission: permission)
+        let requester = PermissionPromptFixture(decision: .allowAlways) {
+            Issue.record("A stored denial must not reach the requester")
+        }
+        let granted = try await sut.promptPermission(productId: demo, permission: permission, requester: requester)
+
+        #expect(!granted)
+        #expect(try await sut.getPermissionState(productId: demo, permission: permission) == .denied)
+    }
+
     @Test("Revocation wins against pending legacy prompts", arguments: [Products.PermissionDecision.allowAlways, .allowOnce])
     func pendingLegacyPromptCannotResurrect(decision: Products.PermissionDecision) async throws {
         let authority = PermissionAuthorityFixture()

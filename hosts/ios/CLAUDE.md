@@ -74,6 +74,17 @@ swiftlint lint
 swiftformat .
 ```
 
+## Always-on rules
+
+These apply to all code writing. The detailed rules and their rationale are in `.claude/docs/`.
+
+1. **Load the docs first.** Read `.claude/docs/README.md` and load what its routing table names for the task. Any change to a VIPER module needs `.claude/docs/architecture/viper.md`.
+2. **A new feature gets its own VIPER module** under `polkadot-app/Modules/`, created with `./generate-viper-module.sh ModuleName`.
+3. **Reuse before writing.** Look in `Packages/` and the existing modules for a helper before adding one.
+4. **The Interactor owns state and subscriptions.** Observers, streams and the values they depend on live in the Interactor, which reports results through `InteractorOutputProtocol` callbacks. The Presenter decides from those results what the view shows.
+5. **Only the Wireframe changes what is on screen.** Presenting, dismissing and showing a `UIWindow` happen in the Wireframe, which the Presenter calls. See `RootWireframe` and `AppUpdatePromptWireframe`.
+6. **The Interactor is not `@MainActor`.** `InteractorOutputProtocol` and the Presenter are. The Interactor reaches the main actor by awaiting the presenter call, not by marking a whole `Task` `@MainActor` or using `DispatchQueue.main.async`.
+
 ## Architecture
 
 ### VIPER Module Structure
@@ -179,7 +190,10 @@ NOTES:
 
 ## Development Notes
 
-- Keep comments minimal and purposeful. Use them to explain classes, protocols, public APIs, architectural decisions, or non-obvious logic. Avoid comments that restate what the code already expresses clearly
+- **Comment only non-obvious behavior.** Leave a comment only where the code cannot tell the reader something
+  they would otherwise miss: a rationale, an invariant, a gotcha, or an external constraint (runtime, spec, backend
+  behavior). No doc comments that restate a type, protocol or method name, no narration of what the code does, and
+  nothing tests already cover. Prefer a clearer name over a comment. `// TODO:` for pending integrations stays.
 - Keep function bodies compact and focused. Prefer functions under 50 lines and split complex logic into smaller private helpers when readability starts to decline
 - Limit function signatures to a maximum of 5 parameters. When more data is required, group related values into dedicated models, configuration objects, or context structures
 - Write self-explanatory code. Favor clear naming, small abstractions, and straightforward control flow so that comments inside function bodies are rarely needed
@@ -198,10 +212,6 @@ NOTES:
 - use Data.randomOrError from SubstrateSdk for random and test data generation
 - prefer toHex() from SubstrateSdk to convert to hex, and `hexString.fromHex()` from SubstrateSdkExt to convert back — it reads left to right at the call site and throws like `Data(hexString:)`, which it wraps. Use toHex(includePrefix: true) to add 0x prefix. hexString.withoutHexPrefix() to exclude 0x prefix.
 - prefer depending on protocols rather than concrete implementations. Inject dependencies from the outside instead of creating them internally, even when the implementation is a singleton.
-- **Keep comments minimal — code should be self-descriptive.** Prefer clear names
-  over narration; don't restate what the code does or describe behavior that tests
-  already cover. Reserve comments for non-obvious *why* (rationale, invariants,
-  gotchas).
 
 ## Tools
 

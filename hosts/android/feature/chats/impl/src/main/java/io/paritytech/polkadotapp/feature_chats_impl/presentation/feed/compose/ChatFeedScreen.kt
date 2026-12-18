@@ -26,7 +26,7 @@ import io.paritytech.polkadotapp.common.presentation.loading.onLoaded
 import io.paritytech.polkadotapp.common.presentation.paymentAsset.LocalPaymentAssetBrand
 import io.paritytech.polkadotapp.common.presentation.paymentAsset.PaymentAssetBrand
 import io.paritytech.polkadotapp.common.presentation.tabbar.LocalTabBarHiddenFraction
-import io.paritytech.polkadotapp.common.presentation.tabbar.ShowTabBarTucked
+import io.paritytech.polkadotapp.common.presentation.tabbar.ShowTabBarTuckedIfAutoHideOn
 import io.paritytech.polkadotapp.design.components.avatar.AvatarUiModel
 import io.paritytech.polkadotapp.design.components.avatar.Mock
 import io.paritytech.polkadotapp.design.components.navigationbar.LocalAppNavigationBarInsets
@@ -52,6 +52,7 @@ import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.*
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.utils.LocalChatFooterHeight
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.formatter.ChatMessageTimeFormatter
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.formatter.LocalChatMessageTimeFormatter
+import io.paritytech.polkadotapp.feature_chats_impl.presentation.mediaViewer.compose.chatMediaFeedFooter
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.flow.Flow
@@ -61,7 +62,7 @@ private val ACTION_MENU_BLUR_RADIUS = 25.dp
 
 @Composable
 fun ChatFeedScreen(contract: ChatFeedContract) {
-    ShowTabBarTucked()
+    ShowTabBarTuckedIfAutoHideOn()
 
     val config by contract.config.collectAsStateWithLifecycle()
     val chatInputState by contract.chatInputUiState.collectAsStateWithLifecycle()
@@ -274,6 +275,7 @@ private fun ChatFeedScreenInternal(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
+                        .chatMediaFeedFooter()
                 ) {
                     ChatInputRow(
                         inputState = chatInputUiState,

@@ -5,21 +5,19 @@ import io.paritytech.polkadotapp.common.utils.FeatureOption
 import io.paritytech.polkadotapp.common.utils.isDisabled
 import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.common.utils.runCancellableCatching
-import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTldProvider
-import io.paritytech.polkadotapp.feature_dotns_api.domain.getTldRetrying
+import io.paritytech.polkadotapp.feature_products_api.model.PrivilegedProducts
 import io.paritytech.polkadotapp.feature_products_api.model.toUri
 import io.paritytech.polkadotapp.tools_remoteconfig_api.RemoteConfigService
-import uniffi.truapi.ProductId
+import uniffi.truapi.Stack
 import javax.inject.Inject
 
 class CollectiblesUrlResolver @Inject constructor(
-    private val dotNsTldProvider: DotNsTldProvider,
+    private val stack: Stack?,
     private val remoteConfigService: RemoteConfigService,
 ) {
     suspend fun resolveUrl(): Result<Uri?> = runCancellableCatching {
         if (!isEnabled()) return@runCancellableCatching null
-        val tld = dotNsTldProvider.getTldRetrying()
-        ProductId.fromName(PRODUCT_LABEL, tld.value).getOrThrow().toUri()
+        PrivilegedProducts.collectibles(stack)?.toUri()
     }
 
     private suspend fun isEnabled(): Boolean {
@@ -31,7 +29,6 @@ class CollectiblesUrlResolver @Inject constructor(
     }
 
     private companion object {
-        const val PRODUCT_LABEL = "stash"
         const val ENABLED_KEY = "collectibles_enabled"
     }
 }

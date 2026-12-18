@@ -204,6 +204,7 @@ impl<H: AccountHolder> Preimage for ProductRuntimeHost<H> {
 						revision,
 						self.connection.platform.confirm_user_action(
 							UserConfirmationReview::PreimageSubmit(PreimageSubmitReview {
+								calling_product_id: self.connection.product_id().clone(),
 								size: value.len() as u64,
 							}),
 						),

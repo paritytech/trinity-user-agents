@@ -1,21 +1,14 @@
 import Foundation
 import KeyDerivation
+import TrUAPIHost
 
 /// Derivation paths of the built-in accounts. Product-account paths carry the 32-byte
 /// index as a hex segment — always build them via `ProductDerivationPath`, never hand-format.
 enum WalletDerivationPath {
-    /// Main account (RFC-0028): `//product//peopl.<tld>/{index_bytes(0)}`.
-    static func main(for tld: String) throws -> String {
-        try ProductDerivationPath.productAccount(
-            productId: BuiltInProduct.personhood(for: tld),
-            index: DerivationIndex32(index: 0)
-        )
-    }
-
-    /// Deposit account `//product//fund.dot/{index_bytes(0)}`.
-    static func deposit(for tld: String) throws -> String {
-        try ProductDerivationPath.productAccount(
-            productId: BuiltInProduct.fund(for: tld),
+    /// Main account (RFC-0028): `//product//{stack personhood id}/{index_bytes(0)}`.
+    static func main(in stack: Stack) -> String {
+        ProductDerivationPath.productAccount(
+            productId: stack.personhoodProductId(),
             index: DerivationIndex32(index: 0)
         )
     }

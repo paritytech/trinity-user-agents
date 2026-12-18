@@ -26,11 +26,10 @@ struct TrUAPIReviewPromptMapperTests {
     @Test
     func mapsPreimageSubmitToActionWithRequesterAndSize() {
         let request = mapper.makeActionRequest(
-            from: PreimageSubmitReview(size: 1_024),
-            requester: "caller.dot"
+            from: PreimageSubmitReview(callingProductId: callerId, size: 1_024)
         )
 
-        #expect(request == .preimageSubmit(productId: "caller.dot", size: 1_024))
+        #expect(request == .preimageSubmit(productId: callerId, size: 1_024))
     }
 
     @Test
@@ -177,32 +176,6 @@ struct TrUAPIReviewPromptMapperTests {
                 .smartContractAllowance(dest: .index(4)),
                 .autoSigning
             ]
-        ))
-    }
-
-    @Test
-    func mapsSignVrfRequest() throws {
-        let label = try Data.randomOrError(of: 8)
-        let itemLabel = try Data.randomOrError(of: 4)
-        let itemValue = try Data.randomOrError(of: 4)
-
-        let request = try mapper.makeSignVrfRequest(from: SignVrfReview(
-            callingProductId: callerId,
-            request: TrUAPIHostSignVrfRequest(
-                account: TrUAPIHostProductAccountId(
-                    dotNsIdentifier: try! ProductId("signer.dot"),
-                    derivationIndex: .index(2)
-                ),
-                transcriptLabel: label,
-                items: [TrUAPIHostVrfTranscriptItem(label: itemLabel, value: itemValue)]
-            )
-        ))
-
-        #expect(request.callingProductId?.rawValue == "caller.dot")
-        #expect(request.payload == SignVrfPayload(
-            account: Products.ProductAccountId(productId: try! ProductId("signer.dot"), derivationIndex: .index(2)),
-            transcriptLabel: label,
-            items: [KeyDerivation.VrfTranscriptItem(label: itemLabel, value: itemValue)]
         ))
     }
 

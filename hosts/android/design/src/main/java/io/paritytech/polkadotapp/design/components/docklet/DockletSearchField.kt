@@ -11,11 +11,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.tooling.preview.Preview
@@ -121,8 +119,6 @@ private fun SearchFieldRow(value: String, onValueChange: (String) -> Unit, place
 
 @Composable
 private fun SearchFieldContent(value: String, onValueChange: (String) -> Unit, placeholder: String, horizontalPadding: Dp) {
-    val caret = PolkadotTheme.colors.bg.accent
-    val caretBrush = remember(caret) { SolidColor(caret) }
     Row(
         modifier = Modifier.padding(start = horizontalPadding, end = horizontalPadding - (ClearTouchTarget - ClearCircleSize) / 2),
         verticalAlignment = Alignment.CenterVertically,
@@ -138,7 +134,6 @@ private fun SearchFieldContent(value: String, onValueChange: (String) -> Unit, p
             value = value,
             onValueChange = onValueChange,
             textStyle = PolkadotTheme.typography.body.large.copy(color = PolkadotTheme.colors.fg.primary),
-            cursorBrush = caretBrush,
             keyboardOptions = SearchKeyboardOptions,
             placeholder = {
                 NovaText(

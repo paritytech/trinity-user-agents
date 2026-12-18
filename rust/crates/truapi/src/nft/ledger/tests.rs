@@ -9,14 +9,17 @@ use crate::{
 	host_logic::root_entropy::RootEntropy,
 	installation::InstallationId,
 	nft::{
-		ItemSlot, UnknownPurse,
+		ItemSlot, TransferType, UnknownPurse,
 		keys::ItemIndex,
 		testing::{
 			FixedInstallation, TEST_ENTROPY, TEST_INSTALLATION, insert_item_row, test_ledger_deps,
+			test_ledger_deps_with_engine, nft_engine_with_policy, unmoved_holding,
 		},
 	},
+	durable::{Preparation, ScriptedPolicy, WaitCondition},
 	runtime::AuthorityError,
 	store::open_temporary_core_db,
+	test_support::wait_until,
 };
 
 /// A ledger over a fresh database with one product purse, id 0.
@@ -71,7 +74,7 @@ fn indices_run_on_from_one_allocation_to_the_next() {
 #[test]
 fn concurrent_allocations_never_share_an_index() {
 	let (_dir, ledger) = ledger_with_purse(test_ledger_deps);
-	let count = NonZeroU32::new(50).expect("count is positive");
+	let count = const { NonZeroU32::new(50).expect("count is positive") };
 	let both = futures::future::join(
 		ledger.allocate_items(PurseId(0), count),
 		ledger.allocate_items(PurseId(0), count),
@@ -107,9 +110,9 @@ fn another_installation_starts_its_own_indices() {
 #[test]
 fn allocating_in_an_unknown_purse_is_refused() {
 	let (_dir, ledger) = ledger_with_purse(test_ledger_deps);
-	let count = NonZeroU32::new(1).expect("count is positive");
+	let count = NonZeroU32::MIN;
 	let refused = block_on(ledger.allocate_items(PurseId(7), count));
-	assert!(matches!(refused, Err(AllocateItemsError::UnknownPurse(UnknownPurse(PurseId(7))))));
+	std::assert_matches!(refused, Err(AllocateItemsError::UnknownPurse(UnknownPurse(PurseId(7)))));
 }
 
 /// A failed derivation, as without a session, must not use up indices.
@@ -118,7 +121,7 @@ fn a_failed_derivation_writes_nothing() {
 	let (_dir, ledger) =
 		ledger_with_purse(|db| NftLedgerDeps { keys: Arc::new(SignedOut), ..test_ledger_deps(db) });
 	let refused = allocate(&ledger, 2);
-	assert!(matches!(refused, Err(AllocateItemsError::Derive(AuthorityError::Disconnected))));
+	std::assert_matches!(refused, Err(AllocateItemsError::Derive(AuthorityError::Disconnected)));
 	let signed_in = NftLedger::new(test_ledger_deps(ledger.db.clone()));
 	assert_eq!(allocate(&signed_in, 1).expect("allocates"), expected_keys(0..1));
 }
@@ -132,7 +135,7 @@ fn an_unavailable_installation_is_reported() {
 		..test_ledger_deps(db)
 	});
 	let refused = allocate(&ledger, 1);
-	assert!(matches!(refused, Err(AllocateItemsError::InstallationUnavailable(_))));
+	std::assert_matches!(refused, Err(AllocateItemsError::InstallationUnavailable(_)));
 }
 
 /// A deriver that answers fewer keys than slots must not leave slots
@@ -145,8 +148,8 @@ fn a_short_derivation_writes_nothing() {
 	});
 	let refused = allocate(&ledger, 2);
 	let reason = "derived 1 keys for 2 slots".to_owned();
-	assert!(
-		matches!(refused, Err(AllocateItemsError::Derive(AuthorityError::Unavailable { reason: r })) if r == reason)
+	std::assert_matches!(
+		refused, Err(AllocateItemsError::Derive(AuthorityError::Unavailable { reason: r })) if r == reason
 	);
 	let whole = NftLedger::new(test_ledger_deps(ledger.db.clone()));
 	assert_eq!(allocate(&whole, 1).expect("allocates"), expected_keys(0..1));
@@ -161,17 +164,17 @@ fn allocating_past_the_last_index_is_refused() {
 	let last = u32::MAX - 1;
 	insert_item_row(&ledger.db, last_key, last);
 	let refused = allocate(&ledger, 2);
-	assert!(matches!(
+	std::assert_matches!(
 		refused,
 		Err(AllocateItemsError::IndicesExhausted { purse: PurseId(0), next: u32::MAX, count: 2 })
-	));
+	);
 }
 
 /// Records that each of `keys` holds an NFT whose instance is its position.
 fn hold(ledger: &NftLedger, keys: &[ItemKey]) {
 	let held = |(instance, key): (usize, &ItemKey)| {
 		let instance = u64::try_from(instance).expect("a test position fits u64");
-		(*key, Some(HeldItem { collection: 1, item: 1, instance }))
+		(*key, Some(unmoved_holding(instance)))
 	};
 	let holdings = keys.iter().enumerate().map(held).collect();
 	block_on(ledger.record_holdings(holdings)).expect("holdings are recorded");
@@ -243,4 +246,34 @@ impl InstallationIdProvider for NoInstallation {
 	async fn current_installation(&self) -> Result<InstallationId, GenericError> {
 		Err(GenericError { reason: "no installation".to_owned() })
 	}
+}
+
+/// A transfer waiting for its source key to hold its NFT waits for that
+/// key's tag. The tracker records holdings through the ledger, so recording
+/// what the key holds asks the policy again at once. The engine's timer
+/// never moves here, and no durable row changes, so nothing else asks the
+/// policy again.
+#[test]
+fn recording_a_holding_wakes_the_transfers_waiting_for_that_key() {
+	let [source] = expected_keys(0..1)[..] else { panic!("one key") };
+	let waiting = Preparation::Wait(WaitCondition::Tag(holding_change_tag(&source)));
+	let policy = Arc::new(ScriptedPolicy::answering_with(move |ids| {
+		Ok(ids.iter().map(|id| (*id, waiting.clone())).collect())
+	}));
+	let engine_policy = policy.clone();
+	let (_dir, ledger) = ledger_with_purse(move |db| {
+		let durable = nft_engine_with_policy(db.clone(), engine_policy);
+		test_ledger_deps_with_engine(db, durable)
+	});
+	allocate(&ledger, 1).unwrap();
+	block_on(ledger.record_holdings(vec![(source, Some(unmoved_holding(100)))])).unwrap();
+	let transfer = TransferType::Foreign { input: source, into: ItemKey([0xee; 32]) };
+	let operation = OperationKey::new(b"product", [1; 32]);
+	block_on(ledger.start_transfers(TransferRequest { operation, from: PurseId(0), transfer }))
+		.unwrap();
+	wait_until(|| policy.batches().len() == 1, "the policy is asked");
+
+	block_on(ledger.record_holdings(vec![(source, None)])).unwrap();
+
+	wait_until(|| policy.batches().len() == 2, "the policy is asked again at once");
 }

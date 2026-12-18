@@ -1,4 +1,4 @@
-import struct TrUAPIHost.ProductId
+import TrUAPIHost
 import UIKit
 import PolkadotUI
 import Products
@@ -10,21 +10,27 @@ final class MainTabBarWireframe: MainTabBarWireframeProtocol {
     private let tabFactory: TabFactoryProtocol
     private let moduleNavigator: ModuleNavigating
     private weak var presentedSettings: UINavigationController?
+    private weak var presentedTransferRequest: UIViewController?
+    /// Strong: once the first route is shown, nothing else keeps the root presenter alive.
+    private let rootObserver: RootStateObserving
     /// Injected rather than read from the tab bar's view, which leaves the window under a full-screen modal.
     private weak var windowScene: UIWindowScene?
     private var paymentsSetupNotice: TopNoticeWindow?
     private var isPaymentsSetupNoticeDismissed = false
+    private var funding: FundingScreens?
 
     init(
         serviceCoordinator: ServiceCoordinatorProtocol,
         tabFactory: TabFactoryProtocol,
         moduleNavigator: ModuleNavigating,
-        windowScene: UIWindowScene?
+        windowScene: UIWindowScene?,
+        rootObserver: RootStateObserving
     ) {
         self.serviceCoordinator = serviceCoordinator
         self.tabFactory = tabFactory
         self.moduleNavigator = moduleNavigator
         self.windowScene = windowScene
+        self.rootObserver = rootObserver
     }
 
     func showPolkadotSignIn(with url: URL, view: MainTabBarViewProtocol?) {
@@ -79,6 +85,23 @@ final class MainTabBarWireframe: MainTabBarWireframeProtocol {
         view?.controller.topmostPresented.present(settings, animated: true)
     }
 
+    func leaveReplacedInstallation() {
+        rootObserver.didSettleInstallationStatus()
+    }
+
+    /// An open sheet follows newer requests itself, so only one is ever shown.
+    func showDeviceTransferRequest(_ request: DeviceTransferRequest, from view: MainTabBarViewProtocol?) {
+        guard presentedTransferRequest == nil else { return }
+
+        let requestView = DeviceTransferRequestViewFactory.createView(
+            request: request,
+            listener: serviceCoordinator.deviceTransferRequestListener,
+            observer: rootObserver
+        )
+        presentedTransferRequest = requestView.controller
+        view?.controller.topmostPresented.present(requestView.controller, animated: true)
+    }
+
     func showBackupSettings(from view: MainTabBarViewProtocol?) {
         guard
             let presenter = view?.controller.topmostPresented,
@@ -98,6 +121,34 @@ final class MainTabBarWireframe: MainTabBarWireframeProtocol {
         presentedSettings = settings
         settings.pushViewController(backup.controller, animated: false)
         presenter.present(settings, animated: true)
+    }
+}
+
+extension MainTabBarWireframe {
+    func attachFunding(view: MainTabBarViewProtocol?) {
+        guard funding == nil, let view else { return }
+
+        funding = FundingScreensFactory.createScreens(serviceCoordinator: serviceCoordinator, presentationView: view)
+    }
+
+    func presentFunding(_ entry: FundingEntry) {
+        funding?.present(entry)
+    }
+
+    func presentProviderFrame(_ frame: FundingFrame) {
+        funding?.present(frame)
+    }
+
+    func closeProviderFrames(entryId: String) {
+        funding?.closeFrames(entryId: entryId)
+    }
+
+    func showProviderFrameNotice(for request: FundingFrameRequest, onShow: @escaping () -> Void) {
+        funding?.showFrameNotice(for: request, onShow: onShow)
+    }
+
+    func showProviderNotWorking(_ providerId: ProductId) {
+        funding?.showProviderNotWorking(providerId)
     }
 }
 

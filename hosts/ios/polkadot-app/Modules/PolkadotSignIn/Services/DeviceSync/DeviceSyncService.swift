@@ -6,6 +6,9 @@ import MessageExchangeKit
 import AsyncExtensions
 import Operation_iOS
 import FoundationExt
+import Products
+import Coinage
+import KeyDerivation
 @preconcurrency import WebRTC
 
 protocol DeviceSyncServicing {
@@ -49,9 +52,13 @@ actor DeviceSyncService {
         remoteContactResolver: RemoteContactResolving = RemoteContactOperationFactory(),
         storageDependencies: DeviceSyncServiceStorageDependencies = .init(),
         contactsStorageService: ContactsLocalStorageServicing = ContactsLocalStorageService(),
+        notificationsCleaner: PushNotificationsCleaning = PushNotificationsCleaner(
+            storageFacade: UserDataStorageFacade.shared
+        ),
         storageFacade: StorageFacadeProtocol = UserDataStorageFacade.shared,
         updateIdProvider: DeviceSyncUpdateIdProviding = DeviceSyncUpdateIdProvider(),
         restartDelayPolicy: DeviceSyncRestartDelayPolicy = DeviceSyncRestartDelayPolicy(),
+        fileTransferFactory: (any DeviceSyncFileTransferMaking)? = nil,
         logger: LoggerProtocol = Logger.shared,
         peerEngineFactory: @escaping PeerEngineFactory = { peerAccountId, contextFactory in
             DeviceSyncPeerEngine(
@@ -68,6 +75,7 @@ actor DeviceSyncService {
         self.logger = logger
         exchangeDependencies = DeviceSyncExchangeDependencies(
             remoteContactResolver: remoteContactResolver,
+            noContactStrategy: DeviceSyncRetryOnceNoContactStrategy(),
             deviceRepositoryFactory: storageDependencies.deviceRepositoryFactory,
             contactRepositoryFactory: storageDependencies.contactRepositoryFactory,
             chatRepositoryFactory: storageDependencies.chatRepositoryFactory,
@@ -84,8 +92,24 @@ actor DeviceSyncService {
             ),
             ownSignKeyIds: ownSignKeyIds,
             contactsStorageService: contactsStorageService,
+            notificationsCleaner: notificationsCleaner,
             storageFacade: storageFacade,
-            updateIdProvider: updateIdProvider
+            updateIdProvider: updateIdProvider,
+            chatStateCollector: DeviceSyncChatStateCollector(databaseService: storageFacade.databaseService),
+            chatStateApplier: DeviceSyncChatStateApplier(
+                databaseService: storageFacade.databaseService,
+                remoteContactResolver: remoteContactResolver,
+                tldProvider: DotNsTldProviderFacade.shared,
+                logger: logger
+            ),
+            coinageStateCollector: DeviceSyncCoinageStateCollector(databaseService: storageFacade.databaseService),
+            coinageStateApplier: DeviceSyncCoinageStateApplier(
+                databaseService: storageFacade.databaseService,
+                coinKeyDeriver: CoinKeypairFactory(entropyManager: RootEntropyManager.shared),
+                transferStateStore: TransferStateCoreDataStore(storageFacade: storageFacade),
+                logger: logger
+            ),
+            fileTransferFactory: fileTransferFactory
         )
         self.peerEngineFactory = peerEngineFactory
     }
@@ -236,7 +260,7 @@ private extension DeviceSyncService {
                 )
             },
             flowFactory: { session in
-                DeviceSyncPeerConnectionFlow(
+                DevicePeerConnectionFlow(
                     signaler: session,
                     role: role,
                     configFactory: configFactory,
@@ -270,7 +294,7 @@ private extension DeviceSyncService {
 
     func makeExchange(
         for device: Chat.LocalDevice,
-        flow: any DeviceSyncPeerConnectionFlowing,
+        flow: any DevicePeerConnectionFlowing,
         peerLogger: LoggerProtocol,
         failureHandler: @escaping @Sendable (DeviceSyncConnectionFailure) async -> Void
     ) -> DeviceSyncExchange {

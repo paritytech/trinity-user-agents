@@ -8,11 +8,13 @@ use rusqlite::Connection;
 
 use super::{
 	dao,
-	keys::{ItemKey, ItemSlot},
+	keys::{ItemKey, ItemSecret},
 	purse::PurseId,
-	standing::{ItemRefusal, idle_items},
+	revoke_hint::RevokeDetectionHint,
+	scarcity::MoveBudget,
+	standing::{IdleItem, ItemRefusal, idle_items},
 };
-use crate::{runtime::AuthorityError, store::DbError};
+use crate::{chain::StorageWatchError, runtime::AuthorityError, store::DbError};
 
 /// Opaque bytes naming one handoff, shared by every key handed off together.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,6 +29,16 @@ pub struct HandoffRequest {
 	pub keys: BTreeSet<ItemKey>,
 	/// Names the handoff. No other handoff may use it.
 	pub tag: HandoffTag,
+}
+
+/// The secret of one handed-off item, as the seal receives it.
+pub struct HandedOffItem {
+	/// The item's secret.
+	pub secret: ItemSecret,
+	/// Where the item's NFT stands at its key, for the recipient to tell a
+	/// revoke that took the NFT from an NFT that has not arrived. `None` before the
+	/// tracker recorded the NFT's revision.
+	pub revoke_hint: Option<RevokeDetectionHint>,
 }
 
 /// Why a handoff did not happen. Nothing was written.
@@ -50,30 +62,65 @@ pub enum HandoffError<E> {
 	/// The database failed.
 	#[error(transparent)]
 	Db(#[from] DbError),
+	/// These items have no fee-less move left for the recipient's import.
+	#[error("{} items have no fee-less move left, expected one for the import", .0.len())]
+	ItemsMovesExhausted(Vec<ItemKey>),
+	/// The fee-less move budget could not be read.
+	#[error("the fee-less move budget could not be read: {0}")]
+	Budget(#[source] StorageWatchError),
 }
 
-/// Checks that the tag of `request` is unused and every key is idle in its
-/// purse, and returns the slot of each key, in order.
+/// Checks that the tag of `request` is unused, every key is idle in its
+/// purse and its NFT has a fee-less move left under `budget` for the
+/// recipient's import, and returns each key as it stands, in order.
 pub fn validate_handoff<E>(
 	conn: &Connection,
 	request: &HandoffRequest,
-) -> Result<Vec<ItemSlot>, HandoffError<E>> {
+	budget: &MoveBudget,
+) -> Result<Vec<IdleItem>, HandoffError<E>> {
 	if dao::handoff_tag_in_use(conn, &request.tag)? {
 		return Err(HandoffError::TagInUse(request.tag.clone()));
 	}
 	let items = idle_items::<HandoffError<E>>(conn, request.from, &request.keys)?;
-	Ok(items.into_iter().map(|item| item.slot).collect())
+	validate_item_movable_by_recipient(&items, budget)?;
+	Ok(items)
 }
 
-/// Records every key of `request` as handed off, after checking again that the
-/// tag is unused and every key is idle.
+/// Checks that every one of `items` has a fee-less move left under `budget`
+/// for the recipient's import. Refuses the first item whose moves the tracker
+/// has not recorded yet as unavailable for now, and otherwise names every
+/// item with no fee-less move left.
+fn validate_item_movable_by_recipient<E>(
+	items: &[IdleItem],
+	budget: &MoveBudget,
+) -> Result<(), HandoffError<E>> {
+	let mut exhausted = Vec::new();
+	for item in items {
+		let moves = item.moves.ok_or(ItemRefusal::Unavailable(item.key))?;
+		if budget.is_exhausted(moves) {
+			exhausted.push(item.key);
+		}
+	}
+	if exhausted.is_empty() {
+		return Ok(());
+	}
+	Err(HandoffError::ItemsMovesExhausted(exhausted))
+}
+
+/// Records each key of `sealed` as handed off at the revision the cheque was
+/// sealed with. Checks again first that the tag of `request` is unused and
+/// every key is idle with a fee-less move left.
 pub fn record_handoff<E>(
 	tx: &rusqlite::Transaction<'_>,
 	request: &HandoffRequest,
+	budget: &MoveBudget,
+	sealed: &[IdleItem],
 ) -> Result<(), HandoffError<E>> {
-	validate_handoff::<E>(tx, request)?;
-	let keys: Vec<ItemKey> = request.keys.iter().copied().collect();
-	Ok(dao::insert_handoffs(tx, &keys, &request.tag)?)
+	validate_handoff::<E>(tx, request, budget)?;
+	for item in sealed {
+		dao::insert_handoff(tx, &item.key, item.revision, &request.tag)?;
+	}
+	Ok(())
 }
 
 #[cfg(test)]

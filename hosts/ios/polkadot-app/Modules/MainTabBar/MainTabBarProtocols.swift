@@ -9,6 +9,7 @@ protocol MainTabBarViewProtocol: ControllerBackedProtocol, AppWidgetManaging {
     func show(slots: [TabBarSlot], selecting tab: TabBarItem)
     func select(tab: TabBarItem)
     func setLabels(visible: Bool)
+    func setAlwaysShown(_ isOn: Bool)
     func showSPATabs(_ viewModels: [SPATabChipViewModel])
     func showChainStatus(_ rows: [ChainConnectionStatusViewModel])
     func showProductGamePill(_ viewModel: ProductGamePillViewModel?)
@@ -27,6 +28,8 @@ protocol MainTabBarPresenterProtocol: AnyObject {
 
 protocol MainTabBarInteractorInputProtocol: AnyObject {
     func setup()
+    /// Lets the core present the provider's screen `request` asked for.
+    func openProviderFrame(_ request: FundingFrameRequest)
 }
 
 @MainActor
@@ -40,8 +43,12 @@ protocol MainTabBarInteractorOutputProtocol: AnyObject {
     func didReceiveSPATabs(_ tabs: [SPATab])
     func didReceiveChainStatus(_ rows: [ChainConnectionStatusViewModel])
     func didReceiveTabBarLabelsEnabled(_ isEnabled: Bool)
+    func didReceiveTabBarAlwaysShown(_ isOn: Bool)
     func didReceiveProductGamePill(_ pill: ProductGamePill?)
     func didReceivePaymentsSetupWaiting(_ isWaiting: Bool)
+    func didReceiveDeviceTransferRequest(_ request: DeviceTransferRequest)
+    func didReceiveInstallationStatus(_ status: InstallationStatus)
+    func didReceive(fundingEvent: FundingEvent)
     func didReceiveRestoredBalanceWaiting(_ isWaiting: Bool)
 }
 
@@ -53,6 +60,15 @@ protocol MainTabBarWireframeProtocol: AnyObject {
     func openChat(_ model: ChatOpenModel)
     func showConnectionStatus(_ viewModel: ConnectionStatusSheetViewModel, from view: MainTabBarViewProtocol?)
     func showSettings(from view: MainTabBarViewProtocol?)
+    func showDeviceTransferRequest(_ request: DeviceTransferRequest, from view: MainTabBarViewProtocol?)
+    func leaveReplacedInstallation()
+
+    func attachFunding(view: MainTabBarViewProtocol?)
+    func presentFunding(_ entry: FundingEntry)
+    func presentProviderFrame(_ frame: FundingFrame)
+    func closeProviderFrames(entryId: String)
+    func showProviderFrameNotice(for request: FundingFrameRequest, onShow: @escaping () -> Void)
+    func showProviderNotWorking(_ providerId: ProductId)
     func showBackupSettings(from view: MainTabBarViewProtocol?)
 }
 

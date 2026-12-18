@@ -46,34 +46,38 @@ lane :build_app_simulator do |options|
     # triangle-e2e CI runners that consume this artifact (macos-latest,
     # macos-14-large, parity-macos) are all Apple Silicon, so the x86_64
     # slice would be dead weight regardless.
-    sh(
-      [
-        "xcodebuild",
-        "build",
-        "-project", "polkadot-app.xcodeproj",
-        "-scheme", scheme,
-        "-configuration", configuration,
-        "-sdk", "iphonesimulator",
-        "-destination", "'generic/platform=iOS Simulator'",
-        "-derivedDataPath", derived_data_path,
-        "-clonedSourcePackagesDirPath", "source_packages",
-        "-skipPackagePluginValidation",
-        "-skipMacroValidation",
-        "ARCHS=arm64",
-        "ONLY_ACTIVE_ARCH=NO",
-        # E2E_TEST gates the simulator-only onboarding enablers (attest /
-        # jailbreak / LocalAuth / WebView inspection). It lives ONLY here, in
-        # the triangle-e2e build lane — never in an xcconfig — so it can never
-        # reach a device or Release/Nightly App Store build. A plain simulator
-        # build (local dev, or a Nightly sim build without this lane) keeps the
-        # real code paths.
-        "SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) E2E_TEST'",
-        'CODE_SIGN_IDENTITY="-"',
-        "CODE_SIGNING_REQUIRED=NO",
-        "CODE_SIGNING_ALLOWED=YES",
-        "RUN_IN_CI=#{ENV['RUN_IN_CI'] || 'true'}"
-      ].join(" ")
-    )
+    arguments = [
+      "xcodebuild",
+      "build",
+      "-project", "polkadot-app.xcodeproj",
+      "-scheme", scheme,
+      "-configuration", configuration,
+      "-sdk", "iphonesimulator",
+      "-destination", "'generic/platform=iOS Simulator'",
+      "-derivedDataPath", derived_data_path,
+      "-clonedSourcePackagesDirPath", "source_packages",
+      "-skipPackagePluginValidation",
+      "-skipMacroValidation",
+      "ARCHS=arm64",
+      "ONLY_ACTIVE_ARCH=NO",
+      # E2E_TEST gates the simulator-only onboarding enablers (attest /
+      # jailbreak / LocalAuth / WebView inspection). It lives ONLY here, in
+      # the triangle-e2e build lane — never in an xcconfig — so it can never
+      # reach a device or Release/Nightly App Store build. A plain simulator
+      # build (local dev, or a Nightly sim build without this lane) keeps the
+      # real code paths.
+      "SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) E2E_TEST'",
+      'CODE_SIGN_IDENTITY="-"',
+      "CODE_SIGNING_REQUIRED=NO",
+      "CODE_SIGNING_ALLOWED=YES",
+      "RUN_IN_CI=#{ENV['RUN_IN_CI'] || 'true'}"
+    ]
+    # The Trinity stack build config, when the caller names one. Release's
+    # xcconfig names none, so a Release build fails without it.
+    require "shellwords"
+    stack_build_config = ENV["TRINITY_STACK_BUILD_CONFIG"].to_s
+    arguments << "TRINITY_STACK_BUILD_CONFIG=#{stack_build_config.shellescape}" unless stack_build_config.empty?
+    sh(arguments.join(" "))
 
     # Copy the produced .app out of derivedData into build_simulator/ so
     # downstream CI steps (zip, upload-artifact, gh-release) have a stable

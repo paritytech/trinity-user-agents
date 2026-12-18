@@ -263,11 +263,7 @@ impl PublicProfilesService {
 }
 
 fn validate_username(username: &str) -> Result<(), PublicProfileError> {
-	if is_dns_label(username) || is_dotted_lite_username(username) {
-		Ok(())
-	} else {
-		Err(PublicProfileError::InvalidUsername)
-	}
+	(is_dns_label(username) || is_dotted_lite_username(username)).ok_or(PublicProfileError::InvalidUsername)
 }
 
 fn username_node(tld: &str, username: &str) -> [u8; 32] {

@@ -3,9 +3,9 @@
 
 use std::sync::Arc;
 
-use trinity_stack::{Pointer, Refresh, StackReader};
 use truapi::latest::GenericError;
 
+use super::held::CopyRules;
 use crate::platform::{CoreStorage, CoreStorageKey};
 
 /// The store of each stack's descriptor record. A record is opaque to the
@@ -16,10 +16,18 @@ pub trait StackRecords: Send + Sync {
 	/// Read once, while the runtime is built.
 	async fn read_stack_record(&self, stack_id: &str) -> Result<Option<Vec<u8>>, GenericError>;
 
-	/// Stores `record` for `stack_id`, unless `check` says the record already
-	/// there holds a newer copy. Two runtimes can refresh at once while a host
-	/// rebuilds its runtime, and the slower one must not put an older copy
-	/// back. A store checks and writes in one transaction where it can.
+	/// Stores `record` for `stack_id`, unless `check` keeps the record already
+	/// there. Two runtimes can refresh at once while a host rebuilds its
+	/// runtime, and the slower one must not put an older copy back, except
+	/// for a stack without a key, whose record is always replaced. A store
+	/// checks and writes in one transaction where it can.
+	///
+	/// `check` judges the stored record under the writing build's rules. Two
+	/// builds with different reserved values or bundled copies can share a
+	/// store, such as two deployments on one web origin, and each ignores the
+	/// record the other takes. Only a fetch that the build takes or finds
+	/// unchanged replaces such a record, so the store settles on the record
+	/// of the build that takes the published copy.
 	async fn write_stack_record(
 		&self,
 		stack_id: &str,
@@ -28,33 +36,55 @@ pub trait StackRecords: Send + Sync {
 	) -> Result<(), GenericError>;
 }
 
-/// Whether a record may replace the one already stored for its stack: not
-/// when the stored one holds a higher `sequence`. A stored record that no
-/// longer reads is replaced.
+/// Whether a record may replace the one stored for its stack: not when the
+/// stored one holds a copy that passes the core's rules at a higher
+/// `sequence`.
+///
+/// A record with a copy the core took replaces any other stored record. The
+/// core never starts from one it ignores, so keeping it would block every
+/// lower `sequence`. A record that only drops the `ETag` of the copy the core
+/// held replaces no record the core ignores: that record may be one another
+/// build sharing the store takes.
+///
+/// A stack without a key has no rollback protection (RFC 1), so its record
+/// is always replaced.
 pub struct ReplaceCheck {
-	pointer: Pointer,
+	rules: CopyRules,
 	sequence: Option<u32>,
+	replaces_ignored: bool,
 }
 
 impl ReplaceCheck {
-	/// The check for storing `record`, a record of the stack `pointer` names.
-	pub fn new(pointer: Pointer, record: &[u8]) -> Self {
-		let sequence = record_sequence(&pointer, record);
-		Self { pointer, sequence }
+	/// The check for storing `record`, which holds a copy the core took,
+	/// under `rules`.
+	pub fn new(rules: CopyRules, record: &[u8]) -> Self {
+		let sequence = passing_sequence(&rules, record);
+		Self { rules, sequence, replaces_ignored: true }
+	}
+
+	/// The check for storing `record`, the copy the core held stored again
+	/// without its `ETag`, under `rules`.
+	pub fn without_etag(rules: CopyRules, record: &[u8]) -> Self {
+		Self { replaces_ignored: false, ..Self::new(rules, record) }
 	}
 
 	/// Whether the record may replace `existing`.
 	#[must_use]
 	pub fn replaces(&self, existing: &[u8]) -> bool {
-		record_sequence(&self.pointer, existing) <= self.sequence
+		if self.rules.pointer().key().is_none() {
+			return true;
+		}
+		match passing_sequence(&self.rules, existing) {
+			Some(existing) => Some(existing) <= self.sequence,
+			None => self.replaces_ignored,
+		}
 	}
 }
 
-/// The `sequence` of the copy in `record`, or `None` when it no longer reads.
-fn record_sequence(pointer: &Pointer, record: &[u8]) -> Option<u32> {
-	let mut reader = StackReader::new(Refresh::Never);
-	reader.load(pointer, None, Some(record)).ok()?;
-	Some(reader.get(pointer, 0).current?.stack.descriptor.sequence)
+/// The `sequence` of the copy in `record`, or `None` when it holds none that
+/// passes `rules`.
+fn passing_sequence(rules: &CopyRules, record: &[u8]) -> Option<u32> {
+	rules.stored_copy(record).ok().flatten().map(|copy| copy.descriptor.sequence)
 }
 
 /// The stack's record kept in a host's [`CoreStorage`], under
