@@ -2193,6 +2193,40 @@ impl crate::runtime::ChatUserActionLink for WorkerChatLink {
 			.map_err(crate::interrupt::interrupt_into_latest)
 		})
 	}
+
+	fn messages_query(
+		&self,
+		request: latest::ProductChatMessagesQueryRequest,
+	) -> BoxFuture<
+		'static,
+		Result<
+			latest::ProductChatMessagesQueryResponse,
+			truapi::CallError<latest::ProductChatQueryError>,
+		>,
+	> {
+		use truapi::versioned::chat::ProductChatMessagesQueryRequest;
+		// A connection that ended or whose Chat surface is unbound never
+		// receives the query.
+		let allowed = match self.connection.upgrade() {
+			Some(connection) => connection.chat_user_actions_allowed(),
+			None => Err(truapi::CallError::Denied),
+		};
+		if allowed.is_err() {
+			return Box::pin(futures::future::ready(Err(truapi::CallError::Denied)));
+		}
+		let subscriptions = self.host_subscriptions.clone();
+		let transport: Arc<dyn Transport> = self.transport.clone();
+		Box::pin(async move {
+			crate::generated::dispatcher::chat_messages_query(
+				&subscriptions,
+				transport,
+				ProductChatMessagesQueryRequest::V2(request),
+			)
+			.await
+			.map(truapi::versioned::IntoLatest::into_latest)
+			.map_err(crate::interrupt::interrupt_into_latest)
+		})
+	}
 }
 
 /// Calls a funding provider's worker through its product connection, each

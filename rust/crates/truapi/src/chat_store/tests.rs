@@ -2388,4 +2388,5 @@ fn the_user_edits_their_text_and_places_and_removes_a_reaction() {
 	assert!(matches!(error, ChatStoreError::InvalidData { .. }), "{error:?}");
 }
 
+mod product_rooms;
 mod user_actions;

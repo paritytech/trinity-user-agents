@@ -1,0 +1,383 @@
+//! A room whose product keeps its messages: nothing of it reaches the
+//! database, its open screen shows what the product gives, and the user's
+//! actions go to the product only while the room keeps its messages there.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use futures::future::{self, BoxFuture};
+use truapi::{
+	CallError,
+	latest::{
+		ChatPageAnchor, ChatUserAction, ProductChatMessagesQueryRequest,
+		ProductChatMessagesQueryResponse, ProductChatQueryError, ProductChatUserActionError,
+		ProductChatUserActionRequest, ProductChatUserActionResponse,
+	},
+};
+
+use super::*;
+use crate::{
+	chat_store::product_rooms::{
+		ProductRoomEvent, WindowCacheEntry, WindowLimits, open_product_room,
+	},
+	runtime::{ChatUserActionLink, ChatUserActions, WorkerHold},
+	test_support::wait_until,
+	time::ManualTimer,
+};
+
+/// Make `room_id` keep its messages in the product, as a `create_room` with
+/// `product_source` would once the host serves it. Answers the new
+/// configuration generation.
+fn make_product_kept(store: &SqliteChatStore, ctx: &ProductContext, room_id: &str) -> u32 {
+	let support = ChatHostRoomSupport { product_source: true, reaction_details: false };
+	let requested = ChatRoomConfig { product_source: true, ..ChatRoomConfig::default() };
+	let ChatRoomConfigDecision::Store { config, .. } =
+		chat_room_config_decision(None, requested, support)
+	else {
+		panic!("a configuration that keeps messages in the product is stored");
+	};
+	let product_id = ctx.product_id.clone();
+	let room_name = room_id.to_owned();
+	block_on(store.write(move |conn| {
+		conn.execute(
+			r#"UPDATE chat_rooms
+			   SET config = ?1, config_generation = config_generation + 1
+			   WHERE product_id = ?2 AND room_id = ?3"#,
+			params![config, product_id.as_str(), room_name],
+		)?;
+		Ok(())
+	}))
+	.unwrap();
+	room(store, ctx, room_id).expect("the room exists").config_generation
+}
+
+fn kept_room() -> (tempfile::TempDir, SqliteChatStore, ProductContext, u32) {
+	let (dir, _path, store) = open_store();
+	let ctx = product_ctx("example.dot");
+	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
+	let generation = make_product_kept(&store, &ctx, ROOM);
+	(dir, store, ctx, generation)
+}
+
+fn key(ctx: &ProductContext) -> ProductRoomKey {
+	ProductRoomKey { product_id: ctx.product_id.clone(), room_id: ROOM.into() }
+}
+
+fn contact(id: &str) -> ChatMessage {
+	ChatMessage { status: ChatMessageStatus::Delivered, ..message(id, "contact", "hi") }
+}
+
+fn page(messages: Vec<ChatMessage>) -> ProductRoomPageAnswer {
+	Ok(ProductChatMessagesQueryResponse { messages, next: None })
+}
+
+/// A product that answers each page and each action as the test scripted.
+#[derive(Default)]
+struct ScriptedProduct {
+	pages: Mutex<Vec<ProductRoomPageAnswer>>,
+	answers: Mutex<Vec<ProductRoomActionAnswer>>,
+	asked: Mutex<Vec<ProductChatMessagesQueryRequest>>,
+	acted: Mutex<Vec<(u32, ChatUserAction)>>,
+}
+
+impl ProductRoomLink for ScriptedProduct {
+	fn messages_page(
+		&self,
+		_product_id: &ProductId,
+		request: ProductChatMessagesQueryRequest,
+	) -> BoxFuture<'static, ProductRoomPageAnswer> {
+		self.asked.lock().unwrap().push(request);
+		let mut pages = self.pages.lock().unwrap();
+		let answer = if pages.is_empty() { Err(CallError::Unsupported) } else { pages.remove(0) };
+		Box::pin(future::ready(answer))
+	}
+
+	fn user_action(
+		&self,
+		_product_id: &ProductId,
+		generation: u32,
+		request: ProductChatUserActionRequest,
+	) -> BoxFuture<'static, ProductRoomActionAnswer> {
+		self.acted.lock().unwrap().push((generation, request.action));
+		let mut answers = self.answers.lock().unwrap();
+		let answer = if answers.is_empty() {
+			Ok(ProductChatUserActionResponse::Acknowledged)
+		} else {
+			answers.remove(0)
+		};
+		Box::pin(future::ready(answer))
+	}
+
+	fn hold_worker(&self, _product_id: &ProductId) -> Option<WorkerHold> {
+		None
+	}
+}
+
+/// What the screen of a room was shown.
+#[derive(Default)]
+struct Screen {
+	windows: Mutex<Vec<NativeProductRoomWindow>>,
+	closed: AtomicBool,
+}
+
+impl NativeProductRoomObserver for Screen {
+	fn on_window(&self, window: NativeProductRoomWindow) {
+		self.windows.lock().unwrap().push(window);
+	}
+
+	fn on_closed(&self) {
+		self.closed.store(true, Ordering::SeqCst);
+	}
+}
+
+impl Screen {
+	fn last(&self) -> Option<NativeProductRoomWindow> {
+		self.windows.lock().unwrap().last().cloned()
+	}
+
+	fn ids(&self) -> Vec<String> {
+		self.last()
+			.map(|window| {
+				window.messages.into_iter().map(|shown| shown.message.message_id).collect()
+			})
+			.unwrap_or_default()
+	}
+
+	fn ready(&self) -> bool {
+		self.last()
+			.is_some_and(|window| window.readiness == NativeProductRoomReadiness::Ready)
+	}
+}
+
+fn open(
+	store: &SqliteChatStore,
+	ctx: &ProductContext,
+	product: &Arc<ScriptedProduct>,
+) -> (Arc<NativeProductRoom>, Arc<Screen>) {
+	assert!(store.product_rooms().install_link(product.clone()), "a fresh store takes a link");
+	let screen = Arc::new(Screen::default());
+	let room =
+		block_on(open_product_room(store, key(ctx), screen.clone())).expect("the room opens");
+	(room, screen)
+}
+
+#[test]
+fn a_feed_update_of_a_product_kept_room_reaches_its_screen_not_the_database() {
+	let (_dir, store, ctx, _) = kept_room();
+	let mut events = store.product_rooms().open(key(&ctx));
+	let revision = block_on(store.commit_revision()).unwrap();
+
+	assert_eq!(
+		update(&store, &ctx, ROOM, new_message("m1", "contact", "hi")),
+		Ok(ChatFeedOutcome::Applied)
+	);
+
+	assert_eq!(
+		block_on(events.next()),
+		Some(ProductRoomEvent::Feed(new_message("m1", "contact", "hi")))
+	);
+	assert!(messages(&store, &ctx, ROOM).is_empty(), "the database keeps no message of the room");
+	assert_eq!(block_on(store.commit_revision()).unwrap(), revision);
+}
+
+#[test]
+fn the_user_writes_nothing_of_a_product_kept_room_to_the_database() {
+	let (_dir, store, ctx, _) = kept_room();
+	let appended = block_on(store.append_user_message(
+		&ctx.product_id,
+		ROOM,
+		None,
+		ChatMessageBody::Text { text: "hi".into() },
+		None,
+		None,
+	));
+	assert_eq!(appended.map(|sent| sent.route), Err(ChatStoreError::ProductStoredRoom));
+	assert_eq!(
+		block_on(store.mark_room_seen(&ctx.product_id, ROOM, None)).map(|_| ()),
+		Err(ChatStoreError::ProductStoredRoom)
+	);
+}
+
+// A new configuration can move the messages of the room to the host, so the
+// page kept of the old one goes and the open screen starts again.
+#[test]
+fn a_new_configuration_restarts_the_open_screens_and_drops_the_kept_page() {
+	let (_dir, store, ctx, generation) = kept_room();
+	let entry = WindowCacheEntry { messages: vec![contact("m1")], seen: None, reported_seen: None };
+	store.product_rooms().keep(key(&ctx), generation, entry);
+	let mut events = store.product_rooms().open(key(&ctx));
+
+	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
+
+	assert_eq!(block_on(events.next()), Some(ProductRoomEvent::Reset));
+	assert_eq!(store.product_rooms().kept(&key(&ctx), generation), None);
+}
+
+#[test]
+fn an_open_room_shows_the_newest_page_then_live_messages_and_keeps_none() {
+	let (_dir, store, ctx, _) = kept_room();
+	let product = Arc::new(ScriptedProduct::default());
+	product.pages.lock().unwrap().push(page(vec![contact("m1"), contact("m2")]));
+	let (_room, screen) = open(&store, &ctx, &product);
+
+	wait_until(|| screen.ready() && screen.ids() == ["m1", "m2"], "the newest page shows");
+	assert_eq!(
+		product.asked.lock().unwrap().clone(),
+		[ProductChatMessagesQueryRequest {
+			room_id: ROOM.into(),
+			anchor: ChatPageAnchor::Before { cursor: None },
+			page_size: WindowLimits::SCREEN.page_size,
+		}]
+	);
+	let unread: Vec<bool> =
+		screen.last().unwrap().messages.iter().map(|shown| shown.unread).collect();
+	assert_eq!(unread, [true, true], "opening the room marks nothing seen");
+
+	update(&store, &ctx, ROOM, ChatFeedUpdate::New(contact("m3"))).unwrap();
+	wait_until(|| screen.ids() == ["m1", "m2", "m3"], "a live message shows last");
+	assert!(messages(&store, &ctx, ROOM).is_empty(), "the database keeps no message of the room");
+}
+
+// The product keeps the message, so the one it created is the message the
+// user sent. One it only acknowledged shows once its feed brings it.
+#[test]
+fn a_message_the_product_created_shows_and_an_acknowledged_one_waits_for_the_feed() {
+	let (_dir, store, ctx, generation) = kept_room();
+	let product = Arc::new(ScriptedProduct::default());
+	product.pages.lock().unwrap().push(page(Vec::new()));
+	let created = message("created", "user", "hello");
+	product.answers.lock().unwrap().extend([
+		Ok(ProductChatUserActionResponse::MessageCreated(created)),
+		Ok(ProductChatUserActionResponse::Acknowledged),
+	]);
+	let (room, screen) = open(&store, &ctx, &product);
+	wait_until(|| screen.ready(), "the newest page shows");
+
+	assert_eq!(
+		block_on(room.send_text("hello".into(), None)),
+		NativeProductRoomActionOutcome::Done
+	);
+	wait_until(|| screen.ids() == ["created"], "the created message shows");
+	assert_eq!(
+		block_on(room.send_text("again".into(), None)),
+		NativeProductRoomActionOutcome::Done
+	);
+	assert_eq!(screen.ids(), ["created"]);
+
+	let acted = product.acted.lock().unwrap().clone();
+	assert_eq!(acted.len(), 2);
+	for (acted_generation, action) in acted {
+		assert_eq!(acted_generation, generation, "each action names the configuration it saw");
+		let ChatUserAction::NewMessage { message_id, timestamp, .. } = action else {
+			panic!("a text the user sends is a new message");
+		};
+		assert!(message_id.is_some() && timestamp.is_some(), "the host chose its id and time");
+	}
+}
+
+#[test]
+fn a_refused_edit_is_undone_and_carries_the_reason_of_the_product() {
+	let (_dir, store, ctx, _) = kept_room();
+	let product = Arc::new(ScriptedProduct::default());
+	product.pages.lock().unwrap().push(page(vec![message("m1", "user", "before")]));
+	product.answers.lock().unwrap().push(Err(CallError::Domain(
+		ProductChatUserActionError::Rejected { reason: "not now".into() },
+	)));
+	let (room, screen) = open(&store, &ctx, &product);
+	wait_until(|| screen.ids() == ["m1"], "the newest page shows");
+
+	assert_eq!(
+		block_on(room.edit("m1".into(), "after".into())),
+		NativeProductRoomActionOutcome::Refused { reason: Some("not now".into()) }
+	);
+	let body = screen.last().unwrap().messages[0].message.body.clone();
+	assert_eq!(body, ChatMessageBody::Text { text: "before".into() });
+}
+
+#[test]
+fn a_room_that_moves_its_messages_to_the_host_closes_its_screen() {
+	let (_dir, store, ctx, _) = kept_room();
+	let product = Arc::new(ScriptedProduct::default());
+	product.pages.lock().unwrap().push(page(vec![contact("m1")]));
+	let (_room, screen) = open(&store, &ctx, &product);
+	wait_until(|| screen.ready(), "the newest page shows");
+
+	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
+
+	wait_until(|| screen.closed.load(Ordering::SeqCst), "the screen hears the room moved");
+}
+
+/// A Worker that takes every action and gives an empty page.
+#[derive(Default)]
+struct AnsweringWorker {
+	sent: Mutex<Vec<ProductChatUserActionRequest>>,
+}
+
+impl ChatUserActionLink for AnsweringWorker {
+	fn user_action(
+		&self,
+		request: ProductChatUserActionRequest,
+	) -> BoxFuture<'static, ProductRoomActionAnswer> {
+		self.sent.lock().unwrap().push(request);
+		Box::pin(future::ready(Ok(ProductChatUserActionResponse::Acknowledged)))
+	}
+
+	fn messages_query(
+		&self,
+		_request: ProductChatMessagesQueryRequest,
+	) -> BoxFuture<'static, ProductRoomPageAnswer> {
+		Box::pin(future::ready(page(Vec::new())))
+	}
+}
+
+// One route per action: an action reaches the product only in a room that
+// keeps its messages there, under the configuration the user acted in, and
+// a room the host stores never takes this route.
+#[test]
+fn the_product_hears_only_of_actions_in_a_room_it_keeps_under_the_same_configuration() {
+	let (_dir, store, ctx, generation) = kept_room();
+	create_room(&store, &ctx, "stored", ChatRoomConfig::default()).unwrap();
+	let store = Arc::new(store);
+	let actions = Arc::new(ChatUserActions::new(
+		Weak::new(),
+		Spawner::for_test(),
+		Arc::new(ManualTimer::default()),
+	));
+	assert!(actions.install(store.clone()));
+	let worker = Arc::new(AnsweringWorker::default());
+	actions.link(&ctx.product_id, 8, worker.clone());
+	let link = store.product_rooms().link().expect("the runtime installed its route");
+	let act = |room_id: &str, generation| {
+		block_on(link.user_action(
+			&ctx.product_id,
+			generation,
+			ProductChatUserActionRequest {
+				room_id: room_id.into(),
+				action: ChatUserAction::Seen { message_id: "m1".into() },
+			},
+		))
+	};
+	let not_available = Err(CallError::Domain(ProductChatUserActionError::NotAvailable));
+
+	assert_eq!(act("stored", 0), not_available);
+	assert_eq!(act(ROOM, generation + 1), not_available);
+	assert_eq!(act(ROOM, generation), Ok(ProductChatUserActionResponse::Acknowledged));
+	assert_eq!(
+		worker.sent.lock().unwrap().len(),
+		1,
+		"the Worker took the room's action without a registration"
+	);
+
+	let ask = |room_id: &str, page_size| {
+		block_on(link.messages_page(
+			&ctx.product_id,
+			ProductChatMessagesQueryRequest {
+				room_id: room_id.into(),
+				anchor: ChatPageAnchor::Before { cursor: None },
+				page_size,
+			},
+		))
+	};
+	assert_eq!(ask("stored", 10), Err(CallError::Domain(ProductChatQueryError::NotAvailable)));
+	assert!(matches!(ask(ROOM, 0), Err(CallError::MalformedFrame { .. })));
+	assert_eq!(ask(ROOM, 10), page(Vec::new()));
+}
