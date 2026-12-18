@@ -10,7 +10,7 @@ protocol StackNoticePresenterProtocol: AnyObject, Sendable {
 
 /// Where a stack notice appears.
 @MainActor
-protocol StackNoticeDisplaying: AnyObject {
+protocol StackNoticeBannerProtocol: AnyObject {
     /// Shows `notice` until ``hide()``.
     func show(_ notice: StackNotice, onClose: @escaping () -> Void)
     func hide()
@@ -26,10 +26,10 @@ final class StackNoticePresenter: StackNoticePresenterProtocol {
         tracker: StackNoticeTracker(audience: .ofThisBuild)
     )
 
-    private let display: StackNoticeDisplaying
+    private let display: StackNoticeBannerProtocol
     private let tracker: StackNoticeTracker
 
-    init(display: StackNoticeDisplaying, tracker: StackNoticeTracker) {
+    init(display: StackNoticeBannerProtocol, tracker: StackNoticeTracker) {
         self.display = display
         self.tracker = tracker
     }
@@ -73,7 +73,7 @@ extension StackNoticeAudience {
 /// active: a notice that came while no scene was connected, or whose scene the system has since disconnected,
 /// still reaches the user.
 @MainActor
-final class StackNoticeBanner: StackNoticeDisplaying {
+final class StackNoticeBanner: StackNoticeBannerProtocol {
     private let application: UIApplication
     private var window: TopNoticeWindow?
     private var content: StackNoticeView?
