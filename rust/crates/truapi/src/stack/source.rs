@@ -233,12 +233,12 @@ pub struct StackStatus {
 	pub expired: bool,
 	/// The core stored a newer copy that changes the genesis hash of the relay,
 	/// Asset Hub, People or Bulletin chain, the network, the generation, or one
-	/// of the host's [`StackServices`]. It runs that copy from its next start,
-	/// so build the runtime and read the host's services again to follow it. A
-	/// native host also gets it from the first status when its
-	/// `launch_services` differ from the starting copy's. A copy that changes a
-	/// field the first copy pins, such as the TLD, never sets it: the core
-	/// refuses that copy.
+	/// of the host's [`StackServices`](super::StackServices). It runs that copy
+	/// from its next start, so build the runtime and read the host's services
+	/// again to follow it. A native host also gets it from the first status
+	/// when its `launch_services` differ from the starting copy's. A copy that
+	/// changes a field the first copy pins, such as the TLD, never sets it: the
+	/// core refuses that copy.
 	pub restart_required: bool,
 	/// The last finished fetch, or `None` before the first one. A fetch that
 	/// changed the stored record finishes once that record is stored or its
