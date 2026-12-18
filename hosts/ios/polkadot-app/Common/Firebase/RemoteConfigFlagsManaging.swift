@@ -5,5 +5,5 @@ protocol RemoteConfigFlagsManaging: AnyObject {
 
     func flags() -> [RemoteConfigFlag]
     func save(value: Bool, for flag: RemoteConfigFlag)
-    func installationId() async throws -> String
+    func firebaseInstallationId() async throws -> String
 }

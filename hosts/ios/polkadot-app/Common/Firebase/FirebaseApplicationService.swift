@@ -322,7 +322,7 @@ extension FirebaseApplicationService: RemoteConfigFlagsManaging {
         flagOverrideStore.save(value: value, for: flag)
     }
 
-    func installationId() async throws -> String {
+    func firebaseInstallationId() async throws -> String {
         try await Installations.installations().installationID()
     }
 }

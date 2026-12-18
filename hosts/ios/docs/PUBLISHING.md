@@ -182,8 +182,8 @@ Optional — an absent key disables or degrades the feature it drives:
 Feature Flags screen in the debug menu, which a shake opens. It lists every
 value Remote Config serves as `true` or `false`. A flag switched there is saved
 on the device and read in place of the Firebase value until it is switched
-back. The screen also shows the installation ID and the environment signal the
-build sends, which Remote Config conditions match on.
+back. The screen also shows the Firebase installation ID and the environment
+signal the build sends, which Remote Config conditions match on.
 
 **Chain ids per environment.** `KnownChainId` (`polkadot-app/AppConfig/KnownChains.swift`)
 hardcodes the `chainId` strings the app looks up in `chains_v2`, and

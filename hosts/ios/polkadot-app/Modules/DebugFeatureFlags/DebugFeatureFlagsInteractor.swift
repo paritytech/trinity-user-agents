@@ -30,8 +30,8 @@ extension DebugFeatureFlagsInteractor: DebugFeatureFlagsInteractorInputProtocol 
             await self?.presenter?.didReceive(flags: flagsManager.flags())
 
             do {
-                let installationId = try await flagsManager.installationId()
-                await self?.presenter?.didReceive(installationId: installationId)
+                let firebaseInstallationId = try await flagsManager.firebaseInstallationId()
+                await self?.presenter?.didReceive(firebaseInstallationId: firebaseInstallationId)
             } catch {
                 logger.error("Firebase installation ID unavailable: \(error)")
             }

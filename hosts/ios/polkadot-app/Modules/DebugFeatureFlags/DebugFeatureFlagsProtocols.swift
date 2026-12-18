@@ -18,7 +18,7 @@ protocol DebugFeatureFlagsInteractorInputProtocol: AnyObject {
 @MainActor
 protocol DebugFeatureFlagsInteractorOutputProtocol: AnyObject {
     func didReceive(environment: String)
-    func didReceive(installationId: String)
+    func didReceive(firebaseInstallationId: String)
     func didReceive(flags: [RemoteConfigFlag])
 }
 

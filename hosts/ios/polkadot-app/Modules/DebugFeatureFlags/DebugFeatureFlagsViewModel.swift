@@ -4,13 +4,13 @@ import SwiftUI
 enum DebugFeatureFlagsViewModel {
     struct Content {
         var environment = ""
-        var installationId: String?
+        var firebaseInstallationId: String?
         var flags: [RemoteConfigFlag] = []
     }
 
     static func makeSections(
         content: Content,
-        onCopyInstallationId: @escaping () -> Void,
+        onCopyFirebaseInstallationId: @escaping () -> Void,
         onToggle: @escaping (RemoteConfigFlag, Bool) -> Void
     ) -> [SettingsViewLayout.Section] {
         [
@@ -19,10 +19,10 @@ enum DebugFeatureFlagsViewModel {
                 header: nil,
                 items: [
                     DSMenuListItem(
-                        id: "installationId",
-                        title: "Installation ID",
-                        description: content.installationId,
-                        action: content.installationId.map { _ in onCopyInstallationId }
+                        id: "firebaseInstallationId",
+                        title: "Firebase installation ID",
+                        description: content.firebaseInstallationId,
+                        action: content.firebaseInstallationId.map { _ in onCopyFirebaseInstallationId }
                     ),
                     DSMenuListItem(
                         id: "environment",

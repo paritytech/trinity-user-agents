@@ -30,8 +30,8 @@ extension DebugFeatureFlagsPresenter: DebugFeatureFlagsInteractorOutputProtocol 
         provideContent()
     }
 
-    func didReceive(installationId: String) {
-        content.installationId = installationId
+    func didReceive(firebaseInstallationId: String) {
+        content.firebaseInstallationId = firebaseInstallationId
         provideContent()
     }
 
@@ -45,16 +45,16 @@ extension DebugFeatureFlagsPresenter {
     private func provideContent() {
         let sections = DebugFeatureFlagsViewModel.makeSections(
             content: content,
-            onCopyInstallationId: { [weak self] in self?.copyInstallationId() },
+            onCopyFirebaseInstallationId: { [weak self] in self?.copyFirebaseInstallationId() },
             onToggle: { [weak self] flag, value in self?.interactor.save(value: value, for: flag) }
         )
 
         view?.applyContent(sections)
     }
 
-    private func copyInstallationId() {
-        guard let view, let installationId = content.installationId else { return }
+    private func copyFirebaseInstallationId() {
+        guard let view, let firebaseInstallationId = content.firebaseInstallationId else { return }
 
-        wireframe.copyString(from: view, stringToCopy: installationId)
+        wireframe.copyString(from: view, stringToCopy: firebaseInstallationId)
     }
 }
