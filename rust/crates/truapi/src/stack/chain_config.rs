@@ -6,8 +6,10 @@ use serde_json::{Map, Value, json};
 use truapi::latest::ChainIdentifier;
 
 use super::{
-	StackServices, host_chain::HostChain, native_token::NativeToken,
-	payment_asset::PaymentAssetFacts, payment_asset_reads::PaymentAssetChains,
+	StackServices,
+	host_chain::HostChain,
+	native_token::NativeToken,
+	payment_asset_reads::{PaymentAssetChains, PaymentAssetFacts},
 };
 use crate::store::{Db, DbError, core_db_config};
 
@@ -37,18 +39,22 @@ impl StackServices {
 	///
 	/// Each stack chain's entry takes the native token its spec names as the
 	/// `symbol` and `precision` of its asset with `assetId` 0, and an entry
-	/// without that asset gets none. The payment asset goes in as
-	/// [`PaymentAsset::write_into`] describes. Both come from what the core
-	/// read from the chains and stored in the core database in
-	/// `database_directory`. While the core has nothing stored for one of
-	/// them, or the database does not open, it stays as `config` lists it.
+	/// without that asset gets none. The payment asset goes into the entries of
+	/// the chain that issues it and the chain that runs Coinage, under the ids
+	/// [`Self::payment_asset`] gives, and an entry without it gets it. It takes
+	/// `typeExtras` naming its id on the chain that issues it and its location
+	/// on the chain that runs Coinage, and its name, icon and other fields stay
+	/// as `config` has them. The token's symbol and decimals, and the asset's
+	/// symbol, decimals and sufficiency, are what the core read from the chains
+	/// and stored in the core database in `database_directory`. While the core
+	/// has nothing stored for one of them, or the database does not open, it
+	/// stays as `config` lists it.
 	/// [`NativeStackCallbacks::chain_config_changed`] tells the host when the
 	/// result changes.
 	///
 	/// Blocks while it opens and reads the core database. Fails with
 	/// [`ChainConfigError::Malformed`] when `config` does not parse.
 	///
-	/// [`PaymentAsset::write_into`]: super::PaymentAsset::write_into
 	/// [`NativeStackCallbacks::chain_config_changed`]: crate::native::NativeStackCallbacks::chain_config_changed
 	pub fn chain_config(
 		&self,
@@ -121,7 +127,7 @@ impl StackServices {
 			);
 		}
 		if let (Some(asset), Some(facts)) = (&self.payment_asset, facts) {
-			asset.write_into(&mut taken, facts);
+			facts.write_into(asset, &mut taken);
 		}
 		Ok(serde_json::to_string(&taken).expect("JSON values always serialise"))
 	}

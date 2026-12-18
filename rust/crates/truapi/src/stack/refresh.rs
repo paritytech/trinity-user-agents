@@ -84,6 +84,14 @@ struct Shared {
 	chain_answers: WakeSignal,
 }
 
+/// What the DUB check read for the running copy's DUB.
+struct DubAnswer {
+	/// The account the DUB gave as its attester.
+	attester: [u8; 32],
+	/// The attestations People holds for the attester.
+	attestations_left: u32,
+}
+
 /// Checks the chains of a [`StackRefresh`]'s stack against its descriptor.
 ///
 /// A chain whose genesis hash is not the descriptor's is reported in
@@ -274,6 +282,13 @@ impl StackRefresh {
 	#[cfg(not(target_arch = "wasm32"))]
 	pub fn hold_host_to(&self, launch_services: StackServices) -> Result<(), StackError> {
 		self.shared.source().hold_host_to(launch_services)
+	}
+
+	/// The services [`Self::hold_host_to`] held the host to, or `None` before
+	/// that call.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn host_launched_with(&self) -> Option<StackServices> {
+		self.shared.source().host_launched_with().cloned()
 	}
 
 	/// Whether the copy is due for a fetch: an hour old, or never fetched, as
@@ -495,7 +510,7 @@ impl Shared {
 		let Some(url) = self.source().dub().and_then(dub_attester::attester_url) else { return };
 		loop {
 			let passed = match self.ask_dub(host, people, &url).await {
-				Ok((attester, attestations_left)) => {
+				Ok(DubAnswer { attester, attestations_left }) => {
 					let listing = self.source().dub_attester_answered(attester, attestations_left);
 					self.answer_recorded(listing);
 					attestations_left > 0
@@ -520,11 +535,11 @@ impl Shared {
 		host: &dyn StackHost,
 		people: &dyn PeopleStorage,
 		url: &str,
-	) -> Result<([u8; 32], u32), DubReadError> {
+	) -> Result<DubAnswer, DubReadError> {
 		let timer = self.timer.as_ref();
 		let attester = dub_attester::ask_attester(url, host, timer).await?;
 		let attestations_left = dub_attester::read_attestations(attester, people, timer).await?;
-		Ok((attester, attestations_left))
+		Ok(DubAnswer { attester, attestations_left })
 	}
 
 	/// Tells `changed` the status after each chain answer that makes it differ

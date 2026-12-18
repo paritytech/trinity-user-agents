@@ -2,26 +2,23 @@ import Foundation
 import SubstrateSdk
 import TrUAPIHost
 
-protocol UsernameAttesterProviding {
+protocol UsernameAttesterProviderProtocol {
     func attester() async throws -> AccountId
 }
 
 /// Gives the attester of the stack's DUB once the core's check passed, so the app does not sign a claim People
 /// would refuse.
-final class StackDubAttesterProvider: UsernameAttesterProviding {
-    private let stack: () throws -> BundledStack
-    private let databaseDirectory: () throws -> String
-    private let services: StackServicesProviding
+final class StackDubAttesterProvider: UsernameAttesterProviderProtocol {
+    private let stackProvider: BundledStackProviderProtocol
+    private let services: StackServicesStoreProtocol
     private let people: DubCheckHostBridge
 
     init(
-        stack: @escaping () throws -> BundledStack,
-        databaseDirectory: @escaping () throws -> String,
-        services: StackServicesProviding,
+        stackProvider: BundledStackProviderProtocol,
+        services: StackServicesStoreProtocol,
         people: DubCheckHostBridge
     ) {
-        self.stack = stack
-        self.databaseDirectory = databaseDirectory
+        self.stackProvider = stackProvider
         self.services = services
         self.people = people
     }
@@ -30,8 +27,8 @@ final class StackDubAttesterProvider: UsernameAttesterProviding {
         guard let services = services.services() else {
             throw StackServicesUnavailable()
         }
-        return try await stack().checkDubForClaim(
-            databaseDirectory: databaseDirectory(),
+        return try await stackProvider.bundledStack().checkDubForClaim(
+            databaseDirectory: stackProvider.coreDatabaseDirectory(),
             services: services,
             people: people
         )
