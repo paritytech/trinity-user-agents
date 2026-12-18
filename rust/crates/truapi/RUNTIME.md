@@ -547,10 +547,18 @@ that the attempt is current and accepts one open. An in-core engine calls
 `host.workers().open_execution` and creates each connection with
 `host.worker_product_runtime`. Only the issuing host accepts the execution,
 and only until the manager retires it. The execution owns the
-attached transport. Native supplies an authenticated WebSocket bridge and web a
-frame channel. On both, the product's handshake marks its connection live. On
+attached transport. WebViews use the native WebSocket bridge. Web and QuickJS
+workers use frame channels. The product's handshake marks its connection live. On
 retirement the manager closes the execution and calls
 `stop()` on that launch after `start` returns, including during startup.
+
+A native host can pass a bundled module to `startQuickJsWorker` on its open
+execution. The Rust interpreter uses that execution's callbacks and permissions.
+The [SDK bootstrap](../../../js/quickjs-worker/README.md) completes the handshake
+before evaluating the entry. QuickJS reports module startup after top-level
+await completes. Closing the execution interrupts the interpreter, including
+during startup. Each worker has a 64 MiB JavaScript heap limit and a 512 KiB
+stack limit. The host accepts at most 16 MiB of UTF-8 module source.
 
 Observers receive `WorkerState::Running { execution }` once the attempt's module
 has started and its execution has a live connection. UniFFI delivers this same

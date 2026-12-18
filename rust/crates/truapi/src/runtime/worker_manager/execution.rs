@@ -73,6 +73,12 @@ impl PartialEq for WorkerExecution {
 	}
 }
 
+/// The attempt to notify when the native interpreter starts or fails.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn attempt(execution: &WorkerExecution) -> &WorkerAttempt {
+	&execution.attempt
+}
+
 /// Create the execution that serves `attempt`.
 pub fn new(attempt: WorkerAttempt) -> Arc<WorkerExecution> {
 	Arc::new(WorkerExecution {

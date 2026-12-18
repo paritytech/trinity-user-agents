@@ -1,3 +1,4 @@
+mod quickjs;
 mod worker_execution;
 
 use std::sync::{
@@ -299,7 +300,7 @@ impl NativeTrUApiHostRuntime {
 			adapters,
 			closed: AtomicBool::new(false),
 			ws_bridge: self.ws_bridge.clone(),
-			bridge_token: Mutex::new(None),
+			bridge: Mutex::new(None),
 		});
 		Arc::new(NativeProductExecution {
 			worker: worker_execution,
@@ -1197,6 +1198,11 @@ pub struct NativeProductExecution {
 	callbacks: Arc<dyn HostCallbacks>,
 }
 
+enum NativeBridge {
+	WebSocket(String),
+	QuickJs(quickjs::QuickJsWorker),
+}
+
 struct NativeExecutionTransport {
 	runtime: Weak<HostRuntime<SigningHost>>,
 	worker: Option<Weak<crate::WorkerExecution>>,
@@ -1204,7 +1210,7 @@ struct NativeExecutionTransport {
 	adapters: crate::host_core::ConnectionAdapters,
 	closed: AtomicBool,
 	ws_bridge: Arc<SharedWsBridge>,
-	bridge_token: Mutex<Option<String>>,
+	bridge: Mutex<Option<NativeBridge>>,
 }
 
 impl NativeExecutionTransport {
@@ -1216,10 +1222,11 @@ impl NativeExecutionTransport {
 	}
 
 	fn stop_bridge(&self) {
-		// Release the token lock before waiting for connection cancellation.
-		let token = self.bridge_token.lock().expect("native product bridge mutex poisoned").take();
-		if let Some(token) = token {
-			self.ws_bridge.revoke(&token);
+		let bridge = self.bridge.lock().expect("native product bridge mutex poisoned").take();
+		match bridge {
+			Some(NativeBridge::WebSocket(token)) => self.ws_bridge.revoke(&token),
+			Some(NativeBridge::QuickJs(worker)) => drop(worker),
+			None => {},
 		}
 	}
 }
@@ -1463,14 +1470,32 @@ impl super::ws_bridge::WsProductRuntimeFactory for Weak<NativeExecutionTransport
 
 #[uniffi::export]
 impl NativeProductExecution {
+	/// Run a single UTF-8 module on this worker's in-process QuickJS connection.
+	///
+	/// Returns before evaluation. The worker manager receives readiness and failure
+	/// reports directly. Rejects closed, non-worker or already connected executions,
+	/// modules over 16 MiB, invalid UTF-8 and failures to spawn the interpreter thread.
+	pub fn start_quick_js_worker(
+		&self,
+		entry_url: String,
+		source: Vec<u8>,
+	) -> Result<(), HostRejection> {
+		let mut bridge =
+			self.transport.bridge.lock().expect("native product bridge mutex poisoned");
+		if self.transport.is_closed() || bridge.is_some() {
+			return Err(HostRejection::Rejected {
+				reason: "execution is closed or already connected".into(),
+			});
+		}
+		*bridge =
+			Some(NativeBridge::QuickJs(quickjs::QuickJsWorker::start(self, entry_url, source)?));
+		Ok(())
+	}
+
 	/// Register this execution with its own token on the host's shared listener.
 	/// `bind_port` applies only when the listener first starts.
 	pub fn start_ws_bridge(&self, bind_port: u16) -> Result<WsBridgeEndpoint, WsBridgeStartError> {
-		let mut guard = self
-			.transport
-			.bridge_token
-			.lock()
-			.expect("native product bridge mutex poisoned");
+		let mut guard = self.transport.bridge.lock().expect("native product bridge mutex poisoned");
 		if self.transport.is_closed() {
 			return Err(WsBridgeStartError::Io("product execution is closed".to_string()));
 		}
@@ -1488,13 +1513,21 @@ impl NativeProductExecution {
 			Arc::new(Arc::downgrade(&self.transport)),
 			logger,
 		)?;
-		*guard = Some(endpoint.token.clone());
+		*guard = Some(NativeBridge::WebSocket(endpoint.token.clone()));
 		Ok(endpoint)
 	}
 
 	/// Revoke this execution's bridge registration while leaving it reusable.
 	pub fn stop_ws_bridge(&self) {
-		self.transport.stop_bridge();
+		let bridge = self
+			.transport
+			.bridge
+			.lock()
+			.expect("native product bridge mutex poisoned")
+			.take_if(|bridge| matches!(bridge, NativeBridge::WebSocket(_)));
+		if let Some(NativeBridge::WebSocket(token)) = bridge {
+			self.transport.ws_bridge.revoke(&token);
+		}
 	}
 }
 

@@ -1,3 +1,5 @@
+mod quickjs;
+
 use crate::{
 	HostRuntime, NativeMaterialsObserver, NativeSubscription, ProductId, RendererObserver, Spawner,
 	WorkerAttempt, WorkerEngine, WorkerExecution, WorkerLaunch, WorkerObserver, WorkerState,
@@ -43,7 +45,7 @@ impl WorkerEngine for RecordingEngine {
 			);
 			std::assert_matches!(owner.start_ws_bridge(0), Err(WsBridgeStartError::Io(_)));
 			assert!(
-				owner.transport.bridge_token.lock().unwrap().is_none(),
+				owner.transport.bridge.lock().unwrap().is_none(),
 				"a shut down execution holds no bridge registration"
 			);
 		}

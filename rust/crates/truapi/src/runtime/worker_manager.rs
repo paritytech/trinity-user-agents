@@ -16,6 +16,8 @@ use crate::native::{ExecutionCallbacks, HostRejection, NativeProductExecution};
 #[cfg(target_arch = "wasm32")]
 use crate::wasm::WasmProductRuntime;
 use crate::{BackgroundTask, Spawner, platform::ProductId, time::Backoff};
+#[cfg(not(target_arch = "wasm32"))]
+pub use execution::attempt;
 pub use execution::{
 	WorkerChatRooms, WorkerConnection, WorkerExecution, WorkerTransport, prepare_actions,
 	report_transport_closed, revocation,
