@@ -39,6 +39,6 @@ struct TrUAPIWorkerBuilderTests {
 
         #expect(loader.openedWorkerIds == [id])
         #expect(resolver.resolvedNames == [archive.rawValue])
-        #expect(source == ProductWorkerSource(contentId: archive, entryRelativePath: "chat.js"))
+        #expect(source == .archive(root: resolver.contentURL.path, entrypoint: "chat.js"))
     }
 }

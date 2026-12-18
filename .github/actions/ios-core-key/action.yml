@@ -24,7 +24,7 @@ runs:
       run: |
         set -euo pipefail
         inputs=(
-          rust ios js/packages/truapi js/container scripts
+          rust ios js/packages/truapi js/quickjs-worker js/container scripts
           Makefile Cargo.toml Cargo.lock nightly-toolchain
           package.json package-lock.json
           .github/actions/bootstrap-ios-core .github/actions/rust-nightly

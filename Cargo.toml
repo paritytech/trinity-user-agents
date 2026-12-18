@@ -68,6 +68,7 @@ qrcode = { version = "0.14.1", default-features = false }
 quote = "1"
 rand = "0.8"
 ratatui = { version = "0.30.2", default-features = false }
+rquickjs = { version = "0.14", features = ["array-buffer"] }
 reqwest = { version = "0.12", default-features = false }
 rqrr = { version = "0.10.1", default-features = false }
 rusqlite = "0.40"

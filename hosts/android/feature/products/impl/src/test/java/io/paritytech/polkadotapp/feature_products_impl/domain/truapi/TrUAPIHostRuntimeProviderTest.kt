@@ -127,7 +127,7 @@ class TrUAPIHostRuntimeProviderTest {
         coreEventLogger = CoreEventLogger(sink = { _, _, _, _ -> }, breadcrumbs = { _, _, _ -> }),
         deviceKeyHandOver = mockk { every { keyToHandOver() } returns null },
         materialsSwitch = mockk(relaxed = true),
-        webViewWorkerHost = { mockk(relaxed = true) },
+        workerHost = { mockk(relaxed = true) },
         workerCrashes = WorkerCrashes(),
         dispatchers = testDispatchers(),
     )

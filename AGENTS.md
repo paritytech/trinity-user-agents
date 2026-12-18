@@ -103,6 +103,7 @@ js/packages/
                           stacks current from a project's build copies, and the
                           `trinity-stack` CLI writes those copies to `.trinity/`; its
                           bun tests run the crate's vectors
+js/quickjs-worker/         TrUAPI client and frame transport embedded in native QuickJS workers
 js/container/              Shared TS lockdown container for native web views and CLI dev; scripts reuse its web API gates
                            `npm run build` bundles it into ios/truapi-host/Sources/TrUAPIHost/Resources/
                            It owns the host connection and injects its frame channel as
