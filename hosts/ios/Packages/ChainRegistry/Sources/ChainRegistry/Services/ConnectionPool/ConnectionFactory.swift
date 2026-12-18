@@ -36,22 +36,17 @@ public final class ConnectionFactory {
     public let logger: SDKLoggerProtocol
     public let operationQueue: OperationQueue
     public let reachabilityManager: ReachabilityManagerProtocol?
-    /// Where a round robin list starts. Every app starting at the first node would put a chain's whole load on one
-    /// provider, and the list stays the same between calls so that `createChainSocket` moves on by `attempt`.
-    let roundRobinStart: Int
 
     public init(
         apiKeysProvider: ConnectionApiKeysProviding,
         logger: SDKLoggerProtocol,
         operationQueue: OperationQueue,
-        reachabilityManager: ReachabilityManagerProtocol?,
-        roundRobinStart: Int = .random(in: 0 ..< .max)
+        reachabilityManager: ReachabilityManagerProtocol?
     ) {
         self.apiKeysProvider = apiKeysProvider
         self.logger = logger
         self.operationQueue = operationQueue
         self.reachabilityManager = reachabilityManager
-        self.roundRobinStart = roundRobinStart
     }
 }
 
@@ -212,20 +207,11 @@ extension ConnectionFactory: ConnectionFactoryProtocol {
         let nodes: [ChainNodeModel] =
             switch chain.nodeSwitchStrategy {
             case .roundRobin:
-                filteredNodes.sorted(by: { $0.order < $1.order }).rotated(by: roundRobinStart)
+                filteredNodes.sorted(by: { $0.order < $1.order })
             case .uniform:
                 filteredNodes.shuffled()
             }
 
         return nodes.compactMap { nodeUrl(from: $0) }
-    }
-}
-
-private extension Array {
-    func rotated(by offset: Int) -> [Element] {
-        guard !isEmpty else { return self }
-
-        let start = offset % count
-        return Array(self[start...] + self[..<start])
     }
 }

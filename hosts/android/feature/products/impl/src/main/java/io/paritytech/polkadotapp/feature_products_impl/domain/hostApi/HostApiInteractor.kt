@@ -47,6 +47,8 @@ class HostApiInteractor @Inject constructor(
         chain.nodes.wssNodes()
             .saturateNodeUrls(connectionSecrets)
             .map { it.saturatedUrl }
+            // The core dials in list order, so an unshuffled list puts every user on the first node.
+            .shuffled()
     }
 
     suspend fun lookupPreimage(hash: ByteArray): Result<ByteArray> {
