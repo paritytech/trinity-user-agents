@@ -1,6 +1,7 @@
 import Foundation
 import Operation_iOS
 import FirebaseCore
+import FirebaseInstallations
 import FirebaseRemoteConfig
 import Combine
 import ChainRegistry
@@ -26,6 +27,7 @@ final class FirebaseApplicationService: RemoteConfigManaging {
 
     weak var delegate: (any RemoteConfigDelegate)?
     private let logger: LoggerProtocol = Logger.shared
+    private let flagOverrideStore = RemoteConfigFlagOverrideStore()
 
     // MARK: Initial methods
 
@@ -76,7 +78,7 @@ final class FirebaseApplicationService: RemoteConfigManaging {
     }
 
     func syncedCollectiblesEnabled() -> Bool {
-        remoteConfig[.collectiblesEnabled].boolValue
+        flagValue(for: .collectiblesEnabled)
     }
 
     func syncedTxExtensionVersions() -> [ChainModel.Id: UInt8] {
@@ -201,7 +203,17 @@ private extension FirebaseApplicationService {
     }
 
     func materialsEnabled() -> Bool {
-        remoteConfig[.materialsEnabled].boolValue
+        flagValue(for: .materialsEnabled)
+    }
+
+    func flagValue(for key: String) -> Bool {
+        #if TESTNET_FEATURE
+            if let override = flagOverrideStore.overrides()[key] {
+                return override
+            }
+        #endif
+
+        return remoteConfig[key].boolValue
     }
 
     func asyncWaitForRemoteConfigValues<T: Decodable>(for key: String) -> CompoundOperationWrapper<T> {
@@ -238,6 +250,10 @@ private extension FirebaseApplicationService {
         }
 
         var value: FirebaseRemoteConfig.CustomSignalValue {
+            .string(name)
+        }
+
+        var name: String {
             switch self {
             case .environment:
                 #if UNSTABLE
@@ -251,6 +267,27 @@ private extension FirebaseApplicationService {
                 #endif
             }
         }
+    }
+}
+
+extension FirebaseApplicationService: RemoteConfigFlagsManaging {
+    var environment: String {
+        CustomSignal.environment.name
+    }
+
+    func flags() -> [RemoteConfigFlag] {
+        let keys = Set(remoteConfig.allKeys(from: .remote) + remoteConfig.allKeys(from: .default))
+        let remoteValues = Dictionary(uniqueKeysWithValues: keys.map { ($0, remoteConfig[$0].stringValue) })
+
+        return RemoteConfigFlag.flags(remoteValues: remoteValues, overrides: flagOverrideStore.overrides())
+    }
+
+    func save(value: Bool, for flag: RemoteConfigFlag) {
+        flagOverrideStore.save(value: value, for: flag)
+    }
+
+    func firebaseInstallationId() async throws -> String {
+        try await Installations.installations().installationID()
     }
 }
 

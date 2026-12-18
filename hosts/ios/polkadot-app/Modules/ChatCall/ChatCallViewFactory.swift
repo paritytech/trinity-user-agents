@@ -17,6 +17,10 @@ enum ChatCallViewFactory {
             backgroundTaskManager: CallBackgroundTaskManager(application: .shared),
             operatingSystemMediator: OperatingSystemMediator(),
             permissionsService: CallPermissionsService(),
+            ringbackController: CallRingbackController(
+                role: role,
+                player: CallRingbackPlayer(logger: Logger.shared)
+            ),
             role: role,
             peer: peer,
             callType: callType,

@@ -16,13 +16,12 @@ use crate::{
 		keys::ItemIndex,
 		scarcity::{
 			chain::TransferContext,
-			testing::{
-				ASSET_HUB_METADATA_BYTES, ASSET_HUB_PIPELINE, FixedMoveBudget, asset_hub_metadata,
-			},
+			testing::{ASSET_HUB_PIPELINE, FixedMoveBudget},
 		},
 		testing::{FixedEntropy, TEST_ENTROPY, TEST_INSTALLATION, imported_test_key},
 	},
 	runtime::AuthorityError,
+	test_support::{ASSET_HUB_METADATA_BYTES, asset_hub_metadata},
 	unix_time::current_unix_secs,
 };
 

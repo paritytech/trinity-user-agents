@@ -128,6 +128,7 @@ private extension CollectiblesSkeletonView {
         let dots = DotGridView()
         label.backgroundColor = .bgSurfaceNested
         label.layer.cornerRadius = 7
+        dots.backgroundColor = .clear
         card.addSubview(label)
         card.addSubview(dots)
 

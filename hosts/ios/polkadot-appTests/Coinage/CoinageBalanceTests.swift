@@ -69,6 +69,33 @@ struct CoinageBalanceTests {
         )
     }
 
+    @Test("A coin the chain showed, whose mint is final and that is now absent, counts nowhere")
+    func vanishedCoinNowhere() {
+        expect(
+            coins: [tracked(coin(exponent: 1, index: 0, age: 0, onChain: false), state: minter(.finalizedSuccess))],
+            verdicts: [:],
+            availablePrivate: 0, gaining: 0, pending: 0
+        )
+    }
+
+    @Test("A coin the chain showed that a fork may still re-include is pending")
+    func forkedOutCoinPending() {
+        expect(
+            coins: [tracked(coin(exponent: 1, index: 0, age: 0, onChain: false), state: minter(.pendingSuccess))],
+            verdicts: [:],
+            availablePrivate: 0, gaining: 0, pending: planks(1)
+        )
+    }
+
+    @Test("A coin never seen whose mint is final is pending until presence catches up")
+    func finalizedUnseenCoinPending() {
+        expect(
+            coins: [tracked(coin(exponent: 1, index: 0, age: nil, onChain: false), state: minter(.finalizedSuccess))],
+            verdicts: [:],
+            availablePrivate: 0, gaining: 0, pending: planks(1)
+        )
+    }
+
     @Test("A coin whose mint provably failed counts nowhere")
     func failedMintNowhere() {
         expect(

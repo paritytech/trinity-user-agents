@@ -60,47 +60,13 @@ extension SeenReceiptProcessor {
                 return
             }
 
-            guard let resolvedOrder = try context.seenReceiptOrder(for: contents, in: chatId) else {
+            guard let resolvedOrder = try context.seenReceiptOrder(for: contents, in: chatId),
+                  resolvedOrder > chat.peerSeenOrder else {
                 return
             }
 
-            chat.peerSeenOrder = max(chat.peerSeenOrder, resolvedOrder)
+            chat.peerSeenOrder = resolvedOrder
+            chat.contact?.modifiedAt = Date()
         }
-    }
-}
-
-private extension NSManagedObjectContext {
-    func seenReceiptOrder(
-        for contents: [ChatRemoteMessageContent.SeenContent],
-        in chatId: Chat.Id
-    ) throws -> Int64? {
-        let orders = try contents.compactMap { content in
-            try messageOrder(of: content.messageId, in: chatId)
-                ?? outgoingOrder(atOrBefore: content.timestamp, in: chatId)
-        }
-        return orders.max()
-    }
-
-    func messageOrder(of messageId: String, in chatId: Chat.Id) throws -> Int64? {
-        let message: CDChatMessage? = try first(
-            for: NSCompoundPredicate(andPredicateWithSubpredicates: [
-                NSPredicate.localMessages(from: chatId),
-                NSPredicate.messages(withIds: [messageId])
-            ])
-        )
-
-        return message?.order
-    }
-
-    func outgoingOrder(atOrBefore timestamp: UInt64, in chatId: Chat.Id) throws -> Int64? {
-        let request = CDChatMessage.fetchRequest()
-        request.predicate = NSPredicate.postedOutgoingMessages(
-            in: chatId,
-            timestampAtOrBefore: Int64(bitPattern: timestamp)
-        )
-        request.sortDescriptors = [NSSortDescriptor(key: #keyPath(CDChatMessage.order), ascending: false)]
-        request.fetchLimit = 1
-
-        return try fetch(request).first?.order
     }
 }
