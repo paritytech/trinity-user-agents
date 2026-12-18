@@ -243,6 +243,8 @@ Rust hosts access their shared `WorkerManager` through `host.workers()`. The fir
 claim starts a worker and the last release stops it. On native and web, Rust
 publishes an attempt as running once its module has started and its transport has
 a live connection. A reload keeps consumers pending until the replacement runs.
+The manager resets its retry delay after more than a minute of uninterrupted
+worker uptime. Time spent waiting for a connection does not count.
 Releasing a claim ends its pending `waitForExecution()` calls, even if another
 consumer keeps the worker running.
 Only the host that issued an attempt can connect its execution. Renders and
