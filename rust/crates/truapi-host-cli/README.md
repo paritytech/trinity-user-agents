@@ -263,6 +263,81 @@ when the current account exhausts Statement Store slots and no saved pairing
 depends on its identity. A full period replaces the oldest slot past the runtime's
 replacement cooldown, so rotation only happens when no slot is replaceable.
 
+#### Chat workers
+
+A chat product ships a headless worker beside its app, and on a phone the
+worker talks to people through Chat. `dev` plays that phone too. It serves Chat
+from a chat store of the core, as iOS and Android do, created empty for the run
+and removed when it ends. An `App` connection is still refused Chat by the
+core, so the app is unaffected. Point `--worker-bundle` at the worker's built
+ESM file and open the chat page the CLI prints:
+
+```bash
+truapi-host dev --worker-bundle apps/worker/dist-dev/index.js -- yarn dev
+# Chat surface: http://127.0.0.1:9955/chat
+```
+
+The frame port then also serves:
+
+| Route                      | What                                                                                                                      |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `GET /chat`                | The chat page. It boots the worker from the two routes below when a bundle is configured.                                 |
+| `GET /worker/bootstrap.js` | The bridge script, pointed at `/worker`.                                                                                  |
+| `GET /worker/index.js`     | The bundle, read from disk on every request so a `vite build --watch` output is always current. A 404 when it is missing. |
+| `WS /worker`               | A product frame socket for the same product and session, opened as a `Worker`.                                            |
+| `WS /chat/ws`              | The page's view of the chat, as JSON text frames.                                                                         |
+
+The worker boots with the page, so reloading the page restarts the worker. The
+page is the chat screen of a phone, drawn from what the store keeps for the
+product that `dev` serves:
+
+- **Chat list.** Each room with its name, icon and description, in the order
+  the core gives a phone: pinned rooms first, then newest first. The line is
+  an activity such as "Ben is typing", a newer reaction, the message the
+  product's preview names, or the newest message the store holds ("You: " for
+  your own). A heart marks unseen reactions. The badge is the one the product
+  declared, or the count of unread messages.
+- **Room.** `Text` and `RichText` (plain text with its links, and media as
+  their HOP file, which the page does not claim), an `Event` as a centred line,
+  a `Call` and a `Payment` as one line each, and a `Custom` body by its `alt`.
+  Messages show "edited", status ticks, reactions (yours highlighted, click to
+  toggle) and a reply quote that jumps to its message. A room with no messages
+  shows the empty-room text of the product.
+- **Menus.** The message menu has Copy, Reply, Edit for your own text and
+  React.
+- **Footer.** `TextInput`, `Empty`, or a docked `Card`, which the page shows
+  as no input.
+
+What you do goes to the store as a phone sends it, so the product hears of it
+the same way. In a room the product registered with
+`chat.registerUserActions()`, the core sends your message, edit, reaction or
+`Seen` to the worker as a `userAction`, and your message stays `Preparing`
+until the worker answers. A refusal fails the message or undoes the change,
+and the page shows the reason the product gave while the room is open. In
+any other room, the store keeps your change and the page sends your message
+to every live worker as `MessagePosted` on `chat.actionSubscribe()`, with peer
+`native`. `?room=<id>` opens a room as soon as the product declares it.
+
+The worker runs as a module script in the page, so its console is the page's.
+The **Logs** pane shows it: every line levelled from its `[INF]`/`[WRN]`/`[ERR]`
+tag, filtered by substring, following the tail unless paused. Rooms, chat and
+log are each a pane to show, hide or resize from the header, and the layout is
+remembered across reloads.
+
+On `/chat/ws` the host sends a `snapshot` (the rooms with their declarations
+and chat list row, and their messages) first, then `rooms` when a room or the
+list changes, `message` or `messageDeleted` as messages change, `refusal` for
+the room the page opened, and `workers` whenever a worker connects or
+disconnects. The page sends one operation per thing a person does: `post`
+(with an optional `replyTo`), `edit`, `react`, `seen`, and `open` for the room
+on screen. Each operation but `open` carries the page's `reqId`, and its
+`answer` carries the stored message and, for a post, the `route` the store
+chose; a post the host sends itself also carries the number of workers that
+took it, where 0 means none is connected. A refusal is an `error` with the
+same `reqId`. Without `--worker-bundle` the page still shows the chat, but no
+worker serves it. Other host modes serve none of these routes, and every plain
+HTTP route refuses a peer that is not on this machine.
+
 ### Interactive terminal UI
 
 In a TTY, both hosts open the same scrollable transcript above a single command

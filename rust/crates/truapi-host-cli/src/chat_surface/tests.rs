@@ -1,0 +1,600 @@
+use std::sync::Mutex;
+
+use futures::channel::mpsc;
+use tokio::io::DuplexStream;
+use tokio_tungstenite::tungstenite::protocol::Role;
+use truapi::{
+	chat_store::PendingChatUserAction,
+	host_logic::chat_rooms::{ChatUserActionVerdict, ProductReason},
+	latest::{
+		ChatFeedUpdate, ChatMessage, ChatMessageOrigin, ChatRoomActivity, ChatRoomPreview,
+		ChatUserAction, HostChatCreateRoomRequest, HostChatDeleteRoomRequest,
+		HostChatSetRoomPreviewRequest, HostChatUpdateFeedRequest,
+	},
+	platform::{ChatFeedOutcome, ChatPlatform, ChatRoomChangeOutcome, ProductContext},
+};
+
+use super::*;
+
+/// Records what a worker connection was handed.
+#[derive(Default)]
+struct FakeWorker {
+	received: Mutex<Vec<HostChatActionSubscribeItem>>,
+}
+
+impl FakeWorker {
+	fn received(&self) -> Vec<HostChatActionSubscribeItem> {
+		self.received.lock().expect("not poisoned").clone()
+	}
+}
+
+impl ChatWorker for FakeWorker {
+	fn publish_chat_action(
+		&self,
+		item: HostChatActionSubscribeItem,
+	) -> Result<(), ProductRuntimeError> {
+		self.received.lock().expect("not poisoned").push(item);
+		Ok(())
+	}
+}
+
+/// A worker connection the core refuses Chat to.
+struct DeniedWorker;
+
+impl ChatWorker for DeniedWorker {
+	fn publish_chat_action(
+		&self,
+		_item: HostChatActionSubscribeItem,
+	) -> Result<(), ProductRuntimeError> {
+		Err(ProductRuntimeError::Denied)
+	}
+}
+
+fn product() -> ProductContext {
+	ProductContext::new(ProductId::for_test("chat.dot"))
+}
+
+/// A page over a store that holds the room `daily` of [`product`]. `actions`
+/// takes the user actions the store hands to the core, as the core does.
+struct Fixture {
+	chat: DevChatStore,
+	page: Arc<ChatSurface>,
+	actions: mpsc::UnboundedReceiver<PendingChatUserAction>,
+}
+
+impl Fixture {
+	async fn new() -> Self {
+		let chat = DevChatStore::open().await.expect("the store opens");
+		let (sender, actions) = mpsc::unbounded();
+		let installed = chat.store().install_user_actions(Box::new(move |action| {
+			let _ = sender.unbounded_send(action);
+		}));
+		assert!(installed, "a new store sends its user actions nowhere yet");
+		create_room(chat.store(), &product(), "daily").await;
+		let page = ChatSurface::new(chat.store().clone(), None, product().product_id);
+		Self { chat, page, actions }
+	}
+
+	fn store(&self) -> &SqliteChatStore {
+		self.chat.store()
+	}
+
+	async fn register(&self, room_id: &str) {
+		let registered = self
+			.store()
+			.register_user_actions(&product().product_id, room_id)
+			.await
+			.expect("the store registers the room");
+		assert!(registered, "the room exists");
+	}
+
+	/// The user actions the core was handed so far.
+	fn sent(&mut self) -> Vec<ChatUserAction> {
+		std::iter::from_fn(|| self.actions.try_recv().ok())
+			.map(|action| action.request.action)
+			.collect()
+	}
+
+	async fn messages(&self, room_id: &str) -> Vec<NativeChatMessage> {
+		self.store()
+			.messages(&product().product_id, room_id, None, None)
+			.await
+			.expect("the store reads the room")
+	}
+}
+
+async fn create_room(store: &SqliteChatStore, product: &ProductContext, room_id: &str) {
+	let request = HostChatCreateRoomRequest {
+		room_id_source: room_id.to_owned(),
+		name: room_id.to_owned(),
+		icon: None,
+		config: ChatRoomConfig::default(),
+	};
+	store
+		.create_chat_room(product, room_id.to_owned(), request)
+		.await
+		.expect("a new room");
+}
+
+/// The product posts `message_id` into `room_id` with a feed update.
+async fn product_message(store: &SqliteChatStore, room_id: &str, message_id: &str) {
+	let update = ChatFeedUpdate::New(ChatMessage {
+		message_id: message_id.to_owned(),
+		origin: ChatMessageOrigin { participant_id: "product".to_owned() },
+		timestamp: 1,
+		body: ChatMessageBody::Text { text: message_id.to_owned() },
+		status: ChatMessageStatus::Sent,
+		reply: None,
+		edited_at: None,
+		reactions: Vec::new(),
+		request: false,
+	});
+	let request = HostChatUpdateFeedRequest { room_id: room_id.to_owned(), update };
+	let outcome = store
+		.update_chat_feed(&product(), request, true)
+		.await
+		.expect("no host failure");
+	assert_eq!(outcome, ChatFeedOutcome::Applied);
+}
+
+fn attach(page: &Arc<ChatSurface>) -> (Arc<FakeWorker>, WorkerAttachment) {
+	let worker = Arc::new(FakeWorker::default());
+	let sink: Arc<dyn ChatWorker> = worker.clone();
+	let attachment = page.attach_worker(&sink);
+	(worker, attachment)
+}
+
+/// The reply of the page to one operation, with no room open.
+async fn apply(page: &Arc<ChatSurface>, op: Value) -> Value {
+	page.apply(&op.to_string(), &mut None).await.expect("the operation is answered")
+}
+
+fn posted(text: &str) -> HostChatActionSubscribeItem {
+	HostChatActionSubscribeItem {
+		room_id: "daily".to_owned(),
+		peer: "native".to_owned(),
+		payload: ChatActionPayload::MessagePosted(ChatMessageContent::Text {
+			text: text.to_owned(),
+		}),
+	}
+}
+
+/// A page socket served by `page`.
+async fn connect(
+	page: &Arc<ChatSurface>,
+) -> (WebSocketStream<DuplexStream>, tokio::task::JoinHandle<Result<()>>) {
+	let (page_end, host_end) = tokio::io::duplex(1 << 16);
+	let served = Arc::clone(page);
+	let server = tokio::spawn(async move {
+		let ws = WebSocketStream::from_raw_socket(host_end, Role::Server, None).await;
+		served.serve_ws(ws).await
+	});
+	let socket = WebSocketStream::from_raw_socket(page_end, Role::Client, None).await;
+	(socket, server)
+}
+
+async fn send(socket: &mut WebSocketStream<DuplexStream>, op: Value) -> Result<()> {
+	socket.send(Message::Text(op.to_string())).await?;
+	Ok(())
+}
+
+/// Frames from the page socket until `done` holds for the ones read so far.
+async fn frames_until(
+	socket: &mut WebSocketStream<DuplexStream>,
+	done: impl Fn(&[Value]) -> bool,
+) -> Result<Vec<Value>> {
+	let mut frames = Vec::new();
+	while !done(&frames) {
+		match tokio::time::timeout(Duration::from_secs(2), socket.next()).await? {
+			Some(Ok(Message::Text(text))) => frames.push(serde_json::from_str(&text)?),
+			other => anyhow::bail!("expected a frame, got {other:?}"),
+		}
+	}
+	Ok(frames)
+}
+
+fn has(frames: &[Value], kind: &str, key: &str, value: &Value) -> bool {
+	frames.iter().any(|frame| frame["kind"] == kind && frame[key] == *value)
+}
+
+#[test]
+fn the_page_is_offered_only_for_tcp_endpoints() {
+	assert_eq!(page_url("ws://127.0.0.1:9955").as_deref(), Some("http://127.0.0.1:9955/chat"));
+	assert_eq!(page_url("ws+unix:/tmp/truapi/frames.sock"), None);
+}
+
+#[test]
+fn page_ops_parse_by_their_op_tag() {
+	let parse = |text: &str| serde_json::from_str::<PageOp>(text).ok();
+	assert_eq!(
+		parse(r#"{"op":"post","reqId":3,"roomId":"r","text":" hi ","replyTo":"m1"}"#),
+		Some(PageOp::Post {
+			req_id: 3,
+			room_id: "r".to_owned(),
+			text: " hi ".to_owned(),
+			reply_to: Some("m1".to_owned()),
+		})
+	);
+	assert_eq!(
+		parse(
+			r#"{"op":"react","reqId":1,"roomId":"r","messageId":"m","emoji":"+1","placed":false}"#
+		),
+		Some(PageOp::React {
+			req_id: 1,
+			room_id: "r".to_owned(),
+			message_id: "m".to_owned(),
+			emoji: "+1".to_owned(),
+			placed: false,
+		})
+	);
+	assert_eq!(
+		parse(r#"{"op":"open","roomId":"r"}"#),
+		Some(PageOp::Open { room_id: "r".to_owned() })
+	);
+	assert!(parse(r#"{"op":"post","roomId":"r"}"#).is_none());
+	assert!(parse(r#"{"op":"nope","roomId":"r"}"#).is_none());
+}
+
+/// In a room the product did not register, the host tells the product of a
+/// message of the user, with peer `native`, as iOS and Android do. The core
+/// sends nothing, so the product hears of it once.
+#[tokio::test]
+async fn a_post_in_an_unregistered_room_reaches_every_worker_as_message_posted() {
+	let mut fixture = Fixture::new().await;
+	let (first, _first) = attach(&fixture.page);
+	let (second, _second) = attach(&fixture.page);
+
+	let reply =
+		apply(&fixture.page, json!({"op":"post","reqId":7,"roomId":"daily","text":" gm\n"})).await;
+
+	assert_eq!(
+		(&reply["kind"], &reply["reqId"], &reply["ok"]["route"], &reply["ok"]["workers"]),
+		(&json!("answer"), &json!(7), &json!("MessagePosted"), &json!(2))
+	);
+	assert_eq!(
+		(first.received(), second.received()),
+		(vec![posted(" gm\n")], vec![posted(" gm\n")])
+	);
+	let stored: Vec<_> = fixture
+		.messages("daily")
+		.await
+		.into_iter()
+		.map(|message| (message.origin.participant_id, message.body, message.status))
+		.collect();
+	assert_eq!(
+		stored,
+		[(
+			"user".to_owned(),
+			ChatMessageBody::Text { text: " gm\n".to_owned() },
+			ChatMessageStatus::Sent
+		)]
+	);
+	assert!(fixture.sent().is_empty());
+}
+
+/// In a room the product registered, the core sends the message as a user
+/// action, under the id the store gave it and quoting the id the product
+/// knows. The host posts nothing, so the product hears of it once.
+#[tokio::test]
+async fn a_post_in_a_registered_room_goes_to_the_product_as_a_user_action() {
+	let mut fixture = Fixture::new().await;
+	let (worker, _attachment) = attach(&fixture.page);
+	product_message(fixture.store(), "daily", "welcome").await;
+	fixture.register("daily").await;
+
+	let reply = apply(
+		&fixture.page,
+		json!({"op":"post","reqId":3,"roomId":"daily","text":"hi","replyTo":"welcome"}),
+	)
+	.await;
+
+	let message = &reply["ok"]["message"];
+	assert_eq!(
+		(&reply["ok"]["route"], &reply["ok"]["workers"], &message["status"], &message["replyTo"]),
+		(&json!("UserAction"), &Value::Null, &json!("Preparing"), &json!("welcome"))
+	);
+	assert!(worker.received().is_empty());
+	assert_eq!(
+		fixture.sent(),
+		[ChatUserAction::NewMessage {
+			body: ChatMessageBody::Text { text: "hi".to_owned() },
+			reply_to: Some("welcome".to_owned()),
+			message_id: message["messageId"].as_str().map(str::to_owned),
+			timestamp: message["timestamp"].as_u64(),
+		}]
+	);
+}
+
+/// The user edits and reacts in a room the host keeps as on a phone: the
+/// store keeps the change, and the core sends it to a product that
+/// registered the room.
+#[tokio::test]
+async fn edits_and_reactions_of_the_user_are_kept_and_sent_to_a_registered_product() {
+	let mut fixture = Fixture::new().await;
+	product_message(fixture.store(), "daily", "welcome").await;
+	fixture.register("daily").await;
+	let posted =
+		apply(&fixture.page, json!({"op":"post","reqId":1,"roomId":"daily","text":"hi"})).await;
+	let id = posted["ok"]["message"]["messageId"].as_str().expect("an id").to_owned();
+	assert_eq!(fixture.sent().len(), 1, "the core sends the message");
+
+	let edit = apply(
+		&fixture.page,
+		json!({"op":"edit","reqId":2,"roomId":"daily","messageId":id,"text":"hello"}),
+	)
+	.await;
+	let react = apply(
+		&fixture.page,
+		json!({"op":"react","reqId":3,"roomId":"daily","messageId":"welcome","emoji":"👍","placed":true}),
+	)
+	.await;
+
+	assert_eq!(
+		(&edit["ok"]["message"]["body"], &react["ok"]),
+		(&json!({"type":"Text","text":"hello"}), &json!({"type":"Reacted"}))
+	);
+	assert_eq!(
+		fixture.sent(),
+		[
+			ChatUserAction::EditMessage {
+				message_id: id,
+				body: ChatMessageBody::Text { text: "hello".to_owned() },
+			},
+			ChatUserAction::ReactionPlaced {
+				message_id: "welcome".to_owned(),
+				emoji: "👍".to_owned(),
+			},
+		]
+	);
+	let reacted = fixture.messages("daily").await.into_iter().find(|m| m.message_id == "welcome");
+	assert_eq!(
+		reacted.map(|message| message.reactions.iter().any(|reaction| reaction.reacted_by_user)),
+		Some(true)
+	);
+}
+
+/// What the user saw is kept in the store, and the core tells a registered
+/// product of each message of another participant that the user now saw.
+#[tokio::test]
+async fn seen_marks_the_room_seen_through_the_newest_message_on_screen() {
+	let mut fixture = Fixture::new().await;
+	product_message(fixture.store(), "daily", "m1").await;
+	product_message(fixture.store(), "daily", "m2").await;
+	fixture.register("daily").await;
+
+	let reply =
+		apply(&fixture.page, json!({"op":"seen","reqId":5,"roomId":"daily","messageId":"m2"}))
+			.await;
+
+	assert_eq!(reply["ok"], json!({"type":"Seen","messages":2}));
+	assert_eq!(
+		fixture.sent(),
+		[
+			ChatUserAction::Seen { message_id: "m1".to_owned() },
+			ChatUserAction::Seen { message_id: "m2".to_owned() },
+		]
+	);
+	let unread: Vec<_> = fixture.messages("daily").await.into_iter().map(|m| m.unread).collect();
+	assert_eq!(unread, [false, false]);
+}
+
+/// The page shows a refusal of the product in the room the user has open,
+/// with the reason the product gave, and the message as failed.
+#[tokio::test]
+async fn a_refusal_of_the_product_reaches_the_open_room() -> Result<()> {
+	let mut fixture = Fixture::new().await;
+	fixture.register("daily").await;
+	let (mut socket, server) = connect(&fixture.page).await;
+	frames_until(&mut socket, |frames| !frames.is_empty()).await?;
+
+	send(&mut socket, json!({"op":"open","roomId":"daily"})).await?;
+	send(&mut socket, json!({"op":"post","reqId":1,"roomId":"daily","text":"hi"})).await?;
+	let frames =
+		frames_until(&mut socket, |frames| has(frames, "answer", "reqId", &json!(1))).await?;
+	let answer = frames.iter().find(|frame| frame["kind"] == "answer").expect("the answer");
+	let id = answer["ok"]["message"]["messageId"].clone();
+	let action = fixture.actions.try_recv().expect("the core sends the message");
+	let order = fixture.store().lock_user_actions().await;
+	let verdict = ChatUserActionVerdict::Refused {
+		reason: "the product refused the action",
+		product_reason: ProductReason::new("Not now"),
+	};
+	fixture.store().settle_user_action(action, verdict).await?;
+	drop(order);
+
+	let frames = frames_until(&mut socket, |frames| {
+		has(frames, "refusal", "messageId", &id) &&
+			frames.iter().any(|frame| {
+				frame["kind"] == "message" &&
+					frame["message"]["messageId"] == id &&
+					frame["message"]["status"] == "Failed"
+			})
+	})
+	.await?;
+	let refusal = frames.iter().find(|frame| frame["kind"] == "refusal").expect("the refusal");
+	assert_eq!(
+		refusal,
+		&json!({"kind":"refusal","roomId":"daily","messageId":id,"action":"Message","reason":"Not now"})
+	);
+
+	socket.close(None).await?;
+	tokio::time::timeout(Duration::from_secs(1), server).await???;
+	Ok(())
+}
+
+/// The page follows what the product does in the store: a new message, a
+/// preview that pins the room, and the deletion of the room.
+#[tokio::test]
+async fn the_page_follows_what_the_product_changes() -> Result<()> {
+	let fixture = Fixture::new().await;
+	let (mut socket, server) = connect(&fixture.page).await;
+	let snapshot = frames_until(&mut socket, |frames| !frames.is_empty()).await?.remove(0);
+	assert_eq!(
+		(&snapshot["kind"], &snapshot["rooms"][0]["roomId"]),
+		(&json!("snapshot"), &json!("daily"))
+	);
+
+	product_message(fixture.store(), "daily", "welcome").await;
+	let frames =
+		frames_until(&mut socket, |frames| has(frames, "message", "roomId", &json!("daily")))
+			.await?;
+	let message = frames.iter().find(|frame| frame["kind"] == "message").expect("the message");
+	assert_eq!(
+		(&message["message"]["messageId"], &message["message"]["origin"]),
+		(&json!("welcome"), &json!("product"))
+	);
+
+	let preview = ChatRoomPreview {
+		timestamp: None,
+		badge: None,
+		last_message: None,
+		last_reaction: None,
+		unseen_reactions: 0,
+		pinned: true,
+		activity: Some(ChatRoomActivity { text: "Ben is typing".to_owned(), ongoing: true }),
+	};
+	let request = HostChatSetRoomPreviewRequest { room_id: "daily".to_owned(), preview };
+	let applied = fixture.store().set_chat_room_preview(&product(), request).await?;
+	assert_eq!(applied, ChatRoomChangeOutcome::Applied);
+	let frames = frames_until(&mut socket, |frames| {
+		frames
+			.iter()
+			.any(|frame| frame["kind"] == "rooms" && frame["rooms"][0]["list"]["pinned"] == true)
+	})
+	.await?;
+	let rooms = frames.iter().rev().find(|frame| frame["kind"] == "rooms").expect("the rooms");
+	assert_eq!(
+		rooms["rooms"][0]["list"]["activity"],
+		json!({"text":"Ben is typing","ongoing":true})
+	);
+
+	let request = HostChatDeleteRoomRequest { room_id: "daily".to_owned() };
+	fixture.store().delete_chat_room(&product(), request).await?;
+	frames_until(&mut socket, |frames| {
+		frames
+			.iter()
+			.any(|frame| frame["kind"] == "rooms" && frame["rooms"] == json!([]))
+	})
+	.await?;
+
+	socket.close(None).await?;
+	tokio::time::timeout(Duration::from_secs(1), server).await???;
+	Ok(())
+}
+
+/// The store can hold the rooms of another product, even a room of the same
+/// id. The page shows and changes the rooms of its own product only.
+#[tokio::test]
+async fn the_page_shows_and_acts_on_the_rooms_of_its_product_only() -> Result<()> {
+	let fixture = Fixture::new().await;
+	let other = ProductContext::new(ProductId::for_test("other.dot"));
+	create_room(fixture.store(), &other, "daily").await;
+	create_room(fixture.store(), &other, "elsewhere").await;
+	let (mut socket, server) = connect(&fixture.page).await;
+
+	let snapshot = frames_until(&mut socket, |frames| !frames.is_empty()).await?.remove(0);
+	let rooms: Vec<_> = snapshot["rooms"]
+		.as_array()
+		.into_iter()
+		.flatten()
+		.map(|room| room["roomId"].clone())
+		.collect();
+	assert_eq!(rooms, [json!("daily")]);
+
+	let elsewhere =
+		apply(&fixture.page, json!({"op":"post","reqId":1,"roomId":"elsewhere","text":"hi"})).await;
+	let daily =
+		apply(&fixture.page, json!({"op":"post","reqId":2,"roomId":"daily","text":"hi"})).await;
+
+	assert_eq!(
+		(&elsewhere["kind"], &elsewhere["reqId"], &daily["kind"]),
+		(&json!("error"), &json!(1), &json!("answer"))
+	);
+	assert_eq!(fixture.messages("daily").await.len(), 1);
+	let theirs = fixture.store().messages(&other.product_id, "daily", None, None).await?;
+	assert!(theirs.is_empty(), "the post lands in the room of the page's product");
+
+	socket.close(None).await?;
+	tokio::time::timeout(Duration::from_secs(1), server).await???;
+	Ok(())
+}
+
+#[tokio::test]
+async fn an_unknown_room_or_message_is_refused_before_any_worker_sees_it() {
+	let mut fixture = Fixture::new().await;
+	let (worker, _attachment) = attach(&fixture.page);
+
+	for op in [
+		json!({"op":"post","reqId":1,"roomId":"nope","text":"hi"}),
+		json!({"op":"react","reqId":2,"roomId":"nope","messageId":"m1","emoji":"+1","placed":true}),
+		json!({"op":"seen","reqId":3,"roomId":"nope","messageId":"m1"}),
+		json!({"op":"post","reqId":4,"roomId":"daily","text":"hi","replyTo":"missing"}),
+	] {
+		let reply = apply(&fixture.page, op.clone()).await;
+		assert_eq!((&reply["kind"], &reply["reqId"]), (&json!("error"), &op["reqId"]), "{op}");
+	}
+	let malformed = fixture.page.apply("{", &mut None).await.expect("a malformed op is answered");
+	assert_eq!((&malformed["kind"], &malformed["reqId"]), (&json!("error"), &Value::Null));
+	assert!(worker.received().is_empty());
+	assert!(fixture.messages("daily").await.is_empty());
+	assert!(fixture.sent().is_empty());
+}
+
+/// Zero tells the person nobody is listening, which is what they need to know
+/// when a reply never comes.
+#[tokio::test]
+async fn delivered_counts_only_live_workers() {
+	let fixture = Fixture::new().await;
+	let post = || json!({"op":"post","reqId":1,"roomId":"daily","text":"hi"});
+	assert_eq!(apply(&fixture.page, post()).await["ok"]["workers"], 0);
+
+	let (kept, _kept) = attach(&fixture.page);
+	let (gone, attachment) = attach(&fixture.page);
+	drop(attachment);
+	assert_eq!(apply(&fixture.page, post()).await["ok"]["workers"], 1);
+	assert_eq!((kept.received().len(), gone.received().len()), (1, 0));
+	assert_eq!(fixture.page.connected_workers(), 1);
+
+	let denied: Arc<dyn ChatWorker> = Arc::new(DeniedWorker);
+	let _denied = fixture.page.attach_worker(&denied);
+	let reply = apply(&fixture.page, post()).await;
+	assert_eq!(
+		(&reply["kind"], &reply["message"]),
+		(&json!("error"), &json!(ProductRuntimeError::Denied.to_string()))
+	);
+}
+
+#[tokio::test]
+async fn the_page_boots_the_worker_only_when_a_bundle_is_configured() -> Result<()> {
+	let chat = DevChatStore::open().await?;
+	let page = |bundle: Option<PathBuf>| {
+		ChatSurface::new(chat.store().clone(), bundle, product().product_id).page()
+	};
+
+	let without = page(None);
+	assert!(!without.contains(WORKER_BOOT_MARKER));
+	assert!(!without.contains(WORKER_BUNDLE_PATH));
+
+	let with = page(Some(PathBuf::from("/tmp/index.js")));
+	assert!(!with.contains(WORKER_BOOT_MARKER));
+	assert!(with.contains(r#"<script src="/worker/bootstrap.js"></script>"#));
+	assert!(with.contains(r#"<script type="module" src="/worker/index.js"></script>"#));
+	Ok(())
+}
+
+#[tokio::test]
+async fn the_worker_bundle_is_read_from_disk_on_every_request() -> Result<()> {
+	let chat = DevChatStore::open().await?;
+	let surface = |bundle: Option<PathBuf>| {
+		ChatSurface::new(chat.store().clone(), bundle, product().product_id)
+	};
+	assert!(surface(None).worker_bundle().is_err());
+
+	let bundle = tempfile::NamedTempFile::new()?;
+	let page = surface(Some(bundle.path().to_path_buf()));
+	std::fs::write(bundle.path(), "first")?;
+	assert_eq!(page.worker_bundle().as_deref(), Ok("first"));
+	std::fs::write(bundle.path(), "second")?;
+	assert_eq!(page.worker_bundle().as_deref(), Ok("second"));
+	Ok(())
+}
