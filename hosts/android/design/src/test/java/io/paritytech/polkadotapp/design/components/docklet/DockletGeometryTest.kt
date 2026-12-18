@@ -201,14 +201,38 @@ class DockletGeometryTest {
     @Test
     fun `card body ends 22 dp below the risen dock top when step 1 lays out`() {
         val dock = phoneRestDock()
-        val card = DockletGeometry.step1CardFrame(dock)
+        val card = DockletGeometry.step1CardFrame(dock, statusInset = 37.8f.dp)
         val risenTop = DockletGeometry.step1DockTop(dock)
 
         assertDp((dock.top - 2.dp).value, risenTop)
         assertDp((risenTop + 22.dp).value, card.bottom)
-        assertDp(204f, card.height)
+        assertDp(437.7f, card.height)
         assertDp(dock.left.value, card.left)
         assertDp(dock.width.value, card.width)
+    }
+
+    @Test
+    fun `step 1 body is the card width plus 65 dp on every card width`() {
+        val widths = listOf(372.7f, 380f, 382f, 406.7f, 428f, 440f)
+
+        assertDps(widths.map { it + 65f }, widths.map { DockletGeometry.step1BodyHeight(it.dp) })
+    }
+
+    @Test
+    fun `step 1 card top stops 12 dp below the status inset when the screen is too short`() {
+        val dock = DockletGeometry.dockFrame(PhoneWidth.dp, 420.dp, 16.dp, threeButtonNavigation = true)
+        val card = DockletGeometry.step1CardFrame(dock, statusInset = 37.8f.dp)
+
+        assertDp(49.8f, card.top)
+        assertDp((DockletGeometry.step1DockTop(dock) + 22.dp).value, card.bottom)
+    }
+
+    @Test
+    fun `step 1 card height is 0 when the keyboard lifts the dock above the status inset`() {
+        val dock = DockletGeometry.keyboardDock(phoneRestDock(), keyboardTop = 80.dp)
+        val card = DockletGeometry.step1CardFrame(dock, statusInset = 37.8f.dp)
+
+        assertDp(0f, card.height)
     }
 
     @Test

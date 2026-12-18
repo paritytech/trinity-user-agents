@@ -12,14 +12,13 @@ enum TrUAPIBundledStack {
     enum Error: Swift.Error, Equatable {
         case missingResource(name: String)
         case unreadableResource(name: String)
+        case notOpened
     }
 
     /// The stack this build runs, opened on first use, which may come before the
     /// runtime starts, so links and trust are judged by the core's stack. `nil`
-    /// when the bundled copy is missing, unreadable or refused. The error is logged only
-    /// here: the app takes its TLD from this stack, so it stops at the root
-    /// screen, with no retry because this value is kept for the process, and
-    /// never starts the runtime.
+    /// when the bundled copy is missing, unreadable or refused. The copy and the
+    /// checks on it are the same on every launch, so only a broken build gets `nil`.
     static let opened: Stack? = {
         do {
             return try Stack.openBundled(stack: load())
@@ -28,6 +27,25 @@ enum TrUAPIBundledStack {
             return nil
         }
     }()
+
+    /// The stack this build runs. The app cannot run without it, so a build whose stack
+    /// does not open stops at the first read.
+    static let stack: Stack = {
+        guard let opened else {
+            preconditionFailure("The bundled Trinity stack did not open")
+        }
+        return opened
+    }()
+
+    /// The chain id this build uses for `role`, such as `release-people` for `.people`. The app cannot run without
+    /// it, so a build whose stack does not load stops at the first read.
+    static func chainId(role: ChainIdentifier) -> String {
+        do {
+            return try load().chainId(role: role)
+        } catch {
+            preconditionFailure("The bundled Trinity stack did not load, so the app has no \(role) chain id: \(error)")
+        }
+    }
 
     /// The stack read from `bundle`, as the core takes it. A resource that cannot be read fails
     /// with its name only, since the open failure leaves the device and Foundation's errors
@@ -49,5 +67,14 @@ private extension TrUAPIBundledStack {
             throw Error.unreadableResource(name: "\(resource).json")
         }
         return data
+    }
+}
+
+extension Stack? {
+    /// The stack, or `TrUAPIBundledStack.Error.notOpened` when there is none.
+    func orNotOpened() throws -> Stack {
+        guard let self else { throw TrUAPIBundledStack.Error.notOpened }
+
+        return self
     }
 }

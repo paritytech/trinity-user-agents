@@ -32,23 +32,87 @@ const MISMATCH_REFRESH_MAX_AGE_SECS: u64 = 5 * 60;
 
 /// A fetch of the stack's descriptor for the host to make.
 ///
-/// Send a `GET` to `url`. Do not follow redirects: the descriptor's URL rules
-/// hold only for the URL the stack's link names.
+/// Send a `GET` to `url` with the host's HTTP client, and answer with what the
+/// server sent as a [`StackFetchAnswer`]. Do not follow redirects: the
+/// descriptor's URL rules hold only for the URL the stack's link names, so
+/// answer with the redirect itself. Read the body of a `200` only, since the
+/// core reads no other. The core decides what the answer serves.
+#[derive(Clone)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct StackFetchRequest {
 	/// The descriptor's URL.
 	pub url: String,
 	/// The `ETag` to send as `If-None-Match`, when the core holds one.
 	pub if_none_match: Option<String>,
-	/// The largest body to read. Stop reading and fail the fetch once a body
-	/// passes it.
+	/// The largest body the core takes. Stop reading once a body passes it:
+	/// the core refuses a longer body, so the rest only costs memory.
 	pub max_bytes: u32,
 }
 
-/// What a fetch of the stack's descriptor got. Anything but these two is a
-/// failed fetch: a transport error, a timeout, a redirect, another status, or
-/// a body larger than [`StackFetchRequest::max_bytes`].
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+/// What the server answered to a [`StackFetchRequest`].
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct StackFetchAnswer {
+	/// The HTTP status code.
+	pub status: u16,
+	/// The response's `ETag`.
+	pub etag: Option<String>,
+	/// The response's `Location`, where a redirect leads.
+	pub location: Option<String>,
+	/// The body of a `200`, up to where the host stopped reading. The core
+	/// reads no other answer's body.
+	pub body: Vec<u8>,
+}
+
+impl StackFetchAnswer {
+	/// What this answer to `request` serves.
+	///
+	/// Only a `200 OK` no longer than `max_bytes` serves the document, and a
+	/// `304 Not Modified` serves only a request that sent an `ETag`, since it
+	/// vouches for the copy that `ETag` names. Fails with the
+	/// [`StackAnswerError`] that says why any other answer serves nothing.
+	pub fn into_response(
+		self,
+		request: &StackFetchRequest,
+	) -> Result<StackFetchResponse, StackAnswerError> {
+		let Self { status, etag, location, body } = self;
+		match status {
+			200 if u32::try_from(body.len()).is_ok_and(|length| length <= request.max_bytes) => {
+				Ok(StackFetchResponse::Document { bytes: body, etag })
+			},
+			200 => Err(StackAnswerError::TooLarge(request.max_bytes)),
+			304 if request.if_none_match.is_some() => Ok(StackFetchResponse::NotModified),
+			300..=399 if status != 304 => Err(StackAnswerError::Redirect { status, location }),
+			_ => Err(StackAnswerError::Status(status)),
+		}
+	}
+}
+
+/// Why a [`StackFetchAnswer`] serves no descriptor.
+#[must_use]
+#[derive(Debug, PartialEq, Eq, derive_more::Display)]
+pub enum StackAnswerError {
+	/// A `200 OK` body longer than the request's `max_bytes`.
+	#[display("larger than {_0} bytes")]
+	TooLarge(u32),
+	/// A redirect, which the fetch does not follow.
+	#[display(
+		"HTTP {status} to {}; redirects are not followed",
+		location.as_deref().unwrap_or("nowhere")
+	)]
+	Redirect {
+		/// The redirect's status.
+		status: u16,
+		/// Where it leads, when the server said.
+		location: Option<String>,
+	},
+	/// Any other status, or a `304` to a request that sent no `ETag`.
+	#[display("HTTP {_0}")]
+	Status(u16),
+}
+
+/// What a fetch of the stack's descriptor served, as
+/// [`StackFetchAnswer::into_response`] reads it.
+#[derive(Debug, PartialEq, Eq)]
 pub enum StackFetchResponse {
 	/// `200 OK`.
 	Document {
@@ -69,8 +133,8 @@ pub enum StackRefreshOutcome {
 	Current,
 	/// The descriptor could not be fetched. The core keeps the copy it holds.
 	Unreachable {
-		/// Why the fetch failed: the host's error, or the limit of the core's
-		/// that the answer broke.
+		/// Why the fetch failed: the host's error, or why its answer serves
+		/// no descriptor.
 		reason: String,
 	},
 	/// The published descriptor was refused. The core keeps the copy it holds.
@@ -167,19 +231,17 @@ pub struct StackStatus {
 	/// The newest copy was past `expiresAt` when the core last looked, at
 	/// start and after each fetch: the stack has shut down.
 	pub expired: bool,
-	/// The core stored a newer copy that changes the genesis hash of the
-	/// relay, Asset Hub, People or Bulletin chain, the network, the
-	/// generation, or a service or contract a host's own features take at
-	/// launch, [`StackServices`]. It runs that copy from its next start, so
-	/// build the runtime and read the host's services again to follow it. A
-	/// native host also gets it when the `launch_services` it passes differ
-	/// from those of the copy the core runs: from the first status when the
-	/// runtime starts from such a copy, or once the core stores a newer copy
-	/// that changes their chains or payment asset. The core runs such a copy
-	/// at once when it only moves a chain's endpoints, adds, drops or restarts
-	/// a chain other than those four, or changes the payment asset. A copy
-	/// that changes a field the first copy pins, such as the TLD, never sets
-	/// it: the core refuses that copy.
+	/// The core stored a newer copy that changes the genesis hash of the relay,
+	/// Asset Hub, People or Bulletin chain, the network, the generation, or one
+	/// of the host's [`StackServices`]. It runs that copy from its next start,
+	/// so build the runtime and read the host's services again to follow it. A
+	/// native host also gets it when its `launch_services` differ from the
+	/// running copy's: from the first status, or once the core stores a newer
+	/// copy that changes their chains or payment asset. The core runs such a
+	/// copy at once when it only moves a chain's endpoints, adds, drops or
+	/// restarts a chain other than those four, or changes the payment asset. A
+	/// copy that changes a field the first copy pins, such as the TLD, never
+	/// sets it: the core refuses that copy.
 	pub restart_required: bool,
 	/// The last finished fetch, or `None` before the first one. A fetch that
 	/// changed the stored record finishes once that record is stored or its
@@ -229,12 +291,11 @@ pub struct StackSource {
 	/// Whether the last copy the server gave changes a pinned field. Only a
 	/// new build takes such a copy, so fetching it sooner brings nothing.
 	needs_a_new_build: bool,
-	/// What the host's own features launched with, when the host said.
+	/// What the host's own features launched with, once the host says.
 	#[cfg(not(target_arch = "wasm32"))]
 	host_launched_with: Option<StackServices>,
-	/// Whether the copy the next start reads gives the host's own features
-	/// something other than they launched with. Only a restart of the host
-	/// brings them in line.
+	/// Whether the copy the next start reads gives the host other services than
+	/// it launched with, which only a host restart fixes.
 	host_must_restart: bool,
 	/// The `sequence` of the last copy refused for changing a pinned field.
 	/// The server keeps serving such a copy, and every hourly fetch refuses it
@@ -403,20 +464,19 @@ impl StackSource {
 		&self.running.stack
 	}
 
-	/// The [`StackServices`] of the copy the core runs.
-	/// [`StackStatus::restart_required`] says which newer copies change them
-	/// at once and which wait for the next start.
+	/// The [`StackServices`] of the running copy.
+	/// [`StackStatus::restart_required`] says which newer copies change them at
+	/// once.
 	///
-	/// Fails with [`StackError::MissingService`] when a service or contract the
-	/// host needs is still missing.
+	/// Fails with [`StackError::MissingService`] when one is still missing.
 	#[cfg(not(target_arch = "wasm32"))]
 	pub fn launch_services(&self) -> Result<StackServices, StackError> {
 		StackServices::try_from(&self.running)
 	}
 
-	/// Says the host's own features run on `launch_services` until the host
-	/// restarts. From then on [`StackStatus::restart_required`] is set while
-	/// the copy the next start reads gives them others.
+	/// Tells the source the host runs on `launch_services` until it restarts.
+	/// From then on [`StackStatus::restart_required`] is set while the next
+	/// start's copy gives others.
 	///
 	/// Fails as [`Self::launch_services`] does.
 	#[cfg(not(target_arch = "wasm32"))]
@@ -560,9 +620,9 @@ impl StackSource {
 			return Some(Duration::ZERO);
 		}
 		let until_an_hour_old = self.reader.due_in(self.rules.pointer(), now_unix_seconds)?;
-		// Once a copy that names other genesis hashes for the wrong chains
-		// waits for the next start, fetching sooner has done its job. One
-		// that only moves a service waits too, but fixes no chain.
+		// Fetching sooner stops helping once the copy waiting for the next
+		// start fixes the wrong chains. A copy that only moves a service fixes
+		// none.
 		let chain_is_wrong = self.wrong_chains().next().is_some();
 		let waiting_copy_fixes =
 			self.next_start.as_ref().is_some_and(|next| !self.names_a_wrong_chain(next));

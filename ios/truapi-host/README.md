@@ -135,6 +135,9 @@ the stack's chains, as
 Pass the directory the runtime keeps its database in. When a read of the core
 changes that config, the bridge's `chainConfigChanged()` asks the app to write it
 again.
+`staleChainCaches(chains:record:)` names the chains whose cached data the app drops, and
+`BundledStack.chainId(role:)` gives the id of a role's chain before the app reads its launch services. Both are documented in
+[host_chain.rs](../../rust/crates/truapi/src/stack/host_chain.rs) and config.rs.
 
 Run the package tests in their UIKit host on an iOS simulator (the xcframework has no macOS slice). The helper installs pinned XcodeGen under `.agent/tools`, generates the project, and selects an available simulator:
 
@@ -263,8 +266,8 @@ untrusted: they may name a message in another room, or one that never existed.
 The core keeps the Pocket collection in its database: the cards in the Pocket
 and the newest face of each. Products reach it only from a Worker execution
 with an active session. The runtime pins the privileged products' cards on its
-stack's network, which `pinnedPocketCards(networkSuffix:)` lists, and the host
-reads and edits the collection on the runtime.
+stack's network, which the `pocket` usages of `Stack.privilegedProducts()` list,
+and the host reads and edits the collection on the runtime.
 
 ```swift
 // Every card, pinned first, now and after each change.

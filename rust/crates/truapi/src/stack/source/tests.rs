@@ -198,9 +198,8 @@ fn a_moved_account_data_store_runs_from_the_next_start() {
 	);
 }
 
-/// A host's own features take their services at launch and keep them, so a
-/// copy that moves one also runs from the next start, when the host takes the
-/// new ones. Switching at once would leave the core running a copy whose
+/// A host keeps the services it took at launch, so a copy that moves one runs
+/// from the next start. Switching at once would leave the core on a copy whose
 /// services the app does not call.
 #[test]
 fn a_moved_service_runs_from_the_next_start() {
@@ -222,9 +221,8 @@ fn a_moved_service_runs_from_the_next_start() {
 	);
 }
 
-/// A host takes the URL a descriptor prefers for each service, so a copy that
-/// only adds a fallback changes nothing the host took, and the core switches
-/// to it at once.
+/// A host takes only the URL a descriptor prefers, so a copy that adds a
+/// fallback changes nothing the host took, and the core switches to it at once.
 #[test]
 fn a_new_fallback_url_is_used_at_once() {
 	let mut bundled = published_test_descriptor(1, "first", TEST_STACK_PEOPLE);
@@ -242,10 +240,9 @@ fn a_new_fallback_url_is_used_at_once() {
 	assert_eq!(source.status(), stack_status(&newer, Some(StackRefreshOutcome::Current)));
 }
 
-/// A host takes what a copy lacks from the bundled copy, so a newer copy that
-/// drops a service the running copy shares with the bundled copy changes
-/// nothing the host takes. The core switches to it at once and asks for no
-/// restart.
+/// A service a newer copy drops is filled from the bundled copy. When the
+/// running copy named the same one, nothing the host took changes, so the core
+/// switches at once and asks for no restart.
 #[test]
 fn a_copy_that_drops_a_service_the_bundled_copy_names_is_used_at_once() {
 	let mut bundled = published_test_descriptor(1, "first", TEST_STACK_PEOPLE);
@@ -808,10 +805,10 @@ fn a_chain_that_stays_wrong_is_asked_about_every_five_minutes() {
 	);
 }
 
-/// A copy that only moves a service waits for the next start too, but the
-/// chain is still wrong on that copy. Fetching every five minutes goes on, so
-/// the copy with the new genesis hash can be stored before the host restarts
-/// and one restart brings both.
+/// A copy that only moves a service waits for the next start but leaves the
+/// chain wrong, so fetching every five minutes goes on. The copy with the new
+/// genesis hash can then be stored before the host restarts, and one restart
+/// brings both.
 #[test]
 fn a_copy_that_only_moves_a_service_keeps_the_fetch_every_five_minutes_while_a_chain_is_wrong() {
 	let (_, mut source) = fetched_at_start();
@@ -1266,5 +1263,56 @@ fn a_moved_endpoint_asks_only_a_host_held_to_its_launch_chains_to_restart() {
 			held.status().restart_required,
 		),
 		((2, false), false, true, (2, false), true)
+	);
+}
+
+/// Hosts hand over whatever the server answered, so the core alone decides
+/// what an answer serves: only a `200` within the cap is a document, a `304`
+/// counts only when an `ETag` was sent, and nothing else serves anything.
+#[test]
+fn only_a_capped_200_or_an_asked_for_304_serves_the_descriptor() {
+	let request = |if_none_match: Option<&str>| StackFetchRequest {
+		url: "https://stack.example/descriptor.json".to_string(),
+		if_none_match: if_none_match.map(str::to_string),
+		max_bytes: 4,
+	};
+	let answer = |status: u16, body: &[u8]| StackFetchAnswer {
+		status,
+		etag: Some("\"v2\"".to_string()),
+		location: None,
+		body: body.to_vec(),
+	};
+	let redirect = StackFetchAnswer {
+		location: Some("https://elsewhere.example/".to_string()),
+		..answer(302, b"")
+	};
+	let read =
+		|answer: StackFetchAnswer, if_none_match| answer.into_response(&request(if_none_match));
+
+	assert_eq!(
+		[
+			read(answer(200, b"four"), None),
+			read(answer(200, b"five!"), None),
+			read(answer(304, b""), Some("\"v1\"")),
+			read(answer(304, b""), None),
+			read(redirect, None),
+			read(answer(204, b""), None),
+			read(answer(503, b"busy"), None),
+		],
+		[
+			Ok(StackFetchResponse::Document {
+				bytes: b"four".to_vec(),
+				etag: Some("\"v2\"".to_string()),
+			}),
+			Err(StackAnswerError::TooLarge(4)),
+			Ok(StackFetchResponse::NotModified),
+			Err(StackAnswerError::Status(304)),
+			Err(StackAnswerError::Redirect {
+				status: 302,
+				location: Some("https://elsewhere.example/".to_string()),
+			}),
+			Err(StackAnswerError::Status(204)),
+			Err(StackAnswerError::Status(503)),
+		]
 	);
 }

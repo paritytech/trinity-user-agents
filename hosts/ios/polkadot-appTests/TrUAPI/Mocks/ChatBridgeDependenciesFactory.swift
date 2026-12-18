@@ -47,6 +47,4 @@ private struct InertHostProvider: ProductHostProviding {
     func host(label _: String) -> ProductHost? { nil }
     func page(url _: URL) -> ProductPage? { nil }
     func page(navigationDestination _: String) -> ProductPage? { nil }
-    func resolveHost(label _: String) async throws -> ProductHost? { nil }
-    func resolveHost(rawString _: String) async throws -> ProductHost? { nil }
 }

@@ -17,8 +17,8 @@ protocol StackServicesProviding: AnyObject, Sendable {
     func services() -> StackServices?
 }
 
-/// Reads the services `BundledStack.launchServices(databaseDirectory:)` gives once per launch and keeps them for the
-/// run, since features such as Coinage capture them when they start.
+/// Reads `BundledStack.launchServices(databaseDirectory:)` once per launch and keeps the result, since features such as
+/// Coinage capture it when they start.
 final class StackServicesStore: StackServicesProviding, @unchecked Sendable {
     static let shared = StackServicesStore(
         read: {
