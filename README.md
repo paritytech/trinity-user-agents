@@ -273,7 +273,7 @@ a single package with tree-shakeable subpath entries:
 - `@parity/truapi-host/markers` carries `CORE_MARKERS`, the core's table of which log markers may
   leave the device, on its own entry so reading telemetry policy pulls in no host runtime.
 - `@parity/truapi-host/web` wires the WASM provider into a browser host: the iframe
-  MessageChannel handshake (`createIframeHost`) plus `createWebWorkerProvider`.
+  MessageChannel handshake (`createIframeHost`) plus `createWebWorkerPairingHostRuntime`.
 - `@parity/truapi-host/node` runs the same pairing host in a Node process, with the core in
   a `node:worker_threads` thread (`createNodePairingHostRuntime`, `createHeadlessHostCallbacks`).
 - `@parity/truapi-host/worker-runtime` is the Web Worker entrypoint so the WASM core can

@@ -35,7 +35,7 @@ suite("test stack against the real core", () => {
       WasmPairingHostRuntime.create(
         {
           ...createWasmRawCallbacks(createMockHost().callbacks),
-          requestWorkerTransition: () => {},
+          startWorker: () => ({ stop() {} }),
         },
         { ...hostConfig, testStack },
       );
