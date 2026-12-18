@@ -9,10 +9,13 @@ import TrUAPIHost
 struct AppStackHostBridgeTests {
     /// The core reports each status from its own thread, and the user has to end up with the notice of the last
     /// one, so the presenter gets each status in the order the core reported them.
-    @Test
+    @Test(.timeLimit(.minutes(1)))
     func theStatusesReachThePresenterInTheOrderTheCoreReportedThem() async {
         let presenter = RecordingNoticePresenter()
-        let bridge = AppStackHostBridge(notices: presenter, eventCenter: MockEventCenter())
+        let interactor = makeStackNoticeInteractor()
+        interactor.presenter = presenter
+        interactor.setup()
+        let bridge = AppStackHostBridge(notices: interactor, eventCenter: MockEventCenter())
         let statuses = ["1", "2", "3"].map { makeStackStatus(generation: $0) }
 
         await Task.detached {
@@ -20,7 +23,7 @@ struct AppStackHostBridgeTests {
                 bridge.stackChanged(status: status)
             }
         }.value
-        await mainQueueRan()
+        await presenter.changes.wait { presenter.statuses.count == 3 }
 
         #expect(presenter.statuses.map(\.generation) == ["1", "2", "3"])
     }
@@ -32,29 +35,11 @@ struct AppStackHostBridgeTests {
         let eventCenter = MockEventCenter()
         let syncs = ChainConfigChanges()
         eventCenter.add(observer: syncs, dispatchIn: nil)
-        let bridge = AppStackHostBridge(notices: RecordingNoticePresenter(), eventCenter: eventCenter)
+        let bridge = AppStackHostBridge(notices: makeStackNoticeInteractor(), eventCenter: eventCenter)
 
         bridge.chainConfigChanged()
 
         #expect(syncs.count == 1)
-    }
-}
-
-/// Returns once the main queue has run the blocks submitted to it before this call.
-private func mainQueueRan() async {
-    await withCheckedContinuation { continuation in
-        DispatchQueue.main.async {
-            continuation.resume()
-        }
-    }
-}
-
-@MainActor
-private final class RecordingNoticePresenter: StackNoticePresenterProtocol {
-    private(set) var statuses: [StackStatus] = []
-
-    func update(to status: StackStatus) {
-        statuses.append(status)
     }
 }
 
