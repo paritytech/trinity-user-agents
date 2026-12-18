@@ -12,7 +12,7 @@ Backhaul is the transport a product uses to reach another user agent. A product 
 into the channel with a contact, follows the datagram until it is delivered, and receives the
 datagrams addressed to it. The user agent owns channel setup, encryption, devices and ordering.
 The product sees a contact handle, the datagram content, a datagram id and a status. The
-product, and the rendering API it uses such as chat, define what a datagram means.
+product and the rendering API it uses, such as chat, define what a datagram means.
 
 ## Motivation
 
@@ -52,8 +52,8 @@ product, and the rendering API it uses such as chat, define what a datagram mean
 - **Transport only.** Other specifications, such as the chat extension, define what a datagram
   means and the interfaces built on channels.
 - **Deferred delivery.** A datagram sent into a channel that is not established yet waits, and
-  goes as soon as the channel is established. The exception is the first datagram, which may travel
-  inside the request that establishes the channel.
+  goes as soon as the channel is established. The exception is the first datagram, which may
+  travel inside the request that establishes the channel.
 - **Push notifications.** The UA may show a datagram in a push notification.
 - **Multidevice abstraction.** The user's devices are not exposed to products. A product sends
   into a channel and the protocol delivers to every device of both participants.
@@ -88,7 +88,7 @@ none, the consent is part of the datagram's message in the channel:
   from that contact is allowed too.
 - A datagram without a preview is not displayed to the user, so it cannot carry the consent. It
   waits until the user allows the product and contact through a datagram with a preview.
-- A builtin product, one the UA ships with and trusts, skips the consent.
+- A built-in product, one the UA ships with and trusts, skips the consent.
 - Settings can revoke a grant.
 
 The UA serves a product only the datagrams of contacts it holds a grant for. A product can send
@@ -126,41 +126,41 @@ datagram_id = base64url(blake2_256(("truapi:backhaul:datagram", destination, pro
 
 `destination` is the contact handle the product sends to, `product_id` is the sending product's
 id, which the UA stamps, and `key` is the product's bytes. The tuple is SCALE-encoded, the first
-16 bytes of the hash are kept, and `base64url` is the URL-safe alphabet without
-padding, 22 characters. With 128 bits, the chance of any collision among a billion ids in one
+16 bytes of the hash are kept, and `base64url` is the URL-safe alphabet without padding, which
+gives 22 characters. With 128 bits, the chance of any collision among a billion ids in one
 store is about 10^-21. Every UA derives the id the same way, because both UAs and all devices of
 the sender store the datagram under it.
 
-The sending product never sees the id. It observes its datagram by destination and key, both in a
-send and when it follows the datagram's status. The UA derives the id from the calling product's
-own id, thus a product can only follow its own datagrams. The rules are:
+The sending product never sees the id. It identifies its datagram by destination and key, both
+when it sends the datagram and when it follows its status. The UA derives the id from the calling
+product's own id, so a product can only follow its own datagrams. The rules are:
 
 - The key identifies one datagram of the product to one contact.
 - A send repeats an earlier one when the destination and key are the same. If the payload and
   preview are the same too, the UA accepts it and sends nothing again. Otherwise it refuses the
   send with `IdempotencyConflict`.
-- If a product crashes after a send, it can still rebuild the key from its own state, and send again or
-  follow the datagram by it. The contact still receives the datagram once.
-- The key is from 1 to 64 bytes length.
+- If a product crashes after a send, it rebuilds the key from its own state, then sends again
+  or follows the datagram by the key. The contact still receives the datagram once.
+- The key is 1 to 64 bytes long.
 
 The derivation assumes that a product's contact handle for a contact stays the same, as the
 contacts RFC defines.
 
 To use the backhaul, a product declares `includes.messageRendering` in its worker manifest. The
-UA responds with `Unsupported` if the capability is missing in the manifest.
+UA answers every backhaul call with `Unsupported` when the manifest does not declare it.
 
 ### Reading datagrams in order
 
-The receiving backhaul delivers datagrams to a product in the order they were sent. To do that, it
-keeps a cursor per product and contact over that order. The product reads the datagrams after the
-cursor and acknowledges them one by one, oldest first. Acknowledging a datagram moves the cursor
+The receiving backhaul delivers datagrams to a product in the order they were sent. To do that,
+it keeps a cursor per product and contact over that order. The product reads the datagrams after
+the cursor and acknowledges them one by one, oldest first. Acknowledging a datagram moves the cursor
 past it. A product cannot acknowledge a datagram while an earlier datagram from the same contact
 is still unacknowledged.
 
 When datagrams arrive for a product, the UA holds its worker until the product acknowledges
 them. The UA bounds how long it holds the worker for this. The suggested bound is 30 seconds.
 
-The backhaul tracks which datagrams are unacknowledged, thus the UA knows when to run a product's
+The backhaul tracks which datagrams are unacknowledged, so the UA knows when to run a product's
 worker for them and how long to keep it running.
 
 ### API
@@ -180,8 +180,8 @@ pub trait Backhaul: Send + Sync {
         -> Result<HostBackhaulSendResponse, CallError<HostBackhaulSendError>>;
 
     /// Sends each datagram's current status, then each change, until each is
-    /// `Delivered` or `Failed`. A datagram is identified by destination and key,
-    /// so only the product's own datagrams can be followed.
+    /// `Delivered` or `Failed`. A datagram is identified by destination and
+    /// key, so only the product's own datagrams can be followed.
     #[wire(id = 1)]
     async fn subscribe_outgoing(&self, cx: &CallContext, request: HostBackhaulSubscribeOutgoingRequest)
         -> Subscription<HostBackhaulSubscribeOutgoingItem, CallError<HostBackhaulSubscribeOutgoingError>>;
@@ -317,8 +317,12 @@ core, and the host implements channel negotiation and datagram exchange as bridg
 chat. The core may later replace the bridges one by one.
 
 With the bridges, a channel is the person chat with a contact, and a channel request is a chat
-request. A datagram is one more content variant of a message of the base specification. It
-carries the product id, which the sending UA stamps, the payload and an optional preview.
+request. A datagram is one more content variant of a message in the
+[base chat specification](https://github.com/paritytech/chat-spec/blob/main/base-spec.md). It carries the product id, which the sending
+UA stamps, the payload and an optional preview.
+
+The base specification's multidevice sync carries each datagram message to every device of both
+users, so the bridges meet the multidevice requirement.
 
 A datagram with a preview is a message of the person chat. The UA shows it as a card with the
 sending product's name and the preview. For example, when Alice sends Bob an NFT through a
