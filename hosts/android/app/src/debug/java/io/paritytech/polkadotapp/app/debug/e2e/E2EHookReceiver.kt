@@ -18,6 +18,7 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.bot.e2e.E2EAcks
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.e2e.E2ERuntimeMarkers
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.e2e.E2E_LOG_TAG
 import io.paritytech.polkadotapp.feature_products_impl.domain.productBotManagement.ProductBotManagementInteractor
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.QuickJsWorkerSettings
 import io.paritytech.polkadotapp.feature_usernames_api.data.LocalUsernameStorage
 import io.paritytech.polkadotapp.feature_usernames_api.domain.model.Username
 import kotlinx.coroutines.CoroutineScope
@@ -42,6 +43,7 @@ class E2EHookReceiver : BroadcastReceiver() {
         fun accountRepository(): AccountRepository
         fun manualMnemonicInteractor(): ManualMnemonicInteractor
         fun localUsernameStorage(): LocalUsernameStorage
+        fun quickJsWorkers(): QuickJsWorkerSettings
         fun productBotManagementInteractor(): ProductBotManagementInteractor
         fun chatMessageSender(): ChatMessageSender
         fun e2eRuntimeMarkers(): E2ERuntimeMarkers
@@ -63,6 +65,10 @@ class E2EHookReceiver : BroadcastReceiver() {
     }
 
     private suspend fun handle(hooks: Hooks, intent: Intent) {
+        if (intent.hasExtra(EXTRA_QUICK_JS_WORKERS)) {
+            hooks.quickJsWorkers().enabled = intent.getBooleanExtra(EXTRA_QUICK_JS_WORKERS, false)
+        }
+
         if (intent.getBooleanExtra(EXTRA_SEED_IDENTITY, false)) {
             seedIdentity(hooks, username = intent.stringExtra(EXTRA_USERNAME) ?: DEFAULT_USERNAME)
         }
@@ -125,6 +131,7 @@ class E2EHookReceiver : BroadcastReceiver() {
     private fun logError(hook: String, reason: String) = Timber.tag(E2E_LOG_TAG).i(E2EAcks.error(hook, reason))
 
     private companion object {
+        const val EXTRA_QUICK_JS_WORKERS = "quickjs_workers_enabled"
         const val EXTRA_SEED_IDENTITY = "seed_identity"
         const val EXTRA_USERNAME = "username"
         const val EXTRA_PRODUCT_ID = "product_id"

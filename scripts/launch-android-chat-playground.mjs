@@ -87,7 +87,8 @@ const roomIdSource =
   process.env.TRUAPI_ANDROID_E2E_CHAT_ROOM_ID_SOURCE ?? "truapi-playground";
 // The core makes the id of the room that the product creates with this source.
 const roomId = chatRoomId(productHost, roomIdSource);
-const expectDiagnosis = process.env.TRUAPI_ANDROID_E2E_CHAT_DIAGNOSIS !== "0";
+const quickJs = process.argv.includes("--quickjs-echo");
+const expectDiagnosis = !quickJs && process.env.TRUAPI_ANDROID_E2E_CHAT_DIAGNOSIS !== "0";
 const message =
   process.env.TRUAPI_ANDROID_E2E_CHAT_MESSAGE ??
   (expectDiagnosis ? "!diagnose" : "!echo hello");
@@ -96,8 +97,10 @@ const expectedReply =
 const expectedStartupMessage =
   process.env.TRUAPI_ANDROID_E2E_CHAT_EXPECTED_STARTUP_MESSAGE ?? "";
 const expectCustomRenderer =
-  process.env.TRUAPI_ANDROID_E2E_CHAT_EXPECT_CUSTOM_RENDERER !== "0";
-const worker = resolve(productRoot, "out/worker/index.js");
+  !quickJs && process.env.TRUAPI_ANDROID_E2E_CHAT_EXPECT_CUSTOM_RENDERER !== "0";
+const entry = quickJs ? "worker/quickjs-echo.js" : "worker/index.js";
+const servedRoot = resolve(productRoot, quickJs ? "public" : "out");
+const worker = resolve(servedRoot, entry);
 const productUrl =
   process.env.TRUAPI_ANDROID_E2E_CHAT_PRODUCT_URL ?? "http://127.0.0.1:3100";
 const screenshot = resolve(
@@ -120,7 +123,7 @@ if (url.hostname !== "127.0.0.1") {
 
 const launcherActivity = `${packageName}/${DEFAULT_ACTIVITY}`;
 const receiverComponent = `${packageName}/${receiver}`;
-const workerUrl = `${productUrl.replace(/\/$/, "")}/worker/index.js`;
+const workerUrl = `${productUrl.replace(/\/$/, "")}/${entry}`;
 const extensionId = `ProductBot_${productHost}`;
 const chatHex = chatIdHex(extensionId, roomId);
 const productPort = url.port || "80";
@@ -163,7 +166,7 @@ let failed = false;
 
 try {
   const productBuild =
-    process.env.TRUAPI_ANDROID_E2E_SKIP_PRODUCT_BUILD !== "1"
+    !quickJs && process.env.TRUAPI_ANDROID_E2E_SKIP_PRODUCT_BUILD !== "1"
       ? runAsync("yarn", ["build"], {
           cwd: productRoot,
           onSpawn: (child) => {
@@ -188,10 +191,10 @@ try {
     throw new Error(`Chat product worker not found after build: ${worker}`);
   }
 
-  step(`serve ${productRoot}/out at ${productUrl}`);
+  step(`serve ${servedRoot} at ${productUrl}`);
   productServer = await startProductServer(
     productUrl,
-    resolve(productRoot, "out"),
+    servedRoot,
     productName,
   );
 
@@ -225,6 +228,7 @@ try {
   step(`debug hooks: seed identity, register ${productHost}`);
   sendDebugHooks([
     ["--ez", "seed_identity", "true"],
+    ["--ez", "quickjs_workers_enabled", String(quickJs)],
     ["--es", "username", username],
     ["--es", "product_id", productHost],
     ["--es", "product_name", productName],
@@ -245,14 +249,16 @@ try {
 
   const watermark = chatMessageWatermark();
 
-  step(`wait for ${CORE_MARKER}`);
-  await waitForLogcatMessage(serial, {
-    tags: [CORE_TAG, E2E_TAG],
-    marker: CORE_MARKER,
-    timeoutMs: TIMEOUTS.core,
-    errorTag: E2E_TAG,
-    hint: "The product worker never connected to the shared core.",
-  });
+  if (!quickJs) {
+    step(`wait for ${CORE_MARKER}`);
+    await waitForLogcatMessage(serial, {
+      tags: [CORE_TAG, E2E_TAG],
+      marker: CORE_MARKER,
+      timeoutMs: TIMEOUTS.core,
+      errorTag: E2E_TAG,
+      hint: "The product worker never connected to the shared core.",
+    });
+  }
 
   step(`wait for the worker to create ${roomId}`);
   await waitForChatRoom();

@@ -2,11 +2,11 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker
 
 import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.childScope
-import io.paritytech.polkadotapp.common.utils.flatten
 import io.paritytech.polkadotapp.common.utils.runCancellableCatching
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductChatSurfaces
 import io.paritytech.polkadotapp.feature_products_impl.domain.jsRuntime.WebViewRuntime
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.ProductScriptResolver
+import io.paritytech.polkadotapp.feature_products_impl.domain.product.WorkerModuleLoader
 import io.paritytech.polkadotapp.feature_products_impl.domain.scriptExecutor.WorkerScript
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.ProductChatHostBridge
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.ProductTrUAPIHostBridge
@@ -28,11 +28,12 @@ import uniffi.truapi.WorkerAttempt
 import uniffi.truapi.ProductId
 import javax.inject.Inject
 
-/** Creates and disposes each worker's hidden WebView on the main thread. */
-class WebViewWorkerHost @Inject constructor(
+class AndroidWorkerHost @Inject constructor(
     private val hostBridgeFactory: ProductTrUAPIHostBridge.Factory,
     private val chainDirectory: TrUAPIChainDirectory,
     private val scriptResolver: ProductScriptResolver,
+    private val quickJs: QuickJsWorkerSettings,
+    private val moduleLoader: WorkerModuleLoader,
     private val webViewProviderFactory: ChatWebViewProvider.Factory,
     private val bootstrapInstaller: TrUAPIBootstrapInstaller,
     private val chatSurfaces: ProductChatSurfaces,
@@ -58,9 +59,9 @@ class WebViewWorkerHost @Inject constructor(
         val worker = Launch(main)
         worker.scope.launch {
             val productId = attempt.productId()
-            val result = runCancellableCatching { boot(productId, attempt, worker) }.flatten()
+            val result = runCancellableCatching { boot(productId, attempt, worker) }
             ensureActive()
-            result.onSuccess { attempt.moduleStarted() }.onFailure { cause ->
+            result.onFailure { cause ->
                 Timber.w(cause, "TrUAPI worker for %s failed to start", productId.value)
                 attempt.failed(cause.message ?: cause.toString())
             }
@@ -72,9 +73,27 @@ class WebViewWorkerHost @Inject constructor(
         productId: ProductId,
         attempt: WorkerAttempt,
         worker: Launch,
-    ): Result<Unit> {
-        val script = scriptResolver.resolveWorker(productId).getOrElse { return Result.failure(it) }
+    ) {
+        val script = scriptResolver.resolveWorker(productId).getOrThrow()
         worker.scope.ensureActive()
+        val chat = if (script.includesChat) ProductChatHostBridge(productId, chatSurfaces[productId]) else null
+
+        suspend fun attach(bootstrap: (suspend (String) -> Unit)? = null) =
+            hostBridgeFactory.create(worker.scope).attachWorker(
+                attempt,
+                productId,
+                chainDirectory.resolve(),
+                navigation.policy(productId, worker.scope),
+                chat,
+                bootstrap,
+            ).getOrThrow()
+
+        if (quickJs.enabled) {
+            val source = moduleLoader.load(productId, script)
+            attach().startQuickJsWorker(script.scriptUrl, source)
+            return
+        }
+
         val workerScript = WorkerScript.of(script.scriptUrl)
         val provider = webViewProviderFactory.create(ChatWebViewConfig(productId, workerScript), worker.scope)
         val webViewRuntime = WebViewRuntime(provider)
@@ -84,18 +103,12 @@ class WebViewWorkerHost @Inject constructor(
         provider.addOnWebViewDestroyedListener {
             if (worker.scope.isActive) attempt.failed("WebView renderer exited")
         }
-        val chat = if (script.includesChat) ProductChatHostBridge(productId, chatSurfaces[productId]) else null
-        val execution = hostBridgeFactory.create(worker.scope).attachWorker(
-            attempt,
-            productId,
-            chainDirectory.resolve(),
-            navigation.policy(productId, worker.scope),
-            chat,
-        ) { bootstrap -> provider.addWebViewSetup(installBootstrap(bootstrap)) }
-            .getOrElse { return Result.failure(it) }
+        val execution = attach { bootstrap -> provider.addWebViewSetup(installBootstrap(bootstrap)) }
         provider.useTrUAPIPermissions(execution)
         webViewRuntime.loadInitialPage()
         webViewRuntime.waitForReady()
-        return webViewRuntime.loadEntryModule(workerScript.entrypoint)
+        webViewRuntime.loadEntryModule(workerScript.entrypoint).getOrThrow()
+        worker.scope.ensureActive()
+        attempt.moduleStarted()
     }
 }

@@ -17,6 +17,7 @@ import io.paritytech.polkadotapp.feature_coinage_api.domain.debug.CoinageDebugSe
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsResolver
 import io.paritytech.polkadotapp.feature_products_api.domain.browser.DevServerAddresses
 import io.paritytech.polkadotapp.feature_products_api.presentation.SpaBrowserPayload
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.QuickJsWorkerSettings
 import io.paritytech.polkadotapp.tools_jwt_auth_impl.data.store.JWTTokenStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -33,12 +34,14 @@ class DebugMenuViewModel @Inject constructor(
     private val jwtTokenStore: JWTTokenStore,
     private val coinageDebugSettings: CoinageDebugSettings,
     private val devServerAddresses: DevServerAddresses,
+    private val quickJsWorkers: QuickJsWorkerSettings,
     private val lightClientSettings: LightClientSettings,
     private val restartAppUseCase: RestartAppUseCase,
 ) : BaseViewModel(), DebugMenuContract {
     override val state = MutableStateFlow(
         DebugMenuState(
             devServerAvailable = FeatureOption.DEV_SERVER_PRODUCTS.isEnabled,
+            quickJsWorkersEnabled = quickJsWorkers.enabled,
         )
     )
 
@@ -123,6 +126,11 @@ class DebugMenuViewModel @Inject constructor(
     override fun onCoinageDebugWidgetsToggled(enabled: Boolean) = launchUnit {
         coinageDebugSettings.setWidgetsEnabled(enabled)
         state.update { it.copy(coinageDebugWidgetsEnabled = enabled) }
+    }
+
+    override fun onQuickJsWorkersToggled(enabled: Boolean) {
+        quickJsWorkers.enabled = enabled
+        state.update { it.copy(quickJsWorkersEnabled = enabled) }
     }
 
     /** The light client is chosen once when the app starts, so a change only applies through a restart. */

@@ -61,6 +61,7 @@ fun DebugMenuScreen(contract: DebugMenuContract) {
         onClearDotNsCacheClick = contract::onClearDotNsCacheClick,
         onClearJWTTokenClick = contract::onClearJWTTokenClick,
         onCoinageDebugWidgetsToggled = contract::onCoinageDebugWidgetsToggled,
+        onQuickJsWorkersToggled = contract::onQuickJsWorkersToggled,
         onLightClientToggled = contract::onLightClientToggled,
         onLightClientRestartConfirmed = contract::onLightClientRestartConfirmed,
         onLightClientRestartCancelled = contract::onLightClientRestartCancelled,
@@ -87,6 +88,7 @@ private fun DebugMenuScreenInternal(
     onClearDotNsCacheClick: () -> Unit,
     onClearJWTTokenClick: () -> Unit,
     onCoinageDebugWidgetsToggled: (Boolean) -> Unit,
+    onQuickJsWorkersToggled: (Boolean) -> Unit,
     onLightClientToggled: (Boolean) -> Unit,
     onLightClientRestartConfirmed: () -> Unit,
     onLightClientRestartCancelled: () -> Unit,
@@ -113,6 +115,14 @@ private fun DebugMenuScreenInternal(
                 title = stringResource(RCommon.string.debug_menu_coinage_debug_widgets),
                 checked = state.coinageDebugWidgetsEnabled,
                 onCheckedChange = onCoinageDebugWidgetsToggled
+            )
+
+            VerticalSpacer { large }
+
+            DebugMenuToggleItem(
+                title = stringResource(RCommon.string.debug_menu_quickjs_workers),
+                checked = state.quickJsWorkersEnabled,
+                onCheckedChange = onQuickJsWorkersToggled
             )
 
             VerticalSpacer { large }
@@ -405,6 +415,7 @@ private fun DebugMenuScreenPreview() {
             onClearDotNsCacheClick = {},
             onClearJWTTokenClick = {},
             onCoinageDebugWidgetsToggled = {},
+            onQuickJsWorkersToggled = {},
             onLightClientToggled = {},
             onLightClientRestartConfirmed = {},
             onLightClientRestartCancelled = {},

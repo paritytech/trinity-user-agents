@@ -117,6 +117,11 @@ cargo {
     // Also ships truapi-provider's bindings in this library: the host serves the
     // core's chain connections through it.
     features { defaultAnd(arrayOf(chainProviderFeature)) }
+    exec = { spec, toolchain ->
+        val compiler = file(spec.environment.getValue("CC_${toolchain.target}"))
+        val sysroot = compiler.parentFile.parentFile.resolve("sysroot")
+        spec.environment("BINDGEN_EXTRA_CLANG_ARGS_${toolchain.target}", "--sysroot=\"$sysroot\"")
+    }
     // Narrows the convention's four ABIs to the three truapi itself builds.
     // The core is ~9MB per ABI, by far the largest binding here, and 32-bit x86
     // only ever serves a long-obsolete emulator image.
@@ -174,6 +179,13 @@ val generateCoreDispatcher by tasks.registering(Exec::class) {
         fileTree("$truapiDir/rust/crates/truapi") { include("**/*.rs", "**/Cargo.toml") },
         fileTree("$truapiDir/rust/crates/truapi-provider") { include("**/*.rs", "**/Cargo.toml") },
         fileTree("$truapiDir/rust/crates/truapi-codegen") { include("**/*.rs", "**/Cargo.toml") },
+        "$truapiDir/scripts/codegen.sh",
+        "$truapiDir/scripts/build-quickjs-worker.mjs",
+        fileTree("$truapiDir/js/quickjs-worker") { include("*.js") },
+        fileTree("$truapiDir/js/packages/truapi/src") {
+            include("**/*.ts")
+            exclude("generated/**", "playground/**", "explorer/**", "**/*.test.ts")
+        },
     ).withPropertyName("codegenSources")
     outputs.dirs(
         "$truapiDir/rust/crates/truapi/src/generated",

@@ -18,7 +18,7 @@ import io.paritytech.polkadotapp.feature_account_api.data.repository.AccountRepo
 import io.paritytech.polkadotapp.feature_coinage_api.domain.service.CurrentInstallationProvider
 import io.paritytech.polkadotapp.feature_products_impl.data.config.RemoteConfigMaterialsSwitch
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.CoreDurableRecoveryWorker
-import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.WebViewWorkerHost
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.AndroidWorkerHost
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.WorkerCrashes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -81,7 +81,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
     private val coreEventLogger: CoreEventLogger,
     private val deviceKeyHandOver: TrUAPIDeviceKeyHandOver,
     private val materialsSwitch: RemoteConfigMaterialsSwitch,
-    private val webViewWorkerHost: Provider<WebViewWorkerHost>,
+    private val workerHost: Provider<AndroidWorkerHost>,
     private val workerCrashes: WorkerCrashes,
     dispatchers: CoroutineDispatchers,
 ) {
@@ -128,7 +128,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
         val handedOverKey = deviceKeyHandOver.keyToHandOver()
         val config = buildRuntimeConfig(handedOverKey)
         cachedChains.set(chainDirectory.resolve())
-        TrUAPIHostRuntime(HostRuntimeBridge(), config, webViewWorkerHost.get()).also {
+        TrUAPIHostRuntime(HostRuntimeBridge(), config, workerHost.get()).also {
             if (handedOverKey != null) deviceKeyHandOver.forgetHandedOverKey()
         }
     }

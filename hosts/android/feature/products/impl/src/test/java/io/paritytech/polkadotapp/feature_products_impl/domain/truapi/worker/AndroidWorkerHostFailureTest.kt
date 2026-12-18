@@ -5,6 +5,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.ProductScriptResolver
+import io.paritytech.polkadotapp.feature_products_impl.domain.product.WorkerModuleLoader
 import io.paritytech.polkadotapp.test_shared.testDispatchers
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -16,13 +17,14 @@ import uniffi.truapi.WorkerAttempt
 import uniffi.truapi.ProductId
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class WebViewWorkerHostFailureTest {
+class AndroidWorkerHostFailureTest {
     private val productId = ProductId.parse("chat.dot").getOrThrow()
     private val attempt = mockk<WorkerAttempt> {
         every { productId() } returns productId
         every { failed(any()) } returns true
     }
     private val resolver = mockk<ProductScriptResolver>()
+    private val modules = mockk<WorkerModuleLoader>()
 
     @Test
     fun `script resolution failure is reported to the attempt that requested it`() = runTest {
@@ -32,6 +34,18 @@ class WebViewWorkerHostFailureTest {
         advanceUntilIdle()
 
         verify(exactly = 1) { attempt.failed("unavailable") }
+    }
+
+    @Test
+    fun `a missing QuickJS entry fails its attempt without trying a WebView`() = runTest {
+        coEvery { resolver.resolveWorker(productId) } returns Result.success(mockk { every { includesChat } returns false })
+        coEvery { modules.load(productId, any()) } throws IllegalStateException("missing entry")
+
+        createHost().start(attempt)
+        advanceUntilIdle()
+
+        verify(exactly = 1) { attempt.failed("missing entry") }
+        verify(exactly = 0) { attempt.moduleStarted() }
     }
 
     @Test
@@ -51,10 +65,12 @@ class WebViewWorkerHostFailureTest {
         verify(exactly = 0) { attempt.failed(any()) }
     }
 
-    private fun TestScope.createHost() = WebViewWorkerHost(
+    private fun TestScope.createHost() = AndroidWorkerHost(
         hostBridgeFactory = mockk(),
         chainDirectory = mockk(),
         scriptResolver = resolver,
+        quickJs = mockk { every { enabled } returns true },
+        moduleLoader = modules,
         webViewProviderFactory = mockk(),
         bootstrapInstaller = mockk(),
         chatSurfaces = mockk(),

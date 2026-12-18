@@ -102,6 +102,27 @@ class ProductTrUAPIHostBridgeTest {
     }
 
     @Test
+    fun `the scope owns a QuickJS execution without opening a loopback socket`() = runTest {
+        val scope = CoroutineScope(StandardTestDispatcher(testScheduler))
+        val execution = mockk<NativeProductExecution>(relaxUnitFun = true)
+        val attempt = mockk<WorkerAttempt> { every { openExecution(any()) } returns execution }
+        val bridge = bridge(scope, hostApiInteractor = mockk { every { subscribeTheme() } returns emptyFlow() })
+
+        bridge.attachWorker(
+            attempt = attempt,
+            productId = game,
+            chains = EMPTY_CHAINS,
+            navigationPolicy = NavigationPolicy.DeeplinkNavigation(onDeeplinkNavigation = {}),
+            chat = null,
+        ).getOrThrow()
+
+        verify(exactly = 0) { execution.startWsBridge(any()) }
+        verify(exactly = 0) { execution.shutdown() }
+        scope.coroutineContext.job.cancelAndJoin()
+        verify(exactly = 1) { execution.shutdown() }
+    }
+
+    @Test
     fun `a failed worker bootstrap reaches its caller before the connection is closed`() = runTest {
         val scope = CoroutineScope(StandardTestDispatcher(testScheduler))
         val failure = IllegalStateException("loopback port unavailable")

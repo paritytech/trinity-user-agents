@@ -30,13 +30,14 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import uniffi.truapi.WorkerAttempt
 import uniffi.truapi.ProductId
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class WebViewWorkerHostTest {
+class AndroidWorkerHostTest {
     private val attempt = mockk<WorkerAttempt>(relaxUnitFun = true) {
         every { productId() } returns PRODUCT
         every { moduleStarted() } returns true
@@ -50,6 +51,9 @@ class WebViewWorkerHostTest {
     private val workerPolicy = NavigationPolicy.DeeplinkNavigation(onDeeplinkNavigation = {})
     private val workerScopes = mutableListOf<CoroutineScope>()
     private val policyScopes = mutableListOf<CoroutineScope>()
+    private val source = "globalThis.truapi".encodeToByteArray()
+    private val execution = mockk<TrUAPIProductExecution>(relaxUnitFun = true)
+    private var quickJsEnabled = false
     private var includesChat = true
     private var attachFailure: Throwable? = null
 
@@ -68,6 +72,33 @@ class WebViewWorkerHostTest {
 
     @After
     fun restoreUri() = unmockkStatic(Uri::class)
+
+    @Test
+    fun `only the core acknowledges a QuickJS worker and the next launch follows the current setting`() = runTest {
+        quickJsEnabled = true
+        includesChat = false
+        val host = createHost()
+
+        val launch = host.start(attempt)
+        advanceUntilIdle()
+
+        verify(exactly = 1) { execution.startQuickJsWorker(SCRIPT_URL, source) }
+        verify(exactly = 0) { attempt.moduleStarted() }
+        assertTrue(providers.isEmpty())
+        assertEquals(listOf<ChatHostBridge?>(null), chatBridges)
+
+        launch.stop()
+        quickJsEnabled = false
+        val replacement = mockk<WorkerAttempt> {
+            every { productId() } returns PRODUCT
+            every { moduleStarted() } returns true
+        }
+        host.start(replacement)
+        advanceUntilIdle()
+
+        verify(exactly = 1) { replacement.moduleStarted() }
+        assertEquals(1, providers.size)
+    }
 
     @Test
     fun `a renderer loss reports the acknowledged attempt to the core`() = runTest {
@@ -185,7 +216,7 @@ class WebViewWorkerHostTest {
         assertEquals(listOf(workerPolicy) to workerScopes, policies to policyScopes)
     }
 
-    private fun TestScope.createHost() = WebViewWorkerHost(
+    private fun TestScope.createHost() = AndroidWorkerHost(
         hostBridgeFactory = object : ProductTrUAPIHostBridge.Factory {
             override fun create(scope: CoroutineScope) = bridge()
         },
@@ -194,10 +225,12 @@ class WebViewWorkerHostTest {
             override suspend fun resolveWorker(productId: ProductId) = Result.success(
                 mockk<ProductExecutable.Worker> {
                     every { scriptUrl } returns SCRIPT_URL
-                    every { includesChat } returns this@WebViewWorkerHostTest.includesChat
+                    every { includesChat } returns this@AndroidWorkerHostTest.includesChat
                 },
             )
         },
+        quickJs = mockk { every { enabled } answers { quickJsEnabled } },
+        moduleLoader = mockk { coEvery { load(PRODUCT, any()) } returns source },
         webViewProviderFactory = object : ChatWebViewProvider.Factory {
             override fun create(config: ChatWebViewConfig, scope: CoroutineScope) = provider().also { workerScopes += scope }
         },
@@ -208,7 +241,6 @@ class WebViewWorkerHostTest {
     )
 
     private fun bridge(): ProductTrUAPIHostBridge = mockk {
-        val execution = mockk<TrUAPIProductExecution>()
         coEvery { attachWorker(any(), any(), any(), any(), any(), any()) } answers {
             policies += arg<NavigationPolicy>(3)
             chatBridges += arg<ChatHostBridge?>(4)

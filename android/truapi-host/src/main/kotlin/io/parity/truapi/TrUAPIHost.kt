@@ -2014,6 +2014,10 @@ class TrUAPIProductExecution internal constructor(
     @Throws(WsBridgeStartException::class)
     fun startWsBridge(bindPort: UShort = 0u): WsBridgeEndpoint = inner.startWsBridge(bindPort)
 
+    /** Run a bundled worker in the core. Rust reports module startup and failure to the attempt. */
+    @Throws(HostRejection::class)
+    fun startQuickJsWorker(entryUrl: String, source: ByteArray) = inner.startQuickJsWorker(entryUrl, source)
+
     /** Revoke this execution's bridge registration while leaving it reusable. */
     fun stopWsBridge() {
         inner.stopWsBridge()

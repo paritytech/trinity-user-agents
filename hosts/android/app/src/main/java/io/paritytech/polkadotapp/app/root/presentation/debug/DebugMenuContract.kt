@@ -37,6 +37,8 @@ interface DebugMenuContract {
 
     fun onCoinageDebugWidgetsToggled(enabled: Boolean)
 
+    fun onQuickJsWorkersToggled(enabled: Boolean)
+
     fun onLightClientToggled(enabled: Boolean)
 
     fun onLightClientRestartConfirmed()
