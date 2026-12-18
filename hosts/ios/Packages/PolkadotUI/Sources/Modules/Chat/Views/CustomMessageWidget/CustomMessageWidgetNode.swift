@@ -25,8 +25,11 @@ public extension CustomMessageWidgetNode {
         case textField(TextFieldProps)
         case image(ImageProps)
         /// A Materials node, numbered as the core numbers it in its face. Drawn by the host's
-        /// `WidgetMaterialsDrawer`, or as its children alone when there is none.
-        case materials(index: Int, children: [CustomMessageWidgetNode])
+        /// `WidgetMaterialsDrawer`, or as its children alone when there is none. Its layers draw
+        /// `bleed` points past its bounds on every side.
+        case materials(index: Int, bleed: CGFloat, children: [CustomMessageWidgetNode])
+        /// Children under a `Touch` node, which takes the finger over them.
+        case touch(WidgetTouchNode, children: [CustomMessageWidgetNode])
     }
 }
 

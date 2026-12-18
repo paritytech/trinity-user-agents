@@ -145,6 +145,19 @@ Rules:
    past `ResumePolicy.expiryThreshold` it `expire()`s all of them, otherwise it
    `probe(timeout:)`s each and only silent ones close (`.livenessTimeout`).
 
+## Materials in chat cards
+
+The core resolves the `Materials` nodes of a message tree and writes their Metal shaders. `Packages/Materials` compiles and draws them, as it does for Pocket card faces.
+
+- Each message card gets a `MaterialsFace` with its first tree, made by `MaterialsFaceFactory` for `RenderContext.chatMessage` with `ChatMaterialsResolver`, which resolves through the product's running execution.
+- `Materials` nodes are numbered depth first, a parent before its children, including those inside text and button children, which is the order of `ResolvedMaterials.nodes`. `Touch` nodes are numbered the same way among themselves.
+- Only message cards draw them. The room footer card gets no face and draws the nodes Plain.
+- `materials_enabled` in Remote Config switches them at launch, for chat and Pocket alike. `TrUAPIHostRuntimeProvider.materialsEnabled` holds the value the core was built with, and faces read it there, so a refresh during a launch changes neither. With it off, `Touch` nodes take no finger and draw their children alone.
+- A message whose trees hold no `Materials` and no `Touch` node gets no face.
+- `MaterialsFace` keeps a `MaterialsTouchArea` per `Touch` node while its props and size stay, so the trail and fired triggers survive a new tree. `TouchNodeView` in PolkadotUI takes the finger and hands each sample to it through `WidgetTouchAreas`. VoiceOver offers one action per trigger, so two triggers that send the same action stay apart. An action plays the finger path of its trigger through the same area, so a drag fires once and is no longer offered after VoiceOver played it. A drag a finger already fired stays offered until VoiceOver plays it once, and that activation sends nothing.
+- `Elapsed` counts from the first frame a renderer draws, and from the next frame again when a new tree keeps the renderer.
+- A node with a bleed draws its layers that many points past its bounds, over a Base that leaves the margin clear. Its surface is handed to the card root through `widgetLiftedSurface`, which draws it over the whole card, past the clip of every node around it. A node without a bleed draws its surface over itself.
+
 ## Seams
 
 | Seam                          | Where                                    | When to touch                        |

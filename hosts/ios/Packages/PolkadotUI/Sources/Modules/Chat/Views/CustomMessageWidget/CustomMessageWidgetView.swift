@@ -34,6 +34,7 @@ public struct WidgetImageResolver: Sendable {
 public struct WidgetMaterialsDrawer: Sendable {
     public typealias Draw = @MainActor @Sendable (
         _ index: Int,
+        _ bleed: CGFloat,
         _ children: AnyView,
         _ state: WidgetMaterialsChildren
     ) -> AnyView
@@ -45,8 +46,13 @@ public struct WidgetMaterialsDrawer: Sendable {
     }
 
     @MainActor
-    public func callAsFunction(_ index: Int, _ children: AnyView, state: WidgetMaterialsChildren) -> AnyView {
-        draw(index, children, state)
+    public func callAsFunction(
+        _ index: Int,
+        bleed: CGFloat,
+        _ children: AnyView,
+        state: WidgetMaterialsChildren
+    ) -> AnyView {
+        draw(index, bleed, children, state)
     }
 }
 
@@ -73,6 +79,7 @@ extension EnvironmentValues {
     @Entry var widgetActionHandler: WidgetActionHandler? = nil
     @Entry var widgetImageResolver: WidgetImageResolver? = nil
     @Entry var widgetMaterialsDrawer: WidgetMaterialsDrawer? = nil
+    @Entry var widgetTouchAreas: WidgetTouchAreas? = nil
 }
 
 // MARK: - Public Entry Point
@@ -82,18 +89,22 @@ public struct CustomMessageWidgetView: View {
     var onAction: WidgetActionHandler?
     var resolveImage: WidgetImageResolver?
     var materialsDrawer: WidgetMaterialsDrawer?
+    var touchAreas: WidgetTouchAreas?
 
-    /// Without a `materialsDrawer`, every Materials node draws as its children alone.
+    /// Without a `materialsDrawer`, every Materials node draws as its children alone. Without `touchAreas`, every
+    /// Touch node draws as its children alone.
     public init(
         node: CustomMessageWidgetNode,
         onAction: WidgetActionHandler? = nil,
         resolveImage: WidgetImageResolver?,
-        materialsDrawer: WidgetMaterialsDrawer? = nil
+        materialsDrawer: WidgetMaterialsDrawer? = nil,
+        touchAreas: WidgetTouchAreas? = nil
     ) {
         self.node = node
         self.onAction = onAction
         self.resolveImage = resolveImage
         self.materialsDrawer = materialsDrawer
+        self.touchAreas = touchAreas
     }
 
     public var body: some View {
@@ -101,6 +112,12 @@ public struct CustomMessageWidgetView: View {
             .environment(\.widgetActionHandler, onAction)
             .environment(\.widgetImageResolver, resolveImage)
             .environment(\.widgetMaterialsDrawer, materialsDrawer)
+            .environment(\.widgetTouchAreas, touchAreas)
+            .overlayPreferenceValue(WidgetLiftedSurfacesKey.self) { surfaces in
+                if !surfaces.isEmpty {
+                    WidgetLiftedSurfacesView(surfaces: surfaces)
+                }
+            }
     }
 }
 
@@ -128,8 +145,12 @@ private struct WidgetNodeContent: View {
             NodeTextFieldView(props: props, modifiers: node.modifiers)
         case let .image(props):
             NodeImageView(props: props, modifiers: node.modifiers)
-        case let .materials(index, children):
-            NodeMaterialsView(index: index, children: children)
+        case let .materials(index, bleed, children):
+            NodeMaterialsView(index: index, bleed: bleed, children: children)
+        case let .touch(touch, children):
+            TouchNodeView(node: touch) {
+                NodeBoxView(props: .init(), children: children, modifiers: .empty)
+            }
         }
     }
 }
@@ -357,139 +378,3 @@ private struct NodeTextFieldView: View {
         .applyWidgetNodeModifiers(modifiers)
     }
 }
-
-// MARK: - Preview
-
-#if DEBUG
-    #Preview {
-        ScrollView {
-            CustomMessageWidgetView(
-                node: .previewTransferCard,
-                onAction: { actionId, payload in
-                    print("Action: \(actionId), payload: \(payload ?? "nil")")
-                },
-                resolveImage: nil
-            )
-            .padding()
-        }
-    }
-
-    extension CustomMessageWidgetNode {
-        // swiftlint:disable function_body_length
-        static var previewTransferCard: CustomMessageWidgetNode {
-            let title = CustomMessageWidgetNode(
-                content: .text(TextProps(
-                    text: "Transfer DOT",
-                    labelStyle: .title18SemiBold(),
-                    color: Color(.textAndIconsPrimaryDark)
-                ))
-            )
-
-            let subtitle = CustomMessageWidgetNode(
-                content: .text(TextProps(
-                    text: "Send tokens to another account",
-                    labelStyle: .caption12Regular(),
-                    color: Color(.textAndIconsSecondary)
-                ))
-            )
-
-            let textField = CustomMessageWidgetNode(
-                content: .textField(TextFieldProps(
-                    text: "",
-                    placeholder: "Enter address",
-                    label: "Recipient",
-                    valueChangeAction: "onAddressChange"
-                )),
-                modifiers: Modifiers(
-                    padding: EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0),
-                    fillWidth: true
-                )
-            )
-
-            let primaryButton = CustomMessageWidgetNode(
-                content: .button(ButtonProps(
-                    text: "Send",
-                    variant: .primary,
-                    clickAction: "onSend"
-                )),
-                modifiers: Modifiers(fillWidth: true)
-            )
-
-            let secondaryButton = CustomMessageWidgetNode(
-                content: .button(ButtonProps(
-                    text: "Cancel",
-                    variant: .secondary,
-                    clickAction: "onCancel"
-                )),
-                modifiers: Modifiers(fillWidth: true)
-            )
-
-            let buttonRow = CustomMessageWidgetNode(
-                content: .row(
-                    RowProps(alignment: .center, arrangement: .spaceBetween),
-                    children: [secondaryButton, primaryButton]
-                ),
-                modifiers: Modifiers(fillWidth: true)
-            )
-
-            let badge = CustomMessageWidgetNode(
-                content: .text(TextProps(
-                    text: "Connected",
-                    labelStyle: .caption10Regular(),
-                    color: Color(.textAndIconsPrimaryLight)
-                )),
-                modifiers: Modifiers(
-                    padding: EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8),
-                    background: Background(
-                        color: Color(.brandGreen),
-                        shape: AnyShape(RoundedRectangle(cornerRadius: 8))
-                    )
-                )
-            )
-
-            let loadingButton = CustomMessageWidgetNode(
-                content: .button(ButtonProps(
-                    text: "Processing...",
-                    variant: .primary,
-                    isLoading: true
-                )),
-                modifiers: Modifiers(fillWidth: true)
-            )
-
-            func spacer(height: CGFloat) -> CustomMessageWidgetNode {
-                CustomMessageWidgetNode(
-                    content: .spacer,
-                    modifiers: Modifiers(height: height)
-                )
-            }
-
-            return CustomMessageWidgetNode(
-                content: .column(
-                    ColumnProps(alignment: .leading, arrangement: .start),
-                    children: [
-                        title,
-                        subtitle,
-                        spacer(height: 8),
-                        badge,
-                        spacer(height: 8),
-                        textField,
-                        spacer(height: 12),
-                        buttonRow,
-                        spacer(height: 8),
-                        loadingButton
-                    ]
-                ),
-                modifiers: Modifiers(
-                    padding: EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16),
-                    background: Background(
-                        color: Color(.backgroundSecondary),
-                        shape: AnyShape(RoundedRectangle(cornerRadius: 16))
-                    ),
-                    fillWidth: true
-                )
-            )
-        }
-
-        // swiftlint:enable function_body_length
-    }
-#endif

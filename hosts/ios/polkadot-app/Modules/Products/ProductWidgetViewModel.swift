@@ -1,6 +1,8 @@
 import Foundation
+import Materials
 import PolkadotUI
 import Products
+import TrUAPIHost
 
 @Observable
 final class ProductWidgetViewModel: WidgetNodeProviding {
@@ -14,6 +16,9 @@ final class ProductWidgetViewModel: WidgetNodeProviding {
     /// reads as "never retried" even though the retry is on its way.
     private(set) var renderTask: Task<Void, Never>?
     private let retryDelay: Duration
+    /// Made with the first tree, so a message that never draws holds no face.
+    @MainActor private(set) var materialsFace: MaterialsFace?
+    private let makeMaterialsFace: (@MainActor () -> MaterialsFace)?
 
     /// Streams in a row that end or fail without drawing, after which the body
     /// is given up. The runtime retries the throws that precede a stream; this
@@ -32,6 +37,7 @@ final class ProductWidgetViewModel: WidgetNodeProviding {
         messageData: Data,
         runtime: ChatRuntimeProtocol,
         logger: LoggerProtocol,
+        makeMaterialsFace: (@MainActor () -> MaterialsFace)? = nil,
         retryDelay: Duration = .seconds(1)
     ) {
         self.init(
@@ -45,6 +51,7 @@ final class ProductWidgetViewModel: WidgetNodeProviding {
                 )
             },
             logger: logger,
+            makeMaterialsFace: makeMaterialsFace,
             retryDelay: retryDelay
         )
     }
@@ -54,9 +61,11 @@ final class ProductWidgetViewModel: WidgetNodeProviding {
         messageId: String,
         render: @escaping () async -> AsyncThrowingStream<ChatRendererOutput, Error>,
         logger: LoggerProtocol,
+        makeMaterialsFace: (@MainActor () -> MaterialsFace)? = nil,
         retryDelay: Duration = .seconds(1)
     ) {
         self.messageId = messageId
+        self.makeMaterialsFace = makeMaterialsFace
         self.render = render
         self.logger = logger
         self.retryDelay = retryDelay
@@ -93,9 +102,36 @@ final class ProductWidgetViewModel: WidgetNodeProviding {
     deinit {
         renderTask?.cancel()
     }
+
+    /// Draws this message's Materials nodes, or nil where the message draws them Plain.
+    var materialsDrawer: WidgetMaterialsDrawer? {
+        guard makeMaterialsFace != nil else { return nil }
+        return WidgetMaterialsDrawer { [weak self] index, bleed, children, state in
+            self?.materialsFace?.drawer(index, bleed: bleed, children, state: state) ?? children
+        }
+    }
+
+    /// The state of this message's Touch nodes, or nil where they draw their children alone.
+    var touchAreas: WidgetTouchAreas? {
+        guard makeMaterialsFace != nil else { return nil }
+        return WidgetTouchAreas { [weak self] index, size in
+            self?.materialsFace?.touchAreas(index, size: size)
+        }
+    }
 }
 
 private extension ProductWidgetViewModel {
+    /// A tree with no Materials and no Touch node needs no face until the message drew one. Once it has, every tree
+    /// goes to the face, so the resolution of the old one ends.
+    @MainActor
+    func showMaterials(of tree: RendererNode) {
+        if materialsFace == nil {
+            guard tree.holdsMaterialsOrTouch else { return }
+            materialsFace = makeMaterialsFace?()
+        }
+        materialsFace?.show(tree)
+    }
+
     enum RenderOutcome {
         /// The stream closed on its own. `drew` says whether it produced a tree
         /// first — a tree the host cannot map counts, since reopening maps it the
@@ -123,7 +159,10 @@ private extension ProductWidgetViewModel {
                     case let .native(node):
                         node.toWidgetNode()
                     }
-                await MainActor.run { self.node = resolved }
+                await MainActor.run {
+                    if case let .native(tree) = output { self.showMaterials(of: tree) }
+                    self.node = resolved
+                }
                 drew = true
                 #if targetEnvironment(simulator)
                     TrUAPIE2EMarkers.write("custom-renderer-update", logger: logger)
@@ -137,5 +176,26 @@ private extension ProductWidgetViewModel {
         // Cancelling ends the stream without an error, which would otherwise read as a stream that drew nothing.
         guard !Task.isCancelled else { return .cancelled }
         return .ended(drew: drew)
+    }
+}
+
+private extension RendererNode {
+    var holdsMaterialsOrTouch: Bool {
+        switch self {
+        case .materials, .touch:
+            true
+        case let .box(_, _, children),
+             let .column(_, _, children),
+             let .row(_, _, children),
+             let .text(_, _, children),
+             let .button(_, _, children):
+            children.contains { $0.holdsMaterialsOrTouch }
+        case .nil,
+             .string,
+             .image,
+             .spacer,
+             .textField:
+            false
+        }
     }
 }

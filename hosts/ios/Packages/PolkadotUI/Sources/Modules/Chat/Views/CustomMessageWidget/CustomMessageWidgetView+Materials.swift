@@ -65,8 +65,56 @@ extension EnvironmentValues {
     @Entry var widgetPictureBoard: WidgetPictureBoard? = nil
 }
 
+/// A Materials surface the card root draws over the node's bounds grown by its bleed, past the clip of every node
+/// around it.
+struct WidgetLiftedSurface {
+    let index: Int
+    let bounds: Anchor<CGRect>
+    let bleed: CGFloat
+    let surface: AnyView
+
+    static func stage(of nodeBounds: CGRect, bleed: CGFloat) -> CGRect {
+        nodeBounds.insetBy(dx: -bleed, dy: -bleed)
+    }
+}
+
+struct WidgetLiftedSurfacesKey: PreferenceKey {
+    static var defaultValue: [WidgetLiftedSurface] { [] }
+
+    static func reduce(value: inout [WidgetLiftedSurface], nextValue: () -> [WidgetLiftedSurface]) {
+        value.append(contentsOf: nextValue())
+    }
+}
+
+public extension View {
+    /// Hands `surface` to the card root, which draws it over this view grown by `bleed` points on every side.
+    func widgetLiftedSurface(index: Int, bleed: CGFloat, surface: AnyView) -> some View {
+        anchorPreference(key: WidgetLiftedSurfacesKey.self, value: .bounds) { bounds in
+            [WidgetLiftedSurface(index: index, bounds: bounds, bleed: bleed, surface: surface)]
+        }
+    }
+}
+
+struct WidgetLiftedSurfacesView: View {
+    let surfaces: [WidgetLiftedSurface]
+
+    var body: some View {
+        GeometryReader { proxy in
+            ForEach(surfaces, id: \.index) { lifted in
+                let stage = WidgetLiftedSurface.stage(of: proxy[lifted.bounds], bleed: lifted.bleed)
+                lifted.surface
+                    .frame(width: stage.width, height: stage.height)
+                    .position(x: stage.midX, y: stage.midY)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 struct NodeMaterialsView: View {
     let index: Int
+    let bleed: CGFloat
     let children: [CustomMessageWidgetNode]
     @Environment(\.widgetMaterialsDrawer) private var drawer
     @Environment(\.widgetImageResolver) private var resolveImage
@@ -79,6 +127,7 @@ struct NodeMaterialsView: View {
             // Carried on the children, so a drawer that hosts them elsewhere still reaches the board and the resolver.
             drawer(
                 index,
+                bleed: bleed,
                 AnyView(
                     childrenBox
                         .environment(\.widgetImageResolver, resolveImage)
@@ -127,7 +176,8 @@ private extension CustomMessageWidgetNode {
         case let .box(_, children),
              let .column(_, children),
              let .row(_, children),
-             let .materials(_, children):
+             let .materials(_, _, children),
+             let .touch(_, children):
             children.flatMap(\.imageSources)
         case .spacer,
              .text,

@@ -1,4 +1,5 @@
 import Foundation
+import Materials
 import PolkadotUI
 import Products
 import SwiftUI
@@ -11,6 +12,7 @@ final class ProductMessageDecoder: ChatMessageCustomDecoding {
     private let runtime: ChatRuntimeProtocol
     private let description: String?
     private let logger: LoggerProtocol
+    private let makeMaterialsFace: ChatMaterialsFaceMaking?
     private var viewModels: [String: ProductWidgetViewModel] = [:]
     private var roomFooterCards: [String: (footer: Chat.RoomFooter, viewModel: ProductWidgetViewModel)] = [:]
 
@@ -18,12 +20,14 @@ final class ProductMessageDecoder: ChatMessageCustomDecoding {
         runtime: ChatRuntimeProtocol,
         description: String?,
         resolveImage: WidgetImageResolver,
-        logger: LoggerProtocol
+        logger: LoggerProtocol,
+        makeMaterialsFace: ChatMaterialsFaceMaking? = nil
     ) {
         self.runtime = runtime
         self.description = description
         self.resolveImage = resolveImage
         self.logger = logger
+        self.makeMaterialsFace = makeMaterialsFace
     }
 
     func decode(data: Data, context: ChatMessageDecodingContext) -> [any HashableContentConfiguration] {
@@ -33,7 +37,8 @@ final class ProductMessageDecoder: ChatMessageCustomDecoding {
             messageType: context.identifier,
             messageData: data,
             runtime: runtime,
-            logger: logger
+            logger: logger,
+            makeMaterialsFace: materialsFaceMaker(context: context)
         )
         viewModels[context.messageId] = viewModel
 
@@ -50,7 +55,9 @@ final class ProductMessageDecoder: ChatMessageCustomDecoding {
                     messageId: messageId
                 ))
             },
-            resolveImage: resolveImage
+            resolveImage: resolveImage,
+            materialsDrawer: viewModel.materialsDrawer,
+            touchAreas: viewModel.touchAreas
         )
 
         return [SwiftUIContentConfiguration(view: widgetView)]
@@ -104,5 +111,19 @@ final class ProductMessageDecoder: ChatMessageCustomDecoding {
 
     func previewString(data _: Data) -> String {
         description ?? String(localized: .Common.productWidgetMessage)
+    }
+}
+
+/// Makes the Materials face of one message card, by room, message and message type.
+typealias ChatMaterialsFaceMaking = @MainActor (_ roomId: String, _ messageId: String, _ messageType: String)
+    -> MaterialsFace
+
+private extension ProductMessageDecoder {
+    /// Only a message card draws Materials. The room footer card gets no face and draws its nodes Plain.
+    func materialsFaceMaker(context: ChatMessageDecodingContext) -> (@MainActor () -> MaterialsFace)? {
+        guard let makeMaterialsFace, let roomId = context.roomId else { return nil }
+        let messageId = context.messageId
+        let messageType = context.identifier
+        return { makeMaterialsFace(roomId, messageId, messageType) }
     }
 }

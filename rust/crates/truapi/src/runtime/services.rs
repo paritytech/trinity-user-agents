@@ -614,6 +614,12 @@ impl RuntimeServices {
 		}
 	}
 
+	/// Whether the core resolves `Touch` nodes for this host. The host still
+	/// says whether it draws them and fills the touch arguments.
+	pub fn touch_enabled(&self) -> bool {
+		cfg!(not(target_arch = "wasm32")) && self.materials_enabled()
+	}
+
 	/// The resolved materials of `tree` in `context`, its shaders in
 	/// `language`, filtering 32-bit float images themselves unless
 	/// `float_filterable`. Each node that falls back reaches `failures` once. Until the materials

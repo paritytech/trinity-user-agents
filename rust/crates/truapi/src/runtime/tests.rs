@@ -262,6 +262,26 @@ fn feature_supported_round_trips_through_runtime() {
 	assert!(inner.supported);
 }
 
+/// A platform that takes touch must not tell a product so while the core
+/// resolves no `Touch` node, which it does only once the host draws materials.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn renderer_touch_is_supported_only_once_the_host_draws_materials() {
+	let host = ProductRuntimeHost::new_compat(stub_platform(), Spawner::for_test());
+	let takes_touch = || {
+		let request = HostFeatureSupportedRequest::V1(v01::HostFeatureSupportedRequest::RendererTouch);
+		let response =
+			futures::executor::block_on(host.feature_supported(&CallContext::default(), request))
+				.unwrap();
+		let HostFeatureSupportedResponse::V1(inner) = response;
+		inner.supported
+	};
+	let before = takes_touch();
+	host.connection.services.enable_materials();
+
+	assert_eq!([before, takes_touch()], [false, true]);
+}
+
 #[test]
 fn host_info_reports_the_truapi_release_the_runtime_was_built_from() {
 	// Telemetry groups products' errors by this value, so it has to be the

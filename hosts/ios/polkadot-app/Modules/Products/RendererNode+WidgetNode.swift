@@ -5,19 +5,32 @@ import SwiftUI
 
 extension RendererNode {
     func toWidgetNode() -> CustomMessageWidgetNode? {
-        var materialsCounter = MaterialsNodeCounter()
+        var materialsCounter = MaterialsNodeCounter(takesTouch: rendererTouchNodes(tree: self))
         return toWidgetNode(materialsCounter: &materialsCounter)
     }
 }
 
 /// Numbers Materials nodes as the core does: depth first, each node before its children, children in order, and
-/// counting the ones inside a Text or a Button that the face does not draw.
+/// counting the ones inside a Text or a Button that the face does not draw. Touch nodes are numbered the same way
+/// among themselves.
 private struct MaterialsNodeCounter {
     private var next = 0
+    private var nextTouch: UInt32 = 0
+    private let takesTouch: [Bool]
+
+    init(takesTouch: [Bool]) {
+        self.takesTouch = takesTouch
+    }
 
     mutating func take() -> Int {
         defer { next += 1 }
         return next
+    }
+
+    /// The next Touch node, and whether the core lets it take touch.
+    mutating func takeTouch() -> (index: UInt32, takesTouch: Bool) {
+        defer { nextTouch += 1 }
+        return (nextTouch, takesTouch[safe: Int(nextTouch)] ?? false)
     }
 
     mutating func skip(_ nodes: [RendererNode]) {
@@ -25,6 +38,9 @@ private struct MaterialsNodeCounter {
             switch node {
             case let .materials(_, children):
                 next += 1
+                skip(children)
+            case let .touch(_, children):
+                nextTouch += 1
                 skip(children)
             case let .box(_, _, children),
                  let .column(_, _, children),
@@ -58,11 +74,26 @@ private extension RendererNode {
             materialsCounter.skip(children)
             return leafWidgetNode()
 
-        case let .materials(_, children):
+        case let .materials(props, children):
             let index = materialsCounter.take()
             return CustomMessageWidgetNode(
                 content: .materials(
                     index: index,
+                    bleed: CGFloat(props.bleed),
+                    children: children.widgetNodes(materialsCounter: &materialsCounter)
+                ),
+                modifiers: .empty
+            )
+
+        case let .touch(props, children):
+            let (index, takesTouch) = materialsCounter.takeTouch()
+            return CustomMessageWidgetNode(
+                content: .touch(
+                    WidgetTouchNode(
+                        index: index,
+                        drag: props.drag == .horizontal ? .horizontal : .any,
+                        takesTouch: takesTouch
+                    ),
                     children: children.widgetNodes(materialsCounter: &materialsCounter)
                 ),
                 modifiers: .empty
@@ -163,7 +194,8 @@ private extension RendererNode {
         case .box,
              .column,
              .row,
-             .materials:
+             .materials,
+             .touch:
             return nil
         }
     }
@@ -309,6 +341,7 @@ private extension TrUAPIHostTypographyStyle {
         case .bodyLargeRegular: .body16Regular()
         case .bodyMediumRegular: .body14Regular()
         case .bodySmallRegular: .caption12Regular()
+        case .bodyMediumMedium: .body14Medium()
         }
     }
 }

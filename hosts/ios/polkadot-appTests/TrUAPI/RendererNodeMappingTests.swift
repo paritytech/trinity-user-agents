@@ -386,13 +386,13 @@ struct RendererNodeMappingTests {
 
     @Test func materialsKeepTheirChildrenForTheHostToDraw() throws {
         let materials = RendererNode.materials(
-            props: MaterialsProps(layers: []),
+            props: MaterialsProps(layers: [], bleed: 0),
             children: [
                 .text(modifiers: [], props: TextProps(style: nil, color: nil), children: [.string(text: "kept")])
             ]
         )
 
-        guard case let .materials(index, children) = try #require(materials.toWidgetNode()).content,
+        guard case let .materials(index, _, children) = try #require(materials.toWidgetNode()).content,
               case let .text(textProps) = children.first?.content
         else {
             Issue.record("a materials node should map to its own case around its children")
@@ -426,18 +426,68 @@ struct RendererNodeMappingTests {
 
         #expect(materialsIndices(in: widget) == [0, 1, 5])
     }
+
+    /// The layers draw this far past the node, so a bleed lost on the way draws them inside its bounds.
+    @Test func aMaterialsNodeCarriesItsBleed() throws {
+        // Given
+        let tree = RendererNode.materials(props: MaterialsProps(layers: [], bleed: 12), children: [])
+
+        // When
+        let node = try #require(tree.toWidgetNode())
+
+        // Then
+        guard case let .materials(_, bleed, _) = node.content else {
+            Issue.record("a materials node should map to its own case")
+            return
+        }
+        #expect(bleed == 12)
+    }
+
+    /// The core keeps one state per `Touch` node, depth first, so a node drawn under another index would scratch
+    /// another node's trail. A node past a limit draws its children like a box.
+    @Test func touchNodesAreNumberedDepthFirstAndCarryTheCoreVerdict() throws {
+        // Given
+        func touch(_ drag: DragAxis, _ children: [RendererNode]) -> RendererNode {
+            let tap = TouchTrigger(when: .tap(Region(x: 0, y: 0, width: 1_000, height: 1_000)), action: "flip")
+            return .touch(props: TouchProps(drag: drag, trail: nil, triggers: [tap], replay: nil), children: children)
+        }
+        let tree = RendererNode.box(
+            modifiers: [],
+            props: BoxProps(contentAlignment: nil),
+            children: [touch(.any, [materials([])]), touch(.horizontal, [touch(.any, [])])]
+        )
+
+        // When
+        let node = try #require(tree.toWidgetNode())
+
+        // Then
+        guard case let .box(_, children) = node.content,
+              case let .touch(first, firstChildren) = children.first?.content,
+              case let .touch(second, secondChildren) = children.last?.content,
+              case let .touch(nested, _) = secondChildren.first?.content,
+              case let .materials(materialsIndex, _, _) = firstChildren.first?.content
+        else {
+            Issue.record("each touch node should keep its children")
+            return
+        }
+        #expect(first == WidgetTouchNode(index: 0, drag: .any, takesTouch: true))
+        #expect(second == WidgetTouchNode(index: 1, drag: .horizontal, takesTouch: true))
+        #expect(nested == WidgetTouchNode(index: 2, drag: .any, takesTouch: false))
+        #expect(materialsIndex == 0)
+    }
 }
 
 private func materials(_ children: [RendererNode]) -> RendererNode {
-    .materials(props: MaterialsProps(layers: []), children: children)
+    .materials(props: MaterialsProps(layers: [], bleed: 0), children: children)
 }
 
 /// The Materials indices a widget tree draws, depth first.
 private func materialsIndices(in node: CustomMessageWidgetNode) -> [Int] {
     switch node.content {
-    case let .materials(index, children):
+    case let .materials(index, _, children):
         [index] + children.flatMap(materialsIndices(in:))
-    case let .box(_, children),
+    case let .touch(_, children),
+         let .box(_, children),
          let .column(_, children),
          let .row(_, children):
         children.flatMap(materialsIndices(in:))
