@@ -9,8 +9,9 @@ use crate::{
 	host_logic::funding::{CancelConfirmation, CancelOutcome, FundingCancel},
 	platform::{
 		AccountAccessReview, AuthState, CoreStorage as PlatformCoreStorage, CoreStorageKey,
-		CreateTransactionReview, ExecutableKind, HostScan, LegacySigningAccount,
-		PermissionAuthorizationRequest, ProductSubtreeReview, SignRawReview,
+		CreateTransactionReview, DevicePermissionStatus, ExecutableKind, HostScan,
+		LegacySigningAccount, PermissionAuthorizationRequest, PermissionStatusHost,
+		ProductSubtreeReview, SignRawReview,
 	},
 };
 use parity_scale_codec::{Decode, Encode};
@@ -5143,6 +5144,112 @@ fn device_authorization_consumes_allow_once_for_each_capability() {
 	});
 }
 
+struct RestrictingStatusHost;
+
+#[async_trait::async_trait]
+impl PermissionStatusHost for RestrictingStatusHost {
+	async fn device_permission_status(
+		&self,
+		_request: latest::HostDevicePermissionRequest,
+	) -> Result<DevicePermissionStatus, latest::GenericError> {
+		Ok(DevicePermissionStatus::Restricted)
+	}
+}
+
+fn system_blocked_host(platform: Arc<StubPlatform>) -> ProductRuntimeHost<RemoteAccountHolder> {
+	let (host_config, product) = runtime_config("blocked.dot");
+	let services = RuntimeServices::new(
+		platform,
+		host_config.host.host_info.clone(),
+		host_config.stack.clone(),
+		Spawner::for_test(),
+	);
+	let pairing_host = PairingHost::new(services.clone(), host_config);
+	let mut adapters = crate::host_core::ConnectionAdapters::from_services(&services);
+	adapters.permission_status = Some(Arc::new(RestrictingStatusHost));
+	ProductRuntimeHost::from_services(
+		services,
+		adapters,
+		pairing_host.accounts().clone(),
+		pairing_host.session().clone(),
+		product,
+	)
+}
+
+#[test]
+fn a_system_block_is_named_to_version_2_callers_and_refuses_version_1_callers() {
+	futures::executor::block_on(async {
+		let platform = stub_platform();
+		let host = system_blocked_host(platform.clone());
+		let cx = CallContext::default();
+		let camera = v01::HostDevicePermissionRequest::Camera;
+
+		let mut answers = Vec::new();
+		for request in
+			[HostDevicePermissionRequest::V2(camera), HostDevicePermissionRequest::V1(camera)]
+		{
+			answers.push(host.request_device_permission(&cx, request.clone()).await);
+			answers.push(host.authorize_device_permission(&cx, request).await);
+		}
+
+		let restricted =
+			HostDevicePermissionResponse::V2(latest::HostDevicePermissionResponse::Restricted);
+		let refused =
+			HostDevicePermissionResponse::V1(v01::HostDevicePermissionResponse { granted: false });
+		assert_eq!(
+			(answers, platform.device_permission_requests.lock().unwrap().clone()),
+			(vec![Ok(restricted.clone()), Ok(restricted), Ok(refused.clone()), Ok(refused)], vec![],),
+		);
+	});
+}
+
+#[test]
+fn a_system_block_refuses_external_urls_and_notifications_without_prompting() {
+	futures::executor::block_on(async {
+		let platform = stub_platform();
+		let host = system_blocked_host(platform.clone());
+		let cx = CallContext::default();
+
+		let navigation = host
+			.navigate_to(
+				&cx,
+				HostNavigateToRequest::V1(v01::HostNavigateToRequest {
+					url: "https://example.com/page".to_string(),
+				}),
+			)
+			.await;
+		let notification = host
+			.send_push_notification(
+				&cx,
+				HostPushNotificationRequest::V1(v01::HostPushNotificationRequest {
+					text: "Hello".to_string(),
+					deeplink: None,
+					scheduled_at: None,
+				}),
+			)
+			.await;
+
+		assert_eq!(
+			(
+				navigation,
+				notification,
+				platform.device_permission_requests.lock().unwrap().clone(),
+			),
+			(
+				Err(CallError::Domain(HostNavigateToError::V1(
+					v01::HostNavigateToError::PermissionDenied
+				))),
+				Err(CallError::Domain(HostPushNotificationError::V1(
+					v01::HostPushNotificationError::Unknown {
+						reason: PERMISSION_DENIED_REASON.to_string(),
+					},
+				))),
+				vec![],
+			),
+		);
+	});
+}
+
 #[test]
 fn device_authorization_concurrent_calls_cannot_share_one_use_grants() {
 	futures::executor::block_on(async {
@@ -8548,8 +8655,10 @@ fn permissions_grants_and_caches() {
 	let request = HostDevicePermissionRequest::V1(v01::HostDevicePermissionRequest::Camera);
 	let response =
 		futures::executor::block_on(host.request_device_permission(&cx, request)).unwrap();
-	let HostDevicePermissionResponse::V1(inner) = response;
-	assert!(inner.granted);
+	assert_eq!(
+		response,
+		HostDevicePermissionResponse::V1(v01::HostDevicePermissionResponse { granted: true })
+	);
 }
 
 #[test]

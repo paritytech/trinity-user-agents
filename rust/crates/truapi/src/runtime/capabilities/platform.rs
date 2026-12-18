@@ -151,7 +151,7 @@ impl<H: AccountHolder> System for ProductRuntimeHost<H> {
 							.map_err(|error| CallError::HostFailure {
 								reason: format!("permission storage failed: {error:?}"),
 							})?;
-						if status != PermissionAuthorizationStatus::Authorized {
+						if status != latest::HostDevicePermissionResponse::Granted {
 							return Err(CallError::Domain(
 								latest::HostNavigateToError::PermissionDenied,
 							));
@@ -196,14 +196,9 @@ impl<H: AccountHolder> Permissions for ProductRuntimeHost<H> {
 		version(request)
 			.exec(|inner| async move {
 				let service = self.connection.permissions_service();
-				match service.authorize_device(inner).await {
-					Ok(decision) => Ok(latest::HostDevicePermissionResponse {
-						granted: decision == PermissionAuthorizationStatus::Authorized,
-					}),
-					Err(err) => Err(CallError::HostFailure {
-						reason: format!("permission storage failed: {err:?}"),
-					}),
-				}
+				service.authorize_device(inner).await.map_err(|err| CallError::HostFailure {
+					reason: format!("permission storage failed: {err:?}"),
+				})
 			})
 			.await
 	}
@@ -238,14 +233,9 @@ impl<H: AccountHolder> Permissions for ProductRuntimeHost<H> {
 		version(request)
 			.exec(|inner| async move {
 				let service = self.connection.permissions_service();
-				match service.check_or_prompt_device(inner).await {
-					Ok(decision) => Ok(latest::HostDevicePermissionResponse {
-						granted: decision == PermissionAuthorizationStatus::Authorized,
-					}),
-					Err(err) => Err(CallError::HostFailure {
-						reason: format!("permission storage failed: {err:?}"),
-					}),
-				}
+				service.check_or_prompt_device(inner).await.map_err(|err| CallError::HostFailure {
+					reason: format!("permission storage failed: {err:?}"),
+				})
 			})
 			.await
 	}
@@ -457,7 +447,7 @@ impl<H: AccountHolder> Notifications for ProductRuntimeHost<H> {
 					.map_err(|err| CallError::HostFailure {
 						reason: format!("permission storage failed: {err:?}"),
 					})?;
-				if status != PermissionAuthorizationStatus::Authorized {
+				if status != latest::HostDevicePermissionResponse::Granted {
 					return Err(CallError::Domain(latest::HostPushNotificationError::Unknown {
 						reason: PERMISSION_DENIED_REASON.to_string(),
 					}));

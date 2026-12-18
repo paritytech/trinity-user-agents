@@ -96,7 +96,8 @@ extension OSPermissionAsker: ReminderPermissionAsking {
             return true
         case .notDetermined:
             return await (try? AlarmManager.shared.requestAuthorization()) == .authorized
-        case .denied:
+        case .denied,
+             .restricted:
             return false
         }
     }

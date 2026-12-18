@@ -132,9 +132,9 @@ struct DeviceCapabilityPermissionHandlerTests {
 
     // MARK: - request (OS denied)
 
-    @Test("request returns false immediately when OS denied")
-    func requestOsDenied() async throws {
-        let (handler, _, requester, _) = makeSUT(osStatus: .denied)
+    @Test("request returns false immediately when OS refuses", arguments: [OSPermissionStatus.denied, .restricted])
+    func requestOsRefused(osStatus: OSPermissionStatus) async throws {
+        let (handler, _, requester, _) = makeSUT(osStatus: osStatus)
 
         let result = try await handler.request(
             productId: productId,
@@ -320,6 +320,15 @@ struct DeviceCapabilityPermissionHandlerTests {
         #expect(try await repository.getPermissionState(
             productId: productId, permission: .deviceCapability(capability)
         ) == .allowedOnce)
+    }
+
+    @Test(arguments: [OSPermissionStatus.denied, .restricted])
+    func requestDecisionThrowsWithoutProductPromptWhenOsRefuses(osStatus: OSPermissionStatus) async throws {
+        let (handler, _, requester, _) = makeSUT(osStatus: osStatus)
+        await #expect(throws: DevicePermissionRequestError.self) {
+            try await handler.requestDecision(productId: productId, capability: capability)
+        }
+        #expect(requester.promptCalls.isEmpty)
     }
 
     @Test

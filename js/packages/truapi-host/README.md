@@ -209,7 +209,9 @@ const callbacks: HostCallbacks = {
 
 `permissionStatus.devicePermissionStatus` must answer from the OS without prompting. Supply it and the core revalidates
 a stored device grant against it before answering the product, so a capability the OS has since revoked or reset stops
-reading as usable. Omit it and a stored grant answers on its own.
+reading as usable. Answer `Restricted` when the system settings of the host application cannot lift the block, and a
+product asking through version 2 of the device permission request gets `Restricted` in place of `NotGranted`. Omit it
+and a stored grant answers on its own.
 
 `pocket` serves the host's card collection. `subscribePocketCards` emits the calling product's cards and every later
 replacement, and `removePocketCard` takes one out. The host owns the collection: removing an absent card succeeds, and a

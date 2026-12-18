@@ -44,12 +44,12 @@ console.log("WebRTC permission granted");
 // Then the camera and microphone through TrUAPI.
 const camera = await truapi.permissions.requestDevicePermission("Camera");
 assert(camera.isOk(), "camera permission request failed:", camera);
-assert(camera.value.granted, "camera permission denied");
+assert(camera.value === "Granted", "camera permission not granted:", camera.value);
 console.log("camera granted");
 
 const microphone = await truapi.permissions.requestDevicePermission("Microphone");
 assert(microphone.isOk(), "microphone permission request failed:", microphone);
-assert(microphone.value.granted, "microphone permission denied");
+assert(microphone.value === "Granted", "microphone permission not granted:", microphone.value);
 console.log("microphone granted");
 
 // Capability phase — permissions granted, now access the capability.

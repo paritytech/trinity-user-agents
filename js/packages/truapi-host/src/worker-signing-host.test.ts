@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 
 import { asProductId, createClient, createTransport } from "@parity/truapi";
 
+import type { DevicePermissionStatus } from "./generated/host-callbacks.js";
 import { createMockHost, mockRuntimeConfig } from "./web/create-mock-host.js";
 import { createWebWorkerPairingHostRuntime } from "./web/index.js";
 import { DEV_ACCOUNTS } from "./testing/dev-accounts.js";
@@ -39,7 +40,11 @@ suite("worker serving a signing host", () => {
   // The worker script keeps one runtime per global scope, as a real worker
   // does, so the suite boots it once.
   let booted: ReturnType<typeof boot> | undefined;
-  const signingHost = () => (booted ??= boot());
+  let deviceStatus: DevicePermissionStatus;
+  const signingHost = (status: DevicePermissionStatus = "Denied") => {
+    deviceStatus = status;
+    return (booted ??= boot());
+  };
 
   async function boot() {
     const glue = await import(glueUrl.href);
@@ -79,8 +84,7 @@ suite("worker serving a signing host", () => {
             return coreStorage.readCoreStorage(key);
           },
         },
-        // The browser has blocked every device capability for this origin.
-        permissionStatus: { devicePermissionStatus: async () => "Denied" },
+        permissionStatus: { devicePermissionStatus: async () => deviceStatus },
       },
       { hostConfig: hostConfig as never, role: "signing" },
     );
@@ -96,29 +100,32 @@ suite("worker serving a signing host", () => {
     expect(readsBeforeReady).toContain("StackRecord");
   });
 
-  it("reads stored permissions through the browser's device gate", async () => {
-    // A host mounting a product reads these first to build the iframe `allow`
-    // attribute, so a camera the browser blocks must not read as usable.
-    const { runtime, productId } = await signingHost();
-    const identity = { tag: "IdentityDisclosure" } as const;
-    const camera = { tag: "Device", value: "Camera" } as const;
-    await runtime.setPermissionAuthorizationStatus(
-      productId,
-      identity,
-      "Authorized",
-    );
-    await runtime.setPermissionAuthorizationStatus(
-      productId,
-      camera,
-      "Authorized",
-    );
-    expect(
-      await runtime.getPermissionAuthorizationStatuses(productId, [
+  it.each(["Denied", "Restricted"] as const)(
+    "reads stored permissions through the browser's device gate when it answers %s",
+    async (status) => {
+      // A host mounting a product reads these first to build the iframe `allow`
+      // attribute, so a camera the browser blocks must not read as usable.
+      const { runtime, productId } = await signingHost(status);
+      const identity = { tag: "IdentityDisclosure" } as const;
+      const camera = { tag: "Device", value: "Camera" } as const;
+      await runtime.setPermissionAuthorizationStatus(
+        productId,
         identity,
+        "Authorized",
+      );
+      await runtime.setPermissionAuthorizationStatus(
+        productId,
         camera,
-      ]),
-    ).toEqual(["Authorized", "Denied"]);
-  });
+        "Authorized",
+      );
+      expect(
+        await runtime.getPermissionAuthorizationStatuses(productId, [
+          identity,
+          camera,
+        ]),
+      ).toEqual(["Authorized", "Denied"]);
+    },
+  );
 
   it("hands a Worker product's chat calls to the host", async () => {
     const { runtime, host, productId } = await signingHost();

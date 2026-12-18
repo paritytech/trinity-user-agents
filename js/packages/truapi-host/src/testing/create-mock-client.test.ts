@@ -126,7 +126,7 @@ suite("createMockClient", () => {
     });
     try {
       const denied = await client.permissions.requestDevicePermission("Camera");
-      expect(denied._unsafeUnwrap().granted).toBe(false);
+      expect(denied._unsafeUnwrap()).toBe("NotGranted");
       expect(host.getPermissionLog()).toEqual([
         {
           tag: "Camera",
@@ -142,7 +142,7 @@ suite("createMockClient", () => {
       // answered from that record and the second call never reaches the host.
       const repeated =
         await client.permissions.requestDevicePermission("Camera");
-      expect(repeated._unsafeUnwrap().granted).toBe(false);
+      expect(repeated._unsafeUnwrap()).toBe("NotGranted");
       expect(
         host.getPermissionLog(),
         "a decided permission must not re-prompt the host",
@@ -155,7 +155,7 @@ suite("createMockClient", () => {
       host.grantPermission("Camera");
       const granted =
         await client.permissions.requestDevicePermission("Camera");
-      expect(granted._unsafeUnwrap().granted).toBe(true);
+      expect(granted._unsafeUnwrap()).toBe("Granted");
       expect(host.getPermissionLog()).toHaveLength(2);
     } finally {
       dispose();

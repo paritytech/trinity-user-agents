@@ -17,10 +17,10 @@ struct TrUAPIProductExecutionDeviceCapabilityTests {
         #expect(osAsker.requestedCapabilities.isEmpty)
     }
 
-    @Test(arguments: [JSDeviceCapability.camera, .microphone])
-    func deniedByOSWithoutPrompting(capability: JSDeviceCapability) async throws {
+    @Test(arguments: [JSDeviceCapability.camera, .microphone], [OSPermissionStatus.denied, .restricted])
+    func deniedByOSWithoutPrompting(capability: JSDeviceCapability, osStatus: OSPermissionStatus) async throws {
         let osAsker = MockOSPermissionAsker()
-        osAsker.statusToReturn = .denied
+        osAsker.statusToReturn = osStatus
         let handler = osAsker.makeDeviceCapabilityHandler(execution: MockProductExecution())
 
         #expect(try await handler(capability) == .denied)
@@ -64,11 +64,11 @@ struct TrUAPIProductExecutionDeviceCapabilityTests {
         #expect(osAsker.requestedCapabilities.isEmpty)
     }
 
-    @Test func restrictedCaptureIsDeniedByOS() {
+    @Test func captureStatusMapping() {
         let statuses: [AVAuthorizationStatus] = [.authorized, .notDetermined, .denied, .restricted]
 
         #expect(statuses.map { OSPermissionStatus(mediaStatus: $0) } == [
-            .allowed, .notDetermined, .denied, .denied
+            .allowed, .notDetermined, .denied, .restricted
         ])
     }
 }

@@ -17,7 +17,8 @@ extension OSPermissionAsking {
             switch await self.checkPermission(for: capability.deviceCapabilityType) {
             case .allowed:
                 return .allowed
-            case .denied:
+            case .denied,
+                 .restricted:
                 return .denied
             case .notDetermined:
                 return await self.requestPermission(for: capability.deviceCapabilityType) ? .allowed : .denied

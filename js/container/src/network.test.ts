@@ -8,6 +8,7 @@ import {
   MESSAGE_TYPE_RESPONSE,
   scale,
   type HostDevicePermissionRequest,
+  type HostDevicePermissionResponse,
   VersionedRemotePermissionRequest,
   VersionedRemotePermissionResponse,
   VersionedRemotePermissionError,
@@ -105,11 +106,22 @@ function grant(frame: Uint8Array): Uint8Array {
   const message = decodeWireMessage(frame)._unsafeUnwrap();
   const device = message.payload.methodId === PERMISSIONS_AUTHORIZE_DEVICE_PERMISSION.method;
   message.payload.messageType = MESSAGE_TYPE_RESPONSE;
-  message.payload.value = scale.Result(
-    device ? VersionedHostDevicePermissionResponse : VersionedRemotePermissionResponse,
-    scale.CallError(device ? VersionedHostDevicePermissionError : VersionedRemotePermissionError),
-  ).enc({ success: true, value: { tag: 'V1', value: { granted: true } } });
+  message.payload.value = device ? deviceReply('Granted') : remoteReply(true);
   return encodeWireMessage(message)._unsafeUnwrap();
+}
+
+function deviceReply(value: HostDevicePermissionResponse): Uint8Array {
+  return scale.Result(
+    VersionedHostDevicePermissionResponse,
+    scale.CallError(VersionedHostDevicePermissionError),
+  ).enc({ success: true, value: { tag: 'V2', value } });
+}
+
+function remoteReply(granted: boolean): Uint8Array {
+  return scale.Result(
+    VersionedRemotePermissionResponse,
+    scale.CallError(VersionedRemotePermissionError),
+  ).enc({ success: true, value: { tag: 'V1', value: { granted } } });
 }
 
 describe('permission connection recovery', () => {
@@ -174,7 +186,7 @@ function browser(
   transport: 'ready' | 'connecting' = 'ready',
   transformReply: (bytes: Uint8Array) => Uint8Array = (bytes) => bytes,
   authorizeWebRtc: () => boolean | Promise<boolean> = () => false,
-  authorizeDevice: (request: HostDevicePermissionRequest) => boolean | Promise<boolean> = () => false,
+  authorizeDevice: (request: HostDevicePermissionRequest) => HostDevicePermissionResponse = () => 'NotGranted',
   nativeHttp = false,
 ) {
   class BrowserRequest extends Request {
@@ -222,10 +234,12 @@ function browser(
       method: decoded.payload.methodId,
       kind: 'request',
     }).toEqual(device ? PERMISSIONS_AUTHORIZE_DEVICE_PERMISSION : PERMISSIONS_AUTHORIZE_REMOTE_PERMISSION);
-    let decision: boolean | Promise<boolean>;
+    let answer: Promise<Uint8Array>;
     if (device) {
-      decision = authorizeDevice(VersionedHostDevicePermissionRequest.dec(decoded.payload.value).value);
+      const request = VersionedHostDevicePermissionRequest.dec(decoded.payload.value).value;
+      answer = Promise.resolve(deviceReply(authorizeDevice(request)));
     } else {
+      let decision: boolean | Promise<boolean>;
       const { permission } = VersionedRemotePermissionRequest.dec(decoded.payload.value).value;
       if (permission.tag === 'Remote') {
         expect(permission.value.domains).toHaveLength(1);
@@ -234,20 +248,16 @@ function browser(
         expect(permission).toEqual({ tag: 'WebRtc' });
         decision = authorizeWebRtc();
       }
+      answer = Promise.resolve(decision).then(remoteReply);
     }
-    Promise.resolve(decision).then(
-      (granted) => {
+    answer.then(
+      (value) => {
         const reply = encodeWireMessage({
           requestId: decoded.requestId,
           payload: {
             ...decoded.payload,
             messageType: MESSAGE_TYPE_RESPONSE,
-            value: scale
-              .Result(
-                device ? VersionedHostDevicePermissionResponse : VersionedRemotePermissionResponse,
-                scale.CallError(device ? VersionedHostDevicePermissionError : VersionedRemotePermissionError),
-              )
-              .enc({ success: true, value: { tag: 'V1', value: { granted } } }),
+            value,
           },
         })._unsafeUnwrap();
         deliver(transformReply(reply));
@@ -458,11 +468,11 @@ describe('container fetch authorization', () => {
   it('authorizes each capture through the internal SDK client', async () => {
     for (const transport of ['ready', 'connecting'] as const) {
       const decisions: HostDevicePermissionRequest[] = [];
-      const grants = [true, true, false, true, false];
+      const answers = ['Granted', 'Granted', 'NotGranted', 'Granted', 'NotGranted'] as const;
       const realm = browser(() => false, undefined, transport, (bytes) => bytes,
         () => false, (request) => {
           decisions.push(request);
-          return grants[decisions.length - 1]!;
+          return answers[decisions.length - 1]!;
         });
       const capture = (audio: boolean, video: boolean) => runInContext(
         `navigator.mediaDevices.getUserMedia({ audio: ${audio}, video: ${video} })`, realm.context);
@@ -475,6 +485,16 @@ describe('container fetch authorization', () => {
         captures: [{ audio: true, video: true }, { audio: true, video: false }],
       });
     }
+  });
+
+  it('refuses capture of a device the system blocks', async () => {
+    const realm = browser(() => false, undefined, 'ready', (bytes) => bytes,
+      () => false, () => 'Restricted');
+    for (const constraints of ['{ video: true }', '{ audio: true }']) {
+      await expect(runInContext(`navigator.mediaDevices.getUserMedia(${constraints})`, realm.context))
+        .rejects.toMatchObject({ name: 'NotAllowedError' });
+    }
+    expect(realm.context.mediaCalls).toEqual([]);
   });
 
   it('cancels whichever media permission is pending without continuing capture', async () => {

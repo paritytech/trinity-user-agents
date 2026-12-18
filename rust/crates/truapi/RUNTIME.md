@@ -159,7 +159,9 @@ CoreStorageKey::PermissionAuthorization { product_id, request }
 A device permission also carries the host application's OS gate. Both the
 request path and the `CoreAdmin` status read resolve it through the host's
 `PermissionStatusHost`, so an OS refusal reads as `Denied` whatever is stored,
-and the stored product decision is never overwritten by it. Remote,
+and the stored product decision is never overwritten by it. A device permission
+request answers that refusal as `NotGranted`, or as `Restricted` when the system
+settings of the host application cannot lift the block. Remote,
 identity-disclosure and account-access decisions have no OS gate.
 
 The embedder builds a role handle, `HostRuntime::<PairingHost>::new(...)` or

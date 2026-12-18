@@ -116,8 +116,8 @@ fn concurrent_remote_operations_recheck_the_first_decision() {
 fn concurrent_device_operations_reuse_a_persisted_decision() {
 	futures::executor::block_on(async {
 		for (decision, expected) in [
-			(PermissionDecision::AllowAlways, PermissionAuthorizationStatus::Authorized),
-			(PermissionDecision::Deny, PermissionAuthorizationStatus::Denied),
+			(PermissionDecision::AllowAlways, HostDevicePermissionResponse::Granted),
+			(PermissionDecision::Deny, HostDevicePermissionResponse::NotGranted),
 		] {
 			let storage = MemStorage::default();
 			let prompt =
@@ -304,7 +304,7 @@ fn a_one_use_answer_to_an_operation_is_consumed_by_that_operation() {
 			(
 				PermissionAuthorizationStatus::Authorized,
 				PermissionAuthorizationStatus::NotDetermined,
-				PermissionAuthorizationStatus::Authorized,
+				HostDevicePermissionResponse::Granted,
 				PermissionAuthorizationStatus::NotDetermined,
 				0,
 			),
@@ -544,7 +544,7 @@ fn grant_stored(storage: &MemStorage, capability: HostDevicePermissionRequest) {
 	let service = PermissionsService::new(storage, &prompt, &PRODUCT, &STACK);
 	assert_eq!(
 		futures::executor::block_on(service.check_or_prompt_device(capability)).unwrap(),
-		PermissionAuthorizationStatus::Authorized,
+		HostDevicePermissionResponse::Granted,
 	);
 }
 
@@ -571,8 +571,8 @@ fn check_or_prompt_device_caches_grant() {
 	)
 	.unwrap();
 
-	assert_eq!(first, PermissionAuthorizationStatus::Authorized);
-	assert_eq!(second, PermissionAuthorizationStatus::Authorized);
+	assert_eq!(first, HostDevicePermissionResponse::Granted);
+	assert_eq!(second, HostDevicePermissionResponse::Granted);
 	assert_eq!(prompt.device_calls.load(Ordering::SeqCst), 1);
 }
 
@@ -1191,7 +1191,7 @@ fn trust_for_remote_permissions_covers_remote_permissions_alone() {
 		(
 			vec![PermissionAuthorizationStatus::Authorized; every_remote_permission().len()],
 			[PermissionAuthorizationStatus::NotDetermined; 3],
-			PermissionAuthorizationStatus::Authorized,
+			HostDevicePermissionResponse::Granted,
 			0,
 			1,
 		)
@@ -1210,7 +1210,7 @@ fn a_trusted_product_holds_every_device_permission_without_prompting() {
 				futures::executor::block_on(service.check_or_prompt_device(permission)).unwrap(),
 				futures::executor::block_on(service.authorize_device(permission)).unwrap(),
 			],
-			[PermissionAuthorizationStatus::Authorized; 2],
+			[HostDevicePermissionResponse::Granted; 2],
 			"{permission:?} must be granted to a trusted product without a prompt"
 		);
 	}
@@ -1240,10 +1240,10 @@ fn a_trusted_product_is_denied_a_device_capability_the_os_refuses() {
 			request(HostDevicePermissionRequest::Microphone),
 		],
 		[
-			PermissionAuthorizationStatus::Denied,
+			HostDevicePermissionResponse::NotGranted,
 			// The OS asks its own question where the capability is used.
-			PermissionAuthorizationStatus::Authorized,
-			PermissionAuthorizationStatus::Authorized,
+			HostDevicePermissionResponse::Granted,
+			HostDevicePermissionResponse::Granted,
 		],
 	);
 	assert_eq!(prompt.device_calls.load(Ordering::SeqCst), 0);
@@ -1263,17 +1263,19 @@ fn a_trusted_product_reads_no_permission_storage() {
 				target_product_id: ProductId::for_test("other.dot"),
 			}),
 			status(PermissionAuthorizationRequest::Device(HostDevicePermissionRequest::Camera)),
-			futures::executor::block_on(
-				service.check_or_prompt_device(HostDevicePermissionRequest::Notifications)
-			),
 		],
 		[
 			Ok(PermissionAuthorizationStatus::Authorized),
 			Ok(PermissionAuthorizationStatus::Authorized),
 			Ok(PermissionAuthorizationStatus::Authorized),
 			Ok(PermissionAuthorizationStatus::Authorized),
-			Ok(PermissionAuthorizationStatus::Authorized),
 		],
+	);
+	assert_eq!(
+		futures::executor::block_on(
+			service.check_or_prompt_device(HostDevicePermissionRequest::Notifications)
+		),
+		Ok(HostDevicePermissionResponse::Granted),
 	);
 }
 
@@ -1313,7 +1315,7 @@ fn device_and_remote_caches_are_independent() {
 		}))
 		.unwrap();
 
-	assert_eq!(device, PermissionAuthorizationStatus::Denied);
+	assert_eq!(device, HostDevicePermissionResponse::NotGranted);
 	assert_eq!(remote, PermissionAuthorizationStatus::Authorized);
 	assert_eq!(prompt.device_calls.load(Ordering::SeqCst), 1);
 	assert_eq!(prompt.remote_calls.load(Ordering::SeqCst), 1);
@@ -1676,7 +1678,7 @@ impl Permissions for FailingPrompt {
 }
 
 #[test]
-fn prompt_failure_stays_not_determined_without_persisting() {
+fn a_failed_prompt_grants_nothing_and_persists_nothing() {
 	let storage = MemStorage::default();
 	let prompt = FailingPrompt;
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
@@ -1685,7 +1687,7 @@ fn prompt_failure_stays_not_determined_without_persisting() {
 		service.check_or_prompt_device(HostDevicePermissionRequest::Camera),
 	)
 	.unwrap();
-	assert_eq!(device_decision, PermissionAuthorizationStatus::NotDetermined);
+	assert_eq!(device_decision, HostDevicePermissionResponse::NotGranted);
 
 	let remote_request = RemotePermissionRequest { permission: RemotePermission::ChainSubmit };
 	let remote_decision =
@@ -1796,7 +1798,7 @@ fn an_os_denial_overrides_a_stored_grant() {
 			service.check_or_prompt_device(HostDevicePermissionRequest::Camera)
 		)
 		.unwrap(),
-		PermissionAuthorizationStatus::Denied,
+		HostDevicePermissionResponse::NotGranted,
 	);
 }
 
@@ -1826,9 +1828,35 @@ fn an_os_denial_leaves_the_stored_grant_intact() {
 			service.check_or_prompt_device(HostDevicePermissionRequest::Camera)
 		)
 		.unwrap(),
-		PermissionAuthorizationStatus::Authorized,
+		HostDevicePermissionResponse::Granted,
 	);
 	assert_eq!(prompt.device_calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_restricted_capability_overrides_a_stored_grant_and_keeps_it() {
+	let storage = MemStorage::default();
+	grant_stored(&storage, HostDevicePermissionRequest::Camera);
+
+	// No device answers scripted, so reaching the prompt would panic.
+	let prompt = ScriptedPrompt::new(vec![], vec![]);
+	let request_under = |os_status| {
+		let status = ScriptedStatus::always(os_status);
+		futures::executor::block_on(
+			PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK)
+				.with_status_host(Some(&status))
+				.check_or_prompt_device(HostDevicePermissionRequest::Camera),
+		)
+		.unwrap()
+	};
+
+	assert_eq!(
+		[
+			request_under(DevicePermissionStatus::Restricted),
+			request_under(DevicePermissionStatus::Granted),
+		],
+		[HostDevicePermissionResponse::Restricted, HostDevicePermissionResponse::Granted],
+	);
 }
 
 #[test]
@@ -1852,7 +1880,7 @@ fn an_os_reset_never_reprompts_a_stored_grant() {
 				service.check_or_prompt_device(HostDevicePermissionRequest::Camera)
 			)
 			.unwrap(),
-			PermissionAuthorizationStatus::Authorized,
+			HostDevicePermissionResponse::Granted,
 		);
 	}
 	assert_eq!(prompt.device_calls.load(Ordering::SeqCst), 0);
@@ -1885,7 +1913,7 @@ fn an_os_reset_cannot_turn_a_stored_grant_into_a_permanent_denial() {
 			after.check_or_prompt_device(HostDevicePermissionRequest::Camera)
 		)
 		.unwrap(),
-		PermissionAuthorizationStatus::Authorized,
+		HostDevicePermissionResponse::Granted,
 	);
 }
 
@@ -1894,9 +1922,8 @@ fn a_prompt_failure_cannot_mask_a_stored_grant() {
 	let storage = MemStorage::default();
 	grant_stored(&storage, HostDevicePermissionRequest::Camera);
 
-	// A failing prompt callback resolves to `NotDetermined`, which the
-	// runtime reports as `granted: false`. A grant the product already
-	// holds must never be reached through that path.
+	// A failing prompt callback resolves to `NotGranted`. A grant the product
+	// already holds must never be reached through that path.
 	let failing = FailingPrompt;
 	let reset = ScriptedStatus::always(DevicePermissionStatus::NotDetermined);
 	let service = PermissionsService::new(&storage, &failing, &PRODUCT, &STACK)
@@ -1906,7 +1933,7 @@ fn a_prompt_failure_cannot_mask_a_stored_grant() {
 			service.check_or_prompt_device(HostDevicePermissionRequest::Camera)
 		)
 		.unwrap(),
-		PermissionAuthorizationStatus::Authorized,
+		HostDevicePermissionResponse::Granted,
 	);
 }
 
@@ -1925,7 +1952,7 @@ fn a_first_request_still_prompts_while_the_os_is_undetermined() {
 			service.check_or_prompt_device(HostDevicePermissionRequest::Camera)
 		)
 		.unwrap(),
-		PermissionAuthorizationStatus::Authorized,
+		HostDevicePermissionResponse::Granted,
 	);
 	assert_eq!(prompt.device_calls.load(Ordering::SeqCst), 1);
 }
@@ -1952,7 +1979,7 @@ fn an_os_reset_does_not_reprompt_a_stored_denial() {
 			service.check_or_prompt_device(HostDevicePermissionRequest::Camera)
 		)
 		.unwrap(),
-		PermissionAuthorizationStatus::Denied,
+		HostDevicePermissionResponse::NotGranted,
 	);
 	assert_eq!(prompt.device_calls.load(Ordering::SeqCst), 0);
 }
@@ -1974,7 +2001,7 @@ fn a_failed_status_query_falls_back_to_the_stored_grant() {
 			service.check_or_prompt_device(HostDevicePermissionRequest::Camera)
 		)
 		.unwrap(),
-		PermissionAuthorizationStatus::Authorized,
+		HostDevicePermissionResponse::Granted,
 	);
 	assert_eq!(prompt.device_calls.load(Ordering::SeqCst), 0);
 }
@@ -1992,7 +2019,7 @@ fn an_os_denial_denies_before_any_prompt_and_persists_nothing() {
 			service.check_or_prompt_device(HostDevicePermissionRequest::Camera)
 		)
 		.unwrap(),
-		PermissionAuthorizationStatus::Denied,
+		HostDevicePermissionResponse::NotGranted,
 	);
 
 	// Nothing was written, so the product question is still open: once the
@@ -2027,14 +2054,14 @@ fn os_status_is_read_for_the_capability_being_checked() {
 			service.check_or_prompt_device(HostDevicePermissionRequest::Camera)
 		)
 		.unwrap(),
-		PermissionAuthorizationStatus::Denied,
+		HostDevicePermissionResponse::NotGranted,
 	);
 	assert_eq!(
 		futures::executor::block_on(
 			service.check_or_prompt_device(HostDevicePermissionRequest::Microphone)
 		)
 		.unwrap(),
-		PermissionAuthorizationStatus::Authorized,
+		HostDevicePermissionResponse::Granted,
 	);
 	assert_eq!(
 		status.asked(),
@@ -2058,8 +2085,8 @@ fn a_host_without_the_capability_resolves_from_stored_state_alone() {
 	)
 	.unwrap();
 
-	assert_eq!(first, PermissionAuthorizationStatus::Authorized);
-	assert_eq!(second, PermissionAuthorizationStatus::Authorized);
+	assert_eq!(first, HostDevicePermissionResponse::Granted);
+	assert_eq!(second, HostDevicePermissionResponse::Granted);
 	assert_eq!(prompt.device_calls.load(Ordering::SeqCst), 1);
 }
 
@@ -2092,15 +2119,18 @@ fn a_peeked_grant_the_os_refuses_reads_as_denied() {
 	let storage = MemStorage::default();
 	grant_stored(&storage, HostDevicePermissionRequest::Camera);
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
-	let refusing = ScriptedStatus::always(DevicePermissionStatus::Denied);
-	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK)
-		.with_status_host(Some(&refusing));
+	for refusal in [DevicePermissionStatus::Denied, DevicePermissionStatus::Restricted] {
+		let refusing = ScriptedStatus::always(refusal);
+		let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK)
+			.with_status_host(Some(&refusing));
 
-	assert_eq!(
-		futures::executor::block_on(service.peek_device(&HostDevicePermissionRequest::Camera))
-			.unwrap(),
-		PermissionAuthorizationStatus::Denied,
-	);
+		assert_eq!(
+			futures::executor::block_on(service.peek_device(&HostDevicePermissionRequest::Camera))
+				.unwrap(),
+			PermissionAuthorizationStatus::Denied,
+			"a settings screen must not show a grant the OS blocks with {refusal:?}"
+		);
+	}
 }
 
 #[test]
@@ -2191,7 +2221,7 @@ fn a_device_request_and_a_status_read_agree_once_the_os_refuses() {
 	.unwrap();
 	assert_eq!(
 		(requested, read),
-		(PermissionAuthorizationStatus::Denied, PermissionAuthorizationStatus::Denied,)
+		(HostDevicePermissionResponse::NotGranted, PermissionAuthorizationStatus::Denied,)
 	);
 }
 

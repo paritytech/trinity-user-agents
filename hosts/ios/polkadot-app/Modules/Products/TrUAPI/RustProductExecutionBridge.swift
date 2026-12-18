@@ -111,6 +111,7 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
             switch await dependencies.osPermissionAsker.checkPermission(for: request.deviceCapabilityType) {
             case .allowed: .granted
             case .denied: .denied
+            case .restricted: .restricted
             case .notDetermined: .notDetermined
             }
         case .location:
