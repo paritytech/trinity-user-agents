@@ -71,7 +71,7 @@ private fun FeatureFlagsScreenInternal(
             PolkadotMenuList(modifier = Modifier.padding(horizontal = PolkadotTheme.spacings.large)) {
                 PolkadotMenuListItem(
                     title = { NovaText(text = stringResource(RCommon.string.feature_flags_firebase_installation_id)) },
-                    trailing = { SecondaryText(text = state.firebaseInstallationId) },
+                    description = { NovaText(text = state.firebaseInstallationId) },
                     onClick = onFirebaseInstallationIdClick.takeIf { state.firebaseInstallationId.isNotEmpty() }
                 )
                 PolkadotMenuListItem(
