@@ -1,5 +1,4 @@
 import DesignSystem
-import PolkadotUI
 import SwiftUI
 import TrUAPIHost
 
@@ -11,7 +10,7 @@ struct StackNoticeView: View {
         TopNoticeCard(onClose: onClose) {
             Text(message)
                 .typography(.bodySmall)
-                .foregroundStyle(Color.fgPrimary)
+                .foregroundStyle(.fgPrimary)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }

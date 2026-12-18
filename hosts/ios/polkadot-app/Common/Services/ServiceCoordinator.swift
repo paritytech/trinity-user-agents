@@ -166,7 +166,7 @@ extension ServiceCoordinator: ServiceCoordinatorProtocol {}
 extension ServiceCoordinator {
     @MainActor
     // swiftlint:disable:next function_body_length
-    static func createDefault(spaFlowState: SPAFlowState, stackNotices: StackNoticePresenter) -> ServiceCoordinator? {
+    static func createDefault(spaFlowState: SPAFlowState, stackNotices: StackNoticeModule) -> ServiceCoordinator? {
         let walletRepo: WalletManagerRepositoryProtocol = .shared
 
         // The dashboard is only reachable when the build has a TLD, which built-in accounts derive under.
@@ -226,7 +226,7 @@ extension ServiceCoordinator {
             confirmationRouterFacade: ProductRoutersFacade.sso(),
             fundingHandler: fundingService,
             remoteConfig: FirebaseFacade.shared,
-            stackNotices: stackNotices,
+            stackNotices: stackNotices.statuses,
             logger: logger
         )
         RootDependencyLocator.setDependency(truapiRuntimeProvider as TrUAPIHostRuntimeProviding)
@@ -432,7 +432,7 @@ extension ServiceCoordinator {
             networkStatusService: networkStatusService,
             chainStatusProvider: chainStatusProvider,
             truapiRuntimeProvider: truapiRuntimeProvider,
-            stackNotices: stackNotices,
+            stackNotices: stackNotices.presenter,
             pocket: pocket,
             logger: logger
         )

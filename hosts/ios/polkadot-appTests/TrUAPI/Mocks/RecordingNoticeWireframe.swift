@@ -2,7 +2,7 @@ import TrUAPIHost
 @testable import polkadot_app
 
 @MainActor
-final class RecordingNoticeDisplay: StackNoticeBannerProtocol {
+final class RecordingNoticeWireframe: StackNoticeWireframeProtocol {
     enum Event: Equatable {
         case shown(StackNotice)
         case hidden
