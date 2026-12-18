@@ -8,8 +8,9 @@
 #   2. cargo run -p truapi-codegen -- --input target/doc/truapi_protocol.json
 #                                     --output js/packages/truapi/src/generated
 #                                     --rust-output rust/crates/truapi/src/generated
-#      The runtime includes the dispatcher, so it has to exist before the
-#      runtime can be documented.
+#      node scripts/build-quickjs-worker.mjs
+#      The runtime embeds the dispatcher and QuickJS client, so both must
+#      exist before it can be documented.
 #   3. cargo +<pinned nightly> doc -p truapi -p truapi-provider
 #      -> target/doc/{truapi,truapi_provider}.json, with the runtime
 #   4. cargo run -p truapi-codegen -- --input target/doc/truapi_protocol.json
@@ -54,6 +55,10 @@ cargo run -p truapi-codegen -- \
   --input target/doc/truapi_protocol.json \
   --output js/packages/truapi/src/generated \
   --rust-output rust/crates/truapi/src/generated
+if [ ! -d node_modules ]; then
+  npm ci --ignore-scripts
+fi
+node scripts/build-quickjs-worker.mjs
 cargo +"$NIGHTLY_TOOLCHAIN" doc -p truapi -p truapi-provider --no-deps
 cargo run -p truapi-codegen -- \
   --input target/doc/truapi_protocol.json \
@@ -108,10 +113,6 @@ npm exec --no -- prettier --write \
 # an ambient module without HTTP fetches. The second pass compiles the new
 # truapi-dts.ts itself.
 if [ "${TRUAPI_SKIP_PACKAGE_BUILD:-0}" != "1" ]; then
-  # npm workspaces hoist node_modules to the repo root, so check there.
-  if [ ! -d node_modules ]; then
-    npm ci
-  fi
   npm run build --prefix js/packages/truapi
   node scripts/bundle-truapi-dts.mjs
   npm run build --prefix js/packages/truapi
