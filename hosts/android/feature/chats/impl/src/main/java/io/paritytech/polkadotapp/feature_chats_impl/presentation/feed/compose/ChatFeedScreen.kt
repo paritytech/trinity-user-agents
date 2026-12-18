@@ -55,7 +55,6 @@ import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.utils.Loca
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.formatter.ChatMessageTimeFormatter
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.formatter.LocalChatMessageTimeFormatter
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.mediaViewer.compose.chatMediaFeedFooter
-import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
@@ -99,6 +98,21 @@ fun ChatFeedScreen(contract: ChatFeedContract) {
         }
     }
 
+    StatusBarTitle {
+        ChatToolbarThemeScope(palette = customAppearance?.toolbarPalette) {
+            ChatFeedToolbar(
+                displayState = displayState,
+                toolbarActions = toolbarActions,
+                showAvatar = config.showAvatar,
+                showPrivacyWarning = showPrivacyWarning,
+                onBack = contract::onBackClick,
+                onStartCallClick = contract::onStartCallClick,
+                onMenuClick = contract::onMenuClick,
+                onPrivacyWarningClick = contract::onPrivacyWarningClick,
+            )
+        }
+    }
+
     ChatFeedScreenInternal(
         displayState = displayState,
         config = config,
@@ -109,8 +123,6 @@ fun ChatFeedScreen(contract: ChatFeedContract) {
         customAppearance = customAppearance,
         revealingMessageId = revealingMessageId,
         onMessageRevealComplete = contract::onMessageRevealComplete,
-        toolbarActions = toolbarActions,
-        showPrivacyWarning = showPrivacyWarning,
         highlightEvents = contract.highlightEvents,
         scrollToPosition = contract.scrollToPosition,
         onBackClick = contract::onBackClick,
@@ -121,9 +133,6 @@ fun ChatFeedScreen(contract: ChatFeedContract) {
         onClearEdit = contract::onClearEdit,
         onMessageAction = contract::onMessageAction,
         onUnreadMessageVisible = contract::onUnreadMessageVisible,
-        onStartCallClick = contract::onStartCallClick,
-        onMenuClick = contract::onMenuClick,
-        onPrivacyWarningClick = contract::onPrivacyWarningClick,
         onAttachClick = contract::onAttachClick,
         onAcceptChatRequest = contract::onAcceptChatRequest,
         onDeclineChatRequest = contract::onDeclineChatRequest,
@@ -182,8 +191,6 @@ private fun ChatFeedScreenInternal(
     customAppearance: CustomChatAppearance?,
     revealingMessageId: ChatMessageId?,
     onMessageRevealComplete: (ChatMessageId) -> Unit,
-    toolbarActions: ImmutableList<ChatToolbarAction>,
-    showPrivacyWarning: Boolean,
     highlightEvents: Flow<HighlightedMessage>,
     scrollToPosition: Flow<Int>,
     onBackClick: () -> Unit,
@@ -195,9 +202,6 @@ private fun ChatFeedScreenInternal(
     onClearEdit: () -> Unit,
     onMessageAction: (MessageAction) -> Unit,
     onUnreadMessageVisible: (ChatMessageUiModel) -> Unit,
-    onStartCallClick: (withVideo: Boolean) -> Unit,
-    onMenuClick: () -> Unit,
-    onPrivacyWarningClick: () -> Unit,
     onAcceptChatRequest: () -> Unit,
     onDeclineChatRequest: () -> Unit,
     onCancelChatRequest: () -> Unit,
@@ -230,21 +234,6 @@ private fun ChatFeedScreenInternal(
                 .statusBarsPadding()
                 .blur(feedBlur)
         ) {
-            StatusBarTitle {
-                ChatToolbarThemeScope(palette = customAppearance?.toolbarPalette) {
-                    ChatFeedToolbar(
-                        displayState = displayState,
-                        toolbarActions = toolbarActions,
-                        showAvatar = config.showAvatar,
-                        showPrivacyWarning = showPrivacyWarning,
-                        onBack = onBackClick,
-                        onStartCallClick = onStartCallClick,
-                        onMenuClick = onMenuClick,
-                        onPrivacyWarningClick = onPrivacyWarningClick,
-                    )
-                }
-            }
-
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -370,8 +359,6 @@ private fun ChatFeedPreview() {
                     customAppearance = null,
                     revealingMessageId = null,
                     onMessageRevealComplete = {},
-                    toolbarActions = persistentListOf(ChatToolbarAction.VIDEO_CALL),
-                    showPrivacyWarning = true,
                     highlightEvents = emptyFlow(),
                     scrollToPosition = emptyFlow(),
                     onBackClick = {},
@@ -383,9 +370,6 @@ private fun ChatFeedPreview() {
                     onClearEdit = {},
                     onMessageAction = {},
                     onUnreadMessageVisible = {},
-                    onStartCallClick = {},
-                    onMenuClick = {},
-                    onPrivacyWarningClick = {},
                     onAcceptChatRequest = {},
                     onDeclineChatRequest = {},
                     onCancelChatRequest = {},
