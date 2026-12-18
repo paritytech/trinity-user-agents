@@ -3,7 +3,7 @@
 use super::{
 	error::ExtrinsicVersionError,
 	version::{self, ExtrinsicVersion, TransactionSigning},
-	well_known::AS_RESOURCES,
+	well_known::{AS_COINAGE, AS_PGAS, AS_RESOURCES, RESTRICT_ORIGINS},
 };
 
 /// A kind of transaction a host builds with its own builder.
@@ -56,15 +56,13 @@ impl HostTransaction {
 		metadata: Vec<u8>,
 	) -> Result<ExtrinsicVersion, ExtrinsicVersionError> {
 		let (extensions, signing): (&[&str], _) = match self {
-			Self::Coinage => (&["AsCoinage"], TransactionSigning::Sometimes),
+			Self::Coinage => (&[AS_COINAGE], TransactionSigning::Sometimes),
 			Self::InstallationRegistration => (&[], TransactionSigning::Always),
-			Self::PgasClaim => (&["AsPgas"], TransactionSigning::Never),
+			Self::PgasClaim => (&[AS_PGAS], TransactionSigning::Never),
 			Self::Resources => (&[AS_RESOURCES], TransactionSigning::Never),
-			Self::StatementStore => (&[AS_RESOURCES, "RestrictOrigins"], TransactionSigning::Never),
-			Self::PeopleDurable => (&["AsCoinage", AS_RESOURCES], TransactionSigning::Sometimes),
-			Self::PeopleLite => {
-				(&["PeopleLiteAuth", "RestrictOrigins"], TransactionSigning::Always)
-			},
+			Self::StatementStore => (&[AS_RESOURCES, RESTRICT_ORIGINS], TransactionSigning::Never),
+			Self::PeopleDurable => (&[AS_COINAGE, AS_RESOURCES], TransactionSigning::Sometimes),
+			Self::PeopleLite => (&["PeopleLiteAuth", RESTRICT_ORIGINS], TransactionSigning::Always),
 		};
 		version::for_metadata(&metadata, extensions, signing)
 	}

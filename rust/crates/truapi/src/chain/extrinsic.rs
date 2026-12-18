@@ -34,4 +34,4 @@ pub use origin::ExtrinsicOrigin;
 pub use service::{ExtrinsicService, ExtrinsicServiceDeps};
 pub use signature::SubstrateSigner;
 pub use version::{ExtrinsicVersion, runtime_metadata_bytes};
-pub use well_known::AS_RESOURCES;
+pub use well_known::{AS_PGAS, AS_RESOURCES};

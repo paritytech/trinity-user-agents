@@ -26,6 +26,15 @@ pub const CHECK_MORTALITY: &str = "CheckMortality";
 /// Signed-extension identifier that carries the `AsResources` authorization.
 pub const AS_RESOURCES: &str = "AsResources";
 
+/// Signed-extension identifier that carries the `AsPgas` authorization.
+pub const AS_PGAS: &str = "AsPgas";
+
+/// Signed-extension identifier that carries the `AsCoinage` authorization.
+pub const AS_COINAGE: &str = "AsCoinage";
+
+/// The origin restriction extension's name in metadata.
+pub const RESTRICT_ORIGINS: &str = "RestrictOrigins";
+
 /// What the build knows when it fills well-known extensions.
 #[derive(Clone)]
 pub struct ChainValues {
@@ -150,7 +159,7 @@ fn check_metadata_hash_disabled() -> ConstantExtension<Option<[u8; 32]>, Metadat
 
 /// `RestrictOrigins`: whether the call's origin is restricted.
 pub fn restrict_origins(restrict: bool) -> ConstantExtension<(), bool> {
-	ConstantExtension { name: "RestrictOrigins", implicit: (), explicit: restrict }
+	ConstantExtension { name: RESTRICT_ORIGINS, implicit: (), explicit: restrict }
 }
 
 /// How the builder fills `name` from the chain's values when the caller
@@ -165,7 +174,7 @@ fn well_known_extension(name: &str) -> Option<fn(&ChainValues) -> SuppliedExtens
 		"ChargeAssetTxPayment" => |_| Box::new(charge_asset_tx_payment()),
 		"ChargeTransactionPayment" => |_| Box::new(charge_transaction_payment()),
 		"CheckMetadataHash" => |_| Box::new(check_metadata_hash_disabled()),
-		"RestrictOrigins" => |_| Box::new(restrict_origins(false)),
+		RESTRICT_ORIGINS => |_| Box::new(restrict_origins(false)),
 		VERIFY_MULTI_SIGNATURE => |_| Box::new(VerifySignatureExtension::disabled()),
 		_ => return None,
 	};
