@@ -130,9 +130,8 @@ fn test_stacks_build_configs() {
 /// copy, so a testnet would no longer follow a wipe. A role in `chainIds` or
 /// `paymentAssetIds` that the copy has no chain for is refused as well, since
 /// the chain it meant would lose the id the app keeps its data or the
-/// payment asset under, and so is a chain id two roles share, which would mix
-/// two chains' data. Payment asset ids that leave out one of the asset's two
-/// chains are refused too: the core would then write no payment asset at
+/// payment asset under. Payment asset ids that leave out one of the asset's
+/// two chains are refused too: the core would then write no payment asset at
 /// all. Each refused case changes one thing in a config that passes.
 #[test]
 fn check_refuses_a_config_a_build_should_not_ship() {
@@ -192,13 +191,6 @@ fn check_refuses_a_config_a_build_should_not_ship() {
 			starts(with("chainIds", json!({ "people": "nightly-people" })), PASEO_NEXT_V2),
 		),
 		(
-			"nightly with a repeated id",
-			starts(
-				with("chainIds", json!({ "People": "nightly-people", "Relay": "nightly-people" })),
-				PASEO_NEXT_V2,
-			),
-		),
-		(
 			"nightly with payment asset ids",
 			starts(with("paymentAssetIds", json!({ "AssetHub": 3, "People": 1 })), PASEO_NEXT_V2),
 		),
@@ -225,7 +217,6 @@ fn check_refuses_a_config_a_build_should_not_ship() {
 			("release allowed them with extras", false),
 			("nightly with chain ids", true),
 			("nightly with a misspelt role", false),
-			("nightly with a repeated id", false),
 			("nightly with payment asset ids", true),
 			("nightly with a misspelt payment asset role", false),
 			("nightly with one payment asset role", false),

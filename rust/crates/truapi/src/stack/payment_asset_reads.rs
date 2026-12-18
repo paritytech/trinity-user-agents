@@ -16,9 +16,15 @@ use subxt::{
 	utils::{H256, Static},
 };
 
-use super::{StackServices, chain_config, host_chain::HostChain, payment_asset::PaymentAsset};
+use super::{
+	StackServices,
+	chain_config::{self, MAX_SYMBOL_BYTES},
+	host_chain::HostChain,
+	payment_asset::PaymentAsset,
+};
 use crate::{
 	chain::{ChainHeads, StorageWatchError, WatchedStorage},
+	host_logic::funding::DECIMALS_LIMIT,
 	store::{Db, DbError},
 };
 
@@ -58,6 +64,10 @@ pub enum PaymentAssetReadError {
 	/// The asset's symbol is not UTF-8.
 	#[error("the payment asset's symbol is not UTF-8")]
 	Symbol,
+	/// The asset's symbol or decimals are outside the limits
+	/// [`PaymentAssetFacts`] names.
+	#[error("the payment asset's symbol or decimals are outside a token's limits")]
+	OutsideLimits,
 	/// The chain that runs Coinage holds no copy of the asset.
 	#[error("the chain that runs Coinage holds no copy of the payment asset at {location}")]
 	NoCopy {
@@ -74,33 +84,60 @@ impl PaymentAssetReadError {
 		match self {
 			Self::Chain(StorageWatchError::Chain(_)) => false,
 			Self::Chain(_) => true,
-			Self::NoPallet { .. } | Self::NotIssued { .. } | Self::Symbol | Self::NoCopy { .. } => {
-				true
-			},
+			Self::NoPallet { .. } |
+			Self::NotIssued { .. } |
+			Self::Symbol |
+			Self::OutsideLimits |
+			Self::NoCopy { .. } => true,
 		}
 	}
 }
 
 /// What the chains say of a stack's payment asset that its descriptor does
 /// not.
+///
+/// Its symbol is 1 to [`MAX_SYMBOL_BYTES`] bytes long and it has at most
+/// [`DECIMALS_LIMIT`] decimals, whether it was read from the chains or from
+/// the core database.
 #[derive(PartialEq)]
 #[cfg_attr(test, derive(Clone, Debug))]
 pub struct PaymentAssetFacts {
 	/// The index of the issuing pallet in the runtime of the chain that issues
 	/// the asset, which the asset's location names.
-	pub pallet_index: u8,
+	pallet_index: u8,
 	/// The asset's symbol, from its metadata on the chain that issues it.
-	pub symbol: String,
+	symbol: String,
 	/// The number of decimals of its amounts, from the same metadata.
-	pub decimals: u8,
+	decimals: u8,
 	/// Whether the chain that issues it counts it as sufficient, so an
 	/// account holding only this asset exists.
-	pub sufficient_where_issued: bool,
+	sufficient_where_issued: bool,
 	/// Whether the chain that runs Coinage counts its copy as sufficient.
-	pub sufficient_where_paid: bool,
+	sufficient_where_paid: bool,
 }
 
 impl PaymentAssetFacts {
+	/// Facts within a token's limits.
+	///
+	/// `None` when the symbol or decimals are outside the limits
+	/// [`PaymentAssetFacts`] names.
+	pub fn try_new(
+		pallet_index: u8,
+		symbol: String,
+		decimals: u8,
+		sufficient_where_issued: bool,
+		sufficient_where_paid: bool,
+	) -> Option<Self> {
+		let fits = (1..=MAX_SYMBOL_BYTES).contains(&symbol.len()) && decimals <= DECIMALS_LIMIT;
+		fits.then_some(Self {
+			pallet_index,
+			symbol,
+			decimals,
+			sufficient_where_issued,
+			sufficient_where_paid,
+		})
+	}
+
 	/// Writes `asset`, as these facts say of it, into `config`, the entries
 	/// of a chain config in the apps' `chains_v2` format, as
 	/// [`StackServices::chain_config`] describes. A chain without an entry in
@@ -265,18 +302,21 @@ impl PaymentAssetChains {
 		let copy = read_entry(chain, paying, at.hash, &copy, (Static(location.clone()),))
 			.await?
 			.ok_or(PaymentAssetReadError::NoCopy { location })?;
-		Ok(PaymentAssetFacts {
+		let symbol =
+			String::from_utf8(metadata.symbol).map_err(|_| PaymentAssetReadError::Symbol)?;
+		PaymentAssetFacts::try_new(
 			pallet_index,
-			symbol: String::from_utf8(metadata.symbol)
-				.map_err(|_| PaymentAssetReadError::Symbol)?,
-			decimals: metadata.decimals,
-			sufficient_where_issued: issued.is_sufficient,
-			sufficient_where_paid: copy.is_sufficient,
-		})
+			symbol,
+			metadata.decimals,
+			issued.is_sufficient,
+			copy.is_sufficient,
+		)
+		.ok_or(PaymentAssetReadError::OutsideLimits)
 	}
 
 	/// The facts `db` holds for these chains, `None` when it holds none read
-	/// from them.
+	/// from them, or only facts outside the limits [`PaymentAssetFacts`]
+	/// names.
 	pub async fn stored_facts(&self, db: &Db) -> Result<Option<PaymentAssetFacts>, DbError> {
 		let read_for = self.read_for();
 		db.read(move |conn| Ok(stored_facts(conn, &read_for)?)).await
@@ -293,7 +333,7 @@ impl PaymentAssetChains {
 		let read_for = self.read_for();
 		db.write(move |tx| {
 			let changed = stored_facts(tx, &read_for)? != facts;
-			tx.execute("DELETE FROM payment_asset_facts", [])?;
+			tx.execute(DELETE_FACTS, [])?;
 			if let Some(facts) = facts {
 				tx.execute(
 					STORE_FACTS,
@@ -328,6 +368,10 @@ impl PaymentAssetChains {
 	}
 }
 
+const DELETE_FACTS: &str = r#"
+	DELETE FROM payment_asset_facts
+"#;
+
 const STORE_FACTS: &str = r#"
 	INSERT INTO payment_asset_facts (
 		read_for, pallet_index, symbol, decimals, sufficient_where_issued, sufficient_where_paid
@@ -341,20 +385,22 @@ const STORED_FACTS: &str = r#"
 	WHERE read_for = ?1
 "#;
 
-/// The facts stored under `read_for`, read in the caller's transaction.
+/// The facts stored under `read_for`, read in the caller's transaction. A row
+/// outside the limits [`PaymentAssetFacts`] names counts as none.
 fn stored_facts(conn: &Connection, read_for: &str) -> rusqlite::Result<Option<PaymentAssetFacts>> {
 	use rusqlite::OptionalExtension;
 
 	conn.query_row(STORED_FACTS, [read_for], |row| {
-		Ok(PaymentAssetFacts {
-			pallet_index: row.get(0)?,
-			symbol: row.get(1)?,
-			decimals: row.get(2)?,
-			sufficient_where_issued: row.get(3)?,
-			sufficient_where_paid: row.get(4)?,
-		})
+		Ok(PaymentAssetFacts::try_new(
+			row.get(0)?,
+			row.get(1)?,
+			row.get(2)?,
+			row.get(3)?,
+			row.get(4)?,
+		))
 	})
 	.optional()
+	.map(Option::flatten)
 }
 
 /// The value of the entry `address` names under `key`, at the block `at` of

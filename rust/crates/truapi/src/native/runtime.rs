@@ -1611,13 +1611,13 @@ impl Drop for NativeProductExecution {
 }
 
 /// Tells the host that the chain config [`StackServices::chain_config`]
-/// writes changed, and logs it.
+/// writes may have changed, and logs it.
 ///
 /// [`StackServices::chain_config`]: crate::platform::StackServices::chain_config
 fn tell_chain_config_changed(callbacks: &dyn NativeStackCallbacks) {
 	tracing::info!(
 		target: markers::STACK_CHAIN_CONFIG_CHANGED.target,
-		"the stack's chain config changed"
+		"the stack's chain config may have changed"
 	);
 	callbacks.chain_config_changed();
 }

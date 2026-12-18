@@ -79,6 +79,15 @@ pub enum BuildConfigError {
 	/// `link` is not a stack link.
 	#[display("build config link is not a stack link: {_0}")]
 	Link(#[error(not(source))] trinity_stack::Error),
+	/// `chainIds` gives two roles the same id, so the apps would keep two
+	/// chains under one id.
+	#[display("chainIds gives {} and {} the same id {id}", roles[0], roles[1])]
+	SharedChainId {
+		/// The id.
+		id: String,
+		/// Two of the roles the config gives it.
+		roles: [String; 2],
+	},
 	/// `paymentAssetIds` gives a chain's payment asset the `assetId` its
 	/// native token is kept under, [`AppIds::NATIVE_ASSET_ID`].
 	#[display("paymentAssetIds gives {role} assetId 0, which its native token is kept under")]
@@ -142,6 +151,15 @@ impl BuildConfig {
 			return Err(BuildConfigError::InvalidName { name: file.name });
 		}
 		let pointer = Pointer::from_link(&file.link).map_err(BuildConfigError::Link)?;
+		let mut roles_by_id: BTreeMap<&str, &str> = BTreeMap::new();
+		for (role, id) in &file.chain_ids {
+			if let Some(first_role) = roles_by_id.insert(id, role) {
+				return Err(BuildConfigError::SharedChainId {
+					id: id.clone(),
+					roles: [first_role.to_owned(), role.clone()],
+				});
+			}
+		}
 		let native = file.payment_asset_ids.iter().find(|(_, id)| **id == AppIds::NATIVE_ASSET_ID);
 		if let Some((role, _)) = native {
 			return Err(BuildConfigError::NativeAssetId { role: role.clone() });

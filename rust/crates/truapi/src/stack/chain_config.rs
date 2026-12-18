@@ -31,6 +31,10 @@ pub fn write_token(asset: &mut Map<String, Value>, symbol: &str, decimals: u8) {
 	asset.insert("precision".to_owned(), decimals.into());
 }
 
+/// The longest symbol, in bytes, a token in a chain config can have: the most
+/// Asset Hub allows for an asset's symbol.
+pub const MAX_SYMBOL_BYTES: usize = 50;
+
 /// Why a host's chain config could not take the stack's chains.
 #[must_use]
 #[derive(Debug, derive_more::Display, derive_more::Error, uniffi::Error)]
@@ -70,7 +74,7 @@ impl StackServices {
 	/// `database_directory`. While the core has nothing stored for one of them,
 	/// or the database does not open, it stays as `config` lists it.
 	/// [`NativeStackCallbacks::chain_config_changed`] tells the host when the
-	/// result changes.
+	/// result may have changed.
 	///
 	/// Blocks while it opens and reads the core database. Fails with
 	/// [`ChainConfigError::Malformed`] when `config` does not parse.
