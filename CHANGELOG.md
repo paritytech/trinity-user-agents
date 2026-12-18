@@ -5,6 +5,50 @@ All notable changes to the TrUAPI protocol are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 generated from [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.35.0] - 2026-12-18
+
+### Added
+
+- feature flag switches in the debug menu (#2744)
+- play Ringback for the caller and raise loudspeaker call volume (#2771)
+- feature flag switches in the debug menu (#2751)
+- let a signing host replace its device encryption key (#2623)
+- renew priviliged products archives (#2702)
+- renew priviliged products archives (#2694)
+- keep the screen edge usable under a tucked Docklet (#2672)
+- prompt testers to install the latest nightly (#2719)
+- keep the funding progress bar moving while a session is live (#2683)
+- prompt testers to install the latest nightly (#2718)
+- move restored balance update to backup settings (#2703)
+- light client switch for chain connections (#2174)
+
+### Changed
+
+- manage product workers in the Rust core (#2778)
+- backport 3 commits into hosts/ios (#2660)
+- remove the deprecated privileged product exports (#2743)
+- tell a product why each item of an NFT operation failed (#2690)
+- follow the product safe area RFC in full-screen products (#2696)
+- end a deposit as soon as the sender's revoke takes its NFT (#2689)
+- provide single entry point for priviledged products (#2693)
+- check the allowance before light-client gossip and report stored or broadcast on statement submit (#2619)
+
+### Fixed
+
+- colour the status strip from the product page under it (#2770)
+- Collectibles skeleton size (#2768)
+- read each Scarcity instance where the chain holds it (#2767)
+- check product downloads against their CIDs and never serve a half-written one (#2734)
+- look up a local session's username once the gateway registers it (#2624)
+- turn docklet auto-hide off by default (#2723)
+- keep the Docklet and Status strip readable over dark products (#2735)
+- make the scan panel camera bigger (#2739)
+- Docklet navigation transition (#2725)
+- show the contact scanner as a big square frame above search (#2733)
+- end a revoke or deposit that lost its race as soon as the host sees it (#2677)
+- prove register-name in the gateway's product-scoped context (#2691)
+- keep a materials card's look while it opens and closes (#2705)
+
 ## [0.34.0] - 2026-12-15
 
 ### Added
@@ -50,6 +94,7 @@ generated from [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Changed
 
+- @parity/truapi 0.34.0, @parity/truapi-host 0.34.0, @parity/truapi-provider 0.7.0, @parity/trinity-stack 0.4.1 (#2707)
 - backport 8 commits into hosts/android (#2662)
 - keep the host's progress signals on the device (#2649)
 - add the host contract for product rooms that a host stores (#2631)
@@ -160,6 +205,8 @@ generated from [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Changed
 
+- @parity/truapi 0.33.0, @parity/truapi-host 0.33.0, @parity/truapi-provider 0.6.0, @parity/trinity-stack 0.4.0 (#2307)
+- send host telemetry logs from one place (#2270)
 - cancel a funding session in any state (#2252)
 - give a stack its identity and generation (#2017)
 - Chat Extension v2 wire (#1723)

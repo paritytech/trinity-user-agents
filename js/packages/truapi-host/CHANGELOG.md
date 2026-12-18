@@ -1,5 +1,107 @@
 # @parity/truapi-host
 
+## 0.35.0
+
+### Major Changes
+
+- dbf91b6: Native hosts implement `WorkerEngine.start(attempt)` and return a `WorkerLaunch` as soon as they schedule
+  startup. Use `attempt.productId()` to select the product and `attempt.openExecution` with the native bridge callbacks
+  to connect its WebView. Report module startup and failure on the attempt. When Rust retires the launch it calls
+  `launch.stop()` to cancel startup or dispose the WebView. This replaces `requestWorkerTransition`,
+  `openProductExecution` with `Worker`, and `workerExited(productId)`. Supply the engine when constructing the runtime.
+  Ship the library with Swift and Kotlin bindings regenerated for it. UniFFI checks the native observation, reload and
+  shutdown method checksums at startup. When the stack serves the product, `claimWorker` returns a `WorkerHold` through
+  UniFFI and a `WorkerClaim` through the Swift and Kotlin SDKs. Handle `nil` in Swift and `null` in Kotlin when the
+  stack declines the claim.
+
+  Open apps with `openAppExecution` and widgets with `openWidgetExecution`. Each open operation accepts an
+  `ExecutionCallbacks` value with the host callbacks and optional Chat and game callbacks.
+
+  On web, `ProductRuntimeConfig.executionKind` and `createProvider` accept only `App` and `Widget`. To run a worker,
+  implement `workerEngine.start(attempt)` and return a `WorkerLaunch` with `stop()` immediately. Use `attempt.productId`
+  to select the product and `await attempt.openExecution()` to connect it. Report module startup and failure through
+  `attempt.moduleStarted()` and `attempt.failed(reason)`. For direct Wasm use, return a launch handle from
+  `startWorker(attempt)` and open the frame channel with `attempt.openExecution(callbacks)`. The module-start report and
+  the product handshake make that attempt ready.
+
+  On web, await `runtime.claimWorker(productId)` and handle `undefined` when the stack declines the claim. Use
+  `await claim.waitForExecution()` or collect `runtime.workerExecutionState(productId)` with `for await` to get a
+  running execution. Call render and publish Chat or renderer actions on that execution. The observation ends when its
+  host closes or the consumer exits the loop. Reload preserves the claim and closes the old execution.
+
+  Rust hosts get their shared `WorkerManager` through `host.workers()` in place of `WorkerLedger`,
+  `HostRuntime::worker_ledger()` and `RuntimeServices::worker_ledger`. Replace manual acquire and release calls with
+  `host.hold_worker(&product_id)`. Dropping its `WorkerHold` releases that claim.
+
+  Implement `truapi::WorkerEngine` and install it with `host.workers().install_engine(...)` in place of
+  `host_logic::worker::WorkerController`. In `start(attempt)`, use `host.workers().open_execution(&attempt, factory)`.
+  The factory receives `execution` and returns the value needed by the engine and its `WorkerTransport`. Use
+  `host.worker_product_runtime(execution, sink)?` for each product connection. It returns `WorkerOpenError::WrongHost`
+  for another host’s execution and `WorkerOpenError::Closed` for a retired one. Its handshake marks that connection live
+  and disposing it reports the disconnect. When the attempt retires, the manager closes its transport and calls `stop()`
+  on the launch returned by `start`.
+
+  Rust hosts can register a `WorkerCrashObserver` with `host.workers().set_crash_observer(...)` before installing the
+  engine. The third consecutive failure in a streak reaches the host through `HostCallbacks.workerCrashing` on mobile or
+  the optional `workerCrashing` host callback on web.
+
+- d1828ce: At protocol v0.3, each failed item of an NFT purse operation's `Incomplete` status carries why it failed:
+  `MovedByOtherParty`, `TimedOut`, `Unfunded`, `MovesExhausted` or `Other`. A product reads `MovedByOtherParty` to learn
+  that the other side of a cheque took the item, without waiting for a timeout. `Incomplete.failed` holds
+  `{ key, reason }` items in the v0.3 types, so code that reads it as keys has to change. A v0.1 or v0.2 product still
+  receives the keys alone.
+- ff57cc9: The native exports `privileged_product_id`, `privileged_product_label`, `pinned_pocket_cards`,
+  `host_placed_chats` and `product_id_is_game` are removed, with the `HostPlacedChat`, `PinnedPocketCard` and
+  `PrivilegedProduct` binding types. A host reads its privileged products from `Stack.privileged_products()` and the
+  personhood product from `Stack.personhood_product_id()`.
+- dbf91b6: Native hosts implementing render callbacks must switch from `NativeRendererObserver` to `RendererObserver`.
+  To observe a worker from Rust or UniFFI, implement `WorkerObserver`. Its `changed` callback receives the execution
+  handle in the `Running` state, and `finished` signals the end of the observation.
+
+### Minor Changes
+
+- 320d14e: `statementStore.submit` version 2 answers with how far the statement got: `Stored` when a Statement Store
+  node accepted it, `Broadcast` when a host on the light client handed it to the network and no store confirmed holding
+  it. A store can still drop a broadcast statement, for instance when the signer's account is full, and the product is
+  not told. A version 1 caller still gets an empty success. A product built against this version needs a host that
+  serves version 2 of `statementStore.submit`. Hosts from 0.27 refuse it with `UnsupportedVersion`, which products see
+  as `Unsupported`, and earlier ones answer with `MalformedFrame`. A web host on the light client updates
+  `@parity/truapi-host` and `@parity/truapi-provider` together: with an older provider, a statement that was only
+  broadcast is reported as `Stored`.
+
+### Patch Changes
+
+- 320d14e: On the light client, `statement_submit` reads the signer's Statement Store allowance at the verified best
+  People-chain block before it broadcasts. A missing or depleted allowance answers `rejected` / `noAllowance` and data
+  larger than the allowance answers `rejected` / `dataTooLarge`, as a node does. An allowance that cannot be read within
+  15 seconds answers `unknown` / `allowanceUnavailable`, which the core treats as unsent and the SSO paths send again.
+  Nothing is broadcast in those cases. A statement that is broadcast answers `new` with `"retention":"unverified"`,
+  since no store confirmed holding it.
+- e5b06e1: A signing host's own session that started before its user's username was registered gets the username once
+  the dotNS gateway registers it, without a restart. Until then the core watches the gateway's `AccountNames` record of
+  the session's accounts at finalized blocks. It then reports the session's usernames to the host through
+  `authStateChanged`, and a product's `getUserId` answers with the username.
+- 527e33f: Native hosts can replace the device encryption key while they run, with `replace_device_encryption_key`. A
+  device that takes over another device's key in a device transfer then reads what contacts encrypt to that key. An
+  active session announces `AuthState::Connected` again with the new public key.
+- 9f10899: Native hosts read every privileged product of their stack from `Stack.privileged_products()`. Each entry
+  carries the product id and what a host uses the product for: the chat it places (`Chat`, with the room id and name),
+  the Pocket card it pins (`Pocket`, with the card id and title) and the Collectibles slot (`Collectibles`).
+  `Stack.personhood_product_id()` names the product a host derives the person keys and the identity account under, and
+  `product_id_is_game` tells whether a product id is the game product.
+
+  `privileged_product_id`, `privileged_product_label`, `pinned_pocket_cards` and `host_placed_chats` are deprecated.
+  They stay exported and return what they returned before, now read from the same list.
+
+- Updated dependencies [855f4fc]
+- Updated dependencies [0d76980]
+- Updated dependencies [d1828ce]
+- Updated dependencies [07bbc56]
+- Updated dependencies [ec6d88d]
+- Updated dependencies [3d6b002]
+- Updated dependencies [320d14e]
+  - @parity/truapi@0.35.0
+
 ## 0.34.0
 
 ### Major Changes
