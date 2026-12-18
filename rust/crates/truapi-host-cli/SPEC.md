@@ -1960,7 +1960,9 @@ it came from, `--stack` or `HOST_CLI_STACK`.
 descriptor before it runs as above, and prints as JSON `schema_version`, `network` (the product
 namespace), `state_directory` (the name the stack's state is kept under,
 §13.1), `namespace` (the network's TLD), `identity_backend_base`, and `ws` and
-`genesis` for `people`, `asset_hub` and `bulletin`.
+`genesis` for `people`, `asset_hub` and `bulletin`. Each run picks its own `rpc`
+entry, so where a chain lists several, a session started afterwards may connect
+to an endpoint other than the printed `ws`.
 
 #### `pcf-devnet`
 

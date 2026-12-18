@@ -96,10 +96,7 @@ pub struct Chain {
 	/// Required on every chain but the relay.
 	#[serde(default, deserialize_with = "unwrap_or_skip::deserialize")]
 	pub para_id: Option<u32>,
-	/// WebSocket endpoints, in no order of preference.
-	///
-	/// A reader starts at one it picks at random, so readers spread evenly over
-	/// them, and should move on to another when a connection fails or drops.
+	/// WebSocket endpoints, most preferred first.
 	pub rpc: Vec<String>,
 	/// The chain's nodes serve the statement store.
 	#[serde(default, deserialize_with = "unwrap_or_skip::deserialize")]

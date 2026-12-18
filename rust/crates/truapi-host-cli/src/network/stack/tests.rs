@@ -7,7 +7,7 @@ use super::{
 	},
 	*,
 };
-use crate::{chain::ChainBackend, stack_descriptor::Roles};
+use crate::chain::ChainBackend;
 
 /// `descriptor` as a stack, for a descriptor `Stack::new` may reject.
 fn read_stack(descriptor: Descriptor) -> Result<Stack> {
@@ -40,7 +40,20 @@ fn test_stack_from_descriptor() {
 	assert_eq!(stack.identity_backend(), "https://dub.example/api/v1");
 	assert_eq!(stack.pop_controller(), [0xab; 20]);
 	let people = ChainEndpoint { genesis: [0x11; 32], ws: "ws://127.0.0.1:9944".to_owned() };
-	assert_eq!(*stack.chains(), Roles { people, ..paseo.chains().clone() });
+	// Each run picks its own endpoint, so an unedited chain is checked against paseo's list.
+	let listed_by_paseo = |role: &str, endpoint: &ChainEndpoint| {
+		let chain = paseo.descriptor().chain(role).expect("paseo-next-v2 has the role");
+		chain.genesis() == endpoint.genesis && chain.rpc.contains(&endpoint.ws)
+	};
+	let chains = stack.chains();
+	assert_eq!(
+		(
+			&chains.people,
+			listed_by_paseo("AssetHub", &chains.asset_hub),
+			listed_by_paseo("Bulletin", &chains.bulletin),
+		),
+		(&people, true, true)
+	);
 }
 
 /// Every run starting at a chain's first RPC endpoint would put the whole load
