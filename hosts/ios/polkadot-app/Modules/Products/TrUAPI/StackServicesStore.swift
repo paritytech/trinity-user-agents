@@ -3,7 +3,7 @@ import IssueMonitoring
 import TrUAPIHost
 
 /// The service URLs the app opens.
-struct StackServiceUrls: Equatable {
+struct StackServiceUrls {
     let dub: URL
     let turn: URL
     let ipfsGateway: URL
