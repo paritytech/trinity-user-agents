@@ -352,7 +352,7 @@ struct ChainSyncServiceTests {
     func syncsAChainConfigChangeAfterTheRunningSync() async throws {
         let (before, after) = Self.chainBeforeAndAfterTheChange()
         let sut = try await makeSUT(remoteChains: [before])
-        sut.remoteConfig.holdsNextChainsRead = true
+        sut.remoteConfig.holdNextChainsRead()
         sut.service.syncUpChains()
 
         sut.remoteConfig.chainsToReturn = [after]

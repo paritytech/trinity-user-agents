@@ -122,8 +122,7 @@ enum ChainRegistryFactory {
             remoteConfig: FirebaseFacade.shared,
             stackServices: StackServicesStore.shared,
             databaseDirectory: { try TrUAPIHostRuntimeProvider.coreDatabaseDirectory() },
-            chainCaches: chainCaches,
-            operationQueue: OperationManagerFacade.runtimeSyncQueue
+            chainCaches: chainCaches
         )
     }
 
