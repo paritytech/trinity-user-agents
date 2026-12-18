@@ -411,7 +411,7 @@ native token and address prefix, and the payment asset
 these reads once the host installs its stack callbacks. It reads the tokens and
 the payment asset at every launch, and a chain's address prefix only when it
 has none stored for the chain's current genesis hash and stack generation. When
-a read may change that config, it calls
+a read may have changed that config, it calls
 `NativeStackCallbacks::chain_config_changed`.
 `stale_chain_caches` in [`src/stack/host_chain.rs`](src/stack/host_chain.rs)
 names the chains whose cached data the host drops, and `BundledStack::chain_id`
