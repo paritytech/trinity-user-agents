@@ -1,5 +1,6 @@
 import Foundation
 import IssueMonitoring
+import os
 import TrUAPIHost
 
 /// The service URLs the app opens.
@@ -56,7 +57,7 @@ final class StackServicesStore: StackServicesStoreProtocol, @unchecked Sendable 
     private let read: () throws -> StackServices
     private let logger: LoggerProtocol
     private let issues: IssueReporting
-    private let lock = NSLock()
+    private let lock = OSAllocatedUnfairLock()
     private lazy var launched: LaunchedServices? = readOnce()
 
     init(read: @escaping () throws -> StackServices, logger: LoggerProtocol, issues: IssueReporting) {
