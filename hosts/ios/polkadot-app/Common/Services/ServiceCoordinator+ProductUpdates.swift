@@ -1,7 +1,6 @@
 import struct TrUAPIHost.ProductId
 import Foundation
 import FoundationExt
-import Keystore_iOS
 import Products
 
 extension ServiceCoordinator {
@@ -19,13 +18,8 @@ extension ServiceCoordinator {
                 contentLoader: contentLoader,
                 workerReloader: CurrentSessionWorkerReloader(),
                 noticePresenter: ProductUpdateNoticePresenter(application: .shared, iconFactory: iconFactory),
-                refreshSources: ProductUpdateCoordinator.RefreshSources(
-                    applicationStateStreams: ApplicationStateStreamFactory(),
-                    hostPlacedProducts: HostPlacedProductsProvider(
-                        settingsManager: SettingsManager.shared,
-                        tldProvider: DotNsTldProviderFacade.shared
-                    )
-                ),
+                activity: ApplicationActivity(),
+                privilegedProducts: PrivilegedProductsProvider(stack: TrUAPIBundledStack.opened),
                 logger: logger
             )
 

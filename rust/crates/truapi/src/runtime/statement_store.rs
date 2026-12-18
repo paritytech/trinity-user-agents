@@ -128,8 +128,9 @@ impl<H: AccountHolder> StatementStore for ProductRuntimeHost<H> {
 				}
 				let encoded = signed_statement_to_scale(statement.clone())
 					.map_err(|reason| CallError::Domain(latest::GenericError { reason }))?;
-				self.statement_store_rpc()
-					.submit_sso(&encoded, "statement-store")
+				let submitted = self
+					.statement_store_rpc()
+					.submit_reporting(&encoded, "statement-store")
 					.await
 					.map_err(|error| {
 						if let latest::StatementProof::Sr25519 { signer, .. } = statement.proof &&
@@ -141,8 +142,10 @@ impl<H: AccountHolder> StatementStore for ProductRuntimeHost<H> {
 							reason: format!("statement-store submit failed: {error}"),
 						})
 					})?;
-				self.connection.services.cache_statement(statement);
-				Ok(())
+				self.connection
+					.services
+					.cache_statement(self.connection.product_id(), statement);
+				Ok(submitted)
 			})
 			.await
 	}
@@ -236,7 +239,11 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 		};
 		let remote_stream =
 			statement_store_subscription_stream(subscription, remote_subscription_id);
-		let cached = self.connection.services.cached_statements(kind, &topics);
+		let cached = self.connection.services.cached_statements(
+			self.connection.product_id(),
+			kind,
+			&topics,
+		);
 		let cached_page = (!cached.is_empty()).then(|| latest::RemoteStatementStoreSubscribeItem {
 			statements: cached.clone(),
 			is_complete: false,
@@ -244,17 +251,15 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 		let services = self.connection.services.clone();
 		let mut pending_local = cached;
 		let remote_stream = remote_stream.filter_map(move |mut page| {
-			let mut visible_local = Vec::new();
+			services.mark_statements_visible(&page.statements);
 			page.statements.retain(|statement| {
-				if pending_local.contains(statement) {
-					visible_local.push(statement.clone());
-					false
-				} else {
-					true
-				}
+				let Some(index) = pending_local.iter().position(|pending| pending == statement)
+				else {
+					return true;
+				};
+				pending_local.swap_remove(index);
+				false
 			});
-			pending_local.retain(|statement| !visible_local.contains(statement));
-			services.mark_statements_visible(&visible_local);
 			core::future::ready(
 				(!page.statements.is_empty() || page.is_complete).then_some(page),
 			)

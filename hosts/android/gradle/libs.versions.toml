@@ -67,7 +67,7 @@ web3j = "4.8.9"
 kotlinxCoroutines = "1.9.0"
 exifInterface = "1.4.2"
 blurhash = "0.3.0"
-design-system = "1.0.4"
+design-system = "1.0.6"
 
 [libraries]
 sentry = { group = "io.sentry", name = "sentry", version.ref = "sentry-sdk" }
@@ -140,6 +140,7 @@ google-integrity = { group = "com.google.android.play", name = "integrity", vers
 
 firebase-bom = { group = "com.google.firebase", name = "firebase-bom", version.ref = "firebaseBom" }
 firebase-remote-config = { group = "com.google.firebase", name = "firebase-config" }
+firebase-installations = { group = "com.google.firebase", name = "firebase-installations" }
 firebase-messaging = { group = "com.google.firebase", name = "firebase-messaging" }
 firebase-messaging-ktx = { group = "com.google.firebase", name = "firebase-messaging-ktx" }
 

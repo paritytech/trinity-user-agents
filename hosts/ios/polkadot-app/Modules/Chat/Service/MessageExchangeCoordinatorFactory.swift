@@ -127,6 +127,7 @@ extension MessageExchangeCoordinatorFactory: MessageExchangeCoordinatorMaking {
                 encryptionManager: ClosureEncryptionManager { _ in encryptor },
                 deviceEncryptionKeyFactory: nil,
                 maxStatementSize: Constants.maxSSOStatementSize,
+                accountProvider: SignerSessionAccountProvider(signerManager: signManager),
                 operationQueue: operationQueue,
                 logger: logger
             ),

@@ -29,12 +29,6 @@ protocol ProductPresenceRegistering: AnyObject {
 
 @MainActor
 final class ProductUpdateCoordinator {
-    /// When products are refreshed, and which ones besides those on screen.
-    struct RefreshSources {
-        let applicationStateStreams: ApplicationStateStreamFactory
-        let hostPlacedProducts: HostPlacedProductsProviding
-    }
-
     private struct Presence {
         let productId: ProductId
         let contentId: ProductId
@@ -45,7 +39,8 @@ final class ProductUpdateCoordinator {
     private let contentLoader: ProductContentLoading
     private let workerReloader: ProductWorkerReloading
     private let noticePresenter: ProductUpdateNoticePresenting
-    private let refreshSources: RefreshSources
+    private let activity: ApplicationActivityProviding
+    private let privilegedProducts: PrivilegedProductsProviding
     private let logger: LoggerProtocol
 
     private var presences: [UUID: Presence] = [:]
@@ -59,13 +54,15 @@ final class ProductUpdateCoordinator {
         contentLoader: ProductContentLoading,
         workerReloader: ProductWorkerReloading,
         noticePresenter: ProductUpdateNoticePresenting,
-        refreshSources: RefreshSources,
+        activity: ApplicationActivityProviding,
+        privilegedProducts: PrivilegedProductsProviding,
         logger: LoggerProtocol
     ) {
         self.contentLoader = contentLoader
         self.workerReloader = workerReloader
         self.noticePresenter = noticePresenter
-        self.refreshSources = refreshSources
+        self.activity = activity
+        self.privilegedProducts = privilegedProducts
         self.logger = logger
     }
 
@@ -90,8 +87,14 @@ final class ProductUpdateCoordinator {
             }
         }
 
-        let foregroundEvents = refreshSources.applicationStateStreams.stream(for: .willEnterForeground)
+        let foregroundEvents = activity.stream(for: .willEnterForeground)
+        let isLaunchedInBackground = activity.isInBackground
         foregroundTask = Task { [weak self] in
+            // A background launch (BG task, VoIP) must not download product archives.
+            if !isLaunchedInBackground {
+                await self?.refreshProducts()
+            }
+
             for await _ in foregroundEvents {
                 await self?.refreshProducts()
             }
@@ -242,9 +245,15 @@ private extension ProductUpdateCoordinator {
     }
 
     func refreshProducts() async {
+        let privileged = privilegedProducts.refreshTargets()
         let presented = Set(presences.values.map(\.productId))
-        let hostPlaced = await refreshSources.hostPlacedProducts.placedProductIds()
 
-        presented.union(hostPlaced).forEach(requestRefresh(of:))
+        for target in privileged {
+            Task { [contentLoader] in
+                await contentLoader.refresh(target.productId, including: target.kinds)
+            }
+        }
+
+        presented.subtracting(privileged.map(\.productId)).forEach(requestRefresh(of:))
     }
 }

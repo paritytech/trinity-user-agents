@@ -177,7 +177,7 @@ fun RootNavBar(
                 val pill = DockletGeometry.pillFrame(lifted)
                 DockletCardFrames(
                     rest = DockletFrame(pill.left, pill.top, pill.width, PillBodyHeight),
-                    step1 = DockletGeometry.step1CardFrame(lifted),
+                    step1 = DockletGeometry.step1CardFrame(lifted, statusInset),
                     step2 = DockletGeometry.step2CardFrame(dock, keyboardTop(), statusInset),
                 )
             }

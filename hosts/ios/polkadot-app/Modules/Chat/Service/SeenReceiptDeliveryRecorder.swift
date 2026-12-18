@@ -36,6 +36,7 @@ extension SeenReceiptDeliveryRecorder: SeenReceiptDeliveryRecording {
 
             chat.lastSentSeenOrder = newest.order
             chat.lastSentSeenTimestamp = newest.timestamp
+            chat.contact?.modifiedAt = Date()
         }
     }
 }
@@ -47,12 +48,8 @@ private extension NSManagedObjectContext {
     ) throws -> CDChatMessage? {
         let request = CDChatMessage.fetchRequest()
         request.predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
-            NSPredicate.localMessages(from: chatId),
-            NSPredicate.messages(withIds: contents.map(\.messageId)),
-            NSCompoundPredicate(orPredicateWithSubpredicates: [
-                NSPredicate.byStatus(.incoming(.new)),
-                NSPredicate.byStatus(.incoming(.seen))
-            ])
+            NSPredicate.incomingMessages(in: chatId),
+            NSPredicate.messages(withIds: contents.map(\.messageId))
         ])
         request.sortDescriptors = [
             NSSortDescriptor(key: #keyPath(CDChatMessage.order), ascending: false),
