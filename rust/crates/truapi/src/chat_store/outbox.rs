@@ -7,7 +7,8 @@
 //! signed in when the user sent the message: only that account reads it and
 //! sends it. It also belongs to the room as it was then, who stored its
 //! messages and its configuration generation: nothing sends it once the room
-//! is bound otherwise, and no answer settles it then. The outbox of a room
+//! is bound otherwise. Only the answer to a change already on its way to a
+//! message the host still stores settles it then. The outbox of a room
 //! goes with the room, and with the chat database that a reset removes.
 
 use core::str::FromStr;
@@ -209,6 +210,18 @@ impl OutboxRow {
 			previous.edited_at = edited_at;
 		}
 		Ok(())
+	}
+
+	/// Settle a dispatched change as one the product may have applied. Only a
+	/// `NewMessage` can go again safely. Answers whether a change was in flight.
+	fn give_up_in_flight(&mut self, conn: &Connection) -> Result<bool, ChatStoreError> {
+		let Some(change) = self.in_flight.take() else { return Ok(false) };
+		self.advance_revision(conn, &change.action, change.edited_at)?;
+		self.entry.settle(
+			&change.action,
+			&ChatOutboxStep::GaveUp { reason: "the sender stopped before the answer" },
+		);
+		Ok(true)
 	}
 }
 
@@ -603,6 +616,26 @@ impl SqliteChatStore {
 		let room_id = room_id.to_owned();
 		let read = move |conn: &Connection| {
 			let mut recovered = Vec::new();
+			// A committed room change or deletion can remove a claimed entry.
+			// Sequence numbers are never reused, so its proof is no longer needed.
+			let claims: Vec<i64> = store
+				.shared
+				.undispatched
+				.lock()
+				.expect("chat claims mutex poisoned")
+				.iter()
+				.copied()
+				.collect();
+			for seq in claims {
+				let kept: bool = conn.query_row(
+					r#"SELECT EXISTS(SELECT 1 FROM chat_outbox WHERE seq = ?1)"#,
+					params![seq],
+					|row| row.get(0),
+				)?;
+				if !kept {
+					recovered.push(seq);
+				}
+			}
 			let Some(room) = dao::load_room(conn, &product, &room_id)? else {
 				return Ok((None, recovered));
 			};
@@ -627,12 +660,7 @@ impl SqliteChatStore {
 				}
 				// A crash or takeover cut a change off after dispatch. Only a
 				// NewMessage has an idempotent retry contract.
-				if let Some(change) = row.in_flight.take() {
-					row.advance_revision(conn, &change.action, change.edited_at)?;
-					row.entry.settle(
-						&change.action,
-						&ChatOutboxStep::GaveUp { reason: "the sender stopped before the answer" },
-					);
+				if row.give_up_in_flight(conn)? {
 					write_entry(conn, &row)?;
 					database::bump_revision(conn)?;
 				}
@@ -1029,13 +1057,14 @@ impl SqliteChatStore {
 	/// gave for `room_id` of `product_id`. Answers the change of the user
 	/// that a view of a room the product keeps undoes, if any.
 	///
-	/// An answer once the room or the entry is bound otherwise than `sent`
-	/// changes nothing, and neither does one for an entry the outbox no
-	/// longer holds: the entry is stale, and nothing sends it again. In a
-	/// room the host stores, the stored message moves to `Sent` once the
-	/// product has it and to `Failed` when it cannot go, and a refused change
-	/// is undone there too. A refusal that changed what the user sees reaches
-	/// the open room.
+	/// An answer once the entry is bound otherwise than `sent` changes
+	/// nothing, and neither does one for an entry the outbox no longer holds.
+	/// An answer once only the room is bound otherwise settles just the change
+	/// `sent` started, on the message the host still stores; the entry is
+	/// then stale, and nothing sends it again. In a room the host stores, the
+	/// stored message moves to `Sent` once the product has it and to `Failed`
+	/// when it cannot go, and a refused change is undone there too. A refusal
+	/// that changed what the user sees reaches the open room.
 	pub async fn settle_outbox_action(
 		&self,
 		product_id: &ProductId,
@@ -1061,7 +1090,13 @@ impl SqliteChatStore {
 					return Ok((None, None, None));
 				};
 				let action = &sent.action;
-				if current != sent.binding ||
+				// The room changed after the call started. Only the answer to
+				// that exact change settles it; nothing goes on the new terms.
+				let retired = current != sent.binding;
+				let answered = row.in_flight.as_ref().is_some_and(|change| {
+					change.action == sent.action && change.edited_at == sent.edited_at
+				});
+				if (retired && !answered) ||
 					account != row.account ||
 					(matches!(action, ChatUserAction::NewMessage { .. }) &&
 						!matches!(row.entry.state, ChatOutboxState::Sending)) ||
@@ -1078,7 +1113,7 @@ impl SqliteChatStore {
 				}
 				let failed_before = matches!(row.entry.state, ChatOutboxState::Failed(_));
 				row.in_flight = None;
-				let update = if current.storage == ChatRoomStorage::Product {
+				let update = if !retired && current.storage == ChatRoomStorage::Product {
 					accepted_update(&sent, &step)
 				} else {
 					None
@@ -1094,12 +1129,14 @@ impl SqliteChatStore {
 					settle_stored(conn, stored, action, &step, undo.as_ref())?;
 					if let Some(ChatOutboxUndo::Edit { .. }) = &undo &&
 						let Some(previous) = row.previous.take() &&
-						let Some(edited_at) = edited_at
+						let Some(edited_at) = edited_at &&
+						let ChatUserAction::EditMessage { body, .. } = action
 					{
 						user_actions::undo_user_action(
 							conn,
 							ChatActionUndo::RevertEdit {
 								message: stored.clone(),
+								body: body.encode(),
 								edited_at,
 								previous,
 							},
@@ -1109,19 +1146,21 @@ impl SqliteChatStore {
 						row.previous = None;
 					}
 				}
-				if row.entry.is_done() {
-					remove_entry(conn, row.seq)?;
-				} else {
-					write_entry(conn, &row)?;
-				}
-				if !matches!(step, ChatOutboxStep::Retry { .. }) {
-					database::bump_revision(conn)?;
-				}
 				let refused_now = !failed_before &&
 					matches!(
 						row.entry.state,
 						ChatOutboxState::Failed(ChatOutboxFailure::Refused { .. })
 					);
+				if retired {
+					make_stale(conn, &room, row)?;
+				} else if row.entry.is_done() {
+					remove_entry(conn, row.seq)?;
+				} else {
+					write_entry(conn, &row)?;
+				}
+				if retired || !matches!(step, ChatOutboxStep::Retry { .. }) {
+					database::bump_revision(conn)?;
+				}
 				let refusal = match &step {
 					ChatOutboxStep::Refused { product_reason, .. }
 						if refused_now || undo.is_some() =>
@@ -1193,8 +1232,20 @@ impl SqliteChatStore {
 
 /// Retire old work in the same transaction as a configuration change, even
 /// if no account is active or the previous Worker is still answering.
-pub fn retire_generation(conn: &Connection, room: &RoomRow) -> Result<(), ChatStoreError> {
-	for row in select_rows(
+///
+/// A change that never left this process is undone with the ones queued
+/// after it, so the stored message shows only what the product may have. A
+/// change whose call started on a message the host still stores keeps its
+/// entry: its answer settles it with [`SqliteChatStore::settle_outbox_action`],
+/// or the next [`SqliteChatStore::outbox_next`] does as if the product took it
+/// once no sender waits for that answer. Otherwise a started change stays as
+/// if the product took it.
+pub fn retire_generation(
+	store: &SqliteChatStore,
+	conn: &Connection,
+	room: &RoomRow,
+) -> Result<(), ChatStoreError> {
+	for mut row in select_rows(
 		conn,
 		const_format::concatcp!(
 			SELECT_ROWS,
@@ -1203,12 +1254,33 @@ pub fn retire_generation(conn: &Connection, room: &RoomRow) -> Result<(), ChatSt
 		),
 		params![room.chat_key, room.config_generation],
 	)? {
+		let undispatched = store
+			.shared
+			.undispatched
+			.lock()
+			.expect("chat claims mutex poisoned")
+			.contains(&row.seq);
+		if undispatched {
+			row.in_flight = None;
+		} else if row.in_flight.is_some() &&
+			let Some(stored) = &row.stored &&
+			user_actions::still_stored(conn, stored)?
+		{
+			continue;
+		} else {
+			row.give_up_in_flight(conn)?;
+		}
 		make_stale(conn, room, row)?;
 	}
 	Ok(())
 }
 
 fn make_stale(conn: &Connection, room: &RoomRow, mut row: OutboxRow) -> Result<(), ChatStoreError> {
+	if matches!(row.entry.state, ChatOutboxState::Taken) &&
+		let Some(stored) = &row.stored
+	{
+		undo_unsent_changes(conn, &row, stored)?;
+	}
 	row.entry.make_stale();
 	if row.entry.is_done() {
 		return remove_entry(conn, row.seq);
@@ -1238,6 +1310,40 @@ fn make_stale(conn: &Connection, room: &RoomRow, mut row: OutboxRow) -> Result<(
 		row.stored = None;
 	}
 	write_entry(conn, &row)
+}
+
+/// Return the stored message of a taken entry to what the product has: the
+/// last accepted body and revision, and the user's reactions it took. A
+/// newer edit mark, such as one from the product's feed, stays.
+fn undo_unsent_changes(
+	conn: &Connection,
+	row: &OutboxRow,
+	stored: &ActedMessage,
+) -> Result<(), ChatStoreError> {
+	let entry = &row.entry;
+	if let Some(edit) = &entry.edit &&
+		let Some(previous) = &row.previous
+	{
+		user_actions::undo_user_action(
+			conn,
+			ChatActionUndo::RevertEdit {
+				message: stored.clone(),
+				body: edit.body.encode(),
+				edited_at: edit.edited_at,
+				previous: previous.clone(),
+			},
+		)?;
+	}
+	for emoji in entry.reactions.iter().filter(|emoji| !entry.taken_reactions.contains(emoji)) {
+		let undo = ChatActionUndo::RemoveReaction { message: stored.clone(), emoji: emoji.clone() };
+		user_actions::undo_user_action(conn, undo)?;
+	}
+	for emoji in entry.taken_reactions.iter().filter(|emoji| !entry.reactions.contains(emoji)) {
+		let undo =
+			ChatActionUndo::RestoreReaction { message: stored.clone(), emoji: emoji.clone() };
+		user_actions::undo_user_action(conn, undo)?;
+	}
+	Ok(())
 }
 
 fn accepted_update(sent: &ChatOutboxNext, step: &ChatOutboxStep) -> Option<ChatFeedUpdate> {

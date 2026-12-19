@@ -25,13 +25,24 @@ impl PendingUndos {
 	/// Keep the ordering guard through the read so another optimistic write
 	/// cannot commit between collecting these orders and selecting the rows.
 	fn hidden_orders(&self, store: &SqliteChatStore) -> Vec<Value> {
-		self.0
-			.iter()
-			.filter_map(|(ticket, undo)| {
-				let (message, _) = undo.target()?;
-				(!ticket.upgrade()?.is_current(store)).then_some(Value::Integer(message.order))
-			})
-			.collect()
+		let mut hidden = Vec::new();
+		for (ticket, undo) in &self.reactions {
+			if let Some((message, _)) = undo.target() &&
+				ticket.upgrade().is_some_and(|origin| !origin.is_current(store))
+			{
+				hidden.push(Value::Integer(message.order));
+			}
+		}
+		for edits in &self.edits {
+			if edits
+				.edits
+				.iter()
+				.any(|edit| edit.ticket.upgrade().is_some_and(|origin| !origin.is_current(store)))
+			{
+				hidden.push(Value::Integer(edits.message.order));
+			}
+		}
+		hidden
 	}
 }
 

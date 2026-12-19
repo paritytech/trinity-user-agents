@@ -69,6 +69,14 @@ impl UserActionOwner {
 	}
 }
 
+impl ChatRoutes {
+	/// Declarations belong to the store, not the runtime that serves it.
+	fn replace_owner(&mut self, mut next: Self) -> Self {
+		next.declarations = core::mem::take(&mut self.declarations);
+		core::mem::replace(self, next)
+	}
+}
+
 impl SqliteChatStore {
 	/// The rooms of this store whose product keeps their messages.
 	pub fn product_rooms(&self) -> Arc<ProductRoomHub> {
@@ -153,7 +161,7 @@ impl SqliteChatStore {
 		let id = i64::try_from(rand::random::<u64>() >> 2).unwrap_or(i64::MAX) + 2;
 		let owner = UserActionOwner { id, session, sink, rooms: HashMap::new() };
 		let routes = ChatRoutes { owner: Some(owner), product_rooms, ..ChatRoutes::default() };
-		let previous = core::mem::replace(&mut *self.lock_routes(), routes);
+		let previous = self.lock_routes().replace_owner(routes);
 		previous.product_rooms.retired().cancel();
 		id
 	}
@@ -165,7 +173,7 @@ impl SqliteChatStore {
 		if current.owner.as_ref().is_none_or(|current| current.id != owner) {
 			return;
 		}
-		let previous = core::mem::take(&mut *current);
+		let previous = current.replace_owner(ChatRoutes::default());
 		drop(current);
 		previous.product_rooms.retired().cancel();
 	}
@@ -282,11 +290,12 @@ impl UserActionStore for SqliteChatStore {
 					Ok(Some((product, room_id, room)))
 				})
 				.await?;
-			if !store.owns_user_actions(owner) {
-				return Ok(UserActionRegistration::NotOwner);
-			}
 			let Some((product, room_id, room)) = registration else {
-				return Ok(UserActionRegistration::UnknownRoom);
+				return Ok(if store.owns_user_actions(owner) {
+					UserActionRegistration::UnknownRoom
+				} else {
+					UserActionRegistration::NotOwner
+				});
 			};
 			// A disconnect during COMMIT cannot opt in a new room or displace
 			// a live Worker. The order lock still excludes later declarations.

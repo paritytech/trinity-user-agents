@@ -6,7 +6,7 @@ use futures::{channel::oneshot, executor};
 use truapi::{
 	CallError,
 	latest::{
-		ChatFeedUpdate, ChatMessage, ChatPageAnchor, ChatUserAction,
+		ChatFeedUpdate, ChatMessage, ChatPageAnchor, ChatReactionSummary, ChatUserAction,
 		ProductChatMessagesQueryResponse, ProductChatQueryError,
 	},
 };
@@ -94,6 +94,108 @@ fn transient_failures_retry_the_same_page_without_closing_history() {
 		[None, None, None, Some("c2"), Some("c2"), Some("c1")]
 			.map(|cursor| ChatPageAnchor::Before { cursor: cursor.map(str::to_owned) })
 	);
+}
+
+// The retried newest page holds the changes that arrived before the retry, so
+// the window applies only later ones, and a peer's reaction counts once.
+#[test]
+fn a_retried_first_page_takes_only_the_changes_after_the_retry() {
+	let (_dir, store, ctx, _) = kept_room();
+	let timer = Arc::new(ManualTimer::default());
+	let product = Arc::new(ScriptedProduct::default());
+	let reacted =
+		ChatReactionSummary {
+			emoji: "👍".into(), count: 1, reacted_by_user: false, unseen: true
+		};
+	let mut reacted_to = contact("m1");
+	reacted_to.reactions.push(reacted.clone());
+	let retried = vec![reacted_to, contact("m2")];
+	product.pages.lock().unwrap().extend([
+		unavailable(),
+		Ok(ProductChatMessagesQueryResponse { messages: retried, next: None }),
+	]);
+	assert!(store.product_rooms().install_link(product.clone()), "the room has a product");
+	let screen = Arc::new(Screen::default());
+	let _room = finish(product_rooms::open_product_room_with_timer(
+		&store,
+		key(&ctx),
+		screen.clone(),
+		timer.clone(),
+	))
+	.unwrap();
+	test_support::wait_until(|| !timer.remaining().is_empty(), "the first attempt failed");
+	update(
+		&store,
+		&ctx,
+		ROOM,
+		ChatFeedUpdate::ReactionPlaced {
+			message_id: "m1".into(),
+			participant_id: "peer".into(),
+			emoji: "👍".into(),
+		},
+	)
+	.unwrap();
+	update(&store, &ctx, ROOM, ChatFeedUpdate::New(contact("m2"))).unwrap();
+	test_support::wait_until(|| screen.ids() == ["m2"], "the window took both changes in order");
+	advance(&timer, 1);
+	test_support::wait_until(|| screen.ready(), "the retried newest page shows");
+	assert_eq!(screen.ids(), ["m1", "m2"]);
+	assert_eq!(screen.last().unwrap().messages[0].message.reactions, [reacted]);
+}
+
+// A retried page holds the changes that arrived before the retry, so the
+// window applies only later ones, and a peer's reaction counts once.
+#[test]
+fn a_retried_older_page_takes_only_the_changes_after_the_retry() {
+	let (_dir, store, ctx, _) = kept_room();
+	let timer = Arc::new(ManualTimer::default());
+	let product = Arc::new(ScriptedProduct::default());
+	product.pages.lock().unwrap().extend([page_before("m3", "c2"), unavailable()]);
+	assert!(store.product_rooms().install_link(product.clone()), "the room has a product");
+	let screen = Arc::new(Screen::default());
+	let room = finish(product_rooms::open_product_room_with_timer(
+		&store,
+		key(&ctx),
+		screen.clone(),
+		timer.clone(),
+	))
+	.unwrap();
+	test_support::wait_until(|| screen.ready(), "the newest page shows");
+	let reaction = |message_id: &str, emoji: &str| ChatFeedUpdate::ReactionPlaced {
+		message_id: message_id.into(),
+		participant_id: "peer".into(),
+		emoji: emoji.into(),
+	};
+	let reacted =
+		ChatReactionSummary {
+			emoji: "👍".into(), count: 1, reacted_by_user: false, unseen: true
+		};
+	let mut retried = contact("m2");
+	retried.reactions.push(reacted.clone());
+	let mut older = std::pin::pin!(room.load_older());
+	assert!(
+		executor::block_on(async { futures::poll!(&mut older) }).is_pending(),
+		"the first attempt failed"
+	);
+	update(&store, &ctx, ROOM, reaction("m2", "👍")).unwrap();
+	update(&store, &ctx, ROOM, reaction("m3", "🎉")).unwrap();
+	test_support::wait_until(
+		|| {
+			screen.last().is_some_and(|window| {
+				window.messages.iter().any(|shown| !shown.message.reactions.is_empty())
+			})
+		},
+		"the window took both reactions in order",
+	);
+	product
+		.pages
+		.lock()
+		.unwrap()
+		.push(Ok(ProductChatMessagesQueryResponse { messages: vec![retried], next: None }));
+	advance(&timer, 1);
+	assert_eq!(finish(older), NativeProductRoomPage::Added { count: 1 });
+	test_support::wait_until(|| screen.ids() == ["m2", "m3"], "the retried page shows");
+	assert_eq!(screen.last().unwrap().messages[0].message.reactions, [reacted]);
 }
 
 #[test]
