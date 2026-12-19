@@ -127,6 +127,10 @@ extension ChatViewController: ChatViewProtocol {
         rootView.restoreUnsentText(text)
     }
 
+    var isInputClear: Bool {
+        rootView.isInputClear
+    }
+
     func showReactionDetails(viewModel: ReactionDetailsViewModel) {
         let wrappedView = ReactionDetailsPopupView(
             viewModel: viewModel,

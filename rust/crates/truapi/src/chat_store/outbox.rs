@@ -180,11 +180,41 @@ struct DispatchedChange {
 }
 
 impl OutboxRow {
+	/// Write what `step` means for `action`, the change sent with the edit
+	/// mark `edited_at`. Answers what the user's view undoes, if anything.
+	///
+	/// A newer edit back to the sent body goes with it, since the product
+	/// then has that body. The row then shows the newer mark, so the
+	/// revision is repaired against that mark too.
+	fn settle_change(
+		&mut self,
+		conn: &Connection,
+		action: &ChatUserAction,
+		edited_at: Option<u64>,
+		step: &ChatOutboxStep,
+	) -> Result<Option<ChatOutboxUndo>, ChatStoreError> {
+		let repeated = match action {
+			ChatUserAction::EditMessage { body, .. } => self
+				.entry
+				.edit
+				.as_ref()
+				.filter(|edit| edit.body == *body)
+				.map(|edit| edit.edited_at),
+			_ => None,
+		};
+		let undo = self.entry.settle(action, step);
+		if matches!(step, ChatOutboxStep::Taken { .. } | ChatOutboxStep::GaveUp { .. }) {
+			self.advance_revision(conn, action, edited_at, repeated)?;
+		}
+		Ok(undo)
+	}
+
 	fn advance_revision(
 		&mut self,
 		conn: &Connection,
 		action: &ChatUserAction,
 		edited_at: Option<u64>,
+		repeated: Option<u64>,
 	) -> Result<(), ChatStoreError> {
 		let ChatUserAction::EditMessage { body, .. } = action else { return Ok(()) };
 		if let Some(previous) = &mut self.previous {
@@ -194,14 +224,15 @@ impl OutboxRow {
 					r#"
 					UPDATE chat_messages
 					SET revision_body = ?1, revision_edited_at = ?2
-					WHERE stored_id = ?3 AND order_seq = ?4 AND edited_at = ?5
+					WHERE stored_id = ?3 AND order_seq = ?4 AND (edited_at = ?5 OR edited_at = ?6)
 				"#,
 					params![
 						previous.body,
 						previous.edited_at.map(dao::to_i64),
 						stored.stored_id,
 						stored.order,
-						edited_at.map(dao::to_i64)
+						edited_at.map(dao::to_i64),
+						repeated.map(dao::to_i64)
 					],
 				)?;
 			}
@@ -216,11 +247,8 @@ impl OutboxRow {
 	/// `NewMessage` can go again safely. Answers whether a change was in flight.
 	fn give_up_in_flight(&mut self, conn: &Connection) -> Result<bool, ChatStoreError> {
 		let Some(change) = self.in_flight.take() else { return Ok(false) };
-		self.advance_revision(conn, &change.action, change.edited_at)?;
-		self.entry.settle(
-			&change.action,
-			&ChatOutboxStep::GaveUp { reason: "the sender stopped before the answer" },
-		);
+		let step = ChatOutboxStep::GaveUp { reason: "the sender stopped before the answer" };
+		self.settle_change(conn, &change.action, change.edited_at, &step)?;
 		Ok(true)
 	}
 }
@@ -1119,10 +1147,7 @@ impl SqliteChatStore {
 					None
 				};
 				let edited_at = row.entry.edit.as_ref().map(|edit| edit.edited_at);
-				let undo = row.entry.settle(action, &step);
-				if matches!(step, ChatOutboxStep::Taken { .. } | ChatOutboxStep::GaveUp { .. }) {
-					row.advance_revision(conn, action, sent.edited_at)?;
-				}
+				let undo = row.settle_change(conn, action, sent.edited_at, &step)?;
 				if let Some(stored) = &row.stored &&
 					user_actions::still_stored(conn, stored)?
 				{

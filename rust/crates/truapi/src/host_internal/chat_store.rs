@@ -60,13 +60,14 @@ pub trait UserActionStore {
 	/// `connected` is checked under the store's order lock and again after
 	/// COMMIT, also when the caller dropped the future. A Worker that
 	/// disconnected meanwhile registers nothing, and the room keeps its
-	/// earlier registration or none. A registration that waited behind a
-	/// declaration or deletion of the room registers nothing either: the
-	/// product registers the new declaration itself.
+	/// earlier registration or none. A registration whose `declaration`
+	/// ended before it took the lock registers nothing either: the product
+	/// registers the new declaration itself.
 	async fn register_worker(
 		&self,
 		product_id: &ProductId,
 		room_id: &str,
+		declaration: Arc<CancellationToken>,
 		owner: i64,
 		connection: Option<u64>,
 		connected: impl Fn() -> bool + Send + 'static,

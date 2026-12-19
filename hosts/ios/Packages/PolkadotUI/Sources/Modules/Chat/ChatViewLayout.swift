@@ -778,6 +778,11 @@ public extension ChatViewLayout {
         focusTextField()
     }
 
+    /// Whether the input holds no text, reply or edit, as a send leaves it.
+    var isInputClear: Bool {
+        replyToMessageId == nil && editingMessageId == nil && chatInputHostView.draftInterface?.isTextEmpty == true
+    }
+
     func activateReply(messageId: String, username: String, text: String) {
         clearEditContext()
 

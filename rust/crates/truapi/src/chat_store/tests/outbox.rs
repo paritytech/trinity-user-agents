@@ -654,6 +654,65 @@ fn denied() -> ChatOutboxStep {
 }
 
 #[test]
+fn an_edit_back_to_the_sent_text_leaves_no_unsent_text_in_the_history() {
+	// The user edits to B, which goes, then to C and back to B before the
+	// answer. The product never had C. Whether B is taken, its answer is
+	// lost or a later read recovers it, and with or without a room change
+	// that keeps the history, no account may see C as the revision.
+	let original = text("text of pending");
+	for (between, last) in [(20, 30), (10, 10), (u64::MAX, u64::MAX)] {
+		for change_of_terms in [false, true] {
+			for answer in ["taken", "lost", "recovered"] {
+				let (_dir, _path, mut store) = open_store();
+				store.room_support.reaction_details = true;
+				let ctx = host_room(&store);
+				let _binding = bind_account(&store);
+				let session = owner_session(&store);
+				let (_accepted, edit) = dispatch_edit(&store, &ctx, "B");
+				for (body, edited_at) in [("C", between), ("B", last)] {
+					block_on(store.edit_user_message(
+						&ctx.product_id,
+						ROOM,
+						"pending",
+						text(body),
+						Some(edited_at),
+					))
+					.unwrap();
+				}
+				if change_of_terms {
+					create_room(&store, &ctx, ROOM, DETAILS).unwrap();
+				}
+				let lost = ChatOutboxStep::GaveUp { reason: "the product did not answer in time" };
+				match answer {
+					"taken" => settle(&store, &ctx, &edit, taken()),
+					"lost" => settle(&store, &ctx, &edit, lost),
+					_ => assert_eq!(next_of(&store, &ctx), None),
+				}
+
+				let mark = Some(dao::to_u64(dao::to_i64(last)));
+				let revision = Some(NativeChatRevision { body: original.clone(), edited_at: None });
+				for account in [ACCOUNT, OTHER_ACCOUNT] {
+					session.set_session(outbox_session(account));
+					let shown = messages(&store, &ctx, ROOM).remove(0);
+					let summary = room(&store, &ctx, ROOM).unwrap();
+					let preview = summary.last_message.unwrap();
+					assert_eq!(
+						(shown.body, shown.edited_at, shown.revision),
+						(text("B"), mark, revision.clone()),
+						"{between}/{last}, room change {change_of_terms}, {answer}"
+					);
+					assert_eq!(
+						(preview.body, preview.edited_at, summary.last_revision),
+						(text("B"), mark, revision.clone())
+					);
+				}
+				assert_eq!(outbox_of(&store, &ctx), vec![]);
+			}
+		}
+	}
+}
+
+#[test]
 fn a_known_refusal_after_a_change_of_terms_still_undoes_the_edit() {
 	// The host has the Worker's refusal, but the product's createRoom takes
 	// the store before the answer is written. The refusal is known, so the
@@ -1213,7 +1272,15 @@ fn losing_the_worker_during_registration_keeps_the_previous_send_route() {
 	let ctx = host_room(&store);
 	let owner = store.user_action_owner().unwrap();
 	let disconnect = || {
-		let attempt = store.register_worker(&ctx.product_id, ROOM, owner, Some(8), || false, || {});
+		let attempt = store.register_worker(
+			&ctx.product_id,
+			ROOM,
+			store.product_declaration(&ctx.product_id, ROOM),
+			owner,
+			Some(8),
+			|| false,
+			|| {},
+		);
 		assert_eq!(block_on(attempt), Ok(UserActionRegistration::NotOwner));
 	};
 	let send = || {
@@ -1253,6 +1320,7 @@ fn a_failed_registration_rollback_does_not_enable_dispatch() {
 	let result = block_on(store.register_worker(
 		&ctx.product_id,
 		ROOM,
+		store.product_declaration(&ctx.product_id, ROOM),
 		owner,
 		Some(8),
 		move || connected.swap(false, Ordering::SeqCst),

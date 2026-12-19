@@ -815,6 +815,18 @@
         }
       }
     },
+    "chat.message.not.sent" : {
+      "comment" : "Alert after the chat store refused a message or an edit before keeping it",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your message was not sent. Try again."
+          }
+        }
+      }
+    },
     "chat.outbox.discard" : {
       "comment" : "Message menu action that drops a message of the user that could not be sent",
       "extractionState" : "manual",

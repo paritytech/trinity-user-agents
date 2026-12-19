@@ -77,12 +77,23 @@ fn a_disconnected_worker_waiting_for_registration_cannot_displace_the_live_one()
 	assert!(actions.install(store.clone(), login_session()), "the runtime owns the store");
 	let live = Arc::new(AnsweringWorker::default());
 	actions.link(&ctx.product_id, 1, live.clone());
-	finish(actions.register(&ctx.product_id, 1, ROOM)).unwrap();
+	finish(actions.register(
+		&ctx.product_id,
+		1,
+		ROOM,
+		actions.room_declaration(&ctx.product_id, ROOM),
+	))
+	.unwrap();
 	actions.link(&ctx.product_id, 2, Arc::new(AnsweringWorker::default()));
 	actions.product_rooms_ready(&ctx.product_id, [1, 2]);
 	finish(async {
 		let order = store.user_action_order.lock().await;
-		let mut registration = core::pin::pin!(actions.register(&ctx.product_id, 2, ROOM));
+		let mut registration = core::pin::pin!(actions.register(
+			&ctx.product_id,
+			2,
+			ROOM,
+			actions.room_declaration(&ctx.product_id, ROOM)
+		));
 		assert!(futures::poll!(&mut registration).is_pending(), "dispatch owns the turn");
 		actions.unlink(&ctx.product_id, 2);
 		drop(order);
@@ -356,7 +367,13 @@ fn an_answer_after_a_real_source_change_cannot_move_the_send_to_the_new_route() 
 	let id = screen.ids().remove(0);
 	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
 	wait_until(|| screen.closed.load(Ordering::SeqCst), "the old window closes");
-	finish(actions.register(&ctx.product_id, 8, ROOM)).unwrap();
+	finish(actions.register(
+		&ctx.product_id,
+		8,
+		ROOM,
+		actions.room_declaration(&ctx.product_id, ROOM),
+	))
+	.unwrap();
 	let _ = answer.send(Ok(ProductChatUserActionResponse::Acknowledged));
 	wait_until(|| !messages(&store, &ctx, ROOM).is_empty(), "the host shows the stale text");
 	let stored = messages(&store, &ctx, ROOM).remove(0);

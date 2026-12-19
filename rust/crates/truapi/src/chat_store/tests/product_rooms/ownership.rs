@@ -71,7 +71,13 @@ fn repeated_product_declarations_end_waiting_calls_and_clear_the_worker_preferen
 		assert!(actions.install(store.clone(), signed_in()), "the runtime owns the store");
 		let old = Arc::new(AnsweringWorker::default());
 		actions.link(&ctx.product_id, 1, old.clone());
-		finish(actions.register(&ctx.product_id, 1, ROOM)).unwrap();
+		finish(actions.register(
+			&ctx.product_id,
+			1,
+			ROOM,
+			actions.room_declaration(&ctx.product_id, ROOM),
+		))
+		.unwrap();
 		let link = store.product_rooms().link().unwrap();
 		let page = || {
 			link.messages_page(
@@ -148,7 +154,13 @@ fn the_next_login_does_not_prefer_the_previous_sessions_worker() {
 	actions.link(&ctx.product_id, 1, registered.clone());
 	actions.link(&ctx.product_id, 2, latest.clone());
 	actions.product_rooms_ready(&ctx.product_id, [1, 2]);
-	finish(actions.register(&ctx.product_id, 1, ROOM)).unwrap();
+	finish(actions.register(
+		&ctx.product_id,
+		1,
+		ROOM,
+		actions.room_declaration(&ctx.product_id, ROOM),
+	))
+	.unwrap();
 	let login = session.current().unwrap();
 	session.clear_session();
 	session.set_session(login);
@@ -308,7 +320,13 @@ fn takeover_closes_the_old_screen_and_isolates_the_new_cache_and_worker() {
 	let old_worker = Arc::new(AnsweringWorker::default());
 	previous.link(&ctx.product_id, 8, old_worker.clone());
 	previous.product_rooms_ready(&ctx.product_id, [8]);
-	finish(previous.register(&ctx.product_id, 8, ROOM)).unwrap();
+	finish(previous.register(
+		&ctx.product_id,
+		8,
+		ROOM,
+		previous.room_declaration(&ctx.product_id, ROOM),
+	))
+	.unwrap();
 	let old_hub = store.product_rooms();
 	let old_link = old_hub.link().unwrap();
 	let screen = Arc::new(Screen::default());
@@ -342,7 +360,15 @@ fn takeover_closes_the_old_screen_and_isolates_the_new_cache_and_worker() {
 	assert_eq!(finish(queued), Err(CallError::Unsupported));
 	assert_eq!(finish(send("late")), Err(CallError::Unsupported));
 	assert_eq!(old_worker.sent.lock().unwrap().len(), 1);
-	assert_eq!(finish(previous.register(&ctx.product_id, 8, ROOM)), Err(CallError::Unsupported));
+	assert_eq!(
+		finish(previous.register(
+			&ctx.product_id,
+			8,
+			ROOM,
+			previous.room_declaration(&ctx.product_id, ROOM)
+		)),
+		Err(CallError::Unsupported)
+	);
 	assert!(room.owner_changed(), "the old screen must not follow the new runtime");
 	wait_until(|| screen.closed.load(Ordering::SeqCst), "the old screen closes");
 	assert!(screen.ids().is_empty(), "the old messages are no longer displayed");
@@ -417,7 +443,13 @@ fn a_host_registration_wait_does_not_delay_retirement_of_a_queued_product_action
 	assert!(first.install(store.clone(), signed_in()), "the first runtime takes the store");
 	create_room(&store, &ctx, "stored", ChatRoomConfig::default()).unwrap();
 	first.link(&ctx.product_id, 1, Arc::new(AnsweringWorker::default()));
-	finish(first.register(&ctx.product_id, 1, "stored")).unwrap();
+	finish(first.register(
+		&ctx.product_id,
+		1,
+		"stored",
+		first.room_declaration(&ctx.product_id, "stored"),
+	))
+	.unwrap();
 	first.unlink(&ctx.product_id, 1);
 	let stored = finish(store.append_user_message(
 		&ctx.product_id,

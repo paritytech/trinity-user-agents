@@ -27,6 +27,34 @@ struct DSChatInputViewTests {
         #expect(full.textView.text == typed)
     }
 
+    // A reply or an edit the store refused comes back only to an empty input, so restored text must count as typed.
+    @Test("Restored text makes the input hold text")
+    func restoredTextIsNotEmpty() {
+        let input = makeInput()
+        #expect(input.isTextEmpty)
+        input.restoreUnsentText("draft")
+        #expect(!input.isTextEmpty)
+    }
+
+    // Text put back into a reply or an edit of another message would be sent as part of that message.
+    @Test("A failed send never joins a reply or an edit started since, and a restored reply keeps its text")
+    func restoreKeepsOutOfOtherMessages() {
+        let editing = makeInput()
+        editing.showEditBanner(title: "Edit", currentText: "first")
+        editing.restoreUnsentText("draft")
+        #expect(editing.textView.text == "first")
+
+        let replying = makeInput()
+        replying.showReplyBanner(title: "Reply", messageText: "question")
+        replying.restoreUnsentText("draft")
+        #expect(replying.textView.text.isEmpty)
+
+        let restoredReply = makeInput()
+        restoredReply.restoreUnsentText("answer")
+        restoredReply.showReplyBanner(title: "Reply", messageText: "question")
+        #expect(restoredReply.textView.text == "answer")
+    }
+
     private func makeInput() -> DSChatInputView {
         DSChatInputView(
             configuration: ChatInputViewConfiguration(

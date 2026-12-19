@@ -53,7 +53,15 @@ fn registering_a_new_worker_does_not_wait_for_the_previous_workers_answer() {
 	let product = &fixture.ctx.product_id;
 	fixture.actions.link(product, 2, second.clone());
 	assert_eq!(
-		test_support::finish(test_support::ANSWER_WAIT, fixture.actions.register(product, 2, ROOM)),
+		test_support::finish(
+			test_support::ANSWER_WAIT,
+			fixture.actions.register(
+				product,
+				2,
+				ROOM,
+				fixture.actions.room_declaration(product, ROOM)
+			)
+		),
 		Ok(())
 	);
 	fixture.send("second");
@@ -297,7 +305,13 @@ fn a_missing_worker_costs_no_attempt_and_a_link_alone_does_not_register_the_room
 	wait_until(|| fixture.timer.sleeps() >= 4, "registration timeout starts the delay");
 	assert_eq!(failures(&fixture), [1]);
 	assert_eq!(worker.sent(), []);
-	block_on(fixture.actions.register(&fixture.ctx.product_id, 8, ROOM)).unwrap();
+	block_on(fixture.actions.register(
+		&fixture.ctx.product_id,
+		8,
+		ROOM,
+		fixture.actions.room_declaration(&fixture.ctx.product_id, ROOM),
+	))
+	.unwrap();
 	fixture.timer.advance(Duration::from_secs(2));
 	wait_until(|| worker.sent().len() == 1, "the registered Worker gets the message");
 	worker.answer(accepted());
@@ -317,7 +331,13 @@ fn takeover_resumes_only_for_the_original_account_on_the_new_owners_worker() {
 	let _binding = replacement.bind_outbox(&fixture.store);
 	let second = Arc::new(ScriptedWorker::default());
 	replacement.link(&fixture.ctx.product_id, 2, second.clone());
-	block_on(replacement.register(&fixture.ctx.product_id, 2, ROOM)).unwrap();
+	block_on(replacement.register(
+		&fixture.ctx.product_id,
+		2,
+		ROOM,
+		replacement.room_declaration(&fixture.ctx.product_id, ROOM),
+	))
+	.unwrap();
 	assert!(!first_binding.is_current(), "the retired runtime cannot read the outbox");
 	assert_eq!(
 		block_on(fixture.store.messages(&fixture.ctx.product_id, ROOM, None, None)).unwrap(),
@@ -358,7 +378,13 @@ fn reopening_the_database_resumes_the_persisted_message_only_after_registration(
 	let entries = block_on(reopened.outbox(&ACCOUNT, &fixture.ctx.product_id, ROOM)).unwrap();
 	assert_eq!(entries[0].refusals, 1, "a restart cannot reset the retry budget");
 	assert!(worker.sent().is_empty(), "a link is not a room registration");
-	block_on(actions.register(&fixture.ctx.product_id, 2, ROOM)).unwrap();
+	block_on(actions.register(
+		&fixture.ctx.product_id,
+		2,
+		ROOM,
+		actions.room_declaration(&fixture.ctx.product_id, ROOM),
+	))
+	.unwrap();
 	wait_until(|| worker.sent().len() == 1, "startup discovers the persisted room");
 	assert_eq!(first.sent(), worker.sent(), "the retry keeps the exact original request");
 	assert_eq!(

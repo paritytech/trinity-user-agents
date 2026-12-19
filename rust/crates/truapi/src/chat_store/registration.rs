@@ -195,7 +195,9 @@ impl SqliteChatStore {
 		room_id: &str,
 		owner: i64,
 	) -> Result<UserActionRegistration, ChatStoreError> {
-		self.register_worker(product_id, room_id, owner, None, || true, || {}).await
+		let declaration = self.product_declaration(product_id, room_id);
+		self.register_worker(product_id, room_id, declaration, owner, None, || true, || {})
+			.await
 	}
 }
 
@@ -252,6 +254,7 @@ impl UserActionStore for SqliteChatStore {
 		&self,
 		product_id: &ProductId,
 		room_id: &str,
+		declaration: Arc<CancellationToken>,
 		owner: i64,
 		connection: Option<u64>,
 		connected: impl Fn() -> bool + Send + 'static,
@@ -259,7 +262,6 @@ impl UserActionStore for SqliteChatStore {
 	) -> Result<UserActionRegistration, ChatStoreError> {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
-		let declaration = self.product_declaration(&product, &room_id);
 		let preference_session =
 			self.lock_routes().owner.as_ref().and_then(|owner| owner.session.lifetime());
 		let store = self.clone();

@@ -179,9 +179,6 @@ impl PendingUndos {
 				return None;
 			}
 			self.reactions.retain(|(_, prior)| prior.target() != undo.target());
-			if let Some((message, None)) = undo.target() {
-				self.edits.retain(|edits| edits.message != *message);
-			}
 			return None;
 		};
 		let ticket = Arc::new(origin.clone());
@@ -855,7 +852,9 @@ impl SqliteChatStore {
 	}
 }
 
-/// Only a registration by the originating runtime routes the action.
+/// Only a registration by the originating runtime, which a Worker made under
+/// the order lock, routes the action. The row alone does not: a restore that
+/// failed can leave it naming the runtime with no Worker registered.
 fn routing_owner(origin: Option<UserActionOrigin>, room: &RoomRow) -> Option<UserActionOrigin> {
 	origin.filter(|origin| origin.worker.is_some() && room.user_actions_owner == origin.owner)
 }
