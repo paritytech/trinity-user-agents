@@ -178,9 +178,6 @@ impl PendingUndos {
 				return None;
 			}
 			self.reactions.retain(|(_, prior)| prior.target() != undo.target());
-			if let Some((message, None)) = undo.target() {
-				self.edits.retain(|edits| edits.message != *message);
-			}
 			return None;
 		}
 		let ticket = Arc::new(());
