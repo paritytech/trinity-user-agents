@@ -62,6 +62,12 @@ rust/crates/
                          `stack` module runs a Trinity stack's chains on the light client
                          from light specs the host hands over, checked against the descriptor
   truapi-verifiable/     ring-VRF operations over `verifiable`; a lazily loaded WASM module in the browser
+  truapi-worker/         runs a product worker's ES modules on a thread of its own: the event
+                         loop, timers, the turn budget and module loading confined to the
+                         worker's folder; does not depend on truapi
+  truapi-worker-guest/   QuickJS and the worker's JavaScript environment; everything else they
+                         use comes through the `GuestHost` trait, where a sandbox can enforce
+                         its boundary
   truapi-host-cli/       CLI pairing/signing hosts; Bun scripts share the container web API gates
   trinity-stack/         Trinity stack descriptors (parse, verify, sign, links, reader state, when
                          a reader refreshes); no I/O, the caller fetches and

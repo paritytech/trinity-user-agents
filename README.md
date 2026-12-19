@@ -153,6 +153,8 @@ rust/crates/
   truapi-macros/         TrUAPI wire annotations and inter-host SSO proc macros
   truapi-provider/       Network provider backends (WebSocket RPC or smoldot light-client) and chain-access traits
   truapi-verifiable/     Ring-VRF operations over `verifiable`; a lazily loaded WASM module in the browser
+  truapi-worker/         Runs a product worker's ES modules in QuickJS on a thread of its own
+  truapi-worker-guest/   QuickJS and the worker's JavaScript environment, which use their host through one interface
   trinity-stack/         Trinity stack descriptors: parse, verify, sign, links, reader state,
                          refresh policy, the known stacks' links; conformance vectors and
                          JSON Schema

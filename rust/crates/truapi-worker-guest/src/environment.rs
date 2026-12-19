@@ -1,0 +1,87 @@
+//! The raw host bindings, and the script that turns them into the worker's globals.
+
+use std::rc::Rc;
+
+use rquickjs::{Ctx, Function, Object, TypedArray};
+
+use crate::{GuestHost, LogLevel};
+
+const ENVIRONMENT: &str = include_str!("environment.js");
+
+/// Give the script its globals. The script cannot access the bindings afterwards.
+pub fn install<H: GuestHost + 'static>(ctx: &Ctx<'_>, host: &Rc<H>) -> rquickjs::Result<()> {
+	let bindings = Object::new(ctx.clone())?;
+
+	let frame_host = host.clone();
+	bindings.set(
+		"frameOut",
+		Function::new(ctx.clone(), move |frame: TypedArray<'_, u8>| {
+			frame_host.send_frame(&copied_bytes(&frame));
+		})?,
+	)?;
+
+	let clock_host = host.clone();
+	bindings.set("now", Function::new(ctx.clone(), move || clock_host.now_ms())?)?;
+
+	let random_host = host.clone();
+	bindings.set(
+		"randomBytes",
+		Function::new(ctx.clone(), move |len: usize| {
+			let mut bytes = vec![0; len];
+			random_host.fill_random(&mut bytes);
+			bytes
+		})?,
+	)?;
+
+	let set_host = host.clone();
+	bindings.set(
+		"timerSet",
+		Function::new(ctx.clone(), move |id: u32, delay_ms: f64| set_host.set_timer(id, delay_ms))?,
+	)?;
+
+	let clear_host = host.clone();
+	bindings.set(
+		"timerClear",
+		Function::new(ctx.clone(), move |id: u32| clear_host.clear_timer(id))?,
+	)?;
+
+	let levels = [
+		("logDebug", LogLevel::Debug),
+		("logInfo", LogLevel::Info),
+		("logWarn", LogLevel::Warn),
+		("logError", LogLevel::Error),
+	];
+	for (name, level) in levels {
+		let log_host = host.clone();
+		bindings.set(
+			name,
+			Function::new(ctx.clone(), move |message: String| log_host.log(level, &message))?,
+		)?;
+	}
+
+	bindings.set("utf8Encode", Function::new(ctx.clone(), utf8_encode)?)?;
+	bindings.set(
+		"utf8Decode",
+		Function::new(ctx.clone(), |bytes: TypedArray<'_, u8>| {
+			String::from_utf8_lossy(&copied_bytes(&bytes)).into_owned()
+		})?,
+	)?;
+
+	ctx.globals().set("__host", bindings)?;
+	ctx.eval(ENVIRONMENT)
+}
+
+/// Copies the bytes into QuickJS's heap, where the script's memory limit counts them.
+fn utf8_encode<'js>(ctx: Ctx<'js>, text: String) -> rquickjs::Result<TypedArray<'js, u8>> {
+	TypedArray::new_copy(ctx, text.into_bytes())
+}
+
+/// The bytes `array` views, copied out of QuickJS's heap. A detached array has none.
+#[allow(unsafe_code)]
+fn copied_bytes(array: &TypedArray<'_, u8>) -> Vec<u8> {
+	// SAFETY: the slice aliases memory QuickJS owns and is valid until JavaScript next
+	// runs. It is copied here and dropped before this function returns, and no
+	// JavaScript runs in between.
+	let bytes = unsafe { array.as_bytes() };
+	bytes.map(<[u8]>::to_vec).unwrap_or_default()
+}
