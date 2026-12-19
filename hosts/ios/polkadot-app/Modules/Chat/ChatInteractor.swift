@@ -138,11 +138,11 @@ private extension ChatInteractor {
                     return
                 }
 
-                for try await messages in messageSeq {
+                for try await feed in messageSeq {
                     guard !Task.isCancelled else { return }
                     let hadMessages = await self?.state.model?.allMessages.isEmpty == false
 
-                    guard let model = await self?.state.onMessagesUpdate(messages) else {
+                    guard let model = await self?.state.onMessagesUpdate(feed.messages, paging: feed.paging) else {
                         return
                     }
 
@@ -283,6 +283,10 @@ extension ChatInteractor: ChatInteractorInputProtocol {
     }
 
     private func performReactionToggle(messageId: String, emoji: String) async {
+        guard await !engine.toggleProductKeptReaction(messageId: messageId, emoji: emoji) else {
+            return
+        }
+
         do {
             let userOrigin = Chat.LocalMessage.Origin.user
 

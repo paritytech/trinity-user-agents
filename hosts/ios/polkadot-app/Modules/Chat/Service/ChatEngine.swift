@@ -9,7 +9,7 @@ import Foundation_iOS
 import TrUAPIHost
 
 protocol ChatEngineProtocol {
-    func subscribe() async throws -> AsyncExtensions.AnyAsyncSequence<[Chat.LocalMessage]>
+    func subscribe() async throws -> AsyncExtensions.AnyAsyncSequence<ChatFeed>
     func sendUserMessage(with content: Chat.LocalMessage.Content) async throws
     func storedMessage(withId messageId: Chat.MessageId) async throws -> Chat.LocalMessage?
     func markAsSeen(messageIds: Set<Chat.MessageId>, reactionMessageIds: Set<Chat.MessageId>) async throws
@@ -26,6 +26,15 @@ protocol ChatEngineProtocol {
     /// whose product hears of nothing the user does.
     func refusalNotices() -> AsyncStream<String>?
     func processAction(_ action: Chat.Action) async
+    /// Toggles the user's reaction in a room whose product keeps its messages, where the core applies the toggle.
+    /// False for any other room: the caller sends the reaction changes itself.
+    func toggleProductKeptReaction(messageId: Chat.MessageId, emoji: String) async -> Bool
+    /// Asks for the page before the window of a room that pages.
+    func loadOlderMessages() async
+    /// Asks for the pages after the window of a room that pages.
+    func loadNewerMessages() async
+    /// Pages until the window holds the message. False when the room does not page, or has no such message.
+    func jump(to messageId: Chat.MessageId) async -> Bool
 }
 
 enum ChatEngineError: Error {
@@ -55,6 +64,7 @@ final class ChatEngine {
     let seenReceiptService: SeenReceiptSending
     let logger: LoggerProtocol
     let roomStoreProvider: ProductChatStoreProvider
+    let productKeptScreen = ProductKeptScreen()
 
     init(
         chatId: Chat.Id,
@@ -125,12 +135,20 @@ final class ChatEngine {
 }
 
 extension ChatEngine: ChatEngineProtocol {
-    func subscribe() async throws -> AsyncExtensions.AnyAsyncSequence<[Chat.LocalMessage]> {
+    func subscribe() async throws -> AsyncExtensions.AnyAsyncSequence<ChatFeed> {
         if let ref = rustRoomRef {
-            return try roomStoreProvider.store().roomMessagesStream(productId: ref.productId, roomId: ref.roomId)
+            let store = try roomStoreProvider.store()
+            if let room = try await store.openProductKeptRoom(productId: ref.productId, roomId: ref.roomId) {
+                return productKeptFeed(from: room, store: store)
+            }
+            return store.roomMessagesStream(productId: ref.productId, roomId: ref.roomId)
+                .map { ChatFeed.complete($0) }
+                .eraseToAnyAsyncSequence()
         }
         if roomStoreProvider.isReadOnlyRoom(chatId) {
-            return messageProviderFactory.subscribeChatMessages(chatId).eraseToAnyAsyncSequence()
+            return messageProviderFactory.subscribeChatMessages(chatId)
+                .map { ChatFeed.complete($0) }
+                .eraseToAnyAsyncSequence()
         }
 
         let chatProcessingHistory = try await historyRepository.fetchAllOperation(
@@ -176,12 +194,15 @@ extension ChatEngine: ChatEngineProtocol {
             processingContext.messageOverridesSequence
         )
         .map { messages, overrides in
-            messages.map { overrides.applyOverrides(to: $0) }
+            ChatFeed.complete(messages.map { overrides.applyOverrides(to: $0) })
         }
         .eraseToAnyAsyncSequence()
     }
 
     func storedMessage(withId messageId: Chat.MessageId) async throws -> Chat.LocalMessage? {
+        if let room = productKeptScreen.room {
+            return room.message(withId: messageId)
+        }
         if let ref = rustRoomRef {
             let store = try roomStoreProvider.store()
             return try await store.message(productId: ref.productId, roomId: ref.roomId, messageId: messageId)
@@ -193,6 +214,10 @@ extension ChatEngine: ChatEngineProtocol {
     func sendUserMessage(with content: Chat.LocalMessage.Content) async throws {
         if roomStoreProvider.isReadOnlyRoom(chatId) {
             throw ChatEngineError.readOnlyChat
+        }
+        if let room = productKeptScreen.room {
+            try await sendUserMessage(content, to: room)
+            return
         }
         if let ref = rustRoomRef {
             try await sendUserMessage(content, to: ref)
@@ -208,6 +233,10 @@ extension ChatEngine: ChatEngineProtocol {
 
     func markAsSeen(messageIds: Set<Chat.MessageId>, reactionMessageIds: Set<Chat.MessageId>) async throws {
         if roomStoreProvider.isReadOnlyRoom(chatId) {
+            return
+        }
+        if let room = productKeptScreen.room {
+            room.markSeen(Array(messageIds.union(reactionMessageIds)))
             return
         }
         if let ref = rustRoomRef {
@@ -259,10 +288,22 @@ extension ChatEngine: ChatEngineProtocol {
             return nil
         }
         let refusals = store.refusals(productId: ref.productId, roomId: ref.roomId)
+        // A room whose product keeps its messages hears its refusals from the actions the screen sends, not from
+        // the store.
+        let productKeptRefusals = productKeptScreen.refusalNotices()
         return AsyncStream { continuation in
             let forwarding = Task {
-                for await refusal in refusals {
-                    continuation.yield(refusal.notice)
+                await withTaskGroup(of: Void.self) { group in
+                    group.addTask {
+                        for await refusal in refusals {
+                            continuation.yield(refusal.notice)
+                        }
+                    }
+                    group.addTask {
+                        for await notice in productKeptRefusals {
+                            continuation.yield(notice)
+                        }
+                    }
                 }
                 continuation.finish()
             }
@@ -446,13 +487,6 @@ private extension ChatEngine {
 extension NativeChatRefusal {
     /// The product's own reason when it gave one, otherwise what the user did that it refused.
     var notice: String {
-        if let reason {
-            return reason
-        }
-        return switch action {
-        case .message: String(localized: .ChatExtension.refusedMessage)
-        case .edit: String(localized: .ChatExtension.refusedEdit)
-        case .reaction: String(localized: .ChatExtension.refusedReaction)
-        }
+        reason ?? action.notice
     }
 }

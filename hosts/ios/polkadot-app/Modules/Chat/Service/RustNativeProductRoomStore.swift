@@ -288,6 +288,20 @@ extension RustNativeProductRoomStore {
         }
     }
 
+    func openProductKeptRoom(productId: String, roomId: String) async throws -> ProductKeptRoom? {
+        let room = try await handle.room(productId: try ProductId(productId), roomId: roomId)
+        guard room?.config.productSource == true else { return nil }
+        do {
+            return try await ProductKeptRoom.open(
+                ref: ProductRoomRef(productId: productId, roomId: roomId),
+                store: handle
+            )
+        } catch ChatStoreError.HostStoredRoom {
+            // The product moved the messages to the host since the read above.
+            return nil
+        }
+    }
+
     func badgeContribution(excludingRoomIdentifiers: Set<String>) async throws -> Int {
         let projection = try await handle.badgeProjection()
         return projection.rooms.reduce(0) { sum, room in
