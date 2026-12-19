@@ -2047,6 +2047,29 @@ fn the_materials_answer_does_not_wait_for_the_core_database() {
 	assert!(runtime.services.draws_materials(1, &[]));
 }
 
+/// A product told yes sends trees the host then draws plain, so the answer has
+/// to follow the flag: no without it, and yes as soon as it turns on, since a
+/// Firebase value can arrive after the runtime started.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_materials_answer_follows_the_flag() {
+	let (runtime, _platform) = test_signing_runtime();
+	let without_flags = runtime.services.draws_materials(1, &[]);
+	let flags = Arc::new(CoreFlags::default());
+	assert!(runtime.set_flags(flags.clone()), "a runtime takes its flags once");
+	let flag_off = runtime.services.draws_materials(1, &[]);
+
+	flags.set_remote_flags(&[crate::RemoteFlag {
+		key: CoreFlag::MaterialsEnabled.key().to_owned(),
+		enabled: true,
+	}]);
+
+	assert_eq!(
+		(without_flags, flag_off, runtime.services.draws_materials(1, &[])),
+		(false, false, true)
+	);
+}
+
 /// The CLI resolves faces from material files, so a material kept by hand
 /// draws in the first update, without Bulletin. A file the core cannot read is refused
 /// with the reason a fetched one would get.
