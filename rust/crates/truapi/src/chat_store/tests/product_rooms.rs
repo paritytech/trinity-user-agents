@@ -282,6 +282,91 @@ fn a_message_the_product_created_shows_and_an_acknowledged_one_waits_for_the_fee
 	}
 }
 
+#[test]
+fn an_empty_first_page_cannot_erase_a_send_the_worker_already_confirmed() {
+	use crate::chat_store::product_rooms;
+
+	let (_dir, store, ctx, generation) = kept_room();
+	let store = Arc::new(store);
+	let services = room_services();
+	let actions = services.chat_user_actions();
+	assert!(actions.install(store.clone()), "the runtime owns the chat store");
+	let worker = Arc::new(AnsweringWorker::default());
+	let (answer, request) = oneshot::channel();
+	*worker.pending_page.lock().unwrap() = Some(request);
+	actions.link(&ctx.product_id, 8, worker.clone());
+	actions.product_rooms_ready(&ctx.product_id, [8]);
+	let screen = Arc::new(Screen::default());
+	let room = finish(product_rooms::open_product_room(&store, key(&ctx), screen.clone())).unwrap();
+	test_support::wait_until(
+		|| !worker.pages.lock().unwrap().is_empty(),
+		"the Worker owes the first page",
+	);
+
+	let created = message("mine", "user", "hello");
+	let (confirm, action) = oneshot::channel();
+	*worker.pending_action.lock().unwrap() = Some(action);
+	confirm
+		.send(Ok(ProductChatUserActionResponse::MessageCreated(created.clone())))
+		.unwrap();
+	assert_eq!(finish(room.send_text("hello".into(), None)), NativeProductRoomActionOutcome::Done);
+	test_support::wait_until(|| screen.ids() == ["mine"], "the send shows before history arrives");
+	room.reload();
+	answer.send(page(Vec::new())).unwrap();
+	test_support::wait_until(|| screen.ready(), "the older snapshot arrived");
+	assert_eq!(screen.ids(), ["mine"]);
+	assert_eq!(worker.pages.lock().unwrap().len(), 1, "reload shares the pending query");
+	assert_eq!(store.product_rooms().kept(&key(&ctx), generation).unwrap().messages, [created]);
+}
+
+#[test]
+fn a_late_first_page_supplies_history_without_undoing_live_changes() {
+	let (_dir, store, ctx, _) = kept_room();
+	let product = Arc::new(ScriptedProduct::default());
+	let (answer, request) = oneshot::channel();
+	*product.pending_page.lock().unwrap() = Some(request);
+	let (room, screen) = open(&store, &ctx, &product);
+	test_support::wait_until(
+		|| !product.asked.lock().unwrap().is_empty(),
+		"the first query is in flight",
+	);
+	let mut edited = contact("edit");
+	edited.body = ChatMessageBody::Text { text: "after".into() };
+	edited.edited_at = Some(9);
+	for change in [
+		ChatFeedUpdate::Deleted { message_id: "deleted".into() },
+		ChatFeedUpdate::Edited {
+			message_id: "edit".into(),
+			body: edited.body.clone(),
+			edited_at: 9,
+		},
+		ChatFeedUpdate::New(contact("overlap")),
+		ChatFeedUpdate::New(contact("live")),
+	] {
+		update(&store, &ctx, ROOM, change).unwrap();
+	}
+	test_support::wait_until(|| screen.ids() == ["overlap", "live"], "the feed reached the screen");
+	room.mark_seen(vec!["overlap".into()]);
+	answer
+		.send(Ok(ProductChatMessagesQueryResponse {
+			messages: vec![contact("deleted"), contact("edit"), contact("overlap")],
+			next: Some("earlier".into()),
+		}))
+		.unwrap();
+	test_support::wait_until(|| screen.ready(), "the first page arrived");
+	assert_eq!(screen.ids(), ["edit", "overlap", "live"]);
+	let shown = screen.last().unwrap();
+	assert_eq!(shown.messages[0].message, edited);
+	let unread: Vec<bool> = shown.messages.iter().map(|entry| entry.unread).collect();
+	assert_eq!(unread, [false, false, true]);
+	product.pages.lock().unwrap().push(page(vec![contact("older")]));
+	assert_eq!(finish(room.load_older()), NativeProductRoomPage::Added { count: 1 });
+	assert_eq!(
+		product.asked.lock().unwrap().last().unwrap().anchor,
+		ChatPageAnchor::Before { cursor: Some("earlier".into()) }
+	);
+}
+
 // A window paged far back holds no newest message, so the message the user
 // sends from it would not show. The window shows the newest page first.
 #[test]

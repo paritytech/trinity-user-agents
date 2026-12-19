@@ -142,8 +142,9 @@ way, and a product reports delivery and reading back as status changes.
 A room whose product keeps its messages (`productSource`) stores none of them
 and takes the user's actions without that registration. A native screen opens
 it with `NativeChatStore.openProductRoom`, which pages the window the core
-holds and sends the user's actions. A quote can load older pages. Closing
-the room ends a jump waiting for the first page. Pages and actions waiting
+holds and sends the user's actions. The newest page includes live changes
+and confirmed sends that arrived while it loaded. A quote can load older
+pages. Closing the room ends a jump waiting for the first page. Pages and actions waiting
 for a Worker do not cross a change of message source.
 An opening socket cannot take over the room until it handshakes and its
 Worker has started. A lost answer does not cause the core to resend an action.

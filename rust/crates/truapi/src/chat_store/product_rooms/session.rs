@@ -208,8 +208,8 @@ pub async fn open_product_room(
 		state: Mutex::new(state),
 	});
 	let delivery = spawner.spawn_observation(deliver(shown_receiver, observer, hub));
-	let feed = spawner.spawn_observation(Arc::clone(&session).follow(events));
 	session.spawn_first_page(0);
+	let feed = spawner.spawn_observation(Arc::clone(&session).follow(events));
 	Ok(Arc::new(NativeProductRoom { session, observations: Mutex::new(vec![delivery, feed]) }))
 }
 
@@ -447,7 +447,10 @@ impl SessionState {
 			CallError::Unsupported |
 			CallError::Cancelled |
 			CallError::HostFailure { .. } => {
-				self.readiness = NativeProductRoomReadiness::Unavailable;
+				// An edge failure cannot finish a concurrent newest-page query.
+				if self.readiness != NativeProductRoomReadiness::Loading {
+					self.readiness = NativeProductRoomReadiness::Unavailable;
+				}
 				NativeProductRoomPage::Unavailable
 			},
 		}
@@ -535,24 +538,28 @@ impl ProductRoomSession {
 	}
 
 	fn spawn_first_page(self: &Arc<Self>, epoch: u64) {
-		let session = Arc::clone(self);
-		self.spawner.spawn(async move { session.load_first_page(epoch).await });
+		let started = self.update(epoch, |state| {
+			state.readiness = NativeProductRoomReadiness::Loading;
+			state.window.start_first_page()
+		});
+		if started == Some(true) {
+			let session = Arc::clone(self);
+			self.spawner.spawn(async move { session.load_first_page(epoch).await });
+		}
 	}
 
 	async fn load_first_page(&self, epoch: u64) {
-		let started = self.update(epoch, |state| {
-			state.readiness = NativeProductRoomReadiness::Loading;
-		});
-		if started.is_none() {
-			return;
-		}
 		let answer = self.query_page(epoch, ChatPageAnchor::Before { cursor: None }).await;
 		self.update(epoch, |state| match answer {
 			Ok(page) => {
-				state.window.take_first_page(page);
-				state.readiness = NativeProductRoomReadiness::Ready;
+				state.readiness = if state.window.take_first_page(page) {
+					NativeProductRoomReadiness::Ready
+				} else {
+					NativeProductRoomReadiness::Unavailable
+				};
 			},
 			Err(error) => {
+				state.window.first_page_failed();
 				warn!(room_id = %self.key.room_id, error = ?error, "the product gave no newest page");
 				state.readiness = NativeProductRoomReadiness::Unavailable;
 			},
@@ -628,22 +635,25 @@ impl ProductRoomSession {
 		}
 	}
 
-	async fn jump_to(&self, message_id: &str) -> bool {
-		let Some((epoch, _)) = self.current() else {
-			return false;
-		};
+	async fn wait_for_first_page(&self) -> bool {
 		let mut shown = self.shown.subscribe();
 		// The publisher holds the session lock while writing the watch. Never
 		// take that lock while borrowing the watch, including in a predicate.
-		let loaded = shown
+		shown
 			.wait_for(|window| {
 				!window
 					.as_ref()
 					.is_ok_and(|window| window.readiness == NativeProductRoomReadiness::Loading)
 			})
 			.await
-			.is_ok_and(|window| window.is_ok());
-		if !loaded {
+			.is_ok_and(|window| window.is_ok())
+	}
+
+	async fn jump_to(&self, message_id: &str) -> bool {
+		let Some((epoch, _)) = self.current() else {
+			return false;
+		};
+		if !self.wait_for_first_page().await {
 			return false;
 		}
 		let found = || {
@@ -672,7 +682,7 @@ impl ProductRoomSession {
 	}
 
 	async fn send_text(
-		&self,
+		self: &Arc<Self>,
 		text: String,
 		reply_to: Option<String>,
 	) -> NativeProductRoomActionOutcome {
@@ -690,8 +700,11 @@ impl ProductRoomSession {
 		// product created it or its feed brings it.
 		let at_newest_end = self.lock().window.is_at_newest_end();
 		if !at_newest_end {
-			self.load_first_page(epoch).await;
-			if self.current() != Some((epoch, generation)) {
+			self.spawn_first_page(epoch);
+			if !self.wait_for_first_page().await ||
+				self.current() != Some((epoch, generation)) ||
+				!self.lock().window.is_at_newest_end()
+			{
 				return refused_unsent();
 			}
 		}
@@ -853,6 +866,7 @@ impl ProductRoomSession {
 				return;
 			}
 			state.closed = true;
+			state.window.first_page_failed();
 			(state.hold.take(), state.pages.clone())
 		};
 		pages.cancel();
