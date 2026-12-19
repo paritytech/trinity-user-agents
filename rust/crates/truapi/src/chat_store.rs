@@ -912,8 +912,7 @@ impl NativeChatStore {
 		room_id: String,
 		observer: Arc<dyn NativeProductRoomObserver>,
 	) -> Result<Arc<NativeProductRoom>, ChatStoreError> {
-		let key = ProductRoomKey { product_id, room_id };
-		product_rooms::open_product_room(&self.store, key, observer).await
+		self.store.open_product_room(&product_id, &room_id, observer).await
 	}
 
 	/// Import one existing native product room with its history into the
@@ -1070,6 +1069,19 @@ impl SqliteChatStore {
 	/// The rooms of this store whose product keeps their messages.
 	pub fn product_rooms(&self) -> &ProductRoomHub {
 		&self.product_rooms
+	}
+
+	/// Open the screen of the room `room_id` of `product_id`, whose product
+	/// keeps its messages, as [`NativeChatStore::open_product_room`] does, for
+	/// a Rust host that holds the store itself.
+	pub async fn open_product_room(
+		&self,
+		product_id: &ProductId,
+		room_id: &str,
+		observer: Arc<dyn NativeProductRoomObserver>,
+	) -> Result<Arc<NativeProductRoom>, ChatStoreError> {
+		let key = ProductRoomKey { product_id: product_id.clone(), room_id: room_id.to_owned() };
+		product_rooms::open_product_room(self, key, observer).await
 	}
 
 	/// The refusals of `room_id` of `product_id` from now on. A refusal made
