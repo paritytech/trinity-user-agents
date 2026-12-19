@@ -433,26 +433,102 @@ fn the_view_shows_each_waiting_message_once_at_its_time() {
 	answer(&mut late, &new_message, rejected("no"));
 	let window = vec![message("contact", "contact", 200), message("reacted", "user", 300)];
 
-	let view = chat_outbox_view(window, &[early, reacted, late]);
+	let view = chat_outbox_view(window, &[early, reacted, late], true);
 
 	let shown: Vec<_> = view
 		.into_iter()
-		.map(|message| {
+		.map(|ChatOutboxShown { message, outbox }| {
 			let reactions: Vec<_> = message
 				.reactions
 				.into_iter()
 				.map(|summary| (summary.emoji, summary.reacted_by_user))
 				.collect();
-			(message.message_id, message.status, message.body, reactions)
+			(message.message_id, message.status, message.body, reactions, outbox)
 		})
 		.collect();
+	let refused = ChatOutboxStatus::Failed {
+		failure: ChatOutboxFailure::Refused { product_reason: ProductReason::new("no") },
+		retryable: false,
+	};
 	assert_eq!(
 		shown,
 		[
-			("early".into(), ChatMessageStatus::Preparing, text("early, edited"), vec![]),
-			("contact".into(), ChatMessageStatus::Read, text("contact"), vec![]),
-			("reacted".into(), ChatMessageStatus::Read, text("reacted"), vec![("👍".into(), true)]),
-			("late".into(), ChatMessageStatus::Failed, text("text of late"), vec![]),
+			(
+				"early".into(),
+				ChatMessageStatus::Preparing,
+				text("early, edited"),
+				vec![],
+				Some(ChatOutboxStatus::Sending),
+			),
+			("contact".into(), ChatMessageStatus::Read, text("contact"), vec![], None),
+			(
+				"reacted".into(),
+				ChatMessageStatus::Read,
+				text("reacted"),
+				vec![("👍".into(), true)],
+				None,
+			),
+			("late".into(), ChatMessageStatus::Failed, text("text of late"), vec![], Some(refused)),
+		]
+	);
+}
+
+#[test]
+fn a_matching_id_does_not_put_a_pending_edit_on_another_participants_message() {
+	let peer = message("same", "peer", 100);
+	let mut waiting = entry("same", 101);
+	waiting.edit(text("my edit"), 102);
+	let view = chat_outbox_view(vec![peer.clone()], &[waiting], true);
+	assert_eq!(view, [ChatOutboxShown { message: peer, outbox: None }]);
+}
+
+#[test]
+fn a_window_of_older_pages_shows_no_waiting_message() {
+	// A message the user just sent belongs after the newest one: among older
+	// pages it would show in the wrong place. A message the window holds
+	// still shows the change that waits for it.
+	let waiting = entry("waiting", 100);
+	let mut reacted = taken("reacted");
+	reacted.place_reaction("👍");
+	let window = vec![message("reacted", "user", 50)];
+
+	let view = chat_outbox_view(window, &[waiting, reacted], false);
+
+	let shown: Vec<_> = view
+		.into_iter()
+		.map(|shown| (shown.message.message_id, shown.message.reactions.len(), shown.outbox))
+		.collect();
+	assert_eq!(shown, [("reacted".into(), 1, None)]);
+}
+
+#[test]
+fn only_a_message_that_gave_up_can_be_retried() {
+	// Retrying a refused message gets the same answer, and a stale one would
+	// go on terms the user did not send it on: only the user sends its text
+	// again, as a new message.
+	let status_after = |failure: ChatOutboxFailure| {
+		let mut entry = entry("m1", 1);
+		entry.state = ChatOutboxState::Failed(failure);
+		entry.status()
+	};
+
+	assert_eq!(
+		[
+			entry("m1", 1).status(),
+			taken("m1").status(),
+			status_after(ChatOutboxFailure::GaveUp),
+			status_after(ChatOutboxFailure::Stale),
+			status_after(ChatOutboxFailure::Refused { product_reason: None }),
+		],
+		[
+			Some(ChatOutboxStatus::Sending),
+			None,
+			Some(ChatOutboxStatus::Failed { failure: ChatOutboxFailure::GaveUp, retryable: true }),
+			Some(ChatOutboxStatus::Failed { failure: ChatOutboxFailure::Stale, retryable: false }),
+			Some(ChatOutboxStatus::Failed {
+				failure: ChatOutboxFailure::Refused { product_reason: None },
+				retryable: false,
+			}),
 		]
 	);
 }

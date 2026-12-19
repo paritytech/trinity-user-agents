@@ -1351,6 +1351,17 @@ impl HostRuntime<SigningHost> {
 		self.role.session_state().current().is_some()
 	}
 
+	/// Bind the outbox to this runtime's session until the native host drops
+	/// the binding or another runtime takes the store.
+	#[cfg(not(target_arch = "wasm32"))]
+	#[must_use = "dropping the binding detaches the outbox"]
+	pub fn bind_chat_outbox(
+		&self,
+		store: &crate::chat_store::SqliteChatStore,
+	) -> Arc<crate::chat_store::ChatOutboxSession> {
+		store.bind_outbox(self.role.session_state(), &self.services.spawner)
+	}
+
 	/// Revoke one product's grants from the current local activation and
 	/// clear the values it wrote to product storage, while preserving
 	/// unrelated products.

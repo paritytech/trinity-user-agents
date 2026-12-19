@@ -51,10 +51,11 @@ use crate::{
 	NativeSubscription, ProductId, Spawner,
 	host_logic::chat_rooms::{
 		ChatFeedDecision, ChatFeedMatches, ChatFeedRead, ChatFeedRoomSnapshot, ChatFeedWrite,
-		ChatHostRoomSupport, ChatMessageAuthor, ChatRoomConfigDecision, ChatStoredMessage,
-		ChatUserActionVerdict, ProductReason, chat_feed_decision, chat_product_message_id,
-		chat_room_config_decision, chat_status_advances, chat_stored_message_id,
-		decode_chat_room_config, encode_chat_room_preview, prepare_chat_feed_update,
+		ChatHostRoomSupport, ChatMessageAuthor, ChatOutboxStatus, ChatRoomConfigDecision,
+		ChatStoredMessage, ChatUserActionVerdict, ProductReason, chat_feed_decision,
+		chat_product_message_id, chat_room_config_decision, chat_status_advances,
+		chat_stored_message_id, decode_chat_room_config, encode_chat_room_preview,
+		prepare_chat_feed_update,
 	},
 	platform::{
 		ChatFeedOutcome, ChatPlatform, ChatRoomChangeOutcome, ChatRoomState, ProductContext,
@@ -72,7 +73,7 @@ pub use product_rooms::{
 use product_rooms::{ProductRoomHub, ProductRoomKey};
 
 pub use migration::CHAT_SCHEMA_VERSION;
-pub use outbox::{ChatOutboxNext, ChatOutboxRoom};
+pub use outbox::{ChatOutboxNext, ChatOutboxRoom, ChatOutboxSession, FailureAction};
 
 /// What this store keeps of a room configuration. The mobile hosts refuse a
 /// configuration other than the default, so the store refuses it too.
@@ -247,6 +248,11 @@ pub struct NativeChatMessage {
 	pub reactions: Vec<ChatReactionSummary>,
 	/// The single earlier revision kept for an edited message.
 	pub revision: Option<NativeChatRevision>,
+	/// What the outbox of the signed-in account says of a message of the user
+	/// the product does not have yet: on its way, or failed and what the user
+	/// can do about it. `None` for every other message.
+	#[uniffi(default)]
+	pub outbox: Option<ChatOutboxStatus>,
 }
 
 /// One product room as native readers draw it.
@@ -1013,6 +1019,56 @@ impl NativeChatStore {
 			.remove_user_reaction(&product_id, &room_id, &message_id, &emoji)
 			.await
 	}
+
+	/// Send a failed message of the user again under its id, when its
+	/// outbox status says it is `retryable`. Answers whether it goes again.
+	/// It shows `Preparing` until the product has it.
+	///
+	/// Only the signed-in account's messages go again: with no account signed
+	/// in, it answers `false`.
+	pub async fn retry_outbox_message(
+		&self,
+		product_id: ProductId,
+		room_id: String,
+		message_id: String,
+	) -> Result<bool, ChatStoreError> {
+		self.store
+			.act_on_failure(product_id, room_id, message_id, outbox::FailureAction::Retry)
+			.await
+	}
+
+	/// Send stale text as a new message on the current room's terms.
+	///
+	/// Uses the latest text, without a quote. The new message replaces the
+	/// failed one atomically. Returns false for another account, a message
+	/// that is no longer stale or a body other than text.
+	pub async fn resend_stale_text(
+		&self,
+		product_id: ProductId,
+		room_id: String,
+		message_id: String,
+	) -> Result<bool, ChatStoreError> {
+		self.store
+			.act_on_failure(product_id, room_id, message_id, outbox::FailureAction::SendAsNew)
+			.await
+	}
+
+	/// Drop a failed message of the user: the user gave it up. Answers
+	/// whether it was dropped. A message on its way stays. A product can still
+	/// deliver a discarded message if its answer was lost.
+	///
+	/// Only the signed-in account's messages go: with no account signed in,
+	/// it answers `false`.
+	pub async fn discard_outbox_message(
+		&self,
+		product_id: ProductId,
+		room_id: String,
+		message_id: String,
+	) -> Result<bool, ChatStoreError> {
+		self.store
+			.act_on_failure(product_id, room_id, message_id, outbox::FailureAction::Discard)
+			.await
+	}
 }
 
 /// The core's owner of one dedicated chat database.
@@ -1031,6 +1087,9 @@ pub struct SqliteChatStore {
 	refusals: Arc<Mutex<Vec<RefusalSubscription>>>,
 	/// The rooms whose product keeps their messages, in memory only.
 	product_rooms: Arc<ProductRoomHub>,
+	/// Answers which account's outbox the screens show and the user acts on,
+	/// once a runtime installed it.
+	outbox_session: Arc<Mutex<Weak<ChatOutboxSession>>>,
 }
 
 struct RefusalSubscription {
@@ -1064,6 +1123,7 @@ impl SqliteChatStore {
 			user_action_order: Arc::new(async_lock::Mutex::new(())),
 			refusals: Arc::new(Mutex::new(Vec::new())),
 			product_rooms: Arc::default(),
+			outbox_session: Arc::default(),
 		})
 	}
 
@@ -1203,7 +1263,8 @@ impl SqliteChatStore {
 		.await
 	}
 
-	/// Messages of one room in local display order.
+	/// Messages of one room in local display order. A message of the user the
+	/// outbox of the signed-in account holds carries its outbox status.
 	pub async fn messages(
 		&self,
 		product_id: &ProductId,
@@ -1213,20 +1274,66 @@ impl SqliteChatStore {
 	) -> Result<Vec<NativeChatMessage>, ChatStoreError> {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
-		self.read(move |conn| {
-			let Some(room) = load_room(conn, &product, &room_id)? else {
-				return Ok(Vec::new());
-			};
-			let limit = limit.map(i64::from).unwrap_or(-1);
-			let mut stmt = conn.prepare(
-				&format!("SELECT {MESSAGE_COLUMNS} FROM chat_messages WHERE chat_key = ?1 AND (?2 IS NULL OR order_seq > ?2) ORDER BY order_seq ASC LIMIT ?3"),
-			)?;
-			let rows = stmt
-				.query_map(params![room.chat_key, after_order, limit], message_row_from)?
-				.collect::<Result<Vec<_>, _>>()?;
-			rows.iter().map(|row| native_message_from_row(conn, row)).collect()
-		})
-		.await
+		let account = self.signed_in_account();
+		let messages = self
+			.read(move |conn| {
+				let Some(room) = load_room(conn, &product, &room_id)? else {
+					return Ok(Vec::new());
+				};
+				let limit = limit.map(i64::from).unwrap_or(-1);
+				let mut stmt = conn.prepare(&format!(
+					r#"
+						SELECT {MESSAGE_COLUMNS}
+						FROM chat_messages
+						WHERE chat_key = ?1 AND (?2 IS NULL OR order_seq > ?2)
+							AND NOT EXISTS (
+								SELECT 1 FROM chat_outbox AS pending
+								WHERE pending.stored_id = chat_messages.stored_id
+									AND pending.stored_order = chat_messages.order_seq
+									AND pending.account IS NOT ?4
+									AND chat_messages.status IN (?5, ?6)
+							)
+						ORDER BY order_seq ASC
+						LIMIT ?3
+					"#
+				))?;
+				let rows = stmt
+					.query_map(
+						params![
+							room.chat_key,
+							after_order,
+							limit,
+							account.as_ref().map(|key| key.as_slice()),
+							status_code(ChatMessageStatus::Preparing),
+							status_code(ChatMessageStatus::Failed)
+						],
+						message_row_from,
+					)?
+					.collect::<Result<Vec<_>, _>>()?;
+				let statuses = match &account {
+					Some(account) => outbox::stored_statuses(conn, account, &room.chat_key)?,
+					None => BTreeMap::new(),
+				};
+				rows.iter()
+					.map(|row| -> Result<NativeChatMessage, ChatStoreError> {
+						let mut message = native_message_from_row(conn, row)?;
+						if message.author == ChatMessageAuthor::User &&
+							matches!(
+								message.status,
+								ChatMessageStatus::Preparing | ChatMessageStatus::Failed
+							) {
+							message.outbox =
+								statuses.get(&(row.stored_id.clone(), row.order_seq)).cloned();
+						}
+						Ok(message)
+					})
+					.collect()
+			})
+			.await?;
+		if self.signed_in_account() != account {
+			return Ok(Vec::new());
+		}
+		Ok(messages)
 	}
 
 	/// Insert a host-placed room if it is absent. Answers whether it inserted
@@ -1577,25 +1684,15 @@ impl SqliteChatStore {
 					NativeChatSendRoute::UserAction => ChatMessageStatus::Preparing,
 					NativeChatSendRoute::MessagePosted => ChatMessageStatus::Sent,
 				};
-				let (body_bytes, body_kind, searchable) = encode_body_parts(&body);
-				let order = next_order(conn)?;
 				let timestamp = timestamp.unwrap_or_else(current_unix_millis);
-				conn.execute(
-					"INSERT INTO chat_messages (stored_id, chat_key, room_id, author, origin_participant_id, timestamp, body, body_kind, searchable_content, status, reply_to, edited_at, request, unread, order_seq, revision_body, revision_edited_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, 0, 0, ?12, NULL, NULL)",
-					params![
-						stored_id,
-						room.chat_key,
-						room.room_id,
-						author_code(ChatMessageAuthor::User),
-						"user",
-						to_i64(timestamp),
-						body_bytes,
-						body_kind,
-						searchable,
-						status_code(status),
-						reply_to,
-						order,
-					],
+				let order = insert_user_message(
+					conn,
+					&room,
+					&stored_id,
+					timestamp,
+					&body,
+					status,
+					reply_to.as_deref(),
 				)?;
 				bump_revision(conn)?;
 				let row = load_message_row(conn, &room.chat_key, &stored_id)?
@@ -2675,6 +2772,7 @@ fn native_message_from_row(
 		unread: row.unread,
 		reactions,
 		revision,
+		outbox: None,
 	})
 }
 
@@ -3164,6 +3262,43 @@ fn advance_acted_status(
 		return Ok(false);
 	}
 	advance_status(conn, &message.stored_id, status)
+}
+
+fn insert_user_message(
+	conn: &Connection,
+	room: &RoomRow,
+	stored_id: &str,
+	timestamp: u64,
+	body: &ChatMessageBody,
+	status: ChatMessageStatus,
+	reply_to: Option<&str>,
+) -> Result<i64, ChatStoreError> {
+	let (body_bytes, body_kind, searchable) = encode_body_parts(body);
+	let order = next_order(conn)?;
+	conn.execute(
+		r#"
+			INSERT INTO chat_messages (
+				stored_id, chat_key, room_id, author, origin_participant_id, timestamp, body,
+				body_kind, searchable_content, status, reply_to, edited_at, request, unread,
+				order_seq, revision_body, revision_edited_at
+			)
+			VALUES (?1, ?2, ?3, ?4, 'user', ?5, ?6, ?7, ?8, ?9, ?10, NULL, 0, 0, ?11, NULL, NULL)
+		"#,
+		params![
+			stored_id,
+			room.chat_key,
+			room.room_id,
+			author_code(ChatMessageAuthor::User),
+			to_i64(timestamp),
+			body_bytes,
+			body_kind,
+			searchable,
+			status_code(status),
+			reply_to,
+			order,
+		],
+	)?;
+	Ok(order)
 }
 
 fn next_order(conn: &Connection) -> Result<i64, ChatStoreError> {
