@@ -177,6 +177,24 @@ struct ChatListRowsTests {
         #expect(reply.ownContent.text == "answer")
     }
 
+    /// This host draws the caption of a media body and no photo or video, so a photo with a caption
+    /// stays readable and quotable instead of turning unsupported.
+    @Test("a media body shows its caption")
+    func mediaBodyCaption() {
+        let photo = ChatMediaItem.image(resource: Self.hop, meta: Self.meta)
+        let captioned = ChatMessageBody.richText(text: "look", media: [photo])
+        #expect(captioned.nativeContent(replyTo: nil) == .text("look"))
+        let uncaptioned = ChatMessageBody.richText(text: nil, media: [photo])
+        #expect(uncaptioned.nativeContent(replyTo: nil) == .unsupported(nil))
+
+        guard case let .reply(quote) = captioned.nativeContent(replyTo: "target") else {
+            Issue.record("expected a reply")
+            return
+        }
+        #expect(quote.messageId == "target")
+        #expect(quote.ownContent.text == "look")
+    }
+
     @Test("a product custom card keeps its type, payload and alt")
     func customBody() {
         let payload = Data([1, 2, 3])
@@ -196,6 +214,23 @@ struct ChatListRowsTests {
 }
 
 private extension ChatListRowsTests {
+    static let hop = ChatResource.hop(
+        identifier: Data(repeating: 1, count: 32),
+        ticket: Data(repeating: 2, count: 32),
+        node: "wss://hop",
+        size: 3
+    )
+
+    static let meta = ChatMediaMeta(
+        mimeType: "image/png",
+        sizeBytes: 3,
+        width: 4,
+        height: 5,
+        placeholder: "L",
+        alt: nil,
+        durationMs: nil
+    )
+
     func previewMessage(id: String, text: String, timestamp: UInt64) -> ChatPreviewMessage? {
         ChatPreviewMessage(
             messageId: id,

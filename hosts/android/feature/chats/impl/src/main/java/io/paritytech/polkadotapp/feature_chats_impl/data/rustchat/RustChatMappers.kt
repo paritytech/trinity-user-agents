@@ -6,6 +6,7 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageOrigin
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ProductsMessageContent
+import uniffi.truapi.ChatMediaItem
 import uniffi.truapi.ChatMessageAuthor
 import uniffi.truapi.ChatMessageBody
 import uniffi.truapi.ChatMessageStatus
@@ -21,7 +22,7 @@ internal fun ChatMessageBody.toChatContent(
         is ChatMessageBody.RichText -> if (media.isEmpty()) {
             ChatMessage.Content.Text(text.orEmpty())
         } else {
-            ChatMessage.Content.Unsupported(ByteArray(0))
+            previewText()?.let { ChatMessage.Content.Text(it) } ?: ChatMessage.Content.Unsupported(ByteArray(0))
         }
         is ChatMessageBody.Custom -> ChatMessage.Content.Custom(
             rendererId = extensionId,
@@ -34,6 +35,17 @@ internal fun ChatMessageBody.toChatContent(
         is ChatMessage.Content.Text -> ChatMessage.Content.ChatRequest(ChatMessage.Content.RichText(content.text, emptyList()))
         else -> content
     }
+}
+
+// The host does not fetch the media of a body yet, so a media body reads as its caption, or as the alt text
+// of its first media item that has one.
+internal fun ChatMessageBody.RichText.previewText(): String? =
+    text?.takeIf { it.isNotBlank() } ?: media.firstNotNullOfOrNull { it.alt() }
+
+private fun ChatMediaItem.alt(): String? = when (this) {
+    is ChatMediaItem.Image -> meta.alt
+    is ChatMediaItem.Video -> meta.alt
+    is ChatMediaItem.File -> meta.alt
 }
 
 internal fun ChatMessageStatus.toAppChatStatus(): ChatMessage.Status = when (this) {

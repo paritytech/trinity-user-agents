@@ -399,7 +399,7 @@ class RustProductChatReader @Inject constructor(
 
     private fun ChatMessageBody.searchableText(): String = when (this) {
         is ChatMessageBody.Text -> text
-        is ChatMessageBody.RichText -> text.orEmpty()
+        is ChatMessageBody.RichText -> previewText().orEmpty()
         is ChatMessageBody.Custom -> alt.orEmpty()
         else -> ""
     }
