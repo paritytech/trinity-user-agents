@@ -13,7 +13,7 @@ import {
   ProductKeptRoom,
   type ProductKeptChat,
 } from "../../worker/product-kept-room";
-import type { SentStorage } from "../../worker/sent-ids";
+import { SENT_IDS_KEPT, type SentStorage } from "../../worker/sent-ids";
 import { parsePeerEvent, peerChannel } from "../../worker/relay-peer-link";
 import {
   PEER,
@@ -375,6 +375,47 @@ describe("ProductKeptRoom", () => {
 
     expect(repeated._unsafeUnwrap()).toEqual({ tag: "Acknowledged" });
     expect(await alice.history()).toEqual([]);
+  });
+
+  test("neither a host retry nor a replay from the peer restores a deletion after restart", async () => {
+    const { alice, bob, pair } = await conversation();
+    await alice.act(newMessage("a1", "hi"));
+    await pair.deliver();
+    await alice.act({ tag: "DeleteMessage", value: { messageId: "a1" } });
+    await pair.deliver();
+    const shown = bob.feed.length;
+
+    await alice.start(pair.links[0]);
+    await bob.start(pair.links[1]);
+    const repeated = await alice.act(newMessage("a1", "hi"));
+    expect(repeated._unsafeUnwrap()).toEqual({ tag: "Acknowledged" });
+    expect(pair.pending()).toBe(0);
+    await pair.links[0].send({
+      kind: "message",
+      messageId: "a1",
+      text: "hi",
+      at: 5,
+    });
+    await pair.deliver();
+
+    expect(await alice.history()).toEqual([]);
+    expect(await bob.history()).toEqual([]);
+    expect(bob.feed).toHaveLength(shown);
+  });
+
+  test("the guard forgets a deletion outside its bounded history", async () => {
+    const { alice, pair } = await conversation();
+    for (let index = 0; index <= SENT_IDS_KEPT; index++) {
+      const messageId = `m${index}`;
+      await alice.act(newMessage(messageId, "hi"));
+      await alice.act({ tag: "DeleteMessage", value: { messageId } });
+    }
+    await alice.start(pair.links[0]);
+    await alice.act(newMessage("m0", "hi"));
+    await alice.act(newMessage("m1", "hi"));
+    expect((await alice.history()).map((message) => message.messageId)).toEqual([
+      "m0",
+    ]);
   });
 
   test("a message the other device holds already gets its receipt again", async () => {
