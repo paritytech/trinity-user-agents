@@ -5,10 +5,10 @@ use super::{
 	ChatRoomConfig, ChatUserAction, ChatUserActions, HostChatCreateRoomError, ManualTimer,
 	NativeChatSendRoute, NativeProductRoomActionOutcome, Ordering, PRODUCT_SOURCE,
 	ProductChatMessagesQueryRequest, ProductChatQueryError, ProductChatReactionsQueryRequest,
-	ProductChatUserActionError, ProductChatUserActionRequest, ProductChatUserActionResponse, ROOM,
-	Screen, Spawner, Weak, WorkerState, block_on, contact, create_room, finish, kept_room, key,
-	messages, open_product_room, page, room, room_services, signed_in, update,
-	wait_for_page_and_action, wait_until,
+	ProductChatUserActionError, ProductChatUserActionRequest, ProductChatUserActionResponse,
+	ProductRoomEvent, ROOM, Screen, ScriptedProduct, Spawner, Weak, WorkerState, block_on, contact,
+	create_room, finish, kept_room, key, messages, open, open_product_room, page, room,
+	room_services, signed_in, test_support, update, wait_for_page_and_action, wait_until,
 };
 
 #[test]
@@ -117,6 +117,57 @@ fn a_worker_that_starts_after_a_source_switch_gets_no_old_page_or_action() {
 	);
 	assert!(worker.sent.lock().unwrap().is_empty(), "the action belonged to another generation");
 	assert!(worker.pages.lock().unwrap().is_empty(), "the old screen must not ask the new Worker");
+}
+
+// Product, host and product storage can all commit before an open screen reads
+// the first change. The move to the host still closes the screen, as it would
+// if the screen had read it at once.
+#[test]
+fn a_quick_return_to_product_storage_still_closes_the_screen() {
+	let (_dir, store, ctx, _) = kept_room();
+	let product = Arc::new(ScriptedProduct::default());
+	product.pages.lock().unwrap().push(page(vec![contact("m1")]));
+	let (room, screen) = open(&store, &ctx, &product);
+	wait_until(|| screen.ready(), "the newest page shows");
+	let mut events = store.product_rooms().open(key(&ctx), Arc::default());
+
+	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
+	create_room(&store, &ctx, ROOM, PRODUCT_SOURCE).unwrap();
+
+	assert_eq!(test_support::next(&mut events), Some(ProductRoomEvent::HostStored));
+	assert_eq!(test_support::next(&mut events), Some(ProductRoomEvent::Reset));
+	wait_until(|| screen.closed.load(Ordering::SeqCst), "the first screen closes");
+	assert_eq!(
+		finish(room.send_text("stale".into(), None)),
+		NativeProductRoomActionOutcome::Refused { reason: None }
+	);
+	assert_eq!(product.asked.lock().unwrap().len(), 1, "the closed screen asks no new page");
+}
+
+// A declaration that keeps product storage starts the screen again. A move to
+// the host closes it, whatever source the room has when the screen reads it.
+#[test]
+fn a_screen_restarts_on_product_storage_and_closes_on_a_move_to_the_host() {
+	let (_dir, store, ctx, _) = kept_room();
+	let product = Arc::new(ScriptedProduct::default());
+	product
+		.pages
+		.lock()
+		.unwrap()
+		.extend([page(vec![contact("m1")]), page(vec![contact("m2")])]);
+	let (room, screen) = open(&store, &ctx, &product);
+	wait_until(|| screen.ready() && screen.ids() == ["m1"], "the newest page shows");
+
+	create_room(&store, &ctx, ROOM, PRODUCT_SOURCE).unwrap();
+	wait_until(|| screen.ready() && screen.ids() == ["m2"], "the screen starts again");
+	assert!(!screen.closed.load(Ordering::SeqCst));
+
+	let hub = store.product_rooms();
+	ProductRoomEvent::HostStored.end_declaration(&hub, &key(&ctx));
+	hub.reset(&key(&ctx));
+	wait_until(|| screen.closed.load(Ordering::SeqCst), "the move to the host closes the screen");
+	assert_eq!(product.asked.lock().unwrap().len(), 2, "the screen did not start again");
+	assert!(!room.owner_changed(), "a change of source is not a new owner");
 }
 
 // The host asks who reacted only in a room that declares `reactionDetails`,
