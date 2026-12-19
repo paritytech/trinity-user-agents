@@ -23,11 +23,13 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import uniffi.truapi.BundledStack
+import uniffi.truapi.CoreFlagStore
 import uniffi.truapi.HostCallbacks
 import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.NativeTrUApiHostRuntime
@@ -42,12 +44,15 @@ class TrUAPIHostRuntimeProviderTest {
 
     private val callbacks = slot<HostCallbacks>()
     private val runtimeConfig = slot<HostRuntimeConfig>()
+    private val flagStore = slot<CoreFlagStore>()
     private val nativeRuntime = mockk<NativeTrUApiHostRuntime>(relaxed = true)
 
     @Before
     fun captureRuntimeConfig() {
         mockkObject(NativeTrUApiHostRuntime.Companion)
-        every { NativeTrUApiHostRuntime.withRuntimeConfig(capture(callbacks), capture(runtimeConfig), any()) } returns nativeRuntime
+        every {
+            NativeTrUApiHostRuntime.withRuntimeConfig(capture(callbacks), capture(runtimeConfig), capture(flagStore), any())
+        } returns nativeRuntime
     }
 
     @After
@@ -86,6 +91,28 @@ class TrUAPIHostRuntimeProviderTest {
         assertEquals(tld, stack.tld())
     }
 
+    // Remote Config and the debug menu write to the store the app opened at launch. A runtime given another one
+    // would read flags that nothing sets.
+    @Test
+    fun `hands the runtime the flag store the rest of the app reads and writes`() = runTest {
+        val coreFeatureFlags = coreFeatureFlagsUnder(tempFolder.root)
+
+        provider(coreFeatureFlags = coreFeatureFlags).runtime().getOrThrow()
+
+        assertSame(coreFeatureFlags.store.getOrThrow(), flagStore.captured)
+    }
+
+    // The runtime works on the database the flag store opened, so without that store it has nothing to start on.
+    @Test
+    fun `fails to start for the reason the flag store could not be opened`() = runTest {
+        val coreFeatureFlags = coreFeatureFlagsUnder(noBackupFilesDir = tempFolder.newFile())
+        val openFailure = requireNotNull(coreFeatureFlags.store.exceptionOrNull())
+
+        val started = provider(coreFeatureFlags = coreFeatureFlags).runtime()
+
+        assertSame(openFailure, started.exceptionOrNull())
+    }
+
     /** The runtime's sheet must agree with a product's: see `ProductTrUAPIHostBridgeTest`. */
     @Test
     fun `a signature with no caller is titled with the signing account's product`() = runTest {
@@ -107,6 +134,7 @@ class TrUAPIHostRuntimeProviderTest {
 
     private fun TestScope.provider(
         confirmationLauncher: TrUAPIConfirmationLauncher = mockk(relaxed = true),
+        coreFeatureFlags: RealCoreFeatureFlags = coreFeatureFlagsUnder(tempFolder.root),
     ) = TrUAPIHostRuntimeProvider(
         context = context(),
         chainDirectory = mockk(relaxed = true),
@@ -126,7 +154,7 @@ class TrUAPIHostRuntimeProviderTest {
         extensionVersions = mockk(),
         coreEventLogger = CoreEventLogger(sink = { _, _, _, _ -> }, breadcrumbs = { _, _, _ -> }),
         deviceKeyHandOver = mockk { every { keyToHandOver() } returns null },
-        materialsSwitch = mockk(relaxed = true),
+        coreFeatureFlags = coreFeatureFlags,
         webViewWorkerHost = { mockk(relaxed = true) },
         workerCrashes = WorkerCrashes(),
         dispatchers = testDispatchers(),

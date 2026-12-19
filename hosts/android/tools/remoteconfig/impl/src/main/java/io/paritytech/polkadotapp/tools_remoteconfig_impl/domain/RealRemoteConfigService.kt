@@ -1,15 +1,15 @@
 package io.paritytech.polkadotapp.tools_remoteconfig_impl.domain
 
 import com.google.gson.Gson
+import io.paritytech.polkadotapp.common.data.memory.ComputationalScope
+import io.paritytech.polkadotapp.common.presentation.AppInitializer
 import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
-import io.paritytech.polkadotapp.common.utils.FeatureOption
 import io.paritytech.polkadotapp.common.utils.awaitTrue
-import io.paritytech.polkadotapp.common.utils.isEnabled
 import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.common.utils.logSuccess
 import io.paritytech.polkadotapp.common.utils.runCancellableCatching
+import io.paritytech.polkadotapp.tools_remoteconfig_api.CoreFeatureFlags
 import io.paritytech.polkadotapp.tools_remoteconfig_api.RemoteConfigService
-import io.paritytech.polkadotapp.tools_remoteconfig_impl.data.FlagOverrideStorage
 import io.paritytech.polkadotapp.tools_remoteconfig_impl.data.RemoteConfigDataSource
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,23 +18,38 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
+import javax.inject.Singleton
 
+@Singleton
 class RealRemoteConfigService @Inject constructor(
     private val dataSource: RemoteConfigDataSource,
     private val coroutineDispatchers: CoroutineDispatchers,
     private val gson: Gson,
-    private val overrideStorage: FlagOverrideStorage,
-) : RemoteConfigService {
+    private val coreFeatureFlags: CoreFeatureFlags,
+) : RemoteConfigService, AppInitializer {
     private val isSynced = MutableStateFlow(false)
     private val syncingMutex = Mutex()
+    private val flagForwardingMutex = Mutex()
 
     override fun init() {
         runCatching {
             dataSource.init()
+        }
+    }
+
+    context(scope: ComputationalScope)
+    override fun initialize(): Result<Unit> = runCatching {
+        scope.launch(coroutineDispatchers.io) {
+            forwardFlagsToCore()
+            // The realtime listener fetches on its own, which must not happen before the sync has set the
+            // environment signal the fetched values are picked by.
+            awaitSynced()
+            dataSource.configUpdates().collect { forwardFlagsToCore() }
         }
     }
 
@@ -45,7 +60,10 @@ class RealRemoteConfigService @Inject constructor(
             if (isSynced.value) return@withLock Result.success(Unit)
 
             dataSource.sync()
-                .onSuccess { isSynced.value = true }
+                .onSuccess {
+                    forwardFlagsToCore()
+                    isSynced.value = true
+                }
                 .logSuccess("Remote config synced")
                 .logFailure("Failed to sync remote config")
         }
@@ -59,12 +77,8 @@ class RealRemoteConfigService @Inject constructor(
         return getSyncedValue { dataSource.getString(key) }
     }
 
-    override suspend fun getBoolean(key: String): Result<Boolean> {
-        return runCatching { flagValue(key) }
-    }
-
     override suspend fun getSyncedBoolean(key: String): Result<Boolean> {
-        return getSyncedValue { flagValue(key) }
+        return getSyncedValue { coreFeatureFlags.isEnabled(key) }
     }
 
     override suspend fun getLong(key: String): Result<Long> {
@@ -96,10 +110,18 @@ class RealRemoteConfigService @Inject constructor(
         return runCancellableCatching { gson.fromJson<T>(dataSource.getString(key), clazz) }
     }
 
-    private suspend fun flagValue(key: String): Boolean {
-        val override = if (FeatureOption.DEBUG_MENU.isEnabled) overrideStorage.overrides()[key] else null
+    // The core replaces every Firebase value it holds, so the lock keeps a forward that read older values from
+    // landing after one that read newer ones.
+    private suspend fun forwardFlagsToCore() {
+        flagForwardingMutex.withLock {
+            runCancellableCatching {
+                val enabledByKey = dataSource.keys().mapNotNull { key ->
+                    dataSource.getString(key).toBooleanStrictOrNull()?.let { enabled -> key to enabled }
+                }
 
-        return override ?: dataSource.getBoolean(key)
+                coreFeatureFlags.setRemoteValues(enabledByKey.toMap())
+            }.logFailure("Failed to forward Remote Config flags to the core")
+        }
     }
 
     private suspend inline fun <R> getSyncedValue(retrieve: () -> R): Result<R> {

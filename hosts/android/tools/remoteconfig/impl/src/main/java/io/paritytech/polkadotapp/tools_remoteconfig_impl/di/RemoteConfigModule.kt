@@ -4,6 +4,8 @@ import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
+import dagger.multibindings.IntoSet
+import io.paritytech.polkadotapp.common.presentation.AppInitializer
 import io.paritytech.polkadotapp.tools_remoteconfig_api.RemoteConfigService
 import io.paritytech.polkadotapp.tools_remoteconfig_impl.data.RemoteConfigDataSource
 import io.paritytech.polkadotapp.tools_remoteconfig_impl.data.sources.FirebaseRemoteConfigDataSource
@@ -18,6 +20,9 @@ interface RemoteConfigModule {
     fun bindRemoteConfigDataSource(impl: FirebaseRemoteConfigDataSource): RemoteConfigDataSource
 
     @Binds
-    @Singleton
     fun bindRemoteConfigService(impl: RealRemoteConfigService): RemoteConfigService
+
+    @Binds
+    @IntoSet
+    fun bindRemoteFlagsForwarding(impl: RealRemoteConfigService): AppInitializer
 }

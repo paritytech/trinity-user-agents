@@ -4,9 +4,8 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
-import io.paritytech.polkadotapp.tools_remoteconfig_impl.data.FlagOverrideStorage
-import io.paritytech.polkadotapp.tools_remoteconfig_impl.data.RemoteConfigDataSource
-import kotlinx.coroutines.flow.emptyFlow
+import io.paritytech.polkadotapp.tools_remoteconfig_api.CoreFeatureFlags
+import io.paritytech.polkadotapp.tools_remoteconfig_api.FeatureFlag
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
@@ -14,46 +13,32 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class FeatureFlagsInteractorTest {
-    private val dataSource = mockk<RemoteConfigDataSource> {
-        every { configUpdates() } returns emptyFlow()
-    }
-    private val overrideStorage = mockk<FlagOverrideStorage>(relaxUnitFun = true)
-    private val interactor = FeatureFlagsInteractor(dataSource, overrideStorage)
+    private val overriddenMaterials = FeatureFlag(key = "materials_enabled", remoteValue = false, override = true, value = true)
+    private val coreFeatureFlags = mockk<CoreFeatureFlags>()
+    private val interactor = FeatureFlagsInteractor(mockk(), coreFeatureFlags)
 
+    // The list is the core's: a flag Firebase lacks is still switchable, and a Firebase value the core does not
+    // declare is no flag.
     @Test
-    fun `lists only the on off values, each with the override saved on the device`() = runTest {
-        coEvery { dataSource.keys() } returns setOf("materials_enabled", "identity_backend_url", "collectibles_enabled")
-        coEvery { dataSource.getString("materials_enabled") } returns "false"
-        coEvery { dataSource.getString("identity_backend_url") } returns "https://example.invalid"
-        coEvery { dataSource.getString("collectibles_enabled") } returns "true"
-        every { overrideStorage.overridesFlow() } returns flowOf(
-            mapOf("materials_enabled" to true, "collectibles_enabled" to true)
+    fun `lists every flag the core declares, in its order, whatever Firebase holds`() = runTest {
+        val declared = listOf(
+            overriddenMaterials,
+            FeatureFlag(key = "quickjs_enabled", remoteValue = null, override = null, value = false),
+            FeatureFlag(key = "collectibles_enabled", remoteValue = true, override = null, value = true),
         )
+        every { coreFeatureFlags.observeFlags() } returns flowOf(declared)
 
-        assertEquals(
-            listOf(
-                FeatureFlag(key = "collectibles_enabled", remoteValue = true, override = true),
-                FeatureFlag(key = "materials_enabled", remoteValue = false, override = true),
-            ),
-            interactor.flags().first()
-        )
+        assertEquals(declared, interactor.flags().first())
     }
 
+    // The core removes an override when a toggle returns the flag to the value it has without one, so the app
+    // hands it every toggle, that one included.
     @Test
-    fun `a value that differs from the Firebase one is saved as an override`() = runTest {
-        coEvery { overrideStorage.overrides() } returns emptyMap()
+    fun `a toggle back to the Firebase value is handed to the core like any other`() = runTest {
+        coEvery { coreFeatureFlags.setOverride(any(), any()) } returns Result.success(Unit)
 
-        interactor.setValue(FeatureFlag(key = "materials_enabled", remoteValue = false, override = null), true)
+        interactor.setValue(overriddenMaterials, false)
 
-        coVerify { overrideStorage.save(mapOf("materials_enabled" to true)) }
-    }
-
-    @Test
-    fun `setting a flag back to the Firebase value removes its override`() = runTest {
-        coEvery { overrideStorage.overrides() } returns mapOf("materials_enabled" to true)
-
-        interactor.setValue(FeatureFlag(key = "materials_enabled", remoteValue = false, override = true), false)
-
-        coVerify { overrideStorage.save(emptyMap()) }
+        coVerify(exactly = 1) { coreFeatureFlags.setOverride("materials_enabled", false) }
     }
 }

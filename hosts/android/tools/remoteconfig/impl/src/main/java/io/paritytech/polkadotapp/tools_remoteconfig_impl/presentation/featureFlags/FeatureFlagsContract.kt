@@ -1,6 +1,6 @@
 package io.paritytech.polkadotapp.tools_remoteconfig_impl.presentation.featureFlags
 
-import io.paritytech.polkadotapp.tools_remoteconfig_impl.domain.featureFlags.FeatureFlag
+import io.paritytech.polkadotapp.tools_remoteconfig_api.FeatureFlag
 import kotlinx.coroutines.flow.StateFlow
 
 interface FeatureFlagsContract {

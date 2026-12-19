@@ -21,6 +21,7 @@ dependencies {
     implementation(libs.firebase.remote.config)
     implementation(libs.firebase.installations)
 
+    testImplementation(project(":test-shared"))
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.mockk)

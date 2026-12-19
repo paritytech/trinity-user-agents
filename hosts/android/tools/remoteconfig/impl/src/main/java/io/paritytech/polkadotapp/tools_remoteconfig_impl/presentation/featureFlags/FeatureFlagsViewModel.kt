@@ -6,8 +6,8 @@ import io.paritytech.polkadotapp.common.presentation.screens.BaseViewModel
 import io.paritytech.polkadotapp.common.presentation.ui.errors.UnexpectedPresentationError
 import io.paritytech.polkadotapp.common.utils.flowOf
 import io.paritytech.polkadotapp.common.utils.launchUnit
+import io.paritytech.polkadotapp.tools_remoteconfig_api.FeatureFlag
 import io.paritytech.polkadotapp.tools_remoteconfig_impl.RemoteConfigRouter
-import io.paritytech.polkadotapp.tools_remoteconfig_impl.domain.featureFlags.FeatureFlag
 import io.paritytech.polkadotapp.tools_remoteconfig_impl.domain.featureFlags.FeatureFlagsInteractor
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -60,5 +60,6 @@ class FeatureFlagsViewModel @Inject constructor(
 
     override fun onFlagToggled(flag: FeatureFlag, value: Boolean) = launchUnit {
         interactor.setValue(flag, value)
+            .onFailure { showPresentationError(UnexpectedPresentationError(it)) }
     }
 }

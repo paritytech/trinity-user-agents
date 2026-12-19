@@ -14,9 +14,11 @@ interface RemoteConfigService {
 
     suspend fun getString(key: String): Result<String>
 
+    /**
+     * Whether the core flag under [key] is on, as [CoreFeatureFlags.isEnabled] answers it once the sync has
+     * forwarded the fetched values.
+     */
     suspend fun getSyncedBoolean(key: String): Result<Boolean>
-
-    suspend fun getBoolean(key: String): Result<Boolean>
 
     suspend fun getSyncedLong(key: String): Result<Long>
 

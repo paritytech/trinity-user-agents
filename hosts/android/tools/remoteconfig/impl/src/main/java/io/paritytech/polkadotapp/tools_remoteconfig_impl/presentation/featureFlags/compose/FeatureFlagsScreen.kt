@@ -25,7 +25,7 @@ import io.paritytech.polkadotapp.design.components.topbar.PolkadotTopBar
 import io.paritytech.polkadotapp.design.components.topbar.TopBarTitleAlignment
 import io.paritytech.polkadotapp.design.components.topbar.rememberTopBarAction
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
-import io.paritytech.polkadotapp.tools_remoteconfig_impl.domain.featureFlags.FeatureFlag
+import io.paritytech.polkadotapp.tools_remoteconfig_api.FeatureFlag
 import io.paritytech.polkadotapp.tools_remoteconfig_impl.presentation.featureFlags.FeatureFlagsContract
 import io.paritytech.polkadotapp.tools_remoteconfig_impl.presentation.featureFlags.FeatureFlagsState
 import kotlinx.collections.immutable.persistentListOf
@@ -94,13 +94,6 @@ private fun FeatureFlagsScreenInternal(
                         FlagItem(flag = flag, onToggled = { value -> onFlagToggled(flag, value) })
                     }
                 }
-
-                VerticalSpacer { large }
-
-                SecondaryText(
-                    modifier = Modifier.padding(horizontal = PolkadotTheme.spacings.large),
-                    text = stringResource(RCommon.string.feature_flags_restart_hint)
-                )
             }
         }
     }
@@ -112,7 +105,13 @@ private fun PolkadotMenuListScope.FlagItem(
     onToggled: (Boolean) -> Unit,
 ) {
     val remoteValueNote: (@Composable () -> Unit)? = if (flag.override != null) {
-        { NovaText(text = stringResource(RCommon.string.feature_flags_remote_value, flag.remoteValue.toString())) }
+        {
+            NovaText(
+                text = flag.remoteValue
+                    ?.let { remoteValue -> stringResource(RCommon.string.feature_flags_remote_value, remoteValue.toString()) }
+                    ?: stringResource(RCommon.string.feature_flags_not_in_firebase)
+            )
+        }
     } else {
         null
     }
@@ -147,8 +146,9 @@ private fun FeatureFlagsScreenPreview() {
                 firebaseInstallationId = "eXa7kq2Vt0u5mPz1RbN3fQ",
                 environment = "nightly",
                 flags = persistentListOf(
-                    FeatureFlag(key = "collectibles_enabled", remoteValue = true, override = null),
-                    FeatureFlag(key = "materials_enabled", remoteValue = false, override = true),
+                    FeatureFlag(key = "materials_enabled", remoteValue = false, override = true, value = true),
+                    FeatureFlag(key = "quickjs_enabled", remoteValue = null, override = true, value = true),
+                    FeatureFlag(key = "collectibles_enabled", remoteValue = true, override = null, value = true),
                 ),
             ),
             onBackClick = {},

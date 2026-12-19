@@ -1,7 +1,7 @@
 package io.paritytech.polkadotapp.tools_remoteconfig_impl.presentation.featureFlags
 
 import androidx.compose.runtime.Immutable
-import io.paritytech.polkadotapp.tools_remoteconfig_impl.domain.featureFlags.FeatureFlag
+import io.paritytech.polkadotapp.tools_remoteconfig_api.FeatureFlag
 import kotlinx.collections.immutable.ImmutableList
 
 @Immutable
