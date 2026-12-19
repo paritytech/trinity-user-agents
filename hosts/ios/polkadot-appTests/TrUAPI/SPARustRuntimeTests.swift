@@ -128,6 +128,8 @@ struct SPARustRuntimeTests {
     @Test func logsMemoryAtLaunchWhenTheEngineFailsToBoot() async throws {
         // Given
         let logger = RecordingLogger()
+        let engine = MockJSEngine()
+        engine.onInitialize = { throw ScriptExecutorError.engineInitFailed }
         let configuration = try makeConfiguration(
             contentSource: .directURL(#require(URL(string: "http://localhost:3000")))
         )
@@ -135,7 +137,7 @@ struct SPARustRuntimeTests {
 
         // When
         await #expect(throws: ScriptExecutorError.self) {
-            try await runtime.start(with: FailingJSEngine())
+            try await runtime.start(with: engine)
         }
 
         // Then

@@ -13,6 +13,8 @@ protocol ChatViewProtocol: ControllerBackedProtocol {
     func showReply(messageId: String, username: String, text: String)
     func showEdit(messageId: String, currentText: String)
     func showReactionDetails(viewModel: ReactionDetailsViewModel)
+    /// Scrolls to the message now, or when it arrives in the window.
+    func scrollToMessage(_ messageId: String)
 }
 
 @MainActor
@@ -32,6 +34,12 @@ protocol ChatPresenterProtocol: AnyObject {
     func onReply(for messageId: String)
     func onScrollToBottom()
     func onScrollToReaction()
+    /// The user scrolled near the oldest message of the window.
+    func loadOlderMessages()
+    /// The user scrolled near the newest message of the window.
+    func loadNewerMessages()
+    /// The user tapped a reply quote whose message is not in the window.
+    func jumpToMessage(_ messageId: String)
 }
 
 protocol ChatInteractorInputProtocol: AnyObject {
@@ -57,6 +65,12 @@ protocol ChatInteractorInputProtocol: AnyObject {
     func processAction(_ action: Chat.Action)
     func isMicrophoneDenied() -> Bool
     func reclaimTransfer(messageId: Chat.MessageId, coinKeys: [Data])
+    /// Asks for the page before the window of a room that pages.
+    func loadOlderMessages()
+    /// Asks for the pages after the window of a room that pages.
+    func loadNewerMessages()
+    /// Asks for pages until the message is in the window.
+    func jump(to messageId: Chat.MessageId)
 }
 
 @MainActor
@@ -80,6 +94,9 @@ protocol ChatInteractorOutputProtocol: AnyObject {
     func didRemoveChat()
 
     func didFailSendToLeftChat()
+
+    /// A jump ended. `found` is false when the room does not hold the message.
+    func didJump(to messageId: Chat.MessageId, found: Bool)
 }
 
 @MainActor

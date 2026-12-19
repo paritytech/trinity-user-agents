@@ -17,7 +17,8 @@ fn action(text: &str) -> HostChatActionSubscribeItem {
 #[test]
 fn unbinding_or_logout_ends_subscriptions_and_discards_the_backlog() {
 	for logout in [false, true] {
-		let channel = ChatChannel::unbound();
+		let channel = ChatChannel::enabled();
+		channel.set_enabled(false);
 		let mut session = CancellationToken::default();
 		assert!(channel.streams(session.clone()).is_err(), "a card alone cannot open Chat");
 		channel.set_enabled(true);

@@ -13,6 +13,8 @@ struct MessageListModel {
     let firstUnreadMessageId: Chat.MessageId?
     let oldestNewReactionTargetMessageId: Chat.MessageId?
     let newMessageCount: Int
+    /// The state of each end of the window that holds `allMessages`.
+    var paging: ChatPagingState = .complete
 
     var hasNewMessages: Bool {
         newMessageCount > 0

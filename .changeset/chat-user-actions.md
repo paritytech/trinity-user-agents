@@ -3,9 +3,9 @@
 "@parity/truapi-host": minor
 ---
 
-A product can take what the user does in a room as user actions, whoever
-stores the room's messages. `chat.registerUserActions({ roomId })` registers a
-room until the next `createRoom` of it. Only a Worker registers: a host that
+A product can take what the user does in a room the host stores as user
+actions. `chat.registerUserActions({ roomId })` registers a room until the next
+`createRoom` of it. Only a Worker registers: a host that
 does not send user actions, or another execution, gets `Unsupported`, and the
 host keeps sending the user's messages as `MessagePosted`. `chat.onUserAction`
 keeps its v0.2 request and answer, so a product built with an earlier client

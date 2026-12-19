@@ -2311,8 +2311,10 @@ export interface ChatPlatform {
    *
    * The core calls it once before each change to a room: to check that the
    * product hosts the room, and to read whether the host stores its
-   * messages. The host looks the room up among the rooms of the product
-   * only. A host that cannot read its rooms returns an error, not
+   * messages. Before a posted message it reads the room the product names,
+   * because a room whose product keeps its messages takes none. The host
+   * looks the room up among the rooms of the product only. A host that
+   * cannot read its rooms returns an error, not
    * `ChatRoomState::Unknown`.
    */
   chatRoom(product: ProductContext, roomId: string): Promise<ChatRoomState>;

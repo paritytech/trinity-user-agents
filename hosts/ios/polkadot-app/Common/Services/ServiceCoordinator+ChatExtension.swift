@@ -10,17 +10,17 @@ import ChainRegistry
 extension ServiceCoordinator {
     @MainActor
     static func createChatExtensionsRegistry(
-        truapiRuntimeProvider: TrUAPIHostRuntimeProviding,
         spaFlowState: SPAFlowState,
         productFileProvider: any ChatProductFileProviding,
-        pocket: ProductPocketService
+        runtimeProvider: any ProductWorkerRuntimeProviding,
+        contexts: ProductWorkerContexts
     ) -> ChatExtensionsRegistering {
         let productRepositoryFactory = ProductRepositoryFactory()
 
         let botFactory = ProductBotFactory(
             productFileProvider: productFileProvider,
-            runtimeProvider: truapiRuntimeProvider,
-            workers: { pocket.workers },
+            runtimeProvider: runtimeProvider,
+            contexts: contexts,
             productImages: spaFlowState.productImages
         )
 
@@ -41,7 +41,7 @@ extension ServiceCoordinator {
         // Build the shared runtime first so the chat store handle is installed before the placer
         // writes a room.
         Task {
-            _ = try? truapiRuntimeProvider.sharedRuntime()
+            _ = try? runtimeProvider.sharedRuntime()
             await HostPlacedRoomPlacer().placeRooms()
         }
 

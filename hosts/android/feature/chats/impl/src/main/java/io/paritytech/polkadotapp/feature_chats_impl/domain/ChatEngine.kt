@@ -68,6 +68,7 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.middleware.getExtensi
 import io.paritytech.polkadotapp.feature_chats_impl.domain.middleware.observeAllExtensionsById
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatAvatar
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatDisplay
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatPagingState
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatSummary
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatSummaryBadge
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatUserInputState
@@ -266,6 +267,40 @@ class ChatEngine @Inject constructor(
         if (roomRef != null) rustProductChatReader.refusalsFlow(roomRef) else emptyFlow()
     }.inBackground()
 
+    /** The ends of the window of a room whose product keeps its messages; every other chat is complete. */
+    fun subscribePaging(chatId: ChatId): Flow<ChatPagingState> = flowOfAll {
+        val roomRef = rustProductChatReader.ref(chatId)
+        if (roomRef != null) rustProductChatReader.pagingFlow(roomRef) else flowOfValue(ChatPagingState.COMPLETE)
+    }.inBackground()
+
+    suspend fun loadOlderMessages(chatId: ChatId) {
+        rustProductChatReader.ref(chatId)?.let { rustProductChatReader.loadOlderMessages(it) }
+    }
+
+    suspend fun loadNewerMessages(chatId: ChatId) {
+        rustProductChatReader.ref(chatId)?.let { rustProductChatReader.loadNewerMessages(it) }
+    }
+
+    /** Replaces the window of a room whose product keeps its messages with its newest page. */
+    suspend fun showNewestMessages(chatId: ChatId) {
+        rustProductChatReader.ref(chatId)?.let { rustProductChatReader.showNewestMessages(it) }
+    }
+
+    /** Pages until the window holds the message. False for a chat that does not page, or that has no such message. */
+    suspend fun jumpToMessage(chatId: ChatId, messageId: ChatMessageId): Boolean {
+        val roomRef = rustProductChatReader.ref(chatId) ?: return false
+        return rustProductChatReader.jumpToMessage(roomRef, messageId)
+    }
+
+    /**
+     * Toggles the user's reaction in a room whose product keeps its messages, where the core applies the toggle. False
+     * for any other chat: the caller sends the reaction changes itself.
+     */
+    suspend fun toggleProductKeptReaction(chatId: ChatId, messageId: ChatMessageId, emoji: String): Boolean {
+        val roomRef = rustProductChatReader.ref(chatId) ?: return false
+        return rustProductChatReader.toggleProductKeptReaction(roomRef, messageId, emoji)
+    }
+
     /** The empty-room text a product declared for its room, or null for other chats. */
     fun observeRoomPlaceholder(chatId: ChatId): Flow<String?> = flowOfAll {
         val roomRef = rustProductChatReader.ref(chatId)
@@ -452,6 +487,13 @@ class ChatEngine @Inject constructor(
         )
         val roomRef = rustProductChatReader.ref(chatId)
         if (roomRef != null) {
+            val text = (content as? ChatMessage.Content.Text)?.text
+            val taken = text?.let { rustProductChatReader.sendToProductKeptRoom(roomRef, it, replyToMessageId) }
+            if (taken != null) {
+                // The window shows the message once the product created it; the store keeps nothing of it.
+                if (taken) onSaved()
+                return message
+            }
             val saved = rustProductChatReader.appendUserMessage(chatId, roomRef, message)
             onSaved()
             // The store picks one route per message: a room registered for user actions hears of it from the
@@ -682,6 +724,7 @@ class ChatEngine @Inject constructor(
         checkNotReadOnlyRoom(chatId)
         val roomRef = rustProductChatReader.ref(chatId)
         if (roomRef != null) {
+            if (rustProductChatReader.editInProductKeptRoom(roomRef, messageId, newText)) return
             rustProductChatReader.editUserMessage(chatId, roomRef, messageId, newText)
             messagesChangedFlow.tryEmit(Unit)
             return

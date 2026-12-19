@@ -104,7 +104,21 @@ export function parsePeerEvent(frame: string): PeerEvent | undefined {
       return event.status === "Delivered" || event.status === "Read"
         ? { kind: "status", messageId, status: event.status }
         : undefined;
+    case "delete":
+      return { kind: "delete", messageId };
     default:
       return undefined;
   }
+}
+
+/**
+ * The relay URL of a conversation whose messages `store` keeps. A room the
+ * product keeps talks on a channel of its own, so its events never reach a
+ * room the host stores, and the other way round.
+ */
+export function peerChannel(url: string, store: "host" | "product"): string {
+  if (store === "host") return url;
+  const channel = new URL(url);
+  channel.pathname = `${channel.pathname.replace(/\/$/, "")}/product`;
+  return channel.toString();
 }
