@@ -96,6 +96,9 @@ protocol ProductRoomStoring: Sendable {
     /// host stores. The store holds none of the window's messages.
     func openProductKeptRoom(productId: String, roomId: String) async throws -> ProductKeptRoom?
 
+    /// Whether the product of the room keeps its messages, as the room's configuration says now.
+    func keepsMessagesInProduct(productId: String, roomId: String) async throws -> Bool
+
     /// What the store's rooms add to the app badge, excluding rooms the caller already counts.
     func badgeContribution(excludingRoomIdentifiers: Set<String>) async throws -> Int
 

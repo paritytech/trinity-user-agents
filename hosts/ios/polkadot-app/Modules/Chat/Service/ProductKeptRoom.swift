@@ -143,7 +143,7 @@ extension RustNativeProductRoomStore {
 
     /// Reads the room's configuration, trying a busy database again as the message streams do, so a room the host
     /// stores opens as before.
-    private func keepsMessagesInProduct(productId: String, roomId: String) async throws -> Bool {
+    func keepsMessagesInProduct(productId: String, roomId: String) async throws -> Bool {
         let product = try ProductId(productId)
         var failures = 0
         while true {

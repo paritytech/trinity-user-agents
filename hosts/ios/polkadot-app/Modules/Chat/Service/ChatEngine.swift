@@ -139,13 +139,11 @@ extension ChatEngine: ChatEngineProtocol {
         if let ref = rustRoomRef {
             let store = try roomStoreProvider.store()
             let reservation = productKeptScreen.reserve()
-            if let room = try await store.openProductKeptRoom(productId: ref.productId, roomId: ref.roomId) {
-                guard productKeptScreen.show(room, reservation: reservation) else { throw CancellationError() }
-                return productKeptFeed(from: room, store: store)
+            let room = try await store.openProductKeptRoom(productId: ref.productId, roomId: ref.roomId)
+            if let room, !productKeptScreen.show(room, reservation: reservation) {
+                throw CancellationError()
             }
-            return store.roomMessagesStream(productId: ref.productId, roomId: ref.roomId)
-                .map { ChatFeed.complete($0) }
-                .eraseToAnyAsyncSequence()
+            return productRoomFeed(ref: ref, opened: room, store: store)
         }
         if roomStoreProvider.isReadOnlyRoom(chatId) {
             return messageProviderFactory.subscribeChatMessages(chatId)

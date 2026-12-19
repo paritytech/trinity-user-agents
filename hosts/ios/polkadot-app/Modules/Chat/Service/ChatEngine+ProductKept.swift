@@ -26,29 +26,38 @@ extension ChatEngine {
         await productKeptScreen.room?.jump(to: messageId) ?? false
     }
 
-    /// The windows of a room whose product keeps its messages, while the screen iterates. A room that stops keeping
-    /// its messages in the product closes its window, and the feed goes on with what the host stores.
-    func productKeptFeed(from room: ProductKeptRoom, store: any ProductRoomStoring) -> AnyAsyncSequence<ChatFeed> {
+    /// The feed of a product room while the screen iterates: the window the core holds while the room's product
+    /// keeps its messages, and what the host stores otherwise. A room that moves its messages either way changes
+    /// source at once: the core closes the window of a room whose messages move to the host, and the room opens its
+    /// window again once its product keeps them.
+    func productRoomFeed(
+        ref: ProductRoomRef,
+        opened: ProductKeptRoom?,
+        store: any ProductRoomStoring
+    ) -> AnyAsyncSequence<ChatFeed> {
         let screen = productKeptScreen
         let feed = AsyncThrowingStream<ChatFeed, Error>(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let task = Task {
-                for await window in room.windows {
-                    // An empty window waiting for its first page shows nothing yet, so the screen opens at the
-                    // first unread message of that page.
-                    if case .loading = window.readiness, window.messages.isEmpty {
-                        continue
-                    }
-                    continuation.yield(room.feed(of: window))
-                }
-                screen.hide(room)
-                guard !Task.isCancelled, !room.isClosedHere else {
-                    continuation.finish()
-                    return
-                }
+                var room = opened
                 do {
-                    let stored = store.roomMessagesStream(productId: room.ref.productId, roomId: room.ref.roomId)
-                    for try await messages in stored {
-                        continuation.yield(.complete(messages))
+                    while !Task.isCancelled {
+                        if let shown = room {
+                            for await window in shown.windows {
+                                // An empty window waiting for its first page shows nothing yet, so the screen opens
+                                // at the first unread message of that page.
+                                if case .loading = window.readiness, window.messages.isEmpty {
+                                    continue
+                                }
+                                continuation.yield(shown.feed(of: window))
+                            }
+                            screen.hide(shown)
+                            guard !Task.isCancelled, !shown.isClosedHere else { break }
+                        }
+                        let productKeeps = try await Self.showStoredMessages(of: ref, store: store, into: continuation)
+                        guard productKeeps else { break }
+                        let reservation = screen.reserve()
+                        room = try await store.openProductKeptRoom(productId: ref.productId, roomId: ref.roomId)
+                        if let reopened = room, !screen.show(reopened, reservation: reservation) { break }
                     }
                     continuation.finish()
                 } catch {
@@ -58,6 +67,43 @@ extension ChatEngine {
             continuation.onTermination = { _ in task.cancel() }
         }
         return feed.eraseToAnyAsyncSequence()
+    }
+
+    /// Shows what the host stores of the room until its product keeps its messages. False when the stored messages
+    /// end first.
+    private static func showStoredMessages(
+        of ref: ProductRoomRef,
+        store: any ProductRoomStoring,
+        into continuation: AsyncThrowingStream<ChatFeed, Error>.Continuation
+    ) async throws -> Bool {
+        enum StoredEnd { case messagesEnded, productKeepsMessages, sourceUnknown }
+
+        return try await withThrowingTaskGroup(of: StoredEnd.self) { group in
+            group.addTask {
+                for try await messages in store.roomMessagesStream(productId: ref.productId, roomId: ref.roomId) {
+                    continuation.yield(.complete(messages))
+                }
+                return .messagesEnded
+            }
+            group.addTask {
+                let sources = ChatStoreObservation.snapshots(revisions: { store.revisions() }) {
+                    try await store.keepsMessagesInProduct(productId: ref.productId, roomId: ref.roomId)
+                }
+                // A room whose source the store cannot read keeps showing what the host stores.
+                do {
+                    for try await productKeeps in sources where productKeeps {
+                        return .productKeepsMessages
+                    }
+                } catch {}
+                return .sourceUnknown
+            }
+            while let end = try await group.next() {
+                if case .sourceUnknown = end { continue }
+                group.cancelAll()
+                return end == .productKeepsMessages
+            }
+            return false
+        }
     }
 
     func sendUserMessage(_ content: Chat.LocalMessage.Content, in context: ProductKeptActionContext) async throws {
