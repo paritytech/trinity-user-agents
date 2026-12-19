@@ -7,8 +7,10 @@ import io.mockk.verify
 import io.paritytech.polkadotapp.feature_chats_api.domain.ProductChatStoreAccess
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ProductRoomRef
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.productChatExtensionId
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
@@ -75,6 +77,47 @@ class ProductKeptRoomsTest {
         }
         coVerify(exactly = 1) { store.openProductRoom(productId, "conversation", any()) }
         assertFalse("a closed room takes no action", rooms.markSeen(roomRef, listOf("m1")))
+    }
+
+    @Test
+    fun `the last collector releases the sharing job and a saved flow reuses the next open`() = runTest {
+        val rooms = ProductKeptRooms(access, backgroundScope)
+        val parent = checkNotNull(backgroundScope.coroutineContext[Job])
+        val saved = rooms.windows(roomRef)
+        val before = parent.children.toSet()
+        val screen = backgroundScope.launch { saved.collect {} }
+        runCurrent()
+        screen.cancel()
+        runCurrent()
+        assertEquals(before, parent.children.toSet())
+
+        val reopened = mockk<NativeProductRoom>(relaxed = true)
+        coEvery { store.openProductRoom(productId, "conversation", any()) } returns reopened
+        backgroundScope.launch { saved.collect {} }
+        backgroundScope.launch { rooms.windows(roomRef).collect {} }
+        runCurrent()
+        coVerify(exactly = 2) { store.openProductRoom(productId, "conversation", any()) }
+        assertTrue(rooms.markSeen(roomRef, listOf("new")))
+        verify { reopened.markSeen(listOf("new")) }
+    }
+
+    @Test
+    fun `a cancelled page is not mistaken for a closed room`() = runTest {
+        val rooms = ProductKeptRooms(access, backgroundScope)
+        backgroundScope.launch { rooms.windows(roomRef).collect {} }
+        runCurrent()
+        val cancelled = CancellationException("screen stopped")
+        coEvery { room.loadOlder() } throws cancelled
+
+        val failure = try {
+            rooms.loadOlder(roomRef)
+            null
+        } catch (error: CancellationException) {
+            error
+        }
+
+        assertEquals(cancelled, failure)
+        assertTrue(rooms.markSeen(roomRef, listOf("still open")))
     }
 
     @Test

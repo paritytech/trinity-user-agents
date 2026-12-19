@@ -164,6 +164,15 @@ async function run() {
     await Promise.all([relay && notice(relay, /: 2 connected/), page.goto(url)]);
     await expect(page.locator("#worker")).toContainText("running", { timeout: 30_000 });
     await checkPaneLayout(page);
+    if (!reactions) {
+      await Promise.all([
+        notice(relay, /: 2 connected/),
+        page.waitForEvent("load"),
+        page.locator("#restart").click(),
+      ]);
+      await expect(page.locator("#worker")).toContainText("running", { timeout: 30_000 });
+      console.log("PASS: pane widths and Worker reconnected after restart");
+    }
     const open = async (name) => {
       await page.getByText(name, { exact: true }).and(page.locator("#rooms b")).click();
       await expect(page.locator("#roomname")).toHaveText(name);

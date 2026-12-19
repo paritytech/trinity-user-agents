@@ -64,7 +64,8 @@ fn the_first_page_shows_the_newest_messages_still_unread() {
 fn a_reload_replays_only_concurrent_changes_including_seen_reactions() {
 	let mut window = opened(&["cached", "m2"], None);
 	assert!(window.start_first_page(), "the screen is reloading");
-	window.begin_reaction("m2", "👍".into()).unwrap();
+	let (_, reaction) = window.begin_reaction("m2", "👍".into()).unwrap();
+	window.accept(reaction);
 	window.apply(ChatFeedUpdate::ReactionPlaced {
 		message_id: "m2".into(),
 		participant_id: "contact".into(),
@@ -270,6 +271,93 @@ fn a_new_reaction_of_the_user_replaces_the_one_before_until_undone() {
 		ChatUserAction::ReactionRemoved { message_id: "m1".into(), emoji: "👍".into() }
 	);
 	assert!(window.begin_reaction("m9", "👍".into()).is_none());
+}
+
+#[test]
+fn a_refused_edit_preserves_receipts_and_other_fields_in_the_window_and_cache() {
+	let mut window = opened(&["m1"], None);
+	let (_, edit) = window.begin_edit("m1", "pending".into(), 9).unwrap();
+	let (_, reaction) = window.begin_reaction("m1", "👍".into()).unwrap();
+	window.apply(ChatFeedUpdate::StatusChanged {
+		message_id: "m1".into(),
+		status: ChatMessageStatus::Read,
+	});
+	let mut expected = message("m1", "contact", ChatMessageStatus::Read);
+	assert_eq!(window.cache_entry().unwrap().messages, [expected.clone()]);
+	window.accept(reaction);
+	window.undo(edit);
+	expected.reactions = vec![ChatReactionSummary {
+		emoji: "👍".into(),
+		count: 1,
+		reacted_by_user: true,
+		unseen: false,
+	}];
+	assert_eq!(window.cache_entry().unwrap().messages, [expected.clone()]);
+	assert_eq!(held(&window, "m1"), Some(expected));
+}
+
+#[test]
+fn overlapping_refusals_reveal_only_the_last_accepted_edit_even_across_a_reload() {
+	let mut window = opened(&["m1"], None);
+	assert!(window.start_first_page(), "the snapshot predates these edits");
+	let (_, accepted) = window.begin_edit("m1", "accepted".into(), 5).unwrap();
+	let (_, earlier) = window.begin_edit("m1", "rejected".into(), 6).unwrap();
+	let (_, latest) = window.begin_edit("m1", "latest".into(), 6).unwrap();
+	window.accept(accepted);
+	window.undo(earlier);
+	assert!(window.take_first_page(page(&["m1"], None)), "the delayed page arrives");
+	assert_eq!(held(&window, "m1").unwrap().body, ChatMessageBody::Text { text: "latest".into() });
+	window.undo(latest);
+	let mut expected = contact("m1");
+	expected.body = ChatMessageBody::Text { text: "accepted".into() };
+	expected.edited_at = Some(5);
+	assert_eq!(held(&window, "m1"), Some(expected));
+}
+
+#[test]
+fn rejecting_overlapping_reactions_preserves_the_peer_count_and_an_intervening_edit() {
+	let mut window = opened(&["m1"], None);
+	let (_, original) = window.begin_reaction("m1", "⭐".into()).unwrap();
+	window.accept(original);
+	let (_, first) = window.begin_reaction("m1", "👍".into()).unwrap();
+	let (_, last) = window.begin_reaction("m1", "🎉".into()).unwrap();
+	window.apply(ChatFeedUpdate::ReactionPlaced {
+		message_id: "m1".into(),
+		participant_id: "peer".into(),
+		emoji: "🎉".into(),
+	});
+	let (_, edit) = window.begin_edit("m1", "draft".into(), 7).unwrap();
+	let mut expected = contact("m1");
+	expected.body = ChatMessageBody::Text { text: "product".into() };
+	expected.edited_at = Some(8);
+	window.apply(ChatFeedUpdate::Edited {
+		message_id: "m1".into(),
+		body: expected.body.clone(),
+		edited_at: 8,
+	});
+	window.undo(first);
+	window.undo(last);
+	window.undo(edit);
+	expected.reactions = vec![
+		ChatReactionSummary { emoji: "⭐".into(), count: 1, reacted_by_user: true, unseen: false },
+		ChatReactionSummary {
+			emoji: "🎉".into(), count: 1, reacted_by_user: false, unseen: true
+		},
+	];
+	assert_eq!(held(&window, "m1"), Some(expected));
+}
+
+#[test]
+fn a_deleted_message_drops_its_pending_changes_even_if_the_id_is_reused() {
+	let mut window = opened(&["m1"], None);
+	let (_, edit) = window.begin_edit("m1", "draft".into(), 9).unwrap();
+	let (_, reaction) = window.begin_reaction("m1", "👍".into()).unwrap();
+	window.remove("m1");
+	let replacement = message("m1", "peer", ChatMessageStatus::Read);
+	window.insert_live(replacement.clone());
+	window.accept(edit);
+	window.undo(reaction);
+	assert_eq!(held(&window, "m1"), Some(replacement));
 }
 
 // The host tells the product only news: a newer message the user saw, or a

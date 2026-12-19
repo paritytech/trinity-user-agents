@@ -299,25 +299,23 @@ enum PageOp {
 }
 
 /// The room a page has open.
-enum OpenRoom {
-	/// A room the host stores: the page hears its refusals.
-	Stored { room_id: String, refusals: Refusals },
-	/// A room whose product keeps its messages: the core's screen of it.
-	Product {
-		room_id: String,
-		room: Arc<NativeProductRoom>,
-		refusals: Refusals,
-		events: mpsc::UnboundedReceiver<NativeProductRoomWindow>,
-	},
+struct OpenRoom {
+	room_id: String,
+	ended: BoxFuture<'static, ()>,
+	refusals: Refusals,
+	product: Option<ProductScreen>,
 }
 
-impl Drop for OpenRoom {
+struct ProductScreen {
+	room: Arc<NativeProductRoom>,
+	events: mpsc::UnboundedReceiver<NativeProductRoomWindow>,
+}
+
+impl Drop for ProductScreen {
 	/// The screen closes with the page that showed it, even while an action
 	/// started on it still waits for the product.
 	fn drop(&mut self) {
-		if let Self::Product { room, .. } = self {
-			room.close_room();
-		}
+		self.room.close_room();
 	}
 }
 
@@ -737,14 +735,46 @@ impl ChatSurface {
 				},
 			};
 		}
-		let (name, req_id) = (op.name(), op.req_id());
-		let Some(OpenRoom::Stored { room_id, .. } | OpenRoom::Product { room_id, .. }) = open
-		else {
+		let req_id = op.req_id();
+		let Some(OpenRoom { room_id, ended, product, .. }) = open else {
 			return Some(error_reply(Some(req_id), "room is not open".to_owned()));
 		};
 		if room_id.as_str() != op.room_id() {
 			return Some(error_reply(Some(req_id), "room is no longer open".to_owned()));
 		}
+		if product.is_none() &&
+			let PageOp::Post { room_id, text, reply_to, .. } = op
+		{
+			let quoted = tokio::select! {
+				biased;
+				_ = ended => return Some(close_screen(open)),
+				quoted = self.quote(&room_id, reply_to.as_deref()) => quoted,
+			};
+			// Once the store accepts the write it can commit even if the screen
+			// closes. Finish the MessagePosted handoff to the original Workers.
+			let result = match quoted {
+				Ok(quoted) => self.post(&room_id, text, reply_to, quoted).await,
+				Err(reason) => Err(reason),
+			};
+			return Some(match result {
+				Ok(ok) => answer_ok("post", req_id, ok),
+				Err(reason) => error_reply(Some(req_id), reason),
+			});
+		}
+		tokio::select! {
+			biased;
+			_ = ended => Some(close_screen(open)),
+			answer = self.apply_open(op, product.as_ref(), later) => answer,
+		}
+	}
+
+	async fn apply_open(
+		&self,
+		op: PageOp,
+		product: Option<&ProductScreen>,
+		later: &mpsc::UnboundedSender<Value>,
+	) -> Option<Value> {
+		let (name, req_id) = (op.name(), op.req_id());
 		if let PageOp::Reactions { room_id, message_id, .. } = op {
 			let request = ProductChatReactionsQueryRequest { room_id, message_id };
 			let query = self.store().query_reactions(&self.product_id, request);
@@ -772,7 +802,7 @@ impl ChatSurface {
 				.await
 				.map(|applied| json!({ "applied": applied }))
 				.map_err(|error| refused(op.room_id(), error))
-		} else if let Some(OpenRoom::Product { room, .. }) = open {
+		} else if let Some(ProductScreen { room, .. }) = product {
 			return on_product_room(self, op, Arc::clone(room), later);
 		} else {
 			self.on_host_room(op).await
@@ -786,9 +816,6 @@ impl ChatSurface {
 	/// Apply `op` in a room the host stores.
 	async fn on_host_room(&self, op: PageOp) -> Result<Value, String> {
 		match op {
-			PageOp::Post { room_id, text, reply_to, .. } => {
-				self.post(&room_id, text, reply_to).await
-			},
 			PageOp::Edit { room_id, message_id, text, .. } => {
 				self.edit(&room_id, &message_id, text).await
 			},
@@ -806,6 +833,7 @@ impl ChatSurface {
 	/// Open `room_id` as a phone opens it: the core's screen of a room whose
 	/// product keeps its messages, or the refusals of a room the host stores.
 	async fn open_room(&self, room_id: String) -> Result<OpenRoom, String> {
+		let ended = self.store().room_declaration_ended(&self.product_id, &room_id);
 		let room = self
 			.store()
 			.room(&self.product_id, &room_id)
@@ -813,16 +841,25 @@ impl ChatSurface {
 			.map_err(|error| refused(&room_id, error))?
 			.ok_or_else(|| refused(&room_id, ChatStoreError::UnknownRoom))?;
 		let refusals = self.store().subscribe_refusals(&self.product_id, &room_id);
-		if !room.config.product_source {
-			return Ok(OpenRoom::Stored { room_id, refusals });
+		let product = if room.config.product_source {
+			let (relay, events) = mpsc::unbounded();
+			let room = self
+				.store()
+				.open_product_room(&self.product_id, &room_id, Arc::new(WindowRelay(relay)))
+				.await
+				.map_err(|error| refused(&room_id, error))?;
+			Some(ProductScreen { room, events })
+		} else {
+			None
+		};
+		Ok(OpenRoom { room_id, ended, refusals, product })
+	}
+
+	async fn quote(&self, room_id: &str, reply_to: Option<&str>) -> Result<Option<String>, String> {
+		match reply_to {
+			Some(id) => Ok(Some(self.message(room_id, id).await?.stored_id)),
+			None => Ok(None),
 		}
-		let (relay, events) = mpsc::unbounded();
-		let room = self
-			.store()
-			.open_product_room(&self.product_id, &room_id, Arc::new(WindowRelay(relay)))
-			.await
-			.map_err(|error| refused(&room_id, error))?;
-		Ok(OpenRoom::Product { room_id, room, events, refusals })
 	}
 
 	/// Keep a text the user sent. Exactly one of the host and the core tells
@@ -833,11 +870,9 @@ impl ChatSurface {
 		room_id: &str,
 		text: String,
 		reply_to: Option<String>,
+		quoted: Option<String>,
 	) -> Result<Value, String> {
-		let quoted = match &reply_to {
-			Some(message_id) => Some(self.message(room_id, message_id).await?.stored_id),
-			None => None,
-		};
+		let workers: Vec<_> = self.lock_workers().live.values().cloned().collect();
 		let body = ChatMessageBody::Text { text: text.clone() };
 		let sent = self
 			.store()
@@ -855,7 +890,9 @@ impl ChatSurface {
 			NativeChatSendRoute::UserAction => Value::Null,
 			NativeChatSendRoute::MessagePosted => {
 				let posted = ChatActionPayload::MessagePosted(ChatMessageContent::Text { text });
-				Value::from(self.publish(room_id, posted).map_err(|error| error.to_string())?)
+				Value::from(
+					Self::publish(workers, room_id, posted).map_err(|error| error.to_string())?,
+				)
 			},
 		};
 		Ok(json!({
@@ -927,7 +964,7 @@ impl ChatSurface {
 	/// Publish one action to every live worker, answering how many took it,
 	/// or the first refusal once every worker was offered it.
 	fn publish(
-		&self,
+		workers: Vec<Arc<PublishAction>>,
 		room_id: &str,
 		payload: ChatActionPayload,
 	) -> Result<usize, ProductRuntimeError> {
@@ -936,7 +973,6 @@ impl ChatSurface {
 			peer: PEER.to_owned(),
 			payload,
 		};
-		let workers: Vec<_> = self.lock_workers().live.values().cloned().collect();
 		let mut accepted = 0;
 		let mut refusal = None;
 		for publish in workers {
@@ -956,31 +992,29 @@ impl ChatSurface {
 /// stores, the window of a room whose product keeps its messages, or that the
 /// core closed that window. With no room open, it never comes.
 async fn next_open_event(open: &mut Option<OpenRoom>) -> Value {
-	loop {
-		let event = match open.as_mut() {
+	let Some(OpenRoom { room_id, ended, refusals, product }) = open else {
+		return std::future::pending().await;
+	};
+	let window = async {
+		match product {
+			Some(screen) => screen.events.next().await,
 			None => std::future::pending().await,
-			Some(OpenRoom::Stored { room_id, refusals }) => {
-				refusals.next().await.map(|refusal| refusal_json(room_id, &refusal))
-			},
-			Some(OpenRoom::Product { room_id, events, refusals, .. }) => match tokio::select! {
-				Some(refusal) = refusals.next() => return refusal_json(room_id, &refusal),
-				window = events.next() => window,
-			} {
-				Some(window) => Some(window_json(room_id, &window)),
-				// The room no longer keeps its messages in the product, or
-				// is gone: the page opens it again.
-				None => {
-					let closed = json!({ "kind": "roomClosed", "roomId": room_id });
-					*open = None;
-					return closed;
-				},
-			},
-		};
-		match event {
-			Some(event) => return event,
-			None => *open = None,
 		}
+	};
+	tokio::select! {
+		biased;
+		_ = ended => {},
+		Some(refusal) = refusals.next() => return refusal_json(room_id, &refusal),
+		update = window => if let Some(update) = update {
+			return window_json(room_id, &update);
+		},
 	}
+	close_screen(open)
+}
+
+fn close_screen(open: &mut Option<OpenRoom>) -> Value {
+	let room = open.take().expect("only an open room can close");
+	json!({ "kind": "roomClosed", "roomId": room.room_id })
 }
 
 /// Apply `op` on the core's screen of a room whose product keeps its
@@ -992,7 +1026,7 @@ fn on_product_room(
 	later: &mpsc::UnboundedSender<Value>,
 ) -> Option<Value> {
 	let (name, req_id) = (op.name(), op.req_id());
-	let answer: BoxFuture<'static, Value> = match op {
+	let mut answer: BoxFuture<'static, Value> = match op {
 		PageOp::Seen { message_id, .. } => {
 			room.mark_seen(vec![message_id]);
 			return Some(answer_ok(name, req_id, json!({ "type": "Seen" })));
@@ -1035,6 +1069,11 @@ fn on_product_room(
 		PageOp::SendAsNew { .. } |
 		PageOp::Discard { .. } => return None,
 	};
+	// Capture the screen's current epoch before a restart can replace it
+	// while the spawned task is waiting to run.
+	if let Some(ok) = answer.as_mut().now_or_never() {
+		return Some(answer_ok(name, req_id, ok));
+	}
 	let later = later.clone();
 	tokio::spawn(async move {
 		let ok = answer.await;

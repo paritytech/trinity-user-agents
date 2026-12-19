@@ -301,6 +301,31 @@ async fn a_post_in_an_unregistered_room_reaches_every_worker_as_message_posted()
 	assert!(fixture.sent().is_empty());
 }
 
+#[tokio::test]
+async fn a_committed_post_reaches_only_its_original_worker_after_redeclaration() -> Result<()> {
+	let fixture = Fixture::new().await;
+	let (original, _original) = attach(&fixture.page);
+	let mut open = Some(fixture.page.open_room("daily".into()).await.unwrap());
+	let (later, _answers) = mpsc::unbounded();
+	let mut revisions = fixture.store().observe_revisions();
+	revisions.next().await.expect("initial revision")?;
+	let post = r#"{"op":"post","roomId":"daily","reqId":7,"text":"hello"}"#;
+	let mut pending = std::pin::pin!(fixture.page.apply(post, &mut open, &later));
+	let first = futures::poll!(&mut pending);
+	tokio::time::timeout(Duration::from_secs(2), revisions.next())
+		.await?
+		.expect("post commit")?;
+	create_room(fixture.store(), &product(), "daily").await;
+	let (next, _next) = attach(&fixture.page);
+	let reply = match first {
+		std::task::Poll::Ready(reply) => reply,
+		std::task::Poll::Pending => pending.await,
+	};
+	assert_eq!(reply.unwrap()["ok"]["workers"], 1);
+	assert_eq!((original.received(), next.received()), (vec![posted("hello")], Vec::new()));
+	Ok(())
+}
+
 /// In a room the product registered, the core sends the message as a user
 /// action, under the id the store gave it and quoting the id the product
 /// knows. The host posts nothing, so the product hears of it once.
@@ -622,6 +647,28 @@ async fn the_page_shows_and_acts_on_the_rooms_of_its_product_only() -> Result<()
 }
 
 #[tokio::test]
+async fn replacing_a_room_closes_its_subscription_and_rejects_a_late_post() -> Result<()> {
+	let fixture = Fixture::new().await;
+	let (worker, _attachment) = attach(&fixture.page);
+	let mut open = Some(fixture.page.open_room("daily".into()).await.unwrap());
+	let closed = json!({"kind":"roomClosed", "roomId":"daily"});
+	create_room(fixture.store(), &product(), "daily").await;
+	let event = tokio::time::timeout(Duration::from_secs(2), next_open_event(&mut open)).await?;
+	assert_eq!(event, closed);
+	assert!(open.is_none(), "the old refusal subscription must end even when the id stays");
+
+	open = Some(fixture.page.open_room("daily".into()).await.unwrap());
+	fixture.store().delete_room(&product().product_id, "daily").await?;
+	create_room(fixture.store(), &product(), "daily").await;
+	let (later, _answers) = mpsc::unbounded();
+	let post = r#"{"op":"post","roomId":"daily","reqId":1,"text":"late"}"#;
+	assert_eq!(fixture.page.apply(post, &mut open, &later).await, Some(closed));
+	assert!(worker.received().is_empty(), "the replacement Worker gets no stale action");
+	assert!(fixture.messages("daily").await.is_empty(), "the replacement room starts empty");
+	Ok(())
+}
+
+#[tokio::test]
 async fn a_late_operation_cannot_change_the_previous_room() {
 	let fixture = Fixture::new().await;
 	create_room(fixture.store(), &product(), "second").await;
@@ -838,7 +885,7 @@ async fn a_room_the_host_stores_takes_no_product_room_operation() {
 	let (later, mut answers) = mpsc::unbounded();
 	let opened = fixture.page.apply(r#"{"op":"open","roomId":"daily"}"#, &mut open, &later).await;
 	assert!(opened.is_none(), "opening a room the host stores is not answered");
-	assert!(matches!(open, Some(OpenRoom::Stored { .. })), "the page hears its refusals");
+	assert!(matches!(open, Some(OpenRoom { product: None, .. })), "the page hears its refusals");
 
 	for op in [
 		json!({"op":"older","reqId":1,"roomId":"daily"}),

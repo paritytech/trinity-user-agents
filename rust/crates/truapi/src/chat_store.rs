@@ -20,35 +20,38 @@ mod migration;
 mod outbox;
 mod product_rooms;
 
-use core::fmt;
+use core::{fmt, future::Future};
 use std::{
-	collections::{BTreeMap, BTreeSet},
+	collections::{BTreeMap, BTreeSet, HashMap},
 	path::Path,
 	str::FromStr,
 	sync::{Arc, Mutex, Weak},
 };
 
 use futures::{
-	channel::mpsc,
+	FutureExt,
+	channel::{mpsc, oneshot},
+	future::{self, BoxFuture},
 	stream::{self, BoxStream, StreamExt},
 };
 use parity_scale_codec::{DecodeAll, Encode};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use tokio::sync::watch;
 use truapi::latest::{
-	ChatBotRegistrationStatus, ChatFeedUpdate, ChatIconChange, ChatMessageBody, ChatMessageContent,
-	ChatMessageOrigin, ChatMessageStatus, ChatPreviewMessage, ChatReactionSummary, ChatRoom,
-	ChatRoomBadge, ChatRoomConfig, ChatRoomFooter, ChatRoomPreview, ChatRoomRegistrationStatus,
-	ChatMessage, ChatUserAction, ProductChatUserActionRequest,
-	GenericError, HostChatCreateRoomError, HostChatCreateRoomRequest, HostChatDeleteRoomRequest,
-	HostChatListSubscribeItem, HostChatPostMessageError, HostChatPostMessageRequest,
-	HostChatPostMessageResponse, HostChatRegisterBotError, HostChatRegisterBotRequest,
-	HostChatRegisterBotResponse, HostChatSetRoomFooterRequest, HostChatSetRoomMetadataRequest,
-	HostChatSetRoomPreviewRequest, HostChatUpdateFeedRequest, ImageSource,
+	ChatBotRegistrationStatus, ChatFeedUpdate, ChatIconChange, ChatMessage, ChatMessageBody,
+	ChatMessageContent, ChatMessageOrigin, ChatMessageStatus, ChatPreviewMessage,
+	ChatReactionSummary, ChatRoom, ChatRoomBadge, ChatRoomConfig, ChatRoomFooter, ChatRoomPreview,
+	ChatRoomRegistrationStatus, ChatUserAction, GenericError, HostChatCreateRoomError,
+	HostChatCreateRoomRequest, HostChatDeleteRoomRequest, HostChatListSubscribeItem,
+	HostChatPostMessageError, HostChatPostMessageRequest, HostChatPostMessageResponse,
+	HostChatRegisterBotError, HostChatRegisterBotRequest, HostChatRegisterBotResponse,
+	HostChatSetRoomFooterRequest, HostChatSetRoomMetadataRequest, HostChatSetRoomPreviewRequest,
+	HostChatUpdateFeedError, HostChatUpdateFeedRequest, ImageSource, ProductChatUserActionRequest,
 };
 
 use crate::{
 	CancellationToken, NativeSubscription, ProductId, Spawner,
+	host_internal::chat_store::{ProductRequestOrigin, UserActionStore},
 	host_logic::{
 		chat_rooms::{
 			ChatFeedDecision, ChatFeedMatches, ChatFeedRead, ChatFeedRoomSnapshot, ChatFeedWrite,
@@ -67,7 +70,7 @@ use crate::{
 	unix_time::current_unix_millis,
 };
 
-use product_rooms::ProductRoomKey;
+use product_rooms::{ProductRoomEvent, ProductRoomKey};
 pub use product_rooms::{
 	NativeProductRoom, NativeProductRoomActionOutcome, NativeProductRoomEdge,
 	NativeProductRoomMessage, NativeProductRoomObserver, NativeProductRoomPage,
@@ -77,7 +80,9 @@ pub use product_rooms::{
 };
 
 pub use migration::CHAT_SCHEMA_VERSION;
-pub use outbox::{ChatOutboxNext, ChatOutboxRoom, ChatOutboxSession, FailureAction, OutboxSender};
+pub use outbox::{
+	ChatOutboxNext, ChatOutboxRoom, ChatOutboxSession, FailureAction, OutboxDispatch, OutboxSender,
+};
 
 /// The native hosts page product rooms but do not show who reacted.
 const CHAT_HOST_SUPPORT: ChatHostRoomSupport =
@@ -86,6 +91,7 @@ const CHAT_HOST_SUPPORT: ChatHostRoomSupport =
 const BUSY_TIMEOUT: core::time::Duration = core::time::Duration::from_secs(5);
 
 /// Why a chat store operation failed.
+#[must_use]
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum ChatStoreError {
 	/// The chat database could not be opened or read.
@@ -399,6 +405,7 @@ pub struct PendingChatUserAction {
 	/// The action.
 	pub request: ProductChatUserActionRequest,
 	origin: Option<UserActionOrigin>,
+	config_generation: u32,
 	undo: PendingUndo,
 }
 
@@ -408,13 +415,18 @@ pub struct PendingChatUserAction {
 struct UserActionOrigin {
 	owner: i64,
 	session: Option<CancellationToken>,
+	worker: Option<watch::Receiver<Option<u64>>>,
 	outbox: Option<Weak<ChatOutboxSession>>,
 }
 
 impl UserActionOrigin {
 	fn is_current(&self, store: &SqliteChatStore) -> bool {
-		store.owns_user_actions(self.owner) &&
-			self.session.as_ref().is_some_and(|session| !session.is_cancelled())
+		store.owns_user_actions(self.owner) && self.session.is_some() && !self.expired()
+	}
+
+	fn expired(&self) -> bool {
+		self.session.as_ref().is_some_and(CancellationToken::is_cancelled) ||
+			self.worker.as_ref().is_some_and(|worker| worker.has_changed().is_err())
 	}
 }
 
@@ -752,8 +764,8 @@ impl RevisionWatch {
 	}
 }
 
-impl NativeChatStore {
-	pub(crate) fn core(&self) -> Arc<SqliteChatStore> {
+impl crate::host_internal::chat_store::NativeChatStoreExt for NativeChatStore {
+	fn core(&self) -> Arc<SqliteChatStore> {
 		Arc::clone(&self.store)
 	}
 }
@@ -1205,6 +1217,7 @@ pub struct SqliteChatStore {
 struct ChatRoutes {
 	owner: Option<UserActionOwner>,
 	outbox_session: Option<Weak<ChatOutboxSession>>,
+	declarations: HashMap<ProductRoomKey, Weak<CancellationToken>>,
 	/// The rooms whose product keeps their messages, in memory only.
 	product_rooms: ProductRoomRoutes,
 }
@@ -1229,6 +1242,31 @@ struct UserActionOwner {
 	id: i64,
 	session: Arc<SessionState>,
 	sink: UserActionSink,
+	rooms: HashMap<ProductId, HashMap<String, RegisteredRoom>>,
+}
+
+impl UserActionOwner {
+	fn worker(&self, product: &ProductId, room: &str) -> Option<watch::Receiver<Option<u64>>> {
+		Some(self.rooms.get(product)?.get(room)?.worker.subscribe())
+	}
+
+	fn preferred_worker(&self, product: &ProductId, room: &str, generation: u32) -> Option<u64> {
+		let room = self.rooms.get(product)?.get(room)?;
+		if room.config_generation != generation ||
+			room.preference_session.as_ref().is_none_or(CancellationToken::is_cancelled)
+		{
+			return None;
+		}
+		*room.worker.borrow()
+	}
+}
+
+/// A new connection can take over the same declaration. A new declaration
+/// closes the channel, even when its room id and configuration are identical.
+struct RegisteredRoom {
+	config_generation: u32,
+	worker: watch::Sender<Option<u64>>,
+	preference_session: Option<CancellationToken>,
 }
 
 /// What a registration of a room for user actions did.
@@ -1239,7 +1277,7 @@ pub enum UserActionRegistration {
 	Registered,
 	/// The store holds no room of the product with this id.
 	UnknownRoom,
-	/// Another runtime owns the store's user actions now, or none does.
+	/// The runtime or Worker no longer owns this registration.
 	NotOwner,
 }
 
@@ -1319,6 +1357,22 @@ impl SqliteChatStore {
 		product_rooms::open_product_room(self, key, observer).await
 	}
 
+	/// End a screen when its room is deleted or declared again.
+	///
+	/// Capture the declaration before reading the room. Reusing its id does
+	/// not extend this lifetime, even if the configuration is identical.
+	pub fn room_declaration_ended(
+		&self,
+		product_id: &ProductId,
+		room_id: &str,
+	) -> BoxFuture<'static, ()> {
+		let declaration = self.product_declaration(product_id, room_id);
+		async move {
+			declaration.cancelled().await;
+		}
+		.boxed()
+	}
+
 	/// The refusals of `room_id` of `product_id` from now on. A refusal made
 	/// before this call, or after the receiver is dropped, never arrives.
 	pub fn subscribe_refusals(
@@ -1364,11 +1418,8 @@ impl SqliteChatStore {
 		// Above 1, which no earlier registration holds, and fresh for each
 		// ownership, also across processes.
 		let id = i64::try_from(rand::random::<u64>() >> 2).unwrap_or(i64::MAX) + 2;
-		let routes = ChatRoutes {
-			owner: Some(UserActionOwner { id, session, sink }),
-			product_rooms,
-			outbox_session: None,
-		};
+		let owner = UserActionOwner { id, session, sink, rooms: HashMap::new() };
+		let routes = ChatRoutes { owner: Some(owner), product_rooms, ..ChatRoutes::default() };
 		let previous = core::mem::replace(&mut *self.lock_routes(), routes);
 		previous.product_rooms.retired().cancel();
 		id
@@ -1416,9 +1467,13 @@ impl SqliteChatStore {
 			actions
 				.into_iter()
 				.filter_map(|action| pending.track(action))
-				.filter_map(|action| match (routes.owner.as_ref(), &action.origin) {
-					(Some(current), Some(origin)) if current.id == origin.owner => (current.sink)(action),
-					_ => Some(action),
+				.filter_map(|action| {
+					let Some(current) = routes.owner.as_ref() else { return Some(action) };
+					let Some(origin) = action.origin.as_ref() else { return Some(action) };
+					if current.id != origin.owner {
+						return Some(action);
+					}
+					(current.sink)(action)
 				})
 				.collect()
 		};
@@ -1455,11 +1510,35 @@ impl SqliteChatStore {
 			.await
 	}
 
-	fn user_action_origin(&self) -> Option<UserActionOrigin> {
+	/// SQLite can commit after the caller drops its future. Once the job starts,
+	/// the core must finish the handoff even when nobody waits for the result.
+	async fn complete_write<T: Send + 'static>(
+		job: impl Future<Output = Result<T, ChatStoreError>> + Send + 'static,
+	) -> Result<T, ChatStoreError> {
+		let spawner = Spawner::shared_native()
+			.map_err(|error| ChatStoreError::Database { reason: error.to_string() })?;
+		let (deliver, result) = oneshot::channel();
+		spawner.spawn(async move {
+			if !deliver.is_canceled() {
+				let _ = deliver.send(job.await);
+			}
+		});
+		result.await.map_err(|_| ChatStoreError::Database {
+			reason: "the chat write ended without a result".into(),
+		})?
+	}
+
+	fn action_origin(&self, product: &ProductId, room: &str) -> Option<UserActionOrigin> {
+		self.capture_origin(Some((product, room)))
+	}
+
+	fn capture_origin(&self, room: Option<(&ProductId, &str)>) -> Option<UserActionOrigin> {
 		let routes = self.lock_routes();
-		routes.owner.as_ref().map(|owner| UserActionOrigin {
+		let owner = routes.owner.as_ref()?;
+		Some(UserActionOrigin {
 			owner: owner.id,
 			session: owner.session.lifetime(),
+			worker: room.and_then(|(product, room)| owner.worker(product, room)),
 			outbox: routes.outbox_session.clone(),
 		})
 	}
@@ -1469,37 +1548,57 @@ impl SqliteChatStore {
 			origin.is_none_or(|origin| origin.session.is_none() || origin.is_current(self))
 	}
 
-	/// Capture the session before any wait, but decide routing against the
-	/// owner in the transaction. A replacement cannot take the earlier action.
-	async fn write_user_action<T, F>(&self, write: F) -> Result<T, ChatStoreError>
+	/// Capture the session and declaration before any wait, but decide routing
+	/// against the owner in the transaction.
+	async fn write_user_action<T, F>(
+		&self,
+		product: &ProductId,
+		room_id: &str,
+		write: F,
+	) -> Result<T, ChatStoreError>
 	where
 		F: FnOnce(
 				&Connection,
 				Option<UserActionOrigin>,
+				ProductId,
+				RoomRow,
 			) -> Result<(T, Vec<PendingChatUserAction>), ChatStoreError>
 			+ Send
 			+ 'static,
 		T: Send + 'static,
 	{
-		let origin = self.user_action_origin();
-		let mut order = self.user_action_order.lock().await;
+		let mut origin = self.action_origin(product, room_id);
+		let declaration = self.product_declaration(product, room_id);
+		let mut order = self.user_action_order.lock_arc().await;
+		if declaration.is_cancelled() {
+			return Err(ChatStoreError::NotConfigured);
+		}
+		// Only a first registration can be picked up while waiting. Never
+		// renew a captured declaration after it expires.
+		if let Some(origin) = &mut origin && origin.worker.is_none() {
+			origin.worker = self.lock_routes().owner.as_ref().and_then(|owner| owner.worker(product, room_id));
+		}
+		let product = product.clone();
+		let room_id = room_id.to_owned();
 		let store = self.clone();
-		let (value, actions) = self
-			.write(move |conn| {
-				let current = store.user_action_owner();
-				if current != origin.as_ref().map(|origin| origin.owner) ||
-					origin
-						.as_ref()
-						.and_then(|origin| origin.session.as_ref())
-						.is_some_and(CancellationToken::is_cancelled)
-				{
-					return Err(ChatStoreError::NotConfigured);
-				}
-				write(conn, origin)
-			})
-			.await?;
-		self.submit(&mut order, actions).await;
-		Ok(value)
+		Self::complete_write(async move {
+			let owner = store.clone();
+			let (value, actions) = store
+				.write(move |conn| {
+					let current = owner.user_action_owner();
+					if current != origin.as_ref().map(|origin| origin.owner) ||
+						origin.as_ref().is_some_and(UserActionOrigin::expired)
+					{
+						return Err(ChatStoreError::NotConfigured);
+					}
+					let room = host_stored_room(conn, &product, &room_id)?;
+					write(conn, origin, product, room)
+				})
+				.await?;
+			store.submit(&mut order, actions).await;
+			Ok(value)
+		})
+		.await
 	}
 
 	async fn read<T, F>(&self, f: F) -> Result<T, ChatStoreError>
@@ -1537,7 +1636,7 @@ impl SqliteChatStore {
 		product_id: &ProductId,
 	) -> Result<Vec<NativeChatRoom>, ChatStoreError> {
 		let product = product_id.clone();
-		let origin = self.user_action_origin();
+		let origin = self.capture_origin(None);
 		let account = self.signed_in_account();
 		let pending = self.user_action_order.lock().await;
 		let visible = pending.visibility(self);
@@ -1566,7 +1665,7 @@ impl SqliteChatStore {
 	) -> Result<Option<NativeChatRoom>, ChatStoreError> {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
-		let origin = self.user_action_origin();
+		let origin = self.capture_origin(None);
 		let account = self.signed_in_account();
 		let pending = self.user_action_order.lock().await;
 		let visible = pending.visibility(self);
@@ -1591,7 +1690,7 @@ impl SqliteChatStore {
 	) -> Result<Vec<NativeChatMessage>, ChatStoreError> {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
-		let origin = self.user_action_origin();
+		let origin = self.capture_origin(None);
 		let account = self.signed_in_account();
 		let pending = self.user_action_order.lock().await;
 		let visible = pending.visibility(self);
@@ -1669,7 +1768,13 @@ impl SqliteChatStore {
 				let now = to_i64(current_unix_millis());
 				let chat_key = product_chat_key(&product, &room_id);
 				let inserted = conn.execute(
-					"INSERT INTO chat_rooms (product_id, room_id, chat_key, name, icon, description, placeholder, footer, config, config_generation, preview, badge_kind, badge_count, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, NULL, NULL, NULL, NULL, NULL, 0, NULL, 0, 0, ?5, ?5) ON CONFLICT(product_id, room_id) DO NOTHING",
+					r#"INSERT INTO chat_rooms (
+					       product_id, room_id, chat_key, name, icon, description, placeholder,
+					       footer, config, config_generation, preview, badge_kind, badge_count,
+					       created_at, updated_at
+					   )
+					   VALUES (?1, ?2, ?3, ?4, NULL, NULL, NULL, NULL, NULL, 0, NULL, 0, 0, ?5, ?5)
+					   ON CONFLICT(product_id, room_id) DO NOTHING"#,
 					params![product.as_str(), room_id, chat_key, name, now],
 				)?;
 				if inserted > 0 {
@@ -1710,11 +1815,10 @@ impl SqliteChatStore {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
 		self.read(move |conn| {
-			let imported: i64 = conn.query_row(
-				"SELECT EXISTS(SELECT 1 FROM chat_imported_rooms WHERE product_id = ?1 AND room_id = ?2)",
-				params![product.as_str(), room_id],
-				|row| row.get(0),
-			)?;
+			let imported: i64 =
+				conn.query_row(ROOM_IMPORTED, params![product.as_str(), room_id], |row| {
+					row.get(0)
+				})?;
 			if imported != 0 || load_room(conn, &product, &room_id)?.is_some() {
 				return Ok(LegacyRoomOwnership::Imported);
 			}
@@ -1745,14 +1849,17 @@ impl SqliteChatStore {
 				Some(false) => false,
 				Some(true) => {
 					conn.execute(
-						"UPDATE chat_legacy_room_blocks SET retryable = 0, blocked_at = ?3 WHERE product_id = ?1 AND room_id = ?2",
+						r#"UPDATE chat_legacy_room_blocks
+						   SET retryable = 0, blocked_at = ?3
+						   WHERE product_id = ?1 AND room_id = ?2"#,
 						params![product.as_str(), room_id, to_i64(current_unix_millis())],
 					)?;
 					true
 				},
 				None => {
 					conn.execute(
-						"INSERT INTO chat_legacy_room_blocks (product_id, room_id, blocked_at, retryable) VALUES (?1, ?2, ?3, 0)",
+						r#"INSERT INTO chat_legacy_room_blocks (product_id, room_id, blocked_at, retryable)
+						   VALUES (?1, ?2, ?3, 0)"#,
 						params![product.as_str(), room_id, to_i64(current_unix_millis())],
 					)?;
 					true
@@ -1782,7 +1889,8 @@ impl SqliteChatStore {
 				return Ok(());
 			}
 			conn.execute(
-				"INSERT INTO chat_legacy_room_blocks (product_id, room_id, blocked_at, retryable) VALUES (?1, ?2, ?3, 1)",
+				r#"INSERT INTO chat_legacy_room_blocks (product_id, room_id, blocked_at, retryable)
+				   VALUES (?1, ?2, ?3, 1)"#,
 				params![product.as_str(), room_id, to_i64(current_unix_millis())],
 			)?;
 			bump_revision(conn)?;
@@ -1800,12 +1908,9 @@ impl SqliteChatStore {
 		body: ChatMessageBody,
 		edited_at: Option<u64>,
 	) -> Result<NativeChatMessage, ChatStoreError> {
-		let product = product_id.clone();
-		let room_id = room_id.to_owned();
 		let message_id = message_id.to_owned();
 		self
-			.write_user_action(move |conn, origin| {
-				let room = host_stored_room(conn, &product, &room_id)?;
+			.write_user_action(product_id, room_id, move |conn, origin, product, room| {
 				let stored_id = resolve_message_id(conn, &room.chat_key, &message_id)?;
 				let current = load_message_row(conn, &room.chat_key, &stored_id)?
 					.ok_or(ChatStoreError::UnknownMessage)?;
@@ -1822,7 +1927,7 @@ impl SqliteChatStore {
 				let (body_bytes, body_kind, searchable) = encode_body_parts(&body);
 				let edited_at = edited_at.unwrap_or_else(current_unix_millis);
 				conn.execute(
-					"UPDATE chat_messages SET revision_body = ?1, revision_edited_at = ?2, body = ?3, body_kind = ?4, searchable_content = ?5, edited_at = ?6 WHERE chat_key = ?7 AND stored_id = ?8",
+					EDIT_MESSAGE,
 					params![
 						current.body,
 						current.edited_at.map(to_i64),
@@ -1871,13 +1976,10 @@ impl SqliteChatStore {
 		if emoji.is_empty() {
 			return Err(ChatStoreError::InvalidData { reason: "emoji must not be empty".into() });
 		}
-		let product = product_id.clone();
-		let room_id = room_id.to_owned();
 		let message_id = message_id.to_owned();
 		let emoji = emoji.to_owned();
 		self
-			.write_user_action(move |conn, origin| {
-				let room = host_stored_room(conn, &product, &room_id)?;
+			.write_user_action(product_id, room_id, move |conn, origin, product, room| {
 				let stored_id = resolve_message_id(conn, &room.chat_key, &message_id)?;
 				let inserted = conn.execute(
 					"INSERT OR IGNORE INTO chat_message_reactions (stored_id, participant_id, emoji, seen) VALUES (?1, 'user', ?2, 1)",
@@ -1909,13 +2011,10 @@ impl SqliteChatStore {
 		message_id: &str,
 		emoji: &str,
 	) -> Result<(), ChatStoreError> {
-		let product = product_id.clone();
-		let room_id = room_id.to_owned();
 		let message_id = message_id.to_owned();
 		let emoji = emoji.to_owned();
 		self
-			.write_user_action(move |conn, origin| {
-				let room = host_stored_room(conn, &product, &room_id)?;
+			.write_user_action(product_id, room_id, move |conn, origin, product, room| {
 				let stored_id = resolve_message_id(conn, &room.chat_key, &message_id)?;
 				let deleted = conn.execute(
 					"DELETE FROM chat_message_reactions WHERE stored_id = ?1 AND participant_id = 'user' AND emoji = ?2",
@@ -1951,10 +2050,7 @@ impl SqliteChatStore {
 		reply_to: Option<String>,
 		timestamp: Option<u64>,
 	) -> Result<NativeChatSentMessage, ChatStoreError> {
-		let product = product_id.clone();
-		let room_id = room_id.to_owned();
-		self.write_user_action(move |conn, origin| {
-			let room = host_stored_room(conn, &product, &room_id)?;
+		self.write_user_action(product_id, room_id, move |conn, origin, product, room| {
 			let stored_id = match message_id {
 				Some(id) if !id.is_empty() => id,
 				Some(_) => {
@@ -2033,11 +2129,8 @@ impl SqliteChatStore {
 		room_id: &str,
 		through_order: Option<i64>,
 	) -> Result<NativeChatSeenOutcome, ChatStoreError> {
-		let product = product_id.clone();
-		let room_id = room_id.to_owned();
 		self
-			.write_user_action(move |conn, origin| {
-				let room = host_stored_room(conn, &product, &room_id)?;
+			.write_user_action(product_id, room_id, move |conn, origin, product, room| {
 				let seen = unread_from_others(conn, &room.chat_key, through_order)?;
 				let messages = conn.execute(
 					"UPDATE chat_messages SET unread = 0 WHERE chat_key = ?1 AND unread = 1 AND (?2 IS NULL OR order_seq <= ?2)",
@@ -2071,10 +2164,7 @@ impl SqliteChatStore {
 		message_ids: Vec<String>,
 		reaction_message_ids: Vec<String>,
 	) -> Result<NativeChatSeenOutcome, ChatStoreError> {
-		let product = product_id.clone();
-		let room_id = room_id.to_owned();
-		self.write_user_action(move |conn, origin| {
-			let room = host_stored_room(conn, &product, &room_id)?;
+		self.write_user_action(product_id, room_id, move |conn, origin, product, room| {
 			let resolve = |ids: Vec<String>| -> Result<Vec<String>, ChatStoreError> {
 				let mut stored = Vec::new();
 				for id in ids {
@@ -2123,35 +2213,222 @@ impl SqliteChatStore {
 		.await
 	}
 
-	/// Register a room of `product_id` for user actions under the ownership
-	/// `owner`. The room takes the user-action route while `owner` holds the
-	/// store, until the next `create_room` of the room.
+	/// Register a room for user actions without preferring a Worker connection.
 	pub async fn register_user_actions(
 		&self,
 		product_id: &ProductId,
 		room_id: &str,
 		owner: i64,
 	) -> Result<UserActionRegistration, ChatStoreError> {
-		let store = self.clone();
+		self.register_worker(product_id, room_id, owner, None, || true, || {}).await
+	}
+}
+
+fn poll_start<T: Send + 'static>(mut answer: BoxFuture<'static, T>) -> BoxFuture<'static, T> {
+	match answer.as_mut().now_or_never() {
+		Some(result) => Box::pin(future::ready(result)),
+		None => answer,
+	}
+}
+
+impl UserActionStore for SqliteChatStore {
+	async fn declaration_ended(&self, action: &PendingChatUserAction) {
+		if let Some(mut worker) = action.origin.as_ref().and_then(|origin| origin.worker.clone()) {
+			while worker.changed().await.is_ok() {}
+		}
+	}
+
+	fn registered_connection(&self, product_id: &ProductId, room_id: &str) -> Option<u64> {
+		let routes = self.lock_routes();
+		let owner = routes.owner.as_ref()?;
+		*owner.rooms.get(product_id)?.get(room_id)?.worker.borrow()
+	}
+
+	fn product_declaration(&self, product_id: &ProductId, room_id: &str) -> Arc<CancellationToken> {
+		let mut routes = self.lock_routes();
+		let key = ProductRoomKey { product_id: product_id.clone(), room_id: room_id.to_owned() };
+		if let Some(current) = routes.declarations.get(&key).and_then(Weak::upgrade) {
+			return current;
+		}
+		routes.declarations.retain(|_, declaration| declaration.strong_count() > 0);
+		let declaration = Arc::new(CancellationToken::default());
+		routes.declarations.insert(key, Arc::downgrade(&declaration));
+		declaration
+	}
+
+	async fn start_product_request<T: Send + 'static>(
+		&self,
+		origin: &ProductRequestOrigin,
+		generation: u32,
+		start: impl FnOnce(Option<u64>) -> Option<BoxFuture<'static, T>>,
+	) -> Option<BoxFuture<'static, T>> {
+		let _order = self.user_action_order.lock().await;
+		let routes = self.lock_routes();
+		let owner = routes.owner.as_ref().filter(|owner| owner.id == origin.owner)?;
+		if origin.session.is_cancelled() || origin.declaration.is_cancelled() {
+			return None;
+		}
+		let preferred = owner.preferred_worker(&origin.product_id, &origin.room_id, generation);
+		start(preferred).map(poll_start)
+	}
+
+	async fn register_worker(
+		&self,
+		product_id: &ProductId,
+		room_id: &str,
+		owner: i64,
+		connection: Option<u64>,
+		connected: impl Fn() -> bool + Send + 'static,
+		registered: impl FnOnce() + Send + 'static,
+	) -> Result<UserActionRegistration, ChatStoreError> {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
-		self.write(move |conn| {
+		let declaration = self.product_declaration(&product, &room_id);
+		let preference_session =
+			self.lock_routes().owner.as_ref().and_then(|owner| owner.session.lifetime());
+		let store = self.clone();
+		let order = self.user_action_order.lock_arc().await;
+		if !connected() ||
+			declaration.is_cancelled() ||
+			preference_session.as_ref().is_some_and(CancellationToken::is_cancelled)
+		{
+			return Ok(UserActionRegistration::NotOwner);
+		}
+		Self::complete_write(async move {
+			let _order = order;
+			let writer = store.clone();
+			let registration = store
+				.write(move |conn| {
+					if !writer.owns_user_actions(owner) {
+						return Ok(None);
+					}
+					let Some(room) = load_room(conn, &product, &room_id)? else { return Ok(None) };
+					conn.execute(
+						"UPDATE chat_rooms SET user_actions = ?2 WHERE chat_key = ?1",
+						params![room.chat_key, owner],
+					)?;
+					Ok(Some((product, room_id, room)))
+				})
+				.await?;
 			if !store.owns_user_actions(owner) {
 				return Ok(UserActionRegistration::NotOwner);
 			}
-			let registered = conn.execute(
-				r#"
-					UPDATE chat_rooms
-					SET user_actions = ?3
-					WHERE product_id = ?1 AND room_id = ?2
-				"#,
-				params![product.as_str(), room_id, owner],
-			)?;
-			Ok(if registered == 0 {
-				UserActionRegistration::UnknownRoom
+			let Some((product, room_id, room)) = registration else {
+				return Ok(UserActionRegistration::UnknownRoom);
+			};
+			// A disconnect during COMMIT cannot opt in a new room or displace
+			// a live Worker. The order lock still excludes later declarations.
+			if !connected() ||
+				preference_session.as_ref().is_some_and(CancellationToken::is_cancelled)
+			{
+				if room.user_actions_owner != owner {
+					store
+						.write(move |conn| {
+							conn.execute(
+								r#"
+									UPDATE chat_rooms SET user_actions = ?2
+									WHERE chat_key = ?1 AND user_actions = ?3
+								"#,
+								params![room.chat_key, room.user_actions_owner, owner],
+							)?;
+							Ok(())
+						})
+						.await?;
+				}
+				return Ok(UserActionRegistration::NotOwner);
+			}
+			let config_generation = room.config_generation;
+			let mut routes = store.lock_routes();
+			let Some(current) = routes.owner.as_mut().filter(|current| current.id == owner) else {
+				return Ok(UserActionRegistration::NotOwner);
+			};
+			let rooms = current.rooms.entry(product).or_default();
+			if let Some(room) = rooms.get_mut(&room_id) {
+				if connection.is_some() {
+					room.preference_session = preference_session;
+					room.worker.send_replace(connection);
+				}
 			} else {
-				UserActionRegistration::Registered
-			})
+				rooms.insert(
+					room_id,
+					RegisteredRoom {
+						config_generation,
+						worker: watch::channel(connection).0,
+						preference_session,
+					},
+				);
+			}
+			drop(routes);
+			registered();
+			Ok(UserActionRegistration::Registered)
+		})
+		.await
+	}
+
+	async fn start_user_action<T: Send + 'static>(
+		&self,
+		action: &PendingChatUserAction,
+		start: impl Fn(u64) -> Option<BoxFuture<'static, T>>,
+	) -> Option<BoxFuture<'static, T>> {
+		let origin = action.origin.as_ref()?;
+		let mut worker = origin.worker.clone()?;
+		loop {
+			{
+				let _order = self.user_action_order.lock().await;
+				let routes = self.lock_routes();
+				let owner = routes.owner.as_ref().filter(|owner| owner.id == origin.owner)?;
+				let room = owner.rooms.get(&action.product_id)?.get(&action.request.room_id)?;
+				if room.config_generation != action.config_generation ||
+					worker.has_changed().is_err() ||
+					action.session()?.is_cancelled()
+				{
+					return None;
+				}
+				let connection = *worker.borrow_and_update();
+				if let Some(answer) = connection.and_then(&start) {
+					return Some(poll_start(answer));
+				}
+			}
+			worker.changed().await.ok()?;
+		}
+	}
+}
+
+impl SqliteChatStore {
+	/// A successful declaration or deletion ends the old registration before
+	/// another write, registration or dispatch can use the room.
+	async fn write_room_declaration<T: Send + 'static>(
+		&self,
+		product: ProductId,
+		room_id: String,
+		event: ProductRoomEvent,
+		write: impl FnOnce(&Connection) -> Result<T, ChatStoreError> + Send + 'static,
+	) -> Result<T, ChatStoreError> {
+		let order = self.user_action_order.lock_arc().await;
+		let store = self.clone();
+		Self::complete_write(async move {
+			let _order = order;
+			let value = store.write(write).await?;
+			let key = ProductRoomKey { product_id: product, room_id };
+			let (hub, declaration) = {
+				let mut routes = store.lock_routes();
+				if let Some(owner) = routes.owner.as_mut() &&
+					let Some(rooms) = owner.rooms.get_mut(&key.product_id)
+				{
+					rooms.remove(&key.room_id);
+					if rooms.is_empty() {
+						owner.rooms.remove(&key.product_id);
+					}
+				}
+				let declaration =
+					routes.declarations.remove(&key).and_then(|entry| entry.upgrade());
+				(routes.product_rooms.hub(), declaration)
+			};
+			if let Some(declaration) = declaration {
+				declaration.cancel();
+			}
+			event.end_declaration(&hub, &key);
+			Ok(value)
 		})
 		.await
 	}
@@ -2272,7 +2549,7 @@ impl SqliteChatStore {
 	) -> Result<Vec<NativeChatMessage>, ChatStoreError> {
 		let product = product_id.clone();
 		let pattern = format!("%{}%", escape_like(query));
-		let origin = self.user_action_origin();
+		let origin = self.capture_origin(None);
 		let account = self.signed_in_account();
 		let pending = self.user_action_order.lock().await;
 		let visible = pending.visibility(self);
@@ -2314,8 +2591,12 @@ impl SqliteChatStore {
 	) -> Result<Vec<ChatRoom>, ChatStoreError> {
 		let product = product_id.clone();
 		self.read(move |conn| {
-			let mut stmt = conn
-				.prepare("SELECT room_id FROM chat_rooms WHERE product_id = ?1 ORDER BY room_id")?;
+			let mut stmt = conn.prepare(
+				r#"SELECT room_id
+				   FROM chat_rooms
+				   WHERE product_id = ?1
+				   ORDER BY room_id"#,
+			)?;
 			let rooms = stmt
 				.query_map(params![product.as_str()], |row| {
 					Ok(ChatRoom {
@@ -2357,14 +2638,13 @@ impl SqliteChatStore {
 		room_id: &str,
 	) -> Result<bool, ChatStoreError> {
 		let product = product_id.clone();
-		let key = ProductRoomKey { product_id: product_id.clone(), room_id: room_id.to_owned() };
-		let _order = self.user_action_order.lock().await;
-		let rooms = self.product_rooms();
 		let room_id = room_id.to_owned();
+		let event = ProductRoomEvent::Deleted;
 		let deleted = self
-			.write(move |conn| {
+			.write_room_declaration(product.clone(), room_id.clone(), event, move |conn| {
 				let deleted = conn.execute(
-					"DELETE FROM chat_rooms WHERE product_id = ?1 AND room_id = ?2",
+					r#"DELETE FROM chat_rooms
+					   WHERE product_id = ?1 AND room_id = ?2"#,
 					params![product.as_str(), room_id],
 				)?;
 				if deleted > 0 {
@@ -2374,7 +2654,6 @@ impl SqliteChatStore {
 			})
 			.await?;
 		if deleted {
-			rooms.reset(&key);
 			self.publish_room_list(product_id.clone()).await;
 		}
 		Ok(deleted)
@@ -2388,12 +2667,18 @@ impl SqliteChatStore {
 	) -> Result<ChatFeedOutcome, GenericError> {
 		let product_id = product.product_id.clone();
 		let HostChatUpdateFeedRequest { room_id, update } = request;
-		let rooms = self.product_rooms();
-		let key = ProductRoomKey { product_id: product_id.clone(), room_id: room_id.clone() };
 		let sender = OutboxSender::capture(self);
-		let _order = self.user_action_order.lock().await;
-		let (outcome, product_kept) = self
-			.write(move |conn| {
+		let rooms = self.product_rooms();
+		let declaration = self.product_declaration(&product_id, &room_id);
+		let order = self.user_action_order.lock_arc().await;
+		if declaration.is_cancelled() || rooms.ended() {
+			return Ok(ChatFeedOutcome::Refused { error: HostChatUpdateFeedError::UnknownRoom });
+		}
+		let key = ProductRoomKey { product_id: product_id.clone(), room_id: room_id.clone() };
+		let store = self.clone();
+		Self::complete_write(async move {
+			let _order = order;
+			let write = move |conn: &Connection| {
 				let prepared = prepare_chat_feed_update(update);
 				let snapshot = read_feed_snapshot(conn, &product_id, &room_id, prepared.read())?;
 				// The product keeps the messages of this room: the update goes
@@ -2430,13 +2715,15 @@ impl SqliteChatStore {
 					product_kept = Some(created);
 				}
 				Ok((outcome, product_kept))
-			})
-			.await
-			.map_err(store_error)?;
-		if let (ChatFeedOutcome::Applied, Some(update)) = (&outcome, product_kept) {
-			rooms.publish_feed(&key, update);
-		}
-		Ok(outcome)
+			};
+			let (outcome, product_kept) = store.write(write).await?;
+			if let (ChatFeedOutcome::Applied, Some(update)) = (&outcome, product_kept) {
+				rooms.publish_feed(&key, update);
+			}
+			Ok(outcome)
+		})
+		.await
+		.map_err(store_error)
 	}
 }
 
@@ -2449,13 +2736,11 @@ impl ChatPlatform for SqliteChatStore {
 		request: HostChatCreateRoomRequest,
 	) -> Result<ChatRoomRegistrationStatus, HostChatCreateRoomError> {
 		let product_id = product.product_id.clone();
-		let key = ProductRoomKey { product_id: product_id.clone(), room_id: room_id.clone() };
 		let HostChatCreateRoomRequest { name, icon, config, .. } = request;
-		let _order = self.user_action_order.lock().await;
-		let rooms = self.product_rooms();
 		let support = self.room_support;
+		let event = ProductRoomEvent::Reset;
 		let result = self
-			.write(move |conn| {
+			.write_room_declaration(product_id.clone(), room_id.clone(), event, move |conn| {
 				if legacy_room_blocked(conn, &product_id, &room_id)? {
 					return Err(ChatStoreError::InvalidData {
 						reason: format!(
@@ -2495,7 +2780,8 @@ impl ChatPlatform for SqliteChatStore {
 					if changed {
 						if discard_history {
 							conn.execute(
-								"DELETE FROM chat_messages WHERE chat_key = ?1",
+								r#"DELETE FROM chat_messages
+								   WHERE chat_key = ?1"#,
 								params![existing.chat_key],
 							)?;
 						}
@@ -2520,16 +2806,14 @@ impl ChatPlatform for SqliteChatStore {
 								room_id,
 							],
 						)?;
+						if config_generation != existing.config_generation {
+							let room = load_room(conn, &product_id, &room_id)?
+								.ok_or(ChatStoreError::UnknownRoom)?;
+							outbox::retire_generation(conn, &room)?;
+						}
 						bump_revision(conn)?;
 					}
-					// A new configuration can move the messages of the room to
-					// another store, so the open screens of the room start again.
-					let reset = config_generation != existing.config_generation;
-					if reset {
-						let room = load_room(conn, &product_id, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
-						outbox::retire_generation(conn, &room)?;
-					}
-					(ChatRoomRegistrationStatus::Exists, reset)
+					ChatRoomRegistrationStatus::Exists
 				} else {
 					let (config_bytes, config_generation): (Option<Vec<u8>>, u32) = match decision {
 						ChatRoomConfigDecision::Unsupported => {
@@ -2540,7 +2824,12 @@ impl ChatPlatform for SqliteChatStore {
 					};
 					let chat_key = product_chat_key(&product_id, &room_id);
 					conn.execute(
-						"INSERT INTO chat_rooms (product_id, room_id, chat_key, name, icon, description, placeholder, footer, config, config_generation, preview, badge_kind, badge_count, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, NULL, NULL, NULL, ?6, ?7, NULL, 0, 0, ?8, ?8)",
+						r#"INSERT INTO chat_rooms (
+						       product_id, room_id, chat_key, name, icon, description, placeholder,
+						       footer, config, config_generation, preview, badge_kind, badge_count,
+						       created_at, updated_at
+						   )
+						   VALUES (?1, ?2, ?3, ?4, ?5, NULL, NULL, NULL, ?6, ?7, NULL, 0, 0, ?8, ?8)"#,
 						params![
 							product_id.as_str(),
 							room_id,
@@ -2553,16 +2842,13 @@ impl ChatPlatform for SqliteChatStore {
 						],
 					)?;
 					bump_revision(conn)?;
-					(ChatRoomRegistrationStatus::New, false)
+					ChatRoomRegistrationStatus::New
 				};
 				Ok(status)
 			})
 			.await;
 		match result {
-			Ok((status, reset)) => {
-				if reset {
-					rooms.reset(&key);
-				}
+			Ok(status) => {
 				if status == ChatRoomRegistrationStatus::New {
 					self.publish_room_list(product.product_id.clone()).await;
 				}
@@ -2585,7 +2871,9 @@ impl ChatPlatform for SqliteChatStore {
 			.write(move |conn| {
 				let now = to_i64(current_unix_millis());
 				let inserted = conn.execute(
-					"INSERT INTO chat_bots (product_id, bot_id, name, icon, created_at) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(product_id, bot_id) DO NOTHING",
+					r#"INSERT INTO chat_bots (product_id, bot_id, name, icon, created_at)
+					   VALUES (?1, ?2, ?3, ?4, ?5)
+					   ON CONFLICT(product_id, bot_id) DO NOTHING"#,
 					params![product_id.as_str(), request.bot_id, request.name, request.icon, now],
 				)?;
 				if inserted > 0 {
@@ -2607,19 +2895,23 @@ impl ChatPlatform for SqliteChatStore {
 		request: HostChatPostMessageRequest,
 	) -> Result<HostChatPostMessageResponse, HostChatPostMessageError> {
 		let body = post_message_body(request.payload, request.alt)
-			.map_err(|reason| HostChatPostMessageError::Unknown { reason })?;
+			.map_err(|error| HostChatPostMessageError::Unknown { reason: error.to_string() })?;
 		let product_id = product.product_id.clone();
 		let room_id = request.room_id;
 		let result = self
 			.write(move |conn| {
-				let room =
-					load_room(conn, &product_id, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
+				let room = host_stored_room(conn, &product_id, &room_id)?;
 				let stored_id = new_message_id();
 				let (body_bytes, body_kind, searchable) = encode_body_parts(&body);
 				let order = next_order(conn)?;
 				let now = to_i64(current_unix_millis());
 				conn.execute(
-					"INSERT INTO chat_messages (stored_id, chat_key, room_id, author, origin_participant_id, timestamp, body, body_kind, searchable_content, status, reply_to, edited_at, request, unread, order_seq, revision_body, revision_edited_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, NULL, 0, 1, ?11, NULL, NULL)",
+					r#"INSERT INTO chat_messages (
+					       stored_id, chat_key, room_id, author, origin_participant_id, timestamp,
+					       body, body_kind, searchable_content, status, reply_to, edited_at,
+					       request, unread, order_seq, revision_body, revision_edited_at
+					   )
+					   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, NULL, 0, 1, ?11, NULL, NULL)"#,
 					params![
 						stored_id,
 						room.chat_key,
@@ -2658,7 +2950,9 @@ impl ChatPlatform for SqliteChatStore {
 				.ok_or(ChatStoreError::UnknownRoom)?;
 			if room.footer != footer {
 				conn.execute(
-					"UPDATE chat_rooms SET footer = ?1, updated_at = ?2 WHERE product_id = ?3 AND room_id = ?4",
+					r#"UPDATE chat_rooms
+					   SET footer = ?1, updated_at = ?2
+					   WHERE product_id = ?3 AND room_id = ?4"#,
 					params![
 						footer,
 						to_i64(current_unix_millis()),
@@ -2725,7 +3019,9 @@ impl ChatPlatform for SqliteChatStore {
 				room.icon != icon;
 			if changed {
 				conn.execute(
-					"UPDATE chat_rooms SET name = ?1, description = ?2, placeholder = ?3, icon = ?4, updated_at = ?5 WHERE product_id = ?6 AND room_id = ?7",
+					r#"UPDATE chat_rooms
+					   SET name = ?1, description = ?2, placeholder = ?3, icon = ?4, updated_at = ?5
+					   WHERE product_id = ?6 AND room_id = ?7"#,
 					params![
 						request.metadata.name,
 						request.metadata.description,
@@ -2750,17 +3046,22 @@ impl ChatPlatform for SqliteChatStore {
 		request: HostChatSetRoomPreviewRequest,
 	) -> Result<ChatRoomChangeOutcome, GenericError> {
 		let product_id = product.product_id.clone();
-		let (badge_kind, badge_count) = badge_columns(&request.preview);
-		let preview = encode_chat_room_preview(request.preview);
 		self.write(move |conn| {
 			let room = load_room(conn, &product_id, &request.room_id)?
 				.ok_or(ChatStoreError::UnknownRoom)?;
+			if !room_config(&room).product_source && request.preview.shows_the_user() {
+				return Err(ChatStoreError::HostStoredRoom);
+			}
+			let (badge_kind, badge_count) = badge_columns(&request.preview);
+			let preview = encode_chat_room_preview(request.preview);
 			if room.preview.as_deref() != Some(preview.as_slice()) ||
 				room.badge_kind != badge_kind ||
 				room.badge_count != badge_count
 			{
 				conn.execute(
-					"UPDATE chat_rooms SET preview = ?1, badge_kind = ?2, badge_count = ?3, updated_at = ?4 WHERE product_id = ?5 AND room_id = ?6",
+					r#"UPDATE chat_rooms
+					   SET preview = ?1, badge_kind = ?2, badge_count = ?3, updated_at = ?4
+					   WHERE product_id = ?5 AND room_id = ?6"#,
 					params![
 						preview,
 						badge_kind,
@@ -2914,10 +3215,15 @@ fn load_room(
 	if legacy_room_blocked(conn, product_id, room_id)? {
 		return Ok(None);
 	}
-	let sql =
-		format!("SELECT {ROOM_COLUMNS} FROM chat_rooms WHERE product_id = ?1 AND room_id = ?2");
+	const SQL: &str = const_format::concatcp!(
+		r#"SELECT "#,
+		ROOM_COLUMNS,
+		r#"
+		FROM chat_rooms
+		WHERE product_id = ?1 AND room_id = ?2"#,
+	);
 	Ok(conn
-		.query_row(&sql, params![product_id.as_str(), room_id], room_from_row)
+		.query_row(SQL, params![product_id.as_str(), room_id], room_from_row)
 		.optional()?)
 }
 
@@ -2936,7 +3242,9 @@ fn legacy_room_block_retryable(
 ) -> Result<Option<bool>, ChatStoreError> {
 	let retryable: Option<i64> = conn
 		.query_row(
-			"SELECT retryable FROM chat_legacy_room_blocks WHERE product_id = ?1 AND room_id = ?2",
+			r#"SELECT retryable
+			   FROM chat_legacy_room_blocks
+			   WHERE product_id = ?1 AND room_id = ?2"#,
 			params![product_id.as_str(), room_id],
 			|row| row.get(0),
 		)
@@ -2944,16 +3252,29 @@ fn legacy_room_block_retryable(
 	Ok(retryable.map(|value| value != 0))
 }
 
+const ROOM_IMPORTED: &str = r#"
+	SELECT EXISTS(
+		SELECT 1
+		FROM chat_imported_rooms
+		WHERE product_id = ?1 AND room_id = ?2
+	)
+"#;
+
 fn legacy_room_imported_or_active(
 	conn: &Connection,
 	product_id: &ProductId,
 	room_id: &str,
 ) -> Result<bool, ChatStoreError> {
-	let imported_or_active: i64 = conn.query_row(
-		"SELECT EXISTS(SELECT 1 FROM chat_imported_rooms WHERE product_id = ?1 AND room_id = ?2) OR EXISTS(SELECT 1 FROM chat_rooms WHERE product_id = ?1 AND room_id = ?2)",
-		params![product_id.as_str(), room_id],
-		|row| row.get(0),
-	)?;
+	const SQL: &str = const_format::concatcp!(
+		ROOM_IMPORTED,
+		r#"OR EXISTS(
+			SELECT 1
+			FROM chat_rooms
+			WHERE product_id = ?1 AND room_id = ?2
+		)"#,
+	);
+	let imported_or_active: i64 =
+		conn.query_row(SQL, params![product_id.as_str(), room_id], |row| row.get(0))?;
 	Ok(imported_or_active != 0)
 }
 
@@ -2979,12 +3300,14 @@ fn load_message_row(
 	chat_key: &str,
 	stored_id: &str,
 ) -> Result<Option<MessageRow>, ChatStoreError> {
-	let sql = format!(
-		"SELECT {MESSAGE_COLUMNS} FROM chat_messages WHERE chat_key = ?1 AND stored_id = ?2"
+	const SQL: &str = const_format::concatcp!(
+		r#"SELECT "#,
+		MESSAGE_COLUMNS,
+		r#"
+		FROM chat_messages
+		WHERE chat_key = ?1 AND stored_id = ?2"#,
 	);
-	Ok(conn
-		.query_row(&sql, params![chat_key, stored_id], message_row_from)
-		.optional()?)
+	Ok(conn.query_row(SQL, params![chat_key, stored_id], message_row_from).optional()?)
 }
 
 fn room_config(room: &RoomRow) -> ChatRoomConfig {
@@ -3025,12 +3348,19 @@ fn room_summary(
 	let config = room_config(room);
 	let badge_kind = room_badge_kind(room.badge_kind)?;
 	let unseen_count: i64 = conn.query_row(
-		"SELECT COUNT(*) FROM chat_messages WHERE chat_key = ?1 AND unread = 1 AND author != ?2 AND body_kind != 2",
+		r#"SELECT COUNT(*)
+		   FROM chat_messages
+		   WHERE chat_key = ?1 AND unread = 1 AND author != ?2 AND body_kind != 2"#,
 		params![room.chat_key, author_code(ChatMessageAuthor::User)],
 		|row| row.get(0),
 	)?;
 	let unseen_reaction: bool = conn.query_row(
-		"SELECT EXISTS(SELECT 1 FROM chat_message_reactions r JOIN chat_messages m ON m.stored_id = r.stored_id WHERE m.chat_key = ?1 AND r.seen = 0)",
+		r#"SELECT EXISTS(
+		       SELECT 1
+		       FROM chat_message_reactions r
+		       JOIN chat_messages m ON m.stored_id = r.stored_id
+		       WHERE m.chat_key = ?1 AND r.seen = 0
+		   )"#,
 		params![room.chat_key],
 		|row| row.get::<_, i64>(0).map(|value| value != 0),
 	)?;
@@ -3150,7 +3480,10 @@ fn load_reactions(
 	stored_id: &str,
 ) -> Result<Vec<ChatReactionSummary>, ChatStoreError> {
 	let mut stmt = conn.prepare(
-		"SELECT emoji, participant_id, seen FROM chat_message_reactions WHERE stored_id = ?1 ORDER BY emoji ASC, participant_id ASC",
+		r#"SELECT emoji, participant_id, seen
+		   FROM chat_message_reactions
+		   WHERE stored_id = ?1
+		   ORDER BY emoji ASC, participant_id ASC"#,
 	)?;
 	let mut reactions: BTreeMap<String, (u32, bool, bool)> = BTreeMap::new();
 	let rows = stmt.query_map(params![stored_id], |row| {
@@ -3214,7 +3547,9 @@ fn stored_message_at(
 ) -> Result<Option<ChatStoredMessage>, ChatStoreError> {
 	let author: Option<i64> = conn
 		.query_row(
-			"SELECT author FROM chat_messages WHERE chat_key = ?1 AND stored_id = ?2",
+			r#"SELECT author
+			   FROM chat_messages
+			   WHERE chat_key = ?1 AND stored_id = ?2"#,
 			params![chat_key, stored_id],
 			|row| row.get(0),
 		)
@@ -3228,6 +3563,13 @@ fn stored_message_at(
 		})
 		.transpose()
 }
+
+const EDIT_MESSAGE: &str = r#"
+	UPDATE chat_messages
+	SET revision_body = ?1, revision_edited_at = ?2, body = ?3, body_kind = ?4,
+	    searchable_content = ?5, edited_at = ?6
+	WHERE chat_key = ?7 AND stored_id = ?8
+"#;
 
 fn apply_feed_write(
 	conn: &Connection,
@@ -3285,7 +3627,7 @@ fn apply_feed_write(
 				.ok_or(ChatStoreError::UnknownMessage)?;
 			let (body_bytes, body_kind, searchable) = encode_body_parts(body);
 			let updated = conn.execute(
-				"UPDATE chat_messages SET revision_body = ?1, revision_edited_at = ?2, body = ?3, body_kind = ?4, searchable_content = ?5, edited_at = ?6 WHERE chat_key = ?7 AND stored_id = ?8",
+				EDIT_MESSAGE,
 				params![
 					current.body,
 					current.edited_at.map(to_i64),
@@ -3331,7 +3673,8 @@ fn apply_feed_write(
 			ensure_message_in_room(conn, &room.chat_key, &stored_id)?;
 			let seen = if participant_id == "user" { 1 } else { 0 };
 			conn.execute(
-				"INSERT OR IGNORE INTO chat_message_reactions (stored_id, participant_id, emoji, seen) VALUES (?1, ?2, ?3, ?4)",
+				r#"INSERT OR IGNORE INTO chat_message_reactions (stored_id, participant_id, emoji, seen)
+				   VALUES (?1, ?2, ?3, ?4)"#,
 				params![stored_id, participant_id, emoji, seen],
 			)?;
 			Ok(())
@@ -3339,7 +3682,8 @@ fn apply_feed_write(
 		ChatFeedWrite::RemoveReaction { stored_id, participant_id, emoji } => {
 			ensure_message_in_room(conn, &room.chat_key, &stored_id)?;
 			conn.execute(
-				"DELETE FROM chat_message_reactions WHERE stored_id = ?1 AND participant_id = ?2 AND emoji = ?3",
+				r#"DELETE FROM chat_message_reactions
+				   WHERE stored_id = ?1 AND participant_id = ?2 AND emoji = ?3"#,
 				params![stored_id, participant_id, emoji],
 			)?;
 			Ok(())
@@ -3351,7 +3695,8 @@ fn apply_feed_write(
 		},
 		ChatFeedWrite::Delete { stored_id } => {
 			let deleted = conn.execute(
-				"DELETE FROM chat_messages WHERE chat_key = ?1 AND stored_id = ?2",
+				r#"DELETE FROM chat_messages
+				   WHERE chat_key = ?1 AND stored_id = ?2"#,
 				params![room.chat_key, stored_id],
 			)?;
 			if deleted == 0 {
@@ -3381,7 +3726,11 @@ fn message_in_room(
 	stored_id: &str,
 ) -> Result<bool, ChatStoreError> {
 	let exists: i64 = conn.query_row(
-		"SELECT EXISTS(SELECT 1 FROM chat_messages WHERE chat_key = ?1 AND stored_id = ?2)",
+		r#"SELECT EXISTS(
+		       SELECT 1
+		       FROM chat_messages
+		       WHERE chat_key = ?1 AND stored_id = ?2
+		   )"#,
 		params![chat_key, stored_id],
 		|row| row.get(0),
 	)?;
@@ -3390,7 +3739,11 @@ fn message_in_room(
 
 fn message_exists(conn: &Connection, stored_id: &str) -> Result<bool, ChatStoreError> {
 	let exists: i64 = conn.query_row(
-		"SELECT EXISTS(SELECT 1 FROM chat_messages WHERE stored_id = ?1)",
+		r#"SELECT EXISTS(
+		       SELECT 1
+		       FROM chat_messages
+		       WHERE stored_id = ?1
+		   )"#,
 		params![stored_id],
 		|row| row.get(0),
 	)?;
@@ -3408,7 +3761,7 @@ fn pending_quote(reply_to: Option<&str>, message: &ChatMessage) -> Option<String
 
 /// Only a registration by the originating runtime routes the action.
 fn routing_owner(origin: Option<UserActionOrigin>, room: &RoomRow) -> Option<UserActionOrigin> {
-	origin.filter(|origin| room.user_actions_owner == origin.owner)
+	origin.filter(|origin| origin.worker.is_some() && room.user_actions_owner == origin.owner)
 }
 
 /// A routed user action or a local change that supersedes pending undos.
@@ -3427,6 +3780,7 @@ fn pending_actions(
 		product_id: product_id.clone(),
 		request: ProductChatUserActionRequest { room_id: room.room_id.clone(), action },
 		origin,
+		config_generation: room.config_generation,
 		undo: PendingUndo::Direct(undo),
 	}]
 }
@@ -3673,10 +4027,20 @@ fn insert_user_message(
 }
 
 fn next_order(conn: &Connection) -> Result<i64, ChatStoreError> {
-	let current: i64 =
-		conn.query_row("SELECT next_order FROM chat_meta WHERE id = 1", [], |row| row.get(0))?;
+	let current: i64 = conn.query_row(
+		r#"SELECT next_order
+		   FROM chat_meta
+		   WHERE id = 1"#,
+		[],
+		|row| row.get(0),
+	)?;
 	let next = current + 1;
-	conn.execute("UPDATE chat_meta SET next_order = ?1 WHERE id = 1", params![next])?;
+	conn.execute(
+		r#"UPDATE chat_meta
+		   SET next_order = ?1
+		   WHERE id = 1"#,
+		params![next],
+	)?;
 	Ok(next)
 }
 
@@ -3697,13 +4061,20 @@ fn some_commit_revision(conn: &Connection) -> Result<Option<u64>, ChatStoreError
 }
 
 fn bump_revision(conn: &Connection) -> Result<u64, ChatStoreError> {
-	conn.execute("UPDATE chat_meta SET commit_revision = commit_revision + 1 WHERE id = 1", [])?;
+	conn.execute(
+		r#"UPDATE chat_meta
+		   SET commit_revision = commit_revision + 1
+		   WHERE id = 1"#,
+		[],
+	)?;
 	commit_revision_in(conn)
 }
 
 fn query_badge_projection(conn: &Connection) -> Result<ChatBadgeProjection, ChatStoreError> {
 	let mut stmt = conn.prepare(
-		"SELECT product_id, room_id, badge_kind, badge_count, unread_messages, contribution FROM chat_badge_contributions ORDER BY product_id, room_id",
+		r#"SELECT product_id, room_id, badge_kind, badge_count, unread_messages, contribution
+		   FROM chat_badge_contributions
+		   ORDER BY product_id, room_id"#,
 	)?;
 	let rooms = stmt
 		.query_map([], |row| {
@@ -3749,10 +4120,25 @@ fn badge_columns(preview: &ChatRoomPreview) -> (i64, i64) {
 	}
 }
 
+#[must_use]
+#[derive(Debug, thiserror::Error)]
+enum UnsupportedMessage {
+	#[error("this host cannot store a rich text message")]
+	RichText,
+	#[error("this host cannot store an actions message")]
+	Actions,
+	#[error("this host cannot store a file message")]
+	File,
+	#[error("this host cannot store a reaction message")]
+	Reaction,
+	#[error("this host cannot store a reaction removal message")]
+	ReactionRemoved,
+}
+
 fn post_message_body(
 	content: ChatMessageContent,
 	alt: Option<String>,
-) -> Result<ChatMessageBody, String> {
+) -> Result<ChatMessageBody, UnsupportedMessage> {
 	match content {
 		ChatMessageContent::Text { text } => Ok(ChatMessageBody::Text { text }),
 		ChatMessageContent::Custom(custom) => Ok(ChatMessageBody::Custom {
@@ -3762,13 +4148,11 @@ fn post_message_body(
 			},
 			alt,
 		}),
-		ChatMessageContent::RichText(_) => Err("this host cannot store a rich text message".into()),
-		ChatMessageContent::Actions(_) => Err("this host cannot store an actions message".into()),
-		ChatMessageContent::File(_) => Err("this host cannot store a file message".into()),
-		ChatMessageContent::Reaction(_) => Err("this host cannot store a reaction message".into()),
-		ChatMessageContent::ReactionRemoved(_) => {
-			Err("this host cannot store a reaction removal message".into())
-		},
+		ChatMessageContent::RichText(_) => Err(UnsupportedMessage::RichText),
+		ChatMessageContent::Actions(_) => Err(UnsupportedMessage::Actions),
+		ChatMessageContent::File(_) => Err(UnsupportedMessage::File),
+		ChatMessageContent::Reaction(_) => Err(UnsupportedMessage::Reaction),
+		ChatMessageContent::ReactionRemoved(_) => Err(UnsupportedMessage::ReactionRemoved),
 	}
 }
 
@@ -3852,11 +4236,8 @@ fn import_room_in(conn: &Connection, room: ImportedProductRoom) -> Result<bool, 
 	if name.is_empty() {
 		return Err(ChatStoreError::InvalidData { reason: "room name must not be empty".into() });
 	}
-	let already_imported: i64 = conn.query_row(
-		"SELECT EXISTS(SELECT 1 FROM chat_imported_rooms WHERE product_id = ?1 AND room_id = ?2)",
-		params![product_id.as_str(), room_id],
-		|row| row.get(0),
-	)?;
+	let already_imported: i64 =
+		conn.query_row(ROOM_IMPORTED, params![product_id.as_str(), room_id], |row| row.get(0))?;
 	if already_imported != 0 {
 		return Ok(false);
 	}
@@ -3986,16 +4367,13 @@ fn import_room_in(conn: &Connection, room: ImportedProductRoom) -> Result<bool, 
 		footer => Some(footer.encode()),
 	};
 	conn.execute(
-		"INSERT INTO chat_rooms (product_id, room_id, chat_key, name, icon, description, placeholder, footer, config, config_generation, preview, badge_kind, badge_count, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, NULL, NULL, ?6, NULL, 0, NULL, 0, 0, ?7, ?7)",
-		params![
-			product_id.as_str(),
-			room_id,
-			chat_key,
-			name,
-			icon_bytes,
-			footer_bytes,
-			created_at,
-		],
+		r#"INSERT INTO chat_rooms (
+		       product_id, room_id, chat_key, name, icon, description, placeholder,
+		       footer, config, config_generation, preview, badge_kind, badge_count,
+		       created_at, updated_at
+		   )
+		   VALUES (?1, ?2, ?3, ?4, ?5, NULL, NULL, ?6, NULL, 0, NULL, 0, 0, ?7, ?7)"#,
+		params![product_id.as_str(), room_id, chat_key, name, icon_bytes, footer_bytes, created_at],
 	)?;
 	for message in ordered {
 		let (body_bytes, body_kind, searchable) = encode_body_parts(&message.body);
@@ -4032,17 +4410,20 @@ fn import_room_in(conn: &Connection, room: ImportedProductRoom) -> Result<bool, 
 		for reaction in &message.reactions {
 			let seen = i64::from(reaction.seen || reaction.participant_id == "user");
 			conn.execute(
-				"INSERT INTO chat_message_reactions (stored_id, participant_id, emoji, seen) VALUES (?1, ?2, ?3, ?4)",
+				r#"INSERT INTO chat_message_reactions (stored_id, participant_id, emoji, seen)
+				   VALUES (?1, ?2, ?3, ?4)"#,
 				params![message.message_id, reaction.participant_id, reaction.emoji, seen],
 			)?;
 		}
 	}
 	conn.execute(
-		"INSERT INTO chat_imported_rooms (product_id, room_id, imported_at) VALUES (?1, ?2, ?3)",
+		r#"INSERT INTO chat_imported_rooms (product_id, room_id, imported_at)
+		   VALUES (?1, ?2, ?3)"#,
 		params![product_id.as_str(), room_id, now],
 	)?;
 	conn.execute(
-		"DELETE FROM chat_legacy_room_blocks WHERE product_id = ?1 AND room_id = ?2 AND retryable = 1",
+		r#"DELETE FROM chat_legacy_room_blocks
+		   WHERE product_id = ?1 AND room_id = ?2 AND retryable = 1"#,
 		params![product_id.as_str(), room_id],
 	)?;
 	bump_revision(conn)?;

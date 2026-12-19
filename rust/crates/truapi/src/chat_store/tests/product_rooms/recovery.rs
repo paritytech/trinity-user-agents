@@ -97,6 +97,80 @@ fn transient_failures_retry_the_same_page_without_closing_history() {
 }
 
 #[test]
+fn dropping_an_older_or_newer_query_releases_the_edge_on_the_same_screen() {
+	let (_dir, store, ctx, _) = kept_room();
+	let product = Arc::new(ScriptedProduct::default());
+	product.pages.lock().unwrap().push(page_before("newest", "previous"));
+	let (room, screen) = open(&store, &ctx, &product);
+	test_support::wait_until(|| screen.ready(), "the newest page shows");
+	let cancel = |query: futures::future::BoxFuture<'_, NativeProductRoomPage>| {
+		let (answer, pending) = oneshot::channel();
+		*product.pending_page.lock().unwrap() = Some(pending);
+		executor::block_on(async {
+			let mut query = query;
+			assert!(futures::poll!(&mut query).is_pending(), "the Worker owes a page");
+		});
+		assert!(answer.is_canceled(), "dropping the request released the pending query");
+	};
+	cancel(Box::pin(room.load_older()));
+	let limits = product_rooms::WindowLimits::SCREEN;
+	let size = usize::try_from(limits.page_size).unwrap();
+	for index in 0..limits.window_limit / size {
+		let messages: Vec<ChatMessage> =
+			(0..size).map(|item| contact(&format!("m{index}-{item}"))).collect();
+		product.pages.lock().unwrap().push(Ok(ProductChatMessagesQueryResponse {
+			messages,
+			next: Some(format!("cursor-{index}")),
+		}));
+		assert_eq!(
+			finish(room.load_older()),
+			NativeProductRoomPage::Added { count: limits.page_size }
+		);
+	}
+	cancel(Box::pin(room.load_newer()));
+	product.pages.lock().unwrap().push(page_before("newest", "previous"));
+	assert_eq!(finish(room.load_newer()), NativeProductRoomPage::Added { count: 1 });
+}
+
+#[test]
+fn one_caller_waits_for_the_remaining_failed_page_pause_while_another_gets_busy() {
+	let (_dir, store, ctx, _) = kept_room();
+	let timer = Arc::new(ManualTimer::default());
+	let product = Arc::new(ScriptedProduct::default());
+	product.pages.lock().unwrap().extend([
+		page_before("m2", "c1"),
+		Err(CallError::Denied),
+		page(vec![contact("m1")]),
+	]);
+	assert!(store.product_rooms().install_link(product.clone()), "the room has a product");
+	let screen = Arc::new(Screen::default());
+	let room = finish(product_rooms::open_product_room_with_timer(
+		&store,
+		key(&ctx),
+		screen.clone(),
+		timer.clone(),
+	))
+	.unwrap();
+	test_support::wait_until(|| screen.ready(), "the newest page shows");
+	assert_eq!(finish(room.load_older()), NativeProductRoomPage::Unavailable);
+	executor::block_on(async {
+		let mut cancelled = std::pin::pin!(room.load_older());
+		assert!(futures::poll!(&mut cancelled).is_pending(), "the first caller starts the pause");
+	});
+	timer.advance(Duration::from_millis(300));
+	executor::block_on(async {
+		let mut waiting = std::pin::pin!(room.load_older());
+		assert!(futures::poll!(&mut waiting).is_pending(), "the core owns the pause");
+		assert_eq!(room.load_older().await, NativeProductRoomPage::Busy);
+		assert_eq!(product.asked.lock().unwrap().len(), 2);
+		assert_eq!(timer.remaining().last(), Some(&Duration::from_millis(700)));
+		timer.advance(Duration::from_millis(700));
+		assert_eq!(waiting.await, NativeProductRoomPage::Added { count: 1 });
+	});
+	assert_eq!(product.asked.lock().unwrap().len(), 3);
+}
+
+#[test]
 fn closing_during_backoff_cancels_the_older_query() {
 	let (_dir, store, ctx, _) = kept_room();
 	let product = Arc::new(ScriptedProduct::default());

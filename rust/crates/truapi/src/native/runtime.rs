@@ -406,6 +406,8 @@ impl NativeTrUApiHostRuntime {
 	/// the user-action route again once a Worker of this runtime registers
 	/// them. Only the signed-in account can act on its own outbox.
 	pub fn set_chat_store(&self, store: Arc<NativeChatStore>) -> bool {
+		use crate::host_internal::chat_store::NativeChatStoreExt;
+
 		let core = store.core();
 		let mut binding = self.chat_outbox.lock().expect("chat outbox mutex poisoned");
 		if self.chat_store.get().is_some() || !self.runtime.install_chat_user_actions(core.clone())

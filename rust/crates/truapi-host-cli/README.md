@@ -300,7 +300,9 @@ its snapshot. Commits from the worker, page or core outbox refresh the
 view. A burst can produce one update. The CLI sends the room list when it
 changes and reports individual message changes. Product-kept rooms use the
 core's open window for message updates. The page and worker disconnect when
-the runtime loses the store. A change of signing session also closes the page socket.
+the runtime loses the store. A change of signing session also closes the
+page socket. Deleting or redeclaring a room ends the open screen and pending
+lookups, even if the product reuses the same room ID.
 
 Only `dev` opts into `SqliteChatStore::with_reaction_details`. In either
 storage mode, **Who reacted** asks the ready worker for the current room
@@ -380,7 +382,7 @@ On `/chat/ws` the host sends a `snapshot` (the rooms with their declarations
 and chat list row, and their messages) first, then `rooms` when a room or the
 list changes, `message` or `messageDeleted` as messages change, `refusal` for
 the room the page opened, `window` for an open room whose product keeps its
-messages, `roomClosed` when that room no longer does or is gone, `workers`
+messages, `roomClosed` when the open room is redeclared or deleted, `workers`
 whenever a worker connects or disconnects, and `workerState` as the core's
 state of the Worker changes. The page sends one operation per thing a person
 does: `post` (with an optional `replyTo`), `edit`, `react`, `seen`, and `open`

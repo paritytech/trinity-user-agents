@@ -31,7 +31,7 @@ mod outbox;
 
 use core::{future::Future, pin::pin, time::Duration};
 use std::{
-	collections::{HashMap, HashSet, VecDeque, hash_map::Entry},
+	collections::{HashMap, VecDeque, hash_map::Entry},
 	sync::{Arc, Mutex, OnceLock, Weak},
 };
 
@@ -50,6 +50,7 @@ use crate::{
 		ProductRoomLink, ProductRoomPageAnswer, ProductRoomReactionsAnswer, ProductRoomRoutes,
 		SqliteChatStore, UserActionRegistration, UserActionSink,
 	},
+	host_internal::chat_store::{ProductRequestOrigin, UserActionStore},
 	host_logic::{
 		chat_rooms::{ChatUserActionVerdict, chat_user_action_verdict},
 		session::SessionState,
@@ -125,8 +126,7 @@ pub struct ChatUserActions {
 	spawner: Spawner,
 	timer: Arc<dyn Timer>,
 	installed: OnceLock<Installed>,
-	/// The Worker connections of each product. At most one of them holds a
-	/// room: the one that registered it last.
+	/// Live connections by product. The store selects the registered one.
 	links: Mutex<HashMap<ProductId, Vec<WorkerLink>>>,
 	link_changes: Notify,
 	/// The actions of each product not yet sent, in the order the user made
@@ -170,27 +170,34 @@ impl Installed {
 			Either::Right((answer, _)) => answer.filter(|_| !session.is_cancelled()),
 		}
 	}
+
+	async fn while_query<T>(
+		&self,
+		origin: &ProductRequestOrigin,
+		request: impl Future<Output = T>,
+	) -> Option<T> {
+		let current = self.while_current(request);
+		let ended = future::select(origin.session.cancelled(), origin.declaration.cancelled());
+		match future::select(ended, pin!(current)).await {
+			Either::Left(_) => None,
+			Either::Right((answer, _)) => answer
+				.filter(|_| !origin.session.is_cancelled() && !origin.declaration.is_cancelled()),
+		}
+	}
 }
 
-/// The Worker connection of one product, and the rooms it registered.
+/// The Worker connection of one product.
 struct WorkerLink {
 	connection: u64,
 	link: Arc<dyn ChatUserActionLink>,
-	rooms: HashSet<String>,
 	product_rooms_ready: bool,
 }
 
 impl WorkerLink {
-	fn registered<'a>(workers: &'a [Self], room_id: &str) -> Option<&'a Self> {
-		workers.iter().find(|worker| worker.rooms.contains(room_id))
-	}
-
-	fn product_room<'a>(workers: &'a [Self], room_id: &str) -> Option<&'a Self> {
+	fn product_room(workers: &[Self], preferred: Option<u64>) -> Option<&Self> {
 		let mut ready = workers.iter().rev().filter(|worker| worker.product_rooms_ready);
-		ready
-			.clone()
-			.find(|worker| worker.rooms.contains(room_id))
-			.or_else(|| ready.next())
+		let latest = ready.next()?;
+		Some(ready.find(|worker| Some(worker.connection) == preferred).unwrap_or(latest))
 	}
 }
 
@@ -205,8 +212,7 @@ enum QueuedAction {
 }
 
 struct ProductRoomAction {
-	product_id: ProductId,
-	session: CancellationToken,
+	origin: ProductRequestOrigin,
 	/// The configuration generation of the room when the user acted.
 	generation: u32,
 	request: latest::ProductChatUserActionRequest,
@@ -288,7 +294,7 @@ impl ChatUserActions {
 	/// Worker: only a Worker takes user actions, so a room another execution
 	/// registered would hold its actions for no one.
 	pub async fn register(
-		&self,
+		self: &Arc<Self>,
 		product_id: &ProductId,
 		connection: u64,
 		room_id: &str,
@@ -296,43 +302,34 @@ impl ChatUserActions {
 		let Some(installed) = self.installed.get() else {
 			return Err(CallError::Unsupported);
 		};
-		if !self.is_linked(product_id, connection) {
-			return Err(CallError::Unsupported);
-		}
-		let _dispatch = installed.store.outbox_dispatch_guard().await;
+		let actions = self.clone();
+		let product = product_id.clone();
+		let notify = self.clone();
 		match installed
 			.store
-			.register_user_actions(product_id, room_id, installed.owner)
+			.register_worker(
+				product_id,
+				room_id,
+				installed.owner,
+				Some(connection),
+				move || actions.is_linked(&product, connection),
+				move || notify.link_changes.notify_waiters(),
+			)
 			.await
 		{
-			Ok(UserActionRegistration::Registered) => {},
+			Ok(UserActionRegistration::Registered) => Ok(()),
 			Ok(UserActionRegistration::UnknownRoom) => {
-				return Err(CallError::Domain(
-					latest::HostChatRegisterUserActionsError::UnknownRoom,
-				));
+				Err(CallError::Domain(latest::HostChatRegisterUserActionsError::UnknownRoom))
 			},
-			Ok(UserActionRegistration::NotOwner) => return Err(CallError::Unsupported),
-			Err(error) => return Err(CallError::HostFailure { reason: error.to_string() }),
+			Ok(UserActionRegistration::NotOwner) => Err(CallError::Unsupported),
+			Err(error) => Err(CallError::HostFailure { reason: error.to_string() }),
 		}
-		if !installed.current() {
-			return Err(CallError::Unsupported);
-		}
-		for worker in self.lock_links().get_mut(product_id).into_iter().flatten() {
-			if worker.connection == connection {
-				worker.rooms.insert(room_id.to_owned());
-			} else {
-				worker.rooms.remove(room_id);
-			}
-		}
-		self.link_changes.notify_waiters();
-		Ok(())
 	}
 
 	/// Send the actions of `product_id` through the Worker connection
 	/// `connection` once it registers their room.
 	pub fn link(&self, product_id: &ProductId, connection: u64, link: Arc<dyn ChatUserActionLink>) {
-		let worker =
-			WorkerLink { connection, link, rooms: HashSet::new(), product_rooms_ready: false };
+		let worker = WorkerLink { connection, link, product_rooms_ready: false };
 		self.lock_links().entry(product_id.clone()).or_default().push(worker);
 		self.link_changes.notify_waiters();
 	}
@@ -434,16 +431,27 @@ impl ChatUserActions {
 					},
 				}
 			};
-			let (room_id, session) = match &action {
-				QueuedAction::Stored(action) => (action.request.room_id.clone(), action.session()),
-				QueuedAction::ProductRoom(action) => {
-					(action.request.room_id.clone(), Some(&action.session))
-				},
+			let room_id = match &action {
+				QueuedAction::Stored(action) => action.request.room_id.clone(),
+				QueuedAction::ProductRoom(action) => action.request.room_id.clone(),
 			};
 			let gate = self.room_gate(ChatOutboxRoom { product_id: product_id.clone(), room_id });
-			let _turn = match session {
-				Some(session) => self.installed().while_signed_in(session, gate.lock()).await,
-				None => None,
+			let installed = self.installed();
+			let _turn = match &action {
+				QueuedAction::Stored(action) => match action.session() {
+					Some(session) => {
+						let ended = installed.store.declaration_ended(action);
+						let turn = installed.while_signed_in(session, gate.lock());
+						match future::select(pin!(ended), pin!(turn)).await {
+							Either::Left(_) => None,
+							Either::Right((turn, _)) => turn,
+						}
+					},
+					None => None,
+				},
+				QueuedAction::ProductRoom(action) => {
+					installed.while_query(&action.origin, gate.lock()).await
+				},
 			};
 			match action {
 				QueuedAction::Stored(action) => self.send_stored(action).await,
@@ -492,20 +500,27 @@ impl ChatUserActions {
 		// Held from the wait for the Worker to the answer, so the Worker stays
 		// up for it.
 		let _hold = self.hold(&action.product_id);
-		let ready = self.within(
-			WORKER_READY_LIMIT,
-			self.ready_link(&action.product_id, &action.request.room_id),
-		);
-		let Some(ready) = installed.while_signed_in(session, ready).await else {
+		let start = self.installed().store.start_user_action(action, |connection| {
+			let link = self
+				.lock_links()
+				.get(&action.product_id)?
+				.iter()
+				.find(|worker| worker.connection == connection)?
+				.link
+				.clone();
+			Some(link.user_action(action.request.clone(), session.clone()))
+		});
+		let ready = self.within(WORKER_READY_LIMIT, start);
+		let Either::Right((answer, _)) = future::select(session.cancelled(), pin!(ready)).await
+		else {
 			return replaced;
 		};
-		let Some(link) = ready else {
+		let Some(Some(answer)) = answer else {
 			return ChatUserActionVerdict::Refused {
-				reason: "no Worker of the product registered the room in time",
+				reason: "no Worker could take the action for this room declaration",
 				product_reason: None,
 			};
 		};
-		let answer = link.user_action(action.request.clone(), session.clone());
 		match self.within(action_limit(&action.request.action), answer).await {
 			Some(answer) => chat_user_action_verdict(answer),
 			None => ChatUserActionVerdict::Unknown { reason: "the product did not answer in time" },
@@ -516,7 +531,10 @@ impl ChatUserActions {
 		&self,
 		action: &ProductRoomAction,
 	) -> Result<(), CallError<latest::ProductChatUserActionError>> {
-		match self.product_room_generation(&action.product_id, &action.request.room_id).await {
+		match self
+			.product_room_generation(&action.origin.product_id, &action.request.room_id)
+			.await
+		{
 			Ok(Some(generation)) if generation == action.generation => Ok(()),
 			Ok(_) => Err(CallError::Domain(latest::ProductChatUserActionError::NotAvailable)),
 			Err(error) => Err(CallError::HostFailure { reason: error.to_string() }),
@@ -527,9 +545,13 @@ impl ChatUserActions {
 	/// still keeps its messages in the product under the configuration the
 	/// user acted in, and screen the answer.
 	async fn send_to_product_room(&self, action: &ProductRoomAction) -> ProductRoomActionAnswer {
-		let room_id = &action.request.room_id;
+		let origin = &action.origin;
 		let installed = self.installed();
-		if action.session.is_cancelled() || !installed.current() || action.answer.is_canceled() {
+		if origin.session.is_cancelled() ||
+			origin.declaration.is_cancelled() ||
+			!installed.current() ||
+			action.answer.is_canceled()
+		{
 			return Err(CallError::Unsupported);
 		}
 		self.check_action_room(action).await?;
@@ -538,24 +560,22 @@ impl ChatUserActions {
 		if matches!(action.request.action, latest::ChatUserAction::SendPayment) {
 			return Err(CallError::Unsupported);
 		}
-		let _hold = self.hold(&action.product_id);
-		let ready =
-			self.within(WORKER_READY_LIMIT, self.product_room_link(&action.product_id, room_id));
-		let Some(Some(link)) = installed.while_signed_in(&action.session, ready).await else {
-			// No Worker of the product started in time, so the product never
-			// heard of the action.
-			return Err(CallError::Unsupported);
-		};
-		self.check_action_room(action).await?;
-		if action.session.is_cancelled() || !installed.current() || action.answer.is_canceled() {
-			return Err(CallError::Unsupported);
-		}
-		let dispatched = link.user_action(action.request.clone(), action.session.clone());
-		let answer = installed
-			.while_current(self.within(action_limit(&action.request.action), dispatched))
+		let _hold = self.hold(&origin.product_id);
+		let dispatched = self
+			.start_product(origin, action.generation, |link| {
+				(!action.answer.is_canceled())
+					.then(|| link.user_action(action.request.clone(), origin.session.clone()))
+			})
 			.await
-			.ok_or(CallError::Cancelled)?
-			.unwrap_or_else(|| Err(answer_timed_out()))?;
+			.ok_or(CallError::Unsupported)?;
+		let wait =
+			installed.while_current(self.within(action_limit(&action.request.action), dispatched));
+		let Either::Right((Some(answer), _)) =
+			future::select(origin.declaration.cancelled(), pin!(wait)).await
+		else {
+			return Err(CallError::Cancelled);
+		};
+		let answer = answer.unwrap_or_else(|| Err(answer_timed_out()))?;
 		match answer {
 			latest::ProductChatUserActionResponse::MessageCreated(message) => {
 				validate_chat_created_message(message, &self.hop_nodes())
@@ -573,27 +593,21 @@ impl ChatUserActions {
 	/// `NotAvailable` without asking.
 	async fn product_room_page(
 		&self,
-		product_id: &ProductId,
+		origin: &ProductRequestOrigin,
 		request: latest::ProductChatMessagesQueryRequest,
-		session: &CancellationToken,
 	) -> ProductRoomPageAnswer {
 		let request = validate_chat_messages_query(request).map_err(malformed)?;
 		let page_size = request.page_size;
-		let generation = self.page_generation(product_id, &request.room_id).await?;
-		let _hold = self.hold(product_id);
-		let ready =
-			self.within(WORKER_READY_LIMIT, self.product_room_link(product_id, &request.room_id));
-		let Some(link) = ready.await else {
-			return Err(CallError::Unsupported);
-		};
-		if self.page_generation(product_id, &request.room_id).await? != generation {
-			return Err(CallError::Domain(latest::ProductChatQueryError::NotAvailable));
-		}
-		if session.is_cancelled() || !self.installed().current() {
-			return Err(CallError::Unsupported);
-		}
+		let generation = self.page_generation(&origin.product_id, &request.room_id).await?;
+		let _hold = self.hold(&origin.product_id);
+		let dispatched = self
+			.start_product(origin, generation, |link| {
+				Some(link.messages_query(request, origin.session.clone()))
+			})
+			.await
+			.ok_or(CallError::Unsupported)?;
 		let page = self
-			.within(PAGE_LIMIT, link.messages_query(request, session.clone()))
+			.within(PAGE_LIMIT, dispatched)
 			.await
 			.unwrap_or_else(|| Err(answer_timed_out()))?;
 		validate_chat_messages_page(page, page_size, &self.hop_nodes()).map_err(malformed)
@@ -615,9 +629,8 @@ impl ChatUserActions {
 	/// `NotAvailable` without asking.
 	async fn product_room_reactions(
 		&self,
-		product_id: &ProductId,
+		origin: &ProductRequestOrigin,
 		request: latest::ProductChatReactionsQueryRequest,
-		session: &CancellationToken,
 	) -> ProductRoomReactionsAnswer {
 		let request = latest::ProductChatReactionsQueryRequest {
 			room_id: check_chat_identifier("roomId", &request.room_id).map_err(malformed)?,
@@ -625,43 +638,23 @@ impl ChatUserActions {
 				.map_err(malformed)?,
 		};
 		let installed = self.installed();
-		let room_id = request.room_id.clone();
-		let generation = self.reaction_generation(product_id, &room_id).await?;
-		let _hold = self.hold(product_id);
-		let ready =
-			self.within(WORKER_READY_LIMIT, self.product_room_link(product_id, &request.room_id));
-		let Some(link) = ready.await else {
-			return Err(CallError::Unsupported);
+		let generation = match installed.store.room(&origin.product_id, &request.room_id).await {
+			Ok(Some(room)) if room.config.reaction_details => room.config_generation,
+			Ok(_) => return Err(CallError::Domain(latest::ProductChatQueryError::NotAvailable)),
+			Err(error) => return Err(CallError::HostFailure { reason: error.to_string() }),
 		};
-		if self.reaction_generation(product_id, &room_id).await? != generation ||
-			session.is_cancelled() ||
-			!installed.current()
-		{
-			return Err(CallError::Unsupported);
-		}
-		let answer = self
-			.within(REACTION_LOOKUP_LIMIT, link.reactions_query(request, session.clone()))
+		let _hold = self.hold(&origin.product_id);
+		let dispatched = self
+			.start_product(origin, generation, |link| {
+				Some(link.reactions_query(request, origin.session.clone()))
+			})
 			.await
-			.unwrap_or_else(|| Err(answer_timed_out()));
-		if self.reaction_generation(product_id, &room_id).await? != generation ||
-			session.is_cancelled() ||
-			!installed.current()
-		{
-			return Err(CallError::Unsupported);
-		}
-		validate_chat_reactions_answer(answer?).map_err(malformed)
-	}
-
-	async fn reaction_generation(
-		&self,
-		product_id: &ProductId,
-		room_id: &str,
-	) -> Result<u32, CallError<latest::ProductChatQueryError>> {
-		match self.installed().store.room(product_id, room_id).await {
-			Ok(Some(room)) if room.config.reaction_details => Ok(room.config_generation),
-			Ok(_) => Err(CallError::Domain(latest::ProductChatQueryError::NotAvailable)),
-			Err(error) => Err(CallError::HostFailure { reason: error.to_string() }),
-		}
+			.ok_or(CallError::Unsupported)?;
+		let answer = self
+			.within(REACTION_LOOKUP_LIMIT, dispatched)
+			.await
+			.unwrap_or_else(|| Err(answer_timed_out()))?;
+		validate_chat_reactions_answer(answer).map_err(malformed)
 	}
 
 	/// The configuration generation of a room whose product keeps its
@@ -704,46 +697,43 @@ impl ChatUserActions {
 		}
 	}
 
-	/// The Worker link of `product_id` once its connection registered
-	/// `room_id`.
-	async fn ready_link(
+	/// A registration only selects among ready Workers of a product room.
+	/// The latest ready connection serves a v0.2 room without registration.
+	async fn start_product<T: Send + 'static>(
 		&self,
-		product_id: &ProductId,
-		room_id: &str,
-	) -> Arc<dyn ChatUserActionLink> {
-		self.wait_for_link(product_id, |workers| WorkerLink::registered(workers, room_id))
-			.await
-	}
-
-	/// The ready Worker link of `product_id` for a room it stores: the one
-	/// that registered `room_id`, else the product's latest ready Worker.
-	async fn product_room_link(
-		&self,
-		product_id: &ProductId,
-		room_id: &str,
-	) -> Arc<dyn ChatUserActionLink> {
-		self.wait_for_link(product_id, |workers| WorkerLink::product_room(workers, room_id))
-			.await
-	}
-
-	/// The link `pick` chooses among the Workers of `product_id`, once there
-	/// is one.
-	async fn wait_for_link(
-		&self,
-		product_id: &ProductId,
-		pick: impl for<'a> Fn(&'a [WorkerLink]) -> Option<&'a WorkerLink>,
-	) -> Arc<dyn ChatUserActionLink> {
-		loop {
-			let mut changed = pin!(self.link_changes.notified());
-			changed.as_mut().enable();
-			let ready = self
-				.lock_links()
-				.get(product_id)
-				.and_then(|workers| pick(workers.as_slice()).map(|worker| worker.link.clone()));
-			if let Some(link) = ready {
-				return link;
+		origin: &ProductRequestOrigin,
+		generation: u32,
+		start: impl FnOnce(Arc<dyn ChatUserActionLink>) -> Option<BoxFuture<'static, T>>,
+	) -> Option<BoxFuture<'static, T>> {
+		let installed = self.installed();
+		let ready = async {
+			let mut start = Some(start);
+			loop {
+				let mut changed = pin!(self.link_changes.notified());
+				changed.as_mut().enable();
+				let answer = installed
+					.store
+					.start_product_request(origin, generation, |preferred| {
+						let link = {
+							let links = self.lock_links();
+							let workers = links.get(&origin.product_id)?;
+							WorkerLink::product_room(workers, preferred)?.link.clone()
+						};
+						start.take()?(link)
+					})
+					.await;
+				if start.is_none() {
+					return answer;
+				}
+				changed.await;
 			}
-			changed.await;
+		};
+		let ended = future::select(origin.session.cancelled(), origin.declaration.cancelled());
+		let cancelled = future::select(installed.retired.cancelled(), ended);
+		let wait = self.within(WORKER_READY_LIMIT, ready);
+		match future::select(cancelled, pin!(wait)).await {
+			Either::Left(_) => None,
+			Either::Right((answer, _)) => answer.flatten(),
 		}
 	}
 }
@@ -763,21 +753,41 @@ struct ProductRoomRoute {
 	session: CancellationToken,
 }
 
+impl ProductRoomRoute {
+	fn origin(
+		&self,
+		product_id: &ProductId,
+		room_id: &str,
+	) -> Option<(Arc<ChatUserActions>, ProductRequestOrigin)> {
+		let actions = self.actions.upgrade()?;
+		let installed = actions.installed.get()?;
+		if self.session.is_cancelled() || !installed.current() {
+			return None;
+		}
+		let origin = ProductRequestOrigin {
+			owner: installed.owner,
+			product_id: product_id.clone(),
+			room_id: room_id.to_owned(),
+			session: self.session.clone(),
+			declaration: installed.store.product_declaration(product_id, room_id),
+		};
+		Some((actions, origin))
+	}
+}
+
 impl ProductRoomLink for ProductRoomRoute {
 	fn messages_page(
 		&self,
 		product_id: &ProductId,
 		request: latest::ProductChatMessagesQueryRequest,
 	) -> BoxFuture<'static, ProductRoomPageAnswer> {
-		let session = self.session.clone();
-		let actions = self.actions.clone();
-		let product_id = product_id.clone();
+		let origin = self.origin(product_id, &request.room_id);
 		Box::pin(async move {
-			let actions = actions.upgrade().ok_or(CallError::Unsupported)?;
-			let installed = actions.installed.get().ok_or(CallError::Unsupported)?;
-			let page = actions.product_room_page(&product_id, request, &session);
-			installed
-				.while_signed_in(&session, page)
+			let (actions, origin) = origin.ok_or(CallError::Unsupported)?;
+			let page = actions.product_room_page(&origin, request);
+			actions
+				.installed()
+				.while_query(&origin, page)
 				.await
 				.unwrap_or(Err(CallError::Unsupported))
 		})
@@ -789,24 +799,11 @@ impl ProductRoomLink for ProductRoomRoute {
 		generation: u32,
 		request: latest::ProductChatUserActionRequest,
 	) -> BoxFuture<'static, ProductRoomActionAnswer> {
-		if self.session.is_cancelled() {
-			return Box::pin(future::ready(Err(CallError::Unsupported)));
-		}
-		let Some(actions) = self
-			.actions
-			.upgrade()
-			.filter(|actions| actions.installed.get().is_some_and(Installed::current))
-		else {
+		let Some((actions, origin)) = self.origin(product_id, &request.room_id) else {
 			return Box::pin(future::ready(Err(CallError::Unsupported)));
 		};
 		let (answer, answered) = oneshot::channel();
-		let action = ProductRoomAction {
-			product_id: product_id.clone(),
-			session: self.session.clone(),
-			generation,
-			request,
-			answer,
-		};
+		let action = ProductRoomAction { origin, generation, request, answer };
 		actions.enqueue(product_id.clone(), QueuedAction::ProductRoom(action));
 		// A runtime that stops before the answer drops the sender: the
 		// outcome is unknown.
@@ -818,15 +815,13 @@ impl ProductRoomLink for ProductRoomRoute {
 		product_id: &ProductId,
 		request: latest::ProductChatReactionsQueryRequest,
 	) -> BoxFuture<'static, ProductRoomReactionsAnswer> {
-		let session = self.session.clone();
-		let actions = self.actions.clone();
-		let product_id = product_id.clone();
+		let origin = self.origin(product_id, &request.room_id);
 		Box::pin(async move {
-			let actions = actions.upgrade().ok_or(CallError::Unsupported)?;
-			let installed = actions.installed.get().ok_or(CallError::Unsupported)?;
-			let reactions = actions.product_room_reactions(&product_id, request, &session);
-			installed
-				.while_signed_in(&session, reactions)
+			let (actions, origin) = origin.ok_or(CallError::Unsupported)?;
+			let reactions = actions.product_room_reactions(&origin, request);
+			actions
+				.installed()
+				.while_query(&origin, reactions)
 				.await
 				.unwrap_or(Err(CallError::Unsupported))
 		})

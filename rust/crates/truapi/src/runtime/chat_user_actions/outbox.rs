@@ -5,21 +5,23 @@ use core::{pin::pin, time::Duration};
 use std::{collections::HashSet, sync::Arc};
 
 use futures::{
-	FutureExt, StreamExt,
+	StreamExt,
 	future::{self, Either},
 	stream::FuturesUnordered,
 };
 use tracing::warn;
 use truapi::{
 	CallError, CancellationToken,
-	latest::{ChatUserAction, ProductChatUserActionRequest, ProductChatUserActionResponse},
+	latest::{ChatUserAction, ProductChatUserActionResponse},
 };
 
 use super::{ChatUserActions, WORKER_READY_LIMIT, WorkerLink, action_limit, malformed};
 use crate::{
 	chat_store::{
-		ChatOutboxNext, ChatOutboxRoom, ChatOutboxSession, ChatStoreError, SqliteChatStore,
+		ChatOutboxNext, ChatOutboxRoom, ChatOutboxSession, ChatStoreError, OutboxDispatch,
+		SqliteChatStore,
 	},
+	host_internal::chat_store::UserActionStore,
 	host_logic::chat_rooms::{
 		self, ChatOutboxAttempt, ChatOutboxRoute, ChatOutboxStep, ChatOutboxWait, ChatRoomStorage,
 	},
@@ -184,13 +186,18 @@ impl ChatUserActions {
 			if let Some(current) = ready {
 				let Some(current) = current? else { return Ok(Next::Idle) };
 				next = current;
+			} else {
+				// The timer can win while the registration's wake is waiting for SQLite.
+				let current = store.outbox_next(&account, &room.product_id, &room.room_id).await?;
+				if current.as_ref() != Some(&next) {
+					return Ok(Next::Check);
+				}
 			}
 		}
 		let attempt = if next.route == ChatOutboxRoute::AwaitRegistration {
 			self.missing_worker(room)
 		} else {
-			let Some(attempt) = self.dispatch_outbox(store, account, room, &next, session).await?
-			else {
+			let Some(attempt) = self.dispatch_outbox(store, room, &next, session).await? else {
 				return Ok(Next::Check);
 			};
 			attempt
@@ -229,17 +236,27 @@ impl ChatUserActions {
 	async fn dispatch_outbox(
 		&self,
 		store: &SqliteChatStore,
-		account: [u8; 32],
 		room: &ChatOutboxRoom,
 		next: &ChatOutboxNext,
 		session: &CancellationToken,
 	) -> Result<Option<ChatOutboxAttempt>, ChatStoreError> {
 		let ready = async {
-			match next.binding.storage {
-				ChatRoomStorage::Host => self.ready_link(&room.product_id, &room.room_id).await,
-				ChatRoomStorage::Product => {
-					self.product_room_link(&room.product_id, &room.room_id).await
-				},
+			loop {
+				let mut changed = pin!(self.link_changes.notified());
+				changed.as_mut().enable();
+				let available = match next.binding.storage {
+					ChatRoomStorage::Host => store
+						.registered_connection(&room.product_id, &room.room_id)
+						.is_some_and(|connection| self.is_linked(&room.product_id, connection)),
+					ChatRoomStorage::Product => self
+						.lock_links()
+						.get(&room.product_id)
+						.is_some_and(|workers| WorkerLink::product_room(workers, None).is_some()),
+				};
+				if available {
+					return;
+				}
+				changed.await;
 			}
 		};
 		let wait = self.within(WORKER_READY_LIMIT, ready);
@@ -252,43 +269,36 @@ impl ChatUserActions {
 				ChatRoomStorage::Product => ChatOutboxAttempt::NoWorker,
 			}));
 		};
-		let guard = store.outbox_dispatch_guard().await;
-		if session.is_cancelled() ||
-			!store.claim_outbox_action(account, room.clone(), next.clone()).await? ||
-			!self.installed().current() ||
-			store.signed_in_account() != Some(account) ||
-			session.is_cancelled()
-		{
-			return Ok(None);
-		}
-		let request = ProductChatUserActionRequest {
-			room_id: room.room_id.clone(),
-			action: next.action.clone(),
+		let dispatch = store
+			.start_outbox_action(room, next, session, |connection, request, session| {
+				let link = {
+					let links = self.lock_links();
+					let workers = links.get(&room.product_id)?;
+					let selected = match next.binding.storage {
+						ChatRoomStorage::Host => {
+							workers.iter().find(|worker| Some(worker.connection) == connection)
+						},
+						ChatRoomStorage::Product => WorkerLink::product_room(workers, connection),
+					};
+					selected?.link.clone()
+				};
+				Some(link.user_action(request, session))
+			})
+			.await?;
+		let sent = match dispatch {
+			OutboxDispatch::Changed => return Ok(None),
+			OutboxDispatch::NoWorker => return Ok(Some(ChatOutboxAttempt::NoWorker)),
+			OutboxDispatch::Started(sent) => sent,
 		};
-		let link = self.lock_links().get(&room.product_id).and_then(|workers| {
-			let selected = match next.binding.storage {
-				ChatRoomStorage::Host => WorkerLink::registered(workers, &room.room_id),
-				ChatRoomStorage::Product => WorkerLink::product_room(workers, &room.room_id),
-			};
-			selected.map(|worker| worker.link.clone())
-		});
-		let Some(link) = link else { return Ok(Some(ChatOutboxAttempt::NoWorker)) };
-		store.outbox_dispatch_started(next.seq);
-		let mut sent = link.user_action(request, session.clone());
-		// The link may enqueue its frame only when first polled.
-		let immediate = sent.as_mut().now_or_never();
-		drop(guard);
-		let answer = match immediate {
-			Some(answer) => Some(answer),
-			None if matches!(next.action, ChatUserAction::NewMessage { .. }) => {
-				let answer = self.within(action_limit(&next.action), sent);
-				let settled = store.wait_for_send_end(next.seq);
-				match future::select(pin!(answer), pin!(settled)).await {
-					Either::Left((answer, _)) => answer,
-					Either::Right((result, _)) => return result.map(|()| None),
-				}
-			},
-			None => self.within(action_limit(&next.action), sent).await,
+		let answer = self.within(action_limit(&next.action), sent);
+		let answer = if matches!(next.action, ChatUserAction::NewMessage { .. }) {
+			let settled = store.wait_for_send_end(next.seq);
+			match future::select(pin!(answer), pin!(settled)).await {
+				Either::Left((answer, _)) => answer,
+				Either::Right((result, _)) => return result.map(|()| None),
+			}
+		} else {
+			answer.await
 		};
 		let Some(answer) = answer else { return Ok(Some(ChatOutboxAttempt::NoAnswer)) };
 		let answer = match answer {

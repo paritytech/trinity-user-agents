@@ -1211,11 +1211,9 @@ function handle(frame) {
       break;
     }
     case "roomClosed": {
-      // The room no longer keeps its messages in the product, or is gone:
-      // open it again as it is now.
-      if (frame.roomId !== state.opened || !isSource(roomOf(frame.roomId))) break;
+      if (frame.roomId !== state.opened) break;
       closeScreen();
-      state.messages.delete(frame.roomId);
+      if (isSource(roomOf(frame.roomId))) state.messages.delete(frame.roomId);
       state.windows.delete(frame.roomId);
       ensureSelection();
       renderRoom(false);

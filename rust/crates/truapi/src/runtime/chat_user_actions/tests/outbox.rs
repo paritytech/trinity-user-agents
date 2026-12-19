@@ -41,6 +41,73 @@ fn failures(fixture: &Fixture) -> Vec<u32> {
 }
 
 #[test]
+fn registering_a_new_worker_does_not_wait_for_the_previous_workers_answer() {
+	use crate::test_support;
+
+	let fixture = fixture();
+	let first = fixture.ready_worker(1);
+	let _binding = start(&fixture);
+	fixture.send("first");
+	wait_until(|| first.sent().len() == 1, "the first Worker holds the answer");
+	let second = Arc::new(ScriptedWorker::default());
+	let product = &fixture.ctx.product_id;
+	fixture.actions.link(product, 2, second.clone());
+	assert_eq!(
+		test_support::finish(test_support::ANSWER_WAIT, fixture.actions.register(product, 2, ROOM)),
+		Ok(())
+	);
+	fixture.send("second");
+	assert!(second.sent().is_empty(), "the first verdict still orders this room");
+	first.answer(accepted());
+	wait_until(|| second.sent().len() == 1, "the next send uses the new registration");
+	assert!(
+		matches!(&second.sent()[0], ChatUserAction::NewMessage { message_id: Some(id), .. } if id == "second"),
+		"the first send did not move to the new connection"
+	);
+	second.answer(accepted());
+	wait_until(|| failures(&fixture).is_empty(), "both sends settled");
+	assert_eq!(first.sent().len(), 1);
+}
+
+#[test]
+fn redeclaration_expires_a_gated_edit_but_preserves_the_next_durable_send() {
+	let fixture = fixture();
+	let first = fixture.ready_worker(1);
+	let _binding = start(&fixture);
+	fixture.send("original");
+	wait_until(|| first.sent().len() == 1, "the first send reached the Worker");
+	first.answer(accepted());
+	wait_until(|| failures(&fixture).is_empty(), "the original was accepted");
+	fixture.send("blocking");
+	wait_until(|| first.sent().len() == 2, "a durable send holds the room gate");
+	let product = &fixture.ctx.product_id;
+	block_on(fixture.store.edit_user_message(
+		product,
+		ROOM,
+		"original",
+		ChatMessageBody::Text { text: "draft".into() },
+		Some(10),
+	))
+	.unwrap();
+	fixture.send("waiting");
+	fixture.declare_room();
+	wait_until(
+		|| block_on(fixture.store.search_messages(product, "original", 1)).unwrap().len() == 1,
+		"the queued edit rolls back before the outstanding answer",
+	);
+	let second = fixture.ready_worker(2);
+	first.answer(accepted());
+	wait_until(|| !second.sent().is_empty(), "the durable send survives the declaration");
+	assert!(
+		matches!(&second.sent()[..], [ChatUserAction::NewMessage { message_id: Some(id), timestamp: Some(1), .. }] if id == "waiting"),
+		"only the durable send resumes, under the original id and time"
+	);
+	second.answer(accepted());
+	wait_until(|| failures(&fixture).is_empty(), "the send settled");
+	assert_eq!(first.sent().len(), 2);
+}
+
+#[test]
 fn an_edit_queued_behind_a_send_cannot_follow_the_next_account() {
 	let fixture = fixture();
 	let worker = fixture.ready_worker(1);

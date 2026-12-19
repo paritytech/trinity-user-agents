@@ -73,20 +73,12 @@ extension ProductKeptRoom {
         shown.withLock { messages in messages.first { $0.messageId == messageId } }
     }
 
-    /// A page that failed a moment ago answers `busy`: the room asks it once more after the pause the core keeps
-    /// between failed pages, so the screen's request is not lost.
     func loadOlder() async {
-        if case .busy = await handle.loadOlder() {
-            try? await Task.sleep(for: Self.failedPagePause)
-            _ = await handle.loadOlder()
-        }
+        _ = await handle.loadOlder()
     }
 
     func loadNewer() async {
-        if case .busy = await handle.loadNewer() {
-            try? await Task.sleep(for: Self.failedPagePause)
-            _ = await handle.loadNewer()
-        }
+        _ = await handle.loadNewer()
     }
 
     /// Pages until the window holds the message. False when the room has no such message.
@@ -132,8 +124,6 @@ extension ProductKeptRoom {
         continuation.finish()
         handle.closeRoom()
     }
-
-    private static let failedPagePause = Duration.seconds(1)
 }
 
 extension RustNativeProductRoomStore {
