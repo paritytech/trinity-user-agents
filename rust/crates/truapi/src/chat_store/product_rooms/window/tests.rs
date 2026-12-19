@@ -371,6 +371,19 @@ fn a_newer_run_counts_the_messages_a_live_message_pushes_out() {
 	assert!(window.is_at_newest_end());
 }
 
+// A message that reuses the id of a deleted one is another message, so the
+// count of the page loses the deleted one once.
+#[test]
+fn an_edge_page_counts_a_deletion_once_when_a_live_message_reuses_its_id() {
+	let mut window = opened(&["m5", "m6"], Some("c4"));
+	assert_eq!(window.start_older_page(), Some(before("c4")));
+	window.remove("m3");
+	window.insert_live(contact("m3"));
+	window.remove("m3");
+	assert_eq!(window.take_older_page(before("c4"), page(&["m3", "m4"], Some("c2"))), Some(1));
+	assert_eq!(ids(&window), ["m4", "m5", "m6"]);
+}
+
 #[test]
 fn an_edge_page_after_more_changes_than_the_window_keeps_is_asked_again() {
 	let mut window = opened(&["m5", "m6"], Some("c4"));
