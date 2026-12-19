@@ -17,7 +17,10 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatMessageSea
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.LastMessageSummary
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.MessageEditHistoryItem
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -27,6 +30,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEmpty
 import kotlinx.coroutines.flow.retryWhen
+import kotlinx.coroutines.withContext
 import timber.log.Timber
 import uniffi.truapi.ChatMessageBody
 import uniffi.truapi.ChatStoreException
@@ -190,24 +194,33 @@ class RustProductChatReader @Inject constructor(
      * app message id and is translated to the store's stored id. Throws [QuotedMessageUnavailableError]
      * when the product deleted the quoted message, and stores nothing.
      */
-    suspend fun appendUserMessage(chatId: ChatId, roomRef: ProductRoomRef, message: ChatMessage): ChatMessage {
+    suspend fun appendUserMessage(
+        chatId: ChatId,
+        roomRef: ProductRoomRef,
+        message: ChatMessage,
+        onCommitted: suspend (ChatMessage) -> Unit = {},
+    ): ChatMessage {
         val store = requireStore()
         val body = message.content.toRustBody()
         val replyTo = message.replyToMessageId?.let { requireQuotedStoredId(store, roomRef, it) }
-        val stored = try {
-            store.appendUserMessage(
-                productId = roomRef.productId,
-                roomId = roomRef.roomId,
-                messageId = message.id,
-                body = body,
-                replyTo = replyTo,
-                timestamp = message.timestamp.takeIf { it > 0 }?.toULong(),
-            )
-        } catch (error: ChatStoreException.UnknownMessage) {
-            if (replyTo == null) throw error
-            throw QuotedMessageUnavailableError()
+        currentCoroutineContext().ensureActive()
+        // SQLite can commit after UniFFI drops a cancelled future. Keep the result through the product handoff.
+        return withContext(NonCancellable) {
+            val stored = try {
+                store.appendUserMessage(
+                    productId = roomRef.productId,
+                    roomId = roomRef.roomId,
+                    messageId = message.id,
+                    body = body,
+                    replyTo = replyTo,
+                    timestamp = message.timestamp.takeIf { it > 0 }?.toULong(),
+                )
+            } catch (error: ChatStoreException.UnknownMessage) {
+                if (replyTo == null) throw error
+                throw QuotedMessageUnavailableError()
+            }
+            stored.toChatMessage(chatId, roomRef.extensionId).also { onCommitted(it) }
         }
-        return stored.toChatMessage(chatId, roomRef.extensionId)
     }
 
     suspend fun markSeenForMessageIds(roomRef: ProductRoomRef, messageIds: List<ChatMessageId>) {

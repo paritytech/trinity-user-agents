@@ -3,13 +3,19 @@ package io.paritytech.polkadotapp.feature_chats_impl.domain
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.slot
+import io.paritytech.polkadotapp.common.data.memory.ComputationalScope
 import io.paritytech.polkadotapp.common.domain.model.intoAccountId
 import io.paritytech.polkadotapp.common.domain.model.requireX25519PublicKey
 import io.paritytech.polkadotapp.feature_account_api.domain.model.SharedSecretDerivationDomain
+import io.paritytech.polkadotapp.feature_chats_api.domain.ProductChatStoreAccess
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ChatExtension
+import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ChatExtensionContext
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ChatExtensionInputSlot
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.DefaultRoomMetadata
+import io.paritytech.polkadotapp.feature_chats_api.domain.extension.NewMessagesRoomFilter
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.Contact
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ProductRoomRef
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.productChatExtensionId
@@ -20,13 +26,24 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.middleware.ChatExtens
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatAvatar
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatDisplay
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatUserInputState
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import uniffi.truapi.ChatMessageAuthor
+import uniffi.truapi.ChatMessageBody
+import uniffi.truapi.ChatMessageStatus
+import uniffi.truapi.NativeChatMessage
+import uniffi.truapi.NativeChatStore
 import uniffi.truapi.ProductId
 import kotlin.time.Instant
 
@@ -36,7 +53,9 @@ class ChatEngineTest {
     private val chatExtensionRegistry: ChatExtensionRegistry = mockk()
     private val rustProductChatReader: RustProductChatReader = mockk()
 
-    private val chatEngine = ChatEngine(
+    private val chatEngine = engine(rustProductChatReader)
+
+    private fun engine(reader: RustProductChatReader) = ChatEngine(
         chatMessageRepository = mockk(),
         chatMessageProcessingRepository = mockk(),
         chatExtensionRegistry = chatExtensionRegistry,
@@ -50,7 +69,7 @@ class ChatEngineTest {
         originConfigurations = emptyMap(),
         chatRoomRepository = mockk(),
         deleteRoomUseCase = mockk(),
-        rustProductChatReader = rustProductChatReader,
+        rustProductChatReader = reader,
     )
 
     init {
@@ -121,5 +140,110 @@ class ChatEngineTest {
         every { rustProductChatReader.placeholderFlow(roomRef) } returns flowOf("Say hello")
 
         assertEquals(listOf("Say hello"), chatEngine.observeRoomPlaceholder(chatId).toList())
+    }
+
+    @Test
+    fun `leaving the feed during append still posts once to the active product`() = runTest {
+        val room = StoredRoom()
+        val posts = mutableListOf<ChatMessage>()
+        val messages = subscribe(room)
+        val subscriber = backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) { messages.toList(posts) }
+        val send = launch { room.send("first") { error("the feed has closed") } }
+        room.appending.await()
+
+        send.cancel()
+        room.committed.complete(Unit)
+        send.join()
+        testScheduler.runCurrent()
+
+        assertTrue(send.isCancelled)
+        assertEquals(listOf("first" to ChatMessage.Status.IS_SENT), posts.map { it.id to it.status })
+        subscriber.cancelAndJoin()
+    }
+
+    @Test
+    fun `a replacement subscription cannot receive a previous session's committed post`() = runTest {
+        val room = StoredRoom()
+        val messages = subscribe(room)
+        val previous = backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) { messages.collect {} }
+        val send = launch { room.send("previous") }
+        room.appending.await()
+        previous.cancelAndJoin()
+
+        val posts = mutableListOf<ChatMessage>()
+        val replacement = backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) { messages.toList(posts) }
+        room.committed.complete(Unit)
+        send.join()
+        room.send("current")
+        testScheduler.runCurrent()
+
+        assertEquals(listOf("current"), posts.map { it.id })
+        replacement.cancelAndJoin()
+    }
+
+    @Test
+    fun `a full subscriber buffer does not discard a committed post`() = runTest {
+        val room = StoredRoom()
+        val posts = mutableListOf<ChatMessage>()
+        val messages = subscribe(room)
+        val subscriber = backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) { messages.toList(posts) }
+        room.committed.complete(Unit)
+
+        val ids = List(65) { it.toString() }
+        for (id in ids) room.send(id)
+        testScheduler.runCurrent()
+
+        assertEquals(ids, posts.map { it.id })
+        subscriber.cancelAndJoin()
+    }
+
+    private fun TestScope.subscribe(room: StoredRoom): Flow<ChatMessage> {
+        val context = slot<ChatExtensionContext>()
+        val extension = mockk<ChatExtension> {
+            every { id } returns room.extensionId
+            every { customMessageRenderers() } returns emptyList()
+            every { with(capture(context)) { startGlobalWork() } } returns Unit
+        }
+        coEvery { chatExtensionRegistry.getAllExtensions() } returns listOf(extension)
+        every { chatExtensionRegistry.getStaticExtensions() } returns listOf(extension)
+        every { chatExtensionRegistry.observeExternalExtensions() } returns flowOf(emptyList())
+        with(ComputationalScope(backgroundScope)) { room.engine.startExtensions() }
+        testScheduler.runCurrent()
+        return context.captured.subscribeNewMessages(NewMessagesRoomFilter.AnyFromExtension(room.extensionId))
+    }
+
+    private inner class StoredRoom {
+        private val product = ProductId.parse("example.dot").getOrThrow()
+        val extensionId = productChatExtensionId(product)
+        private val chatId = ChatId.forExtensionRoom(extensionId, "room")
+        val appending = CompletableDeferred<Unit>()
+        val committed = CompletableDeferred<Unit>()
+        private val store = mockk<NativeChatStore>()
+        private val access = mockk<ProductChatStoreAccess> {
+            coEvery { awaitStore() } returns store
+            every { legacyRoomOwnership(product, "room") } returns null
+        }
+        val engine = engine(RustProductChatReader(access))
+
+        init {
+            coEvery { store.appendUserMessage(product, "room", any(), any(), null, any()) } coAnswers {
+                val id = arg<String>(2)
+                val content = arg<ChatMessageBody>(3)
+                appending.complete(Unit)
+                committed.await()
+                mockk<NativeChatMessage> {
+                    every { messageId } returns id
+                    every { author } returns ChatMessageAuthor.USER
+                    every { body } returns content
+                    every { timestamp } returns 1uL
+                    every { status } returns ChatMessageStatus.SENT
+                    every { request } returns false
+                    every { replyToMessageId } returns null
+                }
+            }
+        }
+
+        suspend fun send(id: String, onSaved: suspend () -> Unit = {}) =
+            engine.sendUserMessage(id, chatId, ChatMessage.Content.Text(id), onSaved = onSaved)
     }
 }
