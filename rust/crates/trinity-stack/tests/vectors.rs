@@ -1198,6 +1198,7 @@ fn web_url_cases() -> Vec<(&'static str, Option<&'static str>, &'static str, Val
 			url("https://gateway.example/gw/sub.my-app?n=x"),
 		),
 		("no-gateway", None, "my-app", json!({ "url": null })),
+		("no-gateway-invalid-name", None, "My-App", invalid.clone()),
 		("name-uppercase", previewnet, "My-App", invalid.clone()),
 		("name-empty-label", previewnet, "a..b", invalid.clone()),
 		("name-empty", previewnet, "", invalid.clone()),

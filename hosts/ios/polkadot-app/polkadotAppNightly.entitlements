@@ -6,8 +6,8 @@
 	<string>development</string>
 	<key>com.apple.developer.associated-domains</key>
 	<array>
-		<string>applinks:$(TRINITY_STACK_TLD).li</string>
-		<string>applinks:*.$(TRINITY_STACK_TLD).li</string>
+		<string>applinks:$(TRINITY_STACK_SHARE_HOST)</string>
+		<string>applinks:*.$(TRINITY_STACK_SHARE_HOST)</string>
 	</array>
 	<key>com.apple.developer.devicecheck.appattest-environment</key>
 	<string>production</string>

@@ -19,9 +19,12 @@ impl Descriptor {
 		Ok(Some(WebGateway { url, tld: self.tld.clone() }))
 	}
 
-	/// The URL a dotNS name opens at on the stack's [`web_gateway`](Self::web_gateway), or
-	/// `None` when the stack names none. See [`WebGateway::url`].
+	/// The URL a dotNS name opens at on the stack's [`web_gateway`](Self::web_gateway).
+	///
+	/// `None` when the stack names no gateway. Fails with [`Error::InvalidName`] on a name
+	/// [`WebGateway::url`] refuses, whether or not the stack names a gateway.
 	pub fn web_url(&self, name: &str) -> Result<Option<String>, Error> {
+		bare_name(name, &self.tld)?;
 		self.web_gateway()?.map(|gateway| gateway.url(name)).transpose()
 	}
 }
@@ -60,15 +63,7 @@ impl WebGateway {
 	/// gateway's host, the only level its wildcard certificate covers, and a longer one after its
 	/// path.
 	pub fn url(&self, name: &str) -> Result<String, Error> {
-		let invalid = || Error::InvalidName(name.to_owned());
-		let bare = match self.without_tld(name) {
-			Some(rest) => rest,
-			None if !name.contains('.') => name,
-			None => return Err(invalid()),
-		};
-		if !bare.split('.').all(format::is_label) {
-			return Err(invalid());
-		}
+		let bare = bare_name(name, &self.tld)?;
 		let mut url = self.url.clone();
 		if bare.contains('.') {
 			url.path_segments_mut()
@@ -77,7 +72,7 @@ impl WebGateway {
 				.push(bare);
 		} else {
 			let host = format!("{bare}.{}", self.host());
-			url.set_host(Some(&host)).map_err(|_| invalid())?;
+			url.set_host(Some(&host)).map_err(|_| Error::InvalidName(name.to_owned()))?;
 		}
 		Ok(url.into())
 	}
@@ -106,7 +101,7 @@ impl WebGateway {
 		let after_gateway = link.path().strip_prefix(self.url.path())?;
 		let (bare, page) = if link.host_str()? == self.host() {
 			let (segment, page) = after_gateway.split_once('/').unwrap_or((after_gateway, ""));
-			let bare = self.without_tld(segment).unwrap_or(segment);
+			let bare = without_tld(segment, &self.tld).unwrap_or(segment);
 			(segment.contains('.').then_some(bare)?, page)
 		} else {
 			let label = link.host_str()?.strip_suffix(self.host())?.strip_suffix('.')?;
@@ -137,10 +132,25 @@ impl WebGateway {
 			path: format!("/{page}{query}{fragment}"),
 		})
 	}
+}
 
-	fn without_tld<'name>(&self, name: &'name str) -> Option<&'name str> {
-		name.strip_suffix(self.tld.as_str())?.strip_suffix('.')
+/// `name` without the stack's `tld`, when it is one label or several ending in `tld`. Fails with
+/// [`Error::InvalidName`] otherwise.
+fn bare_name<'name>(name: &'name str, tld: &str) -> Result<&'name str, Error> {
+	let bare = match without_tld(name, tld) {
+		Some(rest) => rest,
+		None if !name.contains('.') => name,
+		None => return Err(Error::InvalidName(name.to_owned())),
+	};
+	if bare.split('.').all(format::is_label) {
+		Ok(bare)
+	} else {
+		Err(Error::InvalidName(name.to_owned()))
 	}
+}
+
+fn without_tld<'name>(name: &'name str, tld: &str) -> Option<&'name str> {
+	name.strip_suffix(tld)?.strip_suffix('.')
 }
 
 #[cfg(test)]

@@ -221,12 +221,13 @@ is passed. Parity's is `stacks/release.build.json`, and a fork passes its own. T
 refresh fails the run. When the installed `truapi-host` cannot check a build config, the pipeline warns and builds
 without the check. A fork's pipeline needs the same step with its own config.
 
-A build claims only the share domain the app reads links on, which is that of the stack it ships. Debug, DevCI, Nightly
-and Safetynet claim `<tld>.li` for the TLD of that stack, so on those builds a `dot.li` link opens in the browser. Build
-settings are fixed when the build starts, so no build phase can set that TLD. The build pre-action of each app scheme
-reads it from the stack copy and writes it as `TRINITY_STACK_TLD` to the gitignored `Configs/stack.generated.xcconfig`.
-The "Bundle Trinity stacks" build phase fails when that file was written for another build config, which happens when a
-build skips the schemes' pre-action. Release claims only `dot.li`, so a fork that ships Release on another TLD adds `<tld>.li` to
+A build claims only the share domain the app reads links on, the host of the `web-gateway` of the stack it ships.
+Debug, DevCI, Nightly and Safetynet claim that host, so on a Paseo build a `dot.li` link opens in the browser. Build
+settings are fixed when the build starts, so no build phase can set the host. The build pre-action of each app scheme
+reads it from the stack copy and writes it as `TRINITY_STACK_SHARE_HOST` to the gitignored
+`Configs/stack.generated.xcconfig`. The "Bundle Trinity stacks" build phase fails when the stack names no
+`web-gateway`, and when that file was written for another build config, which happens when a build skips the schemes'
+pre-action. Release claims only `dot.li`, so a fork whose Release stack has another gateway adds that host to
 `polkadot-app/polkadotAppRelease.entitlements`.
 
 Brand identity lives in `Configs/brand.xcconfig`, included by every

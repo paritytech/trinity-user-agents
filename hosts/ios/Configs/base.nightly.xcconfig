@@ -17,6 +17,6 @@ DEEPLINK        = $(BRAND_DEEPLINK)
 // build phase copies it and the descriptor it names into the app. A value passed to xcodebuild wins.
 TRINITY_STACK_BUILD_CONFIG = stacks/nightly.build.json
 
-// Sets TRINITY_STACK_TLD, the TLD of the stack that config names, for the <tld>.li share domain the
+// Sets TRINITY_STACK_SHARE_HOST, the web gateway host of the stack that config names, which the
 // entitlements claim. The schemes' build pre-action writes it with Runscripts/generate_stack_xcconfig.sh.
 #include? "stack.generated.xcconfig"
