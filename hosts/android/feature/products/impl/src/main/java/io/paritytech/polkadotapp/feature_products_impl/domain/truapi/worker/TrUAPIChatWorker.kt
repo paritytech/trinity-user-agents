@@ -98,8 +98,23 @@ class TrUAPIChatWorker(
         ).map { drawn -> drawn.map { it.widget } }
 
     private fun render(context: RenderContext, payload: ByteArray, label: String): Flow<Result<RenderedMessage>> =
-        runtime.renderFollowingWorker(productId, "TrUAPI chat render for $label") {
-            chatRender(context, payload, label)
+        flow {
+            var shown: MaterialsResolution? = null
+            try {
+                runtime.renderFollowingWorker(productId, "TrUAPI chat render for $label") {
+                    chatRender(context, payload, label)
+                }.collect { drawn ->
+                    val replaced = shown
+                    shown = drawn.getOrNull()?.materials
+                    try {
+                        emit(drawn)
+                    } finally {
+                        replaced?.close()
+                    }
+                }
+            } finally {
+                shown?.close()
+            }
         }
             .conflate()
             .flowOn(dispatchers.computation)
@@ -134,31 +149,24 @@ class TrUAPIChatWorker(
     private fun WorkerExecution.chatRender(context: RenderContext, payload: ByteArray, label: String): Flow<Result<RenderedMessage>> =
         flow {
             var drew = false
-            var shown: MaterialsResolution? = null
-            try {
-                render(ProductRendererRenderRequest(context, payload))
-                    .collect { node ->
-                        drew = true
-                        // Resolved before the shown ones close, so materials both trees share keep their fetch.
-                        val materials = when {
-                            !node.hasMaterials() -> null
-                            context is RenderContext.ChatMessage -> resolveMessageMaterials(node, context, label)
-                            else -> {
-                                scope.launch { reportMaterialsUnsupported(node, context, label) }
-                                null
-                            }
-                        }
-                        val replaced = shown
-                        shown = materials
-                        try {
-                            emit(Result.success(RenderedMessage(node.toJsWidget(), materials)))
-                        } finally {
-                            replaced?.close()
+            render(ProductRendererRenderRequest(context, payload))
+                .collect { node ->
+                    drew = true
+                    val materials = when {
+                        !node.hasMaterials() -> null
+                        context is RenderContext.ChatMessage -> resolveMessageMaterials(node, context, label)
+                        else -> {
+                            scope.launch { reportMaterialsUnsupported(node, context, label) }
+                            null
                         }
                     }
-            } finally {
-                shown?.close()
-            }
+                    try {
+                        emit(Result.success(RenderedMessage(node.toJsWidget(), materials)))
+                    } catch (cause: CancellationException) {
+                        materials?.close()
+                        throw cause
+                    }
+                }
             // A stream closed before its first tree would otherwise leave the cell loading for the
             // execution's whole life; a card keeps its last face, a cell has none.
             if (!drew) throw StreamDrewNothing()

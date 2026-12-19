@@ -131,6 +131,22 @@ class TrUAPIChatWorkerMaterialsTest {
         verify(exactly = 1) { resolution.close() }
     }
 
+    @Test
+    fun `a render that completes while its execution runs keeps its materials open until the card goes`() = runTest {
+        val resolution = resolution()
+        val execution = executionDrawing(flowOf(withMaterials), resolution)
+        val worker = worker(execution)
+        every { runtime.workerExecutionState(productId) } returns MutableStateFlow(WorkerState.Running(execution))
+        val card = launch { worker.renderCard().collect { } }
+        runCurrent()
+
+        verify(exactly = 0) { resolution.close() }
+
+        card.cancel()
+        runCurrent()
+        verify(exactly = 1) { resolution.close() }
+    }
+
     // The card takes only the newest tree, so nobody but the worker can close the materials of one it skipped.
     @Test
     fun `a tree the card skips still closes its materials once`() = runTest {
