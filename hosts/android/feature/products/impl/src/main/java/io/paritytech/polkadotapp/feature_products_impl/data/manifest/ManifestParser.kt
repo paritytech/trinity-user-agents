@@ -8,6 +8,7 @@ import io.paritytech.polkadotapp.feature_products_api.model.PocketCardDefinition
 import io.paritytech.polkadotapp.feature_products_api.model.PocketCardPreview
 import io.paritytech.polkadotapp.feature_products_api.model.ProductExecutable
 import io.paritytech.polkadotapp.feature_products_api.model.ProductIcon
+import io.paritytech.polkadotapp.feature_products_api.model.SemVer
 import io.paritytech.polkadotapp.tools_ipfs_api.Cid
 import timber.log.Timber
 import uniffi.truapi.ExecutableKind
@@ -31,48 +32,51 @@ internal class ManifestParser @Inject constructor(
         RootManifest(displayName = displayName, description = description.ifBlank { null }, icon = icon.toDomain())
     }
 
-    /** [host] is the subname read from, and the executable's serving host. */
-    fun parseExecutable(rawText: String, expectedKind: ExecutableKind, host: ExecutableHost): Result<ProductExecutable> =
-        runCatching {
-            val remote = requireNotNull(gson.fromJson(rawText, ExecutableManifestRemote::class.java)) { "empty manifest" }
+    fun parseApp(rawText: String, host: ExecutableHost): Result<ProductExecutable.App> =
+        parseExecutable(rawText, ExecutableKind.APP) { _, version -> ProductExecutable.App(host, version) }
 
-            require(remote.version == SCHEMA_VERSION) { "unsupported \$v=${remote.version}" }
-            val expectedLabel = executableKindLabel(expectedKind)
-            require(remote.kind == expectedLabel) {
-                "kind '${remote.kind}' does not match subname kind '$expectedLabel'"
-            }
-            val appVersion = requireNotNull(remote.appVersion) { "missing appVersion" }
-
-            when (expectedKind) {
-                ExecutableKind.APP -> ProductExecutable.App(host, appVersion)
-
-                ExecutableKind.WIDGET -> {
-                    val dimensions = requireNotNull(remote.dimensions) { "widget missing dimensions" }
-                    val heights = dimensions.height?.takeIf { it.isNotEmpty() }
-                    ProductExecutable.Widget(
-                        host = host,
-                        appVersion = appVersion,
-                        description = remote.description,
-                        heights = requireNotNull(heights) { "widget dimensions.height must list at least one height" },
-                        width = dimensions.width ?: DEFAULT_WIDGET_WIDTH,
-                    )
-                }
-
-                ExecutableKind.WORKER -> {
-                    val entrypoint = requireNotNull(remote.entrypoint) { "worker missing entrypoint" }
-                    val includes = requireNotNull(remote.includes) { "worker missing includes" }
-                    // A modality the worker does not list is one it does not serve, such as a worker that only funds.
-                    val includesPocket = includes.pocket ?: false
-                    ProductExecutable.Worker(
-                        scriptUrl = "https://${host.value}/$entrypoint",
-                        appVersion = appVersion,
-                        includesChat = includes.chat ?: false,
-                        includesPocket = includesPocket,
-                        pocketCards = remote.pocket.toCardDefinitions(includesPocket),
-                    )
-                }
-            }
+    fun parseWidget(rawText: String, host: ExecutableHost): Result<ProductExecutable.Widget> =
+        parseExecutable(rawText, ExecutableKind.WIDGET) { remote, version ->
+            val dimensions = requireNotNull(remote.dimensions) { "widget missing dimensions" }
+            val heights = dimensions.height?.takeIf { it.isNotEmpty() }
+            ProductExecutable.Widget(
+                host = host,
+                appVersion = version,
+                description = remote.description,
+                heights = requireNotNull(heights) { "widget dimensions.height must list at least one height" },
+                width = dimensions.width ?: DEFAULT_WIDGET_WIDTH,
+            )
         }
+
+    fun parseWorker(rawText: String): Result<WorkerManifest> =
+        parseExecutable(rawText, ExecutableKind.WORKER) { remote, version ->
+            val entrypoint = requireNotNull(remote.entrypoint) { "worker missing entrypoint" }
+            val includes = requireNotNull(remote.includes) { "worker missing includes" }
+            // A modality the worker does not list is one it does not serve, such as a worker that only funds.
+            val includesPocket = includes.pocket ?: false
+            WorkerManifest(
+                entrypoint = entrypoint,
+                appVersion = version,
+                includesChat = includes.chat ?: false,
+                includesPocket = includesPocket,
+                pocketCards = remote.pocket.toCardDefinitions(includesPocket),
+            )
+        }
+
+    private fun <T> parseExecutable(
+        rawText: String,
+        expectedKind: ExecutableKind,
+        parse: (ExecutableManifestRemote, SemVer) -> T,
+    ): Result<T> = runCatching {
+        val remote = requireNotNull(gson.fromJson(rawText, ExecutableManifestRemote::class.java)) { "empty manifest" }
+
+        require(remote.version == SCHEMA_VERSION) { "unsupported \$v=${remote.version}" }
+        val expectedLabel = executableKindLabel(expectedKind)
+        require(remote.kind == expectedLabel) {
+            "kind '${remote.kind}' does not match subname kind '$expectedLabel'"
+        }
+        parse(remote, requireNotNull(remote.appVersion) { "missing appVersion" })
+    }
 
     /**
      * A stricter host must not see a different manifest, so cards are read only behind

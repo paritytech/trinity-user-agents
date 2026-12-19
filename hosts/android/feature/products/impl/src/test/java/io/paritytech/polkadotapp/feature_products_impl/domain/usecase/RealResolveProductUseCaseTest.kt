@@ -27,6 +27,7 @@ import org.mockito.Mockito.mock
 import org.mockito.Mockito.times
 import org.mockito.Mockito.verify
 import uniffi.truapi.ProductId
+import uniffi.truapi.WorkerSource
 
 private const val CID = "QmXoypizjW3WknFiJnKLwHCnL72vedxjQkDDP1mXWo6uco"
 
@@ -55,8 +56,8 @@ class RealResolveProductUseCaseTest {
 
     private fun appJson() = """{"${'$'}v":1,"kind":"app","appVersion":[1,0,0]}"""
     private fun widgetJson() = """{"${'$'}v":1,"kind":"widget","appVersion":[1,0,0],"dimensions":{"height":[1,2]}}"""
-    private fun workerJson() =
-        """{"${'$'}v":1,"kind":"worker","appVersion":[1,0,0],"entrypoint":"index.js","includes":{"chat":true,"pocket":false}}"""
+    private fun workerJson(entrypoint: String = "index.js") =
+        """{"${'$'}v":1,"kind":"worker","appVersion":[1,0,0],"entrypoint":"$entrypoint","includes":{"chat":true,"pocket":false}}"""
 
     private fun rootJson() = """{"${'$'}v":1,"displayName":"Coinflip","description":"d","icon":{"cid":"$CID","format":"png"}}"""
 
@@ -140,8 +141,8 @@ class RealResolveProductUseCaseTest {
         finish.complete(Unit)
         invalidation.join()
 
-        assertEquals(old, pending.await().scriptUrl)
-        assertEquals(updated, scripts.resolveWorker(productId).getOrThrow().scriptUrl)
+        assertEquals(WorkerSource.Development("https://worker.test", "/old.js"), pending.await().source)
+        assertEquals(WorkerSource.Development("https://worker.test", "/updated.js"), scripts.resolveWorker(productId).getOrThrow().source)
     }
 
     @Test
@@ -194,6 +195,40 @@ class RealResolveProductUseCaseTest {
         assertEquals(emptyList<Any>(), worker?.pocketCards)
     }
 
+    @Test
+    fun `a saved development URL requires a successful lookup with no published worker`() = runBlocking {
+        whenever(dotNsResolver.getMetadataEntry(base, "manifest")).thenReturn(Result.success(rootJson()))
+        whenever(dotNsResolver.getMetadataEntry("app.$base", "executable")).thenReturn(Result.success(appJson()))
+        whenever(dotNsResolver.getMetadataEntry("widget.$base", "executable")).thenReturn(Result.success(null))
+        whenever(dotNsResolver.getMetadataEntry("worker.$base", "executable"))
+            .thenReturn(Result.failure(RuntimeException("rpc down")), Result.success(null))
+        whenever(productRepository.getUserWorkerUrl(productId)).thenReturn(DEV_WORKER)
+        val resolver = RealProductScriptResolver(useCase())
+
+        assertEquals(ProductResolutionError.Unknown, resolver.resolveWorker(productId).exceptionOrNull())
+        val worker = resolver.resolveWorker(productId).getOrThrow()
+        assertEquals(WorkerSource.Development("http://127.0.0.1:5173", "/worker.js"), worker.source)
+    }
+
+    @Test
+    fun `a bad published path cannot load the saved development script`() = runBlocking {
+        whenever(dotNsResolver.getMetadataEntry(base, "manifest")).thenReturn(Result.success(rootJson()))
+        whenever(dotNsResolver.getMetadataEntry("app.$base", "executable")).thenReturn(Result.success(appJson()))
+        whenever(dotNsResolver.getMetadataEntry("widget.$base", "executable")).thenReturn(Result.success(null))
+        whenever(dotNsResolver.getMetadataEntry("worker.$base", "executable")).thenReturn(Result.success(workerJson("../script.js")))
+        whenever(productRepository.getUserWorkerUrl(productId)).thenReturn(DEV_WORKER)
+
+        assertEquals(null, useCase().resolve(productId).getOrThrow().executables.worker)
+    }
+
+    @Test
+    fun `a saved URL with credentials cannot open a worker`() = runBlocking {
+        whenever(dotNsResolver.getMetadataEntry(base, "manifest")).thenReturn(Result.success(null))
+        whenever(productRepository.getUserWorkerUrl(productId)).thenReturn("https://user:password@worker.test/index.js")
+
+        assertEquals(null, useCase().resolve(productId).getOrThrow().executables.worker)
+    }
+
     /** A published worker is the product's own word; a local override must not quietly beat it. */
     @Test
     fun `a published worker still wins over the debug one`() = runBlocking {
@@ -201,12 +236,12 @@ class RealResolveProductUseCaseTest {
         whenever(dotNsResolver.getMetadataEntry(base, "manifest")).thenReturn(Result.success(rootJson()))
         whenever(dotNsResolver.getMetadataEntry("app.$base", "executable")).thenReturn(Result.success(appJson()))
         whenever(dotNsResolver.getMetadataEntry("widget.$base", "executable")).thenReturn(Result.success(null))
-        whenever(dotNsResolver.getMetadataEntry("worker.$base", "executable")).thenReturn(Result.success(workerJson()))
+        whenever(dotNsResolver.getMetadataEntry("worker.$base", "executable")).thenReturn(Result.success(workerJson("./src/index.js")))
         whenever(productRepository.getUserWorkerUrl(productId)).thenReturn(DEV_WORKER)
 
         val worker = useCase().resolve(productId).getOrThrow().executables.worker as ProductExecutable.Worker
 
-        assertEquals("https://worker.coinflip.dot/index.js", worker.scriptUrl)
+        assertEquals(WorkerSource.Archive(ProductId.parse("worker.coinflip.dot").getOrThrow(), "src/index.js"), worker.source)
         assertEquals(emptyList<Any>(), worker.pocketCards)
     }
 

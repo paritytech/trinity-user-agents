@@ -7,7 +7,6 @@ import io.paritytech.polkadotapp.common.utils.runCancellableCatching
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductChatSurfaces
 import io.paritytech.polkadotapp.feature_products_impl.domain.jsRuntime.WebViewRuntime
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.ProductScriptResolver
-import io.paritytech.polkadotapp.feature_products_impl.domain.scriptExecutor.WorkerScript
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.ProductChatHostBridge
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.ProductTrUAPIHostBridge
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIBootstrapInstaller
@@ -26,6 +25,7 @@ import uniffi.truapi.WorkerEngine
 import uniffi.truapi.WorkerLaunch
 import uniffi.truapi.WorkerAttempt
 import uniffi.truapi.ProductId
+import uniffi.truapi.WorkerSource
 import javax.inject.Inject
 
 /** Creates and disposes each worker's hidden WebView on the main thread. */
@@ -75,12 +75,16 @@ class WebViewWorkerHost @Inject constructor(
     ): Result<Unit> {
         val script = scriptResolver.resolveWorker(productId).getOrElse { return Result.failure(it) }
         worker.scope.ensureActive()
-        val workerScript = WorkerScript.of(script.scriptUrl)
-        val provider = webViewProviderFactory.create(ChatWebViewConfig(productId, workerScript), worker.scope)
+        val (origin, module) = when (val source = script.source) {
+            is WorkerSource.Archive -> "https://${source.contentId.value}" to source.entrypoint
+            is WorkerSource.Development -> source.origin to source.origin + source.entrypoint
+            is WorkerSource.Installed -> return Result.failure(IllegalStateException("Installed workers are unsupported"))
+        }
+        val provider = webViewProviderFactory.create(ChatWebViewConfig(productId, origin), worker.scope)
         val webViewRuntime = WebViewRuntime(provider)
         worker.runtime = webViewRuntime
         webViewRuntime.initialize()
-        val installBootstrap = bootstrapInstaller.installerFor(setOf(workerScript.baseUrl), null)
+        val installBootstrap = bootstrapInstaller.installerFor(setOf(origin), null)
         provider.addOnWebViewDestroyedListener {
             if (worker.scope.isActive) attempt.failed("WebView renderer exited")
         }
@@ -96,6 +100,6 @@ class WebViewWorkerHost @Inject constructor(
         provider.useTrUAPIPermissions(execution)
         webViewRuntime.loadInitialPage()
         webViewRuntime.waitForReady()
-        return webViewRuntime.loadEntryModule(workerScript.entrypoint)
+        return webViewRuntime.loadEntryModule(module)
     }
 }

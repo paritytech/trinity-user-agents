@@ -14,6 +14,7 @@ import io.paritytech.polkadotapp.feature_products_api.model.ResolvedProduct
 import io.paritytech.polkadotapp.feature_products_api.model.SemVer
 import io.paritytech.polkadotapp.feature_products_impl.data.manifest.ManifestParser
 import io.paritytech.polkadotapp.feature_products_impl.data.manifest.RootManifest
+import io.paritytech.polkadotapp.feature_products_impl.data.manifest.WorkerManifest
 import io.paritytech.polkadotapp.feature_products_impl.data.repository.ProductRepository
 import io.paritytech.polkadotapp.feature_products_impl.domain.pocket.DebugPocketCards
 import io.paritytech.polkadotapp.feature_products_impl.domain.pocket.toDefinition
@@ -25,6 +26,9 @@ import kotlinx.coroutines.sync.withLock
 import timber.log.Timber
 import uniffi.truapi.ExecutableKind
 import uniffi.truapi.ProductId
+import uniffi.truapi.WorkerFallback
+import uniffi.truapi.WorkerSource
+import uniffi.truapi.resolveWorkerSource
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -97,8 +101,6 @@ internal class RealResolveProductUseCase @Inject constructor(
         return Result.success(ResolvedProduct(product = product, description = root.description, executables = executables))
     }
 
-    // A manifest worker wins over the debug-menu `userWorkerUrl`; legacy products carry only an
-    // APP rooted at the base name.
     private suspend fun collectExecutables(
         productId: ProductId,
         hasManifest: Boolean,
@@ -109,24 +111,36 @@ internal class RealResolveProductUseCase @Inject constructor(
                 Executables(
                     app = ProductExecutable.App(host = ExecutableHost(productId.value), appVersion = SemVer.ZERO),
                     widget = null,
-                    worker = userWorkerUrl?.let { userSuppliedWorker(productId, it) },
+                    worker = resolveWorker(productId, null, userWorkerUrl),
                 )
             )
         }
 
         return coroutineScope {
-            val app = async { resolveExecutable(productId, ExecutableKind.APP) }
-            val widget = async { resolveExecutable(productId, ExecutableKind.WIDGET) }
-            val worker = async { resolveExecutable(productId, ExecutableKind.WORKER) }
-
-            combineResults(app.await(), widget.await(), worker.await()) { appExec, widgetExec, workerExec ->
-                Executables(
-                    app = appExec as? ProductExecutable.App,
-                    widget = widgetExec as? ProductExecutable.Widget,
-                    worker = workerExec as? ProductExecutable.Worker
-                        ?: userWorkerUrl?.let { userSuppliedWorker(productId, it) },
-                )
+            val app = async { resolveExecutable(productId, ExecutableKind.APP, manifestParser::parseApp) }
+            val widget = async { resolveExecutable(productId, ExecutableKind.WIDGET, manifestParser::parseWidget) }
+            val worker = async {
+                resolveExecutable(productId, ExecutableKind.WORKER) { text, _ -> manifestParser.parseWorker(text) }
             }
+
+            combineResults(app.await(), widget.await(), worker.await()) { appExec, widgetExec, manifest ->
+                Executables(appExec, widgetExec, resolveWorker(productId, manifest, userWorkerUrl))
+            }
+        }
+    }
+
+    private fun resolveWorker(
+        productId: ProductId,
+        manifest: WorkerManifest?,
+        userWorkerUrl: String?,
+    ): ProductExecutable.Worker? {
+        val fallback = userWorkerUrl?.let { WorkerFallback.Development(it) }
+        return when (val source = resolveWorkerSource(productId, manifest?.entrypoint, fallback)) {
+            is WorkerSource.Archive -> manifest?.let {
+                ProductExecutable.Worker(source, it.appVersion, it.includesChat, it.includesPocket, it.pocketCards)
+            }
+            is WorkerSource.Development -> userSuppliedWorker(productId, source)
+            is WorkerSource.Installed, null -> null
         }
     }
 
@@ -134,11 +148,11 @@ internal class RealResolveProductUseCase @Inject constructor(
      * A worker served from a developer's machine. It carries a Pocket card when the debug menu names
      * one, which is what lets a card be tried without publishing a manifest first.
      */
-    private fun userSuppliedWorker(productId: ProductId, scriptUrl: String): ProductExecutable.Worker {
+    private fun userSuppliedWorker(productId: ProductId, source: WorkerSource.Development): ProductExecutable.Worker {
         val card = debugPocketCards.get(productId)
 
         return ProductExecutable.Worker(
-            scriptUrl = scriptUrl,
+            source = source,
             appVersion = SemVer.ZERO,
             includesChat = true,
             includesPocket = card != null,
@@ -148,10 +162,11 @@ internal class RealResolveProductUseCase @Inject constructor(
 
     // A read failure fails the whole resolution, so a transient one is retried rather than cached
     // as "this product has no such executable". An absent or rejected record is that answer.
-    private suspend fun resolveExecutable(
+    private suspend fun <T> resolveExecutable(
         productId: ProductId,
         kind: ExecutableKind,
-    ): Result<ProductExecutable?> {
+        parse: (String, ExecutableHost) -> Result<T>,
+    ): Result<T?> {
         val host = ProductManifest.hostOf(productId, kind)
             .getOrElse { return Result.failure(it) }
 
@@ -160,7 +175,7 @@ internal class RealResolveProductUseCase @Inject constructor(
             .map { text ->
                 // Only the product owner can create modality subnames, so ownership needs no re-check.
                 text?.let {
-                    manifestParser.parseExecutable(it, kind, host)
+                    parse(it, host)
                         .logFailure("Rejected executable record for $host")
                         .getOrNull()
                 }

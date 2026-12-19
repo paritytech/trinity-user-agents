@@ -19,7 +19,6 @@ import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTldProvider
 import io.paritytech.polkadotapp.feature_dotns_api.presentation.DotNsServingHostResolver
 import io.paritytech.polkadotapp.feature_dotns_api.presentation.DotNsWebViewClient
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.FixedProductId
-import io.paritytech.polkadotapp.feature_products_impl.domain.scriptExecutor.WorkerScript
 import kotlinx.coroutines.CoroutineScope
 import uniffi.truapi.ProductId
 
@@ -40,11 +39,10 @@ class ChatWebViewProvider @AssistedInject constructor(
     }
 
     private val productId: ProductId = config.productId
-    private val workerScript: WorkerScript = config.workerScript
 
     override val callingProductIdProvider = FixedProductId(productId)
 
-    private val permissionClient = webViewPermissionClientFactory.create(callingProductIdProvider, workerScript.baseUrl)
+    private val permissionClient = webViewPermissionClientFactory.create(callingProductIdProvider, config.origin)
 
     // Serves the worker's archive by host, so the entry module's relative imports resolve too.
     private val dotNsContentClient = DotNsWebViewClient(
@@ -99,7 +97,7 @@ class ChatWebViewProvider @AssistedInject constructor(
     override suspend fun loadInitialContent() {
         accessWebView {
             it.loadDataWithBaseURL(
-                getBaseUrl(),
+                config.origin,
                 """
                     <!DOCTYPE html>
                     <html>
@@ -113,11 +111,9 @@ class ChatWebViewProvider @AssistedInject constructor(
             )
         }
     }
-
-    private fun getBaseUrl() = workerScript.baseUrl
 }
 
 data class ChatWebViewConfig(
     val productId: ProductId,
-    val workerScript: WorkerScript,
+    val origin: String,
 )

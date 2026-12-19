@@ -1,14 +1,11 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker
 
-import android.net.Uri
 import android.webkit.ValueCallback
 import android.webkit.WebView
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.mockkStatic
 import io.mockk.slot
-import io.mockk.unmockkStatic
 import io.mockk.verify
 import io.parity.truapi.ChatHostBridge
 import io.parity.truapi.TrUAPIProductExecution
@@ -28,12 +25,12 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Before
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.truapi.WorkerAttempt
 import uniffi.truapi.ProductId
+import uniffi.truapi.WorkerSource
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class WebViewWorkerHostTest {
@@ -55,19 +52,22 @@ class WebViewWorkerHostTest {
 
     private var onModuleLoad: ((String) -> Unit) -> Unit = { complete -> complete("") }
 
-    @Before
-    fun parseScriptUrls() {
-        mockkStatic(Uri::class)
-        every { Uri.parse(SCRIPT_URL) } returns mockk {
-            every { scheme } returns "https"
-            every { host } returns "worker.paseo"
-            every { port } returns -1
-            every { path } returns "/worker.js"
-        }
-    }
+    private var workerSource: WorkerSource = WorkerSource.Archive(
+        ProductId.parse("worker.shop.paseo").getOrThrow(),
+        "src/worker.js",
+    )
+    private lateinit var injector: String
 
-    @After
-    fun restoreUri() = unmockkStatic(Uri::class)
+    @Test
+    fun `a development module keeps its full URL even with a double slash after the origin`() = runTest {
+        workerSource = WorkerSource.Development("http://127.0.0.1:5173", "//src/worker.js?rev=2#worker")
+
+        createHost().start(attempt)
+        advanceUntilIdle()
+
+        verify(exactly = 1) { bootstrapInstaller.installerFor(setOf("http://127.0.0.1:5173"), null) }
+        assertTrue(injector.contains("""script.src = "http://127.0.0.1:5173//src/worker.js?rev=2#worker";"""))
+    }
 
     @Test
     fun `a renderer loss reports the acknowledged attempt to the core`() = runTest {
@@ -169,7 +169,8 @@ class WebViewWorkerHostTest {
         host.start(attempt)
         advanceUntilIdle()
 
-        verify(exactly = 1) { bootstrapInstaller.installerFor(setOf("https://worker.paseo"), null) }
+        verify(exactly = 1) { bootstrapInstaller.installerFor(setOf("https://worker.shop.paseo"), null) }
+        assertTrue(injector.contains("""script.src = "src/worker.js";"""))
     }
 
     // A chat card button navigates from the worker, so the worker's execution needs a policy that
@@ -193,7 +194,7 @@ class WebViewWorkerHostTest {
         scriptResolver = object : ProductScriptResolver {
             override suspend fun resolveWorker(productId: ProductId) = Result.success(
                 mockk<ProductExecutable.Worker> {
-                    every { scriptUrl } returns SCRIPT_URL
+                    every { source } returns workerSource
                     every { includesChat } returns this@WebViewWorkerHostTest.includesChat
                 },
             )
@@ -230,8 +231,8 @@ class WebViewWorkerHostTest {
         every { provider.getWebViewOrNull() } returns null
         every { view.addJavascriptInterface(capture(bridge), "Android") } returns Unit
         every { view.evaluateJavascript(any(), any()) } answers {
-            val script = firstArg<String>()
-            val callback = requireNotNull(Regex("worker-module-[a-f0-9-]+").find(script)).value
+            injector = firstArg<String>()
+            val callback = requireNotNull(Regex("worker-module-[a-f0-9-]+").find(injector)).value
             onModuleLoad { error -> bridge.captured.call(callback, error) }
             secondArg<ValueCallback<String>>().onReceiveValue("null")
         }
@@ -241,7 +242,6 @@ class WebViewWorkerHostTest {
     }
 
     private companion object {
-        val PRODUCT = ProductId.parse("worker.paseo").getOrThrow()
-        const val SCRIPT_URL = "https://worker.paseo/worker.js"
+        val PRODUCT = ProductId.parse("shop.paseo").getOrThrow()
     }
 }

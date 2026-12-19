@@ -42,8 +42,7 @@ A product can *integrate* with chat (see `chat-extension.md § Products and chat
 data class Product(
     val id: ProductId,
     val name: String,
-    val scriptUrl: String,    // legacy, debug menu only
-    val contentHash: String?, // hash of DotNs content
+    val icon: ProductIcon?,
 ) : Identifiable
 ```
 
@@ -63,7 +62,9 @@ Each environment builds a `ProductTrUAPIHostBridge` via `TrUAPISessionStarter`.
 
 ### ProductRepository / installation
 
-Products are stored in the Room DB and resolved via `ProductRepository`. Scripts are seeded through DotNs and cached with their content hash.
+`RealResolveProductUseCase` passes the worker manifest's entrypoint and the development URL stored in Room to the core's `resolveWorkerSource`. The core prefers the published archive and derives its dotNS name from the product ID. A saved URL applies only when the worker is absent. A read failure fails resolution, and an invalid published path leaves the product without a worker.
+
+`WebViewWorkerHost` uses the resolved origin for the bootstrap and the WebView. The dotNS cache serves the published archive and its imports. Development workers load from their server.
 
 > **Workers load by URL, never as an inlined string.** A worker's entry module can use relative imports against sibling files in the same archive, which only resolve when the script has an origin. Loading it as a blob/`evaluate`-style string silently breaks multi-file workers. The injection must be a `<script type="module" src="…">` pointing at a real served URL.
 

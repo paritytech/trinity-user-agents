@@ -1,6 +1,7 @@
 package io.paritytech.polkadotapp.feature_products_api.model
 
-/** App and Widget are served at [host]; Worker is located by its full [Worker.scriptUrl]. */
+import uniffi.truapi.WorkerSource
+
 sealed interface ProductExecutable {
     val appVersion: SemVer
 
@@ -18,7 +19,7 @@ sealed interface ProductExecutable {
     ) : ProductExecutable
 
     data class Worker(
-        val scriptUrl: String,
+        val source: WorkerSource,
         override val appVersion: SemVer,
         val includesChat: Boolean,
         val includesPocket: Boolean,

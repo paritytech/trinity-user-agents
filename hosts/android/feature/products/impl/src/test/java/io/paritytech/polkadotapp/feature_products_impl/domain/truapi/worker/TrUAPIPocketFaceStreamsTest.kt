@@ -48,6 +48,7 @@ import org.junit.Test
 import uniffi.truapi.HostRendererActionSubscribeItem
 import uniffi.truapi.MaterialsProps
 import uniffi.truapi.ProductId
+import uniffi.truapi.WorkerSource
 import uniffi.truapi.RenderContext
 import uniffi.truapi.NativeSubscription
 import uniffi.truapi.RendererObserver
@@ -63,7 +64,7 @@ class TrUAPIPocketFaceStreamsTest {
             app = null,
             widget = null,
             worker = ProductExecutable.Worker(
-                scriptUrl = "https://worker.game.dot/index.js",
+                source = WorkerSource.Archive(ProductId.parse("worker.game.dot").getOrThrow(), "index.js"),
                 appVersion = SemVer.ZERO,
                 includesChat = true,
                 includesPocket = true,
