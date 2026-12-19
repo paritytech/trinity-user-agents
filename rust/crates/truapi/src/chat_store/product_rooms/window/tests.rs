@@ -182,6 +182,129 @@ fn a_gap_that_does_not_close_restarts_the_window_from_the_newest_pages() {
 	assert_eq!(window.older_anchor(), Some(before("c16")));
 }
 
+// The product can answer a page with what it held before a change the feed
+// already brought. The window applies the change to the messages the page adds.
+#[test]
+fn a_newer_run_cannot_bring_back_a_message_deleted_while_its_pages_loaded() {
+	let mut window = opened(&["m5", "m6"], Some("c4"));
+	window.take_older_page(before("c4"), page(&["m3", "m4"], Some("c2")));
+	window.take_older_page(before("c2"), page(&["m1", "m2"], None));
+	let mut run = window.newer_run().expect("a newer page was dropped");
+	assert_eq!(
+		window.take_newer_page(&mut run, page(&["m7", "m8"], Some("c6"))),
+		NewerStep::AskAgain
+	);
+	window.remove("m7");
+	assert_eq!(
+		window.take_newer_page(&mut run, page(&["m5", "m6"], Some("c4"))),
+		NewerStep::Added(3)
+	);
+	assert_eq!(ids(&window), ["m5", "m6", "m8"]);
+}
+
+#[test]
+fn an_older_page_takes_the_changes_that_arrived_while_it_loaded_once() {
+	let mut window = opened(&["m5", "m6"], Some("c4"));
+	assert_eq!(window.start_older_page(), Some(before("c4")));
+	window.remove("m3");
+	let edited = ChatMessageBody::Text { text: "edited".into() };
+	window.apply(ChatFeedUpdate::Edited {
+		message_id: "m4".into(),
+		body: edited.clone(),
+		edited_at: 9,
+	});
+	window.apply(ChatFeedUpdate::ReactionPlaced {
+		message_id: "m5".into(),
+		participant_id: "peer".into(),
+		emoji: "👍".into(),
+	});
+	assert_eq!(window.take_older_page(before("c4"), page(&["m3", "m4"], Some("c2"))), Some(1));
+	assert_eq!(ids(&window), ["m4", "m5", "m6"]);
+	assert_eq!(held(&window, "m4").map(|message| message.body), Some(edited));
+	let counts: Vec<u32> = held(&window, "m5")
+		.map(|message| message.reactions.iter().map(|reaction| reaction.count).collect())
+		.unwrap_or_default();
+	assert_eq!(counts, [1], "the window applied the peer's reaction live, only once");
+}
+
+// While the window is away from the newest messages, a live message waits for
+// the run that brings the newest page back, even if that page predates it.
+#[test]
+fn a_newer_run_shows_a_live_message_that_arrived_while_it_loaded() {
+	let mut window = opened(&["m5", "m6"], Some("c4"));
+	window.take_older_page(before("c4"), page(&["m3", "m4"], Some("c2")));
+	window.take_older_page(before("c2"), page(&["m1", "m2"], None));
+	let mut run = window.newer_run().expect("a newer page was dropped");
+	window.insert_live(contact("m7"));
+	assert!(!window.contains("m7"), "the newest end is out of the window");
+	assert_eq!(
+		window.take_newer_page(&mut run, page(&["m5", "m6"], Some("c4"))),
+		NewerStep::Added(2)
+	);
+	assert_eq!(ids(&window), ["m5", "m6", "m7"]);
+	assert!(window.is_at_newest_end());
+}
+
+// A page for an older end the window has left would sit before a gap.
+#[test]
+fn an_older_page_for_an_end_the_window_left_is_refused() {
+	let mut window = opened(&["m5", "m6"], Some("c4"));
+	window.take_older_page(before("c4"), page(&["m3", "m4"], Some("c2")));
+	assert_eq!(window.start_older_page(), Some(before("c2")));
+	window.insert_live(contact("m7"));
+	assert_eq!(window.take_older_page(before("c2"), page(&["m1", "m2"], None)), None);
+	assert_eq!(ids(&window), ["m5", "m6", "m7"]);
+	assert_eq!(window.older_anchor(), Some(before("c4")), "the dropped page comes back first");
+
+	let mut reloaded = opened(&["m5", "m6"], Some("c4"));
+	assert_eq!(reloaded.start_older_page(), Some(before("c4")));
+	assert!(reloaded.start_first_page(), "the screen reloads");
+	assert!(reloaded.take_first_page(page(&["m7", "m8"], Some("c6"))));
+	assert_eq!(reloaded.take_older_page(before("c4"), page(&["m3", "m4"], Some("c2"))), None);
+	assert_eq!(ids(&reloaded), ["m7", "m8"]);
+	assert_eq!(reloaded.older_anchor(), Some(before("c6")));
+}
+
+// An older page that drops the newest page of the window moves its newer end,
+// so a run started before it asks again from there.
+#[test]
+fn a_newer_run_restarts_after_an_older_page_moves_the_newer_end() {
+	let mut window = opened(&["m7", "m8"], Some("c6"));
+	window.take_older_page(before("c6"), page(&["m5", "m6"], Some("c4")));
+	window.take_older_page(before("c4"), page(&["m3", "m4"], Some("c2")));
+	let mut stale = window.newer_run().expect("a newer page was dropped");
+	assert_eq!(window.take_older_page(before("c2"), page(&["m1", "m2"], None)), Some(2));
+	assert_eq!(
+		window.take_newer_page(&mut stale, page(&["m7", "m8"], Some("c6"))),
+		NewerStep::Stale
+	);
+	assert_eq!(ids(&window), ["m1", "m2", "m3", "m4"]);
+	let mut run = window.newer_run().expect("the newer end moved back one page");
+	assert_eq!(run.request(), &before("c6"));
+	assert_eq!(
+		window.take_newer_page(&mut run, page(&["m5", "m6"], Some("c4"))),
+		NewerStep::Added(2)
+	);
+	assert_eq!(ids(&window), ["m3", "m4", "m5", "m6"]);
+	assert!(!window.is_at_newest_end());
+}
+
+#[test]
+fn an_edge_page_after_more_changes_than_the_window_keeps_is_asked_again() {
+	let mut window = opened(&["m5", "m6"], Some("c4"));
+	assert_eq!(window.start_older_page(), Some(before("c4")));
+	for _ in 0..=SMALL.window_limit {
+		window.apply(ChatFeedUpdate::StatusChanged {
+			message_id: "m3".into(),
+			status: ChatMessageStatus::Read,
+		});
+	}
+	assert_eq!(window.take_older_page(before("c4"), page(&["m3", "m4"], Some("c2"))), None);
+	assert_eq!(ids(&window), ["m5", "m6"]);
+	assert_eq!(window.start_older_page(), Some(before("c4")), "the next request starts afresh");
+	assert_eq!(window.take_older_page(before("c4"), page(&["m3", "m4"], Some("c2"))), Some(2));
+}
+
 // The product orders its messages, so a live message goes last. While the
 // newest pages are out of the window it comes back with them instead.
 #[test]

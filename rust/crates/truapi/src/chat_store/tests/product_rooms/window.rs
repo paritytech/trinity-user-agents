@@ -8,7 +8,7 @@ use super::{
 	HostChatPostMessageRequest, HostChatSetRoomPreviewRequest, NativeProductRoomActionOutcome,
 	NativeProductRoomEdge, NativeProductRoomPage, Ordering, PRODUCT_SOURCE, Poll,
 	ProductChatMessagesQueryRequest, ProductChatMessagesQueryResponse, ProductChatUserActionError,
-	ProductChatUserActionResponse, ProductRoomEvent, ROOM, Screen, ScriptedProduct,
+	ProductChatUserActionResponse, ProductRoomEvent, ROOM, Screen, ScriptedProduct, Spawner,
 	WindowCacheEntry, WindowLimits, block_on, contact, create_room, finish, kept_room, key,
 	message, messages, new_message, oneshot, open, page, room, room_services, signed_in,
 	store_error, test_support, update, wait_until,
@@ -267,6 +267,47 @@ fn a_late_first_page_supplies_history_without_undoing_live_changes() {
 		product.asked.lock().unwrap().last().unwrap().anchor,
 		ChatPageAnchor::Before { cursor: Some("earlier".into()) }
 	);
+}
+
+// A reload while an older page loads moves the older end of the window. The
+// late page would sit before a gap, so the request asks the new older end.
+#[test]
+fn an_older_page_asked_before_a_reload_is_asked_again_from_the_new_end() {
+	use futures::FutureExt;
+
+	let (_dir, store, ctx, _) = kept_room();
+	let product = Arc::new(ScriptedProduct::default());
+	let answer = |ids: &[&str], next: &str| {
+		Ok(ProductChatMessagesQueryResponse {
+			messages: ids.iter().map(|id| contact(id)).collect(),
+			next: Some(next.into()),
+		})
+	};
+	product.pages.lock().unwrap().push(answer(&["m5", "m6"], "c4"));
+	let (room, screen) = open(&store, &ctx, &product);
+	wait_until(|| screen.ready(), "the newest page shows");
+	let (late, request) = oneshot::channel();
+	*product.pending_page.lock().unwrap() = Some(request);
+	let pager = room.clone();
+	let (task, older) = async move { pager.load_older().await }.remote_handle();
+	Spawner::for_test().spawn(task);
+	wait_until(|| product.asked.lock().unwrap().len() == 2, "the older page is in flight");
+
+	product
+		.pages
+		.lock()
+		.unwrap()
+		.extend([answer(&["m7", "m8"], "c6"), answer(&["m5", "m6"], "c4")]);
+	room.reload();
+	wait_until(|| screen.ids() == ["m7", "m8"], "the reload shows the newest page");
+	late.send(answer(&["m3", "m4"], "c2")).unwrap();
+
+	assert_eq!(finish(older), NativeProductRoomPage::Added { count: 2 });
+	wait_until(|| screen.ids() == ["m5", "m6", "m7", "m8"], "the page before the reload shows");
+	let anchors: Vec<ChatPageAnchor> =
+		product.asked.lock().unwrap().iter().map(|asked| asked.anchor.clone()).collect();
+	let before = |cursor: Option<&str>| ChatPageAnchor::Before { cursor: cursor.map(Into::into) };
+	assert_eq!(anchors, [before(None), before(Some("c4")), before(None), before(Some("c6"))]);
 }
 
 // A window paged far back holds no newest message, so the message the user
