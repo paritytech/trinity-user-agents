@@ -15,8 +15,7 @@
 //! readers use [`check_chat_store`] and [`chat_store_badge_projection`], which
 //! open the file read-only and never migrate or boot the runtime.
 //!
-//! UniFFI includes the declaring Rust module path in its binding checksums.
-//! Keep exported types, functions and forwarding methods here. The private
+//! Exported types, functions and forwarding methods live here. The private
 //! modules implement the operations.
 
 mod dao;
@@ -449,9 +448,7 @@ impl NativeChatStore {
 	}
 
 	/// Mark messages up to `through_order` (all when `None`) seen, and clear
-	/// the unseen mark of their reactions. In a room registered for user
-	/// actions, the core tells the product of each message of another
-	/// participant that this call marks seen.
+	/// the unseen mark of their reactions.
 	pub async fn mark_room_seen(
 		&self,
 		product_id: ProductId,
@@ -470,38 +467,14 @@ impl NativeChatStore {
 		message_ids: Vec<String>,
 		reaction_message_ids: Vec<String>,
 	) -> Result<NativeChatSeenOutcome, ChatStoreError> {
-		self.store
-			.write(move |conn| {
-				let room = dao::load_room(conn, &product_id, &room_id)?
-					.ok_or(ChatStoreError::UnknownRoom)?;
-				let mark = |ids: Vec<String>, sql: &str| -> Result<u32, ChatStoreError> {
-					let mut statement = conn.prepare(sql)?;
-					let mut count = 0;
-					for id in ids {
-						match dao::resolve_message_id(conn, &room.chat_key, &id) {
-							Ok(stored_id) => count += statement.execute([stored_id])?,
-							Err(ChatStoreError::UnknownMessage) => continue,
-							Err(error) => return Err(error),
-						}
-					}
-					Ok(dao::count_u32(count))
-				};
-				let messages = mark(
-					message_ids,
-					"UPDATE chat_messages SET unread = 0 WHERE stored_id = ?1 AND unread = 1",
-				)?;
-				let reactions = mark(
-					reaction_message_ids,
-					"UPDATE chat_message_reactions SET seen = 1 WHERE stored_id = ?1 AND seen = 0",
-				)?;
-				let commit_revision = if messages > 0 || reactions > 0 {
-					database::bump_revision(conn)?
-				} else {
-					database::commit_revision_in(conn)?
-				};
-				Ok(NativeChatSeenOutcome { messages, reactions, commit_revision })
-			})
-			.await
+		user_actions::mark_messages_seen(
+			&self.store,
+			&product_id,
+			&room_id,
+			message_ids,
+			reaction_message_ids,
+		)
+		.await
 	}
 
 	/// Find messages of `product_id` whose searchable text contains `query`,
@@ -608,9 +581,7 @@ impl NativeChatStore {
 		self.store.mark_legacy_room_pending(&product_id, &room_id).await
 	}
 
-	/// Edit a text message the user wrote in a product room. In a room
-	/// registered for user actions, the core sends the edit to the product,
-	/// and undoes it when the product refuses it.
+	/// Edit a text message the user wrote in a product room.
 	pub async fn edit_user_message(
 		&self,
 		product_id: ProductId,
@@ -630,9 +601,7 @@ impl NativeChatStore {
 			.await
 	}
 
-	/// Place the user's reaction on a message of a product room. In a room
-	/// registered for user actions, the core sends it to the product, and
-	/// removes it when the product refuses it.
+	/// Place the user's reaction on a message of a product room.
 	pub async fn place_user_reaction(
 		&self,
 		product_id: ProductId,
@@ -643,9 +612,7 @@ impl NativeChatStore {
 		self.store.place_user_reaction(&product_id, &room_id, &message_id, &emoji).await
 	}
 
-	/// Remove the user's reaction from a message of a product room. In a room
-	/// registered for user actions, the core sends the removal to the
-	/// product, and places the reaction again when the product refuses it.
+	/// Remove the user's reaction from a message of a product room.
 	pub async fn remove_user_reaction(
 		&self,
 		product_id: ProductId,

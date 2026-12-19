@@ -8,7 +8,7 @@ use truapi::latest::{ChatMessageOrigin, ChatPreviewMessage, ChatReactionSummary}
 use super::{
 	ChatBadgeProjection, ChatRoomBadgeProjection, ChatStoreError, MessageRow, NativeChatBadgeKind,
 	NativeChatMessage, NativeChatRevision, NativeChatRoom, RoomRow, SqliteChatStore, dao,
-	dao::MESSAGE_COLUMNS,
+	dao::{MESSAGE_COLUMNS, ROOM_COLUMNS},
 };
 use crate::{
 	ProductId,
@@ -26,18 +26,21 @@ impl SqliteChatStore {
 		&self,
 		product_id: &ProductId,
 	) -> Result<Vec<NativeChatRoom>, ChatStoreError> {
+		const SQL: &str = const_format::concatcp!(
+			r#"SELECT "#,
+			ROOM_COLUMNS,
+			r#"
+			FROM chat_rooms
+			WHERE product_id = ?1
+			ORDER BY room_id"#,
+		);
 		let product = product_id.clone();
 		self.read(move |conn| {
-			let mut stmt = conn.prepare(
-				"SELECT product_id, room_id, chat_key, name, icon, description, placeholder, footer, config, config_generation, preview, badge_kind, badge_count, created_at, updated_at FROM chat_rooms WHERE product_id = ?1 ORDER BY room_id",
-			)?;
+			let mut stmt = conn.prepare(SQL)?;
 			let rooms = stmt
 				.query_map(params![product.as_str()], dao::room_from_row)?
 				.collect::<Result<Vec<_>, _>>()?;
-			rooms
-				.iter()
-				.map(|room| room_summary(conn, &product, room))
-				.collect()
+			rooms.iter().map(|room| room_summary(conn, &product, room)).collect()
 		})
 		.await
 	}
@@ -66,6 +69,15 @@ impl SqliteChatStore {
 		after_order: Option<i64>,
 		limit: Option<u32>,
 	) -> Result<Vec<NativeChatMessage>, ChatStoreError> {
+		const SQL: &str = const_format::concatcp!(
+			r#"SELECT "#,
+			MESSAGE_COLUMNS,
+			r#"
+			FROM chat_messages
+			WHERE chat_key = ?1 AND (?2 IS NULL OR order_seq > ?2)
+			ORDER BY order_seq ASC
+			LIMIT ?3"#,
+		);
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
 		self.read(move |conn| {
@@ -73,9 +85,7 @@ impl SqliteChatStore {
 				return Ok(Vec::new());
 			};
 			let limit = limit.map(i64::from).unwrap_or(-1);
-			let mut stmt = conn.prepare(
-				"SELECT stored_id, chat_key, room_id, author, origin_participant_id, timestamp, body, body_kind, searchable_content, status, reply_to, edited_at, request, unread, order_seq, revision_body, revision_edited_at FROM chat_messages WHERE chat_key = ?1 AND (?2 IS NULL OR order_seq > ?2) ORDER BY order_seq ASC LIMIT ?3",
-			)?;
+			let mut stmt = conn.prepare(SQL)?;
 			let rows = stmt
 				.query_map(params![room.chat_key, after_order, limit], dao::message_row_from)?
 				.collect::<Result<Vec<_>, _>>()?;
@@ -91,13 +101,25 @@ impl SqliteChatStore {
 		query: &str,
 		limit: u32,
 	) -> Result<Vec<NativeChatMessage>, ChatStoreError> {
+		const SQL: &str = const_format::concatcp!(
+			r#"SELECT "#,
+			MESSAGE_COLUMNS,
+			r#"
+			FROM chat_messages
+			WHERE searchable_content LIKE ?2 ESCAPE '\'
+			  AND chat_key IN (
+			      SELECT chat_key
+			      FROM chat_rooms
+			      WHERE product_id = ?1
+			  )
+			ORDER BY order_seq DESC
+			LIMIT ?3"#,
+		);
 		let product = product_id.clone();
 		let pattern = format!("%{}%", escape_like(query));
 		self.read(move |conn| {
 			let limit = i64::from(limit.min(200));
-			let mut stmt = conn.prepare(
-				"SELECT m.stored_id, m.chat_key, m.room_id, m.author, m.origin_participant_id, m.timestamp, m.body, m.body_kind, m.searchable_content, m.status, m.reply_to, m.edited_at, m.request, m.unread, m.order_seq, m.revision_body, m.revision_edited_at FROM chat_messages m JOIN chat_rooms r ON r.chat_key = m.chat_key WHERE r.product_id = ?1 AND m.searchable_content LIKE ?2 ESCAPE '\\' ORDER BY m.order_seq DESC LIMIT ?3",
-			)?;
+			let mut stmt = conn.prepare(SQL)?;
 			let rows = stmt
 				.query_map(params![product.as_str(), pattern, limit], dao::message_row_from)?
 				.collect::<Result<Vec<_>, _>>()?;
@@ -142,10 +164,18 @@ fn room_summary(
 		params![room.chat_key],
 		|row| row.get::<_, i64>(0).map(|value| value != 0),
 	)?;
-	let sql = format!(
-		"SELECT {MESSAGE_COLUMNS} FROM chat_messages WHERE chat_key = ?1 AND body_kind != 2 ORDER BY order_seq DESC LIMIT 1"
+	const LAST_MESSAGE: &str = const_format::concatcp!(
+		r#"SELECT "#,
+		MESSAGE_COLUMNS,
+		r#"
+		FROM chat_messages
+		WHERE chat_key = ?1 AND body_kind != 2
+		ORDER BY order_seq DESC
+		LIMIT 1"#,
 	);
-	let last = conn.query_row(&sql, params![room.chat_key], dao::message_row_from).optional()?;
+	let last = conn
+		.query_row(LAST_MESSAGE, params![room.chat_key], dao::message_row_from)
+		.optional()?;
 	let (last_message, last_message_order, last_message_timestamp, last_revision) = match &last {
 		Some(message) => {
 			let body = dao::decode_body(&message.body)?;

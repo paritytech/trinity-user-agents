@@ -122,16 +122,12 @@ impl ChatPlatform for SqliteChatStore {
 						ChatRoomConfigDecision::Unsupported => {
 							return Err(ChatStoreError::UnsupportedConfig);
 						},
-						ChatRoomConfigDecision::Unchanged => (
-							existing.config.clone(),
-							existing.config_generation,
-							false,
-						),
-						ChatRoomConfigDecision::Store { config, discard_history } => (
-							Some(config),
-							existing.config_generation + 1,
-							discard_history,
-						),
+						ChatRoomConfigDecision::Unchanged => {
+							(existing.config.clone(), existing.config_generation, false)
+						},
+						ChatRoomConfigDecision::Store { config, discard_history } => {
+							(Some(config), existing.config_generation + 1, discard_history)
+						},
 					};
 					let changed = existing.name != name ||
 						existing.icon != icon_bytes ||
@@ -153,7 +149,10 @@ impl ChatPlatform for SqliteChatStore {
 							(existing.badge_kind, existing.badge_count)
 						};
 						conn.execute(
-							"UPDATE chat_rooms SET name = ?1, icon = ?2, config = ?3, config_generation = ?4, preview = ?5, badge_kind = ?6, badge_count = ?7, updated_at = ?8 WHERE product_id = ?9 AND room_id = ?10",
+							r#"UPDATE chat_rooms
+							   SET name = ?1, icon = ?2, config = ?3, config_generation = ?4,
+							       preview = ?5, badge_kind = ?6, badge_count = ?7, updated_at = ?8
+							   WHERE product_id = ?9 AND room_id = ?10"#,
 							params![
 								name,
 								icon_bytes,

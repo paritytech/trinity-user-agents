@@ -134,7 +134,12 @@ fn apply_feed_write(
 			let (body_bytes, body_kind, searchable) = dao::encode_body_parts(&message.body);
 			let order = dao::next_order(conn)?;
 			conn.execute(
-				"INSERT INTO chat_messages (stored_id, chat_key, room_id, author, origin_participant_id, timestamp, body, body_kind, searchable_content, status, reply_to, edited_at, request, unread, order_seq, revision_body, revision_edited_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1, ?14, NULL, NULL)",
+				r#"INSERT INTO chat_messages (
+				       stored_id, chat_key, room_id, author, origin_participant_id, timestamp,
+				       body, body_kind, searchable_content, status, reply_to, edited_at,
+				       request, unread, order_seq, revision_body, revision_edited_at
+				   )
+				   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1, ?14, NULL, NULL)"#,
 				params![
 					stored_id,
 					room.chat_key,
@@ -189,15 +194,10 @@ fn apply_feed_write(
 			};
 			let (body_bytes, body_kind, searchable) = dao::encode_body_parts(&message.body);
 			let updated = conn.execute(
-				"UPDATE chat_messages SET body = ?1, body_kind = ?2, searchable_content = ?3, reply_to = ?4 WHERE chat_key = ?5 AND stored_id = ?6",
-				params![
-					body_bytes,
-					body_kind,
-					searchable,
-					reply_to,
-					room.chat_key,
-					stored_id,
-				],
+				r#"UPDATE chat_messages
+				   SET body = ?1, body_kind = ?2, searchable_content = ?3, reply_to = ?4
+				   WHERE chat_key = ?5 AND stored_id = ?6"#,
+				params![body_bytes, body_kind, searchable, reply_to, room.chat_key, stored_id],
 			)?;
 			if updated == 0 {
 				return Err(ChatStoreError::UnknownMessage);
@@ -225,7 +225,9 @@ fn apply_feed_write(
 		},
 		ChatFeedWrite::SetStatus { stored_id, status } => {
 			let updated = conn.execute(
-				"UPDATE chat_messages SET status = ?1 WHERE chat_key = ?2 AND stored_id = ?3",
+				r#"UPDATE chat_messages
+				   SET status = ?1
+				   WHERE chat_key = ?2 AND stored_id = ?3"#,
 				params![dao::status_code(status), room.chat_key, stored_id],
 			)?;
 			if updated == 0 {

@@ -31,7 +31,7 @@ mod messages;
 mod rooms;
 
 use fixtures::{
-	create_room, deleted, edited, imported_message, imported_room, message, messages, new_message,
+	create_room, deleted, edited, imported_message, imported_room, messages, new_message,
 	new_reply, open_store, placed, product_ctx, removed, replaced, room, room_preview,
 	room_request, stored_id, update,
 };

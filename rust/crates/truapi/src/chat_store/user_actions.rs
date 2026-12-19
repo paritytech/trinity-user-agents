@@ -81,10 +81,12 @@ impl SqliteChatStore {
 		let message_id = message_id.to_owned();
 		let emoji = emoji.to_owned();
 		self.write(move |conn| {
-			let room = dao::load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
+			let room =
+				dao::load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
 			let stored_id = dao::resolve_message_id(conn, &room.chat_key, &message_id)?;
 			let inserted = conn.execute(
-				"INSERT OR IGNORE INTO chat_message_reactions (stored_id, participant_id, emoji, seen) VALUES (?1, 'user', ?2, 1)",
+				r#"INSERT OR IGNORE INTO chat_message_reactions (stored_id, participant_id, emoji, seen)
+				   VALUES (?1, 'user', ?2, 1)"#,
 				params![stored_id, emoji],
 			)?;
 			if inserted > 0 {
@@ -108,10 +110,12 @@ impl SqliteChatStore {
 		let message_id = message_id.to_owned();
 		let emoji = emoji.to_owned();
 		self.write(move |conn| {
-			let room = dao::load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
+			let room =
+				dao::load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
 			let stored_id = dao::resolve_message_id(conn, &room.chat_key, &message_id)?;
 			let deleted = conn.execute(
-				"DELETE FROM chat_message_reactions WHERE stored_id = ?1 AND participant_id = 'user' AND emoji = ?2",
+				r#"DELETE FROM chat_message_reactions
+				   WHERE stored_id = ?1 AND participant_id = 'user' AND emoji = ?2"#,
 				params![stored_id, emoji],
 			)?;
 			if deleted > 0 {
@@ -135,7 +139,8 @@ impl SqliteChatStore {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
 		self.write(move |conn| {
-			let room = dao::load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
+			let room =
+				dao::load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
 			let stored_id = match message_id {
 				Some(id) if !id.is_empty() => id,
 				Some(_) => {
@@ -147,14 +152,17 @@ impl SqliteChatStore {
 			};
 			if chat_rooms::chat_product_message_id(&room.chat_key, &stored_id) != stored_id ||
 				dao::message_exists(conn, &stored_id)? ||
-				dao::message_in_room(conn, &room.chat_key, &chat_rooms::chat_stored_message_id(&room.chat_key, &stored_id))?
-			{
+				dao::message_in_room(
+					conn,
+					&room.chat_key,
+					&chat_rooms::chat_stored_message_id(&room.chat_key, &stored_id),
+				)? {
 				return Err(ChatStoreError::InvalidData {
 					reason: format!("message id already stored: {stored_id}"),
 				});
 			}
-			if let Some(reply_to) = &reply_to
-				&& !dao::message_in_room(conn, &room.chat_key, reply_to)?
+			if let Some(reply_to) = &reply_to &&
+				!dao::message_in_room(conn, &room.chat_key, reply_to)?
 			{
 				return Err(ChatStoreError::UnknownMessage);
 			}
@@ -162,7 +170,12 @@ impl SqliteChatStore {
 			let order = dao::next_order(conn)?;
 			let timestamp = timestamp.unwrap_or_else(unix_time::current_unix_millis);
 			conn.execute(
-				"INSERT INTO chat_messages (stored_id, chat_key, room_id, author, origin_participant_id, timestamp, body, body_kind, searchable_content, status, reply_to, edited_at, request, unread, order_seq, revision_body, revision_edited_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, 0, 0, ?12, NULL, NULL)",
+				r#"INSERT INTO chat_messages (
+				       stored_id, chat_key, room_id, author, origin_participant_id, timestamp,
+				       body, body_kind, searchable_content, status, reply_to, edited_at,
+				       request, unread, order_seq, revision_body, revision_edited_at
+				   )
+				   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, 0, 0, ?12, NULL, NULL)"#,
 				params![
 					stored_id,
 					room.chat_key,
@@ -196,13 +209,22 @@ impl SqliteChatStore {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
 		self.write(move |conn| {
-			let room = dao::load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
+			let room =
+				dao::load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
 			let messages = conn.execute(
-				"UPDATE chat_messages SET unread = 0 WHERE chat_key = ?1 AND unread = 1 AND (?2 IS NULL OR order_seq <= ?2)",
+				r#"UPDATE chat_messages
+				   SET unread = 0
+				   WHERE chat_key = ?1 AND unread = 1 AND (?2 IS NULL OR order_seq <= ?2)"#,
 				params![room.chat_key, through_order],
 			)?;
 			let reactions = conn.execute(
-				"UPDATE chat_message_reactions SET seen = 1 WHERE seen = 0 AND stored_id IN (SELECT stored_id FROM chat_messages WHERE chat_key = ?1 AND (?2 IS NULL OR order_seq <= ?2))",
+				r#"UPDATE chat_message_reactions
+				   SET seen = 1
+				   WHERE seen = 0 AND stored_id IN (
+				       SELECT stored_id
+				       FROM chat_messages
+				       WHERE chat_key = ?1 AND (?2 IS NULL OR order_seq <= ?2)
+				   )"#,
 				params![room.chat_key, through_order],
 			)?;
 			let revision = if messages > 0 || reactions > 0 {
@@ -218,4 +240,53 @@ impl SqliteChatStore {
 		})
 		.await
 	}
+}
+
+/// Mark only the indicated messages and reactions seen, by product-visible
+/// id.
+pub async fn mark_messages_seen(
+	store: &SqliteChatStore,
+	product_id: &ProductId,
+	room_id: &str,
+	message_ids: Vec<String>,
+	reaction_message_ids: Vec<String>,
+) -> Result<NativeChatSeenOutcome, ChatStoreError> {
+	let product = product_id.clone();
+	let room_id = room_id.to_owned();
+	store
+		.write(move |conn| {
+			let room =
+				dao::load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
+			let mark = |ids: Vec<String>, sql: &str| -> Result<u32, ChatStoreError> {
+				let mut statement = conn.prepare(sql)?;
+				let mut count = 0;
+				for id in ids {
+					match dao::resolve_message_id(conn, &room.chat_key, &id) {
+						Ok(stored_id) => count += statement.execute([stored_id])?,
+						Err(ChatStoreError::UnknownMessage) => continue,
+						Err(error) => return Err(error),
+					}
+				}
+				Ok(dao::count_u32(count))
+			};
+			let messages = mark(
+				message_ids,
+				r#"UPDATE chat_messages
+				   SET unread = 0
+				   WHERE stored_id = ?1 AND unread = 1"#,
+			)?;
+			let reactions = mark(
+				reaction_message_ids,
+				r#"UPDATE chat_message_reactions
+				   SET seen = 1
+				   WHERE stored_id = ?1 AND seen = 0"#,
+			)?;
+			let commit_revision = if messages > 0 || reactions > 0 {
+				database::bump_revision(conn)?
+			} else {
+				database::commit_revision_in(conn)?
+			};
+			Ok(NativeChatSeenOutcome { messages, reactions, commit_revision })
+		})
+		.await
 }
