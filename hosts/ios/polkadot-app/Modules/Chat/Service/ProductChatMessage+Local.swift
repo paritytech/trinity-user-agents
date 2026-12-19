@@ -35,8 +35,7 @@ extension ChatMessageBody {
         switch self {
         case let .text(text):
             return Self.textContent(text, replyTo: replyTo)
-        case let .richText(text, media):
-            guard media.isEmpty else { return .unsupported(nil) }
+        case let .richText(text, _):
             return text.map { Self.textContent($0, replyTo: replyTo) } ?? .unsupported(nil)
         case let .event(event):
             return event.nativeContent

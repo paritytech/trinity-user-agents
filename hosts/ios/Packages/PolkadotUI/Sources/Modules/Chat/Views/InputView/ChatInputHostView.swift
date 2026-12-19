@@ -94,4 +94,8 @@ public final class ChatInputHostView: UIView {
     public var textInputInterface: ChatTextInputPresenting? {
         currentContentView as? ChatTextInputPresenting
     }
+
+    public var draftInterface: ChatInputDraftPresenting? {
+        currentContentView as? ChatInputDraftPresenting
+    }
 }

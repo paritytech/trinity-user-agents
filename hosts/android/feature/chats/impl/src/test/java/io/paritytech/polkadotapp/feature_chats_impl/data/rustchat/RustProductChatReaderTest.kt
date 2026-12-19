@@ -7,6 +7,7 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageOrigin
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ProductsMessageContent
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.productChatExtensionId
+import io.paritytech.polkadotapp.feature_chats_impl.domain.error.QuotedMessageUnavailableError
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatMessageSearchHit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -271,6 +272,45 @@ class RustProductChatReaderTest {
 
         reader.removeUserReaction(ref, "user-1", "👍")
         assertTrue(reader.reactionSummariesFlow(ref).first().isEmpty())
+    }
+
+    // A product can delete the quoted message while the user writes the reply. The send must fail in a
+    // way the screen can tell apart, so it keeps the draft, and must not store the reply without its quote.
+    @Test
+    fun `a reply to a message the product deleted is refused and stores nothing`() = runTest {
+        val store = openStore("deleted-quote.sqlite3")
+        store.importProductRoom(
+            room(
+                messages = listOf(
+                    imported(
+                        messageId = "product-1",
+                        author = ChatMessageAuthor.PRODUCT,
+                        originParticipantId = "product",
+                        timestamp = 100uL,
+                        body = ChatMessageBody.Text("hi"),
+                        status = ChatMessageStatus.SENT,
+                        order = 1,
+                    )
+                )
+            )
+        )
+        val reader = RustProductChatReader(FakeAccess(store))
+        val ref = checkNotNull(reader.ref(chatId))
+        val reply = ChatMessage(
+            id = "user-1",
+            chatId = chatId,
+            timestamp = 200,
+            origin = ChatMessageOrigin.User,
+            content = ChatMessage.Content.Text("hello"),
+            status = ChatMessage.Status.IS_DELIVERED,
+            sortOrder = null,
+            replyToMessageId = "product-deleted",
+        )
+
+        val refused = runCatching { reader.appendUserMessage(chatId, ref, reply) }
+
+        assertTrue(refused.exceptionOrNull() is QuotedMessageUnavailableError)
+        assertEquals(listOf("product-1"), reader.messagesFlow(chatId, ref).first().map { it.id })
     }
 
     private fun room(

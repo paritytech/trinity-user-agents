@@ -241,6 +241,8 @@ extension ChatInteractor: ChatInteractorInputProtocol {
                 }
 
                 try await self.engine.sendUserMessage(with: content)
+            } catch ProductRoomStoreError.unknownMessage where replyToMessageId != nil {
+                await presenter?.didFailSendForUnavailableQuote(text: text ?? "")
             } catch {
                 self.logger.error("\(error)")
             }

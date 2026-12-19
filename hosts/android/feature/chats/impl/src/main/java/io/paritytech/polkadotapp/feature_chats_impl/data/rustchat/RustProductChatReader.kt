@@ -13,6 +13,7 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.ProductRoomRef
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.productIdFromChatExtensionId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.toProductRoomRef
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ChatMessageUiModel
+import io.paritytech.polkadotapp.feature_chats_impl.domain.error.QuotedMessageUnavailableError
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatMessageSearchHit
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.LastMessageSummary
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.MessageEditHistoryItem
@@ -195,7 +196,8 @@ class RustProductChatReader @Inject constructor(
 
     /**
      * Stores a message the user wrote and answers it as stored, with who tells the product of it. Text
-     * posts only; a reply id is the app message id and is translated to the store's stored id.
+     * posts only; a reply id is the app message id and is translated to the store's stored id. Throws
+     * [QuotedMessageUnavailableError] when the product deleted the quoted message, and stores nothing.
      */
     suspend fun appendUserMessage(chatId: ChatId, roomRef: ProductRoomRef, message: ChatMessage): SavedUserMessage {
         val store = requireStore()
@@ -204,16 +206,21 @@ class RustProductChatReader @Inject constructor(
             allMessages(store, roomRef)
                 .firstOrNull { it.messageId == replyId }
                 ?.storedId
-                ?: error("The quoted message is no longer in the room")
+                ?: throw QuotedMessageUnavailableError()
         }
-        val stored = store.appendUserMessage(
-            productId = roomRef.productId,
-            roomId = roomRef.roomId,
-            messageId = message.id,
-            body = body,
-            replyTo = replyTo,
-            timestamp = message.timestamp.takeIf { it > 0 }?.toULong(),
-        )
+        val stored = try {
+            store.appendUserMessage(
+                productId = roomRef.productId,
+                roomId = roomRef.roomId,
+                messageId = message.id,
+                body = body,
+                replyTo = replyTo,
+                timestamp = message.timestamp.takeIf { it > 0 }?.toULong(),
+            )
+        } catch (error: ChatStoreException.UnknownMessage) {
+            if (replyTo == null) throw error
+            throw QuotedMessageUnavailableError()
+        }
         return SavedUserMessage(
             message = stored.message.toChatMessage(chatId, roomRef.extensionId),
             hostPostsToProduct = stored.route == NativeChatSendRoute.MESSAGE_POSTED,
@@ -411,7 +418,7 @@ class RustProductChatReader @Inject constructor(
 
     private fun ChatMessageBody.searchableText(): String = when (this) {
         is ChatMessageBody.Text -> text
-        is ChatMessageBody.RichText -> text.orEmpty()
+        is ChatMessageBody.RichText -> previewText().orEmpty()
         is ChatMessageBody.Custom -> alt.orEmpty()
         else -> ""
     }
