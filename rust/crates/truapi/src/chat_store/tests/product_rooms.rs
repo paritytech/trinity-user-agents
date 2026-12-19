@@ -40,8 +40,7 @@ const PRODUCT_SOURCE: ChatRoomConfig =
 	ChatRoomConfig { product_source: true, reaction_details: false };
 
 fn kept_room() -> (tempfile::TempDir, SqliteChatStore, ProductContext, u32) {
-	let (dir, _path, mut store) = open_store();
-	store.room_support.product_source = true;
+	let (dir, _path, store) = open_store();
 	let ctx = product_ctx("example.dot");
 	assert_eq!(
 		create_room(&store, &ctx, ROOM, PRODUCT_SOURCE),

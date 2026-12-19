@@ -72,10 +72,9 @@ pub use product_rooms::{
 
 pub use migration::CHAT_SCHEMA_VERSION;
 
-/// What this store keeps of a room configuration. The mobile hosts refuse a
-/// configuration other than the default, so the store refuses it too.
+/// The native hosts page product rooms but do not show who reacted.
 const CHAT_HOST_SUPPORT: ChatHostRoomSupport =
-	ChatHostRoomSupport { product_source: false, reaction_details: false };
+	ChatHostRoomSupport { product_source: true, reaction_details: false };
 
 const BUSY_TIMEOUT: core::time::Duration = core::time::Duration::from_secs(5);
 

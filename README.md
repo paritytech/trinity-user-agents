@@ -147,8 +147,8 @@ the room ends a jump waiting for the first page. Pages and actions waiting
 for a Worker do not cross a change of message source.
 An opening socket cannot take over the room until it handshakes and its
 Worker has started. A lost answer does not cause the core to resend an action.
-The store still refuses `productSource` at
-`createRoom` until the hosts turn it on.
+On iOS and Android, `createRoom` accepts `productSource: true` and refuses
+`reactionDetails: true`. A reply whose quote disappeared keeps its draft.
 When another runtime takes the same store, the previous runtime's workers
 can no longer write to it. Its product windows close and their cache is not
 shared. Answers to host-stored actions already sent still count.

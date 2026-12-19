@@ -697,7 +697,11 @@ impl ProductRoomSession {
 		}
 		let answer = self.send(generation, action).await;
 		if self.current() != Some((epoch, generation)) {
-			return NativeProductRoomActionOutcome::Unknown;
+			return match chat_product_room_action_verdict(answer) {
+				ChatUserActionVerdict::Refused { .. } => refused_unsent(),
+				ChatUserActionVerdict::Accepted => NativeProductRoomActionOutcome::Done,
+				ChatUserActionVerdict::Unknown { .. } => NativeProductRoomActionOutcome::Unknown,
+			};
 		}
 		if reply &&
 			matches!(answer, Err(CallError::Domain(ProductChatUserActionError::UnknownMessage)))
