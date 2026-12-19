@@ -504,9 +504,9 @@ fn a_change_of_terms_leaves_no_unsent_change_in_the_history() {
 
 #[test]
 fn a_change_of_terms_keeps_only_an_edit_the_product_may_have() {
-	// An edit whose call started may have reached the product, so it stays.
-	// One claimed but never handed to a Worker did not, and neither did the
-	// reaction queued behind it: both go.
+	// An edit whose call started and whose answer is lost may have reached the
+	// product, so it stays. One claimed but never handed to a Worker did not,
+	// and neither did the reaction queued behind it: both go.
 	for started in [true, false] {
 		let (_dir, _path, mut store) = open_store();
 		store.room_support.reaction_details = true;
@@ -537,6 +537,10 @@ fn a_change_of_terms_keeps_only_an_edit_the_product_may_have() {
 
 		let details = ChatRoomConfig { product_source: false, reaction_details: true };
 		create_room(&store, &ctx, ROOM, details).unwrap();
+		if started {
+			let lost = ChatOutboxStep::GaveUp { reason: "the product did not answer in time" };
+			settle(&store, &ctx, &edit, lost);
+		}
 
 		let expected = if started { edited } else { accepted };
 		assert_eq!((outbox_of(&store, &ctx), messages(&store, &ctx, ROOM)), (vec![], expected));
@@ -617,6 +621,170 @@ fn a_rolled_back_change_of_terms_keeps_an_unsent_claim_unsent() {
 		"the rolled back change neither forgets the claim nor touches the message"
 	);
 	assert_eq!(next_of(&store, &ctx), Some(edit));
+}
+
+/// The configuration of `ROOM` that turns on reaction details and keeps the
+/// host storing its messages.
+const DETAILS: ChatRoomConfig = ChatRoomConfig { product_source: false, reaction_details: true };
+
+/// `pending`, a message the product took in a host-stored room, with its edit
+/// to `body` on its way to a Worker that has not answered yet. Answers the
+/// messages as the product had them before the edit, and the edit as sent.
+fn dispatch_edit(
+	store: &SqliteChatStore,
+	ctx: &ProductContext,
+	body: &str,
+) -> (Vec<NativeChatMessage>, ChatOutboxNext) {
+	hold_stored(store, ctx, "pending");
+	let send = next_of(store, ctx).unwrap();
+	settle(store, ctx, &send, taken());
+	let accepted = messages(store, ctx, ROOM);
+	block_on(store.edit_user_message(&ctx.product_id, ROOM, "pending", text(body), Some(10)))
+		.unwrap();
+	let edit = next_of(store, ctx).unwrap();
+	let room = ChatOutboxRoom { product_id: ctx.product_id.clone(), room_id: ROOM.into() };
+	let session = owner_session(store).lifetime().unwrap();
+	let dispatch = block_on(store.start_outbox_action(&room, &edit, &session, |_, _, _| {
+		Some(Box::pin(async { core::future::pending().await }))
+	}));
+	assert!(matches!(dispatch, Ok(OutboxDispatch::Started(_))), "the call started");
+	(accepted, edit)
+}
+
+fn rejected() -> ChatOutboxStep {
+	ChatOutboxStep::Refused { reason: "the product rejected the action", product_reason: None }
+}
+
+/// The answer to a change the product proved it did not apply.
+fn denied() -> ChatOutboxStep {
+	ChatOutboxStep::Retry {
+		reason: "the product denied the action",
+		refusals: 1,
+		after: crate::host_logic::chat_rooms::ChatOutboxWait::Delay,
+	}
+}
+
+#[test]
+fn a_known_refusal_after_a_change_of_terms_still_undoes_the_edit() {
+	// The host has the Worker's refusal, but the product's createRoom takes
+	// the store before the answer is written. The refusal is known, so the
+	// edit must not stay as history, and nothing goes again on the new terms.
+	for step in [rejected(), denied()] {
+		let (_dir, _path, mut store) = open_store();
+		store.room_support.reaction_details = true;
+		let ctx = host_room(&store);
+		let _binding = bind_account(&store);
+		let (accepted, edit) = dispatch_edit(&store, &ctx, "refused");
+
+		create_room(&store, &ctx, ROOM, DETAILS).unwrap();
+		settle(&store, &ctx, &edit, step);
+
+		assert_eq!(
+			(outbox_of(&store, &ctx), next_of(&store, &ctx), messages(&store, &ctx, ROOM)),
+			(vec![], None, accepted)
+		);
+	}
+}
+
+#[test]
+fn a_late_answer_settles_only_the_change_it_answers() {
+	// A newer edit at the same time and a reaction queued behind the answered
+	// edit never left the host. Whatever the answer, they go, and the message
+	// shows the answered edit only if the product may have it.
+	let lost = ChatOutboxStep::GaveUp { reason: "the product did not answer in time" };
+	let cases = [(rejected(), false), (denied(), false), (taken(), true), (lost, true)];
+	for (step, kept) in cases {
+		let (_dir, _path, mut store) = open_store();
+		store.room_support.reaction_details = true;
+		let ctx = host_room(&store);
+		let _binding = bind_account(&store);
+		let (accepted, edit) = dispatch_edit(&store, &ctx, "answered");
+		let answered = messages(&store, &ctx, ROOM);
+		block_on(store.edit_user_message(
+			&ctx.product_id,
+			ROOM,
+			"pending",
+			text("newer"),
+			Some(10),
+		))
+		.unwrap();
+		block_on(store.place_user_reaction(&ctx.product_id, ROOM, "pending", "👍")).unwrap();
+
+		create_room(&store, &ctx, ROOM, DETAILS).unwrap();
+		settle(&store, &ctx, &edit, step);
+
+		let expected = if kept { answered } else { accepted };
+		assert_eq!((outbox_of(&store, &ctx), messages(&store, &ctx, ROOM)), (vec![], expected));
+	}
+}
+
+#[test]
+fn a_change_awaiting_its_answer_stays_private_to_its_account() {
+	// Until the answer settles, the edit is still the writer's pending
+	// change. Another account sees the message only as the product has it.
+	let (_dir, _path, mut store) = open_store();
+	store.room_support.reaction_details = true;
+	let ctx = host_room(&store);
+	let _binding = bind_account(&store);
+	let session = owner_session(&store);
+	let (accepted, edit) = dispatch_edit(&store, &ctx, "refused");
+
+	create_room(&store, &ctx, ROOM, DETAILS).unwrap();
+	session.set_session(outbox_session(OTHER_ACCOUNT));
+	let waiting = messages(&store, &ctx, ROOM);
+	settle(&store, &ctx, &edit, rejected());
+	let settled = messages(&store, &ctx, ROOM);
+
+	assert_eq!((waiting, settled), (vec![], accepted));
+}
+
+#[test]
+fn a_lost_sender_leaves_a_change_of_terms_to_the_next_outbox_read() {
+	// No answer comes after a crash or a takeover. The next read settles the
+	// change as one the product may have applied, and a later answer for it
+	// changes nothing.
+	let (_dir, _path, mut store) = open_store();
+	store.room_support.reaction_details = true;
+	let ctx = host_room(&store);
+	let _binding = bind_account(&store);
+	let (_accepted, edit) = dispatch_edit(&store, &ctx, "maybe taken");
+	let answered = messages(&store, &ctx, ROOM);
+	block_on(store.place_user_reaction(&ctx.product_id, ROOM, "pending", "👍")).unwrap();
+
+	create_room(&store, &ctx, ROOM, DETAILS).unwrap();
+	let next = next_of(&store, &ctx);
+	settle(&store, &ctx, &edit, rejected());
+
+	assert_eq!(
+		(next, outbox_of(&store, &ctx), messages(&store, &ctx, ROOM)),
+		(None, vec![], answered)
+	);
+}
+
+#[test]
+fn an_answer_from_before_a_room_was_replaced_touches_nothing_new() {
+	// A room deleted and declared again holds a new message under the same id,
+	// edited at the same time. The old refusal is not about it.
+	let (_dir, _path, mut store) = open_store();
+	store.room_support.reaction_details = true;
+	let ctx = host_room(&store);
+	let _binding = bind_account(&store);
+	let (_accepted, edit) = dispatch_edit(&store, &ctx, "old");
+
+	block_on(store.delete_room(&ctx.product_id, ROOM)).unwrap();
+	let owner = store.user_action_owner().unwrap();
+	create_room(&store, &ctx, ROOM, DETAILS).unwrap();
+	assert_eq!(
+		block_on(store.register_user_actions(&ctx.product_id, ROOM, owner)),
+		Ok(UserActionRegistration::Registered)
+	);
+	hold_stored(&store, &ctx, "pending");
+	block_on(store.edit_user_message(&ctx.product_id, ROOM, "pending", text("new"), Some(10)))
+		.unwrap();
+	let replacement = (outbox_of(&store, &ctx), messages(&store, &ctx, ROOM));
+	settle(&store, &ctx, &edit, rejected());
+
+	assert_eq!((outbox_of(&store, &ctx), messages(&store, &ctx, ROOM)), replacement);
 }
 
 #[test]
