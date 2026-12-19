@@ -107,8 +107,9 @@ class RustProductChatReaderTest {
             replyToMessageId = "product-1",
         )
         val saved = reader.appendUserMessage(chatId, checkNotNull(ref), userPost)
-        assertEquals("user-1", saved.id)
-        assertEquals("product-1", saved.replyToMessageId)
+        assertTrue("a room that did not register for user actions keeps MessagePosted", saved.hostPostsToProduct)
+        assertEquals("user-1", saved.message.id)
+        assertEquals("product-1", saved.message.replyToMessageId)
 
         val messages = reader.messagesFlow(chatId, checkNotNull(ref)).first()
         assertEquals(listOf("user-1", "product-1"), messages.map { it.id })

@@ -15,6 +15,16 @@ private final class RevisionObserver: NativeChatRevisionObserver {
     func onError(error: ChatStoreError) { continuation.finish(throwing: error) }
 }
 
+private final class RefusalObserver: NativeChatRefusalObserver {
+    private let continuation: AsyncStream<NativeChatRefusal>.Continuation
+
+    init(_ continuation: AsyncStream<NativeChatRefusal>.Continuation) {
+        self.continuation = continuation
+    }
+
+    func onRefusal(refusal: NativeChatRefusal) { continuation.yield(refusal) }
+}
+
 /// The Rust chat store behind ``ProductRoomStoring``.
 ///
 /// This is the one file that speaks to the generated bindings: it opens the app-group chat file
@@ -121,7 +131,7 @@ extension RustNativeProductRoomStore {
         content: Chat.LocalMessage.Content,
         replyTo: String?,
         timestamp: UInt64?
-    ) async throws -> Chat.LocalMessage {
+    ) async throws -> ProductRoomSentMessage {
         var contentReplyTarget: String?
         let body = try ChatMessageBody.userBody(for: content, replyTo: &contentReplyTarget)
         var replyTarget = replyTo ?? contentReplyTarget
@@ -133,9 +143,9 @@ extension RustNativeProductRoomStore {
             }
             replyTarget = stored.storedId
         }
-        let stored: NativeChatMessage
+        let sent: NativeChatSentMessage
         do {
-            stored = try await handle.appendUserMessage(
+            sent = try await handle.appendUserMessage(
                 productId: try ProductId(productId),
                 roomId: roomId,
                 messageId: messageId,
@@ -148,11 +158,12 @@ extension RustNativeProductRoomStore {
         } catch ChatStoreError.UnknownMessage {
             throw ProductRoomStoreError.unknownMessage
         }
-        return Self.localMessage(
-            from: stored,
+        let message = Self.localMessage(
+            from: sent.message,
             chatId: .chatExtension(productId, roomId: roomId),
             productId: productId
         )
+        return ProductRoomSentMessage(message: message, hostPostsToProduct: sent.route == .messagePosted)
     }
 
     func editUserMessage(
@@ -259,6 +270,24 @@ extension RustNativeProductRoomStore {
         }
     }
 
+    func refusals(productId: String, roomId: String) -> AsyncStream<NativeChatRefusal> {
+        AsyncStream { continuation in
+            do {
+                let subscription = try shuttingDown.withLock { closing in
+                    guard !closing else { throw ProductRoomStoreError.shuttingDown }
+                    return try handle.observeRefusals(
+                        productId: try ProductId(productId),
+                        roomId: roomId,
+                        observer: RefusalObserver(continuation)
+                    )
+                }
+                continuation.onTermination = { _ in subscription.cancel() }
+            } catch {
+                continuation.finish()
+            }
+        }
+    }
+
     func badgeContribution(excludingRoomIdentifiers: Set<String>) async throws -> Int {
         let projection = try await handle.badgeProjection()
         return projection.rooms.reduce(0) { sum, room in
@@ -321,6 +350,7 @@ extension RustNativeProductRoomStore {
                 description: room.description,
                 placeholder: room.placeholder
             ),
+            // Each message carries its own read status; the room-wide order would draw earlier ones read too.
             peerSeenOrder: 0,
             roomFooter: Chat.RoomFooter(room.footer),
             roomDeclarations: Chat.RoomDeclarations(

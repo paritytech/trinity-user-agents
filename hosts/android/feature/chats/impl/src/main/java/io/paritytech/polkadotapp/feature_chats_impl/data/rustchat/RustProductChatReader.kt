@@ -1,5 +1,6 @@
 package io.paritytech.polkadotapp.feature_chats_impl.data.rustchat
 
+import io.parity.truapi.refusals
 import io.parity.truapi.revisions
 import io.paritytech.polkadotapp.feature_chats_api.domain.ProductChatStoreAccess
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.RoomMetadata
@@ -32,7 +33,9 @@ import uniffi.truapi.ChatMessageBody
 import uniffi.truapi.ChatStoreException
 import uniffi.truapi.LegacyRoomOwnership
 import uniffi.truapi.NativeChatMessage
+import uniffi.truapi.NativeChatRefusal
 import uniffi.truapi.NativeChatRoom
+import uniffi.truapi.NativeChatSendRoute
 import uniffi.truapi.NativeChatStore
 import uniffi.truapi.ProductId
 import uniffi.truapi.chatRoomIconText
@@ -157,6 +160,12 @@ class RustProductChatReader @Inject constructor(
                 .map { room -> ChatId.forExtensionRoom(extensionId, room.roomId) }
         }.distinctUntilChanged()
 
+    /** Each refusal of the product of the room from now on; nothing when the store is unavailable. */
+    fun refusalsFlow(roomRef: ProductRoomRef): Flow<NativeChatRefusal> = flow {
+        val store = access.awaitStore() ?: return@flow
+        emitAll(store.refusals(roomRef.productId, roomRef.roomId))
+    }
+
     fun placeholderFlow(roomRef: ProductRoomRef): Flow<String?> =
         metadataFlow(roomRef).map { it.placeholder }.distinctUntilChanged()
 
@@ -186,11 +195,11 @@ class RustProductChatReader @Inject constructor(
     }
 
     /**
-     * Stores a message the user wrote and answers it as stored. Text posts only; a reply id is the
-     * app message id and is translated to the store's stored id. Throws [QuotedMessageUnavailableError]
-     * when the product deleted the quoted message, and stores nothing.
+     * Stores a message the user wrote and answers it as stored, with who tells the product of it. Text
+     * posts only; a reply id is the app message id and is translated to the store's stored id. Throws
+     * [QuotedMessageUnavailableError] when the product deleted the quoted message, and stores nothing.
      */
-    suspend fun appendUserMessage(chatId: ChatId, roomRef: ProductRoomRef, message: ChatMessage): ChatMessage {
+    suspend fun appendUserMessage(chatId: ChatId, roomRef: ProductRoomRef, message: ChatMessage): SavedUserMessage {
         val store = requireStore()
         val body = message.content.toRustBody()
         val replyTo = message.replyToMessageId?.let { requireQuotedStoredId(store, roomRef, it) }
@@ -207,7 +216,10 @@ class RustProductChatReader @Inject constructor(
             if (replyTo == null) throw error
             throw QuotedMessageUnavailableError()
         }
-        return stored.toChatMessage(chatId, roomRef.extensionId)
+        return SavedUserMessage(
+            message = stored.message.toChatMessage(chatId, roomRef.extensionId),
+            hostPostsToProduct = stored.route == NativeChatSendRoute.MESSAGE_POSTED,
+        )
     }
 
     suspend fun markSeenForMessageIds(roomRef: ProductRoomRef, messageIds: List<ChatMessageId>) {
@@ -418,3 +430,5 @@ class RustProductChatReader @Inject constructor(
         val SEARCH_LIMIT = 50u
     }
 }
+
+data class SavedUserMessage(val message: ChatMessage, val hostPostsToProduct: Boolean)

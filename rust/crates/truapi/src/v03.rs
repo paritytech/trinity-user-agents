@@ -5,8 +5,10 @@
 //! the versioned envelope, so this module stays a delta rather than a copy of
 //! the protocol.
 
+mod chat;
 mod nft_purse;
 mod transaction;
 
+pub use chat::*;
 pub use nft_purse::*;
 pub use transaction::*;

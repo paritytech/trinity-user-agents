@@ -101,6 +101,8 @@ import uniffi.truapi.ExpandedCardCoverOutcome
 import uniffi.truapi.ExpandedCardTurnOutcome
 import uniffi.truapi.ExtensionVersionMap
 import uniffi.truapi.ChatStoreException
+import uniffi.truapi.NativeChatRefusal
+import uniffi.truapi.NativeChatRefusalObserver
 import uniffi.truapi.NativeChatRevisionObserver
 import uniffi.truapi.NativeChatStore
 import uniffi.truapi.NativeProductExecution
@@ -1942,6 +1944,21 @@ fun NativeChatStore.revisions(): Flow<ULong> = observedFlow {
         override fun onComplete() { channel.close() }
         override fun onError(error: ChatStoreException) { channel.close(error) }
     })
+}
+
+/**
+ * Each refusal of the product of one room from now on, while collected. Every
+ * refusal is kept, in order. Its reason can quote what the user wrote: show it,
+ * never log it.
+ */
+fun NativeChatStore.refusals(productId: ProductId, roomId: String): Flow<NativeChatRefusal> = callbackFlow {
+    val subscription = observeRefusals(productId, roomId, object : NativeChatRefusalObserver {
+        override fun onRefusal(refusal: NativeChatRefusal) { trySend(refusal) }
+    })
+    awaitClose {
+        subscription.cancel()
+        subscription.close()
+    }
 }
 
 /**

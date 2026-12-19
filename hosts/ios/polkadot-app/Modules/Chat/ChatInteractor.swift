@@ -24,6 +24,7 @@ final class ChatInteractor {
     private var messagesTask: Task<Void, Never>?
     private var metadataTask: Task<Void, Never>?
     private var footerTask: Task<Void, Never>?
+    private var refusalsTask: Task<Void, Never>?
     private let observation = ChatScreenObservation()
     private var lastMetadata: MessageListMetadata?
     /// Taps are queued in tap order and run one at a time, each reading the row the previous one stored.
@@ -63,6 +64,7 @@ final class ChatInteractor {
         messagesTask?.cancel()
         metadataTask?.cancel()
         footerTask?.cancel()
+        refusalsTask?.cancel()
         reactionToggles.stop()
     }
 }
@@ -117,6 +119,18 @@ private extension ChatInteractor {
         }
     }
 
+    /// Only while the room is on screen: a refusal made meanwhile shows as the failed message or the undone
+    /// change, never as a late notice.
+    func subscribeRefusals() {
+        guard let notices = engine.refusalNotices() else { return }
+        refusalsTask = Task { [weak self] in
+            for await notice in notices {
+                guard !Task.isCancelled else { return }
+                await self?.presenter?.didReceiveRefusal(notice)
+            }
+        }
+    }
+
     func subscribeMessages() {
         messagesTask = Task { [weak self] in
             do {
@@ -166,13 +180,16 @@ extension ChatInteractor: ChatInteractorInputProtocol {
                 subscribeMetadata()
                 subscribeMessages()
                 subscribeFooter()
+                subscribeRefusals()
             } else {
                 metadataTask?.cancel()
                 messagesTask?.cancel()
                 footerTask?.cancel()
+                refusalsTask?.cancel()
                 metadataTask = nil
                 messagesTask = nil
                 footerTask = nil
+                refusalsTask = nil
             }
         }
     }
@@ -245,7 +262,11 @@ extension ChatInteractor: ChatInteractorInputProtocol {
     func readMessages(_ identifiers: [Chat.MessageId], visible: Bool) {
         Task { [engine, notificationsCleaner] in
             do {
-                let messageIdsToMark = await self.state.markAsSeen(messageIds: identifiers)
+                let messageIdsToMark = await self.state.markAsSeen(
+                    messageIds: identifiers,
+                    shown: visible,
+                    seenPerMessage: engine.reportsSeenPerMessage
+                )
                 let targets = visible ? await self.state.reactionTargets(in: identifiers) : []
                 guard !messageIdsToMark.isEmpty || !targets.isEmpty else { return }
                 try await engine.markAsSeen(messageIds: messageIdsToMark, reactionMessageIds: targets)

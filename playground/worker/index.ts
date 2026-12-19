@@ -22,9 +22,17 @@ import {
 } from "./diagnosis";
 import { HOST_STORE_FOOTER_TYPE, HostStoreTest } from "./host-store-test";
 import { servePocket } from "./pocket";
+import { relayPeerLink } from "./relay-peer-link";
+import { UserActionsRoom } from "./user-actions-room";
 
 // Set by the worker bundle build to the commit it was built from.
 declare const __PLAYGROUND_REVISION__: string | undefined;
+// Set by a development worker build to the relay its conversation room uses.
+declare const __PLAYGROUND_PEER_RELAY__: string | undefined;
+const PEER_RELAY_URL =
+  typeof __PLAYGROUND_PEER_RELAY__ === "string"
+    ? __PLAYGROUND_PEER_RELAY__
+    : "";
 
 const ROOM_ID_SOURCE = "truapi-playground";
 const ROOM_NAME = "TrUAPI Playground";
@@ -55,8 +63,12 @@ if (!client) {
 }
 const chat = client.chat;
 const renderer = client.renderer;
-// The host makes the room id, so each call to this room waits for it.
-const playgroundRoom = ensureRoom(ROOM_ID_SOURCE, ROOM_NAME);
+// Pocket can start the development worker before Chat permits writes. Even an
+// empty first room list means Chat is bound. Later lists must not restart it.
+const openPlaygroundRoom = () => ensureRoom(ROOM_ID_SOURCE, ROOM_NAME);
+const playgroundRoom = PEER_RELAY_URL
+  ? firstValueFrom(from(chat.listSubscribe())).then(openPlaygroundRoom)
+  : openPlaygroundRoom();
 let customMessageId: string | undefined;
 let finalReportPosted = false;
 type RenderInstance = {
@@ -87,7 +99,9 @@ const diagnosis = new ChatDiagnosis(() => {
     // updates independently.
     setTimeout(renderActiveMessages, 1_000);
   }
-  void publishFinalReportIfComplete();
+  void publishFinalReportIfComplete().catch((error: unknown) =>
+    console.error("Unable to post the final Chat report", error),
+  );
 });
 
 renderer.onRender(handleRenderRequest);
@@ -136,13 +150,38 @@ async function handleRendererAction(
     await copyDiagnosisReport();
 }
 
-await runStartupDiagnosis().catch((error: unknown) => {
+const startup = runStartupDiagnosis().catch((error: unknown) => {
   diagnosis.failPending(error);
   console.error(
     "TrUAPI Playground Chat diagnosis failed",
     error instanceof Error ? error.message : String(error),
   );
 });
+
+// Keep Pocket responsive while Chat is unbound. The diagnosis counts its
+// own room declarations, so the conversation starts only after it finishes.
+if (PEER_RELAY_URL) {
+  void startup
+    .then(startConversation)
+    .catch((error: unknown) =>
+      console.error("conversation room failed", error),
+    );
+} else {
+  await startup;
+}
+
+async function startConversation(): Promise<void> {
+  await playgroundRoom;
+  const conversation = new UserActionsRoom({
+    chat,
+    peer: relayPeerLink(PEER_RELAY_URL),
+  });
+  if (!(await conversation.start())) {
+    console.warn(
+      "conversation room: the host sends no user actions, so it stays one-sided",
+    );
+  }
+}
 
 async function runStartupDiagnosis(): Promise<void> {
   await playgroundRoom;
@@ -236,6 +275,7 @@ async function runRoomDeclarationProbe(): Promise<void> {
     "Chat/set_room_preview",
     "Chat/update_feed",
     "Chat/delete_room",
+    "Chat/register_user_actions",
   ];
   const message: ChatMessage = {
     messageId: "diagnosis",
@@ -363,7 +403,28 @@ async function runRoomDeclarationProbe(): Promise<void> {
       throw new Error(`deleteRoom failed: ${JSON.stringify(deleted.error)}`);
     }
     done("deleted the room");
+    const deletedRoomId = roomId;
     roomId = undefined;
+
+    // Registering a room that is gone changes no route, so the probe can
+    // call it on any host.
+    const registered = await chat.registerUserActions({
+      roomId: deletedRoomId,
+    });
+    if (registered.isOk()) {
+      throw new Error("registerUserActions registered a deleted room");
+    }
+    const refusal = registered.error;
+    if (refusal.tag === "Unsupported") {
+      done("the host sends no user actions, so products keep MessagePosted");
+    } else if (
+      refusal.tag === "Domain" &&
+      refusal.value.value === "UnknownRoom"
+    ) {
+      done("refused the deleted room as UnknownRoom");
+    } else {
+      throw new Error(`registerUserActions failed: ${JSON.stringify(refusal)}`);
+    }
   } catch (error) {
     for (const id of methods.slice(step)) {
       diagnosis.fail(id, error);

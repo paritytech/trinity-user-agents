@@ -13,9 +13,12 @@
 //!
 //! The room, preview, feed and query methods are new in v0.2, so their
 //! envelopes start at `V2`.
+//!
+//! `register_user_actions` is new in v0.3, so its envelopes start at `V3`.
+//! A user action keeps its v0.2 envelope in every kind of room.
 
 use crate::{
-	v01, v02,
+	v01, v02, v03,
 	versioned::{FromLatest, IntoLatest},
 };
 
@@ -82,6 +85,9 @@ truapi_macros::versioned_type! {
 	pub enum ProductChatUserActionError { V2 => v02::ProductChatUserActionError }
 	pub enum ProductChatReactionsQueryRequest { V2 => v02::ProductChatReactionsQueryRequest }
 	pub enum ProductChatReactionsQueryResponse { V2 => v02::ProductChatReactionsQueryResponse }
+	pub enum HostChatRegisterUserActionsRequest { V3 => v03::HostChatRegisterUserActionsRequest }
+	pub enum HostChatRegisterUserActionsResponse { V3 }
+	pub enum HostChatRegisterUserActionsError { V3 => v03::HostChatRegisterUserActionsError }
 }
 
 impl IntoLatest for HostChatCreateRoomRequest {

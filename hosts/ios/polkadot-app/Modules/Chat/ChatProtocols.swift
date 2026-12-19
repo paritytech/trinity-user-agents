@@ -47,6 +47,8 @@ protocol ChatInteractorInputProtocol: AnyObject {
     func sendEdit(messageId: String, newText: String)
     func notifyViewAppeared()
     func notifyViewDisappeared()
+    /// `visible` says whether the screen showed the messages. A product room reads only messages it showed; a person
+    /// chat also reads messages the user scrolled past to the newest and messages the screen cannot draw.
     func readMessages(_ identifiers: [Chat.MessageId], visible: Bool)
     func toggleReaction(messageId: String, emoji: String)
     func leaveChat()
@@ -67,6 +69,8 @@ protocol ChatInteractorOutputProtocol: AnyObject {
     func didReceive(listModel: MessageListModel)
 
     func didReceiveFooter(_ footer: (any HashableContentConfiguration)?)
+
+    func didReceiveRefusal(_ notice: String)
 
     func didLeftChat()
 

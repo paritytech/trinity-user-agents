@@ -919,7 +919,7 @@ where
     }
     {
         let execution_allowed = dispatcher.allows_execution(ExecutableKind::Worker);
-        let host = host;
+        let host = host.clone();
         dispatcher.on_request(wire_table::CHAT_UPDATE_FEED, move |request_id: String, request: versioned::chat::HostChatUpdateFeedRequest, cancel: truapi::CancellationToken| {
             let host = host.clone();
             Box::pin(async move {
@@ -933,6 +933,31 @@ where
                 let result: Result<versioned::chat::HostChatUpdateFeedResponse, truapi::CallError<versioned::chat::HostChatUpdateFeedError>> =
                     match host.update_feed(&cx, request).await {
                         Ok(_) => Ok(<versioned::chat::HostChatUpdateFeedResponse as truapi::versioned::FromLatest>::from_latest(
+                            (),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let execution_allowed = dispatcher.allows_execution(ExecutableKind::Worker);
+        let host = host;
+        dispatcher.on_request(wire_table::CHAT_REGISTER_USER_ACTIONS, move |request_id: String, request: versioned::chat::HostChatRegisterUserActionsRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                if !execution_allowed {
+                    let error: truapi::CallError<versioned::chat::HostChatRegisterUserActionsError> = truapi::CallError::Denied;
+                    let result: Result<versioned::chat::HostChatRegisterUserActionsResponse, truapi::CallError<versioned::chat::HostChatRegisterUserActionsError>> = Err(error);
+                    return result.encode();
+                }
+                let result: Result<versioned::chat::HostChatRegisterUserActionsResponse, truapi::CallError<versioned::chat::HostChatRegisterUserActionsError>> =
+                    match host.register_user_actions(&cx, request).await {
+                        Ok(_) => Ok(<versioned::chat::HostChatRegisterUserActionsResponse as truapi::versioned::FromLatest>::from_latest(
                             (),
                             target_version,
                         )),

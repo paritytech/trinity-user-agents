@@ -9,14 +9,15 @@ use crate::{
 		HostChatListSubscribeError, HostChatListSubscribeItem, HostChatListSubscribeRequest,
 		HostChatPostMessageError, HostChatPostMessageRequest, HostChatPostMessageResponse,
 		HostChatRegisterBotError, HostChatRegisterBotRequest, HostChatRegisterBotResponse,
-		HostChatSetRoomFooterError, HostChatSetRoomFooterRequest, HostChatSetRoomFooterResponse,
-		HostChatSetRoomMetadataError, HostChatSetRoomMetadataRequest,
-		HostChatSetRoomMetadataResponse, HostChatSetRoomPreviewError,
-		HostChatSetRoomPreviewRequest, HostChatSetRoomPreviewResponse, HostChatUpdateFeedError,
-		HostChatUpdateFeedRequest, HostChatUpdateFeedResponse, ProductChatMessagesQueryRequest,
-		ProductChatMessagesQueryResponse, ProductChatQueryError, ProductChatReactionsQueryRequest,
-		ProductChatReactionsQueryResponse, ProductChatUserActionError,
-		ProductChatUserActionRequest, ProductChatUserActionResponse,
+		HostChatRegisterUserActionsError, HostChatRegisterUserActionsRequest,
+		HostChatRegisterUserActionsResponse, HostChatSetRoomFooterError,
+		HostChatSetRoomFooterRequest, HostChatSetRoomFooterResponse, HostChatSetRoomMetadataError,
+		HostChatSetRoomMetadataRequest, HostChatSetRoomMetadataResponse,
+		HostChatSetRoomPreviewError, HostChatSetRoomPreviewRequest, HostChatSetRoomPreviewResponse,
+		HostChatUpdateFeedError, HostChatUpdateFeedRequest, HostChatUpdateFeedResponse,
+		ProductChatMessagesQueryRequest, ProductChatMessagesQueryResponse, ProductChatQueryError,
+		ProductChatReactionsQueryRequest, ProductChatReactionsQueryResponse,
+		ProductChatUserActionError, ProductChatUserActionRequest, ProductChatUserActionResponse,
 	},
 	wire, wire_trait,
 };
@@ -366,10 +367,19 @@ pub trait Chat: Send + Sync {
 		Err(CallError::unavailable())
 	}
 
-	/// Apply what the user did in a room the product keeps. For a new message,
-	/// the answer is the stored message. Store it under the `messageId` of the
-	/// action when the action has one. For each other action, the answer is an
-	/// acknowledgement.
+	/// Apply what the user did in a room. The host asks only for a room that
+	/// the product registered with `registerUserActions`.
+	///
+	/// In a room the host stores, the host keeps the message, edit or reaction
+	/// of the user itself. Answer `Acknowledged` once the product has taken the
+	/// action, for example queued it for the other participants. The answer
+	/// says nothing about delivery: report delivery and reading later with a
+	/// `StatusChanged` feed update. An error refuses the action, and the host
+	/// marks the message failed or undoes the edit or reaction.
+	///
+	/// In a room the product keeps, the answer to a new message is the stored
+	/// message. Store it under the `messageId` of the action when the action
+	/// has one. For each other action, the answer is an acknowledgement.
 	///
 	/// ```ts
 	/// import { err, ok } from "neverthrow";
@@ -385,23 +395,15 @@ pub trait Chat: Send + Sync {
 	///   if (roomId !== testRoom) {
 	///     return err({ tag: "Domain", value: { tag: "V2", value: { tag: "UnknownRoom" } } });
 	///   }
-	///   if (action.tag === "NewMessage") {
-	///     return ok({
-	///       tag: "MessageCreated",
-	///       value: {
-	///         messageId: action.value.messageId ?? `m-${Date.now()}`,
-	///         origin: { participantId: "user" },
-	///         timestamp: BigInt(Date.now()),
-	///         body: action.value.body,
-	///         status: "Sent",
-	///         reply: action.value.replyTo ? { messageId: action.value.replyTo } : undefined,
-	///         reactions: [],
-	///         request: false,
-	///       },
-	///     });
-	///   }
+	///   console.log("user action:", action.tag);
 	///   return ok({ tag: "Acknowledged" });
 	/// });
+	/// const registered = await truapi.chat.registerUserActions({ roomId: testRoom });
+	/// assert(
+	///   registered.isOk() || registered.error.tag === "Unsupported",
+	///   "registerUserActions failed:",
+	///   registered,
+	/// );
 	/// ```
 	#[wire(host_initiated, id = 13)]
 	async fn user_action(
@@ -431,6 +433,38 @@ pub trait Chat: Send + Sync {
 		_cx: &CallContext,
 		_request: ProductChatReactionsQueryRequest,
 	) -> Result<ProductChatReactionsQueryResponse, CallError<ProductChatQueryError>> {
+		Err(CallError::unavailable())
+	}
+
+	/// Receive what the user does in a room as `userAction` requests, whoever
+	/// stores the messages of the room. In a room the host stores, a message of
+	/// the user then no longer reaches `actionSubscribe` as `MessagePosted`.
+	/// Commands and actions the user triggers still do.
+	///
+	/// Register after `createRoom`: each `createRoom` of the room ends the
+	/// registration, so a product registers again each time it declares the
+	/// room. Set the `onUserAction` handler first. A host that does not serve
+	/// user actions for the room answers `Unsupported`, and then keeps sending
+	/// a message of the user as `MessagePosted`.
+	///
+	/// ```ts
+	/// const created = await truapi.chat.createRoom({
+	///   roomIdSource: "test-room",
+	///   name: "Test Room",
+	///   config: { productSource: false, reactionDetails: false },
+	/// });
+	/// assert(created.isOk(), "createRoom failed:", created);
+	/// const result = await truapi.chat.registerUserActions({ roomId: created.value.roomId });
+	/// if (result.isErr() && result.error.tag === "Unsupported") {
+	///   console.log("the host keeps sending messages as MessagePosted");
+	/// }
+	/// ```
+	#[wire(id = 15)]
+	async fn register_user_actions(
+		&self,
+		_cx: &CallContext,
+		_request: HostChatRegisterUserActionsRequest,
+	) -> Result<HostChatRegisterUserActionsResponse, CallError<HostChatRegisterUserActionsError>> {
 		Err(CallError::unavailable())
 	}
 }

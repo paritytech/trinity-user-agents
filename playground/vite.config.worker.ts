@@ -18,6 +18,12 @@ export default defineConfig({
   root: "worker",
   define: {
     __PLAYGROUND_REVISION__: JSON.stringify(revision()),
+    // A development build for a conversation between two devices names the
+    // relay on the developer's machine. Without it the conversation room is
+    // left out of the bundle.
+    __PLAYGROUND_PEER_RELAY__: JSON.stringify(
+      process.env.PLAYGROUND_PEER_RELAY ?? "",
+    ),
   },
   build: {
     outDir: resolve("out/worker"),

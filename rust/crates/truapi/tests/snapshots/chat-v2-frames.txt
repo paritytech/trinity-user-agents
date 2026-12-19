@@ -42,3 +42,6 @@
 13.user_action.error 0c703a31040d0201000102086e6f
 14.reactions_query.start 0c703a31040e000110726f6f6d086d31
 14.reactions_query.receive 0c703a31040e01010408703110f09f918d0068e5cf8b010000
+15.register_user_actions.request 0c703a31040f000210726f6f6d
+15.register_user_actions.response 0c703a31040f010002
+15.register_user_actions.error 0c703a31040f0101000201

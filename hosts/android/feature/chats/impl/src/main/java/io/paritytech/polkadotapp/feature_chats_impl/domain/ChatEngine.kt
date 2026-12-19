@@ -83,6 +83,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -95,6 +96,7 @@ import kotlinx.coroutines.launch
 import timber.log.Timber
 import uniffi.truapi.ChatListLine
 import uniffi.truapi.ChatListRowFacts
+import uniffi.truapi.NativeChatRefusal
 import uniffi.truapi.chatListRow
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -257,6 +259,12 @@ class ChatEngine @Inject constructor(
             }
         }.inBackground()
     }
+
+    /** Each refusal of the product of a room it hosts from now on. Empty for other chats. */
+    fun observeRefusals(chatId: ChatId): Flow<NativeChatRefusal> = flowOfAll {
+        val roomRef = rustProductChatReader.ref(chatId)
+        if (roomRef != null) rustProductChatReader.refusalsFlow(roomRef) else emptyFlow()
+    }.inBackground()
 
     /** The empty-room text a product declared for its room, or null for other chats. */
     fun observeRoomPlaceholder(chatId: ChatId): Flow<String?> = flowOfAll {
@@ -446,9 +454,11 @@ class ChatEngine @Inject constructor(
         if (roomRef != null) {
             val saved = rustProductChatReader.appendUserMessage(chatId, roomRef, message)
             onSaved()
-            savedMessagesFlow.tryEmit(saved)
+            // The store picks one route per message: a room registered for user actions hears of it from the
+            // core, so handing it to the bot as well would deliver it twice.
+            if (saved.hostPostsToProduct) savedMessagesFlow.tryEmit(saved.message)
             messagesChangedFlow.tryEmit(Unit)
-            return saved
+            return saved.message
         }
         saveMessage(message, onSaved = onSaved)
         return message

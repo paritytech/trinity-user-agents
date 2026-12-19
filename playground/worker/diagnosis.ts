@@ -16,6 +16,7 @@ export const WORKER_DIAGNOSIS_METHODS = [
   "Chat/set_room_preview",
   "Chat/update_feed",
   "Chat/delete_room",
+  "Chat/register_user_actions",
   "Renderer/render",
   "Renderer/action_subscribe",
 ] as const;

@@ -8,6 +8,10 @@
 // and the client itself, and compare them with that snapshot. They also give
 // the client the host's response frames and read the results it decodes.
 //
+// `userAction` keeps its v2 frames in every kind of room, so a product built
+// with an earlier client answers a host-stored room's user actions the same
+// way. `registerUserActions` is new in v0.3.
+//
 // `postMessage` and `setRoomFooter` keep the shapes of the first SDK. A host
 // injects this client into products that use that SDK. Those products call the
 // client with the first shapes. `createRoom` has a second version, in which the
@@ -456,6 +460,17 @@ describe("chat extension v2 frames", () => {
                     }),
                 ),
             ],
+            [
+                "15.register_user_actions.request",
+                frame(
+                    W.CHAT_REGISTER_USER_ACTIONS,
+                    MESSAGE_TYPE_REQUEST,
+                    T.VersionedHostChatRegisterUserActionsRequest.enc({
+                        tag: "V3",
+                        value: { roomId: "room" },
+                    }),
+                ),
+            ],
         ];
         for (const [name, encoded] of legs) {
             expect(`${name} ${encoded}`).toBe(`${name} ${snapshot.get(name)}`);
@@ -547,6 +562,22 @@ describe("chat extension v2 frames", () => {
             client.chat.updateFeed({ roomId: "room", update }),
         );
         expect(notFed._unsafeUnwrapErr()).toEqual(notOwner);
+
+        const registered = await answered(
+            "15.register_user_actions.request",
+            "15.register_user_actions.response",
+            (client) => client.chat.registerUserActions({ roomId: "room" }),
+        );
+        expect(registered._unsafeUnwrap()).toBeUndefined();
+        const notRegistered = await answered(
+            "15.register_user_actions.request",
+            "15.register_user_actions.error",
+            (client) => client.chat.registerUserActions({ roomId: "room" }),
+        );
+        expect(notRegistered._unsafeUnwrapErr()).toEqual({
+            tag: "Domain",
+            value: { tag: "V3", value: "NotRoomHost" },
+        });
     });
 
     it("answers the host's queries with the frames the Rust snapshot pins", async () => {

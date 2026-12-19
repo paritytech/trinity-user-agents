@@ -13,6 +13,9 @@
 //! differ, the test writes the frames it encoded to `chat-v2-frames.txt.actual`
 //! beside the snapshot.
 //!
+//! v0.3 adds `register_user_actions`. Its frames follow the v2 frames, so the
+//! v2 lines keep their place. `user_action` keeps its v2 frames in every room.
+//!
 //! `post_message` keeps the frames of the first Chat methods. Products that use
 //! the first SDK call it through the client that the host injects.
 //! `create_room` has a second version, in which the host makes the room id, and
@@ -29,7 +32,7 @@ use truapi::{
 		Payload, ProtocolMessage,
 	},
 	generated::wire_table::{self, MethodIds},
-	v01, v02,
+	v01, v02, v03,
 	versioned::chat as versioned,
 };
 
@@ -566,6 +569,32 @@ fn frames() -> Vec<String> {
 					timestamp: 1_700_000_000_000,
 				}],
 			}),
+		),
+		line(
+			"15.register_user_actions.request",
+			wire_table::CHAT_REGISTER_USER_ACTIONS,
+			MESSAGE_TYPE_REQUEST,
+			HostChatRegisterUserActionsRequest::V3(v03::HostChatRegisterUserActionsRequest {
+				room_id: room(),
+			}),
+		),
+		line(
+			"15.register_user_actions.response",
+			wire_table::CHAT_REGISTER_USER_ACTIONS,
+			MESSAGE_TYPE_RESPONSE,
+			Ok::<_, CallError<HostChatRegisterUserActionsError>>(
+				HostChatRegisterUserActionsResponse::V3,
+			),
+		),
+		line(
+			"15.register_user_actions.error",
+			wire_table::CHAT_REGISTER_USER_ACTIONS,
+			MESSAGE_TYPE_RESPONSE,
+			Err::<HostChatRegisterUserActionsResponse, _>(CallError::Domain(
+				HostChatRegisterUserActionsError::V3(
+					v03::HostChatRegisterUserActionsError::NotRoomHost,
+				),
+			)),
 		),
 	]
 }

@@ -6,12 +6,15 @@ import AsyncAlgorithms
 import PolkadotUI
 import Keystore_iOS
 import Foundation_iOS
+import TrUAPIHost
 
 protocol ChatEngineProtocol {
     func subscribe() async throws -> AsyncExtensions.AnyAsyncSequence<[Chat.LocalMessage]>
     func sendUserMessage(with content: Chat.LocalMessage.Content) async throws
     func storedMessage(withId messageId: Chat.MessageId) async throws -> Chat.LocalMessage?
     func markAsSeen(messageIds: Set<Chat.MessageId>, reactionMessageIds: Set<Chat.MessageId>) async throws
+    /// Whether the chat tells its peer of each message the user saw, rather than of the newest one.
+    var reportsSeenPerMessage: Bool { get }
     func leaveChat() async throws
     func blockUser() async throws
     func unblockUser() async throws
@@ -21,6 +24,9 @@ protocol ChatEngineProtocol {
     func chatMetadataStream() -> AnyAsyncSequence<ChatMetadata?>
     func removalReason() async -> ChatRemovalReason
     func footerStream() async throws -> AnyAsyncSequence<(any HashableContentConfiguration)?>?
+    /// What to tell the user each time the product of the room refuses something they did, or nil for a chat
+    /// whose product hears of nothing the user does.
+    func refusalNotices() -> AsyncStream<String>?
     func processAction(_ action: Chat.Action) async
 }
 
@@ -202,6 +208,10 @@ extension ChatEngine: ChatEngineProtocol {
         }
     }
 
+    var reportsSeenPerMessage: Bool {
+        rustRoomRef != nil
+    }
+
     func markAsSeen(messageIds: Set<Chat.MessageId>, reactionMessageIds: Set<Chat.MessageId>) async throws {
         if roomStoreProvider.isReadOnlyRoom(chatId) {
             return
@@ -248,6 +258,22 @@ extension ChatEngine: ChatEngineProtocol {
 
     func removalReason() async -> ChatRemovalReason {
         await chatRequestContext.removalReason()
+    }
+
+    func refusalNotices() -> AsyncStream<String>? {
+        guard let ref = rustRoomRef, let store = try? roomStoreProvider.store() else {
+            return nil
+        }
+        let refusals = store.refusals(productId: ref.productId, roomId: ref.roomId)
+        return AsyncStream { continuation in
+            let forwarding = Task {
+                for await refusal in refusals {
+                    continuation.yield(refusal.notice)
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in forwarding.cancel() }
+        }
     }
 
     func footerStream() async throws -> AnyAsyncSequence<(any HashableContentConfiguration)?>? {
@@ -366,9 +392,12 @@ private extension ChatEngine {
                 replyTo: nil,
                 timestamp: nil
             )
+            // The store picks one route per message: a room registered for user actions hears of it from the
+            // core, so posting it here too would deliver it twice.
+            guard committed.hostPostsToProduct else { return }
             // Only the committing send owns delivery. Screens may close or subscribe more than once.
             _ = await bot.process(
-                message: committed,
+                message: committed.message,
                 lastProcessingOutcome: .firstEncounter,
                 context: makeProcessingContext(history: [])
             )
@@ -416,6 +445,20 @@ private extension ChatEngine {
             .outgoing(.delivered)
         case .person:
             .outgoing(.new)
+        }
+    }
+}
+
+extension NativeChatRefusal {
+    /// The product's own reason when it gave one, otherwise what the user did that it refused.
+    var notice: String {
+        if let reason {
+            return reason
+        }
+        return switch action {
+        case .message: String(localized: .ChatExtension.refusedMessage)
+        case .edit: String(localized: .ChatExtension.refusedEdit)
+        case .reaction: String(localized: .ChatExtension.refusedReaction)
         }
     }
 }
