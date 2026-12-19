@@ -290,6 +290,90 @@ fn refused_edits_return_to_the_last_body_the_product_took() {
 }
 
 #[test]
+fn a_refused_edit_never_stays_as_the_revision_of_an_edit_the_product_took() {
+	// The message keeps the body before its current edit as its revision,
+	// in its history and in the room preview. An edit the product refused
+	// must not stay there, whatever order the verdicts arrive in and even
+	// when the edits carry the same time. A revision the product took stays.
+	struct Case {
+		edits: &'static [(&'static str, u64)],
+		verdicts: &'static [(usize, bool)],
+		shown: (&'static str, u64, (&'static str, Option<u64>)),
+	}
+	const ORIGINAL: &str = "text of m1";
+	let cases = [
+		Case {
+			edits: &[("second", 10), ("third", 11)],
+			verdicts: &[(0, false), (1, true)],
+			shown: ("third", 11, (ORIGINAL, None)),
+		},
+		Case {
+			edits: &[("second", 10), ("third", 10)],
+			verdicts: &[(0, false), (1, true)],
+			shown: ("third", 10, (ORIGINAL, None)),
+		},
+		Case {
+			edits: &[("second", 10), ("third", 11)],
+			verdicts: &[(1, true), (0, false)],
+			shown: ("third", 11, (ORIGINAL, None)),
+		},
+		Case {
+			edits: &[("second", 10), ("third", 10)],
+			verdicts: &[(1, true), (0, false)],
+			shown: ("third", 10, (ORIGINAL, None)),
+		},
+		Case {
+			edits: &[("second", 10), ("third", 11)],
+			verdicts: &[(0, true), (1, true)],
+			shown: ("third", 11, ("second", Some(10))),
+		},
+		Case {
+			edits: &[("second", 10), ("third", 11), ("fourth", 12)],
+			verdicts: &[(0, false), (1, true), (2, false)],
+			shown: ("third", 11, (ORIGINAL, None)),
+		},
+		Case {
+			edits: &[("second", 10), ("third", 11), ("fourth", 12)],
+			verdicts: &[(0, false), (1, true), (2, true)],
+			shown: ("fourth", 12, ("third", Some(11))),
+		},
+		Case {
+			edits: &[("second", 10), ("third", 11), ("fourth", 12)],
+			verdicts: &[(0, true), (1, false), (2, true)],
+			shown: ("fourth", 12, ("second", Some(10))),
+		},
+	];
+	let text = |text: &str| ChatMessageBody::Text { text: text.into() };
+	for (index, case) in cases.iter().enumerate() {
+		let (_dir, store, ctx, mut actions) = registered_room();
+		send(&store, &ctx, "m1");
+		let sent = handed(&mut actions).pop().unwrap();
+		block_on(store.settle_user_action(sent, ChatUserActionVerdict::Accepted)).unwrap();
+		for &(body, at) in case.edits {
+			block_on(store.edit_user_message(&ctx.product_id, ROOM, "m1", text(body), Some(at)))
+				.unwrap();
+		}
+		let mut edits: Vec<_> = handed(&mut actions).into_iter().map(Some).collect();
+		for &(edit, accepted) in case.verdicts {
+			let verdict = if accepted { ChatUserActionVerdict::Accepted } else { refused() };
+			let edit = edits[edit].take().expect("each edit has one verdict");
+			block_on(store.settle_user_action(edit, verdict)).unwrap();
+		}
+
+		let (body, edited_at, (revision, revision_edited_at)) = case.shown;
+		let revision =
+			Some(NativeChatRevision { body: text(revision), edited_at: revision_edited_at });
+		let shown = &messages(&store, &ctx, ROOM)[0];
+		let preview = room(&store, &ctx, ROOM).expect("the room exists").last_revision;
+		assert_eq!(
+			(&shown.body, shown.edited_at, &shown.revision, &preview),
+			(&text(body), Some(edited_at), &revision, &revision),
+			"case {index}"
+		);
+	}
+}
+
+#[test]
 fn two_owners_refusing_their_edits_keep_the_last_local_body() {
 	for (newer_first, expected) in [(false, "text of m1"), (true, "text of m1"), (false, "local")] {
 		let (_dir, store, ctx, mut earlier) = registered_room();
