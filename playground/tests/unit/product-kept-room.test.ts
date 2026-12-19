@@ -3,6 +3,7 @@ import { errAsync, okAsync } from "neverthrow";
 import type {
   ChatFeedUpdate,
   ChatMessage,
+  ChatRoomPreview,
   ProductChatUserActionRequest,
 } from "@parity/truapi";
 import {
@@ -22,11 +23,13 @@ const ROOM = "room-the-product-keeps";
 
 /**
  * One device whose host shows a room the product keeps: it records the room it
- * was asked for and the feed updates it showed. The test plays the user of the
- * device through `act` and the host's screen through `page`.
+ * was asked for, the feed updates it showed and the previews it drew. The test
+ * plays the user of the device through `act` and the host's screen through
+ * `page`.
  */
 class Device {
   readonly feed: ChatFeedUpdate[] = [];
+  readonly previews: ChatRoomPreview[] = [];
   readonly created: { roomIdSource: string; config: unknown }[] = [];
   keepsProductRooms = true;
   room: ProductKeptRoom | undefined;
@@ -45,11 +48,14 @@ class Device {
               },
             });
       },
-      registerUserActions: () => okAsync<undefined, never>(undefined),
       onUserAction: () => ({ unsubscribe() {} }),
       onMessagesQuery: () => ({ unsubscribe() {} }),
       updateFeed: (request: { update: ChatFeedUpdate }) => {
         this.feed.push(request.update);
+        return okAsync<undefined, never>(undefined);
+      },
+      setRoomPreview: (request: { preview: ChatRoomPreview }) => {
+        this.previews.push(request.preview);
         return okAsync<undefined, never>(undefined);
       },
     };
@@ -119,8 +125,8 @@ const newMessage = (messageId: string, value: string, replyTo?: string) => ({
 async function conversation() {
   const [alice, bob] = [new Device(), new Device()];
   const pair = linkedPair();
-  expect(await alice.start(pair.links[0])).toBe("registered");
-  expect(await bob.start(pair.links[1])).toBe("registered");
+  expect(await alice.start(pair.links[0])).toBe("started");
+  expect(await bob.start(pair.links[1])).toBe("started");
   return { alice, bob, pair };
 }
 
@@ -278,6 +284,40 @@ describe("ProductKeptRoom", () => {
     await pair.deliver();
     expect(again._unsafeUnwrap()).toEqual(sent._unsafeUnwrap());
     expect(bob.feed.filter((update) => update.tag === "New")).toHaveLength(1);
+  });
+
+  test("the chat list shows the newest message and what the user has not seen, as the product keeps them", async () => {
+    const { alice, bob, pair } = await conversation();
+    await alice.act(newMessage("a1", "hi"));
+    await pair.deliver();
+    await bob.act(newMessage("b1", "hello"));
+    await bob.act({
+      tag: "ReactionPlaced",
+      value: { messageId: "a1", emoji: "👍" },
+    });
+    await pair.deliver();
+    const unread = alice.previews.at(-1);
+    await alice.act({ tag: "Seen", value: { messageId: "b1" } });
+    const seen = alice.previews.at(-1);
+
+    const line = (preview: ChatRoomPreview | undefined) => ({
+      newest: preview?.lastMessage?.messageId,
+      badge: preview?.badge,
+      unseenReactions: preview?.unseenReactions,
+    });
+    const badge = (count: number) => ({
+      tag: "UnreadCount",
+      value: { count },
+    });
+    expect([line(unread), line(seen)]).toEqual([
+      { newest: "b1", badge: badge(1), unseenReactions: 1 },
+      { newest: "b1", badge: badge(0), unseenReactions: 0 },
+    ]);
+    expect(line(bob.previews.at(-1))).toEqual({
+      newest: "b1",
+      badge: badge(1),
+      unseenReactions: 0,
+    });
   });
 
   test("a host that does not show product rooms gets no host-stored room instead", async () => {

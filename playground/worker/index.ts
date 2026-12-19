@@ -177,10 +177,6 @@ if (PEER_RELAY_URL && PEER_STORE === "product") {
         console.warn(
           "product conversation room: the host does not show rooms whose product keeps their messages",
         );
-      } else if (started === "unregistered") {
-        console.warn(
-          "product conversation room: the host sends no user actions, so it stays one-sided",
-        );
       }
     },
     (error: unknown) =>

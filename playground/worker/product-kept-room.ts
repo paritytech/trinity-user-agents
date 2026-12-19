@@ -2,6 +2,7 @@ import type {
   CallErrorValue,
   ChatMessage,
   ChatPageAnchor,
+  ChatPreviewMessage,
   ChatReactionSummary,
   ProductChatMessagesQueryRequest,
   ProductChatMessagesQueryResponse,
@@ -26,7 +27,9 @@ import {
 // room whose messages each device's product keeps. The worker keeps the
 // history in memory for its life, answers the host's pages from it, sends the
 // user's actions to the other device, and shows what that device sends with
-// feed updates the host does not store.
+// feed updates the host does not store. The host keeps no message of the room
+// to draw its chat list line from, so the worker sets the room's preview and
+// unread badge itself.
 export const PRODUCT_KEPT_ROOM_SOURCE = `${USER_ACTIONS_ROOM_SOURCE}-product`;
 const ROOM_NAME = "TrUAPI Playground · product conversation";
 // The participant id of the user of this device.
@@ -35,10 +38,10 @@ const USER = "user";
 export type ProductKeptChat = Pick<
   TrUApiClient["chat"],
   | "createRoom"
-  | "registerUserActions"
   | "onUserAction"
   | "onMessagesQuery"
   | "updateFeed"
+  | "setRoomPreview"
 >;
 export type PageAnswer = Result<
   ProductChatMessagesQueryResponse,
@@ -46,11 +49,11 @@ export type PageAnswer = Result<
 >;
 
 /**
- * How the room started: `registered` takes the user's actions; `unregistered`
- * answers pages but the host sends no user actions; `unsupported` is a host
- * that does not show rooms whose product keeps their messages.
+ * How the room started: `started` answers the host's pages and the user's
+ * actions; `unsupported` is a host that does not show rooms whose product
+ * keeps their messages.
  */
-export type ProductKeptStart = "registered" | "unregistered" | "unsupported";
+export type ProductKeptStart = "started" | "unsupported";
 
 /** One message the product keeps, with its place in the history. */
 interface Kept {
@@ -72,9 +75,10 @@ export class ProductKeptRoom {
   }
 
   /**
-   * Declare the room with `productSource`, answer its pages and user
-   * actions, and register it. A host that refuses the configuration gets no
-   * other room in its place.
+   * Declare the room with `productSource`, and answer its pages and user
+   * actions. Declaring it so is all a host needs to send the user's actions:
+   * only a room the host stores is registered with `registerUserActions`. A
+   * host that refuses the configuration gets no other room in its place.
    */
   async start(): Promise<ProductKeptStart> {
     const created = await this.#chat.createRoom({
@@ -92,14 +96,7 @@ export class ProductKeptRoom {
     this.#chat.onMessagesQuery((request) => this.page(request));
     this.#chat.onUserAction((request) => this.answer(request));
     this.#peer.onEvent((event) => void this.#receive(event));
-    const registered = await this.#chat.registerUserActions({
-      roomId: this.#roomId,
-    });
-    if (registered.isOk()) return "registered";
-    if (registered.error.tag === "Unsupported") return "unregistered";
-    throw new Error(
-      `Unable to register the product conversation room: ${JSON.stringify(registered.error)}`,
-    );
+    return "started";
   }
 
   /** One page of the history, oldest first, as the host asks for it. */
@@ -139,6 +136,7 @@ export class ProductKeptRoom {
     if (event.kind === "status") return this.#seen(target);
     if (!(await this.#hand(event))) return unreachable();
     this.#apply(event, USER);
+    await this.#showPreview();
     return ok({ tag: "Acknowledged" });
   }
 
@@ -160,6 +158,7 @@ export class ProductKeptRoom {
     }
     if (!(await this.#hand(event))) return unreachable();
     const message = this.#keep(event, USER, "Sent");
+    await this.#showPreview();
     return ok({ tag: "MessageCreated", value: structuredClone(message) });
   }
 
@@ -185,6 +184,7 @@ export class ProductKeptRoom {
     for (const kept of upTo) {
       for (const reaction of kept.message.reactions) reaction.unseen = false;
     }
+    await this.#showPreview();
     return ok({ tag: "Acknowledged" });
   }
 
@@ -236,6 +236,7 @@ export class ProductKeptRoom {
         JSON.stringify(shown.error),
       );
     }
+    await this.#showPreview();
     if (event.kind === "message") {
       await this.#peer
         .send({
@@ -249,6 +250,41 @@ export class ProductKeptRoom {
             error,
           ),
         );
+    }
+  }
+
+  /**
+   * Show the newest message, the messages of the other person the user has
+   * not read and their reactions the user has not seen, in the chat list.
+   */
+  async #showPreview(): Promise<void> {
+    const roomId = this.#roomId;
+    if (!roomId) return;
+    const newest = this.#history.at(-1)?.message;
+    const fromPeer = this.#history.filter(
+      ({ message }) => message.origin.participantId !== USER,
+    );
+    const unread = fromPeer.filter(
+      ({ message }) => message.status !== "Read",
+    ).length;
+    const unseenReactions = this.#history
+      .flatMap(({ message }) => message.reactions)
+      .filter((reaction) => reaction.unseen).length;
+    const shown = await this.#chat.setRoomPreview({
+      roomId,
+      preview: {
+        timestamp: newest?.timestamp,
+        badge: { tag: "UnreadCount", value: { count: unread } },
+        lastMessage: newest && previewOf(newest),
+        unseenReactions,
+        pinned: false,
+      },
+    });
+    if (shown.isErr()) {
+      console.error(
+        "product conversation room: the host did not take the preview",
+        JSON.stringify(shown.error),
+      );
     }
   }
 
@@ -338,6 +374,19 @@ function pageOf(
   return {
     messages: page.map((kept) => structuredClone(kept.message)),
     next: last && newer.length > page.length ? String(last.seq) : undefined,
+  };
+}
+
+function previewOf(message: ChatMessage): ChatPreviewMessage {
+  return {
+    messageId: message.messageId,
+    origin: message.origin,
+    timestamp: message.timestamp,
+    body: message.body,
+    status: message.status,
+    replyTo: message.reply?.messageId,
+    editedAt: message.editedAt,
+    request: message.request,
   };
 }
 

@@ -290,7 +290,10 @@ Add `PLAYGROUND_PEER_STORE=product` to the build to hold the conversation in a
 room whose product keeps the messages, `TrUAPI Playground · product
 conversation`. The worker keeps the history in memory for its life, answers
 the host's pages from it, and answers each message of its user with the
-message it created under the host's id. It talks on its own relay channel
+message it created under the host's id. It does not register the room: a room
+whose product keeps its messages takes the user's actions without that. The
+host keeps no message of the room, so the worker sets the room's chat list
+line and unread badge with `setRoomPreview`. It talks on its own relay channel
 (`<channel>/product`), so it never mixes with a room the host stores. A host
 that does not show such rooms refuses the room, and the worker logs a warning
 without making another room.
