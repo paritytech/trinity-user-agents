@@ -618,7 +618,14 @@ impl ProductRoomSession {
 		}
 	}
 
-	async fn query_page(&self, epoch: u64, anchor: ChatPageAnchor) -> ProductRoomPageAnswer {
+	/// Ask the page `anchor`, retrying transient failures. `retrying` tells
+	/// the window before each retry, whose answer holds the changes so far.
+	async fn query_page(
+		&self,
+		epoch: u64,
+		anchor: ChatPageAnchor,
+		mut retrying: impl FnMut(&mut ProductRoomWindow),
+	) -> ProductRoomPageAnswer {
 		let mut retries = match anchor {
 			ChatPageAnchor::Before { cursor: None } => 2,
 			_ => 1,
@@ -646,6 +653,7 @@ impl ProductRoomSession {
 			self.while_open(epoch, self.timer.sleep(backoff.next_pause()))
 				.await
 				.ok_or(CallError::Cancelled)?;
+			self.update(epoch, |state| retrying(&mut state.window));
 		}
 	}
 
@@ -661,7 +669,7 @@ impl ProductRoomSession {
 	}
 
 	async fn load_first_page(&self, epoch: u64) {
-		let answer = self.query_page(epoch, ChatPageAnchor::Before { cursor: None }).await;
+		let answer = self.query_page(epoch, ChatPageAnchor::Before { cursor: None }, |_| {}).await;
 		self.update(epoch, |state| match answer {
 			Ok(page) => {
 				state.readiness = if state.window.take_first_page(page) {
@@ -711,7 +719,8 @@ impl ProductRoomSession {
 				self.update(epoch, |state| state.older = Edge::Idle);
 				return NativeProductRoomPage::End;
 			};
-			let answer = self.query_page(epoch, anchor.clone()).await;
+			let answer =
+				self.query_page(epoch, anchor.clone(), ProductRoomWindow::ask_older_page).await;
 			let step = self.update(epoch, |state| match answer {
 				Ok(page) => {
 					let Some(added) = state.window.take_older_page(anchor, page) else {
@@ -779,7 +788,11 @@ impl ProductRoomSession {
 				return NativeProductRoomPage::End;
 			};
 			loop {
-				let answer = self.query_page(epoch, run.request().clone()).await;
+				let answer = self
+					.query_page(epoch, run.request().clone(), |window| {
+						window.ask_newer_page(&mut run)
+					})
+					.await;
 				let step = self.update(epoch, |state| match answer {
 					Ok(page) => match state.window.take_newer_page(&mut run, page) {
 						NewerStep::AskAgain => EdgeStep::AskAgain,

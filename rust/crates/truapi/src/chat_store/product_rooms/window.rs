@@ -380,6 +380,12 @@ impl ProductRoomWindow {
 		self.older_page = PageQuery::Idle;
 	}
 
+	/// The window asks the page before it again after a failure. The answer
+	/// holds every change so far, so the log starts again.
+	pub fn ask_older_page(&mut self) {
+		self.older_page = PageQuery::Loading(Vec::new());
+	}
+
 	/// Whether the older end of the window is still the one `anchor` asks.
 	pub fn asks_older_end(&self, anchor: &ChatPageAnchor) -> bool {
 		self.older_anchor().as_ref() == Some(anchor)
@@ -431,6 +437,12 @@ impl ProductRoomWindow {
 	/// Stop collecting changes for a run of newer pages.
 	pub fn newer_run_failed(&mut self) {
 		self.newer_page = PageQuery::Idle;
+	}
+
+	/// The window asks the next page of `run`, again after a failure. The
+	/// answer holds every change so far.
+	pub fn ask_newer_page(&self, run: &mut NewerRun) {
+		run.asked_at = self.newer_page.recorded();
 	}
 
 	/// Whether `run` still brings back the page after the newer end of the
@@ -528,7 +540,9 @@ impl ProductRoomWindow {
 	/// limit afterwards, so a deletion here never costs a message the window
 	/// had room for. Answers how many of the messages a change deleted.
 	fn catch_up(&mut self, changes: Vec<PageChange>, fresh: &mut Vec<(String, usize)>) -> usize {
-		let answered = fresh.len();
+		// The messages the pages added lead `fresh`. A deleted one leaves the
+		// lead, so a message that reuses its id does not count again.
+		let mut answered = fresh.len();
 		let mut deleted = 0;
 		for (index, change) in changes.into_iter().enumerate() {
 			match change {
@@ -547,8 +561,12 @@ impl ProductRoomWindow {
 							}
 						},
 						ChatFeedUpdate::Deleted { .. } if applies => {
-							let answer = fresh[..answered].iter().any(|(added, _)| *added == id);
-							if answer && self.contains(&id) {
+							if let Some(position) =
+								fresh[..answered].iter().position(|(added, _)| *added == id) &&
+								self.contains(&id)
+							{
+								fresh.remove(position);
+								answered -= 1;
 								deleted += 1;
 							}
 							self.delete(&id);
