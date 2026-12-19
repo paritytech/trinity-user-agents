@@ -9,6 +9,7 @@ struct TrUAPIWsBridgeTests {
         let runtime = try TrUAPIHostRuntime(
             bridge: StubHostBridge(),
             runtimeConfig: Self.makeHostRuntimeConfig(),
+            flags: temporaryFlagStore(),
             workerEngine: NoWorkers()
         )
         defer { withExtendedLifetime(runtime) {} }
@@ -42,6 +43,7 @@ struct TrUAPIWsBridgeTests {
             let runtime = try TrUAPIHostRuntime(
                 bridge: bridge,
                 runtimeConfig: Self.makeHostRuntimeConfig(),
+                flags: temporaryFlagStore(),
                 workerEngine: NoWorkers()
             )
             let seen = withExtendedLifetime(runtime) { bridge.coreLogs }
@@ -59,6 +61,7 @@ struct TrUAPIWsBridgeTests {
         let runtime = try TrUAPIHostRuntime(
             bridge: bridge,
             runtimeConfig: Self.makeHostRuntimeConfig(),
+            flags: temporaryFlagStore(),
             workerEngine: NoWorkers()
         )
         let execution = try runtime.openAppExecution(
@@ -94,6 +97,7 @@ struct TrUAPIWsBridgeTests {
         let runtime = try TrUAPIHostRuntime(
             bridge: bridge,
             runtimeConfig: Self.makeHostRuntimeConfig(),
+            flags: temporaryFlagStore(),
             workerEngine: NoWorkers()
         )
         let execution = try runtime.openAppExecution(
@@ -129,6 +133,7 @@ struct TrUAPIWsBridgeTests {
         let runtime = try TrUAPIHostRuntime(
             bridge: bridge,
             runtimeConfig: Self.makeHostRuntimeConfig(),
+            flags: temporaryFlagStore(),
             notificationCenter: notifications,
             workerEngine: NoWorkers()
         )
@@ -167,11 +172,7 @@ struct TrUAPIWsBridgeTests {
 
 private extension TrUAPIWsBridgeTests {
     static func makeHostRuntimeConfig() throws -> HostRuntimeConfig {
-        try HostRuntimeConfig(
-            hostName: "truapi-host-tests",
-            stack: previewnetStack(),
-            databaseDirectory: temporaryDatabaseDirectory()
-        )
+        try HostRuntimeConfig(hostName: "truapi-host-tests", stack: previewnetStack())
     }
 
     // wire_table.rs: SYSTEM_FEATURE_SUPPORTED { trait_id: 1, method_id: 1 }.
@@ -262,12 +263,12 @@ func previewnetStack() throws -> BundledStack {
 // protocol extension supplies every optional callback and a new one cannot
 // leave this file behind. Only the six requirements without a default are
 // written out, plus the core log recorder.
-/// A fresh directory for one runtime's core database.
-func temporaryDatabaseDirectory() throws -> String {
+/// A flag store over a fresh core database, for one runtime.
+func temporaryFlagStore() throws -> CoreFlagStore {
     let directory = FileManager.default.temporaryDirectory
         .appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    return directory.path
+    return try CoreFlagStore.open(databaseDirectory: directory.path, overrides: .accepted)
 }
 
 /// A worker engine for a runtime whose test starts no worker.
