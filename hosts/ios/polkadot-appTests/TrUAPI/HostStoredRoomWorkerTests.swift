@@ -58,11 +58,13 @@
         let provider: ProductChatStoreProvider
         let facade: UserDataStorageTestFacade
         let runtime: TrUAPIHostRuntime
-        let execution: TrUAPIProductExecution
+        let engine = RecordingWorkerEngine()
+        let context = ProductWorkerContext()
         let handler: TrUAPIChatHandler
         let bot: ProductBot
         let webView: WKWebView
         let hostWindow: UIWindow
+        private var execution: TrUAPIProductExecution?
 
         init(
             product: ProductId, provider: ProductChatStoreProvider, store: RustNativeProductRoomStore,
@@ -77,28 +79,15 @@
                 secret: secret, liteUsername: nil, databaseDirectory: directory.path,
                 deviceEncryptionKey: nil, materialsEnabled: false
             )
-            runtime = try TrUAPIHostRuntime(bridge: makeHostBridge(), runtimeConfig: config)
+            runtime = try TrUAPIHostRuntime(bridge: makeHostBridge(), runtimeConfig: config, workerEngine: engine)
             let installed = provider.install(on: runtime)
             try #require(installed)
             try runtime.activateLocalSession(secret: secret)
-            let workers = StubWorkerManager()
-            handler = TrUAPIChatHandler(productId: product, workers: workers)
+            handler = TrUAPIChatHandler(productId: product, runtimeProvider: SessionWorkerRuntime(runtime), context: context)
             bot = ProductBot(
                 product: Product(id: product, name: "Test"), description: nil,
                 runtime: handler, resolveImage: WidgetImageResolver { _ in nil }
             )
-            let surface = workers.context(of: product).chat
-            let bridges = ExecutionPurpose.worker(chatMessaging: surface).makeBridges(
-                dependencies: makeChatBridgeDependencies(productId: product),
-                chatInstalled: provider.isInstalled(on: runtime)
-            )
-            execution = try runtime.openProductExecution(
-                bridge: bridges.host, configuration: ProductExecutionConfig(productId: product, executionKind: .worker),
-                chat: bridges.chat
-            )
-            bridges.host.attach(execution)
-            surface.attach(execution)
-            workers.publish([product: execution])
             let configuration = WKWebViewConfiguration()
             configuration.websiteDataStore = .nonPersistent()
             webView = WKWebView(frame: CGRect(x: -1, y: -1, width: 1, height: 1), configuration: configuration)
@@ -109,19 +98,31 @@
             hostWindow = UIWindow(windowScene: scene)
             hostWindow.isHidden = false
             hostWindow.addSubview(webView)
-            try TrUAPIHost.installProductScripts(into: webView, endpoint: execution.startWsBridge(bindPort: 0))
         }
 
+        /// Opens the worker the Chat session claims, as the app's web view host does.
         func start(script: String) async throws {
-            let context = ChatExtensionDiscoverContext(
+            let chat = ChatExtensionDiscoverContext(
                 settings: InMemorySettingsManager(), storageFacade: facade, operationQueue: OperationQueue(),
                 logger: Logger.shared, roomStoreProvider: provider
             )
-            try await handler.start(messagingSupport: .init(bot: bot, context: context))
+            try await handler.start(messagingSupport: .init(bot: bot, context: chat))
+            var attempts = engine.attempts.stream.makeAsyncIterator()
+            let attempt = try #require(await attempts.next())
+            let bridges = ExecutionPurpose.worker(chatMessaging: context.chat, attempt: attempt).makeBridges(
+                dependencies: makeChatBridgeDependencies(productId: product),
+                chatInstalled: provider.isInstalled
+            )
+            let execution = try attempt.openExecution(bridge: bridges.host, chat: bridges.chat)
+            self.execution = execution
+            bridges.host.attach(execution)
+            context.chat.attach(execution)
+            try TrUAPIHost.installProductScripts(into: webView, endpoint: execution.startWsBridge(bindPort: 0))
             webView.loadHTMLString("<html><body></body></html>", baseURL: URL(string: "http://localhost/"))
             for _ in 0 ..< 250 where webView.isLoading { try await Task.sleep(for: .milliseconds(20)) }
             try #require(!webView.isLoading)
             _ = try await webView.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .page)
+            #expect(attempt.moduleStarted())
         }
 
         func stop() async {
@@ -129,7 +130,8 @@
             webView.stopLoading()
             webView.removeFromSuperview()
             hostWindow.isHidden = true
-            execution.close()
+            execution?.close()
+            runtime.shutdownProductWorkers()
         }
 
         func room(_ name: String) async throws -> Chat.LocalModel {
@@ -285,6 +287,17 @@
             #expect(fresh.roomFooter == .textInput)
             #expect(try await messages(#require(fresh.chatId.roomId)).isEmpty)
         }
+    }
+
+    /// The session's own runtime serves the Chat session's worker claims.
+    private struct SessionWorkerRuntime: ProductWorkerRuntimeProviding {
+        let runtime: TrUAPIHostRuntime
+
+        init(_ runtime: TrUAPIHostRuntime) {
+            self.runtime = runtime
+        }
+
+        func sharedRuntime() -> any ProductWorkerRuntime { runtime }
     }
 
     private struct UnusedChatServices: ChatRequestCancelServicing, APNSTokenProviding, LeaveChatServicing,

@@ -9,6 +9,7 @@ import io.paritytech.polkadotapp.feature_products_impl.data.repository.ProductIn
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductBotFactory
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductChatExtension
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductChatExtensionOrigin
+import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductChatSurfaces
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.IntegrationType
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
@@ -29,7 +30,7 @@ class ProductExternalExtensionProviderTest {
     private val hostPlacedProducts: HostPlacedProducts = mockk()
     private val provider = ProductExternalExtensionProvider(
         integrationRepository,
-        ProductBotFactory(mockk<Context>(relaxed = true), mockk(), mockk(), mockk(), mockk<ProductChatStoreAccess>(relaxed = true)),
+        ProductBotFactory(mockk<Context>(relaxed = true), mockk(), ProductChatSurfaces(), mockk(), mockk(), mockk<ProductChatStoreAccess>(relaxed = true)),
         hostPlacedProducts,
     )
 
@@ -59,7 +60,7 @@ class ProductExternalExtensionProviderTest {
         }
         val provider = ProductExternalExtensionProvider(
             integrationRepository,
-            ProductBotFactory(context, mockk(), mockk(), mockk(), mockk<ProductChatStoreAccess>(relaxed = true)),
+            ProductBotFactory(context, mockk(), ProductChatSurfaces(), mockk(), mockk(), mockk<ProductChatStoreAccess>(relaxed = true)),
             HostPlacedProducts(stack),
         )
         every { integrationRepository.observeProductsByType(IntegrationType.Chat) } returns flowOf(emptyList())

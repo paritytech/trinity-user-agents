@@ -11,7 +11,7 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.productChatExten
 import io.paritytech.polkadotapp.feature_products_api.model.Product
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.ProductImageResolver
 import io.paritytech.polkadotapp.feature_products_impl.domain.usecase.ResolveProductUseCase
-import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductWorkerRefCounter
+import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductChatWorkerFactory
 import io.paritytech.polkadotapp.feature_products_impl.presentation.bot.footer.ProductRoomFooterCardRenderer
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -120,7 +120,8 @@ class ProductChatExtensionFooterTest {
     private fun extension(access: ProductChatStoreAccess): ProductChatExtension = ProductChatExtension(
         appContext = mockk<Context>(relaxed = true),
         product = product,
-        workerRefCounter = mockk<ProductWorkerRefCounter>(relaxed = true),
+        workerFactory = mockk<ProductChatWorkerFactory>(relaxed = true),
+        chatSurface = BindableProductsBotApi(),
         imageResolver = mockk<ProductImageResolver>(relaxed = true),
         resolveProduct = mockk<ResolveProductUseCase>(relaxed = true),
         origin = ProductChatExtensionOrigin.InstalledByUser,
