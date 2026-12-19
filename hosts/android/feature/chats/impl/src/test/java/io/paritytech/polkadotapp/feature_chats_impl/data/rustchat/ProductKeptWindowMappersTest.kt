@@ -17,6 +17,7 @@ import uniffi.truapi.ChatOutboxFailure
 import uniffi.truapi.ChatOutboxStatus
 import uniffi.truapi.ChatReactionSummary
 import uniffi.truapi.ChatReply
+import uniffi.truapi.ChatReplyPreview
 import uniffi.truapi.NativeProductRoomEdge
 import uniffi.truapi.NativeProductRoomMessage
 import uniffi.truapi.NativeProductRoomReadiness
@@ -120,6 +121,28 @@ class ProductKeptWindowMappersTest {
         assertEquals(emptyMap<String, ChatFailedSend>(), window(shown(peer, failure)).toFailedSends())
     }
 
+    @Test
+    fun `a reply whose message is outside the window quotes what the product gave, or that the message is gone`() {
+        val window = window(
+            shown(message("c1", from = "contact", ChatMessageStatus.DELIVERED), unread = false),
+            shown(message("u1", from = "user", ChatMessageStatus.SENT, replyTo = "c1", quoting = "stale" by "contact"), unread = false),
+            shown(message("u2", from = "user", ChatMessageStatus.SENT, replyTo = "c0", quoting = "the first message" by "contact"), unread = false),
+            shown(message("c2", from = "contact", ChatMessageStatus.DELIVERED, replyTo = "u0", quoting = "my first message" by "user"), unread = false),
+            shown(message("c3", from = "contact", ChatMessageStatus.DELIVERED, replyTo = "c9"), unread = false),
+        )
+
+        val quotes = window.toReplyQuotes(chatId, extensionId)
+
+        assertEquals(
+            mapOf(
+                "c0" to Drawn("c0", author = extensionId, ChatMessage.Status.IS_READ, "the first message", replyTo = null),
+                "u0" to Drawn("u0", author = "user", ChatMessage.Status.IS_SENT, "my first message", replyTo = null),
+            ),
+            quotes.quoted.mapValues { it.value.drawn() },
+        )
+        assertEquals(setOf("c9"), quotes.unavailable)
+    }
+
     private data class Drawn(
         val id: String,
         /** `user`, or the extension that wrote the message. */
@@ -153,13 +176,25 @@ class ProductKeptWindowMappersTest {
     private fun shown(message: CoreChatMessage, outbox: ChatOutboxStatus) =
         NativeProductRoomMessage(message = message, unread = false, outbox = outbox)
 
-    private fun message(messageId: String, from: String, status: ChatMessageStatus, replyTo: String? = null) = CoreChatMessage(
+    /** A quote's text and the participant that wrote the quoted message. */
+    private infix fun String.by(participantId: String) = ChatReplyPreview(
+        origin = CoreChatMessageOrigin(participantId = participantId),
+        body = ChatMessageBody.Text(this),
+    )
+
+    private fun message(
+        messageId: String,
+        from: String,
+        status: ChatMessageStatus,
+        replyTo: String? = null,
+        quoting: ChatReplyPreview? = null,
+    ) = CoreChatMessage(
         messageId = messageId,
         origin = CoreChatMessageOrigin(participantId = from),
         timestamp = 1uL,
         body = ChatMessageBody.Text(messageId),
         status = status,
-        reply = replyTo?.let { ChatReply(messageId = it, preview = null) },
+        reply = replyTo?.let { ChatReply(messageId = it, preview = quoting) },
         editedAt = null,
         reactions = emptyList(),
         request = false,

@@ -175,8 +175,12 @@ Store-backed workers start with Chat disabled. Call `setChatEnabled(true)` on th
 execution the attempt opened when the Chat surface binds; each worker restart opens
 a new execution that starts disabled. Call it with `false` when the current owner
 unbinds. While Chat is disabled, the product's Chat calls and
-`WorkerExecution.publishChatAction` are refused with `Denied`. Unbinding or changing
-sessions ends Chat streams and prevents action replay without stopping Pocket. Use `markMessagesSeen` with
+`WorkerExecution.publishChatAction` are refused with `Denied`, and the
+product's Chat subscriptions stay open without delivering, so a worker that
+Pocket started first keeps the action and room-list streams it opened at
+startup. Each binding resumes them with its own actions only: unbinding drops
+undelivered actions without stopping Pocket, and changing sessions ends the
+streams. Use `markMessagesSeen` with
 separate lists of visible message ids and reaction targets, not sender timestamps.
 
 A product can register a room for user actions. `appendUserMessage` then
@@ -188,7 +192,14 @@ of one room, with the product's reason, for the screen that shows the room to
 tell the user; the reason can quote the user, so never log it. The core sends
 each action once: a
 message whose answer is lost, or that was on its way when the app stopped, is
-marked `Failed`, and a later delivery or read receipt still moves it on.
+marked `Failed`, and a later delivery or read receipt still moves it on. Pass
+`markMessagesSeen` only the messages the screen showed: each one becomes a
+`Seen` the product hears, and each keeps its own `Read` status.
+
+A runtime's `setChatStore` takes the store's user actions over from a runtime
+that had them before. Keep one store handle for the process and install it on
+each runtime the app builds: a room routes user actions again once a Worker of
+the new runtime registers it.
 
 A room whose configuration sets `productSource` stores no messages. Open its
 screen with `openProductRoom(productId:roomId:observer:)`. The observer's `onWindow` gets the
@@ -196,7 +207,9 @@ window the core holds: the page kept from the last open at once, then the
 product's newest page and its feed updates. `onClosed` means the room no longer
 keeps its messages in the product: read it from the store again. Call
 `loadOlder` and `loadNewer` when the user scrolls near an end, and `jumpTo` for
-a quoted message outside the window. Send the user's actions with `sendText`,
+a quoted message outside the window. Draw the quote of such a message from the
+reply's `preview`; a reply without one quotes a message the product no longer
+has. Send the user's actions with `sendText`,
 `edit`, `toggleReaction` and `delete`; each answers how the product took it, and
 a `Refused` reason can quote the user, so never log it. Report what the user
 saw with `markSeen`. When the screen goes, call `closeRoom()`. These rooms take the

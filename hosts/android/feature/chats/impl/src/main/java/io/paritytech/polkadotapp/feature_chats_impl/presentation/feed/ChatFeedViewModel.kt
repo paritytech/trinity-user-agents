@@ -46,15 +46,18 @@ import io.paritytech.polkadotapp.feature_chats_api.presentation.model.MessageRev
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.isUnread
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.toOpenChatRequest
 import io.paritytech.polkadotapp.feature_chats_impl.ChatsRouter
+import io.paritytech.polkadotapp.feature_chats_impl.domain.error.QuotedMessageUnavailableError
 import io.paritytech.polkadotapp.feature_chats_impl.domain.error.asAttachmentError
 import io.paritytech.polkadotapp.feature_chats_impl.domain.error.asChatRequestError
 import io.paritytech.polkadotapp.feature_chats_impl.domain.interactors.ChatFeedInteractor
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatPagingState
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatUserInputState
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.InitiateCallResult
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ReplyQuotes
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.isPeerLeft
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.error.BusyInAnotherChatPresentationError
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.error.PeerLeftChatPresentationError
+import io.paritytech.polkadotapp.feature_chats_impl.presentation.error.QuotedMessageUnavailablePresentationError
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.error.toPresentationError
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.draft.ChatDraftController
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.mappers.ChatMessageUiMapper
@@ -164,6 +167,11 @@ class ChatFeedViewModel @Inject constructor(
         .onStart { emit(ChatPagingState.COMPLETE) }
         .distinctUntilChanged()
 
+    private val replyQuotes = interactor.subscribeReplyQuotes(chatId)
+        .whileActive()
+        .onStart { emit(ReplyQuotes.NONE) }
+        .distinctUntilChanged()
+
     private val customMessageRenderers = flowOf { interactor.getCustomMessageRenderersForChat(chatId) }
 
     private val animatesMessageReveal = flowOf { interactor.animatesMessageReveal(chatId) }
@@ -209,9 +217,9 @@ class ChatFeedViewModel @Inject constructor(
         ),
         combineToTriple(reactions, interactor.subscribePeerSeenOrder(chatId).whileActive(), reactionSummaries),
         originDisplayResolver,
-        combineToPair(revisions, reclaimRequestedMessageIds),
+        combineToTriple(revisions, reclaimRequestedMessageIds, replyQuotes),
         customMessageRenderers
-    ) { (messages, activeCall, userInputState), (reactions, peerSeenOrder, summaries), originDisplayResolver, (revisionsMap, reclaimRequestedIds), customMessageRenderers ->
+    ) { (messages, activeCall, userInputState), (reactions, peerSeenOrder, summaries), originDisplayResolver, (revisionsMap, reclaimRequestedIds, quotes), customMessageRenderers ->
         messageUiMapper.map(
             messages,
             originDisplayResolver,
@@ -223,6 +231,7 @@ class ChatFeedViewModel @Inject constructor(
             activeCall,
             userInputState,
             summaries,
+            quotes,
         )
     }.shareInBackground()
 
@@ -255,13 +264,18 @@ class ChatFeedViewModel @Inject constructor(
     override val showPrivacyWarning = interactor.subscribeIsIdentitySigningAllowed(chatId)
         .stateInBackground(initialValue = false)
 
+    private val deletesUserMessages = interactor.subscribeKeptByProduct(chatId)
+        .whileActive()
+        .onStart { emit(false) }
+        .distinctUntilChanged()
+
     override val popupState = combine(
         messagePopupSection,
         combineToTriple(reactions, reactionSummaries, failedSends),
         originDisplayResolver,
         messages,
-        chatInputStateType,
-    ) { popupSelection, reactionState, originDisplayResolver, messagesList, chatInputStateType ->
+        combineToPair(chatInputStateType, deletesUserMessages),
+    ) { popupSelection, reactionState, originDisplayResolver, messagesList, (chatInputStateType, deletesUserMessages) ->
         if (popupSelection == null) return@combine null
         val (reactions, summaries, failed) = reactionState
 
@@ -273,6 +287,7 @@ class ChatFeedViewModel @Inject constructor(
             chatInputStateType,
             reactionSummaries = summaries,
             failedSends = failed,
+            deletesUserMessages = deletesUserMessages,
         )
     }.stateIn(this, SharingStarted.Eagerly, null)
 
@@ -419,7 +434,12 @@ class ChatFeedViewModel @Inject constructor(
 
                 is ChatUserInputState.SendMessage -> {
                     messageInputState.clear()
-                    sendMessageToActiveChat(text, inputRelation)
+                    try {
+                        sendMessageToActiveChat(text, inputRelation)
+                    } catch (error: QuotedMessageUnavailableError) {
+                        messageInputState.restoreUnsent(text)
+                        showPresentationError(QuotedMessageUnavailablePresentationError(error))
+                    }
                 }
 
                 ChatUserInputState.AcceptChatRequest,
@@ -587,11 +607,20 @@ class ChatFeedViewModel @Inject constructor(
             }
 
             is MessageAction.ReplyPreviewTap -> launchUnit {
-                if (feedPaging.load(action.messageId)) scrollToMessage(action.messageId)
+                if (feedPaging.load(action.messageId)) {
+                    scrollToMessage(action.messageId)
+                } else {
+                    showMessage(RCommon.string.chat_reply_unavailable_notice)
+                }
             }
             is MessageAction.ViewEditHistory -> {
                 messagePopupSection.update { null }
                 showMessageHistory(action.message.id)
+            }
+
+            is MessageAction.Delete -> launchUnit {
+                messagePopupSection.update { null }
+                interactor.deleteProductKeptMessage(chatId, action.message.id)
             }
 
             is MessageAction.DismissActionMenu -> {
@@ -909,6 +938,20 @@ private fun MutableStateFlow<ChatSendMessageInputState>.updateInput(message: Str
     update { it.copy(inputMessage = message.take(MAX_CHAT_MESSAGE_LENGTH)) }
 }
 
+// The input was cleared before the send failed, so text typed since then is newer and is kept whole.
+private fun MutableStateFlow<ChatSendMessageInputState>.restoreUnsent(text: String) {
+    update { current ->
+        val typedSince = current.inputMessage
+        val room = MAX_CHAT_MESSAGE_LENGTH - typedSince.length - 1
+        val restored = when {
+            typedSince.isEmpty() -> text.take(MAX_CHAT_MESSAGE_LENGTH)
+            room > 0 -> text.take(room) + "\n" + typedSince
+            else -> typedSince
+        }
+        current.copy(inputMessage = restored)
+    }
+}
+
 private fun <T> Flow<T>.withLastContentKept(keepsLastContent: Flow<Boolean>, hasContent: (T) -> Boolean): Flow<T> {
     val withLastContent = runningFold<T, Pair<T, T>?>(null) { previous, value ->
         value to (if (hasContent(value)) value else previous?.second ?: value)
@@ -958,4 +1001,5 @@ private fun NativeChatRefusedAction.noticeRes(): Int = when (this) {
     NativeChatRefusedAction.MESSAGE -> RCommon.string.chat_refused_message
     NativeChatRefusedAction.EDIT -> RCommon.string.chat_refused_edit
     NativeChatRefusedAction.REACTION -> RCommon.string.chat_refused_reaction
+    NativeChatRefusedAction.DELETE -> RCommon.string.chat_refused_delete
 }

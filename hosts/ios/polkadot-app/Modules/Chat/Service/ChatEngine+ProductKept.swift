@@ -6,12 +6,20 @@ import TrUAPIHost
 /// and applies what the user does in it.
 extension ChatEngine {
     func toggleProductKeptReaction(messageId: Chat.MessageId, emoji: String) async -> Bool {
-        guard let room = productKeptScreen.room else {
+        guard let context = productKeptScreen.actionContext() else {
             return false
         }
-        let outcome = await room.toggleReaction(messageId: messageId, emoji: emoji)
-        productKeptScreen.report(outcome, of: .reaction)
+        let outcome = await context.room.toggleReaction(messageId: messageId, emoji: emoji)
+        productKeptScreen.report(outcome, of: .reaction, in: context)
         return true
+    }
+
+    func deleteProductKeptMessage(messageId: Chat.MessageId) async {
+        guard let context = productKeptScreen.actionContext() else {
+            return
+        }
+        let outcome = await context.room.delete(messageId: messageId)
+        productKeptScreen.report(outcome, of: .delete, in: context)
     }
 
     func loadOlderMessages() async {
@@ -26,29 +34,39 @@ extension ChatEngine {
         await productKeptScreen.room?.jump(to: messageId) ?? false
     }
 
-    /// The windows of a room whose product keeps its messages, while the screen iterates. A room that stops keeping
-    /// its messages in the product closes its window, and the feed goes on with what the host stores.
-    func productKeptFeed(from room: ProductKeptRoom, store: any ProductRoomStoring) -> AnyAsyncSequence<ChatFeed> {
+    /// The feed of a product room while the screen iterates: the window the core holds while the room's product
+    /// keeps its messages, and what the host stores otherwise. A room that moves its messages either way changes
+    /// source at once: the core closes the window of a room whose messages move to the host, and the room opens its
+    /// window again once its product keeps them.
+    func productRoomFeed(
+        ref: ProductRoomRef,
+        opened: ProductKeptRoom?,
+        store: any ProductRoomStoring
+    ) -> AnyAsyncSequence<ChatFeed> {
         let screen = productKeptScreen
         let feed = AsyncThrowingStream<ChatFeed, Error>(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let task = Task {
-                for await window in room.windows {
-                    // An empty window waiting for its first page shows nothing yet, so the screen opens at the
-                    // first unread message of that page.
-                    if case .loading = window.readiness, window.messages.isEmpty {
-                        continue
-                    }
-                    continuation.yield(room.feed(of: window))
-                }
-                screen.hide(room)
-                guard !Task.isCancelled, !room.isClosedHere else {
-                    continuation.finish()
-                    return
-                }
+                var room = opened
                 do {
-                    let stored = store.roomFeedStream(productId: room.ref.productId, roomId: room.ref.roomId)
-                    for try await feed in stored {
-                        continuation.yield(feed)
+                    while !Task.isCancelled {
+                        if let shown = room {
+                            for await window in shown.windows {
+                                // An empty window waiting for its first page shows nothing yet, so the screen opens
+                                // at the first unread message of that page.
+                                if case .loading = window.readiness, window.messages.isEmpty {
+                                    continue
+                                }
+                                continuation.yield(shown.feed(of: window))
+                            }
+                            let followSource = shown.canFollowSource
+                            screen.hide(shown)
+                            guard !Task.isCancelled, followSource else { break }
+                        }
+                        let productKeeps = try await Self.showStoredMessages(of: ref, store: store, into: continuation)
+                        guard productKeeps else { break }
+                        let reservation = screen.reserve()
+                        room = try await store.openProductKeptRoom(productId: ref.productId, roomId: ref.roomId)
+                        if let reopened = room, !screen.show(reopened, reservation: reservation) { break }
                     }
                     continuation.finish()
                 } catch {
@@ -60,20 +78,60 @@ extension ChatEngine {
         return feed.eraseToAnyAsyncSequence()
     }
 
-    func sendUserMessage(_ content: Chat.LocalMessage.Content, to room: ProductKeptRoom) async throws {
+    /// Shows what the host stores of the room until its product keeps its messages. False when the stored messages
+    /// end first.
+    private static func showStoredMessages(
+        of ref: ProductRoomRef,
+        store: any ProductRoomStoring,
+        into continuation: AsyncThrowingStream<ChatFeed, Error>.Continuation
+    ) async throws -> Bool {
+        enum StoredEnd { case messagesEnded, productKeepsMessages, sourceUnknown }
+
+        return try await withThrowingTaskGroup(of: StoredEnd.self) { group in
+            group.addTask {
+                for try await feed in store.roomFeedStream(productId: ref.productId, roomId: ref.roomId) {
+                    continuation.yield(feed)
+                }
+                return .messagesEnded
+            }
+            group.addTask {
+                let sources = ChatStoreObservation.snapshots(
+                    revisions: { store.revisions() },
+                    read: { try await store.keepsMessagesInProduct(productId: ref.productId, roomId: ref.roomId) }
+                )
+                // A room whose source the store cannot read keeps showing what the host stores.
+                do {
+                    for try await productKeeps in sources where productKeeps {
+                        return .productKeepsMessages
+                    }
+                } catch {}
+                return .sourceUnknown
+            }
+            while let end = try await group.next() {
+                if case .sourceUnknown = end { continue }
+                group.cancelAll()
+                return end == .productKeepsMessages
+            }
+            return false
+        }
+    }
+
+    func sendUserMessage(_ content: Chat.LocalMessage.Content, in context: ProductKeptActionContext) async throws {
+        let room = context.room
         switch content {
         case let .text(text):
-            productKeptScreen.report(await room.send(text: text, replyTo: nil), of: .message)
+            productKeptScreen.report(await room.send(text: text, replyTo: nil), of: .message, in: context)
         case let .reply(reply):
             guard let text = reply.ownContent.text else {
                 throw ProductRoomStoreError.unsupportedUserContent
             }
-            productKeptScreen.report(await room.send(text: text, replyTo: reply.messageId), of: .message)
+            let outcome = await room.send(text: text, replyTo: reply.messageId)
+            try productKeptScreen.reportReply(outcome, in: context)
         case let .edited(edit):
             guard let text = edit.newContent.text else {
                 throw ProductRoomStoreError.unsupportedUserContent
             }
-            productKeptScreen.report(await room.edit(messageId: edit.messageId, text: text), of: .edit)
+            productKeptScreen.report(await room.edit(messageId: edit.messageId, text: text), of: .edit, in: context)
         default:
             // A reaction goes through `toggleProductKeptReaction`, and these rooms take no media yet.
             throw ProductRoomStoreError.unsupportedUserContent
@@ -88,6 +146,7 @@ extension NativeChatRefusedAction {
         case .message: String(localized: .ChatExtension.refusedMessage)
         case .edit: String(localized: .ChatExtension.refusedEdit)
         case .reaction: String(localized: .ChatExtension.refusedReaction)
+        case .delete: String(localized: .ChatExtension.refusedDelete)
         }
     }
 }

@@ -344,11 +344,10 @@ impl<Role> HostRuntime<Role> {
 		self.services.workers()
 	}
 
-	/// Send the user actions of the rooms products register from `store`, the
-	/// host's chat store. Set-once; answers whether this call installed it.
+	/// The user actions sent by this runtime to product Workers.
 	#[cfg(not(target_arch = "wasm32"))]
-	pub fn install_chat_user_actions(&self, store: Arc<crate::chat_store::SqliteChatStore>) -> bool {
-		self.services.chat_user_actions().install(store)
+	pub fn chat_user_actions(&self) -> &Arc<crate::runtime::ChatUserActions> {
+		self.services.chat_user_actions()
 	}
 
 	/// Hold the product's worker until this reference is dropped.
@@ -2066,6 +2065,16 @@ pub struct WorkerSocket {
 }
 
 impl WorkerSocket {
+	/// Make all live sockets of a running Worker available for product rooms.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn product_rooms_ready(sockets: &[Arc<Self>]) {
+		let connections = sockets
+			.iter()
+			.filter(|socket| !socket.control.is_disposed())
+			.map(|socket| socket.control.connection.as_ref());
+		ProductConnection::product_rooms_ready(connections);
+	}
+
 	/// Select this socket for funding calls, returning the connection if the route changed.
 	pub fn select_funding(&self) -> Option<Arc<ProductConnection>> {
 		let connection = &self.control.connection;
@@ -2802,10 +2811,10 @@ impl ConnectionActivity {
 			handle.abort();
 		}
 		let connection = &control.connection;
-		connection.worker_disconnected();
-		connection.detach_chat();
 		#[cfg(not(target_arch = "wasm32"))]
 		connection.unlink_chat_user_actions();
+		connection.worker_disconnected();
+		connection.detach_chat();
 		connection.detach_renderer();
 		if let Some((product_id, link)) = &self.funding_link {
 			connection.services().funding().unlink(product_id, link);

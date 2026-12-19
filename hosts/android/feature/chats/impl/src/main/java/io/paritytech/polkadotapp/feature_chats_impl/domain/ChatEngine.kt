@@ -75,6 +75,7 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatSummaryBad
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatUserInputState
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.LastMessageSummary
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.MessageEditHistoryItem
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ReplyQuotes
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.chatListOrder
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.toDomain
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.withListRow
@@ -274,6 +275,12 @@ class ChatEngine @Inject constructor(
         if (roomRef != null) rustProductChatReader.pagingFlow(roomRef) else flowOfValue(ChatPagingState.COMPLETE)
     }.inBackground()
 
+    /** What replies quote outside the window of a room whose product keeps its messages; every other chat has none. */
+    fun subscribeReplyQuotes(chatId: ChatId): Flow<ReplyQuotes> = flowOfAll {
+        val roomRef = rustProductChatReader.ref(chatId)
+        if (roomRef != null) rustProductChatReader.replyQuotesFlow(chatId, roomRef) else flowOfValue(ReplyQuotes.NONE)
+    }.inBackground()
+
     suspend fun loadOlderMessages(chatId: ChatId) {
         rustProductChatReader.ref(chatId)?.let { rustProductChatReader.loadOlderMessages(it) }
     }
@@ -314,6 +321,17 @@ class ChatEngine @Inject constructor(
     suspend fun sendFailedTextAgain(chatId: ChatId, messageId: ChatMessageId): Boolean {
         val roomRef = rustProductChatReader.ref(chatId) ?: return false
         return rustProductChatReader.sendFailedTextAgain(roomRef, messageId)
+    }
+
+    /** Whether the product of the chat's room keeps its messages, so the user can delete what they wrote. */
+    fun subscribeKeptByProduct(chatId: ChatId): Flow<Boolean> = flowOfAll {
+        val roomRef = rustProductChatReader.ref(chatId)
+        if (roomRef != null) rustProductChatReader.keptByProductFlow(roomRef) else flowOfValue(false)
+    }.inBackground()
+
+    /** Deletes a message of the user in a room whose product keeps its messages; does nothing in any other chat. */
+    suspend fun deleteProductKeptMessage(chatId: ChatId, messageId: ChatMessageId) {
+        rustProductChatReader.ref(chatId)?.let { rustProductChatReader.deleteInProductKeptRoom(it, messageId) }
     }
 
     /**

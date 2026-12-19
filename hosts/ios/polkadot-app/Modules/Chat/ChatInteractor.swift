@@ -145,7 +145,9 @@ private extension ChatInteractor {
                     guard let model = await self?.state.onMessagesUpdate(
                         feed.messages,
                         paging: feed.paging,
-                        failedSends: feed.failedSends
+                        failedSends: feed.failedSends,
+                        replyPreviews: feed.replyPreviews,
+                        keptByProduct: feed.keptByProduct
                     ) else {
                         return
                     }
@@ -245,6 +247,8 @@ extension ChatInteractor: ChatInteractorInputProtocol {
                 }
 
                 try await self.engine.sendUserMessage(with: content)
+            } catch ProductRoomStoreError.unknownMessage where replyToMessageId != nil {
+                await presenter?.didFailSendForUnavailableQuote(text: text ?? "")
             } catch {
                 self.logger.error("\(error)")
             }
@@ -264,7 +268,11 @@ extension ChatInteractor: ChatInteractorInputProtocol {
     func readMessages(_ identifiers: [Chat.MessageId], visible: Bool) {
         Task { [engine, notificationsCleaner] in
             do {
-                let messageIdsToMark = await self.state.markAsSeen(messageIds: identifiers)
+                let messageIdsToMark = await self.state.markAsSeen(
+                    messageIds: identifiers,
+                    shown: visible,
+                    seenPerMessage: engine.reportsSeenPerMessage
+                )
                 let targets = visible ? await self.state.reactionTargets(in: identifiers) : []
                 guard !messageIdsToMark.isEmpty || !targets.isEmpty else { return }
                 try await engine.markAsSeen(messageIds: messageIdsToMark, reactionMessageIds: targets)
@@ -284,6 +292,12 @@ extension ChatInteractor: ChatInteractorInputProtocol {
 
     func toggleReaction(messageId: String, emoji: String) {
         reactionToggles.submit(ReactionToggle(messageId: messageId, emoji: emoji))
+    }
+
+    func deleteMessage(messageId: String) {
+        Task { [engine] in
+            await engine.deleteProductKeptMessage(messageId: messageId)
+        }
     }
 
     private func performReactionToggle(messageId: String, emoji: String) async {

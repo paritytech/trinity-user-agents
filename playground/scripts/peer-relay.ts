@@ -11,22 +11,14 @@
 
 import type { ServerWebSocket } from "bun";
 
-const port = Number(process.argv[2] ?? 9977);
 const KEPT_FRAMES = 200;
 
 type Socket = ServerWebSocket<{ channel: string }>;
-const channels = new Map<string, Set<Socket>>();
-const waiting = new Map<string, string[]>();
 
-Bun.serve<{ channel: string }>({
-  hostname: "127.0.0.1",
-  port,
-  fetch(request, server) {
-    const channel = new URL(request.url).pathname.slice(1) || "default";
-    if (server.upgrade(request, { data: { channel } })) return undefined;
-    return new Response("WebSocket only", { status: 426 });
-  },
-  websocket: {
+function channelsForRelay() {
+  const channels = new Map<string, Set<Socket>>();
+  const waiting = new Map<string, string[]>();
+  return {
     open(socket: Socket) {
       const { channel } = socket.data;
       const members = channels.get(channel) ?? new Set<Socket>();
@@ -38,7 +30,7 @@ Bun.serve<{ channel: string }>({
         waiting.delete(channel);
       }
     },
-    message(socket: Socket, frame) {
+    message(socket: Socket, frame: unknown) {
       if (typeof frame !== "string") return;
       const { channel } = socket.data;
       const others = [...(channels.get(channel) ?? [])].filter(
@@ -56,7 +48,23 @@ Bun.serve<{ channel: string }>({
       channels.get(channel)?.delete(socket);
       console.log(`${channel}: ${channels.get(channel)?.size ?? 0} connected`);
     },
-  },
-});
+  };
+}
 
-console.log(`peer relay on ws://127.0.0.1:${port}/<channel>`);
+export function startPeerRelay(port: number) {
+  return Bun.serve<{ channel: string }>({
+    hostname: "127.0.0.1",
+    port,
+    fetch(request, server) {
+      const channel = new URL(request.url).pathname.slice(1) || "default";
+      if (server.upgrade(request, { data: { channel } })) return undefined;
+      return new Response("WebSocket only", { status: 426 });
+    },
+    websocket: channelsForRelay(),
+  });
+}
+
+if (import.meta.main) {
+  const relay = startPeerRelay(Number(process.argv[2] ?? 9977));
+  console.log(`peer relay on ws://127.0.0.1:${relay.port}/<channel>`);
+}

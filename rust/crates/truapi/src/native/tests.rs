@@ -5244,6 +5244,147 @@ fn native_runtime_routes_product_chat_calls_to_the_rust_store() {
 	);
 }
 
+/// A worker that another surface, such as Pocket, started before its Chat
+/// surface bound opens its Chat action stream at startup and never again. The
+/// stream must wait through the unbound time instead of failing, hear each
+/// binding's actions once, and stay open across an unbinding, all without the
+/// worker restarting.
+#[test]
+fn a_chat_action_stream_opened_before_chat_binds_follows_each_binding() {
+	use futures::SinkExt;
+	use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+	use crate::frame::{MESSAGE_TYPE_START, Payload, ProtocolMessage, subscription_ids};
+
+	let dir = tempfile::tempdir().expect("temporary directory");
+	let chat_path = dir.path().join("chat.sqlite3");
+	let store = crate::chat_store::open_chat_store(chat_path.to_string_lossy().into_owned())
+		.expect("chat store opens");
+	// This claim stands for Pocket's, which holds the worker throughout.
+	let (host, _pocket, attempt) =
+		claimed_attempt(native_host_runtime_config(), "chat-product.dot");
+	assert!(host.set_chat_store(store));
+	let callbacks = Arc::new(EventCallbacks::new());
+	let execution = attempt
+		.open_execution(ExecutionCallbacks {
+			host: callbacks.clone(),
+			chat: Some(callbacks),
+			game: None,
+		})
+		.expect("worker execution opens");
+	let worker = worker_calls(&attempt);
+	let endpoint = execution.start_ws_bridge(0).expect("start bridge");
+	let url = format!("ws://127.0.0.1:{}/?t={}", endpoint.port, endpoint.token);
+
+	let rt = tokio::runtime::Builder::new_current_thread()
+		.enable_all()
+		.build()
+		.expect("test runtime");
+	rt.block_on(async {
+		let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.expect("dial");
+		let ids = subscription_ids("chat_action_subscribe").expect("known Chat subscription");
+		let start = ProtocolMessage {
+			request_id: "actions".into(),
+			payload: Payload {
+				trait_id: ids.trait_id,
+				method_id: ids.method_id,
+				message_type: MESSAGE_TYPE_START,
+				value: truapi::versioned::chat::HostChatActionSubscribeRequest::V1.encode(),
+			},
+		};
+		ws.send(WsMessage::Binary(start.encode()))
+			.await
+			.expect("subscribe before Chat binds");
+		let wait = std::time::Duration::from_millis(300);
+		assert_eq!(chat_actions_heard(&mut ws, "actions", wait).await, Vec::<String>::new());
+		std::assert_matches!(
+			worker.publish_chat_action(text_chat_action("unbound")),
+			Err(crate::ProductRuntimeError::Denied)
+		);
+
+		execution.set_chat_enabled(true);
+		worker
+			.publish_chat_action(text_chat_action("first"))
+			.expect("a bound surface publishes");
+		assert_eq!(chat_actions_heard(&mut ws, "actions", wait).await, ["first"]);
+
+		execution.set_chat_enabled(false);
+		std::assert_matches!(
+			worker.publish_chat_action(text_chat_action("unbound again")),
+			Err(crate::ProductRuntimeError::Denied)
+		);
+		assert_eq!(chat_actions_heard(&mut ws, "actions", wait).await, Vec::<String>::new());
+
+		execution.set_chat_enabled(true);
+		worker
+			.publish_chat_action(text_chat_action("again"))
+			.expect("a rebound surface publishes");
+		assert_eq!(chat_actions_heard(&mut ws, "actions", wait).await, ["again"]);
+	});
+	assert!(
+		Arc::ptr_eq(&worker, &worker_calls(&attempt)) && worker.is_current(),
+		"binding and unbinding Chat must not restart the worker that Pocket holds"
+	);
+	execution.stop_ws_bridge();
+}
+
+/// The texts of the Chat actions that subscription `request_id` hears on `ws`
+/// within `wait`, in order.
+///
+/// Panics when the subscription ends instead.
+async fn chat_actions_heard<S>(
+	ws: &mut S,
+	request_id: &str,
+	wait: std::time::Duration,
+) -> Vec<String>
+where
+	S: futures::Stream<
+			Item = Result<
+				tokio_tungstenite::tungstenite::Message,
+				tokio_tungstenite::tungstenite::Error,
+			>,
+		> + Unpin,
+{
+	use parity_scale_codec::Decode;
+	use tokio_tungstenite::tungstenite::Message as WsMessage;
+	use truapi::versioned::{IntoLatest, chat::HostChatActionSubscribeItem};
+
+	use crate::frame::{MESSAGE_TYPE_RECEIVE, ProtocolMessage};
+
+	let mut texts = Vec::new();
+	let listen = async {
+		loop {
+			match ws.next().await {
+				Some(Ok(WsMessage::Binary(bytes))) => {
+					let frame = ProtocolMessage::decode(&mut &bytes[..]).expect("decode frame");
+					if frame.request_id != request_id {
+						continue;
+					}
+					assert_eq!(
+						frame.payload.message_type, MESSAGE_TYPE_RECEIVE,
+						"the Chat action stream ended"
+					);
+					let action = HostChatActionSubscribeItem::decode(&mut &frame.payload.value[..])
+						.expect("decode Chat action")
+						.into_latest();
+					let v01::ChatActionPayload::MessagePosted(v01::ChatMessageContent::Text {
+						text,
+					}) = action.payload
+					else {
+						panic!("the host published only text messages");
+					};
+					texts.push(text);
+				},
+				Some(Ok(_)) => {},
+				Some(Err(error)) => panic!("bridge error: {error}"),
+				None => panic!("bridge closed"),
+			}
+		}
+	};
+	let _ = tokio::time::timeout(wait, listen).await;
+	texts
+}
+
 #[test]
 fn a_native_chat_callback_cannot_claim_a_missing_store_room_as_hosted() {
 	use crate::platform::{ChatPlatform, ChatRoomState};

@@ -264,6 +264,7 @@ impl SqliteChatStore {
 		product_id: &ProductId,
 		room_id: &str,
 	) -> Result<Option<ChatOutboxNext>, ChatStoreError> {
+		let owner = self.user_action_owner();
 		let account = *account;
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
@@ -300,8 +301,11 @@ impl SqliteChatStore {
 					Some(message) => still_stored(conn, message)?,
 					None => false,
 				};
-				let facts =
-					ChatOutboxFacts { room: current, registered: room.user_actions, stored };
+				let facts = ChatOutboxFacts {
+					room: current,
+					registered: super::routing_owner(owner, &room).is_some(),
+					stored,
+				};
 				let route = chat_outbox_route(row.entry.binding, facts);
 				match route {
 					ChatOutboxRoute::Send | ChatOutboxRoute::AwaitRegistration => {

@@ -271,11 +271,11 @@ impl NativeTrUApiHostRuntime {
 			callback_platform.clone();
 		let expanded_card: Arc<dyn crate::platform::ExpandedCardHost> = callback_platform.clone();
 		let platform: Arc<dyn crate::platform::Platform> = callback_platform;
-		let chat_store = self.chat_store().ok();
+		let chat_store = self.runtime.chat_user_actions().worker_store();
 		let chat: Option<Arc<dyn crate::platform::ChatPlatform>> =
 			match (&chat_store, chat_callbacks) {
 				(Some(store), Some(callbacks)) => {
-					Some(Arc::new(NativeChatStorePlatform { store: store.core(), callbacks }))
+					Some(Arc::new(NativeChatStorePlatform { store: store.clone(), callbacks }))
 				},
 				(None, Some(chat)) if self.chat_store.get().is_none() => {
 					Some(Arc::new(ChatCallbackPlatform { chat, events: events.clone() }))
@@ -333,7 +333,7 @@ impl NativeTrUApiHostRuntime {
 impl Drop for NativeTrUApiHostRuntime {
 	fn drop(&mut self) {
 		// An open execution can keep the shared manager alive after this native runtime.
-		self.workers().shutdown();
+		self.shutdown_product_workers();
 	}
 }
 
@@ -400,15 +400,16 @@ impl NativeTrUApiHostRuntime {
 	/// store is installed. Non-chat callbacks, permissions and the rest of
 	/// the host runtime are unchanged.
 	///
-	/// From this call on, the core sends the user actions of the rooms that
-	/// products register for them, unless another runtime already sends the
-	/// store's user actions. The screens of the store show the outbox of the
-	/// account signed in on this runtime, and the user retries or discards
-	/// only that account's messages.
+	/// From this call on, this runtime sends the user actions of the rooms
+	/// its products' Workers register, taking them over from a runtime that
+	/// sent the store's user actions before. Rooms that runtime registered take
+	/// the user-action route again once a Worker of this runtime registers
+	/// them. Only the signed-in account can act on its own outbox.
 	pub fn set_chat_store(&self, store: Arc<NativeChatStore>) -> bool {
 		let core = store.core();
 		let mut binding = self.chat_outbox.lock().expect("chat outbox mutex poisoned");
-		if self.chat_store.get().is_some() || !self.runtime.install_chat_user_actions(core.clone())
+		if self.chat_store.get().is_some() ||
+			!self.runtime.chat_user_actions().install(core.clone())
 		{
 			return false;
 		}
@@ -825,6 +826,7 @@ impl NativeTrUApiHostRuntime {
 	/// another, which is disposed when that call returns. Observers receive `finished` afterwards.
 	pub fn shutdown_product_workers(&self) {
 		self.chat_outbox.lock().expect("chat outbox mutex poisoned").take();
+		self.runtime.chat_user_actions().release();
 		self.workers().shutdown();
 	}
 
@@ -1444,8 +1446,11 @@ impl NativeProductExecution {
 	/// Bind or unbind Chat without stopping the worker's other modalities.
 	///
 	/// Store-backed worker executions start unbound, and each worker restart
-	/// opens a new one. Repeating the current state is a no-op, and a closed
-	/// execution stays closed.
+	/// opens a new one. While unbound, the product's Chat calls and
+	/// `WorkerExecution.publish_chat_action` are refused with `Denied`, and the
+	/// product's Chat subscriptions stay open without delivering. Each binding
+	/// resumes them with its own actions only. Repeating the current state is a
+	/// no-op, and a closed execution stays closed.
 	pub fn set_chat_enabled(&self, enabled: bool) {
 		if self.transport.adapters.chat_platform.is_some() && !self.transport.is_closed() {
 			self.transport.adapters.actions.chat.set_enabled(enabled);

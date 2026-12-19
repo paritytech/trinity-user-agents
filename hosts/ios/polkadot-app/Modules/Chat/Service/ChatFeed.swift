@@ -7,6 +7,10 @@ struct ChatFeed {
     let paging: ChatPagingState
     /// The messages of the user that cannot reach the product, by message id, with what the user can do about each.
     var failedSends: [Chat.MessageId: ChatFailedSend] = [:]
+    /// The messages that replies quote and the window does not hold, as the product quoted them, by their ids.
+    var replyPreviews: [Chat.MessageId: Chat.LocalMessage] = [:]
+    /// The product of the room keeps its messages: the feed is the window the core holds.
+    var keptByProduct = false
 
     /// A room that holds every message it shows.
     static func complete(_ messages: [Chat.LocalMessage]) -> ChatFeed {

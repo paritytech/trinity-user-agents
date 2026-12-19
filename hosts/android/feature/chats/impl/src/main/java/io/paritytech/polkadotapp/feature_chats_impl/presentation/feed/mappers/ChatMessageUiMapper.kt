@@ -10,6 +10,7 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageDirec
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageReaction
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.MessageRevision
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.ProductsMessageContent
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.direction
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.isUser
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ChatMessageUiModel
@@ -19,6 +20,7 @@ import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ReactionDe
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ReplyPreview
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatFailedSend
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatUserInputState
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ReplyQuotes
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.isPeerLeft
 import io.paritytech.polkadotapp.feature_chats_impl.domain.originDisplay.MessageOriginDisplayResolver
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.ChatMenuActionsProvider
@@ -50,8 +52,10 @@ class ChatMessageUiMapper @Inject constructor(
         activeCall: ActiveCallState? = null,
         userInputState: ChatUserInputState,
         reactionSummaries: Map<ChatMessageId, List<ChatMessageUiModel.Reaction>> = emptyMap(),
+        replyQuotes: ReplyQuotes = ReplyQuotes.NONE,
     ): ImmutableList<ChatMessageUiModel> {
-        val messagesById: Map<String, ChatMessage> = messages.associateBy { it.id }
+        // A reply of a room that pages can quote a message outside the loaded messages.
+        val messagesById: Map<String, ChatMessage> = replyQuotes.quoted + messages.associateBy { it.id }
         val callContext = buildCallResolutionContext(messages, activeCall)
         val canCall = !userInputState.isPeerLeft()
 
@@ -83,7 +87,8 @@ class ChatMessageUiMapper @Inject constructor(
                 callContext = callContext,
                 canCall = canCall,
                 isSeenByPeer = message.isSeenByPeer(peerSeenOrder),
-                isReclaimRequested = message.id in reclaimRequestedMessageIds
+                isReclaimRequested = message.id in reclaimRequestedMessageIds,
+                unavailableQuotes = replyQuotes.unavailable,
             )
         }.toImmutableList()
     }
@@ -96,6 +101,7 @@ class ChatMessageUiMapper @Inject constructor(
         userInputState: ChatUserInputState,
         reactionSummaries: Map<ChatMessageId, List<ChatMessageUiModel.Reaction>> = emptyMap(),
         failedSends: Map<ChatMessageId, ChatFailedSend> = emptyMap(),
+        deletesUserMessages: Boolean = false,
     ): MessagePopUpUiState? {
         return when (selection.type) {
             MessagePopUpSelection.Type.ACTIONS -> constructActionMenuPopUpState(
@@ -105,6 +111,7 @@ class ChatMessageUiMapper @Inject constructor(
                 userInputState,
                 reactionSummaries[selection.messageId],
                 failedSends[selection.messageId],
+                deletesUserMessages,
             )
             MessagePopUpSelection.Type.REACTION_DETAILS -> constructReactionDetailsPopUpState(selection.messageId, reactions, originDisplayResolver)
         }
@@ -172,7 +179,8 @@ class ChatMessageUiMapper @Inject constructor(
         callContext: CallResolutionContext,
         canCall: Boolean,
         isSeenByPeer: Boolean,
-        isReclaimRequested: Boolean
+        isReclaimRequested: Boolean,
+        unavailableQuotes: Set<ChatMessageId>,
     ): ChatMessageUiModel? {
         val direction = direction.toUi()
         val status = if (isSeenByPeer) ChatMessageUiModel.Status.SEEN else status.toUi()
@@ -188,7 +196,8 @@ class ChatMessageUiMapper @Inject constructor(
                 revisions = revisions,
                 originDisplayResolver = originDisplayResolver,
                 mappingHelper = helper,
-                messageReactions = messageReactions
+                messageReactions = messageReactions,
+                unavailableQuotes = unavailableQuotes,
             )
 
             is ChatMessage.Content.ContactAdded -> ChatMessageUiModel.ContactAdded(
@@ -209,7 +218,8 @@ class ChatMessageUiMapper @Inject constructor(
                 originDisplayResolver = originDisplayResolver,
                 mappingHelper = helper,
                 messageReactions = messageReactions,
-                isEdited = isEdited
+                isEdited = isEdited,
+                unavailableQuotes = unavailableQuotes,
             )
 
             is ChatMessage.Content.CoinagePayment -> {
@@ -321,6 +331,7 @@ class ChatMessageUiMapper @Inject constructor(
         userInputState: ChatUserInputState,
         reactionSummaries: List<ChatMessageUiModel.Reaction>?,
         failedSend: ChatFailedSend?,
+        deletesUserMessages: Boolean,
     ): MessagePopUpUiState.ActionMenu? {
         val messageReactions = reactions[messageId].orEmpty()
         val userReactedEmojis = if (reactionSummaries != null) {
@@ -336,7 +347,7 @@ class ChatMessageUiMapper @Inject constructor(
         }
 
         val message = messages.find { it.id == messageId } ?: return null
-        val allowedMenuActions = chatMenuActionsProvider.getMessageActions(message, userInputState, failedSend)
+        val allowedMenuActions = chatMenuActionsProvider.getMessageActions(message, userInputState, failedSend, deletesUserMessages)
 
         return MessagePopUpUiState.ActionMenu(
             message = message,
@@ -383,11 +394,13 @@ private suspend fun mapText(
     revisions: Map<ChatMessageId, MessageRevision>,
     originDisplayResolver: MessageOriginDisplayResolver,
     mappingHelper: ChatMessageMappingHelper,
-    messageReactions: ImmutableList<ChatMessageUiModel.Reaction>
+    messageReactions: ImmutableList<ChatMessageUiModel.Reaction>,
+    unavailableQuotes: Set<ChatMessageId>,
 ): ChatMessageUiModel.Text {
     val replyPreview = buildReplyPreview(
         message = message,
         allMessages = messagesById,
+        unavailableQuotes = unavailableQuotes,
         revisions = revisions,
         originDisplayResolver = originDisplayResolver,
         mappingHelper = mappingHelper
@@ -434,11 +447,13 @@ private suspend fun mapRichText(
     originDisplayResolver: MessageOriginDisplayResolver,
     mappingHelper: ChatMessageMappingHelper,
     isEdited: Boolean,
-    messageReactions: ImmutableList<ChatMessageUiModel.Reaction>
+    messageReactions: ImmutableList<ChatMessageUiModel.Reaction>,
+    unavailableQuotes: Set<ChatMessageId>,
 ): ChatMessageUiModel? {
     val replyPreview = buildReplyPreview(
         message = message,
         allMessages = messagesById,
+        unavailableQuotes = unavailableQuotes,
         revisions = revisions,
         originDisplayResolver = originDisplayResolver,
         mappingHelper = mappingHelper
@@ -575,20 +590,29 @@ private fun constructEmojiReactionGroup(
     )
 }
 
+/** A quote of a message the product no longer has has no author to name, only that the message is gone. */
 private suspend fun buildReplyPreview(
     message: ChatMessage,
     allMessages: Map<String, ChatMessage>,
+    unavailableQuotes: Set<ChatMessageId>,
     revisions: Map<ChatMessageId, MessageRevision>,
     originDisplayResolver: MessageOriginDisplayResolver,
     mappingHelper: ChatMessageMappingHelper,
 ): ReplyPreview? {
     val repliedId = message.replyToMessageId ?: return null
-    val repliedMessage = allMessages[repliedId] ?: return null
+    val repliedMessage = allMessages[repliedId]
+        ?: return if (repliedId in unavailableQuotes) {
+            ReplyPreview(messageId = repliedId, title = "", content = ReplyPreview.Content.Unavailable)
+        } else {
+            null
+        }
 
     val revision = revisions[repliedId]
     val content = revision?.content ?: repliedMessage.content
 
-    val previewContent = content.toReplyPreviewContent(repliedMessage.direction, mappingHelper) ?: return null
+    val previewContent = content.toReplyPreviewContent(repliedMessage.direction, mappingHelper)
+        ?: content.customAlt()?.let { ReplyPreview.Content.Text(it) }
+        ?: return null
     val title = originDisplayResolver.displayOf(repliedMessage.origin).name
 
     return ReplyPreview(
@@ -626,6 +650,10 @@ private suspend fun ChatMessage.Content.toReplyPreviewContent(
     is ChatMessage.Content.CompactionCommit,
     is ChatMessage.Content.CompactionUnavailable -> null
 }
+
+/** The one line a product gives its custom message for previews and quotes. */
+private fun ChatMessage.Content.customAlt(): String? =
+    ((this as? ChatMessage.Content.Custom<*>)?.content?.getOrNull() as? ProductsMessageContent)?.alt
 
 private fun ChatMessage.Content.RichText.toReplyPreviewContent(): ReplyPreview.Content {
     val caption = text.nullIfEmpty()

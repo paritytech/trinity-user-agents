@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex, OnceLock};
 
 use futures::channel::mpsc;
-use truapi::latest::ChatFeedUpdate;
+use truapi::{CancellationToken, latest::ChatFeedUpdate};
 
 use super::{
 	CACHED_PRODUCT_ROOMS, ProductRoomCache, ProductRoomKey, ProductRoomLink, WindowCacheEntry,
@@ -23,6 +23,7 @@ pub enum ProductRoomEvent {
 /// The product rooms of one chat store that keep their messages in the
 /// product: who shows them, and the newest page of the closed ones.
 pub struct ProductRoomHub {
+	retired: CancellationToken,
 	link: OnceLock<Arc<dyn ProductRoomLink>>,
 	cache: Mutex<ProductRoomCache>,
 	screens: Mutex<Vec<OpenScreen>>,
@@ -36,6 +37,7 @@ struct OpenScreen {
 impl Default for ProductRoomHub {
 	fn default() -> Self {
 		Self {
+			retired: CancellationToken::default(),
 			link: OnceLock::new(),
 			cache: Mutex::new(ProductRoomCache::new(CACHED_PRODUCT_ROOMS)),
 			screens: Mutex::new(Vec::new()),
@@ -44,6 +46,16 @@ impl Default for ProductRoomHub {
 }
 
 impl ProductRoomHub {
+	/// The in-memory rooms served by one runtime.
+	pub fn new(link: Arc<dyn ProductRoomLink>) -> Self {
+		Self { link: OnceLock::from(link), ..Self::default() }
+	}
+
+	/// Cancels pending queries and closes screens when this owner leaves.
+	pub fn retired(&self) -> &CancellationToken {
+		&self.retired
+	}
+
 	/// Reach the products through `link` from now on. Set-once; answers
 	/// whether this call installed it.
 	pub fn install_link(&self, link: Arc<dyn ProductRoomLink>) -> bool {
@@ -52,6 +64,9 @@ impl ProductRoomHub {
 
 	/// The link to the products, once the runtime installed it.
 	pub fn link(&self) -> Option<Arc<dyn ProductRoomLink>> {
+		if self.retired.is_cancelled() {
+			return None;
+		}
 		self.link.get().cloned()
 	}
 

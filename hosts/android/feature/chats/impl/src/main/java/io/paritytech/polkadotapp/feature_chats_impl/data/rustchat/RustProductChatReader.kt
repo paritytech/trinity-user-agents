@@ -13,11 +13,13 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.ProductRoomRef
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.productIdFromChatExtensionId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.toProductRoomRef
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ChatMessageUiModel
+import io.paritytech.polkadotapp.feature_chats_impl.domain.error.QuotedMessageUnavailableError
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatFailedSend
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatMessageSearchHit
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatPagingState
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.LastMessageSummary
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.MessageEditHistoryItem
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ReplyQuotes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -206,6 +208,14 @@ class RustProductChatReader @Inject constructor(
     suspend fun discardFailedSend(roomRef: ProductRoomRef, messageId: ChatMessageId): Boolean =
         attempt("discard") { requireStore().discardOutboxMessage(roomRef.productId, roomRef.roomId, messageId) } ?: false
 
+    /** What the replies of a room whose product keeps its messages quote outside the window; a room the store keeps has none. */
+    fun replyQuotesFlow(chatId: ChatId, roomRef: ProductRoomRef): Flow<ReplyQuotes> =
+        whereMessagesAre(
+            roomRef,
+            keptByProduct = { window -> window.toReplyQuotes(chatId, roomRef.extensionId) },
+            stored = { flowOf(ReplyQuotes.NONE) },
+        )
+
     fun summariesFlow(extensionIds: List<ChatExtensionId>): Flow<List<LastMessageSummary>> =
         observe(emptyList()) { store ->
             extensionIds.flatMap { extensionId ->
@@ -240,6 +250,7 @@ class RustProductChatReader @Inject constructor(
      */
     suspend fun sendToProductKeptRoom(roomRef: ProductRoomRef, text: String, replyTo: ChatMessageId?): Boolean? {
         val outcome = productKept.send(roomRef, text, replyTo)
+        if (outcome is NativeProductRoomActionOutcome.QuoteUnavailable) throw QuotedMessageUnavailableError()
         if (outcome != null) return outcome is NativeProductRoomActionOutcome.Done
         return if (refusedUnopened(roomRef, messageId = "", NativeChatRefusedAction.MESSAGE)) false else null
     }
@@ -247,6 +258,13 @@ class RustProductChatReader @Inject constructor(
     /** False for a room whose messages the store keeps. */
     suspend fun editInProductKeptRoom(roomRef: ProductRoomRef, messageId: ChatMessageId, text: String): Boolean =
         productKept.edit(roomRef, messageId, text) || refusedUnopened(roomRef, messageId, NativeChatRefusedAction.EDIT)
+
+    /** Deletes a message of the user in a room whose product keeps its messages; false for a room the store keeps. */
+    suspend fun deleteInProductKeptRoom(roomRef: ProductRoomRef, messageId: ChatMessageId): Boolean =
+        productKept.delete(roomRef, messageId) || refusedUnopened(roomRef, messageId, NativeChatRefusedAction.DELETE)
+
+    /** Whether the product of the room keeps its messages, as its configuration says now and from then on. */
+    fun keptByProductFlow(roomRef: ProductRoomRef): Flow<Boolean> = productSourceFlow(roomRef)
 
     /** Toggles the user's reaction where the core applies the toggle. False for a room whose messages the store keeps. */
     suspend fun toggleProductKeptReaction(roomRef: ProductRoomRef, messageId: ChatMessageId, emoji: String): Boolean =
@@ -294,7 +312,8 @@ class RustProductChatReader @Inject constructor(
 
     /**
      * Stores a message the user wrote and answers it as stored, with who tells the product of it. Text
-     * posts only; a reply id is the app message id and is translated to the store's stored id.
+     * posts only; a reply id is the app message id and is translated to the store's stored id. Throws
+     * [QuotedMessageUnavailableError] when the product deleted the quoted message, and stores nothing.
      */
     suspend fun appendUserMessage(chatId: ChatId, roomRef: ProductRoomRef, message: ChatMessage): SavedUserMessage {
         val store = requireStore()
@@ -303,16 +322,21 @@ class RustProductChatReader @Inject constructor(
             allMessages(store, roomRef)
                 .firstOrNull { it.messageId == replyId }
                 ?.storedId
-                ?: error("The quoted message is no longer in the room")
+                ?: throw QuotedMessageUnavailableError()
         }
-        val stored = store.appendUserMessage(
-            productId = roomRef.productId,
-            roomId = roomRef.roomId,
-            messageId = message.id,
-            body = body,
-            replyTo = replyTo,
-            timestamp = message.timestamp.takeIf { it > 0 }?.toULong(),
-        )
+        val stored = try {
+            store.appendUserMessage(
+                productId = roomRef.productId,
+                roomId = roomRef.roomId,
+                messageId = message.id,
+                body = body,
+                replyTo = replyTo,
+                timestamp = message.timestamp.takeIf { it > 0 }?.toULong(),
+            )
+        } catch (error: ChatStoreException.UnknownMessage) {
+            if (replyTo == null) throw error
+            throw QuotedMessageUnavailableError()
+        }
         return SavedUserMessage(
             message = stored.message.toChatMessage(chatId, roomRef.extensionId),
             hostPostsToProduct = stored.route == NativeChatSendRoute.MESSAGE_POSTED,
@@ -548,7 +572,7 @@ class RustProductChatReader @Inject constructor(
 
     private fun ChatMessageBody.searchableText(): String = when (this) {
         is ChatMessageBody.Text -> text
-        is ChatMessageBody.RichText -> text.orEmpty()
+        is ChatMessageBody.RichText -> previewText().orEmpty()
         is ChatMessageBody.Custom -> alt.orEmpty()
         else -> ""
     }

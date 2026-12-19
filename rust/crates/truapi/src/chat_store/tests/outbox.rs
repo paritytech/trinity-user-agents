@@ -58,9 +58,12 @@ fn configure(store: &SqliteChatStore, ctx: &ProductContext, storage: ChatRoomSto
 /// store that hands its other user actions nowhere.
 fn host_room(store: &SqliteChatStore) -> ProductContext {
 	let ctx = product_ctx(PRODUCT);
-	assert!(store.install_user_actions(Box::new(|_| {})), "a fresh store takes a sink");
+	let owner = store.install_user_actions(Box::new(|_| None), Arc::default());
 	create_room(store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
-	assert_eq!(block_on(store.register_user_actions(&ctx.product_id, ROOM)), Ok(true));
+	assert_eq!(
+		block_on(store.register_user_actions(&ctx.product_id, ROOM, owner)),
+		Ok(UserActionRegistration::Registered)
+	);
 	ctx
 }
 
@@ -406,7 +409,11 @@ fn a_declaration_that_keeps_the_configuration_resumes_after_registration() {
 
 	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
 	let unregistered = next_of(&store, &ctx).map(|next| next.route);
-	assert_eq!(block_on(store.register_user_actions(&ctx.product_id, ROOM)), Ok(true));
+	let owner = store.user_action_owner().unwrap();
+	assert_eq!(
+		block_on(store.register_user_actions(&ctx.product_id, ROOM, owner)),
+		Ok(UserActionRegistration::Registered)
+	);
 	let after = next_of(&store, &ctx);
 
 	assert_eq!((unregistered, after), (Some(ChatOutboxRoute::AwaitRegistration), Some(before)));

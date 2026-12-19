@@ -34,6 +34,17 @@
         }
       }
     },
+    "refused.delete": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The app did not delete your message."
+          }
+        }
+      }
+    },
     "refused.edit": {
       "extractionState": "manual",
       "localizations": {

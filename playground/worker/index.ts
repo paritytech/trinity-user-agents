@@ -72,8 +72,12 @@ if (!client) {
 }
 const chat = client.chat;
 const renderer = client.renderer;
-// The host makes the room id, so each call to this room waits for it.
-const playgroundRoom = ensureRoom(ROOM_ID_SOURCE, ROOM_NAME);
+// Pocket can start the development worker before Chat permits writes. Even an
+// empty first room list means Chat is bound. Later lists must not restart it.
+const openPlaygroundRoom = () => ensureRoom(ROOM_ID_SOURCE, ROOM_NAME);
+const playgroundRoom = PEER_RELAY_URL
+  ? firstValueFrom(from(chat.listSubscribe())).then(openPlaygroundRoom)
+  : openPlaygroundRoom();
 let customMessageId: string | undefined;
 let finalReportPosted = false;
 type RenderInstance = {
@@ -104,7 +108,9 @@ const diagnosis = new ChatDiagnosis(() => {
     // updates independently.
     setTimeout(renderActiveMessages, 1_000);
   }
-  void publishFinalReportIfComplete();
+  void publishFinalReportIfComplete().catch((error: unknown) =>
+    console.error("Unable to post the final Chat report", error),
+  );
 });
 
 renderer.onRender(handleRenderRequest);
@@ -153,7 +159,7 @@ async function handleRendererAction(
     await copyDiagnosisReport();
 }
 
-await runStartupDiagnosis().catch((error: unknown) => {
+const startup = runStartupDiagnosis().catch((error: unknown) => {
   diagnosis.failPending(error);
   console.error(
     "TrUAPI Playground Chat diagnosis failed",
@@ -161,44 +167,43 @@ await runStartupDiagnosis().catch((error: unknown) => {
   );
 });
 
-// A worker built with `PLAYGROUND_PEER_RELAY` holds a conversation with the
-// worker of another device through that relay. Started after the diagnosis,
-// whose room checks count its own declarations. With
-// `PLAYGROUND_PEER_STORE=product` the worker keeps the messages of the room
-// itself, on a relay channel of its own.
-if (PEER_RELAY_URL && PEER_STORE === "product") {
-  const conversation = new ProductKeptRoom({
-    chat,
-    peer: relayPeerLink(peerChannel(PEER_RELAY_URL, "product")),
-    storage: client.localStorage,
-  });
-  await conversation.start().then(
-    (started) => {
-      if (started === "unsupported") {
-        console.warn(
-          "product conversation room: the host does not show rooms whose product keeps their messages",
-        );
-      }
-    },
-    (error: unknown) =>
-      console.error("product conversation room failed", error),
-  );
-} else if (PEER_RELAY_URL) {
+// Keep Pocket responsive while Chat is unbound. The diagnosis counts its
+// own room declarations, so the conversation starts only after it finishes.
+if (PEER_RELAY_URL) {
+  void startup
+    .then(startConversation)
+    .catch((error: unknown) =>
+      console.error("conversation room failed", error),
+    );
+} else {
+  await startup;
+}
+
+async function startConversation(): Promise<void> {
+  await playgroundRoom;
+  if (PEER_STORE === "product") {
+    const conversation = new ProductKeptRoom({
+      chat,
+      peer: relayPeerLink(peerChannel(PEER_RELAY_URL, "product")),
+      storage: client.localStorage,
+    });
+    if ((await conversation.start()) === "unsupported") {
+      console.warn(
+        "product conversation room: the host does not show rooms whose product keeps their messages",
+      );
+    }
+    return;
+  }
   const conversation = new UserActionsRoom({
     chat,
     peer: relayPeerLink(PEER_RELAY_URL),
     storage: client.localStorage,
   });
-  await conversation.start().then(
-    (registered) => {
-      if (!registered) {
-        console.warn(
-          "conversation room: the host sends no user actions, so it stays one-sided",
-        );
-      }
-    },
-    (error: unknown) => console.error("conversation room failed", error),
-  );
+  if (!(await conversation.start())) {
+    console.warn(
+      "conversation room: the host sends no user actions, so it stays one-sided",
+    );
+  }
 }
 
 async function runStartupDiagnosis(): Promise<void> {
