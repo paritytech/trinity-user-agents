@@ -736,7 +736,9 @@ async fn the_dev_chat_page_shows_the_rooms_of_the_served_product() -> Result<()>
 		&stack,
 	)?;
 	let surface = args.dev_surface(&product).context("dev configures a chat page")?;
-	let store = args.dev_chat.as_ref().context("dev has a chat store")?.chat.store().clone();
+	let chat = &args.dev_chat.as_ref().context("dev has a chat store")?.chat;
+	let store = chat.store().clone();
+	assert!(chat.platform().bind(store.clone()), "this test serves the store directly");
 	store
 		.create_chat_room(
 			&ProductContext::new(product.current()),

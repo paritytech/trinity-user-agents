@@ -64,11 +64,11 @@ use truapi::{
 		ChatReactionSummary, ChatResource, ChatRoomBadge, ChatRoomConfig, ChatRoomFooter,
 		HostChatActionSubscribeItem,
 	},
-	platform::{ChatPlatform, ProductId, chat_room_icon_text},
+	platform::{ProductId, chat_room_icon_text},
 };
 
 use crate::{
-	chat_log::{ChatLog, LoggedChat},
+	chat_log::{ChatLog, DevChatPlatform},
 	dev_worker::DevWorkerEngine,
 };
 
@@ -137,6 +137,7 @@ impl ChatWorker for ProductRuntime {
 /// removed when the store is dropped, so every run starts with no rooms.
 pub struct DevChatStore {
 	store: Arc<SqliteChatStore>,
+	platform: Arc<DevChatPlatform>,
 	log: Arc<ChatLog>,
 	_directory: tempfile::TempDir,
 }
@@ -153,7 +154,9 @@ impl DevChatStore {
 		let store = SqliteChatStore::open(&directory.path().join("chat.sqlite3"))
 			.await
 			.context("open the dev chat store")?;
-		Ok(Self { store: Arc::new(store), log: Arc::new(log), _directory: directory })
+		let log = Arc::new(log);
+		let platform = DevChatPlatform::new(log.clone());
+		Ok(Self { store: Arc::new(store), platform, log, _directory: directory })
 	}
 
 	/// The store, which the page reads and changes, and which takes the user
@@ -162,14 +165,29 @@ impl DevChatStore {
 		&self.store
 	}
 
-	/// The host runtime serves Chat from this: the store, through a
-	/// [`LoggedChat`] when the log names a path.
-	pub fn platform(&self) -> Arc<dyn ChatPlatform> {
-		let store: Arc<dyn ChatPlatform> = self.store.clone();
-		if !self.log.is_on() {
-			return store;
+	/// The runtime takes this adapter before it can issue the Worker store.
+	pub fn platform(&self) -> Arc<DevChatPlatform> {
+		self.platform.clone()
+	}
+}
+
+/// Keep the runtime that owns the dev chat alive until the frame server stops.
+///
+/// Dropping the guard also releases a partially installed user-action route.
+#[must_use = "dropping the session releases the chat store"]
+pub struct DevChatSession {
+	host: Arc<HostRuntime<SigningHost>>,
+	outbox: Option<Arc<ChatOutboxSession>>,
+}
+
+impl Drop for DevChatSession {
+	fn drop(&mut self) {
+		let serving = self.outbox.is_some();
+		drop(self.outbox.take());
+		self.host.chat_user_actions().release();
+		if serving {
+			self.host.workers().shutdown();
 		}
-		LoggedChat::new(store, self.log.clone())
 	}
 }
 
@@ -182,7 +200,8 @@ struct Workers {
 
 /// The development chat page for one host.
 pub struct ChatSurface {
-	store: Arc<SqliteChatStore>,
+	database: Arc<SqliteChatStore>,
+	platform: Arc<DevChatPlatform>,
 	/// Where the messages the user sends are written, as the core's are.
 	log: Arc<ChatLog>,
 	worker_bundle: Option<PathBuf>,
@@ -308,6 +327,7 @@ enum OpenRoom {
 	Product {
 		room_id: String,
 		room: Arc<NativeProductRoom>,
+		refusals: Refusals,
 		events: mpsc::UnboundedReceiver<NativeProductRoomWindow>,
 	},
 }
@@ -461,7 +481,8 @@ impl ChatSurface {
 		product_id: ProductId,
 	) -> Arc<Self> {
 		Arc::new(Self {
-			store: chat.store().clone(),
+			database: chat.store().clone(),
+			platform: chat.platform(),
 			log: chat.log.clone(),
 			worker_bundle,
 			engine: DevWorkerEngine::new(product_id.clone()),
@@ -473,15 +494,25 @@ impl ChatSurface {
 
 	/// Bind the chat store and Worker engine to the runtime that serves the page.
 	///
-	/// Keep the returned outbox binding until the server stops. Refuse startup
-	/// if another runtime owns the store or the host already has a Worker engine.
-	pub fn install(&self, host: &Arc<HostRuntime<SigningHost>>) -> Result<Arc<ChatOutboxSession>> {
-		anyhow::ensure!(
-			host.install_chat_user_actions(self.store.clone()),
-			"dev chat store already has a user action handler"
-		);
+	/// Keep the session until the server stops. A second installation on the
+	/// same runtime or page fails without releasing the first installation.
+	pub fn install(&self, host: &Arc<HostRuntime<SigningHost>>) -> Result<DevChatSession> {
+		anyhow::ensure!(self.platform.retired().is_none(), "dev chat is already bound");
+		let actions = host.chat_user_actions();
+		anyhow::ensure!(actions.install(self.database.clone()), "host already serves chat");
+		let mut session = DevChatSession { host: host.clone(), outbox: None };
+		let store = actions.worker_store().context("no store for the dev Worker")?;
+		anyhow::ensure!(self.platform.bind(store), "dev chat is already bound");
 		anyhow::ensure!(self.engine.install(host), "dev host already has a Worker engine");
-		Ok(host.bind_chat_outbox(&self.store))
+		let outbox = host.bind_chat_outbox(&self.database);
+		let current = outbox.is_current();
+		session.outbox = Some(outbox);
+		anyhow::ensure!(current, "dev chat ownership changed during installation");
+		Ok(session)
+	}
+
+	fn store(&self) -> &SqliteChatStore {
+		self.platform.store()
 	}
 
 	/// The engine that ties the page's Worker connections to the core.
@@ -544,10 +575,22 @@ impl ChatSurface {
 	where
 		S: AsyncRead + AsyncWrite + Unpin,
 	{
+		let retired = self.platform.retired().context("dev chat not installed")?;
+		tokio::select! {
+			biased;
+			_ = retired.cancelled() => Ok(()),
+			result = self.drive_page(ws) => result,
+		}
+	}
+
+	async fn drive_page<S>(&self, ws: WebSocketStream<S>) -> Result<()>
+	where
+		S: AsyncRead + AsyncWrite + Unpin,
+	{
 		let (mut write, mut read) = ws.split();
 		let mut connected = self.connected.subscribe();
 		let mut worker_states = self.engine.observe();
-		let revision = self.store.commit_revision().await?;
+		let revision = self.store().commit_revision().await?;
 		let view = self.view().await?;
 		let workers = *connected.borrow_and_update();
 		write.send(frame(&self.snapshot(&view, workers))).await?;
@@ -613,7 +656,7 @@ impl ChatSurface {
 	/// The rooms of the product and their messages, as the store holds them
 	/// now.
 	async fn view(&self) -> Result<View, ChatStoreError> {
-		let rooms = self.store.list_rooms(&self.product_id).await?;
+		let rooms = self.store().list_rooms(&self.product_id).await?;
 		let rows: Vec<ChatListRow> = rooms
 			.iter()
 			.map(|room| {
@@ -642,7 +685,8 @@ impl ChatSurface {
 			if room.config.product_source {
 				continue;
 			}
-			let messages = self.store.messages(&self.product_id, &room.room_id, None, None).await?;
+			let messages =
+				self.store().messages(&self.product_id, &room.room_id, None, None).await?;
 			view.messages
 				.push((room.room_id.clone(), messages.iter().map(message_json).collect()));
 		}
@@ -662,7 +706,7 @@ impl ChatSurface {
 	}
 
 	async fn read_change(&self, shown: &Shown) -> Result<Option<(u64, View)>, ChatStoreError> {
-		let revision = self.store.commit_revision().await?;
+		let revision = self.store().commit_revision().await?;
 		if shown.revision == Some(revision) {
 			return Ok(None);
 		}
@@ -714,7 +758,7 @@ impl ChatSurface {
 			if open.is_none() {
 				return Some(error_reply(Some(req_id), "room is not open".to_owned()));
 			}
-			self.store
+			self.store()
 				.act_on_failure(
 					self.product_id.clone(),
 					op.room_id().to_owned(),
@@ -759,22 +803,22 @@ impl ChatSurface {
 	/// product keeps its messages, or the refusals of a room the host stores.
 	async fn open_room(&self, room_id: String) -> Result<OpenRoom, String> {
 		let room = self
-			.store
+			.store()
 			.room(&self.product_id, &room_id)
 			.await
 			.map_err(|error| refused(&room_id, error))?
 			.ok_or_else(|| refused(&room_id, ChatStoreError::UnknownRoom))?;
+		let refusals = self.store().subscribe_refusals(&self.product_id, &room_id);
 		if !room.config.product_source {
-			let refusals = self.store.subscribe_refusals(&self.product_id, &room_id);
 			return Ok(OpenRoom::Stored { room_id, refusals });
 		}
 		let (relay, events) = mpsc::unbounded();
 		let room = self
-			.store
+			.store()
 			.open_product_room(&self.product_id, &room_id, Arc::new(WindowRelay(relay)))
 			.await
 			.map_err(|error| refused(&room_id, error))?;
-		Ok(OpenRoom::Product { room_id, room, events })
+		Ok(OpenRoom::Product { room_id, room, events, refusals })
 	}
 
 	/// Keep a text the user sent. Exactly one of the host and the core tells
@@ -792,7 +836,7 @@ impl ChatSurface {
 		};
 		let body = ChatMessageBody::Text { text: text.clone() };
 		let sent = self
-			.store
+			.store()
 			.append_user_message(&self.product_id, room_id, None, body, quoted, None)
 			.await
 			.map_err(|error| refused(room_id, error))?;
@@ -821,7 +865,7 @@ impl ChatSurface {
 	async fn edit(&self, room_id: &str, message_id: &str, text: String) -> Result<Value, String> {
 		let body = ChatMessageBody::Text { text };
 		let message = self
-			.store
+			.store()
 			.edit_user_message(&self.product_id, room_id, message_id, body, None)
 			.await
 			.map_err(|error| refused(room_id, error))?;
@@ -837,9 +881,9 @@ impl ChatSurface {
 	) -> Result<Value, String> {
 		let product = &self.product_id;
 		let reacted = if placed {
-			self.store.place_user_reaction(product, room_id, message_id, emoji).await
+			self.store().place_user_reaction(product, room_id, message_id, emoji).await
 		} else {
-			self.store.remove_user_reaction(product, room_id, message_id, emoji).await
+			self.store().remove_user_reaction(product, room_id, message_id, emoji).await
 		};
 		reacted.map_err(|error| refused(room_id, error))?;
 		Ok(json!({ "type": "Reacted" }))
@@ -849,7 +893,7 @@ impl ChatSurface {
 	async fn seen(&self, room_id: &str, message_id: &str) -> Result<Value, String> {
 		let order = self.message(room_id, message_id).await?.order;
 		let outcome = self
-			.store
+			.store()
 			.mark_room_seen(&self.product_id, room_id, Some(order))
 			.await
 			.map_err(|error| refused(room_id, error))?;
@@ -860,14 +904,14 @@ impl ChatSurface {
 	/// knows it by.
 	async fn message(&self, room_id: &str, message_id: &str) -> Result<NativeChatMessage, String> {
 		let room = self
-			.store
+			.store()
 			.room(&self.product_id, room_id)
 			.await
 			.map_err(|error| refused(room_id, error))?;
 		if room.is_none() {
 			return Err(refused(room_id, ChatStoreError::UnknownRoom));
 		}
-		self.store
+		self.store()
 			.messages(&self.product_id, room_id, None, None)
 			.await
 			.map_err(|error| refused(room_id, error))?
@@ -913,7 +957,10 @@ async fn next_open_event(open: &mut Option<OpenRoom>) -> Value {
 			Some(OpenRoom::Stored { room_id, refusals }) => {
 				refusals.next().await.map(|refusal| refusal_json(room_id, &refusal))
 			},
-			Some(OpenRoom::Product { room_id, events, .. }) => match events.next().await {
+			Some(OpenRoom::Product { room_id, events, refusals, .. }) => match tokio::select! {
+				Some(refusal) = refusals.next() => return refusal_json(room_id, &refusal),
+				window = events.next() => window,
+			} {
 				Some(window) => Some(window_json(room_id, &window)),
 				// The room no longer keeps its messages in the product, or
 				// is gone: the page opens it again.
@@ -1045,6 +1092,7 @@ fn refusal_json(room_id: &str, refusal: &NativeChatRefusal) -> Value {
 			NativeChatRefusedAction::Message => "Message",
 			NativeChatRefusedAction::Edit => "Edit",
 			NativeChatRefusedAction::Reaction => "Reaction",
+			NativeChatRefusedAction::Delete => "Delete",
 		},
 		"reason": refusal.reason,
 	})
@@ -1230,6 +1278,9 @@ fn window_json(room_id: &str, window: &NativeProductRoomWindow) -> Value {
 fn outcome_json(outcome: NativeProductRoomActionOutcome) -> Value {
 	match outcome {
 		NativeProductRoomActionOutcome::Done => json!({ "outcome": "Done" }),
+		NativeProductRoomActionOutcome::QuoteUnavailable => {
+			json!({ "outcome": "QuoteUnavailable" })
+		},
 		NativeProductRoomActionOutcome::Refused { reason } => {
 			json!({ "outcome": "Refused", "reason": reason })
 		},

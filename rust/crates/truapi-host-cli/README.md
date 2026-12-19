@@ -329,16 +329,18 @@ with peer `native`. `?room=<id>` opens a room as soon as the product declares it
 For a `productSource` room, the core requests pages from the worker and the
 browser shows the resulting messages in order. Scroll to either end or use the
 buttons there to load another page. A failed page offers Retry. Click a reply
-quote to load and show its message. Your message appears on confirmation,
-and your edits and reactions show at once and are undone when the worker
+quote to load and show its message. If the quoted message is unavailable,
+the composer keeps your text. Pending sends appear at the newest end of the
+window. Your edits and reactions show at once and are undone when the worker
 refuses them. The page shows the reason of a refusal, and says so when the
 host cannot tell whether the worker took an action. When the worker does not
 answer, the room keeps the messages on screen and offers to ask again. These
 rooms need no `chat.registerUserActions()`. This build of the core still
 refuses to create `productSource` rooms.
 
-The page displays outbox status when the core supplies it for the signed-in
-account. For a failed send, the message menu offers **Discard** and, when
+The core dispatches outbox messages for the signed-in account. If the user
+signs out, a registered room cannot fall back to `MessagePosted`. For a
+failed send, the message menu offers **Discard** and, when
 applicable, **Retry** (same ID after the core gave up) or **Send as new**
 (new ID for stale text after the room changed). A refusal shows the app's
 reason if it gave one. The CLI does not run a sender or infer delivery from
@@ -353,8 +355,9 @@ Set `TRUAPI_CHAT_LOG=<file>` to have `dev` write what the store took from the
 core (rooms, bots, messages, declarations and feed updates) and the messages
 you send from the page, one JSON object per line. Each line names the product
 it belongs to. A request the store refused is not written. For product rooms,
-only a confirmed send is logged, with `messageId: null` because the core
-returns an outcome, not an ID. Without the variable, `dev` writes no such file.
+an accepted send is logged with `messageId: null` because the core returns an
+outcome, not an ID. Acceptance can mean queued, not delivered. Without the
+variable, `dev` writes no such file.
 
 The worker runs as a module script in the page, so its console is the page's.
 The **Logs** pane shows it: every line levelled from its `[INF]`/`[WRN]`/`[ERR]`
@@ -379,11 +382,21 @@ host stores, the answer of a post or an edit carries the stored message, and
 the answer of a post also the `route` the store chose; a post the host sends
 itself also carries the number of workers that took it, where 0 means none is
 connected. In a room whose product keeps its messages, a message action
-carries its `outcome` (`Done`, `Refused` with the reason, or `Unknown`). A
+carries its `outcome` (`Done`, `Refused` with the reason, `QuoteUnavailable`
+or `Unknown`). `Done` does not mean delivered. A
 refusal of the host is an `error` with the same `reqId`. Without
 `--worker-bundle` the page still shows the chat, but no worker serves it.
 Other host modes serve none of these routes, and every plain HTTP route
 refuses a peer that is not on this machine.
+
+To test the page on macOS, use a checkout build (`make headless`), the
+Playground's local dependencies and Playwright Chromium. From the repo root,
+run `node scripts/cli-chat-e2e.mjs` with Node 22.13 or newer and Bun. The test
+uses `sandbox-exec` to restrict network access to loopback, builds the
+Playground Worker, and checks `!echo` and a conversation with a local peer
+that sends a delivery receipt. It uses a public test mnemonic and prints the
+temporary directory that holds the isolated state. Add `--log` to check the
+transcript. `--product` requires a core that accepts `productSource` rooms.
 
 ### Interactive terminal UI
 

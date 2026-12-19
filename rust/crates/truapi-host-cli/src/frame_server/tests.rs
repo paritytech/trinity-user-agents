@@ -90,10 +90,13 @@ fn signing_runtime() -> Result<Arc<dyn ProductRuntimeFactory>> {
 	let executor = tokio::runtime::Builder::new_current_thread().build()?;
 	let spawner = Spawner::new(executor.handle().clone());
 	executor.shutdown_background();
-	Ok(signing_host(spawner)?)
+	Ok(signing_host(spawner, None)?)
 }
 
-fn signing_host(spawner: Spawner) -> Result<Arc<HostRuntime<SigningHost>>> {
+fn signing_host(
+	spawner: Spawner,
+	chat: Option<Arc<dyn truapi::platform::ChatPlatform>>,
+) -> Result<Arc<HostRuntime<SigningHost>>> {
 	let network = crate::network::Network::default().bundled_stack(ChainBackend::Rpc);
 	let platform = crate::platform::CliPlatform::new(
 		&network,
@@ -111,7 +114,7 @@ fn signing_host(spawner: Spawner) -> Result<Arc<HostRuntime<SigningHost>>> {
 		truapi::platform::PlatformInfo { kind: Some("test".into()), version: None },
 		network.core_stack(),
 	)?;
-	Ok(Arc::new(HostRuntime::<SigningHost>::new(platform, config, spawner)))
+	Ok(Arc::new(HostRuntime::<SigningHost>::with_chat_platform(platform, config, spawner, chat)))
 }
 
 #[test]
@@ -748,8 +751,8 @@ async fn http_get(target: &str, surface: Option<Arc<ChatSurface>>) -> Result<(So
 #[tokio::test]
 async fn only_a_surface_opens_the_worker_path_as_a_worker() -> Result<()> {
 	async fn open_worker_path(surface: Option<Arc<ChatSurface>>) -> Result<Vec<ExecutableKind>> {
-		let host = signing_host(Spawner::new(tokio::runtime::Handle::current()))?;
-		let _outbox = surface.as_ref().map(|page| page.install(&host)).transpose()?;
+		let host = signing_host(Spawner::new(tokio::runtime::Handle::current()), None)?;
+		let _session = surface.as_ref().map(|page| page.install(&host)).transpose()?;
 		let factory = Arc::new(KindRecordingFactory {
 			inner: host,
 			kinds: std::sync::Mutex::new(Vec::new()),
@@ -804,6 +807,45 @@ async fn closing_a_worker_cancels_a_blocked_write() -> Result<()> {
 	Ok(())
 }
 
+#[tokio::test]
+async fn a_failed_worker_installation_releases_only_the_new_route() -> Result<()> {
+	let (chat, page) = dev_page(None).await?;
+	let host =
+		signing_host(Spawner::new(tokio::runtime::Handle::current()), Some(chat.platform()))?;
+	let engine = crate::dev_worker::DevWorkerEngine::new(ProductId::for_test("localhost:3000"));
+	assert!(engine.install(&host), "the host already runs another Worker engine");
+	assert!(page.install(&host).is_err(), "cannot replace the host's engine");
+	assert!(chat.platform().retired().unwrap().is_cancelled(), "the route is released");
+	assert!(
+		host.hold_worker(&ProductId::for_test("localhost:3000")).is_some(),
+		"the other engine survives"
+	);
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_stopped_server_leaves_the_replacement_runtime_in_charge() -> Result<()> {
+	let (chat, page) = dev_page(None).await?;
+	let spawner = Spawner::new(tokio::runtime::Handle::current());
+	let host = signing_host(spawner.clone(), Some(chat.platform()))?;
+	let serving = page.install(&host)?;
+	let platform = chat.platform();
+	let retired = platform.retired().unwrap();
+	let (_other, duplicate) = dev_page(None).await?;
+	assert!(duplicate.install(&host).is_err(), "an owner installs only one store");
+	assert!(!retired.is_cancelled(), "the failed duplicate leaves the owner active");
+	let next = signing_host(spawner, None)?;
+	assert!(next.chat_user_actions().install(chat.store().clone()), "the next host takes over");
+	let binding = next.bind_chat_outbox(chat.store());
+	assert!(retired.is_cancelled(), "the old page closes on takeover");
+	drop(serving);
+	assert!(binding.is_current(), "the old server cannot release the next host's outbox");
+	assert!(!chat.store().product_rooms().retired().is_cancelled(), "the new hub is live");
+	drop(binding);
+	next.chat_user_actions().release();
+	Ok(())
+}
+
 /// With the page's engine installed, a `/worker` connection serves the
 /// core's attempt and holds the Worker. Closing it must end the connection,
 /// or the core would hold a Worker no page runs.
@@ -812,10 +854,10 @@ async fn a_worker_connection_the_core_tracks_ends_with_its_socket() -> Result<()
 	use parity_scale_codec::Encode;
 	use truapi::{WIRE_CODEC_VERSION, WorkerState, frame, latest, versioned};
 
-	let host = signing_host(Spawner::new(tokio::runtime::Handle::current()))?;
-	let (_chat, page) = dev_page(None).await?;
-	let outbox = page.install(&host)?;
-	assert!(outbox.is_current(), "the page and worker share the host's outbox");
+	let (chat, page) = dev_page(None).await?;
+	let host =
+		signing_host(Spawner::new(tokio::runtime::Handle::current()), Some(chat.platform()))?;
+	let _session = page.install(&host)?;
 	let served = ProductId::for_test("localhost:3000");
 
 	let (address, server) = start_tcp_server_with(host.clone(), Some(page.clone())).await?;
@@ -902,7 +944,10 @@ async fn the_chat_page_boots_the_worker_only_when_a_bundle_is_configured() -> Re
 
 #[tokio::test]
 async fn the_chat_socket_opens_with_a_snapshot() -> Result<()> {
-	let (_chat, page) = dev_page(None).await?;
+	let (chat, page) = dev_page(None).await?;
+	let host =
+		signing_host(Spawner::new(tokio::runtime::Handle::current()), Some(chat.platform()))?;
+	let _session = page.install(&host)?;
 	let (address, server) =
 		start_tcp_server_with(Arc::new(UnusedRuntimeFactory), Some(page)).await?;
 	let stream = TcpStream::connect(address).await?;

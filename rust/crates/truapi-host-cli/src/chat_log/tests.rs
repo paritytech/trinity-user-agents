@@ -39,7 +39,8 @@ async fn the_transcript_holds_what_the_wrapped_host_accepted() {
 		.expect("the store opens");
 	let transcript = directory.path().join("chat.jsonl");
 	let log = Arc::new(ChatLog::new(Transcript::new(Some(transcript.clone()), "chat")));
-	let chat = LoggedChat::new(Arc::new(store), log);
+	let chat = DevChatPlatform::new(log);
+	assert!(chat.bind(Arc::new(store)), "the test binds the store once");
 	let product = product();
 
 	let request = HostChatCreateRoomRequest {

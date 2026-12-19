@@ -993,8 +993,8 @@ checks support development testing; product code can deliberately bypass them.
 A chat product's worker runs the same way with no phone:
 `truapi-host dev --worker-bundle <built worker> -- yarn dev` also serves a chat
 page at `http://127.0.0.1:9955/chat`. It starts the worker, shows its state
-and console, and displays the product's rooms and any outbox status the core
-reports for the signed-in account. See
+and console, and displays the product's rooms and the signed-in account's
+outbox. The core owns delivery. See
 [Chat workers](rust/crates/truapi-host-cli/README.md#chat-workers).
 Native hosts retain their separate authorization protection. TCP frame
 connections are accepted only from loopback peers, and browser WebSocket

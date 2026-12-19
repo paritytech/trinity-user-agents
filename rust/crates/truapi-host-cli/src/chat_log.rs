@@ -5,19 +5,21 @@
 //! any host saw it" apart from "the host was handed it and refused". The
 //! in-memory host of `signing-host` and `pairing-host` refuses no message for
 //! a room it has, so a battery reads its transcript for the first reading.
-//! Through [`LoggedChat`], `dev` writes what the chat store of the core
+//! Through [`DevChatPlatform`], `dev` writes what the chat store of the core
 //! accepted. That store refuses some content itself, so there a missing line
 //! does not tell the two apart.
 //!
 //! A room id is unique only among the rooms of one product, so each line names
 //! the product it came from.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use futures::stream::BoxStream;
 use parity_scale_codec::Encode;
 use serde_json::json;
 use truapi::{
+	CancellationToken,
+	chat_store::SqliteChatStore,
 	latest::{
 		ChatFeedUpdate, ChatMessageBody, ChatRoomConfig, ChatRoomRegistrationStatus, GenericError,
 		HostChatCreateRoomError, HostChatCreateRoomRequest, HostChatDeleteRoomRequest,
@@ -153,37 +155,62 @@ impl ChatLog {
 	}
 }
 
-/// A chat host that hands each request to the host it wraps and writes what
-/// that host accepted to a [`ChatLog`].
+/// Serve the dev Worker's requests from the runtime's owner-scoped store.
 ///
-/// `dev` serves Chat from the chat store of the core through it when
-/// `TRUAPI_CHAT_LOG` names a path. It forwards every method of
-/// [`ChatPlatform`], also the ones with a default answer, so the wrapped host
-/// answers each request as it does without it.
-pub struct LoggedChat {
-	host: Arc<dyn ChatPlatform>,
+/// The runtime takes a platform at construction but issues its store handle
+/// only on installation. Bind it once before opening any connections.
+pub struct DevChatPlatform {
+	host: OnceLock<BoundStore>,
 	log: Arc<ChatLog>,
 }
 
-impl LoggedChat {
-	/// Wrap `host`, writing to `log`.
-	pub fn new(host: Arc<dyn ChatPlatform>, log: Arc<ChatLog>) -> Arc<Self> {
-		Arc::new(Self { host, log })
+struct BoundStore {
+	store: Arc<SqliteChatStore>,
+	retired: CancellationToken,
+}
+
+impl DevChatPlatform {
+	/// Prepare a platform with an optional transcript of accepted calls.
+	pub fn new(log: Arc<ChatLog>) -> Arc<Self> {
+		Arc::new(Self { host: OnceLock::new(), log })
+	}
+
+	/// Bind the store for the lifetime of this platform. Never redirect an old Worker.
+	#[must_use]
+	pub fn bind(&self, store: Arc<SqliteChatStore>) -> bool {
+		let retired = store.product_rooms().retired().clone();
+		self.host.set(BoundStore { store, retired }).is_ok()
+	}
+
+	/// Ends the page connection when the runtime loses the store.
+	pub fn retired(&self) -> Option<&CancellationToken> {
+		self.host.get().map(|host| &host.retired)
+	}
+
+	/// The store shared by the Worker and the page.
+	///
+	/// # Panics
+	/// Panics if the server accepted a connection before installation.
+	pub fn store(&self) -> &SqliteChatStore {
+		&self.host.get().expect("dev chat is bound before accepting connections").store
 	}
 }
 
 #[async_trait::async_trait]
-impl ChatPlatform for LoggedChat {
+impl ChatPlatform for DevChatPlatform {
 	async fn create_chat_room(
 		&self,
 		product: &ProductContext,
 		room_id: String,
 		request: HostChatCreateRoomRequest,
 	) -> Result<ChatRoomRegistrationStatus, HostChatCreateRoomError> {
+		if !self.log.is_on() {
+			return self.store().create_chat_room(product, room_id, request).await;
+		}
 		let name = request.name.clone();
 		let icon = chat_room_icon_text(request.icon.as_ref());
 		let config = request.config.clone();
-		let status = self.host.create_chat_room(product, room_id.clone(), request).await?;
+		let status = self.store().create_chat_room(product, room_id.clone(), request).await?;
 		let product_id = &product.product_id;
 		self.log.registration(product_id, "room", &room_id, &name, &icon);
 		if config != ChatRoomConfig::default() {
@@ -197,9 +224,12 @@ impl ChatPlatform for LoggedChat {
 		product: &ProductContext,
 		request: HostChatRegisterBotRequest,
 	) -> Result<HostChatRegisterBotResponse, HostChatRegisterBotError> {
+		if !self.log.is_on() {
+			return self.store().register_chat_bot(product, request).await;
+		}
 		let (bot_id, name, icon) =
 			(request.bot_id.clone(), request.name.clone(), request.icon.clone());
-		let response = self.host.register_chat_bot(product, request).await?;
+		let response = self.store().register_chat_bot(product, request).await?;
 		self.log.registration(&product.product_id, "bot", &bot_id, &name, &icon);
 		Ok(response)
 	}
@@ -209,7 +239,10 @@ impl ChatPlatform for LoggedChat {
 		product: &ProductContext,
 		request: HostChatPostMessageRequest,
 	) -> Result<HostChatPostMessageResponse, HostChatPostMessageError> {
-		let response = self.host.post_chat_message(product, request.clone()).await?;
+		if !self.log.is_on() {
+			return self.store().post_chat_message(product, request).await;
+		}
+		let response = self.store().post_chat_message(product, request.clone()).await?;
 		self.log.product_message(&product.product_id, &response.message_id, &request);
 		Ok(response)
 	}
@@ -219,7 +252,10 @@ impl ChatPlatform for LoggedChat {
 		product: &ProductContext,
 		request: HostChatSetRoomFooterRequest,
 	) -> Result<(), GenericError> {
-		self.host.set_chat_room_footer(product, request.clone()).await?;
+		if !self.log.is_on() {
+			return self.store().set_chat_room_footer(product, request).await;
+		}
+		self.store().set_chat_room_footer(product, request.clone()).await?;
 		self.log.declaration(&product.product_id, "footer", &request.room_id, &request);
 		Ok(())
 	}
@@ -228,7 +264,7 @@ impl ChatPlatform for LoggedChat {
 		&self,
 		product: &ProductContext,
 	) -> BoxStream<'static, Result<HostChatListSubscribeItem, GenericError>> {
-		self.host.subscribe_chat_rooms(product)
+		self.store().subscribe_chat_rooms(product)
 	}
 
 	async fn chat_room(
@@ -236,7 +272,7 @@ impl ChatPlatform for LoggedChat {
 		product: &ProductContext,
 		room_id: String,
 	) -> Result<ChatRoomState, GenericError> {
-		self.host.chat_room(product, room_id).await
+		self.store().chat_room(product, room_id).await
 	}
 
 	async fn set_chat_room_metadata(
@@ -244,7 +280,10 @@ impl ChatPlatform for LoggedChat {
 		product: &ProductContext,
 		request: HostChatSetRoomMetadataRequest,
 	) -> Result<ChatRoomChangeOutcome, GenericError> {
-		let outcome = self.host.set_chat_room_metadata(product, request.clone()).await?;
+		if !self.log.is_on() {
+			return self.store().set_chat_room_metadata(product, request).await;
+		}
+		let outcome = self.store().set_chat_room_metadata(product, request.clone()).await?;
 		if outcome == ChatRoomChangeOutcome::Applied {
 			self.log
 				.declaration(&product.product_id, "metadata", &request.room_id, &request);
@@ -257,7 +296,10 @@ impl ChatPlatform for LoggedChat {
 		product: &ProductContext,
 		request: HostChatSetRoomPreviewRequest,
 	) -> Result<ChatRoomChangeOutcome, GenericError> {
-		let outcome = self.host.set_chat_room_preview(product, request.clone()).await?;
+		if !self.log.is_on() {
+			return self.store().set_chat_room_preview(product, request).await;
+		}
+		let outcome = self.store().set_chat_room_preview(product, request.clone()).await?;
 		if outcome == ChatRoomChangeOutcome::Applied {
 			self.log.declaration(&product.product_id, "preview", &request.room_id, &request);
 		}
@@ -269,7 +311,10 @@ impl ChatPlatform for LoggedChat {
 		product: &ProductContext,
 		request: HostChatDeleteRoomRequest,
 	) -> Result<ChatRoomChangeOutcome, GenericError> {
-		let outcome = self.host.delete_chat_room(product, request.clone()).await?;
+		if !self.log.is_on() {
+			return self.store().delete_chat_room(product, request).await;
+		}
+		let outcome = self.store().delete_chat_room(product, request.clone()).await?;
 		if outcome == ChatRoomChangeOutcome::Applied {
 			self.log
 				.declaration(&product.product_id, "deleteRoom", &request.room_id, &request);
@@ -283,7 +328,10 @@ impl ChatPlatform for LoggedChat {
 		request: HostChatUpdateFeedRequest,
 		persist: bool,
 	) -> Result<ChatFeedOutcome, GenericError> {
-		let outcome = self.host.update_chat_feed(product, request.clone(), persist).await?;
+		if !self.log.is_on() {
+			return self.store().update_chat_feed(product, request, persist).await;
+		}
+		let outcome = self.store().update_chat_feed(product, request.clone(), persist).await?;
 		if outcome == ChatFeedOutcome::Applied {
 			self.log.feed(&product.product_id, &request, persist);
 		}

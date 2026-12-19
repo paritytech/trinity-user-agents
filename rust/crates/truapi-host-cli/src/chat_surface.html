@@ -329,6 +329,7 @@ const state = {
   // Messages already drawn once, as "roomId\nmessageId".
   drawn: new Set(),
   menuMessage: null,
+  posting: false,
   replyTo: null,
   editing: null,
 };
@@ -599,6 +600,7 @@ function closeScreen() {
   state.asking.clear();
   state.pendingJump = null;
   state.seenSent = null;
+  state.posting = false;
   state.replyTo = null;
   state.editing = null;
   state.opened = null;
@@ -913,7 +915,7 @@ function renderFooter(room) {
   $("compose").hidden = !footer || footer.type !== "TextInput";
   $("footer").dataset.footer = footer ? footer.type : "";
   input.disabled = !room || room.roomId !== state.opened;
-  $("send").disabled = input.disabled;
+  $("send").disabled = input.disabled || state.posting;
   const banner = $("banner");
   banner.textContent = "";
   const target = state.editing || state.replyTo;
@@ -930,10 +932,22 @@ function renderFooter(room) {
 
 // ------------------------------------------------------------------ send
 
-// In a room the product keeps, the message shows once the product created it,
-// as on a phone; nothing is drawn before.
+// Only the store or window draws the message. Keep the draft until the core
+// accepts it, including when the quoted message has disappeared.
 function postText(room, text, replyTo) {
-  ask("post", { roomId: room.roomId, text, replyTo }, answered("send"));
+  state.posting = true;
+  ask("post", { roomId: room.roomId, text, replyTo }, (frame) => {
+    state.posting = false;
+    const input = $("input");
+    const missing = frame.ok?.outcome === "QuoteUnavailable";
+    if (state.replyTo === replyTo && !state.editing) {
+      if (missing || !frame.error) state.replyTo = null;
+      if (!missing && !frame.error && frame.ok.outcome !== "Refused" && input.value === text) input.value = "";
+    }
+    if (missing) setStatus("The quoted message is no longer available. Send without the quote?", "warn");
+    else answered("send")(frame);
+    renderFooter(roomOf(room.roomId));
+  });
   renderRoom(true);
 }
 
@@ -960,7 +974,7 @@ function submit() {
   const input = $("input");
   const text = input.value;
   const room = roomOf(state.selected);
-  if (!room || input.disabled || !text.trim()) return;
+  if (!room || input.disabled || state.posting || !text.trim()) return;
   if (state.editing) {
     const messageId = state.editing;
     state.editing = null;
@@ -970,9 +984,6 @@ function submit() {
     return;
   }
   postText(room, text, state.replyTo);
-  state.replyTo = null;
-  input.value = "";
-  renderFooter(room);
 }
 
 // The window removes the message once the product took the delete.
@@ -1046,7 +1057,7 @@ function menuItems(room, msg) {
   }
   items.push(picker);
   if (room.config.reactionDetails && (msg.reactions || []).length) items.push(menuItem("Who reacted", () => whoReacted(room.roomId, msg.messageId), { id: "WhoReacted" }));
-  if (mine && room.config.productSource) items.push(menuItem("Delete", () => deleteMessage(room.roomId, msg), { id: "Delete", destructive: true }));
+  if (mine && room.config.productSource && !msg.outbox) items.push(menuItem("Delete", () => deleteMessage(room.roomId, msg), { id: "Delete", destructive: true }));
   return items;
 }
 
@@ -1125,6 +1136,7 @@ const REFUSED = {
   Message: "The app did not take your message.",
   Edit: "The app did not take your edit, so it was undone.",
   Reaction: "The app did not take your reaction, so it was undone.",
+  Delete: "The app did not delete the message.",
 };
 
 function handle(frame) {
@@ -1414,7 +1426,12 @@ surface.onState = (open) => {
   // A new socket is a new screen; the snapshot opens the room again.
   if (!open) {
     closeScreen();
-    renderFooter(roomOf(state.selected));
+    state.rooms.clear();
+    state.messages.clear();
+    state.windows.clear();
+    state.workerState = null;
+    state.worker.connected = 0;
+    renderHeader(); renderRooms(); renderRoom(false);
   }
 };
 if (surface.socket && surface.socket.readyState === 1) surface.onState(true);

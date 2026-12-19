@@ -5,8 +5,12 @@ use parity_scale_codec::Encode;
 use tokio::io::DuplexStream;
 use tokio_tungstenite::tungstenite::protocol::Role;
 use truapi::{
-	chat_store::PendingChatUserAction,
-	host_logic::chat_rooms::{ChatUserActionVerdict, ProductReason},
+	Spawner,
+	chat_store::{PendingChatUserAction, UserActionRegistration},
+	host_logic::{
+		chat_rooms::{ChatOutboxStep, ChatUserActionVerdict},
+		session::{SessionInfo, SessionState},
+	},
 	latest::{
 		ChatFeedUpdate, ChatMessage, ChatMessageOrigin, ChatRoomActivity, ChatRoomPreview,
 		ChatUserAction, HostChatCreateRoomRequest, HostChatDeleteRoomRequest,
@@ -66,6 +70,7 @@ fn unlogged() -> ChatLog {
 struct Fixture {
 	chat: DevChatStore,
 	page: Arc<ChatSurface>,
+	owner: i64,
 	actions: mpsc::UnboundedReceiver<PendingChatUserAction>,
 }
 
@@ -77,26 +82,30 @@ impl Fixture {
 	async fn with_log(log: ChatLog) -> Self {
 		let chat = DevChatStore::open(log).await.expect("the store opens");
 		let (sender, actions) = mpsc::unbounded();
-		let installed = chat.store().install_user_actions(Box::new(move |action| {
-			let _ = sender.unbounded_send(action);
-		}));
-		assert!(installed, "a new store sends its user actions nowhere yet");
+		let owner = chat.store().install_user_actions(
+			Box::new(move |action| {
+				sender.unbounded_send(action).expect("the fixture keeps the receiver");
+				None
+			}),
+			Arc::default(),
+		);
+		assert!(chat.platform().bind(Arc::new(chat.store().for_worker(owner))), "one owner");
 		create_room(chat.store(), &product(), "daily").await;
 		let page = ChatSurface::new(&chat, None, product().product_id);
-		Self { chat, page, actions }
+		Self { chat, page, owner, actions }
 	}
 
 	fn store(&self) -> &SqliteChatStore {
-		self.chat.store()
+		self.page.store()
 	}
 
 	async fn register(&self, room_id: &str) {
 		let registered = self
 			.store()
-			.register_user_actions(&product().product_id, room_id)
+			.register_user_actions(&product().product_id, room_id, self.owner)
 			.await
 			.expect("the store registers the room");
-		assert!(registered, "the room exists");
+		assert_eq!(registered, UserActionRegistration::Registered);
 	}
 
 	/// The user actions the core was handed so far.
@@ -423,13 +432,11 @@ async fn a_refusal_of_the_product_reaches_the_open_room() -> Result<()> {
 	let answer = frames.iter().find(|frame| frame["kind"] == "answer").expect("the answer");
 	let id = answer["ok"]["message"]["messageId"].clone();
 	let action = fixture.actions.try_recv().expect("the core sends the message");
-	let order = fixture.store().lock_user_actions().await;
 	let verdict = ChatUserActionVerdict::Refused {
 		reason: "the product refused the action",
 		product_reason: ProductReason::new("Not now"),
 	};
 	fixture.store().settle_user_action(action, verdict).await?;
-	drop(order);
 
 	let frames = frames_until(&mut socket, |frames| {
 		has(frames, "refusal", "messageId", &id) &&
@@ -689,16 +696,41 @@ async fn the_worker_bundle_is_read_from_disk_on_every_request() -> Result<()> {
 	Ok(())
 }
 
-/// `TRUAPI_CHAT_LOG` is opt-in. Unset, the runtime is served by the store
-/// itself, so `dev` writes nothing and changes nothing about Chat.
 #[tokio::test]
-async fn without_a_log_the_store_serves_chat_itself() -> Result<()> {
-	let chat = DevChatStore::open(unlogged()).await?;
-	let served = chat.platform();
-	assert!(
-		std::ptr::addr_eq(Arc::as_ptr(&served), Arc::as_ptr(chat.store())),
-		"a wrapper that writes nothing would still stand between the core and the store"
-	);
+async fn takeover_ends_a_page_blocked_writing_its_snapshot() -> Result<()> {
+	use tokio::io::AsyncReadExt;
+
+	let fixture = Fixture::new().await;
+	let (mut peer, stream) = tokio::io::duplex(8);
+	let page = fixture.page.clone();
+	let server = tokio::spawn(async move {
+		let socket = WebSocketStream::from_raw_socket(stream, Role::Server, None).await;
+		page.serve_ws(socket).await
+	});
+	tokio::time::timeout(Duration::from_secs(2), peer.read_u8()).await??;
+	fixture.chat.store().install_user_actions(Box::new(Some), Arc::default());
+	tokio::time::timeout(Duration::from_secs(2), server).await???;
+	Ok(())
+}
+
+#[tokio::test]
+async fn worker_and_page_cannot_write_after_takeover_with_or_without_logging() -> Result<()> {
+	let transcript = tempfile::NamedTempFile::new()?;
+	let logged = ChatLog::new(Transcript::new(Some(transcript.path().to_owned()), "chat"));
+	for log in [unlogged(), logged] {
+		let fixture = Fixture::with_log(log).await;
+		let platform = fixture.chat.platform();
+		let database = fixture.chat.store();
+		let replacement = database.install_user_actions(Box::new(Some), Arc::default());
+		let request = HostChatDeleteRoomRequest { room_id: "daily".to_owned() };
+		let deleted = platform.delete_chat_room(&product(), request).await;
+		assert_ne!(deleted, Ok(ChatRoomChangeOutcome::Applied));
+		let post = apply(&fixture.page, json!({"op":"post","roomId":"daily","text":"late"})).await;
+		assert_eq!(post["kind"], "error");
+		assert!(database.owns_user_actions(replacement), "the new runtime retains ownership");
+		assert!(database.room(&product().product_id, "daily").await?.is_some(), "room kept");
+	}
+	assert_eq!(std::fs::read_to_string(transcript.path())?, "");
 	Ok(())
 }
 
@@ -710,6 +742,7 @@ async fn the_log_holds_what_the_store_took_and_what_the_user_sent() -> Result<()
 	let transcript = tempfile::NamedTempFile::new()?;
 	let log = ChatLog::new(Transcript::new(Some(transcript.path().to_path_buf()), "chat"));
 	let chat = DevChatStore::open(log).await?;
+	assert!(chat.platform().bind(chat.store().clone()), "the test binds the store once");
 	let request = HostChatCreateRoomRequest {
 		room_id_source: "daily".to_owned(),
 		name: "Daily".to_owned(),
@@ -778,17 +811,9 @@ async fn a_room_the_host_stores_takes_no_product_room_operation() {
 	assert!(fixture.sent().is_empty(), "a rejected operation sends no user action");
 }
 
-#[tokio::test]
-async fn failure_actions_require_the_open_room_and_an_applicable_failure() {
-	use truapi::{
-		Spawner,
-		host_logic::session::{SessionInfo, SessionState},
-	};
-
-	let mut fixture = Fixture::new().await;
-	let session = SessionState::new();
-	session.set_session(SessionInfo {
-		public_key: [7; 32],
+fn account(public_key: [u8; 32]) -> SessionInfo {
+	SessionInfo {
+		public_key,
 		sso: None,
 		root_entropy_source: None,
 		identity_account_id: None,
@@ -796,7 +821,61 @@ async fn failure_actions_require_the_open_room_and_an_applicable_failure() {
 		peer_device_enc_public_key: None,
 		lite_username: None,
 		full_username: None,
-	});
+	}
+}
+
+#[tokio::test]
+async fn signed_out_sends_do_not_fall_back_or_cross_accounts() -> Result<()> {
+	let mut fixture = Fixture::new().await;
+	fixture.register("daily").await;
+	let (worker, _attachment) = attach(&fixture.page);
+	let session = SessionState::new();
+	let spawner = Spawner::new(tokio::runtime::Handle::current());
+	let binding = fixture.store().bind_outbox(session.clone(), &spawner);
+	assert!(binding.is_current(), "the signed-out route is bound");
+	let post = json!({"op":"post","roomId":"daily","text":"draft"});
+	let refused = apply(&fixture.page, post.clone()).await;
+	assert_eq!(refused["kind"], "error");
+	assert!(fixture.messages("daily").await.is_empty(), "nothing waits for another account");
+	session.set_session(account([7; 32]));
+	let queued = apply(&fixture.page, post).await;
+	let message = &queued["ok"]["message"];
+	assert_eq!(message["outbox"], json!({"type":"Sending"}));
+	let id = message["messageId"].as_str().expect("a pending message has an id");
+	let product = product().product_id;
+	let first = fixture.store().outbox_next(&[7; 32], &product, "daily").await?.unwrap();
+	let gave_up = ChatOutboxStep::GaveUp { reason: "no answer" };
+	fixture
+		.store()
+		.settle_outbox_action(&product, "daily", first.clone(), gave_up)
+		.await?;
+	let mut open = Some(fixture.page.open_room("daily".to_owned()).await.unwrap());
+	let retry = json!({"op":"retry","reqId":5,"roomId":"daily","messageId":id}).to_string();
+	let (later, _answers) = mpsc::unbounded();
+	session.clear_session();
+	for next in [None, Some(account([8; 32]))] {
+		if let Some(next) = next {
+			session.set_session(next);
+		}
+		assert!(fixture.messages("daily").await.is_empty(), "the failure is private");
+		let reply = fixture.page.apply(&retry, &mut open, &later).await.unwrap();
+		assert_eq!(reply["ok"], json!({"applied":false}));
+	}
+	session.set_session(account([7; 32]));
+	let reply = fixture.page.apply(&retry, &mut open, &later).await.unwrap();
+	assert_eq!(reply["ok"], json!({"applied":true}));
+	let retried = fixture.store().outbox_next(&[7; 32], &product, "daily").await?.unwrap();
+	assert_eq!(retried.action, first.action, "a retry keeps both id and timestamp");
+	assert!(worker.received().is_empty(), "no fallback MessagePosted");
+	assert!(fixture.sent().is_empty(), "the durable send never uses the single-attempt sink");
+	Ok(())
+}
+
+#[tokio::test]
+async fn failure_actions_require_the_open_room_and_an_applicable_failure() {
+	let mut fixture = Fixture::new().await;
+	let session = SessionState::new();
+	session.set_session(account([7; 32]));
 	let spawner = Spawner::new(tokio::runtime::Handle::current());
 	let _binding = fixture.store().bind_outbox(session, &spawner);
 	let (worker, _attachment) = attach(&fixture.page);
@@ -918,6 +997,7 @@ fn the_outcome_of_an_action_keeps_the_reason_of_a_refusal() {
 	assert_eq!(
 		[
 			outcome_json(NativeProductRoomActionOutcome::Done),
+			outcome_json(NativeProductRoomActionOutcome::QuoteUnavailable),
 			outcome_json(NativeProductRoomActionOutcome::Refused {
 				reason: Some("rooms are read-only today".to_owned()),
 			}),
@@ -925,6 +1005,7 @@ fn the_outcome_of_an_action_keeps_the_reason_of_a_refusal() {
 		],
 		[
 			json!({ "outcome": "Done" }),
+			json!({ "outcome": "QuoteUnavailable" }),
 			json!({ "outcome": "Refused", "reason": "rooms are read-only today" }),
 			json!({ "outcome": "Unknown" }),
 		]
