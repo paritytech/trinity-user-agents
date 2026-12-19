@@ -15,8 +15,7 @@
 //! readers use [`check_chat_store`] and [`chat_store_badge_projection`], which
 //! open the file read-only and never migrate or boot the runtime.
 //!
-//! UniFFI includes the declaring Rust module path in its binding checksums.
-//! Keep exported types, functions and forwarding methods here. The private
+//! Exported types, functions and forwarding methods live here. The private
 //! modules implement the operations.
 
 mod dao;

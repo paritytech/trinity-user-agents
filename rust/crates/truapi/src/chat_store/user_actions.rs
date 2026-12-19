@@ -139,6 +139,18 @@ impl PendingChatUserAction {
 }
 
 impl PendingUndos {
+	fn continuing_edits(
+		&mut self,
+		message: &ActedMessage,
+		previous: &StoredRevision,
+	) -> Option<&mut PendingEdits> {
+		self.edits
+			.iter_mut()
+			.rev()
+			.find(|edits| edits.message == *message)
+			.filter(|edits| edits.written == *previous)
+	}
+
 	fn track(&mut self, mut action: PendingChatUserAction) -> Option<PendingChatUserAction> {
 		let PendingUndo::Direct(undo) = action.undo else {
 			unreachable!("only the store tracks newly committed actions");
@@ -150,7 +162,21 @@ impl PendingUndos {
 		self.reactions.retain(|(ticket, _)| ticket.strong_count() != 0);
 		self.edits.retain(PendingEdits::waiting);
 		if action.origin.is_none() {
-			// A local change between owners is final, not a missing verdict.
+			// A local edit is final, but a pending verdict can still change its revision.
+			if let ChatActionUndo::RevertEdit { message, edited_at, body, previous } = undo {
+				if let Some(edits) = self.continuing_edits(&message, &previous) {
+					edits.edits.push(PendingEdit {
+						ticket: Weak::new(),
+						body,
+						edited_at,
+						verdict: EditVerdict::Kept,
+					});
+					edits.written = edits.shown();
+				} else {
+					self.edits.retain(|edits| edits.message != message);
+				}
+				return None;
+			}
 			self.reactions.retain(|(_, prior)| prior.target() != undo.target());
 			if let Some((message, None)) = undo.target() {
 				self.edits.retain(|edits| edits.message != *message);
@@ -166,16 +192,7 @@ impl PendingUndos {
 					edited_at,
 					verdict: EditVerdict::Pending,
 				};
-				// An edit that starts from what the row shows after the last
-				// pending edits continues them; anything else changed the
-				// message between.
-				let continued = self
-					.edits
-					.iter_mut()
-					.rev()
-					.find(|edits| edits.message == message)
-					.filter(|edits| edits.written == previous);
-				if let Some(edits) = continued {
+				if let Some(edits) = self.continuing_edits(&message, &previous) {
 					edits.edits.push(edit);
 					edits.written = edits.shown();
 				} else {
@@ -463,28 +480,24 @@ impl SqliteChatStore {
 		let room_id = room_id.to_owned();
 		let message_id = message_id.to_owned();
 		let emoji = emoji.to_owned();
-		self
-			.write_user_action(origin, declaration, move |conn, origin| {
-				let room =
-					dao::load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
-				let stored_id = dao::resolve_message_id(conn, &room.chat_key, &message_id)?;
-				let inserted = conn.execute(
-					"INSERT OR IGNORE INTO chat_message_reactions (stored_id, participant_id, emoji, seen) VALUES (?1, 'user', ?2, 1)",
-					params![stored_id, emoji],
-				)?;
-				if inserted == 0 {
-					return Ok(((), Vec::new()));
-				}
-				database::bump_revision(conn)?;
-				let action = ChatUserAction::ReactionPlaced {
-					message_id: chat_rooms::chat_product_message_id(&room.chat_key, &stored_id),
-					emoji: emoji.clone(),
-				};
-				let message = acted_message(conn, stored_id)?;
-				let undo = ChatActionUndo::RemoveReaction { message, emoji };
-				Ok(((), pending_actions(origin, &product, &room, action, undo)))
-			})
-			.await
+		self.write_user_action(origin, declaration, move |conn, origin| {
+			let room =
+				dao::load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
+			let stored_id = dao::resolve_message_id(conn, &room.chat_key, &message_id)?;
+			let inserted = conn.execute(INSERT_REACTION, params![stored_id, emoji])?;
+			if inserted == 0 {
+				return Ok(((), Vec::new()));
+			}
+			database::bump_revision(conn)?;
+			let action = ChatUserAction::ReactionPlaced {
+				message_id: chat_rooms::chat_product_message_id(&room.chat_key, &stored_id),
+				emoji: emoji.clone(),
+			};
+			let message = acted_message(conn, stored_id)?;
+			let undo = ChatActionUndo::RemoveReaction { message, emoji };
+			Ok(((), pending_actions(origin, &product, &room, action, undo)))
+		})
+		.await
 	}
 
 	/// Remove the user's reaction from a message of a host-stored product room.
@@ -501,28 +514,24 @@ impl SqliteChatStore {
 		let room_id = room_id.to_owned();
 		let message_id = message_id.to_owned();
 		let emoji = emoji.to_owned();
-		self
-			.write_user_action(origin, declaration, move |conn, origin| {
-				let room =
-					dao::load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
-				let stored_id = dao::resolve_message_id(conn, &room.chat_key, &message_id)?;
-				let deleted = conn.execute(
-					"DELETE FROM chat_message_reactions WHERE stored_id = ?1 AND participant_id = 'user' AND emoji = ?2",
-					params![stored_id, emoji],
-				)?;
-				if deleted == 0 {
-					return Ok(((), Vec::new()));
-				}
-				database::bump_revision(conn)?;
-				let action = ChatUserAction::ReactionRemoved {
-					message_id: chat_rooms::chat_product_message_id(&room.chat_key, &stored_id),
-					emoji: emoji.clone(),
-				};
-				let message = acted_message(conn, stored_id)?;
-				let undo = ChatActionUndo::RestoreReaction { message, emoji };
-				Ok(((), pending_actions(origin, &product, &room, action, undo)))
-			})
-			.await
+		self.write_user_action(origin, declaration, move |conn, origin| {
+			let room =
+				dao::load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
+			let stored_id = dao::resolve_message_id(conn, &room.chat_key, &message_id)?;
+			let deleted = conn.execute(DELETE_REACTION, params![stored_id, emoji])?;
+			if deleted == 0 {
+				return Ok(((), Vec::new()));
+			}
+			database::bump_revision(conn)?;
+			let action = ChatUserAction::ReactionRemoved {
+				message_id: chat_rooms::chat_product_message_id(&room.chat_key, &stored_id),
+				emoji: emoji.clone(),
+			};
+			let message = acted_message(conn, stored_id)?;
+			let undo = ChatActionUndo::RestoreReaction { message, emoji };
+			Ok(((), pending_actions(origin, &product, &room, action, undo)))
+		})
+		.await
 	}
 
 	/// Store a message the user wrote, and decide in the same transaction who
@@ -541,81 +550,84 @@ impl SqliteChatStore {
 		let declaration = self.declaration(product_id, room_id);
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
-		self
-			.write_user_action(origin, declaration, move |conn, origin| {
-				let room =
-					dao::load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
-				let stored_id = match message_id {
-					Some(id) if !id.is_empty() => id,
-					Some(_) => {
-						return Err(ChatStoreError::InvalidData {
-							reason: "message id must not be empty".into(),
-						});
-					},
-					None => dao::new_message_id(),
-				};
-				if chat_rooms::chat_product_message_id(&room.chat_key, &stored_id) != stored_id ||
-					dao::message_exists(conn, &stored_id)? ||
-					dao::message_in_room(
-						conn,
-						&room.chat_key,
-						&chat_rooms::chat_stored_message_id(&room.chat_key, &stored_id),
-					)? {
+		self.write_user_action(origin, declaration, move |conn, origin| {
+			let room =
+				dao::load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
+			let stored_id = match message_id {
+				Some(id) if !id.is_empty() => id,
+				Some(_) => {
 					return Err(ChatStoreError::InvalidData {
-						reason: format!("message id already stored: {stored_id}"),
+						reason: "message id must not be empty".into(),
 					});
-				}
-				if let Some(reply_to) = &reply_to &&
-					!dao::message_in_room(conn, &room.chat_key, reply_to)?
-				{
-					return Err(ChatStoreError::UnknownMessage);
-				}
-				let route = if routing_owner(origin.clone(), &room).is_some() {
-					NativeChatSendRoute::UserAction
-				} else {
-					NativeChatSendRoute::MessagePosted
-				};
-				let status = match route {
-					NativeChatSendRoute::UserAction => ChatMessageStatus::Preparing,
-					NativeChatSendRoute::MessagePosted => ChatMessageStatus::Sent,
-				};
-				let (body_bytes, body_kind, searchable) = dao::encode_body_parts(&body);
-				let order = dao::next_order(conn)?;
-				let timestamp = timestamp.unwrap_or_else(unix_time::current_unix_millis);
-				conn.execute(
-					"INSERT INTO chat_messages (stored_id, chat_key, room_id, author, origin_participant_id, timestamp, body, body_kind, searchable_content, status, reply_to, edited_at, request, unread, order_seq, revision_body, revision_edited_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, 0, 0, ?12, NULL, NULL)",
-					params![
-						stored_id,
-						room.chat_key,
-						room.room_id,
-						dao::author_code(ChatMessageAuthor::User),
-						"user",
-						dao::to_i64(timestamp),
-						body_bytes,
-						body_kind,
-						searchable,
-						dao::status_code(status),
-						reply_to,
-						order,
-					],
-				)?;
-				database::bump_revision(conn)?;
-				let row = dao::load_message_row(conn, &room.chat_key, &stored_id)?
-					.ok_or(ChatStoreError::UnknownMessage)?;
-				let action = ChatUserAction::NewMessage {
-					body,
-					reply_to: reply_to.map(|id| chat_rooms::chat_product_message_id(&room.chat_key, &id)),
-					message_id: Some(stored_id.clone()),
-					timestamp: Some(timestamp),
-				};
-				let undo = ChatActionUndo::FailMessage {
-					message: ActedMessage { stored_id, order },
-				};
-				let actions = pending_actions(origin, &product, &room, action, undo);
-				let message = queries::native_message_from_row(conn, &row)?;
-				Ok((NativeChatSentMessage { message, route }, actions))
-			})
-			.await
+				},
+				None => dao::new_message_id(),
+			};
+			if chat_rooms::chat_product_message_id(&room.chat_key, &stored_id) != stored_id ||
+				dao::message_exists(conn, &stored_id)? ||
+				dao::message_in_room(
+					conn,
+					&room.chat_key,
+					&chat_rooms::chat_stored_message_id(&room.chat_key, &stored_id),
+				)? {
+				return Err(ChatStoreError::InvalidData {
+					reason: format!("message id already stored: {stored_id}"),
+				});
+			}
+			if let Some(reply_to) = &reply_to &&
+				!dao::message_in_room(conn, &room.chat_key, reply_to)?
+			{
+				return Err(ChatStoreError::UnknownMessage);
+			}
+			let route = if routing_owner(origin.clone(), &room).is_some() {
+				NativeChatSendRoute::UserAction
+			} else {
+				NativeChatSendRoute::MessagePosted
+			};
+			let status = match route {
+				NativeChatSendRoute::UserAction => ChatMessageStatus::Preparing,
+				NativeChatSendRoute::MessagePosted => ChatMessageStatus::Sent,
+			};
+			let (body_bytes, body_kind, searchable) = dao::encode_body_parts(&body);
+			let order = dao::next_order(conn)?;
+			let timestamp = timestamp.unwrap_or_else(unix_time::current_unix_millis);
+			conn.execute(
+				r#"INSERT INTO chat_messages (
+					       stored_id, chat_key, room_id, author, origin_participant_id, timestamp,
+					       body, body_kind, searchable_content, status, reply_to, edited_at,
+					       request, unread, order_seq, revision_body, revision_edited_at
+					   )
+					   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, 0, 0, ?12, NULL, NULL)"#,
+				params![
+					stored_id,
+					room.chat_key,
+					room.room_id,
+					dao::author_code(ChatMessageAuthor::User),
+					"user",
+					dao::to_i64(timestamp),
+					body_bytes,
+					body_kind,
+					searchable,
+					dao::status_code(status),
+					reply_to,
+					order,
+				],
+			)?;
+			database::bump_revision(conn)?;
+			let row = dao::load_message_row(conn, &room.chat_key, &stored_id)?
+				.ok_or(ChatStoreError::UnknownMessage)?;
+			let action = ChatUserAction::NewMessage {
+				body,
+				reply_to: reply_to
+					.map(|id| chat_rooms::chat_product_message_id(&room.chat_key, &id)),
+				message_id: Some(stored_id.clone()),
+				timestamp: Some(timestamp),
+			};
+			let undo = ChatActionUndo::FailMessage { message: ActedMessage { stored_id, order } };
+			let actions = pending_actions(origin, &product, &room, action, undo);
+			let message = queries::native_message_from_row(conn, &row)?;
+			Ok((NativeChatSentMessage { message, route }, actions))
+		})
+		.await
 	}
 
 	/// Mark messages up to `through_order`, or all messages, seen.
@@ -629,32 +641,39 @@ impl SqliteChatStore {
 		let declaration = self.declaration(product_id, room_id);
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
-		self
-			.write_user_action(origin, declaration, move |conn, origin| {
-				let room =
-					dao::load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
-				let seen = unread_from_others(conn, &room.chat_key, through_order)?;
-				let messages = conn.execute(
-					"UPDATE chat_messages SET unread = 0 WHERE chat_key = ?1 AND unread = 1 AND (?2 IS NULL OR order_seq <= ?2)",
-					params![room.chat_key, through_order],
-				)?;
-				let reactions = conn.execute(
-					"UPDATE chat_message_reactions SET seen = 1 WHERE seen = 0 AND stored_id IN (SELECT stored_id FROM chat_messages WHERE chat_key = ?1 AND (?2 IS NULL OR order_seq <= ?2))",
-					params![room.chat_key, through_order],
-				)?;
-				let revision = if messages > 0 || reactions > 0 {
-					database::bump_revision(conn)?
-				} else {
-					database::commit_revision_in(conn)?
-				};
-				let outcome = NativeChatSeenOutcome {
-					messages: dao::count_u32(messages),
-					reactions: dao::count_u32(reactions),
-					commit_revision: revision,
-				};
-				Ok((outcome, seen_actions(origin, &product, &room, seen)))
-			})
-			.await
+		self.write_user_action(origin, declaration, move |conn, origin| {
+			let room =
+				dao::load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
+			let seen = unread_from_others(conn, &room.chat_key, through_order)?;
+			let messages = conn.execute(
+				r#"UPDATE chat_messages
+					   SET unread = 0
+					   WHERE chat_key = ?1 AND unread = 1 AND (?2 IS NULL OR order_seq <= ?2)"#,
+				params![room.chat_key, through_order],
+			)?;
+			let reactions = conn.execute(
+				r#"UPDATE chat_message_reactions
+					   SET seen = 1
+					   WHERE seen = 0 AND stored_id IN (
+					       SELECT stored_id
+					       FROM chat_messages
+					       WHERE chat_key = ?1 AND (?2 IS NULL OR order_seq <= ?2)
+					   )"#,
+				params![room.chat_key, through_order],
+			)?;
+			let revision = if messages > 0 || reactions > 0 {
+				database::bump_revision(conn)?
+			} else {
+				database::commit_revision_in(conn)?
+			};
+			let outcome = NativeChatSeenOutcome {
+				messages: dao::count_u32(messages),
+				reactions: dao::count_u32(reactions),
+				commit_revision: revision,
+			};
+			Ok((outcome, seen_actions(origin, &product, &room, seen)))
+		})
+		.await
 	}
 
 	/// Mark only the indicated messages and reactions seen, by product-visible
@@ -704,11 +723,15 @@ impl SqliteChatStore {
 			};
 			let messages = mark(
 				&message_ids,
-				"UPDATE chat_messages SET unread = 0 WHERE stored_id = ?1 AND unread = 1",
+				r#"UPDATE chat_messages
+				   SET unread = 0
+				   WHERE stored_id = ?1 AND unread = 1"#,
 			)?;
 			let reactions = mark(
 				&reaction_message_ids,
-				"UPDATE chat_message_reactions SET seen = 1 WHERE stored_id = ?1 AND seen = 0",
+				r#"UPDATE chat_message_reactions
+				   SET seen = 1
+				   WHERE stored_id = ?1 AND seen = 0"#,
 			)?;
 			let commit_revision = if messages > 0 || reactions > 0 {
 				database::bump_revision(conn)?
@@ -823,7 +846,9 @@ impl SqliteChatStore {
 	pub async fn fail_interrupted_sends(&self) -> Result<usize, ChatStoreError> {
 		self.write(|conn| {
 			let failed = conn.execute(
-				"UPDATE chat_messages SET status = ?1 WHERE author = ?2 AND status = ?3",
+				r#"UPDATE chat_messages
+				   SET status = ?1
+				   WHERE author = ?2 AND status = ?3"#,
 				params![
 					dao::status_code(ChatMessageStatus::Failed),
 					dao::author_code(ChatMessageAuthor::User),

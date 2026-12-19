@@ -424,6 +424,33 @@ fn a_refusal_that_fails_to_commit_leaves_the_next_refusal_working() {
 }
 
 #[test]
+fn a_local_edit_keeps_the_accepted_revision_when_the_previous_owner_refuses() {
+	let (_dir, store, ctx, mut actions) = registered_room();
+	send(&store, &ctx, "m1");
+	let sent = handed(&mut actions).pop().unwrap();
+	block_on(store.settle_user_action(sent, ChatUserActionVerdict::Accepted)).unwrap();
+	let text = |text: &str| ChatMessageBody::Text { text: text.into() };
+	block_on(store.edit_user_message(&ctx.product_id, ROOM, "m1", text("second"), Some(10)))
+		.unwrap();
+	let pending = handed(&mut actions).pop().unwrap();
+	let (sender, mut later) = mpsc::unbounded();
+	store.install_user_actions(sink(sender), signed_in());
+	block_on(store.edit_user_message(&ctx.product_id, ROOM, "m1", text("local"), Some(11)))
+		.unwrap();
+	let mut refusals = store.subscribe_refusals(&ctx.product_id, ROOM);
+	block_on(store.settle_user_action(pending, refused())).unwrap();
+
+	let shown = &messages(&store, &ctx, ROOM)[0];
+	let revision = Some(NativeChatRevision { body: text("text of m1"), edited_at: None });
+	assert_eq!(
+		(&shown.body, shown.edited_at, &shown.revision),
+		(&text("local"), Some(11), &revision)
+	);
+	assert!(handed(&mut later).is_empty(), "a local edit is not dispatched");
+	assert!(refusals.try_recv().is_err(), "the visible edit was not refused");
+}
+
+#[test]
 fn two_owners_refusing_their_edits_keep_the_last_local_body() {
 	for (newer_first, expected) in [(false, "text of m1"), (true, "text of m1"), (false, "local")] {
 		let (_dir, store, ctx, mut earlier) = registered_room();
