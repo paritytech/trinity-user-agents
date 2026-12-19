@@ -98,17 +98,17 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 	) -> Subscription<HostChatListSubscribeItem, CallError<HostChatListSubscribeError>> {
 		version(request)
 			.exec(|()| async move {
-				let access = match self.connection.chat_access::<latest::GenericError>() {
-					Ok(platform) => platform,
-					Err(error) => return Subscription::interrupted(error),
-				};
-				let rooms = access.platform.subscribe_chat_rooms(&self.connection.product);
-				access.streams.guard(Subscription::new(rooms.map(|item| {
-					item.map_err(|error| {
-						warn!(reason = %error.reason, "chat room list platform stream failed");
-						CallError::HostFailure { reason: error.reason }
+				let product = self.connection.product.clone();
+				self.connection
+					.follow_chat::<_, latest::GenericError>(move |platform, streams| {
+						let rooms = platform.subscribe_chat_rooms(&product);
+						streams.guard(Subscription::new(rooms.map(|item| {
+							item.map_err(|error| {
+								warn!(reason = %error.reason, "chat room list platform stream failed");
+								CallError::HostFailure { reason: error.reason }
+							})
+						})))
 					})
-				})))
 			})
 			.await
 	}

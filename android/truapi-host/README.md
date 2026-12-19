@@ -125,8 +125,12 @@ Store-backed workers start with Chat disabled. Call `setChatEnabled(true)` on th
 execution the attempt opened when the Chat surface binds; each worker restart opens
 a new execution that starts disabled. Call it with `false` when the current owner
 unbinds. While Chat is disabled, the product's Chat calls and
-`WorkerExecution.publishChatAction` are refused with `Denied`. Unbinding or changing
-sessions ends Chat streams and prevents action replay without stopping Pocket. Use `markMessagesSeen` with
+`WorkerExecution.publishChatAction` are refused with `Denied`, and the
+product's Chat subscriptions stay open without delivering, so a worker that
+Pocket started first keeps the action and room-list streams it opened at
+startup. Each binding resumes them with its own actions only: unbinding drops
+undelivered actions without stopping Pocket, and changing sessions ends the
+streams. Use `markMessagesSeen` with
 separate lists of visible message ids and reaction targets, not sender timestamps.
 
 Before a host switches product rooms to the store, it imports each existing

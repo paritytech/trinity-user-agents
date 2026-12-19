@@ -1424,8 +1424,11 @@ impl NativeProductExecution {
 	/// Bind or unbind Chat without stopping the worker's other modalities.
 	///
 	/// Store-backed worker executions start unbound, and each worker restart
-	/// opens a new one. Repeating the current state is a no-op, and a closed
-	/// execution stays closed.
+	/// opens a new one. While unbound, the product's Chat calls and
+	/// `WorkerExecution.publish_chat_action` are refused with `Denied`, and the
+	/// product's Chat subscriptions stay open without delivering. Each binding
+	/// resumes them with its own actions only. Repeating the current state is a
+	/// no-op, and a closed execution stays closed.
 	pub fn set_chat_enabled(&self, enabled: bool) {
 		if self.transport.adapters.chat_platform.is_some() && !self.transport.is_closed() {
 			self.transport.adapters.actions.chat.set_enabled(enabled);
