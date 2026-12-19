@@ -577,13 +577,16 @@ impl RuntimeServices {
 		self.materials.get().cloned()
 	}
 
-	/// Install the core's feature flags. Set-once, so every reader follows
-	/// the table the host fills. Returns whether this call installed them.
+	/// Install the core's feature flags.
+	///
+	/// Set-once, so every reader follows the table the host fills. Returns
+	/// whether this call installed them.
 	pub fn install_flags(&self, flags: Arc<CoreFlags>) -> bool {
 		self.flags.set(flags).is_ok()
 	}
 
 	/// Whether `flag` is on: its override, else its Firebase value, else off.
+	///
 	/// Off until [`Self::install_flags`] has run.
 	pub fn flag(&self, flag: CoreFlag) -> bool {
 		self.flags.get().is_some_and(|flags| flags.is_enabled(flag))

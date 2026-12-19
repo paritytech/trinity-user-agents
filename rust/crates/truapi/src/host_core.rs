@@ -328,8 +328,10 @@ impl<Role> HostRuntime<Role> {
 	}
 
 	/// Install the core's feature flags, the table the host fills and the
-	/// core reads. Set-once; returns whether this call installed them. A host
-	/// that installs none runs with every flag off.
+	/// core reads.
+	///
+	/// Set-once. Returns whether this call installed them. A host that
+	/// installs none runs with every flag off.
 	pub fn set_flags(&self, flags: Arc<CoreFlags>) -> bool {
 		self.services.install_flags(flags)
 	}
