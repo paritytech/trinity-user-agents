@@ -1908,7 +1908,9 @@ impl SqliteChatStore {
 					.ok_or(ChatStoreError::UnknownMessage)?;
 				let mut message = native_message_from_row(conn, &row)?;
 				let reply_to = reply_to.map(|id| chat_product_message_id(&room.chat_key, &id));
-				if route == NativeChatSendRoute::UserAction && let Some(account) = sender.account()? {
+				if route == NativeChatSendRoute::UserAction &&
+					let Some(account) = sender.account()?
+				{
 					let stored = ActedMessage { stored_id, order };
 					let entry = outbox::host_message(&room, &stored, timestamp, body, reply_to);
 					outbox::insert_entry(conn, &account, &room.chat_key, &entry, Some(&stored))?;

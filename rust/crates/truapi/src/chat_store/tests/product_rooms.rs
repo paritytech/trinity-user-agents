@@ -2,8 +2,8 @@
 //! database, its open screen shows what the product gives, and the user's
 //! actions go to the product only while the room keeps its messages there.
 
-mod ownership;
 mod outbox;
+mod ownership;
 mod worker;
 
 use std::{
