@@ -130,6 +130,8 @@ Android and iOS import each legacy room separately. If a room has an invalid
 footer, its history stays read-only in native storage. An edited message keeps
 its latest text and the one revision that edit replaced, as an edit in the
 store does; older revisions stay only in the native tables.
+If a product deletes a quoted message before Android saves the reply, Android
+keeps the draft and tells the user the reply was not sent.
 Native screens observe the current revision and subsequent commits through
 `NativeChatStore.observeRevisions` and refresh their views without polling.
 Chat access follows the live binding and signed-in session, independently of

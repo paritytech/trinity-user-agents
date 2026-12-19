@@ -1,5 +1,9 @@
 package io.paritytech.polkadotapp.feature_chats_impl.data.rustchat
 
+import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.every
+import io.mockk.mockk
 import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
 import io.paritytech.polkadotapp.feature_chats_api.domain.ProductChatStoreAccess
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
@@ -30,10 +34,12 @@ import uniffi.truapi.ChatMessageAuthor
 import uniffi.truapi.ChatMessageBody
 import uniffi.truapi.ChatMessageStatus
 import uniffi.truapi.ChatRoomFooter
+import uniffi.truapi.ChatStoreException
 import uniffi.truapi.ImportedChatMessage
 import uniffi.truapi.ImportedChatReaction
 import uniffi.truapi.ImportedProductRoom
 import uniffi.truapi.LegacyRoomOwnership
+import uniffi.truapi.NativeChatMessage
 import uniffi.truapi.NativeChatStore
 import uniffi.truapi.ProductId
 import uniffi.truapi.openChatStore
@@ -310,6 +316,35 @@ class RustProductChatReaderTest {
 
         assertTrue(refused.exceptionOrNull() is QuotedMessageUnavailableError)
         assertEquals(listOf("product-1"), reader.messagesFlow(chatId, ref).first().map { it.id })
+    }
+
+    @Test
+    fun `a quote deleted between lookup and write also refuses the reply`() = runTest {
+        val store = mockk<NativeChatStore>()
+        val quoted = mockk<NativeChatMessage> {
+            every { messageId } returns "product-1"
+            every { storedId } returns "stored-1"
+            every { order } returns 1L
+        }
+        coEvery { store.messages(productId, roomId, null, any()) } returns listOf(quoted)
+        coEvery { store.appendUserMessage(productId, roomId, "reply", any(), "stored-1", 200uL) } throws ChatStoreException.UnknownMessage()
+        val reader = RustProductChatReader(FakeAccess(store))
+        val ref = checkNotNull(reader.ref(chatId))
+        val reply = ChatMessage(
+            id = "reply",
+            chatId = chatId,
+            timestamp = 200,
+            origin = ChatMessageOrigin.User,
+            content = ChatMessage.Content.Text("hello"),
+            status = ChatMessage.Status.IS_DELIVERED,
+            sortOrder = null,
+            replyToMessageId = "product-1",
+        )
+
+        val refused = runCatching { reader.appendUserMessage(chatId, ref, reply) }
+
+        assertTrue(refused.exceptionOrNull() is QuotedMessageUnavailableError)
+        coVerify(exactly = 1) { store.appendUserMessage(productId, roomId, "reply", any(), "stored-1", 200uL) }
     }
 
     private fun room(
