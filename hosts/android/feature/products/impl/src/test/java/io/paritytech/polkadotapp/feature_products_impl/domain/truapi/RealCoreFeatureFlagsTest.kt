@@ -28,6 +28,7 @@ import uniffi.truapi.CoreFlag
 import uniffi.truapi.CoreFlagState
 import uniffi.truapi.NativeCoreDatabaseException
 import uniffi.truapi.NativeFlagOverrideException
+import uniffi.truapi.RemoteFlag
 import java.io.File
 
 class RealCoreFeatureFlagsTest {
@@ -51,7 +52,7 @@ class RealCoreFeatureFlagsTest {
         }
         runCurrent()
 
-        flags.setRemoteValues(mapOf("materials_enabled" to true))
+        flags.setRemoteValues(listOf(RemoteFlag("materials_enabled", true)))
         runCurrent()
         flags.setOverride(CoreFlag.MATERIALS_ENABLED, false).getOrThrow()
         runCurrent()
@@ -86,7 +87,7 @@ class RealCoreFeatureFlagsTest {
     fun `a flag reads as the core decides it from the forwarded values`() = runTest {
         val flags = coreFeatureFlagsUnder(tempFolder.root)
 
-        flags.setRemoteValues(mapOf("collectibles_enabled" to true, "not_a_core_flag" to true))
+        flags.setRemoteValues(listOf(RemoteFlag("collectibles_enabled", true), RemoteFlag("not_a_core_flag", true)))
 
         assertEquals(
             mapOf(CoreFlag.COLLECTIBLES_ENABLED to true, CoreFlag.MATERIALS_ENABLED to false),
@@ -101,7 +102,7 @@ class RealCoreFeatureFlagsTest {
         flagsOfABuild(debugMenu = true).setOverride(CoreFlag.MATERIALS_ENABLED, true).getOrThrow()
 
         val afterRestart = flagsOfABuild(debugMenu = true)
-        afterRestart.setRemoteValues(mapOf("materials_enabled" to false))
+        afterRestart.setRemoteValues(listOf(RemoteFlag("materials_enabled", false)))
 
         assertEquals(
             CoreFlagState(CoreFlag.MATERIALS_ENABLED, "materials_enabled", remoteEnabled = false, overrideEnabled = true, enabled = true),
@@ -130,7 +131,7 @@ class RealCoreFeatureFlagsTest {
     fun `flags read off and say why when the core database cannot be opened`() = runTest {
         val flags = coreFeatureFlagsUnder(noBackupFilesDir = tempFolder.newFile())
 
-        flags.setRemoteValues(mapOf("materials_enabled" to true))
+        flags.setRemoteValues(listOf(RemoteFlag("materials_enabled", true)))
 
         assertFailureOf<NativeCoreDatabaseException.Unavailable>(flags.store)
         assertEquals(

@@ -23,6 +23,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import uniffi.truapi.CoreFlag
+import uniffi.truapi.RemoteFlag
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -116,11 +117,11 @@ class RealRemoteConfigService @Inject constructor(
     private suspend fun forwardFlagsToCore() {
         flagForwardingMutex.withLock {
             runCancellableCatching {
-                val enabledByKey = dataSource.keys().mapNotNull { key ->
-                    dataSource.getString(key).toBooleanStrictOrNull()?.let { enabled -> key to enabled }
+                val onOffValues = dataSource.keys().mapNotNull { key ->
+                    dataSource.getString(key).toBooleanStrictOrNull()?.let { enabled -> RemoteFlag(key, enabled) }
                 }
 
-                coreFeatureFlags.setRemoteValues(enabledByKey.toMap())
+                coreFeatureFlags.setRemoteValues(onOffValues)
             }.logFailure("Failed to forward Remote Config flags to the core")
         }
     }

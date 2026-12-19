@@ -22,6 +22,7 @@ import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import uniffi.truapi.CoreFlag
+import uniffi.truapi.RemoteFlag
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RealRemoteConfigServiceTest {
@@ -34,7 +35,7 @@ class RealRemoteConfigServiceTest {
         every { configUpdates() } returns configUpdates
     }
 
-    private val forwarded = mutableListOf<Map<String, Boolean>>()
+    private val forwarded = mutableListOf<List<RemoteFlag>>()
     private val coreFeatureFlags = mockk<CoreFeatureFlags> {
         every { setRemoteValues(capture(forwarded)) } just runs
     }
@@ -53,7 +54,10 @@ class RealRemoteConfigServiceTest {
 
         startForwarding(service())
 
-        assertEquals(listOf(mapOf("materials_enabled" to true, "collectibles_enabled" to false)), forwarded)
+        assertEquals(
+            listOf(listOf(RemoteFlag("materials_enabled", true), RemoteFlag("collectibles_enabled", false))),
+            forwarded
+        )
     }
 
     // App start runs the initializers on the main thread, in a scope that starts a coroutine where it is launched.
@@ -68,7 +72,7 @@ class RealRemoteConfigServiceTest {
         runCurrent()
 
         assertEquals(
-            emptyList<Map<String, Boolean>>() to listOf(mapOf("materials_enabled" to true)),
+            emptyList<List<RemoteFlag>>() to listOf(listOf(RemoteFlag("materials_enabled", true))),
             forwardedWhereStarted to forwarded
         )
     }
@@ -78,7 +82,7 @@ class RealRemoteConfigServiceTest {
     fun `a synced flag read answers from the values the sync fetched`() = runTest {
         activatedValues["collectibles_enabled"] = "false"
         every { coreFeatureFlags.isEnabled(CoreFlag.COLLECTIBLES_ENABLED) } answers {
-            forwarded.last().getValue("collectibles_enabled")
+            forwarded.last().single { value -> value.key == "collectibles_enabled" }.enabled
         }
         coEvery { dataSource.sync() } coAnswers {
             activatedValues["collectibles_enabled"] = "true"
@@ -112,7 +116,10 @@ class RealRemoteConfigServiceTest {
         configUpdates.emit(setOf("materials_enabled"))
         runCurrent()
 
-        assertEquals(mapOf("materials_enabled" to true, "collectibles_enabled" to true), forwarded.last())
+        assertEquals(
+            listOf(RemoteFlag("materials_enabled", true), RemoteFlag("collectibles_enabled", true)),
+            forwarded.last()
+        )
     }
 
     // The listener fetches and activates on its own. Before the first sync has set the environment signal, that

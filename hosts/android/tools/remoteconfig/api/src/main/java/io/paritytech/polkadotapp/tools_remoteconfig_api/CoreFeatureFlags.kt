@@ -3,6 +3,7 @@ package io.paritytech.polkadotapp.tools_remoteconfig_api
 import kotlinx.coroutines.flow.Flow
 import uniffi.truapi.CoreFlag
 import uniffi.truapi.CoreFlagState
+import uniffi.truapi.RemoteFlag
 
 /**
  * The on/off flags the core declares.
@@ -29,7 +30,7 @@ interface CoreFeatureFlags {
      *
      * A flag whose key is missing has no Firebase value afterwards. A key the core does not declare is ignored.
      */
-    fun setRemoteValues(values: Map<String, Boolean>)
+    fun setRemoteValues(values: List<RemoteFlag>)
 
     /**
      * Makes [flag] read [enabled] from now on and after a restart, whatever Firebase holds. Setting a flag back to

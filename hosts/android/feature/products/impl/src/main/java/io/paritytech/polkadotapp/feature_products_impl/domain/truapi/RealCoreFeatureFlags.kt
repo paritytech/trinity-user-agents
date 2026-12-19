@@ -30,7 +30,7 @@ class RealCoreFeatureFlags @Inject constructor(
     private val dispatchers: CoroutineDispatchers,
 ) : CoreFeatureFlags {
     // A failed open is kept, so the runtime fails to start for the reason the flags read off.
-    val store: Result<CoreFlagStore> by lazy {
+    internal val store: Result<CoreFlagStore> by lazy {
         runCatching {
             CoreFlagStore.open(
                 truapiDatabaseDirectory(context).apply { mkdirs() }.absolutePath,
@@ -46,9 +46,9 @@ class RealCoreFeatureFlags @Inject constructor(
     override fun observeFlags(): Flow<Result<List<CoreFlagState>>> =
         changes.map { store.map { opened -> opened.flags() } }.flowOn(dispatchers.io)
 
-    override fun setRemoteValues(values: Map<String, Boolean>) {
+    override fun setRemoteValues(values: List<RemoteFlag>) {
         store.onSuccess { opened ->
-            opened.setRemoteFlags(values.map { (key, enabled) -> RemoteFlag(key, enabled) })
+            opened.setRemoteFlags(values)
             changes.update { count -> count + 1 }
         }
     }
