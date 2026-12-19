@@ -1,6 +1,7 @@
 import Foundation
 
 /// The paging and jump parts of the room screen.
+@MainActor
 extension ChatPresenter {
     func loadOlderMessages() {
         interactor.loadOlderMessages()

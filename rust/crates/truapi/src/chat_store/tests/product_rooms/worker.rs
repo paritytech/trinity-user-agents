@@ -6,20 +6,27 @@ use parity_scale_codec::{Decode, Encode};
 use truapi::{
 	CallError, WIRE_CODEC_VERSION,
 	latest::{
-		ChatUserAction, HostHandshakeRequest, HostPlatform, ProductChatMessagesQueryResponse,
-		ProductChatUserActionRequest, ProductChatUserActionResponse,
+		ChatRoomRegistrationStatus, ChatUserAction, HostHandshakeRequest, HostPlatform,
+		ProductChatMessagesQueryResponse, ProductChatUserActionRequest,
+		ProductChatUserActionResponse,
 	},
 	versioned::{chat, system},
 };
 
-use super::{ROOM, Screen, finish, kept_room, key, open_product_room};
+use super::{
+	PRODUCT_SOURCE, ProductRoomKey, ROOM, Screen, finish, open_product_room, open_store,
+	product_ctx, room, room_request,
+};
 use crate::{
 	FrameSink, HostRuntime, ProductRuntime, SigningHost, SigningHostConfig, Spawner, WorkerAttempt,
 	WorkerOpenError, WorkerTransport,
 	frame::{
-		MESSAGE_TYPE_RECEIVE, MESSAGE_TYPE_REQUEST, MESSAGE_TYPE_START, Payload, ProtocolMessage,
+		MESSAGE_TYPE_RECEIVE, MESSAGE_TYPE_REQUEST, MESSAGE_TYPE_RESPONSE, MESSAGE_TYPE_START,
+		Payload, ProtocolMessage,
 	},
-	generated::wire_table::{CHAT_MESSAGES_QUERY, CHAT_USER_ACTION, SYSTEM_HANDSHAKE},
+	generated::wire_table::{
+		CHAT_CREATE_ROOM, CHAT_MESSAGES_QUERY, CHAT_USER_ACTION, SYSTEM_HANDSHAKE,
+	},
 	host_logic::root_entropy::RootEntropy,
 	platform::{ExecutableKind, HostInfo, PlatformInfo, ProductContext},
 	test_support,
@@ -36,8 +43,9 @@ struct Calls(mpsc::Sender<ProtocolMessage>);
 impl FrameSink for Calls {
 	fn emit_frame(&self, frame: Vec<u8>) {
 		let message = ProtocolMessage::decode(&mut frame.as_slice()).unwrap();
-		if message.payload.message_type == MESSAGE_TYPE_START &&
-			message.payload.trait_id == CHAT_USER_ACTION.trait_id
+		if message.payload.trait_id == CHAT_USER_ACTION.trait_id &&
+			(message.payload.message_type == MESSAGE_TYPE_START ||
+				message.payload.message_type == MESSAGE_TYPE_RESPONSE)
 		{
 			self.0.send(message).unwrap();
 		}
@@ -64,9 +72,34 @@ fn answer(socket: &ProductRuntime, mut call: ProtocolMessage, value: impl Encode
 	finish(socket.receive_frame(call.encode())).unwrap();
 }
 
+fn declare(socket: &ProductRuntime, calls: &mpsc::Receiver<ProtocolMessage>) -> String {
+	let frame = ProtocolMessage {
+		request_id: "declare".into(),
+		payload: Payload {
+			trait_id: CHAT_CREATE_ROOM.trait_id,
+			method_id: CHAT_CREATE_ROOM.method_id,
+			message_type: MESSAGE_TYPE_REQUEST,
+			value: chat::HostChatCreateRoomRequest::V2(room_request(ROOM, PRODUCT_SOURCE)).encode(),
+		},
+	};
+	finish(socket.receive_frame(frame.encode())).unwrap();
+	let answer = calls.recv_timeout(test_support::ANSWER_WAIT).unwrap();
+	assert_eq!(answer.request_id, "declare");
+	let response: Result<
+		chat::HostChatCreateRoomResponse,
+		CallError<chat::HostChatCreateRoomError>,
+	> = Decode::decode(&mut answer.payload.value.as_slice()).unwrap();
+	let Ok(chat::HostChatCreateRoomResponse::V2(created)) = response else {
+		panic!("the native store accepts a product room: {response:?}");
+	};
+	assert_eq!(created.status, ChatRoomRegistrationStatus::New);
+	created.room_id
+}
+
 #[test]
 fn only_ready_sockets_take_product_room_calls_and_disconnect_never_replays_an_action() {
-	let (_dir, store, ctx, generation) = kept_room();
+	let (_dir, _path, store) = open_store();
+	let ctx = product_ctx("example.dot");
 	let store = Arc::new(store);
 	let config = SigningHostConfig::new(
 		HostInfo {
@@ -95,6 +128,10 @@ fn only_ready_sockets_take_product_room_calls_and_disconnect_never_replays_an_ac
 		Arc::new(Calls(send)),
 	);
 	handshake(&standalone, WIRE_CODEC_VERSION);
+	let room_id = declare(&standalone, &standalone_calls);
+	let declared = room(&store, &ctx, &room_id).unwrap();
+	assert_eq!(declared.config, PRODUCT_SOURCE);
+	let generation = declared.config_generation;
 	let _claim = host.hold_worker(&ctx.product_id).unwrap();
 	let attempt = starts.recv_timeout(test_support::ANSWER_WAIT).unwrap();
 	let execution = host
@@ -111,7 +148,9 @@ fn only_ready_sockets_take_product_room_calls_and_disconnect_never_replays_an_ac
 	let (first, first_calls) = connect();
 	handshake(&first, WIRE_CODEC_VERSION);
 	let screen = Arc::new(Screen::default());
-	let _room = finish(open_product_room(&store, key(&ctx), screen.clone())).unwrap();
+	let declared_key =
+		ProductRoomKey { product_id: ctx.product_id.clone(), room_id: room_id.clone() };
+	let _room = finish(open_product_room(&store, declared_key, screen.clone())).unwrap();
 	let page = standalone_calls.recv_timeout(test_support::ANSWER_WAIT).unwrap();
 	assert_eq!(page.payload.method_id, CHAT_MESSAGES_QUERY.method_id);
 	answer(
@@ -133,7 +172,7 @@ fn only_ready_sockets_take_product_room_calls_and_disconnect_never_replays_an_ac
 			&ctx.product_id,
 			generation,
 			ProductChatUserActionRequest {
-				room_id: ROOM.into(),
+				room_id: room_id.clone(),
 				action: ChatUserAction::Seen { message_id: id.into() },
 			},
 		)

@@ -130,6 +130,8 @@ Android and iOS import each legacy room separately. If a room has an invalid
 footer, its history stays read-only in native storage. An edited message keeps
 its latest text and the one revision that edit replaced, as an edit in the
 store does; older revisions stay only in the native tables.
+If a product deletes a quoted message before Android saves the reply, Android
+keeps the draft and tells the user the reply was not sent.
 Native screens observe the current revision and subsequent commits through
 `NativeChatStore.observeRevisions` and refresh their views without polling.
 A product can register a room for user actions with `chat.registerUserActions`.
@@ -140,16 +142,18 @@ way, and a product reports delivery and reading back as status changes.
 A room whose product keeps its messages (`productSource`) stores none of them
 and takes the user's actions without that registration. A native screen opens
 it with `NativeChatStore.openProductRoom`, which pages the window the core
-holds and sends the user's actions. A quote can load older pages. Closing
-the room ends a jump waiting for the first page. Pages and actions waiting
+holds and sends the user's actions. The newest page includes live changes
+and confirmed sends that arrived while it loaded. A quote can load older
+pages. Closing the room ends a jump waiting for the first page. Pages and actions waiting
 for a Worker do not cross a change of message source.
 An opening socket cannot take over the room until it handshakes and its
 Worker has started. The signed-in account's outbox retries a new message
 under the same id and timestamp after a lost answer, including after a restart.
 It does not repeat an edit or reaction the product may have applied. A delivery
 or read receipt settles the send even if the answer never arrives.
-The store still refuses `productSource` at
-`createRoom` until the hosts turn it on.
+On iOS and Android, `createRoom` accepts `productSource: true` and refuses
+`reactionDetails: true`. If the room knows the quote is missing before it
+queues a reply, the composer keeps the draft.
 On iOS and Android, outbox entries for the signed-in account distinguish a
 pending message from a failed one. The user can discard failures, retry a
 send the core gave up on under its original id, or send stale text as a new
@@ -162,7 +166,8 @@ The [Playground conversation](playground/README.md) keeps bounded lists of
 recent sends and deletions in product storage to limit repeats after a restart.
 When another runtime takes the same store, the previous runtime's workers
 can no longer write to it. Its product windows close and their cache is not
-shared. The new runtime resumes pending sends only for the signed-in account
+shared. Answers to host-stored actions already sent still count.
+The new runtime resumes pending sends only for the signed-in account
 and only on the room terms the user accepted.
 Chat access follows the live binding and signed-in session, independently of
 Pocket on the same worker. The [Playground conversation](playground/README.md#conversation-between-two-devices)

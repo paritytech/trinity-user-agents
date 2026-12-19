@@ -223,9 +223,9 @@ pub async fn open_product_room(
 		state: Mutex::new(state),
 	});
 	let delivery = spawner.spawn_observation(deliver(store.clone(), shown_receiver, observer, hub));
-	let outbox = spawner.spawn_observation(Arc::clone(&session).follow_outbox());
-	let feed = spawner.spawn_observation(Arc::clone(&session).follow(events));
 	session.spawn_first_page(0);
+	let feed = spawner.spawn_observation(Arc::clone(&session).follow(events));
+	let outbox = spawner.spawn_observation(Arc::clone(&session).follow_outbox());
 	Ok(Arc::new(NativeProductRoom {
 		session,
 		observations: Mutex::new(vec![delivery, feed, outbox]),
@@ -492,7 +492,10 @@ impl SessionState {
 			CallError::Unsupported |
 			CallError::Cancelled |
 			CallError::HostFailure { .. } => {
-				self.readiness = NativeProductRoomReadiness::Unavailable;
+				// An edge failure cannot finish a concurrent newest-page query.
+				if self.readiness != NativeProductRoomReadiness::Loading {
+					self.readiness = NativeProductRoomReadiness::Unavailable;
+				}
 				NativeProductRoomPage::Unavailable
 			},
 		}
@@ -609,24 +612,28 @@ impl ProductRoomSession {
 	}
 
 	fn spawn_first_page(self: &Arc<Self>, epoch: u64) {
-		let session = Arc::clone(self);
-		self.spawner.spawn(async move { session.load_first_page(epoch).await });
+		let started = self.update(epoch, |state| {
+			state.readiness = NativeProductRoomReadiness::Loading;
+			state.window.start_first_page()
+		});
+		if started == Some(true) {
+			let session = Arc::clone(self);
+			self.spawner.spawn(async move { session.load_first_page(epoch).await });
+		}
 	}
 
 	async fn load_first_page(&self, epoch: u64) {
-		let started = self.update(epoch, |state| {
-			state.readiness = NativeProductRoomReadiness::Loading;
-		});
-		if started.is_none() {
-			return;
-		}
 		let answer = self.query_page(epoch, ChatPageAnchor::Before { cursor: None }).await;
 		self.update(epoch, |state| match answer {
 			Ok(page) => {
-				state.window.take_first_page(page);
-				state.readiness = NativeProductRoomReadiness::Ready;
+				state.readiness = if state.window.take_first_page(page) {
+					NativeProductRoomReadiness::Ready
+				} else {
+					NativeProductRoomReadiness::Unavailable
+				};
 			},
 			Err(error) => {
+				state.window.first_page_failed();
 				warn!(room_id = %self.key.room_id, error = ?error, "the product gave no newest page");
 				state.readiness = NativeProductRoomReadiness::Unavailable;
 			},
@@ -702,22 +709,25 @@ impl ProductRoomSession {
 		}
 	}
 
-	async fn jump_to(&self, message_id: &str) -> bool {
-		let Some((epoch, _)) = self.current() else {
-			return false;
-		};
+	async fn wait_for_first_page(&self) -> bool {
 		let mut shown = self.shown.subscribe();
 		// The publisher holds the session lock while writing the watch. Never
 		// take that lock while borrowing the watch, including in a predicate.
-		let loaded = shown
+		shown
 			.wait_for(|window| {
 				!window.as_ref().is_ok_and(|shown| {
 					shown.window.readiness == NativeProductRoomReadiness::Loading
 				})
 			})
 			.await
-			.is_ok_and(|window| window.is_ok());
-		if !loaded {
+			.is_ok_and(|window| window.is_ok())
+	}
+
+	async fn jump_to(&self, message_id: &str) -> bool {
+		let Some((epoch, _)) = self.current() else {
+			return false;
+		};
+		if !self.wait_for_first_page().await {
 			return false;
 		}
 		let found = || {
@@ -785,14 +795,21 @@ impl ProductRoomSession {
 		// product created it or its feed brings it.
 		let at_newest_end = self.lock().window.is_at_newest_end();
 		if !at_newest_end {
-			self.load_first_page(epoch).await;
+			self.spawn_first_page(epoch);
+			if !self.wait_for_first_page().await || !self.lock().window.is_at_newest_end() {
+				return refused_unsent();
+			}
 		}
 		if self.current() != Some((epoch, generation)) || !sender.is_current(&self.store) {
 			return refused_unsent();
 		}
 		let answer = self.send(generation, action).await;
 		if self.current() != Some((epoch, generation)) {
-			return NativeProductRoomActionOutcome::Unknown;
+			return match chat_product_room_action_verdict(answer) {
+				ChatUserActionVerdict::Refused { .. } => refused_unsent(),
+				ChatUserActionVerdict::Accepted => NativeProductRoomActionOutcome::Done,
+				ChatUserActionVerdict::Unknown { .. } => NativeProductRoomActionOutcome::Unknown,
+			};
 		}
 		if reply &&
 			matches!(answer, Err(CallError::Domain(ProductChatUserActionError::UnknownMessage)))
@@ -1001,6 +1018,7 @@ impl ProductRoomSession {
 				return;
 			}
 			state.closed = true;
+			state.window.first_page_failed();
 			(state.hold.take(), state.pages.clone())
 		};
 		pages.cancel();

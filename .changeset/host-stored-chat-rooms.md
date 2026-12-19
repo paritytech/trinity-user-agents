@@ -9,8 +9,8 @@ execution opens. The existing `ChatPlatform` calls then read and write product
 rooms, declarations, messages, reactions and one atomic feed update in the
 store; the host's `ChatHostBridge` stays the Chat permission marker and
 answers bot registration and bot-room checks. A host without a store keeps the
-callback path. The store keeps only the default room configuration of the
-mobile hosts and refuses `productSource: true` and `reactionDetails: true`.
+callback path. The native store keeps message history only for rooms with
+`productSource: false` and refuses `reactionDetails: true`.
 
 `NativeChatStore.importProductRoom` moves one existing native product room into the store in one transaction: the room, its messages and reactions, with exact room, message and reply ids preserved. An edited message is imported as an edit in the store keeps it: its latest text and edit time, and in `ImportedChatMessage.revision` the one revision that edit replaced, with the edit time it had. Older revisions are not imported. A per-room marker makes the import idempotent, so a retry or restart never re-imports legacy rows after the room was deleted. It refuses data it cannot keep faithfully instead of storing a partial room, and leaves DMs, contact chats and legacy bots untouched.
 

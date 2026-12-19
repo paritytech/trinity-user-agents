@@ -42,7 +42,8 @@ fn ids(window: &ProductRoomWindow) -> Vec<String> {
 
 fn opened(ids: &[&str], next: Option<&str>) -> ProductRoomWindow {
 	let mut window = ProductRoomWindow::new(SMALL);
-	window.take_first_page(page(ids, next));
+	assert!(window.start_first_page(), "the initial page is not pending yet");
+	assert!(window.take_first_page(page(ids, next)), "the initial page has no competing updates");
 	window
 }
 
@@ -52,10 +53,65 @@ fn opened(ids: &[&str], next: Option<&str>) -> ProductRoomWindow {
 fn the_first_page_shows_the_newest_messages_still_unread() {
 	let mut window = ProductRoomWindow::new(SMALL);
 	assert_eq!(window.older_anchor(), None, "no older page before the newest one");
-	window.take_first_page(page(&["m3", "m4"], Some("c2")));
+	assert!(window.start_first_page(), "the newest page is not pending yet");
+	assert!(window.take_first_page(page(&["m3", "m4"], Some("c2"))), "the newest page fits");
 	let unread: Vec<bool> = window.messages().iter().map(|shown| shown.unread).collect();
 	assert_eq!((ids(&window), unread), (vec!["m3".into(), "m4".into()], vec![true, true]));
 	assert_eq!(window.older_anchor(), Some(before("c2")));
+}
+
+#[test]
+fn a_reload_replays_only_concurrent_changes_including_seen_reactions() {
+	let mut window = opened(&["cached", "m2"], None);
+	assert!(window.start_first_page(), "the screen is reloading");
+	window.begin_reaction("m2", "👍".into()).unwrap();
+	window.apply(ChatFeedUpdate::ReactionPlaced {
+		message_id: "m2".into(),
+		participant_id: "contact".into(),
+		emoji: "👍".into(),
+	});
+	let mark = window.mark_seen(&["m2".into()]).unwrap();
+	window.seen_reported(mark.clone());
+	assert!(!window.start_first_page(), "a concurrent reload must not reset the feed");
+	window.insert_live(contact("m3"));
+	let mut history = page(&["m1", "m2"], Some("c0"));
+	history.messages[1].request = true;
+	assert!(window.take_first_page(history), "the changes fit in one window");
+	assert_eq!(ids(&window), ["m1", "m2", "m3"]);
+	let mut expected = contact("m2");
+	expected.request = true;
+	expected.reactions.push(ChatReactionSummary {
+		emoji: "👍".into(),
+		count: 2,
+		reacted_by_user: true,
+		unseen: false,
+	});
+	assert_eq!(
+		window.cache_entry(),
+		Some(WindowCacheEntry {
+			messages: vec![expected, contact("m3")],
+			seen: Some(mark.clone()),
+			reported_seen: Some(mark),
+		})
+	);
+	assert_eq!(window.older_anchor(), Some(before("c0")));
+	assert_eq!(window.pages.last().unwrap().anchor, super::newest_anchor());
+}
+
+#[test]
+fn a_burst_past_the_limit_rejects_stale_history_instead_of_replaying_a_partial_feed() {
+	let mut window = ProductRoomWindow::new(SMALL);
+	assert!(window.start_first_page(), "the first query is pending");
+	for index in 0..12 {
+		window.insert_live(contact(&format!("m{index}")));
+	}
+	window.remove("deleted");
+	assert!(matches!(window.first_page, FirstPageQuery::Overflow), "the feed is bounded");
+	assert!(!window.take_first_page(page(&["deleted"], None)), "the deletion cannot be replayed");
+	assert_eq!(ids(&window), ["m8", "m9", "m10", "m11"]);
+	assert!(window.start_first_page(), "the next reload starts with a fresh feed");
+	assert!(window.take_first_page(page(&["m11", "m12"], Some("c10"))), "a fresh page fits");
+	assert_eq!(ids(&window), ["m11", "m12"]);
 }
 
 // A window keeps at most its limit, and the user scrolling back gets the
