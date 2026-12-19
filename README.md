@@ -152,6 +152,10 @@ An opening socket cannot take over the room until it handshakes and its
 Worker has started. Product rooms retry transient page failures and read
 receipts, never sends, edits, deletions or reactions. Deletions also clear
 the cached message when the window has scrolled past it.
+Pending edits and reactions appear only on the open screen. A refusal
+discards that operation without reverting receipts or other changes.
+The core waits between failed pages. Cancelling a page releases its end
+of the window so another screen can load it.
 On iOS and Android, `createRoom` accepts `productSource: true` and refuses
 `reactionDetails: true`. The empty state and initial unread marker wait for
 the first page. On iOS an unseen reaction targets its message in the room.

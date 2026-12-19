@@ -37,9 +37,7 @@ use crate::{
 	unix_time::current_unix_millis,
 };
 
-/// How long an end whose page failed waits before the screen can ask it
-/// again, in milliseconds.
-const FAILED_PAGE_PAUSE_MS: u64 = 1_000;
+const FAILED_PAGE_PAUSE: Duration = Duration::from_secs(1);
 
 const SEEN_ATTEMPTS: usize = 3;
 const SEEN_PAUSE: Duration = Duration::from_secs(3);
@@ -103,7 +101,7 @@ pub enum NativeProductRoomPage {
 	},
 	/// The room has no message past this end.
 	End,
-	/// A page for this end is on its way, or failed a moment ago.
+	/// Another caller is loading this end, or the window has closed.
 	Busy,
 	/// The product did not give the page.
 	Failed,
@@ -405,6 +403,32 @@ struct ProductRoomSession {
 	state: Mutex<SessionState>,
 }
 
+/// A cancelled native future must release its reservation in a window
+/// that can still be open on another screen.
+struct PendingRequest<'room> {
+	room: &'room ProductRoomSession,
+	epoch: u64,
+	operation: Option<Operation>,
+}
+
+enum Operation {
+	Change(WindowUndo),
+	Older(Edge),
+	Newer(Edge),
+}
+
+impl Drop for PendingRequest<'_> {
+	fn drop(&mut self) {
+		if let Some(operation) = self.operation.take() {
+			self.room.update(self.epoch, |state| match operation {
+				Operation::Change(undo) => state.window.undo(undo),
+				Operation::Older(previous) => state.older = previous,
+				Operation::Newer(previous) => state.newer = previous,
+			});
+		}
+	}
+}
+
 struct SessionState {
 	/// The configuration generation of the room when the window started.
 	generation: u32,
@@ -429,10 +453,23 @@ struct SessionState {
 enum Edge {
 	Idle,
 	Loading,
-	/// Failed at this time, in milliseconds since the Unix epoch.
+	/// The next request waits until this instant on the session clock.
 	Failed {
-		at: u64,
+		retry_at: Duration,
 	},
+}
+
+impl Edge {
+	fn reserve(&mut self) -> Option<Self> {
+		(*self != Self::Loading).then(|| mem::replace(self, Self::Loading))
+	}
+
+	fn pause(self, now: Duration) -> Duration {
+		match self {
+			Self::Failed { retry_at } => retry_at.saturating_sub(now),
+			Self::Idle | Self::Loading => Duration::ZERO,
+		}
+	}
 }
 
 impl SessionState {
@@ -449,15 +486,6 @@ impl SessionState {
 			seen_sending: false,
 			hold,
 			closed: false,
-		}
-	}
-
-	/// Whether a page for an end in `edge` can be asked now.
-	fn can_ask(edge: Edge) -> bool {
-		match edge {
-			Edge::Idle => true,
-			Edge::Loading => false,
-			Edge::Failed { at } => current_unix_millis().saturating_sub(at) >= FAILED_PAGE_PAUSE_MS,
 		}
 	}
 
@@ -619,18 +647,27 @@ impl ProductRoomSession {
 	async fn load_older(&self) -> NativeProductRoomPage {
 		let asked = {
 			let mut state = self.lock();
-			if state.closed || self.hub.ended() || !SessionState::can_ask(state.older) {
+			if state.closed || self.hub.ended() {
 				return NativeProductRoomPage::Busy;
 			}
 			let Some(anchor) = state.window.older_anchor() else {
 				return NativeProductRoomPage::End;
 			};
-			state.older = Edge::Loading;
+			let Some(previous) = state.older.reserve() else {
+				return NativeProductRoomPage::Busy;
+			};
 			self.emit(&state);
-			(state.epoch, anchor)
+			(state.epoch, anchor, previous)
 		};
-		let (epoch, anchor) = asked;
+		let (epoch, anchor, previous) = asked;
+		let mut pending =
+			PendingRequest { room: self, epoch, operation: Some(Operation::Older(previous)) };
+		let pause = previous.pause(self.timer.now());
+		if self.while_open(epoch, self.timer.sleep(pause)).await.is_none() {
+			return NativeProductRoomPage::Failed;
+		}
 		let answer = self.query_page(epoch, anchor.clone()).await;
+		pending.operation = None;
 		let outcome = self.update(epoch, |state| {
 			state.older = Edge::Idle;
 			match answer {
@@ -641,7 +678,7 @@ impl ProductRoomSession {
 					page_added(state.window.take_older_page(anchor, page))
 				},
 				Err(error) => {
-					state.older = Edge::Failed { at: current_unix_millis() };
+					state.older = Edge::Failed { retry_at: self.timer.now() + FAILED_PAGE_PAUSE };
 					state.page_failed(&error)
 				},
 			}
@@ -652,17 +689,25 @@ impl ProductRoomSession {
 	async fn load_newer(&self) -> NativeProductRoomPage {
 		let asked = {
 			let mut state = self.lock();
-			if state.closed || self.hub.ended() || !SessionState::can_ask(state.newer) {
+			if state.closed || self.hub.ended() {
 				return NativeProductRoomPage::Busy;
 			}
 			let Some(run) = state.window.newer_run() else {
 				return NativeProductRoomPage::End;
 			};
-			state.newer = Edge::Loading;
+			let Some(previous) = state.newer.reserve() else {
+				return NativeProductRoomPage::Busy;
+			};
 			self.emit(&state);
-			(state.epoch, run)
+			(state.epoch, run, previous)
 		};
-		let (epoch, mut run) = asked;
+		let (epoch, mut run, previous) = asked;
+		let mut pending =
+			PendingRequest { room: self, epoch, operation: Some(Operation::Newer(previous)) };
+		let pause = previous.pause(self.timer.now());
+		if self.while_open(epoch, self.timer.sleep(pause)).await.is_none() {
+			return NativeProductRoomPage::Failed;
+		}
 		loop {
 			let answer = self.query_page(epoch, run.request().clone()).await;
 			let step = self.update(epoch, |state| match answer {
@@ -677,14 +722,17 @@ impl ProductRoomSession {
 					},
 				},
 				Err(error) => {
-					state.newer = Edge::Failed { at: current_unix_millis() };
+					state.newer = Edge::Failed { retry_at: self.timer.now() + FAILED_PAGE_PAUSE };
 					Some(state.page_failed(&error))
 				},
 			});
 			match step {
 				None => return NativeProductRoomPage::Failed,
 				Some(None) => continue,
-				Some(Some(outcome)) => return outcome,
+				Some(Some(outcome)) => {
+					pending.operation = None;
+					return outcome;
+				},
 			}
 		}
 	}
@@ -852,10 +900,13 @@ impl ProductRoomSession {
 		let Some(Begun { epoch, generation, action, undo }) = begun else {
 			return refused_unsent();
 		};
+		let mut pending =
+			PendingRequest { room: self, epoch, operation: Some(Operation::Change(undo)) };
 		let answer = self.send(generation, action).await;
 		let outcome = self.outcome(kind, answer);
-		if matches!(outcome, NativeProductRoomActionOutcome::Refused { .. }) {
-			self.update(epoch, |state| state.window.undo(undo));
+		if !matches!(outcome, NativeProductRoomActionOutcome::Refused { .. }) {
+			pending.operation = None;
+			self.update(epoch, |state| state.window.accept(undo));
 		}
 		outcome
 	}

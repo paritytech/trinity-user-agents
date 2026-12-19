@@ -504,6 +504,47 @@ fn a_refused_edit_is_undone_and_carries_the_reason_of_the_product() {
 }
 
 #[test]
+fn a_receipt_during_an_edit_survives_refusal_and_the_cached_page_never_shows_the_draft() {
+	let (_dir, store, ctx, generation) = kept_room();
+	let product = Arc::new(ScriptedProduct::default());
+	let mut sent = message("mine", "user", "original");
+	product.pages.lock().unwrap().push(page(vec![sent.clone()]));
+	let (answer, pending) = oneshot::channel();
+	*product.pending_action.lock().unwrap() = Some(pending);
+	let (room, screen) = open(&store, &ctx, &product);
+	test_support::wait_until(|| screen.ready(), "the first page shows");
+	let mut edit = Box::pin(room.edit("mine".into(), "draft".into()));
+	block_on(async {
+		assert!(futures::poll!(&mut edit).is_pending(), "the Worker has not decided the edit");
+	});
+	update(
+		&store,
+		&ctx,
+		ROOM,
+		ChatFeedUpdate::StatusChanged {
+			message_id: "mine".into(),
+			status: ChatMessageStatus::Read,
+		},
+	)
+	.unwrap();
+	sent.status = ChatMessageStatus::Read;
+	let shown = || screen.last().unwrap().messages[0].message.clone();
+	test_support::wait_until(|| shown().status == ChatMessageStatus::Read, "the receipt arrived");
+	assert_eq!(shown().body, ChatMessageBody::Text { text: "draft".into() });
+	let cached = || store.product_rooms().kept(&key(&ctx), generation).unwrap().messages;
+	assert_eq!(cached(), [sent.clone()]);
+	answer
+		.send(Err(CallError::Domain(ProductChatUserActionError::NotAvailable)))
+		.unwrap();
+	assert!(
+		matches!(finish(edit), NativeProductRoomActionOutcome::Refused { .. }),
+		"the Worker refused the edit"
+	);
+	test_support::wait_until(|| shown() == sent, "only the draft disappeared");
+	assert_eq!(cached(), [sent]);
+}
+
+#[test]
 fn a_deleted_quote_is_distinct_from_other_refusals_of_a_reply() {
 	let (_dir, store, ctx, _) = kept_room();
 	let product = Arc::new(ScriptedProduct::default());

@@ -5,16 +5,19 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ProductRoomRef
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.shareIn
+import kotlinx.coroutines.plus
 import timber.log.Timber
 import uniffi.truapi.NativeChatRefusal
 import uniffi.truapi.NativeChatRefusedAction
@@ -22,10 +25,8 @@ import uniffi.truapi.NativeProductRoom
 import uniffi.truapi.NativeProductRoomActionOutcome
 import uniffi.truapi.NativeProductRoomEdge
 import uniffi.truapi.NativeProductRoomObserver
-import uniffi.truapi.NativeProductRoomPage
 import uniffi.truapi.NativeProductRoomReadiness
 import uniffi.truapi.NativeProductRoomWindow
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * The open windows of the rooms whose product keeps their messages. The core holds each window, pages it and applies
@@ -36,14 +37,32 @@ internal class ProductKeptRooms(
     private val access: ProductChatStoreAccess,
     private val scope: CoroutineScope,
 ) {
-    private val windows = ConcurrentHashMap<ProductRoomRef, Flow<NativeProductRoomWindow>>()
-    private val openRooms = ConcurrentHashMap<ProductRoomRef, NativeProductRoom>()
+    private val windows = mutableMapOf<ProductRoomRef, SharedWindow>()
     private val refusals = MutableSharedFlow<Pair<ProductRoomRef, NativeChatRefusal>>(extraBufferCapacity = REFUSAL_BUFFER)
 
-    /** The windows of the room while the caller collects, the latest first after a burst. */
-    fun windows(roomRef: ProductRoomRef): Flow<NativeProductRoomWindow> = windows.computeIfAbsent(roomRef) {
-        openedWindows(roomRef).shareIn(scope, SharingStarted.WhileSubscribed(replayExpirationMillis = 0), replay = 1)
+    private inner class SharedWindow(roomRef: ProductRoomRef) {
+        val lifetime = Job(scope.coroutineContext[Job])
+        val updates = openedWindows(roomRef, this).shareIn(scope + lifetime, SharingStarted.Lazily, replay = 1)
+        var collectors = 0
+        var room: NativeProductRoom? = null
     }
+
+    fun windows(roomRef: ProductRoomRef): Flow<NativeProductRoomWindow> = flow {
+        val window = synchronized(windows) {
+            windows.getOrPut(roomRef) { SharedWindow(roomRef) }.also { it.collectors++ }
+        }
+        try {
+            emitAll(window.updates)
+        } finally {
+            val last = synchronized(windows) {
+                window.collectors--
+                window.collectors == 0 && windows.remove(roomRef, window)
+            }
+            if (last) window.lifetime.cancel()
+        }
+    }
+
+    private fun openRoom(roomRef: ProductRoomRef): NativeProductRoom? = synchronized(windows) { windows[roomRef]?.room }
 
     /** Each action the product of the room refuses from now on, as the store reports a refusal. */
     fun refusals(roomRef: ProductRoomRef): Flow<NativeChatRefusal> =
@@ -74,19 +93,12 @@ internal class ProductKeptRooms(
     fun markSeen(roomRef: ProductRoomRef, messageIds: List<ChatMessageId>): Boolean =
         withOpenRoom(roomRef) { it.markSeen(messageIds) } != null
 
-    /** A page asked while the last one failed a moment ago is asked once more after the core's pause. */
     suspend fun loadOlder(roomRef: ProductRoomRef) {
-        if (withOpenRoom(roomRef) { it.loadOlder() } is NativeProductRoomPage.Busy) {
-            delay(FAILED_PAGE_PAUSE_MS)
-            withOpenRoom(roomRef) { it.loadOlder() }
-        }
+        withOpenRoom(roomRef) { it.loadOlder() }
     }
 
     suspend fun loadNewer(roomRef: ProductRoomRef) {
-        if (withOpenRoom(roomRef) { it.loadNewer() } is NativeProductRoomPage.Busy) {
-            delay(FAILED_PAGE_PAUSE_MS)
-            withOpenRoom(roomRef) { it.loadNewer() }
-        }
+        withOpenRoom(roomRef) { it.loadNewer() }
     }
 
     fun reload(roomRef: ProductRoomRef) {
@@ -107,26 +119,28 @@ internal class ProductKeptRooms(
         action: NativeChatRefusedAction,
         call: suspend (NativeProductRoom) -> NativeProductRoomActionOutcome,
     ): NativeProductRoomActionOutcome? {
-        val room = openRooms[roomRef] ?: return null
+        val room = openRoom(roomRef) ?: return null
         val outcome = onOpenRoom(room) { call(it) } ?: return null
-        if (openRooms[roomRef] !== room) return NativeProductRoomActionOutcome.Unknown
+        if (openRoom(roomRef) !== room) return NativeProductRoomActionOutcome.Unknown
         report(roomRef, messageId, action, outcome)
         return outcome
     }
 
     /** [call] on the open room, or null when none is open. A room the last screen closes meanwhile counts as none. */
     private inline fun <T> withOpenRoom(roomRef: ProductRoomRef, call: (NativeProductRoom) -> T): T? =
-        openRooms[roomRef]?.let { room -> onOpenRoom(room, call) }
+        openRoom(roomRef)?.let { room -> onOpenRoom(room, call) }
 
     private inline fun <T> onOpenRoom(room: NativeProductRoom, call: (NativeProductRoom) -> T): T? =
         try {
             call(room)
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: IllegalStateException) {
             Timber.w(error, "Product room closed while the user acted")
             null
         }
 
-    private fun openedWindows(roomRef: ProductRoomRef): Flow<NativeProductRoomWindow> = callbackFlow {
+    private fun openedWindows(roomRef: ProductRoomRef, window: SharedWindow): Flow<NativeProductRoomWindow> = callbackFlow {
         // The core can show a window before it hands over the room. The screen sees it once the room takes actions,
         // so its first seen marks are not lost.
         val gate = Any()
@@ -157,13 +171,13 @@ internal class ProductKeptRooms(
             channel.close()
             return@callbackFlow
         }
-        openRooms[roomRef] = room
+        synchronized(windows) { window.room = room }
         synchronized(gate) {
             opened = true
             held?.let { trySend(it) }
         }
         awaitClose {
-            openRooms.remove(roomRef, room)
+            synchronized(windows) { window.room = null }
             room.closeRoom()
             room.close()
         }
@@ -177,7 +191,6 @@ internal class ProductKeptRooms(
 
     private companion object {
         const val REFUSAL_BUFFER = 8
-        const val FAILED_PAGE_PAUSE_MS = 1_000L
         val UNAVAILABLE_WINDOW = NativeProductRoomWindow(
             messages = emptyList(),
             older = NativeProductRoomEdge.END,
