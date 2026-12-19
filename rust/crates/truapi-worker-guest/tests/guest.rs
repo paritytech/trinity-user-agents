@@ -1,0 +1,667 @@
+//! What a product worker's script finds and can do, observed through the host a guest
+//! calls. The host here keeps modules, timers and the clock in memory, so no test waits
+//! for real time or touches a file.
+
+use std::{
+	cell::{Cell, RefCell},
+	collections::{BTreeMap, BTreeSet},
+	rc::Rc,
+	sync::mpsc,
+	thread,
+	time::Duration,
+};
+
+use rquickjs::{Context, Runtime};
+use truapi_worker_guest::{Guest, GuestHost, GuestLimits, LogLevel, StartError};
+
+/// How long a test waits for a guest that should return. Only a hang runs into it.
+const HANG_GUARD: Duration = Duration::from_secs(60);
+
+#[derive(Default)]
+struct MemoryHost {
+	modules: BTreeMap<&'static str, &'static str>,
+	requested_modules: RefCell<Vec<String>>,
+	frames: RefCell<Vec<Vec<u8>>>,
+	logs: RefCell<Vec<(LogLevel, String)>>,
+	timers_due_ms: RefCell<BTreeMap<u32, f64>>,
+	now_ms: Cell<f64>,
+	interrupt_after_polls: Cell<Option<u32>>,
+}
+
+impl MemoryHost {
+	/// The frames the script posted since the last call, each read as UTF-8.
+	fn take_reports(&self) -> Vec<String> {
+		let frames = self.frames.take();
+		frames
+			.into_iter()
+			.map(|frame| String::from_utf8(frame).expect("a UTF-8 report"))
+			.collect()
+	}
+
+	/// Move the clock forward by `by_ms`, firing each timer that comes due on the way, in
+	/// the order they are due.
+	fn advance(&self, guest: &Guest<Self>, by_ms: f64) {
+		let target_ms = self.now_ms.get() + by_ms;
+		loop {
+			let next = self
+				.timers_due_ms
+				.borrow()
+				.iter()
+				.filter(|(_, due_ms)| **due_ms <= target_ms)
+				.min_by(|earlier, later| earlier.1.total_cmp(later.1))
+				.map(|(id, due_ms)| (*id, *due_ms));
+			let Some((id, due_ms)) = next else { break };
+			self.timers_due_ms.borrow_mut().remove(&id);
+			self.now_ms.set(due_ms);
+			guest.fire_timer(id);
+		}
+		self.now_ms.set(target_ms);
+	}
+}
+
+impl GuestHost for MemoryHost {
+	fn send_frame(&self, frame: &[u8]) {
+		self.frames.borrow_mut().push(frame.to_vec());
+	}
+
+	fn load_module(&self, name: &str) -> Option<Vec<u8>> {
+		self.requested_modules.borrow_mut().push(name.to_string());
+		self.modules.get(name).map(|source| source.as_bytes().to_vec())
+	}
+
+	fn set_timer(&self, id: u32, delay_ms: f64) {
+		self.timers_due_ms.borrow_mut().insert(id, self.now_ms.get() + delay_ms);
+	}
+
+	fn clear_timer(&self, id: u32) {
+		self.timers_due_ms.borrow_mut().remove(&id);
+	}
+
+	fn now_ms(&self) -> f64 {
+		self.now_ms.get()
+	}
+
+	fn fill_random(&self, bytes: &mut [u8]) {
+		bytes.fill(7);
+	}
+
+	fn log(&self, level: LogLevel, message: &str) {
+		self.logs.borrow_mut().push((level, message.to_string()));
+	}
+
+	fn should_interrupt(&self) -> bool {
+		match self.interrupt_after_polls.get() {
+			None => false,
+			Some(0) => true,
+			Some(polls_left) => {
+				self.interrupt_after_polls.set(Some(polls_left - 1));
+				false
+			},
+		}
+	}
+}
+
+/// Send `text` as a frame of UTF-8 bytes, for checks reported from JavaScript.
+const REPORT: (&str, &str) = (
+	"report.js",
+	"export const report = (text) => __HOST_API_TRANSPORT__.postMessage(new TextEncoder().encode(String(text)));",
+);
+
+fn limits() -> GuestLimits {
+	GuestLimits { heap_bytes: 32 << 20, stack_bytes: 1 << 20 }
+}
+
+/// Start a guest whose folder holds `modules`, with `worker.js` as entry.
+fn try_start(
+	modules: &[(&'static str, &'static str)],
+	limits: &GuestLimits,
+) -> (Rc<MemoryHost>, Result<Guest<MemoryHost>, StartError>) {
+	let host =
+		Rc::new(MemoryHost { modules: modules.iter().copied().collect(), ..MemoryHost::default() });
+	let started = Guest::start(host.clone(), limits, "worker.js");
+	(host, started)
+}
+
+fn start(modules: &[(&'static str, &'static str)]) -> (Rc<MemoryHost>, Guest<MemoryHost>) {
+	let (host, started) = try_start(modules, &limits());
+	(host, started.expect("the worker starts"))
+}
+
+/// Run `work` on a thread of its own and return its result, failing instead of hanging
+/// when a guest that should have been stopped keeps running.
+fn within_hang_guard<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+	let (results, received) = mpsc::channel();
+	thread::spawn(move || {
+		let _ = results.send(work());
+	});
+	received.recv_timeout(HANG_GUARD).expect("the guest returns to its host")
+}
+
+/// `getClientSync()` in `@parity/truapi` talks to the core only through
+/// `__HOST_API_TRANSPORT__`, so frames delivered by the host must reach its subscriber
+/// and what it posts must reach the host, across module imports.
+#[test]
+fn frames_flow_through_the_host_transport_across_module_imports() {
+	let (host, guest) = start(&[
+		("lib/reverse.js", "export const reverse = (bytes) => Uint8Array.from(bytes).reverse();"),
+		(
+			"worker.js",
+			r#"
+			import { reverse } from "./lib/reverse.js";
+			const transport = globalThis.__HOST_API_TRANSPORT__;
+			transport.subscribe((frame) => transport.postMessage(reverse(frame)));
+			"#,
+		),
+	]);
+
+	guest.deliver_frame(vec![1, 2, 3]);
+
+	assert_eq!(host.frames.take(), [vec![3, 2, 1]]);
+}
+
+/// The client uses the transport only where there is no `window` and the transport has
+/// every `HostTransport` method. Without one of them the product has no host.
+#[test]
+fn the_transport_has_the_shape_the_client_looks_for() {
+	let (host, _guest) = start(&[
+		REPORT,
+		(
+			"worker.js",
+			r#"
+			import { report } from "./report.js";
+			const transport = globalThis.__HOST_API_TRANSPORT__;
+			const statuses = [];
+			transport.subscribeConnectionStatus((status) => statuses.push(status));
+			report(JSON.stringify({
+				window: typeof window,
+				methods: ["postMessage", "subscribe", "subscribeReset", "prepare", "subscribeConnectionStatus"]
+					.filter((name) => typeof transport[name] === "function"),
+				prepared: transport.prepare({}) instanceof Promise,
+				statuses,
+			}));
+			"#,
+		),
+	]);
+
+	assert_eq!(
+		host.take_reports(),
+		[
+			r#"{"window":"undefined","methods":["postMessage","subscribe","subscribeReset","prepare","subscribeConnectionStatus"],"prepared":true,"statuses":["connected"]}"#
+		]
+	);
+}
+
+/// A client rebuilds its connection by subscribing again, and stops listening by
+/// unsubscribing. A frame must reach only the listener that is current.
+#[test]
+fn a_later_subscriber_replaces_the_earlier_and_unsubscribing_ends_delivery() {
+	let (host, guest) = start(&[
+		REPORT,
+		(
+			"worker.js",
+			r#"
+			import { report } from "./report.js";
+			const transport = globalThis.__HOST_API_TRANSPORT__;
+			transport.subscribe(() => report("earlier"));
+			const unsubscribe = transport.subscribe((frame) => {
+				report(`later ${frame[0]}`);
+				if (frame[0] === 1) unsubscribe();
+			});
+			"#,
+		),
+	]);
+
+	for frame in [0, 1, 2] {
+		guest.deliver_frame(vec![frame]);
+	}
+
+	assert_eq!(host.take_reports(), ["later 0", "later 1"]);
+}
+
+/// A frame is often a view into a larger buffer, as a codec's output is, and only the
+/// bytes of the view belong to the frame.
+#[test]
+fn a_frame_posted_as_a_view_carries_only_the_bytes_of_the_view() {
+	let (host, _guest) = start(&[(
+		"worker.js",
+		r#"
+		const transport = globalThis.__HOST_API_TRANSPORT__;
+		const buffer = Uint8Array.of(9, 1, 2, 3, 9).buffer;
+		transport.postMessage(new Uint8Array(buffer, 1, 3));
+		transport.postMessage(new DataView(buffer, 3, 2));
+		transport.postMessage(buffer);
+		"#,
+	)]);
+
+	assert_eq!(host.frames.take(), [vec![1, 2, 3], vec![3, 9], vec![9, 1, 2, 3, 9]]);
+}
+
+/// A worker reads only its own folder, and a worker bundles its dependencies. A
+/// specifier that names anything else fails the start without the host being asked for
+/// it, so no host can serve it by mistake.
+#[test]
+fn an_import_that_names_nothing_in_the_folder_fails_the_start_unasked() {
+	for entry in [r#"import "../secret.js";"#, r#"import "react";"#] {
+		let (host, started) = try_start(&[("worker.js", entry)], &limits());
+
+		let failure = started.err();
+		assert!(
+			matches!(failure, Some(StartError::Entry(_))),
+			"`{entry}` must fail the start as an entry error, got {failure:?}"
+		);
+		assert_eq!(host.requested_modules.take(), ["worker.js"]);
+	}
+}
+
+/// The core retries a worker that fails to start and reports why, so a script that
+/// throws while loading must come back as a failed start carrying the script's error.
+#[test]
+fn an_entry_that_throws_fails_the_start_with_its_error() {
+	let (_host, started) =
+		try_start(&[("worker.js", r#"throw new Error("no configuration");"#)], &limits());
+
+	let failure = started.err();
+	assert!(
+		matches!(&failure, Some(StartError::Entry(error)) if error.contains("no configuration")),
+		"the start must fail with the script's own error, got {failure:?}"
+	);
+}
+
+#[test]
+fn an_entry_outside_the_folder_is_refused() {
+	let host = Rc::new(MemoryHost::default());
+
+	let started = Guest::start(host.clone(), &limits(), "../worker.js");
+
+	assert_eq!(started.err(), Some(StartError::InvalidEntry));
+}
+
+/// One failing handler must not take the worker down: the error reaches the log and the
+/// next frame is handled as usual.
+#[test]
+fn a_handler_that_throws_is_logged_and_the_worker_keeps_running() {
+	let (host, guest) = start(&[
+		REPORT,
+		(
+			"worker.js",
+			r#"
+			import { report } from "./report.js";
+			globalThis.__HOST_API_TRANSPORT__.subscribe((frame) => {
+				if (frame[0] === 0) throw new Error("bad frame");
+				report("handled");
+			});
+			"#,
+		),
+	]);
+
+	guest.deliver_frame(vec![0]);
+	guest.deliver_frame(vec![1]);
+
+	assert_eq!(host.take_reports(), ["handled"]);
+	let logs = host.logs.take();
+	assert!(
+		matches!(logs.as_slice(), [(LogLevel::Error, line)] if line.contains("bad frame")),
+		"the thrown error must be the one error line, got {logs:?}"
+	);
+}
+
+#[test]
+fn timers_fire_in_due_order_and_a_cleared_timer_never_fires() {
+	let (host, guest) = start(&[
+		REPORT,
+		(
+			"worker.js",
+			r#"
+			import { report } from "./report.js";
+			setTimeout(() => report("second"), 40);
+			setTimeout(() => report("first"), 10);
+			const cleared = setTimeout(() => report("cleared"), 20);
+			clearTimeout(cleared);
+			setTimeout((label) => report(label), 70, "third");
+			"#,
+		),
+	]);
+
+	host.advance(&guest, 100.0);
+
+	assert_eq!(host.take_reports(), ["first", "second", "third"]);
+}
+
+#[test]
+fn an_interval_repeats_until_it_is_cleared() {
+	let (host, guest) = start(&[
+		REPORT,
+		(
+			"worker.js",
+			r#"
+			import { report } from "./report.js";
+			let ticks = 0;
+			const interval = setInterval(() => {
+				report(`${++ticks} at ${performance.now()}`);
+				if (ticks === 3) clearInterval(interval);
+			}, 10);
+			"#,
+		),
+	]);
+
+	host.advance(&guest, 100.0);
+
+	assert_eq!(host.take_reports(), ["1 at 10", "2 at 20", "3 at 30"]);
+}
+
+/// A callback queued as a microtask runs after the code that queued it and before the
+/// worker handles anything else, which is what libraries batch on.
+#[test]
+fn a_microtask_runs_after_its_turn_and_before_the_next_frame() {
+	let (host, guest) = start(&[
+		REPORT,
+		(
+			"worker.js",
+			r#"
+			import { report } from "./report.js";
+			globalThis.__HOST_API_TRANSPORT__.subscribe((frame) => {
+				queueMicrotask(() => report(`microtask ${frame[0]}`));
+				report(`handler ${frame[0]}`);
+			});
+			"#,
+		),
+	]);
+
+	guest.deliver_frame(vec![0]);
+	guest.deliver_frame(vec![1]);
+
+	assert_eq!(host.take_reports(), ["handler 0", "microtask 0", "handler 1", "microtask 1"]);
+}
+
+/// The heap limit is a recoverable error for the script, not the end of the worker.
+#[test]
+fn the_heap_limit_throws_an_error_the_script_can_catch_and_the_worker_keeps_running() {
+	let (host, started) = try_start(
+		&[
+			REPORT,
+			(
+				"worker.js",
+				r#"
+				import { report } from "./report.js";
+				const chunks = [];
+				try {
+					for (;;) chunks.push(new Uint8Array(1 << 20));
+				} catch (error) {
+					chunks.length = 0;
+					report(error instanceof Error ? "caught" : "not an error");
+				}
+				globalThis.__HOST_API_TRANSPORT__.subscribe(() => report("still running"));
+				"#,
+			),
+		],
+		&GuestLimits { heap_bytes: 8 << 20, ..limits() },
+	);
+	let guest = started.expect("the worker starts");
+
+	guest.deliver_frame(vec![0]);
+
+	assert_eq!(host.take_reports(), ["caught", "still running"]);
+}
+
+/// Bytes the environment gives the script count against the heap limit like any other
+/// allocation. Otherwise a script could hold memory the limit does not count.
+#[test]
+fn encoded_text_counts_against_the_heap_limit() {
+	let (host, _started) = try_start(
+		&[
+			REPORT,
+			(
+				"worker.js",
+				r#"
+				import { report } from "./report.js";
+				const megabyte = "x".repeat(1 << 20);
+				const kept = [];
+				let outcome = "kept 64 MiB under an 8 MiB limit";
+				try {
+					for (let i = 0; i < 64; i++) kept.push(new TextEncoder().encode(megabyte));
+				} catch (error) {
+					kept.length = 0;
+					outcome = "refused";
+				}
+				report(outcome);
+				"#,
+			),
+		],
+		&GuestLimits { heap_bytes: 8 << 20, ..limits() },
+	);
+
+	assert_eq!(host.take_reports(), ["refused"]);
+}
+
+fn global_names(context: &Context) -> BTreeSet<String> {
+	let names: Vec<String> = context
+		.with(|ctx| ctx.eval("Object.getOwnPropertyNames(globalThis)"))
+		.expect("the global object lists its properties");
+	names.into_iter().collect()
+}
+
+/// Every native host gives a worker the same globals. A name that appears here is one
+/// more thing product code can reach: the web APIs, the transport, and the two functions
+/// the guest calls to deliver a frame and fire a timer. The raw host bindings must not.
+#[test]
+fn the_environment_adds_these_globals_to_quickjs_and_no_other() {
+	let runtime = Runtime::new().expect("a QuickJS runtime");
+	let bare = Context::full(&runtime).expect("a QuickJS context");
+	let (host, _guest) = start(&[
+		REPORT,
+		(
+			"worker.js",
+			r#"
+			import { report } from "./report.js";
+			report(Object.getOwnPropertyNames(globalThis).join(" "));
+			"#,
+		),
+	]);
+
+	let reports = host.take_reports();
+	let in_a_worker: BTreeSet<String> = reports.concat().split(' ').map(str::to_string).collect();
+	let added: Vec<String> = in_a_worker.difference(&global_names(&bare)).cloned().collect();
+
+	assert_eq!(
+		added,
+		[
+			"ApiUnavailableError",
+			"EventSource",
+			"TextDecoder",
+			"TextEncoder",
+			"WebAssembly",
+			"WebSocket",
+			"XMLHttpRequest",
+			"__HOST_API_TRANSPORT__",
+			"__truapi_deliver",
+			"__truapi_fire_timer",
+			"clearInterval",
+			"clearTimeout",
+			"console",
+			"crypto",
+			"document",
+			"fetch",
+			"indexedDB",
+			"localStorage",
+			"sessionStorage",
+			"setInterval",
+			"setTimeout",
+		]
+	);
+}
+
+/// Feature detection by `typeof` keeps working for the web APIs a worker does not get,
+/// and using one throws an error that names it.
+#[test]
+fn absent_web_apis_exist_and_throw_an_error_that_names_them() {
+	let (host, _guest) = start(&[
+		REPORT,
+		(
+			"worker.js",
+			r#"
+			import { report } from "./report.js";
+			const attempt = (api, use) => {
+				try {
+					use();
+					return "allowed";
+				} catch (error) {
+					return `${error.name}, ${error.message.includes(api) ? "names it" : "unnamed"}`;
+				}
+			};
+			report(JSON.stringify({
+				fetch: [typeof fetch, attempt("fetch", () => fetch("https://example.com"))],
+				localStorage: [typeof localStorage, attempt("localStorage", () => localStorage.getItem("key"))],
+			}));
+			"#,
+		),
+	]);
+
+	assert_eq!(
+		host.take_reports(),
+		[
+			r#"{"fetch":["function","ApiUnavailableError, names it"],"localStorage":["object","ApiUnavailableError, names it"]}"#
+		]
+	);
+}
+
+/// Random bytes come from the host and fill exactly the view the script passed. The host
+/// produces them outside the script's heap limit, so one call must not be able to ask
+/// for an unbounded amount.
+#[test]
+fn random_values_fill_the_view_from_the_host_up_to_the_web_quota() {
+	let (host, _guest) = start(&[
+		REPORT,
+		(
+			"worker.js",
+			r#"
+			import { report } from "./report.js";
+			const bytes = new Uint8Array(6);
+			const returned = crypto.getRandomValues(new Uint8Array(bytes.buffer, 2, 3));
+			let pastQuota = "allowed";
+			try {
+				crypto.getRandomValues(new Uint8Array(65537));
+			} catch (error) {
+				pastQuota = error.name;
+			}
+			report(JSON.stringify({ bytes: Array.from(bytes), returned: Array.from(returned), pastQuota }));
+			"#,
+		),
+	]);
+
+	assert_eq!(
+		host.take_reports(),
+		[r#"{"bytes":[0,0,7,7,7,0],"returned":[7,7,7],"pastQuota":"RangeError"}"#]
+	);
+}
+
+#[test]
+fn console_lines_reach_the_host_with_their_level() {
+	let (host, _guest) = start(&[(
+		"worker.js",
+		r#"
+		console.debug("detail");
+		console.log("plain");
+		console.info("note");
+		console.warn("low", { battery: 5 });
+		console.error("failed", 3);
+		"#,
+	)]);
+
+	let expected = [
+		(LogLevel::Debug, "detail"),
+		(LogLevel::Info, "plain"),
+		(LogLevel::Info, "note"),
+		(LogLevel::Warn, r#"low {"battery":5}"#),
+		(LogLevel::Error, "failed 3"),
+	];
+	assert_eq!(host.logs.take(), expected.map(|(level, line)| (level, line.to_string())));
+}
+
+/// The client encodes and decodes every string on the wire with these two, and decodes
+/// from views into a frame.
+#[test]
+fn text_round_trips_through_the_encoder_and_decoder() {
+	let (host, _guest) = start(&[
+		REPORT,
+		(
+			"worker.js",
+			r#"
+			import { report } from "./report.js";
+			const encoded = new TextEncoder().encode("héllo €");
+			const framed = new Uint8Array(encoded.length + 2);
+			framed.set(encoded, 1);
+			const decoder = new TextDecoder();
+			report(JSON.stringify({
+				bytes: encoded.length,
+				whole: decoder.decode(encoded),
+				view: decoder.decode(framed.subarray(1, 1 + encoded.length)),
+				buffer: decoder.decode(encoded.slice().buffer),
+				nothing: decoder.decode(),
+			}));
+			"#,
+		),
+	]);
+
+	assert_eq!(
+		host.take_reports(),
+		[r#"{"bytes":10,"whole":"héllo €","view":"héllo €","buffer":"héllo €","nothing":""}"#]
+	);
+}
+
+/// A handler that never returns must give the thread back once the host says to stop.
+/// The script cannot catch that and carry on.
+#[test]
+fn the_host_ends_a_script_that_never_returns() {
+	let reports = within_hang_guard(|| {
+		let (host, guest) = start(&[
+			REPORT,
+			(
+				"worker.js",
+				r#"
+				import { report } from "./report.js";
+				globalThis.__HOST_API_TRANSPORT__.subscribe(() => {
+					report("running");
+					try {
+						for (;;) {}
+					} catch {
+						report("caught the stop");
+					}
+					report("carried on");
+				});
+				"#,
+			),
+		]);
+		host.interrupt_after_polls.set(Some(3));
+		guest.deliver_frame(vec![0]);
+		host.take_reports()
+	});
+
+	assert_eq!(reports, ["running"]);
+}
+
+/// A script can keep a turn running without one long call, by having each promise job
+/// queue the next. The host's stop must end that as well.
+#[test]
+fn the_host_ends_a_chain_of_promise_jobs() {
+	let jobs_run = within_hang_guard(|| {
+		let (host, guest) = start(&[
+			REPORT,
+			(
+				"worker.js",
+				r#"
+				import { report } from "./report.js";
+				const again = () => {
+					report("job");
+					Promise.resolve().then(again);
+				};
+				globalThis.__HOST_API_TRANSPORT__.subscribe(again);
+				"#,
+			),
+		]);
+		host.interrupt_after_polls.set(Some(3));
+		guest.deliver_frame(vec![0]);
+		host.take_reports().len()
+	});
+
+	assert!(jobs_run >= 1, "the chain must have been running when the host stopped it");
+}
