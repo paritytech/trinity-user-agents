@@ -7,7 +7,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import uniffi.truapi.ExecutableKind
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostRejection
@@ -31,15 +30,15 @@ class PermissionAdministrationTest {
         val productId = ProductId.parse("game.testnet").getOrThrow()
         val otherId = ProductId.parse("other.testnet").getOrThrow()
         val request = PermissionAuthorizationRequest.Device(HostDevicePermissionRequest.CAMERA)
-        TrUAPIHostRuntime(bridge, config).use { runtime ->
+        TrUAPIHostRuntime(bridge, config, NoWorkers).use { runtime ->
             runtime.setPermissionAuthorizationStatus(productId, request, PermissionAuthorizationStatus.AUTHORIZED)
         }
         // A fresh process runtime must enumerate existing backend keys, not just its new prompt history.
-        TrUAPIHostRuntime(bridge, config).use { runtime ->
+        TrUAPIHostRuntime(bridge, config, NoWorkers).use { runtime ->
             assertEquals(listOf(PermissionAuthorizationEntry(request, PermissionAuthorizationStatus.AUTHORIZED)),
                 runtime.permissionAuthorizations(productId))
-            runtime.openProductExecution(bridge, ProductExecutionConfig(productId, ExecutableKind.APP)).use { execution ->
-                runtime.openProductExecution(bridge, ProductExecutionConfig(otherId, ExecutableKind.APP)).use { other ->
+            runtime.openAppExecution(bridge, productId).use { execution ->
+                runtime.openAppExecution(bridge, otherId).use { other ->
                     val revision = runtime.permissionAuthorizationRevision(productId)
                     runtime.setPermissionAuthorizationStatus(productId, request, PermissionAuthorizationStatus.DENIED)
                     assertTrue(execution.isClosed())
@@ -55,7 +54,7 @@ class PermissionAdministrationTest {
                 }
             }
             runtime.setPermissionAuthorizationStatus(productId, request, PermissionAuthorizationStatus.NOT_DETERMINED)
-            runtime.openProductExecution(bridge, ProductExecutionConfig(productId, ExecutableKind.APP)).use { reopened ->
+            runtime.openAppExecution(bridge, productId).use { reopened ->
                 assertFalse(reopened.isClosed())
                 assertEquals(PermissionAuthorizationStatus.NOT_DETERMINED, runtime.permissionAuthorizations(productId).single().status)
                 runtime.setPermissionAuthorizationStatus(productId, request, PermissionAuthorizationStatus.DENIED)

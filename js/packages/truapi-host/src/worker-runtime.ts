@@ -32,10 +32,13 @@ import {
 } from "./worker-permission-authorization.js";
 import type {
   WasmModuleShape,
+  WasmWorkerExecution,
+  WasmWorkerHold,
+  WasmWorkerListener,
+  WorkerAttempt,
   WorkerPairingHostRuntime,
   WorkerProductRuntime,
   WorkerSigningHostRuntime,
-  WorkerTransition,
 } from "./wasm-module.js";
 import { errorMessage } from "./error.js";
 import { resolveLocalIdentity } from "./worker-local-identity.js";
@@ -51,7 +54,7 @@ import {
 import {
   handleRenderStart,
   stopRender,
-  stopRendersForCore,
+  stopExecutionRenders,
   type RenderSubscriptions,
 } from "./worker-renderer.js";
 import {
@@ -197,33 +200,48 @@ function chainConnect(
   });
 }
 
-/** Build the host-level callback object passed to the WASM runtime. */
-function buildRawCallbacks(
+function buildPlatformCallbacks(
   capabilities: OptionalCapabilities,
   coreId?: number,
 ) {
+  return createWorkerRawCallbacks(
+    {
+      callbackRequest: (name, args) => callbackRequest(name, args, coreId),
+      startSubscription: (name, payload, sendItem, sendError) =>
+        startSubscription(name, payload, sendItem, sendError, coreId),
+      chainConnect,
+    },
+    capabilities,
+  );
+}
+
+/** Build the shared host callbacks, including its Rust-managed worker engine. */
+function buildRawCallbacks(capabilities: OptionalCapabilities) {
   return {
-    ...createWorkerRawCallbacks(
-      {
-        callbackRequest: (name, args) => callbackRequest(name, args, coreId),
-        startSubscription: (name, payload, sendItem, sendError) =>
-          startSubscription(name, payload, sendItem, sendError, coreId),
-        chainConnect,
-      },
-      capabilities,
-    ),
-    /**
-     * Deliver worker demand changes in the order the Rust ledger reports them.
-     */
-    requestWorkerTransition(
-      productId: ProductId,
-      transition: WorkerTransition,
-    ): void {
+    ...buildPlatformCallbacks(capabilities),
+    workerCrashing(productId: ProductId, crashes: number): void {
+      postToMain({ kind: "workerCrashing", productId, crashes });
+    },
+    startWorker(attempt: WorkerAttempt) {
+      const attemptId = attempt.id;
+      const entry: WorkerInstance = { attempt };
+      workerAttempts.set(attemptId, entry);
       postToMain({
-        kind: "workerDemandChanged",
-        productId,
-        wanted: transition === "Start",
+        kind: "startWorker",
+        productId: attempt.productId,
+        attemptId,
       });
+      return {
+        stop() {
+          if (!workerAttempts.delete(attemptId)) return;
+          stopExecutionRenders(renders, attemptId);
+          entry.execution?.free();
+          postToMain({ kind: "stopWorker", attemptId });
+          if (entry.coreId !== undefined) void disposeCore(entry.coreId);
+          // Opening the execution or reporting a failure may have called stop synchronously.
+          queueMicrotask(() => attempt.free());
+        },
+      };
     },
   };
 }
@@ -261,7 +279,14 @@ let host: HostRuntime | null = null;
 /** Set while `init` builds the runtime. */
 let initializing = false;
 const cores = new Map<number, WorkerProductRuntime>();
-const workerClaims = new Map<number, { free(): void }>();
+interface WorkerInstance {
+  attempt: WorkerAttempt;
+  coreId?: number;
+  execution?: WasmWorkerExecution;
+}
+const workerAttempts = new Map<bigint, WorkerInstance>();
+const workerClaims = new Map<number, WasmWorkerHold>();
+const workerObservations = new Map<number, { free(): void }>();
 // Outstanding receiveFrame calls per core. wasm-bindgen holds a borrow of the
 // core for the whole duration of an async method, so `free()` throws while one
 // is in flight. `disposeCore` aborts these then awaits them before freeing.
@@ -410,7 +435,7 @@ ctx.addEventListener("message", (ev: MessageEvent<MainToWorker>) => {
           buildCoreCallbacks(msg.coreId),
           msg.capabilities === undefined
             ? undefined
-            : buildRawCallbacks(msg.capabilities, msg.coreId),
+            : buildPlatformCallbacks(msg.capabilities, msg.coreId),
         );
         cores.set(msg.coreId, core);
         postToMain({ kind: "coreReady", coreId: msg.coreId });
@@ -429,7 +454,6 @@ ctx.addEventListener("message", (ev: MessageEvent<MainToWorker>) => {
       void handleFrame(msg.coreId, msg.bytes);
       break;
     case "disconnectSession":
-      identityAbort?.abort(new Error("local identity session disconnected"));
       void handleDisconnectSession(msg.requestId);
       break;
     case "cancelPairing":
@@ -477,8 +501,60 @@ ctx.addEventListener("message", (ev: MessageEvent<MainToWorker>) => {
     case "claimWorker": {
       const claim = host?.runtime.claimWorker(msg.productId);
       if (claim) workerClaims.set(msg.claimId, claim);
+      postToMain({
+        kind: "workerClaimed",
+        claimId: msg.claimId,
+        accepted: !!claim,
+      });
       break;
     }
+    case "openWorkerExecution": {
+      try {
+        const entry = workerAttempts.get(msg.attemptId);
+        if (!entry || (!host && !initializing))
+          throw new Error("worker attempt is closed");
+        const core = entry.attempt.openExecution(
+          buildCoreCallbacks(msg.coreId),
+        );
+        entry.coreId = msg.coreId;
+        cores.set(msg.coreId, core);
+        postToMain({ kind: "coreReady", coreId: msg.coreId });
+      } catch (error) {
+        postToMain({
+          kind: "coreError",
+          coreId: msg.coreId,
+          error: errorMessage(error),
+        });
+      }
+      break;
+    }
+    case "moduleStarted":
+      workerAttempts.get(msg.attemptId)?.attempt.moduleStarted();
+      break;
+    case "workerFailed":
+      workerAttempts.get(msg.attemptId)?.attempt.failed(msg.reason);
+      break;
+    case "reloadWorker":
+      withWorkerProduct(() => host?.runtime.reloadWorker(msg.productId));
+      break;
+    case "waitForExecution":
+    case "observeWorker": {
+      const { observationId } = msg;
+      const listen = workerListener(observationId);
+      const observation =
+        msg.kind === "waitForExecution"
+          ? workerClaims.get(msg.claimId)?.waitForExecution(listen)
+          : withWorkerProduct(() =>
+              host?.runtime.observeWorker(msg.productId, listen),
+            );
+      if (observation) workerObservations.set(observationId, observation);
+      else listen("finished");
+      break;
+    }
+    case "unobserveWorker":
+      workerObservations.get(msg.observationId)?.free();
+      workerObservations.delete(msg.observationId);
+      break;
     case "releaseWorker":
       workerClaims.get(msg.claimId)?.free();
       workerClaims.delete(msg.claimId);
@@ -708,9 +784,8 @@ ctx.addEventListener("message", (ev: MessageEvent<MainToWorker>) => {
     case "publishChatAction":
       handlePublishAction(
         CHAT_ACTION_ENTRY_POINT,
-        cores.get(msg.coreId),
+        workerAttempts.get(msg.executionId)?.execution,
         postToMain,
-        msg.coreId,
         msg.requestId,
         msg.action,
       );
@@ -718,19 +793,18 @@ ctx.addEventListener("message", (ev: MessageEvent<MainToWorker>) => {
     case "publishRendererAction":
       handlePublishAction(
         RENDERER_ACTION_ENTRY_POINT,
-        cores.get(msg.coreId),
+        workerAttempts.get(msg.executionId)?.execution,
         postToMain,
-        msg.coreId,
         msg.requestId,
         msg.action,
       );
       break;
     case "renderStart":
       handleRenderStart(
-        cores.get(msg.coreId),
+        workerAttempts.get(msg.executionId)?.execution,
         postToMain,
         renders,
-        msg.coreId,
+        msg.executionId,
         msg.renderId,
         msg.request,
       );
@@ -751,6 +825,8 @@ ctx.addEventListener("message", (ev: MessageEvent<MainToWorker>) => {
       identityAbort?.abort(new Error("runtime disposed"));
       for (const claim of workerClaims.values()) claim.free();
       workerClaims.clear();
+      for (const observation of workerObservations.values()) observation.free();
+      workerObservations.clear();
       void (async () => {
         try {
           if (disposing?.role === "signing")
@@ -776,12 +852,46 @@ ctx.addEventListener("message", (ev: MessageEvent<MainToWorker>) => {
   }
 });
 
+function withWorkerProduct<T>(operation: () => T): T | undefined {
+  try {
+    return operation();
+  } catch (error) {
+    // The core rejects malformed product IDs with a string. Wasm traps must still surface.
+    if (typeof error !== "string") throw error;
+    console.warn("[truapi worker]", error);
+  }
+}
+
+function workerListener(observationId: number): WasmWorkerListener {
+  return (...[state, execution]) => {
+    if (state === "finished") {
+      postToMain({ kind: "workerObservationFinished", observationId });
+      return;
+    }
+    if (state !== "running") {
+      postToMain({
+        kind: "workerState",
+        observationId,
+        state: { state },
+      });
+      return;
+    }
+    const executionId = execution.id;
+    const entry = workerAttempts.get(executionId);
+    if (entry && !entry.execution) entry.execution = execution;
+    else execution.free();
+    postToMain({
+      kind: "workerState",
+      observationId,
+      state: { state, executionId },
+    });
+  };
+}
+
 async function disposeCore(coreId: number): Promise<void> {
   const core = cores.get(coreId);
   if (!core) return;
   cores.delete(coreId);
-  // A render subscription outliving its core would call into freed wasm.
-  stopRendersForCore(renders, coreId);
   try {
     await disposeAwaitingFrames(core, coreId, inFlightFrames);
   } catch (err) {

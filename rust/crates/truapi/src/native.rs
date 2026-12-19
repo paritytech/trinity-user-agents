@@ -31,10 +31,10 @@ mod pocket;
 mod product_archive;
 mod product_source;
 mod public_profile;
-mod renderer;
 mod runtime;
 mod sso;
 mod subscribers;
+mod subscription;
 mod ws_bridge;
 
 pub use crate::{
@@ -46,9 +46,9 @@ pub use crate::{
 	pocket_cards::{PocketAddError, PocketCardRemoval, PocketEntry},
 };
 pub use callbacks::{
-	HostCallbacks, NativeBalanceCallbacks, NativeChatCallbacks, NativeContactsCallbacks,
-	NativeFundingCallbacks, NativeGameCallbacks, NativePaymentCallbacks, NativeScannerCallbacks,
-	NativeStackCallbacks, NativeTopUpCallbacks,
+	ExecutionCallbacks, HostCallbacks, NativeBalanceCallbacks, NativeChatCallbacks,
+	NativeContactsCallbacks, NativeFundingCallbacks, NativeGameCallbacks, NativePaymentCallbacks,
+	NativeScannerCallbacks, NativeStackCallbacks, NativeTopUpCallbacks,
 };
 pub use config::{
 	BundledStack, HostRuntimeConfig, NativeRuntimeConfigError, ProductExecutionConfig,
@@ -68,12 +68,12 @@ pub use pocket::NativePocketObserver;
 pub use product_archive::{ArchiveFile, archive_files};
 pub use product_source::{ProductSource, product_source};
 pub use public_profile::NativePublicProfileObserver;
-pub use renderer::{NativeRendererObserver, NativeSubscription};
 pub use runtime::{
 	NativeAnnouncedPairing, NativePairingError, NativeProductExecution, NativeTrUApiHostRuntime,
-	NativeWorkerClaim, PermissionAuthorizationEntry,
+	PermissionAuthorizationEntry,
 };
 pub use sso::SsoRequestOutcome;
+pub use subscription::NativeSubscription;
 pub use ws_bridge::{WsBridgeEndpoint, WsBridgeStartError};
 
 use std::sync::Arc;

@@ -1,8 +1,6 @@
 use super::*;
 use crate::{
-	native::tests::{
-		EventCallbacks, native_bundled_stack, native_execution_config, native_host_runtime_config,
-	},
+	native::tests::{EventCallbacks, native_bundled_stack, native_host_runtime_config, no_workers},
 	platform::{CoreStorageKey, PermissionDecision},
 };
 use truapi::latest::{RemotePermission, RemotePermissionRequest};
@@ -29,7 +27,7 @@ fn host(callbacks: &Arc<EventCallbacks>) -> Arc<NativeTrUApiHostRuntime> {
 		&crate::test_support::test_descriptor("dot", [0xa2; 32], [0xbb; 32], [0xcc; 32]),
 		serde_json::json!({ "allowed": true }),
 	);
-	NativeTrUApiHostRuntime::with_runtime_config(callbacks.clone(), config).unwrap()
+	NativeTrUApiHostRuntime::with_runtime_config(callbacks.clone(), config, no_workers()).unwrap()
 }
 
 fn open(
@@ -37,11 +35,9 @@ fn open(
 	callbacks: &Arc<EventCallbacks>,
 	product: &str,
 ) -> Arc<NativeProductExecution> {
-	host.open_product_execution(
-		callbacks.clone(),
-		None,
-		None,
-		native_execution_config(product, ExecutableKind::App),
+	host.open_app_execution(
+		ProductId::for_test(product),
+		ExecutionCallbacks { host: callbacks.clone(), chat: None, game: None },
 	)
 	.unwrap()
 }

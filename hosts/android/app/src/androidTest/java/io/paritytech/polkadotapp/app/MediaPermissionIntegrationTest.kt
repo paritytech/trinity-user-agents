@@ -8,7 +8,6 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import dagger.hilt.android.testing.HiltAndroidTest
 import io.parity.truapi.HostBridge
 import io.parity.truapi.HostCoreStorage
 import io.parity.truapi.HostStorage
@@ -36,7 +35,6 @@ import uniffi.truapi.PermissionAuthorizationRequest
 import uniffi.truapi.PermissionAuthorizationStatus
 import uniffi.truapi.PermissionDecision
 import uniffi.truapi.ProductExecutionConfig
-import uniffi.truapi.ExecutableKind
 import uniffi.truapi.ProductId
 import uniffi.truapi.RemotePermission
 import java.lang.reflect.Proxy
@@ -46,9 +44,8 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.createTempDirectory
 
-@HiltAndroidTest
 @RunWith(AndroidJUnit4::class)
-class MediaPermissionIntegrationTest : BaseIntegrationTest() {
+class MediaPermissionIntegrationTest {
     @Test
     fun rustConsentPrecedesNativeCaptureAndAllowOnceIsConsumedOnce() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -71,8 +68,8 @@ class MediaPermissionIntegrationTest : BaseIntegrationTest() {
             stack = TrUAPIStack.bundled(context),
             databaseDirectory = createTempDirectory("truapi").toString(),
         )
-        TrUAPIHostRuntime(bridge, config).use { runtime ->
-            runtime.openProductExecution(bridge, ProductExecutionConfig(ProductId.parse("media.testnet").getOrThrow(), ExecutableKind.APP)).use { execution ->
+        TrUAPIHostRuntime(bridge, config, NoWorkers).use { runtime ->
+            runtime.openAppExecution(bridge, ProductId.parse("media.testnet").getOrThrow()).use { execution ->
                 val endpoint = execution.startWsBridge()
                 lateinit var webView: WebView
                 instrumentation.runOnMainSync {

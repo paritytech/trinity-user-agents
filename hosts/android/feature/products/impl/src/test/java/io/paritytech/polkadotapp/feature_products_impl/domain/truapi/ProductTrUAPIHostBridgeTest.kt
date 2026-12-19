@@ -21,13 +21,13 @@ import io.paritytech.polkadotapp.feature_products_impl.presentation.spaHost.Expa
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.job
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
@@ -38,15 +38,17 @@ import org.junit.Before
 import org.junit.Test
 import org.mockito.Mockito.mock
 import org.mockito.stubbing.Answer
-import uniffi.truapi.ExecutableKind
+import uniffi.truapi.ExecutionCallbacks
 import uniffi.truapi.ExpandedCardCoverOutcome
 import uniffi.truapi.GameReminderPermission
 import uniffi.truapi.HostLocaleSubscribeItem
 import uniffi.truapi.HostRejection
 import uniffi.truapi.HostRemindNextGameResponse
+import uniffi.truapi.NativeProductExecution
 import uniffi.truapi.PreimageSubmitReview
 import uniffi.truapi.ProductId
 import uniffi.truapi.UserConfirmationReview
+import uniffi.truapi.WorkerAttempt
 import uniffi.truapi.WsBridgeEndpoint
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -77,7 +79,7 @@ class ProductTrUAPIHostBridgeTest {
         networkStateService = mockk { every { defaultNetwork } returns MutableStateFlow(null) },
         dotNsTldProvider = mock(DotNsTldProvider::class.java),
         hostLocale = mockk {
-            every { current() } returns HostLocaleSubscribeItem("en-US", "UTC")
+            every { current() } returns INITIAL_LOCALE
             every { updates } returns emptyFlow()
         },
         permissionRepository = Lazy { mockk(relaxed = true) },
@@ -96,7 +98,6 @@ class ProductTrUAPIHostBridgeTest {
             productId = ProductId.parse("game.dot").getOrThrow(),
             chains = EMPTY_CHAINS,
             navigationPolicy = NavigationPolicy.DeeplinkNavigation(onDeeplinkNavigation = {}),
-            kind = ExecutableKind.APP,
             onPermissionRevoked = {},
             onReadyToInject = {},
         )
@@ -104,9 +105,6 @@ class ProductTrUAPIHostBridgeTest {
         assertTrue(outcome.isFailure)
     }
 
-    // The worker supervisor never holds the bridge; it stops a worker by cancelling the scope it
-    // handed in. That cancel is what has to close the execution, or every card scrolled off screen
-    // leaves its execution, loopback registration and chain sockets alive for the whole process.
     @Test
     fun `cancelling the owning scope closes the execution`() = runTest {
         val scope = CoroutineScope(StandardTestDispatcher(testScheduler))
@@ -115,7 +113,7 @@ class ProductTrUAPIHostBridgeTest {
             every { isClosed() } returns false
         }
         val runtime = mockk<TrUAPIHostRuntime> {
-            every { openProductExecution(any(), any(), any(), any()) } returns execution
+            every { openAppExecution(any(), any(), any(), any()) } returns execution
         }
         val bridge = bridge(scope, hostApiInteractor = mockk { every { subscribeTheme() } returns emptyFlow() })
 
@@ -124,15 +122,41 @@ class ProductTrUAPIHostBridgeTest {
             productId = ProductId.parse("game.dot").getOrThrow(),
             chains = EMPTY_CHAINS,
             navigationPolicy = NavigationPolicy.DeeplinkNavigation(onDeeplinkNavigation = {}),
-            kind = ExecutableKind.WORKER,
             onPermissionRevoked = {},
             onReadyToInject = {},
         )
-        scope.cancel()
-        advanceUntilIdle()
+        scope.coroutineContext.job.cancelAndJoin()
 
-        verify { execution.stopWsBridge() }
         verify { execution.close() }
+    }
+
+    @Test
+    fun `a failed worker bootstrap reaches its caller before the connection is closed`() = runTest {
+        val scope = CoroutineScope(StandardTestDispatcher(testScheduler))
+        val failure = IllegalStateException("loopback port unavailable")
+        val execution = mockk<NativeProductExecution>(relaxUnitFun = true) {
+            every { startWsBridge(any()) } throws failure
+        }
+        val attempt = mockk<WorkerAttempt> {
+            every { openExecution(any()) } answers {
+                assertEquals(INITIAL_LOCALE, firstArg<ExecutionCallbacks>().host.currentLocale())
+                execution
+            }
+        }
+
+        val outcome = bridge(scope).attachWorker(
+            attempt = attempt,
+            productId = game,
+            chains = EMPTY_CHAINS,
+            navigationPolicy = NavigationPolicy.DeeplinkNavigation(onDeeplinkNavigation = {}),
+            chat = null,
+            onReadyToInject = {},
+        )
+
+        assertEquals(failure, outcome.exceptionOrNull())
+        verify(exactly = 0) { execution.shutdown() }
+        scope.coroutineContext.job.cancelAndJoin()
+        verify(exactly = 1) { execution.close() }
     }
 
     private suspend fun TestScope.attachCapturingBridge(card: ExpandedCardCover?): HostBridge {
@@ -146,7 +170,6 @@ class ProductTrUAPIHostBridgeTest {
             productId = game,
             chains = EMPTY_CHAINS,
             navigationPolicy = NavigationPolicy.DeeplinkNavigation(onDeeplinkNavigation = {}),
-            kind = ExecutableKind.WIDGET,
             card = card,
             onPermissionRevoked = {},
             onReadyToInject = {},
@@ -252,6 +275,7 @@ class ProductTrUAPIHostBridgeTest {
     }
 
     private companion object {
+        val INITIAL_LOCALE = HostLocaleSubscribeItem("fr-CA", "America/Toronto")
         val SIGNER = ProductId.parse("signer.dot").getOrThrow()
         val EVERY_PERMISSION_GRANTED = HostRemindNextGameResponse(
             alarm = GameReminderPermission.GRANTED,
