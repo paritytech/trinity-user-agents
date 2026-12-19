@@ -288,13 +288,24 @@ does not send user actions leaves the room one-sided and logs a warning.
 
 The host can send a message of the user again under the same id, for example
 after an answer was lost and the worker started again. The worker keeps the
-ids it handed to the other device in product storage, the newest 256, and
-answers a repeat without handing it on again. The other device keeps each id
-once and sends its delivery receipt again for a repeat. The relay confirms
-nothing, so a message the link took can still be lost: only the other
-device's receipt says it arrived, and nothing sends a message again after the
-link took it. Edits and reactions carry no id, so the worker hands on each one
-it gets.
+newest 256 ids it handed to the other device in product storage and answers a
+repeat of one without handing it on again. This narrows repeats; it does not
+stop them. A worker that stops after the link took a message and before it
+kept the id, a storage write that fails, and an id older than the newest 256
+all hand a repeat on. The other device's room keeps each id once and sends its
+delivery receipt again for a repeat.
+
+A message over 16 KiB of text, more than the other device's host keeps, is
+refused for good. When the link cannot reach the relay, the worker refuses an
+edit, a reaction or a seen mark, and the host undoes it. It answers a message
+with an error that leaves it open, so a host with an outbox sends it again
+under its id. Edits and reactions carry no id, so the worker hands on each one
+it gets and the host never sends one again after it may have arrived.
+
+Nothing here is exactly once. The relay confirms nothing and keeps only the
+last 200 frames for a device that is away, and nothing on disk. A message the
+link took can still be lost: only the other device's receipt says it arrived,
+and nothing sends a message again after the link took it.
 
 ## Deploy
 

@@ -22,9 +22,13 @@ export const PEER = "contact";
 // the worker handed to the other device, so a worker that starts again does
 // not hand one twice.
 export const SENT_STORAGE_KEY = "truapi-playground.user-actions.sent";
-// The newest ids it keeps. The host sends a message again only while it waits
-// in its outbox, so an id older than this many later sends does not come back.
+// The newest ids it keeps. A repeat of an older id is handed on again, and the
+// other device's room keeps it once.
 export const SENT_IDS_KEPT = 256;
+// The longest text the host of the other device keeps in a message, in UTF-8
+// bytes: the core's `CHAT_BODY_MAX_BYTES`. A longer one can never arrive.
+export const PEER_TEXT_MAX_BYTES = 16 * 1024;
+const UNREACHABLE = "The other device is not reachable.";
 
 /** What one device of the conversation tells the other. */
 export type PeerEvent =
@@ -65,15 +69,23 @@ export type UserActionAnswer = Result<
  *
  * The host sends a message of the user again under the same id when it did
  * not get the answer, also after this worker or the app starts again. The
- * worker hands each id to the other device once: it answers a repeat as the
- * first time, from the ids it keeps in product storage. The other device
- * keeps each id once too, and answers a repeat with its receipt again.
+ * worker answers a repeat as the first time without handing it on, from the
+ * newest ids it keeps in product storage. That narrows repeats, not removes
+ * them: a worker that stops after the link took a message and before it kept
+ * the id, one whose storage write failed, and an id older than the newest
+ * kept hand a repeat on. The other device's room keeps each id once and
+ * answers a repeat with its receipt again.
  *
- * The relay confirms nothing, so a message the link took can still be lost.
- * Only the other device's delivery receipt says it arrived; a sent message
- * without one shows `Sent`, and nothing sends it again. An edit, a reaction or
- * a seen mark carries no id of its own, so the worker hands on each one it
- * gets: the host sends one again only when the product did not take it.
+ * A message too long for the other device's host is refused for good. A link
+ * that cannot take an event refuses an edit, a reaction or a seen mark, which
+ * the host then undoes, and leaves a message open with an error that is not a
+ * domain answer, so the host sends it again under its id. An edit or a
+ * reaction carries no id, so the worker hands on each one it gets.
+ *
+ * The relay confirms nothing, so a message the link took can still be lost,
+ * for example when the other device is away for more frames than the relay
+ * keeps. Only the other device's delivery receipt says it arrived; a sent
+ * message without one shows `Sent`, and nothing sends it again.
  */
 export class UserActionsRoom {
   readonly #chat: UserActionsChat;
@@ -138,6 +150,15 @@ export class UserActionsRoom {
     if (event.kind === "message" && this.#sent.includes(event.messageId)) {
       return ok({ tag: "Acknowledged" });
     }
+    if (
+      event.kind === "message" &&
+      new TextEncoder().encode(event.text).length > PEER_TEXT_MAX_BYTES
+    ) {
+      return refuse({
+        tag: "Rejected",
+        value: { reason: "The message is too long for the other device." },
+      });
+    }
     try {
       await this.#peer.send(event);
     } catch (error) {
@@ -145,10 +166,10 @@ export class UserActionsRoom {
         "conversation room: the link did not take an action",
         error,
       );
-      return refuse({
-        tag: "Rejected",
-        value: { reason: "The other device is not reachable." },
-      });
+      if (event.kind === "message") {
+        return err({ tag: "HostFailure", value: { reason: UNREACHABLE } });
+      }
+      return refuse({ tag: "Rejected", value: { reason: UNREACHABLE } });
     }
     if (event.kind === "message") await this.#record(event.messageId);
     return ok({ tag: "Acknowledged" });

@@ -8,6 +8,7 @@ import type {
 import { parsePeerEvent } from "../../worker/relay-peer-link";
 import {
   PEER,
+  PEER_TEXT_MAX_BYTES,
   SENT_IDS_KEPT,
   SENT_STORAGE_KEY,
   UserActionsRoom,
@@ -215,14 +216,31 @@ describe("UserActionsRoom", () => {
     ]);
   });
 
-  test("a message the link cannot take is refused, and nothing is made up", async () => {
+  test("a link that is down leaves a message open and refuses an edit", async () => {
+    // The host sends a message again under its id, which the worker keeps
+    // once. An edit carries no id, so it is refused and the host undoes it
+    // rather than send it again.
     const [alice, bob] = [new Device(), new Device()];
     const pair = linkedPair();
     await alice.start(pair.links[0]);
     await bob.start(pair.links[1]);
     pair.up.value = false;
 
-    const refused = await alice.act({
+    const message = await alice.act({
+      tag: "NewMessage",
+      value: {
+        body: text("hi"),
+        replyTo: undefined,
+        messageId: "a1",
+        timestamp: 5n,
+      },
+    });
+    const edit = await alice.act({
+      tag: "EditMessage",
+      value: { messageId: "a0", body: text("hi there") },
+    });
+    pair.up.value = true;
+    const again = await alice.act({
       tag: "NewMessage",
       value: {
         body: text("hi"),
@@ -233,17 +251,53 @@ describe("UserActionsRoom", () => {
     });
     await pair.deliver();
 
+    expect([message._unsafeUnwrapErr(), edit._unsafeUnwrapErr()]).toEqual([
+      {
+        tag: "HostFailure",
+        value: { reason: "The other device is not reachable." },
+      },
+      {
+        tag: "Domain",
+        value: {
+          tag: "V2",
+          value: {
+            tag: "Rejected",
+            value: { reason: "The other device is not reachable." },
+          },
+        },
+      },
+    ]);
+    expect(again.isOk()).toBe(true);
+    expect(bob.feed.map((update) => update.tag)).toEqual(["New"]);
+  });
+
+  test("a message too long for the other device is refused for good", async () => {
+    const [alice, bob] = [new Device(), new Device()];
+    const pair = linkedPair();
+    await alice.start(pair.links[0]);
+    await bob.start(pair.links[1]);
+
+    const refused = await alice.act({
+      tag: "NewMessage",
+      value: {
+        body: text("é".repeat(PEER_TEXT_MAX_BYTES / 2 + 1)),
+        replyTo: undefined,
+        messageId: "a1",
+        timestamp: 5n,
+      },
+    });
+
     expect(refused._unsafeUnwrapErr()).toEqual({
       tag: "Domain",
       value: {
         tag: "V2",
         value: {
           tag: "Rejected",
-          value: { reason: "The other device is not reachable." },
+          value: { reason: "The message is too long for the other device." },
         },
       },
     });
-    expect([alice.feed, bob.feed]).toEqual([[], []]);
+    expect(pair.pending()).toBe(0);
   });
 
   test("a message the host sends again reaches the other device once", async () => {
