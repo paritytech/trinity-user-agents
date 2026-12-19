@@ -749,9 +749,7 @@ async fn http_get(target: &str, surface: Option<Arc<ChatSurface>>) -> Result<(So
 async fn only_a_surface_opens_the_worker_path_as_a_worker() -> Result<()> {
 	async fn open_worker_path(surface: Option<Arc<ChatSurface>>) -> Result<Vec<ExecutableKind>> {
 		let host = signing_host(Spawner::new(tokio::runtime::Handle::current()))?;
-		if let Some(surface) = &surface {
-			surface.install(&host)?;
-		}
+		let _outbox = surface.as_ref().map(|page| page.install(&host)).transpose()?;
 		let factory = Arc::new(KindRecordingFactory {
 			inner: host,
 			kinds: std::sync::Mutex::new(Vec::new()),
@@ -816,7 +814,8 @@ async fn a_worker_connection_the_core_tracks_ends_with_its_socket() -> Result<()
 
 	let host = signing_host(Spawner::new(tokio::runtime::Handle::current()))?;
 	let (_chat, page) = dev_page(None).await?;
-	page.install(&host)?;
+	let outbox = page.install(&host)?;
+	assert!(outbox.is_current(), "the page and worker share the host's outbox");
 	let served = ProductId::for_test("localhost:3000");
 
 	let (address, server) = start_tcp_server_with(host.clone(), Some(page.clone())).await?;

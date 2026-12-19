@@ -223,6 +223,8 @@ aside[hidden], section[hidden] { display: none; }
 .person .meta { color: rgba(21, 26, 5, 0.6); }
 .meta .tick.Read { color: #2e7dff; }
 .meta .tick.Failed { color: var(--err); font-weight: 700; }
+.person .failure { margin-top: 6px; font: 600 12px/1.4 var(--ui); color: #762016; }
+.person[data-outbox="Failed"] .tools { opacity: 1; }
 .reactions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .chip { font: 12px var(--ui); padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
 .chip.mine { border-color: var(--accent); color: var(--accent); }
@@ -326,6 +328,7 @@ const state = {
   seenSent: null,
   // Messages already drawn once, as "roomId\nmessageId".
   drawn: new Set(),
+  menuMessage: null,
   replyTo: null,
   editing: null,
 };
@@ -646,9 +649,20 @@ function statusTick(status) {
   return { Preparing: "◷", Sent: "✓", Delivered: "✓✓", Read: "✓✓", Failed: "⚠ failed" }[status] || status;
 }
 
+function failedSend(msg) {
+  return msg.origin === USER && msg.outbox?.type === "Failed" ? msg.outbox : null;
+}
+
+function failureText(outbox) {
+  if (outbox.failure === "Refused") return outbox.reason || "The app refused this message.";
+  if (outbox.failure === "Stale") return "The room changed before this message could be sent.";
+  return "The app did not confirm this message.";
+}
+
 function renderMessage(room, msg) {
   const roomId = room.roomId;
   const mine = msg.origin === USER;
+  const failed = failedSend(msg);
   const kind = msg.body && msg.body.type === "Event" ? "event" : mine ? "person" : msg.origin === PRODUCT ? "product" : "other";
   const row = el("div", `msg ${kind}`);
   // Only a message drawn for the first time rises in; a redraw stays still.
@@ -657,9 +671,10 @@ function renderMessage(room, msg) {
   row.dataset.messageId = msg.messageId;
   row.dataset.origin = msg.origin;
   row.dataset.status = msg.status;
+  if (mine && msg.outbox) row.dataset.outbox = msg.outbox.type;
   if (msg.editedAt != null) row.dataset.edited = "true";
   if (msg.request) row.dataset.request = "true";
-  if (kind === "event") {
+  if (kind === "event" && !failed) {
     row.appendChild(el("span", "note", `${participantName(roomId, msg.origin)}: ${msg.body.text}`));
     return row;
   }
@@ -675,12 +690,14 @@ function renderMessage(room, msg) {
     bubble.appendChild(quote);
   }
   bubble.appendChild(bodyNode(roomId, msg));
+  if (failed) bubble.appendChild(el("div", "failure", failureText(failed)));
   if ((msg.reactions || []).length) {
     const chips = el("div", "reactions");
     for (const reaction of msg.reactions) {
       const chip = el("button", reaction.reactedByUser ? "chip mine" : "chip", `${reaction.emoji} ${reaction.count}`);
       chip.type = "button";
       chip.dataset.emoji = reaction.emoji;
+      if (failed) { chip.disabled = true; chips.appendChild(chip); continue; }
       chip.title = room.config.reactionDetails ? "Click to toggle, right-click for who reacted" : "Click to toggle";
       chip.onclick = () => react(roomId, msg, reaction.emoji, !reaction.reactedByUser);
       chip.oncontextmenu = (event) => { if (room.config.reactionDetails) { event.preventDefault(); event.stopPropagation(); whoReacted(roomId, msg.messageId); } };
@@ -693,7 +710,8 @@ function renderMessage(room, msg) {
   meta.appendChild(el("span", null, clock(msg.timestamp)));
   meta.appendChild(el("span", "mid", msg.messageId));
   if (mine || msg.status !== "Sent") {
-    const tick = el("span", `tick ${msg.status}`, statusTick(msg.status));
+    const sending = mine && msg.outbox?.type === "Sending";
+    const tick = el("span", `tick ${msg.status}`, sending ? "Sending…" : statusTick(msg.status));
     tick.title = msg.status;
     meta.appendChild(tick);
   }
@@ -742,6 +760,18 @@ function renderRoom(forceBottom, anchor) {
     return;
   }
   const messages = messagesOf(room.roomId);
+  if (state.menuMessage) {
+    const current = messages.find((msg) => msg.messageId === state.menuMessage.messageId);
+    if (!current || current.outbox?.failure !== state.menuMessage.outbox?.failure) closeMenu();
+  }
+  if (state.editing || state.replyTo) {
+    const target = messages.find((msg) => msg.messageId === (state.editing || state.replyTo));
+    if (target && failedSend(target)) {
+      if (state.editing) $("input").value = "";
+      state.editing = null;
+      state.replyTo = null;
+    }
+  }
   const edges = isSource(room) ? state.windows.get(room.roomId) || {} : null;
   if (edges && edges.readiness === "Unavailable") thread.appendChild(unavailableNode(room.roomId));
   if (edges) {
@@ -839,11 +869,13 @@ function jumpTo(roomId, messageId) {
 }
 
 // A paging control can be the only thing visible at an end of the thread.
-function newestOnScreen() {
+function newestOnScreen(room) {
   const thread = $("thread");
   const { top, bottom } = thread.getBoundingClientRect();
   let newest = null;
   for (const row of thread.querySelectorAll(".msg[data-message-id]")) {
+    // Outbox-only rows are not part of the product's seen cursor.
+    if (isSource(room) && row.dataset.outbox) continue;
     const rect = row.getBoundingClientRect();
     if (rect.top >= bottom) break;
     if (rect.bottom > top) newest = row.dataset.messageId;
@@ -855,7 +887,7 @@ function newestOnScreen() {
 // while a reaction on screen is unseen, as a phone does while the room is open.
 function reportSeen(room) {
   if (state.opened !== room.roomId || document.hidden || !layout.chat) return;
-  const newest = newestOnScreen();
+  const newest = newestOnScreen(room);
   if (!newest) return;
   const unseen = [];
   for (const message of messagesOf(room.roomId)) {
@@ -954,7 +986,7 @@ function react(roomId, msg, emoji, placed) {
 
 // ----------------------------------------------------------------- menus
 
-function closeMenu() { $("menu").hidden = true; $("menu").textContent = ""; }
+function closeMenu() { state.menuMessage = null; $("menu").hidden = true; $("menu").textContent = ""; }
 
 function showMenu(event, items) {
   const menu = $("menu");
@@ -984,6 +1016,21 @@ function menuItems(room, msg) {
   const mine = msg.origin === USER;
   const text = msg.body && (msg.body.text != null ? msg.body.text : null);
   if (text) items.push(menuItem("Copy", () => navigator.clipboard.writeText(text).then(() => setStatus("copied", "ok"), () => setStatus("copy refused by the browser", "warn")), { id: "Copy" }));
+  const failed = failedSend(msg);
+  if (failed) {
+    const act = (op) => ask(op, { roomId: room.roomId, messageId: msg.messageId }, (frame) => {
+      if (frame.error) setStatus(describeError(frame.error), "err");
+      else if (!frame.ok.applied) setStatus("This action no longer applies to the message.", "warn");
+    });
+    if (failed.failure === "GaveUp" && failed.retryable) {
+      items.push(menuItem("Retry", () => act("retry"), { id: "Retry" }));
+    }
+    if (failed.failure === "Stale" && msg.body?.type === "Text") {
+      items.push(menuItem("Send as new", () => act("sendAsNew"), { id: "SendAsNew" }));
+    }
+    items.push(menuItem("Discard", () => act("discard"), { id: "Discard", destructive: true }));
+    return items;
+  }
   items.push(menuItem("Reply", () => { state.replyTo = msg.messageId; state.editing = null; renderFooter(room); $("input").focus(); }, { id: "Reply" }));
   if (mine && msg.body && (msg.body.type === "Text" || (msg.body.type === "RichText" && msg.body.text != null))) {
     items.push(menuItem("Edit", () => { state.editing = msg.messageId; state.replyTo = null; $("input").value = msg.body.text; renderFooter(room); $("input").focus(); }, { id: "Edit" }));
@@ -1004,6 +1051,7 @@ function menuItems(room, msg) {
 }
 
 function openMessageMenu(room, msg, event) {
+  state.menuMessage = msg;
   const position = { clientX: event.clientX, clientY: event.clientY, stopPropagation() {} };
   event.stopPropagation();
   showMenu(position, menuItems(room, msg));

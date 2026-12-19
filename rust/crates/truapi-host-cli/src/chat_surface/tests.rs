@@ -778,6 +778,72 @@ async fn a_room_the_host_stores_takes_no_product_room_operation() {
 	assert!(fixture.sent().is_empty(), "a rejected operation sends no user action");
 }
 
+#[tokio::test]
+async fn failure_actions_require_the_open_room_and_an_applicable_failure() {
+	use truapi::{
+		Spawner,
+		host_logic::session::{SessionInfo, SessionState},
+	};
+
+	let mut fixture = Fixture::new().await;
+	let session = SessionState::new();
+	session.set_session(SessionInfo {
+		public_key: [7; 32],
+		sso: None,
+		root_entropy_source: None,
+		identity_account_id: None,
+		identity_chat_private_key: None,
+		peer_device_enc_public_key: None,
+		lite_username: None,
+		full_username: None,
+	});
+	let spawner = Spawner::new(tokio::runtime::Handle::current());
+	let _binding = fixture.store().bind_outbox(session, &spawner);
+	let (worker, _attachment) = attach(&fixture.page);
+	let (later, mut answers) = mpsc::unbounded();
+	product_message(fixture.store(), "daily", "m1").await;
+	create_room(fixture.store(), &product(), "second").await;
+	let mut open = Some(fixture.page.open_room("daily".to_owned()).await.unwrap());
+	let before = fixture.messages("daily").await;
+	for op in ["retry", "sendAsNew", "discard"] {
+		let request =
+			|room_id| json!({"op":op,"reqId":7,"roomId":room_id,"messageId":"m1"}).to_string();
+		let closed = fixture.page.apply(&request("daily"), &mut None, &later).await;
+		assert_eq!(closed, Some(error_reply(Some(7), "room is not open".to_owned())));
+		let answer = fixture.page.apply(&request("daily"), &mut open, &later).await;
+		assert_eq!(answer, Some(answer_ok(op, 7, json!({"applied":false}))));
+		let stale = fixture.page.apply(&request("second"), &mut open, &later).await;
+		assert_eq!(stale, Some(error_reply(Some(7), "room is no longer open".to_owned())));
+	}
+	assert_eq!(fixture.messages("daily").await, before);
+	assert!(answers.try_recv().is_err(), "an outbox action needs no Worker answer");
+	assert!(worker.received().is_empty(), "no extra MessagePosted is sent");
+	assert!(fixture.sent().is_empty(), "the CLI must not send a user action itself");
+}
+
+#[tokio::test]
+async fn stored_messages_keep_delivery_status_separate_from_outbox_failure() {
+	let fixture = Fixture::new().await;
+	fixture.register("daily").await;
+	apply(&fixture.page, json!({"op":"post","roomId":"daily","text":"hi"})).await;
+	let mut message = fixture.messages("daily").await.remove(0);
+	message.outbox = None;
+	let untracked = message_json(&message);
+	assert_eq!((&untracked["status"], &untracked["outbox"]), (&json!("Preparing"), &Value::Null));
+	message.outbox = Some(ChatOutboxStatus::Sending);
+	assert_eq!(message_json(&message)["outbox"], json!({"type":"Sending"}));
+	message.status = ChatMessageStatus::Failed;
+	for (failure, name, retryable) in
+		[(ChatOutboxFailure::GaveUp, "GaveUp", true), (ChatOutboxFailure::Stale, "Stale", false)]
+	{
+		message.outbox = Some(ChatOutboxStatus::Failed { failure, retryable });
+		assert_eq!(
+			message_json(&message)["outbox"],
+			json!({"type":"Failed","failure":name,"reason":null,"retryable":retryable})
+		);
+	}
+}
+
 /// The page draws the core's window of a room whose product keeps its
 /// messages: the messages oldest first, which end pages, whether the product
 /// answers, and the line of a quoted message the window does not hold.
@@ -802,8 +868,8 @@ fn a_window_reaches_the_page_as_the_core_shows_it() {
 		reactions: Vec::new(),
 		request: false,
 	};
-	let window = NativeProductRoomWindow {
-		messages: vec![NativeProductRoomMessage { message, unread: true }],
+	let mut window = NativeProductRoomWindow {
+		messages: vec![NativeProductRoomMessage { message, unread: true, outbox: None }],
 		older: NativeProductRoomEdge::More,
 		newer: NativeProductRoomEdge::End,
 		readiness: NativeProductRoomReadiness::Unavailable,
@@ -820,6 +886,7 @@ fn a_window_reaches_the_page_as_the_core_shows_it() {
 				"timestamp": 7,
 				"body": { "type": "Text", "text": "sure" },
 				"status": "Sent",
+				"outbox": null,
 				"replyTo": "s-1",
 				"quote": "Join?\nTap yes",
 				"editedAt": null,
@@ -832,6 +899,15 @@ fn a_window_reaches_the_page_as_the_core_shows_it() {
 			"newer": "End",
 			"readiness": "Unavailable",
 		})
+	);
+	window.messages[0].message.status = ChatMessageStatus::Failed;
+	window.messages[0].outbox = Some(ChatOutboxStatus::Failed {
+		failure: ChatOutboxFailure::Refused { product_reason: ProductReason::new("Read only") },
+		retryable: false,
+	});
+	assert_eq!(
+		window_json("kept", &window)["messages"][0]["outbox"],
+		json!({"type":"Failed","failure":"Refused","reason":"Read only","retryable":false})
 	);
 }
 

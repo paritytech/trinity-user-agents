@@ -48,15 +48,15 @@ use tracing::warn;
 use truapi::{
 	HostRuntime, ProductRuntime, ProductRuntimeError, SigningHost, WorkerState,
 	chat_store::{
-		ChatStoreError, NativeChatMessage, NativeChatRefusal, NativeChatRefusedAction,
-		NativeChatRoom, NativeChatSendRoute, NativeProductRoom, NativeProductRoomActionOutcome,
-		NativeProductRoomEdge, NativeProductRoomMessage, NativeProductRoomObserver,
-		NativeProductRoomPage, NativeProductRoomReactions, NativeProductRoomReadiness,
-		NativeProductRoomWindow, SqliteChatStore,
+		ChatOutboxSession, ChatStoreError, FailureAction, NativeChatMessage, NativeChatRefusal,
+		NativeChatRefusedAction, NativeChatRoom, NativeChatSendRoute, NativeProductRoom,
+		NativeProductRoomActionOutcome, NativeProductRoomEdge, NativeProductRoomMessage,
+		NativeProductRoomObserver, NativeProductRoomPage, NativeProductRoomReactions,
+		NativeProductRoomReadiness, NativeProductRoomWindow, SqliteChatStore,
 	},
 	host_logic::chat_rooms::{
-		ChatListLine, ChatListOrderKey, ChatListRow, ChatListRowFacts, chat_list_order,
-		chat_list_row,
+		ChatListLine, ChatListOrderKey, ChatListRow, ChatListRowFacts, ChatOutboxFailure,
+		ChatOutboxStatus, ProductReason, chat_list_order, chat_list_row,
 	},
 	latest::{
 		ChatActionPayload, ChatCallRecord, ChatContactEvent, ChatMediaItem, ChatMediaMeta,
@@ -252,6 +252,12 @@ enum PageOp {
 	/// The user opened a room. The page shows its refusals from now on, or,
 	/// for a room whose product keeps its messages, its window.
 	Open { room_id: String },
+	/// Retry a send the core gave up on, keeping its message id.
+	Retry { req_id: u64, room_id: String, message_id: String },
+	/// Send stale text under a new id and the current room terms.
+	SendAsNew { req_id: u64, room_id: String, message_id: String },
+	/// Remove a failed send from the signed-in account's outbox.
+	Discard { req_id: u64, room_id: String, message_id: String },
 	/// The page needs the messages before the window of the open room.
 	Older {
 		#[serde(default)]
@@ -325,6 +331,9 @@ impl PageOp {
 			Self::React { .. } => "react",
 			Self::Seen { .. } => "seen",
 			Self::Open { .. } => "open",
+			Self::Retry { .. } => "retry",
+			Self::SendAsNew { .. } => "sendAsNew",
+			Self::Discard { .. } => "discard",
 			Self::Older { .. } => "older",
 			Self::Newer { .. } => "newer",
 			Self::Jump { .. } => "jump",
@@ -342,6 +351,9 @@ impl PageOp {
 			Self::Edit { req_id, .. } |
 			Self::React { req_id, .. } |
 			Self::Seen { req_id, .. } |
+			Self::Retry { req_id, .. } |
+			Self::SendAsNew { req_id, .. } |
+			Self::Discard { req_id, .. } |
 			Self::Older { req_id, .. } |
 			Self::Newer { req_id, .. } |
 			Self::Jump { req_id, .. } |
@@ -359,6 +371,9 @@ impl PageOp {
 			Self::React { room_id, .. } |
 			Self::Seen { room_id, .. } |
 			Self::Open { room_id } |
+			Self::Retry { room_id, .. } |
+			Self::SendAsNew { room_id, .. } |
+			Self::Discard { room_id, .. } |
 			Self::Older { room_id, .. } |
 			Self::Newer { room_id, .. } |
 			Self::Jump { room_id, .. } |
@@ -458,15 +473,15 @@ impl ChatSurface {
 
 	/// Bind the chat store and Worker engine to the runtime that serves the page.
 	///
-	/// Call once before accepting connections. Refuse startup if another
-	/// runtime owns the store or the host already has a Worker engine.
-	pub fn install(&self, host: &Arc<HostRuntime<SigningHost>>) -> Result<()> {
+	/// Keep the returned outbox binding until the server stops. Refuse startup
+	/// if another runtime owns the store or the host already has a Worker engine.
+	pub fn install(&self, host: &Arc<HostRuntime<SigningHost>>) -> Result<Arc<ChatOutboxSession>> {
 		anyhow::ensure!(
 			host.install_chat_user_actions(self.store.clone()),
 			"dev chat store already has a user action handler"
 		);
 		anyhow::ensure!(self.engine.install(host), "dev host already has a Worker engine");
-		Ok(())
+		Ok(host.bind_chat_outbox(&self.store))
 	}
 
 	/// The engine that ties the page's Worker connections to the core.
@@ -684,18 +699,37 @@ impl ChatSurface {
 			};
 		}
 		let (name, req_id) = (op.name(), op.req_id());
-		match open {
-			Some(OpenRoom::Stored { room_id, .. } | OpenRoom::Product { room_id, .. })
-				if room_id.as_str() != op.room_id() =>
-			{
-				return Some(error_reply(Some(req_id), "room is no longer open".to_owned()));
-			},
-			Some(OpenRoom::Product { room, .. }) => {
-				return on_product_room(self, op, Arc::clone(room), later);
-			},
-			Some(OpenRoom::Stored { .. }) | None => {},
+		if let Some(OpenRoom::Stored { room_id, .. } | OpenRoom::Product { room_id, .. }) = open &&
+			room_id.as_str() != op.room_id()
+		{
+			return Some(error_reply(Some(req_id), "room is no longer open".to_owned()));
 		}
-		Some(match self.on_host_room(op).await {
+		let failure = match &op {
+			PageOp::Retry { message_id, .. } => Some((message_id, FailureAction::Retry)),
+			PageOp::SendAsNew { message_id, .. } => Some((message_id, FailureAction::SendAsNew)),
+			PageOp::Discard { message_id, .. } => Some((message_id, FailureAction::Discard)),
+			_ => None,
+		};
+		let result = if let Some((message_id, action)) = failure {
+			if open.is_none() {
+				return Some(error_reply(Some(req_id), "room is not open".to_owned()));
+			}
+			self.store
+				.act_on_failure(
+					self.product_id.clone(),
+					op.room_id().to_owned(),
+					message_id.clone(),
+					action,
+				)
+				.await
+				.map(|applied| json!({ "applied": applied }))
+				.map_err(|error| refused(op.room_id(), error))
+		} else if let Some(OpenRoom::Product { room, .. }) = open {
+			return on_product_room(self, op, Arc::clone(room), later);
+		} else {
+			self.on_host_room(op).await
+		};
+		Some(match result {
 			Ok(ok) => answer_ok(name, req_id, ok),
 			Err(reason) => error_reply(Some(req_id), reason),
 		})
@@ -945,8 +979,11 @@ fn on_product_room(
 		PageOp::Jump { message_id, .. } => {
 			async move { json!({ "found": room.jump_to(message_id).await }) }.boxed()
 		},
-		// `apply` opens a room before it gets here.
-		PageOp::Open { .. } => return None,
+		// `apply` handles opening and outbox choices for both kinds of room.
+		PageOp::Open { .. } |
+		PageOp::Retry { .. } |
+		PageOp::SendAsNew { .. } |
+		PageOp::Discard { .. } => return None,
 	};
 	let later = later.clone();
 	tokio::spawn(async move {
@@ -1087,6 +1124,22 @@ fn footer_json(footer: &ChatRoomFooter) -> Value {
 	}
 }
 
+fn outbox_json(status: &ChatOutboxStatus) -> Value {
+	match status {
+		ChatOutboxStatus::Sending => json!({ "type": "Sending" }),
+		ChatOutboxStatus::Failed { failure, retryable } => {
+			let (failure, reason) = match failure {
+				ChatOutboxFailure::Refused { product_reason } => {
+					("Refused", product_reason.clone().map(ProductReason::into_text))
+				},
+				ChatOutboxFailure::GaveUp => ("GaveUp", None),
+				ChatOutboxFailure::Stale => ("Stale", None),
+			};
+			json!({ "type": "Failed", "failure": failure, "reason": reason, "retryable": retryable })
+		},
+	}
+}
+
 /// The page's view of one message. `messageId` is the id the product knows it
 /// by, and `order` its place in the room.
 fn message_json(message: &NativeChatMessage) -> Value {
@@ -1096,6 +1149,7 @@ fn message_json(message: &NativeChatMessage) -> Value {
 		"timestamp": message.timestamp,
 		"body": body_json(&message.body),
 		"status": status_name(message.status),
+		"outbox": message.outbox.as_ref().map(outbox_json),
 		"replyTo": message.reply_to_message_id,
 		"editedAt": message.edited_at,
 		"reactions": summaries_json(&message.reactions),
@@ -1118,6 +1172,7 @@ fn window_message_json(entry: &NativeProductRoomMessage) -> Value {
 		"timestamp": message.timestamp,
 		"body": body_json(&message.body),
 		"status": status_name(message.status),
+		"outbox": entry.outbox.as_ref().map(outbox_json),
 		"replyTo": message.reply.as_ref().map(|reply| &reply.message_id),
 		"quote": message
 			.reply

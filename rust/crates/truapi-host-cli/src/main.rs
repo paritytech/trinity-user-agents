@@ -1571,14 +1571,16 @@ async fn run_signing_host(
 		let serve_deeplink = args.deeplink.clone();
 		let serve_frame_url = frame_url.clone();
 		let auto_accept = args.auto_accept;
-		if let Some(surface) = &dev_surface {
+		let outbox = if let Some(surface) = &dev_surface {
 			// The store hands its user actions to one runtime only, the core
 			// takes one worker engine, and `ensure_signer` can build the
 			// runtime again. Install both in the runtime that serves from here
 			// on, before a worker can connect and register a room.
 			ensure_signer(&mut session).await?;
-			surface.install(&session.runtime)?;
-		}
+			Some(surface.install(&session.runtime)?)
+		} else {
+			None
+		};
 		let code = with_frame_server(
 			runtime_for_frames,
 			product.clone(),
@@ -1608,6 +1610,7 @@ async fn run_signing_host(
 		.await?;
 		// `exit` runs no destructor, and the dev chat removes its store when
 		// it drops.
+		drop(outbox);
 		drop(args.dev_chat);
 		std::process::exit(code);
 	}

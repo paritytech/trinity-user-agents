@@ -337,6 +337,13 @@ answer, the room keeps the messages on screen and offers to ask again. These
 rooms need no `chat.registerUserActions()`. This build of the core still
 refuses to create `productSource` rooms.
 
+The page displays outbox status when the core supplies it for the signed-in
+account. For a failed send, the message menu offers **Discard** and, when
+applicable, **Retry** (same ID after the core gave up) or **Send as new**
+(new ID for stale text after the room changed). A refusal shows the app's
+reason if it gave one. The CLI does not run a sender or infer delivery from
+the absence of an outbox entry.
+
 The store keeps what a chat store of the core keeps. It refuses a
 first-version `Actions`, `RichText`, `File` or reaction message from the
 product, so the page draws no action buttons, and it sends no
@@ -363,13 +370,15 @@ messages, `roomClosed` when that room no longer does or is gone, `workers`
 whenever a worker connects or disconnects, and `workerState` as the core's
 state of the Worker changes. The page sends one operation per thing a person
 does: `post` (with an optional `replyTo`), `edit`, `react`, `seen`, and `open`
-for the room on screen; in an open room whose product keeps its messages also
+for the room on screen. Both kinds of room accept `retry`, `sendAsNew` and
+`discard` with `roomId` and `messageId`. The answer's `applied` is false if
+the choice no longer applies. An open product-sourced room also accepts
 `older`, `newer`, `jump`, `reload`, `delete` and `reactions`. Each operation
 but `open` carries the page's `reqId`, and so does its `answer`. In a room the
 host stores, the answer of a post or an edit carries the stored message, and
 the answer of a post also the `route` the store chose; a post the host sends
 itself also carries the number of workers that took it, where 0 means none is
-connected. In a room whose product keeps its messages, the answer of an action
+connected. In a room whose product keeps its messages, a message action
 carries its `outcome` (`Done`, `Refused` with the reason, or `Unknown`). A
 refusal of the host is an `error` with the same `reqId`. Without
 `--worker-bundle` the page still shows the chat, but no worker serves it.
