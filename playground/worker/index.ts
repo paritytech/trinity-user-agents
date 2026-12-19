@@ -22,17 +22,26 @@ import {
 } from "./diagnosis";
 import { HOST_STORE_FOOTER_TYPE, HostStoreTest } from "./host-store-test";
 import { servePocket } from "./pocket";
-import { relayPeerLink } from "./relay-peer-link";
+import { ProductKeptRoom } from "./product-kept-room";
+import { peerChannel, relayPeerLink } from "./relay-peer-link";
 import { UserActionsRoom } from "./user-actions-room";
 
 // Set by the worker bundle build to the commit it was built from.
 declare const __PLAYGROUND_REVISION__: string | undefined;
 // Set by a development worker build to the relay its conversation room uses.
 declare const __PLAYGROUND_PEER_RELAY__: string | undefined;
+// Set by a development worker build to who keeps the messages of its
+// conversation room: `product` for the worker, anything else for the host.
+declare const __PLAYGROUND_PEER_STORE__: string | undefined;
 const PEER_RELAY_URL =
   typeof __PLAYGROUND_PEER_RELAY__ === "string"
     ? __PLAYGROUND_PEER_RELAY__
     : "";
+const PEER_STORE =
+  typeof __PLAYGROUND_PEER_STORE__ === "string" &&
+  __PLAYGROUND_PEER_STORE__ === "product"
+    ? "product"
+    : "host";
 
 const ROOM_ID_SOURCE = "truapi-playground";
 const ROOM_NAME = "TrUAPI Playground";
@@ -154,11 +163,31 @@ await runStartupDiagnosis().catch((error: unknown) => {
 
 // A worker built with `PLAYGROUND_PEER_RELAY` holds a conversation with the
 // worker of another device through that relay. Started after the diagnosis,
-// whose room checks count its own declarations.
-if (PEER_RELAY_URL) {
+// whose room checks count its own declarations. With
+// `PLAYGROUND_PEER_STORE=product` the worker keeps the messages of the room
+// itself, on a relay channel of its own.
+if (PEER_RELAY_URL && PEER_STORE === "product") {
+  const conversation = new ProductKeptRoom({
+    chat,
+    peer: relayPeerLink(peerChannel(PEER_RELAY_URL, "product")),
+    storage: client.localStorage,
+  });
+  await conversation.start().then(
+    (started) => {
+      if (started === "unsupported") {
+        console.warn(
+          "product conversation room: the host does not show rooms whose product keeps their messages",
+        );
+      }
+    },
+    (error: unknown) =>
+      console.error("product conversation room failed", error),
+  );
+} else if (PEER_RELAY_URL) {
   const conversation = new UserActionsRoom({
     chat,
     peer: relayPeerLink(PEER_RELAY_URL),
+    storage: client.localStorage,
   });
   await conversation.start().then(
     (registered) => {

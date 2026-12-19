@@ -1,0 +1,477 @@
+import type {
+  CallErrorValue,
+  ChatMessage,
+  ChatPageAnchor,
+  ChatPreviewMessage,
+  ChatReactionSummary,
+  ProductChatMessagesQueryRequest,
+  ProductChatMessagesQueryResponse,
+  ProductChatUserActionRequest,
+  TrUApiClient,
+  VersionedHostChatCreateRoomError,
+  VersionedProductChatQueryError,
+} from "@parity/truapi";
+import { err, ok, type Result } from "neverthrow";
+import { SentIds, type SentStorage } from "./sent-ids";
+import {
+  PEER,
+  USER_ACTIONS_ROOM_SOURCE,
+  feedUpdate,
+  peerEvent,
+  refuse,
+  tooLong,
+  tooLongForPeer,
+  unreachable,
+  type PeerEvent,
+  type PeerLink,
+  type UserActionAnswer,
+} from "./user-actions-room";
+
+// The same conversation between two people, each on their own device, in a
+// room whose messages each device's product keeps. The worker keeps the
+// history in memory for its life, answers the host's pages from it, sends the
+// user's actions to the other device, and shows what that device sends with
+// feed updates the host does not store. The host keeps no message of the room
+// to draw its chat list line from, so the worker sets the room's preview and
+// unread badge itself.
+export const PRODUCT_KEPT_ROOM_SOURCE = `${USER_ACTIONS_ROOM_SOURCE}-product`;
+const ROOM_NAME = "TrUAPI Playground · product conversation";
+// Product-scoped local storage key for the ids of the messages of the user
+// the worker handed to the other device in this room.
+export const PRODUCT_SENT_STORAGE_KEY =
+  "truapi-playground.product-conversation.sent";
+// The participant id of the user of this device.
+const USER = "user";
+
+export type ProductKeptChat = Pick<
+  TrUApiClient["chat"],
+  | "createRoom"
+  | "onUserAction"
+  | "onMessagesQuery"
+  | "updateFeed"
+  | "setRoomPreview"
+>;
+export type PageAnswer = Result<
+  ProductChatMessagesQueryResponse,
+  CallErrorValue<VersionedProductChatQueryError>
+>;
+
+/**
+ * How the room started: `started` answers the host's pages and the user's
+ * actions; `unsupported` is a host that does not show rooms whose product
+ * keeps their messages.
+ */
+export type ProductKeptStart = "started" | "unsupported";
+
+/** One message the product keeps, with its place in the history. */
+interface Kept {
+  /** Grows with each kept message; a page cursor names it. */
+  seq: number;
+  message: ChatMessage;
+}
+
+/**
+ * The worker of one device in a conversation whose product keeps the
+ * messages.
+ *
+ * The history lives in memory for the worker's life, so a worker that starts
+ * again begins with an empty one. The ids of the messages it handed to the
+ * other device live in product storage, as `SentIds` says, so a message the
+ * host sends again after a restart is not handed on twice. Its answer is the
+ * message the product keeps; a message the restart took from the history is
+ * kept again from the repeat, under its id and time, rather than acknowledged
+ * as if the product still had it.
+ */
+export class ProductKeptRoom {
+  readonly #chat: ProductKeptChat;
+  readonly #peer: PeerLink;
+  #roomId: string | undefined;
+  readonly #history: Kept[] = [];
+  #nextSeq = 1;
+  readonly #sent: SentIds;
+  // Messages the user deleted in this worker's life. A repeat of one does
+  // not bring it back.
+  readonly #deleted = new Set<string>();
+
+  constructor(options: {
+    chat: ProductKeptChat;
+    peer: PeerLink;
+    storage?: SentStorage;
+  }) {
+    this.#chat = options.chat;
+    this.#peer = options.peer;
+    this.#sent = new SentIds({
+      storage: options.storage,
+      key: PRODUCT_SENT_STORAGE_KEY,
+    });
+  }
+
+  /**
+   * Declare the room with `productSource`, and answer its pages and user
+   * actions. Declaring it so is all a host needs to send the user's actions:
+   * only a room the host stores is registered with `registerUserActions`. A
+   * host that refuses the configuration gets no other room in its place.
+   */
+  async start(): Promise<ProductKeptStart> {
+    const created = await this.#chat.createRoom({
+      roomIdSource: PRODUCT_KEPT_ROOM_SOURCE,
+      name: ROOM_NAME,
+      config: { productSource: true, reactionDetails: false },
+    });
+    if (created.isErr()) {
+      if (refusesConfig(created.error)) return "unsupported";
+      throw new Error(
+        `Unable to create the product conversation room: ${JSON.stringify(created.error)}`,
+      );
+    }
+    this.#roomId = created.value.roomId;
+    await this.#sent.recall(this.#roomId);
+    this.#chat.onMessagesQuery((request) => this.page(request));
+    this.#chat.onUserAction((request) => this.answer(request));
+    this.#peer.onEvent((event) => void this.#receive(event));
+    return "started";
+  }
+
+  /** One page of the history, oldest first, as the host asks for it. */
+  async page({
+    roomId,
+    anchor,
+    pageSize,
+  }: ProductChatMessagesQueryRequest): Promise<PageAnswer> {
+    if (roomId !== this.#roomId) {
+      return err({
+        tag: "Domain",
+        value: { tag: "V2", value: "UnknownRoom" },
+      } as const);
+    }
+    return ok(pageOf(this.#history, anchor, pageSize));
+  }
+
+  /**
+   * Apply one action of the user, and hand it to the other device first: an
+   * action that does not reach it is refused and changes nothing here.
+   */
+  async answer(
+    request: ProductChatUserActionRequest,
+  ): Promise<UserActionAnswer> {
+    if (request.roomId !== this.#roomId) return refuse({ tag: "UnknownRoom" });
+    if (request.action.tag === "NewMessage") return this.#send(request);
+    const event = peerEvent(request);
+    if (!event || event.kind === "message") {
+      return refuse({ tag: "NotAvailable" });
+    }
+    const target = this.#find(event.messageId);
+    if (!target) return refuse({ tag: "UnknownMessage" });
+    const own = target.message.origin.participantId === USER;
+    if ((event.kind === "edit" || event.kind === "delete") && !own) {
+      return refuse({ tag: "NotAvailable" });
+    }
+    if (event.kind === "status") return this.#seen(target);
+    if (!(await this.#hand(event))) return unreachable(event);
+    this.#apply(event, USER);
+    await this.#showPreview();
+    return ok({ tag: "Acknowledged" });
+  }
+
+  /** Keep a message the user sent under the id the host chose for it. */
+  async #send(
+    request: ProductChatUserActionRequest,
+  ): Promise<UserActionAnswer> {
+    const event = peerEvent(request);
+    if (event?.kind !== "message") return refuse({ tag: "NotAvailable" });
+    const kept = this.#find(event.messageId);
+    // The host asked again for a message the product keeps already.
+    if (kept)
+      return ok({
+        tag: "MessageCreated",
+        value: structuredClone(kept.message),
+      });
+    if (this.#deleted.has(event.messageId)) {
+      return ok({ tag: "Acknowledged" });
+    }
+    // An earlier worker handed it on, and its history went with it: keep it
+    // again, so the user's message does not vanish, without handing it on.
+    if (this.#sent.has(event.messageId)) {
+      return this.#created(this.#keep(event, USER, "Sent"));
+    }
+    if (event.replyTo && !this.#find(event.replyTo)) {
+      return refuse({ tag: "UnknownMessage" });
+    }
+    if (tooLongForPeer(event.text)) return tooLong();
+    if (!(await this.#hand(event))) return unreachable(event);
+    await this.#sent.record(event.messageId);
+    return this.#created(this.#keep(event, USER, "Sent"));
+  }
+
+  async #created(message: ChatMessage): Promise<UserActionAnswer> {
+    await this.#showPreview();
+    return ok({ tag: "MessageCreated", value: structuredClone(message) });
+  }
+
+  /**
+   * The user saw the room up to `target`: each message of the other person
+   * up to it is read, which that person's device hears, and the reactions up
+   * to it are no longer new.
+   */
+  async #seen(target: Kept): Promise<UserActionAnswer> {
+    const upTo = this.#history.filter((kept) => kept.seq <= target.seq);
+    for (const kept of upTo) {
+      const { message } = kept;
+      if (message.origin.participantId === USER || message.status === "Read")
+        continue;
+      const receipt: PeerEvent = {
+        kind: "status",
+        messageId: message.messageId,
+        status: "Read",
+      };
+      if (!(await this.#hand(receipt))) return unreachable(receipt);
+      message.status = "Read";
+    }
+    for (const kept of upTo) {
+      for (const reaction of kept.message.reactions) reaction.unseen = false;
+    }
+    await this.#showPreview();
+    return ok({ tag: "Acknowledged" });
+  }
+
+  async #hand(event: PeerEvent): Promise<boolean> {
+    try {
+      await this.#peer.send(event);
+      return true;
+    } catch (error) {
+      console.error(
+        "product conversation room: the link did not take an action",
+        error,
+      );
+      return false;
+    }
+  }
+
+  /**
+   * Keep what the other device sends, and show it. The other person writes,
+   * edits and deletes only their own messages, and reports receipts only for
+   * the user's messages; anything else changes nothing.
+   */
+  async #receive(event: PeerEvent): Promise<void> {
+    const roomId = this.#roomId;
+    if (!roomId) return;
+    if (event.kind === "message") {
+      // The other device sent it again, so its receipt may not have arrived.
+      if (this.#find(event.messageId)) {
+        await this.#delivered(event.messageId);
+        return;
+      }
+      this.#keep(event, PEER, "Delivered");
+    } else {
+      const target = this.#find(event.messageId);
+      const author = target?.message.origin.participantId;
+      const allowed =
+        event.kind === "reaction" ||
+        (event.kind === "status" ? author === USER : author === PEER);
+      if (!target || !allowed) {
+        console.warn(
+          `product conversation room: dropped a ${event.kind} the other device may not make`,
+        );
+        return;
+      }
+      this.#apply(event, PEER);
+    }
+    const shown = await this.#chat.updateFeed({
+      roomId,
+      update: feedUpdate(event),
+    });
+    if (shown.isErr()) {
+      console.error(
+        `product conversation room: the host did not show a ${event.kind}`,
+        JSON.stringify(shown.error),
+      );
+    }
+    await this.#showPreview();
+    if (event.kind === "message") await this.#delivered(event.messageId);
+  }
+
+  async #delivered(messageId: string): Promise<void> {
+    await this.#peer
+      .send({ kind: "status", messageId, status: "Delivered" })
+      .catch((error: unknown) =>
+        console.error(
+          "product conversation room: delivery receipt not sent",
+          error,
+        ),
+      );
+  }
+
+  /**
+   * Show the newest message, the messages of the other person the user has
+   * not read and their reactions the user has not seen, in the chat list.
+   */
+  async #showPreview(): Promise<void> {
+    const roomId = this.#roomId;
+    if (!roomId) return;
+    const newest = this.#history.at(-1)?.message;
+    const fromPeer = this.#history.filter(
+      ({ message }) => message.origin.participantId !== USER,
+    );
+    const unread = fromPeer.filter(
+      ({ message }) => message.status !== "Read",
+    ).length;
+    const unseenReactions = this.#history
+      .flatMap(({ message }) => message.reactions)
+      .filter((reaction) => reaction.unseen).length;
+    const shown = await this.#chat.setRoomPreview({
+      roomId,
+      preview: {
+        timestamp: newest?.timestamp,
+        badge: { tag: "UnreadCount", value: { count: unread } },
+        lastMessage: newest && previewOf(newest),
+        unseenReactions,
+        pinned: false,
+      },
+    });
+    if (shown.isErr()) {
+      console.error(
+        "product conversation room: the host did not take the preview",
+        JSON.stringify(shown.error),
+      );
+    }
+  }
+
+  #keep(
+    event: Extract<PeerEvent, { kind: "message" }>,
+    author: string,
+    status: ChatMessage["status"],
+  ): ChatMessage {
+    const message: ChatMessage = {
+      messageId: event.messageId,
+      origin: { participantId: author },
+      timestamp: BigInt(event.at),
+      body: { tag: "Text", value: { text: event.text } },
+      status,
+      reply: event.replyTo ? { messageId: event.replyTo } : undefined,
+      reactions: [],
+      request: false,
+    };
+    this.#history.push({ seq: this.#nextSeq++, message });
+    return message;
+  }
+
+  /** Change a kept message as `event`, made by `participant`, says. */
+  #apply(
+    event: Exclude<PeerEvent, { kind: "message" }>,
+    participant: string,
+  ): void {
+    const kept = this.#find(event.messageId);
+    if (!kept) return;
+    const { message } = kept;
+    switch (event.kind) {
+      case "edit":
+        message.body = { tag: "Text", value: { text: event.text } };
+        message.editedAt = BigInt(event.at);
+        return;
+      case "reaction":
+        message.reactions = adjustReaction(
+          message.reactions,
+          event.emoji,
+          participant === USER,
+          event.placed,
+        );
+        return;
+      case "status":
+        if (event.status === "Read" || message.status !== "Read") {
+          message.status = event.status;
+        }
+        return;
+      case "delete":
+        this.#history.splice(this.#history.indexOf(kept), 1);
+        this.#deleted.add(event.messageId);
+        return;
+    }
+  }
+
+  #find(messageId: string): Kept | undefined {
+    return this.#history.find((kept) => kept.message.messageId === messageId);
+  }
+}
+
+/**
+ * One page of `history` for `anchor`. A cursor is the place of a message in
+ * the history, so a deleted message does not move the next page.
+ */
+function pageOf(
+  history: readonly Kept[],
+  anchor: ChatPageAnchor,
+  pageSize: number,
+): ProductChatMessagesQueryResponse {
+  const cursor =
+    anchor.value.cursor === undefined ? undefined : Number(anchor.value.cursor);
+  if (anchor.tag === "Before") {
+    const older = history.filter(
+      (kept) => cursor === undefined || kept.seq < cursor,
+    );
+    const page = older.slice(-pageSize);
+    const first = page[0];
+    return {
+      messages: page.map((kept) => structuredClone(kept.message)),
+      next: first && older.length > page.length ? String(first.seq) : undefined,
+    };
+  }
+  const newer = history.filter(
+    (kept) => cursor === undefined || kept.seq > cursor,
+  );
+  const page = newer.slice(0, pageSize);
+  const last = page[page.length - 1];
+  return {
+    messages: page.map((kept) => structuredClone(kept.message)),
+    next: last && newer.length > page.length ? String(last.seq) : undefined,
+  };
+}
+
+function previewOf(message: ChatMessage): ChatPreviewMessage {
+  return {
+    messageId: message.messageId,
+    origin: message.origin,
+    timestamp: message.timestamp,
+    body: message.body,
+    status: message.status,
+    replyTo: message.reply?.messageId,
+    editedAt: message.editedAt,
+    request: message.request,
+  };
+}
+
+/** Count a reaction once for each participant, as the host does. */
+function adjustReaction(
+  reactions: ChatReactionSummary[],
+  emoji: string,
+  byUser: boolean,
+  placed: boolean,
+): ChatReactionSummary[] {
+  const summary = reactions.find((reaction) => reaction.emoji === emoji);
+  if (!summary) {
+    return placed
+      ? [
+          ...reactions,
+          { emoji, count: 1, reactedByUser: byUser, unseen: !byUser },
+        ]
+      : reactions;
+  }
+  if (byUser && summary.reactedByUser === placed) return reactions;
+  const count = placed ? summary.count + 1 : Math.max(summary.count - 1, 0);
+  const changed: ChatReactionSummary = {
+    ...summary,
+    count,
+    reactedByUser: byUser ? placed : summary.reactedByUser,
+    unseen: !byUser && placed ? true : summary.unseen,
+  };
+  return count === 0
+    ? reactions.filter((reaction) => reaction !== summary)
+    : reactions.map((reaction) => (reaction === summary ? changed : reaction));
+}
+
+function refusesConfig(
+  error: CallErrorValue<VersionedHostChatCreateRoomError>,
+): boolean {
+  return (
+    error.tag === "Domain" && error.value.value.tag === "UnsupportedConfig"
+  );
+}

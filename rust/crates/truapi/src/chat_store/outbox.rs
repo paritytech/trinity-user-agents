@@ -1,0 +1,864 @@
+//! The outbox in the chat database: the messages the user sent that the
+//! product does not have yet, kept across restarts until it has them.
+//!
+//! The rules live in [`crate::host_logic::chat_rooms`]. This module keeps
+//! their entries in the store's own transactions, so an entry commits with the
+//! change of the user that made it. An entry belongs to the account that was
+//! signed in when the user sent the message: only that account reads it and
+//! sends it. It also belongs to the room as it was then, who stored its
+//! messages and its configuration generation: nothing sends it once the room
+//! is bound otherwise, and no answer settles it then. The outbox of a room
+//! goes with the room, and with the chat database that a reset removes.
+
+use core::str::FromStr;
+
+use parity_scale_codec::{DecodeAll, Encode};
+use rusqlite::{Connection, Params, Row, params};
+use truapi::latest::{ChatMessageBody, ChatMessageStatus, ChatUserAction};
+
+use super::{
+	ActedMessage, ChatActionUndo, ChatStoreError, SqliteChatStore, advance_acted_status,
+	bump_revision, decode_body, encode_body_parts, load_room, new_message_id, refusal_of,
+	room_config, status_code, still_stored, to_i64, to_u32, to_u64, undo_user_action,
+};
+use crate::{
+	ProductId,
+	host_logic::chat_rooms::{
+		ChatOutboxBinding, ChatOutboxEdit, ChatOutboxEntry, ChatOutboxFacts, ChatOutboxFailure,
+		ChatOutboxRoute, ChatOutboxState, ChatOutboxStep, ChatOutboxUndo, ChatRoomStorage,
+		ProductReason, chat_outbox_next, chat_outbox_route,
+	},
+	unix_time::current_unix_millis,
+};
+
+/// The stored code of [`ChatOutboxState::Sending`].
+const SENDING: i64 = 0;
+/// The stored code of [`ChatOutboxState::Taken`].
+const TAKEN: i64 = 1;
+/// The stored code of a message the product refused.
+const REFUSED: i64 = 2;
+/// The stored code of a message the host gave up on.
+const GAVE_UP: i64 = 3;
+/// The stored code of a message whose room changed its configuration first.
+const STALE: i64 = 4;
+
+/// The stored code of [`ChatRoomStorage::Host`].
+const HOST_STORAGE: i64 = 0;
+/// The stored code of [`ChatRoomStorage::Product`].
+const PRODUCT_STORAGE: i64 = 1;
+
+const OUTBOX_COLUMNS: &str = "seq, chat_key, message_id, sent_at, body, reply_to, edit_body, edited_at, reactions, taken_reactions, state, product_reason, refusals, stored_id, stored_order, storage, config_generation";
+
+/// A room whose outbox has an action to send.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatOutboxRoom {
+	/// The product of the room.
+	pub product_id: ProductId,
+	/// The room.
+	pub room_id: String,
+}
+
+/// The next action of the outbox of a room, with what the core needs to send
+/// it and to settle the answer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChatOutboxNext {
+	/// The entry the action belongs to. A room deleted and declared again
+	/// holds new entries, even under the same message ids.
+	pub seq: i64,
+	/// The action to send.
+	pub action: ChatUserAction,
+	/// How the action reaches the product.
+	pub route: ChatOutboxRoute,
+	/// The room as it was when the user acted, and still is. Send the action
+	/// under this generation;
+	/// [`SqliteChatStore::settle_outbox_action`] settles no answer once the
+	/// room is bound otherwise.
+	pub binding: ChatOutboxBinding,
+	/// Sends of the action in a row that the product did not settle.
+	pub refusals: u32,
+}
+
+/// An entry as the store keeps it.
+struct OutboxRow {
+	seq: i64,
+	chat_key: String,
+	entry: ChatOutboxEntry,
+	/// The message of the entry in a room the host stores.
+	stored: Option<ActedMessage>,
+}
+
+/// The columns of an entry before they decode.
+struct RawOutboxRow {
+	seq: i64,
+	chat_key: String,
+	message_id: String,
+	sent_at: i64,
+	body: Vec<u8>,
+	reply_to: Option<String>,
+	edit_body: Option<Vec<u8>>,
+	edited_at: Option<i64>,
+	reactions: Vec<u8>,
+	taken_reactions: Vec<u8>,
+	state: i64,
+	product_reason: Option<String>,
+	refusals: i64,
+	stored_id: Option<String>,
+	stored_order: Option<i64>,
+	storage: i64,
+	config_generation: i64,
+}
+
+impl SqliteChatStore {
+	/// The outbox of `room_id` of `product_id` for `account`, oldest first:
+	/// what a view of the room shows of the user's messages while the product
+	/// does not have them or their latest changes. Empty for an unknown room.
+	///
+	/// `account` is the root account public key of the signed-in session.
+	pub async fn outbox(
+		&self,
+		account: &[u8; 32],
+		product_id: &ProductId,
+		room_id: &str,
+	) -> Result<Vec<ChatOutboxEntry>, ChatStoreError> {
+		let account = *account;
+		let product = product_id.clone();
+		let room_id = room_id.to_owned();
+		self.read(move |conn| {
+			let Some(room) = load_room(conn, &product, &room_id)? else {
+				return Ok(Vec::new());
+			};
+			let rows = room_rows(conn, &account, &room.chat_key)?;
+			Ok(rows.into_iter().map(|row| row.entry).collect())
+		})
+		.await
+	}
+
+	/// The rooms whose outbox has an action of `account` to send, so the core
+	/// sends them again when it starts or when that account signs in.
+	pub async fn outbox_rooms(
+		&self,
+		account: &[u8; 32],
+	) -> Result<Vec<ChatOutboxRoom>, ChatStoreError> {
+		let account = *account;
+		self.read(move |conn| {
+			let mut statement = conn.prepare(
+				r#"
+					SELECT DISTINCT r.product_id, r.room_id
+					FROM chat_outbox o
+					JOIN chat_rooms r ON r.chat_key = o.chat_key
+					WHERE o.account = ?1 AND o.state IN (?2, ?3)
+					ORDER BY r.product_id, r.room_id
+				"#,
+			)?;
+			let rows = statement
+				.query_map(params![account.as_slice(), SENDING, TAKEN], |row| {
+					Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+				})?
+				.collect::<Result<Vec<_>, _>>()?;
+			rows.into_iter()
+				.map(|(product_id, room_id)| match ProductId::from_str(&product_id) {
+					Ok(product_id) => Ok(ChatOutboxRoom { product_id, room_id }),
+					Err(error) => Err(ChatStoreError::InvalidData {
+						reason: format!("stored product id {product_id:?}: {error}"),
+					}),
+				})
+				.collect()
+		})
+		.await
+	}
+
+	/// The next action of `account` in the outbox of `room_id` of
+	/// `product_id`, or `None` when nothing waits. An entry with nothing left
+	/// to send, or whose route drops it, goes here. An entry of the room as it
+	/// was bound before a configuration change becomes stale here and sends
+	/// nothing.
+	///
+	/// Ask again only once the answer to the previous action of the room is
+	/// settled: an entry with nothing left to send may still wait for that
+	/// answer.
+	pub async fn outbox_next(
+		&self,
+		account: &[u8; 32],
+		product_id: &ProductId,
+		room_id: &str,
+	) -> Result<Option<ChatOutboxNext>, ChatStoreError> {
+		let account = *account;
+		let product = product_id.clone();
+		let room_id = room_id.to_owned();
+		self.write(move |conn| {
+			let Some(room) = load_room(conn, &product, &room_id)? else {
+				return Ok(None);
+			};
+			let current = ChatOutboxBinding {
+				storage: ChatRoomStorage::from(&room_config(&room)),
+				generation: room.config_generation,
+			};
+			let done: Vec<i64> = room_rows(conn, &account, &room.chat_key)?
+				.into_iter()
+				.filter(|row| row.entry.is_done())
+				.map(|row| row.seq)
+				.collect();
+			for seq in &done {
+				remove_entry(conn, *seq)?;
+			}
+			if !done.is_empty() {
+				bump_revision(conn)?;
+			}
+			loop {
+				let rows = room_rows(conn, &account, &room.chat_key)?;
+				let entries: Vec<ChatOutboxEntry> =
+					rows.iter().map(|row| row.entry.clone()).collect();
+				let Some(index) = chat_outbox_next(&entries) else {
+					return Ok(None);
+				};
+				let mut row = rows.into_iter().nth(index).expect("the next entry is a row");
+				let action =
+					row.entry.next_action().expect("the next entry of an outbox has an action");
+				let stored = match &row.stored {
+					Some(message) => still_stored(conn, message)?,
+					None => false,
+				};
+				let facts =
+					ChatOutboxFacts { room: current, registered: room.user_actions, stored };
+				let route = chat_outbox_route(row.entry.binding, facts);
+				match route {
+					ChatOutboxRoute::Send | ChatOutboxRoute::AwaitRegistration => {
+						return Ok(Some(ChatOutboxNext {
+							seq: row.seq,
+							action,
+							route,
+							binding: row.entry.binding,
+							refusals: row.entry.refusals,
+						}));
+					},
+					ChatOutboxRoute::Drop => remove_entry(conn, row.seq)?,
+					ChatOutboxRoute::Stale => {
+						let unsent = matches!(row.entry.state, ChatOutboxState::Sending);
+						row.entry.make_stale();
+						if unsent && let Some(message) = &row.stored {
+							advance_acted_status(conn, message, ChatMessageStatus::Failed)?;
+						}
+						if row.entry.is_done() {
+							remove_entry(conn, row.seq)?;
+						} else {
+							write_entry(conn, &row)?;
+						}
+					},
+				}
+				bump_revision(conn)?;
+			}
+		})
+		.await
+	}
+
+	/// Keep a message `account` wrote now in a room the product keeps in the
+	/// outbox, under an id the store chooses. The product gets it from there,
+	/// under that id and time; the host stores no copy of it.
+	///
+	/// Fails with `UnknownRoom` for an unknown room, and with `InvalidData`
+	/// for a room the host stores.
+	pub async fn enqueue_product_message(
+		&self,
+		account: &[u8; 32],
+		product_id: &ProductId,
+		room_id: &str,
+		body: ChatMessageBody,
+		reply_to: Option<String>,
+	) -> Result<ChatOutboxEntry, ChatStoreError> {
+		let account = *account;
+		let product = product_id.clone();
+		let room_id = room_id.to_owned();
+		self.write(move |conn| {
+			let room = load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
+			if ChatRoomStorage::from(&room_config(&room)) != ChatRoomStorage::Product {
+				return Err(ChatStoreError::InvalidData {
+					reason: "the host stores the messages of this room".into(),
+				});
+			}
+			let binding = ChatOutboxBinding {
+				storage: ChatRoomStorage::Product,
+				generation: room.config_generation,
+			};
+			let entry = ChatOutboxEntry::new(
+				new_message_id(),
+				binding,
+				current_unix_millis(),
+				body,
+				reply_to,
+			);
+			insert_entry(conn, &account, &room.chat_key, &entry, None)?;
+			bump_revision(conn)?;
+			Ok(entry)
+		})
+		.await
+	}
+
+	/// Keep `body` as the newest edit of a message of `account` that the
+	/// outbox of a room the product keeps holds. Answers whether the outbox
+	/// holds the message; when it does not, the edit takes the room's usual
+	/// way.
+	pub async fn edit_outbox_message(
+		&self,
+		account: &[u8; 32],
+		product_id: &ProductId,
+		room_id: &str,
+		message_id: &str,
+		body: ChatMessageBody,
+		edited_at: u64,
+	) -> Result<bool, ChatStoreError> {
+		self.change_product_outbox(account, product_id, room_id, message_id, move |entry| {
+			entry.edit(body, edited_at);
+			true
+		})
+		.await
+	}
+
+	/// Place the reaction `emoji` of the user on a message of `account` that
+	/// the outbox of a room the product keeps holds. Answers whether the
+	/// outbox holds the message; when it does not, the reaction takes the
+	/// room's usual way.
+	pub async fn place_outbox_reaction(
+		&self,
+		account: &[u8; 32],
+		product_id: &ProductId,
+		room_id: &str,
+		message_id: &str,
+		emoji: &str,
+	) -> Result<bool, ChatStoreError> {
+		let emoji = emoji.to_owned();
+		self.change_product_outbox(account, product_id, room_id, message_id, move |entry| {
+			entry.place_reaction(&emoji)
+		})
+		.await
+	}
+
+	/// Remove the reaction `emoji` of the user from a message of `account`
+	/// that the outbox of a room the product keeps holds. Answers whether the
+	/// outbox holds the message; when it does not, the removal takes the
+	/// room's usual way.
+	pub async fn remove_outbox_reaction(
+		&self,
+		account: &[u8; 32],
+		product_id: &ProductId,
+		room_id: &str,
+		message_id: &str,
+		emoji: &str,
+	) -> Result<bool, ChatStoreError> {
+		let emoji = emoji.to_owned();
+		self.change_product_outbox(account, product_id, room_id, message_id, move |entry| {
+			entry.remove_reaction(&emoji)
+		})
+		.await
+	}
+
+	/// Send a failed message of `account` again when its failure allows it.
+	/// Answers whether it did. In a room the host stores, the stored message
+	/// shows `Preparing` again.
+	pub async fn retry_outbox_message(
+		&self,
+		account: &[u8; 32],
+		product_id: &ProductId,
+		room_id: &str,
+		message_id: &str,
+	) -> Result<bool, ChatStoreError> {
+		let account = *account;
+		let product = product_id.clone();
+		let room_id = room_id.to_owned();
+		let message_id = message_id.to_owned();
+		self.write(move |conn| {
+			let Some(room) = load_room(conn, &product, &room_id)? else {
+				return Ok(false);
+			};
+			let Some(mut row) = load_entry(conn, &account, &room.chat_key, &message_id)? else {
+				return Ok(false);
+			};
+			if !row.entry.retry() {
+				return Ok(false);
+			}
+			write_entry(conn, &row)?;
+			if let Some(stored) = &row.stored &&
+				still_stored(conn, stored)?
+			{
+				conn.execute(
+					r#"
+						UPDATE chat_messages
+						SET status = ?1
+						WHERE stored_id = ?2 AND order_seq = ?3 AND status = ?4
+					"#,
+					params![
+						status_code(ChatMessageStatus::Preparing),
+						stored.stored_id,
+						stored.order,
+						status_code(ChatMessageStatus::Failed),
+					],
+				)?;
+			}
+			bump_revision(conn)?;
+			Ok(true)
+		})
+		.await
+	}
+
+	/// Drop a failed message of `account` from the outbox: the user gave it
+	/// up. Answers whether a failed entry held it. A message on its way stays,
+	/// since the product may have it already.
+	pub async fn discard_outbox_message(
+		&self,
+		account: &[u8; 32],
+		product_id: &ProductId,
+		room_id: &str,
+		message_id: &str,
+	) -> Result<bool, ChatStoreError> {
+		let account = *account;
+		let product = product_id.clone();
+		let room_id = room_id.to_owned();
+		let message_id = message_id.to_owned();
+		self.write(move |conn| {
+			let Some(room) = load_room(conn, &product, &room_id)? else {
+				return Ok(false);
+			};
+			let Some(row) = load_entry(conn, &account, &room.chat_key, &message_id)? else {
+				return Ok(false);
+			};
+			if !matches!(row.entry.state, ChatOutboxState::Failed(_)) {
+				return Ok(false);
+			}
+			remove_entry(conn, row.seq)?;
+			bump_revision(conn)?;
+			Ok(true)
+		})
+		.await
+	}
+
+	/// Write what `step` means for `sent`, the action [`Self::outbox_next`]
+	/// gave for `room_id` of `product_id`. Answers the change of the user
+	/// that a view of a room the product keeps undoes, if any.
+	///
+	/// An answer once the room or the entry is bound otherwise than `sent`
+	/// changes nothing, and neither does one for an entry the outbox no
+	/// longer holds: the entry is stale, and nothing sends it again. In a
+	/// room the host stores, the stored message moves to `Sent` once the
+	/// product has it and to `Failed` when it cannot go, and a refused change
+	/// is undone there too. A refusal that changed what the user sees reaches
+	/// the open room.
+	pub async fn settle_outbox_action(
+		&self,
+		product_id: &ProductId,
+		room_id: &str,
+		sent: ChatOutboxNext,
+		step: ChatOutboxStep,
+	) -> Result<Option<ChatOutboxUndo>, ChatStoreError> {
+		let product = product_id.clone();
+		let target_room = room_id.to_owned();
+		let (undo, refusal) = self
+			.write(move |conn| {
+				let Some(room) = load_room(conn, &product, &target_room)? else {
+					return Ok((None, None));
+				};
+				let current = ChatOutboxBinding {
+					storage: ChatRoomStorage::from(&room_config(&room)),
+					generation: room.config_generation,
+				};
+				let Some(mut row) = load_entry_at(conn, sent.seq)? else {
+					return Ok((None, None));
+				};
+				let action = &sent.action;
+				if current != sent.binding ||
+					row.entry.binding != sent.binding ||
+					row.chat_key != room.chat_key ||
+					outbox_message_id(action) != Some(row.entry.message_id.as_str())
+				{
+					return Ok((None, None));
+				}
+				if matches!(step, ChatOutboxStep::Dropped) {
+					remove_entry(conn, row.seq)?;
+					bump_revision(conn)?;
+					return Ok((None, None));
+				}
+				let failed_before = matches!(row.entry.state, ChatOutboxState::Failed(_));
+				let undo = row.entry.settle(action, &step);
+				if let Some(stored) = &row.stored &&
+					still_stored(conn, stored)?
+				{
+					settle_stored(conn, stored, action, &step, undo.as_ref())?;
+				}
+				if row.entry.is_done() {
+					remove_entry(conn, row.seq)?;
+				} else {
+					write_entry(conn, &row)?;
+				}
+				if !matches!(step, ChatOutboxStep::Retry { .. }) {
+					bump_revision(conn)?;
+				}
+				let refused_now = !failed_before &&
+					matches!(
+						row.entry.state,
+						ChatOutboxState::Failed(ChatOutboxFailure::Refused { .. })
+					);
+				let refusal = match &step {
+					ChatOutboxStep::Refused { product_reason, .. }
+						if refused_now || undo.is_some() =>
+					{
+						refusal_of(action, product_reason.clone())
+					},
+					_ => None,
+				};
+				Ok((undo, refusal))
+			})
+			.await?;
+		if let Some(refusal) = refusal {
+			self.publish_refusal(product_id, room_id, refusal);
+		}
+		Ok(undo)
+	}
+
+	/// Apply `change` to the entry of `message_id` of `account` in the outbox
+	/// of a room the product keeps. Answers whether the outbox holds the
+	/// message.
+	async fn change_product_outbox<F>(
+		&self,
+		account: &[u8; 32],
+		product_id: &ProductId,
+		room_id: &str,
+		message_id: &str,
+		change: F,
+	) -> Result<bool, ChatStoreError>
+	where
+		F: FnOnce(&mut ChatOutboxEntry) -> bool + Send + 'static,
+	{
+		let account = *account;
+		let product = product_id.clone();
+		let room_id = room_id.to_owned();
+		let message_id = message_id.to_owned();
+		self.write(move |conn| {
+			let Some(room) = load_room(conn, &product, &room_id)? else {
+				return Ok(false);
+			};
+			if ChatRoomStorage::from(&room_config(&room)) != ChatRoomStorage::Product {
+				return Ok(false);
+			}
+			let Some(mut row) = load_entry(conn, &account, &room.chat_key, &message_id)? else {
+				return Ok(false);
+			};
+			if change(&mut row.entry) {
+				write_entry(conn, &row)?;
+				bump_revision(conn)?;
+			}
+			Ok(true)
+		})
+		.await
+	}
+}
+
+/// Keep `entry` of `account` in the outbox of the room at `chat_key`, after
+/// every entry already there. `stored` names its message in a room the host
+/// stores.
+pub fn insert_entry(
+	conn: &Connection,
+	account: &[u8; 32],
+	chat_key: &str,
+	entry: &ChatOutboxEntry,
+	stored: Option<&ActedMessage>,
+) -> Result<(), ChatStoreError> {
+	let (state, product_reason) = state_columns(&entry.state);
+	let (edit_body, edited_at) = edit_columns(entry.edit.as_ref());
+	conn.execute(
+		r#"
+			INSERT INTO chat_outbox (
+				account, chat_key, message_id, sent_at, body, reply_to, edit_body, edited_at,
+				reactions, taken_reactions, state, product_reason, refusals, stored_id, stored_order,
+				storage, config_generation
+			)
+			VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+		"#,
+		params![
+			account.as_slice(),
+			chat_key,
+			entry.message_id,
+			to_i64(entry.sent_at),
+			entry.body.encode(),
+			entry.reply_to,
+			edit_body,
+			edited_at,
+			entry.reactions.encode(),
+			entry.taken_reactions.encode(),
+			state,
+			product_reason,
+			i64::from(entry.refusals),
+			stored.map(|message| message.stored_id.as_str()),
+			stored.map(|message| message.order),
+			storage_code(entry.binding.storage),
+			i64::from(entry.binding.generation),
+		],
+	)?;
+	Ok(())
+}
+
+/// The entries of `account` in the outbox of the room at `chat_key`, oldest
+/// first.
+fn room_rows(
+	conn: &Connection,
+	account: &[u8; 32],
+	chat_key: &str,
+) -> Result<Vec<OutboxRow>, ChatStoreError> {
+	select_rows(conn, "account = ?1 AND chat_key = ?2", params![account.as_slice(), chat_key])
+}
+
+/// The entry of `message_id` of `account` in the outbox of the room at
+/// `chat_key`.
+fn load_entry(
+	conn: &Connection,
+	account: &[u8; 32],
+	chat_key: &str,
+	message_id: &str,
+) -> Result<Option<OutboxRow>, ChatStoreError> {
+	let rows = select_rows(
+		conn,
+		"account = ?1 AND chat_key = ?2 AND message_id = ?3",
+		params![account.as_slice(), chat_key, message_id],
+	)?;
+	Ok(rows.into_iter().next())
+}
+
+/// The entry `seq`.
+fn load_entry_at(conn: &Connection, seq: i64) -> Result<Option<OutboxRow>, ChatStoreError> {
+	let rows = select_rows(conn, "seq = ?1", params![seq])?;
+	Ok(rows.into_iter().next())
+}
+
+/// The entries `filter` selects, oldest first.
+fn select_rows<P: Params>(
+	conn: &Connection,
+	filter: &str,
+	params: P,
+) -> Result<Vec<OutboxRow>, ChatStoreError> {
+	let sql = format!(
+		r#"
+			SELECT {OUTBOX_COLUMNS}
+			FROM chat_outbox
+			WHERE {filter}
+			ORDER BY seq ASC
+		"#
+	);
+	let mut statement = conn.prepare(&sql)?;
+	let rows = statement
+		.query_map(params, raw_outbox_row)?
+		.collect::<Result<Vec<RawOutboxRow>, _>>()?;
+	rows.into_iter().map(RawOutboxRow::decode).collect()
+}
+
+/// Write back what changed of an entry.
+fn write_entry(conn: &Connection, row: &OutboxRow) -> Result<(), ChatStoreError> {
+	let entry = &row.entry;
+	let (state, product_reason) = state_columns(&entry.state);
+	let (edit_body, edited_at) = edit_columns(entry.edit.as_ref());
+	conn.execute(
+		r#"
+			UPDATE chat_outbox
+			SET body = ?2, edit_body = ?3, edited_at = ?4, reactions = ?5, taken_reactions = ?6,
+				state = ?7, product_reason = ?8, refusals = ?9
+			WHERE seq = ?1
+		"#,
+		params![
+			row.seq,
+			entry.body.encode(),
+			edit_body,
+			edited_at,
+			entry.reactions.encode(),
+			entry.taken_reactions.encode(),
+			state,
+			product_reason,
+			i64::from(entry.refusals),
+		],
+	)?;
+	Ok(())
+}
+
+/// Remove the entry `seq`.
+fn remove_entry(conn: &Connection, seq: i64) -> Result<(), ChatStoreError> {
+	conn.execute(
+		r#"
+			DELETE FROM chat_outbox
+			WHERE seq = ?1
+		"#,
+		params![seq],
+	)?;
+	Ok(())
+}
+
+/// Apply `step` on `sent` to the stored message of an entry in a room the
+/// host stores: the status of a new message, and the undo of a refused
+/// change.
+fn settle_stored(
+	conn: &Connection,
+	stored: &ActedMessage,
+	sent: &ChatUserAction,
+	step: &ChatOutboxStep,
+	undo: Option<&ChatOutboxUndo>,
+) -> Result<(), ChatStoreError> {
+	if let ChatUserAction::NewMessage { .. } = sent {
+		let status = match step {
+			ChatOutboxStep::Taken { .. } => Some(ChatMessageStatus::Sent),
+			ChatOutboxStep::Refused { .. } | ChatOutboxStep::GaveUp { .. } => {
+				Some(ChatMessageStatus::Failed)
+			},
+			ChatOutboxStep::Retry { .. } | ChatOutboxStep::Dropped => None,
+		};
+		if let Some(status) = status {
+			advance_acted_status(conn, stored, status)?;
+		}
+	}
+	match undo {
+		None => {},
+		Some(ChatOutboxUndo::Edit { body }) => {
+			let (bytes, body_kind, searchable) = encode_body_parts(body);
+			conn.execute(
+				r#"
+					UPDATE chat_messages
+					SET body = ?1, body_kind = ?2, searchable_content = ?3
+					WHERE stored_id = ?4 AND order_seq = ?5
+				"#,
+				params![bytes, body_kind, searchable, stored.stored_id, stored.order],
+			)?;
+		},
+		Some(ChatOutboxUndo::RemoveReaction { emoji }) => {
+			let undo =
+				ChatActionUndo::RemoveReaction { message: stored.clone(), emoji: emoji.clone() };
+			undo_user_action(conn, undo)?;
+		},
+		Some(ChatOutboxUndo::RestoreReaction { emoji }) => {
+			let undo =
+				ChatActionUndo::RestoreReaction { message: stored.clone(), emoji: emoji.clone() };
+			undo_user_action(conn, undo)?;
+		},
+	}
+	Ok(())
+}
+
+/// The message an action of the outbox is about.
+fn outbox_message_id(action: &ChatUserAction) -> Option<&str> {
+	match action {
+		ChatUserAction::NewMessage { message_id, .. } => message_id.as_deref(),
+		ChatUserAction::EditMessage { message_id, .. } |
+		ChatUserAction::ReactionPlaced { message_id, .. } |
+		ChatUserAction::ReactionRemoved { message_id, .. } => Some(message_id),
+		_ => None,
+	}
+}
+
+fn raw_outbox_row(row: &Row<'_>) -> rusqlite::Result<RawOutboxRow> {
+	Ok(RawOutboxRow {
+		seq: row.get(0)?,
+		chat_key: row.get(1)?,
+		message_id: row.get(2)?,
+		sent_at: row.get(3)?,
+		body: row.get(4)?,
+		reply_to: row.get(5)?,
+		edit_body: row.get(6)?,
+		edited_at: row.get(7)?,
+		reactions: row.get(8)?,
+		taken_reactions: row.get(9)?,
+		state: row.get(10)?,
+		product_reason: row.get(11)?,
+		refusals: row.get(12)?,
+		stored_id: row.get(13)?,
+		stored_order: row.get(14)?,
+		storage: row.get(15)?,
+		config_generation: row.get(16)?,
+	})
+}
+
+impl RawOutboxRow {
+	fn decode(self) -> Result<OutboxRow, ChatStoreError> {
+		let edit = match (self.edit_body, self.edited_at) {
+			(Some(body), Some(edited_at)) => {
+				Some(ChatOutboxEdit { body: decode_body(&body)?, edited_at: to_u64(edited_at) })
+			},
+			_ => None,
+		};
+		let stored = match (self.stored_id, self.stored_order) {
+			(Some(stored_id), Some(order)) => Some(ActedMessage { stored_id, order }),
+			_ => None,
+		};
+		let binding = ChatOutboxBinding {
+			storage: storage_from_code(self.storage)?,
+			generation: to_u32(self.config_generation),
+		};
+		let entry = ChatOutboxEntry {
+			message_id: self.message_id,
+			binding,
+			sent_at: to_u64(self.sent_at),
+			body: decode_body(&self.body)?,
+			reply_to: self.reply_to,
+			edit,
+			reactions: decode_reactions(&self.reactions)?,
+			taken_reactions: decode_reactions(&self.taken_reactions)?,
+			state: state_from_columns(self.state, self.product_reason)?,
+			refusals: to_u32(self.refusals),
+		};
+		Ok(OutboxRow { seq: self.seq, chat_key: self.chat_key, entry, stored })
+	}
+}
+
+fn state_columns(state: &ChatOutboxState) -> (i64, Option<String>) {
+	match state {
+		ChatOutboxState::Sending => (SENDING, None),
+		ChatOutboxState::Taken => (TAKEN, None),
+		ChatOutboxState::Failed(ChatOutboxFailure::Refused { product_reason }) => {
+			(REFUSED, product_reason.clone().map(ProductReason::into_text))
+		},
+		ChatOutboxState::Failed(ChatOutboxFailure::GaveUp) => (GAVE_UP, None),
+		ChatOutboxState::Failed(ChatOutboxFailure::Stale) => (STALE, None),
+	}
+}
+
+fn state_from_columns(
+	state: i64,
+	product_reason: Option<String>,
+) -> Result<ChatOutboxState, ChatStoreError> {
+	Ok(match state {
+		SENDING => ChatOutboxState::Sending,
+		TAKEN => ChatOutboxState::Taken,
+		REFUSED => ChatOutboxState::Failed(ChatOutboxFailure::Refused {
+			product_reason: product_reason.as_deref().and_then(ProductReason::new),
+		}),
+		GAVE_UP => ChatOutboxState::Failed(ChatOutboxFailure::GaveUp),
+		STALE => ChatOutboxState::Failed(ChatOutboxFailure::Stale),
+		other => {
+			return Err(ChatStoreError::InvalidData {
+				reason: format!("stored outbox state {other}"),
+			});
+		},
+	})
+}
+
+fn storage_code(storage: ChatRoomStorage) -> i64 {
+	match storage {
+		ChatRoomStorage::Host => HOST_STORAGE,
+		ChatRoomStorage::Product => PRODUCT_STORAGE,
+	}
+}
+
+fn storage_from_code(code: i64) -> Result<ChatRoomStorage, ChatStoreError> {
+	match code {
+		HOST_STORAGE => Ok(ChatRoomStorage::Host),
+		PRODUCT_STORAGE => Ok(ChatRoomStorage::Product),
+		other => {
+			Err(ChatStoreError::InvalidData { reason: format!("stored outbox storage {other}") })
+		},
+	}
+}
+
+fn edit_columns(edit: Option<&ChatOutboxEdit>) -> (Option<Vec<u8>>, Option<i64>) {
+	match edit {
+		Some(edit) => (Some(edit.body.encode()), Some(to_i64(edit.edited_at))),
+		None => (None, None),
+	}
+}
+
+fn decode_reactions(bytes: &[u8]) -> Result<Vec<String>, ChatStoreError> {
+	let reactions: Result<Vec<String>, _> = DecodeAll::decode_all(&mut &bytes[..]);
+	reactions.map_err(|error| ChatStoreError::InvalidData {
+		reason: format!("stored outbox reactions: {error}"),
+	})
+}

@@ -367,8 +367,9 @@ pub trait Chat: Send + Sync {
 		Err(CallError::unavailable())
 	}
 
-	/// Apply what the user did in a room. The host asks only for a room that
-	/// the product registered with `registerUserActions`.
+	/// Apply what the user did in a room. The host asks for each room the
+	/// product keeps, and for a room the host stores once the product
+	/// registered it with `registerUserActions`.
 	///
 	/// In a room the host stores, the host keeps the message, edit or reaction
 	/// of the user itself. Answer `Acknowledged` once the product has taken the
@@ -380,6 +381,20 @@ pub trait Chat: Send + Sync {
 	/// In a room the product keeps, the answer to a new message is the stored
 	/// message. Store it under the `messageId` of the action when the action
 	/// has one. For each other action, the answer is an acknowledgement.
+	///
+	/// The host sends a new message again under the same `messageId` when it
+	/// did not get the answer, also after the Worker or the app starts again.
+	/// Keep each `messageId` of a room once: answer a repeat as the first
+	/// time, and pass the message on to the other participants once. A
+	/// `createRoom` that keeps the configuration of a room the host stores
+	/// holds its waiting messages until the room is registered again. One
+	/// that changes the configuration ends them: the host sends nothing the
+	/// user did before it, and the user sends such a message again as a new
+	/// one. An edit or a reaction carries no id of its own, so the host sends
+	/// one again only after an answer that shows the product did not apply
+	/// it. A `Rejected` answer to a new message is final; a framework error
+	/// or no answer in time leaves it to go again. None of this tells whether
+	/// another participant got the message: only their receipt does.
 	///
 	/// ```ts
 	/// import { err, ok } from "neverthrow";
@@ -436,10 +451,12 @@ pub trait Chat: Send + Sync {
 		Err(CallError::unavailable())
 	}
 
-	/// Receive what the user does in a room as `userAction` requests, whoever
-	/// stores the messages of the room. In a room the host stores, a message of
-	/// the user then no longer reaches `actionSubscribe` as `MessagePosted`.
-	/// Commands and actions the user triggers still do.
+	/// Receive what the user does in a room the host stores as `userAction`
+	/// requests. A message of the user then no longer reaches
+	/// `actionSubscribe` as `MessagePosted`. Commands and actions the user
+	/// triggers still do. A room the product keeps needs no registration: its
+	/// user actions reach the product anyway, and registering it only picks
+	/// the Worker that takes them.
 	///
 	/// Register after `createRoom`: each `createRoom` of the room ends the
 	/// registration, so a product registers again each time it declares the

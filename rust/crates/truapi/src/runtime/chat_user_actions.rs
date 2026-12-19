@@ -8,6 +8,14 @@
 //! Worker has registered the room. The verdict on each answer goes back to the
 //! store.
 //!
+//! A room whose product keeps its messages needs no registration: since v0.2,
+//! declaring it with `product_source` means the product answers its user
+//! actions and pages, so a product built before `register_user_actions` keeps
+//! working. The open screen of the room hands its actions to the same queue.
+//! They, its pages and its reaction queries go to the Worker that registered
+//! the room, else the product's latest Worker. The answer goes back to the
+//! screen, and the store keeps nothing of it.
+//!
 //! Nothing here keeps an action across a restart or sends it a second time. A
 //! new message whose answer is lost is marked `Failed`, which a later receipt
 //! still moves on; an edit or a reaction whose answer is lost stays. The log
@@ -19,21 +27,32 @@ use std::{
 	sync::{Arc, Mutex, OnceLock, Weak},
 };
 
-use futures::future::{self, BoxFuture, Either};
+use futures::{
+	channel::oneshot,
+	future::{self, BoxFuture, Either},
+};
 use tokio::sync::Notify;
 use tracing::warn;
 use truapi::{CallError, ProductId, latest};
 
 use crate::{
 	Spawner,
-	chat_store::{ChatStoreError, PendingChatUserAction, SqliteChatStore, UserActionSink},
+	chat_store::{
+		ChatStoreError, PendingChatUserAction, ProductRoomActionAnswer, ProductRoomLink,
+		ProductRoomPageAnswer, ProductRoomReactionsAnswer, SqliteChatStore, UserActionSink,
+	},
 	host_logic::chat_rooms::{ChatUserActionVerdict, chat_user_action_verdict},
+	platform::{
+		ChatFieldError, check_chat_identifier, validate_chat_created_message,
+		validate_chat_messages_page, validate_chat_messages_query, validate_chat_reactions_answer,
+	},
 	runtime::{RuntimeServices, WorkerHold},
 	time::Timer,
 };
 
-/// How long an action waits for a Worker of its product that registered its
-/// room. An action no Worker takes in that time was never sent.
+/// How long an action waits for a Worker of its product that can take it:
+/// the one that registered its room, or for a room the product keeps, any.
+/// An action no Worker takes in that time was never sent.
 const WORKER_READY_LIMIT: Duration = Duration::from_secs(30);
 
 /// How long the core waits for the answer to one action before it treats the
@@ -48,7 +67,29 @@ pub trait ChatUserActionLink: Send + Sync {
 		request: latest::ProductChatUserActionRequest,
 	) -> BoxFuture<
 		'static,
-		Result<latest::ProductChatUserActionResponse, CallError<latest::ProductChatUserActionError>>,
+		Result<
+			latest::ProductChatUserActionResponse,
+			CallError<latest::ProductChatUserActionError>,
+		>,
+	>;
+
+	/// Ask the Worker for one page of a room its product keeps, and await its
+	/// one answer.
+	fn messages_query(
+		&self,
+		request: latest::ProductChatMessagesQueryRequest,
+	) -> BoxFuture<
+		'static,
+		Result<latest::ProductChatMessagesQueryResponse, CallError<latest::ProductChatQueryError>>,
+	>;
+
+	/// Ask the Worker who reacted to one message, and await its one answer.
+	fn reactions_query(
+		&self,
+		request: latest::ProductChatReactionsQueryRequest,
+	) -> BoxFuture<
+		'static,
+		Result<latest::ProductChatReactionsQueryResponse, CallError<latest::ProductChatQueryError>>,
 	>;
 }
 
@@ -64,7 +105,7 @@ pub struct ChatUserActions {
 	link_changes: Notify,
 	/// The actions of each product not yet sent, in the order the user made
 	/// them. A product has an entry while a task sends its actions.
-	queues: Mutex<HashMap<ProductId, VecDeque<PendingChatUserAction>>>,
+	queues: Mutex<HashMap<ProductId, VecDeque<QueuedAction>>>,
 }
 
 /// The Worker connection of one product, and the rooms it registered.
@@ -72,6 +113,24 @@ struct WorkerLink {
 	connection: u64,
 	link: Arc<dyn ChatUserActionLink>,
 	rooms: HashSet<String>,
+}
+
+/// One action of the user on its way to a product.
+enum QueuedAction {
+	/// An action the store made in a room the host stores. Its verdict goes
+	/// back to the store.
+	Stored(PendingChatUserAction),
+	/// An action in a room the product stores. Its answer goes back to the
+	/// screen that sent it.
+	ProductRoom(ProductRoomAction),
+}
+
+struct ProductRoomAction {
+	product_id: ProductId,
+	/// The configuration generation of the room when the user acted.
+	generation: u32,
+	request: latest::ProductChatUserActionRequest,
+	answer: oneshot::Sender<ProductRoomActionAnswer>,
 }
 
 impl ChatUserActions {
@@ -89,23 +148,28 @@ impl ChatUserActions {
 		}
 	}
 
-	/// Send the user actions of `store` from now on. Set-once; answers whether
-	/// this call installed it. A store that hands its actions elsewhere already
+	/// Send the user actions of `store` from now on, and reach the products
+	/// of its rooms that keep their messages. Set-once; answers whether this
+	/// call installed it. A store that hands its actions elsewhere already
 	/// is not installed, so its rooms register through that runtime only.
 	pub fn install(self: &Arc<Self>, store: Arc<SqliteChatStore>) -> bool {
 		if self.store.get().is_some() {
 			return false;
 		}
 		let this = Arc::downgrade(self);
-		let sink: UserActionSink = Box::new(move |action| {
+		let sink: UserActionSink = Box::new(move |action: PendingChatUserAction| {
 			if let Some(this) = this.upgrade() {
-				this.enqueue(action);
+				let product_id = action.product_id.clone();
+				this.enqueue(product_id, QueuedAction::Stored(action));
 			}
 		});
 		if !store.install_user_actions(sink) {
 			warn!("the chat store sends its user actions elsewhere already");
 			return false;
 		}
+		let route: Arc<dyn ProductRoomLink> =
+			Arc::new(ProductRoomRoute { actions: Arc::downgrade(self) });
+		store.product_rooms().install_link(route);
 		self.store.set(store).is_ok()
 	}
 
@@ -132,7 +196,9 @@ impl ChatUserActions {
 		match store.register_user_actions(product_id, room_id).await {
 			Ok(true) => {},
 			Ok(false) => {
-				return Err(CallError::Domain(latest::HostChatRegisterUserActionsError::UnknownRoom));
+				return Err(CallError::Domain(
+					latest::HostChatRegisterUserActionsError::UnknownRoom,
+				));
 			},
 			Err(error) => return Err(CallError::HostFailure { reason: error.to_string() }),
 		}
@@ -176,16 +242,13 @@ impl ChatUserActions {
 		self.links.lock().expect("chat user action links mutex poisoned")
 	}
 
-	fn lock_queues(
-		&self,
-	) -> std::sync::MutexGuard<'_, HashMap<ProductId, VecDeque<PendingChatUserAction>>> {
+	fn lock_queues(&self) -> std::sync::MutexGuard<'_, HashMap<ProductId, VecDeque<QueuedAction>>> {
 		self.queues.lock().expect("chat user action queues mutex poisoned")
 	}
 
 	/// Queue one action behind the earlier actions of its product, and start
 	/// sending them if nothing does.
-	fn enqueue(self: Arc<Self>, action: PendingChatUserAction) {
-		let product_id = action.product_id.clone();
+	fn enqueue(self: Arc<Self>, product_id: ProductId, action: QueuedAction) {
 		match self.lock_queues().entry(product_id.clone()) {
 			Entry::Occupied(mut queue) => {
 				queue.get_mut().push_back(action);
@@ -216,34 +279,41 @@ impl ChatUserActions {
 					},
 				}
 			};
-			let verdict = self.send(&action).await;
-			let room_id = action.request.room_id.clone();
-			let kind = action.kind();
-			match &verdict {
-				ChatUserActionVerdict::Accepted => {},
-				ChatUserActionVerdict::Refused { reason, .. } => {
-					warn!(%room_id, kind, %reason, "the product refused a chat user action");
-				},
-				ChatUserActionVerdict::Unknown { reason } => {
-					warn!(%room_id, kind, %reason, "a chat user action has no known outcome");
+			match action {
+				QueuedAction::Stored(action) => self.send_stored(action).await,
+				QueuedAction::ProductRoom(action) => {
+					let answer = self.send_to_product_room(&action).await;
+					// The screen that sent the action may have closed.
+					let _ = action.answer.send(answer);
 				},
 			}
-			if let Err(error) = self.settle(action, verdict).await {
-				warn!(%room_id, kind, %error, "the chat store did not keep a user action verdict");
-			}
+		}
+	}
+
+	/// Send one action of a room the host stores, and write its verdict.
+	async fn send_stored(&self, action: PendingChatUserAction) {
+		let verdict = self.send(&action).await;
+		let room_id = action.request.room_id.clone();
+		let kind = action.kind();
+		match &verdict {
+			ChatUserActionVerdict::Accepted => {},
+			ChatUserActionVerdict::Refused { reason, .. } => {
+				warn!(%room_id, kind, %reason, "the product refused a chat user action");
+			},
+			ChatUserActionVerdict::Unknown { reason } => {
+				warn!(%room_id, kind, %reason, "a chat user action has no known outcome");
+			},
+		}
+		if let Err(error) = self.settle(action, verdict).await {
+			warn!(%room_id, kind, %error, "the chat store did not keep a user action verdict");
 		}
 	}
 
 	/// Send one action once, and read the answer.
 	async fn send(&self, action: &PendingChatUserAction) -> ChatUserActionVerdict {
-		let services = self.services.upgrade();
 		// Held from the wait for the Worker to the answer, so the Worker stays
 		// up for it.
-		let _hold = services.and_then(|services| {
-			WorkerHold::acquire(&services, &action.product_id)
-				.inspect_err(|error| warn!(%error, "chat user action for an unserved product"))
-				.ok()
-		});
+		let _hold = self.hold(&action.product_id);
 		let ready = self.within(
 			WORKER_READY_LIMIT,
 			self.ready_link(&action.product_id, &action.request.room_id),
@@ -256,10 +326,141 @@ impl ChatUserActions {
 		};
 		match self.within(ANSWER_LIMIT, link.user_action(action.request.clone())).await {
 			Some(answer) => chat_user_action_verdict(answer),
-			None => ChatUserActionVerdict::Unknown {
-				reason: "the product did not answer in time",
+			None => ChatUserActionVerdict::Unknown { reason: "the product did not answer in time" },
+		}
+	}
+
+	/// Send one action of a room the product stores once, while the room
+	/// still keeps its messages in the product under the configuration the
+	/// user acted in, and screen the answer.
+	async fn send_to_product_room(&self, action: &ProductRoomAction) -> ProductRoomActionAnswer {
+		let room_id = &action.request.room_id;
+		match self.product_room_generation(&action.product_id, room_id).await {
+			Ok(Some(generation)) if generation == action.generation => {},
+			Ok(_) => {
+				return Err(CallError::Domain(latest::ProductChatUserActionError::NotAvailable));
+			},
+			Err(error) => return Err(CallError::HostFailure { reason: error.to_string() }),
+		}
+		// This version carries no payment, so a payment never reaches the
+		// product.
+		if matches!(action.request.action, latest::ChatUserAction::SendPayment) {
+			return Err(CallError::Unsupported);
+		}
+		let _hold = self.hold(&action.product_id);
+		let ready =
+			self.within(WORKER_READY_LIMIT, self.product_room_link(&action.product_id, room_id));
+		let Some(link) = ready.await else {
+			// No Worker of the product started in time, so the product never
+			// heard of the action.
+			return Err(CallError::Unsupported);
+		};
+		let answer = self
+			.within(ANSWER_LIMIT, link.user_action(action.request.clone()))
+			.await
+			.unwrap_or_else(|| Err(answer_timed_out()))?;
+		match answer {
+			latest::ProductChatUserActionResponse::MessageCreated(message) => {
+				validate_chat_created_message(message, &self.hop_nodes())
+					.map(latest::ProductChatUserActionResponse::MessageCreated)
+					.map_err(malformed)
+			},
+			latest::ProductChatUserActionResponse::Acknowledged => {
+				Ok(latest::ProductChatUserActionResponse::Acknowledged)
 			},
 		}
+	}
+
+	/// Ask the product of a room it stores for one page, and screen the
+	/// answer. A room that does not keep its messages in the product is
+	/// `NotAvailable` without asking.
+	async fn product_room_page(
+		&self,
+		product_id: &ProductId,
+		request: latest::ProductChatMessagesQueryRequest,
+	) -> ProductRoomPageAnswer {
+		let request = validate_chat_messages_query(request).map_err(malformed)?;
+		let page_size = request.page_size;
+		match self.product_room_generation(product_id, &request.room_id).await {
+			Ok(Some(_)) => {},
+			Ok(None) => return Err(CallError::Domain(latest::ProductChatQueryError::NotAvailable)),
+			Err(error) => return Err(CallError::HostFailure { reason: error.to_string() }),
+		}
+		let _hold = self.hold(product_id);
+		let ready =
+			self.within(WORKER_READY_LIMIT, self.product_room_link(product_id, &request.room_id));
+		let Some(link) = ready.await else {
+			return Err(CallError::Unsupported);
+		};
+		let page = self
+			.within(ANSWER_LIMIT, link.messages_query(request))
+			.await
+			.unwrap_or_else(|| Err(answer_timed_out()))?;
+		validate_chat_messages_page(page, page_size, &self.hop_nodes()).map_err(malformed)
+	}
+
+	/// Ask the product of a room that declares `reaction_details` who reacted
+	/// to one of its messages, and screen the answer. Any other room is
+	/// `NotAvailable` without asking.
+	async fn product_room_reactions(
+		&self,
+		product_id: &ProductId,
+		request: latest::ProductChatReactionsQueryRequest,
+	) -> ProductRoomReactionsAnswer {
+		let request = latest::ProductChatReactionsQueryRequest {
+			room_id: check_chat_identifier("roomId", &request.room_id).map_err(malformed)?,
+			message_id: check_chat_identifier("messageId", &request.message_id)
+				.map_err(malformed)?,
+		};
+		let store = self.store.get().ok_or(CallError::Unsupported)?;
+		match store.room(product_id, &request.room_id).await {
+			Ok(Some(room)) if room.config.reaction_details => {},
+			Ok(_) => return Err(CallError::Domain(latest::ProductChatQueryError::NotAvailable)),
+			Err(error) => return Err(CallError::HostFailure { reason: error.to_string() }),
+		}
+		let _hold = self.hold(product_id);
+		let ready =
+			self.within(WORKER_READY_LIMIT, self.product_room_link(product_id, &request.room_id));
+		let Some(link) = ready.await else {
+			return Err(CallError::Unsupported);
+		};
+		let answer = self
+			.within(ANSWER_LIMIT, link.reactions_query(request))
+			.await
+			.unwrap_or_else(|| Err(answer_timed_out()))?;
+		validate_chat_reactions_answer(answer).map_err(malformed)
+	}
+
+	/// The configuration generation of a room whose product keeps its
+	/// messages; `None` for any other room, or a host without a store.
+	async fn product_room_generation(
+		&self,
+		product_id: &ProductId,
+		room_id: &str,
+	) -> Result<Option<u32>, ChatStoreError> {
+		let Some(store) = self.store.get() else {
+			return Ok(None);
+		};
+		let room = store.room(product_id, room_id).await?;
+		Ok(room
+			.filter(|room| room.config.product_source)
+			.map(|room| room.config_generation))
+	}
+
+	/// Keep the Worker of `product_id` up while the result is held.
+	fn hold(&self, product_id: &ProductId) -> Option<WorkerHold> {
+		let services = self.services.upgrade()?;
+		WorkerHold::acquire(&services, product_id)
+			.inspect_err(|error| warn!(%error, "chat user action for an unserved product"))
+			.ok()
+	}
+
+	/// The HOP nodes a media item of a product message may name.
+	fn hop_nodes(&self) -> Vec<String> {
+		self.services
+			.upgrade()
+			.map(|services| services.stack().hop_nodes().to_vec())
+			.unwrap_or_default()
 	}
 
 	/// `future`'s output, or `None` once `limit` passed on the timer first.
@@ -272,14 +473,44 @@ impl ChatUserActions {
 
 	/// The Worker link of `product_id` once its connection registered
 	/// `room_id`.
-	async fn ready_link(&self, product_id: &ProductId, room_id: &str) -> Arc<dyn ChatUserActionLink> {
+	async fn ready_link(
+		&self,
+		product_id: &ProductId,
+		room_id: &str,
+	) -> Arc<dyn ChatUserActionLink> {
+		self.wait_for_link(product_id, |workers| {
+			workers.iter().find(|worker| worker.rooms.contains(room_id))
+		})
+		.await
+	}
+
+	/// The Worker link of `product_id` for a room it stores: the one that
+	/// registered `room_id`, else the product's latest Worker.
+	async fn product_room_link(
+		&self,
+		product_id: &ProductId,
+		room_id: &str,
+	) -> Arc<dyn ChatUserActionLink> {
+		self.wait_for_link(product_id, |workers| {
+			workers.iter().find(|worker| worker.rooms.contains(room_id)).or(workers.last())
+		})
+		.await
+	}
+
+	/// The link `pick` chooses among the Workers of `product_id`, once there
+	/// is one.
+	async fn wait_for_link(
+		&self,
+		product_id: &ProductId,
+		pick: impl for<'a> Fn(&'a [WorkerLink]) -> Option<&'a WorkerLink>,
+	) -> Arc<dyn ChatUserActionLink> {
 		loop {
 			let mut changed = pin!(self.link_changes.notified());
 			changed.as_mut().enable();
-			let ready = self.lock_links().get(product_id).and_then(|workers| {
-				let registered = workers.iter().find(|worker| worker.rooms.contains(room_id));
-				registered.map(|worker| worker.link.clone())
-			});
+			let ready = self
+				.lock_links()
+				.get(product_id)
+				.and_then(|workers| pick(workers.as_slice()).map(|worker| worker.link.clone()));
 			if let Some(link) = ready {
 				return link;
 			}
@@ -296,18 +527,91 @@ impl ChatUserActions {
 		action: PendingChatUserAction,
 		verdict: ChatUserActionVerdict,
 	) -> Result<(), ChatStoreError> {
-		let store =
-			self.store.get().expect("an action reaches the queue only from an installed store");
+		let store = self
+			.store
+			.get()
+			.expect("an action reaches the queue only from an installed store");
 		let _order = store.lock_user_actions().await;
 		let inherited = matches!(verdict, ChatUserActionVerdict::Refused { .. }) &&
 			self.lock_queues().get_mut(&action.product_id).is_some_and(|queue| {
-				queue.iter_mut().any(|later| later.inherit_undo(&action))
+				queue.iter_mut().any(|later| match later {
+					QueuedAction::Stored(later) => later.inherit_undo(&action),
+					QueuedAction::ProductRoom(_) => false,
+				})
 			});
 		if inherited {
 			return Ok(());
 		}
 		store.settle_user_action(action, verdict).await
 	}
+}
+
+/// Reaches the products of the rooms that keep their messages, through the
+/// same Workers and the same order of actions as the rooms the host stores.
+struct ProductRoomRoute {
+	actions: Weak<ChatUserActions>,
+}
+
+impl ProductRoomLink for ProductRoomRoute {
+	fn messages_page(
+		&self,
+		product_id: &ProductId,
+		request: latest::ProductChatMessagesQueryRequest,
+	) -> BoxFuture<'static, ProductRoomPageAnswer> {
+		let actions = self.actions.clone();
+		let product_id = product_id.clone();
+		Box::pin(async move {
+			match actions.upgrade() {
+				Some(actions) => actions.product_room_page(&product_id, request).await,
+				None => Err(CallError::Unsupported),
+			}
+		})
+	}
+
+	fn user_action(
+		&self,
+		product_id: &ProductId,
+		generation: u32,
+		request: latest::ProductChatUserActionRequest,
+	) -> BoxFuture<'static, ProductRoomActionAnswer> {
+		let Some(actions) = self.actions.upgrade() else {
+			return Box::pin(future::ready(Err(CallError::Unsupported)));
+		};
+		let (answer, answered) = oneshot::channel();
+		let action =
+			ProductRoomAction { product_id: product_id.clone(), generation, request, answer };
+		actions.enqueue(product_id.clone(), QueuedAction::ProductRoom(action));
+		// A runtime that stops before the answer drops the sender: the
+		// outcome is unknown.
+		Box::pin(async move { answered.await.unwrap_or(Err(CallError::Cancelled)) })
+	}
+
+	fn reactions(
+		&self,
+		product_id: &ProductId,
+		request: latest::ProductChatReactionsQueryRequest,
+	) -> BoxFuture<'static, ProductRoomReactionsAnswer> {
+		let actions = self.actions.clone();
+		let product_id = product_id.clone();
+		Box::pin(async move {
+			match actions.upgrade() {
+				Some(actions) => actions.product_room_reactions(&product_id, request).await,
+				None => Err(CallError::Unsupported),
+			}
+		})
+	}
+
+	fn hold_worker(&self, product_id: &ProductId) -> Option<WorkerHold> {
+		self.actions.upgrade()?.hold(product_id)
+	}
+}
+
+fn answer_timed_out<E>() -> CallError<E> {
+	CallError::HostFailure { reason: "the product did not answer in time".to_owned() }
+}
+
+fn malformed<E>(error: ChatFieldError) -> CallError<E> {
+	CallError::MalformedFrame { reason: error.to_string() }
 }
 
 #[cfg(test)]

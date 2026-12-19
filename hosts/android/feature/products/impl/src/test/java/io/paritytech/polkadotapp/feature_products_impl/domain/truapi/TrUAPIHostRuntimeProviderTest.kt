@@ -49,7 +49,7 @@ class TrUAPIHostRuntimeProviderTest {
     @Before
     fun captureRuntimeConfig() {
         mockkObject(NativeTrUApiHostRuntime.Companion)
-        every { NativeTrUApiHostRuntime.withRuntimeConfig(capture(callbacks), capture(runtimeConfig)) } returns nativeRuntime
+        every { NativeTrUApiHostRuntime.withRuntimeConfig(capture(callbacks), capture(runtimeConfig), any()) } returns nativeRuntime
         every { nativeRuntime.setChatStore(any()) } returns true
     }
 
@@ -158,7 +158,7 @@ class TrUAPIHostRuntimeProviderTest {
         deviceKeyHandOver = mockk { every { keyToHandOver() } returns null },
         materialsSwitch = mockk(relaxed = true),
         chatStoreAccess = chatStoreAccess,
-        workerSupervisor = { mockk(relaxed = true) },
+        webViewWorkerHost = { mockk(relaxed = true) },
         workerCrashes = WorkerCrashes(),
         dispatchers = testDispatchers(),
     )

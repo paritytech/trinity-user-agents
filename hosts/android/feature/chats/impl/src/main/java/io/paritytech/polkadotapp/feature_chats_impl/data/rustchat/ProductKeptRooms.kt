@@ -1,0 +1,177 @@
+package io.paritytech.polkadotapp.feature_chats_impl.data.rustchat
+
+import io.paritytech.polkadotapp.feature_chats_api.domain.ProductChatStoreAccess
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageId
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.ProductRoomRef
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.shareIn
+import timber.log.Timber
+import uniffi.truapi.NativeChatRefusal
+import uniffi.truapi.NativeChatRefusedAction
+import uniffi.truapi.NativeProductRoom
+import uniffi.truapi.NativeProductRoomActionOutcome
+import uniffi.truapi.NativeProductRoomEdge
+import uniffi.truapi.NativeProductRoomObserver
+import uniffi.truapi.NativeProductRoomPage
+import uniffi.truapi.NativeProductRoomReadiness
+import uniffi.truapi.NativeProductRoomWindow
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * The open windows of the rooms whose product keeps their messages. The core holds each window, pages it and applies
+ * what the user does in it. A room is open while a screen collects its window, and closes when the last one stops, so
+ * the core keeps the newest page for the next open and releases the product's Worker.
+ */
+internal class ProductKeptRooms(
+    private val access: ProductChatStoreAccess,
+    private val scope: CoroutineScope,
+) {
+    private val windows = ConcurrentHashMap<ProductRoomRef, Flow<NativeProductRoomWindow>>()
+    private val openRooms = ConcurrentHashMap<ProductRoomRef, NativeProductRoom>()
+    private val refusals = MutableSharedFlow<Pair<ProductRoomRef, NativeChatRefusal>>(extraBufferCapacity = REFUSAL_BUFFER)
+
+    /** The windows of the room while the caller collects, the latest first after a burst. */
+    fun windows(roomRef: ProductRoomRef): Flow<NativeProductRoomWindow> = windows.computeIfAbsent(roomRef) {
+        openedWindows(roomRef).shareIn(scope, SharingStarted.WhileSubscribed(replayExpirationMillis = 0), replay = 1)
+    }
+
+    /** Each action the product of the room refuses from now on, as the store reports a refusal. */
+    fun refusals(roomRef: ProductRoomRef): Flow<NativeChatRefusal> =
+        refusals.filter { (ref, _) -> ref == roomRef }.map { (_, refusal) -> refusal }
+
+    /** How the product took the text, or null when no screen shows the room. */
+    suspend fun send(roomRef: ProductRoomRef, text: String, replyTo: ChatMessageId?): NativeProductRoomActionOutcome? =
+        act(roomRef, messageId = "", NativeChatRefusedAction.MESSAGE) { it.sendText(text, replyTo) }
+
+    /** False when no screen shows the room. */
+    suspend fun edit(roomRef: ProductRoomRef, messageId: ChatMessageId, text: String): Boolean =
+        act(roomRef, messageId, NativeChatRefusedAction.EDIT) { it.edit(messageId, text) } != null
+
+    /** Places the user's reaction, replacing their other one, or removes it when the user has it. */
+    suspend fun toggleReaction(roomRef: ProductRoomRef, messageId: ChatMessageId, emoji: String): Boolean =
+        act(roomRef, messageId, NativeChatRefusedAction.REACTION) { it.toggleReaction(messageId, emoji) } != null
+
+    /** Tells the user that [action] did not reach the product: no screen had the room open. */
+    fun refuseUnopened(roomRef: ProductRoomRef, messageId: ChatMessageId, action: NativeChatRefusedAction) {
+        report(roomRef, messageId, action, NativeProductRoomActionOutcome.Refused(reason = null))
+    }
+
+    /** The user saw these messages. The core tells the product of the newest one when that is news. */
+    fun markSeen(roomRef: ProductRoomRef, messageIds: List<ChatMessageId>): Boolean =
+        withOpenRoom(roomRef) { it.markSeen(messageIds) } != null
+
+    /** A page asked while the last one failed a moment ago is asked once more after the core's pause. */
+    suspend fun loadOlder(roomRef: ProductRoomRef) {
+        if (withOpenRoom(roomRef) { it.loadOlder() } is NativeProductRoomPage.Busy) {
+            delay(FAILED_PAGE_PAUSE_MS)
+            withOpenRoom(roomRef) { it.loadOlder() }
+        }
+    }
+
+    suspend fun loadNewer(roomRef: ProductRoomRef) {
+        if (withOpenRoom(roomRef) { it.loadNewer() } is NativeProductRoomPage.Busy) {
+            delay(FAILED_PAGE_PAUSE_MS)
+            withOpenRoom(roomRef) { it.loadNewer() }
+        }
+    }
+
+    fun reload(roomRef: ProductRoomRef) {
+        withOpenRoom(roomRef) { it.reload() }
+    }
+
+    /** Pages until the window holds the message. False when no screen shows the room, or it has no such message. */
+    suspend fun jumpTo(roomRef: ProductRoomRef, messageId: ChatMessageId): Boolean =
+        withOpenRoom(roomRef) { it.jumpTo(messageId) } ?: false
+
+    private suspend fun act(
+        roomRef: ProductRoomRef,
+        messageId: ChatMessageId,
+        action: NativeChatRefusedAction,
+        call: suspend (NativeProductRoom) -> NativeProductRoomActionOutcome,
+    ): NativeProductRoomActionOutcome? {
+        val outcome = withOpenRoom(roomRef) { call(it) } ?: return null
+        report(roomRef, messageId, action, outcome)
+        return outcome
+    }
+
+    /** [call] on the open room, or null when none is open. A room the last screen closes meanwhile counts as none. */
+    private inline fun <T> withOpenRoom(roomRef: ProductRoomRef, call: (NativeProductRoom) -> T): T? {
+        val room = openRooms[roomRef] ?: return null
+        return try {
+            call(room)
+        } catch (error: IllegalStateException) {
+            Timber.w(error, "Product room closed while the user acted")
+            null
+        }
+    }
+
+    private fun openedWindows(roomRef: ProductRoomRef): Flow<NativeProductRoomWindow> = callbackFlow {
+        // The core can show a window before it hands over the room. The screen sees it once the room takes actions,
+        // so its first seen marks are not lost.
+        val gate = Any()
+        var opened = false
+        var held: NativeProductRoomWindow? = null
+        val observer = object : NativeProductRoomObserver {
+            override fun onWindow(window: NativeProductRoomWindow) {
+                synchronized(gate) {
+                    if (opened) trySend(window) else held = window
+                }
+            }
+
+            override fun onClosed() {
+                channel.close()
+            }
+        }
+        val room = try {
+            access.awaitStore()?.openProductRoom(roomRef.productId, roomRef.roomId, observer)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Timber.w(error, "Rust chat store could not open a product room")
+            null
+        }
+        if (room == null) {
+            // The feed shows an empty room instead of waiting for good.
+            trySend(UNAVAILABLE_WINDOW)
+            channel.close()
+            return@callbackFlow
+        }
+        openRooms[roomRef] = room
+        synchronized(gate) {
+            opened = true
+            held?.let { trySend(it) }
+        }
+        awaitClose {
+            openRooms.remove(roomRef, room)
+            room.closeRoom()
+            room.close()
+        }
+    }.conflate()
+
+    /** An unknown outcome shows nothing: the product's next feed update shows what it did. */
+    private fun report(roomRef: ProductRoomRef, messageId: ChatMessageId, action: NativeChatRefusedAction, outcome: NativeProductRoomActionOutcome) {
+        if (outcome !is NativeProductRoomActionOutcome.Refused) return
+        refusals.tryEmit(roomRef to NativeChatRefusal(messageId = messageId, action = action, reason = outcome.reason))
+    }
+
+    private companion object {
+        const val REFUSAL_BUFFER = 8
+        const val FAILED_PAGE_PAUSE_MS = 1_000L
+        val UNAVAILABLE_WINDOW = NativeProductRoomWindow(
+            messages = emptyList(),
+            older = NativeProductRoomEdge.END,
+            newer = NativeProductRoomEdge.END,
+            readiness = NativeProductRoomReadiness.UNAVAILABLE,
+        )
+    }
+}

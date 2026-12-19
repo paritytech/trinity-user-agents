@@ -286,6 +286,51 @@ them:
 `TrUAPI Playground · conversation` then appears on both devices. A host that
 does not send user actions leaves the room one-sided and logs a warning.
 
+The host can send a message of the user again under the same id, for example
+after an answer was lost and the worker started again. The worker keeps the
+newest 256 ids it handed to the other device in product storage and answers a
+repeat of one without handing it on again. This narrows repeats; it does not
+stop them. A worker that stops after the link took a message and before it
+kept the id, a storage write that fails, and an id older than the newest 256
+all hand a repeat on. The other device's room keeps each id once and sends its
+delivery receipt again for a repeat.
+
+A message over 16 KiB of text, more than the other device's host keeps, is
+refused for good. When the link cannot reach the relay, the worker refuses an
+edit, a reaction or a seen mark, and the host undoes it. It answers a message
+with an error that leaves it open, so a host with an outbox sends it again
+under its id. Edits and reactions carry no id, so the worker hands on each one
+it gets and the host never sends one again after it may have arrived.
+
+Nothing here is exactly once. The relay confirms nothing and keeps only the
+last 200 frames for a device that is away, and nothing on disk. A message the
+link took can still be lost: only the other device's receipt says it arrived,
+and nothing sends a message again after the link took it.
+
+Add `PLAYGROUND_PEER_STORE=product` to the build to hold the conversation in a
+room whose product keeps the messages, `TrUAPI Playground · product
+conversation`. The worker keeps the history in memory for its life, answers
+the host's pages from it, and answers each message of its user with the
+message it created under the host's id. It does not register the room: a room
+whose product keeps its messages takes the user's actions without that. The
+host keeps no message of the room, so the worker sets the room's chat list
+line and unread badge with `setRoomPreview`. It talks on its own relay channel
+(`<channel>/product`), so it never mixes with a room the host stores. A host
+that does not show such rooms refuses the room, and the worker logs a warning
+without making another room.
+
+The product room guards against repeats the same way, under its own storage
+key and with the same limits. Its answer to a repeat is the message it keeps.
+A worker that starts again has lost the history, so for a repeat of an id it
+handed on before it keeps the message again from the repeat, under its id and
+time, without handing it on. It does not acknowledge the id alone, which would
+tell the host it keeps a message it no longer has. A repeat of a message the
+user deleted in the worker's life does not bring it back. Every other message
+from before the restart is gone from this device, as before. The link and
+failure rules are those of the room the host stores: a message too long is
+refused for good, and a link that is down leaves a message open and refuses
+an edit or a reaction.
+
 ## Deploy
 
 Pushes to `main` deploy automatically via the [Deploy Playground workflow](../.github/workflows/deploy-playground.yml). The steps below mirror that workflow and let you ship out-of-band, for example to test a branch against the live DotNS name.

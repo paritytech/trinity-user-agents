@@ -4,13 +4,20 @@ import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatExtensionId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageOrigin
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.MessageRevision
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ProductsMessageContent
+import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ChatMessageUiModel
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatPagingState
 import uniffi.truapi.ChatMessageAuthor
 import uniffi.truapi.ChatMessageBody
 import uniffi.truapi.ChatMessageStatus
 import uniffi.truapi.ChatPreviewMessage
 import uniffi.truapi.NativeChatMessage
+import uniffi.truapi.NativeProductRoomEdge
+import uniffi.truapi.NativeProductRoomMessage
+import uniffi.truapi.NativeProductRoomWindow
 
 internal fun ChatMessageBody.toChatContent(
     extensionId: ChatExtensionId,
@@ -69,6 +76,62 @@ internal fun ChatPreviewMessage.toChatMessage(chatId: ChatId, extensionId: ChatE
         status = status.toAppChatStatus(),
         sortOrder = null,
         replyToMessageId = replyTo,
+    )
+}
+
+/** The messages of the window, newest first as the feed lists them. */
+internal fun NativeProductRoomWindow.toChatMessages(chatId: ChatId, extensionId: ChatExtensionId): List<ChatMessage> =
+    messages.map { it.toChatMessage(chatId, extensionId) }.asReversed()
+
+/** The reactions of the window's messages, one summary per emoji, for the messages that have any. */
+internal fun NativeProductRoomWindow.toReactionSummaries(): Map<ChatMessageId, List<ChatMessageUiModel.Reaction>> =
+    messages
+        .filter { it.message.reactions.isNotEmpty() }
+        .associate { shown ->
+            shown.message.messageId to shown.message.reactions.map { summary ->
+                ChatMessageUiModel.Reaction(
+                    count = summary.count.toInt(),
+                    emoji = summary.emoji,
+                    reactedByUser = summary.reactedByUser,
+                )
+            }
+        }
+
+/** The edit marks of the window's edited messages, as the store answers them for a room it keeps. */
+internal fun NativeProductRoomWindow.toRevisions(chatId: ChatId, extensionId: ChatExtensionId): Map<ChatMessageId, MessageRevision> =
+    messages
+        .filter { it.message.editedAt != null }
+        .associate { shown ->
+            val message = shown.message
+            message.messageId to MessageRevision(
+                messageId = message.messageId,
+                content = message.body.toChatContent(extensionId, message.request),
+                chatId = chatId,
+                timestamp = message.editedAt?.toLong() ?: message.timestamp.toLong(),
+            )
+        }
+
+internal fun NativeProductRoomWindow.toPaging(): ChatPagingState =
+    ChatPagingState(older = older.toEdge(), newer = newer.toEdge())
+
+private fun NativeProductRoomEdge.toEdge(): ChatPagingState.Edge = when (this) {
+    NativeProductRoomEdge.LOADING -> ChatPagingState.Edge.LOADING
+    NativeProductRoomEdge.MORE -> ChatPagingState.Edge.MORE
+    NativeProductRoomEdge.END -> ChatPagingState.Edge.END
+    NativeProductRoomEdge.FAILED -> ChatPagingState.Edge.FAILED
+}
+
+private fun NativeProductRoomMessage.toChatMessage(chatId: ChatId, extensionId: ChatExtensionId): ChatMessage {
+    val fromUser = message.origin.participantId == USER_PARTICIPANT
+    return ChatMessage(
+        id = message.messageId,
+        chatId = chatId,
+        timestamp = message.timestamp.toLong(),
+        origin = if (fromUser) ChatMessageOrigin.User else ChatMessageOrigin.Extension(extensionId),
+        content = message.body.toChatContent(extensionId, message.request),
+        status = if (fromUser) message.status.toAppChatStatus() else if (unread) ChatMessage.Status.NEW else ChatMessage.Status.IS_READ,
+        sortOrder = null,
+        replyToMessageId = message.reply?.messageId,
     )
 }
 
