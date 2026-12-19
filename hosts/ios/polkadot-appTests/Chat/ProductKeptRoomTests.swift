@@ -10,6 +10,66 @@ import TrUAPIHost
 struct ProductKeptRoomTests {
     private let ref = ProductRoomRef(productId: "kept.dot", roomId: "conversation")
 
+    @Test func onlyAReadyWindowCanBeEmptyOrSetTheUnreadAnchor() async throws {
+        let metadata = MessageListMetadata(
+            chatMetadata: ChatMetadata(
+                chatId: ref.chatId,
+                peerMetadata: Chat.PeerMetadata(
+                    name: "Room",
+                    icon: .product(domain: try ProductId(ref.productId)),
+                    input: .empty,
+                    moreActions: []
+                ),
+                state: .created,
+                peerSeenOrder: 0,
+                roomPlaceholder: "Empty"
+            ),
+            myUsername: "user"
+        )
+        let state = ChatInteractorState()
+        for readiness in [NativeProductRoomReadiness.loading, .unavailable, .ready] {
+            let window = NativeProductRoomWindow(messages: [], older: .end, newer: .end, readiness: readiness)
+            let feed = ChatFeed(window: window, ref: ref)
+            let placeholder = metadata.placeholder(showsMessages: false, isReady: feed.isReady)
+            #expect(placeholder == (readiness == .ready ? "Empty" : nil))
+            if readiness != .ready {
+                _ = await state.onMessagesUpdate(feed.messages, keptByProduct: true, isReady: feed.isReady)
+            }
+        }
+        let cached = shown(message("cached", from: "contact", status: .delivered), unread: true)
+        let loading = NativeProductRoomWindow(messages: [cached], older: .loading, newer: .end, readiness: .loading)
+        let feed = ChatFeed(window: loading, ref: ref)
+        let provisional = await state.onMessagesUpdate(feed.messages, keptByProduct: true, isReady: feed.isReady)
+        #expect(provisional.initiallyUnreadMessage == nil)
+        let first = shown(message("first", from: "contact", status: .delivered), unread: true)
+        let ready = NativeProductRoomWindow(messages: [first, cached], older: .end, newer: .end, readiness: .ready)
+        let page = ChatFeed(window: ready, ref: ref)
+        let model = await state.onMessagesUpdate(page.messages, keptByProduct: true, isReady: page.isReady)
+        #expect(model.initiallyUnreadMessage == "first")
+    }
+
+    @Test func anUnseenReactionTargetsItsReadMessageUntilTheUserSeesIt() async {
+        var reacted = message("mine", from: productUserParticipantId, status: .sent)
+        reacted.reactions = [ChatReactionSummary(emoji: "👍", count: 1, reactedByUser: false, unseen: true)]
+        let window = NativeProductRoomWindow(
+            messages: [shown(reacted, unread: false)], older: .end, newer: .end, readiness: .ready
+        )
+        let feed = ChatFeed(window: window, ref: ref)
+        let state = ChatInteractorState()
+        func update() async -> MessageListModel {
+            await state.onMessagesUpdate(
+                feed.messages,
+                keptByProduct: true,
+                unseenReactionTargets: feed.unseenReactionTargets
+            )
+        }
+        let initial = await update()
+        #expect(initial.oldestNewReactionTargetMessageId == "mine")
+        _ = await state.markAsSeen(messageIds: ["mine"], shown: true, seenPerMessage: true)
+        let repeated = await update()
+        #expect(repeated.oldestNewReactionTargetMessageId == nil)
+    }
+
     @Test func theWindowShowsAsTheMessagesOfARoomTheHostStores() {
         let window = NativeProductRoomWindow(
             messages: [

@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateSetOf
 import androidx.compose.runtime.remember
@@ -350,10 +351,12 @@ private fun createLazyListStateForMessagesState(chatMessagesState: ChatMessagesS
         0
     }
 
-    return rememberLazyListState(
-        initialFirstVisibleItemIndex = firstInitialIndex,
-        initialFirstVisibleItemScrollOffset = initialScrollOffset
-    )
+    return key(chatMessagesState.firstNewMessageInfo) {
+        rememberLazyListState(
+            initialFirstVisibleItemIndex = firstInitialIndex,
+            initialFirstVisibleItemScrollOffset = initialScrollOffset
+        )
+    }
 }
 
 private fun LazyListScope.showFooterIfNeeded(

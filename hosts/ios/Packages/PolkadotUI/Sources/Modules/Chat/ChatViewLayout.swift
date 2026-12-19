@@ -546,12 +546,10 @@ private extension ChatViewLayout {
         )
     }
 
-    /// The first scroll is done once the window has a message. A window that pages and opens empty, while its
-    /// first page is on its way, keeps the first scroll for that page: else the page lands at the top of the
-    /// screen, and the window asks for older pages that the user did not scroll to. A window that holds the whole
-    /// room is done at its first scroll.
+    /// A cached window must not consume the initial scroll to the first unread message.
     private func markInitialScrollDone() {
-        guard viewModel?.paging == .complete || !(viewModel?.sections.isEmpty ?? true) else { return }
+        guard let viewModel, viewModel.isReady,
+              viewModel.paging == .complete || !viewModel.sections.isEmpty else { return }
 
         isInitialScrollDone = true
     }

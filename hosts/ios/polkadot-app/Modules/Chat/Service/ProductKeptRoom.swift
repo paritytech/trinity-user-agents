@@ -199,7 +199,11 @@ extension ChatFeed {
             replyPreviews: quoted.mapValues { row in
                 RustNativeProductRoomStore.localMessage(from: row, chatId: ref.chatId, productId: ref.productId)
             },
-            keptByProduct: true
+            keptByProduct: true,
+            isReady: window.readiness == .ready,
+            unseenReactionTargets: rows.compactMap { row in
+                row.reactions.contains(where: \.unseen) ? row.messageId : nil
+            }
         )
     }
 }

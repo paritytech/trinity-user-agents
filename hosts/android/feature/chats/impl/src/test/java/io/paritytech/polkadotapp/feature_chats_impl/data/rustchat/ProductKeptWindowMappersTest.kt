@@ -28,6 +28,20 @@ class ProductKeptWindowMappersTest {
     private val chatId = ChatId.forExtensionRoom(extensionId, "conversation")
 
     @Test
+    fun `only a ready page without messages can show the room placeholder`() {
+        val cached = shown(message("cached", from = "contact", ChatMessageStatus.DELIVERED), unread = true)
+        for (readiness in NativeProductRoomReadiness.entries) {
+            val empty = window().copy(readiness = readiness).toMessagePage(chatId, extensionId)
+            val populated = window(cached).copy(readiness = readiness).toMessagePage(chatId, extensionId)
+
+            assertEquals(readiness == NativeProductRoomReadiness.READY, empty.isEmptyRoom)
+            assertEquals(false, populated.isEmptyRoom)
+            assertEquals(readiness == NativeProductRoomReadiness.READY, populated.isReady)
+            assertEquals("cached", populated.messages.single().id)
+        }
+    }
+
+    @Test
     fun `the window lists newest first, with the user's status and the other person's unread mark`() {
         val window = window(
             shown(message("c1", from = "contact", ChatMessageStatus.DELIVERED), unread = false),

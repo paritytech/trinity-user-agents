@@ -48,6 +48,7 @@ import io.paritytech.polkadotapp.feature_chats_impl.ChatsRouter
 import io.paritytech.polkadotapp.feature_chats_impl.domain.error.asAttachmentError
 import io.paritytech.polkadotapp.feature_chats_impl.domain.error.asChatRequestError
 import io.paritytech.polkadotapp.feature_chats_impl.domain.interactors.ChatFeedInteractor
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatMessagePage
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatPagingState
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatUserInputState
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.InitiateCallResult
@@ -178,12 +179,12 @@ class ChatFeedViewModel @Inject constructor(
         .distinctUntilChanged()
 
     private val gatedDomainMessages = combine(
-        interactor.subscribeMessages(chatId).whileActive().withLastContentKept(keepsLastContent) { it.isNotEmpty() },
+        interactor.subscribeMessages(chatId).whileActive().withLastContentKept(keepsLastContent) { it.messages.isNotEmpty() },
         animatesMessageReveal,
         revealedUpTo,
     ) { domainMessages, animates, revealed ->
         gateMessageReveal(domainMessages, animates, revealed)
-    }.stateInBackground(initialValue = GatedMessages(visibleMessages = emptyList(), revealingMessageId = null, revealComplete = false))
+    }.stateInBackground(initialValue = GatedMessages(ChatMessagePage(emptyList(), isReady = false), revealingMessageId = null, revealComplete = false))
 
     override val revealingMessageId = gatedDomainMessages
         .map { it.revealingMessageId }
@@ -197,9 +198,9 @@ class ChatFeedViewModel @Inject constructor(
 
     private val reclaimRequestedMessageIds = MutableStateFlow<Set<ChatMessageId>>(emptySet())
 
-    private val messages = combine(
+    private val messagePages = combine(
         combineToTriple(
-            gatedDomainMessages.map { it.visibleMessages },
+            gatedDomainMessages.map { it.page },
             callStateTracker.observeActiveCall().map { state -> state?.takeIf { it.chatId == chatId } },
             chatInputStateType
         ),
@@ -207,9 +208,9 @@ class ChatFeedViewModel @Inject constructor(
         originDisplayResolver,
         combineToTriple(revisions, reclaimRequestedMessageIds, replyQuotes),
         customMessageRenderers
-    ) { (messages, activeCall, userInputState), (reactions, peerSeenOrder, summaries), originDisplayResolver, (revisionsMap, reclaimRequestedIds, quotes), customMessageRenderers ->
+    ) { (page, activeCall, userInputState), (reactions, peerSeenOrder, summaries), originDisplayResolver, (revisionsMap, reclaimRequestedIds, quotes), customMessageRenderers ->
         messageUiMapper.map(
-            messages,
+            page.messages,
             originDisplayResolver,
             reactions,
             revisionsMap,
@@ -220,8 +221,10 @@ class ChatFeedViewModel @Inject constructor(
             userInputState,
             summaries,
             quotes,
-        )
+        ) to page.isReady
     }.shareInBackground()
+
+    private val messages = messagePages.map { it.first }
 
     override val chatDisplay = interactor.observeChatDisplay(openChatRequest)
         .whileActive()
@@ -292,10 +295,7 @@ class ChatFeedViewModel @Inject constructor(
         chatInputStateType.toChatInputUiState(messageInput, answerProgress)
     }.stateIn(this, SharingStarted.Eagerly, ChatInputUiState.Hidden)
 
-    private val firstNewMessageInfo = messages
-        .take(1)
-        .map { it.firstUnreadMessage() }
-        .shareInBackground()
+    private val firstNewMessageInfo = messagePages.initialUnreadMessage().shareInBackground()
 
     private val unreadCounter = combine(
         messages,
@@ -338,7 +338,7 @@ class ChatFeedViewModel @Inject constructor(
 
     override val emptyRoomText = interactor.observeEmptyRoomText(
         chatId,
-        gatedDomainMessages.map { it.visibleMessages.isNotEmpty() },
+        gatedDomainMessages.map { it.page.isEmptyRoom },
     )
         .whileActive()
         .distinctUntilChanged()
@@ -369,11 +369,11 @@ class ChatFeedViewModel @Inject constructor(
     }
 
     override fun onMessageRevealComplete(messageId: ChatMessageId) = launchUnit {
-        val message = gatedDomainMessages.value.visibleMessages.find { it.id == messageId } ?: return@launchUnit
+        val message = gatedDomainMessages.value.page.messages.find { it.id == messageId } ?: return@launchUnit
         revealedUpTo.value = message.timestamp
         interactor.setLastRevealedTimestamp(chatId, message.timestamp)
 
-        val allRevealed = interactor.subscribeMessages(chatId).first().none { it.timestamp > message.timestamp && it.animatesReveal }
+        val allRevealed = interactor.subscribeMessages(chatId).first().messages.none { it.timestamp > message.timestamp && it.animatesReveal }
         if (allRevealed) scrollToPosition.emit(NEWEST_MESSAGE_POSITION)
     }
 
@@ -835,32 +835,38 @@ private fun <T> Flow<T>.withLastContentKept(keepsLastContent: Flow<Boolean>, has
     }
 }
 
+internal fun Flow<Pair<List<ChatMessageUiModel>, Boolean>>.initialUnreadMessage(): Flow<FirstNewMessageInfo?> =
+    filter { (_, ready) -> ready }
+        .take(1)
+        .map { (messages, _) -> messages.firstUnreadMessage() }
+        .onStart { emit(null) }
+
 private fun List<ChatMessageUiModel>.firstUnreadMessage(): FirstNewMessageInfo? {
     val index = indexOfLast { it.isUnread() }.collectionIndexOrNull() ?: return null
     return FirstNewMessageInfo(index = index, messageId = this[index].id)
 }
 
 private fun gateMessageReveal(
-    domainMessages: List<ChatMessage>,
+    page: ChatMessagePage,
     animates: Boolean,
     revealedUpTo: Timestamp?,
 ): GatedMessages {
-    if (!animates) return GatedMessages(visibleMessages = domainMessages, revealingMessageId = null, revealComplete = true)
-    if (revealedUpTo == null) return GatedMessages(visibleMessages = emptyList(), revealingMessageId = null, revealComplete = false)
+    if (!animates) return GatedMessages(page, revealingMessageId = null, revealComplete = true)
+    if (revealedUpTo == null) return GatedMessages(ChatMessagePage(emptyList(), isReady = false), revealingMessageId = null, revealComplete = false)
 
-    val revealing = domainMessages
+    val revealing = page.messages
         .filter { it.timestamp > revealedUpTo && it.animatesReveal }
         .minByOrNull { it.timestamp }
     val visible = if (revealing == null) {
-        domainMessages
+        page.messages
     } else {
-        domainMessages.filter { it.timestamp <= revealing.timestamp }
+        page.messages.filter { it.timestamp <= revealing.timestamp }
     }
-    return GatedMessages(visibleMessages = visible, revealingMessageId = revealing?.id, revealComplete = revealing == null)
+    return GatedMessages(page.copy(messages = visible), revealingMessageId = revealing?.id, revealComplete = revealing == null)
 }
 
 private data class GatedMessages(
-    val visibleMessages: List<ChatMessage>,
+    val page: ChatMessagePage,
     val revealingMessageId: ChatMessageId?,
     val revealComplete: Boolean,
 )
