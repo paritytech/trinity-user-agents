@@ -18,6 +18,7 @@ mod build_config;
 mod bulletin_lookup;
 mod chain;
 mod chat;
+mod chat_log;
 mod chat_surface;
 mod cleartext_storage;
 mod contacts;
@@ -563,7 +564,7 @@ impl SigningHostArgs {
 	) -> Option<Arc<chat_surface::ChatSurface>> {
 		let dev = self.dev_chat.as_ref()?;
 		Some(chat_surface::ChatSurface::new(
-			dev.chat.store().clone(),
+			&dev.chat,
 			dev.worker_bundle.clone(),
 			product.current(),
 		))
@@ -1869,7 +1870,7 @@ async fn start_signing_host(
 	// served from the dev chat store, as on a phone; the core still denies
 	// Chat to an `App`.
 	let chat: Option<Arc<dyn ChatPlatform>> = match &args.dev_chat {
-		Some(dev) => Some(dev.chat.store().clone() as Arc<dyn ChatPlatform>),
+		Some(dev) => Some(dev.chat.platform()),
 		None => args.execution_kind.chat_host().map(|chat| chat as Arc<dyn ChatPlatform>),
 	};
 	let pocket = args.execution_kind.pocket_host();
@@ -2366,7 +2367,7 @@ async fn run_dev(
 		serve: true,
 		auto_accept: true,
 		dev_chat: Some(DevChat {
-			chat: chat_surface::DevChatStore::open().await?,
+			chat: chat_surface::DevChatStore::open(chat_log::ChatLog::from_env()).await?,
 			worker_bundle: args.worker_bundle,
 		}),
 		..Default::default()

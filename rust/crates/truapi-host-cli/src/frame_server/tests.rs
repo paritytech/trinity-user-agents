@@ -708,12 +708,11 @@ impl ProductRuntimeFactory for KindRecordingFactory {
 async fn dev_page(
 	worker_bundle: Option<std::path::PathBuf>,
 ) -> Result<(chat_surface::DevChatStore, Arc<ChatSurface>)> {
-	let chat = chat_surface::DevChatStore::open().await?;
-	let page = ChatSurface::new(
-		chat.store().clone(),
-		worker_bundle,
-		ProductId::for_test("localhost:3000"),
-	);
+	let chat = chat_surface::DevChatStore::open(crate::chat_log::ChatLog::new(
+		crate::transcript::Transcript::new(None, "chat"),
+	))
+	.await?;
+	let page = ChatSurface::new(&chat, worker_bundle, ProductId::for_test("localhost:3000"));
 	Ok((chat, page))
 }
 

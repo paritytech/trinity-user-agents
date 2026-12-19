@@ -13,6 +13,10 @@
 //! for user actions, the core sends it to the product as a user action;
 //! otherwise a new message reaches every live worker as `MessagePosted`
 //! through `chat.actionSubscribe()`, with peer `native` as on iOS and Android.
+//!
+//! When `TRUAPI_CHAT_LOG` names a path, what the store accepts from the core
+//! and the messages the user sends from the page are written to it, as the
+//! in-memory chat host of `signing-host` and `pairing-host` writes them.
 
 use std::{
 	collections::BTreeMap,
@@ -47,8 +51,10 @@ use truapi::{
 		ChatMessageBody, ChatMessageContent, ChatMessageStatus, ChatPreviewMessage, ChatResource,
 		ChatRoomBadge, ChatRoomConfig, ChatRoomFooter, HostChatActionSubscribeItem,
 	},
-	platform::{ProductId, chat_room_icon_text},
+	platform::{ChatPlatform, ProductId, chat_room_icon_text},
 };
+
+use crate::chat_log::{ChatLog, LoggedChat};
 
 /// Path of the chat page.
 pub const PAGE_PATH: &str = "/chat";
@@ -115,12 +121,15 @@ impl ChatWorker for ProductRuntime {
 /// removed when the store is dropped, so every run starts with no rooms.
 pub struct DevChatStore {
 	store: Arc<SqliteChatStore>,
+	log: Arc<ChatLog>,
 	_directory: tempfile::TempDir,
 }
 
 impl DevChatStore {
-	/// Create the store in a new private directory.
-	pub async fn open() -> Result<Self> {
+	/// Create the store in a new private directory. What the store accepts
+	/// from the core and from the page is written to `log`, when it names a
+	/// path.
+	pub async fn open(log: ChatLog) -> Result<Self> {
 		let directory = tempfile::Builder::new()
 			.prefix("truapi-dev-chat-")
 			.tempdir()
@@ -128,12 +137,23 @@ impl DevChatStore {
 		let store = SqliteChatStore::open(&directory.path().join("chat.sqlite3"))
 			.await
 			.context("open the dev chat store")?;
-		Ok(Self { store: Arc::new(store), _directory: directory })
+		Ok(Self { store: Arc::new(store), log: Arc::new(log), _directory: directory })
 	}
 
-	/// The store, which the host runtime serves Chat from.
+	/// The store, which the page reads and changes, and which takes the user
+	/// actions of the core.
 	pub fn store(&self) -> &Arc<SqliteChatStore> {
 		&self.store
+	}
+
+	/// The host runtime serves Chat from this: the store, through a
+	/// [`LoggedChat`] when the log names a path.
+	pub fn platform(&self) -> Arc<dyn ChatPlatform> {
+		let store: Arc<dyn ChatPlatform> = self.store.clone();
+		if !self.log.is_on() {
+			return store;
+		}
+		LoggedChat::new(store, self.log.clone())
 	}
 }
 
@@ -147,6 +167,8 @@ struct Workers {
 /// The development chat page for one host.
 pub struct ChatSurface {
 	store: Arc<SqliteChatStore>,
+	/// Where the messages the user sends are written, as the core's are.
+	log: Arc<ChatLog>,
 	worker_bundle: Option<PathBuf>,
 	/// The product whose rooms the page shows and acts on.
 	product_id: ProductId,
@@ -266,16 +288,17 @@ impl Shown {
 type Refusals = futures::channel::mpsc::UnboundedReceiver<NativeChatRefusal>;
 
 impl ChatSurface {
-	/// Build a page over the rooms of `product_id` in `store`, serving the
-	/// worker bundle at `worker_bundle` when one is configured. The page
-	/// shows and acts on no room of another product.
+	/// Build a page over the rooms of `product_id` in the store of `chat`,
+	/// serving the worker bundle at `worker_bundle` when one is configured.
+	/// The page shows and acts on no room of another product.
 	pub fn new(
-		store: Arc<SqliteChatStore>,
+		chat: &DevChatStore,
 		worker_bundle: Option<PathBuf>,
 		product_id: ProductId,
 	) -> Arc<Self> {
 		Arc::new(Self {
-			store,
+			store: chat.store.clone(),
+			log: chat.log.clone(),
 			worker_bundle,
 			product_id,
 			workers: Mutex::new(Workers::default()),
@@ -503,16 +526,23 @@ impl ChatSurface {
 		text: String,
 		reply_to: Option<String>,
 	) -> Result<Value, String> {
-		let reply_to = match reply_to {
-			Some(message_id) => Some(self.message(room_id, &message_id).await?.stored_id),
+		let quoted = match &reply_to {
+			Some(message_id) => Some(self.message(room_id, message_id).await?.stored_id),
 			None => None,
 		};
 		let body = ChatMessageBody::Text { text: text.clone() };
 		let sent = self
 			.store
-			.append_user_message(&self.product_id, room_id, None, body, reply_to, None)
+			.append_user_message(&self.product_id, room_id, None, body, quoted, None)
 			.await
 			.map_err(|error| refused(room_id, error))?;
+		self.log.user_message(
+			&self.product_id,
+			room_id,
+			&sent.message.message_id,
+			&sent.message.body,
+			reply_to.as_deref(),
+		);
 		let workers = match sent.route {
 			NativeChatSendRoute::UserAction => Value::Null,
 			NativeChatSendRoute::MessagePosted => {

@@ -3,15 +3,19 @@
 //! Rooms, bots and messages live for the length of the process: this exists to
 //! make a chat product runnable headlessly, not to be a chat backend.
 //!
-//! Every message the core hands over is appended to the transcript named by
-//! `TRUAPI_CHAT_LOG`, one JSON object per line. A product-visible error alone
-//! cannot tell "the core rejected this before any host saw it" apart from "the
-//! host was handed it and refused", and that distinction is the whole point of
-//! screening content in the runtime; the transcript is what lets a battery
-//! assert the first reading.
+//! Every message and registration it accepts is appended to the [`ChatLog`]
+//! that `TRUAPI_CHAT_LOG` names. It stores every message for a room it has,
+//! so a message missing from the log is one the core rejected before the host
+//! saw it.
+//!
+//! A room id is unique only among the rooms of one product, because a first
+//! version product names its rooms itself. So the host keeps each room under
+//! its product and its id, and a product lists, reads and changes only its
+//! own rooms: a room of another product is an unknown room. Bots are kept the
+//! same way.
 
 use std::{
-	collections::{BTreeMap, BTreeSet},
+	collections::{BTreeMap, BTreeSet, btree_map::Entry},
 	sync::{Arc, Mutex},
 };
 
@@ -20,7 +24,6 @@ use futures::{
 	channel::mpsc,
 	stream::{self, BoxStream},
 };
-use parity_scale_codec::Encode;
 use truapi::{
 	latest::{
 		ChatBotRegistrationStatus, ChatRoomConfig, ChatRoomRegistrationStatus, GenericError,
@@ -29,97 +32,105 @@ use truapi::{
 		HostChatRegisterBotError, HostChatRegisterBotRequest, HostChatRegisterBotResponse,
 		HostChatSetRoomFooterRequest,
 	},
-	platform::{ChatPlatform, ChatRoomState, ProductContext, chat_room_icon_text},
+	platform::{ChatPlatform, ChatRoomState, ProductContext, ProductId, chat_room_icon_text},
 	v01::{ChatRoom, ChatRoomParticipation},
 };
 
-use crate::transcript::Transcript;
+use crate::chat_log::ChatLog;
+
+/// The product that created a room and the id it names the room with.
+///
+/// The keys of one product compare by room id, so the rooms of a product stay
+/// in room-id order.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct RoomKey {
+	product_id: ProductId,
+	room_id: String,
+}
+
+impl RoomKey {
+	/// The key of the room `room_id` of `product_id`.
+	fn new(product_id: &ProductId, room_id: &str) -> Self {
+		Self { product_id: product_id.clone(), room_id: room_id.to_string() }
+	}
+}
+
+/// A room-list subscriber, which follows the rooms of one product.
+struct Subscriber {
+	product_id: ProductId,
+	sender: mpsc::UnboundedSender<HostChatListSubscribeItem>,
+}
 
 /// Rooms, bots and posted messages for one process.
 #[derive(Default)]
 struct State {
-	/// Room id to how this host participates in it.
-	rooms: BTreeMap<String, ChatRoomParticipation>,
-	/// Registered bot ids. A bot is not a room, so registering one does not
-	/// republish the room list.
-	bots: BTreeSet<String>,
+	/// How this host takes part in each room, under the product and the room
+	/// id.
+	rooms: BTreeMap<RoomKey, ChatRoomParticipation>,
+	/// Registered bots, under the product and the bot id. A bot is not a
+	/// room, so registering one does not republish the room list.
+	bots: BTreeSet<(ProductId, String)>,
 	/// Messages accepted so far. The count is what the next message id counts
 	/// from, and a product correlates an action trigger against that id.
 	accepted: usize,
-	/// Live room-list subscribers, one per product connection.
-	subscribers: Vec<mpsc::UnboundedSender<HostChatListSubscribeItem>>,
+	/// Live room-list subscribers, one per product connection. Each gets the
+	/// list of its product.
+	subscribers: Vec<Subscriber>,
 }
 
-/// A chat host that keeps everything in memory.
-pub struct CliChatHost {
-	state: Mutex<State>,
-	transcript: Transcript,
-}
-
-impl CliChatHost {
-	/// Build a chat host, writing a transcript when `TRUAPI_CHAT_LOG` names a
-	/// path.
-	pub fn from_env() -> Arc<Self> {
-		Self::new(Transcript::from_env("TRUAPI_CHAT_LOG", "chat"))
-	}
-
-	/// Build a chat host recording to `transcript`.
-	fn new(transcript: Transcript) -> Arc<Self> {
-		Arc::new(Self { state: Mutex::new(State::default()), transcript })
-	}
-
-	fn lock(&self) -> std::sync::MutexGuard<'_, State> {
-		self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-	}
-
-	/// Current room list, in room-id order so a replacement that changes
-	/// nothing is byte-identical to the one before it.
-	fn room_list(state: &State) -> HostChatListSubscribeItem {
+impl State {
+	/// The room list of `product_id`, in room-id order so a replacement that
+	/// changes nothing is byte-identical to the one before it.
+	fn room_list(&self, product_id: &ProductId) -> HostChatListSubscribeItem {
 		HostChatListSubscribeItem {
-			rooms: state
+			rooms: self
 				.rooms
 				.iter()
-				.map(|(room_id, participating_as)| ChatRoom {
-					room_id: room_id.clone(),
+				.filter(|(key, _)| key.product_id == *product_id)
+				.map(|(key, participating_as)| ChatRoom {
+					room_id: key.room_id.clone(),
 					participating_as: *participating_as,
 				})
 				.collect(),
 		}
 	}
 
-	/// Send the current list to every live subscriber, dropping closed ones.
-	fn republish(state: &mut State) {
-		let item = Self::room_list(state);
-		state
-			.subscribers
-			.retain(|subscriber| subscriber.unbounded_send(item.clone()).is_ok());
+	/// Send the list of `product_id` to each of its live subscribers. A
+	/// subscriber of another product is sent nothing. Every closed subscriber
+	/// is dropped, so a run that selects one product after another does not
+	/// keep the subscribers of the earlier ones.
+	fn republish(&mut self, product_id: &ProductId) {
+		let item = self.room_list(product_id);
+		self.subscribers.retain(|subscriber| {
+			if subscriber.product_id == *product_id {
+				subscriber.sender.unbounded_send(item.clone()).is_ok()
+			} else {
+				!subscriber.sender.is_closed()
+			}
+		});
+	}
+}
+
+/// A chat host that keeps everything in memory.
+pub struct CliChatHost {
+	state: Mutex<State>,
+	log: ChatLog,
+}
+
+impl CliChatHost {
+	/// Build a chat host, writing a transcript when `TRUAPI_CHAT_LOG` names a
+	/// path.
+	pub fn from_env() -> Arc<Self> {
+		Self::new(ChatLog::from_env())
 	}
 
-	/// Append one accepted message to the transcript, if one is configured.
-	fn record_message(&self, message_id: &str, request: &HostChatPostMessageRequest) {
-		self.transcript.record(serde_json::json!({
-			"kind": "message",
-			"messageId": message_id,
-			"roomId": request.room_id,
-			"variant": <&str>::from(&request.payload),
-			// The payload as the host received it. A summary would let a
-			// difference between what a product sent and what a host stored
-			// hide behind the summary.
-			"payload": hex::encode(request.payload.encode()),
-			"alt": request.alt,
-		}));
+	/// Build a chat host recording to `log`.
+	fn new(log: ChatLog) -> Arc<Self> {
+		Arc::new(Self { state: Mutex::new(State::default()), log })
 	}
 
-	/// Append one accepted room or bot registration.
-	fn record_registration(&self, kind: &str, id: &str, name: &str, icon: &str) {
-		self.transcript.record(serde_json::json!({
-			"kind": kind,
-			"id": id,
-			"name": name,
-			// Icons resolve before a host sees them, so record what arrived
-			// rather than what the product typed.
-			"icon": icon,
-		}));
+	fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+		self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 	}
 }
 
@@ -127,7 +138,7 @@ impl CliChatHost {
 impl ChatPlatform for CliChatHost {
 	async fn create_chat_room(
 		&self,
-		_product: &ProductContext,
+		product: &ProductContext,
 		room_id: String,
 		request: HostChatCreateRoomRequest,
 	) -> Result<ChatRoomRegistrationStatus, HostChatCreateRoomError> {
@@ -137,44 +148,50 @@ impl ChatPlatform for CliChatHost {
 		if request.config != ChatRoomConfig::default() {
 			return Err(HostChatCreateRoomError::UnsupportedConfig);
 		}
+		let product_id = &product.product_id;
+		let key = RoomKey::new(product_id, &room_id);
 		let mut state = self.lock();
-		let status = if state.rooms.contains_key(&room_id) {
-			ChatRoomRegistrationStatus::Exists
-		} else {
-			state.rooms.insert(room_id.clone(), ChatRoomParticipation::RoomHost);
-			Self::republish(&mut state);
+		let status = if let Entry::Vacant(entry) = state.rooms.entry(key) {
+			entry.insert(ChatRoomParticipation::RoomHost);
+			state.republish(product_id);
 			ChatRoomRegistrationStatus::New
+		} else {
+			ChatRoomRegistrationStatus::Exists
 		};
 		drop(state);
 		let icon = chat_room_icon_text(request.icon.as_ref());
-		self.record_registration("room", &room_id, &request.name, &icon);
+		self.log.registration(product_id, "room", &room_id, &request.name, &icon);
 		Ok(status)
 	}
 
 	async fn register_chat_bot(
 		&self,
-		_product: &ProductContext,
+		product: &ProductContext,
 		request: HostChatRegisterBotRequest,
 	) -> Result<HostChatRegisterBotResponse, HostChatRegisterBotError> {
+		let product_id = &product.product_id;
 		let mut state = self.lock();
-		let status = if state.bots.insert(request.bot_id.clone()) {
+		let status = if state.bots.insert((product_id.clone(), request.bot_id.clone())) {
 			ChatBotRegistrationStatus::New
 		} else {
 			ChatBotRegistrationStatus::Exists
 		};
 		drop(state);
-		self.record_registration("bot", &request.bot_id, &request.name, &request.icon);
+		self.log
+			.registration(product_id, "bot", &request.bot_id, &request.name, &request.icon);
 		Ok(HostChatRegisterBotResponse { status })
 	}
 
 	async fn post_chat_message(
 		&self,
-		_product: &ProductContext,
+		product: &ProductContext,
 		request: HostChatPostMessageRequest,
 	) -> Result<HostChatPostMessageResponse, HostChatPostMessageError> {
+		let product_id = &product.product_id;
 		let mut state = self.lock();
-		if !state.rooms.contains_key(&request.room_id) {
-			// A room this host never created is not one it can store against.
+		if !state.rooms.contains_key(&RoomKey::new(product_id, &request.room_id)) {
+			// A room this host never created for the product is not one it
+			// can store against.
 			return Err(HostChatPostMessageError::Unknown {
 				reason: format!("unknown room {:?}", request.room_id),
 			});
@@ -182,7 +199,7 @@ impl ChatPlatform for CliChatHost {
 		state.accepted += 1;
 		let message_id = format!("m{}", state.accepted);
 		drop(state);
-		self.record_message(&message_id, &request);
+		self.log.product_message(product_id, &message_id, &request);
 		Ok(HostChatPostMessageResponse { message_id })
 	}
 
@@ -196,12 +213,13 @@ impl ChatPlatform for CliChatHost {
 
 	fn subscribe_chat_rooms(
 		&self,
-		_product: &ProductContext,
+		product: &ProductContext,
 	) -> BoxStream<'static, Result<HostChatListSubscribeItem, GenericError>> {
+		let product_id = product.product_id.clone();
 		let mut state = self.lock();
-		let snapshot = Self::room_list(&state);
+		let snapshot = state.room_list(&product_id);
 		let (sender, receiver) = mpsc::unbounded();
-		state.subscribers.push(sender);
+		state.subscribers.push(Subscriber { product_id, sender });
 		// The snapshot first, then every replacement, so a product that
 		// subscribes before creating a room still sees the room it creates.
 		stream::once(async move { Ok(snapshot) }).chain(receiver.map(Ok)).boxed()
@@ -209,10 +227,11 @@ impl ChatPlatform for CliChatHost {
 
 	async fn chat_room(
 		&self,
-		_product: &ProductContext,
+		product: &ProductContext,
 		room_id: String,
 	) -> Result<ChatRoomState, GenericError> {
-		Ok(match self.lock().rooms.get(&room_id) {
+		let key = RoomKey::new(&product.product_id, &room_id);
+		Ok(match self.lock().rooms.get(&key) {
 			None => ChatRoomState::Unknown,
 			Some(ChatRoomParticipation::Bot) => ChatRoomState::Bot,
 			// `create_chat_room` refuses every configuration but the default,

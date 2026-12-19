@@ -318,6 +318,17 @@ any other room, the store keeps your change and the page sends your message
 to every live worker as `MessagePosted` on `chat.actionSubscribe()`, with peer
 `native`. `?room=<id>` opens a room as soon as the product declares it.
 
+The store keeps what a chat store of the core keeps. It refuses a
+first-version `Actions`, `RichText`, `File` or reaction message from the
+product, so the page draws no action buttons, and it sends no
+`ActionTriggered` or `Command` to the worker.
+
+Set `TRUAPI_CHAT_LOG=<file>` to have `dev` write what the store took from the
+core (rooms, bots, messages, declarations and feed updates) and the messages
+you send from the page, one JSON object per line. Each line names the product
+it belongs to. A request the store refused is not written. Without the
+variable, `dev` writes no such file.
+
 The worker runs as a module script in the page, so its console is the page's.
 The **Logs** pane shows it: every line levelled from its `[INF]`/`[WRN]`/`[ERR]`
 tag, filtered by substring, following the tail unless paused. Rooms, chat and
@@ -330,13 +341,14 @@ list changes, `message` or `messageDeleted` as messages change, `refusal` for
 the room the page opened, and `workers` whenever a worker connects or
 disconnects. The page sends one operation per thing a person does: `post`
 (with an optional `replyTo`), `edit`, `react`, `seen`, and `open` for the room
-on screen. Each operation but `open` carries the page's `reqId`, and its
-`answer` carries the stored message and, for a post, the `route` the store
-chose; a post the host sends itself also carries the number of workers that
-took it, where 0 means none is connected. A refusal is an `error` with the
-same `reqId`. Without `--worker-bundle` the page still shows the chat, but no
-worker serves it. Other host modes serve none of these routes, and every plain
-HTTP route refuses a peer that is not on this machine.
+on screen. Each operation but `open` carries the page's `reqId`, and so does
+its `answer`. The answer of a post or an edit carries the stored message, and
+the answer of a post also the `route` the store chose; a post the host sends
+itself also carries the number of workers that took it, where 0 means none is
+connected. A refusal is an `error` with the same `reqId`. Without
+`--worker-bundle` the page still shows the chat, but no worker serves it.
+Other host modes serve none of these routes, and every plain HTTP route
+refuses a peer that is not on this machine.
 
 ### Interactive terminal UI
 

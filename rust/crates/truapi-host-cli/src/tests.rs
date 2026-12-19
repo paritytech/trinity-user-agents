@@ -722,7 +722,10 @@ async fn the_dev_chat_page_shows_the_rooms_of_the_served_product() -> Result<()>
 	let args = SigningHostArgs {
 		product_id: ProductId::for_test("dim2.dot"),
 		dev_chat: Some(DevChat {
-			chat: chat_surface::DevChatStore::open().await?,
+			chat: chat_surface::DevChatStore::open(chat_log::ChatLog::new(
+				transcript::Transcript::new(None, "chat"),
+			))
+			.await?,
 			worker_bundle: None,
 		}),
 		..Default::default()

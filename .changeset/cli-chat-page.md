@@ -14,3 +14,9 @@ as on a phone: as a `userAction` in a room the worker registered, and as
 the message or undoes the change, and the open room shows its reason. Other
 host modes serve none of these routes, and every plain HTTP route of the frame
 port refuses a peer that is not on this machine.
+
+With `TRUAPI_CHAT_LOG` set, `dev` writes what the store took from the core and
+the messages sent from the page to that file, one JSON line each, naming the
+product. The in-memory chat host that `signing-host` and `pairing-host` use for
+a `Worker` keeps each room and bot under its product: a product lists, reads
+and posts to its own rooms only, also after the run selects another product.

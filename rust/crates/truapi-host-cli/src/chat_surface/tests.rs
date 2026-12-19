@@ -1,6 +1,7 @@
 use std::sync::Mutex;
 
 use futures::channel::mpsc;
+use parity_scale_codec::Encode;
 use tokio::io::DuplexStream;
 use tokio_tungstenite::tungstenite::protocol::Role;
 use truapi::{
@@ -15,6 +16,7 @@ use truapi::{
 };
 
 use super::*;
+use crate::transcript::Transcript;
 
 /// Records what a worker connection was handed.
 #[derive(Default)]
@@ -54,6 +56,11 @@ fn product() -> ProductContext {
 	ProductContext::new(ProductId::for_test("chat.dot"))
 }
 
+/// No transcript, as when `TRUAPI_CHAT_LOG` is not set.
+fn unlogged() -> ChatLog {
+	ChatLog::new(Transcript::new(None, "chat"))
+}
+
 /// A page over a store that holds the room `daily` of [`product`]. `actions`
 /// takes the user actions the store hands to the core, as the core does.
 struct Fixture {
@@ -64,14 +71,14 @@ struct Fixture {
 
 impl Fixture {
 	async fn new() -> Self {
-		let chat = DevChatStore::open().await.expect("the store opens");
+		let chat = DevChatStore::open(unlogged()).await.expect("the store opens");
 		let (sender, actions) = mpsc::unbounded();
 		let installed = chat.store().install_user_actions(Box::new(move |action| {
 			let _ = sender.unbounded_send(action);
 		}));
 		assert!(installed, "a new store sends its user actions nowhere yet");
 		create_room(chat.store(), &product(), "daily").await;
-		let page = ChatSurface::new(chat.store().clone(), None, product().product_id);
+		let page = ChatSurface::new(&chat, None, product().product_id);
 		Self { chat, page, actions }
 	}
 
@@ -118,6 +125,16 @@ async fn create_room(store: &SqliteChatStore, product: &ProductContext, room_id:
 
 /// The product posts `message_id` into `room_id` with a feed update.
 async fn product_message(store: &SqliteChatStore, room_id: &str, message_id: &str) {
+	feed_message(store, &product(), room_id, message_id).await;
+}
+
+/// `product` posts `message_id` into its room `room_id` with a feed update.
+async fn feed_message(
+	store: &SqliteChatStore,
+	product: &ProductContext,
+	room_id: &str,
+	message_id: &str,
+) {
 	let update = ChatFeedUpdate::New(ChatMessage {
 		message_id: message_id.to_owned(),
 		origin: ChatMessageOrigin { participant_id: "product".to_owned() },
@@ -130,10 +147,7 @@ async fn product_message(store: &SqliteChatStore, room_id: &str, message_id: &st
 		request: false,
 	});
 	let request = HostChatUpdateFeedRequest { room_id: room_id.to_owned(), update };
-	let outcome = store
-		.update_chat_feed(&product(), request, true)
-		.await
-		.expect("no host failure");
+	let outcome = store.update_chat_feed(product, request, true).await.expect("no host failure");
 	assert_eq!(outcome, ChatFeedOutcome::Applied);
 }
 
@@ -513,9 +527,46 @@ async fn the_page_shows_and_acts_on_the_rooms_of_its_product_only() -> Result<()
 	assert_eq!(fixture.messages("daily").await.len(), 1);
 	let theirs = fixture.store().messages(&other.product_id, "daily", None, None).await?;
 	assert!(theirs.is_empty(), "the post lands in the room of the page's product");
-
 	socket.close(None).await?;
 	tokio::time::timeout(Duration::from_secs(1), server).await???;
+
+	// What the other product does to its rooms of the same ids changes
+	// nothing the page draws, so the page sends no frame for it.
+	let mut shown = Shown::default();
+	fixture.page.changes(&mut shown).await;
+	let nothing = Vec::<Value>::new();
+	feed_message(fixture.store(), &other, "daily", "theirs").await;
+	assert_eq!(fixture.page.changes(&mut shown).await, nothing, "a message of the other product");
+	let preview = ChatRoomPreview {
+		timestamp: None,
+		badge: None,
+		last_message: None,
+		last_reaction: None,
+		unseen_reactions: 0,
+		pinned: true,
+		activity: None,
+	};
+	let request = HostChatSetRoomPreviewRequest { room_id: "daily".to_owned(), preview };
+	fixture.store().set_chat_room_preview(&other, request).await?;
+	assert_eq!(fixture.page.changes(&mut shown).await, nothing, "a preview of the other product");
+	for room_id in ["elsewhere", "daily"] {
+		let request = HostChatDeleteRoomRequest { room_id: room_id.to_owned() };
+		fixture.store().delete_chat_room(&other, request).await?;
+		assert_eq!(
+			fixture.page.changes(&mut shown).await,
+			nothing,
+			"{room_id} of the other product"
+		);
+	}
+
+	product_message(fixture.store(), "daily", "mine").await;
+	let frames = fixture.page.changes(&mut shown).await;
+	assert!(
+		frames
+			.iter()
+			.any(|frame| frame["kind"] == "message" && frame["message"]["messageId"] == "mine"),
+		"a message of the page's own product reaches the page: {frames:?}"
+	);
 	Ok(())
 }
 
@@ -566,10 +617,9 @@ async fn delivered_counts_only_live_workers() {
 
 #[tokio::test]
 async fn the_page_boots_the_worker_only_when_a_bundle_is_configured() -> Result<()> {
-	let chat = DevChatStore::open().await?;
-	let page = |bundle: Option<PathBuf>| {
-		ChatSurface::new(chat.store().clone(), bundle, product().product_id).page()
-	};
+	let chat = DevChatStore::open(unlogged()).await?;
+	let page =
+		|bundle: Option<PathBuf>| ChatSurface::new(&chat, bundle, product().product_id).page();
 
 	let without = page(None);
 	assert!(!without.contains(WORKER_BOOT_MARKER));
@@ -584,10 +634,8 @@ async fn the_page_boots_the_worker_only_when_a_bundle_is_configured() -> Result<
 
 #[tokio::test]
 async fn the_worker_bundle_is_read_from_disk_on_every_request() -> Result<()> {
-	let chat = DevChatStore::open().await?;
-	let surface = |bundle: Option<PathBuf>| {
-		ChatSurface::new(chat.store().clone(), bundle, product().product_id)
-	};
+	let chat = DevChatStore::open(unlogged()).await?;
+	let surface = |bundle: Option<PathBuf>| ChatSurface::new(&chat, bundle, product().product_id);
 	assert!(surface(None).worker_bundle().is_err());
 
 	let bundle = tempfile::NamedTempFile::new()?;
@@ -596,5 +644,65 @@ async fn the_worker_bundle_is_read_from_disk_on_every_request() -> Result<()> {
 	assert_eq!(page.worker_bundle().as_deref(), Ok("first"));
 	std::fs::write(bundle.path(), "second")?;
 	assert_eq!(page.worker_bundle().as_deref(), Ok("second"));
+	Ok(())
+}
+
+/// `TRUAPI_CHAT_LOG` is opt-in. Unset, the runtime is served by the store
+/// itself, so `dev` writes nothing and changes nothing about Chat.
+#[tokio::test]
+async fn without_a_log_the_store_serves_chat_itself() -> Result<()> {
+	let chat = DevChatStore::open(unlogged()).await?;
+	let served = chat.platform();
+	assert!(
+		std::ptr::addr_eq(Arc::as_ptr(&served), Arc::as_ptr(chat.store())),
+		"a wrapper that writes nothing would still stand between the core and the store"
+	);
+	Ok(())
+}
+
+/// With a log, `dev` writes what the store took from the core and what the
+/// user sent from the page, each under the product it belongs to, as the
+/// in-memory chat host writes for a battery.
+#[tokio::test]
+async fn the_log_holds_what_the_store_took_and_what_the_user_sent() -> Result<()> {
+	let transcript = tempfile::NamedTempFile::new()?;
+	let log = ChatLog::new(Transcript::new(Some(transcript.path().to_path_buf()), "chat"));
+	let chat = DevChatStore::open(log).await?;
+	let request = HostChatCreateRoomRequest {
+		room_id_source: "daily".to_owned(),
+		name: "Daily".to_owned(),
+		icon: None,
+		config: ChatRoomConfig::default(),
+	};
+	chat.platform()
+		.create_chat_room(&product(), "daily".to_owned(), request)
+		.await
+		.expect("a new room");
+	let page = ChatSurface::new(&chat, None, product().product_id);
+
+	let reply = apply(&page, json!({"op":"post","reqId":1,"roomId":"daily","text":"gm"})).await;
+
+	let lines: Vec<Value> = std::fs::read_to_string(transcript.path())?
+		.lines()
+		.map(serde_json::from_str)
+		.collect::<Result<_, _>>()?;
+	let seen: Vec<_> = lines
+		.iter()
+		.map(|line| (&line["kind"], &line["productId"], &line["author"], &line["messageId"]))
+		.collect();
+	assert_eq!(
+		seen,
+		[
+			(&json!("room"), &json!("chat.dot"), &Value::Null, &Value::Null),
+			(
+				&json!("message"),
+				&json!("chat.dot"),
+				&json!("person"),
+				&reply["ok"]["message"]["messageId"]
+			),
+		]
+	);
+	let body = ChatMessageBody::Text { text: "gm".to_owned() };
+	assert_eq!(lines[1]["payload"], hex::encode(body.encode()));
 	Ok(())
 }
