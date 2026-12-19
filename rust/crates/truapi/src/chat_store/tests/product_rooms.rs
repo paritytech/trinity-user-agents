@@ -327,6 +327,85 @@ fn a_room_that_moves_its_messages_to_the_host_closes_its_screen() {
 	wait_until(|| screen.closed.load(Ordering::SeqCst), "the screen hears the room moved");
 }
 
+// The screen draws the window again only when it changed: a seen mark that
+// is no news would otherwise draw it again, and a screen that reports the
+// messages it shows after each draw would never stop.
+#[test]
+fn a_seen_mark_that_is_no_news_does_not_draw_the_window_again() {
+	let (_dir, store, ctx, _) = kept_room();
+	let product = Arc::new(ScriptedProduct::default());
+	product.pages.lock().unwrap().push(page(vec![contact("m1")]));
+	let (room, screen) = open(&store, &ctx, &product);
+	wait_until(|| screen.ready(), "the newest page shows");
+	room.mark_seen(vec!["m1".into()]);
+	wait_until(
+		|| product.acted.lock().unwrap().len() == 1 && !screen.last().unwrap().messages[0].unread,
+		"the product hears the seen mark and the screen shows it",
+	);
+	let drawn = screen.windows.lock().unwrap().len();
+
+	room.mark_seen(vec!["m1".into()]);
+	room.mark_seen(vec!["m1".into()]);
+	update(&store, &ctx, ROOM, ChatFeedUpdate::New(contact("m2"))).unwrap();
+	wait_until(|| screen.ids() == ["m1", "m2"], "a live message shows");
+
+	assert_eq!(screen.windows.lock().unwrap().len(), drawn + 1, "only the live message drew");
+	assert_eq!(product.acted.lock().unwrap().len(), 1, "a seen mark that is no news is not sent");
+}
+
+/// A product that never answers.
+struct SilentProduct;
+
+impl ProductRoomLink for SilentProduct {
+	fn messages_page(
+		&self,
+		_product_id: &ProductId,
+		_request: ProductChatMessagesQueryRequest,
+	) -> BoxFuture<'static, ProductRoomPageAnswer> {
+		Box::pin(future::pending())
+	}
+
+	fn user_action(
+		&self,
+		_product_id: &ProductId,
+		_generation: u32,
+		_request: ProductChatUserActionRequest,
+	) -> BoxFuture<'static, ProductRoomActionAnswer> {
+		Box::pin(future::pending())
+	}
+
+	fn reactions(
+		&self,
+		_product_id: &ProductId,
+		_request: ProductChatReactionsQueryRequest,
+	) -> BoxFuture<'static, ProductRoomReactionsAnswer> {
+		Box::pin(future::pending())
+	}
+
+	fn hold_worker(&self, _product_id: &ProductId) -> Option<WorkerHold> {
+		None
+	}
+}
+
+// A jump waits for the newest page, so a room that closes first must end it,
+// or the screen that asked would wait for good.
+#[test]
+fn a_jump_waiting_for_the_newest_page_ends_when_the_room_closes() {
+	let (_dir, store, ctx, _) = kept_room();
+	assert!(store.product_rooms().install_link(Arc::new(SilentProduct)));
+	let room = block_on(open_product_room(&store, key(&ctx), Arc::new(Screen::default())))
+		.expect("the room opens");
+	let (jumped, jump) = std::sync::mpsc::channel();
+	let jumping = Arc::clone(&room);
+	std::thread::spawn(move || {
+		let _ = jumped.send(block_on(jumping.jump_to("m1".into())));
+	});
+
+	room.close_room();
+
+	assert_eq!(jump.recv_timeout(core::time::Duration::from_secs(5)), Ok(false));
+}
+
 /// A Worker that takes every action and gives an empty page.
 #[derive(Default)]
 struct AnsweringWorker {

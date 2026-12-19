@@ -440,7 +440,16 @@ impl ProductRoomSession {
 		if let Some(entry) = state.window.cache_entry() {
 			self.store.product_rooms().keep(self.key.clone(), state.generation, entry);
 		}
-		self.shown.send_replace(Some(state.snapshot()));
+		let window = state.snapshot();
+		// A change the screen cannot see, such as a seen mark that is no news,
+		// does not draw the window again.
+		self.shown.send_if_modified(|shown| {
+			if shown.as_ref() == Some(&window) {
+				return false;
+			}
+			*shown = Some(window);
+			true
+		});
 	}
 
 	/// Change the state of window `epoch` and show it. `None` when that
@@ -565,12 +574,14 @@ impl ProductRoomSession {
 	async fn jump_to(&self, message_id: &str) -> bool {
 		let mut shown = self.shown.subscribe();
 		// A quote can be tapped while the newest page is on its way; paging
-		// starts from it. The borrow the wait answers is dropped at once.
+		// starts from it, or ends when the room closes first. The borrow the
+		// wait answers is dropped at once.
 		let _ = shown
 			.wait_for(|window| {
-				window
-					.as_ref()
-					.is_some_and(|window| window.readiness != NativeProductRoomReadiness::Loading)
+				self.lock().closed ||
+					window.as_ref().is_some_and(|window| {
+						window.readiness != NativeProductRoomReadiness::Loading
+					})
 			})
 			.await;
 		let limit = WindowLimits::SCREEN.page_run_limit;
@@ -752,6 +763,8 @@ impl ProductRoomSession {
 		};
 		// Releasing the hold can call into the host, so not under the lock.
 		drop(hold);
+		// Wakes a jump that waits for the newest page.
+		self.shown.send_modify(|_| {});
 	}
 
 	/// The epoch and the configuration generation of an open window.
