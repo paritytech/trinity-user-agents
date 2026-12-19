@@ -286,6 +286,15 @@ them:
 `TrUAPI Playground · conversation` then appears on both devices. A host that
 does not send user actions leaves the room one-sided and logs a warning.
 
+Add `PLAYGROUND_PEER_STORE=product` to the build to hold the conversation in a
+room whose product keeps the messages, `TrUAPI Playground · product
+conversation`. The worker keeps the history in memory for its life, answers
+the host's pages from it, and answers each message of its user with the
+message it created under the host's id. It talks on its own relay channel
+(`<channel>/product`), so it never mixes with a room the host stores. A host
+that does not show such rooms refuses the room, and the worker logs a warning
+without making another room.
+
 ## Deploy
 
 Pushes to `main` deploy automatically via the [Deploy Playground workflow](../.github/workflows/deploy-playground.yml). The steps below mirror that workflow and let you ship out-of-band, for example to test a branch against the live DotNS name.

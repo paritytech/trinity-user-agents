@@ -24,6 +24,10 @@ export default defineConfig({
     __PLAYGROUND_PEER_RELAY__: JSON.stringify(
       process.env.PLAYGROUND_PEER_RELAY ?? "",
     ),
+    // `product` makes the worker keep the messages of its conversation room.
+    __PLAYGROUND_PEER_STORE__: JSON.stringify(
+      process.env.PLAYGROUND_PEER_STORE ?? "",
+    ),
   },
   build: {
     outDir: resolve("out/worker"),

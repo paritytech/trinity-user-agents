@@ -28,7 +28,8 @@ export type PeerEvent =
     }
   | { kind: "edit"; messageId: string; text: string; at: number }
   | { kind: "reaction"; messageId: string; emoji: string; placed: boolean }
-  | { kind: "status"; messageId: string; status: "Delivered" | "Read" };
+  | { kind: "status"; messageId: string; status: "Delivered" | "Read" }
+  | { kind: "delete"; messageId: string };
 
 /** Carries events between the workers of the two devices. */
 export interface PeerLink {
@@ -149,14 +150,14 @@ export class UserActionsRoom {
   }
 }
 
-function refuse(
+export function refuse(
   error: Extract<VersionedProductChatUserActionError, { tag: "V2" }>["value"],
 ): UserActionAnswer {
   return err({ tag: "Domain", value: { tag: "V2", value: error } });
 }
 
 /** The event for the other device, or nothing for an action it takes no part in. */
-function peerEvent({
+export function peerEvent({
   action,
 }: ProductChatUserActionRequest): PeerEvent | undefined {
   switch (action.tag) {
@@ -196,12 +197,15 @@ function peerEvent({
         messageId: action.value.messageId,
         status: "Read",
       };
+    case "DeleteMessage":
+      return { kind: "delete", messageId: action.value.messageId };
     default:
       return undefined;
   }
 }
 
-function feedUpdate(event: PeerEvent): ChatFeedUpdate {
+/** The change one event of the other device makes to this device's room. */
+export function feedUpdate(event: PeerEvent): ChatFeedUpdate {
   switch (event.kind) {
     case "message":
       return {
@@ -240,6 +244,8 @@ function feedUpdate(event: PeerEvent): ChatFeedUpdate {
         tag: "StatusChanged",
         value: { messageId: event.messageId, status: event.status },
       };
+    case "delete":
+      return { tag: "Deleted", value: { messageId: event.messageId } };
   }
 }
 
