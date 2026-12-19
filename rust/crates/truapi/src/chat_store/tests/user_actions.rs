@@ -399,6 +399,31 @@ fn a_refused_edit_never_stays_as_the_revision_of_an_edit_the_product_took() {
 }
 
 #[test]
+fn a_refusal_that_fails_to_commit_leaves_the_next_refusal_working() {
+	// The runtime logs a verdict it could not write and goes on, so the next
+	// verdict must still match what the row shows.
+	let (_dir, store, ctx, mut actions) = registered_room();
+	send(&store, &ctx, "m1");
+	let sent = handed(&mut actions).pop().unwrap();
+	block_on(store.settle_user_action(sent, ChatUserActionVerdict::Accepted)).unwrap();
+	for (text, at) in [("second", 10), ("third", 11)] {
+		let body = ChatMessageBody::Text { text: text.into() };
+		block_on(store.edit_user_message(&ctx.product_id, ROOM, "m1", body, Some(at))).unwrap();
+	}
+	let [older, newer] = <[PendingChatUserAction; 2]>::try_from(handed(&mut actions)).unwrap();
+
+	drop(pause_next_commit(&store));
+	assert!(block_on(store.settle_user_action(older, refused())).is_err(), "COMMIT rolls back");
+	block_on(store.settle_user_action(newer, refused())).unwrap();
+
+	let shown = &messages(&store, &ctx, ROOM)[0];
+	assert_eq!(
+		(&shown.body, shown.edited_at, &shown.revision),
+		(&ChatMessageBody::Text { text: "text of m1".into() }, None, &None)
+	);
+}
+
+#[test]
 fn two_owners_refusing_their_edits_keep_the_last_local_body() {
 	for (newer_first, expected) in [(false, "text of m1"), (true, "text of m1"), (false, "local")] {
 		let (_dir, store, ctx, mut earlier) = registered_room();
