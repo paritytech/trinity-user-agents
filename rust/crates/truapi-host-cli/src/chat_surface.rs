@@ -29,8 +29,7 @@
 use std::{
 	collections::BTreeMap,
 	path::{Path, PathBuf},
-	sync::{Arc, Mutex, Weak},
-	time::Duration,
+	sync::{Arc, Mutex},
 };
 
 use anyhow::{Context, Result};
@@ -41,12 +40,10 @@ use serde_json::{Value, json};
 use tokio::{
 	io::{AsyncRead, AsyncWrite},
 	sync::watch,
-	time::MissedTickBehavior,
 };
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
-use tracing::warn;
 use truapi::{
-	CancellationToken, HostRuntime, ProductRuntime, ProductRuntimeError, SigningHost, WorkerState,
+	CancellationToken, HostRuntime, ProductRuntimeError, SigningHost, WorkerState,
 	chat_store::{
 		ChatOutboxSession, ChatStoreError, FailureAction, NativeChatMessage, NativeChatRefusal,
 		NativeChatRefusedAction, NativeChatRoom, NativeChatSendRoute, NativeProductRoom,
@@ -65,6 +62,7 @@ use truapi::{
 		HostChatActionSubscribeItem, ProductChatReactionsQueryRequest,
 	},
 	platform::{ProductId, chat_room_icon_text},
+	store::DbError,
 };
 
 use crate::{
@@ -107,31 +105,11 @@ const WORKER_BOOT_MARKER: &str = "<!--WORKER_BOOT-->";
 const WORKER_BOOT: &str = "<script src=\"/worker/bootstrap.js\"></script>\n\
      <script type=\"module\" src=\"/worker/index.js\"></script>";
 
-/// How often an open page reads the revision of the store. The core settles
-/// the user actions it sends in the store itself, so the page does not see
-/// every write of the store come by.
-const STORE_POLL: Duration = Duration::from_millis(100);
-
 /// The text of a message that has no text of its own.
 const SENT_A_MESSAGE: &str = "Sent a message";
 
-/// A worker connection the page delivers chat actions to.
-pub trait ChatWorker: Send + Sync {
-	/// Queue `item` for the product's `chat.actionSubscribe()`.
-	fn publish_chat_action(
-		&self,
-		item: HostChatActionSubscribeItem,
-	) -> Result<(), ProductRuntimeError>;
-}
-
-impl ChatWorker for ProductRuntime {
-	fn publish_chat_action(
-		&self,
-		item: HostChatActionSubscribeItem,
-	) -> Result<(), ProductRuntimeError> {
-		self.control().publish_chat_action(item)
-	}
-}
+type PublishAction =
+	dyn Fn(HostChatActionSubscribeItem) -> Result<(), ProductRuntimeError> + Send + Sync;
 
 /// The chat store of one `dev` run. It lives in a private directory that is
 /// removed when the store is dropped, so every run starts with no rooms.
@@ -196,7 +174,7 @@ impl Drop for DevChatSession {
 #[derive(Default)]
 struct Workers {
 	next: u64,
-	live: BTreeMap<u64, Weak<dyn ChatWorker>>,
+	live: BTreeMap<u64, Arc<PublishAction>>,
 }
 
 /// The development chat page for one host.
@@ -539,13 +517,19 @@ impl ChatSurface {
 		self.workers.lock().expect("worker registry lock poisoned")
 	}
 
-	/// Deliver the page's actions to `worker` until the returned attachment
+	/// Deliver the page's actions through `publish` until the returned attachment
 	/// is dropped.
-	pub fn attach_worker(self: &Arc<Self>, worker: &Arc<dyn ChatWorker>) -> WorkerAttachment {
+	pub fn attach_worker(
+		self: &Arc<Self>,
+		publish: impl Fn(HostChatActionSubscribeItem) -> Result<(), ProductRuntimeError>
+		+ Send
+		+ Sync
+		+ 'static,
+	) -> WorkerAttachment {
 		let mut workers = self.lock_workers();
 		let id = workers.next;
 		workers.next += 1;
-		workers.live.insert(id, Arc::downgrade(worker));
+		workers.live.insert(id, Arc::new(publish));
 		self.connected.send_replace(workers.live.len());
 		WorkerAttachment { surface: Arc::clone(self), id }
 	}
@@ -601,7 +585,10 @@ impl ChatSurface {
 		let (mut write, mut read) = ws.split();
 		let mut connected = self.connected.subscribe();
 		let mut worker_states = self.engine.observe();
-		let revision = self.store().commit_revision().await?;
+		let mut revisions = self.store().observe_revisions();
+		let Some(revision) = revisions.next().await.transpose()? else {
+			return Ok(());
+		};
 		let view = self.view().await?;
 		let workers = *connected.borrow_and_update();
 		write.send(frame(&self.snapshot(&view, workers))).await?;
@@ -610,11 +597,12 @@ impl ChatSurface {
 		shown.advance(revision, view);
 		let mut open: Option<OpenRoom> = None;
 		let (later, mut answers) = mpsc::unbounded();
-		let mut poll = tokio::time::interval(STORE_POLL);
-		poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
 		loop {
 			let frames = tokio::select! {
-				_ = poll.tick() => self.changes(&mut shown).await,
+				update = revisions.next() => match update {
+					Some(Err(DbError::Closed)) | None => break,
+					Some(revision) => self.changes(&mut shown, revision?).await?,
+				},
 				changed = connected.changed() => {
 					if changed.is_err() {
 						break;
@@ -626,11 +614,14 @@ impl ChatSurface {
 				Some(answer) = answers.next() => vec![answer],
 				message = read.next() => match message {
 					Some(Ok(Message::Text(text))) => {
-						let reply = self.apply(&text, &mut open, &later).await;
+						let Some(reply) = self.apply(&text, &mut open, &later).await else {
+							continue;
+						};
 						// The change first, so the page draws it before it
 						// reads the answer.
-						let mut frames = self.changes(&mut shown).await;
-						frames.extend(reply);
+						let revision = self.store().commit_revision().await?;
+						let mut frames = self.changes(&mut shown, revision).await?;
+						frames.push(reply);
 						frames
 					},
 					Some(Ok(Message::Close(_)) | Err(_)) | None => break,
@@ -705,23 +696,16 @@ impl ChatSurface {
 	}
 
 	/// What changed in the store since `shown`, as frames for the page.
-	async fn changes(&self, shown: &mut Shown) -> Vec<Value> {
-		match self.read_change(shown).await {
-			Ok(Some((revision, view))) => shown.advance(revision, view),
-			Ok(None) => Vec::new(),
-			Err(error) => {
-				warn!(%error, "the dev chat page cannot read the chat store");
-				Vec::new()
-			},
+	async fn changes(
+		&self,
+		shown: &mut Shown,
+		revision: u64,
+	) -> Result<Vec<Value>, ChatStoreError> {
+		// A page operation can read its commit before the stream delivers it.
+		if shown.revision.is_some_and(|seen| revision <= seen) {
+			return Ok(Vec::new());
 		}
-	}
-
-	async fn read_change(&self, shown: &Shown) -> Result<Option<(u64, View)>, ChatStoreError> {
-		let revision = self.store().commit_revision().await?;
-		if shown.revision == Some(revision) {
-			return Ok(None);
-		}
-		Ok(Some((revision, self.view().await?)))
+		Ok(shown.advance(revision, self.view().await?))
 	}
 
 	/// Apply one page operation, and answer the reply that names its request,
@@ -952,11 +936,11 @@ impl ChatSurface {
 			peer: PEER.to_owned(),
 			payload,
 		};
-		let workers: Vec<_> = self.lock_workers().live.values().filter_map(Weak::upgrade).collect();
+		let workers: Vec<_> = self.lock_workers().live.values().cloned().collect();
 		let mut accepted = 0;
 		let mut refusal = None;
-		for worker in workers {
-			match worker.publish_chat_action(item.clone()) {
+		for publish in workers {
+			match publish(item.clone()) {
 				Ok(()) => accepted += 1,
 				Err(ProductRuntimeError::Closed) => {},
 				Err(error) => {

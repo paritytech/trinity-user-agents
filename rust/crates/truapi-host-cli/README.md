@@ -295,6 +295,17 @@ handshake succeeds, then `Running`. When the connection closes, the worker
 returns to `Idle` unless another consumer, such as an open room, still needs
 it. In that case the core waits for a new connection.
 
+The page subscribes to `SqliteChatStore::observe_revisions` before reading
+its snapshot. Commits from the worker, page or core outbox refresh the
+view. A burst can produce one update. The CLI sends the room list when it
+changes and reports individual message changes. Product-kept rooms use the
+core's open window for message updates. The page and worker disconnect when
+the runtime loses the store. A change of signing session also closes the page socket.
+
+Only `dev` opts into `SqliteChatStore::with_reaction_details`. In either
+storage mode, **Who reacted** asks the ready worker for the current room
+and session. This does not enable `reactionDetails` on iOS or Android.
+
 The page is the chat screen of a phone, drawn from what the store keeps for the
 product that `dev` serves:
 

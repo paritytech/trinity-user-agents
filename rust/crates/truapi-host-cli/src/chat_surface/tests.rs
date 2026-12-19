@@ -1,4 +1,4 @@
-use std::sync::Mutex;
+use std::{sync::Mutex, time::Duration};
 
 use futures::channel::mpsc;
 use parity_scale_codec::Encode;
@@ -31,27 +31,6 @@ struct FakeWorker {
 impl FakeWorker {
 	fn received(&self) -> Vec<HostChatActionSubscribeItem> {
 		self.received.lock().expect("not poisoned").clone()
-	}
-}
-
-impl ChatWorker for FakeWorker {
-	fn publish_chat_action(
-		&self,
-		item: HostChatActionSubscribeItem,
-	) -> Result<(), ProductRuntimeError> {
-		self.received.lock().expect("not poisoned").push(item);
-		Ok(())
-	}
-}
-
-struct UnavailableWorker(ProductRuntimeError);
-
-impl ChatWorker for UnavailableWorker {
-	fn publish_chat_action(
-		&self,
-		_item: HostChatActionSubscribeItem,
-	) -> Result<(), ProductRuntimeError> {
-		Err(self.0.clone())
 	}
 }
 
@@ -100,6 +79,11 @@ impl Fixture {
 
 	fn store(&self) -> &SqliteChatStore {
 		self.page.store()
+	}
+
+	async fn changes(&self, shown: &mut Shown) -> Result<Vec<Value>, ChatStoreError> {
+		let revision = self.store().commit_revision().await?;
+		self.page.changes(shown, revision).await
 	}
 
 	async fn register(&self, room_id: &str) {
@@ -169,8 +153,11 @@ async fn feed_message(
 
 fn attach(page: &Arc<ChatSurface>) -> (Arc<FakeWorker>, WorkerAttachment) {
 	let worker = Arc::new(FakeWorker::default());
-	let sink: Arc<dyn ChatWorker> = worker.clone();
-	let attachment = page.attach_worker(&sink);
+	let sink = worker.clone();
+	let attachment = page.attach_worker(move |item| {
+		sink.received.lock().expect("not poisoned").push(item);
+		Ok(())
+	});
 	(worker, attachment)
 }
 
@@ -213,8 +200,8 @@ async fn send(socket: &mut WebSocketStream<DuplexStream>, op: Value) -> Result<(
 }
 
 /// Frames from the page socket until `done` holds for the ones read so far.
-async fn frames_until(
-	socket: &mut WebSocketStream<DuplexStream>,
+async fn frames_until<S: AsyncRead + AsyncWrite + Unpin>(
+	socket: &mut WebSocketStream<S>,
 	done: impl Fn(&[Value]) -> bool,
 ) -> Result<Vec<Value>> {
 	let mut frames = Vec::new();
@@ -435,6 +422,9 @@ async fn a_refusal_of_the_product_reaches_the_open_room() -> Result<()> {
 		frames_until(&mut socket, |frames| has(frames, "answer", "reqId", &json!(1))).await?;
 	let answer = frames.iter().find(|frame| frame["kind"] == "answer").expect("the answer");
 	let id = answer["ok"]["message"]["messageId"].clone();
+	let posted: Vec<_> = frames.iter().filter(|frame| frame["kind"] == "message").collect();
+	assert_eq!(posted.len(), 1, "the post reaches the page before its answer");
+	assert_eq!(posted[0]["message"]["messageId"], id);
 	let action = fixture.actions.try_recv().expect("the core sends the message");
 	let verdict = ChatUserActionVerdict::Refused {
 		reason: "the product refused the action",
@@ -453,12 +443,51 @@ async fn a_refusal_of_the_product_reaches_the_open_room() -> Result<()> {
 	.await?;
 	let refusal = frames.iter().find(|frame| frame["kind"] == "refusal").expect("the refusal");
 	assert_eq!(
+		frames.iter().filter(|frame| frame["kind"] == "message").count(),
+		1,
+		"only the settlement changes the message after the post answer"
+	);
+	assert_eq!(
 		refusal,
 		&json!({"kind":"refusal","roomId":"daily","messageId":id,"action":"Message","reason":"Not now"})
 	);
 
 	socket.close(None).await?;
 	tokio::time::timeout(Duration::from_secs(1), server).await???;
+	Ok(())
+}
+
+#[tokio::test]
+async fn commits_during_the_snapshot_reach_the_page_without_another_write() -> Result<()> {
+	use tokio::io::{AsyncBufReadExt, BufReader};
+
+	let fixture = Fixture::new().await;
+	let (peer, stream) = tokio::io::duplex(8);
+	let mut peer = BufReader::new(peer);
+	let page = fixture.page.clone();
+	let server = tokio::spawn(async move {
+		let socket = WebSocketStream::from_raw_socket(stream, Role::Server, None).await;
+		page.serve_ws(socket).await
+	});
+	// The snapshot cannot fit in the pipe. Keep its first bytes for the client.
+	tokio::time::timeout(Duration::from_secs(2), peer.fill_buf()).await??;
+	let platform = fixture.chat.platform();
+	for id in ["first", "second"] {
+		feed_message(platform.as_ref(), &product(), "daily", id).await;
+	}
+	let mut socket = WebSocketStream::from_raw_socket(peer, Role::Client, None).await;
+	let frames = frames_until(&mut socket, |frames| {
+		frames.iter().any(|frame| frame["message"]["messageId"] == "second")
+	})
+	.await?;
+	assert_eq!(frames[0]["messages"], json!([]));
+	let ids: Vec<_> = frames
+		.iter()
+		.filter_map(|frame| frame["message"]["messageId"].as_str())
+		.collect();
+	assert_eq!(ids, ["first", "second"]);
+	fixture.store().close().await?;
+	tokio::time::timeout(Duration::from_secs(2), server).await???;
 	Ok(())
 }
 
@@ -559,10 +588,10 @@ async fn the_page_shows_and_acts_on_the_rooms_of_its_product_only() -> Result<()
 	// What the other product does to its rooms of the same ids changes
 	// nothing the page draws, so the page sends no frame for it.
 	let mut shown = Shown::default();
-	fixture.page.changes(&mut shown).await;
+	fixture.changes(&mut shown).await?;
 	let nothing = Vec::<Value>::new();
 	feed_message(fixture.store(), &other, "daily", "theirs").await;
-	assert_eq!(fixture.page.changes(&mut shown).await, nothing, "a message of the other product");
+	assert_eq!(fixture.changes(&mut shown).await?, nothing, "a message of the other product");
 	let preview = ChatRoomPreview {
 		timestamp: None,
 		badge: None,
@@ -574,19 +603,15 @@ async fn the_page_shows_and_acts_on_the_rooms_of_its_product_only() -> Result<()
 	};
 	let request = HostChatSetRoomPreviewRequest { room_id: "daily".to_owned(), preview };
 	fixture.store().set_chat_room_preview(&other, request).await?;
-	assert_eq!(fixture.page.changes(&mut shown).await, nothing, "a preview of the other product");
+	assert_eq!(fixture.changes(&mut shown).await?, nothing, "a preview of the other product");
 	for room_id in ["elsewhere", "daily"] {
 		let request = HostChatDeleteRoomRequest { room_id: room_id.to_owned() };
 		fixture.store().delete_chat_room(&other, request).await?;
-		assert_eq!(
-			fixture.page.changes(&mut shown).await,
-			nothing,
-			"{room_id} of the other product"
-		);
+		assert_eq!(fixture.changes(&mut shown).await?, nothing, "{room_id} of the other product");
 	}
 
 	product_message(fixture.store(), "daily", "mine").await;
-	let frames = fixture.page.changes(&mut shown).await;
+	let frames = fixture.changes(&mut shown).await?;
 	assert!(
 		frames
 			.iter()
@@ -665,12 +690,10 @@ async fn delivered_counts_only_live_workers() {
 	assert_eq!((kept.received().len(), gone.received().len()), (1, 0));
 	assert_eq!(fixture.page.connected_workers(), 1);
 
-	let closed: Arc<dyn ChatWorker> = Arc::new(UnavailableWorker(ProductRuntimeError::Closed));
-	let _closed = fixture.page.attach_worker(&closed);
+	let _closed = fixture.page.attach_worker(|_| Err(ProductRuntimeError::Closed));
 	assert_eq!(apply(&fixture.page, post()).await["ok"]["workers"], 1);
 	assert_eq!(kept.received().len(), 2, "the surviving Worker gets each message once");
-	let denied: Arc<dyn ChatWorker> = Arc::new(UnavailableWorker(ProductRuntimeError::Denied));
-	let _denied = fixture.page.attach_worker(&denied);
+	let _denied = fixture.page.attach_worker(|_| Err(ProductRuntimeError::Denied));
 	let reply = apply(&fixture.page, post()).await;
 	assert_eq!(
 		(&reply["kind"], &reply["message"]),

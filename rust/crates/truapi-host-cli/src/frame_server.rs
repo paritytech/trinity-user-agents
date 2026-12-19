@@ -38,7 +38,7 @@ use tracing::{debug, warn};
 
 use crate::{
 	bootstrap,
-	chat_surface::{self, ChatSurface, ChatWorker},
+	chat_surface::{self, ChatSurface},
 };
 use truapi::{
 	CancellationToken, ChannelId, DebugSink, FrameSink, HostRuntime, PairingHost, ProductContext,
@@ -798,8 +798,8 @@ where
 		None => (Arc::new(runtime.product_runtime(product, sink)), None, None),
 	};
 	let _attachment = worker_surface.map(|surface| {
-		let worker: Arc<dyn ChatWorker> = product_runtime.clone();
-		surface.attach_worker(&worker)
+		let control = product_runtime.control();
+		surface.attach_worker(move |item| control.publish_chat_action(item))
 	});
 
 	drive_connection(ws, product_runtime, reset, closed, product_updates, outbound_tx, outbound_rx)

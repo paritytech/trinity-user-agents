@@ -1515,7 +1515,12 @@ impl SqliteChatStore {
 		self.read(commit_revision_in).await
 	}
 
-	fn observe_revisions(&self) -> BoxStream<'static, Result<u64, DbError>> {
+	/// Observe the current chat revision and later commits through this database handle.
+	///
+	/// The first poll subscribes before reading. Bursts can coalesce into one
+	/// revision. Read failures yield an error; closing the database ends the stream.
+	#[must_use = "poll the stream to subscribe to chat revisions"]
+	pub fn observe_revisions(&self) -> BoxStream<'static, Result<u64, DbError>> {
 		self.db.observe(COMMIT_REVISION, |statement| {
 			statement.query_row([], |row| row.get::<_, i64>(0)).map(to_u64)
 		})
