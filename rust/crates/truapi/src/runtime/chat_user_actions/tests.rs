@@ -49,6 +49,16 @@ impl ChatUserActionLink for ScriptedWorker {
 	> {
 		Box::pin(future::ready(Err(CallError::Unsupported)))
 	}
+
+	fn reactions_query(
+		&self,
+		_request: latest::ProductChatReactionsQueryRequest,
+	) -> BoxFuture<
+		'static,
+		Result<latest::ProductChatReactionsQueryResponse, CallError<latest::ProductChatQueryError>>,
+	> {
+		Box::pin(future::ready(Err(CallError::Unsupported)))
+	}
 }
 
 impl ScriptedWorker {

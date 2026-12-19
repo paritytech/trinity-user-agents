@@ -9,9 +9,9 @@ use tracing::warn;
 use truapi::{
 	CallError,
 	latest::{
-		ChatMessage, ChatMessageBody, ChatPageAnchor, ChatUserAction,
-		ProductChatMessagesQueryRequest, ProductChatQueryError, ProductChatUserActionRequest,
-		ProductChatUserActionResponse,
+		ChatMessage, ChatMessageBody, ChatPageAnchor, ChatReactionDetail, ChatUserAction,
+		ProductChatMessagesQueryRequest, ProductChatQueryError, ProductChatReactionsQueryRequest,
+		ProductChatUserActionRequest, ProductChatUserActionResponse,
 	},
 };
 
@@ -129,6 +129,21 @@ impl fmt::Debug for NativeProductRoomActionOutcome {
 	}
 }
 
+/// Who reacted to one message of an open product room.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum NativeProductRoomReactions {
+	/// One entry for each participant and emoji, as the product gave them.
+	Reactions {
+		/// The reactions.
+		reactions: Vec<ChatReactionDetail>,
+	},
+	/// The room does not declare `reactionDetails`, or the product cannot
+	/// tell.
+	NotAvailable,
+	/// The product did not answer.
+	Failed,
+}
+
 /// Hears what the open screen of a product room shows.
 #[uniffi::export(foreign)]
 pub trait NativeProductRoomObserver: Send + Sync {
@@ -240,6 +255,12 @@ impl NativeProductRoom {
 	/// delete.
 	pub async fn delete(&self, message_id: String) -> NativeProductRoomActionOutcome {
 		self.session.delete(&message_id).await
+	}
+
+	/// Ask the product who reacted to a message. Only a room that declares
+	/// `reactionDetails` asks the product.
+	pub async fn reactions(&self, message_id: String) -> NativeProductRoomReactions {
+		self.session.reactions(message_id).await
 	}
 
 	/// The user saw `message_ids` on the screen. The host tells the product
@@ -605,6 +626,19 @@ impl ProductRoomSession {
 	) -> NativeProductRoomActionOutcome {
 		let begun = self.begin(|window| window.begin_reaction(message_id, emoji));
 		self.ask_undoable("reaction", begun).await
+	}
+
+	async fn reactions(&self, message_id: String) -> NativeProductRoomReactions {
+		let request =
+			ProductChatReactionsQueryRequest { room_id: self.key.room_id.clone(), message_id };
+		match self.link.reactions(&self.key.product_id, request).await {
+			Ok(answer) => NativeProductRoomReactions::Reactions { reactions: answer.reactions },
+			Err(CallError::Domain(_)) => NativeProductRoomReactions::NotAvailable,
+			Err(error) => {
+				warn!(room_id = %self.key.room_id, error = ?error, "the product did not say who reacted");
+				NativeProductRoomReactions::Failed
+			},
+		}
 	}
 
 	async fn delete(&self, message_id: &str) -> NativeProductRoomActionOutcome {

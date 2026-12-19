@@ -2190,3 +2190,22 @@ fn a_page_cursor_cannot_hide_a_control_character() {
 		Err(ChatFieldError::UnsafeCharacter { field: "next" })
 	);
 }
+
+// The host shows who reacted by participant id and emoji, so each must pass
+// the screens a feed reaction passes.
+#[test]
+fn a_reactions_answer_is_screened_like_a_feed_reaction() {
+	let answer = |participant_id: &str, emoji: &str| ProductChatReactionsQueryResponse {
+		reactions: vec![ChatReactionDetail {
+			participant_id: participant_id.to_string(),
+			emoji: emoji.to_string(),
+			timestamp: 1,
+		}],
+	};
+	assert_eq!(validate_chat_reactions_answer(answer("contact", "👍")), Ok(answer("contact", "👍")));
+	assert_eq!(
+		validate_chat_reactions_answer(answer(" contact", "👍")),
+		Err(ChatFieldError::NotCanonical { field: "participantId" })
+	);
+	assert!(validate_chat_reactions_answer(answer("contact", "not an emoji")).is_err());
+}

@@ -8,8 +8,9 @@ use futures::future::{self, BoxFuture};
 use truapi::{
 	CallError,
 	latest::{
-		ChatPageAnchor, ChatUserAction, ProductChatMessagesQueryRequest,
-		ProductChatMessagesQueryResponse, ProductChatQueryError, ProductChatUserActionError,
+		ChatPageAnchor, ChatReactionDetail, ChatUserAction, ProductChatMessagesQueryRequest,
+		ProductChatMessagesQueryResponse, ProductChatQueryError, ProductChatReactionsQueryRequest,
+		ProductChatReactionsQueryResponse, ProductChatUserActionError,
 		ProductChatUserActionRequest, ProductChatUserActionResponse,
 	},
 };
@@ -28,12 +29,24 @@ use crate::{
 /// `product_source` would once the host serves it. Answers the new
 /// configuration generation.
 fn make_product_kept(store: &SqliteChatStore, ctx: &ProductContext, room_id: &str) -> u32 {
-	let support = ChatHostRoomSupport { product_source: true, reaction_details: false };
-	let requested = ChatRoomConfig { product_source: true, ..ChatRoomConfig::default() };
+	let config = ChatRoomConfig { product_source: true, ..ChatRoomConfig::default() };
+	configure(store, ctx, room_id, config)
+}
+
+/// Give `room_id` the configuration `requested`, as a `create_room` would once
+/// the host serves every part of it. Answers the new configuration
+/// generation.
+fn configure(
+	store: &SqliteChatStore,
+	ctx: &ProductContext,
+	room_id: &str,
+	requested: ChatRoomConfig,
+) -> u32 {
+	let support = ChatHostRoomSupport { product_source: true, reaction_details: true };
 	let ChatRoomConfigDecision::Store { config, .. } =
 		chat_room_config_decision(None, requested, support)
 	else {
-		panic!("a configuration that keeps messages in the product is stored");
+		panic!("a configuration other than the default is stored");
 	};
 	let product_id = ctx.product_id.clone();
 	let room_name = room_id.to_owned();
@@ -105,6 +118,14 @@ impl ProductRoomLink for ScriptedProduct {
 			answers.remove(0)
 		};
 		Box::pin(future::ready(answer))
+	}
+
+	fn reactions(
+		&self,
+		_product_id: &ProductId,
+		_request: ProductChatReactionsQueryRequest,
+	) -> BoxFuture<'static, ProductRoomReactionsAnswer> {
+		Box::pin(future::ready(Err(CallError::Domain(ProductChatQueryError::NotAvailable))))
 	}
 
 	fn hold_worker(&self, _product_id: &ProductId) -> Option<WorkerHold> {
@@ -327,15 +348,36 @@ impl ChatUserActionLink for AnsweringWorker {
 	) -> BoxFuture<'static, ProductRoomPageAnswer> {
 		Box::pin(future::ready(page(Vec::new())))
 	}
+
+	fn reactions_query(
+		&self,
+		request: ProductChatReactionsQueryRequest,
+	) -> BoxFuture<'static, ProductRoomReactionsAnswer> {
+		let detail = |participant_id: &str| ChatReactionDetail {
+			participant_id: participant_id.to_owned(),
+			emoji: "👍".to_owned(),
+			timestamp: 1,
+		};
+		let reactions = match request.message_id.as_str() {
+			"forged" => vec![detail(" contact")],
+			_ => vec![detail("contact")],
+		};
+		Box::pin(future::ready(Ok(ProductChatReactionsQueryResponse { reactions })))
+	}
 }
 
-// One route per action: an action reaches the product only in a room that
-// keeps its messages there, under the configuration the user acted in, and
-// a room the host stores never takes this route.
+// The host asks who reacted only in a room that declares `reactionDetails`,
+// and shows only an answer that passes the screen of a feed reaction.
 #[test]
-fn the_product_hears_only_of_actions_in_a_room_it_keeps_under_the_same_configuration() {
-	let (_dir, store, ctx, generation) = kept_room();
-	create_room(&store, &ctx, "stored", ChatRoomConfig::default()).unwrap();
+fn the_host_asks_who_reacted_only_where_the_room_declares_it() {
+	let (_dir, store, ctx, _) = kept_room();
+	create_room(&store, &ctx, "detailed", ChatRoomConfig::default()).unwrap();
+	configure(
+		&store,
+		&ctx,
+		"detailed",
+		ChatRoomConfig { product_source: true, reaction_details: true },
+	);
 	let store = Arc::new(store);
 	let actions = Arc::new(ChatUserActions::new(
 		Weak::new(),
@@ -343,30 +385,52 @@ fn the_product_hears_only_of_actions_in_a_room_it_keeps_under_the_same_configura
 		Arc::new(ManualTimer::default()),
 	));
 	assert!(actions.install(store.clone()));
+	actions.link(&ctx.product_id, 8, Arc::new(AnsweringWorker::default()));
+	let link = store.product_rooms().link().expect("the runtime installed its route");
+	let ask = |room_id: &str, message_id: &str| {
+		block_on(link.reactions(
+			&ctx.product_id,
+			ProductChatReactionsQueryRequest {
+				room_id: room_id.into(),
+				message_id: message_id.into(),
+			},
+		))
+	};
+
+	assert_eq!(ask(ROOM, "m1"), Err(CallError::Domain(ProductChatQueryError::NotAvailable)));
+	assert_eq!(
+		ask("detailed", "m1").map(|answer| answer.reactions.len()),
+		Ok(1),
+		"a room that declares reaction details asks its product"
+	);
+	assert!(matches!(ask("detailed", "forged"), Err(CallError::MalformedFrame { .. })));
+}
+
+// One route per action: an action reaches the product only in a room that
+// keeps its messages there, under the configuration the user acted in, once a
+// Worker registered the room, and a room the host stores never takes this
+// route. Pages need no registration.
+#[test]
+fn the_product_hears_only_of_actions_in_a_room_it_keeps_and_registered() {
+	let (_dir, store, ctx, generation) = kept_room();
+	create_room(&store, &ctx, "stored", ChatRoomConfig::default()).unwrap();
+	let store = Arc::new(store);
+	let timer = Arc::new(ManualTimer::default());
+	let actions = Arc::new(ChatUserActions::new(Weak::new(), Spawner::for_test(), timer.clone()));
+	assert!(actions.install(store.clone()));
 	let worker = Arc::new(AnsweringWorker::default());
 	actions.link(&ctx.product_id, 8, worker.clone());
 	let link = store.product_rooms().link().expect("the runtime installed its route");
 	let act = |room_id: &str, generation| {
-		block_on(link.user_action(
+		link.user_action(
 			&ctx.product_id,
 			generation,
 			ProductChatUserActionRequest {
 				room_id: room_id.into(),
 				action: ChatUserAction::Seen { message_id: "m1".into() },
 			},
-		))
+		)
 	};
-	let not_available = Err(CallError::Domain(ProductChatUserActionError::NotAvailable));
-
-	assert_eq!(act("stored", 0), not_available);
-	assert_eq!(act(ROOM, generation + 1), not_available);
-	assert_eq!(act(ROOM, generation), Ok(ProductChatUserActionResponse::Acknowledged));
-	assert_eq!(
-		worker.sent.lock().unwrap().len(),
-		1,
-		"the Worker took the room's action without a registration"
-	);
-
 	let ask = |room_id: &str, page_size| {
 		block_on(link.messages_page(
 			&ctx.product_id,
@@ -377,7 +441,24 @@ fn the_product_hears_only_of_actions_in_a_room_it_keeps_under_the_same_configura
 			},
 		))
 	};
+	let not_available = Err(CallError::Domain(ProductChatUserActionError::NotAvailable));
+
 	assert_eq!(ask("stored", 10), Err(CallError::Domain(ProductChatQueryError::NotAvailable)));
 	assert!(matches!(ask(ROOM, 0), Err(CallError::MalformedFrame { .. })));
-	assert_eq!(ask(ROOM, 10), page(Vec::new()));
+	assert_eq!(ask(ROOM, 10), page(Vec::new()), "the latest Worker answers a page");
+
+	assert_eq!(block_on(act("stored", 0)), not_available);
+	assert_eq!(block_on(act(ROOM, generation + 1)), not_available);
+	let started = timer.sleeps();
+	let unregistered = act(ROOM, generation);
+	wait_until(
+		|| timer.sleeps() > started,
+		"the action waits for a Worker that registered the room",
+	);
+	timer.advance(core::time::Duration::from_secs(30));
+	assert_eq!(block_on(unregistered), Err(CallError::Unsupported));
+
+	assert_eq!(block_on(actions.register(&ctx.product_id, 8, ROOM)), Ok(()));
+	assert_eq!(block_on(act(ROOM, generation)), Ok(ProductChatUserActionResponse::Acknowledged));
+	assert_eq!(worker.sent.lock().unwrap().len(), 1, "only the registered room's action went out");
 }

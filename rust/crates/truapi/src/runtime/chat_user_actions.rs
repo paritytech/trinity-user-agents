@@ -8,11 +8,12 @@
 //! Worker has registered the room. The verdict on each answer goes back to the
 //! store.
 //!
-//! A room whose product keeps its messages needs no registration: the open
-//! screen of the room hands its actions to the same queue, and they go to the
-//! Worker that registered the room, else to the product's latest Worker. The
-//! answer goes back to the screen, and the store keeps nothing of it. The same
-//! Workers answer the pages of those rooms.
+//! A room whose product keeps its messages takes user actions under the same
+//! registration: the open screen of the room hands its actions to the same
+//! queue, and they go to the Worker that registered the room. The answer goes
+//! back to the screen, and the store keeps nothing of it. Its pages need no
+//! registration: the Worker that registered the room answers them, else the
+//! product's latest Worker.
 //!
 //! Nothing here keeps an action across a restart or sends it a second time. A
 //! new message whose answer is lost is marked `Failed`, which a later receipt
@@ -37,12 +38,12 @@ use crate::{
 	Spawner,
 	chat_store::{
 		ChatStoreError, PendingChatUserAction, ProductRoomActionAnswer, ProductRoomLink,
-		ProductRoomPageAnswer, SqliteChatStore, UserActionSink,
+		ProductRoomPageAnswer, ProductRoomReactionsAnswer, SqliteChatStore, UserActionSink,
 	},
 	host_logic::chat_rooms::{ChatUserActionVerdict, chat_user_action_verdict},
 	platform::{
-		ChatFieldError, validate_chat_created_message, validate_chat_messages_page,
-		validate_chat_messages_query,
+		ChatFieldError, check_chat_identifier, validate_chat_created_message,
+		validate_chat_messages_page, validate_chat_messages_query, validate_chat_reactions_answer,
 	},
 	runtime::{RuntimeServices, WorkerHold},
 	time::Timer,
@@ -78,6 +79,15 @@ pub trait ChatUserActionLink: Send + Sync {
 	) -> BoxFuture<
 		'static,
 		Result<latest::ProductChatMessagesQueryResponse, CallError<latest::ProductChatQueryError>>,
+	>;
+
+	/// Ask the Worker who reacted to one message, and await its one answer.
+	fn reactions_query(
+		&self,
+		request: latest::ProductChatReactionsQueryRequest,
+	) -> BoxFuture<
+		'static,
+		Result<latest::ProductChatReactionsQueryResponse, CallError<latest::ProductChatQueryError>>,
 	>;
 }
 
@@ -336,9 +346,10 @@ impl ChatUserActions {
 			return Err(CallError::Unsupported);
 		}
 		let _hold = self.hold(&action.product_id);
-		let ready =
-			self.within(WORKER_READY_LIMIT, self.product_room_link(&action.product_id, room_id));
+		let ready = self.within(WORKER_READY_LIMIT, self.ready_link(&action.product_id, room_id));
 		let Some(link) = ready.await else {
+			// No Worker registered the room in time, so the product never
+			// heard of the action.
 			return Err(CallError::Unsupported);
 		};
 		let answer = self
@@ -383,6 +394,38 @@ impl ChatUserActions {
 			.await
 			.unwrap_or_else(|| Err(answer_timed_out()))?;
 		validate_chat_messages_page(page, page_size, &self.hop_nodes()).map_err(malformed)
+	}
+
+	/// Ask the product of a room that declares `reaction_details` who reacted
+	/// to one of its messages, and screen the answer. Any other room is
+	/// `NotAvailable` without asking.
+	async fn product_room_reactions(
+		&self,
+		product_id: &ProductId,
+		request: latest::ProductChatReactionsQueryRequest,
+	) -> ProductRoomReactionsAnswer {
+		let request = latest::ProductChatReactionsQueryRequest {
+			room_id: check_chat_identifier("roomId", &request.room_id).map_err(malformed)?,
+			message_id: check_chat_identifier("messageId", &request.message_id)
+				.map_err(malformed)?,
+		};
+		let store = self.store.get().ok_or(CallError::Unsupported)?;
+		match store.room(product_id, &request.room_id).await {
+			Ok(Some(room)) if room.config.reaction_details => {},
+			Ok(_) => return Err(CallError::Domain(latest::ProductChatQueryError::NotAvailable)),
+			Err(error) => return Err(CallError::HostFailure { reason: error.to_string() }),
+		}
+		let _hold = self.hold(product_id);
+		let ready =
+			self.within(WORKER_READY_LIMIT, self.product_room_link(product_id, &request.room_id));
+		let Some(link) = ready.await else {
+			return Err(CallError::Unsupported);
+		};
+		let answer = self
+			.within(ANSWER_LIMIT, link.reactions_query(request))
+			.await
+			.unwrap_or_else(|| Err(answer_timed_out()))?;
+		validate_chat_reactions_answer(answer).map_err(malformed)
 	}
 
 	/// The configuration generation of a room whose product keeps its
@@ -538,6 +581,21 @@ impl ProductRoomLink for ProductRoomRoute {
 		// A runtime that stops before the answer drops the sender: the
 		// outcome is unknown.
 		Box::pin(async move { answered.await.unwrap_or(Err(CallError::Cancelled)) })
+	}
+
+	fn reactions(
+		&self,
+		product_id: &ProductId,
+		request: latest::ProductChatReactionsQueryRequest,
+	) -> BoxFuture<'static, ProductRoomReactionsAnswer> {
+		let actions = self.actions.clone();
+		let product_id = product_id.clone();
+		Box::pin(async move {
+			match actions.upgrade() {
+				Some(actions) => actions.product_room_reactions(&product_id, request).await,
+				None => Err(CallError::Unsupported),
+			}
+		})
 	}
 
 	fn hold_worker(&self, product_id: &ProductId) -> Option<WorkerHold> {

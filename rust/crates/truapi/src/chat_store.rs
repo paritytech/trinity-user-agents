@@ -64,8 +64,8 @@ use crate::{
 pub use product_rooms::{
 	NativeProductRoom, NativeProductRoomActionOutcome, NativeProductRoomEdge,
 	NativeProductRoomMessage, NativeProductRoomObserver, NativeProductRoomPage,
-	NativeProductRoomReadiness, NativeProductRoomWindow, ProductRoomActionAnswer, ProductRoomLink,
-	ProductRoomPageAnswer,
+	NativeProductRoomReactions, NativeProductRoomReadiness, NativeProductRoomWindow,
+	ProductRoomActionAnswer, ProductRoomLink, ProductRoomPageAnswer, ProductRoomReactionsAnswer,
 };
 use product_rooms::{ProductRoomHub, ProductRoomKey};
 

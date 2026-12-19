@@ -5,6 +5,7 @@ use truapi::{
 	CallError, ProductId,
 	latest::{
 		ProductChatMessagesQueryRequest, ProductChatMessagesQueryResponse, ProductChatQueryError,
+		ProductChatReactionsQueryRequest, ProductChatReactionsQueryResponse,
 		ProductChatUserActionError, ProductChatUserActionRequest, ProductChatUserActionResponse,
 	},
 };
@@ -18,6 +19,10 @@ pub type ProductRoomPageAnswer =
 /// The answer of a product to one user action, screened.
 pub type ProductRoomActionAnswer =
 	Result<ProductChatUserActionResponse, CallError<ProductChatUserActionError>>;
+
+/// The answer of a product to who reacted to one message, screened.
+pub type ProductRoomReactionsAnswer =
+	Result<ProductChatReactionsQueryResponse, CallError<ProductChatQueryError>>;
 
 /// Reaches the Worker of the product of a room that keeps its messages.
 ///
@@ -48,6 +53,16 @@ pub trait ProductRoomLink: Send + Sync {
 		generation: u32,
 		request: ProductChatUserActionRequest,
 	) -> BoxFuture<'static, ProductRoomActionAnswer>;
+
+	/// Ask the product who reacted to one message of a room that declares
+	/// `reaction_details`; any other room answers `NotAvailable` without
+	/// asking. Each participant id and emoji passed the screen of a feed
+	/// reaction.
+	fn reactions(
+		&self,
+		product_id: &ProductId,
+		request: ProductChatReactionsQueryRequest,
+	) -> BoxFuture<'static, ProductRoomReactionsAnswer>;
 
 	/// Keep the product's Worker running until the hold is dropped. `None`
 	/// for a product the host cannot start.

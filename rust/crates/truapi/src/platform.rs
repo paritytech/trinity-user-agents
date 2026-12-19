@@ -52,8 +52,8 @@ use truapi::{
 		AllocatableResource, ChatAction, ChatActions, ChatCustomBody, ChatCustomMessage,
 		ChatFeedUpdate, ChatFile, ChatIconChange, ChatMedia, ChatMediaItem, ChatMediaMeta,
 		ChatMessage, ChatMessageBody, ChatMessageContent, ChatMessageOrigin, ChatPageAnchor,
-		ChatPreviewMessage, ChatPreviewReaction, ChatReaction, ChatReactionSummary, ChatReply,
-		ChatReplyPreview,
+		ChatPreviewMessage, ChatPreviewReaction, ChatReaction, ChatReactionDetail,
+		ChatReactionSummary, ChatReply, ChatReplyPreview,
 		ChatResource, ChatRichText, ChatRoomActivity, ChatRoomBadge, ChatRoomConfig,
 		ChatRoomMetadata, ChatRoomPreview, ChatRoomRegistrationStatus, CodeFormat,
 		FundingDirection, FundingQuote, FundingQuoteRefusal, GenericError, HonourAction,
@@ -75,7 +75,8 @@ use truapi::{
 		HostSignRawWithLegacyAccountRequest, HostThemeSubscribeItem, ImageSource,
 		LegacyAccountTxPayload, NftPurseOwner, PocketCardSide, ProductAccountId,
 		ProductAccountTxPayload, ProductChatMessagesQueryRequest, ProductChatMessagesQueryResponse,
-		ProductProofContext, RemotePermission, RemotePermissionRequest, RingLocation,
+		ProductChatReactionsQueryResponse, ProductProofContext, RemotePermission,
+		RemotePermissionRequest, RingLocation,
 	},
 	v01::HostAccountSignVrfRequest,
 };
@@ -1130,6 +1131,24 @@ pub fn validate_chat_messages_page(
 		messages,
 		next: page.next.map(|next| validate_chat_cursor("next", next)).transpose()?,
 	})
+}
+
+/// Validate who reacted to a message, as a product answers it.
+pub fn validate_chat_reactions_answer(
+	answer: ProductChatReactionsQueryResponse,
+) -> Result<ProductChatReactionsQueryResponse, ChatFieldError> {
+	let reactions: Vec<ChatReactionDetail> = answer
+		.reactions
+		.into_iter()
+		.map(|reaction| {
+			Ok(ChatReactionDetail {
+				participant_id: check_chat_identifier("participantId", &reaction.participant_id)?,
+				emoji: validate_chat_reaction_emoji("emoji", &reaction.emoji)?,
+				timestamp: reaction.timestamp,
+			})
+		})
+		.collect::<Result<_, ChatFieldError>>()?;
+	Ok(ProductChatReactionsQueryResponse { reactions })
 }
 
 /// Bound and screen an opaque page cursor.
