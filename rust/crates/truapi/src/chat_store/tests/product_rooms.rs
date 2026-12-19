@@ -290,7 +290,7 @@ fn an_empty_first_page_cannot_erase_a_send_the_worker_already_confirmed() {
 	let store = Arc::new(store);
 	let services = room_services();
 	let actions = services.chat_user_actions();
-	assert!(actions.install(store.clone()), "the runtime owns the chat store");
+	assert!(actions.install(store.clone(), signed_in()), "the runtime owns the chat store");
 	let worker = Arc::new(AnsweringWorker::default());
 	let (answer, request) = oneshot::channel();
 	*worker.pending_page.lock().unwrap() = Some(request);
@@ -630,6 +630,7 @@ impl ChatUserActionLink for AnsweringWorker {
 	fn user_action(
 		&self,
 		request: ProductChatUserActionRequest,
+		_session: CancellationToken,
 	) -> BoxFuture<'static, ProductRoomActionAnswer> {
 		self.sent.lock().unwrap().push(request);
 		if let Some(answer) = self.pending_action.lock().unwrap().take() {
@@ -641,6 +642,7 @@ impl ChatUserActionLink for AnsweringWorker {
 	fn messages_query(
 		&self,
 		request: ProductChatMessagesQueryRequest,
+		_session: CancellationToken,
 	) -> BoxFuture<'static, ProductRoomPageAnswer> {
 		self.pages.lock().unwrap().push(request);
 		if let Some(answer) = self.pending_page.lock().unwrap().take() {
@@ -652,6 +654,7 @@ impl ChatUserActionLink for AnsweringWorker {
 	fn reactions_query(
 		&self,
 		request: ProductChatReactionsQueryRequest,
+		_session: CancellationToken,
 	) -> BoxFuture<'static, ProductRoomReactionsAnswer> {
 		let detail = |participant_id: &str| ChatReactionDetail {
 			participant_id: participant_id.to_owned(),
@@ -686,7 +689,7 @@ fn switching_sources_releases_the_worker_and_keeps_only_host_messages_in_sql() {
 	let store = Arc::new(store);
 	let services = room_services();
 	let actions = services.chat_user_actions();
-	assert!(actions.install(store.clone()), "the runtime owns the chat store");
+	assert!(actions.install(store.clone(), signed_in()), "the runtime owns the chat store");
 	let workers = services.workers();
 	let screen = Arc::new(Screen::default());
 	let first = finish(open_product_room(&store, key(&ctx), screen.clone())).unwrap();
@@ -769,7 +772,7 @@ fn a_worker_that_starts_after_a_source_switch_gets_no_old_page_or_action() {
 		Spawner::for_test(),
 		timer.clone(),
 	));
-	assert!(actions.install(store.clone()), "the runtime owns the chat store");
+	assert!(actions.install(store.clone(), signed_in()), "the runtime owns the chat store");
 	let screen = Arc::new(Screen::default());
 	let room = finish(open_product_room(&store, key(&ctx), screen.clone())).unwrap();
 	let mut send = std::pin::pin!(room.send_text("stale".into(), None));
@@ -810,7 +813,7 @@ fn the_host_asks_who_reacted_only_where_the_room_declares_it() {
 		Spawner::for_test(),
 		Arc::new(ManualTimer::default()),
 	));
-	assert!(actions.install(store.clone()));
+	assert!(actions.install(store.clone(), signed_in()));
 	actions.link(&ctx.product_id, 8, Arc::new(AnsweringWorker::default()));
 	actions.product_rooms_ready(&ctx.product_id, [8]);
 	let link = store.product_rooms().link().expect("the runtime installed its route");
@@ -846,7 +849,7 @@ fn the_product_hears_the_actions_of_a_room_it_keeps_without_registering_it() {
 	let store = Arc::new(store);
 	let timer = Arc::new(ManualTimer::default());
 	let actions = Arc::new(ChatUserActions::new(Weak::new(), Spawner::for_test(), timer.clone()));
-	assert!(actions.install(store.clone()));
+	assert!(actions.install(store.clone(), signed_in()));
 	let link = store.product_rooms().link().expect("the runtime installed its route");
 	let act = |room_id: &str, generation| {
 		link.user_action(

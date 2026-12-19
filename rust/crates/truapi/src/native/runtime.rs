@@ -405,7 +405,7 @@ impl NativeTrUApiHostRuntime {
 	/// them.
 	pub fn set_chat_store(&self, store: Arc<NativeChatStore>) -> bool {
 		let core = store.core();
-		self.chat_store.set(store).is_ok() && self.runtime.chat_user_actions().install(core)
+		self.chat_store.set(store).is_ok() && self.runtime.install_chat_user_actions(core)
 	}
 
 	/// The Rust chat store handle installed with [`Self::set_chat_store`].

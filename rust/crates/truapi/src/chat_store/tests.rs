@@ -16,6 +16,12 @@ use crate::{ProductId, platform::ChatPlatform};
 
 const ROOM: &str = "lobby";
 
+fn signed_in() -> Arc<SessionState> {
+	let session = SessionState::new();
+	session.set_session(crate::test_support::session_info());
+	session
+}
+
 #[test]
 fn revisions_cover_import_unread_changes_and_deletion_without_replaying_a_burst() {
 	use crate::test_support::next;

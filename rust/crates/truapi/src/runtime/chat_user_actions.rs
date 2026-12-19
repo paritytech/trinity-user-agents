@@ -45,11 +45,14 @@ use truapi::{CallError, CancellationToken, ProductId, latest};
 use crate::{
 	Spawner,
 	chat_store::{
-		ChatStoreError, PendingChatUserAction, ProductRoomActionAnswer, ProductRoomHub,
-		ProductRoomLink, ProductRoomPageAnswer, ProductRoomReactionsAnswer, SqliteChatStore,
+		ChatStoreError, PendingChatUserAction, ProductRoomActionAnswer, ProductRoomLink,
+		ProductRoomPageAnswer, ProductRoomReactionsAnswer, ProductRoomRoutes, SqliteChatStore,
 		UserActionRegistration, UserActionSink,
 	},
-	host_logic::chat_rooms::{ChatUserActionVerdict, chat_user_action_verdict},
+	host_logic::{
+		chat_rooms::{ChatUserActionVerdict, chat_user_action_verdict},
+		session::SessionState,
+	},
 	platform::{
 		ChatFieldError, check_chat_identifier, validate_chat_created_message,
 		validate_chat_messages_page, validate_chat_messages_query, validate_chat_reactions_answer,
@@ -69,10 +72,12 @@ const ANSWER_LIMIT: Duration = Duration::from_secs(30);
 
 /// Sends user actions to one product Worker.
 pub trait ChatUserActionLink: Send + Sync {
-	/// Send one user action to the Worker and await its one answer.
+	/// Send only while `session` is live. Once sent, await the answer even
+	/// if the session ends.
 	fn user_action(
 		&self,
 		request: latest::ProductChatUserActionRequest,
+		session: CancellationToken,
 	) -> BoxFuture<
 		'static,
 		Result<
@@ -86,6 +91,7 @@ pub trait ChatUserActionLink: Send + Sync {
 	fn messages_query(
 		&self,
 		request: latest::ProductChatMessagesQueryRequest,
+		session: CancellationToken,
 	) -> BoxFuture<
 		'static,
 		Result<latest::ProductChatMessagesQueryResponse, CallError<latest::ProductChatQueryError>>,
@@ -95,6 +101,7 @@ pub trait ChatUserActionLink: Send + Sync {
 	fn reactions_query(
 		&self,
 		request: latest::ProductChatReactionsQueryRequest,
+		session: CancellationToken,
 	) -> BoxFuture<
 		'static,
 		Result<latest::ProductChatReactionsQueryResponse, CallError<latest::ProductChatQueryError>>,
@@ -138,6 +145,18 @@ impl Installed {
 			Either::Right((answer, _)) => self.current().then_some(answer),
 		}
 	}
+
+	async fn while_signed_in<T>(
+		&self,
+		session: &CancellationToken,
+		request: impl Future<Output = T>,
+	) -> Option<T> {
+		let current = self.while_current(request);
+		match future::select(session.cancelled(), pin!(current)).await {
+			Either::Left(_) => None,
+			Either::Right((answer, _)) => answer.filter(|_| !session.is_cancelled()),
+		}
+	}
 }
 
 /// The Worker connection of one product, and the rooms it registered.
@@ -160,6 +179,7 @@ enum QueuedAction {
 
 struct ProductRoomAction {
 	product_id: ProductId,
+	session: CancellationToken,
 	/// The configuration generation of the room when the user acted.
 	generation: u32,
 	request: latest::ProductChatUserActionRequest,
@@ -184,7 +204,11 @@ impl ChatUserActions {
 	/// Send the user actions of `store` from now on, taking them over from
 	/// the runtime that sent them before. Set-once; answers whether this call
 	/// installed it.
-	pub fn install(self: &Arc<Self>, store: Arc<SqliteChatStore>) -> bool {
+	pub fn install(
+		self: &Arc<Self>,
+		store: Arc<SqliteChatStore>,
+		session: Arc<SessionState>,
+	) -> bool {
 		let mut installed_now = false;
 		self.installed.get_or_init(|| {
 			installed_now = true;
@@ -198,10 +222,13 @@ impl ChatUserActions {
 				},
 				None => Some(action),
 			});
-			let route = Arc::new(ProductRoomRoute { actions: Arc::downgrade(self) });
-			let rooms = Arc::new(ProductRoomHub::new(route));
+			let actions = Arc::downgrade(self);
+			let rooms = ProductRoomRoutes::new(
+				session.clone(),
+				Box::new(move |session| Arc::new(ProductRoomRoute { actions: actions.clone(), session })),
+			);
 			let retired = rooms.retired().clone();
-			let owner = store.install_user_actions(sink, rooms);
+			let owner = store.install_user_actions(sink, session, rooms);
 			Installed { store, owner, retired }
 		});
 		installed_now
@@ -391,13 +418,16 @@ impl ChatUserActions {
 		}
 	}
 
-	/// Send one action once, and read the answer. A runtime that another one
-	/// replaced refuses the action instead.
+	/// Send once under the original runtime and session. A session change can
+	/// stop a wait for the Worker, never the answer to a dispatched action.
 	async fn send(&self, action: &PendingChatUserAction) -> ChatUserActionVerdict {
 		let installed = self.installed();
 		let replaced = ChatUserActionVerdict::Refused {
-			reason: "another runtime took the store's user actions",
+			reason: "the runtime or signing session for the action is no longer active",
 			product_reason: None,
+		};
+		let Some(session) = action.session().filter(|session| !session.is_cancelled()) else {
+			return replaced;
 		};
 		if !installed.current() {
 			return replaced;
@@ -409,7 +439,7 @@ impl ChatUserActions {
 			WORKER_READY_LIMIT,
 			self.ready_link(&action.product_id, &action.request.room_id),
 		);
-		let Some(ready) = installed.while_current(ready).await else {
+		let Some(ready) = installed.while_signed_in(session, ready).await else {
 			return replaced;
 		};
 		let Some(link) = ready else {
@@ -418,7 +448,8 @@ impl ChatUserActions {
 				product_reason: None,
 			};
 		};
-		match self.within(ANSWER_LIMIT, link.user_action(action.request.clone())).await {
+		let answer = link.user_action(action.request.clone(), session.clone());
+		match self.within(ANSWER_LIMIT, answer).await {
 			Some(answer) => chat_user_action_verdict(answer),
 			None => ChatUserActionVerdict::Unknown { reason: "the product did not answer in time" },
 		}
@@ -441,7 +472,7 @@ impl ChatUserActions {
 	async fn send_to_product_room(&self, action: &ProductRoomAction) -> ProductRoomActionAnswer {
 		let room_id = &action.request.room_id;
 		let installed = self.installed();
-		if !installed.current() || action.answer.is_canceled() {
+		if action.session.is_cancelled() || !installed.current() || action.answer.is_canceled() {
 			return Err(CallError::Unsupported);
 		}
 		self.check_action_room(action).await?;
@@ -453,17 +484,18 @@ impl ChatUserActions {
 		let _hold = self.hold(&action.product_id);
 		let ready =
 			self.within(WORKER_READY_LIMIT, self.product_room_link(&action.product_id, room_id));
-		let Some(Some(link)) = installed.while_current(ready).await else {
+		let Some(Some(link)) = installed.while_signed_in(&action.session, ready).await else {
 			// No Worker of the product started in time, so the product never
 			// heard of the action.
 			return Err(CallError::Unsupported);
 		};
 		self.check_action_room(action).await?;
-		if !installed.current() || action.answer.is_canceled() {
+		if action.session.is_cancelled() || !installed.current() || action.answer.is_canceled() {
 			return Err(CallError::Unsupported);
 		}
+		let dispatched = link.user_action(action.request.clone(), action.session.clone());
 		let answer = installed
-			.while_current(self.within(ANSWER_LIMIT, link.user_action(action.request.clone())))
+			.while_current(self.within(ANSWER_LIMIT, dispatched))
 			.await
 			.ok_or(CallError::Cancelled)?
 			.unwrap_or_else(|| Err(answer_timed_out()))?;
@@ -486,6 +518,7 @@ impl ChatUserActions {
 		&self,
 		product_id: &ProductId,
 		request: latest::ProductChatMessagesQueryRequest,
+		session: &CancellationToken,
 	) -> ProductRoomPageAnswer {
 		let request = validate_chat_messages_query(request).map_err(malformed)?;
 		let page_size = request.page_size;
@@ -499,11 +532,11 @@ impl ChatUserActions {
 		if self.page_generation(product_id, &request.room_id).await? != generation {
 			return Err(CallError::Domain(latest::ProductChatQueryError::NotAvailable));
 		}
-		if !self.installed().current() {
+		if session.is_cancelled() || !self.installed().current() {
 			return Err(CallError::Unsupported);
 		}
 		let page = self
-			.within(ANSWER_LIMIT, link.messages_query(request))
+			.within(ANSWER_LIMIT, link.messages_query(request, session.clone()))
 			.await
 			.unwrap_or_else(|| Err(answer_timed_out()))?;
 		validate_chat_messages_page(page, page_size, &self.hop_nodes()).map_err(malformed)
@@ -527,6 +560,7 @@ impl ChatUserActions {
 		&self,
 		product_id: &ProductId,
 		request: latest::ProductChatReactionsQueryRequest,
+		session: &CancellationToken,
 	) -> ProductRoomReactionsAnswer {
 		let request = latest::ProductChatReactionsQueryRequest {
 			room_id: check_chat_identifier("roomId", &request.room_id).map_err(malformed)?,
@@ -546,12 +580,13 @@ impl ChatUserActions {
 			return Err(CallError::Unsupported);
 		};
 		if self.page_generation(product_id, &request.room_id).await? != generation ||
+			session.is_cancelled() ||
 			!installed.current()
 		{
 			return Err(CallError::Unsupported);
 		}
 		let answer = self
-			.within(ANSWER_LIMIT, link.reactions_query(request))
+			.within(ANSWER_LIMIT, link.reactions_query(request, session.clone()))
 			.await
 			.unwrap_or_else(|| Err(answer_timed_out()))?;
 		validate_chat_reactions_answer(answer).map_err(malformed)
@@ -659,6 +694,7 @@ impl Drop for ChatUserActions {
 /// same Workers and the same order of actions as the rooms the host stores.
 struct ProductRoomRoute {
 	actions: Weak<ChatUserActions>,
+	session: CancellationToken,
 }
 
 impl ProductRoomLink for ProductRoomRoute {
@@ -667,13 +703,15 @@ impl ProductRoomLink for ProductRoomRoute {
 		product_id: &ProductId,
 		request: latest::ProductChatMessagesQueryRequest,
 	) -> BoxFuture<'static, ProductRoomPageAnswer> {
+		let session = self.session.clone();
 		let actions = self.actions.clone();
 		let product_id = product_id.clone();
 		Box::pin(async move {
 			let actions = actions.upgrade().ok_or(CallError::Unsupported)?;
 			let installed = actions.installed.get().ok_or(CallError::Unsupported)?;
+			let page = actions.product_room_page(&product_id, request, &session);
 			installed
-				.while_current(actions.product_room_page(&product_id, request))
+				.while_signed_in(&session, page)
 				.await
 				.unwrap_or(Err(CallError::Unsupported))
 		})
@@ -685,6 +723,9 @@ impl ProductRoomLink for ProductRoomRoute {
 		generation: u32,
 		request: latest::ProductChatUserActionRequest,
 	) -> BoxFuture<'static, ProductRoomActionAnswer> {
+		if self.session.is_cancelled() {
+			return Box::pin(future::ready(Err(CallError::Unsupported)));
+		}
 		let Some(actions) = self
 			.actions
 			.upgrade()
@@ -693,8 +734,13 @@ impl ProductRoomLink for ProductRoomRoute {
 			return Box::pin(future::ready(Err(CallError::Unsupported)));
 		};
 		let (answer, answered) = oneshot::channel();
-		let action =
-			ProductRoomAction { product_id: product_id.clone(), generation, request, answer };
+		let action = ProductRoomAction {
+			product_id: product_id.clone(),
+			session: self.session.clone(),
+			generation,
+			request,
+			answer,
+		};
 		actions.enqueue(product_id.clone(), QueuedAction::ProductRoom(action));
 		// A runtime that stops before the answer drops the sender: the
 		// outcome is unknown.
@@ -706,13 +752,15 @@ impl ProductRoomLink for ProductRoomRoute {
 		product_id: &ProductId,
 		request: latest::ProductChatReactionsQueryRequest,
 	) -> BoxFuture<'static, ProductRoomReactionsAnswer> {
+		let session = self.session.clone();
 		let actions = self.actions.clone();
 		let product_id = product_id.clone();
 		Box::pin(async move {
 			let actions = actions.upgrade().ok_or(CallError::Unsupported)?;
 			let installed = actions.installed.get().ok_or(CallError::Unsupported)?;
+			let reactions = actions.product_room_reactions(&product_id, request, &session);
 			installed
-				.while_current(actions.product_room_reactions(&product_id, request))
+				.while_signed_in(&session, reactions)
 				.await
 				.unwrap_or(Err(CallError::Unsupported))
 		})
@@ -720,7 +768,7 @@ impl ProductRoomLink for ProductRoomRoute {
 
 	fn hold_worker(&self, product_id: &ProductId) -> Option<WorkerHold> {
 		let actions = self.actions.upgrade()?;
-		if !actions.installed.get()?.current() {
+		if self.session.is_cancelled() || !actions.installed.get()?.current() {
 			return None;
 		}
 		actions.hold(product_id)

@@ -119,7 +119,7 @@ fn only_ready_sockets_take_product_room_calls_and_disconnect_never_replays_an_ac
 		Some(store.clone()),
 	);
 	finish(host.activate_local_session(RootEntropy::new([7; 32]))).unwrap();
-	assert!(host.chat_user_actions().install(store.clone()), "the host takes the store");
+	assert!(host.install_chat_user_actions(store.clone()), "the host takes the store");
 	let (send, starts) = mpsc::channel::<Arc<WorkerAttempt>>();
 	assert!(host.workers().install_engine(Arc::new(send)), "the host takes the engine");
 	let (send, standalone_calls) = mpsc::channel();
