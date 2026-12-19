@@ -1,5 +1,5 @@
-// What a product worker's code finds on the global object. Captures the raw
-// host bindings in this closure and removes them from the global object
+// What a product worker's code finds on the global object. This script captures
+// the raw host bindings in its closure and removes them from the global object
 // before any worker code runs.
 (() => {
   const host = globalThis.__host;

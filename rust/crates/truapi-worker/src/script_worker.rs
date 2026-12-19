@@ -15,7 +15,7 @@ use truapi_worker_guest::{LogLevel, StartError};
 
 use crate::session::{self, Command};
 
-/// Native stack of the worker's thread. QuickJS recurses on it, so it is well above the
+/// Native stack of the worker's thread. QuickJS recurses on it, so it is larger than the
 /// JavaScript stack limit.
 const THREAD_STACK_BYTES: usize = 4 << 20;
 

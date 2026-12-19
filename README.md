@@ -200,6 +200,9 @@ scripts/battery.sh         Run the generated battery against both headless CLI h
                            plus the Pocket phase a Worker execution serves
 scripts/cli-backends-e2e.ts
                            Run the CLI on both chain backends and compare what each serves
+scripts/worker-replay-fixtures.ts
+                           Write the worker bundle that truapi-worker's replay test runs and
+                           the conversation with it, recorded in Polkadot Desktop's sandbox
 scripts/bundle-size.mjs    Measure the JS and WASM the truapi-* packages ship, against a baseline
 scripts/ci-gates.py        Evaluate .github/hosts.json, what each host is built from, into the
                            ci.yml change gates

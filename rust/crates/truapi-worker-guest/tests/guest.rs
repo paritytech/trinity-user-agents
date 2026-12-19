@@ -298,8 +298,8 @@ fn an_entry_outside_the_folder_is_refused() {
 	assert_eq!(started.err(), Some(StartError::InvalidEntry));
 }
 
-/// One failing handler must not take the worker down: the error reaches the log and the
-/// next frame is handled as usual.
+/// One failing handler must not end the worker. The error reaches the log and the worker
+/// handles the next frame.
 #[test]
 fn a_handler_that_throws_is_logged_and_the_worker_keeps_running() {
 	let (host, guest) = start(&[
@@ -464,7 +464,8 @@ fn global_names(context: &Context) -> BTreeSet<String> {
 
 /// Every native host gives a worker the same globals. A name that appears here is one
 /// more thing product code can reach: the web APIs, the transport, and the two functions
-/// the guest calls to deliver a frame and fire a timer. The raw host bindings must not.
+/// the guest calls to deliver a frame and fire a timer. The raw host bindings must not
+/// appear.
 #[test]
 fn the_environment_adds_these_globals_to_quickjs_and_no_other() {
 	let runtime = Runtime::new().expect("a QuickJS runtime");
@@ -630,8 +631,8 @@ fn text_round_trips_through_the_encoder_and_decoder() {
 	);
 }
 
-/// A handler that never returns must give the thread back once the host says to stop.
-/// The script cannot catch that and carry on.
+/// A handler that never returns must return control to the host once the host says to
+/// stop. The script cannot catch that and carry on.
 #[test]
 fn the_host_ends_a_script_that_never_returns() {
 	let reports = within_hang_guard(|| {

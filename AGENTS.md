@@ -156,6 +156,11 @@ scripts/host-papp-fixtures.ts
 scripts/shaderlab-shader-fixtures.ts
                            print the shaders Shaderlab's compile step writes for the
                            core's material shader tests, from a shaderlab-spa checkout
+scripts/worker-replay-fixtures.ts
+                           write the worker bundle that truapi-worker's replay test runs,
+                           from `worker-replay-worker.ts` beside it and the current client,
+                           and the conversation with it, recorded in Polkadot Desktop's
+                           sandbox at the commit the script pins
 scripts/truapi-host-installer.sh
                            one-liner installer for the prebuilt truapi-host CLI
 scripts/build-cli-runner.ts

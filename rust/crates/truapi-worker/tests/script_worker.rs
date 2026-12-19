@@ -216,7 +216,7 @@ fn a_timer_too_far_away_to_represent_harms_nothing() {
 }
 
 /// Pending timers are kept outside the script's heap limit, so a script must not be able
-/// to pile them up without end. The worker reports each one it refuses and keeps working.
+/// to set them without limit. The worker reports each one it refuses and keeps working.
 #[test]
 fn timers_past_the_most_a_worker_may_have_are_refused_and_reported() {
 	let running = run(
@@ -329,7 +329,7 @@ fn stopping_an_idle_worker_reports_that_it_was_stopped() {
 }
 
 /// The worker's owner stops it from a loop other workers wait on, so stopping returns at
-/// once and still cuts off a script that would run for the rest of its budget.
+/// once and still ends a script that would run for the rest of its budget.
 #[test]
 fn stopping_cuts_off_a_running_script_without_waiting_for_it() {
 	let running = run(
