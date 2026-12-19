@@ -144,6 +144,27 @@ for a production build (requires the release keystore and secrets, and names the
 config that selects the Trinity stack, as `docs/DEPLOYMENT.md` §6 explains). Both flavors read the same set of mandatory variables; `vanilla` merely
 ignores the Google values at runtime.
 
+### Host-stored room integration test
+
+Use the debug setup above and one disposable emulator. For an arm64 emulator,
+`rust.targets=arm64` in `local.properties` limits native builds to that ABI.
+Use Node 22 and Yarn Classic (`corepack enable yarn`). From `hosts/android`,
+run:
+
+```bash
+./gradlew :app:connectedGpDebugAndroidTest \
+  -Pandroid.testInstrumentationRunnerArguments.class=io.paritytech.polkadotapp.app.HostStoredRoomWorkerTest
+```
+
+Gradle builds the local SDK, installs the locked Playground dependencies and
+bundles the Worker into the test APK. `./gradlew :app:mergeGpDebugAndroidTestAssets`
+checks the asset build without an emulator.
+
+The test runs the Worker in a WebView and sends text through `ChatEngine`.
+It checks a populated Room import, replies, list badges, edits and recreation
+after reopening Rust SQLite. It uses private test databases and checks models,
+not rendered screens. A missing Worker fails the test.
+
 ## How it works
 
 Product identities use the host SDK

@@ -34,9 +34,25 @@
             self.logger = logger
         }
 
-        func resetAllData() async {
-            // The process survives the reset; the services must not outlive the data they were built on.
+        /// Answers whether the reset was performed. False means it aborted before destroying
+        /// anything; the caller must not present the reset as complete.
+        func resetAllData() async -> Bool {
+            // The process survives reset. Drop the cached runtime before closing its chat handle.
             await DashboardServices.manager.reset()
+            do {
+                try await ProductChatStoreProvider.shared.closeForReset()
+            } catch {
+                logger.error("App reset aborted: Rust chat store did not close: \(error)")
+                return false
+            }
+
+            // Keep the gate closed through retries and until the legacy source has gone too.
+            do {
+                try ChatDatabaseLocation.removeDatabaseDirectory()
+            } catch {
+                logger.error("App reset aborted: Rust chat database could not be removed: \(error)")
+                return false
+            }
 
             if #available(iOS 26.0, *) {
                 clearAlarmKitAlarms()
@@ -49,10 +65,12 @@
             deleteCloudBackup()
             deleteCoreDataDatabases()
             await clearSDKCaches()
+            ProductChatStoreProvider.shared.reset()
             // Last: applying a config syncs the chain registry, which must not write into stores being deleted.
             await initializer.refetchConfig()
 
             logger.debug("App reset performed")
+            return true
         }
     }
 

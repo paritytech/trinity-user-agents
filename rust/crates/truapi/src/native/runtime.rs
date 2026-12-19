@@ -31,6 +31,7 @@ use crate::{
 	HostRuntime, ImageError, ImageReference, LoadedImage, PairedSsoPeer,
 	PublicProfileResolutionOptions, ResponderExit, SigningHost, Spawner, WorkerAttempt,
 	WorkerEngine, WorkerManager,
+	chat_store::{ChatStoreError, NativeChatStore},
 	durable::RecoveryError,
 	host_internal::{
 		permissions::TemporaryPermissions,
@@ -62,8 +63,8 @@ use super::{
 	executor::shared_native_executor,
 	platform::{
 		BalanceCallbackPlatform, CallbackPlatform, ChatCallbackPlatform, ContactsCallbackPlatform,
-		FundingCallbackPlatform, GameCallbackPlatform, PaymentCallbackPlatform,
-		ScannerCallbackPlatform, StackCallbackHost, TopUpCallbackPlatform,
+		FundingCallbackPlatform, GameCallbackPlatform, NativeChatStorePlatform,
+		PaymentCallbackPlatform, ScannerCallbackPlatform, StackCallbackHost, TopUpCallbackPlatform,
 	},
 };
 
@@ -109,6 +110,8 @@ pub struct NativeTrUApiHostRuntime {
 	stack_refresh: StackRefresh,
 	/// The core database directory, which holds the funding resume marker.
 	database_directory: std::path::PathBuf,
+	/// Rust-owned product-room storage, installed once before executions open.
+	chat_store: OnceLock<Arc<NativeChatStore>>,
 	/// Forwards core warnings to the host of this runtime until the runtime drops.
 	_host_sink: crate::logging::HostSinkRegistration,
 }
@@ -237,6 +240,7 @@ impl NativeTrUApiHostRuntime {
 			pocket,
 			stack_refresh,
 			database_directory: runtime_config.database_directory.clone(),
+			chat_store: OnceLock::new(),
 			_host_sink: host_sink,
 		});
 		host.workers().install_host_engine(host.clone(), worker_engine, Some(platform));
@@ -265,10 +269,17 @@ impl NativeTrUApiHostRuntime {
 			callback_platform.clone();
 		let expanded_card: Arc<dyn crate::platform::ExpandedCardHost> = callback_platform.clone();
 		let platform: Arc<dyn crate::platform::Platform> = callback_platform;
+		let chat_store = self.chat_store.get();
 		let chat: Option<Arc<dyn crate::platform::ChatPlatform>> =
-			chat_callbacks.map(|chat| -> Arc<dyn crate::platform::ChatPlatform> {
-				Arc::new(ChatCallbackPlatform { chat, events: events.clone() })
-			});
+			match (chat_store, chat_callbacks) {
+				(Some(store), Some(callbacks)) => {
+					Some(Arc::new(NativeChatStorePlatform { store: store.core(), callbacks }))
+				},
+				(_, Some(chat)) => {
+					Some(Arc::new(ChatCallbackPlatform { chat, events: events.clone() }))
+				},
+				(_, None) => None,
+			};
 		let game: Option<Arc<dyn crate::platform::GamePlatform>> =
 			game_callbacks.map(|game| -> Arc<dyn crate::platform::GamePlatform> {
 				Arc::new(GameCallbackPlatform { game })
@@ -282,6 +293,10 @@ impl NativeTrUApiHostRuntime {
 				Some(Arc::downgrade(&rooms)),
 			)
 		});
+		if chat_store.is_some() {
+			// Store-backed Chat waits for the host's Chat surface to bind.
+			actions.chat.set_enabled(false);
+		}
 		let adapters = crate::host_core::ConnectionAdapters {
 			platform,
 			chat_platform: chat,
@@ -372,6 +387,25 @@ pub struct NativeAnnouncedPairing {
 
 #[uniffi::export]
 impl NativeTrUApiHostRuntime {
+	/// Install the Rust-owned chat store that serves product rooms for every
+	/// execution opened after this call. Set-once; answers whether this call
+	/// installed it. The store is opened by the app through `open_chat_store`.
+	///
+	/// The store serves product-room storage only for executions whose host
+	/// still passes `NativeChatCallbacks`: the callbacks remain the marker for
+	/// which executions may use Chat, and serve bot registration and bot-room
+	/// checks. A host without callbacks keeps Chat unavailable even while the
+	/// store is installed. Non-chat callbacks, permissions and the rest of
+	/// the host runtime are unchanged.
+	pub fn set_chat_store(&self, store: Arc<NativeChatStore>) -> bool {
+		self.chat_store.set(store).is_ok()
+	}
+
+	/// The Rust chat store handle installed with [`Self::set_chat_store`].
+	pub fn chat_store(&self) -> Result<Arc<NativeChatStore>, ChatStoreError> {
+		self.chat_store.get().cloned().ok_or(ChatStoreError::NotConfigured)
+	}
+
 	/// Install the host's funding overlay. Set-once; answers whether this
 	/// call installed it. Call it before opening any product execution.
 	pub fn set_funding_callbacks(&self, callbacks: Arc<dyn NativeFundingCallbacks>) -> bool {
@@ -1384,6 +1418,20 @@ impl NativeProductExecution {
 		let scoped = self.events.close_chain_if_registered(connection_id);
 		if !shared && !scoped {
 			self.events.note_early_chain_close();
+		}
+	}
+
+	/// Bind or unbind Chat without stopping the worker's other modalities.
+	///
+	/// Store-backed worker executions start unbound, and each worker restart
+	/// opens a new one. While unbound, the product's Chat calls and
+	/// `WorkerExecution.publish_chat_action` are refused with `Denied`, and the
+	/// product's Chat subscriptions stay open without delivering. Each binding
+	/// resumes them with its own actions only. Repeating the current state is a
+	/// no-op, and a closed execution stays closed.
+	pub fn set_chat_enabled(&self, enabled: bool) {
+		if self.transport.adapters.chat_platform.is_some() && !self.transport.is_closed() {
+			self.transport.adapters.actions.chat.set_enabled(enabled);
 		}
 	}
 

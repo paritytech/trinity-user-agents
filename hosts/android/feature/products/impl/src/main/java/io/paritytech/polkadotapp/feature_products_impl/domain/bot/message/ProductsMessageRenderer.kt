@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
@@ -20,9 +21,12 @@ import io.paritytech.polkadotapp.common.presentation.loading.LoadingState
 import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.design.components.text.NovaText
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
+import io.paritytech.polkadotapp.feature_chats_api.domain.ProductChatStoreAccess
+import io.paritytech.polkadotapp.feature_chats_api.domain.isReadOnlyRoom
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.CustomChatMessageRenderer
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.MessageDrawingContext
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.ProductsMessageContent
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ChatMessageUiModel
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.LastMessageUiModel
 import io.paritytech.polkadotapp.feature_products_api.model.Product
@@ -53,6 +57,7 @@ class ProductsMessageRenderer(
     private val worker: ProductWorker,
     productImages: ProductImageResolver,
     private val resolveProduct: ResolveProductUseCase,
+    private val chatStoreAccess: ProductChatStoreAccess,
 ) : CustomChatMessageRenderer<ProductsMessageContent> {
     override val id: String = product.id.toChatExtensionId()
 
@@ -102,13 +107,15 @@ class ProductsMessageRenderer(
         roomId: String?,
     ) {
         val viewModel: ProductsMessageViewModel = hiltViewModel(
-            key = messageId,
+            key = "${product.id.value}:${roomId?.length}:$roomId:$messageId",
             creationCallback = { factory: ProductsMessageViewModel.Factory ->
                 factory.create(content, messageId, product, worker, roomId)
             }
         )
 
+        LaunchedEffect(viewModel, content) { viewModel.updateContent(content) }
         val state by viewModel.state.collectAsState()
+        val readOnly = roomId?.let { chatStoreAccess.isReadOnlyRoom(product.id, it) } == true
 
         when (val currentState = state) {
             is LoadingState.Loading -> {
@@ -123,6 +130,7 @@ class ProductsMessageRenderer(
                     JsWidgetRenderer(
                         widget = currentState.data,
                         jsEventHandler = viewModel::handleUiEvent,
+                        enabled = !readOnly,
                     )
                 }
             }

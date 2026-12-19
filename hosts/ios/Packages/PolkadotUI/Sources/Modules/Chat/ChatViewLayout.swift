@@ -12,6 +12,7 @@ public final class ChatViewLayout: DiffableCollectionViewProviderView<String, St
     }
 
     private let chatInputHostView = ChatInputHostView()
+    private let placeholderLabel = Label()
     private let scrollDownButton = ScrollToBottomButton()
     let scrollToReactionButton = ScrollToReactionButton()
     private var currentInputViewHeight: CGFloat = 0
@@ -74,6 +75,18 @@ public final class ChatViewLayout: DiffableCollectionViewProviderView<String, St
         addSubview(collectionView)
         collectionView.snp.makeConstraints {
             $0.edges.equalToSuperview()
+        }
+
+        placeholderLabel.typography = .bodyMedium
+        placeholderLabel.textColor = .fgTertiary
+        placeholderLabel.numberOfLines = 0
+        placeholderLabel.textAlignment = .center
+        placeholderLabel.isUserInteractionEnabled = false
+        placeholderLabel.isHidden = true
+        addSubview(placeholderLabel)
+        placeholderLabel.snp.makeConstraints { make in
+            make.leading.trailing.equalToSuperview().inset(24)
+            make.centerY.equalToSuperview()
         }
 
         addSubview(scrollToReactionButton)
@@ -211,6 +224,10 @@ public extension ChatViewLayout {
         scrollDownButton.unreadCount = viewModel.scrollDownConfiguration.unreadCount
 
         centerItem.configuration = viewModel.headerConfiguration
+
+        let placeholder = viewModel.placeholder?.trimmingCharacters(in: .whitespacesAndNewlines)
+        placeholderLabel.text = placeholder
+        placeholderLabel.isHidden = placeholder?.isEmpty != false
 
         updateView(
             sections: viewModel.sections,
@@ -688,6 +705,12 @@ private extension ChatViewLayout {
 }
 
 public extension ChatViewLayout {
+    /// Puts back the text of a send that failed, without its reply or edit context.
+    func restoreUnsentText(_ text: String) {
+        chatInputHostView.draftInterface?.restoreUnsentText(text)
+        focusTextField()
+    }
+
     func activateReply(messageId: String, username: String, text: String) {
         clearEditContext()
 

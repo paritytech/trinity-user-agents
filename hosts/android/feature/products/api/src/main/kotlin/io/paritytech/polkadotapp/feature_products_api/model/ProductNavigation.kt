@@ -5,6 +5,7 @@ import androidx.core.net.toUri
 import io.paritytech.polkadotapp.common.utils.Urls
 import io.paritytech.polkadotapp.common.utils.flatMap
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatExtensionId
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.productChatExtensionId
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTld
 import uniffi.truapi.ProductId
 import uniffi.truapi.parseProductLink
@@ -26,7 +27,7 @@ fun productIdFromHost(host: String, tld: DotNsTld): Result<ProductId> = ProductI
     }
 }
 
-fun ProductId.toChatExtensionId(): ChatExtensionId = "ProductBot_$value"
+fun ProductId.toChatExtensionId(): ChatExtensionId = productChatExtensionId(this)
 
 fun ProductId.toUrl() = Urls.ensureHasProtocolOrHttps(value)
 

@@ -5,7 +5,16 @@ struct MessageListMetadata {
     let myUsername: String
 
     var peerMetadata: Chat.PeerMetadata {
-        chatMetadata.peerMetadata
+        let base = chatMetadata.peerMetadata
+        guard ProductChatStoreProvider.shared.isReadOnlyRoom(chatMetadata.chatId) else {
+            return base
+        }
+        return Chat.PeerMetadata(
+            name: base.name,
+            icon: base.icon,
+            input: .readOnlyHistory,
+            moreActions: []
+        )
     }
 
     var peerName: String {
@@ -14,6 +23,11 @@ struct MessageListMetadata {
 
     var isPeerLeft: Bool {
         peerMetadata.input == .peerLeft
+    }
+
+    /// The text that the room screen shows: the placeholder of the room while the screen shows no message.
+    func placeholder(showsMessages: Bool) -> String? {
+        showsMessages ? nil : chatMetadata.roomPlaceholder
     }
 
     func isSeenByPeer(_ message: Chat.LocalMessage) -> Bool {

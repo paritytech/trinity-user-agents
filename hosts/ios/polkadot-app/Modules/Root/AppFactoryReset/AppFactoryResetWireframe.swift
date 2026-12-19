@@ -14,6 +14,19 @@
             sceneDelegate?.restartScene()
         }
 
+        func showRetry(_ retry: @escaping () -> Void) {
+            let alert = UIAlertController(
+                title: String(localized: .Common.appFactoryResetTitle),
+                message: String(localized: .Common.errorMessage),
+                preferredStyle: .alert
+            )
+            let title = String(localized: .Common.retry)
+            alert.addAction(UIAlertAction(title: title, style: .destructive) { [weak alert] _ in
+                alert?.dismiss(animated: true, completion: retry)
+            })
+            sceneDelegate?.window?.rootViewController?.present(alert, animated: true)
+        }
+
         func dismiss(from view: AppFactoryResetViewProtocol?) {
             view?.controller.presentingViewController?.dismiss(animated: true)
         }

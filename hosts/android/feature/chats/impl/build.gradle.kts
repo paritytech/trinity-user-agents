@@ -65,3 +65,4 @@ tasks.register<JacocoReport>("chatsCoverage") {
         html.required.set(true)
     }
 }
+apply(from = rootProject.file("gradle/truapi-unit-tests.gradle.kts"))

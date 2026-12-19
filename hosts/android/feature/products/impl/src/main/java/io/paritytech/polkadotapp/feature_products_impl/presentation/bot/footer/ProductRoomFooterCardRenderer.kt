@@ -23,6 +23,8 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import io.paritytech.polkadotapp.common.presentation.loading.LoadingState
 import io.paritytech.polkadotapp.design.components.text.NovaText
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
+import io.paritytech.polkadotapp.feature_chats_api.domain.ProductChatStoreAccess
+import io.paritytech.polkadotapp.feature_chats_api.domain.isReadOnlyRoom
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.CustomChatInputSlotRenderer
 import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParameter
 import io.paritytech.polkadotapp.feature_products_api.presentation.widget.JsImageResolver
@@ -30,25 +32,29 @@ import io.paritytech.polkadotapp.feature_products_api.presentation.widget.JsWidg
 import io.paritytech.polkadotapp.feature_products_api.presentation.widget.LocalJsImageResolver
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductRoomFooter
 import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductWorker
+import uniffi.truapi.ProductId
 import io.paritytech.polkadotapp.common.R as RCommon
 
 /** Draws the card a product docked in the input slot of [room], over a fade from the feed. */
 class ProductRoomFooterCardRenderer(
+    private val productId: ProductId,
     private val room: ProductChatIdParameter,
     val card: ProductRoomFooter.Card,
     private val worker: ProductWorker,
     private val imageResolver: JsImageResolver,
+    private val chatStoreAccess: ProductChatStoreAccess,
 ) : CustomChatInputSlotRenderer {
     @Composable
     override fun drawInputSlot() {
         val viewModel: ProductRoomFooterCardViewModel = hiltViewModel(
             key = "room-footer-${room.value}",
             creationCallback = { factory: ProductRoomFooterCardViewModel.Factory ->
-                factory.create(room.value, worker)
+                factory.create(productId, room.value, worker)
             }
         )
         LaunchedEffect(card) { viewModel.show(card) }
         val state by viewModel.state.collectAsState()
+        val readOnly = chatStoreAccess.isReadOnlyRoom(productId, room.value)
 
         val background = PolkadotTheme.colors.bg.surface.main
         Box(
@@ -74,6 +80,7 @@ class ProductRoomFooterCardRenderer(
                         JsWidgetRenderer(
                             widget = currentState.data,
                             jsEventHandler = viewModel::handleUiEvent,
+                            enabled = !readOnly,
                         )
                     }
                 }

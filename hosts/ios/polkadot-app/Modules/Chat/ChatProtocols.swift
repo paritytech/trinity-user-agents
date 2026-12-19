@@ -13,6 +13,7 @@ protocol ChatViewProtocol: ControllerBackedProtocol {
     func showReply(messageId: String, username: String, text: String)
     func showEdit(messageId: String, currentText: String)
     func showReactionDetails(viewModel: ReactionDetailsViewModel)
+    func restoreUnsentText(_ text: String)
 }
 
 @MainActor
@@ -24,7 +25,7 @@ protocol ChatPresenterProtocol: AnyObject {
     func sendEdit(messageId: String, newText: String)
     func viewWillAppear()
     func viewWillDisappear()
-    func readTillMessage(identifier: String)
+    func readVisibleMessages(_ identifiers: [String])
 
     func makeTransfer()
     func showAttachmentSelection()
@@ -35,7 +36,7 @@ protocol ChatPresenterProtocol: AnyObject {
 }
 
 protocol ChatInteractorInputProtocol: AnyObject {
-    func setup()
+    @MainActor func setup()
 
     func send(
         text: String?,
@@ -46,8 +47,7 @@ protocol ChatInteractorInputProtocol: AnyObject {
     func sendEdit(messageId: String, newText: String)
     func notifyViewAppeared()
     func notifyViewDisappeared()
-    func readAllBefore(identifier: Chat.MessageId)
-    func readMessages(_ identifiers: [Chat.MessageId])
+    func readMessages(_ identifiers: [Chat.MessageId], visible: Bool)
     func toggleReaction(messageId: String, emoji: String)
     func leaveChat()
     func blockUser()
@@ -79,6 +79,9 @@ protocol ChatInteractorOutputProtocol: AnyObject {
     func didRemoveChat()
 
     func didFailSendToLeftChat()
+
+    /// The product deleted the message a reply quoted, so the reply was not sent.
+    func didFailSendForUnavailableQuote(text: String)
 }
 
 @MainActor
@@ -105,7 +108,8 @@ protocol ChatWireframeProtocol: AnyObject, AlertPresentable, ErrorPresentable {
 
     func showEditHistory(
         from view: ControllerBackedProtocol?,
-        messageId: String
+        messageId: String,
+        chatId: Chat.Id
     )
 
     func dismissChat(from view: ControllerBackedProtocol?)

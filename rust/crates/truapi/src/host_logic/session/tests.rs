@@ -418,6 +418,22 @@ fn subscribe_emits_disconnected_when_no_session() {
 }
 
 #[test]
+fn chat_lifetime_ends_on_logout_or_replacement_but_not_username_refresh() {
+	let state = SessionState::new();
+	state.set_session(info(1));
+	let first = state.lifetime().unwrap();
+	let mut refreshed = info(1);
+	refreshed.full_username = Some("alice".into());
+	state.set_session(refreshed);
+	assert!(!first.is_cancelled(), "refreshing the same identity keeps the worker's streams");
+	state.set_session(info(2));
+	assert!(first.is_cancelled(), "a different session must not inherit Chat");
+	let second = state.lifetime().unwrap();
+	state.clear_session();
+	assert!(second.is_cancelled(), "logout must revoke Chat");
+}
+
+#[test]
 fn set_session_broadcasts_connected_to_existing_subscribers() {
 	let state = SessionState::new();
 	let mut stream = state.subscribe();

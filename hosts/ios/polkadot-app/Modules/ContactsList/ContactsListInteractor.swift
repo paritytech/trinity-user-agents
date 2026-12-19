@@ -1,6 +1,7 @@
 import Foundation
 import AsyncExtensions
 import ChainRegistry
+import UIKit
 
 final class ContactsListInteractor {
     weak var presenter: ContactsListInteractorOutputProtocol?
@@ -11,6 +12,7 @@ final class ContactsListInteractor {
 
     private weak var foregroundVisibilityReporter: PushForegroundVisibilityReporting?
     private var task: Task<Void, Never>?
+    private let observation = ChatScreenObservation()
 
     init(
         chatContactDataProviderFactory: ChatContactDataProviderMaking,
@@ -30,15 +32,21 @@ final class ContactsListInteractor {
 }
 
 extension ContactsListInteractor: ContactsListInteractorInputProtocol {
-    func setup() {
-        subscribeForChanges()
+    @MainActor func setup() {
+        observation.bind(foreground: UIApplication.shared.applicationState != .background) { [weak self] active in
+            self?.task?.cancel()
+            self?.task = nil
+            if active { self?.subscribeForChanges() }
+        }
     }
 
     func notifyViewAppeared() {
+        observation.setVisible(true)
         foregroundVisibilityReporter?.updateVisibleScreen(.chatList)
     }
 
     func notifyViewDisappeared() {
+        observation.setVisible(false)
         foregroundVisibilityReporter?.updateVisibleScreen(.other)
     }
 
@@ -55,12 +63,14 @@ private enum ListChangeEvent {
 private extension ContactsListInteractor {
     func subscribeForChanges() {
         task = Task { [weak self, chatContactDataProviderFactory, chatExtensionsRegistry, logger] in
+            guard !Task.isCancelled else { return }
             let chatsStream = chatContactDataProviderFactory.subscribeChatsWithPredicate(
-                .chatWithNonBlockedContact()
+                .chatWithNonBlockedContact(),
+                mergesRustRooms: true
             )
             let extensionChanges = chatExtensionsRegistry.onChangeStream
 
-            var latestChats: [Chat.LocalModel] = []
+            var latestChats: [Chat.LocalModel]?
 
             // peer metadata now depends on bot changes thus we need to update the list
             let chatsEvents = chatsStream.map { ListChangeEvent.chatsUpdated($0) }.eraseToAnyAsyncSequence()
@@ -69,15 +79,18 @@ private extension ContactsListInteractor {
 
             do {
                 for try await event in merge(chatsEvents, extensionEvents) {
+                    // The merge iterator cancels both upstream tasks on its next call.
+                    guard !Task.isCancelled else { continue }
                     if case let .chatsUpdated(chats) = event {
                         latestChats = chats
                     }
 
-                    await self?.handleChats(latestChats)
+                    if let latestChats { await self?.handleChats(latestChats) }
                 }
 
                 logger.debug("Streams ended")
             } catch {
+                guard !Task.isCancelled else { return }
                 logger.error("Unexpected error: \(error)")
                 await self?.presenter?.didReceive(error: error)
             }
@@ -116,6 +129,9 @@ private extension ContactsListInteractor {
             newIncomingRequestCount: newIncomingRequestCount
         )
 
-        await presenter?.didReceive(model: model)
+        await MainActor.run {
+            guard !Task.isCancelled else { return }
+            presenter?.didReceive(model: model)
+        }
     }
 }

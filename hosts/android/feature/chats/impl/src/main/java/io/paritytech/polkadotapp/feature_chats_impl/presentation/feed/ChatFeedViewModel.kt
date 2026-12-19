@@ -18,7 +18,6 @@ import io.paritytech.polkadotapp.common.utils.combineToPair
 import io.paritytech.polkadotapp.common.utils.combineToTriple
 import io.paritytech.polkadotapp.common.utils.flowOf
 import io.paritytech.polkadotapp.common.utils.launchUnit
-import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.common.utils.mapResult
 import io.paritytech.polkadotapp.common.utils.permissions.PermissionAsker
 import io.paritytech.polkadotapp.common.utils.permissions.PermissionResult
@@ -66,7 +65,6 @@ import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.Cha
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.ChatSendMessageInputState
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.InputMessageRelation
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.MessagePopUpSelection
-import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.isNotNone
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.sendableMessageState
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.sendableMessageText
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.toUi
@@ -85,9 +83,11 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
@@ -97,12 +97,10 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import timber.log.Timber
 import javax.inject.Inject
 import kotlin.math.max
 import kotlin.time.Duration.Companion.milliseconds
 
-private const val MAX_CHAT_MESSAGE_LENGTH = 500
 private const val NEWEST_MESSAGE_POSITION = 0
 
 @HiltViewModel
@@ -133,9 +131,17 @@ class ChatFeedViewModel @Inject constructor(
     private val originDisplayResolver = flowOf { interactor.getMessageOriginDisplayResolver(openChatRequest) }
         .shareInBackground()
 
-    private val reactions = interactor.subscribeChatReactions(chatId).shareInBackground()
+    private val active = MutableStateFlow(false)
 
-    private val revisions = interactor.subscribeRevisions(chatId).shareInBackground()
+    private fun <T> Flow<T>.whileActive(): Flow<T> = active.flatMapLatest { visible ->
+        if (visible) this else emptyFlow()
+    }
+
+    private val reactions = interactor.subscribeChatReactions(chatId).whileActive().shareInBackground()
+
+    private val reactionSummaries = interactor.subscribeChatReactionSummaries(chatId).whileActive().shareInBackground()
+
+    private val revisions = interactor.subscribeRevisions(chatId).whileActive().shareInBackground()
 
     private val customMessageRenderers = flowOf { interactor.getCustomMessageRenderersForChat(chatId) }
 
@@ -145,6 +151,8 @@ class ChatFeedViewModel @Inject constructor(
     private val revealedUpTo = MutableStateFlow<Timestamp?>(null)
 
     private val chatInputStateType = interactor.subscribeUserInputState(openChatRequest)
+        // A DM must retain the last contact to distinguish removal from a new request.
+        .let { input -> if (chatId.contactOrNull() == null) input.whileActive() else input }
         .distinctUntilChanged()
         .shareInBackground()
 
@@ -153,7 +161,7 @@ class ChatFeedViewModel @Inject constructor(
         .distinctUntilChanged()
 
     private val gatedDomainMessages = combine(
-        interactor.subscribeMessages(chatId).withLastContentKept(keepsLastContent) { it.isNotEmpty() },
+        interactor.subscribeMessages(chatId).whileActive().withLastContentKept(keepsLastContent) { it.isNotEmpty() },
         animatesMessageReveal,
         revealedUpTo,
     ) { domainMessages, animates, revealed ->
@@ -178,11 +186,11 @@ class ChatFeedViewModel @Inject constructor(
             callStateTracker.observeActiveCall().map { state -> state?.takeIf { it.chatId == chatId } },
             chatInputStateType
         ),
-        combineToPair(reactions, interactor.subscribePeerSeenOrder(chatId)),
+        combineToTriple(reactions, interactor.subscribePeerSeenOrder(chatId).whileActive(), reactionSummaries),
         originDisplayResolver,
         combineToPair(revisions, reclaimRequestedMessageIds),
         customMessageRenderers
-    ) { (messages, activeCall, userInputState), (reactions, peerSeenOrder), originDisplayResolver, (revisionsMap, reclaimRequestedIds), customMessageRenderers ->
+    ) { (messages, activeCall, userInputState), (reactions, peerSeenOrder, summaries), originDisplayResolver, (revisionsMap, reclaimRequestedIds), customMessageRenderers ->
         messageUiMapper.map(
             messages,
             originDisplayResolver,
@@ -192,11 +200,13 @@ class ChatFeedViewModel @Inject constructor(
             reclaimRequestedIds,
             customMessageRenderers,
             activeCall,
-            userInputState
+            userInputState,
+            summaries,
         )
     }.shareInBackground()
 
     override val chatDisplay = interactor.observeChatDisplay(openChatRequest)
+        .whileActive()
         .withLastContentKept(keepsLastContent) { it.isSuccess }
         .mapResult { it.toUi(forceFresh = true) }
         .withLoading()
@@ -226,17 +236,26 @@ class ChatFeedViewModel @Inject constructor(
 
     override val popupState = combine(
         messagePopupSection,
-        reactions,
+        combineToPair(reactions, reactionSummaries),
         originDisplayResolver,
         messages,
         chatInputStateType,
-    ) { popupSelection, reactions, originDisplayResolver, messagesList, chatInputStateType ->
+    ) { popupSelection, reactionState, originDisplayResolver, messagesList, chatInputStateType ->
         if (popupSelection == null) return@combine null
+        val (reactions, summaries) = reactionState
 
-        messageUiMapper.constructPopUpState(popupSelection, reactions, originDisplayResolver, messagesList, chatInputStateType)
+        messageUiMapper.constructPopUpState(
+            popupSelection,
+            reactions,
+            originDisplayResolver,
+            messagesList,
+            chatInputStateType,
+            reactionSummaries = summaries,
+        )
     }.stateIn(this, SharingStarted.Eagerly, null)
 
     private val messageInputState = MutableStateFlow(ChatSendMessageInputState())
+    private val composer = ChatFeedComposer(openChatRequest, interactor, messageInputState, ::showPresentationError)
     private val chatRequestAnswerProgress = MutableStateFlow(ChatRequestAnswerProgress.None)
 
     private val draftController = draftControllerFactory.create(this, openChatRequest, messageInputState)
@@ -251,16 +270,7 @@ class ChatFeedViewModel @Inject constructor(
 
     private val firstNewMessageInfo = messages
         .take(1)
-        .map { messagesList ->
-            val index = messagesList.indexOfLast { it.isUnread() }.collectionIndexOrNull()
-
-            if (index != null) {
-                FirstNewMessageInfo(
-                    index = index,
-                    messageId = messagesList[index].id
-                )
-            } else null
-        }
+        .map { it.firstUnreadMessage() }
         .shareInBackground()
 
     private val unreadCounter = combine(
@@ -297,6 +307,14 @@ class ChatFeedViewModel @Inject constructor(
         interactor.getCustomAppearanceForChat(chatId)
     }.stateInBackground(initialValue = null)
 
+    override val emptyRoomText = interactor.observeEmptyRoomText(
+        chatId,
+        gatedDomainMessages.map { it.visibleMessages.isNotEmpty() },
+    )
+        .whileActive()
+        .distinctUntilChanged()
+        .stateInBackground(initialValue = null)
+
     init {
         seedMessageRevealProgress()
         handleMarkMessagesAsReadTrigger()
@@ -313,7 +331,7 @@ class ChatFeedViewModel @Inject constructor(
     }
 
     override fun onMessageChange(message: String) {
-        messageInputState.updateInput(message)
+        composer.updateInput(message)
     }
 
     override fun onBackClick() {
@@ -331,25 +349,6 @@ class ChatFeedViewModel @Inject constructor(
 
     private fun seedMessageRevealProgress() = launchUnit {
         revealedUpTo.value = interactor.getLastRevealedTimestamp(chatId) ?: 0L
-    }
-
-    private fun gateMessageReveal(
-        domainMessages: List<ChatMessage>,
-        animates: Boolean,
-        revealedUpTo: Timestamp?,
-    ): GatedMessages {
-        if (!animates) return GatedMessages(visibleMessages = domainMessages, revealingMessageId = null, revealComplete = true)
-        if (revealedUpTo == null) return GatedMessages(visibleMessages = emptyList(), revealingMessageId = null, revealComplete = false)
-
-        val revealing = domainMessages
-            .filter { it.timestamp > revealedUpTo && it.animatesReveal }
-            .minByOrNull { it.timestamp }
-        val visible = if (revealing == null) {
-            domainMessages
-        } else {
-            domainMessages.filter { it.timestamp <= revealing.timestamp }
-        }
-        return GatedMessages(visibleMessages = visible, revealingMessageId = revealing?.id, revealComplete = revealing == null)
     }
 
     override fun onPayClick() = launchUnit {
@@ -379,43 +378,17 @@ class ChatFeedViewModel @Inject constructor(
         val text = sendableMessageState.sendableMessageText() ?: return
 
         launch {
-            val inputType = chatInputStateType.first()
-            val inputRelation = sendableMessageState.relation
-
-            messageInputState.clear()
-
-            when (inputType) {
-                ChatUserInputState.SendChatRequest -> {
-                    if (inputRelation.isNotNone()) {
-                        Timber.w("Unexpected input relation for chat request: $inputRelation. It will be ignored")
-                    }
-
-                    sendChatRequest(text)
-                }
-
-                is ChatUserInputState.SendMessage -> sendMessageToActiveChat(text, inputRelation)
-
-                ChatUserInputState.AcceptChatRequest,
-                ChatUserInputState.UnblockUser,
-                ChatUserInputState.IdentitySigningConsentRequired,
-                ChatUserInputState.Nothing,
-                is ChatUserInputState.ExtensionCard,
-                ChatUserInputState.PeerLeft,
-                ChatUserInputState.ChatRequestCancelled,
-                ChatUserInputState.ChatRemoved,
-                ChatUserInputState.UserDeclinedChatRequest,
-                ChatUserInputState.WaitChatRequestApproval -> {
-                    Timber.w("Unexpected chat input state received: $inputType")
-                }
-            }
+            composer.send(chatInputStateType.first(), text, sendableMessageState.relation)
         }
     }
 
     override fun setChatActive() {
+        active.value = true
         interactor.setChatActive(chatId)
     }
 
     override fun setChatInactive() {
+        active.value = false
         interactor.setChatInactive()
     }
 
@@ -506,7 +479,9 @@ class ChatFeedViewModel @Inject constructor(
     }
 
     override fun onUnreadMessageVisible(message: ChatMessageUiModel) = launchUnit {
-        lastReadMessageTimestamp.update { max(it, message.timestamp) }
+        if (!interactor.markVisibleProductMessage(chatId, message.id)) {
+            lastReadMessageTimestamp.update { max(it, message.timestamp) }
+        }
     }
 
     override fun onClearEdit() {
@@ -633,7 +608,7 @@ class ChatFeedViewModel @Inject constructor(
                 val text = inputState.inputMessage.trim().takeIf { it.isNotEmpty() }
                 val replyToMessageId = (inputState.relation as? InputMessageRelation.Reply)?.preview?.messageId
 
-                messageInputState.clear()
+                composer.clear()
 
                 sendAttachmentMessage(attachmentResult, text, replyToMessageId)
             }
@@ -656,48 +631,6 @@ class ChatFeedViewModel @Inject constructor(
             replyToMessageId = replyToMessageId
         ).onFailure {
             showPresentationError(it.asAttachmentError().toPresentationError())
-        }
-    }
-
-    private suspend fun sendChatRequest(welcomeText: String) {
-        val chatRequest = openChatRequest as? OpenChatRequest.StartChatWithContact
-        if (chatRequest == null) {
-            Timber.e("Expected open chat request to be StartChatWithContact, but got: $openChatRequest")
-            return
-        }
-
-        interactor.sendContactRequest(openChatRequest, welcomeText)
-            .logFailure("Failed to send contact request")
-            .onFailure { showPresentationError(UnexpectedPresentationError(it)) }
-    }
-
-    private suspend fun sendMessageToActiveChat(messageText: String, relation: InputMessageRelation) {
-        when (relation) {
-            is InputMessageRelation.Edit -> {
-                if (messageText != relation.originalText) {
-                    interactor.sendEdit(
-                        chatId = chatId,
-                        messageId = relation.messageId,
-                        newText = messageText
-                    )
-                }
-            }
-
-            is InputMessageRelation.Reply -> {
-                interactor.sendTextMessage(
-                    chatId = chatId,
-                    text = messageText,
-                    replyToMessageId = relation.preview.messageId
-                )
-            }
-
-            InputMessageRelation.None -> {
-                interactor.sendTextMessage(
-                    chatId = chatId,
-                    text = messageText,
-                    replyToMessageId = null
-                )
-            }
         }
     }
 
@@ -756,14 +689,18 @@ class ChatFeedViewModel @Inject constructor(
     }
 
     private fun toggleReaction(messageId: String, emoji: String) = launchUnit {
-        val messageReactions = reactions.first()[messageId].orEmpty()
-        val existingUserReaction = messageReactions.find { it.origin.isUser() }
+        val summary = reactionSummaries.first()[messageId]
+        val existingEmoji = summary?.firstOrNull { it.reactedByUser }?.emoji
+            ?: reactions.first()[messageId]
+                ?.firstOrNull { it.origin.isUser() }
+                ?.content
+                ?.emoji
 
-        if (existingUserReaction != null) {
-            interactor.removeUserReaction(chatId, existingUserReaction)
+        if (existingEmoji != null) {
+            interactor.removeUserReaction(chatId, messageId, ChatMessageReactionContent(existingEmoji))
         }
 
-        if (existingUserReaction?.content?.emoji != emoji) {
+        if (existingEmoji != emoji) {
             interactor.addUserReaction(
                 chatId = chatId,
                 messageId = messageId,
@@ -821,14 +758,6 @@ class ChatFeedViewModel @Inject constructor(
     }
 }
 
-private fun MutableStateFlow<ChatSendMessageInputState>.clear() {
-    update { ChatSendMessageInputState() }
-}
-
-private fun MutableStateFlow<ChatSendMessageInputState>.updateInput(message: String) {
-    update { it.copy(inputMessage = message.take(MAX_CHAT_MESSAGE_LENGTH)) }
-}
-
 private fun <T> Flow<T>.withLastContentKept(keepsLastContent: Flow<Boolean>, hasContent: (T) -> Boolean): Flow<T> {
     val withLastContent = runningFold<T, Pair<T, T>?>(null) { previous, value ->
         value to (if (hasContent(value)) value else previous?.second ?: value)
@@ -837,6 +766,30 @@ private fun <T> Flow<T>.withLastContentKept(keepsLastContent: Flow<Boolean>, has
     return combine(withLastContent, keepsLastContent) { (latest, lastWithContent), keeps ->
         if (keeps) lastWithContent else latest
     }
+}
+
+private fun List<ChatMessageUiModel>.firstUnreadMessage(): FirstNewMessageInfo? {
+    val index = indexOfLast { it.isUnread() }.collectionIndexOrNull() ?: return null
+    return FirstNewMessageInfo(index = index, messageId = this[index].id)
+}
+
+private fun gateMessageReveal(
+    domainMessages: List<ChatMessage>,
+    animates: Boolean,
+    revealedUpTo: Timestamp?,
+): GatedMessages {
+    if (!animates) return GatedMessages(visibleMessages = domainMessages, revealingMessageId = null, revealComplete = true)
+    if (revealedUpTo == null) return GatedMessages(visibleMessages = emptyList(), revealingMessageId = null, revealComplete = false)
+
+    val revealing = domainMessages
+        .filter { it.timestamp > revealedUpTo && it.animatesReveal }
+        .minByOrNull { it.timestamp }
+    val visible = if (revealing == null) {
+        domainMessages
+    } else {
+        domainMessages.filter { it.timestamp <= revealing.timestamp }
+    }
+    return GatedMessages(visibleMessages = visible, revealingMessageId = revealing?.id, revealComplete = revealing == null)
 }
 
 private data class GatedMessages(

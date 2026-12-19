@@ -19,11 +19,14 @@ import StructuredConcurrency
 ///   closed) increments the badge by 1.
 final class UnreadMessageCountService {
     private let databaseService: CoreDataServiceProtocol
+    let snapshotProvider: () -> ChatStoreSnapshot
 
     init(
-        databaseService: CoreDataServiceProtocol = UserDataStorageFacade.shared.databaseService
+        databaseService: CoreDataServiceProtocol = UserDataStorageFacade.shared.databaseService,
+        snapshotProvider: @escaping () -> ChatStoreSnapshot = { ChatStoreSnapshot.loadDefault() }
     ) {
         self.databaseService = databaseService
+        self.snapshotProvider = snapshotProvider
     }
 
     func totalUnreadBadgeMessageCount() async throws -> Int {
@@ -33,10 +36,27 @@ final class UnreadMessageCountService {
     /// `unsavedMessageId` names a message that was notified but not persisted (a stripped push);
     /// it counts as one more unread entry unless a row for it already exists.
     func totalUnreadBadgeMessageCount(unsavedMessageId: Chat.MessageId?) async throws -> Int {
-        try await databaseService.performRead { context in
+        // One read-only SQLite snapshot carries both the Rust ownership view and the Rust badge
+        // contributions, so a room is never counted twice from stale Core Data rows.
+        let snapshot = snapshotProvider()
+        let excluded = snapshot.rustOwnedRoomIdentifiers.union(snapshot.rustBadgeContributions.keys)
+
+        let nativeCount = try await databaseService.performRead { context in
             let request = NSFetchRequest<NSDictionary>()
             request.entity = CDChatMessage.entity()
-            request.predicate = Self.badgeCountPredicate()
+            if excluded.isEmpty {
+                request.predicate = Self.badgeCountPredicate()
+            } else {
+                let notRustOwned = NSPredicate(
+                    format: "NOT (%K IN %@)",
+                    #keyPath(CDChatMessage.chat.identifier),
+                    excluded
+                )
+                request.predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
+                    Self.badgeCountPredicate(),
+                    notRustOwned
+                ])
+            }
             request.resultType = .dictionaryResultType
             request.returnsDistinctResults = true
             request.propertiesToFetch = [
@@ -50,6 +70,8 @@ final class UnreadMessageCountService {
 
             return savedCount + 1
         }
+
+        return nativeCount + Int(snapshot.rustBadgeTotal)
     }
 }
 

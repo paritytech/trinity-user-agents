@@ -112,6 +112,38 @@ A host serving the Chat modality implements `ChatHostBridge` for the worker open
 
 The core checks that the product created the room before it calls any of these, except `createRoom` and `deleteRoom`. It calls `deleteRoom` for every room except one that the product takes part in as a bot, so a room that does not exist is not an error.
 
+### Rust chat store
+
+`TrUAPIHostRuntime.setChatStore` installs the Rust-owned SQLite room store
+before any product execution opens. Open the store with `openChatStore(path)`
+and install the handle; keep passing a `ChatHostBridge` to `WorkerAttempt.openExecution`, which
+stays the Chat permission marker and answers bot registration and bot-room
+checks. Product-room storage, declarations and feed updates then go through the
+store. A host without a store keeps the callback path.
+
+Store-backed workers start with Chat disabled. Call `setChatEnabled(true)` on the
+execution the attempt opened when the Chat surface binds; each worker restart opens
+a new execution that starts disabled. Call it with `false` when the current owner
+unbinds. While Chat is disabled, the product's Chat calls and
+`WorkerExecution.publishChatAction` are refused with `Denied`, and the
+product's Chat subscriptions stay open without delivering, so a worker that
+Pocket started first keeps the action and room-list streams it opened at
+startup. Each binding resumes them with its own actions only: unbinding drops
+undelivered actions without stopping Pocket, and changing sessions ends the
+streams. Use `markMessagesSeen` with
+separate lists of visible message ids and reaction targets, not sender timestamps.
+
+Before a host switches product rooms to the store, it imports each existing
+native product room once with `NativeChatStore.importProductRoom`. The import
+stores the room and its history in one transaction, keeps the exact room,
+message and reply ids, and records a marker per room, so a retry or a restart
+after deleting the room never brings the legacy rows back. It accepts only
+text and custom message bodies, refuses collisions and data it cannot keep
+faithfully, and changes nothing on refusal. Pass an edited message with its
+latest body and `editedAt`, and the one revision that edit replaced in
+`revision`; older revisions are not kept. Record a refused room with
+`blockLegacyRoom` before serving the store. If that write fails, do not enable Chat.
+
 ```kotlin
 import io.parity.truapi.*
 import uniffi.truapi.ChatBotRegistrationStatus

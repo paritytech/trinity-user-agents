@@ -12,36 +12,6 @@ struct ChatExtensionRoomMetadataTests {
     private let storageFacade = UserDataStorageTestFacade()
     private let bot = StubRoomBot()
 
-    /// The host places Jollity before its worker runs, so the worker's own `createRoom` always
-    /// finds the room. That call is the only time the product says what its room looks like.
-    @Test
-    func anExistingRoomTakesTheNameAndIconTheProductRegisters() async throws {
-        let context = makeContext()
-        try await savePlacedRoom(name: "Fallback")
-
-        let status = try await context.createRoom(for: bot, roomId: roomId, name: "Jollity", icon: pngIcon)
-
-        #expect(status == .exists)
-        #expect(try await storedRoom()?.roomMetadata == Chat.RoomMetadata(
-            chatRelativeId: roomId,
-            name: "Jollity",
-            icon: pngIcon
-        ))
-    }
-
-    /// The refresh rewrites the room alone, so the chat keeps the messages it already holds.
-    @Test
-    func refreshingARoomKeepsItsLastMessage() async throws {
-        let context = makeContext()
-        _ = try await context.createRoom(for: bot, roomId: roomId, name: nil, icon: nil)
-        let message = Chat.LocalMessage.newExtensionMessage(bot.identifier, roomId: roomId, content: .text("hello"))
-        try await messageRepository.saveOperation({ [message] }, { [] }).asyncExecute()
-
-        _ = try await context.createRoom(for: bot, roomId: roomId, name: "Jollity", icon: pngIcon)
-
-        #expect(try await storedRoom()?.message?.messageId == message.messageId)
-    }
-
     /// The worker's own icon for its room wins over the one its manifest declares.
     @Test
     func aRoomDrawsTheInlineIconItsWorkerRegistered() {

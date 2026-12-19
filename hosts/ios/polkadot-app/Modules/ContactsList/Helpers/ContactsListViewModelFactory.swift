@@ -75,6 +75,7 @@ extension ContactsListViewModelFactory: ContactsListViewModelMaking {
                 date: messageDate,
                 hasReaction: chat.hasIncomingReaction,
                 unreadCount: unreadCount,
+                badgeImage: chat.roomListDecoration?.badgeImage,
                 accessibilityId: nil
             )
             let identifiable = IdentifiableContentConfiguration(
@@ -124,14 +125,14 @@ private extension ContactsListViewModelFactory {
 
     func reactedText(
         for message: Chat.LocalMessage,
-        peerMetadata: Chat.PeerMetadata,
+        peerName: String,
         content: Chat.RemoteMessageContentV1.MessageContent.ReactionContent
     ) -> String {
         switch message.status {
         case .incoming:
             String(
                 localized: .chatLastMessageReactedIncoming(
-                    username: peerMetadata.name,
+                    username: peerName,
                     emoji: content.emoji
                 )
             )
@@ -140,10 +141,10 @@ private extension ContactsListViewModelFactory {
         }
     }
 
-    func reactionRemoved(for message: Chat.LocalMessage, peerMetadata: Chat.PeerMetadata) -> String {
+    func reactionRemoved(for message: Chat.LocalMessage, peerName: String) -> String {
         switch message.status {
         case .incoming:
-            String(localized: .chatLastMessageReactionRemovedIncoming(username: peerMetadata.name))
+            String(localized: .chatLastMessageReactionRemovedIncoming(username: peerName))
         case .outgoing:
             String(localized: .chatLastMessageReactionRemovedOutgoing)
         }
@@ -176,6 +177,10 @@ private extension ContactsListViewModelFactory {
     ) -> String? {
         let chat = chatWithPeerMetadata.chat
         let peerMetadata = chatWithPeerMetadata.peerMetadata
+
+        if let activity = chat.roomListDecoration?.activity {
+            return activity.text
+        }
 
         guard let message = chat.message else {
             return nil
@@ -244,9 +249,13 @@ private extension ContactsListViewModelFactory {
         case let .reply(replyContent):
             return replyContent.ownContent.text ?? ""
 
-        case .reacted,
-             .reactionRemoved,
-             .compactedMessages:
+        case let .reacted(content):
+            return reactedText(for: message, peerName: peerMetadata.name, content: content)
+
+        case .reactionRemoved:
+            return reactionRemoved(for: message, peerName: peerMetadata.name)
+
+        case .compactedMessages:
             return nil
 
         case let .edited(editedContent):

@@ -14,21 +14,21 @@ import TrUAPIHost
 /// `ContactsListInteractor` draws the row as soon as `ProductBotProvider` lists the product, under
 /// the product's own name and icon until its bot is built.
 struct HostPlacedRoomPlacer {
-    private let chatRepository: AnyDataProviderRepository<Chat.LocalModel>
     private let stack: Stack?
     private let settingsManager: SettingsManagerProtocol
     private let logger: LoggerProtocol
+    private let roomStoreProvider: ProductChatStoreProvider
 
     init(
-        chatRepositoryFactory: ChatRepositoryMaking = ChatRepositoryFactory(),
         stack: Stack? = TrUAPIBundledStack.opened,
         settingsManager: SettingsManagerProtocol = SettingsManager.shared,
-        logger: LoggerProtocol = Logger.shared
+        logger: LoggerProtocol = Logger.shared,
+        roomStoreProvider: ProductChatStoreProvider = .shared
     ) {
-        chatRepository = chatRepositoryFactory.createRepository(forFilter: nil)
         self.stack = stack
         self.settingsManager = settingsManager
         self.logger = logger
+        self.roomStoreProvider = roomStoreProvider
     }
 
     /// Places every missing room. Safe to run on every launch.
@@ -45,26 +45,12 @@ private extension HostPlacedRoomPlacer {
     /// A failure costs the placeholder, not the room: the product's own `createRoom` still runs.
     func place(_ hostPlaced: HostPlacedChat) async {
         do {
-            let extensionId = hostPlaced.productId.rawValue
-            let chatId = Chat.Id.chatExtension(extensionId, roomId: hostPlaced.roomId)
-
-            let existing = try await chatRepository
-                .fetchOperation(by: { chatId.rawRepresentation }, options: RepositoryFetchOptions())
-                .asyncExecute()
-
-            guard existing == nil else { return }
-
-            let chat = Chat.LocalModel.newChatWithRoom(
-                extensionId: extensionId,
+            let store = try roomStoreProvider.store()
+            _ = try await store.placeRoom(
+                productId: hostPlaced.productId.rawValue,
                 roomId: hostPlaced.roomId,
-                roomMetadata: Chat.RoomMetadata(
-                    chatRelativeId: hostPlaced.roomId,
-                    name: hostPlaced.name,
-                    icon: nil
-                )
+                name: hostPlaced.name
             )
-
-            try await chatRepository.saveOperation({ [chat] }, { [] }).asyncExecute()
         } catch {
             logger.error("Failed to place the room for \(hostPlaced.name): \(error)")
         }

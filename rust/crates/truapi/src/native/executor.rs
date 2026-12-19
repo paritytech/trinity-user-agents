@@ -49,6 +49,15 @@ impl SharedNativeExecutor {
 static SHARED_NATIVE_EXECUTOR: OnceLock<SharedNativeExecutor> = OnceLock::new();
 static SHARED_NATIVE_EXECUTOR_INIT: Mutex<()> = Mutex::new(());
 
+impl Spawner {
+	/// Schedule native observations that can start before a host runtime exists.
+	///
+	/// Returns an error if the shared executor could not start.
+	pub fn shared_native() -> io::Result<Self> {
+		shared_native_executor().map(SharedNativeExecutor::spawner)
+	}
+}
+
 /// The shared executor, built on first use.
 pub fn shared_native_executor() -> io::Result<&'static SharedNativeExecutor> {
 	if let Some(executor) = SHARED_NATIVE_EXECUTOR.get() {

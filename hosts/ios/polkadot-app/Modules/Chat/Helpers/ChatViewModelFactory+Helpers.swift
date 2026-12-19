@@ -14,7 +14,7 @@ extension ChatMetadata {
             return .colored(text: prefix, colorSeed: chatId.colorSeed)
         }()
 
-        let info: String? = nil
+        let info: String? = roomDescription
 
         return ChatHeaderConfiguration(
             avatarViewModel: avatarViewModel,

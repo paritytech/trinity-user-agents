@@ -268,6 +268,7 @@ jobs:
             ios/truapi-provider/Sources
             ios/truapi-provider/Binaries
             js/container/dist/truapi-test-sdk.js
+            js/packages/truapi/dist
           )
           for path in "${paths[@]}"; do
             if [ ! -e "$path" ]; then
@@ -750,6 +751,20 @@ jobs:
           tar -xzf "$RUNNER_TEMP/ios-core.tgz"
           test -d ios/truapi-host/Binaries/truapi_server.xcframework
           test -d ios/truapi-host/Sources/truapiFFI/include
+
+      # Use the SDK from the cached core, but always test this checkout's worker.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+
+      - name: Build the Playground chat worker for simulator tests
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          cd playground
+          corepack yarn install --frozen-lockfile
+          corepack yarn vite build --config vite.config.worker.ts
+          test -s out/worker/index.js
 
       - name: Configure Google services
         uses: ./hosts/ios/.github/actions/configure-google-services

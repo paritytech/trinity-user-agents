@@ -1,4 +1,4 @@
-package io.paritytech.polkadotapp.feature_products_impl.domain.bot.message
+package io.paritytech.polkadotapp.feature_chats_api.domain.model
 
 import io.paritytech.polkadotapp.common.domain.model.DataByteArray
 import kotlinx.serialization.Serializable

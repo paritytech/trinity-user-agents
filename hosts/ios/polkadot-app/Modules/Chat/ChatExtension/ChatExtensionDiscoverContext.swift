@@ -20,27 +20,6 @@ protocol ChatExtensionDiscoverContextProtocol {
         messageDeliveryDelay: MessageDeliveryDelay
     ) async throws -> Chat.LocalMessage
 
-    @discardableResult
-    func sendNewMessage(
-        from chatBot: ChatExtensionBotProtocol,
-        roomId: String,
-        newContent: Chat.LocalMessage.Content,
-        messageDeliveryDelay: MessageDeliveryDelay
-    ) async throws -> Chat.LocalMessage
-
-    func createRoom(
-        for chatBot: ChatExtensionBotProtocol,
-        roomId: String,
-        name: String?,
-        icon: String?
-    ) async throws -> Chat.RoomCreationStatus
-
-    func setRoomFooter(
-        for chatBot: ChatExtensionBotProtocol,
-        roomId: String,
-        footer: Chat.RoomFooter
-    ) async throws
-
     func subscribeRooms(
         for chatBot: ChatExtensionBotProtocol
     ) async -> AnyAsyncSequence<[Chat.RoomMetadata]>
@@ -86,18 +65,19 @@ actor ChatExtensionDiscoverContext {
     let messageRepository: AnyDataProviderRepository<Chat.LocalMessage>
     let storageFacade: StorageFacadeProtocol
     let chatRepository: AnyDataProviderRepository<Chat.LocalModel>
-    let roomMetadataRepository: AnyDataProviderRepository<Chat.RoomMetadataUpdate>
-    let roomFooterRepository: AnyDataProviderRepository<Chat.RoomFooterUpdate>
     let chatsProviderFactory: ChatContactDataProviderMaking
+    let roomStoreProvider: ProductChatStoreProvider?
 
     init(
         settings: SettingsManagerProtocol & ChatExtensionBotSettings,
         storageFacade: StorageFacadeProtocol,
         operationQueue: OperationQueue,
-        logger: LoggerProtocol
+        logger: LoggerProtocol,
+        roomStoreProvider: ProductChatStoreProvider? = nil
     ) {
         self.settings = settings
         self.storageFacade = storageFacade
+        self.roomStoreProvider = roomStoreProvider
 
         messageRepository = AnyDataProviderRepository(
             storageFacade.createRepository(
@@ -108,18 +88,6 @@ actor ChatExtensionDiscoverContext {
         chatRepository = AnyDataProviderRepository(
             storageFacade.createRepository(
                 mapper: AnyCoreDataMapper(ChatModelMapper())
-            )
-        )
-
-        roomMetadataRepository = AnyDataProviderRepository(
-            storageFacade.createRepository(
-                mapper: AnyCoreDataMapper(ChatRoomMetadataUpdateMapper())
-            )
-        )
-
-        roomFooterRepository = AnyDataProviderRepository(
-            storageFacade.createRepository(
-                mapper: AnyCoreDataMapper(ChatRoomFooterMapper())
             )
         )
 
@@ -329,107 +297,19 @@ extension ChatExtensionDiscoverContext: ChatExtensionDiscoverContextProtocol {
 
     // MARK: - Room Management
 
-    func createRoom(
-        for chatBot: ChatExtensionBotProtocol,
-        roomId: String,
-        name: String?,
-        icon: String?
-    ) async throws -> Chat.RoomCreationStatus {
-        let chatId = Chat.Id.chatExtension(chatBot.identifier, roomId: roomId)
-
-        let existingChat = try await chatRepository
-            .fetchOperation(by: { chatId.rawRepresentation }, options: RepositoryFetchOptions())
-            .asyncExecute()
-
-        let roomMetadata = Chat.RoomMetadata(
-            chatRelativeId: roomId,
-            name: name,
-            icon: icon
-        )
-
-        // A product registers its room on every start and truapi has no call that updates one, so
-        // this is how a room placed before the product ran (`HostPlacedRoomPlacer`) gets its icon.
-        if let existingChat {
-            if existingChat.roomMetadata != roomMetadata {
-                let update = Chat.RoomMetadataUpdate(chatId: chatId, metadata: roomMetadata)
-                try await roomMetadataRepository.saveOperation({ [update] }, { [] }).asyncExecute()
-            }
-
-            return .exists
-        }
-
-        let chat = Chat.LocalModel.newChatWithRoom(
-            extensionId: chatBot.identifier,
-            roomId: roomId,
-            roomMetadata: roomMetadata
-        )
-
-        try await chatRepository.saveOperation({ [chat] }, { [] }).asyncExecute()
-
-        return .new
-    }
-
-    func setRoomFooter(
-        for chatBot: ChatExtensionBotProtocol,
-        roomId: String,
-        footer: Chat.RoomFooter
-    ) async throws {
-        let chatId = Chat.Id.chatExtension(chatBot.identifier, roomId: roomId)
-
-        let existingChat = try await chatRepository
-            .fetchOperation(by: { chatId.rawRepresentation }, options: RepositoryFetchOptions())
-            .asyncExecute()
-
-        guard let existingChat else {
-            throw RoomFooterError.unknownRoom(roomId)
-        }
-
-        guard (existingChat.roomFooter ?? .textInput) != footer else {
-            return
-        }
-
-        let update = Chat.RoomFooterUpdate(chatId: chatId, footer: footer)
-        try await roomFooterRepository.saveOperation({ [update] }, { [] }).asyncExecute()
-    }
-
     func subscribeRooms(
         for chatBot: ChatExtensionBotProtocol
     ) async -> AnyAsyncSequence<[Chat.RoomMetadata]> {
+        if let store = try? roomStoreProvider?.store() {
+            return store.roomListStream(productId: chatBot.identifier)
+                .map { chats in chats.compactMap(\.roomMetadata) }
+                .eraseToAnyAsyncSequence()
+        }
+
         let predicate = NSPredicate.roomChatsForExtension(chatBot.identifier)
         return chatsProviderFactory
             .subscribeChatsWithPredicate(predicate)
             .map { chats in chats.compactMap(\.roomMetadata) }
             .eraseToAnyAsyncSequence()
-    }
-
-    @discardableResult
-    func sendNewMessage(
-        from chatBot: ChatExtensionBotProtocol,
-        roomId: String,
-        newContent: Chat.LocalMessage.Content,
-        messageDeliveryDelay: MessageDeliveryDelay
-    ) async throws -> Chat.LocalMessage {
-        await messageDeliveryDelay.delay()
-
-        let message = Chat.LocalMessage.newExtensionMessage(
-            chatBot.identifier,
-            roomId: roomId,
-            content: newContent
-        )
-
-        try await messageRepository.saveOperation({ [message] }, { [] }).asyncExecute()
-
-        return message
-    }
-}
-
-enum RoomFooterError: LocalizedError {
-    case unknownRoom(String)
-
-    var errorDescription: String? {
-        switch self {
-        case let .unknownRoom(roomId):
-            "no chat room \(roomId)"
-        }
     }
 }

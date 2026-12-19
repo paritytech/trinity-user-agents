@@ -172,6 +172,9 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         )
 
         let runtime = try TrUAPIHostRuntime(bridge: bridge, runtimeConfig: runtimeConfig, workerEngine: workerEngine)
+        if !ProductChatStoreProvider.shared.install(on: runtime) {
+            logger.error("[truapi] product Chat unavailable on this runtime")
+        }
         // A runtime built after the session ended still serves its other
         // callers, with no workers.
         if sessionEnded {

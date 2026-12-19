@@ -34,6 +34,7 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.OpenChatRequest
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.contactOrNull
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.onContact
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.paymentContentOrNull
+import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ChatMessageUiModel
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.CustomChatAppearance
 import io.paritytech.polkadotapp.feature_chats_impl.data.notifications.ChatNotificationPublisher
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatDraftRepository
@@ -67,6 +68,7 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.usecase.SendAttachmen
 import io.paritytech.polkadotapp.feature_chats_impl.domain.usecase.SubscribeUserInputStateUseCase
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.ReclaimHandedOffCoinsUseCase
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
@@ -135,11 +137,16 @@ class ChatFeedInteractor @Inject internal constructor(
         return chatEngine.subscribeReactions(chatId)
     }
 
+    fun subscribeChatReactionSummaries(chatId: ChatId): Flow<Map<ChatMessageId, List<ChatMessageUiModel.Reaction>>> {
+        return chatEngine.subscribeReactionSummaries(chatId)
+    }
+
     suspend fun getMessageOriginDisplayResolver(request: OpenChatRequest): MessageOriginDisplayResolver {
         return messageOriginDisplayResolverProvider.getResolver(request)
     }
 
     suspend fun addUserReaction(chatId: ChatId, messageId: ChatMessageId, content: ChatMessageReactionContent) {
+        if (chatEngine.placeRustUserReaction(chatId, messageId, content.emoji)) return
         val reaction = ChatMessageReaction(
             messageId = messageId,
             content = content,
@@ -154,11 +161,18 @@ class ChatFeedInteractor @Inject internal constructor(
         )
     }
 
-    suspend fun removeUserReaction(chatId: ChatId, reaction: ChatMessageReaction) {
+    suspend fun removeUserReaction(chatId: ChatId, messageId: ChatMessageId, content: ChatMessageReactionContent) {
+        if (chatEngine.removeRustUserReaction(chatId, messageId, content.emoji)) return
+        val reaction = ChatMessageReaction(
+            messageId = messageId,
+            content = content,
+            origin = ChatMessageOrigin.User,
+            timestamp = System.currentTimeMillis()
+        )
         chatMessageRepository.removeMessageReaction(reaction, chatId)
         chatEngine.sendUserMessage(
             chatId = chatId,
-            content = ChatMessage.Content.ReactionRemoved(reaction.messageId, reaction.content)
+            content = ChatMessage.Content.ReactionRemoved(messageId, content)
         )
     }
 
@@ -228,6 +242,12 @@ class ChatFeedInteractor @Inject internal constructor(
                 welcomeMessage = ChatMessage.Content.RichText(welcomeMessage, emptyList())
             )
         }
+    }
+
+    suspend fun markVisibleProductMessage(chatId: ChatId, messageId: ChatMessageId): Boolean {
+        if (!chatEngine.markVisibleProductMessage(chatId, messageId)) return false
+        chatNotificationPublisher.cancelChatNotification(chatId)
+        return true
     }
 
     suspend fun markMessagesAsReadUpToTimestamp(chatId: ChatId, timestamp: Timestamp) {
@@ -306,6 +326,9 @@ class ChatFeedInteractor @Inject internal constructor(
     }
 
     suspend fun leaveChat(chatId: ChatId): Result<Unit> {
+        if (chatEngine.isReadOnlyRoom(chatId)) {
+            return Result.failure(IllegalStateException("Product room history is read-only"))
+        }
         // LeftChat is signed by the chat signer, so the slot is released only after it was sent.
         return callController.endCall(chatId)
             .flatMap { notifyPeerLeftChat(chatId) }
@@ -345,6 +368,12 @@ class ChatFeedInteractor @Inject internal constructor(
     suspend fun sendEdit(chatId: ChatId, messageId: ChatMessageId, newText: String) {
         chatEngine.editMessage(chatId, messageId, newText)
     }
+
+    /** The placeholder that the product of the room gives, while the room holds no message. Null for a person chat. */
+    fun observeEmptyRoomText(chatId: ChatId, holdsMessages: Flow<Boolean>): Flow<String?> =
+        combine(chatEngine.observeRoomPlaceholder(chatId), holdsMessages) { placeholder, holds ->
+            placeholder?.takeUnless { holds }
+        }
 
     suspend fun getEditHistory(chatId: ChatId, messageId: ChatMessageId): List<MessageEditHistoryItem> {
         return chatEngine.getEditHistory(chatId, messageId)

@@ -2,15 +2,14 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.bot
 
 import android.content.Context
 import io.mockk.coEvery
-import io.mockk.coVerify
+import io.mockk.coVerifyOrder
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
+import io.parity.truapi.TrUAPIProductExecution
 import io.paritytech.polkadotapp.common.data.memory.ComputationalScope
-import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
+import io.paritytech.polkadotapp.feature_chats_api.domain.ProductChatStoreAccess
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ChatExtensionContext
-import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ChatExtensionInputSlot
-import io.paritytech.polkadotapp.feature_chats_api.domain.extension.CreateRoomResult
-import io.paritytech.polkadotapp.feature_chats_api.domain.extension.CreateRoomStatus
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.ChatPreview
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.CustomPreviewData
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
@@ -21,14 +20,10 @@ import io.paritytech.polkadotapp.feature_products_api.model.Product
 import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParameter
 import io.paritytech.polkadotapp.feature_products_api.model.RoomParticipation
 import io.paritytech.polkadotapp.feature_products_api.model.toChatExtensionId
-import io.paritytech.polkadotapp.feature_products_impl.data.storage.ProductRoomFooterStorage
-import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.CreateProductRoomRequest
-import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.ProductChatIcon
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.productIconUri
 import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductChatWorkerFactory
 import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductWorker
 import io.paritytech.polkadotapp.feature_products_impl.domain.worker.RecordingWorker
-import io.paritytech.polkadotapp.feature_products_impl.presentation.bot.footer.ProductRoomFooterCardRenderer
 import io.paritytech.polkadotapp.feature_products_impl.presentation.bot.menu.ProductChatMenuRenderer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -39,9 +34,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -58,22 +51,19 @@ private const val ROOM = "truapi-playground"
 class ProductChatExtensionTest {
     private val product = Product(ProductId.parse("truapi-playground.dot").getOrThrow(), "TrUAPI Playground", icon = null)
     private val extensionId = product.id.toChatExtensionId()
-    private val footerStorage = InMemoryRoomFooterStorage()
+    private val chatStoreAccess = mockk<ProductChatStoreAccess> {
+        every { legacyRoomOwnership(any(), any()) } returns null
+    }
 
     private val chatSurfaces = ProductChatSurfaces()
-    private lateinit var messagingAtClaim: ProductChatMessaging
+    private val workerFactory = mockk<ProductChatWorkerFactory>()
 
     private fun createExtension(
         worker: Result<ProductWorker> = Result.success(RecordingWorker()),
         origin: ProductChatExtensionOrigin = ProductChatExtensionOrigin.InstalledByUser,
     ): ProductChatExtension {
-        val workerFactory = mockk<ProductChatWorkerFactory>()
-        val surface = chatSurfaces[product.id]
-        coEvery { workerFactory.claim(product.id, surface, any()) } answers {
-            messagingAtClaim = surface.chatSlot.tryUse().getOrThrow()
-            worker
-        }
-        return ProductBotFactory(mockk<Context>(relaxed = true), workerFactory, chatSurfaces, mockk(), mockk(), footerStorage)
+        coEvery { workerFactory.claim(product.id, chatSurfaces[product.id], any()) } returns worker
+        return ProductBotFactory(mockk<Context>(relaxed = true), workerFactory, chatSurfaces, mockk(), mockk(), chatStoreAccess)
             .create(product, origin)
     }
 
@@ -105,19 +95,25 @@ class ProductChatExtensionTest {
         }
     }
 
+    // A store-backed worker serves Chat only while a Chat surface is bound, so the binding must
+    // reach the running execution before the claim and leave it on disposal.
     @Test
     fun `a worker started by Pocket sees Chat bind before the claim and unbind on disposal`() = runTest {
-        val surface = chatSurfaces[product.id]
-        val another = chatSurfaces[ProductId.parse("other.dot").getOrThrow()]
+        val running = mockk<TrUAPIProductExecution>(relaxed = true)
+        val other = mockk<TrUAPIProductExecution>(relaxed = true)
+        chatSurfaces[product.id].attach(running)
+        chatSurfaces[ProductId.parse("other.dot").getOrThrow()].attach(other)
 
-        withChatHost {
-            createExtension().startGlobalWork()
-            runCurrent()
-            assertTrue(surface.chatSlot.tryUse().getOrThrow() === messagingAtClaim)
-            assertTrue(another.chatSlot.tryUse().isFailure)
-        }
+        withChatHost { createExtension().startGlobalWork() }
         runCurrent()
-        assertTrue(surface.chatSlot.tryUse().isFailure)
+
+        coVerifyOrder {
+            running.setChatEnabled(false)
+            running.setChatEnabled(true)
+            workerFactory.claim(product.id, chatSurfaces[product.id], any())
+            running.setChatEnabled(false)
+        }
+        verify(exactly = 0) { other.setChatEnabled(true) }
     }
 
     @Test
@@ -168,7 +164,7 @@ class ProductChatExtensionTest {
             extension.dispose()
             advanceUntilIdle()
 
-            assertTrue(chatSurfaces[product.id].chatSlot.tryUse().isFailure)
+            assertEquals(emptyList<Any>(), chatSurfaces[product.id].subscribeChatRooms().first())
             assertEquals("the collector must not outlive the extension", 0, incoming.subscriptionCount.value)
             assertEquals(listOf("before"), worker.delivered.map { it.second })
         } finally {
@@ -183,110 +179,19 @@ class ProductChatExtensionTest {
     )
 
     @Test
-    fun `an empty footer hides the input of that room alone`() = runTest {
-        val extension = createExtension()
-
-        withChatHost { extension.startGlobalWork() }
-        val messaging = messagingAtClaim
-
-        assertEquals(ChatExtensionInputSlot.TextInput, extension.observeInputSlot(ChatId.forExtensionRoom(extensionId, ROOM)).first())
-
-        messaging.setRoomFooter(ProductChatIdParameter(ROOM), ProductRoomFooter.Empty)
-
-        assertEquals(ChatExtensionInputSlot.Hidden, extension.observeInputSlot(ChatId.forExtensionRoom(extensionId, ROOM)).first())
-        assertEquals(ChatExtensionInputSlot.TextInput, extension.observeInputSlot(ChatId.forExtensionRoom(extensionId, "other")).first())
-    }
-
-    @Test
-    fun `a docked card takes the place of the input until the text input is asked back`() = runTest {
-        val extension = createExtension()
-        withChatHost { extension.startGlobalWork() }
-        val messaging = messagingAtClaim
-        val room = ChatId.forExtensionRoom(extensionId, ROOM)
-
-        val card = ProductRoomFooter.Card("register", byteArrayOf(1).toDataByteArray())
-        messaging.setRoomFooter(ProductChatIdParameter(ROOM), card)
-        val slotWithCard = extension.observeInputSlot(room).first()
-        messaging.setRoomFooter(ProductChatIdParameter(ROOM), ProductRoomFooter.TextInput)
-
-        assertEquals(
-            listOf(card, ChatExtensionInputSlot.TextInput),
-            listOf(slotWithCard.dockedCard(), extension.observeInputSlot(room).first()),
-        )
-    }
-
-    @Test
-    fun `a docked card reaches the input slot of its room and leaves it on an empty footer`() = runTest {
-        // Given
-        val extension = createExtension()
-        withChatHost { extension.startGlobalWork() }
-        val messaging = messagingAtClaim
-        val room = ChatId.forExtensionRoom(extensionId, ROOM)
-        val card = ProductRoomFooter.Card("register", byteArrayOf(1).toDataByteArray())
-
-        // When
-        messaging.setRoomFooter(ProductChatIdParameter(ROOM), card)
-        val slotWithCard = extension.observeInputSlot(room).first()
-        val otherRoomSlot = extension.observeInputSlot(ChatId.forExtensionRoom(extensionId, "other")).first()
-        messaging.setRoomFooter(ProductChatIdParameter(ROOM), ProductRoomFooter.Empty)
-
-        // Then
-        assertEquals(
-            listOf(card, ChatExtensionInputSlot.TextInput, ChatExtensionInputSlot.Hidden),
-            listOf(slotWithCard.dockedCard(), otherRoomSlot, extension.observeInputSlot(room).first()),
-        )
-    }
-
-    @Test
-    fun `a card replaced in the same room reaches the input slot as a new renderer`() = runTest {
-        // Given
-        val extension = createExtension()
-        withChatHost { extension.startGlobalWork() }
-        val messaging = messagingAtClaim
-        val room = ChatId.forExtensionRoom(extensionId, ROOM)
-        val first = ProductRoomFooter.Card("register", byteArrayOf(1).toDataByteArray())
-        val second = ProductRoomFooter.Card("confirm", byteArrayOf(2).toDataByteArray())
-
-        val slots = mutableListOf<ChatExtensionInputSlot>()
-        val collector = launch { extension.observeInputSlot(room).toList(slots) }
-        runCurrent()
-
-        // When
-        messaging.setRoomFooter(ProductChatIdParameter(ROOM), first)
-        runCurrent()
-        messaging.setRoomFooter(ProductChatIdParameter(ROOM), second)
-        runCurrent()
-        collector.cancel()
-
-        // Then
-        assertEquals(listOf(null, first, second), slots.map { it.dockedCard() })
-    }
-
-    @Test
-    fun `a docked card outlives the extension that docked it`() = runTest {
-        // Given
-        val extension = createExtension()
-        withChatHost { extension.startGlobalWork() }
-        val card = ProductRoomFooter.Card("register", byteArrayOf(1).toDataByteArray())
-        messagingAtClaim.setRoomFooter(ProductChatIdParameter(ROOM), card)
-
-        // When
-        val restarted = createExtension()
-
-        // Then
-        assertEquals(card, restarted.observeInputSlot(ChatId.forExtensionRoom(extensionId, ROOM)).first().dockedCard())
-    }
-
-    @Test
     fun `the roomless default chat is not a product room`() = runTest {
         val ownRooms = flowOf(listOf(ChatId.forExtension(extensionId), ChatId.forExtensionRoom(extensionId, ROOM)))
+        val hostScope = CoroutineScope(StandardTestDispatcher(testScheduler))
 
-        withChatHost(ownRooms) {
-            createExtension().startGlobalWork()
+        try {
+            with(chatExtensionContext(hostScope, ownRooms)) { createExtension().startGlobalWork() }
+            advanceUntilIdle()
+
+            val rooms = chatSurfaces[product.id].subscribeChatRooms().first()
+            assertEquals(listOf(ROOM to RoomParticipation.ROOM_HOST), rooms.map { it.roomId to it.participatingAs })
+        } finally {
+            hostScope.cancel()
         }
-
-        val rooms = messagingAtClaim.subscribeChatRooms().first()
-        assertEquals(listOf(ROOM to RoomParticipation.ROOM_HOST), rooms.map { it.roomId to it.participatingAs })
     }
 
     private suspend fun ProductChatExtension.pinnedAndRemovable(chatId: ChatId): Pair<ChatPreview?, Boolean> = coroutineScope {
@@ -315,65 +220,11 @@ class ProductChatExtensionTest {
         assertEquals(null to true, extension.pinnedAndRemovable(ChatId.forExtensionRoom(extensionId, ROOM)))
     }
 
-    private suspend fun TestScope.registerRoom(status: CreateRoomStatus, icon: String): ChatExtensionContext {
-        val hostScope = CoroutineScope(StandardTestDispatcher(testScheduler))
-        val context = chatExtensionContext(hostScope, emptyFlow())
-        val chatId = ChatId.forExtensionRoom(extensionId, ROOM)
-        coEvery { context.createRoom(any()) } returns CreateRoomResult(chatId, status)
-
-        try {
-            with(context) { createExtension().startGlobalWork() }
-            advanceUntilIdle()
-            val roomIcon = ProductChatIcon.fromString(icon).getOrThrow()
-            messagingAtClaim.createRoom(CreateProductRoomRequest(ProductChatIdParameter(ROOM), "Polkadot", roomIcon))
-        } finally {
-            hostScope.cancel()
-        }
-
-        return context
-    }
-
-    // A product registers its room on every start, so a later version that renames it or changes its icon must
-    // reach everyone who already has the room, as it does on iOS.
-    @Test
-    fun `registering a room again gives it the product's latest name and icon`() = runTest {
-        val icon = "data:image/png;base64,iVBORw0KGgo="
-
-        val context = registerRoom(CreateRoomStatus.Exists, icon)
-
-        coVerify {
-            context.updateRoomMetadata(
-                ChatId.forExtensionRoom(extensionId, ROOM),
-                withArg { assertEquals("Polkadot" to icon, it.name to it.icon) },
-            )
-        }
-    }
-
-    @Test
-    fun `registering a new room describes it once`() = runTest {
-        val context = registerRoom(CreateRoomStatus.New, "data:image/png;base64,iVBORw0KGgo=")
-
-        coVerify(exactly = 0) { context.updateRoomMetadata(any(), any()) }
-    }
-
     // Until the worker registers an icon for its room, the chat shows the one the manifest declares.
     @Test
     fun `a product's chat defaults to its manifest icon`() {
         val extension = createExtension()
 
         assertEquals(product.id.productIconUri(), extension.defaultRoomMetadata.icon)
-    }
-}
-
-private fun ChatExtensionInputSlot.dockedCard(): ProductRoomFooter.Card? =
-    ((this as? ChatExtensionInputSlot.Card)?.renderer as? ProductRoomFooterCardRenderer)?.card
-
-private class InMemoryRoomFooterStorage : ProductRoomFooterStorage {
-    private val footers = mutableMapOf<ProductId, Map<ProductChatIdParameter, ProductRoomFooter>>()
-
-    override fun read(productId: ProductId) = footers[productId].orEmpty()
-
-    override fun write(productId: ProductId, footers: Map<ProductChatIdParameter, ProductRoomFooter>) {
-        this.footers[productId] = footers
     }
 }

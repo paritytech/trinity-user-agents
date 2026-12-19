@@ -1,5 +1,8 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.bot
 
+import io.mockk.mockk
+import io.mockk.verifySequence
+import io.parity.truapi.TrUAPIProductExecution
 import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParameter
 import io.paritytech.polkadotapp.feature_products_api.model.RoomParticipation
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.ProductChatRoom
@@ -21,6 +24,28 @@ class BindableProductsBotApiTest {
     private fun bindable() = BindableProductsBotApi()
 
     @Test
+    fun `a card worker gets Chat only while its current surface is bound, including across a restart`() {
+        val api = bindable()
+        val first = mockk<TrUAPIProductExecution>(relaxed = true)
+        val next = mockk<TrUAPIProductExecution>(relaxed = true)
+        val removed = FakeChatMessaging()
+        val live = FakeChatMessaging()
+        api.attach(first)
+        api.bind(removed)
+        api.bind(live)
+        api.unbind(removed)
+        api.attach(next)
+        api.unbind(live)
+        verifySequence {
+            first.setChatEnabled(false)
+            first.setChatEnabled(true)
+            first.setChatEnabled(true)
+            next.setChatEnabled(true)
+            next.setChatEnabled(false)
+        }
+    }
+
+    @Test
     fun `outgoing chat calls fail with messaging-not-supported when unbound`() = runTest {
         val api = bindable()
 
@@ -33,7 +58,7 @@ class BindableProductsBotApiTest {
     @Test
     fun `outgoing chat calls route to the bound target`() = runTest {
         val api = bindable()
-        api.chatSlot.set(FakeChatMessaging(onSendMessage = { _, _ -> Result.success("m1") }))
+        api.bind(FakeChatMessaging(onSendMessage = { _, _ -> Result.success("m1") }))
 
         val result = api.sendMessage(chatIdParam, ProductBotMessage.Text("hi"))
 
@@ -44,8 +69,8 @@ class BindableProductsBotApiTest {
     fun `unbind restores the messaging-not-supported behaviour`() = runTest {
         val api = bindable()
         val messaging = FakeChatMessaging(onSendMessage = { _, _ -> Result.success("m1") })
-        api.chatSlot.set(messaging)
-        api.chatSlot.clear(messaging)
+        api.bind(messaging)
+        api.unbind(messaging)
 
         assertTrue(api.sendMessage(chatIdParam, ProductBotMessage.Text("hi")).isFailure)
     }
@@ -65,7 +90,7 @@ class BindableProductsBotApiTest {
         runCurrent()
 
         val messaging = FakeChatMessaging(rooms = flowOf(listOf(ProductChatRoom("room-1", RoomParticipation.ROOM_HOST))))
-        api.chatSlot.set(messaging)
+        api.bind(messaging)
         runCurrent()
 
         assertEquals(listOf(emptyList(), listOf("room-1")), rooms.map { list -> list.map { it.roomId } })
@@ -77,11 +102,11 @@ class BindableProductsBotApiTest {
         val api = bindable()
         val replaced = FakeChatMessaging(rooms = flowOf(listOf(ProductChatRoom("room-1", RoomParticipation.ROOM_HOST))))
         val current = FakeChatMessaging(rooms = flowOf(listOf(ProductChatRoom("room-2", RoomParticipation.ROOM_HOST))))
-        api.chatSlot.set(replaced)
-        api.chatSlot.set(current)
+        api.bind(replaced)
+        api.bind(current)
 
         // The replaced extension disposes after the new one has bound; it must not take it with it.
-        api.chatSlot.clear(replaced)
+        api.unbind(replaced)
 
         assertEquals(listOf(listOf("room-2")), listOf(api.subscribeChatRooms().first().map { it.roomId }))
     }
@@ -91,12 +116,12 @@ class BindableProductsBotApiTest {
         val api = bindable()
         val bound = MutableStateFlow(listOf(ProductChatRoom("room-1", RoomParticipation.ROOM_HOST)))
         val messaging = FakeChatMessaging(rooms = bound)
-        api.chatSlot.set(messaging)
+        api.bind(messaging)
         val rooms = mutableListOf<List<ProductChatRoom>>()
         val collector = launch { api.subscribeChatRooms().toList(rooms) }
         runCurrent()
 
-        api.chatSlot.clear(messaging)
+        api.unbind(messaging)
         runCurrent()
         bound.value = listOf(ProductChatRoom("room-2", RoomParticipation.BOT))
         runCurrent()
@@ -110,13 +135,13 @@ class BindableProductsBotApiTest {
     fun `room subscription switches to a replacement binding`() = runTest {
         val api = bindable()
         val first = FakeChatMessaging(rooms = flowOf(listOf(ProductChatRoom("room-1", RoomParticipation.ROOM_HOST))))
-        api.chatSlot.set(first)
+        api.bind(first)
         val rooms = mutableListOf<List<ProductChatRoom>>()
         val collector = launch { api.subscribeChatRooms().toList(rooms) }
         runCurrent()
 
         val second = FakeChatMessaging(rooms = flowOf(listOf(ProductChatRoom("room-2", RoomParticipation.BOT))))
-        api.chatSlot.set(second)
+        api.bind(second)
         runCurrent()
 
         assertEquals(listOf(listOf("room-1"), listOf("room-2")), rooms.map { list -> list.map { it.roomId } })

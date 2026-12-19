@@ -1783,8 +1783,8 @@ impl HostRuntime<SigningHost> {
 /// Action streams shared by every connection of one execution.
 #[derive(Clone)]
 pub struct ConnectionActions {
-	/// Chat actions the host publishes to the product.
-	pub chat: Arc<ActionChannel<truapi::latest::HostChatActionSubscribeItem>>,
+	/// Chat actions the host publishes to the product, behind the Chat binding.
+	pub chat: Arc<crate::runtime::ChatChannel>,
 	/// Renderer actions the host publishes to the product.
 	pub renderer: Arc<ActionChannel<truapi::latest::HostRendererActionSubscribeItem>>,
 	/// The `Materials` nodes that fell back in the execution's bodies.
@@ -1794,7 +1794,7 @@ pub struct ConnectionActions {
 impl Default for ConnectionActions {
 	fn default() -> Self {
 		Self {
-			chat: Arc::new(ActionChannel::chat()),
+			chat: Arc::new(crate::runtime::ChatChannel::enabled()),
 			renderer: Arc::new(ActionChannel::renderer()),
 			renderer_failures: Arc::new(ActionChannel::renderer_failures()),
 		}

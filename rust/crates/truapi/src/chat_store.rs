@@ -1,0 +1,2709 @@
+//! Dedicated Rust-owned chat storage over SQLite.
+//!
+//! The store owns product-room lifecycle, declarations, messages, reactions
+//! and the feed update transaction. It uses its own SQLite file with its own
+//! migrations, opened by the app and supplied by path through the native host
+//! configuration. The core database (`core.sqlite3`) keeps no chat tables.
+//!
+//! Product rooms are keyed by `(product_id, room_id)`. A chat key is stored on
+//! each room and namespaces product-pushed message ids; a `ChatExtension:`
+//! prefix in a chat id does not make a room a product room. The store keeps
+//! SCALE blobs verbatim for room configuration, preview, message bodies and
+//! reactions summaries, and derives the columns that readers count or search.
+//!
+//! The app owns migrations; the notification extension and other light
+//! readers use [`check_chat_store`] and [`chat_store_badge_projection`], which
+//! open the file read-only and never migrate or boot the runtime.
+
+mod migration;
+
+use std::{
+	collections::{BTreeMap, BTreeSet},
+	path::Path,
+	str::FromStr,
+	sync::{Arc, Mutex, Weak},
+};
+
+use futures::{
+	channel::mpsc,
+	stream::{self, BoxStream, StreamExt},
+};
+use parity_scale_codec::{DecodeAll, Encode};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
+use tokio::sync::watch;
+use truapi::latest::{
+	ChatBotRegistrationStatus, ChatFeedUpdate, ChatIconChange, ChatMessageBody, ChatMessageContent,
+	ChatMessageOrigin, ChatMessageStatus, ChatPreviewMessage, ChatReactionSummary, ChatRoom,
+	ChatRoomBadge, ChatRoomConfig, ChatRoomFooter, ChatRoomPreview, ChatRoomRegistrationStatus,
+	GenericError, HostChatCreateRoomError, HostChatCreateRoomRequest, HostChatDeleteRoomRequest,
+	HostChatListSubscribeItem, HostChatPostMessageError, HostChatPostMessageRequest,
+	HostChatPostMessageResponse, HostChatRegisterBotError, HostChatRegisterBotRequest,
+	HostChatRegisterBotResponse, HostChatSetRoomFooterRequest, HostChatSetRoomMetadataRequest,
+	HostChatSetRoomPreviewRequest, HostChatUpdateFeedRequest, ImageSource,
+};
+
+use crate::{
+	NativeSubscription, ProductId, Spawner,
+	host_logic::chat_rooms::{
+		ChatFeedDecision, ChatFeedMatches, ChatFeedRead, ChatFeedRoomSnapshot, ChatFeedWrite,
+		ChatHostRoomSupport, ChatMessageAuthor, ChatRoomConfigDecision, ChatStoredMessage,
+		chat_feed_decision, chat_product_message_id, chat_room_config_decision,
+		chat_stored_message_id, decode_chat_room_config, encode_chat_room_preview,
+		prepare_chat_feed_update,
+	},
+	platform::{
+		ChatFeedOutcome, ChatPlatform, ChatRoomChangeOutcome, ChatRoomState, ProductContext,
+	},
+	store::{Db, DbConfig, DbError, DbLocation},
+	unix_time::current_unix_millis,
+};
+
+pub use migration::CHAT_SCHEMA_VERSION;
+
+/// What this store keeps of a room configuration. The mobile hosts refuse a
+/// configuration other than the default, so the store refuses it too.
+const CHAT_HOST_SUPPORT: ChatHostRoomSupport =
+	ChatHostRoomSupport { product_source: false, reaction_details: false };
+
+const BUSY_TIMEOUT: core::time::Duration = core::time::Duration::from_secs(5);
+
+/// Why a chat store operation failed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+pub enum ChatStoreError {
+	/// The chat database could not be opened or read.
+	#[error("chat database: {reason}")]
+	Database {
+		/// Why the database operation failed.
+		reason: String,
+	},
+	/// The host configured no chat database.
+	#[error("chat database is not configured")]
+	NotConfigured,
+	/// The chat file has a schema version this build does not serve.
+	#[error("chat schema version {found}, expected {expected}")]
+	SchemaNotReady {
+		/// Version found in the file.
+		found: u32,
+		/// Version this build expects.
+		expected: u32,
+	},
+	/// The product hosts no room under this id.
+	#[error("chat room not found")]
+	UnknownRoom,
+	/// The room holds no message under this id.
+	#[error("chat message not found")]
+	UnknownMessage,
+	/// The host cannot keep the requested room configuration.
+	#[error("unsupported chat room configuration")]
+	UnsupportedConfig,
+	/// Stored or supplied data cannot be represented.
+	#[error("invalid chat data: {reason}")]
+	InvalidData {
+		/// What could not be represented.
+		reason: String,
+	},
+	/// An import conflicts with data the store already holds. The import
+	/// changed nothing.
+	#[error("chat import conflict: {reason}")]
+	ImportConflict {
+		/// What conflicted.
+		reason: String,
+	},
+}
+
+impl From<DbError> for ChatStoreError {
+	fn from(error: DbError) -> Self {
+		Self::Database { reason: error.to_string() }
+	}
+}
+
+impl From<rusqlite::Error> for ChatStoreError {
+	fn from(error: rusqlite::Error) -> Self {
+		Self::Database { reason: error.to_string() }
+	}
+}
+
+impl From<async_sqlite::Error> for ChatStoreError {
+	fn from(error: async_sqlite::Error) -> Self {
+		Self::Database { reason: error.to_string() }
+	}
+}
+
+/// What a light check reports about a chat database file.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ChatStoreStatus {
+	/// Path checked.
+	pub path: String,
+	/// Schema version found in the file.
+	pub schema_version: u32,
+	/// Schema version this build creates.
+	pub expected_schema_version: u32,
+	/// The file has the expected version and room ownership and badge schema.
+	pub ready: bool,
+	/// The last committed chat revision, when the file is ready.
+	pub commit_revision: Option<u64>,
+}
+
+/// How a room row projects a badge for the notification extension.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum NativeChatBadgeKind {
+	/// The host counts unread messages.
+	HostDefault,
+	/// The product declared an unread count.
+	UnreadCount,
+	/// The product declared an image badge, which adds no count.
+	Image,
+}
+
+/// One room's persisted badge projection.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ChatRoomBadgeProjection {
+	/// Product that hosts the room.
+	pub product_id: ProductId,
+	/// Room id within the product.
+	pub room_id: String,
+	/// Badge kind the preview declared.
+	pub badge_kind: NativeChatBadgeKind,
+	/// Declared count, when `badge_kind` is `UnreadCount`.
+	pub badge_count: u32,
+	/// Unread incoming display messages stored for the room.
+	pub unread_messages: u32,
+	/// What the room adds to the app badge.
+	pub contribution: u32,
+}
+
+/// Badge projection of the room rows the store owns.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ChatBadgeProjection {
+	/// Sum of every room's contribution.
+	pub total: u64,
+	/// Per-room contributions.
+	pub rooms: Vec<ChatRoomBadgeProjection>,
+}
+
+/// One earlier revision of a message: the body an edit replaced.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NativeChatRevision {
+	/// The body that was replaced.
+	pub body: ChatMessageBody,
+	/// The edit mark the message had before the edit that replaced it.
+	pub edited_at: Option<u64>,
+}
+
+/// One stored message, as native readers need it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NativeChatMessage {
+	/// Id the store keeps the message under.
+	pub stored_id: String,
+	/// Id the product knows the message by.
+	pub message_id: String,
+	/// Room the message belongs to.
+	pub room_id: String,
+	/// Who wrote the message.
+	pub author: ChatMessageAuthor,
+	/// The origin participant the product sent.
+	pub origin: ChatMessageOrigin,
+	/// Milliseconds since the Unix epoch.
+	pub timestamp: u64,
+	/// What the message says.
+	pub body: ChatMessageBody,
+	/// Where the message is on its way.
+	pub status: ChatMessageStatus,
+	/// Stored id of the quoted message, when it replies.
+	pub reply_to: Option<String>,
+	/// Product-visible id of the quoted message, when it replies.
+	pub reply_to_message_id: Option<String>,
+	/// Milliseconds since the Unix epoch of the last edit.
+	pub edited_at: Option<u64>,
+	/// `true`: the message is the welcome message of a chat request.
+	pub request: bool,
+	/// Local display order of the room; larger is newer.
+	pub order: i64,
+	/// The user has not seen this message yet.
+	pub unread: bool,
+	/// Reactions, one summary per emoji.
+	pub reactions: Vec<ChatReactionSummary>,
+	/// The single earlier revision kept for an edited message.
+	pub revision: Option<NativeChatRevision>,
+}
+
+/// One product room as native readers draw it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NativeChatRoom {
+	/// Product that hosts the room.
+	pub product_id: ProductId,
+	/// Room id within the product.
+	pub room_id: String,
+	/// Display name.
+	pub name: String,
+	/// Description shown in the room header.
+	pub description: Option<String>,
+	/// Room icon.
+	pub icon: Option<ImageSource>,
+	/// Text shown while the room has no messages.
+	pub placeholder: Option<String>,
+	/// What the room shows below its messages.
+	pub footer: ChatRoomFooter,
+	/// Room configuration, decoded from the stored SCALE bytes.
+	pub config: ChatRoomConfig,
+	/// Raw stored configuration bytes, when the product declared one.
+	pub stored_config: Option<Vec<u8>>,
+	/// Number of configuration changes stored for the room.
+	pub config_generation: u32,
+	/// Stored preview bytes: version byte `3`, then SCALE `ChatRoomPreview`.
+	pub stored_preview: Option<Vec<u8>>,
+	/// Persisted badge kind.
+	pub badge_kind: NativeChatBadgeKind,
+	/// Persisted badge count.
+	pub badge_count: u32,
+	/// Messages of the room the user has not seen.
+	pub unseen_count: u32,
+	/// The host holds a reaction of another participant the user has not seen.
+	pub unseen_reaction: bool,
+	/// The newest display message, when the room holds one.
+	pub last_message: Option<ChatPreviewMessage>,
+	/// Stored id of the newest display message.
+	pub last_message_stored_id: Option<String>,
+	/// Local order of the newest display message.
+	pub last_message_order: Option<i64>,
+	/// Timestamp of the newest display message.
+	pub last_message_timestamp: Option<u64>,
+	/// The single earlier revision of the newest display message, when any.
+	pub last_revision: Option<NativeChatRevision>,
+	/// Milliseconds since the Unix epoch when the room was first stored.
+	pub created_at: u64,
+	/// Milliseconds since the Unix epoch of the last room change.
+	pub updated_at: u64,
+}
+
+/// What a mark-seen call changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct NativeChatSeenOutcome {
+	/// Messages marked seen.
+	pub messages: u32,
+	/// Reaction rows marked seen.
+	pub reactions: u32,
+	/// Chat commit revision after the call.
+	pub commit_revision: u64,
+}
+
+/// One stored reaction of a message in an imported room.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ImportedChatReaction {
+	/// The participant that reacted: `"user"` for the host's user, otherwise
+	/// the id the host kept for the other participant.
+	pub participant_id: String,
+	/// The emoji, as stored.
+	pub emoji: String,
+	/// The user has seen the reaction.
+	pub seen: bool,
+}
+
+/// One message of an imported product room.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ImportedChatMessage {
+	/// The exact message id the native store keeps. The store keeps it
+	/// verbatim, and the product sees the same id on the wire.
+	pub message_id: String,
+	/// Who wrote the message.
+	pub author: ChatMessageAuthor,
+	/// The participant the host shows as its origin.
+	pub origin_participant_id: String,
+	/// Milliseconds since the Unix epoch.
+	pub timestamp: u64,
+	/// The message body. Only text and custom bodies can be imported.
+	pub body: ChatMessageBody,
+	/// The message status.
+	pub status: ChatMessageStatus,
+	/// The exact id of the message this one replies to, in the same room.
+	pub reply_to: Option<String>,
+	/// Milliseconds since the Unix epoch of the last edit, when edited.
+	pub edited_at: Option<u64>,
+	/// The revision the last edit replaced, when the message was edited.
+	///
+	/// It holds what the store keeps after its own edit: the text or custom
+	/// body before the last edit, and the edit mark that body had, no later
+	/// than `edited_at`. A revision without `edited_at` is refused. Older
+	/// revisions are not imported.
+	pub revision: Option<NativeChatRevision>,
+	/// Native display order in the room; smaller is older.
+	pub order: i64,
+	/// The user has not seen this message yet.
+	pub unread: bool,
+	/// Reactions stored under the message.
+	pub reactions: Vec<ImportedChatReaction>,
+}
+
+/// One existing native product room and its history, read for the move into
+/// the chat store.
+///
+/// The host reads the room out of its native store and calls
+/// [`NativeChatStore::import_product_room`] once per room. The import stores
+/// the room only if it is absent and records that the room was imported, so a
+/// retry, a later product delete, or a restart never imports the legacy rows
+/// again.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ImportedProductRoom {
+	/// Product that hosts the room.
+	pub product_id: ProductId,
+	/// Exact room id the native store keeps.
+	pub room_id: String,
+	/// Display name the native room shows.
+	pub name: String,
+	/// Room icon, when the host has one in an image source the store keeps.
+	pub icon: Option<ImageSource>,
+	/// What the room shows below its messages.
+	pub footer: ChatRoomFooter,
+	/// Milliseconds since the Unix epoch when the native room was created.
+	pub created_at: u64,
+	/// Every display message of the room, in any order; the import keeps
+	/// their native `order` inside the room.
+	pub messages: Vec<ImportedChatMessage>,
+}
+
+/// What an import of one product room did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ChatImportOutcome {
+	/// The room and its history were stored.
+	Imported,
+	/// The room was imported before. Nothing changed, including when the room
+	/// has since been deleted.
+	AlreadyImported,
+}
+
+/// Which storage owns a room that came from the legacy native product-room
+/// tables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum LegacyRoomOwnership {
+	/// The store has no record of this legacy room yet.
+	Unknown,
+	/// The room was imported, or was already created in the store. The Rust
+	/// store owns it, including a tombstone after a delete.
+	Imported,
+	/// The import could not keep the legacy room. The native tables keep it
+	/// and the store refuses to create or write a Rust copy of it.
+	Blocked,
+	/// The import failed transiently. The native tables keep the room read-only
+	/// and a later launch may import it again.
+	Pending,
+}
+
+/// Handle to the app-owned chat store, for native readers and writers.
+#[derive(uniffi::Object)]
+pub struct NativeChatStore {
+	store: Arc<SqliteChatStore>,
+	revisions: Mutex<Weak<RevisionWatch>>,
+}
+
+/// A native reader of the latest committed chat state.
+///
+/// Updates are invalidations, not a log of individual writes.
+#[uniffi::export(foreign)]
+pub trait NativeChatRevisionObserver: Send + Sync {
+	/// Refresh from the store, including on the first emission.
+	fn on_revision(&self, revision: u64);
+	/// The database closed and observation ended.
+	fn on_complete(&self);
+	/// Observation ended because the store could not read its revision.
+	fn on_error(&self, error: ChatStoreError);
+}
+
+struct RevisionWatch {
+	latest: watch::Receiver<Option<Result<u64, ChatStoreError>>>,
+	_observation: Arc<NativeSubscription>,
+}
+
+impl RevisionWatch {
+	fn start(store: &SqliteChatStore, spawner: &Spawner) -> Self {
+		let (sender, latest) = watch::channel(None);
+		let mut revisions = store.observe_revisions();
+		let observation = spawner.spawn_observation(async move {
+			while let Some(result) = revisions.next().await {
+				match result {
+					Ok(revision) => {
+						sender.send_replace(Some(Ok(revision)));
+					},
+					Err(DbError::Closed) => break,
+					Err(error) => {
+						sender.send_replace(Some(Err(error.into())));
+						break;
+					},
+				}
+			}
+		});
+		Self { latest, _observation: observation }
+	}
+
+	async fn follow(self: Arc<Self>, observer: Arc<dyn NativeChatRevisionObserver>) {
+		let mut updates = self.latest.clone();
+		loop {
+			let current = updates.borrow_and_update().clone();
+			match current {
+				Some(Ok(revision)) => observer.on_revision(revision),
+				Some(Err(error)) => return observer.on_error(error),
+				None => {},
+			}
+			if updates.changed().await.is_err() {
+				return observer.on_complete();
+			}
+		}
+	}
+}
+
+impl NativeChatStore {
+	pub(crate) fn core(&self) -> Arc<SqliteChatStore> {
+		Arc::clone(&self.store)
+	}
+}
+
+/// Open or create the chat database at `path`, applying its migrations. The
+/// app calls this for its own process; light readers never migrate.
+#[uniffi::export]
+pub fn open_chat_store(path: String) -> Result<Arc<NativeChatStore>, ChatStoreError> {
+	let store = futures::executor::block_on(SqliteChatStore::open(Path::new(&path)))?;
+	Ok(Arc::new(NativeChatStore { store: Arc::new(store), revisions: Mutex::default() }))
+}
+
+/// Check the chat database at `path` without migrating it or booting the
+/// runtime. A notification extension uses this before reading.
+#[uniffi::export]
+pub fn check_chat_store(path: String) -> Result<ChatStoreStatus, ChatStoreError> {
+	let conn = open_read_only(Path::new(&path))?;
+	let schema_version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+	let ready = schema_version == CHAT_SCHEMA_VERSION;
+	let commit_revision = if ready {
+		validate_room_schema(&conn)?;
+		some_commit_revision(&conn)?
+	} else {
+		None
+	};
+	Ok(ChatStoreStatus {
+		path,
+		schema_version,
+		expected_schema_version: CHAT_SCHEMA_VERSION,
+		ready,
+		commit_revision,
+	})
+}
+
+/// Project the app badge of the room rows in `path`, read-only. Fails with
+/// `SchemaNotReady` until the app has opened and migrated the file.
+#[uniffi::export]
+pub fn chat_store_badge_projection(path: String) -> Result<ChatBadgeProjection, ChatStoreError> {
+	let conn = open_read_only(Path::new(&path))?;
+	let schema_version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+	if schema_version != CHAT_SCHEMA_VERSION {
+		return Err(ChatStoreError::SchemaNotReady {
+			found: schema_version,
+			expected: CHAT_SCHEMA_VERSION,
+		});
+	}
+	validate_room_schema(&conn)?;
+	query_badge_projection(&conn)
+}
+
+fn validate_room_schema(conn: &Connection) -> Result<(), ChatStoreError> {
+	// The version alone does not guarantee that readers can determine room ownership.
+	conn.prepare(
+		r#"SELECT retryable
+		   FROM chat_legacy_room_blocks"#,
+	)?;
+	conn.prepare(
+		r#"SELECT owner
+		   FROM chat_legacy_room_ownership"#,
+	)?;
+	conn.prepare(
+		r#"SELECT contribution
+		   FROM chat_badge_contributions"#,
+	)?;
+	Ok(())
+}
+
+#[uniffi::export]
+impl NativeChatStore {
+	/// Rooms of `product_id`, ordered by room id, with their declarations and
+	/// last-message summaries.
+	pub async fn list_rooms(
+		&self,
+		product_id: ProductId,
+	) -> Result<Vec<NativeChatRoom>, ChatStoreError> {
+		self.store.list_rooms(&product_id).await
+	}
+
+	/// One room of `product_id`, with its declarations and summary.
+	pub async fn room(
+		&self,
+		product_id: ProductId,
+		room_id: String,
+	) -> Result<Option<NativeChatRoom>, ChatStoreError> {
+		self.store.room(&product_id, &room_id).await
+	}
+
+	/// Messages of one room in local display order, after `after_order` when
+	/// given, at most `limit` when given.
+	pub async fn messages(
+		&self,
+		product_id: ProductId,
+		room_id: String,
+		after_order: Option<i64>,
+		limit: Option<u32>,
+	) -> Result<Vec<NativeChatMessage>, ChatStoreError> {
+		self.store.messages(&product_id, &room_id, after_order, limit).await
+	}
+
+	/// Insert a host-placed room if it is absent. Answers whether it inserted
+	/// the room. A product's later `create_room` finds it and upgrades it.
+	pub async fn place_room(
+		&self,
+		product_id: ProductId,
+		room_id: String,
+		name: String,
+	) -> Result<bool, ChatStoreError> {
+		self.store.place_room(&product_id, &room_id, &name).await
+	}
+
+	/// Store a message the user wrote. `message_id` is the host id, or a new
+	/// one when `None`; `reply_to` is a stored id of the same room.
+	pub async fn append_user_message(
+		&self,
+		product_id: ProductId,
+		room_id: String,
+		message_id: Option<String>,
+		body: ChatMessageBody,
+		reply_to: Option<String>,
+		timestamp: Option<u64>,
+	) -> Result<NativeChatMessage, ChatStoreError> {
+		self.store
+			.append_user_message(&product_id, &room_id, message_id, body, reply_to, timestamp)
+			.await
+	}
+
+	/// Mark messages up to `through_order` (all when `None`) seen, and clear
+	/// the unseen mark of their reactions.
+	pub async fn mark_room_seen(
+		&self,
+		product_id: ProductId,
+		room_id: String,
+		through_order: Option<i64>,
+	) -> Result<NativeChatSeenOutcome, ChatStoreError> {
+		self.store.mark_room_seen(&product_id, &room_id, through_order).await
+	}
+
+	/// Mark only the indicated messages and reactions seen, by product-visible id.
+	/// An empty message list clears no unread messages. Deleted items are ignored.
+	pub async fn mark_messages_seen(
+		&self,
+		product_id: ProductId,
+		room_id: String,
+		message_ids: Vec<String>,
+		reaction_message_ids: Vec<String>,
+	) -> Result<NativeChatSeenOutcome, ChatStoreError> {
+		self.store
+			.write(move |conn| {
+				let room =
+					load_room(conn, &product_id, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
+				let mark = |ids: Vec<String>, sql: &str| -> Result<u32, ChatStoreError> {
+					let mut statement = conn.prepare(sql)?;
+					let mut count = 0;
+					for id in ids {
+						match resolve_message_id(conn, &room.chat_key, &id) {
+							Ok(stored_id) => count += statement.execute([stored_id])?,
+							Err(ChatStoreError::UnknownMessage) => continue,
+							Err(error) => return Err(error),
+						}
+					}
+					Ok(count_u32(count))
+				};
+				let messages = mark(
+					message_ids,
+					"UPDATE chat_messages SET unread = 0 WHERE stored_id = ?1 AND unread = 1",
+				)?;
+				let reactions = mark(
+					reaction_message_ids,
+					"UPDATE chat_message_reactions SET seen = 1 WHERE stored_id = ?1 AND seen = 0",
+				)?;
+				let commit_revision = if messages > 0 || reactions > 0 {
+					bump_revision(conn)?
+				} else {
+					commit_revision_in(conn)?
+				};
+				Ok(NativeChatSeenOutcome { messages, reactions, commit_revision })
+			})
+			.await
+	}
+
+	/// Find messages of `product_id` whose searchable text contains `query`,
+	/// newest first.
+	pub async fn search_messages(
+		&self,
+		product_id: ProductId,
+		query: String,
+		limit: u32,
+	) -> Result<Vec<NativeChatMessage>, ChatStoreError> {
+		self.store.search_messages(&product_id, &query, limit).await
+	}
+
+	/// Delete a product room with its messages, reactions, revisions and
+	/// declarations. Answers whether the room existed; a missing room is not
+	/// an error. Only the product that hosts the room is changed.
+	pub async fn delete_room(
+		&self,
+		product_id: ProductId,
+		room_id: String,
+	) -> Result<bool, ChatStoreError> {
+		self.store.delete_room(&product_id, &room_id).await
+	}
+
+	/// Checkpoint the WAL and close every connection, so the file and its
+	/// sidecars can be removed for a reset. Named `close_database` because
+	/// Kotlin's UniFFI objects already implement `AutoCloseable.close`.
+	pub async fn close_database(&self) -> Result<(), ChatStoreError> {
+		self.store.close().await
+	}
+
+	/// The chat database's monotonic commit revision.
+	pub async fn commit_revision(&self) -> Result<u64, ChatStoreError> {
+		self.store.commit_revision().await
+	}
+
+	/// Observe the current revision and subsequent commits through this handle.
+	///
+	/// Readers share one database observation until the last subscription is
+	/// cancelled. Bursts can coalesce. Writes from another process do not wake it.
+	/// Retain the subscription to receive callbacks on the native executor.
+	/// After an error, subscribe again for a fresh query. Fails if the executor
+	/// cannot start.
+	///
+	/// # Panics
+	/// Panics if another thread panicked while setting up the shared observation.
+	pub fn observe_revisions(
+		&self,
+		observer: Arc<dyn NativeChatRevisionObserver>,
+	) -> Result<Arc<NativeSubscription>, ChatStoreError> {
+		let spawner = Spawner::shared_native()
+			.map_err(|error| ChatStoreError::Database { reason: error.to_string() })?;
+		let mut active = self.revisions.lock().expect("chat observation lock poisoned");
+		let current = active.upgrade().filter(|watch| {
+			watch.latest.has_changed().is_ok() && !matches!(*watch.latest.borrow(), Some(Err(_)))
+		});
+		let watch = current.unwrap_or_else(|| {
+			let watch = Arc::new(RevisionWatch::start(&self.store, &spawner));
+			*active = Arc::downgrade(&watch);
+			watch
+		});
+		Ok(spawner.spawn_observation(watch.follow(observer)))
+	}
+
+	/// Badge projection of the rooms in this store.
+	pub async fn badge_projection(&self) -> Result<ChatBadgeProjection, ChatStoreError> {
+		self.store.badge_projection().await
+	}
+
+	/// Import one existing native product room with its history into the
+	/// store, in one transaction.
+	///
+	/// The first call for a room stores the room, its messages and their
+	/// reactions, and records the import. Every later call for the same room
+	/// answers [`ChatImportOutcome::AlreadyImported`] and changes nothing,
+	/// even after the room was deleted, so legacy rows cannot resurface. The
+	/// call fails and stores nothing when the room already exists in the
+	/// store, a message id is already stored anywhere, or the room holds
+	/// data the import cannot keep faithfully. It never replaces existing
+	/// data.
+	pub async fn import_product_room(
+		&self,
+		room: ImportedProductRoom,
+	) -> Result<ChatImportOutcome, ChatStoreError> {
+		self.store.import_product_room(room).await
+	}
+
+	/// Which storage owns a legacy native product room, if the store knows it.
+	pub async fn legacy_room_ownership(
+		&self,
+		product_id: ProductId,
+		room_id: String,
+	) -> Result<LegacyRoomOwnership, ChatStoreError> {
+		self.store.legacy_room_ownership(&product_id, &room_id).await
+	}
+
+	/// Keep a failed legacy room in native storage. The store then refuses to
+	/// create or write a room with the same product and room id.
+	pub async fn block_legacy_room(
+		&self,
+		product_id: ProductId,
+		room_id: String,
+	) -> Result<(), ChatStoreError> {
+		self.store.block_legacy_room(&product_id, &room_id).await
+	}
+
+	/// Mark a legacy room whose import failed transiently as pending retry.
+	/// Native storage keeps it read-only and the store refuses to create a Rust
+	/// copy until a later launch imports it.
+	pub async fn mark_legacy_room_pending(
+		&self,
+		product_id: ProductId,
+		room_id: String,
+	) -> Result<(), ChatStoreError> {
+		self.store.mark_legacy_room_pending(&product_id, &room_id).await
+	}
+
+	/// Edit a text message the user wrote in a product room.
+	pub async fn edit_user_message(
+		&self,
+		product_id: ProductId,
+		room_id: String,
+		message_id: String,
+		text: String,
+		edited_at: Option<u64>,
+	) -> Result<NativeChatMessage, ChatStoreError> {
+		self.store
+			.edit_user_message(
+				&product_id,
+				&room_id,
+				&message_id,
+				ChatMessageBody::Text { text },
+				edited_at,
+			)
+			.await
+	}
+
+	/// Place the user's reaction on a message of a product room.
+	pub async fn place_user_reaction(
+		&self,
+		product_id: ProductId,
+		room_id: String,
+		message_id: String,
+		emoji: String,
+	) -> Result<(), ChatStoreError> {
+		self.store.place_user_reaction(&product_id, &room_id, &message_id, &emoji).await
+	}
+
+	/// Remove the user's reaction from a message of a product room.
+	pub async fn remove_user_reaction(
+		&self,
+		product_id: ProductId,
+		room_id: String,
+		message_id: String,
+		emoji: String,
+	) -> Result<(), ChatStoreError> {
+		self.store
+			.remove_user_reaction(&product_id, &room_id, &message_id, &emoji)
+			.await
+	}
+}
+
+/// The core's owner of one dedicated chat database.
+#[derive(Clone)]
+pub struct SqliteChatStore {
+	db: Db,
+	subscriptions: Arc<Mutex<Vec<RoomSubscription>>>,
+}
+
+struct RoomSubscription {
+	product_id: ProductId,
+	sender: mpsc::UnboundedSender<Result<HostChatListSubscribeItem, GenericError>>,
+}
+
+impl SqliteChatStore {
+	/// Open or create the chat database at `path` and run its migrations.
+	pub async fn open(path: &Path) -> Result<Self, ChatStoreError> {
+		let config = DbConfig {
+			location: DbLocation::File(path.to_path_buf()),
+			migrations: migration::chat_migrations,
+			readers: 2,
+		};
+		let db = Db::open(config).await?;
+		db.read_interactive(validate_room_schema).await?;
+		Ok(Self { db, subscriptions: Arc::new(Mutex::new(Vec::new())) })
+	}
+
+	/// Checkpoint the WAL and close every connection.
+	pub async fn close(&self) -> Result<(), ChatStoreError> {
+		self.db.close().await?;
+		Ok(())
+	}
+
+	async fn write<T, F>(&self, f: F) -> Result<T, ChatStoreError>
+	where
+		F: FnOnce(&Connection) -> Result<T, ChatStoreError> + Send + 'static,
+		T: Send + 'static,
+	{
+		self.db.write_interactive(move |tx| f(tx)).await
+	}
+
+	async fn read<T, F>(&self, f: F) -> Result<T, ChatStoreError>
+	where
+		F: FnOnce(&Connection) -> Result<T, ChatStoreError> + Send + 'static,
+		T: Send + 'static,
+	{
+		self.db.read_interactive(f).await
+	}
+
+	/// The last committed chat revision.
+	pub async fn commit_revision(&self) -> Result<u64, ChatStoreError> {
+		self.read(commit_revision_in).await
+	}
+
+	fn observe_revisions(&self) -> BoxStream<'static, Result<u64, DbError>> {
+		self.db.observe(COMMIT_REVISION, |statement| {
+			statement.query_row([], |row| row.get::<_, i64>(0)).map(to_u64)
+		})
+	}
+
+	/// Badge projection of this store's rooms.
+	pub async fn badge_projection(&self) -> Result<ChatBadgeProjection, ChatStoreError> {
+		self.read(query_badge_projection).await
+	}
+
+	/// Rooms of `product_id`, ordered by room id.
+	pub async fn list_rooms(
+		&self,
+		product_id: &ProductId,
+	) -> Result<Vec<NativeChatRoom>, ChatStoreError> {
+		let product = product_id.clone();
+		self.read(move |conn| {
+			let mut stmt = conn.prepare(
+				"SELECT product_id, room_id, chat_key, name, icon, description, placeholder, footer, config, config_generation, preview, badge_kind, badge_count, created_at, updated_at FROM chat_rooms WHERE product_id = ?1 ORDER BY room_id",
+			)?;
+			let rooms = stmt
+				.query_map(params![product.as_str()], room_from_row)?
+				.collect::<Result<Vec<_>, _>>()?;
+			rooms
+				.iter()
+				.map(|room| room_summary(conn, &product, room))
+				.collect()
+		})
+		.await
+	}
+
+	/// One room of `product_id`.
+	pub async fn room(
+		&self,
+		product_id: &ProductId,
+		room_id: &str,
+	) -> Result<Option<NativeChatRoom>, ChatStoreError> {
+		let product = product_id.clone();
+		let room_id = room_id.to_owned();
+		self.read(move |conn| {
+			load_room(conn, &product, &room_id)?
+				.map(|room| room_summary(conn, &product, &room))
+				.transpose()
+		})
+		.await
+	}
+
+	/// Messages of one room in local display order.
+	pub async fn messages(
+		&self,
+		product_id: &ProductId,
+		room_id: &str,
+		after_order: Option<i64>,
+		limit: Option<u32>,
+	) -> Result<Vec<NativeChatMessage>, ChatStoreError> {
+		let product = product_id.clone();
+		let room_id = room_id.to_owned();
+		self.read(move |conn| {
+			let Some(room) = load_room(conn, &product, &room_id)? else {
+				return Ok(Vec::new());
+			};
+			let limit = limit.map(i64::from).unwrap_or(-1);
+			let mut stmt = conn.prepare(
+				"SELECT stored_id, chat_key, room_id, author, origin_participant_id, timestamp, body, body_kind, searchable_content, status, reply_to, edited_at, request, unread, order_seq, revision_body, revision_edited_at FROM chat_messages WHERE chat_key = ?1 AND (?2 IS NULL OR order_seq > ?2) ORDER BY order_seq ASC LIMIT ?3",
+			)?;
+			let rows = stmt
+				.query_map(params![room.chat_key, after_order, limit], message_row_from)?
+				.collect::<Result<Vec<_>, _>>()?;
+			rows.iter().map(|row| native_message_from_row(conn, row)).collect()
+		})
+		.await
+	}
+
+	/// Insert a host-placed room if it is absent. Answers whether it inserted
+	/// the room; a product's later `create_room` finds it and upgrades it.
+	/// Current room subscribers are notified after an actual insertion.
+	pub async fn place_room(
+		&self,
+		product_id: &ProductId,
+		room_id: &str,
+		name: &str,
+	) -> Result<bool, ChatStoreError> {
+		let product = product_id.clone();
+		let room_id = room_id.to_owned();
+		let name = name.to_owned();
+		let inserted = self
+			.write(move |conn| {
+				if legacy_room_blocked(conn, &product, &room_id)?
+					|| load_room(conn, &product, &room_id)?.is_some()
+				{
+					return Ok(false);
+				}
+				let now = to_i64(current_unix_millis());
+				let chat_key = product_chat_key(&product, &room_id);
+				let inserted = conn.execute(
+					"INSERT INTO chat_rooms (product_id, room_id, chat_key, name, icon, description, placeholder, footer, config, config_generation, preview, badge_kind, badge_count, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, NULL, NULL, NULL, NULL, NULL, 0, NULL, 0, 0, ?5, ?5) ON CONFLICT(product_id, room_id) DO NOTHING",
+					params![product.as_str(), room_id, chat_key, name, now],
+				)?;
+				if inserted > 0 {
+					bump_revision(conn)?;
+					Ok(true)
+				} else {
+					Ok(false)
+				}
+			})
+			.await?;
+		if inserted {
+			self.publish_room_list(product_id.clone()).await;
+		}
+		Ok(inserted)
+	}
+
+	/// Import one existing native product room in one write transaction.
+	pub async fn import_product_room(
+		&self,
+		room: ImportedProductRoom,
+	) -> Result<ChatImportOutcome, ChatStoreError> {
+		let product_id = room.product_id.clone();
+		let imported = self.write(move |conn| import_room_in(conn, room)).await?;
+		if imported {
+			self.publish_room_list(product_id).await;
+			Ok(ChatImportOutcome::Imported)
+		} else {
+			Ok(ChatImportOutcome::AlreadyImported)
+		}
+	}
+
+	/// Which storage owns a legacy native product room.
+	pub async fn legacy_room_ownership(
+		&self,
+		product_id: &ProductId,
+		room_id: &str,
+	) -> Result<LegacyRoomOwnership, ChatStoreError> {
+		let product = product_id.clone();
+		let room_id = room_id.to_owned();
+		self.read(move |conn| {
+			let imported: i64 = conn.query_row(
+				"SELECT EXISTS(SELECT 1 FROM chat_imported_rooms WHERE product_id = ?1 AND room_id = ?2)",
+				params![product.as_str(), room_id],
+				|row| row.get(0),
+			)?;
+			if imported != 0 || load_room(conn, &product, &room_id)?.is_some() {
+				return Ok(LegacyRoomOwnership::Imported);
+			}
+			match legacy_room_block_retryable(conn, &product, &room_id)? {
+				Some(true) => Ok(LegacyRoomOwnership::Pending),
+				Some(false) => Ok(LegacyRoomOwnership::Blocked),
+				None => Ok(LegacyRoomOwnership::Unknown),
+			}
+		})
+		.await
+	}
+
+	/// Keep a failed legacy room native. The store never creates a Rust copy
+	/// of a blocked room and never imports it again.
+	pub async fn block_legacy_room(
+		&self,
+		product_id: &ProductId,
+		room_id: &str,
+	) -> Result<(), ChatStoreError> {
+		let product = product_id.clone();
+		let room_id = room_id.to_owned();
+		self.write(move |conn| {
+			if legacy_room_imported_or_active(conn, &product, &room_id)? {
+				return Ok(());
+			}
+			let existing = legacy_room_block_retryable(conn, &product, &room_id)?;
+			let changed = match existing {
+				Some(false) => false,
+				Some(true) => {
+					conn.execute(
+						"UPDATE chat_legacy_room_blocks SET retryable = 0, blocked_at = ?3 WHERE product_id = ?1 AND room_id = ?2",
+						params![product.as_str(), room_id, to_i64(current_unix_millis())],
+					)?;
+					true
+				},
+				None => {
+					conn.execute(
+						"INSERT INTO chat_legacy_room_blocks (product_id, room_id, blocked_at, retryable) VALUES (?1, ?2, ?3, 0)",
+						params![product.as_str(), room_id, to_i64(current_unix_millis())],
+					)?;
+					true
+				},
+			};
+			if changed {
+				bump_revision(conn)?;
+			}
+			Ok(())
+		})
+		.await
+	}
+
+	/// Mark a legacy room with a transient import failure as pending retry.
+	/// Native storage keeps ownership; a later import may still store it.
+	pub async fn mark_legacy_room_pending(
+		&self,
+		product_id: &ProductId,
+		room_id: &str,
+	) -> Result<(), ChatStoreError> {
+		let product = product_id.clone();
+		let room_id = room_id.to_owned();
+		self.write(move |conn| {
+			if legacy_room_imported_or_active(conn, &product, &room_id)?
+				|| legacy_room_block_retryable(conn, &product, &room_id)?.is_some()
+			{
+				return Ok(());
+			}
+			conn.execute(
+				"INSERT INTO chat_legacy_room_blocks (product_id, room_id, blocked_at, retryable) VALUES (?1, ?2, ?3, 1)",
+				params![product.as_str(), room_id, to_i64(current_unix_millis())],
+			)?;
+			bump_revision(conn)?;
+			Ok(())
+		})
+		.await
+	}
+
+	/// Edit a message the user wrote in a host-stored product room.
+	pub async fn edit_user_message(
+		&self,
+		product_id: &ProductId,
+		room_id: &str,
+		message_id: &str,
+		body: ChatMessageBody,
+		edited_at: Option<u64>,
+	) -> Result<NativeChatMessage, ChatStoreError> {
+		let product = product_id.clone();
+		let room_id = room_id.to_owned();
+		let message_id = message_id.to_owned();
+		self.write(move |conn| {
+			let room = load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
+			let stored_id = resolve_message_id(conn, &room.chat_key, &message_id)?;
+			let current = load_message_row(conn, &room.chat_key, &stored_id)?
+				.ok_or(ChatStoreError::UnknownMessage)?;
+			if author_from_code(current.author)? != ChatMessageAuthor::User {
+				return Err(ChatStoreError::InvalidData {
+					reason: "only the user's message can be edited".into(),
+				});
+			}
+			if !matches!(body, ChatMessageBody::Text { .. } | ChatMessageBody::RichText { .. }) {
+				return Err(ChatStoreError::InvalidData {
+					reason: "only text messages can be edited".into(),
+				});
+			}
+			let (body_bytes, body_kind, searchable) = encode_body_parts(&body);
+			let edited_at = edited_at.unwrap_or_else(current_unix_millis);
+			conn.execute(
+				"UPDATE chat_messages SET revision_body = ?1, revision_edited_at = ?2, body = ?3, body_kind = ?4, searchable_content = ?5, edited_at = ?6 WHERE chat_key = ?7 AND stored_id = ?8",
+				params![
+					current.body,
+					current.edited_at.map(to_i64),
+					body_bytes,
+					body_kind,
+					searchable,
+					to_i64(edited_at),
+					room.chat_key,
+					stored_id,
+				],
+			)?;
+			bump_revision(conn)?;
+			let row = load_message_row(conn, &room.chat_key, &stored_id)?
+				.ok_or(ChatStoreError::UnknownMessage)?;
+			native_message_from_row(conn, &row)
+		})
+		.await
+	}
+
+	/// Place the user's reaction on a message of a host-stored product room.
+	pub async fn place_user_reaction(
+		&self,
+		product_id: &ProductId,
+		room_id: &str,
+		message_id: &str,
+		emoji: &str,
+	) -> Result<(), ChatStoreError> {
+		if emoji.is_empty() {
+			return Err(ChatStoreError::InvalidData { reason: "emoji must not be empty".into() });
+		}
+		let product = product_id.clone();
+		let room_id = room_id.to_owned();
+		let message_id = message_id.to_owned();
+		let emoji = emoji.to_owned();
+		self.write(move |conn| {
+			let room = load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
+			let stored_id = resolve_message_id(conn, &room.chat_key, &message_id)?;
+			let inserted = conn.execute(
+				"INSERT OR IGNORE INTO chat_message_reactions (stored_id, participant_id, emoji, seen) VALUES (?1, 'user', ?2, 1)",
+				params![stored_id, emoji],
+			)?;
+			if inserted > 0 {
+				bump_revision(conn)?;
+			}
+			Ok(())
+		})
+		.await
+	}
+
+	/// Remove the user's reaction from a message of a host-stored product room.
+	pub async fn remove_user_reaction(
+		&self,
+		product_id: &ProductId,
+		room_id: &str,
+		message_id: &str,
+		emoji: &str,
+	) -> Result<(), ChatStoreError> {
+		let product = product_id.clone();
+		let room_id = room_id.to_owned();
+		let message_id = message_id.to_owned();
+		let emoji = emoji.to_owned();
+		self.write(move |conn| {
+			let room = load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
+			let stored_id = resolve_message_id(conn, &room.chat_key, &message_id)?;
+			let deleted = conn.execute(
+				"DELETE FROM chat_message_reactions WHERE stored_id = ?1 AND participant_id = 'user' AND emoji = ?2",
+				params![stored_id, emoji],
+			)?;
+			if deleted > 0 {
+				bump_revision(conn)?;
+			}
+			Ok(())
+		})
+		.await
+	}
+
+	/// Store a message the user wrote.
+	pub async fn append_user_message(
+		&self,
+		product_id: &ProductId,
+		room_id: &str,
+		message_id: Option<String>,
+		body: ChatMessageBody,
+		reply_to: Option<String>,
+		timestamp: Option<u64>,
+	) -> Result<NativeChatMessage, ChatStoreError> {
+		let product = product_id.clone();
+		let room_id = room_id.to_owned();
+		self.write(move |conn| {
+			let room = load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
+			let stored_id = match message_id {
+				Some(id) if !id.is_empty() => id,
+				Some(_) => {
+					return Err(ChatStoreError::InvalidData {
+						reason: "message id must not be empty".into(),
+					});
+				},
+				None => new_message_id(),
+			};
+			if chat_product_message_id(&room.chat_key, &stored_id) != stored_id ||
+				message_exists(conn, &stored_id)? ||
+				message_in_room(conn, &room.chat_key, &chat_stored_message_id(&room.chat_key, &stored_id))?
+			{
+				return Err(ChatStoreError::InvalidData {
+					reason: format!("message id already stored: {stored_id}"),
+				});
+			}
+			if let Some(reply_to) = &reply_to
+				&& !message_in_room(conn, &room.chat_key, reply_to)?
+			{
+				return Err(ChatStoreError::UnknownMessage);
+			}
+			let (body_bytes, body_kind, searchable) = encode_body_parts(&body);
+			let order = next_order(conn)?;
+			let timestamp = timestamp.unwrap_or_else(current_unix_millis);
+			conn.execute(
+				"INSERT INTO chat_messages (stored_id, chat_key, room_id, author, origin_participant_id, timestamp, body, body_kind, searchable_content, status, reply_to, edited_at, request, unread, order_seq, revision_body, revision_edited_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, 0, 0, ?12, NULL, NULL)",
+				params![
+					stored_id,
+					room.chat_key,
+					room.room_id,
+					author_code(ChatMessageAuthor::User),
+					"user",
+					to_i64(timestamp),
+					body_bytes,
+					body_kind,
+					searchable,
+					status_code(ChatMessageStatus::Sent),
+					reply_to,
+					order,
+				],
+			)?;
+			bump_revision(conn)?;
+			let row = load_message_row(conn, &room.chat_key, &stored_id)?
+				.ok_or(ChatStoreError::UnknownMessage)?;
+			native_message_from_row(conn, &row)
+		})
+		.await
+	}
+
+	/// Mark messages up to `through_order`, or all messages, seen.
+	pub async fn mark_room_seen(
+		&self,
+		product_id: &ProductId,
+		room_id: &str,
+		through_order: Option<i64>,
+	) -> Result<NativeChatSeenOutcome, ChatStoreError> {
+		let product = product_id.clone();
+		let room_id = room_id.to_owned();
+		self.write(move |conn| {
+			let room = load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
+			let messages = conn.execute(
+				"UPDATE chat_messages SET unread = 0 WHERE chat_key = ?1 AND unread = 1 AND (?2 IS NULL OR order_seq <= ?2)",
+				params![room.chat_key, through_order],
+			)?;
+			let reactions = conn.execute(
+				"UPDATE chat_message_reactions SET seen = 1 WHERE seen = 0 AND stored_id IN (SELECT stored_id FROM chat_messages WHERE chat_key = ?1 AND (?2 IS NULL OR order_seq <= ?2))",
+				params![room.chat_key, through_order],
+			)?;
+			let revision = if messages > 0 || reactions > 0 {
+				bump_revision(conn)?
+			} else {
+				commit_revision_in(conn)?
+			};
+			Ok(NativeChatSeenOutcome {
+				messages: count_u32(messages),
+				reactions: count_u32(reactions),
+				commit_revision: revision,
+			})
+		})
+		.await
+	}
+
+	/// Find messages of `product_id` whose searchable text contains `query`.
+	pub async fn search_messages(
+		&self,
+		product_id: &ProductId,
+		query: &str,
+		limit: u32,
+	) -> Result<Vec<NativeChatMessage>, ChatStoreError> {
+		let product = product_id.clone();
+		let pattern = format!("%{}%", escape_like(query));
+		self.read(move |conn| {
+			let limit = i64::from(limit.min(200));
+			let mut stmt = conn.prepare(
+				"SELECT m.stored_id, m.chat_key, m.room_id, m.author, m.origin_participant_id, m.timestamp, m.body, m.body_kind, m.searchable_content, m.status, m.reply_to, m.edited_at, m.request, m.unread, m.order_seq, m.revision_body, m.revision_edited_at FROM chat_messages m JOIN chat_rooms r ON r.chat_key = m.chat_key WHERE r.product_id = ?1 AND m.searchable_content LIKE ?2 ESCAPE '\\' ORDER BY m.order_seq DESC LIMIT ?3",
+			)?;
+			let rows = stmt
+				.query_map(params![product.as_str(), pattern, limit], message_row_from)?
+				.collect::<Result<Vec<_>, _>>()?;
+			rows.iter().map(|row| native_message_from_row(conn, row)).collect()
+		})
+		.await
+	}
+
+	/// All product rooms of `product_id` as the product list sees them.
+	async fn platform_rooms(
+		&self,
+		product_id: &ProductId,
+	) -> Result<Vec<ChatRoom>, ChatStoreError> {
+		let product = product_id.clone();
+		self.read(move |conn| {
+			let mut stmt = conn
+				.prepare("SELECT room_id FROM chat_rooms WHERE product_id = ?1 ORDER BY room_id")?;
+			let rooms = stmt
+				.query_map(params![product.as_str()], |row| {
+					Ok(ChatRoom {
+						room_id: row.get(0)?,
+						participating_as: truapi::latest::ChatRoomParticipation::RoomHost,
+					})
+				})?
+				.collect::<Result<Vec<_>, _>>()?;
+			Ok(rooms)
+		})
+		.await
+	}
+
+	async fn room_list_item(
+		&self,
+		product_id: &ProductId,
+	) -> Result<HostChatListSubscribeItem, GenericError> {
+		let rooms = self.platform_rooms(product_id).await.map_err(store_error)?;
+		Ok(HostChatListSubscribeItem { rooms })
+	}
+
+	async fn publish_room_list(&self, product_id: ProductId) {
+		let Ok(item) = self.room_list_item(&product_id).await else {
+			return;
+		};
+		let mut subscriptions =
+			self.subscriptions.lock().expect("chat room subscriptions mutex poisoned");
+		subscriptions.retain(|subscription| {
+			!subscription.sender.is_closed() &&
+				(subscription.product_id != product_id ||
+					subscription.sender.unbounded_send(Ok(item.clone())).is_ok())
+		});
+	}
+
+	/// Delete a product room and its history. Answers whether it existed.
+	pub async fn delete_room(
+		&self,
+		product_id: &ProductId,
+		room_id: &str,
+	) -> Result<bool, ChatStoreError> {
+		let product = product_id.clone();
+		let room_id = room_id.to_owned();
+		let deleted = self
+			.write(move |conn| {
+				let deleted = conn.execute(
+					"DELETE FROM chat_rooms WHERE product_id = ?1 AND room_id = ?2",
+					params![product.as_str(), room_id],
+				)?;
+				if deleted > 0 {
+					bump_revision(conn)?;
+				}
+				Ok(deleted > 0)
+			})
+			.await?;
+		if deleted {
+			self.publish_room_list(product_id.clone()).await;
+		}
+		Ok(deleted)
+	}
+
+	/// Decide and apply one feed update in one write transaction.
+	pub async fn update_feed_atomic(
+		&self,
+		product: &ProductContext,
+		request: HostChatUpdateFeedRequest,
+	) -> Result<ChatFeedOutcome, GenericError> {
+		let product_id = product.product_id.clone();
+		let HostChatUpdateFeedRequest { room_id, update } = request;
+		self.write(move |conn| {
+			let prepared = prepare_chat_feed_update(update);
+			let snapshot = read_feed_snapshot(conn, &product_id, &room_id, prepared.read())?;
+			match chat_feed_decision(&prepared, snapshot.as_ref()) {
+				Err(_) => Err(ChatStoreError::InvalidData {
+					reason: format!(
+						"the store read messages that room {room_id} was not asked for"
+					),
+				}),
+				Ok(ChatFeedDecision::Refuse { error }) => Ok(ChatFeedOutcome::Refused { error }),
+				Ok(ChatFeedDecision::Apply { write: ChatFeedWrite::Nothing }) => {
+					Ok(ChatFeedOutcome::Applied)
+				},
+				Ok(ChatFeedDecision::Apply { write }) => {
+					let room = load_room(conn, &product_id, &room_id)?
+						.ok_or(ChatStoreError::UnknownRoom)?;
+					apply_feed_write(conn, &room, write, prepared.update())?;
+					bump_revision(conn)?;
+					Ok(ChatFeedOutcome::Applied)
+				},
+			}
+		})
+		.await
+		.map_err(store_error)
+	}
+}
+
+#[async_trait::async_trait]
+impl ChatPlatform for SqliteChatStore {
+	async fn create_chat_room(
+		&self,
+		product: &ProductContext,
+		room_id: String,
+		request: HostChatCreateRoomRequest,
+	) -> Result<ChatRoomRegistrationStatus, HostChatCreateRoomError> {
+		let product_id = product.product_id.clone();
+		let HostChatCreateRoomRequest { name, icon, config, .. } = request;
+		let result = self
+			.write(move |conn| {
+				if legacy_room_blocked(conn, &product_id, &room_id)? {
+					return Err(ChatStoreError::InvalidData {
+						reason: format!(
+							"room {room_id} stays in legacy native storage and cannot be created in the chat store"
+						),
+					});
+				}
+				let now = to_i64(current_unix_millis());
+				let icon_bytes = icon.as_ref().map(Encode::encode);
+				let existing = load_room(conn, &product_id, &room_id)?;
+				let stored_config = existing.as_ref().and_then(|room| room.config.clone());
+				let decision = chat_room_config_decision(
+					stored_config,
+					config,
+					CHAT_HOST_SUPPORT,
+				);
+				let status = if let Some(existing) = existing {
+					let (config_bytes, config_generation, discard_history) = match decision {
+						ChatRoomConfigDecision::Unsupported => {
+							return Err(ChatStoreError::UnsupportedConfig);
+						},
+						ChatRoomConfigDecision::Unchanged => (
+							existing.config.clone(),
+							existing.config_generation,
+							false,
+						),
+						ChatRoomConfigDecision::Store { config, discard_history } => (
+							Some(config),
+							existing.config_generation + 1,
+							discard_history,
+						),
+					};
+					let changed = existing.name != name ||
+						existing.icon != icon_bytes ||
+						existing.config != config_bytes ||
+						existing.config_generation != config_generation ||
+						discard_history;
+					if changed {
+						if discard_history {
+							conn.execute(
+								"DELETE FROM chat_messages WHERE chat_key = ?1",
+								params![existing.chat_key],
+							)?;
+						}
+						let preview = if discard_history { None } else { existing.preview };
+						let (badge_kind, badge_count) = if discard_history {
+							(0, 0)
+						} else {
+							(existing.badge_kind, existing.badge_count)
+						};
+						conn.execute(
+							"UPDATE chat_rooms SET name = ?1, icon = ?2, config = ?3, config_generation = ?4, preview = ?5, badge_kind = ?6, badge_count = ?7, updated_at = ?8 WHERE product_id = ?9 AND room_id = ?10",
+							params![
+								name,
+								icon_bytes,
+								config_bytes,
+								to_i64(u64::from(config_generation)),
+								preview,
+								badge_kind,
+								badge_count,
+								now,
+								product_id.as_str(),
+								room_id,
+							],
+						)?;
+						bump_revision(conn)?;
+					}
+					ChatRoomRegistrationStatus::Exists
+				} else {
+					let (config_bytes, config_generation): (Option<Vec<u8>>, u32) = match decision {
+						ChatRoomConfigDecision::Unsupported => {
+							return Err(ChatStoreError::UnsupportedConfig);
+						},
+						ChatRoomConfigDecision::Unchanged => (None, 0),
+						ChatRoomConfigDecision::Store { config, .. } => (Some(config), 1),
+					};
+					let chat_key = product_chat_key(&product_id, &room_id);
+					conn.execute(
+						"INSERT INTO chat_rooms (product_id, room_id, chat_key, name, icon, description, placeholder, footer, config, config_generation, preview, badge_kind, badge_count, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, NULL, NULL, NULL, ?6, ?7, NULL, 0, 0, ?8, ?8)",
+						params![
+							product_id.as_str(),
+							room_id,
+							chat_key,
+							name,
+							icon_bytes,
+							config_bytes,
+							to_i64(u64::from(config_generation)),
+							now,
+						],
+					)?;
+					bump_revision(conn)?;
+					ChatRoomRegistrationStatus::New
+				};
+				Ok(status)
+			})
+			.await;
+		match result {
+			Ok(status) => {
+				if status == ChatRoomRegistrationStatus::New {
+					self.publish_room_list(product.product_id.clone()).await;
+				}
+				Ok(status)
+			},
+			Err(ChatStoreError::UnsupportedConfig) => {
+				Err(HostChatCreateRoomError::UnsupportedConfig)
+			},
+			Err(error) => Err(HostChatCreateRoomError::Unknown { reason: error.to_string() }),
+		}
+	}
+
+	async fn register_chat_bot(
+		&self,
+		product: &ProductContext,
+		request: HostChatRegisterBotRequest,
+	) -> Result<HostChatRegisterBotResponse, HostChatRegisterBotError> {
+		let product_id = product.product_id.clone();
+		let result = self
+			.write(move |conn| {
+				let now = to_i64(current_unix_millis());
+				let inserted = conn.execute(
+					"INSERT INTO chat_bots (product_id, bot_id, name, icon, created_at) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(product_id, bot_id) DO NOTHING",
+					params![product_id.as_str(), request.bot_id, request.name, request.icon, now],
+				)?;
+				if inserted > 0 {
+					bump_revision(conn)?;
+					Ok(ChatBotRegistrationStatus::New)
+				} else {
+					Ok(ChatBotRegistrationStatus::Exists)
+				}
+			})
+			.await;
+		result
+			.map(|status| HostChatRegisterBotResponse { status })
+			.map_err(|error| HostChatRegisterBotError::Unknown { reason: error.to_string() })
+	}
+
+	async fn post_chat_message(
+		&self,
+		product: &ProductContext,
+		request: HostChatPostMessageRequest,
+	) -> Result<HostChatPostMessageResponse, HostChatPostMessageError> {
+		let body = post_message_body(request.payload, request.alt)
+			.map_err(|reason| HostChatPostMessageError::Unknown { reason })?;
+		let product_id = product.product_id.clone();
+		let room_id = request.room_id;
+		let result = self
+			.write(move |conn| {
+				let room =
+					load_room(conn, &product_id, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
+				let stored_id = new_message_id();
+				let (body_bytes, body_kind, searchable) = encode_body_parts(&body);
+				let order = next_order(conn)?;
+				let now = to_i64(current_unix_millis());
+				conn.execute(
+					"INSERT INTO chat_messages (stored_id, chat_key, room_id, author, origin_participant_id, timestamp, body, body_kind, searchable_content, status, reply_to, edited_at, request, unread, order_seq, revision_body, revision_edited_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, NULL, 0, 1, ?11, NULL, NULL)",
+					params![
+						stored_id,
+						room.chat_key,
+						room.room_id,
+						author_code(ChatMessageAuthor::Product),
+						"product",
+						now,
+						body_bytes,
+						body_kind,
+						searchable,
+						status_code(ChatMessageStatus::Sent),
+						order,
+					],
+				)?;
+				bump_revision(conn)?;
+				Ok(stored_id)
+			})
+			.await;
+		result
+			.map(|message_id| HostChatPostMessageResponse { message_id })
+			.map_err(|error| HostChatPostMessageError::Unknown { reason: error.to_string() })
+	}
+
+	async fn set_chat_room_footer(
+		&self,
+		product: &ProductContext,
+		request: HostChatSetRoomFooterRequest,
+	) -> Result<(), GenericError> {
+		let product_id = product.product_id.clone();
+		let footer = match request.footer {
+			ChatRoomFooter::TextInput => None,
+			footer => Some(footer.encode()),
+		};
+		self.write(move |conn| {
+			let room = load_room(conn, &product_id, &request.room_id)?
+				.ok_or(ChatStoreError::UnknownRoom)?;
+			if room.footer != footer {
+				conn.execute(
+					"UPDATE chat_rooms SET footer = ?1, updated_at = ?2 WHERE product_id = ?3 AND room_id = ?4",
+					params![
+						footer,
+						to_i64(current_unix_millis()),
+						product_id.as_str(),
+						request.room_id,
+					],
+				)?;
+				bump_revision(conn)?;
+			}
+			Ok(())
+		})
+		.await
+		.map_err(store_error)
+	}
+
+	fn subscribe_chat_rooms(
+		&self,
+		product: &ProductContext,
+	) -> BoxStream<'static, Result<HostChatListSubscribeItem, GenericError>> {
+		let (sender, receiver) = mpsc::unbounded();
+		self.subscriptions
+			.lock()
+			.expect("chat room subscriptions mutex poisoned")
+			.push(RoomSubscription { product_id: product.product_id.clone(), sender });
+		let store = self.clone();
+		let product_id = product.product_id.clone();
+		stream::once(async move { store.room_list_item(&product_id).await })
+			.chain(receiver)
+			.boxed()
+	}
+
+	async fn chat_room(
+		&self,
+		product: &ProductContext,
+		room_id: String,
+	) -> Result<ChatRoomState, GenericError> {
+		let product_id = product.product_id.clone();
+		self.read(move |conn| {
+			Ok(load_room(conn, &product_id, &room_id)?
+				.map(|room| ChatRoomState::Hosted { config: room_config(&room) }))
+		})
+		.await
+		.map(|room| room.unwrap_or(ChatRoomState::Unknown))
+		.map_err(store_error)
+	}
+
+	async fn set_chat_room_metadata(
+		&self,
+		product: &ProductContext,
+		request: HostChatSetRoomMetadataRequest,
+	) -> Result<ChatRoomChangeOutcome, GenericError> {
+		let product_id = product.product_id.clone();
+		self.write(move |conn| {
+			let room = load_room(conn, &product_id, &request.room_id)?
+				.ok_or(ChatStoreError::UnknownRoom)?;
+			let icon = match &request.metadata.icon {
+				ChatIconChange::Keep => room.icon.clone(),
+				ChatIconChange::Remove => None,
+				ChatIconChange::Set(icon) => Some(icon.encode()),
+			};
+			let changed = room.name != request.metadata.name ||
+				room.description != request.metadata.description ||
+				room.placeholder != request.metadata.placeholder ||
+				room.icon != icon;
+			if changed {
+				conn.execute(
+					"UPDATE chat_rooms SET name = ?1, description = ?2, placeholder = ?3, icon = ?4, updated_at = ?5 WHERE product_id = ?6 AND room_id = ?7",
+					params![
+						request.metadata.name,
+						request.metadata.description,
+						request.metadata.placeholder,
+						icon,
+						to_i64(current_unix_millis()),
+						product_id.as_str(),
+						request.room_id,
+					],
+				)?;
+				bump_revision(conn)?;
+			}
+			Ok(ChatRoomChangeOutcome::Applied)
+		})
+		.await
+		.map_err(store_error)
+	}
+
+	async fn set_chat_room_preview(
+		&self,
+		product: &ProductContext,
+		request: HostChatSetRoomPreviewRequest,
+	) -> Result<ChatRoomChangeOutcome, GenericError> {
+		let product_id = product.product_id.clone();
+		let (badge_kind, badge_count) = badge_columns(&request.preview);
+		let preview = encode_chat_room_preview(request.preview);
+		self.write(move |conn| {
+			let room = load_room(conn, &product_id, &request.room_id)?
+				.ok_or(ChatStoreError::UnknownRoom)?;
+			if room.preview.as_deref() != Some(preview.as_slice()) ||
+				room.badge_kind != badge_kind ||
+				room.badge_count != badge_count
+			{
+				conn.execute(
+					"UPDATE chat_rooms SET preview = ?1, badge_kind = ?2, badge_count = ?3, updated_at = ?4 WHERE product_id = ?5 AND room_id = ?6",
+					params![
+						preview,
+						badge_kind,
+						badge_count,
+						to_i64(current_unix_millis()),
+						product_id.as_str(),
+						request.room_id,
+					],
+				)?;
+				bump_revision(conn)?;
+			}
+			Ok(ChatRoomChangeOutcome::Applied)
+		})
+		.await
+		.map_err(store_error)
+	}
+
+	async fn delete_chat_room(
+		&self,
+		product: &ProductContext,
+		request: HostChatDeleteRoomRequest,
+	) -> Result<ChatRoomChangeOutcome, GenericError> {
+		self.delete_room(&product.product_id, &request.room_id)
+			.await
+			.map_err(store_error)?;
+		Ok(ChatRoomChangeOutcome::Applied)
+	}
+
+	async fn update_chat_feed(
+		&self,
+		product: &ProductContext,
+		request: HostChatUpdateFeedRequest,
+		_persist: bool,
+	) -> Result<ChatFeedOutcome, GenericError> {
+		self.update_feed_atomic(product, request).await
+	}
+}
+
+struct RoomRow {
+	room_id: String,
+	chat_key: String,
+	name: String,
+	icon: Option<Vec<u8>>,
+	description: Option<String>,
+	placeholder: Option<String>,
+	footer: Option<Vec<u8>>,
+	config: Option<Vec<u8>>,
+	config_generation: u32,
+	preview: Option<Vec<u8>>,
+	badge_kind: i64,
+	badge_count: i64,
+	created_at: u64,
+	updated_at: u64,
+}
+
+struct MessageRow {
+	stored_id: String,
+	chat_key: String,
+	room_id: String,
+	author: i64,
+	origin_participant_id: String,
+	timestamp: u64,
+	body: Vec<u8>,
+	status: i64,
+	reply_to: Option<String>,
+	edited_at: Option<u64>,
+	request: bool,
+	unread: bool,
+	order_seq: i64,
+	revision_body: Option<Vec<u8>>,
+	revision_edited_at: Option<u64>,
+}
+
+const ROOM_COLUMNS: &str = "product_id, room_id, chat_key, name, icon, description, placeholder, footer, config, config_generation, preview, badge_kind, badge_count, created_at, updated_at";
+const MESSAGE_COLUMNS: &str = "stored_id, chat_key, room_id, author, origin_participant_id, timestamp, body, body_kind, searchable_content, status, reply_to, edited_at, request, unread, order_seq, revision_body, revision_edited_at";
+
+fn room_from_row(row: &Row<'_>) -> rusqlite::Result<RoomRow> {
+	Ok(RoomRow {
+		room_id: row.get(1)?,
+		chat_key: row.get(2)?,
+		name: row.get(3)?,
+		icon: row.get(4)?,
+		description: row.get(5)?,
+		placeholder: row.get(6)?,
+		footer: row.get(7)?,
+		config: row.get(8)?,
+		config_generation: to_u32(row.get::<_, i64>(9)?),
+		preview: row.get(10)?,
+		badge_kind: row.get(11)?,
+		badge_count: row.get(12)?,
+		created_at: to_u64(row.get::<_, i64>(13)?),
+		updated_at: to_u64(row.get::<_, i64>(14)?),
+	})
+}
+
+fn message_row_from(row: &Row<'_>) -> rusqlite::Result<MessageRow> {
+	Ok(MessageRow {
+		stored_id: row.get(0)?,
+		chat_key: row.get(1)?,
+		room_id: row.get(2)?,
+		author: row.get(3)?,
+		origin_participant_id: row.get(4)?,
+		timestamp: to_u64(row.get::<_, i64>(5)?),
+		body: row.get(6)?,
+		status: row.get(9)?,
+		reply_to: row.get(10)?,
+		edited_at: row.get::<_, Option<i64>>(11)?.map(to_u64),
+		request: row.get::<_, i64>(12)? != 0,
+		unread: row.get::<_, i64>(13)? != 0,
+		order_seq: row.get(14)?,
+		revision_body: row.get(15)?,
+		revision_edited_at: row.get::<_, Option<i64>>(16)?.map(to_u64),
+	})
+}
+
+fn load_room(
+	conn: &Connection,
+	product_id: &ProductId,
+	room_id: &str,
+) -> Result<Option<RoomRow>, ChatStoreError> {
+	if legacy_room_blocked(conn, product_id, room_id)? {
+		return Ok(None);
+	}
+	let sql =
+		format!("SELECT {ROOM_COLUMNS} FROM chat_rooms WHERE product_id = ?1 AND room_id = ?2");
+	Ok(conn
+		.query_row(&sql, params![product_id.as_str(), room_id], room_from_row)
+		.optional()?)
+}
+
+fn legacy_room_blocked(
+	conn: &Connection,
+	product_id: &ProductId,
+	room_id: &str,
+) -> Result<bool, ChatStoreError> {
+	Ok(legacy_room_block_retryable(conn, product_id, room_id)?.is_some())
+}
+
+fn legacy_room_block_retryable(
+	conn: &Connection,
+	product_id: &ProductId,
+	room_id: &str,
+) -> Result<Option<bool>, ChatStoreError> {
+	let retryable: Option<i64> = conn
+		.query_row(
+			"SELECT retryable FROM chat_legacy_room_blocks WHERE product_id = ?1 AND room_id = ?2",
+			params![product_id.as_str(), room_id],
+			|row| row.get(0),
+		)
+		.optional()?;
+	Ok(retryable.map(|value| value != 0))
+}
+
+fn legacy_room_imported_or_active(
+	conn: &Connection,
+	product_id: &ProductId,
+	room_id: &str,
+) -> Result<bool, ChatStoreError> {
+	let imported_or_active: i64 = conn.query_row(
+		"SELECT EXISTS(SELECT 1 FROM chat_imported_rooms WHERE product_id = ?1 AND room_id = ?2) OR EXISTS(SELECT 1 FROM chat_rooms WHERE product_id = ?1 AND room_id = ?2)",
+		params![product_id.as_str(), room_id],
+		|row| row.get(0),
+	)?;
+	Ok(imported_or_active != 0)
+}
+
+fn resolve_message_id(
+	conn: &Connection,
+	chat_key: &str,
+	message_id: &str,
+) -> Result<String, ChatStoreError> {
+	let pushed_id = chat_stored_message_id(chat_key, message_id);
+	if message_in_room(conn, chat_key, &pushed_id)? {
+		return Ok(pushed_id);
+	}
+	if chat_product_message_id(chat_key, message_id) == message_id &&
+		message_in_room(conn, chat_key, message_id)?
+	{
+		return Ok(message_id.to_owned());
+	}
+	Err(ChatStoreError::UnknownMessage)
+}
+
+fn load_message_row(
+	conn: &Connection,
+	chat_key: &str,
+	stored_id: &str,
+) -> Result<Option<MessageRow>, ChatStoreError> {
+	let sql = format!(
+		"SELECT {MESSAGE_COLUMNS} FROM chat_messages WHERE chat_key = ?1 AND stored_id = ?2"
+	);
+	Ok(conn
+		.query_row(&sql, params![chat_key, stored_id], message_row_from)
+		.optional()?)
+}
+
+fn room_config(room: &RoomRow) -> ChatRoomConfig {
+	room.config.clone().and_then(decode_chat_room_config).unwrap_or_default()
+}
+
+fn room_footer(room: &RoomRow) -> ChatRoomFooter {
+	room.footer
+		.as_ref()
+		.and_then(|bytes| ChatRoomFooter::decode_all(&mut bytes.as_slice()).ok())
+		.unwrap_or(ChatRoomFooter::TextInput)
+}
+
+fn room_icon(room: &RoomRow) -> Option<ImageSource> {
+	room.icon
+		.as_ref()
+		.and_then(|bytes| ImageSource::decode_all(&mut bytes.as_slice()).ok())
+}
+
+fn room_badge_kind(kind: i64) -> Result<NativeChatBadgeKind, ChatStoreError> {
+	match kind {
+		0 => Ok(NativeChatBadgeKind::HostDefault),
+		1 => Ok(NativeChatBadgeKind::UnreadCount),
+		2 => Ok(NativeChatBadgeKind::Image),
+		other => {
+			Err(ChatStoreError::InvalidData { reason: format!("unknown chat badge kind {other}") })
+		},
+	}
+}
+
+fn room_summary(
+	conn: &Connection,
+	product_id: &ProductId,
+	room: &RoomRow,
+) -> Result<NativeChatRoom, ChatStoreError> {
+	let config = room_config(room);
+	let badge_kind = room_badge_kind(room.badge_kind)?;
+	let unseen_count: i64 = conn.query_row(
+		"SELECT COUNT(*) FROM chat_messages WHERE chat_key = ?1 AND unread = 1 AND author != ?2 AND body_kind != 2",
+		params![room.chat_key, author_code(ChatMessageAuthor::User)],
+		|row| row.get(0),
+	)?;
+	let unseen_reaction: bool = conn.query_row(
+		"SELECT EXISTS(SELECT 1 FROM chat_message_reactions r JOIN chat_messages m ON m.stored_id = r.stored_id WHERE m.chat_key = ?1 AND r.seen = 0)",
+		params![room.chat_key],
+		|row| row.get::<_, i64>(0).map(|value| value != 0),
+	)?;
+	let sql = format!(
+		"SELECT {MESSAGE_COLUMNS} FROM chat_messages WHERE chat_key = ?1 AND body_kind != 2 ORDER BY order_seq DESC LIMIT 1"
+	);
+	let last = conn.query_row(&sql, params![room.chat_key], message_row_from).optional()?;
+	let (last_message, last_message_order, last_message_timestamp, last_revision) = match &last {
+		Some(message) => {
+			let body = decode_body(&message.body)?;
+			let preview = ChatPreviewMessage {
+				message_id: chat_product_message_id(&room.chat_key, &message.stored_id),
+				origin: ChatMessageOrigin { participant_id: message.origin_participant_id.clone() },
+				timestamp: message.timestamp,
+				body,
+				status: status_from_code(message.status)?,
+				reply_to: message
+					.reply_to
+					.as_deref()
+					.map(|id| chat_product_message_id(&room.chat_key, id)),
+				edited_at: message.edited_at,
+				request: message.request,
+			};
+			let revision = message
+				.revision_body
+				.as_ref()
+				.map(|bytes| -> Result<NativeChatRevision, ChatStoreError> {
+					Ok(NativeChatRevision {
+						body: decode_body(bytes)?,
+						edited_at: message.revision_edited_at,
+					})
+				})
+				.transpose()?;
+			(Some(preview), Some(message.order_seq), Some(message.timestamp), revision)
+		},
+		None => (None, None, None, None),
+	};
+	Ok(NativeChatRoom {
+		product_id: product_id.clone(),
+		room_id: room.room_id.clone(),
+		name: room.name.clone(),
+		description: room.description.clone(),
+		icon: room_icon(room),
+		placeholder: room.placeholder.clone(),
+		footer: room_footer(room),
+		config,
+		stored_config: room.config.clone(),
+		config_generation: room.config_generation,
+		stored_preview: room.preview.clone(),
+		badge_kind,
+		badge_count: to_u32(room.badge_count),
+		unseen_count: to_u32(unseen_count),
+		unseen_reaction,
+		last_message,
+		last_message_stored_id: last.as_ref().map(|message| message.stored_id.clone()),
+		last_message_order,
+		last_message_timestamp,
+		last_revision,
+		created_at: room.created_at,
+		updated_at: room.updated_at,
+	})
+}
+
+fn native_message_from_row(
+	conn: &Connection,
+	row: &MessageRow,
+) -> Result<NativeChatMessage, ChatStoreError> {
+	let body = decode_body(&row.body)?;
+	let reactions = load_reactions(conn, &row.stored_id)?;
+	let revision = row
+		.revision_body
+		.as_ref()
+		.map(|bytes| -> Result<NativeChatRevision, ChatStoreError> {
+			Ok(NativeChatRevision { body: decode_body(bytes)?, edited_at: row.revision_edited_at })
+		})
+		.transpose()?;
+	Ok(NativeChatMessage {
+		stored_id: row.stored_id.clone(),
+		message_id: chat_product_message_id(&row.chat_key, &row.stored_id),
+		room_id: row.room_id.clone(),
+		author: author_from_code(row.author)?,
+		origin: ChatMessageOrigin { participant_id: row.origin_participant_id.clone() },
+		timestamp: row.timestamp,
+		body,
+		status: status_from_code(row.status)?,
+		reply_to: row.reply_to.clone(),
+		reply_to_message_id: row
+			.reply_to
+			.as_deref()
+			.map(|id| chat_product_message_id(&row.chat_key, id)),
+		edited_at: row.edited_at,
+		request: row.request,
+		order: row.order_seq,
+		unread: row.unread,
+		reactions,
+		revision,
+	})
+}
+
+fn load_reactions(
+	conn: &Connection,
+	stored_id: &str,
+) -> Result<Vec<ChatReactionSummary>, ChatStoreError> {
+	let mut stmt = conn.prepare(
+		"SELECT emoji, participant_id, seen FROM chat_message_reactions WHERE stored_id = ?1 ORDER BY emoji ASC, participant_id ASC",
+	)?;
+	let mut reactions: BTreeMap<String, (u32, bool, bool)> = BTreeMap::new();
+	let rows = stmt.query_map(params![stored_id], |row| {
+		Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)? != 0))
+	})?;
+	for row in rows {
+		let (emoji, participant_id, seen) = row?;
+		let entry = reactions.entry(emoji).or_insert((0, false, false));
+		entry.0 = entry.0.saturating_add(1);
+		if participant_id == "user" {
+			entry.1 = true;
+		}
+		if !seen {
+			entry.2 = true;
+		}
+	}
+	Ok(reactions
+		.into_iter()
+		.map(|(emoji, (count, reacted_by_user, unseen))| ChatReactionSummary {
+			emoji,
+			count,
+			reacted_by_user,
+			unseen,
+		})
+		.collect())
+}
+
+fn read_feed_snapshot(
+	conn: &Connection,
+	product_id: &ProductId,
+	room_id: &str,
+	read: &ChatFeedRead,
+) -> Result<Option<ChatFeedRoomSnapshot>, ChatStoreError> {
+	let Some(room) = load_room(conn, product_id, room_id)? else {
+		return Ok(None);
+	};
+	let chat_key = room.chat_key.as_str();
+	let matches = |id: &str| -> Result<ChatFeedMatches, ChatStoreError> {
+		Ok(ChatFeedMatches {
+			pushed: stored_message_at(conn, chat_key, &chat_stored_message_id(chat_key, id))?,
+			bare: if chat_product_message_id(chat_key, id) == id {
+				stored_message_at(conn, chat_key, id)?
+			} else {
+				None
+			},
+		})
+	};
+	let persist = !room_config(&room).product_source;
+	Ok(Some(ChatFeedRoomSnapshot {
+		chat_key: chat_key.to_owned(),
+		persist,
+		target: matches(&read.message_id)?,
+		reply_to: read.reply_to.as_deref().map(matches).transpose()?.unwrap_or_default(),
+	}))
+}
+
+fn stored_message_at(
+	conn: &Connection,
+	chat_key: &str,
+	stored_id: &str,
+) -> Result<Option<ChatStoredMessage>, ChatStoreError> {
+	let author: Option<i64> = conn
+		.query_row(
+			"SELECT author FROM chat_messages WHERE chat_key = ?1 AND stored_id = ?2",
+			params![chat_key, stored_id],
+			|row| row.get(0),
+		)
+		.optional()?;
+	author
+		.map(|author| {
+			Ok(ChatStoredMessage {
+				stored_id: stored_id.to_owned(),
+				author: author_from_code(author)?,
+			})
+		})
+		.transpose()
+}
+
+fn apply_feed_write(
+	conn: &Connection,
+	room: &RoomRow,
+	write: ChatFeedWrite,
+	update: &ChatFeedUpdate,
+) -> Result<(), ChatStoreError> {
+	match write {
+		ChatFeedWrite::Insert { stored_id, reply_to } => {
+			let ChatFeedUpdate::New(message) = update else {
+				return Err(ChatStoreError::InvalidData {
+					reason: "an insert needs a new message update".into(),
+				});
+			};
+			let (body_bytes, body_kind, searchable) = encode_body_parts(&message.body);
+			let order = next_order(conn)?;
+			conn.execute(
+				"INSERT INTO chat_messages (stored_id, chat_key, room_id, author, origin_participant_id, timestamp, body, body_kind, searchable_content, status, reply_to, edited_at, request, unread, order_seq, revision_body, revision_edited_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1, ?14, NULL, NULL)",
+				params![
+					stored_id,
+					room.chat_key,
+					room.room_id,
+					author_code(ChatMessageAuthor::Product),
+					message.origin.participant_id,
+					to_i64(message.timestamp),
+					body_bytes,
+					body_kind,
+					searchable,
+					status_code(message.status),
+					reply_to,
+					message.edited_at.map(to_i64),
+					i64::from(message.request),
+					order,
+				],
+			)?;
+			Ok(())
+		},
+		ChatFeedWrite::Edit { stored_id, edited_at } => {
+			let ChatFeedUpdate::Edited { body, .. } = update else {
+				return Err(ChatStoreError::InvalidData {
+					reason: "an edit needs an edited update".into(),
+				});
+			};
+			let current = load_message_row(conn, &room.chat_key, &stored_id)?
+				.ok_or(ChatStoreError::UnknownMessage)?;
+			let (body_bytes, body_kind, searchable) = encode_body_parts(body);
+			let updated = conn.execute(
+				"UPDATE chat_messages SET revision_body = ?1, revision_edited_at = ?2, body = ?3, body_kind = ?4, searchable_content = ?5, edited_at = ?6 WHERE chat_key = ?7 AND stored_id = ?8",
+				params![
+					current.body,
+					current.edited_at.map(to_i64),
+					body_bytes,
+					body_kind,
+					searchable,
+					to_i64(edited_at),
+					room.chat_key,
+					stored_id,
+				],
+			)?;
+			if updated == 0 {
+				return Err(ChatStoreError::UnknownMessage);
+			}
+			Ok(())
+		},
+		ChatFeedWrite::Replace { stored_id, reply_to } => {
+			let ChatFeedUpdate::Replaced(message) = update else {
+				return Err(ChatStoreError::InvalidData {
+					reason: "a replace needs a replaced update".into(),
+				});
+			};
+			let (body_bytes, body_kind, searchable) = encode_body_parts(&message.body);
+			let updated = conn.execute(
+				"UPDATE chat_messages SET body = ?1, body_kind = ?2, searchable_content = ?3, reply_to = ?4 WHERE chat_key = ?5 AND stored_id = ?6",
+				params![
+					body_bytes,
+					body_kind,
+					searchable,
+					reply_to,
+					room.chat_key,
+					stored_id,
+				],
+			)?;
+			if updated == 0 {
+				return Err(ChatStoreError::UnknownMessage);
+			}
+			Ok(())
+		},
+		ChatFeedWrite::PlaceReaction { stored_id, participant_id, emoji } => {
+			ensure_message_in_room(conn, &room.chat_key, &stored_id)?;
+			let seen = if participant_id == "user" { 1 } else { 0 };
+			conn.execute(
+				"INSERT OR IGNORE INTO chat_message_reactions (stored_id, participant_id, emoji, seen) VALUES (?1, ?2, ?3, ?4)",
+				params![stored_id, participant_id, emoji, seen],
+			)?;
+			Ok(())
+		},
+		ChatFeedWrite::RemoveReaction { stored_id, participant_id, emoji } => {
+			ensure_message_in_room(conn, &room.chat_key, &stored_id)?;
+			conn.execute(
+				"DELETE FROM chat_message_reactions WHERE stored_id = ?1 AND participant_id = ?2 AND emoji = ?3",
+				params![stored_id, participant_id, emoji],
+			)?;
+			Ok(())
+		},
+		ChatFeedWrite::SetStatus { stored_id, status } => {
+			let updated = conn.execute(
+				"UPDATE chat_messages SET status = ?1 WHERE chat_key = ?2 AND stored_id = ?3",
+				params![status_code(status), room.chat_key, stored_id],
+			)?;
+			if updated == 0 {
+				return Err(ChatStoreError::UnknownMessage);
+			}
+			Ok(())
+		},
+		ChatFeedWrite::Delete { stored_id } => {
+			let deleted = conn.execute(
+				"DELETE FROM chat_messages WHERE chat_key = ?1 AND stored_id = ?2",
+				params![room.chat_key, stored_id],
+			)?;
+			if deleted == 0 {
+				return Err(ChatStoreError::UnknownMessage);
+			}
+			Ok(())
+		},
+		ChatFeedWrite::Nothing => Ok(()),
+	}
+}
+
+fn ensure_message_in_room(
+	conn: &Connection,
+	chat_key: &str,
+	stored_id: &str,
+) -> Result<(), ChatStoreError> {
+	if message_in_room(conn, chat_key, stored_id)? {
+		Ok(())
+	} else {
+		Err(ChatStoreError::UnknownMessage)
+	}
+}
+
+fn message_in_room(
+	conn: &Connection,
+	chat_key: &str,
+	stored_id: &str,
+) -> Result<bool, ChatStoreError> {
+	let exists: i64 = conn.query_row(
+		"SELECT EXISTS(SELECT 1 FROM chat_messages WHERE chat_key = ?1 AND stored_id = ?2)",
+		params![chat_key, stored_id],
+		|row| row.get(0),
+	)?;
+	Ok(exists != 0)
+}
+
+fn message_exists(conn: &Connection, stored_id: &str) -> Result<bool, ChatStoreError> {
+	let exists: i64 = conn.query_row(
+		"SELECT EXISTS(SELECT 1 FROM chat_messages WHERE stored_id = ?1)",
+		params![stored_id],
+		|row| row.get(0),
+	)?;
+	Ok(exists != 0)
+}
+
+fn next_order(conn: &Connection) -> Result<i64, ChatStoreError> {
+	let current: i64 =
+		conn.query_row("SELECT next_order FROM chat_meta WHERE id = 1", [], |row| row.get(0))?;
+	let next = current + 1;
+	conn.execute("UPDATE chat_meta SET next_order = ?1 WHERE id = 1", params![next])?;
+	Ok(next)
+}
+
+const COMMIT_REVISION: &str = r#"
+	SELECT commit_revision
+	FROM chat_meta
+	WHERE id = 1
+"#;
+
+fn commit_revision_in(conn: &Connection) -> Result<u64, ChatStoreError> {
+	let revision: i64 = conn.query_row(COMMIT_REVISION, [], |row| row.get(0))?;
+	Ok(to_u64(revision))
+}
+
+fn some_commit_revision(conn: &Connection) -> Result<Option<u64>, ChatStoreError> {
+	let revision: Option<i64> = conn.query_row(COMMIT_REVISION, [], |row| row.get(0)).optional()?;
+	revision.map(|value| Ok(to_u64(value))).transpose()
+}
+
+fn bump_revision(conn: &Connection) -> Result<u64, ChatStoreError> {
+	conn.execute("UPDATE chat_meta SET commit_revision = commit_revision + 1 WHERE id = 1", [])?;
+	commit_revision_in(conn)
+}
+
+fn query_badge_projection(conn: &Connection) -> Result<ChatBadgeProjection, ChatStoreError> {
+	let mut stmt = conn.prepare(
+		"SELECT product_id, room_id, badge_kind, badge_count, unread_messages, contribution FROM chat_badge_contributions ORDER BY product_id, room_id",
+	)?;
+	let rooms = stmt
+		.query_map([], |row| {
+			Ok((
+				row.get::<_, String>(0)?,
+				row.get::<_, String>(1)?,
+				row.get::<_, i64>(2)?,
+				row.get::<_, i64>(3)?,
+				row.get::<_, i64>(4)?,
+				row.get::<_, i64>(5)?,
+			))
+		})?
+		.collect::<Result<Vec<_>, _>>()?;
+	let mut total = 0u64;
+	let mut projections = Vec::with_capacity(rooms.len());
+	for (product_id, room_id, badge_kind, badge_count, unread_messages, contribution) in rooms {
+		let product =
+			ProductId::from_str(&product_id).map_err(|error| ChatStoreError::InvalidData {
+				reason: format!("stored product id {product_id:?}: {error}"),
+			})?;
+		let badge_kind = room_badge_kind(badge_kind)?;
+		let unread_messages = to_u32(unread_messages);
+		let badge_count = to_u32(badge_count);
+		let contribution = to_u32(contribution);
+		total = total.saturating_add(u64::from(contribution));
+		projections.push(ChatRoomBadgeProjection {
+			product_id: product,
+			room_id,
+			badge_kind,
+			badge_count,
+			unread_messages,
+			contribution,
+		});
+	}
+	Ok(ChatBadgeProjection { total, rooms: projections })
+}
+
+fn badge_columns(preview: &ChatRoomPreview) -> (i64, i64) {
+	match &preview.badge {
+		None => (0, 0),
+		Some(ChatRoomBadge::UnreadCount { count }) => (1, i64::from(*count)),
+		Some(ChatRoomBadge::Image { .. }) => (2, 0),
+	}
+}
+
+fn post_message_body(
+	content: ChatMessageContent,
+	alt: Option<String>,
+) -> Result<ChatMessageBody, String> {
+	match content {
+		ChatMessageContent::Text { text } => Ok(ChatMessageBody::Text { text }),
+		ChatMessageContent::Custom(custom) => Ok(ChatMessageBody::Custom {
+			message: truapi::latest::ChatCustomBody {
+				message_type: custom.message_type,
+				payload: custom.payload,
+			},
+			alt,
+		}),
+		ChatMessageContent::RichText(_) => Err("this host cannot store a rich text message".into()),
+		ChatMessageContent::Actions(_) => Err("this host cannot store an actions message".into()),
+		ChatMessageContent::File(_) => Err("this host cannot store a file message".into()),
+		ChatMessageContent::Reaction(_) => Err("this host cannot store a reaction message".into()),
+		ChatMessageContent::ReactionRemoved(_) => {
+			Err("this host cannot store a reaction removal message".into())
+		},
+	}
+}
+
+fn encode_body_parts(body: &ChatMessageBody) -> (Vec<u8>, i64, String) {
+	let kind = match body {
+		ChatMessageBody::Text { .. } => 0,
+		ChatMessageBody::RichText { .. } => 1,
+		ChatMessageBody::Event(_) => 2,
+		ChatMessageBody::Call(_) => 3,
+		ChatMessageBody::Payment(_) => 4,
+		ChatMessageBody::Custom { .. } => 5,
+	};
+	let searchable = match body {
+		ChatMessageBody::Text { text } => text.clone(),
+		ChatMessageBody::RichText { text, .. } => text.clone().unwrap_or_default(),
+		ChatMessageBody::Custom { alt, .. } => alt.clone().unwrap_or_default(),
+		ChatMessageBody::Event(_) | ChatMessageBody::Call(_) | ChatMessageBody::Payment(_) => {
+			String::new()
+		},
+	};
+	(body.encode(), kind, searchable)
+}
+
+fn decode_body(bytes: &[u8]) -> Result<ChatMessageBody, ChatStoreError> {
+	ChatMessageBody::decode_all(&mut &bytes[..]).map_err(|error| ChatStoreError::InvalidData {
+		reason: format!("stored message body: {error}"),
+	})
+}
+
+fn author_code(author: ChatMessageAuthor) -> i64 {
+	match author {
+		ChatMessageAuthor::User => 0,
+		ChatMessageAuthor::Product => 1,
+		ChatMessageAuthor::Other => 2,
+	}
+}
+
+fn author_from_code(code: i64) -> Result<ChatMessageAuthor, ChatStoreError> {
+	match code {
+		0 => Ok(ChatMessageAuthor::User),
+		1 => Ok(ChatMessageAuthor::Product),
+		2 => Ok(ChatMessageAuthor::Other),
+		other => {
+			Err(ChatStoreError::InvalidData { reason: format!("unknown message author {other}") })
+		},
+	}
+}
+
+fn status_code(status: ChatMessageStatus) -> i64 {
+	match status {
+		ChatMessageStatus::Preparing => 0,
+		ChatMessageStatus::Sent => 1,
+		ChatMessageStatus::Delivered => 2,
+		ChatMessageStatus::Read => 3,
+		ChatMessageStatus::Failed => 4,
+	}
+}
+
+fn status_from_code(code: i64) -> Result<ChatMessageStatus, ChatStoreError> {
+	match code {
+		0 => Ok(ChatMessageStatus::Preparing),
+		1 => Ok(ChatMessageStatus::Sent),
+		2 => Ok(ChatMessageStatus::Delivered),
+		3 => Ok(ChatMessageStatus::Read),
+		4 => Ok(ChatMessageStatus::Failed),
+		other => {
+			Err(ChatStoreError::InvalidData { reason: format!("unknown message status {other}") })
+		},
+	}
+}
+
+/// Import one native product room inside the caller's write transaction.
+/// Answers whether this call stored the room; `false` means the room was
+/// imported before and nothing changed.
+fn import_room_in(conn: &Connection, room: ImportedProductRoom) -> Result<bool, ChatStoreError> {
+	let ImportedProductRoom { product_id, room_id, name, icon, mut footer, created_at, messages } =
+		room;
+	if room_id.is_empty() {
+		return Err(ChatStoreError::InvalidData { reason: "room id must not be empty".into() });
+	}
+	if name.is_empty() {
+		return Err(ChatStoreError::InvalidData { reason: "room name must not be empty".into() });
+	}
+	let already_imported: i64 = conn.query_row(
+		"SELECT EXISTS(SELECT 1 FROM chat_imported_rooms WHERE product_id = ?1 AND room_id = ?2)",
+		params![product_id.as_str(), room_id],
+		|row| row.get(0),
+	)?;
+	if already_imported != 0 {
+		return Ok(false);
+	}
+	if matches!(legacy_room_block_retryable(conn, &product_id, &room_id)?, Some(false)) {
+		return Ok(false);
+	}
+	if load_room(conn, &product_id, &room_id)?.is_some() {
+		return Err(ChatStoreError::ImportConflict {
+			reason: format!("room {room_id} already exists in the store and was not imported"),
+		});
+	}
+
+	if let ChatRoomFooter::Card(card) = &mut footer {
+		card.message_type =
+			crate::platform::validate_chat_custom_type(&card.message_type, &card.payload)
+				.map_err(|error| ChatStoreError::InvalidData { reason: error.to_string() })?;
+	}
+	let chat_key = product_chat_key(&product_id, &room_id);
+	let importable = |body: &ChatMessageBody| {
+		matches!(body, ChatMessageBody::Text { .. } | ChatMessageBody::Custom { .. })
+	};
+	let mut message_ids = BTreeSet::new();
+	for message in &messages {
+		if message.message_id.is_empty() {
+			return Err(ChatStoreError::InvalidData {
+				reason: "message id must not be empty".into(),
+			});
+		}
+		if message.origin_participant_id.is_empty() {
+			return Err(ChatStoreError::InvalidData {
+				reason: format!("message {} has no origin participant", message.message_id),
+			});
+		}
+		if chat_product_message_id(&chat_key, &message.message_id) != message.message_id {
+			return Err(ChatStoreError::InvalidData {
+				reason: format!(
+					"message id {} starts with its room's stored id prefix and would change on the wire",
+					message.message_id
+				),
+			});
+		}
+		if !message_ids.insert(message.message_id.as_str()) {
+			return Err(ChatStoreError::ImportConflict {
+				reason: format!("message id {} appears twice in the room", message.message_id),
+			});
+		}
+		if message_exists(conn, &message.message_id)? {
+			return Err(ChatStoreError::ImportConflict {
+				reason: format!("message id {} is already stored", message.message_id),
+			});
+		}
+		if !importable(&message.body) {
+			return Err(ChatStoreError::InvalidData {
+				reason: format!(
+					"message {} has a body kind the store does not import",
+					message.message_id
+				),
+			});
+		}
+		if let Some(revision) = &message.revision {
+			let Some(edited_at) = message.edited_at else {
+				return Err(ChatStoreError::InvalidData {
+					reason: format!(
+						"message {} has an earlier revision but no edit mark",
+						message.message_id
+					),
+				});
+			};
+			if !importable(&revision.body) {
+				return Err(ChatStoreError::InvalidData {
+					reason: format!(
+						"message {} has a revision body kind the store does not import",
+						message.message_id
+					),
+				});
+			}
+			if revision
+				.edited_at
+				.is_some_and(|revision_edited_at| revision_edited_at > edited_at)
+			{
+				return Err(ChatStoreError::InvalidData {
+					reason: format!(
+						"message {} has a revision edited after its last edit",
+						message.message_id
+					),
+				});
+			}
+		}
+		let mut reactions = BTreeSet::new();
+		for reaction in &message.reactions {
+			if reaction.participant_id.is_empty() || reaction.emoji.is_empty() {
+				return Err(ChatStoreError::InvalidData {
+					reason: format!("message {} has an empty reaction", message.message_id),
+				});
+			}
+			if !reactions.insert((reaction.participant_id.as_str(), reaction.emoji.as_str())) {
+				return Err(ChatStoreError::InvalidData {
+					reason: format!(
+						"message {} has the same reaction of one participant twice",
+						message.message_id
+					),
+				});
+			}
+		}
+	}
+	for message in &messages {
+		if let Some(reply_to) = &message.reply_to &&
+			!message_ids.contains(reply_to.as_str())
+		{
+			return Err(ChatStoreError::InvalidData {
+				reason: format!(
+					"message {} replies to a message outside the room: {reply_to}",
+					message.message_id
+				),
+			});
+		}
+	}
+
+	let mut ordered: Vec<&ImportedChatMessage> = messages.iter().collect();
+	ordered.sort_by_key(|message| (message.order, message.timestamp, message.message_id.as_str()));
+
+	let now = to_i64(current_unix_millis());
+	let created_at = to_i64(created_at);
+	let icon_bytes = icon.as_ref().map(Encode::encode);
+	let footer_bytes = match footer {
+		ChatRoomFooter::TextInput => None,
+		footer => Some(footer.encode()),
+	};
+	conn.execute(
+		"INSERT INTO chat_rooms (product_id, room_id, chat_key, name, icon, description, placeholder, footer, config, config_generation, preview, badge_kind, badge_count, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, NULL, NULL, ?6, NULL, 0, NULL, 0, 0, ?7, ?7)",
+		params![
+			product_id.as_str(),
+			room_id,
+			chat_key,
+			name,
+			icon_bytes,
+			footer_bytes,
+			created_at,
+		],
+	)?;
+	for message in ordered {
+		let (body_bytes, body_kind, searchable) = encode_body_parts(&message.body);
+		let order = next_order(conn)?;
+		let revision_body = message.revision.as_ref().map(|revision| revision.body.encode());
+		let revision_edited_at =
+			message.revision.as_ref().and_then(|revision| revision.edited_at).map(to_i64);
+		conn.execute(
+			r#"INSERT INTO chat_messages (
+			       stored_id, chat_key, room_id, author, origin_participant_id, timestamp,
+			       body, body_kind, searchable_content, status, reply_to, edited_at,
+			       request, unread, order_seq, revision_body, revision_edited_at
+			   )
+			   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?14, ?15, ?16)"#,
+			params![
+				message.message_id,
+				chat_key,
+				room_id,
+				author_code(message.author),
+				message.origin_participant_id,
+				to_i64(message.timestamp),
+				body_bytes,
+				body_kind,
+				searchable,
+				status_code(message.status),
+				message.reply_to,
+				message.edited_at.map(to_i64),
+				i64::from(message.unread),
+				order,
+				revision_body,
+				revision_edited_at,
+			],
+		)?;
+		for reaction in &message.reactions {
+			let seen = i64::from(reaction.seen || reaction.participant_id == "user");
+			conn.execute(
+				"INSERT INTO chat_message_reactions (stored_id, participant_id, emoji, seen) VALUES (?1, ?2, ?3, ?4)",
+				params![message.message_id, reaction.participant_id, reaction.emoji, seen],
+			)?;
+		}
+	}
+	conn.execute(
+		"INSERT INTO chat_imported_rooms (product_id, room_id, imported_at) VALUES (?1, ?2, ?3)",
+		params![product_id.as_str(), room_id, now],
+	)?;
+	conn.execute(
+		"DELETE FROM chat_legacy_room_blocks WHERE product_id = ?1 AND room_id = ?2 AND retryable = 1",
+		params![product_id.as_str(), room_id],
+	)?;
+	bump_revision(conn)?;
+	Ok(true)
+}
+
+fn product_chat_key(product_id: &ProductId, room_id: &str) -> String {
+	format!(
+		"product:{}:{}:{}:{room_id}",
+		product_id.as_str().len(),
+		product_id.as_str(),
+		room_id.len()
+	)
+}
+
+fn new_message_id() -> String {
+	format!("message-{}", nanoid::nanoid!())
+}
+
+fn escape_like(input: &str) -> String {
+	input.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
+}
+
+fn open_read_only(path: &Path) -> Result<Connection, ChatStoreError> {
+	let conn = Connection::open_with_flags(
+		path,
+		OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+	)?;
+	conn.busy_timeout(BUSY_TIMEOUT)?;
+	Ok(conn)
+}
+
+fn store_error(error: ChatStoreError) -> GenericError {
+	GenericError { reason: error.to_string() }
+}
+
+fn count_u32(value: usize) -> u32 {
+	u32::try_from(value).unwrap_or(u32::MAX)
+}
+
+fn to_i64(value: u64) -> i64 {
+	i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+fn to_u64(value: i64) -> u64 {
+	u64::try_from(value).unwrap_or_default()
+}
+
+fn to_u32(value: i64) -> u32 {
+	u32::try_from(value.max(0)).unwrap_or(u32::MAX)
+}
+
+#[cfg(test)]
+mod tests;

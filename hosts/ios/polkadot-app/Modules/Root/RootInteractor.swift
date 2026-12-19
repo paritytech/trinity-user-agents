@@ -165,6 +165,7 @@ final class RootInteractor {
             return
         }
 
+        await initializer.prepareChatStore()
         guard !Task.isCancelled, claimOutcome() else { return }
 
         await completeSetup()

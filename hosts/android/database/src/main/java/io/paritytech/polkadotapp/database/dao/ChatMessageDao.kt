@@ -136,6 +136,9 @@ abstract class ChatMessageDao {
     @Query("SELECT * FROM chat_messages WHERE chatId = :chatId ORDER BY sortOrder ASC, timestamp ASC")
     abstract suspend fun getMessages(chatId: ByteArray): List<ChatMessageLocal>
 
+    @Query("SELECT * FROM chat_messages WHERE chatId = :chatId AND isInternal = 0 ORDER BY sortOrder ASC, timestamp ASC, id ASC")
+    abstract suspend fun getMessagesForImport(chatId: ByteArray): List<ChatMessageLocal>
+
     @Query("SELECT * FROM chat_messages WHERE updatedAt > :after ORDER BY updatedAt ASC")
     abstract suspend fun getMessagesUpdatedAfter(after: Long): List<ChatMessageLocal>
 

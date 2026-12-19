@@ -23,6 +23,9 @@ abstract class ChatRoomDao {
     @Query("SELECT * FROM chat_rooms")
     abstract fun subscribeAllRooms(): Flow<List<ChatRoomLocal>>
 
+    @Query("SELECT * FROM chat_rooms")
+    abstract suspend fun getAllRooms(): List<ChatRoomLocal>
+
     @Query("UPDATE chat_rooms SET name = :name, icon = :icon WHERE id = :chatId")
     abstract suspend fun updateMetadata(chatId: ByteArray, name: String?, icon: String?)
 

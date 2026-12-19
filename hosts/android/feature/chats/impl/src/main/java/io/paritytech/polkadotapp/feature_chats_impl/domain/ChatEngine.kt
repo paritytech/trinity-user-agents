@@ -51,6 +51,7 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.Order
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.contactOrNull
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.extensionOrNull
 import io.paritytech.polkadotapp.feature_chats_api.domain.usecase.DeleteRoomUseCase
+import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ChatMessageUiModel
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.CustomChatAppearance
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatMessageProcessingRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatMessageRepository
@@ -60,6 +61,7 @@ import io.paritytech.polkadotapp.feature_chats_impl.data.repository.CustomConten
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.MatchRendererCustomContentDecoder
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.MessageRevisionRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.getContactResult
+import io.paritytech.polkadotapp.feature_chats_impl.data.rustchat.RustProductChatReader
 import io.paritytech.polkadotapp.feature_chats_impl.domain.chatDisplay.ChatDisplayGenerator
 import io.paritytech.polkadotapp.feature_chats_impl.domain.middleware.ChatExtensionRegistry
 import io.paritytech.polkadotapp.feature_chats_impl.domain.middleware.getExtensionForChatResult
@@ -71,8 +73,9 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatSummaryBad
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatUserInputState
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.LastMessageSummary
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.MessageEditHistoryItem
-import io.paritytech.polkadotapp.feature_chats_impl.domain.models.chatSummaryOrder
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.chatListOrder
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.toDomain
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.withListRow
 import io.paritytech.polkadotapp.feature_chats_impl.domain.originDisplay.DmChatMessageOriginDisplayResolver
 import io.paritytech.polkadotapp.feature_chats_impl.domain.originDisplay.MessageOriginDisplayResolver
 import kotlinx.coroutines.flow.Flow
@@ -90,6 +93,9 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 import timber.log.Timber
+import uniffi.truapi.ChatListLine
+import uniffi.truapi.ChatListRowFacts
+import uniffi.truapi.chatListRow
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.reflect.KClass
@@ -112,6 +118,7 @@ class ChatEngine @Inject constructor(
     private val originConfigurations: Map<String, @JvmSuppressWildcards ChatOriginCustomConfiguration>,
     private val chatRoomRepository: ChatRoomRepository,
     private val deleteRoomUseCase: DeleteRoomUseCase,
+    private val rustProductChatReader: RustProductChatReader,
 ) : ChatMessageSender {
     private val savedMessagesFlow = MutableSharedFlow<ChatMessage>(extraBufferCapacity = 64)
 
@@ -137,8 +144,7 @@ class ChatEngine @Inject constructor(
                         .map(::getContactChatDisplay)
                 }
 
-            is ChatVariant.Extension -> flowOf {
-                val roomMetadata = chatRoomRepository.getRoomMetadata(chatId)
+            is ChatVariant.Extension -> chatRoomRepository.observeRoomMetadata(chatId).map { roomMetadata ->
                 getDefaultChatExtensionDisplay(chatId)
                     .map { chatDisplayGenerator.applyRoomMetadata(roomMetadata, it) }
             }
@@ -155,9 +161,16 @@ class ChatEngine @Inject constructor(
 
     fun subscribeUserInputStateChat(chatId: ChatId): Flow<ChatUserInputState> {
         return flowOfAll {
+            if (rustProductChatReader.isReadOnlyRoom(chatId)) {
+                return@flowOfAll flowOfValue(ChatUserInputState.ReadOnlyHistory)
+            }
             val extensionId = chatId.extensionOrNull()?.extensionId ?: return@flowOfAll flowOfValue(ChatUserInputState.Nothing)
             val chatExtension = chatExtensionRegistry.getExtension(extensionId) ?: return@flowOfAll flowOfValue(ChatUserInputState.Nothing)
-            chatExtension.observeChatUserInputState(chatId)
+            val input = chatExtension.observeChatUserInputState(chatId)
+            val room = rustProductChatReader.ref(chatId) ?: return@flowOfAll input
+            combine(input, rustProductChatReader.roomExistsFlow(room)) { state, exists ->
+                if (exists) state else ChatUserInputState.ChatRemoved
+            }
         }
     }
 
@@ -169,6 +182,7 @@ class ChatEngine @Inject constructor(
                     attachmentsSupported = false
                 )
                 ChatExtensionInputSlot.Hidden -> ChatUserInputState.Nothing
+                ChatExtensionInputSlot.ReadOnly -> ChatUserInputState.ReadOnlyHistory
                 is ChatExtensionInputSlot.Card -> ChatUserInputState.ExtensionCard(slot.renderer)
             }
         }
@@ -213,6 +227,18 @@ class ChatEngine @Inject constructor(
         }.inBackground()
     }
 
+    /** Reaction summaries of the Rust product room, or an empty map for other chats. */
+    fun subscribeReactionSummaries(chatId: ChatId): Flow<Map<ChatMessageId, List<ChatMessageUiModel.Reaction>>> {
+        return flowOfAll {
+            val roomRef = rustProductChatReader.ref(chatId)
+            if (roomRef != null) {
+                rustProductChatReader.reactionSummariesFlow(roomRef)
+            } else {
+                flowOfValue(emptyMap())
+            }
+        }.inBackground()
+    }
+
     fun subscribeMessagesFeed(chatId: ChatId): Flow<List<ChatMessage>> {
         return flowOfAll {
             val customContentDecoder = getCustomContentDecoder(chatId)
@@ -222,10 +248,25 @@ class ChatEngine @Inject constructor(
 
     fun subscribeMessageById(chatId: ChatId, messageId: ChatMessageId): Flow<ChatMessage?> {
         return flowOfAll {
-            val customContentDecoder = getCustomContentDecoder(chatId)
-            chatMessageRepository.subscribeMessageById(messageId, customContentDecoder)
+            val roomRef = rustProductChatReader.ref(chatId)
+            if (roomRef != null) {
+                rustProductChatReader.messageFlow(chatId, roomRef, messageId)
+            } else {
+                val customContentDecoder = getCustomContentDecoder(chatId)
+                chatMessageRepository.subscribeMessageById(messageId, customContentDecoder)
+            }
         }.inBackground()
     }
+
+    /** The empty-room text a product declared for its room, or null for other chats. */
+    fun observeRoomPlaceholder(chatId: ChatId): Flow<String?> = flowOfAll {
+        val roomRef = rustProductChatReader.ref(chatId)
+        if (roomRef != null) {
+            rustProductChatReader.placeholderFlow(roomRef)
+        } else {
+            flowOfValue(null)
+        }
+    }.inBackground()
 
     fun subscribeOutgoingMessagesByStatus(
         chatId: ChatId,
@@ -265,76 +306,23 @@ class ChatEngine @Inject constructor(
     context(scope: ComputationalScope)
     fun subscribeChatSummaries(): Flow<List<ChatSummary>> {
         return observeGlobalContentDecoder().flatMapLatest { contentDecoder ->
-            val allChatSummaries = chatMessageRepository.subscribeLastMessageSummaries(contentDecoder)
+            val roomSummaries = chatMessageRepository.subscribeLastMessageSummaries(contentDecoder)
+            val rustSummaries = chatExtensionRegistry.observeActiveExtensions()
+                .flatMapLatest { extensions -> rustProductChatReader.summariesFlow(extensions.map { it.id }) }
+            val allChatSummaries = combine(roomSummaries, rustSummaries) { room, rust ->
+                val roomChatIds = room.mapToSet { it.chatId }
+                room + rust.filterNot { it.chatId in roomChatIds }
+            }
             val visibleRoomIds = allChatSummaries.map { summaries -> summaries.mapToSet { it.chatId } }
                 .distinctUntilChanged()
 
             val customPreviews = visibleRoomIds.flatMapLatest { customPreviews(it) }
 
             combine(allChatSummaries, customPreviews) { summaries, previews ->
-                summaries
-                    .map { createChatSummary(it, previews[it.chatId]) }
-                    .sortedWith(chatSummaryOrder)
+                chatListOrder(summaries.map { createChatSummary(it, previews[it.chatId]) })
             }
         }
             .inBackground()
-    }
-
-    private fun createChatSummary(
-        messageSummary: LastMessageSummary,
-        customPreview: CustomPreviewWithRenderer?,
-    ): ChatSummary {
-        val lastMessage = messageSummary.lastMessage
-        val customChatPreview = customPreview?.first
-        val defaultTimestamp = lastMessage?.timestamp ?: messageSummary.chatCreatedAt
-
-        val timestamp = when (customChatPreview?.order) {
-            Order.PinToTop -> System.currentTimeMillis()
-            Order.ByTimestamp -> defaultTimestamp
-            null -> defaultTimestamp
-        }
-
-        // When the custom preview defers to the last message (FromMessage) we drop it into a
-        // regular ChatPreview.Message but keep the custom Order so pinning still works.
-        val preview = when {
-            customChatPreview != null && customChatPreview.data is CustomPreviewData.FromMessage -> {
-                if (lastMessage != null) ChatPreview.Message(lastMessage, order = customChatPreview.order)
-                else ChatPreview.EmptyChat
-            }
-
-            customChatPreview != null -> customChatPreview
-            lastMessage != null -> ChatPreview.Message(lastMessage)
-            else -> ChatPreview.EmptyChat
-        }
-
-        // Renderer only applies when we actually kept the Custom preview with a renderer payload.
-        val customPreviewRenderer = if (preview is ChatPreview.Custom<*>) customPreview?.second else null
-
-        return ChatSummary(
-            timestamp = timestamp,
-            lastMessageSortOrder = messageSummary.lastMessageSortOrder,
-            chatId = messageSummary.chatId,
-            badge = createBadge(messageSummary, customChatPreview),
-            preview = preview,
-            order = customChatPreview?.order ?: Order.ByTimestamp,
-            roomMetadata = messageSummary.roomMetadata,
-            hasUnseenReaction = messageSummary.hasUnseenReaction,
-            customPreviewRenderer = customPreviewRenderer,
-        )
-    }
-
-    private fun createBadge(messageSummary: LastMessageSummary, customPreview: ChatPreview.Custom<*>?): ChatSummaryBadge {
-        return when (customPreview?.badgeStyle) {
-            null, ChatPreview.Custom.BadgeStyle.UNREAD -> createUnseenBadge(messageSummary.unseenCount)
-            ChatPreview.Custom.BadgeStyle.NOTIFICATION -> ChatSummaryBadge.Notification
-            ChatPreview.Custom.BadgeStyle.NONE -> ChatSummaryBadge.None
-        }
-    }
-
-    private fun createUnseenBadge(count: Int) = if (count > 0) {
-        ChatSummaryBadge.Unread(count)
-    } else {
-        ChatSummaryBadge.None
     }
 
     context(scope: ComputationalScope)
@@ -425,6 +413,7 @@ class ChatEngine @Inject constructor(
         content: ChatMessage.Content.RichText,
         replyToMessageId: String?
     ): ChatMessage {
+        checkNotReadOnlyRoom(chatId)
         val message = ChatMessage.new(
             chatId = chatId,
             content = content,
@@ -443,6 +432,7 @@ class ChatEngine @Inject constructor(
         replyToMessageId: String?,
         onSaved: suspend () -> Unit,
     ): ChatMessage {
+        checkNotReadOnlyRoom(chatId)
         val initialStatus = determineInitialMessageStatus(chatId)
         val message = ChatMessage.new(
             messageId = messageId,
@@ -452,12 +442,21 @@ class ChatEngine @Inject constructor(
             status = initialStatus,
             replyToMessageId = replyToMessageId
         )
+        val roomRef = rustProductChatReader.ref(chatId)
+        if (roomRef != null) {
+            val saved = rustProductChatReader.appendUserMessage(chatId, roomRef, message)
+            onSaved()
+            savedMessagesFlow.tryEmit(saved)
+            messagesChangedFlow.tryEmit(Unit)
+            return saved
+        }
         saveMessage(message, onSaved = onSaved)
         return message
     }
 
     suspend fun sendBotMessage(botId: ChatExtensionId, content: ChatMessage.Content, deliveryDelay: MessageDeliveryDelay) {
         val chatId = ChatId.fromChatBotId(botId)
+        checkNotReadOnlyRoom(chatId)
 
         val botMessage = ChatMessage.new(
             chatId = chatId,
@@ -514,6 +513,8 @@ class ChatEngine @Inject constructor(
         isFromSync: Boolean = false,
         onSaved: suspend () -> Unit = {},
     ): Boolean {
+        checkNotRustProductRoom(chatMessage.chatId)
+        checkNotReadOnlyRoom(chatMessage.chatId)
         val customContentDecoder = getCustomContentDecoder(chatMessage.chatId)
         var saved = false
 
@@ -537,6 +538,9 @@ class ChatEngine @Inject constructor(
         placement: ChatMessagePlacement,
     ): List<ChatMessage> {
         if (chatMessages.isEmpty()) return emptyList()
+        chatMessages.firstOrNull { rustProductChatReader.ref(it.chatId) != null }?.let { message ->
+            checkNotRustProductRoom(message.chatId)
+        }
 
         val customContentDecoder = getGlobalContentDecoder()
         var savedMessages = emptyList<ChatMessage>()
@@ -569,6 +573,8 @@ class ChatEngine @Inject constructor(
         messageId: ChatMessageId,
         content: ChatMessage.Content
     ) {
+        checkNotRustProductRoom(chatId)
+        checkNotReadOnlyRoom(chatId)
         val contentDecoder = getCustomContentDecoder(chatId)
         chatMessageRepository.updateMessageContent(messageId, content, contentDecoder)
         messagesChangedFlow.tryEmit(Unit)
@@ -636,8 +642,13 @@ class ChatEngine @Inject constructor(
 
     fun subscribeRevisions(chatId: ChatId): Flow<Map<ChatMessageId, MessageRevision>> {
         return flowOfAll {
-            val decoder = getCustomContentDecoder(chatId)
-            messageRevisionRepository.subscribeRevisions(chatId, decoder)
+            val roomRef = rustProductChatReader.ref(chatId)
+            if (roomRef != null) {
+                rustProductChatReader.revisionsFlow(chatId, roomRef)
+            } else {
+                val decoder = getCustomContentDecoder(chatId)
+                messageRevisionRepository.subscribeRevisions(chatId, decoder)
+            }
         }
     }
 
@@ -647,6 +658,7 @@ class ChatEngine @Inject constructor(
         chatId: ChatId,
         timestamp: Long
     ) {
+        checkNotReadOnlyRoom(chatId)
         messageRevisionRepository.saveRevision(
             messageId = messageId,
             content = content,
@@ -657,6 +669,13 @@ class ChatEngine @Inject constructor(
     }
 
     suspend fun editMessage(chatId: ChatId, messageId: ChatMessageId, newText: String) {
+        checkNotReadOnlyRoom(chatId)
+        val roomRef = rustProductChatReader.ref(chatId)
+        if (roomRef != null) {
+            rustProductChatReader.editUserMessage(chatId, roomRef, messageId, newText)
+            messagesChangedFlow.tryEmit(Unit)
+            return
+        }
         val decoder = getCustomContentDecoder(chatId)
         val oldMessage = chatMessageRepository.getMessageById(chatId, messageId, decoder)
         val attachments = (oldMessage?.content as? ChatMessage.Content.RichText)?.attachments.orEmpty()
@@ -678,6 +697,10 @@ class ChatEngine @Inject constructor(
     }
 
     suspend fun getEditHistory(chatId: ChatId, messageId: ChatMessageId): List<MessageEditHistoryItem> {
+        val roomRef = rustProductChatReader.ref(chatId)
+        if (roomRef != null) {
+            return rustProductChatReader.editHistory(chatId, roomRef, messageId)
+        }
         val decoder = getCustomContentDecoder(chatId)
 
         val currentMessage = chatMessageRepository.getMessageById(chatId, messageId, decoder)
@@ -697,8 +720,46 @@ class ChatEngine @Inject constructor(
     }
 
     suspend fun getMessageById(chatId: ChatId, messageId: ChatMessageId): ChatMessage? {
+        val roomRef = rustProductChatReader.ref(chatId)
+        if (roomRef != null) {
+            return rustProductChatReader.messageById(chatId, roomRef, messageId)
+        }
         return chatMessageRepository.getMessageById(chatId, messageId, getCustomContentDecoder(chatId))
     }
+
+    suspend fun markVisibleProductMessage(chatId: ChatId, messageId: ChatMessageId): Boolean {
+        val room = rustProductChatReader.ref(chatId) ?: return false
+        rustProductChatReader.markSeenForMessageIds(room, listOf(messageId))
+        return true
+    }
+
+    suspend fun placeRustUserReaction(chatId: ChatId, messageId: ChatMessageId, emoji: String): Boolean {
+        if (rustProductChatReader.isReadOnlyRoom(chatId)) return true
+        val roomRef = rustProductChatReader.ref(chatId) ?: return false
+        rustProductChatReader.placeUserReaction(roomRef, messageId, emoji)
+        return true
+    }
+
+    suspend fun removeRustUserReaction(chatId: ChatId, messageId: ChatMessageId, emoji: String): Boolean {
+        if (rustProductChatReader.isReadOnlyRoom(chatId)) return true
+        val roomRef = rustProductChatReader.ref(chatId) ?: return false
+        rustProductChatReader.removeUserReaction(roomRef, messageId, emoji)
+        return true
+    }
+
+    private suspend fun checkNotRustProductRoom(chatId: ChatId) {
+        if (rustProductChatReader.ref(chatId) != null) {
+            throw IllegalStateException("Product room writes go through the Rust chat store")
+        }
+    }
+
+    private fun checkNotReadOnlyRoom(chatId: ChatId) {
+        if (rustProductChatReader.isReadOnlyRoom(chatId)) {
+            throw IllegalStateException("Product room history is read-only")
+        }
+    }
+
+    fun isReadOnlyRoom(chatId: ChatId): Boolean = rustProductChatReader.isReadOnlyRoom(chatId)
 
     private fun ChatMessage.getText() = (content as? ChatMessage.Content.Text)?.text ?: (content as? ChatMessage.Content.RichText)?.text
 
@@ -722,18 +783,25 @@ class ChatEngine @Inject constructor(
         private val contentDecoder: CustomContentDecoder,
     ) : ChatExtensionContext {
         override suspend fun createRoom(request: CreateRoomRequest): CreateRoomResult {
+            checkNotRustProductRoom(request.chatId)
+            checkNotReadOnlyRoom(request.chatId)
             return chatRoomRepository.createRoom(request)
         }
 
         override suspend fun deleteRoom(chatId: ChatId) {
+            checkNotReadOnlyRoom(chatId)
             deleteRoomUseCase.invoke(chatId)
         }
 
         override suspend fun updateRoomMetadata(chatId: ChatId, metadata: RoomMetadata) {
+            checkNotRustProductRoom(chatId)
+            checkNotReadOnlyRoom(chatId)
             chatRoomRepository.updateRoomMetadata(chatId, metadata)
         }
 
         override suspend fun sendMessage(chatId: ChatId, content: ChatMessage.Content): ChatMessage {
+            checkNotRustProductRoom(chatId)
+            checkNotReadOnlyRoom(chatId)
             return ChatMessage.new(
                 chatId = chatId,
                 content = content,
@@ -744,14 +812,22 @@ class ChatEngine @Inject constructor(
         }
 
         override suspend fun modifyMessage(chatId: ChatId, messageId: ChatMessageId, content: ChatMessage.Content) {
+            checkNotRustProductRoom(chatId)
+            checkNotReadOnlyRoom(chatId)
             chatMessageRepository.updateMessageContent(messageId, content, contentDecoder)
         }
 
         override suspend fun removeMessage(chatId: ChatId, messageId: ChatMessageId) {
+            checkNotRustProductRoom(chatId)
+            checkNotReadOnlyRoom(chatId)
             chatMessageRepository.removeMessage(messageId)
         }
 
         override suspend fun getPersistedMessages(chatId: ChatId): List<ChatMessage> {
+            val roomRef = rustProductChatReader.ref(chatId)
+            if (roomRef != null) {
+                return rustProductChatReader.persistedMessages(chatId, roomRef)
+            }
             return chatMessageRepository.getMessages(chatId, contentDecoder)
         }
 
@@ -809,3 +885,77 @@ inline fun <reified T : ChatMessage.Content> ChatEngine.subscribeMessages(
     status: ChatMessage.Status,
     direction: ChatMessageDirection
 ) = subscribeMessages(chatId, T::class, status, direction)
+
+private fun createChatSummary(
+    messageSummary: LastMessageSummary,
+    customPreview: CustomPreviewWithRenderer?,
+): ChatSummary {
+    val lastMessage = messageSummary.lastMessage
+    val customChatPreview = customPreview?.first
+    val defaultTimestamp = lastMessage?.timestamp ?: messageSummary.chatCreatedAt
+
+    val timestamp = when (customChatPreview?.order) {
+        Order.PinToTop -> System.currentTimeMillis()
+        Order.ByTimestamp -> defaultTimestamp
+        null -> defaultTimestamp
+    }
+
+    // When the custom preview defers to the last message (FromMessage) we drop it into a
+    // regular ChatPreview.Message but keep the custom Order so pinning still works.
+    val preview = when {
+        customChatPreview != null && customChatPreview.data is CustomPreviewData.FromMessage -> {
+            if (lastMessage != null) ChatPreview.Message(lastMessage, order = customChatPreview.order)
+            else ChatPreview.EmptyChat
+        }
+
+        customChatPreview != null -> customChatPreview
+        lastMessage != null -> ChatPreview.Message(lastMessage)
+        else -> ChatPreview.EmptyChat
+    }
+
+    // Renderer only applies when we actually kept the Custom preview with a renderer payload.
+    val customPreviewRenderer = if (preview is ChatPreview.Custom<*>) customPreview?.second else null
+
+    val base = ChatSummary(
+        timestamp = timestamp,
+        lastMessageSortOrder = messageSummary.lastMessageSortOrder,
+        chatId = messageSummary.chatId,
+        badge = createBadge(messageSummary, customChatPreview),
+        preview = preview,
+        order = customChatPreview?.order ?: Order.ByTimestamp,
+        roomMetadata = messageSummary.roomMetadata,
+        hasUnseenReaction = messageSummary.hasUnseenReaction,
+        fromProductStore = messageSummary.fromProductStore,
+        storedPreview = messageSummary.storedPreview,
+        customPreviewRenderer = customPreviewRenderer,
+    )
+    if (!messageSummary.fromProductStore) return base
+
+    val row = chatListRow(
+        ChatListRowFacts(
+            storedConfig = messageSummary.storedConfig,
+            storedPreview = messageSummary.storedPreview,
+            hostUnseenReaction = base.hasUnseenReaction,
+        ),
+    )
+    val withRow = base.withListRow(row)
+    val productTime = withRow.productTime ?: when {
+        base.preview !is ChatPreview.EmptyChat -> base.timestamp
+        else -> (row.line as? ChatListLine.Message)?.v1?.timestamp?.toLong()
+    }
+    return withRow.copy(productTime = productTime)
+}
+
+private fun createBadge(messageSummary: LastMessageSummary, customPreview: ChatPreview.Custom<*>?): ChatSummaryBadge {
+    return when (customPreview?.badgeStyle) {
+        null, ChatPreview.Custom.BadgeStyle.UNREAD -> createUnseenBadge(messageSummary.unseenCount)
+        ChatPreview.Custom.BadgeStyle.NOTIFICATION -> ChatSummaryBadge.Notification
+        ChatPreview.Custom.BadgeStyle.NONE -> ChatSummaryBadge.None
+    }
+}
+
+private fun createUnseenBadge(count: Int) = if (count > 0) {
+    ChatSummaryBadge.Unread(count)
+} else {
+    ChatSummaryBadge.None
+}
