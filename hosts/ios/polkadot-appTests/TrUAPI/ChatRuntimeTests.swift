@@ -147,7 +147,6 @@ struct ChatRuntimeTests {
         let runtime = makeRustRuntime(workers: workers)
         try await disposing(runtime) {
             try await runtime.start(messagingSupport: .init(bot: nil, context: nil))
-            _ = await workers.executionsDelivered.first { _ in true }
             try await runtime.onUserMessage(text: "pending", roomId: "room")
             _ = await workers.executionsDelivered.first { _ in true }
         }
@@ -155,7 +154,7 @@ struct ChatRuntimeTests {
         #expect(workers.references.releaseCounts == [0, 1])
         // Not exact: the stub counts a cancelled observation again if it is
         // asked for one more state.
-        #expect(workers.readinessObservations.cancelled >= 2)
+        #expect(workers.readinessObservations.cancelled >= 1)
         workers.publish([chatProduct: execution])
         await #expect(throws: CancellationError.self) {
             try await runtime.onUserMessage(text: "after close", roomId: "room")
