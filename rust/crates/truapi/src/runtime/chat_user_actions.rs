@@ -434,12 +434,17 @@ impl ChatUserActions {
 					},
 				}
 			};
-			let room_id = match &action {
-				QueuedAction::Stored(action) => action.request.room_id.clone(),
-				QueuedAction::ProductRoom(action) => action.request.room_id.clone(),
+			let (room_id, session) = match &action {
+				QueuedAction::Stored(action) => (action.request.room_id.clone(), action.session()),
+				QueuedAction::ProductRoom(action) => {
+					(action.request.room_id.clone(), Some(&action.session))
+				},
 			};
 			let gate = self.room_gate(ChatOutboxRoom { product_id: product_id.clone(), room_id });
-			let _turn = gate.lock().await;
+			let _turn = match session {
+				Some(session) => self.installed().while_signed_in(session, gate.lock()).await,
+				None => None,
+			};
 			match action {
 				QueuedAction::Stored(action) => self.send_stored(action).await,
 				QueuedAction::ProductRoom(action) => {

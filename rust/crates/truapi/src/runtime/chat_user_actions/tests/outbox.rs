@@ -128,6 +128,37 @@ fn a_dispatched_edit_keeps_its_actual_verdict_without_exposing_the_pending_overl
 }
 
 #[test]
+fn a_dispatched_outbox_edit_undoes_a_late_refusal_without_replaying_it() {
+	let fixture = fixture();
+	let worker = fixture.ready_worker(1);
+	let binding = start(&fixture);
+	let second = fixture.actions.bind_outbox(&fixture.store);
+	assert!(Arc::ptr_eq(&binding, &second), "one sender serves both handles");
+	fixture.send("original");
+	wait_until(|| worker.sent().len() == 1, "the original is in flight");
+	let product = &fixture.ctx.product_id;
+	block_on(fixture.store.edit_user_message(
+		product,
+		ROOM,
+		"original",
+		ChatMessageBody::Text { text: "draft".into() },
+		Some(10),
+	))
+	.unwrap();
+	worker.answer(accepted());
+	wait_until(|| worker.sent().len() == 2, "the outbox dispatched its follow-up edit");
+	fixture.session.set_session(session([9; 32]).current().unwrap());
+	worker.answer(Err(CallError::Domain(latest::ProductChatUserActionError::Rejected {
+		reason: "not allowed".into(),
+	})));
+	wait_until(|| failures(&fixture).is_empty(), "the original account's change settled");
+	fixture.session.set_session(session(ACCOUNT).current().unwrap());
+	let rows = block_on(fixture.store.messages(product, ROOM, None, None)).unwrap();
+	assert_eq!(rows[0].body, ChatMessageBody::Text { text: "original".into() });
+	assert_eq!(worker.sent().len(), 2);
+}
+
+#[test]
 fn a_lost_answer_retries_the_same_id_and_time_before_the_next_send() {
 	let fixture = fixture();
 	let worker = fixture.ready_worker(1);

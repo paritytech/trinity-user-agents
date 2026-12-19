@@ -463,7 +463,7 @@ fn a_runtime_built_on_a_store_another_runtime_used_takes_its_user_actions() {
 }
 
 #[test]
-fn replacing_the_session_keeps_the_sent_action_but_not_the_waiting_edit_or_send() {
+fn replacing_the_session_keeps_the_verdict_and_only_resumes_sends_for_the_original_account() {
 	let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
 	rt.block_on(async {
 		let mut device = Device::open().await;
@@ -495,14 +495,16 @@ fn replacing_the_session_keeps_the_sent_action_but_not_the_waiting_edit_or_send(
 			"the new session receives only its own message"
 		);
 		device.status_becomes("m4", ChatMessageStatus::Sent).await;
-		assert_eq!(
-			(device.message("m1").body, device.message("m2").status, device.message("m3").status),
-			(
-				ChatMessageBody::Text { text: "original".into() },
-				ChatMessageStatus::Sent,
-				ChatMessageStatus::Failed
-			)
+		assert_eq!(device.message("m1").body, ChatMessageBody::Text { text: "original".into() });
+		assert_eq!(device.message("m2").status, ChatMessageStatus::Sent);
+		assert!(device.messages().iter().all(|row| row.message_id != "m3"), "the draft is private");
+		device.host.activate_local_session(vec![7; 32], None).unwrap();
+		let resumed = device.take_user_action().await;
+		assert!(
+			matches!(resumed.action, ChatUserAction::NewMessage { message_id: Some(id), .. } if id == "m3"),
+			"only the unsent message resumes, not the earlier edit or acknowledged message"
 		);
+		device.status_becomes("m3", ChatMessageStatus::Sent).await;
 	});
 }
 

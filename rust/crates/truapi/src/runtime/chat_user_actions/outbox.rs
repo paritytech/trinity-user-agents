@@ -11,15 +11,14 @@ use futures::{
 };
 use tracing::warn;
 use truapi::{
-	CallError,
+	CallError, CancellationToken,
 	latest::{ChatUserAction, ProductChatUserActionRequest, ProductChatUserActionResponse},
 };
 
 use super::{ChatUserActions, WORKER_READY_LIMIT, WorkerLink, action_limit, malformed};
 use crate::{
 	chat_store::{
-		ChatOutboxNext, ChatOutboxRoom, ChatOutboxSession, ChatStoreError, OutboxSender,
-		SqliteChatStore,
+		ChatOutboxNext, ChatOutboxRoom, ChatOutboxSession, ChatStoreError, SqliteChatStore,
 	},
 	host_logic::chat_rooms::{
 		self, ChatOutboxAttempt, ChatOutboxRoute, ChatOutboxStep, ChatOutboxWait, ChatRoomStorage,
@@ -54,11 +53,7 @@ impl ChatUserActions {
 				while changes.next().await.is_some() {
 					let Some(lifetime) = session.lifetime() else { continue };
 					let Some(account) = store.signed_in_account() else { continue };
-					let send = actions.send_account(&store, account);
-					if let Either::Right(_) = future::select(lifetime.cancelled(), pin!(send)).await
-					{
-						break;
-					}
+					actions.send_account(&store, account, &lifetime).await;
 				}
 			};
 			actions.installed().while_current(follow).await;
@@ -67,8 +62,13 @@ impl ChatUserActions {
 		binding
 	}
 
-	async fn send_account(&self, store: &SqliteChatStore, account: [u8; 32]) {
-		let mut changes = store.outbox_changes();
+	async fn send_account(
+		&self,
+		store: &SqliteChatStore,
+		account: [u8; 32],
+		session: &CancellationToken,
+	) {
+		let mut changes = pin!(store.outbox_changes().take_until(session.cancelled()));
 		let mut active = HashSet::new();
 		let mut running = FuturesUnordered::new();
 		loop {
@@ -85,6 +85,9 @@ impl ChatUserActions {
 					_ => {},
 				}
 			}
+			if session.is_cancelled() {
+				break;
+			}
 			// Re-read on completion too: an enqueue can race the last empty
 			// read of a room whose sender was still active at notification.
 			let rooms = match store.outbox_rooms(&account).await {
@@ -97,34 +100,52 @@ impl ChatUserActions {
 			for room in rooms {
 				if active.insert(room.clone()) {
 					running.push(async move {
-						self.send_room(store, account, &room).await;
+						self.send_room(store, account, &room, session).await;
 						room
 					});
 				}
 			}
 		}
+		// An action that reached the Worker still needs its bounded verdict.
+		while running.next().await.is_some() {}
 	}
 
-	async fn send_room(&self, store: &SqliteChatStore, account: [u8; 32], room: &ChatOutboxRoom) {
+	async fn send_room(
+		&self,
+		store: &SqliteChatStore,
+		account: [u8; 32],
+		room: &ChatOutboxRoom,
+		session: &CancellationToken,
+	) {
 		let _hold = self.hold(&room.product_id);
 		let gate = self.room_gate(room.clone());
-		while store.signed_in_account() == Some(account) && self.installed().current() {
+		let installed = self.installed();
+		while !session.is_cancelled() &&
+			store.signed_in_account() == Some(account) &&
+			installed.current()
+		{
 			let mut linked = pin!(self.link_changes.notified());
 			linked.as_mut().enable();
 			let next = {
-				let _turn = gate.lock().await;
-				self.send_next(store, account, room).await
+				let Some(_turn) = installed.while_signed_in(session, gate.lock()).await else {
+					return;
+				};
+				self.send_next(store, account, room, session).await
 			};
 			match next {
 				Ok(Next::Worker) => {
-					let _ = self.within(WORKER_READY_LIMIT, linked).await;
+					let wait = self.within(WORKER_READY_LIMIT, linked);
+					installed.while_signed_in(session, wait).await;
 				},
-				Ok(Next::Delay(delay)) => self.timer.sleep(delay).await,
+				Ok(Next::Delay(delay)) => {
+					installed.while_signed_in(session, self.timer.sleep(delay)).await;
+				},
 				Ok(Next::Check) => {},
 				Ok(Next::Idle) => return,
 				Err(error) => {
 					warn!(?error, "could not advance a chat outbox");
-					self.timer.sleep(chat_rooms::chat_outbox_retry_delay(0)).await;
+					let delay = self.timer.sleep(chat_rooms::chat_outbox_retry_delay(0));
+					installed.while_signed_in(session, delay).await;
 				},
 			}
 		}
@@ -135,6 +156,7 @@ impl ChatUserActions {
 		store: &SqliteChatStore,
 		account: [u8; 32],
 		room: &ChatOutboxRoom,
+		session: &CancellationToken,
 	) -> Result<Next, ChatStoreError> {
 		let Some(mut next) = store.outbox_next(&account, &room.product_id, &room.room_id).await?
 		else {
@@ -155,7 +177,11 @@ impl ChatUserActions {
 					}
 				}
 			};
-			if let Some(current) = self.within(WORKER_READY_LIMIT, registered).await {
+			let wait = self.within(WORKER_READY_LIMIT, registered);
+			let Some(ready) = self.installed().while_signed_in(session, wait).await else {
+				return Ok(Next::Idle);
+			};
+			if let Some(current) = ready {
 				let Some(current) = current? else { return Ok(Next::Idle) };
 				next = current;
 			}
@@ -163,7 +189,8 @@ impl ChatUserActions {
 		let attempt = if next.route == ChatOutboxRoute::AwaitRegistration {
 			self.missing_worker(room)
 		} else {
-			let Some(attempt) = self.dispatch_outbox(store, account, room, &next).await? else {
+			let Some(attempt) = self.dispatch_outbox(store, account, room, &next, session).await?
+			else {
 				return Ok(Next::Check);
 			};
 			attempt
@@ -181,7 +208,9 @@ impl ChatUserActions {
 			},
 			_ => Next::Check,
 		};
-		store.settle_outbox_action(&room.product_id, &room.room_id, next, step).await?;
+		store
+			.settle_outbox_action(&room.product_id, &room.room_id, next, step, session)
+			.await?;
 		Ok(wait)
 	}
 
@@ -203,9 +232,8 @@ impl ChatUserActions {
 		account: [u8; 32],
 		room: &ChatOutboxRoom,
 		next: &ChatOutboxNext,
+		session: &CancellationToken,
 	) -> Result<Option<ChatOutboxAttempt>, ChatStoreError> {
-		let sender = OutboxSender::capture(store);
-		let Some(session) = sender.lifetime() else { return Ok(None) };
 		let ready = async {
 			match next.binding.storage {
 				ChatRoomStorage::Host => self.ready_link(&room.product_id, &room.room_id).await,
@@ -214,17 +242,22 @@ impl ChatUserActions {
 				},
 			}
 		};
-		let Some(_) = self.within(WORKER_READY_LIMIT, ready).await else {
+		let wait = self.within(WORKER_READY_LIMIT, ready);
+		let Some(ready) = self.installed().while_signed_in(session, wait).await else {
+			return Ok(None);
+		};
+		if ready.is_none() {
 			return Ok(Some(match next.binding.storage {
 				ChatRoomStorage::Host => self.missing_worker(room),
 				ChatRoomStorage::Product => ChatOutboxAttempt::NoWorker,
 			}));
 		};
 		let guard = store.outbox_dispatch_guard().await;
-		if !sender.is_current(store) ||
+		if session.is_cancelled() ||
 			!store.claim_outbox_action(account, room.clone(), next.clone()).await? ||
 			!self.installed().current() ||
-			!matches!(sender.account(), Ok(Some(current)) if current == account)
+			store.signed_in_account() != Some(account) ||
+			session.is_cancelled()
 		{
 			return Ok(None);
 		}

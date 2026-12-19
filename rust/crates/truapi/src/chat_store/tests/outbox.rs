@@ -152,8 +152,14 @@ fn settle(
 	sent: &ChatOutboxNext,
 	step: ChatOutboxStep,
 ) {
-	block_on(store.settle_outbox_action(&ctx.product_id, ROOM, sent.clone(), step))
-		.expect("the store keeps the answer");
+	block_on(store.settle_outbox_action(
+		&ctx.product_id,
+		ROOM,
+		sent.clone(),
+		step,
+		&Default::default(),
+	))
+	.expect("the store keeps the answer");
 }
 
 fn taken() -> ChatOutboxStep {
@@ -650,6 +656,52 @@ fn a_stored_message_shows_the_outbox_of_the_signed_in_account_only() {
 			],
 		)
 	);
+}
+
+#[test]
+fn a_version_two_room_gains_an_empty_outbox_and_keeps_its_history() {
+	let dir = tempfile::tempdir().unwrap();
+	let path = dir.path().join("chat.sqlite3");
+	{
+		let mut conn = Connection::open(&path).unwrap();
+		migration::chat_migrations().to_version(&mut conn, 2).unwrap();
+		conn.execute(
+			"INSERT INTO chat_rooms (product_id, room_id, chat_key, name, created_at, updated_at) VALUES (?1, ?2, 'key', 'Lobby', 1, 1)",
+			params![PRODUCT, ROOM],
+		)
+		.unwrap();
+		let ctx = product_ctx(PRODUCT);
+		let room = load_room(&conn, &ctx.product_id, ROOM).unwrap().unwrap();
+		insert_user_message(&conn, &room, "prior", 1, &text("kept"), ChatMessageStatus::Sent, None)
+			.unwrap();
+	}
+	let store = block_on(SqliteChatStore::open(&path)).unwrap();
+	let ctx = product_ctx(PRODUCT);
+	assert!(outbox_of(&store, &ctx).is_empty(), "no existing message is queued again");
+	let prior = messages(&store, &ctx, ROOM).remove(0);
+	assert_eq!(
+		(prior.body, prior.status, prior.outbox),
+		(text("kept"), ChatMessageStatus::Sent, None)
+	);
+}
+
+#[test]
+fn a_read_waiting_for_a_write_cannot_return_after_same_key_relogin() {
+	let (_dir, _path, store) = open_store();
+	let ctx = host_room(&store);
+	let _binding = bind_account(&store);
+	hold_stored(&store, &ctx, "pending");
+	let login = owner_session(&store);
+	block_on(async {
+		let guard = store.outbox_dispatch_guard().await;
+		let mut read = core::pin::pin!(store.messages(&ctx.product_id, ROOM, None, None));
+		assert!(futures::poll!(&mut read).is_pending(), "the read waits for the write");
+		login.clear_session();
+		login.set_session(outbox_session(ACCOUNT));
+		drop(guard);
+		assert!(read.await.unwrap().is_empty(), "the first login cannot deliver its result");
+	});
+	assert_eq!(messages(&store, &ctx, ROOM).len(), 1, "the account still owns the send");
 }
 
 #[test]

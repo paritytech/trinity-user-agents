@@ -493,7 +493,8 @@ fn the_window_shows_the_outbox_of_the_signed_in_account() {
 		.unwrap()
 		.expect("the message waits");
 	let gave_up = ChatOutboxStep::GaveUp { reason: "no answer" };
-	block_on(store.settle_outbox_action(&ctx.product_id, ROOM, next, gave_up)).unwrap();
+	block_on(store.settle_outbox_action(&ctx.product_id, ROOM, next, gave_up, &Default::default()))
+		.unwrap();
 	let failed = ChatOutboxStatus::Failed { failure: ChatOutboxFailure::GaveUp, retryable: true };
 	wait_until(
 		|| {

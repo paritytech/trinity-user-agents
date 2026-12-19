@@ -171,7 +171,7 @@ recent sends and deletions in product storage to limit repeats after a restart.
 When another runtime takes the same store, the previous runtime's workers
 can no longer write to it. A runtime or signing session change closes product
 windows, isolates their cache and refuses unsent one-shot actions. Signing out
-does not discard answers to one-shot actions already sent. The outbox resumes
+does not discard answers to actions already sent. The outbox resumes
 pending sends only for the signed-in account and on the original room terms.
 Chat access follows the live binding and signed-in session, independently of
 Pocket on the same worker. The [Playground conversation](playground/README.md#conversation-between-two-devices)

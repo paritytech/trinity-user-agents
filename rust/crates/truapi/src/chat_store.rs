@@ -1418,6 +1418,20 @@ impl SqliteChatStore {
 			.await
 	}
 
+	fn user_action_origin(&self) -> Option<UserActionOrigin> {
+		let routes = self.lock_routes();
+		routes.owner.as_ref().map(|owner| UserActionOrigin {
+			owner: owner.id,
+			session: owner.session.lifetime(),
+			outbox: routes.outbox_session.clone(),
+		})
+	}
+
+	fn can_show(&self, origin: Option<&UserActionOrigin>, account: Option<[u8; 32]>) -> bool {
+		self.signed_in_account() == account &&
+			origin.is_none_or(|origin| origin.session.is_none() || origin.is_current(self))
+	}
+
 	/// Capture the session before any wait, but decide routing against the
 	/// owner in the transaction. A replacement cannot take the earlier action.
 	async fn write_user_action<T, F>(&self, write: F) -> Result<T, ChatStoreError>
@@ -1430,14 +1444,7 @@ impl SqliteChatStore {
 			+ 'static,
 		T: Send + 'static,
 	{
-		let origin = {
-			let routes = self.lock_routes();
-			routes.owner.as_ref().map(|owner| UserActionOrigin {
-				owner: owner.id,
-				session: owner.session.lifetime(),
-				outbox: routes.outbox_session.clone(),
-			})
-		};
+		let origin = self.user_action_origin();
 		let mut order = self.user_action_order.lock().await;
 		let store = self.clone();
 		let (value, actions) = self
@@ -1488,6 +1495,7 @@ impl SqliteChatStore {
 		product_id: &ProductId,
 	) -> Result<Vec<NativeChatRoom>, ChatStoreError> {
 		let product = product_id.clone();
+		let origin = self.user_action_origin();
 		let account = self.signed_in_account();
 		let pending = self.user_action_order.lock().await;
 		let visible = pending.visibility(self);
@@ -1505,7 +1513,7 @@ impl SqliteChatStore {
 					.collect()
 			})
 			.await?;
-		Ok(if self.signed_in_account() == account { rooms } else { Vec::new() })
+		Ok(if self.can_show(origin.as_ref(), account) { rooms } else { Vec::new() })
 	}
 
 	/// One room of `product_id`.
@@ -1516,6 +1524,7 @@ impl SqliteChatStore {
 	) -> Result<Option<NativeChatRoom>, ChatStoreError> {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
+		let origin = self.user_action_origin();
 		let account = self.signed_in_account();
 		let pending = self.user_action_order.lock().await;
 		let visible = pending.visibility(self);
@@ -1526,7 +1535,7 @@ impl SqliteChatStore {
 					.transpose()
 			})
 			.await?;
-		Ok(room.filter(|_| self.signed_in_account() == account))
+		Ok(room.filter(|_| self.can_show(origin.as_ref(), account)))
 	}
 
 	/// Messages of one room in local display order. A message of the user the
@@ -1540,6 +1549,7 @@ impl SqliteChatStore {
 	) -> Result<Vec<NativeChatMessage>, ChatStoreError> {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
+		let origin = self.user_action_origin();
 		let account = self.signed_in_account();
 		let pending = self.user_action_order.lock().await;
 		let visible = pending.visibility(self);
@@ -1589,7 +1599,7 @@ impl SqliteChatStore {
 					.collect()
 			})
 			.await?;
-		if self.signed_in_account() != account {
+		if !self.can_show(origin.as_ref(), account) {
 			return Ok(Vec::new());
 		}
 		Ok(messages)
@@ -2220,6 +2230,7 @@ impl SqliteChatStore {
 	) -> Result<Vec<NativeChatMessage>, ChatStoreError> {
 		let product = product_id.clone();
 		let pattern = format!("%{}%", escape_like(query));
+		let origin = self.user_action_origin();
 		let account = self.signed_in_account();
 		let pending = self.user_action_order.lock().await;
 		let visible = pending.visibility(self);
@@ -2251,7 +2262,7 @@ impl SqliteChatStore {
 				rows.iter().map(|row| native_message_from_row(conn, row)).collect()
 			})
 			.await?;
-		Ok(if self.signed_in_account() == account { messages } else { Vec::new() })
+		Ok(if self.can_show(origin.as_ref(), account) { messages } else { Vec::new() })
 	}
 
 	/// All product rooms of `product_id` as the product list sees them.

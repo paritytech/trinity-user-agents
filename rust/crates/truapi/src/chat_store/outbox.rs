@@ -109,6 +109,7 @@ impl Drop for ChatOutboxSession {
 /// it and to settle the answer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChatOutboxNext {
+	account: [u8; 32],
 	/// The entry the action belongs to. A room deleted and declared again
 	/// holds new entries, even under the same message ids.
 	pub seq: i64,
@@ -226,24 +227,6 @@ impl OutboxSender {
 		Self { binding, key, lifetime }
 	}
 
-	/// The cancellation token of the initiating session, if one was active.
-	///
-	/// Ends on sign-out or replacement, not on a name refresh.
-	pub fn lifetime(&self) -> Option<&CancellationToken> {
-		self.lifetime.as_ref()
-	}
-
-	/// Whether the original session can still dispatch on this store.
-	///
-	/// A store without a session provider cannot hand its queued actions to
-	/// a session installed later.
-	pub fn is_current(&self, store: &SqliteChatStore) -> bool {
-		if self.binding.is_none() {
-			return store.lock_routes().outbox_session.is_none();
-		}
-		self.account().is_ok()
-	}
-
 	/// `None` denotes a store without a session provider. A provider that
 	/// signed out or stopped is an error, not a different send route.
 	pub fn account(&self) -> Result<Option<[u8; 32]>, ChatStoreError> {
@@ -252,7 +235,7 @@ impl OutboxSender {
 		let key = active.session.current().ok_or(ChatStoreError::NotConfigured)?.public_key;
 		if !active.is_current() ||
 			Some(key) != self.key ||
-			self.lifetime().is_none_or(CancellationToken::is_cancelled)
+			self.lifetime.as_ref().is_none_or(CancellationToken::is_cancelled)
 		{
 			return Err(ChatStoreError::NotConfigured);
 		}
@@ -634,6 +617,7 @@ impl SqliteChatStore {
 				match route {
 					ChatOutboxRoute::Send | ChatOutboxRoute::AwaitRegistration => {
 						return Ok(Some(ChatOutboxNext {
+							account,
 							seq: row.seq,
 							action,
 							route,
@@ -945,12 +929,11 @@ impl SqliteChatStore {
 		room_id: &str,
 		sent: ChatOutboxNext,
 		step: ChatOutboxStep,
+		session: &CancellationToken,
 	) -> Result<Option<ChatOutboxUndo>, ChatStoreError> {
 		let product = product_id.clone();
 		let target_room = room_id.to_owned();
-		let hub = self.product_rooms();
-		let sender = OutboxSender::capture(self);
-		let account = sender.key;
+		let account = sent.account;
 		let _order = self.user_action_order.lock().await;
 		let (undo, refusal, update) = self
 			.write(move |conn| {
@@ -966,7 +949,7 @@ impl SqliteChatStore {
 				};
 				let action = &sent.action;
 				if current != sent.binding ||
-					sender.account()?.is_some_and(|key| key != row.account) ||
+					account != row.account ||
 					(matches!(action, ChatUserAction::NewMessage { .. }) &&
 						!matches!(row.entry.state, ChatOutboxState::Sending)) ||
 					row.entry.binding != sent.binding ||
@@ -1037,14 +1020,19 @@ impl SqliteChatStore {
 				Ok((undo, refusal, update))
 			})
 			.await?;
-		if account != self.signed_in_account() || hub.ended() {
-			return Ok(None);
-		}
-		if let Some(update) = update {
+		// A fresh window of the same account may already show the durable
+		// send. Only its committed state crosses logins, never a refusal notice.
+		let hub = self.product_rooms();
+		if let Some(update) = update &&
+			self.signed_in_account() == Some(account)
+		{
 			hub.publish_feed(
 				&ProductRoomKey { product_id: product_id.clone(), room_id: room_id.to_owned() },
 				update,
 			);
+		}
+		if session.is_cancelled() || hub.ended() {
+			return Ok(None);
 		}
 		if let Some(refusal) = refusal {
 			self.publish_refusal(product_id, room_id, refusal);
