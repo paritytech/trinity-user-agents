@@ -31,7 +31,7 @@ use crate::{
 	HostRuntime, ImageError, ImageReference, LoadedImage, PairedSsoPeer,
 	PublicProfileResolutionOptions, ResponderExit, SigningHost, Spawner, WorkerAttempt,
 	WorkerEngine, WorkerManager,
-	chat_store::{ChatStoreError, NativeChatStore},
+	chat_store::{ChatOutboxSession, ChatStoreError, NativeChatStore},
 	durable::RecoveryError,
 	host_internal::{
 		permissions::TemporaryPermissions,
@@ -112,6 +112,7 @@ pub struct NativeTrUApiHostRuntime {
 	database_directory: std::path::PathBuf,
 	/// Rust-owned product-room storage, installed once before executions open.
 	chat_store: OnceLock<Arc<NativeChatStore>>,
+	chat_outbox: Mutex<Option<Arc<ChatOutboxSession>>>,
 	/// Forwards core warnings to the host of this runtime until the runtime drops.
 	_host_sink: crate::logging::HostSinkRegistration,
 }
@@ -241,6 +242,7 @@ impl NativeTrUApiHostRuntime {
 			stack_refresh,
 			database_directory: runtime_config.database_directory.clone(),
 			chat_store: OnceLock::new(),
+			chat_outbox: Mutex::default(),
 			_host_sink: host_sink,
 		});
 		host.workers().install_host_engine(host.clone(), worker_engine, Some(platform));
@@ -269,16 +271,16 @@ impl NativeTrUApiHostRuntime {
 			callback_platform.clone();
 		let expanded_card: Arc<dyn crate::platform::ExpandedCardHost> = callback_platform.clone();
 		let platform: Arc<dyn crate::platform::Platform> = callback_platform;
-		let chat_store = self.chat_store.get();
+		let chat_store = self.chat_store().ok();
 		let chat: Option<Arc<dyn crate::platform::ChatPlatform>> =
-			match (chat_store, chat_callbacks) {
+			match (&chat_store, chat_callbacks) {
 				(Some(store), Some(callbacks)) => {
 					Some(Arc::new(NativeChatStorePlatform { store: store.core(), callbacks }))
 				},
-				(_, Some(chat)) => {
+				(None, Some(chat)) if self.chat_store.get().is_none() => {
 					Some(Arc::new(ChatCallbackPlatform { chat, events: events.clone() }))
 				},
-				(_, None) => None,
+				(None, Some(_)) | (_, None) => None,
 			};
 		let game: Option<Arc<dyn crate::platform::GamePlatform>> =
 			game_callbacks.map(|game| -> Arc<dyn crate::platform::GamePlatform> {
@@ -400,18 +402,26 @@ impl NativeTrUApiHostRuntime {
 	///
 	/// From this call on, the core sends the user actions of the rooms that
 	/// products register for them, unless another runtime already sends the
-	/// store's user actions.
+	/// store's user actions. The screens of the store show the outbox of the
+	/// account signed in on this runtime, and the user retries or discards
+	/// only that account's messages.
 	pub fn set_chat_store(&self, store: Arc<NativeChatStore>) -> bool {
 		let core = store.core();
-		if self.chat_store.set(store).is_err() {
+		let mut binding = self.chat_outbox.lock().expect("chat outbox mutex poisoned");
+		if self.chat_store.get().is_some() || !self.runtime.install_chat_user_actions(core.clone())
+		{
 			return false;
 		}
-		self.runtime.install_chat_user_actions(core);
-		true
+		*binding = Some(self.runtime.bind_chat_outbox(&core));
+		self.chat_store.set(store).is_ok()
 	}
 
 	/// The Rust chat store handle installed with [`Self::set_chat_store`].
 	pub fn chat_store(&self) -> Result<Arc<NativeChatStore>, ChatStoreError> {
+		let binding = self.chat_outbox.lock().expect("chat outbox mutex poisoned");
+		if !binding.as_ref().is_some_and(ChatOutboxSession::is_current) {
+			return Err(ChatStoreError::NotConfigured);
+		}
 		self.chat_store.get().cloned().ok_or(ChatStoreError::NotConfigured)
 	}
 
@@ -814,6 +824,7 @@ impl NativeTrUApiHostRuntime {
 	/// engine start or stop call is still running, on this thread or
 	/// another, which is disposed when that call returns. Observers receive `finished` afterwards.
 	pub fn shutdown_product_workers(&self) {
+		self.chat_outbox.lock().expect("chat outbox mutex poisoned").take();
 		self.workers().shutdown();
 	}
 

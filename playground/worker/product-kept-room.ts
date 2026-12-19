@@ -12,7 +12,7 @@ import type {
   VersionedProductChatQueryError,
 } from "@parity/truapi";
 import { err, ok, type Result } from "neverthrow";
-import { SentIds, type SentStorage } from "./sent-ids";
+import { RecentIds, type SentStorage } from "./sent-ids";
 import {
   PEER,
   USER_ACTIONS_ROOM_SOURCE,
@@ -75,9 +75,8 @@ interface Kept {
  * messages.
  *
  * The history lives in memory for the worker's life, so a worker that starts
- * again begins with an empty one. The ids of the messages it handed to the
- * other device live in product storage, as `SentIds` says, so a message the
- * host sends again after a restart is not handed on twice. Its answer is the
+ * again begins with an empty one. It remembers recent sends and deletions
+ * in product storage, subject to the limits of `RecentIds`. Its answer is the
  * message the product keeps; a message the restart took from the history is
  * kept again from the repeat, under its id and time, rather than acknowledged
  * as if the product still had it.
@@ -88,10 +87,8 @@ export class ProductKeptRoom {
   #roomId: string | undefined;
   readonly #history: Kept[] = [];
   #nextSeq = 1;
-  readonly #sent: SentIds;
-  // Messages the user deleted in this worker's life. A repeat of one does
-  // not bring it back.
-  readonly #deleted = new Set<string>();
+  readonly #sent: RecentIds;
+  readonly #deleted: RecentIds;
 
   constructor(options: {
     chat: ProductKeptChat;
@@ -100,9 +97,13 @@ export class ProductKeptRoom {
   }) {
     this.#chat = options.chat;
     this.#peer = options.peer;
-    this.#sent = new SentIds({
+    this.#sent = new RecentIds({
       storage: options.storage,
       key: PRODUCT_SENT_STORAGE_KEY,
+    });
+    this.#deleted = new RecentIds({
+      storage: options.storage,
+      key: "truapi-playground.product-conversation.deleted",
     });
   }
 
@@ -126,6 +127,7 @@ export class ProductKeptRoom {
     }
     this.#roomId = created.value.roomId;
     await this.#sent.recall(this.#roomId);
+    await this.#deleted.recall(this.#roomId);
     this.#chat.onMessagesQuery((request) => this.page(request));
     this.#chat.onUserAction((request) => this.answer(request));
     this.#peer.onEvent((event) => void this.#receive(event));
@@ -168,7 +170,7 @@ export class ProductKeptRoom {
     }
     if (event.kind === "status") return this.#seen(target);
     if (!(await this.#hand(event))) return unreachable(event);
-    this.#apply(event, USER);
+    await this.#apply(event, USER);
     await this.#showPreview();
     return ok({ tag: "Acknowledged" });
   }
@@ -256,6 +258,7 @@ export class ProductKeptRoom {
     const roomId = this.#roomId;
     if (!roomId) return;
     if (event.kind === "message") {
+      if (this.#deleted.has(event.messageId)) return;
       // The other device sent it again, so its receipt may not have arrived.
       if (this.#find(event.messageId)) {
         await this.#delivered(event.messageId);
@@ -274,7 +277,7 @@ export class ProductKeptRoom {
         );
         return;
       }
-      this.#apply(event, PEER);
+      await this.#apply(event, PEER);
     }
     const shown = await this.#chat.updateFeed({
       roomId,
@@ -356,10 +359,10 @@ export class ProductKeptRoom {
   }
 
   /** Change a kept message as `event`, made by `participant`, says. */
-  #apply(
+  async #apply(
     event: Exclude<PeerEvent, { kind: "message" }>,
     participant: string,
-  ): void {
+  ): Promise<void> {
     const kept = this.#find(event.messageId);
     if (!kept) return;
     const { message } = kept;
@@ -383,8 +386,7 @@ export class ProductKeptRoom {
         return;
       case "delete":
         this.#history.splice(this.#history.indexOf(kept), 1);
-        this.#deleted.add(event.messageId);
-        return;
+        return this.#deleted.record(event.messageId);
     }
   }
 

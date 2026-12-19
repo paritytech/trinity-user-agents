@@ -57,6 +57,7 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.extension.reclaimGrou
 import io.paritytech.polkadotapp.feature_chats_impl.domain.identitySigning.IdentitySigningConsent
 import io.paritytech.polkadotapp.feature_chats_impl.domain.identitySigning.IdentitySigningConsentUseCase
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatDisplay
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatFailedSend
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatPagingState
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatUserInputState
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.InitiateCallResult
@@ -195,6 +196,19 @@ class ChatFeedInteractor @Inject internal constructor(
     /** False for a chat whose reactions the caller changes itself with [addUserReaction] and [removeUserReaction]. */
     suspend fun toggleProductKeptReaction(chatId: ChatId, messageId: ChatMessageId, emoji: String): Boolean =
         chatEngine.toggleProductKeptReaction(chatId, messageId, emoji)
+
+    /** The messages of the user that cannot reach the product, with what the user can do about each. */
+    fun subscribeFailedSends(chatId: ChatId): Flow<Map<ChatMessageId, ChatFailedSend>> =
+        chatEngine.subscribeFailedSends(chatId)
+
+    suspend fun retryFailedSend(chatId: ChatId, messageId: ChatMessageId): Boolean =
+        chatEngine.retryFailedSend(chatId, messageId)
+
+    suspend fun sendFailedTextAgain(chatId: ChatId, messageId: ChatMessageId): Boolean =
+        chatEngine.sendFailedTextAgain(chatId, messageId)
+
+    suspend fun discardFailedSend(chatId: ChatId, messageId: ChatMessageId): Boolean =
+        chatEngine.discardFailedSend(chatId, messageId)
 
     fun subscribePeerSeenOrder(chatId: ChatId): Flow<Long> {
         return when (chatId.chatVariant()) {

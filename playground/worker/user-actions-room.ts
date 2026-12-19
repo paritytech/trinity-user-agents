@@ -8,7 +8,7 @@ import type {
   VersionedProductChatUserActionError,
 } from "@parity/truapi";
 import { err, ok, type Result } from "neverthrow";
-import { SentIds, type SentStorage } from "./sent-ids";
+import { RecentIds, type SentStorage } from "./sent-ids";
 
 // A conversation between two people, each on their own device, in a room
 // whose messages each host stores. The worker on each device takes the user
@@ -88,7 +88,7 @@ export class UserActionsRoom {
   readonly #chat: UserActionsChat;
   readonly #peer: PeerLink;
   #roomId: string | undefined;
-  readonly #sent: SentIds;
+  readonly #sent: RecentIds;
 
   constructor(options: {
     chat: UserActionsChat;
@@ -97,7 +97,7 @@ export class UserActionsRoom {
   }) {
     this.#chat = options.chat;
     this.#peer = options.peer;
-    this.#sent = new SentIds({
+    this.#sent = new RecentIds({
       storage: options.storage,
       key: SENT_STORAGE_KEY,
     });

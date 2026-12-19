@@ -172,7 +172,8 @@ extension ChatFeed {
             paging: ChatPagingState(
                 older: ChatPagingState.Edge(window.older),
                 newer: ChatPagingState.Edge(window.newer)
-            )
+            ),
+            failedSends: ChatFailedSend.byMessage(in: rows)
         )
     }
 }
@@ -208,7 +209,8 @@ private extension NativeChatMessage {
             order: order,
             unread: shown.unread,
             reactions: message.reactions,
-            revision: nil
+            revision: nil,
+            outbox: shown.outbox
         )
     }
 }

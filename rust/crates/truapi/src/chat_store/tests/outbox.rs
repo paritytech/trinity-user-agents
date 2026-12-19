@@ -4,9 +4,12 @@
 use truapi::latest::{ChatMessageStatus, ChatUserAction};
 
 use super::*;
-use crate::host_logic::chat_rooms::{
-	ChatOutboxBinding, ChatOutboxEntry, ChatOutboxFailure, ChatOutboxRoute, ChatOutboxState,
-	ChatOutboxStep, ChatRoomStorage, ProductReason,
+use crate::host_logic::{
+	chat_rooms::{
+		ChatOutboxBinding, ChatOutboxEntry, ChatOutboxFailure, ChatOutboxRoute, ChatOutboxState,
+		ChatOutboxStatus, ChatOutboxStep, ChatRoomStorage, ProductReason,
+	},
+	session::SessionState,
 };
 
 const PRODUCT: &str = "outbox.dot";
@@ -304,16 +307,27 @@ fn a_refused_message_stays_failed_and_holds_back_no_other() {
 
 	let product = &ctx.product_id;
 	let second = next_of(&store, &ctx).map(|next| next.action);
-	let retried =
-		block_on(store.retry_outbox_message(&ACCOUNT, product, ROOM, &refused.message_id));
+	let _binding = bind_account(&store);
+	let native = native(&store);
+	let retried = block_on(native.retry_outbox_message(
+		product.clone(),
+		ROOM.into(),
+		refused.message_id.clone(),
+	));
 	let states: Vec<(String, ChatOutboxState)> = outbox_of(&store, &ctx)
 		.into_iter()
 		.map(|entry| (entry.message_id, entry.state))
 		.collect();
-	let discarded =
-		block_on(store.discard_outbox_message(&ACCOUNT, product, ROOM, &refused.message_id));
-	let on_its_way =
-		block_on(store.discard_outbox_message(&ACCOUNT, product, ROOM, &following.message_id));
+	let discarded = block_on(native.discard_outbox_message(
+		product.clone(),
+		ROOM.into(),
+		refused.message_id.clone(),
+	));
+	let on_its_way = block_on(native.discard_outbox_message(
+		product.clone(),
+		ROOM.into(),
+		following.message_id.clone(),
+	));
 
 	assert_eq!(
 		(second, retried, states, discarded, on_its_way, open.try_recv().ok()),
@@ -404,6 +418,7 @@ fn a_host_stored_message_whose_room_changed_fails_and_holds_back_nothing() {
 	// status, and the edit that waited on it does not go on the new terms.
 	let (_dir, _path, store) = open_store();
 	let ctx = host_room(&store);
+	let _binding = bind_account(&store);
 	hold_stored(&store, &ctx, "m1");
 	hold_stored(&store, &ctx, "m2");
 	let first = next_of(&store, &ctx).expect("the first message waits");
@@ -470,6 +485,7 @@ fn only_a_send_the_outbox_holds_survives_the_restart() {
 
 	let reopened = open_chat_store(path.to_string_lossy().into_owned()).unwrap();
 	let store = reopened.core();
+	let _binding = bind_account(&store);
 
 	assert_eq!(
 		[status_of(&store, &ctx, "held"), status_of(&store, &ctx, "lost")],
@@ -484,6 +500,7 @@ fn a_stored_message_follows_its_entry() {
 	// preparing again when the user sends it once more.
 	let (_dir, _path, store) = open_store();
 	let ctx = host_room(&store);
+	let _binding = bind_account(&store);
 	hold_stored(&store, &ctx, "m1");
 	hold_stored(&store, &ctx, "m2");
 
@@ -492,7 +509,11 @@ fn a_stored_message_follows_its_entry() {
 	let second = next_of(&store, &ctx).expect("the second message waits");
 	settle(&store, &ctx, &second, ChatOutboxStep::GaveUp { reason: "no answer" });
 	let after_failure = [status_of(&store, &ctx, "m1"), status_of(&store, &ctx, "m2")];
-	let retried = block_on(store.retry_outbox_message(&ACCOUNT, &ctx.product_id, ROOM, "m2"));
+	let retried = block_on(native(&store).retry_outbox_message(
+		ctx.product_id.clone(),
+		ROOM.into(),
+		"m2".into(),
+	));
 
 	assert_eq!(
 		(first.route, after_failure, retried, status_of(&store, &ctx, "m2"), next_of(&store, &ctx)),
@@ -503,5 +524,193 @@ fn a_stored_message_follows_its_entry() {
 			ChatMessageStatus::Preparing,
 			Some(second),
 		)
+	);
+}
+
+/// The outbox status of each message of `ROOM`, as the store reads them for
+/// the native screens.
+fn shown_outbox(store: &SqliteChatStore, ctx: &ProductContext) -> Vec<Option<ChatOutboxStatus>> {
+	messages(store, ctx, ROOM).into_iter().map(|message| message.outbox).collect()
+}
+
+fn native(store: &SqliteChatStore) -> NativeChatStore {
+	NativeChatStore { store: Arc::new(store.clone()), revisions: Mutex::default() }
+}
+
+fn bind_account(store: &SqliteChatStore) -> Arc<ChatOutboxSession> {
+	let session = SessionState::new();
+	session.set_session(outbox_session(ACCOUNT));
+	store.bind_outbox(session, &Spawner::for_test())
+}
+
+#[test]
+fn only_one_tap_replaces_stale_text_under_the_current_room_terms() {
+	for storage in [ChatRoomStorage::Host, ChatRoomStorage::Product] {
+		let (_dir, _path, store) = open_store();
+		let ctx = keep_in_product(&store);
+		let old = enqueue(&store, &ctx, "draft");
+		let native = native(&store);
+		let send = || {
+			block_on(native.resend_stale_text(
+				ctx.product_id.clone(),
+				ROOM.into(),
+				old.message_id.clone(),
+			))
+		};
+		let binding = bind_account(&store);
+		assert_eq!(send(), Ok(false), "a pending message is not stale");
+		configure(&store, &ctx, storage);
+		assert_eq!(next_of(&store, &ctx), None, "the old binding cannot send");
+		if storage == ChatRoomStorage::Host {
+			assert_eq!(
+				shown_outbox(&store, &ctx),
+				vec![Some(ChatOutboxStatus::Failed {
+					failure: ChatOutboxFailure::Stale,
+					retryable: false,
+				})]
+			);
+		}
+		drop(binding);
+		assert_eq!(send(), Ok(false), "a detached screen cannot send");
+		let _binding = bind_account(&store);
+		assert_eq!([send(), send()], [Ok(true), Ok(false)]);
+		let entries = outbox_of(&store, &ctx);
+		let [entry] = entries.as_slice() else { panic!("only the new message should remain") };
+		assert_ne!(entry.message_id, old.message_id);
+		assert_eq!(
+			(&entry.body, entry.binding.storage, entry.status()),
+			(&old.body, storage, Some(ChatOutboxStatus::Sending))
+		);
+		if storage == ChatRoomStorage::Host {
+			assert_eq!(shown_outbox(&store, &ctx), vec![Some(ChatOutboxStatus::Sending)]);
+		}
+	}
+}
+
+#[test]
+fn a_stored_message_shows_the_outbox_of_the_signed_in_account_only() {
+	// The user must tell a message on its way from one that failed, and see
+	// whether sending it again can help. No other account sees it.
+	let (_dir, _path, store) = open_store();
+	let ctx = host_room(&store);
+	hold_stored(&store, &ctx, "m1");
+	hold_stored(&store, &ctx, "m2");
+	let first = next_of(&store, &ctx).expect("the first message waits");
+	settle(&store, &ctx, &first, ChatOutboxStep::GaveUp { reason: "no answer" });
+
+	let signed_out = shown_outbox(&store, &ctx);
+	let session = SessionState::new();
+	let _binding = store.bind_outbox(session.clone(), &Spawner::for_test());
+	session.set_session(outbox_session(OTHER_ACCOUNT));
+	let other = shown_outbox(&store, &ctx);
+	session.set_session(outbox_session(ACCOUNT));
+	let signed_in = shown_outbox(&store, &ctx);
+
+	assert_eq!(
+		(signed_out, other, signed_in),
+		(
+			vec![],
+			vec![],
+			vec![
+				Some(ChatOutboxStatus::Failed {
+					failure: ChatOutboxFailure::GaveUp,
+					retryable: true,
+				}),
+				Some(ChatOutboxStatus::Sending),
+			],
+		)
+	);
+}
+
+#[test]
+fn a_receipt_prevents_a_late_tap_from_sending_the_same_text_again() {
+	let (_dir, _path, store) = open_store();
+	let ctx = host_room(&store);
+	let _binding = bind_account(&store);
+	hold_stored(&store, &ctx, "m1");
+	configure(&store, &ctx, ChatRoomStorage::Host);
+	assert_eq!(next_of(&store, &ctx), None);
+	block_on(store.write(|conn| {
+		conn.execute(
+			"UPDATE chat_messages SET status = ?1 WHERE stored_id = 'm1'",
+			params![status_code(ChatMessageStatus::Read)],
+		)?;
+		Ok(())
+	}))
+	.unwrap();
+	let sent = block_on(native(&store).resend_stale_text(
+		ctx.product_id.clone(),
+		ROOM.into(),
+		"m1".into(),
+	));
+	assert_eq!((sent, shown_outbox(&store, &ctx)), (Ok(false), vec![None]));
+}
+
+#[test]
+fn a_discarded_message_leaves_the_room_unless_the_other_side_has_it() {
+	// A message the user gave up must not stay in the room as a failure no
+	// one can act on. One a receipt showed the other side has stays.
+	let (_dir, _path, store) = open_store();
+	let ctx = host_room(&store);
+	hold_stored(&store, &ctx, "m1");
+	hold_stored(&store, &ctx, "m2");
+	while let Some(next) = next_of(&store, &ctx) {
+		settle(&store, &ctx, &next, ChatOutboxStep::GaveUp { reason: "no answer" });
+	}
+	block_on(store.write(|conn| {
+		conn.execute(
+			"UPDATE chat_messages SET status = ?1 WHERE stored_id = 'm2'",
+			params![status_code(ChatMessageStatus::Delivered)],
+		)?;
+		Ok(())
+	}))
+	.expect("a receipt moves the message on");
+	let native = native(&store);
+	let discard = |id: &str| {
+		block_on(native.discard_outbox_message(ctx.product_id.clone(), ROOM.into(), id.into()))
+	};
+
+	let signed_out = discard("m1");
+	let _binding = bind_account(&store);
+	let discarded = [discard("m1"), discard("m2")];
+	let left: Vec<String> = messages(&store, &ctx, ROOM)
+		.into_iter()
+		.map(|message| message.message_id)
+		.collect();
+
+	assert_eq!(
+		(signed_out, discarded, left, outbox_of(&store, &ctx)),
+		(Ok(false), [Ok(true), Ok(true)], vec!["m2".to_owned()], vec![])
+	);
+}
+
+#[test]
+fn only_the_signed_in_account_retries_its_messages() {
+	let (_dir, _path, store) = open_store();
+	let ctx = host_room(&store);
+	hold_stored(&store, &ctx, "m1");
+	let first = next_of(&store, &ctx).expect("the message waits");
+	settle(&store, &ctx, &first, ChatOutboxStep::GaveUp { reason: "no answer" });
+	let native = native(&store);
+	let retry =
+		|| block_on(native.retry_outbox_message(ctx.product_id.clone(), ROOM.into(), "m1".into()));
+
+	let signed_out = retry();
+	let session = SessionState::new();
+	session.set_session(outbox_session(ACCOUNT));
+	let previous = store.bind_outbox(session.clone(), &Spawner::for_test());
+	let replacement = SessionState::new();
+	replacement.set_session(outbox_session(OTHER_ACCOUNT));
+	let binding = store.bind_outbox(replacement.clone(), &Spawner::for_test());
+	assert!(!previous.is_current(), "the first runtime no longer owns the store");
+	let other = retry();
+	drop(binding);
+	let detached = retry();
+	let _binding = store.bind_outbox(session, &Spawner::for_test());
+	let signed_in = retry();
+
+	assert_eq!(
+		(signed_out, other, detached, signed_in, status_of(&store, &ctx, "m1")),
+		(Ok(false), Ok(false), Ok(false), Ok(true), ChatMessageStatus::Preparing)
 	);
 }

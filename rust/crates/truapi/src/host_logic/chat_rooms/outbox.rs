@@ -45,6 +45,17 @@ use crate::{
 	},
 };
 
+// The native screens show the reason as its text. A host shows it and never
+// logs it, since it can quote what the user wrote.
+#[cfg(not(target_arch = "wasm32"))]
+uniffi::custom_type!(ProductReason, String, {
+	lower: |reason| reason.into_text(),
+	try_lift: |text| {
+		ProductReason::new(&text)
+			.ok_or_else(|| uniffi::deps::anyhow::anyhow!("a product reason is never blank"))
+	},
+});
+
 /// Sends of one action in a row that the product does not settle before the
 /// outbox stops sending it.
 pub const CHAT_OUTBOX_REFUSAL_LIMIT: u32 = 5;
@@ -139,6 +150,7 @@ pub enum ChatOutboxState {
 
 /// Why a message of the outbox cannot go.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum ChatOutboxFailure {
 	/// The product refused the message. Sending it again gets the same answer.
 	Refused {
@@ -159,6 +171,39 @@ impl ChatOutboxFailure {
 	pub fn is_retryable(&self) -> bool {
 		matches!(self, Self::GaveUp)
 	}
+}
+
+/// What the user sees of a message of the outbox that the product does not
+/// have: it is on its way, or it failed. The message shows `Preparing` or
+/// `Failed` as its status too; this says why it failed and what the user can
+/// do.
+///
+/// A failed message holds back no other. The user can discard it, retry it
+/// when `retryable`, and send the text of a `Stale` one again as a new
+/// message. The host never does any of these by itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum ChatOutboxStatus {
+	/// The host sends the message, or waits to send it again.
+	Sending,
+	/// The message cannot go.
+	Failed {
+		/// Why.
+		failure: ChatOutboxFailure,
+		/// Whether sending it again under its id can succeed.
+		retryable: bool,
+	},
+}
+
+/// One message a view of a room shows, with what the outbox says of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatOutboxShown {
+	/// The message, with the changes of the user that wait for it.
+	pub message: ChatMessage,
+	/// Set only for a message the view shows from the outbox, because it holds
+	/// no copy of the product for it. A message the view holds shows as the
+	/// product has it.
+	pub outbox: Option<ChatOutboxStatus>,
 }
 
 /// What came of one send of an action of the outbox.
@@ -472,6 +517,19 @@ impl ChatOutboxEntry {
 		}
 	}
 
+	/// What the user sees of the message while the product does not have it,
+	/// or `None` once it has it.
+	pub fn status(&self) -> Option<ChatOutboxStatus> {
+		match &self.state {
+			ChatOutboxState::Sending => Some(ChatOutboxStatus::Sending),
+			ChatOutboxState::Taken => None,
+			ChatOutboxState::Failed(failure) => Some(ChatOutboxStatus::Failed {
+				failure: failure.clone(),
+				retryable: failure.is_retryable(),
+			}),
+		}
+	}
+
 	/// The message as the user sees it while the product's copy is not in
 	/// view: the user's, at the time the user sent it, with the changes that
 	/// wait for it.
@@ -673,28 +731,36 @@ pub fn chat_outbox_retry_delay(retries: u32) -> Duration {
 /// A message the window holds shows the changes of the user that wait for it.
 /// An entry whose message the window does not hold yet shows as the user's
 /// message at the time the user sent it, after the window's messages of that
-/// time or earlier. An entry never shows twice: once the window holds its id,
-/// the product's copy takes its place. Pass the entries only to a window that
-/// reaches the newest message of the room, so a waiting message never shows
-/// among older pages.
+/// time or earlier, with its [`ChatOutboxStatus`]. An entry never shows twice:
+/// once the window holds its id, the product's copy takes its place. Only a
+/// window that `reaches_newest`, the newest message of the room, shows such
+/// entries, so a waiting message never shows among older pages.
 pub fn chat_outbox_view(
-	mut window: Vec<ChatMessage>,
+	window: Vec<ChatMessage>,
 	entries: &[ChatOutboxEntry],
-) -> Vec<ChatMessage> {
+	reaches_newest: bool,
+) -> Vec<ChatOutboxShown> {
+	let mut shown: Vec<ChatOutboxShown> = window
+		.into_iter()
+		.map(|message| ChatOutboxShown { message, outbox: None })
+		.collect();
 	for entry in entries {
-		match window.iter_mut().find(|message| message.message_id == entry.message_id) {
-			Some(message) => entry.show_changes(message),
-			None => {
-				let message = entry.pending_message();
-				let at = window
-					.iter()
-					.rposition(|shown| shown.timestamp <= message.timestamp)
-					.map_or(0, |index| index + 1);
-				window.insert(at, message);
+		match shown.iter_mut().find(|shown| shown.message.message_id == entry.message_id) {
+			Some(held) if held.message.origin.participant_id == USER_PARTICIPANT_ID => {
+				entry.show_changes(&mut held.message);
 			},
+			None if reaches_newest => {
+				let message = entry.pending_message();
+				let at = shown
+					.iter()
+					.rposition(|held| held.message.timestamp <= message.timestamp)
+					.map_or(0, |index| index + 1);
+				shown.insert(at, ChatOutboxShown { message, outbox: entry.status() });
+			},
+			Some(_) | None => {},
 		}
 	}
-	window
+	shown
 }
 
 /// Set whether the user reacted with `emoji` among `reactions`, keeping the

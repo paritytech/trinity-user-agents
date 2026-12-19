@@ -324,10 +324,11 @@ key and with the same limits. Its answer to a repeat is the message it keeps.
 A worker that starts again has lost the history, so for a repeat of an id it
 handed on before it keeps the message again from the repeat, under its id and
 time, without handing it on. It does not acknowledge the id alone, which would
-tell the host it keeps a message it no longer has. A repeat of a message the
-user deleted in the worker's life does not bring it back. Every other message
-from before the restart is gone from this device, as before. The link and
-failure rules are those of the room the host stores: a message too long is
+tell the host it keeps a message it no longer has. The worker also remembers
+the newest 256 deleted ids under a separate key. It ignores repeats of those
+ids from either the host or the peer, even after a restart. Older deletions,
+interrupted or failed writes and failed reads can let a message come back.
+The link and failure rules are those of the room the host stores: a message too long is
 refused for good, and a link that is down leaves a message open and refuses
 an edit or a reaction.
 

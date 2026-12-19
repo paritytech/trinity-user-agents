@@ -14,7 +14,11 @@ actor ChatInteractorState {
     private var pendingReactionTargetMessageId: Chat.MessageId?
     var model: MessageListModel?
 
-    func onMessagesUpdate(_ messages: [Chat.LocalMessage], paging: ChatPagingState = .complete) -> MessageListModel {
+    func onMessagesUpdate(
+        _ messages: [Chat.LocalMessage],
+        paging: ChatPagingState = .complete,
+        failedSends: [Chat.MessageId: ChatFailedSend] = [:]
+    ) -> MessageListModel {
         let unreadMessages = findAllUnreadMessages(from: messages)
         let unreadMessageIds = unreadMessages.map(\.messageId)
         let unreadIndependentMessageIds = unreadMessages
@@ -53,6 +57,7 @@ actor ChatInteractorState {
             newMessagesCount: unreadIndependentMessageIds.count
         )
         model.paging = paging
+        model.failedSends = failedSends
 
         self.model = model
         reactionEventsByMessageId = buildReactionEventsByMessageId(from: messages)

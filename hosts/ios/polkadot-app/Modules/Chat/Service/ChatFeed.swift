@@ -5,6 +5,8 @@ import Foundation
 struct ChatFeed {
     let messages: [Chat.LocalMessage]
     let paging: ChatPagingState
+    /// The messages of the user that cannot reach the product, by message id, with what the user can do about each.
+    var failedSends: [Chat.MessageId: ChatFailedSend] = [:]
 
     /// A room that holds every message it shows.
     static func complete(_ messages: [Chat.LocalMessage]) -> ChatFeed {

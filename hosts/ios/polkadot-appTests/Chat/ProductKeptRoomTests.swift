@@ -57,6 +57,60 @@ struct ProductKeptRoomTests {
         #expect(feed.messages.last?.timestamp == 9)
     }
 
+    /// A message on its way and one that failed must look different, and a failed one must say what the user can
+    /// do: only a message that gave up can go again under its id, and only a stale one as a new message.
+    @Test func theOutboxShowsAMessageOnItsWayApartFromOneThatFailed() {
+        let user = productUserParticipantId
+        let window = NativeProductRoomWindow(
+            messages: [
+                shown(message("sending", from: user, status: .preparing), outbox: .sending),
+                shown(
+                    message("gave-up", from: user, status: .failed),
+                    outbox: .failed(failure: .gaveUp, retryable: true)
+                ),
+                shown(
+                    message("stale", from: user, status: .failed),
+                    outbox: .failed(failure: .stale, retryable: false)
+                ),
+                shown(
+                    message("refused", from: user, status: .failed),
+                    outbox: .failed(failure: .refused(productReason: nil), retryable: false)
+                )
+            ],
+            older: .end,
+            newer: .end,
+            readiness: .ready
+        )
+
+        let feed = ChatFeed(window: window, ref: ref)
+
+        #expect(feed.messages.map(\.status) == [
+            .outgoing(.new),
+            .outgoing(.failed),
+            .outgoing(.failed),
+            .outgoing(.failed)
+        ])
+        #expect(feed.failedSends == [
+            "gave-up": ChatFailedSend(canRetry: true, canSendAgain: false),
+            "stale": ChatFailedSend(canRetry: false, canSendAgain: true),
+            "refused": ChatFailedSend(canRetry: false, canSendAgain: false)
+        ])
+    }
+
+    @Test func anotherParticipantsMessageNeverOffersOutboxActions() {
+        let window = NativeProductRoomWindow(
+            messages: [shown(
+                message("peer", from: "peer", status: .failed),
+                outbox: .failed(failure: .gaveUp, retryable: true)
+            )],
+            older: .end,
+            newer: .end,
+            readiness: .ready
+        )
+
+        #expect(ChatFeed(window: window, ref: ref).failedSends.isEmpty)
+    }
+
     @Test func aFailedPageIsAskedAgainWhenTheUserScrollsThere() {
         let paging = ChatViewLayout.ViewModel.Paging(paging: ChatPagingState(older: .failed, newer: .loading))
 
@@ -137,5 +191,9 @@ private func message(
 }
 
 private func shown(_ message: ChatMessage, unread: Bool) -> NativeProductRoomMessage {
-    NativeProductRoomMessage(message: message, unread: unread)
+    NativeProductRoomMessage(message: message, unread: unread, outbox: nil)
+}
+
+private func shown(_ message: ChatMessage, outbox: ChatOutboxStatus) -> NativeProductRoomMessage {
+    NativeProductRoomMessage(message: message, unread: false, outbox: outbox)
 }

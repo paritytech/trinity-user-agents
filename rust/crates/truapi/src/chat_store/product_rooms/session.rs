@@ -1,7 +1,10 @@
 //! The open screen of one room whose product keeps its messages.
 
 use core::fmt;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::{
+	collections::BTreeSet,
+	sync::{Arc, Mutex, MutexGuard},
+};
 
 use futures::{StreamExt, channel::mpsc};
 use tokio::sync::watch;
@@ -22,7 +25,10 @@ use super::{
 use crate::{
 	NativeSubscription, Spawner,
 	chat_store::{self, ChatStoreError, SqliteChatStore},
-	host_logic::chat_rooms::{ChatUserActionVerdict, chat_product_room_action_verdict},
+	host_logic::chat_rooms::{
+		ChatOutboxEntry, ChatOutboxShown, ChatOutboxStatus, ChatUserActionVerdict,
+		chat_outbox_view, chat_product_room_action_verdict,
+	},
 	runtime::WorkerHold,
 	unix_time::current_unix_millis,
 };
@@ -51,6 +57,12 @@ pub struct NativeProductRoomMessage {
 	pub message: ChatMessage,
 	/// A message of another participant the user has not seen.
 	pub unread: bool,
+	/// A message of the user the product does not have yet, which the window
+	/// shows from the outbox of the signed-in account: on its way, or failed
+	/// and what the user can do about it. `None` for a message of the
+	/// product's pages.
+	#[uniffi(default)]
+	pub outbox: Option<ChatOutboxStatus>,
 }
 
 /// One end of the window of an open product room.
@@ -194,10 +206,15 @@ pub async fn open_product_room(
 		state: Mutex::new(SessionState::new(generation, window, hold)),
 	});
 	session.emit(&session.lock());
-	let delivery = spawner.spawn_observation(deliver(shown_receiver, Arc::clone(&observer)));
+	let delivery =
+		spawner.spawn_observation(deliver(store.clone(), shown_receiver, Arc::clone(&observer)));
 	let feed = spawner.spawn_observation(Arc::clone(&session).follow(events, observer));
+	let outbox = spawner.spawn_observation(Arc::clone(&session).follow_outbox());
 	session.spawn_first_page(0);
-	Ok(Arc::new(NativeProductRoom { session, observations: Mutex::new(vec![delivery, feed]) }))
+	Ok(Arc::new(NativeProductRoom {
+		session,
+		observations: Mutex::new(vec![delivery, feed, outbox]),
+	}))
 }
 
 #[uniffi::export]
@@ -308,15 +325,30 @@ async fn product_room_generation(
 	Ok(room.config_generation)
 }
 
+#[derive(Clone, PartialEq)]
+struct ShownWindow {
+	account: Option<[u8; 32]>,
+	window: NativeProductRoomWindow,
+}
+
+#[derive(PartialEq)]
+struct RoomOutbox {
+	account: [u8; 32],
+	entries: Vec<ChatOutboxEntry>,
+}
+
 /// Hand `observer` the latest window until the session goes.
 async fn deliver(
-	mut shown: watch::Receiver<Option<NativeProductRoomWindow>>,
+	store: SqliteChatStore,
+	mut shown: watch::Receiver<Option<ShownWindow>>,
 	observer: Arc<dyn NativeProductRoomObserver>,
 ) {
 	loop {
 		let window = shown.borrow_and_update().clone();
-		if let Some(window) = window {
-			observer.on_window(window);
+		if let Some(shown) = window &&
+			shown.account == store.signed_in_account()
+		{
+			observer.on_window(shown.window);
 		}
 		if shown.changed().await.is_err() {
 			return;
@@ -329,7 +361,7 @@ struct ProductRoomSession {
 	store: SqliteChatStore,
 	link: Arc<dyn ProductRoomLink>,
 	spawner: Spawner,
-	shown: watch::Sender<Option<NativeProductRoomWindow>>,
+	shown: watch::Sender<Option<ShownWindow>>,
 	state: Mutex<SessionState>,
 }
 
@@ -346,6 +378,8 @@ struct SessionState {
 	/// The next `Seen` to send, and whether one is on its way.
 	seen_next: Option<SeenMark>,
 	seen_sending: bool,
+	/// The outbox of the room for the signed-in account, oldest first.
+	outbox: Option<RoomOutbox>,
 	hold: Option<WorkerHold>,
 	closed: bool,
 }
@@ -372,6 +406,7 @@ impl SessionState {
 			newer: Edge::Idle,
 			seen_next: None,
 			seen_sending: false,
+			outbox: None,
 			hold,
 			closed: false,
 		}
@@ -403,13 +438,29 @@ impl SessionState {
 		}
 	}
 
-	fn snapshot(&self) -> NativeProductRoomWindow {
-		let messages: Vec<NativeProductRoomMessage> = self
-			.window
-			.messages()
-			.into_iter()
-			.map(|WindowMessage { message, unread }| NativeProductRoomMessage { message, unread })
+	fn snapshot(&self, account: Option<[u8; 32]>) -> NativeProductRoomWindow {
+		let entries = match &self.outbox {
+			Some(outbox) if Some(outbox.account) == account => outbox.entries.as_slice(),
+			_ => &[],
+		};
+		let window = self.window.messages();
+		let unread: BTreeSet<String> = window
+			.iter()
+			.filter(|shown| shown.unread)
+			.map(|shown| shown.message.message_id.clone())
 			.collect();
+		let messages: Vec<NativeProductRoomMessage> = chat_outbox_view(
+			window.into_iter().map(|WindowMessage { message, .. }| message).collect(),
+			entries,
+			self.window.is_at_newest_end(),
+		)
+		.into_iter()
+		.map(|ChatOutboxShown { message, outbox }| NativeProductRoomMessage {
+			unread: unread.contains(&message.message_id),
+			message,
+			outbox,
+		})
+		.collect();
 		let waits_for_first_page =
 			!self.window.has_first_page() && self.readiness == NativeProductRoomReadiness::Loading;
 		let older = match self.older {
@@ -440,7 +491,8 @@ impl ProductRoomSession {
 		if let Some(entry) = state.window.cache_entry() {
 			self.store.product_rooms().keep(self.key.clone(), state.generation, entry);
 		}
-		let window = state.snapshot();
+		let account = self.store.signed_in_account();
+		let window = ShownWindow { account, window: state.snapshot(account) };
 		// A change the screen cannot see, such as a seen mark that is no news,
 		// does not draw the window again.
 		self.shown.send_if_modified(|shown| {
@@ -579,8 +631,8 @@ impl ProductRoomSession {
 		let _ = shown
 			.wait_for(|window| {
 				self.lock().closed ||
-					window.as_ref().is_some_and(|window| {
-						window.readiness != NativeProductRoomReadiness::Loading
+					window.as_ref().is_some_and(|shown| {
+						shown.window.readiness != NativeProductRoomReadiness::Loading
 					})
 			})
 			.await;
@@ -834,6 +886,38 @@ impl ProductRoomSession {
 						return;
 					}
 				},
+			}
+		}
+	}
+
+	/// Re-read the outbox after each commit, including account changes.
+	async fn follow_outbox(self: Arc<Self>) {
+		let mut commits = self.store.observe_revisions();
+		while let Some(commit) = commits.next().await {
+			if let Err(error) = commit {
+				warn!(?error, "could not observe chat outbox changes");
+				continue;
+			}
+			let entries = match self.store.signed_in_account() {
+				Some(account) => {
+					match self.store.outbox(&account, &self.key.product_id, &self.key.room_id).await
+					{
+						Ok(entries) => Some(RoomOutbox { account, entries }),
+						Err(error) => {
+							warn!(?error, "could not read the product room outbox");
+							None
+						},
+					}
+				},
+				None => None,
+			};
+			let mut state = self.lock();
+			if state.closed {
+				return;
+			}
+			if state.outbox != entries {
+				state.outbox = entries;
+				self.emit(&state);
 			}
 		}
 	}

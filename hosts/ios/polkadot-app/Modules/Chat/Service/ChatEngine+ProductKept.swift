@@ -46,9 +46,9 @@ extension ChatEngine {
                     return
                 }
                 do {
-                    let stored = store.roomMessagesStream(productId: room.ref.productId, roomId: room.ref.roomId)
-                    for try await messages in stored {
-                        continuation.yield(.complete(messages))
+                    let stored = store.roomFeedStream(productId: room.ref.productId, roomId: room.ref.roomId)
+                    for try await feed in stored {
+                        continuation.yield(feed)
                     }
                     continuation.finish()
                 } catch {
