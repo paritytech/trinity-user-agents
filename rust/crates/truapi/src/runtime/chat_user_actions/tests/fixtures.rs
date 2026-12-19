@@ -113,7 +113,26 @@ impl Fixture {
 	pub fn ready_worker(&self, connection: u64) -> Arc<ScriptedWorker> {
 		let worker = Arc::new(ScriptedWorker::default());
 		self.actions.link(&self.ctx.product_id, connection, worker.clone());
-		assert_eq!(block_on(self.actions.register(&self.ctx.product_id, connection, ROOM)), Ok(()));
+		assert_eq!(block_on(self.register(connection)), Ok(()));
 		worker
 	}
+
+	/// Register the room for `connection` through this runtime.
+	pub async fn register(
+		&self,
+		connection: u64,
+	) -> Result<(), CallError<latest::HostChatRegisterUserActionsError>> {
+		register_in(&self.actions, &self.ctx.product_id, connection).await
+	}
+}
+
+/// Register the room for `connection` through `actions`, under the room
+/// declaration captured first, as the registration handler does.
+pub async fn register_in(
+	actions: &Arc<ChatUserActions>,
+	product_id: &ProductId,
+	connection: u64,
+) -> Result<(), CallError<latest::HostChatRegisterUserActionsError>> {
+	let declaration = actions.room_declaration(product_id, ROOM);
+	actions.register(product_id, connection, ROOM, declaration).await
 }

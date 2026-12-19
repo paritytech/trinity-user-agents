@@ -348,6 +348,12 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 		version(request)
 			.exec(|request| async move {
 				let platform = self.connection.chat_platform()?;
+				// Capture the room's declaration before reading the room: a
+				// declaration during the read ends this registration, and the
+				// product registers the new declaration itself.
+				let declaration = check_chat_identifier("roomId", &request.room_id)
+					.ok()
+					.and_then(|room_id| self.connection.chat_room_declaration(&room_id));
 				let (room_id, room) = self.room(&*platform, &request.room_id).await?;
 				match room {
 					ChatRoomState::Hosted { .. } => {},
@@ -362,7 +368,7 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 						));
 					},
 				}
-				self.connection.register_chat_user_actions(&room_id).await
+				self.connection.register_chat_user_actions(&room_id, declaration).await
 			})
 			.await
 	}
