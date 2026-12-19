@@ -1,4 +1,5 @@
 import Foundation
+import os
 import TrUAPIHost
 
 /// Owns the one Rust chat store handle of the app process.
@@ -9,7 +10,7 @@ import TrUAPIHost
 /// and writer draws from it. When the store cannot open or the legacy rooms cannot be read, the
 /// decision stays failed for the process and product rooms fail closed instead of falling back to
 /// the native product-room writers.
-final class ProductChatStoreProvider: @unchecked Sendable {
+final class ProductChatStoreProvider: Sendable {
     static let shared = ProductChatStoreProvider()
 
     /// Which storage serves a chat, as far as product rooms are concerned.
@@ -29,7 +30,7 @@ final class ProductChatStoreProvider: @unchecked Sendable {
         let legacyOwnership: [ProductRoomRef: LegacyRoomOwnership]
     }
 
-    private enum Outcome {
+    private enum Outcome: Sendable {
         case ready(Prepared)
         case failed(ProductRoomStoreError, RustNativeProductRoomStore?)
 
@@ -41,7 +42,7 @@ final class ProductChatStoreProvider: @unchecked Sendable {
         }
     }
 
-    private enum State {
+    private enum Phase: Sendable {
         case idle
         case opening(Task<Outcome, Never>)
         case resolved(Outcome)
@@ -50,11 +51,14 @@ final class ProductChatStoreProvider: @unchecked Sendable {
         case closed
     }
 
+    private struct State: Sendable {
+        var phase: Phase = .idle
+        weak var installedRuntime: TrUAPIHostRuntime?
+    }
+
     private let makeStore: @Sendable () throws -> RustNativeProductRoomStore
     private let importer: LegacyProductRoomImporter
-    private let lock = NSLock()
-    private var state: State = .idle
-    private weak var installedRuntime: TrUAPIHostRuntime?
+    private let lock = OSAllocatedUnfairLock(initialState: State())
 
     init(
         makeStore: @escaping @Sendable () throws -> RustNativeProductRoomStore = {
@@ -71,17 +75,17 @@ final class ProductChatStoreProvider: @unchecked Sendable {
     /// Foreground and headless startup await the same import before creating dashboard services.
     @discardableResult
     func prepare() async throws -> Prepared {
-        let opening: Task<Outcome, Never>? = lock.withLock {
-            switch state {
+        let opening: Task<Outcome, Never>? = lock.withLock { state in
+            switch state.phase {
             case .idle:
                 let task = Task.detached(priority: .userInitiated) { [self] in
                     let result = await openAndImport()
-                    lock.withLock {
-                        if case .opening = state { state = .resolved(result) }
+                    lock.withLock { current in
+                        if case .opening = current.phase { current.phase = .resolved(result) }
                     }
                     return result
                 }
-                state = .opening(task)
+                state.phase = .opening(task)
                 return task
             case let .opening(task): return task
             default: return nil
@@ -108,8 +112,8 @@ final class ProductChatStoreProvider: @unchecked Sendable {
     }
 
     private func prepared() throws -> Prepared {
-        try lock.withLock {
-            switch state {
+        try lock.withLock { state in
+            switch state.phase {
             case let .resolved(.ready(prepared)): return prepared
             case let .resolved(.failed(error, _)): throw error
             case .idle, .opening: throw ProductRoomStoreError.failedToOpen
@@ -124,23 +128,23 @@ final class ProductChatStoreProvider: @unchecked Sendable {
 
     /// A native-only session has no Rust rooms to check. A failed import cannot prove that.
     func storeForRemoval() throws -> (any ProductRoomStoring)? {
-        let idle = lock.withLock { if case .idle = state { true } else { false } }
+        let idle = lock.withLock { if case .idle = $0.phase { true } else { false } }
         return idle ? nil : try store()
     }
 
     /// The installed runtime carries the same handle every native reader uses.
     func install(on runtime: TrUAPIHostRuntime) -> Bool {
-        lock.withLock {
-            guard case let .resolved(.ready(prepared)) = state,
+        lock.withLock { state in
+            guard case let .resolved(.ready(prepared)) = state.phase,
                   runtime.setChatStore(prepared.handle) else { return false }
-            installedRuntime = runtime
+            state.installedRuntime = runtime
             return true
         }
     }
 
     /// Whether a live runtime serves product rooms from this store.
     var isInstalled: Bool {
-        lock.withLock { installedRuntime != nil }
+        lock.withLock { $0.installedRuntime != nil }
     }
 
     /// Which storage serves the chat.
@@ -191,13 +195,13 @@ final class ProductChatStoreProvider: @unchecked Sendable {
     /// error throws and leaves the gate shut; the reset aborts rather than wipe around an open
     /// database.
     func closeForReset(
-        close: (RustNativeProductRoomStore) async throws -> Void = { try await $0.closeForReset() }
+        close: @Sendable (RustNativeProductRoomStore) async throws -> Void = { try await $0.closeForReset() }
     ) async throws {
-        let previous = try lock.withLock {
-            if case .closing = state { throw ProductRoomStoreError.failedToClose }
-            installedRuntime = nil
-            defer { state = .closing }
-            return state
+        let previous = try lock.withLock { state in
+            if case .closing = state.phase { throw ProductRoomStoreError.failedToClose }
+            state.installedRuntime = nil
+            defer { state.phase = .closing }
+            return state.phase
         }
         let store: RustNativeProductRoomStore? = switch previous {
         case let .opening(task): await task.value.store
@@ -209,17 +213,17 @@ final class ProductChatStoreProvider: @unchecked Sendable {
             do {
                 try await close(store)
             } catch {
-                lock.withLock { state = .retryClose(store) }
+                lock.withLock { $0.phase = .retryClose(store) }
                 throw ProductRoomStoreError.failedToClose
             }
         }
-        lock.withLock { state = .closed }
+        lock.withLock { $0.phase = .closed }
     }
 
     /// Forgets the closed decision once the reset removed the files, so a later open starts fresh.
     func reset() {
-        lock.withLock {
-            if case .closed = state { state = .idle }
+        lock.withLock { state in
+            if case .closed = state.phase { state.phase = .idle }
         }
     }
 }
