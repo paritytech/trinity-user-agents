@@ -289,6 +289,88 @@ fn a_newer_run_restarts_after_an_older_page_moves_the_newer_end() {
 	assert!(!window.is_at_newest_end());
 }
 
+// A reload replaces the newest page a run was bringing back, even when older
+// pages then rebuild the same newer end.
+#[test]
+fn a_newer_run_asked_before_a_reload_is_stale() {
+	let mut window = opened(&["m5", "m6"], Some("c4"));
+	window.take_older_page(before("c4"), page(&["m3", "m4"], Some("c2")));
+	window.take_older_page(before("c2"), page(&["m1", "m2"], None));
+	let mut stale = window.newer_run().expect("a newer page was dropped");
+	assert!(window.start_first_page(), "the screen reloads");
+	assert!(window.take_first_page(page(&["m7", "m8"], Some("c6"))));
+	window.take_older_page(before("c6"), page(&["m5", "m6"], Some("c4")));
+	window.take_older_page(before("c4"), page(&["m3", "m4"], Some("c2")));
+	assert_eq!(
+		window.take_newer_page(&mut stale, page(&["m5", "m6"], Some("c4"))),
+		NewerStep::Stale
+	);
+	assert_eq!(ids(&window), ["m3", "m4", "m5", "m6"]);
+	assert!(!window.is_at_newest_end(), "m7 and m8 are still to come");
+}
+
+// Changes apply before the window limit, so the deletions a late page brings
+// cost no message the window has room for.
+#[test]
+fn a_late_page_drops_no_message_for_its_own_deletions() {
+	let mut window = opened(&["m3", "m4", "m5"], Some("c2"));
+	assert_eq!(window.start_older_page(), Some(before("c2")));
+	window.remove("m1");
+	window.remove("m2");
+	assert_eq!(window.take_older_page(before("c2"), page(&["m1", "m2"], None)), Some(0));
+	assert_eq!(ids(&window), ["m3", "m4", "m5"]);
+	assert!(window.is_at_newest_end());
+}
+
+// A page asked after a change already holds it, so a run applies a change
+// only to the pages it asked before the change.
+#[test]
+fn a_newer_run_applies_a_change_only_to_pages_asked_before_it() {
+	let mut window = opened(&["m5", "m6"], Some("c4"));
+	window.take_older_page(before("c4"), page(&["m3", "m4"], Some("c2")));
+	window.take_older_page(before("c2"), page(&["m1", "m2"], None));
+	let mut run = window.newer_run().expect("a newer page was dropped");
+	window.apply(ChatFeedUpdate::ReactionPlaced {
+		message_id: "m5".into(),
+		participant_id: "peer".into(),
+		emoji: "👍".into(),
+	});
+	assert_eq!(
+		window.take_newer_page(&mut run, page(&["m7", "m8"], Some("c6"))),
+		NewerStep::AskAgain
+	);
+	let reacted =
+		ChatReactionSummary {
+			emoji: "👍".into(), count: 1, reacted_by_user: false, unseen: true
+		};
+	let mut later = page(&["m5", "m6"], Some("c4"));
+	later.messages[0].reactions.push(reacted.clone());
+	assert_eq!(window.take_newer_page(&mut run, later), NewerStep::Added(4));
+	assert_eq!(ids(&window), ["m5", "m6", "m7", "m8"]);
+	assert_eq!(held(&window, "m5").map(|message| message.reactions), Some(vec![reacted]));
+}
+
+// The count of a run is the messages it brought, even when a live message then
+// pushes some of them out of the window.
+#[test]
+fn a_newer_run_counts_the_messages_a_live_message_pushes_out() {
+	let mut window = opened(&["m5", "m6"], Some("c4"));
+	window.take_older_page(before("c4"), page(&["m3", "m4"], Some("c2")));
+	window.take_older_page(before("c2"), page(&["m1", "m2"], None));
+	let mut run = window.newer_run().expect("a newer page was dropped");
+	assert_eq!(
+		window.take_newer_page(&mut run, page(&["m7", "m8"], Some("c6"))),
+		NewerStep::AskAgain
+	);
+	window.insert_live(contact("m9"));
+	assert_eq!(
+		window.take_newer_page(&mut run, page(&["m5", "m6"], Some("c4"))),
+		NewerStep::Added(4)
+	);
+	assert_eq!(ids(&window), ["m7", "m8", "m9"]);
+	assert!(window.is_at_newest_end());
+}
+
 #[test]
 fn an_edge_page_after_more_changes_than_the_window_keeps_is_asked_again() {
 	let mut window = opened(&["m5", "m6"], Some("c4"));
