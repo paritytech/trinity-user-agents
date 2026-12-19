@@ -130,7 +130,7 @@ class ProductKeptRoomsTest {
         backgroundScope.launch { rooms.refusals(roomRef).collect { refusals += it } }
         runCurrent()
 
-        assertTrue(rooms.edit(roomRef, "m1", "new text"))
+        assertEquals(NativeProductRoomActionOutcome.Refused("Too late to edit."), rooms.edit(roomRef, "m1", "new text"))
         assertTrue(rooms.toggleReaction(roomRef, "m1", "👍"))
         runCurrent()
 
@@ -159,7 +159,7 @@ class ProductKeptRoomsTest {
         runCurrent()
         answer.complete(NativeProductRoomActionOutcome.Refused("Too late."))
         assertTrue(acting.await())
-        assertTrue(rooms.edit(roomRef, "m1", "new text"))
+        assertEquals(NativeProductRoomActionOutcome.Refused("Now."), rooms.edit(roomRef, "m1", "new text"))
         runCurrent()
 
         assertEquals(listOf(NativeChatRefusal("m1", NativeChatRefusedAction.EDIT, "Now.")), refusals)
@@ -188,6 +188,7 @@ class ProductKeptRoomsTest {
         val rooms = ProductKeptRooms(access, backgroundScope)
 
         assertNull(rooms.send(roomRef, "hi", replyTo = null))
+        assertNull(rooms.edit(roomRef, "m1", "new text"))
         assertFalse(rooms.jumpTo(roomRef, "m1"))
         coVerify(exactly = 0) { store.openProductRoom(any(), any(), any()) }
     }

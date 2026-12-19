@@ -14,6 +14,8 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.productIdFromCha
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.toProductRoomRef
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ChatMessageUiModel
 import io.paritytech.polkadotapp.feature_chats_impl.domain.error.MessageNotSentError
+import io.paritytech.polkadotapp.feature_chats_impl.domain.error.MessageOutcomeUnknownError
+import io.paritytech.polkadotapp.feature_chats_impl.domain.error.MessageRefusedError
 import io.paritytech.polkadotapp.feature_chats_impl.domain.error.QuotedMessageUnavailableError
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatMessagePage
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatMessageSearchHit
@@ -230,19 +232,27 @@ class RustProductChatReader @Inject constructor(
     )
 
     /**
-     * Sends a text in a room whose product keeps its messages: true when the product took it. Null for a room whose
-     * messages the store keeps. A room no screen has open refuses the text.
+     * Sends a text in a room whose product keeps its messages: true once the product took it, false for a room whose
+     * messages the store keeps. A room no screen has open refuses the text. Throws [MessageRefusedError] when the
+     * product did not take the text or never received it, [QuotedMessageUnavailableError] when the quote is gone,
+     * and [MessageOutcomeUnknownError] when the host cannot tell.
      */
-    suspend fun sendToProductKeptRoom(roomRef: ProductRoomRef, text: String, replyTo: ChatMessageId?): Boolean? {
+    suspend fun sendToProductKeptRoom(roomRef: ProductRoomRef, text: String, replyTo: ChatMessageId?): Boolean {
         val outcome = productKept.send(roomRef, text, replyTo)
-        if (outcome is NativeProductRoomActionOutcome.QuoteUnavailable) throw QuotedMessageUnavailableError()
-        if (outcome != null) return outcome is NativeProductRoomActionOutcome.Done
-        return if (refusedUnopened(roomRef, messageId = "", NativeChatRefusedAction.MESSAGE)) false else null
+            ?: unopenedOutcome(roomRef, messageId = "", NativeChatRefusedAction.MESSAGE)
+            ?: return false
+        requireTaken(outcome)
+        return true
     }
 
-    /** False for a room whose messages the store keeps. */
-    suspend fun editInProductKeptRoom(roomRef: ProductRoomRef, messageId: ChatMessageId, text: String): Boolean =
-        productKept.edit(roomRef, messageId, text) || refusedUnopened(roomRef, messageId, NativeChatRefusedAction.EDIT)
+    /** False for a room whose messages the store keeps. Throws as [sendToProductKeptRoom] does. */
+    suspend fun editInProductKeptRoom(roomRef: ProductRoomRef, messageId: ChatMessageId, text: String): Boolean {
+        val outcome = productKept.edit(roomRef, messageId, text)
+            ?: unopenedOutcome(roomRef, messageId, NativeChatRefusedAction.EDIT)
+            ?: return false
+        requireTaken(outcome)
+        return true
+    }
 
     /** Deletes a message of the user in a room whose product keeps its messages; false for a room the store keeps. */
     suspend fun deleteInProductKeptRoom(roomRef: ProductRoomRef, messageId: ChatMessageId): Boolean =
@@ -466,6 +476,25 @@ class RustProductChatReader @Inject constructor(
         return keptByProduct
     }
 
+    /** The refusal [refusedUnopened] reported, or null for a room whose messages the store keeps. */
+    private suspend fun unopenedOutcome(
+        roomRef: ProductRoomRef,
+        messageId: ChatMessageId,
+        action: NativeChatRefusedAction,
+    ): NativeProductRoomActionOutcome? =
+        NativeProductRoomActionOutcome.Refused(reason = null).takeIf { refusedUnopened(roomRef, messageId, action) }
+
+    // A refusal already reached the screen as a notice, so its error carries none. An unknown outcome may have
+    // reached the product, so it is not a refusal.
+    private fun requireTaken(outcome: NativeProductRoomActionOutcome) {
+        when (outcome) {
+            is NativeProductRoomActionOutcome.Done -> Unit
+            is NativeProductRoomActionOutcome.Refused -> throw MessageRefusedError()
+            is NativeProductRoomActionOutcome.QuoteUnavailable -> throw QuotedMessageUnavailableError()
+            is NativeProductRoomActionOutcome.Unknown -> throw MessageOutcomeUnknownError()
+        }
+    }
+
     private fun productSourceFlow(roomRef: ProductRoomRef): Flow<Boolean> =
         observe(false) { store -> store.room(roomRef.productId, roomRef.roomId)?.config?.productSource == true }
             .distinctUntilChanged()
@@ -479,7 +508,10 @@ class RustProductChatReader @Inject constructor(
     // The store checks the route and loads the room before it writes, and rolls back on either failure.
     // Other failures, such as a database error, can follow a commit and stay as they are.
     private fun ChatStoreException.asNotSentIfRefusedBeforeWrite(): Throwable = when (this) {
-        is ChatStoreException.NotConfigured, is ChatStoreException.UnknownRoom -> MessageNotSentError(this)
+        is ChatStoreException.NotConfigured,
+        is ChatStoreException.UnknownRoom,
+        is ChatStoreException.ProductStoredRoom,
+        -> MessageNotSentError(this)
         else -> this
     }
 
