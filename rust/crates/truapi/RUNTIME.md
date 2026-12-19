@@ -538,6 +538,13 @@ returns the current ready execution or waits for the next one. Releasing the
 claim ends all its pending waits, even while another claim keeps the worker alive.
 Observing a product's state does not take a claim.
 
+Native hosts pass the applied manifest's worker entrypoint and any local
+setting to `resolveWorkerSource`. The core derives the archive name from the
+product id and checks that the entry is a relative file path. The host serves
+that entry and its imports from the same archive. Only when the product has
+no worker does the core consider a development URL or a locally installed
+script. A failed manifest read or a missing file fails the launch.
+
 The manager calls `WorkerEngine.start(attempt)` with a fresh `WorkerAttempt` and
 keeps the returned `WorkerLaunch`. The engine reads the product from the attempt,
 opens its execution, and reports module startup or failure through that same

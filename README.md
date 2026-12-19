@@ -256,6 +256,10 @@ funding calls share the newest live connection and fall back to a surviving one.
 Native and web engines receive a `WorkerAttempt` for each start. The engine opens
 its execution through the attempt and returns a `WorkerLaunch` whose `stop()`
 cancels startup or stops the running worker.
+On iOS and Android, the [Rust resolver](rust/crates/truapi/src/native/worker_source.rs)
+chooses the worker's archive and entrypoint from the applied product release.
+Only a product without a published worker can use a development URL on Android
+or a script installed through debug settings on iOS.
 The [iOS host](hosts/ios/polkadot-app/Modules/Products/TrUAPI/Worker/WebViewWorkerHost.swift)
 uses a [worker builder](hosts/ios/polkadot-app/Modules/Products/TrUAPI/Worker/TrUAPIWorkerBuilder.swift)
 to create one headless WebView per attempt. Chat and Pocket share the same worker

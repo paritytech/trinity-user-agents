@@ -716,10 +716,12 @@ fn inline_image_type(bytes: &[u8]) -> Option<&'static str> {
 	}
 }
 
-/// Whether `path` names a file inside an archive: relative, separated by `/`,
-/// with no empty, `.` or `..` segment, no `\`, and no control or bidi
-/// character.
-fn is_archive_path(path: &str) -> bool {
+/// Whether `path` names a file inside an archive.
+///
+/// The path is relative, at most [`CHAT_URL_MAX_BYTES`] bytes, separated by
+/// `/`, with no empty, `.` or `..` segment, no `\`, and no control or bidi character.
+#[must_use]
+pub fn is_archive_path(path: &str) -> bool {
 	path.len() <= CHAT_URL_MAX_BYTES &&
 		!path.contains('\\') &&
 		!path.chars().any(is_display_unsafe) &&
