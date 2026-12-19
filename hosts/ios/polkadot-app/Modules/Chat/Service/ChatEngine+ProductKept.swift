@@ -51,11 +51,6 @@ extension ChatEngine {
                     while !Task.isCancelled {
                         if let shown = room {
                             for await window in shown.windows {
-                                // An empty window waiting for its first page shows nothing yet, so the screen opens
-                                // at the first unread message of that page.
-                                if case .loading = window.readiness, window.messages.isEmpty {
-                                    continue
-                                }
                                 continuation.yield(shown.feed(of: window))
                             }
                             let followSource = shown.canFollowSource

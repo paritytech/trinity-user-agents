@@ -15,6 +15,7 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.toProductRoomRef
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ChatMessageUiModel
 import io.paritytech.polkadotapp.feature_chats_impl.domain.error.QuotedMessageUnavailableError
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatFailedSend
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatMessagePage
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatMessageSearchHit
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatPagingState
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.LastMessageSummary
@@ -29,7 +30,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
-import kotlinx.coroutines.flow.filterNot
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
@@ -49,7 +49,6 @@ import uniffi.truapi.NativeChatRoom
 import uniffi.truapi.NativeChatSendRoute
 import uniffi.truapi.NativeChatStore
 import uniffi.truapi.NativeProductRoomActionOutcome
-import uniffi.truapi.NativeProductRoomReadiness
 import uniffi.truapi.NativeProductRoomWindow
 import uniffi.truapi.ProductId
 import uniffi.truapi.chatRoomIconText
@@ -120,12 +119,16 @@ class RustProductChatReader @Inject constructor(
             .distinctUntilChanged()
 
     fun messagesFlow(chatId: ChatId, roomRef: ProductRoomRef): Flow<List<ChatMessage>> =
+        messagePageFlow(chatId, roomRef).map { it.messages }.distinctUntilChanged()
+
+    fun messagePageFlow(chatId: ChatId, roomRef: ProductRoomRef): Flow<ChatMessagePage> =
         whereMessagesAre(
             roomRef,
-            keptByProduct = { window -> window.toChatMessages(chatId, roomRef.extensionId) },
+            keptByProduct = { window -> window.toMessagePage(chatId, roomRef.extensionId) },
             stored = {
-                observe(emptyList()) { store ->
-                    allMessages(store, roomRef).map { message -> message.toChatMessage(chatId, roomRef.extensionId) }.asReversed()
+                observe(ChatMessagePage(emptyList(), isReady = false)) { store ->
+                    val messages = allMessages(store, roomRef).map { message -> message.toChatMessage(chatId, roomRef.extensionId) }
+                    ChatMessagePage(messages.asReversed(), isReady = true)
                 }
             },
         )
@@ -446,11 +449,7 @@ class RustProductChatReader @Inject constructor(
     ): Flow<T> = productSourceFlow(roomRef)
         .flatMapLatest { productKeeps ->
             if (productKeeps) {
-                productKept.windows(roomRef)
-                    // An empty window waiting for its first page shows nothing yet, so the feed opens at the
-                    // first unread message of that page.
-                    .filterNot { it.readiness == NativeProductRoomReadiness.LOADING && it.messages.isEmpty() }
-                    .map { window -> keptByProduct(window) }
+                productKept.windows(roomRef).map { window -> keptByProduct(window) }
             } else {
                 stored()
             }

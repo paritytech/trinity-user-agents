@@ -21,6 +21,7 @@ struct MessageListModel {
     var replyPreviews: [Chat.MessageId: Chat.LocalMessage] = [:]
     /// The product of the room keeps its messages, so the window shows part of them.
     var keptByProduct = false
+    var isReady = true
 
     var hasNewMessages: Bool {
         newMessageCount > 0

@@ -147,7 +147,9 @@ private extension ChatInteractor {
                         paging: feed.paging,
                         failedSends: feed.failedSends,
                         replyPreviews: feed.replyPreviews,
-                        keptByProduct: feed.keptByProduct
+                        keptByProduct: feed.keptByProduct,
+                        isReady: feed.isReady,
+                        unseenReactionTargets: feed.unseenReactionTargets
                     ) else {
                         return
                     }

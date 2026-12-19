@@ -10,6 +10,7 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.MessageRevision
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ProductsMessageContent
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ChatMessageUiModel
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatFailedSend
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatMessagePage
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatPagingState
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ReplyQuotes
 import uniffi.truapi.ChatMediaItem
@@ -23,6 +24,7 @@ import uniffi.truapi.ChatReplyPreview
 import uniffi.truapi.NativeChatMessage
 import uniffi.truapi.NativeProductRoomEdge
 import uniffi.truapi.NativeProductRoomMessage
+import uniffi.truapi.NativeProductRoomReadiness
 import uniffi.truapi.NativeProductRoomWindow
 
 internal fun ChatMessageBody.toChatContent(
@@ -99,6 +101,9 @@ internal fun ChatPreviewMessage.toChatMessage(chatId: ChatId, extensionId: ChatE
 /** The messages of the window, newest first as the feed lists them. */
 internal fun NativeProductRoomWindow.toChatMessages(chatId: ChatId, extensionId: ChatExtensionId): List<ChatMessage> =
     messages.map { it.toChatMessage(chatId, extensionId) }.asReversed()
+
+internal fun NativeProductRoomWindow.toMessagePage(chatId: ChatId, extensionId: ChatExtensionId): ChatMessagePage =
+    ChatMessagePage(toChatMessages(chatId, extensionId), isReady = readiness == NativeProductRoomReadiness.READY)
 
 /** The reactions of the window's messages, one summary per emoji, for the messages that have any. */
 internal fun NativeProductRoomWindow.toReactionSummaries(): Map<ChatMessageId, List<ChatMessageUiModel.Reaction>> =

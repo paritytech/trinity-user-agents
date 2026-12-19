@@ -154,9 +154,11 @@ under the same id and timestamp after a lost answer, including after a restart.
 It does not repeat an edit or reaction the product may have applied. A delivery
 or read receipt settles the send even if the answer never arrives.
 On iOS and Android, `createRoom` accepts `productSource: true` and refuses
-`reactionDetails: true`. If the room knows the quote is missing before it
-queues a reply, the composer keeps the draft.
-On iOS and Android, outbox entries for the signed-in account distinguish a
+`reactionDetails: true`. The empty state and initial unread marker wait for
+the first page. On iOS an unseen reaction targets its message in the room.
+If the quote is known to be missing before the reply enters the outbox,
+the composer keeps the draft.
+Outbox entries for the signed-in account distinguish a
 pending message from a failed one. The user can discard failures, retry a
 send the core gave up on under its original id, or send stale text as a new
 message after the room changes. A retry is not proof of delivery.

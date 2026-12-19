@@ -60,6 +60,7 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.identitySigning.Ident
 import io.paritytech.polkadotapp.feature_chats_impl.domain.identitySigning.IdentitySigningConsentUseCase
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatDisplay
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatFailedSend
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatMessagePage
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatPagingState
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatUserInputState
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.InitiateCallResult
@@ -183,7 +184,10 @@ class ChatFeedInteractor @Inject internal constructor(
         )
     }
 
-    fun subscribeMessages(chatId: ChatId) = chatEngine.subscribeMessagesFeed(chatId)
+    fun subscribeMessages(chatId: ChatId): Flow<ChatMessagePage> = flowOfAll {
+        productRooms.ref(chatId)?.let { productRooms.messagePageFlow(chatId, it) }
+            ?: chatEngine.subscribeMessagesFeed(chatId).map { ChatMessagePage(it, isReady = true) }
+    }.inBackground()
 
     fun subscribePaging(chatId: ChatId): Flow<ChatPagingState> = flowOfAll {
         productRooms.ref(chatId)?.let { productRooms.pagingFlow(it) } ?: flowOfValue(ChatPagingState.COMPLETE)
@@ -431,9 +435,9 @@ class ChatFeedInteractor @Inject internal constructor(
     fun observeRefusals(chatId: ChatId): Flow<NativeChatRefusal> = chatEngine.observeRefusals(chatId)
 
     /** The placeholder that the product of the room gives, while the room holds no message. Null for a person chat. */
-    fun observeEmptyRoomText(chatId: ChatId, holdsMessages: Flow<Boolean>): Flow<String?> =
-        combine(chatEngine.observeRoomPlaceholder(chatId), holdsMessages) { placeholder, holds ->
-            placeholder?.takeUnless { holds }
+    fun observeEmptyRoomText(chatId: ChatId, isEmptyRoom: Flow<Boolean>): Flow<String?> =
+        combine(chatEngine.observeRoomPlaceholder(chatId), isEmptyRoom) { placeholder, empty ->
+            placeholder?.takeIf { empty }
         }
 
     suspend fun getEditHistory(chatId: ChatId, messageId: ChatMessageId): List<MessageEditHistoryItem> {
