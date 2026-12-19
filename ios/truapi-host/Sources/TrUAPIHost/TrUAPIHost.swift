@@ -44,6 +44,13 @@ public protocol HostCoreStorageBackend: AnyObject, Sendable {
     func read(key: Data) throws -> Data?
     func write(key: Data, value: Data) throws
     func clear(key: Data) throws
+    func keys() throws -> [Data]
+}
+
+public extension HostCoreStorageBackend {
+    func keys() throws -> [Data] {
+        throw HostRejection.Rejected(reason: "core storage enumeration unsupported")
+    }
 }
 
 /// Host-side callback bundle that the Rust core invokes for capabilities the
@@ -159,6 +166,10 @@ public protocol HostBridge: AnyObject, Sendable {
     /// tag. Hosts with no in-app language picker report the system language.
     func currentLocale() throws -> HostLocaleSubscribeItem
 
+    /// Format timestamps using the requested language and time zone.
+    func localizeTimestamps(request: HostLocaleLocalizeTimestampsRequest) async throws
+        -> HostLocaleLocalizeTimestampsResponse
+
     /// Answer a feature-support query. Invoked on the dispatcher thread; must
     /// return promptly.
     func featureSupported(request: HostFeatureSupportedRequest) async throws -> Bool
@@ -238,6 +249,9 @@ public protocol HostBridge: AnyObject, Sendable {
     /// Core-owned host-private storage for auth session, pairing identity,
     /// and persisted permission decisions.
     var coreStorage: HostCoreStorageBackend { get }
+
+    /// Invalidates native settings and legacy permission consumers.
+    func permissionAuthorizationsChanged(productId: ProductId)
 
 }
 
@@ -655,9 +669,52 @@ public extension HostBridge {
     }
     func currentLocale() throws -> HostLocaleSubscribeItem {
         HostLocaleSubscribeItem(
-            languageTag: Locale.current.language.languageCode?.identifier ?? "en"
+            languageTag: Locale.current.identifier(.bcp47),
+            timeZone: TimeZone.current.identifier
         )
     }
+    func localizeTimestamps(request: HostLocaleLocalizeTimestampsRequest) async throws
+        -> HostLocaleLocalizeTimestampsResponse {
+        guard !request.languageTag.isEmpty,
+              let zone = TimeZone(identifier: request.timeZone),
+              request.timestampsMs.count <= 128,
+              request.timestampsMs.allSatisfy({ $0 <= 253_402_300_799_999 }) else {
+            throw HostRejection.Rejected(reason: "Invalid timestamp localization request")
+        }
+        let locale = Locale(identifier: request.languageTag)
+        let key = DateFormatter()
+        key.locale = Locale(identifier: "en_US_POSIX")
+        key.calendar = Calendar(identifier: .gregorian)
+        key.timeZone = zone
+        key.dateFormat = "yyyy-MM-dd"
+        let time = DateFormatter()
+        time.locale = locale
+        time.timeZone = zone
+        time.timeStyle = .short
+        let date = DateFormatter()
+        date.locale = locale
+        date.timeZone = zone
+        date.dateStyle = .long
+        let detail = DateFormatter()
+        detail.locale = locale
+        detail.timeZone = zone
+        detail.dateStyle = .full
+        detail.timeStyle = .long
+        return try HostLocaleLocalizeTimestampsResponse(timestamps: request.timestampsMs.map {
+            let instant = Date(timeIntervalSince1970: Double($0) / 1_000)
+            let localDate = key.string(from: instant)
+            guard localDate.count == 10 else {
+                throw HostRejection.Rejected(reason: "Local date is outside the four-digit year range")
+            }
+            return HostLocaleLocalizedTimestamp(
+                localDate: localDate,
+                time: time.string(from: instant),
+                date: date.string(from: instant),
+                dateTime: detail.string(from: instant)
+            )
+        })
+    }
+    func permissionAuthorizationsChanged(productId: ProductId) {}
     func transactionExtensionVersions() async throws -> ExtensionVersionMap {
         ExtensionVersionMap(chains: [])
     }
@@ -1091,6 +1148,14 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
         bridge.authStateChanged(state: state)
     }
 
+    func coreStorageKeys() async throws -> [Data] {
+        try withHostRejection { try bridge.coreStorage.keys() }
+    }
+
+    func permissionAuthorizationsChanged(productId: ProductId) {
+        bridge.permissionAuthorizationsChanged(productId: productId)
+    }
+
     func coreStorageRead(key: Data) throws -> Data? {
         try withHostRejection {
             try bridge.coreStorage.read(key: key)
@@ -1154,6 +1219,13 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
     func currentLocale() throws -> HostLocaleSubscribeItem {
         try withHostRejection {
             try bridge.currentLocale()
+        }
+    }
+
+    func localizeTimestamps(request: HostLocaleLocalizeTimestampsRequest) async throws
+        -> HostLocaleLocalizeTimestampsResponse {
+        try await withHostRejection {
+            try await bridge.localizeTimestamps(request: request)
         }
     }
 
@@ -1547,6 +1619,44 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         }
     }
 
+    public func permissionAuthorizationProducts() async throws -> [String] {
+        try await inner.permissionAuthorizationProducts()
+    }
+
+    public func permissionAuthorizationRevision(productId: ProductId) throws -> UInt64 {
+        try inner.permissionAuthorizationRevision(productId: productId)
+    }
+
+    public func setPermissionAuthorizationStatusIfCurrent(
+        productId: ProductId,
+        request: PermissionAuthorizationRequest,
+        status: PermissionAuthorizationStatus,
+        revision: UInt64
+    ) async throws -> Bool {
+        try await inner.setPermissionAuthorizationStatusIfCurrent(
+            productId: productId, request: request, status: status, revision: revision
+        )
+    }
+
+    public func permissionAuthorizations(productId: ProductId) async throws -> [PermissionAuthorizationEntry] {
+        try await inner.permissionAuthorizations(productId: productId)
+    }
+
+    public func setPermissionAuthorizationStatus(
+        productId: ProductId,
+        request: PermissionAuthorizationRequest,
+        status: PermissionAuthorizationStatus
+    ) async throws {
+        try await inner.setPermissionAuthorizationStatus(productId: productId, request: request, status: status)
+    }
+
+    public func importPermissionAuthorizations(
+        productId: ProductId,
+        entries: [PermissionAuthorizationEntry]
+    ) async throws -> [PermissionAuthorizationEntry] {
+        try await inner.importPermissionAuthorizations(productId: productId, entries: entries)
+    }
+
     public func disconnect() {
         inner.disconnect()
     }
@@ -1879,6 +1989,7 @@ public protocol TrUAPIProductExecutionProtocol: AnyObject, Sendable {
     func startWsBridge(bindPort: UInt16) throws -> WsBridgeEndpoint
     func stopWsBridge()
     func close()
+    func isClosed() -> Bool
     func permissionAuthorizationStatus(
         request: PermissionAuthorizationRequest
     ) async throws -> PermissionAuthorizationStatus
@@ -1901,6 +2012,7 @@ public final class TrUAPIProductExecution: TrUAPIProductExecutionProtocol, @unch
     private let inner: NativeProductExecution
     private let callbackRetainer: HostCallbacks
     private let chatRetainer: NativeChatCallbacks?
+    private let localeObservers: [NSObjectProtocol]
     private let gameRetainer: NativeGameCallbacks?
 
     fileprivate init(
@@ -1909,13 +2021,27 @@ public final class TrUAPIProductExecution: TrUAPIProductExecutionProtocol, @unch
         game: GameHostBridge?,
         open: (ExecutionCallbacks) throws -> NativeProductExecution
     ) rethrows {
-        callbackRetainer = HostCallbackAdapter(bridge: bridge)
-        chatRetainer = chat.map { ChatCallbackAdapter(bridge: $0) }
-        gameRetainer = game.map { GameCallbackAdapter(bridge: $0) }
-        inner = try open(ExecutionCallbacks(host: callbackRetainer, chat: chatRetainer, game: gameRetainer))
+        let host = HostCallbackAdapter(bridge: bridge)
+        let chatCallbacks = chat.map { ChatCallbackAdapter(bridge: $0) }
+        let gameCallbacks = game.map { GameCallbackAdapter(bridge: $0) }
+        let execution = try open(ExecutionCallbacks(host: host, chat: chatCallbacks, game: gameCallbacks))
+        callbackRetainer = host
+        chatRetainer = chatCallbacks
+        gameRetainer = gameCallbacks
+        inner = execution
+        localeObservers = [
+            NSLocale.currentLocaleDidChangeNotification,
+            NSNotification.Name.NSSystemTimeZoneDidChange,
+        ].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { _ in
+                guard let locale = try? host.currentLocale() else { return }
+                execution.notifyLocaleChanged(locale: locale)
+            }
+        }
     }
 
     deinit {
+        localeObservers.forEach(NotificationCenter.default.removeObserver)
         inner.shutdown()
     }
 
@@ -1927,7 +2053,12 @@ public final class TrUAPIProductExecution: TrUAPIProductExecutionProtocol, @unch
         inner.stopWsBridge()
     }
 
+    public func isClosed() -> Bool {
+        inner.isClosed()
+    }
+
     public func close() {
+        localeObservers.forEach(NotificationCenter.default.removeObserver)
         inner.shutdown()
     }
 

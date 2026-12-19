@@ -495,6 +495,18 @@ impl WorkerManager {
 		self.drain();
 	}
 
+	/// Stop the attempt whose authority was revoked without scheduling a crash retry.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub(crate) fn revoke_attempt(self: &Arc<Self>, product: &ProductId, id: u64) {
+		{
+			let mut ledger = self.ledger();
+			let Some(demand) = ledger.current(product, id) else { return };
+			demand.crash_run = None;
+			ledger.retire(product);
+		}
+		self.drain();
+	}
+
 	/// Dispose every worker, finish observations and refuse subsequent claims.
 	pub fn shutdown(&self) {
 		let (started, observers) = {

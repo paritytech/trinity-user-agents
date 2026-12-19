@@ -16,14 +16,14 @@ use super::{
 };
 use crate::{
 	host_internal::permissions::{
-		authorization_status, cross_product_signature_key, set_authorization_status,
+		PermissionAuthority, authorization_status, cross_product_signature_key,
+		set_authorization_status,
 	},
 	platform::{
 		AccountAccessReview, ConfirmationOrigin, CoreStorageKey, CreateTransactionReview,
-		LegacySigningAccount,
-		CrossProductSignatureKind,
-		PermissionAuthorizationStatus, PermissionDecision, Platform, ProductId, SignPayloadReview,
-		SignRawReview, UserConfirmationReview,
+		CrossProductSignatureKind, LegacySigningAccount, PermissionAuthorizationStatus,
+		PermissionDecision, Platform, ProductId, SignPayloadReview, SignRawReview,
+		UserConfirmationReview,
 	},
 	stack::Stack,
 };
@@ -34,6 +34,7 @@ pub struct ProductConsent {
 	stack: Stack,
 	permission_prompt: futures::lock::Mutex<()>,
 	allowed_once: Mutex<HashSet<(String, String)>>,
+	authority: Arc<PermissionAuthority>,
 }
 
 impl ProductConsent {
@@ -45,7 +46,13 @@ impl ProductConsent {
 			stack,
 			permission_prompt: futures::lock::Mutex::new(()),
 			allowed_once: Mutex::default(),
+			authority: Arc::default(),
 		}
+	}
+
+	pub(super) fn with_authority(mut self, authority: Arc<PermissionAuthority>) -> Self {
+		self.authority = authority;
+		self
 	}
 
 	/// Whether `requester` may use `target`'s accounts, prompting through `prompt`
@@ -59,28 +66,45 @@ impl ProductConsent {
 		target: &ProductId,
 		prompt: &dyn Platform,
 	) -> Result<PermissionAuthorizationStatus, AccountAccessError> {
-		if requester == target || self.stack.trusts(requester) {
+		if requester == target {
 			return Ok(PermissionAuthorizationStatus::Authorized);
 		}
 		// Filed per product, the granularity a manifest grant uses, so a refused
 		// product cannot keep access by respelling itself under a subname.
-		let pair = (requester.bare_label().to_string(), target.bare_label().to_string());
-		if let Some(status) = self.decided(requester, target).await? {
-			return Ok(status);
+		let scope = self.authority.scope(requester);
+		{
+			let _mutation = scope.mutation.lock().await;
+			if let Some(status) = self.decided(requester, target).await? {
+				return Ok(status);
+			}
+			if self.stack.trusts(requester) {
+				return Ok(PermissionAuthorizationStatus::Authorized);
+			}
 		}
 		let _prompt = self.permission_prompt.lock().await;
+		let mutation = scope.mutation.lock().await;
+		let revision = scope.revision();
 		if let Some(status) = self.decided(requester, target).await? {
 			return Ok(status);
 		}
-		let decision = prompt
-			.confirm_permission(UserConfirmationReview::AccountAccess(AccountAccessReview {
-				requesting_product_id: requester.clone(),
-				target_product_id: target.clone(),
-			}))
+		drop(mutation);
+		let decision = scope
+			.prompt(
+				revision,
+				prompt.confirm_permission(UserConfirmationReview::AccountAccess(
+					AccountAccessReview {
+						requesting_product_id: requester.clone(),
+						target_product_id: target.clone(),
+					},
+				)),
+			)
 			.await
 			.map_err(AccountAccessError::Confirmation)?;
+		let _mutation = scope.mutation.lock().await;
+		scope.require_revision(revision).map_err(AccountAccessError::Confirmation)?;
 		let status = match decision {
 			PermissionDecision::AllowOnce => {
+				let pair = (requester.bare_label().to_string(), target.bare_label().to_string());
 				self.allowed_once.lock().expect("account access mutex poisoned").insert(pair);
 				return Ok(PermissionAuthorizationStatus::Authorized);
 			},
@@ -175,12 +199,19 @@ impl ProductConsent {
 		requester: &ProductId,
 		target: &ProductId,
 	) -> Result<Option<PermissionAuthorizationStatus>, AccountAccessError> {
-		let stored = authorization_status(
+		let stored = match authorization_status(
 			self.platform.as_ref(),
 			CoreStorageKey::product_account_access_authorization(requester, target),
 		)
 		.await
-		.map_err(AccountAccessError::PermissionStorage)?;
+		{
+			Ok(stored) => stored,
+			Err(error) if self.stack.trusts(requester) => {
+				tracing::warn!(reason = %error.reason, "could not read a privileged product's account access");
+				PermissionAuthorizationStatus::NotDetermined
+			},
+			Err(error) => return Err(AccountAccessError::PermissionStorage(error)),
+		};
 		if stored != PermissionAuthorizationStatus::NotDetermined {
 			return Ok(Some(stored));
 		}
@@ -223,11 +254,12 @@ fn signing_account(review: &UserConfirmationReview) -> Option<&ProductAccountId>
 		UserConfirmationReview::SignPayload(SignPayloadReview::Product { request, .. }) => {
 			Some(&request.account)
 		},
-		UserConfirmationReview::SignPayload(SignPayloadReview::LegacyAccount { account, .. }) => {
-			Some(account)
-		},
+		UserConfirmationReview::SignPayload(SignPayloadReview::LegacyAccount {
+			account, ..
+		}) => Some(account),
 		UserConfirmationReview::CreateTransaction(CreateTransactionReview::Product {
-			payload, ..
+			payload,
+			..
 		}) => Some(&payload.signer),
 		UserConfirmationReview::SignRaw(SignRawReview::Product { request, .. }) => {
 			Some(&request.account)

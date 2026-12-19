@@ -5,6 +5,8 @@
 
 import type { ProductId } from "@parity/truapi";
 import type { PermissionAuthorizationRuntime } from "./worker-permission-authorization.js";
+import type { LocalIdentity } from "./worker-protocol.js";
+import type { WalletAllowanceSnapshot } from "./wallet-allowances.js";
 
 /** Cancellable handle on one live render stream inside the core. */
 export interface WorkerRendererSubscription {
@@ -65,14 +67,21 @@ export interface WasmWorkerHold {
   free(): void;
 }
 
-/** The long-lived runtime product cores are created from, in either role. */
+/** Runtime operations shared by paired and browser-local signing hosts. */
 export interface WorkerHostRuntime extends PermissionAuthorizationRuntime {
   free(): void;
   productRuntime(
     product: unknown,
     coreCallbacks: unknown,
+    platformCallbacks?: unknown,
   ): WorkerProductRuntime;
   disconnectSession(): Promise<void>;
+  sessionChatIdentityKey(): Uint8Array | undefined;
+  deviceEncryptionKey(): Promise<Uint8Array | undefined>;
+  productSubtreePublicKey(
+    productId: ProductId,
+    timeoutMs?: number,
+  ): Uint8Array | undefined | Promise<Uint8Array | undefined>;
   /** Only on a core built with `test-host`. */
   setSubmitPreimagesLocally?(local: boolean): void;
   /**
@@ -94,46 +103,55 @@ export interface WorkerHostRuntime extends PermissionAuthorizationRuntime {
   clearProductState(productId: ProductId): Promise<void>;
 }
 
-/** The pairing-host runtime: the user's keys live in a paired wallet. */
+/** The long-lived pairing-host runtime product cores are created from. */
 export interface WorkerPairingHostRuntime extends WorkerHostRuntime {
   cancelPairing(): void;
   notifySessionStoreChanged(): void;
-  sessionChatIdentityKey(): Uint8Array | undefined;
   deviceStatementKey(): Uint8Array | undefined;
-  deviceEncryptionKey(): Promise<Uint8Array | undefined>;
-  productSubtreePublicKey(
-    productId: ProductId,
-    timeoutMs?: number,
-  ): Promise<Uint8Array | undefined>;
   activateStoredSession(): Promise<void>;
   activateExternalSession(blob: Uint8Array): Promise<void>;
   resetSessionState(): Promise<void>;
 }
 
 /**
- * The signing-host runtime, present only in the `testing` WASM bundle.
+ * A browser-local signing host activated from caller-owned entropy.
  *
  * A signing host owns the user's keys and establishes sessions from local
- * entropy rather than by pairing with a wallet. The production `web` bundle is
- * built without it on purpose, so this is optional on the module surface.
+ * entropy rather than by pairing with a wallet. It is present only in a core
+ * built with `wasm-signing-host`: the testing bundle or a production `web`
+ * bundle built with `--signing-host`. The constructor is otherwise absent.
  */
 export interface WorkerSigningHostRuntime extends WorkerHostRuntime {
-  /** Derived from the active session root, so it never waits. */
-  productSubtreePublicKey(productId: ProductId): Uint8Array | undefined;
+  /** The TLD of the verified stack this signing runtime is running. */
+  networkSuffix(): string;
   activateLocalSession(secret: Uint8Array): Promise<void>;
-  /** Only on a core built with `wasm-signing-host`. */
+  /** Only on a core built with `test-host`. */
   setGrantAllowancesUnchecked?(granted: boolean): void;
-  /** Only on a core built with `wasm-signing-host`. */
+  /** Only on a core built with `test-host`. */
   setWithheldResources?(tags: string[]): void;
   /**
    * Activate and give the session a display name, which is what
-   * `account.get_user_id` answers with. Optional: a core built before this
-   * entry point existed exposes only {@link activateLocalSession}.
+   * `account.get_user_id` answers with.
    */
-  activateLocalSessionWithIdentity?(
+  activateLocalSessionWithIdentity(
     secret: Uint8Array,
-    liteUsername?: string | null,
+    liteUsername?: string,
   ): Promise<void>;
+  localIdentityContext(): { activationId: string; identityAccountId: string };
+  localIdentityAuthProof(
+    activationId: string,
+    challenge: Uint8Array,
+  ): Uint8Array;
+  localLiteRegistrationBody(
+    activationId: string,
+    usernameBase: string,
+    verifier: Uint8Array,
+  ): Promise<string>;
+  refreshLocalIdentity(activationId: string): Promise<LocalIdentity>;
+  getWalletAllowanceSnapshot(
+    activationId: string,
+    productIds: string[],
+  ): Promise<WalletAllowanceSnapshot>;
 }
 
 /** Module surface the wasm-pack glue exports. */
@@ -152,7 +170,7 @@ export interface WasmModuleShape {
       hostConfig: unknown,
     ): Promise<WorkerPairingHostRuntime>;
   };
-  /** Only in the `testing` bundle; see {@link WorkerSigningHostRuntime}. */
+  /** Only in a bundle built with `wasm-signing-host`. */
   WasmSigningHostRuntime?: {
     create(
       callbacks: unknown,

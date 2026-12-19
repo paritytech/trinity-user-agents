@@ -195,7 +195,7 @@ pub struct EventCallbacks {
 	/// a host that keeps the defaults of its bridge.
 	pub chat_unserved: Mutex<bool>,
 	pub theme: Mutex<v01::HostThemeSubscribeItem>,
-	pub locale: Mutex<v01::HostLocaleSubscribeItem>,
+	pub locale: Mutex<crate::latest::HostLocaleSubscribeItem>,
 	pub preimages: Mutex<PreimageFixtureEntries>,
 	/// Number of `lookup_preimage` calls.
 	pub preimage_lookups: std::sync::atomic::AtomicUsize,
@@ -219,6 +219,11 @@ pub struct EventCallbacks {
 		Option<futures::channel::oneshot::Receiver<Result<PermissionDecision, HostRejection>>>,
 	>,
 	pub core_storage: Mutex<HashMap<Vec<u8>, Vec<u8>>>,
+	pub permission_changes: parking_lot::Mutex<Vec<String>>,
+	pub core_storage_write_failure: std::sync::atomic::AtomicBool,
+	pub core_storage_keys_failure: std::sync::atomic::AtomicBool,
+	pub core_storage_write_release:
+		parking_lot::Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
 	/// Disclosure consent is distinct from boolean action confirmation.
 	pub permission_confirmation_result: PermissionDecision,
 	/// Counts prompts across the execution's separate connections.
@@ -258,7 +263,6 @@ impl EventCallbacks {
 			chat_registered_bots: Mutex::new(Vec::new()),
 			chat_bot_rejection: Mutex::new(None),
 			chat_post_rejection: Mutex::new(None),
-			chat_room_footers: Mutex::new(Vec::new()),
 			chat_list_rejection: Mutex::new(None),
 			chat_declared: Mutex::new(Vec::new()),
 			chat_room_configs: Mutex::new(HashMap::new()),
@@ -266,11 +270,15 @@ impl EventCallbacks {
 			chat_feed_answer: Mutex::new(Ok(crate::platform::ChatFeedOutcome::Applied)),
 			chat_unserved: Mutex::new(false),
 			chat_posted: Mutex::new(Vec::new()),
+			chat_room_footers: Mutex::new(Vec::new()),
 			theme: Mutex::new(v01::HostThemeSubscribeItem {
 				name: v01::ThemeName::Default,
 				variant: v01::ThemeVariant::Light,
 			}),
-			locale: Mutex::new(v01::HostLocaleSubscribeItem { language_tag: "en".to_string() }),
+			locale: Mutex::new(crate::latest::HostLocaleSubscribeItem {
+				time_zone: None,
+				language_tag: "en".to_string(),
+			}),
 			preimages: Mutex::new(Vec::new()),
 			preimage_lookups: std::sync::atomic::AtomicUsize::new(0),
 			preimage_rejection: Mutex::new(None),
@@ -287,6 +295,10 @@ impl EventCallbacks {
 			remote_permission_result: Ok(PermissionDecision::Deny),
 			remote_permission_reply: Mutex::new(None),
 			core_storage: Mutex::default(),
+			permission_changes: parking_lot::Mutex::default(),
+			core_storage_write_failure: std::sync::atomic::AtomicBool::new(false),
+			core_storage_keys_failure: std::sync::atomic::AtomicBool::new(false),
+			core_storage_write_release: parking_lot::Mutex::default(),
 			permission_confirmation_result: PermissionDecision::Deny,
 			remote_permission_calls: std::sync::atomic::AtomicUsize::new(0),
 			device_permission_calls: std::sync::atomic::AtomicUsize::new(0),
@@ -309,6 +321,23 @@ impl EventCallbacks {
 
 #[async_trait::async_trait]
 impl HostCallbacks for EventCallbacks {
+	async fn core_storage_keys(&self) -> Result<Vec<Vec<u8>>, HostRejection> {
+		if self.core_storage_keys_failure.load(Ordering::SeqCst) {
+			return Err(HostRejection::Rejected { reason: "enumeration unavailable".into() });
+		}
+		Ok(self
+			.core_storage
+			.lock()
+			.expect("core storage mutex poisoned")
+			.keys()
+			.cloned()
+			.collect())
+	}
+
+	fn permission_authorizations_changed(&self, product_id: ProductId) {
+		self.permission_changes.lock().push(product_id.into());
+	}
+
 	fn on_core_log(&self, marker: String, detail: String) {
 		self.logs.lock().expect("logs mutex poisoned").push((marker, detail));
 	}
@@ -412,6 +441,13 @@ impl HostCallbacks for EventCallbacks {
 		Ok(self.core_storage.lock().unwrap().get(&key).cloned())
 	}
 	async fn core_storage_write(&self, key: Vec<u8>, value: Vec<u8>) -> Result<(), HostRejection> {
+		let release = self.core_storage_write_release.lock().take();
+		if let Some(release) = release {
+			release.await.expect("fixture write released");
+		}
+		if self.core_storage_write_failure.load(Ordering::SeqCst) {
+			return Err(HostRejection::Rejected { reason: "permission persistence failed".into() });
+		}
 		self.core_storage.lock().unwrap().insert(key, value);
 		Ok(())
 	}
@@ -480,8 +516,14 @@ impl HostCallbacks for EventCallbacks {
 	fn current_theme(&self) -> Result<v01::HostThemeSubscribeItem, HostRejection> {
 		Ok(self.theme.lock().expect("theme mutex poisoned").clone())
 	}
-	fn current_locale(&self) -> Result<v01::HostLocaleSubscribeItem, HostRejection> {
+	fn current_locale(&self) -> Result<crate::latest::HostLocaleSubscribeItem, HostRejection> {
 		Ok(self.locale.lock().expect("locale mutex poisoned").clone())
+	}
+	async fn localize_timestamps(
+		&self,
+		_request: crate::latest::HostLocaleLocalizeTimestampsRequest,
+	) -> Result<crate::latest::HostLocaleLocalizeTimestampsResponse, HostRejection> {
+		Err(HostRejection::Rejected { reason: "Local time conversion is unavailable".into() })
 	}
 	async fn feature_supported(
 		&self,
@@ -705,6 +747,8 @@ pub fn event_platform() -> (Arc<EventCallbacks>, Arc<NativeEventBus>, CallbackPl
 		callbacks: callbacks.clone(),
 		events: events.clone(),
 		storage_events: events.clone(),
+		permission_callbacks: callbacks.clone(),
+		permission_tld: "dot".into(),
 	};
 	(callbacks, events, platform)
 }
@@ -944,7 +988,8 @@ fn the_deeplink_entry_points_reject_what_they_cannot_decode() {
 
 		for failure in [answered, announced] {
 			std::assert_matches!(
-				failure, NativePairingError::UndecodableDeeplink { .. },
+				failure,
+				NativePairingError::UndecodableDeeplink { .. },
 				"{deeplink} was not reported as undecodable: {failure:?}"
 			);
 			let reason = pairing_rejection(failure);
@@ -976,7 +1021,8 @@ fn a_decodable_deeplink_that_fails_is_not_reported_as_undecodable() {
 
 	for failure in [answered, announced] {
 		std::assert_matches!(
-			failure, NativePairingError::Rejected { .. },
+			failure,
+			NativePairingError::Rejected { .. },
 			"a decodable deeplink was reported as undecodable: {failure:?}"
 		);
 		let reason = pairing_rejection(failure);
@@ -1243,14 +1289,20 @@ fn native_auth_presenter_forwards_states_across_the_ffi_mirror() {
 fn native_locale_subscription_emits_current_then_notified_changes() {
 	let (callbacks, events, platform) = event_platform();
 	let mut stream = platform.subscribe_locale();
-	let switched = v01::HostLocaleSubscribeItem { language_tag: "zh-Hans".to_string() };
+	let switched = crate::latest::HostLocaleSubscribeItem {
+		time_zone: Some("Asia/Shanghai".to_string()),
+		language_tag: "zh-Hans".to_string(),
+	};
 
 	let first = futures::executor::block_on(stream.next()).unwrap();
 	*callbacks.locale.lock().expect("locale mutex poisoned") = switched.clone();
 	events.notify_locale_changed(switched.clone());
 	let second = futures::executor::block_on(stream.next()).unwrap();
 
-	assert_eq!(first.unwrap(), v01::HostLocaleSubscribeItem { language_tag: "en".to_string() });
+	assert_eq!(
+		first.unwrap(),
+		crate::latest::HostLocaleSubscribeItem { time_zone: None, language_tag: "en".to_string() }
+	);
 	assert_eq!(second.unwrap(), switched);
 }
 
@@ -2789,6 +2841,14 @@ fn start_ws_bridge_twice_returns_already_running() {
 	struct Noop;
 	#[async_trait::async_trait]
 	impl HostCallbacks for Noop {
+		async fn core_storage_keys(&self) -> Result<Vec<Vec<u8>>, HostRejection> {
+			Err(HostRejection::Rejected {
+				reason: "storage unavailable in bridge-start fixture".into(),
+			})
+		}
+		fn permission_authorizations_changed(&self, _product_id: ProductId) {
+			panic!("bridge startup must not change permissions");
+		}
 		async fn confirm_permission(
 			&self,
 			_review: UserConfirmationReview,
@@ -2904,8 +2964,17 @@ fn start_ws_bridge_twice_returns_already_running() {
 				variant: v01::ThemeVariant::Light,
 			})
 		}
-		fn current_locale(&self) -> Result<v01::HostLocaleSubscribeItem, HostRejection> {
-			Ok(v01::HostLocaleSubscribeItem { language_tag: "en".to_string() })
+		fn current_locale(&self) -> Result<crate::latest::HostLocaleSubscribeItem, HostRejection> {
+			Ok(crate::latest::HostLocaleSubscribeItem {
+				time_zone: None,
+				language_tag: "en".to_string(),
+			})
+		}
+		async fn localize_timestamps(
+			&self,
+			_request: crate::latest::HostLocaleLocalizeTimestampsRequest,
+		) -> Result<crate::latest::HostLocaleLocalizeTimestampsResponse, HostRejection> {
+			Err(HostRejection::Rejected { reason: "Local time conversion is unavailable".into() })
 		}
 		async fn feature_supported(
 			&self,
@@ -2971,10 +3040,19 @@ fn pending_permission_decision_does_not_stall_bridge() {
 	struct GatedPermissionCallbacks {
 		permission_entered: Arc<AtomicBool>,
 		release: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<()>>,
+		permission_changes: parking_lot::Mutex<Vec<String>>,
 	}
 
 	#[async_trait::async_trait]
 	impl HostCallbacks for GatedPermissionCallbacks {
+		async fn core_storage_keys(&self) -> Result<Vec<Vec<u8>>, HostRejection> {
+			Err(HostRejection::Rejected {
+				reason: "enumeration unavailable in prompt fixture".into(),
+			})
+		}
+		fn permission_authorizations_changed(&self, product_id: ProductId) {
+			self.permission_changes.lock().push(product_id.into());
+		}
 		async fn confirm_permission(
 			&self,
 			_review: UserConfirmationReview,
@@ -3092,8 +3170,17 @@ fn pending_permission_decision_does_not_stall_bridge() {
 				variant: v01::ThemeVariant::Light,
 			})
 		}
-		fn current_locale(&self) -> Result<v01::HostLocaleSubscribeItem, HostRejection> {
-			Ok(v01::HostLocaleSubscribeItem { language_tag: "en".to_string() })
+		fn current_locale(&self) -> Result<crate::latest::HostLocaleSubscribeItem, HostRejection> {
+			Ok(crate::latest::HostLocaleSubscribeItem {
+				time_zone: None,
+				language_tag: "en".to_string(),
+			})
+		}
+		async fn localize_timestamps(
+			&self,
+			_request: crate::latest::HostLocaleLocalizeTimestampsRequest,
+		) -> Result<crate::latest::HostLocaleLocalizeTimestampsResponse, HostRejection> {
+			Err(HostRejection::Rejected { reason: "Local time conversion is unavailable".into() })
 		}
 		async fn feature_supported(
 			&self,
@@ -3140,6 +3227,7 @@ fn pending_permission_decision_does_not_stall_bridge() {
 		Arc::new(GatedPermissionCallbacks {
 			permission_entered: permission_entered.clone(),
 			release: tokio::sync::Mutex::new(release_rx),
+			permission_changes: parking_lot::Mutex::default(),
 		}),
 		"dotli.dot",
 	);
@@ -3710,6 +3798,8 @@ fn native_permission_confirmation_preserves_consent_lifetime() {
 				}),
 				events: Arc::default(),
 				storage_events: Arc::default(),
+				permission_callbacks: Arc::new(EventCallbacks::new()),
+				permission_tld: "dot".into(),
 			};
 			let review = UserConfirmationReview::IdentityDisclosure(
 				crate::platform::IdentityDisclosureReview {
@@ -3978,7 +4068,10 @@ fn reads_a_materials_node_as_the_client_writes_it() {
 fn refuses_a_material_id_that_is_not_32_bytes() {
 	let json = materials_around(&"07".repeat(31), r#"{"tag":"Nil"}"#);
 
-	std::assert_matches!(parse_renderer_node_json(json), Err(NativeRendererError::Malformed { .. }));
+	std::assert_matches!(
+		parse_renderer_node_json(json),
+		Err(NativeRendererError::Malformed { .. })
+	);
 }
 
 /// A `Materials` node holds children like any container, so it cannot hide a
@@ -4259,9 +4352,7 @@ mod bridge_lines {
 
 	#[test]
 	fn a_listed_marker_reaches_the_host() {
-		let events = recorded(
-			CoreEvent::new(markers::WS_BRIDGE_RELISTENED).count("port", 1),
-		);
+		let events = recorded(CoreEvent::new(markers::WS_BRIDGE_RELISTENED).count("port", 1));
 		assert_eq!(events.len(), 1);
 		assert_eq!(events[0].0, "truapi.ws_bridge.relistened");
 		assert_eq!(events[0].1[0].key, "port");
@@ -4280,9 +4371,7 @@ mod bridge_lines {
 	#[test]
 	fn a_long_attribute_is_capped_on_this_path_too() {
 		let chain = "x".repeat(CORE_EVENT_TEXT_MAX_CHARS * 3);
-		let events = recorded(
-			CoreEvent::new(markers::CHAIN_CALL_FAILED).text("chain", chain),
-		);
+		let events = recorded(CoreEvent::new(markers::CHAIN_CALL_FAILED).text("chain", chain));
 		assert_eq!(events.len(), 1);
 		let CoreAttributeValue::Text { value } = &events[0].1[0].value else {
 			panic!("the chain did not arrive as text");
@@ -4368,13 +4457,19 @@ fn render_outcome(worker: &crate::WorkerExecution) -> Result<(), crate::ProductR
 }
 
 pub fn bridge_closed_leaving(callbacks: &EventCallbacks, open: u64) -> bool {
-	callbacks.events.lock().expect("events mutex poisoned").iter().any(|(marker, attributes)| {
-		marker == markers::WS_BRIDGE_CONNECTION_CLOSED.target &&
-			attributes.iter().any(|attribute| {
-				attribute.key == "open" &&
-					attribute.value == crate::logging::CoreAttributeValue::Count { value: open }
-			})
-	})
+	callbacks
+		.events
+		.lock()
+		.expect("events mutex poisoned")
+		.iter()
+		.any(|(marker, attributes)| {
+			marker == markers::WS_BRIDGE_CONNECTION_CLOSED.target &&
+				attributes.iter().any(|attribute| {
+					attribute.key == "open" &&
+						attribute.value ==
+							crate::logging::CoreAttributeValue::Count { value: open }
+				})
+		})
 }
 
 fn dial_until_rendering(
@@ -4450,14 +4545,16 @@ fn a_stopped_bridge_and_a_closed_execution_keep_their_answers() {
 	bridge.execution.stop_ws_bridge();
 	let stopped = render_outcome(&bridge.worker);
 	std::assert_matches!(
-		stopped, Err(crate::ProductRuntimeError::NotConnected),
+		stopped,
+		Err(crate::ProductRuntimeError::NotConnected),
 		"a stopped bridge answered {stopped:?}"
 	);
 
 	bridge.execution.shutdown();
 	let closed = render_outcome(&bridge.worker);
 	std::assert_matches!(
-		closed, Err(crate::ProductRuntimeError::Closed),
+		closed,
+		Err(crate::ProductRuntimeError::Closed),
 		"a closed execution answered {closed:?}"
 	);
 }
@@ -4739,11 +4836,9 @@ fn a_marker_the_table_keeps_on_the_device_is_not_exported() {
 /// signal landing at one level on one platform and another elsewhere.
 #[test]
 fn the_severity_is_the_tables_rather_than_the_callers() {
-	let record = export_host_event(
-		markers::CoreMarker::ChainCallFailed,
-		vec![host_count("seen", 3)],
-	)
-	.expect("an exported marker is handed back");
+	let record =
+		export_host_event(markers::CoreMarker::ChainCallFailed, vec![host_count("seen", 3)])
+			.expect("an exported marker is handed back");
 
 	assert_eq!(record.marker, "truapi.chain.call_failed");
 	assert_eq!(record.severity, markers::Severity::Warn);
@@ -4816,11 +4911,9 @@ fn a_value_whose_shape_is_not_the_declared_kind_is_dropped() {
 #[test]
 fn host_text_is_escaped_and_bounded() {
 	let unruly = format!("one\ntwo\u{202e}{}", "é".repeat(400));
-	let record = export_host_event(
-		markers::CoreMarker::ChainCallFailed,
-		vec![host_text("chain", &unruly)],
-	)
-	.expect("an exported marker is handed back");
+	let record =
+		export_host_event(markers::CoreMarker::ChainCallFailed, vec![host_text("chain", &unruly)])
+			.expect("an exported marker is handed back");
 
 	let crate::logging::CoreAttributeValue::Text { value } = &record.attributes[0].value else {
 		panic!("text came back as another kind");
@@ -4877,18 +4970,14 @@ fn every_key_a_host_marker_declares_is_one_a_host_can_fill() {
 			.iter()
 			.flat_map(|group| group.iter())
 			.map(|a| {
-				host_value_of(a.key, a.kind)
-					.unwrap_or_else(|| panic!("{} declares {} as a kind no host can fill", listed.target, a.key))
+				host_value_of(a.key, a.kind).unwrap_or_else(|| {
+					panic!("{} declares {} as a kind no host can fill", listed.target, a.key)
+				})
 			})
 			.collect();
 
 		let record = export_host_event(*name, offered).expect("an exported marker is handed back");
-		assert_eq!(
-			exported_keys(&record),
-			declared,
-			"{} dropped a key it declares",
-			listed.target
-		);
+		assert_eq!(exported_keys(&record), declared, "{} dropped a key it declares", listed.target);
 	}
 }
 
@@ -4998,9 +5087,8 @@ fn a_record_carries_no_more_than_the_attribute_cap() {
 	let repeated: Vec<_> = (0..crate::logging::CORE_EVENT_MAX_ATTRIBUTES * 2)
 		.map(|seen| host_count("seen", seen as u64))
 		.collect();
-	let record =
-		export_host_event(markers::CoreMarker::ChainCallFailed, repeated)
-			.expect("an exported marker is handed back");
+	let record = export_host_event(markers::CoreMarker::ChainCallFailed, repeated)
+		.expect("an exported marker is handed back");
 
 	assert_eq!(record.attributes.len(), crate::logging::CORE_EVENT_MAX_ATTRIBUTES);
 }

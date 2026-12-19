@@ -7,6 +7,8 @@
 //!
 //! v0.3 removes `contacts` from `create_transaction`'s request.
 
+use alloc::{string::String, vec::Vec};
+
 use crate::{
 	v01, v02, v03,
 	versioned::{FromLatest, IntoLatest},

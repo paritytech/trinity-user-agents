@@ -87,6 +87,12 @@ fun UserConfirmationReview.toConfirmation(): TrUAPIConfirmation = when (this) {
             resources = v1.resources.map { it.describe() },
         )
 
+    is UserConfirmationReview.PreimageSubmit ->
+        TrUAPIConfirmation.PreimageSubmit(
+            requesterProductId = v1.callingProductId,
+            sizeBytes = v1.size.toLong(),
+        )
+
     is UserConfirmationReview.AccountAccess ->
         TrUAPIConfirmation.AccountAccess(
             requesterProductId = v1.requestingProductId,

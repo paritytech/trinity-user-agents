@@ -316,23 +316,26 @@ impl<H: AccountHolder> HostAccounts<H> {
 		confirm: Option<(&ProductConnection, UserConfirmationReview)>,
 	) -> Result<[u8; 32], AuthorityError> {
 		self.services.stack().require_served(product_id)?;
-		let (current, revision) = self.grant_session(session)?;
-		if let Some(key) = self.grants.known_product_subtree(&current, product_id).await {
-			self.holder.require_current_session(session)?;
-			return Ok(key);
-		}
 		let cx = super::remote_authority_context(cx);
-		let resolution = self
-			.holder
-			.product_subtree_public_key(local_invocation(&cx, session, product), product_id)
-			.await?;
-		if let Some((connection, review)) = confirm &&
-			matches!(resolution, SubtreeResolution::Ask(_))
-		{
-			self.confirm(&cx, session, connection, review).await?;
-		}
-		self.keep_product_subtree(&cx, session, &current, revision, product_id, resolution)
-			.await
+		super::remote_authority_call(&cx, async {
+			let (current, revision) = self.grant_session(session)?;
+			if let Some(key) = self.grants.known_product_subtree(&current, product_id).await {
+				self.holder.require_current_session(session)?;
+				return Ok(key);
+			}
+			let resolution = self
+				.holder
+				.product_subtree_public_key(local_invocation(&cx, session, product), product_id)
+				.await?;
+			if let Some((connection, review)) = confirm &&
+				matches!(resolution, SubtreeResolution::Ask(_))
+			{
+				self.confirm(&cx, session, connection, review).await?;
+			}
+			self.keep_product_subtree(&cx, session, &current, revision, product_id, resolution)
+				.await
+		})
+		.await
 	}
 
 	async fn keep_product_subtree(

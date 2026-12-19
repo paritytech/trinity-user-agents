@@ -5,6 +5,7 @@ import Foundation
 import Products
 
 enum TrUAPIActionConfirmationRequest: Equatable, Sendable {
+    case preimageSubmit(productId: ProductId, size: UInt64)
     case productSubtree(productId: ProductId)
     /// Move NFT items out of a purse the product does not own. A nil owner
     /// is the user's own account.

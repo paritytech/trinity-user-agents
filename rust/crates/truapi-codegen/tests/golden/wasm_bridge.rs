@@ -48,6 +48,7 @@ pub struct JsBridge {
     pub schedule_game_reminder: Function,
     pub cancel_game_reminder: Function,
     pub subscribe_locale: Function,
+    pub localize_timestamps: Function,
     pub navigate_to: Function,
     pub push_notification: Function,
     pub cancel_notification: Function,
@@ -116,6 +117,7 @@ impl JsBridge {
             cancel_game_reminder: get_optional_function(callbacks, "cancelGameReminder")?
                 .unwrap_or_else(|| missing_callback("cancelGameReminder")),
             subscribe_locale: get_function(callbacks, "subscribeLocale")?,
+            localize_timestamps: get_function(callbacks, "localizeTimestamps")?,
             navigate_to: get_function(callbacks, "navigateTo")?,
             push_notification: get_function(callbacks, "pushNotification")?,
             cancel_notification: get_function(callbacks, "cancelNotification")?,
@@ -530,6 +532,7 @@ impl crate::platform::GamePlatform for WasmPlatform {
     }
 }
 
+#[async_trait::async_trait]
 impl crate::platform::LocaleHost for WasmPlatform {
     fn subscribe_locale(
         &self,
@@ -538,6 +541,23 @@ impl crate::platform::LocaleHost for WasmPlatform {
             &self.bridge.subscribe_locale,
             None,
             parse_host_locale_subscribe_item_item,
+        )
+    }
+
+    async fn localize_timestamps(
+        &self,
+        _request: latest::HostLocaleLocalizeTimestampsRequest,
+    ) -> Result<latest::HostLocaleLocalizeTimestampsResponse, latest::GenericError> {
+        let bytes = invoke_bytes_return(
+            &self.bridge.localize_timestamps,
+            vec![Uint8Array::from(_request.encode().as_slice()).into()],
+        )
+        .await?;
+        Ok(
+            decode_bytes::<latest::HostLocaleLocalizeTimestampsResponse>(
+                bytes,
+                "localizeTimestamps response did not decode",
+            )?,
         )
     }
 }

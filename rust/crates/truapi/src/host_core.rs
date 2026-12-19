@@ -332,11 +332,16 @@ impl<Role> HostRuntime<Role> {
 		self.services.stack()
 	}
 
-	/// Whether `product_id` gets every `RemotePermission` without a prompt:
-	/// a privileged product under an id the stack serves, or a funding
-	/// provider the host lists, for as long as it lists it.
+	/// Whether `product_id` is eligible for a default remote grant: a privileged
+	/// product under an id the stack serves, or a funding provider the host lists.
+	/// Check the runtime's permission status for an effective decision.
 	pub fn has_trusted_remote_permissions(&self, product_id: &ProductId) -> bool {
 		self.services.has_trusted_remote_permissions(product_id)
+	}
+
+	/// Network suffix of the stack this host is serving.
+	pub fn network_suffix(&self) -> &str {
+		self.stack().tld()
 	}
 
 	/// The worker manager shared by all connections and core operations on this host.
@@ -365,6 +370,11 @@ impl<Role: HostRole> HostRuntime<Role> {
 		self.role.accounts().resource_controls().set_submit_preimages_locally(local);
 	}
 
+	#[cfg(not(target_arch = "wasm32"))]
+	pub(crate) fn forget_account_access_once_for(&self, product_id: &ProductId) {
+		self.role.accounts().consent().forget_allowed_once_for(product_id);
+	}
+
 	/// Build a product-facing runtime from this host.
 	#[instrument(skip_all, fields(runtime.method = "host_runtime.product_runtime"))]
 	pub fn product_runtime(
@@ -373,6 +383,16 @@ impl<Role: HostRole> HostRuntime<Role> {
 		sink: Arc<dyn FrameSink>,
 	) -> ProductRuntime {
 		self.connect_product(product, ConnectionAdapters::from_services(&self.services), sink)
+	}
+
+	/// Build an execution with local adapters and shared authentication and services.
+	pub fn product_runtime_with(
+		&self,
+		product: ProductContext,
+		adapters: ConnectionAdapters,
+		sink: Arc<dyn FrameSink>,
+	) -> ProductRuntime {
+		self.connect_product(product, adapters, sink)
 	}
 
 	fn connect_product(
@@ -1316,18 +1336,6 @@ impl HostRuntime<SigningHost> {
 			.resolve_materials(tree, context, language, float_filterable, failures)
 	}
 
-	/// Build one product connection with adapters scoped to one native
-	/// executable while sharing this runtime's authentication and services.
-	#[cfg(not(target_arch = "wasm32"))]
-	pub fn product_runtime_with(
-		&self,
-		product: ProductContext,
-		adapters: ConnectionAdapters,
-		sink: Arc<dyn FrameSink>,
-	) -> ProductRuntime {
-		self.connect_product(product, adapters, sink)
-	}
-
 	/// Build a product administration handle with adapters scoped to one
 	/// native executable connection.
 	#[cfg(not(target_arch = "wasm32"))]
@@ -1388,6 +1396,64 @@ impl HostRuntime<SigningHost> {
 			.activate_local_session_with_identity(entropy, lite_username)
 			.await
 			.map_err(|err| v01::GenericError { reason: err.to_string() })
+	}
+
+	/// Read the active local session's X25519 identity key for the host shell.
+	pub fn session_chat_identity_key(&self) -> Option<[u8; 32]> {
+		self.role.session_state().current()?.identity_chat_private_key
+	}
+
+	/// Capture the local activation fence for a multi-step identity operation.
+	pub fn local_identity_context(
+		&self,
+	) -> Result<crate::runtime::LocalIdentityContext, v01::GenericError> {
+		self.role.local_identity_context()
+	}
+
+	/// Sign a backend challenge as the active UID account, with the exact `{}` token body.
+	pub fn local_identity_auth_proof(
+		&self,
+		activation_id: &str,
+		challenge: &[u8],
+	) -> Result<Vec<u8>, v01::GenericError> {
+		self.role.local_identity_auth_proof(activation_id, challenge)
+	}
+
+	/// Build the backend registration JSON using native proofs and Asset Hub time.
+	pub async fn local_lite_registration_body(
+		&self,
+		activation_id: &str,
+		username_base: &str,
+		verifier: [u8; 32],
+	) -> Result<String, v01::GenericError> {
+		self.role
+			.local_lite_registration_body(activation_id, username_base, verifier)
+			.await
+	}
+
+	/// Refresh authoritative metadata, rejecting a result for a replaced activation.
+	pub async fn refresh_local_identity_for(
+		&self,
+		activation_id: &str,
+	) -> Result<crate::runtime::LocalIdentity, v01::GenericError> {
+		self.role.refresh_local_identity(activation_id).await
+	}
+
+	/// Resolve and install the active local UID account's on-chain identity.
+	pub async fn refresh_local_identity(
+		&self,
+	) -> Result<crate::runtime::LocalIdentity, v01::GenericError> {
+		let context = self.local_identity_context()?;
+		self.refresh_local_identity_for(&context.activation_id).await
+	}
+
+	/// Inspect current wallet allowances without allocating or mutating identity.
+	pub async fn get_wallet_allowance_snapshot(
+		&self,
+		activation_id: &str,
+		product_ids: Vec<String>,
+	) -> Result<crate::runtime::WalletAllowanceSnapshot, v01::GenericError> {
+		self.role.get_wallet_allowance_snapshot(activation_id, product_ids).await
 	}
 
 	/// Answer a pairing host's handshake deeplink and serve the resulting SSO
@@ -1811,8 +1877,8 @@ impl ConnectionActions {
 }
 
 /// Adapters scoped to one product connection: the platform serving its
-/// syscalls, the optional native Chat adapter, and the connection's
-/// host-fed action streams. Non-native connections use [`Self::from_services`].
+/// syscalls, optional capability adapters, and the connection's host-fed
+/// action streams. Unscoped connections use [`Self::from_services`].
 ///
 /// `pocket_platform` is the same kind of optional adapter for the card
 /// collection, and `game_platform` for the product's game reminder.
@@ -1820,6 +1886,7 @@ impl ConnectionActions {
 pub struct ConnectionAdapters {
 	pub platform: Arc<dyn Platform>,
 	pub chat_platform: Option<Arc<dyn ChatPlatform>>,
+	pub contacts_platform: Option<Arc<dyn ContactsPlatform>>,
 	/// Live OS permission state for this connection. It travels here rather
 	/// than on the host runtime because a native host builds one platform per
 	/// product execution, so the object that reports OS state has to be the
@@ -1830,6 +1897,7 @@ pub struct ConnectionAdapters {
 	pub actions: ConnectionActions,
 	pub pocket_platform: Option<Arc<dyn PocketPlatform>>,
 	pub game_platform: Option<Arc<dyn GamePlatform>>,
+	pub scanner_platform: Option<Arc<dyn ScannerPlatform>>,
 	/// Control of the card face under this connection's Widget, when the host draws one.
 	pub expanded_card: Option<Arc<dyn ExpandedCardHost>>,
 }
@@ -1840,12 +1908,14 @@ impl ConnectionAdapters {
 		Self {
 			platform: services.platform.clone(),
 			chat_platform: services.chat_platform.clone(),
+			contacts_platform: services.contacts_platform(),
 			permission_status: services.permission_status_host(),
 			permission_grants: Arc::default(),
 			actions: ConnectionActions::default(),
 			pocket_platform: services.pocket_platform(),
 			expanded_card: None,
 			game_platform: services.game_platform(),
+			scanner_platform: services.scanner_platform(),
 		}
 	}
 }

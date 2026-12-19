@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "host-api"), no_std)]
 // The pairing-flow future nests the chain, SSO and identity futures deeply
 // enough that proving the tree's auto traits exceeds the default limit.
 #![recursion_limit = "256"]
@@ -7,9 +8,9 @@
 //!
 //! Concrete wire types live in per-version modules. Versioned envelopes are in
 //! [`versioned`].
-//! Async API traits use the `async_trait` macro so their concise `async fn` methods
-//! still guarantee `Send` futures. Implementations must annotate their impl
-//! blocks with `#[async_trait::async_trait]`.
+//! Async API traits (feature `host-api`) use the `async_trait` macro so their
+//! concise `async fn` methods still guarantee `Send` futures. Implementations
+//! must annotate their impl blocks with `#[truapi::async_trait]`.
 //!
 //! The runtime: hosts instantiate a role runtime around a `platform::Platform`
 //! implementation, then create product-scoped `ProductRuntime` endpoints that
@@ -24,10 +25,13 @@
 
 // Runtime code, the generated dispatcher and the macros all name this crate
 // `truapi`, the way code outside it does.
+extern crate alloc;
 extern crate self as truapi;
 
+use alloc::string::String;
+use core::convert::Infallible;
+#[cfg(feature = "host-api")]
 use core::{
-	convert::Infallible,
 	fmt,
 	future::Future,
 	mem,
@@ -35,11 +39,14 @@ use core::{
 	task::{Context, Poll, Waker},
 	time::Duration,
 };
+#[cfg(feature = "host-api")]
 use std::sync::{Arc, Mutex};
 
+#[cfg(feature = "host-api")]
 use futures::Stream;
 use parity_scale_codec::{Decode, Encode};
 
+#[cfg(feature = "host-api")]
 pub mod api;
 mod dotns_name;
 pub mod markers;
@@ -59,10 +66,10 @@ pub mod versioned;
 /// protocol version.
 pub type Bytes32 = [u8; 32];
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "runtime", not(target_arch = "wasm32")))]
 uniffi::setup_scaffolding!();
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "runtime", not(target_arch = "wasm32")))]
 mod uniffi_types;
 
 /// A 64-byte value, such as an sr25519 secret key, passed as plain bytes on
@@ -116,7 +123,7 @@ pub mod latest {
 		ChatPreviewMessage, ChatPreviewReaction, ChatReactionDetail, ChatReactionSummary,
 		ChatReply, ChatReplyPreview, ChatResource, ChatRoomActivity, ChatRoomBadge, ChatRoomConfig,
 		ChatRoomFooter, ChatRoomMetadata, ChatRoomPreview, ChatRoomRegistrationStatus,
-		ChatUserAction, GameReminderPermission, RenderContext,
+		ChatUserAction, GameReminderPermission, HostLocaleLocalizedTimestamp, RenderContext,
 	};
 
 	pub use crate::v03::{NftPurseFailedItem, NftPurseFailureReason, NftPurseStatus};
@@ -135,6 +142,8 @@ pub mod latest {
 	pub type LatestOf<T> = <T as Versioned>::Latest;
 }
 
+#[cfg(feature = "host-api")]
+pub use async_trait::async_trait;
 pub use truapi_macros::{service, wire, wire_trait};
 
 /// Wire codec version this crate defines. Frames address a method with a
@@ -196,16 +205,19 @@ pub type FrameworkOnlyError = CallError<Infallible>;
 /// when a runtime explicitly cancels it, or when an attached timeout elapses.
 /// Subscription runtimes can cancel this token when the peer sends `_stop` or
 /// disconnects.
+#[cfg(feature = "host-api")]
 #[derive(Clone, Default)]
 pub struct CancellationToken {
 	inner: Arc<CancellationInner>,
 }
 
+#[cfg(feature = "host-api")]
 #[derive(Default)]
 struct CancellationInner {
 	state: Mutex<CancellationState>,
 }
 
+#[cfg(feature = "host-api")]
 #[derive(Default)]
 struct CancellationState {
 	reason: Option<CancellationReason>,
@@ -214,6 +226,7 @@ struct CancellationState {
 }
 
 /// Cause attached to a cancelled call.
+#[cfg(feature = "host-api")]
 #[derive(Debug, Clone, PartialEq, Eq, derive_more::Display)]
 pub enum CancellationReason {
 	/// The caller or runtime explicitly cancelled the call.
@@ -228,6 +241,7 @@ pub enum CancellationReason {
 }
 
 /// Render a timeout as whole seconds when possible, milliseconds otherwise.
+#[cfg(feature = "host-api")]
 fn format_timeout(timeout: &Duration) -> String {
 	if timeout.subsec_millis() == 0 {
 		format!("{}s", timeout.as_secs())
@@ -237,11 +251,13 @@ fn format_timeout(timeout: &Duration) -> String {
 }
 
 /// Future resolved when a [`CancellationToken`] is cancelled.
+#[cfg(feature = "host-api")]
 pub struct CancellationFuture {
 	inner: Arc<CancellationInner>,
 	id: Option<u64>,
 }
 
+#[cfg(feature = "host-api")]
 impl fmt::Debug for CancellationToken {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		f.debug_struct("CancellationToken")
@@ -250,6 +266,7 @@ impl fmt::Debug for CancellationToken {
 	}
 }
 
+#[cfg(feature = "host-api")]
 impl CancellationToken {
 	/// Mark the token as cancelled.
 	pub fn cancel(&self) {
@@ -287,6 +304,7 @@ impl CancellationToken {
 	}
 }
 
+#[cfg(feature = "host-api")]
 impl Future for CancellationFuture {
 	type Output = CancellationReason;
 
@@ -316,6 +334,7 @@ impl Future for CancellationFuture {
 	}
 }
 
+#[cfg(feature = "host-api")]
 impl Drop for CancellationFuture {
 	fn drop(&mut self) {
 		let Some(id) = self.id.take() else {
@@ -330,6 +349,7 @@ impl Drop for CancellationFuture {
 }
 
 /// Ambient context passed to every trait method.
+#[cfg(feature = "host-api")]
 #[derive(Clone, Default)]
 pub struct CallContext {
 	request_id: String,
@@ -337,6 +357,7 @@ pub struct CallContext {
 	timeout: Option<Duration>,
 }
 
+#[cfg(feature = "host-api")]
 impl CallContext {
 	/// Construct a context bound to the given `request_id` with a fresh cancellation token.
 	pub fn with_request_id(request_id: String) -> Self {
@@ -376,10 +397,12 @@ impl CallContext {
 /// ends it: the runtime encodes that value as the `_interrupt` payload and
 /// polls no further. A stream that ends without an `Err` interrupts with
 /// `Ok(())`, which the peer reads as a normal completion.
+#[cfg(feature = "host-api")]
 pub struct Subscription<Item, Interrupt> {
 	inner: Pin<Box<dyn Stream<Item = Result<Item, Interrupt>> + Send>>,
 }
 
+#[cfg(feature = "host-api")]
 impl<Item, Interrupt> Stream for Subscription<Item, Interrupt> {
 	type Item = Result<Item, Interrupt>;
 
@@ -388,6 +411,7 @@ impl<Item, Interrupt> Stream for Subscription<Item, Interrupt> {
 	}
 }
 
+#[cfg(feature = "host-api")]
 impl<Item, Interrupt> Subscription<Item, Interrupt> {
 	/// Creates a subscription from a stream of items and at most one
 	/// terminating interrupt.

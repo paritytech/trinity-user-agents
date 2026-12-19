@@ -182,6 +182,8 @@ private class FakeEncryptedPreferences(
 
     override fun hasKey(field: String): Boolean = values.containsKey(field)
 
+    override fun keys(): Set<String> = values.keys.toSet()
+
     override fun removeKey(field: String) {
         values.remove(field)
     }

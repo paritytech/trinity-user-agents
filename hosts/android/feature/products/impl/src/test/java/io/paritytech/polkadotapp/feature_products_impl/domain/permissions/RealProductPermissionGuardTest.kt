@@ -1,5 +1,7 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.permissions
 
+import io.mockk.coEvery
+import io.mockk.mockk
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.handlers.ProductPermissionHandler
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.PermissionDecision
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.ProductPermission
@@ -31,8 +33,8 @@ class RealProductPermissionGuardTest {
     private val balanceHandler: ProductPermissionHandler<ProductPermission.BalanceAccess> = mock()
     private val deviceHandler: ProductPermissionHandler<ProductPermission.DeviceCapability> = mock()
     private val identityHandler: ProductPermissionHandler<ProductPermission.UserIdentityAccess> = mock()
+    private val repository: ProductPermissionRepository = mockk(relaxed = true)
     private val nftPurseReadHandler: ProductPermissionHandler<ProductPermission.NftPurseRead> = mock()
-    private val repository: ProductPermissionRepository = mock()
 
     private val productId = ProductId.parse("acme.dot").getOrThrow()
     private val permission = RemotePermission.WebRtcAccess
@@ -41,6 +43,9 @@ class RealProductPermissionGuardTest {
 
     @Before
     fun setUp() {
+        coEvery { repository.withPermissionRequest(any(), any()) } coAnswers {
+            secondArg<suspend () -> Boolean>().invoke()
+        }
         guard = guardWith(remoteHandler)
     }
 
@@ -119,7 +124,7 @@ class RealProductPermissionGuardTest {
     // region setup helpers
 
     private fun withNoExistingGrant() {
-        whenever(repository.hasOneTimeGrant(any(), any())).thenReturn(false)
+        coEvery { repository.hasOneTimeGrant(any(), any()) } returns false
     }
 
     private suspend fun withNotGranted() {
@@ -132,12 +137,12 @@ class RealProductPermissionGuardTest {
     }
 
     private fun withExistingOneTimeGrant() {
-        whenever(repository.consumeOneTimeGrant(any(), any())).thenReturn(true)
+        coEvery { repository.consumeOneTimeGrant(any(), any()) } returns true
     }
 
     /** First consume attempt (pre-lock) finds nothing; the under-lock retry finds a freshly issued grant. */
     private fun withOneTimeGrantIssuedWhileWaiting() {
-        whenever(repository.consumeOneTimeGrant(any(), any())).thenReturn(false, true)
+        coEvery { repository.consumeOneTimeGrant(any(), any()) } returnsMany listOf(false, true)
     }
 
     // endregion

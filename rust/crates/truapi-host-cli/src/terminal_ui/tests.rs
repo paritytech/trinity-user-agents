@@ -612,10 +612,11 @@ fn dropping_a_foreign_ui_leaves_the_installed_sender_in_place() {
 	*active_ui().lock().expect("unlock active test UI") = restore;
 
 	assert!(delivered, "the installed sender was cleared by a foreign drop");
-	assert!(matches!(
-		receiver.try_recv(),
-		Ok(UiEvent::Log(line)) if line == "after a foreign drop"
-	));
+	// Unrelated tests can emit log events through the installed UI.
+	assert!(
+		std::iter::from_fn(|| receiver.try_recv().ok())
+			.any(|event| matches!(event, UiEvent::Log(line) if line == "after a foreign drop"))
+	);
 }
 
 #[test]
@@ -643,9 +644,14 @@ fn sso_summary_bypasses_the_adjustable_log_filter() {
 	});
 	*active_ui().lock().expect("unlock active test UI") = restore;
 
-	let UiEvent::Sso(event) = receiver.try_recv().expect("summary transcript event") else {
-		panic!("expected SSO transcript event");
-	};
+	let event = std::iter::from_fn(|| receiver.try_recv().ok())
+		.find_map(|event| match event {
+			UiEvent::Sso(event) if event.request.as_deref() == Some("get_account_alias") => {
+				Some(event)
+			},
+			_ => None,
+		})
+		.expect("summary transcript event");
 	assert_eq!(event.kind.as_deref(), Some("response_sent"));
 	assert_eq!(event.request.as_deref(), Some("get_account_alias"));
 	assert_eq!(event.elapsed_ms, Some(84));

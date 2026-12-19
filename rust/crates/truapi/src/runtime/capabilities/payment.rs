@@ -592,6 +592,7 @@ impl BalanceAccessCheck {
 			)
 			.with_status_host(self.status.as_deref())
 			.with_temporary_permissions(self.temporary.clone())
+			.with_authority(self.services.permissions.clone())
 			.peek_remote(&latest::RemotePermissionRequest {
 				permission: latest::RemotePermission::BalanceAccess,
 			})

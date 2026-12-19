@@ -5,6 +5,7 @@ import androidx.core.net.toUri
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedFactory
 import dagger.assisted.AssistedInject
+import dagger.Lazy
 import io.parity.truapi.ChatHostBridge
 import io.parity.truapi.CoreChainConnections
 import io.parity.truapi.GameHostBridge
@@ -30,12 +31,15 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.ProductThe
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.ThemeVariant
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.navigation.NavigationPolicy
 import io.paritytech.polkadotapp.feature_products_impl.domain.notifications.NotificationId
+import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.ProductPermissionRepository
+import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.PermissionAuthorizationChanges
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.DeviceCapabilityType
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.PermissionDecision
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.RemotePermissionRequest
 import io.paritytech.polkadotapp.feature_products_impl.presentation.spaHost.ExpandedCardCover
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -45,6 +49,7 @@ import uniffi.truapi.ExpandedCardCoverOutcome
 import uniffi.truapi.ExtensionVersionMap
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
+import uniffi.truapi.HostLocaleSubscribeItem
 import uniffi.truapi.HostNavigateToException
 import uniffi.truapi.HostPushNotificationRequest
 import uniffi.truapi.HostRejection
@@ -84,6 +89,9 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
     private val appLifecycleObserver: AppLifecycleObserver,
     private val networkStateService: NetworkStateService,
     private val dotNsTldProvider: DotNsTldProvider,
+    private val hostLocale: TrUAPIHostLocale,
+    private val permissionRepository: Lazy<ProductPermissionRepository>,
+    private val permissionChanges: PermissionAuthorizationChanges,
     private val productGameReminder: ProductGameReminder,
     private val extensionVersions: TrUAPIExtensionVersions,
     private val lightClient: LightClient,
@@ -114,6 +122,9 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
     )
 
     private var execution: TrUAPIProductExecution? = null
+    private val cachedLocale = AtomicReference<HostLocaleSubscribeItem>()
+    private var localeJob: Job? = null
+    private var permissionChangesJob: Job? = null
 
     init {
         // Tear the execution down with the owning scope: otherwise a closed
@@ -136,6 +147,9 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
             EncryptedHostStorage(encryptedPreferences, callingProductId)
 
         override val coreStorage: HostCoreStorage = EncryptedHostCoreStorage(encryptedPreferences)
+
+        override fun currentLocale(): HostLocaleSubscribeItem =
+            cachedLocale.get()
 
         override fun onCoreLog(marker: String, detail: String) {
             logCoreLine(marker, detail)
@@ -275,8 +289,9 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
         navigationPolicy: NavigationPolicy,
         chat: ChatHostBridge? = null,
         card: ExpandedCardCover? = null,
+        onPermissionRevoked: suspend () -> Unit,
         onReadyToInject: suspend (bootstrap: String) -> Unit,
-    ): Result<TrUAPIProductExecution> = attach(productId, chains, onReadyToInject) {
+    ): Result<TrUAPIProductExecution> = attach(productId, chains, onReadyToInject, onPermissionRevoked) {
         val bridge = buildBridge(productId, navigationPolicy, card)
         val game = gameBridge(productId)
         if (card != null) {
@@ -302,6 +317,7 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
         productId: ProductId,
         chains: TrUAPIChains,
         onReadyToInject: suspend (String) -> Unit,
+        onPermissionRevoked: (suspend () -> Unit)? = null,
         open: () -> TrUAPIProductExecution,
     ): Result<TrUAPIProductExecution> {
         execution?.let {
@@ -311,7 +327,9 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
         // Opening the execution is inside the Result too: it reaches the core and can be refused,
         // and the callers launch this into scopes that have no handler for a throw.
         return runCatching {
+            permissionRepository.get().getAllByProduct(productId)
             cachedChains.set(chains)
+            cachedLocale.set(hostLocale.current())
             val opened = open()
             execution = opened
             chainConnections.attach(
@@ -320,7 +338,23 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
             )
             val endpoint = opened.startWsBridge()
             observeAppTheme()
+            observeAppLocale()
             observeAppLifecycle()
+            // Rust stops worker renderers through WorkerLaunch.stop; only visible views
+            // need to observe revocation to prevent their renderer-loss recovery.
+            if (onPermissionRevoked != null) {
+                permissionChangesJob = scope.launch(Dispatchers.Main.immediate) {
+                    permissionChanges.observe(productId).collect {
+                        if (execution === opened && opened.isClosed()) {
+                            try {
+                                onPermissionRevoked()
+                            } finally {
+                                if (execution === opened) stop()
+                            }
+                        }
+                    }
+                }
+            }
             scope.closeChainSocketsOnNetworkSwitch(networkStateService, chainConnections)
             onReadyToInject(LocalhostBridgeBootstrap.script(endpoint.port, endpoint.token))
             opened
@@ -346,6 +380,15 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
         }
     }
 
+    private fun observeAppLocale() {
+        localeJob = scope.launch {
+            hostLocale.updates.collect { locale ->
+                val previous = cachedLocale.getAndSet(locale)
+                if (locale != previous) execution?.notifyLocaleChanged(locale)
+            }
+        }
+    }
+
     private fun setTheme(theme: HostThemeSubscribeItem) {
         cachedTheme.set(theme)
         execution?.notifyThemeChanged(theme)
@@ -360,6 +403,10 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
     fun stop() {
         val opened = execution ?: return
         execution = null
+        permissionChangesJob?.cancel()
+        permissionChangesJob = null
+        localeJob?.cancel()
+        localeJob = null
         chainConnections.detach()
         chainConnections.closeAll()
         opened.close()

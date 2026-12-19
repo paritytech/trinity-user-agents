@@ -83,6 +83,8 @@ impl DotnsReads {
 pub struct RuntimeServices {
 	/// Host platform backing all syscalls.
 	pub platform: Arc<dyn Platform>,
+	/// Permission decisions and prompt cancellation shared by every execution.
+	pub(crate) permissions: Arc<crate::host_internal::permissions::PermissionAuthority>,
 	/// Host identity reported to products via `System::host_info`.
 	pub host_info: HostInfo,
 	/// Host chat adapter, when the host serves the Chat capability. `None`
@@ -179,8 +181,7 @@ pub struct RuntimeServices {
 	pub statement_store: StatementStoreRpc,
 	/// In-core Bulletin submission over the configured Bulletin chain.
 	pub bulletin: BulletinRpc,
-	/// Runtime metadata and chain state shared by the native allowance
-	/// paths, per chain.
+	/// Runtime metadata and chain state shared by allowance paths, per chain.
 	pub chain_context: crate::runtime::statement_allowance::ChainContextCache,
 	/// Values from confirmed in-core submissions, served to `lookup_subscribe`
 	/// until the host's content backend has them. Byte-bounded, oldest-first.
@@ -244,6 +245,7 @@ impl RuntimeServices {
 		// belongs to, so it is built holding them.
 		Arc::new_cyclic(|services| Self {
 			platform,
+			permissions: Arc::default(),
 			host_info,
 			chat_platform,
 			permission_status: OnceLock::new(),
@@ -342,10 +344,10 @@ impl RuntimeServices {
 		&self.stack
 	}
 
-	/// Whether `product_id` gets every `RemotePermission` without a prompt:
+	/// Whether `product_id` is eligible for remote permissions by default:
 	/// a privileged product under an id the stack serves, or a funding
-	/// provider the host lists, for as long as it lists it. Stored decisions
-	/// don't change this.
+	/// provider the host lists, for as long as it lists it. This is not a
+	/// per-request permission decision.
 	///
 	/// Only remote permissions follow this. Everything else the host trusts a
 	/// product with, such as consent and the `Context` manifest scope, follows
@@ -734,10 +736,11 @@ impl RuntimeServices {
 	/// Keep a statement `product` submitted, so its own subscriptions show it
 	/// before the Statement Store does.
 	pub fn cache_statement(&self, product: &ProductId, statement: latest::SignedStatement) {
-		self.statement_cache
-			.lock()
-			.expect("statement cache mutex poisoned")
-			.insert(product.clone(), statement, current_unix_secs());
+		self.statement_cache.lock().expect("statement cache mutex poisoned").insert(
+			product.clone(),
+			statement,
+			current_unix_secs(),
+		);
 	}
 
 	/// The unexpired statements `product` submitted that match a Statement
@@ -748,10 +751,12 @@ impl RuntimeServices {
 		kind: crate::host_logic::statement_store::TopicFilterKind,
 		topics: &[[u8; 32]],
 	) -> Vec<latest::SignedStatement> {
-		self.statement_cache
-			.lock()
-			.expect("statement cache mutex poisoned")
-			.matching(product, kind, topics, current_unix_secs())
+		self.statement_cache.lock().expect("statement cache mutex poisoned").matching(
+			product,
+			kind,
+			topics,
+			current_unix_secs(),
+		)
 	}
 
 	/// Drop kept statements once a remote subscription reports them, whichever

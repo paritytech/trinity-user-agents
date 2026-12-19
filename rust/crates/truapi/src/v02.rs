@@ -8,6 +8,7 @@
 mod chat;
 mod game;
 mod local_storage;
+mod locale;
 mod notifications;
 mod payment;
 mod renderer;
@@ -17,6 +18,7 @@ mod transaction;
 pub use chat::*;
 pub use game::*;
 pub use local_storage::*;
+pub use locale::*;
 pub use notifications::*;
 pub use payment::*;
 pub use renderer::*;

@@ -53,6 +53,7 @@ import type {
   RequiredHostCallbacks,
   UserConfirmationReview,
 } from "../generated/host-callbacks.js";
+import { localizeTimestamps } from "../locale.js";
 import type { ProductRuntimeConfig, ReservedValuesPolicy } from "../runtime.js";
 
 /** How the mock answers a permission prompt for one capability. */
@@ -451,6 +452,8 @@ export interface MockHostConfig {
   theme?: ThemeVariant;
   /** BCP 47 tag emitted by `subscribeLocale`. Default `"en"`. */
   languageTag?: string;
+  /** IANA time zone emitted by `subscribeLocale`. Default is the host zone. */
+  timeZone?: string;
   /**
    * Whether `confirmUserAction` confirms reviewed actions. Default `true`.
    * {@link MockHost.setConfirmUserActions} changes it for one test.
@@ -934,6 +937,7 @@ export function createMockHost(config: MockHostConfig = {}): MockHost {
     chainClosed = false,
     chainProxies = [],
     languageTag = "en",
+    timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone,
     faults = {},
     scanner,
     servedChains = Object.values(MOCK_GENESIS),
@@ -1527,13 +1531,14 @@ export function createMockHost(config: MockHostConfig = {}): MockHost {
     },
 
     locale: {
-      async *subscribeLocale(): AsyncGenerator<
-        Result<HostLocaleSubscribeItem, GenericError>
-      > {
-        yield ok({ languageTag });
-        // A live subscription never ends, matching `subscribeTheme`.
-        await new Promise<never>(() => {});
+      subscribeLocale() {
+        return liveSubscription<HostLocaleSubscribeItem>(
+          { languageTag, timeZone },
+          subscriptionClosers,
+          () => () => {},
+        );
       },
+      localizeTimestamps,
     },
 
     preimage: {

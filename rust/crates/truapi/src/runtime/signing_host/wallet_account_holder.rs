@@ -392,6 +392,33 @@ impl WalletAccountHolder {
 		let session = self.current_session().ok_or(AuthorityError::Disconnected)?;
 		self.with_keys(&session, |keys| Ok(Sr25519Signer::from_keypair(&keys.identity_keypair()?)))
 	}
+
+	pub(super) fn with_identity_key<T>(
+		&self,
+		session: &AuthoritySession,
+		use_key: impl FnOnce(&RootEntropy, &schnorrkel::Keypair) -> T,
+	) -> Result<T, AuthorityError> {
+		self.with_keys(session, |keys| {
+			let keypair = keys.identity_keypair_for(
+				session.identity_account_id.ok_or(AuthorityError::Disconnected)?,
+			)?;
+			Ok(use_key(&keys.entropy, &keypair))
+		})
+	}
+
+	pub(super) fn set_usernames(
+		&self,
+		session: &AuthoritySession,
+		lite_username: Option<String>,
+		full_username: Option<String>,
+	) -> Result<SessionInfo, AuthorityError> {
+		let state = self.lifecycle.lock().expect("wallet lifecycle mutex poisoned");
+		let mut current = state.require_session(self.session_state.current(), session)?;
+		current.lite_username = lite_username;
+		current.full_username = full_username;
+		self.session_state.set_session(current.clone());
+		Ok(current)
+	}
 }
 
 #[cfg(not(target_arch = "wasm32"))]

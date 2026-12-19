@@ -1,3 +1,4 @@
+use alloc::string::String;
 use parity_scale_codec::{Decode, Encode};
 
 use crate::product_id::ProductId;
@@ -11,7 +12,7 @@ use crate::product_id::ProductId;
 /// `"honour/subject/tag:" ++ tag` or `"honour/subject/item:" ++ scope ++ "/"
 /// ++ id`, with each name as the host reads it.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
 pub enum HonourSubject {
 	/// A product or a person, by their dotNS name, such as `chess.dot` or
 	/// `alice.dot`. A development `localhost` id is not a subject.
@@ -33,7 +34,7 @@ pub enum HonourSubject {
 
 /// Which way a vote moves a subject's score.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
 pub enum HonourDirection {
 	/// Adds one to the score.
 	Up,
@@ -135,7 +136,7 @@ pub struct HostHonourStatusSubscribeRequest {
 
 /// What a vote or clear does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
 pub enum HonourAction {
 	/// Casts a vote, or changes its direction.
 	Vote(HonourDirection),

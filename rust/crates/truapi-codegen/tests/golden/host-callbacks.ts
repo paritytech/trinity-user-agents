@@ -55,6 +55,8 @@ import type {
   HostFeatureSupportedResponse,
   HostFundingStatusSubscribeItem,
   HostLocalStorageChangeItem,
+  HostLocaleLocalizeTimestampsRequest,
+  HostLocaleLocalizeTimestampsResponse,
   HostLocaleSubscribeItem,
   HostPaymentBalanceSubscribeError,
   HostPaymentBalanceSubscribeItem,
@@ -995,6 +997,21 @@ export type PermissionAuthorizationStatus =
 export type PermissionDecision = "AllowOnce" | "AllowAlways" | "Deny";
 
 /**
+ * Review shown before a preimage is submitted.
+ */
+export interface PreimageSubmitReview {
+  /**
+   * Product asking to upload.
+   */
+  callingProductId: ProductId;
+
+  /**
+   * Size of the preimage in bytes.
+   */
+  size: bigint;
+}
+
+/**
  * How a product is shown: the name and icon its root manifest gives it.
  */
 export interface ProductBrand {
@@ -1281,6 +1298,10 @@ export type UserConfirmationReview =
    * Allocate resources for the requesting product.
    */
   | { tag: "ResourceAllocation"; value: ResourceAllocationReview }
+  /**
+   * Submit a preimage to the host-selected backend.
+   */
+  | { tag: "PreimageSubmit"; value: PreimageSubmitReview }
   /**
    * Allow a product to access another product account.
    */
@@ -1961,6 +1982,17 @@ export const PermissionDecision: S.Codec<PermissionDecision> = S.lazy(
 );
 
 /**
+ * Review shown before a preimage is submitted.
+ */
+export const PreimageSubmitReview: S.Codec<PreimageSubmitReview> = S.lazy(
+  (): S.Codec<PreimageSubmitReview> =>
+    S.Struct({
+      callingProductId: ProductId,
+      size: S.u64,
+    }) as S.Codec<PreimageSubmitReview>,
+);
+
+/**
  * How a product is shown: the name and icon its root manifest gives it.
  */
 export const ProductBrand: S.Codec<ProductBrand> = S.lazy(
@@ -2128,21 +2160,22 @@ export const StoredPermissionRequest: S.Codec<StoredPermissionRequest> = S.lazy(
  */
 export const UserConfirmationReview: S.Codec<UserConfirmationReview> = S.lazy(
   (): S.Codec<UserConfirmationReview> =>
-    S.indexedTaggedUnion({
-      SignPayload: [0, SignPayloadReview] as const,
-      SignRaw: [1, SignRawReview] as const,
-      StatementStoreProductSign: [2, StatementStoreProductSignReview] as const,
-      CreateTransaction: [3, CreateTransactionReview] as const,
-      AccountAlias: [4, AccountAliasReview] as const,
-      CreateProof: [5, CreateProofReview] as const,
-      IdentityDisclosure: [6, IdentityDisclosureReview] as const,
-      ResourceAllocation: [7, ResourceAllocationReview] as const,
-      AccountAccess: [9, AccountAccessReview] as const,
-      SignVrf: [10, SignVrfReview] as const,
-      ProductSubtree: [11, ProductSubtreeReview] as const,
-      NftPurseDrain: [12, NftPurseDrainReview] as const,
-      Honour: [13, HonourReview] as const,
-      Content: [14, ContentReview] as const,
+    S.TaggedUnion({
+      SignPayload: SignPayloadReview,
+      SignRaw: SignRawReview,
+      StatementStoreProductSign: StatementStoreProductSignReview,
+      CreateTransaction: CreateTransactionReview,
+      AccountAlias: AccountAliasReview,
+      CreateProof: CreateProofReview,
+      IdentityDisclosure: IdentityDisclosureReview,
+      ResourceAllocation: ResourceAllocationReview,
+      PreimageSubmit: PreimageSubmitReview,
+      AccountAccess: AccountAccessReview,
+      SignVrf: SignVrfReview,
+      ProductSubtree: ProductSubtreeReview,
+      NftPurseDrain: NftPurseDrainReview,
+      Honour: HonourReview,
+      Content: ContentReview,
     }),
 );
 
@@ -2467,8 +2500,8 @@ export interface CoreAdmin {
   ): Promise<Array<PermissionAuthorizationStatus>>;
 
   /**
-   * Update a stored permission authorization status. `NotDetermined` clears
-   * the stored value so the next product request prompts again.
+   * Update a stored permission authorization status. `NotDetermined` resets
+   * the decision to ask again, retaining a tombstone against legacy re-import.
    */
   setPermissionAuthorizationStatus(
     request: PermissionAuthorizationRequest,
@@ -2775,6 +2808,13 @@ export interface LocaleHost {
   subscribeLocale(): AsyncIterable<
     Result<HostLocaleSubscribeItem, GenericError>
   >;
+
+  /**
+   * Convert a bounded UTC batch using the supplied host locale snapshot.
+   */
+  localizeTimestamps?(
+    request: HostLocaleLocalizeTimestampsRequest,
+  ): Promise<HostLocaleLocalizeTimestampsResponse>;
 }
 
 /**

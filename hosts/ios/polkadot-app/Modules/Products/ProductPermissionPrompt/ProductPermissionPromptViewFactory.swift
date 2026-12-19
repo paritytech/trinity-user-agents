@@ -85,16 +85,14 @@ private extension ProductPermissionPromptViewFactory {
                 body: capabilityDescription(capability),
                 icon: iconForCapability(capability)
             )
-        case let .networkAccess(domain):
+        case .networkAccess, .networkAccessBundle:
             PromptContent(
                 title: String(
                     localized: .Products.permissionTitleNetworkAccess(
                         productId: productId.rawValue
                     )
                 ),
-                body: String(
-                    localized: .Products.permissionBodyNetworkAccess(domain: domain)
-                ),
+                body: NetworkAccessCopy.description(for: permission),
                 icon: makeIcon(systemName: "globe")
             )
         case let .accountAccess(targetProductId):
@@ -171,10 +169,8 @@ private extension ProductPermissionPromptViewFactory {
 
     static func permissionDescription(for permission: ProductPermission) -> String {
         switch permission {
-        case let .networkAccess(domain):
-            "- " + String(
-                localized: .Products.permissionBodyNetworkAccess(domain: domain)
-            )
+        case .networkAccess, .networkAccessBundle:
+            "- " + NetworkAccessCopy.description(for: permission)
         case .balanceAccess:
             "- " + String(localized: .Products.permissionBodyBalanceAccess)
         case .webRtcAccess:
@@ -261,6 +257,19 @@ private extension ProductPermissionPromptViewFactory {
         let config = UIImage.SymbolConfiguration(pointSize: 60, weight: .regular)
         return UIImage(systemName: systemName, withConfiguration: config)?
             .withTintColor(.fgPrimary, renderingMode: .alwaysOriginal)
+    }
+}
+
+/// Shared wording for access to a single domain or a bundle of domains.
+enum NetworkAccessCopy {
+    static func description(for permission: ProductPermission) -> String {
+        let domainList = if case let .networkAccessBundle(domains) = permission {
+            domains.joined(separator: ", ")
+        } else {
+            permission.key // For single-domain access, the key is the domain itself.
+        }
+
+        return String(localized: .Products.permissionBodyNetworkAccess(domain: domainList))
     }
 }
 

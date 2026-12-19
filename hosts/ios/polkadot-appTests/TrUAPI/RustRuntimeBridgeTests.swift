@@ -642,9 +642,13 @@ struct RustRuntimeBridgeTests {
             routerFacade: ProductRoutersFacade.worker()
         )
 
-        let review = UserConfirmationReview
-            .productSubtree(ProductSubtreeReview(productId: try! ProductId("test.product.dot")))
-        #expect(await presenter.confirm(review: review) == false)
+        let productId = try! ProductId("test.product.dot")
+        for review in [
+            UserConfirmationReview.preimageSubmit(PreimageSubmitReview(callingProductId: productId, size: 1_024)),
+            .productSubtree(ProductSubtreeReview(productId: productId))
+        ] {
+            #expect(await presenter.confirm(review: review) == false)
+        }
     }
 
     // MARK: setExpandedCardCovered

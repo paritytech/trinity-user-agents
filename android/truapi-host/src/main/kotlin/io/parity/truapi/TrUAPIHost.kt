@@ -26,6 +26,10 @@
 package io.parity.truapi
 
 import java.util.Locale
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
@@ -59,6 +63,9 @@ import uniffi.truapi.HostChatCreateRoomException
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostLocaleSubscribeItem
+import uniffi.truapi.HostLocaleLocalizeTimestampsRequest
+import uniffi.truapi.HostLocaleLocalizeTimestampsResponse
+import uniffi.truapi.HostLocaleLocalizedTimestamp
 import uniffi.truapi.HostPushNotificationRequest
 import uniffi.truapi.RemotePermission
 import uniffi.truapi.RemotePermissionRequest
@@ -68,6 +75,7 @@ import uniffi.truapi.ThemeName
 import uniffi.truapi.ThemeVariant
 import uniffi.truapi.AuthState
 import uniffi.truapi.PermissionAuthorizationRequest
+import uniffi.truapi.PermissionAuthorizationEntry
 import uniffi.truapi.PermissionAuthorizationStatus
 import uniffi.truapi.PermissionDecision
 import uniffi.truapi.UserConfirmationReview
@@ -199,6 +207,11 @@ interface HostCoreStorage {
 
     @Throws(HostRejection::class)
     suspend fun clear(key: ByteArray)
+
+    /** Enumerate existing core keys; permission settings must include historical grants. */
+    @Throws(HostRejection::class)
+    suspend fun keys(): List<ByteArray> =
+        throw HostRejection.Rejected("core storage key enumeration is unsupported")
 }
 
 /**
@@ -220,6 +233,9 @@ interface HostCoreStorage {
  * on the main thread, for example with `withContext(Dispatchers.Main) { ... }`.
  */
 interface HostBridge {
+    /** Called on the process bridge after canonical permission decisions change. */
+    fun permissionAuthorizationsChanged(productId: ProductId) {}
+
     /** Lifecycle logger. Marker is a stable slug, detail is free-form. */
     fun onCoreLog(marker: String, detail: String) {}
 
@@ -374,7 +390,31 @@ interface HostBridge {
      */
     @Throws(HostRejection::class)
     fun currentLocale(): HostLocaleSubscribeItem =
-        HostLocaleSubscribeItem(Locale.getDefault().toLanguageTag())
+        HostLocaleSubscribeItem(Locale.getDefault().toLanguageTag(), ZoneId.systemDefault().id)
+
+    /** Format instants in the requested language and zone, including timestamp-specific DST. */
+    @Throws(HostRejection::class)
+    suspend fun localizeTimestamps(
+        request: HostLocaleLocalizeTimestampsRequest,
+    ): HostLocaleLocalizeTimestampsResponse = withHostRejection {
+        require(request.languageTag.isNotBlank() && request.timeZone.isNotBlank())
+        require(request.timestampsMs.size <= 128 && request.timestampsMs.all { it <= 253_402_300_799_999uL })
+        val locale = Locale.Builder().setLanguageTag(request.languageTag).build()
+        val zone = ZoneId.of(request.timeZone)
+        val time = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(locale)
+        val date = DateTimeFormatter.ofLocalizedDate(FormatStyle.LONG).withLocale(locale)
+        val detail = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.FULL, FormatStyle.LONG).withLocale(locale)
+        HostLocaleLocalizeTimestampsResponse(request.timestampsMs.map { timestamp ->
+            val instant = Instant.ofEpochMilli(timestamp.toLong()).atZone(zone)
+            require(instant.year in 1..9999)
+            HostLocaleLocalizedTimestamp(
+                localDate = instant.toLocalDate().format(DateTimeFormatter.ISO_LOCAL_DATE),
+                time = instant.format(time),
+                date = instant.format(date),
+                dateTime = instant.format(detail),
+            )
+        })
+    }
 
     /**
      * Answer a feature-support query. Invoked on the dispatcher thread; must
@@ -727,6 +767,10 @@ private class HostCallbackAdapter(private val bridge: HostBridge) : HostCallback
         runCatching { bridge.workerCrashing(productId, crashes) }
     }
 
+    override fun permissionAuthorizationsChanged(productId: ProductId) {
+        runCatching { bridge.permissionAuthorizationsChanged(productId) }
+    }
+
     // Infallible across the FFI for the same reason `onCoreLog` is.
     override fun devicePaired(device: PairedSsoPeer) {
         runCatching { bridge.devicePaired(device) }
@@ -803,6 +847,9 @@ private class HostCallbackAdapter(private val bridge: HostBridge) : HostCallback
     override suspend fun coreStorageClear(key: ByteArray) =
         withHostRejection { bridge.coreStorage.clear(key) }
 
+    override suspend fun coreStorageKeys(): List<ByteArray> =
+        withHostRejection { bridge.coreStorage.keys() }
+
     override fun chainConnect(genesisHash: ByteArray): UInt? =
         withHostRejection { bridge.chainConnect(genesisHash) }
 
@@ -826,6 +873,11 @@ private class HostCallbackAdapter(private val bridge: HostBridge) : HostCallback
 
     override fun currentLocale(): HostLocaleSubscribeItem =
         withHostRejection { bridge.currentLocale() }
+
+    override suspend fun localizeTimestamps(
+        request: HostLocaleLocalizeTimestampsRequest,
+    ): HostLocaleLocalizeTimestampsResponse =
+        withHostRejection { bridge.localizeTimestamps(request) }
 
     override suspend fun featureSupported(request: HostFeatureSupportedRequest): Boolean =
         withHostRejection { bridge.featureSupported(request) }
@@ -1290,6 +1342,41 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
 
     // Co-owns the contacts adapter for as long as the runtime holds it.
     private var contactsRetainer: NativeContactsCallbacks? = null
+
+    /** Persisted product permissions, including grants created before this process started. */
+    @Throws(HostRejection::class)
+    suspend fun permissionAuthorizations(productId: ProductId): List<PermissionAuthorizationEntry> =
+        inner.permissionAuthorizations(productId)
+
+    /** Settings edits go through the process authority, not a live product execution. */
+    @Throws(HostRejection::class)
+    suspend fun setPermissionAuthorizationStatus(
+        productId: ProductId,
+        request: PermissionAuthorizationRequest,
+        status: PermissionAuthorizationStatus,
+    ) = inner.setPermissionAuthorizationStatus(productId, request, status)
+
+    /** Import missing legacy decisions only. Existing canonical decisions always win. */
+    @Throws(HostRejection::class)
+    suspend fun importPermissionAuthorizations(
+        productId: ProductId,
+        entries: List<PermissionAuthorizationEntry>,
+    ): List<PermissionAuthorizationEntry> = inner.importPermissionAuthorizations(productId, entries)
+
+    @Throws(HostRejection::class)
+    suspend fun permissionAuthorizationProducts(): List<String> = inner.permissionAuthorizationProducts()
+
+    @Throws(HostRejection::class)
+    fun permissionAuthorizationRevision(productId: ProductId): ULong =
+        inner.permissionAuthorizationRevision(productId)
+
+    @Throws(HostRejection::class)
+    suspend fun setPermissionAuthorizationStatusIfCurrent(
+        productId: ProductId,
+        request: PermissionAuthorizationRequest,
+        status: PermissionAuthorizationStatus,
+        revision: ULong,
+    ): Boolean = inner.setPermissionAuthorizationStatusIfCurrent(productId, request, status, revision)
 
     /**
      * Install the host's contacts adapter, which owns the contact list and
@@ -2104,6 +2191,9 @@ class TrUAPIProductExecution internal constructor(
     fun notifyChainClosed(connectionId: UInt) {
         inner.notifyChainClosed(connectionId)
     }
+
+    /** The process authority closes executions on revoke/reset, before notifying the shell. */
+    fun isClosed(): Boolean = shutDown.get() || inner.isClosed()
 
     @Synchronized
     override fun close() {

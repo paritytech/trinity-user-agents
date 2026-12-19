@@ -1017,6 +1017,10 @@ fn approval_summary(review: &UserConfirmationReview) -> (&'static str, String) {
             "create transaction",
             "A product requested a transaction from one of your accounts.".to_string(),
         ),
+        UserConfirmationReview::PreimageSubmit(review) => (
+            "allow this upload",
+            format!("This product wants to upload {} bytes.", review.size),
+        ),
         UserConfirmationReview::AccountAlias(review) => (
             "derive account alias",
             format!(
@@ -1182,7 +1186,7 @@ impl LocaleHost for CliPlatform {
 		&self,
 	) -> BoxStream<'static, Result<api::HostLocaleSubscribeItem, api::GenericError>> {
 		Box::pin(stream::once(async {
-			Ok(api::HostLocaleSubscribeItem { language_tag: "en".to_string() })
+			Ok(api::HostLocaleSubscribeItem { language_tag: "en".to_string(), time_zone: None })
 		}))
 	}
 }

@@ -2,11 +2,11 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
 import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
+import io.parity.truapi.CoreChainConnections
 import io.parity.truapi.HostBridge
 import io.parity.truapi.HostCoreStorage
 import io.parity.truapi.HostStorage
 import io.parity.truapi.LightClient
-import io.parity.truapi.CoreChainConnections
 import io.parity.truapi.TrUAPIHostRuntime
 import io.paritytech.polkadotapp.common.data.app.AppLifecycleState
 import io.paritytech.polkadotapp.common.data.storage.preferences.encrypted.EncryptedPreferences
@@ -17,6 +17,7 @@ import io.paritytech.polkadotapp.common.utils.network.NetworkStateService
 import io.paritytech.polkadotapp.feature_account_api.data.repository.AccountRepository
 import io.paritytech.polkadotapp.feature_coinage_api.domain.service.CurrentInstallationProvider
 import io.paritytech.polkadotapp.feature_products_impl.data.config.RemoteConfigMaterialsSwitch
+import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.PermissionAuthorizationChanges
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.CoreDurableRecoveryWorker
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.WebViewWorkerHost
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.WorkerCrashes
@@ -84,6 +85,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
     private val webViewWorkerHost: Provider<WebViewWorkerHost>,
     private val workerCrashes: WorkerCrashes,
     dispatchers: CoroutineDispatchers,
+    private val permissionChanges: PermissionAuthorizationChanges,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.computation)
     private val bootMutex = Mutex()
@@ -220,6 +222,8 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
         override val storage: HostStorage = HostLevelStorage
 
         override val coreStorage: HostCoreStorage = EncryptedHostCoreStorage(encryptedPreferences)
+
+        override fun permissionAuthorizationsChanged(productId: ProductId) = permissionChanges.changed(productId)
 
         private val encryptedStorage = EncryptedHostValues(encryptedPreferences)
 

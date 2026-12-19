@@ -22,5 +22,5 @@ pub trait HostSession: Send + Sync {
 	async fn disconnect(&self);
 
 	/// Resolve the current session's primary username without prompting.
-	async fn primary_username(&self) -> Option<String>;
+	async fn primary_username(&self) -> Result<Option<String>, String>;
 }

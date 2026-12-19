@@ -125,6 +125,20 @@ pub struct CallbackPlatform {
 	/// and the screen share one namespace, so they subscribe and publish on
 	/// the runtime-wide bus instead of this execution's own.
 	pub storage_events: Arc<NativeEventBus>,
+	/// Process bridge observing permission writes from every execution.
+	pub permission_callbacks: Arc<dyn HostCallbacks>,
+	/// Network used to resolve bare product-label storage scopes in observer events.
+	pub permission_tld: String,
+}
+
+impl CallbackPlatform {
+	fn notify_permission_key_changed(&self, key: CoreStorageKey) {
+		if let CoreStorageKey::PermissionAuthorization { scope, .. } = key &&
+			let Ok(product_id) = scope.parse().or_else(|_| ProductId::from_name(&scope, &self.permission_tld))
+		{
+			self.permission_callbacks.permission_authorizations_changed(product_id);
+		}
+	}
 }
 
 impl WorkerCrashObserver for CallbackPlatform {
@@ -390,14 +404,18 @@ impl CoreStorage for CallbackPlatform {
 		self.callbacks
 			.core_storage_write(key.encode(), value)
 			.await
-			.map_err(v01::GenericError::from)
+			.map_err(v01::GenericError::from)?;
+		self.notify_permission_key_changed(key);
+		Ok(())
 	}
 
 	async fn clear_core_storage(&self, key: CoreStorageKey) -> Result<(), v01::GenericError> {
 		self.callbacks
 			.core_storage_clear(key.encode())
 			.await
-			.map_err(v01::GenericError::from)
+			.map_err(v01::GenericError::from)?;
+		self.notify_permission_key_changed(key);
+		Ok(())
 	}
 }
 
@@ -549,12 +567,20 @@ impl ThemeHost for CallbackPlatform {
 	}
 }
 
+#[async_trait::async_trait]
 impl LocaleHost for CallbackPlatform {
 	fn subscribe_locale(
 		&self,
-	) -> BoxStream<'static, Result<v01::HostLocaleSubscribeItem, v01::GenericError>> {
+	) -> BoxStream<'static, Result<crate::latest::HostLocaleSubscribeItem, v01::GenericError>> {
 		let current = self.callbacks.current_locale().map_err(v01::GenericError::from);
 		self.events.subscribe_locale(current)
+	}
+
+	async fn localize_timestamps(
+		&self,
+		request: crate::latest::HostLocaleLocalizeTimestampsRequest,
+	) -> Result<crate::latest::HostLocaleLocalizeTimestampsResponse, crate::latest::GenericError> {
+		self.callbacks.localize_timestamps(request).await.map_err(Into::into)
 	}
 }
 

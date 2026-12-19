@@ -20,6 +20,7 @@ struct TrUAPIAllowanceRequest: Equatable {
 /// statement-sign prompt.
 protocol TrUAPIReviewPromptMapping: Sendable {
     func makePermissionRequest(from review: IdentityDisclosureReview) -> TrUAPIPermissionRequest
+    func makeActionRequest(from review: PreimageSubmitReview) -> TrUAPIActionConfirmationRequest
     func makePermissionRequest(from review: AccountAccessReview) -> TrUAPIPermissionRequest
     func makeActionRequest(from review: ProductSubtreeReview) -> TrUAPIActionConfirmationRequest
     func makeActionRequest(from review: NftPurseDrainReview) -> TrUAPIActionConfirmationRequest
@@ -38,6 +39,10 @@ struct TrUAPIReviewPromptMapper: TrUAPIReviewPromptMapping {
             productId: review.productId,
             permissions: [.userIdentityAccess]
         )
+    }
+
+    func makeActionRequest(from review: PreimageSubmitReview) -> TrUAPIActionConfirmationRequest {
+        .preimageSubmit(productId: review.callingProductId, size: review.size)
     }
 
     func makePermissionRequest(from review: AccountAccessReview) -> TrUAPIPermissionRequest {

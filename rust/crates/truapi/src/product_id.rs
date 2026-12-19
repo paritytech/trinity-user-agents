@@ -1,5 +1,9 @@
 //! Normalized product identifiers.
 
+use alloc::{
+	format,
+	string::{String, ToString},
+};
 use core::str::FromStr;
 
 use parity_scale_codec::{Decode, Encode};
@@ -52,8 +56,8 @@ pub struct ProductId(String);
 
 /// Why a string is not a product identifier.
 #[derive(Debug, Clone, PartialEq, Eq, derive_more::Display, derive_more::Error)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Error))]
-#[cfg_attr(not(target_arch = "wasm32"), uniffi(flat_error))]
+#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Error))]
+#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), uniffi(flat_error))]
 pub enum ProductIdError {
 	/// The identifier was empty or whitespace-only.
 	#[display("product_id must not be empty")]
@@ -90,7 +94,7 @@ pub enum ProductIdError {
 /// the dotNS prefix of the kind's executable records.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Encode, Decode, strum::IntoStaticStr)]
 #[strum(serialize_all = "lowercase")]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
 pub enum ExecutableKind {
 	/// Visible full-page entrypoint such as `app/index.html`.
 	#[default]
@@ -333,7 +337,7 @@ impl ProductId {
 	}
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "runtime", not(target_arch = "wasm32")))]
 uniffi::custom_type!(ProductId, String, {
 	lower: |product_id| product_id.0,
 	try_lift: |product_id| Ok(product_id.parse::<ProductId>()?),

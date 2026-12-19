@@ -29,4 +29,21 @@ public protocol ProductPermissionRepositoryProtocol: Sendable {
     func deny(productId: ProductId, permission: ProductPermission) async throws
 
     func getAllByProduct(productId: ProductId) async throws -> [ProductPermissionGrant]
+
+    /// Captures revocation state before presenting and refuses stale decisions.
+    func promptPermissions(
+        productId: ProductId,
+        permissions: [ProductPermission],
+        requester: ProductPermissionRequesting
+    ) async throws -> Bool
+}
+
+public extension ProductPermissionRepositoryProtocol {
+    func promptPermission(
+        productId: ProductId,
+        permission: ProductPermission,
+        requester: ProductPermissionRequesting
+    ) async throws -> Bool {
+        try await promptPermissions(productId: productId, permissions: [permission], requester: requester)
+    }
 }

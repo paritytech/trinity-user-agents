@@ -78,7 +78,10 @@ class TrUAPISessionStarter @Inject constructor(
         }.getOrElse { return Result.failure(it) }
 
         return bridge
-            .attach(runtime, productId, chainDirectory.resolve(), navigation, card = card) { bootstrap ->
+            .attach(
+                runtime, productId, chainDirectory.resolve(), navigation, card = card,
+                onPermissionRevoked = { provider.disposeRevokedExecution() },
+            ) { bootstrap ->
                 provider.addWebViewSetup(installBootstrap(bootstrap))
             }
             .mapCatching { execution ->

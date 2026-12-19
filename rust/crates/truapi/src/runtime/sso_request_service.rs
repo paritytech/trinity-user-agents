@@ -12,7 +12,7 @@ use super::{
 	authority::{AuthoritySession, authority_session},
 	connected_session_ui_info, device_enc_public_key,
 	host_grants::GrantBarrier,
-	identity::{lookup_session_identity, resolve_session_identity_with_chain},
+	identity::lookup_session_identity,
 	services::{DotnsReads, RuntimeServices},
 	sso_remote::{SSO_PEER_DISCONNECT_REASON, SessionDisconnects, SsoSessionKey},
 	statement_store_rpc::StatementStoreRpc,
@@ -564,8 +564,10 @@ impl SsoRequestService {
 	}
 
 	async fn write_session_times(&self, times: SessionTimes) {
-		if let Err(error) =
-			self.platform.write_core_storage(CoreStorageKey::SessionTimes, times.to_stored()).await
+		if let Err(error) = self
+			.platform
+			.write_core_storage(CoreStorageKey::SessionTimes, times.to_stored())
+			.await
 		{
 			warn!(reason = %error.reason, "session times write failed");
 		}
@@ -761,7 +763,8 @@ impl SsoRequestService {
 			.login_in_flight
 			.lock()
 			.expect("login in-flight mutex poisoned")
-			.take().map_or_default(|in_flight| in_flight.waiters);
+			.take()
+			.map_or_default(|in_flight| in_flight.waiters);
 		for waiter in waiters {
 			let _ = waiter.send(result.clone());
 		}
@@ -968,25 +971,22 @@ impl SsoRequestService {
 
 	/// Resolve missing identity information for the selected session.
 	///
-	/// The usernames found go in through [`Self::name_session`], so they wait
-	/// for an activation in progress, and over whatever blob of this session
-	/// the `AuthSession` slot holds, so a blob from before a wipe gets them too.
-	/// A slot that holds no session or another one is left alone: an external
-	/// session is not copied there, and another origin's sign-in is not
-	/// overwritten.
-	async fn refresh_current_session_identity(&self) -> Option<AuthoritySession> {
-		let current = self.session_state.current()?;
+	/// Persist usernames through `name_session` so a slow lookup cannot
+	/// overwrite a different session or restore one with no stored slot.
+	async fn refresh_current_session_identity(&self) -> Result<Option<AuthoritySession>, String> {
+		let Some(current) = self.session_state.current() else { return Ok(None) };
 		if current.has_username() {
-			return Some(authority_session(&current));
+			return Ok(Some(authority_session(&current)));
 		}
 
-		let resolved = resolve_session_identity_with_chain(
+		let outcome = lookup_session_identity(
 			&self.dotns_reads,
 			&self.chain,
 			self.host_config.stack.chains().asset_hub,
-			current.clone(),
+			&current,
 		)
 		.await;
+		let resolved = outcome.named(&current).ok_or("dotNS username lookup unavailable")?;
 		if resolved != current {
 			let stored = match self.platform.read_core_storage(CoreStorageKey::AuthSession).await {
 				Ok(stored) => stored.filter(|blob| {
@@ -1000,7 +1000,7 @@ impl SsoRequestService {
 			};
 			self.name_session(&current, resolved, stored).await;
 		}
-		self.current_session()
+		Ok(self.current_session())
 	}
 }
 
@@ -1084,11 +1084,13 @@ impl HostSession for SsoRequestService {
 		}
 	}
 
-	async fn primary_username(&self) -> Option<String> {
-		self.refresh_current_session_identity()
+	async fn primary_username(&self) -> Result<Option<String>, String> {
+		Ok(self
+			.refresh_current_session_identity()
 			.await?
-			.primary_username()
-			.map(str::to_string)
+			.as_ref()
+			.and_then(AuthoritySession::primary_username)
+			.map(str::to_owned))
 	}
 }
 

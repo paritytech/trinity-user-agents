@@ -138,6 +138,14 @@ pub trait HostCallbacks: Send + Sync {
 	/// [`CoreStorageKey`].
 	async fn core_storage_clear(&self, key: Vec<u8>) -> Result<(), HostRejection>;
 
+	/// Enumerate encoded keys in the existing core store. Hosts must report
+	/// unavailable enumeration as an error, never as an empty permission list.
+	async fn core_storage_keys(&self) -> Result<Vec<Vec<u8>>, HostRejection>;
+
+	/// A canonical decision changed. Refresh permission settings and invalidate
+	/// legacy one-use decisions for this product. Called on the process bridge.
+	fn permission_authorizations_changed(&self, product_id: ProductId);
+
 	/// Open a JSON-RPC connection for a chain. Return a host-assigned
 	/// connection id, or `None` when unsupported.
 	fn chain_connect(&self, genesis_hash: Vec<u8>) -> Result<Option<u32>, HostRejection>;
@@ -172,7 +180,13 @@ pub trait HostCallbacks: Send + Sync {
 
 	/// Locale the host currently presents its interface in. The native shim
 	/// emits this as the current item in its subscription stream.
-	fn current_locale(&self) -> Result<latest::HostLocaleSubscribeItem, HostRejection>;
+	fn current_locale(&self) -> Result<crate::latest::HostLocaleSubscribeItem, HostRejection>;
+
+	/// Convert UTC timestamps with the host's calendar and time-zone database.
+	async fn localize_timestamps(
+		&self,
+		request: crate::latest::HostLocaleLocalizeTimestampsRequest,
+	) -> Result<crate::latest::HostLocaleLocalizeTimestampsResponse, HostRejection>;
 
 	/// Answer a feature-support query.
 	async fn feature_supported(

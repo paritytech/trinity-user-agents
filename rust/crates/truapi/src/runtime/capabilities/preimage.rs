@@ -20,6 +20,7 @@ use web_time::Instant;
 
 use crate::{
 	host_internal::bulletin::{allowance_signer, preimage_key},
+	platform::{PreimageSubmitReview, UserConfirmationReview},
 	runtime::{
 		AccountHolder, AuthoritySession, BulletinAllowanceKey, PERMISSION_DENIED_REASON,
 		PREIMAGE_BULLETIN_AUTHORIZATION_WAIT, PREIMAGE_REMOTE_AUTHORITY_RESPONSE_TIMEOUT,
@@ -29,6 +30,7 @@ use crate::{
 		statement_allowance::{
 			fetch_bulletin_allowance, rpc::RpcClient, wait_bulletin_authorization,
 		},
+		until_cancelled,
 		versioning::version,
 	},
 };
@@ -171,6 +173,22 @@ impl<H: AccountHolder> Preimage for ProductRuntimeHost<H> {
 				let Some(session) = self.accounts.current_session() else {
 					return Err(preimage_submit_error("No active session".to_string()));
 				};
+				let scope = self.connection.permissions_service().scope();
+				let revision = scope.revision();
+				let require_current = || {
+					scope
+						.require_revision(revision)
+						.map_err(|error| preimage_submit_error(error.reason))?;
+					if cx.cancel().is_cancelled() ||
+						!self.accounts.current_session().is_some_and(|current| {
+							current.validation_id == session.validation_id
+						}) {
+						return Err(preimage_submit_error(
+							"The upload is no longer authorized".into(),
+						));
+					}
+					Ok(())
+				};
 				let bulletin = &self.connection.services.bulletin;
 				self.connection
 					.require_remote_permission(
@@ -180,6 +198,25 @@ impl<H: AccountHolder> Preimage for ProductRuntimeHost<H> {
 						},
 					)
 					.await?;
+				let confirmed = until_cancelled(
+					cx,
+					scope.prompt(
+						revision,
+						self.connection.platform.confirm_user_action(
+							UserConfirmationReview::PreimageSubmit(PreimageSubmitReview {
+								calling_product_id: self.connection.product_id().clone(),
+								size: value.len() as u64,
+							}),
+						),
+					),
+				)
+				.await
+				.map_err(|err| preimage_submit_error(err.to_string()))?
+				.map_err(|err| preimage_submit_error(err.reason))?;
+				if !confirmed {
+					return Err(preimage_submit_error("User rejected preimage submission".into()));
+				}
+				require_current()?;
 				let submission_deadline = Instant::now() + PREIMAGE_SUBMIT_TIMEOUT;
 				let authority_cx = remote_authority_context_until(
 					cx,
@@ -192,6 +229,7 @@ impl<H: AccountHolder> Preimage for ProductRuntimeHost<H> {
 				)
 				.await
 				.map_err(|err| preimage_submit_error(bulletin_allowance_error_reason(err)))?;
+				require_current()?;
 
 				#[cfg(feature = "test-host")]
 				if self.accounts.submits_preimages_locally() {
@@ -210,12 +248,14 @@ impl<H: AccountHolder> Preimage for ProductRuntimeHost<H> {
 					)
 					.await
 					.map_err(preimage_submit_error)?;
+				require_current()?;
 				let key = match bulletin
 					.submit_preimage(cx, submission_deadline, &allowance, &value)
 					.await
 				{
 					Ok(key) => key,
 					Err(BulletinSubmitError::AllowanceRejected { phase }) => {
+						require_current()?;
 						warn!(
 							product = %self.connection.product_id(),
 							%phase,
@@ -234,6 +274,7 @@ impl<H: AccountHolder> Preimage for ProductRuntimeHost<H> {
 						.map_err(|err| {
 							preimage_submit_error(bulletin_allowance_error_reason(err))
 						})?;
+						require_current()?;
 						bulletin
 							.submit_preimage(cx, submission_deadline, &allowance, &value)
 							.await

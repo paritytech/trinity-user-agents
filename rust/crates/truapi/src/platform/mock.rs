@@ -86,6 +86,8 @@ pub enum ConfirmKind {
 	CreateProof,
 	/// [`UserConfirmationReview::ResourceAllocation`].
 	ResourceAllocation,
+	/// [`UserConfirmationReview::PreimageSubmit`].
+	PreimageSubmit,
 	/// [`UserConfirmationReview::IdentityDisclosure`].
 	IdentityDisclosure,
 	/// [`UserConfirmationReview::AccountAccess`].
@@ -113,6 +115,7 @@ impl ConfirmKind {
 			UserConfirmationReview::AccountAlias(_) => ConfirmKind::AccountAlias,
 			UserConfirmationReview::CreateProof(_) => ConfirmKind::CreateProof,
 			UserConfirmationReview::ResourceAllocation(_) => ConfirmKind::ResourceAllocation,
+			UserConfirmationReview::PreimageSubmit(_) => ConfirmKind::PreimageSubmit,
 			UserConfirmationReview::IdentityDisclosure(_) => ConfirmKind::IdentityDisclosure,
 			UserConfirmationReview::AccountAccess(_) => ConfirmKind::AccountAccess,
 			UserConfirmationReview::StatementStoreProductSign(_) => {
@@ -1310,8 +1313,10 @@ impl LocaleHost for MockPlatform {
 	fn subscribe_locale(
 		&self,
 	) -> BoxStream<'static, Result<latest::HostLocaleSubscribeItem, latest::GenericError>> {
-		let item =
-			latest::HostLocaleSubscribeItem { language_tag: self.config.language_tag.clone() };
+		let item = latest::HostLocaleSubscribeItem {
+			language_tag: self.config.language_tag.clone(),
+			time_zone: None,
+		};
 		Box::pin(
 			stream::once(async move {
 				Ok::<latest::HostLocaleSubscribeItem, latest::GenericError>(item)

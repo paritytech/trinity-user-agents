@@ -244,26 +244,91 @@ async fn lookup_with_retries(
 
 /// Resolves `account_id`'s usernames from the dotNS contracts at a fresh Asset
 /// Hub head. Each step carries the lookup transport's own step timeout; the caller's
-/// [`LOOKUP_BUDGET`] bounds the whole resolution. Returns `None` when the
-/// gateway is not deployed. Also returns `None` when none of the account's
-/// labels is a username.
+/// [`LOOKUP_BUDGET`] bounds the whole resolution. Returns `None` only when
+/// none of the account's labels is a username.
 #[instrument(skip_all, fields(runtime.method = "session.identity.lookup"))]
 async fn lookup_dotns_identity(
 	chain: &ChainRuntime,
 	asset_hub_chain_genesis_hash: [u8; 32],
 	account_id: [u8; 32],
 ) -> Result<Option<DotnsIdentity>, DotnsError> {
-	let lookup = async {
-		let mut lookup = DotnsLookup::at_best_block(chain, asset_hub_chain_genesis_hash).await?;
-		let Some(controller) = discover_pop_controller(&mut lookup).await? else {
-			return Ok(None);
-		};
-		let labels = resolve_labels(&mut lookup, &controller, &account_id).await?;
-		classify_labels(&mut lookup, &controller, &account_id, labels).await
+	let mut lookup = DotnsLookup::at_best_block(chain, asset_hub_chain_genesis_hash).await?;
+	let Some(controller) = discover_pop_controller(&mut lookup).await? else {
+		return Ok(None);
+	};
+	let labels = resolve_labels(&mut lookup, &controller, &account_id).await?;
+	classify_labels(&mut lookup, &controller, &account_id, labels).await
+}
+
+/// Confirm a Lite username on the selected account, not on the wallet root.
+pub(super) async fn lookup_local_identity(
+	chain: &ChainRuntime,
+	genesis: [u8; 32],
+	account: [u8; 32],
+) -> Result<Option<DotnsIdentity>, String> {
+	use crate::host_logic::dotns_gateway::{
+		DotnsTransport, is_dotted_lite_username, lite_label_owner_key,
+	};
+	let operation = async {
+		let mut lookup = DotnsLookup::at_best_block(chain, genesis)
+			.await
+			.map_err(|error| error.reason())?;
+		let controller = discover_pop_controller(&mut lookup)
+			.await
+			.map_err(|error| error.reason())?
+			.ok_or("dotNS gateway is not deployed on the configured Asset Hub")?;
+		let labels = resolve_labels(&mut lookup, &controller, &account)
+			.await
+			.map_err(|error| error.reason())?;
+		let mut owned = Vec::new();
+		for label in labels {
+			if !is_dotted_lite_username(&label) {
+				continue;
+			}
+			let Some(owner) = lookup
+				.storage(lite_label_owner_key(label.as_bytes()))
+				.await
+				.map_err(|error| error.reason())?
+			else {
+				continue;
+			};
+			let owner: [u8; 32] = owner
+				.as_slice()
+				.try_into()
+				.map_err(|_| "DotnsGateway.LiteLabelOwner is not a 32-byte account")?;
+			if owner == account {
+				owned.push(label);
+			}
+		}
+		classify_labels(&mut lookup, &controller, &account, owned)
+			.await
+			.map_err(|error| error.reason())
 	}
 	.fuse();
-	pin_mut!(lookup);
-	lookup.await
+	let timeout = futures_timer::Delay::new(LOOKUP_BUDGET).fuse();
+	pin_mut!(operation, timeout);
+	futures::select! {
+		result = operation => result,
+		() = timeout => Err("dotNS identity lookup timed out".into()),
+	}
+}
+
+/// Timestamp on the block where Asset Hub evaluates the reservation.
+pub(super) async fn registration_timestamp(
+	chain: &ChainRuntime,
+	genesis: [u8; 32],
+) -> Result<u64, String> {
+	use crate::host_logic::dotns_gateway::{DotnsTransport, timestamp_now_key};
+	let mut lookup = DotnsLookup::at_best_block(chain, genesis)
+		.await
+		.map_err(|error| error.reason())?;
+	let value = lookup
+		.storage(timestamp_now_key())
+		.await
+		.map_err(|error| error.reason())?
+		.ok_or("Timestamp.Now is unset")?;
+	let millis = value.as_slice().try_into().map_err(|_| "Timestamp.Now is not a u64")?;
+	Ok(u64::from_le_bytes(millis) / 1000)
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

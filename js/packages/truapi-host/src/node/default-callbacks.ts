@@ -16,6 +16,7 @@ import type {
   RequiredHostCallbacks,
   UserConfirmation,
 } from "../generated/host-callbacks.js";
+import { localizeTimestamps } from "../locale.js";
 
 /** What a headless pairing host must provide itself. */
 export interface HeadlessHostOptions {
@@ -126,10 +127,11 @@ export function createHeadlessHostCallbacks(
     },
     locale: {
       subscribeLocale() {
-        return unchangingStream({
-          languageTag: Intl.DateTimeFormat().resolvedOptions().locale,
-        });
+        const { locale: languageTag, timeZone } =
+          Intl.DateTimeFormat().resolvedOptions();
+        return unchangingStream({ languageTag, timeZone });
       },
+      localizeTimestamps,
     },
     preimage: {
       lookupPreimage() {

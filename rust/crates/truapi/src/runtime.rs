@@ -93,7 +93,9 @@ use product_accounts::ProductAccounts;
 pub use renderer::{RendererObserver, renderer_access_for};
 pub use served::{NamesProducts, Served, serve};
 pub use services::RuntimeServices;
-pub use signing_host::{LocalActivation, SigningHost};
+pub use signing_host::{
+	LocalActivation, LocalIdentity, LocalIdentityContext, SigningHost, WalletAllowanceSnapshot,
+};
 pub use sso_account_holder_service::SsoAccountHolderService;
 pub use sso_responder_service::{
 	AnnouncedPairing, DevicePairingObserver, MAX_PAIRING_METADATA_CHARS, PairedSsoPeer,
@@ -422,6 +424,7 @@ pub struct ProductConnection {
 	services: Arc<RuntimeServices>,
 	platform: Arc<dyn Platform>,
 	chat_platform: Option<Arc<dyn crate::platform::ChatPlatform>>,
+	contacts_platform: Option<Arc<dyn crate::platform::ContactsPlatform>>,
 	/// Live OS permission state for this connection, when the host serves it.
 	permission_status: Option<Arc<dyn crate::platform::PermissionStatusHost>>,
 	/// Permission requests and consuming operations can arrive on different connections.
@@ -438,6 +441,7 @@ pub struct ProductConnection {
 	renderer_failures: Arc<ActionChannel<latest::HostRendererFailureSubscribeItem>>,
 	pocket_platform: Option<Arc<dyn crate::platform::PocketPlatform>>,
 	game_platform: Option<Arc<dyn crate::platform::GamePlatform>>,
+	scanner_platform: Option<Arc<dyn crate::platform::ScannerPlatform>>,
 	/// Control of the card face under this connection's Widget, when the host draws one.
 	expanded_card: Option<Arc<dyn crate::platform::ExpandedCardHost>>,
 	/// Cards whose back this connection has drawn. A press on a back reaches
@@ -528,7 +532,8 @@ impl ProductConnection {
 		self.services.product_transactions().ok_or(CallError::Unsupported)
 	}
 
-	fn permissions_service(&self) -> PermissionsService<'_, dyn Platform, dyn Platform> {
+	/// Resolve the same persisted grants and OS gate for requests and status reads.
+	pub(crate) fn permissions_service(&self) -> PermissionsService<'_, dyn Platform, dyn Platform> {
 		PermissionsService::new(
 			self.platform.as_ref(),
 			self.platform.as_ref(),
@@ -540,6 +545,7 @@ impl ProductConnection {
 		)
 		.with_status_host(self.permission_status.as_deref())
 		.with_temporary_permissions(self.temporary_permissions.clone())
+		.with_authority(self.services.permissions.clone())
 	}
 
 	/// Trusted executable kind attached to this product connection.
@@ -629,7 +635,8 @@ impl ProductConnection {
 		service.authorization_statuses(&requests).await
 	}
 
-	/// Store authorization; `NotDetermined` clears the saved decision.
+	/// Update a stored permission authorization status. `NotDetermined`
+	/// resets the decision to ask again without permitting stale legacy re-import.
 	#[instrument(skip_all, fields(runtime.method = "permissions.set_authorization_status"))]
 	pub async fn set_permission_authorization_status(
 		&self,
@@ -693,6 +700,8 @@ impl ProductConnection {
 	) -> Result<PermissionAuthorizationStatus, String> {
 		let request = PermissionAuthorizationRequest::IdentityDisclosure;
 		let service = self.permissions_service();
+		let scope = service.scope();
+		let revision = scope.revision();
 		let cached = service
 			.authorization_status(&request)
 			.await
@@ -702,21 +711,26 @@ impl ProductConnection {
 		}
 
 		// A dismissed confirmation must not persist a refusal.
-		let Ok(decision) = self
-			.platform
-			.confirm_permission(UserConfirmationReview::IdentityDisclosure(
-				IdentityDisclosureReview { product_id: self.product_id().clone() },
-			))
-			.await else {
+		let Ok(decision) = scope
+			.prompt(
+				revision,
+				self.platform.confirm_permission(UserConfirmationReview::IdentityDisclosure(
+					IdentityDisclosureReview { product_id: self.product_id().clone() },
+				)),
+			)
+			.await
+		else {
 			return Ok(PermissionAuthorizationStatus::NotDetermined);
 		};
+		let _mutation = scope.mutation.lock().await;
+		scope.require_revision(revision).map_err(|err| err.reason)?;
 		let status = match decision {
 			PermissionDecision::AllowOnce => return Ok(PermissionAuthorizationStatus::Authorized),
 			PermissionDecision::AllowAlways => PermissionAuthorizationStatus::Authorized,
 			PermissionDecision::Deny => PermissionAuthorizationStatus::Denied,
 		};
 		service
-			.set_authorization_status(&request, status)
+			.write_authorization_status(&request, status)
 			.await
 			.map_err(|err| format!("permission storage failed: {err:?}"))?;
 		Ok(status)
@@ -906,6 +920,7 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 			services,
 			platform: adapters.platform,
 			chat_platform: adapters.chat_platform,
+			contacts_platform: adapters.contacts_platform,
 			permission_status: adapters.permission_status,
 			temporary_permissions: adapters.permission_grants,
 			session_state: host_session.session_state(),
@@ -917,6 +932,7 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 			renderer_failures: adapters.actions.renderer_failures,
 			pocket_platform: adapters.pocket_platform,
 			game_platform: adapters.game_platform,
+			scanner_platform: adapters.scanner_platform,
 			expanded_card: adapters.expanded_card,
 			drawn_backs: Mutex::new(HashSet::new()),
 			worker_transport: Default::default(),
@@ -1034,8 +1050,12 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 	fn contacts_picker(&self) -> Result<ContactsPicker, CallError<latest::HostContactsPickError>> {
 		// A capability the host does not serve is a framework answer; a
 		// missing session is one the product handles.
-		let platform =
-			self.connection.services.contacts_platform().ok_or(CallError::Unsupported)?;
+		let platform = self
+			.connection
+			.contacts_platform
+			.clone()
+			.or_else(|| self.connection.services.contacts_platform())
+			.ok_or(CallError::Unsupported)?;
 		let session = self
 			.accounts
 			.current_session()
@@ -1453,8 +1473,12 @@ impl<H: AccountHolder> Contacts for ProductRuntimeHost<H> {
 				if !self.connection.product.product_id.is_game_product() {
 					return Err(CallError::Unsupported);
 				}
-				let platform =
-					self.connection.services.contacts_platform().ok_or(CallError::Unsupported)?;
+				let platform = self
+					.connection
+					.contacts_platform
+					.clone()
+					.or_else(|| self.connection.services.contacts_platform())
+					.ok_or(CallError::Unsupported)?;
 				if self.accounts.current_session().is_none() {
 					return Err(CallError::Domain(latest::GenericError {
 						reason: "No active session".to_string(),

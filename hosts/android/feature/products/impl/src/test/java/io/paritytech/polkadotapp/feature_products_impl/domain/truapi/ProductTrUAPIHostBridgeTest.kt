@@ -1,5 +1,6 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
+import dagger.Lazy
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -15,29 +16,42 @@ import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTldProvider
 import io.paritytech.polkadotapp.feature_products_api.domain.game.ProductGameReminder
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.HostApiInteractor
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.navigation.NavigationPolicy
+import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.PermissionAuthorizationChanges
 import io.paritytech.polkadotapp.feature_products_impl.presentation.spaHost.ExpandedCardCover
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.job
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.mockito.Mockito.mock
 import org.mockito.stubbing.Answer
+import uniffi.truapi.ExecutionCallbacks
 import uniffi.truapi.ExpandedCardCoverOutcome
 import uniffi.truapi.GameReminderPermission
+import uniffi.truapi.HostLocaleSubscribeItem
 import uniffi.truapi.HostRejection
 import uniffi.truapi.HostRemindNextGameResponse
 import uniffi.truapi.NativeProductExecution
+import uniffi.truapi.PreimageSubmitReview
 import uniffi.truapi.ProductId
+import uniffi.truapi.UserConfirmationReview
 import uniffi.truapi.WorkerAttempt
 import uniffi.truapi.WsBridgeEndpoint
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class ProductTrUAPIHostBridgeTest {
     private val refusingCore = Answer<Any> { throw IllegalStateException("loopback port unavailable") }
 
@@ -47,6 +61,12 @@ class ProductTrUAPIHostBridgeTest {
     private val confirmationLauncher = mockk<TrUAPIConfirmationLauncher> {
         coEvery { awaitDecision(capture(askedConfirmation)) } returns false
     }
+
+    @Before
+    fun setMainDispatcher() = Dispatchers.setMain(UnconfinedTestDispatcher())
+
+    @After
+    fun resetMainDispatcher() = Dispatchers.resetMain()
 
     private fun TestScope.bridge(
         scope: CoroutineScope = CoroutineScope(StandardTestDispatcher(testScheduler)),
@@ -58,6 +78,12 @@ class ProductTrUAPIHostBridgeTest {
         appLifecycleObserver = mockk { every { subscribe() } returns emptyFlow() },
         networkStateService = mockk { every { defaultNetwork } returns MutableStateFlow(null) },
         dotNsTldProvider = mock(DotNsTldProvider::class.java),
+        hostLocale = mockk {
+            every { current() } returns INITIAL_LOCALE
+            every { updates } returns emptyFlow()
+        },
+        permissionRepository = Lazy { mockk(relaxed = true) },
+        permissionChanges = PermissionAuthorizationChanges(),
         productGameReminder = gameReminder,
         extensionVersions = mockk(),
         lightClient = LightClient(storage = mockk(), chains = emptySet()),
@@ -72,6 +98,7 @@ class ProductTrUAPIHostBridgeTest {
             productId = ProductId.parse("game.dot").getOrThrow(),
             chains = EMPTY_CHAINS,
             navigationPolicy = NavigationPolicy.DeeplinkNavigation(onDeeplinkNavigation = {}),
+            onPermissionRevoked = {},
             onReadyToInject = {},
         )
 
@@ -83,6 +110,7 @@ class ProductTrUAPIHostBridgeTest {
         val scope = CoroutineScope(StandardTestDispatcher(testScheduler))
         val execution = mockk<TrUAPIProductExecution>(relaxUnitFun = true) {
             every { startWsBridge(any()) } returns WsBridgeEndpoint(port = 1u, token = "token")
+            every { isClosed() } returns false
         }
         val runtime = mockk<TrUAPIHostRuntime> {
             every { openAppExecution(any(), any(), any(), any()) } returns execution
@@ -94,6 +122,7 @@ class ProductTrUAPIHostBridgeTest {
             productId = ProductId.parse("game.dot").getOrThrow(),
             chains = EMPTY_CHAINS,
             navigationPolicy = NavigationPolicy.DeeplinkNavigation(onDeeplinkNavigation = {}),
+            onPermissionRevoked = {},
             onReadyToInject = {},
         )
         scope.coroutineContext.job.cancelAndJoin()
@@ -108,7 +137,12 @@ class ProductTrUAPIHostBridgeTest {
         val execution = mockk<NativeProductExecution>(relaxUnitFun = true) {
             every { startWsBridge(any()) } throws failure
         }
-        val attempt = mockk<WorkerAttempt> { every { openExecution(any()) } returns execution }
+        val attempt = mockk<WorkerAttempt> {
+            every { openExecution(any()) } answers {
+                assertEquals(INITIAL_LOCALE, firstArg<ExecutionCallbacks>().host.currentLocale())
+                execution
+            }
+        }
 
         val outcome = bridge(scope).attachWorker(
             attempt = attempt,
@@ -137,6 +171,7 @@ class ProductTrUAPIHostBridgeTest {
             chains = EMPTY_CHAINS,
             navigationPolicy = NavigationPolicy.DeeplinkNavigation(onDeeplinkNavigation = {}),
             card = card,
+            onPermissionRevoked = {},
             onReadyToInject = {},
         )
         return checkNotNull(opened)
@@ -177,6 +212,18 @@ class ProductTrUAPIHostBridgeTest {
         hostBridge.confirmUserAction(signRawReview(callingProductId = null, signer = SIGNER))
 
         assertEquals(SIGNER, askedConfirmation.captured.requesterProductId)
+    }
+
+    @Test
+    fun `the preimage confirmation names the product from the review, not the bridge`() = runTest {
+        val hostBridge = attachCapturingBridge(card = null)
+        val productId = ProductId.parse("uploader.dot").getOrThrow()
+
+        hostBridge.confirmUserAction(UserConfirmationReview.PreimageSubmit(PreimageSubmitReview(productId, 1_024uL)))
+
+        val confirmation = askedConfirmation.captured as TrUAPIConfirmation.PreimageSubmit
+        assertEquals(productId, confirmation.requesterProductId)
+        assertEquals(1_024L, confirmation.sizeBytes)
     }
 
     @Test
@@ -228,6 +275,7 @@ class ProductTrUAPIHostBridgeTest {
     }
 
     private companion object {
+        val INITIAL_LOCALE = HostLocaleSubscribeItem("fr-CA", "America/Toronto")
         val SIGNER = ProductId.parse("signer.dot").getOrThrow()
         val EVERY_PERMISSION_GRANTED = HostRemindNextGameResponse(
             alarm = GameReminderPermission.GRANTED,

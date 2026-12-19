@@ -32,15 +32,20 @@ import {
 } from "./worker-permission-authorization.js";
 import type {
   WasmModuleShape,
-  WorkerPairingHostRuntime,
-  WorkerSigningHostRuntime,
-  WorkerProductRuntime,
-  WorkerAttempt,
   WasmWorkerExecution,
-  WasmWorkerListener,
   WasmWorkerHold,
+  WasmWorkerListener,
+  WorkerAttempt,
+  WorkerPairingHostRuntime,
+  WorkerProductRuntime,
+  WorkerSigningHostRuntime,
 } from "./wasm-module.js";
 import { errorMessage } from "./error.js";
+import { resolveLocalIdentity } from "./worker-local-identity.js";
+import {
+  validateAllowanceProductIds,
+  validateWalletAllowanceSnapshot,
+} from "./wallet-allowances.js";
 import {
   CHAT_ACTION_ENTRY_POINT,
   RENDERER_ACTION_ENTRY_POINT,
@@ -93,6 +98,7 @@ const chainResponseListeners = new Map<number, (json: string) => void>();
 function callbackRequest(
   name: CallbackName,
   args: readonly unknown[],
+  coreId?: number,
 ): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const requestId = ++nextRequestId;
@@ -100,7 +106,13 @@ function callbackRequest(
       if (r.ok) resolve(r.value);
       else reject(new Error(r.error));
     });
-    postToMain({ kind: "callbackRequest", requestId, name, args });
+    postToMain({
+      kind: "callbackRequest",
+      requestId,
+      name,
+      args,
+      ...(coreId === undefined ? {} : { coreId }),
+    });
   });
 }
 
@@ -109,13 +121,20 @@ function startSubscription<T>(
   payload: Uint8Array | string | null,
   sendItem: (value: T) => void,
   sendError: (error: GenericError) => void,
+  coreId?: number,
 ): () => void {
   const subId = ++nextSubId;
   subscriptionListeners.set(subId, {
     sendItem: sendItem as (value: unknown) => void,
     sendError: (error) => sendError({ reason: error }),
   });
-  postToMain({ kind: "subscriptionStart", subId, name, payload });
+  postToMain({
+    kind: "subscriptionStart",
+    subId,
+    name,
+    payload,
+    ...(coreId === undefined ? {} : { coreId }),
+  });
   return () => {
     subscriptionListeners.delete(subId);
     postToMain({ kind: "subscriptionStop", subId });
@@ -181,17 +200,25 @@ function chainConnect(
   });
 }
 
-/** Build the host-level callback object passed to the WASM runtime. */
+function buildPlatformCallbacks(
+  capabilities: OptionalCapabilities,
+  coreId?: number,
+) {
+  return createWorkerRawCallbacks(
+    {
+      callbackRequest: (name, args) => callbackRequest(name, args, coreId),
+      startSubscription: (name, payload, sendItem, sendError) =>
+        startSubscription(name, payload, sendItem, sendError, coreId),
+      chainConnect,
+    },
+    capabilities,
+  );
+}
+
+/** Build the shared host callbacks, including its Rust-managed worker engine. */
 function buildRawCallbacks(capabilities: OptionalCapabilities) {
   return {
-    ...createWorkerRawCallbacks(
-      {
-        callbackRequest,
-        startSubscription,
-        chainConnect,
-      },
-      capabilities,
-    ),
+    ...buildPlatformCallbacks(capabilities),
     workerCrashing(productId: ProductId, crashes: number): void {
       postToMain({ kind: "workerCrashing", productId, crashes });
     },
@@ -267,6 +294,115 @@ const inFlightFrames = new Map<number, Set<Promise<void>>>();
 /** Live render subscriptions, keyed by main-thread render id. */
 const renders: RenderSubscriptions = new Map();
 let wasm: WasmModuleShape | null = null;
+let identityAbort: AbortController | null = null;
+const identityOperations = new Set<Promise<void>>();
+let allowanceNetworkSuffix: string | null = null;
+let allowanceGeneration = 0;
+const allowanceOperations = new Set<Promise<void>>();
+
+function handleWalletAllowanceSnapshot(
+  requestId: number,
+  input: string[],
+): void {
+  const rt = host?.role === "signing" ? host.runtime : null;
+  const generation = allowanceGeneration;
+  const operation = (async () => {
+    try {
+      if (!rt || allowanceNetworkSuffix === null) {
+        throw new Error(
+          "wallet allowance inspection requires a signing runtime",
+        );
+      }
+      const productIds = validateAllowanceProductIds(input);
+      const context = rt.localIdentityContext();
+      const snapshot = await rt.getWalletAllowanceSnapshot(
+        context.activationId,
+        productIds,
+      );
+      if (
+        host?.runtime !== rt ||
+        generation !== allowanceGeneration ||
+        rt.localIdentityContext().activationId !== context.activationId
+      ) {
+        throw new Error(
+          "local identity activation changed during allowance inspection",
+        );
+      }
+      validateWalletAllowanceSnapshot(
+        snapshot,
+        context.identityAccountId,
+        allowanceNetworkSuffix,
+        productIds,
+      );
+      postToMain({
+        kind: "walletAllowanceSnapshotResponse",
+        requestId,
+        ok: true,
+        snapshot,
+      });
+    } catch (error) {
+      postToMain({
+        kind: "walletAllowanceSnapshotResponse",
+        requestId,
+        ok: false,
+        error: errorMessage(error),
+      });
+    }
+  })();
+  allowanceOperations.add(operation);
+  void operation.finally(() => allowanceOperations.delete(operation));
+}
+
+function handleLocalIdentity(
+  requestId: number,
+  registration?: { baseUsername: string; identityBackendBaseUrl: string },
+): void {
+  const rt = host?.role === "signing" ? host.runtime : null;
+  if (!rt || identityAbort) {
+    postToMain({
+      kind: "localIdentityResponse",
+      requestId,
+      ok: false,
+      error: identityAbort
+        ? "local identity operation already in progress"
+        : "signing runtime is not active",
+    });
+    return;
+  }
+  const controller = new AbortController();
+  identityAbort = controller;
+  const operation = (async () => {
+    try {
+      const identity = await resolveLocalIdentity(
+        rt,
+        controller.signal,
+        registration,
+        (progress) => {
+          if (controller.signal.aborted || identityAbort !== controller) return;
+          postToMain({ kind: "localIdentityProgress", requestId, progress });
+        },
+      );
+      controller.signal.throwIfAborted();
+      postToMain({
+        kind: "localIdentityResponse",
+        requestId,
+        ok: true,
+        identity,
+      });
+    } catch (error) {
+      postToMain({
+        kind: "localIdentityResponse",
+        requestId,
+        ok: false,
+        error: errorMessage(error),
+      });
+    } finally {
+      if (identityAbort === controller) identityAbort = null;
+    }
+  })();
+  identityOperations.add(operation);
+  void operation.finally(() => identityOperations.delete(operation));
+}
 
 (async () => {
   try {
@@ -297,6 +433,9 @@ ctx.addEventListener("message", (ev: MessageEvent<MainToWorker>) => {
         const core = host.runtime.productRuntime(
           msg.product,
           buildCoreCallbacks(msg.coreId),
+          msg.capabilities === undefined
+            ? undefined
+            : buildPlatformCallbacks(msg.capabilities, msg.coreId),
         );
         cores.set(msg.coreId, core);
         postToMain({ kind: "coreReady", coreId: msg.coreId });
@@ -451,12 +590,7 @@ ctx.addEventListener("message", (ev: MessageEvent<MainToWorker>) => {
         "activateLocalSession",
         (booted) => {
           const signing = signingRuntime(booted, "activateLocalSession");
-          // Activating with a name is a separate core entry point. Fall back
-          // when the name is absent, or when a core predating it is loaded.
-          if (
-            liteUsername !== undefined &&
-            typeof signing.activateLocalSessionWithIdentity === "function"
-          ) {
+          if (liteUsername !== undefined) {
             return signing.activateLocalSessionWithIdentity(
               secret,
               liteUsername,
@@ -478,13 +612,14 @@ ctx.addEventListener("message", (ev: MessageEvent<MainToWorker>) => {
             return Promise.reject(
               new Error(
                 "setGrantAllowancesUnchecked needs a signing host built with " +
-                  "`wasm-signing-host`; this core does not carry it",
+                  "`test-host`; this core does not carry it",
               ),
             );
           }
           signing.setGrantAllowancesUnchecked(granted);
           return Promise.resolve();
         },
+        false,
       );
       break;
     }
@@ -505,6 +640,7 @@ ctx.addEventListener("message", (ev: MessageEvent<MainToWorker>) => {
           runtime.setSubmitPreimagesLocally(local);
           return Promise.resolve();
         },
+        false,
       );
       break;
     }
@@ -519,13 +655,14 @@ ctx.addEventListener("message", (ev: MessageEvent<MainToWorker>) => {
             return Promise.reject(
               new Error(
                 "setWithheldResources needs a signing host built with " +
-                  "`wasm-signing-host`; this core does not carry it",
+                  "`test-host`; this core does not carry it",
               ),
             );
           }
           signing.setWithheldResources(tags);
           return Promise.resolve();
         },
+        false,
       );
       break;
     }
@@ -537,12 +674,35 @@ ctx.addEventListener("message", (ev: MessageEvent<MainToWorker>) => {
           pairingRuntime(booted, "resetSessionState").resetSessionState(),
       );
       break;
+    case "activateLocalSessionWithIdentity": {
+      const { secret, liteUsername } = msg;
+      void handleSessionActivation(
+        msg.requestId,
+        "activateLocalSessionWithIdentity",
+        (booted) =>
+          signingRuntime(
+            booted,
+            "activateLocalSessionWithIdentity",
+          ).activateLocalSessionWithIdentity(secret, liteUsername),
+      );
+      break;
+    }
+    case "refreshLocalIdentity":
+      handleLocalIdentity(msg.requestId);
+      break;
+    case "registerLocalLiteUsername":
+      handleLocalIdentity(msg.requestId, msg);
+      break;
+    case "getWalletAllowanceSnapshot":
+      handleWalletAllowanceSnapshot(msg.requestId, msg.productIds);
+      break;
     case "clearProductState": {
       const { productId } = msg;
       void handleSessionActivation(
         msg.requestId,
         "clearProductState",
         (booted) => booted.runtime.clearProductState(productId),
+        false,
       );
       break;
     }
@@ -659,18 +819,24 @@ ctx.addEventListener("message", (ev: MessageEvent<MainToWorker>) => {
       // Null the runtime synchronously so a message arriving mid-disposal takes
       // its `if (!host)` path instead of calling into a runtime being torn
       // down; free the captured handle after the cores finish disposing.
-      const disposing = host?.runtime;
+      const disposing = host;
       host = null;
+      allowanceGeneration++;
+      identityAbort?.abort(new Error("runtime disposed"));
       for (const claim of workerClaims.values()) claim.free();
       workerClaims.clear();
       for (const observation of workerObservations.values()) observation.free();
       workerObservations.clear();
       void (async () => {
         try {
+          if (disposing?.role === "signing")
+            await disposing.runtime.disconnectSession();
+          await Promise.allSettled(identityOperations);
+          await Promise.allSettled(allowanceOperations);
           await Promise.all(
             [...cores.keys()].map((coreId) => disposeCore(coreId)),
           );
-          disposing?.free();
+          disposing?.runtime.free();
         } catch (err) {
           postToMain({ kind: "disposeError", error: errorMessage(err) });
         }
@@ -793,26 +959,21 @@ async function handleInit(
   }
   try {
     if (msg.role === "signing") {
-      // Only the `testing` bundle carries a signing host; the production
-      // `web` one is built without it, so say that rather than let an
-      // undefined constructor surface as a generic type error.
       const SigningRuntime = glue.WasmSigningHostRuntime;
       if (!SigningRuntime) {
         postToMain({
           kind: "fatalError",
           error:
-            "init: this WASM bundle has no signing host. Use the " +
-            "`testing` bundle, which is built with `wasm-signing-host`.",
+            "init: this WASM bundle was built without `wasm-signing-host`.",
         });
         return;
       }
-      host = {
-        role: "signing",
-        runtime: await SigningRuntime.create(
-          buildRawCallbacks(msg.capabilities),
-          msg.hostConfig,
-        ),
-      };
+      const runtime = await SigningRuntime.create(
+        buildRawCallbacks(msg.capabilities),
+        msg.hostConfig,
+      );
+      allowanceNetworkSuffix = runtime.networkSuffix();
+      host = { role: "signing", runtime };
     } else {
       host = {
         role: "pairing",
@@ -822,7 +983,13 @@ async function handleInit(
         ),
       };
     }
-    postToMain({ kind: "ready", schema: coreWireSchemaHash(glue) });
+    postToMain({
+      kind: "ready",
+      schema: coreWireSchemaHash(glue),
+      ...(allowanceNetworkSuffix === null
+        ? {}
+        : { networkSuffix: allowanceNetworkSuffix }),
+    });
   } catch (err) {
     postToMain({ kind: "fatalError", error: `init: ${errorMessage(err)}` });
   } finally {
@@ -834,6 +1001,7 @@ async function handleSessionActivation(
   requestId: number,
   label: string,
   activate: (booted: HostRuntime) => Promise<void>,
+  changesIdentity = true,
 ): Promise<void> {
   if (!host) {
     postToMain({
@@ -843,6 +1011,10 @@ async function handleSessionActivation(
       error: `${label} received before runtime is ready`,
     });
     return;
+  }
+  if (changesIdentity) {
+    allowanceGeneration++;
+    identityAbort?.abort(new Error("local identity activation changed"));
   }
   try {
     await activate(host);
@@ -867,6 +1039,8 @@ async function handleDisconnectSession(requestId: number): Promise<void> {
     });
     return;
   }
+  allowanceGeneration++;
+  identityAbort?.abort(new Error("local identity disconnected"));
   try {
     await host.runtime.disconnectSession();
     postToMain({ kind: "disconnectSessionResponse", requestId, ok: true });
@@ -895,10 +1069,7 @@ function handleGetSessionChatIdentityKey(requestId: number): void {
       kind: "sessionChatIdentityKeyResponse",
       requestId,
       ok: true,
-      key: pairingRuntime(
-        host,
-        "getSessionChatIdentityKey",
-      ).sessionChatIdentityKey(),
+      key: host.runtime.sessionChatIdentityKey(),
     });
   } catch (err) {
     postToMain({
@@ -983,10 +1154,7 @@ async function handleGetDeviceEncryptionKey(requestId: number): Promise<void> {
       kind: "deviceEncryptionKeyResponse",
       requestId,
       ok: true,
-      key: await pairingRuntime(
-        host,
-        "getDeviceEncryptionKey",
-      ).deviceEncryptionKey(),
+      key: await host.runtime.deviceEncryptionKey(),
     });
   } catch (err) {
     postToMain({

@@ -3,12 +3,16 @@
 //! Wallet replacement and retained grants use the same lifecycle guard.
 
 mod local_activation;
+mod local_identity;
 pub mod ring_vrf;
 mod wallet_account_holder;
+mod wallet_allowances;
 
 use std::sync::{Arc, Mutex};
 
+pub use super::statement_allowance::inspection::WalletAllowanceSnapshot;
 pub use local_activation::LocalActivation;
+pub use local_identity::{LocalIdentity, LocalIdentityContext};
 #[cfg(not(target_arch = "wasm32"))]
 use wallet_account_holder::StatementRenewalError;
 #[cfg(not(target_arch = "wasm32"))]
@@ -18,9 +22,12 @@ pub use wallet_account_holder::{StatementRenewalTarget, WalletAccountHolder};
 #[cfg(not(target_arch = "wasm32"))]
 use super::allowances::current_unix_secs;
 use super::{
-	AccountHolder, HostAccounts, HostRole, HostSession, RuntimeServices, authority::AuthorityError,
-	connected_session_ui_info, device_enc_public_key, host_grants::HostGrantStore,
-	product_consent::ProductConsent, ring_vrf_registry::RingVrfRegistryStore,
+	AccountHolder, HostAccounts, HostRole, HostSession, RuntimeServices,
+	authority::{AuthorityError, AuthoritySession},
+	connected_session_ui_info, device_enc_public_key,
+	host_grants::HostGrantStore,
+	product_consent::ProductConsent,
+	ring_vrf_registry::RingVrfRegistryStore,
 	sso_responder_service::SsoResponderService,
 };
 #[cfg(not(target_arch = "wasm32"))]
@@ -93,7 +100,10 @@ impl SigningHost {
 	) -> Arc<Self> {
 		let platform = services.platform.clone();
 		let ring_vrf_registry = RingVrfRegistryStore::new(platform.clone(), services.stack());
-		let consent = Arc::new(ProductConsent::new(platform.clone(), services.stack().clone()));
+		let consent = Arc::new(
+			ProductConsent::new(platform.clone(), services.stack().clone())
+				.with_authority(services.permissions.clone()),
+		);
 		let wallet = WalletAccountHolder::new(
 			services.clone(),
 			consent.clone(),
@@ -345,8 +355,21 @@ impl HostSession for SigningHost {
 		self.auth_state.store_disconnected();
 	}
 
-	async fn primary_username(&self) -> Option<String> {
-		self.wallet.current_session()?.primary_username().map(str::to_string)
+	async fn primary_username(&self) -> Result<Option<String>, String> {
+		let Some(session) = self.wallet.current_session() else { return Ok(None) };
+		if let Some(name) = session.primary_username() {
+			return Ok(Some(name.to_owned()));
+		}
+		let context = self.local_identity_context().map_err(|error| error.reason)?;
+		self.refresh_local_identity(&context.activation_id)
+			.await
+			.map_err(|error| error.reason)?;
+		Ok(self
+			.wallet
+			.current_session()
+			.as_ref()
+			.and_then(AuthoritySession::primary_username)
+			.map(str::to_owned))
 	}
 }
 

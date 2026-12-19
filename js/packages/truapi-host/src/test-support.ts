@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 
 import type { RequiredHostCallbacks } from "./generated/host-callbacks.js";
+import { localizeTimestamps } from "./locale.js";
 import type { BundledStack } from "./runtime.js";
 
 /** `HostCallbacks` with every optional member required, for exhaustive test fixtures. */
@@ -51,7 +52,7 @@ export function makeHostCallbacks(
       async *lookupPreimage() {},
     },
     theme: { async *subscribeTheme() {} },
-    locale: { async *subscribeLocale() {} },
+    locale: { async *subscribeLocale() {}, localizeTimestamps },
     chain: {
       connect: async () => ({
         send() {},

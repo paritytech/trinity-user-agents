@@ -18,6 +18,7 @@ use crate::{
 	v01, v02,
 	versioned::{FromLatest, IntoLatest},
 };
+use alloc::string::{String, ToString};
 
 truapi_macros::versioned_type! {
 	pub enum HostChatCreateRoomRequest {

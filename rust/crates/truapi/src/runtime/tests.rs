@@ -1950,7 +1950,8 @@ fn a_room_footer_reaches_the_host_for_the_room_the_product_created() {
 	));
 
 	std::assert_matches!(
-		rejected, Err(CallError::Domain(_)),
+		rejected,
+		Err(CallError::Domain(_)),
 		"a bidi room id must be a domain error, got {rejected:?}"
 	);
 
@@ -3220,10 +3221,7 @@ fn a_version_2_reminder_returns_what_the_host_asked() {
 
 	assert_eq!(
 		(remind_v2(&host, FUTURE_START), scheduled(&game)),
-		(
-			Ok(HostRemindNextGameResponse::V2(reply)),
-			vec![(GAME_PRODUCT.to_string(), FUTURE_START)],
-		)
+		(Ok(HostRemindNextGameResponse::V2(reply)), vec![(GAME_PRODUCT.to_string(), FUTURE_START)],)
 	);
 }
 
@@ -3237,7 +3235,10 @@ fn a_version_1_reminder_still_returns_an_empty_success() {
 
 	assert_eq!(
 		(remind(&host, FUTURE_START), remind_v2(&host, FUTURE_START)),
-		(Ok(HostRemindNextGameResponse::V1), Ok(HostRemindNextGameResponse::V2(ALARM_AND_CALENDAR)))
+		(
+			Ok(HostRemindNextGameResponse::V1),
+			Ok(HostRemindNextGameResponse::V2(ALARM_AND_CALENDAR))
+		)
 	);
 }
 
@@ -3272,7 +3273,11 @@ fn game_is_unsupported_for_every_product_but_the_game() {
 			Some(game.clone()),
 		);
 
-		std::assert_matches!(remind(&host, FUTURE_START), Err(CallError::Unsupported), "{product_id}");
+		std::assert_matches!(
+			remind(&host, FUTURE_START),
+			Err(CallError::Unsupported),
+			"{product_id}"
+		);
 		std::assert_matches!(cancel(&host), Err(CallError::Unsupported), "{product_id}");
 		assert_eq!(scheduled(&game), vec![], "{product_id}");
 	}
@@ -6097,6 +6102,31 @@ fn get_account_own_product_prompts_and_rejects_on_a_cold_subtree() {
 }
 
 #[test]
+fn get_account_answers_when_host_storage_never_returns() {
+	let host = ProductRuntimeHost::new(
+		Arc::new(StubPlatform { core_storage_pending: true, ..Default::default() }),
+		runtime_config("myapp.dot"),
+		Spawner::for_test(),
+	);
+	host.test_session_state().set_session(sso_session_info());
+	let request = HostAccountGetRequest::V1(v01::HostAccountGetRequest {
+		product_account_id: account_id("myapp.dot", 0),
+	});
+	let mut cx = CallContext::default();
+	cx.set_timeout(Duration::from_millis(20));
+	let response = futures::executor::block_on(async {
+		let call = host.get_account(&cx, request).fuse();
+		let deadline = futures_timer::Delay::new(Duration::from_secs(3)).fuse();
+		futures::pin_mut!(call, deadline);
+		futures::select! {
+			result = call => result,
+			() = deadline => panic!("unresponsive host storage parked account resolution"),
+		}
+	});
+	assert!(response.is_err());
+}
+
+#[test]
 fn get_account_own_product_skips_the_prompt_when_the_subtree_is_cached() {
 	// denied would reject if the prompt fired; a warm cache must not prompt.
 	let host = ProductRuntimeHost::new(
@@ -6638,7 +6668,7 @@ fn get_user_id_checks_identity_disclosure_before_username() {
 }
 
 #[test]
-fn get_user_id_reports_missing_username_after_identity_disclosure() {
+fn get_user_id_reports_lookup_unavailability_after_identity_disclosure() {
 	let platform =
 		Arc::new(StubPlatform { identity_disclosure_confirmed: true, ..Default::default() });
 	let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
@@ -6653,11 +6683,38 @@ fn get_user_id_reports_missing_username_after_identity_disclosure() {
 
 	std::assert_matches!(
 		err,
-		CallError::Domain(HostGetUserIdError::V1(
-			v01::HostGetUserIdError::Unknown { ref reason }
-		)) if reason == "No primary username for this session"
+		CallError::HostFailure { ref reason } if reason.contains("username lookup unavailable")
 	);
 	assert_eq!(platform.identity_disclosure_calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn get_user_id_rejects_a_cached_name_after_owner_changes_during_consent() {
+	futures::executor::block_on(async {
+		let (release, gate) = futures::channel::oneshot::channel();
+		let platform = Arc::new(StubPlatform {
+			identity_disclosure_confirmed: true,
+			identity_disclosure_confirmation_gate: parking_lot::Mutex::new(Some(gate)),
+			..Default::default()
+		});
+		let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
+		let original = session_info();
+		install_pairing_session(&host, original.clone());
+		let cx = CallContext::default();
+		let disclosure = host.get_user_id(&cx, HostGetUserIdRequest::V1);
+		futures::pin_mut!(disclosure);
+		assert!(futures::poll!(&mut disclosure).is_pending());
+		assert_eq!(platform.identity_disclosure_calls.load(Ordering::SeqCst), 1);
+		let mut replacement = original;
+		replacement.identity_account_id = Some([0x99; 32]);
+		replacement.full_username = Some("Other Owner".into());
+		install_pairing_session(&host, replacement);
+		release.send(()).unwrap();
+		assert!(matches!(
+			disclosure.await,
+			Err(CallError::Domain(HostGetUserIdError::V1(v01::HostGetUserIdError::NotConnected)))
+		));
+	});
 }
 
 #[test]
@@ -6813,19 +6870,18 @@ fn preimage_submit_requires_remote_permission_before_backend_call() {
 		other => panic!("expected preimage permission denial, got {other:?}"),
 	}
 	assert!(platform.sent_rpc.lock().expect("rpc list mutex poisoned").is_empty());
+	assert!(platform.preimage_submit_reviews.lock().is_empty());
 }
 
-/// A product that backs up in the background must not ask again once the user
-/// allows `PreimageSubmit` always, or the user either approves a task they did
-/// not start or dismisses it and the backups stop. `AllowOnce` covers a single
-/// upload.
+/// A saved capability or one-use grant does not replace review of each upload.
 #[test]
-fn a_preimage_grant_covers_uploads_without_a_per_upload_prompt() {
+fn a_preimage_grant_still_requires_each_upload_review() {
 	use crate::platform::PermissionDecision::{AllowAlways, AllowOnce};
 
 	#[derive(Debug, PartialEq)]
 	struct Outcome {
 		permission_prompts: usize,
+		upload_review_sizes: Vec<u64>,
 		uploads_authorized: usize,
 	}
 
@@ -6864,6 +6920,12 @@ fn a_preimage_grant_covers_uploads_without_a_per_upload_prompt() {
 			}
 			Outcome {
 				permission_prompts: platform.remote_permission_requests.lock().unwrap().len(),
+				upload_review_sizes: platform
+					.preimage_submit_reviews
+					.lock()
+					.iter()
+					.map(|review| review.size)
+					.collect(),
 				uploads_authorized,
 			}
 		},
@@ -6872,10 +6934,43 @@ fn a_preimage_grant_covers_uploads_without_a_per_upload_prompt() {
 	assert_eq!(
 		outcomes,
 		[
-			Outcome { permission_prompts: 1, uploads_authorized: 3 },
-			Outcome { permission_prompts: 2, uploads_authorized: 2 },
+			Outcome {
+				permission_prompts: 1,
+				upload_review_sizes: vec![3; 3],
+				uploads_authorized: 3
+			},
+			Outcome {
+				permission_prompts: 2,
+				upload_review_sizes: vec![3; 2],
+				uploads_authorized: 2
+			},
 		]
 	);
+}
+
+#[test]
+fn rejecting_an_upload_review_stops_before_backend_calls() {
+	let platform = Arc::new(StubPlatform { preimage_submit_denied: true, ..Default::default() });
+	let host = ProductRuntimeHost::new_compat_with_bulletin(platform.clone(), Spawner::for_test());
+	install_pairing_session(&host, session_info());
+	let error = futures::executor::block_on(Preimage::submit(
+		&host,
+		&CallContext::default(),
+		RemotePreimageSubmitRequest::V1(vec![1, 2, 3]),
+	))
+	.unwrap_err();
+	assert!(matches!(error, CallError::Domain(PreimageSubmitError::V1(
+		v01::PreimageSubmitError::Unknown { reason },
+	)) if reason == "User rejected preimage submission"));
+	let reviews = platform.preimage_submit_reviews.lock();
+	assert_eq!(
+		reviews.as_slice(),
+		[crate::platform::PreimageSubmitReview {
+			calling_product_id: host.connection().product_id().clone(),
+			size: 3,
+		}]
+	);
+	assert!(platform.sent_rpc.lock().unwrap().is_empty());
 }
 
 fn broadcast_request() -> RemoteChainTransactionBroadcastRequest {
@@ -8910,7 +9005,8 @@ fn an_internal_cancellation_never_becomes_the_cancelled_variant() {
 
 	fn assert_domain<E: core::fmt::Debug>(mapper: &str, reason: &str, err: CallError<E>) {
 		std::assert_matches!(
-			err, CallError::Domain(_),
+			err,
+			CallError::Domain(_),
 			"{mapper} must report an internal cancellation ({reason}) through its own \
              domain error, got {err:?}"
 		);
@@ -9115,7 +9211,8 @@ fn a_detached_connection_leaves_later_failures_for_the_next_one() {
 
 	host.connection.detach_renderer();
 	failures.publish(failure.clone()).unwrap();
-	let mut second = failures.subscribe::<truapi::latest::GenericError>(host.connection.core_instance);
+	let mut second =
+		failures.subscribe::<truapi::latest::GenericError>(host.connection.core_instance);
 
 	let delivered = crate::test_support::next(&mut second).expect("a failure").unwrap();
 	assert_eq!(delivered, failure);
@@ -9212,6 +9309,31 @@ fn each_host_answer_reaches_the_product_as_its_own_result() {
 			Err(CallError::Domain(v01::HostScannerScanError::Unknown { .. }))
 		);
 	}
+}
+
+#[test]
+fn a_connection_scanner_stays_scoped_while_other_products_use_the_shared_scanner() {
+	let unscoped = scanner_host(None);
+	let services = unscoped.connection.services.clone();
+	let (host_config, product) = runtime_config("scoped.dot");
+	let pairing = PairingHost::new(services.clone(), host_config);
+	let mut adapters = crate::host_core::ConnectionAdapters::from_services(&services);
+	adapters.scanner_platform = Some(StubScannerPlatform::answering(HostScan::Dismissed));
+	let scoped = ProductRuntimeHost::from_services(
+		services.clone(),
+		adapters,
+		pairing.accounts().clone(),
+		pairing.session().clone(),
+		product,
+	);
+	assert_eq!(scan(&scoped), Ok(v01::ScanOutcome::Dismissed));
+	assert_eq!(scan(&unscoped), Err(CallError::Unsupported));
+	services.install_scanner_platform(StubScannerPlatform::answering(HostScan::CameraUnavailable));
+	assert_eq!(
+		scan(&unscoped),
+		Err(CallError::Domain(v01::HostScannerScanError::CameraUnavailable))
+	);
+	assert_eq!(scan(&scoped), Ok(v01::ScanOutcome::Dismissed));
 }
 
 #[test]

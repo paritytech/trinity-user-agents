@@ -24,6 +24,15 @@ struct TrUAPIReviewPromptMapperTests {
     }
 
     @Test
+    func mapsPreimageSubmitToActionWithRequesterAndSize() {
+        let request = mapper.makeActionRequest(
+            from: PreimageSubmitReview(callingProductId: callerId, size: 1_024)
+        )
+
+        #expect(request == .preimageSubmit(productId: callerId, size: 1_024))
+    }
+
+    @Test
     func mapsAccountAccessToTargetedPermission() {
         let request = mapper.makePermissionRequest(from: AccountAccessReview(
             requestingProductId: callerId,

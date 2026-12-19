@@ -7,27 +7,31 @@ per-environment integration entry points. It is the counterpart to the native An
 
 The package exposes tree-shakeable subpath exports — import only what your environment needs:
 
-| Import                                     | Provides                                                                                                            |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
-| `@parity/truapi-host`                      | Shared runtime types plus generated typed host callback contracts.                                                  |
-| `@parity/truapi-host/markers`              | `CORE_MARKERS`, the core's table of which log markers may leave the device and how loud each one is.                |
-| `@parity/truapi-host/web`                  | Browser pairing host: `createIframeHost` (iframe MessageChannel handshake) and `createWebWorkerPairingHostRuntime`. |
-| `@parity/truapi-host/node`                 | Node pairing host: `createNodePairingHostRuntime` (core in a worker thread) and `createHeadlessHostCallbacks`.      |
-| `@parity/truapi-host/worker-runtime`       | Web Worker entrypoint (import with your bundler's `?worker` suffix) so the WASM core runs off the page main thread. |
-| `@parity/truapi-host/wasm/web`             | The raw browser `wasm-bindgen` glue, if you need to instantiate the core yourself.                                  |
-| `@parity/truapi-host/testing`              | `createMockHost`: the in-memory host seam a product is tested against.                                              |
-| `@parity/truapi-host/testing/playwright`   | Playwright fixture that boots the test host and embeds the product in an iframe.                                    |
-| `@parity/truapi-host/testing/server`       | Node server that serves the host page and its bundle.                                                               |
-| `@parity/truapi-host/testing/client`       | `createMockClient`: a product client over the mock with no iframe, for unit tests.                                  |
-| `@parity/truapi-host/testing/dev-accounts` | Named dev accounts derived from fixed BIP-39 entropy, which sign for real.                                          |
-| `@parity/truapi-host/testing/host-page`    | The browser half the fixture drives, for a suite that boots its own page.                                           |
-| `@parity/truapi-host/wasm/testing`         | The raw glue for the signing-enabled bundle the test host runs on.                                                  |
+| Import                                     | Provides                                                                                                                           |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `@parity/truapi-host`                      | Shared runtime types plus generated typed host callback contracts.                                                                 |
+| `@parity/truapi-host/markers`              | `CORE_MARKERS`, the core's table of which log markers may leave the device and how loud each one is.                               |
+| `@parity/truapi-host/web`                  | `createIframeHost` (iframe MessageChannel handshake), `createWebWorkerPairingHostRuntime` and `createWebWorkerSigningHostRuntime`. |
+| `@parity/truapi-host/node`                 | Node pairing host: `createNodePairingHostRuntime` (core in a worker thread) and `createHeadlessHostCallbacks`.                     |
+| `@parity/truapi-host/worker-runtime`       | Web Worker entrypoint (import with your bundler's `?worker` suffix) so the WASM core runs off the page main thread.                |
+| `@parity/truapi-host/wasm/web`             | The raw browser `wasm-bindgen` glue, if you need to instantiate the core yourself.                                                 |
+| `@parity/truapi-host/testing`              | `createMockHost`: the in-memory host seam a product is tested against.                                                             |
+| `@parity/truapi-host/testing/playwright`   | Playwright fixture that boots the test host and embeds the product in an iframe.                                                   |
+| `@parity/truapi-host/testing/server`       | Node server that serves the host page and its bundle.                                                                              |
+| `@parity/truapi-host/testing/client`       | `createMockClient`: a product client over the mock with no iframe, for unit tests.                                                 |
+| `@parity/truapi-host/testing/dev-accounts` | Named dev accounts derived from fixed BIP-39 entropy, which sign for real.                                                         |
+| `@parity/truapi-host/testing/host-page`    | The browser half the fixture drives, for a suite that boots its own page.                                                          |
+| `@parity/truapi-host/wasm/testing`         | The raw glue for the signing-enabled bundle the test host runs on.                                                                 |
 
 A suite moving from `@parity/host-api-test-sdk` follows the [migration guide](../../../docs/migration/test-host.md).
 
 `scripts/build-wasm.mjs` builds two WASM bundles, both `--no-default-features`. `wasm/web` is the production browser
 host and excludes `WasmSigningHostRuntime`; `wasm/testing` adds the Rust `wasm-signing-host` and `test-host` features,
 which is what lets the test host hold keys and answer resource allocation as granted without allocating anything.
+
+A browser wallet uses a production web bundle built with `npm run build:wasm -- --web-only --signing-host`. It enables
+native signing and wallet administration without `test-host` allocation shortcuts. The default web build remains
+pairing-only.
 
 A host that uses the raw glue builds each runtime with an async `create`, as in
 `await WasmPairingHostRuntime.create(callbacks, hostConfig)`. Building one reads the core's stack record from the host's
@@ -36,8 +40,8 @@ core storage, which answers asynchronously.
 `ProductRuntimeConfig` configures both host roles. `stack` is the Trinity stack the host build runs:
 
 - `config`: the bytes of the build config, a `*.build.json` file. The core reads the stack's link and the build's policy
-  on reserved values from it. The [truapi-host CLI README](../../../rust/crates/truapi-host-cli/README.md#trinity-stacks)
-  describes the format.
+  on reserved values from it. The
+  [truapi-host CLI README](../../../rust/crates/truapi-host-cli/README.md#trinity-stacks) describes the format.
 - `descriptor`: the bytes of the descriptor copy the config names, as served. When the config's link carries a key, the
   core checks the copy against it.
 
@@ -103,8 +107,7 @@ on them sees a refused chain only as failing calls.
 Apart from `StackRecord`, the keys the storage callbacks receive do not name the stack. A host that can run more than
 one stack keeps `coreStorage` and `productStorage` apart per stack, for example under a prefix made from
 `stackId(decodeLink(link))` of `@parity/trinity-stack`, where `link` is the build config's, so a session, a permission
-or a product's data stored on one
-stack is not read on another.
+or a product's data stored on one stack is not read on another.
 
 The test host has no descriptor, so it passes `testStack` instead: an `id` and a `generation`, the network, the TLD and
 each chain's genesis hash, and optionally `hopNodes`, the HOP node URLs that chat media may name. Without `hopNodes` the
@@ -130,6 +133,84 @@ clearing them, makes `account.connectionStatusSubscribe` report `Connected` agai
 
 Activating the session that is already selected keeps it, with its permissions and the requests waiting on it. It also
 keeps its usernames, unless it has none and the activated blob has some.
+
+### Browser callbacks
+
+`locale.subscribe` V2 reports the host's BCP 47 language tag and optional actual time-zone identifier. Implement
+`locale.localizeTimestamps` with the exported `localizeTimestamps` helper to format batches of up to 128
+Unix-millisecond instants using JavaScript `Intl` and historical daylight-saving rules. Each result contains a Gregorian
+`YYYY-MM-DD` grouping key and localized time, date and detailed date/time strings. Invalid zones and out-of-range
+instants reject rather than substituting UTC. Publish a new locale subscription value when the host language or zone
+changes. A missing time zone means local conversion is unavailable; it is not UTC. The native Rust CLI deliberately has
+no local-time formatting engine.
+
+`runtime.createProvider(product, callbacks?)` optionally binds platform callbacks to one product execution while
+retaining the same shared native host. Omit the second argument to use the host's default callbacks. Pass a complete
+`WebWorkerHostCallbacks` bundle (not a partial override) when each iframe connection owns its own consent UI.
+Managed product workers instead use the host's callbacks and open their channels through a worker attempt.
+Dispose the iframe's UI scope when the connection closes, provider creation fails, or the whole host retires; a replacement
+connection must get a fresh scope. Provider disposal, frame failure, failed creation, and host teardown remove the SDK's
+callback route, so stale requests cannot fall through to another connection's callbacks.
+
+Shared authentication, core storage, chain transport, and signing-wallet authority remain owned by the native host; the
+optional bundle does not replace them. Raw Wasm consumers can use
+`productRuntime(product, coreCallbacks, platformCallbacks?)` for the same execution-local adapters. This is callback
+routing isolation, not per-call `AbortSignal` cancellation: hosts must still retire their connection-owned interactive
+UI explicitly. Use the same product-storage backend in the host and execution bundles so `clearProductState(productId)`
+can remove the product's stored values after its executions stop.
+
+### Browser-local signing
+
+When a product requests a Statement Store allowance, the signing runtime first uses `confirmUserAction` for host-owned
+approval UI, then registers the product-scoped allowance account through the platform's People-chain connection.
+Registration requires the activated wallet root to belong to an eligible personhood ring. A randomly generated browser
+account can still sign, but it cannot spend another identity's personhood allowance; use a pairing host with the mobile
+Account Holder when that identity remains on the phone.
+
+After activating a local signing session, call `refreshLocalIdentity()` to read the configured Asset Hub's dotNS
+ownership and install verified username metadata.
+`registerLocalLiteUsername(baseUsername, identityBackendBaseUrl, onProgress?)` authenticates to the identity backend
+with native UID proofs, submits the registration with the real RFC-0004 X25519 identifier key and Asset Hub time, then
+monitors chain ownership until it is confirmed or the activation is disconnected/replaced. Backend acceptance alone is
+not registration success. Slow confirmation and transient chain-read failures do not resubmit the claim or require
+repeated manual refreshes.
+
+The optional callback receives `LocalIdentityProgress` (exported from `@parity/truapi-host/web`): `checking`,
+`authenticating`, `submitting`, `confirming`, or `retrying` with a chain-read `error`. Stages reflect actual work, not
+elapsed-time estimates. `confirming` means the backend accepted the request, not that the username is owned yet; only
+the resolved promise confirms ownership. A retry does not submit another registration. Observer exceptions do not
+interrupt the operation, and settled or disposed requests receive no further progress.
+
+Both methods return `LocalIdentity` (exported from `@parity/truapi-host/web`): the canonical lowercase `0x`-prefixed
+`identityAccountId` and an optional verified `liteUsername`. The backend must allow the worker's origin, or the host
+must provide an approved same-origin proxy. Secret material stays in the signing runtime. Disconnecting or replacing the
+local activation invalidates an in-flight identity operation; concurrent identity operations are rejected.
+
+### Read-only wallet allowance inspection
+
+After activating a local signing session, trusted shell code can call:
+
+```ts
+const snapshot = await runtime.getWalletAllowanceSnapshot(["example.paseo"]);
+```
+
+The result is a `WalletAllowanceSnapshot` exported from `@parity/truapi-host/web`. It reports Statement Store publishing
+slots, PGAS claim capacity and balances, and Bulletin claim capacity and storage quotas. This is a signing-host admin
+API, not a product protocol method. A bare local identity can inspect it without registering or refreshing a username.
+Inspection never allocates, renews, signs, or changes wallet storage.
+
+Pass at most 32 unique canonical product IDs from trusted shell state. An empty list still inspects wallet-wide slots
+and claims. PGAS balances cover each requested product's `Index(0)` account; Bulletin quotas use its distinct storage
+allowance account. Other products, derivations, spending and historical attribution are outside this snapshot.
+
+Each section is independently available or unavailable. Available values carry finalized chain provenance and chain
+time, with exact integer amounts and runtime-defined limits. PGAS claims also carry `membershipObservation` for the
+separate People membership source. Missing metadata stays unknown, and a nonmember's policy limit is not presented as
+usable capacity.
+
+Activation changes, disconnect, disposal and worker failure invalidate pending reads. The worker API rejects after 30
+seconds rather than leaving the caller pending; native read work may finish later, but cannot populate a replaced
+wallet. Shells must additionally fence their selected network/product context.
 
 ## Bundler requirements
 
@@ -344,10 +425,11 @@ Which one to reach for:
 A running fixture answers the same address through `testHost.getProductAccountAddress(productId?, index?)`, which reads
 the session the host actually holds and so returns `undefined` while it is signed out.
 
-`contacts` needs both callbacks, `pickContact` and `contactUsernames`, or the group counts as absent. `pickContact` draws
-the picker and returns the chosen account, or `NoContacts` when there is nobody to show. `contactUsernames` returns the
-dotNS usernames of the unblocked contacts, which the core serves only to the game product, or `{ tag: "Unsupported" }`
-when the host cannot list them. Omit blocked contacts from both. See the contacts RFC (`docs/rfcs/contacts-api.md`).
+`contacts` needs both callbacks, `pickContact` and `contactUsernames`, or the group counts as absent. `pickContact`
+draws the picker and returns the chosen account, or `NoContacts` when there is nobody to show. `contactUsernames`
+returns the dotNS usernames of the unblocked contacts, which the core serves only to the game product, or
+`{ tag: "Unsupported" }` when the host cannot list them. Omit blocked contacts from both. See the contacts RFC
+(`docs/rfcs/contacts-api.md`).
 
 `scanner.scanCode(product, request)` opens the host's viewfinder. The rules it follows are on `ScannerPlatform` in the
 generated callbacks. The mock test host serves a scanner only when created with `createMockHost({ scanner: answer })`,
@@ -360,8 +442,27 @@ through `chainConnect`; if they omit it, chain calls fail with the core's standa
 the workspace size-optimized Rust profile plus `wasm-opt -Oz`, validate that debug/name/producers custom sections were
 stripped, and emit `.wasm.gz` and `.wasm.br` sidecars for hosts that serve precompressed assets.
 
-Build them after editing `rust/crates/truapi` and before packaging, publishing, or running tests that load the raw WASM
-bundle (requires `wasm-pack` on PATH):
+The core stays an `rlib` for Rust/no_std consumers. This build explicitly requests a `cdylib` with `cargo rustc`, then
+runs `wasm-bindgen` and `wasm-opt` using the profile settings in the core's Cargo metadata. The separate
+`truapi-verifiable` module still builds with `wasm-pack`; its optimized hash is embedded into both cores.
+`TRUAPI_WASM_PROFILE` accepts `release` (default), `dev`, or `profiling`, with the same profile behavior as wasm-pack.
+
+Prerequisites on PATH:
+
+- Rust with `rustup target add wasm32-unknown-unknown`.
+- `wasm-pack` 0.14.0 (`cargo install wasm-pack --version 0.14.0 --locked`).
+- `wasm-bindgen-cli` at the exact resolved `wasm-bindgen` version in `Cargo.lock`
+  (`cargo install wasm-bindgen-cli --version <resolved-version> --locked --force`). The build rejects a mismatched CLI
+  and prints the required install command.
+- Binaryen 117's `wasm-opt`, matching wasm-pack 0.14.0's optimizer. Download the appropriate
+  [Binaryen version_117 archive](https://github.com/WebAssembly/binaryen/releases/tag/version_117) and add its `bin`
+  directory to PATH.
+
+From the repository root, `bash scripts/install-wasm-artifact-tools.sh` installs the matching bindgen CLI and
+checksum-verified Binaryen archive, then prints the directory to add to PATH. CI uses the same installer.
+
+Build after editing `rust/crates/truapi` and before packaging, publishing, or running tests that load the raw WASM
+bundle:
 
 ```bash
 npm run build:wasm   # or `make wasm` from the repo root

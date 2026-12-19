@@ -400,7 +400,10 @@ fn usernames_found_for_a_product_replace_a_blob_of_the_same_session() {
 	});
 	block_on(storage.write_core_storage(CoreStorageKey::AuthSession, other_usernames)).unwrap();
 
-	block_on(host.refresh_current_session_identity());
+	let refreshed = block_on(host.refresh_current_session_identity())
+		.expect("the username lookup succeeds")
+		.expect("the session stays selected");
+	assert_eq!(refreshed.lite_username.as_deref(), Some("alice.01"));
 
 	let session = host.session_state.current().expect("the session stays installed");
 	let stored = block_on(storage.read_core_storage(CoreStorageKey::AuthSession)).unwrap();
@@ -650,7 +653,10 @@ fn a_username_refresh_does_not_store_an_external_session() {
 		"nothing advanced the epoch since it was taken, so the external session installs"
 	);
 
-	block_on(host.refresh_current_session_identity());
+	let refreshed = block_on(host.refresh_current_session_identity())
+		.expect("the username lookup succeeds")
+		.expect("the session stays selected");
+	assert_eq!(refreshed.lite_username.as_deref(), Some("alice.01"));
 
 	let session = host.session_state.current().expect("the session stays selected");
 	let stored = block_on(storage.read_core_storage(CoreStorageKey::AuthSession)).unwrap();
@@ -678,7 +684,10 @@ fn a_username_refresh_does_not_overwrite_another_accounts_sign_in() {
 	block_on(storage.write_core_storage(CoreStorageKey::AuthSession, other_sign_in.clone()))
 		.unwrap();
 
-	block_on(host.refresh_current_session_identity());
+	let refreshed = block_on(host.refresh_current_session_identity())
+		.expect("the username lookup succeeds")
+		.expect("the session stays selected");
+	assert_eq!(refreshed.lite_username.as_deref(), Some("alice.01"));
 
 	let session = host.session_state.current().expect("the session stays selected");
 	let stored = block_on(storage.read_core_storage(CoreStorageKey::AuthSession)).unwrap();
@@ -717,18 +726,23 @@ fn refresh_while_an_activation_reads(
 	let refresh = std::thread::spawn({
 		let host = host.clone();
 		move || {
-			block_on(host.refresh_current_session_identity());
+			let session = block_on(host.refresh_current_session_identity())
+				.expect("the username lookup succeeds")
+				.expect("a session stays selected");
 			let _ = refreshed.send(());
+			session.public_key
 		}
 	});
 	// A refresh that did not wait would land here, between the activation's reads.
 	let _ = refreshing.recv_timeout(std::time::Duration::from_millis(200));
 	resume.send(()).expect("the activation is still reading");
 	let activated = finished(activation, "the activation ends");
-	finished(refresh, "the refresh ends");
+	let refreshed_account = finished(refresh, "the refresh ends");
 
+	let current = host.session_state.current();
+	assert_eq!(current.as_ref().map(|session| session.public_key), Some(refreshed_account));
 	let stored = block_on(storage.read_core_storage(CoreStorageKey::AuthSession)).unwrap();
-	(activated, host.session_state.current(), stored)
+	(activated, current, stored)
 }
 
 /// A product's username request renames the selected session and stores it,

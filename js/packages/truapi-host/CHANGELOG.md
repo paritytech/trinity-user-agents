@@ -1,5 +1,15 @@
 # @parity/truapi-host
 
+## Unreleased
+
+### Patch Changes
+
+- Keep monitoring accepted Lite username claims until chain ownership is confirmed or the wallet activation is disposed.
+  Recover from transient chain-read failures without resubmitting registration or reporting a fixed polling cutoff as
+  failure.
+- Preserve per-product game reminder callbacks across the worker boundary, and keep test-host resource/preimage policy
+  changes from invalidating the active local identity or interrupting an in-flight Lite username claim.
+
 ## 0.34.0
 
 ### Major Changes

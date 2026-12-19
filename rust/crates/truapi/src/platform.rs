@@ -1593,8 +1593,8 @@ pub trait CoreAdmin: Send + Sync {
 		requests: Vec<PermissionAuthorizationRequest>,
 	) -> Result<Vec<PermissionAuthorizationStatus>, GenericError>;
 
-	/// Update a stored permission authorization status. `NotDetermined` clears
-	/// the stored value so the next product request prompts again.
+	/// Update a stored permission authorization status. `NotDetermined` resets
+	/// the decision to ask again, retaining a tombstone against legacy re-import.
 	async fn set_permission_authorization_status(
 		&self,
 		request: PermissionAuthorizationRequest,
@@ -2626,6 +2626,16 @@ pub enum NftPurseDrainDestination {
 	Refund,
 }
 
+/// Review shown before a preimage is submitted.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct PreimageSubmitReview {
+	/// Product asking to upload.
+	pub calling_product_id: ProductId,
+	/// Size of the preimage in bytes.
+	pub size: u64,
+}
+
 /// Review whose content the core renders in full. A host shows each part as
 /// given and answers approved or rejected; it decodes and looks up nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
@@ -2701,8 +2711,9 @@ pub enum UserConfirmationReview {
 	IdentityDisclosure(IdentityDisclosureReview),
 	/// Allocate resources for the requesting product.
 	ResourceAllocation(ResourceAllocationReview),
-	// Index 8 stays unused so a host whose codec is older or newer than the
-	// core cannot decode one review as another.
+	/// Submit a preimage to the host-selected backend.
+	#[codec(index = 8)]
+	PreimageSubmit(PreimageSubmitReview),
 	/// Allow a product to access another product account.
 	#[codec(index = 9)]
 	AccountAccess(AccountAccessReview),
@@ -2769,6 +2780,7 @@ impl NamesProducts for UserConfirmationReview {
 			},
 			Self::IdentityDisclosure(review) => vec![&mut review.product_id],
 			Self::ResourceAllocation(review) => vec![&mut review.calling_product_id],
+			Self::PreimageSubmit(review) => vec![&mut review.calling_product_id],
 			Self::AccountAccess(review) => {
 				vec![&mut review.requesting_product_id, &mut review.target_product_id]
 			},
@@ -2836,10 +2848,19 @@ pub trait ThemeHost: Send + Sync {
 }
 
 /// Host locale source.
+#[async_trait::async_trait]
 pub trait LocaleHost: Send + Sync {
 	/// Emits the currently selected locale immediately, then future changes.
 	fn subscribe_locale(&self)
 	-> BoxStream<'static, Result<HostLocaleSubscribeItem, GenericError>>;
+
+	/// Convert a bounded UTC batch using the supplied host locale snapshot.
+	async fn localize_timestamps(
+		&self,
+		_request: crate::latest::HostLocaleLocalizeTimestampsRequest,
+	) -> Result<crate::latest::HostLocaleLocalizeTimestampsResponse, GenericError> {
+		Err(GenericError { reason: "Local time conversion is unavailable".into() })
+	}
 }
 
 /// Host preimage backend. The core builds, signs, and submits the Bulletin

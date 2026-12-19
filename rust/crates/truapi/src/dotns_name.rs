@@ -1,5 +1,6 @@
 //! The label syntax of the names dotNS can register.
 
+use alloc::string::{String, ToString};
 use unicode_normalization::UnicodeNormalization;
 
 /// RFC 1035 label bound the contracts enforce (`StringUtils.MAX_DNS_LABEL_OCTETS`).

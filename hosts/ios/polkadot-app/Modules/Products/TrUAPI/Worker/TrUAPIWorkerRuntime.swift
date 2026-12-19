@@ -113,6 +113,6 @@ actor TrUAPIWorkerRuntime {
     }
 
     private func checkNotDisposed() throws {
-        guard !disposed else { throw CancellationError() }
+        guard !disposed, !executionModel.execution.isClosed() else { throw CancellationError() }
     }
 }

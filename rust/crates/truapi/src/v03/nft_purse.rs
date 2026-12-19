@@ -1,3 +1,4 @@
+use alloc::vec::Vec;
 use parity_scale_codec::{Decode, Encode};
 
 use crate::v01::{NftPurseClearedItem, NftPurseClearingReference, NftPurseItemKey};
