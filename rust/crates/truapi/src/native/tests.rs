@@ -5387,7 +5387,10 @@ where
 
 #[test]
 fn a_native_chat_callback_cannot_claim_a_missing_store_room_as_hosted() {
-	use crate::platform::{ChatPlatform, ChatRoomState};
+	use crate::{
+		host_internal::chat_store::NativeChatStoreExt,
+		platform::{ChatPlatform, ChatRoomState},
+	};
 
 	let dir = tempfile::tempdir().unwrap();
 	let path = dir.path().join("chat.sqlite3");
@@ -5446,6 +5449,7 @@ fn a_registered_room_sends_the_users_message_once_as_a_user_action() {
 			ProtocolMessage, request_ids,
 		},
 		generated::wire_table::CHAT_USER_ACTION,
+		host_internal::chat_store::NativeChatStoreExt,
 	};
 
 	type Socket =

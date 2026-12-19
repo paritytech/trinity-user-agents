@@ -34,6 +34,7 @@ use super::{
 use crate::{
 	NativeSubscription, Spawner,
 	chat_store::{self, ChatStoreError, SqliteChatStore, outbox::WindowInput},
+	host_internal::chat_store::UserActionStore,
 	host_logic::chat_rooms::{
 		ChatOutboxEntry, ChatOutboxShown, ChatOutboxStatus, ChatUserActionVerdict,
 		chat_outbox_view, chat_product_room_action_verdict,
@@ -43,9 +44,7 @@ use crate::{
 	unix_time::current_unix_millis,
 };
 
-/// How long an end whose page failed waits before the screen can ask it
-/// again, in milliseconds.
-const FAILED_PAGE_PAUSE_MS: u64 = 1_000;
+const FAILED_PAGE_PAUSE: Duration = Duration::from_secs(1);
 
 const SEEN_ATTEMPTS: usize = 3;
 const SEEN_PAUSE: Duration = Duration::from_secs(3);
@@ -115,7 +114,7 @@ pub enum NativeProductRoomPage {
 	},
 	/// The room has no message past this end.
 	End,
-	/// A page for this end is on its way, or failed a moment ago.
+	/// Another caller is loading this end, or the window has closed.
 	Busy,
 	/// The product did not give the page.
 	Failed,
@@ -216,7 +215,8 @@ pub async fn open_product_room_with_timer(
 ) -> Result<Arc<NativeProductRoom>, ChatStoreError> {
 	let hub = store.product_rooms();
 	let link = hub.link().ok_or(ChatStoreError::NotConfigured)?;
-	// A source change during the lookup must reach this screen too.
+	let order = store.user_action_order.lock().await;
+	let declaration = store.product_declaration(&key.product_id, &key.room_id);
 	let pending_deletes = Arc::new(AtomicUsize::default());
 	let events = hub.open(key.clone(), pending_deletes.clone());
 	let generation = product_room_generation(store, &key).await?;
@@ -229,8 +229,9 @@ pub async fn open_product_room_with_timer(
 		Some(entry) => ProductRoomWindow::restored(WindowLimits::SCREEN, entry),
 		None => ProductRoomWindow::new(WindowLimits::SCREEN),
 	};
+	drop(order);
 	let hold = link.hold_worker(&key.product_id);
-	let state = SessionState::new(generation, window, hold);
+	let state = SessionState::new(generation, declaration, window, hold);
 	let account = store.signed_in_account();
 	let (shown, shown_receiver) =
 		watch::channel(Ok(ShownWindow { account, window: state.snapshot(account) }));
@@ -257,10 +258,10 @@ pub async fn open_product_room_with_timer(
 
 #[uniffi::export]
 impl NativeProductRoom {
-	/// Whether the runtime or signing session that opened this screen ended.
+	/// Whether this room was deleted or the runtime or signing session ended.
 	/// A retired screen must not reopen a room for the next owner.
 	pub fn owner_changed(&self) -> bool {
-		self.session.hub.ended()
+		self.session.hub.ended() || matches!(&*self.session.shown.borrow(), Err(ClosedBy::Deleted))
 	}
 
 	/// Ask the product for the page before the window.
@@ -359,14 +360,19 @@ async fn product_room_generation(
 	store: &SqliteChatStore,
 	key: &ProductRoomKey,
 ) -> Result<u32, ChatStoreError> {
-	let room = store
-		.room(&key.product_id, &key.room_id)
-		.await?
-		.ok_or(ChatStoreError::UnknownRoom)?;
-	if !room.config.product_source {
-		return Err(ChatStoreError::HostStoredRoom);
-	}
-	Ok(room.config_generation)
+	// Open and restart already hold the write order. Reading a room preview
+	// would take that same lock to filter pending actions.
+	let key = key.clone();
+	store
+		.read(move |conn| {
+			let room = chat_store::load_room(conn, &key.product_id, &key.room_id)?
+				.ok_or(ChatStoreError::UnknownRoom)?;
+			if !chat_store::room_config(&room).product_source {
+				return Err(ChatStoreError::HostStoredRoom);
+			}
+			Ok(room.config_generation)
+		})
+		.await
 }
 
 #[derive(Clone, PartialEq)]
@@ -385,6 +391,7 @@ struct RoomOutbox {
 enum ClosedBy {
 	Screen,
 	SourceChange,
+	Deleted,
 	OwnerChange,
 }
 
@@ -404,8 +411,8 @@ async fn deliver(
 				}
 			},
 			Err(ClosedBy::Screen) => return,
-			Err(ClosedBy::SourceChange | ClosedBy::OwnerChange) => {
-				if hub.ended() {
+			Err(cause) => {
+				if cause == ClosedBy::Deleted || hub.ended() {
 					observer.on_window(NativeProductRoomWindow {
 						messages: Vec::new(),
 						older: NativeProductRoomEdge::End,
@@ -435,11 +442,34 @@ struct ProductRoomSession {
 	state: Mutex<SessionState>,
 }
 
-struct WindowOverlay {
-	message_id: String,
+/// A cancelled native future must release its reservation in a window
+/// that can still be open on another screen.
+struct PendingRequest<'room> {
+	room: &'room ProductRoomSession,
+	epoch: u64,
+	operation: Option<Operation>,
+}
+
+enum Operation {
+	Change(WindowUndo),
+	Older(Edge),
+	Newer(Edge),
+}
+
+impl Drop for PendingRequest<'_> {
+	fn drop(&mut self) {
+		if let Some(operation) = self.operation.take() {
+			self.room.update(self.epoch, |state| match operation {
+				Operation::Change(undo) => state.window.undo(undo),
+				Operation::Older(previous) => state.older = previous,
+				Operation::Newer(previous) => state.newer = previous,
+			});
+		}
+	}
 }
 
 struct SessionState {
+	declaration: Arc<CancellationToken>,
 	/// The configuration generation of the room when the window started.
 	generation: u32,
 	/// Moves on each time the window starts again. An answer to an earlier
@@ -456,7 +486,6 @@ struct SessionState {
 	seen_sending: bool,
 	/// The outbox of the room for the signed-in account, oldest first.
 	outbox: Option<RoomOutbox>,
-	overlays: Vec<Arc<WindowOverlay>>,
 	hold: Option<WorkerHold>,
 	closed: bool,
 }
@@ -466,16 +495,35 @@ struct SessionState {
 enum Edge {
 	Idle,
 	Loading,
-	/// Failed at this time, in milliseconds since the Unix epoch.
+	/// The next request waits until this instant on the session clock.
 	Failed {
-		at: u64,
+		retry_at: Duration,
 	},
 }
 
+impl Edge {
+	fn reserve(&mut self) -> Option<Self> {
+		(*self != Self::Loading).then(|| mem::replace(self, Self::Loading))
+	}
+
+	fn pause(self, now: Duration) -> Duration {
+		match self {
+			Self::Failed { retry_at } => retry_at.saturating_sub(now),
+			Self::Idle | Self::Loading => Duration::ZERO,
+		}
+	}
+}
+
 impl SessionState {
-	fn new(generation: u32, window: ProductRoomWindow, hold: Option<WorkerHold>) -> Self {
+	fn new(
+		generation: u32,
+		declaration: Arc<CancellationToken>,
+		window: ProductRoomWindow,
+		hold: Option<WorkerHold>,
+	) -> Self {
 		Self {
 			generation,
+			declaration,
 			epoch: 0,
 			pages: CancellationToken::default(),
 			window,
@@ -485,18 +533,8 @@ impl SessionState {
 			seen_next: None,
 			seen_sending: false,
 			outbox: None,
-			overlays: Vec::new(),
 			hold,
 			closed: false,
-		}
-	}
-
-	/// Whether a page for an end in `edge` can be asked now.
-	fn can_ask(edge: Edge) -> bool {
-		match edge {
-			Edge::Idle => true,
-			Edge::Loading => false,
-			Edge::Failed { at } => current_unix_millis().saturating_sub(at) >= FAILED_PAGE_PAUSE_MS,
 		}
 	}
 
@@ -570,10 +608,7 @@ impl ProductRoomSession {
 	/// Show the window of `state`, and keep its newest page for the next
 	/// open.
 	fn emit(&self, state: &SessionState) {
-		if let Some(mut entry) = state.window.cache_entry() {
-			entry.messages.retain(|message| {
-				!state.overlays.iter().any(|overlay| overlay.message_id == message.message_id)
-			});
+		if let Some(entry) = state.window.cache_entry() {
 			self.hub.keep(self.key.clone(), state.generation, entry, &self.pending_deletes);
 		}
 		let account = self.store.signed_in_account();
@@ -593,7 +628,11 @@ impl ProductRoomSession {
 	/// window is gone.
 	fn update<T>(&self, epoch: u64, change: impl FnOnce(&mut SessionState) -> T) -> Option<T> {
 		let mut state = self.lock();
-		if state.epoch != epoch || state.closed || self.hub.ended() {
+		if state.epoch != epoch ||
+			state.closed ||
+			state.declaration.is_cancelled() ||
+			self.hub.ended()
+		{
 			return None;
 		}
 		let changed = change(&mut state);
@@ -604,7 +643,11 @@ impl ProductRoomSession {
 	async fn while_open<T>(&self, epoch: u64, operation: impl Future<Output = T>) -> Option<T> {
 		let cancelled = {
 			let state = self.lock();
-			if state.closed || state.epoch != epoch || self.hub.ended() {
+			if state.closed ||
+				state.epoch != epoch ||
+				state.declaration.is_cancelled() ||
+				self.hub.ended()
+			{
 				return None;
 			}
 			state.pages.cancelled()
@@ -627,8 +670,8 @@ impl ProductRoomSession {
 			page_size: WindowLimits::SCREEN.page_size,
 		};
 		loop {
-			let page =
-				async { self.link.messages_page(&self.key.product_id, request.clone()).await };
+			let page = self
+				.request(epoch, || self.link.messages_page(&self.key.product_id, request.clone()));
 			let answer = self.while_open(epoch, page).await.ok_or(CallError::Cancelled)?;
 			let transient = matches!(
 				answer,
@@ -678,18 +721,27 @@ impl ProductRoomSession {
 	async fn load_older(&self) -> NativeProductRoomPage {
 		let asked = {
 			let mut state = self.lock();
-			if state.closed || self.hub.ended() || !SessionState::can_ask(state.older) {
+			if state.closed || state.declaration.is_cancelled() || self.hub.ended() {
 				return NativeProductRoomPage::Busy;
 			}
 			let Some(anchor) = state.window.older_anchor() else {
 				return NativeProductRoomPage::End;
 			};
-			state.older = Edge::Loading;
+			let Some(previous) = state.older.reserve() else {
+				return NativeProductRoomPage::Busy;
+			};
 			self.emit(&state);
-			(state.epoch, anchor)
+			(state.epoch, anchor, previous)
 		};
-		let (epoch, anchor) = asked;
+		let (epoch, anchor, previous) = asked;
+		let mut pending =
+			PendingRequest { room: self, epoch, operation: Some(Operation::Older(previous)) };
+		let pause = previous.pause(self.timer.now());
+		if self.while_open(epoch, self.timer.sleep(pause)).await.is_none() {
+			return NativeProductRoomPage::Failed;
+		}
 		let answer = self.query_page(epoch, anchor.clone()).await;
+		pending.operation = None;
 		let outcome = self.update(epoch, |state| {
 			state.older = Edge::Idle;
 			match answer {
@@ -700,7 +752,7 @@ impl ProductRoomSession {
 					page_added(state.window.take_older_page(anchor, page))
 				},
 				Err(error) => {
-					state.older = Edge::Failed { at: current_unix_millis() };
+					state.older = Edge::Failed { retry_at: self.timer.now() + FAILED_PAGE_PAUSE };
 					state.page_failed(&error)
 				},
 			}
@@ -711,17 +763,25 @@ impl ProductRoomSession {
 	async fn load_newer(&self) -> NativeProductRoomPage {
 		let asked = {
 			let mut state = self.lock();
-			if state.closed || self.hub.ended() || !SessionState::can_ask(state.newer) {
+			if state.closed || state.declaration.is_cancelled() || self.hub.ended() {
 				return NativeProductRoomPage::Busy;
 			}
 			let Some(run) = state.window.newer_run() else {
 				return NativeProductRoomPage::End;
 			};
-			state.newer = Edge::Loading;
+			let Some(previous) = state.newer.reserve() else {
+				return NativeProductRoomPage::Busy;
+			};
 			self.emit(&state);
-			(state.epoch, run)
+			(state.epoch, run, previous)
 		};
-		let (epoch, mut run) = asked;
+		let (epoch, mut run, previous) = asked;
+		let mut pending =
+			PendingRequest { room: self, epoch, operation: Some(Operation::Newer(previous)) };
+		let pause = previous.pause(self.timer.now());
+		if self.while_open(epoch, self.timer.sleep(pause)).await.is_none() {
+			return NativeProductRoomPage::Failed;
+		}
 		loop {
 			let answer = self.query_page(epoch, run.request().clone()).await;
 			let step = self.update(epoch, |state| match answer {
@@ -736,14 +796,17 @@ impl ProductRoomSession {
 					},
 				},
 				Err(error) => {
-					state.newer = Edge::Failed { at: current_unix_millis() };
+					state.newer = Edge::Failed { retry_at: self.timer.now() + FAILED_PAGE_PAUSE };
 					Some(state.page_failed(&error))
 				},
 			});
 			match step {
 				None => return NativeProductRoomPage::Failed,
 				Some(None) => continue,
-				Some(Some(outcome)) => return outcome,
+				Some(Some(outcome)) => {
+					pending.operation = None;
+					return outcome;
+				},
 			}
 		}
 	}
@@ -771,8 +834,11 @@ impl ProductRoomSession {
 		}
 		let found = || {
 			let state = self.lock();
-			(!state.closed && state.epoch == epoch && !self.hub.ended())
-				.then(|| state.window.contains(message_id))
+			(!state.closed &&
+				state.epoch == epoch &&
+				!state.declaration.is_cancelled() &&
+				!self.hub.ended())
+			.then(|| state.window.contains(message_id))
 		};
 		let limit = WindowLimits::SCREEN.page_run_limit;
 		for _ in 0..limit {
@@ -809,7 +875,7 @@ impl ProductRoomSession {
 		});
 		let input =
 			WindowInput::Message { text: text.clone(), reply_to: reply_to.clone(), missing_quote };
-		match self.queue_input(generation, input).await {
+		match self.queue_input(epoch, generation, input).await {
 			Ok(true) => {
 				if !self.lock().window.is_at_newest_end() {
 					self.spawn_first_page(epoch);
@@ -838,10 +904,7 @@ impl ProductRoomSession {
 				return refused_unsent();
 			}
 		}
-		if self.current() != Some((epoch, generation)) {
-			return refused_unsent();
-		}
-		let answer = self.send(generation, action).await;
+		let answer = self.send(epoch, generation, action).await;
 		if self.current() != Some((epoch, generation)) {
 			return match chat_product_room_action_verdict(answer) {
 				ChatUserActionVerdict::Refused { .. } => refused_unsent(),
@@ -863,24 +926,32 @@ impl ProductRoomSession {
 
 	async fn queue_input(
 		&self,
+		epoch: u64,
 		generation: u32,
 		input: WindowInput,
 	) -> Result<bool, ChatStoreError> {
-		input.queue(&self.store, self.key.clone(), generation, self.hub.clone()).await
+		let _order = self.store.user_action_order.lock().await;
+		if self.current() != Some((epoch, generation)) {
+			return Err(ChatStoreError::NotConfigured);
+		}
+		let closed = self.lock().pages.clone();
+		input
+			.queue(&self.store, self.key.clone(), generation, self.hub.clone(), closed)
+			.await
 	}
 
 	async fn edit(&self, message_id: &str, text: String) -> NativeProductRoomActionOutcome {
-		let Some((_, generation)) = self.current() else { return refused_unsent() };
+		let Some((epoch, generation)) = self.current() else { return refused_unsent() };
 		match self
-			.queue_input(generation, WindowInput::Edit(message_id.to_owned(), text.clone()))
+			.queue_input(epoch, generation, WindowInput::Edit(message_id.to_owned(), text.clone()))
 			.await
 		{
 			Ok(true) => return NativeProductRoomActionOutcome::Done,
 			Err(_) => return refused_unsent(),
 			Ok(false) => {},
 		}
-		let begun = self
-			.begin(message_id, |window| window.begin_edit(message_id, text, current_unix_millis()));
+		let begun =
+			self.begin(epoch, |window| window.begin_edit(message_id, text, current_unix_millis()));
 		self.ask_undoable("edit", begun).await
 	}
 
@@ -889,16 +960,20 @@ impl ProductRoomSession {
 		message_id: &str,
 		emoji: String,
 	) -> NativeProductRoomActionOutcome {
-		let Some((_, generation)) = self.current() else { return refused_unsent() };
+		let Some((epoch, generation)) = self.current() else { return refused_unsent() };
 		match self
-			.queue_input(generation, WindowInput::Toggle(message_id.to_owned(), emoji.clone()))
+			.queue_input(
+				epoch,
+				generation,
+				WindowInput::Toggle(message_id.to_owned(), emoji.clone()),
+			)
 			.await
 		{
 			Ok(true) => return NativeProductRoomActionOutcome::Done,
 			Err(_) => return refused_unsent(),
 			Ok(false) => {},
 		}
-		let begun = self.begin(message_id, |window| window.begin_reaction(message_id, emoji));
+		let begun = self.begin(epoch, |window| window.begin_reaction(message_id, emoji));
 		self.ask_undoable("reaction", begun).await
 	}
 
@@ -908,7 +983,10 @@ impl ProductRoomSession {
 		};
 		let request =
 			ProductChatReactionsQueryRequest { room_id: self.key.room_id.clone(), message_id };
-		match self.link.reactions(&self.key.product_id, request).await {
+		match self
+			.request(current.0, || self.link.reactions(&self.key.product_id, request))
+			.await
+		{
 			_ if self.current() != Some(current) => NativeProductRoomReactions::NotAvailable,
 			Ok(answer) => NativeProductRoomReactions::Reactions { reactions: answer.reactions },
 			Err(CallError::Domain(_)) => NativeProductRoomReactions::NotAvailable,
@@ -927,7 +1005,7 @@ impl ProductRoomSession {
 			return refused_unsent();
 		}
 		let action = ChatUserAction::DeleteMessage { message_id: message_id.to_owned() };
-		let answer = self.send(generation, action).await;
+		let answer = self.send(epoch, generation, action).await;
 		let outcome = self.outcome("delete", answer);
 		if outcome == NativeProductRoomActionOutcome::Done {
 			self.update(epoch, |state| state.window.remove(message_id));
@@ -939,18 +1017,20 @@ impl ProductRoomSession {
 	/// not hold its message or is gone.
 	fn begin(
 		&self,
-		message_id: &str,
+		epoch: u64,
 		change: impl FnOnce(&mut ProductRoomWindow) -> Option<(ChatUserAction, WindowUndo)>,
 	) -> Option<Begun> {
 		let mut state = self.lock();
-		if state.closed || self.hub.ended() {
+		if state.epoch != epoch ||
+			state.closed ||
+			state.declaration.is_cancelled() ||
+			self.hub.ended()
+		{
 			return None;
 		}
 		let (action, undo) = change(&mut state.window)?;
-		let overlay = Arc::new(WindowOverlay { message_id: message_id.to_owned() });
-		state.overlays.push(overlay.clone());
 		self.emit(&state);
-		Some(Begun { epoch: state.epoch, generation: state.generation, action, undo, overlay })
+		Some(Begun { epoch, generation: state.generation, action, undo })
 	}
 
 	async fn ask_undoable(
@@ -958,23 +1038,24 @@ impl ProductRoomSession {
 		kind: &'static str,
 		begun: Option<Begun>,
 	) -> NativeProductRoomActionOutcome {
-		let Some(Begun { epoch, generation, action, undo, overlay }) = begun else {
+		let Some(Begun { epoch, generation, action, undo }) = begun else {
 			return refused_unsent();
 		};
-		let outcome = self.outcome(kind, self.send(generation, action).await);
-		self.update(epoch, |state| {
-			state.overlays.retain(|current| !Arc::ptr_eq(current, &overlay));
-			if matches!(outcome, NativeProductRoomActionOutcome::Refused { .. }) {
-				state.window.undo(undo);
-			}
-		});
+		let mut pending =
+			PendingRequest { room: self, epoch, operation: Some(Operation::Change(undo)) };
+		let answer = self.send(epoch, generation, action).await;
+		let outcome = self.outcome(kind, answer);
+		if !matches!(outcome, NativeProductRoomActionOutcome::Refused { .. }) {
+			pending.operation = None;
+			self.update(epoch, |state| state.window.accept(undo));
+		}
 		outcome
 	}
 
 	fn mark_seen(self: Arc<Self>, message_ids: &[String]) {
 		let start = {
 			let mut state = self.lock();
-			if state.closed || self.hub.ended() {
+			if state.closed || state.declaration.is_cancelled() || self.hub.ended() {
 				return;
 			}
 			let mark = state.window.mark_seen(message_ids);
@@ -1009,7 +1090,8 @@ impl ProductRoomSession {
 				return;
 			};
 			let action = ChatUserAction::Seen { message_id: mark.message_id.clone() };
-			let Some(answer) = self.while_open(epoch, self.send(generation, action)).await else {
+			let Some(answer) = self.while_open(epoch, self.send(epoch, generation, action)).await
+			else {
 				return;
 			};
 			let verdict = self.verdict("seen", answer);
@@ -1058,12 +1140,39 @@ impl ProductRoomSession {
 	/// The epoch and the configuration generation of an open window.
 	fn current(&self) -> Option<(u64, u32)> {
 		let state = self.lock();
-		(!state.closed && !self.hub.ended()).then_some((state.epoch, state.generation))
+		(!state.closed && !state.declaration.is_cancelled() && !self.hub.ended())
+			.then_some((state.epoch, state.generation))
 	}
 
-	async fn send(&self, generation: u32, action: ChatUserAction) -> ProductRoomActionAnswer {
+	/// Capture the route under the same declaration as the screen. The Worker
+	/// may not be ready yet, so release the write order before waiting for it.
+	async fn request<T, E, F>(
+		&self,
+		epoch: u64,
+		capture: impl FnOnce() -> F,
+	) -> Result<T, CallError<E>>
+	where
+		F: Future<Output = Result<T, CallError<E>>>,
+	{
+		let request = {
+			let _order = self.store.user_action_order.lock().await;
+			if self.current().is_none_or(|(current, _)| current != epoch) {
+				return Err(CallError::Unsupported);
+			}
+			capture()
+		};
+		request.await
+	}
+
+	async fn send(
+		&self,
+		epoch: u64,
+		generation: u32,
+		action: ChatUserAction,
+	) -> ProductRoomActionAnswer {
 		let request = ProductChatUserActionRequest { room_id: self.key.room_id.clone(), action };
-		self.link.user_action(&self.key.product_id, generation, request).await
+		self.request(epoch, || self.link.user_action(&self.key.product_id, generation, request))
+			.await
 	}
 
 	fn verdict(
@@ -1119,12 +1228,20 @@ impl ProductRoomSession {
 			match event {
 				ProductRoomEvent::Feed(update) => {
 					let epoch = self.lock().epoch;
-					self.update(epoch, |state| {
-						if matches!(*update, ChatFeedUpdate::Deleted { .. }) {
+					let deletion = matches!(*update, ChatFeedUpdate::Deleted { .. });
+					let applied = self.update(epoch, |state| {
+						if deletion {
 							self.pending_deletes.fetch_sub(1, Ordering::Release);
 						}
 						state.window.apply(*update);
 					});
+					if deletion && applied.is_none() {
+						self.pending_deletes.fetch_sub(1, Ordering::Release);
+					}
+				},
+				ProductRoomEvent::Deleted => {
+					self.close(ClosedBy::Deleted);
+					return;
 				},
 				ProductRoomEvent::Reset => {
 					if !self.restart().await {
@@ -1162,7 +1279,9 @@ impl ProductRoomSession {
 			}
 			if state.outbox != entries {
 				state.outbox = entries;
-				self.emit(&state);
+				if !state.declaration.is_cancelled() {
+					self.emit(&state);
+				}
 			}
 		}
 	}
@@ -1170,7 +1289,10 @@ impl ProductRoomSession {
 	/// Start the window again after the room changed its configuration.
 	/// Answers whether the room still keeps its messages in the product.
 	async fn restart(self: &Arc<Self>) -> bool {
+		let order = self.store.user_action_order.lock().await;
+		let declaration = self.store.product_declaration(&self.key.product_id, &self.key.room_id);
 		let Ok(generation) = product_room_generation(&self.store, &self.key).await else {
+			drop(order);
 			self.close(ClosedBy::SourceChange);
 			return false;
 		};
@@ -1180,9 +1302,10 @@ impl ProductRoomSession {
 				return false;
 			}
 			state.epoch += 1;
+			self.pending_deletes.fetch_sub(1, Ordering::Release);
+			state.declaration = declaration;
 			state.generation = generation;
 			state.window = ProductRoomWindow::new(WindowLimits::SCREEN);
-			state.overlays.clear();
 			state.readiness = NativeProductRoomReadiness::Loading;
 			state.older = Edge::Idle;
 			state.newer = Edge::Idle;
@@ -1191,6 +1314,7 @@ impl ProductRoomSession {
 			self.emit(&state);
 			(state.epoch, mem::take(&mut state.pages))
 		};
+		drop(order);
 		pages.cancel();
 		self.spawn_first_page(epoch);
 		true
@@ -1199,7 +1323,6 @@ impl ProductRoomSession {
 
 /// An action the window shows already, on its way to the product.
 struct Begun {
-	overlay: Arc<WindowOverlay>,
 	epoch: u64,
 	generation: u32,
 	action: ChatUserAction,

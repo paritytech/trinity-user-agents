@@ -47,9 +47,10 @@ fn a_product_window_and_its_cache_keep_an_unanswered_edit_private_until_acceptan
 		|| worker.sent.lock().unwrap().len() == 1 && edited(),
 		"the writer sees the pending edit",
 	);
-	assert!(
-		store.product_rooms().kept(&key(&ctx), generation).unwrap().messages.is_empty(),
-		"the shared cache has no provisional copy"
+	assert_eq!(
+		store.product_rooms().kept(&key(&ctx), generation).unwrap().messages,
+		[message("mine", "user", "original")],
+		"the cache keeps only the committed copy"
 	);
 	login.clear_session();
 	login.set_session(outbox_session(ACCOUNT));
@@ -101,6 +102,27 @@ fn a_disconnected_worker_waiting_for_registration_cannot_displace_the_live_one()
 }
 
 #[test]
+fn a_screen_closed_while_its_send_waits_for_the_store_cannot_enqueue() {
+	let (_dir, store, ctx, _) = kept_room();
+	let store = Arc::new(store);
+	let services = room_services();
+	let actions = services.chat_user_actions();
+	assert!(actions.install(store.clone(), login_session()), "this runtime owns the store");
+	let _binding = actions.bind_outbox(&store);
+	let screen = Arc::new(Screen::default());
+	let room = finish(open_product_room(&store, key(&ctx), screen)).unwrap();
+	finish(async {
+		let order = store.user_action_order.lock().await;
+		let mut send = core::pin::pin!(room.send_text("draft".into(), None));
+		assert!(futures::poll!(&mut send).is_pending(), "the write waits behind dispatch");
+		room.close_room();
+		drop(order);
+		assert_eq!(send.await, NativeProductRoomActionOutcome::Refused { reason: None });
+	});
+	assert!(finish(store.outbox_rooms(&ACCOUNT)).unwrap().is_empty(), "no stale send queued");
+}
+
+#[test]
 fn a_feed_waiting_for_the_dispatch_guard_cannot_reach_a_later_login() {
 	let (_dir, store, ctx, _) = kept_room();
 	let store = Arc::new(store);
@@ -123,7 +145,10 @@ fn a_feed_waiting_for_the_dispatch_guard_cannot_reach_a_later_login() {
 		login.set_session(outbox_session(ACCOUNT));
 		let mut events = store.product_rooms().open(key(&ctx), Arc::default());
 		drop(guard);
-		assert_eq!(write.await, Ok(ChatFeedOutcome::Applied));
+		assert_eq!(
+			write.await,
+			Ok(ChatFeedOutcome::Refused { error: HostChatUpdateFeedError::UnknownRoom })
+		);
 		assert!(events.try_recv().is_err(), "the fresh login must not receive the old feed");
 	});
 }

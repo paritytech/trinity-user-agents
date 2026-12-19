@@ -21,6 +21,7 @@ use crate::{
 		ChatOutboxNext, ChatOutboxRoom, ChatOutboxSession, ChatStoreError, OutboxDispatch,
 		SqliteChatStore,
 	},
+	host_internal::chat_store::UserActionStore,
 	host_logic::chat_rooms::{
 		self, ChatOutboxAttempt, ChatOutboxRoute, ChatOutboxStep, ChatOutboxWait, ChatRoomStorage,
 	},
@@ -185,6 +186,12 @@ impl ChatUserActions {
 			if let Some(current) = ready {
 				let Some(current) = current? else { return Ok(Next::Idle) };
 				next = current;
+			} else {
+				// The timer can win while the registration's wake is waiting for SQLite.
+				let current = store.outbox_next(&account, &room.product_id, &room.room_id).await?;
+				if current.as_ref() != Some(&next) {
+					return Ok(Next::Check);
+				}
 			}
 		}
 		let attempt = if next.route == ChatOutboxRoute::AwaitRegistration {
@@ -234,11 +241,22 @@ impl ChatUserActions {
 		session: &CancellationToken,
 	) -> Result<Option<ChatOutboxAttempt>, ChatStoreError> {
 		let ready = async {
-			match next.binding.storage {
-				ChatRoomStorage::Host => self.ready_link(&room.product_id, &room.room_id).await,
-				ChatRoomStorage::Product => {
-					self.product_room_link(&room.product_id, &room.room_id).await
-				},
+			loop {
+				let mut changed = pin!(self.link_changes.notified());
+				changed.as_mut().enable();
+				let available = match next.binding.storage {
+					ChatRoomStorage::Host => store
+						.registered_connection(&room.product_id, &room.room_id)
+						.is_some_and(|connection| self.is_linked(&room.product_id, connection)),
+					ChatRoomStorage::Product => self
+						.lock_links()
+						.get(&room.product_id)
+						.is_some_and(|workers| WorkerLink::product_room(workers, None).is_some()),
+				};
+				if available {
+					return;
+				}
+				changed.await;
 			}
 		};
 		let wait = self.within(WORKER_READY_LIMIT, ready);
@@ -252,15 +270,15 @@ impl ChatUserActions {
 			}));
 		};
 		let dispatch = store
-			.start_outbox_action(room, next, session, |request, session| {
+			.start_outbox_action(room, next, session, |connection, request, session| {
 				let link = {
 					let links = self.lock_links();
 					let workers = links.get(&room.product_id)?;
 					let selected = match next.binding.storage {
-						ChatRoomStorage::Host => WorkerLink::registered(workers, &room.room_id),
-						ChatRoomStorage::Product => {
-							WorkerLink::product_room(workers, &room.room_id)
+						ChatRoomStorage::Host => {
+							workers.iter().find(|worker| Some(worker.connection) == connection)
 						},
+						ChatRoomStorage::Product => WorkerLink::product_room(workers, connection),
 					};
 					selected?.link.clone()
 				};

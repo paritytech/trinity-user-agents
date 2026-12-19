@@ -81,11 +81,47 @@ pub struct WindowMessage {
 	pub unread: bool,
 }
 
-/// The change one optimistic action of the user made, to undo when the
-/// product does not take the action.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WindowUndo {
-	original: ChatMessage,
+/// Identity of one optimistic operation in this window, even when the user
+/// submits the same value twice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowUndo(u64);
+
+#[derive(Debug)]
+struct PendingChange {
+	id: WindowUndo,
+	message_id: String,
+	field: Field,
+}
+
+#[derive(Debug)]
+enum Field {
+	Edit { body: ChatMessageBody, edited_at: u64 },
+	Reaction { emoji: String, placed: bool },
+}
+
+impl Field {
+	fn apply(&self, message: &mut ChatMessage) {
+		match self {
+			Self::Edit { body, edited_at } => {
+				message.body = body.clone();
+				message.edited_at = Some(*edited_at);
+			},
+			Self::Reaction { emoji, placed } => {
+				if *placed {
+					let others: Vec<String> = message
+						.reactions
+						.iter()
+						.filter(|reaction| reaction.reacted_by_user && reaction.emoji != *emoji)
+						.map(|reaction| reaction.emoji.clone())
+						.collect();
+					for other in others {
+						adjust_reaction(message, &other, USER, false);
+					}
+				}
+				adjust_reaction(message, emoji, USER, *placed);
+			},
+		}
+	}
 }
 
 /// One page of the window, with the request that gave it.
@@ -135,6 +171,7 @@ pub enum NewerStep {
 #[derive(Debug)]
 enum FirstPageChange {
 	Feed(Box<ChatFeedUpdate>),
+	Accepted(Box<PendingChange>),
 	Seen(SeenMark),
 }
 
@@ -152,6 +189,10 @@ pub struct ProductRoomWindow {
 	limits: WindowLimits,
 	pages: Vec<Page>,
 	messages: HashMap<String, ChatMessage>,
+	/// The cache and feed share the accepted values. Only the open screen
+	/// draws pending changes over them, in the order the user made them.
+	pending: Vec<PendingChange>,
+	next_change: u64,
 	/// The pages the window dropped at each end. The last one is next to the
 	/// window.
 	dropped_older: Vec<ChatPageAnchor>,
@@ -170,6 +211,8 @@ impl ProductRoomWindow {
 			limits,
 			pages: Vec::new(),
 			messages: HashMap::new(),
+			pending: Vec::new(),
+			next_change: 0,
 			dropped_older: Vec::new(),
 			dropped_newer: Vec::new(),
 			has_first_page: false,
@@ -262,7 +305,10 @@ impl ProductRoomWindow {
 		self.has_first_page = true;
 		for change in changes {
 			match change {
-				FirstPageChange::Feed(update) => self.apply(*update),
+				FirstPageChange::Feed(update) => self.apply_feed(*update),
+				FirstPageChange::Accepted(change) => {
+					self.modify(&change.message_id, |message| change.field.apply(message));
+				},
 				FirstPageChange::Seen(mark) => self.seen_reported(mark),
 			}
 		}
@@ -391,23 +437,65 @@ impl ProductRoomWindow {
 		ids.iter()
 			.enumerate()
 			.filter_map(|(index, id)| {
-				let message = self.messages.get(*id)?;
+				let message = self.visible(id)?;
 				let seen_here = match (seen_index, &self.seen) {
 					(Some(seen_index), _) => index <= seen_index,
 					(None, Some(seen)) => message.timestamp <= seen.timestamp,
 					(None, None) => false,
 				};
-				Some(WindowMessage {
-					message: message.clone(),
-					unread: is_unread(message) && !seen_here,
-				})
+				Some(WindowMessage { unread: is_unread(&message) && !seen_here, message })
 			})
 			.collect()
 	}
 
 	/// Change the window as the product's feed update says.
 	pub fn apply(&mut self, update: ChatFeedUpdate) {
+		match &update {
+			ChatFeedUpdate::New(message) | ChatFeedUpdate::Replaced(message) => {
+				self.pending.retain(|change| change.message_id != message.message_id);
+			},
+			ChatFeedUpdate::Deleted { message_id } => {
+				self.pending.retain(|change| change.message_id != *message_id);
+			},
+			ChatFeedUpdate::Edited { message_id, body, .. } => {
+				self.supersede(message_id, |field| match field {
+					Field::Edit { body: pending, .. } => Some(pending == body),
+					Field::Reaction { .. } => None,
+				});
+			},
+			ChatFeedUpdate::ReactionPlaced { message_id, participant_id, emoji } |
+			ChatFeedUpdate::ReactionRemoved { message_id, participant_id, emoji }
+				if participant_id == USER =>
+			{
+				let placed = matches!(update, ChatFeedUpdate::ReactionPlaced { .. });
+				self.supersede(message_id, |field| match field {
+					Field::Reaction { emoji: pending, placed: wanted } => {
+						Some(pending == emoji && *wanted == placed)
+					},
+					Field::Edit { .. } => None,
+				});
+			},
+			_ => {},
+		}
 		self.record(|| FirstPageChange::Feed(Box::new(update.clone())));
+		self.apply_feed(update);
+	}
+
+	/// An echo confirms the matching operation, not later changes. A different
+	/// authoritative value supersedes all pending writes to that field.
+	fn supersede(&mut self, message_id: &str, matches_field: impl Fn(&Field) -> Option<bool>) {
+		let mut confirmed = false;
+		self.pending.retain(|change| {
+			if confirmed || change.message_id != message_id {
+				return true;
+			}
+			let Some(matches) = matches_field(&change.field) else { return true };
+			confirmed = matches;
+			false
+		});
+	}
+
+	fn apply_feed(&mut self, update: ChatFeedUpdate) {
 		match update {
 			ChatFeedUpdate::New(message) => self.insert(message),
 			ChatFeedUpdate::Edited { message_id, body, edited_at } => {
@@ -469,15 +557,10 @@ impl ProductRoomWindow {
 		text: String,
 		edited_at: u64,
 	) -> Option<(ChatUserAction, WindowUndo)> {
-		let original = self.messages.get(message_id)?.clone();
-		let body = edited_body(&original.body, text);
-		self.apply(ChatFeedUpdate::Edited {
-			message_id: message_id.to_owned(),
-			body: body.clone(),
-			edited_at,
-		});
+		let body = edited_body(&self.visible(message_id)?.body, text);
+		let undo = self.begin(message_id, Field::Edit { body: body.clone(), edited_at });
 		let action = ChatUserAction::EditMessage { message_id: message_id.to_owned(), body };
-		Some((action, WindowUndo { original }))
+		Some((action, undo))
 	}
 
 	/// Show the user's reaction `emoji` on `message_id` before the product
@@ -490,37 +573,61 @@ impl ProductRoomWindow {
 		message_id: &str,
 		emoji: String,
 	) -> Option<(ChatUserAction, WindowUndo)> {
-		let original = self.messages.get(message_id)?.clone();
-		let placed = !original
+		let placed = !self
+			.visible(message_id)?
 			.reactions
 			.iter()
 			.any(|reaction| reaction.emoji == emoji && reaction.reacted_by_user);
+		let undo = self.begin(message_id, Field::Reaction { emoji: emoji.clone(), placed });
 		let message_id = message_id.to_owned();
-		for reaction in &original.reactions {
-			if reaction.reacted_by_user && (placed || reaction.emoji == emoji) {
-				self.apply(ChatFeedUpdate::ReactionRemoved {
-					message_id: message_id.clone(),
-					participant_id: USER.into(),
-					emoji: reaction.emoji.clone(),
-				});
-			}
-		}
 		let action = if placed {
-			self.apply(ChatFeedUpdate::ReactionPlaced {
-				message_id: message_id.clone(),
-				participant_id: USER.into(),
-				emoji: emoji.clone(),
-			});
 			ChatUserAction::ReactionPlaced { message_id, emoji }
 		} else {
 			ChatUserAction::ReactionRemoved { message_id, emoji }
 		};
-		Some((action, WindowUndo { original }))
+		Some((action, undo))
 	}
 
-	/// Put back what `undo` changed, if the window still holds the message.
+	fn visible(&self, id: &str) -> Option<ChatMessage> {
+		let mut message = self.messages.get(id)?.clone();
+		for change in &self.pending {
+			if change.message_id == id {
+				change.field.apply(&mut message);
+			}
+		}
+		Some(message)
+	}
+
+	fn begin(&mut self, message_id: &str, field: Field) -> WindowUndo {
+		let id = WindowUndo(self.next_change);
+		self.next_change += 1;
+		self.pending
+			.push(PendingChange { id, message_id: message_id.to_owned(), field });
+		id
+	}
+
+	/// Keep this change beneath any later optimistic writes to the same field.
+	///
+	/// A deletion or a superseding feed update already settled the change.
+	pub fn accept(&mut self, undo: WindowUndo) {
+		let Some(index) = self.pending.iter().position(|change| change.id == undo) else {
+			return;
+		};
+		let accepted = self.pending.remove(index);
+		self.pending.retain(|change| {
+			change.id.0 > undo.0 ||
+				change.message_id != accepted.message_id ||
+				mem::discriminant(&change.field) != mem::discriminant(&accepted.field)
+		});
+		self.modify(&accepted.message_id, |message| accepted.field.apply(message));
+		self.record(|| FirstPageChange::Accepted(Box::new(accepted)));
+	}
+
+	/// Drop just the refused operation, revealing the latest accepted value.
+	///
+	/// Other operations, receipts and the reactions of peers are independent.
 	pub fn undo(&mut self, undo: WindowUndo) {
-		self.apply(ChatFeedUpdate::Replaced(undo.original));
+		self.pending.retain(|change| change.id != undo);
 	}
 
 	/// Remove `message_id` from the window and any pending newest page.

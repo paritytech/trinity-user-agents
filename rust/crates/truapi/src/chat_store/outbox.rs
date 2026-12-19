@@ -362,6 +362,7 @@ impl WindowInput {
 		key: ProductRoomKey,
 		generation: u32,
 		hub: Arc<ProductRoomHub>,
+		closed: CancellationToken,
 	) -> Result<bool, ChatStoreError> {
 		let sender = OutboxSender::capture(store);
 		let input = self;
@@ -374,6 +375,7 @@ impl WindowInput {
 				let room = load_room(conn, &key.product_id, &key.room_id)?
 					.ok_or(ChatStoreError::UnknownRoom)?;
 				if hub.ended() ||
+					closed.is_cancelled() ||
 					room.config_generation != generation ||
 					!room_config(&room).product_source
 				{
@@ -577,7 +579,7 @@ impl SqliteChatStore {
 	) -> Result<Option<ChatOutboxNext>, ChatStoreError> {
 		let _dispatch = self.user_action_order.lock().await;
 		let undispatched = self.undispatched.clone();
-		let owner = self.user_action_owner();
+		let store = self.clone();
 		let account = *account;
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
@@ -631,7 +633,7 @@ impl SqliteChatStore {
 				};
 				let facts = ChatOutboxFacts {
 					room: current,
-					registered: owner == Some(room.user_actions_owner),
+					registered: store.active_registration(&product, &room),
 					stored,
 				};
 				let route = chat_outbox_route(row.entry.binding, facts);
@@ -694,12 +696,11 @@ impl SqliteChatStore {
 		next: &ChatOutboxNext,
 		session: &CancellationToken,
 		send: impl FnOnce(
+			Option<u64>,
 			ProductChatUserActionRequest,
 			CancellationToken,
 		) -> Option<BoxFuture<'static, ProductRoomActionAnswer>>,
 	) -> Result<OutboxDispatch, ChatStoreError> {
-		use futures::FutureExt;
-
 		let _order = self.user_action_order.lock().await;
 		if session.is_cancelled() || !self.claim_outbox_action(room.clone(), next.clone()).await? {
 			return Ok(OutboxDispatch::Changed);
@@ -717,15 +718,29 @@ impl SqliteChatStore {
 			room_id: room.room_id.clone(),
 			action: next.action.clone(),
 		};
-		let Some(mut call) = send(request, session.clone()) else {
+		let connection = routes.owner.as_ref().and_then(|owner| match next.binding.storage {
+			ChatRoomStorage::Host => {
+				let registration = owner.rooms.get(&room.product_id)?.get(&room.room_id)?;
+				*registration.worker.borrow()
+			},
+			ChatRoomStorage::Product => {
+				owner.preferred_worker(&room.product_id, &room.room_id, next.binding.generation)
+			},
+		});
+		let Some(call) = send(connection, request, session.clone()) else {
 			return Ok(OutboxDispatch::NoWorker);
 		};
 		self.undispatched.lock().expect("chat claims mutex poisoned").remove(&next.seq);
-		// The transport enqueues its frame on the first poll, not on construction.
-		if let Some(answer) = call.as_mut().now_or_never() {
-			call = Box::pin(core::future::ready(answer));
-		}
-		Ok(OutboxDispatch::Started(call))
+		Ok(OutboxDispatch::Started(super::poll_start(call)))
+	}
+
+	fn active_registration(&self, product: &ProductId, room: &RoomRow) -> bool {
+		let routes = self.lock_routes();
+		let Some(owner) = routes.owner.as_ref() else { return false };
+		owner.id == room.user_actions_owner &&
+			owner.rooms.get(product).and_then(|rooms| rooms.get(&room.room_id)).is_some_and(
+				|registration| registration.config_generation == room.config_generation,
+			)
 	}
 
 	/// Verify the selected action immediately before dispatch. A non-idempotent
@@ -737,7 +752,8 @@ impl SqliteChatStore {
 	) -> Result<bool, ChatStoreError> {
 		let store = self.clone();
 		self.write(move |conn| {
-			let Some(room) = load_room(conn, &room.product_id, &room.room_id)? else {
+			let product = room.product_id;
+			let Some(room) = load_room(conn, &product, &room.room_id)? else {
 				return Ok(false);
 			};
 			let Some(mut row) = load_entry_at(conn, next.seq)? else { return Ok(false) };
@@ -750,7 +766,7 @@ impl SqliteChatStore {
 					storage: ChatRoomStorage::from(&room_config(&room)),
 					generation: room.config_generation,
 				},
-				registered: store.owns_user_actions(room.user_actions_owner),
+				registered: store.active_registration(&product, &room),
 				stored,
 			};
 			if store.signed_in_account() != Some(next.account) ||

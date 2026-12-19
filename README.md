@@ -126,6 +126,8 @@ Native hosts can store product Chat rooms in a dedicated Rust SQLite database.
 The app applies [chat migrations](rust/crates/truapi/src/chat_store/migration.rs)
 to `chat.sqlite3` independently of `core.sqlite3`. The iOS notification extension
 reads the ownership and badge views without migrating the file.
+On iOS, foreground and headless startup share one import. A reset blocks
+access to the store before closing it and keeps it blocked if the close fails.
 Android and iOS import each legacy room separately. If a room has an invalid
 footer, its history stays read-only in native storage. An edited message keeps
 its latest text and the one revision that edit replaced, as an edit in the
@@ -135,6 +137,8 @@ keeps the draft and tells the user the reply was not sent.
 Native screens observe the current revision and subsequent commits through
 `NativeChatStore.observeRevisions` and refresh their views without polling.
 A product can register a room for user actions with `chat.registerUserActions`.
+Deleting or redeclaring the room ends that registration and refuses queued
+actions, even if the product reuses the same room id and configuration.
 The store then picks one route per message of the user: the core sends it, with
 its id, time and quote, as a `user_action`, instead of the host posting it as
 `MessagePosted`. Edits, reactions and seen marks go the same
@@ -145,16 +149,25 @@ it with `NativeChatStore.openProductRoom`, which pages the window the core
 holds and sends the user's actions. The newest page includes live changes
 and confirmed sends that arrived while it loaded. A quote can load older
 pages. Closing the room ends a jump waiting for the first page. Pages and
-actions waiting for a Worker do not cross a change of message source.
+actions waiting for a Worker do not cross a new room declaration, even if
+the product reuses the same room id and configuration. A registration
+prefers that Worker only for the current declaration and signing session.
+The store checks the message source again when it writes a post or a
+preview that names the user.
 An opening socket cannot take over the room until it handshakes and its
 Worker has started. Product rooms retry transient page failures and read
 receipts. Deletions clear cached messages even outside the visible window.
-The store checks the room, registration and signed-in account before starting
-each outbox call. The Worker can answer while other room writes proceed.
-The signed-in account's outbox retries a new message
-under the same id and timestamp after a lost answer, including after a restart.
-It does not repeat an edit or reaction the product may have applied. A delivery
-or read receipt settles the send even if the answer never arrives.
+The signed-in account's outbox retries a new message under the same id and
+timestamp after a lost answer or restart. A receipt settles the send even
+if the answer never arrives. A new declaration with the same configuration
+expires one-shot actions but preserves queued sends. A host-stored room
+must register again. The store checks the route and starts the Worker call
+before allowing another room write, without waiting for the answer.
+The core never repeats an edit or reaction the product might have applied.
+Pending edits and reactions appear only on the open screen. A refusal
+discards that operation without reverting receipts or other changes.
+The core waits between failed pages. Cancelling a page releases its end
+of the window so another screen can load it.
 On iOS and Android, `createRoom` accepts `productSource: true` and refuses
 `reactionDetails: true`. The empty state and initial unread marker wait for
 the first page. On iOS an unseen reaction targets its message in the room.
@@ -172,9 +185,10 @@ The [Playground conversation](playground/README.md) keeps bounded lists of
 recent sends and deletions in product storage to limit repeats after a restart.
 When another runtime takes the same store, the previous runtime's workers
 can no longer write to it. A runtime or signing session change closes product
-windows, isolates their cache and refuses unsent one-shot actions. Signing out
-does not discard answers to actions already sent. The outbox resumes
-pending sends only for the signed-in account and on the original room terms.
+windows, isolates their cache and refuses unsent actions. Signing out does
+not discard answers to actions already sent. Once a host-stored action
+commits, the core finishes handing it to the Worker or undoing it even
+if the chat screen closes.
 Chat access follows the live binding and signed-in session, independently of
 Pocket on the same worker. The [Playground conversation](playground/README.md#conversation-between-two-devices)
 waits for the first room list before writing if Pocket starts the worker first.

@@ -6,22 +6,187 @@ use futures::channel::oneshot;
 use truapi::{
 	CallError,
 	latest::{
-		ChatFeedUpdate, ChatMessageBody, ChatMessageStatus, ChatRoomConfig, ChatUserAction,
-		ProductChatReactionsQueryRequest, ProductChatUserActionRequest,
-		ProductChatUserActionResponse,
+		ChatFeedUpdate, ChatMessageBody, ChatMessageStatus, ChatPageAnchor, ChatRoomConfig,
+		ChatUserAction, ProductChatMessagesQueryRequest, ProductChatReactionsQueryRequest,
+		ProductChatUserActionRequest, ProductChatUserActionResponse,
 	},
 };
 
 use super::{
-	AnsweringWorker, ROOM, Screen, contact, create_room, finish, kept_room, key, messages,
-	open_product_room, room_services, signed_in, update, wait_until,
+	AnsweringWorker, PRODUCT_SOURCE, ROOM, Screen, contact, create_room, finish, kept_room, key,
+	messages, open_product_room, room_services, signed_in, update, wait_until,
 };
 use crate::{
 	Spawner, WorkerState,
 	chat_store::{ChatStoreError, NativeChatSendRoute, NativeProductRoomActionOutcome},
+	host_internal::chat_store::{ProductRequestOrigin, UserActionStore},
 	runtime::ChatUserActions,
 	time::ManualTimer,
 };
+
+#[test]
+fn a_lazy_product_call_commits_under_the_declaration_but_waits_outside_it() {
+	let (_dir, store, ctx, generation) = kept_room();
+	let store = Arc::new(store);
+	let services = room_services();
+	let actions = services.chat_user_actions();
+	let session = signed_in();
+	assert!(actions.install(store.clone(), session.clone()), "the runtime owns the store");
+	let origin = ProductRequestOrigin {
+		owner: store.user_action_owner().unwrap(),
+		product_id: ctx.product_id.clone(),
+		room_id: ROOM.into(),
+		session: session.lifetime().unwrap(),
+		declaration: store.product_declaration(&ctx.product_id, ROOM),
+	};
+	let (reply, pending) = oneshot::channel::<()>();
+	let (started, observed) = std::sync::mpsc::channel();
+	let answer = finish(store.start_product_request(&origin, generation, |preferred| {
+		let store = store.clone();
+		Some(Box::pin(async move {
+			started.send((preferred, store.user_action_order.try_lock().is_none())).unwrap();
+			pending.await.unwrap();
+		}))
+	}))
+	.expect("the room needs no registration");
+	assert_eq!(observed.try_recv().unwrap(), (None, true));
+	assert!(store.user_action_order.try_lock().is_some(), "waiting cannot block other writes");
+	create_room(&store, &ctx, ROOM, PRODUCT_SOURCE).unwrap();
+	let stale = finish(store.start_product_request::<()>(&origin, generation, |_| {
+		panic!("the previous declaration must not reach a Worker")
+	}));
+	assert!(stale.is_none(), "an unchanged generation does not authorize the old call");
+	reply.send(()).unwrap();
+	finish(answer);
+}
+
+#[test]
+fn repeated_product_declarations_end_waiting_calls_and_clear_the_worker_preference() {
+	for delete in [false, true] {
+		let (_dir, store, ctx, generation) = kept_room();
+		let store = Arc::new(store);
+		let timer = Arc::new(ManualTimer::default());
+		let actions =
+			Arc::new(ChatUserActions::new(Weak::new(), Spawner::for_test(), timer.clone()));
+		assert!(actions.install(store.clone(), signed_in()), "the runtime owns the store");
+		let old = Arc::new(AnsweringWorker::default());
+		actions.link(&ctx.product_id, 1, old.clone());
+		finish(actions.register(&ctx.product_id, 1, ROOM)).unwrap();
+		let link = store.product_rooms().link().unwrap();
+		let page = || {
+			link.messages_page(
+				&ctx.product_id,
+				ProductChatMessagesQueryRequest {
+					room_id: ROOM.into(),
+					anchor: ChatPageAnchor::Before { cursor: None },
+					page_size: 1,
+				},
+			)
+		};
+		let send = || {
+			link.user_action(
+				&ctx.product_id,
+				generation,
+				ProductChatUserActionRequest {
+					room_id: ROOM.into(),
+					action: ChatUserAction::Seen { message_id: "current".into() },
+				},
+			)
+		};
+		let deferred = page();
+		let waiting = send();
+		wait_until(|| timer.sleeps() > 0, "the first call is waiting for a ready Worker");
+		let queued = send();
+		if delete {
+			assert!(
+				finish(store.delete_room(&ctx.product_id, ROOM)).unwrap(),
+				"the old room existed"
+			);
+		}
+		create_room(&store, &ctx, ROOM, PRODUCT_SOURCE).unwrap();
+		assert_eq!(super::room(&store, &ctx, ROOM).unwrap().config_generation, generation);
+		let latest = Arc::new(AnsweringWorker::default());
+		actions.link(&ctx.product_id, 2, latest.clone());
+		actions.product_rooms_ready(&ctx.product_id, [1, 2]);
+		assert_eq!(finish(waiting), Err(CallError::Unsupported));
+		assert_eq!(finish(queued), Err(CallError::Unsupported));
+		assert_eq!(finish(deferred), Err(CallError::Unsupported));
+		assert_eq!(finish(send()), Ok(ProductChatUserActionResponse::Acknowledged));
+		assert_eq!(finish(page()), super::page(Vec::new()));
+		assert_eq!((old.sent.lock().unwrap().len(), old.pages.lock().unwrap().len()), (0, 0));
+		assert_eq!((latest.sent.lock().unwrap().len(), latest.pages.lock().unwrap().len()), (1, 1));
+	}
+}
+
+#[test]
+fn a_declaration_evicts_the_cache_before_a_delayed_screen_can_write_it_back() {
+	let (_dir, store, ctx, generation) = kept_room();
+	let hub = store.product_rooms();
+	let pending = Arc::default();
+	let _events = hub.open(key(&ctx), Arc::clone(&pending));
+	let stale = super::WindowCacheEntry {
+		messages: vec![contact("stale")],
+		seen: None,
+		reported_seen: None,
+	};
+	hub.keep(key(&ctx), generation, stale.clone(), &pending);
+	create_room(&store, &ctx, ROOM, PRODUCT_SOURCE).unwrap();
+	hub.keep(key(&ctx), generation, stale, &pending);
+	assert_eq!(hub.kept(&key(&ctx), generation), None);
+}
+
+#[test]
+fn the_next_login_does_not_prefer_the_previous_sessions_worker() {
+	let (_dir, store, ctx, _) = kept_room();
+	let store = Arc::new(store);
+	let services = room_services();
+	let actions = services.chat_user_actions();
+	let session = signed_in();
+	assert!(actions.install(store.clone(), session.clone()), "the runtime owns the store");
+	let registered = Arc::new(AnsweringWorker::default());
+	let latest = Arc::new(AnsweringWorker::default());
+	actions.link(&ctx.product_id, 1, registered.clone());
+	actions.link(&ctx.product_id, 2, latest.clone());
+	actions.product_rooms_ready(&ctx.product_id, [1, 2]);
+	finish(actions.register(&ctx.product_id, 1, ROOM)).unwrap();
+	let login = session.current().unwrap();
+	session.clear_session();
+	session.set_session(login);
+	let screen = Arc::new(Screen::default());
+	let _room = finish(open_product_room(&store, key(&ctx), screen.clone())).unwrap();
+	wait_until(|| screen.ready(), "the same account signed in again");
+	assert!(registered.pages.lock().unwrap().is_empty(), "the old preference expired");
+	assert_eq!(latest.pages.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn deleting_and_reusing_the_id_does_not_reopen_the_first_screen_or_take_its_page() {
+	let (_dir, store, ctx, generation) = kept_room();
+	let store = Arc::new(store);
+	let services = room_services();
+	let actions = services.chat_user_actions();
+	assert!(actions.install(store.clone(), signed_in()), "the runtime owns the store");
+	let worker = Arc::new(AnsweringWorker::default());
+	let (reply, pending) = oneshot::channel();
+	*worker.pending_page.lock().unwrap() = Some(pending);
+	actions.link(&ctx.product_id, 1, worker.clone());
+	actions.product_rooms_ready(&ctx.product_id, [1]);
+	let screen = Arc::new(Screen::default());
+	let old = finish(open_product_room(&store, key(&ctx), screen.clone())).unwrap();
+	wait_until(|| worker.pages.lock().unwrap().len() == 1, "the Worker owes a page");
+	finish(store.delete_room(&ctx.product_id, ROOM)).unwrap();
+	create_room(&store, &ctx, ROOM, PRODUCT_SOURCE).unwrap();
+	let _ = reply.send(super::page(vec![contact("stale")]));
+	wait_until(|| screen.closed.load(Ordering::SeqCst), "the deleted room closed");
+	assert!(old.owner_changed(), "the old screen cannot follow a reused id");
+	assert_eq!(
+		finish(old.send_text("late".into(), None)),
+		NativeProductRoomActionOutcome::Refused { reason: None }
+	);
+	assert!(screen.ids().is_empty(), "the deleted room's page was discarded");
+	assert_eq!(store.product_rooms().kept(&key(&ctx), generation), None);
+	assert_eq!(worker.pages.lock().unwrap().len(), 1);
+}
 
 #[test]
 fn signing_out_ends_worker_waits_even_when_the_same_account_returns() {
