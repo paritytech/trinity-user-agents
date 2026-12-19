@@ -30,15 +30,13 @@ const REMOVE_OVERRIDE: &str = r#"
 /// Whether a host build sets flags from a debug menu.
 #[derive(uniffi::Enum)]
 pub enum FlagOverrides {
-	/// The build has a debug menu. Stored overrides apply and new ones are
-	/// stored.
+	/// The build has a debug menu: stored overrides apply and new ones are stored.
 	Accepted,
 	/// The build has none. Stored overrides are ignored and none is accepted.
 	Ignored,
 }
 
-/// The core's feature flags, with the core database their overrides are
-/// stored in.
+/// The core's feature flags and the core database that stores their overrides.
 ///
 /// A host opens one at app launch, before any runtime exists, so app code
 /// reads a flag from its first screen on. It forwards the on/off values
@@ -57,13 +55,13 @@ pub struct CoreFlagStore {
 
 #[uniffi::export]
 impl CoreFlagStore {
-	/// Opens the core database in `database_directory`, an existing, writable
-	/// directory kept out of device backups, and applies the overrides stored
-	/// there when `overrides` accepts them.
+	/// Opens the core database in `database_directory` and its stored overrides.
 	///
-	/// Every flag without an override is off until [`Self::set_remote_flags`]
-	/// forwards its Firebase value. Fails when the database cannot be opened
-	/// or read.
+	/// `database_directory` is an existing, writable directory kept out of
+	/// device backups. Stored overrides apply only when `overrides` accepts
+	/// them. Every flag without an override is off until
+	/// [`Self::set_remote_flags`] forwards its Firebase value. Fails when the
+	/// database cannot be opened or read.
 	#[uniffi::constructor]
 	pub fn open(
 		database_directory: String,
@@ -80,8 +78,8 @@ impl CoreFlagStore {
 			let stored =
 				futures::executor::block_on(db.read(stored_overrides)).map_err(unavailable)?;
 			for (key, enabled) in stored {
-				let declared: Result<CoreFlag, strum::ParseError> = key.parse();
-				if let Ok(flag) = declared {
+				let declared: Option<CoreFlag> = key.parse().ok();
+				if let Some(flag) = declared {
 					table.set_override(flag, Some(enabled));
 				}
 			}
@@ -101,23 +99,22 @@ impl CoreFlagStore {
 		self.table.states()
 	}
 
-	/// Replaces every Firebase value the core holds with the ones in `flags`,
-	/// every on/off value Remote Config holds, by key.
+	/// Replaces every Firebase value the core holds with the ones in `flags`.
 	///
-	/// A flag whose key is missing loses its Firebase value, and a key the
-	/// core does not declare is ignored. The core keeps these values in
-	/// memory, so the host sends them again at each start.
+	/// `flags` is every on/off value Remote Config holds, by key. A flag whose
+	/// key is missing loses its Firebase value, and a key the core does not
+	/// declare is ignored. The core keeps these values in memory, so the host
+	/// sends them again at each start.
 	pub fn set_remote_flags(&self, flags: Vec<RemoteFlag>) {
 		self.table.set_remote_flags(&flags);
 	}
 
-	/// Makes `flag` read `enabled` from now on and after a restart, whatever
-	/// Firebase holds, until a toggle returns it to the value it has without
-	/// an override.
+	/// Makes `flag` read `enabled`, now and after a restart, whatever Firebase holds.
 	///
-	/// Fails `Ignored` on a store opened with [`FlagOverrides::Ignored`], and
-	/// `NotStored` when the database write fails. The flag then reads as it
-	/// did before.
+	/// A toggle back to the value the flag has without an override removes
+	/// the override. Fails `Ignored` on a store opened with
+	/// [`FlagOverrides::Ignored`], and `NotStored` when the database write
+	/// fails. The flag then reads as it did before.
 	pub fn set_flag_override(
 		&self,
 		flag: CoreFlag,
@@ -145,8 +142,10 @@ impl CoreFlagStore {
 }
 
 impl CoreFlagStore {
-	/// Gives `runtime` these flags to read. Returns whether this call
-	/// installed them: a runtime takes its flags once.
+	/// Gives `runtime` these flags to read.
+	///
+	/// Returns whether this call installed them: a runtime takes its flags
+	/// once.
 	pub fn install_in<Role>(&self, runtime: &HostRuntime<Role>) -> bool {
 		runtime.set_flags(self.table.clone())
 	}

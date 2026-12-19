@@ -15,7 +15,7 @@ use strum::VariantArray;
 /// or an override turns it on, so a feature that ships turned on gets a flag
 /// named for turning it off.
 #[derive(
-	Debug, Clone, Copy, PartialEq, Eq, strum::EnumString, strum::IntoStaticStr, strum::VariantArray,
+	Debug, Clone, Copy, PartialEq, strum::EnumString, strum::IntoStaticStr, strum::VariantArray,
 )]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 #[strum(serialize_all = "snake_case")]
@@ -47,7 +47,7 @@ pub struct RemoteFlag {
 }
 
 /// One flag and the values that decide it, as the debug menu draws it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct CoreFlagState {
 	/// The flag.
@@ -63,8 +63,7 @@ pub struct CoreFlagState {
 	pub enabled: bool,
 }
 
-/// Every [`CoreFlag`] with the two values that decide it: the one Firebase
-/// holds and the one a debug menu set over it.
+/// Every [`CoreFlag`] with its Firebase value and its debug menu override.
 ///
 /// The table keeps both in memory. Whoever sets an override stores it, and
 /// sets it again after a restart.
@@ -129,11 +128,11 @@ impl CoreFlags {
 		});
 	}
 
-	/// The override under which `flag` reads `enabled`: `None` when the flag
-	/// reads so without one, from its Firebase value or from having none.
+	/// The override under which `flag` reads `enabled`.
 	///
-	/// A toggle back to that value therefore leaves no override, and the
-	/// flag follows Firebase again.
+	/// `None` when the flag reads so without one, from its Firebase value or
+	/// from having none. A toggle back to that value therefore leaves no
+	/// override, and the flag follows Firebase again.
 	#[must_use]
 	pub fn override_for(&self, flag: CoreFlag, enabled: bool) -> Option<bool> {
 		let states = self.states.lock().expect("core flags mutex poisoned");

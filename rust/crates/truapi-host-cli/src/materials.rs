@@ -90,7 +90,7 @@ async fn runtime(network: &Stack, state: &Path) -> Result<HostRuntime<SigningHos
 		config,
 		Spawner::new(tokio::runtime::Handle::current()),
 	);
-	runtime.set_flags(crate::materials_flags(true));
+	runtime.set_flags(crate::materials_flags());
 	runtime.set_core_db(db);
 	runtime.start_core_services();
 	Ok(runtime)

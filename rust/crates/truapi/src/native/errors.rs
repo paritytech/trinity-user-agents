@@ -138,11 +138,10 @@ impl From<crate::store::DbError> for NativeCoreDatabaseError {
 }
 
 /// Why a feature flag override was not set.
-#[derive(Debug, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+#[derive(Debug, PartialEq, thiserror::Error, uniffi::Error)]
 #[must_use]
 pub enum NativeFlagOverrideError {
-	/// The build sets no flags from a debug menu, so its store takes no
-	/// override.
+	/// The store was opened for a build without a debug menu, so it takes no override.
 	#[error("this build takes no flag overrides")]
 	Ignored,
 	/// The core database did not store it.

@@ -7,10 +7,6 @@ fn open(directory: &TempDir, overrides: FlagOverrides) -> Arc<CoreFlagStore> {
 		.expect("the flag store opens")
 }
 
-fn remote(flag: CoreFlag, enabled: bool) -> RemoteFlag {
-	RemoteFlag { key: flag.key().to_owned(), enabled }
-}
-
 /// Each flag's Firebase value and override, in declaration order.
 fn values(store: &CoreFlagStore) -> Vec<(Option<bool>, Option<bool>)> {
 	store
@@ -26,7 +22,7 @@ fn values(store: &CoreFlagStore) -> Vec<(Option<bool>, Option<bool>)> {
 fn an_override_survives_a_restart_and_a_firebase_value_does_not() {
 	let directory = tempfile::tempdir().unwrap();
 	let store = open(&directory, FlagOverrides::Accepted);
-	store.set_remote_flags(vec![remote(CoreFlag::MaterialsEnabled, true)]);
+	store.set_remote_flags(vec![RemoteFlag { key: "materials_enabled".to_owned(), enabled: true }]);
 	store.set_flag_override(CoreFlag::QuickjsEnabled, true).unwrap();
 	let before_restart = (values(&store), store.flag(CoreFlag::QuickjsEnabled));
 	drop(store);
@@ -49,7 +45,7 @@ fn an_override_survives_a_restart_and_a_firebase_value_does_not() {
 fn a_toggle_back_to_the_firebase_value_removes_the_stored_override() {
 	let directory = tempfile::tempdir().unwrap();
 	let store = open(&directory, FlagOverrides::Accepted);
-	store.set_remote_flags(vec![remote(CoreFlag::MaterialsEnabled, true)]);
+	store.set_remote_flags(vec![RemoteFlag { key: "materials_enabled".to_owned(), enabled: true }]);
 	store.set_flag_override(CoreFlag::MaterialsEnabled, false).unwrap();
 
 	store.set_flag_override(CoreFlag::MaterialsEnabled, true).unwrap();
@@ -113,5 +109,8 @@ fn a_missing_directory_fails_the_open_and_names_itself() {
 		panic!("a store opened in a directory that does not exist");
 	};
 
-	assert!(reason.starts_with(&missing), "{reason}");
+	assert!(
+		reason.starts_with(&missing),
+		"the host reads which directory failed from the reason, which was: {reason}"
+	);
 }

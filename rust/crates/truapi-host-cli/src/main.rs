@@ -1199,13 +1199,12 @@ fn asset_hub_contracts(network: &Stack) -> EvmContractCaller {
 	)
 }
 
-/// The flags of a host with no Remote Config: every flag off, bar materials when
-/// `materials_enabled`.
-fn materials_flags(materials_enabled: bool) -> Arc<CoreFlags> {
+/// The flags of a host that resolves materials and has no Remote Config to say so.
+fn materials_flags() -> Arc<CoreFlags> {
 	let flags = CoreFlags::default();
 	flags.set_remote_flags(&[RemoteFlag {
 		key: CoreFlag::MaterialsEnabled.key().to_owned(),
-		enabled: materials_enabled,
+		enabled: true,
 	}]);
 	Arc::new(flags)
 }
@@ -1911,9 +1910,6 @@ fn build_signing_runtime(
 		network.core_stack(),
 	)
 	.context("invalid signing host config")?;
-	// It draws nothing, but with a Pocket host it resolves the materials of every face its Worker
-	// renders, as a phone does.
-	let flags = materials_flags(pocket.is_some());
 	let status_host = platform.clone() as Arc<dyn PermissionStatusHost>;
 	let runtime = Arc::new(HostRuntime::<SigningHost>::with_chat_platform(
 		platform.clone(),
@@ -1921,9 +1917,11 @@ fn build_signing_runtime(
 		Spawner::new(tokio::runtime::Handle::current()),
 		chat.map(|chat| chat as Arc<dyn ChatPlatform>),
 	));
-	runtime.set_flags(flags);
 	runtime.set_permission_status_host(status_host);
 	if let Some(pocket) = pocket {
+		// It draws nothing, but with a Pocket host it resolves the materials of every face its
+		// Worker renders, as a phone does.
+		runtime.set_flags(materials_flags());
 		runtime.set_pocket_platform(pocket);
 	}
 	#[cfg(feature = "test-host")]
