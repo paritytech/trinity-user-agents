@@ -11,6 +11,9 @@
 //! username, `alloc-check` for statement-store allowance, `pgas-check` for
 //! an Asset Hub PGAS allowance claim, and `stack` for Trinity stack descriptors.
 
+// Proving that the host runtime is `Sync` walks its worker connections, past the default limit.
+#![recursion_limit = "256"]
+
 mod accounts;
 mod attestation;
 mod bootstrap;
