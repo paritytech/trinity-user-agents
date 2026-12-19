@@ -12,6 +12,87 @@ fn signed_in() -> Arc<SessionState> {
 }
 
 #[test]
+fn a_product_window_and_its_cache_keep_an_unanswered_edit_private_until_acceptance() {
+	let (_dir, store, ctx, generation) = kept_room();
+	let store = Arc::new(store);
+	let services = room_services();
+	let actions = services.chat_user_actions();
+	assert!(actions.install(store.clone()), "the runtime owns the store");
+	let login = signed_in();
+	let _binding = actions.bind_outbox(&store, login.clone());
+	let worker = Arc::new(AnsweringWorker::default());
+	let (answer, pending) = oneshot::channel();
+	*worker.pending_action.lock().unwrap() = Some(pending);
+	actions.link(&ctx.product_id, 8, worker.clone());
+	actions.product_rooms_ready(&ctx.product_id, [8]);
+	let screen = Arc::new(Screen::default());
+	let room = finish(open_product_room(&store, key(&ctx), screen.clone())).unwrap();
+	wait_until(|| screen.ready(), "the first page arrived");
+	update(&store, &ctx, ROOM, ChatFeedUpdate::New(message("mine", "user", "original"))).unwrap();
+	wait_until(|| screen.ids() == ["mine"], "the original is visible");
+	let editing = room.clone();
+	let edit = Spawner::for_test().spawn_observation(async move {
+		let _ = editing.edit("mine".into(), "draft".into()).await;
+	});
+	let edited = || {
+		screen.last().is_some_and(|window| {
+			window
+				.messages
+				.iter()
+				.any(|shown| shown.message.body == (ChatMessageBody::Text { text: "draft".into() }))
+		})
+	};
+	wait_until(
+		|| worker.sent.lock().unwrap().len() == 1 && edited(),
+		"the writer sees the pending edit",
+	);
+	assert!(
+		store.product_rooms().kept(&key(&ctx), generation).unwrap().messages.is_empty(),
+		"the shared cache has no provisional copy"
+	);
+	login.set_session(outbox_session([9; 32]));
+	wait_until(|| screen.ids().is_empty(), "the replacement session cannot see the draft");
+	answer.send(Ok(ProductChatUserActionResponse::Acknowledged)).unwrap();
+	wait_until(edited, "the product actually accepted the edit");
+	drop(edit);
+}
+
+#[test]
+fn a_product_change_waiting_behind_another_answer_expires_with_its_session() {
+	let (_dir, store, ctx, generation) = kept_room();
+	let store = Arc::new(store);
+	let services = room_services();
+	let actions = services.chat_user_actions();
+	assert!(actions.install(store.clone()), "this runtime owns the store");
+	let login = signed_in();
+	let _binding = actions.bind_outbox(&store, login.clone());
+	let worker = Arc::new(AnsweringWorker::default());
+	let (answer, pending) = oneshot::channel();
+	*worker.pending_action.lock().unwrap() = Some(pending);
+	actions.link(&ctx.product_id, 8, worker.clone());
+	actions.product_rooms_ready(&ctx.product_id, [8]);
+	let link = store.product_rooms().link().unwrap();
+	let seen = |id: &str| {
+		link.user_action(
+			&ctx.product_id,
+			generation,
+			ProductChatUserActionRequest {
+				room_id: ROOM.into(),
+				action: ChatUserAction::Seen { message_id: id.into() },
+			},
+		)
+	};
+	let first = seen("first");
+	wait_until(|| worker.sent.lock().unwrap().len() == 1, "the first action is in flight");
+	let second = seen("second");
+	login.set_session(outbox_session([9; 32]));
+	answer.send(Ok(ProductChatUserActionResponse::Acknowledged)).unwrap();
+	assert_eq!(finish(first), Ok(ProductChatUserActionResponse::Acknowledged));
+	assert_eq!(finish(second), Err(CallError::Unsupported));
+	assert_eq!(worker.sent.lock().unwrap().len(), 1);
+}
+
+#[test]
 fn pending_text_and_changes_go_in_order_without_registering_the_product_room() {
 	let (_dir, store, ctx, _) = kept_room();
 	let store = Arc::new(store);

@@ -64,7 +64,6 @@ use crate::{
 	unix_time::current_unix_millis,
 };
 
-use outbox::OutboxSender;
 use product_rooms::ProductRoomKey;
 pub use product_rooms::{
 	NativeProductRoom, NativeProductRoomActionOutcome, NativeProductRoomEdge,
@@ -75,7 +74,7 @@ pub use product_rooms::{
 };
 
 pub use migration::CHAT_SCHEMA_VERSION;
-pub use outbox::{ChatOutboxNext, ChatOutboxRoom, ChatOutboxSession, FailureAction};
+pub use outbox::{ChatOutboxNext, ChatOutboxRoom, ChatOutboxSession, FailureAction, OutboxSender};
 
 /// What this store keeps of a room configuration. The mobile hosts refuse a
 /// configuration other than the default, so the store refuses it too.
@@ -393,6 +392,8 @@ pub trait NativeChatRefusalObserver: Send + Sync {
 /// and the core sends it once.
 #[derive(Debug)]
 pub struct PendingChatUserAction {
+	/// The session that initiated the action, before it waited for a write or a Worker.
+	pub sender: OutboxSender,
 	/// The product of the room.
 	pub product_id: ProductId,
 	/// The action.
@@ -405,7 +406,7 @@ pub struct PendingChatUserAction {
 #[derive(Debug)]
 enum PendingUndo {
 	Direct(ChatActionUndo),
-	Tracked(Arc<()>),
+	Tracked(Arc<OutboxSender>),
 }
 
 /// What refusing a user action undoes in the store.
@@ -496,9 +497,29 @@ impl PendingChatUserAction {
 /// Edits and reactions in commit order, including actions already sent by a
 /// runtime another one replaced. Dropping the action expires its ticket.
 #[derive(Default)]
-struct PendingUndos(Vec<(Weak<()>, ChatActionUndo)>);
+struct PendingUndos(Vec<(Weak<OutboxSender>, ChatActionUndo)>);
 
 impl PendingUndos {
+	/// Direct edits and reactions on accepted messages have no durable entry.
+	/// Hide their optimistic rows from a replacement session until settlement.
+	/// Keep the ordering guard through the read so another optimistic write
+	/// cannot commit between collecting these orders and selecting the rows.
+	fn visibility(&self, store: &SqliteChatStore) -> String {
+		let hidden: Vec<String> = self
+			.0
+			.iter()
+			.filter_map(|(ticket, undo)| {
+				let (message, _) = undo.target()?;
+				(!ticket.upgrade()?.is_current(store)).then(|| message.order.to_string())
+			})
+			.collect();
+		if hidden.is_empty() {
+			VISIBLE_TO_ACCOUNT.to_owned()
+		} else {
+			format!("{VISIBLE_TO_ACCOUNT} AND order_seq NOT IN ({})", hidden.join(","))
+		}
+	}
+
 	fn track(&mut self, mut action: PendingChatUserAction) -> Option<PendingChatUserAction> {
 		let PendingUndo::Direct(undo) = action.undo else {
 			unreachable!("only the store tracks newly committed actions");
@@ -513,7 +534,7 @@ impl PendingUndos {
 			self.0.retain(|(_, prior)| prior.target() != undo.target());
 			return None;
 		}
-		let ticket = Arc::new(());
+		let ticket = Arc::new(action.sender.clone());
 		self.0.push((Arc::downgrade(&ticket), undo));
 		action.undo = PendingUndo::Tracked(ticket);
 		Some(action)
@@ -1153,6 +1174,8 @@ pub struct SqliteChatStore {
 	/// and while a verdict is written, so the core sees the actions in the
 	/// order of their commits and a verdict sees every later action.
 	user_action_order: Arc<async_lock::Mutex<PendingUndos>>,
+	/// Claimed changes that have not reached a Worker call in this process.
+	undispatched: Arc<Mutex<BTreeSet<i64>>>,
 	/// Who hears the refusals of each room while the user has it open.
 	refusals: Arc<Mutex<Vec<RefusalSubscription>>>,
 }
@@ -1221,6 +1244,7 @@ impl SqliteChatStore {
 			routes: Arc::default(),
 			worker_owner: None,
 			user_action_order: Arc::default(),
+			undispatched: Arc::default(),
 			refusals: Arc::new(Mutex::new(Vec::new())),
 			room_support: CHAT_HOST_SUPPORT,
 		})
@@ -1403,6 +1427,8 @@ impl SqliteChatStore {
 	) -> Result<Vec<NativeChatRoom>, ChatStoreError> {
 		let product = product_id.clone();
 		let account = self.signed_in_account();
+		let pending = self.user_action_order.lock().await;
+		let visible = pending.visibility(self);
 		let rooms = self
 			.read(move |conn| {
 				let mut stmt = conn.prepare(&format!(
@@ -1413,7 +1439,7 @@ impl SqliteChatStore {
 					.collect::<Result<Vec<_>, _>>()?;
 				rooms
 					.iter()
-					.map(|room| room_summary(conn, &product, room, account.as_ref()))
+					.map(|room| room_summary(conn, &product, room, account.as_ref(), &visible))
 					.collect()
 			})
 			.await?;
@@ -1429,10 +1455,12 @@ impl SqliteChatStore {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
 		let account = self.signed_in_account();
+		let pending = self.user_action_order.lock().await;
+		let visible = pending.visibility(self);
 		let room = self
 			.read(move |conn| {
 				load_room(conn, &product, &room_id)?
-					.map(|room| room_summary(conn, &product, &room, account.as_ref()))
+					.map(|room| room_summary(conn, &product, &room, account.as_ref(), &visible))
 					.transpose()
 			})
 			.await?;
@@ -1451,6 +1479,8 @@ impl SqliteChatStore {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
 		let account = self.signed_in_account();
+		let pending = self.user_action_order.lock().await;
+		let visible = pending.visibility(self);
 		let messages = self
 			.read(move |conn| {
 				let Some(room) = load_room(conn, &product, &room_id)? else {
@@ -1461,27 +1491,18 @@ impl SqliteChatStore {
 					r#"
 						SELECT {MESSAGE_COLUMNS}
 						FROM chat_messages
-						WHERE chat_key = ?1 AND (?2 IS NULL OR order_seq > ?2)
-							AND NOT EXISTS (
-								SELECT 1 FROM chat_outbox AS pending
-								WHERE pending.stored_id = chat_messages.stored_id
-									AND pending.stored_order = chat_messages.order_seq
-									AND pending.account IS NOT ?4
-									AND chat_messages.status IN (?5, ?6)
-							)
+						WHERE {visible} AND chat_key = ?2 AND (?3 IS NULL OR order_seq > ?3)
 						ORDER BY order_seq ASC
-						LIMIT ?3
+						LIMIT ?4
 					"#
 				))?;
 				let rows = stmt
 					.query_map(
 						params![
+							account.as_ref().map(|key| key.as_slice()),
 							room.chat_key,
 							after_order,
 							limit,
-							account.as_ref().map(|key| key.as_slice()),
-							status_code(ChatMessageStatus::Preparing),
-							status_code(ChatMessageStatus::Failed)
 						],
 						message_row_from,
 					)?
@@ -1719,10 +1740,10 @@ impl SqliteChatStore {
 						revision_edited_at: current.revision_edited_at,
 					},
 				};
-				if sender.change(conn, &room, &action, &undo)? {
+				if outbox::change(&sender, conn, &room, &action, &undo)? {
 					return Ok((native_message_from_row(conn, &row)?, Vec::new()));
 				}
-				let actions = pending_actions(owner, &product, &room, action, undo);
+				let actions = pending_actions(owner, &sender, &product, &room, action, undo);
 				Ok((native_message_from_row(conn, &row)?, actions))
 			})
 			.await?;
@@ -1766,10 +1787,10 @@ impl SqliteChatStore {
 				};
 				let message = acted_message(conn, stored_id)?;
 				let undo = ChatActionUndo::RemoveReaction { message, emoji };
-				if sender.change(conn, &room, &action, &undo)? {
+				if outbox::change(&sender, conn, &room, &action, &undo)? {
 					return Ok(Vec::new());
 				}
-				Ok(pending_actions(owner, &product, &room, action, undo))
+				Ok(pending_actions(owner, &sender, &product, &room, action, undo))
 			})
 			.await?;
 		self.submit(&mut order, actions).await;
@@ -1809,10 +1830,10 @@ impl SqliteChatStore {
 				};
 				let message = acted_message(conn, stored_id)?;
 				let undo = ChatActionUndo::RestoreReaction { message, emoji };
-				if sender.change(conn, &room, &action, &undo)? {
+				if outbox::change(&sender, conn, &room, &action, &undo)? {
 					return Ok(Vec::new());
 				}
-				Ok(pending_actions(owner, &product, &room, action, undo))
+				Ok(pending_actions(owner, &sender, &product, &room, action, undo))
 			})
 			.await?;
 		self.submit(&mut order, actions).await;
@@ -1904,7 +1925,7 @@ impl SqliteChatStore {
 				let undo = ChatActionUndo::FailMessage {
 					message: ActedMessage { stored_id, order },
 				};
-				let actions = pending_actions(owner, &product, &room, action, undo);
+				let actions = pending_actions(owner, &sender, &product, &room, action, undo);
 				Ok((NativeChatSentMessage { message, route }, actions))
 			})
 			.await?;
@@ -1921,8 +1942,9 @@ impl SqliteChatStore {
 	) -> Result<NativeChatSeenOutcome, ChatStoreError> {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
-		let mut order = self.user_action_order.lock().await;
 		let owner = self.user_action_owner();
+		let sender = OutboxSender::capture(self);
+		let mut order = self.user_action_order.lock().await;
 		let (outcome, actions) = self
 			.write(move |conn| {
 				let room = host_stored_room(conn, &product, &room_id)?;
@@ -1945,7 +1967,7 @@ impl SqliteChatStore {
 					reactions: count_u32(reactions),
 					commit_revision: revision,
 				};
-				Ok((outcome, seen_actions(owner, &product, &room, seen)))
+				Ok((outcome, seen_actions(owner, &sender, &product, &room, seen)))
 			})
 			.await?;
 		self.submit(&mut order, actions).await;
@@ -1963,8 +1985,9 @@ impl SqliteChatStore {
 	) -> Result<NativeChatSeenOutcome, ChatStoreError> {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
-		let mut order = self.user_action_order.lock().await;
 		let owner = self.user_action_owner();
+		let sender = OutboxSender::capture(self);
+		let mut order = self.user_action_order.lock().await;
 		let (outcome, actions) = self
 			.write(move |conn| {
 				let room = host_stored_room(conn, &product, &room_id)?;
@@ -2011,7 +2034,7 @@ impl SqliteChatStore {
 					commit_revision_in(conn)?
 				};
 				let outcome = NativeChatSeenOutcome { messages, reactions, commit_revision };
-				Ok((outcome, seen_actions(owner, &product, &room, seen)))
+				Ok((outcome, seen_actions(owner, &sender, &product, &room, seen)))
 			})
 			.await?;
 		self.submit(&mut order, actions).await;
@@ -2074,6 +2097,7 @@ impl SqliteChatStore {
 		verdict: ChatUserActionVerdict,
 	) -> Result<(), ChatStoreError> {
 		let undo = pending.settle(action.undo, &verdict);
+		let reveal = undo.target().is_some() && !action.sender.is_current(self);
 		if matches!(undo, ChatActionUndo::Nothing) {
 			return Ok(());
 		}
@@ -2107,7 +2131,7 @@ impl SqliteChatStore {
 						});
 					},
 				};
-				if changed {
+				if changed || reveal {
 					bump_revision(conn)?;
 				}
 				Ok(false)
@@ -2116,7 +2140,7 @@ impl SqliteChatStore {
 		// Only a refusal that still changed what the user sees is news: a later
 		// change, or a message the room keeps again under the same id, makes it
 		// stale.
-		if let Some(refusal) = refusal.filter(|_| undone) {
+		if let Some(refusal) = refusal.filter(|_| undone && action.sender.is_current(self)) {
 			self.publish_refusal(&product_id, &room_id, refusal);
 		}
 		Ok(())
@@ -2163,17 +2187,38 @@ impl SqliteChatStore {
 	) -> Result<Vec<NativeChatMessage>, ChatStoreError> {
 		let product = product_id.clone();
 		let pattern = format!("%{}%", escape_like(query));
-		self.read(move |conn| {
-			let limit = i64::from(limit.min(200));
-			let mut stmt = conn.prepare(
-				"SELECT m.stored_id, m.chat_key, m.room_id, m.author, m.origin_participant_id, m.timestamp, m.body, m.body_kind, m.searchable_content, m.status, m.reply_to, m.edited_at, m.request, m.unread, m.order_seq, m.revision_body, m.revision_edited_at, m.reply_to_pending FROM chat_messages m JOIN chat_rooms r ON r.chat_key = m.chat_key WHERE r.product_id = ?1 AND m.searchable_content LIKE ?2 ESCAPE '\\' ORDER BY m.order_seq DESC LIMIT ?3",
-			)?;
-			let rows = stmt
-				.query_map(params![product.as_str(), pattern, limit], message_row_from)?
-				.collect::<Result<Vec<_>, _>>()?;
-			rows.iter().map(|row| native_message_from_row(conn, row)).collect()
-		})
-		.await
+		let account = self.signed_in_account();
+		let pending = self.user_action_order.lock().await;
+		let visible = pending.visibility(self);
+		let messages = self
+			.read(move |conn| {
+				let limit = i64::from(limit.min(200));
+				let mut stmt = conn.prepare(&format!(
+					r#"
+						SELECT {MESSAGE_COLUMNS}
+						FROM chat_messages
+						WHERE {visible}
+							AND chat_key IN (SELECT chat_key FROM chat_rooms WHERE product_id = ?2)
+							AND searchable_content LIKE ?3 ESCAPE '\'
+						ORDER BY order_seq DESC
+						LIMIT ?4
+					"#
+				))?;
+				let rows = stmt
+					.query_map(
+						params![
+							account.as_ref().map(|key| key.as_slice()),
+							product.as_str(),
+							pattern,
+							limit
+						],
+						message_row_from,
+					)?
+					.collect::<Result<Vec<_>, _>>()?;
+				rows.iter().map(|row| native_message_from_row(conn, row)).collect()
+			})
+			.await?;
+		Ok(if self.signed_in_account() == account { messages } else { Vec::new() })
 	}
 
 	/// All product rooms of `product_id` as the product list sees them.
@@ -2709,6 +2754,15 @@ struct MessageRow {
 const ROOM_COLUMNS: &str = "product_id, room_id, chat_key, name, icon, description, placeholder, footer, config, config_generation, preview, badge_kind, badge_count, created_at, updated_at, user_actions";
 const MESSAGE_COLUMNS: &str = "stored_id, chat_key, room_id, author, origin_participant_id, timestamp, body, body_kind, searchable_content, status, reply_to, edited_at, request, unread, order_seq, revision_body, revision_edited_at, reply_to_pending";
 
+// Even a delivered message can still show an optimistic edit or reaction.
+// Its outbox row, not its receipt, decides whether it is private to ?1.
+const VISIBLE_TO_ACCOUNT: &str = r#"NOT EXISTS (
+	SELECT 1 FROM chat_outbox AS pending
+	WHERE pending.stored_id = chat_messages.stored_id
+		AND pending.stored_order = chat_messages.order_seq
+		AND pending.account IS NOT ?1
+)"#;
+
 fn room_from_row(row: &Row<'_>) -> rusqlite::Result<RoomRow> {
 	Ok(RoomRow {
 		room_id: row.get(1)?,
@@ -2880,6 +2934,7 @@ fn room_summary(
 	product_id: &ProductId,
 	room: &RoomRow,
 	account: Option<&[u8; 32]>,
+	visible: &str,
 ) -> Result<NativeChatRoom, ChatStoreError> {
 	let config = room_config(room);
 	let badge_kind = room_badge_kind(room.badge_kind)?;
@@ -2897,13 +2952,7 @@ fn room_summary(
 		r#"
 			SELECT {MESSAGE_COLUMNS}
 			FROM chat_messages
-			WHERE chat_key = ?1 AND body_kind != 2 AND NOT EXISTS (
-				SELECT 1 FROM chat_outbox AS pending
-				WHERE pending.stored_id = chat_messages.stored_id
-					AND pending.stored_order = chat_messages.order_seq
-					AND pending.account IS NOT ?2
-					AND chat_messages.status IN (?3, ?4)
-			)
+			WHERE {visible} AND chat_key = ?2 AND body_kind != 2
 			ORDER BY order_seq DESC
 			LIMIT 1
 		"#
@@ -2911,12 +2960,7 @@ fn room_summary(
 	let last = conn
 		.query_row(
 			&sql,
-			params![
-				room.chat_key,
-				account.map(|key| key.as_slice()),
-				status_code(ChatMessageStatus::Preparing),
-				status_code(ChatMessageStatus::Failed)
-			],
+			params![account.map(|key| key.as_slice()), room.chat_key],
 			message_row_from,
 		)
 		.optional()?;
@@ -3285,6 +3329,7 @@ fn routing_owner(owner: Option<i64>, room: &RoomRow) -> Option<i64> {
 /// A routed user action or a local change that supersedes pending undos.
 fn pending_actions(
 	owner: Option<i64>,
+	sender: &OutboxSender,
 	product_id: &ProductId,
 	room: &RoomRow,
 	action: ChatUserAction,
@@ -3295,6 +3340,7 @@ fn pending_actions(
 		return Vec::new();
 	}
 	vec![PendingChatUserAction {
+		sender: sender.clone(),
 		product_id: product_id.clone(),
 		request: ProductChatUserActionRequest { room_id: room.room_id.clone(), action },
 		owner,
@@ -3305,6 +3351,7 @@ fn pending_actions(
 /// One `Seen` user action for each message of `seen`, by stored id.
 fn seen_actions(
 	owner: Option<i64>,
+	sender: &OutboxSender,
 	product_id: &ProductId,
 	room: &RoomRow,
 	seen: Vec<String>,
@@ -3313,7 +3360,7 @@ fn seen_actions(
 		.flat_map(|stored_id| {
 			let message_id = chat_product_message_id(&room.chat_key, &stored_id);
 			let action = ChatUserAction::Seen { message_id };
-			pending_actions(owner, product_id, room, action, ChatActionUndo::Nothing)
+			pending_actions(owner, sender, product_id, room, action, ChatActionUndo::Nothing)
 		})
 		.collect()
 }

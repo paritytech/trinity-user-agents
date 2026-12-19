@@ -46,9 +46,9 @@ use truapi::{CallError, CancellationToken, ProductId, latest};
 use crate::{
 	Spawner,
 	chat_store::{
-		ChatOutboxRoom, ChatStoreError, PendingChatUserAction, ProductRoomActionAnswer,
-		ProductRoomHub, ProductRoomLink, ProductRoomPageAnswer, ProductRoomReactionsAnswer,
-		SqliteChatStore, UserActionRegistration, UserActionSink,
+		ChatOutboxRoom, ChatStoreError, OutboxSender, PendingChatUserAction,
+		ProductRoomActionAnswer, ProductRoomHub, ProductRoomLink, ProductRoomPageAnswer,
+		ProductRoomReactionsAnswer, SqliteChatStore, UserActionRegistration, UserActionSink,
 	},
 	host_logic::chat_rooms::{ChatUserActionVerdict, chat_user_action_verdict},
 	platform::{
@@ -140,6 +140,27 @@ impl Installed {
 			Either::Right((answer, _)) => self.current().then_some(answer),
 		}
 	}
+
+	/// A queued action can wait for a Worker, but cannot wait across logins.
+	/// Once dispatched, the actual verdict still settles the original write.
+	async fn before_dispatch<T>(
+		&self,
+		sender: &OutboxSender,
+		request: impl Future<Output = T>,
+	) -> Option<T> {
+		if !sender.is_current(&self.store) {
+			return None;
+		}
+		let wait = self.while_current(request);
+		let result = match sender.lifetime() {
+			Some(lifetime) => match future::select(lifetime.cancelled(), pin!(wait)).await {
+				Either::Left(_) => return None,
+				Either::Right((result, _)) => result?,
+			},
+			None => wait.await?,
+		};
+		sender.is_current(&self.store).then_some(result)
+	}
 }
 
 /// The Worker connection of one product, and the rooms it registered.
@@ -175,6 +196,7 @@ enum QueuedAction {
 }
 
 struct ProductRoomAction {
+	sender: OutboxSender,
 	product_id: ProductId,
 	/// The configuration generation of the room when the user acted.
 	generation: u32,
@@ -435,10 +457,10 @@ impl ChatUserActions {
 	async fn send(&self, action: &PendingChatUserAction) -> ChatUserActionVerdict {
 		let installed = self.installed();
 		let replaced = ChatUserActionVerdict::Refused {
-			reason: "another runtime took the store's user actions",
+			reason: "the originating runtime or chat session ended",
 			product_reason: None,
 		};
-		if !installed.current() {
+		if !installed.current() || !action.sender.is_current(&installed.store) {
 			return replaced;
 		}
 		// Held from the wait for the Worker to the answer, so the Worker stays
@@ -448,7 +470,7 @@ impl ChatUserActions {
 			WORKER_READY_LIMIT,
 			self.ready_link(&action.product_id, &action.request.room_id),
 		);
-		let Some(ready) = installed.while_current(ready).await else {
+		let Some(ready) = installed.before_dispatch(&action.sender, ready).await else {
 			return replaced;
 		};
 		let Some(link) = ready else {
@@ -480,7 +502,10 @@ impl ChatUserActions {
 	async fn send_to_product_room(&self, action: &ProductRoomAction) -> ProductRoomActionAnswer {
 		let room_id = &action.request.room_id;
 		let installed = self.installed();
-		if !installed.current() || action.answer.is_canceled() {
+		if !installed.current() ||
+			!action.sender.is_current(&installed.store) ||
+			action.answer.is_canceled()
+		{
 			return Err(CallError::Unsupported);
 		}
 		self.check_action_room(action).await?;
@@ -492,13 +517,16 @@ impl ChatUserActions {
 		let _hold = self.hold(&action.product_id);
 		let ready =
 			self.within(WORKER_READY_LIMIT, self.product_room_link(&action.product_id, room_id));
-		let Some(Some(link)) = installed.while_current(ready).await else {
+		let Some(Some(link)) = installed.before_dispatch(&action.sender, ready).await else {
 			// No Worker of the product started in time, so the product never
 			// heard of the action.
 			return Err(CallError::Unsupported);
 		};
 		self.check_action_room(action).await?;
-		if !installed.current() || action.answer.is_canceled() {
+		if !installed.current() ||
+			!action.sender.is_current(&installed.store) ||
+			action.answer.is_canceled()
+		{
 			return Err(CallError::Unsupported);
 		}
 		let answer = installed
@@ -726,8 +754,14 @@ impl ProductRoomLink for ProductRoomRoute {
 			return Box::pin(future::ready(Err(CallError::Unsupported)));
 		};
 		let (answer, answered) = oneshot::channel();
-		let action =
-			ProductRoomAction { product_id: product_id.clone(), generation, request, answer };
+		let sender = OutboxSender::capture(&actions.installed().store);
+		let action = ProductRoomAction {
+			sender,
+			product_id: product_id.clone(),
+			generation,
+			request,
+			answer,
+		};
 		actions.enqueue(product_id.clone(), QueuedAction::ProductRoom(action));
 		// A runtime that stops before the answer drops the sender: the
 		// outcome is unknown.

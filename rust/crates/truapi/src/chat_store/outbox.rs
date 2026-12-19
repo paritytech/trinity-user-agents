@@ -146,13 +146,36 @@ struct DispatchedChange {
 }
 
 impl OutboxRow {
-	fn advance_revision(&mut self, action: &ChatUserAction, edited_at: Option<u64>) {
-		let ChatUserAction::EditMessage { body, .. } = action else { return };
+	fn advance_revision(
+		&mut self,
+		conn: &Connection,
+		action: &ChatUserAction,
+		edited_at: Option<u64>,
+	) -> Result<(), ChatStoreError> {
+		let ChatUserAction::EditMessage { body, .. } = action else { return Ok(()) };
 		if let Some(previous) = &mut self.previous {
+			// The preceding SQL body can be a coalesced edit the Worker never saw.
+			if let Some(stored) = &self.stored {
+				conn.execute(
+					r#"
+					UPDATE chat_messages
+					SET revision_body = ?1, revision_edited_at = ?2
+					WHERE stored_id = ?3 AND order_seq = ?4 AND edited_at = ?5
+				"#,
+					params![
+						previous.body,
+						previous.edited_at.map(to_i64),
+						stored.stored_id,
+						stored.order,
+						edited_at.map(to_i64)
+					],
+				)?;
+			}
 			previous.revision_body = Some(core::mem::replace(&mut previous.body, body.encode()));
 			previous.revision_edited_at = previous.edited_at;
 			previous.edited_at = edited_at;
 		}
+		Ok(())
 	}
 }
 
@@ -182,21 +205,43 @@ struct RawOutboxRow {
 
 /// The account and runtime at the start of a native write, checked again
 /// inside the transaction so a queued write cannot follow an account switch.
+#[derive(Clone, Debug)]
 pub struct OutboxSender {
 	binding: Option<Weak<ChatOutboxSession>>,
 	key: Option<[u8; 32]>,
+	lifetime: Option<CancellationToken>,
 }
 
 impl OutboxSender {
 	/// Capture the session of a native write before it waits for the database.
+	///
+	/// A second login with the same key does not renew a captured sender.
 	pub fn capture(store: &SqliteChatStore) -> Self {
 		let binding = store.lock_routes().outbox_session.clone();
-		let key = binding
-			.as_ref()
-			.and_then(Weak::upgrade)
-			.and_then(|current| current.session.current())
-			.map(|info| info.public_key);
-		Self { binding, key }
+		let active = binding.as_ref().and_then(Weak::upgrade);
+		// Take the lifetime first. A replacement between the two reads
+		// cancels it, even if the same account signs in again.
+		let lifetime = active.as_ref().and_then(|current| current.session.lifetime());
+		let key = active.and_then(|current| current.session.current()).map(|info| info.public_key);
+		Self { binding, key, lifetime }
+	}
+
+	/// The cancellation token of the initiating session, if one was active.
+	///
+	/// Ends on sign-out or replacement, not on a name refresh.
+	pub fn lifetime(&self) -> Option<&CancellationToken> {
+		self.lifetime.as_ref()
+	}
+
+	/// Whether the original session can still dispatch on this store.
+	///
+	/// A store without a session provider cannot hand its queued actions to
+	/// a session installed later.
+	pub fn is_current(&self, store: &SqliteChatStore) -> bool {
+		if self.binding.is_none() {
+			return store.lock_routes().outbox_session.is_none();
+		}
+		self.account().is_ok()
 	}
 
 	/// `None` denotes a store without a session provider. A provider that
@@ -205,55 +250,58 @@ impl OutboxSender {
 		let Some(binding) = &self.binding else { return Ok(None) };
 		let active = binding.upgrade().ok_or(ChatStoreError::NotConfigured)?;
 		let key = active.session.current().ok_or(ChatStoreError::NotConfigured)?.public_key;
-		if !active.is_current() || Some(key) != self.key {
+		if !active.is_current() ||
+			Some(key) != self.key ||
+			self.lifetime().is_none_or(CancellationToken::is_cancelled)
+		{
 			return Err(ChatStoreError::NotConfigured);
 		}
 		Ok(Some(key))
 	}
+}
 
-	/// Fold an optimistic host write into its original send, if still pending.
-	pub fn change(
-		&self,
-		conn: &Connection,
-		room: &RoomRow,
-		action: &ChatUserAction,
-		undo: &ChatActionUndo,
-	) -> Result<bool, ChatStoreError> {
-		let Some((message, _)) = undo.target() else { return Ok(false) };
-		let Some(mut row) = select_rows(
-			conn,
-			"stored_id = ?1 AND stored_order = ?2",
-			params![message.stored_id, message.order],
-		)?
-		.pop() else {
-			return Ok(false);
-		};
-		let account = self.account()?.ok_or(ChatStoreError::NotConfigured)?;
-		if row.entry.binding.generation != room.config_generation ||
-			row.account != account ||
-			matches!(row.entry.state, ChatOutboxState::Failed(_))
-		{
-			return Err(ChatStoreError::UnknownMessage);
-		}
-		match (action, undo) {
-			(
-				ChatUserAction::EditMessage { body, .. },
-				ChatActionUndo::RevertEdit { edited_at, previous, .. },
-			) => {
-				row.previous.get_or_insert_with(|| previous.clone());
-				row.entry.edit(body.clone(), *edited_at);
-			},
-			(ChatUserAction::ReactionPlaced { emoji, .. }, _) => {
-				row.entry.place_reaction(emoji);
-			},
-			(ChatUserAction::ReactionRemoved { emoji, .. }, _) => {
-				row.entry.remove_reaction(emoji);
-			},
-			_ => return Ok(false),
-		}
-		write_entry(conn, &row)?;
-		Ok(true)
+/// Fold an optimistic host write into its original send, if still pending.
+pub fn change(
+	sender: &OutboxSender,
+	conn: &Connection,
+	room: &RoomRow,
+	action: &ChatUserAction,
+	undo: &ChatActionUndo,
+) -> Result<bool, ChatStoreError> {
+	let Some((message, _)) = undo.target() else { return Ok(false) };
+	let Some(mut row) = select_rows(
+		conn,
+		"stored_id = ?1 AND stored_order = ?2",
+		params![message.stored_id, message.order],
+	)?
+	.pop() else {
+		return Ok(false);
+	};
+	let account = sender.account()?.ok_or(ChatStoreError::NotConfigured)?;
+	if row.entry.binding.generation != room.config_generation ||
+		row.account != account ||
+		matches!(row.entry.state, ChatOutboxState::Failed(_))
+	{
+		return Err(ChatStoreError::UnknownMessage);
 	}
+	match (action, undo) {
+		(
+			ChatUserAction::EditMessage { body, .. },
+			ChatActionUndo::RevertEdit { edited_at, previous, .. },
+		) => {
+			row.previous.get_or_insert_with(|| previous.clone());
+			row.entry.edit(body.clone(), *edited_at);
+		},
+		(ChatUserAction::ReactionPlaced { emoji, .. }, _) => {
+			row.entry.place_reaction(emoji);
+		},
+		(ChatUserAction::ReactionRemoved { emoji, .. }, _) => {
+			row.entry.remove_reaction(emoji);
+		},
+		_ => return Ok(false),
+	}
+	write_entry(conn, &row)?;
+	Ok(true)
 }
 
 /// Bind a host send to the exact room generation that accepted it.
@@ -498,6 +546,8 @@ impl SqliteChatStore {
 		product_id: &ProductId,
 		room_id: &str,
 	) -> Result<Option<ChatOutboxNext>, ChatStoreError> {
+		let _dispatch = self.outbox_dispatch_guard().await;
+		let undispatched = self.undispatched.clone();
 		let owner = self.user_action_owner();
 		let account = *account;
 		let product = product_id.clone();
@@ -511,10 +561,17 @@ impl SqliteChatStore {
 				generation: room.config_generation,
 			};
 			for mut row in room_rows(conn, &account, &room.chat_key)? {
+				// Cancellation can drop the claim future after the write commits
+				// but before dispatch. Only this process can prove it did not send.
+				if undispatched.lock().expect("chat claims mutex poisoned").remove(&row.seq) &&
+					row.in_flight.take().is_some()
+				{
+					write_entry(conn, &row)?;
+				}
 				// A crash or takeover cut a change off after dispatch. Only a
 				// NewMessage has an idempotent retry contract.
 				if let Some(change) = row.in_flight.take() {
-					row.advance_revision(&change.action, change.edited_at);
+					row.advance_revision(conn, &change.action, change.edited_at)?;
 					row.entry.settle(
 						&change.action,
 						&ChatOutboxStep::GaveUp { reason: "the sender stopped before the answer" },
@@ -631,10 +688,18 @@ impl SqliteChatStore {
 				row.in_flight =
 					Some(DispatchedChange { action: next.action, edited_at: next.edited_at });
 				write_entry(conn, &row)?;
+				store.undispatched.lock().expect("chat claims mutex poisoned").insert(next.seq);
 			}
 			Ok(true)
 		})
 		.await
+	}
+
+	/// Mark the start of a Worker call under the dispatch guard.
+	///
+	/// After this point a missing answer is ambiguous, even across takeover.
+	pub fn outbox_dispatch_started(&self, seq: i64) {
+		self.undispatched.lock().expect("chat claims mutex poisoned").remove(&seq);
 	}
 
 	/// Keep a message `account` wrote now in a room the product keeps in the
@@ -901,7 +966,7 @@ impl SqliteChatStore {
 				let edited_at = row.entry.edit.as_ref().map(|edit| edit.edited_at);
 				let undo = row.entry.settle(action, &step);
 				if matches!(step, ChatOutboxStep::Taken { .. } | ChatOutboxStep::GaveUp { .. }) {
-					row.advance_revision(action, sent.edited_at);
+					row.advance_revision(conn, action, sent.edited_at)?;
 				}
 				if let Some(stored) = &row.stored &&
 					still_stored(conn, stored)?

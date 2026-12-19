@@ -669,6 +669,93 @@ fn a_signed_out_sender_neither_falls_back_to_the_sink_nor_enqueues_under_a_new_a
 }
 
 #[test]
+fn search_messages_and_previews_hide_foreign_pending_content_even_after_acceptance() {
+	let (_dir, _path, store) = open_store();
+	let ctx = host_room(&store);
+	let session = SessionState::new();
+	session.set_session(outbox_session(ACCOUNT));
+	let _binding = bind_session(&store, session.clone());
+	hold_stored(&store, &ctx, "original");
+	let search = |query| block_on(store.search_messages(&ctx.product_id, query, 10)).unwrap();
+	let assert_hidden = |query| {
+		assert_eq!(search(query).len(), 1, "the writer can find the text");
+		for account in [None, Some(OTHER_ACCOUNT)] {
+			match account {
+				None => session.clear_session(),
+				Some(key) => session.set_session(outbox_session(key)),
+			}
+			assert!(search(query).is_empty(), "search must not expose a pending row");
+			assert!(messages(&store, &ctx, ROOM).is_empty(), "the message list must hide it too");
+			assert_eq!(room(&store, &ctx, ROOM).unwrap().last_message, None);
+		}
+		session.set_session(outbox_session(ACCOUNT));
+	};
+	assert_hidden("original");
+	let send = next_of(&store, &ctx).unwrap();
+	block_on(store.edit_user_message(
+		&ctx.product_id,
+		ROOM,
+		"original",
+		text("never sent"),
+		Some(4),
+	))
+	.unwrap();
+	block_on(store.edit_user_message(
+		&ctx.product_id,
+		ROOM,
+		"original",
+		text("private edit"),
+		Some(5),
+	))
+	.unwrap();
+	settle(&store, &ctx, &send, taken());
+	assert_eq!(status_of(&store, &ctx, "original"), ChatMessageStatus::Sent);
+	assert_hidden("private edit");
+	let edit = next_of(&store, &ctx).unwrap();
+	settle(&store, &ctx, &edit, taken());
+	session.set_session(outbox_session(OTHER_ACCOUNT));
+	assert_eq!(search("private edit").len(), 1, "the accepted change is no longer pending");
+	assert_eq!(
+		search("private edit")[0].revision.as_ref().unwrap().body,
+		text("text of original"),
+		"the superseded draft is not the accepted revision"
+	);
+}
+
+#[test]
+fn repeated_denials_restore_the_body_revision_and_reaction_without_failing_the_send() {
+	use crate::host_logic::chat_rooms::{self, CHAT_OUTBOX_REFUSAL_LIMIT, ChatOutboxAttempt};
+	let (_dir, _path, store) = open_store();
+	let ctx = host_room(&store);
+	let _binding = bind_account(&store);
+	hold_stored(&store, &ctx, "pending");
+	let send = next_of(&store, &ctx).unwrap();
+	let mut expected = messages(&store, &ctx, ROOM);
+	expected[0].status = ChatMessageStatus::Sent;
+	expected[0].outbox = None;
+	block_on(store.edit_user_message(&ctx.product_id, ROOM, "pending", text("denied"), Some(5)))
+		.unwrap();
+	block_on(store.place_user_reaction(&ctx.product_id, ROOM, "pending", "👍")).unwrap();
+	settle(&store, &ctx, &send, taken());
+	for _ in 0..2 {
+		for count in 0..CHAT_OUTBOX_REFUSAL_LIMIT {
+			let change = next_of(&store, &ctx).unwrap();
+			assert_eq!(change.refusals, count);
+			let denied = ChatOutboxAttempt::Answered(Box::new(Err(truapi::CallError::Denied)));
+			let step = chat_rooms::chat_outbox_step(
+				&change.action,
+				change.binding.storage,
+				change.refusals,
+				denied,
+			);
+			settle(&store, &ctx, &change, step);
+		}
+	}
+	assert_eq!(messages(&store, &ctx, ROOM), expected);
+	assert_eq!(next_of(&store, &ctx), None);
+}
+
+#[test]
 fn a_read_receipt_settles_the_pending_send_but_keeps_its_unsent_changes() {
 	let (_dir, _path, store) = open_store();
 	let ctx = host_room(&store);
@@ -734,7 +821,16 @@ fn an_edit_dispatched_before_a_crash_does_not_go_again_on_reopen() {
 	settle(&store, &ctx, &send, taken());
 	let edit = next_of(&store, &ctx).unwrap();
 	let room = ChatOutboxRoom { product_id: ctx.product_id.clone(), room_id: ROOM.into() };
-	assert_eq!(block_on(store.claim_outbox_action(ACCOUNT, room, edit)), Ok(true));
+	assert_eq!(block_on(store.claim_outbox_action(ACCOUNT, room.clone(), edit.clone())), Ok(true));
+	drop(binding);
+	let binding = bind_account(&store);
+	assert_eq!(
+		next_of(&store, &ctx),
+		Some(edit.clone()),
+		"a cancelled pre-dispatch claim is still unsent"
+	);
+	assert_eq!(block_on(store.claim_outbox_action(ACCOUNT, room, edit.clone())), Ok(true));
+	store.outbox_dispatch_started(edit.seq);
 	drop(binding);
 	block_on(store.close()).unwrap();
 	let reopened = block_on(SqliteChatStore::open(&path)).unwrap();

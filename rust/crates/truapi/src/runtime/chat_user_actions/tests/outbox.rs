@@ -40,6 +40,93 @@ fn failures(fixture: &Fixture) -> Vec<u32> {
 }
 
 #[test]
+fn an_edit_queued_behind_a_send_cannot_follow_the_next_account() {
+	let fixture = fixture();
+	let worker = fixture.ready_worker(1);
+	let login = session(ACCOUNT);
+	let _binding = fixture.actions.bind_outbox(&fixture.store, login.clone());
+	fixture.send("accepted");
+	wait_until(|| worker.sent().len() == 1, "the Worker receives the original");
+	worker.answer(accepted());
+	wait_until(|| failures(&fixture).is_empty(), "the original has left the outbox");
+	fixture.send("blocking");
+	wait_until(|| worker.sent().len() == 2, "the room gate is held by a pending send");
+	let product = &fixture.ctx.product_id;
+	let edit = ChatMessageBody::Text { text: "private".into() };
+	block_on(fixture.store.edit_user_message(product, ROOM, "accepted", edit, Some(10))).unwrap();
+	login.set_session(session([9; 32]).current().unwrap());
+	let visible = || block_on(fixture.store.messages(product, ROOM, None, None)).unwrap();
+	wait_until(|| visible().len() == 1, "refusing the unsent edit reveals the original");
+	let original = visible().remove(0);
+	assert_eq!(
+		(original.body, original.status, original.revision),
+		(ChatMessageBody::Text { text: "accepted".into() }, ChatMessageStatus::Sent, None)
+	);
+	assert_eq!(worker.sent().len(), 2, "no action reached the replacement session");
+}
+
+#[test]
+fn signing_back_in_with_the_same_key_does_not_authorize_a_queued_action() {
+	let fixture = fixture();
+	let worker = fixture.ready_worker(1);
+	let login = session(ACCOUNT);
+	let _binding = fixture.actions.bind_outbox(&fixture.store, login.clone());
+	fixture.send("original");
+	wait_until(|| worker.sent().len() == 1, "the Worker receives the original");
+	worker.answer(accepted());
+	wait_until(|| failures(&fixture).is_empty(), "the original was accepted");
+	let product = &fixture.ctx.product_id;
+	let gate = fixture
+		.actions
+		.room_gate(ChatOutboxRoom { product_id: product.clone(), room_id: ROOM.into() });
+	let turn = block_on(gate.lock());
+	block_on(fixture.store.place_user_reaction(product, ROOM, "original", "👍")).unwrap();
+	login.clear_session();
+	login.set_session(session(ACCOUNT).current().unwrap());
+	drop(turn);
+	wait_until(
+		|| {
+			block_on(fixture.store.messages(product, ROOM, None, None))
+				.unwrap()
+				.first()
+				.is_some_and(|message| message.reactions.is_empty())
+		},
+		"the old session's unsent reaction is undone",
+	);
+	assert_eq!(worker.sent().len(), 1);
+}
+
+#[test]
+fn a_dispatched_edit_keeps_its_actual_verdict_without_exposing_the_pending_overlay() {
+	let fixture = fixture();
+	let worker = fixture.ready_worker(1);
+	let login = session(ACCOUNT);
+	let _binding = fixture.actions.bind_outbox(&fixture.store, login.clone());
+	fixture.send("original");
+	wait_until(|| worker.sent().len() == 1, "the original reached the Worker");
+	worker.answer(accepted());
+	wait_until(|| failures(&fixture).is_empty(), "the original was accepted");
+	let product = &fixture.ctx.product_id;
+	block_on(fixture.store.edit_user_message(
+		product,
+		ROOM,
+		"original",
+		ChatMessageBody::Text { text: "draft".into() },
+		Some(10),
+	))
+	.unwrap();
+	wait_until(|| worker.sent().len() == 2, "the old session already dispatched the edit");
+	login.set_session(session([9; 32]).current().unwrap());
+	let search = || block_on(fixture.store.search_messages(product, "draft", 1)).unwrap();
+	assert!(search().is_empty(), "the verdict is still outstanding");
+	assert_eq!(block_on(fixture.store.room(product, ROOM)).unwrap().unwrap().last_message, None);
+	worker.answer(accepted());
+	wait_until(|| search().len() == 1, "the actual acceptance publishes the settled edit");
+	assert_eq!(search()[0].status, ChatMessageStatus::Sent);
+	assert_eq!(worker.sent().len(), 2);
+}
+
+#[test]
 fn a_lost_answer_retries_the_same_id_and_time_before_the_next_send() {
 	let fixture = fixture();
 	let worker = fixture.ready_worker(1);

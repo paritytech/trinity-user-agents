@@ -18,7 +18,8 @@ use truapi::{
 use super::{ANSWER_LIMIT, ChatUserActions, WORKER_READY_LIMIT, WorkerLink, malformed};
 use crate::{
 	chat_store::{
-		ChatOutboxNext, ChatOutboxRoom, ChatOutboxSession, ChatStoreError, SqliteChatStore,
+		ChatOutboxNext, ChatOutboxRoom, ChatOutboxSession, ChatStoreError, OutboxSender,
+		SqliteChatStore,
 	},
 	host_logic::{
 		chat_rooms::{
@@ -210,6 +211,7 @@ impl ChatUserActions {
 		room: &ChatOutboxRoom,
 		next: &ChatOutboxNext,
 	) -> Result<Option<ChatOutboxAttempt>, ChatStoreError> {
+		let sender = OutboxSender::capture(store);
 		let ready = async {
 			match next.binding.storage {
 				ChatRoomStorage::Host => self.ready_link(&room.product_id, &room.room_id).await,
@@ -225,9 +227,10 @@ impl ChatUserActions {
 			}));
 		};
 		let guard = store.outbox_dispatch_guard().await;
-		if !store.claim_outbox_action(account, room.clone(), next.clone()).await? ||
+		if !sender.is_current(store) ||
+			!store.claim_outbox_action(account, room.clone(), next.clone()).await? ||
 			!self.installed().current() ||
-			store.signed_in_account() != Some(account)
+			!matches!(sender.account(), Ok(Some(current)) if current == account)
 		{
 			return Ok(None);
 		}
@@ -243,6 +246,7 @@ impl ChatUserActions {
 			selected.map(|worker| worker.link.clone())
 		});
 		let Some(link) = link else { return Ok(Some(ChatOutboxAttempt::NoWorker)) };
+		store.outbox_dispatch_started(next.seq);
 		let mut sent = link.user_action(request);
 		// The link may enqueue its frame only when first polled.
 		let immediate = sent.as_mut().now_or_never();
