@@ -38,6 +38,10 @@ pub trait UserActionStore {
 	/// Capture this room declaration before waiting for a Worker or a database read.
 	fn product_declaration(&self, product_id: &ProductId, room_id: &str) -> Arc<CancellationToken>;
 
+	/// Capture the room declaration and the signing session before anything
+	/// a registration waits on, such as reading the room.
+	fn registration_scope(&self, product_id: &ProductId, room_id: &str) -> RegistrationScope;
+
 	/// Select a ready Worker and poll the call once under the declaration lock.
 	///
 	/// No registration is required. A valid registration supplies only a preference.
@@ -53,14 +57,15 @@ pub trait UserActionStore {
 	/// `connected` is checked under the store's order lock and again after
 	/// COMMIT, also when the caller dropped the future. A Worker that
 	/// disconnected meanwhile registers nothing, and the room keeps its
-	/// earlier registration or none. A registration whose `declaration`
-	/// ended before it took the lock registers nothing either: the product
-	/// registers the new declaration itself.
+	/// earlier registration or none. A registration whose declaration or
+	/// signing session in `scope` ended before it took the lock, or whose
+	/// session ended before COMMIT, registers nothing either: the product
+	/// registers the new declaration, or in the new session, itself.
 	async fn register_worker(
 		&self,
 		product_id: &ProductId,
 		room_id: &str,
-		declaration: Arc<CancellationToken>,
+		scope: RegistrationScope,
 		owner: i64,
 		connection: Option<u64>,
 		connected: impl Fn() -> bool + Send + 'static,
@@ -73,6 +78,15 @@ pub trait UserActionStore {
 		action: &PendingChatUserAction,
 		start: impl Fn(u64) -> Option<BoxFuture<'static, T>>,
 	) -> Option<BoxFuture<'static, T>>;
+}
+
+/// What a registration captures before it waits for anything.
+pub struct RegistrationScope {
+	/// Ends on the next declaration or deletion of the room.
+	pub declaration: Arc<CancellationToken>,
+	/// Ends on sign-out or a new sign-in, even to the same account, but not
+	/// on a username refresh. `None` while signed out.
+	pub session: Option<CancellationToken>,
 }
 
 /// The identity of a product-room request before any asynchronous work.

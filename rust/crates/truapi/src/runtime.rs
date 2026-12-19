@@ -458,6 +458,13 @@ pub struct ProductConnection {
 /// transient user activation.
 pub const USER_TAP_WINDOW_SECS: u64 = 5;
 
+/// What a user-action registration captures before it reads the room. A
+/// host without a chat store never has one.
+#[cfg(not(target_arch = "wasm32"))]
+pub type ChatRegistrationScope = crate::host_internal::chat_store::RegistrationScope;
+#[cfg(target_arch = "wasm32")]
+pub type ChatRegistrationScope = core::convert::Infallible;
+
 impl Drop for ProductConnection {
 	fn drop(&mut self) {
 		// This runtime owns its chain connections outright, so they go with it.
@@ -837,10 +844,11 @@ impl ProductConnection {
 		self.services.chat_user_actions().unlink(&self.product.product_id, self.core_instance);
 	}
 
-	/// The current declaration of `room_id` of this connection's product, for
-	/// a registration to capture before it reads the room. `None` on a host
-	/// without a chat store that sends user actions.
-	pub fn chat_room_declaration(&self, room_id: &str) -> Option<Arc<crate::CancellationToken>> {
+	/// The current declaration of `room_id` of this connection's product and
+	/// the signing session, for a registration to capture before it reads
+	/// the room. `None` on a host without a chat store that sends user
+	/// actions.
+	pub fn chat_registration_scope(&self, room_id: &str) -> Option<ChatRegistrationScope> {
 		#[cfg(target_arch = "wasm32")]
 		{
 			let _ = room_id;
@@ -848,29 +856,27 @@ impl ProductConnection {
 		}
 		#[cfg(not(target_arch = "wasm32"))]
 		{
-			self.services.chat_user_actions().room_declaration(&self.product.product_id, room_id)
+			self.services.chat_user_actions().registration_scope(&self.product.product_id, room_id)
 		}
 	}
 
 	/// Register `room_id` of this connection's product for user actions,
-	/// while `declaration` of the room lasts. A host without a chat store
-	/// that sends them answers `Unsupported`.
+	/// while the room declaration and signing session in `scope` last. A
+	/// host without a chat store that sends them answers `Unsupported`.
 	pub async fn register_chat_user_actions(
 		&self,
 		room_id: &str,
-		declaration: Option<Arc<crate::CancellationToken>>,
+		scope: Option<ChatRegistrationScope>,
 	) -> Result<(), CallError<latest::HostChatRegisterUserActionsError>> {
 		#[cfg(target_arch = "wasm32")]
 		{
-			let _ = (room_id, declaration);
+			let _ = (room_id, scope);
 			Err(CallError::Unsupported)
 		}
 		#[cfg(not(target_arch = "wasm32"))]
 		{
 			let actions = self.services.chat_user_actions();
-			actions
-				.register(&self.product.product_id, self.core_instance, room_id, declaration)
-				.await
+			actions.register(&self.product.product_id, self.core_instance, room_id, scope).await
 		}
 	}
 

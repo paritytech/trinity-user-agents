@@ -147,7 +147,7 @@ fn only_a_worker_registers_a_room_of_its_product_in_a_host_with_a_store() {
 			&fixture.ctx.product_id,
 			connection,
 			room_id,
-			actions.room_declaration(&fixture.ctx.product_id, room_id),
+			actions.registration_scope(&fixture.ctx.product_id, room_id),
 		))
 	};
 

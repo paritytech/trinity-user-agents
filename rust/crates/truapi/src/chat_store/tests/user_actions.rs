@@ -27,7 +27,7 @@ fn registered_room()
 		block_on(store.register_worker(
 			&ctx.product_id,
 			ROOM,
-			store.product_declaration(&ctx.product_id, ROOM),
+			store.registration_scope(&ctx.product_id, ROOM),
 			owner,
 			Some(1),
 			|| true
@@ -785,7 +785,7 @@ fn an_append_behind_the_first_registration_uses_its_worker_even_if_the_registrar
 		let mut registration = Box::pin(store.register_worker(
 			&ctx.product_id,
 			ROOM,
-			store.product_declaration(&ctx.product_id, ROOM),
+			store.registration_scope(&ctx.product_id, ROOM),
 			owner,
 			Some(9),
 			|| true,
@@ -833,7 +833,7 @@ fn a_worker_that_disconnects_during_commit_keeps_the_last_registration_or_none()
 			let mut registration = Box::pin(store.register_worker(
 				&ctx.product_id,
 				ROOM,
-				store.product_declaration(&ctx.product_id, ROOM),
+				store.registration_scope(&ctx.product_id, ROOM),
 				owner,
 				Some(2),
 				move || !linked.is_cancelled(),
@@ -876,7 +876,7 @@ fn a_worker_that_disconnects_as_its_runtime_is_replaced_leaves_no_registration()
 		let mut registration = Box::pin(store.register_worker(
 			&ctx.product_id,
 			ROOM,
-			store.product_declaration(&ctx.product_id, ROOM),
+			store.registration_scope(&ctx.product_id, ROOM),
 			owner,
 			Some(2),
 			move || !linked.is_cancelled(),
@@ -929,7 +929,7 @@ fn a_registration_whose_restore_fails_does_not_route_the_room() {
 	let registration = block_on(store.register_worker(
 		&ctx.product_id,
 		ROOM,
-		store.product_declaration(&ctx.product_id, ROOM),
+		store.registration_scope(&ctx.product_id, ROOM),
 		owner,
 		Some(8),
 		move || connected.swap(false, Ordering::SeqCst),
@@ -1009,7 +1009,7 @@ fn a_worker_that_disconnects_while_its_registration_waits_cannot_displace_the_li
 			&ctx.product_id,
 			connection,
 			ROOM,
-			actions.room_declaration(&ctx.product_id, ROOM),
+			actions.registration_scope(&ctx.product_id, ROOM),
 		)
 	};
 	assert_eq!(block_on(register(1)), Ok(()));
@@ -1093,7 +1093,7 @@ fn a_registration_waiting_behind_a_redeclaration_cannot_register_the_new_room() 
 		let mut registration = core::pin::pin!(store.register_worker(
 			&ctx.product_id,
 			ROOM,
-			store.product_declaration(&ctx.product_id, ROOM),
+			store.registration_scope(&ctx.product_id, ROOM),
 			owner,
 			Some(2),
 			|| true

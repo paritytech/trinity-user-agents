@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
 	CancellationToken, ProductId,
-	host_internal::chat_store::{ProductRequestOrigin, UserActionStore},
+	host_internal::chat_store::{ProductRequestOrigin, RegistrationScope, UserActionStore},
 	host_logic::session::SessionState,
 };
 
@@ -109,9 +109,8 @@ impl SqliteChatStore {
 		room_id: &str,
 		owner: i64,
 	) -> Result<UserActionRegistration, ChatStoreError> {
-		let declaration = self.product_declaration(product_id, room_id);
-		self.register_worker(product_id, room_id, declaration, owner, None, || true)
-			.await
+		let scope = self.registration_scope(product_id, room_id);
+		self.register_worker(product_id, room_id, scope, owner, None, || true).await
 	}
 }
 
@@ -134,6 +133,12 @@ impl UserActionStore for SqliteChatStore {
 		let declaration = Arc::new(CancellationToken::default());
 		routes.declarations.insert(key, Arc::downgrade(&declaration));
 		declaration
+	}
+
+	fn registration_scope(&self, product_id: &ProductId, room_id: &str) -> RegistrationScope {
+		let declaration = self.product_declaration(product_id, room_id);
+		let session = self.lock_routes().owner.as_ref().and_then(|owner| owner.session.lifetime());
+		RegistrationScope { declaration, session }
 	}
 
 	async fn start_product_request<T: Send + 'static>(
@@ -166,15 +171,14 @@ impl UserActionStore for SqliteChatStore {
 		&self,
 		product_id: &ProductId,
 		room_id: &str,
-		declaration: Arc<CancellationToken>,
+		scope: RegistrationScope,
 		owner: i64,
 		connection: Option<u64>,
 		connected: impl Fn() -> bool + Send + 'static,
 	) -> Result<UserActionRegistration, ChatStoreError> {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
-		let preference_session =
-			self.lock_routes().owner.as_ref().and_then(|owner| owner.session.lifetime());
+		let RegistrationScope { declaration, session: preference_session } = scope;
 		let store = self.clone();
 		let order = self.user_action_order.lock_arc().await;
 		if !connected() ||

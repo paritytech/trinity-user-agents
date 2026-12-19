@@ -75,7 +75,7 @@ fn repeated_product_declarations_end_waiting_calls_and_clear_the_worker_preferen
 			&ctx.product_id,
 			1,
 			ROOM,
-			actions.room_declaration(&ctx.product_id, ROOM),
+			actions.registration_scope(&ctx.product_id, ROOM),
 		))
 		.unwrap();
 		let link = store.product_rooms().link().unwrap();
@@ -158,7 +158,7 @@ fn the_next_login_does_not_prefer_the_previous_sessions_worker() {
 		&ctx.product_id,
 		1,
 		ROOM,
-		actions.room_declaration(&ctx.product_id, ROOM),
+		actions.registration_scope(&ctx.product_id, ROOM),
 	))
 	.unwrap();
 	let login = session.current().unwrap();
@@ -324,7 +324,7 @@ fn takeover_closes_the_old_screen_and_isolates_the_new_cache_and_worker() {
 		&ctx.product_id,
 		8,
 		ROOM,
-		previous.room_declaration(&ctx.product_id, ROOM),
+		previous.registration_scope(&ctx.product_id, ROOM),
 	))
 	.unwrap();
 	let old_hub = store.product_rooms();
@@ -365,7 +365,7 @@ fn takeover_closes_the_old_screen_and_isolates_the_new_cache_and_worker() {
 			&ctx.product_id,
 			8,
 			ROOM,
-			previous.room_declaration(&ctx.product_id, ROOM)
+			previous.registration_scope(&ctx.product_id, ROOM)
 		)),
 		Err(CallError::Unsupported)
 	);
@@ -447,7 +447,7 @@ fn a_host_registration_wait_does_not_delay_retirement_of_a_queued_product_action
 		&ctx.product_id,
 		1,
 		"stored",
-		first.room_declaration(&ctx.product_id, "stored"),
+		first.registration_scope(&ctx.product_id, "stored"),
 	))
 	.unwrap();
 	first.unlink(&ctx.product_id, 1);
