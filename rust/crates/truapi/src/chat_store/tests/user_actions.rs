@@ -233,6 +233,8 @@ fn a_late_verdict_leaves_a_message_the_room_keeps_again_under_its_id() {
 
 #[test]
 fn a_send_the_app_stopped_during_fails_when_the_app_opens_the_store_again() {
+	use crate::host_internal::chat_store::NativeChatStoreExt;
+
 	let (dir, path, store) = open_store();
 	let (sender, _actions) = mpsc::unbounded();
 	store.install_user_actions(sink(sender), signed_in());

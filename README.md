@@ -126,6 +126,8 @@ Native hosts can store product Chat rooms in a dedicated Rust SQLite database.
 The app applies [chat migrations](rust/crates/truapi/src/chat_store/migration.rs)
 to `chat.sqlite3` independently of `core.sqlite3`. The iOS notification extension
 reads the ownership and badge views without migrating the file.
+On iOS, foreground and headless startup share one import. A reset blocks
+access to the store before closing it and keeps it blocked if the close fails.
 Android and iOS import each legacy room separately. If a room has an invalid
 footer, its history stays read-only in native storage. An edited message keeps
 its latest text and the one revision that edit replaced, as an edit in the
