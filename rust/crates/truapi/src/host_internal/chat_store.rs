@@ -7,7 +7,19 @@ use futures::future::BoxFuture;
 use crate::{
 	CancellationToken, ProductId,
 	chat_store::{ChatStoreError, PendingChatUserAction, SqliteChatStore, UserActionRegistration},
+	latest::ChatFeedUpdate,
 };
+
+/// Give native storage access to the payload of a prepared feed update.
+///
+/// The store reads and applies the same update. Preparing it does not
+/// authorize a write; the feed decision must first accept it.
+pub trait PreparedChatFeedUpdateExt {
+	/// Borrow the original update without copying its message body.
+	///
+	/// Its message ids match the read used to obtain the decision.
+	fn update(&self) -> &ChatFeedUpdate;
+}
 
 /// Share the native handle's store with product executions.
 ///
@@ -18,6 +30,10 @@ pub trait NativeChatStoreExt {
 }
 
 /// Serialize Worker registration and dispatch with room declaration and deletion.
+///
+/// This private extension keeps dispatch off the public store API. The store
+/// checks the route and polls the Worker call once under the lock. The first
+/// poll must not reenter the store. The runtime waits for the answer outside it.
 pub trait UserActionStore {
 	/// Read the current host-room registration for readiness only. Dispatch
 	/// selects it again under the store's order lock.

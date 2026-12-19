@@ -28,11 +28,9 @@ use truapi::{
 };
 
 use super::{
-	ActedMessage, ChatActionUndo, ChatRoutes, ChatStoreError, ProductRoomActionAnswer,
-	ProductRoomHub, ProductRoomKey, RoomRow, SqliteChatStore, StoredRevision, UserActionOrigin,
-	advance_acted_status, bump_revision, decode_body, insert_user_message, load_message_row,
-	load_room, message_exists, new_message_id, refusal_of, room_config, status_code, still_stored,
-	to_i64, to_u32, to_u64, undo_user_action,
+	ActedMessage, ChatActionUndo, ChatRoutes, ChatStoreError, OperationError,
+	ProductRoomActionAnswer, ProductRoomHub, ProductRoomKey, RoomRow, SqliteChatStore,
+	StoredRevision, UserActionOrigin, dao, database, registration, user_actions,
 };
 use crate::{
 	NativeSubscription, ProductId, Spawner,
@@ -63,7 +61,15 @@ const HOST_STORAGE: i64 = 0;
 /// The stored code of [`ChatRoomStorage::Product`].
 const PRODUCT_STORAGE: i64 = 1;
 
-const OUTBOX_COLUMNS: &str = "seq, chat_key, message_id, sent_at, body, reply_to, edit_body, edited_at, reactions, taken_reactions, state, product_reason, refusals, stored_id, stored_order, storage, config_generation, previous_revision, in_flight, account";
+const SELECT_ROWS: &str = r#"
+	SELECT seq, chat_key, message_id, sent_at, body, reply_to, edit_body, edited_at,
+		reactions, taken_reactions, state, product_reason, refusals, stored_id, stored_order,
+		storage, config_generation, previous_revision, in_flight, account
+	FROM chat_outbox
+"#;
+const BY_SEQUENCE: &str = r#"
+	ORDER BY seq ASC
+"#;
 
 /// A room whose outbox has an action to send.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -182,10 +188,10 @@ impl OutboxRow {
 				"#,
 					params![
 						previous.body,
-						previous.edited_at.map(to_i64),
+						previous.edited_at.map(dao::to_i64),
 						stored.stored_id,
 						stored.order,
-						edited_at.map(to_i64)
+						edited_at.map(dao::to_i64)
 					],
 				)?;
 			}
@@ -248,13 +254,13 @@ impl OutboxSender {
 	/// signed out or stopped is an error, not a different send route.
 	pub fn account(&self) -> Result<Option<[u8; 32]>, ChatStoreError> {
 		let Some(binding) = &self.binding else { return Ok(None) };
-		let active = binding.upgrade().ok_or(ChatStoreError::NotConfigured)?;
-		let key = active.session.current().ok_or(ChatStoreError::NotConfigured)?.public_key;
+		let active = binding.upgrade().ok_or(OperationError::RouteExpired)?;
+		let key = active.session.current().ok_or(OperationError::SessionEnded)?.public_key;
 		if !active.is_current() ||
 			Some(key) != self.key ||
 			self.lifetime.as_ref().is_none_or(CancellationToken::is_cancelled)
 		{
-			return Err(ChatStoreError::NotConfigured);
+			return Err(OperationError::RouteExpired.into());
 		}
 		Ok(Some(key))
 	}
@@ -264,13 +270,13 @@ impl OutboxSender {
 ///
 /// No binding means a one-shot store. A detached or signed-out binding
 /// cannot silently change a queued send into a one-shot action.
-pub fn account(origin: Option<&UserActionOrigin>) -> Result<Option<[u8; 32]>, ChatStoreError> {
+pub fn account(origin: Option<&UserActionOrigin>) -> Result<Option<[u8; 32]>, OperationError> {
 	let Some(origin) = origin else { return Ok(None) };
 	let Some(binding) = &origin.outbox else { return Ok(None) };
-	let binding = binding.upgrade().ok_or(ChatStoreError::NotConfigured)?;
-	let key = binding.session.current().ok_or(ChatStoreError::NotConfigured)?.public_key;
+	let binding = binding.upgrade().ok_or(OperationError::RouteExpired)?;
+	let key = binding.session.current().ok_or(OperationError::SessionEnded)?.public_key;
 	if !binding.is_current() || !origin.is_current(&binding.store) {
-		return Err(ChatStoreError::NotConfigured);
+		return Err(OperationError::RouteExpired);
 	}
 	Ok(Some(key))
 }
@@ -286,13 +292,17 @@ pub fn change(
 	let Some((message, _)) = undo.target() else { return Ok(false) };
 	let Some(mut row) = select_rows(
 		conn,
-		"stored_id = ?1 AND stored_order = ?2",
+		const_format::concatcp!(
+			SELECT_ROWS,
+			r#"WHERE stored_id = ?1 AND stored_order = ?2"#,
+			BY_SEQUENCE
+		),
 		params![message.stored_id, message.order],
 	)?
 	.pop() else {
 		return Ok(false);
 	};
-	let account = account(origin)?.ok_or(ChatStoreError::NotConfigured)?;
+	let account = account(origin)?.ok_or(OperationError::SessionEnded)?;
 	if row.entry.binding.generation != room.config_generation ||
 		row.account != account ||
 		matches!(row.entry.state, ChatOutboxState::Failed(_))
@@ -371,15 +381,15 @@ impl WindowInput {
 		}
 		store
 			.write(move |conn| {
-				let account = sender.account()?.ok_or(ChatStoreError::NotConfigured)?;
-				let room = load_room(conn, &key.product_id, &key.room_id)?
+				let account = sender.account()?.ok_or(OperationError::SessionEnded)?;
+				let room = dao::load_room(conn, &key.product_id, &key.room_id)?
 					.ok_or(ChatStoreError::UnknownRoom)?;
 				if hub.ended() ||
 					closed.is_cancelled() ||
 					room.config_generation != generation ||
-					!room_config(&room).product_source
+					!dao::room_config(&room).product_source
 				{
-					return Err(ChatStoreError::NotConfigured);
+					return Err(OperationError::RouteExpired.into());
 				}
 				let edit = matches!(input, WindowInput::Edit(..));
 				match input {
@@ -393,7 +403,7 @@ impl WindowInput {
 						let binding =
 							ChatOutboxBinding { storage: ChatRoomStorage::Product, generation };
 						let entry = ChatOutboxEntry::new(
-							new_message_id(),
+							dao::new_message_id(),
 							binding,
 							current_unix_millis(),
 							ChatMessageBody::Text { text },
@@ -419,7 +429,7 @@ impl WindowInput {
 						write_entry(conn, &row)?;
 					},
 				}
-				bump_revision(conn)?;
+				database::bump_revision(conn)?;
 				Ok(true)
 			})
 			.await
@@ -470,7 +480,7 @@ impl SqliteChatStore {
 	}
 
 	async fn refresh_outbox(&self) {
-		if let Err(error) = self.write(bump_revision).await {
+		if let Err(error) = self.write(database::bump_revision).await {
 			tracing::warn!(?error, "could not refresh chat after an account change");
 		}
 	}
@@ -519,7 +529,7 @@ impl SqliteChatStore {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
 		self.read(move |conn| {
-			let Some(room) = load_room(conn, &product, &room_id)? else {
+			let Some(room) = dao::load_room(conn, &product, &room_id)? else {
 				return Ok(Vec::new());
 			};
 			let rows = room_rows(conn, &account, &room.chat_key)?;
@@ -578,24 +588,29 @@ impl SqliteChatStore {
 		room_id: &str,
 	) -> Result<Option<ChatOutboxNext>, ChatStoreError> {
 		let _dispatch = self.user_action_order.lock().await;
-		let undispatched = self.undispatched.clone();
 		let store = self.clone();
 		let account = *account;
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
 		let read = move |conn: &Connection| {
 			let mut recovered = Vec::new();
-			let Some(room) = load_room(conn, &product, &room_id)? else {
+			let Some(room) = dao::load_room(conn, &product, &room_id)? else {
 				return Ok((None, recovered));
 			};
 			let current = ChatOutboxBinding {
-				storage: ChatRoomStorage::from(&room_config(&room)),
+				storage: ChatRoomStorage::from(&dao::room_config(&room)),
 				generation: room.config_generation,
 			};
 			for mut row in room_rows(conn, &account, &room.chat_key)? {
 				// Cancellation can drop the claim future after the write commits
 				// but before dispatch. Only this process can prove it did not send.
-				if undispatched.lock().expect("chat claims mutex poisoned").contains(&row.seq) {
+				if store
+					.shared
+					.undispatched
+					.lock()
+					.expect("chat claims mutex poisoned")
+					.contains(&row.seq)
+				{
 					recovered.push(row.seq);
 					if row.in_flight.take().is_some() {
 						write_entry(conn, &row)?;
@@ -610,11 +625,11 @@ impl SqliteChatStore {
 						&ChatOutboxStep::GaveUp { reason: "the sender stopped before the answer" },
 					);
 					write_entry(conn, &row)?;
-					bump_revision(conn)?;
+					database::bump_revision(conn)?;
 				}
 				if row.entry.is_done() {
 					remove_entry(conn, row.seq)?;
-					bump_revision(conn)?;
+					database::bump_revision(conn)?;
 				}
 			}
 			loop {
@@ -628,7 +643,7 @@ impl SqliteChatStore {
 				let action =
 					row.entry.next_action().expect("the next entry of an outbox has an action");
 				let stored = match &row.stored {
-					Some(message) => still_stored(conn, message)?,
+					Some(message) => user_actions::still_stored(conn, message)?,
 					None => false,
 				};
 				let facts = ChatOutboxFacts {
@@ -653,13 +668,13 @@ impl SqliteChatStore {
 					ChatOutboxRoute::Drop => remove_entry(conn, row.seq)?,
 					ChatOutboxRoute::Stale => make_stale(conn, &room, row)?,
 				}
-				bump_revision(conn)?;
+				database::bump_revision(conn)?;
 			}
 		};
 		let (next, recovered) = self.write(read).await?;
 		// A rollback must not lose the proof that a change never left this process.
 		if !recovered.is_empty() {
-			let mut claims = self.undispatched.lock().expect("chat claims mutex poisoned");
+			let mut claims = self.shared.undispatched.lock().expect("chat claims mutex poisoned");
 			for seq in recovered {
 				claims.remove(&seq);
 			}
@@ -730,8 +745,12 @@ impl SqliteChatStore {
 		let Some(call) = send(connection, request, session.clone()) else {
 			return Ok(OutboxDispatch::NoWorker);
 		};
-		self.undispatched.lock().expect("chat claims mutex poisoned").remove(&next.seq);
-		Ok(OutboxDispatch::Started(super::poll_start(call)))
+		self.shared
+			.undispatched
+			.lock()
+			.expect("chat claims mutex poisoned")
+			.remove(&next.seq);
+		Ok(OutboxDispatch::Started(registration::poll_start(call)))
 	}
 
 	fn active_registration(&self, product: &ProductId, room: &RoomRow) -> bool {
@@ -753,17 +772,17 @@ impl SqliteChatStore {
 		let store = self.clone();
 		self.write(move |conn| {
 			let product = room.product_id;
-			let Some(room) = load_room(conn, &product, &room.room_id)? else {
+			let Some(room) = dao::load_room(conn, &product, &room.room_id)? else {
 				return Ok(false);
 			};
 			let Some(mut row) = load_entry_at(conn, next.seq)? else { return Ok(false) };
 			let stored = match &row.stored {
-				Some(message) => still_stored(conn, message)?,
+				Some(message) => user_actions::still_stored(conn, message)?,
 				None => false,
 			};
 			let facts = ChatOutboxFacts {
 				room: ChatOutboxBinding {
-					storage: ChatRoomStorage::from(&room_config(&room)),
+					storage: ChatRoomStorage::from(&dao::room_config(&room)),
 					generation: room.config_generation,
 				},
 				registered: store.active_registration(&product, &room),
@@ -785,7 +804,12 @@ impl SqliteChatStore {
 				row.in_flight =
 					Some(DispatchedChange { action: next.action, edited_at: next.edited_at });
 				write_entry(conn, &row)?;
-				store.undispatched.lock().expect("chat claims mutex poisoned").insert(next.seq);
+				store
+					.shared
+					.undispatched
+					.lock()
+					.expect("chat claims mutex poisoned")
+					.insert(next.seq);
 			}
 			Ok(true)
 		})
@@ -810,8 +834,9 @@ impl SqliteChatStore {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
 		self.write(move |conn| {
-			let room = load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
-			if ChatRoomStorage::from(&room_config(&room)) != ChatRoomStorage::Product {
+			let room =
+				dao::load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
+			if ChatRoomStorage::from(&dao::room_config(&room)) != ChatRoomStorage::Product {
 				return Err(ChatStoreError::InvalidData {
 					reason: "the host stores the messages of this room".into(),
 				});
@@ -821,14 +846,14 @@ impl SqliteChatStore {
 				generation: room.config_generation,
 			};
 			let entry = ChatOutboxEntry::new(
-				new_message_id(),
+				dao::new_message_id(),
 				binding,
 				current_unix_millis(),
 				body,
 				reply_to,
 			);
 			insert_entry(conn, &account, &room.chat_key, &entry, None)?;
-			bump_revision(conn)?;
+			database::bump_revision(conn)?;
 			Ok(entry)
 		})
 		.await
@@ -905,7 +930,7 @@ impl SqliteChatStore {
 			let Ok(Some(account)) = sender.account() else {
 				return Ok(false);
 			};
-			let Some(room) = load_room(conn, &product, &room_id)? else {
+			let Some(room) = dao::load_room(conn, &product, &room_id)? else {
 				return Ok(false);
 			};
 			let Some(mut row) = load_entry(conn, &account, &room.chat_key, &message_id)? else {
@@ -915,7 +940,7 @@ impl SqliteChatStore {
 				return Ok(false);
 			};
 			let binding = ChatOutboxBinding {
-				storage: ChatRoomStorage::from(&room_config(&room)),
+				storage: ChatRoomStorage::from(&dao::room_config(&room)),
 				generation: room.config_generation,
 			};
 			match action {
@@ -931,10 +956,10 @@ impl SqliteChatStore {
 							WHERE stored_id = ?2 AND order_seq = ?3 AND status = ?4
 						"#,
 							params![
-								status_code(ChatMessageStatus::Preparing),
+								dao::status_code(ChatMessageStatus::Preparing),
 								stored.stored_id,
 								stored.order,
-								status_code(ChatMessageStatus::Failed)
+								dao::status_code(ChatMessageStatus::Failed)
 							],
 						)? == 0
 					{
@@ -948,9 +973,9 @@ impl SqliteChatStore {
 					}
 					if let Some(stored) = &row.stored &&
 						let Some(message) =
-							load_message_row(conn, &room.chat_key, &stored.stored_id)? &&
+							dao::load_message_row(conn, &room.chat_key, &stored.stored_id)? &&
 						(message.order_seq != stored.order ||
-							message.status != status_code(ChatMessageStatus::Failed))
+							message.status != dao::status_code(ChatMessageStatus::Failed))
 					{
 						return Ok(false);
 					}
@@ -959,7 +984,7 @@ impl SqliteChatStore {
 						return Ok(false);
 					}
 					let entry = ChatOutboxEntry::new(
-						new_message_id(),
+						dao::new_message_id(),
 						binding,
 						current_unix_millis(),
 						body,
@@ -968,7 +993,7 @@ impl SqliteChatStore {
 					let stored = match binding.storage {
 						ChatRoomStorage::Product => None,
 						ChatRoomStorage::Host => {
-							let order = insert_user_message(
+							let order = user_actions::insert_user_message(
 								conn,
 								&room,
 								&entry.message_id,
@@ -985,7 +1010,7 @@ impl SqliteChatStore {
 				},
 				FailureAction::Discard => discard_failure(conn, &row)?,
 			}
-			bump_revision(conn)?;
+			database::bump_revision(conn)?;
 			Ok(true)
 		})
 		.await
@@ -1016,11 +1041,11 @@ impl SqliteChatStore {
 		let _order = self.user_action_order.lock().await;
 		let (undo, refusal, update) = self
 			.write(move |conn| {
-				let Some(room) = load_room(conn, &product, &target_room)? else {
+				let Some(room) = dao::load_room(conn, &product, &target_room)? else {
 					return Ok((None, None, None));
 				};
 				let current = ChatOutboxBinding {
-					storage: ChatRoomStorage::from(&room_config(&room)),
+					storage: ChatRoomStorage::from(&dao::room_config(&room)),
 					generation: room.config_generation,
 				};
 				let Some(mut row) = load_entry_at(conn, sent.seq)? else {
@@ -1039,7 +1064,7 @@ impl SqliteChatStore {
 				}
 				if matches!(step, ChatOutboxStep::Dropped) {
 					remove_entry(conn, row.seq)?;
-					bump_revision(conn)?;
+					database::bump_revision(conn)?;
 					return Ok((None, None, None));
 				}
 				let failed_before = matches!(row.entry.state, ChatOutboxState::Failed(_));
@@ -1055,14 +1080,14 @@ impl SqliteChatStore {
 					row.advance_revision(conn, action, sent.edited_at)?;
 				}
 				if let Some(stored) = &row.stored &&
-					still_stored(conn, stored)?
+					user_actions::still_stored(conn, stored)?
 				{
 					settle_stored(conn, stored, action, &step, undo.as_ref())?;
 					if let Some(ChatOutboxUndo::Edit { .. }) = &undo &&
 						let Some(previous) = row.previous.take() &&
 						let Some(edited_at) = edited_at
 					{
-						undo_user_action(
+						user_actions::undo_user_action(
 							conn,
 							ChatActionUndo::RevertEdit {
 								message: stored.clone(),
@@ -1081,7 +1106,7 @@ impl SqliteChatStore {
 					write_entry(conn, &row)?;
 				}
 				if !matches!(step, ChatOutboxStep::Retry { .. }) {
-					bump_revision(conn)?;
+					database::bump_revision(conn)?;
 				}
 				let refused_now = !failed_before &&
 					matches!(
@@ -1092,7 +1117,7 @@ impl SqliteChatStore {
 					ChatOutboxStep::Refused { product_reason, .. }
 						if refused_now || undo.is_some() =>
 					{
-						refusal_of(action, product_reason.clone())
+						user_actions::refusal_of(action, product_reason.clone())
 					},
 					_ => None,
 				};
@@ -1114,7 +1139,7 @@ impl SqliteChatStore {
 			return Ok(None);
 		}
 		if let Some(refusal) = refusal {
-			self.publish_refusal(product_id, room_id, refusal);
+			self.shared.publish_refusal(product_id, room_id, refusal);
 		}
 		Ok(undo)
 	}
@@ -1138,10 +1163,10 @@ impl SqliteChatStore {
 		let room_id = room_id.to_owned();
 		let message_id = message_id.to_owned();
 		self.write(move |conn| {
-			let Some(room) = load_room(conn, &product, &room_id)? else {
+			let Some(room) = dao::load_room(conn, &product, &room_id)? else {
 				return Ok(false);
 			};
-			if ChatRoomStorage::from(&room_config(&room)) != ChatRoomStorage::Product {
+			if ChatRoomStorage::from(&dao::room_config(&room)) != ChatRoomStorage::Product {
 				return Ok(false);
 			}
 			let Some(mut row) = load_entry(conn, &account, &room.chat_key, &message_id)? else {
@@ -1149,7 +1174,7 @@ impl SqliteChatStore {
 			};
 			if change(&mut row.entry) {
 				write_entry(conn, &row)?;
-				bump_revision(conn)?;
+				database::bump_revision(conn)?;
 			}
 			Ok(true)
 		})
@@ -1162,7 +1187,11 @@ impl SqliteChatStore {
 pub fn retire_generation(conn: &Connection, room: &RoomRow) -> Result<(), ChatStoreError> {
 	for row in select_rows(
 		conn,
-		"chat_key = ?1 AND config_generation != ?2",
+		const_format::concatcp!(
+			SELECT_ROWS,
+			r#"WHERE chat_key = ?1 AND config_generation != ?2"#,
+			BY_SEQUENCE
+		),
 		params![room.chat_key, room.config_generation],
 	)? {
 		make_stale(conn, room, row)?;
@@ -1179,12 +1208,14 @@ fn make_stale(conn: &Connection, room: &RoomRow, mut row: OutboxRow) -> Result<(
 		row.entry.state = ChatOutboxState::Failed(ChatOutboxFailure::Stale);
 	}
 	if let Some(stored) = &row.stored &&
-		still_stored(conn, stored)?
+		user_actions::still_stored(conn, stored)?
 	{
-		advance_acted_status(conn, stored, ChatMessageStatus::Failed)?;
-	} else if !room_config(room).product_source && !message_exists(conn, &row.entry.message_id)? {
+		user_actions::advance_acted_status(conn, stored, ChatMessageStatus::Failed)?;
+	} else if !dao::room_config(room).product_source &&
+		!dao::message_exists(conn, &row.entry.message_id)?
+	{
 		let message = row.entry.pending_message();
-		let order = insert_user_message(
+		let order = user_actions::insert_user_message(
 			conn,
 			room,
 			&message.message_id,
@@ -1239,18 +1270,26 @@ pub fn receipt(
 	if !matches!(status, ChatMessageStatus::Delivered | ChatMessageStatus::Read) {
 		return Ok(None);
 	}
-	let candidate = if room_config(room).product_source {
+	let candidate = if dao::room_config(room).product_source {
 		let Some(account) = sender.account()? else { return Ok(None) };
 		load_entry(conn, &account, &room.chat_key, message_id)?
 	} else {
-		select_rows(conn, "chat_key = ?1 AND message_id = ?2", params![room.chat_key, message_id])?
-			.pop()
+		select_rows(
+			conn,
+			const_format::concatcp!(
+				SELECT_ROWS,
+				r#"WHERE chat_key = ?1 AND message_id = ?2"#,
+				BY_SEQUENCE
+			),
+			params![room.chat_key, message_id],
+		)?
+		.pop()
 	};
 	let Some(mut row) = candidate else {
 		return Ok(None);
 	};
 	if let Some(stored) = &row.stored &&
-		!still_stored(conn, stored)?
+		!user_actions::still_stored(conn, stored)?
 	{
 		return Ok(None);
 	}
@@ -1276,7 +1315,7 @@ pub fn receipt(
 	} else {
 		write_entry(conn, &row)?;
 	}
-	bump_revision(conn)?;
+	database::bump_revision(conn)?;
 	Ok(created)
 }
 
@@ -1288,7 +1327,7 @@ fn discard_failure(conn: &Connection, row: &OutboxRow) -> Result<(), ChatStoreEr
 				DELETE FROM chat_messages
 				WHERE stored_id = ?1 AND order_seq = ?2 AND status = ?3
 			"#,
-			params![stored.stored_id, stored.order, status_code(ChatMessageStatus::Failed)],
+			params![stored.stored_id, stored.order, dao::status_code(ChatMessageStatus::Failed)],
 		)?;
 	}
 	Ok(())
@@ -1319,7 +1358,7 @@ pub fn insert_entry(
 			account.as_slice(),
 			chat_key,
 			entry.message_id,
-			to_i64(entry.sent_at),
+			dao::to_i64(entry.sent_at),
 			entry.body.encode(),
 			entry.reply_to,
 			edit_body,
@@ -1364,7 +1403,15 @@ fn room_rows(
 	account: &[u8; 32],
 	chat_key: &str,
 ) -> Result<Vec<OutboxRow>, ChatStoreError> {
-	select_rows(conn, "account = ?1 AND chat_key = ?2", params![account.as_slice(), chat_key])
+	select_rows(
+		conn,
+		const_format::concatcp!(
+			SELECT_ROWS,
+			r#"WHERE account = ?1 AND chat_key = ?2"#,
+			BY_SEQUENCE
+		),
+		params![account.as_slice(), chat_key],
+	)
 }
 
 /// The entry of `message_id` of `account` in the outbox of the room at
@@ -1377,7 +1424,11 @@ fn load_entry(
 ) -> Result<Option<OutboxRow>, ChatStoreError> {
 	let rows = select_rows(
 		conn,
-		"account = ?1 AND chat_key = ?2 AND message_id = ?3",
+		const_format::concatcp!(
+			SELECT_ROWS,
+			r#"WHERE account = ?1 AND chat_key = ?2 AND message_id = ?3"#,
+			BY_SEQUENCE
+		),
 		params![account.as_slice(), chat_key, message_id],
 	)?;
 	Ok(rows.into_iter().next())
@@ -1385,25 +1436,21 @@ fn load_entry(
 
 /// The entry `seq`.
 fn load_entry_at(conn: &Connection, seq: i64) -> Result<Option<OutboxRow>, ChatStoreError> {
-	let rows = select_rows(conn, "seq = ?1", params![seq])?;
+	let rows = select_rows(
+		conn,
+		const_format::concatcp!(SELECT_ROWS, r#"WHERE seq = ?1"#, BY_SEQUENCE),
+		params![seq],
+	)?;
 	Ok(rows.into_iter().next())
 }
 
-/// The entries `filter` selects, oldest first.
+/// Decode the entries selected in sequence order.
 fn select_rows<P: Params>(
 	conn: &Connection,
-	filter: &str,
+	sql: &str,
 	params: P,
 ) -> Result<Vec<OutboxRow>, ChatStoreError> {
-	let sql = format!(
-		r#"
-			SELECT {OUTBOX_COLUMNS}
-			FROM chat_outbox
-			WHERE {filter}
-			ORDER BY seq ASC
-		"#
-	);
-	let mut statement = conn.prepare(&sql)?;
+	let mut statement = conn.prepare(sql)?;
 	let rows = statement
 		.query_map(params, raw_outbox_row)?
 		.collect::<Result<Vec<RawOutboxRow>, _>>()?;
@@ -1473,7 +1520,7 @@ fn settle_stored(
 			ChatOutboxStep::Retry { .. } | ChatOutboxStep::Dropped => None,
 		};
 		if let Some(status) = status {
-			advance_acted_status(conn, stored, status)?;
+			user_actions::advance_acted_status(conn, stored, status)?;
 		}
 	}
 	match undo {
@@ -1481,12 +1528,12 @@ fn settle_stored(
 		Some(ChatOutboxUndo::RemoveReaction { emoji }) => {
 			let undo =
 				ChatActionUndo::RemoveReaction { message: stored.clone(), emoji: emoji.clone() };
-			undo_user_action(conn, undo)?;
+			user_actions::undo_user_action(conn, undo)?;
 		},
 		Some(ChatOutboxUndo::RestoreReaction { emoji }) => {
 			let undo =
 				ChatActionUndo::RestoreReaction { message: stored.clone(), emoji: emoji.clone() };
-			undo_user_action(conn, undo)?;
+			user_actions::undo_user_action(conn, undo)?;
 		},
 	}
 	Ok(())
@@ -1531,9 +1578,10 @@ fn raw_outbox_row(row: &Row<'_>) -> rusqlite::Result<RawOutboxRow> {
 impl RawOutboxRow {
 	fn decode(self) -> Result<OutboxRow, ChatStoreError> {
 		let edit = match (self.edit_body, self.edited_at) {
-			(Some(body), Some(edited_at)) => {
-				Some(ChatOutboxEdit { body: decode_body(&body)?, edited_at: to_u64(edited_at) })
-			},
+			(Some(body), Some(edited_at)) => Some(ChatOutboxEdit {
+				body: dao::decode_body(&body)?,
+				edited_at: dao::to_u64(edited_at),
+			}),
 			_ => None,
 		};
 		let stored = match (self.stored_id, self.stored_order) {
@@ -1542,19 +1590,19 @@ impl RawOutboxRow {
 		};
 		let binding = ChatOutboxBinding {
 			storage: storage_from_code(self.storage)?,
-			generation: to_u32(self.config_generation),
+			generation: dao::to_u32(self.config_generation),
 		};
 		let entry = ChatOutboxEntry {
 			message_id: self.message_id,
 			binding,
-			sent_at: to_u64(self.sent_at),
-			body: decode_body(&self.body)?,
+			sent_at: dao::to_u64(self.sent_at),
+			body: dao::decode_body(&self.body)?,
 			reply_to: self.reply_to,
 			edit,
 			reactions: decode_reactions(&self.reactions)?,
 			taken_reactions: decode_reactions(&self.taken_reactions)?,
 			state: state_from_columns(self.state, self.product_reason)?,
-			refusals: to_u32(self.refusals),
+			refusals: dao::to_u32(self.refusals),
 		};
 		let previous = self
 			.previous_revision
@@ -1633,7 +1681,7 @@ fn storage_from_code(code: i64) -> Result<ChatRoomStorage, ChatStoreError> {
 
 fn edit_columns(edit: Option<&ChatOutboxEdit>) -> (Option<Vec<u8>>, Option<i64>) {
 	match edit {
-		Some(edit) => (Some(edit.body.encode()), Some(to_i64(edit.edited_at))),
+		Some(edit) => (Some(edit.body.encode()), Some(dao::to_i64(edit.edited_at))),
 		None => (None, None),
 	}
 }

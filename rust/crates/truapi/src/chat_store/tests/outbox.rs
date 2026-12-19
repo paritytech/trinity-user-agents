@@ -4,12 +4,18 @@
 use truapi::latest::{ChatMessageStatus, ChatUserAction};
 
 use super::*;
-use crate::host_logic::{
-	chat_rooms::{
-		ChatOutboxBinding, ChatOutboxEntry, ChatOutboxFailure, ChatOutboxRoute, ChatOutboxState,
-		ChatOutboxStatus, ChatOutboxStep, ChatRoomStorage, ProductReason,
+use crate::{
+	chat_store::{
+		dao,
+		user_actions::{acted_message, insert_user_message},
 	},
-	session::SessionState,
+	host_logic::{
+		chat_rooms::{
+			ChatOutboxBinding, ChatOutboxEntry, ChatOutboxFailure, ChatOutboxRoute,
+			ChatOutboxState, ChatOutboxStatus, ChatOutboxStep, ChatRoomStorage, ProductReason,
+		},
+		session::SessionState,
+	},
 };
 
 const PRODUCT: &str = "outbox.dot";
@@ -40,7 +46,7 @@ fn configure(store: &SqliteChatStore, ctx: &ProductContext, storage: ChatRoomSto
 	let product_source = storage == ChatRoomStorage::Product;
 	let config = ChatRoomConfig { product_source, reaction_details: false }.encode();
 	let room_key = product_chat_key(&ctx.product_id, ROOM);
-	block_on(store.db.write(move |tx| {
+	block_on(store.shared.db.write(move |tx| {
 		tx.execute(
 			r#"
 				UPDATE chat_rooms
@@ -672,7 +678,7 @@ fn a_version_two_room_gains_an_empty_outbox_and_keeps_its_history() {
 		)
 		.unwrap();
 		let ctx = product_ctx(PRODUCT);
-		let room = load_room(&conn, &ctx.product_id, ROOM).unwrap().unwrap();
+		let room = dao::load_room(&conn, &ctx.product_id, ROOM).unwrap().unwrap();
 		insert_user_message(&conn, &room, "prior", 1, &text("kept"), ChatMessageStatus::Sent, None)
 			.unwrap();
 	}
@@ -1059,7 +1065,7 @@ fn a_receipt_prevents_a_late_tap_from_sending_the_same_text_again() {
 	block_on(store.write(|conn| {
 		conn.execute(
 			"UPDATE chat_messages SET status = ?1 WHERE stored_id = 'm1'",
-			params![status_code(ChatMessageStatus::Read)],
+			params![dao::status_code(ChatMessageStatus::Read)],
 		)?;
 		Ok(())
 	}))
@@ -1086,7 +1092,7 @@ fn a_discarded_message_leaves_the_room_unless_the_other_side_has_it() {
 	block_on(store.write(|conn| {
 		conn.execute(
 			"UPDATE chat_messages SET status = ?1 WHERE stored_id = 'm2'",
-			params![status_code(ChatMessageStatus::Delivered)],
+			params![dao::status_code(ChatMessageStatus::Delivered)],
 		)?;
 		Ok(())
 	}))

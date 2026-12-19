@@ -33,7 +33,7 @@ use super::{
 };
 use crate::{
 	NativeSubscription, Spawner,
-	chat_store::{self, ChatStoreError, SqliteChatStore, outbox::WindowInput},
+	chat_store::{ChatStoreError, OperationError, SqliteChatStore, dao, outbox::WindowInput},
 	host_internal::chat_store::UserActionStore,
 	host_logic::chat_rooms::{
 		ChatOutboxEntry, ChatOutboxShown, ChatOutboxStatus, ChatUserActionVerdict,
@@ -214,17 +214,16 @@ pub async fn open_product_room_with_timer(
 	timer: Arc<dyn Timer>,
 ) -> Result<Arc<NativeProductRoom>, ChatStoreError> {
 	let hub = store.product_rooms();
-	let link = hub.link().ok_or(ChatStoreError::NotConfigured)?;
+	let link = hub.link().ok_or(OperationError::RouteExpired)?;
 	let order = store.user_action_order.lock().await;
 	let declaration = store.product_declaration(&key.product_id, &key.room_id);
 	let pending_deletes = Arc::new(AtomicUsize::default());
 	let events = hub.open(key.clone(), pending_deletes.clone());
 	let generation = product_room_generation(store, &key).await?;
 	if hub.ended() {
-		return Err(ChatStoreError::NotConfigured);
+		return Err(OperationError::RouteExpired.into());
 	}
-	let spawner = Spawner::shared_native()
-		.map_err(|error| ChatStoreError::Database { reason: error.to_string() })?;
+	let spawner = Spawner::shared_native().map_err(OperationError::Executor)?;
 	let window = match hub.kept(&key, generation) {
 		Some(entry) => ProductRoomWindow::restored(WindowLimits::SCREEN, entry),
 		None => ProductRoomWindow::new(WindowLimits::SCREEN),
@@ -365,9 +364,9 @@ async fn product_room_generation(
 	let key = key.clone();
 	store
 		.read(move |conn| {
-			let room = chat_store::load_room(conn, &key.product_id, &key.room_id)?
+			let room = dao::load_room(conn, &key.product_id, &key.room_id)?
 				.ok_or(ChatStoreError::UnknownRoom)?;
-			if !chat_store::room_config(&room).product_source {
+			if !dao::room_config(&room).product_source {
 				return Err(ChatStoreError::HostStoredRoom);
 			}
 			Ok(room.config_generation)
@@ -892,7 +891,7 @@ impl ProductRoomSession {
 		let action = ChatUserAction::NewMessage {
 			body: ChatMessageBody::Text { text },
 			reply_to,
-			message_id: Some(chat_store::new_message_id()),
+			message_id: Some(dao::new_message_id()),
 			timestamp: Some(current_unix_millis()),
 		};
 		// The window adds a new message only at the newest end, whether the
@@ -932,7 +931,7 @@ impl ProductRoomSession {
 	) -> Result<bool, ChatStoreError> {
 		let _order = self.store.user_action_order.lock().await;
 		if self.current() != Some((epoch, generation)) {
-			return Err(ChatStoreError::NotConfigured);
+			return Err(OperationError::RouteExpired.into());
 		}
 		let closed = self.lock().pages.clone();
 		input
