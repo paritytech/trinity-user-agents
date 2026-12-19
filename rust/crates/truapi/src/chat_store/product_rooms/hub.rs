@@ -66,9 +66,18 @@ impl ProductRoomRoutes {
 pub enum ProductRoomEvent {
 	/// The product changed the messages of the room.
 	Feed(Box<ChatFeedUpdate>),
-	/// The room changed its configuration or is gone: what the screen shows
-	/// may belong to another store of messages.
+	/// The room was declared again and must be read from its current source.
 	Reset,
+	/// The room is gone. A later use of this id is a different room.
+	Deleted,
+}
+
+impl ProductRoomEvent {
+	/// Keep old screens from writing back a stale page before evicting it.
+	pub fn end_declaration(self, hub: &ProductRoomHub, key: &ProductRoomKey) {
+		hub.send(key, &self);
+		hub.lock_cache().remove(key);
+	}
 }
 
 /// The product rooms of one chat store that keep their messages in the
@@ -154,11 +163,9 @@ impl ProductRoomHub {
 		}
 	}
 
-	/// `key` changed its configuration or is gone: the page kept for it goes,
-	/// and its open screens start again.
+	/// Discard the cached page and restart the screens of a changed room.
 	pub fn reset(&self, key: &ProductRoomKey) {
-		self.lock_cache().remove(key);
-		self.send(key, &ProductRoomEvent::Reset);
+		ProductRoomEvent::Reset.end_declaration(self, key);
 	}
 
 	/// The page kept for `key` under configuration `generation`.
@@ -194,7 +201,13 @@ impl ProductRoomHub {
 			if screen.key != *key {
 				return !screen.events.is_closed();
 			}
-			if matches!(event, ProductRoomEvent::Feed(update) if matches!(**update, ChatFeedUpdate::Deleted { .. })) {
+			let invalidates_cache = match event {
+				ProductRoomEvent::Reset | ProductRoomEvent::Deleted => true,
+				ProductRoomEvent::Feed(update) => {
+					matches!(**update, ChatFeedUpdate::Deleted { .. })
+				},
+			};
+			if invalidates_cache {
 				screen.pending_deletes.fetch_add(1, Ordering::Release);
 			}
 			let delivered = screen.events.unbounded_send(event.clone()).is_ok();

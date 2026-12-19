@@ -15,10 +15,10 @@ const ROOM: &str = "lobby";
 
 /// A Worker connection that records each action and answers when the test
 /// says.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct ScriptedWorker {
-	sent: Mutex<Vec<latest::ProductChatUserActionRequest>>,
-	answers: Mutex<Vec<oneshot::Sender<Answer>>>,
+	sent: Arc<Mutex<Vec<latest::ProductChatUserActionRequest>>>,
+	answers: Arc<Mutex<Vec<oneshot::Sender<Answer>>>>,
 }
 
 type Answer =
@@ -30,11 +30,12 @@ impl ChatUserActionLink for ScriptedWorker {
 		request: latest::ProductChatUserActionRequest,
 		_session: CancellationToken,
 	) -> BoxFuture<'static, Answer> {
-		let (answer, answered) = oneshot::channel();
-		// The answer slot exists before the test can see the request.
-		self.answers.lock().unwrap().push(answer);
-		self.sent.lock().unwrap().push(request);
+		let worker = self.clone();
 		Box::pin(async move {
+			let (answer, answered) = oneshot::channel();
+			// The answer slot exists before the test can see the request.
+			worker.answers.lock().unwrap().push(answer);
+			worker.sent.lock().unwrap().push(request);
 			answered.await.unwrap_or_else(|_| {
 				Err(CallError::HostFailure { reason: "the worker went away".into() })
 			})
@@ -375,6 +376,89 @@ fn the_worker_that_registered_a_room_last_takes_its_actions() {
 	wait_until(|| older.sent().len() == 1, "registering again takes the room back");
 
 	assert_eq!((older.sent().len(), newer.sent().len()), (1, 1));
+}
+
+#[test]
+fn redeclaring_the_same_room_undoes_a_queued_edit_instead_of_sending_it_to_either_worker() {
+	let fixture = fixture();
+	let first = fixture.ready_worker(8);
+	let next = Arc::new(ScriptedWorker::default());
+	fixture.actions.link(&fixture.ctx.product_id, 9, next.clone());
+	fixture.send("m1");
+	wait_until(|| first.sent().len() == 1, "the original goes out");
+	first.answer(Ok(latest::ProductChatUserActionResponse::Acknowledged));
+	fixture.send("m2");
+	wait_until(|| first.sent().len() == 2, "a second send holds the queue");
+	block_on(fixture.store.edit_user_message(
+		&fixture.ctx.product_id,
+		ROOM,
+		"m1",
+		ChatMessageBody::Text { text: "queued".into() },
+		Some(2),
+	))
+	.unwrap();
+	fixture.send("m3");
+
+	fixture.declare_room();
+	assert_eq!(fixture.send_route("legacy"), NativeChatSendRoute::MessagePosted);
+	assert_eq!(block_on(fixture.actions.register(&fixture.ctx.product_id, 9, ROOM)), Ok(()));
+	fixture.send("m4");
+	first.answer(Ok(latest::ProductChatUserActionResponse::Acknowledged));
+
+	wait_until(|| !next.sent().is_empty(), "the next Worker takes the new send");
+	assert!(
+		matches!(&next.sent()[..], [ChatUserAction::NewMessage { message_id: Some(id), .. }] if id == "m4"),
+		"only the message from the new declaration reaches the next Worker"
+	);
+	next.answer(Ok(latest::ProductChatUserActionResponse::Acknowledged));
+	wait_until(|| fixture.status("m4") == ChatMessageStatus::Sent, "the queue drains");
+	let messages =
+		block_on(fixture.store.messages(&fixture.ctx.product_id, ROOM, None, None)).unwrap();
+	assert_eq!(
+		(first.sent().len(), &messages[0].body, fixture.status("m2"), fixture.status("m3")),
+		(
+			2,
+			&ChatMessageBody::Text { text: "m1".into() },
+			ChatMessageStatus::Sent,
+			ChatMessageStatus::Failed
+		)
+	);
+}
+
+#[test]
+fn recreating_the_room_with_the_same_ids_never_replays_a_queued_action() {
+	let fixture = fixture();
+	let old = fixture.ready_worker(8);
+	fixture.send("m1");
+	fixture.send("m2");
+	wait_until(|| old.sent().len() == 1, "the first action is in flight");
+	assert_eq!(block_on(fixture.store.delete_room(&fixture.ctx.product_id, ROOM)), Ok(true));
+	fixture.declare_room();
+	let current = fixture.ready_worker(9);
+	fixture.send("m1");
+	fixture.send("m2");
+	old.answer(Ok(latest::ProductChatUserActionResponse::Acknowledged));
+
+	for (index, expected) in ["m1", "m2"].into_iter().enumerate() {
+		wait_until(|| current.sent().len() > index, "the new declaration sends its messages");
+		assert!(
+			matches!(&current.sent()[index], ChatUserAction::NewMessage { message_id: Some(id), .. } if id == expected),
+			"an action of the deleted room cannot precede the new messages"
+		);
+		assert_eq!(fixture.status(expected), ChatMessageStatus::Preparing);
+		current.answer(Ok(latest::ProductChatUserActionResponse::Acknowledged));
+	}
+	wait_until(|| fixture.status("m2") == ChatMessageStatus::Sent, "the new room settles");
+	assert_eq!((old.sent().len(), current.sent().len()), (1, 2));
+}
+
+#[test]
+fn redeclaration_ends_the_wait_for_a_worker_without_a_timeout() {
+	let fixture = fixture();
+	fixture.send("m1");
+	wait_until(|| fixture.timer.sleeps() >= 1, "the action is waiting for a Worker");
+	fixture.declare_room();
+	wait_until(|| fixture.status("m1") == ChatMessageStatus::Failed, "the old registration closed");
 }
 
 #[test]

@@ -28,7 +28,10 @@ struct LegacyProductRoomImporterTests {
         let background = try await headless
         #expect(foreground.handle === background.handle)
         await #expect(throws: ProductRoomStoreError.failedToClose) {
-            try await provider.closeForReset { _ in throw ProductRoomStoreError.failedToClose }
+            try await provider.closeForReset { _ in
+                #expect(throws: ProductRoomStoreError.shuttingDown) { try provider.store() }
+                throw ProductRoomStoreError.failedToClose
+            }
         }
         provider.reset()
         #expect(throws: ProductRoomStoreError.shuttingDown) { try provider.store() }

@@ -126,6 +126,8 @@ Native hosts can store product Chat rooms in a dedicated Rust SQLite database.
 The app applies [chat migrations](rust/crates/truapi/src/chat_store/migration.rs)
 to `chat.sqlite3` independently of `core.sqlite3`. The iOS notification extension
 reads the ownership and badge views without migrating the file.
+On iOS, foreground and headless startup share one import. A reset blocks
+access to the store before closing it and keeps it blocked if the close fails.
 Android and iOS import each legacy room separately. If a room has an invalid
 footer, its history stays read-only in native storage. An edited message keeps
 its latest text and the one revision that edit replaced, as an edit in the
@@ -135,6 +137,8 @@ keeps the draft and tells the user the reply was not sent.
 Native screens observe the current revision and subsequent commits through
 `NativeChatStore.observeRevisions` and refresh their views without polling.
 A product can register a room for user actions with `chat.registerUserActions`.
+Deleting or redeclaring the room ends that registration and refuses queued
+actions, even if the product reuses the same room id and configuration.
 The store then picks one route per message of the user: the core sends it, with
 its id, time and quote, as a `user_action`, instead of the host posting it as
 `MessagePosted`. Edits, reactions and seen marks go the same
@@ -145,7 +149,9 @@ it with `NativeChatStore.openProductRoom`, which pages the window the core
 holds and sends the user's actions. The newest page includes live changes
 and confirmed sends that arrived while it loaded. A quote can load older
 pages. Closing the room ends a jump waiting for the first page. Pages and
-actions waiting for a Worker do not cross a change of message source.
+actions waiting for a Worker do not cross a new room declaration, even if
+the product reuses the same room id and configuration. A registration
+prefers that Worker only for the current declaration and signing session.
 The store checks the message source again when it writes a post or a
 preview that names the user.
 An opening socket cannot take over the room until it handshakes and its
@@ -163,7 +169,9 @@ A reply whose quote disappeared keeps its draft.
 When another runtime takes the same store, the previous runtime's workers
 can no longer write to it. A runtime or signing session change closes product
 windows, isolates their cache and refuses unsent actions. Signing out does
-not discard answers to actions already sent.
+not discard answers to actions already sent. Once a host-stored action
+commits, the core finishes handing it to the Worker or undoing it even
+if the chat screen closes.
 Chat access follows the live binding and signed-in session, independently of
 Pocket on the same worker. The [Playground conversation](playground/README.md#conversation-between-two-devices)
 waits for the first room list before writing if Pocket starts the worker first.

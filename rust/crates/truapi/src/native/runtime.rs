@@ -404,6 +404,8 @@ impl NativeTrUApiHostRuntime {
 	/// the user-action route again once a Worker of this runtime registers
 	/// them.
 	pub fn set_chat_store(&self, store: Arc<NativeChatStore>) -> bool {
+		use crate::host_internal::chat_store::NativeChatStoreExt;
+
 		let core = store.core();
 		self.chat_store.set(store).is_ok() && self.runtime.install_chat_user_actions(core)
 	}

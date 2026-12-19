@@ -3,6 +3,8 @@
 //! `pub` items stay out of the public API surface.
 
 pub mod bulletin;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod chat_store;
 pub mod extrinsic;
 pub mod permissions;
 pub mod product_manifest;

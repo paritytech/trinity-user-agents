@@ -2297,12 +2297,44 @@ impl ProductRuntimeControl {
 	}
 }
 
+/// Commit frames to one Worker in order. Its external frame sink can call
+/// back into the store, so it must not run on the dispatching task.
+#[cfg(not(target_arch = "wasm32"))]
+struct ChatFrameQueue(futures::channel::mpsc::UnboundedSender<ProtocolMessage>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ChatFrameQueue {
+	fn new(transport: Arc<SinkTransport>, spawner: &Spawner) -> Self {
+		let (send, mut frames) = futures::channel::mpsc::unbounded();
+		spawner.spawn(async move {
+			while let Some(frame) = frames.next().await {
+				transport.send(frame);
+			}
+		});
+		Self(send)
+	}
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Transport for ChatFrameQueue {
+	fn send(&self, message: ProtocolMessage) {
+		let _ = self.0.unbounded_send(message);
+	}
+
+	fn on_message(
+		&self,
+		_handler: Box<dyn Fn(ProtocolMessage) + Send + Sync>,
+	) -> Box<dyn FnOnce()> {
+		Box::new(|| {})
+	}
+}
+
 /// Sends user actions to a product's Worker through its connection, each
 /// awaiting the Worker's one answer, while the connection may take them.
 #[cfg(not(target_arch = "wasm32"))]
 struct WorkerChatLink {
 	connection: Weak<ProductConnection>,
-	transport: Arc<SinkTransport>,
+	transport: Arc<ChatFrameQueue>,
 	host_subscriptions: Arc<HostInitiatedSubscriptionManager>,
 }
 
@@ -2610,7 +2642,7 @@ impl ProductRuntime {
 			let connection = admin.product_runtime.connection();
 			connection.link_chat_user_actions(Arc::new(WorkerChatLink {
 				connection: Arc::downgrade(connection),
-				transport: transport.clone(),
+				transport: Arc::new(ChatFrameQueue::new(transport.clone(), &services.spawner)),
 				host_subscriptions: host_subscriptions.clone(),
 			}));
 		}
