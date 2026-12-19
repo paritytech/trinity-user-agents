@@ -46,10 +46,9 @@ protocol ChatInteractorInputProtocol: AnyObject {
     func sendEdit(messageId: String, newText: String)
     func notifyViewAppeared()
     func notifyViewDisappeared()
+    /// `visible` says whether the screen showed the messages. A product room reads only messages it showed; a person
+    /// chat also reads messages the user scrolled past to the newest and messages the screen cannot draw.
     func readMessages(_ identifiers: [Chat.MessageId], visible: Bool)
-    /// The user reached the newest message. In a person chat that reads every message; a product room reads only
-    /// what the screen showed.
-    func readAllMessages(_ identifiers: [Chat.MessageId])
     func toggleReaction(messageId: String, emoji: String)
     func leaveChat()
     func blockUser()

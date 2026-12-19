@@ -257,17 +257,13 @@ extension ChatInteractor: ChatInteractorInputProtocol {
         updateForegroundVisibility(isVisible: false)
     }
 
-    func readAllMessages(_ identifiers: [Chat.MessageId]) {
-        guard !engine.reportsSeenPerMessage else { return }
-        readMessages(identifiers, visible: false)
-    }
-
     func readMessages(_ identifiers: [Chat.MessageId], visible: Bool) {
         Task { [engine, notificationsCleaner] in
             do {
                 let messageIdsToMark = await self.state.markAsSeen(
                     messageIds: identifiers,
-                    includingEarlier: !engine.reportsSeenPerMessage
+                    shown: visible,
+                    seenPerMessage: engine.reportsSeenPerMessage
                 )
                 let targets = visible ? await self.state.reactionTargets(in: identifiers) : []
                 guard !messageIdsToMark.isEmpty || !targets.isEmpty else { return }

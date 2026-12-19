@@ -91,7 +91,7 @@ extension ChatPresenter: ChatPresenterProtocol {
 
     func onScrollToBottom() {
         guard let messages = listModel?.allMessages.map(\.messageId) else { return }
-        interactor.readAllMessages(messages)
+        interactor.readMessages(messages, visible: false)
     }
 
     func showAttachmentSelection() {
