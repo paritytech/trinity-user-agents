@@ -625,8 +625,10 @@ pub fn chat_outbox_step(
 		let refusals = refusals.saturating_add(1);
 		if refusals < CHAT_OUTBOX_REFUSAL_LIMIT {
 			ChatOutboxStep::Retry { reason, refusals, after: ChatOutboxWait::Delay }
-		} else {
+		} else if new_message {
 			ChatOutboxStep::GaveUp { reason }
+		} else {
+			ChatOutboxStep::Refused { reason, product_reason: None }
 		}
 	};
 	let unknown = |reason| {
