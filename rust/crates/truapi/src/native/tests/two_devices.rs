@@ -42,6 +42,7 @@ struct Device {
 	_dir: tempfile::TempDir,
 	store: Arc<NativeChatStore>,
 	_host: Arc<NativeTrUApiHostRuntime>,
+	_claim: Arc<crate::WorkerHold>,
 	execution: Arc<NativeProductExecution>,
 	worker: Socket,
 	room_id: String,
@@ -55,20 +56,15 @@ impl Device {
 			dir.path().join("chat.sqlite3").to_string_lossy().into_owned(),
 		)
 		.expect("chat store opens");
-		let mut config = native_host_runtime_config();
-		config.local_session_secret = Some(vec![7; 32]);
-		let host =
-			NativeTrUApiHostRuntime::with_runtime_config(Arc::new(EventCallbacks::new()), config)
-				.expect("host runtime config should be valid");
+		let (host, claim, attempt) = claimed_attempt(native_host_runtime_config(), PRODUCT);
 		assert!(host.set_chat_store(store.clone()), "a fresh runtime takes the chat store");
 		let callbacks = Arc::new(EventCallbacks::new());
-		let execution = host
-			.open_product_execution(
-				callbacks.clone(),
-				Some(callbacks),
-				None,
-				native_execution_config(PRODUCT, ExecutableKind::Worker),
-			)
+		let execution = attempt
+			.open_execution(ExecutionCallbacks {
+				host: callbacks.clone(),
+				chat: Some(callbacks),
+				game: None,
+			})
 			.expect("Chat execution should open");
 		execution.set_chat_enabled(true);
 		let endpoint = execution.start_ws_bridge(0).expect("start bridge");
@@ -78,6 +74,7 @@ impl Device {
 			_dir: dir,
 			store,
 			_host: host,
+			_claim: claim,
 			execution,
 			worker,
 			room_id: String::new(),

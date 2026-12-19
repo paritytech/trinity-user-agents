@@ -9,12 +9,10 @@
 //! Target-specific shells such as wasm-bindgen, iOS FFI, or desktop IPC should
 //! keep their conversion code outside this module.
 
-#[cfg(not(target_arch = "wasm32"))]
-use std::sync::Weak;
 use std::{
 	collections::HashMap,
 	sync::{
-		Arc, Mutex,
+		Arc, Mutex, OnceLock, Weak,
 		atomic::{AtomicBool, AtomicU64, Ordering},
 	},
 	time::Duration,
@@ -40,15 +38,16 @@ use truapi::{
 };
 
 use crate::{
-	Spawner,
+	Spawner, WorkerExecution,
 	frame::ProtocolMessage,
-	host_logic::{root_entropy::RootEntropy, worker::WorkerLedger},
+	host_logic::root_entropy::RootEntropy,
 	runtime::{
 		AccountHolder, ActionChannel, AuthorityError, DEFAULT_REMOTE_AUTHORITY_RESPONSE_TIMEOUT,
 		DevicePairingObserver, FundingProviderLink, HostAccounts, HostRole, HostSession,
 		LocalActivation, PairedSsoPeer, PairingHost, ProductConnection, ProductRuntimeAdmin,
 		ProductRuntimeHost, ResponderExit, ResumePairingError, RuntimeServices, SigningHost,
 		SsoAccountHolderService,
+		worker_manager::{self, WorkerChatRooms, WorkerManager, WorkerOpenError},
 	},
 	subscription::HostInitiatedSubscriptionManager,
 	transport::Transport,
@@ -340,10 +339,9 @@ impl<Role> HostRuntime<Role> {
 		self.services.has_trusted_remote_permissions(product_id)
 	}
 
-	/// Reference counts per product worker, shared by every connection of
-	/// this host.
-	pub fn worker_ledger(&self) -> &WorkerLedger {
-		&self.services.worker_ledger
+	/// The worker manager shared by all connections and core operations on this host.
+	pub fn workers(&self) -> &Arc<WorkerManager> {
+		self.services.workers()
 	}
 
 	/// Send the user actions of the rooms products register from `store`, the
@@ -356,19 +354,12 @@ impl<Role> HostRuntime<Role> {
 	/// Hold the product's worker until this reference is dropped.
 	///
 	/// The first reference requests startup and the last release requests a stop.
-	/// A product the stack does not serve is logged and gets no hold, since its
-	/// worker can never open.
+	/// A product the stack does not serve, or any product once the workers
+	/// shut down, is logged and gets no hold.
 	pub fn hold_worker(&self, product_id: &ProductId) -> Option<crate::WorkerHold> {
 		crate::WorkerHold::acquire(&self.services, product_id)
-			.inspect_err(|error| tracing::warn!(%error, "worker reference for an unserved product"))
+			.inspect_err(|error| tracing::warn!(%product_id, %error, "no worker to hold"))
 			.ok()
-	}
-
-	/// Report that the product's worker stopped without being asked to:
-	/// it is started again while something holds it, with a growing wait
-	/// when it keeps crashing.
-	pub fn worker_exited(&self, product_id: &ProductId) {
-		self.services.worker_exited(product_id);
 	}
 }
 
@@ -392,6 +383,17 @@ impl<Role: HostRole> HostRuntime<Role> {
 	}
 
 	fn connect_product(
+		&self,
+		product: ProductContext,
+		adapters: ConnectionAdapters,
+		sink: Arc<dyn FrameSink>,
+	) -> ProductRuntime {
+		let runtime = self.new_product(product, adapters, sink);
+		runtime.activity.link_funding(&self.services);
+		runtime
+	}
+
+	fn new_product(
 		&self,
 		product: ProductContext,
 		adapters: ConnectionAdapters,
@@ -1349,12 +1351,6 @@ impl HostRuntime<SigningHost> {
 		self.role.session_state().current().is_some()
 	}
 
-	/// Lifetime of the session that authorizes native Chat actions.
-	#[cfg(not(target_arch = "wasm32"))]
-	pub fn session_lifetime(&self) -> Option<truapi::CancellationToken> {
-		self.role.session_state().lifetime()
-	}
-
 	/// Revoke one product's grants from the current local activation and
 	/// clear the values it wrote to product storage, while preserving
 	/// unrelated products.
@@ -1791,6 +1787,36 @@ impl HostRuntime<SigningHost> {
 	}
 }
 
+/// Action streams shared by every connection of one execution.
+#[derive(Clone)]
+pub struct ConnectionActions {
+	/// Chat actions the host publishes to the product, behind the Chat binding.
+	pub chat: Arc<crate::runtime::ChatChannel>,
+	/// Renderer actions the host publishes to the product.
+	pub renderer: Arc<ActionChannel<truapi::latest::HostRendererActionSubscribeItem>>,
+	/// The `Materials` nodes that fell back in the execution's bodies.
+	pub renderer_failures: Arc<ActionChannel<truapi::latest::HostRendererFailureSubscribeItem>>,
+}
+
+impl Default for ConnectionActions {
+	fn default() -> Self {
+		Self {
+			chat: Arc::new(crate::runtime::ChatChannel::enabled()),
+			renderer: Arc::new(ActionChannel::renderer()),
+			renderer_failures: Arc::new(ActionChannel::renderer_failures()),
+		}
+	}
+}
+
+impl ConnectionActions {
+	/// Close every channel and discard its buffered items.
+	pub fn close(&self) {
+		self.chat.close();
+		self.renderer.close();
+		self.renderer_failures.close();
+	}
+}
+
 /// Adapters scoped to one product connection: the platform serving its
 /// syscalls, the optional native Chat adapter, and the connection's
 /// host-fed action streams. Non-native connections use [`Self::from_services`].
@@ -1808,9 +1834,7 @@ pub struct ConnectionAdapters {
 	pub permission_status: Option<Arc<dyn PermissionStatusHost>>,
 	/// SDK and internal network connections must share an execution's one-use grants.
 	pub permission_grants: Arc<crate::host_internal::permissions::TemporaryPermissions>,
-	pub chat: Arc<crate::runtime::ChatChannel>,
-	pub renderer: Arc<ActionChannel<truapi::latest::HostRendererActionSubscribeItem>>,
-	pub renderer_failures: Arc<ActionChannel<truapi::latest::HostRendererFailureSubscribeItem>>,
+	pub actions: ConnectionActions,
 	pub pocket_platform: Option<Arc<dyn PocketPlatform>>,
 	pub game_platform: Option<Arc<dyn GamePlatform>>,
 	/// Control of the card face under this connection's Widget, when the host draws one.
@@ -1825,9 +1849,7 @@ impl ConnectionAdapters {
 			chat_platform: services.chat_platform.clone(),
 			permission_status: services.permission_status_host(),
 			permission_grants: Arc::default(),
-			chat: Arc::new(crate::runtime::ChatChannel::enabled()),
-			renderer: Arc::new(ActionChannel::renderer()),
-			renderer_failures: Arc::new(ActionChannel::renderer_failures()),
+			actions: ConnectionActions::default(),
 			pocket_platform: services.pocket_platform(),
 			expanded_card: None,
 			game_platform: services.game_platform(),
@@ -2005,20 +2027,57 @@ fn subtree_timeout(timeout_ms: Option<u32>) -> Duration {
 /// connection and handles byte-frame ingress, response/subscription egress, and
 /// in-flight dispatch cancellation on dispose.
 pub struct ProductRuntime {
-	core: TrUApiCore,
+	worker_socket: OnceLock<Arc<WorkerSocket>>,
+	activity: Arc<ConnectionActivity>,
 	admin: HostAdmin,
 	transport: Arc<SinkTransport>,
 	host_subscriptions: Arc<HostInitiatedSubscriptionManager>,
-	/// How the funding registry calls this connection, when it is a worker's,
-	/// with the product it calls.
-	funding_link: Option<(ProductId, Arc<dyn FundingProviderLink>)>,
 	disposed: Arc<AtomicBool>,
-	in_flight: Mutex<HashMap<u64, AbortHandle>>,
 	next_dispatch_id: AtomicU64,
 	/// Whether a frame this connection could not decode has been reported
 	/// already. One report says the product's framing is wrong, which is the
 	/// whole of what a second one would say.
 	reported_undecodable_frame: AtomicBool,
+}
+
+struct ConnectionActivity {
+	core: TrUApiCore,
+	/// How the funding registry calls this connection, when it is a worker's,
+	/// with the product it calls.
+	funding_link: Option<(ProductId, Arc<dyn FundingProviderLink>)>,
+	in_flight: Mutex<HashMap<u64, AbortHandle>>,
+}
+
+/// One product connection of a worker, as its execution calls it.
+pub struct WorkerSocket {
+	control: ProductRuntimeControl,
+	activity: Arc<ConnectionActivity>,
+}
+
+impl WorkerSocket {
+	/// Select this socket for funding calls, returning the connection if the route changed.
+	pub fn select_funding(&self) -> Option<Arc<ProductConnection>> {
+		let connection = &self.control.connection;
+		self.activity.link_funding(connection.services()).then(|| connection.clone())
+	}
+
+	/// Ask the worker to draw a body over this connection and stream its redraws.
+	///
+	/// Fails as [`ProductRuntimeControl::render`] does.
+	pub fn render(
+		&self,
+		request: latest::ProductRendererRenderRequest,
+	) -> Result<
+		truapi::Subscription<latest::RendererNode, truapi::CallError<latest::GenericError>>,
+		ProductRuntimeError,
+	> {
+		self.control.render(request)
+	}
+
+	/// End this connection.
+	pub fn dispose(&self) {
+		self.activity.dispose(&self.control);
+	}
 }
 
 /// Host-facing control handle for pushing native events into one concrete
@@ -2035,14 +2094,88 @@ pub struct ProductRuntimeControl {
 /// only a footer context, which a product docks through a v0.2 call, goes out as V2.
 const RENDER_REQUEST_VERSION_EVERY_PRODUCT_DECODES: u8 = 1;
 
+impl ConnectionActions {
+	/// Share the execution's queues, including actions published during startup.
+	pub fn for_worker<Role: HostRole>(
+		host: &HostRuntime<Role>,
+		execution: &WorkerExecution,
+		chat_supported: bool,
+		rooms: Option<Weak<dyn WorkerChatRooms>>,
+	) -> Self {
+		let session = host.role.host_session().session_state();
+		worker_manager::prepare_actions(execution, &session, chat_supported, rooms)
+	}
+}
+
+impl<Role: HostRole> HostRuntime<Role> {
+	/// Bind a transport connection to the execution that opened it.
+	///
+	/// The connection becomes live when the product handshakes.
+	/// A connection opened during retirement shares its execution's revocation flag.
+	pub fn connect_worker(
+		&self,
+		execution: &Arc<WorkerExecution>,
+		adapters: ConnectionAdapters,
+		sink: Arc<dyn FrameSink>,
+	) -> Result<ProductRuntime, WorkerOpenError> {
+		let context =
+			ProductContext::new_with_execution(execution.product().clone(), ExecutableKind::Worker);
+		let product = self.new_product(context, adapters, sink);
+		let revoked = worker_manager::revocation(execution);
+		product.transport.worker_revoked.get_or_init(|| revoked.clone());
+		let socket = product.worker_socket.get_or_init(|| {
+			Arc::new(WorkerSocket {
+				control: product.control(),
+				activity: product.activity.clone(),
+			})
+		});
+		product.admin.product_runtime.connection().bind_worker(
+			execution,
+			socket,
+			product.disposed.clone(),
+		);
+		if revoked.load(Ordering::Acquire) {
+			product.dispose();
+			return Err(WorkerOpenError::Closed);
+		}
+		Ok(product)
+	}
+
+	/// Build a transport connection for a worker on this host, with the host's default adapters.
+	///
+	/// A successful product handshake makes the connection available to callers. Disposing it
+	/// removes only that connection. A different host or a retired execution cannot open one.
+	pub fn worker_product_runtime(
+		&self,
+		execution: &Arc<WorkerExecution>,
+		sink: Arc<dyn FrameSink>,
+	) -> Result<ProductRuntime, WorkerOpenError> {
+		if !execution.issued_by(self.workers()) {
+			return Err(WorkerOpenError::WrongHost);
+		}
+		if !execution.is_current() {
+			return Err(WorkerOpenError::Closed);
+		}
+		let actions = ConnectionActions::for_worker(
+			self,
+			execution,
+			self.services.chat_platform.is_some(),
+			None,
+		);
+		let adapters =
+			ConnectionAdapters { actions, ..ConnectionAdapters::from_services(&self.services) };
+		self.connect_worker(execution, adapters, sink)
+	}
+}
+
 impl ProductRuntimeControl {
 	/// Whether the product connection behind this control has ended.
 	pub fn is_disposed(&self) -> bool {
-		self.disposed.load(Ordering::Acquire)
+		self.transport.is_closed()
 	}
 
 	fn connection(&self) -> Result<&ProductConnection, ProductRuntimeError> {
-		if self.disposed.load(Ordering::Acquire) {
+		if self.is_disposed() {
 			return Err(ProductRuntimeError::Closed);
 		}
 		Ok(&self.connection)
@@ -2099,7 +2232,7 @@ impl ProductRuntimeControl {
 		&self,
 		request: truapi::latest::ProductRendererRenderRequest,
 	) -> Result<
-		truapi::Subscription<v01::RendererNode, truapi::CallError<v01::GenericError>>,
+		truapi::Subscription<latest::RendererNode, truapi::CallError<latest::GenericError>>,
 		ProductRuntimeError,
 	> {
 		use core::task::{Poll, ready};
@@ -2457,6 +2590,7 @@ impl ProductRuntime {
 		let admin = HostAdmin { host_session, product_runtime };
 		let disposed = Arc::new(AtomicBool::new(false));
 		let transport = Arc::new(SinkTransport {
+			worker_revoked: OnceLock::new(),
 			sink,
 			disposed: disposed.clone(),
 			has_debug: AtomicBool::new(false),
@@ -2477,17 +2611,19 @@ impl ProductRuntime {
 				transport: transport.clone(),
 				host_subscriptions: host_subscriptions.clone(),
 			});
-			services.funding().link(&product_id, link.clone());
 			(product_id, link)
 		});
 		Self {
-			core,
+			worker_socket: OnceLock::new(),
+			activity: Arc::new(ConnectionActivity {
+				core,
+				funding_link,
+				in_flight: Mutex::default(),
+			}),
 			admin,
 			transport,
 			host_subscriptions,
-			funding_link,
 			disposed,
-			in_flight: Mutex::new(HashMap::new()),
 			next_dispatch_id: AtomicU64::new(0),
 			reported_undecodable_frame: AtomicBool::new(false),
 		}
@@ -2500,7 +2636,7 @@ impl ProductRuntime {
 	/// is aborted and this method still returns `Ok(())`.
 	#[instrument(skip_all, fields(runtime.method = "product_runtime.receive_frame"))]
 	pub async fn receive_frame(&self, frame: Vec<u8>) -> Result<(), ProductRuntimeError> {
-		if self.disposed.load(Ordering::Acquire) {
+		if self.transport.is_closed() {
 			return Ok(());
 		}
 
@@ -2529,34 +2665,31 @@ impl ProductRuntime {
 		};
 		let dispatch_id = self.next_dispatch_id.fetch_add(1, Ordering::Relaxed);
 		let (abort_handle, abort_registration) = AbortHandle::new_pair();
-		// Same poison recovery as `self.debug`, and for a concrete reason rather than
-		// symmetry: `dispose` below holds THIS guard across its whole drain loop and
-		// calls `AbortHandle::abort()` inside it, which wakes the task's waker - i.e.
-		// arbitrary out-of-repo executor code, under the lock. One panicking waker
-		// would poison this mutex and every later `receive_frame` would then panic
-		// here, which is exactly the production-host-killing shape the debug tap
-		// above was fixed for.
-		//
 		// Re-check under the disposal lock so a racing dispatch cannot register
 		// after `dispose` has drained the active requests.
 		{
 			let mut in_flight =
-				self.in_flight.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-			if self.disposed.load(Ordering::Acquire) {
+				self.activity.in_flight.lock().expect("in-flight dispatch mutex poisoned");
+			if self.transport.is_closed() {
 				return Ok(());
 			}
 			in_flight.insert(dispatch_id, abort_handle);
 		}
 
 		let transport: Arc<dyn Transport> = self.transport.clone();
-		let _ = Abortable::new(self.core.dispatch(message, transport), abort_registration).await;
+		let _ = Abortable::new(self.activity.core.dispatch(message, transport), abort_registration)
+			.await;
 
-		self.in_flight
+		let finished = self
+			.activity
+			.in_flight
 			.lock()
-			.unwrap_or_else(|poisoned| poisoned.into_inner())
+			.expect("in-flight dispatch mutex poisoned")
 			.remove(&dispatch_id);
-		if self.disposed.load(Ordering::Acquire) {
-			self.core.cancel_subscriptions();
+		// The handle holds the executor's waker, which is dropped outside the lock.
+		drop(finished);
+		if self.transport.is_closed() {
+			self.activity.core.cancel_subscriptions();
 		}
 		Ok(())
 	}
@@ -2635,21 +2768,30 @@ impl ProductRuntime {
 	/// futures, and cancels active subscriptions.
 	#[instrument(skip_all, fields(runtime.method = "product_runtime.dispose"))]
 	pub fn dispose(&self) {
-		// Aborting under the lock can wake code that re-enters disposal.
-		if self.disposed.load(Ordering::Acquire) {
-			return;
-		}
-		{
-			let mut in_flight =
-				self.in_flight.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-			if self.disposed.swap(true, Ordering::AcqRel) {
+		self.activity.dispose(&self.control());
+	}
+}
+
+impl ConnectionActivity {
+	fn link_funding(&self, services: &RuntimeServices) -> bool {
+		self.funding_link
+			.as_ref()
+			.is_some_and(|(product_id, link)| services.funding().link(product_id, link.clone()))
+	}
+
+	fn dispose(&self, control: &ProductRuntimeControl) {
+		let pending = {
+			let mut in_flight = self.in_flight.lock().expect("in-flight dispatch mutex poisoned");
+			if control.disposed.swap(true, Ordering::AcqRel) {
 				return;
 			}
-			for (_, handle) in in_flight.drain() {
-				handle.abort();
-			}
+			core::mem::take(&mut *in_flight)
+		};
+		for handle in pending.into_values() {
+			handle.abort();
 		}
-		let connection = self.admin.product_runtime.connection();
+		let connection = &control.connection;
+		connection.worker_disconnected();
 		connection.detach_chat();
 		#[cfg(not(target_arch = "wasm32"))]
 		connection.unlink_chat_user_actions();
@@ -2657,12 +2799,21 @@ impl ProductRuntime {
 		if let Some((product_id, link)) = &self.funding_link {
 			connection.services().funding().unlink(product_id, link);
 		}
-		self.host_subscriptions.close();
+		control.host_subscriptions.close();
 		self.core.cancel_subscriptions();
 	}
 }
 
+impl Drop for ProductRuntime {
+	fn drop(&mut self) {
+		if self.worker_socket.get().is_some() {
+			self.dispose();
+		}
+	}
+}
+
 struct SinkTransport {
+	worker_revoked: OnceLock<Arc<AtomicBool>>,
 	sink: Arc<dyn FrameSink>,
 	disposed: Arc<AtomicBool>,
 	/// Fast-path flag: `false` (the production default) lets the per-frame
@@ -2673,6 +2824,11 @@ struct SinkTransport {
 }
 
 impl SinkTransport {
+	fn is_closed(&self) -> bool {
+		self.disposed.load(Ordering::Acquire) ||
+			self.worker_revoked.get().is_some_and(|revoked| revoked.load(Ordering::Acquire))
+	}
+
 	/// The installed debug sink and its channel, if any. Lock-free `None` on the
 	/// production path (no sink installed); only locks once one is.
 	fn debug(&self) -> Option<(ChannelId, Arc<dyn DebugSink>)> {
@@ -2723,7 +2879,7 @@ impl SinkTransport {
 
 impl Transport for SinkTransport {
 	fn send(&self, message: ProtocolMessage) {
-		if self.disposed.load(Ordering::Acquire) {
+		if self.is_closed() {
 			return;
 		}
 		let encoded = message.encode();

@@ -138,8 +138,9 @@ final class ProductChatStoreProvider: @unchecked Sendable {
         }
     }
 
-    func isInstalled(on runtime: TrUAPIHostRuntime) -> Bool {
-        lock.withLock { installedRuntime === runtime }
+    /// Whether a live runtime serves product rooms from this store.
+    var isInstalled: Bool {
+        lock.withLock { installedRuntime != nil }
     }
 
     /// Which storage serves the chat.
