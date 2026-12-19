@@ -138,7 +138,9 @@ its id, time and quote, as a `user_action`, instead of the host posting it as
 `MessagePosted`. Edits, reactions and seen marks go the same
 way, and a product reports delivery and reading back as status changes.
 Chat access follows the live binding and signed-in session, independently of
-Pocket on the same worker. See the [Android](android/truapi-host/README.md#rust-chat-store)
+Pocket on the same worker. The [Playground conversation](playground/README.md#conversation-between-two-devices)
+waits for the first room list before writing if Pocket starts the worker first.
+See the [Android](android/truapi-host/README.md#rust-chat-store)
 and [iOS](ios/truapi-host/README.md#rust-chat-store) setup guides and the
 [Android Worker integration test](hosts/android/README.md#host-stored-room-integration-test).
 

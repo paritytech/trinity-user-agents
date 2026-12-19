@@ -79,16 +79,20 @@ export class UserActionsRoom {
       );
     }
     this.#roomId = created.value.roomId;
-    this.#chat.onUserAction((request) => this.answer(request));
-    this.#peer.onEvent((event) => void this.#receive(event));
+    const handler = this.#chat.onUserAction((request) => this.answer(request));
     const registered = await this.#chat.registerUserActions({
       roomId: this.#roomId,
     });
-    if (registered.isOk()) return true;
-    if (registered.error.tag === "Unsupported") return false;
-    throw new Error(
-      `Unable to register the conversation room: ${JSON.stringify(registered.error)}`,
-    );
+    if (registered.isErr()) {
+      handler.unsubscribe();
+      if (registered.error.tag !== "Unsupported") {
+        throw new Error(
+          `Unable to register the conversation room: ${JSON.stringify(registered.error)}`,
+        );
+      }
+    }
+    this.#peer.onEvent((event) => void this.#receive(event));
+    return registered.isOk();
   }
 
   /**

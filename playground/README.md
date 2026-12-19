@@ -283,6 +283,10 @@ them:
    Always**: **Allow once** asks again each time the worker reconnects. After
    a refusal the worker tries again only when its user sends something.
 
+If Pocket starts the worker first, it serves Pocket while it waits for the
+first Chat room list. It runs the diagnosis and registers the conversation
+once, even if the host sends more lists.
+
 `TrUAPI Playground · conversation` then appears on both devices. A host that
 does not send user actions leaves the room one-sided and logs a warning.
 
