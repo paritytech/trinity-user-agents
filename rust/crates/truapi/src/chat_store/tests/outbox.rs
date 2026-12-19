@@ -471,6 +471,79 @@ fn a_host_stored_message_whose_room_changed_fails_and_holds_back_nothing() {
 }
 
 #[test]
+fn a_change_of_terms_leaves_no_unsent_change_in_the_history() {
+	// The product never had the edit or the reaction that waited when the
+	// room changed its terms. Once the entry goes, no account, the writer
+	// included, may see them as settled history.
+	let (_dir, _path, mut store) = open_store();
+	store.room_support.reaction_details = true;
+	let ctx = host_room(&store);
+	let session = owner_session(&store);
+	session.set_session(outbox_session(ACCOUNT));
+	let _binding = bind_session(&store, session.clone());
+	hold_stored(&store, &ctx, "pending");
+	let send = next_of(&store, &ctx).unwrap();
+	settle(&store, &ctx, &send, taken());
+	let accepted = messages(&store, &ctx, ROOM);
+	block_on(store.edit_user_message(&ctx.product_id, ROOM, "pending", text("unsent"), Some(10)))
+		.unwrap();
+	block_on(store.place_user_reaction(&ctx.product_id, ROOM, "pending", "👍")).unwrap();
+	assert_ne!(messages(&store, &ctx, ROOM), accepted, "the writer sees the changes on their way");
+
+	let details = ChatRoomConfig { product_source: false, reaction_details: true };
+	create_room(&store, &ctx, ROOM, details).unwrap();
+	let writer = messages(&store, &ctx, ROOM);
+	session.set_session(outbox_session(OTHER_ACCOUNT));
+	let other = messages(&store, &ctx, ROOM);
+
+	assert_eq!(
+		(outbox_of(&store, &ctx), next_of(&store, &ctx), writer, other),
+		(vec![], None, accepted.clone(), accepted)
+	);
+}
+
+#[test]
+fn a_change_of_terms_keeps_only_an_edit_the_product_may_have() {
+	// An edit whose call started may have reached the product, so it stays.
+	// One claimed but never handed to a Worker did not, and neither did the
+	// reaction queued behind it: both go.
+	for started in [true, false] {
+		let (_dir, _path, mut store) = open_store();
+		store.room_support.reaction_details = true;
+		let ctx = host_room(&store);
+		let _binding = bind_account(&store);
+		hold_stored(&store, &ctx, "pending");
+		let send = next_of(&store, &ctx).unwrap();
+		settle(&store, &ctx, &send, taken());
+		let accepted = messages(&store, &ctx, ROOM);
+		block_on(store.edit_user_message(
+			&ctx.product_id,
+			ROOM,
+			"pending",
+			text("claimed"),
+			Some(10),
+		))
+		.unwrap();
+		let edited = messages(&store, &ctx, ROOM);
+		let edit = next_of(&store, &ctx).unwrap();
+		let room = ChatOutboxRoom { product_id: ctx.product_id.clone(), room_id: ROOM.into() };
+		let session = owner_session(&store).lifetime().unwrap();
+		let dispatch = block_on(store.start_outbox_action(&room, &edit, &session, |_, _, _| {
+			if started { Some(Box::pin(async { core::future::pending().await })) } else { None }
+		}))
+		.unwrap();
+		assert_eq!(matches!(dispatch, OutboxDispatch::Started(_)), started);
+		block_on(store.place_user_reaction(&ctx.product_id, ROOM, "pending", "👍")).unwrap();
+
+		let details = ChatRoomConfig { product_source: false, reaction_details: true };
+		create_room(&store, &ctx, ROOM, details).unwrap();
+
+		let expected = if started { edited } else { accepted };
+		assert_eq!((outbox_of(&store, &ctx), messages(&store, &ctx, ROOM)), (vec![], expected));
+	}
+}
+
+#[test]
 fn an_answer_for_a_room_declared_again_leaves_its_new_entries_alone() {
 	// A room deleted and declared again can reach the same generation and
 	// hold a message under the same id. The old answer is not about it.
