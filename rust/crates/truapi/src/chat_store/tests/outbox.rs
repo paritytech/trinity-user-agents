@@ -543,6 +543,82 @@ fn a_change_of_terms_keeps_only_an_edit_the_product_may_have() {
 	}
 }
 
+/// Whether this process still holds the proof that the claim `seq` never
+/// reached a Worker.
+fn unsent_claim(store: &SqliteChatStore, seq: i64) -> bool {
+	store.shared.undispatched.lock().unwrap().contains(&seq)
+}
+
+/// An edit of `pending`, a message the product took in a host-stored room,
+/// claimed for sending but never handed to a Worker.
+fn claim_without_worker(store: &SqliteChatStore, ctx: &ProductContext) -> ChatOutboxNext {
+	hold_stored(store, ctx, "pending");
+	let send = next_of(store, ctx).unwrap();
+	settle(store, ctx, &send, taken());
+	block_on(store.edit_user_message(&ctx.product_id, ROOM, "pending", text("claimed"), Some(10)))
+		.unwrap();
+	let edit = next_of(store, ctx).unwrap();
+	let room = ChatOutboxRoom { product_id: ctx.product_id.clone(), room_id: ROOM.into() };
+	let session = owner_session(store).lifetime().unwrap();
+	let dispatch = block_on(store.start_outbox_action(&room, &edit, &session, |_, _, _| None));
+	assert!(matches!(dispatch, Ok(OutboxDispatch::NoWorker)), "the call never started");
+	edit
+}
+
+#[test]
+fn a_claim_retired_with_its_room_terms_is_forgotten_once_the_change_commits() {
+	// A Worker that keeps restarting with new terms must not grow the proofs
+	// this process keeps for the life of the store.
+	let (_dir, _path, mut store) = open_store();
+	store.room_support.reaction_details = true;
+	let ctx = host_room(&store);
+	let _binding = bind_account(&store);
+	let edit = claim_without_worker(&store, &ctx);
+
+	let details = ChatRoomConfig { product_source: false, reaction_details: true };
+	create_room(&store, &ctx, ROOM, details).unwrap();
+	let next = next_of(&store, &ctx);
+
+	assert_eq!((next, unsent_claim(&store, edit.seq)), (None, false));
+}
+
+#[test]
+fn a_rolled_back_change_of_terms_keeps_an_unsent_claim_unsent() {
+	// The room change that would retire the claim did not commit, so the
+	// edit is still waiting and must still go, not count as a lost answer.
+	let (_dir, _path, mut store) = open_store();
+	store.room_support.reaction_details = true;
+	let ctx = host_room(&store);
+	let _binding = bind_account(&store);
+	let edit = claim_without_worker(&store, &ctx);
+	let edited = messages(&store, &ctx, ROOM);
+	let fault = |sql: &'static str| {
+		block_on(store.write(move |conn| {
+			conn.execute_batch(sql)?;
+			Ok(())
+		}))
+		.unwrap()
+	};
+
+	fault(
+		r#"
+		CREATE TRIGGER abort_retire AFTER DELETE ON chat_outbox
+		BEGIN SELECT RAISE(ABORT, 'interrupted room change'); END;
+	"#,
+	);
+	let details = ChatRoomConfig { product_source: false, reaction_details: true };
+	let changed = create_room(&store, &ctx, ROOM, details);
+	fault("DROP TRIGGER abort_retire;");
+
+	assert!(changed.is_err(), "the room change must roll back");
+	assert_eq!(
+		(unsent_claim(&store, edit.seq), messages(&store, &ctx, ROOM)),
+		(true, edited),
+		"the rolled back change neither forgets the claim nor touches the message"
+	);
+	assert_eq!(next_of(&store, &ctx), Some(edit));
+}
+
 #[test]
 fn an_answer_for_a_room_declared_again_leaves_its_new_entries_alone() {
 	// A room deleted and declared again can reach the same generation and
