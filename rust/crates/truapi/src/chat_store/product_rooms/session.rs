@@ -155,7 +155,7 @@ pub trait NativeProductRoomObserver: Send + Sync {
 }
 
 /// The open screen of one room whose product keeps its messages. Close it
-/// when the screen goes; dropping it closes it too.
+/// with `close_room` when the screen goes; dropping it closes it too.
 #[derive(uniffi::Object)]
 pub struct NativeProductRoom {
 	session: Arc<ProductRoomSession>,
@@ -270,8 +270,9 @@ impl NativeProductRoom {
 	}
 
 	/// The screen closed: keep the newest page for the next open, release
-	/// the product's Worker, and stop the observer.
-	pub fn close(&self) {
+	/// the product's Worker, and stop the observer. Not named `close`, which
+	/// the Kotlin bindings give every object to free it.
+	pub fn close_room(&self) {
 		self.session.close();
 		let observations: Vec<Arc<NativeSubscription>> = self
 			.observations
@@ -287,7 +288,7 @@ impl NativeProductRoom {
 
 impl Drop for NativeProductRoom {
 	fn drop(&mut self) {
-		self.close();
+		self.close_room();
 	}
 }
 

@@ -104,7 +104,7 @@ extension ProductKeptRoom {
 
     func close() {
         continuation.finish()
-        handle.close()
+        handle.closeRoom()
     }
 }
 

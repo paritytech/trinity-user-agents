@@ -897,7 +897,7 @@ impl NativeChatStore {
 	/// Open the screen of a room whose product keeps its messages, and show
 	/// `observer` its window: the page kept from the last open at once, then
 	/// the newest page the product gives. The host keeps none of these
-	/// messages in its database. Close the handle when the screen goes.
+	/// messages in its database. Close the room when the screen goes.
 	///
 	/// Fails with `UnknownRoom` for a room the product does not host,
 	/// `HostStoredRoom` for a room whose messages the host stores, and
