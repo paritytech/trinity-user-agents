@@ -863,7 +863,9 @@ pub enum UserActionRegistration {
 	Registered,
 	/// The store holds no room of the product with this id.
 	UnknownRoom,
-	/// The runtime or Worker no longer owns this registration.
+	/// The registration does not hold: another runtime owns the store's
+	/// user actions now, or none does, the Worker disconnected, or the
+	/// product declared the room again while the registration waited.
 	NotOwner,
 }
 
