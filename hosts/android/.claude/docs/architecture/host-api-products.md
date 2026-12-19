@@ -122,9 +122,11 @@ per product connection, and the Android side mirrors that split:
   `tools/remoteconfig/api`) owns the process's one `CoreFlagStore`, opened on
   first use in the core database's directory. `RealRemoteConfigService`
   forwards Remote Config's on/off values to it, when `docs/DEPLOYMENT.md` §4.1
-  says, and answers `getSyncedBoolean` from it. The debug menu's Feature flags
-  screen lists its flags and sets their overrides. A store that failed to open
-  reads every flag off and fails the runtime's start with the same error.
+  says, and answers `getSyncedFlag` from it. The debug menu's Feature flags
+  screen lists its flags and sets their overrides. App code names a flag by
+  the core's `CoreFlag` and keeps no key or flag type of its own. A store that
+  failed to open reads every flag off and fails the runtime's start with the
+  same error.
 - `ProductTrUAPIHostBridge` (`feature/products/impl/.../domain/truapi/`) opens
   one execution per product WebView with a product-scoped `HostBridge` and
   delegates every wired callback to `HostApiInteractor`. Do not reimplement

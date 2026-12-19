@@ -214,6 +214,7 @@ without it. JSON values are stored as Remote Config strings.
 | `payment_asset_config` | JSON object | payment asset branding (optional) | `feature/tokens` — `RealPaymentAssetBrandProvider` | `{ "symbol": "CASH", "iconSquareUrl": "https://…/square.svg", "iconWideUrl": "https://…/wide.svg" }` — the payment asset's symbol and logos: a square mark for amounts and chat payments, a wide mark-plus-wordmark for the balance card, as absolute `http(s)` URLs (SVG or PNG). Every field is optional; anything missing or failing to load falls back to `CURRENCY_SYMBOL` and the built-in mark. The last activated value applies at start-up and the object is re-read right after the first sync; logos load on display through the app image loader and are cached by URL, so publish a changed logo under a new URL. |
 | `collectibles_enabled` | boolean | collectibles (optional) | `feature/wallet` | Feature gate for the Collectibles card on the Pocket tab. The card opens the `stash` product on the network's dotNS suffix. |
 | `materials_enabled` | boolean | Pocket card materials (optional) | `feature/products` | Lets the TrUAPI core draw shader materials on Pocket cards. The app forwards the value to the core at start, after the first sync and whenever Remote Config reports a change, and the core reads it from then on; unset or anything other than `true` reads as off. |
+| `quickjs_enabled` | boolean | none yet (optional) | TrUAPI core | Declared by the core, so the Feature flags screen lists it. Nothing reads it yet. |
 | `app_update_minimum_build_android` | number | update prompt (optional) | `feature/app-update` — `RealAppUpdatePromptService` | A build whose `versionCode` is below it has to update before it can be used. |
 | `app_update_latest_build_android` | number | update prompt (optional) | `feature/app-update` — `RealAppUpdatePromptService` | A build below it, but not below the minimum, is offered the update. |
 | `app_update_url_android` | string | update prompt (optional) | `feature/app-update` — `RealAppUpdatePromptService` | Where "Update" goes. Without a web link the prompt has no "Update" button. |
@@ -221,7 +222,8 @@ without it. JSON values are stored as Remote Config strings.
 `debug`, `nightly` and `safetynet` builds have a Feature flags screen in the debug menu. It lists
 every on/off flag the TrUAPI core declares, whether or not Remote Config holds a value for it. A flag
 switched there is saved in the core's database on the device and read in place of the Firebase value,
-by the app and by the core, until it is switched back. The screen also shows the Firebase
+by the app and by the core, until it is switched back. A screen that read a flag before the switch
+keeps that value until it is opened again or the app restarts. The screen also shows the Firebase
 installation ID and the environment signal the build sends, which Remote Config conditions match on.
 
 A chain descriptor in `chains` / `chains_v2` is a JSON object deserialised into
