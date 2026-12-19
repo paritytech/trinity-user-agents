@@ -762,6 +762,29 @@ fn a_lost_sender_leaves_a_change_of_terms_to_the_next_outbox_read() {
 }
 
 #[test]
+fn an_answer_after_the_room_switched_its_source_writes_nothing() {
+	// The product kept the room's messages after the change was retired and
+	// before its answer came. The host no longer stores the message, so the
+	// late refusal has nothing to undo and writes nothing.
+	let (_dir, _path, mut store) = open_store();
+	store.room_support.reaction_details = true;
+	let ctx = host_room(&store);
+	let _binding = bind_account(&store);
+	let (_accepted, edit) = dispatch_edit(&store, &ctx, "refused");
+
+	create_room(&store, &ctx, ROOM, DETAILS).unwrap();
+	let sourced = ChatRoomConfig { product_source: true, reaction_details: true };
+	create_room(&store, &ctx, ROOM, sourced).unwrap();
+	settle(&store, &ctx, &edit, rejected());
+	let stored: i64 = block_on(store.read(|conn| {
+		Ok(conn.query_row("SELECT COUNT(*) FROM chat_messages", [], |row| row.get(0))?)
+	}))
+	.unwrap();
+
+	assert_eq!((outbox_of(&store, &ctx), next_of(&store, &ctx), stored), (vec![], None, 0));
+}
+
+#[test]
 fn an_answer_from_before_a_room_was_replaced_touches_nothing_new() {
 	// A room deleted and declared again holds a new message under the same id,
 	// edited at the same time. The old refusal is not about it.
