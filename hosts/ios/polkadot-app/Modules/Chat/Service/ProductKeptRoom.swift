@@ -335,13 +335,22 @@ final class ProductKeptScreen: @unchecked Sendable {
         }
     }
 
-    func reportReply(_ outcome: NativeProductRoomActionOutcome, in context: ProductKeptActionContext) throws {
-        if case .quoteUnavailable = outcome {
-            guard let current = actionContext(), current.room === context.room,
-                  current.listener == context.listener else { return }
+    /// Throws when the user's text did not reach the product or may not have, while the screen that sent it still
+    /// shows the room: `refused` once the refusal notice went out, so the screen gives the text back without
+    /// another one, `unknownMessage` for a missing quote, and `outcomeUnknown` when the host cannot tell.
+    func requireTaken(_ outcome: NativeProductRoomActionOutcome, in context: ProductKeptActionContext) throws {
+        guard let current = actionContext(), current.room === context.room,
+              current.listener == context.listener else { return }
+        switch outcome {
+        case .done:
+            return
+        case .refused:
+            throw ProductRoomStoreError.refused
+        case .quoteUnavailable:
             throw ProductRoomStoreError.unknownMessage
+        case .unknown:
+            throw ProductRoomStoreError.outcomeUnknown
         }
-        report(outcome, of: .message, in: context)
     }
 
     /// Tells the user when the product refused `action`. An unknown outcome shows nothing: the product's next feed

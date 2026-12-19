@@ -113,24 +113,30 @@ extension ChatEngine {
 
     func sendUserMessage(_ content: Chat.LocalMessage.Content, in context: ProductKeptActionContext) async throws {
         let room = context.room
+        let outcome: NativeProductRoomActionOutcome
+        let action: NativeChatRefusedAction
         switch content {
         case let .text(text):
-            productKeptScreen.report(await room.send(text: text, replyTo: nil), of: .message, in: context)
+            outcome = await room.send(text: text, replyTo: nil)
+            action = .message
         case let .reply(reply):
             guard let text = reply.ownContent.text else {
                 throw ProductRoomStoreError.unsupportedUserContent
             }
-            let outcome = await room.send(text: text, replyTo: reply.messageId)
-            try productKeptScreen.reportReply(outcome, in: context)
+            outcome = await room.send(text: text, replyTo: reply.messageId)
+            action = .message
         case let .edited(edit):
             guard let text = edit.newContent.text else {
                 throw ProductRoomStoreError.unsupportedUserContent
             }
-            productKeptScreen.report(await room.edit(messageId: edit.messageId, text: text), of: .edit, in: context)
+            outcome = await room.edit(messageId: edit.messageId, text: text)
+            action = .edit
         default:
             // A reaction goes through `toggleProductKeptReaction`, and these rooms take no media yet.
             throw ProductRoomStoreError.unsupportedUserContent
         }
+        productKeptScreen.report(outcome, of: action, in: context)
+        try productKeptScreen.requireTaken(outcome, in: context)
     }
 }
 

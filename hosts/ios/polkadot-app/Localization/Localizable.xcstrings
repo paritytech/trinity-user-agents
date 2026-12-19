@@ -827,6 +827,18 @@
         }
       }
     },
+    "chat.message.unconfirmed" : {
+      "comment" : "Alert when the app cannot tell whether the product took a message or an edit of the user",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not confirm that the app took this. Check the chat before you try again."
+          }
+        }
+      }
+    },
     "Chat.peerLeft" : {
       "extractionState" : "manual",
       "localizations" : {

@@ -270,7 +270,7 @@ struct ProductKeptRoomTests {
         #expect(screen.show(room, reservation: screen.reserve()))
         let context = try #require(screen.actionContext())
         do {
-            try screen.reportReply(.quoteUnavailable, in: context)
+            try screen.requireTaken(.quoteUnavailable, in: context)
             Issue.record("A missing quote must return the draft to the composer")
         } catch ProductRoomStoreError.unknownMessage {}
         #expect(room.canFollowSource)
@@ -278,7 +278,25 @@ struct ProductKeptRoomTests {
         #expect(!room.canFollowSource)
         screen.hide(room)
         #expect(screen.show(keptRoom(FakeProductRoom()), reservation: screen.reserve()))
-        try screen.reportReply(.quoteUnavailable, in: context)
+        try screen.requireTaken(.quoteUnavailable, in: context)
+    }
+
+    /// A refusal gives the text back without a second notice, an unknown outcome must not read as sent or as refused,
+    /// and a screen that opened the room again gets neither.
+    @Test func onlyTheSendingScreenLearnsTheTextWasRefusedOrMayHaveArrived() throws {
+        let screen = ProductKeptScreen()
+        let room = keptRoom(FakeProductRoom())
+        #expect(screen.show(room, reservation: screen.reserve()))
+        let context = try #require(screen.actionContext())
+
+        try screen.requireTaken(.done, in: context)
+        #expect(throws: ProductRoomStoreError.refused) { try screen.requireTaken(.refused(reason: nil), in: context) }
+        #expect(throws: ProductRoomStoreError.outcomeUnknown) { try screen.requireTaken(.unknown, in: context) }
+
+        screen.hide(room)
+        #expect(screen.show(keptRoom(FakeProductRoom()), reservation: screen.reserve()))
+        try screen.requireTaken(.refused(reason: nil), in: context)
+        try screen.requireTaken(.unknown, in: context)
     }
 
     private func keptRoom(_ handle: NativeProductRoom) -> ProductKeptRoom {
