@@ -24,20 +24,6 @@ struct WebDeeplinkNormalizerTests {
         #expect(normalized.query() == "handshake=0xdeadbeef")
     }
 
-    @Test("Ignores Polkadot's share host on another network")
-    func rejectsPolkadotHostOnAnotherNetwork() throws {
-        let url = try #require(URL(string: "https://dot.li/pair"))
-
-        #expect(normalizer.appSchemeDeeplink(from: url) == nil)
-    }
-
-    @Test("Leaves a product share link in the gateway path to the product handlers")
-    func leavesProductShareLink() throws {
-        let url = try #require(URL(string: "https://paseo.li/app.dim2/play"))
-
-        #expect(normalizer.appSchemeDeeplink(from: url) == nil)
-    }
-
     @Test("Keeps the rest of a nested action path")
     func keepsNestedActionPath() throws {
         let url = try #require(URL(string: "https://paseo.li/action/nested?id=1"))
@@ -56,32 +42,18 @@ struct WebDeeplinkNormalizerTests {
         #expect(normalizer.appSchemeDeeplink(from: url)?.host() == "pair")
     }
 
-    @Test("Returns nil without action path")
-    func rejectsEmptyPath() throws {
-        let bare = try #require(URL(string: "https://paseo.li"))
-        let slash = try #require(URL(string: "https://paseo.li/"))
-
-        #expect(normalizer.appSchemeDeeplink(from: bare) == nil)
-        #expect(normalizer.appSchemeDeeplink(from: slash) == nil)
-    }
-
-    @Test("Ignores subdomain hosts")
-    func rejectsSubdomainHost() throws {
-        let url = try #require(URL(string: "https://pair.paseo.li/x"))
-
-        #expect(normalizer.appSchemeDeeplink(from: url) == nil)
-    }
-
-    @Test("Ignores foreign hosts")
-    func rejectsForeignHost() throws {
-        let url = try #require(URL(string: "https://polkadot.network/pair"))
-
-        #expect(normalizer.appSchemeDeeplink(from: url) == nil)
-    }
-
-    @Test("Ignores another network's share host")
-    func rejectsAnotherNetworksHost() throws {
-        let url = try #require(URL(string: "https://testnet.li/pair"))
+    @Test("Rewrites only an action on the stack's own share host", arguments: [
+        "https://paseo.li",
+        "https://paseo.li/",
+        "https://paseo.li/app.dim2/play",
+        "https://pair.paseo.li/x",
+        "https://dot.li/pair",
+        "https://testnet.li/pair",
+        "https://polkadot.network/pair",
+        "polkadotapp://pair"
+    ])
+    func rewritesOnlyAnActionOnTheShareHost(link: String) throws {
+        let url = try #require(URL(string: link))
 
         #expect(normalizer.appSchemeDeeplink(from: url) == nil)
     }
@@ -90,13 +62,6 @@ struct WebDeeplinkNormalizerTests {
     func rewritesNothingWithoutAStack() throws {
         let url = try #require(URL(string: "https://paseo.li/pair"))
         let normalizer = WebDeeplinkNormalizer(appScheme: "polkadotapp", stack: nil)
-
-        #expect(normalizer.appSchemeDeeplink(from: url) == nil)
-    }
-
-    @Test("Ignores app scheme urls")
-    func rejectsAppScheme() throws {
-        let url = try #require(URL(string: "polkadotapp://pair"))
 
         #expect(normalizer.appSchemeDeeplink(from: url) == nil)
     }

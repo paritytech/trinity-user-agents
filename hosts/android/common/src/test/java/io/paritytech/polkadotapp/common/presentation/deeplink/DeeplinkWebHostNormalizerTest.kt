@@ -64,24 +64,32 @@ class DeeplinkWebHostNormalizerTest {
     }
 
     @Test
-    fun `a stack reads links only on its own gateway`() {
+    fun `a stack reads share links only on its own gateway`() {
         assertEquals("pair", bareHostDeeplinkAction("https", "paseo.li", listOf("pair"), PASEO))
         assertNull(bareHostDeeplinkAction("https", "dot.li", listOf("pair"), PASEO))
         assertEquals(
             "${appDeeplinkScheme()}://browse.paseo/a?x=1",
-            sharedProductDeeplink("https", "https://browse.paseo.li/a?x=1", PASEO),
+            productDeeplink("https", "https://browse.paseo.li/a?x=1", PASEO),
         )
-        assertNull(sharedProductDeeplink("https", "https://browse.dot.li/a", PASEO))
-        assertNull(sharedProductDeeplink("https", "https://browse.testnet.li/a", PASEO))
+        assertNull(productDeeplink("https", "https://browse.dot.li/a", PASEO))
+        assertNull(productDeeplink("https", "https://browse.testnet.li/a", PASEO))
+    }
+
+    @Test
+    fun `a direct dotNS link opens the product the stack serves`() {
+        assertEquals(
+            "${appDeeplinkScheme()}://game.paseo/a?x=1",
+            productDeeplink("https", "https://game.dot/a?x=1", PASEO),
+        )
     }
 
     @Test
     fun `a name of several labels in the gateway path is a product, not an action`() {
         assertEquals(
             "${appDeeplinkScheme()}://app.dim2.paseo/play",
-            sharedProductDeeplink("https", "https://paseo.li/app.dim2/play", PASEO),
+            productDeeplink("https", "https://paseo.li/app.dim2/play", PASEO),
         )
-        assertNull(sharedProductDeeplink("https", "https://paseo.li/pair", PASEO))
+        assertNull(productDeeplink("https", "https://paseo.li/pair", PASEO))
         assertNull(bareHostDeeplinkAction("https", "paseo.li", listOf("app.dim2.dot", "play"), PASEO))
     }
 }

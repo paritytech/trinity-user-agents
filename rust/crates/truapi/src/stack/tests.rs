@@ -271,10 +271,19 @@ fn a_trusted_label_is_trusted_only_under_an_id_the_stack_serves() {
 	);
 }
 
+/// A product name is written under Polkadot's TLD or the stack's own, and no
+/// other network's.
 #[test]
-fn the_reserved_tld_is_accepted_once() {
-	assert_eq!(on("dot").accepted_tlds().collect::<Vec<_>>(), ["dot"]);
-	assert_eq!(on("paseo").accepted_tlds().collect::<Vec<_>>(), ["dot", "paseo"]);
+fn a_stack_accepts_the_reserved_tld_and_its_own() {
+	for (stack_tld, tld, accepted) in [
+		("dot", "dot", true),
+		("dot", "paseo", false),
+		("paseo", "dot", true),
+		("paseo", "paseo", true),
+		("paseo", "testnet", false),
+	] {
+		assert_eq!(on(stack_tld).accepts_tld(tld), accepted, "{tld} on a {stack_tld} stack");
+	}
 }
 
 /// A stack's own registry resolves a `dot` name, so the product it names is

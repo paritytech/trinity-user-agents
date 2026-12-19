@@ -150,20 +150,23 @@ impl Stack {
 		ProductId::from_name(&name, self.tld())
 	}
 
-	/// The host this stack's products are shared on, its web gateway's, such
-	/// as `dot.li`. A share link puts a one-label name in front of it, so a
-	/// host claims it and every name under it, and a bare host link such as
-	/// `https://dot.li/pay` is the host's own. `None` when the stack names no
-	/// gateway.
+	/// The host of this stack's web gateway, which its products are shared on.
+	///
+	/// On Polkadot it is `dot.li`. A share link puts a one-label name in front
+	/// of it, so a host claims it and every name under it, and a bare host link
+	/// such as `https://dot.li/pay` is the host's own. `None` when the stack
+	/// names no gateway.
 	pub fn product_share_host(&self) -> Option<String> {
 		dotns::product_share_host(self)
 	}
 
-	/// The link that shares `product_id` on this stack's web gateway:
-	/// `https://browse.dot.li/` for `browse.dot`, and `https://dot.li/app.dim2`
-	/// for `app.dim2.dot`, since the gateway's certificate covers one label.
-	/// `None` for a localhost id, a product this stack does not serve, and a
-	/// stack that names no gateway.
+	/// The link that shares `product_id` on this stack's web gateway.
+	///
+	/// On Polkadot, `browse.dot` is shared as `https://browse.dot.li/` and
+	/// `app.dim2.dot` as `https://dot.li/app.dim2`, since the gateway's
+	/// certificate covers one label. `None` for a localhost id, a product this
+	/// stack does not serve, an id with a label no URL host takes, such as
+	/// `xn--a.dot`, and a stack that names no gateway.
 	pub fn product_share_url(&self, product_id: ProductId) -> Option<String> {
 		dotns::product_share_url(self, &product_id)
 	}

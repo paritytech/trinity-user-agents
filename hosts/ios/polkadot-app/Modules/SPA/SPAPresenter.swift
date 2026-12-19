@@ -44,20 +44,25 @@ extension SPAPresenter: SPAPresenterProtocol {
             )
         }
 
-        [
+        actions.append(
             SPAMoreAction(
                 icon: .iconRefresh,
                 title: String(localized: .spaActionRefresh),
                 isEnabled: true,
                 handler: { [weak self] in self?.didTapRefresh() }
-            ),
-            SPAMoreAction(
-                icon: .iconShare,
-                title: String(localized: .spaActionShare),
-                isEnabled: true,
-                handler: { [weak self] in self?.didTapShare() }
             )
-        ].forEach { actions.append($0) }
+        )
+
+        if hasShareLink() {
+            actions.append(
+                SPAMoreAction(
+                    icon: .iconShare,
+                    title: String(localized: .spaActionShare),
+                    isEnabled: true,
+                    handler: { [weak self] in self?.didTapShare() }
+                )
+            )
+        }
 
         wireframe.showMoreActions(
             from: view,
@@ -91,6 +96,10 @@ extension SPAPresenter: SPAPresenterProtocol {
 
     func didTapOpenChat() {
         interactor.openChat()
+    }
+
+    func hasShareLink() -> Bool {
+        hostProvider.shareURL(for: configuration.page.host) != nil
     }
 
     func didTapShare() {

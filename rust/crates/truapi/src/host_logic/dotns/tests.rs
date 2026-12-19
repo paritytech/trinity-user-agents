@@ -120,6 +120,7 @@ fn a_share_url_is_on_the_stack_gateway() {
 		(&dot, "app.dim2.dot", Some("https://dot.li/app.dim2")),
 		(&dot, "browse.paseo", None),
 		(&dot, "localhost:3000", None),
+		(&dot, "xn--a.dot", None),
 		(&paseo, "browse.dot", Some("https://browse.paseo.li/")),
 		(&previewnet, "browse.testnet", Some("https://browse.testnet.li/?network=previewnet")),
 		(&stack("dot"), "browse.dot", None),
@@ -691,7 +692,8 @@ fn parse_navigate_cases() {
 			Expected::Decision(expected) => assert_eq!(actual, expected, "{}", case.name),
 			Expected::Reject => {
 				std::assert_matches!(
-					actual, NavigateDecision::Reject { .. },
+					actual,
+					NavigateDecision::Reject { .. },
 					"{}: expected Reject, got {actual:?}",
 					case.name,
 				)
@@ -750,7 +752,8 @@ fn pocket_deeplinks_screen_the_card_id_the_way_removal_does() {
 		"polkadotapp://pocket/open?product=game.dot&card=a&v=%+1".to_string(),
 	] {
 		std::assert_matches!(
-			navigate(&input), NavigateDecision::Reject { .. },
+			navigate(&input),
+			NavigateDecision::Reject { .. },
 			"{input} should be refused"
 		);
 	}

@@ -7,6 +7,10 @@ fn gateway(url: &str) -> WebGateway {
 	Descriptor::from_json(document).unwrap().web_gateway().unwrap().unwrap()
 }
 
+fn parsed(link: &str) -> Url {
+	Url::parse(link).expect("the test link is a URL")
+}
+
 fn page(name: &str, path: &str) -> Option<WebPage> {
 	Some(WebPage { name: name.to_owned(), path: path.to_owned() })
 }
@@ -28,9 +32,10 @@ fn a_gateway_reads_back_every_url_it_gives() {
 			("my-app.testnet", "my-app.testnet"),
 			("sub.my-app.testnet", "sub.my-app.testnet"),
 			("a.b.c.testnet", "a.b.c.testnet"),
+			("09", "09.testnet"),
 		] {
 			let link = gateway.url(name).unwrap();
-			assert_eq!(gateway.page(&link), page(full_name, "/"), "{link}");
+			assert_eq!(gateway.page(&parsed(&link)), page(full_name, "/"), "{link}");
 		}
 	}
 }
@@ -55,7 +60,7 @@ fn a_gateway_page_keeps_the_route_without_the_gateway_query() {
 		("http://testnet.li/sub.my-app?network=previewnet", "sub.my-app", "/"),
 	];
 	for (link, name, path) in cases {
-		assert_eq!(gateway.page(link), page(&format!("{name}.testnet"), path), "{link}");
+		assert_eq!(gateway.page(&parsed(link)), page(&format!("{name}.testnet"), path), "{link}");
 	}
 }
 
@@ -75,13 +80,13 @@ fn a_gateway_refuses_links_it_does_not_give() {
 		"https://my-app.dot.li/?network=previewnet",
 		"https://testnet.li/My-App.x?network=previewnet",
 		"https://testnet.li/a..b?network=previewnet",
-		"testnet.li/sub.my-app?network=previewnet",
+		"https://testnet.li/xn--a.b?network=previewnet",
 	];
 	for link in refused {
-		assert_eq!(gateway.page(link), None, "{link}");
+		assert_eq!(gateway.page(&parsed(link)), None, "{link}");
 	}
 	let local = self::gateway("http://localhost:5173/?network=previewnet");
-	assert_eq!(local.page("https://my-app.localhost:5173/?network=previewnet"), None);
+	assert_eq!(local.page(&parsed("https://my-app.localhost:5173/?network=previewnet")), None);
 	let nested = self::gateway("https://gateway.example/gw/?n=x");
-	assert_eq!(nested.page("https://gateway.example/other/sub.my-app?n=x"), None);
+	assert_eq!(nested.page(&parsed("https://gateway.example/other/sub.my-app?n=x")), None);
 }

@@ -126,7 +126,7 @@ pub struct ProductLink {
 impl ProductLink {
 	/// Accept direct and share URLs only on the explicitly configured network.
 	pub fn parse(input: &str, network_suffix: &str) -> Option<Self> {
-		let parsed = parse_link_url(input)?;
+		let parsed = parse_with_explicit_https(input.trim()).filter(is_link_url)?;
 		let hostname = parsed.host_str()?;
 		// Try the direct reading too: when the network's TLD is the share
 		// suffix, the share reading gives a name one label shorter than the
@@ -138,25 +138,25 @@ impl ProductLink {
 		Some(Self::new(identifier, route(&parsed)))
 	}
 
-	/// A link to a product `stack` serves, named by [`Stack::served_id`] as
-	/// [`parse_navigate`] names it. The link is a URL on the stack's web
-	/// gateway in either form [`WebGateway::url`] gives, `https://browse.dot.li/`
-	/// or `https://dot.li/app.dim2` on a `dot` stack, or a direct link under a
-	/// TLD the stack accepts: `game.dot/play` on a `paseo` stack links to
-	/// `game.paseo`. A share link on another network's gateway, such as
-	/// `https://game.dot.li/` on a `paseo` stack, names no product.
+	/// A link to a product `stack` serves, named by [`Stack::served_id`].
+	///
+	/// The product is named as [`parse_navigate`] names it. The link is a URL
+	/// on the stack's web gateway in either form [`WebGateway::url`] gives,
+	/// `https://browse.dot.li/` or `https://dot.li/app.dim2` on a `dot` stack,
+	/// or a direct link under a TLD the stack accepts: `game.dot/play` on a
+	/// `paseo` stack links to `game.paseo`. A share link on another network's
+	/// gateway, such as `https://game.dot.li/` on a `paseo` stack, names no
+	/// product.
 	///
 	/// [`WebGateway::url`]: trinity_stack::WebGateway::url
 	pub fn parse_served(input: &str, stack: &Stack) -> Option<Self> {
-		let shared = stack
-			.web_gateway()
-			.and_then(|gateway| gateway.page(parse_with_explicit_https(input.trim())?.as_str()));
-		let (identifier, path) = match shared {
+		let url = parse_with_explicit_https(input.trim())?;
+		let (identifier, path) = match stack.web_gateway().and_then(|gateway| gateway.page(&url)) {
 			Some(page) => (page.name.parse::<ProductId>().ok()?, page.path),
-			None => {
-				let parsed = parse_link_url(input)?;
-				(normalize_host(parsed.host_str()?).parse::<ProductId>().ok()?, route(&parsed))
+			None if is_link_url(&url) => {
+				(normalize_host(url.host_str()?).parse::<ProductId>().ok()?, route(&url))
 			},
+			None => return None,
 		};
 		let served = stack.served_id(&identifier).ok().filter(|served| !served.is_localhost())?;
 		Some(Self::new(served, path))
@@ -168,19 +168,22 @@ impl ProductLink {
 	}
 }
 
-/// The host `stack`'s products are shared on: its web gateway's, such as
-/// `dot.li` for `https://dot.li/`. A share link puts a one-label name in
+/// The host of `stack`'s web gateway, which its products are shared on.
+///
+/// `https://dot.li/` gives `dot.li`. A share link puts a one-label name in
 /// front of it, so a host claims it and every name under it. `None` when the
 /// stack names no gateway.
 pub fn product_share_host(stack: &Stack) -> Option<String> {
 	stack.web_gateway().map(|gateway| gateway.host().to_owned())
 }
 
-/// The link that shares `product_id` on `stack`'s web gateway, under the id
-/// the stack serves it by: `https://browse.dot.li/` for `browse.dot` and
-/// `https://dot.li/app.dim2` for `app.dim2.dot` on a `dot` stack. `None` for
-/// a localhost id, a product the stack does not serve, and a stack that names
-/// no gateway.
+/// The link that shares `product_id` on `stack`'s web gateway.
+///
+/// The link names the product by the id the stack serves it under:
+/// `https://browse.dot.li/` for `browse.dot` and `https://dot.li/app.dim2`
+/// for `app.dim2.dot` on a `dot` stack. `None` for a localhost id, a product
+/// the stack does not serve, an id with a label no URL host takes, such as
+/// `xn--a.dot`, and a stack that names no gateway.
 pub fn product_share_url(stack: &Stack, product_id: &ProductId) -> Option<String> {
 	let served = stack.served_id(product_id).ok().filter(|served| !served.is_localhost())?;
 	stack.web_gateway()?.url(served.as_str()).ok()
@@ -237,16 +240,13 @@ fn parse_with_explicit_https(input: &str) -> Option<Url> {
 	Url::parse(&format!("{HTTPS_SCHEME}://{input}")).ok()
 }
 
-/// `input` as the URL of a direct or `.li` product link: a web, app or
+/// Whether `url` can be a direct or `.li` product link: a web, app or
 /// product scheme, with no port or user info.
-fn parse_link_url(input: &str) -> Option<Url> {
-	let parsed = parse_with_explicit_https(input.trim())?;
-	let allowed =
-		matches!(parsed.scheme(), HTTP_SCHEME | HTTPS_SCHEME | APP_SCHEME | PRODUCT_SCHEME) &&
-			parsed.port().is_none() &&
-			parsed.username().is_empty() &&
-			parsed.password().is_none();
-	allowed.then_some(parsed)
+fn is_link_url(url: &Url) -> bool {
+	matches!(url.scheme(), HTTP_SCHEME | HTTPS_SCHEME | APP_SCHEME | PRODUCT_SCHEME) &&
+		url.port().is_none() &&
+		url.username().is_empty() &&
+		url.password().is_none()
 }
 
 /// A product link's route: its path, `/` when empty, with the query and

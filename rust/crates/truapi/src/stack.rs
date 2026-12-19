@@ -605,22 +605,16 @@ impl Stack {
 		self.web_gateway.as_ref()
 	}
 
-	/// The dotNS TLDs a product name can be written under on this stack:
-	/// Polkadot's reserved TLD, then its own when it is another one.
+	/// Whether a product name can be written under `tld` on this stack.
 	///
-	/// Navigation recognises a name under either, and
-	/// [`Self::served_id`] gives the id the stack serves it under. The free
-	/// native functions that take a `network_suffix`, such as
-	/// `parse_product_link` and `product_id_matches_network`, judge against
-	/// the suffix the host passes instead.
-	pub fn accepted_tlds(&self) -> impl Iterator<Item = &str> {
-		let own = (self.tld != RESERVED_TLD).then_some(self.tld.as_str());
-		[RESERVED_TLD].into_iter().chain(own)
-	}
-
-	/// Whether `tld` is one of [`Self::accepted_tlds`].
+	/// It can under Polkadot's reserved TLD and under the stack's own.
+	/// Navigation recognises a name under either, and [`Self::served_id`]
+	/// gives the id the stack serves it under. The free native functions that
+	/// take a `network_suffix`, such as `parse_product_link` and
+	/// `product_id_matches_network`, judge against the suffix the host passes
+	/// instead.
 	pub fn accepts_tld(&self, tld: &str) -> bool {
-		self.accepted_tlds().any(|accepted| accepted == tld)
+		tld == RESERVED_TLD || tld == self.tld
 	}
 
 	/// The id this stack serves the product `product_id` names under.

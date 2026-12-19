@@ -4,12 +4,13 @@ use crate::{
 	Descriptor, Error,
 	format::{self, Schemes},
 };
-use url::Url;
+use url::{Host, Url};
 
 impl Descriptor {
-	/// The stack's most preferred `web-gateway`, the first URL its service lists, or `None` when
-	/// the stack names none. Fails with [`Error::InvalidUrl`] only on a descriptor that skipped
-	/// [`Descriptor::from_json`].
+	/// The stack's most preferred `web-gateway`: the first URL its service lists.
+	///
+	/// `None` when the stack names none. Fails with [`Error::InvalidUrl`] only on a descriptor
+	/// that skipped [`Descriptor::from_json`].
 	pub fn web_gateway(&self) -> Result<Option<WebGateway>, Error> {
 		let Some(gateway) = self.service("web-gateway").and_then(|service| service.urls.first())
 		else {
@@ -30,6 +31,7 @@ impl Descriptor {
 }
 
 /// A stack's most preferred `web-gateway` URL, which its dotNS names open under.
+///
 /// [`Descriptor::web_gateway`] gives it.
 #[derive(Clone, Debug)]
 pub struct WebGateway {
@@ -49,19 +51,22 @@ pub struct WebPage {
 }
 
 impl WebGateway {
-	/// The gateway's host, which a name of one label goes in front of: `dot.li` for
-	/// `https://dot.li/`.
+	/// The gateway's host: `dot.li` for `https://dot.li/`.
+	///
+	/// A name of one label goes in front of it.
 	pub fn host(&self) -> &str {
 		self.url
 			.host_str()
 			.expect("a web-gateway URL names a host, which validation checks")
 	}
 
-	/// The URL a dotNS name opens at. The name is one label, or several ending in the stack's
-	/// `tld`; fails with [`Error::InvalidName`] otherwise, so `my-app.dot` on a `testnet` stack is
-	/// refused rather than opened as a subname under `dot`. A one-label name goes in front of the
-	/// gateway's host, the only level its wildcard certificate covers, and a longer one after its
-	/// path.
+	/// The URL a dotNS name opens at.
+	///
+	/// The name is one label, or several ending in the stack's `tld`, and a URL host takes each
+	/// label; fails with [`Error::InvalidName`] otherwise. So `my-app.dot` on a `testnet` stack is
+	/// refused rather than opened as a subname under `dot`, and so is `xn--a`, which no host
+	/// takes. A one-label name goes in front of the gateway's host,
+	/// the only level its wildcard certificate covers, and a longer one after its path.
 	pub fn url(&self, name: &str) -> Result<String, Error> {
 		let bare = bare_name(name, &self.tld)?;
 		let mut url = self.url.clone();
@@ -77,18 +82,18 @@ impl WebGateway {
 		Ok(url.into())
 	}
 
-	/// The name `link` opens and the page within it, when `link` is a URL in either form
-	/// [`Self::url`] gives: one label in front of the gateway's host, or several in the first
-	/// path segment after the gateway's path. That segment may also end in the stack's TLD, as
-	/// gateways accept, so `https://dot.li/browse.dot` opens `browse.dot`. `None` for any other
-	/// URL, including the gateway's own pages, such as `https://dot.li/pay`, whose first segment
-	/// is one label.
+	/// The name `link` opens and the page within it, when `link` is a URL [`Self::url`] gives.
+	///
+	/// Either form counts: one label in front of the gateway's host, or several in the first path
+	/// segment after the gateway's path. That segment may also end in the stack's TLD, as gateways
+	/// accept, so `https://dot.li/browse.dot` opens `browse.dot`. `None` for any other URL,
+	/// including the gateway's own pages, such as `https://dot.li/pay`, whose first segment is one
+	/// label.
 	///
 	/// The link must carry every pair of the gateway's query, which picks the stack the gateway
 	/// serves, so a link for another stack on the same gateway is refused. An `http` link to an
 	/// `https` gateway is read too, since that is how a link typed without a scheme comes back.
-	pub fn page(&self, link: &str) -> Option<WebPage> {
-		let link = Url::parse(link).ok()?;
+	pub fn page(&self, link: &Url) -> Option<WebPage> {
 		let same_scheme = link.scheme() == self.url.scheme() ||
 			(link.scheme() == "http" && self.url.scheme() == "https");
 		let same_gateway = same_scheme &&
@@ -105,9 +110,9 @@ impl WebGateway {
 			(segment.contains('.').then_some(bare)?, page)
 		} else {
 			let label = link.host_str()?.strip_suffix(self.host())?.strip_suffix('.')?;
-			(format::is_label(label).then_some(label)?, after_gateway)
+			(is_name_label(label).then_some(label)?, after_gateway)
 		};
-		if !bare.split('.').all(format::is_label) {
+		if !bare.split('.').all(is_name_label) {
 			return None;
 		}
 		let query_pairs = |url: &Url| -> Vec<String> {
@@ -115,7 +120,7 @@ impl WebGateway {
 			query.split('&').filter(|pair| !pair.is_empty()).map(str::to_owned).collect()
 		};
 		let gateway_pairs = query_pairs(&self.url);
-		let link_pairs = query_pairs(&link);
+		let link_pairs = query_pairs(link);
 		if !gateway_pairs.iter().all(|pair| link_pairs.contains(pair)) {
 			return None;
 		}
@@ -134,19 +139,28 @@ impl WebGateway {
 	}
 }
 
-/// `name` without the stack's `tld`, when it is one label or several ending in `tld`. Fails with
-/// [`Error::InvalidName`] otherwise.
+/// `name` without the stack's `tld`.
+///
+/// Fails with [`Error::InvalidName`] unless `name` is one label or several ending in `tld`, each
+/// one [`is_name_label`].
 fn bare_name<'name>(name: &'name str, tld: &str) -> Result<&'name str, Error> {
 	let bare = match without_tld(name, tld) {
 		Some(rest) => rest,
 		None if !name.contains('.') => name,
 		None => return Err(Error::InvalidName(name.to_owned())),
 	};
-	if bare.split('.').all(format::is_label) {
+	if bare.split('.').all(is_name_label) {
 		Ok(bare)
 	} else {
 		Err(Error::InvalidName(name.to_owned()))
 	}
+}
+
+/// One label of a dotNS name that a URL host also takes. `xn--a` is a DNS label that no host
+/// takes.
+fn is_name_label(label: &str) -> bool {
+	// A host of one all-digit label, such as `09`, would be read as an IPv4 address.
+	format::is_label(label) && Host::parse(&format!("{label}.invalid")).is_ok()
 }
 
 fn without_tld<'name>(name: &'name str, tld: &str) -> Option<&'name str> {

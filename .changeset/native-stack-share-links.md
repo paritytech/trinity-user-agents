@@ -9,4 +9,5 @@ only. A development product, or a stack without a gateway, gets no link. `Stack.
 forms, and only on the stack's own gateway.
 
 `productIdShareHost` and `Stack.parseProductShareHost` are removed, and `Stack.productShareHosts()` is now
-`productShareHost()`. In Rust, `trinity_stack::WebGateway` builds and reads these URLs.
+`productShareHost()`. In Rust, `trinity_stack::WebGateway` builds and reads these URLs. `webUrl` refuses a name with a
+label no URL host takes, such as `xn--a`, in the path form too.
