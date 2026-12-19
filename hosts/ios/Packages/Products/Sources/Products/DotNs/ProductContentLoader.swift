@@ -212,8 +212,8 @@ private extension ProductContentLoader {
 
     func stageWorkerIfMissing(of manifest: ProductManifest, policy: ProductLoadPolicy) async {
         guard
-            let worker = ProductWorkerSource.published(for: manifest.product),
-            await cache.appliedArchive(of: worker.contentId) == nil
+            case let .archive(contentId, _) = manifest.product.workerSource(),
+            await cache.appliedArchive(of: contentId) == nil
         else {
             return
         }
@@ -221,11 +221,11 @@ private extension ProductContentLoader {
         do {
             let productId = manifest.product.id
             let archive = try await retrying(productId, policy: policy, trigger: .open) { [fetcher] in
-                try await fetcher.stage(worker.contentId)
+                try await fetcher.stage(contentId)
             }
-            await cache.apply(manifest.release(of: worker.contentId, archive: archive))
+            await cache.apply(manifest.release(of: contentId, archive: archive))
         } catch {
-            logger.error("Failed to stage the worker archive \(worker.contentId): \(error)")
+            logger.error("Failed to stage the worker archive \(contentId): \(error)")
         }
     }
 

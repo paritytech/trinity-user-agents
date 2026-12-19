@@ -12,7 +12,7 @@ struct TrUAPIWorkerBuilderTests {
         let id = try ProductId("provider.dot")
         let archive = try ProductId("worker.provider.dot")
         let worker = ProductExecutable.Worker(
-            identifier: archive, appVersion: .zero, entrypoint: "chat.js", modalities: [.chat]
+            identifier: archive, appVersion: .zero, entrypoint: "./src/chat.js", modalities: [.chat]
         )
         let loader = StubProductContentLoader(product: ResolvedProduct(
             id: id, displayName: "Provider", description: nil, icon: nil,
@@ -39,6 +39,6 @@ struct TrUAPIWorkerBuilderTests {
 
         #expect(loader.openedWorkerIds == [id])
         #expect(resolver.resolvedNames == [archive.rawValue])
-        #expect(source == ProductWorkerSource(contentId: archive, entryRelativePath: "chat.js"))
+        #expect(source == .archive(contentId: archive, entrypoint: "src/chat.js"))
     }
 }

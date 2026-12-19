@@ -43,6 +43,11 @@ declared executable that fails to download is an error, not a fallback.
   worker archive under `policy`, best effort: a failed download is logged, and the worker resolves
   it again when it boots. Callers pass `.attempts(3)`.
 
+The Rust core resolves the worker source from the applied manifest entrypoint and the path of any
+script installed through debug settings. The published worker takes precedence. An invalid path
+or a missing file fails the launch. The WebView serves the entry and its relative imports from
+the selected store only. Chat uses the same source and requires a published worker to declare chat.
+
 ## Retry and diagnostics
 
 `withRetry(strategy: NetworkFetchRetryStrategy)`:

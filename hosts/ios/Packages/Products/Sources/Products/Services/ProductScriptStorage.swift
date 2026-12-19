@@ -50,9 +50,9 @@ public final class FileChatScriptStorage: ChatScriptStorageProtocol {
     }
 
     public func loadData(productId: ProductId, relativePath: String) -> Data? {
-        let fileURL = baseDirectory
-            .appendingPathComponent(productId.rawValue)
-            .appendingPathComponent(relativePath)
+        let directory = baseDirectory.appendingPathComponent(productId.rawValue)
+        guard let fileURL = ContentArchivePath.inside(directory, path: relativePath) else { return nil }
+
         return fileManager.contents(atPath: fileURL.path)
     }
 

@@ -5,40 +5,51 @@ import Testing
 /// One rule for where a worker is served from, so chat and the Pocket cannot
 /// drift apart about which product has one.
 struct ProductWorkerSourceTests {
-    @Test func servesAPublishedWorkerThatIncludesTheModality() throws {
+    @Test func chatUsesTheSamePublishedWorkerAsThePocket() throws {
         let resolved = product(worker: worker(modalities: [.chat, .pocket([])]))
+        let archive = try ProductId("worker.game.dot")
 
-        #expect(ProductWorkerSource.published(for: resolved, serving: .chat)?.contentId.rawValue == "worker.game.dot")
-        #expect(ProductWorkerSource.published(for: resolved, serving: .pocket)?.contentId.rawValue == "worker.game.dot")
+        #expect(resolved.workerSource(installedEntrypoint: "bot.js") == .archive(
+            contentId: archive, entrypoint: "index.js"
+        ))
+        #expect(resolved.chatWorkerContentId(installedEntrypoint: "bot.js") == archive)
     }
 
     /// A worker that does not declare the modality serves none of it. Falling
     /// back to a hand-installed script here would hand a product's cards to a
     /// file the product never published.
-    @Test func servesNothingWhenThePublishedWorkerOmitsTheModality() throws {
-        let resolved = product(worker: worker(modalities: [.chat]))
+    @Test func pocketOnlyWorkerCannotEnableChatThroughAnInstalledScript() {
+        let resolved = product(worker: worker(modalities: [.pocket([])]))
 
-        #expect(ProductWorkerSource.published(for: resolved, serving: .pocket) == nil)
-        #expect(ProductWorkerSource.published(for: resolved, serving: .chat) != nil)
+        #expect(resolved.workerSource() != nil)
+        #expect(resolved.chatWorkerContentId(installedEntrypoint: "bot.js") == nil)
+    }
+
+    @Test func invalidPublishedPathCannotEnableAnInstalledScript() {
+        let resolved = product(worker: worker(modalities: [.chat], entrypoint: "../other.js"))
+
+        #expect(resolved.workerSource(installedEntrypoint: "bot.js") == nil)
+        #expect(resolved.chatWorkerContentId(installedEntrypoint: "bot.js") == nil)
     }
 
     /// The fallback is for a product that published no worker at all, which is
     /// what a script installed through debug settings stands in for.
-    @Test func fallsBackOnlyWhenNoWorkerIsPublished() throws {
+    @Test func fallsBackOnlyWhenNoWorkerIsPublished() {
         let resolved = product(worker: nil)
 
-        #expect(ProductWorkerSource.published(for: resolved, serving: .pocket) == nil)
-        #expect(
-            ProductWorkerSource.installedByHand(for: resolved, entryPath: { _ in "bot.js" })?.contentId.rawValue == "game.dot"
-        )
-        #expect(ProductWorkerSource.installedByHand(for: resolved, entryPath: { _ in nil }) == nil)
+        #expect(resolved.workerSource() == nil)
+        #expect(resolved.chatWorkerContentId(installedEntrypoint: "bot.js") == resolved.id)
+        #expect(resolved.chatWorkerContentId(installedEntrypoint: nil) == nil)
     }
 
-    private func worker(modalities: [ProductExecutable.Worker.Modality]) -> ProductExecutable.Worker {
+    private func worker(
+        modalities: [ProductExecutable.Worker.Modality],
+        entrypoint: String = "index.js"
+    ) -> ProductExecutable.Worker {
         ProductExecutable.Worker(
             identifier: try! ProductId("worker.game.dot"),
             appVersion: SemVer(major: 1, minor: 0, patch: 0, build: nil),
-            entrypoint: "index.js",
+            entrypoint: entrypoint,
             modalities: modalities
         )
     }

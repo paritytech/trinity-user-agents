@@ -20,6 +20,7 @@ final class ProductExecutableCacheTests {
     private let fetcher = StubCarFetcher()
     private let storage = InMemoryDotNsContentStorage()
     private let contentHashCache = ContentHashCache()
+    private let scripts = FileChatScriptStorage()
 
     deinit {
         try? FileManager.default.removeItem(at: manifestsDirectory)
@@ -317,11 +318,7 @@ final class ProductExecutableCacheTests {
         publishManifestProduct()
         let loader = makeLoader()
         _ = try await loader.openWorker(baseName, policy: .attempts(1))
-        let workerFiles = CompositeProductFileProvider(
-            dotNsContentStorage: storage,
-            chatScriptStorage: FileChatScriptStorage(),
-            contentHashCache: contentHashCache
-        )
+        let workerFiles = makeWorkerFiles()
 
         contracts.set(contentHash: Self.updatedWorkerHash, name: workerName.rawValue)
         let update = try #require(await loader.refresh(baseName).first)
@@ -335,7 +332,53 @@ final class ProductExecutableCacheTests {
     }
 }
 
+extension ProductExecutableCacheTests {
+    @Test func missingPublishedModuleCannotLoadAnInstalledScript() throws {
+        try scripts.saveScript(productId: workerName, content: "local")
+        defer { try? scripts.deleteScript(productId: workerName) }
+        let files = makeWorkerFiles()
+        let entry = try #require(files.manualScriptEntryPath(productId: workerName))
+        let handler = try #require(files.scriptHandler(for: .archive(contentId: workerName, entrypoint: entry)))
+
+        #expect(handler.resolveContent(for: entry) == nil)
+    }
+
+    @Test func installedScriptIgnoresAFileInTheBaseArchive() throws {
+        try scripts.saveScript(productId: baseName, content: "local")
+        defer { try? scripts.deleteScript(productId: baseName) }
+        let hash = Self.appHash.toHex()
+        try storage.saveContent(contentHash: hash) { _ in }
+        contentHashCache.putContentHash(name: baseName.rawValue, hash: hash)
+        let files = makeWorkerFiles()
+        let entry = try #require(files.manualScriptEntryPath(productId: baseName))
+        let source = try #require(ResolvedProduct.legacy(id: baseName).workerSource(installedEntrypoint: entry))
+        let handler = try #require(files.scriptHandler(for: source))
+
+        #expect(handler.resolveContent(for: entry)?.data == Data("local".utf8))
+    }
+
+    @Test func installedWorkerCannotImportAnotherProductsScript() throws {
+        try scripts.saveScript(productId: baseName, content: "local")
+        defer { try? scripts.deleteScript(productId: baseName) }
+        try scripts.saveScript(productId: workerName, content: "other")
+        defer { try? scripts.deleteScript(productId: workerName) }
+        let files = makeWorkerFiles()
+        let entry = try #require(files.manualScriptEntryPath(productId: baseName))
+        let handler = try #require(files.scriptHandler(for: .installed(contentId: baseName, entrypoint: entry)))
+
+        #expect(handler.resolveContent(for: "../\(workerName)/\(entry)") == nil)
+    }
+}
+
 private extension ProductExecutableCacheTests {
+    func makeWorkerFiles() -> CompositeProductFileProvider {
+        CompositeProductFileProvider(
+            dotNsContentStorage: storage,
+            chatScriptStorage: scripts,
+            contentHashCache: contentHashCache
+        )
+    }
+
     var appName: ProductId { try! productIdExecutable(productId: baseName, kind: .app) }
     var widgetName: ProductId { try! productIdExecutable(productId: baseName, kind: .widget) }
     var workerName: ProductId { try! productIdExecutable(productId: baseName, kind: .worker) }

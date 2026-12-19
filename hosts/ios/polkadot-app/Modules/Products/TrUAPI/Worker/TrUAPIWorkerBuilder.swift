@@ -39,11 +39,14 @@ actor TrUAPIWorkerBuilder: TrUAPIWorkerBuilding {
     func makeRuntime(attempt: WorkerAttempt) async throws -> TrUAPIWorkerRuntime {
         let productId = attempt.productId()
         let source = try await workerSource(for: productId)
+        guard let schemeHandler = productFileProvider.scriptHandler(for: source) else {
+            throw TrUAPIWorkerError.noWorker(productId)
+        }
         let context = contexts.context(for: productId)
 
         let engine = try ChatProductEngineFactory.makeContext(
-            source: source,
-            productFileProvider: productFileProvider,
+            productId: productId,
+            schemeHandler: schemeHandler,
             logger: services.logger
         )
 
@@ -60,24 +63,19 @@ actor TrUAPIWorkerBuilder: TrUAPIWorkerBuilding {
     }
 
     /// The published worker or a script installed through debug settings.
-    func workerSource(for productId: ProductId) async throws -> ProductWorkerSource {
+    func workerSource(for productId: ProductId) async throws -> WorkerSource {
         // Its 1 s and 2 s backoffs fit inside the core's startup deadline.
         let resolved = try await contentLoader.openWorker(productId, policy: .attempts(3))
-        if let published = ProductWorkerSource.published(for: resolved) {
-            // Fetched before the engine boots: the scheme handler reads the
-            // archive off disk, and a page loaded before it is there fails as a
-            // missing module rather than waiting.
-            _ = try await dotNsResolver.resolveToLocalURL(dotNsName: published.contentId.rawValue)
-
-            return published
-        }
-
-        guard let installed = ProductWorkerSource.installedByHand(for: resolved, entryPath: {
-            productFileProvider.manualScriptEntryPath(productId: $0)
-        }) else {
+        let installed = productFileProvider.manualScriptEntryPath(productId: resolved.id)
+        guard let source = resolved.workerSource(installedEntrypoint: installed) else {
             throw TrUAPIWorkerError.noWorker(productId)
         }
 
-        return installed
+        if case let .archive(contentId, _) = source {
+            // The scheme handler can only serve files already on disk.
+            _ = try await dotNsResolver.resolveToLocalURL(dotNsName: contentId.rawValue)
+        }
+
+        return source
     }
 }
