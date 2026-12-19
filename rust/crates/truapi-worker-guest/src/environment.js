@@ -61,9 +61,6 @@
 
   globalThis.crypto = Object.freeze({
     getRandomValues(array) {
-      if (array.byteLength > 65536) {
-        throw new RangeError("getRandomValues fills at most 65536 bytes");
-      }
       new Uint8Array(array.buffer, array.byteOffset, array.byteLength).set(host.randomBytes(array.byteLength));
       return array;
     },

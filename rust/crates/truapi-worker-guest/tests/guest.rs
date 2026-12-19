@@ -236,6 +236,28 @@ fn a_frame_posted_as_a_view_carries_only_the_bytes_of_the_view() {
 	assert_eq!(host.frames.take(), [vec![1, 2, 3], vec![3, 9], vec![9, 1, 2, 3, 9]]);
 }
 
+/// The host reads a posted frame straight out of the script's memory, so a view whose
+/// buffer was shrunk or handed away from under it must post nothing instead of the bytes
+/// that now lie past its end.
+#[test]
+fn a_view_that_lost_its_bytes_posts_an_empty_frame() {
+	let (host, _guest) = start(&[(
+		"worker.js",
+		r#"
+		const transport = globalThis.__HOST_API_TRANSPORT__;
+		const resizable = new ArrayBuffer(8, { maxByteLength: 16 });
+		const shrunk = new Uint8Array(resizable, 0, 8).fill(1);
+		resizable.resize(2);
+		transport.postMessage(shrunk);
+		const moved = new Uint8Array(8).fill(2);
+		moved.buffer.transfer();
+		transport.postMessage(moved);
+		"#,
+	)]);
+
+	assert_eq!(host.frames.take(), [Vec::<u8>::new(), Vec::new()]);
+}
+
 /// A worker reads only its own folder, and a worker bundles its dependencies. A
 /// specifier that names anything else fails the start without the host being asked for
 /// it, so no host can serve it by mistake.

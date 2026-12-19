@@ -215,6 +215,42 @@ fn a_timer_too_far_away_to_represent_harms_nothing() {
 	assert_eq!(running.next_report(), "soon");
 }
 
+/// Pending timers are kept outside the script's heap limit, so a script must not be able
+/// to pile them up without end. The worker reports each one it refuses and keeps working.
+#[test]
+fn timers_past_the_most_a_worker_may_have_are_refused_and_reported() {
+	let running = run(
+		&[
+			("report.js", REPORT),
+			(
+				"worker.js",
+				r#"
+				import { report } from "./report.js";
+				const never = () => {};
+				const pending = [];
+				for (let i = 0; i < 50000; i++) pending.push(setTimeout(never, 1e9));
+				setTimeout(() => report("a refused timer fired"), 1);
+				pending.forEach(clearTimeout);
+				setTimeout(() => report("timers work again"), 30);
+				"#,
+			),
+		],
+		limits(),
+	);
+
+	assert_eq!(running.next_report(), "timers work again");
+	let logs: Vec<(LogLevel, String)> = running.logs.try_iter().collect();
+	let unexpected: Vec<&(LogLevel, String)> = logs
+		.iter()
+		.filter(|(level, line)| *level != LogLevel::Error || !line.contains("timer"))
+		.collect();
+	assert!(
+		!logs.is_empty() && unexpected.is_empty(),
+		"every refusal must be reported as an error about timers, got {} lines, unexpected: {unexpected:?}",
+		logs.len()
+	);
+}
+
 /// A handler that never returns must not keep the worker's thread. The turn budget ends
 /// the worker, and its owner learns why.
 #[test]

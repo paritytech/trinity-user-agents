@@ -2,11 +2,15 @@
 
 use std::rc::Rc;
 
-use rquickjs::{Ctx, Function, Object, TypedArray};
+use rquickjs::{Ctx, Exception, Function, Object, TypedArray};
 
 use crate::{GuestHost, LogLevel};
 
 const ENVIRONMENT: &str = include_str!("environment.js");
+
+/// Most random bytes one call may ask for, the quota `crypto.getRandomValues` has on the
+/// web. The bytes are produced outside the script's heap limit.
+const MAX_RANDOM_BYTES: usize = 65536;
 
 /// Give the script its globals. The script cannot access the bindings afterwards.
 pub fn install<H: GuestHost + 'static>(ctx: &Ctx<'_>, host: &Rc<H>) -> rquickjs::Result<()> {
@@ -26,10 +30,14 @@ pub fn install<H: GuestHost + 'static>(ctx: &Ctx<'_>, host: &Rc<H>) -> rquickjs:
 	let random_host = host.clone();
 	bindings.set(
 		"randomBytes",
-		Function::new(ctx.clone(), move |len: usize| {
+		Function::new(ctx.clone(), move |ctx: Ctx<'_>, len: usize| {
+			if len > MAX_RANDOM_BYTES {
+				let refusal = format!("getRandomValues fills at most {MAX_RANDOM_BYTES} bytes");
+				return Err(Exception::throw_range(&ctx, &refusal));
+			}
 			let mut bytes = vec![0; len];
 			random_host.fill_random(&mut bytes);
-			bytes
+			Ok(bytes)
 		})?,
 	)?;
 

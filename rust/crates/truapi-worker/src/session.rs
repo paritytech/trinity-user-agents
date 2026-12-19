@@ -19,6 +19,10 @@ use crate::{WorkerHost, WorkerLimits, WorkerScript, WorkerStop, archive::Archive
 /// Deepest the JavaScript stack may grow before QuickJS throws a `RangeError`.
 const SCRIPT_STACK_BYTES: usize = 1 << 20;
 
+/// Most timers a script may have pending. The table lives outside the script's heap
+/// limit, and no worker needs more.
+const MAX_PENDING_TIMERS: usize = 10_000;
+
 /// Where a log line is cut. The host receives at most this many bytes of it, then `…`.
 const MAX_LOG_LINE_BYTES: usize = 64 << 10;
 
@@ -181,10 +185,18 @@ impl<H: WorkerHost> GuestHost for Session<H> {
 			.ok()
 			.and_then(|delay| Instant::now().checked_add(delay));
 		let mut timers = self.timers.borrow_mut();
-		match due {
-			Some(due) => timers.insert(id, due),
-			None => timers.remove(&id),
+		let Some(due) = due else {
+			timers.remove(&id);
+			return;
 		};
+		if timers.len() >= MAX_PENDING_TIMERS && !timers.contains_key(&id) {
+			let refusal = format!(
+				"a timer was not set: {MAX_PENDING_TIMERS} are pending, the most a worker may have"
+			);
+			self.log(LogLevel::Error, &refusal);
+			return;
+		}
+		timers.insert(id, due);
 	}
 
 	fn clear_timer(&self, id: u32) {
