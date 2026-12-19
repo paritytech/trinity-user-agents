@@ -41,7 +41,7 @@ extension ServiceCoordinator {
         // Build the shared runtime first so the chat store handle is installed before the placer
         // writes a room.
         Task {
-            _ = try? truapiRuntimeProvider.sharedRuntime()
+            _ = try? runtimeProvider.sharedRuntime()
             await HostPlacedRoomPlacer().placeRooms()
         }
 
