@@ -1435,10 +1435,11 @@ fn a_registration_cannot_cross_a_redeclaration_while_it_reads_the_room() {
 		"the runtime sends the store's user actions"
 	);
 	connection.link_chat_user_actions(Arc::new(SilentWorker));
+	let context = CallContext::default();
 	let register = || {
 		Chat::register_user_actions(
 			&runtime,
-			&CallContext::default(),
+			&context,
 			HostChatRegisterUserActionsRequest::V3(latest::HostChatRegisterUserActionsRequest {
 				room_id: "lobby".into(),
 			}),

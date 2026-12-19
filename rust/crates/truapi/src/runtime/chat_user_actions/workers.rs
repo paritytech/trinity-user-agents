@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-use truapi::{CallError, ProductId, latest};
+use truapi::{CallError, CancellationToken, ProductId, latest};
 
 use super::{ChatUserActionLink, ChatUserActions, Installed, WorkerLink, queue};
 use crate::{
