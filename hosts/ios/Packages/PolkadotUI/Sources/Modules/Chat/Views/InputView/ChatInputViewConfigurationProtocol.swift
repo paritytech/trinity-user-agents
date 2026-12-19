@@ -29,6 +29,8 @@ public protocol ChatTextInputPresenting: AnyObject {
 }
 
 public protocol ChatInputDraftPresenting: AnyObject {
+    var isTextEmpty: Bool { get }
+
     /// Puts back the text of a send that failed. Text typed since then stays whole, after it.
     func restoreUnsentText(_ text: String)
 }

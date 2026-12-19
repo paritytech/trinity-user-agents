@@ -14,6 +14,8 @@ protocol ChatViewProtocol: ControllerBackedProtocol {
     func showEdit(messageId: String, currentText: String)
     func showReactionDetails(viewModel: ReactionDetailsViewModel)
     func restoreUnsentText(_ text: String)
+    /// Whether the input holds no text, reply or edit, as a send leaves it.
+    var isInputClear: Bool { get }
 }
 
 @MainActor
@@ -82,6 +84,12 @@ protocol ChatInteractorOutputProtocol: AnyObject {
 
     /// The product deleted the message a reply quoted, so the reply was not sent.
     func didFailSendForUnavailableQuote(text: String)
+
+    /// The store refused the message before it kept anything.
+    func didFailSendBeforeStored(text: String, replyToMessageId: String?)
+
+    /// The store refused the edit before it changed anything.
+    func didFailEditBeforeStored(messageId: String, text: String)
 }
 
 @MainActor

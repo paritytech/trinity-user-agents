@@ -99,6 +99,8 @@ extension ProductRoomStoring {
 enum ProductRoomStoreError: Error, Equatable {
     case unknownRoom(String)
     case unknownMessage
+    /// The store refused a message or an edit of the user before it kept anything.
+    case notSent
     /// The operation belongs to the Rust store's platform side.
     case rustOwnedOperationUnsupported
     case unsupportedUserContent

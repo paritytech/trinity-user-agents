@@ -27,6 +27,15 @@ struct DSChatInputViewTests {
         #expect(full.textView.text == typed)
     }
 
+    // A reply or an edit the store refused comes back only to an empty input, so restored text must count as typed.
+    @Test("Restored text makes the input hold text")
+    func restoredTextIsNotEmpty() {
+        let input = makeInput()
+        #expect(input.isTextEmpty)
+        input.restoreUnsentText("draft")
+        #expect(!input.isTextEmpty)
+    }
+
     private func makeInput() -> DSChatInputView {
         DSChatInputView(
             configuration: ChatInputViewConfiguration(
