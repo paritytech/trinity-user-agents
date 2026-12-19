@@ -1,3 +1,4 @@
+import class TrUAPIHost.CoreFlagStore
 import class TrUAPIHost.Stack
 import struct TrUAPIHost.ProductId
 import ChainRegistry
@@ -22,7 +23,7 @@ struct WalletMainPocketTests {
     func showsACardLeavingTheCollection() async throws {
         let collection = InMemoryPocketCardStore([loyalty])
         let presenter = RecordingPresenter()
-        let interactor = makeInteractor(collection: collection, presenter: presenter)
+        let interactor = try makeInteractor(collection: collection, presenter: presenter)
 
         interactor.setup()
         try await presenter.waitForCards { $0.contains(loyalty.key) }
@@ -52,8 +53,8 @@ struct WalletMainPocketTests {
 
     /// The Balance card opens its screen from the Wallet, so a tap on it must reach the wireframe that pushes it.
     @Test
-    func openingTheBalanceCardShowsItsScreen() {
-        let screen = CollectiblesScreen(stack: nil)
+    func openingTheBalanceCardShowsItsScreen() throws {
+        let screen = try CollectiblesScreen(stack: nil)
 
         screen.presenter.showBalanceCard()
 
@@ -103,15 +104,15 @@ private func makeInteractor(
     stack: Stack? = nil,
     tld: DotNsTldProviding = StubDotNsTldProvider(tld: "paseo"),
     collectiblesEnabled: Bool = false
-) -> WalletMainInteractor {
-    let remoteConfig = MockRemoteConfigManager()
-    remoteConfig.collectiblesEnabled = collectiblesEnabled
+) throws -> WalletMainInteractor {
+    let coreFlags = try CoreFlagStore.open(databaseDirectory: makeCoreDatabaseDirectory(), overrides: .accepted)
+    try coreFlags.setFlagOverride(flag: .collectiblesEnabled, enabled: collectiblesEnabled)
 
     let interactor = WalletMainInteractor(
         pocket: ProductPocketService(collection: collection),
         stack: stack,
         hostProvider: ProductHostFactory(tldProvider: tld),
-        remoteConfig: remoteConfig
+        coreFlags: coreFlags
     )
     interactor.presenter = presenter
     return interactor
@@ -158,8 +159,8 @@ private struct CollectiblesScreen {
         stack: Stack?,
         tld: DotNsTldProviding = StubDotNsTldProvider(tld: "paseo"),
         collectiblesEnabled: Bool = true
-    ) {
-        let interactor = makeInteractor(stack: stack, tld: tld, collectiblesEnabled: collectiblesEnabled)
+    ) throws {
+        let interactor = try makeInteractor(stack: stack, tld: tld, collectiblesEnabled: collectiblesEnabled)
         presenter = WalletMainPresenter(
             interactor: interactor,
             wireframe: wireframe

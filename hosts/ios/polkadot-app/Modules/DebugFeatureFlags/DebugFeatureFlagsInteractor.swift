@@ -9,7 +9,7 @@ final class DebugFeatureFlagsInteractor {
     private let logger: LoggerProtocol
 
     private var setupTask: Task<Void, Never>?
-    private var refreshTask: Task<Void, Never>?
+    private var saveTask: Task<Void, Never>?
 
     init(
         coreFlags: CoreFlagStoreProtocol,
@@ -23,7 +23,7 @@ final class DebugFeatureFlagsInteractor {
 
     deinit {
         setupTask?.cancel()
-        refreshTask?.cancel()
+        saveTask?.cancel()
     }
 }
 
@@ -43,18 +43,15 @@ extension DebugFeatureFlagsInteractor: DebugFeatureFlagsInteractorInputProtocol 
     }
 
     func save(value: Bool, for flag: CoreFlag) {
-        do {
-            try coreFlags.setFlagOverride(flag: flag, enabled: value)
-        } catch {
-            logger.error("Feature flag override not set: \(error)")
-        }
+        saveTask = Task { [weak self, coreFlags, logger, earlierSave = saveTask] in
+            await earlierSave?.value
+            do {
+                try coreFlags.setFlagOverride(flag: flag, enabled: value)
+            } catch {
+                logger.error("Feature flag override not set: \(error)")
+            }
 
-        refreshTask?.cancel()
-        refreshTask = Task { [weak self, coreFlags] in
-            let flags = coreFlags.flags()
-            guard !Task.isCancelled else { return }
-
-            await self?.presenter?.didReceive(flags: flags)
+            await self?.presenter?.didReceive(flags: coreFlags.flags())
         }
     }
 }

@@ -82,10 +82,6 @@ final class FirebaseApplicationService: RemoteConfigManaging {
         asyncWaitForRemoteConfigValues(for: .w3sMerchants)
     }
 
-    func syncedCollectiblesEnabled() -> Bool {
-        coreFlags.flag(flag: .collectiblesEnabled)
-    }
-
     func syncedTxExtensionVersions() -> [ChainModel.Id: UInt8] {
         guard let json = remoteConfig[.txExtensionVersions].jsonValue as? [String: Any] else {
             return [:]

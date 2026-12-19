@@ -62,11 +62,11 @@ private extension AppCoreFlagStore {
     /// The core database directory under Application Support, created if
     /// needed and excluded from backup: a durable-transaction ledger restored
     /// onto another device would act on transactions that already settled.
-    static func coreDatabaseDirectory(fileManager: FileManager = .default) throws -> String {
-        var directory = try fileManager
+    static func coreDatabaseDirectory() throws -> String {
+        var directory = try FileManager.default
             .url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
             .appendingPathComponent("truapi", isDirectory: true)
-        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try directory.setResourceValues(values)

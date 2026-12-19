@@ -34,7 +34,9 @@ enum DebugFeatureFlagsViewModel {
             ),
             SettingsViewLayout.Section(
                 id: "flags",
-                header: nil,
+                header: content.flags.isEmpty
+                    ? "The core flag store did not open"
+                    : "Restart the app if a change does not show",
                 items: content.flags.map { flag in
                     DSMenuListItem(
                         id: flag.key,
@@ -49,7 +51,9 @@ enum DebugFeatureFlagsViewModel {
             )
         ]
     }
+}
 
+private extension DebugFeatureFlagsViewModel {
     /// What Firebase holds for a flag whose override hides it.
     static func firebaseValue(under flag: CoreFlagState) -> String? {
         guard flag.overrideEnabled != nil else { return nil }
