@@ -775,6 +775,42 @@ fn a_worker_that_disconnects_during_commit_keeps_the_last_registration_or_none()
 	}
 }
 
+#[test]
+fn a_worker_that_disconnects_as_its_runtime_is_replaced_leaves_no_registration() {
+	let (_dir, store, ctx, _actions) = registered_room();
+	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
+	let owner = store.user_action_owner().unwrap();
+	let link = CancellationToken::default();
+	let linked = link.clone();
+	let (started, release) = pause_next_commit(&store);
+	block_on(async {
+		let mut registration =
+			Box::pin(store.register_worker(&ctx.product_id, ROOM, owner, Some(2), move || {
+				!linked.is_cancelled()
+			}));
+		assert!(futures::poll!(&mut registration).is_pending(), "registration awaits COMMIT");
+		started.recv_timeout(COMMIT_TIMEOUT).expect("the registration reached COMMIT");
+		link.cancel();
+		let (sender, _later) = mpsc::unbounded();
+		store.install_user_actions(sink(sender), signed_in());
+		release.send(()).unwrap();
+		assert_eq!(registration.await, Ok(UserActionRegistration::NotOwner));
+	});
+	let registered_owner = block_on(store.read(|conn| {
+		Ok(conn.query_row(
+			r#"
+				SELECT user_actions
+				FROM chat_rooms
+				WHERE room_id = ?1
+			"#,
+			[ROOM],
+			|row| row.get::<_, i64>(0),
+		)?)
+	}))
+	.unwrap();
+	assert_eq!(registered_owner, 0, "the room is left as nobody registered it");
+}
+
 /// A Worker connection that records the actions it takes and acknowledges
 /// each one.
 #[derive(Default)]

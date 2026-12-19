@@ -130,15 +130,17 @@ impl UserActionStore for SqliteChatStore {
 					Ok(Some((product, room_id, generation, previous)))
 				})
 				.await?;
-			if !store.owns_user_actions(owner) {
-				return Ok(UserActionRegistration::NotOwner);
-			}
 			let Some((product, room_id, config_generation, previous)) = registered else {
-				return Ok(UserActionRegistration::UnknownRoom);
+				return Ok(if store.owns_user_actions(owner) {
+					UserActionRegistration::UnknownRoom
+				} else {
+					UserActionRegistration::NotOwner
+				});
 			};
 			// A Worker that disconnected during COMMIT neither opts the room in
-			// nor displaces the Worker that registered it before. The order
-			// lock keeps every write and declaration out until it is restored.
+			// nor displaces the Worker that registered it before, also when
+			// the runtime lost the store meanwhile. The order lock keeps every
+			// write and declaration out until the room is restored.
 			if !connected() {
 				if previous != owner {
 					store
