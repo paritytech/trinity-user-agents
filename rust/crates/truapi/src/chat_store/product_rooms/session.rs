@@ -175,10 +175,11 @@ pub async fn open_product_room(
 ) -> Result<Arc<NativeProductRoom>, ChatStoreError> {
 	let hub = store.product_rooms();
 	let link = hub.link().ok_or(ChatStoreError::NotConfigured)?;
+	// A source change during the lookup must reach this screen too.
+	let events = hub.open(key.clone());
 	let generation = product_room_generation(store, &key).await?;
 	let spawner = Spawner::shared_native()
 		.map_err(|error| ChatStoreError::Database { reason: error.to_string() })?;
-	let events = hub.open(key.clone());
 	let window = match hub.kept(&key, generation) {
 		Some(entry) => ProductRoomWindow::restored(WindowLimits::SCREEN, entry),
 		None => ProductRoomWindow::new(WindowLimits::SCREEN),
@@ -194,8 +195,8 @@ pub async fn open_product_room(
 		state: Mutex::new(SessionState::new(generation, window, hold)),
 	});
 	session.emit(&session.lock());
-	let delivery = spawner.spawn_observation(deliver(shown_receiver, Arc::clone(&observer)));
-	let feed = spawner.spawn_observation(Arc::clone(&session).follow(events, observer));
+	let delivery = spawner.spawn_observation(deliver(shown_receiver, observer));
+	let feed = spawner.spawn_observation(Arc::clone(&session).follow(events));
 	session.spawn_first_page(0);
 	Ok(Arc::new(NativeProductRoom { session, observations: Mutex::new(vec![delivery, feed]) }))
 }
@@ -275,7 +276,6 @@ impl NativeProductRoom {
 	/// the product's Worker, and stop the observer. Not named `close`, which
 	/// the Kotlin bindings give every object to free it.
 	pub fn close_room(&self) {
-		self.session.close();
 		let observations: Vec<Arc<NativeSubscription>> = self
 			.observations
 			.lock()
@@ -285,6 +285,7 @@ impl NativeProductRoom {
 		for observation in observations {
 			observation.cancel();
 		}
+		self.session.close();
 	}
 }
 
@@ -317,9 +318,11 @@ async fn deliver(
 ) {
 	loop {
 		let window = shown.borrow_and_update().clone();
-		if let Some(window) = window {
-			observer.on_window(window);
-		}
+		let Some(window) = window else {
+			observer.on_closed();
+			return;
+		};
+		observer.on_window(window);
 		if shown.changed().await.is_err() {
 			return;
 		}
@@ -574,36 +577,45 @@ impl ProductRoomSession {
 	}
 
 	async fn jump_to(&self, message_id: &str) -> bool {
+		let Some((epoch, _)) = self.current() else {
+			return false;
+		};
 		let mut shown = self.shown.subscribe();
-		// A quote can be tapped while the newest page is on its way; paging
-		// starts from it, or ends when the room closes first. The borrow the
-		// wait answers is dropped at once.
-		let _ = shown
+		// The publisher holds the session lock while writing the watch. Never
+		// take that lock while borrowing the watch, including in a predicate.
+		let loaded = shown
 			.wait_for(|window| {
-				self.lock().closed ||
-					window.as_ref().is_some_and(|window| {
-						window.readiness != NativeProductRoomReadiness::Loading
-					})
+				window
+					.as_ref()
+					.is_none_or(|window| window.readiness != NativeProductRoomReadiness::Loading)
 			})
-			.await;
+			.await
+			.is_ok_and(|window| window.is_some());
+		if !loaded {
+			return false;
+		}
+		let found = || {
+			let state = self.lock();
+			(!state.closed && state.epoch == epoch).then(|| state.window.contains(message_id))
+		};
 		let limit = WindowLimits::SCREEN.page_run_limit;
 		for _ in 0..limit {
-			if self.lock().window.contains(message_id) {
-				return true;
+			if found() != Some(false) {
+				break;
 			}
 			if !matches!(self.load_older().await, NativeProductRoomPage::Added { .. }) {
 				break;
 			}
 		}
 		for _ in 0..limit {
-			if self.lock().window.contains(message_id) {
-				return true;
+			if found() != Some(false) {
+				break;
 			}
 			if !matches!(self.load_newer().await, NativeProductRoomPage::Added { .. }) {
 				break;
 			}
 		}
-		self.lock().window.contains(message_id)
+		found().unwrap_or(false)
 	}
 
 	async fn send_text(
@@ -625,6 +637,9 @@ impl ProductRoomSession {
 		let at_newest_end = self.lock().window.is_at_newest_end();
 		if !at_newest_end {
 			self.load_first_page(epoch).await;
+			if self.current() != Some((epoch, generation)) {
+				return refused_unsent();
+			}
 		}
 		let answer = self.send(generation, action).await;
 		if let Ok(ProductChatUserActionResponse::MessageCreated(message)) = &answer {
@@ -773,8 +788,8 @@ impl ProductRoomSession {
 		};
 		// Releasing the hold can call into the host, so not under the lock.
 		drop(hold);
-		// Wakes a jump that waits for the newest page.
-		self.shown.send_modify(|_| {});
+		// Deliver closure in order with the windows and wake pending jumps.
+		self.shown.send_modify(|shown| *shown = None);
 	}
 
 	/// The epoch and the configuration generation of an open window.
@@ -825,11 +840,7 @@ impl ProductRoomSession {
 
 	/// Change the window as the room's events say, until the screen closes
 	/// or the room no longer keeps its messages in the product.
-	async fn follow(
-		self: Arc<Self>,
-		mut events: mpsc::UnboundedReceiver<ProductRoomEvent>,
-		observer: Arc<dyn NativeProductRoomObserver>,
-	) {
+	async fn follow(self: Arc<Self>, mut events: mpsc::UnboundedReceiver<ProductRoomEvent>) {
 		while let Some(event) = events.next().await {
 			match event {
 				ProductRoomEvent::Feed(update) => {
@@ -838,7 +849,6 @@ impl ProductRoomSession {
 				},
 				ProductRoomEvent::Reset => {
 					if !self.restart().await {
-						observer.on_closed();
 						return;
 					}
 				},

@@ -4,7 +4,10 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use futures::future::{self, BoxFuture};
+use futures::{
+	channel::oneshot,
+	future::{self, BoxFuture},
+};
 use truapi::{
 	CallError,
 	latest::{
@@ -87,6 +90,7 @@ fn page(messages: Vec<ChatMessage>) -> ProductRoomPageAnswer {
 #[derive(Default)]
 struct ScriptedProduct {
 	pages: Mutex<Vec<ProductRoomPageAnswer>>,
+	pending_page: Mutex<Option<oneshot::Receiver<ProductRoomPageAnswer>>>,
 	answers: Mutex<Vec<ProductRoomActionAnswer>>,
 	asked: Mutex<Vec<ProductChatMessagesQueryRequest>>,
 	acted: Mutex<Vec<(u32, ChatUserAction)>>,
@@ -99,6 +103,9 @@ impl ProductRoomLink for ScriptedProduct {
 		request: ProductChatMessagesQueryRequest,
 	) -> BoxFuture<'static, ProductRoomPageAnswer> {
 		self.asked.lock().unwrap().push(request);
+		if let Some(page) = self.pending_page.lock().unwrap().take() {
+			return Box::pin(async move { page.await.unwrap_or(Err(CallError::Cancelled)) });
+		}
 		let mut pages = self.pages.lock().unwrap();
 		let answer = if pages.is_empty() { Err(CallError::Unsupported) } else { pages.remove(0) };
 		Box::pin(future::ready(answer))
@@ -318,10 +325,9 @@ fn a_message_sent_from_a_window_away_from_the_newest_messages_shows_with_the_new
 	for _ in 0..pages_past_the_limit {
 		assert!(matches!(block_on(room.load_older()), NativeProductRoomPage::Added { .. }));
 	}
-	assert_eq!(
-		screen.last().unwrap().newer,
-		NativeProductRoomEdge::More,
-		"the window left the newest messages"
+	wait_until(
+		|| screen.last().unwrap().newer == NativeProductRoomEdge::More,
+		"the window left the newest messages",
 	);
 
 	let newest = history[history.len() - page_size..].to_vec();
@@ -410,57 +416,23 @@ fn a_seen_mark_that_is_no_news_does_not_draw_the_window_again() {
 	assert_eq!(product.acted.lock().unwrap().len(), 1, "a seen mark that is no news is not sent");
 }
 
-/// A product that never answers.
-struct SilentProduct;
-
-impl ProductRoomLink for SilentProduct {
-	fn messages_page(
-		&self,
-		_product_id: &ProductId,
-		_request: ProductChatMessagesQueryRequest,
-	) -> BoxFuture<'static, ProductRoomPageAnswer> {
-		Box::pin(future::pending())
-	}
-
-	fn user_action(
-		&self,
-		_product_id: &ProductId,
-		_generation: u32,
-		_request: ProductChatUserActionRequest,
-	) -> BoxFuture<'static, ProductRoomActionAnswer> {
-		Box::pin(future::pending())
-	}
-
-	fn reactions(
-		&self,
-		_product_id: &ProductId,
-		_request: ProductChatReactionsQueryRequest,
-	) -> BoxFuture<'static, ProductRoomReactionsAnswer> {
-		Box::pin(future::pending())
-	}
-
-	fn hold_worker(&self, _product_id: &ProductId) -> Option<WorkerHold> {
-		None
-	}
-}
-
-// A jump waits for the newest page, so a room that closes first must end it,
-// or the screen that asked would wait for good.
 #[test]
-fn a_jump_waiting_for_the_newest_page_ends_when_the_room_closes() {
-	let (_dir, store, ctx, _) = kept_room();
-	assert!(store.product_rooms().install_link(Arc::new(SilentProduct)));
-	let room = block_on(open_product_room(&store, key(&ctx), Arc::new(Screen::default())))
-		.expect("the room opens");
-	let (jumped, jump) = std::sync::mpsc::channel();
-	let jumping = Arc::clone(&room);
-	std::thread::spawn(move || {
-		let _ = jumped.send(block_on(jumping.jump_to("m1".into())));
+fn closing_while_a_jump_waits_for_the_newest_page_never_lands_on_a_cached_quote() {
+	let (_dir, store, ctx, generation) = kept_room();
+	let entry = WindowCacheEntry { messages: vec![contact("m1")], seen: None, reported_seen: None };
+	store.product_rooms().keep(key(&ctx), generation, entry);
+	let product = Arc::new(ScriptedProduct::default());
+	let (answer, page_request) = oneshot::channel();
+	*product.pending_page.lock().unwrap() = Some(page_request);
+	let (room, screen) = open(&store, &ctx, &product);
+	wait_until(|| screen.ids() == ["m1"], "the cached quote shows while the product loads");
+	block_on(async {
+		let mut jump = std::pin::pin!(room.jump_to("m1".into()));
+		assert!(futures::poll!(&mut jump).is_pending(), "a cached page is not final");
+		room.close_room();
+		assert_eq!(futures::poll!(&mut jump), std::task::Poll::Ready(false));
 	});
-
-	room.close_room();
-
-	assert_eq!(jump.recv_timeout(core::time::Duration::from_secs(5)), Ok(false));
+	drop(answer);
 }
 
 /// A Worker that takes every action and gives an empty page.

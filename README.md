@@ -140,7 +140,9 @@ way, and a product reports delivery and reading back as status changes.
 A room whose product keeps its messages (`productSource`) stores none of them
 and takes the user's actions without that registration. A native screen opens
 it with `NativeChatStore.openProductRoom`, which pages the window the core
-holds and sends the user's actions. The store still refuses `productSource` at
+holds and sends the user's actions. A quote can load older pages. Closing
+the room ends a jump waiting for the first page.
+The store still refuses `productSource` at
 `createRoom` until the hosts turn it on.
 Chat access follows the live binding and signed-in session, independently of
 Pocket on the same worker. See the [Android](android/truapi-host/README.md#rust-chat-store)
