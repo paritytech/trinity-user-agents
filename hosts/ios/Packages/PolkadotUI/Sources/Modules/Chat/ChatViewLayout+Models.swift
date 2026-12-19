@@ -11,6 +11,9 @@ public extension ChatViewLayout {
         let sections: [Section]
         let footerConfiguration: (any HashableContentConfiguration)?
         let placeholder: String?
+        /// The state of each end of the window. A room whose product keeps its messages pages; other rooms hold
+        /// every message.
+        public var paging: Paging = .complete
 
         public init(
             headerConfiguration: ChatHeaderConfiguration,
