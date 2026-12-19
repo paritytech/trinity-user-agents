@@ -159,6 +159,7 @@ if (PEER_RELAY_URL) {
   const conversation = new UserActionsRoom({
     chat,
     peer: relayPeerLink(PEER_RELAY_URL),
+    storage: client.localStorage,
   });
   await conversation.start().then(
     (registered) => {

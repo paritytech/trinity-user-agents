@@ -286,6 +286,16 @@ them:
 `TrUAPI Playground · conversation` then appears on both devices. A host that
 does not send user actions leaves the room one-sided and logs a warning.
 
+The host can send a message of the user again under the same id, for example
+after an answer was lost and the worker started again. The worker keeps the
+ids it handed to the other device in product storage, the newest 256, and
+answers a repeat without handing it on again. The other device keeps each id
+once and sends its delivery receipt again for a repeat. The relay confirms
+nothing, so a message the link took can still be lost: only the other
+device's receipt says it arrived, and nothing sends a message again after the
+link took it. Edits and reactions carry no id, so the worker hands on each one
+it gets.
+
 ## Deploy
 
 Pushes to `main` deploy automatically via the [Deploy Playground workflow](../.github/workflows/deploy-playground.yml). The steps below mirror that workflow and let you ship out-of-band, for example to test a branch against the live DotNS name.

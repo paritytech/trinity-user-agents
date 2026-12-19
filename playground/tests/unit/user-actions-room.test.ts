@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { errAsync, okAsync } from "neverthrow";
+import { bytesToHex } from "@parity/truapi/scale";
 import type {
   ChatFeedUpdate,
   ProductChatUserActionRequest,
@@ -7,9 +8,13 @@ import type {
 import { parsePeerEvent } from "../../worker/relay-peer-link";
 import {
   PEER,
+  SENT_IDS_KEPT,
+  SENT_STORAGE_KEY,
   UserActionsRoom,
+  parseSent,
   type PeerEvent,
   type PeerLink,
+  type SentStorage,
   type UserActionsChat,
 } from "../../worker/user-actions-room";
 
@@ -23,6 +28,9 @@ class Device {
   readonly feed: ChatFeedUpdate[] = [];
   registers = true;
   room: UserActionsRoom | undefined;
+  /** Product-scoped storage that, like the host's, outlives a worker. */
+  readonly stored = new Map<string, string>();
+  storageWorks = true;
 
   chat(): UserActionsChat {
     const chat = {
@@ -33,15 +41,50 @@ class Device {
           : errAsync({ tag: "Unsupported" as const }),
       onUserAction: () => ({ unsubscribe() {} }),
       updateFeed: (request: { update: ChatFeedUpdate }) => {
-        this.feed.push(request.update);
+        // Like the host store, the room keeps one message under each id.
+        const { update } = request;
+        const held = this.feed.some(
+          (kept) =>
+            kept.tag === "New" &&
+            update.tag === "New" &&
+            kept.value.messageId === update.value.messageId,
+        );
+        if (held) {
+          return errAsync({
+            tag: "Domain" as const,
+            value: { tag: "V2" as const, value: "DuplicateMessage" as const },
+          });
+        }
+        this.feed.push(update);
         return okAsync<undefined, never>(undefined);
       },
     };
     return chat as unknown as UserActionsChat;
   }
 
+  storage(): SentStorage {
+    const failure = { tag: "HostFailure" as const, value: { reason: "disk" } };
+    const storage = {
+      read: ({ key }: { key: string }) =>
+        this.storageWorks
+          ? okAsync({ value: this.stored.get(key) })
+          : errAsync(failure),
+      write: ({ key, value }: { key: string; value: string }) => {
+        if (!this.storageWorks) return errAsync(failure);
+        this.stored.set(key, value);
+        return okAsync<undefined, never>(undefined);
+      },
+    };
+    return storage as unknown as SentStorage;
+  }
+
+  /** Start a worker, as the host does after the app or the worker restarts. */
   async start(peer: PeerLink): Promise<boolean> {
-    this.room = new UserActionsRoom({ chat: this.chat(), peer });
+    this.room = new UserActionsRoom({
+      chat: this.chat(),
+      peer,
+      storage: this.storage(),
+    });
     return this.room.start();
   }
 
@@ -57,6 +100,7 @@ class Device {
 function linkedPair(): {
   links: [PeerLink, PeerLink];
   deliver: () => Promise<void>;
+  pending: () => number;
   up: { value: boolean };
 } {
   const sides: ((event: PeerEvent) => void)[] = [() => {}, () => {}];
@@ -75,6 +119,7 @@ function linkedPair(): {
   return {
     links: [link(0), link(1)],
     up,
+    pending: () => queue.length,
     deliver: async () => {
       while (queue.length > 0) {
         const [side, event] = queue.shift()!;
@@ -222,6 +267,116 @@ describe("UserActionsRoom", () => {
     await pair.deliver();
 
     expect(bob.feed.filter((update) => update.tag === "New")).toHaveLength(1);
+  });
+
+  test("a message sent again after a lost answer and a worker restart goes once", async () => {
+    // The host did not get the first answer, the worker stopped, and the host
+    // sends the message again under its id to the next worker. The other
+    // device must not show it twice.
+    const [alice, bob] = [new Device(), new Device()];
+    const pair = linkedPair();
+    await alice.start(pair.links[0]);
+    await bob.start(pair.links[1]);
+    const hi = {
+      tag: "NewMessage" as const,
+      value: {
+        body: text("hi"),
+        replyTo: undefined,
+        messageId: "a1",
+        timestamp: 5n,
+      },
+    };
+    await alice.act(hi);
+
+    await alice.start(pair.links[0]);
+    const repeated = await alice.act(hi);
+    const handed = pair.pending();
+    await pair.deliver();
+
+    expect([repeated.isOk(), handed]).toEqual([true, 1]);
+    expect(bob.feed.filter((update) => update.tag === "New")).toHaveLength(1);
+  });
+
+  test("a message the other device holds already gets its receipt again", async () => {
+    // A worker that could not keep the ids it sent hands a repeat on. The
+    // other device keeps the message once and answers with its receipt
+    // again, since the first receipt may be what got lost.
+    const [alice, bob] = [new Device(), new Device()];
+    const pair = linkedPair();
+    alice.storageWorks = false;
+    await alice.start(pair.links[0]);
+    await bob.start(pair.links[1]);
+    const hi = {
+      tag: "NewMessage" as const,
+      value: {
+        body: text("hi"),
+        replyTo: undefined,
+        messageId: "a1",
+        timestamp: 5n,
+      },
+    };
+    await alice.act(hi);
+    await pair.deliver();
+
+    await alice.start(pair.links[0]);
+    expect((await alice.act(hi)).isOk()).toBe(true);
+    await pair.deliver();
+
+    expect(bob.feed.filter((update) => update.tag === "New")).toHaveLength(1);
+    expect(alice.feed).toEqual([
+      { tag: "StatusChanged", value: { messageId: "a1", status: "Delivered" } },
+      { tag: "StatusChanged", value: { messageId: "a1", status: "Delivered" } },
+    ]);
+  });
+
+  test("an edit or a reaction the host sends again is handed on again", async () => {
+    // Neither carries an id, so the worker cannot tell a repeat from a new
+    // change; the host sends one again only when the product did not take it.
+    const [alice, bob] = [new Device(), new Device()];
+    const pair = linkedPair();
+    await alice.start(pair.links[0]);
+    await bob.start(pair.links[1]);
+    const edit = {
+      tag: "EditMessage" as const,
+      value: { messageId: "a1", body: text("hi there") },
+    };
+
+    await alice.act(edit);
+    await alice.act(edit);
+
+    expect(pair.pending()).toBe(2);
+  });
+
+  test("the kept ids belong to one room and keep only the newest", () => {
+    const encode = (value: unknown) =>
+      bytesToHex(new TextEncoder().encode(JSON.stringify(value)));
+    const many = Array.from({ length: SENT_IDS_KEPT + 2 }, (_, i) => `m${i}`);
+
+    expect([
+      parseSent(encode({ roomId: ROOM, sent: ["a1", 7, "a2"] }), ROOM),
+      parseSent(encode({ roomId: "another-room", sent: ["a1"] }), ROOM),
+      parseSent("not hex", ROOM),
+      parseSent(undefined, ROOM),
+      parseSent(encode({ roomId: ROOM, sent: many }), ROOM).length,
+    ]).toEqual([["a1", "a2"], [], [], [], SENT_IDS_KEPT]);
+  });
+
+  test("a worker keeps the ids it handed on under its storage key", async () => {
+    const alice = new Device();
+    const pair = linkedPair();
+    await alice.start(pair.links[0]);
+
+    await alice.act({
+      tag: "NewMessage",
+      value: {
+        body: text("hi"),
+        replyTo: undefined,
+        messageId: "a1",
+        timestamp: 5n,
+      },
+    });
+
+    expect(parseSent(alice.stored.get(SENT_STORAGE_KEY), ROOM)).toEqual(["a1"]);
   });
 
   test("an action the conversation takes no part in is not available, and another room is unknown", async () => {

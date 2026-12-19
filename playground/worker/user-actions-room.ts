@@ -4,8 +4,10 @@ import type {
   ProductChatUserActionRequest,
   ProductChatUserActionResponse,
   TrUApiClient,
+  VersionedHostChatUpdateFeedError,
   VersionedProductChatUserActionError,
 } from "@parity/truapi";
+import { bytesToHex, hexToBytes } from "@parity/truapi/scale";
 import { err, ok, type Result } from "neverthrow";
 
 // A conversation between two people, each on their own device, in a room
@@ -16,6 +18,13 @@ export const USER_ACTIONS_ROOM_SOURCE = "truapi-playground-user-actions";
 const ROOM_NAME = "TrUAPI Playground · conversation";
 // The participant id of the person on the other device.
 export const PEER = "contact";
+// Product-scoped local storage key for the ids of the messages of the user
+// the worker handed to the other device, so a worker that starts again does
+// not hand one twice.
+export const SENT_STORAGE_KEY = "truapi-playground.user-actions.sent";
+// The newest ids it keeps. The host sends a message again only while it waits
+// in its outbox, so an id older than this many later sends does not come back.
+export const SENT_IDS_KEPT = 256;
 
 /** What one device of the conversation tells the other. */
 export type PeerEvent =
@@ -45,22 +54,44 @@ export type UserActionsChat = Pick<
   TrUApiClient["chat"],
   "createRoom" | "registerUserActions" | "onUserAction" | "updateFeed"
 >;
+export type SentStorage = Pick<TrUApiClient["localStorage"], "read" | "write">;
 export type UserActionAnswer = Result<
   ProductChatUserActionResponse,
   CallErrorValue<VersionedProductChatUserActionError>
 >;
 
+/**
+ * The worker of one device in the conversation.
+ *
+ * The host sends a message of the user again under the same id when it did
+ * not get the answer, also after this worker or the app starts again. The
+ * worker hands each id to the other device once: it answers a repeat as the
+ * first time, from the ids it keeps in product storage. The other device
+ * keeps each id once too, and answers a repeat with its receipt again.
+ *
+ * The relay confirms nothing, so a message the link took can still be lost.
+ * Only the other device's delivery receipt says it arrived; a sent message
+ * without one shows `Sent`, and nothing sends it again. An edit, a reaction or
+ * a seen mark carries no id of its own, so the worker hands on each one it
+ * gets: the host sends one again only when the product did not take it.
+ */
 export class UserActionsRoom {
   readonly #chat: UserActionsChat;
   readonly #peer: PeerLink;
+  readonly #storage: SentStorage | undefined;
   #roomId: string | undefined;
-  // The messages of the user handed to the other device in this worker's
-  // life, so a message the host sends again does not reach it twice.
-  readonly #sent = new Set<string>();
+  // The ids of the messages of the user handed to the other device, oldest
+  // first, as this worker and the ones before it in product storage left them.
+  #sent: string[] = [];
 
-  constructor(options: { chat: UserActionsChat; peer: PeerLink }) {
+  constructor(options: {
+    chat: UserActionsChat;
+    peer: PeerLink;
+    storage?: SentStorage;
+  }) {
     this.#chat = options.chat;
     this.#peer = options.peer;
+    this.#storage = options.storage;
   }
 
   /**
@@ -79,6 +110,7 @@ export class UserActionsRoom {
       );
     }
     this.#roomId = created.value.roomId;
+    this.#sent = await this.#recall(this.#roomId);
     this.#chat.onUserAction((request) => this.answer(request));
     this.#peer.onEvent((event) => void this.#receive(event));
     const registered = await this.#chat.registerUserActions({
@@ -94,7 +126,8 @@ export class UserActionsRoom {
   /**
    * Hand one user action to the other device. The acknowledgement says the
    * link took it, not that the other device has it: that device reports
-   * delivery and reading itself.
+   * delivery and reading itself. A message handed on before is acknowledged
+   * again without going a second time.
    */
   async answer(
     request: ProductChatUserActionRequest,
@@ -102,7 +135,7 @@ export class UserActionsRoom {
     if (request.roomId !== this.#roomId) return refuse({ tag: "UnknownRoom" });
     const event = peerEvent(request);
     if (!event) return refuse({ tag: "NotAvailable" });
-    if (event.kind === "message" && this.#sent.has(event.messageId)) {
+    if (event.kind === "message" && this.#sent.includes(event.messageId)) {
       return ok({ tag: "Acknowledged" });
     }
     try {
@@ -117,8 +150,44 @@ export class UserActionsRoom {
         value: { reason: "The other device is not reachable." },
       });
     }
-    if (event.kind === "message") this.#sent.add(event.messageId);
+    if (event.kind === "message") await this.#record(event.messageId);
     return ok({ tag: "Acknowledged" });
+  }
+
+  /** The ids an earlier worker handed on in `roomId`, oldest first. */
+  async #recall(roomId: string): Promise<string[]> {
+    if (!this.#storage) return [];
+    const read = await this.#storage.read({ key: SENT_STORAGE_KEY });
+    if (read.isErr()) {
+      console.error(
+        "conversation room: the sent messages were not read",
+        JSON.stringify(read.error),
+      );
+      return [];
+    }
+    return parseSent(read.value.value, roomId);
+  }
+
+  /**
+   * Keep `messageId` among the ids handed on, also for the next worker. A
+   * write that fails keeps it for this worker only: the other device still
+   * keeps a repeat once.
+   */
+  async #record(messageId: string): Promise<void> {
+    this.#sent = [...this.#sent, messageId].slice(-SENT_IDS_KEPT);
+    if (!this.#storage || !this.#roomId) return;
+    const value = bytesToHex(
+      new TextEncoder().encode(
+        JSON.stringify({ roomId: this.#roomId, sent: this.#sent }),
+      ),
+    );
+    const written = await this.#storage.write({ key: SENT_STORAGE_KEY, value });
+    if (written.isErr()) {
+      console.error(
+        "conversation room: the sent messages were not kept",
+        JSON.stringify(written.error),
+      );
+    }
   }
 
   async #receive(event: PeerEvent): Promise<void> {
@@ -128,7 +197,13 @@ export class UserActionsRoom {
       roomId,
       update: feedUpdate(event),
     });
-    if (written.isErr()) {
+    // The room keeps the message already: the other device sent it again,
+    // so its receipt may not have arrived. Send it again.
+    const repeated =
+      event.kind === "message" &&
+      written.isErr() &&
+      isDuplicateMessage(written.error);
+    if (written.isErr() && !repeated) {
       console.error(
         `conversation room: the host refused a ${event.kind} from the other device`,
         JSON.stringify(written.error),
@@ -153,6 +228,30 @@ function refuse(
   error: Extract<VersionedProductChatUserActionError, { tag: "V2" }>["value"],
 ): UserActionAnswer {
   return err({ tag: "Domain", value: { tag: "V2", value: error } });
+}
+
+/** Whether the host refused a `New` because the room holds the message. */
+function isDuplicateMessage(
+  error: CallErrorValue<VersionedHostChatUpdateFeedError>,
+): boolean {
+  return error.tag === "Domain" && error.value.value === "DuplicateMessage";
+}
+
+/** The ids stored for `roomId`, or none for another room or other bytes. */
+export function parseSent(value: string | undefined, roomId: string): string[] {
+  if (value === undefined) return [];
+  try {
+    const parsed: unknown = JSON.parse(
+      new TextDecoder().decode(hexToBytes(value)),
+    );
+    if (typeof parsed !== "object" || parsed === null) return [];
+    const { roomId: storedRoom, sent } = parsed as Record<string, unknown>;
+    if (storedRoom !== roomId || !Array.isArray(sent)) return [];
+    const ids = sent.filter((id): id is string => typeof id === "string");
+    return ids.slice(-SENT_IDS_KEPT);
+  } catch {
+    return [];
+  }
 }
 
 /** The event for the other device, or nothing for an action it takes no part in. */
