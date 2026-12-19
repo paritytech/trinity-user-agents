@@ -295,6 +295,60 @@ fn a_message_the_product_created_shows_and_an_acknowledged_one_waits_for_the_fee
 	}
 }
 
+// A window paged far back holds no newest message, so the message the user
+// sends from it would not show. The window shows the newest page first.
+#[test]
+fn a_message_sent_from_a_window_away_from_the_newest_messages_shows_with_the_newest_page() {
+	let (_dir, store, ctx, _) = kept_room();
+	let product = Arc::new(ScriptedProduct::default());
+	let page_size = WindowLimits::SCREEN.page_size as usize;
+	let pages_past_the_limit = WindowLimits::SCREEN.window_limit / page_size + 1;
+	let history: Vec<ChatMessage> = (0..page_size * (pages_past_the_limit + 1))
+		.map(|n| contact(&format!("m{n}")))
+		.collect();
+	{
+		let mut pages = product.pages.lock().unwrap();
+		for (index, chunk) in history.rchunks(page_size).enumerate() {
+			let next = (index < pages_past_the_limit).then(|| format!("cursor-{index}"));
+			pages.push(Ok(ProductChatMessagesQueryResponse { messages: chunk.to_vec(), next }));
+		}
+	}
+	let (room, screen) = open(&store, &ctx, &product);
+	wait_until(|| screen.ready(), "the newest page shows");
+	for _ in 0..pages_past_the_limit {
+		assert!(matches!(block_on(room.load_older()), NativeProductRoomPage::Added { .. }));
+	}
+	assert_eq!(
+		screen.last().unwrap().newer,
+		NativeProductRoomEdge::More,
+		"the window left the newest messages"
+	);
+
+	let newest = history[history.len() - page_size..].to_vec();
+	product.pages.lock().unwrap().push(page(newest));
+	let created = message("created", "user", "hello");
+	product
+		.answers
+		.lock()
+		.unwrap()
+		.push(Ok(ProductChatUserActionResponse::MessageCreated(created)));
+
+	assert_eq!(
+		block_on(room.send_text("hello".into(), None)),
+		NativeProductRoomActionOutcome::Done
+	);
+	wait_until(
+		|| screen.ids().last().map(String::as_str) == Some("created"),
+		"the sent message shows",
+	);
+	assert_eq!(screen.last().unwrap().newer, NativeProductRoomEdge::End);
+	assert_eq!(
+		product.asked.lock().unwrap().last().map(|request| request.anchor.clone()),
+		Some(ChatPageAnchor::Before { cursor: None }),
+		"the window asked the newest page again"
+	);
+}
+
 #[test]
 fn a_refused_edit_is_undone_and_carries_the_reason_of_the_product() {
 	let (_dir, store, ctx, _) = kept_room();

@@ -225,7 +225,9 @@ impl NativeProductRoom {
 	}
 
 	/// Send a text the user wrote, as a reply to `reply_to` when given. The
-	/// window shows the message once the product created it.
+	/// window shows the message once the product created it. A window away
+	/// from the newest messages shows the newest page first, where the
+	/// message goes.
 	pub async fn send_text(
 		&self,
 		text: String,
@@ -618,6 +620,12 @@ impl ProductRoomSession {
 		let Some((epoch, generation)) = self.current() else {
 			return refused_unsent();
 		};
+		// The window adds a new message only at the newest end, whether the
+		// product created it or its feed brings it.
+		let at_newest_end = self.lock().window.is_at_newest_end();
+		if !at_newest_end {
+			self.load_first_page(epoch).await;
+		}
 		let answer = self.send(generation, action).await;
 		if let Ok(ProductChatUserActionResponse::MessageCreated(message)) = &answer {
 			let message = message.clone();
