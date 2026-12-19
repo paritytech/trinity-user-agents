@@ -74,7 +74,7 @@ impl SqliteChatStore {
 		room_id: &str,
 		owner: i64,
 	) -> Result<UserActionRegistration, ChatStoreError> {
-		self.register_worker(product_id, room_id, owner, None).await
+		self.register_worker(product_id, room_id, owner, None, || true).await
 	}
 }
 
@@ -85,11 +85,15 @@ impl UserActionStore for SqliteChatStore {
 		room_id: &str,
 		owner: i64,
 		connection: Option<u64>,
+		connected: impl Fn() -> bool + Send + 'static,
 	) -> Result<UserActionRegistration, ChatStoreError> {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
 		let store = self.clone();
 		let order = self.user_action_order.lock_arc().await;
+		if !connected() {
+			return Ok(UserActionRegistration::NotOwner);
+		}
 		database::complete_write(async move {
 			let _order = order;
 			let writer = store.clone();
@@ -98,27 +102,63 @@ impl UserActionStore for SqliteChatStore {
 					if !writer.owns_user_actions(owner) {
 						return Ok(None);
 					}
-					let generation = conn
+					let Some(previous) = conn
 						.query_row(
 							r#"
-								UPDATE chat_rooms
-								SET user_actions = ?3
+								SELECT user_actions
+								FROM chat_rooms
 								WHERE product_id = ?1 AND room_id = ?2
-								RETURNING config_generation
 							"#,
-							params![product.as_str(), room_id, owner],
-							|row| row.get::<_, u32>(0),
+							params![product.as_str(), room_id],
+							|row| row.get::<_, i64>(0),
 						)
-						.optional()?;
-					Ok(generation.map(|generation| (product, room_id, generation)))
+						.optional()?
+					else {
+						return Ok(None);
+					};
+					let generation = conn.query_row(
+						r#"
+							UPDATE chat_rooms
+							SET user_actions = ?3
+							WHERE product_id = ?1 AND room_id = ?2
+							RETURNING config_generation
+						"#,
+						params![product.as_str(), room_id, owner],
+						|row| row.get::<_, u32>(0),
+					)?;
+					Ok(Some((product, room_id, generation, previous)))
 				})
 				.await?;
+			if !store.owns_user_actions(owner) {
+				return Ok(UserActionRegistration::NotOwner);
+			}
+			let Some((product, room_id, config_generation, previous)) = registered else {
+				return Ok(UserActionRegistration::UnknownRoom);
+			};
+			// A Worker that disconnected during COMMIT neither opts the room in
+			// nor displaces the Worker that registered it before. The order
+			// lock keeps every write and declaration out until it is restored.
+			if !connected() {
+				if previous != owner {
+					store
+						.write(move |conn| {
+							conn.execute(
+								r#"
+									UPDATE chat_rooms
+									SET user_actions = ?3
+									WHERE product_id = ?1 AND room_id = ?2 AND user_actions = ?4
+								"#,
+								params![product.as_str(), room_id, previous, owner],
+							)?;
+							Ok(())
+						})
+						.await?;
+				}
+				return Ok(UserActionRegistration::NotOwner);
+			}
 			let mut current = store.lock_owner();
 			let Some(current) = current.as_mut().filter(|current| current.id == owner) else {
 				return Ok(UserActionRegistration::NotOwner);
-			};
-			let Some((product, room_id, config_generation)) = registered else {
-				return Ok(UserActionRegistration::UnknownRoom);
 			};
 			let rooms = current.rooms.entry(product).or_default();
 			if let Some(room) = rooms.get(&room_id) {

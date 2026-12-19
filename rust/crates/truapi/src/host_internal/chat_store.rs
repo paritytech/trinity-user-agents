@@ -36,12 +36,18 @@ pub trait NativeChatStoreExt {
 /// poll must not reenter the store. The runtime waits for the answer outside it.
 pub trait UserActionStore {
 	/// Register the room. `None` leaves any existing Worker preference intact.
+	///
+	/// `connected` is checked under the store's order lock and again after
+	/// COMMIT, also when the caller dropped the future. A Worker that
+	/// disconnected meanwhile registers nothing, and the room keeps its
+	/// earlier registration or none.
 	async fn register_worker(
 		&self,
 		product_id: &ProductId,
 		room_id: &str,
 		owner: i64,
 		connection: Option<u64>,
+		connected: impl Fn() -> bool + Send + 'static,
 	) -> Result<UserActionRegistration, ChatStoreError>;
 
 	/// Poll the selected Worker's call once under the original declaration.

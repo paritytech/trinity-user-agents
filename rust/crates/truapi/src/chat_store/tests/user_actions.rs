@@ -30,7 +30,7 @@ fn registered_room()
 	let ctx = product_ctx(PRODUCT);
 	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
 	assert_eq!(
-		block_on(store.register_worker(&ctx.product_id, ROOM, owner, Some(1))),
+		block_on(store.register_worker(&ctx.product_id, ROOM, owner, Some(1), || true)),
 		Ok(REGISTERED)
 	);
 	(dir, store, ctx, actions)
@@ -620,7 +620,7 @@ fn an_append_behind_the_first_registration_uses_its_worker_even_if_the_registrar
 	let (started, release) = pause_next_commit(&store);
 	block_on(async {
 		let mut registration =
-			Box::pin(store.register_worker(&ctx.product_id, ROOM, owner, Some(9)));
+			Box::pin(store.register_worker(&ctx.product_id, ROOM, owner, Some(9), || true));
 		assert!(futures::poll!(&mut registration).is_pending(), "registration waits for COMMIT");
 		started.recv_timeout(COMMIT_TIMEOUT).expect("registration reached COMMIT");
 		let mut send = core::pin::pin!(store.append_user_message(
@@ -639,6 +639,113 @@ fn an_append_behind_the_first_registration_uses_its_worker_even_if_the_registrar
 		let answer = store.start_user_action(&action, |id| Some(Box::pin(future::ready(id)))).await;
 		assert_eq!(answer.expect("the committed registration selects a Worker").await, 9);
 	});
+}
+
+/// The Worker connection the room's next action goes to, if any.
+fn registered_worker(store: &SqliteChatStore, ctx: &ProductContext) -> Option<u64> {
+	*store.action_origin(&ctx.product_id, ROOM)?.worker?.borrow()
+}
+
+#[test]
+fn a_worker_that_disconnects_during_commit_keeps_the_last_registration_or_none() {
+	// The Worker can go away while its registration waits for COMMIT, whether
+	// or not the caller still waits. It must neither opt in a room nobody
+	// registered nor take the room from the Worker that holds it.
+	for (unregistered, abandoned) in [(false, false), (false, true), (true, false), (true, true)] {
+		let (_dir, store, ctx, mut actions) = registered_room();
+		if unregistered {
+			create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
+		}
+		let owner = store.user_action_owner().unwrap();
+		let link = CancellationToken::default();
+		let linked = link.clone();
+		let (started, release) = pause_next_commit(&store);
+		block_on(async {
+			let mut registration =
+				Box::pin(store.register_worker(&ctx.product_id, ROOM, owner, Some(2), move || {
+					!linked.is_cancelled()
+				}));
+			assert!(futures::poll!(&mut registration).is_pending(), "registration awaits COMMIT");
+			started.recv_timeout(COMMIT_TIMEOUT).expect("the registration reached COMMIT");
+			link.cancel();
+			if abandoned {
+				drop(registration);
+				release.send(()).unwrap();
+				drop(store.user_action_order.lock().await);
+			} else {
+				release.send(()).unwrap();
+				assert_eq!(registration.await, Ok(UserActionRegistration::NotOwner));
+			}
+		});
+		let route = send(&store, &ctx, "m1").route;
+		let expected = if unregistered {
+			(None, NativeChatSendRoute::MessagePosted, 0)
+		} else {
+			(Some(1), NativeChatSendRoute::UserAction, 1)
+		};
+		assert_eq!(
+			(registered_worker(&store, &ctx), route, handed(&mut actions).len()),
+			expected,
+			"unregistered: {unregistered}, abandoned: {abandoned}"
+		);
+	}
+}
+
+/// A Worker connection that records the actions it takes and acknowledges
+/// each one.
+#[derive(Default)]
+struct RecordingWorker(Mutex<Vec<ChatUserAction>>);
+
+impl crate::runtime::ChatUserActionLink for RecordingWorker {
+	fn user_action(
+		&self,
+		request: truapi::latest::ProductChatUserActionRequest,
+		_session: CancellationToken,
+	) -> futures::future::BoxFuture<
+		'static,
+		Result<
+			truapi::latest::ProductChatUserActionResponse,
+			truapi::CallError<truapi::latest::ProductChatUserActionError>,
+		>,
+	> {
+		self.0.lock().unwrap().push(request.action);
+		Box::pin(future::ready(Ok(truapi::latest::ProductChatUserActionResponse::Acknowledged)))
+	}
+}
+
+#[test]
+fn a_worker_that_disconnects_while_its_registration_waits_cannot_displace_the_live_one() {
+	use crate::{Spawner, runtime::ChatUserActions, time::ManualTimer};
+
+	let (_dir, _path, store) = open_store();
+	let store = Arc::new(store);
+	let ctx = product_ctx(PRODUCT);
+	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
+	let timer = Arc::new(ManualTimer::default());
+	let actions =
+		Arc::new(ChatUserActions::new(std::sync::Weak::new(), Spawner::for_test(), timer));
+	assert!(actions.install(store.clone(), signed_in()), "the runtime owns the store");
+	let live = Arc::new(RecordingWorker::default());
+	actions.link(&ctx.product_id, 1, live.clone());
+	assert_eq!(block_on(actions.register(&ctx.product_id, 1, ROOM)), Ok(()));
+	let leaving = Arc::new(RecordingWorker::default());
+	actions.link(&ctx.product_id, 2, leaving.clone());
+
+	block_on(async {
+		let order = store.user_action_order.lock().await;
+		let mut registration = core::pin::pin!(actions.register(&ctx.product_id, 2, ROOM));
+		assert!(futures::poll!(&mut registration).is_pending(), "the registration waits its turn");
+		actions.unlink(&ctx.product_id, 2);
+		drop(order);
+		assert_eq!(registration.await, Err(truapi::CallError::Unsupported));
+	});
+
+	assert_eq!(send(&store, &ctx, "m1").route, NativeChatSendRoute::UserAction);
+	crate::test_support::wait_until(
+		|| live.0.lock().unwrap().len() == 1,
+		"the Worker that registered the room takes the send",
+	);
+	assert!(leaving.0.lock().unwrap().is_empty(), "the disconnected Worker took nothing");
 }
 
 #[test]
