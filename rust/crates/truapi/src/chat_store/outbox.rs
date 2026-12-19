@@ -1120,12 +1120,14 @@ impl SqliteChatStore {
 					settle_stored(conn, stored, action, &step, undo.as_ref())?;
 					if let Some(ChatOutboxUndo::Edit { .. }) = &undo &&
 						let Some(previous) = row.previous.take() &&
-						let Some(edited_at) = edited_at
+						let Some(edited_at) = edited_at &&
+						let ChatUserAction::EditMessage { body, .. } = action
 					{
 						user_actions::undo_user_action(
 							conn,
 							ChatActionUndo::RevertEdit {
 								message: stored.clone(),
+								body: body.encode(),
 								edited_at,
 								previous,
 							},
@@ -1317,6 +1319,7 @@ fn undo_unsent_changes(
 			conn,
 			ChatActionUndo::RevertEdit {
 				message: stored.clone(),
+				body: edit.body.encode(),
 				edited_at: edit.edited_at,
 				previous: previous.clone(),
 			},

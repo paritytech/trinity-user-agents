@@ -150,7 +150,9 @@ impl ChatUserActions {
 	/// without a store that sends user actions answers `Unsupported`, and so
 	/// do a runtime that another one replaced and a connection that is not a
 	/// Worker: only a Worker takes user actions, so a room another execution
-	/// registered would hold its actions for no one.
+	/// registered would hold its actions for no one. A Worker that
+	/// disconnects before its registration commits also registers nothing,
+	/// even when the caller stopped waiting.
 	pub async fn register(
 		self: &Arc<Self>,
 		product_id: &ProductId,

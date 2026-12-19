@@ -2,7 +2,7 @@
 
 use core::{fmt, mem, pin::pin, time::Duration};
 use std::{
-	collections::BTreeSet,
+	collections::{BTreeSet, VecDeque},
 	sync::{
 		Arc, Mutex, MutexGuard,
 		atomic::{AtomicUsize, Ordering},
@@ -460,11 +460,27 @@ impl Drop for PendingRequest<'_> {
 		if let Some(operation) = self.operation.take() {
 			self.room.update(self.epoch, |state| match operation {
 				Operation::Change(undo) => state.window.undo(undo),
-				Operation::Older(previous) => state.older = previous,
-				Operation::Newer(previous) => state.newer = previous,
+				Operation::Older(previous) => {
+					state.window.older_page_failed();
+					state.older = previous;
+				},
+				Operation::Newer(previous) => {
+					state.window.newer_run_failed();
+					state.newer = previous;
+				},
 			});
 		}
 	}
+}
+
+/// What a page request for one end of the window does next.
+enum EdgeStep {
+	/// Ask the next page of the run.
+	AskAgain,
+	/// The window moved this end while the page loaded: ask this end again.
+	Restart,
+	/// The request ended.
+	Done(NativeProductRoomPage),
 }
 
 struct SessionState {
@@ -657,7 +673,14 @@ impl ProductRoomSession {
 		}
 	}
 
-	async fn query_page(&self, epoch: u64, anchor: ChatPageAnchor) -> ProductRoomPageAnswer {
+	/// Ask the page `anchor`, retrying transient failures. `retrying` tells
+	/// the window before each retry, whose answer holds the changes so far.
+	async fn query_page(
+		&self,
+		epoch: u64,
+		anchor: ChatPageAnchor,
+		mut retrying: impl FnMut(&mut ProductRoomWindow),
+	) -> ProductRoomPageAnswer {
 		let mut retries = match anchor {
 			ChatPageAnchor::Before { cursor: None } => 2,
 			_ => 1,
@@ -685,6 +708,7 @@ impl ProductRoomSession {
 			self.while_open(epoch, self.timer.sleep(backoff.next_pause()))
 				.await
 				.ok_or(CallError::Cancelled)?;
+			self.update(epoch, |state| retrying(&mut state.window));
 		}
 	}
 
@@ -700,7 +724,8 @@ impl ProductRoomSession {
 	}
 
 	async fn load_first_page(&self, epoch: u64) {
-		let answer = self.query_page(epoch, ChatPageAnchor::Before { cursor: None }).await;
+		let newest = ChatPageAnchor::Before { cursor: None };
+		let answer = self.query_page(epoch, newest, ProductRoomWindow::ask_first_page).await;
 		self.update(epoch, |state| match answer {
 			Ok(page) => {
 				state.readiness = if state.window.take_first_page(page) {
@@ -723,40 +748,66 @@ impl ProductRoomSession {
 			if state.closed || state.declaration.is_cancelled() || self.hub.ended() {
 				return NativeProductRoomPage::Busy;
 			}
-			let Some(anchor) = state.window.older_anchor() else {
+			if state.window.older_anchor().is_none() {
 				return NativeProductRoomPage::End;
-			};
+			}
 			let Some(previous) = state.older.reserve() else {
 				return NativeProductRoomPage::Busy;
 			};
 			self.emit(&state);
-			(state.epoch, anchor, previous)
+			(state.epoch, previous)
 		};
-		let (epoch, anchor, previous) = asked;
+		let (epoch, previous) = asked;
 		let mut pending =
 			PendingRequest { room: self, epoch, operation: Some(Operation::Older(previous)) };
 		let pause = previous.pause(self.timer.now());
 		if self.while_open(epoch, self.timer.sleep(pause)).await.is_none() {
 			return NativeProductRoomPage::Failed;
 		}
-		let answer = self.query_page(epoch, anchor.clone()).await;
-		pending.operation = None;
-		let outcome = self.update(epoch, |state| {
-			state.older = Edge::Idle;
-			match answer {
+		// A page for an older end the window has moved since would leave a
+		// gap, so the request follows the end until a page lands.
+		for _ in 0..WindowLimits::SCREEN.page_run_limit {
+			let Some(anchor) = self.update(epoch, |state| state.window.start_older_page()) else {
+				return NativeProductRoomPage::Failed;
+			};
+			let Some(anchor) = anchor else {
+				pending.operation = None;
+				self.update(epoch, |state| state.older = Edge::Idle);
+				return NativeProductRoomPage::End;
+			};
+			let answer =
+				self.query_page(epoch, anchor.clone(), ProductRoomWindow::ask_older_page).await;
+			let step = self.update(epoch, |state| match answer {
 				Ok(page) => {
+					let Some(added) = state.window.take_older_page(anchor, page) else {
+						return EdgeStep::Restart;
+					};
+					state.older = Edge::Idle;
 					if state.readiness != NativeProductRoomReadiness::Loading {
 						state.readiness = NativeProductRoomReadiness::Ready;
 					}
-					page_added(state.window.take_older_page(anchor, page))
+					EdgeStep::Done(page_added(added))
 				},
 				Err(error) => {
+					state.window.older_page_failed();
+					// The failure belongs to an end the window has left.
+					if !state.window.asks_older_end(&anchor) {
+						return EdgeStep::Restart;
+					}
 					state.older = Edge::Failed { retry_at: self.timer.now() + FAILED_PAGE_PAUSE };
-					state.page_failed(&error)
+					EdgeStep::Done(state.page_failed(&error))
+				},
+			});
+			match step {
+				None => return NativeProductRoomPage::Failed,
+				Some(EdgeStep::AskAgain | EdgeStep::Restart) => {},
+				Some(EdgeStep::Done(outcome)) => {
+					pending.operation = None;
+					return outcome;
 				},
 			}
-		});
-		outcome.unwrap_or(NativeProductRoomPage::Failed)
+		}
+		NativeProductRoomPage::Failed
 	}
 
 	async fn load_newer(&self) -> NativeProductRoomPage {
@@ -765,49 +816,75 @@ impl ProductRoomSession {
 			if state.closed || state.declaration.is_cancelled() || self.hub.ended() {
 				return NativeProductRoomPage::Busy;
 			}
-			let Some(run) = state.window.newer_run() else {
+			if state.window.is_at_newest_end() {
 				return NativeProductRoomPage::End;
-			};
+			}
 			let Some(previous) = state.newer.reserve() else {
 				return NativeProductRoomPage::Busy;
 			};
 			self.emit(&state);
-			(state.epoch, run, previous)
+			(state.epoch, previous)
 		};
-		let (epoch, mut run, previous) = asked;
+		let (epoch, previous) = asked;
 		let mut pending =
 			PendingRequest { room: self, epoch, operation: Some(Operation::Newer(previous)) };
 		let pause = previous.pause(self.timer.now());
 		if self.while_open(epoch, self.timer.sleep(pause)).await.is_none() {
 			return NativeProductRoomPage::Failed;
 		}
-		loop {
-			let answer = self.query_page(epoch, run.request().clone()).await;
-			let step = self.update(epoch, |state| match answer {
-				Ok(page) => match state.window.take_newer_page(&mut run, page) {
-					NewerStep::AskAgain => None,
-					NewerStep::Added(count) => {
-						state.newer = Edge::Idle;
-						if state.readiness != NativeProductRoomReadiness::Loading {
-							state.readiness = NativeProductRoomReadiness::Ready;
-						}
-						Some(page_added(count))
+		// A run for a newer end the window has moved since would leave a gap
+		// or drop the page that moved it, so the request starts a new run.
+		for _ in 0..WindowLimits::SCREEN.page_run_limit {
+			let Some(run) = self.update(epoch, |state| state.window.newer_run()) else {
+				return NativeProductRoomPage::Failed;
+			};
+			let Some(mut run) = run else {
+				pending.operation = None;
+				self.update(epoch, |state| state.newer = Edge::Idle);
+				return NativeProductRoomPage::End;
+			};
+			loop {
+				let answer = self
+					.query_page(epoch, run.request().clone(), |window| {
+						window.ask_newer_page(&mut run)
+					})
+					.await;
+				let step = self.update(epoch, |state| match answer {
+					Ok(page) => match state.window.take_newer_page(&mut run, page) {
+						NewerStep::AskAgain => EdgeStep::AskAgain,
+						NewerStep::Stale => EdgeStep::Restart,
+						NewerStep::Added(count) => {
+							state.newer = Edge::Idle;
+							if state.readiness != NativeProductRoomReadiness::Loading {
+								state.readiness = NativeProductRoomReadiness::Ready;
+							}
+							EdgeStep::Done(page_added(count))
+						},
 					},
-				},
-				Err(error) => {
-					state.newer = Edge::Failed { retry_at: self.timer.now() + FAILED_PAGE_PAUSE };
-					Some(state.page_failed(&error))
-				},
-			});
-			match step {
-				None => return NativeProductRoomPage::Failed,
-				Some(None) => continue,
-				Some(Some(outcome)) => {
-					pending.operation = None;
-					return outcome;
-				},
+					Err(error) => {
+						let current = state.window.continues(&run);
+						state.window.newer_run_failed();
+						// The failure belongs to an end the window has left.
+						if !current {
+							return EdgeStep::Restart;
+						}
+						state.newer =
+							Edge::Failed { retry_at: self.timer.now() + FAILED_PAGE_PAUSE };
+						EdgeStep::Done(state.page_failed(&error))
+					},
+				});
+				match step {
+					None => return NativeProductRoomPage::Failed,
+					Some(EdgeStep::AskAgain) => {},
+					Some(EdgeStep::Restart) => break,
+					Some(EdgeStep::Done(outcome)) => {
+						pending.operation = None;
+						return outcome;
+					},
+				}
 			}
 		}
+		NativeProductRoomPage::Failed
 	}
 
 	async fn wait_for_first_page(&self) -> bool {
@@ -1127,6 +1204,8 @@ impl ProductRoomSession {
 			}
 			state.closed = true;
 			state.window.first_page_failed();
+			state.window.older_page_failed();
+			state.window.newer_run_failed();
 			(state.hold.take(), state.pages.clone())
 		};
 		pages.cancel();
@@ -1223,7 +1302,15 @@ impl ProductRoomSession {
 		self: &Arc<Self>,
 		mut events: mpsc::UnboundedReceiver<ProductRoomEvent>,
 	) {
-		while let Some(event) = events.next().await {
+		let mut queued = VecDeque::new();
+		loop {
+			let event = match queued.pop_front() {
+				Some(event) => event,
+				None => match events.next().await {
+					Some(event) => event,
+					None => return,
+				},
+			};
 			match event {
 				ProductRoomEvent::Feed(update) => {
 					let epoch = self.lock().epoch;
@@ -1242,8 +1329,12 @@ impl ProductRoomSession {
 					self.close(ClosedBy::Deleted);
 					return;
 				},
+				ProductRoomEvent::HostStored => {
+					self.close(ClosedBy::SourceChange);
+					return;
+				},
 				ProductRoomEvent::Reset => {
-					if !self.restart().await {
+					if !self.restart(&mut events, &mut queued).await {
 						return;
 					}
 				},
@@ -1286,9 +1377,28 @@ impl ProductRoomSession {
 	}
 
 	/// Start the window again after the room changed its configuration.
-	/// Answers whether the room still keeps its messages in the product.
-	async fn restart(self: &Arc<Self>) -> bool {
+	/// Answers whether the screen stays open. Moves the events already sent
+	/// to `queued`, where the caller handles them next.
+	async fn restart(
+		self: &Arc<Self>,
+		events: &mut mpsc::UnboundedReceiver<ProductRoomEvent>,
+		queued: &mut VecDeque<ProductRoomEvent>,
+	) -> bool {
 		let order = self.store.user_action_order.lock().await;
+		// Declarations send their events under the same lock, so the event of
+		// every declaration so far is queued. When one of them ends the
+		// screen, it decides: the screen never serves the room past it, even
+		// when a later declaration moved the messages back to the product.
+		while let Ok(event) = events.try_recv() {
+			queued.push_back(event);
+		}
+		if queued
+			.iter()
+			.any(|event| matches!(event, ProductRoomEvent::HostStored | ProductRoomEvent::Deleted))
+		{
+			self.pending_deletes.fetch_sub(1, Ordering::Release);
+			return true;
+		}
 		let declaration = self.store.product_declaration(&self.key.product_id, &self.key.room_id);
 		let Ok(generation) = product_room_generation(&self.store, &self.key).await else {
 			drop(order);

@@ -470,6 +470,20 @@ fn a_host_stored_message_whose_room_changed_fails_and_holds_back_nothing() {
 	);
 }
 
+/// Queue an edit before the product accepts the send. Without a waiting
+/// change, acceptance removes the entry and later edits bypass the outbox.
+fn queue_edit(store: &SqliteChatStore, ctx: &ProductContext, body: &str) -> Vec<NativeChatMessage> {
+	hold_stored(store, ctx, "pending");
+	let send = next_of(store, ctx).unwrap();
+	let mut accepted = messages(store, ctx, ROOM);
+	accepted[0].status = ChatMessageStatus::Sent;
+	accepted[0].outbox = None;
+	block_on(store.edit_user_message(&ctx.product_id, ROOM, "pending", text(body), Some(10)))
+		.unwrap();
+	settle(store, ctx, &send, taken());
+	accepted
+}
+
 #[test]
 fn a_change_of_terms_leaves_no_unsent_change_in_the_history() {
 	// The product never had the edit or the reaction that waited when the
@@ -481,12 +495,7 @@ fn a_change_of_terms_leaves_no_unsent_change_in_the_history() {
 	let session = owner_session(&store);
 	session.set_session(outbox_session(ACCOUNT));
 	let _binding = bind_session(&store, session.clone());
-	hold_stored(&store, &ctx, "pending");
-	let send = next_of(&store, &ctx).unwrap();
-	settle(&store, &ctx, &send, taken());
-	let accepted = messages(&store, &ctx, ROOM);
-	block_on(store.edit_user_message(&ctx.product_id, ROOM, "pending", text("unsent"), Some(10)))
-		.unwrap();
+	let accepted = queue_edit(&store, &ctx, "unsent");
 	block_on(store.place_user_reaction(&ctx.product_id, ROOM, "pending", "👍")).unwrap();
 	assert_ne!(messages(&store, &ctx, ROOM), accepted, "the writer sees the changes on their way");
 
@@ -512,18 +521,7 @@ fn a_change_of_terms_keeps_only_an_edit_the_product_may_have() {
 		store.room_support.reaction_details = true;
 		let ctx = host_room(&store);
 		let _binding = bind_account(&store);
-		hold_stored(&store, &ctx, "pending");
-		let send = next_of(&store, &ctx).unwrap();
-		settle(&store, &ctx, &send, taken());
-		let accepted = messages(&store, &ctx, ROOM);
-		block_on(store.edit_user_message(
-			&ctx.product_id,
-			ROOM,
-			"pending",
-			text("claimed"),
-			Some(10),
-		))
-		.unwrap();
+		let accepted = queue_edit(&store, &ctx, "claimed");
 		let edited = messages(&store, &ctx, ROOM);
 		let edit = next_of(&store, &ctx).unwrap();
 		let room = ChatOutboxRoom { product_id: ctx.product_id.clone(), room_id: ROOM.into() };
@@ -556,11 +554,7 @@ fn unsent_claim(store: &SqliteChatStore, seq: i64) -> bool {
 /// An edit of `pending`, a message the product took in a host-stored room,
 /// claimed for sending but never handed to a Worker.
 fn claim_without_worker(store: &SqliteChatStore, ctx: &ProductContext) -> ChatOutboxNext {
-	hold_stored(store, ctx, "pending");
-	let send = next_of(store, ctx).unwrap();
-	settle(store, ctx, &send, taken());
-	block_on(store.edit_user_message(&ctx.product_id, ROOM, "pending", text("claimed"), Some(10)))
-		.unwrap();
+	queue_edit(store, ctx, "claimed");
 	let edit = next_of(store, ctx).unwrap();
 	let room = ChatOutboxRoom { product_id: ctx.product_id.clone(), room_id: ROOM.into() };
 	let session = owner_session(store).lifetime().unwrap();
@@ -635,12 +629,7 @@ fn dispatch_edit(
 	ctx: &ProductContext,
 	body: &str,
 ) -> (Vec<NativeChatMessage>, ChatOutboxNext) {
-	hold_stored(store, ctx, "pending");
-	let send = next_of(store, ctx).unwrap();
-	settle(store, ctx, &send, taken());
-	let accepted = messages(store, ctx, ROOM);
-	block_on(store.edit_user_message(&ctx.product_id, ROOM, "pending", text(body), Some(10)))
-		.unwrap();
+	let accepted = queue_edit(store, ctx, body);
 	let edit = next_of(store, ctx).unwrap();
 	let room = ChatOutboxRoom { product_id: ctx.product_id.clone(), room_id: ROOM.into() };
 	let session = owner_session(store).lifetime().unwrap();
