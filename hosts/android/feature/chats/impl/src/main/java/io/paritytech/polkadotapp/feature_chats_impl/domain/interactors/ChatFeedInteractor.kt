@@ -7,6 +7,7 @@ import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.InformationSize
 import io.paritytech.polkadotapp.common.utils.flatMap
 import io.paritytech.polkadotapp.common.utils.flowOf
+import io.paritytech.polkadotapp.common.utils.flowOfAll
 import io.paritytech.polkadotapp.common.utils.inBackground
 import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.common.utils.mapError
@@ -42,6 +43,7 @@ import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatMessageR
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatSeenRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ContactsRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.getContactResult
+import io.paritytech.polkadotapp.feature_chats_impl.data.rustchat.RustProductChatReader
 import io.paritytech.polkadotapp.feature_chats_impl.data.storage.AttachmentFileStorage
 import io.paritytech.polkadotapp.feature_chats_impl.data.storage.FileTooLargeException
 import io.paritytech.polkadotapp.feature_chats_impl.data.storage.MAX_ATTACHMENT_SIZE
@@ -88,6 +90,7 @@ class ChatFeedInteractor @Inject internal constructor(
     private val chatNotificationPublisher: ChatNotificationPublisher,
     private val chatActiveTracker: ChatActiveTrackerInternal,
     private val chatEngine: ChatEngine,
+    private val productRooms: RustProductChatReader,
     private val contactsRepository: ContactsRepository,
     private val coroutineDispatchers: CoroutineDispatchers,
     private val chatDisplayGenerator: ChatDisplayGenerator,
@@ -181,27 +184,42 @@ class ChatFeedInteractor @Inject internal constructor(
 
     fun subscribeMessages(chatId: ChatId) = chatEngine.subscribeMessagesFeed(chatId)
 
-    fun subscribePaging(chatId: ChatId): Flow<ChatPagingState> = chatEngine.subscribePaging(chatId)
+    fun subscribePaging(chatId: ChatId): Flow<ChatPagingState> = flowOfAll {
+        productRooms.ref(chatId)?.let { productRooms.pagingFlow(it) } ?: flowOfValue(ChatPagingState.COMPLETE)
+    }.inBackground()
 
-    fun subscribeReplyQuotes(chatId: ChatId): Flow<ReplyQuotes> = chatEngine.subscribeReplyQuotes(chatId)
+    fun subscribeReplyQuotes(chatId: ChatId): Flow<ReplyQuotes> = flowOfAll {
+        productRooms.ref(chatId)?.let { productRooms.replyQuotesFlow(chatId, it) } ?: flowOfValue(ReplyQuotes.NONE)
+    }.inBackground()
 
-    suspend fun loadOlderMessages(chatId: ChatId) = chatEngine.loadOlderMessages(chatId)
+    suspend fun loadOlderMessages(chatId: ChatId) {
+        productRooms.ref(chatId)?.let { productRooms.loadOlderMessages(it) }
+    }
 
-    suspend fun loadNewerMessages(chatId: ChatId) = chatEngine.loadNewerMessages(chatId)
+    suspend fun loadNewerMessages(chatId: ChatId) {
+        productRooms.ref(chatId)?.let { productRooms.loadNewerMessages(it) }
+    }
 
     /** Replaces the window of a room whose product keeps its messages with its newest page. */
-    suspend fun showNewestMessages(chatId: ChatId) = chatEngine.showNewestMessages(chatId)
+    suspend fun showNewestMessages(chatId: ChatId) {
+        productRooms.ref(chatId)?.let { productRooms.showNewestMessages(it) }
+    }
 
     /** Pages until the window holds the message. False for a chat that does not page, or that has no such message. */
-    suspend fun jumpToMessage(chatId: ChatId, messageId: ChatMessageId): Boolean = chatEngine.jumpToMessage(chatId, messageId)
+    suspend fun jumpToMessage(chatId: ChatId, messageId: ChatMessageId): Boolean =
+        productRooms.ref(chatId)?.let { productRooms.jumpToMessage(it, messageId) } ?: false
 
-    fun subscribeKeptByProduct(chatId: ChatId): Flow<Boolean> = chatEngine.subscribeKeptByProduct(chatId)
+    fun subscribeKeptByProduct(chatId: ChatId): Flow<Boolean> = flowOfAll {
+        productRooms.ref(chatId)?.let { productRooms.keptByProductFlow(it) } ?: flowOfValue(false)
+    }.inBackground()
 
-    suspend fun deleteProductKeptMessage(chatId: ChatId, messageId: ChatMessageId) = chatEngine.deleteProductKeptMessage(chatId, messageId)
+    suspend fun deleteProductKeptMessage(chatId: ChatId, messageId: ChatMessageId) {
+        productRooms.ref(chatId)?.let { productRooms.deleteInProductKeptRoom(it, messageId) }
+    }
 
     /** False for a chat whose reactions the caller changes itself with [addUserReaction] and [removeUserReaction]. */
     suspend fun toggleProductKeptReaction(chatId: ChatId, messageId: ChatMessageId, emoji: String): Boolean =
-        chatEngine.toggleProductKeptReaction(chatId, messageId, emoji)
+        productRooms.ref(chatId)?.let { productRooms.toggleProductKeptReaction(it, messageId, emoji) } ?: false
 
     fun subscribePeerSeenOrder(chatId: ChatId): Flow<Long> {
         return when (chatId.chatVariant()) {

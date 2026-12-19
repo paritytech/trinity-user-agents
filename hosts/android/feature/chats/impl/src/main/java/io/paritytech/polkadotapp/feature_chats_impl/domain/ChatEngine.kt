@@ -68,13 +68,11 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.middleware.getExtensi
 import io.paritytech.polkadotapp.feature_chats_impl.domain.middleware.observeAllExtensionsById
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatAvatar
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatDisplay
-import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatPagingState
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatSummary
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatSummaryBadge
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatUserInputState
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.LastMessageSummary
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.MessageEditHistoryItem
-import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ReplyQuotes
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.chatListOrder
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.toDomain
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.withListRow
@@ -267,57 +265,6 @@ class ChatEngine @Inject constructor(
         val roomRef = rustProductChatReader.ref(chatId)
         if (roomRef != null) rustProductChatReader.refusalsFlow(roomRef) else emptyFlow()
     }.inBackground()
-
-    /** The ends of the window of a room whose product keeps its messages; every other chat is complete. */
-    fun subscribePaging(chatId: ChatId): Flow<ChatPagingState> = flowOfAll {
-        val roomRef = rustProductChatReader.ref(chatId)
-        if (roomRef != null) rustProductChatReader.pagingFlow(roomRef) else flowOfValue(ChatPagingState.COMPLETE)
-    }.inBackground()
-
-    /** What replies quote outside the window of a room whose product keeps its messages; every other chat has none. */
-    fun subscribeReplyQuotes(chatId: ChatId): Flow<ReplyQuotes> = flowOfAll {
-        val roomRef = rustProductChatReader.ref(chatId)
-        if (roomRef != null) rustProductChatReader.replyQuotesFlow(chatId, roomRef) else flowOfValue(ReplyQuotes.NONE)
-    }.inBackground()
-
-    suspend fun loadOlderMessages(chatId: ChatId) {
-        rustProductChatReader.ref(chatId)?.let { rustProductChatReader.loadOlderMessages(it) }
-    }
-
-    suspend fun loadNewerMessages(chatId: ChatId) {
-        rustProductChatReader.ref(chatId)?.let { rustProductChatReader.loadNewerMessages(it) }
-    }
-
-    /** Replaces the window of a room whose product keeps its messages with its newest page. */
-    suspend fun showNewestMessages(chatId: ChatId) {
-        rustProductChatReader.ref(chatId)?.let { rustProductChatReader.showNewestMessages(it) }
-    }
-
-    /** Pages until the window holds the message. False for a chat that does not page, or that has no such message. */
-    suspend fun jumpToMessage(chatId: ChatId, messageId: ChatMessageId): Boolean {
-        val roomRef = rustProductChatReader.ref(chatId) ?: return false
-        return rustProductChatReader.jumpToMessage(roomRef, messageId)
-    }
-
-    /** Whether the product of the chat's room keeps its messages, so the user can delete what they wrote. */
-    fun subscribeKeptByProduct(chatId: ChatId): Flow<Boolean> = flowOfAll {
-        val roomRef = rustProductChatReader.ref(chatId)
-        if (roomRef != null) rustProductChatReader.keptByProductFlow(roomRef) else flowOfValue(false)
-    }.inBackground()
-
-    /** Deletes a message of the user in a room whose product keeps its messages; does nothing in any other chat. */
-    suspend fun deleteProductKeptMessage(chatId: ChatId, messageId: ChatMessageId) {
-        rustProductChatReader.ref(chatId)?.let { rustProductChatReader.deleteInProductKeptRoom(it, messageId) }
-    }
-
-    /**
-     * Toggles the user's reaction in a room whose product keeps its messages, where the core applies the toggle. False
-     * for any other chat: the caller sends the reaction changes itself.
-     */
-    suspend fun toggleProductKeptReaction(chatId: ChatId, messageId: ChatMessageId, emoji: String): Boolean {
-        val roomRef = rustProductChatReader.ref(chatId) ?: return false
-        return rustProductChatReader.toggleProductKeptReaction(roomRef, messageId, emoji)
-    }
 
     /** The empty-room text a product declared for its room, or null for other chats. */
     fun observeRoomPlaceholder(chatId: ChatId): Flow<String?> = flowOfAll {
