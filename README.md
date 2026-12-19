@@ -1002,6 +1002,15 @@ The container routes fetch, XHR and WebSocket permission checks to Rust.
 WebRTC and camera/microphone access use the same live permission checks.
 `/script` shares these wrappers for the APIs available in Bun. CLI permission
 checks support development testing; product code can deliberately bypass them.
+
+A chat product's worker runs the same way with no phone:
+`truapi-host dev --worker-bundle <built worker> -- yarn dev` also serves a chat
+page at `http://127.0.0.1:9955/chat`. It starts the worker, shows its state
+and console, and displays the product's rooms and the signed-in account's
+outbox. For rooms that declare `reactionDetails`, the page can ask the
+worker who reacted, whether the host or the product keeps messages. The
+core owns retries. See
+[Chat workers](rust/crates/truapi-host-cli/README.md#chat-workers).
 Native hosts retain their separate authorization protection. TCP frame
 connections are accepted only from loopback peers, and browser WebSocket
 origins must also name localhost or a loopback IP. WebSocket is not subject to

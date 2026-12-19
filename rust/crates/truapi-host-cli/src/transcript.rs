@@ -29,6 +29,11 @@ impl Transcript {
 		Self { path, host }
 	}
 
+	/// Whether a path was given, so lines are written.
+	pub fn is_configured(&self) -> bool {
+		self.path.is_some()
+	}
+
 	/// Append `line`, if a transcript is configured.
 	///
 	/// The line and its terminator go out in a single write: several writes

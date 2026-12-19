@@ -84,7 +84,12 @@ pub struct ProductRoomHub {
 struct OpenScreen {
 	key: ProductRoomKey,
 	events: mpsc::UnboundedSender<ProductRoomEvent>,
-	pending_deletes: Arc<AtomicUsize>,
+	watch: Watch,
+}
+
+enum Watch {
+	Window(Arc<AtomicUsize>),
+	Reset,
 }
 
 impl Default for ProductRoomHub {
@@ -137,8 +142,25 @@ impl ProductRoomHub {
 		key: ProductRoomKey,
 		pending_deletes: Arc<AtomicUsize>,
 	) -> mpsc::UnboundedReceiver<ProductRoomEvent> {
+		self.watch(key, Watch::Window(pending_deletes))
+	}
+
+	/// Watch for a room reset without claiming feed events from the cache.
+	///
+	/// A new room with the same id can reuse the deleted room's generation.
+	pub fn watch_reset(&self, key: ProductRoomKey) -> mpsc::UnboundedReceiver<ProductRoomEvent> {
+		self.watch(key, Watch::Reset)
+	}
+
+	fn watch(
+		&self,
+		key: ProductRoomKey,
+		watch: Watch,
+	) -> mpsc::UnboundedReceiver<ProductRoomEvent> {
 		let (events, receiver) = mpsc::unbounded();
-		self.lock_screens().push(OpenScreen { key, events, pending_deletes });
+		let mut screens = self.lock_screens();
+		screens.retain(|screen| !screen.events.is_closed());
+		screens.push(OpenScreen { key, events, watch });
 		receiver
 	}
 
@@ -194,8 +216,13 @@ impl ProductRoomHub {
 			if screen.key != *key {
 				return !screen.events.is_closed();
 			}
-			if matches!(event, ProductRoomEvent::Feed(update) if matches!(**update, ChatFeedUpdate::Deleted { .. })) {
-				screen.pending_deletes.fetch_add(1, Ordering::Release);
+			if let ProductRoomEvent::Feed(update) = event {
+				let Watch::Window(pending_deletes) = &screen.watch else {
+					return !screen.events.is_closed();
+				};
+				if matches!(**update, ChatFeedUpdate::Deleted { .. }) {
+					pending_deletes.fetch_add(1, Ordering::Release);
+				}
 			}
 			let delivered = screen.events.unbounded_send(event.clone()).is_ok();
 			shown |= delivered;

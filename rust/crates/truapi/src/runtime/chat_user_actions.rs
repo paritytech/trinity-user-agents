@@ -625,18 +625,15 @@ impl ChatUserActions {
 				.map_err(malformed)?,
 		};
 		let installed = self.installed();
-		let generation = match installed.store.room(product_id, &request.room_id).await {
-			Ok(Some(room)) if room.config.reaction_details => room.config_generation,
-			Ok(_) => return Err(CallError::Domain(latest::ProductChatQueryError::NotAvailable)),
-			Err(error) => return Err(CallError::HostFailure { reason: error.to_string() }),
-		};
+		let room_id = request.room_id.clone();
+		let generation = self.reaction_generation(product_id, &room_id).await?;
 		let _hold = self.hold(product_id);
 		let ready =
 			self.within(WORKER_READY_LIMIT, self.product_room_link(product_id, &request.room_id));
 		let Some(link) = ready.await else {
 			return Err(CallError::Unsupported);
 		};
-		if self.page_generation(product_id, &request.room_id).await? != generation ||
+		if self.reaction_generation(product_id, &room_id).await? != generation ||
 			session.is_cancelled() ||
 			!installed.current()
 		{
@@ -645,8 +642,26 @@ impl ChatUserActions {
 		let answer = self
 			.within(REACTION_LOOKUP_LIMIT, link.reactions_query(request, session.clone()))
 			.await
-			.unwrap_or_else(|| Err(answer_timed_out()))?;
-		validate_chat_reactions_answer(answer).map_err(malformed)
+			.unwrap_or_else(|| Err(answer_timed_out()));
+		if self.reaction_generation(product_id, &room_id).await? != generation ||
+			session.is_cancelled() ||
+			!installed.current()
+		{
+			return Err(CallError::Unsupported);
+		}
+		validate_chat_reactions_answer(answer?).map_err(malformed)
+	}
+
+	async fn reaction_generation(
+		&self,
+		product_id: &ProductId,
+		room_id: &str,
+	) -> Result<u32, CallError<latest::ProductChatQueryError>> {
+		match self.installed().store.room(product_id, room_id).await {
+			Ok(Some(room)) if room.config.reaction_details => Ok(room.config_generation),
+			Ok(_) => Err(CallError::Domain(latest::ProductChatQueryError::NotAvailable)),
+			Err(error) => Err(CallError::HostFailure { reason: error.to_string() }),
+		}
 	}
 
 	/// The configuration generation of a room whose product keeps its
