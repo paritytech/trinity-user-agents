@@ -222,23 +222,19 @@ impl SqliteChatStore {
 		.await
 	}
 
-	/// Keep a message `account` wrote in a room the product keeps in the
-	/// outbox, under `message_id` or an id the store chooses, and at
-	/// `timestamp` or now. The product gets it from there; the host stores no
-	/// copy of it.
+	/// Keep a message `account` wrote now in a room the product keeps in the
+	/// outbox, under an id the store chooses. The product gets it from there,
+	/// under that id and time; the host stores no copy of it.
 	///
 	/// Fails with `UnknownRoom` for an unknown room, and with `InvalidData`
-	/// for a room the host stores, an empty id or an id the outbox of the
-	/// room holds.
+	/// for a room the host stores.
 	pub async fn enqueue_product_message(
 		&self,
 		account: &[u8; 32],
 		product_id: &ProductId,
 		room_id: &str,
-		message_id: Option<String>,
 		body: ChatMessageBody,
 		reply_to: Option<String>,
-		timestamp: Option<u64>,
 	) -> Result<ChatOutboxEntry, ChatStoreError> {
 		let account = *account;
 		let product = product_id.clone();
@@ -250,27 +246,8 @@ impl SqliteChatStore {
 					reason: "the host stores the messages of this room".into(),
 				});
 			}
-			let message_id = match message_id {
-				Some(id) if !id.is_empty() => id,
-				Some(_) => {
-					return Err(ChatStoreError::InvalidData {
-						reason: "message id must not be empty".into(),
-					});
-				},
-				None => new_message_id(),
-			};
-			let held = select_rows(
-				conn,
-				"chat_key = ?1 AND message_id = ?2",
-				params![room.chat_key, message_id],
-			)?;
-			if !held.is_empty() {
-				return Err(ChatStoreError::InvalidData {
-					reason: format!("message id already in the outbox: {message_id}"),
-				});
-			}
-			let sent_at = timestamp.unwrap_or_else(current_unix_millis);
-			let entry = ChatOutboxEntry::new(message_id, sent_at, body, reply_to);
+			let entry =
+				ChatOutboxEntry::new(new_message_id(), current_unix_millis(), body, reply_to);
 			insert_entry(conn, &account, &room.chat_key, &entry, None)?;
 			bump_revision(conn)?;
 			Ok(entry)

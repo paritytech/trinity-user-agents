@@ -49,48 +49,62 @@ fn host_room(store: &SqliteChatStore) -> ProductContext {
 	ctx
 }
 
+/// Send a text that names `label` as `account`, in a room the product keeps.
 fn enqueue_as(
 	store: &SqliteChatStore,
 	account: &[u8; 32],
 	ctx: &ProductContext,
-	id: &str,
+	label: &str,
 ) -> ChatOutboxEntry {
-	block_on(store.enqueue_product_message(
-		account,
-		&ctx.product_id,
-		ROOM,
-		Some(id.into()),
-		text(&format!("text of {id}")),
-		None,
-		Some(1_700_000_000_000),
-	))
-	.expect("the message waits in the outbox")
+	let body = text(&format!("text of {label}"));
+	block_on(store.enqueue_product_message(account, &ctx.product_id, ROOM, body, None))
+		.expect("the message waits in the outbox")
 }
 
-fn enqueue(store: &SqliteChatStore, ctx: &ProductContext, id: &str) -> ChatOutboxEntry {
-	enqueue_as(store, &ACCOUNT, ctx, id)
+fn enqueue(store: &SqliteChatStore, ctx: &ProductContext, label: &str) -> ChatOutboxEntry {
+	enqueue_as(store, &ACCOUNT, ctx, label)
+}
+
+/// The `NewMessage` that sends `entry`, whose text names `label`.
+fn new_message(entry: &ChatOutboxEntry, label: &str) -> ChatUserAction {
+	ChatUserAction::NewMessage {
+		body: text(&format!("text of {label}")),
+		reply_to: None,
+		message_id: Some(entry.message_id.clone()),
+		timestamp: Some(entry.sent_at),
+	}
+}
+
+/// Keep `entry` of `ACCOUNT` in the outbox of `ROOM`, for the stored message
+/// `stored_id` when given.
+fn hold(
+	store: &SqliteChatStore,
+	ctx: &ProductContext,
+	entry: ChatOutboxEntry,
+	stored_id: Option<&str>,
+) {
+	let chat_key = product_chat_key(&ctx.product_id, ROOM);
+	let stored_id = stored_id.map(str::to_owned);
+	block_on(store.write(move |conn| {
+		let message = stored_id.map(|stored_id| acted_message(conn, stored_id)).transpose()?;
+		crate::chat_store::outbox::insert_entry(conn, &ACCOUNT, &chat_key, &entry, message.as_ref())
+	}))
+	.expect("the outbox holds the entry");
 }
 
 /// Keep `id`, a message of the user the room stores, in its outbox.
 fn hold_stored(store: &SqliteChatStore, ctx: &ProductContext, id: &str) {
+	let body = text(&format!("text of {id}"));
 	block_on(store.append_user_message(
 		&ctx.product_id,
 		ROOM,
 		Some(id.into()),
-		text(&format!("text of {id}")),
+		body.clone(),
 		None,
 		Some(1_700_000_000_000),
 	))
 	.expect("the user message is stored");
-	let chat_key = product_chat_key(&ctx.product_id, ROOM);
-	let entry =
-		ChatOutboxEntry::new(id.into(), 1_700_000_000_000, text(&format!("text of {id}")), None);
-	let stored_id = id.to_owned();
-	block_on(store.write(move |conn| {
-		let message = acted_message(conn, stored_id)?;
-		crate::chat_store::outbox::insert_entry(conn, &ACCOUNT, &chat_key, &entry, Some(&message))
-	}))
-	.expect("the outbox holds the stored message");
+	hold(store, ctx, ChatOutboxEntry::new(id.into(), 1_700_000_000_000, body, None), Some(id));
 }
 
 fn outbox_of(store: &SqliteChatStore, ctx: &ProductContext) -> Vec<ChatOutboxEntry> {
@@ -130,15 +144,6 @@ fn send_all(store: &SqliteChatStore, ctx: &ProductContext) -> Vec<ChatUserAction
 	sent
 }
 
-fn new_message(id: &str) -> ChatUserAction {
-	ChatUserAction::NewMessage {
-		body: text(&format!("text of {id}")),
-		reply_to: None,
-		message_id: Some(id.into()),
-		timestamp: Some(1_700_000_000_000),
-	}
-}
-
 fn status_of(store: &SqliteChatStore, ctx: &ProductContext, id: &str) -> ChatMessageStatus {
 	messages(store, ctx, ROOM)
 		.into_iter()
@@ -166,10 +171,10 @@ fn a_message_waits_across_a_restart_and_goes_once_under_its_id() {
 		(waiting, first.action, first.route, outbox_of(&store, &ctx), next_of(&store, &ctx)),
 		(
 			(
-				vec![entry],
+				vec![entry.clone()],
 				vec![ChatOutboxRoom { product_id: ctx.product_id.clone(), room_id: ROOM.into() }],
 			),
-			new_message("m1"),
+			new_message(&entry, "m1"),
 			ChatOutboxRoute::Send,
 			vec![],
 			None,
@@ -183,14 +188,14 @@ fn another_accounts_messages_neither_show_nor_go() {
 	// that did not write it.
 	let (_dir, _path, store) = open_store();
 	let ctx = keep_in_product(&store);
-	enqueue_as(&store, &OTHER_ACCOUNT, &ctx, "theirs");
-	enqueue(&store, &ctx, "mine");
+	let theirs = enqueue_as(&store, &OTHER_ACCOUNT, &ctx, "theirs");
+	let mine = enqueue(&store, &ctx, "mine");
 
 	let edited = block_on(store.edit_outbox_message(
 		&ACCOUNT,
 		&ctx.product_id,
 		ROOM,
-		"theirs",
+		&theirs.message_id,
 		text("x"),
 		5,
 	));
@@ -200,7 +205,7 @@ fn another_accounts_messages_neither_show_nor_go() {
 
 	assert_eq!(
 		(edited, shown, sent, rooms_of(&store, &ACCOUNT), rooms_of(&store, &OTHER_ACCOUNT).len()),
-		(Ok(false), vec!["mine".to_owned()], vec![new_message("mine")], vec![], 1)
+		(Ok(false), vec![mine.message_id.clone()], vec![new_message(&mine, "mine")], vec![], 1)
 	);
 }
 
@@ -208,14 +213,14 @@ fn another_accounts_messages_neither_show_nor_go() {
 fn changes_on_a_waiting_message_survive_a_restart_and_go_after_it() {
 	let (_dir, path, store) = open_store();
 	let ctx = keep_in_product(&store);
-	enqueue(&store, &ctx, "m1");
-	let id = &ctx.product_id;
+	let entry = enqueue(&store, &ctx, "m1");
+	let (product, message) = (&ctx.product_id, entry.message_id.as_str());
 	let held = [
-		block_on(store.edit_outbox_message(&ACCOUNT, id, ROOM, "m1", text("edited"), 5)),
-		block_on(store.place_outbox_reaction(&ACCOUNT, id, ROOM, "m1", "👍")),
-		block_on(store.place_outbox_reaction(&ACCOUNT, id, ROOM, "m1", "🔥")),
-		block_on(store.remove_outbox_reaction(&ACCOUNT, id, ROOM, "m1", "🔥")),
-		block_on(store.edit_outbox_message(&ACCOUNT, id, ROOM, "elsewhere", text("x"), 5)),
+		block_on(store.edit_outbox_message(&ACCOUNT, product, ROOM, message, text("edited"), 5)),
+		block_on(store.place_outbox_reaction(&ACCOUNT, product, ROOM, message, "👍")),
+		block_on(store.place_outbox_reaction(&ACCOUNT, product, ROOM, message, "🔥")),
+		block_on(store.remove_outbox_reaction(&ACCOUNT, product, ROOM, message, "🔥")),
+		block_on(store.edit_outbox_message(&ACCOUNT, product, ROOM, "elsewhere", text("x"), 5)),
 	];
 	block_on(store.close()).unwrap();
 	let store = block_on(SqliteChatStore::open(&path)).unwrap();
@@ -227,9 +232,15 @@ fn changes_on_a_waiting_message_survive_a_restart_and_go_after_it() {
 		(
 			[Ok(true), Ok(true), Ok(true), Ok(true), Ok(false)],
 			vec![
-				new_message("m1"),
-				ChatUserAction::EditMessage { message_id: "m1".into(), body: text("edited") },
-				ChatUserAction::ReactionPlaced { message_id: "m1".into(), emoji: "👍".into() },
+				new_message(&entry, "m1"),
+				ChatUserAction::EditMessage {
+					message_id: entry.message_id.clone(),
+					body: text("edited"),
+				},
+				ChatUserAction::ReactionPlaced {
+					message_id: entry.message_id.clone(),
+					emoji: "👍".into(),
+				},
 			],
 			vec![],
 		)
@@ -242,11 +253,12 @@ fn an_entry_with_nothing_left_to_send_goes_before_the_next_action() {
 	// send. The entry must not keep its room waiting forever.
 	let (_dir, _path, store) = open_store();
 	let ctx = keep_in_product(&store);
-	enqueue(&store, &ctx, "m1");
+	let entry = enqueue(&store, &ctx, "m1");
+	let (product, message) = (&ctx.product_id, entry.message_id.as_str());
 	let first = next_of(&store, &ctx).expect("the message waits");
-	block_on(store.place_outbox_reaction(&ACCOUNT, &ctx.product_id, ROOM, "m1", "👍")).unwrap();
+	block_on(store.place_outbox_reaction(&ACCOUNT, product, ROOM, message, "👍")).unwrap();
 	settle(&store, &ctx, &first, taken());
-	block_on(store.remove_outbox_reaction(&ACCOUNT, &ctx.product_id, ROOM, "m1", "👍")).unwrap();
+	block_on(store.remove_outbox_reaction(&ACCOUNT, product, ROOM, message, "👍")).unwrap();
 	let waiting = rooms_of(&store, &ACCOUNT).len();
 
 	assert_eq!(
@@ -259,8 +271,8 @@ fn an_entry_with_nothing_left_to_send_goes_before_the_next_action() {
 fn a_refused_message_stays_failed_and_holds_back_no_other() {
 	let (_dir, _path, store) = open_store();
 	let ctx = keep_in_product(&store);
-	enqueue(&store, &ctx, "m1");
-	enqueue(&store, &ctx, "m2");
+	let refused = enqueue(&store, &ctx, "m1");
+	let following = enqueue(&store, &ctx, "m2");
 	let mut open = store.subscribe_refusals(&ctx.product_id, ROOM);
 	let first = next_of(&store, &ctx).expect("the first message waits");
 	settle(
@@ -273,33 +285,37 @@ fn a_refused_message_stays_failed_and_holds_back_no_other() {
 		},
 	);
 
+	let product = &ctx.product_id;
 	let second = next_of(&store, &ctx).map(|next| next.action);
-	let retried = block_on(store.retry_outbox_message(&ACCOUNT, &ctx.product_id, ROOM, "m1"));
+	let retried =
+		block_on(store.retry_outbox_message(&ACCOUNT, product, ROOM, &refused.message_id));
 	let states: Vec<(String, ChatOutboxState)> = outbox_of(&store, &ctx)
 		.into_iter()
 		.map(|entry| (entry.message_id, entry.state))
 		.collect();
-	let discarded = block_on(store.discard_outbox_message(&ACCOUNT, &ctx.product_id, ROOM, "m1"));
-	let on_its_way = block_on(store.discard_outbox_message(&ACCOUNT, &ctx.product_id, ROOM, "m2"));
+	let discarded =
+		block_on(store.discard_outbox_message(&ACCOUNT, product, ROOM, &refused.message_id));
+	let on_its_way =
+		block_on(store.discard_outbox_message(&ACCOUNT, product, ROOM, &following.message_id));
 
 	assert_eq!(
 		(second, retried, states, discarded, on_its_way, open.try_recv().ok()),
 		(
-			Some(new_message("m2")),
+			Some(new_message(&following, "m2")),
 			Ok(false),
 			vec![
 				(
-					"m1".into(),
+					refused.message_id.clone(),
 					ChatOutboxState::Failed(ChatOutboxFailure::Refused {
 						product_reason: ProductReason::new("too long"),
 					}),
 				),
-				("m2".into(), ChatOutboxState::Sending),
+				(following.message_id.clone(), ChatOutboxState::Sending),
 			],
 			Ok(true),
 			Ok(false),
 			Some(NativeChatRefusal {
-				message_id: "m1".into(),
+				message_id: refused.message_id.clone(),
 				action: NativeChatRefusedAction::Message,
 				reason: Some("too long".into()),
 			}),
@@ -340,13 +356,13 @@ fn an_answer_for_a_room_declared_again_leaves_its_new_entries_alone() {
 	// hold a message under the same id. The old answer is not about it.
 	let (_dir, _path, store) = open_store();
 	let ctx = keep_in_product(&store);
-	enqueue(&store, &ctx, "m1");
+	let entry = enqueue(&store, &ctx, "m1");
 	let old = next_of(&store, &ctx).expect("the message waits");
 
 	block_on(store.delete_room(&ctx.product_id, ROOM)).unwrap();
 	let emptied = (outbox_of(&store, &ctx), rooms_of(&store, &ACCOUNT));
 	keep_in_product(&store);
-	let entry = enqueue(&store, &ctx, "m1");
+	hold(&store, &ctx, entry.clone(), None);
 	settle(&store, &ctx, &old, taken());
 
 	assert_eq!((emptied, outbox_of(&store, &ctx)), ((vec![], vec![]), vec![entry]));
