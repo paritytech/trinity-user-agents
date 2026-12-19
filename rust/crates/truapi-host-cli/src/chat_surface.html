@@ -937,16 +937,19 @@ function renderFooter(room) {
 // ------------------------------------------------------------------ send
 
 // Only the store or window draws the message. Keep the draft until the core
-// accepts it, including when the quoted message has disappeared.
+// accepts it, including when the quoted message has disappeared, and keep the
+// quote of a refused reply. Text the core took leaves the input even when the
+// user dropped or changed the quote meanwhile, so it cannot go out again.
 function postText(room, text, replyTo) {
   state.posting = true;
   ask("post", { roomId: room.roomId, text, replyTo }, (frame) => {
     state.posting = false;
     const input = $("input");
     const missing = frame.ok?.outcome === "QuoteUnavailable";
-    if (state.replyTo === replyTo && !state.editing) {
-      if (missing || !frame.error) state.replyTo = null;
-      if (!missing && !frame.error && frame.ok.outcome !== "Refused" && input.value === text) input.value = "";
+    const taken = !frame.error && !missing && frame.ok.outcome !== "Refused";
+    if (!state.editing) {
+      if (state.replyTo === replyTo && (taken || missing)) state.replyTo = null;
+      if (taken && input.value === text) input.value = "";
     }
     if (missing) setStatus("The quoted message is no longer available. Send without the quote?", "warn");
     else answered("send")(frame);

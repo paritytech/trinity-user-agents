@@ -160,24 +160,26 @@ async function run() {
       errors.push("unexpected browser request");
       return route.abort();
     });
-    // Holds the answers to edits while `held` is set, so the user can act before an edit is answered.
+    // Holds the answers to edits or posts while `held` is set, so the user can act before they are answered.
     let held = null;
+    let heldOp = null;
     await page.routeWebSocket(/\/chat\/ws$/, (socket) => {
       const server = socket.connectToServer();
-      const edits = new Set();
+      const ops = new Map();
       socket.onMessage((message) => {
         const op = JSON.parse(message);
-        if (op.op === "edit") edits.add(op.reqId);
+        ops.set(op.reqId, op.op);
         server.send(message);
       });
       server.onMessage((message) => {
         const frame = JSON.parse(message);
-        if (held && edits.has(frame.reqId)) held.push(() => socket.send(message));
+        if (held && ops.get(frame.reqId) === heldOp) held.push(() => socket.send(message));
         else socket.send(message);
       });
     });
-    const holdEdits = () => { held = []; };
-    const releaseEdits = () => {
+    const holdEdits = () => { held = []; heldOp = "edit"; };
+    const holdPosts = () => { held = []; heldOp = "post"; };
+    const releaseAnswers = () => {
       const answers = held;
       held = null;
       for (const answer of answers) answer();
@@ -297,7 +299,7 @@ async function run() {
     await expect(input).toHaveValue("");
     await expect(banner).toBeHidden();
     await input.fill("typed after leaving the edit");
-    releaseEdits();
+    releaseAnswers();
     await expect(first.locator(".text")).toHaveText("held edit");
     await expect(input).toHaveValue("typed after leaving the edit");
     await expect(banner).toBeHidden();
@@ -306,7 +308,7 @@ async function run() {
     await select(edited, "Reply");
     await expect(input).toHaveValue("");
     await expect(banner).toContainText(`Replying to ${replyId}`);
-    releaseEdits();
+    releaseAnswers();
     await expect(first.locator(".text")).toHaveText("held before a reply");
     await expect(input).toHaveValue("");
     await expect(banner).toContainText(`Replying to ${replyId}`);
@@ -316,7 +318,7 @@ async function run() {
     await send("edit of the first message");
     await expect.poll(() => held.length).toBe(1);
     await select(edited, "Edit");
-    releaseEdits();
+    releaseAnswers();
     await expect.poll(() => changes.at(-1)).toMatchObject({ kind: "edit", text: "edit of the first message" });
     await expect(input).toHaveValue("edited reply");
     await expect(banner).toContainText(`Editing ${replyId}`);
@@ -328,7 +330,7 @@ async function run() {
     await expect.poll(() => held.length).toBe(1);
     await page.locator("#banner button").click();
     await input.fill("typed after cancelling");
-    releaseEdits();
+    releaseAnswers();
     await expect(page.locator("#status")).toHaveText(refusedEdit);
     await expect(input).toHaveValue("typed after cancelling");
     await expect(banner).toBeHidden();
@@ -371,6 +373,29 @@ async function run() {
     } else {
       assert.equal(existsSync(log), false);
     }
+    // A post the core took leaves the input even when the user dropped or changed its quote before the answer.
+    const relayed = messages.length;
+    const replyHeld = async (target, text) => {
+      holdPosts();
+      await select(target, "Reply");
+      await send(text);
+      await expect.poll(() => held.length).toBe(1);
+    };
+    await replyHeld(first, "posted after escape");
+    await input.press("Escape");
+    releaseAnswers();
+    await expect.poll(() => messages.length).toBe(relayed + 1);
+    await expect(input).toHaveValue("");
+    await expect(banner).toBeHidden();
+    const escaped = mine("posted after escape");
+    const escapedId = await escaped.getAttribute("data-message-id");
+    await replyHeld(first, "posted after switching");
+    await select(escaped, "Reply");
+    releaseAnswers();
+    await expect.poll(() => messages.length).toBe(relayed + 2);
+    await expect(input).toHaveValue("");
+    await expect(banner).toContainText(`Replying to ${escapedId}`);
+    await page.locator("#banner button").click();
     assert.deepEqual(errors, []);
     console.log("PASS: Playground Worker, echo, conversation, receipts, quotes, room isolation, edits, reactions and discard");
   } finally {
