@@ -24,6 +24,8 @@ import io.paritytech.polkadotapp.common.data.worker.stateMachine.executeUntilPos
 import io.paritytech.polkadotapp.common.data.worker.stateMachine.toWorkerResult
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.coinageLogD
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.externalPayment.repository.ExternalPaymentRepository
+import io.paritytech.polkadotapp.feature_device_sync_api.data.worker.runWorkOnThisInstallation
+import io.paritytech.polkadotapp.feature_device_sync_api.domain.activeInstallation.ActiveInstallationStateProvider
 import io.paritytech.polkadotapp.feature_tokens_api.di.DigitalDollarChainAssetProvider
 import io.paritytech.polkadotapp.feature_tokens_api.domain.ChainAssetProvider
 import java.util.concurrent.TimeUnit
@@ -36,7 +38,8 @@ class ExternalPaymentWorker @AssistedInject constructor(
     private val repository: ExternalPaymentRepository,
     private val stateMachineFactory: ExternalPaymentStateMachine.Factory,
     private val chainConnectionRefCounter: ChainConnectionRefCounter,
-    @param:DigitalDollarChainAssetProvider private val chainAssetProvider: ChainAssetProvider
+    @param:DigitalDollarChainAssetProvider private val chainAssetProvider: ChainAssetProvider,
+    private val activeInstallationStateProvider: ActiveInstallationStateProvider,
 ) : CoroutineWorker(appContext, parameters) {
     companion object {
         private const val WORK_ID = "ExternalPayment"
@@ -60,10 +63,10 @@ class ExternalPaymentWorker @AssistedInject constructor(
 
     private val notificationManager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
-    override suspend fun doWork(): Result {
+    override suspend fun doWork(): Result = activeInstallationStateProvider.runWorkOnThisInstallation {
         coinageLogD("External payment worker run started")
 
-        return chainConnectionRefCounter.withConnectionEnabled(chainAssetProvider.chainId(), "ExternalPaymentWorker") {
+        chainConnectionRefCounter.withConnectionEnabled(chainAssetProvider.chainId(), "ExternalPaymentWorker") {
             processExternalPayments()
         }.also { coinageLogD("External payment worker run finished result=$it") }
     }
