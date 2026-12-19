@@ -80,6 +80,26 @@ fn host_frame(request_id: &str, message_type: u8, inner: Vec<u8>) -> ProtocolMes
 }
 
 #[test]
+fn a_session_ending_before_dispatch_refuses_only_unstarted_requests() {
+	let manager = HostInitiatedSubscriptionManager::new();
+	let transport = Arc::new(RecordingTransport::new());
+	let session = truapi::CancellationToken::default();
+	let scoped = manager.for_session(session.clone());
+	let mut sent = Box::pin(scoped.request::<u32, String>(host_ids(), vec![1], transport.clone()));
+	let queued = scoped.request::<u32, String>(host_ids(), vec![2], transport.clone());
+	assert_eq!(sent.as_mut().now_or_never(), None);
+
+	session.cancel();
+	assert_eq!(queued.now_or_never(), Some(Err(CallError::Denied)));
+	assert_eq!(transport.sent(), [host_frame("h:1", MESSAGE_TYPE_START, vec![1])]);
+	manager.handle_message(host_frame("h:1", MESSAGE_TYPE_RECEIVE, 7_u32.encode()));
+	assert_eq!(sent.now_or_never(), Some(Ok(7)));
+	manager.close();
+	let closed = scoped.request::<u32, String>(host_ids(), vec![3], transport);
+	assert_eq!(closed.now_or_never(), Some(Err(CallError::Denied)));
+}
+
+#[test]
 fn host_request_returns_the_first_result_and_releases_its_subscription() {
 	for expected in [
 		Ok(7_u32),

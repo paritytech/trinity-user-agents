@@ -728,6 +728,12 @@ impl PairingHostAdmin for HostRuntime<PairingHost> {
 }
 
 impl HostRuntime<SigningHost> {
+	/// Bind the store's user actions to this host's signing sessions.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn install_chat_user_actions(&self, store: Arc<crate::chat_store::SqliteChatStore>) -> bool {
+		self.chat_user_actions().install(store, self.role.session_state())
+	}
+
 	/// Answer resource allocation as granted without performing it.
 	///
 	/// For test hosts only, with the `test-host` feature enabled.
@@ -2295,6 +2301,7 @@ impl crate::runtime::ChatUserActionLink for WorkerChatLink {
 	fn user_action(
 		&self,
 		request: latest::ProductChatUserActionRequest,
+		session: truapi::CancellationToken,
 	) -> BoxFuture<
 		'static,
 		Result<
@@ -2303,18 +2310,14 @@ impl crate::runtime::ChatUserActionLink for WorkerChatLink {
 		>,
 	> {
 		use truapi::versioned::chat::ProductChatUserActionRequest;
-		// A connection that ended or whose Chat surface is unbound never
-		// receives the action, so the refusal is certain.
-		let allowed = match self.connection.upgrade() {
-			Some(connection) => connection.chat_user_actions_allowed(),
-			None => Err(truapi::CallError::Denied),
-		};
-		if let Err(refused) = allowed {
-			return Box::pin(futures::future::ready(Err(refused)));
-		}
-		let subscriptions = self.host_subscriptions.clone();
+		let connection = self.connection.clone();
+		let subscriptions = self.host_subscriptions.for_session(session);
 		let transport: Arc<dyn Transport> = self.transport.clone();
 		Box::pin(async move {
+			connection
+				.upgrade()
+				.ok_or(truapi::CallError::Denied)?
+				.chat_user_actions_allowed()?;
 			crate::generated::dispatcher::chat_user_action(
 				&subscriptions,
 				transport,

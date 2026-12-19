@@ -358,6 +358,7 @@ struct HostInitiatedState {
 /// stream sends `_stop` for only that render instance.
 pub struct HostInitiatedSubscriptionManager {
 	state: Arc<Mutex<HostInitiatedState>>,
+	start_session: Option<truapi::CancellationToken>,
 }
 
 impl Default for HostInitiatedSubscriptionManager {
@@ -375,7 +376,14 @@ impl HostInitiatedSubscriptionManager {
 				active: HashMap::new(),
 				closed: false,
 			})),
+			start_session: None,
 		}
+	}
+
+	/// Share this connection's subscriptions, but commit new requests only
+	/// during `session`. Already committed requests keep their answers.
+	pub fn for_session(&self, session: truapi::CancellationToken) -> Self {
+		Self { state: self.state.clone(), start_session: Some(session) }
 	}
 
 	/// Await the first subscription result and release the stream.
@@ -411,6 +419,11 @@ impl HostInitiatedSubscriptionManager {
 		let (sender, receiver) = mpsc::unbounded();
 		let request_id = {
 			let mut state = self.state.lock().expect("host subscription state mutex poisoned");
+			// Commit after encoding and waiting for the slot, never holding a
+			// session or subscription lock across the external transport call.
+			if self.start_session.as_ref().is_some_and(truapi::CancellationToken::is_cancelled) {
+				return truapi::Subscription::interrupted(CallError::Denied);
+			}
 			if state.closed {
 				return truapi::Subscription::interrupted(CallError::HostFailure {
 					reason: "host-initiated subscriptions are closed".to_string(),

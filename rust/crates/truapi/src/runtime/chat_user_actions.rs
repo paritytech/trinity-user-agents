@@ -29,12 +29,15 @@ use std::{
 use futures::future::{self, BoxFuture, Either};
 use tokio::sync::Notify;
 use tracing::warn;
-use truapi::{CallError, ProductId, latest};
+use truapi::{CallError, CancellationToken, ProductId, latest};
 
 use crate::{
 	Spawner,
 	chat_store::{PendingChatUserAction, SqliteChatStore, UserActionRegistration, UserActionSink},
-	host_logic::chat_rooms::{ChatUserActionVerdict, chat_user_action_verdict},
+	host_logic::{
+		chat_rooms::{ChatUserActionVerdict, chat_user_action_verdict},
+		session::SessionState,
+	},
 	runtime::{RuntimeServices, WorkerHold},
 	time::Timer,
 };
@@ -49,10 +52,12 @@ const ANSWER_LIMIT: Duration = Duration::from_secs(30);
 
 /// Sends user actions to one product Worker.
 pub trait ChatUserActionLink: Send + Sync {
-	/// Send one user action to the Worker and await its one answer.
+	/// Send only while `session` is live. Once sent, await the answer even
+	/// if the session ends.
 	fn user_action(
 		&self,
 		request: latest::ProductChatUserActionRequest,
+		session: CancellationToken,
 	) -> BoxFuture<
 		'static,
 		Result<latest::ProductChatUserActionResponse, CallError<latest::ProductChatUserActionError>>,
@@ -106,7 +111,11 @@ impl ChatUserActions {
 	/// Send the user actions of `store` from now on, taking them over from
 	/// the runtime that sent them before. Set-once; answers whether this call
 	/// installed it.
-	pub fn install(self: &Arc<Self>, store: Arc<SqliteChatStore>) -> bool {
+	pub fn install(
+		self: &Arc<Self>,
+		store: Arc<SqliteChatStore>,
+		session: Arc<SessionState>,
+	) -> bool {
 		let mut installed_now = false;
 		self.installed.get_or_init(|| {
 			installed_now = true;
@@ -120,7 +129,7 @@ impl ChatUserActions {
 				},
 				None => Some(action),
 			});
-			let owner = store.install_user_actions(sink);
+			let owner = store.install_user_actions(sink, session);
 			Installed { store, owner }
 		});
 		installed_now
@@ -273,9 +282,16 @@ impl ChatUserActions {
 		}
 	}
 
-	/// Send one action once, and read the answer. A runtime that another one
-	/// replaced refuses the action instead.
+	/// Send once under the original runtime and session. A session change can
+	/// stop a wait for the Worker, never the answer to a dispatched action.
 	async fn send(&self, action: &PendingChatUserAction) -> ChatUserActionVerdict {
+		let session_ended = ChatUserActionVerdict::Refused {
+			reason: "the signing session for the action is no longer active",
+			product_reason: None,
+		};
+		let Some(session) = action.session().filter(|session| !session.is_cancelled()) else {
+			return session_ended;
+		};
 		let services = self.services.upgrade();
 		// Held from the wait for the Worker to the answer, so the Worker stays
 		// up for it.
@@ -288,7 +304,11 @@ impl ChatUserActions {
 			WORKER_READY_LIMIT,
 			self.ready_link(&action.product_id, &action.request.room_id),
 		);
-		let Some(link) = ready.await else {
+		let Either::Right((link, _)) = future::select(session.cancelled(), pin!(ready)).await
+		else {
+			return session_ended;
+		};
+		let Some(link) = link else {
 			return ChatUserActionVerdict::Refused {
 				reason: "no Worker of the product registered the room in time",
 				product_reason: None,
@@ -301,7 +321,11 @@ impl ChatUserActions {
 				product_reason: None,
 			};
 		}
-		match self.within(ANSWER_LIMIT, link.user_action(action.request.clone())).await {
+		if session.is_cancelled() {
+			return session_ended;
+		}
+		let answer = link.user_action(action.request.clone(), session.clone());
+		match self.within(ANSWER_LIMIT, answer).await {
 			Some(answer) => chat_user_action_verdict(answer),
 			None => ChatUserActionVerdict::Unknown {
 				reason: "the product did not answer in time",
