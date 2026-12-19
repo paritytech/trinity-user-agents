@@ -181,6 +181,7 @@ struct ProductKeptRoomTests {
         }
 
         #expect(actions(.outgoing(.sent), true))
+        #expect(!actions(.outgoing(.new), true))
         #expect(!actions(.incoming(.seen), true))
         #expect(!actions(.outgoing(.sent), false))
     }

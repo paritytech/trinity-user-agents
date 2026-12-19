@@ -1,5 +1,12 @@
 import Foundation
 
+/// The core checks each action against the current session and failure at tap time.
+protocol ChatOutboxActions {
+    func retryFailedSend(messageId: Chat.MessageId) async -> Bool
+    func discardFailedSend(messageId: Chat.MessageId) async -> Bool
+    func sendFailedTextAgain(messageId: Chat.MessageId) async -> Bool
+}
+
 /// The messages of the user that cannot reach the product, in a room the Rust chat store serves. The core keeps
 /// them in its outbox, whoever stores the room's messages, and the window or the stored messages show them.
 extension ChatEngine {

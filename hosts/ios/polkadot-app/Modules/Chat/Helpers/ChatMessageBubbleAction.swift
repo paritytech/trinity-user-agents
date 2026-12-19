@@ -53,7 +53,7 @@ extension ChatMessageBubbleAction {
             actions.append(.edited)
         }
 
-        if status.isOutgoing, deletesUserMessages {
+        if status.isOutgoing, status != .outgoing(.new), deletesUserMessages {
             actions.append(.delete)
         }
 

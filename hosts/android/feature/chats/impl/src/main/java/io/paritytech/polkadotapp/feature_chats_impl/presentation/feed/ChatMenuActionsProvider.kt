@@ -60,7 +60,7 @@ class ChatMenuActionsProvider @Inject constructor() {
 
             tryAddEditHistory(message)
 
-            if (deletesUserMessages && message.isOutgoing()) {
+            if (deletesUserMessages && message.isOutgoing() && message.status != ChatMessageUiModel.Status.PENDING) {
                 userInputState.doWhenCanSendMessage { add(AllowedMessageMenuAction.Delete) }
             }
         }

@@ -38,14 +38,16 @@ class ChatMenuActionsProviderTest {
 
     @Test
     fun `delete is offered for the user's own message in a room the product keeps`() {
+        val pending = message(ChatMessageUiModel.Direction.OUTGOING).copy(status = ChatMessageUiModel.Status.PENDING)
         val offered = listOf(
             deletes(message(ChatMessageUiModel.Direction.OUTGOING), input, keptByProduct = true),
+            deletes(pending, input, keptByProduct = true),
             deletes(message(ChatMessageUiModel.Direction.INCOMING), input, keptByProduct = true),
             deletes(message(ChatMessageUiModel.Direction.OUTGOING), input, keptByProduct = false),
             deletes(message(ChatMessageUiModel.Direction.OUTGOING), ChatUserInputState.Nothing, keptByProduct = true),
         )
 
-        assertEquals(listOf(true, false, false, false), offered)
+        assertEquals(listOf(true, false, false, false, false), offered)
     }
 
     private fun deletes(message: ChatMessageUiModel, input: ChatUserInputState, keptByProduct: Boolean) =

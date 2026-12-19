@@ -8,7 +8,7 @@ import Keystore_iOS
 import Foundation_iOS
 import TrUAPIHost
 
-protocol ChatEngineProtocol {
+protocol ChatEngineProtocol: ChatOutboxActions {
     func subscribe() async throws -> AsyncExtensions.AnyAsyncSequence<ChatFeed>
     func sendUserMessage(with content: Chat.LocalMessage.Content) async throws
     func storedMessage(withId messageId: Chat.MessageId) async throws -> Chat.LocalMessage?
@@ -39,14 +39,6 @@ protocol ChatEngineProtocol {
     func loadNewerMessages() async
     /// Pages until the window holds the message. False when the room does not page, or has no such message.
     func jump(to messageId: Chat.MessageId) async -> Bool
-    /// Sends a message of the user that failed again under its id. False when the room has no such message or its
-    /// failure does not allow it.
-    func retryFailedSend(messageId: Chat.MessageId) async -> Bool
-    /// Drops a message of the user that failed. False when the room has no such message.
-    func discardFailedSend(messageId: Chat.MessageId) async -> Bool
-    /// Sends the text of a message of the user that failed again as a new message, then drops the failed one.
-    /// False when nothing went.
-    func sendFailedTextAgain(messageId: Chat.MessageId) async -> Bool
 }
 
 enum ChatEngineError: Error {
