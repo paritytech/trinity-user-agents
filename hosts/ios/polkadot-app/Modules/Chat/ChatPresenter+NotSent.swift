@@ -31,7 +31,7 @@ extension ChatPresenter {
         }
         // The input takes the text back only while it shows no reply, so the text goes first.
         view?.restoreUnsentText(text)
-        handleReplyAction(for: replyToMessageId)
+        onReply(for: replyToMessageId)
     }
 
     @MainActor
