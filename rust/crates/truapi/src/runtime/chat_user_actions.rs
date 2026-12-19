@@ -33,6 +33,7 @@ use truapi::{CallError, CancellationToken, ProductId, latest};
 use crate::{
 	Spawner,
 	chat_store::{PendingChatUserAction, SqliteChatStore, UserActionRegistration, UserActionSink},
+	host_internal::chat_store::UserActionStore,
 	host_logic::{
 		chat_rooms::{ChatUserActionVerdict, chat_user_action_verdict},
 		session::SessionState,
@@ -167,7 +168,7 @@ impl ChatUserActions {
 		}
 		match installed
 			.store
-			.register_user_actions(product_id, room_id, installed.owner, connection)
+			.register_worker(product_id, room_id, installed.owner, Some(connection))
 			.await
 		{
 			Ok(UserActionRegistration::Registered) => Ok(()),

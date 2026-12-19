@@ -48,6 +48,7 @@ use truapi::latest::{
 
 use crate::{
 	CancellationToken, NativeSubscription, ProductId, Spawner,
+	host_internal::chat_store::UserActionStore,
 	host_logic::{
 		chat_rooms::{
 			ChatFeedDecision, ChatFeedMatches, ChatFeedRead, ChatFeedRoomSnapshot, ChatFeedWrite,
@@ -383,7 +384,7 @@ pub struct PendingChatUserAction {
 struct UserActionOrigin {
 	owner: i64,
 	session: Option<CancellationToken>,
-	worker: Option<watch::Receiver<u64>>,
+	worker: Option<watch::Receiver<Option<u64>>>,
 }
 
 impl UserActionOrigin {
@@ -1107,7 +1108,7 @@ struct UserActionOwner {
 }
 
 impl UserActionOwner {
-	fn worker(&self, product: &ProductId, room: &str) -> Option<watch::Receiver<u64>> {
+	fn worker(&self, product: &ProductId, room: &str) -> Option<watch::Receiver<Option<u64>>> {
 		Some(self.rooms.get(product)?.get(room)?.worker.subscribe())
 	}
 }
@@ -1116,7 +1117,7 @@ impl UserActionOwner {
 /// closes the channel, even when its room id and configuration are identical.
 struct RegisteredRoom {
 	config_generation: u32,
-	worker: watch::Sender<u64>,
+	worker: watch::Sender<Option<u64>>,
 }
 
 /// What a registration of a room for user actions did.
@@ -1923,13 +1924,26 @@ impl SqliteChatStore {
 		.await
 	}
 
-	/// Register `connection` for this declaration while `owner` holds the store.
+	/// Register a room of `product_id` for user actions under the ownership
+	/// `owner`. The room takes the user-action route while `owner` holds the
+	/// store, until the next `create_room` of the room.
 	pub async fn register_user_actions(
 		&self,
 		product_id: &ProductId,
 		room_id: &str,
 		owner: i64,
-		connection: u64,
+	) -> Result<UserActionRegistration, ChatStoreError> {
+		self.register_worker(product_id, room_id, owner, None).await
+	}
+}
+
+impl UserActionStore for SqliteChatStore {
+	async fn register_worker(
+		&self,
+		product_id: &ProductId,
+		room_id: &str,
+		owner: i64,
+		connection: Option<u64>,
 	) -> Result<UserActionRegistration, ChatStoreError> {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
@@ -1967,7 +1981,9 @@ impl SqliteChatStore {
 			};
 			let rooms = current.rooms.entry(product).or_default();
 			if let Some(room) = rooms.get(&room_id) {
-				room.worker.send_replace(connection);
+				if connection.is_some() {
+					room.worker.send_replace(connection);
+				}
 			} else {
 				rooms.insert(
 					room_id,
@@ -1979,10 +1995,7 @@ impl SqliteChatStore {
 		.await
 	}
 
-	/// Start an action only on a Worker registered for its original room.
-	/// The first poll hands off the frame before registration or ownership can
-	/// change. The caller awaits the answer without holding either lock.
-	pub async fn start_user_action<T: Send + 'static>(
+	async fn start_user_action<T: Send + 'static>(
 		&self,
 		action: &PendingChatUserAction,
 		start: impl Fn(u64) -> Option<BoxFuture<'static, T>>,
@@ -2002,7 +2015,7 @@ impl SqliteChatStore {
 					return None;
 				}
 				let connection = *worker.borrow_and_update();
-				if let Some(mut answer) = start(connection) {
+				if let Some(mut answer) = connection.and_then(&start) {
 					return match answer.as_mut().now_or_never() {
 						Some(result) => Some(Box::pin(future::ready(result))),
 						None => Some(answer),
@@ -2012,7 +2025,9 @@ impl SqliteChatStore {
 			worker.changed().await.ok()?;
 		}
 	}
+}
 
+impl SqliteChatStore {
 	/// A successful declaration or deletion ends the old registration before
 	/// another write, registration or dispatch can use the room.
 	async fn write_room_declaration<T: Send + 'static>(

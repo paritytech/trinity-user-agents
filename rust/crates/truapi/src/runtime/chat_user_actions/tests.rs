@@ -79,7 +79,7 @@ fn fixture() -> Fixture {
 	fixture.declare_room();
 	let owner = fixture.actions.installed.get().expect("installed").owner;
 	assert_eq!(
-		block_on(fixture.store.register_user_actions(&fixture.ctx.product_id, ROOM, owner, 1)),
+		block_on(fixture.store.register_user_actions(&fixture.ctx.product_id, ROOM, owner)),
 		Ok(UserActionRegistration::Registered)
 	);
 	fixture

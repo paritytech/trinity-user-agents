@@ -31,7 +31,7 @@ fn registered_room() -> (
 	let ctx = product_ctx(PRODUCT);
 	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
 	assert_eq!(
-		block_on(store.register_user_actions(&ctx.product_id, ROOM, owner, 1)),
+		block_on(store.register_worker(&ctx.product_id, ROOM, owner, Some(1))),
 		Ok(REGISTERED)
 	);
 	(dir, store, ctx, actions)
@@ -54,7 +54,7 @@ fn register(
 	room_id: &str,
 ) -> UserActionRegistration {
 	let owner = store.user_action_owner().expect("the store has an owner");
-	block_on(store.register_user_actions(&ctx.product_id, room_id, owner, 1)).unwrap()
+	block_on(store.register_user_actions(&ctx.product_id, room_id, owner)).unwrap()
 }
 
 fn send(store: &SqliteChatStore, ctx: &ProductContext, id: &str) -> NativeChatSentMessage {
@@ -131,7 +131,7 @@ fn a_store_the_core_does_not_send_from_keeps_the_message_posted_route() {
 	let ctx = product_ctx(PRODUCT);
 	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
 	assert_eq!(
-		block_on(store.register_user_actions(&ctx.product_id, ROOM, 7, 1)),
+		block_on(store.register_user_actions(&ctx.product_id, ROOM, 7)),
 		Ok(UserActionRegistration::NotOwner),
 		"a store no runtime owns registers nothing"
 	);
@@ -617,7 +617,7 @@ fn an_append_behind_the_first_registration_uses_its_worker_even_if_the_registrar
 	let (started, release) = pause_next_commit(&store);
 	block_on(async {
 		let mut registration =
-			Box::pin(store.register_user_actions(&ctx.product_id, ROOM, owner, 9));
+			Box::pin(store.register_worker(&ctx.product_id, ROOM, owner, Some(9)));
 		assert!(futures::poll!(&mut registration).is_pending(), "registration waits for COMMIT");
 		started.recv_timeout(COMMIT_TIMEOUT).expect("registration reached COMMIT");
 		let mut send = core::pin::pin!(store.append_user_message(
@@ -724,8 +724,7 @@ fn an_owner_that_was_replaced_neither_registers_nor_releases_the_store() {
 	let (sender, mut later) = mpsc::unbounded();
 	let later_owner = store.install_user_actions(sink(sender), signed_in());
 
-	let registration =
-		block_on(store.register_user_actions(&ctx.product_id, ROOM, earlier_owner, 1));
+	let registration = block_on(store.register_user_actions(&ctx.product_id, ROOM, earlier_owner));
 	store.release_user_actions(earlier_owner);
 	assert_eq!(register(&store, &ctx, ROOM), REGISTERED);
 	send(&store, &ctx, "m1");
