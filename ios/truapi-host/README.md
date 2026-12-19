@@ -188,7 +188,14 @@ of one room, with the product's reason, for the screen that shows the room to
 tell the user; the reason can quote the user, so never log it. The core sends
 each action once: a
 message whose answer is lost, or that was on its way when the app stopped, is
-marked `Failed`, and a later delivery or read receipt still moves it on.
+marked `Failed`, and a later delivery or read receipt still moves it on. Pass
+`markMessagesSeen` only the messages the screen showed: each one becomes a
+`Seen` the product hears, and each keeps its own `Read` status.
+
+A runtime's `setChatStore` takes the store's user actions over from a runtime
+that had them before. Keep one store handle for the process and install it on
+each runtime the app builds: a room routes user actions again once a Worker of
+the new runtime registers it.
 
 Before a host switches product rooms to the store, it imports each existing
 native product room once with `NativeChatStore.importProductRoom`. The import

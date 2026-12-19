@@ -19,16 +19,31 @@ fn registered_room() -> (
 ) {
 	let (dir, _path, store) = open_store();
 	let (sender, actions) = mpsc::unbounded();
-	assert!(store.install_user_actions(sink(sender)), "a fresh store takes a sink");
+	let owner = store.install_user_actions(sink(sender));
 	let ctx = product_ctx(PRODUCT);
 	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
-	assert_eq!(block_on(store.register_user_actions(&ctx.product_id, ROOM)), Ok(true));
+	assert_eq!(block_on(store.register_user_actions(&ctx.product_id, ROOM, owner)), Ok(REGISTERED));
 	(dir, store, ctx, actions)
 }
 
 /// A sink that hands each action to `sender`.
 fn sink(sender: mpsc::UnboundedSender<PendingChatUserAction>) -> UserActionSink {
-	Box::new(move |action| sender.unbounded_send(action).expect("the test keeps the receiver"))
+	Box::new(move |action| {
+		sender.unbounded_send(action).expect("the test keeps the receiver");
+		Ok(())
+	})
+}
+
+const REGISTERED: UserActionRegistration = UserActionRegistration::Registered;
+
+/// Register `room_id` under the store's current owner.
+fn register(
+	store: &SqliteChatStore,
+	ctx: &ProductContext,
+	room_id: &str,
+) -> UserActionRegistration {
+	let owner = store.user_action_owner().expect("the store has an owner");
+	block_on(store.register_user_actions(&ctx.product_id, room_id, owner)).unwrap()
 }
 
 fn send(store: &SqliteChatStore, ctx: &ProductContext, id: &str) -> NativeChatSentMessage {
@@ -104,8 +119,11 @@ fn a_store_the_core_does_not_send_from_keeps_the_message_posted_route() {
 	let (_dir, _path, store) = open_store();
 	let ctx = product_ctx(PRODUCT);
 	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
-	assert_eq!(block_on(store.register_user_actions(&ctx.product_id, ROOM)), Ok(true));
-	assert_eq!(block_on(store.register_user_actions(&ctx.product_id, "elsewhere")), Ok(false));
+	assert_eq!(
+		block_on(store.register_user_actions(&ctx.product_id, ROOM, 7)),
+		Ok(UserActionRegistration::NotOwner),
+		"a store no runtime owns registers nothing"
+	);
 
 	let sent = send(&store, &ctx, "m1");
 
@@ -183,7 +201,7 @@ fn a_late_verdict_leaves_a_message_the_room_keeps_again_under_its_id() {
 
 	assert_eq!(block_on(store.delete_room(&ctx.product_id, ROOM)), Ok(true));
 	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
-	assert_eq!(block_on(store.register_user_actions(&ctx.product_id, ROOM)), Ok(true));
+	assert_eq!(register(&store, &ctx, ROOM), REGISTERED);
 	update(&store, &ctx, ROOM, new_message("p1", "contact", "hello again")).unwrap();
 	send(&store, &ctx, "m1");
 	block_on(store.place_user_reaction(&ctx.product_id, ROOM, "p1", "👍")).unwrap();
@@ -206,10 +224,10 @@ fn a_late_verdict_leaves_a_message_the_room_keeps_again_under_its_id() {
 fn a_send_the_app_stopped_during_fails_when_the_app_opens_the_store_again() {
 	let (dir, path, store) = open_store();
 	let (sender, _actions) = mpsc::unbounded();
-	assert!(store.install_user_actions(sink(sender)), "a fresh store takes a sink");
+	store.install_user_actions(sink(sender));
 	let ctx = product_ctx(PRODUCT);
 	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
-	assert_eq!(block_on(store.register_user_actions(&ctx.product_id, ROOM)), Ok(true));
+	assert_eq!(register(&store, &ctx, ROOM), REGISTERED);
 	update(&store, &ctx, ROOM, new_message("p1", "contact", "hello")).unwrap();
 	send(&store, &ctx, "m1");
 	block_on(store.close()).unwrap();
@@ -223,25 +241,6 @@ fn a_send_the_app_stopped_during_fails_when_the_app_opens_the_store_again() {
 		"only the user's interrupted send changes"
 	);
 	drop(dir);
-}
-
-#[test]
-fn a_room_names_the_newest_message_of_the_user_another_read() {
-	let (_dir, store, ctx, _actions) = registered_room();
-	for id in ["m1", "m2", "m3"] {
-		send(&store, &ctx, id);
-	}
-	let status = |id: &str, status| ChatFeedUpdate::StatusChanged { message_id: id.into(), status };
-	let read_order = || room(&store, &ctx, ROOM).expect("the room is stored").peer_read_order;
-	assert_eq!(read_order(), None);
-
-	update(&store, &ctx, ROOM, status("m2", ChatMessageStatus::Read)).unwrap();
-	update(&store, &ctx, ROOM, status("m3", ChatMessageStatus::Delivered)).unwrap();
-
-	let order_of = |id: &str| {
-		messages(&store, &ctx, ROOM).into_iter().find(|message| message.message_id == id).unwrap().order
-	};
-	assert_eq!(read_order(), Some(order_of("m2")));
 }
 
 #[test]
@@ -390,7 +389,7 @@ fn a_file_of_the_first_schema_migrates_with_its_rooms_unregistered() {
 	}
 	let store = block_on(SqliteChatStore::open(&path)).unwrap();
 	let (sender, mut actions) = mpsc::unbounded();
-	assert!(store.install_user_actions(sink(sender)), "a fresh store takes a sink");
+	store.install_user_actions(sink(sender));
 	let ctx = product_ctx(PRODUCT);
 
 	let sent = send(&store, &ctx, "m1");
@@ -449,5 +448,72 @@ fn the_open_room_hears_each_refusal_with_the_reason_of_the_product_once() {
 		[status_of(&store, &ctx, "m1"), status_of(&store, &ctx, "m2")],
 		[ChatMessageStatus::Failed, ChatMessageStatus::Failed],
 		"a lost answer fails the send too, without a refusal"
+	);
+}
+
+#[test]
+fn a_room_routes_only_under_the_owner_that_registered_it() {
+	// A runtime that replaces another must not inherit the rooms the other
+	// one's Workers registered: those Workers may belong to another session,
+	// and the new runtime's Worker has not said it takes them.
+	let (_dir, store, ctx, mut earlier) = registered_room();
+	let (sender, mut later) = mpsc::unbounded();
+	let later_owner = store.install_user_actions(sink(sender));
+
+	let before = send(&store, &ctx, "m1");
+	assert_eq!(register(&store, &ctx, ROOM), REGISTERED);
+	let after = send(&store, &ctx, "m2");
+	store.release_user_actions(later_owner);
+	let released = send(&store, &ctx, "m3");
+
+	assert_eq!(
+		[before.route, after.route, released.route],
+		[
+			NativeChatSendRoute::MessagePosted,
+			NativeChatSendRoute::UserAction,
+			NativeChatSendRoute::MessagePosted
+		]
+	);
+	assert_eq!((handed(&mut earlier).len(), handed(&mut later).len()), (0, 1));
+}
+
+#[test]
+fn an_owner_that_was_replaced_neither_registers_nor_releases_the_store() {
+	let (_dir, store, ctx, _earlier) = registered_room();
+	let earlier_owner = store.user_action_owner().unwrap();
+	let (sender, mut later) = mpsc::unbounded();
+	let later_owner = store.install_user_actions(sink(sender));
+
+	let registration = block_on(store.register_user_actions(&ctx.product_id, ROOM, earlier_owner));
+	store.release_user_actions(earlier_owner);
+	assert_eq!(register(&store, &ctx, ROOM), REGISTERED);
+	send(&store, &ctx, "m1");
+
+	assert_eq!(
+		(registration, store.user_action_owner(), handed(&mut later).len()),
+		(Ok(UserActionRegistration::NotOwner), Some(later_owner), 1)
+	);
+}
+
+#[test]
+fn an_action_its_stopped_owner_hands_back_is_refused() {
+	// The owner's runtime stopped between the route decision and the hand
+	// over: the message must not wait as `Preparing` for a sender that is gone.
+	let (_dir, _path, store) = open_store();
+	let ctx = product_ctx(PRODUCT);
+	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
+	update(&store, &ctx, ROOM, new_message("p1", "contact", "hello")).unwrap();
+	store.install_user_actions(Box::new(Err::<(), PendingChatUserAction>));
+	assert_eq!(register(&store, &ctx, ROOM), REGISTERED);
+
+	let sent = send(&store, &ctx, "m1");
+	block_on(store.place_user_reaction(&ctx.product_id, ROOM, "p1", "👍")).unwrap();
+
+	let reacted = messages(&store, &ctx, ROOM)
+		.iter()
+		.any(|message| message.reactions.iter().any(|summary| summary.reacted_by_user));
+	assert_eq!(
+		(sent.route, status_of(&store, &ctx, "m1"), reacted),
+		(NativeChatSendRoute::UserAction, ChatMessageStatus::Failed, false)
 	);
 }

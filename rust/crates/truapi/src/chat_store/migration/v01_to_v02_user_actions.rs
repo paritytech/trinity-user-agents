@@ -6,7 +6,9 @@ use rusqlite_migration::M;
 /// Adds the user-action registration of a room and the product id of a quoted
 /// message that has not arrived yet.
 ///
-/// A registration ends with the next `create_room` of the room. A message that
+/// `user_actions` holds the id of the store ownership that registered the
+/// room, 0 for none. A registration ends with the next `create_room` of the
+/// room, and with the ownership that made it. A message that
 /// quotes a message the room does not hold keeps the product id of the quote
 /// until that message arrives.
 pub fn add_user_actions() -> M<'static> {

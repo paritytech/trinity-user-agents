@@ -22,7 +22,7 @@ use std::{
 	collections::{BTreeMap, BTreeSet},
 	path::Path,
 	str::FromStr,
-	sync::{Arc, Mutex, OnceLock, Weak},
+	sync::{Arc, Mutex, Weak},
 };
 
 use futures::{
@@ -272,11 +272,6 @@ pub struct NativeChatRoom {
 	pub last_message_timestamp: Option<u64>,
 	/// The single earlier revision of the newest display message, when any.
 	pub last_revision: Option<NativeChatRevision>,
-	/// Local order of the newest message of the user that another participant
-	/// read, when any. A host whose chat draws reading as a mark on the room
-	/// rather than on each message draws each message of the user up to it as
-	/// read.
-	pub peer_read_order: Option<i64>,
 	/// Milliseconds since the Unix epoch when the room was first stored.
 	pub created_at: u64,
 	/// Milliseconds since the Unix epoch of the last room change.
@@ -371,6 +366,8 @@ pub struct PendingChatUserAction {
 	pub product_id: ProductId,
 	/// The action.
 	pub request: ProductChatUserActionRequest,
+	/// The ownership of the store that routed the action.
+	owner: i64,
 	undo: ChatActionUndo,
 }
 
@@ -981,9 +978,10 @@ impl NativeChatStore {
 pub struct SqliteChatStore {
 	db: Db,
 	subscriptions: Arc<Mutex<Vec<RoomSubscription>>>,
-	/// Where the store hands the user actions the core sends, once the core
-	/// installed it. Until then no room takes the user-action route.
-	user_actions: Arc<OnceLock<UserActionSink>>,
+	/// The runtime the store hands its user actions to: the one that
+	/// installed itself last, until it stops. Without one, no room takes the
+	/// user-action route.
+	user_actions: Arc<Mutex<Option<UserActionOwner>>>,
 	/// Held from a write that makes user actions until they are handed over,
 	/// and while a verdict is written, so the core sees the actions in the
 	/// order of their commits and a verdict sees every later action.
@@ -998,8 +996,32 @@ struct RefusalSubscription {
 	sender: mpsc::UnboundedSender<NativeChatRefusal>,
 }
 
-/// Takes each user action the store makes, in the order of the commits.
-pub type UserActionSink = Box<dyn Fn(PendingChatUserAction) + Send + Sync>;
+/// Takes each user action the store makes, in the order of the commits. It
+/// hands back an action it cannot send, for the store to refuse.
+pub type UserActionSink =
+	Box<dyn Fn(PendingChatUserAction) -> Result<(), PendingChatUserAction> + Send + Sync>;
+
+/// The runtime that receives the user actions of a store.
+///
+/// Its `id` marks the rooms it registered, so a registration ends with the
+/// ownership that made it: a later runtime, or one in a later process, takes
+/// a room's user actions only once its own Worker registers the room again.
+struct UserActionOwner {
+	id: i64,
+	sink: UserActionSink,
+}
+
+/// What a registration of a room for user actions did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UserActionRegistration {
+	/// The room takes the user-action route while its registrar owns the
+	/// store and until the product declares the room again.
+	Registered,
+	/// The store holds no room of the product with this id.
+	UnknownRoom,
+	/// Another runtime owns the store's user actions now, or none does.
+	NotOwner,
+}
 
 struct RoomSubscription {
 	product_id: ProductId,
@@ -1019,7 +1041,7 @@ impl SqliteChatStore {
 		Ok(Self {
 			db,
 			subscriptions: Arc::new(Mutex::new(Vec::new())),
-			user_actions: Arc::new(OnceLock::new()),
+			user_actions: Arc::new(Mutex::new(None)),
 			user_action_order: Arc::new(async_lock::Mutex::new(())),
 			refusals: Arc::new(Mutex::new(Vec::new())),
 		})
@@ -1048,10 +1070,31 @@ impl SqliteChatStore {
 		});
 	}
 
-	/// Hand every user action the store makes from now on to `sink`.
-	/// Set-once; answers whether this call installed it.
-	pub fn install_user_actions(&self, sink: UserActionSink) -> bool {
-		self.user_actions.set(sink).is_ok()
+	/// Hand every user action the store makes from now on to `sink`, and
+	/// answer the id of this ownership. It replaces the owner before it: the
+	/// host builds a new runtime to replace the old one, which must not keep
+	/// the store from it. Rooms the earlier owner registered stop taking the
+	/// user-action route until a Worker registers them with the new owner;
+	/// actions already handed to the earlier owner stay with it.
+	pub fn install_user_actions(&self, sink: UserActionSink) -> i64 {
+		// Above 1, which no earlier registration holds, and fresh for each
+		// ownership, also across processes.
+		let id = i64::try_from(rand::random::<u64>() >> 2).unwrap_or(i64::MAX) + 2;
+		*self.lock_owner() = Some(UserActionOwner { id, sink });
+		id
+	}
+
+	/// End the ownership `owner`, when it still holds the store. A later
+	/// owner keeps the store.
+	pub fn release_user_actions(&self, owner: i64) {
+		let mut current = self.lock_owner();
+		if current.as_ref().is_some_and(|current| current.id == owner) {
+			*current = None;
+		}
+	}
+
+	fn lock_owner(&self) -> std::sync::MutexGuard<'_, Option<UserActionOwner>> {
+		self.user_actions.lock().expect("chat user action owner lock poisoned")
 	}
 
 	/// Hold back every write that makes user actions while the guard lives.
@@ -1059,19 +1102,35 @@ impl SqliteChatStore {
 		self.user_action_order.lock().await
 	}
 
-	/// Whether a room registered for user actions takes the user-action route:
-	/// the core installed somewhere to hand the actions to.
-	fn sends_user_actions(&self) -> bool {
-		self.user_actions.get().is_some()
+	/// The ownership a room must have registered under to take the
+	/// user-action route now.
+	fn user_action_owner(&self) -> Option<i64> {
+		self.lock_owner().as_ref().map(|owner| owner.id)
 	}
 
-	/// Hand user actions the store made in a committed write to the core.
-	fn submit(&self, actions: Vec<PendingChatUserAction>) {
-		let Some(sink) = self.user_actions.get() else {
-			return;
+	/// Hand user actions the store made in a committed write to the owner
+	/// that routed them. An action whose owner stopped or was replaced since
+	/// went nowhere, so the store refuses it: a new message fails and an edit
+	/// or a reaction is undone.
+	async fn submit(&self, actions: Vec<PendingChatUserAction>) {
+		let unsent: Vec<PendingChatUserAction> = {
+			let owner = self.lock_owner();
+			actions
+				.into_iter()
+				.filter_map(|action| match owner.as_ref() {
+					Some(current) if current.id == action.owner => (current.sink)(action).err(),
+					_ => Some(action),
+				})
+				.collect()
 		};
-		for action in actions {
-			sink(action);
+		for action in unsent {
+			let verdict = ChatUserActionVerdict::Refused {
+				reason: "the runtime that took the room's user actions stopped",
+				product_reason: None,
+			};
+			if let Err(error) = self.settle_user_action(action, verdict).await {
+				tracing::warn!(%error, "the chat store did not refuse an unsent user action");
+			}
 		}
 	}
 
@@ -1333,7 +1392,7 @@ impl SqliteChatStore {
 		let room_id = room_id.to_owned();
 		let message_id = message_id.to_owned();
 		let _order = self.user_action_order.lock().await;
-		let routed = self.sends_user_actions();
+		let owner = self.user_action_owner();
 		let (message, actions) = self
 			.write(move |conn| {
 				let room =
@@ -1383,11 +1442,11 @@ impl SqliteChatStore {
 						revision_edited_at: current.revision_edited_at,
 					},
 				};
-				let actions = pending_actions(routed, &product, &room, action, undo);
+				let actions = pending_actions(owner, &product, &room, action, undo);
 				Ok((native_message_from_row(conn, &row)?, actions))
 			})
 			.await?;
-		self.submit(actions);
+		self.submit(actions).await;
 		Ok(message)
 	}
 
@@ -1407,7 +1466,7 @@ impl SqliteChatStore {
 		let message_id = message_id.to_owned();
 		let emoji = emoji.to_owned();
 		let _order = self.user_action_order.lock().await;
-		let routed = self.sends_user_actions();
+		let owner = self.user_action_owner();
 		let actions = self
 			.write(move |conn| {
 				let room =
@@ -1427,10 +1486,10 @@ impl SqliteChatStore {
 				};
 				let message = acted_message(conn, stored_id)?;
 				let undo = ChatActionUndo::RemoveReaction { message, emoji };
-				Ok(pending_actions(routed, &product, &room, action, undo))
+				Ok(pending_actions(owner, &product, &room, action, undo))
 			})
 			.await?;
-		self.submit(actions);
+		self.submit(actions).await;
 		Ok(())
 	}
 
@@ -1447,7 +1506,7 @@ impl SqliteChatStore {
 		let message_id = message_id.to_owned();
 		let emoji = emoji.to_owned();
 		let _order = self.user_action_order.lock().await;
-		let routed = self.sends_user_actions();
+		let owner = self.user_action_owner();
 		let actions = self
 			.write(move |conn| {
 				let room =
@@ -1467,10 +1526,10 @@ impl SqliteChatStore {
 				};
 				let message = acted_message(conn, stored_id)?;
 				let undo = ChatActionUndo::RestoreReaction { message, emoji };
-				Ok(pending_actions(routed, &product, &room, action, undo))
+				Ok(pending_actions(owner, &product, &room, action, undo))
 			})
 			.await?;
-		self.submit(actions);
+		self.submit(actions).await;
 		Ok(())
 	}
 
@@ -1489,7 +1548,7 @@ impl SqliteChatStore {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
 		let _order = self.user_action_order.lock().await;
-		let routed = self.sends_user_actions();
+		let owner = self.user_action_owner();
 		let (sent, actions) = self
 			.write(move |conn| {
 				let room =
@@ -1519,7 +1578,7 @@ impl SqliteChatStore {
 				{
 					return Err(ChatStoreError::UnknownMessage);
 				}
-				let route = if routed && room.user_actions {
+				let route = if routing_owner(owner, &room).is_some() {
 					NativeChatSendRoute::UserAction
 				} else {
 					NativeChatSendRoute::MessagePosted
@@ -1560,18 +1619,12 @@ impl SqliteChatStore {
 				let undo = ChatActionUndo::FailMessage {
 					message: ActedMessage { stored_id, order },
 				};
-				let actions = pending_actions(
-					route == NativeChatSendRoute::UserAction,
-					&product,
-					&room,
-					action,
-					undo,
-				);
+				let actions = pending_actions(owner, &product, &room, action, undo);
 				let message = native_message_from_row(conn, &row)?;
 				Ok((NativeChatSentMessage { message, route }, actions))
 			})
 			.await?;
-		self.submit(actions);
+		self.submit(actions).await;
 		Ok(sent)
 	}
 
@@ -1585,7 +1638,7 @@ impl SqliteChatStore {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
 		let _order = self.user_action_order.lock().await;
-		let routed = self.sends_user_actions();
+		let owner = self.user_action_owner();
 		let (outcome, actions) = self
 			.write(move |conn| {
 				let room =
@@ -1609,10 +1662,10 @@ impl SqliteChatStore {
 					reactions: count_u32(reactions),
 					commit_revision: revision,
 				};
-				Ok((outcome, seen_actions(routed, &product, &room, seen)))
+				Ok((outcome, seen_actions(owner, &product, &room, seen)))
 			})
 			.await?;
-		self.submit(actions);
+		self.submit(actions).await;
 		Ok(outcome)
 	}
 
@@ -1628,7 +1681,7 @@ impl SqliteChatStore {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
 		let _order = self.user_action_order.lock().await;
-		let routed = self.sends_user_actions();
+		let owner = self.user_action_owner();
 		let (outcome, actions) = self
 			.write(move |conn| {
 				let room =
@@ -1676,35 +1729,43 @@ impl SqliteChatStore {
 					commit_revision_in(conn)?
 				};
 				let outcome = NativeChatSeenOutcome { messages, reactions, commit_revision };
-				Ok((outcome, seen_actions(routed, &product, &room, seen)))
+				Ok((outcome, seen_actions(owner, &product, &room, seen)))
 			})
 			.await?;
-		self.submit(actions);
+		self.submit(actions).await;
 		Ok(outcome)
 	}
 
-	/// Register a room of `product_id` for user actions. Answers whether the
-	/// room exists. The next `create_room` of the room ends the registration.
+	/// Register a room of `product_id` for user actions under the ownership
+	/// `owner`. The room takes the user-action route while `owner` holds the
+	/// store, until the next `create_room` of the room.
 	pub async fn register_user_actions(
 		&self,
 		product_id: &ProductId,
 		room_id: &str,
-	) -> Result<bool, ChatStoreError> {
+		owner: i64,
+	) -> Result<UserActionRegistration, ChatStoreError> {
+		if self.user_action_owner() != Some(owner) {
+			return Ok(UserActionRegistration::NotOwner);
+		}
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
+		// An owner replaced after the check above leaves a registration that
+		// no current owner routes.
 		self.write(move |conn| {
-			if load_room(conn, &product, &room_id)?.is_none() {
-				return Ok(false);
-			}
-			conn.execute(
+			let registered = conn.execute(
 				r#"
 					UPDATE chat_rooms
-					SET user_actions = 1
+					SET user_actions = ?3
 					WHERE product_id = ?1 AND room_id = ?2
 				"#,
-				params![product.as_str(), room_id],
+				params![product.as_str(), room_id, owner],
 			)?;
-			Ok(true)
+			Ok(if registered == 0 {
+				UserActionRegistration::UnknownRoom
+			} else {
+				UserActionRegistration::Registered
+			})
 		})
 		.await
 	}
@@ -1967,7 +2028,7 @@ impl ChatPlatform for SqliteChatStore {
 						existing.icon != icon_bytes ||
 						existing.config != config_bytes ||
 						existing.config_generation != config_generation ||
-						existing.user_actions ||
+						existing.user_actions_owner != 0 ||
 						discard_history;
 					if changed {
 						if discard_history {
@@ -2281,7 +2342,8 @@ struct RoomRow {
 	badge_count: i64,
 	created_at: u64,
 	updated_at: u64,
-	user_actions: bool,
+	/// The ownership that registered the room for user actions, 0 when none.
+	user_actions_owner: i64,
 }
 
 struct MessageRow {
@@ -2322,7 +2384,7 @@ fn room_from_row(row: &Row<'_>) -> rusqlite::Result<RoomRow> {
 		badge_count: row.get(12)?,
 		created_at: to_u64(row.get::<_, i64>(13)?),
 		updated_at: to_u64(row.get::<_, i64>(14)?),
-		user_actions: row.get::<_, i64>(15)? != 0,
+		user_actions_owner: row.get(15)?,
 	})
 }
 
@@ -2473,15 +2535,6 @@ fn room_summary(
 		params![room.chat_key],
 		|row| row.get::<_, i64>(0).map(|value| value != 0),
 	)?;
-	let peer_read_order: Option<i64> = conn.query_row(
-		"SELECT MAX(order_seq) FROM chat_messages WHERE chat_key = ?1 AND author = ?2 AND status = ?3",
-		params![
-			room.chat_key,
-			author_code(ChatMessageAuthor::User),
-			status_code(ChatMessageStatus::Read)
-		],
-		|row| row.get(0),
-	)?;
 	let sql = format!(
 		"SELECT {MESSAGE_COLUMNS} FROM chat_messages WHERE chat_key = ?1 AND body_kind != 2 ORDER BY order_seq DESC LIMIT 1"
 	);
@@ -2538,7 +2591,6 @@ fn room_summary(
 		last_message_order,
 		last_message_timestamp,
 		last_revision,
-		peer_read_order,
 		created_at: room.created_at,
 		updated_at: room.updated_at,
 	})
@@ -2842,32 +2894,35 @@ fn pending_quote(reply_to: Option<&str>, message: &ChatMessage) -> Option<String
 	}
 }
 
-/// The user action for a change of the user in `room`, when the store sends
-/// it: `routed` says the core takes user actions and the room registered for
-/// them.
+/// The owner that takes the user actions of `room` now: `owner`, the current
+/// owner of the store, when it registered the room.
+fn routing_owner(owner: Option<i64>, room: &RoomRow) -> Option<i64> {
+	owner.filter(|owner| room.user_actions_owner == *owner)
+}
+
+/// The user action for a change of the user in `room`, when the room takes
+/// the user-action route under `owner`, the current owner of the store.
 fn pending_actions(
-	routed: bool,
+	owner: Option<i64>,
 	product_id: &ProductId,
 	room: &RoomRow,
 	action: ChatUserAction,
 	undo: ChatActionUndo,
 ) -> Vec<PendingChatUserAction> {
-	if !routed || !room.user_actions {
+	let Some(owner) = routing_owner(owner, room) else {
 		return Vec::new();
-	}
+	};
 	vec![PendingChatUserAction {
 		product_id: product_id.clone(),
-		request: ProductChatUserActionRequest {
-			room_id: room.room_id.clone(),
-			action,
-		},
+		request: ProductChatUserActionRequest { room_id: room.room_id.clone(), action },
+		owner,
 		undo,
 	}]
 }
 
 /// One `Seen` user action for each message of `seen`, by stored id.
 fn seen_actions(
-	routed: bool,
+	owner: Option<i64>,
 	product_id: &ProductId,
 	room: &RoomRow,
 	seen: Vec<String>,
@@ -2876,7 +2931,7 @@ fn seen_actions(
 		.flat_map(|stored_id| {
 			let message_id = chat_product_message_id(&room.chat_key, &stored_id);
 			let action = ChatUserAction::Seen { message_id };
-			pending_actions(routed, product_id, room, action, ChatActionUndo::Nothing)
+			pending_actions(owner, product_id, room, action, ChatActionUndo::Nothing)
 		})
 		.collect()
 }

@@ -1,5 +1,6 @@
 //! Two hosts, each with its own chat store and a Worker of the same product,
-//! and a relay between the two Workers.
+//! and a relay between the two Workers; and two hosts one after the other on
+//! one store.
 //!
 //! The Workers here are test code that speaks the wire: each takes the user
 //! actions of its host, acknowledges them, and hands them to the other Worker,
@@ -39,7 +40,7 @@ const WAIT: Duration = Duration::from_secs(10);
 /// One device: its host runtime and chat store, and the Worker of the
 /// product, dialled in over the host's bridge.
 struct Device {
-	_dir: tempfile::TempDir,
+	dir: tempfile::TempDir,
 	store: Arc<NativeChatStore>,
 	_host: Arc<NativeTrUApiHostRuntime>,
 	_claim: Arc<crate::WorkerHold>,
@@ -56,6 +57,11 @@ impl Device {
 			dir.path().join("chat.sqlite3").to_string_lossy().into_owned(),
 		)
 		.expect("chat store opens");
+		Self::on_store(dir, store).await
+	}
+
+	/// A new host runtime on `store`, which the app keeps open meanwhile.
+	async fn on_store(dir: tempfile::TempDir, store: Arc<NativeChatStore>) -> Self {
 		let (host, claim, attempt) = claimed_attempt(native_host_runtime_config(), PRODUCT);
 		assert!(host.set_chat_store(store.clone()), "a fresh runtime takes the chat store");
 		let callbacks = Arc::new(EventCallbacks::new());
@@ -71,7 +77,7 @@ impl Device {
 		let url = format!("ws://127.0.0.1:{}/?t={}", endpoint.port, endpoint.token);
 		let (worker, _) = tokio_tungstenite::connect_async(&url).await.expect("dial");
 		let mut device = Self {
-			_dir: dir,
+			dir,
 			store,
 			_host: host,
 			_claim: claim,
@@ -82,6 +88,13 @@ impl Device {
 		};
 		device.declare_room().await;
 		device
+	}
+
+	/// Stop this host runtime and its Worker, and keep the store, as an app
+	/// does when it drops the runtime and builds another.
+	fn stop(self) -> (tempfile::TempDir, Arc<NativeChatStore>) {
+		self.execution.stop_ws_bridge();
+		(self.dir, self.store)
 	}
 
 	/// What the Worker does when it starts: declare the room, then register
@@ -406,5 +419,34 @@ fn two_devices_keep_quotes_edits_reactions_and_receipts_of_one_conversation() {
 
 		alice.execution.stop_ws_bridge();
 		bob.execution.stop_ws_bridge();
+	});
+}
+
+/// The app drops its host runtime and builds the next one on the chat store
+/// it keeps open for the whole process. The next runtime's Worker registers
+/// the room again and takes the user's messages, and the runtime that stopped
+/// takes none.
+#[test]
+fn a_runtime_built_on_a_store_another_runtime_used_takes_its_user_actions() {
+	let rt = tokio::runtime::Builder::new_current_thread()
+		.enable_all()
+		.build()
+		.expect("test runtime");
+	rt.block_on(async {
+		let mut first = Device::open().await;
+		assert_eq!(first.write("m1", "hello", None), NativeChatSendRoute::UserAction);
+		first.take_user_action().await;
+		first.status_becomes("m1", ChatMessageStatus::Sent).await;
+		let (dir, store) = first.stop();
+
+		let mut next = Device::on_store(dir, store).await;
+		let route = next.write("m2", "again", None);
+		let request = next.take_user_action().await;
+		next.status_becomes("m2", ChatMessageStatus::Sent).await;
+
+		let ChatUserAction::NewMessage { message_id, .. } = request.action else {
+			panic!("the user sent a message: {request:?}");
+		};
+		assert_eq!((route, message_id.as_deref()), (NativeChatSendRoute::UserAction, Some("m2")));
 	});
 }

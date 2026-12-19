@@ -25,5 +25,10 @@ sends each action once: a message whose answer is lost, or that was on its way
 when the app stopped, is marked failed, and a later delivery or read receipt
 still moves it on. Status changes a product reports only move a message
 forward, and a quote of a message that has not arrived yet is kept until it
-arrives. A room reports `peerReadOrder`, the newest message of the user another
-participant read. The chat store schema moves to version 2.
+arrives. The chat store schema moves to version 2.
+
+One host runtime at a time sends a store's user actions: the one whose
+`setChatStore` came last, until it stops. A room takes the user-action route
+only while the runtime whose Worker registered it holds the store, so a runtime
+built to replace another takes a room once its own Worker registers the room
+again, and nothing reaches a Worker of the runtime it replaced.

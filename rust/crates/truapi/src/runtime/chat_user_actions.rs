@@ -8,6 +8,12 @@
 //! Worker has registered the room. The verdict on each answer goes back to the
 //! store.
 //!
+//! One runtime at a time owns the store's user actions: the one that installed
+//! itself last, until it stops. A room takes the user-action route only while
+//! the owner that registered it holds the store, so a runtime that replaces
+//! another takes a room once its own Worker registers the room again, and an
+//! action never reaches a Worker of the runtime it replaced.
+//!
 //! Nothing here keeps an action across a restart or sends it a second time. A
 //! new message whose answer is lost is marked `Failed`, which a later receipt
 //! still moves on; an edit or a reaction whose answer is lost stays. The log
@@ -26,7 +32,10 @@ use truapi::{CallError, ProductId, latest};
 
 use crate::{
 	Spawner,
-	chat_store::{ChatStoreError, PendingChatUserAction, SqliteChatStore, UserActionSink},
+	chat_store::{
+		ChatStoreError, PendingChatUserAction, SqliteChatStore, UserActionRegistration,
+		UserActionSink,
+	},
 	host_logic::chat_rooms::{ChatUserActionVerdict, chat_user_action_verdict},
 	runtime::{RuntimeServices, WorkerHold},
 	time::Timer,
@@ -57,7 +66,7 @@ pub struct ChatUserActions {
 	services: Weak<RuntimeServices>,
 	spawner: Spawner,
 	timer: Arc<dyn Timer>,
-	store: OnceLock<Arc<SqliteChatStore>>,
+	installed: OnceLock<Installed>,
 	/// The Worker connections of each product. At most one of them holds a
 	/// room: the one that registered it last.
 	links: Mutex<HashMap<ProductId, Vec<WorkerLink>>>,
@@ -65,6 +74,13 @@ pub struct ChatUserActions {
 	/// The actions of each product not yet sent, in the order the user made
 	/// them. A product has an entry while a task sends its actions.
 	queues: Mutex<HashMap<ProductId, VecDeque<PendingChatUserAction>>>,
+}
+
+/// The store whose user actions this runtime sends, and its ownership of
+/// them.
+struct Installed {
+	store: Arc<SqliteChatStore>,
+	owner: i64,
 }
 
 /// The Worker connection of one product, and the rooms it registered.
@@ -82,31 +98,34 @@ impl ChatUserActions {
 			services,
 			spawner,
 			timer,
-			store: OnceLock::new(),
+			installed: OnceLock::new(),
 			links: Mutex::default(),
 			link_changes: Notify::new(),
 			queues: Mutex::default(),
 		}
 	}
 
-	/// Send the user actions of `store` from now on. Set-once; answers whether
-	/// this call installed it. A store that hands its actions elsewhere already
-	/// is not installed, so its rooms register through that runtime only.
+	/// Send the user actions of `store` from now on, taking them over from
+	/// the runtime that sent them before. Set-once; answers whether this call
+	/// installed it.
 	pub fn install(self: &Arc<Self>, store: Arc<SqliteChatStore>) -> bool {
-		if self.store.get().is_some() {
-			return false;
-		}
-		let this = Arc::downgrade(self);
-		let sink: UserActionSink = Box::new(move |action| {
-			if let Some(this) = this.upgrade() {
-				this.enqueue(action);
-			}
+		let mut installed_now = false;
+		self.installed.get_or_init(|| {
+			installed_now = true;
+			let this = Arc::downgrade(self);
+			// A runtime that stopped hands the action back, for the store to
+			// refuse.
+			let sink: UserActionSink = Box::new(move |action| match this.upgrade() {
+				Some(this) => {
+					this.enqueue(action);
+					Ok(())
+				},
+				None => Err(action),
+			});
+			let owner = store.install_user_actions(sink);
+			Installed { store, owner }
 		});
-		if !store.install_user_actions(sink) {
-			warn!("the chat store sends its user actions elsewhere already");
-			return false;
-		}
-		self.store.set(store).is_ok()
+		installed_now
 	}
 
 	/// Register `room_id` of `product_id` for user actions, for the Worker
@@ -114,26 +133,27 @@ impl ChatUserActions {
 	///
 	/// The connection that registered a room last takes its actions. A host
 	/// without a store that sends user actions answers `Unsupported`, and so
-	/// does a connection that is not a Worker: only a Worker takes user
-	/// actions, so a room another execution registered would hold its actions
-	/// for no one.
+	/// do a runtime that another one replaced and a connection that is not a
+	/// Worker: only a Worker takes user actions, so a room another execution
+	/// registered would hold its actions for no one.
 	pub async fn register(
 		&self,
 		product_id: &ProductId,
 		connection: u64,
 		room_id: &str,
 	) -> Result<(), CallError<latest::HostChatRegisterUserActionsError>> {
-		let Some(store) = self.store.get() else {
+		let Some(installed) = self.installed.get() else {
 			return Err(CallError::Unsupported);
 		};
 		if !self.is_linked(product_id, connection) {
 			return Err(CallError::Unsupported);
 		}
-		match store.register_user_actions(product_id, room_id).await {
-			Ok(true) => {},
-			Ok(false) => {
+		match installed.store.register_user_actions(product_id, room_id, installed.owner).await {
+			Ok(UserActionRegistration::Registered) => {},
+			Ok(UserActionRegistration::UnknownRoom) => {
 				return Err(CallError::Domain(latest::HostChatRegisterUserActionsError::UnknownRoom));
 			},
+			Ok(UserActionRegistration::NotOwner) => return Err(CallError::Unsupported),
 			Err(error) => return Err(CallError::HostFailure { reason: error.to_string() }),
 		}
 		for worker in self.lock_links().get_mut(product_id).into_iter().flatten() {
@@ -296,8 +316,11 @@ impl ChatUserActions {
 		action: PendingChatUserAction,
 		verdict: ChatUserActionVerdict,
 	) -> Result<(), ChatStoreError> {
-		let store =
-			self.store.get().expect("an action reaches the queue only from an installed store");
+		let store = &self
+			.installed
+			.get()
+			.expect("an action reaches the queue only from an installed store")
+			.store;
 		let _order = store.lock_user_actions().await;
 		let inherited = matches!(verdict, ChatUserActionVerdict::Refused { .. }) &&
 			self.lock_queues().get_mut(&action.product_id).is_some_and(|queue| {
@@ -307,6 +330,16 @@ impl ChatUserActions {
 			return Ok(());
 		}
 		store.settle_user_action(action, verdict).await
+	}
+}
+
+/// A runtime that stops ends its ownership of the store, unless a later one
+/// took the store already.
+impl Drop for ChatUserActions {
+	fn drop(&mut self) {
+		if let Some(installed) = self.installed.get() {
+			installed.store.release_user_actions(installed.owner);
+		}
 	}
 }
 

@@ -398,16 +398,14 @@ impl NativeTrUApiHostRuntime {
 	/// store is installed. Non-chat callbacks, permissions and the rest of
 	/// the host runtime are unchanged.
 	///
-	/// From this call on, the core sends the user actions of the rooms that
-	/// products register for them, unless another runtime already sends the
-	/// store's user actions.
+	/// From this call on, this runtime sends the user actions of the rooms
+	/// its products' Workers register, taking them over from a runtime that
+	/// sent the store's user actions before. Rooms that runtime registered take
+	/// the user-action route again once a Worker of this runtime registers
+	/// them.
 	pub fn set_chat_store(&self, store: Arc<NativeChatStore>) -> bool {
 		let core = store.core();
-		if self.chat_store.set(store).is_err() {
-			return false;
-		}
-		self.runtime.install_chat_user_actions(core);
-		true
+		self.chat_store.set(store).is_ok() && self.runtime.install_chat_user_actions(core)
 	}
 
 	/// The Rust chat store handle installed with [`Self::set_chat_store`].

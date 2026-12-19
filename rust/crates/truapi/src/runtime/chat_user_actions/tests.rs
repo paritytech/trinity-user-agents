@@ -72,7 +72,11 @@ fn fixture() -> Fixture {
 	let ctx = ProductContext::new(ProductId::for_test("actions.dot"));
 	let fixture = Fixture { _dir: dir, store, actions, timer, ctx };
 	fixture.declare_room();
-	assert_eq!(block_on(fixture.store.register_user_actions(&fixture.ctx.product_id, ROOM)), Ok(true));
+	let owner = fixture.actions.installed.get().expect("installed").owner;
+	assert_eq!(
+		block_on(fixture.store.register_user_actions(&fixture.ctx.product_id, ROOM, owner)),
+		Ok(UserActionRegistration::Registered)
+	);
 	fixture
 }
 
@@ -90,7 +94,11 @@ impl Fixture {
 	}
 
 	fn send(&self, id: &str) {
-		let sent = block_on(self.store.append_user_message(
+		assert_eq!(self.send_route(id), NativeChatSendRoute::UserAction);
+	}
+
+	fn send_route(&self, id: &str) -> NativeChatSendRoute {
+		block_on(self.store.append_user_message(
 			&self.ctx.product_id,
 			ROOM,
 			Some(id.into()),
@@ -98,8 +106,13 @@ impl Fixture {
 			None,
 			Some(1),
 		))
-		.unwrap();
-		assert_eq!(sent.route, NativeChatSendRoute::UserAction);
+		.unwrap()
+		.route
+	}
+
+	/// A runtime built after this one, on the same store, not installed yet.
+	fn next_runtime(&self) -> Arc<ChatUserActions> {
+		Arc::new(ChatUserActions::new(Weak::new(), Spawner::for_test(), self.timer.clone()))
 	}
 
 	fn status(&self, id: &str) -> ChatMessageStatus {
@@ -305,4 +318,55 @@ fn the_worker_that_registered_a_room_last_takes_its_actions() {
 	wait_until(|| older.sent().len() == 1, "registering again takes the room back");
 
 	assert_eq!((older.sent().len(), newer.sent().len()), (1, 1));
+}
+
+#[test]
+fn a_runtime_that_replaces_a_stopped_one_takes_a_room_once_its_worker_registers_it() {
+	// The host drops its runtime and builds another on the same long-lived
+	// store. The store must neither send into the stopped runtime nor keep
+	// the new one from registering, and the new one sends only for rooms its
+	// own Worker registered.
+	let mut fixture = fixture();
+	let stopped_worker = fixture.ready_worker(8);
+	let next = fixture.next_runtime();
+	drop(std::mem::replace(&mut fixture.actions, next));
+
+	let while_stopped = fixture.send_route("m1");
+	assert!(fixture.actions.install(fixture.store.clone()), "the next runtime takes the store");
+	let before_registration = fixture.send_route("m2");
+	let worker = fixture.ready_worker(9);
+	fixture.send("m3");
+	wait_until(|| worker.sent().len() == 1, "the next runtime's Worker takes the send");
+
+	assert_eq!(
+		(while_stopped, before_registration, stopped_worker.sent().len()),
+		(NativeChatSendRoute::MessagePosted, NativeChatSendRoute::MessagePosted, 0)
+	);
+}
+
+#[test]
+fn a_replaced_runtime_settles_its_own_actions_and_takes_no_new_ones() {
+	// Both runtimes live for a while, as when the host builds the next one
+	// before the last one has finished.
+	let mut fixture = fixture();
+	let replaced_worker = fixture.ready_worker(8);
+	fixture.send("m1");
+	wait_until(|| replaced_worker.sent().len() == 1, "the first runtime sends its action");
+	let next = fixture.next_runtime();
+	assert!(next.install(fixture.store.clone()), "the next runtime takes the store");
+	let replaced = std::mem::replace(&mut fixture.actions, next);
+
+	replaced_worker.answer(Ok(latest::ProductChatUserActionResponse::Acknowledged));
+	wait_until(|| fixture.status("m1") == ChatMessageStatus::Sent, "the late answer still counts");
+	let registration = block_on(replaced.register(&fixture.ctx.product_id, 8, ROOM));
+	let unregistered = fixture.send_route("m2");
+	let worker = fixture.ready_worker(9);
+	drop(replaced);
+	fixture.send("m3");
+	wait_until(|| worker.sent().len() == 1, "the next runtime keeps the store");
+
+	assert_eq!(
+		(registration, unregistered, replaced_worker.sent().len()),
+		(Err(CallError::Unsupported), NativeChatSendRoute::MessagePosted, 1)
+	);
 }
