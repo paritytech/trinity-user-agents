@@ -170,6 +170,7 @@ if (PEER_RELAY_URL && PEER_STORE === "product") {
   const conversation = new ProductKeptRoom({
     chat,
     peer: relayPeerLink(peerChannel(PEER_RELAY_URL, "product")),
+    storage: client.localStorage,
   });
   await conversation.start().then(
     (started) => {

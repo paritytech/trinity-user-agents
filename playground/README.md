@@ -319,6 +319,18 @@ line and unread badge with `setRoomPreview`. It talks on its own relay channel
 that does not show such rooms refuses the room, and the worker logs a warning
 without making another room.
 
+The product room guards against repeats the same way, under its own storage
+key and with the same limits. Its answer to a repeat is the message it keeps.
+A worker that starts again has lost the history, so for a repeat of an id it
+handed on before it keeps the message again from the repeat, under its id and
+time, without handing it on. It does not acknowledge the id alone, which would
+tell the host it keeps a message it no longer has. A repeat of a message the
+user deleted in the worker's life does not bring it back. Every other message
+from before the restart is gone from this device, as before. The link and
+failure rules are those of the room the host stores: a message too long is
+refused for good, and a link that is down leaves a message open and refuses
+an edit or a reaction.
+
 ## Deploy
 
 Pushes to `main` deploy automatically via the [Deploy Playground workflow](../.github/workflows/deploy-playground.yml). The steps below mirror that workflow and let you ship out-of-band, for example to test a branch against the live DotNS name.
