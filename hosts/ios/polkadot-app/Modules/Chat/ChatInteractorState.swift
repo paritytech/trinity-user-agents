@@ -18,6 +18,7 @@ actor ChatInteractorState {
     func onMessagesUpdate(
         _ messages: [Chat.LocalMessage],
         paging: ChatPagingState = .complete,
+        failedSends: [Chat.MessageId: ChatFailedSend] = [:],
         replyPreviews: [Chat.MessageId: Chat.LocalMessage] = [:],
         keptByProduct: Bool = false,
         isReady: Bool = true,
@@ -61,6 +62,7 @@ actor ChatInteractorState {
             newMessagesCount: unreadIndependentMessageIds.count
         )
         model.paging = paging
+        model.failedSends = failedSends
         model.replyPreviews = replyPreviews
         model.keptByProduct = keptByProduct
         model.isReady = isReady

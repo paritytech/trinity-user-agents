@@ -84,8 +84,8 @@ extension ChatEngine {
 
         return try await withThrowingTaskGroup(of: StoredEnd.self) { group in
             group.addTask {
-                for try await messages in store.roomMessagesStream(productId: ref.productId, roomId: ref.roomId) {
-                    continuation.yield(.complete(messages))
+                for try await feed in store.roomFeedStream(productId: ref.productId, roomId: ref.roomId) {
+                    continuation.yield(feed)
                 }
                 return .messagesEnded
             }

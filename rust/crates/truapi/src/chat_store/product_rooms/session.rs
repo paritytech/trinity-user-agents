@@ -1,9 +1,12 @@
 //! The open screen of one room whose product keeps its messages.
 
 use core::{fmt, mem, pin::pin, time::Duration};
-use std::sync::{
-	Arc, Mutex, MutexGuard,
-	atomic::{AtomicUsize, Ordering},
+use std::{
+	collections::BTreeSet,
+	sync::{
+		Arc, Mutex, MutexGuard,
+		atomic::{AtomicUsize, Ordering},
+	},
 };
 
 use futures::{
@@ -30,8 +33,11 @@ use super::{
 };
 use crate::{
 	NativeSubscription, Spawner,
-	chat_store::{self, ChatStoreError, SqliteChatStore},
-	host_logic::chat_rooms::{ChatUserActionVerdict, chat_product_room_action_verdict},
+	chat_store::{self, ChatStoreError, SqliteChatStore, outbox::WindowInput},
+	host_logic::chat_rooms::{
+		ChatOutboxEntry, ChatOutboxShown, ChatOutboxStatus, ChatUserActionVerdict,
+		chat_outbox_view, chat_product_room_action_verdict,
+	},
 	runtime::WorkerHold,
 	time::{Backoff, RealTimer, Timer},
 	unix_time::current_unix_millis,
@@ -64,6 +70,12 @@ pub struct NativeProductRoomMessage {
 	pub message: ChatMessage,
 	/// A message of another participant the user has not seen.
 	pub unread: bool,
+	/// A message of the user the product does not have yet, which the window
+	/// shows from the outbox of the signed-in account: on its way, or failed
+	/// and what the user can do about it. `None` for a message of the
+	/// product's pages.
+	#[uniffi(default)]
+	pub outbox: Option<ChatOutboxStatus>,
 }
 
 /// One end of the window of an open product room.
@@ -114,7 +126,8 @@ pub enum NativeProductRoomPage {
 /// How one action of the user in an open product room ended.
 #[derive(Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum NativeProductRoomActionOutcome {
-	/// The product took the action.
+	/// The outbox kept the action or the product took it. This is not a
+	/// delivery receipt. Follow the window for status changes.
 	Done,
 	/// The product did not take the action, or never received it. The
 	/// window shows what it showed before the action.
@@ -218,7 +231,9 @@ pub async fn open_product_room_with_timer(
 	};
 	let hold = link.hold_worker(&key.product_id);
 	let state = SessionState::new(generation, window, hold);
-	let (shown, shown_receiver) = watch::channel(Ok(state.snapshot()));
+	let account = store.signed_in_account();
+	let (shown, shown_receiver) =
+		watch::channel(Ok(ShownWindow { account, window: state.snapshot(account) }));
 	let session = Arc::new(ProductRoomSession {
 		key,
 		store: store.clone(),
@@ -230,10 +245,14 @@ pub async fn open_product_room_with_timer(
 		shown,
 		state: Mutex::new(state),
 	});
-	let delivery = spawner.spawn_observation(deliver(shown_receiver, observer, hub));
+	let delivery = spawner.spawn_observation(deliver(store.clone(), shown_receiver, observer, hub));
 	session.spawn_first_page(0);
 	let feed = spawner.spawn_observation(Arc::clone(&session).follow(events));
-	Ok(Arc::new(NativeProductRoom { session, observations: Mutex::new(vec![delivery, feed]) }))
+	let outbox = spawner.spawn_observation(Arc::clone(&session).follow_outbox());
+	Ok(Arc::new(NativeProductRoom {
+		session,
+		observations: Mutex::new(vec![delivery, feed, outbox]),
+	}))
 }
 
 #[uniffi::export]
@@ -267,9 +286,7 @@ impl NativeProductRoom {
 	}
 
 	/// Send a text the user wrote, as a reply to `reply_to` when given. The
-	/// window shows the message once the product created it. A window away
-	/// from the newest messages shows the newest page first, where the
-	/// message goes.
+	/// window shows the pending message at the newest end while it goes.
 	pub async fn send_text(
 		&self,
 		text: String,
@@ -353,6 +370,18 @@ async fn product_room_generation(
 }
 
 #[derive(Clone, PartialEq)]
+struct ShownWindow {
+	account: Option<[u8; 32]>,
+	window: NativeProductRoomWindow,
+}
+
+#[derive(PartialEq)]
+struct RoomOutbox {
+	account: [u8; 32],
+	entries: Vec<ChatOutboxEntry>,
+}
+
+#[derive(Clone, PartialEq)]
 enum ClosedBy {
 	Screen,
 	SourceChange,
@@ -361,16 +390,17 @@ enum ClosedBy {
 
 /// Hand `observer` the latest window until the session goes.
 async fn deliver(
-	mut shown: watch::Receiver<Result<NativeProductRoomWindow, ClosedBy>>,
+	store: SqliteChatStore,
+	mut shown: watch::Receiver<Result<ShownWindow, ClosedBy>>,
 	observer: Arc<dyn NativeProductRoomObserver>,
 	hub: Arc<ProductRoomHub>,
 ) {
 	loop {
 		let window = shown.borrow_and_update().clone();
 		match window {
-			Ok(window) => {
-				if !hub.ended() {
-					observer.on_window(window);
+			Ok(shown) => {
+				if shown.account == store.signed_in_account() && !hub.ended() {
+					observer.on_window(shown.window);
 				}
 			},
 			Err(ClosedBy::Screen) => return,
@@ -401,8 +431,12 @@ struct ProductRoomSession {
 	timer: Arc<dyn Timer>,
 	pending_deletes: Arc<AtomicUsize>,
 	spawner: Spawner,
-	shown: watch::Sender<Result<NativeProductRoomWindow, ClosedBy>>,
+	shown: watch::Sender<Result<ShownWindow, ClosedBy>>,
 	state: Mutex<SessionState>,
+}
+
+struct WindowOverlay {
+	message_id: String,
 }
 
 struct SessionState {
@@ -420,6 +454,9 @@ struct SessionState {
 	/// The next `Seen` to send, and whether one is on its way.
 	seen_next: Option<SeenMark>,
 	seen_sending: bool,
+	/// The outbox of the room for the signed-in account, oldest first.
+	outbox: Option<RoomOutbox>,
+	overlays: Vec<Arc<WindowOverlay>>,
 	hold: Option<WorkerHold>,
 	closed: bool,
 }
@@ -447,6 +484,8 @@ impl SessionState {
 			newer: Edge::Idle,
 			seen_next: None,
 			seen_sending: false,
+			outbox: None,
+			overlays: Vec::new(),
 			hold,
 			closed: false,
 		}
@@ -481,13 +520,29 @@ impl SessionState {
 		}
 	}
 
-	fn snapshot(&self) -> NativeProductRoomWindow {
-		let messages: Vec<NativeProductRoomMessage> = self
-			.window
-			.messages()
-			.into_iter()
-			.map(|WindowMessage { message, unread }| NativeProductRoomMessage { message, unread })
+	fn snapshot(&self, account: Option<[u8; 32]>) -> NativeProductRoomWindow {
+		let entries = match &self.outbox {
+			Some(outbox) if Some(outbox.account) == account => outbox.entries.as_slice(),
+			_ => &[],
+		};
+		let window = self.window.messages();
+		let unread: BTreeSet<String> = window
+			.iter()
+			.filter(|shown| shown.unread)
+			.map(|shown| shown.message.message_id.clone())
 			.collect();
+		let messages: Vec<NativeProductRoomMessage> = chat_outbox_view(
+			window.into_iter().map(|WindowMessage { message, .. }| message).collect(),
+			entries,
+			self.window.is_at_newest_end(),
+		)
+		.into_iter()
+		.map(|ChatOutboxShown { message, outbox }| NativeProductRoomMessage {
+			unread: unread.contains(&message.message_id),
+			message,
+			outbox,
+		})
+		.collect();
 		let waits_for_first_page =
 			!self.window.has_first_page() && self.readiness == NativeProductRoomReadiness::Loading;
 		let older = match self.older {
@@ -515,10 +570,14 @@ impl ProductRoomSession {
 	/// Show the window of `state`, and keep its newest page for the next
 	/// open.
 	fn emit(&self, state: &SessionState) {
-		if let Some(entry) = state.window.cache_entry() {
+		if let Some(mut entry) = state.window.cache_entry() {
+			entry.messages.retain(|message| {
+				!state.overlays.iter().any(|overlay| overlay.message_id == message.message_id)
+			});
 			self.hub.keep(self.key.clone(), state.generation, entry, &self.pending_deletes);
 		}
-		let window = state.snapshot();
+		let account = self.store.signed_in_account();
+		let window = ShownWindow { account, window: state.snapshot(account) };
 		// A change the screen cannot see, such as a seen mark that is no news,
 		// does not draw the window again.
 		self.shown.send_if_modified(|shown| {
@@ -695,9 +754,9 @@ impl ProductRoomSession {
 		// take that lock while borrowing the watch, including in a predicate.
 		shown
 			.wait_for(|window| {
-				!window
-					.as_ref()
-					.is_ok_and(|window| window.readiness == NativeProductRoomReadiness::Loading)
+				!window.as_ref().is_ok_and(|shown| {
+					shown.window.readiness == NativeProductRoomReadiness::Loading
+				})
 			})
 			.await
 			.is_ok_and(|window| window.is_ok())
@@ -740,6 +799,29 @@ impl ProductRoomSession {
 		text: String,
 		reply_to: Option<String>,
 	) -> NativeProductRoomActionOutcome {
+		let Some((epoch, generation)) = self.current() else { return refused_unsent() };
+		let missing_quote = reply_to.as_ref().is_some_and(|id| {
+			let state = self.lock();
+			state.readiness == NativeProductRoomReadiness::Ready &&
+				state.window.older_anchor().is_none() &&
+				state.window.is_at_newest_end() &&
+				!state.window.contains(id)
+		});
+		let input =
+			WindowInput::Message { text: text.clone(), reply_to: reply_to.clone(), missing_quote };
+		match self.queue_input(generation, input).await {
+			Ok(true) => {
+				if !self.lock().window.is_at_newest_end() {
+					self.spawn_first_page(epoch);
+				}
+				return NativeProductRoomActionOutcome::Done;
+			},
+			Err(ChatStoreError::UnknownMessage) => {
+				return NativeProductRoomActionOutcome::QuoteUnavailable;
+			},
+			Err(_) => return refused_unsent(),
+			Ok(false) => {},
+		}
 		let reply = reply_to.is_some();
 		let action = ChatUserAction::NewMessage {
 			body: ChatMessageBody::Text { text },
@@ -747,20 +829,17 @@ impl ProductRoomSession {
 			message_id: Some(chat_store::new_message_id()),
 			timestamp: Some(current_unix_millis()),
 		};
-		let Some((epoch, generation)) = self.current() else {
-			return refused_unsent();
-		};
 		// The window adds a new message only at the newest end, whether the
 		// product created it or its feed brings it.
 		let at_newest_end = self.lock().window.is_at_newest_end();
 		if !at_newest_end {
 			self.spawn_first_page(epoch);
-			if !self.wait_for_first_page().await ||
-				self.current() != Some((epoch, generation)) ||
-				!self.lock().window.is_at_newest_end()
-			{
+			if !self.wait_for_first_page().await || !self.lock().window.is_at_newest_end() {
 				return refused_unsent();
 			}
+		}
+		if self.current() != Some((epoch, generation)) {
+			return refused_unsent();
 		}
 		let answer = self.send(generation, action).await;
 		if self.current() != Some((epoch, generation)) {
@@ -782,8 +861,26 @@ impl ProductRoomSession {
 		self.outcome("message", answer)
 	}
 
+	async fn queue_input(
+		&self,
+		generation: u32,
+		input: WindowInput,
+	) -> Result<bool, ChatStoreError> {
+		input.queue(&self.store, self.key.clone(), generation, self.hub.clone()).await
+	}
+
 	async fn edit(&self, message_id: &str, text: String) -> NativeProductRoomActionOutcome {
-		let begun = self.begin(|window| window.begin_edit(message_id, text, current_unix_millis()));
+		let Some((_, generation)) = self.current() else { return refused_unsent() };
+		match self
+			.queue_input(generation, WindowInput::Edit(message_id.to_owned(), text.clone()))
+			.await
+		{
+			Ok(true) => return NativeProductRoomActionOutcome::Done,
+			Err(_) => return refused_unsent(),
+			Ok(false) => {},
+		}
+		let begun = self
+			.begin(message_id, |window| window.begin_edit(message_id, text, current_unix_millis()));
 		self.ask_undoable("edit", begun).await
 	}
 
@@ -792,7 +889,16 @@ impl ProductRoomSession {
 		message_id: &str,
 		emoji: String,
 	) -> NativeProductRoomActionOutcome {
-		let begun = self.begin(|window| window.begin_reaction(message_id, emoji));
+		let Some((_, generation)) = self.current() else { return refused_unsent() };
+		match self
+			.queue_input(generation, WindowInput::Toggle(message_id.to_owned(), emoji.clone()))
+			.await
+		{
+			Ok(true) => return NativeProductRoomActionOutcome::Done,
+			Err(_) => return refused_unsent(),
+			Ok(false) => {},
+		}
+		let begun = self.begin(message_id, |window| window.begin_reaction(message_id, emoji));
 		self.ask_undoable("reaction", begun).await
 	}
 
@@ -833,6 +939,7 @@ impl ProductRoomSession {
 	/// not hold its message or is gone.
 	fn begin(
 		&self,
+		message_id: &str,
 		change: impl FnOnce(&mut ProductRoomWindow) -> Option<(ChatUserAction, WindowUndo)>,
 	) -> Option<Begun> {
 		let mut state = self.lock();
@@ -840,8 +947,10 @@ impl ProductRoomSession {
 			return None;
 		}
 		let (action, undo) = change(&mut state.window)?;
+		let overlay = Arc::new(WindowOverlay { message_id: message_id.to_owned() });
+		state.overlays.push(overlay.clone());
 		self.emit(&state);
-		Some(Begun { epoch: state.epoch, generation: state.generation, action, undo })
+		Some(Begun { epoch: state.epoch, generation: state.generation, action, undo, overlay })
 	}
 
 	async fn ask_undoable(
@@ -849,14 +958,16 @@ impl ProductRoomSession {
 		kind: &'static str,
 		begun: Option<Begun>,
 	) -> NativeProductRoomActionOutcome {
-		let Some(Begun { epoch, generation, action, undo }) = begun else {
+		let Some(Begun { epoch, generation, action, undo, overlay }) = begun else {
 			return refused_unsent();
 		};
-		let answer = self.send(generation, action).await;
-		let outcome = self.outcome(kind, answer);
-		if matches!(outcome, NativeProductRoomActionOutcome::Refused { .. }) {
-			self.update(epoch, |state| state.window.undo(undo));
-		}
+		let outcome = self.outcome(kind, self.send(generation, action).await);
+		self.update(epoch, |state| {
+			state.overlays.retain(|current| !Arc::ptr_eq(current, &overlay));
+			if matches!(outcome, NativeProductRoomActionOutcome::Refused { .. }) {
+				state.window.undo(undo);
+			}
+		});
 		outcome
 	}
 
@@ -1024,6 +1135,38 @@ impl ProductRoomSession {
 		}
 	}
 
+	/// Re-read the outbox after each commit, including account changes.
+	async fn follow_outbox(self: Arc<Self>) {
+		let mut commits = self.store.observe_revisions();
+		while let Some(commit) = commits.next().await {
+			if let Err(error) = commit {
+				warn!(?error, "could not observe chat outbox changes");
+				continue;
+			}
+			let entries = match self.store.signed_in_account() {
+				Some(account) => {
+					match self.store.outbox(&account, &self.key.product_id, &self.key.room_id).await
+					{
+						Ok(entries) => Some(RoomOutbox { account, entries }),
+						Err(error) => {
+							warn!(?error, "could not read the product room outbox");
+							None
+						},
+					}
+				},
+				None => None,
+			};
+			let mut state = self.lock();
+			if state.closed || self.hub.ended() {
+				return;
+			}
+			if state.outbox != entries {
+				state.outbox = entries;
+				self.emit(&state);
+			}
+		}
+	}
+
 	/// Start the window again after the room changed its configuration.
 	/// Answers whether the room still keeps its messages in the product.
 	async fn restart(self: &Arc<Self>) -> bool {
@@ -1039,6 +1182,7 @@ impl ProductRoomSession {
 			state.epoch += 1;
 			state.generation = generation;
 			state.window = ProductRoomWindow::new(WindowLimits::SCREEN);
+			state.overlays.clear();
 			state.readiness = NativeProductRoomReadiness::Loading;
 			state.older = Edge::Idle;
 			state.newer = Edge::Idle;
@@ -1055,6 +1199,7 @@ impl ProductRoomSession {
 
 /// An action the window shows already, on its way to the product.
 struct Begun {
+	overlay: Arc<WindowOverlay>,
 	epoch: u64,
 	generation: u32,
 	action: ChatUserAction,

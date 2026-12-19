@@ -23,6 +23,31 @@ struct ProductRoomSentMessage: Sendable {
     let hostPostsToProduct: Bool
 }
 
+extension ChatFailedSend {
+    /// What the user can do with a message the outbox says failed. Nil for a message on its way: the core sends it
+    /// again by itself.
+    init?(_ row: NativeChatMessage) {
+        guard row.author == .user, row.status == .failed,
+              case let .failed(failure, retryable) = row.outbox else { return nil }
+        if case .stale = failure, case .text = row.body {
+            self.init(canRetry: false, canSendAgain: true)
+        } else {
+            self.init(canRetry: retryable, canSendAgain: false)
+        }
+    }
+
+    /// The failed messages of the user among `rows`, by message id.
+    static func byMessage(in rows: [NativeChatMessage]) -> [Chat.MessageId: ChatFailedSend] {
+        var failed: [Chat.MessageId: ChatFailedSend] = [:]
+        for row in rows {
+            if let failedSend = ChatFailedSend(row) {
+                failed[row.messageId] = failedSend
+            }
+        }
+        return failed
+    }
+}
+
 /// The Rust-owned product-room store, in the chat models the host already draws.
 ///
 /// One handle serves every product room: the app opens the file once and native readers and writers
@@ -44,6 +69,19 @@ protocol ProductRoomStoring: Sendable {
         afterOrder: Int64?,
         limit: Int?
     ) async throws -> [Chat.LocalMessage]
+
+    /// What the screen shows of a room whose messages the host stores: every message, and the messages of the user
+    /// that cannot reach the product.
+    func feed(productId: String, roomId: String) async throws -> ChatFeed
+
+    /// Sends a message of the user that failed again under its id, when its failure allows it. Answers whether it
+    /// goes again.
+    func retryOutboxMessage(productId: String, roomId: String, messageId: String) async throws -> Bool
+
+    func resendStaleText(productId: String, roomId: String, messageId: String) async throws -> Bool
+
+    /// Drops a message of the user that failed. Answers whether it was dropped.
+    func discardOutboxMessage(productId: String, roomId: String, messageId: String) async throws -> Bool
 
     /// The versions of one message the edit history sheet lists, newest first, each at the time it was saved.
     func editHistory(productId: String, roomId: String, messageId: String) async throws -> [Chat.LocalMessage]
@@ -202,6 +240,15 @@ enum ProductRoomStoreError: Error, Equatable {
         func roomMessagesStream(productId: String, roomId: String) -> AnyAsyncSequence<[Chat.LocalMessage]> {
             ChatStoreObservation.snapshots(revisions: revisions) { [self] in
                 try await messages(productId: productId, roomId: roomId, afterOrder: nil, limit: nil)
+            }
+            .eraseToAnyAsyncSequence()
+        }
+
+        /// What the screen shows of a room whose messages the host stores, re-read whenever the store's revision
+        /// moves.
+        func roomFeedStream(productId: String, roomId: String) -> AnyAsyncSequence<ChatFeed> {
+            ChatStoreObservation.snapshots(revisions: revisions) { [self] in
+                try await feed(productId: productId, roomId: roomId)
             }
             .eraseToAnyAsyncSequence()
         }

@@ -78,6 +78,12 @@ protocol ChatInteractorInputProtocol: AnyObject {
     func loadNewerMessages()
     /// Asks for pages until the message is in the window.
     func jump(to messageId: Chat.MessageId)
+    /// Sends a message of the user that failed again under its id.
+    func retryFailedSend(messageId: Chat.MessageId)
+    /// Sends the text of a message of the user that failed again as a new message.
+    func sendFailedTextAgain(messageId: Chat.MessageId)
+    /// Drops a message of the user that failed.
+    func discardFailedSend(messageId: Chat.MessageId)
 }
 
 @MainActor

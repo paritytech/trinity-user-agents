@@ -815,6 +815,42 @@
         }
       }
     },
+    "chat.outbox.discard" : {
+      "comment" : "Message menu action that drops a message of the user that could not be sent",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete"
+          }
+        }
+      }
+    },
+    "chat.outbox.retry" : {
+      "comment" : "Message menu action that sends a message of the user that failed again",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Try Again"
+          }
+        }
+      }
+    },
+    "chat.outbox.sendAgain" : {
+      "comment" : "Message menu action that sends the text of a message that can no longer go as a new message",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Send as New Message"
+          }
+        }
+      }
+    },
     "Chat.peerLeft" : {
       "extractionState" : "manual",
       "localizations" : {

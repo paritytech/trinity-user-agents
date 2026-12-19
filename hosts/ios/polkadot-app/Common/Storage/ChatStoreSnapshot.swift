@@ -15,7 +15,7 @@ import SQLite3
 /// native rows still exist as the backup and are counted natively, and Rust adds nothing.
 struct ChatStoreSnapshot: Equatable, Sendable {
     /// Must match `CHAT_SCHEMA_VERSION` in `chat_store/migration.rs`.
-    static let expectedSchemaVersion: UInt32 = 2
+    static let expectedSchemaVersion: UInt32 = 3
 
     /// Whether the file was read on the expected schema version.
     let ready: Bool

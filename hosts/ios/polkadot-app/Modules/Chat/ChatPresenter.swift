@@ -191,24 +191,12 @@ private extension ChatPresenter {
             toggleReaction: { [weak self] messageId, emoji in
                 self?.interactor.toggleReaction(messageId: messageId, emoji: emoji)
             },
-            showReactionDetails: { [weak self] messageId in
-                self?.handleShowReactionDetails(for: messageId)
-            },
-            acceptChatRequest: { [weak self] in
-                self?.interactor.acceptChatRequest()
-            },
-            declineChatRequest: { [weak self] in
-                self?.handleDeclineChatRequest()
-            },
-            cancelChatRequest: { [weak self] in
-                self?.handleCancelChatRequest()
-            },
-            showEditHistory: { [weak self] messageId in
-                self?.handleShowEditHistory(for: messageId)
-            },
-            showFile: { [weak self] url in
-                self?.handleShowFile(at: url)
-            },
+            showReactionDetails: { [weak self] in self?.handleShowReactionDetails(for: $0) },
+            acceptChatRequest: { [weak self] in self?.interactor.acceptChatRequest() },
+            declineChatRequest: { [weak self] in self?.handleDeclineChatRequest() },
+            cancelChatRequest: { [weak self] in self?.handleCancelChatRequest() },
+            showEditHistory: { [weak self] in self?.handleShowEditHistory(for: $0) },
+            showFile: { [weak self] in self?.handleShowFile(at: $0) },
             processAction: { [weak self] action in
                 self?.interactor.processAction(action)
             },
@@ -232,7 +220,10 @@ private extension ChatPresenter {
                 Task {
                     @MainActor in self?.handleReclaimTransfer(for: messageId)
                 }
-            }
+            },
+            retryFailedSend: { [weak self] in self?.interactor.retryFailedSend(messageId: $0) },
+            sendFailedTextAgain: { [weak self] in self?.interactor.sendFailedTextAgain(messageId: $0) },
+            discardFailedSend: { [weak self] in self?.interactor.discardFailedSend(messageId: $0) }
         )
 
         var viewModel = viewModelFactory.viewModel(

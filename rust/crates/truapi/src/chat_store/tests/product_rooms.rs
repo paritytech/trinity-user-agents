@@ -2,6 +2,7 @@
 //! database, its open screen shows what the product gives, and the user's
 //! actions go to the product only while the room keeps its messages there.
 
+mod outbox;
 mod ownership;
 mod recovery;
 mod worker;
@@ -31,6 +32,7 @@ use crate::{
 	chat_store::product_rooms::{
 		ProductRoomEvent, WindowCacheEntry, WindowLimits, open_product_room,
 	},
+	host_logic::chat_rooms::{ChatOutboxFailure, ChatOutboxStatus, ChatOutboxStep},
 	platform::HostInfo,
 	runtime::{ChatUserActionLink, ChatUserActions, RuntimeServices, WorkerHold},
 	test_support::{self, wait_until},
@@ -444,6 +446,85 @@ fn a_refused_edit_is_undone_and_carries_the_reason_of_the_product() {
 	wait_until(
 		|| screen.last().unwrap().messages[0].message.body == before,
 		"the screen shows the message as before the edit",
+	);
+}
+
+/// The id, status and outbox status of each message the screen shows last.
+fn shown_outbox(screen: &Screen) -> Vec<(String, ChatMessageStatus, Option<ChatOutboxStatus>)> {
+	let messages = screen.last().map(|window| window.messages).unwrap_or_default();
+	messages
+		.into_iter()
+		.map(|shown| (shown.message.message_id, shown.message.status, shown.outbox))
+		.collect()
+}
+
+// What the user sent shows at once, after the newest page, until the product
+// has it: on its way, then why it failed and whether a retry can help. A
+// message of another account never shows, and one the user discards goes.
+#[test]
+fn the_window_shows_the_outbox_of_the_signed_in_account() {
+	const ACCOUNT: [u8; 32] = [7; 32];
+	let (_dir, store, ctx, _) = kept_room();
+	let session = crate::host_logic::session::SessionState::new();
+	session.set_session(outbox_session(ACCOUNT));
+	let _binding = store.bind_outbox(session.clone(), &Spawner::for_test());
+	let text = |text: &str| ChatMessageBody::Text { text: text.into() };
+	let enqueue = |account: &[u8; 32], label: &str| {
+		block_on(store.enqueue_product_message(account, &ctx.product_id, ROOM, text(label), None))
+			.expect("the message waits in the outbox")
+	};
+	let mine = enqueue(&ACCOUNT, "mine");
+	enqueue(&[9; 32], "theirs");
+	let product = Arc::new(ScriptedProduct::default());
+	product.pages.lock().unwrap().push(page(vec![contact("m1")]));
+	let (_room, screen) = open(&store, &ctx, &product);
+	let mine_id = mine.message_id.as_str();
+	wait_until(
+		|| screen.ready() && screen.ids() == ["m1", mine_id],
+		"the waiting message shows after the newest page",
+	);
+	let waiting = shown_outbox(&screen);
+	session.clear_session();
+	wait_until(|| screen.ids() == ["m1"], "signing out hides the pending message");
+	session.set_session(outbox_session(ACCOUNT));
+	wait_until(|| screen.ids() == ["m1", mine_id], "signing in restores the pending message");
+
+	let next = block_on(store.outbox_next(&ACCOUNT, &ctx.product_id, ROOM))
+		.unwrap()
+		.expect("the message waits");
+	let gave_up = ChatOutboxStep::GaveUp { reason: "no answer" };
+	block_on(store.settle_outbox_action(&ctx.product_id, ROOM, next, gave_up, &Default::default()))
+		.unwrap();
+	let failed = ChatOutboxStatus::Failed { failure: ChatOutboxFailure::GaveUp, retryable: true };
+	wait_until(
+		|| {
+			shown_outbox(&screen)
+				.last()
+				.is_some_and(|shown| shown.2.as_ref() == Some(&failed))
+		},
+		"the failed message shows why",
+	);
+	let native = NativeChatStore { store: Arc::new(store.clone()), revisions: Mutex::default() };
+	let discarded = block_on(native.discard_outbox_message(
+		ctx.product_id.clone(),
+		ROOM.into(),
+		mine.message_id.clone(),
+	));
+	wait_until(|| screen.ids() == ["m1"], "the discarded message goes");
+
+	assert_eq!(
+		(waiting, discarded),
+		(
+			vec![
+				("m1".to_owned(), ChatMessageStatus::Delivered, None),
+				(
+					mine.message_id.clone(),
+					ChatMessageStatus::Preparing,
+					Some(ChatOutboxStatus::Sending)
+				),
+			],
+			Ok(true),
+		)
 	);
 }
 

@@ -122,6 +122,28 @@ struct RustNativeProductRoomStoreTests {
         #expect(try await list.next() == nil)
     }
 
+    /// Only the account signed in on the runtime that installed the store retries or drops its messages. A store
+    /// no runtime installed has no such account, so nothing of the user's changes.
+    @Test(.timeLimit(.minutes(1)))
+    func withoutASignedInAccountNoMessageGoesAgainOrAway() async throws {
+        let (store, _, _, directory) = try await makeStore()
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let product = "sample.testnet"
+        _ = try await store.placeRoom(productId: product, roomId: "room", name: "Room")
+        _ = try await store.appendUserMessage(
+            productId: product, roomId: "room", messageId: "one", content: .text("hello"), replyTo: nil, timestamp: nil
+        )
+
+        let feed = try await store.feed(productId: product, roomId: "room")
+        let retried = try await store.retryOutboxMessage(productId: product, roomId: "room", messageId: "one")
+        let resent = try await store.resendStaleText(productId: product, roomId: "room", messageId: "one")
+        let discarded = try await store.discardOutboxMessage(productId: product, roomId: "room", messageId: "one")
+
+        #expect(feed.messages.map(\.messageId) == ["one"])
+        #expect(feed.failedSends.isEmpty)
+        #expect(!retried && !resent && !discarded)
+    }
+
     @MainActor
     @Test func editHistoryExcludesEditsOfOtherMessagesInTheSameRoom() async throws {
         let (store, handle, _, directory) = try await makeStore()

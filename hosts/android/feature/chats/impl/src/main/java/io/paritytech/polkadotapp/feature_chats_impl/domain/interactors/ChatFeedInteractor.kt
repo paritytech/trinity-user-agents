@@ -59,6 +59,7 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.extension.reclaimGrou
 import io.paritytech.polkadotapp.feature_chats_impl.domain.identitySigning.IdentitySigningConsent
 import io.paritytech.polkadotapp.feature_chats_impl.domain.identitySigning.IdentitySigningConsentUseCase
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatDisplay
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatFailedSend
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatMessagePage
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatPagingState
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatUserInputState
@@ -224,6 +225,20 @@ class ChatFeedInteractor @Inject internal constructor(
     /** False for a chat whose reactions the caller changes itself with [addUserReaction] and [removeUserReaction]. */
     suspend fun toggleProductKeptReaction(chatId: ChatId, messageId: ChatMessageId, emoji: String): Boolean =
         productRooms.ref(chatId)?.let { productRooms.toggleProductKeptReaction(it, messageId, emoji) } ?: false
+
+    /** The messages of the user that cannot reach the product, with what the user can do about each. */
+    fun subscribeFailedSends(chatId: ChatId): Flow<Map<ChatMessageId, ChatFailedSend>> = flowOfAll {
+        productRooms.ref(chatId)?.let { productRooms.failedSendsFlow(it) } ?: flowOfValue(emptyMap())
+    }.inBackground()
+
+    suspend fun retryFailedSend(chatId: ChatId, messageId: ChatMessageId): Boolean =
+        productRooms.ref(chatId)?.let { productRooms.retryFailedSend(it, messageId) } ?: false
+
+    suspend fun sendFailedTextAgain(chatId: ChatId, messageId: ChatMessageId): Boolean =
+        productRooms.ref(chatId)?.let { productRooms.sendFailedTextAgain(it, messageId) } ?: false
+
+    suspend fun discardFailedSend(chatId: ChatId, messageId: ChatMessageId): Boolean =
+        productRooms.ref(chatId)?.let { productRooms.discardFailedSend(it, messageId) } ?: false
 
     fun subscribePeerSeenOrder(chatId: ChatId): Flow<Long> {
         return when (chatId.chatVariant()) {

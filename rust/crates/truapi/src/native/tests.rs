@@ -5426,7 +5426,11 @@ fn installing_the_chat_store_does_not_enable_chat_without_callbacks() {
 /// the message takes the `MessagePosted` route and no user action goes out.
 #[test]
 fn a_registered_room_sends_the_users_message_once_as_a_user_action() {
-	use futures::SinkExt;
+	use core::pin::pin;
+	use futures::{
+		SinkExt,
+		future::{self, Either},
+	};
 	use parity_scale_codec::{Decode, Encode};
 	use tokio_tungstenite::tungstenite::Message as WsMessage;
 	use truapi::versioned::chat::{
@@ -5459,7 +5463,13 @@ fn a_registered_room_sends_the_users_message_once_as_a_user_action() {
 			},
 		};
 		ws.send(WsMessage::Binary(frame.encode())).await.expect("send request");
-		next_frame(ws, |frame| frame.request_id == request_id).await.payload.value
+		next_frame(ws, |frame| {
+			assert!(!is_user_action(frame), "an extra user action preceded the response");
+			frame.request_id == request_id
+		})
+		.await
+		.payload
+		.value
 	}
 
 	async fn next_frame(
@@ -5594,7 +5604,7 @@ fn a_registered_room_sends_the_users_message_once_as_a_user_action() {
 			},
 		};
 		ws.send(WsMessage::Binary(answer.encode())).await.expect("send the answer");
-		let status = || {
+		let status = |id: &str| {
 			futures::executor::block_on(store.messages(
 				product_id.clone(),
 				room_id.clone(),
@@ -5603,44 +5613,70 @@ fn a_registered_room_sends_the_users_message_once_as_a_user_action() {
 			))
 			.unwrap()
 			.into_iter()
-			.find(|message| message.message_id == "m1")
+			.find(|message| message.message_id == id)
 			.unwrap()
 			.status
 		};
 		tokio::time::timeout(std::time::Duration::from_secs(10), async {
-			while status() != truapi::latest::ChatMessageStatus::Sent {
+			while status("m1") != truapi::latest::ChatMessageStatus::Sent {
 				tokio::time::sleep(std::time::Duration::from_millis(10)).await;
 			}
 		})
 		.await
 		.expect("the acknowledged send is Sent");
 
-		// A Worker whose Chat surface is unbound never receives the action, so
-		// the message fails instead of waiting.
 		execution.set_chat_enabled(false);
-		assert_eq!(append("unbound", &room_id).route, NativeChatSendRoute::UserAction);
-		let failed = || {
-			futures::executor::block_on(store.messages(
-				product_id.clone(),
-				room_id.clone(),
-				None,
-				None,
-			))
-			.unwrap()
-			.into_iter()
-			.any(|message| {
-				message.message_id == "unbound" &&
-					message.status == truapi::latest::ChatMessageStatus::Failed
-			})
+		let unbound = append("unbound", &room_id);
+		assert_eq!(unbound.route, NativeChatSendRoute::UserAction);
+		let core = store.core();
+		let account = core.signed_in_account().expect("the test host is signed in");
+		let denied = async {
+			loop {
+				let entries = core.outbox(&account, &product_id, &room_id).await.unwrap();
+				if let [entry] = entries.as_slice() && entry.refusals > 0 {
+					return entry.next_action().expect("the denied send is still pending");
+				}
+				tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+			}
 		};
+		let frame = next_frame(&mut ws, is_user_action);
+		let pending = match future::select(pin!(frame), pin!(denied)).await {
+			Either::Left(_) => panic!("the unbound Worker received a user action"),
+			Either::Right((pending, _)) => pending,
+		};
+		assert_eq!(status("unbound"), truapi::latest::ChatMessageStatus::Preparing);
+		execution.set_chat_enabled(true);
+		let rebound = next_frame(&mut ws, is_user_action).await;
+		let ProductChatUserActionRequest::V2(request) =
+			Decode::decode(&mut &rebound.payload.value[..]).unwrap();
+		assert_eq!(request.room_id, room_id);
+		assert_eq!(request.action, pending);
+		assert!(
+			matches!(request.action, truapi::latest::ChatUserAction::NewMessage {
+				message_id: Some(id), timestamp: Some(9), ..
+			} if id == unbound.message.message_id),
+			"rebinding preserves the original id and timestamp"
+		);
+		let reply = ProtocolMessage {
+			request_id: rebound.request_id,
+			payload: Payload {
+				message_type: MESSAGE_TYPE_RECEIVE,
+				value: answer.payload.value,
+				..rebound.payload
+			},
+		};
+		ws.send(WsMessage::Binary(reply.encode())).await.unwrap();
 		tokio::time::timeout(std::time::Duration::from_secs(10), async {
-			while !failed() {
+			while status("unbound") != truapi::latest::ChatMessageStatus::Sent {
 				tokio::time::sleep(std::time::Duration::from_millis(10)).await;
 			}
 		})
 		.await
-		.expect("the unsent message fails");
-		execution.set_chat_enabled(true);
+		.expect("the rebound Worker acknowledged the original message");
+		assert!(
+			core.outbox(&account, &product_id, &room_id).await.unwrap().is_empty(),
+			"nothing can retry after acceptance"
+		);
 
 		call(&mut ws, "chat_create_room", "c:again", create.encode()).await;
 		assert_eq!(append("after", &room_id).route, NativeChatSendRoute::MessagePosted);

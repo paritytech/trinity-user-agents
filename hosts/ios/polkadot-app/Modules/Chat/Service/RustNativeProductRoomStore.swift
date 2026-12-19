@@ -94,7 +94,7 @@ extension RustNativeProductRoomStore {
         }
     }
 
-    private func nativeMessages(
+    func nativeMessages(
         productId: String,
         roomId: String,
         afterOrder: Int64?,

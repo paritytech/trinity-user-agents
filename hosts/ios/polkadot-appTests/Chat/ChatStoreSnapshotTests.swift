@@ -130,7 +130,7 @@ struct ChatStoreSnapshotTests {
         #expect(snapshot.productIds == ["jollity.paseo"])
     }
 
-    @Test("a file on another schema version reads as empty", arguments: [0, 1, 3])
+    @Test("a file on another schema version reads as empty", arguments: [0, 1, 2, 4])
     func wrongSchema(version: Int) throws {
         let path = try makeDatabase { db in
             try exec("PRAGMA user_version = \(version)", on: db)

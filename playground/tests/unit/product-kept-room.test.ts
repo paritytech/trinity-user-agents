@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { errAsync, okAsync } from "neverthrow";
+import { bytesToHex } from "@parity/truapi/scale";
 import type {
   ChatFeedUpdate,
   ChatMessage,
@@ -8,9 +9,11 @@ import type {
 } from "@parity/truapi";
 import {
   PRODUCT_KEPT_ROOM_SOURCE,
+  PRODUCT_SENT_STORAGE_KEY,
   ProductKeptRoom,
   type ProductKeptChat,
 } from "../../worker/product-kept-room";
+import { SENT_IDS_KEPT, type SentStorage } from "../../worker/sent-ids";
 import { startPeerRelay } from "../../scripts/peer-relay";
 import {
   parsePeerEvent,
@@ -19,6 +22,8 @@ import {
 } from "../../worker/relay-peer-link";
 import {
   PEER,
+  PEER_TEXT_MAX_BYTES,
+  SENT_STORAGE_KEY,
   USER_ACTIONS_ROOM_SOURCE,
   type PeerEvent,
   type PeerLink,
@@ -38,6 +43,8 @@ class Device {
   readonly created: { roomIdSource: string; config: unknown }[] = [];
   readonly registered: string[] = [];
   keepsProductRooms = true;
+  /** Product-scoped storage that, like the host's, outlives a worker. */
+  readonly stored = new Map<string, string>();
   private answer!: ProductKeptRoom["answer"];
   page!: ProductKeptRoom["page"];
 
@@ -79,8 +86,25 @@ class Device {
     return chat as unknown as ProductKeptChat;
   }
 
+  storage(): SentStorage {
+    const storage = {
+      read: ({ key }: { key: string }) =>
+        okAsync({ value: this.stored.get(key) }),
+      write: ({ key, value }: { key: string; value: string }) => {
+        this.stored.set(key, value);
+        return okAsync<undefined, never>(undefined);
+      },
+    };
+    return storage as unknown as SentStorage;
+  }
+
+  /** Start a worker, as the host does after the app or the worker restarts. */
   async start(peer: PeerLink) {
-    return new ProductKeptRoom({ chat: this.chat(), peer }).start();
+    return new ProductKeptRoom({
+      chat: this.chat(),
+      peer,
+      storage: this.storage(),
+    }).start();
   }
 
   act(action: ProductChatUserActionRequest["action"]) {
@@ -101,6 +125,7 @@ class Device {
 function linkedPair(): {
   links: [PeerLink, PeerLink];
   deliver: () => Promise<void>;
+  pending: () => number;
   up: { value: boolean };
 } {
   const sides: ((event: PeerEvent) => void)[] = [() => {}, () => {}];
@@ -118,6 +143,7 @@ function linkedPair(): {
   return {
     links: [link(0), link(1)],
     up,
+    pending: () => queue.length,
     deliver: async () => {
       while (queue.length > 0) {
         const [side, event] = queue.shift()!;
@@ -384,11 +410,31 @@ describe("ProductKeptRoom", () => {
     });
   });
 
-  test("a message the link cannot take is refused, and the host asking again gets the kept one", async () => {
+  test("a link that is down leaves a message open, and the host asking again gets the kept one", async () => {
+    // Nothing reached the other device, so the message stays open for the
+    // host to send again under its id; a reaction has no id, so it is
+    // refused and the host undoes it.
     const { alice, bob, pair } = await conversation();
     pair.up.value = false;
-    const refused = await alice.act(newMessage("a1", "hi"));
-    expect(refused._unsafeUnwrapErr()).toEqual({
+    const open = await alice.act(newMessage("a1", "hi"));
+    expect(open._unsafeUnwrapErr()).toEqual({
+      tag: "HostFailure",
+      value: { reason: "The other device is not reachable." },
+    });
+    expect(await alice.history()).toEqual([]);
+
+    pair.up.value = true;
+    const sent = await alice.act(newMessage("a1", "hi"));
+    const again = await alice.act(newMessage("a1", "hi"));
+    pair.up.value = false;
+    const reaction = await alice.act({
+      tag: "ReactionPlaced",
+      value: { messageId: "a1", emoji: "👍" },
+    });
+    pair.up.value = true;
+    await pair.deliver();
+    expect(again._unsafeUnwrap()).toEqual(sent._unsafeUnwrap());
+    expect(reaction._unsafeUnwrapErr()).toEqual({
       tag: "Domain",
       value: {
         tag: "V2",
@@ -398,14 +444,146 @@ describe("ProductKeptRoom", () => {
         },
       },
     });
-    expect(await alice.history()).toEqual([]);
-
-    pair.up.value = true;
-    const sent = await alice.act(newMessage("a1", "hi"));
-    const again = await alice.act(newMessage("a1", "hi"));
-    await pair.deliver();
-    expect(again._unsafeUnwrap()).toEqual(sent._unsafeUnwrap());
     expect(bob.feed.filter((update) => update.tag === "New")).toHaveLength(1);
+  });
+
+  test("a message too long for the other device is refused for good", async () => {
+    const { alice, pair } = await conversation();
+
+    const refused = await alice.act(
+      newMessage("a1", "é".repeat(PEER_TEXT_MAX_BYTES / 2 + 1)),
+    );
+
+    expect(refused._unsafeUnwrapErr()).toEqual({
+      tag: "Domain",
+      value: {
+        tag: "V2",
+        value: {
+          tag: "Rejected",
+          value: { reason: "The message is too long for the other device." },
+        },
+      },
+    });
+    expect([await alice.history(), pair.pending()]).toEqual([[], 0]);
+  });
+
+  test("a repeat after a worker restart is kept again, not handed on twice and not lost", async () => {
+    // The host did not get the first answer, and the worker stopped with the
+    // history in memory. Answering from the remembered id alone would tell
+    // the host the product has a message it no longer has.
+    const { alice, bob, pair } = await conversation();
+    const first = await alice.act(newMessage("a1", "hi"));
+    await pair.deliver();
+
+    await alice.start(pair.links[0]);
+    const repeated = await alice.act(newMessage("a1", "hi"));
+    const handed = pair.pending();
+
+    expect(repeated._unsafeUnwrap()).toEqual(first._unsafeUnwrap());
+    expect((await alice.history()).map((message) => message.messageId)).toEqual(
+      ["a1"],
+    );
+    expect(handed).toBe(0);
+    expect(bob.feed.filter((update) => update.tag === "New")).toHaveLength(1);
+  });
+
+  test("a repeat of a message the user deleted does not bring it back", async () => {
+    const { alice, pair } = await conversation();
+    await alice.act(newMessage("a1", "hi"));
+    await alice.act({ tag: "DeleteMessage", value: { messageId: "a1" } });
+
+    const repeated = await alice.act(newMessage("a1", "hi"));
+    await pair.deliver();
+
+    expect(repeated._unsafeUnwrap()).toEqual({ tag: "Acknowledged" });
+    expect(await alice.history()).toEqual([]);
+  });
+
+  test("neither a host retry nor a replay from the peer restores a deletion after restart", async () => {
+    const { alice, bob, pair } = await conversation();
+    await alice.act(newMessage("a1", "hi"));
+    await pair.deliver();
+    await alice.act({ tag: "DeleteMessage", value: { messageId: "a1" } });
+    await pair.deliver();
+    const shown = bob.feed.length;
+
+    await alice.start(pair.links[0]);
+    await bob.start(pair.links[1]);
+    const repeated = await alice.act(newMessage("a1", "hi"));
+    expect(repeated._unsafeUnwrap()).toEqual({ tag: "Acknowledged" });
+    expect(pair.pending()).toBe(0);
+    await pair.links[0].send({
+      kind: "message",
+      messageId: "a1",
+      text: "hi",
+      at: 5,
+    });
+    await pair.deliver();
+
+    expect(await alice.history()).toEqual([]);
+    expect(await bob.history()).toEqual([]);
+    expect(bob.feed).toHaveLength(shown);
+  });
+
+  test("the guard forgets a deletion outside its bounded history", async () => {
+    const { alice, pair } = await conversation();
+    for (let index = 0; index <= SENT_IDS_KEPT; index++) {
+      const messageId = `m${index}`;
+      await alice.act(newMessage(messageId, "hi"));
+      await alice.act({ tag: "DeleteMessage", value: { messageId } });
+    }
+    await alice.start(pair.links[0]);
+    await alice.act(newMessage("m0", "hi"));
+    await alice.act(newMessage("m1", "hi"));
+    expect((await alice.history()).map((message) => message.messageId)).toEqual([
+      "m0",
+    ]);
+  });
+
+  test("a message the other device holds already gets its receipt again", async () => {
+    // A repeat reaches the other device when the first worker could not keep
+    // the id; its first receipt may be what got lost.
+    const [alice, bob] = [new Device(), new Device()];
+    const pair = linkedPair();
+    const fromBob: PeerEvent[] = [];
+    await alice.start(pair.links[0]);
+    await bob.start({
+      send: (event) => {
+        fromBob.push(event);
+        return pair.links[1].send(event);
+      },
+      onEvent: (handler) => pair.links[1].onEvent(handler),
+    });
+    await alice.act(newMessage("a1", "hi"));
+    await pair.links[0].send({
+      kind: "message",
+      messageId: "a1",
+      text: "hi",
+      at: 5,
+    });
+    await pair.deliver();
+
+    expect(bob.feed.filter((update) => update.tag === "New")).toHaveLength(1);
+    expect(fromBob).toEqual([
+      { kind: "status", messageId: "a1", status: "Delivered" },
+      { kind: "status", messageId: "a1", status: "Delivered" },
+    ]);
+  });
+
+  test("the two room modes keep their ids under their own keys", async () => {
+    const { alice } = await conversation();
+
+    await alice.act(newMessage("a1", "hi"));
+
+    expect([...alice.stored.keys()]).toEqual([PRODUCT_SENT_STORAGE_KEY]);
+    expect(PRODUCT_SENT_STORAGE_KEY).not.toBe(SENT_STORAGE_KEY);
+    expect(alice.stored.get(PRODUCT_SENT_STORAGE_KEY)).toBe(
+      bytesToHex(
+        new TextEncoder().encode(
+          JSON.stringify({ roomId: ROOM, sent: ["a1"] }),
+        ),
+      ),
+    );
   });
 
   test("the chat list shows the newest message and what the user has not seen, as the product keeps them", async () => {

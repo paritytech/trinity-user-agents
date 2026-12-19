@@ -12,9 +12,13 @@ use truapi::latest::{
 };
 
 use super::*;
-use crate::{ProductId, platform::ChatPlatform};
+use crate::{ProductId, host_logic::session::SessionInfo, platform::ChatPlatform};
 
 const ROOM: &str = "lobby";
+
+fn outbox_session(account: [u8; 32]) -> SessionInfo {
+	SessionInfo { public_key: account, ..crate::test_support::session_info() }
+}
 
 fn signed_in() -> Arc<SessionState> {
 	let session = SessionState::new();
@@ -2395,5 +2399,6 @@ fn the_user_edits_their_text_and_places_and_removes_a_reaction() {
 	assert!(matches!(error, ChatStoreError::InvalidData { .. }), "{error:?}");
 }
 
+mod outbox;
 mod product_rooms;
 mod user_actions;

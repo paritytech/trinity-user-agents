@@ -148,16 +148,31 @@ pages. Closing the room ends a jump waiting for the first page. Pages and
 actions waiting for a Worker do not cross a change of message source.
 An opening socket cannot take over the room until it handshakes and its
 Worker has started. Product rooms retry transient page failures and read
-receipts, never sends, edits, deletions or reactions. Deletions also clear
-the cached message when the window has scrolled past it.
+receipts. Deletions clear cached messages even outside the visible window.
+The signed-in account's outbox retries a new message
+under the same id and timestamp after a lost answer, including after a restart.
+It does not repeat an edit or reaction the product may have applied. A delivery
+or read receipt settles the send even if the answer never arrives.
 On iOS and Android, `createRoom` accepts `productSource: true` and refuses
 `reactionDetails: true`. The empty state and initial unread marker wait for
 the first page. On iOS an unseen reaction targets its message in the room.
-A reply whose quote disappeared keeps its draft.
+If the quote is known to be missing before the reply enters the outbox,
+the composer keeps the draft.
+Outbox entries for the signed-in account distinguish a
+pending message from a failed one. The user can discard failures, retry a
+send the core gave up on under its original id, or send stale text as a new
+message after the room changes. A retry is not proof of delivery.
+Room previews, messages and search results hide another account's pending
+changes, even after the original message was accepted. Queued one-shot actions
+expire with the session that made them. A known refusal undoes an optimistic
+change; a lost answer does not prove the product refused it.
+The [Playground conversation](playground/README.md) keeps bounded lists of
+recent sends and deletions in product storage to limit repeats after a restart.
 When another runtime takes the same store, the previous runtime's workers
 can no longer write to it. A runtime or signing session change closes product
-windows, isolates their cache and refuses unsent actions. Signing out does
-not discard answers to actions already sent.
+windows, isolates their cache and refuses unsent one-shot actions. Signing out
+does not discard answers to actions already sent. The outbox resumes
+pending sends only for the signed-in account and on the original room terms.
 Chat access follows the live binding and signed-in session, independently of
 Pocket on the same worker. The [Playground conversation](playground/README.md#conversation-between-two-devices)
 waits for the first room list before writing if Pocket starts the worker first.

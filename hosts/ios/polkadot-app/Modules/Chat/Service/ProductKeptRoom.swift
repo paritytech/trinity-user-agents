@@ -196,6 +196,7 @@ extension ChatFeed {
                 older: ChatPagingState.Edge(window.older),
                 newer: ChatPagingState.Edge(window.newer)
             ),
+            failedSends: ChatFailedSend.byMessage(in: rows),
             replyPreviews: quoted.mapValues { row in
                 RustNativeProductRoomStore.localMessage(from: row, chatId: ref.chatId, productId: ref.productId)
             },
@@ -239,7 +240,8 @@ private extension NativeChatMessage {
             order: order,
             unread: shown.unread,
             reactions: message.reactions,
-            revision: nil
+            revision: nil,
+            outbox: shown.outbox
         )
     }
 

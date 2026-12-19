@@ -382,6 +382,20 @@ pub trait Chat: Send + Sync {
 	/// message. Store it under the `messageId` of the action when the action
 	/// has one. For each other action, the answer is an acknowledgement.
 	///
+	/// The host sends a new message again under the same `messageId` when it
+	/// did not get the answer, also after the Worker or the app starts again.
+	/// Keep each `messageId` of a room once: answer a repeat as the first
+	/// time, and pass the message on to the other participants once. A
+	/// `createRoom` that keeps the configuration of a room the host stores
+	/// holds its waiting messages until the room is registered again. One
+	/// that changes the configuration ends them: the host sends nothing the
+	/// user did before it, and the user sends such a message again as a new
+	/// one. An edit or a reaction carries no id of its own, so the host sends
+	/// one again only after an answer that shows the product did not apply
+	/// it. A `Rejected` answer to a new message is final; a framework error
+	/// or no answer in time leaves it to go again. None of this tells whether
+	/// another participant got the message: only their receipt does.
+	///
 	/// ```ts
 	/// import { err, ok } from "neverthrow";
 	///
