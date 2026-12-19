@@ -826,16 +826,16 @@ impl crate::platform::ChatPlatform for NativeChatStorePlatform {
 	async fn register_chat_bot(
 		&self,
 		_product: &ProductContext,
-		request: v01::HostChatRegisterBotRequest,
-	) -> Result<v01::HostChatRegisterBotResponse, v01::HostChatRegisterBotError> {
+		request: latest::HostChatRegisterBotRequest,
+	) -> Result<latest::HostChatRegisterBotResponse, latest::HostChatRegisterBotError> {
 		let status = self
 			.callbacks
 			.register_bot(request.bot_id, request.name, request.icon)
 			.await
-			.map_err(|error| v01::HostChatRegisterBotError::Unknown {
+			.map_err(|error| latest::HostChatRegisterBotError::Unknown {
 				reason: error.to_string(),
 			})?;
-		Ok(v01::HostChatRegisterBotResponse { status })
+		Ok(latest::HostChatRegisterBotResponse { status })
 	}
 
 	async fn post_chat_message(
@@ -851,14 +851,14 @@ impl crate::platform::ChatPlatform for NativeChatStorePlatform {
 		&self,
 		product: &ProductContext,
 		request: truapi::latest::HostChatSetRoomFooterRequest,
-	) -> Result<(), v01::GenericError> {
+	) -> Result<(), latest::GenericError> {
 		crate::platform::ChatPlatform::set_chat_room_footer(&*self.store, product, request).await
 	}
 
 	fn subscribe_chat_rooms(
 		&self,
 		product: &ProductContext,
-	) -> BoxStream<'static, Result<v01::HostChatListSubscribeItem, v01::GenericError>> {
+	) -> BoxStream<'static, Result<latest::HostChatListSubscribeItem, latest::GenericError>> {
 		crate::platform::ChatPlatform::subscribe_chat_rooms(&*self.store, product)
 	}
 

@@ -68,6 +68,7 @@ const CHAT_HOST_SUPPORT: ChatHostRoomSupport =
 const BUSY_TIMEOUT: core::time::Duration = core::time::Duration::from_secs(5);
 
 /// Why a chat store operation failed.
+#[must_use]
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum ChatStoreError {
 	/// The chat database could not be opened or read.
@@ -450,8 +451,8 @@ impl RevisionWatch {
 	}
 }
 
-impl NativeChatStore {
-	pub(crate) fn core(&self) -> Arc<SqliteChatStore> {
+impl crate::host_internal::chat_store::NativeChatStoreExt for NativeChatStore {
+	fn core(&self) -> Arc<SqliteChatStore> {
 		Arc::clone(&self.store)
 	}
 }
@@ -940,7 +941,13 @@ impl SqliteChatStore {
 				let now = to_i64(current_unix_millis());
 				let chat_key = product_chat_key(&product, &room_id);
 				let inserted = conn.execute(
-					"INSERT INTO chat_rooms (product_id, room_id, chat_key, name, icon, description, placeholder, footer, config, config_generation, preview, badge_kind, badge_count, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, NULL, NULL, NULL, NULL, NULL, 0, NULL, 0, 0, ?5, ?5) ON CONFLICT(product_id, room_id) DO NOTHING",
+					r#"INSERT INTO chat_rooms (
+					       product_id, room_id, chat_key, name, icon, description, placeholder,
+					       footer, config, config_generation, preview, badge_kind, badge_count,
+					       created_at, updated_at
+					   )
+					   VALUES (?1, ?2, ?3, ?4, NULL, NULL, NULL, NULL, NULL, 0, NULL, 0, 0, ?5, ?5)
+					   ON CONFLICT(product_id, room_id) DO NOTHING"#,
 					params![product.as_str(), room_id, chat_key, name, now],
 				)?;
 				if inserted > 0 {
@@ -981,11 +988,10 @@ impl SqliteChatStore {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
 		self.read(move |conn| {
-			let imported: i64 = conn.query_row(
-				"SELECT EXISTS(SELECT 1 FROM chat_imported_rooms WHERE product_id = ?1 AND room_id = ?2)",
-				params![product.as_str(), room_id],
-				|row| row.get(0),
-			)?;
+			let imported: i64 =
+				conn.query_row(ROOM_IMPORTED, params![product.as_str(), room_id], |row| {
+					row.get(0)
+				})?;
 			if imported != 0 || load_room(conn, &product, &room_id)?.is_some() {
 				return Ok(LegacyRoomOwnership::Imported);
 			}
@@ -1016,14 +1022,17 @@ impl SqliteChatStore {
 				Some(false) => false,
 				Some(true) => {
 					conn.execute(
-						"UPDATE chat_legacy_room_blocks SET retryable = 0, blocked_at = ?3 WHERE product_id = ?1 AND room_id = ?2",
+						r#"UPDATE chat_legacy_room_blocks
+						   SET retryable = 0, blocked_at = ?3
+						   WHERE product_id = ?1 AND room_id = ?2"#,
 						params![product.as_str(), room_id, to_i64(current_unix_millis())],
 					)?;
 					true
 				},
 				None => {
 					conn.execute(
-						"INSERT INTO chat_legacy_room_blocks (product_id, room_id, blocked_at, retryable) VALUES (?1, ?2, ?3, 0)",
+						r#"INSERT INTO chat_legacy_room_blocks (product_id, room_id, blocked_at, retryable)
+						   VALUES (?1, ?2, ?3, 0)"#,
 						params![product.as_str(), room_id, to_i64(current_unix_millis())],
 					)?;
 					true
@@ -1053,7 +1062,8 @@ impl SqliteChatStore {
 				return Ok(());
 			}
 			conn.execute(
-				"INSERT INTO chat_legacy_room_blocks (product_id, room_id, blocked_at, retryable) VALUES (?1, ?2, ?3, 1)",
+				r#"INSERT INTO chat_legacy_room_blocks (product_id, room_id, blocked_at, retryable)
+				   VALUES (?1, ?2, ?3, 1)"#,
 				params![product.as_str(), room_id, to_i64(current_unix_millis())],
 			)?;
 			bump_revision(conn)?;
@@ -1092,7 +1102,7 @@ impl SqliteChatStore {
 			let (body_bytes, body_kind, searchable) = encode_body_parts(&body);
 			let edited_at = edited_at.unwrap_or_else(current_unix_millis);
 			conn.execute(
-				"UPDATE chat_messages SET revision_body = ?1, revision_edited_at = ?2, body = ?3, body_kind = ?4, searchable_content = ?5, edited_at = ?6 WHERE chat_key = ?7 AND stored_id = ?8",
+				EDIT_MESSAGE,
 				params![
 					current.body,
 					current.edited_at.map(to_i64),
@@ -1295,8 +1305,12 @@ impl SqliteChatStore {
 	) -> Result<Vec<ChatRoom>, ChatStoreError> {
 		let product = product_id.clone();
 		self.read(move |conn| {
-			let mut stmt = conn
-				.prepare("SELECT room_id FROM chat_rooms WHERE product_id = ?1 ORDER BY room_id")?;
+			let mut stmt = conn.prepare(
+				r#"SELECT room_id
+				   FROM chat_rooms
+				   WHERE product_id = ?1
+				   ORDER BY room_id"#,
+			)?;
 			let rooms = stmt
 				.query_map(params![product.as_str()], |row| {
 					Ok(ChatRoom {
@@ -1342,7 +1356,8 @@ impl SqliteChatStore {
 		let deleted = self
 			.write(move |conn| {
 				let deleted = conn.execute(
-					"DELETE FROM chat_rooms WHERE product_id = ?1 AND room_id = ?2",
+					r#"DELETE FROM chat_rooms
+					   WHERE product_id = ?1 AND room_id = ?2"#,
 					params![product.as_str(), room_id],
 				)?;
 				if deleted > 0 {
@@ -1444,7 +1459,8 @@ impl ChatPlatform for SqliteChatStore {
 					if changed {
 						if discard_history {
 							conn.execute(
-								"DELETE FROM chat_messages WHERE chat_key = ?1",
+								r#"DELETE FROM chat_messages
+								   WHERE chat_key = ?1"#,
 								params![existing.chat_key],
 							)?;
 						}
@@ -1482,7 +1498,12 @@ impl ChatPlatform for SqliteChatStore {
 					};
 					let chat_key = product_chat_key(&product_id, &room_id);
 					conn.execute(
-						"INSERT INTO chat_rooms (product_id, room_id, chat_key, name, icon, description, placeholder, footer, config, config_generation, preview, badge_kind, badge_count, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, NULL, NULL, NULL, ?6, ?7, NULL, 0, 0, ?8, ?8)",
+						r#"INSERT INTO chat_rooms (
+						       product_id, room_id, chat_key, name, icon, description, placeholder,
+						       footer, config, config_generation, preview, badge_kind, badge_count,
+						       created_at, updated_at
+						   )
+						   VALUES (?1, ?2, ?3, ?4, ?5, NULL, NULL, NULL, ?6, ?7, NULL, 0, 0, ?8, ?8)"#,
 						params![
 							product_id.as_str(),
 							room_id,
@@ -1524,7 +1545,9 @@ impl ChatPlatform for SqliteChatStore {
 			.write(move |conn| {
 				let now = to_i64(current_unix_millis());
 				let inserted = conn.execute(
-					"INSERT INTO chat_bots (product_id, bot_id, name, icon, created_at) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(product_id, bot_id) DO NOTHING",
+					r#"INSERT INTO chat_bots (product_id, bot_id, name, icon, created_at)
+					   VALUES (?1, ?2, ?3, ?4, ?5)
+					   ON CONFLICT(product_id, bot_id) DO NOTHING"#,
 					params![product_id.as_str(), request.bot_id, request.name, request.icon, now],
 				)?;
 				if inserted > 0 {
@@ -1546,7 +1569,7 @@ impl ChatPlatform for SqliteChatStore {
 		request: HostChatPostMessageRequest,
 	) -> Result<HostChatPostMessageResponse, HostChatPostMessageError> {
 		let body = post_message_body(request.payload, request.alt)
-			.map_err(|reason| HostChatPostMessageError::Unknown { reason })?;
+			.map_err(|error| HostChatPostMessageError::Unknown { reason: error.to_string() })?;
 		let product_id = product.product_id.clone();
 		let room_id = request.room_id;
 		let result = self
@@ -1558,7 +1581,12 @@ impl ChatPlatform for SqliteChatStore {
 				let order = next_order(conn)?;
 				let now = to_i64(current_unix_millis());
 				conn.execute(
-					"INSERT INTO chat_messages (stored_id, chat_key, room_id, author, origin_participant_id, timestamp, body, body_kind, searchable_content, status, reply_to, edited_at, request, unread, order_seq, revision_body, revision_edited_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, NULL, 0, 1, ?11, NULL, NULL)",
+					r#"INSERT INTO chat_messages (
+					       stored_id, chat_key, room_id, author, origin_participant_id, timestamp,
+					       body, body_kind, searchable_content, status, reply_to, edited_at,
+					       request, unread, order_seq, revision_body, revision_edited_at
+					   )
+					   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, NULL, 0, 1, ?11, NULL, NULL)"#,
 					params![
 						stored_id,
 						room.chat_key,
@@ -1597,7 +1625,9 @@ impl ChatPlatform for SqliteChatStore {
 				.ok_or(ChatStoreError::UnknownRoom)?;
 			if room.footer != footer {
 				conn.execute(
-					"UPDATE chat_rooms SET footer = ?1, updated_at = ?2 WHERE product_id = ?3 AND room_id = ?4",
+					r#"UPDATE chat_rooms
+					   SET footer = ?1, updated_at = ?2
+					   WHERE product_id = ?3 AND room_id = ?4"#,
 					params![
 						footer,
 						to_i64(current_unix_millis()),
@@ -1664,7 +1694,9 @@ impl ChatPlatform for SqliteChatStore {
 				room.icon != icon;
 			if changed {
 				conn.execute(
-					"UPDATE chat_rooms SET name = ?1, description = ?2, placeholder = ?3, icon = ?4, updated_at = ?5 WHERE product_id = ?6 AND room_id = ?7",
+					r#"UPDATE chat_rooms
+					   SET name = ?1, description = ?2, placeholder = ?3, icon = ?4, updated_at = ?5
+					   WHERE product_id = ?6 AND room_id = ?7"#,
 					params![
 						request.metadata.name,
 						request.metadata.description,
@@ -1699,7 +1731,9 @@ impl ChatPlatform for SqliteChatStore {
 				room.badge_count != badge_count
 			{
 				conn.execute(
-					"UPDATE chat_rooms SET preview = ?1, badge_kind = ?2, badge_count = ?3, updated_at = ?4 WHERE product_id = ?5 AND room_id = ?6",
+					r#"UPDATE chat_rooms
+					   SET preview = ?1, badge_kind = ?2, badge_count = ?3, updated_at = ?4
+					   WHERE product_id = ?5 AND room_id = ?6"#,
 					params![
 						preview,
 						badge_kind,
@@ -1823,10 +1857,15 @@ fn load_room(
 	if legacy_room_blocked(conn, product_id, room_id)? {
 		return Ok(None);
 	}
-	let sql =
-		format!("SELECT {ROOM_COLUMNS} FROM chat_rooms WHERE product_id = ?1 AND room_id = ?2");
+	const SQL: &str = const_format::concatcp!(
+		r#"SELECT "#,
+		ROOM_COLUMNS,
+		r#"
+		FROM chat_rooms
+		WHERE product_id = ?1 AND room_id = ?2"#,
+	);
 	Ok(conn
-		.query_row(&sql, params![product_id.as_str(), room_id], room_from_row)
+		.query_row(SQL, params![product_id.as_str(), room_id], room_from_row)
 		.optional()?)
 }
 
@@ -1845,7 +1884,9 @@ fn legacy_room_block_retryable(
 ) -> Result<Option<bool>, ChatStoreError> {
 	let retryable: Option<i64> = conn
 		.query_row(
-			"SELECT retryable FROM chat_legacy_room_blocks WHERE product_id = ?1 AND room_id = ?2",
+			r#"SELECT retryable
+			   FROM chat_legacy_room_blocks
+			   WHERE product_id = ?1 AND room_id = ?2"#,
 			params![product_id.as_str(), room_id],
 			|row| row.get(0),
 		)
@@ -1853,16 +1894,29 @@ fn legacy_room_block_retryable(
 	Ok(retryable.map(|value| value != 0))
 }
 
+const ROOM_IMPORTED: &str = r#"
+	SELECT EXISTS(
+		SELECT 1
+		FROM chat_imported_rooms
+		WHERE product_id = ?1 AND room_id = ?2
+	)
+"#;
+
 fn legacy_room_imported_or_active(
 	conn: &Connection,
 	product_id: &ProductId,
 	room_id: &str,
 ) -> Result<bool, ChatStoreError> {
-	let imported_or_active: i64 = conn.query_row(
-		"SELECT EXISTS(SELECT 1 FROM chat_imported_rooms WHERE product_id = ?1 AND room_id = ?2) OR EXISTS(SELECT 1 FROM chat_rooms WHERE product_id = ?1 AND room_id = ?2)",
-		params![product_id.as_str(), room_id],
-		|row| row.get(0),
-	)?;
+	const SQL: &str = const_format::concatcp!(
+		ROOM_IMPORTED,
+		r#"OR EXISTS(
+			SELECT 1
+			FROM chat_rooms
+			WHERE product_id = ?1 AND room_id = ?2
+		)"#,
+	);
+	let imported_or_active: i64 =
+		conn.query_row(SQL, params![product_id.as_str(), room_id], |row| row.get(0))?;
 	Ok(imported_or_active != 0)
 }
 
@@ -1888,12 +1942,14 @@ fn load_message_row(
 	chat_key: &str,
 	stored_id: &str,
 ) -> Result<Option<MessageRow>, ChatStoreError> {
-	let sql = format!(
-		"SELECT {MESSAGE_COLUMNS} FROM chat_messages WHERE chat_key = ?1 AND stored_id = ?2"
+	const SQL: &str = const_format::concatcp!(
+		r#"SELECT "#,
+		MESSAGE_COLUMNS,
+		r#"
+		FROM chat_messages
+		WHERE chat_key = ?1 AND stored_id = ?2"#,
 	);
-	Ok(conn
-		.query_row(&sql, params![chat_key, stored_id], message_row_from)
-		.optional()?)
+	Ok(conn.query_row(SQL, params![chat_key, stored_id], message_row_from).optional()?)
 }
 
 fn room_config(room: &RoomRow) -> ChatRoomConfig {
@@ -1932,12 +1988,19 @@ fn room_summary(
 	let config = room_config(room);
 	let badge_kind = room_badge_kind(room.badge_kind)?;
 	let unseen_count: i64 = conn.query_row(
-		"SELECT COUNT(*) FROM chat_messages WHERE chat_key = ?1 AND unread = 1 AND author != ?2 AND body_kind != 2",
+		r#"SELECT COUNT(*)
+		   FROM chat_messages
+		   WHERE chat_key = ?1 AND unread = 1 AND author != ?2 AND body_kind != 2"#,
 		params![room.chat_key, author_code(ChatMessageAuthor::User)],
 		|row| row.get(0),
 	)?;
 	let unseen_reaction: bool = conn.query_row(
-		"SELECT EXISTS(SELECT 1 FROM chat_message_reactions r JOIN chat_messages m ON m.stored_id = r.stored_id WHERE m.chat_key = ?1 AND r.seen = 0)",
+		r#"SELECT EXISTS(
+		       SELECT 1
+		       FROM chat_message_reactions r
+		       JOIN chat_messages m ON m.stored_id = r.stored_id
+		       WHERE m.chat_key = ?1 AND r.seen = 0
+		   )"#,
 		params![room.chat_key],
 		|row| row.get::<_, i64>(0).map(|value| value != 0),
 	)?;
@@ -2042,7 +2105,10 @@ fn load_reactions(
 	stored_id: &str,
 ) -> Result<Vec<ChatReactionSummary>, ChatStoreError> {
 	let mut stmt = conn.prepare(
-		"SELECT emoji, participant_id, seen FROM chat_message_reactions WHERE stored_id = ?1 ORDER BY emoji ASC, participant_id ASC",
+		r#"SELECT emoji, participant_id, seen
+		   FROM chat_message_reactions
+		   WHERE stored_id = ?1
+		   ORDER BY emoji ASC, participant_id ASC"#,
 	)?;
 	let mut reactions: BTreeMap<String, (u32, bool, bool)> = BTreeMap::new();
 	let rows = stmt.query_map(params![stored_id], |row| {
@@ -2106,7 +2172,9 @@ fn stored_message_at(
 ) -> Result<Option<ChatStoredMessage>, ChatStoreError> {
 	let author: Option<i64> = conn
 		.query_row(
-			"SELECT author FROM chat_messages WHERE chat_key = ?1 AND stored_id = ?2",
+			r#"SELECT author
+			   FROM chat_messages
+			   WHERE chat_key = ?1 AND stored_id = ?2"#,
 			params![chat_key, stored_id],
 			|row| row.get(0),
 		)
@@ -2120,6 +2188,13 @@ fn stored_message_at(
 		})
 		.transpose()
 }
+
+const EDIT_MESSAGE: &str = r#"
+	UPDATE chat_messages
+	SET revision_body = ?1, revision_edited_at = ?2, body = ?3, body_kind = ?4,
+	    searchable_content = ?5, edited_at = ?6
+	WHERE chat_key = ?7 AND stored_id = ?8
+"#;
 
 fn apply_feed_write(
 	conn: &Connection,
@@ -2167,7 +2242,7 @@ fn apply_feed_write(
 				.ok_or(ChatStoreError::UnknownMessage)?;
 			let (body_bytes, body_kind, searchable) = encode_body_parts(body);
 			let updated = conn.execute(
-				"UPDATE chat_messages SET revision_body = ?1, revision_edited_at = ?2, body = ?3, body_kind = ?4, searchable_content = ?5, edited_at = ?6 WHERE chat_key = ?7 AND stored_id = ?8",
+				EDIT_MESSAGE,
 				params![
 					current.body,
 					current.edited_at.map(to_i64),
@@ -2211,7 +2286,8 @@ fn apply_feed_write(
 			ensure_message_in_room(conn, &room.chat_key, &stored_id)?;
 			let seen = if participant_id == "user" { 1 } else { 0 };
 			conn.execute(
-				"INSERT OR IGNORE INTO chat_message_reactions (stored_id, participant_id, emoji, seen) VALUES (?1, ?2, ?3, ?4)",
+				r#"INSERT OR IGNORE INTO chat_message_reactions (stored_id, participant_id, emoji, seen)
+				   VALUES (?1, ?2, ?3, ?4)"#,
 				params![stored_id, participant_id, emoji, seen],
 			)?;
 			Ok(())
@@ -2219,7 +2295,8 @@ fn apply_feed_write(
 		ChatFeedWrite::RemoveReaction { stored_id, participant_id, emoji } => {
 			ensure_message_in_room(conn, &room.chat_key, &stored_id)?;
 			conn.execute(
-				"DELETE FROM chat_message_reactions WHERE stored_id = ?1 AND participant_id = ?2 AND emoji = ?3",
+				r#"DELETE FROM chat_message_reactions
+				   WHERE stored_id = ?1 AND participant_id = ?2 AND emoji = ?3"#,
 				params![stored_id, participant_id, emoji],
 			)?;
 			Ok(())
@@ -2236,7 +2313,8 @@ fn apply_feed_write(
 		},
 		ChatFeedWrite::Delete { stored_id } => {
 			let deleted = conn.execute(
-				"DELETE FROM chat_messages WHERE chat_key = ?1 AND stored_id = ?2",
+				r#"DELETE FROM chat_messages
+				   WHERE chat_key = ?1 AND stored_id = ?2"#,
 				params![room.chat_key, stored_id],
 			)?;
 			if deleted == 0 {
@@ -2266,7 +2344,11 @@ fn message_in_room(
 	stored_id: &str,
 ) -> Result<bool, ChatStoreError> {
 	let exists: i64 = conn.query_row(
-		"SELECT EXISTS(SELECT 1 FROM chat_messages WHERE chat_key = ?1 AND stored_id = ?2)",
+		r#"SELECT EXISTS(
+		       SELECT 1
+		       FROM chat_messages
+		       WHERE chat_key = ?1 AND stored_id = ?2
+		   )"#,
 		params![chat_key, stored_id],
 		|row| row.get(0),
 	)?;
@@ -2275,7 +2357,11 @@ fn message_in_room(
 
 fn message_exists(conn: &Connection, stored_id: &str) -> Result<bool, ChatStoreError> {
 	let exists: i64 = conn.query_row(
-		"SELECT EXISTS(SELECT 1 FROM chat_messages WHERE stored_id = ?1)",
+		r#"SELECT EXISTS(
+		       SELECT 1
+		       FROM chat_messages
+		       WHERE stored_id = ?1
+		   )"#,
 		params![stored_id],
 		|row| row.get(0),
 	)?;
@@ -2283,10 +2369,20 @@ fn message_exists(conn: &Connection, stored_id: &str) -> Result<bool, ChatStoreE
 }
 
 fn next_order(conn: &Connection) -> Result<i64, ChatStoreError> {
-	let current: i64 =
-		conn.query_row("SELECT next_order FROM chat_meta WHERE id = 1", [], |row| row.get(0))?;
+	let current: i64 = conn.query_row(
+		r#"SELECT next_order
+		   FROM chat_meta
+		   WHERE id = 1"#,
+		[],
+		|row| row.get(0),
+	)?;
 	let next = current + 1;
-	conn.execute("UPDATE chat_meta SET next_order = ?1 WHERE id = 1", params![next])?;
+	conn.execute(
+		r#"UPDATE chat_meta
+		   SET next_order = ?1
+		   WHERE id = 1"#,
+		params![next],
+	)?;
 	Ok(next)
 }
 
@@ -2307,13 +2403,20 @@ fn some_commit_revision(conn: &Connection) -> Result<Option<u64>, ChatStoreError
 }
 
 fn bump_revision(conn: &Connection) -> Result<u64, ChatStoreError> {
-	conn.execute("UPDATE chat_meta SET commit_revision = commit_revision + 1 WHERE id = 1", [])?;
+	conn.execute(
+		r#"UPDATE chat_meta
+		   SET commit_revision = commit_revision + 1
+		   WHERE id = 1"#,
+		[],
+	)?;
 	commit_revision_in(conn)
 }
 
 fn query_badge_projection(conn: &Connection) -> Result<ChatBadgeProjection, ChatStoreError> {
 	let mut stmt = conn.prepare(
-		"SELECT product_id, room_id, badge_kind, badge_count, unread_messages, contribution FROM chat_badge_contributions ORDER BY product_id, room_id",
+		r#"SELECT product_id, room_id, badge_kind, badge_count, unread_messages, contribution
+		   FROM chat_badge_contributions
+		   ORDER BY product_id, room_id"#,
 	)?;
 	let rooms = stmt
 		.query_map([], |row| {
@@ -2359,10 +2462,25 @@ fn badge_columns(preview: &ChatRoomPreview) -> (i64, i64) {
 	}
 }
 
+#[must_use]
+#[derive(Debug, thiserror::Error)]
+enum UnsupportedMessage {
+	#[error("this host cannot store a rich text message")]
+	RichText,
+	#[error("this host cannot store an actions message")]
+	Actions,
+	#[error("this host cannot store a file message")]
+	File,
+	#[error("this host cannot store a reaction message")]
+	Reaction,
+	#[error("this host cannot store a reaction removal message")]
+	ReactionRemoved,
+}
+
 fn post_message_body(
 	content: ChatMessageContent,
 	alt: Option<String>,
-) -> Result<ChatMessageBody, String> {
+) -> Result<ChatMessageBody, UnsupportedMessage> {
 	match content {
 		ChatMessageContent::Text { text } => Ok(ChatMessageBody::Text { text }),
 		ChatMessageContent::Custom(custom) => Ok(ChatMessageBody::Custom {
@@ -2372,13 +2490,11 @@ fn post_message_body(
 			},
 			alt,
 		}),
-		ChatMessageContent::RichText(_) => Err("this host cannot store a rich text message".into()),
-		ChatMessageContent::Actions(_) => Err("this host cannot store an actions message".into()),
-		ChatMessageContent::File(_) => Err("this host cannot store a file message".into()),
-		ChatMessageContent::Reaction(_) => Err("this host cannot store a reaction message".into()),
-		ChatMessageContent::ReactionRemoved(_) => {
-			Err("this host cannot store a reaction removal message".into())
-		},
+		ChatMessageContent::RichText(_) => Err(UnsupportedMessage::RichText),
+		ChatMessageContent::Actions(_) => Err(UnsupportedMessage::Actions),
+		ChatMessageContent::File(_) => Err(UnsupportedMessage::File),
+		ChatMessageContent::Reaction(_) => Err(UnsupportedMessage::Reaction),
+		ChatMessageContent::ReactionRemoved(_) => Err(UnsupportedMessage::ReactionRemoved),
 	}
 }
 
@@ -2462,11 +2578,8 @@ fn import_room_in(conn: &Connection, room: ImportedProductRoom) -> Result<bool, 
 	if name.is_empty() {
 		return Err(ChatStoreError::InvalidData { reason: "room name must not be empty".into() });
 	}
-	let already_imported: i64 = conn.query_row(
-		"SELECT EXISTS(SELECT 1 FROM chat_imported_rooms WHERE product_id = ?1 AND room_id = ?2)",
-		params![product_id.as_str(), room_id],
-		|row| row.get(0),
-	)?;
+	let already_imported: i64 =
+		conn.query_row(ROOM_IMPORTED, params![product_id.as_str(), room_id], |row| row.get(0))?;
 	if already_imported != 0 {
 		return Ok(false);
 	}
@@ -2596,16 +2709,13 @@ fn import_room_in(conn: &Connection, room: ImportedProductRoom) -> Result<bool, 
 		footer => Some(footer.encode()),
 	};
 	conn.execute(
-		"INSERT INTO chat_rooms (product_id, room_id, chat_key, name, icon, description, placeholder, footer, config, config_generation, preview, badge_kind, badge_count, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, NULL, NULL, ?6, NULL, 0, NULL, 0, 0, ?7, ?7)",
-		params![
-			product_id.as_str(),
-			room_id,
-			chat_key,
-			name,
-			icon_bytes,
-			footer_bytes,
-			created_at,
-		],
+		r#"INSERT INTO chat_rooms (
+		       product_id, room_id, chat_key, name, icon, description, placeholder,
+		       footer, config, config_generation, preview, badge_kind, badge_count,
+		       created_at, updated_at
+		   )
+		   VALUES (?1, ?2, ?3, ?4, ?5, NULL, NULL, ?6, NULL, 0, NULL, 0, 0, ?7, ?7)"#,
+		params![product_id.as_str(), room_id, chat_key, name, icon_bytes, footer_bytes, created_at],
 	)?;
 	for message in ordered {
 		let (body_bytes, body_kind, searchable) = encode_body_parts(&message.body);
@@ -2642,17 +2752,20 @@ fn import_room_in(conn: &Connection, room: ImportedProductRoom) -> Result<bool, 
 		for reaction in &message.reactions {
 			let seen = i64::from(reaction.seen || reaction.participant_id == "user");
 			conn.execute(
-				"INSERT INTO chat_message_reactions (stored_id, participant_id, emoji, seen) VALUES (?1, ?2, ?3, ?4)",
+				r#"INSERT INTO chat_message_reactions (stored_id, participant_id, emoji, seen)
+				   VALUES (?1, ?2, ?3, ?4)"#,
 				params![message.message_id, reaction.participant_id, reaction.emoji, seen],
 			)?;
 		}
 	}
 	conn.execute(
-		"INSERT INTO chat_imported_rooms (product_id, room_id, imported_at) VALUES (?1, ?2, ?3)",
+		r#"INSERT INTO chat_imported_rooms (product_id, room_id, imported_at)
+		   VALUES (?1, ?2, ?3)"#,
 		params![product_id.as_str(), room_id, now],
 	)?;
 	conn.execute(
-		"DELETE FROM chat_legacy_room_blocks WHERE product_id = ?1 AND room_id = ?2 AND retryable = 1",
+		r#"DELETE FROM chat_legacy_room_blocks
+		   WHERE product_id = ?1 AND room_id = ?2 AND retryable = 1"#,
 		params![product_id.as_str(), room_id],
 	)?;
 	bump_revision(conn)?;

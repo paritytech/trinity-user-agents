@@ -273,6 +273,8 @@ impl NativeTrUApiHostRuntime {
 		let chat: Option<Arc<dyn crate::platform::ChatPlatform>> =
 			match (chat_store, chat_callbacks) {
 				(Some(store), Some(callbacks)) => {
+					use crate::host_internal::chat_store::NativeChatStoreExt;
+
 					Some(Arc::new(NativeChatStorePlatform { store: store.core(), callbacks }))
 				},
 				(_, Some(chat)) => {

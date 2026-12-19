@@ -595,7 +595,12 @@ fn post_and_user_messages_keep_author_body_and_identity() {
 			alt: None,
 		},
 	));
-	assert!(matches!(unsupported, Err(HostChatPostMessageError::Unknown { .. })));
+	assert_eq!(
+		unsupported,
+		Err(HostChatPostMessageError::Unknown {
+			reason: "this host cannot store a file message".into(),
+		})
+	);
 	assert!(matches!(
 		block_on(ChatPlatform::post_chat_message(
 			&store,
