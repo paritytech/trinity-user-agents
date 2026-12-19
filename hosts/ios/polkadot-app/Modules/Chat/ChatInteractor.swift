@@ -243,6 +243,8 @@ extension ChatInteractor: ChatInteractorInputProtocol {
                 try await self.engine.sendUserMessage(with: content)
             } catch ProductRoomStoreError.unknownMessage where replyToMessageId != nil {
                 await presenter?.didFailSendForUnavailableQuote(text: text ?? "")
+            } catch let error as ProductRoomStoreError where error.keptNothingOfUserWrite {
+                await presenter?.didFailSendBeforeStored(text: text ?? "", replyToMessageId: replyToMessageId)
             } catch {
                 self.logger.error("\(error)")
             }
@@ -359,6 +361,8 @@ extension ChatInteractor: ChatInteractorInputProtocol {
 
                 // Send to peer
                 try await engine.sendUserMessage(with: .edited(editedContent))
+            } catch let error as ProductRoomStoreError where error.keptNothingOfUserWrite {
+                await presenter?.didFailEditBeforeStored(messageId: messageId, text: newText)
             } catch {
                 logger.error("\(error)")
             }

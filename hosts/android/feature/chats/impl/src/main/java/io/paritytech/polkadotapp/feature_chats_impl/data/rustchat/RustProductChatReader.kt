@@ -13,6 +13,7 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.ProductRoomRef
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.productIdFromChatExtensionId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.toProductRoomRef
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ChatMessageUiModel
+import io.paritytech.polkadotapp.feature_chats_impl.domain.error.MessageNotSentError
 import io.paritytech.polkadotapp.feature_chats_impl.domain.error.QuotedMessageUnavailableError
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatMessageSearchHit
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.LastMessageSummary
@@ -201,7 +202,8 @@ class RustProductChatReader @Inject constructor(
     /**
      * Stores a message the user wrote and answers it as stored, with who tells the product of it. Text
      * posts only; a reply id is the app message id and is translated to the store's stored id. Throws
-     * [QuotedMessageUnavailableError] when the product deleted the quoted message, and stores nothing.
+     * [QuotedMessageUnavailableError] when the product deleted the quoted message, and [MessageNotSentError]
+     * when the write never started or the store refused it before writing; both store nothing.
      */
     suspend fun appendUserMessage(
         chatId: ChatId,
@@ -209,7 +211,7 @@ class RustProductChatReader @Inject constructor(
         message: ChatMessage,
         onCommitted: (SavedUserMessage) -> Unit = {},
     ): SavedUserMessage {
-        val store = requireStore()
+        val store = requireStoreForUserWrite()
         val body = message.content.toRustBody()
         val replyTo = message.replyToMessageId?.let { requireQuotedStoredId(store, roomRef, it) }
         currentCoroutineContext().ensureActive()
@@ -227,6 +229,8 @@ class RustProductChatReader @Inject constructor(
             } catch (error: ChatStoreException.UnknownMessage) {
                 if (replyTo == null) throw error
                 throw QuotedMessageUnavailableError()
+            } catch (error: ChatStoreException) {
+                throw error.asNotSentIfRefusedBeforeWrite()
             }
             SavedUserMessage(
                 message = stored.message.toChatMessage(chatId, roomRef.extensionId),
@@ -265,15 +269,20 @@ class RustProductChatReader @Inject constructor(
         store.removeUserReaction(roomRef.productId, roomRef.roomId, messageId, emoji)
     }
 
+    /** Throws [MessageNotSentError] when the edit never started or the store refused it before writing. */
     suspend fun editUserMessage(chatId: ChatId, roomRef: ProductRoomRef, messageId: ChatMessageId, newText: String): ChatMessage {
-        val store = requireStore()
-        val stored = store.editUserMessage(
-            productId = roomRef.productId,
-            roomId = roomRef.roomId,
-            messageId = messageId,
-            text = newText,
-            editedAt = System.currentTimeMillis().toULong(),
-        )
+        val store = requireStoreForUserWrite()
+        val stored = try {
+            store.editUserMessage(
+                productId = roomRef.productId,
+                roomId = roomRef.roomId,
+                messageId = messageId,
+                text = newText,
+                editedAt = System.currentTimeMillis().toULong(),
+            )
+        } catch (error: ChatStoreException) {
+            throw error.asNotSentIfRefusedBeforeWrite()
+        }
         return stored.toChatMessage(chatId, roomRef.extensionId)
     }
 
@@ -333,6 +342,16 @@ class RustProductChatReader @Inject constructor(
 
     private suspend fun requireStore(): NativeChatStore =
         access.awaitStore() ?: throw IllegalStateException("The Rust chat store is unavailable")
+
+    private suspend fun requireStoreForUserWrite(): NativeChatStore =
+        access.awaitStore() ?: throw MessageNotSentError(IllegalStateException("The Rust chat store is unavailable"))
+
+    // The store checks the route and loads the room before it writes, and rolls back on either failure.
+    // Other failures, such as a database error, can follow a commit and stay as they are.
+    private fun ChatStoreException.asNotSentIfRefusedBeforeWrite(): Throwable = when (this) {
+        is ChatStoreException.NotConfigured, is ChatStoreException.UnknownRoom -> MessageNotSentError(this)
+        else -> this
+    }
 
     private suspend fun requireQuotedStoredId(store: NativeChatStore, roomRef: ProductRoomRef, messageId: ChatMessageId): String =
         allMessages(store, roomRef).firstOrNull { it.messageId == messageId }?.storedId

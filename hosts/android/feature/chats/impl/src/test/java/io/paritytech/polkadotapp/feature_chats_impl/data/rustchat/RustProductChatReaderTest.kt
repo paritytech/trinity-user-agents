@@ -11,6 +11,7 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageOrigin
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ProductsMessageContent
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.productChatExtensionId
+import io.paritytech.polkadotapp.feature_chats_impl.domain.error.MessageNotSentError
 import io.paritytech.polkadotapp.feature_chats_impl.domain.error.QuotedMessageUnavailableError
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatMessageSearchHit
 import kotlinx.coroutines.Dispatchers
@@ -44,6 +45,7 @@ import uniffi.truapi.NativeChatStore
 import uniffi.truapi.ProductId
 import uniffi.truapi.openChatStore
 import java.io.File
+import kotlin.reflect.KClass
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -346,6 +348,54 @@ class RustProductChatReaderTest {
 
         assertTrue(refused.exceptionOrNull() is QuotedMessageUnavailableError)
         coVerify(exactly = 1) { store.appendUserMessage(productId, roomId, "reply", any(), "stored-1", 200uL) }
+    }
+
+    // The store answers NotConfigured or UnknownRoom only before it writes, for example when the room was
+    // declared again or deleted while the write waited. The chat screen needs an error it can tell apart to
+    // give the text back. A database failure can follow a commit, so it must not read as not sent.
+    @Test
+    fun `a message or edit the store refused before writing reads as not sent`() = runTest {
+        val failures = listOf(ChatStoreException.NotConfigured(), ChatStoreException.UnknownRoom(), ChatStoreException.Database("disk I/O error"))
+
+        val outcomes = failures.map { failure ->
+            val store = mockk<NativeChatStore>()
+            coEvery { store.appendUserMessage(productId, roomId, "user-1", any(), null, 200uL) } throws failure
+            coEvery { store.editUserMessage(productId, roomId, "user-1", "second", any()) } throws failure
+            sendAndEdit(FakeAccess(store))
+        }
+
+        assertEquals(
+            listOf(
+                MessageNotSentError::class to MessageNotSentError::class,
+                MessageNotSentError::class to MessageNotSentError::class,
+                ChatStoreException.Database::class to ChatStoreException.Database::class,
+            ),
+            outcomes,
+        )
+    }
+
+    @Test
+    fun `a message or edit without a store reads as not sent`() = runTest {
+        val access = mockk<ProductChatStoreAccess> { coEvery { awaitStore() } returns null }
+
+        assertEquals(MessageNotSentError::class to MessageNotSentError::class, sendAndEdit(access))
+    }
+
+    private suspend fun sendAndEdit(access: ProductChatStoreAccess): Pair<KClass<*>?, KClass<*>?> {
+        val reader = RustProductChatReader(access)
+        val ref = checkNotNull(reader.ref(chatId))
+        val message = ChatMessage(
+            id = "user-1",
+            chatId = chatId,
+            timestamp = 200,
+            origin = ChatMessageOrigin.User,
+            content = ChatMessage.Content.Text("hello"),
+            status = ChatMessage.Status.IS_DELIVERED,
+            sortOrder = null,
+        )
+        val send = runCatching { reader.appendUserMessage(chatId, ref, message) }
+        val edit = runCatching { reader.editUserMessage(chatId, ref, "user-1", "second") }
+        return send.exceptionOrNull()?.let { it::class } to edit.exceptionOrNull()?.let { it::class }
     }
 
     private fun room(
