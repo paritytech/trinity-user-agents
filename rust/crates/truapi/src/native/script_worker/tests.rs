@@ -81,10 +81,7 @@ impl WorkerEngine for FolderEngine {
 			})
 			.expect("a current attempt opens its execution");
 		let _ = self.started.lock().unwrap().send(Arc::downgrade(&execution));
-		let script = ScriptFolder {
-			folder: self.folder.to_string_lossy().into_owned(),
-			entry: "worker.js".to_string(),
-		};
+		let script = WorkerScript { root: self.folder.clone(), entry: "worker.js".to_string() };
 		run_script(execution, script, self.limits.clone())
 	}
 }
@@ -248,6 +245,7 @@ fn releasing_a_worker_that_is_still_starting_ends_its_thread() {
 	let workers = Workers::run_by(engine);
 	let claim = workers.runtime.claim_worker(workers.product.clone()).unwrap();
 	let starting = opens.next();
+	assert!(starting.strong_count() > 0, "the script's thread holds its execution while it runs");
 
 	claim.release();
 

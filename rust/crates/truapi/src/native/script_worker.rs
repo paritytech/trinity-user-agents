@@ -33,18 +33,13 @@ const DEFAULT_LIMITS: WorkerLimits = WorkerLimits {
 const MAX_FRAMES_IN_HANDLING: usize = 1024;
 
 /// Why a worker's script was not started.
+#[must_use]
 #[derive(derive_more::Display)]
 enum LaunchError {
 	#[display("the execution closed while starting")]
 	Closed,
 	#[display("the worker's thread cannot be created: {_0}")]
 	Thread(io::Error),
-}
-
-/// Where a worker's modules are.
-struct ScriptFolder {
-	folder: String,
-	entry: String,
 }
 
 /// Run the worker that `execution` serves as a script, and return the handle that stops it.
@@ -62,12 +57,12 @@ pub fn run_worker_script(
 	folder: String,
 	entry: String,
 ) -> Arc<dyn WorkerLaunch> {
-	run_script(execution, ScriptFolder { folder, entry }, DEFAULT_LIMITS)
+	run_script(execution, WorkerScript { root: PathBuf::from(folder), entry }, DEFAULT_LIMITS)
 }
 
 fn run_script(
 	execution: Arc<NativeProductExecution>,
-	script: ScriptFolder,
+	script: WorkerScript,
 	limits: WorkerLimits,
 ) -> Arc<dyn WorkerLaunch> {
 	let Some(attempt) = execution.worker_attempt().cloned() else {
@@ -83,12 +78,11 @@ fn run_script(
 fn launch(
 	attempt: &WorkerAttempt,
 	execution: Arc<NativeProductExecution>,
-	script: ScriptFolder,
+	script: WorkerScript,
 	limits: WorkerLimits,
 ) -> Result<ScriptLaunch, LaunchError> {
 	let inbound = Arc::new(Inbound::default());
 	let core = Arc::new(execution.connect(inbound.clone()).ok_or(LaunchError::Closed)?);
-	let script = WorkerScript { root: PathBuf::from(script.folder), entry: script.entry };
 	let host = ScriptHost {
 		attempt: attempt.clone(),
 		core: core.clone(),
@@ -121,6 +115,13 @@ impl WorkerLaunch for ScriptLaunch {
 			running.inbound.close();
 			running.core.dispose();
 		}
+	}
+}
+
+/// An engine that discards the handle must not leave the script's thread running.
+impl Drop for ScriptLaunch {
+	fn drop(&mut self) {
+		self.stop();
 	}
 }
 
@@ -212,7 +213,7 @@ struct ScriptHost {
 	core: Arc<ProductRuntime>,
 	inbound: Arc<Inbound>,
 	handling: Handling,
-	/// Kept open for as long as the script runs, and the source of its executor.
+	/// Runs the core's handling of each frame the script sends.
 	execution: Arc<NativeProductExecution>,
 }
 
@@ -235,7 +236,7 @@ impl WorkerHost for ScriptHost {
 			return;
 		};
 		let core = self.core.clone();
-		self.execution.spawner().spawn(async move {
+		self.execution.spawn(async move {
 			if let Err(error) = core.receive_frame(frame).await {
 				tracing::debug!(%error, "a worker's frame was refused");
 			}

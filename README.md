@@ -240,6 +240,9 @@ dependency. The UniFFI bindings and the container bundle are gitignored build
 outputs; `scripts/rebuild.sh` regenerates them along with the xcframework
 (`make xcframework` + `make uniffi`); see
 [`ios/truapi-host/README.md`](ios/truapi-host/README.md).
+`make uniffi`, `uniffi-kotlin`, `xcframework` and `android-jni` build the core with
+its default features. Pass `TRUAPI_FEATURES=script-workers` to add `runWorkerScript`,
+and pass it to the bindings and to the library they bind alike.
 The container publishes `window.__HOST_API_TRANSPORT__`, a frame channel over its
 host connection. Each product's SDK builds its own client over it.
 The [container permission boundary](js/container/README.md) documents the protected
