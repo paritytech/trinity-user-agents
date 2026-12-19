@@ -72,7 +72,7 @@ fn switching_sources_releases_the_worker_and_keeps_only_host_messages_in_sql() {
 		&ctx.product_id,
 		8,
 		ROOM,
-		actions.room_declaration(&ctx.product_id, ROOM),
+		actions.registration_scope(&ctx.product_id, ROOM),
 	))
 	.unwrap();
 	assert_eq!(send("registered"), NativeChatSendRoute::UserAction);
@@ -369,7 +369,7 @@ fn the_product_hears_the_actions_of_a_room_it_keeps_without_registering_it() {
 			&ctx.product_id,
 			8,
 			ROOM,
-			actions.room_declaration(&ctx.product_id, ROOM)
+			actions.registration_scope(&ctx.product_id, ROOM)
 		)),
 		Ok(())
 	);

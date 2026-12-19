@@ -1523,3 +1523,66 @@ fn a_registration_cannot_cross_a_redeclaration_while_it_reads_the_room() {
 	.unwrap();
 	assert_eq!(sent.route, NativeChatSendRoute::MessagePosted, "nothing registered the new room");
 }
+
+// The handler reads the room before it registers it. A Worker preference
+// lasts only for the signing session the registration began in: a sign-out
+// and a sign-in to the same account during the read end it, and a username
+// refresh does not.
+#[test]
+fn a_registration_keeps_the_signing_session_it_began_in_while_it_reads_the_room() {
+	use crate::chat_store::SqliteChatStore;
+
+	let chat = RecordingHost::with_rooms(&[hosted("lobby")]);
+	let runtime = chat_runtime(chat.clone());
+	let connection = runtime.connection.clone();
+	let dir = tempfile::tempdir().unwrap();
+	let store =
+		Arc::new(block_on(SqliteChatStore::open(&dir.path().join("chat.sqlite3"))).unwrap());
+	let request = latest::HostChatCreateRoomRequest {
+		room_id_source: "lobby".into(),
+		name: "Lobby".into(),
+		icon: None,
+		config: latest::ChatRoomConfig::default(),
+	};
+	block_on(ChatPlatform::create_chat_room(&*store, &connection.product, "lobby".into(), request))
+		.unwrap();
+	let session = connection.session_state.clone();
+	let signed_in = session.current().expect("the runtime is signed in");
+	assert!(
+		connection.services.chat_user_actions().install(store.clone(), session.clone()),
+		"the runtime sends the store's user actions"
+	);
+	connection.link_chat_user_actions(Arc::new(SilentWorker));
+	let context = CallContext::default();
+	let register = || {
+		Chat::register_user_actions(
+			&runtime,
+			&context,
+			HostChatRegisterUserActionsRequest::V3(latest::HostChatRegisterUserActionsRequest {
+				room_id: "lobby".into(),
+			}),
+		)
+	};
+
+	for relogin in [false, true] {
+		let (resume, held) = futures::channel::oneshot::channel();
+		*chat.held_read.lock().unwrap() = Some(held);
+		let registration = block_on(async {
+			let mut registration = core::pin::pin!(register());
+			assert!(futures::poll!(&mut registration).is_pending(), "the room read is held");
+			if relogin {
+				session.clear_session();
+				session.set_session(signed_in.clone());
+			} else {
+				let mut refreshed = signed_in.clone();
+				refreshed.lite_username = Some("updated".into());
+				session.set_session(refreshed);
+			}
+			resume.send(()).unwrap();
+			registration.await
+		});
+		let expected = if relogin { Err(CallError::Unsupported) } else { Ok(()) };
+		assert_eq!(registration.map(drop), expected, "relogin: {relogin}");
+	}
+	assert!(block_on(register()).is_ok(), "the new signing session registers the room itself");
+}

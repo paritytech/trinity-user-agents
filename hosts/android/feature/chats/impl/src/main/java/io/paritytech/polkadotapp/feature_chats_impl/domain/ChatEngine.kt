@@ -462,10 +462,9 @@ class ChatEngine @Inject constructor(
         val roomRef = rustProductChatReader.ref(chatId)
         if (roomRef != null) {
             val text = (content as? ChatMessage.Content.Text)?.text
-            val taken = text?.let { rustProductChatReader.sendToProductKeptRoom(roomRef, it, replyToMessageId) }
-            if (taken != null) {
+            if (text != null && rustProductChatReader.sendToProductKeptRoom(roomRef, text, replyToMessageId)) {
                 // The window shows the message once the product created it; the store keeps nothing of it.
-                if (taken) onSaved()
+                onSaved()
                 return message
             }
             val result = rustProductChatReader.appendUserMessage(chatId, roomRef, message) { saved ->

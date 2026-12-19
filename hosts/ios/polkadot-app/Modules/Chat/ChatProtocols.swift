@@ -115,11 +115,11 @@ protocol ChatInteractorOutputProtocol: AnyObject {
     /// The product deleted the message a reply quoted, so the reply was not sent.
     func didFailSendForUnavailableQuote(text: String)
 
-    /// The store refused the message before it kept anything.
-    func didFailSendBeforeStored(text: String, replyToMessageId: String?)
+    /// The message was not sent: nothing of it was kept, or the host cannot tell whether the product took it.
+    func didFailSend(_ error: ProductRoomStoreError, text: String, replyToMessageId: String?)
 
-    /// The store refused the edit before it changed anything.
-    func didFailEditBeforeStored(messageId: String, text: String)
+    /// The edit was not saved: nothing of it was kept, or the host cannot tell whether the product took it.
+    func didFailEdit(_ error: ProductRoomStoreError, messageId: String, text: String)
 }
 
 @MainActor
