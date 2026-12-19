@@ -859,6 +859,28 @@
         }
       }
     },
+    "chat.reply.unavailable" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Message unavailable"
+          }
+        }
+      }
+    },
+    "chat.reply.unavailable.notice" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This message is no longer in the chat."
+          }
+        }
+      }
+    },
     "chat.reply.you" : {
       "extractionState" : "manual",
       "localizations" : {

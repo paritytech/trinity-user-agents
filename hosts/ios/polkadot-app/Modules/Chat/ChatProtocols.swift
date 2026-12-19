@@ -15,6 +15,8 @@ protocol ChatViewProtocol: ControllerBackedProtocol {
     func showReactionDetails(viewModel: ReactionDetailsViewModel)
     /// Scrolls to the message now, or when it arrives in the window.
     func scrollToMessage(_ messageId: String)
+    /// Stops waiting for a message the room does not hold.
+    func cancelScroll(toMessage messageId: String)
 }
 
 @MainActor

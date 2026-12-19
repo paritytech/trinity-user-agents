@@ -29,7 +29,8 @@ final class ProductKeptRoom: @unchecked Sendable {
     private let shown = OSAllocatedUnfairLock<[Chat.LocalMessage]>(initialState: [])
     private let closedHere = OSAllocatedUnfairLock(initialState: false)
 
-    private init(
+    /// A room over an open handle. The observer the handle reports to yields to `continuation`.
+    init(
         ref: ProductRoomRef,
         handle: NativeProductRoom,
         windows: AsyncStream<NativeProductRoomWindow>,
@@ -158,10 +159,23 @@ extension RustNativeProductRoomStore {
 
 extension ChatFeed {
     /// The window of a room whose product keeps its messages, in the models the chat draws. The host keeps no order
-    /// of its own for these messages, so the place of each one in the window is its order.
+    /// of its own for these messages, so the place of each one in the window is its order. A reply whose message is
+    /// outside the window quotes what the product gave for it.
     init(window: NativeProductRoomWindow, ref: ProductRoomRef) {
         let rows = window.messages.enumerated().map { index, shown in
             NativeChatMessage(shown: shown, roomId: ref.roomId, order: Int64(index) + 1)
+        }
+        let held = Set(window.messages.map(\.message.messageId))
+        var quoted: [String: NativeChatMessage] = [:]
+        for shown in window.messages {
+            guard let reply = shown.message.reply, !held.contains(reply.messageId),
+                  let preview = reply.preview else { continue }
+            quoted[reply.messageId] = NativeChatMessage(
+                quoting: reply.messageId,
+                preview: preview,
+                timestamp: shown.message.timestamp,
+                roomId: ref.roomId
+            )
         }
         self.init(
             messages: RustNativeProductRoomStore.localMessages(
@@ -172,7 +186,10 @@ extension ChatFeed {
             paging: ChatPagingState(
                 older: ChatPagingState.Edge(window.older),
                 newer: ChatPagingState.Edge(window.newer)
-            )
+            ),
+            replyPreviews: quoted.mapValues { row in
+                RustNativeProductRoomStore.localMessage(from: row, chatId: ref.chatId, productId: ref.productId)
+            }
         )
     }
 }
@@ -208,6 +225,29 @@ private extension NativeChatMessage {
             order: order,
             unread: shown.unread,
             reactions: message.reactions,
+            revision: nil
+        )
+    }
+
+    /// The quoted message as the product gave it, for a reply whose message is outside the window. It quotes only;
+    /// the screen draws no row for it.
+    init(quoting messageId: String, preview: ChatReplyPreview, timestamp: UInt64, roomId: String) {
+        self.init(
+            storedId: messageId,
+            messageId: messageId,
+            roomId: roomId,
+            author: preview.origin.participantId == productUserParticipantId ? .user : .product,
+            origin: preview.origin,
+            timestamp: timestamp,
+            body: preview.body,
+            status: .sent,
+            replyTo: nil,
+            replyToMessageId: nil,
+            editedAt: nil,
+            request: false,
+            order: 0,
+            unread: false,
+            reactions: [],
             revision: nil
         )
     }
@@ -283,11 +323,36 @@ final class ProductKeptScreen: @unchecked Sendable {
         return notices
     }
 
+    /// The room the screen shows and the screen that listens for refusals, as the user acts. Nil when no room is
+    /// shown.
+    func actionContext() -> ProductKeptActionContext? {
+        state.withLock { state in
+            state.room.map { ProductKeptActionContext(room: $0, listener: state.refusals?.listener) }
+        }
+    }
+
     /// Tells the user when the product refused `action`. An unknown outcome shows nothing: the product's next feed
-    /// update shows what it did.
-    func report(_ outcome: NativeProductRoomActionOutcome, of action: NativeChatRefusedAction) {
+    /// update shows what it did. The notice reaches only the screen that listened when the user acted, and only
+    /// while it still shows the room the user acted in: a screen that closed and opened again meanwhile shows the
+    /// window as it is now, not a late notice.
+    func report(
+        _ outcome: NativeProductRoomActionOutcome,
+        of action: NativeChatRefusedAction,
+        in context: ProductKeptActionContext
+    ) {
         guard case let .refused(reason) = outcome else { return }
         let notice = reason ?? action.notice
-        _ = state.withLock { $0.refusals?.continuation }?.yield(notice)
+        let continuation = state.withLock { state -> AsyncStream<String>.Continuation? in
+            guard state.room === context.room, let refusals = state.refusals,
+                  refusals.listener == context.listener else { return nil }
+            return refusals.continuation
+        }
+        continuation?.yield(notice)
     }
+}
+
+/// Where the user acted: the room the screen showed and the screen that listened for refusals.
+struct ProductKeptActionContext {
+    let room: ProductKeptRoom
+    fileprivate let listener: UInt64?
 }

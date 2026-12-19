@@ -142,7 +142,11 @@ private extension ChatInteractor {
                     guard !Task.isCancelled else { return }
                     let hadMessages = await self?.state.model?.allMessages.isEmpty == false
 
-                    guard let model = await self?.state.onMessagesUpdate(feed.messages, paging: feed.paging) else {
+                    guard let model = await self?.state.onMessagesUpdate(
+                        feed.messages,
+                        paging: feed.paging,
+                        replyPreviews: feed.replyPreviews
+                    ) else {
                         return
                     }
 

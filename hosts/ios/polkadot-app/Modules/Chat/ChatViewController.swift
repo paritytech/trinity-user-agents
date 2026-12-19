@@ -148,6 +148,10 @@ extension ChatViewController: ChatViewProtocol {
         rootView.scrollToMessage(messageId)
     }
 
+    func cancelScroll(toMessage messageId: String) {
+        rootView.cancelScroll(to: messageId)
+    }
+
     func didReceive(callActions: [ChatCallType]) {
         navigationBarController.apply(callActions: callActions)
     }

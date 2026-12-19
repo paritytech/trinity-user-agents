@@ -63,14 +63,48 @@ struct ProductKeptRoomTests {
         #expect(paging == ChatViewLayout.ViewModel.Paging(older: .more, newer: .loading))
     }
 
-    @Test func aRefusalTellsTheReasonOfTheProductOrWhatItRefused() async {
-        let screen = ProductKeptScreen()
-        let notices = screen.refusalNotices()
+    @Test func aReplyWhoseMessageIsOutsideTheWindowQuotesWhatTheProductGave() {
+        let feed = ChatFeed(window: quotingWindow, ref: ref)
 
-        screen.report(.done, of: .message)
-        screen.report(.unknown, of: .message)
-        screen.report(.refused(reason: "No links, please."), of: .message)
-        screen.report(.refused(reason: nil), of: .edit)
+        let quoted = feed.replyPreviews.mapValues { Drawn(id: $0.messageId, status: $0.status, content: $0.content) }
+        #expect(quoted == [
+            "c0": Drawn(id: "c0", status: .incoming(.seen), content: .text("the first message")),
+            "u0": Drawn(id: "u0", status: .outgoing(.sent), content: .text("my first message"))
+        ])
+    }
+
+    @Test func aQuoteShowsTheWindowFirstThenTheProductsQuoteThenThatTheMessageIsGone() async throws {
+        let feed = ChatFeed(window: quotingWindow, ref: ref)
+
+        let model = await ChatInteractorState().onMessagesUpdate(
+            feed.messages,
+            paging: feed.paging,
+            replyPreviews: feed.replyPreviews
+        )
+
+        let inWindow = try #require(model.getMessage(by: "c1"))
+        let outside = try #require(feed.replyPreviews["c0"])
+        #expect(model.quote(of: "c1") == .message(inWindow))
+        #expect(model.quote(of: "c0") == .message(outside))
+        #expect(model.quote(of: "c9") == .unavailable)
+    }
+
+    @Test func aRoomThatHoldsAllItsMessagesQuotesNothingItDoesNotHold() async {
+        let model = await ChatInteractorState().onMessagesUpdate([], paging: .complete)
+
+        #expect(model.quote(of: "c9") == nil)
+    }
+
+    @Test func aRefusalTellsTheReasonOfTheProductOrWhatItRefused() async throws {
+        let screen = ProductKeptScreen()
+        #expect(screen.show(keptRoom(FakeProductRoom()), reservation: screen.reserve()))
+        let notices = screen.refusalNotices()
+        let context = try #require(screen.actionContext())
+
+        screen.report(.done, of: .message, in: context)
+        screen.report(.unknown, of: .message, in: context)
+        screen.report(.refused(reason: "No links, please."), of: .message, in: context)
+        screen.report(.refused(reason: nil), of: .edit, in: context)
 
         var iterator = notices.makeAsyncIterator()
         let first = await iterator.next()
@@ -78,8 +112,9 @@ struct ProductKeptRoomTests {
         #expect([first, second] == ["No links, please.", String(localized: .ChatExtension.refusedEdit)])
     }
 
-    @Test func aScreenThatStopsListeningLeavesTheNextOneItsRefusals() async {
+    @Test func aScreenThatStopsListeningLeavesTheNextOneItsRefusals() async throws {
         let screen = ProductKeptScreen()
+        #expect(screen.show(keptRoom(FakeProductRoom()), reservation: screen.reserve()))
         let earlier = screen.refusalNotices()
         let later = screen.refusalNotices()
         let listening = Task {
@@ -87,10 +122,113 @@ struct ProductKeptRoomTests {
         }
         listening.cancel()
         await listening.value
+        let context = try #require(screen.actionContext())
 
-        screen.report(.refused(reason: "Too fast."), of: .message)
+        screen.report(.refused(reason: "Too fast."), of: .message, in: context)
 
         #expect(await firstNotice(of: later) == "Too fast.")
+    }
+
+    @Test func aRefusalReachesOnlyTheScreenThatListenedWhenTheUserActed() async throws {
+        let screen = ProductKeptScreen()
+        #expect(screen.show(keptRoom(FakeProductRoom()), reservation: screen.reserve()))
+        let closed = screen.refusalNotices()
+        let acted = try #require(screen.actionContext())
+        let listening = Task {
+            for await _ in closed {}
+        }
+        listening.cancel()
+        await listening.value
+        let reopened = screen.refusalNotices()
+
+        screen.report(.refused(reason: "Too late."), of: .message, in: acted)
+        let current = try #require(screen.actionContext())
+        screen.report(.refused(reason: "Now."), of: .message, in: current)
+
+        #expect(await firstNotice(of: reopened) == "Now.")
+    }
+
+    @Test func aRefusalThatAnswersAfterTheRoomOpenedAgainShowsNothing() async throws {
+        let screen = ProductKeptScreen()
+        let first = FakeProductRoom()
+        #expect(screen.show(keptRoom(first), reservation: screen.reserve()))
+        let notices = screen.refusalNotices()
+        let acted = try #require(screen.actionContext())
+        let acting = Task { await acted.room.toggleReaction(messageId: "c1", emoji: "👍") }
+
+        // The room closes while the product decides, and the screen opens it again.
+        screen.hide(acted.room)
+        #expect(screen.show(keptRoom(FakeProductRoom()), reservation: screen.reserve()))
+        first.answer(.refused(reason: "Too late."))
+        screen.report(await acting.value, of: .reaction, in: acted)
+        let current = try #require(screen.actionContext())
+        screen.report(.refused(reason: "Now."), of: .reaction, in: current)
+
+        #expect(await firstNotice(of: notices) == "Now.")
+    }
+
+    private func keptRoom(_ handle: NativeProductRoom) -> ProductKeptRoom {
+        let (windows, continuation) = AsyncStream.makeStream(of: NativeProductRoomWindow.self)
+        return ProductKeptRoom(ref: ref, handle: handle, windows: windows, continuation: continuation)
+    }
+
+    /// A window with a reply to a message of the window, replies to messages outside it that the product quoted,
+    /// and a reply to a message the product no longer has. A quote of a message in the window is not used.
+    private var quotingWindow: NativeProductRoomWindow {
+        NativeProductRoomWindow(
+            messages: [
+                shown(message("c1", from: "contact", status: .delivered), unread: false),
+                shown(
+                    message("u1", from: productUserParticipantId, status: .sent, replyTo: "c1", quoting: "stale"),
+                    unread: false
+                ),
+                shown(
+                    message(
+                        "u2",
+                        from: productUserParticipantId,
+                        status: .sent,
+                        replyTo: "c0",
+                        quoting: "the first message",
+                        by: "contact"
+                    ),
+                    unread: false
+                ),
+                shown(
+                    message("c2", from: "contact", status: .delivered, replyTo: "u0", quoting: "my first message"),
+                    unread: false
+                ),
+                shown(message("c3", from: "contact", status: .delivered, replyTo: "c9"), unread: false)
+            ],
+            older: .more,
+            newer: .end,
+            readiness: .ready
+        )
+    }
+}
+
+/// A product room whose actions wait for the answer the test gives.
+private final class FakeProductRoom: NativeProductRoom, @unchecked Sendable {
+    private let answers: AsyncStream<NativeProductRoomActionOutcome>
+    private let answering: AsyncStream<NativeProductRoomActionOutcome>.Continuation
+
+    init() {
+        let (answers, answering) = AsyncStream.makeStream(of: NativeProductRoomActionOutcome.self)
+        self.answers = answers
+        self.answering = answering
+        super.init(noHandle: .init())
+    }
+
+    required init(unsafeFromHandle _: UInt64) { fatalError("Test room") }
+
+    func answer(_ outcome: NativeProductRoomActionOutcome) {
+        answering.yield(outcome)
+    }
+
+    override func closeRoom() {}
+
+    override func toggleReaction(messageId _: String, emoji _: String) async -> NativeProductRoomActionOutcome {
+        var iterator = answers.makeAsyncIterator()
+        return await iterator.next() ?? .unknown
     }
 }
 
@@ -117,19 +255,25 @@ private struct Drawn: Equatable {
     let content: Chat.LocalMessage.Content
 }
 
+/// A text message, replying to `replyTo` with the quote `quoting` of a message by `quotedParticipantId` when given.
 private func message(
     _ messageId: String,
     from participantId: String,
     status: ChatMessageStatus,
-    replyTo: String? = nil
+    replyTo: String? = nil,
+    quoting quote: String? = nil,
+    by quotedParticipantId: String = productUserParticipantId
 ) -> ChatMessage {
-    ChatMessage(
+    let preview = quote.map { text in
+        ChatReplyPreview(origin: ChatMessageOrigin(participantId: quotedParticipantId), body: .text(text: text))
+    }
+    return ChatMessage(
         messageId: messageId,
         origin: ChatMessageOrigin(participantId: participantId),
         timestamp: 1,
         body: .text(text: messageId),
         status: status,
-        reply: replyTo.map { ChatReply(messageId: $0, preview: nil) },
+        reply: replyTo.map { ChatReply(messageId: $0, preview: preview) },
         editedAt: nil,
         reactions: [],
         request: false

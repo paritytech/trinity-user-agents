@@ -6,11 +6,11 @@ import TrUAPIHost
 /// and applies what the user does in it.
 extension ChatEngine {
     func toggleProductKeptReaction(messageId: Chat.MessageId, emoji: String) async -> Bool {
-        guard let room = productKeptScreen.room else {
+        guard let context = productKeptScreen.actionContext() else {
             return false
         }
-        let outcome = await room.toggleReaction(messageId: messageId, emoji: emoji)
-        productKeptScreen.report(outcome, of: .reaction)
+        let outcome = await context.room.toggleReaction(messageId: messageId, emoji: emoji)
+        productKeptScreen.report(outcome, of: .reaction, in: context)
         return true
     }
 
@@ -60,20 +60,22 @@ extension ChatEngine {
         return feed.eraseToAnyAsyncSequence()
     }
 
-    func sendUserMessage(_ content: Chat.LocalMessage.Content, to room: ProductKeptRoom) async throws {
+    func sendUserMessage(_ content: Chat.LocalMessage.Content, in context: ProductKeptActionContext) async throws {
+        let room = context.room
         switch content {
         case let .text(text):
-            productKeptScreen.report(await room.send(text: text, replyTo: nil), of: .message)
+            productKeptScreen.report(await room.send(text: text, replyTo: nil), of: .message, in: context)
         case let .reply(reply):
             guard let text = reply.ownContent.text else {
                 throw ProductRoomStoreError.unsupportedUserContent
             }
-            productKeptScreen.report(await room.send(text: text, replyTo: reply.messageId), of: .message)
+            let outcome = await room.send(text: text, replyTo: reply.messageId)
+            productKeptScreen.report(outcome, of: .message, in: context)
         case let .edited(edit):
             guard let text = edit.newContent.text else {
                 throw ProductRoomStoreError.unsupportedUserContent
             }
-            productKeptScreen.report(await room.edit(messageId: edit.messageId, text: text), of: .edit)
+            productKeptScreen.report(await room.edit(messageId: edit.messageId, text: text), of: .edit, in: context)
         default:
             // A reaction goes through `toggleProductKeptReaction`, and these rooms take no media yet.
             throw ProductRoomStoreError.unsupportedUserContent

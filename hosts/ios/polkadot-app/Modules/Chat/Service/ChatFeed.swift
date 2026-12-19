@@ -5,6 +5,8 @@ import Foundation
 struct ChatFeed {
     let messages: [Chat.LocalMessage]
     let paging: ChatPagingState
+    /// The messages that replies quote and the window does not hold, as the product quoted them, by their ids.
+    var replyPreviews: [Chat.MessageId: Chat.LocalMessage] = [:]
 
     /// A room that holds every message it shows.
     static func complete(_ messages: [Chat.LocalMessage]) -> ChatFeed {

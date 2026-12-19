@@ -217,8 +217,8 @@ extension ChatEngine: ChatEngineProtocol {
         if roomStoreProvider.isReadOnlyRoom(chatId) {
             throw ChatEngineError.readOnlyChat
         }
-        if let room = productKeptScreen.room {
-            try await sendUserMessage(content, to: room)
+        if let context = productKeptScreen.actionContext() {
+            try await sendUserMessage(content, in: context)
             return
         }
         if let ref = rustRoomRef {
