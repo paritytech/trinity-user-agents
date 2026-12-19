@@ -201,6 +201,18 @@ impl OutboxRow {
 		}
 		Ok(())
 	}
+
+	/// Settle a dispatched change as one the product may have applied. Only a
+	/// `NewMessage` can go again safely. Answers whether a change was in flight.
+	fn give_up_in_flight(&mut self, conn: &Connection) -> Result<bool, ChatStoreError> {
+		let Some(change) = self.in_flight.take() else { return Ok(false) };
+		self.advance_revision(conn, &change.action, change.edited_at)?;
+		self.entry.settle(
+			&change.action,
+			&ChatOutboxStep::GaveUp { reason: "the sender stopped before the answer" },
+		);
+		Ok(true)
+	}
 }
 
 /// The columns of an entry before they decode.
@@ -618,12 +630,7 @@ impl SqliteChatStore {
 				}
 				// A crash or takeover cut a change off after dispatch. Only a
 				// NewMessage has an idempotent retry contract.
-				if let Some(change) = row.in_flight.take() {
-					row.advance_revision(conn, &change.action, change.edited_at)?;
-					row.entry.settle(
-						&change.action,
-						&ChatOutboxStep::GaveUp { reason: "the sender stopped before the answer" },
-					);
+				if row.give_up_in_flight(conn)? {
 					write_entry(conn, &row)?;
 					database::bump_revision(conn)?;
 				}
@@ -1184,8 +1191,16 @@ impl SqliteChatStore {
 
 /// Retire old work in the same transaction as a configuration change, even
 /// if no account is active or the previous Worker is still answering.
-pub fn retire_generation(conn: &Connection, room: &RoomRow) -> Result<(), ChatStoreError> {
-	for row in select_rows(
+///
+/// A change whose call may have started stays as if the product took it. A
+/// change that never left this process is undone with the ones queued after
+/// it, so the stored message shows only what the product may have.
+pub fn retire_generation(
+	store: &SqliteChatStore,
+	conn: &Connection,
+	room: &RoomRow,
+) -> Result<(), ChatStoreError> {
+	for mut row in select_rows(
 		conn,
 		const_format::concatcp!(
 			SELECT_ROWS,
@@ -1194,12 +1209,28 @@ pub fn retire_generation(conn: &Connection, room: &RoomRow) -> Result<(), ChatSt
 		),
 		params![room.chat_key, room.config_generation],
 	)? {
+		let undispatched = store
+			.shared
+			.undispatched
+			.lock()
+			.expect("chat claims mutex poisoned")
+			.contains(&row.seq);
+		if undispatched {
+			row.in_flight = None;
+		} else {
+			row.give_up_in_flight(conn)?;
+		}
 		make_stale(conn, room, row)?;
 	}
 	Ok(())
 }
 
 fn make_stale(conn: &Connection, room: &RoomRow, mut row: OutboxRow) -> Result<(), ChatStoreError> {
+	if matches!(row.entry.state, ChatOutboxState::Taken) &&
+		let Some(stored) = &row.stored
+	{
+		undo_unsent_changes(conn, &row, stored)?;
+	}
 	row.entry.make_stale();
 	if row.entry.is_done() {
 		return remove_entry(conn, row.seq);
@@ -1229,6 +1260,39 @@ fn make_stale(conn: &Connection, room: &RoomRow, mut row: OutboxRow) -> Result<(
 		row.stored = None;
 	}
 	write_entry(conn, &row)
+}
+
+/// Return the stored message of a taken entry to what the product has: the
+/// last accepted body and revision, and the user's reactions it took. A
+/// newer edit mark, such as one from the product's feed, stays.
+fn undo_unsent_changes(
+	conn: &Connection,
+	row: &OutboxRow,
+	stored: &ActedMessage,
+) -> Result<(), ChatStoreError> {
+	let entry = &row.entry;
+	if let Some(edit) = &entry.edit &&
+		let Some(previous) = &row.previous
+	{
+		user_actions::undo_user_action(
+			conn,
+			ChatActionUndo::RevertEdit {
+				message: stored.clone(),
+				edited_at: edit.edited_at,
+				previous: previous.clone(),
+			},
+		)?;
+	}
+	for emoji in entry.reactions.iter().filter(|emoji| !entry.taken_reactions.contains(emoji)) {
+		let undo = ChatActionUndo::RemoveReaction { message: stored.clone(), emoji: emoji.clone() };
+		user_actions::undo_user_action(conn, undo)?;
+	}
+	for emoji in entry.taken_reactions.iter().filter(|emoji| !entry.reactions.contains(emoji)) {
+		let undo =
+			ChatActionUndo::RestoreReaction { message: stored.clone(), emoji: emoji.clone() };
+		user_actions::undo_user_action(conn, undo)?;
+	}
+	Ok(())
 }
 
 fn accepted_update(sent: &ChatOutboxNext, step: &ChatOutboxStep) -> Option<ChatFeedUpdate> {

@@ -139,6 +139,7 @@ impl ChatPlatform for SqliteChatStore {
 		let product_id = product.product_id.clone();
 		let HostChatCreateRoomRequest { name, icon, config, .. } = request;
 		let support = self.room_support;
+		let store = self.clone();
 		let event = ProductRoomEvent::Reset;
 		let result = self
 			.write_room_declaration(product_id.clone(), room_id.clone(), event, move |conn| {
@@ -211,7 +212,7 @@ impl ChatPlatform for SqliteChatStore {
 						if config_generation != existing.config_generation {
 							let room = dao::load_room(conn, &product_id, &room_id)?
 								.ok_or(ChatStoreError::UnknownRoom)?;
-							outbox::retire_generation(conn, &room)?;
+							outbox::retire_generation(&store, conn, &room)?;
 						}
 						database::bump_revision(conn)?;
 					}
