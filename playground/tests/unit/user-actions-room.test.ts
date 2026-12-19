@@ -7,15 +7,17 @@ import type {
 } from "@parity/truapi";
 import { parsePeerEvent } from "../../worker/relay-peer-link";
 import {
+  SENT_IDS_KEPT,
+  parseSent,
+  type SentStorage,
+} from "../../worker/sent-ids";
+import {
   PEER,
   PEER_TEXT_MAX_BYTES,
-  SENT_IDS_KEPT,
   SENT_STORAGE_KEY,
   UserActionsRoom,
-  parseSent,
   type PeerEvent,
   type PeerLink,
-  type SentStorage,
   type UserActionsChat,
 } from "../../worker/user-actions-room";
 

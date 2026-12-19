@@ -7,8 +7,8 @@ import type {
   VersionedHostChatUpdateFeedError,
   VersionedProductChatUserActionError,
 } from "@parity/truapi";
-import { bytesToHex, hexToBytes } from "@parity/truapi/scale";
 import { err, ok, type Result } from "neverthrow";
+import { SentIds, type SentStorage } from "./sent-ids";
 
 // A conversation between two people, each on their own device, in a room
 // whose messages each host stores. The worker on each device takes the user
@@ -22,9 +22,6 @@ export const PEER = "contact";
 // the worker handed to the other device, so a worker that starts again does
 // not hand one twice.
 export const SENT_STORAGE_KEY = "truapi-playground.user-actions.sent";
-// The newest ids it keeps. A repeat of an older id is handed on again, and the
-// other device's room keeps it once.
-export const SENT_IDS_KEPT = 256;
 // The longest text the host of the other device keeps in a message, in UTF-8
 // bytes: the core's `CHAT_BODY_MAX_BYTES`. A longer one can never arrive.
 export const PEER_TEXT_MAX_BYTES = 16 * 1024;
@@ -59,7 +56,6 @@ export type UserActionsChat = Pick<
   TrUApiClient["chat"],
   "createRoom" | "registerUserActions" | "onUserAction" | "updateFeed"
 >;
-export type SentStorage = Pick<TrUApiClient["localStorage"], "read" | "write">;
 export type UserActionAnswer = Result<
   ProductChatUserActionResponse,
   CallErrorValue<VersionedProductChatUserActionError>
@@ -91,11 +87,8 @@ export type UserActionAnswer = Result<
 export class UserActionsRoom {
   readonly #chat: UserActionsChat;
   readonly #peer: PeerLink;
-  readonly #storage: SentStorage | undefined;
   #roomId: string | undefined;
-  // The ids of the messages of the user handed to the other device, oldest
-  // first, as this worker and the ones before it in product storage left them.
-  #sent: string[] = [];
+  readonly #sent: SentIds;
 
   constructor(options: {
     chat: UserActionsChat;
@@ -104,7 +97,10 @@ export class UserActionsRoom {
   }) {
     this.#chat = options.chat;
     this.#peer = options.peer;
-    this.#storage = options.storage;
+    this.#sent = new SentIds({
+      storage: options.storage,
+      key: SENT_STORAGE_KEY,
+    });
   }
 
   /**
@@ -123,7 +119,7 @@ export class UserActionsRoom {
       );
     }
     this.#roomId = created.value.roomId;
-    this.#sent = await this.#recall(this.#roomId);
+    await this.#sent.recall(this.#roomId);
     this.#chat.onUserAction((request) => this.answer(request));
     this.#peer.onEvent((event) => void this.#receive(event));
     const registered = await this.#chat.registerUserActions({
@@ -148,17 +144,11 @@ export class UserActionsRoom {
     if (request.roomId !== this.#roomId) return refuse({ tag: "UnknownRoom" });
     const event = peerEvent(request);
     if (!event) return refuse({ tag: "NotAvailable" });
-    if (event.kind === "message" && this.#sent.includes(event.messageId)) {
+    if (event.kind === "message" && this.#sent.has(event.messageId)) {
       return ok({ tag: "Acknowledged" });
     }
-    if (
-      event.kind === "message" &&
-      new TextEncoder().encode(event.text).length > PEER_TEXT_MAX_BYTES
-    ) {
-      return refuse({
-        tag: "Rejected",
-        value: { reason: "The message is too long for the other device." },
-      });
+    if (event.kind === "message" && tooLongForPeer(event.text)) {
+      return tooLong();
     }
     try {
       await this.#peer.send(event);
@@ -167,49 +157,10 @@ export class UserActionsRoom {
         "conversation room: the link did not take an action",
         error,
       );
-      if (event.kind === "message") {
-        return err({ tag: "HostFailure", value: { reason: UNREACHABLE } });
-      }
-      return refuse({ tag: "Rejected", value: { reason: UNREACHABLE } });
+      return unreachable(event);
     }
-    if (event.kind === "message") await this.#record(event.messageId);
+    if (event.kind === "message") await this.#sent.record(event.messageId);
     return ok({ tag: "Acknowledged" });
-  }
-
-  /** The ids an earlier worker handed on in `roomId`, oldest first. */
-  async #recall(roomId: string): Promise<string[]> {
-    if (!this.#storage) return [];
-    const read = await this.#storage.read({ key: SENT_STORAGE_KEY });
-    if (read.isErr()) {
-      console.error(
-        "conversation room: the sent messages were not read",
-        JSON.stringify(read.error),
-      );
-      return [];
-    }
-    return parseSent(read.value.value, roomId);
-  }
-
-  /**
-   * Keep `messageId` among the ids handed on, also for the next worker. A
-   * write that fails keeps it for this worker only: the other device still
-   * keeps a repeat once.
-   */
-  async #record(messageId: string): Promise<void> {
-    this.#sent = [...this.#sent, messageId].slice(-SENT_IDS_KEPT);
-    if (!this.#storage || !this.#roomId) return;
-    const value = bytesToHex(
-      new TextEncoder().encode(
-        JSON.stringify({ roomId: this.#roomId, sent: this.#sent }),
-      ),
-    );
-    const written = await this.#storage.write({ key: SENT_STORAGE_KEY, value });
-    if (written.isErr()) {
-      console.error(
-        "conversation room: the sent messages were not kept",
-        JSON.stringify(written.error),
-      );
-    }
   }
 
   async #receive(event: PeerEvent): Promise<void> {
@@ -252,28 +203,37 @@ export function refuse(
   return err({ tag: "Domain", value: { tag: "V2", value: error } });
 }
 
+/** Whether a text is longer than the host of the other device keeps. */
+export function tooLongForPeer(text: string): boolean {
+  return new TextEncoder().encode(text).length > PEER_TEXT_MAX_BYTES;
+}
+
+/** The final refusal of a message too long for the other device. */
+export function tooLong(): UserActionAnswer {
+  return refuse({
+    tag: "Rejected",
+    value: { reason: "The message is too long for the other device." },
+  });
+}
+
+/**
+ * The answer to an action the link could not hand on, so nothing reached the
+ * other device. A message stays open: an error that is not a domain answer
+ * lets a host with an outbox send it again under its id. Any other action is
+ * refused, so the host undoes it rather than send it again without an id.
+ */
+export function unreachable(event: PeerEvent): UserActionAnswer {
+  if (event.kind === "message") {
+    return err({ tag: "HostFailure", value: { reason: UNREACHABLE } });
+  }
+  return refuse({ tag: "Rejected", value: { reason: UNREACHABLE } });
+}
+
 /** Whether the host refused a `New` because the room holds the message. */
 function isDuplicateMessage(
   error: CallErrorValue<VersionedHostChatUpdateFeedError>,
 ): boolean {
   return error.tag === "Domain" && error.value.value === "DuplicateMessage";
-}
-
-/** The ids stored for `roomId`, or none for another room or other bytes. */
-export function parseSent(value: string | undefined, roomId: string): string[] {
-  if (value === undefined) return [];
-  try {
-    const parsed: unknown = JSON.parse(
-      new TextDecoder().decode(hexToBytes(value)),
-    );
-    if (typeof parsed !== "object" || parsed === null) return [];
-    const { roomId: storedRoom, sent } = parsed as Record<string, unknown>;
-    if (storedRoom !== roomId || !Array.isArray(sent)) return [];
-    const ids = sent.filter((id): id is string => typeof id === "string");
-    return ids.slice(-SENT_IDS_KEPT);
-  } catch {
-    return [];
-  }
 }
 
 /** The event for the other device, or nothing for an action it takes no part in. */
