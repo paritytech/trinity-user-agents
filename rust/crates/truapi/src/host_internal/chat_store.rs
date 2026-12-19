@@ -49,12 +49,20 @@ pub trait UserActionStore {
 	) -> Option<BoxFuture<'static, T>>;
 
 	/// Register the room. `None` leaves any existing Worker preference intact.
+	///
+	/// `connected` is checked under the store's order lock and again after
+	/// COMMIT, also when the caller dropped the future. A Worker that
+	/// disconnected meanwhile registers nothing, and the room keeps its
+	/// earlier registration or none. A registration that waited behind a
+	/// declaration or deletion of the room registers nothing either: the
+	/// product registers the new declaration itself.
 	async fn register_worker(
 		&self,
 		product_id: &ProductId,
 		room_id: &str,
 		owner: i64,
 		connection: Option<u64>,
+		connected: impl Fn() -> bool + Send + 'static,
 	) -> Result<UserActionRegistration, ChatStoreError>;
 
 	/// Poll the selected Worker's call once under the original declaration.

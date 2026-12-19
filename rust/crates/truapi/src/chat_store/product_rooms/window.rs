@@ -312,6 +312,14 @@ impl ProductRoomWindow {
 		self.first_page = PageQuery::Idle;
 	}
 
+	/// The window asks the newest page again after a failure. The answer
+	/// holds every change so far, so the log starts again.
+	pub fn ask_first_page(&mut self) {
+		if !matches!(self.first_page, PageQuery::Idle) {
+			self.first_page = PageQuery::Loading(Vec::new());
+		}
+	}
+
 	fn record(&mut self, change: impl Fn() -> PageChange) {
 		let limit = self.limits.window_limit;
 		for query in [&mut self.first_page, &mut self.older_page, &mut self.newer_page] {
@@ -847,7 +855,10 @@ impl ProductRoomWindow {
 	/// again once the product took a mark past it.
 	pub fn is_news(&self, mark: &SeenMark) -> bool {
 		let ids = self.ordered_ids();
-		let up_to = ids.iter().position(|id| **id == mark.message_id).map_or(&ids[..0], |end| &ids[..=end]);
+		let up_to = ids
+			.iter()
+			.position(|id| **id == mark.message_id)
+			.map_or(&ids[..0], |end| &ids[..=end]);
 		is_newer(mark, self.reported_seen.as_ref(), &ids) ||
 			up_to.iter().any(|id| {
 				self.messages

@@ -137,11 +137,12 @@ fn only_a_worker_registers_a_room_of_its_product_in_a_host_with_a_store() {
 	// registration leaves the room on the `MessagePosted` route.
 	let fixture = fixture();
 	fixture.declare_room();
-	let storeless = ChatUserActions::new(Weak::new(), Spawner::for_test(), fixture.timer.clone());
+	let storeless =
+		Arc::new(ChatUserActions::new(Weak::new(), Spawner::for_test(), fixture.timer.clone()));
 	fixture
 		.actions
 		.link(&fixture.ctx.product_id, 8, Arc::new(ScriptedWorker::default()));
-	let register = |actions: &ChatUserActions, connection, room_id| {
+	let register = |actions: &Arc<ChatUserActions>, connection, room_id| {
 		block_on(actions.register(&fixture.ctx.product_id, connection, room_id))
 	};
 

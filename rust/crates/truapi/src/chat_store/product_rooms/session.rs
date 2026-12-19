@@ -672,7 +672,8 @@ impl ProductRoomSession {
 	}
 
 	async fn load_first_page(&self, epoch: u64) {
-		let answer = self.query_page(epoch, ChatPageAnchor::Before { cursor: None }, |_| {}).await;
+		let newest = ChatPageAnchor::Before { cursor: None };
+		let answer = self.query_page(epoch, newest, ProductRoomWindow::ask_first_page).await;
 		self.update(epoch, |state| match answer {
 			Ok(page) => {
 				state.readiness = if state.window.take_first_page(page) {

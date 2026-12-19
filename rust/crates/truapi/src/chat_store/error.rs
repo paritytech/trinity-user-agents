@@ -23,7 +23,8 @@ pub enum OperationError {
 	/// The runtime that submitted the operation no longer owns the store.
 	#[error("chat store owner changed")]
 	OwnerChanged,
-	/// The original declaration or open screen can no longer take the action.
+	/// The signing session or the room declaration the action began in
+	/// ended.
 	#[error("chat room route expired")]
 	RouteExpired,
 }

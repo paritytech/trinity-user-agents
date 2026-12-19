@@ -155,22 +155,19 @@ impl ChatPlatform for SqliteChatStore {
 				let icon_bytes = icon.as_ref().map(Encode::encode);
 				let existing = dao::load_room(conn, &product_id, &room_id)?;
 				let stored_config = existing.as_ref().and_then(|room| room.config.clone());
-				let decision = chat_rooms::chat_room_config_decision(stored_config, config, support);
+				let decision =
+					chat_rooms::chat_room_config_decision(stored_config, config, support);
 				let status = if let Some(existing) = existing {
 					let (config_bytes, config_generation, discard_history) = match decision {
 						ChatRoomConfigDecision::Unsupported => {
 							return Err(ChatStoreError::UnsupportedConfig);
 						},
-						ChatRoomConfigDecision::Unchanged => (
-							existing.config.clone(),
-							existing.config_generation,
-							false,
-						),
-						ChatRoomConfigDecision::Store { config, discard_history } => (
-							Some(config),
-							existing.config_generation + 1,
-							discard_history,
-						),
+						ChatRoomConfigDecision::Unchanged => {
+							(existing.config.clone(), existing.config_generation, false)
+						},
+						ChatRoomConfigDecision::Store { config, discard_history } => {
+							(Some(config), existing.config_generation + 1, discard_history)
+						},
 					};
 					// Each declaration ends the room's registration for user
 					// actions: a product registers again after it.
@@ -195,7 +192,10 @@ impl ChatPlatform for SqliteChatStore {
 							(existing.badge_kind, existing.badge_count)
 						};
 						conn.execute(
-							"UPDATE chat_rooms SET name = ?1, icon = ?2, config = ?3, config_generation = ?4, preview = ?5, badge_kind = ?6, badge_count = ?7, updated_at = ?8, user_actions = 0 WHERE product_id = ?9 AND room_id = ?10",
+							r#"UPDATE chat_rooms
+							   SET name = ?1, icon = ?2, config = ?3, config_generation = ?4,
+							       preview = ?5, badge_kind = ?6, badge_count = ?7, updated_at = ?8, user_actions = 0
+							   WHERE product_id = ?9 AND room_id = ?10"#,
 							params![
 								name,
 								icon_bytes,

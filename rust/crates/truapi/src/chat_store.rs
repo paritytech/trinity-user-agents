@@ -15,8 +15,7 @@
 //! readers use [`check_chat_store`] and [`chat_store_badge_projection`], which
 //! open the file read-only and never migrate or boot the runtime.
 //!
-//! UniFFI includes the declaring Rust module path in its binding checksums.
-//! Keep exported types, functions and forwarding methods here. The private
+//! Exported types, functions and forwarding methods live here. The private
 //! modules implement the operations.
 
 mod dao;
@@ -103,7 +102,10 @@ enum ChatActionUndo {
 	FailMessage { message: ActedMessage },
 	/// An edit: restore the body, the edit mark and the revision it replaced,
 	/// while the message still shows this edit.
-	RevertEdit { message: ActedMessage, edited_at: u64, previous: StoredRevision },
+	RevertEdit { message: ActedMessage, edited_at: u64, body: Vec<u8>, previous: StoredRevision },
+	/// Refused edits of a message: show `restored` while the message still
+	/// shows `shown`.
+	RewriteEdits { message: ActedMessage, shown: StoredRevision, restored: StoredRevision },
 	/// A reaction the user placed: remove it.
 	RemoveReaction { message: ActedMessage, emoji: String },
 	/// A reaction the user removed: place it again.
@@ -122,8 +124,8 @@ struct ActedMessage {
 	order: i64,
 }
 
-/// The body, edit mark and earlier revision of a message before an edit.
-#[derive(Debug, Clone)]
+/// The body, edit mark and earlier revision of a message.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct StoredRevision {
 	body: Vec<u8>,
 	edited_at: Option<u64>,
@@ -134,7 +136,38 @@ struct StoredRevision {
 /// Edits and reactions in commit order, including actions already sent by a
 /// runtime another one replaced. Dropping the action expires its ticket.
 #[derive(Default)]
-struct PendingUndos(Vec<(Weak<()>, ChatActionUndo)>);
+struct PendingUndos {
+	reactions: Vec<(Weak<()>, ChatActionUndo)>,
+	edits: Vec<PendingEdits>,
+}
+
+/// Edits of one message that the user made one after another from `base`,
+/// in commit order, while any of them waits for its verdict. `written` is
+/// what the row shows as far as these edits know: a refusal that failed to
+/// commit leaves it as it was.
+struct PendingEdits {
+	message: ActedMessage,
+	base: StoredRevision,
+	edits: Vec<PendingEdit>,
+	written: StoredRevision,
+}
+
+/// One edit of the user and what the product said about it.
+struct PendingEdit {
+	ticket: Weak<()>,
+	body: Vec<u8>,
+	edited_at: u64,
+	verdict: EditVerdict,
+}
+
+/// What the product said about one edit, as far as the store knows. An edit
+/// whose answer is unknown stays, like one the product kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EditVerdict {
+	Pending,
+	Kept,
+	Refused,
+}
 
 /// Why a chat store operation failed.
 #[must_use]
@@ -911,7 +944,9 @@ pub enum UserActionRegistration {
 	Registered,
 	/// The store holds no room of the product with this id.
 	UnknownRoom,
-	/// The runtime or Worker no longer owns this registration.
+	/// The registration does not hold: another runtime owns the store's
+	/// user actions now, or none does, the Worker disconnected, or the
+	/// product declared the room again while the registration waited.
 	NotOwner,
 }
 

@@ -35,6 +35,14 @@ impl UserActionOwner {
 	}
 }
 
+impl ChatRoutes {
+	/// Declarations belong to the store, not the runtime that serves it.
+	fn replace_owner(&mut self, mut next: Self) -> Self {
+		next.declarations = core::mem::take(&mut self.declarations);
+		core::mem::replace(self, next)
+	}
+}
+
 impl SqliteChatStore {
 	/// The rooms of this store whose product keeps their messages.
 	pub fn product_rooms(&self) -> Arc<ProductRoomHub> {
@@ -65,7 +73,7 @@ impl SqliteChatStore {
 		let id = i64::try_from(rand::random::<u64>() >> 2).unwrap_or(i64::MAX) + 2;
 		let owner = UserActionOwner { id, session, sink, rooms: HashMap::new() };
 		let routes = ChatRoutes { owner: Some(owner), product_rooms, declarations: HashMap::new() };
-		let previous = core::mem::replace(&mut *self.lock_routes(), routes);
+		let previous = self.lock_routes().replace_owner(routes);
 		previous.product_rooms.retired().cancel();
 		id
 	}
@@ -77,7 +85,7 @@ impl SqliteChatStore {
 		if current.owner.as_ref().is_none_or(|current| current.id != owner) {
 			return;
 		}
-		let previous = core::mem::take(&mut *current);
+		let previous = current.replace_owner(ChatRoutes::default());
 		drop(current);
 		previous.product_rooms.retired().cancel();
 	}
@@ -101,7 +109,7 @@ impl SqliteChatStore {
 		room_id: &str,
 		owner: i64,
 	) -> Result<UserActionRegistration, ChatStoreError> {
-		self.register_worker(product_id, room_id, owner, None).await
+		self.register_worker(product_id, room_id, owner, None, || true).await
 	}
 }
 
@@ -158,6 +166,7 @@ impl UserActionStore for SqliteChatStore {
 		room_id: &str,
 		owner: i64,
 		connection: Option<u64>,
+		connected: impl Fn() -> bool + Send + 'static,
 	) -> Result<UserActionRegistration, ChatStoreError> {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
@@ -166,7 +175,8 @@ impl UserActionStore for SqliteChatStore {
 			self.lock_routes().owner.as_ref().and_then(|owner| owner.session.lifetime());
 		let store = self.clone();
 		let order = self.user_action_order.lock_arc().await;
-		if declaration.is_cancelled() ||
+		if !connected() ||
+			declaration.is_cancelled() ||
 			preference_session.as_ref().is_some_and(CancellationToken::is_cancelled)
 		{
 			return Ok(UserActionRegistration::NotOwner);
@@ -179,27 +189,67 @@ impl UserActionStore for SqliteChatStore {
 					if !writer.owns_user_actions(owner) {
 						return Ok(None);
 					}
-					let generation = conn
+					let Some(previous) = conn
 						.query_row(
 							r#"
-								UPDATE chat_rooms
-								SET user_actions = ?3
+								SELECT user_actions
+								FROM chat_rooms
 								WHERE product_id = ?1 AND room_id = ?2
-								RETURNING config_generation
 							"#,
-							params![product.as_str(), room_id, owner],
-							|row| row.get::<_, u32>(0),
+							params![product.as_str(), room_id],
+							|row| row.get::<_, i64>(0),
 						)
-						.optional()?;
-					Ok(generation.map(|generation| (product, room_id, generation)))
+						.optional()?
+					else {
+						return Ok(None);
+					};
+					let generation = conn.query_row(
+						r#"
+							UPDATE chat_rooms
+							SET user_actions = ?3
+							WHERE product_id = ?1 AND room_id = ?2
+							RETURNING config_generation
+						"#,
+						params![product.as_str(), room_id, owner],
+						|row| row.get::<_, u32>(0),
+					)?;
+					Ok(Some((product, room_id, generation, previous)))
 				})
 				.await?;
+			let Some((product, room_id, config_generation, previous)) = registered else {
+				return Ok(if store.owns_user_actions(owner) {
+					UserActionRegistration::UnknownRoom
+				} else {
+					UserActionRegistration::NotOwner
+				});
+			};
+			// A Worker that disconnected during COMMIT neither opts the room in
+			// nor displaces the Worker that registered it before, also when
+			// the runtime lost the store meanwhile. The order lock keeps every
+			// write and declaration out until the room is restored.
+			if !connected() ||
+				preference_session.as_ref().is_some_and(CancellationToken::is_cancelled)
+			{
+				if previous != owner {
+					store
+						.write(move |conn| {
+							conn.execute(
+								r#"
+									UPDATE chat_rooms
+									SET user_actions = ?3
+									WHERE product_id = ?1 AND room_id = ?2 AND user_actions = ?4
+								"#,
+								params![product.as_str(), room_id, previous, owner],
+							)?;
+							Ok(())
+						})
+						.await?;
+				}
+				return Ok(UserActionRegistration::NotOwner);
+			}
 			let mut routes = store.lock_routes();
 			let Some(current) = routes.owner.as_mut().filter(|current| current.id == owner) else {
 				return Ok(UserActionRegistration::NotOwner);
-			};
-			let Some((product, room_id, config_generation)) = registered else {
-				return Ok(UserActionRegistration::UnknownRoom);
 			};
 			let rooms = current.rooms.entry(product).or_default();
 			if let Some(room) = rooms.get_mut(&room_id) {

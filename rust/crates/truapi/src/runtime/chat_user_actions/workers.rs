@@ -133,9 +133,11 @@ impl ChatUserActions {
 	/// without a store that sends user actions answers `Unsupported`, and so
 	/// do a runtime that another one replaced and a connection that is not a
 	/// Worker: only a Worker takes user actions, so a room another execution
-	/// registered would hold its actions for no one.
+	/// registered would hold its actions for no one. A Worker that
+	/// disconnects before its registration commits also registers nothing,
+	/// even when the caller stopped waiting.
 	pub async fn register(
-		&self,
+		self: &Arc<Self>,
 		product_id: &ProductId,
 		connection: u64,
 		room_id: &str,
@@ -143,12 +145,13 @@ impl ChatUserActions {
 		let Some(installed) = self.installed.get() else {
 			return Err(CallError::Unsupported);
 		};
-		if !self.is_linked(product_id, connection) {
-			return Err(CallError::Unsupported);
-		}
+		let actions = self.clone();
+		let product = product_id.clone();
 		match installed
 			.store
-			.register_worker(product_id, room_id, installed.owner, Some(connection))
+			.register_worker(product_id, room_id, installed.owner, Some(connection), move || {
+				actions.is_linked(&product, connection)
+			})
 			.await
 		{
 			Ok(UserActionRegistration::Registered) => Ok(()),
