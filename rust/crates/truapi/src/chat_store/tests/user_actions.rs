@@ -3,22 +3,21 @@
 
 use std::{sync, time::Duration};
 
-use futures::channel::mpsc::UnboundedReceiver;
+use futures::{
+	channel::{mpsc::UnboundedReceiver, oneshot},
+	future,
+};
 use truapi::latest::{ChatContactEvent, ChatMessageStatus, ChatUserAction};
 
 use super::*;
-use crate::host_logic::chat_rooms::ChatUserActionVerdict;
+use crate::host_logic::chat_rooms::{ChatUserActionVerdict, ProductReason};
 
 const PRODUCT: &str = "actions.dot";
 
 /// A store that hands its user actions to the receiver, with a room of
 /// `PRODUCT` registered for them.
-fn registered_room() -> (
-	tempfile::TempDir,
-	SqliteChatStore,
-	ProductContext,
-	UnboundedReceiver<PendingChatUserAction>,
-) {
+fn registered_room()
+-> (tempfile::TempDir, SqliteChatStore, ProductContext, UnboundedReceiver<PendingChatUserAction>) {
 	let (dir, _path, store) = open_store();
 	let (sender, actions) = mpsc::unbounded();
 	let owner = store.install_user_actions(sink(sender), signed_in(), ProductRoomRoutes::default());
@@ -349,8 +348,12 @@ fn an_older_refusal_leaves_the_reaction_the_next_owner_took() {
 fn refused_reactions_return_to_the_state_before_them() {
 	let (_dir, store, ctx, mut actions) = registered_room();
 	update(&store, &ctx, ROOM, new_message("p1", "contact", "hello")).unwrap();
-	let reacted =
-		|| messages(&store, &ctx, ROOM)[0].reactions.iter().any(|summary| summary.reacted_by_user);
+	let reacted = || {
+		messages(&store, &ctx, ROOM)[0]
+			.reactions
+			.iter()
+			.any(|summary| summary.reacted_by_user)
+	};
 
 	block_on(store.place_user_reaction(&ctx.product_id, ROOM, "p1", "👍")).unwrap();
 	let [placed] = <[PendingChatUserAction; 1]>::try_from(handed(&mut actions)).unwrap();
@@ -684,11 +687,7 @@ fn a_waiting_write_cannot_be_redirected_to_a_new_runtime_or_session() {
 			));
 			assert!(futures::poll!(&mut write).is_pending(), "the store is still busy");
 			if replace_runtime {
-				store.install_user_actions(
-					sink(sender),
-					signed_in(),
-					ProductRoomRoutes::default(),
-				);
+				store.install_user_actions(sink(sender), signed_in(), ProductRoomRoutes::default());
 			} else {
 				let session = store.lock_routes().owner.as_ref().unwrap().session.clone();
 				session.clear_session();

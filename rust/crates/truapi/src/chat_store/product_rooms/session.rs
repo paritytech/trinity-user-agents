@@ -30,7 +30,7 @@ use super::{
 };
 use crate::{
 	NativeSubscription, Spawner,
-	chat_store::{self, ChatStoreError, SqliteChatStore},
+	chat_store::{ChatStoreError, OperationError, SqliteChatStore, dao},
 	host_internal::chat_store::UserActionStore,
 	host_logic::chat_rooms::{ChatUserActionVerdict, chat_product_room_action_verdict},
 	runtime::WorkerHold,
@@ -201,17 +201,16 @@ pub async fn open_product_room_with_timer(
 	timer: Arc<dyn Timer>,
 ) -> Result<Arc<NativeProductRoom>, ChatStoreError> {
 	let hub = store.product_rooms();
-	let link = hub.link().ok_or(ChatStoreError::NotConfigured)?;
+	let link = hub.link().ok_or(OperationError::RouteExpired)?;
 	let order = store.user_action_order.lock().await;
 	let declaration = store.product_declaration(&key.product_id, &key.room_id);
 	let pending_deletes = Arc::new(AtomicUsize::default());
 	let events = hub.open(key.clone(), pending_deletes.clone());
 	let generation = product_room_generation(store, &key).await?;
 	if hub.ended() {
-		return Err(ChatStoreError::NotConfigured);
+		return Err(OperationError::RouteExpired.into());
 	}
-	let spawner = Spawner::shared_native()
-		.map_err(|error| ChatStoreError::Database { reason: error.to_string() })?;
+	let spawner = Spawner::shared_native().map_err(OperationError::Executor)?;
 	let window = match hub.kept(&key, generation) {
 		Some(entry) => ProductRoomWindow::restored(WindowLimits::SCREEN, entry),
 		None => ProductRoomWindow::new(WindowLimits::SCREEN),
@@ -814,7 +813,7 @@ impl ProductRoomSession {
 		let action = ChatUserAction::NewMessage {
 			body: ChatMessageBody::Text { text },
 			reply_to,
-			message_id: Some(chat_store::new_message_id()),
+			message_id: Some(dao::new_message_id()),
 			timestamp: Some(current_unix_millis()),
 		};
 		let Some((epoch, generation)) = self.current() else {
