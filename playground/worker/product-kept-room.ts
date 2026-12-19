@@ -32,12 +32,20 @@ import {
 // unread badge itself.
 export const PRODUCT_KEPT_ROOM_SOURCE = `${USER_ACTIONS_ROOM_SOURCE}-product`;
 const ROOM_NAME = "TrUAPI Playground · product conversation";
+// A message of the user that moves the messages of the room, to test how a
+// host follows the move while the room is open: `!source host` or
+// `!source product`.
+export const SOURCE_COMMAND = "!source";
+// The wait between answering the command and declaring the room again, so
+// the host takes the answer before the new configuration restarts its screen.
+const SOURCE_SWITCH_DELAY_MS = 300;
 // The participant id of the user of this device.
 const USER = "user";
 
 export type ProductKeptChat = Pick<
   TrUApiClient["chat"],
   | "createRoom"
+  | "registerUserActions"
   | "onUserAction"
   | "onMessagesQuery"
   | "updateFeed"
@@ -66,6 +74,9 @@ export class ProductKeptRoom {
   readonly #chat: ProductKeptChat;
   readonly #peer: PeerLink;
   #roomId: string | undefined;
+  // False while the user moved the room's messages to the host with
+  // `!source host`.
+  #keepsMessages = true;
   readonly #history: Kept[] = [];
   #nextSeq = 1;
 
@@ -81,11 +92,7 @@ export class ProductKeptRoom {
    * host that refuses the configuration gets no other room in its place.
    */
   async start(): Promise<ProductKeptStart> {
-    const created = await this.#chat.createRoom({
-      roomIdSource: PRODUCT_KEPT_ROOM_SOURCE,
-      name: ROOM_NAME,
-      config: { productSource: true, reactionDetails: false },
-    });
+    const created = await this.#declare(true);
     if (created.isErr()) {
       if (refusesConfig(created.error)) return "unsupported";
       throw new Error(
@@ -111,7 +118,11 @@ export class ProductKeptRoom {
         value: { tag: "V2", value: "UnknownRoom" },
       } as const);
     }
-    return ok(pageOf(this.#history, anchor, pageSize));
+    const page = pageOf(this.#history, anchor, pageSize);
+    return ok({
+      ...page,
+      messages: page.messages.map((m) => this.#quoting(m)),
+    });
   }
 
   /**
@@ -122,6 +133,11 @@ export class ProductKeptRoom {
     request: ProductChatUserActionRequest,
   ): Promise<UserActionAnswer> {
     if (request.roomId !== this.#roomId) return refuse({ tag: "UnknownRoom" });
+    const source = sourceCommand(request);
+    if (source) return this.#move(source);
+    // The host keeps what the user does while it stores the messages, and the
+    // other device does not hear of it.
+    if (!this.#keepsMessages) return ok({ tag: "Acknowledged" });
     if (request.action.tag === "NewMessage") return this.#send(request);
     const event = peerEvent(request);
     if (!event || event.kind === "message") {
@@ -140,6 +156,56 @@ export class ProductKeptRoom {
     return ok({ tag: "Acknowledged" });
   }
 
+  /**
+   * Move the messages of the room to `source` once the host took this
+   * answer. The worker keeps its history, so the room shows it again when it
+   * moves back to the product; the host drops what it stored then.
+   */
+  #move(source: "host" | "product"): UserActionAnswer {
+    const keeps = source === "product";
+    if (keeps !== this.#keepsMessages) {
+      setTimeout(() => void this.#redeclare(keeps), SOURCE_SWITCH_DELAY_MS);
+    }
+    return ok({ tag: "Acknowledged" });
+  }
+
+  #declare(keeps: boolean) {
+    return this.#chat.createRoom({
+      roomIdSource: PRODUCT_KEPT_ROOM_SOURCE,
+      name: ROOM_NAME,
+      config: { productSource: keeps, reactionDetails: false },
+    });
+  }
+
+  /**
+   * Declare the room again with the other source. A room the host stores is
+   * registered, so the user's `!source product` still reaches the worker.
+   */
+  async #redeclare(keeps: boolean): Promise<void> {
+    const declared = await this.#declare(keeps);
+    if (declared.isErr()) {
+      console.error(
+        "product conversation room: the host did not move the messages",
+        JSON.stringify(declared.error),
+      );
+      return;
+    }
+    this.#keepsMessages = keeps;
+    if (keeps) {
+      await this.#showPreview();
+      return;
+    }
+    const registered = await this.#chat.registerUserActions({
+      roomId: declared.value.roomId,
+    });
+    if (registered.isErr()) {
+      console.error(
+        "product conversation room: the host stores the messages but sends no user actions",
+        JSON.stringify(registered.error),
+      );
+    }
+  }
+
   /** Keep a message the user sent under the id the host chose for it. */
   async #send(
     request: ProductChatUserActionRequest,
@@ -149,17 +215,14 @@ export class ProductKeptRoom {
     const kept = this.#find(event.messageId);
     // The host asked again for a message the product keeps already.
     if (kept)
-      return ok({
-        tag: "MessageCreated",
-        value: structuredClone(kept.message),
-      });
+      return ok({ tag: "MessageCreated", value: this.#quoting(kept.message) });
     if (event.replyTo && !this.#find(event.replyTo)) {
       return refuse({ tag: "UnknownMessage" });
     }
     if (!(await this.#hand(event))) return unreachable();
     const message = this.#keep(event, USER, "Sent");
     await this.#showPreview();
-    return ok({ tag: "MessageCreated", value: structuredClone(message) });
+    return ok({ tag: "MessageCreated", value: this.#quoting(message) });
   }
 
   /**
@@ -209,9 +272,13 @@ export class ProductKeptRoom {
   async #receive(event: PeerEvent): Promise<void> {
     const roomId = this.#roomId;
     if (!roomId) return;
+    let update = feedUpdate(event);
     if (event.kind === "message") {
       if (this.#find(event.messageId)) return;
-      this.#keep(event, PEER, "Delivered");
+      update = {
+        tag: "New",
+        value: this.#quoting(this.#keep(event, PEER, "Delivered")),
+      };
     } else {
       const target = this.#find(event.messageId);
       const author = target?.message.origin.participantId;
@@ -226,10 +293,7 @@ export class ProductKeptRoom {
       }
       this.#apply(event, PEER);
     }
-    const shown = await this.#chat.updateFeed({
-      roomId,
-      update: feedUpdate(event),
-    });
+    const shown = await this.#chat.updateFeed({ roomId, update });
     if (shown.isErr()) {
       console.error(
         `product conversation room: the host did not show a ${event.kind}`,
@@ -259,7 +323,8 @@ export class ProductKeptRoom {
    */
   async #showPreview(): Promise<void> {
     const roomId = this.#roomId;
-    if (!roomId) return;
+    // A room the host stores draws its chat list line from what it stores.
+    if (!roomId || !this.#keepsMessages) return;
     const newest = this.#history.at(-1)?.message;
     const fromPeer = this.#history.filter(
       ({ message }) => message.origin.participantId !== USER,
@@ -342,6 +407,27 @@ export class ProductKeptRoom {
   #find(messageId: string): Kept | undefined {
     return this.#history.find((kept) => kept.message.messageId === messageId);
   }
+
+  /**
+   * A copy of `message` to give the host. A reply carries the message it
+   * quotes as it is now, so the host draws the quote when that message is
+   * outside its window; a reply to a deleted message carries no quote.
+   */
+  #quoting(message: ChatMessage): ChatMessage {
+    const copy = structuredClone(message);
+    if (!copy.reply) return copy;
+    const quoted = this.#find(copy.reply.messageId)?.message;
+    copy.reply = quoted
+      ? {
+          messageId: copy.reply.messageId,
+          preview: structuredClone({
+            origin: quoted.origin,
+            body: quoted.body,
+          }),
+        }
+      : { messageId: copy.reply.messageId };
+    return copy;
+  }
 }
 
 /**
@@ -417,6 +503,18 @@ function adjustReaction(
   return count === 0
     ? reactions.filter((reaction) => reaction !== summary)
     : reactions.map((reaction) => (reaction === summary ? changed : reaction));
+}
+
+/** Where the user asked to move the messages of the room, if they did. */
+function sourceCommand({
+  action,
+}: ProductChatUserActionRequest): "host" | "product" | undefined {
+  if (action.tag !== "NewMessage" || action.value.body.tag !== "Text") {
+    return undefined;
+  }
+  const [command, source] = action.value.body.value.text.trim().split(/\s+/);
+  if (command !== SOURCE_COMMAND) return undefined;
+  return source === "host" || source === "product" ? source : undefined;
 }
 
 function refusesConfig(

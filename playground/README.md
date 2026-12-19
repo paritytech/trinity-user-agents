@@ -298,6 +298,15 @@ line and unread badge with `setRoomPreview`. It talks on its own relay channel
 that does not show such rooms refuses the room, and the worker logs a warning
 without making another room.
 
+Each message the worker gives the host carries what its reply quotes, as that
+message is now, so the host draws a quote outside its window. A reply to a
+deleted message carries no quote. To test how a host follows a room whose
+messages move while its screen is open, send `!source host` in the room: the
+worker declares it again without `productSource` and registers it, so the host
+stores what the user writes from then on and the other device hears none of
+it. `!source product` declares it the product's again, and the host shows the
+worker's history, which never held what the host stored meanwhile.
+
 ## Deploy
 
 Pushes to `main` deploy automatically via the [Deploy Playground workflow](../.github/workflows/deploy-playground.yml). The steps below mirror that workflow and let you ship out-of-band, for example to test a branch against the live DotNS name.

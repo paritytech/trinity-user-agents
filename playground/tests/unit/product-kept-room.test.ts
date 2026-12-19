@@ -31,6 +31,7 @@ class Device {
   readonly feed: ChatFeedUpdate[] = [];
   readonly previews: ChatRoomPreview[] = [];
   readonly created: { roomIdSource: string; config: unknown }[] = [];
+  readonly registered: string[] = [];
   keepsProductRooms = true;
   room: ProductKeptRoom | undefined;
 
@@ -47,6 +48,10 @@ class Device {
                 value: { tag: "UnsupportedConfig" as const },
               },
             });
+      },
+      registerUserActions: (request: { roomId: string }) => {
+        this.registered.push(request.roomId);
+        return okAsync<undefined, never>(undefined);
       },
       onUserAction: () => ({ unsubscribe() {} }),
       onMessagesQuery: () => ({ unsubscribe() {} }),
@@ -171,7 +176,10 @@ describe("ProductKeptRoom", () => {
     expect([reply.messageId, reply.origin.participantId, reply.reply]).toEqual([
       "b1",
       PEER,
-      { messageId: "a1" },
+      {
+        messageId: "a1",
+        preview: { origin: { participantId: "user" }, body: text("hi there") },
+      },
     ]);
     expect(reply.reactions).toEqual([
       { emoji: "👍", count: 1, reactedByUser: true, unseen: false },
@@ -193,6 +201,42 @@ describe("ProductKeptRoom", () => {
       "a1",
       "b1",
     ]);
+  });
+
+  test("a reply quotes its message as it is now, and quotes nothing once that message is gone", async () => {
+    const { alice, bob, pair } = await conversation();
+    await alice.act(newMessage("a1", "hi"));
+    await pair.deliver();
+
+    const created = await bob.act(newMessage("b1", "hello", "a1"));
+    await pair.deliver();
+
+    // Each host draws the quote even when the quoted message is outside its
+    // window: the device that wrote it quotes the user, the other one quotes
+    // the other person.
+    expect(created._unsafeUnwrap()).toMatchObject({
+      tag: "MessageCreated",
+      value: {
+        reply: {
+          messageId: "a1",
+          preview: { origin: { participantId: PEER }, body: text("hi") },
+        },
+      },
+    });
+    expect(alice.feed.at(-1)).toMatchObject({
+      tag: "New",
+      value: {
+        messageId: "b1",
+        reply: {
+          messageId: "a1",
+          preview: { origin: { participantId: "user" }, body: text("hi") },
+        },
+      },
+    });
+
+    await alice.act({ tag: "DeleteMessage", value: { messageId: "a1" } });
+    const [reply] = await alice.history();
+    expect(reply.reply).toEqual({ messageId: "a1" });
   });
 
   test("pages walk the history from the newest message, and a deleted message moves no cursor", async () => {
@@ -318,6 +362,37 @@ describe("ProductKeptRoom", () => {
       badge: badge(1),
       unseenReactions: 0,
     });
+  });
+
+  test("the user moves the messages to the host and back, and the history comes back with them", async () => {
+    const { alice, bob, pair } = await conversation();
+    await alice.act(newMessage("a1", "hi"));
+    await pair.deliver();
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 400));
+
+    expect(
+      (await alice.act(newMessage("c1", "!source host")))._unsafeUnwrap(),
+    ).toEqual({ tag: "Acknowledged" });
+    await settle();
+    const whileHostStores = await alice.act(newMessage("a2", "stored"));
+    await pair.deliver();
+    await alice.act(newMessage("c2", "!source product"));
+    await settle();
+
+    const configs = alice.created.map(
+      (request) => (request.config as { productSource: boolean }).productSource,
+    );
+    expect(configs).toEqual([true, false, true]);
+    expect(alice.registered).toEqual([ROOM]);
+    // While the host stores the messages it keeps the user's own, and
+    // nothing reaches the other device.
+    expect(whileHostStores._unsafeUnwrap()).toEqual({ tag: "Acknowledged" });
+    expect((await bob.history()).map((message) => message.messageId)).toEqual([
+      "a1",
+    ]);
+    expect((await alice.history()).map((message) => message.messageId)).toEqual(
+      ["a1"],
+    );
   });
 
   test("a host that does not show product rooms gets no host-stored room instead", async () => {
