@@ -94,6 +94,9 @@ wasm-signing-host = ["runtime"]
 # Test-host-only shortcuts a shipping host must not carry, such as answering
 # resource allocation as granted without allocating anything.
 test-host = ["runtime"]
+# Lets a host's worker engine run a product worker as a script in QuickJS, inside the
+# core. Native targets only.
+script-workers = ["runtime", "dep:truapi-worker"]
 # In-memory `MockPlatform` for tests and host simulators.
 mock = ["runtime"]
 # Ships truapi-provider's UniFFI surface (embedded smoldot + remote RPC nodes)
@@ -158,6 +161,7 @@ anyhow = { workspace = true, optional = true }
 # The browser core loads `truapi-verifiable` as a separate WASM module instead.
 verifiable = { git = "https://github.com/paritytech/verifiable.git", rev = "19b03deb89b8dea484b143afc8bbe048a74bc1ff", optional = true }
 truapi-verifiable = { path = "../truapi-verifiable", optional = true }
+truapi-worker = { path = "../truapi-worker", optional = true }
 rand = { workspace = true, optional = true }
 libc = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "sync", "macros", "io-util", "time"], optional = true }

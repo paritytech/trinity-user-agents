@@ -2499,6 +2499,16 @@ impl ProductRuntime {
 		}
 	}
 
+	/// Report that this worker connection can take the core's calls, as a product's
+	/// handshake does.
+	///
+	/// Call it for a connection whose product end the core runs itself. The client there
+	/// leaves the handshake to whoever owns the connection, and the core has no codec to
+	/// agree on with itself.
+	pub fn worker_connected(&self) {
+		self.admin.product_runtime.connection().worker_connected();
+	}
+
 	/// Push one SCALE-encoded protocol frame into the dispatcher.
 	///
 	/// Calls after [`Self::dispose`] are ignored and return `Ok(())` without

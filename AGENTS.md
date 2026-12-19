@@ -50,7 +50,10 @@ rust/crates/
                          Bulletin by its `bulletin_lookup` module, checked against Shaderlab's
                          material format and the tree limits, built into the shaders apps
                          compile (GLSL ES, and Metal through naga), and resolved per tree for
-                         the apps to draw
+                         the apps to draw; behind the `script-workers` feature, its
+                         `native::script_worker` module runs a product's worker as a script
+                         through `truapi-worker`, which a host's worker engine asks for with
+                         `run_worker_script` in place of building a web view
   truapi-codegen/        rustdoc JSON → TypeScript client + Rust dispatcher;
                          also links the truapi crate to emit the core marker
                          table as TypeScript, which rustdoc JSON does not carry
@@ -63,8 +66,8 @@ rust/crates/
                          from light specs the host hands over, checked against the descriptor
   truapi-verifiable/     ring-VRF operations over `verifiable`; a lazily loaded WASM module in the browser
   truapi-worker/         runs a product worker's ES modules on a thread of its own: the event
-                         loop, timers, the turn budget and module loading confined to the
-                         worker's folder; does not depend on truapi
+                         loop, timers, the turn budget, the bound on waiting frames and module
+                         loading confined to the worker's folder; does not depend on truapi
   truapi-worker-guest/   QuickJS and the worker's JavaScript environment; everything else they
                          use comes through the `GuestHost` trait, where a sandbox can enforce
                          its boundary

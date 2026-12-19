@@ -296,6 +296,17 @@ markers! {
 	/// error worth exporting carries a marker of its own.
 	TRACING_ERROR = "truapi.tracing.error" => Local;
 
+	// --------------------------------------------------------------- workers
+
+	/// A line a product worker's script logged, or one the core logged about a module
+	/// or a timer of that script. Detail is the product's own text, so it stays on the
+	/// device.
+	WORKER_SCRIPT_LOG = "truapi.worker.script_log" => Local;
+
+	/// A product worker's script ended without being stopped. Detail says why, and can
+	/// carry the error the script threw, so it stays on the device.
+	WORKER_SCRIPT_ENDED = "truapi.worker.script_ended" => Local;
+
 	// --------------------------------------------------------------- session
 
 	/// A pairing host cleared its stored session because it reached its

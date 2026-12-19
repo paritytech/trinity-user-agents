@@ -1508,6 +1508,26 @@ impl NativeTrUApiHostRuntime {
 	}
 }
 
+impl NativeProductExecution {
+	/// The worker start this execution was opened on. `None` for an App or a Widget.
+	pub fn worker_attempt(&self) -> Option<&WorkerAttempt> {
+		self.worker.as_deref().map(crate::WorkerExecution::attempt)
+	}
+
+	/// Open a product connection that sends its frames to `sink`, as a socket on this
+	/// execution's bridge does. `None` once the execution is closed.
+	pub fn connect(&self, sink: Arc<dyn crate::FrameSink>) -> Option<crate::ProductRuntime> {
+		use super::ws_bridge::WsProductRuntimeFactory;
+
+		Arc::downgrade(&self.transport).product_runtime(sink)
+	}
+
+	/// The executor this execution's work runs on.
+	pub fn spawner(&self) -> &Spawner {
+		&self.spawner
+	}
+}
+
 impl Drop for NativeProductExecution {
 	fn drop(&mut self) {
 		if self.worker.is_none() {

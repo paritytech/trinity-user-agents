@@ -18,12 +18,17 @@ use truapi_worker::{
 const WAIT: Duration = Duration::from_secs(60);
 
 struct RecordingHost {
+	starts: mpsc::Sender<()>,
 	frames: mpsc::Sender<Vec<u8>>,
 	logs: mpsc::Sender<(LogLevel, String)>,
 	stops: mpsc::Sender<WorkerStop>,
 }
 
 impl WorkerHost for RecordingHost {
+	fn started(&self) {
+		let _ = self.starts.send(());
+	}
+
 	fn send_frame(&self, frame: Vec<u8>) {
 		let _ = self.frames.send(frame);
 	}
@@ -39,6 +44,7 @@ impl WorkerHost for RecordingHost {
 
 struct Running {
 	worker: ScriptWorker,
+	starts: mpsc::Receiver<()>,
 	frames: mpsc::Receiver<Vec<u8>>,
 	logs: mpsc::Receiver<(LogLevel, String)>,
 	stops: mpsc::Receiver<WorkerStop>,
@@ -61,7 +67,7 @@ impl Running {
 
 /// Limits no test here reaches unless it sets a tighter one to test it.
 fn limits() -> WorkerLimits {
-	WorkerLimits { heap_bytes: 32 << 20, turn_budget: WAIT }
+	WorkerLimits { heap_bytes: 32 << 20, turn_budget: WAIT, queued_frames: 1024 }
 }
 
 fn write(root: &Path, name: &str, source: &str) {
@@ -82,17 +88,19 @@ fn run(modules: &[(&str, &str)], limits: WorkerLimits) -> Running {
 }
 
 fn run_in(folder: TempDir, root: &Path, limits: WorkerLimits) -> Running {
+	let (starts, starts_received) = mpsc::channel();
 	let (frames, frames_received) = mpsc::channel();
 	let (logs, logs_received) = mpsc::channel();
 	let (stops, stops_received) = mpsc::channel();
 	let worker = ScriptWorker::start(
 		WorkerScript { root: root.to_path_buf(), entry: "worker.js".to_string() },
 		limits,
-		RecordingHost { frames, logs, stops },
+		RecordingHost { starts, frames, logs, stops },
 	)
 	.expect("start the worker thread");
 	Running {
 		worker,
+		starts: starts_received,
 		frames: frames_received,
 		logs: logs_received,
 		stops: stops_received,
@@ -161,6 +169,41 @@ fn a_missing_folder_is_reported_without_starting() {
 	let running = run_in(folder, &missing, limits());
 
 	assert_eq!(running.stop_reason(), WorkerStop::FolderUnavailable(io::ErrorKind::NotFound));
+}
+
+/// The core counts a worker as started only once its entry module has run, and treats one
+/// whose entry fails as a failed start. It learns which from this report.
+#[test]
+fn a_worker_reports_that_it_started_only_when_its_entry_ran() {
+	let started = run(&[("worker.js", "globalThis.ready = true;")], limits());
+	let failed = run(&[("worker.js", r#"throw new Error("no configuration");"#)], limits());
+
+	started
+		.starts
+		.recv_timeout(WAIT)
+		.expect("the worker whose entry ran reports it");
+	std::assert_matches!(failed.stop_reason(), WorkerStop::StartFailed(_));
+	assert_eq!(
+		failed.starts.try_recv(),
+		Err(mpsc::TryRecvError::Disconnected),
+		"a worker whose entry threw never started"
+	);
+}
+
+/// Frames wait outside the script's heap limit, so a script that stops handling them must
+/// not let them accumulate without limit. The worker ends, and its owner learns why.
+#[test]
+fn a_script_that_falls_too_far_behind_its_frames_ends_the_worker() {
+	let running = run(
+		&[("worker.js", "globalThis.__HOST_API_TRANSPORT__.subscribe(() => { for (;;) {} });")],
+		WorkerLimits { queued_frames: 2, ..limits() },
+	);
+
+	for _ in 0..4 {
+		running.worker.deliver(vec![0]);
+	}
+
+	assert_eq!(running.stop_reason(), WorkerStop::QueueFull);
 }
 
 /// A worker that keeps receiving frames still fires the timers its script set.
