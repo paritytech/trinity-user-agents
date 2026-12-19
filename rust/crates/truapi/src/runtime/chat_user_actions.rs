@@ -23,10 +23,11 @@
 //! action never reaches a Worker of the runtime it replaced. The replaced
 //! runtime settles the actions it already sent and refuses those it has not.
 //!
-//! Nothing here keeps an action across a restart or sends it a second time. A
-//! new message whose answer is lost is marked `Failed`, which a later receipt
-//! still moves on; an edit or a reaction whose answer is lost stays. The log
-//! names the outcome, never what the user wrote.
+//! The signed-in session's outbox keeps sends and changes to pending messages
+//! across restarts. Only a new message retries an ambiguous result. Other
+//! actions use the one-shot queue.
+
+mod outbox;
 
 use core::{future::Future, pin::pin, time::Duration};
 use std::{
@@ -45,9 +46,9 @@ use truapi::{CallError, CancellationToken, ProductId, latest};
 use crate::{
 	Spawner,
 	chat_store::{
-		ChatStoreError, PendingChatUserAction, ProductRoomActionAnswer, ProductRoomHub,
-		ProductRoomLink, ProductRoomPageAnswer, ProductRoomReactionsAnswer, SqliteChatStore,
-		UserActionRegistration, UserActionSink,
+		ChatOutboxRoom, ChatStoreError, PendingChatUserAction, ProductRoomActionAnswer,
+		ProductRoomHub, ProductRoomLink, ProductRoomPageAnswer, ProductRoomReactionsAnswer,
+		SqliteChatStore, UserActionRegistration, UserActionSink,
 	},
 	host_logic::chat_rooms::{ChatUserActionVerdict, chat_user_action_verdict},
 	platform::{
@@ -114,6 +115,7 @@ pub struct ChatUserActions {
 	/// The actions of each product not yet sent, in the order the user made
 	/// them. A product has an entry while a task sends its actions.
 	queues: Mutex<HashMap<ProductId, VecDeque<QueuedAction>>>,
+	room_gates: Mutex<HashMap<ChatOutboxRoom, Weak<async_lock::Mutex<()>>>>,
 }
 
 /// The store whose user actions this runtime sends, and its ownership of
@@ -148,6 +150,20 @@ struct WorkerLink {
 	product_rooms_ready: bool,
 }
 
+impl WorkerLink {
+	fn registered<'a>(workers: &'a [Self], room_id: &str) -> Option<&'a Self> {
+		workers.iter().find(|worker| worker.rooms.contains(room_id))
+	}
+
+	fn product_room<'a>(workers: &'a [Self], room_id: &str) -> Option<&'a Self> {
+		let mut ready = workers.iter().rev().filter(|worker| worker.product_rooms_ready);
+		ready
+			.clone()
+			.find(|worker| worker.rooms.contains(room_id))
+			.or_else(|| ready.next())
+	}
+}
+
 /// One action of the user on its way to a product.
 enum QueuedAction {
 	/// An action the store made in a room the host stores. Its verdict goes
@@ -178,6 +194,7 @@ impl ChatUserActions {
 			links: Mutex::default(),
 			link_changes: Notify::new(),
 			queues: Mutex::default(),
+			room_gates: Mutex::default(),
 		}
 	}
 
@@ -242,6 +259,7 @@ impl ChatUserActions {
 		if !self.is_linked(product_id, connection) {
 			return Err(CallError::Unsupported);
 		}
+		let _dispatch = installed.store.outbox_dispatch_guard().await;
 		match installed
 			.store
 			.register_user_actions(product_id, room_id, installed.owner)
@@ -276,6 +294,7 @@ impl ChatUserActions {
 		let worker =
 			WorkerLink { connection, link, rooms: HashSet::new(), product_rooms_ready: false };
 		self.lock_links().entry(product_id.clone()).or_default().push(worker);
+		self.link_changes.notify_waiters();
 	}
 
 	/// Allow product-room calls after the Worker is ready. A report arriving
@@ -306,6 +325,8 @@ impl ChatUserActions {
 				links.remove(product_id);
 			}
 		}
+		drop(links);
+		self.link_changes.notify_waiters();
 	}
 
 	fn is_linked(&self, product_id: &ProductId, connection: u64) -> bool {
@@ -344,6 +365,18 @@ impl ChatUserActions {
 		spawner.spawn(async move { self.send_queued(product_id).await });
 	}
 
+	/// An ordinary action and a durable send never overlap in the same room.
+	fn room_gate(&self, room: ChatOutboxRoom) -> Arc<async_lock::Mutex<()>> {
+		let mut gates = self.room_gates.lock().expect("chat room gates mutex poisoned");
+		if let Some(gate) = gates.get(&room).and_then(Weak::upgrade) {
+			return gate;
+		}
+		gates.retain(|_, gate| gate.strong_count() != 0);
+		let gate = Arc::new(async_lock::Mutex::new(()));
+		gates.insert(room, Arc::downgrade(&gate));
+		gate
+	}
+
 	/// Send the queued actions of `product_id` one after another until none
 	/// is left.
 	async fn send_queued(&self, product_id: ProductId) {
@@ -361,6 +394,12 @@ impl ChatUserActions {
 					},
 				}
 			};
+			let room_id = match &action {
+				QueuedAction::Stored(action) => action.request.room_id.clone(),
+				QueuedAction::ProductRoom(action) => action.request.room_id.clone(),
+			};
+			let gate = self.room_gate(ChatOutboxRoom { product_id: product_id.clone(), room_id });
+			let _turn = gate.lock().await;
 			match action {
 				QueuedAction::Stored(action) => self.send_stored(action).await,
 				QueuedAction::ProductRoom(action) => {
@@ -604,10 +643,8 @@ impl ChatUserActions {
 		product_id: &ProductId,
 		room_id: &str,
 	) -> Arc<dyn ChatUserActionLink> {
-		self.wait_for_link(product_id, |workers| {
-			workers.iter().find(|worker| worker.rooms.contains(room_id))
-		})
-		.await
+		self.wait_for_link(product_id, |workers| WorkerLink::registered(workers, room_id))
+			.await
 	}
 
 	/// The ready Worker link of `product_id` for a room it stores: the one
@@ -617,12 +654,8 @@ impl ChatUserActions {
 		product_id: &ProductId,
 		room_id: &str,
 	) -> Arc<dyn ChatUserActionLink> {
-		self.wait_for_link(product_id, |workers| {
-			let mut ready = workers.iter().rev().filter(|worker| worker.product_rooms_ready);
-			let latest = ready.next()?;
-			ready.find(|worker| worker.rooms.contains(room_id)).or(Some(latest))
-		})
-		.await
+		self.wait_for_link(product_id, |workers| WorkerLink::product_room(workers, room_id))
+			.await
 	}
 
 	/// The link `pick` chooses among the Workers of `product_id`, once there

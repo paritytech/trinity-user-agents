@@ -38,6 +38,8 @@ CREATE TABLE chat_outbox (
 	refusals INTEGER NOT NULL DEFAULT 0,
 	stored_id TEXT,
 	stored_order INTEGER,
+	previous_revision BLOB,
+	in_flight BLOB,
 	UNIQUE (chat_key, message_id)
 );
 CREATE INDEX chat_outbox_stored ON chat_outbox (stored_id) WHERE stored_id IS NOT NULL;

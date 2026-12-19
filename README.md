@@ -144,7 +144,10 @@ holds and sends the user's actions. A quote can load older pages. Closing
 the room ends a jump waiting for the first page. Pages and actions waiting
 for a Worker do not cross a change of message source.
 An opening socket cannot take over the room until it handshakes and its
-Worker has started. A lost answer does not cause the core to resend an action.
+Worker has started. The signed-in account's outbox retries a new message
+under the same id and timestamp after a lost answer, including after a restart.
+It does not repeat an edit or reaction the product may have applied. A delivery
+or read receipt settles the send even if the answer never arrives.
 The store still refuses `productSource` at
 `createRoom` until the hosts turn it on.
 On iOS and Android, outbox entries for the signed-in account distinguish a
@@ -155,7 +158,8 @@ The [Playground conversation](playground/README.md) keeps bounded lists of
 recent sends and deletions in product storage to limit repeats after a restart.
 When another runtime takes the same store, the previous runtime's workers
 can no longer write to it. Its product windows close and their cache is not
-shared. Answers to host-stored actions already sent still count.
+shared. The new runtime resumes pending sends only for the signed-in account
+and only on the room terms the user accepted.
 Chat access follows the live binding and signed-in session, independently of
 Pocket on the same worker. The [Playground conversation](playground/README.md#conversation-between-two-devices)
 waits for the first room list before writing if Pocket starts the worker first.

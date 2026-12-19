@@ -1358,7 +1358,7 @@ impl HostRuntime<SigningHost> {
 		&self,
 		store: &crate::chat_store::SqliteChatStore,
 	) -> Arc<crate::chat_store::ChatOutboxSession> {
-		store.bind_outbox(self.role.session_state(), &self.services.spawner)
+		self.chat_user_actions().bind_outbox(store, self.role.session_state())
 	}
 
 	/// Revoke one product's grants from the current local activation and

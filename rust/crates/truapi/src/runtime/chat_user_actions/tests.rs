@@ -1,3 +1,5 @@
+mod outbox;
+
 use std::sync::Mutex;
 
 use futures::{channel::oneshot, executor::block_on};

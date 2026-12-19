@@ -122,6 +122,9 @@ fn hold_stored(store: &SqliteChatStore, ctx: &ProductContext, id: &str) {
 		Some(1_700_000_000_000),
 	))
 	.expect("the user message is stored");
+	if store.signed_in_account().is_some() {
+		return;
+	}
 	let binding = ChatOutboxBinding {
 		storage: ChatRoomStorage::Host,
 		generation: room(store, ctx, ROOM).expect("the room exists").config_generation,
@@ -547,7 +550,12 @@ fn native(store: &SqliteChatStore) -> NativeChatStore {
 fn bind_account(store: &SqliteChatStore) -> Arc<ChatOutboxSession> {
 	let session = SessionState::new();
 	session.set_session(outbox_session(ACCOUNT));
-	store.bind_outbox(session, &Spawner::for_test())
+	bind_session(store, session)
+}
+
+fn bind_session(store: &SqliteChatStore, session: Arc<SessionState>) -> Arc<ChatOutboxSession> {
+	let owner = store.user_action_owner().map(|id| store.for_worker(id));
+	owner.as_ref().unwrap_or(store).bind_outbox(session, &Spawner::for_test())
 }
 
 #[test]
@@ -607,9 +615,14 @@ fn a_stored_message_shows_the_outbox_of_the_signed_in_account_only() {
 
 	let signed_out = shown_outbox(&store, &ctx);
 	let session = SessionState::new();
-	let _binding = store.bind_outbox(session.clone(), &Spawner::for_test());
+	let _binding = bind_session(&store, session.clone());
 	session.set_session(outbox_session(OTHER_ACCOUNT));
 	let other = shown_outbox(&store, &ctx);
+	assert_eq!(
+		room(&store, &ctx, ROOM).unwrap().last_message,
+		None,
+		"a preview cannot reveal another account's draft"
+	);
 	session.set_session(outbox_session(ACCOUNT));
 	let signed_in = shown_outbox(&store, &ctx);
 
@@ -627,6 +640,106 @@ fn a_stored_message_shows_the_outbox_of_the_signed_in_account_only() {
 			],
 		)
 	);
+}
+
+#[test]
+fn a_signed_out_sender_neither_falls_back_to_the_sink_nor_enqueues_under_a_new_account() {
+	let (_dir, _path, store) = open_store();
+	let ctx = host_room(&store);
+	let session = SessionState::new();
+	session.set_session(outbox_session(ACCOUNT));
+	let _binding = bind_session(&store, session.clone());
+	let sender = OutboxSender::capture(&store);
+	session.clear_session();
+	let sent = block_on(store.append_user_message(
+		&ctx.product_id,
+		ROOM,
+		Some("pending".into()),
+		text("private"),
+		None,
+		None,
+	));
+	assert!(
+		matches!(sent, Err(ChatStoreError::NotConfigured)),
+		"an authenticated route fails closed on sign-out"
+	);
+	session.set_session(outbox_session(OTHER_ACCOUNT));
+	assert_eq!(sender.account(), Err(ChatStoreError::NotConfigured));
+	assert!(messages(&store, &ctx, ROOM).is_empty(), "the failed append rolled back");
+}
+
+#[test]
+fn a_read_receipt_settles_the_pending_send_but_keeps_its_unsent_changes() {
+	let (_dir, _path, store) = open_store();
+	let ctx = host_room(&store);
+	let _binding = bind_account(&store);
+	hold_stored(&store, &ctx, "pending");
+	let sent = next_of(&store, &ctx).unwrap();
+	block_on(store.place_user_reaction(&ctx.product_id, ROOM, "pending", "👍")).unwrap();
+	let receipt = ChatFeedUpdate::StatusChanged {
+		message_id: "pending".into(),
+		status: ChatMessageStatus::Read,
+	};
+	assert_eq!(update(&store, &ctx, ROOM, receipt), Ok(ChatFeedOutcome::Applied));
+	settle(&store, &ctx, &sent, ChatOutboxStep::GaveUp { reason: "late answer" });
+	let change = next_of(&store, &ctx).unwrap();
+	assert_eq!(
+		change.action,
+		ChatUserAction::ReactionPlaced { message_id: "pending".into(), emoji: "👍".into() }
+	);
+	settle(&store, &ctx, &change, taken());
+	assert_eq!(
+		(status_of(&store, &ctx, "pending"), next_of(&store, &ctx)),
+		(ChatMessageStatus::Read, None)
+	);
+}
+
+#[test]
+fn a_refused_pending_edit_restores_the_last_accepted_body_mark_and_revision() {
+	let (_dir, _path, store) = open_store();
+	let ctx = host_room(&store);
+	let _binding = bind_account(&store);
+	hold_stored(&store, &ctx, "pending");
+	let send = next_of(&store, &ctx).unwrap();
+	let edit = |body, time| {
+		block_on(store.edit_user_message(&ctx.product_id, ROOM, "pending", text(body), Some(time)))
+			.unwrap()
+	};
+	edit("accepted", 10);
+	settle(&store, &ctx, &send, taken());
+	let first = next_of(&store, &ctx).unwrap();
+	let before = messages(&store, &ctx, ROOM);
+	edit("superseded", 20);
+	edit("refused", 30);
+	settle(&store, &ctx, &first, taken());
+	let second = next_of(&store, &ctx).unwrap();
+	settle(
+		&store,
+		&ctx,
+		&second,
+		ChatOutboxStep::Refused { reason: "not allowed", product_reason: None },
+	);
+	assert_eq!(messages(&store, &ctx, ROOM), before);
+}
+
+#[test]
+fn an_edit_dispatched_before_a_crash_does_not_go_again_on_reopen() {
+	let (_dir, path, store) = open_store();
+	let ctx = host_room(&store);
+	let binding = bind_account(&store);
+	hold_stored(&store, &ctx, "pending");
+	let send = next_of(&store, &ctx).unwrap();
+	block_on(store.edit_user_message(&ctx.product_id, ROOM, "pending", text("changed"), Some(10)))
+		.unwrap();
+	settle(&store, &ctx, &send, taken());
+	let edit = next_of(&store, &ctx).unwrap();
+	let room = ChatOutboxRoom { product_id: ctx.product_id.clone(), room_id: ROOM.into() };
+	assert_eq!(block_on(store.claim_outbox_action(ACCOUNT, room, edit)), Ok(true));
+	drop(binding);
+	block_on(store.close()).unwrap();
+	let reopened = block_on(SqliteChatStore::open(&path)).unwrap();
+	assert_eq!(next_of(&reopened, &ctx), None);
+	assert_eq!(messages(&reopened, &ctx, ROOM)[0].body, text("changed"));
 }
 
 #[test]
@@ -705,15 +818,15 @@ fn only_the_signed_in_account_retries_its_messages() {
 	let signed_out = retry();
 	let session = SessionState::new();
 	session.set_session(outbox_session(ACCOUNT));
-	let previous = store.bind_outbox(session.clone(), &Spawner::for_test());
+	let previous = bind_session(&store, session.clone());
 	let replacement = SessionState::new();
 	replacement.set_session(outbox_session(OTHER_ACCOUNT));
-	let binding = store.bind_outbox(replacement.clone(), &Spawner::for_test());
+	let binding = bind_session(&store, replacement.clone());
 	assert!(!previous.is_current(), "the first runtime no longer owns the store");
 	let other = retry();
 	drop(binding);
 	let detached = retry();
-	let _binding = store.bind_outbox(session, &Spawner::for_test());
+	let _binding = bind_session(&store, session);
 	let signed_in = retry();
 
 	assert_eq!(

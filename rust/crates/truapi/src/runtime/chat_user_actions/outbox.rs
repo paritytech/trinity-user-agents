@@ -1,0 +1,281 @@
+//! One sender per active room of the signed-in account. Store revisions wake
+//! the sender after enqueue, retry and restart. Links wake a waiting room.
+
+use core::{pin::pin, time::Duration};
+use std::{collections::HashSet, sync::Arc};
+
+use futures::{
+	FutureExt, StreamExt,
+	future::{self, Either},
+	stream::FuturesUnordered,
+};
+use tracing::warn;
+use truapi::{
+	CallError,
+	latest::{ChatUserAction, ProductChatUserActionRequest, ProductChatUserActionResponse},
+};
+
+use super::{ANSWER_LIMIT, ChatUserActions, WORKER_READY_LIMIT, WorkerLink, malformed};
+use crate::{
+	chat_store::{
+		ChatOutboxNext, ChatOutboxRoom, ChatOutboxSession, ChatStoreError, SqliteChatStore,
+	},
+	host_logic::{
+		chat_rooms::{
+			self, ChatOutboxAttempt, ChatOutboxRoute, ChatOutboxStep, ChatOutboxWait,
+			ChatRoomStorage,
+		},
+		session::SessionState,
+	},
+	platform::validate_chat_created_message,
+};
+
+enum Next {
+	Check,
+	Idle,
+	Worker,
+	Delay(Duration),
+}
+
+impl ChatUserActions {
+	/// Bind the sender to the runtime that installed `store` and its account.
+	///
+	/// Retain the binding until shutdown. A newer owner retires the sender.
+	///
+	/// # Panics
+	/// Panics if called before installing the store.
+	#[must_use = "dropping the binding stops delivery"]
+	pub fn bind_outbox(
+		self: &Arc<Self>,
+		store: &SqliteChatStore,
+		session: Arc<SessionState>,
+	) -> Arc<ChatOutboxSession> {
+		let installed = self.installed();
+		let store = store.for_worker(installed.owner);
+		let binding = store.bind_outbox(session.clone(), &self.spawner);
+		let actions = self.clone();
+		let delivery = self.spawner.spawn_observation(async move {
+			let mut changes = session.subscribe();
+			let follow = async {
+				while changes.next().await.is_some() {
+					let Some(lifetime) = session.lifetime() else { continue };
+					let Some(account) = store.signed_in_account() else { continue };
+					let send = actions.send_account(&store, account);
+					if let Either::Right(_) = future::select(lifetime.cancelled(), pin!(send)).await
+					{
+						break;
+					}
+				}
+			};
+			actions.installed().while_current(follow).await;
+		});
+		binding.retain_delivery(delivery);
+		binding
+	}
+
+	async fn send_account(&self, store: &SqliteChatStore, account: [u8; 32]) {
+		let mut changes = store.outbox_changes();
+		let mut active = HashSet::new();
+		let mut running = FuturesUnordered::new();
+		loop {
+			if running.is_empty() {
+				if changes.next().await.is_none() {
+					break;
+				}
+			} else {
+				match future::select(running.next(), changes.next()).await {
+					Either::Left((Some(room), _)) => {
+						active.remove(&room);
+					},
+					Either::Right((None, _)) => break,
+					_ => {},
+				}
+			}
+			// Re-read on completion too: an enqueue can race the last empty
+			// read of a room whose sender was still active at notification.
+			let rooms = match store.outbox_rooms(&account).await {
+				Ok(rooms) => rooms,
+				Err(error) => {
+					warn!(?error, "could not read pending chat rooms");
+					continue;
+				},
+			};
+			for room in rooms {
+				if active.insert(room.clone()) {
+					running.push(async move {
+						self.send_room(store, account, &room).await;
+						room
+					});
+				}
+			}
+		}
+	}
+
+	async fn send_room(&self, store: &SqliteChatStore, account: [u8; 32], room: &ChatOutboxRoom) {
+		let _hold = self.hold(&room.product_id);
+		let gate = self.room_gate(room.clone());
+		while store.signed_in_account() == Some(account) && self.installed().current() {
+			let mut linked = pin!(self.link_changes.notified());
+			linked.as_mut().enable();
+			let next = {
+				let _turn = gate.lock().await;
+				self.send_next(store, account, room).await
+			};
+			match next {
+				Ok(Next::Worker) => {
+					let _ = self.within(WORKER_READY_LIMIT, linked).await;
+				},
+				Ok(Next::Delay(delay)) => self.timer.sleep(delay).await,
+				Ok(Next::Check) => {},
+				Ok(Next::Idle) => return,
+				Err(error) => {
+					warn!(?error, "could not advance a chat outbox");
+					self.timer.sleep(chat_rooms::chat_outbox_retry_delay(0)).await;
+				},
+			}
+		}
+	}
+
+	async fn send_next(
+		&self,
+		store: &SqliteChatStore,
+		account: [u8; 32],
+		room: &ChatOutboxRoom,
+	) -> Result<Next, ChatStoreError> {
+		let Some(mut next) = store.outbox_next(&account, &room.product_id, &room.room_id).await?
+		else {
+			return Ok(Next::Idle);
+		};
+		if next.route == ChatOutboxRoute::AwaitRegistration {
+			let registered = async {
+				loop {
+					let mut changed = pin!(self.link_changes.notified());
+					changed.as_mut().enable();
+					match store.outbox_next(&account, &room.product_id, &room.room_id).await {
+						Ok(Some(current))
+							if current.route == ChatOutboxRoute::AwaitRegistration =>
+						{
+							changed.await
+						},
+						other => return other,
+					}
+				}
+			};
+			if let Some(current) = self.within(WORKER_READY_LIMIT, registered).await {
+				let Some(current) = current? else { return Ok(Next::Idle) };
+				next = current;
+			}
+		}
+		let attempt = if next.route == ChatOutboxRoute::AwaitRegistration {
+			self.missing_worker(room)
+		} else {
+			let Some(attempt) = self.dispatch_outbox(store, account, room, &next).await? else {
+				return Ok(Next::Check);
+			};
+			attempt
+		};
+		let step = chat_rooms::chat_outbox_step(
+			&next.action,
+			next.binding.storage,
+			next.refusals,
+			attempt,
+		);
+		let wait = match &step {
+			ChatOutboxStep::Retry { after: ChatOutboxWait::Worker, .. } => Next::Worker,
+			ChatOutboxStep::Retry { after: ChatOutboxWait::Delay, refusals, .. } => {
+				Next::Delay(chat_rooms::chat_outbox_retry_delay(*refusals))
+			},
+			_ => Next::Check,
+		};
+		store.settle_outbox_action(&room.product_id, &room.room_id, next, step).await?;
+		Ok(wait)
+	}
+
+	fn missing_worker(&self, room: &ChatOutboxRoom) -> ChatOutboxAttempt {
+		if self
+			.lock_links()
+			.get(&room.product_id)
+			.is_some_and(|workers| !workers.is_empty())
+		{
+			ChatOutboxAttempt::NotRegistered
+		} else {
+			ChatOutboxAttempt::NoWorker
+		}
+	}
+
+	async fn dispatch_outbox(
+		&self,
+		store: &SqliteChatStore,
+		account: [u8; 32],
+		room: &ChatOutboxRoom,
+		next: &ChatOutboxNext,
+	) -> Result<Option<ChatOutboxAttempt>, ChatStoreError> {
+		let ready = async {
+			match next.binding.storage {
+				ChatRoomStorage::Host => self.ready_link(&room.product_id, &room.room_id).await,
+				ChatRoomStorage::Product => {
+					self.product_room_link(&room.product_id, &room.room_id).await
+				},
+			}
+		};
+		let Some(_) = self.within(WORKER_READY_LIMIT, ready).await else {
+			return Ok(Some(match next.binding.storage {
+				ChatRoomStorage::Host => self.missing_worker(room),
+				ChatRoomStorage::Product => ChatOutboxAttempt::NoWorker,
+			}));
+		};
+		let guard = store.outbox_dispatch_guard().await;
+		if !store.claim_outbox_action(account, room.clone(), next.clone()).await? ||
+			!self.installed().current() ||
+			store.signed_in_account() != Some(account)
+		{
+			return Ok(None);
+		}
+		let request = ProductChatUserActionRequest {
+			room_id: room.room_id.clone(),
+			action: next.action.clone(),
+		};
+		let link = self.lock_links().get(&room.product_id).and_then(|workers| {
+			let selected = match next.binding.storage {
+				ChatRoomStorage::Host => WorkerLink::registered(workers, &room.room_id),
+				ChatRoomStorage::Product => WorkerLink::product_room(workers, &room.room_id),
+			};
+			selected.map(|worker| worker.link.clone())
+		});
+		let Some(link) = link else { return Ok(Some(ChatOutboxAttempt::NoWorker)) };
+		let mut sent = link.user_action(request);
+		// The link may enqueue its frame only when first polled.
+		let immediate = sent.as_mut().now_or_never();
+		drop(guard);
+		let answer = match immediate {
+			Some(answer) => Some(answer),
+			None if matches!(next.action, ChatUserAction::NewMessage { .. }) => {
+				let answer = self.within(ANSWER_LIMIT, sent);
+				let settled = store.wait_for_send_end(next.seq);
+				match future::select(pin!(answer), pin!(settled)).await {
+					Either::Left((answer, _)) => answer,
+					Either::Right((result, _)) => return result.map(|()| None),
+				}
+			},
+			None => self.within(ANSWER_LIMIT, sent).await,
+		};
+		let Some(answer) = answer else { return Ok(Some(ChatOutboxAttempt::NoAnswer)) };
+		let answer = match answer {
+			Ok(ProductChatUserActionResponse::MessageCreated(message)) => {
+				if message.origin.participant_id != "user" ||
+					!matches!(&next.action, ChatUserAction::NewMessage { message_id: Some(id), .. } if id == &message.message_id)
+				{
+					Err(CallError::MalformedFrame {
+						reason: "created message does not match the send".into(),
+					})
+				} else {
+					validate_chat_created_message(message, &self.hop_nodes())
+						.map(ProductChatUserActionResponse::MessageCreated)
+						.map_err(malformed)
+				}
+			},
+			other => other,
+		};
+		Ok(Some(ChatOutboxAttempt::Answered(Box::new(answer))))
+	}
+}

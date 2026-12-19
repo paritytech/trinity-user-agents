@@ -29,7 +29,7 @@ use super::{
 };
 use crate::{
 	NativeSubscription, Spawner,
-	chat_store::{self, ChatStoreError, SqliteChatStore},
+	chat_store::{self, ChatStoreError, SqliteChatStore, outbox::WindowInput},
 	host_logic::chat_rooms::{
 		ChatOutboxEntry, ChatOutboxShown, ChatOutboxStatus, ChatUserActionVerdict,
 		chat_outbox_view, chat_product_room_action_verdict,
@@ -118,7 +118,8 @@ pub enum NativeProductRoomPage {
 /// How one action of the user in an open product room ended.
 #[derive(Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum NativeProductRoomActionOutcome {
-	/// The product took the action.
+	/// The outbox kept the action or the product took it. This is not a
+	/// delivery receipt. Follow the window for status changes.
 	Done,
 	/// The product did not take the action, or never received it. The
 	/// window shows what it showed before the action.
@@ -262,9 +263,7 @@ impl NativeProductRoom {
 	}
 
 	/// Send a text the user wrote, as a reply to `reply_to` when given. The
-	/// window shows the message once the product created it. A window away
-	/// from the newest messages shows the newest page first, where the
-	/// message goes.
+	/// window shows the pending message at the newest end while it goes.
 	pub async fn send_text(
 		&self,
 		text: String,
@@ -723,19 +722,39 @@ impl ProductRoomSession {
 	}
 
 	async fn send_text(
-		&self,
+		self: &Arc<Self>,
 		text: String,
 		reply_to: Option<String>,
 	) -> NativeProductRoomActionOutcome {
+		let Some((epoch, generation)) = self.current() else { return refused_unsent() };
+		let missing_quote = reply_to.as_ref().is_some_and(|id| {
+			let state = self.lock();
+			state.readiness == NativeProductRoomReadiness::Ready &&
+				state.window.older_anchor().is_none() &&
+				state.window.is_at_newest_end() &&
+				!state.window.contains(id)
+		});
+		let input =
+			WindowInput::Message { text: text.clone(), reply_to: reply_to.clone(), missing_quote };
+		match self.queue_input(generation, input).await {
+			Ok(true) => {
+				if !self.lock().window.is_at_newest_end() {
+					self.spawn_first_page(epoch);
+				}
+				return NativeProductRoomActionOutcome::Done;
+			},
+			Err(ChatStoreError::UnknownMessage) => {
+				return NativeProductRoomActionOutcome::QuoteUnavailable;
+			},
+			Err(_) => return refused_unsent(),
+			Ok(false) => {},
+		}
 		let reply = reply_to.is_some();
 		let action = ChatUserAction::NewMessage {
 			body: ChatMessageBody::Text { text },
 			reply_to,
 			message_id: Some(chat_store::new_message_id()),
 			timestamp: Some(current_unix_millis()),
-		};
-		let Some((epoch, generation)) = self.current() else {
-			return refused_unsent();
 		};
 		// The window adds a new message only at the newest end, whether the
 		// product created it or its feed brings it.
@@ -762,7 +781,26 @@ impl ProductRoomSession {
 		self.outcome("message", answer)
 	}
 
+	async fn queue_input(
+		&self,
+		generation: u32,
+		input: WindowInput,
+	) -> Result<bool, ChatStoreError> {
+		input
+			.queue(&self.store, self.key.clone(), generation, self.hub.retired().clone())
+			.await
+	}
+
 	async fn edit(&self, message_id: &str, text: String) -> NativeProductRoomActionOutcome {
+		let Some((_, generation)) = self.current() else { return refused_unsent() };
+		match self
+			.queue_input(generation, WindowInput::Edit(message_id.to_owned(), text.clone()))
+			.await
+		{
+			Ok(true) => return NativeProductRoomActionOutcome::Done,
+			Err(_) => return refused_unsent(),
+			Ok(false) => {},
+		}
 		let begun = self.begin(|window| window.begin_edit(message_id, text, current_unix_millis()));
 		self.ask_undoable("edit", begun).await
 	}
@@ -772,6 +810,15 @@ impl ProductRoomSession {
 		message_id: &str,
 		emoji: String,
 	) -> NativeProductRoomActionOutcome {
+		let Some((_, generation)) = self.current() else { return refused_unsent() };
+		match self
+			.queue_input(generation, WindowInput::Toggle(message_id.to_owned(), emoji.clone()))
+			.await
+		{
+			Ok(true) => return NativeProductRoomActionOutcome::Done,
+			Err(_) => return refused_unsent(),
+			Ok(false) => {},
+		}
 		let begun = self.begin(|window| window.begin_reaction(message_id, emoji));
 		self.ask_undoable("reaction", begun).await
 	}

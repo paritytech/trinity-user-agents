@@ -3,6 +3,7 @@
 //! actions go to the product only while the room keeps its messages there.
 
 mod ownership;
+mod outbox;
 mod worker;
 
 use std::{

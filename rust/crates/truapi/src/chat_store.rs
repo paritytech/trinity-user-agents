@@ -64,6 +64,7 @@ use crate::{
 	unix_time::current_unix_millis,
 };
 
+use outbox::OutboxSender;
 use product_rooms::ProductRoomKey;
 pub use product_rooms::{
 	NativeProductRoom, NativeProductRoomActionOutcome, NativeProductRoomEdge,
@@ -434,7 +435,7 @@ struct ActedMessage {
 }
 
 /// The body, edit mark and earlier revision of a message before an edit.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Encode, parity_scale_codec::Decode)]
 struct StoredRevision {
 	body: Vec<u8>,
 	edited_at: Option<u64>,
@@ -1154,7 +1155,6 @@ pub struct SqliteChatStore {
 	user_action_order: Arc<async_lock::Mutex<PendingUndos>>,
 	/// Who hears the refusals of each room while the user has it open.
 	refusals: Arc<Mutex<Vec<RefusalSubscription>>>,
-	outbox_session: Arc<Mutex<Weak<ChatOutboxSession>>>,
 }
 
 /// Replace the sender and the product rooms together. A screen or feed
@@ -1162,6 +1162,7 @@ pub struct SqliteChatStore {
 #[derive(Default)]
 struct ChatRoutes {
 	owner: Option<UserActionOwner>,
+	outbox_session: Option<Weak<ChatOutboxSession>>,
 	/// The rooms whose product keeps their messages, in memory only.
 	product_rooms: Arc<ProductRoomHub>,
 }
@@ -1221,7 +1222,6 @@ impl SqliteChatStore {
 			worker_owner: None,
 			user_action_order: Arc::default(),
 			refusals: Arc::new(Mutex::new(Vec::new())),
-			outbox_session: Arc::default(),
 			room_support: CHAT_HOST_SUPPORT,
 		})
 	}
@@ -1281,7 +1281,11 @@ impl SqliteChatStore {
 		// Above 1, which no earlier registration holds, and fresh for each
 		// ownership, also across processes.
 		let id = i64::try_from(rand::random::<u64>() >> 2).unwrap_or(i64::MAX) + 2;
-		let routes = ChatRoutes { owner: Some(UserActionOwner { id, sink }), product_rooms };
+		let routes = ChatRoutes {
+			owner: Some(UserActionOwner { id, sink }),
+			product_rooms,
+			outbox_session: None,
+		};
 		let previous = core::mem::replace(&mut *self.lock_routes(), routes);
 		previous.product_rooms.retired().cancel();
 		id
@@ -1398,19 +1402,22 @@ impl SqliteChatStore {
 		product_id: &ProductId,
 	) -> Result<Vec<NativeChatRoom>, ChatStoreError> {
 		let product = product_id.clone();
-		self.read(move |conn| {
-			let mut stmt = conn.prepare(
-				&format!("SELECT {ROOM_COLUMNS} FROM chat_rooms WHERE product_id = ?1 ORDER BY room_id"),
-			)?;
-			let rooms = stmt
-				.query_map(params![product.as_str()], room_from_row)?
-				.collect::<Result<Vec<_>, _>>()?;
-			rooms
-				.iter()
-				.map(|room| room_summary(conn, &product, room))
-				.collect()
-		})
-		.await
+		let account = self.signed_in_account();
+		let rooms = self
+			.read(move |conn| {
+				let mut stmt = conn.prepare(&format!(
+					"SELECT {ROOM_COLUMNS} FROM chat_rooms WHERE product_id = ?1 ORDER BY room_id"
+				))?;
+				let rooms = stmt
+					.query_map(params![product.as_str()], room_from_row)?
+					.collect::<Result<Vec<_>, _>>()?;
+				rooms
+					.iter()
+					.map(|room| room_summary(conn, &product, room, account.as_ref()))
+					.collect()
+			})
+			.await?;
+		Ok(if self.signed_in_account() == account { rooms } else { Vec::new() })
 	}
 
 	/// One room of `product_id`.
@@ -1421,12 +1428,15 @@ impl SqliteChatStore {
 	) -> Result<Option<NativeChatRoom>, ChatStoreError> {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
-		self.read(move |conn| {
-			load_room(conn, &product, &room_id)?
-				.map(|room| room_summary(conn, &product, &room))
-				.transpose()
-		})
-		.await
+		let account = self.signed_in_account();
+		let room = self
+			.read(move |conn| {
+				load_room(conn, &product, &room_id)?
+					.map(|room| room_summary(conn, &product, &room, account.as_ref()))
+					.transpose()
+			})
+			.await?;
+		Ok(room.filter(|_| self.signed_in_account() == account))
 	}
 
 	/// Messages of one room in local display order. A message of the user the
@@ -1658,8 +1668,9 @@ impl SqliteChatStore {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
 		let message_id = message_id.to_owned();
-		let mut order = self.user_action_order.lock().await;
 		let owner = self.user_action_owner();
+		let sender = OutboxSender::capture(self);
+		let mut order = self.user_action_order.lock().await;
 		let (message, actions) = self
 			.write(move |conn| {
 				let room = host_stored_room(conn, &product, &room_id)?;
@@ -1708,6 +1719,9 @@ impl SqliteChatStore {
 						revision_edited_at: current.revision_edited_at,
 					},
 				};
+				if sender.change(conn, &room, &action, &undo)? {
+					return Ok((native_message_from_row(conn, &row)?, Vec::new()));
+				}
 				let actions = pending_actions(owner, &product, &room, action, undo);
 				Ok((native_message_from_row(conn, &row)?, actions))
 			})
@@ -1731,8 +1745,9 @@ impl SqliteChatStore {
 		let room_id = room_id.to_owned();
 		let message_id = message_id.to_owned();
 		let emoji = emoji.to_owned();
-		let mut order = self.user_action_order.lock().await;
 		let owner = self.user_action_owner();
+		let sender = OutboxSender::capture(self);
+		let mut order = self.user_action_order.lock().await;
 		let actions = self
 			.write(move |conn| {
 				let room = host_stored_room(conn, &product, &room_id)?;
@@ -1751,6 +1766,9 @@ impl SqliteChatStore {
 				};
 				let message = acted_message(conn, stored_id)?;
 				let undo = ChatActionUndo::RemoveReaction { message, emoji };
+				if sender.change(conn, &room, &action, &undo)? {
+					return Ok(Vec::new());
+				}
 				Ok(pending_actions(owner, &product, &room, action, undo))
 			})
 			.await?;
@@ -1770,8 +1788,9 @@ impl SqliteChatStore {
 		let room_id = room_id.to_owned();
 		let message_id = message_id.to_owned();
 		let emoji = emoji.to_owned();
-		let mut order = self.user_action_order.lock().await;
 		let owner = self.user_action_owner();
+		let sender = OutboxSender::capture(self);
+		let mut order = self.user_action_order.lock().await;
 		let actions = self
 			.write(move |conn| {
 				let room = host_stored_room(conn, &product, &room_id)?;
@@ -1790,6 +1809,9 @@ impl SqliteChatStore {
 				};
 				let message = acted_message(conn, stored_id)?;
 				let undo = ChatActionUndo::RestoreReaction { message, emoji };
+				if sender.change(conn, &room, &action, &undo)? {
+					return Ok(Vec::new());
+				}
 				Ok(pending_actions(owner, &product, &room, action, undo))
 			})
 			.await?;
@@ -1811,8 +1833,9 @@ impl SqliteChatStore {
 	) -> Result<NativeChatSentMessage, ChatStoreError> {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
-		let mut order = self.user_action_order.lock().await;
 		let owner = self.user_action_owner();
+		let sender = OutboxSender::capture(self);
+		let mut order = self.user_action_order.lock().await;
 		let (sent, actions) = self
 			.write(move |conn| {
 				let room = host_stored_room(conn, &product, &room_id)?;
@@ -1863,9 +1886,18 @@ impl SqliteChatStore {
 				bump_revision(conn)?;
 				let row = load_message_row(conn, &room.chat_key, &stored_id)?
 					.ok_or(ChatStoreError::UnknownMessage)?;
+				let mut message = native_message_from_row(conn, &row)?;
+				let reply_to = reply_to.map(|id| chat_product_message_id(&room.chat_key, &id));
+				if route == NativeChatSendRoute::UserAction && let Some(account) = sender.account()? {
+					let stored = ActedMessage { stored_id, order };
+					let entry = outbox::host_message(&room, &stored, timestamp, body, reply_to);
+					outbox::insert_entry(conn, &account, &room.chat_key, &entry, Some(&stored))?;
+					message.outbox = entry.status();
+					return Ok((NativeChatSentMessage { message, route }, Vec::new()));
+				}
 				let action = ChatUserAction::NewMessage {
 					body,
-					reply_to: reply_to.map(|id| chat_product_message_id(&room.chat_key, &id)),
+					reply_to,
 					message_id: Some(stored_id.clone()),
 					timestamp: Some(timestamp),
 				};
@@ -1873,7 +1905,6 @@ impl SqliteChatStore {
 					message: ActedMessage { stored_id, order },
 				};
 				let actions = pending_actions(owner, &product, &room, action, undo);
-				let message = native_message_from_row(conn, &row)?;
 				Ok((NativeChatSentMessage { message, route }, actions))
 			})
 			.await?;
@@ -2196,6 +2227,7 @@ impl SqliteChatStore {
 	) -> Result<bool, ChatStoreError> {
 		let product = product_id.clone();
 		let key = ProductRoomKey { product_id: product_id.clone(), room_id: room_id.to_owned() };
+		let _order = self.user_action_order.lock().await;
 		let rooms = self.product_rooms();
 		let room_id = room_id.to_owned();
 		let deleted = self
@@ -2225,15 +2257,17 @@ impl SqliteChatStore {
 	) -> Result<ChatFeedOutcome, GenericError> {
 		let product_id = product.product_id.clone();
 		let HostChatUpdateFeedRequest { room_id, update } = request;
+		let _order = self.user_action_order.lock().await;
 		let rooms = self.product_rooms();
 		let key = ProductRoomKey { product_id: product_id.clone(), room_id: room_id.clone() };
+		let sender = OutboxSender::capture(self);
 		let (outcome, product_kept) = self
 			.write(move |conn| {
 				let prepared = prepare_chat_feed_update(update);
 				let snapshot = read_feed_snapshot(conn, &product_id, &room_id, prepared.read())?;
 				// The product keeps the messages of this room: the update goes
 				// to its open screens, never to the database.
-				let product_kept = snapshot
+				let mut product_kept = snapshot
 					.as_ref()
 					.is_some_and(|room| !room.persist)
 					.then(|| prepared.update().clone());
@@ -2257,6 +2291,13 @@ impl SqliteChatStore {
 						ChatFeedOutcome::Applied
 					},
 				};
+				if matches!(outcome, ChatFeedOutcome::Applied) &&
+					matches!(prepared.update(), ChatFeedUpdate::StatusChanged { .. }) &&
+					let Some(room) = load_room(conn, &product_id, &room_id)? &&
+					let Some(created) = outbox::receipt(conn, &room, &sender, prepared.update())?
+				{
+					product_kept = Some(created);
+				}
 				Ok((outcome, product_kept))
 			})
 			.await
@@ -2279,6 +2320,7 @@ impl ChatPlatform for SqliteChatStore {
 		let product_id = product.product_id.clone();
 		let key = ProductRoomKey { product_id: product_id.clone(), room_id: room_id.clone() };
 		let HostChatCreateRoomRequest { name, icon, config, .. } = request;
+		let _order = self.user_action_order.lock().await;
 		let rooms = self.product_rooms();
 		let support = self.room_support;
 		let result = self
@@ -2352,6 +2394,10 @@ impl ChatPlatform for SqliteChatStore {
 					// A new configuration can move the messages of the room to
 					// another store, so the open screens of the room start again.
 					let reset = config_generation != existing.config_generation;
+					if reset {
+						let room = load_room(conn, &product_id, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
+						outbox::retire_generation(conn, &room)?;
+					}
 					(ChatRoomRegistrationStatus::Exists, reset)
 				} else {
 					let (config_bytes, config_generation): (Option<Vec<u8>>, u32) = match decision {
@@ -2833,6 +2879,7 @@ fn room_summary(
 	conn: &Connection,
 	product_id: &ProductId,
 	room: &RoomRow,
+	account: Option<&[u8; 32]>,
 ) -> Result<NativeChatRoom, ChatStoreError> {
 	let config = room_config(room);
 	let badge_kind = room_badge_kind(room.badge_kind)?;
@@ -2847,9 +2894,32 @@ fn room_summary(
 		|row| row.get::<_, i64>(0).map(|value| value != 0),
 	)?;
 	let sql = format!(
-		"SELECT {MESSAGE_COLUMNS} FROM chat_messages WHERE chat_key = ?1 AND body_kind != 2 ORDER BY order_seq DESC LIMIT 1"
+		r#"
+			SELECT {MESSAGE_COLUMNS}
+			FROM chat_messages
+			WHERE chat_key = ?1 AND body_kind != 2 AND NOT EXISTS (
+				SELECT 1 FROM chat_outbox AS pending
+				WHERE pending.stored_id = chat_messages.stored_id
+					AND pending.stored_order = chat_messages.order_seq
+					AND pending.account IS NOT ?2
+					AND chat_messages.status IN (?3, ?4)
+			)
+			ORDER BY order_seq DESC
+			LIMIT 1
+		"#
 	);
-	let last = conn.query_row(&sql, params![room.chat_key], message_row_from).optional()?;
+	let last = conn
+		.query_row(
+			&sql,
+			params![
+				room.chat_key,
+				account.map(|key| key.as_slice()),
+				status_code(ChatMessageStatus::Preparing),
+				status_code(ChatMessageStatus::Failed)
+			],
+			message_row_from,
+		)
+		.optional()?;
 	let (last_message, last_message_order, last_message_timestamp, last_revision) = match &last {
 		Some(message) => {
 			let body = decode_body(&message.body)?;
