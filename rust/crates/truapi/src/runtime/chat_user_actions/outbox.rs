@@ -15,7 +15,7 @@ use truapi::{
 	latest::{ChatUserAction, ProductChatUserActionResponse},
 };
 
-use super::{ChatUserActions, WORKER_READY_LIMIT, WorkerLink, action_limit, malformed};
+use super::{ChatUserActions, WORKER_READY_LIMIT, WorkerLink, malformed, queue};
 use crate::{
 	chat_store::{
 		ChatOutboxNext, ChatOutboxRoom, ChatOutboxSession, ChatStoreError, OutboxDispatch,
@@ -120,7 +120,7 @@ impl ChatUserActions {
 		session: &CancellationToken,
 	) {
 		let _hold = self.hold(&room.product_id);
-		let gate = self.room_gate(room.clone());
+		let gate = queue::room_gate(self, room.clone());
 		let installed = self.installed();
 		while !session.is_cancelled() &&
 			store.signed_in_account() == Some(account) &&
@@ -290,7 +290,7 @@ impl ChatUserActions {
 			OutboxDispatch::NoWorker => return Ok(Some(ChatOutboxAttempt::NoWorker)),
 			OutboxDispatch::Started(sent) => sent,
 		};
-		let answer = self.within(action_limit(&next.action), sent);
+		let answer = self.within(queue::action_limit(&next.action), sent);
 		let answer = if matches!(next.action, ChatUserAction::NewMessage { .. }) {
 			let settled = store.wait_for_send_end(next.seq);
 			match future::select(pin!(answer), pin!(settled)).await {

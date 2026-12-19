@@ -169,9 +169,11 @@ impl PreparedChatFeedUpdate {
 	pub fn read(&self) -> &ChatFeedRead {
 		&self.read
 	}
+}
 
-	/// The update whose body and flags the write stores.
-	pub(crate) fn update(&self) -> &ChatFeedUpdate {
+#[cfg(not(target_arch = "wasm32"))]
+impl crate::host_internal::chat_store::PreparedChatFeedUpdateExt for PreparedChatFeedUpdate {
+	fn update(&self) -> &ChatFeedUpdate {
 		&self.update
 	}
 }
@@ -227,7 +229,7 @@ pub fn chat_feed_decision(
 	if !room.persist {
 		return Ok(apply(ChatFeedWrite::Nothing));
 	}
-	let update = prepared.update();
+	let update = &prepared.update;
 	if update.names_the_user() {
 		return Ok(refuse(HostChatUpdateFeedError::NotOwner));
 	}

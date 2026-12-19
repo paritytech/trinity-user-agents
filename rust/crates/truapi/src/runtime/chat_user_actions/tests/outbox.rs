@@ -144,9 +144,10 @@ fn signing_back_in_with_the_same_key_does_not_authorize_a_queued_action() {
 	worker.answer(accepted());
 	wait_until(|| failures(&fixture).is_empty(), "the original was accepted");
 	let product = &fixture.ctx.product_id;
-	let gate = fixture
-		.actions
-		.room_gate(ChatOutboxRoom { product_id: product.clone(), room_id: ROOM.into() });
+	let gate = queue::room_gate(
+		&fixture.actions,
+		ChatOutboxRoom { product_id: product.clone(), room_id: ROOM.into() },
+	);
 	let turn = block_on(gate.lock());
 	block_on(fixture.store.place_user_reaction(product, ROOM, "original", "👍")).unwrap();
 	login.clear_session();
