@@ -107,7 +107,7 @@ fn a_burst_past_the_limit_rejects_stale_history_instead_of_replaying_a_partial_f
 		window.insert_live(contact(&format!("m{index}")));
 	}
 	window.remove("deleted");
-	assert!(matches!(window.first_page, FirstPageQuery::Overflow), "the feed is bounded");
+	assert!(matches!(window.first_page, PageQuery::Overflow), "the feed is bounded");
 	assert!(!window.take_first_page(page(&["deleted"], None)), "the deletion cannot be replayed");
 	assert_eq!(ids(&window), ["m8", "m9", "m10", "m11"]);
 	assert!(window.start_first_page(), "the next reload starts with a fresh feed");
@@ -120,8 +120,8 @@ fn a_burst_past_the_limit_rejects_stale_history_instead_of_replaying_a_partial_f
 #[test]
 fn a_page_at_one_end_drops_pages_at_the_other_and_asks_them_again() {
 	let mut window = opened(&["m5", "m6"], Some("c4"));
-	assert_eq!(window.take_older_page(before("c4"), page(&["m3", "m4"], Some("c2"))), 2);
-	assert_eq!(window.take_older_page(before("c2"), page(&["m1", "m2"], None)), 2);
+	assert_eq!(window.take_older_page(before("c4"), page(&["m3", "m4"], Some("c2"))), Some(2));
+	assert_eq!(window.take_older_page(before("c2"), page(&["m1", "m2"], None)), Some(2));
 	assert_eq!(ids(&window), ["m1", "m2", "m3", "m4"]);
 	assert!(!window.is_at_newest_end(), "the newest page was dropped");
 	assert_eq!(window.older_anchor(), None, "the oldest page has no cursor");

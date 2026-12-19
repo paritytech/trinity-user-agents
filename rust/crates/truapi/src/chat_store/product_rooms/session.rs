@@ -425,11 +425,27 @@ impl Drop for PendingRequest<'_> {
 		if let Some(operation) = self.operation.take() {
 			self.room.update(self.epoch, |state| match operation {
 				Operation::Change(undo) => state.window.undo(undo),
-				Operation::Older(previous) => state.older = previous,
-				Operation::Newer(previous) => state.newer = previous,
+				Operation::Older(previous) => {
+					state.window.older_page_failed();
+					state.older = previous;
+				},
+				Operation::Newer(previous) => {
+					state.window.newer_run_failed();
+					state.newer = previous;
+				},
 			});
 		}
 	}
+}
+
+/// What a page request for one end of the window does next.
+enum EdgeStep {
+	/// Ask the next page of the run.
+	AskAgain,
+	/// The window moved this end while the page loaded: ask this end again.
+	Restart,
+	/// The request ended.
+	Done(NativeProductRoomPage),
 }
 
 struct SessionState {
@@ -668,40 +684,61 @@ impl ProductRoomSession {
 			if state.closed || state.declaration.is_cancelled() || self.hub.ended() {
 				return NativeProductRoomPage::Busy;
 			}
-			let Some(anchor) = state.window.older_anchor() else {
+			if state.window.older_anchor().is_none() {
 				return NativeProductRoomPage::End;
-			};
+			}
 			let Some(previous) = state.older.reserve() else {
 				return NativeProductRoomPage::Busy;
 			};
 			self.emit(&state);
-			(state.epoch, anchor, previous)
+			(state.epoch, previous)
 		};
-		let (epoch, anchor, previous) = asked;
+		let (epoch, previous) = asked;
 		let mut pending =
 			PendingRequest { room: self, epoch, operation: Some(Operation::Older(previous)) };
 		let pause = previous.pause(self.timer.now());
 		if self.while_open(epoch, self.timer.sleep(pause)).await.is_none() {
 			return NativeProductRoomPage::Failed;
 		}
-		let answer = self.query_page(epoch, anchor.clone()).await;
-		pending.operation = None;
-		let outcome = self.update(epoch, |state| {
-			state.older = Edge::Idle;
-			match answer {
+		// A page for an older end the window has moved since would leave a
+		// gap, so the request follows the end until a page lands.
+		for _ in 0..WindowLimits::SCREEN.page_run_limit {
+			let Some(anchor) = self.update(epoch, |state| state.window.start_older_page()) else {
+				return NativeProductRoomPage::Failed;
+			};
+			let Some(anchor) = anchor else {
+				pending.operation = None;
+				self.update(epoch, |state| state.older = Edge::Idle);
+				return NativeProductRoomPage::End;
+			};
+			let answer = self.query_page(epoch, anchor.clone()).await;
+			let step = self.update(epoch, |state| match answer {
 				Ok(page) => {
+					let Some(added) = state.window.take_older_page(anchor, page) else {
+						return EdgeStep::Restart;
+					};
+					state.older = Edge::Idle;
 					if state.readiness != NativeProductRoomReadiness::Loading {
 						state.readiness = NativeProductRoomReadiness::Ready;
 					}
-					page_added(state.window.take_older_page(anchor, page))
+					EdgeStep::Done(page_added(added))
 				},
 				Err(error) => {
+					state.window.older_page_failed();
 					state.older = Edge::Failed { retry_at: self.timer.now() + FAILED_PAGE_PAUSE };
-					state.page_failed(&error)
+					EdgeStep::Done(state.page_failed(&error))
+				},
+			});
+			match step {
+				None => return NativeProductRoomPage::Failed,
+				Some(EdgeStep::AskAgain | EdgeStep::Restart) => {},
+				Some(EdgeStep::Done(outcome)) => {
+					pending.operation = None;
+					return outcome;
 				},
 			}
-		});
-		outcome.unwrap_or(NativeProductRoomPage::Failed)
+		}
+		NativeProductRoomPage::Failed
 	}
 
 	async fn load_newer(&self) -> NativeProductRoomPage {
@@ -710,49 +747,66 @@ impl ProductRoomSession {
 			if state.closed || state.declaration.is_cancelled() || self.hub.ended() {
 				return NativeProductRoomPage::Busy;
 			}
-			let Some(run) = state.window.newer_run() else {
+			if state.window.is_at_newest_end() {
 				return NativeProductRoomPage::End;
-			};
+			}
 			let Some(previous) = state.newer.reserve() else {
 				return NativeProductRoomPage::Busy;
 			};
 			self.emit(&state);
-			(state.epoch, run, previous)
+			(state.epoch, previous)
 		};
-		let (epoch, mut run, previous) = asked;
+		let (epoch, previous) = asked;
 		let mut pending =
 			PendingRequest { room: self, epoch, operation: Some(Operation::Newer(previous)) };
 		let pause = previous.pause(self.timer.now());
 		if self.while_open(epoch, self.timer.sleep(pause)).await.is_none() {
 			return NativeProductRoomPage::Failed;
 		}
-		loop {
-			let answer = self.query_page(epoch, run.request().clone()).await;
-			let step = self.update(epoch, |state| match answer {
-				Ok(page) => match state.window.take_newer_page(&mut run, page) {
-					NewerStep::AskAgain => None,
-					NewerStep::Added(count) => {
-						state.newer = Edge::Idle;
-						if state.readiness != NativeProductRoomReadiness::Loading {
-							state.readiness = NativeProductRoomReadiness::Ready;
-						}
-						Some(page_added(count))
+		// A run for a newer end the window has moved since would leave a gap
+		// or drop the page that moved it, so the request starts a new run.
+		for _ in 0..WindowLimits::SCREEN.page_run_limit {
+			let Some(run) = self.update(epoch, |state| state.window.newer_run()) else {
+				return NativeProductRoomPage::Failed;
+			};
+			let Some(mut run) = run else {
+				pending.operation = None;
+				self.update(epoch, |state| state.newer = Edge::Idle);
+				return NativeProductRoomPage::End;
+			};
+			loop {
+				let answer = self.query_page(epoch, run.request().clone()).await;
+				let step = self.update(epoch, |state| match answer {
+					Ok(page) => match state.window.take_newer_page(&mut run, page) {
+						NewerStep::AskAgain => EdgeStep::AskAgain,
+						NewerStep::Stale => EdgeStep::Restart,
+						NewerStep::Added(count) => {
+							state.newer = Edge::Idle;
+							if state.readiness != NativeProductRoomReadiness::Loading {
+								state.readiness = NativeProductRoomReadiness::Ready;
+							}
+							EdgeStep::Done(page_added(count))
+						},
 					},
-				},
-				Err(error) => {
-					state.newer = Edge::Failed { retry_at: self.timer.now() + FAILED_PAGE_PAUSE };
-					Some(state.page_failed(&error))
-				},
-			});
-			match step {
-				None => return NativeProductRoomPage::Failed,
-				Some(None) => continue,
-				Some(Some(outcome)) => {
-					pending.operation = None;
-					return outcome;
-				},
+					Err(error) => {
+						state.window.newer_run_failed();
+						state.newer =
+							Edge::Failed { retry_at: self.timer.now() + FAILED_PAGE_PAUSE };
+						EdgeStep::Done(state.page_failed(&error))
+					},
+				});
+				match step {
+					None => return NativeProductRoomPage::Failed,
+					Some(EdgeStep::AskAgain) => {},
+					Some(EdgeStep::Restart) => break,
+					Some(EdgeStep::Done(outcome)) => {
+						pending.operation = None;
+						return outcome;
+					},
+				}
 			}
 		}
+		NativeProductRoomPage::Failed
 	}
 
 	async fn wait_for_first_page(&self) -> bool {
@@ -1011,6 +1065,8 @@ impl ProductRoomSession {
 			}
 			state.closed = true;
 			state.window.first_page_failed();
+			state.window.older_page_failed();
+			state.window.newer_run_failed();
 			(state.hold.take(), state.pages.clone())
 		};
 		pages.cancel();
