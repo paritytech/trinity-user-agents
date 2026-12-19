@@ -1182,6 +1182,10 @@ impl ProductRoomSession {
 					self.close(ClosedBy::Deleted);
 					return;
 				},
+				ProductRoomEvent::HostStored => {
+					self.close(ClosedBy::SourceChange);
+					return;
+				},
 				ProductRoomEvent::Reset => {
 					if !self.restart().await {
 						return;

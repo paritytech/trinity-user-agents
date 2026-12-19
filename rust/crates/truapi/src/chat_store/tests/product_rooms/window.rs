@@ -107,10 +107,10 @@ fn the_user_writes_nothing_of_a_product_kept_room_to_the_database() {
 	);
 }
 
-// A new configuration can move the messages of the room to the host, so the
-// page kept of the old one goes and the open screen starts again.
+// A configuration that moves the messages of the room to the host drops the
+// page kept of the old one and closes the open screens.
 #[test]
-fn a_new_configuration_restarts_the_open_screens_and_drops_the_kept_page() {
+fn a_move_to_host_storage_closes_the_open_screens_and_drops_the_kept_page() {
 	let (_dir, store, ctx, generation) = kept_room();
 	let entry = WindowCacheEntry { messages: vec![contact("m1")], seen: None, reported_seen: None };
 	store.product_rooms().keep(key(&ctx), generation, entry, &Default::default());
@@ -118,7 +118,7 @@ fn a_new_configuration_restarts_the_open_screens_and_drops_the_kept_page() {
 
 	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
 
-	assert_eq!(test_support::next(&mut events), Some(ProductRoomEvent::Reset));
+	assert_eq!(test_support::next(&mut events), Some(ProductRoomEvent::HostStored));
 	assert_eq!(store.product_rooms().kept(&key(&ctx), generation), None);
 }
 

@@ -66,8 +66,13 @@ impl ProductRoomRoutes {
 pub enum ProductRoomEvent {
 	/// The product changed the messages of the room.
 	Feed(Box<ChatFeedUpdate>),
-	/// The room was declared again and must be read from its current source.
+	/// The room was declared again, still keeping its messages in the
+	/// product, and must be read from its current source.
 	Reset,
+	/// The room was declared again and keeps its messages in the host. Its
+	/// screens close, even when a later declaration moves the messages back
+	/// to the product before they read this.
+	HostStored,
 	/// The room is gone. A later use of this id is a different room.
 	Deleted,
 }
@@ -202,7 +207,9 @@ impl ProductRoomHub {
 				return !screen.events.is_closed();
 			}
 			let invalidates_cache = match event {
-				ProductRoomEvent::Reset | ProductRoomEvent::Deleted => true,
+				ProductRoomEvent::Reset |
+				ProductRoomEvent::HostStored |
+				ProductRoomEvent::Deleted => true,
 				ProductRoomEvent::Feed(update) => {
 					matches!(**update, ChatFeedUpdate::Deleted { .. })
 				},
