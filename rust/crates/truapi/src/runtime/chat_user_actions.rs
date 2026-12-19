@@ -330,18 +330,23 @@ impl ChatUserActions {
 		}
 	}
 
+	async fn check_action_room(
+		&self,
+		action: &ProductRoomAction,
+	) -> Result<(), CallError<latest::ProductChatUserActionError>> {
+		match self.product_room_generation(&action.product_id, &action.request.room_id).await {
+			Ok(Some(generation)) if generation == action.generation => Ok(()),
+			Ok(_) => Err(CallError::Domain(latest::ProductChatUserActionError::NotAvailable)),
+			Err(error) => Err(CallError::HostFailure { reason: error.to_string() }),
+		}
+	}
+
 	/// Send one action of a room the product stores once, while the room
 	/// still keeps its messages in the product under the configuration the
 	/// user acted in, and screen the answer.
 	async fn send_to_product_room(&self, action: &ProductRoomAction) -> ProductRoomActionAnswer {
 		let room_id = &action.request.room_id;
-		match self.product_room_generation(&action.product_id, room_id).await {
-			Ok(Some(generation)) if generation == action.generation => {},
-			Ok(_) => {
-				return Err(CallError::Domain(latest::ProductChatUserActionError::NotAvailable));
-			},
-			Err(error) => return Err(CallError::HostFailure { reason: error.to_string() }),
-		}
+		self.check_action_room(action).await?;
 		// This version carries no payment, so a payment never reaches the
 		// product.
 		if matches!(action.request.action, latest::ChatUserAction::SendPayment) {
@@ -355,6 +360,7 @@ impl ChatUserActions {
 			// heard of the action.
 			return Err(CallError::Unsupported);
 		};
+		self.check_action_room(action).await?;
 		let answer = self
 			.within(ANSWER_LIMIT, link.user_action(action.request.clone()))
 			.await
@@ -381,22 +387,32 @@ impl ChatUserActions {
 	) -> ProductRoomPageAnswer {
 		let request = validate_chat_messages_query(request).map_err(malformed)?;
 		let page_size = request.page_size;
-		match self.product_room_generation(product_id, &request.room_id).await {
-			Ok(Some(_)) => {},
-			Ok(None) => return Err(CallError::Domain(latest::ProductChatQueryError::NotAvailable)),
-			Err(error) => return Err(CallError::HostFailure { reason: error.to_string() }),
-		}
+		let generation = self.page_generation(product_id, &request.room_id).await?;
 		let _hold = self.hold(product_id);
 		let ready =
 			self.within(WORKER_READY_LIMIT, self.product_room_link(product_id, &request.room_id));
 		let Some(link) = ready.await else {
 			return Err(CallError::Unsupported);
 		};
+		if self.page_generation(product_id, &request.room_id).await? != generation {
+			return Err(CallError::Domain(latest::ProductChatQueryError::NotAvailable));
+		}
 		let page = self
 			.within(ANSWER_LIMIT, link.messages_query(request))
 			.await
 			.unwrap_or_else(|| Err(answer_timed_out()))?;
 		validate_chat_messages_page(page, page_size, &self.hop_nodes()).map_err(malformed)
+	}
+
+	async fn page_generation(
+		&self,
+		product_id: &ProductId,
+		room_id: &str,
+	) -> Result<u32, CallError<latest::ProductChatQueryError>> {
+		self.product_room_generation(product_id, room_id)
+			.await
+			.map_err(|error| CallError::HostFailure { reason: error.to_string() })?
+			.ok_or(CallError::Domain(latest::ProductChatQueryError::NotAvailable))
 	}
 
 	/// Ask the product of a room that declares `reaction_details` who reacted

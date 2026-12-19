@@ -141,7 +141,8 @@ A room whose product keeps its messages (`productSource`) stores none of them
 and takes the user's actions without that registration. A native screen opens
 it with `NativeChatStore.openProductRoom`, which pages the window the core
 holds and sends the user's actions. A quote can load older pages. Closing
-the room ends a jump waiting for the first page.
+the room ends a jump waiting for the first page. Pages and actions waiting
+for a Worker do not cross a change of message source.
 The store still refuses `productSource` at
 `createRoom` until the hosts turn it on.
 Chat access follows the live binding and signed-in session, independently of

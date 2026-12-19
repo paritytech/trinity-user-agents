@@ -1018,6 +1018,7 @@ impl NativeChatStore {
 #[derive(Clone)]
 pub struct SqliteChatStore {
 	db: Db,
+	room_support: ChatHostRoomSupport,
 	subscriptions: Arc<Mutex<Vec<RoomSubscription>>>,
 	/// Where the store hands the user actions the core sends, once the core
 	/// installed it. Until then no room takes the user-action route.
@@ -1063,6 +1064,7 @@ impl SqliteChatStore {
 			user_action_order: Arc::new(async_lock::Mutex::new(())),
 			refusals: Arc::new(Mutex::new(Vec::new())),
 			product_rooms: Arc::default(),
+			room_support: CHAT_HOST_SUPPORT,
 		})
 	}
 
@@ -1991,6 +1993,7 @@ impl ChatPlatform for SqliteChatStore {
 		let product_id = product.product_id.clone();
 		let key = ProductRoomKey { product_id: product_id.clone(), room_id: room_id.clone() };
 		let HostChatCreateRoomRequest { name, icon, config, .. } = request;
+		let support = self.room_support;
 		let result = self
 			.write(move |conn| {
 				if legacy_room_blocked(conn, &product_id, &room_id)? {
@@ -2004,11 +2007,7 @@ impl ChatPlatform for SqliteChatStore {
 				let icon_bytes = icon.as_ref().map(Encode::encode);
 				let existing = load_room(conn, &product_id, &room_id)?;
 				let stored_config = existing.as_ref().and_then(|room| room.config.clone());
-				let decision = chat_room_config_decision(
-					stored_config,
-					config,
-					CHAT_HOST_SUPPORT,
-				);
+				let decision = chat_room_config_decision(stored_config, config, support);
 				let status = if let Some(existing) = existing {
 					let (config_bytes, config_generation, discard_history) = match decision {
 						ChatRoomConfigDecision::Unsupported => {

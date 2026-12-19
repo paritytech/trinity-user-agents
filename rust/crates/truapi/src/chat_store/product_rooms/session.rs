@@ -185,16 +185,16 @@ pub async fn open_product_room(
 		None => ProductRoomWindow::new(WindowLimits::SCREEN),
 	};
 	let hold = link.hold_worker(&key.product_id);
-	let (shown, shown_receiver) = watch::channel(None);
+	let state = SessionState::new(generation, window, hold);
+	let (shown, shown_receiver) = watch::channel(Ok(state.snapshot()));
 	let session = Arc::new(ProductRoomSession {
 		key,
 		store: store.clone(),
 		link,
 		spawner: spawner.clone(),
 		shown,
-		state: Mutex::new(SessionState::new(generation, window, hold)),
+		state: Mutex::new(state),
 	});
-	session.emit(&session.lock());
 	let delivery = spawner.spawn_observation(deliver(shown_receiver, observer));
 	let feed = spawner.spawn_observation(Arc::clone(&session).follow(events));
 	session.spawn_first_page(0);
@@ -285,7 +285,7 @@ impl NativeProductRoom {
 		for observation in observations {
 			observation.cancel();
 		}
-		self.session.close();
+		self.session.close(ClosedBy::Screen);
 	}
 }
 
@@ -311,18 +311,27 @@ async fn product_room_generation(
 	Ok(room.config_generation)
 }
 
+#[derive(Clone, PartialEq)]
+enum ClosedBy {
+	Screen,
+	SourceChange,
+}
+
 /// Hand `observer` the latest window until the session goes.
 async fn deliver(
-	mut shown: watch::Receiver<Option<NativeProductRoomWindow>>,
+	mut shown: watch::Receiver<Result<NativeProductRoomWindow, ClosedBy>>,
 	observer: Arc<dyn NativeProductRoomObserver>,
 ) {
 	loop {
 		let window = shown.borrow_and_update().clone();
-		let Some(window) = window else {
-			observer.on_closed();
-			return;
-		};
-		observer.on_window(window);
+		match window {
+			Ok(window) => observer.on_window(window),
+			Err(ClosedBy::Screen) => return,
+			Err(ClosedBy::SourceChange) => {
+				observer.on_closed();
+				return;
+			},
+		}
 		if shown.changed().await.is_err() {
 			return;
 		}
@@ -334,7 +343,7 @@ struct ProductRoomSession {
 	store: SqliteChatStore,
 	link: Arc<dyn ProductRoomLink>,
 	spawner: Spawner,
-	shown: watch::Sender<Option<NativeProductRoomWindow>>,
+	shown: watch::Sender<Result<NativeProductRoomWindow, ClosedBy>>,
 	state: Mutex<SessionState>,
 }
 
@@ -449,10 +458,10 @@ impl ProductRoomSession {
 		// A change the screen cannot see, such as a seen mark that is no news,
 		// does not draw the window again.
 		self.shown.send_if_modified(|shown| {
-			if shown.as_ref() == Some(&window) {
+			if shown.as_ref() == Ok(&window) {
 				return false;
 			}
-			*shown = Some(window);
+			*shown = Ok(window);
 			true
 		});
 	}
@@ -585,12 +594,12 @@ impl ProductRoomSession {
 		// take that lock while borrowing the watch, including in a predicate.
 		let loaded = shown
 			.wait_for(|window| {
-				window
+				!window
 					.as_ref()
-					.is_none_or(|window| window.readiness != NativeProductRoomReadiness::Loading)
+					.is_ok_and(|window| window.readiness == NativeProductRoomReadiness::Loading)
 			})
 			.await
-			.is_ok_and(|window| window.is_some());
+			.is_ok_and(|window| window.is_ok());
 		if !loaded {
 			return false;
 		}
@@ -780,16 +789,19 @@ impl ProductRoomSession {
 		}
 	}
 
-	fn close(&self) {
+	fn close(&self, cause: ClosedBy) {
 		let hold = {
 			let mut state = self.lock();
+			if state.closed {
+				return;
+			}
 			state.closed = true;
 			state.hold.take()
 		};
 		// Releasing the hold can call into the host, so not under the lock.
 		drop(hold);
 		// Deliver closure in order with the windows and wake pending jumps.
-		self.shown.send_modify(|shown| *shown = None);
+		self.shown.send_modify(|shown| *shown = Err(cause));
 	}
 
 	/// The epoch and the configuration generation of an open window.
@@ -860,7 +872,7 @@ impl ProductRoomSession {
 	/// Answers whether the room still keeps its messages in the product.
 	async fn restart(self: &Arc<Self>) -> bool {
 		let Ok(generation) = product_room_generation(&self.store, &self.key).await else {
-			self.close();
+			self.close(ClosedBy::SourceChange);
 			return false;
 		};
 		let epoch = {

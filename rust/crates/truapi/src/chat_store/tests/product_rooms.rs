@@ -2,7 +2,10 @@
 //! database, its open screen shows what the product gives, and the user's
 //! actions go to the product only while the room keeps its messages there.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::{
+	sync::atomic::{AtomicBool, Ordering},
+	task::Poll,
+};
 
 use futures::{
 	channel::oneshot,
@@ -11,66 +14,37 @@ use futures::{
 use truapi::{
 	CallError,
 	latest::{
-		ChatPageAnchor, ChatReactionDetail, ChatUserAction, ProductChatMessagesQueryRequest,
-		ProductChatMessagesQueryResponse, ProductChatQueryError, ProductChatReactionsQueryRequest,
-		ProductChatReactionsQueryResponse, ProductChatUserActionError,
-		ProductChatUserActionRequest, ProductChatUserActionResponse,
+		ChatPageAnchor, ChatReactionDetail, ChatReplyPreview, ChatUserAction, HostPlatform,
+		ProductChatMessagesQueryRequest, ProductChatMessagesQueryResponse, ProductChatQueryError,
+		ProductChatReactionsQueryRequest, ProductChatReactionsQueryResponse,
+		ProductChatUserActionError, ProductChatUserActionRequest, ProductChatUserActionResponse,
 	},
 };
 
 use super::*;
 use crate::{
+	WorkerState,
 	chat_store::product_rooms::{
 		ProductRoomEvent, WindowCacheEntry, WindowLimits, open_product_room,
 	},
-	runtime::{ChatUserActionLink, ChatUserActions, WorkerHold},
-	test_support::wait_until,
+	platform::HostInfo,
+	runtime::{ChatUserActionLink, ChatUserActions, RuntimeServices, WorkerHold},
+	test_support::{self, wait_until},
 	time::ManualTimer,
 };
 
-/// Make `room_id` keep its messages in the product, as a `create_room` with
-/// `product_source` would once the host serves it. Answers the new
-/// configuration generation.
-fn make_product_kept(store: &SqliteChatStore, ctx: &ProductContext, room_id: &str) -> u32 {
-	let config = ChatRoomConfig { product_source: true, ..ChatRoomConfig::default() };
-	configure(store, ctx, room_id, config)
-}
-
-/// Give `room_id` the configuration `requested`, as a `create_room` would once
-/// the host serves every part of it. Answers the new configuration
-/// generation.
-fn configure(
-	store: &SqliteChatStore,
-	ctx: &ProductContext,
-	room_id: &str,
-	requested: ChatRoomConfig,
-) -> u32 {
-	let support = ChatHostRoomSupport { product_source: true, reaction_details: true };
-	let ChatRoomConfigDecision::Store { config, .. } =
-		chat_room_config_decision(None, requested, support)
-	else {
-		panic!("a configuration other than the default is stored");
-	};
-	let product_id = ctx.product_id.clone();
-	let room_name = room_id.to_owned();
-	block_on(store.write(move |conn| {
-		conn.execute(
-			r#"UPDATE chat_rooms
-			   SET config = ?1, config_generation = config_generation + 1
-			   WHERE product_id = ?2 AND room_id = ?3"#,
-			params![config, product_id.as_str(), room_name],
-		)?;
-		Ok(())
-	}))
-	.unwrap();
-	room(store, ctx, room_id).expect("the room exists").config_generation
-}
+const PRODUCT_SOURCE: ChatRoomConfig =
+	ChatRoomConfig { product_source: true, reaction_details: false };
 
 fn kept_room() -> (tempfile::TempDir, SqliteChatStore, ProductContext, u32) {
-	let (dir, _path, store) = open_store();
+	let (dir, _path, mut store) = open_store();
+	store.room_support.product_source = true;
 	let ctx = product_ctx("example.dot");
-	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
-	let generation = make_product_kept(&store, &ctx, ROOM);
+	assert_eq!(
+		create_room(&store, &ctx, ROOM, PRODUCT_SOURCE),
+		Ok(ChatRoomRegistrationStatus::New)
+	);
+	let generation = room(&store, &ctx, ROOM).unwrap().config_generation;
 	(dir, store, ctx, generation)
 }
 
@@ -84,6 +58,10 @@ fn contact(id: &str) -> ChatMessage {
 
 fn page(messages: Vec<ChatMessage>) -> ProductRoomPageAnswer {
 	Ok(ProductChatMessagesQueryResponse { messages, next: None })
+}
+
+fn finish<T>(request: impl Future<Output = T>) -> T {
+	test_support::finish(test_support::ANSWER_WAIT, request)
 }
 
 /// A product that answers each page and each action as the test scripted.
@@ -200,7 +178,7 @@ fn a_feed_update_of_a_product_kept_room_reaches_its_screen_not_the_database() {
 	);
 
 	assert_eq!(
-		block_on(events.next()),
+		test_support::next(&mut events),
 		Some(ProductRoomEvent::Feed(Box::new(new_message("m1", "contact", "hi"))))
 	);
 	assert!(messages(&store, &ctx, ROOM).is_empty(), "the database keeps no message of the room");
@@ -236,7 +214,7 @@ fn a_new_configuration_restarts_the_open_screens_and_drops_the_kept_page() {
 
 	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
 
-	assert_eq!(block_on(events.next()), Some(ProductRoomEvent::Reset));
+	assert_eq!(test_support::next(&mut events), Some(ProductRoomEvent::Reset));
 	assert_eq!(store.product_rooms().kept(&key(&ctx), generation), None);
 }
 
@@ -378,6 +356,37 @@ fn a_refused_edit_is_undone_and_carries_the_reason_of_the_product() {
 }
 
 #[test]
+fn reactions_and_deletes_go_to_the_product_once_even_when_the_answer_is_lost() {
+	let (_dir, store, ctx, generation) = kept_room();
+	let product = Arc::new(ScriptedProduct::default());
+	product.pages.lock().unwrap().push(page(vec![message("mine", "user", "hello")]));
+	product.answers.lock().unwrap().extend([
+		Ok(ProductChatUserActionResponse::Acknowledged),
+		Ok(ProductChatUserActionResponse::Acknowledged),
+		Err(CallError::Cancelled),
+	]);
+	let (room, screen) = open(&store, &ctx, &product);
+	wait_until(|| screen.ready(), "the message is in the window");
+	for _ in 0..2 {
+		assert_eq!(
+			finish(room.toggle_reaction("mine".into(), "👍".into())),
+			NativeProductRoomActionOutcome::Done
+		);
+	}
+	assert_eq!(finish(room.delete("mine".into())), NativeProductRoomActionOutcome::Unknown);
+	assert_eq!(screen.ids(), ["mine"], "only a confirmed delete removes the message");
+	let deleted = ChatFeedUpdate::Deleted { message_id: "mine".into() };
+	assert_eq!(update(&store, &ctx, ROOM, deleted), Ok(ChatFeedOutcome::Applied));
+	wait_until(|| screen.ids().is_empty(), "the feed confirms the delete");
+	let expected = [
+		ChatUserAction::ReactionPlaced { message_id: "mine".into(), emoji: "👍".into() },
+		ChatUserAction::ReactionRemoved { message_id: "mine".into(), emoji: "👍".into() },
+		ChatUserAction::DeleteMessage { message_id: "mine".into() },
+	];
+	assert_eq!(*product.acted.lock().unwrap(), expected.map(|action| (generation, action)));
+}
+
+#[test]
 fn a_room_that_moves_its_messages_to_the_host_closes_its_screen() {
 	let (_dir, store, ctx, _) = kept_room();
 	let product = Arc::new(ScriptedProduct::default());
@@ -430,15 +439,64 @@ fn closing_while_a_jump_waits_for_the_newest_page_never_lands_on_a_cached_quote(
 		let mut jump = std::pin::pin!(room.jump_to("m1".into()));
 		assert!(futures::poll!(&mut jump).is_pending(), "a cached page is not final");
 		room.close_room();
-		assert_eq!(futures::poll!(&mut jump), std::task::Poll::Ready(false));
+		assert_eq!(futures::poll!(&mut jump), Poll::Ready(false));
 	});
 	drop(answer);
+}
+
+#[test]
+fn jumping_to_an_older_quote_marks_only_through_the_newest_visible_message() {
+	let (_dir, store, ctx, generation) = kept_room();
+	let product = Arc::new(ScriptedProduct::default());
+	let quoted = contact("quoted");
+	let mut reply = contact("reply");
+	reply.reply = Some(ChatReply {
+		message_id: quoted.message_id.clone(),
+		preview: Some(ChatReplyPreview {
+			origin: quoted.origin.clone(),
+			body: quoted.body.clone(),
+		}),
+	});
+	product.pages.lock().unwrap().extend([
+		Ok(ProductChatMessagesQueryResponse {
+			messages: vec![reply.clone()],
+			next: Some("older".into()),
+		}),
+		page(vec![quoted, contact("middle")]),
+	]);
+	let (room, screen) = open(&store, &ctx, &product);
+	wait_until(|| screen.ready(), "the reply shows without loading the quoted message");
+	assert_eq!(screen.last().unwrap().messages[0].message, reply);
+	assert!(finish(room.jump_to("quoted".into())), "the quote is on the preceding page");
+	assert_eq!(
+		product.asked.lock().unwrap().last().unwrap().anchor,
+		ChatPageAnchor::Before { cursor: Some("older".into()) }
+	);
+	wait_until(|| screen.ids() == ["quoted", "middle", "reply"], "the quote is in the window");
+	assert!(
+		screen.last().unwrap().messages.iter().all(|entry| entry.unread),
+		"paging is not reading"
+	);
+	room.mark_seen(vec!["middle".into(), "quoted".into(), "unknown".into()]);
+	wait_until(
+		|| !product.acted.lock().unwrap().is_empty() && !screen.last().unwrap().messages[1].unread,
+		"the visible range reaches the product and screen",
+	);
+	assert_eq!(
+		*product.acted.lock().unwrap(),
+		[(generation, ChatUserAction::Seen { message_id: "middle".into() })]
+	);
+	let unread: Vec<bool> =
+		screen.last().unwrap().messages.iter().map(|entry| entry.unread).collect();
+	assert_eq!(unread, [false, false, true]);
+	assert!(messages(&store, &ctx, ROOM).is_empty(), "neither page went to SQL");
 }
 
 /// A Worker that takes every action and gives an empty page.
 #[derive(Default)]
 struct AnsweringWorker {
 	sent: Mutex<Vec<ProductChatUserActionRequest>>,
+	pages: Mutex<Vec<ProductChatMessagesQueryRequest>>,
 }
 
 impl ChatUserActionLink for AnsweringWorker {
@@ -452,8 +510,9 @@ impl ChatUserActionLink for AnsweringWorker {
 
 	fn messages_query(
 		&self,
-		_request: ProductChatMessagesQueryRequest,
+		request: ProductChatMessagesQueryRequest,
 	) -> BoxFuture<'static, ProductRoomPageAnswer> {
+		self.pages.lock().unwrap().push(request);
 		Box::pin(future::ready(page(Vec::new())))
 	}
 
@@ -474,18 +533,142 @@ impl ChatUserActionLink for AnsweringWorker {
 	}
 }
 
+fn room_services() -> Arc<RuntimeServices> {
+	RuntimeServices::new(
+		test_support::stub_platform(),
+		HostInfo {
+			name: "Host".into(),
+			icon: None,
+			version: None,
+			platform: HostPlatform::Unknown,
+		},
+		test_support::dot_test_stack(),
+		Spawner::for_test(),
+	)
+}
+
+#[test]
+fn switching_sources_releases_the_worker_and_keeps_only_host_messages_in_sql() {
+	let (_dir, store, ctx, generation) = kept_room();
+	let store = Arc::new(store);
+	let services = room_services();
+	let actions = services.chat_user_actions();
+	assert!(actions.install(store.clone()), "the runtime owns the chat store");
+	let workers = services.workers();
+	let screen = Arc::new(Screen::default());
+	let first = finish(open_product_room(&store, key(&ctx), screen.clone())).unwrap();
+	assert_eq!(workers.state(&ctx.product_id), WorkerState::Pending);
+	let worker = Arc::new(AnsweringWorker::default());
+	actions.link(&ctx.product_id, 8, worker.clone());
+	wait_until(|| screen.ready(), "the Worker answers the first page without registration");
+	assert_eq!(workers.state(&ctx.product_id), WorkerState::Pending);
+	update(&store, &ctx, ROOM, ChatFeedUpdate::New(contact("live"))).unwrap();
+	wait_until(|| screen.ids() == ["live"], "the feed reaches the open window");
+	assert_eq!(
+		finish(first.send_text("reply".into(), Some("live".into()))),
+		NativeProductRoomActionOutcome::Done
+	);
+	assert!(
+		matches!(
+			worker.sent.lock().unwrap().as_slice(),
+			[ProductChatUserActionRequest {
+				action: ChatUserAction::NewMessage {
+					body: ChatMessageBody::Text { text }, reply_to: Some(quote),
+					message_id: Some(id), timestamp: Some(_),
+				}, ..
+			}] if text == "reply" && quote == "live" && !id.is_empty()
+		),
+		"the product receives the quote and the host's stable id and timestamp"
+	);
+	assert!(messages(&store, &ctx, ROOM).is_empty(), "product messages never went to SQL");
+
+	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
+	wait_until(|| screen.closed.load(Ordering::SeqCst), "the product screen closes on the move");
+	assert_eq!(workers.state(&ctx.product_id), WorkerState::Idle);
+	assert_eq!(
+		finish(first.send_text("stale".into(), None)),
+		NativeProductRoomActionOutcome::Refused { reason: None }
+	);
+	let send = |id: &str| {
+		finish(store.append_user_message(
+			&ctx.product_id,
+			ROOM,
+			Some(id.into()),
+			ChatMessageBody::Text { text: id.into() },
+			None,
+			Some(1),
+		))
+		.unwrap()
+		.route
+	};
+	assert_eq!(send("local"), NativeChatSendRoute::MessagePosted);
+	finish(actions.register(&ctx.product_id, 8, ROOM)).unwrap();
+	assert_eq!(send("registered"), NativeChatSendRoute::UserAction);
+	wait_until(
+		|| worker.sent.lock().unwrap().len() == 2,
+		"only the registered host send reaches the Worker",
+	);
+	assert_eq!(messages(&store, &ctx, ROOM).len(), 2);
+
+	create_room(&store, &ctx, ROOM, PRODUCT_SOURCE).unwrap();
+	assert_eq!(room(&store, &ctx, ROOM).unwrap().config_generation, generation + 2);
+	assert!(messages(&store, &ctx, ROOM).is_empty(), "the move discarded the host history");
+	let reopened = Arc::new(Screen::default());
+	let second = finish(open_product_room(&store, key(&ctx), reopened.clone())).unwrap();
+	wait_until(|| reopened.ready(), "the Worker answers for the product again");
+	assert!(reopened.ids().is_empty(), "the first window's live message did not return");
+	second.close_room();
+	wait_until(
+		|| workers.state(&ctx.product_id) == WorkerState::Idle,
+		"closing releases the Worker",
+	);
+}
+
+#[test]
+fn a_worker_that_starts_after_a_source_switch_gets_no_old_page_or_action() {
+	let (_dir, store, ctx, _) = kept_room();
+	let store = Arc::new(store);
+	let services = room_services();
+	let timer = Arc::new(ManualTimer::default());
+	let actions = Arc::new(ChatUserActions::new(
+		Arc::downgrade(&services),
+		Spawner::for_test(),
+		timer.clone(),
+	));
+	assert!(actions.install(store.clone()), "the runtime owns the chat store");
+	let screen = Arc::new(Screen::default());
+	let room = finish(open_product_room(&store, key(&ctx), screen.clone())).unwrap();
+	let mut send = std::pin::pin!(room.send_text("stale".into(), None));
+	block_on(async {
+		assert!(futures::poll!(&mut send).is_pending(), "the Worker has not linked yet");
+	});
+	wait_until(|| timer.sleeps() == 2, "the page and action are waiting for a Worker");
+	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
+	wait_until(|| screen.closed.load(Ordering::SeqCst), "the source switch closed the window");
+	create_room(&store, &ctx, ROOM, PRODUCT_SOURCE).unwrap();
+	let worker = Arc::new(AnsweringWorker::default());
+	actions.link(&ctx.product_id, 8, worker.clone());
+	assert_eq!(finish(send), NativeProductRoomActionOutcome::Refused { reason: None });
+	wait_until(
+		|| services.workers().state(&ctx.product_id) == WorkerState::Idle,
+		"the page and action both released the Worker",
+	);
+	assert!(worker.sent.lock().unwrap().is_empty(), "the action belonged to another generation");
+	assert!(worker.pages.lock().unwrap().is_empty(), "the old screen must not ask the new Worker");
+}
+
 // The host asks who reacted only in a room that declares `reactionDetails`,
 // and shows only an answer that passes the screen of a feed reaction.
 #[test]
 fn the_host_asks_who_reacted_only_where_the_room_declares_it() {
-	let (_dir, store, ctx, _) = kept_room();
-	create_room(&store, &ctx, "detailed", ChatRoomConfig::default()).unwrap();
-	configure(
-		&store,
-		&ctx,
-		"detailed",
-		ChatRoomConfig { product_source: true, reaction_details: true },
+	let (_dir, mut store, ctx, _) = kept_room();
+	let detailed = ChatRoomConfig { product_source: true, reaction_details: true };
+	assert_eq!(
+		create_room(&store, &ctx, "detailed", detailed.clone()),
+		Err(HostChatCreateRoomError::UnsupportedConfig)
 	);
+	store.room_support.reaction_details = true;
+	create_room(&store, &ctx, "detailed", detailed).unwrap();
 	let store = Arc::new(store);
 	let actions = Arc::new(ChatUserActions::new(
 		Weak::new(),
@@ -556,7 +739,7 @@ fn the_product_hears_the_actions_of_a_room_it_keeps_without_registering_it() {
 	let unserved = act(ROOM, generation);
 	wait_until(|| timer.sleeps() > started, "the action waits for a Worker of its product");
 	timer.advance(core::time::Duration::from_secs(30));
-	assert_eq!(block_on(unserved), Err(CallError::Unsupported));
+	assert_eq!(finish(unserved), Err(CallError::Unsupported));
 
 	let registering = Arc::new(AnsweringWorker::default());
 	let latest = Arc::new(AnsweringWorker::default());
@@ -567,11 +750,11 @@ fn the_product_hears_the_actions_of_a_room_it_keeps_without_registering_it() {
 	assert!(matches!(ask(ROOM, 0), Err(CallError::MalformedFrame { .. })));
 	assert_eq!(ask(ROOM, 10), page(Vec::new()), "the latest Worker answers a page");
 
-	assert_eq!(block_on(act("stored", 0)), not_available);
-	assert_eq!(block_on(act(ROOM, generation + 1)), not_available);
-	assert_eq!(block_on(act(ROOM, generation)), acknowledged, "no registration needed");
+	assert_eq!(finish(act("stored", 0)), not_available);
+	assert_eq!(finish(act(ROOM, generation + 1)), not_available);
+	assert_eq!(finish(act(ROOM, generation)), acknowledged, "no registration needed");
 	assert_eq!(block_on(actions.register(&ctx.product_id, 8, ROOM)), Ok(()));
-	assert_eq!(block_on(act(ROOM, generation)), acknowledged);
+	assert_eq!(finish(act(ROOM, generation)), acknowledged);
 	assert_eq!(
 		(registering.sent.lock().unwrap().len(), latest.sent.lock().unwrap().len()),
 		(1, 1),
