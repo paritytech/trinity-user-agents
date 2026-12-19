@@ -115,6 +115,7 @@ private fun StatusRing(state: StatusButtonState) {
         val radius = (size.minDimension - stroke) / 2
         val dotStep = degreesFor(IdBarMetrics.StatusDotSize.toPx() * DOT_STEP_IN_DOTS, radius)
         val firstDotOffset = dotStep * (dotColours.size - 1) / 2
+        // the track stops a clearance short of the outermost dot's edge, not its centre
         val gap = firstDotOffset +
             degreesFor(dotRadius + IdBarMetrics.StatusDotClearance.toPx() + stroke / 2, radius)
 

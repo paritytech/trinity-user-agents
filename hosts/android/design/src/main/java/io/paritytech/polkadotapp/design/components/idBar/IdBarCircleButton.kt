@@ -19,7 +19,7 @@ import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 fun IdBarCircleButton(
     modifier: Modifier = Modifier,
     icon: ImageVector,
-    contentDescription: String?,
+    contentDescription: String,
     onClick: () -> Unit,
     highlighted: Boolean = false,
 ) {

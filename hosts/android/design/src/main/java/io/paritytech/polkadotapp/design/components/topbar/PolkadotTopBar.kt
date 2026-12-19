@@ -27,6 +27,7 @@ import io.paritytech.polkadotapp.design.components.button.common.PolkadotButtonS
 import io.paritytech.polkadotapp.design.components.button.icon.PolkadotIconButton
 import io.paritytech.polkadotapp.design.components.button.icon.PolkadotIconButtonSize
 import io.paritytech.polkadotapp.design.components.docklet.DockletGlassTheme
+import io.paritytech.polkadotapp.design.components.icon.NovaIcon
 import io.paritytech.polkadotapp.design.components.idBar.IdBarCircleButton
 import io.paritytech.polkadotapp.design.components.idBar.IdBarMetrics
 import io.paritytech.polkadotapp.design.components.text.NovaText
@@ -280,10 +281,15 @@ private fun LeadingGroup(
         if (navigationAction != null) {
             DockletGlassTheme {
                 IdBarCircleButton(
-                    icon = navigationAction.icon,
                     contentDescription = null,
                     onClick = navigationAction.action,
-                )
+                ) {
+                    NovaIcon(
+                        modifier = Modifier.size(IdBarMetrics.GlyphSize),
+                        imageVector = navigationAction.icon,
+                        tint = PolkadotTheme.colors.fg.primary,
+                    )
+                }
             }
         }
 

@@ -12,7 +12,12 @@ import io.paritytech.polkadotapp.feature_connection_status_api.presentation.name
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
 
-internal enum class NetworkState(val severity: Int) { Fine(0), Slow(1), Connecting(2), Offline(3) }
+internal enum class NetworkState(val severity: Int) {
+    Fine(severity = 0),
+    Slow(severity = 1),
+    Connecting(severity = 2),
+    Offline(severity = 3),
+}
 
 @Immutable
 internal data class NetworkDot(val row: IndicatorRow, val state: NetworkState)

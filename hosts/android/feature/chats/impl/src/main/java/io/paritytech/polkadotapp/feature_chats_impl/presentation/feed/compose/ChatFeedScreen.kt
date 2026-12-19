@@ -54,6 +54,7 @@ import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.*
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.utils.LocalChatFooterHeight
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.formatter.ChatMessageTimeFormatter
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.formatter.LocalChatMessageTimeFormatter
+import io.paritytech.polkadotapp.feature_chats_impl.presentation.mediaViewer.compose.LocalChatMediaViewer
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.mediaViewer.compose.chatMediaFeedFooter
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.flow.Flow
@@ -98,18 +99,20 @@ fun ChatFeedScreen(contract: ChatFeedContract) {
         }
     }
 
-    StatusBarTitle {
-        ChatToolbarThemeScope(palette = customAppearance?.toolbarPalette) {
-            ChatFeedToolbar(
-                displayState = displayState,
-                toolbarActions = toolbarActions,
-                showAvatar = config.showAvatar,
-                showPrivacyWarning = showPrivacyWarning,
-                onBack = contract::onBackClick,
-                onStartCallClick = contract::onStartCallClick,
-                onMenuClick = contract::onMenuClick,
-                onPrivacyWarningClick = contract::onPrivacyWarningClick,
-            )
+    if (LocalChatMediaViewer.current?.viewedMessageId == null) {
+        StatusBarTitle {
+            ChatToolbarThemeScope(palette = customAppearance?.toolbarPalette) {
+                ChatFeedToolbar(
+                    displayState = displayState,
+                    toolbarActions = toolbarActions,
+                    showAvatar = config.showAvatar,
+                    showPrivacyWarning = showPrivacyWarning,
+                    onBack = contract::onBackClick,
+                    onStartCallClick = contract::onStartCallClick,
+                    onMenuClick = contract::onMenuClick,
+                    onPrivacyWarningClick = contract::onPrivacyWarningClick,
+                )
+            }
         }
     }
 
@@ -125,7 +128,6 @@ fun ChatFeedScreen(contract: ChatFeedContract) {
         onMessageRevealComplete = contract::onMessageRevealComplete,
         highlightEvents = contract.highlightEvents,
         scrollToPosition = contract.scrollToPosition,
-        onBackClick = contract::onBackClick,
         onMessageChange = contract::onMessageChange,
         onSendMessageClick = contract::onSendMessageClick,
         onPayClick = contract::onPayClick,
@@ -193,7 +195,6 @@ private fun ChatFeedScreenInternal(
     onMessageRevealComplete: (ChatMessageId) -> Unit,
     highlightEvents: Flow<HighlightedMessage>,
     scrollToPosition: Flow<Int>,
-    onBackClick: () -> Unit,
     onMessageChange: (String) -> Unit,
     onSendMessageClick: () -> Unit,
     onPayClick: () -> Unit,
@@ -361,7 +362,6 @@ private fun ChatFeedPreview() {
                     onMessageRevealComplete = {},
                     highlightEvents = emptyFlow(),
                     scrollToPosition = emptyFlow(),
-                    onBackClick = {},
                     onMessageChange = { text.value = it },
                     onSendMessageClick = {},
                     onPayClick = {},
