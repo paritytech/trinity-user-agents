@@ -30,7 +30,7 @@ fn registered_room() -> (
 fn sink(sender: mpsc::UnboundedSender<PendingChatUserAction>) -> UserActionSink {
 	Box::new(move |action| {
 		sender.unbounded_send(action).expect("the test keeps the receiver");
-		Ok(())
+		None
 	})
 }
 
@@ -261,17 +261,80 @@ fn refused_edits_return_to_the_last_body_the_product_took() {
 	};
 	edit("second", 10);
 	edit("third", 10);
-	let [_send, older, mut newer] = <[PendingChatUserAction; 3]>::try_from(handed(&mut actions))
+	let [_send, older, newer] = <[PendingChatUserAction; 3]>::try_from(handed(&mut actions))
 		.expect("one send and two edits");
 
-	// The core leaves a refusal whose undo a later action inherited
-	// unsettled, so only the later refusal reaches the store.
-	assert!(newer.inherit_undo(&older), "both edits change the body of m1");
+	block_on(store.settle_user_action(older, refused())).unwrap();
+	assert_eq!(
+		messages(&store, &ctx, ROOM)[0].body,
+		ChatMessageBody::Text { text: "third".into() }
+	);
 	block_on(store.settle_user_action(newer, refused())).unwrap();
 	let shown = &messages(&store, &ctx, ROOM)[0];
 	assert_eq!(
 		(&shown.body, shown.edited_at, &shown.revision),
 		(&ChatMessageBody::Text { text: "text of m1".into() }, None, &None)
+	);
+}
+
+#[test]
+fn two_owners_refusing_their_edits_keep_the_last_local_body() {
+	for (newer_first, expected) in [(false, "text of m1"), (true, "text of m1"), (false, "local")] {
+		let (_dir, store, ctx, mut earlier) = registered_room();
+		send(&store, &ctx, "m1");
+		let edit = |text: &str, at| {
+			block_on(store.edit_user_message(
+				&ctx.product_id,
+				ROOM,
+				"m1",
+				ChatMessageBody::Text { text: text.into() },
+				Some(at),
+			))
+			.unwrap();
+		};
+		edit("second", 10);
+		let (sender, mut later) = mpsc::unbounded();
+		store.install_user_actions(sink(sender));
+		if expected == "local" {
+			edit("local", 10);
+		}
+		assert_eq!(register(&store, &ctx, ROOM), REGISTERED);
+		edit("third", 11);
+		let mut edits = [handed(&mut earlier).pop().unwrap(), handed(&mut later).pop().unwrap()];
+		if newer_first {
+			edits.reverse();
+		}
+		for edit in edits {
+			block_on(store.settle_user_action(edit, refused())).unwrap();
+		}
+		assert_eq!(
+			messages(&store, &ctx, ROOM)[0].body,
+			ChatMessageBody::Text { text: expected.into() }
+		);
+	}
+}
+
+#[test]
+fn an_older_refusal_leaves_the_reaction_the_next_owner_took() {
+	let (_dir, store, ctx, mut earlier) = registered_room();
+	update(&store, &ctx, ROOM, new_message("p1", "contact", "hello")).unwrap();
+	block_on(store.place_user_reaction(&ctx.product_id, ROOM, "p1", "👍")).unwrap();
+	let previous = handed(&mut earlier).pop().unwrap();
+	let (sender, mut later) = mpsc::unbounded();
+	store.install_user_actions(sink(sender));
+	assert_eq!(register(&store, &ctx, ROOM), REGISTERED);
+	block_on(store.remove_user_reaction(&ctx.product_id, ROOM, "p1", "👍")).unwrap();
+	block_on(store.place_user_reaction(&ctx.product_id, ROOM, "p1", "👍")).unwrap();
+	for action in handed(&mut later) {
+		block_on(store.settle_user_action(action, ChatUserActionVerdict::Accepted)).unwrap();
+	}
+	block_on(store.settle_user_action(previous, refused())).unwrap();
+	assert!(
+		messages(&store, &ctx, ROOM)[0]
+			.reactions
+			.iter()
+			.any(|summary| summary.reacted_by_user),
+		"the accepted reaction remains visible"
 	);
 }
 
@@ -291,8 +354,8 @@ fn refused_reactions_return_to_the_state_before_them() {
 	block_on(store.settle_user_action(handed(&mut actions).remove(0), refused())).unwrap();
 	block_on(store.place_user_reaction(&ctx.product_id, ROOM, "p1", "👍")).unwrap();
 	block_on(store.remove_user_reaction(&ctx.product_id, ROOM, "p1", "👍")).unwrap();
-	let [placed, mut removed] = <[PendingChatUserAction; 2]>::try_from(handed(&mut actions)).unwrap();
-	assert!(removed.inherit_undo(&placed), "both name the same emoji on p1");
+	let [placed, removed] = <[PendingChatUserAction; 2]>::try_from(handed(&mut actions)).unwrap();
+	block_on(store.settle_user_action(placed, refused())).unwrap();
 	block_on(store.settle_user_action(removed, refused())).unwrap();
 	assert!(!reacted(), "the product took neither, so the reaction stays off");
 
@@ -503,7 +566,7 @@ fn an_action_its_stopped_owner_hands_back_is_refused() {
 	let ctx = product_ctx(PRODUCT);
 	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
 	update(&store, &ctx, ROOM, new_message("p1", "contact", "hello")).unwrap();
-	store.install_user_actions(Box::new(Err::<(), PendingChatUserAction>));
+	store.install_user_actions(Box::new(Some));
 	assert_eq!(register(&store, &ctx, ROOM), REGISTERED);
 
 	let sent = send(&store, &ctx, "m1");

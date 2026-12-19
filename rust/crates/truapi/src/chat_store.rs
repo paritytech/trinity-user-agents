@@ -367,8 +367,14 @@ pub struct PendingChatUserAction {
 	/// The action.
 	pub request: ProductChatUserActionRequest,
 	/// The ownership of the store that routed the action.
-	owner: i64,
-	undo: ChatActionUndo,
+	owner: Option<i64>,
+	undo: PendingUndo,
+}
+
+#[derive(Debug)]
+enum PendingUndo {
+	Direct(ChatActionUndo),
+	Tracked(Arc<()>),
 }
 
 /// What refusing a user action undoes in the store.
@@ -406,12 +412,12 @@ struct StoredRevision {
 	revision_edited_at: Option<u64>,
 }
 
-impl PendingChatUserAction {
+impl ChatActionUndo {
 	/// What the action changes: the body of a message for an edit, one emoji
 	/// of the user on a message for a reaction. A later action with the same
 	/// target decides the state an undo of this one returns to.
 	fn target(&self) -> Option<(&ActedMessage, Option<&str>)> {
-		match &self.undo {
+		match self {
 			ChatActionUndo::RevertEdit { message, .. } => Some((message, None)),
 			ChatActionUndo::RemoveReaction { message, emoji } |
 			ChatActionUndo::RestoreReaction { message, emoji } => Some((message, Some(emoji.as_str()))),
@@ -419,6 +425,29 @@ impl PendingChatUserAction {
 		}
 	}
 
+	/// Take over the undo of `refused`, an earlier action with the same
+	/// target that the product refused, so that undoing this action returns
+	/// to the state before `refused`. Answers whether the targets matched.
+	fn inherit_undo(&mut self, refused: &Self) -> bool {
+		if refused.target().is_none() || refused.target() != self.target() {
+			return false;
+		}
+		*self = match (&*self, refused) {
+			(
+				ChatActionUndo::RevertEdit { message, edited_at, .. },
+				ChatActionUndo::RevertEdit { previous, .. },
+			) => ChatActionUndo::RevertEdit {
+				message: message.clone(),
+				edited_at: *edited_at,
+				previous: previous.clone(),
+			},
+			(_, earlier) => earlier.clone(),
+		};
+		true
+	}
+}
+
+impl PendingChatUserAction {
 	/// The name of the action, for the log, which never holds what the user
 	/// wrote.
 	pub fn kind(&self) -> &'static str {
@@ -431,26 +460,60 @@ impl PendingChatUserAction {
 			_ => "Other",
 		}
 	}
+}
 
-	/// Take over the undo of `refused`, an earlier action with the same
-	/// target that the product refused, so that undoing this action returns
-	/// to the state before `refused`. Answers whether the targets matched.
-	pub fn inherit_undo(&mut self, refused: &PendingChatUserAction) -> bool {
-		if refused.target().is_none() || refused.target() != self.target() {
-			return false;
-		}
-		self.undo = match (&self.undo, &refused.undo) {
-			(
-				ChatActionUndo::RevertEdit { message, edited_at, .. },
-				ChatActionUndo::RevertEdit { previous, .. },
-			) => ChatActionUndo::RevertEdit {
-				message: message.clone(),
-				edited_at: *edited_at,
-				previous: previous.clone(),
-			},
-			(_, earlier) => earlier.clone(),
+/// Edits and reactions in commit order, including actions already sent by a
+/// runtime another one replaced. Dropping the action expires its ticket.
+#[derive(Default)]
+struct PendingUndos(Vec<(Weak<()>, ChatActionUndo)>);
+
+impl PendingUndos {
+	fn track(&mut self, mut action: PendingChatUserAction) -> Option<PendingChatUserAction> {
+		let PendingUndo::Direct(undo) = action.undo else {
+			unreachable!("only the store tracks newly committed actions");
 		};
-		true
+		if undo.target().is_none() {
+			action.undo = PendingUndo::Direct(undo);
+			return Some(action);
+		}
+		self.0.retain(|(ticket, _)| ticket.strong_count() != 0);
+		if action.owner.is_none() {
+			// A local change between owners is final, not a missing verdict.
+			self.0.retain(|(_, prior)| prior.target() != undo.target());
+			return None;
+		}
+		let ticket = Arc::new(());
+		self.0.push((Arc::downgrade(&ticket), undo));
+		action.undo = PendingUndo::Tracked(ticket);
+		Some(action)
+	}
+
+	fn settle(&mut self, pending: PendingUndo, verdict: &ChatUserActionVerdict) -> ChatActionUndo {
+		let ticket = match pending {
+			PendingUndo::Direct(undo) => return undo,
+			PendingUndo::Tracked(ticket) => Arc::downgrade(&ticket),
+		};
+		let Some(index) = self.0.iter().position(|(key, _)| key.ptr_eq(&ticket)) else {
+			return ChatActionUndo::Nothing;
+		};
+		let (_, undo) = self.0.remove(index);
+		let (earlier, later) = self.0.split_at_mut(index);
+		if matches!(verdict, ChatUserActionVerdict::Refused { .. }) {
+			if later
+				.iter_mut()
+				.any(|(key, next)| key.strong_count() != 0 && next.inherit_undo(&undo))
+			{
+				return ChatActionUndo::Nothing;
+			}
+		} else {
+			// A late refusal cannot undo a newer change the product took.
+			for (_, prior) in earlier {
+				if prior.target() == undo.target() {
+					*prior = ChatActionUndo::Nothing;
+				}
+			}
+		}
+		undo
 	}
 }
 
@@ -982,10 +1045,13 @@ pub struct SqliteChatStore {
 	/// installed itself last, until it stops. Without one, no room takes the
 	/// user-action route.
 	user_actions: Arc<Mutex<Option<UserActionOwner>>>,
+	/// Only Worker handles expire on takeover. Native writes and verdicts
+	/// on already sent actions use the shared store directly.
+	worker_owner: Option<i64>,
 	/// Held from a write that makes user actions until they are handed over,
 	/// and while a verdict is written, so the core sees the actions in the
 	/// order of their commits and a verdict sees every later action.
-	user_action_order: Arc<async_lock::Mutex<()>>,
+	user_action_order: Arc<async_lock::Mutex<PendingUndos>>,
 	/// Who hears the refusals of each room while the user has it open.
 	refusals: Arc<Mutex<Vec<RefusalSubscription>>>,
 }
@@ -999,7 +1065,7 @@ struct RefusalSubscription {
 /// Takes each user action the store makes, in the order of the commits. It
 /// hands back an action it cannot send, for the store to refuse.
 pub type UserActionSink =
-	Box<dyn Fn(PendingChatUserAction) -> Result<(), PendingChatUserAction> + Send + Sync>;
+	Box<dyn Fn(PendingChatUserAction) -> Option<PendingChatUserAction> + Send + Sync>;
 
 /// The runtime that receives the user actions of a store.
 ///
@@ -1042,7 +1108,8 @@ impl SqliteChatStore {
 			db,
 			subscriptions: Arc::new(Mutex::new(Vec::new())),
 			user_actions: Arc::new(Mutex::new(None)),
-			user_action_order: Arc::new(async_lock::Mutex::new(())),
+			worker_owner: None,
+			user_action_order: Arc::default(),
 			refusals: Arc::new(Mutex::new(Vec::new())),
 		})
 	}
@@ -1098,11 +1165,6 @@ impl SqliteChatStore {
 		self.user_actions.lock().expect("chat user action owner lock poisoned")
 	}
 
-	/// Hold back every write that makes user actions while the guard lives.
-	pub async fn lock_user_actions(&self) -> async_lock::MutexGuard<'_, ()> {
-		self.user_action_order.lock().await
-	}
-
 	/// The ownership a room must have registered under to take the
 	/// user-action route now.
 	fn user_action_owner(&self) -> Option<i64> {
@@ -1114,17 +1176,23 @@ impl SqliteChatStore {
 		self.user_action_owner() == Some(owner)
 	}
 
+	/// A handle whose writes require `owner` to still hold the store.
+	pub fn for_worker(&self, owner: i64) -> Self {
+		Self { worker_owner: Some(owner), ..self.clone() }
+	}
+
 	/// Hand user actions the store made in a committed write to the owner
 	/// that routed them. An action whose owner stopped or was replaced since
 	/// went nowhere, so the store refuses it: a new message fails and an edit
 	/// or a reaction is undone.
-	async fn submit(&self, actions: Vec<PendingChatUserAction>) {
+	async fn submit(&self, pending: &mut PendingUndos, actions: Vec<PendingChatUserAction>) {
 		let unsent: Vec<PendingChatUserAction> = {
 			let owner = self.lock_owner();
 			actions
 				.into_iter()
+				.filter_map(|action| pending.track(action))
 				.filter_map(|action| match owner.as_ref() {
-					Some(current) if current.id == action.owner => (current.sink)(action).err(),
+					Some(current) if Some(current.id) == action.owner => (current.sink)(action),
 					_ => Some(action),
 				})
 				.collect()
@@ -1134,7 +1202,7 @@ impl SqliteChatStore {
 				reason: "the runtime that took the room's user actions stopped",
 				product_reason: None,
 			};
-			if let Err(error) = self.settle_user_action(action, verdict).await {
+			if let Err(error) = self.write_verdict(pending, action, verdict).await {
 				tracing::warn!(%error, "the chat store did not refuse an unsent user action");
 			}
 		}
@@ -1151,7 +1219,15 @@ impl SqliteChatStore {
 		F: FnOnce(&Connection) -> Result<T, ChatStoreError> + Send + 'static,
 		T: Send + 'static,
 	{
-		self.db.write_interactive(move |tx| f(tx)).await
+		let worker = self.worker_owner.map(|owner| (self.clone(), owner));
+		self.db
+			.write_interactive(move |tx| {
+				if worker.is_some_and(|(store, owner)| !store.owns_user_actions(owner)) {
+					return Err(ChatStoreError::NotConfigured);
+				}
+				f(tx)
+			})
+			.await
 	}
 
 	async fn read<T, F>(&self, f: F) -> Result<T, ChatStoreError>
@@ -1397,7 +1473,7 @@ impl SqliteChatStore {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
 		let message_id = message_id.to_owned();
-		let _order = self.user_action_order.lock().await;
+		let mut order = self.user_action_order.lock().await;
 		let owner = self.user_action_owner();
 		let (message, actions) = self
 			.write(move |conn| {
@@ -1452,7 +1528,7 @@ impl SqliteChatStore {
 				Ok((native_message_from_row(conn, &row)?, actions))
 			})
 			.await?;
-		self.submit(actions).await;
+		self.submit(&mut order, actions).await;
 		Ok(message)
 	}
 
@@ -1471,7 +1547,7 @@ impl SqliteChatStore {
 		let room_id = room_id.to_owned();
 		let message_id = message_id.to_owned();
 		let emoji = emoji.to_owned();
-		let _order = self.user_action_order.lock().await;
+		let mut order = self.user_action_order.lock().await;
 		let owner = self.user_action_owner();
 		let actions = self
 			.write(move |conn| {
@@ -1495,7 +1571,7 @@ impl SqliteChatStore {
 				Ok(pending_actions(owner, &product, &room, action, undo))
 			})
 			.await?;
-		self.submit(actions).await;
+		self.submit(&mut order, actions).await;
 		Ok(())
 	}
 
@@ -1511,7 +1587,7 @@ impl SqliteChatStore {
 		let room_id = room_id.to_owned();
 		let message_id = message_id.to_owned();
 		let emoji = emoji.to_owned();
-		let _order = self.user_action_order.lock().await;
+		let mut order = self.user_action_order.lock().await;
 		let owner = self.user_action_owner();
 		let actions = self
 			.write(move |conn| {
@@ -1535,7 +1611,7 @@ impl SqliteChatStore {
 				Ok(pending_actions(owner, &product, &room, action, undo))
 			})
 			.await?;
-		self.submit(actions).await;
+		self.submit(&mut order, actions).await;
 		Ok(())
 	}
 
@@ -1553,7 +1629,7 @@ impl SqliteChatStore {
 	) -> Result<NativeChatSentMessage, ChatStoreError> {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
-		let _order = self.user_action_order.lock().await;
+		let mut order = self.user_action_order.lock().await;
 		let owner = self.user_action_owner();
 		let (sent, actions) = self
 			.write(move |conn| {
@@ -1630,7 +1706,7 @@ impl SqliteChatStore {
 				Ok((NativeChatSentMessage { message, route }, actions))
 			})
 			.await?;
-		self.submit(actions).await;
+		self.submit(&mut order, actions).await;
 		Ok(sent)
 	}
 
@@ -1643,7 +1719,7 @@ impl SqliteChatStore {
 	) -> Result<NativeChatSeenOutcome, ChatStoreError> {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
-		let _order = self.user_action_order.lock().await;
+		let mut order = self.user_action_order.lock().await;
 		let owner = self.user_action_owner();
 		let (outcome, actions) = self
 			.write(move |conn| {
@@ -1671,7 +1747,7 @@ impl SqliteChatStore {
 				Ok((outcome, seen_actions(owner, &product, &room, seen)))
 			})
 			.await?;
-		self.submit(actions).await;
+		self.submit(&mut order, actions).await;
 		Ok(outcome)
 	}
 
@@ -1686,7 +1762,7 @@ impl SqliteChatStore {
 	) -> Result<NativeChatSeenOutcome, ChatStoreError> {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
-		let _order = self.user_action_order.lock().await;
+		let mut order = self.user_action_order.lock().await;
 		let owner = self.user_action_owner();
 		let (outcome, actions) = self
 			.write(move |conn| {
@@ -1738,7 +1814,7 @@ impl SqliteChatStore {
 				Ok((outcome, seen_actions(owner, &product, &room, seen)))
 			})
 			.await?;
-		self.submit(actions).await;
+		self.submit(&mut order, actions).await;
 		Ok(outcome)
 	}
 
@@ -1751,14 +1827,13 @@ impl SqliteChatStore {
 		room_id: &str,
 		owner: i64,
 	) -> Result<UserActionRegistration, ChatStoreError> {
-		if !self.owns_user_actions(owner) {
-			return Ok(UserActionRegistration::NotOwner);
-		}
+		let store = self.clone();
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
-		// An owner replaced after the check above leaves a registration that
-		// no current owner routes.
 		self.write(move |conn| {
+			if !store.owns_user_actions(owner) {
+				return Ok(UserActionRegistration::NotOwner);
+			}
 			let registered = conn.execute(
 				r#"
 					UPDATE chat_rooms
@@ -1783,14 +1858,25 @@ impl SqliteChatStore {
 	/// verdict on a message the store deleted and kept again under the same id
 	/// changes nothing. A refused action whose undo a later action inherited
 	/// is not settled here: that action undoes both.
-	///
-	/// The caller holds [`Self::lock_user_actions`], so no write of the user
-	/// lands between its look at the later actions and this write.
 	pub async fn settle_user_action(
 		&self,
 		action: PendingChatUserAction,
 		verdict: ChatUserActionVerdict,
 	) -> Result<(), ChatStoreError> {
+		let mut order = self.user_action_order.lock().await;
+		self.write_verdict(&mut order, action, verdict).await
+	}
+
+	async fn write_verdict(
+		&self,
+		pending: &mut PendingUndos,
+		action: PendingChatUserAction,
+		verdict: ChatUserActionVerdict,
+	) -> Result<(), ChatStoreError> {
+		let undo = pending.settle(action.undo, &verdict);
+		if matches!(undo, ChatActionUndo::Nothing) {
+			return Ok(());
+		}
 		let product_id = action.product_id.clone();
 		let room_id = action.request.room_id.clone();
 		let refusal = match &verdict {
@@ -1801,7 +1887,7 @@ impl SqliteChatStore {
 		};
 		let undone = self
 			.write(move |conn| {
-				let changed = match (verdict, action.undo) {
+				let changed = match (verdict, undo) {
 					(ChatUserActionVerdict::Accepted, ChatActionUndo::FailMessage { message }) => {
 						advance_acted_status(conn, &message, ChatMessageStatus::Sent)?
 					},
@@ -2906,8 +2992,7 @@ fn routing_owner(owner: Option<i64>, room: &RoomRow) -> Option<i64> {
 	owner.filter(|owner| room.user_actions_owner == *owner)
 }
 
-/// The user action for a change of the user in `room`, when the room takes
-/// the user-action route under `owner`, the current owner of the store.
+/// A routed user action or a local change that supersedes pending undos.
 fn pending_actions(
 	owner: Option<i64>,
 	product_id: &ProductId,
@@ -2915,14 +3000,15 @@ fn pending_actions(
 	action: ChatUserAction,
 	undo: ChatActionUndo,
 ) -> Vec<PendingChatUserAction> {
-	let Some(owner) = routing_owner(owner, room) else {
+	let owner = routing_owner(owner, room);
+	if owner.is_none() && undo.target().is_none() {
 		return Vec::new();
-	};
+	}
 	vec![PendingChatUserAction {
 		product_id: product_id.clone(),
 		request: ProductChatUserActionRequest { room_id: room.room_id.clone(), action },
 		owner,
-		undo,
+		undo: PendingUndo::Direct(undo),
 	}]
 }
 

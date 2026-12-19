@@ -372,6 +372,18 @@ fn a_replaced_runtime_settles_its_own_actions_and_takes_no_new_ones() {
 }
 
 #[test]
+fn shutdown_releases_the_store_while_a_sender_waits_for_an_answer() {
+	let fixture = fixture();
+	let worker = fixture.ready_worker(8);
+	fixture.send("m1");
+	wait_until(|| worker.sent().len() == 1, "the send goes out before shutdown");
+	fixture.actions.release();
+	assert_eq!(fixture.send_route("m2"), NativeChatSendRoute::MessagePosted);
+	worker.answer(Ok(latest::ProductChatUserActionResponse::Acknowledged));
+	wait_until(|| fixture.status("m1") == ChatMessageStatus::Sent, "the sent action still settles");
+}
+
+#[test]
 fn a_replaced_runtime_refuses_the_actions_it_has_not_sent() {
 	// The host builds the next runtime while an action of the last one is on
 	// its way and another waits behind it. The last runtime's Worker restarts

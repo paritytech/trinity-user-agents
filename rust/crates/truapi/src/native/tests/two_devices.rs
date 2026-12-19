@@ -42,7 +42,7 @@ const WAIT: Duration = Duration::from_secs(10);
 struct Device {
 	dir: tempfile::TempDir,
 	store: Arc<NativeChatStore>,
-	_host: Arc<NativeTrUApiHostRuntime>,
+	host: Arc<NativeTrUApiHostRuntime>,
 	_claim: Arc<crate::WorkerHold>,
 	execution: Arc<NativeProductExecution>,
 	worker: Socket,
@@ -79,7 +79,7 @@ impl Device {
 		let mut device = Self {
 			dir,
 			store,
-			_host: host,
+			host,
 			_claim: claim,
 			execution,
 			worker,
@@ -97,9 +97,12 @@ impl Device {
 		(self.dir, self.store)
 	}
 
-	/// What the Worker does when it starts: declare the room, then register
-	/// it for user actions.
-	async fn declare_room(&mut self) {
+	async fn create_room(
+		&mut self,
+	) -> Result<
+		versioned::HostChatCreateRoomResponse,
+		truapi::CallError<versioned::HostChatCreateRoomError>,
+	> {
 		let create =
 			versioned::HostChatCreateRoomRequest::V2(truapi::latest::HostChatCreateRoomRequest {
 				room_id_source: "conversation".into(),
@@ -107,10 +110,13 @@ impl Device {
 				icon: None,
 				config: truapi::latest::ChatRoomConfig::default(),
 			});
-		let created: Result<
-			versioned::HostChatCreateRoomResponse,
-			truapi::CallError<versioned::HostChatCreateRoomError>,
-		> = self.call("chat_create_room", create.encode()).await;
+		self.call("chat_create_room", create.encode()).await
+	}
+
+	/// What the Worker does when it starts: declare the room, then register
+	/// it for user actions.
+	async fn declare_room(&mut self) {
+		let created = self.create_room().await;
 		let Ok(versioned::HostChatCreateRoomResponse::V2(created)) = created else {
 			panic!("the room is created: {created:?}");
 		};
@@ -448,5 +454,24 @@ fn a_runtime_built_on_a_store_another_runtime_used_takes_its_user_actions() {
 			panic!("the user sent a message: {request:?}");
 		};
 		assert_eq!((route, message_id.as_deref()), (NativeChatSendRoute::UserAction, Some("m2")));
+	});
+}
+
+#[test]
+fn a_still_bound_worker_cannot_clear_the_next_runtimes_registration() {
+	let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+	rt.block_on(async {
+		let mut first = Device::open().await;
+		let mut next = Device::on_store(tempfile::tempdir().unwrap(), first.store.clone()).await;
+		assert!(
+			first.create_room().await.is_err(),
+			"the replaced Worker cannot redeclare the room"
+		);
+		first.host.shutdown_product_workers();
+		assert_eq!(next.write("m1", "hello", None), NativeChatSendRoute::UserAction);
+		next.take_user_action().await;
+		next.status_becomes("m1", ChatMessageStatus::Sent).await;
+		next.host.shutdown_product_workers();
+		assert_eq!(next.write("m2", "again", None), NativeChatSendRoute::MessagePosted);
 	});
 }

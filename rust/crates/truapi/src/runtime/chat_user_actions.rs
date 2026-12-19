@@ -33,10 +33,7 @@ use truapi::{CallError, ProductId, latest};
 
 use crate::{
 	Spawner,
-	chat_store::{
-		ChatStoreError, PendingChatUserAction, SqliteChatStore, UserActionRegistration,
-		UserActionSink,
-	},
+	chat_store::{PendingChatUserAction, SqliteChatStore, UserActionRegistration, UserActionSink},
 	host_logic::chat_rooms::{ChatUserActionVerdict, chat_user_action_verdict},
 	runtime::{RuntimeServices, WorkerHold},
 	time::Timer,
@@ -119,14 +116,29 @@ impl ChatUserActions {
 			let sink: UserActionSink = Box::new(move |action| match this.upgrade() {
 				Some(this) => {
 					this.enqueue(action);
-					Ok(())
+					None
 				},
-				None => Err(action),
+				None => Some(action),
 			});
 			let owner = store.install_user_actions(sink);
 			Installed { store, owner }
 		});
 		installed_now
+	}
+
+	/// The store for this runtime's Workers. Once another runtime takes the
+	/// store, these Workers cannot write it, even if still bound to Chat.
+	pub fn worker_store(&self) -> Option<Arc<SqliteChatStore>> {
+		self.installed
+			.get()
+			.map(|installed| Arc::new(installed.store.for_worker(installed.owner)))
+	}
+
+	/// End ownership at shutdown even while a sender awaits a verdict.
+	pub fn release(&self) {
+		if let Some(installed) = self.installed.get() {
+			installed.store.release_user_actions(installed.owner);
+		}
 	}
 
 	/// Register `room_id` of `product_id` for user actions, for the Worker
@@ -255,7 +267,7 @@ impl ChatUserActions {
 					warn!(%room_id, kind, %reason, "a chat user action has no known outcome");
 				},
 			}
-			if let Err(error) = self.settle(action, verdict).await {
+			if let Err(error) = self.installed().store.settle_user_action(action, verdict).await {
 				warn!(%room_id, kind, %error, "the chat store did not keep a user action verdict");
 			}
 		}
@@ -321,36 +333,13 @@ impl ChatUserActions {
 			changed.await;
 		}
 	}
-
-	/// Write the verdict on `action`. A refusal hands its undo to the next
-	/// queued action with the same target, so that action's undo returns to
-	/// the state before both. The store holds back the user's writes
-	/// meanwhile, so no later action of the user is still on its way here.
-	async fn settle(
-		&self,
-		action: PendingChatUserAction,
-		verdict: ChatUserActionVerdict,
-	) -> Result<(), ChatStoreError> {
-		let store = &self.installed().store;
-		let _order = store.lock_user_actions().await;
-		let inherited = matches!(verdict, ChatUserActionVerdict::Refused { .. }) &&
-			self.lock_queues().get_mut(&action.product_id).is_some_and(|queue| {
-				queue.iter_mut().any(|later| later.inherit_undo(&action))
-			});
-		if inherited {
-			return Ok(());
-		}
-		store.settle_user_action(action, verdict).await
-	}
 }
 
 /// A runtime that stops ends its ownership of the store, unless a later one
 /// took the store already.
 impl Drop for ChatUserActions {
 	fn drop(&mut self) {
-		if let Some(installed) = self.installed.get() {
-			installed.store.release_user_actions(installed.owner);
-		}
+		self.release();
 	}
 }
 
