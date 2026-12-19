@@ -47,6 +47,9 @@ protocol ChatInteractorInputProtocol: AnyObject {
     func notifyViewAppeared()
     func notifyViewDisappeared()
     func readMessages(_ identifiers: [Chat.MessageId], visible: Bool)
+    /// The user reached the newest message. In a person chat that reads every message; a product room reads only
+    /// what the screen showed.
+    func readAllMessages(_ identifiers: [Chat.MessageId])
     func toggleReaction(messageId: String, emoji: String)
     func leaveChat()
     func blockUser()

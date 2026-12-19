@@ -91,7 +91,7 @@ extension ChatPresenter: ChatPresenterProtocol {
 
     func onScrollToBottom() {
         guard let messages = listModel?.allMessages.map(\.messageId) else { return }
-        interactor.readMessages(messages, visible: false)
+        interactor.readAllMessages(messages)
     }
 
     func showAttachmentSelection() {
@@ -127,10 +127,6 @@ extension ChatPresenter: ChatInteractorOutputProtocol {
 
         markInvisibleMessagesAsRead(in: listModel)
         provideViewModel()
-    }
-
-    func didReceiveRefusal(_ notice: String) {
-        view?.controller.showToast(message: notice, type: .error, duration: 4)
     }
 
     func didReceiveFooter(_ footer: (any HashableContentConfiguration)?) {

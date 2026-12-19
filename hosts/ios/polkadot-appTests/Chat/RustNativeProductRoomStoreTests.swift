@@ -30,6 +30,53 @@ struct RustNativeProductRoomStoreTests {
         #expect(unexplained.notice == String(localized: .ChatExtension.refusedEdit))
     }
 
+    @Test("each sent message draws its own read tick: a later read message leaves an earlier one delivered")
+    func readIsDrawnPerMessage() async throws {
+        let (store, handle, _, directory) = try await makeStore()
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        func sent(_ id: String, status: ChatMessageStatus, order: Int64) -> ImportedChatMessage {
+            ImportedChatMessage(
+                messageId: id,
+                author: .user,
+                originParticipantId: "user",
+                timestamp: UInt64(order) * 1_000,
+                body: .text(text: id),
+                status: status,
+                replyTo: nil,
+                editedAt: nil,
+                revision: nil,
+                order: order,
+                unread: false,
+                reactions: []
+            )
+        }
+        _ = try await handle.importProductRoom(room: ImportedProductRoom(
+            productId: try ProductId("jollity.paseo"),
+            roomId: "lobby",
+            name: "Lobby",
+            icon: nil,
+            footer: .textInput,
+            createdAt: 1_000,
+            messages: [sent("first", status: .delivered, order: 1), sent("second", status: .read, order: 2)]
+        ))
+
+        let messages = try await store.messages(
+            productId: "jollity.paseo",
+            roomId: "lobby",
+            afterOrder: nil,
+            limit: nil
+        )
+        let model = try await store.roomModel(productId: "jollity.paseo", roomId: "lobby")
+
+        // With no room-wide read order, the chat screen draws each message from its own status.
+        let ticks = messages.map { message -> ChatMessageStatusViewConfiguration.OutboxStatus? in
+            guard case let .outgoing(status) = message.status else { return nil }
+            return status.configurationStatus(isSeenByPeer: false)
+        }
+        #expect(model?.peerSeenOrder == 0)
+        #expect(ticks == [.delivered, .seen])
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func revisionStreamsRefreshTheListAndFeedAndEndOnReset() async throws {
         let (store, handle, _, directory) = try await makeStore()

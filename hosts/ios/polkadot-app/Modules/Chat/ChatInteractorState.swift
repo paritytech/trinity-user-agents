@@ -66,21 +66,28 @@ actor ChatInteractorState {
     }
 
     /// Finds all edits and reactions for the provided messages and returns Set of **Chat.MessageId**
-    /// - Parameter messageIds: Message identifiers to mark as read
+    /// - Parameters:
+    ///   - messageIds: Message identifiers to mark as read
+    ///   - includingEarlier: Whether every earlier message counts as read too, as in a person chat whose peer
+    ///     hears one seen mark for the newest message. A product room tells its product of each message the user
+    ///     saw, so it marks exactly the given ones.
     /// - Returns: all connected message ids (edits, reactions) that were marked as seen
     func markAsSeen(
-        messageIds: [Chat.MessageId]
+        messageIds: [Chat.MessageId],
+        includingEarlier: Bool
     ) -> Set<Chat.MessageId> {
         guard let model else {
             return []
         }
 
-        let maxIndex = messageIds.compactMap { model.messagesById[$0] }.max()
-        guard let maxIndex else {
+        let indices = messageIds.compactMap { model.messagesById[$0] }
+        guard let maxIndex = indices.max() else {
             return []
         }
 
-        let messagesToMark = model.allMessages[0 ... maxIndex]
+        let messagesToMark = includingEarlier
+            ? Array(model.allMessages[0 ... maxIndex])
+            : indices.map { model.allMessages[$0] }
 
         let allMessageIds = messagesToMark.flatMap { message in
             let messageId = message.messageId
