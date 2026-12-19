@@ -193,6 +193,62 @@ fn a_feed_update_of_a_product_kept_room_reaches_its_screen_not_the_database() {
 }
 
 #[test]
+fn a_source_change_after_the_room_check_cannot_admit_a_post_or_a_user_preview() {
+	let (_dir, store, ctx, _) = kept_room();
+	let other = store.clone();
+	let preview = HostChatSetRoomPreviewRequest {
+		room_id: ROOM.into(),
+		preview: ChatRoomPreview {
+			last_message: Some(ChatPreviewMessage {
+				message_id: "mine".into(),
+				origin: ChatMessageOrigin { participant_id: "user".into() },
+				timestamp: 1,
+				body: ChatMessageBody::Text { text: "hello".into() },
+				status: ChatMessageStatus::Sent,
+				reply_to: None,
+				edited_at: None,
+				request: false,
+			}),
+			..room_preview(Some(ChatRoomBadge::UnreadCount { count: 7 }))
+		},
+	};
+	let snapshot = || {
+		(
+			room(&store, &ctx, ROOM).unwrap(),
+			messages(&store, &ctx, ROOM),
+			finish(store.badge_projection()).unwrap(),
+			finish(store.commit_revision()).unwrap(),
+		)
+	};
+	let checked = || finish(store.chat_room(&ctx, ROOM.into())).unwrap();
+	assert_eq!(checked(), ChatRoomState::Hosted { config: PRODUCT_SOURCE });
+	let set_preview = store.set_chat_room_preview(&ctx, preview);
+	create_room(&other, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
+	let before = snapshot();
+	assert_eq!(finish(set_preview), Err(store_error(ChatStoreError::HostStoredRoom)));
+	assert_eq!(snapshot(), before, "the user preview and its badge must not reach the room");
+
+	assert_eq!(checked(), ChatRoomState::Hosted { config: ChatRoomConfig::default() });
+	let post = store.post_chat_message(
+		&ctx,
+		HostChatPostMessageRequest {
+			room_id: ROOM.into(),
+			payload: ChatMessageContent::Text { text: "stale".into() },
+			alt: None,
+		},
+	);
+	create_room(&other, &ctx, ROOM, PRODUCT_SOURCE).unwrap();
+	let before = snapshot();
+	assert_eq!(
+		finish(post),
+		Err(HostChatPostMessageError::Unknown {
+			reason: ChatStoreError::ProductStoredRoom.to_string()
+		})
+	);
+	assert_eq!(snapshot(), before, "a rejected post changes neither history nor unread counts");
+}
+
+#[test]
 fn the_user_writes_nothing_of_a_product_kept_room_to_the_database() {
 	let (_dir, store, ctx, _) = kept_room();
 	let appended = block_on(store.append_user_message(

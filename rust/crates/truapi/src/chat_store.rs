@@ -2360,8 +2360,7 @@ impl ChatPlatform for SqliteChatStore {
 		let room_id = request.room_id;
 		let result = self
 			.write(move |conn| {
-				let room =
-					load_room(conn, &product_id, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
+				let room = host_stored_room(conn, &product_id, &room_id)?;
 				let stored_id = new_message_id();
 				let (body_bytes, body_kind, searchable) = encode_body_parts(&body);
 				let order = next_order(conn)?;
@@ -2498,11 +2497,14 @@ impl ChatPlatform for SqliteChatStore {
 		request: HostChatSetRoomPreviewRequest,
 	) -> Result<ChatRoomChangeOutcome, GenericError> {
 		let product_id = product.product_id.clone();
-		let (badge_kind, badge_count) = badge_columns(&request.preview);
-		let preview = encode_chat_room_preview(request.preview);
 		self.write(move |conn| {
 			let room = load_room(conn, &product_id, &request.room_id)?
 				.ok_or(ChatStoreError::UnknownRoom)?;
+			if !room_config(&room).product_source && request.preview.shows_the_user() {
+				return Err(ChatStoreError::HostStoredRoom);
+			}
+			let (badge_kind, badge_count) = badge_columns(&request.preview);
+			let preview = encode_chat_room_preview(request.preview);
 			if room.preview.as_deref() != Some(preview.as_slice()) ||
 				room.badge_kind != badge_kind ||
 				room.badge_count != badge_count

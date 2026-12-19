@@ -146,6 +146,8 @@ holds and sends the user's actions. The newest page includes live changes
 and confirmed sends that arrived while it loaded. A quote can load older
 pages. Closing the room ends a jump waiting for the first page. Pages and
 actions waiting for a Worker do not cross a change of message source.
+The store checks the message source again when it writes a post or a
+preview that names the user.
 An opening socket cannot take over the room until it handshakes and its
 Worker has started. Product rooms retry transient page failures and read
 receipts, never sends, edits, deletions or reactions. Deletions also clear
