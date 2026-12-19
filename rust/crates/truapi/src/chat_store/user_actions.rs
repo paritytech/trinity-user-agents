@@ -322,16 +322,11 @@ impl SqliteChatStore {
 			actions
 				.into_iter()
 				.filter_map(|action| pending.track(action))
-				.filter_map(|mut action| {
+				.filter_map(|action| {
 					let Some(current) = owner.as_ref() else { return Some(action) };
-					let Some(origin) = action.origin.as_mut() else { return Some(action) };
+					let Some(origin) = action.origin.as_ref() else { return Some(action) };
 					if current.id != origin.owner {
 						return Some(action);
-					}
-					// A first registration may have committed while the write
-					// waited. Never replace a previously captured declaration.
-					if origin.worker.is_none() {
-						origin.worker = current.worker(&action.product_id, &action.request.room_id);
 					}
 					(current.sink)(action)
 				})
@@ -348,14 +343,24 @@ impl SqliteChatStore {
 		}
 	}
 
+	/// What a user action in `room_id` of `product` captures before it waits
+	/// for the order lock.
+	fn action_route(&self, product: &ProductId, room_id: &str) -> ActionRoute {
+		ActionRoute {
+			product: product.clone(),
+			room_id: room_id.to_owned(),
+			origin: self.action_origin(product, room_id),
+			declaration: self.declaration(product, room_id),
+		}
+	}
+
 	/// Capture the session and declaration before any wait, but decide routing
 	/// against the owner in the transaction. A write that waited behind a
 	/// declaration or deletion of the room writes nothing, even to a room
 	/// that no Worker registered.
 	async fn write_user_action<T, F>(
 		&self,
-		origin: Option<UserActionOrigin>,
-		declaration: Arc<CancellationToken>,
+		route: ActionRoute,
 		write: F,
 	) -> Result<T, ChatStoreError>
 	where
@@ -367,9 +372,18 @@ impl SqliteChatStore {
 			+ 'static,
 		T: Send + 'static,
 	{
+		let ActionRoute { product, room_id, mut origin, declaration } = route;
 		let mut order = self.user_action_order.lock_arc().await;
 		if declaration.is_cancelled() {
 			return Err(OperationError::RouteExpired.into());
+		}
+		// A first registration may have committed while the write waited.
+		// Never renew a captured registration: its end expires the write.
+		if let Some(origin) = &mut origin &&
+			origin.worker.is_none()
+		{
+			origin.worker =
+				self.lock_owner().as_ref().and_then(|owner| owner.worker(&product, &room_id));
 		}
 		let store = self.clone();
 		database::complete_write(async move {
@@ -400,12 +414,11 @@ impl SqliteChatStore {
 		body: ChatMessageBody,
 		edited_at: Option<u64>,
 	) -> Result<NativeChatMessage, ChatStoreError> {
-		let origin = self.action_origin(product_id, room_id);
-		let declaration = self.declaration(product_id, room_id);
+		let route = self.action_route(product_id, room_id);
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
 		let message_id = message_id.to_owned();
-		self.write_user_action(origin, declaration, move |conn, origin| {
+		self.write_user_action(route, move |conn, origin| {
 			let room =
 				dao::load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
 			let stored_id = dao::resolve_message_id(conn, &room.chat_key, &message_id)?;
@@ -474,13 +487,12 @@ impl SqliteChatStore {
 		if emoji.is_empty() {
 			return Err(ChatStoreError::InvalidData { reason: "emoji must not be empty".into() });
 		}
-		let origin = self.action_origin(product_id, room_id);
-		let declaration = self.declaration(product_id, room_id);
+		let route = self.action_route(product_id, room_id);
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
 		let message_id = message_id.to_owned();
 		let emoji = emoji.to_owned();
-		self.write_user_action(origin, declaration, move |conn, origin| {
+		self.write_user_action(route, move |conn, origin| {
 			let room =
 				dao::load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
 			let stored_id = dao::resolve_message_id(conn, &room.chat_key, &message_id)?;
@@ -508,13 +520,12 @@ impl SqliteChatStore {
 		message_id: &str,
 		emoji: &str,
 	) -> Result<(), ChatStoreError> {
-		let origin = self.action_origin(product_id, room_id);
-		let declaration = self.declaration(product_id, room_id);
+		let route = self.action_route(product_id, room_id);
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
 		let message_id = message_id.to_owned();
 		let emoji = emoji.to_owned();
-		self.write_user_action(origin, declaration, move |conn, origin| {
+		self.write_user_action(route, move |conn, origin| {
 			let room =
 				dao::load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
 			let stored_id = dao::resolve_message_id(conn, &room.chat_key, &message_id)?;
@@ -546,11 +557,10 @@ impl SqliteChatStore {
 		reply_to: Option<String>,
 		timestamp: Option<u64>,
 	) -> Result<NativeChatSentMessage, ChatStoreError> {
-		let origin = self.action_origin(product_id, room_id);
-		let declaration = self.declaration(product_id, room_id);
+		let route = self.action_route(product_id, room_id);
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
-		self.write_user_action(origin, declaration, move |conn, origin| {
+		self.write_user_action(route, move |conn, origin| {
 			let room =
 				dao::load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
 			let stored_id = match message_id {
@@ -637,11 +647,10 @@ impl SqliteChatStore {
 		room_id: &str,
 		through_order: Option<i64>,
 	) -> Result<NativeChatSeenOutcome, ChatStoreError> {
-		let origin = self.action_origin(product_id, room_id);
-		let declaration = self.declaration(product_id, room_id);
+		let route = self.action_route(product_id, room_id);
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
-		self.write_user_action(origin, declaration, move |conn, origin| {
+		self.write_user_action(route, move |conn, origin| {
 			let room =
 				dao::load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
 			let seen = unread_from_others(conn, &room.chat_key, through_order)?;
@@ -685,11 +694,10 @@ impl SqliteChatStore {
 		message_ids: Vec<String>,
 		reaction_message_ids: Vec<String>,
 	) -> Result<NativeChatSeenOutcome, ChatStoreError> {
-		let origin = self.action_origin(product_id, room_id);
-		let declaration = self.declaration(product_id, room_id);
+		let route = self.action_route(product_id, room_id);
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
-		self.write_user_action(origin, declaration, move |conn, origin| {
+		self.write_user_action(route, move |conn, origin| {
 			let room =
 				dao::load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
 			let resolve = |ids: Vec<String>| -> Result<Vec<String>, ChatStoreError> {
@@ -864,9 +872,20 @@ impl SqliteChatStore {
 	}
 }
 
-/// Only a registration by the originating runtime routes the action.
+/// Only a registration by the originating runtime, which a Worker made under
+/// the order lock, routes the action. The row alone does not: a restore that
+/// failed can leave it naming the runtime with no Worker registered.
 fn routing_owner(origin: Option<UserActionOrigin>, room: &RoomRow) -> Option<UserActionOrigin> {
-	origin.filter(|origin| room.user_actions_owner == origin.owner)
+	origin.filter(|origin| origin.worker.is_some() && room.user_actions_owner == origin.owner)
+}
+
+/// A user action's room and what it captured before it waits for the order
+/// lock.
+struct ActionRoute {
+	product: ProductId,
+	room_id: String,
+	origin: Option<UserActionOrigin>,
+	declaration: Arc<CancellationToken>,
 }
 
 /// A routed user action or a local change that supersedes pending undos.
