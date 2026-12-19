@@ -39,6 +39,8 @@ struct RecordingHost {
 	/// The host keeps only the default configuration, as a host that does
 	/// not serve the configurations yet.
 	default_config_only: Mutex<bool>,
+	/// Holds the next `chat_room` read until the sender side resolves.
+	held_read: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
 }
 
 impl RecordingHost {
@@ -149,6 +151,10 @@ impl ChatPlatform for RecordingHost {
 		room_id: String,
 	) -> Result<ChatRoomState, latest::GenericError> {
 		*self.room_reads.lock().unwrap() += 1;
+		let held = self.held_read.lock().unwrap().take();
+		if let Some(held) = held {
+			let _ = held.await;
+		}
 		if let Some(reason) = self.room_failure.lock().unwrap().clone() {
 			return Err(latest::GenericError { reason });
 		}
@@ -1377,4 +1383,87 @@ fn a_product_without_chat_hears_no_actions() {
 		subscribe_actions(&without_chat).next().now_or_never(),
 		Some(Some(Err(CallError::Unsupported)))
 	);
+}
+
+/// A Worker connection that takes user actions and never answers.
+struct SilentWorker;
+
+impl crate::runtime::ChatUserActionLink for SilentWorker {
+	fn user_action(
+		&self,
+		_request: latest::ProductChatUserActionRequest,
+		_session: crate::CancellationToken,
+	) -> futures::future::BoxFuture<
+		'static,
+		Result<
+			latest::ProductChatUserActionResponse,
+			CallError<latest::ProductChatUserActionError>,
+		>,
+	> {
+		Box::pin(futures::future::pending())
+	}
+}
+
+// The handler reads the room before it registers it. A product that
+// declares the room again during that read registers the new declaration
+// itself: the registration that began before it registers nothing.
+#[test]
+fn a_registration_cannot_cross_a_redeclaration_while_it_reads_the_room() {
+	use crate::chat_store::{NativeChatSendRoute, SqliteChatStore};
+
+	let chat = RecordingHost::with_rooms(&[hosted("lobby")]);
+	let runtime = chat_runtime(chat.clone());
+	let connection = runtime.connection.clone();
+	let dir = tempfile::tempdir().unwrap();
+	let store =
+		Arc::new(block_on(SqliteChatStore::open(&dir.path().join("chat.sqlite3"))).unwrap());
+	let declare = |name: &str| {
+		let request = latest::HostChatCreateRoomRequest {
+			room_id_source: "lobby".into(),
+			name: name.into(),
+			icon: None,
+			config: latest::ChatRoomConfig::default(),
+		};
+		ChatPlatform::create_chat_room(&*store, &connection.product, "lobby".into(), request)
+	};
+	block_on(declare("Lobby")).unwrap();
+	assert!(
+		connection
+			.services
+			.chat_user_actions()
+			.install(store.clone(), connection.session_state.clone()),
+		"the runtime sends the store's user actions"
+	);
+	connection.link_chat_user_actions(Arc::new(SilentWorker));
+	let register = || {
+		Chat::register_user_actions(
+			&runtime,
+			&CallContext::default(),
+			HostChatRegisterUserActionsRequest::V3(latest::HostChatRegisterUserActionsRequest {
+				room_id: "lobby".into(),
+			}),
+		)
+	};
+	assert!(block_on(register()).is_ok(), "the Worker registers the room it read");
+
+	let (resume, held) = futures::channel::oneshot::channel();
+	*chat.held_read.lock().unwrap() = Some(held);
+	block_on(async {
+		let mut registration = core::pin::pin!(register());
+		assert!(futures::poll!(&mut registration).is_pending(), "the room read is held");
+		declare("Lobby again").await.unwrap();
+		resume.send(()).unwrap();
+		assert_eq!(registration.await, Err(CallError::Unsupported));
+	});
+
+	let sent = block_on(store.append_user_message(
+		&connection.product.product_id,
+		"lobby",
+		None,
+		latest::ChatMessageBody::Text { text: "after".into() },
+		None,
+		None,
+	))
+	.unwrap();
+	assert_eq!(sent.route, NativeChatSendRoute::MessagePosted, "nothing registered the new room");
 }
