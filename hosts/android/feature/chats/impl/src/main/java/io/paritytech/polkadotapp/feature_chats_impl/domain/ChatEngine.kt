@@ -8,6 +8,7 @@ import io.paritytech.polkadotapp.common.utils.filterNotNull
 import io.paritytech.polkadotapp.common.utils.flowOf
 import io.paritytech.polkadotapp.common.utils.flowOfAll
 import io.paritytech.polkadotapp.common.utils.inBackground
+import io.paritytech.polkadotapp.common.utils.invokeOnCompletion
 import io.paritytech.polkadotapp.common.utils.mapToSet
 import io.paritytech.polkadotapp.common.utils.requireNotNull
 import io.paritytech.polkadotapp.common.utils.withFlowScope
@@ -78,6 +79,7 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.models.toDomain
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.withListRow
 import io.paritytech.polkadotapp.feature_chats_impl.domain.originDisplay.DmChatMessageOriginDisplayResolver
 import io.paritytech.polkadotapp.feature_chats_impl.domain.originDisplay.MessageOriginDisplayResolver
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
@@ -100,6 +102,7 @@ import uniffi.truapi.ChatListLine
 import uniffi.truapi.ChatListRowFacts
 import uniffi.truapi.chatListRow
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.reflect.KClass
@@ -371,6 +374,7 @@ class ChatEngine @Inject constructor(
 
     context(scope: ComputationalScope)
     override fun startExtensions() {
+        savedMessagesFlow.bind(scope)
         scope.launch {
             val globalDecoder = getGlobalContentDecoder()
 
@@ -886,7 +890,13 @@ private class SavedChatMessages {
     private class Delivery(val message: ChatMessage, val lastSubscriber: Long?)
 
     private val subscriberIds = AtomicLong()
+    private val extensionScope = AtomicReference<ComputationalScope?>()
     private val deliveries = MutableSharedFlow<Delivery>(extraBufferCapacity = 64)
+
+    fun bind(scope: ComputationalScope) {
+        extensionScope.set(scope)
+        scope.invokeOnCompletion { extensionScope.compareAndSet(scope, null) }
+    }
 
     fun subscribe(): Flow<ChatMessage> = flow {
         val id = subscriberIds.incrementAndGet()
@@ -896,9 +906,16 @@ private class SavedChatMessages {
     }
 
     // A subscriber that replaces the original during COMMIT must not receive its predecessor's post.
-    fun currentSubscribers(): suspend (ChatMessage) -> Unit {
+    fun currentSubscribers(): (ChatMessage) -> Unit {
         val lastSubscriber = subscriberIds.get()
-        return { message -> deliveries.emit(Delivery(message, lastSubscriber)) }
+        val scope = extensionScope.get() ?: return {}
+        return { message ->
+            val delivery = Delivery(message, lastSubscriber)
+            if (!deliveries.tryEmit(delivery)) {
+                // Queue in send order, but let the extensions wait for space instead of the feed.
+                scope.launch(start = CoroutineStart.UNDISPATCHED) { deliveries.emit(delivery) }
+            }
+        }
     }
 
     fun tryEmit(message: ChatMessage) {

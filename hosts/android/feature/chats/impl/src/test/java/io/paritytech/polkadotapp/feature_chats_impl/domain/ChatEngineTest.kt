@@ -182,17 +182,27 @@ class ChatEngineTest {
     }
 
     @Test
-    fun `a full subscriber buffer does not discard a committed post`() = runTest {
+    fun `a full subscriber buffer neither blocks the feed nor discards committed posts`() = runTest {
         val room = StoredRoom()
         val posts = mutableListOf<ChatMessage>()
         val messages = subscribe(room)
-        val subscriber = backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) { messages.toList(posts) }
+        val resume = CompletableDeferred<Unit>()
+        val subscriber = backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            messages.collect {
+                resume.await()
+                posts += it
+            }
+        }
         room.committed.complete(Unit)
 
-        val ids = List(65) { it.toString() }
-        for (id in ids) room.send(id)
+        val ids = List(67) { it.toString() }
+        val sender = launch { for (id in ids) room.send(id) }
+        testScheduler.runCurrent()
+        val finishedWhileBlocked = sender.isCompleted
+        resume.complete(Unit)
         testScheduler.runCurrent()
 
+        assertTrue(finishedWhileBlocked)
         assertEquals(ids, posts.map { it.id })
         subscriber.cancelAndJoin()
     }

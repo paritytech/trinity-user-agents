@@ -198,7 +198,7 @@ class RustProductChatReader @Inject constructor(
         chatId: ChatId,
         roomRef: ProductRoomRef,
         message: ChatMessage,
-        onCommitted: suspend (ChatMessage) -> Unit = {},
+        onCommitted: (ChatMessage) -> Unit = {},
     ): ChatMessage {
         val store = requireStore()
         val body = message.content.toRustBody()
@@ -219,7 +219,7 @@ class RustProductChatReader @Inject constructor(
                 if (replyTo == null) throw error
                 throw QuotedMessageUnavailableError()
             }
-            stored.toChatMessage(chatId, roomRef.extensionId).also { onCommitted(it) }
+            stored.toChatMessage(chatId, roomRef.extensionId).also(onCommitted)
         }
     }
 
