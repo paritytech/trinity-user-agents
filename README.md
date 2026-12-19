@@ -189,7 +189,8 @@ message after the room changes. A retry is not proof of delivery.
 Room previews, messages and search results hide another account's pending
 changes, even after the original message was accepted. Queued one-shot actions
 expire with the session that made them. A known refusal undoes an optimistic
-change; a lost answer does not prove the product refused it.
+change, even one whose room changes its configuration before the answer is
+written; a lost answer does not prove the product refused it.
 The [Playground conversation](playground/README.md) keeps bounded lists of
 recent sends and deletions in product storage to limit repeats after a restart.
 When another runtime takes the same store, the previous runtime's workers

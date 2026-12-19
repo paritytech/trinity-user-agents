@@ -27,7 +27,8 @@
 //! again. A `createRoom` that changes the configuration, even one changed back
 //! later, makes them stale: nothing sends them on the new terms. A message the
 //! product did not have yet fails and keeps its text; changes that waited on a
-//! message it had go.
+//! message it had go. A change already on its way still takes its answer, so
+//! a refusal undoes it.
 //!
 //! These functions decide what one answer means, which action of a room goes
 //! next, how it reaches the product, how long a room waits before it sends

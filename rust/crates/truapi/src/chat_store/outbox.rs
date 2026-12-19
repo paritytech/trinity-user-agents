@@ -7,7 +7,8 @@
 //! signed in when the user sent the message: only that account reads it and
 //! sends it. It also belongs to the room as it was then, who stored its
 //! messages and its configuration generation: nothing sends it once the room
-//! is bound otherwise, and no answer settles it then. The outbox of a room
+//! is bound otherwise. Only the answer to a change already on its way to a
+//! message the host still stores settles it then. The outbox of a room
 //! goes with the room, and with the chat database that a reset removes.
 
 use core::str::FromStr;
@@ -1047,13 +1048,14 @@ impl SqliteChatStore {
 	/// gave for `room_id` of `product_id`. Answers the change of the user
 	/// that a view of a room the product keeps undoes, if any.
 	///
-	/// An answer once the room or the entry is bound otherwise than `sent`
-	/// changes nothing, and neither does one for an entry the outbox no
-	/// longer holds: the entry is stale, and nothing sends it again. In a
-	/// room the host stores, the stored message moves to `Sent` once the
-	/// product has it and to `Failed` when it cannot go, and a refused change
-	/// is undone there too. A refusal that changed what the user sees reaches
-	/// the open room.
+	/// An answer once the entry is bound otherwise than `sent` changes
+	/// nothing, and neither does one for an entry the outbox no longer holds.
+	/// An answer once only the room is bound otherwise settles just the change
+	/// `sent` started, on the message the host still stores; the entry is
+	/// then stale, and nothing sends it again. In a room the host stores, the
+	/// stored message moves to `Sent` once the product has it and to `Failed`
+	/// when it cannot go, and a refused change is undone there too. A refusal
+	/// that changed what the user sees reaches the open room.
 	pub async fn settle_outbox_action(
 		&self,
 		product_id: &ProductId,
@@ -1079,7 +1081,13 @@ impl SqliteChatStore {
 					return Ok((None, None, None));
 				};
 				let action = &sent.action;
-				if current != sent.binding ||
+				// The room changed after the call started. Only the answer to
+				// that exact change settles it; nothing goes on the new terms.
+				let retired = current != sent.binding;
+				let answered = row.in_flight.as_ref().is_some_and(|change| {
+					change.action == sent.action && change.edited_at == sent.edited_at
+				});
+				if (retired && !answered) ||
 					account != row.account ||
 					(matches!(action, ChatUserAction::NewMessage { .. }) &&
 						!matches!(row.entry.state, ChatOutboxState::Sending)) ||
@@ -1096,7 +1104,7 @@ impl SqliteChatStore {
 				}
 				let failed_before = matches!(row.entry.state, ChatOutboxState::Failed(_));
 				row.in_flight = None;
-				let update = if current.storage == ChatRoomStorage::Product {
+				let update = if !retired && current.storage == ChatRoomStorage::Product {
 					accepted_update(&sent, &step)
 				} else {
 					None
@@ -1127,19 +1135,21 @@ impl SqliteChatStore {
 						row.previous = None;
 					}
 				}
-				if row.entry.is_done() {
-					remove_entry(conn, row.seq)?;
-				} else {
-					write_entry(conn, &row)?;
-				}
-				if !matches!(step, ChatOutboxStep::Retry { .. }) {
-					database::bump_revision(conn)?;
-				}
 				let refused_now = !failed_before &&
 					matches!(
 						row.entry.state,
 						ChatOutboxState::Failed(ChatOutboxFailure::Refused { .. })
 					);
+				if retired {
+					make_stale(conn, &room, row)?;
+				} else if row.entry.is_done() {
+					remove_entry(conn, row.seq)?;
+				} else {
+					write_entry(conn, &row)?;
+				}
+				if retired || !matches!(step, ChatOutboxStep::Retry { .. }) {
+					database::bump_revision(conn)?;
+				}
 				let refusal = match &step {
 					ChatOutboxStep::Refused { product_reason, .. }
 						if refused_now || undo.is_some() =>
@@ -1212,9 +1222,13 @@ impl SqliteChatStore {
 /// Retire old work in the same transaction as a configuration change, even
 /// if no account is active or the previous Worker is still answering.
 ///
-/// A change whose call may have started stays as if the product took it. A
-/// change that never left this process is undone with the ones queued after
-/// it, so the stored message shows only what the product may have.
+/// A change that never left this process is undone with the ones queued
+/// after it, so the stored message shows only what the product may have. A
+/// change whose call started on a message the host still stores keeps its
+/// entry: its answer settles it with [`SqliteChatStore::settle_outbox_action`],
+/// or the next [`SqliteChatStore::outbox_next`] does as if the product took it
+/// once no sender waits for that answer. Otherwise a started change stays as
+/// if the product took it.
 pub fn retire_generation(
 	store: &SqliteChatStore,
 	conn: &Connection,
@@ -1237,6 +1251,11 @@ pub fn retire_generation(
 			.contains(&row.seq);
 		if undispatched {
 			row.in_flight = None;
+		} else if row.in_flight.is_some() &&
+			let Some(stored) = &row.stored &&
+			user_actions::still_stored(conn, stored)?
+		{
+			continue;
 		} else {
 			row.give_up_in_flight(conn)?;
 		}
