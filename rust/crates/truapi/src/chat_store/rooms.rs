@@ -69,21 +69,21 @@ impl SqliteChatStore {
 	}
 
 	/// A successful declaration or deletion ends the old registration before
-	/// another write, registration or dispatch can use the room. `event`
-	/// tells the open screens what the write committed.
+	/// another write, registration or dispatch can use the room. `write`
+	/// answers the event that tells the open screens what it committed.
 	async fn write_room_declaration<T: Send + 'static>(
 		&self,
 		product: ProductId,
 		room_id: String,
-		event: impl FnOnce(&T) -> ProductRoomEvent + Send + 'static,
-		write: impl FnOnce(&Connection) -> Result<T, ChatStoreError> + Send + 'static,
+		write: impl FnOnce(&Connection) -> Result<(T, ProductRoomEvent), ChatStoreError>
+		+ Send
+		+ 'static,
 	) -> Result<T, ChatStoreError> {
 		let order = self.user_action_order.lock_arc().await;
 		let store = self.clone();
 		database::complete_write(async move {
 			let _order = order;
-			let value = store.write(write).await?;
-			let event = event(&value);
+			let (value, event) = store.write(write).await?;
 			let key = ProductRoomKey { product_id: product, room_id };
 			let (hub, declaration) = {
 				let mut routes = store.lock_routes();
@@ -116,8 +116,7 @@ impl SqliteChatStore {
 	) -> Result<bool, ChatStoreError> {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
-		let event = |_: &bool| ProductRoomEvent::Deleted;
-		self.write_room_declaration(product.clone(), room_id.clone(), event, move |conn| {
+		self.write_room_declaration(product.clone(), room_id.clone(), move |conn| {
 			let deleted = conn.execute(
 				r#"DELETE FROM chat_rooms
 				   WHERE product_id = ?1 AND room_id = ?2"#,
@@ -126,7 +125,7 @@ impl SqliteChatStore {
 			if deleted > 0 {
 				database::bump_revision(conn)?;
 			}
-			Ok(deleted > 0)
+			Ok((deleted > 0, ProductRoomEvent::Deleted))
 		})
 		.await
 	}
@@ -143,11 +142,8 @@ impl ChatPlatform for SqliteChatStore {
 		let product_id = product.product_id.clone();
 		let HostChatCreateRoomRequest { name, icon, config, .. } = request;
 		let support = self.room_support;
-		let event = |(_, product_source): &(ChatRoomRegistrationStatus, bool)| {
-			if *product_source { ProductRoomEvent::Reset } else { ProductRoomEvent::HostStored }
-		};
 		let result = self
-			.write_room_declaration(product_id.clone(), room_id.clone(), event, move |conn| {
+			.write_room_declaration(product_id.clone(), room_id.clone(), move |conn| {
 				if import::legacy_room_blocked(conn, &product_id, &room_id)? {
 					return Err(ChatStoreError::InvalidData {
 						reason: format!(
@@ -246,13 +242,17 @@ impl ChatPlatform for SqliteChatStore {
 					database::bump_revision(conn)?;
 					ChatRoomRegistrationStatus::New
 				};
-				let product_source = dao::load_room(conn, &product_id, &room_id)?
-					.is_some_and(|room| dao::room_config(&room).product_source);
-				Ok((status, product_source))
+				let event = match dao::load_room(conn, &product_id, &room_id)? {
+					Some(room) if dao::room_config(&room).product_source => {
+						ProductRoomEvent::Reset { generation: room.config_generation }
+					},
+					_ => ProductRoomEvent::HostStored,
+				};
+				Ok((status, event))
 			})
 			.await;
 		match result {
-			Ok((status, _)) => Ok(status),
+			Ok(status) => Ok(status),
 			Err(ChatStoreError::UnsupportedConfig) => {
 				Err(HostChatCreateRoomError::UnsupportedConfig)
 			},

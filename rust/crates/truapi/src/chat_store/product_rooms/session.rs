@@ -1195,8 +1195,8 @@ impl ProductRoomSession {
 					self.close(ClosedBy::SourceChange);
 					return;
 				},
-				ProductRoomEvent::Reset => {
-					if !self.restart().await {
+				ProductRoomEvent::Reset { generation } => {
+					if !self.restart(generation).await {
 						return;
 					}
 				},
@@ -1204,16 +1204,24 @@ impl ProductRoomSession {
 		}
 	}
 
-	/// Start the window again after the room changed its configuration.
-	/// Answers whether the room still keeps its messages in the product.
-	async fn restart(self: &Arc<Self>) -> bool {
+	/// Start the window again after the room was declared again under
+	/// configuration `declared`. Answers whether the screen stays open.
+	async fn restart(self: &Arc<Self>, declared: u32) -> bool {
 		let order = self.store.user_action_order.lock().await;
-		let declaration = self.store.product_declaration(&self.key.product_id, &self.key.room_id);
 		let Ok(generation) = product_room_generation(&self.store, &self.key).await else {
 			drop(order);
 			self.close(ClosedBy::SourceChange);
 			return false;
 		};
+		// Declarations send their events under the same lock, so the event
+		// of the declaration that committed this later generation is queued.
+		// It decides, and a move to the host before it still closes the
+		// screen.
+		if generation != declared {
+			self.pending_deletes.fetch_sub(1, Ordering::Release);
+			return true;
+		}
+		let declaration = self.store.product_declaration(&self.key.product_id, &self.key.room_id);
 		let (epoch, pages) = {
 			let mut state = self.lock();
 			if state.closed {
