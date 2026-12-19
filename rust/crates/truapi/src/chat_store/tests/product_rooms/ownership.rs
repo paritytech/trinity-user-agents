@@ -192,8 +192,8 @@ fn deleting_and_reusing_the_id_does_not_reopen_the_first_screen_or_take_its_page
 fn signing_out_ends_worker_waits_even_when_the_same_account_returns() {
 	let (_dir, store, ctx, generation) = kept_room();
 	let store = Arc::new(store);
-	let timer = Arc::new(ManualTimer::default());
-	let actions = Arc::new(ChatUserActions::new(Weak::new(), Spawner::for_test(), timer.clone()));
+	let services = super::room_services();
+	let actions = services.chat_user_actions();
 	let session = signed_in();
 	assert!(actions.install(store.clone(), session.clone()), "the runtime owns the store");
 	let screen = Arc::new(Screen::default());
@@ -207,7 +207,7 @@ fn signing_out_ends_worker_waits_even_when_the_same_account_returns() {
 			action: ChatUserAction::Seen { message_id: "waiting".into() },
 		},
 	);
-	wait_until(|| timer.sleeps() == 2, "the page and action await the Worker");
+	super::wait_for_page_and_action(&services, &ctx);
 	let original = session.current().unwrap();
 	session.clear_session();
 	assert!(store.product_rooms().link().is_none(), "there is no route while signed out");
