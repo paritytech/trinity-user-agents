@@ -53,14 +53,12 @@ internal class ManifestParser @Inject constructor(
             val entrypoint = requireNotNull(remote.entrypoint) { "worker missing entrypoint" }
             val includes = requireNotNull(remote.includes) { "worker missing includes" }
             // A modality the worker does not list is one it does not serve, such as a worker that only funds.
+            val includesChat = includes.chat ?: false
             val includesPocket = includes.pocket ?: false
-            WorkerManifest(
-                entrypoint = entrypoint,
-                appVersion = version,
-                includesChat = includes.chat ?: false,
-                includesPocket = includesPocket,
-                pocketCards = remote.pocket.toCardDefinitions(includesPocket),
-            )
+            val pocketCards = remote.pocket.toCardDefinitions(includesPocket)
+            WorkerManifest(entrypoint) { source ->
+                ProductExecutable.Worker(source, version, includesChat, includesPocket, pocketCards)
+            }
         }
 
     private fun <T> parseExecutable(

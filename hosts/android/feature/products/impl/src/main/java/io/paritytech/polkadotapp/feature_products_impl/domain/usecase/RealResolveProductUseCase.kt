@@ -136,9 +136,7 @@ internal class RealResolveProductUseCase @Inject constructor(
     ): ProductExecutable.Worker? {
         val fallback = userWorkerUrl?.let { WorkerFallback.Development(it) }
         return when (val source = resolveWorkerSource(productId, manifest?.entrypoint, fallback)) {
-            is WorkerSource.Archive -> manifest?.let {
-                ProductExecutable.Worker(source, it.appVersion, it.includesChat, it.includesPocket, it.pocketCards)
-            }
+            is WorkerSource.Archive -> manifest?.let { it.withSource(source) }
             is WorkerSource.Development -> userSuppliedWorker(productId, source)
             is WorkerSource.Installed, null -> null
         }

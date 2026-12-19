@@ -61,6 +61,13 @@ class RealResolveProductUseCaseTest {
 
     private fun rootJson() = """{"${'$'}v":1,"displayName":"Coinflip","description":"d","icon":{"cid":"$CID","format":"png"}}"""
 
+    private suspend fun stubAppWithSavedWorkerUrl() {
+        whenever(dotNsResolver.getMetadataEntry(base, "manifest")).thenReturn(Result.success(rootJson()))
+        whenever(dotNsResolver.getMetadataEntry("app.$base", "executable")).thenReturn(Result.success(appJson()))
+        whenever(dotNsResolver.getMetadataEntry("widget.$base", "executable")).thenReturn(Result.success(null))
+        whenever(productRepository.getUserWorkerUrl(productId)).thenReturn(DEV_WORKER)
+    }
+
     @Test
     fun `resolves manifest product with all executables`() = runBlocking {
         whenever(dotNsResolver.getMetadataEntry(base, "manifest")).thenReturn(Result.success(rootJson()))
@@ -197,12 +204,9 @@ class RealResolveProductUseCaseTest {
 
     @Test
     fun `a saved development URL requires a successful lookup with no published worker`() = runBlocking {
-        whenever(dotNsResolver.getMetadataEntry(base, "manifest")).thenReturn(Result.success(rootJson()))
-        whenever(dotNsResolver.getMetadataEntry("app.$base", "executable")).thenReturn(Result.success(appJson()))
-        whenever(dotNsResolver.getMetadataEntry("widget.$base", "executable")).thenReturn(Result.success(null))
+        stubAppWithSavedWorkerUrl()
         whenever(dotNsResolver.getMetadataEntry("worker.$base", "executable"))
             .thenReturn(Result.failure(RuntimeException("rpc down")), Result.success(null))
-        whenever(productRepository.getUserWorkerUrl(productId)).thenReturn(DEV_WORKER)
         val resolver = RealProductScriptResolver(useCase())
 
         assertEquals(ProductResolutionError.Unknown, resolver.resolveWorker(productId).exceptionOrNull())
@@ -212,11 +216,8 @@ class RealResolveProductUseCaseTest {
 
     @Test
     fun `a bad published path cannot load the saved development script`() = runBlocking {
-        whenever(dotNsResolver.getMetadataEntry(base, "manifest")).thenReturn(Result.success(rootJson()))
-        whenever(dotNsResolver.getMetadataEntry("app.$base", "executable")).thenReturn(Result.success(appJson()))
-        whenever(dotNsResolver.getMetadataEntry("widget.$base", "executable")).thenReturn(Result.success(null))
+        stubAppWithSavedWorkerUrl()
         whenever(dotNsResolver.getMetadataEntry("worker.$base", "executable")).thenReturn(Result.success(workerJson("../script.js")))
-        whenever(productRepository.getUserWorkerUrl(productId)).thenReturn(DEV_WORKER)
 
         assertEquals(null, useCase().resolve(productId).getOrThrow().executables.worker)
     }
@@ -233,11 +234,8 @@ class RealResolveProductUseCaseTest {
     @Test
     fun `a published worker still wins over the debug one`() = runBlocking {
         debugCard = DebugPocketCard(PocketCardId("loyalty"), "Loyalty", DEV_FACE, startsCovered = false)
-        whenever(dotNsResolver.getMetadataEntry(base, "manifest")).thenReturn(Result.success(rootJson()))
-        whenever(dotNsResolver.getMetadataEntry("app.$base", "executable")).thenReturn(Result.success(appJson()))
-        whenever(dotNsResolver.getMetadataEntry("widget.$base", "executable")).thenReturn(Result.success(null))
+        stubAppWithSavedWorkerUrl()
         whenever(dotNsResolver.getMetadataEntry("worker.$base", "executable")).thenReturn(Result.success(workerJson("./src/index.js")))
-        whenever(productRepository.getUserWorkerUrl(productId)).thenReturn(DEV_WORKER)
 
         val worker = useCase().resolve(productId).getOrThrow().executables.worker as ProductExecutable.Worker
 

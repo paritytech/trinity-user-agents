@@ -5,17 +5,21 @@ import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketCardId
 import io.paritytech.polkadotapp.feature_products_api.model.ExecutableHost
 import io.paritytech.polkadotapp.feature_products_api.model.PocketCardDefinition
 import io.paritytech.polkadotapp.feature_products_api.model.PocketCardPreview
+import io.paritytech.polkadotapp.feature_products_api.model.ProductExecutable
 import io.paritytech.polkadotapp.feature_products_api.model.ProductIcon
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.truapi.ExecutableKind
+import uniffi.truapi.ProductId
+import uniffi.truapi.WorkerSource
 
 private const val CID = "QmXoypizjW3WknFiJnKLwHCnL72vedxjQkDDP1mXWo6uco"
 
 class ManifestParserTest {
     private val parser = ManifestParser(Gson())
+    private val workerId = ProductId.parse("worker.coinflip.dot").getOrThrow()
 
     private fun host(value: String) = ExecutableHost(value)
 
@@ -33,15 +37,19 @@ class ManifestParserTest {
         }.isFailure,
     )
 
+    private fun parsedWorker(rawText: String): ProductExecutable.Worker {
+        val manifest = parser.parseWorker(rawText).getOrThrow()
+        return manifest.withSource(WorkerSource.Archive(workerId, manifest.entrypoint))
+    }
+
     /**
      * A card the core would screen out is not published here either, but the worker record still
      * loads: failing it would take the product's chat down over a defect in its Pocket block.
      */
     private fun publishesNoCards(rawText: String) {
-        val worker = parser.parseWorker(rawText)
-            .getOrNull()
+        val worker = parsedWorker(rawText)
 
-        assertEquals("expected a worker with no cards for $rawText", emptyList<PocketCardDefinition>(), worker?.pocketCards)
+        assertEquals("expected a worker with no cards for $rawText", emptyList<PocketCardDefinition>(), worker.pocketCards)
     }
 
     @Test
@@ -125,57 +133,54 @@ class ManifestParserTest {
 
     @Test
     fun `parses worker executable and formats semver build`() {
-        val worker = parser.parseWorker(
+        val worker = parsedWorker(
             """{"${'$'}v":1,"kind":"worker","appVersion":[1,0,0,"abc"],"entrypoint":"index.js","includes":{"chat":true,"pocket":false}}""",
-        ).getOrNull()
+        )
 
-        assertEquals("index.js", worker?.entrypoint)
-        assertEquals("1.0.0+abc", worker?.appVersion.toString())
-        assertEquals(true, worker?.includesChat)
-        assertEquals(false, worker?.includesPocket)
+        assertEquals(WorkerSource.Archive(workerId, "index.js"), worker.source)
+        assertEquals("1.0.0+abc", worker.appVersion.toString())
+        assertEquals(true, worker.includesChat)
+        assertEquals(false, worker.includesPocket)
     }
 
     @Test
     fun `worker with no included surface is a valid background-only worker`() {
         // RFC: includes { chat: false, pocket: false } is valid — a worker that exposes no
         // user-facing surface and runs purely as background logic.
-        val worker = parser.parseWorker(
+        val worker = parsedWorker(
             """{"${'$'}v":1,"kind":"worker","appVersion":[1,0,0],"entrypoint":"index.js","includes":{"chat":false,"pocket":false}}""",
-        ).getOrNull()
+        )
 
-        assertEquals(false, worker?.includesChat)
-        assertEquals(false, worker?.includesPocket)
+        assertEquals(false, worker.includesChat)
+        assertEquals(false, worker.includesPocket)
     }
 
     @Test
     fun `a modality the worker does not list is one it does not serve`() {
-        fun parsedWorker(rawText: String) =
-            parser.parseWorker(rawText).getOrNull()
-
         val chatOnly = parsedWorker("""{"${'$'}v":1,"kind":"worker","appVersion":[1,0,0],"entrypoint":"i.js","includes":{"chat":true}}""")
-        assertEquals(true, chatOnly?.includesChat)
-        assertEquals(false, chatOnly?.includesPocket)
+        assertEquals(true, chatOnly.includesChat)
+        assertEquals(false, chatOnly.includesPocket)
 
         val fundingOnly = parsedWorker("""{"${'$'}v":1,"kind":"worker","appVersion":[1,0,0],"entrypoint":"i.js","includes":{"funding":{"routes":[]}}}""")
-        assertEquals(false, fundingOnly?.includesChat)
-        assertEquals(false, fundingOnly?.includesPocket)
+        assertEquals(false, fundingOnly.includesChat)
+        assertEquals(false, fundingOnly.includesPocket)
     }
 
     @Test
     fun `worker publishes pocket cards behind includes pocket`() {
-        val worker = parser.parseWorker(
+        val worker = parsedWorker(
             """{"${'$'}v":1,"kind":"worker","appVersion":[1,0,0],"entrypoint":"index.js","includes":{"chat":false,"pocket":true},
                "pocket":{"cards":[{"id":" loyalty ","title":"Loyalty","preview":"faces/loyalty.json"}]}}""",
-        ).getOrNull()
+        )
 
-        assertEquals(true, worker?.includesPocket)
+        assertEquals(true, worker.includesPocket)
         val expected = PocketCardDefinition(
             PocketCardId("loyalty"),
             "Loyalty",
             PocketCardPreview.Archive("faces/loyalty.json"),
             startsCovered = false,
         )
-        assertEquals(listOf(expected), worker?.pocketCards)
+        assertEquals(listOf(expected), worker.pocketCards)
     }
 
     /**
@@ -185,24 +190,24 @@ class ManifestParserTest {
      */
     @Test
     fun `a published card's preview is always a path in the archive, never a url`() {
-        val worker = parser.parseWorker(
+        val worker = parsedWorker(
             """{"${'$'}v":1,"kind":"worker","appVersion":[1,0,0],"entrypoint":"index.js","includes":{"chat":false,"pocket":true},
                "pocket":{"cards":[{"id":"loyalty","title":"Loyalty","preview":"https://example.invalid/face.json"}]}}""",
-        ).getOrNull()
+        )
 
         assertEquals(
             PocketCardPreview.Archive("https://example.invalid/face.json"),
-            worker?.pocketCards?.single()?.preview,
+            worker.pocketCards.single().preview,
         )
     }
 
     @Test
     fun `worker that includes pocket but publishes no cards is valid and has none`() {
-        val worker = parser.parseWorker(
+        val worker = parsedWorker(
             """{"${'$'}v":1,"kind":"worker","appVersion":[1,0,0],"entrypoint":"index.js","includes":{"chat":false,"pocket":true}}""",
-        ).getOrNull()
+        )
 
-        assertEquals(emptyList<PocketCardDefinition>(), worker?.pocketCards)
+        assertEquals(emptyList<PocketCardDefinition>(), worker.pocketCards)
     }
 
     @Test
@@ -227,12 +232,12 @@ class ManifestParserTest {
     }
 
     private fun startsCoveredOf(cardJson: String): Boolean? {
-        val worker = parser.parseWorker(
+        val worker = parsedWorker(
             """{"${'$'}v":1,"kind":"worker","appVersion":[1,0,0],"entrypoint":"i.js","includes":{"chat":false,"pocket":true},
                "pocket":{"cards":[$cardJson]}}""",
-        ).getOrNull()
+        )
 
-        return worker?.pocketCards?.singleOrNull()?.startsCovered
+        return worker.pocketCards.singleOrNull()?.startsCovered
     }
 
     @Test
@@ -272,9 +277,8 @@ class ManifestParserTest {
         // NEXT LINE is not blank to Kotlin, but the core trims it away and would leave the card untitled.
         publishesNoCards(worker("\\u0085"))
 
-        val worker = parser.parseWorker(worker(" \\u2615\\ufe0f Coffee "))
-            .getOrNull()
-        assertEquals("☕️ Coffee", worker?.pocketCards?.single()?.title)
+        val worker = parsedWorker(worker(" \\u2615\\ufe0f Coffee "))
+        assertEquals("☕️ Coffee", worker.pocketCards.single().title)
     }
 
     @Test
@@ -294,12 +298,12 @@ class ManifestParserTest {
     // not lose the chat it was already serving.
     @Test
     fun `a worker with a malformed pocket block still serves its other modalities`() {
-        val worker = parser.parseWorker(
+        val worker = parsedWorker(
             """{"${'$'}v":1,"kind":"worker","appVersion":[1,0,0],"entrypoint":"i.js","includes":{"chat":true,"pocket":true},
                "pocket":{"cards":[{"id":"a","title":"","preview":"a.json"}]}}""",
-        ).getOrNull()
+        )
 
-        assertEquals(true, worker?.includesChat)
-        assertEquals(emptyList<PocketCardDefinition>(), worker?.pocketCards)
+        assertEquals(true, worker.includesChat)
+        assertEquals(emptyList<PocketCardDefinition>(), worker.pocketCards)
     }
 }

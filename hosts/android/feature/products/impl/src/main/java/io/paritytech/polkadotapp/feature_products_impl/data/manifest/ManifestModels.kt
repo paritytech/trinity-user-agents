@@ -3,9 +3,10 @@ package io.paritytech.polkadotapp.feature_products_impl.data.manifest
 import com.google.gson.JsonElement
 import com.google.gson.annotations.JsonAdapter
 import com.google.gson.annotations.SerializedName
-import io.paritytech.polkadotapp.feature_products_api.model.PocketCardDefinition
+import io.paritytech.polkadotapp.feature_products_api.model.ProductExecutable
 import io.paritytech.polkadotapp.feature_products_api.model.ProductIcon
 import io.paritytech.polkadotapp.feature_products_api.model.SemVer
+import uniffi.truapi.WorkerSource
 
 // Wire-format DTOs for the product manifest (v1). Everything is nullable and validated by the
 // parser — these cross the dotNS trust boundary, and an absent key leaves the field null.
@@ -68,8 +69,5 @@ internal class RootManifest(
 
 internal class WorkerManifest(
     val entrypoint: String,
-    val appVersion: SemVer,
-    val includesChat: Boolean,
-    val includesPocket: Boolean,
-    val pocketCards: List<PocketCardDefinition>,
+    val withSource: (WorkerSource.Archive) -> ProductExecutable.Worker,
 )
