@@ -23,6 +23,15 @@ use crate::{
 	unix_time,
 };
 
+const INSERT_REACTION: &str = r#"
+	INSERT OR IGNORE INTO chat_message_reactions (stored_id, participant_id, emoji, seen)
+	VALUES (?1, 'user', ?2, 1)
+"#;
+const DELETE_REACTION: &str = r#"
+	DELETE FROM chat_message_reactions
+	WHERE stored_id = ?1 AND participant_id = 'user' AND emoji = ?2
+"#;
+
 impl Shared {
 	/// Notify observers of the affected room and retire closed subscriptions.
 	pub fn publish_refusal(
