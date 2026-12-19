@@ -319,6 +319,22 @@ room use the WebSocket relay on a temporary loopback port. The test checks
 delivery, read receipts, paging and a quote outside the newest page. It
 supplies the host callbacks, so it does not test the native screens or SQL.
 
+For the iOS simulator test `HostStoredRoomWorkerTests.productRoomRoundTrip`,
+start the relay and build a separate worker from `playground/`:
+
+```bash
+bun scripts/peer-relay.ts 19773
+# In a second terminal:
+PLAYGROUND_PEER_RELAY=ws://127.0.0.1:19773/pr3-local PLAYGROUND_PEER_STORE=product \
+  yarn vite build --config vite.config.worker.ts --outDir "$PWD/.next/product-worker"
+```
+
+Run the simulator test with `TEST_RUNNER_PLAYGROUND_PRODUCT_PEERS=1` in the
+`xcodebuild` environment. It uses two local test sessions, two WebViews and
+separate chat databases. It checks a reply and a read receipt across the
+relay and verifies neither host stored the conversation. Keep the development
+bundle outside `out/`, which is published.
+
 ## Deploy
 
 Pushes to `main` deploy automatically via the [Deploy Playground workflow](../.github/workflows/deploy-playground.yml). The steps below mirror that workflow and let you ship out-of-band, for example to test a branch against the live DotNS name.
