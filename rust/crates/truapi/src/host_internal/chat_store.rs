@@ -55,10 +55,10 @@ pub trait UserActionStore {
 		start: impl FnOnce(Option<u64>) -> Option<BoxFuture<'static, T>>,
 	) -> Option<BoxFuture<'static, T>>;
 
-	/// Register the room. `None` leaves any existing Worker preference intact.
+	/// Register the room for `worker`.
 	///
-	/// `connected` is checked under the store's order lock and again after
-	/// COMMIT, also when the caller dropped the future. A Worker that
+	/// `worker.connected` is checked under the store's order lock and again
+	/// after COMMIT, also when the caller dropped the future. A Worker that
 	/// disconnected meanwhile registers nothing, and the room keeps its
 	/// earlier registration or none. A registration whose `declaration`
 	/// ended before it took the lock registers nothing either: the product
@@ -69,9 +69,10 @@ pub trait UserActionStore {
 		room_id: &str,
 		declaration: Arc<CancellationToken>,
 		owner: i64,
-		connection: Option<u64>,
-		connected: impl Fn() -> bool + Send + 'static,
-		registered: impl FnOnce() + Send + 'static,
+		worker: RegisteringWorker<
+			impl Fn() -> bool + Send + 'static,
+			impl FnOnce() + Send + 'static,
+		>,
 	) -> Result<UserActionRegistration, ChatStoreError>;
 
 	/// Poll the selected Worker's call once under the original declaration.
@@ -81,6 +82,17 @@ pub trait UserActionStore {
 		action: &PendingChatUserAction,
 		start: impl Fn(u64) -> Option<BoxFuture<'static, T>>,
 	) -> Option<BoxFuture<'static, T>>;
+}
+
+/// The Worker connection a room registration is for.
+pub struct RegisteringWorker<Connected, Registered> {
+	/// The connection that takes the room's actions. `None` leaves any
+	/// existing Worker preference intact.
+	pub connection: Option<u64>,
+	/// Whether that connection is still up.
+	pub connected: Connected,
+	/// Runs once the registration is in memory.
+	pub registered: Registered,
 }
 
 /// The identity of a product-room request before any asynchronous work.

@@ -29,9 +29,7 @@ fn registered_room()
 			ROOM,
 			store.product_declaration(&ctx.product_id, ROOM),
 			owner,
-			Some(1),
-			|| true,
-			|| {}
+			RegisteringWorker { connection: Some(1), connected: || true, registered: || {} },
 		)),
 		Ok(REGISTERED)
 	);
@@ -830,9 +828,11 @@ fn an_append_behind_the_first_registration_uses_its_worker_even_if_the_registrar
 			ROOM,
 			store.product_declaration(&ctx.product_id, ROOM),
 			owner,
-			Some(9),
-			|| true,
-			move || wake.send(()).unwrap(),
+			RegisteringWorker {
+				connection: Some(9),
+				connected: || true,
+				registered: move || wake.send(()).unwrap(),
+			},
 		));
 		assert!(futures::poll!(&mut registration).is_pending(), "registration waits for COMMIT");
 		started.recv_timeout(COMMIT_TIMEOUT).expect("registration reached COMMIT");
@@ -882,9 +882,11 @@ fn a_worker_that_disconnects_during_commit_keeps_the_last_registration_or_none()
 				ROOM,
 				store.product_declaration(&ctx.product_id, ROOM),
 				owner,
-				Some(2),
-				move || !linked.is_cancelled(),
-				|| panic!("a disconnected Worker cannot wake the outbox"),
+				RegisteringWorker {
+					connection: Some(2),
+					connected: move || !linked.is_cancelled(),
+					registered: || panic!("a disconnected Worker cannot wake the outbox"),
+				},
 			));
 			assert!(futures::poll!(&mut registration).is_pending(), "registration awaits COMMIT");
 			started.recv_timeout(COMMIT_TIMEOUT).expect("the registration reached COMMIT");
@@ -926,9 +928,11 @@ fn a_worker_that_disconnects_as_its_runtime_is_replaced_leaves_no_registration()
 			ROOM,
 			store.product_declaration(&ctx.product_id, ROOM),
 			owner,
-			Some(2),
-			move || !linked.is_cancelled(),
-			|| panic!("a disconnected Worker cannot wake the outbox"),
+			RegisteringWorker {
+				connection: Some(2),
+				connected: move || !linked.is_cancelled(),
+				registered: || panic!("a disconnected Worker cannot wake the outbox"),
+			},
 		));
 		assert!(futures::poll!(&mut registration).is_pending(), "registration awaits COMMIT");
 		started.recv_timeout(COMMIT_TIMEOUT).expect("the registration reached COMMIT");
@@ -980,9 +984,11 @@ fn a_registration_whose_restore_fails_does_not_route_the_room() {
 		ROOM,
 		store.product_declaration(&ctx.product_id, ROOM),
 		owner,
-		Some(8),
-		move || connected.swap(false, Ordering::SeqCst),
-		|| panic!("a failed registration cannot wake the outbox"),
+		RegisteringWorker {
+			connection: Some(8),
+			connected: move || connected.swap(false, Ordering::SeqCst),
+			registered: || panic!("a failed registration cannot wake the outbox"),
+		},
 	));
 	assert!(matches!(registration, Err(ChatStoreError::Database { .. })), "{registration:?}");
 
@@ -1145,9 +1151,11 @@ fn a_registration_waiting_behind_a_redeclaration_cannot_register_the_new_room() 
 			ROOM,
 			store.product_declaration(&ctx.product_id, ROOM),
 			owner,
-			Some(2),
-			|| true,
-			|| panic!("a stale registration cannot wake the outbox")
+			RegisteringWorker {
+				connection: Some(2),
+				connected: || true,
+				registered: || panic!("a stale registration cannot wake the outbox"),
+			},
 		));
 		assert!(
 			futures::poll!(&mut registration).is_pending(),

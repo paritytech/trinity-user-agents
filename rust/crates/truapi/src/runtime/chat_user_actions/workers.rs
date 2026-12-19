@@ -14,7 +14,7 @@ use super::{
 use crate::{
 	Spawner,
 	chat_store::{ProductRoomRoutes, SqliteChatStore, UserActionRegistration, UserActionSink},
-	host_internal::chat_store::{ProductRequestOrigin, UserActionStore},
+	host_internal::chat_store::{ProductRequestOrigin, RegisteringWorker, UserActionStore},
 	host_logic::session::SessionState,
 	runtime::RuntimeServices,
 	time::Timer,
@@ -186,9 +186,11 @@ impl ChatUserActions {
 				room_id,
 				declaration,
 				installed.owner,
-				Some(connection),
-				move || actions.is_linked(&product, connection),
-				move || notify.link_changes.notify_waiters(),
+				RegisteringWorker {
+					connection: Some(connection),
+					connected: move || actions.is_linked(&product, connection),
+					registered: move || notify.link_changes.notify_waiters(),
+				},
 			)
 			.await
 		{
