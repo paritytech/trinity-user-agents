@@ -14,6 +14,14 @@ extension ChatEngine {
         return true
     }
 
+    func deleteProductKeptMessage(messageId: Chat.MessageId) async {
+        guard let context = productKeptScreen.actionContext() else {
+            return
+        }
+        let outcome = await context.room.delete(messageId: messageId)
+        productKeptScreen.report(outcome, of: .delete, in: context)
+    }
+
     func loadOlderMessages() async {
         await productKeptScreen.room?.loadOlder()
     }
@@ -137,6 +145,7 @@ extension NativeChatRefusedAction {
         case .message: String(localized: .ChatExtension.refusedMessage)
         case .edit: String(localized: .ChatExtension.refusedEdit)
         case .reaction: String(localized: .ChatExtension.refusedReaction)
+        case .delete: String(localized: .ChatExtension.refusedDelete)
         }
     }
 }

@@ -102,6 +102,11 @@ extension ProductKeptRoom {
         await handle.edit(messageId: messageId, text: text)
     }
 
+    /// Deletes a message of the user. The window removes it once the product took the delete.
+    func delete(messageId: Chat.MessageId) async -> NativeProductRoomActionOutcome {
+        await handle.delete(messageId: messageId)
+    }
+
     /// Places the user's reaction, replacing their other one, or removes it when the user has it.
     func toggleReaction(messageId: Chat.MessageId, emoji: String) async -> NativeProductRoomActionOutcome {
         await handle.toggleReaction(messageId: messageId, emoji: emoji)
@@ -189,7 +194,8 @@ extension ChatFeed {
             ),
             replyPreviews: quoted.mapValues { row in
                 RustNativeProductRoomStore.localMessage(from: row, chatId: ref.chatId, productId: ref.productId)
-            }
+            },
+            keptByProduct: true
         )
     }
 }

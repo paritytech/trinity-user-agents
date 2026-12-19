@@ -299,6 +299,17 @@ class ChatEngine @Inject constructor(
         return rustProductChatReader.jumpToMessage(roomRef, messageId)
     }
 
+    /** Whether the product of the chat's room keeps its messages, so the user can delete what they wrote. */
+    fun subscribeKeptByProduct(chatId: ChatId): Flow<Boolean> = flowOfAll {
+        val roomRef = rustProductChatReader.ref(chatId)
+        if (roomRef != null) rustProductChatReader.keptByProductFlow(roomRef) else flowOfValue(false)
+    }.inBackground()
+
+    /** Deletes a message of the user in a room whose product keeps its messages; does nothing in any other chat. */
+    suspend fun deleteProductKeptMessage(chatId: ChatId, messageId: ChatMessageId) {
+        rustProductChatReader.ref(chatId)?.let { rustProductChatReader.deleteInProductKeptRoom(it, messageId) }
+    }
+
     /**
      * Toggles the user's reaction in a room whose product keeps its messages, where the core applies the toggle. False
      * for any other chat: the caller sends the reaction changes itself.

@@ -17,7 +17,8 @@ actor ChatInteractorState {
     func onMessagesUpdate(
         _ messages: [Chat.LocalMessage],
         paging: ChatPagingState = .complete,
-        replyPreviews: [Chat.MessageId: Chat.LocalMessage] = [:]
+        replyPreviews: [Chat.MessageId: Chat.LocalMessage] = [:],
+        keptByProduct: Bool = false
     ) -> MessageListModel {
         let unreadMessages = findAllUnreadMessages(from: messages)
         let unreadMessageIds = unreadMessages.map(\.messageId)
@@ -58,6 +59,7 @@ actor ChatInteractorState {
         )
         model.paging = paging
         model.replyPreviews = replyPreviews
+        model.keptByProduct = keptByProduct
 
         self.model = model
         reactionEventsByMessageId = buildReactionEventsByMessageId(from: messages)

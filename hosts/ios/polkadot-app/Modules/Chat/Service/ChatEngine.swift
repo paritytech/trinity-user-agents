@@ -29,6 +29,8 @@ protocol ChatEngineProtocol {
     /// Toggles the user's reaction in a room whose product keeps its messages, where the core applies the toggle.
     /// False for any other room: the caller sends the reaction changes itself.
     func toggleProductKeptReaction(messageId: Chat.MessageId, emoji: String) async -> Bool
+    /// Deletes a message of the user in a room whose product keeps its messages. Does nothing in any other room.
+    func deleteProductKeptMessage(messageId: Chat.MessageId) async
     /// Asks for the page before the window of a room that pages.
     func loadOlderMessages() async
     /// Asks for the pages after the window of a room that pages.

@@ -256,13 +256,18 @@ class ChatFeedViewModel @Inject constructor(
     override val showPrivacyWarning = interactor.subscribeIsIdentitySigningAllowed(chatId)
         .stateInBackground(initialValue = false)
 
+    private val deletesUserMessages = interactor.subscribeKeptByProduct(chatId)
+        .whileActive()
+        .onStart { emit(false) }
+        .distinctUntilChanged()
+
     override val popupState = combine(
         messagePopupSection,
         combineToPair(reactions, reactionSummaries),
         originDisplayResolver,
         messages,
-        chatInputStateType,
-    ) { popupSelection, reactionState, originDisplayResolver, messagesList, chatInputStateType ->
+        combineToPair(chatInputStateType, deletesUserMessages),
+    ) { popupSelection, reactionState, originDisplayResolver, messagesList, (chatInputStateType, deletesUserMessages) ->
         if (popupSelection == null) return@combine null
         val (reactions, summaries) = reactionState
 
@@ -273,6 +278,7 @@ class ChatFeedViewModel @Inject constructor(
             messagesList,
             chatInputStateType,
             reactionSummaries = summaries,
+            deletesUserMessages = deletesUserMessages,
         )
     }.stateIn(this, SharingStarted.Eagerly, null)
 
@@ -596,6 +602,11 @@ class ChatFeedViewModel @Inject constructor(
             is MessageAction.ViewEditHistory -> {
                 messagePopupSection.update { null }
                 showMessageHistory(action.message.id)
+            }
+
+            is MessageAction.Delete -> launchUnit {
+                messagePopupSection.update { null }
+                interactor.deleteProductKeptMessage(chatId, action.message.id)
             }
 
             is MessageAction.DismissActionMenu -> {
@@ -947,4 +958,5 @@ private fun NativeChatRefusedAction.noticeRes(): Int = when (this) {
     NativeChatRefusedAction.MESSAGE -> RCommon.string.chat_refused_message
     NativeChatRefusedAction.EDIT -> RCommon.string.chat_refused_edit
     NativeChatRefusedAction.REACTION -> RCommon.string.chat_refused_reaction
+    NativeChatRefusedAction.DELETE -> RCommon.string.chat_refused_delete
 }

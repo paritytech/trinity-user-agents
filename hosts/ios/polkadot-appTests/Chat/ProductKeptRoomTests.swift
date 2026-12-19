@@ -79,7 +79,8 @@ struct ProductKeptRoomTests {
         let model = await ChatInteractorState().onMessagesUpdate(
             feed.messages,
             paging: feed.paging,
-            replyPreviews: feed.replyPreviews
+            replyPreviews: feed.replyPreviews,
+            keptByProduct: feed.keptByProduct
         )
 
         let inWindow = try #require(model.getMessage(by: "c1"))
@@ -89,10 +90,45 @@ struct ProductKeptRoomTests {
         #expect(model.quote(of: "c9") == .unavailable)
     }
 
-    @Test func aRoomThatHoldsAllItsMessagesQuotesNothingItDoesNotHold() async {
+    @Test func aRoomTheHostStoresQuotesNothingItDoesNotHold() async {
         let model = await ChatInteractorState().onMessagesUpdate([], paging: .complete)
 
         #expect(model.quote(of: "c9") == nil)
+    }
+
+    @Test func aProductRoomWhoseWindowHoldsEveryMessageStillSaysAGoneMessageIsUnavailable() async {
+        let window = NativeProductRoomWindow(
+            messages: [shown(message("c3", from: "contact", status: .delivered, replyTo: "c9"), unread: false)],
+            older: .end,
+            newer: .end,
+            readiness: .ready
+        )
+        let feed = ChatFeed(window: window, ref: ref)
+
+        let model = await ChatInteractorState().onMessagesUpdate(
+            feed.messages,
+            paging: feed.paging,
+            keptByProduct: feed.keptByProduct
+        )
+
+        #expect(feed.paging == .complete)
+        #expect(model.quote(of: "c9") == .unavailable)
+    }
+
+    @Test func theUserDeletesOnlyTheirOwnMessagesAndOnlyWhereTheProductKeepsThem() {
+        let actions = { (status: Chat.LocalMessage.Status, keptByProduct: Bool) in
+            ChatMessageBubbleAction.textMessageActions(
+                for: status,
+                input: .inputField(.init(canPay: false, canAttachFile: false)),
+                isEdited: false,
+                deletesUserMessages: keptByProduct
+            )
+            .contains(.delete)
+        }
+
+        #expect(actions(.outgoing(.sent), true))
+        #expect(!actions(.incoming(.seen), true))
+        #expect(!actions(.outgoing(.sent), false))
     }
 
     @Test func aRefusalTellsTheReasonOfTheProductOrWhatItRefused() async throws {

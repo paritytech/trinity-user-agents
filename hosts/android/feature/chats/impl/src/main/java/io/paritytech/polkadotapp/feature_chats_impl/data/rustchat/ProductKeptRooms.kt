@@ -57,6 +57,10 @@ internal class ProductKeptRooms(
     suspend fun edit(roomRef: ProductRoomRef, messageId: ChatMessageId, text: String): Boolean =
         act(roomRef, messageId, NativeChatRefusedAction.EDIT) { it.edit(messageId, text) } != null
 
+    /** Deletes a message of the user once the product takes the delete. False when no screen shows the room. */
+    suspend fun delete(roomRef: ProductRoomRef, messageId: ChatMessageId): Boolean =
+        act(roomRef, messageId, NativeChatRefusedAction.DELETE) { it.delete(messageId) } != null
+
     /** Places the user's reaction, replacing their other one, or removes it when the user has it. */
     suspend fun toggleReaction(roomRef: ProductRoomRef, messageId: ChatMessageId, emoji: String): Boolean =
         act(roomRef, messageId, NativeChatRefusedAction.REACTION) { it.toggleReaction(messageId, emoji) } != null

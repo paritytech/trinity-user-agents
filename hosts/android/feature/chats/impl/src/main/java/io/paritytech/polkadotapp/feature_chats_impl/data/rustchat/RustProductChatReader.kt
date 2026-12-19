@@ -234,6 +234,13 @@ class RustProductChatReader @Inject constructor(
     suspend fun editInProductKeptRoom(roomRef: ProductRoomRef, messageId: ChatMessageId, text: String): Boolean =
         productKept.edit(roomRef, messageId, text) || refusedUnopened(roomRef, messageId, NativeChatRefusedAction.EDIT)
 
+    /** Deletes a message of the user in a room whose product keeps its messages; false for a room the store keeps. */
+    suspend fun deleteInProductKeptRoom(roomRef: ProductRoomRef, messageId: ChatMessageId): Boolean =
+        productKept.delete(roomRef, messageId) || refusedUnopened(roomRef, messageId, NativeChatRefusedAction.DELETE)
+
+    /** Whether the product of the room keeps its messages, as its configuration says now and from then on. */
+    fun keptByProductFlow(roomRef: ProductRoomRef): Flow<Boolean> = productSourceFlow(roomRef)
+
     /** Toggles the user's reaction where the core applies the toggle. False for a room whose messages the store keeps. */
     suspend fun toggleProductKeptReaction(roomRef: ProductRoomRef, messageId: ChatMessageId, emoji: String): Boolean =
         productKept.toggleReaction(roomRef, messageId, emoji) ||

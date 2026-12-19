@@ -196,7 +196,9 @@ window the core holds: the page kept from the last open at once, then the
 product's newest page and its feed updates. `onClosed` means the room no longer
 keeps its messages in the product: read it from the store again. Call
 `loadOlder` and `loadNewer` when the user scrolls near an end, and `jumpTo` for
-a quoted message outside the window. Send the user's actions with `sendText`,
+a quoted message outside the window. Draw the quote of such a message from the
+reply's `preview`; a reply without one quotes a message the product no longer
+has. Send the user's actions with `sendText`,
 `edit`, `toggleReaction` and `delete`; each answers how the product took it, and
 a `Refused` reason can quote the user, so never log it. Report what the user
 saw with `markSeen`. When the screen goes, call `closeRoom()`. These rooms take the

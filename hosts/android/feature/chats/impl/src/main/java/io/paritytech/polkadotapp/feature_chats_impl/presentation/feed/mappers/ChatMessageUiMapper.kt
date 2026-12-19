@@ -99,6 +99,7 @@ class ChatMessageUiMapper @Inject constructor(
         messages: List<ChatMessageUiModel>,
         userInputState: ChatUserInputState,
         reactionSummaries: Map<ChatMessageId, List<ChatMessageUiModel.Reaction>> = emptyMap(),
+        deletesUserMessages: Boolean = false,
     ): MessagePopUpUiState? {
         return when (selection.type) {
             MessagePopUpSelection.Type.ACTIONS -> constructActionMenuPopUpState(
@@ -107,6 +108,7 @@ class ChatMessageUiMapper @Inject constructor(
                 messages,
                 userInputState,
                 reactionSummaries[selection.messageId],
+                deletesUserMessages,
             )
             MessagePopUpSelection.Type.REACTION_DETAILS -> constructReactionDetailsPopUpState(selection.messageId, reactions, originDisplayResolver)
         }
@@ -325,6 +327,7 @@ class ChatMessageUiMapper @Inject constructor(
         messages: List<ChatMessageUiModel>,
         userInputState: ChatUserInputState,
         reactionSummaries: List<ChatMessageUiModel.Reaction>?,
+        deletesUserMessages: Boolean,
     ): MessagePopUpUiState.ActionMenu? {
         val messageReactions = reactions[messageId].orEmpty()
         val userReactedEmojis = if (reactionSummaries != null) {
@@ -340,7 +343,7 @@ class ChatMessageUiMapper @Inject constructor(
         }
 
         val message = messages.find { it.id == messageId } ?: return null
-        val allowedMenuActions = chatMenuActionsProvider.getMessageActions(message, userInputState)
+        val allowedMenuActions = chatMenuActionsProvider.getMessageActions(message, userInputState, deletesUserMessages)
 
         return MessagePopUpUiState.ActionMenu(
             message = message,

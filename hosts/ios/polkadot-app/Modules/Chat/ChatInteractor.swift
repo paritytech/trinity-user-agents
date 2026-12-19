@@ -145,7 +145,8 @@ private extension ChatInteractor {
                     guard let model = await self?.state.onMessagesUpdate(
                         feed.messages,
                         paging: feed.paging,
-                        replyPreviews: feed.replyPreviews
+                        replyPreviews: feed.replyPreviews,
+                        keptByProduct: feed.keptByProduct
                     ) else {
                         return
                     }
@@ -284,6 +285,12 @@ extension ChatInteractor: ChatInteractorInputProtocol {
 
     func toggleReaction(messageId: String, emoji: String) {
         reactionToggles.submit(ReactionToggle(messageId: messageId, emoji: emoji))
+    }
+
+    func deleteMessage(messageId: String) {
+        Task { [engine] in
+            await engine.deleteProductKeptMessage(messageId: messageId)
+        }
     }
 
     private func performReactionToggle(messageId: String, emoji: String) async {

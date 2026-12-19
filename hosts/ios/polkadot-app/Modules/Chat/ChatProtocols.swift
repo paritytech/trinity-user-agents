@@ -58,6 +58,8 @@ protocol ChatInteractorInputProtocol: AnyObject {
     func notifyViewDisappeared()
     func readMessages(_ identifiers: [Chat.MessageId], visible: Bool)
     func toggleReaction(messageId: String, emoji: String)
+    /// Deletes a message of the user in a room whose product keeps its messages.
+    func deleteMessage(messageId: String)
     func leaveChat()
     func blockUser()
     func unblockUser()

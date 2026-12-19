@@ -343,6 +343,9 @@ pub enum NativeChatRefusedAction {
 	Edit,
 	/// A reaction placed or removed, now undone.
 	Reaction,
+	/// A delete of a message of the user in a room whose product keeps its
+	/// messages. The message stays.
+	Delete,
 }
 
 /// A refusal of the product to show the user of the room while it is open.

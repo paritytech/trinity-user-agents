@@ -195,6 +195,10 @@ class ChatFeedInteractor @Inject internal constructor(
     /** Pages until the window holds the message. False for a chat that does not page, or that has no such message. */
     suspend fun jumpToMessage(chatId: ChatId, messageId: ChatMessageId): Boolean = chatEngine.jumpToMessage(chatId, messageId)
 
+    fun subscribeKeptByProduct(chatId: ChatId): Flow<Boolean> = chatEngine.subscribeKeptByProduct(chatId)
+
+    suspend fun deleteProductKeptMessage(chatId: ChatId, messageId: ChatMessageId) = chatEngine.deleteProductKeptMessage(chatId, messageId)
+
     /** False for a chat whose reactions the caller changes itself with [addUserReaction] and [removeUserReaction]. */
     suspend fun toggleProductKeptReaction(chatId: ChatId, messageId: ChatMessageId, emoji: String): Boolean =
         chatEngine.toggleProductKeptReaction(chatId, messageId, emoji)

@@ -17,6 +17,8 @@ struct MessageListModel {
     var paging: ChatPagingState = .complete
     /// The messages that replies quote and the window does not hold, by their ids. Only a room that pages has them.
     var replyPreviews: [Chat.MessageId: Chat.LocalMessage] = [:]
+    /// The product of the room keeps its messages, so the window shows part of them.
+    var keptByProduct = false
 
     var hasNewMessages: Bool {
         newMessageCount > 0
@@ -31,12 +33,12 @@ struct MessageListModel {
     }
 
     /// What a reply that quotes `messageId` shows: the message of the window, or the quote the product gave for a
-    /// message outside it. Nil for a room that holds all its messages and does not hold this one.
+    /// message outside it. Nil for a room the host stores that does not hold this one.
     func quote(of messageId: Chat.MessageId) -> MessageQuote? {
         if let message = getMessage(by: messageId) ?? replyPreviews[messageId] {
             return .message(message)
         }
-        return paging == .complete ? nil : .unavailable
+        return keptByProduct ? .unavailable : nil
     }
 
     func getLatestEdit(for messageId: Chat.MessageId) -> Chat.EditedMessage? {
