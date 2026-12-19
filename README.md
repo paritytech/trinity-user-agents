@@ -135,6 +135,8 @@ keeps the draft and tells the user the reply was not sent.
 Native screens observe the current revision and subsequent commits through
 `NativeChatStore.observeRevisions` and refresh their views without polling.
 A product can register a room for user actions with `chat.registerUserActions`.
+Deleting or redeclaring the room ends that registration and refuses queued
+actions, even if the product reuses the same room id and configuration.
 The store then picks one route per message of the user: the core sends it, with
 its id, time and quote, as a `user_action`, instead of the host posting it as
 `MessagePosted`. Edits, reactions and seen marks go the same

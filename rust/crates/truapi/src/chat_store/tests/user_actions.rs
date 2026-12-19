@@ -1,6 +1,8 @@
 //! A room registered for user actions: one route for each change of the user,
 //! the verdict on each action, and what peers report back.
 
+use std::{sync, time::Duration};
+
 use futures::channel::mpsc::UnboundedReceiver;
 use truapi::latest::{ChatContactEvent, ChatMessageStatus, ChatUserAction};
 
@@ -28,7 +30,10 @@ fn registered_room() -> (
 	let owner = store.install_user_actions(sink(sender), signed_in());
 	let ctx = product_ctx(PRODUCT);
 	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
-	assert_eq!(block_on(store.register_user_actions(&ctx.product_id, ROOM, owner)), Ok(REGISTERED));
+	assert_eq!(
+		block_on(store.register_user_actions(&ctx.product_id, ROOM, owner, 1)),
+		Ok(REGISTERED)
+	);
 	(dir, store, ctx, actions)
 }
 
@@ -49,7 +54,7 @@ fn register(
 	room_id: &str,
 ) -> UserActionRegistration {
 	let owner = store.user_action_owner().expect("the store has an owner");
-	block_on(store.register_user_actions(&ctx.product_id, room_id, owner)).unwrap()
+	block_on(store.register_user_actions(&ctx.product_id, room_id, owner, 1)).unwrap()
 }
 
 fn send(store: &SqliteChatStore, ctx: &ProductContext, id: &str) -> NativeChatSentMessage {
@@ -126,7 +131,7 @@ fn a_store_the_core_does_not_send_from_keeps_the_message_posted_route() {
 	let ctx = product_ctx(PRODUCT);
 	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
 	assert_eq!(
-		block_on(store.register_user_actions(&ctx.product_id, ROOM, 7)),
+		block_on(store.register_user_actions(&ctx.product_id, ROOM, 7, 1)),
 		Ok(UserActionRegistration::NotOwner),
 		"a store no runtime owns registers nothing"
 	);
@@ -546,29 +551,35 @@ fn a_room_routes_only_under_the_owner_that_registered_it() {
 	assert_eq!((handed(&mut earlier).len(), handed(&mut later).len()), (0, 1));
 }
 
-#[test]
-fn dropping_the_edit_at_commit_still_hands_it_over_with_its_undo() {
-	use std::{sync::mpsc, time::Duration};
+const COMMIT_TIMEOUT: Duration = Duration::from_secs(5);
 
-	let (_dir, store, ctx, mut actions) = registered_room();
-	send(&store, &ctx, "m1");
-	let sent = handed(&mut actions).pop().unwrap();
-	block_on(store.settle_user_action(sent, ChatUserActionVerdict::Accepted)).unwrap();
-	let (arm, armed) = mpsc::channel();
-	let (committing, started) = mpsc::channel();
-	let (release, proceed) = mpsc::channel();
-	let timeout = Duration::from_secs(5);
+fn pause_next_commit(
+	store: &SqliteChatStore,
+) -> (sync::mpsc::Receiver<()>, sync::mpsc::Sender<()>) {
+	let (arm, armed) = sync::mpsc::channel();
+	let (committing, started) = sync::mpsc::channel();
+	let (release, proceed) = sync::mpsc::channel();
 	block_on(store.write(move |conn| {
 		conn.commit_hook(Some(move || {
 			armed.try_recv().is_ok() &&
-				(committing.send(()).is_err() || proceed.recv_timeout(timeout).is_err())
+				(committing.send(()).is_err() || proceed.recv_timeout(COMMIT_TIMEOUT).is_err())
 		}))?;
 		Ok(())
 	}))
 	.unwrap();
+	arm.send(()).unwrap();
+	(started, release)
+}
+
+#[test]
+fn dropping_the_edit_at_commit_still_hands_it_over_with_its_undo() {
+	let (_dir, store, ctx, mut actions) = registered_room();
+	send(&store, &ctx, "m1");
+	let sent = handed(&mut actions).pop().unwrap();
+	block_on(store.settle_user_action(sent, ChatUserActionVerdict::Accepted)).unwrap();
+	let (started, release) = pause_next_commit(&store);
 
 	block_on(async {
-		arm.send(()).unwrap();
 		let mut edit = Box::pin(store.edit_user_message(
 			&ctx.product_id,
 			ROOM,
@@ -577,7 +588,7 @@ fn dropping_the_edit_at_commit_still_hands_it_over_with_its_undo() {
 			Some(10),
 		));
 		assert!(futures::poll!(&mut edit).is_pending(), "SQLite has not committed yet");
-		started.recv_timeout(timeout).expect("the edit reached COMMIT");
+		started.recv_timeout(COMMIT_TIMEOUT).expect("the edit reached COMMIT");
 		drop(edit);
 		release.send(()).unwrap();
 		drop(store.user_action_order.lock().await);
@@ -597,6 +608,69 @@ fn dropping_the_edit_at_commit_still_hands_it_over_with_its_undo() {
 }
 
 #[test]
+fn an_append_behind_the_first_registration_uses_its_worker_even_if_the_registrar_drops() {
+	let (_dir, store, ctx, mut actions) = registered_room();
+	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
+	let owner = store.user_action_owner().unwrap();
+	let (started, release) = pause_next_commit(&store);
+	block_on(async {
+		let mut registration =
+			Box::pin(store.register_user_actions(&ctx.product_id, ROOM, owner, 9));
+		assert!(futures::poll!(&mut registration).is_pending(), "registration waits for COMMIT");
+		started.recv_timeout(COMMIT_TIMEOUT).expect("registration reached COMMIT");
+		let mut send = core::pin::pin!(store.append_user_message(
+			&ctx.product_id,
+			ROOM,
+			Some("m1".into()),
+			ChatMessageBody::Text { text: "hello".into() },
+			None,
+			None,
+		));
+		assert!(futures::poll!(&mut send).is_pending(), "the append waits behind registration");
+		drop(registration);
+		release.send(()).unwrap();
+		assert_eq!(send.await.unwrap().route, NativeChatSendRoute::UserAction);
+		let action = handed(&mut actions).pop().unwrap();
+		let answer = store.start_user_action(&action, |id| Some(Box::pin(future::ready(id)))).await;
+		assert_eq!(answer.expect("the committed registration selects a Worker").await, 9);
+	});
+}
+
+#[test]
+fn dispatch_polls_once_before_releasing_the_declaration_but_waits_outside_it() {
+	let (_dir, store, ctx, mut actions) = registered_room();
+	send(&store, &ctx, "m1");
+	let action = handed(&mut actions).pop().unwrap();
+	let unsupported = ChatRoomConfig { product_source: false, reaction_details: true };
+	assert_eq!(
+		create_room(&store, &ctx, ROOM, unsupported),
+		Err(HostChatCreateRoomError::UnsupportedConfig)
+	);
+	let (started, observed) = std::sync::mpsc::channel();
+	let answer = block_on(store.start_user_action(&action, |connection| {
+		let store = store.clone();
+		let started = started.clone();
+		Some(Box::pin(async move {
+			let (reply, answer) = oneshot::channel::<()>();
+			let serialized = store.user_action_order.try_lock().is_none();
+			started.send((connection, serialized, reply)).unwrap();
+			answer.await.unwrap();
+		}))
+	}))
+	.expect("the registered Worker starts the call");
+	let (connection, serialized, reply) = observed.try_recv().expect("the lazy call was polled");
+	assert_eq!((connection, serialized), (1, true));
+	assert!(store.user_action_order.try_lock().is_some(), "an answer cannot block room changes");
+	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
+	assert!(
+		store.action_origin(&ctx.product_id, ROOM).unwrap().worker.is_none(),
+		"redeclaration clears Worker preference"
+	);
+	reply.send(()).unwrap();
+	block_on(answer);
+}
+
+#[test]
 fn a_waiting_write_cannot_be_redirected_to_a_new_runtime_or_session() {
 	for replace_runtime in [false, true] {
 		let (_dir, store, ctx, mut earlier) = registered_room();
@@ -613,11 +687,7 @@ fn a_waiting_write_cannot_be_redirected_to_a_new_runtime_or_session() {
 			));
 			assert!(futures::poll!(&mut write).is_pending(), "the store is still busy");
 			if replace_runtime {
-				let owner = store.install_user_actions(sink(sender), signed_in());
-				assert_eq!(
-					store.register_user_actions(&ctx.product_id, ROOM, owner).await,
-					Ok(REGISTERED)
-				);
+				store.install_user_actions(sink(sender), signed_in());
 			} else {
 				let session = store.lock_owner().as_ref().unwrap().session.clone();
 				session.clear_session();
@@ -626,6 +696,7 @@ fn a_waiting_write_cannot_be_redirected_to_a_new_runtime_or_session() {
 			drop(order);
 			assert_eq!(write.await, Err(ChatStoreError::NotConfigured));
 		});
+		assert_eq!(register(&store, &ctx, ROOM), REGISTERED);
 		assert_eq!((handed(&mut earlier).len(), handed(&mut later).len()), (0, 0));
 		assert!(messages(&store, &ctx, ROOM).is_empty(), "nothing is posted on the legacy route");
 	}
@@ -651,7 +722,8 @@ fn an_owner_that_was_replaced_neither_registers_nor_releases_the_store() {
 	let (sender, mut later) = mpsc::unbounded();
 	let later_owner = store.install_user_actions(sink(sender), signed_in());
 
-	let registration = block_on(store.register_user_actions(&ctx.product_id, ROOM, earlier_owner));
+	let registration =
+		block_on(store.register_user_actions(&ctx.product_id, ROOM, earlier_owner, 1));
 	store.release_user_actions(earlier_owner);
 	assert_eq!(register(&store, &ctx, ROOM), REGISTERED);
 	send(&store, &ctx, "m1");

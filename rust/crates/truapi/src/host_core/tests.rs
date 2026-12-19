@@ -32,6 +32,36 @@ impl FrameSink for RecordingSink {
 	}
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn chat_hands_frames_off_in_order_without_calling_the_sink_on_the_dispatching_task() {
+	let sink = Arc::new(RecordingSink::default());
+	let transport = Arc::new(SinkTransport {
+		worker_revoked: OnceLock::new(),
+		sink: sink.clone(),
+		disposed: Arc::new(AtomicBool::new(false)),
+		has_debug: AtomicBool::new(false),
+		debug: Mutex::new(None),
+	});
+	let (spawn, task) = std::sync::mpsc::channel();
+	let spawner = Spawner::with_test_scheduler(move |job| spawn.send(job).unwrap());
+	let queue = ChatFrameQueue::new(transport, &spawner);
+	let frames =
+		[crate::frame::MESSAGE_TYPE_START, crate::frame::MESSAGE_TYPE_STOP].map(|message_type| {
+			let frame = ProtocolMessage {
+				request_id: "h:1".into(),
+				payload: Payload { trait_id: 1, method_id: 1, message_type, value: vec![] },
+			};
+			let bytes = frame.encode();
+			queue.send(frame);
+			bytes
+		});
+	assert!(sink.frames.lock().unwrap().is_empty(), "the sink may reenter the store");
+	drop(queue);
+	futures::executor::block_on(task.try_recv().expect("one sender for this Worker"));
+	assert_eq!(*sink.frames.lock().unwrap(), frames);
+}
+
 fn activated_signing_runtime(platform: Arc<StubPlatform>) -> HostRuntime<SigningHost> {
 	use crate::platform::{HostInfo, PlatformInfo, SigningHostConfig};
 

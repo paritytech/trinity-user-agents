@@ -22,12 +22,11 @@
 
 use core::{future::Future, pin::pin, time::Duration};
 use std::{
-	collections::{HashMap, HashSet, VecDeque, hash_map::Entry},
+	collections::{HashMap, VecDeque, hash_map::Entry},
 	sync::{Arc, Mutex, OnceLock, Weak},
 };
 
 use futures::future::{self, BoxFuture, Either};
-use tokio::sync::Notify;
 use tracing::warn;
 use truapi::{CallError, CancellationToken, ProductId, latest};
 
@@ -70,10 +69,8 @@ pub struct ChatUserActions {
 	spawner: Spawner,
 	timer: Arc<dyn Timer>,
 	installed: OnceLock<Installed>,
-	/// The Worker connections of each product. At most one of them holds a
-	/// room: the one that registered it last.
+	/// Live connections by product. The store selects the registered one.
 	links: Mutex<HashMap<ProductId, Vec<WorkerLink>>>,
-	link_changes: Notify,
 	/// The actions of each product not yet sent, in the order the user made
 	/// them. A product has an entry while a task sends its actions.
 	queues: Mutex<HashMap<ProductId, VecDeque<PendingChatUserAction>>>,
@@ -86,11 +83,10 @@ struct Installed {
 	owner: i64,
 }
 
-/// The Worker connection of one product, and the rooms it registered.
+/// The Worker connection of one product.
 struct WorkerLink {
 	connection: u64,
 	link: Arc<dyn ChatUserActionLink>,
-	rooms: HashSet<String>,
 }
 
 impl ChatUserActions {
@@ -103,7 +99,6 @@ impl ChatUserActions {
 			timer,
 			installed: OnceLock::new(),
 			links: Mutex::default(),
-			link_changes: Notify::new(),
 			queues: Mutex::default(),
 		}
 	}
@@ -170,31 +165,25 @@ impl ChatUserActions {
 		if !self.is_linked(product_id, connection) {
 			return Err(CallError::Unsupported);
 		}
-		match installed.store.register_user_actions(product_id, room_id, installed.owner).await {
-			Ok(UserActionRegistration::Registered) => {},
+		match installed
+			.store
+			.register_user_actions(product_id, room_id, installed.owner, connection)
+			.await
+		{
+			Ok(UserActionRegistration::Registered) => Ok(()),
 			Ok(UserActionRegistration::UnknownRoom) => {
-				return Err(CallError::Domain(latest::HostChatRegisterUserActionsError::UnknownRoom));
+				Err(CallError::Domain(latest::HostChatRegisterUserActionsError::UnknownRoom))
 			},
-			Ok(UserActionRegistration::NotOwner) => return Err(CallError::Unsupported),
-			Err(error) => return Err(CallError::HostFailure { reason: error.to_string() }),
+			Ok(UserActionRegistration::NotOwner) => Err(CallError::Unsupported),
+			Err(error) => Err(CallError::HostFailure { reason: error.to_string() }),
 		}
-		for worker in self.lock_links().get_mut(product_id).into_iter().flatten() {
-			if worker.connection == connection {
-				worker.rooms.insert(room_id.to_owned());
-			} else {
-				worker.rooms.remove(room_id);
-			}
-		}
-		self.link_changes.notify_waiters();
-		Ok(())
 	}
 
 	/// Send the actions of `product_id` through the Worker connection
 	/// `connection` once it registers their room.
 	pub fn link(&self, product_id: &ProductId, connection: u64, link: Arc<dyn ChatUserActionLink>) {
-		let worker = WorkerLink { connection, link, rooms: HashSet::new() };
+		let worker = WorkerLink { connection, link };
 		self.lock_links().entry(product_id.clone()).or_default().push(worker);
-		self.link_changes.notify_waiters();
 	}
 
 	/// Stop sending through the Worker connection `connection`, which ended.
@@ -300,31 +289,27 @@ impl ChatUserActions {
 				.inspect_err(|error| warn!(%error, "chat user action for an unserved product"))
 				.ok()
 		});
-		let ready = self.within(
-			WORKER_READY_LIMIT,
-			self.ready_link(&action.product_id, &action.request.room_id),
-		);
-		let Either::Right((link, _)) = future::select(session.cancelled(), pin!(ready)).await
+		let start = self.installed().store.start_user_action(action, |connection| {
+			let link = self
+				.lock_links()
+				.get(&action.product_id)?
+				.iter()
+				.find(|worker| worker.connection == connection)?
+				.link
+				.clone();
+			Some(link.user_action(action.request.clone(), session.clone()))
+		});
+		let ready = self.within(WORKER_READY_LIMIT, start);
+		let Either::Right((answer, _)) = future::select(session.cancelled(), pin!(ready)).await
 		else {
 			return session_ended;
 		};
-		let Some(link) = link else {
+		let Some(Some(answer)) = answer else {
 			return ChatUserActionVerdict::Refused {
-				reason: "no Worker of the product registered the room in time",
+				reason: "no Worker could take the action for this room declaration",
 				product_reason: None,
 			};
 		};
-		let installed = self.installed();
-		if !installed.store.owns_user_actions(installed.owner) {
-			return ChatUserActionVerdict::Refused {
-				reason: "another runtime took the store's user actions",
-				product_reason: None,
-			};
-		}
-		if session.is_cancelled() {
-			return session_ended;
-		}
-		let answer = link.user_action(action.request.clone(), session.clone());
 		match self.within(ANSWER_LIMIT, answer).await {
 			Some(answer) => chat_user_action_verdict(answer),
 			None => ChatUserActionVerdict::Unknown {
@@ -338,23 +323,6 @@ impl ChatUserActions {
 		match future::select(pin!(future), self.timer.sleep(limit)).await {
 			Either::Left((output, _)) => Some(output),
 			Either::Right(_) => None,
-		}
-	}
-
-	/// The Worker link of `product_id` once its connection registered
-	/// `room_id`.
-	async fn ready_link(&self, product_id: &ProductId, room_id: &str) -> Arc<dyn ChatUserActionLink> {
-		loop {
-			let mut changed = pin!(self.link_changes.notified());
-			changed.as_mut().enable();
-			let ready = self.lock_links().get(product_id).and_then(|workers| {
-				let registered = workers.iter().find(|worker| worker.rooms.contains(room_id));
-				registered.map(|worker| worker.link.clone())
-			});
-			if let Some(link) = ready {
-				return link;
-			}
-			changed.await;
 		}
 	}
 }
