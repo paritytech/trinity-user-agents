@@ -178,6 +178,8 @@ struct Link {
 /// Every provider's worker connection, and who waits for one to connect.
 #[derive(Default)]
 struct Links {
+	/// The generation the next link takes.
+	next_generation: u64,
 	/// Each provider's worker connection, by product id.
 	by_provider: HashMap<ProductId, Link>,
 	/// Callers waiting for a provider's worker to connect, by product id.
@@ -185,6 +187,12 @@ struct Links {
 }
 
 impl Links {
+	fn selected(&self, provider_id: &ProductId, link: &Arc<dyn FundingProviderLink>) -> bool {
+		self.by_provider
+			.get(provider_id)
+			.is_some_and(|held| Arc::ptr_eq(&held.link, link))
+	}
+
 	/// Link `generation` of `provider_id`, unless a later link replaced it.
 	fn current(&mut self, provider_id: &ProductId, generation: u64) -> Option<&mut Link> {
 		self.by_provider
@@ -410,8 +418,6 @@ pub struct FundingRegistry {
 	db: OnceLock<store::Db>,
 	/// Each provider's worker connection, and who waits for one.
 	links: Mutex<Links>,
-	/// The generation the next link takes.
-	next_generation: AtomicU64,
 	/// Each session's hold on its provider's worker, kept in line with the
 	/// sessions by [`Self::hold_workers`].
 	holding: Mutex<HashMap<String, WorkerHold>>,
@@ -566,22 +572,24 @@ impl FundingRegistry {
 
 	/// Take `link` as the way to call `provider_id`'s worker, in place of any
 	/// earlier one. Nothing is sent until [`Self::connected`], apart from
-	/// calls made in the meantime.
-	pub fn link(&self, provider_id: &ProductId, link: Arc<dyn FundingProviderLink>) {
-		let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
-		self.lock_links()
+	/// calls made in the meantime. Returns false if this link is already selected.
+	pub fn link(&self, provider_id: &ProductId, link: Arc<dyn FundingProviderLink>) -> bool {
+		let mut links = self.lock_links();
+		if links.selected(provider_id, &link) {
+			return false;
+		}
+		let generation = links.next_generation;
+		links.next_generation += 1;
+		links
 			.by_provider
 			.insert(provider_id.clone(), Link { link, generation, catch_up: CatchUp::Connecting });
+		true
 	}
 
 	/// Drop `link`, unless a newer one replaced it.
 	pub fn unlink(&self, provider_id: &ProductId, link: &Arc<dyn FundingProviderLink>) {
 		let mut links = self.lock_links();
-		if links
-			.by_provider
-			.get(provider_id)
-			.is_some_and(|held| Arc::ptr_eq(&held.link, link))
-		{
+		if links.selected(provider_id, link) {
 			links.by_provider.remove(provider_id);
 		}
 	}

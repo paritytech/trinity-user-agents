@@ -8,15 +8,6 @@
                 return
             }
 
-            switch event.route {
-            case let .log(body, attributes):
-                SentrySDK.logger.info(body, attributes: attributes.mapValues(\.sentryValue))
-            case .capture:
-                capture(event)
-            }
-        }
-
-        private func capture(_ event: HostEvent) {
             let sentryEvent = Event(level: event.level.sentryLevel)
             sentryEvent.message = SentryMessage(formatted: event.name)
             sentryEvent.logger = HostEvent.logTag
@@ -31,16 +22,6 @@
             }
 
             SentrySDK.capture(event: sentryEvent)
-        }
-    }
-
-    private extension HostLogLevel {
-        var sentryLevel: SentryLevel {
-            switch self {
-            case .info: .info
-            case .warning: .warning
-            case .error: .error
-            }
         }
     }
 

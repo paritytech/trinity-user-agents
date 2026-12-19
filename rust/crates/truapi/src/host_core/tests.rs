@@ -946,7 +946,7 @@ fn worker_connection_renders_and_receives_actions_without_a_session() {
 	);
 	let host = runtime.admin.product_runtime().clone();
 	assert!(
-		runtime.core.session_state().current().is_none(),
+		runtime.activity.core.session_state().current().is_none(),
 		"the fixture must be signed out for this test to mean anything"
 	);
 
@@ -987,6 +987,196 @@ fn worker_connection_renders_and_receives_actions_without_a_session() {
 	assert_eq!(truapi::versioned::IntoLatest::into_latest(delivered), published);
 }
 
+struct WorkerTestTransport;
+
+impl crate::WorkerTransport for WorkerTestTransport {
+	fn close(&self) {}
+}
+
+fn handshake_worker(runtime: &ProductRuntime) {
+	futures::executor::block_on(truapi::api::System::handshake(
+		runtime.admin.product_runtime().as_ref(),
+		&CallContext::default(),
+		latest::HostHandshakeRequest { codec_version: truapi::WIRE_CODEC_VERSION }.into(),
+	))
+	.unwrap();
+}
+
+#[test]
+fn funding_calls_follow_the_worker_socket_that_can_answer() {
+	let host = activated_signing_runtime(Arc::new(StubPlatform::default()));
+	let product = ProductId::for_test("ramp.testnet");
+	let (send, starts) = std::sync::mpsc::channel::<Arc<crate::WorkerAttempt>>();
+	assert!(host.workers().install_engine(Arc::new(send)), "the host needs a worker engine");
+	let _claim = host.hold_worker(&product).unwrap();
+	let attempt = starts.try_recv().unwrap();
+	let execution = host
+		.workers()
+		.open_execution::<_, WorkerOpenError>(&attempt, |execution| {
+			Ok((execution.clone(), Arc::new(WorkerTestTransport)))
+		})
+		.unwrap();
+	assert!(attempt.module_started(), "the worker is waiting for its first socket");
+	let open = || {
+		host.worker_product_runtime(&execution, Arc::new(RecordingSink::default()))
+			.unwrap()
+	};
+	let registry = host.services.funding();
+	let current = || registry.connected_link_besides(&product, None).now_or_never();
+	let wait_for_link = |besides: Option<&Arc<dyn FundingProviderLink>>| {
+		crate::test_support::finish(
+			crate::test_support::ANSWER_WAIT,
+			registry.connected_link_besides(&product, besides),
+		)
+	};
+	let first = open();
+	handshake_worker(&first);
+	let primary = wait_for_link(None);
+	let second = open();
+	assert!(
+		current().is_some_and(|link| Arc::ptr_eq(&primary, &link)),
+		"a socket cannot take funding calls until its handshake succeeds"
+	);
+	handshake_worker(&second);
+	let failed = wait_for_link(Some(&primary));
+	drop(second);
+	let retry = wait_for_link(Some(&failed));
+	assert!(Arc::ptr_eq(&primary, &retry), "a quote can retry on the surviving socket");
+	drop(first);
+	assert!(current().is_none(), "funding has no route after the last socket closes");
+}
+
+#[test]
+fn worker_handshakes_route_calls_only_after_attachment_and_to_the_live_socket() {
+	struct Engine {
+		starts: std::sync::mpsc::Sender<Arc<crate::WorkerAttempt>>,
+		first_start: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+	}
+	impl crate::WorkerEngine for Engine {
+		fn start(&self, attempt: Arc<crate::WorkerAttempt>) -> Arc<dyn crate::WorkerLaunch> {
+			self.starts.send(attempt).unwrap();
+			let gate = self.first_start.lock().unwrap().take();
+			if let Some(gate) = gate {
+				gate.recv().unwrap();
+			}
+			Arc::new(|| {})
+		}
+	}
+
+	let new_host = || {
+		let (config, _) = runtime_config("worker.dot");
+		HostRuntime::<PairingHost>::new(
+			Arc::new(StubPlatform::default()),
+			config,
+			Spawner::for_test(),
+		)
+	};
+	let host = Arc::new(new_host());
+	let (send, starts) = std::sync::mpsc::channel();
+	let (resume, gate) = std::sync::mpsc::channel();
+	assert!(
+		host.workers()
+			.install_engine(Arc::new(Engine { starts: send, first_start: Mutex::new(Some(gate)) })),
+		"a manager accepts its first engine"
+	);
+	let product = ProductId::for_test("worker.dot");
+	let start = std::thread::spawn({
+		let host = host.clone();
+		let product = product.clone();
+		move || host.hold_worker(&product).unwrap()
+	});
+	let attempt = starts.recv().unwrap();
+	let other = new_host();
+	let new_sink = || Arc::new(RecordingSink::default());
+	let connect = |execution: &Arc<crate::WorkerExecution>| {
+		let sink = new_sink();
+		let runtime = host.worker_product_runtime(execution, sink.clone()).unwrap();
+		handshake_worker(&runtime);
+		(runtime, sink)
+	};
+	let (execution, (first, first_sink)) = host
+		.workers()
+		.open_execution::<_, crate::WorkerOpenError>(&attempt, |execution| {
+			assert_eq!(
+				other.worker_product_runtime(execution, new_sink()).map(drop),
+				Err(crate::WorkerOpenError::WrongHost)
+			);
+			let socket = connect(execution);
+			assert!(attempt.module_started(), "a current attempt accepts its module start");
+			assert_eq!(host.workers().state(&product), crate::WorkerState::Pending);
+			Ok(((execution.clone(), socket), Arc::new(WorkerTestTransport)))
+		})
+		.unwrap();
+	assert_eq!(
+		host.workers().state(&product),
+		crate::WorkerState::Running { execution: execution.clone() }
+	);
+	let (second, second_sink) = connect(&execution);
+	let render = || {
+		execution.render_stream(latest::ProductRendererRenderRequest {
+			context: latest::RenderContext::PocketCard { card_id: "weather".into() },
+			payload: vec![],
+		})
+	};
+	let _newest = render().unwrap();
+	assert!(
+		first_sink.frames.lock().unwrap().is_empty(),
+		"a render goes only to the newest attached socket"
+	);
+	assert_eq!(second_sink.frames.lock().unwrap().len(), 1);
+	drop(second);
+	let _remaining = render().unwrap();
+	assert_eq!(first_sink.frames.lock().unwrap().len(), 1);
+	first.dispose();
+	assert_eq!(host.workers().state(&product), crate::WorkerState::Pending);
+	std::assert_matches!(render().map(drop), Err(ProductRuntimeError::NotConnected));
+	let pending = host.worker_product_runtime(&execution, new_sink()).unwrap();
+	let tap = Arc::new(RecordingDebugSink::default());
+	pending.set_debug_sink(ChannelId("pending".into()), tap.clone());
+	let send_frame = || {
+		deliver_render_frame(
+			&pending,
+			"old",
+			crate::frame::MESSAGE_TYPE_INTERRUPT,
+			crate::frame::encode_clean_interrupt(),
+		)
+	};
+	let received = || {
+		tap.events
+			.lock()
+			.unwrap()
+			.iter()
+			.filter(|(_, dir, _)| *dir == FrameDirection::In)
+			.count()
+	};
+	send_frame();
+	assert_eq!(received(), 1);
+	let opening = ConnectionAdapters::from_services(&host.services);
+	host.workers().reload(&product);
+	assert_eq!(
+		host.connect_worker(&execution, opening, new_sink()).map(drop),
+		Err(crate::WorkerOpenError::Closed)
+	);
+	assert_eq!(
+		host.worker_product_runtime(&execution, new_sink()).map(drop),
+		Err(crate::WorkerOpenError::Closed)
+	);
+	send_frame();
+	assert_eq!(
+		received(),
+		1,
+		"the retired socket stops serving frames while start is still returning"
+	);
+	resume.send(()).unwrap();
+	let claim = start.join().unwrap();
+	assert!(
+		pending.disposed.load(Ordering::Acquire),
+		"even a socket that never handshook was disposed"
+	);
+	drop(claim);
+	std::assert_matches!(render().map(drop), Err(ProductRuntimeError::Closed));
+}
+
 #[test]
 fn render_lifetime_is_independent_of_the_features_worker_claim() {
 	let (runtime, sink) = render_runtime();
@@ -995,7 +1185,7 @@ fn render_lifetime_is_independent_of_the_features_worker_claim() {
 	let owner =
 		crate::WorkerHold::acquire(services, &product).expect("the test stack serves the product");
 	let mut render = start_render(&runtime, "loyalty");
-	assert_eq!(services.worker_ledger.count(&product), 1);
+	assert_eq!(services.workers().count(&product), 1);
 
 	deliver_render_frame(
 		&runtime,
@@ -1005,11 +1195,11 @@ fn render_lifetime_is_independent_of_the_features_worker_claim() {
 	);
 	assert_eq!(poll_render(&mut render), core::task::Poll::Ready(None));
 	drop(render);
-	assert_eq!(services.worker_ledger.count(&product), 1);
+	assert_eq!(services.workers().count(&product), 1);
 
 	let _replacement = start_render(&runtime, "loyalty");
 	drop(owner);
-	assert_eq!(services.worker_ledger.count(&product), 0);
+	assert_eq!(services.workers().count(&product), 0);
 }
 
 /// A signed-out Worker runtime, which may render, and the sink holding the
@@ -1183,6 +1373,61 @@ fn poll_render(
 ) -> core::task::Poll<Option<Result<v01::RendererNode, truapi::CallError<v01::GenericError>>>> {
 	let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
 	render.poll_next_unpin(&mut cx)
+}
+
+#[test]
+fn only_pocket_redraws_are_recorded_on_their_side() {
+	use truapi::latest::{PocketCardSide, RenderContext, RendererNode};
+
+	struct FaceStore(Arc<Mutex<Vec<(PocketCardSide, RendererNode)>>>);
+	impl PocketFaceStore for FaceStore {
+		fn open_recorder(
+			&self,
+			_product: &ProductId,
+			_card: &str,
+			side: PocketCardSide,
+			_spawner: &Spawner,
+		) -> PocketFaceRecorder {
+			let faces = self.0.clone();
+			Box::new(move |tree| faces.lock().unwrap().push((side, tree.clone())))
+		}
+	}
+
+	let (runtime, sink) = render_runtime();
+	let faces = Arc::new(Mutex::new(Vec::new()));
+	let services = runtime.admin.product_runtime().connection().services();
+	assert!(
+		services.install_pocket_face_store(Arc::new(FaceStore(faces.clone()))),
+		"a fresh runtime must accept the test's face store"
+	);
+
+	let tree = |text: &str| RendererNode::String { text: text.into() };
+	for (context, text) in [
+		(RenderContext::PocketCard { card_id: "stamps".into() }, "Front"),
+		(RenderContext::PocketCardBack { card_id: "stamps".into() }, "Back"),
+		(RenderContext::InputWidget { candidate_id: "stamps".into() }, "Widget"),
+	] {
+		let index = sink.frames.lock().unwrap().len();
+		let mut render = runtime
+			.control()
+			.render(latest::ProductRendererRenderRequest { context, payload: vec![] })
+			.unwrap();
+		let item = truapi::versioned::renderer::ProductRendererRenderItem::from_latest(
+			tree(text),
+			RENDER_REQUEST_VERSION_EVERY_PRODUCT_DECODES,
+		);
+		deliver_render_frame(
+			&runtime,
+			&render_request_id(&sink, index),
+			crate::frame::MESSAGE_TYPE_RECEIVE,
+			item.encode(),
+		);
+		assert_eq!(poll_render(&mut render), core::task::Poll::Ready(Some(Ok(tree(text)))));
+	}
+	assert_eq!(
+		*faces.lock().unwrap(),
+		[(PocketCardSide::Front, tree("Front")), (PocketCardSide::Back, tree("Back"))]
+	);
 }
 
 #[test]
@@ -1578,10 +1823,10 @@ fn retired_worker_operation_calls_cannot_create_or_release_references() {
 		};
 		let reply = sink.frames.lock().unwrap().pop();
 		assert_eq!(reply, Some(response.encode()));
-		assert_eq!(host.worker_ledger().count(&product_id), 1);
+		assert_eq!(host.workers().count(&product_id), 1);
 	}
 	drop(claim);
-	assert_eq!(host.worker_ledger().count(&product_id), 0);
+	assert_eq!(host.workers().count(&product_id), 0);
 }
 
 #[test]

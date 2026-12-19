@@ -85,6 +85,12 @@ final class DebugSettingsViewController: UIViewController, ViewHolder {
             for: .touchUpInside
         )
 
+        rootView.featureFlagsButton.addTarget(
+            self,
+            action: #selector(actionShowFeatureFlags),
+            for: .touchUpInside
+        )
+
         rootView.resetTipsButton.addTarget(
             self,
             action: #selector(actionResetTips),
@@ -165,6 +171,10 @@ final class DebugSettingsViewController: UIViewController, ViewHolder {
 
     @objc func actionShowThemeSelection() {
         presenter.showThemeSelection()
+    }
+
+    @objc func actionShowFeatureFlags() {
+        presenter.showFeatureFlags()
     }
 
     @objc func actionResetTips() {

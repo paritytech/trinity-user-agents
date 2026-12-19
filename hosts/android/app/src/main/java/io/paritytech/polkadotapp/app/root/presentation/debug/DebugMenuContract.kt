@@ -15,6 +15,8 @@ interface DebugMenuContract {
 
     fun onProductBotsClick()
 
+    fun onFeatureFlagsClick()
+
     fun onPocketFacePreviewClick()
 
     fun onOpenSpaBrowserClick()
@@ -34,4 +36,10 @@ interface DebugMenuContract {
     fun onClearJWTTokenClick()
 
     fun onCoinageDebugWidgetsToggled(enabled: Boolean)
+
+    fun onLightClientToggled(enabled: Boolean)
+
+    fun onLightClientRestartConfirmed()
+
+    fun onLightClientRestartCancelled()
 }

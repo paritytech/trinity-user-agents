@@ -11,7 +11,8 @@ rust/crates/
                          feature); ships as WASM (browser/node); its `platform` module
                          holds the host syscall traits (storage, navigation, consent, ...),
                          its `privileged_product` module names the products every host trusts
-                         (Humanity, Jollity, Collectibles),
+                         (Humanity, Jollity, Collectibles) and what a host uses each for
+                         (placed chat, pinned Pocket card, Collectibles slot),
                          its `stack` module resolves the Trinity stack the host runs, the
                          core's only chain configuration, from the descriptor its build
                          bundles or from one it imports by link, and reads the host build
@@ -38,6 +39,10 @@ rust/crates/
                          `pgas_claims` module claims PGAS as deferred durable transactions
                          for NFT transfers to depend on, at most one active claim per
                          destination, each built from the signed-in session;
+                         its `product_transactions` module keeps the durable transactions
+                         products hand over through `Signing`, on Asset Hub and People,
+                         signed and retried with a product account's key, or tracked as signed,
+                         under each product's group and key;
                          its `public_profile` domain resolves and caches
                          profile records, and its `image_loader` reads the images they name
                          from Bulletin by CID and checks them; its `materials` module keeps
@@ -139,6 +144,10 @@ scripts/bundle-size.mjs    measure the JS/WASM of the asset groups given (raw, g
                            main's snapshot and comments the comparison on PRs
 scripts/refresh-host-import.sh
                            refresh a vendored host tree from its source repository
+scripts/publish-app-update-values.mjs
+                           set a nightly app's latest update-prompt build in Remote Config,
+                           touching nothing else in the template; the nightly workflows
+                           run it, docs/app-update-prompt.md says how
 scripts/host-papp-fixtures.ts
                            print host-papp's encoding of the SSO messages the core
                            pins, from a triangle-js-sdks checkout
@@ -355,16 +364,30 @@ Two ways to lose work that involve no pushing at all:
   create one with `gh label` or the web UI. `docs/labels.md` describes the
   system.
 
+## Host apps
+
+- Before writing code under `hosts/ios` or `hosts/android`, read that host's
+  `CLAUDE.md` and load the docs its `.claude/docs/README.md` routing table
+  names for the task. Host reviewers check changes against those rules.
+- Give a new host feature its own module. On Android that is a
+  `feature/<name>/api` and `impl` pair created with
+  `developer-tools/create_module.kts` and listed in `.github/CODEOWNERS`, and
+  `app` only wires it in. On iOS it is a VIPER module under
+  `polkadot-app/Modules/` created with `generate-viper-module.sh`.
+- Look for an existing helper before writing one, such as the `Urls` object in
+  Android's `common` module for URL checks.
+
 ## Host telemetry
 
 - Follow the Conventions section of `docs/design/host-telemetry.md` for anything
-  that sends telemetry from a host. Read it before adding an event, a log line
+  that sends telemetry from a host. Read it before adding a signal, a log line
   or a metric, and before touching a sender. It covers which Sentry product a
-  signal belongs in and how its level decides that, which field a captured
-  event is queried on, why every captured event sets a fingerprint, and what
-  the core's marker table decides. Its `Adding a signal` subsection shows what
-  a host event looks like on each host, how a core log line is registered and
-  raised, and how to check one in Sentry.
+  signal belongs in and why that follows from who raised it, which field a
+  captured event is queried on, why every captured event sets a fingerprint,
+  what goes on the trail an issue carries, and what the core's marker table
+  decides. Its `Adding a signal` subsection shows what a host signal looks like
+  on each host, how a core marker is registered and raised, and how to check
+  one in Sentry.
 - A funding fact the core emits is a `CoreEvent` under a `truapi.funding.*`
   marker whose entry in `markers.rs` documents its attributes, built in
   `runtime/funding_telemetry.rs`. The table keeps every one of them on the

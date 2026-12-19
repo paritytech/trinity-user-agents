@@ -21,8 +21,7 @@ private func makeHostBridge(
     let chainConnections = TrUAPIV2SpecConnectionPool(
         chainRegistry: chainRegistry,
         applicationHandler: MockApplicationHandler(),
-        dateProvider: MockDateProvider(),
-        logger: Logger.shared
+        dateProvider: MockDateProvider()
     )
     return RustHostRuntimeBridge(
         chainRegistry: chainRegistry,
@@ -141,6 +140,38 @@ private func makeDatabaseDirectory() throws -> String {
 }
 
 struct TrUAPIHostRuntimeProviderConfigTests {
+    @Test func aWorkerUpdateLeavesAnUnopenedSessionRuntimeUnopened() throws {
+        let provider = makeUnopenedProvider()
+
+        try provider.reloadWorker(of: ProductId("shop.dot"))
+    }
+
+    @Test func aWorkerConsumerCannotKeepItsSessionAlive() {
+        let workers: ProductWorkerRuntimeProvider
+        do {
+            let session = makeUnopenedProvider()
+            workers = ProductWorkerRuntimeProvider(host: session)
+        }
+
+        #expect(throws: CancellationError.self) { try workers.sharedRuntime() }
+    }
+
+    private func makeUnopenedProvider() -> TrUAPIHostRuntimeProvider {
+        TrUAPIHostRuntimeProvider(
+            chainRegistry: MockChainRegistry(),
+            entropyManager: FixedRootEntropyManager {
+                Issue.record("Unexpectedly opened the session runtime")
+                throw CancellationError()
+            },
+            settingsManager: InMemorySettingsManager(),
+            coreStorage: TrUAPILocalStorage.createCoreLocalStorage(defaults: makeHostDefaults()),
+            confirmationRouterFacade: ProductRoutersFacade.worker(),
+            workerEngine: NoWorkerEngine(),
+            fundingHandler: FundingService(logger: MockLogger()),
+            logger: Logger.shared
+        )
+    }
+
     /// The core reads the build config and verifies the bundled descriptor
     /// under its link before it starts, so a stack the core refuses leaves the
     /// app with no runtime and no product can open.
@@ -153,6 +184,6 @@ struct TrUAPIHostRuntimeProviderConfigTests {
             materialsEnabled: true
         )
 
-        _ = try TrUAPIHostRuntime(bridge: makeHostBridge(), runtimeConfig: config)
+        _ = try TrUAPIHostRuntime(bridge: makeHostBridge(), runtimeConfig: config, workerEngine: NoWorkerEngine())
     }
 }

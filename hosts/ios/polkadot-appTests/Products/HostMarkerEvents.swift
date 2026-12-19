@@ -2,8 +2,17 @@ import Foundation
 import IssueMonitoring
 @testable import polkadot_app
 
-/// What `GameReminderDiagnostics.testOrigin` becomes in a marker event, which is the table's shared
-/// host origin group.
+/// The build every host-event suite describes to the table.
+let testHostEventOrigin = HostEventOrigin(
+    launchID: UUID(uuidString: "D93FE846-8F3C-4CFA-A440-402B6F7B43D3")!,
+    osVersion: "26.5",
+    appVersion: "1.2.3",
+    appBuild: 456,
+    appVariant: "test"
+)
+
+/// What `testHostEventOrigin` becomes in a marker event, which is the table's shared host origin
+/// group.
 ///
 /// Every key is written here rather than read back from the record, so a key a host stops offering,
 /// or one the table never declared, fails the tests that assert against it. It lives in one place so
@@ -18,6 +27,34 @@ let hostOriginTags = [
 
 /// The origin keys that are counts rather than text, so Sentry holds them as extras.
 let hostOriginExtras: [String: HostEventValue] = ["host.app_build": .integer(456)]
+
+/// The trail entry the core's marker table builds for `target`.
+///
+/// It carries the same declared attributes as that marker's event, each in the
+/// shape a trail holds it, so a key the table stops declaring fails here too.
+func expectedHostMarkerCrumb(
+    _ target: String,
+    level: HostLogLevel,
+    attributes: [String: HostLogAttribute] = [:]
+) -> RecordingHostBreadcrumbRecorder.Crumb {
+    var declared: [String: HostLogAttribute] = [:]
+
+    for (key, value) in hostOriginTags {
+        declared[key] = .text(value)
+    }
+
+    for (key, value) in hostOriginExtras {
+        if case let .integer(number) = value {
+            declared[key] = .count(number)
+        }
+    }
+
+    return RecordingHostBreadcrumbRecorder.Crumb(
+        marker: target,
+        level: level,
+        attributes: declared.merging(attributes) { _, new in new }
+    )
+}
 
 /// The host event the core's marker table builds for `target`, spelled out field by field.
 func expectedHostMarkerEvent(

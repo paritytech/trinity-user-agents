@@ -8,8 +8,9 @@ use rusqlite::Connection;
 
 use super::{
 	dao,
-	keys::{ItemKey, ItemSlot},
+	keys::{ItemKey, ItemSecret},
 	purse::PurseId,
+	revoke_hint::RevokeDetectionHint,
 	scarcity::MoveBudget,
 	standing::{IdleItem, ItemRefusal, idle_items},
 };
@@ -28,6 +29,16 @@ pub struct HandoffRequest {
 	pub keys: BTreeSet<ItemKey>,
 	/// Names the handoff. No other handoff may use it.
 	pub tag: HandoffTag,
+}
+
+/// The secret of one handed-off item, as the seal receives it.
+pub struct HandedOffItem {
+	/// The item's secret.
+	pub secret: ItemSecret,
+	/// Where the item's NFT stands at its key, for the recipient to tell a
+	/// revoke that took the NFT from an NFT that has not arrived. `None` before the
+	/// tracker recorded the NFT's revision.
+	pub revoke_hint: Option<RevokeDetectionHint>,
 }
 
 /// Why a handoff did not happen. Nothing was written.
@@ -61,18 +72,18 @@ pub enum HandoffError<E> {
 
 /// Checks that the tag of `request` is unused, every key is idle in its
 /// purse and its NFT has a fee-less move left under `budget` for the
-/// recipient's import, and returns the slot of each key, in order.
+/// recipient's import, and returns each key as it stands, in order.
 pub fn validate_handoff<E>(
 	conn: &Connection,
 	request: &HandoffRequest,
 	budget: &MoveBudget,
-) -> Result<Vec<ItemSlot>, HandoffError<E>> {
+) -> Result<Vec<IdleItem>, HandoffError<E>> {
 	if dao::handoff_tag_in_use(conn, &request.tag)? {
 		return Err(HandoffError::TagInUse(request.tag.clone()));
 	}
 	let items = idle_items::<HandoffError<E>>(conn, request.from, &request.keys)?;
 	validate_item_movable_by_recipient(&items, budget)?;
-	Ok(items.into_iter().map(|item| item.slot).collect())
+	Ok(items)
 }
 
 /// Checks that every one of `items` has a fee-less move left under `budget`
@@ -96,16 +107,20 @@ fn validate_item_movable_by_recipient<E>(
 	Err(HandoffError::ItemsMovesExhausted(exhausted))
 }
 
-/// Records every key of `request` as handed off, after checking again that the
-/// tag is unused and every key is idle with a fee-less move left.
+/// Records each key of `sealed` as handed off at the revision the cheque was
+/// sealed with. Checks again first that the tag of `request` is unused and
+/// every key is idle with a fee-less move left.
 pub fn record_handoff<E>(
 	tx: &rusqlite::Transaction<'_>,
 	request: &HandoffRequest,
 	budget: &MoveBudget,
+	sealed: &[IdleItem],
 ) -> Result<(), HandoffError<E>> {
 	validate_handoff::<E>(tx, request, budget)?;
-	let keys: Vec<ItemKey> = request.keys.iter().copied().collect();
-	Ok(dao::insert_handoffs(tx, &keys, &request.tag)?)
+	for item in sealed {
+		dao::insert_handoff(tx, &item.key, item.revision, &request.tag)?;
+	}
+	Ok(())
 }
 
 #[cfg(test)]

@@ -179,7 +179,7 @@ it cannot describe. Every variant is covered by
 ### Threading contract
 
 - **Prompt-driven callbacks** (`confirmUserAction`, `devicePermission`, `remotePermission`, `navigateTo`, `featureSupported`) are `suspend` and awaited by the core — they may stay pending until the user decides.
-- **Dispatcher-thread callbacks** (chain, theme, storage, core log) run inline and **must return promptly** — no blocking work. Chain I/O goes through `RpcChainProvider`, which dials each node through a truapi-provider `ChainProvider.withRpcNodes` off the dispatcher thread, one per bridge so each notifies the runtime or execution it dials for; theme is served from a cached value.
+- **Dispatcher-thread callbacks** (chain, theme, storage, core log) run inline and **must return promptly** — no blocking work. Chain I/O goes through `CoreChainConnections`, which opens a chain on the shared `LightClient` when it serves the chain and otherwise dials each node through a truapi-provider `ChainProvider.withRpcNodes`, off the dispatcher thread, one per bridge so each notifies the runtime or execution it dials for; theme is served from a cached value.
 - `devicePermissionStatus` and `currentLocale` are left on the shell defaults (not applicable / system locale) — wire them when a product needs them.
 
 ### Stack
@@ -222,7 +222,7 @@ namespaced per product. Don't bypass them. The `Prefs*` pair in the binding's
 ## JsRuntime — abstraction over the JS engine
 
 `feature/products/impl/.../jsRuntime/JsRuntime.kt` runs a product's worker in the hidden WebView that
-`TrUAPIWorkerSupervisor` drives. Today there's `WebViewRuntime` (Android WebView). **Code consuming a
+`WebViewWorkerHost` launches. Today there's `WebViewRuntime` (Android WebView). **Code consuming a
 `JsRuntime` must not assume WebView semantics.**
 
 ### WebView ownership
@@ -276,7 +276,7 @@ Seams, all in `feature/products/api/.../domain/pocket/`:
 - `PocketCollection` — `observeCards()` and user removal, backed by the collection the core keeps in its database
   (`CorePocketCardRepository` over the runtime's `pocketCards()`, `addPocketCard`, `removePocketCard` and
   `pocketCardFace`). One pinned card, Humanity on the personhood product, is pinned by the core itself on its stack's
-  network (`pinnedPocketCards` lists it) and has a bundled face in `AssetPinnedPocketCards`; added cards are stored with the face they were
+  network (`PrivilegedProducts.pinnedCards` reads it from the stack's `privilegedProducts()`) and has a bundled face in `AssetPinnedPocketCards`; added cards are stored with the face they were
   approved with. Balance and Scarcity are not pinned: the products behind them publish no Pocket cards, and the host
   already draws its own native cards for that ground. The core keeps the newest face of every card, pinned ones
   included, from each Pocket card render, so a card wears what its product last drew rather than the bundled
@@ -306,14 +306,11 @@ Seams, all in `feature/products/api/.../domain/pocket/`:
   served the product's `widget` executable, or its app when the product publishes no widget.
 
 Core side (`feature/products/impl/.../domain/truapi/`):
-- `TrUAPIWorkerSupervisor` starts a product's worker on the core's `Start` transition (runtime bridge
-  `requestWorkerTransition`): hidden `ChatWebViewProvider` WebView, `openProductExecution(WORKER)` through
-  `ProductTrUAPIHostBridge.attach(kind = WORKER)`, bootstrap at document start, entry module by URL. `Stop` tears it
-  down.
-- `TrUAPIPocketFaceStreams` takes one `claimWorker` claim per collected face, opens `render` on
-  `RenderContext.PocketCard`, retries the first `render` while the worker's client is still connecting, and publishes
-  renderer actions. The core serves a product's Pocket calls from its own collection, so the worker's execution takes
-  no Pocket callback.
+- Rust calls `WebViewWorkerHost.start(attempt)`. The host returns a launch while its coroutine builds
+  the hidden WebView, opens the execution through the attempt and starts the entry module. Chat and Pocket can
+  share that worker. Rust calls `stop()` on the returned launch to cancel startup and dispose its WebView.
+- `TrUAPIPocketFaceStreams` holds a claim while a face is collected. It observes `workerExecutionState` and
+  opens the render stream on each running execution. The core serves Pocket calls from its own collection.
 - Deeplinks are classified by the core's `parse_navigate` behind `PocketDeeplinkParser`; card ids and titles are
   screened at manifest load by the core's `screenPocketCardId` and `screenPocketCardTitle`.
 
@@ -323,12 +320,25 @@ draws its face live and gives it up on its Remove button.
 ### Host-placed chat
 
 The chat analogue of the pinned card. `HostPlacedProducts` (`feature/products/impl/.../domain/bot/external/`) lists
-the products the core places in chat (`hostPlacedChats`), Jollity on the game product, and `ProductExternalExtensionProvider`
+the products the core places in chat (`PrivilegedProducts.chats`, read from the stack's `privilegedProducts()`), Jollity on the game product, and `ProductExternalExtensionProvider`
 unions them with the installed chat products, placed first and listed once when the user also installed one. Nothing
 is written to the product tables, so nothing can uninstall them, and the product the registry sees never changes, so
 the worker is not restarted over a resolved name. A placed product's chat extension holds the worker like any other,
 and the product registers its rooms through its own `createRoom`. A host-placed chat is pinned above the rest
 (`ProductChatPreviewDelegate`, through `Order.PinToTop`, for the `PlacedByHost` origin) and its menu offers no removal.
+
+### Privileged product archives
+
+`PrivilegedProducts` reads `privilegedProducts()` on the injected `Stack?`, the one the app bundles; with no stack it
+names none. The placed chats, the pinned cards, the Collectibles page and `ReservedProductIds.game` come from it, and
+`ReservedProductIds.personhood` is the stack's `personhoodProductId()`. A product the host derives keys under is told
+by its id (`productIdName`, `personhoodProductId()`), never by its place in the list or by its usage.
+
+`PrivilegedProductArchivesRefresher` downloads their archives before first open: at launch in the foreground and on
+every return to the foreground. Each refresh downloads the latest version through `DotNsResolver.prefetch`, which is
+used from the next launch; an open product keeps the version it opened with. A failure is logged, and the next return
+tries again; a return also cancels a round still downloading. `RealDotNsResolver` locks a download per content hash,
+so a prefetch never holds back a product the user opens under another hash.
 
 ---
 

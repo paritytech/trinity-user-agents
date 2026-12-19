@@ -140,7 +140,7 @@ pub enum NftPurseChequeRecipient {
 /// Items handed off to a recipient.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub struct NftPurseCheque {
-	/// Cheque format version, `0`.
+	/// Cheque format version, `1`.
 	pub version: u8,
 	/// Cheque id.
 	pub id: NftPurseChequeId,

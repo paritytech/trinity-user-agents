@@ -129,16 +129,13 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.TrUA
 import io.paritytech.polkadotapp.feature_products_impl.domain.usecase.RealResolveProductUseCase
 import io.paritytech.polkadotapp.feature_products_impl.domain.usecase.ResolveProductUseCase
 import io.paritytech.polkadotapp.feature_products_impl.domain.webView.ProductServingHostResolver
-import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductWorkerRefCounter
-import io.paritytech.polkadotapp.feature_products_impl.domain.worker.RealProductWorkerRefCounter
-import io.paritytech.polkadotapp.feature_products_impl.domain.worker.RealWorkerBootFactory
-import io.paritytech.polkadotapp.feature_products_impl.domain.worker.WorkerBootFactory
 import io.paritytech.polkadotapp.feature_products_impl.presentation.deeplink.NotificationSettingsDeepLinkHandler
 import io.paritytech.polkadotapp.feature_products_impl.presentation.deeplink.PocketDeepLinkHandler
 import io.paritytech.polkadotapp.feature_products_impl.presentation.deeplink.PocketScanContentParser
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.FundingIconImageLoaderRegistrar
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.FundingSessionPresenter
 import io.paritytech.polkadotapp.feature_products_impl.presentation.initialization.FundingResumeInitializer
+import io.paritytech.polkadotapp.feature_products_impl.presentation.initialization.PrivilegedProductArchivesRefresher
 import io.paritytech.polkadotapp.feature_products_impl.presentation.initialization.TopUpResumeInitializer
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
 import io.paritytech.polkadotapp.feature_products_impl.presentation.spaBrowser.SpaBrowserFragment
@@ -269,19 +266,16 @@ internal interface ProductsModule {
     fun bindTopUpRepository(impl: RealTopUpRepository): TopUpRepository
 
     @Binds
-    @Singleton
-    fun bindProductWorkerRefCounter(impl: RealProductWorkerRefCounter): ProductWorkerRefCounter
-
-    @Binds
-    fun bindWorkerBootFactory(impl: RealWorkerBootFactory): WorkerBootFactory
-
-    @Binds
     @IntoSet
     fun bindTopUpResumeInitializer(impl: TopUpResumeInitializer): AppInitializer
 
     @Binds
     @IntoSet
     fun bindFundingResumeInitializer(impl: FundingResumeInitializer): AppInitializer
+
+    @Binds
+    @IntoSet
+    fun bindPrivilegedProductArchivesRefresher(impl: PrivilegedProductArchivesRefresher): AppInitializer
 
     @Binds
     fun bindProductAccountOrigins(impl: RealProductAccountOrigins): ProductAccountOrigins

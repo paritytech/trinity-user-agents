@@ -16,9 +16,6 @@ import io.paritytech.polkadotapp.feature_account_api.data.repository.AccountRepo
 import io.paritytech.polkadotapp.feature_account_api.data.storage.accountSecrets.AccountSecretsStorage
 import io.paritytech.polkadotapp.feature_account_impl.data.storage.accountSecrets.RealAccountSecretsFactory
 import io.paritytech.polkadotapp.feature_account_impl.domain.usecase.RealSharedSecretDerivationUseCase
-import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTld
-import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTldProvider
-import io.paritytech.polkadotapp.feature_products_api.model.derivation.ReservedProductIds
 import io.paritytech.polkadotapp.feature_products_impl.domain.derivation.ReservedProductAccountDerivationProvider
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIStack
 import io.paritytech.polkadotapp.feature_sso_impl.data.encryption.SsoDerivationDomains
@@ -31,11 +28,14 @@ import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.PermissionDecision
 import uniffi.truapi.ProductExecutionConfig
 import uniffi.truapi.RemotePermission
+import uniffi.truapi.Stack
 import kotlin.io.path.createTempDirectory
 
 // sr25519 needs its native library, so this runs on a device rather than the JVM.
 @RunWith(AndroidJUnit4::class)
 class SsoTransportIdentityTest {
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+
     private val mnemonic = MnemonicCreator.fromWords(
         "bottom drive obey lake curtain smoke basket hold race lonely fit walk",
     )
@@ -47,7 +47,8 @@ class SsoTransportIdentityTest {
      */
     @Test
     fun theCoreAcceptsTheKeysTheAppAnswersPairedHostsWith() = runBlocking<Unit> {
-        val walletAccountPath = ReservedProductAccountDerivationProvider(tldProvider, ReservedProductIds::personhood)
+        val stack = Stack.openBundled(TrUAPIStack.bundled(context))
+        val walletAccountPath = ReservedProductAccountDerivationProvider { stack.personhoodProductId() }
             .provideDerivationPath()
         val statementAccountId = RealAccountSecretsFactory()
             .create(mnemonic, EncryptionType.SR25519, walletAccountPath)
@@ -62,7 +63,6 @@ class SsoTransportIdentityTest {
     }
 
     private fun coreRuntime(): TrUAPIHostRuntime {
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
         return TrUAPIHostRuntime(
             InertHostBridge,
             HostRuntimeConfig(
@@ -71,16 +71,8 @@ class SsoTransportIdentityTest {
                 databaseDirectory = createTempDirectory(context.cacheDir.toPath(), "truapi").toString(),
                 localSessionSecret = mnemonic.entropy,
             ),
+            NoWorkers,
         )
-    }
-
-    // On a device mockk hands a suspend function's Result back wrapped twice, so this double is written by hand.
-    private val tldProvider = object : DotNsTldProvider {
-        private val tld = requireNotNull(DotNsTld.parse(DEBUG_STACK_TLD))
-
-        override fun currentTldOrNull() = tld
-
-        override suspend fun getTld() = Result.success(tld)
     }
 
     private val accounts: AccountRepository = mockk {
@@ -121,8 +113,5 @@ class SsoTransportIdentityTest {
 
     private companion object {
         const val WALLET_META_ID = 1L
-
-        // The TLD of previewnet, the stack `stacks/preview.build.json` makes debug builds bundle.
-        const val DEBUG_STACK_TLD = "testnet"
     }
 }

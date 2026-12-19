@@ -44,7 +44,9 @@ pub mod api;
 mod dotns_name;
 pub mod markers;
 mod privileged_product;
-pub use privileged_product::PrivilegedProduct;
+pub use privileged_product::{
+	PinnedCard, PlacedChat, PrivilegedProduct, PrivilegedProductEntry, PrivilegedProductUsage,
+};
 mod product_id;
 pub use product_id::{ExecutableKind, PRODUCT_ID_MAX_BYTES, ProductId, ProductIdError};
 pub mod v01;
@@ -83,7 +85,8 @@ pub mod latest {
 		ChatActions, ChatBotRegistrationStatus, ChatCustomMessage, ChatFile, ChatMedia,
 		ChatMessageContent, ChatReaction, ChatRichText, ChatRoom, ChatRoomParticipation,
 		CodeFormat, ColorToken, ColumnProps, ContactHandle, ContactPickOutcome, ContentAlignment,
-		ContextualAlias, DerivationIndex, Dimensions, DurableTransactionName,
+		ContextualAlias, DerivationIndex, Dimensions, DurableGroup, DurableTransactionFailure,
+		DurableTransactionName, DurableTransactionState, DurableTransactionStatus,
 		FUNDING_DEPOSIT_URI_MAX_BYTES, FUNDING_DETAIL_MAX_BYTES, FUNDING_DETAIL_MAX_CHARS,
 		FundingAssignment, FundingCancelAnswer, FundingCancelDecision, FundingDeposit,
 		FundingDetail, FundingDirection, FundingFact, FundingFailure, FundingFrameOutcome,
@@ -96,14 +99,14 @@ pub mod latest {
 		NftPurseChequeId, NftPurseChequeRecipient, NftPurseChequeRecord, NftPurseClearedItem,
 		NftPurseClearingReference, NftPurseId, NftPurseIdempotencyKey, NftPurseInfoPage,
 		NftPurseItemKey, NftPurseOwner, NftPursePaymentTransmissionChannel, NftPursePurse,
-		NftPurseReceiveKey, NftPurseStatus, OperationStartedResult, Parameter, PaymentTopUpSource,
-		PocketCard, PocketCardSide, ProductAccount, ProductAccountId, ProductProofContext,
-		RawPayload, RegisteredRingVrfKey, RemotePermission, RendererNode, ResourceAllocationError,
-		RetryRules, RetryableFailures, RingLocation, RingLocationJunction, RingVrfKeyDisclosure,
-		RowProps, RuntimeApi, RuntimeSpec, RuntimeType, ScanOutcome, Shape, SignedStatement, Size,
-		Statement, StatementProof, StatementTopic, StorageQueryItem, StorageQueryType,
-		StorageResultItem, TextFieldProps, TextProps, ThemeName, ThemeVariant, TransactionOrigin,
-		TxPayloadExtension, TypographyStyle, VerticalAlignment, VrfSignature, X25519PublicKey,
+		NftPurseReceiveKey, OperationStartedResult, Parameter, PaymentTopUpSource, PocketCard,
+		PocketCardSide, ProductAccount, ProductAccountId, ProductProofContext, RawPayload,
+		RegisteredRingVrfKey, RemotePermission, RendererNode, ResourceAllocationError, RetryRules,
+		RetryableFailures, RingLocation, RingLocationJunction, RingVrfKeyDisclosure, RowProps,
+		RuntimeApi, RuntimeSpec, RuntimeType, ScanOutcome, Shape, SignedStatement, Size, Statement,
+		StatementProof, StatementTopic, StorageQueryItem, StorageQueryType, StorageResultItem,
+		TextFieldProps, TextProps, ThemeName, ThemeVariant, TransactionOrigin, TxPayloadExtension,
+		TypographyStyle, VerticalAlignment, VrfSignature, X25519PublicKey,
 	};
 
 	pub use crate::v02::{
@@ -115,6 +118,8 @@ pub mod latest {
 		ChatRoomFooter, ChatRoomMetadata, ChatRoomPreview, ChatRoomRegistrationStatus,
 		ChatUserAction, GameReminderPermission, RenderContext,
 	};
+
+	pub use crate::v03::{NftPurseFailedItem, NftPurseFailureReason, NftPurseStatus};
 
 	pub use crate::versioned::{
 		account::latest::*, chain::latest::*, chat::latest::*, coin_payment::latest::*,
@@ -459,7 +464,6 @@ cfg_select! {
 		pub mod store;
 
 		#[cfg(not(target_arch = "wasm32"))]
-		#[macro_use]
 		pub mod durable;
 
 		#[cfg(not(target_arch = "wasm32"))]
@@ -486,6 +490,9 @@ cfg_select! {
 		mod pocket_cards;
 
 		#[cfg(not(target_arch = "wasm32"))]
+		mod product_transactions;
+
+		#[cfg(not(target_arch = "wasm32"))]
 		mod bulletin_lookup;
 
 		#[cfg(not(target_arch = "wasm32"))]
@@ -500,18 +507,16 @@ cfg_select! {
 
 		pub use host_core::{
 			ChannelId, DebugEvent, DebugSink, FrameDirection, FrameSink, HostAdmin, HostRuntime,
-			ProductRuntime, ProductRuntimeControl, ProductRuntimeError,
+			PocketFaceRecorder, PocketFaceStore, ProductRuntime, ProductRuntimeControl,
+			ProductRuntimeError,
 		};
 		pub use host_internal::{
 			bulletin::{BitswapError, bitswap_get, preimage_key},
 			extrinsic::Sr25519Signer,
 		};
-		pub use host_logic::{
-			session::{
-				ExternalPairedSession, SsoSessionInfo, decode_persisted_session,
-				encode_external_paired_session,
-			},
-			worker::{WorkerLedger, WorkerTransition},
+		pub use host_logic::session::{
+			ExternalPairedSession, SsoSessionInfo, decode_persisted_session,
+			encode_external_paired_session,
 		};
 		pub use host_rpc_client::HostRpcClient;
 		pub use image_loader::{ImageError, LoadedImage, check_image};
@@ -524,7 +529,7 @@ cfg_select! {
 		#[cfg(not(target_arch = "wasm32"))]
 		pub use native::{
 			NativeMaterialsObserver, NativeMaterialsResolution, NativePublicProfileObserver,
-			NativeRendererObserver, NativeSubscription, WsBridgeEndpoint, WsBridgeStartError,
+			NativeSubscription, WsBridgeEndpoint, WsBridgeStartError,
 		};
 		#[cfg(not(target_arch = "wasm32"))]
 		pub use native_debug::{DebugSinkError, WsDebugSink};
@@ -541,11 +546,15 @@ cfg_select! {
 		};
 		pub use runtime::{
 			AnnouncedPairing, DevicePairingObserver, FundingFeed, MAX_PAIRING_METADATA_CHARS,
-			PairedSsoPeer, PairingHost, PairingProposal, PairingProposalMetadata, ResponderExit,
-			ResumePairingError, SigningHost, StatementRenewalTarget, WorkerHold,
+			PairedSsoPeer, PairingHost, PairingProposal, PairingProposalMetadata, RendererObserver,
+			ResponderExit, ResumePairingError, SigningHost, StatementRenewalTarget, WorkerHold,
 			login_failure::reports_exhausted_period,
 			product_manifest::{encode_cached_root_manifest, worker_manifest_cache_key},
 			statement_allowance,
+			worker_manager::{
+				WorkerAttempt, WorkerCrashObserver, WorkerEngine, WorkerExecution, WorkerLaunch,
+				WorkerManager, WorkerObserver, WorkerOpenError, WorkerState, WorkerTransport,
+			},
 		};
 		pub use unix_time::current_unix_millis;
 
