@@ -160,6 +160,28 @@ async function run() {
       errors.push("unexpected browser request");
       return route.abort();
     });
+    // Holds the answers to edits while `held` is set, so the user can act before an edit is answered.
+    let held = null;
+    await page.routeWebSocket(/\/chat\/ws$/, (socket) => {
+      const server = socket.connectToServer();
+      const edits = new Set();
+      socket.onMessage((message) => {
+        const op = JSON.parse(message);
+        if (op.op === "edit") edits.add(op.reqId);
+        server.send(message);
+      });
+      server.onMessage((message) => {
+        const frame = JSON.parse(message);
+        if (held && edits.has(frame.reqId)) held.push(() => socket.send(message));
+        else socket.send(message);
+      });
+    });
+    const holdEdits = () => { held = []; };
+    const releaseEdits = () => {
+      const answers = held;
+      held = null;
+      for (const answer of answers) answer();
+    };
     page.setDefaultTimeout(12_000);
     await Promise.all([relay && notice(relay, /: 2 connected/), page.goto(url)]);
     await expect(page.locator("#worker")).toContainText("running", { timeout: 30_000 });
@@ -254,9 +276,63 @@ async function run() {
     await expect(page.locator("#banner")).toContainText("Editing missing-message");
     await page.locator("#banner button").click();
     await expect(page.locator("#input")).toHaveValue("");
+    // The user leaves an edit before its answer arrives. The late answer must not clear what the user did
+    // since, and the edit text must never stay behind to go out as a new message or a reply.
+    const input = page.locator("#input");
+    const banner = page.locator("#banner");
+    const first = page.locator(`#thread .msg.person[data-message-id="${message.messageId}"]`);
+    const editHeld = async (target, text) => {
+      holdEdits();
+      await select(target, "Edit");
+      await send(text);
+      await expect.poll(() => held.length).toBe(1);
+      await expect.poll(() => changes.at(-1)).toMatchObject({ kind: "edit", messageId: message.messageId, text });
+    };
+    await editHeld(first, "held edit");
+    await input.press("Escape");
+    await expect(input).toHaveValue("");
+    await expect(banner).toBeHidden();
+    await input.fill("typed after leaving the edit");
+    releaseEdits();
+    await expect(first.locator(".text")).toHaveText("held edit");
+    await expect(input).toHaveValue("typed after leaving the edit");
+    await expect(banner).toBeHidden();
+    await input.fill("");
+    await editHeld(first, "held before a reply");
+    await select(edited, "Reply");
+    await expect(input).toHaveValue("");
+    await expect(banner).toContainText(`Replying to ${replyId}`);
+    releaseEdits();
+    await expect(first.locator(".text")).toHaveText("held before a reply");
+    await expect(input).toHaveValue("");
+    await expect(banner).toContainText(`Replying to ${replyId}`);
+    await page.locator("#banner button").click();
+    holdEdits();
+    await select(first, "Edit");
+    await send("edit of the first message");
+    await expect.poll(() => held.length).toBe(1);
+    await select(edited, "Edit");
+    releaseEdits();
+    await expect.poll(() => changes.at(-1)).toMatchObject({ kind: "edit", text: "edit of the first message" });
+    await expect(input).toHaveValue("edited reply");
+    await expect(banner).toContainText(`Editing ${replyId}`);
+    await input.press("Escape");
+    await expect(page.locator("#status")).toHaveText("");
+    holdEdits();
+    await page.evaluate(() => { state.editing = "missing-message"; renderFooter(roomOf(state.selected)); });
+    await send("refused while held");
+    await expect.poll(() => held.length).toBe(1);
+    await page.locator("#banner button").click();
+    await input.fill("typed after cancelling");
+    releaseEdits();
+    await expect(page.locator("#status")).toContainText("edit:");
+    await expect(input).toHaveValue("typed after cancelling");
+    await expect(banner).toBeHidden();
+    await input.fill("");
+    assert.equal(messages.length, 2, "leaving an edit never posts its text");
     if (product) {
       await select(edited, "Delete");
-      await expect.poll(() => changes[3]).toMatchObject({ kind: "delete", messageId: replyId });
+      await expect.poll(() => changes.at(-1)).toMatchObject({ kind: "delete", messageId: replyId });
       await expect(edited).toHaveCount(0);
     }
     await send("x".repeat(16 * 1024 + 1));

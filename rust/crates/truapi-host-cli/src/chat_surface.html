@@ -774,8 +774,7 @@ function renderRoom(forceBottom, anchor) {
   if (state.editing || state.replyTo) {
     const target = messages.find((msg) => msg.messageId === (state.editing || state.replyTo));
     if (target && failedSend(target)) {
-      if (state.editing) $("input").value = "";
-      state.editing = null;
+      leaveEdit();
       state.replyTo = null;
     }
   }
@@ -930,7 +929,7 @@ function renderFooter(room) {
     banner.appendChild(el("span", null, `${state.editing ? "Editing" : "Replying to"} ${target}: ${quoteText(msg) || ""}`));
     const cancel = el("button", null, "✕");
     cancel.type = "button";
-    cancel.onclick = () => { if (state.editing) input.value = ""; state.editing = null; state.replyTo = null; renderFooter(room); };
+    cancel.onclick = () => { leaveEdit(); state.replyTo = null; renderFooter(room); };
     banner.appendChild(cancel);
   }
 }
@@ -985,6 +984,13 @@ function submit() {
     return;
   }
   postText(room, text, state.replyTo);
+}
+
+// Leaving an edit drops its text with it, also while the edit is on its way,
+// so that text never goes out as a new message or as a reply.
+function leaveEdit() {
+  if (state.editing) $("input").value = "";
+  state.editing = null;
 }
 
 // Keep the edit in the input until the store takes it, so an edit the store
@@ -1060,7 +1066,7 @@ function menuItems(room, msg) {
     items.push(menuItem("Discard", () => act("discard"), { id: "Discard", destructive: true }));
     return items;
   }
-  items.push(menuItem("Reply", () => { state.replyTo = msg.messageId; state.editing = null; renderFooter(room); $("input").focus(); }, { id: "Reply" }));
+  items.push(menuItem("Reply", () => { leaveEdit(); state.replyTo = msg.messageId; renderFooter(room); $("input").focus(); }, { id: "Reply" }));
   if (mine && msg.body && (msg.body.type === "Text" || (msg.body.type === "RichText" && msg.body.text != null))) {
     items.push(menuItem("Edit", () => { state.editing = msg.messageId; state.replyTo = null; $("input").value = msg.body.text; renderFooter(room); $("input").focus(); }, { id: "Edit" }));
   }
@@ -1242,7 +1248,7 @@ function handle(frame) {
       state.messages.set(frame.roomId, messagesOf(frame.roomId).filter((m) => m.messageId !== frame.messageId));
       // A message id is unique in its room only.
       if (frame.roomId === state.selected) {
-        if (state.editing === frame.messageId) { state.editing = null; $("input").value = ""; }
+        if (state.editing === frame.messageId) leaveEdit();
         if (state.replyTo === frame.messageId) state.replyTo = null;
         renderRoom(false);
       }
@@ -1286,7 +1292,7 @@ function handle(frame) {
 $("compose").onsubmit = (event) => { event.preventDefault(); submit(); };
 $("input").onkeydown = (event) => {
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); submit(); }
-  if (event.key === "Escape") { state.editing = null; state.replyTo = null; renderFooter(roomOf(state.selected)); }
+  if (event.key === "Escape") { leaveEdit(); state.replyTo = null; renderFooter(roomOf(state.selected)); }
 };
 $("thread").onscroll = () => {
   const room = roomOf(state.selected);
