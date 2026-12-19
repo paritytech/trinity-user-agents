@@ -150,7 +150,8 @@ holds and sends the user's actions. The newest page includes live changes
 and confirmed sends that arrived while it loaded. A quote can load older
 pages. Closing the room ends a jump waiting for the first page. Pages and
 actions waiting for a Worker do not cross a new room declaration, even if
-the product reuses the same room id and configuration. A registration
+the product reuses the same room id and configuration. Switching to host
+storage and back closes the old screen and cancels both waits. A registration
 prefers that Worker only for the current declaration and signing session.
 The store checks the message source again when it writes a post or a
 preview that names the user.

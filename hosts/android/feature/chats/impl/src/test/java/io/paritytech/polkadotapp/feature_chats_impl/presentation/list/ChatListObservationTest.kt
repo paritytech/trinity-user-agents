@@ -8,12 +8,12 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.interactors.ChatListI
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.Chat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -48,7 +48,7 @@ class ChatListObservationTest {
                 }
             }
         } finally {
-            model.viewModelScope.cancel()
+            model.viewModelScope.coroutineContext.job.cancelAndJoin()
             Dispatchers.resetMain()
         }
     }
