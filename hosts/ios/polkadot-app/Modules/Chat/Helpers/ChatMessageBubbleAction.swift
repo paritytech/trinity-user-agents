@@ -6,6 +6,7 @@ enum ChatMessageBubbleAction: Equatable {
     case copy
     case reaction
     case edited
+    case delete
     /// Sends a message of the user that failed again, under its id.
     case retry
     /// Sends the text of a message of the user that failed again, as a new message.
@@ -23,11 +24,13 @@ struct ChatFailedSend: Equatable {
 }
 
 extension ChatMessageBubbleAction {
+    /// In a room whose product keeps its messages, the user can delete a message the user wrote.
     static func textMessageActions(
         for status: Chat.LocalMessage.Status,
         input: Chat.PeerMetadataInput,
         isEdited: Bool,
-        failedSend: ChatFailedSend? = nil
+        failedSend: ChatFailedSend? = nil,
+        deletesUserMessages: Bool = false
     ) -> [ChatMessageBubbleAction] {
         if let failedSend {
             return failedSendActions(failedSend)
@@ -48,6 +51,10 @@ extension ChatMessageBubbleAction {
 
         if isEdited {
             actions.append(.edited)
+        }
+
+        if status.isOutgoing, status != .outgoing(.new), deletesUserMessages {
+            actions.append(.delete)
         }
 
         return actions

@@ -30,6 +30,75 @@ struct RustNativeProductRoomStoreTests {
         #expect(unexplained.notice == String(localized: .ChatExtension.refusedEdit))
     }
 
+    @Test("each sent message draws its own read tick: a later read message leaves an earlier one delivered")
+    func readIsDrawnPerMessage() async throws {
+        let (store, handle, _, directory) = try await makeStore()
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        func sent(_ id: String, status: ChatMessageStatus, order: Int64) -> ImportedChatMessage {
+            ImportedChatMessage(
+                messageId: id,
+                author: .user,
+                originParticipantId: "user",
+                timestamp: UInt64(order) * 1_000,
+                body: .text(text: id),
+                status: status,
+                replyTo: nil,
+                editedAt: nil,
+                revision: nil,
+                order: order,
+                unread: false,
+                reactions: []
+            )
+        }
+        _ = try await handle.importProductRoom(room: ImportedProductRoom(
+            productId: try ProductId("jollity.paseo"),
+            roomId: "lobby",
+            name: "Lobby",
+            icon: nil,
+            footer: .textInput,
+            createdAt: 1_000,
+            messages: [sent("first", status: .delivered, order: 1), sent("second", status: .read, order: 2)]
+        ))
+
+        let messages = try await store.messages(
+            productId: "jollity.paseo",
+            roomId: "lobby",
+            afterOrder: nil,
+            limit: nil
+        )
+        let model = try await store.roomModel(productId: "jollity.paseo", roomId: "lobby")
+
+        // With no room-wide read order, the chat screen draws each message from its own status.
+        let ticks = messages.map { message -> ChatMessageStatusViewConfiguration.OutboxStatus? in
+            guard case let .outgoing(status) = message.status else { return nil }
+            return status.configurationStatus(isSeenByPeer: false)
+        }
+        #expect(model?.peerSeenOrder == 0)
+        #expect(ticks == [.delivered, .seen])
+    }
+
+    /// A product can delete the quoted message while the user writes the reply. The store must refuse the
+    /// reply with an error the chat screen can tell apart, so it keeps the draft, and must not store it unquoted.
+    @Test(.timeLimit(.minutes(1)))
+    func aReplyToADeletedMessageIsRefusedAndStoresNothing() async throws {
+        let (store, _, _, directory) = try await makeStore()
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let product = "sample.testnet"
+        _ = try await store.placeRoom(productId: product, roomId: "room", name: "Room")
+        let reply = Chat.LocalMessage.Content.reply(.init(
+            messageId: "deleted",
+            ownContent: ChatRemoteMessageContent.RichText(text: "answer", attachments: nil)
+        ))
+
+        await #expect(throws: ProductRoomStoreError.unknownMessage) {
+            _ = try await store.appendUserMessage(
+                productId: product, roomId: "room", messageId: nil, content: reply, replyTo: nil, timestamp: nil
+            )
+        }
+        var feed = store.roomMessagesStream(productId: product, roomId: "room").makeAsyncIterator()
+        #expect(try await feed.next()?.isEmpty == true)
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func revisionStreamsRefreshTheListAndFeedAndEndOnReset() async throws {
         let (store, handle, _, directory) = try await makeStore()

@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -103,6 +104,15 @@ internal fun ActionMenuList(
                             onClick = { onMessageAction(MessageAction.DiscardFailedSend(state.message)) }
                         )
                     }
+
+                    is AllowedMessageMenuAction.Delete -> {
+                        ActionMenuItem(
+                            text = stringResource(RCommon.string.common_delete),
+                            icon = NovaIcons.Trash,
+                            color = PolkadotTheme.colors.fg.error,
+                            onClick = { onMessageAction(MessageAction.Delete(state.message)) }
+                        )
+                    }
                 }
             }
         }
@@ -114,6 +124,7 @@ private fun ActionMenuItem(
     text: String,
     icon: ImageVector,
     onClick: () -> Unit,
+    color: Color = PolkadotTheme.colors.fg.primary,
 ) {
     Row(
         modifier = Modifier
@@ -128,7 +139,7 @@ private fun ActionMenuItem(
         NovaIcon(
             modifier = Modifier.size(20.dp),
             imageVector = icon,
-            tint = PolkadotTheme.colors.fg.primary
+            tint = color
         )
 
         HorizontalSpacer { smallIncreased }
@@ -136,7 +147,7 @@ private fun ActionMenuItem(
         NovaText(
             text = text,
             style = PolkadotTheme.typography.body.large,
-            color = PolkadotTheme.colors.fg.primary
+            color = color
         )
     }
 }

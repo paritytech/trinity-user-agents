@@ -630,6 +630,9 @@ extension Chat.LocalMessage {
             case sent
             case delivered
             case failed
+            /// Another participant read the message. Only a product room reports it per message; a person chat
+            /// marks reading on the chat instead.
+            case read
         }
 
         enum IncomingStatus: String, Equatable {
@@ -679,6 +682,7 @@ extension Chat.LocalMessage.Status: RawRepresentable {
         case 3: self = .outgoing(.delivered)
         case 4: self = .incoming(.seen)
         case 5: self = .outgoing(.failed)
+        case 6: self = .outgoing(.read)
         default: return nil
         }
     }
@@ -691,6 +695,7 @@ extension Chat.LocalMessage.Status: RawRepresentable {
         case .outgoing(.delivered): 3
         case .incoming(.seen): 4
         case .outgoing(.failed): 5
+        case .outgoing(.read): 6
         }
     }
 }
@@ -718,7 +723,8 @@ extension Chat.LocalMessage.Status.OutgoingStatus: Comparable {
         case .new: 0
         case .sent: 1
         case .delivered: 2
-        case .failed: 3
+        case .read: 3
+        case .failed: 4
         }
     }
 }

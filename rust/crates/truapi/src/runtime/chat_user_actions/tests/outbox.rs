@@ -1,0 +1,180 @@
+//! Delivery through the real store, a scripted Worker and a manual timer.
+
+use super::*;
+use crate::{
+	chat_store::ChatOutboxSession,
+	host_logic::session::{SessionInfo, SessionState},
+};
+
+const ACCOUNT: [u8; 32] = [7; 32];
+
+fn session(account: [u8; 32]) -> Arc<SessionState> {
+	let session = SessionState::new();
+	session.set_session(SessionInfo {
+		public_key: account,
+		sso: None,
+		root_entropy_source: None,
+		identity_account_id: None,
+		identity_chat_private_key: None,
+		peer_device_enc_public_key: None,
+		lite_username: None,
+		full_username: None,
+	});
+	session
+}
+
+fn start(fixture: &Fixture) -> Arc<ChatOutboxSession> {
+	fixture.actions.bind_outbox(&fixture.store, session(ACCOUNT))
+}
+
+fn accepted() -> Answer {
+	Ok(latest::ProductChatUserActionResponse::Acknowledged)
+}
+
+fn failures(fixture: &Fixture) -> Vec<u32> {
+	block_on(fixture.store.outbox(&ACCOUNT, &fixture.ctx.product_id, ROOM))
+		.unwrap()
+		.into_iter()
+		.map(|entry| entry.refusals)
+		.collect()
+}
+
+#[test]
+fn a_lost_answer_retries_the_same_id_and_time_before_the_next_send() {
+	let fixture = fixture();
+	let worker = fixture.ready_worker(1);
+	let _binding = start(&fixture);
+	fixture.send("first");
+	fixture.send("second");
+	wait_until(
+		|| worker.sent().len() == 1 && fixture.timer.sleeps() >= 2,
+		"the answer timer starts",
+	);
+	let first = worker.sent()[0].clone();
+	fixture.timer.advance(ANSWER_LIMIT);
+	wait_until(|| fixture.timer.sleeps() >= 3, "the first retry is scheduled");
+	assert_eq!(failures(&fixture), [1, 0]);
+	fixture.timer.advance(Duration::from_secs(2));
+	wait_until(|| worker.sent().len() == 2, "the retry reaches the Worker");
+	assert_eq!(worker.sent(), [first.clone(), first]);
+	let lost = worker.answers.lock().unwrap().remove(0);
+	assert!(lost.send(accepted()).is_err(), "the late answer cannot settle the retry");
+	worker.answer(accepted());
+	wait_until(|| worker.sent().len() == 3, "the next send can now go");
+	worker.answer(accepted());
+	wait_until(|| failures(&fixture).is_empty(), "both sends settled");
+	let rows = block_on(fixture.store.messages(&fixture.ctx.product_id, ROOM, None, None)).unwrap();
+	assert_eq!(
+		rows.iter().map(|row| (row.message_id.as_str(), row.status)).collect::<Vec<_>>(),
+		[("first", ChatMessageStatus::Sent), ("second", ChatMessageStatus::Sent)]
+	);
+}
+
+#[test]
+fn a_receipt_wakes_the_next_send_without_waiting_for_the_answer_timeout() {
+	let fixture = fixture();
+	let worker = fixture.ready_worker(1);
+	let _binding = start(&fixture);
+	fixture.send("first");
+	fixture.send("second");
+	wait_until(|| worker.sent().len() == 1, "the Worker holds the first answer");
+	let request = latest::HostChatUpdateFeedRequest {
+		room_id: ROOM.into(),
+		update: latest::ChatFeedUpdate::StatusChanged {
+			message_id: "first".into(),
+			status: ChatMessageStatus::Delivered,
+		},
+	};
+	block_on(fixture.store.update_feed_atomic(&fixture.ctx, request)).unwrap();
+	wait_until(|| worker.sent().len() == 2, "delivery unblocks the room without a timer tick");
+	assert_eq!(fixture.status("first"), ChatMessageStatus::Delivered);
+	let late = worker.answers.lock().unwrap().remove(0);
+	assert!(late.send(accepted()).is_err(), "the receipt already settled this send");
+	worker.answer(accepted());
+	wait_until(|| failures(&fixture).is_empty(), "both entries left the outbox");
+}
+
+#[test]
+fn a_missing_worker_costs_no_attempt_and_a_link_alone_does_not_register_the_room() {
+	let fixture = fixture();
+	let _binding = start(&fixture);
+	fixture.send("pending");
+	wait_until(|| fixture.timer.sleeps() > 0, "waiting for the Worker");
+	fixture.timer.advance(WORKER_READY_LIMIT);
+	wait_until(|| fixture.timer.sleeps() >= 2, "the send waits for the link");
+	assert_eq!(failures(&fixture), [0]);
+	let worker = Arc::new(ScriptedWorker::default());
+	fixture.actions.link(&fixture.ctx.product_id, 8, worker.clone());
+	wait_until(|| fixture.timer.sleeps() >= 3, "the link must register");
+	fixture.timer.advance(WORKER_READY_LIMIT);
+	wait_until(|| fixture.timer.sleeps() >= 4, "registration timeout starts the delay");
+	assert_eq!(failures(&fixture), [1]);
+	assert_eq!(worker.sent(), []);
+	block_on(fixture.actions.register(&fixture.ctx.product_id, 8, ROOM)).unwrap();
+	fixture.timer.advance(Duration::from_secs(2));
+	wait_until(|| worker.sent().len() == 1, "the registered Worker gets the message");
+	worker.answer(accepted());
+	wait_until(|| failures(&fixture).is_empty(), "the Worker took the send");
+}
+
+#[test]
+fn takeover_resumes_only_for_the_original_account_on_the_new_owners_worker() {
+	let fixture = fixture();
+	let first_binding = start(&fixture);
+	let first = fixture.ready_worker(1);
+	fixture.send("pending");
+	wait_until(|| first.sent().len() == 1, "the old runtime dispatched the message");
+	let replacement = fixture.next_runtime();
+	assert!(replacement.install(fixture.store.clone()), "a new runtime takes over");
+	let other = session([9; 32]);
+	let _binding = replacement.bind_outbox(&fixture.store, other.clone());
+	let second = Arc::new(ScriptedWorker::default());
+	replacement.link(&fixture.ctx.product_id, 2, second.clone());
+	block_on(replacement.register(&fixture.ctx.product_id, 2, ROOM)).unwrap();
+	assert!(!first_binding.is_current(), "the retired runtime cannot read the outbox");
+	assert_eq!(
+		block_on(fixture.store.messages(&fixture.ctx.product_id, ROOM, None, None)).unwrap(),
+		[]
+	);
+	assert_eq!(second.sent(), []);
+	other.clear_session();
+	other.set_session(session(ACCOUNT).current().unwrap());
+	wait_until(|| second.sent().len() == 1, "sign-in restarts the pending room");
+	assert_eq!(first.sent(), second.sent());
+	second.answer(accepted());
+	wait_until(|| failures(&fixture).is_empty(), "only the current runtime settles the message");
+}
+
+#[test]
+fn reopening_the_database_resumes_the_persisted_message_only_after_registration() {
+	let fixture = fixture();
+	let binding = start(&fixture);
+	fixture.send("pending");
+	fixture.actions.release();
+	drop(binding);
+	block_on(fixture.store.close()).unwrap();
+	let reopened = Arc::new(
+		block_on(SqliteChatStore::open(&fixture._dir.path().join("chat.sqlite3"))).unwrap(),
+	);
+	let actions = fixture.next_runtime();
+	assert!(actions.install(reopened.clone()), "the restarted runtime owns the store");
+	let _binding = actions.bind_outbox(&reopened, session(ACCOUNT));
+	let worker = Arc::new(ScriptedWorker::default());
+	actions.link(&fixture.ctx.product_id, 2, worker.clone());
+	block_on(actions.register(&fixture.ctx.product_id, 2, ROOM)).unwrap();
+	wait_until(|| worker.sent().len() == 1, "startup discovers the persisted room");
+	assert_eq!(
+		worker.sent(),
+		[ChatUserAction::NewMessage {
+			message_id: Some("pending".into()),
+			timestamp: Some(1),
+			reply_to: None,
+			body: ChatMessageBody::Text { text: "pending".into() },
+		}]
+	);
+	worker.answer(accepted());
+	wait_until(
+		|| block_on(reopened.outbox_rooms(&ACCOUNT)).unwrap().is_empty(),
+		"the send settled",
+	);
+}

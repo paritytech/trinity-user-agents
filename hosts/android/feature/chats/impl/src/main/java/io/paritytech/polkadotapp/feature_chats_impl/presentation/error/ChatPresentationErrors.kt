@@ -61,6 +61,10 @@ class ContactNotFoundPresentationError(cause: Throwable) :
     PresentationThrowable(cause),
     PresentationError by StringResPresentationError(RCommon.string.chat_error_contact_not_found)
 
+class QuotedMessageUnavailablePresentationError(cause: Throwable) :
+    PresentationThrowable(cause),
+    PresentationError by StringResPresentationError(RCommon.string.chat_error_quoted_message_unavailable)
+
 // Carries the limit the size check actually enforced, so the message can never drift from it.
 class FileTooLargePresentationError(
     private val maxSize: InformationSize,

@@ -7,7 +7,9 @@ import io.mockk.verify
 import io.paritytech.polkadotapp.feature_chats_api.domain.ProductChatStoreAccess
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ProductRoomRef
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.productChatExtensionId
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -90,6 +92,52 @@ class ProductKeptRoomsTest {
         runCurrent()
 
         assertEquals(listOf(NativeChatRefusal("m1", NativeChatRefusedAction.EDIT, "Too late to edit.")), refusals)
+    }
+
+    @Test
+    fun `a refusal that answers after the room closed and opened again shows nothing`() = runTest {
+        val answer = CompletableDeferred<NativeProductRoomActionOutcome>()
+        coEvery { room.toggleReaction("m1", "👍") } coAnswers { answer.await() }
+        val reopened = mockk<NativeProductRoom>(relaxed = true)
+        coEvery { reopened.edit("m1", "new text") } returns NativeProductRoomActionOutcome.Refused("Now.")
+        val rooms = ProductKeptRooms(access, backgroundScope)
+        val refusals = mutableListOf<NativeChatRefusal>()
+        backgroundScope.launch { rooms.refusals(roomRef).collect { refusals += it } }
+        val screen = backgroundScope.launch { rooms.windows(roomRef).collect {} }
+        runCurrent()
+        val acting = async { rooms.toggleReaction(roomRef, "m1", "👍") }
+        runCurrent()
+
+        // The screen closes while the product decides, and opens the room again.
+        screen.cancel()
+        runCurrent()
+        coEvery { store.openProductRoom(productId, "conversation", any()) } returns reopened
+        backgroundScope.launch { rooms.windows(roomRef).collect {} }
+        runCurrent()
+        answer.complete(NativeProductRoomActionOutcome.Refused("Too late."))
+        assertTrue(acting.await())
+        assertTrue(rooms.edit(roomRef, "m1", "new text"))
+        runCurrent()
+
+        assertEquals(listOf(NativeChatRefusal("m1", NativeChatRefusedAction.EDIT, "Now.")), refusals)
+    }
+
+    @Test
+    fun `only the sending screen receives a missing quote result`() = runTest {
+        val rooms = ProductKeptRooms(access, backgroundScope)
+        val screen = backgroundScope.launch { rooms.windows(roomRef).collect {} }
+        runCurrent()
+        coEvery { room.sendText("draft", "quote") } returns NativeProductRoomActionOutcome.QuoteUnavailable
+        assertEquals(NativeProductRoomActionOutcome.QuoteUnavailable, rooms.send(roomRef, "draft", "quote"))
+
+        val answer = CompletableDeferred<NativeProductRoomActionOutcome>()
+        coEvery { room.sendText("late", "quote") } coAnswers { answer.await() }
+        val sending = async { rooms.send(roomRef, "late", "quote") }
+        runCurrent()
+        screen.cancel()
+        runCurrent()
+        answer.complete(NativeProductRoomActionOutcome.QuoteUnavailable)
+        assertEquals(NativeProductRoomActionOutcome.Unknown, sending.await())
     }
 
     @Test

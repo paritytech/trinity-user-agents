@@ -231,6 +231,7 @@
     <string name="chat_refused_edit">The app did not take your edit, so it was undone.</string>
     <string name="chat_refused_reaction">The app did not take your reaction, so it was undone.</string>
     <string name="chat_send_failed_text_again">Send as new message</string>
+    <string name="chat_refused_delete">The app did not delete your message.</string>
     <string name="chat_file_upload_worker_notification_title">Sending attachment…</string>
     <string name="chat_file_upload_worker_notification_message">Uploading your attachment</string>
 
@@ -548,6 +549,8 @@
     <string name="chat_echo_decode_failed">Couldn\'t read this echo message</string>
     <string name="chat_edit_history">Edit history</string>
     <string name="chat_reply_to">Reply to %1$s</string>
+    <string name="chat_reply_unavailable">Message unavailable</string>
+    <string name="chat_reply_unavailable_notice">This message is no longer in the chat.</string>
 
     <string name="chat_reactions_expand">Show more reactions</string>
     <string name="chat_reactions_details_title">Reactions</string>
@@ -810,6 +813,7 @@
     <string name="chat_call_busy_in_another_chat">You\'re already in a call in another chat. End it before starting a new one.</string>
     <string name="chat_error_peer_not_available">Couldn\'t start a chat with this user. Ask them to open the app to finish setting up chats.</string>
     <string name="chat_error_contact_not_found">This contact is no longer available. It may have been removed.</string>
+    <string name="chat_error_quoted_message_unavailable">The message you replied to is no longer available. Your message was not sent.</string>
     <string name="chat_error_attachment_too_large">This file is too large to send. Choose one under %1$d MB.</string>
 
     <string name="chat_faq_component_opened_title_base">Have more Questions or %1$s</string>

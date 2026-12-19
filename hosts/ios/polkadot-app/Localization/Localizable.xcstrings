@@ -633,6 +633,17 @@
         }
       }
     },
+    "chat.delete" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete"
+          }
+        }
+      }
+    },
     "chat.depositAdded" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -851,6 +862,18 @@
         }
       }
     },
+    "chat.quoted.message.unavailable" : {
+      "comment" : "Alert after a reply failed because the product deleted the quoted message; the text is back in the input",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The message you replied to is no longer available. Your message was not sent."
+          }
+        }
+      }
+    },
     "chat.reply" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -891,6 +914,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Reply to %@"
+          }
+        }
+      }
+    },
+    "chat.reply.unavailable" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Message unavailable"
+          }
+        }
+      }
+    },
+    "chat.reply.unavailable.notice" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This message is no longer in the chat."
           }
         }
       }

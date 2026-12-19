@@ -283,6 +283,10 @@ them:
    Always**: **Allow once** asks again each time the worker reconnects. After
    a refusal the worker tries again only when its user sends something.
 
+If Pocket starts the worker first, it serves Pocket while it waits for the
+first Chat room list. It runs the diagnosis and registers the conversation
+once, even if the host sends more lists.
+
 `TrUAPI Playground · conversation` then appears on both devices. A host that
 does not send user actions leaves the room one-sided and logs a warning.
 
@@ -331,6 +335,23 @@ interrupted or failed writes and failed reads can let a message come back.
 The link and failure rules are those of the room the host stores: a message too long is
 refused for good, and a link that is down leaves a message open and refuses
 an edit or a reaction.
+
+Each message the worker gives the host carries what its reply quotes, as that
+message is now, so the host draws a quote outside its window. A reply to a
+deleted message carries no quote. To test how a host follows a room whose
+messages move while its screen is open, send `!source host` in the room: the
+worker declares it again without `productSource` and registers it, so the host
+stores what the user writes from then on and the other device hears none of
+it. `!source product` declares it the product's again, and the host shows the
+worker's history, which never held what the host stored meanwhile.
+While the host stores messages, incoming peer messages stay in the worker's
+history. They do not enter the host's database.
+
+Run `bun test tests/unit/product-kept-room.test.ts` from `playground/` for a
+local check without accounts. Two instances of the conversation worker's
+room use the WebSocket relay on a temporary loopback port. The test checks
+delivery, read receipts, paging and a quote outside the newest page. It
+supplies the host callbacks, so it does not test the native screens or SQL.
 
 ## Deploy
 

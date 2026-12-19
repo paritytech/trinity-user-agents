@@ -295,6 +295,13 @@ public extension ChatViewLayout {
             pendingScrollTarget = identifier
         }
     }
+
+    /// Stops waiting for a message the room does not hold, so it never scrolls there later.
+    func cancelScroll(to identifier: ItemIdentifierType) {
+        if pendingScrollTarget == identifier {
+            pendingScrollTarget = nil
+        }
+    }
 }
 
 // MARK: - KeyboardAdoptableViewLayout
@@ -767,6 +774,12 @@ private extension ChatViewLayout {
 }
 
 public extension ChatViewLayout {
+    /// Puts back the text of a send that failed, without its reply or edit context.
+    func restoreUnsentText(_ text: String) {
+        chatInputHostView.draftInterface?.restoreUnsentText(text)
+        focusTextField()
+    }
+
     func activateReply(messageId: String, username: String, text: String) {
         clearEditContext()
 

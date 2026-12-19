@@ -318,7 +318,8 @@ private extension ChatViewModelFactory {
                         for: status,
                         input: metadata.peerMetadata.input,
                         isEdited: isEdited,
-                        failedSend: failedSend
+                        failedSend: failedSend,
+                        deletesUserMessages: listModel.keptByProduct
                     ),
                     status: status,
                     isSeenByPeer: isSeenByPeer,
@@ -339,7 +340,8 @@ private extension ChatViewModelFactory {
                         for: status,
                         input: metadata.peerMetadata.input,
                         isEdited: isEdited,
-                        failedSend: failedSend
+                        failedSend: failedSend,
+                        deletesUserMessages: listModel.keptByProduct
                     ),
                     status: status,
                     isSeenByPeer: isSeenByPeer,
@@ -433,7 +435,8 @@ private extension ChatViewModelFactory {
                         for: status,
                         input: metadata.peerMetadata.input,
                         isEdited: isEdited,
-                        failedSend: failedSend
+                        failedSend: failedSend,
+                        deletesUserMessages: listModel.keptByProduct
                     ),
                     status: status,
                     isSeenByPeer: isSeenByPeer,
@@ -555,7 +558,17 @@ private extension ChatViewModelFactory {
         listModel: MessageListModel,
         peerMetadata: Chat.PeerMetadata
     ) -> ChatMessageContainerConfiguration.ReplyInfo? {
-        guard let originalMessage = listModel.getMessage(by: replyContent.messageId) else {
+        let originalMessage: Chat.LocalMessage
+        switch listModel.quote(of: replyContent.messageId) {
+        case let .message(message):
+            originalMessage = message
+        case .unavailable:
+            return ChatMessageContainerConfiguration.ReplyInfo(
+                username: "",
+                preview: String(localized: .chatReplyUnavailable),
+                messageId: replyContent.messageId
+            )
+        case nil:
             return nil
         }
 
@@ -589,6 +602,8 @@ private extension ChatViewModelFactory {
                 originalText = content.welcomeMessage?.text ?? ""
             case let .versionedChatRequest(content):
                 originalText = content.ensureV1().welcomeMessage?.text ?? ""
+            case let .customRendered(data):
+                originalText = data.alt ?? String(localized: .chatReplyPlaceholder)
             default:
                 return nil
             }
@@ -743,6 +758,7 @@ private extension ChatViewModelFactory {
                 case .retry: UIAction.chatRetryFailedSend { actions.retryFailedSend(messageId) }
                 case .sendAgain: UIAction.chatSendFailedTextAgain { actions.sendFailedTextAgain(messageId) }
                 case .discard: UIAction.chatDiscardFailedSend { actions.discardFailedSend(messageId) }
+                case .delete: UIAction.chatDelete { actions.delete(messageId) }
                 }
             }
         }
@@ -1040,6 +1056,7 @@ extension Chat.LocalMessage.Status.OutgoingStatus {
         case .new: .pending
         case .sent: isSeenByPeer ? .seen : .sent
         case .delivered: isSeenByPeer ? .seen : .delivered
+        case .read: .seen
         case .failed: .failed
         }
     }

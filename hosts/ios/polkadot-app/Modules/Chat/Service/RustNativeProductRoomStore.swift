@@ -350,7 +350,8 @@ extension RustNativeProductRoomStore {
                 description: room.description,
                 placeholder: room.placeholder
             ),
-            peerSeenOrder: UInt64(max(0, room.peerReadOrder ?? 0)),
+            // Each message carries its own read status; the room-wide order would draw earlier ones read too.
+            peerSeenOrder: 0,
             roomFooter: Chat.RoomFooter(room.footer),
             roomDeclarations: Chat.RoomDeclarations(
                 config: room.storedConfig,

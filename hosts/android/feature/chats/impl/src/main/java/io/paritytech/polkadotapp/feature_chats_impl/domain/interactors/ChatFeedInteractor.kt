@@ -62,6 +62,7 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatPagingStat
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatUserInputState
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.InitiateCallResult
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.MessageEditHistoryItem
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ReplyQuotes
 import io.paritytech.polkadotapp.feature_chats_impl.domain.originDisplay.MessageOriginDisplayResolver
 import io.paritytech.polkadotapp.feature_chats_impl.domain.originDisplay.MessageOriginDisplayResolverProvider
 import io.paritytech.polkadotapp.feature_chats_impl.domain.sessions.signer.ContactChatSigners
@@ -183,6 +184,8 @@ class ChatFeedInteractor @Inject internal constructor(
 
     fun subscribePaging(chatId: ChatId): Flow<ChatPagingState> = chatEngine.subscribePaging(chatId)
 
+    fun subscribeReplyQuotes(chatId: ChatId): Flow<ReplyQuotes> = chatEngine.subscribeReplyQuotes(chatId)
+
     suspend fun loadOlderMessages(chatId: ChatId) = chatEngine.loadOlderMessages(chatId)
 
     suspend fun loadNewerMessages(chatId: ChatId) = chatEngine.loadNewerMessages(chatId)
@@ -192,6 +195,10 @@ class ChatFeedInteractor @Inject internal constructor(
 
     /** Pages until the window holds the message. False for a chat that does not page, or that has no such message. */
     suspend fun jumpToMessage(chatId: ChatId, messageId: ChatMessageId): Boolean = chatEngine.jumpToMessage(chatId, messageId)
+
+    fun subscribeKeptByProduct(chatId: ChatId): Flow<Boolean> = chatEngine.subscribeKeptByProduct(chatId)
+
+    suspend fun deleteProductKeptMessage(chatId: ChatId, messageId: ChatMessageId) = chatEngine.deleteProductKeptMessage(chatId, messageId)
 
     /** False for a chat whose reactions the caller changes itself with [addUserReaction] and [removeUserReaction]. */
     suspend fun toggleProductKeptReaction(chatId: ChatId, messageId: ChatMessageId, emoji: String): Boolean =

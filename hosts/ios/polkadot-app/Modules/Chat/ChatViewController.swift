@@ -123,6 +123,10 @@ extension ChatViewController: ChatViewProtocol {
         rootView.activateEdit(messageId: messageId, currentText: currentText)
     }
 
+    func restoreUnsentText(_ text: String) {
+        rootView.restoreUnsentText(text)
+    }
+
     func showReactionDetails(viewModel: ReactionDetailsViewModel) {
         let wrappedView = ReactionDetailsPopupView(
             viewModel: viewModel,
@@ -146,6 +150,10 @@ extension ChatViewController: ChatViewProtocol {
 
     func scrollToMessage(_ messageId: String) {
         rootView.scrollToMessage(messageId)
+    }
+
+    func cancelScroll(toMessage messageId: String) {
+        rootView.cancelScroll(to: messageId)
     }
 
     func didReceive(callActions: [ChatCallType]) {

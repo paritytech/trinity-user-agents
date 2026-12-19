@@ -5,6 +5,7 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.OpenChatRequest
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.AllowedMessageMenuAction
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ChatMessageUiModel
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.isIncoming
+import io.paritytech.polkadotapp.feature_chats_api.presentation.model.isOutgoing
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatFailedSend
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatUserInputState
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.canSendMessage
@@ -42,6 +43,7 @@ class ChatMenuActionsProvider @Inject constructor() {
         message: ChatMessageUiModel,
         userInputState: ChatUserInputState,
         failedSend: ChatFailedSend? = null,
+        deletesUserMessages: Boolean = false,
     ): List<AllowedMessageMenuAction> {
         if (failedSend != null && !message.isIncoming()) return failedSendActions(message, failedSend)
 
@@ -57,6 +59,10 @@ class ChatMenuActionsProvider @Inject constructor() {
             }
 
             tryAddEditHistory(message)
+
+            if (deletesUserMessages && message.isOutgoing() && message.status != ChatMessageUiModel.Status.PENDING) {
+                userInputState.doWhenCanSendMessage { add(AllowedMessageMenuAction.Delete) }
+            }
         }
     }
 

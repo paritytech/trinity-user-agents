@@ -8,11 +8,13 @@ import Keystore_iOS
 import Foundation_iOS
 import TrUAPIHost
 
-protocol ChatEngineProtocol {
+protocol ChatEngineProtocol: ChatOutboxActions {
     func subscribe() async throws -> AsyncExtensions.AnyAsyncSequence<ChatFeed>
     func sendUserMessage(with content: Chat.LocalMessage.Content) async throws
     func storedMessage(withId messageId: Chat.MessageId) async throws -> Chat.LocalMessage?
     func markAsSeen(messageIds: Set<Chat.MessageId>, reactionMessageIds: Set<Chat.MessageId>) async throws
+    /// Whether the chat tells its peer of each message the user saw, rather than of the newest one.
+    var reportsSeenPerMessage: Bool { get }
     func leaveChat() async throws
     func blockUser() async throws
     func unblockUser() async throws
@@ -29,20 +31,14 @@ protocol ChatEngineProtocol {
     /// Toggles the user's reaction in a room whose product keeps its messages, where the core applies the toggle.
     /// False for any other room: the caller sends the reaction changes itself.
     func toggleProductKeptReaction(messageId: Chat.MessageId, emoji: String) async -> Bool
+    /// Deletes a message of the user in a room whose product keeps its messages. Does nothing in any other room.
+    func deleteProductKeptMessage(messageId: Chat.MessageId) async
     /// Asks for the page before the window of a room that pages.
     func loadOlderMessages() async
     /// Asks for the pages after the window of a room that pages.
     func loadNewerMessages() async
     /// Pages until the window holds the message. False when the room does not page, or has no such message.
     func jump(to messageId: Chat.MessageId) async -> Bool
-    /// Sends a message of the user that failed again under its id. False when the room has no such message or its
-    /// failure does not allow it.
-    func retryFailedSend(messageId: Chat.MessageId) async -> Bool
-    /// Drops a message of the user that failed. False when the room has no such message.
-    func discardFailedSend(messageId: Chat.MessageId) async -> Bool
-    /// Sends the text of a message of the user that failed again as a new message, then drops the failed one.
-    /// False when nothing went.
-    func sendFailedTextAgain(messageId: Chat.MessageId) async -> Bool
 }
 
 enum ChatEngineError: Error {
@@ -147,11 +143,11 @@ extension ChatEngine: ChatEngineProtocol {
         if let ref = rustRoomRef {
             let store = try roomStoreProvider.store()
             let reservation = productKeptScreen.reserve()
-            if let room = try await store.openProductKeptRoom(productId: ref.productId, roomId: ref.roomId) {
-                guard productKeptScreen.show(room, reservation: reservation) else { throw CancellationError() }
-                return productKeptFeed(from: room, store: store)
+            let room = try await store.openProductKeptRoom(productId: ref.productId, roomId: ref.roomId)
+            if let room, !productKeptScreen.show(room, reservation: reservation) {
+                throw CancellationError()
             }
-            return store.roomFeedStream(productId: ref.productId, roomId: ref.roomId)
+            return productRoomFeed(ref: ref, opened: room, store: store)
         }
         if roomStoreProvider.isReadOnlyRoom(chatId) {
             return messageProviderFactory.subscribeChatMessages(chatId)
@@ -223,8 +219,8 @@ extension ChatEngine: ChatEngineProtocol {
         if roomStoreProvider.isReadOnlyRoom(chatId) {
             throw ChatEngineError.readOnlyChat
         }
-        if let room = productKeptScreen.room {
-            try await sendUserMessage(content, to: room)
+        if let context = productKeptScreen.actionContext() {
+            try await sendUserMessage(content, in: context)
             return
         }
         if let ref = rustRoomRef {
@@ -237,6 +233,10 @@ extension ChatEngine: ChatEngineProtocol {
         } else {
             try await sendUserMessageToExistingChat(with: content)
         }
+    }
+
+    var reportsSeenPerMessage: Bool {
+        rustRoomRef != nil
     }
 
     func markAsSeen(messageIds: Set<Chat.MessageId>, reactionMessageIds: Set<Chat.MessageId>) async throws {
