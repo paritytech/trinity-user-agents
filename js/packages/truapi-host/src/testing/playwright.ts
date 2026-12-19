@@ -423,19 +423,8 @@ export interface TestHost {
   ): Promise<never>;
 
   /**
-   * Deliver a peer's activation of a chat action to the product.
-   *
-   * Always throws. `ChatPlatform` is create/register/post/subscribe-rooms only,
-   * so a peer activating an action has no way into the core. `ChatAction`
-   * exists as message *content* a product posts, not as an inbound event.
-   */
-  /**
-   * Deliver a host-authored Chat action to the product -- the path a posted
-   * message or a tapped `Actions` button takes back to it.
-   *
-   * Takes the `HostChatActionSubscribeItem` the core publishes, not
-   * `@parity/host-api-test-sdk`'s `{roomId, peer, payload}`: this goes through
-   * the core's own action stream, so it carries the core's value.
+   * Rejects with `operation denied for this execution` because the fixture runs
+   * the product in an app iframe. Chat actions require a running worker.
    */
   injectChatAction(action: unknown): Promise<void>;
 
