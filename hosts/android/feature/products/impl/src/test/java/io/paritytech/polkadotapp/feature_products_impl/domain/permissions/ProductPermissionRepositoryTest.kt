@@ -258,7 +258,7 @@ class ProductPermissionRepositoryTest {
             }
             coEvery { runtime.setPermissionAuthorizationStatusIfCurrent(any(), any(), any(), any()) } answers {
                 val product = firstArg<ProductId>()
-                if (arg<ULong>(3) != (revisions[product] ?: 0uL)) false else {
+                if (arg<Long>(3).toULong() != (revisions[product] ?: 0uL)) false else {
                     records.getOrPut(product) { linkedMapOf() }[secondArg()] = thirdArg()
                     changes.changed(product)
                     true
