@@ -13,6 +13,7 @@ protocol ChatViewProtocol: ControllerBackedProtocol {
     func showReply(messageId: String, username: String, text: String)
     func showEdit(messageId: String, currentText: String)
     func showReactionDetails(viewModel: ReactionDetailsViewModel)
+    func restoreUnsentText(_ text: String)
 }
 
 @MainActor
@@ -78,6 +79,9 @@ protocol ChatInteractorOutputProtocol: AnyObject {
     func didRemoveChat()
 
     func didFailSendToLeftChat()
+
+    /// The product deleted the message a reply quoted, so the reply was not sent.
+    func didFailSendForUnavailableQuote(text: String)
 }
 
 @MainActor

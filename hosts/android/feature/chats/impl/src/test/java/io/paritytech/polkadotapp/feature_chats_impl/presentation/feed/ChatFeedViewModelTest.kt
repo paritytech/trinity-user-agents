@@ -9,22 +9,31 @@ import io.paritytech.polkadotapp.common.domain.model.AccountId
 import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
 import io.paritytech.polkadotapp.common.presentation.clipboard.ClipboardService
 import io.paritytech.polkadotapp.common.presentation.loading.LoadingState
+import io.paritytech.polkadotapp.common.presentation.screens.BaseViewModelEvent
 import io.paritytech.polkadotapp.common.utils.permissions.PermissionAsker
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRequest
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ContactWithChatRequest
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ChatFeedPayload
+import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ChatMessageUiModel
+import io.paritytech.polkadotapp.feature_chats_api.presentation.model.MessageAction
+import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ReplyPreview
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.toOpenChatRequest
 import io.paritytech.polkadotapp.feature_chats_impl.ChatsRouter
+import io.paritytech.polkadotapp.feature_chats_impl.domain.error.QuotedMessageUnavailableError
 import io.paritytech.polkadotapp.feature_chats_impl.domain.interactors.ChatFeedInteractor
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatAvatar
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatDisplay
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatUserInputState
+import io.paritytech.polkadotapp.feature_chats_impl.domain.originDisplay.MessageOriginDisplayResolver
 import io.paritytech.polkadotapp.feature_chats_impl.domain.usecase.SubscribeUserInputStateUseCase
+import io.paritytech.polkadotapp.feature_chats_impl.presentation.error.QuotedMessageUnavailablePresentationError
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.draft.ChatDraftController
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.mappers.ChatMessageUiMapper
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.ChatInputUiState
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.ChatMenuType
+import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.ChatSendMessageInputState
+import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.InputMessageRelation
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.utils.AttachmentExecutor
 import io.paritytech.polkadotapp.test_shared.TestCoroutineDispatchers
 import io.paritytech.polkadotapp.test_shared.any
@@ -46,6 +55,7 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.mockito.Mockito.RETURNS_DEFAULTS
@@ -68,6 +78,7 @@ class ChatFeedViewModelTest {
     private val router: ChatsRouter = mock(ChatsRouter::class.java)
     private val interactor: ChatFeedInteractor = mockWithIdleFlows()
     private val draftControllerFactory: ChatDraftController.Factory = mock(ChatDraftController.Factory::class.java)
+    private val messageUiMapper: ChatMessageUiMapper = mock(ChatMessageUiMapper::class.java)
 
     private lateinit var viewModel: ChatFeedViewModel
 
@@ -152,6 +163,40 @@ class ChatFeedViewModelTest {
         assertEquals("draft", (restored as ChatInputUiState.SendMessage).messageState.inputMessage)
     }
 
+    // A product can delete the quoted message while the user writes the reply. The reply must not go out
+    // without its quote, and the user must get the text back with the reason, not lose it.
+    @Test
+    fun `a reply whose quoted message was deleted keeps the draft and tells the user`() = runBlocking<Unit> {
+        viewModel.viewModelScope.cancel()
+        val room = ChatId.forExtensionRoom("extension", "room")
+        val quoted = mock(ChatMessageUiModel.Unsupported::class.java)
+        val reply = InputMessageRelation.Reply(ReplyPreview("product-1", USERNAME, ReplyPreview.Content.Text("question")))
+        whenever(interactor.getMessageOriginDisplayResolver(any())).thenReturn(mock(MessageOriginDisplayResolver::class.java))
+        whenever(messageUiMapper.createReplyRelationFor(eq<ChatMessageUiModel>(quoted), any())).thenReturn(reply)
+        whenever(interactor.sendTextMessage(room, "answer", "product-1")).thenAnswer { throw QuotedMessageUnavailableError() }
+        viewModel = createViewModel(ChatFeedPayload.existingChat(room))
+        viewModel.setChatActive()
+        withLoadedChatDisplay()
+        userInputState.value = ChatUserInputState.SendMessage(ChatUserInputState.SendMessage.Payment.NotAvailable, true)
+        viewModel.onMessageAction(MessageAction.Reply(quoted))
+        viewModel.onMessageChange("answer")
+        withTimeout(STATE_TIMEOUT) {
+            viewModel.chatInputUiState.first {
+                it is ChatInputUiState.SendMessage && it.messageState == ChatSendMessageInputState("answer", reply)
+            }
+        }
+
+        viewModel.onSendMessageClick()
+
+        val event = withTimeout(STATE_TIMEOUT) { viewModel.events.first { it is BaseViewModelEvent.PresentationError } }
+        assertTrue((event as BaseViewModelEvent.PresentationError).error is QuotedMessageUnavailablePresentationError)
+        withTimeout(STATE_TIMEOUT) {
+            viewModel.chatInputUiState.first {
+                it is ChatInputUiState.SendMessage && it.messageState == ChatSendMessageInputState("answer", InputMessageRelation.None)
+            }
+        }
+    }
+
     @Test
     fun `decline asks first and declines once on confirm`() = runBlocking<Unit> {
         viewModel.onDeclineChatRequest()
@@ -187,7 +232,7 @@ class ChatFeedViewModelTest {
         ),
         router = router,
         interactor = interactor,
-        messageUiMapper = mock(ChatMessageUiMapper::class.java),
+        messageUiMapper = messageUiMapper,
         clipboardService = mock(ClipboardService::class.java),
         menuActionsProvider = mock(ChatMenuActionsProvider::class.java),
         permissionAsker = mock(PermissionAsker::class.java),

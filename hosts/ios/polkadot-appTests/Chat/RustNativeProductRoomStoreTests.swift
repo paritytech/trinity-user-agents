@@ -23,6 +23,28 @@ struct RustNativeProductRoomStoreTests {
         #expect(changes == [false, true, false, true, false])
     }
 
+    /// A product can delete the quoted message while the user writes the reply. The store must refuse the
+    /// reply with an error the chat screen can tell apart, so it keeps the draft, and must not store it unquoted.
+    @Test(.timeLimit(.minutes(1)))
+    func aReplyToADeletedMessageIsRefusedAndStoresNothing() async throws {
+        let (store, _, _, directory) = try await makeStore()
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let product = "sample.testnet"
+        _ = try await store.placeRoom(productId: product, roomId: "room", name: "Room")
+        let reply = Chat.LocalMessage.Content.reply(.init(
+            messageId: "deleted",
+            ownContent: ChatRemoteMessageContent.RichText(text: "answer", attachments: nil)
+        ))
+
+        await #expect(throws: ProductRoomStoreError.unknownMessage) {
+            _ = try await store.appendUserMessage(
+                productId: product, roomId: "room", messageId: nil, content: reply, replyTo: nil, timestamp: nil
+            )
+        }
+        var feed = store.roomMessagesStream(productId: product, roomId: "room").makeAsyncIterator()
+        #expect(try await feed.next()?.isEmpty == true)
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func revisionStreamsRefreshTheListAndFeedAndEndOnReset() async throws {
         let (store, handle, _, directory) = try await makeStore()

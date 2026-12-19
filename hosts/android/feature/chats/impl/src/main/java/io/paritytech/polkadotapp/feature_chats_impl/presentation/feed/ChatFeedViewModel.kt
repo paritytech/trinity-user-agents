@@ -46,6 +46,7 @@ import io.paritytech.polkadotapp.feature_chats_api.presentation.model.MessageRev
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.isUnread
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.toOpenChatRequest
 import io.paritytech.polkadotapp.feature_chats_impl.ChatsRouter
+import io.paritytech.polkadotapp.feature_chats_impl.domain.error.QuotedMessageUnavailableError
 import io.paritytech.polkadotapp.feature_chats_impl.domain.error.asAttachmentError
 import io.paritytech.polkadotapp.feature_chats_impl.domain.error.asChatRequestError
 import io.paritytech.polkadotapp.feature_chats_impl.domain.interactors.ChatFeedInteractor
@@ -54,6 +55,7 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.models.InitiateCallRe
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.isPeerLeft
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.error.BusyInAnotherChatPresentationError
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.error.PeerLeftChatPresentationError
+import io.paritytech.polkadotapp.feature_chats_impl.presentation.error.QuotedMessageUnavailablePresentationError
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.error.toPresentationError
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.draft.ChatDraftController
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.mappers.ChatMessageUiMapper
@@ -395,7 +397,12 @@ class ChatFeedViewModel @Inject constructor(
 
                 is ChatUserInputState.SendMessage -> {
                     messageInputState.clear()
-                    sendMessageToActiveChat(text, inputRelation)
+                    try {
+                        sendMessageToActiveChat(text, inputRelation)
+                    } catch (error: QuotedMessageUnavailableError) {
+                        messageInputState.restoreUnsent(text)
+                        showPresentationError(QuotedMessageUnavailablePresentationError(error))
+                    }
                 }
 
                 ChatUserInputState.AcceptChatRequest,
@@ -840,6 +847,20 @@ private fun MutableStateFlow<ChatSendMessageInputState>.clear() {
 
 private fun MutableStateFlow<ChatSendMessageInputState>.updateInput(message: String) {
     update { it.copy(inputMessage = message.take(MAX_CHAT_MESSAGE_LENGTH)) }
+}
+
+// The input was cleared before the send failed, so text typed since then is newer and is kept whole.
+private fun MutableStateFlow<ChatSendMessageInputState>.restoreUnsent(text: String) {
+    update { current ->
+        val typedSince = current.inputMessage
+        val room = MAX_CHAT_MESSAGE_LENGTH - typedSince.length - 1
+        val restored = when {
+            typedSince.isEmpty() -> text.take(MAX_CHAT_MESSAGE_LENGTH)
+            room > 0 -> text.take(room) + "\n" + typedSince
+            else -> typedSince
+        }
+        current.copy(inputMessage = restored)
+    }
 }
 
 private fun <T> Flow<T>.withLastContentKept(keepsLastContent: Flow<Boolean>, hasContent: (T) -> Boolean): Flow<T> {
