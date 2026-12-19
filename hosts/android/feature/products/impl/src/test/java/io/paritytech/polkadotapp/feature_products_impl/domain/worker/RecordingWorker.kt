@@ -23,7 +23,7 @@ class RecordingWorker : ProductWorker {
         messageId: ChatMessageId,
         messageType: String,
         messageData: DataByteArray,
-    ): Flow<Result<JsWidget>> {
+    ): Flow<Result<RenderedMessage>> {
         renderedRooms += roomId
         return emptyFlow()
     }

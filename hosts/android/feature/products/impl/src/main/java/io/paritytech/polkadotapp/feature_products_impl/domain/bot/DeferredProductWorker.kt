@@ -6,6 +6,7 @@ import io.paritytech.polkadotapp.feature_products_api.model.JsUiEvent
 import io.paritytech.polkadotapp.feature_products_api.model.JsWidget
 import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParameter
 import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductWorker
+import io.paritytech.polkadotapp.feature_products_impl.domain.worker.RenderedMessage
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emitAll
@@ -42,7 +43,7 @@ class DeferredProductWorker : ProductWorker {
         messageId: ChatMessageId,
         messageType: String,
         messageData: DataByteArray,
-    ): Flow<Result<JsWidget>> = flow {
+    ): Flow<Result<RenderedMessage>> = flow {
         awaitWorker().fold(
             onSuccess = { emitAll(it.renderMessage(roomId, messageId, messageType, messageData)) },
             onFailure = { emit(Result.failure(it)) },
