@@ -243,9 +243,34 @@ The [container permission boundary](js/container/README.md) documents the protec
 operations and the built-ins that remain mutable for product compatibility.
 Native bindings expose the canonical Rust domain and protocol value types;
 native-only adapter types are limited to lifecycle and callback behavior.
-The core requests product worker transitions through `requestWorkerTransition`
-(`request_worker_transition` in Rust). `Start` requires the worker to run;
-`Stop` permits it to stop when no references remain.
+Rust hosts access their shared `WorkerManager` through `host.workers()`. The first
+claim requests a worker. The last release cancels a queued start or stops
+the worker if startup has begun. On native and web, Rust
+publishes an attempt as running once its module has started and its transport has
+a live connection. A reload keeps consumers pending until the replacement runs.
+The manager resets its retry delay after more than a minute of uninterrupted
+worker uptime. Time spent waiting for a connection does not count.
+Releasing a claim ends its pending `waitForExecution()` calls, even if another
+consumer keeps the worker running.
+Only the host that issued an attempt can connect its execution. Renders and
+funding calls share the newest live connection and fall back to a surviving one.
+Native and web engines receive a `WorkerAttempt` for each start. The engine opens
+its execution through the attempt and returns a `WorkerLaunch` whose `stop()`
+cancels startup or stops the running worker.
+The [iOS host](hosts/ios/polkadot-app/Modules/Products/TrUAPI/Worker/WebViewWorkerHost.swift)
+uses a [worker builder](hosts/ios/polkadot-app/Modules/Products/TrUAPI/Worker/TrUAPIWorkerBuilder.swift)
+to create one headless WebView per attempt. Chat and Pocket share the same worker
+when both hold a claim for the same product. Their [render subscriptions](hosts/ios/polkadot-app/Modules/Products/TrUAPI/Worker/ProductWorkerRuntime.swift)
+keep the last tree on screen and draw again when the worker reconnects or restarts.
+Failed renders retry with a delay that grows from one to thirty seconds. Chat also
+retries a render that completes without drawing. Pocket keeps its cached face.
+On Android, Chat binds its messaging surface before `ProductChatWorkerFactory`
+claims the worker. The claim ends with the Chat extension. A worker already
+running for Pocket uses the same surface.
+The entry module and its same-origin imports can fail startup.
+An exception in a separate page script leaves the worker running.
+The [Android SDK](android/truapi-host/README.md#shared-product-workers) closes
+worker state streams and rejects new worker commands when the runtime closes.
 A native wallet that runs its own SSO transport opens one SSO service per peer with `openSsoService` and passes it each incoming message; `prepareDisconnectRequest` builds a wallet-initiated disconnect. The core binds each service to the wallet activation that authenticated the peer. The [iOS SDK guide](ios/truapi-host/README.md#sso-session-handling) and the [Android SDK guide](android/truapi-host/README.md#sso-session-handling) give the call sequence.
 See the core's [inter-host SSO design](rust/crates/truapi/RUNTIME.md#inter-host-sso)
 for typed handlers, canonical resource types, and consent bound to the signing session.
@@ -269,7 +294,7 @@ a single package with tree-shakeable subpath entries:
 - `@parity/truapi-host/markers` carries `CORE_MARKERS`, the core's table of which log markers may
   leave the device, on its own entry so reading telemetry policy pulls in no host runtime.
 - `@parity/truapi-host/web` wires the WASM provider into a browser host: the iframe
-  MessageChannel handshake (`createIframeHost`) plus `createWebWorkerProvider`.
+  MessageChannel handshake (`createIframeHost`) plus `createWebWorkerPairingHostRuntime`.
 - `@parity/truapi-host/node` runs the same pairing host in a Node process, with the core in
   a `node:worker_threads` thread (`createNodePairingHostRuntime`, `createHeadlessHostCallbacks`).
 - `@parity/truapi-host/worker-runtime` is the Web Worker entrypoint so the WASM core can
@@ -914,7 +939,8 @@ pausing between failed attempts instead of retrying in a tight loop; other accep
 When WebKit loses its networking process, every MessagePort a page already holds stops
 delivering; the container detects this after a disconnect and reloads the page.
 On Android, a product whose WebView renderer dies reloads in a fresh WebView with the same
-bootstrap, and a running worker whose renderer dies boots again.
+bootstrap. If a worker's renderer dies, the Rust core restarts the worker while it has claims.
+Chat and Pocket open their renders on the replacement immediately, even during a retry delay.
 The container routes fetch, XHR and WebSocket permission checks to Rust.
 WebRTC and camera/microphone access use the same live permission checks.
 `/script` shares these wrappers for the APIs available in Bun. CLI permission

@@ -11,7 +11,7 @@ protocol SPAProductReloading: AnyObject {
 }
 
 protocol ProductWorkerReloading {
-    func reloadWorker(of productId: ProductId) async
+    func reloadWorker(of productId: ProductId)
 }
 
 @MainActor
@@ -175,7 +175,7 @@ private extension ProductUpdateCoordinator {
             }
 
             if let productId = Self.productIdOfWorker(servedFrom: contentId) {
-                await workerReloader.reloadWorker(of: productId)
+                workerReloader.reloadWorker(of: productId)
             }
 
             await self?.removeSupersededContent()
