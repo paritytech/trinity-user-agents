@@ -295,12 +295,7 @@ class RustProductChatReader @Inject constructor(
     suspend fun appendUserMessage(chatId: ChatId, roomRef: ProductRoomRef, message: ChatMessage): SavedUserMessage {
         val store = requireStore()
         val body = message.content.toRustBody()
-        val replyTo = message.replyToMessageId?.let { replyId ->
-            allMessages(store, roomRef)
-                .firstOrNull { it.messageId == replyId }
-                ?.storedId
-                ?: throw QuotedMessageUnavailableError()
-        }
+        val replyTo = message.replyToMessageId?.let { requireQuotedStoredId(store, roomRef, it) }
         val stored = try {
             store.appendUserMessage(
                 productId = roomRef.productId,
@@ -456,6 +451,10 @@ class RustProductChatReader @Inject constructor(
 
     private suspend fun requireStore(): NativeChatStore =
         access.awaitStore() ?: throw IllegalStateException("The Rust chat store is unavailable")
+
+    private suspend fun requireQuotedStoredId(store: NativeChatStore, roomRef: ProductRoomRef, messageId: ChatMessageId): String =
+        allMessages(store, roomRef).firstOrNull { it.messageId == messageId }?.storedId
+            ?: throw QuotedMessageUnavailableError()
 
     private suspend fun allMessages(store: NativeChatStore, roomRef: ProductRoomRef): List<NativeChatMessage> {
         val messages = mutableListOf<NativeChatMessage>()
