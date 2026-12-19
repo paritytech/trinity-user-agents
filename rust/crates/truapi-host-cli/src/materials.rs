@@ -78,19 +78,19 @@ async fn runtime(network: &Stack, state: &Path) -> Result<HostRuntime<SigningHos
 	let db = truapi::store::Db::open(truapi::store::core_db_config(state))
 		.await
 		.with_context(|| crate::core_db_cleanup_request(state))?;
-	let mut config = SigningHostConfig::new(
+	let config = SigningHostConfig::new(
 		crate::host_info("Materials Planner"),
 		crate::platform_info(),
 		network.core_stack(),
 	)
 	.context("invalid signing host config")?;
-	config.materials_enabled = true;
 	let platform = CliPlatform::new(network, None, ApprovalPolicy::Prompt, None);
 	let runtime = HostRuntime::<SigningHost>::new(
 		platform,
 		config,
 		Spawner::new(tokio::runtime::Handle::current()),
 	);
+	runtime.set_flags(crate::materials_flags(true));
 	runtime.set_core_db(db);
 	runtime.start_core_services();
 	Ok(runtime)

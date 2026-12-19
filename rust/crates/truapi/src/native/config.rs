@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use crate::platform::{
 	BuildConfigError, ExecutableKind, HostIdentity, HostInfo, PlatformInfo, ProductContext,
 	ProductId, RuntimeConfigValidationError, StackError,
@@ -27,13 +25,6 @@ pub struct HostRuntimeConfig {
 	/// `get_chain_info` reports and the TLD the wallet's identities derive
 	/// under come from it.
 	pub stack: BundledStack,
-	/// Existing, writable directory for core-owned databases, kept out of
-	/// device backups. The runtime opens its database there at startup.
-	pub database_directory: String,
-	/// Whether the host draws materials. Off by default, which draws every
-	/// `Materials` node plain and answers no to products that ask.
-	#[uniffi(default)]
-	pub materials_enabled: bool,
 	/// Optional local signing-host secret material (raw BIP-39 entropy).
 	#[uniffi(default)]
 	pub local_session_secret: Option<Vec<u8>>,
@@ -77,16 +68,12 @@ pub struct NativeResolvedHostRuntimeConfig {
 	/// The stack the host build ships. The runtime resolves it when it is
 	/// built, and refreshes it while it runs.
 	pub stack: BundledStack,
-	/// Whether the host draws materials.
-	pub materials_enabled: bool,
 	/// Entropy to activate a local signing session with at construction.
 	pub local_session_secret: Option<Vec<u8>>,
 	/// Lite username attached to that local session.
 	pub local_session_lite_username: Option<String>,
 	/// Device encryption secret to adopt before that session activates.
 	pub device_encryption_key: Option<Bytes32>,
-	/// Directory the core database lives in.
-	pub database_directory: PathBuf,
 }
 
 /// Why a native runtime or product configuration was refused.
@@ -104,10 +91,10 @@ pub enum NativeRuntimeConfigError {
 		/// Why the runtime failed to start.
 		reason: String,
 	},
-	/// The core database could not be opened in `database_directory`.
+	/// The core database could not be read.
 	#[error("core database unavailable: {reason}")]
 	DatabaseUnavailable {
-		/// Which directory, and why opening it failed.
+		/// Which directory, and why reading it failed.
 		reason: String,
 	},
 	/// Local signing-host session activation failed.
@@ -170,11 +157,9 @@ impl TryFrom<HostRuntimeConfig> for NativeResolvedHostRuntimeConfig {
 		Ok(Self {
 			host,
 			stack: config.stack,
-			materials_enabled: config.materials_enabled,
 			local_session_secret: config.local_session_secret,
 			local_session_lite_username: config.local_session_lite_username,
 			device_encryption_key: config.device_encryption_key,
-			database_directory: PathBuf::from(config.database_directory),
 		})
 	}
 }

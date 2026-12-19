@@ -416,6 +416,7 @@ cfg_select! {
 		pub mod bootstrap;
 		pub mod chain;
 		mod chain_runtime;
+		mod core_flags;
 		mod dispatcher;
 		mod dotns_views;
 		mod dynamic_vrf;
@@ -501,6 +502,8 @@ cfg_select! {
 		pub use spawner::{BackgroundTask, Spawner};
 
 		pub use truapi_core::TrUApiCore;
+
+		pub use core_flags::{CoreFlag, CoreFlagState, CoreFlags, RemoteFlag};
 
 		#[cfg(not(target_arch = "wasm32"))]
 		pub use bulletin_lookup::{BlobSource, BulletinLookup, SourceError};

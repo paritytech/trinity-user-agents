@@ -18,6 +18,7 @@
 
 mod callbacks;
 mod config;
+mod core_flag_store;
 mod engine_follow;
 mod errors;
 mod events;
@@ -53,8 +54,10 @@ pub use callbacks::{
 pub use config::{
 	BundledStack, HostRuntimeConfig, NativeRuntimeConfigError, ProductExecutionConfig,
 };
+pub use core_flag_store::{CoreFlagStore, FlagOverrides};
 pub use errors::{
-	HostRejection, NativeChatFieldError, NativeCoreDatabaseError, NativeKeepMaterialError, NativeRendererError,
+	HostRejection, NativeChatFieldError, NativeCoreDatabaseError, NativeFlagOverrideError,
+	NativeKeepMaterialError, NativeRendererError,
 };
 pub use funding::funding_status_in_flight;
 pub use funding_feed::{FundingChangeKind, funding_resume_pending};

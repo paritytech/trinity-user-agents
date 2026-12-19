@@ -1925,6 +1925,18 @@ fn test_signing_runtime() -> (HostRuntime<SigningHost>, Arc<StubPlatform>) {
 	(HostRuntime::<SigningHost>::new(platform.clone(), config, Spawner::for_test()), platform)
 }
 
+/// Gives `runtime` flags that turn materials on, as Firebase does for a host
+/// that draws them.
+#[cfg(not(target_arch = "wasm32"))]
+fn draw_materials(runtime: &HostRuntime<SigningHost>) {
+	let flags = CoreFlags::default();
+	flags.set_remote_flags(&[crate::RemoteFlag {
+		key: CoreFlag::MaterialsEnabled.key().to_owned(),
+		enabled: true,
+	}]);
+	assert!(runtime.set_flags(Arc::new(flags)), "a runtime takes its flags once");
+}
+
 /// Every durable consumer shares one core database: a second installer
 /// must not swap it.
 #[cfg(not(target_arch = "wasm32"))]
@@ -2030,7 +2042,7 @@ fn the_durable_engine_starts_without_an_installation_provider() {
 #[test]
 fn the_materials_answer_does_not_wait_for_the_core_database() {
 	let (runtime, _platform) = test_signing_runtime();
-	runtime.services.enable_materials();
+	draw_materials(&runtime);
 
 	assert!(runtime.services.draws_materials(1, &[]));
 }
@@ -2051,7 +2063,7 @@ fn a_material_kept_by_hand_draws_without_bulletin() {
 		kept => Ok(kept.expect("the database saves it")),
 	};
 	let (without_database, _platform) = test_signing_runtime();
-	without_database.services.enable_materials();
+	draw_materials(&without_database);
 	assert_eq!(keep(&without_database, text), Err(MaterialFailure::Unsupported));
 
 	let (runtime, _platform) = test_signing_runtime();
@@ -2062,7 +2074,7 @@ fn a_material_kept_by_hand_draws_without_bulletin() {
 		Err(MaterialFailure::Unsupported),
 		"a host that draws no materials keeps none"
 	);
-	runtime.services.enable_materials();
+	draw_materials(&runtime);
 	let id = keep(&runtime, text).expect("a material is kept");
 	assert_eq!(id, crate::host_internal::bulletin::preimage_key(text));
 	assert_eq!(keep(&runtime, no_entry_point), Err(MaterialFailure::InvalidMaterial));
@@ -2097,7 +2109,7 @@ fn a_resolved_body_reports_its_fallbacks_to_the_connection_that_rendered_it() {
 	let (signing, _platform) = test_signing_runtime();
 	signing.set_core_db(crate::store::open_memory_core_db());
 	signing.start_core_services();
-	signing.services.enable_materials();
+	draw_materials(&signing);
 	let product = ProductContext::new_with_execution(
 		ProductId::for_test("cards.dot"),
 		crate::platform::ExecutableKind::Worker,
@@ -2148,7 +2160,7 @@ fn a_material_the_database_does_not_save_is_not_reported_kept() {
 	let db = crate::store::open_memory_core_db();
 	runtime.set_core_db(db.clone());
 	runtime.start_core_services();
-	runtime.services.enable_materials();
+	draw_materials(&runtime);
 	futures::executor::block_on(db.write(|tx| {
 		Ok(tx.execute_batch(
 			"CREATE TRIGGER fail BEFORE INSERT ON material

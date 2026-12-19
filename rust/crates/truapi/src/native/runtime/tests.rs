@@ -6,6 +6,7 @@ use crate::{
 	PairedSsoPeer,
 	native::tests::*,
 	platform::{PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision},
+	store::{Db, core_db_config},
 };
 use futures::stream::StreamExt;
 use std::sync::{Arc, atomic::Ordering};
@@ -39,7 +40,8 @@ fn a_worker_write_reaches_a_storage_subscription_in_the_products_other_execution
 	let mut config = native_host_runtime_config();
 	config.local_session_secret = None;
 	config.local_session_lite_username = None;
-	let (host, _claim, worker) = claimed_worker(config, "myapp.dot", callbacks.clone(), None);
+	let (host, _claim, worker) =
+		claimed_worker(config, native_flag_store(), "myapp.dot", callbacks.clone(), None);
 	let screen = open_app(&host, callbacks.clone(), "myapp.dot");
 
 	let key = "myapp.dot/progress".to_string();
@@ -105,6 +107,7 @@ fn the_native_runtime_installs_the_pairing_observer() {
 fn a_renderer_action_reaches_the_product_that_rendered_it() {
 	let (_host, _claim, execution) = claimed_worker(
 		native_host_runtime_config(),
+		native_flag_store(),
 		"chat.dot",
 		Arc::new(EventCallbacks::new()),
 		None,
@@ -146,9 +149,13 @@ fn a_renderer_action_reaches_the_product_that_rendered_it() {
 
 fn materials_worker()
 -> (Arc<NativeTrUApiHostRuntime>, Arc<crate::WorkerHold>, Arc<NativeProductExecution>) {
-	let mut config = native_host_runtime_config();
-	config.materials_enabled = true;
-	claimed_worker(config, "cards.dot", Arc::new(EventCallbacks::new()), None)
+	claimed_worker(
+		native_host_runtime_config(),
+		materials_flag_store(),
+		"cards.dot",
+		Arc::new(EventCallbacks::new()),
+		None,
+	)
 }
 
 /// A shut execution's products hear of no more failures.
@@ -362,12 +369,10 @@ fn the_runtime_opens_the_core_database_at_startup() {
 	// Durable work resumes as soon as the runtime exists, so the database
 	// has to be open before the first call reaches it.
 	let dir = tempfile::tempdir().unwrap();
-	let host = native_host_runtime(
+	let host = native_host_runtime_on(
 		Arc::new(EventCallbacks::new()),
-		HostRuntimeConfig {
-			database_directory: dir.path().to_string_lossy().into_owned(),
-			..native_host_runtime_config()
-		},
+		native_host_runtime_config(),
+		native_flag_store_in(dir.path()),
 	);
 
 	let status = futures::executor::block_on(host.core_database_status())
@@ -400,12 +405,10 @@ fn durable_work_left_by_a_previous_process_is_reported_at_startup() {
 	futures::executor::block_on(previous.close()).unwrap();
 	let callbacks = Arc::new(EventCallbacks::new());
 
-	let _host = native_host_runtime(
+	let _host = native_host_runtime_on(
 		callbacks.clone(),
-		HostRuntimeConfig {
-			database_directory: dir.path().to_string_lossy().into_owned(),
-			..native_host_runtime_config()
-		},
+		native_host_runtime_config(),
+		native_flag_store_in(dir.path()),
 	);
 
 	crate::test_support::wait_until(
@@ -419,25 +422,6 @@ fn durable_recovery_returns_once_nothing_is_live() {
 	let host = native_host_runtime(Arc::new(EventCallbacks::new()), native_host_runtime_config());
 
 	assert!(futures::executor::block_on(host.run_durable_recovery()).is_ok());
-}
-
-#[test]
-fn a_missing_database_directory_fails_runtime_creation() {
-	// A wrong directory must stop the host at startup, not surface later
-	// as durable work that cannot be recorded.
-	let dir = tempfile::tempdir().unwrap();
-	let missing = dir.path().join("absent");
-
-	let result = NativeTrUApiHostRuntime::with_runtime_config(
-		Arc::new(EventCallbacks::new()),
-		HostRuntimeConfig {
-			database_directory: missing.to_string_lossy().into_owned(),
-			..native_host_runtime_config()
-		},
-		no_workers(),
-	);
-
-	assert!(matches!(result, Err(NativeRuntimeConfigError::DatabaseUnavailable { .. })));
 }
 
 /// A host opens an execution only under an id its stack serves, so the host
@@ -501,6 +485,7 @@ fn a_worker_claim_for_an_unserved_product_starts_nothing() {
 			stack: native_bundled_stack(&descriptor, serde_json::json!({ "allowed": false })),
 			..native_host_runtime_config()
 		},
+		native_flag_store(),
 		Arc::new(starts),
 	)
 	.expect("host runtime config should be valid");

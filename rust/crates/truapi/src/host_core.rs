@@ -38,7 +38,7 @@ use truapi::{
 };
 
 use crate::{
-	Spawner, WorkerExecution,
+	CoreFlag, CoreFlags, Spawner, WorkerExecution,
 	frame::ProtocolMessage,
 	host_logic::root_entropy::RootEntropy,
 	runtime::{
@@ -325,6 +325,13 @@ impl<Role> HostRuntime<Role> {
 	#[instrument(skip_all, fields(runtime.method = "host_runtime.set_contacts_platform"))]
 	pub fn set_contacts_platform(&self, platform: Arc<dyn ContactsPlatform>) -> bool {
 		self.services.install_contacts_platform(platform)
+	}
+
+	/// Install the core's feature flags, the table the host fills and the
+	/// core reads. Set-once; returns whether this call installed them. A host
+	/// that installs none runs with every flag off.
+	pub fn set_flags(&self, flags: Arc<CoreFlags>) -> bool {
+		self.services.install_flags(flags)
 	}
 
 	/// The stack this host runs.
@@ -851,9 +858,6 @@ impl HostRuntime<SigningHost> {
 			chat_platform,
 			contacts_platform,
 		);
-		if config.materials_enabled {
-			services.enable_materials();
-		}
 		let signing_host = SigningHost::new(services.clone());
 		Self::from_role(services, signing_host)
 	}
@@ -1292,7 +1296,7 @@ impl HostRuntime<SigningHost> {
 		let materials = self
 			.services
 			.materials()
-			.filter(|_| self.services.materials_enabled())
+			.filter(|_| self.services.flag(CoreFlag::MaterialsEnabled))
 			.ok_or(Refused(truapi::latest::MaterialFailure::Unsupported))?;
 		let id = crate::host_internal::bulletin::preimage_key(&text);
 		materials.keep(id, text).await.map_err(Refused)??;
@@ -1486,7 +1490,7 @@ impl HostRuntime<SigningHost> {
 #[cfg(not(target_arch = "wasm32"))]
 fn start_materials(services: &Arc<RuntimeServices>, db: crate::store::Db) {
 	let materials = materials(services, db);
-	if services.install_materials(materials.clone()) && services.materials_enabled() {
+	if services.install_materials(materials.clone()) && services.flag(CoreFlag::MaterialsEnabled) {
 		services.spawner.spawn(materials.fetch_saved());
 	}
 }
