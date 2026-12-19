@@ -57,6 +57,7 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.extension.reclaimGrou
 import io.paritytech.polkadotapp.feature_chats_impl.domain.identitySigning.IdentitySigningConsent
 import io.paritytech.polkadotapp.feature_chats_impl.domain.identitySigning.IdentitySigningConsentUseCase
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatDisplay
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatPagingState
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatUserInputState
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.InitiateCallResult
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.MessageEditHistoryItem
@@ -178,6 +179,22 @@ class ChatFeedInteractor @Inject internal constructor(
     }
 
     fun subscribeMessages(chatId: ChatId) = chatEngine.subscribeMessagesFeed(chatId)
+
+    fun subscribePaging(chatId: ChatId): Flow<ChatPagingState> = chatEngine.subscribePaging(chatId)
+
+    suspend fun loadOlderMessages(chatId: ChatId) = chatEngine.loadOlderMessages(chatId)
+
+    suspend fun loadNewerMessages(chatId: ChatId) = chatEngine.loadNewerMessages(chatId)
+
+    /** Replaces the window of a room whose product keeps its messages with its newest page. */
+    suspend fun showNewestMessages(chatId: ChatId) = chatEngine.showNewestMessages(chatId)
+
+    /** Pages until the window holds the message. False for a chat that does not page, or that has no such message. */
+    suspend fun jumpToMessage(chatId: ChatId, messageId: ChatMessageId): Boolean = chatEngine.jumpToMessage(chatId, messageId)
+
+    /** False for a chat whose reactions the caller changes itself with [addUserReaction] and [removeUserReaction]. */
+    suspend fun toggleProductKeptReaction(chatId: ChatId, messageId: ChatMessageId, emoji: String): Boolean =
+        chatEngine.toggleProductKeptReaction(chatId, messageId, emoji)
 
     fun subscribePeerSeenOrder(chatId: ChatId): Flow<Long> {
         return when (chatId.chatVariant()) {

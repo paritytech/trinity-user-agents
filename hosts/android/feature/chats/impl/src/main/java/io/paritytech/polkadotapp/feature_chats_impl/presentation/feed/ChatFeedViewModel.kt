@@ -49,6 +49,7 @@ import io.paritytech.polkadotapp.feature_chats_impl.ChatsRouter
 import io.paritytech.polkadotapp.feature_chats_impl.domain.error.asAttachmentError
 import io.paritytech.polkadotapp.feature_chats_impl.domain.error.asChatRequestError
 import io.paritytech.polkadotapp.feature_chats_impl.domain.interactors.ChatFeedInteractor
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatPagingState
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatUserInputState
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.InitiateCallResult
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.isPeerLeft
@@ -69,6 +70,7 @@ import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.Mes
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.isNotNone
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.sendableMessageState
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.sendableMessageText
+import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.toUi
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.toUi
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.utils.AttachmentExecutor
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.utils.AttachmentResult
@@ -93,6 +95,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.runningFold
 import kotlinx.coroutines.flow.stateIn
@@ -148,6 +151,12 @@ class ChatFeedViewModel @Inject constructor(
     private val reactionSummaries = interactor.subscribeChatReactionSummaries(chatId).whileActive().shareInBackground()
 
     private val revisions = interactor.subscribeRevisions(chatId).whileActive().shareInBackground()
+
+    // A room that holds all its messages never pages, so it starts and stays complete.
+    private val paging = interactor.subscribePaging(chatId)
+        .whileActive()
+        .onStart { emit(ChatPagingState.COMPLETE) }
+        .distinctUntilChanged()
 
     private val customMessageRenderers = flowOf { interactor.getCustomMessageRenderersForChat(chatId) }
 
@@ -289,15 +298,20 @@ class ChatFeedViewModel @Inject constructor(
         messages,
         firstNewMessageInfo,
         unreadCounter.distinctUntilChanged(),
-    ) { messagesList, firstNewMessageInfo, unreadCounter ->
+        paging,
+    ) { messagesList, firstNewMessageInfo, unreadCounter, paging ->
         ChatMessagesState(
             messages = messagesList,
             unreadCounter = unreadCounter,
-            firstNewMessageInfo = firstNewMessageInfo
+            firstNewMessageInfo = firstNewMessageInfo,
+            olderPage = paging.older.toUi(),
+            newerPage = paging.newer.toUi(),
         )
     }
         .withLoading()
         .stateIn(CoroutineScope(coroutineContext + dispatchers.computation), SharingStarted.Eagerly, LoadingState.Loading)
+
+    private val feedPaging = ChatFeedPaging(chatId, interactor, chatMessagesState)
 
     override val menuState = MutableStateFlow(ChatMenuState())
 
@@ -520,6 +534,15 @@ class ChatFeedViewModel @Inject constructor(
         }
     }
 
+    override fun onLoadOlderMessages() = launchUnit { feedPaging.loadOlder() }
+
+    override fun onLoadNewerMessages() = launchUnit { feedPaging.loadNewer() }
+
+    override fun onShowNewestMessages() = launchUnit {
+        feedPaging.showNewest()
+        scrollToPosition.emit(NEWEST_MESSAGE_POSITION)
+    }
+
     override fun onClearEdit() {
         messageInputState.update { it.copy(relation = InputMessageRelation.None, inputMessage = "") }
     }
@@ -558,7 +581,9 @@ class ChatFeedViewModel @Inject constructor(
                 messagePopupSection.update { MessagePopUpSelection.reactionDetails(action.message.id) }
             }
 
-            is MessageAction.ReplyPreviewTap -> scrollToMessage(action.messageId)
+            is MessageAction.ReplyPreviewTap -> launchUnit {
+                if (feedPaging.load(action.messageId)) scrollToMessage(action.messageId)
+            }
             is MessageAction.ViewEditHistory -> {
                 messagePopupSection.update { null }
                 showMessageHistory(action.message.id)
@@ -717,6 +742,9 @@ class ChatFeedViewModel @Inject constructor(
         val messageId = payload.targetMessageId ?: return
 
         launchUnit {
+            // A room whose product keeps its messages pages to the message once the feed shows the room.
+            chatMessagesState.first { it.dataOrNull != null }
+            feedPaging.load(messageId)
             chatMessagesState.first { state -> state.dataOrNull?.messages.orEmpty().any { it.id == messageId } }
             scrollToMessage(messageId)
         }
@@ -768,6 +796,7 @@ class ChatFeedViewModel @Inject constructor(
     }
 
     private fun toggleReaction(messageId: String, emoji: String) = launchUnit {
+        if (interactor.toggleProductKeptReaction(chatId, messageId, emoji)) return@launchUnit
         val summary = reactionSummaries.first()[messageId]
         val existingEmoji = summary?.firstOrNull { it.reactedByUser }?.emoji
             ?: reactions.first()[messageId]
