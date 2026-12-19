@@ -123,6 +123,10 @@ extension ChatViewController: ChatViewProtocol {
         rootView.activateEdit(messageId: messageId, currentText: currentText)
     }
 
+    func restoreUnsentText(_ text: String) {
+        rootView.restoreUnsentText(text)
+    }
+
     func showReactionDetails(viewModel: ReactionDetailsViewModel) {
         let wrappedView = ReactionDetailsPopupView(
             viewModel: viewModel,

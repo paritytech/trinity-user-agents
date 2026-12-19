@@ -774,6 +774,12 @@ private extension ChatViewLayout {
 }
 
 public extension ChatViewLayout {
+    /// Puts back the text of a send that failed, without its reply or edit context.
+    func restoreUnsentText(_ text: String) {
+        chatInputHostView.draftInterface?.restoreUnsentText(text)
+        focusTextField()
+    }
+
     func activateReply(messageId: String, username: String, text: String) {
         clearEditContext()
 

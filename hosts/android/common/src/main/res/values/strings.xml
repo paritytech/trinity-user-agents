@@ -812,6 +812,7 @@
     <string name="chat_call_busy_in_another_chat">You\'re already in a call in another chat. End it before starting a new one.</string>
     <string name="chat_error_peer_not_available">Couldn\'t start a chat with this user. Ask them to open the app to finish setting up chats.</string>
     <string name="chat_error_contact_not_found">This contact is no longer available. It may have been removed.</string>
+    <string name="chat_error_quoted_message_unavailable">The message you replied to is no longer available. Your message was not sent.</string>
     <string name="chat_error_attachment_too_large">This file is too large to send. Choose one under %1$d MB.</string>
 
     <string name="chat_faq_component_opened_title_base">Have more Questions or %1$s</string>

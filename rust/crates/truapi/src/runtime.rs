@@ -744,13 +744,56 @@ impl ProductConnection {
 	}
 
 	fn chat_access<E>(&self) -> Result<ChatAccess, CallError<E>> {
-		self.native_chat_platform().map_err(|error| match error {
+		self.native_chat_platform().map_err(Self::chat_call_error)
+	}
+
+	fn chat_call_error<E>(error: crate::host_core::ProductRuntimeError) -> CallError<E> {
+		match error {
 			crate::host_core::ProductRuntimeError::Denied => CallError::Denied,
 			crate::host_core::ProductRuntimeError::Closed => CallError::HostFailure {
 				reason: "chat is closed for this product connection".to_string(),
 			},
 			_ => CallError::Unsupported,
-		})
+		}
+	}
+
+	/// Open a Chat subscription for this connection's product that follows the
+	/// Chat surface; see [`ChatChannel::follow`].
+	///
+	/// `open` gets what the host installed for Chat and the streams of each
+	/// binding in turn, so the subscription opens before a surface binds and
+	/// outlives an unbinding. A product that [`chat::chat_session_for`] refuses
+	/// reads `Denied` or `Unsupported` as the interrupt, and a channel the
+	/// execution closed interrupts with `HostFailure`.
+	fn follow_chat<T, E>(
+		&self,
+		mut open: impl FnMut(
+			&dyn crate::platform::ChatPlatform,
+			&chat::ChatStreams,
+		) -> Subscription<T, CallError<E>>
+		+ Send
+		+ 'static,
+	) -> Subscription<T, CallError<E>>
+	where
+		T: Send + 'static,
+		E: Send + 'static,
+	{
+		let session = if self.chat.is_closed() {
+			Err(crate::host_core::ProductRuntimeError::Closed)
+		} else {
+			chat::chat_session_for(
+				self.product.execution_kind,
+				self.session_state.lifetime(),
+				self.chat_platform.clone(),
+			)
+		};
+		match session {
+			Ok((session, platform)) => {
+				self.chat
+					.follow(session, self.core_instance, move |streams| open(&*platform, streams))
+			},
+			Err(error) => Subscription::interrupted(Self::chat_call_error(error)),
+		}
 	}
 
 	/// End this connection's Chat action stream.
@@ -823,17 +866,17 @@ impl ProductConnection {
 
 	/// Open one more Chat action stream for this connection's product.
 	///
-	/// The stream first hears the actions buffered while none was open. A
-	/// product that [`chat::chat_access_for`] refuses reads `Denied` or
-	/// `Unsupported` as the interrupt, and a channel the execution closed
-	/// interrupts with `HostFailure`.
+	/// The stream follows the Chat surface as [`ChatChannel::follow`]
+	/// describes, and opens before a surface binds. On each binding it first
+	/// hears the actions buffered while none was open, and it never hears an
+	/// earlier binding's actions. A product that [`chat::chat_session_for`]
+	/// refuses reads `Denied` or `Unsupported` as the interrupt, and a channel
+	/// the execution closed interrupts with `HostFailure`.
 	pub fn subscribe_chat_actions<E: Send + 'static>(
 		&self,
 	) -> Subscription<latest::HostChatActionSubscribeItem, CallError<E>> {
-		match self.chat_access::<E>() {
-			Ok(access) => access.streams.subscribe(self.core_instance),
-			Err(error) => Subscription::interrupted(error),
-		}
+		let instance = self.core_instance;
+		self.follow_chat(move |_, streams| streams.subscribe(instance))
 	}
 
 	/// Renderer access policy for this connection; see [`renderer_access_for`].

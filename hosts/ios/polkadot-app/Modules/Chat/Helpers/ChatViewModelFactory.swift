@@ -1049,6 +1049,7 @@ extension Chat.LocalMessage.Status.OutgoingStatus {
         case .new: .pending
         case .sent: isSeenByPeer ? .seen : .sent
         case .delivered: isSeenByPeer ? .seen : .delivered
+        case .read: .seen
         case .failed: .failed
         }
     }

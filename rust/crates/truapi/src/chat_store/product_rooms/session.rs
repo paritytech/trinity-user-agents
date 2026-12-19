@@ -15,13 +15,14 @@ use truapi::{
 	latest::{
 		ChatMessage, ChatMessageBody, ChatPageAnchor, ChatReactionDetail, ChatUserAction,
 		ProductChatMessagesQueryRequest, ProductChatQueryError, ProductChatReactionsQueryRequest,
-		ProductChatUserActionRequest, ProductChatUserActionResponse,
+		ProductChatUserActionError, ProductChatUserActionRequest, ProductChatUserActionResponse,
 	},
 };
 
 use super::{
-	NewerStep, ProductRoomActionAnswer, ProductRoomEvent, ProductRoomKey, ProductRoomLink,
-	ProductRoomPageAnswer, ProductRoomWindow, SeenMark, WindowLimits, WindowMessage, WindowUndo,
+	NewerStep, ProductRoomActionAnswer, ProductRoomEvent, ProductRoomHub, ProductRoomKey,
+	ProductRoomLink, ProductRoomPageAnswer, ProductRoomWindow, SeenMark, WindowLimits,
+	WindowMessage, WindowUndo,
 };
 use crate::{
 	NativeSubscription, Spawner,
@@ -115,6 +116,8 @@ pub enum NativeProductRoomActionOutcome {
 		/// never log it.
 		reason: Option<String>,
 	},
+	/// The product no longer has the quoted message. Keep the unsent text.
+	QuoteUnavailable,
 	/// The host cannot tell whether the product took the action. Nothing
 	/// sends it again; the product's next feed update shows what it did.
 	Unknown,
@@ -124,6 +127,7 @@ impl fmt::Debug for NativeProductRoomActionOutcome {
 	fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
 		match self {
 			Self::Done => formatter.write_str("Done"),
+			Self::QuoteUnavailable => formatter.write_str("QuoteUnavailable"),
 			Self::Refused { reason } => formatter
 				.debug_struct("Refused")
 				.field("reason", &reason.as_ref().map(|_| ".."))
@@ -182,6 +186,9 @@ pub async fn open_product_room(
 	// A source change during the lookup must reach this screen too.
 	let events = hub.open(key.clone());
 	let generation = product_room_generation(store, &key).await?;
+	if hub.retired().is_cancelled() {
+		return Err(ChatStoreError::NotConfigured);
+	}
 	let spawner = Spawner::shared_native()
 		.map_err(|error| ChatStoreError::Database { reason: error.to_string() })?;
 	let window = match hub.kept(&key, generation) {
@@ -194,12 +201,13 @@ pub async fn open_product_room(
 	let session = Arc::new(ProductRoomSession {
 		key,
 		store: store.clone(),
+		hub: hub.clone(),
 		link,
 		spawner: spawner.clone(),
 		shown,
 		state: Mutex::new(state),
 	});
-	let delivery = spawner.spawn_observation(deliver(shown_receiver, observer));
+	let delivery = spawner.spawn_observation(deliver(shown_receiver, observer, hub));
 	let feed = spawner.spawn_observation(Arc::clone(&session).follow(events));
 	session.spawn_first_page(0);
 	Ok(Arc::new(NativeProductRoom { session, observations: Mutex::new(vec![delivery, feed]) }))
@@ -207,6 +215,12 @@ pub async fn open_product_room(
 
 #[uniffi::export]
 impl NativeProductRoom {
+	/// Whether the runtime that opened this screen no longer owns the store.
+	/// A retired screen must not reopen a room for the next runtime.
+	pub fn owner_changed(&self) -> bool {
+		self.session.hub.retired().is_cancelled()
+	}
+
 	/// Ask the product for the page before the window.
 	pub async fn load_older(&self) -> NativeProductRoomPage {
 		self.session.load_older().await
@@ -319,19 +333,33 @@ async fn product_room_generation(
 enum ClosedBy {
 	Screen,
 	SourceChange,
+	OwnerChange,
 }
 
 /// Hand `observer` the latest window until the session goes.
 async fn deliver(
 	mut shown: watch::Receiver<Result<NativeProductRoomWindow, ClosedBy>>,
 	observer: Arc<dyn NativeProductRoomObserver>,
+	hub: Arc<ProductRoomHub>,
 ) {
 	loop {
 		let window = shown.borrow_and_update().clone();
 		match window {
-			Ok(window) => observer.on_window(window),
+			Ok(window) => {
+				if !hub.retired().is_cancelled() {
+					observer.on_window(window);
+				}
+			},
 			Err(ClosedBy::Screen) => return,
-			Err(ClosedBy::SourceChange) => {
+			Err(ClosedBy::SourceChange | ClosedBy::OwnerChange) => {
+				if hub.retired().is_cancelled() {
+					observer.on_window(NativeProductRoomWindow {
+						messages: Vec::new(),
+						older: NativeProductRoomEdge::End,
+						newer: NativeProductRoomEdge::End,
+						readiness: NativeProductRoomReadiness::Unavailable,
+					});
+				}
 				observer.on_closed();
 				return;
 			},
@@ -345,6 +373,7 @@ async fn deliver(
 struct ProductRoomSession {
 	key: ProductRoomKey,
 	store: SqliteChatStore,
+	hub: Arc<ProductRoomHub>,
 	link: Arc<dyn ProductRoomLink>,
 	spawner: Spawner,
 	shown: watch::Sender<Result<NativeProductRoomWindow, ClosedBy>>,
@@ -459,7 +488,7 @@ impl ProductRoomSession {
 	/// open.
 	fn emit(&self, state: &SessionState) {
 		if let Some(entry) = state.window.cache_entry() {
-			self.store.product_rooms().keep(self.key.clone(), state.generation, entry);
+			self.hub.keep(self.key.clone(), state.generation, entry);
 		}
 		let window = state.snapshot();
 		// A change the screen cannot see, such as a seen mark that is no news,
@@ -477,7 +506,7 @@ impl ProductRoomSession {
 	/// window is gone.
 	fn update<T>(&self, epoch: u64, change: impl FnOnce(&mut SessionState) -> T) -> Option<T> {
 		let mut state = self.lock();
-		if state.epoch != epoch || state.closed {
+		if state.epoch != epoch || state.closed || self.hub.retired().is_cancelled() {
 			return None;
 		}
 		let changed = change(&mut state);
@@ -488,7 +517,7 @@ impl ProductRoomSession {
 	async fn query_page(&self, epoch: u64, anchor: ChatPageAnchor) -> ProductRoomPageAnswer {
 		let cancelled = {
 			let state = self.lock();
-			if state.closed || state.epoch != epoch {
+			if state.closed || state.epoch != epoch || self.hub.retired().is_cancelled() {
 				return Err(CallError::Cancelled);
 			}
 			state.pages.cancelled()
@@ -619,7 +648,8 @@ impl ProductRoomSession {
 		}
 		let found = || {
 			let state = self.lock();
-			(!state.closed && state.epoch == epoch).then(|| state.window.contains(message_id))
+			(!state.closed && state.epoch == epoch && !self.hub.retired().is_cancelled())
+				.then(|| state.window.contains(message_id))
 		};
 		let limit = WindowLimits::SCREEN.page_run_limit;
 		for _ in 0..limit {
@@ -646,6 +676,7 @@ impl ProductRoomSession {
 		text: String,
 		reply_to: Option<String>,
 	) -> NativeProductRoomActionOutcome {
+		let reply = reply_to.is_some();
 		let action = ChatUserAction::NewMessage {
 			body: ChatMessageBody::Text { text },
 			reply_to,
@@ -665,6 +696,14 @@ impl ProductRoomSession {
 			}
 		}
 		let answer = self.send(generation, action).await;
+		if self.current() != Some((epoch, generation)) {
+			return NativeProductRoomActionOutcome::Unknown;
+		}
+		if reply &&
+			matches!(answer, Err(CallError::Domain(ProductChatUserActionError::UnknownMessage)))
+		{
+			return NativeProductRoomActionOutcome::QuoteUnavailable;
+		}
 		if let Ok(ProductChatUserActionResponse::MessageCreated(message)) = &answer {
 			let message = message.clone();
 			self.update(epoch, |state| state.window.insert_live(message));
@@ -722,7 +761,7 @@ impl ProductRoomSession {
 		change: impl FnOnce(&mut ProductRoomWindow) -> Option<(ChatUserAction, WindowUndo)>,
 	) -> Option<Begun> {
 		let mut state = self.lock();
-		if state.closed {
+		if state.closed || self.hub.retired().is_cancelled() {
 			return None;
 		}
 		let (action, undo) = change(&mut state.window)?;
@@ -822,7 +861,8 @@ impl ProductRoomSession {
 	/// The epoch and the configuration generation of an open window.
 	fn current(&self) -> Option<(u64, u32)> {
 		let state = self.lock();
-		(!state.closed).then_some((state.epoch, state.generation))
+		(!state.closed && !self.hub.retired().is_cancelled())
+			.then_some((state.epoch, state.generation))
 	}
 
 	async fn send(&self, generation: u32, action: ChatUserAction) -> ProductRoomActionAnswer {
@@ -867,7 +907,18 @@ impl ProductRoomSession {
 
 	/// Change the window as the room's events say, until the screen closes
 	/// or the room no longer keeps its messages in the product.
-	async fn follow(self: Arc<Self>, mut events: mpsc::UnboundedReceiver<ProductRoomEvent>) {
+	async fn follow(self: Arc<Self>, events: mpsc::UnboundedReceiver<ProductRoomEvent>) {
+		let retired = self.hub.retired().cancelled();
+		let feed = core::pin::pin!(self.follow_events(events));
+		if matches!(future::select(retired, feed).await, Either::Left(_)) {
+			self.close(ClosedBy::OwnerChange);
+		}
+	}
+
+	async fn follow_events(
+		self: &Arc<Self>,
+		mut events: mpsc::UnboundedReceiver<ProductRoomEvent>,
+	) {
 		while let Some(event) = events.next().await {
 			match event {
 				ProductRoomEvent::Feed(update) => {

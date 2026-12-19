@@ -109,7 +109,8 @@ internal class ProductKeptRooms(
     ): NativeProductRoomActionOutcome? {
         val room = openRooms[roomRef] ?: return null
         val outcome = onOpenRoom(room) { call(it) } ?: return null
-        if (openRooms[roomRef] === room) report(roomRef, messageId, action, outcome)
+        if (openRooms[roomRef] !== room) return NativeProductRoomActionOutcome.Unknown
+        report(roomRef, messageId, action, outcome)
         return outcome
     }
 

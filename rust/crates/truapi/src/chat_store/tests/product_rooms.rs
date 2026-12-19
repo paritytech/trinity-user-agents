@@ -2,6 +2,7 @@
 //! database, its open screen shows what the product gives, and the user's
 //! actions go to the product only while the room keeps its messages there.
 
+mod ownership;
 mod worker;
 
 use std::{
@@ -358,6 +359,22 @@ fn a_refused_edit_is_undone_and_carries_the_reason_of_the_product() {
 }
 
 #[test]
+fn a_deleted_quote_is_distinct_from_other_refusals_of_a_reply() {
+	let (_dir, store, ctx, _) = kept_room();
+	let product = Arc::new(ScriptedProduct::default());
+	product.pages.lock().unwrap().push(page(Vec::new()));
+	product.answers.lock().unwrap().extend([
+		Err(CallError::Domain(ProductChatUserActionError::UnknownMessage)),
+		Err(CallError::Domain(ProductChatUserActionError::Rejected { reason: "busy".into() })),
+	]);
+	let (room, screen) = open(&store, &ctx, &product);
+	wait_until(|| screen.ready(), "the product is ready to answer");
+	let reply = || finish(room.send_text("draft".into(), Some("quote".into())));
+	assert_eq!(reply(), NativeProductRoomActionOutcome::QuoteUnavailable);
+	assert_eq!(reply(), NativeProductRoomActionOutcome::Refused { reason: Some("busy".into()) });
+}
+
+#[test]
 fn reactions_and_deletes_go_to_the_product_once_even_when_the_answer_is_lost() {
 	let (_dir, store, ctx, generation) = kept_room();
 	let product = Arc::new(ScriptedProduct::default());
@@ -521,6 +538,8 @@ fn jumping_to_an_older_quote_marks_only_through_the_newest_visible_message() {
 struct AnsweringWorker {
 	sent: Mutex<Vec<ProductChatUserActionRequest>>,
 	pages: Mutex<Vec<ProductChatMessagesQueryRequest>>,
+	pending_action: Mutex<Option<oneshot::Receiver<ProductRoomActionAnswer>>>,
+	pending_page: Mutex<Option<oneshot::Receiver<ProductRoomPageAnswer>>>,
 }
 
 impl ChatUserActionLink for AnsweringWorker {
@@ -529,6 +548,9 @@ impl ChatUserActionLink for AnsweringWorker {
 		request: ProductChatUserActionRequest,
 	) -> BoxFuture<'static, ProductRoomActionAnswer> {
 		self.sent.lock().unwrap().push(request);
+		if let Some(answer) = self.pending_action.lock().unwrap().take() {
+			return Box::pin(async move { answer.await.unwrap_or(Err(CallError::Cancelled)) });
+		}
 		Box::pin(future::ready(Ok(ProductChatUserActionResponse::Acknowledged)))
 	}
 
@@ -537,6 +559,9 @@ impl ChatUserActionLink for AnsweringWorker {
 		request: ProductChatMessagesQueryRequest,
 	) -> BoxFuture<'static, ProductRoomPageAnswer> {
 		self.pages.lock().unwrap().push(request);
+		if let Some(answer) = self.pending_page.lock().unwrap().take() {
+			return Box::pin(async move { answer.await.unwrap_or(Err(CallError::Cancelled)) });
+		}
 		Box::pin(future::ready(page(Vec::new())))
 	}
 

@@ -123,6 +123,24 @@ class ProductKeptRoomsTest {
     }
 
     @Test
+    fun `only the sending screen receives a missing quote result`() = runTest {
+        val rooms = ProductKeptRooms(access, backgroundScope)
+        val screen = backgroundScope.launch { rooms.windows(roomRef).collect {} }
+        runCurrent()
+        coEvery { room.sendText("draft", "quote") } returns NativeProductRoomActionOutcome.QuoteUnavailable
+        assertEquals(NativeProductRoomActionOutcome.QuoteUnavailable, rooms.send(roomRef, "draft", "quote"))
+
+        val answer = CompletableDeferred<NativeProductRoomActionOutcome>()
+        coEvery { room.sendText("late", "quote") } coAnswers { answer.await() }
+        val sending = async { rooms.send(roomRef, "late", "quote") }
+        runCurrent()
+        screen.cancel()
+        runCurrent()
+        answer.complete(NativeProductRoomActionOutcome.QuoteUnavailable)
+        assertEquals(NativeProductRoomActionOutcome.Unknown, sending.await())
+    }
+
+    @Test
     fun `nothing reaches a room no screen shows`() = runTest {
         val rooms = ProductKeptRooms(access, backgroundScope)
 

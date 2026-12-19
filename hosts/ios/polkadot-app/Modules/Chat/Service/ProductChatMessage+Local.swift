@@ -5,13 +5,14 @@ import TrUAPIHost
 let productUserParticipantId = "user"
 
 extension ChatMessageStatus {
-    /// The tick of an outgoing message. `Preparing` is a message on its way. The native chat marks reading on the
-    /// room rather than on each message, so `Read` is delivered here and the room's `peerReadOrder` draws it seen.
+    /// The tick of an outgoing message. `Preparing` is a message on its way. Each message keeps its own `Read`:
+    /// a later message the peer read says nothing about an earlier one.
     var outgoingStatus: Chat.LocalMessage.Status.OutgoingStatus {
         switch self {
         case .preparing: .new
         case .sent: .sent
-        case .delivered, .read: .delivered
+        case .delivered: .delivered
+        case .read: .read
         case .failed: .failed
         }
     }
@@ -34,8 +35,7 @@ extension ChatMessageBody {
         switch self {
         case let .text(text):
             return Self.textContent(text, replyTo: replyTo)
-        case let .richText(text, media):
-            guard media.isEmpty else { return .unsupported(nil) }
+        case let .richText(text, _):
             return text.map { Self.textContent($0, replyTo: replyTo) } ?? .unsupported(nil)
         case let .event(event):
             return event.nativeContent

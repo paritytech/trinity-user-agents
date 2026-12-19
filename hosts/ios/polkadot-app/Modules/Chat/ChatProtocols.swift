@@ -17,6 +17,7 @@ protocol ChatViewProtocol: ControllerBackedProtocol {
     func scrollToMessage(_ messageId: String)
     /// Stops waiting for a message the room does not hold.
     func cancelScroll(toMessage messageId: String)
+    func restoreUnsentText(_ text: String)
 }
 
 @MainActor
@@ -56,6 +57,8 @@ protocol ChatInteractorInputProtocol: AnyObject {
     func sendEdit(messageId: String, newText: String)
     func notifyViewAppeared()
     func notifyViewDisappeared()
+    /// `visible` says whether the screen showed the messages. A product room reads only messages it showed; a person
+    /// chat also reads messages the user scrolled past to the newest and messages the screen cannot draw.
     func readMessages(_ identifiers: [Chat.MessageId], visible: Bool)
     func toggleReaction(messageId: String, emoji: String)
     /// Deletes a message of the user in a room whose product keeps its messages.
@@ -101,6 +104,8 @@ protocol ChatInteractorOutputProtocol: AnyObject {
 
     /// A jump ended. `found` is false when the room does not hold the message.
     func didJump(to messageId: Chat.MessageId, found: Bool)
+    /// The product deleted the message a reply quoted, so the reply was not sent.
+    func didFailSendForUnavailableQuote(text: String)
 }
 
 @MainActor

@@ -344,11 +344,10 @@ impl<Role> HostRuntime<Role> {
 		self.services.workers()
 	}
 
-	/// Send the user actions of the rooms products register from `store`, the
-	/// host's chat store. Set-once; answers whether this call installed it.
+	/// The user actions sent by this runtime to product Workers.
 	#[cfg(not(target_arch = "wasm32"))]
-	pub fn install_chat_user_actions(&self, store: Arc<crate::chat_store::SqliteChatStore>) -> bool {
-		self.services.chat_user_actions().install(store)
+	pub fn chat_user_actions(&self) -> &Arc<crate::runtime::ChatUserActions> {
+		self.services.chat_user_actions()
 	}
 
 	/// Hold the product's worker until this reference is dropped.

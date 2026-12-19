@@ -826,6 +826,18 @@
         }
       }
     },
+    "chat.quoted.message.unavailable" : {
+      "comment" : "Alert after a reply failed because the product deleted the quoted message; the text is back in the input",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The message you replied to is no longer available. Your message was not sent."
+          }
+        }
+      }
+    },
     "chat.reply" : {
       "extractionState" : "manual",
       "localizations" : {

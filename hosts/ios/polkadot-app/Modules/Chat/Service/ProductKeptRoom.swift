@@ -123,6 +123,10 @@ extension ProductKeptRoom {
         closedHere.withLock { $0 }
     }
 
+    var canFollowSource: Bool {
+        !isClosedHere && !handle.ownerChanged()
+    }
+
     func close() {
         closedHere.withLock { $0 = true }
         continuation.finish()
@@ -335,6 +339,15 @@ final class ProductKeptScreen: @unchecked Sendable {
         state.withLock { state in
             state.room.map { ProductKeptActionContext(room: $0, listener: state.refusals?.listener) }
         }
+    }
+
+    func reportReply(_ outcome: NativeProductRoomActionOutcome, in context: ProductKeptActionContext) throws {
+        if case .quoteUnavailable = outcome {
+            guard let current = actionContext(), current.room === context.room,
+                  current.listener == context.listener else { return }
+            throw ProductRoomStoreError.unknownMessage
+        }
+        report(outcome, of: .message, in: context)
     }
 
     /// Tells the user when the product refused `action`. An unknown outcome shows nothing: the product's next feed

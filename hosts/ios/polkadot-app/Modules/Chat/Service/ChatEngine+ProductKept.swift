@@ -58,8 +58,9 @@ extension ChatEngine {
                                 }
                                 continuation.yield(shown.feed(of: window))
                             }
+                            let followSource = shown.canFollowSource
                             screen.hide(shown)
-                            guard !Task.isCancelled, !shown.isClosedHere else { break }
+                            guard !Task.isCancelled, followSource else { break }
                         }
                         let productKeeps = try await Self.showStoredMessages(of: ref, store: store, into: continuation)
                         guard productKeeps else { break }
@@ -125,7 +126,7 @@ extension ChatEngine {
                 throw ProductRoomStoreError.unsupportedUserContent
             }
             let outcome = await room.send(text: text, replyTo: reply.messageId)
-            productKeptScreen.report(outcome, of: .message, in: context)
+            try productKeptScreen.reportReply(outcome, in: context)
         case let .edited(edit):
             guard let text = edit.newContent.text else {
                 throw ProductRoomStoreError.unsupportedUserContent

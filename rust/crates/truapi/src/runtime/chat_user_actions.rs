@@ -16,6 +16,13 @@
 //! the room, else the product's latest ready Worker. The answer goes back to the
 //! screen, and the store keeps nothing of it.
 //!
+//! One runtime at a time owns the store's user actions: the one that installed
+//! itself last, until it stops. A host-stored room takes the user-action route while
+//! the owner that registered it holds the store, so a runtime that replaces
+//! another takes a room once its own Worker registers the room again, and an
+//! action never reaches a Worker of the runtime it replaced. The replaced
+//! runtime settles the actions it already sent and refuses those it has not.
+//!
 //! Nothing here keeps an action across a restart or sends it a second time. A
 //! new message whose answer is lost is marked `Failed`, which a later receipt
 //! still moves on; an edit or a reaction whose answer is lost stays. The log
@@ -33,13 +40,14 @@ use futures::{
 };
 use tokio::sync::Notify;
 use tracing::warn;
-use truapi::{CallError, ProductId, latest};
+use truapi::{CallError, CancellationToken, ProductId, latest};
 
 use crate::{
 	Spawner,
 	chat_store::{
-		ChatStoreError, PendingChatUserAction, ProductRoomActionAnswer, ProductRoomLink,
-		ProductRoomPageAnswer, ProductRoomReactionsAnswer, SqliteChatStore, UserActionSink,
+		ChatStoreError, PendingChatUserAction, ProductRoomActionAnswer, ProductRoomHub,
+		ProductRoomLink, ProductRoomPageAnswer, ProductRoomReactionsAnswer, SqliteChatStore,
+		UserActionRegistration, UserActionSink,
 	},
 	host_logic::chat_rooms::{ChatUserActionVerdict, chat_user_action_verdict},
 	platform::{
@@ -98,7 +106,7 @@ pub struct ChatUserActions {
 	services: Weak<RuntimeServices>,
 	spawner: Spawner,
 	timer: Arc<dyn Timer>,
-	store: OnceLock<Arc<SqliteChatStore>>,
+	installed: OnceLock<Installed>,
 	/// The Worker connections of each product. At most one of them holds a
 	/// room: the one that registered it last.
 	links: Mutex<HashMap<ProductId, Vec<WorkerLink>>>,
@@ -106,6 +114,30 @@ pub struct ChatUserActions {
 	/// The actions of each product not yet sent, in the order the user made
 	/// them. A product has an entry while a task sends its actions.
 	queues: Mutex<HashMap<ProductId, VecDeque<QueuedAction>>>,
+}
+
+/// The store whose user actions this runtime sends, and its ownership of
+/// them.
+struct Installed {
+	store: Arc<SqliteChatStore>,
+	owner: i64,
+	retired: CancellationToken,
+}
+
+impl Installed {
+	fn current(&self) -> bool {
+		self.store.owns_user_actions(self.owner)
+	}
+
+	async fn while_current<T>(&self, request: impl Future<Output = T>) -> Option<T> {
+		if !self.current() {
+			return None;
+		}
+		match future::select(self.retired.cancelled(), pin!(request)).await {
+			Either::Left(_) => None,
+			Either::Right((answer, _)) => self.current().then_some(answer),
+		}
+	}
 }
 
 /// The Worker connection of one product, and the rooms it registered.
@@ -142,36 +174,52 @@ impl ChatUserActions {
 			services,
 			spawner,
 			timer,
-			store: OnceLock::new(),
+			installed: OnceLock::new(),
 			links: Mutex::default(),
 			link_changes: Notify::new(),
 			queues: Mutex::default(),
 		}
 	}
 
-	/// Send the user actions of `store` from now on, and reach the products
-	/// of its rooms that keep their messages. Set-once; answers whether this
-	/// call installed it. A store that hands its actions elsewhere already
-	/// is not installed, so its rooms register through that runtime only.
+	/// Send the user actions of `store` from now on, taking them over from
+	/// the runtime that sent them before. Set-once; answers whether this call
+	/// installed it.
 	pub fn install(self: &Arc<Self>, store: Arc<SqliteChatStore>) -> bool {
-		if self.store.get().is_some() {
-			return false;
-		}
-		let this = Arc::downgrade(self);
-		let sink: UserActionSink = Box::new(move |action: PendingChatUserAction| {
-			if let Some(this) = this.upgrade() {
-				let product_id = action.product_id.clone();
-				this.enqueue(product_id, QueuedAction::Stored(action));
-			}
+		let mut installed_now = false;
+		self.installed.get_or_init(|| {
+			installed_now = true;
+			let this = Arc::downgrade(self);
+			// A runtime that stopped hands the action back, for the store to
+			// refuse.
+			let sink: UserActionSink = Box::new(move |action| match this.upgrade() {
+				Some(this) => {
+					this.enqueue(action.product_id.clone(), QueuedAction::Stored(action));
+					None
+				},
+				None => Some(action),
+			});
+			let route = Arc::new(ProductRoomRoute { actions: Arc::downgrade(self) });
+			let rooms = Arc::new(ProductRoomHub::new(route));
+			let retired = rooms.retired().clone();
+			let owner = store.install_user_actions(sink, rooms);
+			Installed { store, owner, retired }
 		});
-		if !store.install_user_actions(sink) {
-			warn!("the chat store sends its user actions elsewhere already");
-			return false;
+		installed_now
+	}
+
+	/// The store for this runtime's Workers. Once another runtime takes the
+	/// store, these Workers cannot write it, even if still bound to Chat.
+	pub fn worker_store(&self) -> Option<Arc<SqliteChatStore>> {
+		self.installed
+			.get()
+			.map(|installed| Arc::new(installed.store.for_worker(installed.owner)))
+	}
+
+	/// End ownership at shutdown even while a sender awaits a verdict.
+	pub fn release(&self) {
+		if let Some(installed) = self.installed.get() {
+			installed.store.release_user_actions(installed.owner);
 		}
-		let route: Arc<dyn ProductRoomLink> =
-			Arc::new(ProductRoomRoute { actions: Arc::downgrade(self) });
-		store.product_rooms().install_link(route);
-		self.store.set(store).is_ok()
 	}
 
 	/// Register `room_id` of `product_id` for user actions, for the Worker
@@ -179,29 +227,37 @@ impl ChatUserActions {
 	///
 	/// The connection that registered a room last takes its actions. A host
 	/// without a store that sends user actions answers `Unsupported`, and so
-	/// does a connection that is not a Worker: only a Worker takes user
-	/// actions, so a room another execution registered would hold its actions
-	/// for no one.
+	/// do a runtime that another one replaced and a connection that is not a
+	/// Worker: only a Worker takes user actions, so a room another execution
+	/// registered would hold its actions for no one.
 	pub async fn register(
 		&self,
 		product_id: &ProductId,
 		connection: u64,
 		room_id: &str,
 	) -> Result<(), CallError<latest::HostChatRegisterUserActionsError>> {
-		let Some(store) = self.store.get() else {
+		let Some(installed) = self.installed.get() else {
 			return Err(CallError::Unsupported);
 		};
 		if !self.is_linked(product_id, connection) {
 			return Err(CallError::Unsupported);
 		}
-		match store.register_user_actions(product_id, room_id).await {
-			Ok(true) => {},
-			Ok(false) => {
+		match installed
+			.store
+			.register_user_actions(product_id, room_id, installed.owner)
+			.await
+		{
+			Ok(UserActionRegistration::Registered) => {},
+			Ok(UserActionRegistration::UnknownRoom) => {
 				return Err(CallError::Domain(
 					latest::HostChatRegisterUserActionsError::UnknownRoom,
 				));
 			},
+			Ok(UserActionRegistration::NotOwner) => return Err(CallError::Unsupported),
 			Err(error) => return Err(CallError::HostFailure { reason: error.to_string() }),
+		}
+		if !installed.current() {
+			return Err(CallError::Unsupported);
 		}
 		for worker in self.lock_links().get_mut(product_id).into_iter().flatten() {
 			if worker.connection == connection {
@@ -260,6 +316,12 @@ impl ChatUserActions {
 
 	fn lock_links(&self) -> std::sync::MutexGuard<'_, HashMap<ProductId, Vec<WorkerLink>>> {
 		self.links.lock().expect("chat user action links mutex poisoned")
+	}
+
+	fn installed(&self) -> &Installed {
+		self.installed
+			.get()
+			.expect("an action reaches the queue only from an installed store")
 	}
 
 	fn lock_queues(&self) -> std::sync::MutexGuard<'_, HashMap<ProductId, VecDeque<QueuedAction>>> {
@@ -324,13 +386,22 @@ impl ChatUserActions {
 				warn!(%room_id, kind, %reason, "a chat user action has no known outcome");
 			},
 		}
-		if let Err(error) = self.settle(action, verdict).await {
+		if let Err(error) = self.installed().store.settle_user_action(action, verdict).await {
 			warn!(%room_id, kind, %error, "the chat store did not keep a user action verdict");
 		}
 	}
 
-	/// Send one action once, and read the answer.
+	/// Send one action once, and read the answer. A runtime that another one
+	/// replaced refuses the action instead.
 	async fn send(&self, action: &PendingChatUserAction) -> ChatUserActionVerdict {
+		let installed = self.installed();
+		let replaced = ChatUserActionVerdict::Refused {
+			reason: "another runtime took the store's user actions",
+			product_reason: None,
+		};
+		if !installed.current() {
+			return replaced;
+		}
 		// Held from the wait for the Worker to the answer, so the Worker stays
 		// up for it.
 		let _hold = self.hold(&action.product_id);
@@ -338,7 +409,10 @@ impl ChatUserActions {
 			WORKER_READY_LIMIT,
 			self.ready_link(&action.product_id, &action.request.room_id),
 		);
-		let Some(link) = ready.await else {
+		let Some(ready) = installed.while_current(ready).await else {
+			return replaced;
+		};
+		let Some(link) = ready else {
 			return ChatUserActionVerdict::Refused {
 				reason: "no Worker of the product registered the room in time",
 				product_reason: None,
@@ -366,6 +440,10 @@ impl ChatUserActions {
 	/// user acted in, and screen the answer.
 	async fn send_to_product_room(&self, action: &ProductRoomAction) -> ProductRoomActionAnswer {
 		let room_id = &action.request.room_id;
+		let installed = self.installed();
+		if !installed.current() || action.answer.is_canceled() {
+			return Err(CallError::Unsupported);
+		}
 		self.check_action_room(action).await?;
 		// This version carries no payment, so a payment never reaches the
 		// product.
@@ -375,15 +453,19 @@ impl ChatUserActions {
 		let _hold = self.hold(&action.product_id);
 		let ready =
 			self.within(WORKER_READY_LIMIT, self.product_room_link(&action.product_id, room_id));
-		let Some(link) = ready.await else {
+		let Some(Some(link)) = installed.while_current(ready).await else {
 			// No Worker of the product started in time, so the product never
 			// heard of the action.
 			return Err(CallError::Unsupported);
 		};
 		self.check_action_room(action).await?;
-		let answer = self
-			.within(ANSWER_LIMIT, link.user_action(action.request.clone()))
+		if !installed.current() || action.answer.is_canceled() {
+			return Err(CallError::Unsupported);
+		}
+		let answer = installed
+			.while_current(self.within(ANSWER_LIMIT, link.user_action(action.request.clone())))
 			.await
+			.ok_or(CallError::Cancelled)?
 			.unwrap_or_else(|| Err(answer_timed_out()))?;
 		match answer {
 			latest::ProductChatUserActionResponse::MessageCreated(message) => {
@@ -417,6 +499,9 @@ impl ChatUserActions {
 		if self.page_generation(product_id, &request.room_id).await? != generation {
 			return Err(CallError::Domain(latest::ProductChatQueryError::NotAvailable));
 		}
+		if !self.installed().current() {
+			return Err(CallError::Unsupported);
+		}
 		let page = self
 			.within(ANSWER_LIMIT, link.messages_query(request))
 			.await
@@ -448,18 +533,23 @@ impl ChatUserActions {
 			message_id: check_chat_identifier("messageId", &request.message_id)
 				.map_err(malformed)?,
 		};
-		let store = self.store.get().ok_or(CallError::Unsupported)?;
-		match store.room(product_id, &request.room_id).await {
-			Ok(Some(room)) if room.config.reaction_details => {},
+		let installed = self.installed();
+		let generation = match installed.store.room(product_id, &request.room_id).await {
+			Ok(Some(room)) if room.config.reaction_details => room.config_generation,
 			Ok(_) => return Err(CallError::Domain(latest::ProductChatQueryError::NotAvailable)),
 			Err(error) => return Err(CallError::HostFailure { reason: error.to_string() }),
-		}
+		};
 		let _hold = self.hold(product_id);
 		let ready =
 			self.within(WORKER_READY_LIMIT, self.product_room_link(product_id, &request.room_id));
 		let Some(link) = ready.await else {
 			return Err(CallError::Unsupported);
 		};
+		if self.page_generation(product_id, &request.room_id).await? != generation ||
+			!installed.current()
+		{
+			return Err(CallError::Unsupported);
+		}
 		let answer = self
 			.within(ANSWER_LIMIT, link.reactions_query(request))
 			.await
@@ -474,10 +564,10 @@ impl ChatUserActions {
 		product_id: &ProductId,
 		room_id: &str,
 	) -> Result<Option<u32>, ChatStoreError> {
-		let Some(store) = self.store.get() else {
+		let Some(installed) = self.installed.get() else {
 			return Ok(None);
 		};
-		let room = store.room(product_id, room_id).await?;
+		let room = installed.store.room(product_id, room_id).await?;
 		Ok(room
 			.filter(|room| room.config.product_source)
 			.map(|room| room.config_generation))
@@ -555,32 +645,13 @@ impl ChatUserActions {
 			changed.await;
 		}
 	}
+}
 
-	/// Write the verdict on `action`. A refusal hands its undo to the next
-	/// queued action with the same target, so that action's undo returns to
-	/// the state before both. The store holds back the user's writes
-	/// meanwhile, so no later action of the user is still on its way here.
-	async fn settle(
-		&self,
-		action: PendingChatUserAction,
-		verdict: ChatUserActionVerdict,
-	) -> Result<(), ChatStoreError> {
-		let store = self
-			.store
-			.get()
-			.expect("an action reaches the queue only from an installed store");
-		let _order = store.lock_user_actions().await;
-		let inherited = matches!(verdict, ChatUserActionVerdict::Refused { .. }) &&
-			self.lock_queues().get_mut(&action.product_id).is_some_and(|queue| {
-				queue.iter_mut().any(|later| match later {
-					QueuedAction::Stored(later) => later.inherit_undo(&action),
-					QueuedAction::ProductRoom(_) => false,
-				})
-			});
-		if inherited {
-			return Ok(());
-		}
-		store.settle_user_action(action, verdict).await
+/// A runtime that stops ends its ownership of the store, unless a later one
+/// took the store already.
+impl Drop for ChatUserActions {
+	fn drop(&mut self) {
+		self.release();
 	}
 }
 
@@ -599,10 +670,12 @@ impl ProductRoomLink for ProductRoomRoute {
 		let actions = self.actions.clone();
 		let product_id = product_id.clone();
 		Box::pin(async move {
-			match actions.upgrade() {
-				Some(actions) => actions.product_room_page(&product_id, request).await,
-				None => Err(CallError::Unsupported),
-			}
+			let actions = actions.upgrade().ok_or(CallError::Unsupported)?;
+			let installed = actions.installed.get().ok_or(CallError::Unsupported)?;
+			installed
+				.while_current(actions.product_room_page(&product_id, request))
+				.await
+				.unwrap_or(Err(CallError::Unsupported))
 		})
 	}
 
@@ -612,7 +685,11 @@ impl ProductRoomLink for ProductRoomRoute {
 		generation: u32,
 		request: latest::ProductChatUserActionRequest,
 	) -> BoxFuture<'static, ProductRoomActionAnswer> {
-		let Some(actions) = self.actions.upgrade() else {
+		let Some(actions) = self
+			.actions
+			.upgrade()
+			.filter(|actions| actions.installed.get().is_some_and(Installed::current))
+		else {
 			return Box::pin(future::ready(Err(CallError::Unsupported)));
 		};
 		let (answer, answered) = oneshot::channel();
@@ -632,15 +709,21 @@ impl ProductRoomLink for ProductRoomRoute {
 		let actions = self.actions.clone();
 		let product_id = product_id.clone();
 		Box::pin(async move {
-			match actions.upgrade() {
-				Some(actions) => actions.product_room_reactions(&product_id, request).await,
-				None => Err(CallError::Unsupported),
-			}
+			let actions = actions.upgrade().ok_or(CallError::Unsupported)?;
+			let installed = actions.installed.get().ok_or(CallError::Unsupported)?;
+			installed
+				.while_current(actions.product_room_reactions(&product_id, request))
+				.await
+				.unwrap_or(Err(CallError::Unsupported))
 		})
 	}
 
 	fn hold_worker(&self, product_id: &ProductId) -> Option<WorkerHold> {
-		self.actions.upgrade()?.hold(product_id)
+		let actions = self.actions.upgrade()?;
+		if !actions.installed.get()?.current() {
+			return None;
+		}
+		actions.hold(product_id)
 	}
 }
 

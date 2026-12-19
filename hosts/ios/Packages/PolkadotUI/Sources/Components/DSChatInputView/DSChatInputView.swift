@@ -487,6 +487,22 @@ extension DSChatInputView: ChatTextInputPresenting {
     }
 }
 
+extension DSChatInputView: ChatInputDraftPresenting {
+    func restoreUnsentText(_ text: String) {
+        let typedSince = textView.text ?? ""
+        let limit = appliedConfiguration.maxCharacterCount
+        let room = limit - typedSince.count - 1
+        if typedSince.isEmpty {
+            textView.text = String(text.prefix(limit))
+        } else if room > 0 {
+            textView.text = String(text.prefix(room)) + "\n" + typedSince
+        } else {
+            return
+        }
+        textViewDidChange(textView)
+    }
+}
+
 extension DSChatInputView: ChatInputReplyPresenting {
     func showReplyBanner(title: String, messageText: String) {
         bannerState = .reply

@@ -13,6 +13,8 @@ protocol ChatEngineProtocol {
     func sendUserMessage(with content: Chat.LocalMessage.Content) async throws
     func storedMessage(withId messageId: Chat.MessageId) async throws -> Chat.LocalMessage?
     func markAsSeen(messageIds: Set<Chat.MessageId>, reactionMessageIds: Set<Chat.MessageId>) async throws
+    /// Whether the chat tells its peer of each message the user saw, rather than of the newest one.
+    var reportsSeenPerMessage: Bool { get }
     func leaveChat() async throws
     func blockUser() async throws
     func unblockUser() async throws
@@ -231,6 +233,10 @@ extension ChatEngine: ChatEngineProtocol {
         } else {
             try await sendUserMessageToExistingChat(with: content)
         }
+    }
+
+    var reportsSeenPerMessage: Bool {
+        rustRoomRef != nil
     }
 
     func markAsSeen(messageIds: Set<Chat.MessageId>, reactionMessageIds: Set<Chat.MessageId>) async throws {

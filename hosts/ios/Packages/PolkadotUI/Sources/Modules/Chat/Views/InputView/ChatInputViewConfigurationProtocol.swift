@@ -27,3 +27,8 @@ public protocol ChatInputEditPresenting: AnyObject {
 public protocol ChatTextInputPresenting: AnyObject {
     func activateTextField()
 }
+
+public protocol ChatInputDraftPresenting: AnyObject {
+    /// Puts back the text of a send that failed. Text typed since then stays whole, after it.
+    func restoreUnsentText(_ text: String)
+}

@@ -203,6 +203,24 @@ struct ProductKeptRoomTests {
         #expect(await firstNotice(of: notices) == "Now.")
     }
 
+    @Test func aMissingQuoteRestoresOnlyTheDraftOfTheScreenThatSentIt() throws {
+        let screen = ProductKeptScreen()
+        let handle = FakeProductRoom()
+        let room = keptRoom(handle)
+        #expect(screen.show(room, reservation: screen.reserve()))
+        let context = try #require(screen.actionContext())
+        do {
+            try screen.reportReply(.quoteUnavailable, in: context)
+            Issue.record("A missing quote must return the draft to the composer")
+        } catch ProductRoomStoreError.unknownMessage {}
+        #expect(room.canFollowSource)
+        handle.retired = true
+        #expect(!room.canFollowSource)
+        screen.hide(room)
+        #expect(screen.show(keptRoom(FakeProductRoom()), reservation: screen.reserve()))
+        try screen.reportReply(.quoteUnavailable, in: context)
+    }
+
     private func keptRoom(_ handle: NativeProductRoom) -> ProductKeptRoom {
         let (windows, continuation) = AsyncStream.makeStream(of: NativeProductRoomWindow.self)
         return ProductKeptRoom(ref: ref, handle: handle, windows: windows, continuation: continuation)
@@ -261,6 +279,9 @@ private final class FakeProductRoom: NativeProductRoom, @unchecked Sendable {
     }
 
     override func closeRoom() {}
+
+    var retired = false
+    override func ownerChanged() -> Bool { retired }
 
     override func toggleReaction(messageId _: String, emoji _: String) async -> NativeProductRoomActionOutcome {
         var iterator = answers.makeAsyncIterator()
