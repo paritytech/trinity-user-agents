@@ -1275,7 +1275,7 @@ fn losing_the_worker_during_registration_keeps_the_previous_send_route() {
 		let attempt = store.register_worker(
 			&ctx.product_id,
 			ROOM,
-			store.product_declaration(&ctx.product_id, ROOM),
+			store.registration_scope(&ctx.product_id, ROOM),
 			owner,
 			RegisteringWorker { connection: Some(8), connected: || false, registered: || {} },
 		);
@@ -1318,7 +1318,7 @@ fn a_failed_registration_rollback_does_not_enable_dispatch() {
 	let result = block_on(store.register_worker(
 		&ctx.product_id,
 		ROOM,
-		store.product_declaration(&ctx.product_id, ROOM),
+		store.registration_scope(&ctx.product_id, ROOM),
 		owner,
 		RegisteringWorker {
 			connection: Some(8),

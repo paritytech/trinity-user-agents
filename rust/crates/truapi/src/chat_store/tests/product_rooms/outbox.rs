@@ -81,7 +81,7 @@ fn a_disconnected_worker_waiting_for_registration_cannot_displace_the_live_one()
 		&ctx.product_id,
 		1,
 		ROOM,
-		actions.room_declaration(&ctx.product_id, ROOM),
+		actions.registration_scope(&ctx.product_id, ROOM),
 	))
 	.unwrap();
 	actions.link(&ctx.product_id, 2, Arc::new(AnsweringWorker::default()));
@@ -92,7 +92,7 @@ fn a_disconnected_worker_waiting_for_registration_cannot_displace_the_live_one()
 			&ctx.product_id,
 			2,
 			ROOM,
-			actions.room_declaration(&ctx.product_id, ROOM)
+			actions.registration_scope(&ctx.product_id, ROOM)
 		));
 		assert!(futures::poll!(&mut registration).is_pending(), "dispatch owns the turn");
 		actions.unlink(&ctx.product_id, 2);
@@ -371,7 +371,7 @@ fn an_answer_after_a_real_source_change_cannot_move_the_send_to_the_new_route() 
 		&ctx.product_id,
 		8,
 		ROOM,
-		actions.room_declaration(&ctx.product_id, ROOM),
+		actions.registration_scope(&ctx.product_id, ROOM),
 	))
 	.unwrap();
 	let _ = answer.send(Ok(ProductChatUserActionResponse::Acknowledged));

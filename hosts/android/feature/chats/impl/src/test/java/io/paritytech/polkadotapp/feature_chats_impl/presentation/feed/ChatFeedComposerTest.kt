@@ -8,9 +8,12 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.OpenChatRequest
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ReplyPreview
 import io.paritytech.polkadotapp.feature_chats_impl.domain.error.MessageNotSentError
+import io.paritytech.polkadotapp.feature_chats_impl.domain.error.MessageOutcomeUnknownError
+import io.paritytech.polkadotapp.feature_chats_impl.domain.error.MessageRefusedError
 import io.paritytech.polkadotapp.feature_chats_impl.domain.interactors.ChatFeedInteractor
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatUserInputState
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.error.MessageNotSentPresentationError
+import io.paritytech.polkadotapp.feature_chats_impl.presentation.error.MessageUnconfirmedPresentationError
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.ChatSendMessageInputState
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.InputMessageRelation
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -121,6 +124,35 @@ class ChatFeedComposerTest {
         send("hello", InputMessageRelation.None)
 
         assertEquals(Outcome(ChatSendMessageInputState(), errors = listOf(UnexpectedPresentationError::class)), outcome())
+    }
+
+    // The product took nothing, and its refusal notice already showed: the text comes back with its reply, once.
+    @Test
+    fun `a reply the product refused comes back as a reply without a second notice`() = runBlocking<Unit> {
+        coEvery { interactor.sendTextMessage(room, "answer", "product-1") } throws MessageRefusedError()
+
+        send("answer", reply)
+
+        assertEquals(Outcome(ChatSendMessageInputState("answer", reply), errors = emptyList()), outcome())
+    }
+
+    @Test
+    fun `an edit the product refused comes back as an edit without a second notice`() = runBlocking<Unit> {
+        coEvery { interactor.sendEdit(room, "user-1", "second") } throws MessageRefusedError()
+
+        send("second", edit)
+
+        assertEquals(Outcome(ChatSendMessageInputState("second", edit), errors = emptyList()), outcome())
+    }
+
+    // The product may have taken it, so neither success nor "not sent" is true, and the text must not invite a resend.
+    @Test
+    fun `a message whose outcome is unknown says so and the text stays out`() = runBlocking<Unit> {
+        coEvery { interactor.sendTextMessage(room, "hello", null) } throws MessageOutcomeUnknownError()
+
+        send("hello", InputMessageRelation.None)
+
+        assertEquals(Outcome(ChatSendMessageInputState(), errors = listOf(MessageUnconfirmedPresentationError::class)), outcome())
     }
 
     private suspend fun send(text: String, relation: InputMessageRelation) {

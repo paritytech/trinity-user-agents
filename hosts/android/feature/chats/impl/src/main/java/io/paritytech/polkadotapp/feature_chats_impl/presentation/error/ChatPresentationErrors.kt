@@ -69,6 +69,10 @@ class MessageNotSentPresentationError(cause: Throwable) :
     PresentationThrowable(cause),
     PresentationError by StringResPresentationError(RCommon.string.chat_error_message_not_sent)
 
+class MessageUnconfirmedPresentationError(cause: Throwable) :
+    PresentationThrowable(cause),
+    PresentationError by StringResPresentationError(RCommon.string.chat_error_message_unconfirmed)
+
 // Carries the limit the size check actually enforced, so the message can never drift from it.
 class FileTooLargePresentationError(
     private val maxSize: InformationSize,

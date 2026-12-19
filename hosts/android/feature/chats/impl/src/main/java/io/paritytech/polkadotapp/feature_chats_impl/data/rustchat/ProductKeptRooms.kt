@@ -72,9 +72,9 @@ internal class ProductKeptRooms(
     suspend fun send(roomRef: ProductRoomRef, text: String, replyTo: ChatMessageId?): NativeProductRoomActionOutcome? =
         act(roomRef, messageId = "", NativeChatRefusedAction.MESSAGE) { it.sendText(text, replyTo) }
 
-    /** False when no screen shows the room. */
-    suspend fun edit(roomRef: ProductRoomRef, messageId: ChatMessageId, text: String): Boolean =
-        act(roomRef, messageId, NativeChatRefusedAction.EDIT) { it.edit(messageId, text) } != null
+    /** How the product took the edit, or null when no screen shows the room. */
+    suspend fun edit(roomRef: ProductRoomRef, messageId: ChatMessageId, text: String): NativeProductRoomActionOutcome? =
+        act(roomRef, messageId, NativeChatRefusedAction.EDIT) { it.edit(messageId, text) }
 
     /** Deletes a message of the user once the product takes the delete. False when no screen shows the room. */
     suspend fun delete(roomRef: ProductRoomRef, messageId: ChatMessageId): Boolean =

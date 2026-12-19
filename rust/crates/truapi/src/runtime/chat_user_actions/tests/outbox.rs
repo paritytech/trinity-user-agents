@@ -59,7 +59,7 @@ fn registering_a_new_worker_does_not_wait_for_the_previous_workers_answer() {
 				product,
 				2,
 				ROOM,
-				fixture.actions.room_declaration(product, ROOM)
+				fixture.actions.registration_scope(product, ROOM)
 			)
 		),
 		Ok(())
@@ -309,7 +309,7 @@ fn a_missing_worker_costs_no_attempt_and_a_link_alone_does_not_register_the_room
 		&fixture.ctx.product_id,
 		8,
 		ROOM,
-		fixture.actions.room_declaration(&fixture.ctx.product_id, ROOM),
+		fixture.actions.registration_scope(&fixture.ctx.product_id, ROOM),
 	))
 	.unwrap();
 	fixture.timer.advance(Duration::from_secs(2));
@@ -335,7 +335,7 @@ fn takeover_resumes_only_for_the_original_account_on_the_new_owners_worker() {
 		&fixture.ctx.product_id,
 		2,
 		ROOM,
-		replacement.room_declaration(&fixture.ctx.product_id, ROOM),
+		replacement.registration_scope(&fixture.ctx.product_id, ROOM),
 	))
 	.unwrap();
 	assert!(!first_binding.is_current(), "the retired runtime cannot read the outbox");
@@ -382,7 +382,7 @@ fn reopening_the_database_resumes_the_persisted_message_only_after_registration(
 		&fixture.ctx.product_id,
 		2,
 		ROOM,
-		actions.room_declaration(&fixture.ctx.product_id, ROOM),
+		actions.registration_scope(&fixture.ctx.product_id, ROOM),
 	))
 	.unwrap();
 	wait_until(|| worker.sent().len() == 1, "startup discovers the persisted room");

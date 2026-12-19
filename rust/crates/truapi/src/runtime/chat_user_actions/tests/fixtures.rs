@@ -152,12 +152,13 @@ impl Fixture {
 }
 
 /// Register the room for `connection` through `actions`, under the room
-/// declaration captured first, as the registration handler does.
+/// declaration and signing session captured first, as the registration
+/// handler does.
 pub async fn register_in(
 	actions: &Arc<ChatUserActions>,
 	product_id: &ProductId,
 	connection: u64,
 ) -> Result<(), CallError<latest::HostChatRegisterUserActionsError>> {
-	let declaration = actions.room_declaration(product_id, ROOM);
-	actions.register(product_id, connection, ROOM, declaration).await
+	let scope = actions.registration_scope(product_id, ROOM);
+	actions.register(product_id, connection, ROOM, scope).await
 }
