@@ -10,10 +10,12 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.MessageRevision
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ProductsMessageContent
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ChatMessageUiModel
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatPagingState
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ReplyQuotes
 import uniffi.truapi.ChatMessageAuthor
 import uniffi.truapi.ChatMessageBody
 import uniffi.truapi.ChatMessageStatus
 import uniffi.truapi.ChatPreviewMessage
+import uniffi.truapi.ChatReplyPreview
 import uniffi.truapi.NativeChatMessage
 import uniffi.truapi.NativeProductRoomEdge
 import uniffi.truapi.NativeProductRoomMessage
@@ -114,6 +116,19 @@ internal fun NativeProductRoomWindow.toRevisions(chatId: ChatId, extensionId: Ch
 internal fun NativeProductRoomWindow.toPaging(): ChatPagingState =
     ChatPagingState(older = older.toEdge(), newer = newer.toEdge())
 
+/** What the window's replies quote outside it: the quote the product gave, or that it no longer has the message. */
+internal fun NativeProductRoomWindow.toReplyQuotes(chatId: ChatId, extensionId: ChatExtensionId): ReplyQuotes {
+    val held = messages.mapTo(HashSet()) { it.message.messageId }
+    val outside = messages.filter { shown -> shown.message.reply?.messageId?.let { it !in held } == true }
+    val quoted = outside.mapNotNull { shown ->
+        val reply = shown.message.reply ?: return@mapNotNull null
+        val preview = reply.preview ?: return@mapNotNull null
+        reply.messageId to preview.toChatMessage(reply.messageId, shown.message.timestamp, chatId, extensionId)
+    }.toMap()
+    val unavailable = outside.mapNotNullTo(HashSet()) { shown -> shown.message.reply?.takeIf { it.preview == null }?.messageId }
+    return ReplyQuotes(quoted = quoted, unavailable = unavailable - quoted.keys)
+}
+
 private fun NativeProductRoomEdge.toEdge(): ChatPagingState.Edge = when (this) {
     NativeProductRoomEdge.LOADING -> ChatPagingState.Edge.LOADING
     NativeProductRoomEdge.MORE -> ChatPagingState.Edge.MORE
@@ -132,6 +147,25 @@ private fun NativeProductRoomMessage.toChatMessage(chatId: ChatId, extensionId: 
         status = if (fromUser) message.status.toAppChatStatus() else if (unread) ChatMessage.Status.NEW else ChatMessage.Status.IS_READ,
         sortOrder = null,
         replyToMessageId = message.reply?.messageId,
+    )
+}
+
+/** The quoted message as the product gave it. It quotes only; the feed draws no row for it. */
+private fun ChatReplyPreview.toChatMessage(
+    messageId: ChatMessageId,
+    timestamp: ULong,
+    chatId: ChatId,
+    extensionId: ChatExtensionId,
+): ChatMessage {
+    val fromUser = origin.participantId == USER_PARTICIPANT
+    return ChatMessage(
+        id = messageId,
+        chatId = chatId,
+        timestamp = timestamp.toLong(),
+        origin = if (fromUser) ChatMessageOrigin.User else ChatMessageOrigin.Extension(extensionId),
+        content = body.toChatContent(extensionId),
+        status = if (fromUser) ChatMessage.Status.IS_SENT else ChatMessage.Status.IS_READ,
+        sortOrder = null,
     )
 }
 

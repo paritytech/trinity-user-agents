@@ -17,6 +17,7 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatMessageSea
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatPagingState
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.LastMessageSummary
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.MessageEditHistoryItem
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ReplyQuotes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -181,6 +182,14 @@ class RustProductChatReader @Inject constructor(
             roomRef,
             keptByProduct = { window -> window.toPaging() },
             stored = { flowOf(ChatPagingState.COMPLETE) },
+        )
+
+    /** What the replies of a room whose product keeps its messages quote outside the window; a room the store keeps has none. */
+    fun replyQuotesFlow(chatId: ChatId, roomRef: ProductRoomRef): Flow<ReplyQuotes> =
+        whereMessagesAre(
+            roomRef,
+            keptByProduct = { window -> window.toReplyQuotes(chatId, roomRef.extensionId) },
+            stored = { flowOf(ReplyQuotes.NONE) },
         )
 
     fun summariesFlow(extensionIds: List<ChatExtensionId>): Flow<List<LastMessageSummary>> =

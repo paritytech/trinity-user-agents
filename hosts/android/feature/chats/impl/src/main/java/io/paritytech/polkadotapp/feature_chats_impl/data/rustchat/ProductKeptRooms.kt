@@ -93,27 +93,33 @@ internal class ProductKeptRooms(
     suspend fun jumpTo(roomRef: ProductRoomRef, messageId: ChatMessageId): Boolean =
         withOpenRoom(roomRef) { it.jumpTo(messageId) } ?: false
 
+    /**
+     * The refusal of an action reaches the screens only while the room the user acted in is still open: a room that
+     * closed and opened again meanwhile shows its window as it is now, not a late notice.
+     */
     private suspend fun act(
         roomRef: ProductRoomRef,
         messageId: ChatMessageId,
         action: NativeChatRefusedAction,
         call: suspend (NativeProductRoom) -> NativeProductRoomActionOutcome,
     ): NativeProductRoomActionOutcome? {
-        val outcome = withOpenRoom(roomRef) { call(it) } ?: return null
-        report(roomRef, messageId, action, outcome)
+        val room = openRooms[roomRef] ?: return null
+        val outcome = onOpenRoom(room) { call(it) } ?: return null
+        if (openRooms[roomRef] === room) report(roomRef, messageId, action, outcome)
         return outcome
     }
 
     /** [call] on the open room, or null when none is open. A room the last screen closes meanwhile counts as none. */
-    private inline fun <T> withOpenRoom(roomRef: ProductRoomRef, call: (NativeProductRoom) -> T): T? {
-        val room = openRooms[roomRef] ?: return null
-        return try {
+    private inline fun <T> withOpenRoom(roomRef: ProductRoomRef, call: (NativeProductRoom) -> T): T? =
+        openRooms[roomRef]?.let { room -> onOpenRoom(room, call) }
+
+    private inline fun <T> onOpenRoom(room: NativeProductRoom, call: (NativeProductRoom) -> T): T? =
+        try {
             call(room)
         } catch (error: IllegalStateException) {
             Timber.w(error, "Product room closed while the user acted")
             null
         }
-    }
 
     private fun openedWindows(roomRef: ProductRoomRef): Flow<NativeProductRoomWindow> = callbackFlow {
         // The core can show a window before it hands over the room. The screen sees it once the room takes actions,

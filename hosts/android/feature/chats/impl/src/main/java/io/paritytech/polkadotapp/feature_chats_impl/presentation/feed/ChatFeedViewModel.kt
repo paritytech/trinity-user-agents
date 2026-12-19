@@ -52,6 +52,7 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.interactors.ChatFeedI
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatPagingState
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatUserInputState
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.InitiateCallResult
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ReplyQuotes
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.isPeerLeft
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.error.BusyInAnotherChatPresentationError
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.error.PeerLeftChatPresentationError
@@ -158,6 +159,11 @@ class ChatFeedViewModel @Inject constructor(
         .onStart { emit(ChatPagingState.COMPLETE) }
         .distinctUntilChanged()
 
+    private val replyQuotes = interactor.subscribeReplyQuotes(chatId)
+        .whileActive()
+        .onStart { emit(ReplyQuotes.NONE) }
+        .distinctUntilChanged()
+
     private val customMessageRenderers = flowOf { interactor.getCustomMessageRenderersForChat(chatId) }
 
     private val animatesMessageReveal = flowOf { interactor.animatesMessageReveal(chatId) }
@@ -203,9 +209,9 @@ class ChatFeedViewModel @Inject constructor(
         ),
         combineToTriple(reactions, interactor.subscribePeerSeenOrder(chatId).whileActive(), reactionSummaries),
         originDisplayResolver,
-        combineToPair(revisions, reclaimRequestedMessageIds),
+        combineToTriple(revisions, reclaimRequestedMessageIds, replyQuotes),
         customMessageRenderers
-    ) { (messages, activeCall, userInputState), (reactions, peerSeenOrder, summaries), originDisplayResolver, (revisionsMap, reclaimRequestedIds), customMessageRenderers ->
+    ) { (messages, activeCall, userInputState), (reactions, peerSeenOrder, summaries), originDisplayResolver, (revisionsMap, reclaimRequestedIds, quotes), customMessageRenderers ->
         messageUiMapper.map(
             messages,
             originDisplayResolver,
@@ -217,6 +223,7 @@ class ChatFeedViewModel @Inject constructor(
             activeCall,
             userInputState,
             summaries,
+            quotes,
         )
     }.shareInBackground()
 
@@ -580,7 +587,11 @@ class ChatFeedViewModel @Inject constructor(
             }
 
             is MessageAction.ReplyPreviewTap -> launchUnit {
-                if (feedPaging.load(action.messageId)) scrollToMessage(action.messageId)
+                if (feedPaging.load(action.messageId)) {
+                    scrollToMessage(action.messageId)
+                } else {
+                    showMessage(RCommon.string.chat_reply_unavailable_notice)
+                }
             }
             is MessageAction.ViewEditHistory -> {
                 messagePopupSection.update { null }

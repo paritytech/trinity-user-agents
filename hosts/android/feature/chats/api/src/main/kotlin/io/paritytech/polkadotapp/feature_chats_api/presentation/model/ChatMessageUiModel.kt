@@ -224,6 +224,9 @@ data class ReplyPreview(
         data class Video(val thumbnailUri: Uri?, val caption: String?) : Content
         data class File(val fileName: String, val caption: String?) : Content
         data class Payment(val amount: TokenAmountModel, val direction: ChatMessageUiModel.Direction) : Content
+
+        /** The room does not hold the quoted message and its product gave no quote: it no longer has the message. */
+        data object Unavailable : Content
     }
 }
 

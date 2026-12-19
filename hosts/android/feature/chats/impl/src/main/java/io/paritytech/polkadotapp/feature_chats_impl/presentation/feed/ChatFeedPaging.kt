@@ -4,6 +4,8 @@ import io.paritytech.polkadotapp.common.presentation.loading.LoadingState
 import io.paritytech.polkadotapp.common.presentation.loading.dataOrNull
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageId
+import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ChatMessageUiModel
+import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ReplyPreview
 import io.paritytech.polkadotapp.feature_chats_impl.domain.interactors.ChatFeedInteractor
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.ChatMessagesState
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.ChatPageEdgeUiState
@@ -38,13 +40,24 @@ internal class ChatFeedPaging(
     /**
      * Loads the message into the feed: a room whose product keeps its messages pages until its window holds it, then
      * waits until the feed shows it. False when the room does not page and the feed does not show it, or the room has
-     * no such message.
+     * no such message. A message a quote shows as unavailable is one the product no longer has, so no page is asked.
      */
     suspend fun load(messageId: ChatMessageId): Boolean {
         if (isLoaded(current, messageId)) return true
+        if (isQuotedAsUnavailable(current, messageId)) return false
         if (!interactor.jumpToMessage(chatId, messageId)) return false
         return withTimeoutOrNull(JUMP_SHOW_TIMEOUT_MS) { messagesState.first { isLoaded(it.dataOrNull, messageId) } } != null
     }
 
     private fun isLoaded(state: ChatMessagesState?, messageId: ChatMessageId) = state?.messages.orEmpty().any { it.id == messageId }
+
+    private fun isQuotedAsUnavailable(state: ChatMessagesState?, messageId: ChatMessageId) =
+        state?.messages.orEmpty().any { message ->
+            val quote = when (message) {
+                is ChatMessageUiModel.Text -> message.replyPreview
+                is ChatMessageUiModel.Multimedia -> message.replyPreview
+                else -> null
+            }
+            quote?.messageId == messageId && quote.content == ReplyPreview.Content.Unavailable
+        }
 }

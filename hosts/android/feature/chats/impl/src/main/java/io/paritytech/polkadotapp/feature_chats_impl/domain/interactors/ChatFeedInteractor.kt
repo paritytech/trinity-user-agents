@@ -61,6 +61,7 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatPagingStat
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatUserInputState
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.InitiateCallResult
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.MessageEditHistoryItem
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ReplyQuotes
 import io.paritytech.polkadotapp.feature_chats_impl.domain.originDisplay.MessageOriginDisplayResolver
 import io.paritytech.polkadotapp.feature_chats_impl.domain.originDisplay.MessageOriginDisplayResolverProvider
 import io.paritytech.polkadotapp.feature_chats_impl.domain.sessions.signer.ContactChatSigners
@@ -181,6 +182,8 @@ class ChatFeedInteractor @Inject internal constructor(
     fun subscribeMessages(chatId: ChatId) = chatEngine.subscribeMessagesFeed(chatId)
 
     fun subscribePaging(chatId: ChatId): Flow<ChatPagingState> = chatEngine.subscribePaging(chatId)
+
+    fun subscribeReplyQuotes(chatId: ChatId): Flow<ReplyQuotes> = chatEngine.subscribeReplyQuotes(chatId)
 
     suspend fun loadOlderMessages(chatId: ChatId) = chatEngine.loadOlderMessages(chatId)
 

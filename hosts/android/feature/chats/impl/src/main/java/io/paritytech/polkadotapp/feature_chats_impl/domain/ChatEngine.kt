@@ -74,6 +74,7 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatSummaryBad
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatUserInputState
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.LastMessageSummary
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.MessageEditHistoryItem
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ReplyQuotes
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.chatListOrder
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.toDomain
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.withListRow
@@ -271,6 +272,12 @@ class ChatEngine @Inject constructor(
     fun subscribePaging(chatId: ChatId): Flow<ChatPagingState> = flowOfAll {
         val roomRef = rustProductChatReader.ref(chatId)
         if (roomRef != null) rustProductChatReader.pagingFlow(roomRef) else flowOfValue(ChatPagingState.COMPLETE)
+    }.inBackground()
+
+    /** What replies quote outside the window of a room whose product keeps its messages; every other chat has none. */
+    fun subscribeReplyQuotes(chatId: ChatId): Flow<ReplyQuotes> = flowOfAll {
+        val roomRef = rustProductChatReader.ref(chatId)
+        if (roomRef != null) rustProductChatReader.replyQuotesFlow(chatId, roomRef) else flowOfValue(ReplyQuotes.NONE)
     }.inBackground()
 
     suspend fun loadOlderMessages(chatId: ChatId) {
