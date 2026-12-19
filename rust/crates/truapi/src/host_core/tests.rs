@@ -2064,6 +2064,45 @@ fn the_materials_answer_follows_the_flag() {
 	);
 }
 
+/// A face a product already sent must not draw on a host whose flag is off,
+/// so the resolve reads the flag itself: plain while off, loading once on.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_face_resolves_only_while_the_materials_flag_is_on() {
+	use truapi::latest::{
+		MaterialFailure, MaterialInstance, MaterialsProps, RenderContext, RendererNode,
+	};
+	let (runtime, _platform) = test_signing_runtime();
+	runtime.set_core_db(crate::store::open_memory_core_db());
+	runtime.start_core_services();
+	let flags = Arc::new(CoreFlags::default());
+	assert!(runtime.set_flags(flags.clone()), "a runtime takes its flags once");
+	let face = RendererNode::Materials {
+		props: MaterialsProps {
+			layers: vec![MaterialInstance { material: [7; 32], args: Vec::new() }],
+		},
+		children: Vec::new(),
+	};
+	let card = RenderContext::PocketCard { card_id: "card".to_string() };
+	let first_update = || {
+		let language = crate::ShaderLanguage::GlslEs;
+		let mut resolution =
+			runtime.resolve_materials(&face, &card, language, true, Box::new(|_| {}));
+		crate::test_support::next(&mut resolution).expect("an update").nodes
+	};
+
+	let flag_off = first_update();
+	flags.set_remote_flags(&[crate::RemoteFlag::new(crate::CoreFlag::MaterialsEnabled, true)]);
+
+	assert_eq!(
+		(flag_off, first_update()),
+		(
+			vec![crate::NodeMaterials::Plain { reason: MaterialFailure::Unsupported }],
+			vec![crate::NodeMaterials::Loading]
+		)
+	);
+}
+
 /// The CLI resolves faces from material files, so a material kept by hand
 /// draws in the first update, without Bulletin. A file the core cannot read is refused
 /// with the reason a fetched one would get.
