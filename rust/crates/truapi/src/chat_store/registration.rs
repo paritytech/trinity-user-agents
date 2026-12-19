@@ -89,9 +89,10 @@ impl UserActionStore for SqliteChatStore {
 	) -> Result<UserActionRegistration, ChatStoreError> {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
+		let declaration = self.declaration(&product, &room_id);
 		let store = self.clone();
 		let order = self.user_action_order.lock_arc().await;
-		if !connected() {
+		if declaration.is_cancelled() || !connected() {
 			return Ok(UserActionRegistration::NotOwner);
 		}
 		database::complete_write(async move {

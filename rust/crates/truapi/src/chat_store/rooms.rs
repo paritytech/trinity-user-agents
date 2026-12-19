@@ -66,7 +66,8 @@ impl SqliteChatStore {
 		.await
 	}
 
-	/// A successful declaration or deletion ends the old registration before
+	/// A successful declaration or deletion ends the old registration, and
+	/// the declaration that waiting writes and registrations captured, before
 	/// another write, registration or dispatch can use the room.
 	async fn write_room_declaration<T: Send + 'static>(
 		&self,
@@ -87,6 +88,7 @@ impl SqliteChatStore {
 					owner.rooms.remove(&product);
 				}
 			}
+			store.end_declaration(product, room_id);
 			Ok(value)
 		})
 		.await

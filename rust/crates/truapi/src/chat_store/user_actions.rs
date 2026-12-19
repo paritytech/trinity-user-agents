@@ -216,10 +216,13 @@ impl SqliteChatStore {
 	}
 
 	/// Capture the session and declaration before any wait, but decide routing
-	/// against the owner in the transaction.
+	/// against the owner in the transaction. A write that waited behind a
+	/// declaration or deletion of the room writes nothing, even to a room
+	/// that no Worker registered.
 	async fn write_user_action<T, F>(
 		&self,
 		origin: Option<UserActionOrigin>,
+		declaration: Arc<CancellationToken>,
 		write: F,
 	) -> Result<T, ChatStoreError>
 	where
@@ -232,6 +235,9 @@ impl SqliteChatStore {
 		T: Send + 'static,
 	{
 		let mut order = self.user_action_order.lock_arc().await;
+		if declaration.is_cancelled() {
+			return Err(OperationError::RouteExpired.into());
+		}
 		let store = self.clone();
 		database::complete_write(async move {
 			let owner = store.clone();
@@ -262,10 +268,11 @@ impl SqliteChatStore {
 		edited_at: Option<u64>,
 	) -> Result<NativeChatMessage, ChatStoreError> {
 		let origin = self.action_origin(product_id, room_id);
+		let declaration = self.declaration(product_id, room_id);
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
 		let message_id = message_id.to_owned();
-		self.write_user_action(origin, move |conn, origin| {
+		self.write_user_action(origin, declaration, move |conn, origin| {
 			let room =
 				dao::load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
 			let stored_id = dao::resolve_message_id(conn, &room.chat_key, &message_id)?;
@@ -331,12 +338,13 @@ impl SqliteChatStore {
 			return Err(ChatStoreError::InvalidData { reason: "emoji must not be empty".into() });
 		}
 		let origin = self.action_origin(product_id, room_id);
+		let declaration = self.declaration(product_id, room_id);
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
 		let message_id = message_id.to_owned();
 		let emoji = emoji.to_owned();
 		self
-			.write_user_action(origin, move |conn, origin| {
+			.write_user_action(origin, declaration, move |conn, origin| {
 				let room =
 					dao::load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
 				let stored_id = dao::resolve_message_id(conn, &room.chat_key, &message_id)?;
@@ -368,12 +376,13 @@ impl SqliteChatStore {
 		emoji: &str,
 	) -> Result<(), ChatStoreError> {
 		let origin = self.action_origin(product_id, room_id);
+		let declaration = self.declaration(product_id, room_id);
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
 		let message_id = message_id.to_owned();
 		let emoji = emoji.to_owned();
 		self
-			.write_user_action(origin, move |conn, origin| {
+			.write_user_action(origin, declaration, move |conn, origin| {
 				let room =
 					dao::load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
 				let stored_id = dao::resolve_message_id(conn, &room.chat_key, &message_id)?;
@@ -409,10 +418,11 @@ impl SqliteChatStore {
 		timestamp: Option<u64>,
 	) -> Result<NativeChatSentMessage, ChatStoreError> {
 		let origin = self.action_origin(product_id, room_id);
+		let declaration = self.declaration(product_id, room_id);
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
 		self
-			.write_user_action(origin, move |conn, origin| {
+			.write_user_action(origin, declaration, move |conn, origin| {
 				let room =
 					dao::load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
 				let stored_id = match message_id {
@@ -496,10 +506,11 @@ impl SqliteChatStore {
 		through_order: Option<i64>,
 	) -> Result<NativeChatSeenOutcome, ChatStoreError> {
 		let origin = self.action_origin(product_id, room_id);
+		let declaration = self.declaration(product_id, room_id);
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
 		self
-			.write_user_action(origin, move |conn, origin| {
+			.write_user_action(origin, declaration, move |conn, origin| {
 				let room =
 					dao::load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
 				let seen = unread_from_others(conn, &room.chat_key, through_order)?;
@@ -536,9 +547,10 @@ impl SqliteChatStore {
 		reaction_message_ids: Vec<String>,
 	) -> Result<NativeChatSeenOutcome, ChatStoreError> {
 		let origin = self.action_origin(product_id, room_id);
+		let declaration = self.declaration(product_id, room_id);
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
-		self.write_user_action(origin, move |conn, origin| {
+		self.write_user_action(origin, declaration, move |conn, origin| {
 			let room =
 				dao::load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
 			let resolve = |ids: Vec<String>| -> Result<Vec<String>, ChatStoreError> {

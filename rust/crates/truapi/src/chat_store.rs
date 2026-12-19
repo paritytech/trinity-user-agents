@@ -814,6 +814,10 @@ struct Shared {
 	/// installed itself last, until it stops. Without one, no room takes the
 	/// user-action route.
 	user_actions: Mutex<Option<UserActionOwner>>,
+	/// The current declaration of each room a write or registration waits
+	/// on. Each declaration or deletion of the room cancels it, so a write
+	/// that began before cannot enter the room declared after it.
+	declarations: Mutex<HashMap<(ProductId, String), Weak<CancellationToken>>>,
 	/// Who hears the refusals of each room while the user has it open.
 	refusals: Mutex<Vec<RefusalSubscription>>,
 }
@@ -935,6 +939,38 @@ impl SqliteChatStore {
 		T: Send + 'static,
 	{
 		self.shared.db.read_interactive(f).await
+	}
+
+	/// The current declaration of `room` of `product`. Capture it before
+	/// waiting for the order lock, and check it once the lock is held.
+	fn declaration(&self, product: &ProductId, room: &str) -> Arc<CancellationToken> {
+		let mut declarations = self.lock_declarations();
+		let key = (product.clone(), room.to_owned());
+		if let Some(current) = declarations.get(&key).and_then(Weak::upgrade) {
+			return current;
+		}
+		declarations.retain(|_, declaration| declaration.strong_count() > 0);
+		let declaration = Arc::new(CancellationToken::default());
+		declarations.insert(key, Arc::downgrade(&declaration));
+		declaration
+	}
+
+	/// End the current declaration of `room` of `product`, under the order
+	/// lock once the room changed.
+	fn end_declaration(&self, product: ProductId, room: String) {
+		let ended = self
+			.lock_declarations()
+			.remove(&(product, room))
+			.and_then(|ended| ended.upgrade());
+		if let Some(ended) = ended {
+			ended.cancel();
+		}
+	}
+
+	fn lock_declarations(
+		&self,
+	) -> std::sync::MutexGuard<'_, HashMap<(ProductId, String), Weak<CancellationToken>>> {
+		self.shared.declarations.lock().expect("chat room declarations lock poisoned")
 	}
 
 	fn lock_owner(&self) -> std::sync::MutexGuard<'_, Option<UserActionOwner>> {

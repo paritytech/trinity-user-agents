@@ -53,6 +53,7 @@ impl SqliteChatStore {
 			shared: Arc::new(Shared {
 				db,
 				user_actions: Mutex::default(),
+				declarations: Mutex::default(),
 				refusals: Mutex::default(),
 			}),
 			worker_owner: None,
