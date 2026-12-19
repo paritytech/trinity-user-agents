@@ -606,6 +606,26 @@ impl SqliteChatStore {
 		let room_id = room_id.to_owned();
 		let read = move |conn: &Connection| {
 			let mut recovered = Vec::new();
+			// A committed room change or deletion can remove a claimed entry.
+			// Sequence numbers are never reused, so its proof is no longer needed.
+			let claims: Vec<i64> = store
+				.shared
+				.undispatched
+				.lock()
+				.expect("chat claims mutex poisoned")
+				.iter()
+				.copied()
+				.collect();
+			for seq in claims {
+				let kept: bool = conn.query_row(
+					r#"SELECT EXISTS(SELECT 1 FROM chat_outbox WHERE seq = ?1)"#,
+					params![seq],
+					|row| row.get(0),
+				)?;
+				if !kept {
+					recovered.push(seq);
+				}
+			}
 			let Some(room) = dao::load_room(conn, &product, &room_id)? else {
 				return Ok((None, recovered));
 			};
