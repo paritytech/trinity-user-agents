@@ -5,8 +5,12 @@ fn text(text: &str) -> ChatMessageBody {
 }
 
 fn entry(id: &str, sent_at: u64) -> ChatOutboxEntry {
-	ChatOutboxEntry::new(id.into(), sent_at, text(&format!("text of {id}")), None)
+	ChatOutboxEntry::new(id.into(), PRODUCT_ROOM, sent_at, text(&format!("text of {id}")), None)
 }
+
+/// A room the product keeps, at its first configuration.
+const PRODUCT_ROOM: ChatOutboxBinding =
+	ChatOutboxBinding { storage: ChatRoomStorage::Product, generation: 1 };
 
 fn message(id: &str, participant_id: &str, timestamp: u64) -> ChatMessage {
 	ChatMessage {
@@ -27,11 +31,11 @@ fn summary(emoji: &str, count: u32, reacted_by_user: bool, unseen: bool) -> Chat
 }
 
 fn acknowledged() -> ChatOutboxAttempt {
-	ChatOutboxAttempt::Answered(Ok(ProductChatUserActionResponse::Acknowledged))
+	ChatOutboxAttempt::Answered(Box::new(Ok(ProductChatUserActionResponse::Acknowledged)))
 }
 
 fn failed(error: CallError<ProductChatUserActionError>) -> ChatOutboxAttempt {
-	ChatOutboxAttempt::Answered(Err(error))
+	ChatOutboxAttempt::Answered(Box::new(Err(error)))
 }
 
 fn rejected(reason: &str) -> ChatOutboxAttempt {
@@ -140,14 +144,14 @@ fn the_answer_to_a_new_message_depends_on_who_stores_the_room() {
 		(ChatRoomStorage::Product, acknowledged()),
 		(
 			ChatRoomStorage::Product,
-			ChatOutboxAttempt::Answered(Ok(ProductChatUserActionResponse::MessageCreated(
-				created.clone(),
+			ChatOutboxAttempt::Answered(Box::new(Ok(
+				ProductChatUserActionResponse::MessageCreated(created.clone()),
 			))),
 		),
 		(
 			ChatRoomStorage::Host,
-			ChatOutboxAttempt::Answered(Ok(ProductChatUserActionResponse::MessageCreated(
-				created.clone(),
+			ChatOutboxAttempt::Answered(Box::new(Ok(
+				ProductChatUserActionResponse::MessageCreated(created.clone()),
 			))),
 		),
 		(ChatRoomStorage::Host, rejected(" spam ")),
@@ -173,7 +177,7 @@ fn the_answer_to_a_new_message_depends_on_who_stores_the_room() {
 		[
 			ChatOutboxStep::Taken { created: None },
 			ChatOutboxStep::Taken { created: None },
-			ChatOutboxStep::Taken { created: Some(created) },
+			ChatOutboxStep::Taken { created: Some(Box::new(created)) },
 			ChatOutboxStep::Refused {
 				reason: "the product created a message in a room the host stores",
 				product_reason: None,
@@ -431,10 +435,10 @@ fn the_view_shows_each_waiting_message_once_at_its_time() {
 
 	let view = chat_outbox_view(window, &[early, reacted, late]);
 
-	let shown: Vec<(String, ChatMessageStatus, ChatMessageBody, Vec<(String, bool)>)> = view
+	let shown: Vec<_> = view
 		.into_iter()
 		.map(|message| {
-			let reactions = message
+			let reactions: Vec<_> = message
 				.reactions
 				.into_iter()
 				.map(|summary| (summary.emoji, summary.reacted_by_user))
@@ -473,15 +477,13 @@ fn the_view_counts_the_users_reaction_once_beside_the_others() {
 fn the_route_follows_where_the_room_keeps_its_messages_now() {
 	// A message never takes the legacy route from the outbox: a host-stored
 	// room waits for a registration rather than fall back to `MessagePosted`.
-	let sending = entry("m1", 1);
-	let delivered = taken("m2");
-	let facts = |storage, registered, stored| ChatOutboxFacts { storage, registered, stored };
+	let host = ChatOutboxBinding { storage: ChatRoomStorage::Host, generation: 1 };
+	let facts = |room, registered, stored| ChatOutboxFacts { room, registered, stored };
 	let routes = [
-		chat_outbox_route(&sending, facts(ChatRoomStorage::Product, false, false)),
-		chat_outbox_route(&sending, facts(ChatRoomStorage::Host, true, true)),
-		chat_outbox_route(&sending, facts(ChatRoomStorage::Host, false, true)),
-		chat_outbox_route(&sending, facts(ChatRoomStorage::Host, true, false)),
-		chat_outbox_route(&delivered, facts(ChatRoomStorage::Host, true, false)),
+		chat_outbox_route(PRODUCT_ROOM, facts(PRODUCT_ROOM, false, false)),
+		chat_outbox_route(host, facts(host, true, true)),
+		chat_outbox_route(host, facts(host, false, true)),
+		chat_outbox_route(host, facts(host, true, false)),
 	];
 
 	assert_eq!(
@@ -490,8 +492,77 @@ fn the_route_follows_where_the_room_keeps_its_messages_now() {
 			ChatOutboxRoute::Send,
 			ChatOutboxRoute::Send,
 			ChatOutboxRoute::AwaitRegistration,
-			ChatOutboxRoute::StoreFirst,
 			ChatOutboxRoute::Drop,
+		]
+	);
+}
+
+#[test]
+fn an_entry_goes_only_while_the_room_is_bound_as_when_the_user_acted() {
+	// Old work must never go on new terms: not after the room moved to the
+	// other side, and not after it changed and changed back, which moves its
+	// generation on twice.
+	let host_now = ChatOutboxBinding { storage: ChatRoomStorage::Host, generation: 2 };
+	let back_again = ChatOutboxBinding { storage: ChatRoomStorage::Product, generation: 3 };
+	let facts = |room| ChatOutboxFacts { room, registered: true, stored: true };
+
+	assert_eq!(
+		[
+			chat_outbox_route(PRODUCT_ROOM, facts(host_now)),
+			chat_outbox_route(PRODUCT_ROOM, facts(back_again)),
+		],
+		[ChatOutboxRoute::Stale, ChatOutboxRoute::Stale]
+	);
+}
+
+#[test]
+fn a_stale_entry_keeps_an_unsent_message_and_drops_waiting_changes() {
+	// The user's text stays for them to send again as a new message; a change
+	// on a message the product has cannot go on the room's new terms.
+	let mut unsent = entry("m1", 1);
+	unsent.make_stale();
+	let mut delivered = taken("m2");
+	delivered.edit(text("edited"), 10);
+	delivered.place_reaction("👍");
+	delivered.make_stale();
+	let retried = unsent.retry();
+
+	assert_eq!(
+		(
+			unsent.state.clone(),
+			unsent.body.clone(),
+			unsent.next_action(),
+			retried,
+			delivered.is_done(),
+			chat_outbox_next(&[unsent, delivered]),
+		),
+		(
+			ChatOutboxState::Failed(ChatOutboxFailure::Stale),
+			text("text of m1"),
+			None,
+			false,
+			true,
+			None,
+		)
+	);
+}
+
+#[test]
+fn a_worker_that_does_not_register_the_room_holds_it_only_so_long() {
+	// Nothing left the host, so even an edit goes again. Each such wait
+	// counts, so a product that stopped registering the room does not hold
+	// its outbox for good.
+	let edit = ChatUserAction::EditMessage { message_id: "m1".into(), body: text("x") };
+	let step = |refusals| {
+		chat_outbox_step(&edit, ChatRoomStorage::Host, refusals, ChatOutboxAttempt::NotRegistered)
+	};
+	let reason = "the Worker of the product did not register the room in time";
+
+	assert_eq!(
+		[step(0), step(CHAT_OUTBOX_REFUSAL_LIMIT - 1)],
+		[
+			ChatOutboxStep::Retry { reason, refusals: 1, after: ChatOutboxWait::Delay },
+			ChatOutboxStep::GaveUp { reason },
 		]
 	);
 }

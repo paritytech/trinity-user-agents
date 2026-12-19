@@ -19,6 +19,16 @@
 //! the product keeps, the product's pages show the message from then on, so
 //! the host never keeps a second history of that room.
 //!
+//! An entry belongs to the room as it was when the user acted: who stored its
+//! messages and the configuration generation then, its
+//! [`ChatOutboxBinding`]. It goes only while the room is still bound that way.
+//! A `createRoom` that keeps the configuration ends only the registration of a
+//! room the host stores, so its entries wait and go once it is registered
+//! again. A `createRoom` that changes the configuration, even one changed back
+//! later, makes them stale: nothing sends them on the new terms. A message the
+//! product did not have yet fails and keeps its text; changes that waited on a
+//! message it had go.
+//!
 //! These functions decide what one answer means, which action of a room goes
 //! next, how it reaches the product, how long a room waits before it sends
 //! again, and what the user sees while a message waits. They keep no state.
@@ -65,12 +75,24 @@ impl From<&ChatRoomConfig> for ChatRoomStorage {
 	}
 }
 
+/// Who stored the messages of a room, and its configuration generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChatOutboxBinding {
+	/// Who stored the messages of the room.
+	pub storage: ChatRoomStorage,
+	/// The configuration generation of the room.
+	pub generation: u32,
+}
+
 /// A message the user sent that the product does not have yet, or whose
 /// later changes it does not have yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatOutboxEntry {
 	/// The id the host chose. The product keeps the message under it.
 	pub message_id: String,
+	/// The room as it was when the user sent the message. The entry goes
+	/// only while the room is bound the same way.
+	pub binding: ChatOutboxBinding,
 	/// Milliseconds since the Unix epoch when the user sent the message: the
 	/// time `NewMessage` carries.
 	pub sent_at: u64,
@@ -126,6 +148,10 @@ pub enum ChatOutboxFailure {
 	/// The host stopped after [`CHAT_OUTBOX_REFUSAL_LIMIT`] sends the product
 	/// did not settle. Sending it again can succeed.
 	GaveUp,
+	/// The room changed its configuration before the product had the
+	/// message. It does not go on the new terms: the user sends it again as a
+	/// new message.
+	Stale,
 }
 
 impl ChatOutboxFailure {
@@ -139,10 +165,13 @@ impl ChatOutboxFailure {
 #[derive(Debug)]
 pub enum ChatOutboxAttempt {
 	/// The product answered.
-	Answered(Result<ProductChatUserActionResponse, CallError<ProductChatUserActionError>>),
+	Answered(Box<Result<ProductChatUserActionResponse, CallError<ProductChatUserActionError>>>),
 	/// No Worker of the product took the room in time. The action did not
 	/// leave the host.
 	NoWorker,
+	/// A Worker of the product runs, but did not register the room in time.
+	/// The action did not leave the host.
+	NotRegistered,
 	/// The product did not answer in time. It may have the action.
 	NoAnswer,
 }
@@ -155,7 +184,7 @@ pub enum ChatOutboxStep {
 	/// keeps, `created` is the message as the product stored it.
 	Taken {
 		/// The message the product stored.
-		created: Option<ChatMessage>,
+		created: Option<Box<ChatMessage>>,
 	},
 	/// The product refused the action. Sending it again gets the same answer.
 	Refused {
@@ -202,15 +231,14 @@ pub enum ChatOutboxWait {
 pub enum ChatOutboxRoute {
 	/// Send it to the product as a user action.
 	Send,
-	/// Store the message as the user's in the host store first, then route
-	/// it again: the room moved to the host store while the message waited.
-	StoreFirst,
 	/// Wait until a Worker of the product registers the room for user
 	/// actions. The outbox never falls back to `MessagePosted`, so each
 	/// message takes one route.
 	AwaitRegistration,
-	/// Drop the entry: the room moved to the host store after the product
-	/// took the message, and the host store holds no copy of it.
+	/// The room is no longer bound as the entry is: mark it stale with
+	/// [`ChatOutboxEntry::make_stale`] and send nothing.
+	Stale,
+	/// Drop the entry: the host store no longer holds the message it sends.
 	Drop,
 }
 
@@ -218,8 +246,8 @@ pub enum ChatOutboxRoute {
 /// entry's next action goes.
 #[derive(Debug, Clone, Copy)]
 pub struct ChatOutboxFacts {
-	/// Who stores the messages of the room now.
-	pub storage: ChatRoomStorage,
+	/// The room as it is now.
+	pub room: ChatOutboxBinding,
 	/// The room is registered for user actions since its latest declaration.
 	pub registered: bool,
 	/// The host store holds the message of the entry as the user's.
@@ -256,15 +284,18 @@ enum Settled<'step> {
 }
 
 impl ChatOutboxEntry {
-	/// A message the user just sent, waiting to go.
+	/// A message the user just sent in a room bound as `binding`, waiting to
+	/// go.
 	pub fn new(
 		message_id: String,
+		binding: ChatOutboxBinding,
 		sent_at: u64,
 		body: ChatMessageBody,
 		reply_to: Option<String>,
 	) -> Self {
 		Self {
 			message_id,
+			binding,
 			sent_at,
 			body,
 			reply_to,
@@ -328,6 +359,24 @@ impl ChatOutboxEntry {
 			entry.reactions.retain(|reaction| reaction != emoji);
 			entry.reactions.len() != placed
 		})
+	}
+
+	/// Give up what the entry still sends, because the room is no longer
+	/// bound as it is. A message the product did not have fails and keeps its
+	/// text; the changes that waited on a message the product had go, and
+	/// [`Self::is_done`] then holds.
+	pub fn make_stale(&mut self) {
+		match self.state {
+			ChatOutboxState::Sending => {
+				self.state = ChatOutboxState::Failed(ChatOutboxFailure::Stale)
+			},
+			ChatOutboxState::Taken => {
+				self.edit = None;
+				self.reactions = self.taken_reactions.clone();
+			},
+			ChatOutboxState::Failed(_) => {},
+		}
+		self.refusals = 0;
 	}
 
 	/// Send a failed message again. Answers whether its failure allows it.
@@ -495,7 +544,10 @@ impl ChatOutboxEntry {
 /// it for good. A product that has no such room, in a room it keeps, drops
 /// the entry. An edit or a reaction on a message the product does not know,
 /// or in a room that takes no such action, is refused at once. No Worker in
-/// time sends nothing, so it counts nothing and waits for a Worker.
+/// time sends nothing, so it counts nothing and waits for a Worker. A Worker
+/// that runs but does not register the room in time sent nothing either, but
+/// counts, so a product that no longer registers the room does not hold its
+/// outbox for good.
 ///
 /// Every other outcome leaves it open whether the product has the action. A
 /// new message goes again under its id, which the product answers as the
@@ -524,7 +576,7 @@ pub fn chat_outbox_step(
 	};
 	let refused = |reason| ChatOutboxStep::Refused { reason, product_reason: None };
 	let answer = match attempt {
-		ChatOutboxAttempt::Answered(answer) => answer,
+		ChatOutboxAttempt::Answered(answer) => *answer,
 		ChatOutboxAttempt::NoWorker => {
 			return ChatOutboxStep::Retry {
 				reason: "no Worker of the product took the room in time",
@@ -532,13 +584,16 @@ pub fn chat_outbox_step(
 				after: ChatOutboxWait::Worker,
 			};
 		},
+		ChatOutboxAttempt::NotRegistered => {
+			return open("the Worker of the product did not register the room in time");
+		},
 		ChatOutboxAttempt::NoAnswer => return unknown("the product did not answer in time"),
 	};
 	match answer {
 		Ok(ProductChatUserActionResponse::Acknowledged) => ChatOutboxStep::Taken { created: None },
 		Ok(ProductChatUserActionResponse::MessageCreated(message)) => match storage {
 			ChatRoomStorage::Product if new_message => {
-				ChatOutboxStep::Taken { created: Some(message) }
+				ChatOutboxStep::Taken { created: Some(Box::new(message)) }
 			},
 			ChatRoomStorage::Host if new_message => {
 				refused("the product created a message in a room the host stores")
@@ -584,19 +639,20 @@ pub fn chat_outbox_next(entries: &[ChatOutboxEntry]) -> Option<usize> {
 	entries.iter().position(|entry| entry.next_action().is_some())
 }
 
-/// How the next action of `entry` reaches the product, given `facts`.
+/// How the next action of an entry bound as `bound` reaches the product,
+/// given `facts`.
 ///
-/// A room the product keeps takes every action. A room the host stores takes
-/// them once it is registered for user actions, and only for a message the
-/// host store holds: a message that has not reached the product yet is
-/// stored first, and the entry of one that has is dropped.
-pub fn chat_outbox_route(entry: &ChatOutboxEntry, facts: ChatOutboxFacts) -> ChatOutboxRoute {
-	match facts.storage {
+/// An entry goes only while the room is bound as it was when the user acted;
+/// otherwise it is stale. A room the product keeps takes every action. A room
+/// the host stores takes them once it is registered for user actions, and only
+/// for a message the host store still holds.
+pub fn chat_outbox_route(bound: ChatOutboxBinding, facts: ChatOutboxFacts) -> ChatOutboxRoute {
+	if bound != facts.room {
+		return ChatOutboxRoute::Stale;
+	}
+	match bound.storage {
 		ChatRoomStorage::Product => ChatOutboxRoute::Send,
-		ChatRoomStorage::Host if !facts.stored => match entry.state {
-			ChatOutboxState::Taken => ChatOutboxRoute::Drop,
-			ChatOutboxState::Sending | ChatOutboxState::Failed(_) => ChatOutboxRoute::StoreFirst,
-		},
+		ChatRoomStorage::Host if !facts.stored => ChatOutboxRoute::Drop,
 		ChatRoomStorage::Host if facts.registered => ChatOutboxRoute::Send,
 		ChatRoomStorage::Host => ChatOutboxRoute::AwaitRegistration,
 	}

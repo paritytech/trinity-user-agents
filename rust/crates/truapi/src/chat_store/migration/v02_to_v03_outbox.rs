@@ -8,10 +8,12 @@ use rusqlite_migration::M;
 /// order the user sent them.
 ///
 /// A row belongs to the account that was signed in when the user sent the
-/// message, by its root public key, and goes with its room. It keeps no
-/// history: it goes once the product has the message and every change of the
-/// user on it. A row of a room the host stores names the stored message it
-/// sends, by stored id and order.
+/// message, by its root public key, and to the room as it was then: who
+/// stored its messages (`storage`: 0 the host, 1 the product) and its
+/// configuration generation. It goes with its room. It keeps no history: it
+/// goes once the product has the message and every change of the user on it.
+/// A row of a room the host stores names the stored message it sends, by
+/// stored id and order.
 pub fn add_outbox() -> M<'static> {
 	M::up(OUTBOX)
 }
@@ -21,6 +23,8 @@ CREATE TABLE chat_outbox (
 	seq INTEGER PRIMARY KEY AUTOINCREMENT,
 	account BLOB NOT NULL,
 	chat_key TEXT NOT NULL REFERENCES chat_rooms(chat_key) ON DELETE CASCADE,
+	storage INTEGER NOT NULL,
+	config_generation INTEGER NOT NULL,
 	message_id TEXT NOT NULL,
 	sent_at INTEGER NOT NULL,
 	body BLOB NOT NULL,

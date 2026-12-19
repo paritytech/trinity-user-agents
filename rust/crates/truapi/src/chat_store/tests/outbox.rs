@@ -5,8 +5,8 @@ use truapi::latest::{ChatMessageStatus, ChatUserAction};
 
 use super::*;
 use crate::host_logic::chat_rooms::{
-	ChatOutboxEntry, ChatOutboxFailure, ChatOutboxRoute, ChatOutboxState, ChatOutboxStep,
-	ProductReason,
+	ChatOutboxBinding, ChatOutboxEntry, ChatOutboxFailure, ChatOutboxRoute, ChatOutboxState,
+	ChatOutboxStep, ChatRoomStorage, ProductReason,
 };
 
 const PRODUCT: &str = "outbox.dot";
@@ -26,17 +26,29 @@ fn text(text: &str) -> ChatMessageBody {
 fn keep_in_product(store: &SqliteChatStore) -> ProductContext {
 	let ctx = product_ctx(PRODUCT);
 	create_room(store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
-	let config = ChatRoomConfig { product_source: true, reaction_details: false }.encode();
+	configure(store, &ctx, ChatRoomStorage::Product);
+	ctx
+}
+
+/// Declare `ROOM` again with the configuration of `storage`, as a
+/// `createRoom` that changes it does once the host takes such rooms: the
+/// generation moves on and the registration ends.
+fn configure(store: &SqliteChatStore, ctx: &ProductContext, storage: ChatRoomStorage) {
+	let product_source = storage == ChatRoomStorage::Product;
+	let config = ChatRoomConfig { product_source, reaction_details: false }.encode();
 	let room_key = product_chat_key(&ctx.product_id, ROOM);
 	block_on(store.db.write(move |tx| {
 		tx.execute(
-			"UPDATE chat_rooms SET config = ?1, config_generation = config_generation + 1 WHERE chat_key = ?2",
+			r#"
+				UPDATE chat_rooms
+				SET config = ?1, config_generation = config_generation + 1, user_actions = 0
+				WHERE chat_key = ?2
+			"#,
 			params![config, room_key],
 		)?;
 		Ok(())
 	}))
 	.unwrap();
-	ctx
 }
 
 /// A room of `PRODUCT` the host stores, registered for user actions, in a
@@ -104,7 +116,12 @@ fn hold_stored(store: &SqliteChatStore, ctx: &ProductContext, id: &str) {
 		Some(1_700_000_000_000),
 	))
 	.expect("the user message is stored");
-	hold(store, ctx, ChatOutboxEntry::new(id.into(), 1_700_000_000_000, body, None), Some(id));
+	let binding = ChatOutboxBinding {
+		storage: ChatRoomStorage::Host,
+		generation: room(store, ctx, ROOM).expect("the room exists").config_generation,
+	};
+	let entry = ChatOutboxEntry::new(id.into(), binding, 1_700_000_000_000, body, None);
+	hold(store, ctx, entry, Some(id));
 }
 
 fn outbox_of(store: &SqliteChatStore, ctx: &ProductContext) -> Vec<ChatOutboxEntry> {
@@ -324,29 +341,94 @@ fn a_refused_message_stays_failed_and_holds_back_no_other() {
 }
 
 #[test]
-fn an_answer_after_the_room_changed_its_configuration_changes_nothing() {
-	// A late answer was given on the room's old terms. The message goes again
-	// on the new ones, under the same id, so the product keeps it once.
+fn a_room_that_changes_and_changes_back_sends_none_of_its_old_work() {
+	// Old work must never go on new terms, even when the configuration comes
+	// back to what it was: the generation moved on twice. The unsent message
+	// keeps its text for the user, a late answer to it settles nothing, and
+	// what the user sends on the new terms still goes.
 	let (_dir, _path, store) = open_store();
 	let ctx = keep_in_product(&store);
-	enqueue(&store, &ctx, "m1");
-	let before = next_of(&store, &ctx).expect("the message waits");
-	let room_key = product_chat_key(&ctx.product_id, ROOM);
-	block_on(store.db.write(move |tx| {
-		tx.execute(
-			"UPDATE chat_rooms SET config_generation = config_generation + 1 WHERE chat_key = ?1",
-			params![room_key],
-		)?;
-		Ok(())
-	}))
-	.unwrap();
+	let old = enqueue(&store, &ctx, "m1");
+	let sent = next_of(&store, &ctx).expect("the message waits");
+	configure(&store, &ctx, ChatRoomStorage::Host);
+	configure(&store, &ctx, ChatRoomStorage::Product);
 
-	settle(&store, &ctx, &before, taken());
-	let after = next_of(&store, &ctx).expect("the message still waits");
+	settle(&store, &ctx, &sent, taken());
+	let after_answer = next_of(&store, &ctx);
+	let fresh = enqueue(&store, &ctx, "m2");
+	let next = next_of(&store, &ctx).expect("the new message waits");
+	let states: Vec<(String, ChatOutboxState, ChatMessageBody)> = outbox_of(&store, &ctx)
+		.into_iter()
+		.map(|entry| (entry.message_id, entry.state, entry.body))
+		.collect();
 
 	assert_eq!(
-		(after.action, after.seq, after.generation),
-		(before.action, before.seq, before.generation + 1)
+		(after_answer, next.action, next.binding.generation, states),
+		(
+			None,
+			new_message(&fresh, "m2"),
+			sent.binding.generation + 2,
+			vec![
+				(
+					old.message_id.clone(),
+					ChatOutboxState::Failed(ChatOutboxFailure::Stale),
+					text("text of m1")
+				),
+				(fresh.message_id.clone(), ChatOutboxState::Sending, text("text of m2")),
+			],
+		)
+	);
+}
+
+#[test]
+fn a_declaration_that_keeps_the_configuration_resumes_after_registration() {
+	// A Worker that starts again declares its room with the same
+	// configuration. That ends only the registration: the waiting message
+	// goes once the room is registered again, as the same entry.
+	let (_dir, _path, store) = open_store();
+	let ctx = host_room(&store);
+	hold_stored(&store, &ctx, "m1");
+	let before = next_of(&store, &ctx).expect("the message waits");
+
+	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
+	let unregistered = next_of(&store, &ctx).map(|next| next.route);
+	assert_eq!(block_on(store.register_user_actions(&ctx.product_id, ROOM)), Ok(true));
+	let after = next_of(&store, &ctx);
+
+	assert_eq!((unregistered, after), (Some(ChatOutboxRoute::AwaitRegistration), Some(before)));
+}
+
+#[test]
+fn a_host_stored_message_whose_room_changed_fails_and_holds_back_nothing() {
+	// The message the product did not have fails; the one it had keeps its
+	// status, and the edit that waited on it does not go on the new terms.
+	let (_dir, _path, store) = open_store();
+	let ctx = host_room(&store);
+	hold_stored(&store, &ctx, "m1");
+	hold_stored(&store, &ctx, "m2");
+	let first = next_of(&store, &ctx).expect("the first message waits");
+	settle(&store, &ctx, &first, taken());
+	let mut edited =
+		ChatOutboxEntry::new("m1".into(), first.binding, 1_700_000_000_000, text("m1"), None);
+	edited.state = ChatOutboxState::Taken;
+	edited.edit(text("edited"), 5);
+	hold(&store, &ctx, edited, Some("m1"));
+	configure(&store, &ctx, ChatRoomStorage::Product);
+
+	let next = next_of(&store, &ctx);
+	let states: Vec<(String, ChatOutboxState)> = outbox_of(&store, &ctx)
+		.into_iter()
+		.map(|entry| (entry.message_id, entry.state))
+		.collect();
+
+	assert_eq!(
+		(next, states, status_of(&store, &ctx, "m1"), status_of(&store, &ctx, "m2")),
+		(
+			None,
+			vec![("m2".into(), ChatOutboxState::Failed(ChatOutboxFailure::Stale))],
+			ChatMessageStatus::Sent,
+			ChatMessageStatus::Failed,
+		)
 	);
 }
 

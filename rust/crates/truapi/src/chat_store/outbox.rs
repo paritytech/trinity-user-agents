@@ -5,8 +5,10 @@
 //! their entries in the store's own transactions, so an entry commits with the
 //! change of the user that made it. An entry belongs to the account that was
 //! signed in when the user sent the message: only that account reads it and
-//! sends it. The outbox of a room goes with the room, and with the chat
-//! database that a reset removes.
+//! sends it. It also belongs to the room as it was then, who stored its
+//! messages and its configuration generation: nothing sends it once the room
+//! is bound otherwise, and no answer settles it then. The outbox of a room
+//! goes with the room, and with the chat database that a reset removes.
 
 use core::str::FromStr;
 
@@ -22,9 +24,9 @@ use super::{
 use crate::{
 	ProductId,
 	host_logic::chat_rooms::{
-		ChatOutboxEdit, ChatOutboxEntry, ChatOutboxFacts, ChatOutboxFailure, ChatOutboxRoute,
-		ChatOutboxState, ChatOutboxStep, ChatOutboxUndo, ChatRoomStorage, ProductReason,
-		chat_outbox_next, chat_outbox_route,
+		ChatOutboxBinding, ChatOutboxEdit, ChatOutboxEntry, ChatOutboxFacts, ChatOutboxFailure,
+		ChatOutboxRoute, ChatOutboxState, ChatOutboxStep, ChatOutboxUndo, ChatRoomStorage,
+		ProductReason, chat_outbox_next, chat_outbox_route,
 	},
 	unix_time::current_unix_millis,
 };
@@ -37,8 +39,15 @@ const TAKEN: i64 = 1;
 const REFUSED: i64 = 2;
 /// The stored code of a message the host gave up on.
 const GAVE_UP: i64 = 3;
+/// The stored code of a message whose room changed its configuration first.
+const STALE: i64 = 4;
 
-const OUTBOX_COLUMNS: &str = "seq, chat_key, message_id, sent_at, body, reply_to, edit_body, edited_at, reactions, taken_reactions, state, product_reason, refusals, stored_id, stored_order";
+/// The stored code of [`ChatRoomStorage::Host`].
+const HOST_STORAGE: i64 = 0;
+/// The stored code of [`ChatRoomStorage::Product`].
+const PRODUCT_STORAGE: i64 = 1;
+
+const OUTBOX_COLUMNS: &str = "seq, chat_key, message_id, sent_at, body, reply_to, edit_body, edited_at, reactions, taken_reactions, state, product_reason, refusals, stored_id, stored_order, storage, config_generation";
 
 /// A room whose outbox has an action to send.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,12 +69,11 @@ pub struct ChatOutboxNext {
 	pub action: ChatUserAction,
 	/// How the action reaches the product.
 	pub route: ChatOutboxRoute,
-	/// Who stores the messages of the room.
-	pub storage: ChatRoomStorage,
-	/// The configuration generation of the room when the action was read.
-	/// [`SqliteChatStore::settle_outbox_action`] settles no answer after the
-	/// room's configuration moved on.
-	pub generation: u32,
+	/// The room as it was when the user acted, and still is. Send the action
+	/// under this generation;
+	/// [`SqliteChatStore::settle_outbox_action`] settles no answer once the
+	/// room is bound otherwise.
+	pub binding: ChatOutboxBinding,
 	/// Sends of the action in a row that the product did not settle.
 	pub refusals: u32,
 }
@@ -96,6 +104,8 @@ struct RawOutboxRow {
 	refusals: i64,
 	stored_id: Option<String>,
 	stored_order: Option<i64>,
+	storage: i64,
+	config_generation: i64,
 }
 
 impl SqliteChatStore {
@@ -159,7 +169,9 @@ impl SqliteChatStore {
 
 	/// The next action of `account` in the outbox of `room_id` of
 	/// `product_id`, or `None` when nothing waits. An entry with nothing left
-	/// to send, or whose route drops it, goes here.
+	/// to send, or whose route drops it, goes here. An entry of the room as it
+	/// was bound before a configuration change becomes stale here and sends
+	/// nothing.
 	///
 	/// Ask again only once the answer to the previous action of the room is
 	/// settled: an entry with nothing left to send may still wait for that
@@ -177,7 +189,10 @@ impl SqliteChatStore {
 			let Some(room) = load_room(conn, &product, &room_id)? else {
 				return Ok(None);
 			};
-			let storage = ChatRoomStorage::from(&room_config(&room));
+			let current = ChatOutboxBinding {
+				storage: ChatRoomStorage::from(&room_config(&room)),
+				generation: room.config_generation,
+			};
 			let done: Vec<i64> = room_rows(conn, &account, &room.chat_key)?
 				.into_iter()
 				.filter(|row| row.entry.is_done())
@@ -193,30 +208,44 @@ impl SqliteChatStore {
 				let rows = room_rows(conn, &account, &room.chat_key)?;
 				let entries: Vec<ChatOutboxEntry> =
 					rows.iter().map(|row| row.entry.clone()).collect();
-				let Some(row) = chat_outbox_next(&entries).map(|index| &rows[index]) else {
+				let Some(index) = chat_outbox_next(&entries) else {
 					return Ok(None);
 				};
+				let mut row = rows.into_iter().nth(index).expect("the next entry is a row");
 				let action =
 					row.entry.next_action().expect("the next entry of an outbox has an action");
 				let stored = match &row.stored {
 					Some(message) => still_stored(conn, message)?,
 					None => false,
 				};
-				let facts = ChatOutboxFacts { storage, registered: room.user_actions, stored };
-				let route = chat_outbox_route(&row.entry, facts);
-				if route == ChatOutboxRoute::Drop {
-					remove_entry(conn, row.seq)?;
-					bump_revision(conn)?;
-					continue;
+				let facts =
+					ChatOutboxFacts { room: current, registered: room.user_actions, stored };
+				let route = chat_outbox_route(row.entry.binding, facts);
+				match route {
+					ChatOutboxRoute::Send | ChatOutboxRoute::AwaitRegistration => {
+						return Ok(Some(ChatOutboxNext {
+							seq: row.seq,
+							action,
+							route,
+							binding: row.entry.binding,
+							refusals: row.entry.refusals,
+						}));
+					},
+					ChatOutboxRoute::Drop => remove_entry(conn, row.seq)?,
+					ChatOutboxRoute::Stale => {
+						let unsent = matches!(row.entry.state, ChatOutboxState::Sending);
+						row.entry.make_stale();
+						if unsent && let Some(message) = &row.stored {
+							advance_acted_status(conn, message, ChatMessageStatus::Failed)?;
+						}
+						if row.entry.is_done() {
+							remove_entry(conn, row.seq)?;
+						} else {
+							write_entry(conn, &row)?;
+						}
+					},
 				}
-				return Ok(Some(ChatOutboxNext {
-					seq: row.seq,
-					action,
-					route,
-					storage,
-					generation: room.config_generation,
-					refusals: row.entry.refusals,
-				}));
+				bump_revision(conn)?;
 			}
 		})
 		.await
@@ -246,8 +275,17 @@ impl SqliteChatStore {
 					reason: "the host stores the messages of this room".into(),
 				});
 			}
-			let entry =
-				ChatOutboxEntry::new(new_message_id(), current_unix_millis(), body, reply_to);
+			let binding = ChatOutboxBinding {
+				storage: ChatRoomStorage::Product,
+				generation: room.config_generation,
+			};
+			let entry = ChatOutboxEntry::new(
+				new_message_id(),
+				binding,
+				current_unix_millis(),
+				body,
+				reply_to,
+			);
 			insert_entry(conn, &account, &room.chat_key, &entry, None)?;
 			bump_revision(conn)?;
 			Ok(entry)
@@ -396,9 +434,9 @@ impl SqliteChatStore {
 	/// gave for `room_id` of `product_id`. Answers the change of the user
 	/// that a view of a room the product keeps undoes, if any.
 	///
-	/// An answer after the room's configuration moved past the generation of
-	/// `sent` changes nothing, and neither does one for an entry the outbox
-	/// no longer holds: the action goes again on the room's new terms. In a
+	/// An answer once the room or the entry is bound otherwise than `sent`
+	/// changes nothing, and neither does one for an entry the outbox no
+	/// longer holds: the entry is stale, and nothing sends it again. In a
 	/// room the host stores, the stored message moves to `Sent` once the
 	/// product has it and to `Failed` when it cannot go, and a refused change
 	/// is undone there too. A refusal that changed what the user sees reaches
@@ -417,14 +455,17 @@ impl SqliteChatStore {
 				let Some(room) = load_room(conn, &product, &target_room)? else {
 					return Ok((None, None));
 				};
-				if room.config_generation != sent.generation {
-					return Ok((None, None));
-				}
+				let current = ChatOutboxBinding {
+					storage: ChatRoomStorage::from(&room_config(&room)),
+					generation: room.config_generation,
+				};
 				let Some(mut row) = load_entry_at(conn, sent.seq)? else {
 					return Ok((None, None));
 				};
 				let action = &sent.action;
-				if row.chat_key != room.chat_key ||
+				if current != sent.binding ||
+					row.entry.binding != sent.binding ||
+					row.chat_key != room.chat_key ||
 					outbox_message_id(action) != Some(row.entry.message_id.as_str())
 				{
 					return Ok((None, None));
@@ -525,9 +566,10 @@ pub fn insert_entry(
 		r#"
 			INSERT INTO chat_outbox (
 				account, chat_key, message_id, sent_at, body, reply_to, edit_body, edited_at,
-				reactions, taken_reactions, state, product_reason, refusals, stored_id, stored_order
+				reactions, taken_reactions, state, product_reason, refusals, stored_id, stored_order,
+				storage, config_generation
 			)
-			VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+			VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
 		"#,
 		params![
 			account.as_slice(),
@@ -545,6 +587,8 @@ pub fn insert_entry(
 			i64::from(entry.refusals),
 			stored.map(|message| message.stored_id.as_str()),
 			stored.map(|message| message.order),
+			storage_code(entry.binding.storage),
+			i64::from(entry.binding.generation),
 		],
 	)?;
 	Ok(())
@@ -719,6 +763,8 @@ fn raw_outbox_row(row: &Row<'_>) -> rusqlite::Result<RawOutboxRow> {
 		refusals: row.get(12)?,
 		stored_id: row.get(13)?,
 		stored_order: row.get(14)?,
+		storage: row.get(15)?,
+		config_generation: row.get(16)?,
 	})
 }
 
@@ -734,8 +780,13 @@ impl RawOutboxRow {
 			(Some(stored_id), Some(order)) => Some(ActedMessage { stored_id, order }),
 			_ => None,
 		};
+		let binding = ChatOutboxBinding {
+			storage: storage_from_code(self.storage)?,
+			generation: to_u32(self.config_generation),
+		};
 		let entry = ChatOutboxEntry {
 			message_id: self.message_id,
+			binding,
 			sent_at: to_u64(self.sent_at),
 			body: decode_body(&self.body)?,
 			reply_to: self.reply_to,
@@ -757,6 +808,7 @@ fn state_columns(state: &ChatOutboxState) -> (i64, Option<String>) {
 			(REFUSED, product_reason.clone().map(ProductReason::into_text))
 		},
 		ChatOutboxState::Failed(ChatOutboxFailure::GaveUp) => (GAVE_UP, None),
+		ChatOutboxState::Failed(ChatOutboxFailure::Stale) => (STALE, None),
 	}
 }
 
@@ -771,12 +823,30 @@ fn state_from_columns(
 			product_reason: product_reason.as_deref().and_then(ProductReason::new),
 		}),
 		GAVE_UP => ChatOutboxState::Failed(ChatOutboxFailure::GaveUp),
+		STALE => ChatOutboxState::Failed(ChatOutboxFailure::Stale),
 		other => {
 			return Err(ChatStoreError::InvalidData {
 				reason: format!("stored outbox state {other}"),
 			});
 		},
 	})
+}
+
+fn storage_code(storage: ChatRoomStorage) -> i64 {
+	match storage {
+		ChatRoomStorage::Host => HOST_STORAGE,
+		ChatRoomStorage::Product => PRODUCT_STORAGE,
+	}
+}
+
+fn storage_from_code(code: i64) -> Result<ChatRoomStorage, ChatStoreError> {
+	match code {
+		HOST_STORAGE => Ok(ChatRoomStorage::Host),
+		PRODUCT_STORAGE => Ok(ChatRoomStorage::Product),
+		other => {
+			Err(ChatStoreError::InvalidData { reason: format!("stored outbox storage {other}") })
+		},
+	}
 }
 
 fn edit_columns(edit: Option<&ChatOutboxEdit>) -> (Option<Vec<u8>>, Option<i64>) {
