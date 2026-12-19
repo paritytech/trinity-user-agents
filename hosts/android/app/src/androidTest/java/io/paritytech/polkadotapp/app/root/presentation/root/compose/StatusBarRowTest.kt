@@ -11,18 +11,21 @@ import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import io.paritytech.polkadotapp.design.components.docklet.DockletGlassTheme
+import io.paritytech.polkadotapp.design.components.idBar.IdBarMetrics
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
-import io.paritytech.polkadotapp.feature_connection_status_api.presentation.ChainHealthIndicatorsWithTooltip
 import io.paritytech.polkadotapp.feature_connection_status_api.presentation.mixin.ChainHealthIndicator
 import io.paritytech.polkadotapp.feature_connection_status_api.presentation.mixin.ChainHealthIndicatorsModel
 import io.paritytech.polkadotapp.feature_connection_status_api.presentation.mixin.ChainHealthItemModel
 import io.paritytech.polkadotapp.feature_connection_status_api.presentation.mixin.IndicatorRow
+import io.paritytech.polkadotapp.feature_connection_status_api.presentation.statusButton.StatusButton
 import kotlinx.collections.immutable.toImmutableList
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -91,46 +94,40 @@ class StatusBarRowTest {
         compose.setContent {
             CompositionLocalProvider(LocalInspectionMode provides true) {
                 PolkadotTheme {
-                    barGap = PolkadotTheme.spacings.small
-                    StatusBarRow(
-                        title = {
-                            title?.let {
-                                BasicText(
-                                    modifier = Modifier.testTag(TITLE_TAG),
-                                    text = it,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                    DockletGlassTheme {
+                        barGap = IdBarMetrics.Gap
+                        StatusBarRow(
+                            title = {
+                                title?.let {
+                                    BasicText(
+                                        modifier = Modifier.testTag(TITLE_TAG),
+                                        text = it,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            },
+                            indicators = {
+                                StatusButton(
+                                    model = model,
+                                    tooltipVisible = tooltipVisible,
+                                    onTooltipDismiss = {},
                                 )
-                            }
-                        },
-                        indicators = {
-                            ChainHealthIndicatorsWithTooltip(
-                                model = model,
-                                tooltipVisible = tooltipVisible,
-                                onTooltipDismiss = {},
-                            )
-                        },
-                    )
+                            },
+                        )
+                    }
                 }
             }
         }
         compose.waitForIdle()
     }
 
-    private fun indicatorBounds(): Rect {
-        val nodes = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.ContentDescription))
-            .fetchSemanticsNodes()
-        assertEquals(IndicatorRow.entries.size, nodes.size)
+    private fun indicatorBounds(): Rect =
+        compose.onNode(
+            SemanticsMatcher.keyIsDefined(SemanticsProperties.ContentDescription) and !hasAnyAncestor(isPopup()),
+        )
+            .fetchSemanticsNode()
+            .boundsInWindow
 
-        return nodes.map { it.boundsInWindow }.reduce { union, bounds ->
-            Rect(
-                left = minOf(union.left, bounds.left),
-                top = minOf(union.top, bounds.top),
-                right = maxOf(union.right, bounds.right),
-                bottom = maxOf(union.bottom, bounds.bottom),
-            )
-        }
-    }
-
-    private fun tooltipBounds(): Rect = compose.onAllNodes(isPopup()).fetchSemanticsNodes().single().boundsInWindow
+    private fun tooltipBounds(): Rect = compose.onNode(isPopup()).fetchSemanticsNode().boundsInWindow
 }

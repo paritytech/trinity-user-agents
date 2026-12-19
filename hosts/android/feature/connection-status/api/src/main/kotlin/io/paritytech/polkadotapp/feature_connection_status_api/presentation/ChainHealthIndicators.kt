@@ -45,10 +45,6 @@ import io.paritytech.polkadotapp.design.components.icon.vectors.Bulletin
 import io.paritytech.polkadotapp.design.components.icon.vectors.People
 import io.paritytech.polkadotapp.design.components.icon.vectors.StatementStore
 import io.paritytech.polkadotapp.design.components.surface.PolkadotSurface
-import io.paritytech.polkadotapp.design.components.tooltip.NonFocusablePopupProperties
-import io.paritytech.polkadotapp.design.components.tooltip.PolkadotTooltip
-import io.paritytech.polkadotapp.design.components.tooltip.PolkadotTooltipContent
-import io.paritytech.polkadotapp.design.components.tooltip.TooltipAlignment
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 import io.paritytech.polkadotapp.feature_connection_status_api.presentation.mixin.ChainHealthIndicator
 import io.paritytech.polkadotapp.feature_connection_status_api.presentation.mixin.ChainHealthIndicatorsModel
@@ -103,42 +99,6 @@ data class ChainIndicatorSize(
     companion object {
         val Bar = ChainIndicatorSize(diameter = 20.dp, glyph = 10.dp, ringStroke = 2.dp)
         val Panel = ChainIndicatorSize(diameter = 36.dp, glyph = 18.dp, ringStroke = 3.dp)
-    }
-}
-
-object ChainHealthBarDefaults {
-    /**
-     * Height of the bar's content row, excluding the status-bar inset. The root also inflates the
-     * content's top window inset by this amount so screens sit below the bar while their backgrounds
-     * still draw full-bleed behind it.
-     */
-    val ContentHeight = ChainIndicatorSize.Bar.diameter
-}
-
-/** The indicators with the tooltip that explains them, shown below the indicators. */
-@Composable
-fun ChainHealthIndicatorsWithTooltip(
-    model: ChainHealthIndicatorsModel,
-    tooltipVisible: Boolean,
-    onTooltipDismiss: () -> Unit,
-) {
-    Box {
-        ChainHealthIndicators(model = model)
-
-        PolkadotTooltip(
-            expanded = tooltipVisible,
-            onDismiss = onTooltipDismiss,
-            arrowVisible = true,
-            alignment = TooltipAlignment.Bottom,
-            shape = PolkadotTheme.shapes.tiny,
-            properties = NonFocusablePopupProperties,
-        ) {
-            PolkadotTooltipContent(
-                title = stringResource(RCommon.string.chain_health_tooltip_title),
-                message = stringResource(RCommon.string.chain_health_tooltip_message),
-                onDismiss = onTooltipDismiss,
-            )
-        }
     }
 }
 
@@ -383,7 +343,7 @@ private fun Glyph(item: ChainHealthItemModel, tint: Color, indicatorSize: ChainI
     )
 }
 
-private fun IndicatorRow.imageVector(): ImageVector = when (this) {
+internal fun IndicatorRow.imageVector(): ImageVector = when (this) {
     IndicatorRow.People -> NovaIcons.People
     IndicatorRow.AssetHub -> NovaIcons.AssetHub
     IndicatorRow.Bulletin -> NovaIcons.Bulletin

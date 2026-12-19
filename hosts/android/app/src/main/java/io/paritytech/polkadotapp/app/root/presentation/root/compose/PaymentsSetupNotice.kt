@@ -29,10 +29,10 @@ import io.paritytech.polkadotapp.design.components.icon.NovaIcon
 import io.paritytech.polkadotapp.design.components.icon.NovaIcons
 import io.paritytech.polkadotapp.design.components.icon.vectors.Close
 import io.paritytech.polkadotapp.design.components.icon.vectors.Info
+import io.paritytech.polkadotapp.design.components.idBar.IdBarMetrics
 import io.paritytech.polkadotapp.design.components.surface.PolkadotSurface
 import io.paritytech.polkadotapp.design.components.text.NovaText
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
-import io.paritytech.polkadotapp.feature_connection_status_api.presentation.ChainHealthBarDefaults
 import io.paritytech.polkadotapp.common.R as RCommon
 
 private val NoticeIconSize = 24.dp
@@ -49,7 +49,7 @@ fun PaymentsSetupNotice(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
-                    .padding(top = ChainHealthBarDefaults.ContentHeight)
+                    .padding(top = IdBarMetrics.ContentInset)
                     .padding(
                         horizontal = PolkadotTheme.spacings.mediumIncreased,
                         vertical = PolkadotTheme.spacings.small,
