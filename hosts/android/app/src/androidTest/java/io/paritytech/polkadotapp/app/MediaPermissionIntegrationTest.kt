@@ -29,6 +29,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import uniffi.truapi.CoreFlagStore
+import uniffi.truapi.FlagOverrides
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostRuntimeConfig
@@ -68,9 +70,9 @@ class MediaPermissionIntegrationTest : BaseIntegrationTest() {
         val config = HostRuntimeConfig(
             hostName = "Media permission test",
             stack = TrUAPIStack.bundled(context),
-            databaseDirectory = createTempDirectory("truapi").toString(),
         )
-        TrUAPIHostRuntime(bridge, config, NoWorkers).use { runtime ->
+        val flags = CoreFlagStore.open(createTempDirectory("truapi").toString(), FlagOverrides.IGNORED)
+        TrUAPIHostRuntime(bridge, config, flags, NoWorkers).use { runtime ->
             runtime.openAppExecution(bridge, ProductId.parse("media.testnet").getOrThrow()).use { execution ->
                 val endpoint = execution.startWsBridge()
                 lateinit var webView: WebView

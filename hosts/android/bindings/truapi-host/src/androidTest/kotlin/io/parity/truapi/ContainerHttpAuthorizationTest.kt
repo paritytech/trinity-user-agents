@@ -64,12 +64,12 @@ class ContainerHttpAuthorizationTest {
         val config = HostRuntimeConfig(
             hostName = "HTTP authorization test",
             stack = bundledStack(),
-            databaseDirectory = createTempDirectory("truapi").toString(),
         )
+        val flags = instrumentedFlagStore(createTempDirectory("truapi").toString())
 
         val product = ProductId.parse("http-policy.testnet").getOrThrow()
         val workers = if (kind == ExecutableKind.WORKER) InstrumentedWorkerHost() else null
-        TrUAPIHostRuntime(bridge, config, workers ?: NoWorkers).use { runtime ->
+        TrUAPIHostRuntime(bridge, config, flags, workers ?: NoWorkers).use { runtime ->
             val claim = workers?.let { requireNotNull(runtime.claimWorker(product)) }
             val attempt = workers?.awaitStart()
             val opened = attempt?.openExecution(bridge)

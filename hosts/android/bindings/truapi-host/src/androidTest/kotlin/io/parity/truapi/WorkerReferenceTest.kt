@@ -53,7 +53,7 @@ class WorkerReferenceTest {
     @Test
     fun afterCloseStateCollectionCompletesAndWorkerCommandsAreRejected() = runBlocking {
         directory.mkdirs()
-        val runtime = TrUAPIHostRuntime(InertHostBridge(context), instrumentedRuntimeConfig(directory.absolutePath), NoWorkers)
+        val runtime = TrUAPIHostRuntime(InertHostBridge(context), instrumentedRuntimeConfig(), instrumentedFlagStore(directory.absolutePath), NoWorkers)
         val product = ProductId.parse("worker.testnet").getOrThrow()
         val states = runtime.workerExecutionState(product)
         val card = RenderContext.PocketCard("loyalty")
@@ -72,7 +72,7 @@ class WorkerReferenceTest {
         directory.mkdirs()
         val workers = InstrumentedWorkerHost()
         val product = ProductId.parse("worker.testnet").getOrThrow()
-        TrUAPIHostRuntime(InertHostBridge(context), instrumentedRuntimeConfig(directory.absolutePath), workers).use { runtime ->
+        TrUAPIHostRuntime(InertHostBridge(context), instrumentedRuntimeConfig(), instrumentedFlagStore(directory.absolutePath), workers).use { runtime ->
             requireNotNull(runtime.claimWorker(product)).use {
                 val checked = workers.stopped.thenRun {
                     CompletableFuture.runAsync { assertClosed { runtime.reloadWorker(product) } }.get(5, TimeUnit.SECONDS)
@@ -93,7 +93,7 @@ class WorkerReferenceTest {
         directory.mkdirs()
         val bridge = InertHostBridge(context)
         val workers = InstrumentedWorkerHost()
-        TrUAPIHostRuntime(bridge, instrumentedRuntimeConfig(directory.absolutePath), workers).use { runtime ->
+        TrUAPIHostRuntime(bridge, instrumentedRuntimeConfig(), instrumentedFlagStore(directory.absolutePath), workers).use { runtime ->
             assertNull(runtime.claimWorker(ProductId.parse("worker.dot").getOrThrow()))
             val product = ProductId.parse("worker.testnet").getOrThrow()
             val chat = requireNotNull(runtime.claimWorker(product))
@@ -119,7 +119,7 @@ class WorkerReferenceTest {
         val product = ProductId.parse("worker.testnet").getOrThrow()
         val bridge = InertHostBridge(context)
         val workers = InstrumentedWorkerHost()
-        TrUAPIHostRuntime(bridge, instrumentedRuntimeConfig(directory.absolutePath), workers).use { runtime ->
+        TrUAPIHostRuntime(bridge, instrumentedRuntimeConfig(), instrumentedFlagStore(directory.absolutePath), workers).use { runtime ->
             val chat = requireNotNull(runtime.claimWorker(product))
             val pocket = requireNotNull(runtime.claimWorker(product))
             val attempt = workers.awaitStart()

@@ -11,12 +11,12 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import uniffi.truapi.NativeRuntimeConfigException
+import uniffi.truapi.NativeCoreDatabaseException
 
 /**
  * The core database on a real device: the bundled SQLite in the shipped `.so`
  * opens a file in the app's no-backup directory, and a misconfigured directory
- * stops the runtime from starting.
+ * stops the flag store a runtime starts on from opening.
  */
 @RunWith(AndroidJUnit4::class)
 class CoreDatabaseTest {
@@ -31,20 +31,20 @@ class CoreDatabaseTest {
     @Test
     fun theCoreDatabaseOpensInTheConfiguredDirectory() {
         directory.mkdirs()
-        val runtime = TrUAPIHostRuntime(InertHostBridge(context), instrumentedRuntimeConfig(directory.absolutePath), NoWorkers)
+        val runtime = TrUAPIHostRuntime(InertHostBridge(context), instrumentedRuntimeConfig(), instrumentedFlagStore(directory.absolutePath), NoWorkers)
 
         val status = runtime.use { runBlocking { it.coreDatabaseStatus() } }
 
         val file = File(directory, "core.sqlite3")
-        assertEquals(file.canonicalPath to 1u, status.path to status.schemaVersion)
+        assertEquals(file.canonicalPath to 24u, status.path to status.schemaVersion)
         assertTrue("SQLite ${status.sqliteVersion} is not 3.x", status.sqliteVersion.startsWith("3."))
         assertTrue("database file was not created", file.exists())
     }
 
     @Test
-    fun aMissingDirectoryStopsTheRuntimeFromStarting() {
-        assertThrows(NativeRuntimeConfigException.DatabaseUnavailable::class.java) {
-            TrUAPIHostRuntime(InertHostBridge(context), instrumentedRuntimeConfig(directory.absolutePath), NoWorkers)
+    fun aMissingDirectoryStopsTheFlagStoreFromOpening() {
+        assertThrows(NativeCoreDatabaseException.Unavailable::class.java) {
+            instrumentedFlagStore(directory.absolutePath)
         }
     }
 }
