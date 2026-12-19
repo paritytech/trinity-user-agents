@@ -268,7 +268,11 @@ fn takeover_resumes_only_for_the_original_account_on_the_new_owners_worker() {
 fn reopening_the_database_resumes_the_persisted_message_only_after_registration() {
 	let fixture = fixture();
 	let binding = start(&fixture);
+	let first = fixture.ready_worker(1);
 	fixture.send("pending");
+	wait_until(|| first.sent().len() == 1, "the Worker received the first attempt");
+	first.answer(Err(CallError::HostFailure { reason: "offline".into() }));
+	wait_until(|| failures(&fixture) == [1], "the first failure committed before shutdown");
 	fixture.actions.release();
 	drop(binding);
 	block_on(fixture.store.close()).unwrap();
@@ -283,8 +287,12 @@ fn reopening_the_database_resumes_the_persisted_message_only_after_registration(
 	let _binding = actions.bind_outbox(&reopened);
 	let worker = Arc::new(ScriptedWorker::default());
 	actions.link(&fixture.ctx.product_id, 2, worker.clone());
+	let entries = block_on(reopened.outbox(&ACCOUNT, &fixture.ctx.product_id, ROOM)).unwrap();
+	assert_eq!(entries[0].refusals, 1, "a restart cannot reset the retry budget");
+	assert!(worker.sent().is_empty(), "a link is not a room registration");
 	block_on(actions.register(&fixture.ctx.product_id, 2, ROOM)).unwrap();
 	wait_until(|| worker.sent().len() == 1, "startup discovers the persisted room");
+	assert_eq!(first.sent(), worker.sent(), "the retry keeps the exact original request");
 	assert_eq!(
 		worker.sent(),
 		[ChatUserAction::NewMessage {
