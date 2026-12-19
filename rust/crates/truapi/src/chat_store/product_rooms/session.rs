@@ -1,9 +1,12 @@
 //! The open screen of one room whose product keeps its messages.
 
 use core::{fmt, mem, pin::pin, time::Duration};
-use std::sync::{
-	Arc, Mutex, MutexGuard,
-	atomic::{AtomicUsize, Ordering},
+use std::{
+	collections::VecDeque,
+	sync::{
+		Arc, Mutex, MutexGuard,
+		atomic::{AtomicUsize, Ordering},
+	},
 };
 
 use futures::{
@@ -1185,7 +1188,15 @@ impl ProductRoomSession {
 		self: &Arc<Self>,
 		mut events: mpsc::UnboundedReceiver<ProductRoomEvent>,
 	) {
-		while let Some(event) = events.next().await {
+		let mut queued = VecDeque::new();
+		loop {
+			let event = match queued.pop_front() {
+				Some(event) => event,
+				None => match events.next().await {
+					Some(event) => event,
+					None => return,
+				},
+			};
 			match event {
 				ProductRoomEvent::Feed(update) => {
 					let epoch = self.lock().epoch;
@@ -1208,8 +1219,8 @@ impl ProductRoomSession {
 					self.close(ClosedBy::SourceChange);
 					return;
 				},
-				ProductRoomEvent::Reset { generation } => {
-					if !self.restart(generation).await {
+				ProductRoomEvent::Reset => {
+					if !self.restart(&mut events, &mut queued).await {
 						return;
 					}
 				},
@@ -1217,24 +1228,35 @@ impl ProductRoomSession {
 		}
 	}
 
-	/// Start the window again after the room was declared again under
-	/// configuration `declared`. Answers whether the screen stays open.
-	async fn restart(self: &Arc<Self>, declared: u32) -> bool {
+	/// Start the window again after the room changed its configuration.
+	/// Answers whether the screen stays open. Moves the events already sent
+	/// to `queued`, where the caller handles them next.
+	async fn restart(
+		self: &Arc<Self>,
+		events: &mut mpsc::UnboundedReceiver<ProductRoomEvent>,
+		queued: &mut VecDeque<ProductRoomEvent>,
+	) -> bool {
 		let order = self.store.user_action_order.lock().await;
+		// Declarations send their events under the same lock, so the event of
+		// every declaration so far is queued. When one of them ends the
+		// screen, it decides: the screen never serves the room past it, even
+		// when a later declaration moved the messages back to the product.
+		while let Ok(event) = events.try_recv() {
+			queued.push_back(event);
+		}
+		if queued
+			.iter()
+			.any(|event| matches!(event, ProductRoomEvent::HostStored | ProductRoomEvent::Deleted))
+		{
+			self.pending_deletes.fetch_sub(1, Ordering::Release);
+			return true;
+		}
+		let declaration = self.store.product_declaration(&self.key.product_id, &self.key.room_id);
 		let Ok(generation) = product_room_generation(&self.store, &self.key).await else {
 			drop(order);
 			self.close(ClosedBy::SourceChange);
 			return false;
 		};
-		// Declarations send their events under the same lock, so the event
-		// of the declaration that committed this later generation is queued.
-		// It decides, and a move to the host before it still closes the
-		// screen.
-		if generation != declared {
-			self.pending_deletes.fetch_sub(1, Ordering::Release);
-			return true;
-		}
-		let declaration = self.store.product_declaration(&self.key.product_id, &self.key.room_id);
 		let (epoch, pages) = {
 			let mut state = self.lock();
 			if state.closed {

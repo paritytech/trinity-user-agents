@@ -67,13 +67,8 @@ pub enum ProductRoomEvent {
 	/// The product changed the messages of the room.
 	Feed(Box<ChatFeedUpdate>),
 	/// The room was declared again, still keeping its messages in the
-	/// product, under configuration `generation`, and must be read from its
-	/// current source. A screen that finds a later generation leaves the
-	/// change to the event of the later declaration, which follows.
-	Reset {
-		/// The configuration generation the declaration committed.
-		generation: u32,
-	},
+	/// product, and must be read from its current source.
+	Reset,
 	/// The room was declared again and keeps its messages in the host. Its
 	/// screens close, even when a later declaration moves the messages back
 	/// to the product before they read this.
@@ -173,10 +168,9 @@ impl ProductRoomHub {
 		}
 	}
 
-	/// Discard the cached page and restart the screens of a room declared
-	/// again under configuration `generation`.
-	pub fn reset(&self, key: &ProductRoomKey, generation: u32) {
-		ProductRoomEvent::Reset { generation }.end_declaration(self, key);
+	/// Discard the cached page and restart the screens of a changed room.
+	pub fn reset(&self, key: &ProductRoomKey) {
+		ProductRoomEvent::Reset.end_declaration(self, key);
 	}
 
 	/// The page kept for `key` under configuration `generation`.
@@ -213,7 +207,7 @@ impl ProductRoomHub {
 				return !screen.events.is_closed();
 			}
 			let invalidates_cache = match event {
-				ProductRoomEvent::Reset { .. } |
+				ProductRoomEvent::Reset |
 				ProductRoomEvent::HostStored |
 				ProductRoomEvent::Deleted => true,
 				ProductRoomEvent::Feed(update) => {

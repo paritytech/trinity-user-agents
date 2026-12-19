@@ -242,11 +242,12 @@ impl ChatPlatform for SqliteChatStore {
 					database::bump_revision(conn)?;
 					ChatRoomRegistrationStatus::New
 				};
-				let event = match dao::load_room(conn, &product_id, &room_id)? {
-					Some(room) if dao::room_config(&room).product_source => {
-						ProductRoomEvent::Reset { generation: room.config_generation }
-					},
-					_ => ProductRoomEvent::HostStored,
+				let product_source = dao::load_room(conn, &product_id, &room_id)?
+					.is_some_and(|room| dao::room_config(&room).product_source);
+				let event = if product_source {
+					ProductRoomEvent::Reset
+				} else {
+					ProductRoomEvent::HostStored
 				};
 				Ok((status, event))
 			})
