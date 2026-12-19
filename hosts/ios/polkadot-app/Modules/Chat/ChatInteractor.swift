@@ -298,10 +298,6 @@ extension ChatInteractor: ChatInteractorInputProtocol {
         reactionToggles.submit(ReactionToggle(messageId: messageId, emoji: emoji))
     }
 
-    func deleteMessage(messageId: String) {
-        Task { [engine] in await engine.deleteProductKeptMessage(messageId: messageId) }
-    }
-
     private func performReactionToggle(messageId: String, emoji: String) async {
         guard await !engine.toggleProductKeptReaction(messageId: messageId, emoji: emoji) else {
             return
