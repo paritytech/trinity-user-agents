@@ -352,6 +352,21 @@ fn a_refused_edit_never_stays_as_the_revision_of_an_edit_the_product_took() {
 			verdicts: &[(0, false), (1, true), (2, true)],
 			shown: ("fourth", 12, ("same", Some(10))),
 		},
+		Case {
+			edits: &[("second", 10), ("third", 11), ("fourth", 12)],
+			verdicts: &[(1, true), (0, false), (2, false)],
+			shown: ("third", 11, (ORIGINAL, None)),
+		},
+		Case {
+			edits: &[("same", 10), ("same", 10), ("same", 10)],
+			verdicts: &[(0, false), (1, true), (2, true)],
+			shown: ("same", 10, ("same", Some(10))),
+		},
+		Case {
+			edits: &[("second", u64::MAX), ("third", 11)],
+			verdicts: &[(0, false), (1, true)],
+			shown: ("third", 11, (ORIGINAL, None)),
+		},
 	];
 	let text = |text: &str| ChatMessageBody::Text { text: text.into() };
 	for (index, case) in cases.iter().enumerate() {
