@@ -1,7 +1,9 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker
 
 import io.parity.truapi.MaterialsResolution
-import io.parity.truapi.TrUAPIProductExecution
+import io.parity.truapi.render
+import io.parity.truapi.TrUAPIHostRuntime
+import uniffi.truapi.WorkerExecution
 import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.feature_products_api.domain.error.ProductResolutionError
 import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketCardKey
@@ -10,12 +12,9 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.pocket.PocketPubli
 import io.paritytech.polkadotapp.feature_products_impl.domain.pocket.PublishedPocketCards
 import io.paritytech.polkadotapp.feature_products_impl.domain.pocket.RenderedFace
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIHostRuntimeProvider
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emitAll
-import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import uniffi.truapi.HostRendererActionSubscribeItem
@@ -25,16 +24,12 @@ import uniffi.truapi.RendererNode
 import javax.inject.Inject
 
 /**
- * Faces over the core: one worker reference is taken for the collection, the product's worker is
- * awaited, and `render` is opened on the card's context. A render stream that ends or fails leaves
- * the last face on screen and is opened again; a worker that restarts gets a fresh stream.
+ * Hold the worker while the card is on screen. Keep the last face during retries and reloads.
  */
 class TrUAPIPocketFaceStreams @Inject constructor(
     private val runtimeProvider: TrUAPIHostRuntimeProvider,
-    private val workers: TrUAPIWorkerSupervisor,
     private val publishedCards: PublishedPocketCards,
 ) : PocketFaceStreams {
-    @OptIn(ExperimentalCoroutinesApi::class)
     override fun renderFaces(key: PocketCardKey): Flow<RenderedFace> = flow {
         // A card whose product publishes no Pocket worker has nothing to stream, and the reference
         // below is what starts one: the pinned card is on the default tab, so taking it would boot a
@@ -45,13 +40,12 @@ class TrUAPIPocketFaceStreams @Inject constructor(
             .logFailure("TrUAPI runtime unavailable; Pocket face ${key.cardId.value} stays static")
             .getOrElse { return@flow }
 
-        val claim = runtime.claimWorker(key.productId)
+        val claim = runtime.claimWorker(key.productId) ?: return@flow
         try {
             emitAll(
-                workers.execution(key.productId)
-                    .filterNotNull()
-                    .flatMapLatest { execution -> execution.faces(key) }
-                    .reopenAfterFailure("Pocket face stream for ${key.cardId.value}"),
+                runtime.renderFollowingWorker(key.productId, "Pocket face stream for ${key.cardId.value}") {
+                    faces(key, runtime)
+                },
             )
         } finally {
             claim.release()
@@ -71,8 +65,8 @@ class TrUAPIPocketFaceStreams @Inject constructor(
     }
 
     override fun sendAction(key: PocketCardKey, actionId: String, payload: ByteArray) {
-        val execution = workers.currentExecution(key.productId) ?: return
-        runCatching { execution.publishRendererAction(HostRendererActionSubscribeItem(key.renderContext(), actionId, payload)) }
+        val runtime = runtimeProvider.currentRuntime() ?: return
+        runCatching { runtime.publishWorkerRendererAction(key.productId, HostRendererActionSubscribeItem(key.renderContext(), actionId, payload)) }
             .logFailure("truapi.renderer.action '$actionId' for ${key.cardId.value}")
     }
 
@@ -82,13 +76,12 @@ class TrUAPIPocketFaceStreams @Inject constructor(
             .logFailure("Pocket face ${key.cardId.value}: materials unresolved on the runtime")
             .getOrNull()
 
-    private fun TrUAPIProductExecution.faces(key: PocketCardKey): Flow<RenderedFace> =
+    private fun WorkerExecution.faces(key: PocketCardKey, runtime: TrUAPIHostRuntime): Flow<RenderedFace> =
         render(ProductRendererRenderRequest(key.renderContext(), payload = ByteArray(0)))
-            .retryWhileConnecting()
-            .map { tree -> RenderedFace(tree) { resolveDrawn(key, tree) } }
+            .map { tree -> RenderedFace(tree) { runtime.resolveDrawn(this, tree, key) } }
 
-    private fun TrUAPIProductExecution.resolveDrawn(key: PocketCardKey, tree: RendererNode): MaterialsResolution? =
-        runCatching { resolveMaterials(tree, key.renderContext(), FLOAT_FILTERABLE) }
+    private fun TrUAPIHostRuntime.resolveDrawn(execution: WorkerExecution, tree: RendererNode, key: PocketCardKey): MaterialsResolution? =
+        runCatching { resolveWorkerMaterials(execution, tree, key.renderContext(), FLOAT_FILTERABLE) }
             .logFailure("Pocket face ${key.cardId.value}: materials unresolved on the execution")
             .getOrNull()
 
