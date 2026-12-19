@@ -306,6 +306,14 @@ worker declares it again without `productSource` and registers it, so the host
 stores what the user writes from then on and the other device hears none of
 it. `!source product` declares it the product's again, and the host shows the
 worker's history, which never held what the host stored meanwhile.
+While the host stores messages, incoming peer messages stay in the worker's
+history. They do not enter the host's database.
+
+Run `bun test tests/unit/product-kept-room.test.ts` from `playground/` for a
+local check without accounts. Two instances of the conversation worker's
+room use the WebSocket relay on a temporary loopback port. The test checks
+delivery, read receipts, paging and a quote outside the newest page. It
+supplies the host callbacks, so it does not test the native screens or SQL.
 
 ## Deploy
 

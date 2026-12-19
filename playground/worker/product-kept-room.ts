@@ -182,8 +182,12 @@ export class ProductKeptRoom {
    * registered, so the user's `!source product` still reaches the worker.
    */
   async #redeclare(keeps: boolean): Promise<void> {
+    if (keeps === this.#keepsMessages) return;
+    // Stop publishing before createRoom can switch updateFeed to SQL.
+    this.#keepsMessages = false;
     const declared = await this.#declare(keeps);
     if (declared.isErr()) {
+      this.#keepsMessages = !keeps;
       console.error(
         "product conversation room: the host did not move the messages",
         JSON.stringify(declared.error),
@@ -293,14 +297,16 @@ export class ProductKeptRoom {
       }
       this.#apply(event, PEER);
     }
-    const shown = await this.#chat.updateFeed({ roomId, update });
-    if (shown.isErr()) {
-      console.error(
-        `product conversation room: the host did not show a ${event.kind}`,
-        JSON.stringify(shown.error),
-      );
+    if (this.#keepsMessages) {
+      const shown = await this.#chat.updateFeed({ roomId, update });
+      if (shown.isErr()) {
+        console.error(
+          `product conversation room: the host did not show a ${event.kind}`,
+          JSON.stringify(shown.error),
+        );
+      }
+      await this.#showPreview();
     }
-    await this.#showPreview();
     if (event.kind === "message") {
       await this.#peer
         .send({

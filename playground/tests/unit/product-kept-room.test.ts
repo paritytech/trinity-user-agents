@@ -11,7 +11,12 @@ import {
   ProductKeptRoom,
   type ProductKeptChat,
 } from "../../worker/product-kept-room";
-import { parsePeerEvent, peerChannel } from "../../worker/relay-peer-link";
+import { startPeerRelay } from "../../scripts/peer-relay";
+import {
+  parsePeerEvent,
+  peerChannel,
+  relayPeerLink,
+} from "../../worker/relay-peer-link";
 import {
   PEER,
   USER_ACTIONS_ROOM_SOURCE,
@@ -33,7 +38,8 @@ class Device {
   readonly created: { roomIdSource: string; config: unknown }[] = [];
   readonly registered: string[] = [];
   keepsProductRooms = true;
-  room: ProductKeptRoom | undefined;
+  private answer!: ProductKeptRoom["answer"];
+  page!: ProductKeptRoom["page"];
 
   chat(): ProductKeptChat {
     const chat = {
@@ -53,8 +59,14 @@ class Device {
         this.registered.push(request.roomId);
         return okAsync<undefined, never>(undefined);
       },
-      onUserAction: () => ({ unsubscribe() {} }),
-      onMessagesQuery: () => ({ unsubscribe() {} }),
+      onUserAction: (handler: ProductKeptRoom["answer"]) => {
+        this.answer = handler;
+        return { unsubscribe() {} };
+      },
+      onMessagesQuery: (handler: ProductKeptRoom["page"]) => {
+        this.page = handler;
+        return { unsubscribe() {} };
+      },
       updateFeed: (request: { update: ChatFeedUpdate }) => {
         this.feed.push(request.update);
         return okAsync<undefined, never>(undefined);
@@ -68,16 +80,15 @@ class Device {
   }
 
   async start(peer: PeerLink) {
-    this.room = new ProductKeptRoom({ chat: this.chat(), peer });
-    return this.room.start();
+    return new ProductKeptRoom({ chat: this.chat(), peer }).start();
   }
 
   act(action: ProductChatUserActionRequest["action"]) {
-    return this.room!.answer({ roomId: ROOM, action });
+    return this.answer({ roomId: ROOM, action });
   }
 
   async history(): Promise<ChatMessage[]> {
-    const page = await this.room!.page({
+    const page = await this.page({
       roomId: ROOM,
       anchor: { tag: "Before", value: {} },
       pageSize: 100,
@@ -135,7 +146,74 @@ async function conversation() {
   return { alice, bob, pair };
 }
 
+async function until(condition: () => boolean, description: string) {
+  const deadline = performance.now() + 2_000;
+  while (!condition()) {
+    if (performance.now() > deadline) throw new Error(description);
+    await Bun.sleep(5);
+  }
+}
+
 describe("ProductKeptRoom", () => {
+  test("two product rooms exchange pages, quotes and receipts over the loopback relay", async () => {
+    const relay = startPeerRelay(0);
+    const url = peerChannel(`ws://127.0.0.1:${relay.port}/test`, "product");
+    const left = relayPeerLink(url);
+    const right = relayPeerLink(url);
+    try {
+      const alice = new Device();
+      const bob = new Device();
+      expect(await alice.start(left)).toBe("started");
+      expect(await bob.start(right)).toBe("started");
+      expect(alice.registered).toEqual([]);
+      expect(bob.registered).toEqual([]);
+      for (let index = 0; index <= 50; index++) {
+        const id = `m${index}`;
+        const sent = await alice.act(newMessage(id, id));
+        expect(sent._unsafeUnwrap()).toMatchObject({
+          tag: "MessageCreated",
+          value: { messageId: id },
+        });
+      }
+      await until(() => alice.feed.length === 51, "missing delivery receipts");
+      expect(bob.feed).toHaveLength(51);
+      expect(bob.previews.at(-1)?.badge).toEqual({
+        tag: "UnreadCount",
+        value: { count: 51 },
+      });
+      await bob.act({ tag: "Seen", value: { messageId: "m1" } });
+      await until(() => alice.feed.length === 53, "missing read receipts");
+      expect((await alice.history()).slice(0, 3).map((m) => m.status)).toEqual([
+        "Read",
+        "Read",
+        "Delivered",
+      ]);
+      await bob.act(newMessage("reply", "reply", "m0"));
+      await until(() => alice.feed.at(-1)?.tag === "New", "missing reply");
+      const page = async (cursor?: string) =>
+        (
+          await alice.page({
+            roomId: ROOM,
+            anchor: { tag: "Before", value: { cursor } },
+            pageSize: 50,
+          })
+        )._unsafeUnwrap();
+      const latest = await page();
+      expect(latest.messages[0]?.messageId).toBe("m2");
+      expect(latest.messages.at(-1)?.reply).toMatchObject({
+        messageId: "m0",
+        preview: { body: text("m0") },
+      });
+      expect(
+        (await page(latest.next)).messages.map((m) => m.messageId),
+      ).toEqual(["m0", "m1"]);
+    } finally {
+      left.close();
+      right.close();
+      await relay.stop(true);
+    }
+  });
+
   test("two devices keep one conversation under the ids their hosts chose", async () => {
     const { alice, bob, pair } = await conversation();
 
@@ -248,7 +326,7 @@ describe("ProductKeptRoom", () => {
       tag: "Before" | "After";
       value: { cursor?: string };
     }) =>
-      alice.room!.page({ roomId: ROOM, anchor, pageSize: 2 }).then((answer) => {
+      alice.page({ roomId: ROOM, anchor, pageSize: 2 }).then((answer) => {
         const { messages, next } = answer._unsafeUnwrap();
         return { ids: messages.map((message) => message.messageId), next };
       });
@@ -264,7 +342,7 @@ describe("ProductKeptRoom", () => {
     expect(
       (await page({ tag: "After", value: { cursor: oldest.next } })).ids,
     ).toEqual(["a4", "a5"]);
-    const elsewhere = await alice.room!.page({
+    const elsewhere = await alice.page({
       roomId: "another-room",
       anchor: { tag: "Before", value: {} },
       pageSize: 2,
@@ -368,16 +446,21 @@ describe("ProductKeptRoom", () => {
     const { alice, bob, pair } = await conversation();
     await alice.act(newMessage("a1", "hi"));
     await pair.deliver();
-    const settle = () => new Promise((resolve) => setTimeout(resolve, 400));
 
     expect(
       (await alice.act(newMessage("c1", "!source host")))._unsafeUnwrap(),
     ).toEqual({ tag: "Acknowledged" });
-    await settle();
+    await until(() => alice.registered.length === 1, "host did not register");
     const whileHostStores = await alice.act(newMessage("a2", "stored"));
+    const shown = alice.feed.length;
+    await bob.act(newMessage("b1", "kept by the product"));
     await pair.deliver();
+    expect(alice.feed).toHaveLength(shown);
     await alice.act(newMessage("c2", "!source product"));
-    await settle();
+    await until(
+      () => alice.previews.at(-1)?.lastMessage?.messageId === "b1",
+      "the product did not restore its own preview",
+    );
 
     const configs = alice.created.map(
       (request) => (request.config as { productSource: boolean }).productSource,
@@ -389,9 +472,10 @@ describe("ProductKeptRoom", () => {
     expect(whileHostStores._unsafeUnwrap()).toEqual({ tag: "Acknowledged" });
     expect((await bob.history()).map((message) => message.messageId)).toEqual([
       "a1",
+      "b1",
     ]);
     expect((await alice.history()).map((message) => message.messageId)).toEqual(
-      ["a1"],
+      ["a1", "b1"],
     );
   });
 
