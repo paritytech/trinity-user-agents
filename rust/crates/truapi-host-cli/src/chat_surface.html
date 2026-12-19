@@ -106,6 +106,11 @@ button.on { border-color: var(--accent); color: var(--accent); }
 .panes button:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
 .panes button:last-child { border-radius: 0 6px 6px 0; }
 main { display: grid; min-height: 0; }
+#rooms-pane { grid-column: 1; }
+#gutter-rooms { grid-column: 2; }
+#chat-pane { grid-column: 3; }
+#gutter-log { grid-column: 4; }
+#logpane { grid-column: 5; }
 main.dragging { cursor: col-resize; user-select: none; }
 main.dragging * { pointer-events: none; }
 .gutter { position: relative; z-index: 1; }
@@ -1307,7 +1312,7 @@ function saveLayout() { localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout))
 // width; a hidden child leaves its track empty at 0px.
 function renderLayout() {
   const roomsGutter = layout.rooms && (layout.chat || layout.log);
-  const logGutter = layout.log && (layout.chat || layout.rooms);
+  const logGutter = layout.log && layout.chat;
   $("rooms-pane").hidden = !layout.rooms;
   $("chat-pane").hidden = !layout.chat;
   $("logpane").hidden = !layout.log;

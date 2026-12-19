@@ -1005,9 +1005,10 @@ checks support development testing; product code can deliberately bypass them.
 
 A chat product's worker runs the same way with no phone:
 `truapi-host dev --worker-bundle <built worker> -- yarn dev` also serves a chat
-page at `http://127.0.0.1:9955/chat`. It starts the worker, shows its state
-and console, and displays the product's rooms and the signed-in account's
-outbox. The page follows commits to the core's chat store. The core owns
+page at `http://127.0.0.1:9955/chat`. It starts the worker and shows Rooms,
+Chat and Logs in resizable panes. Hide two panes to give the third the full
+width. The page shows the worker's state and the signed-in account's outbox
+and follows commits to the core's chat store. The core owns
 retries. For rooms that declare `reactionDetails`, the page can ask the
 worker who reacted, whether the host or the product keeps messages. See
 [Chat workers](rust/crates/truapi-host-cli/README.md#chat-workers).

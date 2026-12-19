@@ -68,6 +68,25 @@ async function stop(child) {
   clearTimeout(timer);
 }
 
+async function checkPaneLayout(page) {
+  const panes = ["rooms", "chat", "log"];
+  const toggle = (name) => page.locator(`#toggle-${name}`).click();
+  const widths = () => page.locator("#rooms-pane, #chat-pane, #logpane").evaluateAll(
+    (elements) => elements.map((element) => element.getBoundingClientRect().width),
+  );
+  await toggle("log");
+  const initial = await widths();
+  for (const pane of panes) {
+    const others = panes.filter((name) => name !== pane);
+    for (const name of others) await toggle(name);
+    const main = await page.locator("#main").boundingBox();
+    assert.deepEqual(await widths(), panes.map((name) => name === pane ? main.width : 0));
+    for (const name of others) await toggle(name);
+    assert.deepEqual(await widths(), initial, `restore split after showing only ${pane}`);
+  }
+  await toggle("log");
+}
+
 async function run() {
   const require = createRequire(join(playground, "package.json"));
   const { chromium, expect } = require("@playwright/test");
@@ -144,6 +163,7 @@ async function run() {
     page.setDefaultTimeout(12_000);
     await Promise.all([relay && notice(relay, /: 2 connected/), page.goto(url)]);
     await expect(page.locator("#worker")).toContainText("running", { timeout: 30_000 });
+    await checkPaneLayout(page);
     const open = async (name) => {
       await page.getByText(name, { exact: true }).and(page.locator("#rooms b")).click();
       await expect(page.locator("#roomname")).toHaveText(name);
