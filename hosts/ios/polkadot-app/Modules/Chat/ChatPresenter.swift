@@ -58,11 +58,7 @@ extension ChatPresenter: ChatPresenterProtocol {
     }
 
     func send(text: String, replyToMessageId: String? = nil) {
-        interactor.send(
-            text: text,
-            attachments: nil,
-            replyToMessageId: replyToMessageId
-        )
+        interactor.send(text: text, attachments: nil, replyToMessageId: replyToMessageId)
     }
 
     func sendEdit(messageId: String, newText: String) {

@@ -296,9 +296,7 @@ extension ChatInteractor: ChatInteractorInputProtocol {
     }
 
     func deleteMessage(messageId: String) {
-        Task { [engine] in
-            await engine.deleteProductKeptMessage(messageId: messageId)
-        }
+        Task { [engine] in await engine.deleteProductKeptMessage(messageId: messageId) }
     }
 
     private func performReactionToggle(messageId: String, emoji: String) async {
