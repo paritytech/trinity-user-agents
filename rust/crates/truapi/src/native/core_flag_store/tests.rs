@@ -1,11 +1,5 @@
-use tempfile::TempDir;
-
 use super::*;
-
-fn open(directory: &TempDir, overrides: FlagOverrides) -> Arc<CoreFlagStore> {
-	CoreFlagStore::open(directory.path().to_string_lossy().into_owned(), overrides)
-		.expect("the flag store opens")
-}
+use crate::native::tests::native_flag_store_in;
 
 /// Each flag's Firebase value and override, in declaration order.
 fn values(store: &CoreFlagStore) -> Vec<(Option<bool>, Option<bool>)> {
@@ -21,13 +15,13 @@ fn values(store: &CoreFlagStore) -> Vec<(Option<bool>, Option<bool>)> {
 #[test]
 fn an_override_survives_a_restart_and_a_firebase_value_does_not() {
 	let directory = tempfile::tempdir().unwrap();
-	let store = open(&directory, FlagOverrides::Accepted);
-	store.set_remote_flags(vec![RemoteFlag { key: "materials_enabled".to_owned(), enabled: true }]);
+	let store = native_flag_store_in(directory.path());
+	store.set_remote_flags(vec![RemoteFlag::new(CoreFlag::MaterialsEnabled, true)]);
 	store.set_flag_override(CoreFlag::QuickjsEnabled, true).unwrap();
 	let before_restart = (values(&store), store.flag(CoreFlag::QuickjsEnabled));
 	drop(store);
 
-	let reopened = open(&directory, FlagOverrides::Accepted);
+	let reopened = native_flag_store_in(directory.path());
 
 	assert_eq!(
 		(before_restart, values(&reopened), reopened.flag(CoreFlag::QuickjsEnabled)),
@@ -44,8 +38,8 @@ fn an_override_survives_a_restart_and_a_firebase_value_does_not() {
 #[test]
 fn a_toggle_back_to_the_firebase_value_removes_the_stored_override() {
 	let directory = tempfile::tempdir().unwrap();
-	let store = open(&directory, FlagOverrides::Accepted);
-	store.set_remote_flags(vec![RemoteFlag { key: "materials_enabled".to_owned(), enabled: true }]);
+	let store = native_flag_store_in(directory.path());
+	store.set_remote_flags(vec![RemoteFlag::new(CoreFlag::MaterialsEnabled, true)]);
 	store.set_flag_override(CoreFlag::MaterialsEnabled, false).unwrap();
 
 	store.set_flag_override(CoreFlag::MaterialsEnabled, true).unwrap();
@@ -53,7 +47,7 @@ fn a_toggle_back_to_the_firebase_value_removes_the_stored_override() {
 	drop(store);
 
 	assert_eq!(
-		(after_toggle, values(&open(&directory, FlagOverrides::Accepted))),
+		(after_toggle, values(&native_flag_store_in(directory.path()))),
 		(
 			vec![(Some(true), None), (None, None), (None, None)],
 			vec![(None, None), (None, None), (None, None)],
@@ -66,11 +60,15 @@ fn a_toggle_back_to_the_firebase_value_removes_the_stored_override() {
 #[test]
 fn a_build_without_a_debug_menu_ignores_stored_overrides_and_takes_none() {
 	let directory = tempfile::tempdir().unwrap();
-	open(&directory, FlagOverrides::Accepted)
+	native_flag_store_in(directory.path())
 		.set_flag_override(CoreFlag::QuickjsEnabled, true)
 		.unwrap();
 
-	let store = open(&directory, FlagOverrides::Ignored);
+	let store = CoreFlagStore::open(
+		directory.path().to_string_lossy().into_owned(),
+		FlagOverrides::Ignored,
+	)
+	.expect("a build without a debug menu opens the database a debug build wrote");
 	let refused = store.set_flag_override(CoreFlag::MaterialsEnabled, true);
 
 	assert_eq!(
@@ -84,7 +82,7 @@ fn a_build_without_a_debug_menu_ignores_stored_overrides_and_takes_none() {
 #[test]
 fn an_override_of_a_flag_the_core_no_longer_declares_is_passed_over() {
 	let directory = tempfile::tempdir().unwrap();
-	let store = open(&directory, FlagOverrides::Accepted);
+	let store = native_flag_store_in(directory.path());
 	futures::executor::block_on(store.db.write(|transaction| {
 		transaction
 			.execute(STORE_OVERRIDE, named_params! { ":key": "retired_flag", ":enabled": true })?;
@@ -93,7 +91,7 @@ fn an_override_of_a_flag_the_core_no_longer_declares_is_passed_over() {
 	.unwrap();
 	drop(store);
 
-	assert_eq!(values(&open(&directory, FlagOverrides::Accepted)), vec![(None, None); 3]);
+	assert_eq!(values(&native_flag_store_in(directory.path())), vec![(None, None); 3]);
 }
 
 /// A wrong directory must stop the host at launch, not surface later as a

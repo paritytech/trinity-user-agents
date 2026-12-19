@@ -1,7 +1,10 @@
 //! [`CoreFlagStore`], the core's feature flags as a host opens them at app
 //! launch, before any runtime exists.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+	path::PathBuf,
+	sync::{Arc, Mutex},
+};
 
 use rusqlite::{Connection, named_params};
 
@@ -51,6 +54,9 @@ pub struct CoreFlagStore {
 	/// The directory the core database lives in.
 	pub database_directory: PathBuf,
 	overrides: FlagOverrides,
+	/// Held across each change, so an override is decided, stored and applied
+	/// against one Firebase value, and memory matches the database.
+	changes: Mutex<()>,
 }
 
 #[uniffi::export]
@@ -84,12 +90,18 @@ impl CoreFlagStore {
 				}
 			}
 		}
-		Ok(Arc::new(Self { table: Arc::new(table), db, database_directory, overrides }))
+		Ok(Arc::new(Self {
+			table: Arc::new(table),
+			db,
+			database_directory,
+			overrides,
+			changes: Mutex::new(()),
+		}))
 	}
 
 	/// Whether `flag` is on: its override, else its Firebase value, else off.
 	///
-	/// One atomic load, so it is safe to call from any thread at any rate.
+	/// A read of memory, so it is safe to call from any thread at any rate.
 	pub fn flag(&self, flag: CoreFlag) -> bool {
 		self.table.is_enabled(flag)
 	}
@@ -106,6 +118,7 @@ impl CoreFlagStore {
 	/// declare is ignored. The core keeps these values in memory, so the host
 	/// sends them again at each start.
 	pub fn set_remote_flags(&self, flags: Vec<RemoteFlag>) {
+		let _changing = self.changes.lock().expect("core flag store mutex poisoned");
 		self.table.set_remote_flags(&flags);
 	}
 
@@ -123,6 +136,7 @@ impl CoreFlagStore {
 		if let FlagOverrides::Ignored = self.overrides {
 			return Err(NativeFlagOverrideError::Ignored);
 		}
+		let _changing = self.changes.lock().expect("core flag store mutex poisoned");
 		let stored = self.table.override_for(flag, enabled);
 		futures::executor::block_on(self.db.write(move |transaction| {
 			match stored {

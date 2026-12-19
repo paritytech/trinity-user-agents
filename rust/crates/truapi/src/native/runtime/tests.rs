@@ -365,7 +365,7 @@ fn native_execution_shares_one_use_permissions_across_connections_only() {
 }
 
 #[test]
-fn the_runtime_opens_the_core_database_at_startup() {
+fn the_runtime_works_on_the_database_its_flag_store_opened() {
 	// Durable work resumes as soon as the runtime exists, so the database
 	// has to be open before the first call reaches it.
 	let dir = tempfile::tempdir().unwrap();

@@ -1202,10 +1202,7 @@ fn asset_hub_contracts(network: &Stack) -> EvmContractCaller {
 /// The flags of a host that resolves materials and has no Remote Config to say so.
 fn materials_flags() -> Arc<CoreFlags> {
 	let flags = CoreFlags::default();
-	flags.set_remote_flags(&[RemoteFlag {
-		key: CoreFlag::MaterialsEnabled.key().to_owned(),
-		enabled: true,
-	}]);
+	flags.set_remote_flags(&[RemoteFlag::new(CoreFlag::MaterialsEnabled, true)]);
 	Arc::new(flags)
 }
 

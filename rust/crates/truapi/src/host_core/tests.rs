@@ -1930,10 +1930,7 @@ fn test_signing_runtime() -> (HostRuntime<SigningHost>, Arc<StubPlatform>) {
 #[cfg(not(target_arch = "wasm32"))]
 fn draw_materials(runtime: &HostRuntime<SigningHost>) {
 	let flags = CoreFlags::default();
-	flags.set_remote_flags(&[crate::RemoteFlag {
-		key: crate::CoreFlag::MaterialsEnabled.key().to_owned(),
-		enabled: true,
-	}]);
+	flags.set_remote_flags(&[crate::RemoteFlag::new(crate::CoreFlag::MaterialsEnabled, true)]);
 	assert!(runtime.set_flags(Arc::new(flags)), "a runtime takes its flags once");
 }
 
@@ -2036,7 +2033,7 @@ fn the_durable_engine_starts_without_an_installation_provider() {
 }
 
 /// Products ask the materials question as they connect, which can be before
-/// the core database opens. The answer follows the host's configuration, so a
+/// the core database opens. The answer follows the materials flag, so a
 /// product never keeps a no the host did not mean.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
@@ -2059,10 +2056,7 @@ fn the_materials_answer_follows_the_flag() {
 	assert!(runtime.set_flags(flags.clone()), "a runtime takes its flags once");
 	let flag_off = runtime.services.draws_materials(1, &[]);
 
-	flags.set_remote_flags(&[crate::RemoteFlag {
-		key: crate::CoreFlag::MaterialsEnabled.key().to_owned(),
-		enabled: true,
-	}]);
+	flags.set_remote_flags(&[crate::RemoteFlag::new(crate::CoreFlag::MaterialsEnabled, true)]);
 
 	assert_eq!(
 		(without_flags, flag_off, runtime.services.draws_materials(1, &[])),

@@ -799,8 +799,9 @@ pub fn native_bundled_stack(
 	crate::native::BundledStack { config, descriptor }
 }
 
-/// A flag store over a core database of its own, with every flag off. The
-/// directory is left for the OS to clean so the fixture can stay a plain
+/// A flag store over a core database of its own, with every flag off.
+///
+/// The directory is left for the OS to clean so the fixture can stay a plain
 /// value.
 pub fn native_flag_store() -> Arc<CoreFlagStore> {
 	native_flag_store_in(&tempfile::tempdir().unwrap().keep())
@@ -815,15 +816,11 @@ pub fn native_flag_store_in(directory: &std::path::Path) -> Arc<CoreFlagStore> {
 /// A flag store whose host draws materials, as Firebase turns them on.
 pub fn materials_flag_store() -> Arc<CoreFlagStore> {
 	let flags = native_flag_store();
-	flags.set_remote_flags(vec![RemoteFlag {
-		key: CoreFlag::MaterialsEnabled.key().to_owned(),
-		enabled: true,
-	}]);
+	flags.set_remote_flags(vec![RemoteFlag::new(CoreFlag::MaterialsEnabled, true)]);
 	flags
 }
 
-/// A host runtime on `config` and a database of its own that reports to
-/// `callbacks` and starts no worker.
+/// A host runtime as [`native_host_runtime_on`] builds it, on a flag store of its own.
 pub fn native_host_runtime(
 	callbacks: Arc<dyn HostCallbacks>,
 	config: HostRuntimeConfig,
@@ -831,8 +828,7 @@ pub fn native_host_runtime(
 	native_host_runtime_on(callbacks, config, native_flag_store())
 }
 
-/// A host runtime on `config` and the database of `flags` that reports to
-/// `callbacks` and starts no worker.
+/// A host runtime on `config` and `flags` that reports to `callbacks` and starts no worker.
 pub fn native_host_runtime_on(
 	callbacks: Arc<dyn HostCallbacks>,
 	config: HostRuntimeConfig,

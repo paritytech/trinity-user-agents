@@ -585,7 +585,7 @@ impl RuntimeServices {
 		self.flags.set(flags).is_ok()
 	}
 
-	/// Whether `flag` is on: its override, else its Firebase value, else off.
+	/// Whether `flag` is on, as [`CoreFlags::is_enabled`] answers.
 	///
 	/// Off until [`Self::install_flags`] has run.
 	pub fn flag(&self, flag: CoreFlag) -> bool {

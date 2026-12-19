@@ -494,7 +494,7 @@ is ignored. The values live in memory only.
 
 On iOS and Android the app opens a `CoreFlagStore` at launch, before any
 runtime exists, from the core database directory. The store answers
-`flag(CoreFlag)` with one atomic load, so the app reads flags from its first
+`flag(CoreFlag)` from memory, so the app reads flags from its first
 screen on, from any thread. `flags()` lists each flag with its Firebase value,
 its override and what it reads, which is what a debug menu draws. The app hands
 the store to the runtime it builds, and that runtime reads the same flags.
