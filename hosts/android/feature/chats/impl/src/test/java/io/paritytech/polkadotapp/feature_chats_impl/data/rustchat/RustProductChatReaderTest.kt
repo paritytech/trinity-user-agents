@@ -11,6 +11,7 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageOrigin
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ProductsMessageContent
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.productChatExtensionId
+import io.paritytech.polkadotapp.feature_chats_impl.domain.error.MessageNotSentError
 import io.paritytech.polkadotapp.feature_chats_impl.domain.error.QuotedMessageUnavailableError
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatMessageSearchHit
 import kotlinx.coroutines.Dispatchers
@@ -345,6 +346,32 @@ class RustProductChatReaderTest {
 
         assertTrue(refused.exceptionOrNull() is QuotedMessageUnavailableError)
         coVerify(exactly = 1) { store.appendUserMessage(productId, roomId, "reply", any(), "stored-1", 200uL) }
+    }
+
+    // The store answers NotConfigured only when it kept nothing, for example when the room was declared
+    // again while the write waited. The chat screen needs an error it can tell apart to give the text back.
+    @Test
+    fun `a message or edit the store refused before keeping it reads as not sent`() = runTest {
+        val store = mockk<NativeChatStore>()
+        coEvery { store.appendUserMessage(productId, roomId, "user-1", any(), null, 200uL) } throws ChatStoreException.NotConfigured()
+        coEvery { store.editUserMessage(productId, roomId, "user-1", "second", any()) } throws ChatStoreException.NotConfigured()
+        val reader = RustProductChatReader(FakeAccess(store))
+        val ref = checkNotNull(reader.ref(chatId))
+        val message = ChatMessage(
+            id = "user-1",
+            chatId = chatId,
+            timestamp = 200,
+            origin = ChatMessageOrigin.User,
+            content = ChatMessage.Content.Text("hello"),
+            status = ChatMessage.Status.IS_DELIVERED,
+            sortOrder = null,
+        )
+
+        val send = runCatching { reader.appendUserMessage(chatId, ref, message) }
+        val edit = runCatching { reader.editUserMessage(chatId, ref, "user-1", "second") }
+
+        assertTrue(send.exceptionOrNull() is MessageNotSentError)
+        assertTrue(edit.exceptionOrNull() is MessageNotSentError)
     }
 
     private fun room(

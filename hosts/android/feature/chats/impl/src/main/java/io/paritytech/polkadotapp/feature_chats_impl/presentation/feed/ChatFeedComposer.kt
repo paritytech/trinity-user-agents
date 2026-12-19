@@ -5,9 +5,11 @@ import io.paritytech.polkadotapp.common.presentation.ui.errors.UnexpectedPresent
 import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.OpenChatRequest
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.computeChatId
+import io.paritytech.polkadotapp.feature_chats_impl.domain.error.MessageNotSentError
 import io.paritytech.polkadotapp.feature_chats_impl.domain.error.QuotedMessageUnavailableError
 import io.paritytech.polkadotapp.feature_chats_impl.domain.interactors.ChatFeedInteractor
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatUserInputState
+import io.paritytech.polkadotapp.feature_chats_impl.presentation.error.MessageNotSentPresentationError
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.error.QuotedMessageUnavailablePresentationError
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.ChatSendMessageInputState
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.InputMessageRelation
@@ -50,6 +52,9 @@ internal class ChatFeedComposer(
                 } catch (error: QuotedMessageUnavailableError) {
                     restoreUnsent(text)
                     showError(QuotedMessageUnavailablePresentationError(error))
+                } catch (error: MessageNotSentError) {
+                    restoreUnsent(text, relation)
+                    showError(MessageNotSentPresentationError(error))
                 }
             }
 
@@ -92,17 +97,24 @@ internal class ChatFeedComposer(
         }
     }
 
-    // The input was cleared before the send failed, so text typed since then is newer and is kept whole.
-    private fun restoreUnsent(text: String) {
+    // The input was cleared before the send failed, so what the user entered since is newer and is kept whole.
+    // A reply or an edit comes back only to an untouched input, so its text cannot go out as another message.
+    private fun restoreUnsent(text: String, relation: InputMessageRelation = InputMessageRelation.None) {
         input.update { current ->
-            val typedSince = current.inputMessage
-            val room = MAX_CHAT_MESSAGE_LENGTH - typedSince.length - 1
-            val restored = when {
-                typedSince.isEmpty() -> text.take(MAX_CHAT_MESSAGE_LENGTH)
-                room > 0 -> text.take(room) + "\n" + typedSince
-                else -> typedSince
+            when {
+                relation.isNotNone() && current == ChatSendMessageInputState() -> ChatSendMessageInputState(text, relation)
+                relation.isNotNone() -> current
+                else -> current.copy(inputMessage = prependUnsent(text, current.inputMessage))
             }
-            current.copy(inputMessage = restored)
+        }
+    }
+
+    private fun prependUnsent(text: String, typedSince: String): String {
+        val room = MAX_CHAT_MESSAGE_LENGTH - typedSince.length - 1
+        return when {
+            typedSince.isEmpty() -> text.take(MAX_CHAT_MESSAGE_LENGTH)
+            room > 0 -> text.take(room) + "\n" + typedSince
+            else -> typedSince
         }
     }
 }

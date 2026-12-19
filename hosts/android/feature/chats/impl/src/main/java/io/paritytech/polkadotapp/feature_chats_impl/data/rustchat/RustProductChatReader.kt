@@ -12,6 +12,7 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.ProductRoomRef
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.productIdFromChatExtensionId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.toProductRoomRef
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ChatMessageUiModel
+import io.paritytech.polkadotapp.feature_chats_impl.domain.error.MessageNotSentError
 import io.paritytech.polkadotapp.feature_chats_impl.domain.error.QuotedMessageUnavailableError
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatMessageSearchHit
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.LastMessageSummary
@@ -192,7 +193,8 @@ class RustProductChatReader @Inject constructor(
     /**
      * Stores a message the user wrote and answers it as stored. Text posts only; a reply id is the
      * app message id and is translated to the store's stored id. Throws [QuotedMessageUnavailableError]
-     * when the product deleted the quoted message, and stores nothing.
+     * when the product deleted the quoted message, and [MessageNotSentError] when the store refused the
+     * write; both store nothing.
      */
     suspend fun appendUserMessage(
         chatId: ChatId,
@@ -218,6 +220,8 @@ class RustProductChatReader @Inject constructor(
             } catch (error: ChatStoreException.UnknownMessage) {
                 if (replyTo == null) throw error
                 throw QuotedMessageUnavailableError()
+            } catch (error: ChatStoreException.NotConfigured) {
+                throw MessageNotSentError(error)
             }
             stored.toChatMessage(chatId, roomRef.extensionId).also(onCommitted)
         }
@@ -253,15 +257,20 @@ class RustProductChatReader @Inject constructor(
         store.removeUserReaction(roomRef.productId, roomRef.roomId, messageId, emoji)
     }
 
+    /** Throws [MessageNotSentError] when the store refused the edit, and changes nothing. */
     suspend fun editUserMessage(chatId: ChatId, roomRef: ProductRoomRef, messageId: ChatMessageId, newText: String): ChatMessage {
         val store = requireStore()
-        val stored = store.editUserMessage(
-            productId = roomRef.productId,
-            roomId = roomRef.roomId,
-            messageId = messageId,
-            text = newText,
-            editedAt = System.currentTimeMillis().toULong(),
-        )
+        val stored = try {
+            store.editUserMessage(
+                productId = roomRef.productId,
+                roomId = roomRef.roomId,
+                messageId = messageId,
+                text = newText,
+                editedAt = System.currentTimeMillis().toULong(),
+            )
+        } catch (error: ChatStoreException.NotConfigured) {
+            throw MessageNotSentError(error)
+        }
         return stored.toChatMessage(chatId, roomRef.extensionId)
     }
 
