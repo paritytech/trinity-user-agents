@@ -142,6 +142,7 @@ class IncomingChatRequestReplayTest {
             direction = ChatRequest.Direction.INCOMING,
             status = ChatRequest.Status.PENDING,
             delivery = ChatRequest.Delivery.DeliveredUntracked,
+            encodedContent = null,
         )
     }
 
