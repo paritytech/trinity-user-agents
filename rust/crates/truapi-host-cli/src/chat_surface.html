@@ -981,14 +981,27 @@ function submit() {
   const room = roomOf(state.selected);
   if (!room || input.disabled || state.posting || !text.trim()) return;
   if (state.editing) {
-    const messageId = state.editing;
-    state.editing = null;
-    ask("edit", { roomId: room.roomId, messageId, text }, answered("edit"));
-    input.value = "";
-    renderFooter(room);
+    editText(room, state.editing, text);
     return;
   }
   postText(room, text, state.replyTo);
+}
+
+// Keep the edit in the input until the store takes it, so an edit the store
+// rejects can be sent again.
+function editText(room, messageId, text) {
+  state.posting = true;
+  ask("edit", { roomId: room.roomId, messageId, text }, (frame) => {
+    state.posting = false;
+    const input = $("input");
+    if (!frame.error && state.editing === messageId && input.value === text) {
+      state.editing = null;
+      input.value = "";
+    }
+    answered("edit")(frame);
+    renderFooter(roomOf(room.roomId));
+  });
+  renderFooter(room);
 }
 
 // The window removes the message once the product took the delete.

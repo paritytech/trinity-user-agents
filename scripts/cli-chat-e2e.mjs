@@ -246,6 +246,14 @@ async function run() {
     await chip.click();
     await expect.poll(() => changes[2]).toMatchObject({ kind: "reaction", messageId: replyId, placed: false });
     await expect(chip).toHaveCount(0);
+    // An edit the store rejects stays in the input, still aimed at its message.
+    await page.evaluate(() => { state.editing = "missing-message"; renderFooter(roomOf(state.selected)); });
+    await send("rejected edit");
+    await expect(page.locator("#status")).toContainText("edit:");
+    await expect(page.locator("#input")).toHaveValue("rejected edit");
+    await expect(page.locator("#banner")).toContainText("Editing missing-message");
+    await page.locator("#banner button").click();
+    await expect(page.locator("#input")).toHaveValue("");
     if (product) {
       await select(edited, "Delete");
       await expect.poll(() => changes[3]).toMatchObject({ kind: "delete", messageId: replyId });
