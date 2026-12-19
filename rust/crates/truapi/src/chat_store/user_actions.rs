@@ -380,8 +380,11 @@ impl SqliteChatStore {
 		if let Some(origin) = &mut origin &&
 			origin.worker.is_none()
 		{
-			origin.worker =
-				self.lock_routes().owner.as_ref().and_then(|owner| owner.worker(&product, &room_id));
+			origin.worker = self
+				.lock_routes()
+				.owner
+				.as_ref()
+				.and_then(|owner| owner.worker(&product, &room_id));
 		}
 		let store = self.clone();
 		database::complete_write(async move {
