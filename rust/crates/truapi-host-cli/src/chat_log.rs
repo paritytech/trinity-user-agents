@@ -178,7 +178,7 @@ impl DevChatPlatform {
 	/// Bind the store for the lifetime of this platform. Never redirect an old Worker.
 	#[must_use]
 	pub fn bind(&self, store: Arc<SqliteChatStore>) -> bool {
-		let retired = store.product_rooms().retired().clone();
+		let retired = store.owner_retired();
 		self.host.set(BoundStore { store, retired }).is_ok()
 	}
 

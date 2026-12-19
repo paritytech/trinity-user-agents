@@ -796,7 +796,7 @@ async fn closing_a_worker_cancels_a_blocked_write() -> Result<()> {
 		socket,
 		Arc::new(PendingRuntime::default()),
 		None,
-		Some(closed),
+		Some(WorkerLifetime { closed, retired: CancellationToken::default() }),
 		product.subscribe(),
 		outbound,
 		frames,
@@ -835,14 +835,37 @@ async fn a_stopped_server_leaves_the_replacement_runtime_in_charge() -> Result<(
 	assert!(duplicate.install(&host).is_err(), "an owner installs only one store");
 	assert!(!retired.is_cancelled(), "the failed duplicate leaves the owner active");
 	let next = signing_host(spawner, None)?;
-	assert!(next.chat_user_actions().install(chat.store().clone()), "the next host takes over");
+	assert!(next.install_chat_user_actions(chat.store().clone()), "the next host takes over");
 	let binding = next.bind_chat_outbox(chat.store());
 	assert!(retired.is_cancelled(), "the old page closes on takeover");
 	drop(serving);
 	assert!(binding.is_current(), "the old server cannot release the next host's outbox");
-	assert!(!chat.store().product_rooms().retired().is_cancelled(), "the new hub is live");
+	assert!(!chat.store().owner_retired().is_cancelled(), "the new owner is live");
 	drop(binding);
 	next.chat_user_actions().release();
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_worker_loses_its_connection_on_store_takeover() -> Result<()> {
+	let (chat, page) = dev_page(None).await?;
+	let spawner = Spawner::new(tokio::runtime::Handle::current());
+	let host = signing_host(spawner.clone(), Some(chat.platform()))?;
+	let _session = page.install(&host)?;
+	let (address, server) = start_tcp_server_with(host, Some(page.clone())).await?;
+	let stream = TcpStream::connect(address).await?;
+	let page_id = page.engine().new_page().await?;
+	let (_socket, _) = client_async(format!("ws://{address}/worker?{page_id}"), stream).await?;
+	tokio::time::timeout(Duration::from_secs(2), async {
+		while page.connected_workers() != 1 {
+			tokio::task::yield_now().await;
+		}
+	})
+	.await?;
+	let next = signing_host(spawner, None)?;
+	assert!(next.install_chat_user_actions(chat.store().clone()), "the next host takes over");
+	tokio::time::timeout(Duration::from_secs(2), server).await???;
+	assert_eq!(page.connected_workers(), 0);
 	Ok(())
 }
 

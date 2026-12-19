@@ -336,8 +336,7 @@ window. Your edits and reactions show at once and are undone when the worker
 refuses them. The page shows the reason of a refusal, and says so when the
 host cannot tell whether the worker took an action. When the worker does not
 answer, the room keeps the messages on screen and offers to ask again. These
-rooms need no `chat.registerUserActions()`. This requires a core build that
-accepts `productSource` rooms.
+rooms need no `chat.registerUserActions()`.
 
 The core dispatches outbox messages for the signed-in account. If the user
 signs out, a registered room cannot fall back to `MessagePosted`. For a
@@ -401,10 +400,14 @@ To test the page on macOS, use a checkout build (`make headless`), the
 Playground's local dependencies and Playwright Chromium. From the repo root,
 run `node scripts/cli-chat-e2e.mjs` with Node 22.13 or newer and Bun. The test
 uses `sandbox-exec` to restrict network access to loopback, builds the
-Playground Worker, and checks `!echo` and a conversation with a local peer
-that sends a delivery receipt. It uses a public test mnemonic and prints the
-temporary directory that holds the isolated state. Add `--log` to check the
-transcript. `--product` requires a core that accepts `productSource` rooms.
+Playground Worker, and checks `!echo`, receipts, quotes and room isolation
+with a scripted local peer. It uses a public test mnemonic and prints the
+temporary directory that holds the isolated state. Set `CHROMIUM_PATH` to
+use a local Chromium executable. Add `--product` for a product-kept room,
+`--log` to check the transcript or `--retry` to stop the local relay and
+retry the failed send under the same ID. Run with `--reactions` separately
+to check **Who reacted** in both kinds of room with a test Worker that
+declares `reactionDetails`.
 
 ### Interactive terminal UI
 

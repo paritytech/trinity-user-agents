@@ -309,7 +309,6 @@ async fn both_headless_worker_roles_keep_declarations_and_discard_history_on_sou
 #[tokio::test]
 async fn feed_writes_are_typed_and_only_applied_changes_reach_the_transcript() {
 	use ChatFeedUpdate::*;
-	use HostChatUpdateFeedError::{DuplicateMessage, NotOwner, UnknownMessage, UnknownRoom};
 
 	let transcript = tempfile::NamedTempFile::new().unwrap();
 	let host = CliChatHost::new(logged_to(transcript.path()));
@@ -322,22 +321,22 @@ async fn feed_writes_are_typed_and_only_applied_changes_reach_the_transcript() {
 	let delete = Deleted { message_id: id.clone() };
 	assert_eq!(
 		host.update_chat_feed(&other, feed(new.clone()), true).await,
-		Ok(ChatFeedOutcome::Refused { error: UnknownRoom })
+		Ok(ChatFeedOutcome::Refused { error: HostChatUpdateFeedError::UnknownRoom })
 	);
 	let push = |update| host.update_chat_feed(&product, feed(update), true);
 	assert_eq!(push(new.clone()).await, Ok(ChatFeedOutcome::Applied));
 	for (update, error) in [
-		(new, DuplicateMessage),
-		(New(message("spoof", "user")), NotOwner),
+		(new, HostChatUpdateFeedError::DuplicateMessage),
+		(New(message("spoof", "user")), HostChatUpdateFeedError::NotOwner),
 		(
 			ReactionPlaced {
 				message_id: id.clone(),
 				participant_id: "user".into(),
 				emoji: "👍".into(),
 			},
-			NotOwner,
+			HostChatUpdateFeedError::NotOwner,
 		),
-		(Deleted { message_id: "missing".into() }, UnknownMessage),
+		(Deleted { message_id: "missing".into() }, HostChatUpdateFeedError::UnknownMessage),
 	] {
 		assert_eq!(push(update).await, Ok(ChatFeedOutcome::Refused { error }));
 	}
@@ -383,7 +382,10 @@ async fn feed_writes_are_typed_and_only_applied_changes_reach_the_transcript() {
 		assert!(saved.reactions.is_empty(), "removal cancels the placement");
 	}
 	assert_eq!(push(delete.clone()).await, Ok(ChatFeedOutcome::Applied));
-	assert_eq!(push(delete).await, Ok(ChatFeedOutcome::Refused { error: UnknownMessage }));
+	assert_eq!(
+		push(delete).await,
+		Ok(ChatFeedOutcome::Refused { error: HostChatUpdateFeedError::UnknownMessage })
+	);
 	let lines: Vec<serde_json::Value> = read_to_string(transcript.path())
 		.unwrap()
 		.lines()
@@ -399,7 +401,7 @@ async fn posted_and_pushed_messages_share_the_room_id_space() {
 	let product = product();
 	create(&host, &product, "support");
 	let push = |update| host.update_chat_feed(&product, feed(update), true);
-	let new = |id| ChatFeedUpdate::New(message(id, "peer"));
+	let new = |id: &str| ChatFeedUpdate::New(message(id, "peer"));
 	assert_eq!(push(new("m1")).await, Ok(ChatFeedOutcome::Applied));
 	let posted = post(&host, &product, "support").unwrap();
 	assert_eq!(posted.message_id, "m2", "m1 belongs to the pushed message");

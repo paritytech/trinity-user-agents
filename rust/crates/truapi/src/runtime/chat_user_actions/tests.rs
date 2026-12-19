@@ -30,6 +30,7 @@ impl ChatUserActionLink for ScriptedWorker {
 	fn user_action(
 		&self,
 		request: latest::ProductChatUserActionRequest,
+		_session: CancellationToken,
 	) -> BoxFuture<'static, Answer> {
 		let (answer, answered) = oneshot::channel();
 		// The answer slot exists before the test can see the request.
@@ -45,6 +46,7 @@ impl ChatUserActionLink for ScriptedWorker {
 	fn messages_query(
 		&self,
 		_request: latest::ProductChatMessagesQueryRequest,
+		_session: CancellationToken,
 	) -> BoxFuture<
 		'static,
 		Result<latest::ProductChatMessagesQueryResponse, CallError<latest::ProductChatQueryError>>,
@@ -55,6 +57,7 @@ impl ChatUserActionLink for ScriptedWorker {
 	fn reactions_query(
 		&self,
 		_request: latest::ProductChatReactionsQueryRequest,
+		_session: CancellationToken,
 	) -> BoxFuture<
 		'static,
 		Result<latest::ProductChatReactionsQueryResponse, CallError<latest::ProductChatQueryError>>,
@@ -79,6 +82,7 @@ struct Fixture {
 	_dir: tempfile::TempDir,
 	store: Arc<SqliteChatStore>,
 	actions: Arc<ChatUserActions>,
+	session: Arc<SessionState>,
 	timer: Arc<ManualTimer>,
 	ctx: ProductContext,
 }
@@ -90,9 +94,11 @@ fn fixture() -> Fixture {
 	let store = Arc::new(block_on(SqliteChatStore::open(&dir.path().join("chat.sqlite3"))).unwrap());
 	let timer = Arc::new(ManualTimer::default());
 	let actions = Arc::new(ChatUserActions::new(Weak::new(), Spawner::for_test(), timer.clone()));
-	assert!(actions.install(store.clone()), "the first store installs");
+	let session = SessionState::new();
+	session.set_session(crate::test_support::session_info());
+	assert!(actions.install(store.clone(), session.clone()), "the first store installs");
 	let ctx = ProductContext::new(ProductId::for_test("actions.dot"));
-	let fixture = Fixture { _dir: dir, store, actions, timer, ctx };
+	let fixture = Fixture { _dir: dir, store, actions, session, timer, ctx };
 	fixture.declare_room();
 	let owner = fixture.actions.installed.get().expect("installed").owner;
 	assert_eq!(
@@ -173,6 +179,37 @@ fn an_action_waits_for_a_worker_that_registered_its_room_and_goes_out_once() {
 }
 
 #[test]
+fn signing_out_ends_the_wait_for_a_worker_even_if_the_same_account_returns() {
+	let fixture = fixture();
+	fixture.send("m1");
+	wait_until(|| fixture.timer.sleeps() >= 1, "the core waits for a Worker");
+
+	fixture.session.clear_session();
+	fixture.send("m2");
+	fixture.session.set_session(crate::test_support::session_info());
+	wait_until(
+		|| fixture.status("m2") == ChatMessageStatus::Failed,
+		"neither send needs a Worker or a timeout",
+	);
+	assert_eq!(fixture.status("m1"), ChatMessageStatus::Failed);
+}
+
+#[test]
+fn a_username_refresh_keeps_the_waiting_action_in_the_same_session() {
+	let fixture = fixture();
+	fixture.send("m1");
+	wait_until(|| fixture.timer.sleeps() >= 1, "the core waits for a Worker");
+
+	let mut refreshed = fixture.session.current().unwrap();
+	refreshed.lite_username = Some("updated".into());
+	fixture.session.set_session(refreshed);
+	let worker = fixture.ready_worker(8);
+	wait_until(|| worker.sent().len() == 1, "the same session takes the waiting action");
+	worker.answer(Ok(latest::ProductChatUserActionResponse::Acknowledged));
+	wait_until(|| fixture.status("m1") == ChatMessageStatus::Sent, "the action settles");
+}
+
+#[test]
 fn an_unanswered_send_fails_and_is_not_sent_again() {
 	let fixture = fixture();
 	let worker = fixture.ready_worker(8);
@@ -180,7 +217,7 @@ fn an_unanswered_send_fails_and_is_not_sent_again() {
 	wait_until(|| worker.sent().len() == 1, "the Worker receives the send");
 
 	wait_until(|| fixture.timer.sleeps() >= 2, "the core waits for the answer");
-	fixture.timer.advance(ANSWER_LIMIT);
+	fixture.timer.advance(SEND_LIMIT);
 	fixture.send("m2");
 	wait_until(|| worker.sent().len() == 2, "the next action goes out after the timeout");
 
@@ -354,7 +391,10 @@ fn a_runtime_that_replaces_a_stopped_one_takes_a_room_once_its_worker_registers_
 	drop(std::mem::replace(&mut fixture.actions, next));
 
 	let while_stopped = fixture.send_route("m1");
-	assert!(fixture.actions.install(fixture.store.clone()), "the next runtime takes the store");
+	assert!(
+		fixture.actions.install(fixture.store.clone(), fixture.session.clone()),
+		"the next runtime takes the store"
+	);
 	let before_registration = fixture.send_route("m2");
 	let worker = fixture.ready_worker(9);
 	fixture.send("m3");
@@ -375,7 +415,10 @@ fn a_replaced_runtime_settles_its_own_actions_and_takes_no_new_ones() {
 	fixture.send("m1");
 	wait_until(|| replaced_worker.sent().len() == 1, "the first runtime sends its action");
 	let next = fixture.next_runtime();
-	assert!(next.install(fixture.store.clone()), "the next runtime takes the store");
+	assert!(
+		next.install(fixture.store.clone(), fixture.session.clone()),
+		"the next runtime takes the store"
+	);
 	let replaced = std::mem::replace(&mut fixture.actions, next);
 
 	replaced_worker.answer(Ok(latest::ProductChatUserActionResponse::Acknowledged));
@@ -418,7 +461,10 @@ fn a_replaced_runtime_refuses_the_actions_it_has_not_sent() {
 	fixture.send("m2");
 	wait_until(|| old_connection.sent().len() == 1, "the first send goes out");
 	let next = fixture.next_runtime();
-	assert!(next.install(fixture.store.clone()), "the next runtime takes the store");
+	assert!(
+		next.install(fixture.store.clone(), fixture.session.clone()),
+		"the next runtime takes the store"
+	);
 	let replaced = std::mem::replace(&mut fixture.actions, next);
 	let new_connection = Arc::new(ScriptedWorker::default());
 	replaced.link(&fixture.ctx.product_id, 10, new_connection.clone());

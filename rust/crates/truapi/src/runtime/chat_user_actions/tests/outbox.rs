@@ -24,7 +24,8 @@ fn session(account: [u8; 32]) -> Arc<SessionState> {
 }
 
 fn start(fixture: &Fixture) -> Arc<ChatOutboxSession> {
-	fixture.actions.bind_outbox(&fixture.store, session(ACCOUNT))
+	fixture.session.set_session(session(ACCOUNT).current().unwrap());
+	fixture.actions.bind_outbox(&fixture.store)
 }
 
 fn accepted() -> Answer {
@@ -40,6 +41,124 @@ fn failures(fixture: &Fixture) -> Vec<u32> {
 }
 
 #[test]
+fn an_edit_queued_behind_a_send_cannot_follow_the_next_account() {
+	let fixture = fixture();
+	let worker = fixture.ready_worker(1);
+	let login = &fixture.session;
+	let _binding = start(&fixture);
+	fixture.send("accepted");
+	wait_until(|| worker.sent().len() == 1, "the Worker receives the original");
+	worker.answer(accepted());
+	wait_until(|| failures(&fixture).is_empty(), "the original has left the outbox");
+	fixture.send("blocking");
+	wait_until(|| worker.sent().len() == 2, "the room gate is held by a pending send");
+	let product = &fixture.ctx.product_id;
+	let edit = ChatMessageBody::Text { text: "private".into() };
+	block_on(fixture.store.edit_user_message(product, ROOM, "accepted", edit, Some(10))).unwrap();
+	login.set_session(session([9; 32]).current().unwrap());
+	let visible = || block_on(fixture.store.messages(product, ROOM, None, None)).unwrap();
+	wait_until(|| visible().len() == 1, "refusing the unsent edit reveals the original");
+	let original = visible().remove(0);
+	assert_eq!(
+		(original.body, original.status, original.revision),
+		(ChatMessageBody::Text { text: "accepted".into() }, ChatMessageStatus::Sent, None)
+	);
+	assert_eq!(worker.sent().len(), 2, "no action reached the replacement session");
+}
+
+#[test]
+fn signing_back_in_with_the_same_key_does_not_authorize_a_queued_action() {
+	let fixture = fixture();
+	let worker = fixture.ready_worker(1);
+	let login = &fixture.session;
+	let _binding = start(&fixture);
+	fixture.send("original");
+	wait_until(|| worker.sent().len() == 1, "the Worker receives the original");
+	worker.answer(accepted());
+	wait_until(|| failures(&fixture).is_empty(), "the original was accepted");
+	let product = &fixture.ctx.product_id;
+	let gate = fixture
+		.actions
+		.room_gate(ChatOutboxRoom { product_id: product.clone(), room_id: ROOM.into() });
+	let turn = block_on(gate.lock());
+	block_on(fixture.store.place_user_reaction(product, ROOM, "original", "👍")).unwrap();
+	login.clear_session();
+	login.set_session(session(ACCOUNT).current().unwrap());
+	drop(turn);
+	wait_until(
+		|| {
+			block_on(fixture.store.messages(product, ROOM, None, None))
+				.unwrap()
+				.first()
+				.is_some_and(|message| message.reactions.is_empty())
+		},
+		"the old session's unsent reaction is undone",
+	);
+	assert_eq!(worker.sent().len(), 1);
+}
+
+#[test]
+fn a_dispatched_edit_keeps_its_actual_verdict_without_exposing_the_pending_overlay() {
+	let fixture = fixture();
+	let worker = fixture.ready_worker(1);
+	let login = &fixture.session;
+	let _binding = start(&fixture);
+	fixture.send("original");
+	wait_until(|| worker.sent().len() == 1, "the original reached the Worker");
+	worker.answer(accepted());
+	wait_until(|| failures(&fixture).is_empty(), "the original was accepted");
+	let product = &fixture.ctx.product_id;
+	block_on(fixture.store.edit_user_message(
+		product,
+		ROOM,
+		"original",
+		ChatMessageBody::Text { text: "draft".into() },
+		Some(10),
+	))
+	.unwrap();
+	wait_until(|| worker.sent().len() == 2, "the old session already dispatched the edit");
+	login.set_session(session([9; 32]).current().unwrap());
+	let search = || block_on(fixture.store.search_messages(product, "draft", 1)).unwrap();
+	assert!(search().is_empty(), "the verdict is still outstanding");
+	assert_eq!(block_on(fixture.store.room(product, ROOM)).unwrap().unwrap().last_message, None);
+	worker.answer(accepted());
+	wait_until(|| search().len() == 1, "the actual acceptance publishes the settled edit");
+	assert_eq!(search()[0].status, ChatMessageStatus::Sent);
+	assert_eq!(worker.sent().len(), 2);
+}
+
+#[test]
+fn a_dispatched_outbox_edit_undoes_a_late_refusal_without_replaying_it() {
+	let fixture = fixture();
+	let worker = fixture.ready_worker(1);
+	let binding = start(&fixture);
+	let second = fixture.actions.bind_outbox(&fixture.store);
+	assert!(Arc::ptr_eq(&binding, &second), "one sender serves both handles");
+	fixture.send("original");
+	wait_until(|| worker.sent().len() == 1, "the original is in flight");
+	let product = &fixture.ctx.product_id;
+	block_on(fixture.store.edit_user_message(
+		product,
+		ROOM,
+		"original",
+		ChatMessageBody::Text { text: "draft".into() },
+		Some(10),
+	))
+	.unwrap();
+	worker.answer(accepted());
+	wait_until(|| worker.sent().len() == 2, "the outbox dispatched its follow-up edit");
+	fixture.session.set_session(session([9; 32]).current().unwrap());
+	worker.answer(Err(CallError::Domain(latest::ProductChatUserActionError::Rejected {
+		reason: "not allowed".into(),
+	})));
+	wait_until(|| failures(&fixture).is_empty(), "the original account's change settled");
+	fixture.session.set_session(session(ACCOUNT).current().unwrap());
+	let rows = block_on(fixture.store.messages(product, ROOM, None, None)).unwrap();
+	assert_eq!(rows[0].body, ChatMessageBody::Text { text: "original".into() });
+	assert_eq!(worker.sent().len(), 2);
+}
+
+#[test]
 fn a_lost_answer_retries_the_same_id_and_time_before_the_next_send() {
 	let fixture = fixture();
 	let worker = fixture.ready_worker(1);
@@ -51,7 +170,7 @@ fn a_lost_answer_retries_the_same_id_and_time_before_the_next_send() {
 		"the answer timer starts",
 	);
 	let first = worker.sent()[0].clone();
-	fixture.timer.advance(ANSWER_LIMIT);
+	fixture.timer.advance(SEND_LIMIT);
 	wait_until(|| fixture.timer.sleeps() >= 3, "the first retry is scheduled");
 	assert_eq!(failures(&fixture), [1, 0]);
 	fixture.timer.advance(Duration::from_secs(2));
@@ -125,9 +244,9 @@ fn takeover_resumes_only_for_the_original_account_on_the_new_owners_worker() {
 	fixture.send("pending");
 	wait_until(|| first.sent().len() == 1, "the old runtime dispatched the message");
 	let replacement = fixture.next_runtime();
-	assert!(replacement.install(fixture.store.clone()), "a new runtime takes over");
 	let other = session([9; 32]);
-	let _binding = replacement.bind_outbox(&fixture.store, other.clone());
+	assert!(replacement.install(fixture.store.clone(), other.clone()), "a new runtime takes over");
+	let _binding = replacement.bind_outbox(&fixture.store);
 	let second = Arc::new(ScriptedWorker::default());
 	replacement.link(&fixture.ctx.product_id, 2, second.clone());
 	block_on(replacement.register(&fixture.ctx.product_id, 2, ROOM)).unwrap();
@@ -149,7 +268,11 @@ fn takeover_resumes_only_for_the_original_account_on_the_new_owners_worker() {
 fn reopening_the_database_resumes_the_persisted_message_only_after_registration() {
 	let fixture = fixture();
 	let binding = start(&fixture);
+	let first = fixture.ready_worker(1);
 	fixture.send("pending");
+	wait_until(|| first.sent().len() == 1, "the Worker received the first attempt");
+	first.answer(Err(CallError::HostFailure { reason: "offline".into() }));
+	wait_until(|| failures(&fixture) == [1], "the first failure committed before shutdown");
 	fixture.actions.release();
 	drop(binding);
 	block_on(fixture.store.close()).unwrap();
@@ -157,12 +280,19 @@ fn reopening_the_database_resumes_the_persisted_message_only_after_registration(
 		block_on(SqliteChatStore::open(&fixture._dir.path().join("chat.sqlite3"))).unwrap(),
 	);
 	let actions = fixture.next_runtime();
-	assert!(actions.install(reopened.clone()), "the restarted runtime owns the store");
-	let _binding = actions.bind_outbox(&reopened, session(ACCOUNT));
+	assert!(
+		actions.install(reopened.clone(), session(ACCOUNT)),
+		"the restarted runtime owns the store"
+	);
+	let _binding = actions.bind_outbox(&reopened);
 	let worker = Arc::new(ScriptedWorker::default());
 	actions.link(&fixture.ctx.product_id, 2, worker.clone());
+	let entries = block_on(reopened.outbox(&ACCOUNT, &fixture.ctx.product_id, ROOM)).unwrap();
+	assert_eq!(entries[0].refusals, 1, "a restart cannot reset the retry budget");
+	assert!(worker.sent().is_empty(), "a link is not a room registration");
 	block_on(actions.register(&fixture.ctx.product_id, 2, ROOM)).unwrap();
 	wait_until(|| worker.sent().len() == 1, "startup discovers the persisted room");
+	assert_eq!(first.sent(), worker.sent(), "the retry keeps the exact original request");
 	assert_eq!(
 		worker.sent(),
 		[ChatUserAction::NewMessage {

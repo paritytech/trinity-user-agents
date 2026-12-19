@@ -72,6 +72,7 @@ if (!client) {
 }
 const chat = client.chat;
 const renderer = client.renderer;
+const storage = client.localStorage;
 // Pocket can start the development worker before Chat permits writes. Even an
 // empty first room list means Chat is bound. Later lists must not restart it.
 const openPlaygroundRoom = () => ensureRoom(ROOM_ID_SOURCE, ROOM_NAME);
@@ -93,7 +94,7 @@ const pendingRenderInstances = new Set<RenderInstance>();
 // Writes only when a tester sends its command from the Playground room.
 const hostStoreTest = new HostStoreTest({
   chat,
-  storage: client.localStorage,
+  storage,
   revision:
     typeof __PLAYGROUND_REVISION__ === "string"
       ? __PLAYGROUND_REVISION__
@@ -185,7 +186,7 @@ async function startConversation(): Promise<void> {
     const conversation = new ProductKeptRoom({
       chat,
       peer: relayPeerLink(peerChannel(PEER_RELAY_URL, "product")),
-      storage: client.localStorage,
+      storage,
     });
     if ((await conversation.start()) === "unsupported") {
       console.warn(
@@ -197,7 +198,7 @@ async function startConversation(): Promise<void> {
   const conversation = new UserActionsRoom({
     chat,
     peer: relayPeerLink(PEER_RELAY_URL),
-    storage: client.localStorage,
+    storage,
   });
   if (!(await conversation.start())) {
     console.warn(

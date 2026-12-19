@@ -638,7 +638,36 @@ fn a_worker_that_does_not_register_the_room_holds_it_only_so_long() {
 		[step(0), step(CHAT_OUTBOX_REFUSAL_LIMIT - 1)],
 		[
 			ChatOutboxStep::Retry { reason, refusals: 1, after: ChatOutboxWait::Delay },
-			ChatOutboxStep::GaveUp { reason },
+			ChatOutboxStep::Refused { reason, product_reason: None },
 		]
 	);
+}
+
+#[test]
+fn a_known_refusal_at_the_limit_undoes_a_change_but_a_lost_answer_does_not() {
+	let mut pending = taken("m1");
+	pending.place_reaction("👍");
+	let action = pending.next_action().unwrap();
+	let settle = |attempt| {
+		let mut entry = pending.clone();
+		let step = chat_outbox_step(
+			&action,
+			ChatRoomStorage::Host,
+			CHAT_OUTBOX_REFUSAL_LIMIT - 1,
+			attempt,
+		);
+		let undo = entry.settle(&action, &step);
+		(undo, entry.reactions)
+	};
+	for attempt in [
+		failed(CallError::Denied),
+		failed(CallError::Unsupported),
+		ChatOutboxAttempt::NotRegistered,
+	] {
+		assert_eq!(
+			settle(attempt),
+			(Some(ChatOutboxUndo::RemoveReaction { emoji: "👍".into() }), vec![])
+		);
+	}
+	assert_eq!(settle(ChatOutboxAttempt::NoAnswer), (None, vec!["👍".to_owned()]));
 }

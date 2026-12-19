@@ -46,7 +46,7 @@ use tokio::{
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 use tracing::warn;
 use truapi::{
-	HostRuntime, ProductRuntime, ProductRuntimeError, SigningHost, WorkerState,
+	CancellationToken, HostRuntime, ProductRuntime, ProductRuntimeError, SigningHost, WorkerState,
 	chat_store::{
 		ChatOutboxSession, ChatStoreError, FailureAction, NativeChatMessage, NativeChatRefusal,
 		NativeChatRefusedAction, NativeChatRoom, NativeChatSendRoute, NativeProductRoom,
@@ -499,10 +499,13 @@ impl ChatSurface {
 	/// same runtime or page fails without releasing the first installation.
 	pub fn install(&self, host: &Arc<HostRuntime<SigningHost>>) -> Result<DevChatSession> {
 		anyhow::ensure!(self.platform.retired().is_none(), "dev chat is already bound");
-		let actions = host.chat_user_actions();
-		anyhow::ensure!(actions.install(self.database.clone()), "host already serves chat");
+		anyhow::ensure!(
+			host.install_chat_user_actions(self.database.clone()),
+			"host already serves chat"
+		);
 		let mut session = DevChatSession { host: host.clone(), outbox: None };
-		let store = actions.worker_store().context("no store for the dev Worker")?;
+		let store =
+			host.chat_user_actions().worker_store().context("no store for the dev Worker")?;
 		anyhow::ensure!(self.platform.bind(store), "dev chat is already bound");
 		anyhow::ensure!(self.engine.install(host), "dev host already has a Worker engine");
 		let outbox = host.bind_chat_outbox(&self.database);
@@ -569,6 +572,11 @@ impl ChatSurface {
 		})
 	}
 
+	/// Ends both the page and its Worker when another host takes the store.
+	pub fn retired(&self) -> Result<&CancellationToken> {
+		self.platform.retired().context("dev chat not installed")
+	}
+
 	/// Serve one page connection: send the snapshot, then every change of the
 	/// store, of the workers and of the open room, and apply each operation
 	/// the page sends.
@@ -576,10 +584,12 @@ impl ChatSurface {
 	where
 		S: AsyncRead + AsyncWrite + Unpin,
 	{
-		let retired = self.platform.retired().context("dev chat not installed")?;
+		let retired = self.retired()?;
+		let session = self.store().product_rooms();
 		tokio::select! {
 			biased;
 			_ = retired.cancelled() => Ok(()),
+			_ = session.wait_for_end() => Ok(()),
 			result = self.drive_page(ws) => result,
 		}
 	}
@@ -744,15 +754,14 @@ impl ChatSurface {
 			};
 		}
 		let (name, req_id) = (op.name(), op.req_id());
-		if let Some(OpenRoom::Stored { room_id, .. } | OpenRoom::Product { room_id, .. }) = open &&
-			room_id.as_str() != op.room_id()
-		{
+		let Some(OpenRoom::Stored { room_id, .. } | OpenRoom::Product { room_id, .. }) = open
+		else {
+			return Some(error_reply(Some(req_id), "room is not open".to_owned()));
+		};
+		if room_id.as_str() != op.room_id() {
 			return Some(error_reply(Some(req_id), "room is no longer open".to_owned()));
 		}
 		if let PageOp::Reactions { room_id, message_id, .. } = op {
-			if open.is_none() {
-				return Some(error_reply(Some(req_id), "room is not open".to_owned()));
-			}
 			let request = ProductChatReactionsQueryRequest { room_id, message_id };
 			let query = self.store().query_reactions(&self.product_id, request);
 			let later = later.clone();
@@ -769,9 +778,6 @@ impl ChatSurface {
 			_ => None,
 		};
 		let result = if let Some((message_id, action)) = failure {
-			if open.is_none() {
-				return Some(error_reply(Some(req_id), "room is not open".to_owned()));
-			}
 			self.store()
 				.act_on_failure(
 					self.product_id.clone(),
@@ -952,6 +958,7 @@ impl ChatSurface {
 		for worker in workers {
 			match worker.publish_chat_action(item.clone()) {
 				Ok(()) => accepted += 1,
+				Err(ProductRuntimeError::Closed) => {},
 				Err(error) => {
 					refusal.get_or_insert(error);
 				},

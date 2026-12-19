@@ -2,8 +2,9 @@
 //! database, its open screen shows what the product gives, and the user's
 //! actions go to the product only while the room keeps its messages there.
 
-mod ownership;
 mod outbox;
+mod ownership;
+mod recovery;
 mod worker;
 
 use std::{
@@ -42,8 +43,7 @@ const PRODUCT_SOURCE: ChatRoomConfig =
 	ChatRoomConfig { product_source: true, reaction_details: false };
 
 fn kept_room() -> (tempfile::TempDir, SqliteChatStore, ProductContext, u32) {
-	let (dir, _path, mut store) = open_store();
-	store.room_support.product_source = true;
+	let (dir, _path, store) = open_store();
 	let ctx = product_ctx("example.dot");
 	assert_eq!(
 		create_room(&store, &ctx, ROOM, PRODUCT_SOURCE),
@@ -74,6 +74,7 @@ fn finish<T>(request: impl Future<Output = T>) -> T {
 struct ScriptedProduct {
 	pages: Mutex<Vec<ProductRoomPageAnswer>>,
 	pending_page: Mutex<Option<oneshot::Receiver<ProductRoomPageAnswer>>>,
+	pending_action: Mutex<Option<oneshot::Receiver<ProductRoomActionAnswer>>>,
 	answers: Mutex<Vec<ProductRoomActionAnswer>>,
 	asked: Mutex<Vec<ProductChatMessagesQueryRequest>>,
 	acted: Mutex<Vec<(u32, ChatUserAction)>>,
@@ -101,6 +102,9 @@ impl ProductRoomLink for ScriptedProduct {
 		request: ProductChatUserActionRequest,
 	) -> BoxFuture<'static, ProductRoomActionAnswer> {
 		self.acted.lock().unwrap().push((generation, request.action));
+		if let Some(answer) = self.pending_action.lock().unwrap().take() {
+			return Box::pin(async move { answer.await.unwrap_or(Err(CallError::Cancelled)) });
+		}
 		let mut answers = self.answers.lock().unwrap();
 		let answer = if answers.is_empty() {
 			Ok(ProductChatUserActionResponse::Acknowledged)
@@ -174,7 +178,7 @@ fn open(
 #[test]
 fn a_feed_update_of_a_product_kept_room_reaches_its_screen_not_the_database() {
 	let (_dir, store, ctx, _) = kept_room();
-	let mut events = store.product_rooms().open(key(&ctx));
+	let mut events = store.product_rooms().open(key(&ctx), Arc::default());
 	let revision = block_on(store.commit_revision()).unwrap();
 
 	assert_eq!(
@@ -214,8 +218,8 @@ fn the_user_writes_nothing_of_a_product_kept_room_to_the_database() {
 fn a_new_configuration_restarts_the_open_screens_and_drops_the_kept_page() {
 	let (_dir, store, ctx, generation) = kept_room();
 	let entry = WindowCacheEntry { messages: vec![contact("m1")], seen: None, reported_seen: None };
-	store.product_rooms().keep(key(&ctx), generation, entry);
-	let mut events = store.product_rooms().open(key(&ctx));
+	store.product_rooms().keep(key(&ctx), generation, entry, &Default::default());
+	let mut events = store.product_rooms().open(key(&ctx), Arc::default());
 
 	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
 
@@ -283,6 +287,91 @@ fn a_message_the_product_created_shows_and_an_acknowledged_one_waits_for_the_fee
 		};
 		assert!(message_id.is_some() && timestamp.is_some(), "the host chose its id and time");
 	}
+}
+
+#[test]
+fn an_empty_first_page_cannot_erase_a_send_the_worker_already_confirmed() {
+	use crate::chat_store::product_rooms;
+
+	let (_dir, store, ctx, generation) = kept_room();
+	let store = Arc::new(store);
+	let services = room_services();
+	let actions = services.chat_user_actions();
+	assert!(actions.install(store.clone(), signed_in()), "the runtime owns the chat store");
+	let worker = Arc::new(AnsweringWorker::default());
+	let (answer, request) = oneshot::channel();
+	*worker.pending_page.lock().unwrap() = Some(request);
+	actions.link(&ctx.product_id, 8, worker.clone());
+	actions.product_rooms_ready(&ctx.product_id, [8]);
+	let screen = Arc::new(Screen::default());
+	let room = finish(product_rooms::open_product_room(&store, key(&ctx), screen.clone())).unwrap();
+	test_support::wait_until(
+		|| !worker.pages.lock().unwrap().is_empty(),
+		"the Worker owes the first page",
+	);
+
+	let created = message("mine", "user", "hello");
+	let (confirm, action) = oneshot::channel();
+	*worker.pending_action.lock().unwrap() = Some(action);
+	confirm
+		.send(Ok(ProductChatUserActionResponse::MessageCreated(created.clone())))
+		.unwrap();
+	assert_eq!(finish(room.send_text("hello".into(), None)), NativeProductRoomActionOutcome::Done);
+	test_support::wait_until(|| screen.ids() == ["mine"], "the send shows before history arrives");
+	room.reload();
+	answer.send(page(Vec::new())).unwrap();
+	test_support::wait_until(|| screen.ready(), "the older snapshot arrived");
+	assert_eq!(screen.ids(), ["mine"]);
+	assert_eq!(worker.pages.lock().unwrap().len(), 1, "reload shares the pending query");
+	assert_eq!(store.product_rooms().kept(&key(&ctx), generation).unwrap().messages, [created]);
+}
+
+#[test]
+fn a_late_first_page_supplies_history_without_undoing_live_changes() {
+	let (_dir, store, ctx, _) = kept_room();
+	let product = Arc::new(ScriptedProduct::default());
+	let (answer, request) = oneshot::channel();
+	*product.pending_page.lock().unwrap() = Some(request);
+	let (room, screen) = open(&store, &ctx, &product);
+	test_support::wait_until(
+		|| !product.asked.lock().unwrap().is_empty(),
+		"the first query is in flight",
+	);
+	let mut edited = contact("edit");
+	edited.body = ChatMessageBody::Text { text: "after".into() };
+	edited.edited_at = Some(9);
+	for change in [
+		ChatFeedUpdate::Deleted { message_id: "deleted".into() },
+		ChatFeedUpdate::Edited {
+			message_id: "edit".into(),
+			body: edited.body.clone(),
+			edited_at: 9,
+		},
+		ChatFeedUpdate::New(contact("overlap")),
+		ChatFeedUpdate::New(contact("live")),
+	] {
+		update(&store, &ctx, ROOM, change).unwrap();
+	}
+	test_support::wait_until(|| screen.ids() == ["overlap", "live"], "the feed reached the screen");
+	room.mark_seen(vec!["overlap".into()]);
+	answer
+		.send(Ok(ProductChatMessagesQueryResponse {
+			messages: vec![contact("deleted"), contact("edit"), contact("overlap")],
+			next: Some("earlier".into()),
+		}))
+		.unwrap();
+	test_support::wait_until(|| screen.ready(), "the first page arrived");
+	assert_eq!(screen.ids(), ["edit", "overlap", "live"]);
+	let shown = screen.last().unwrap();
+	assert_eq!(shown.messages[0].message, edited);
+	let unread: Vec<bool> = shown.messages.iter().map(|entry| entry.unread).collect();
+	assert_eq!(unread, [false, false, true]);
+	product.pages.lock().unwrap().push(page(vec![contact("older")]));
+	assert_eq!(finish(room.load_older()), NativeProductRoomPage::Added { count: 1 });
+	assert_eq!(
+		product.asked.lock().unwrap().last().unwrap().anchor,
+		ChatPageAnchor::Before { cursor: Some("earlier".into()) }
+	);
 }
 
 // A window paged far back holds no newest message, so the message the user
@@ -404,7 +493,8 @@ fn the_window_shows_the_outbox_of_the_signed_in_account() {
 		.unwrap()
 		.expect("the message waits");
 	let gave_up = ChatOutboxStep::GaveUp { reason: "no answer" };
-	block_on(store.settle_outbox_action(&ctx.product_id, ROOM, next, gave_up)).unwrap();
+	block_on(store.settle_outbox_action(&ctx.product_id, ROOM, next, gave_up, &Default::default()))
+		.unwrap();
 	let failed = ChatOutboxStatus::Failed { failure: ChatOutboxFailure::GaveUp, retryable: true };
 	wait_until(
 		|| {
@@ -528,7 +618,7 @@ fn a_seen_mark_that_is_no_news_does_not_draw_the_window_again() {
 fn closing_while_a_jump_waits_for_the_newest_page_never_lands_on_a_cached_quote() {
 	let (_dir, store, ctx, generation) = kept_room();
 	let entry = WindowCacheEntry { messages: vec![contact("m1")], seen: None, reported_seen: None };
-	store.product_rooms().keep(key(&ctx), generation, entry);
+	store.product_rooms().keep(key(&ctx), generation, entry, &Default::default());
 	let product = Arc::new(ScriptedProduct::default());
 	let (answer, page_request) = oneshot::channel();
 	*product.pending_page.lock().unwrap() = Some(page_request);
@@ -626,6 +716,7 @@ impl ChatUserActionLink for AnsweringWorker {
 	fn user_action(
 		&self,
 		request: ProductChatUserActionRequest,
+		_session: CancellationToken,
 	) -> BoxFuture<'static, ProductRoomActionAnswer> {
 		self.sent.lock().unwrap().push(request);
 		if let Some(answer) = self.pending_action.lock().unwrap().take() {
@@ -637,6 +728,7 @@ impl ChatUserActionLink for AnsweringWorker {
 	fn messages_query(
 		&self,
 		request: ProductChatMessagesQueryRequest,
+		_session: CancellationToken,
 	) -> BoxFuture<'static, ProductRoomPageAnswer> {
 		self.pages.lock().unwrap().push(request);
 		if let Some(answer) = self.pending_page.lock().unwrap().take() {
@@ -648,6 +740,7 @@ impl ChatUserActionLink for AnsweringWorker {
 	fn reactions_query(
 		&self,
 		request: ProductChatReactionsQueryRequest,
+		_session: CancellationToken,
 	) -> BoxFuture<'static, ProductRoomReactionsAnswer> {
 		let detail = |participant_id: &str| ChatReactionDetail {
 			participant_id: participant_id.to_owned(),
@@ -682,7 +775,7 @@ fn switching_sources_releases_the_worker_and_keeps_only_host_messages_in_sql() {
 	let store = Arc::new(store);
 	let services = room_services();
 	let actions = services.chat_user_actions();
-	assert!(actions.install(store.clone()), "the runtime owns the chat store");
+	assert!(actions.install(store.clone(), signed_in()), "the runtime owns the chat store");
 	let workers = services.workers();
 	let screen = Arc::new(Screen::default());
 	let first = finish(open_product_room(&store, key(&ctx), screen.clone())).unwrap();
@@ -765,7 +858,7 @@ fn a_worker_that_starts_after_a_source_switch_gets_no_old_page_or_action() {
 		Spawner::for_test(),
 		timer.clone(),
 	));
-	assert!(actions.install(store.clone()), "the runtime owns the chat store");
+	assert!(actions.install(store.clone(), signed_in()), "the runtime owns the chat store");
 	let screen = Arc::new(Screen::default());
 	let room = finish(open_product_room(&store, key(&ctx), screen.clone())).unwrap();
 	let mut send = std::pin::pin!(room.send_text("stale".into(), None));
@@ -809,7 +902,7 @@ fn the_host_asks_who_reacted_only_where_the_room_declares_it() {
 		Spawner::for_test(),
 		Arc::new(ManualTimer::default()),
 	));
-	assert!(actions.install(store.clone()));
+	assert!(actions.install(store.clone(), signed_in()));
 	actions.link(&ctx.product_id, 8, Arc::new(AnsweringWorker::default()));
 	actions.product_rooms_ready(&ctx.product_id, [8]);
 	let link = store.product_rooms().link().expect("the runtime installed its route");
@@ -844,10 +937,10 @@ fn reaction_details_belong_to_the_viewing_session_in_both_storage_modes() {
 	}
 	let services = room_services();
 	let actions = services.chat_user_actions();
-	assert!(actions.install(store), "the runtime installs its route");
-	let worker = actions.worker_store().unwrap();
 	let session = SessionState::new();
-	let _binding = worker.bind_outbox(session.clone(), &Spawner::for_test());
+	assert!(actions.install(store, session.clone()), "the runtime installs its route");
+	let worker = actions.worker_store().unwrap();
+	let binding = worker.bind_outbox(session.clone(), &Spawner::for_test());
 	actions.link(&ctx.product_id, 8, Arc::new(AnsweringWorker::default()));
 	actions.product_rooms_ready(&ctx.product_id, [8]);
 	let query = |room: &str| {
@@ -877,6 +970,7 @@ fn reaction_details_belong_to_the_viewing_session_in_both_storage_modes() {
 	}
 	session.set_session(outbox_session([7; 32]));
 	let earlier = query("stored");
+	drop(binding);
 	let _replacement = worker.bind_outbox(session.clone(), &Spawner::for_test());
 	assert_eq!(finish(earlier), NativeProductRoomReactions::NotAvailable);
 	let earlier = query("stored");
@@ -906,7 +1000,7 @@ fn the_product_hears_the_actions_of_a_room_it_keeps_without_registering_it() {
 	let store = Arc::new(store);
 	let timer = Arc::new(ManualTimer::default());
 	let actions = Arc::new(ChatUserActions::new(Weak::new(), Spawner::for_test(), timer.clone()));
-	assert!(actions.install(store.clone()));
+	assert!(actions.install(store.clone(), signed_in()));
 	let link = store.product_rooms().link().expect("the runtime installed its route");
 	let act = |room_id: &str, generation| {
 		link.user_action(

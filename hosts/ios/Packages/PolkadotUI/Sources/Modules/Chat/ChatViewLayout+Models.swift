@@ -6,6 +6,7 @@ public extension ChatViewLayout {
         let chatInputConfiguration: (any ChatInputViewConfigurationProtocol)?
         let initiallyVisibleMessageIdentifier: ItemIdentifierType?
         let firstUnreadMessageIdentifier: ItemIdentifierType?
+        let isReady: Bool
         let scrollDownConfiguration: ScrollDownButtonConfiguration
         let scrollToReactionConfiguration: ScrollToReactionButtonConfiguration
         let sections: [Section]
@@ -20,6 +21,7 @@ public extension ChatViewLayout {
             chatInputConfiguration: (any ChatInputViewConfigurationProtocol)?,
             initiallyVisibleMessageIdentifier: ItemIdentifierType? = nil,
             firstUnreadMessageIdentifier: ItemIdentifierType? = nil,
+            isReady: Bool = true,
             scrollDownConfiguration: ScrollDownButtonConfiguration,
             scrollToReactionConfiguration: ScrollToReactionButtonConfiguration = .init(),
             sections: [Section],
@@ -33,6 +35,7 @@ public extension ChatViewLayout {
             self.sections = sections
             self.initiallyVisibleMessageIdentifier = initiallyVisibleMessageIdentifier
             self.firstUnreadMessageIdentifier = firstUnreadMessageIdentifier
+            self.isReady = isReady
             self.footerConfiguration = footerConfiguration
             self.placeholder = placeholder
         }

@@ -112,12 +112,13 @@ extension ChatViewModelFactory: ChatViewModelMaking {
             headerConfiguration: headerConfiguration,
             chatInputConfiguration: inputConfiguration,
             initiallyVisibleMessageIdentifier: initiallyVisibleMessageIdentifier,
-            firstUnreadMessageIdentifier: model.firstUnreadMessageId,
+            firstUnreadMessageIdentifier: model.isReady ? model.firstUnreadMessageId : nil,
+            isReady: model.isReady,
             scrollDownConfiguration: scrollDownConfiguration,
             scrollToReactionConfiguration: scrollToReactionConfiguration,
             sections: sections,
             footerConfiguration: footerConfiguration,
-            placeholder: metadata.placeholder(showsMessages: !sections.isEmpty)
+            placeholder: metadata.placeholder(showsMessages: !sections.isEmpty, isReady: model.isReady)
         )
     }
 

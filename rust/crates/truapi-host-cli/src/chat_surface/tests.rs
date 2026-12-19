@@ -6,7 +6,7 @@ use tokio::io::DuplexStream;
 use tokio_tungstenite::tungstenite::protocol::Role;
 use truapi::{
 	Spawner,
-	chat_store::{PendingChatUserAction, UserActionRegistration},
+	chat_store::{PendingChatUserAction, ProductRoomRoutes, UserActionRegistration},
 	host_logic::{
 		chat_rooms::{ChatOutboxStep, ChatUserActionVerdict},
 		session::{SessionInfo, SessionState},
@@ -44,15 +44,14 @@ impl ChatWorker for FakeWorker {
 	}
 }
 
-/// A worker connection the core refuses Chat to.
-struct DeniedWorker;
+struct UnavailableWorker(ProductRuntimeError);
 
-impl ChatWorker for DeniedWorker {
+impl ChatWorker for UnavailableWorker {
 	fn publish_chat_action(
 		&self,
 		_item: HostChatActionSubscribeItem,
 	) -> Result<(), ProductRuntimeError> {
-		Err(ProductRuntimeError::Denied)
+		Err(self.0.clone())
 	}
 }
 
@@ -71,6 +70,7 @@ struct Fixture {
 	chat: DevChatStore,
 	page: Arc<ChatSurface>,
 	owner: i64,
+	session: Arc<SessionState>,
 	actions: mpsc::UnboundedReceiver<PendingChatUserAction>,
 }
 
@@ -82,17 +82,20 @@ impl Fixture {
 	async fn with_log(log: ChatLog) -> Self {
 		let chat = DevChatStore::open(log).await.expect("the store opens");
 		let (sender, actions) = mpsc::unbounded();
+		let session = SessionState::new();
+		session.set_session(account([7; 32]));
 		let owner = chat.store().install_user_actions(
 			Box::new(move |action| {
 				sender.unbounded_send(action).expect("the fixture keeps the receiver");
 				None
 			}),
-			Arc::default(),
+			session.clone(),
+			ProductRoomRoutes::default(),
 		);
 		assert!(chat.platform().bind(Arc::new(chat.store().for_worker(owner))), "one owner");
 		create_room(chat.store(), &product(), "daily").await;
 		let page = ChatSurface::new(&chat, None, product().product_id);
-		Self { chat, page, owner, actions }
+		Self { chat, page, owner, session, actions }
 	}
 
 	fn store(&self) -> &SqliteChatStore {
@@ -171,10 +174,11 @@ fn attach(page: &Arc<ChatSurface>) -> (Arc<FakeWorker>, WorkerAttachment) {
 	(worker, attachment)
 }
 
-/// The reply of the page to one operation, with no room open.
+/// The reply to one operation after selecting its room.
 async fn apply(page: &Arc<ChatSurface>, op: Value) -> Value {
 	let (later, _answers) = mpsc::unbounded();
-	page.apply(&op.to_string(), &mut None, &later)
+	let mut open = page.open_room(op["roomId"].as_str().unwrap().to_owned()).await.ok();
+	page.apply(&op.to_string(), &mut open, &later)
 		.await
 		.expect("the operation is answered")
 }
@@ -612,6 +616,12 @@ async fn a_late_operation_cannot_change_the_previous_room() {
 	let error = fixture.page.apply(&unknown.to_string(), &mut open, &later).await.unwrap();
 	assert_eq!((&error["kind"], &error["roomId"]), (&json!("error"), &json!("missing")));
 	assert!(open.is_none(), "a failed open leaves no refusal subscription behind");
+	let answer = fixture.page.apply(&stale.to_string(), &mut open, &later).await;
+	assert_eq!(answer, Some(error_reply(Some(9), "room is not open".to_owned())));
+	assert!(
+		fixture.messages("daily").await.is_empty(),
+		"a failed open cannot restore the old room"
+	);
 }
 
 #[tokio::test]
@@ -655,7 +665,11 @@ async fn delivered_counts_only_live_workers() {
 	assert_eq!((kept.received().len(), gone.received().len()), (1, 0));
 	assert_eq!(fixture.page.connected_workers(), 1);
 
-	let denied: Arc<dyn ChatWorker> = Arc::new(DeniedWorker);
+	let closed: Arc<dyn ChatWorker> = Arc::new(UnavailableWorker(ProductRuntimeError::Closed));
+	let _closed = fixture.page.attach_worker(&closed);
+	assert_eq!(apply(&fixture.page, post()).await["ok"]["workers"], 1);
+	assert_eq!(kept.received().len(), 2, "the surviving Worker gets each message once");
+	let denied: Arc<dyn ChatWorker> = Arc::new(UnavailableWorker(ProductRuntimeError::Denied));
 	let _denied = fixture.page.attach_worker(&denied);
 	let reply = apply(&fixture.page, post()).await;
 	assert_eq!(
@@ -708,7 +722,11 @@ async fn takeover_ends_a_page_blocked_writing_its_snapshot() -> Result<()> {
 		page.serve_ws(socket).await
 	});
 	tokio::time::timeout(Duration::from_secs(2), peer.read_u8()).await??;
-	fixture.chat.store().install_user_actions(Box::new(Some), Arc::default());
+	fixture.chat.store().install_user_actions(
+		Box::new(Some),
+		SessionState::new(),
+		ProductRoomRoutes::default(),
+	);
 	tokio::time::timeout(Duration::from_secs(2), server).await???;
 	Ok(())
 }
@@ -721,7 +739,11 @@ async fn worker_and_page_cannot_write_after_takeover_with_or_without_logging() -
 		let fixture = Fixture::with_log(log).await;
 		let platform = fixture.chat.platform();
 		let database = fixture.chat.store();
-		let replacement = database.install_user_actions(Box::new(Some), Arc::default());
+		let replacement = database.install_user_actions(
+			Box::new(Some),
+			SessionState::new(),
+			ProductRoomRoutes::default(),
+		);
 		let request = HostChatDeleteRoomRequest { room_id: "daily".to_owned() };
 		let deleted = platform.delete_chat_room(&product(), request).await;
 		assert_ne!(deleted, Ok(ChatRoomChangeOutcome::Applied));
@@ -858,7 +880,8 @@ async fn signed_out_sends_do_not_fall_back_or_cross_accounts() -> Result<()> {
 	let mut fixture = Fixture::new().await;
 	fixture.register("daily").await;
 	let (worker, _attachment) = attach(&fixture.page);
-	let session = SessionState::new();
+	let session = fixture.session.clone();
+	session.clear_session();
 	let spawner = Spawner::new(tokio::runtime::Handle::current());
 	let binding = fixture.store().bind_outbox(session.clone(), &spawner);
 	assert!(binding.is_current(), "the signed-out route is bound");
@@ -876,7 +899,7 @@ async fn signed_out_sends_do_not_fall_back_or_cross_accounts() -> Result<()> {
 	let gave_up = ChatOutboxStep::GaveUp { reason: "no answer" };
 	fixture
 		.store()
-		.settle_outbox_action(&product, "daily", first.clone(), gave_up)
+		.settle_outbox_action(&product, "daily", first.clone(), gave_up, &Default::default())
 		.await?;
 	let mut open = Some(fixture.page.open_room("daily".to_owned()).await.unwrap());
 	let retry = json!({"op":"retry","reqId":5,"roomId":"daily","messageId":id}).to_string();
@@ -903,8 +926,7 @@ async fn signed_out_sends_do_not_fall_back_or_cross_accounts() -> Result<()> {
 #[tokio::test]
 async fn failure_actions_require_the_open_room_and_an_applicable_failure() {
 	let mut fixture = Fixture::new().await;
-	let session = SessionState::new();
-	session.set_session(account([7; 32]));
+	let session = fixture.session.clone();
 	let spawner = Spawner::new(tokio::runtime::Handle::current());
 	let _binding = fixture.store().bind_outbox(session, &spawner);
 	let (worker, _attachment) = attach(&fixture.page);

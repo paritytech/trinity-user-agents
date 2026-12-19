@@ -70,6 +70,17 @@ final class ChatEngine {
     let roomStoreProvider: ProductChatStoreProvider
     let productKeptScreen = ProductKeptScreen()
 
+    var rustRoomRef: ProductRoomRef? {
+        guard
+            roomStoreProvider.isRustRoom(chatId),
+            let productId = chatId.extensionId,
+            let roomId = chatId.roomId
+        else {
+            return nil
+        }
+        return ProductRoomRef(productId: productId, roomId: roomId)
+    }
+
     init(
         chatId: Chat.Id,
         chatRequestContext: ChatRequestEngineContext,
@@ -407,17 +418,6 @@ private extension ChatEngine {
             processingHistoryRepository: historyRepository,
             logger: logger
         )
-    }
-
-    var rustRoomRef: ProductRoomRef? {
-        guard
-            roomStoreProvider.isRustRoom(chatId),
-            let productId = chatId.extensionId,
-            let roomId = chatId.roomId
-        else {
-            return nil
-        }
-        return ProductRoomRef(productId: productId, roomId: roomId)
     }
 
     func sendUserMessage(_ content: Chat.LocalMessage.Content, to ref: ProductRoomRef) async throws {

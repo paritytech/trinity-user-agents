@@ -25,10 +25,10 @@ use truapi::{
 };
 
 use super::{
-	ActedMessage, ChatActionUndo, ChatStoreError, ProductRoomKey, RoomRow, SqliteChatStore,
-	StoredRevision, advance_acted_status, bump_revision, decode_body, insert_user_message,
-	load_message_row, load_room, message_exists, new_message_id, refusal_of, room_config,
-	status_code, still_stored, to_i64, to_u32, to_u64, undo_user_action,
+	ActedMessage, ChatActionUndo, ChatStoreError, ProductRoomHub, ProductRoomKey, RoomRow,
+	SqliteChatStore, StoredRevision, UserActionOrigin, advance_acted_status, bump_revision,
+	decode_body, insert_user_message, load_message_row, load_room, message_exists, new_message_id,
+	refusal_of, room_config, status_code, still_stored, to_i64, to_u32, to_u64, undo_user_action,
 };
 use crate::{
 	NativeSubscription, ProductId, Spawner,
@@ -102,8 +102,8 @@ impl ChatOutboxSession {
 	}
 
 	/// Stop the sender when this binding goes away, even if the session lives on.
-	pub fn retain_delivery(&self, delivery: Arc<NativeSubscription>) {
-		let _ = self.delivery.set(delivery);
+	pub fn retain_delivery(&self, start: impl FnOnce() -> Arc<NativeSubscription>) {
+		self.delivery.get_or_init(start);
 	}
 }
 
@@ -118,6 +118,7 @@ impl Drop for ChatOutboxSession {
 /// it and to settle the answer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChatOutboxNext {
+	account: [u8; 32],
 	/// The entry the action belongs to. A room deleted and declared again
 	/// holds new entries, even under the same message ids.
 	pub seq: i64,
@@ -155,13 +156,36 @@ struct DispatchedChange {
 }
 
 impl OutboxRow {
-	fn advance_revision(&mut self, action: &ChatUserAction, edited_at: Option<u64>) {
-		let ChatUserAction::EditMessage { body, .. } = action else { return };
+	fn advance_revision(
+		&mut self,
+		conn: &Connection,
+		action: &ChatUserAction,
+		edited_at: Option<u64>,
+	) -> Result<(), ChatStoreError> {
+		let ChatUserAction::EditMessage { body, .. } = action else { return Ok(()) };
 		if let Some(previous) = &mut self.previous {
+			// The preceding SQL body can be a coalesced edit the Worker never saw.
+			if let Some(stored) = &self.stored {
+				conn.execute(
+					r#"
+					UPDATE chat_messages
+					SET revision_body = ?1, revision_edited_at = ?2
+					WHERE stored_id = ?3 AND order_seq = ?4 AND edited_at = ?5
+				"#,
+					params![
+						previous.body,
+						previous.edited_at.map(to_i64),
+						stored.stored_id,
+						stored.order,
+						edited_at.map(to_i64)
+					],
+				)?;
+			}
 			previous.revision_body = Some(core::mem::replace(&mut previous.body, body.encode()));
 			previous.revision_edited_at = previous.edited_at;
 			previous.edited_at = edited_at;
 		}
+		Ok(())
 	}
 }
 
@@ -191,21 +215,25 @@ struct RawOutboxRow {
 
 /// The account and runtime at the start of a native write, checked again
 /// inside the transaction so a queued write cannot follow an account switch.
+#[derive(Clone, Debug)]
 pub struct OutboxSender {
 	binding: Option<Weak<ChatOutboxSession>>,
 	key: Option<[u8; 32]>,
+	lifetime: Option<CancellationToken>,
 }
 
 impl OutboxSender {
 	/// Capture the session of a native write before it waits for the database.
+	///
+	/// A second login with the same key does not renew a captured sender.
 	pub fn capture(store: &SqliteChatStore) -> Self {
 		let binding = store.lock_routes().outbox_session.clone();
-		let key = binding
-			.as_ref()
-			.and_then(Weak::upgrade)
-			.and_then(|current| current.session.current())
-			.map(|info| info.public_key);
-		Self { binding, key }
+		let active = binding.as_ref().and_then(Weak::upgrade);
+		// Take the lifetime first. A replacement between the two reads
+		// cancels it, even if the same account signs in again.
+		let lifetime = active.as_ref().and_then(|current| current.session.lifetime());
+		let key = active.and_then(|current| current.session.current()).map(|info| info.public_key);
+		Self { binding, key, lifetime }
 	}
 
 	/// `None` denotes a store without a session provider. A provider that
@@ -214,55 +242,73 @@ impl OutboxSender {
 		let Some(binding) = &self.binding else { return Ok(None) };
 		let active = binding.upgrade().ok_or(ChatStoreError::NotConfigured)?;
 		let key = active.session.current().ok_or(ChatStoreError::NotConfigured)?.public_key;
-		if !active.is_current() || Some(key) != self.key {
+		if !active.is_current() ||
+			Some(key) != self.key ||
+			self.lifetime.as_ref().is_none_or(CancellationToken::is_cancelled)
+		{
 			return Err(ChatStoreError::NotConfigured);
 		}
 		Ok(Some(key))
 	}
+}
 
-	/// Fold an optimistic host write into its original send, if still pending.
-	pub fn change(
-		&self,
-		conn: &Connection,
-		room: &RoomRow,
-		action: &ChatUserAction,
-		undo: &ChatActionUndo,
-	) -> Result<bool, ChatStoreError> {
-		let Some((message, _)) = undo.target() else { return Ok(false) };
-		let Some(mut row) = select_rows(
-			conn,
-			"stored_id = ?1 AND stored_order = ?2",
-			params![message.stored_id, message.order],
-		)?
-		.pop() else {
-			return Ok(false);
-		};
-		let account = self.account()?.ok_or(ChatStoreError::NotConfigured)?;
-		if row.entry.binding.generation != room.config_generation ||
-			row.account != account ||
-			matches!(row.entry.state, ChatOutboxState::Failed(_))
-		{
-			return Err(ChatStoreError::UnknownMessage);
-		}
-		match (action, undo) {
-			(
-				ChatUserAction::EditMessage { body, .. },
-				ChatActionUndo::RevertEdit { edited_at, previous, .. },
-			) => {
-				row.previous.get_or_insert_with(|| previous.clone());
-				row.entry.edit(body.clone(), *edited_at);
-			},
-			(ChatUserAction::ReactionPlaced { emoji, .. }, _) => {
-				row.entry.place_reaction(emoji);
-			},
-			(ChatUserAction::ReactionRemoved { emoji, .. }, _) => {
-				row.entry.remove_reaction(emoji);
-			},
-			_ => return Ok(false),
-		}
-		write_entry(conn, &row)?;
-		Ok(true)
+/// Read the durable account under the same lifetime as the one-shot route.
+///
+/// No binding means a one-shot store. A detached or signed-out binding
+/// cannot silently change a queued send into a one-shot action.
+pub fn account(origin: Option<&UserActionOrigin>) -> Result<Option<[u8; 32]>, ChatStoreError> {
+	let Some(origin) = origin else { return Ok(None) };
+	let Some(binding) = &origin.outbox else { return Ok(None) };
+	let binding = binding.upgrade().ok_or(ChatStoreError::NotConfigured)?;
+	let key = binding.session.current().ok_or(ChatStoreError::NotConfigured)?.public_key;
+	if !binding.is_current() || !origin.is_current(&binding.store) {
+		return Err(ChatStoreError::NotConfigured);
 	}
+	Ok(Some(key))
+}
+
+/// Fold an optimistic host write into its original send, if still pending.
+pub fn change(
+	origin: Option<&UserActionOrigin>,
+	conn: &Connection,
+	room: &RoomRow,
+	action: &ChatUserAction,
+	undo: &ChatActionUndo,
+) -> Result<bool, ChatStoreError> {
+	let Some((message, _)) = undo.target() else { return Ok(false) };
+	let Some(mut row) = select_rows(
+		conn,
+		"stored_id = ?1 AND stored_order = ?2",
+		params![message.stored_id, message.order],
+	)?
+	.pop() else {
+		return Ok(false);
+	};
+	let account = account(origin)?.ok_or(ChatStoreError::NotConfigured)?;
+	if row.entry.binding.generation != room.config_generation ||
+		row.account != account ||
+		matches!(row.entry.state, ChatOutboxState::Failed(_))
+	{
+		return Err(ChatStoreError::UnknownMessage);
+	}
+	match (action, undo) {
+		(
+			ChatUserAction::EditMessage { body, .. },
+			ChatActionUndo::RevertEdit { edited_at, previous, .. },
+		) => {
+			row.previous.get_or_insert_with(|| previous.clone());
+			row.entry.edit(body.clone(), *edited_at);
+		},
+		(ChatUserAction::ReactionPlaced { emoji, .. }, _) => {
+			row.entry.place_reaction(emoji);
+		},
+		(ChatUserAction::ReactionRemoved { emoji, .. }, _) => {
+			row.entry.remove_reaction(emoji);
+		},
+		_ => return Ok(false),
+	}
+	write_entry(conn, &row)?;
+	Ok(true)
 }
 
 /// Bind a host send to the exact room generation that accepted it.
@@ -307,7 +353,7 @@ impl WindowInput {
 		store: &SqliteChatStore,
 		key: ProductRoomKey,
 		generation: u32,
-		retired: CancellationToken,
+		hub: Arc<ProductRoomHub>,
 	) -> Result<bool, ChatStoreError> {
 		let sender = OutboxSender::capture(store);
 		let input = self;
@@ -319,7 +365,7 @@ impl WindowInput {
 				let account = sender.account()?.ok_or(ChatStoreError::NotConfigured)?;
 				let room = load_room(conn, &key.product_id, &key.room_id)?
 					.ok_or(ChatStoreError::UnknownRoom)?;
-				if retired.is_cancelled() ||
+				if hub.ended() ||
 					room.config_generation != generation ||
 					!room_config(&room).product_source
 				{
@@ -381,8 +427,20 @@ impl SqliteChatStore {
 		session: Arc<SessionState>,
 		spawner: &Spawner,
 	) -> Arc<ChatOutboxSession> {
-		let mut changes = session.subscribe();
 		let mut routes = self.lock_routes();
+		let owns_store = match &routes.owner {
+			Some(owner) => {
+				self.worker_owner == Some(owner.id) && Arc::ptr_eq(&owner.session, &session)
+			},
+			None => self.worker_owner.is_none(),
+		};
+		if owns_store &&
+			let Some(binding) = routes.outbox_session.as_ref().and_then(Weak::upgrade) &&
+			Arc::ptr_eq(&binding.session, &session)
+		{
+			return binding;
+		}
+		let mut changes = session.subscribe();
 		let store = self.clone();
 		let binding = Arc::new(ChatOutboxSession {
 			session,
@@ -395,7 +453,7 @@ impl SqliteChatStore {
 				}
 			}),
 		});
-		if self.worker_owner == routes.owner.as_ref().map(|owner| owner.id) {
+		if owns_store {
 			routes.outbox_session = Some(Arc::downgrade(&binding));
 		}
 		binding
@@ -507,6 +565,8 @@ impl SqliteChatStore {
 		product_id: &ProductId,
 		room_id: &str,
 	) -> Result<Option<ChatOutboxNext>, ChatStoreError> {
+		let _dispatch = self.outbox_dispatch_guard().await;
+		let undispatched = self.undispatched.clone();
 		let owner = self.user_action_owner();
 		let account = *account;
 		let product = product_id.clone();
@@ -520,10 +580,17 @@ impl SqliteChatStore {
 				generation: room.config_generation,
 			};
 			for mut row in room_rows(conn, &account, &room.chat_key)? {
+				// Cancellation can drop the claim future after the write commits
+				// but before dispatch. Only this process can prove it did not send.
+				if undispatched.lock().expect("chat claims mutex poisoned").remove(&row.seq) &&
+					row.in_flight.take().is_some()
+				{
+					write_entry(conn, &row)?;
+				}
 				// A crash or takeover cut a change off after dispatch. Only a
 				// NewMessage has an idempotent retry contract.
 				if let Some(change) = row.in_flight.take() {
-					row.advance_revision(&change.action, change.edited_at);
+					row.advance_revision(conn, &change.action, change.edited_at)?;
 					row.entry.settle(
 						&change.action,
 						&ChatOutboxStep::GaveUp { reason: "the sender stopped before the answer" },
@@ -552,13 +619,14 @@ impl SqliteChatStore {
 				};
 				let facts = ChatOutboxFacts {
 					room: current,
-					registered: super::routing_owner(owner, &room).is_some(),
+					registered: owner == Some(room.user_actions_owner),
 					stored,
 				};
 				let route = chat_outbox_route(row.entry.binding, facts);
 				match route {
 					ChatOutboxRoute::Send | ChatOutboxRoute::AwaitRegistration => {
 						return Ok(Some(ChatOutboxNext {
+							account,
 							seq: row.seq,
 							action,
 							route,
@@ -623,7 +691,7 @@ impl SqliteChatStore {
 					storage: ChatRoomStorage::from(&room_config(&room)),
 					generation: room.config_generation,
 				},
-				registered: super::routing_owner(store.user_action_owner(), &room).is_some(),
+				registered: store.owns_user_actions(room.user_actions_owner),
 				stored,
 			};
 			if store.signed_in_account() != Some(account) ||
@@ -640,10 +708,18 @@ impl SqliteChatStore {
 				row.in_flight =
 					Some(DispatchedChange { action: next.action, edited_at: next.edited_at });
 				write_entry(conn, &row)?;
+				store.undispatched.lock().expect("chat claims mutex poisoned").insert(next.seq);
 			}
 			Ok(true)
 		})
 		.await
+	}
+
+	/// Mark the start of a Worker call under the dispatch guard.
+	///
+	/// After this point a missing answer is ambiguous, even across takeover.
+	pub fn outbox_dispatch_started(&self, seq: i64) {
+		self.undispatched.lock().expect("chat claims mutex poisoned").remove(&seq);
 	}
 
 	/// Keep a message `account` wrote now in a room the product keeps in the
@@ -754,14 +830,11 @@ impl SqliteChatStore {
 		message_id: String,
 		action: FailureAction,
 	) -> Result<bool, ChatStoreError> {
-		let Some(account) = self.signed_in_account() else {
-			return Ok(false);
-		};
-		let store = self.clone();
+		let sender = OutboxSender::capture(self);
 		self.write(move |conn| {
-			if store.signed_in_account() != Some(account) {
+			let Ok(Some(account)) = sender.account() else {
 				return Ok(false);
-			}
+			};
 			let Some(room) = load_room(conn, &product, &room_id)? else {
 				return Ok(false);
 			};
@@ -865,12 +938,11 @@ impl SqliteChatStore {
 		room_id: &str,
 		sent: ChatOutboxNext,
 		step: ChatOutboxStep,
+		session: &CancellationToken,
 	) -> Result<Option<ChatOutboxUndo>, ChatStoreError> {
 		let product = product_id.clone();
 		let target_room = room_id.to_owned();
-		let hub = self.product_rooms();
-		let sender = OutboxSender::capture(self);
-		let account = sender.key;
+		let account = sent.account;
 		let _order = self.user_action_order.lock().await;
 		let (undo, refusal, update) = self
 			.write(move |conn| {
@@ -886,7 +958,7 @@ impl SqliteChatStore {
 				};
 				let action = &sent.action;
 				if current != sent.binding ||
-					sender.account()?.is_some_and(|key| key != row.account) ||
+					account != row.account ||
 					(matches!(action, ChatUserAction::NewMessage { .. }) &&
 						!matches!(row.entry.state, ChatOutboxState::Sending)) ||
 					row.entry.binding != sent.binding ||
@@ -910,7 +982,7 @@ impl SqliteChatStore {
 				let edited_at = row.entry.edit.as_ref().map(|edit| edit.edited_at);
 				let undo = row.entry.settle(action, &step);
 				if matches!(step, ChatOutboxStep::Taken { .. } | ChatOutboxStep::GaveUp { .. }) {
-					row.advance_revision(action, sent.edited_at);
+					row.advance_revision(conn, action, sent.edited_at)?;
 				}
 				if let Some(stored) = &row.stored &&
 					still_stored(conn, stored)?
@@ -957,14 +1029,19 @@ impl SqliteChatStore {
 				Ok((undo, refusal, update))
 			})
 			.await?;
-		if account != self.signed_in_account() || hub.retired().is_cancelled() {
-			return Ok(None);
-		}
-		if let Some(update) = update {
+		// A fresh window of the same account may already show the durable
+		// send. Only its committed state crosses logins, never a refusal notice.
+		let hub = self.product_rooms();
+		if let Some(update) = update &&
+			self.signed_in_account() == Some(account)
+		{
 			hub.publish_feed(
 				&ProductRoomKey { product_id: product_id.clone(), room_id: room_id.to_owned() },
 				update,
 			);
+		}
+		if session.is_cancelled() || hub.ended() {
+			return Ok(None);
 		}
 		if let Some(refusal) = refusal {
 			self.publish_refusal(product_id, room_id, refusal);

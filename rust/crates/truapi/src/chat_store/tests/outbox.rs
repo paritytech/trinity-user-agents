@@ -58,7 +58,8 @@ fn configure(store: &SqliteChatStore, ctx: &ProductContext, storage: ChatRoomSto
 /// store that hands its other user actions nowhere.
 fn host_room(store: &SqliteChatStore) -> ProductContext {
 	let ctx = product_ctx(PRODUCT);
-	let owner = store.install_user_actions(Box::new(|_| None), Arc::default());
+	let owner =
+		store.install_user_actions(Box::new(|_| None), signed_in(), ProductRoomRoutes::default());
 	create_room(store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
 	assert_eq!(
 		block_on(store.register_user_actions(&ctx.product_id, ROOM, owner)),
@@ -151,8 +152,14 @@ fn settle(
 	sent: &ChatOutboxNext,
 	step: ChatOutboxStep,
 ) {
-	block_on(store.settle_outbox_action(&ctx.product_id, ROOM, sent.clone(), step))
-		.expect("the store keeps the answer");
+	block_on(store.settle_outbox_action(
+		&ctx.product_id,
+		ROOM,
+		sent.clone(),
+		step,
+		&Default::default(),
+	))
+	.expect("the store keeps the answer");
 }
 
 fn taken() -> ChatOutboxStep {
@@ -547,8 +554,17 @@ fn native(store: &SqliteChatStore) -> NativeChatStore {
 	NativeChatStore { store: Arc::new(store.clone()), revisions: Mutex::default() }
 }
 
+fn owner_session(store: &SqliteChatStore) -> Arc<SessionState> {
+	store
+		.lock_routes()
+		.owner
+		.as_ref()
+		.map(|owner| owner.session.clone())
+		.unwrap_or_default()
+}
+
 fn bind_account(store: &SqliteChatStore) -> Arc<ChatOutboxSession> {
-	let session = SessionState::new();
+	let session = owner_session(store);
 	session.set_session(outbox_session(ACCOUNT));
 	bind_session(store, session)
 }
@@ -614,7 +630,7 @@ fn a_stored_message_shows_the_outbox_of_the_signed_in_account_only() {
 	settle(&store, &ctx, &first, ChatOutboxStep::GaveUp { reason: "no answer" });
 
 	let signed_out = shown_outbox(&store, &ctx);
-	let session = SessionState::new();
+	let session = owner_session(&store);
 	let _binding = bind_session(&store, session.clone());
 	session.set_session(outbox_session(OTHER_ACCOUNT));
 	let other = shown_outbox(&store, &ctx);
@@ -643,10 +659,56 @@ fn a_stored_message_shows_the_outbox_of_the_signed_in_account_only() {
 }
 
 #[test]
+fn a_version_two_room_gains_an_empty_outbox_and_keeps_its_history() {
+	let dir = tempfile::tempdir().unwrap();
+	let path = dir.path().join("chat.sqlite3");
+	{
+		let mut conn = Connection::open(&path).unwrap();
+		migration::chat_migrations().to_version(&mut conn, 2).unwrap();
+		conn.execute(
+			"INSERT INTO chat_rooms (product_id, room_id, chat_key, name, created_at, updated_at) VALUES (?1, ?2, 'key', 'Lobby', 1, 1)",
+			params![PRODUCT, ROOM],
+		)
+		.unwrap();
+		let ctx = product_ctx(PRODUCT);
+		let room = load_room(&conn, &ctx.product_id, ROOM).unwrap().unwrap();
+		insert_user_message(&conn, &room, "prior", 1, &text("kept"), ChatMessageStatus::Sent, None)
+			.unwrap();
+	}
+	let store = block_on(SqliteChatStore::open(&path)).unwrap();
+	let ctx = product_ctx(PRODUCT);
+	assert!(outbox_of(&store, &ctx).is_empty(), "no existing message is queued again");
+	let prior = messages(&store, &ctx, ROOM).remove(0);
+	assert_eq!(
+		(prior.body, prior.status, prior.outbox),
+		(text("kept"), ChatMessageStatus::Sent, None)
+	);
+}
+
+#[test]
+fn a_read_waiting_for_a_write_cannot_return_after_same_key_relogin() {
+	let (_dir, _path, store) = open_store();
+	let ctx = host_room(&store);
+	let _binding = bind_account(&store);
+	hold_stored(&store, &ctx, "pending");
+	let login = owner_session(&store);
+	block_on(async {
+		let guard = store.outbox_dispatch_guard().await;
+		let mut read = core::pin::pin!(store.messages(&ctx.product_id, ROOM, None, None));
+		assert!(futures::poll!(&mut read).is_pending(), "the read waits for the write");
+		login.clear_session();
+		login.set_session(outbox_session(ACCOUNT));
+		drop(guard);
+		assert!(read.await.unwrap().is_empty(), "the first login cannot deliver its result");
+	});
+	assert_eq!(messages(&store, &ctx, ROOM).len(), 1, "the account still owns the send");
+}
+
+#[test]
 fn a_signed_out_sender_neither_falls_back_to_the_sink_nor_enqueues_under_a_new_account() {
 	let (_dir, _path, store) = open_store();
 	let ctx = host_room(&store);
-	let session = SessionState::new();
+	let session = owner_session(&store);
 	session.set_session(outbox_session(ACCOUNT));
 	let _binding = bind_session(&store, session.clone());
 	let sender = OutboxSender::capture(&store);
@@ -666,6 +728,93 @@ fn a_signed_out_sender_neither_falls_back_to_the_sink_nor_enqueues_under_a_new_a
 	session.set_session(outbox_session(OTHER_ACCOUNT));
 	assert_eq!(sender.account(), Err(ChatStoreError::NotConfigured));
 	assert!(messages(&store, &ctx, ROOM).is_empty(), "the failed append rolled back");
+}
+
+#[test]
+fn search_messages_and_previews_hide_foreign_pending_content_even_after_acceptance() {
+	let (_dir, _path, store) = open_store();
+	let ctx = host_room(&store);
+	let session = owner_session(&store);
+	session.set_session(outbox_session(ACCOUNT));
+	let _binding = bind_session(&store, session.clone());
+	hold_stored(&store, &ctx, "original");
+	let search = |query| block_on(store.search_messages(&ctx.product_id, query, 10)).unwrap();
+	let assert_hidden = |query| {
+		assert_eq!(search(query).len(), 1, "the writer can find the text");
+		for account in [None, Some(OTHER_ACCOUNT)] {
+			match account {
+				None => session.clear_session(),
+				Some(key) => session.set_session(outbox_session(key)),
+			}
+			assert!(search(query).is_empty(), "search must not expose a pending row");
+			assert!(messages(&store, &ctx, ROOM).is_empty(), "the message list must hide it too");
+			assert_eq!(room(&store, &ctx, ROOM).unwrap().last_message, None);
+		}
+		session.set_session(outbox_session(ACCOUNT));
+	};
+	assert_hidden("original");
+	let send = next_of(&store, &ctx).unwrap();
+	block_on(store.edit_user_message(
+		&ctx.product_id,
+		ROOM,
+		"original",
+		text("never sent"),
+		Some(4),
+	))
+	.unwrap();
+	block_on(store.edit_user_message(
+		&ctx.product_id,
+		ROOM,
+		"original",
+		text("private edit"),
+		Some(5),
+	))
+	.unwrap();
+	settle(&store, &ctx, &send, taken());
+	assert_eq!(status_of(&store, &ctx, "original"), ChatMessageStatus::Sent);
+	assert_hidden("private edit");
+	let edit = next_of(&store, &ctx).unwrap();
+	settle(&store, &ctx, &edit, taken());
+	session.set_session(outbox_session(OTHER_ACCOUNT));
+	assert_eq!(search("private edit").len(), 1, "the accepted change is no longer pending");
+	assert_eq!(
+		search("private edit")[0].revision.as_ref().unwrap().body,
+		text("text of original"),
+		"the superseded draft is not the accepted revision"
+	);
+}
+
+#[test]
+fn repeated_denials_restore_the_body_revision_and_reaction_without_failing_the_send() {
+	use crate::host_logic::chat_rooms::{self, CHAT_OUTBOX_REFUSAL_LIMIT, ChatOutboxAttempt};
+	let (_dir, _path, store) = open_store();
+	let ctx = host_room(&store);
+	let _binding = bind_account(&store);
+	hold_stored(&store, &ctx, "pending");
+	let send = next_of(&store, &ctx).unwrap();
+	let mut expected = messages(&store, &ctx, ROOM);
+	expected[0].status = ChatMessageStatus::Sent;
+	expected[0].outbox = None;
+	block_on(store.edit_user_message(&ctx.product_id, ROOM, "pending", text("denied"), Some(5)))
+		.unwrap();
+	block_on(store.place_user_reaction(&ctx.product_id, ROOM, "pending", "👍")).unwrap();
+	settle(&store, &ctx, &send, taken());
+	for _ in 0..2 {
+		for count in 0..CHAT_OUTBOX_REFUSAL_LIMIT {
+			let change = next_of(&store, &ctx).unwrap();
+			assert_eq!(change.refusals, count);
+			let denied = ChatOutboxAttempt::Answered(Box::new(Err(truapi::CallError::Denied)));
+			let step = chat_rooms::chat_outbox_step(
+				&change.action,
+				change.binding.storage,
+				change.refusals,
+				denied,
+			);
+			settle(&store, &ctx, &change, step);
+		}
+	}
+	assert_eq!(messages(&store, &ctx, ROOM), expected);
+	assert_eq!(next_of(&store, &ctx), None);
 }
 
 #[test]
@@ -734,7 +883,16 @@ fn an_edit_dispatched_before_a_crash_does_not_go_again_on_reopen() {
 	settle(&store, &ctx, &send, taken());
 	let edit = next_of(&store, &ctx).unwrap();
 	let room = ChatOutboxRoom { product_id: ctx.product_id.clone(), room_id: ROOM.into() };
-	assert_eq!(block_on(store.claim_outbox_action(ACCOUNT, room, edit)), Ok(true));
+	assert_eq!(block_on(store.claim_outbox_action(ACCOUNT, room.clone(), edit.clone())), Ok(true));
+	drop(binding);
+	let binding = bind_account(&store);
+	assert_eq!(
+		next_of(&store, &ctx),
+		Some(edit.clone()),
+		"a cancelled pre-dispatch claim is still unsent"
+	);
+	assert_eq!(block_on(store.claim_outbox_action(ACCOUNT, room, edit.clone())), Ok(true));
+	store.outbox_dispatch_started(edit.seq);
 	drop(binding);
 	block_on(store.close()).unwrap();
 	let reopened = block_on(SqliteChatStore::open(&path)).unwrap();
@@ -816,17 +974,23 @@ fn only_the_signed_in_account_retries_its_messages() {
 		|| block_on(native.retry_outbox_message(ctx.product_id.clone(), ROOM.into(), "m1".into()));
 
 	let signed_out = retry();
-	let session = SessionState::new();
+	let session = owner_session(&store);
 	session.set_session(outbox_session(ACCOUNT));
-	let previous = bind_session(&store, session.clone());
-	let replacement = SessionState::new();
+	let previous = bind_session(&store, session);
+	let replacement = signed_in();
 	replacement.set_session(outbox_session(OTHER_ACCOUNT));
+	store.install_user_actions(
+		Box::new(|_| None),
+		replacement.clone(),
+		ProductRoomRoutes::default(),
+	);
 	let binding = bind_session(&store, replacement.clone());
 	assert!(!previous.is_current(), "the first runtime no longer owns the store");
 	let other = retry();
 	drop(binding);
 	let detached = retry();
-	let _binding = bind_session(&store, session);
+	replacement.set_session(outbox_session(ACCOUNT));
+	let _binding = bind_session(&store, replacement);
 	let signed_in = retry();
 
 	assert_eq!(

@@ -11,6 +11,8 @@ struct ChatFeed {
     var replyPreviews: [Chat.MessageId: Chat.LocalMessage] = [:]
     /// The product of the room keeps its messages: the feed is the window the core holds.
     var keptByProduct = false
+    var isReady = true
+    var unseenReactionTargets: [Chat.MessageId] = []
 
     /// A room that holds every message it shows.
     static func complete(_ messages: [Chat.LocalMessage]) -> ChatFeed {

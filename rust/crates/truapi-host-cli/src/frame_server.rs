@@ -41,8 +41,8 @@ use crate::{
 	chat_surface::{self, ChatSurface, ChatWorker},
 };
 use truapi::{
-	ChannelId, DebugSink, FrameSink, HostRuntime, PairingHost, ProductContext, ProductRuntime,
-	ProductRuntimeError, SigningHost, WorkerExecution, WorkerOpenError,
+	CancellationToken, ChannelId, DebugSink, FrameSink, HostRuntime, PairingHost, ProductContext,
+	ProductRuntime, ProductRuntimeError, SigningHost, WorkerExecution, WorkerOpenError,
 	platform::{ExecutableKind, ProductId, RuntimeConfigValidationError, Stack},
 };
 
@@ -785,10 +785,15 @@ where
 	let sink: Arc<dyn FrameSink> = Arc::new(WsFrameSink { outbound: outbound_tx.clone() });
 	let (product_runtime, _binding, closed) = match &worker_surface {
 		Some(surface) => {
+			let retired = surface.retired()?.clone();
 			let open = |execution: &Arc<WorkerExecution>| runtime.worker_runtime(execution, sink);
-			let bound =
-				surface.engine().connect(&product.product_id, query.as_deref(), open).await?;
-			(Arc::new(bound.runtime), Some(bound.binding), Some(bound.closed))
+			let bound = tokio::select! {
+				biased;
+				_ = retired.cancelled() => return Ok(()),
+				result = surface.engine().connect(&product.product_id, query.as_deref(), open) => result?,
+			};
+			let lifetime = WorkerLifetime { closed: bound.closed, retired };
+			(Arc::new(bound.runtime), Some(bound.binding), Some(lifetime))
 		},
 		None => (Arc::new(runtime.product_runtime(product, sink)), None, None),
 	};
@@ -814,11 +819,16 @@ where
 	surface.serve_ws(ws).await
 }
 
+struct WorkerLifetime {
+	closed: watch::Receiver<bool>,
+	retired: CancellationToken,
+}
+
 async fn drive_connection<S>(
 	ws: tokio_tungstenite::WebSocketStream<S>,
 	product_runtime: Arc<dyn ConnectionRuntime>,
 	mut reset: Option<watch::Receiver<u64>>,
-	mut closed: Option<watch::Receiver<bool>>,
+	mut closed: Option<WorkerLifetime>,
 	mut product_updates: watch::Receiver<ProductContext>,
 	outbound_tx: mpsc::UnboundedSender<Message>,
 	mut outbound_rx: mpsc::UnboundedReceiver<Message>,
@@ -838,6 +848,7 @@ where
 
 	loop {
 		let message = tokio::select! {
+			biased;
 			_ = connection_reset(&mut reset) => break,
 			_ = transport_closed(&mut closed) => break,
 			_ = product_updates.changed() => break,
@@ -883,11 +894,12 @@ async fn connection_reset(reset: &mut Option<watch::Receiver<u64>>) {
 	}
 }
 
-/// Resolves once the core closed the Worker execution the connection serves.
-async fn transport_closed(closed: &mut Option<watch::Receiver<bool>>) {
+/// End the connection when the execution closes or its runtime loses the store.
+async fn transport_closed(closed: &mut Option<WorkerLifetime>) {
 	match closed {
-		Some(closed) => {
-			let _ = closed.wait_for(|closed| *closed).await;
+		Some(worker) => tokio::select! {
+			_ = worker.closed.wait_for(|closed| *closed) => {},
+			_ = worker.retired.cancelled() => {},
 		},
 		None => std::future::pending().await,
 	}

@@ -12,6 +12,7 @@ actor ChatInteractorState {
     private var reactionEventsByMessageId: [Chat.MessageId: Set<Chat.MessageId>] = [:]
     private var editsEventsByMessageId: [Chat.MessageId: Set<Chat.MessageId>] = [:]
     private var pendingReactionTargetMessageId: Chat.MessageId?
+    private var seenReactionTargets: Set<Chat.MessageId> = []
     var model: MessageListModel?
 
     func onMessagesUpdate(
@@ -19,7 +20,9 @@ actor ChatInteractorState {
         paging: ChatPagingState = .complete,
         failedSends: [Chat.MessageId: ChatFailedSend] = [:],
         replyPreviews: [Chat.MessageId: Chat.LocalMessage] = [:],
-        keptByProduct: Bool = false
+        keptByProduct: Bool = false,
+        isReady: Bool = true,
+        unseenReactionTargets: [Chat.MessageId] = []
     ) -> MessageListModel {
         let unreadMessages = findAllUnreadMessages(from: messages)
         let unreadMessageIds = unreadMessages.map(\.messageId)
@@ -29,11 +32,8 @@ actor ChatInteractorState {
 
         newIncomingMessageIds = Set(unreadMessageIds)
 
-        switch initiallyUnreadMessage {
-        case .undefined:
+        if isReady, case .undefined = initiallyUnreadMessage {
             initiallyUnreadMessage = .defined(unreadIndependentMessageIds.first)
-        case .defined:
-            break
         }
 
         // Find all target message IDs that are either unread themselves or have unread metadata (reactions/edits)
@@ -45,7 +45,10 @@ actor ChatInteractorState {
         let firstUnreadMessageId = firstUnreadMessage?.messageId
 
         // Set reaction target when a new unread reaction appears, keep until target is marked as read
-        if let newTarget = findOldestNewReactionTargetMessageId(from: unreadMessages) {
+        if keptByProduct {
+            seenReactionTargets.formIntersection(unseenReactionTargets)
+            pendingReactionTargetMessageId = unseenReactionTargets.first { !seenReactionTargets.contains($0) }
+        } else if let newTarget = findOldestNewReactionTargetMessageId(from: unreadMessages) {
             if pendingReactionTargetMessageId == nil {
                 pendingReactionTargetMessageId = newTarget
             }
@@ -62,6 +65,7 @@ actor ChatInteractorState {
         model.failedSends = failedSends
         model.replyPreviews = replyPreviews
         model.keptByProduct = keptByProduct
+        model.isReady = isReady
 
         self.model = model
         reactionEventsByMessageId = buildReactionEventsByMessageId(from: messages)
@@ -118,6 +122,9 @@ actor ChatInteractorState {
             }
 
         if let target = pendingReactionTargetMessageId, messageIds.contains(target) {
+            if model.keptByProduct {
+                seenReactionTargets.insert(target)
+            }
             pendingReactionTargetMessageId = nil
         }
         return messageIdsToMark
