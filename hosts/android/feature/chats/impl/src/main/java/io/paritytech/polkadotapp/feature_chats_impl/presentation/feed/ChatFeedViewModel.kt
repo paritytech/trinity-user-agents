@@ -63,6 +63,7 @@ import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.Cha
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.ChatMenuState
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.ChatMenuType
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.ChatMessagesState
+import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.ChatPageEdgeUiState
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.ChatRequestAnswerProgress
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.ChatSendMessageInputState
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.InputMessageRelation
@@ -70,7 +71,6 @@ import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.Mes
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.isNotNone
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.sendableMessageState
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.sendableMessageText
-import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.toUi
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.toUi
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.utils.AttachmentExecutor
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.utils.AttachmentResult
@@ -538,10 +538,8 @@ class ChatFeedViewModel @Inject constructor(
 
     override fun onLoadNewerMessages() = launchUnit { feedPaging.loadNewer() }
 
-    override fun onShowNewestMessages() = launchUnit {
-        feedPaging.showNewest()
-        scrollToPosition.emit(NEWEST_MESSAGE_POSITION)
-    }
+    // The scroll-to-new button scrolls the list itself; the newest page follows it once it arrives.
+    override fun onShowNewestMessages() = launchUnit { feedPaging.showNewest() }
 
     override fun onClearEdit() {
         messageInputState.update { it.copy(relation = InputMessageRelation.None, inputMessage = "") }
@@ -743,8 +741,9 @@ class ChatFeedViewModel @Inject constructor(
 
         launchUnit {
             // A room whose product keeps its messages pages to the message once the feed shows the room.
-            chatMessagesState.first { it.dataOrNull != null }
-            feedPaging.load(messageId)
+            val shown = chatMessagesState.first { it.dataOrNull != null }.dataOrNull
+            val pages = shown != null && (shown.olderPage != ChatPageEdgeUiState.END || shown.newerPage != ChatPageEdgeUiState.END)
+            if (!feedPaging.load(messageId) && pages) return@launchUnit
             chatMessagesState.first { state -> state.dataOrNull?.messages.orEmpty().any { it.id == messageId } }
             scrollToMessage(messageId)
         }

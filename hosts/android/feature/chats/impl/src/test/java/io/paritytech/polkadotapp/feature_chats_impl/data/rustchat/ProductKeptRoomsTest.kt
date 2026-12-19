@@ -13,6 +13,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.truapi.NativeChatRefusal
@@ -95,7 +96,7 @@ class ProductKeptRoomsTest {
     fun `nothing reaches a room no screen shows`() = runTest {
         val rooms = ProductKeptRooms(access, backgroundScope)
 
-        assertFalse(rooms.send(roomRef, "hi", replyTo = null))
+        assertNull(rooms.send(roomRef, "hi", replyTo = null))
         assertFalse(rooms.jumpTo(roomRef, "m1"))
         coVerify(exactly = 0) { store.openProductRoom(any(), any(), any()) }
     }

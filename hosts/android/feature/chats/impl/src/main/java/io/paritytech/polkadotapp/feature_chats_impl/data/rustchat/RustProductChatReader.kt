@@ -41,9 +41,11 @@ import uniffi.truapi.ChatStoreException
 import uniffi.truapi.LegacyRoomOwnership
 import uniffi.truapi.NativeChatMessage
 import uniffi.truapi.NativeChatRefusal
+import uniffi.truapi.NativeChatRefusedAction
 import uniffi.truapi.NativeChatRoom
 import uniffi.truapi.NativeChatSendRoute
 import uniffi.truapi.NativeChatStore
+import uniffi.truapi.NativeProductRoomActionOutcome
 import uniffi.truapi.NativeProductRoomReadiness
 import uniffi.truapi.NativeProductRoomWindow
 import uniffi.truapi.ProductId
@@ -209,16 +211,24 @@ class RustProductChatReader @Inject constructor(
         productKept.refusals(roomRef),
     )
 
-    /** Sends a text to the window a screen shows of a room whose product keeps its messages. False for any other room. */
-    suspend fun sendToProductKeptRoom(roomRef: ProductRoomRef, text: String, replyTo: ChatMessageId?): Boolean =
-        productKept.send(roomRef, text, replyTo)
+    /**
+     * Sends a text in a room whose product keeps its messages: true when the product took it. Null for a room whose
+     * messages the store keeps. A room no screen has open refuses the text.
+     */
+    suspend fun sendToProductKeptRoom(roomRef: ProductRoomRef, text: String, replyTo: ChatMessageId?): Boolean? {
+        val outcome = productKept.send(roomRef, text, replyTo)
+        if (outcome != null) return outcome is NativeProductRoomActionOutcome.Done
+        return if (refusedUnopened(roomRef, messageId = "", NativeChatRefusedAction.MESSAGE)) false else null
+    }
 
+    /** False for a room whose messages the store keeps. */
     suspend fun editInProductKeptRoom(roomRef: ProductRoomRef, messageId: ChatMessageId, text: String): Boolean =
-        productKept.edit(roomRef, messageId, text)
+        productKept.edit(roomRef, messageId, text) || refusedUnopened(roomRef, messageId, NativeChatRefusedAction.EDIT)
 
     /** Toggles the user's reaction where the core applies the toggle. False for a room whose messages the store keeps. */
     suspend fun toggleProductKeptReaction(roomRef: ProductRoomRef, messageId: ChatMessageId, emoji: String): Boolean =
-        productKept.toggleReaction(roomRef, messageId, emoji)
+        productKept.toggleReaction(roomRef, messageId, emoji) ||
+            refusedUnopened(roomRef, messageId, NativeChatRefusedAction.REACTION)
 
     suspend fun loadOlderMessages(roomRef: ProductRoomRef) = productKept.loadOlder(roomRef)
 
@@ -404,6 +414,17 @@ class RustProductChatReader @Inject constructor(
             }
         }
         .distinctUntilChanged()
+
+    /**
+     * True when the product of the room keeps its messages, after telling the user it did not take [action]: no screen
+     * had the room open, as while it opens. The store refuses the user's writes for such a room.
+     */
+    private suspend fun refusedUnopened(roomRef: ProductRoomRef, messageId: ChatMessageId, action: NativeChatRefusedAction): Boolean {
+        val store = access.awaitStore() ?: return false
+        val keptByProduct = attempt("room") { store.room(roomRef.productId, roomRef.roomId) }?.config?.productSource == true
+        if (keptByProduct) productKept.refuseUnopened(roomRef, messageId, action)
+        return keptByProduct
+    }
 
     private fun productSourceFlow(roomRef: ProductRoomRef): Flow<Boolean> =
         observe(false) { store -> store.room(roomRef.productId, roomRef.roomId)?.config?.productSource == true }
