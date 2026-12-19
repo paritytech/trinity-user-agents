@@ -2032,21 +2032,11 @@ fn the_durable_engine_starts_without_an_installation_provider() {
 	assert!(runtime.services.durable_engine().is_some());
 }
 
-/// Products ask the materials question as they connect, which can be before
-/// the core database opens. The answer follows the materials flag, so a
-/// product never keeps a no the host did not mean.
-#[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn the_materials_answer_does_not_wait_for_the_core_database() {
-	let (runtime, _platform) = test_signing_runtime();
-	draw_materials(&runtime);
-
-	assert!(runtime.services.draws_materials(1, &[]));
-}
-
 /// A product told yes sends trees the host then draws plain, so the answer has
 /// to follow the flag: no without it, and yes as soon as it turns on, since a
-/// Firebase value can arrive after the runtime started.
+/// Firebase value can arrive after the runtime started. Products ask as they
+/// connect, which can be before the core database opens, so the answer does
+/// not wait for it.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn the_materials_answer_follows_the_flag() {

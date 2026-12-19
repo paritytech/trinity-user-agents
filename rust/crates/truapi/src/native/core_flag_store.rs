@@ -33,9 +33,13 @@ const REMOVE_OVERRIDE: &str = r#"
 /// Whether a host build sets flags from a debug menu.
 #[derive(uniffi::Enum)]
 pub enum FlagOverrides {
-	/// The build has a debug menu: stored overrides apply and new ones are stored.
+	/// The build has a debug menu.
+	///
+	/// Stored overrides apply and new ones are stored.
 	Accepted,
-	/// The build has none. Stored overrides are ignored and none is accepted.
+	/// The build has none.
+	///
+	/// Stored overrides are ignored and none is accepted.
 	Ignored,
 }
 
@@ -54,9 +58,9 @@ pub struct CoreFlagStore {
 	/// The directory the core database lives in.
 	pub database_directory: PathBuf,
 	overrides: FlagOverrides,
-	/// Held across each change, so an override is decided, stored and applied
-	/// against one Firebase value, and memory matches the database.
-	changes: Mutex<()>,
+	/// Held while an override is decided, stored and applied, so two toggles
+	/// cannot leave memory and the database disagreeing.
+	overriding: Mutex<()>,
 }
 
 #[uniffi::export]
@@ -95,7 +99,7 @@ impl CoreFlagStore {
 			db,
 			database_directory,
 			overrides,
-			changes: Mutex::new(()),
+			overriding: Mutex::new(()),
 		}))
 	}
 
@@ -118,7 +122,6 @@ impl CoreFlagStore {
 	/// declare is ignored. The core keeps these values in memory, so the host
 	/// sends them again at each start.
 	pub fn set_remote_flags(&self, flags: Vec<RemoteFlag>) {
-		let _changing = self.changes.lock().expect("core flag store mutex poisoned");
 		self.table.set_remote_flags(&flags);
 	}
 
@@ -136,7 +139,7 @@ impl CoreFlagStore {
 		if let FlagOverrides::Ignored = self.overrides {
 			return Err(NativeFlagOverrideError::Ignored);
 		}
-		let _changing = self.changes.lock().expect("core flag store mutex poisoned");
+		let _overriding = self.overriding.lock().expect("core flag store mutex poisoned");
 		let stored = self.table.override_for(flag, enabled);
 		futures::executor::block_on(self.db.write(move |transaction| {
 			match stored {

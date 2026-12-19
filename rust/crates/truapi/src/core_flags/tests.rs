@@ -10,10 +10,6 @@ fn state(
 	CoreFlagState { flag, key: key.to_owned(), remote_enabled, override_enabled, enabled }
 }
 
-fn remote(key: &str, enabled: bool) -> RemoteFlag {
-	RemoteFlag { key: key.to_owned(), enabled }
-}
-
 /// The keys are the contract with Remote Config: Firebase and the debug menus
 /// name a flag by them, so a renamed variant is a different switch.
 #[test]
@@ -37,9 +33,9 @@ fn a_firebase_value_decides_a_flag_and_undeclared_keys_are_ignored() {
 	let flags = CoreFlags::default();
 
 	flags.set_remote_flags(&[
-		remote("materials_enabled", true),
-		remote("quickjs_enabled", false),
-		remote("some_app_setting", true),
+		RemoteFlag::new(CoreFlag::MaterialsEnabled, true),
+		RemoteFlag::new(CoreFlag::QuickjsEnabled, false),
+		RemoteFlag { key: "some_app_setting".to_owned(), enabled: true },
 	]);
 
 	assert_eq!(
@@ -57,9 +53,9 @@ fn a_firebase_value_decides_a_flag_and_undeclared_keys_are_ignored() {
 #[test]
 fn a_flag_missing_from_the_next_list_loses_its_firebase_value() {
 	let flags = CoreFlags::default();
-	flags.set_remote_flags(&[remote("materials_enabled", true)]);
+	flags.set_remote_flags(&[RemoteFlag::new(CoreFlag::MaterialsEnabled, true)]);
 
-	flags.set_remote_flags(&[remote("quickjs_enabled", true)]);
+	flags.set_remote_flags(&[RemoteFlag::new(CoreFlag::QuickjsEnabled, true)]);
 
 	assert_eq!(
 		flags.states(),
@@ -76,11 +72,11 @@ fn a_flag_missing_from_the_next_list_loses_its_firebase_value() {
 #[test]
 fn an_override_wins_over_the_firebase_value_and_outlives_its_changes() {
 	let flags = CoreFlags::default();
-	flags.set_remote_flags(&[remote("materials_enabled", true)]);
+	flags.set_remote_flags(&[RemoteFlag::new(CoreFlag::MaterialsEnabled, true)]);
 
 	flags.set_override(CoreFlag::MaterialsEnabled, Some(false));
 	flags.set_override(CoreFlag::QuickjsEnabled, Some(true));
-	flags.set_remote_flags(&[remote("quickjs_enabled", true)]);
+	flags.set_remote_flags(&[RemoteFlag::new(CoreFlag::QuickjsEnabled, true)]);
 
 	assert_eq!(
 		flags.states(),
@@ -95,7 +91,7 @@ fn an_override_wins_over_the_firebase_value_and_outlives_its_changes() {
 #[test]
 fn clearing_an_override_gives_the_flag_back_to_firebase() {
 	let flags = CoreFlags::default();
-	flags.set_remote_flags(&[remote("materials_enabled", true)]);
+	flags.set_remote_flags(&[RemoteFlag::new(CoreFlag::MaterialsEnabled, true)]);
 	flags.set_override(CoreFlag::MaterialsEnabled, Some(false));
 
 	flags.set_override(CoreFlag::MaterialsEnabled, None);
@@ -106,8 +102,8 @@ fn clearing_an_override_gives_the_flag_back_to_firebase() {
 	);
 }
 
-/// Rust code reads a flag without the lock the states sit behind, so that
-/// read has to follow every change the states see.
+/// The core and the apps act on this read, not on the listed states, so it
+/// has to follow every change the states see.
 #[test]
 fn a_read_follows_the_state() {
 	let flags = CoreFlags::default();
@@ -120,7 +116,10 @@ fn a_read_follows_the_state() {
 	};
 	let mut reads = vec![read(&flags)];
 
-	flags.set_remote_flags(&[remote("materials_enabled", true), remote("quickjs_enabled", true)]);
+	flags.set_remote_flags(&[
+		RemoteFlag::new(CoreFlag::MaterialsEnabled, true),
+		RemoteFlag::new(CoreFlag::QuickjsEnabled, true),
+	]);
 	reads.push(read(&flags));
 	flags.set_override(CoreFlag::QuickjsEnabled, Some(false));
 	flags.set_override(CoreFlag::CollectiblesEnabled, Some(true));
@@ -139,7 +138,7 @@ fn a_read_follows_the_state() {
 #[test]
 fn a_toggle_needs_an_override_only_when_it_differs_from_the_firebase_value() {
 	let flags = CoreFlags::default();
-	flags.set_remote_flags(&[remote("materials_enabled", true)]);
+	flags.set_remote_flags(&[RemoteFlag::new(CoreFlag::MaterialsEnabled, true)]);
 
 	let needed = [
 		flags.override_for(CoreFlag::MaterialsEnabled, true),

@@ -94,6 +94,33 @@ fn an_override_of_a_flag_the_core_no_longer_declares_is_passed_over() {
 	assert_eq!(values(&native_flag_store_in(directory.path())), vec![(None, None); 3]);
 }
 
+/// A toggle the database refused must not read as taken: the switch would
+/// show a value the next launch drops.
+#[test]
+fn an_override_the_database_refuses_leaves_the_flag_as_it_read() {
+	let directory = tempfile::tempdir().unwrap();
+	let store = native_flag_store_in(directory.path());
+	futures::executor::block_on(store.db.write(|transaction| {
+		transaction.execute_batch(
+			r#"
+			CREATE TRIGGER refuse_overrides
+			BEFORE INSERT ON core_flag_override
+			BEGIN SELECT RAISE(ABORT, 'refused'); END
+			"#,
+		)?;
+		Ok(())
+	}))
+	.unwrap();
+
+	let refused = store.set_flag_override(CoreFlag::MaterialsEnabled, true);
+
+	std::assert_matches!(refused, Err(NativeFlagOverrideError::NotStored { .. }));
+	assert_eq!(
+		(values(&store), store.flag(CoreFlag::MaterialsEnabled)),
+		(vec![(None, None); 3], false)
+	);
+}
+
 /// A wrong directory must stop the host at launch, not surface later as a
 /// runtime that cannot start or durable work that cannot be recorded.
 #[test]
