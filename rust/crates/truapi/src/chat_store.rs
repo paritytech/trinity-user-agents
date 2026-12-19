@@ -131,11 +131,14 @@ struct PendingUndos {
 }
 
 /// Edits of one message that the user made one after another from `base`,
-/// in commit order, while any of them waits for its verdict.
+/// in commit order, while any of them waits for its verdict. `written` is
+/// what the row shows as far as these edits know: a refusal that failed to
+/// commit leaves it as it was.
 struct PendingEdits {
 	message: ActedMessage,
 	base: StoredRevision,
 	edits: Vec<PendingEdit>,
+	written: StoredRevision,
 }
 
 /// One edit of the user and what the product said about it.

@@ -166,18 +166,27 @@ impl PendingUndos {
 					edited_at,
 					verdict: EditVerdict::Pending,
 				};
-				// An edit that starts from what the last pending edits show
-				// continues them; anything else changed the message between.
+				// An edit that starts from what the row shows after the last
+				// pending edits continues them; anything else changed the
+				// message between.
 				let continued = self
 					.edits
 					.iter_mut()
 					.rev()
 					.find(|edits| edits.message == message)
-					.filter(|edits| edits.shown() == previous);
+					.filter(|edits| edits.written == previous);
 				if let Some(edits) = continued {
 					edits.edits.push(edit);
+					edits.written = edits.shown();
 				} else {
-					self.edits.push(PendingEdits { message, base: previous, edits: vec![edit] });
+					let mut edits = PendingEdits {
+						message,
+						written: previous.clone(),
+						base: previous,
+						edits: vec![edit],
+					};
+					edits.written = edits.shown();
+					self.edits.push(edits);
 				}
 			},
 			undo => self.reactions.push((Arc::downgrade(&ticket), undo)),
@@ -228,19 +237,39 @@ impl PendingUndos {
 			Some((index, edits.edits.iter().position(|edit| edit.ticket.ptr_eq(ticket))?))
 		})?;
 		let edits = &mut self.edits[index];
-		let shown = edits.shown();
 		edits.edits[position].verdict =
 			if refused { EditVerdict::Refused } else { EditVerdict::Kept };
 		let restored = edits.shown();
+		if !refused || edits.written == restored {
+			if !edits.waiting() {
+				self.edits.remove(index);
+			}
+			return Some(ChatActionUndo::Nothing);
+		}
+		let shown = core::mem::replace(&mut edits.written, restored.clone());
 		let message = edits.message.clone();
 		if !edits.waiting() {
 			self.edits.remove(index);
 		}
-		Some(if shown == restored {
-			ChatActionUndo::Nothing
-		} else {
-			ChatActionUndo::RewriteEdits { message, shown, restored }
-		})
+		Some(ChatActionUndo::RewriteEdits { message, shown, restored })
+	}
+
+	/// A rewrite of refused edits did not commit: the row still shows
+	/// `shown`, which the next refusal of these edits must match.
+	fn rewrite_failed(
+		&mut self,
+		message: &ActedMessage,
+		shown: StoredRevision,
+		restored: &StoredRevision,
+	) {
+		if let Some(edits) = self
+			.edits
+			.iter_mut()
+			.rev()
+			.find(|edits| edits.message == *message && edits.written == *restored)
+		{
+			edits.written = shown;
+		}
 	}
 }
 
@@ -731,6 +760,12 @@ impl SqliteChatStore {
 			},
 			ChatUserActionVerdict::Accepted | ChatUserActionVerdict::Unknown { .. } => None,
 		};
+		let rewrite = match &undo {
+			ChatActionUndo::RewriteEdits { message, shown, restored } => {
+				Some((message.clone(), shown.clone(), restored.clone()))
+			},
+			_ => None,
+		};
 		let undone = self
 			.write(move |conn| {
 				let changed = match (verdict, undo) {
@@ -759,7 +794,13 @@ impl SqliteChatStore {
 				}
 				Ok(false)
 			})
-			.await?;
+			.await;
+		if undone.is_err() &&
+			let Some((message, shown, restored)) = rewrite
+		{
+			pending.rewrite_failed(&message, shown, &restored);
+		}
+		let undone = undone?;
 		// Only a refusal that still changed what the user sees is news: a later
 		// change, or a message the room keeps again under the same id, makes it
 		// stale.
