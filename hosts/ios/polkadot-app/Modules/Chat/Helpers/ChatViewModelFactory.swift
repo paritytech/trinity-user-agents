@@ -112,12 +112,13 @@ extension ChatViewModelFactory: ChatViewModelMaking {
             headerConfiguration: headerConfiguration,
             chatInputConfiguration: inputConfiguration,
             initiallyVisibleMessageIdentifier: initiallyVisibleMessageIdentifier,
-            firstUnreadMessageIdentifier: model.firstUnreadMessageId,
+            firstUnreadMessageIdentifier: model.isReady ? model.firstUnreadMessageId : nil,
+            isReady: model.isReady,
             scrollDownConfiguration: scrollDownConfiguration,
             scrollToReactionConfiguration: scrollToReactionConfiguration,
             sections: sections,
             footerConfiguration: footerConfiguration,
-            placeholder: metadata.placeholder(showsMessages: !sections.isEmpty)
+            placeholder: metadata.placeholder(showsMessages: !sections.isEmpty, isReady: model.isReady)
         )
     }
 
@@ -316,7 +317,8 @@ private extension ChatViewModelFactory {
                     messageActions: ChatMessageBubbleAction.textMessageActions(
                         for: status,
                         input: metadata.peerMetadata.input,
-                        isEdited: isEdited
+                        isEdited: isEdited,
+                        deletesUserMessages: listModel.keptByProduct
                     ),
                     status: status,
                     isSeenByPeer: isSeenByPeer,
@@ -336,7 +338,8 @@ private extension ChatViewModelFactory {
                     messageActions: ChatMessageBubbleAction.textMessageActions(
                         for: status,
                         input: metadata.peerMetadata.input,
-                        isEdited: isEdited
+                        isEdited: isEdited,
+                        deletesUserMessages: listModel.keptByProduct
                     ),
                     status: status,
                     isSeenByPeer: isSeenByPeer,
@@ -429,7 +432,8 @@ private extension ChatViewModelFactory {
                     messageActions: ChatMessageBubbleAction.textMessageActions(
                         for: status,
                         input: metadata.peerMetadata.input,
-                        isEdited: isEdited
+                        isEdited: isEdited,
+                        deletesUserMessages: listModel.keptByProduct
                     ),
                     status: status,
                     isSeenByPeer: isSeenByPeer,
@@ -551,7 +555,17 @@ private extension ChatViewModelFactory {
         listModel: MessageListModel,
         peerMetadata: Chat.PeerMetadata
     ) -> ChatMessageContainerConfiguration.ReplyInfo? {
-        guard let originalMessage = listModel.getMessage(by: replyContent.messageId) else {
+        let originalMessage: Chat.LocalMessage
+        switch listModel.quote(of: replyContent.messageId) {
+        case let .message(message):
+            originalMessage = message
+        case .unavailable:
+            return ChatMessageContainerConfiguration.ReplyInfo(
+                username: "",
+                preview: String(localized: .chatReplyUnavailable),
+                messageId: replyContent.messageId
+            )
+        case nil:
             return nil
         }
 
@@ -585,6 +599,8 @@ private extension ChatViewModelFactory {
                 originalText = content.welcomeMessage?.text ?? ""
             case let .versionedChatRequest(content):
                 originalText = content.ensureV1().welcomeMessage?.text ?? ""
+            case let .customRendered(data):
+                originalText = data.alt ?? String(localized: .chatReplyPlaceholder)
             default:
                 return nil
             }
@@ -736,6 +752,7 @@ private extension ChatViewModelFactory {
                 case .copy: UIAction.chatCopy { actions.copy(text) }
                 case .reaction: nil
                 case .edited: UIAction.chatEditHistory { actions.showEditHistory(messageId) }
+                case .delete: UIAction.chatDelete { actions.delete(messageId) }
                 }
             }
         }

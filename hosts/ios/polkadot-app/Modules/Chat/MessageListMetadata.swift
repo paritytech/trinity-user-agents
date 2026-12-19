@@ -25,9 +25,9 @@ struct MessageListMetadata {
         peerMetadata.input == .peerLeft
     }
 
-    /// The text that the room screen shows: the placeholder of the room while the screen shows no message.
-    func placeholder(showsMessages: Bool) -> String? {
-        showsMessages ? nil : chatMetadata.roomPlaceholder
+    /// A cached or unavailable window cannot establish that a room is empty.
+    func placeholder(showsMessages: Bool, isReady: Bool) -> String? {
+        isReady && !showsMessages ? chatMetadata.roomPlaceholder : nil
     }
 
     func isSeenByPeer(_ message: Chat.LocalMessage) -> Bool {

@@ -633,6 +633,17 @@
         }
       }
     },
+    "chat.delete" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete"
+          }
+        }
+      }
+    },
     "chat.depositAdded" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -867,6 +878,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Reply to %@"
+          }
+        }
+      }
+    },
+    "chat.reply.unavailable" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Message unavailable"
+          }
+        }
+      }
+    },
+    "chat.reply.unavailable.notice" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This message is no longer in the chat."
           }
         }
       }

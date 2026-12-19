@@ -6,17 +6,22 @@ public extension ChatViewLayout {
         let chatInputConfiguration: (any ChatInputViewConfigurationProtocol)?
         let initiallyVisibleMessageIdentifier: ItemIdentifierType?
         let firstUnreadMessageIdentifier: ItemIdentifierType?
+        let isReady: Bool
         let scrollDownConfiguration: ScrollDownButtonConfiguration
         let scrollToReactionConfiguration: ScrollToReactionButtonConfiguration
         let sections: [Section]
         let footerConfiguration: (any HashableContentConfiguration)?
         let placeholder: String?
+        /// The state of each end of the window. A room whose product keeps its messages pages; other rooms hold
+        /// every message.
+        public var paging: Paging = .complete
 
         public init(
             headerConfiguration: ChatHeaderConfiguration,
             chatInputConfiguration: (any ChatInputViewConfigurationProtocol)?,
             initiallyVisibleMessageIdentifier: ItemIdentifierType? = nil,
             firstUnreadMessageIdentifier: ItemIdentifierType? = nil,
+            isReady: Bool = true,
             scrollDownConfiguration: ScrollDownButtonConfiguration,
             scrollToReactionConfiguration: ScrollToReactionButtonConfiguration = .init(),
             sections: [Section],
@@ -30,6 +35,7 @@ public extension ChatViewLayout {
             self.sections = sections
             self.initiallyVisibleMessageIdentifier = initiallyVisibleMessageIdentifier
             self.firstUnreadMessageIdentifier = firstUnreadMessageIdentifier
+            self.isReady = isReady
             self.footerConfiguration = footerConfiguration
             self.placeholder = placeholder
         }

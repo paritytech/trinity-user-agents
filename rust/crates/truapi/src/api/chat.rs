@@ -367,8 +367,9 @@ pub trait Chat: Send + Sync {
 		Err(CallError::unavailable())
 	}
 
-	/// Apply what the user did in a room. The host asks only for a room that
-	/// the product registered with `registerUserActions`.
+	/// Apply what the user did in a room. The host asks for each room the
+	/// product keeps, and for a room the host stores once the product
+	/// registered it with `registerUserActions`.
 	///
 	/// In a room the host stores, the host keeps the message, edit or reaction
 	/// of the user itself. Answer `Acknowledged` once the product has taken the
@@ -436,10 +437,12 @@ pub trait Chat: Send + Sync {
 		Err(CallError::unavailable())
 	}
 
-	/// Receive what the user does in a room as `userAction` requests, whoever
-	/// stores the messages of the room. In a room the host stores, a message of
-	/// the user then no longer reaches `actionSubscribe` as `MessagePosted`.
-	/// Commands and actions the user triggers still do.
+	/// Receive what the user does in a room the host stores as `userAction`
+	/// requests. A message of the user then no longer reaches
+	/// `actionSubscribe` as `MessagePosted`. Commands and actions the user
+	/// triggers still do. A room the product keeps needs no registration: its
+	/// user actions reach the product anyway, and registering it only picks
+	/// the Worker that takes them.
 	///
 	/// Register after `createRoom`: each `createRoom` of the room ends the
 	/// registration, so a product registers again each time it declares the

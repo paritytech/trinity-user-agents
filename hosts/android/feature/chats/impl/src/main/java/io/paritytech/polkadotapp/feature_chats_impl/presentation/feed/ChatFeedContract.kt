@@ -55,6 +55,15 @@ interface ChatFeedContract {
     fun setChatInactive()
 
     fun onClearReply()
+
+    /** The user came near the oldest loaded message. */
+    fun onLoadOlderMessages()
+
+    /** The user came near the newest loaded message. */
+    fun onLoadNewerMessages()
+
+    /** The user asked for the newest messages of the room. */
+    fun onShowNewestMessages()
     fun onUnreadMessageVisible(message: ChatMessageUiModel)
     fun onMessageRevealComplete(messageId: ChatMessageId)
     fun onMenuClick()

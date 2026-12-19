@@ -51,8 +51,9 @@ use truapi::{
 	latest::{
 		AllocatableResource, ChatAction, ChatActions, ChatCustomBody, ChatCustomMessage,
 		ChatFeedUpdate, ChatFile, ChatIconChange, ChatMedia, ChatMediaItem, ChatMediaMeta,
-		ChatMessage, ChatMessageBody, ChatMessageContent, ChatMessageOrigin, ChatPreviewMessage,
-		ChatPreviewReaction, ChatReaction, ChatReactionSummary, ChatReply, ChatReplyPreview,
+		ChatMessage, ChatMessageBody, ChatMessageContent, ChatMessageOrigin, ChatPageAnchor,
+		ChatPreviewMessage, ChatPreviewReaction, ChatReaction, ChatReactionDetail,
+		ChatReactionSummary, ChatReply, ChatReplyPreview,
 		ChatResource, ChatRichText, ChatRoomActivity, ChatRoomBadge, ChatRoomConfig,
 		ChatRoomMetadata, ChatRoomPreview, ChatRoomRegistrationStatus, CodeFormat,
 		FundingDirection, FundingQuote, FundingQuoteRefusal, GenericError, HonourAction,
@@ -73,8 +74,9 @@ use truapi::{
 		HostSignPayloadRequest, HostSignPayloadWithLegacyAccountRequest, HostSignRawRequest,
 		HostSignRawWithLegacyAccountRequest, HostThemeSubscribeItem, ImageSource,
 		LegacyAccountTxPayload, NftPurseOwner, PocketCardSide, ProductAccountId,
-		ProductAccountTxPayload, ProductProofContext, RemotePermission, RemotePermissionRequest,
-		RingLocation,
+		ProductAccountTxPayload, ProductChatMessagesQueryRequest, ProductChatMessagesQueryResponse,
+		ProductChatReactionsQueryResponse, ProductProofContext, RemotePermission,
+		RemotePermissionRequest, RingLocation,
 	},
 	v01::HostAccountSignVrfRequest,
 };
@@ -747,6 +749,12 @@ pub const CHAT_DESCRIPTION_MAX_BYTES: usize = 1024;
 /// Largest accepted number of reaction summaries on one message.
 pub const CHAT_REACTIONS_MAX: usize = 64;
 
+/// Largest page of messages a host asks a product for.
+pub const CHAT_MESSAGES_PAGE_MAX: u32 = 100;
+
+/// Largest accepted length of a page cursor, in bytes.
+pub const CHAT_CURSOR_MAX_BYTES: usize = 1024;
+
 /// The largest file a [`ChatResource::Hop`] names: the largest the native chat sends.
 pub const CHAT_HOP_FILE_MAX_BYTES: u64 = 128 * 1024 * 1024;
 
@@ -1068,6 +1076,103 @@ pub fn validate_chat_feed_update(
 	})
 }
 
+/// Validate a message a product answers to a user action as the message it
+/// created. A media item names one of `hop_nodes`.
+pub fn validate_chat_created_message(
+	message: ChatMessage,
+	hop_nodes: &[String],
+) -> Result<ChatMessage, ChatFieldError> {
+	validate_chat_message(message, hop_nodes)
+}
+
+/// Validate a page of messages that the host asks a product for.
+///
+/// The room id and the cursor reach the product as the host has them, so a
+/// cursor the product did not write fails here rather than in the product.
+pub fn validate_chat_messages_query(
+	request: ProductChatMessagesQueryRequest,
+) -> Result<ProductChatMessagesQueryRequest, ChatFieldError> {
+	let cursor =
+		|cursor: Option<String>| cursor.map(|cursor| validate_chat_cursor("cursor", cursor)).transpose();
+	Ok(ProductChatMessagesQueryRequest {
+		room_id: check_chat_identifier("roomId", &request.room_id)?,
+		anchor: match request.anchor {
+			ChatPageAnchor::After { cursor: after } => ChatPageAnchor::After { cursor: cursor(after)? },
+			ChatPageAnchor::Before { cursor: before } => {
+				ChatPageAnchor::Before { cursor: cursor(before)? }
+			},
+		},
+		page_size: check_chat_page_size(request.page_size)?,
+	})
+}
+
+/// Validate a page of messages a product answers for a page of `page_size`.
+/// A media item names one of `hop_nodes`.
+pub fn validate_chat_messages_page(
+	page: ProductChatMessagesQueryResponse,
+	page_size: u32,
+	hop_nodes: &[String],
+) -> Result<ProductChatMessagesQueryResponse, ChatFieldError> {
+	let limit = usize::try_from(page_size).expect("a page size fits in usize");
+	check_chat_count("messages", &page.messages, limit)?;
+	let mut ids = BTreeSet::new();
+	let messages: Vec<ChatMessage> = page
+		.messages
+		.into_iter()
+		.map(|message| {
+			let message = validate_chat_message(message, hop_nodes)?;
+			if !ids.insert(message.message_id.clone()) {
+				return Err(ChatFieldError::Duplicate { field: "messageId" });
+			}
+			Ok(message)
+		})
+		.collect::<Result<_, _>>()?;
+	Ok(ProductChatMessagesQueryResponse {
+		messages,
+		next: page.next.map(|next| validate_chat_cursor("next", next)).transpose()?,
+	})
+}
+
+/// Validate who reacted to a message, as a product answers it.
+pub fn validate_chat_reactions_answer(
+	answer: ProductChatReactionsQueryResponse,
+) -> Result<ProductChatReactionsQueryResponse, ChatFieldError> {
+	let reactions: Vec<ChatReactionDetail> = answer
+		.reactions
+		.into_iter()
+		.map(|reaction| {
+			Ok(ChatReactionDetail {
+				participant_id: check_chat_identifier("participantId", &reaction.participant_id)?,
+				emoji: validate_chat_reaction_emoji("emoji", &reaction.emoji)?,
+				timestamp: reaction.timestamp,
+			})
+		})
+		.collect::<Result<_, ChatFieldError>>()?;
+	Ok(ProductChatReactionsQueryResponse { reactions })
+}
+
+/// Bound and screen an opaque page cursor.
+fn validate_chat_cursor(field: &'static str, cursor: String) -> Result<String, ChatFieldError> {
+	if cursor.len() > CHAT_CURSOR_MAX_BYTES {
+		return Err(ChatFieldError::TooLong { field, limit: CHAT_CURSOR_MAX_BYTES });
+	}
+	if cursor.chars().any(is_display_unsafe) {
+		return Err(ChatFieldError::UnsafeCharacter { field });
+	}
+	Ok(cursor)
+}
+
+fn check_chat_page_size(page_size: u32) -> Result<u32, ChatFieldError> {
+	if !(1..=CHAT_MESSAGES_PAGE_MAX).contains(&page_size) {
+		return Err(ChatFieldError::OutOfRange {
+			field: "pageSize",
+			min: 1,
+			max: CHAT_MESSAGES_PAGE_MAX.into(),
+		});
+	}
+	Ok(page_size)
+}
+
 /// Scheme a URL parser would resolve, with the characters parsers ignore
 /// removed so `java\tscript:` and a leading NUL cannot hide one.
 fn icon_scheme(candidate: &str) -> Option<String> {
@@ -1244,6 +1349,16 @@ pub enum ChatFieldError {
 	NotCanonical {
 		/// Offending field name.
 		field: &'static str,
+	},
+	/// The value is outside its accepted range.
+	#[display("{field} must be from {min} to {max}")]
+	OutOfRange {
+		/// Offending field name.
+		field: &'static str,
+		/// Smallest accepted value.
+		min: u64,
+		/// Largest accepted value.
+		max: u64,
 	},
 }
 
@@ -2958,8 +3073,10 @@ pub trait ChatPlatform: Send + Sync {
 	///
 	/// The core calls it once before each change to a room: to check that the
 	/// product hosts the room, and to read whether the host stores its
-	/// messages. The host looks the room up among the rooms of the product
-	/// only. A host that cannot read its rooms returns an error, not
+	/// messages. Before a posted message it reads the room the product names,
+	/// because a room whose product keeps its messages takes none. The host
+	/// looks the room up among the rooms of the product only. A host that
+	/// cannot read its rooms returns an error, not
 	/// [`ChatRoomState::Unknown`].
 	async fn chat_room(
 		&self,

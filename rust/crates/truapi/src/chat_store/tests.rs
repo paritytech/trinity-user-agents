@@ -16,6 +16,12 @@ use crate::{ProductId, platform::ChatPlatform};
 
 const ROOM: &str = "lobby";
 
+fn signed_in() -> Arc<SessionState> {
+	let session = SessionState::new();
+	session.set_session(crate::test_support::session_info());
+	session
+}
+
 #[test]
 fn revisions_cover_import_unread_changes_and_deletion_without_replaying_a_burst() {
 	use crate::test_support::next;
@@ -281,8 +287,7 @@ fn the_room_lifecycle_keeps_declarations_and_revision() {
 	);
 	assert_eq!(block_on(store.commit_revision()).unwrap(), after_new);
 
-	// The mobile hosts keep only the default room configuration, and so does
-	// the store: any other declaration is refused before anything changes.
+	// Reaction details are unsupported for either message source.
 	let reaction_config = ChatRoomConfig { product_source: false, reaction_details: true };
 	assert_eq!(
 		create_room(&store, &ctx, ROOM, reaction_config),
@@ -294,8 +299,7 @@ fn the_room_lifecycle_keeps_declarations_and_revision() {
 	assert_eq!(updated.config_generation, 0);
 	assert_eq!(block_on(store.commit_revision()).unwrap(), after_new);
 
-	// A product-sourced room is not supported by this store, matching the
-	// mobile hosts, and the refusal changes nothing.
+	// A refused declaration must not switch the message source.
 	let before = block_on(store.commit_revision()).unwrap();
 	let unsupported = create_room(
 		&store,
@@ -423,8 +427,7 @@ fn host_placed_room_is_upgraded_by_the_product_create_room() {
 	assert_eq!(placed.config, ChatRoomConfig::default());
 	assert_eq!(placed.config_generation, 0);
 
-	// The mobile hosts keep only the default room configuration, and so does
-	// the store: a declaration of anything else is refused before any change.
+	// The host refuses reaction details without changing the placed room.
 	let unsupported = ChatRoomConfig { product_source: false, reaction_details: true };
 	assert_eq!(
 		create_room(&store, &ctx, ROOM, unsupported),
@@ -874,20 +877,10 @@ fn feed_replies_edits_replacements_reactions_status_and_delete() {
 
 #[test]
 fn a_product_sourced_room_shows_updates_without_storing_them() {
-	let (_dir, _path, store) = open_store();
+	let (_dir, path, store) = open_store();
 	let ctx = product_ctx("source.dot");
-	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
-	// Seed a product-sourced configuration as an imported row.
-	let config = ChatRoomConfig { product_source: true, reaction_details: false }.encode();
-	let room_key = product_chat_key(&ctx.product_id, ROOM);
-	block_on(store.db.write(move |tx| {
-		tx.execute(
-			"UPDATE chat_rooms SET config = ?1 WHERE chat_key = ?2",
-			params![config, room_key],
-		)?;
-		Ok(())
-	}))
-	.unwrap();
+	let config = ChatRoomConfig { product_source: true, reaction_details: false };
+	create_room(&store, &ctx, ROOM, config).unwrap();
 	let before = block_on(store.commit_revision()).unwrap();
 	assert_eq!(
 		update(&store, &ctx, ROOM, new_message("m1", "product", "shown only")),
@@ -895,6 +888,20 @@ fn a_product_sourced_room_shows_updates_without_storing_them() {
 	);
 	assert!(messages(&store, &ctx, ROOM).is_empty());
 	assert_eq!(block_on(store.commit_revision()).unwrap(), before);
+	let badge = || chat_store_badge_projection(path.to_string_lossy().into_owned()).unwrap().total;
+	assert_eq!(badge(), 0, "a live update alone contributes nothing to the notification badge");
+	for count in [1, 0] {
+		block_on(ChatPlatform::set_chat_room_preview(
+			&store,
+			&ctx,
+			HostChatSetRoomPreviewRequest {
+				room_id: ROOM.into(),
+				preview: room_preview(Some(ChatRoomBadge::UnreadCount { count })),
+			},
+		))
+		.unwrap();
+		assert_eq!(badge(), u64::from(count), "the product supplies the count after reading");
+	}
 }
 
 #[test]
@@ -2388,4 +2395,5 @@ fn the_user_edits_their_text_and_places_and_removes_a_reaction() {
 	assert!(matches!(error, ChatStoreError::InvalidData { .. }), "{error:?}");
 }
 
+mod product_rooms;
 mod user_actions;

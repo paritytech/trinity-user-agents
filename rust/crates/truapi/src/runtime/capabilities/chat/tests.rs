@@ -1378,3 +1378,36 @@ fn a_product_without_chat_hears_no_actions() {
 		Some(Some(Err(CallError::Unsupported)))
 	);
 }
+
+// A room whose product keeps its messages takes them through `update_feed`,
+// so a posted message there is a call the product may not make, while a room
+// the host stores still takes it.
+#[test]
+fn a_room_the_product_keeps_takes_no_posted_message() {
+	let chat = RecordingHost::with_rooms(&[hosted("sourced"), hosted("stored")]);
+	let runtime = chat_runtime(chat.clone());
+	configure(
+		&chat,
+		"sourced",
+		latest::ChatRoomConfig { product_source: true, ..Default::default() },
+	);
+	let post = |room_id: &str| {
+		block_on(Chat::post_message(
+			&runtime,
+			&CallContext::default(),
+			HostChatPostMessageRequest::V2(latest::HostChatPostMessageRequest {
+				room_id: room_id.to_string(),
+				payload: latest::ChatMessageContent::Text { text: "hi".to_string() },
+				alt: None,
+			}),
+		))
+		.map(IntoLatest::into_latest)
+	};
+
+	assert_eq!(post("sourced"), Err(CallError::Denied));
+	assert_eq!(chat.calls(), Vec::<String>::new(), "the host never sees the denied message");
+	assert_eq!(
+		post("stored"),
+		Ok(latest::HostChatPostMessageResponse { message_id: "m1".to_string() })
+	);
+}

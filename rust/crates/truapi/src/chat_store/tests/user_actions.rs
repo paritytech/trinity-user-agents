@@ -9,12 +9,6 @@ use crate::host_logic::chat_rooms::ChatUserActionVerdict;
 
 const PRODUCT: &str = "actions.dot";
 
-fn signed_in() -> Arc<SessionState> {
-	let session = SessionState::new();
-	session.set_session(crate::test_support::session_info());
-	session
-}
-
 /// A store that hands its user actions to the receiver, with a room of
 /// `PRODUCT` registered for them.
 fn registered_room() -> (
@@ -25,7 +19,7 @@ fn registered_room() -> (
 ) {
 	let (dir, _path, store) = open_store();
 	let (sender, actions) = mpsc::unbounded();
-	let owner = store.install_user_actions(sink(sender), signed_in());
+	let owner = store.install_user_actions(sink(sender), signed_in(), ProductRoomRoutes::default());
 	let ctx = product_ctx(PRODUCT);
 	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
 	assert_eq!(block_on(store.register_user_actions(&ctx.product_id, ROOM, owner)), Ok(REGISTERED));
@@ -230,7 +224,7 @@ fn a_late_verdict_leaves_a_message_the_room_keeps_again_under_its_id() {
 fn a_send_the_app_stopped_during_fails_when_the_app_opens_the_store_again() {
 	let (dir, path, store) = open_store();
 	let (sender, _actions) = mpsc::unbounded();
-	store.install_user_actions(sink(sender), signed_in());
+	store.install_user_actions(sink(sender), signed_in(), ProductRoomRoutes::default());
 	let ctx = product_ctx(PRODUCT);
 	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
 	assert_eq!(register(&store, &ctx, ROOM), REGISTERED);
@@ -300,7 +294,7 @@ fn two_owners_refusing_their_edits_keep_the_last_local_body() {
 		};
 		edit("second", 10);
 		let (sender, mut later) = mpsc::unbounded();
-		store.install_user_actions(sink(sender), signed_in());
+		store.install_user_actions(sink(sender), signed_in(), ProductRoomRoutes::default());
 		if expected == "local" {
 			edit("local", 10);
 		}
@@ -327,7 +321,7 @@ fn an_older_refusal_leaves_the_reaction_the_next_owner_took() {
 	block_on(store.place_user_reaction(&ctx.product_id, ROOM, "p1", "👍")).unwrap();
 	let previous = handed(&mut earlier).pop().unwrap();
 	let (sender, mut later) = mpsc::unbounded();
-	store.install_user_actions(sink(sender), signed_in());
+	store.install_user_actions(sink(sender), signed_in(), ProductRoomRoutes::default());
 	assert_eq!(register(&store, &ctx, ROOM), REGISTERED);
 	block_on(store.remove_user_reaction(&ctx.product_id, ROOM, "p1", "👍")).unwrap();
 	block_on(store.place_user_reaction(&ctx.product_id, ROOM, "p1", "👍")).unwrap();
@@ -458,7 +452,7 @@ fn a_file_of_the_first_schema_migrates_with_its_rooms_unregistered() {
 	}
 	let store = block_on(SqliteChatStore::open(&path)).unwrap();
 	let (sender, mut actions) = mpsc::unbounded();
-	store.install_user_actions(sink(sender), signed_in());
+	store.install_user_actions(sink(sender), signed_in(), ProductRoomRoutes::default());
 	let ctx = product_ctx(PRODUCT);
 
 	let sent = send(&store, &ctx, "m1");
@@ -527,7 +521,8 @@ fn a_room_routes_only_under_the_owner_that_registered_it() {
 	// and the new runtime's Worker has not said it takes them.
 	let (_dir, store, ctx, mut earlier) = registered_room();
 	let (sender, mut later) = mpsc::unbounded();
-	let later_owner = store.install_user_actions(sink(sender), signed_in());
+	let later_owner =
+		store.install_user_actions(sink(sender), signed_in(), ProductRoomRoutes::default());
 
 	let before = send(&store, &ctx, "m1");
 	assert_eq!(register(&store, &ctx, ROOM), REGISTERED);
@@ -563,13 +558,17 @@ fn a_waiting_write_cannot_be_redirected_to_a_new_runtime_or_session() {
 			));
 			assert!(futures::poll!(&mut write).is_pending(), "the store is still busy");
 			if replace_runtime {
-				let owner = store.install_user_actions(sink(sender), signed_in());
+				let owner = store.install_user_actions(
+					sink(sender),
+					signed_in(),
+					ProductRoomRoutes::default(),
+				);
 				assert_eq!(
 					store.register_user_actions(&ctx.product_id, ROOM, owner).await,
 					Ok(REGISTERED)
 				);
 			} else {
-				let session = store.lock_owner().as_ref().unwrap().session.clone();
+				let session = store.lock_routes().owner.as_ref().unwrap().session.clone();
 				session.clear_session();
 				session.set_session(crate::test_support::session_info());
 			}
@@ -585,7 +584,7 @@ fn a_waiting_write_cannot_be_redirected_to_a_new_runtime_or_session() {
 fn a_late_refusal_settles_the_send_without_notifying_the_next_session() {
 	let (_dir, store, ctx, mut actions) = registered_room();
 	send(&store, &ctx, "m1");
-	let session = store.lock_owner().as_ref().unwrap().session.clone();
+	let session = store.lock_routes().owner.as_ref().unwrap().session.clone();
 	session.clear_session();
 	session.set_session(crate::test_support::session_info());
 	let mut notices = store.subscribe_refusals(&ctx.product_id, ROOM);
@@ -599,7 +598,8 @@ fn an_owner_that_was_replaced_neither_registers_nor_releases_the_store() {
 	let (_dir, store, ctx, _earlier) = registered_room();
 	let earlier_owner = store.user_action_owner().unwrap();
 	let (sender, mut later) = mpsc::unbounded();
-	let later_owner = store.install_user_actions(sink(sender), signed_in());
+	let later_owner =
+		store.install_user_actions(sink(sender), signed_in(), ProductRoomRoutes::default());
 
 	let registration = block_on(store.register_user_actions(&ctx.product_id, ROOM, earlier_owner));
 	store.release_user_actions(earlier_owner);
@@ -620,7 +620,7 @@ fn an_action_its_stopped_owner_hands_back_is_refused() {
 	let ctx = product_ctx(PRODUCT);
 	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
 	update(&store, &ctx, ROOM, new_message("p1", "contact", "hello")).unwrap();
-	store.install_user_actions(Box::new(Some), signed_in());
+	store.install_user_actions(Box::new(Some), signed_in(), ProductRoomRoutes::default());
 	assert_eq!(register(&store, &ctx, ROOM), REGISTERED);
 
 	let sent = send(&store, &ctx, "m1");

@@ -14,18 +14,27 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.productIdFromCha
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.toProductRoomRef
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ChatMessageUiModel
 import io.paritytech.polkadotapp.feature_chats_impl.domain.error.QuotedMessageUnavailableError
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatMessagePage
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatMessageSearchHit
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatPagingState
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.LastMessageSummary
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.MessageEditHistoryItem
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ReplyQuotes
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onEmpty
 import kotlinx.coroutines.flow.retryWhen
 import timber.log.Timber
@@ -34,9 +43,12 @@ import uniffi.truapi.ChatStoreException
 import uniffi.truapi.LegacyRoomOwnership
 import uniffi.truapi.NativeChatMessage
 import uniffi.truapi.NativeChatRefusal
+import uniffi.truapi.NativeChatRefusedAction
 import uniffi.truapi.NativeChatRoom
 import uniffi.truapi.NativeChatSendRoute
 import uniffi.truapi.NativeChatStore
+import uniffi.truapi.NativeProductRoomActionOutcome
+import uniffi.truapi.NativeProductRoomWindow
 import uniffi.truapi.ProductId
 import uniffi.truapi.chatRoomIconText
 import javax.inject.Inject
@@ -49,11 +61,16 @@ import javax.inject.Singleton
  * Message identity in the app is the product-visible message id (`message_id`), which is also
  * what replies quote and what renderers receive. Operations the store addresses by its stored id
  * translate through the room's messages.
+ *
+ * A room whose product keeps its messages stores none of them: its flows follow the window the core
+ * holds while a screen shows the room, and the user's actions in it go to that window.
  */
 @Singleton
 class RustProductChatReader @Inject constructor(
     private val access: ProductChatStoreAccess,
 ) {
+    private val productKept = ProductKeptRooms(access, CoroutineScope(SupervisorJob() + Dispatchers.Default))
+
     /**
      * The product room a chat id names when the Rust store serves it, or null for a contact chat, a
      * roomless extension chat, a non-product extension, or a legacy product room whose import failed
@@ -101,9 +118,19 @@ class RustProductChatReader @Inject constructor(
             .distinctUntilChanged()
 
     fun messagesFlow(chatId: ChatId, roomRef: ProductRoomRef): Flow<List<ChatMessage>> =
-        observe(emptyList()) { store ->
-            allMessages(store, roomRef).map { message -> message.toChatMessage(chatId, roomRef.extensionId) }.asReversed()
-        }.distinctUntilChanged()
+        messagePageFlow(chatId, roomRef).map { it.messages }.distinctUntilChanged()
+
+    fun messagePageFlow(chatId: ChatId, roomRef: ProductRoomRef): Flow<ChatMessagePage> =
+        whereMessagesAre(
+            roomRef,
+            keptByProduct = { window -> window.toMessagePage(chatId, roomRef.extensionId) },
+            stored = {
+                observe(ChatMessagePage(emptyList(), isReady = false)) { store ->
+                    val messages = allMessages(store, roomRef).map { message -> message.toChatMessage(chatId, roomRef.extensionId) }
+                    ChatMessagePage(messages.asReversed(), isReady = true)
+                }
+            },
+        )
 
     fun messageFlow(chatId: ChatId, roomRef: ProductRoomRef, messageId: ChatMessageId): Flow<ChatMessage?> =
         messagesFlow(chatId, roomRef)
@@ -111,35 +138,63 @@ class RustProductChatReader @Inject constructor(
             .distinctUntilChanged()
 
     fun revisionsFlow(chatId: ChatId, roomRef: ProductRoomRef): Flow<Map<ChatMessageId, MessageRevision>> =
-        observe(emptyMap()) { store ->
-            allMessages(store, roomRef)
-                .filter { it.editedAt != null }
-                .associate { message ->
-                    message.messageId to MessageRevision(
-                        messageId = message.messageId,
-                        content = message.toChatMessage(chatId, roomRef.extensionId).content,
-                        chatId = chatId,
-                        timestamp = message.editedAt?.toLong() ?: message.timestamp.toLong(),
-                    )
+        whereMessagesAre(
+            roomRef,
+            keptByProduct = { window -> window.toRevisions(chatId, roomRef.extensionId) },
+            stored = {
+                observe(emptyMap()) { store ->
+                    allMessages(store, roomRef)
+                        .filter { it.editedAt != null }
+                        .associate { message ->
+                            message.messageId to MessageRevision(
+                                messageId = message.messageId,
+                                content = message.toChatMessage(chatId, roomRef.extensionId).content,
+                                chatId = chatId,
+                                timestamp = message.editedAt?.toLong() ?: message.timestamp.toLong(),
+                            )
+                        }
                 }
-        }.distinctUntilChanged()
+            },
+        )
 
     fun reactionSummariesFlow(
         roomRef: ProductRoomRef,
     ): Flow<Map<ChatMessageId, List<ChatMessageUiModel.Reaction>>> =
-        observe(emptyMap()) { store ->
-            allMessages(store, roomRef)
-                .filter { it.reactions.isNotEmpty() }
-                .associate { message ->
-                    message.messageId to message.reactions.map { summary ->
-                        ChatMessageUiModel.Reaction(
-                            count = summary.count.toInt(),
-                            emoji = summary.emoji,
-                            reactedByUser = summary.reactedByUser,
-                        )
-                    }
+        whereMessagesAre(
+            roomRef,
+            keptByProduct = { window -> window.toReactionSummaries() },
+            stored = {
+                observe(emptyMap()) { store ->
+                    allMessages(store, roomRef)
+                        .filter { it.reactions.isNotEmpty() }
+                        .associate { message ->
+                            message.messageId to message.reactions.map { summary ->
+                                ChatMessageUiModel.Reaction(
+                                    count = summary.count.toInt(),
+                                    emoji = summary.emoji,
+                                    reactedByUser = summary.reactedByUser,
+                                )
+                            }
+                        }
                 }
-        }.distinctUntilChanged()
+            },
+        )
+
+    /** The ends of the window of a room whose product keeps its messages; a room the store keeps is complete. */
+    fun pagingFlow(roomRef: ProductRoomRef): Flow<ChatPagingState> =
+        whereMessagesAre(
+            roomRef,
+            keptByProduct = { window -> window.toPaging() },
+            stored = { flowOf(ChatPagingState.COMPLETE) },
+        )
+
+    /** What the replies of a room whose product keeps its messages quote outside the window; a room the store keeps has none. */
+    fun replyQuotesFlow(chatId: ChatId, roomRef: ProductRoomRef): Flow<ReplyQuotes> =
+        whereMessagesAre(
+            roomRef,
+            keptByProduct = { window -> window.toReplyQuotes(chatId, roomRef.extensionId) },
+            stored = { flowOf(ReplyQuotes.NONE) },
+        )
 
     fun summariesFlow(extensionIds: List<ChatExtensionId>): Flow<List<LastMessageSummary>> =
         observe(emptyList()) { store ->
@@ -161,10 +216,51 @@ class RustProductChatReader @Inject constructor(
         }.distinctUntilChanged()
 
     /** Each refusal of the product of the room from now on; nothing when the store is unavailable. */
-    fun refusalsFlow(roomRef: ProductRoomRef): Flow<NativeChatRefusal> = flow {
-        val store = access.awaitStore() ?: return@flow
-        emitAll(store.refusals(roomRef.productId, roomRef.roomId))
+    fun refusalsFlow(roomRef: ProductRoomRef): Flow<NativeChatRefusal> = merge(
+        flow {
+            val store = access.awaitStore() ?: return@flow
+            emitAll(store.refusals(roomRef.productId, roomRef.roomId))
+        },
+        productKept.refusals(roomRef),
+    )
+
+    /**
+     * Sends a text in a room whose product keeps its messages: true when the product took it. Null for a room whose
+     * messages the store keeps. A room no screen has open refuses the text.
+     */
+    suspend fun sendToProductKeptRoom(roomRef: ProductRoomRef, text: String, replyTo: ChatMessageId?): Boolean? {
+        val outcome = productKept.send(roomRef, text, replyTo)
+        if (outcome is NativeProductRoomActionOutcome.QuoteUnavailable) throw QuotedMessageUnavailableError()
+        if (outcome != null) return outcome is NativeProductRoomActionOutcome.Done
+        return if (refusedUnopened(roomRef, messageId = "", NativeChatRefusedAction.MESSAGE)) false else null
     }
+
+    /** False for a room whose messages the store keeps. */
+    suspend fun editInProductKeptRoom(roomRef: ProductRoomRef, messageId: ChatMessageId, text: String): Boolean =
+        productKept.edit(roomRef, messageId, text) || refusedUnopened(roomRef, messageId, NativeChatRefusedAction.EDIT)
+
+    /** Deletes a message of the user in a room whose product keeps its messages; false for a room the store keeps. */
+    suspend fun deleteInProductKeptRoom(roomRef: ProductRoomRef, messageId: ChatMessageId): Boolean =
+        productKept.delete(roomRef, messageId) || refusedUnopened(roomRef, messageId, NativeChatRefusedAction.DELETE)
+
+    /** Whether the product of the room keeps its messages, as its configuration says now and from then on. */
+    fun keptByProductFlow(roomRef: ProductRoomRef): Flow<Boolean> = productSourceFlow(roomRef)
+
+    /** Toggles the user's reaction where the core applies the toggle. False for a room whose messages the store keeps. */
+    suspend fun toggleProductKeptReaction(roomRef: ProductRoomRef, messageId: ChatMessageId, emoji: String): Boolean =
+        productKept.toggleReaction(roomRef, messageId, emoji) ||
+            refusedUnopened(roomRef, messageId, NativeChatRefusedAction.REACTION)
+
+    suspend fun loadOlderMessages(roomRef: ProductRoomRef) = productKept.loadOlder(roomRef)
+
+    suspend fun loadNewerMessages(roomRef: ProductRoomRef) = productKept.loadNewer(roomRef)
+
+    /** Replaces the window with the newest page of the room. */
+    fun showNewestMessages(roomRef: ProductRoomRef) = productKept.reload(roomRef)
+
+    /** Pages until the window holds the message. False for a room that does not page, or that has no such message. */
+    suspend fun jumpToMessage(roomRef: ProductRoomRef, messageId: ChatMessageId): Boolean =
+        productKept.jumpTo(roomRef, messageId)
 
     fun placeholderFlow(roomRef: ProductRoomRef): Flow<String?> =
         metadataFlow(roomRef).map { it.placeholder }.distinctUntilChanged()
@@ -224,6 +320,7 @@ class RustProductChatReader @Inject constructor(
 
     suspend fun markSeenForMessageIds(roomRef: ProductRoomRef, messageIds: List<ChatMessageId>) {
         if (messageIds.isEmpty()) return
+        if (productKept.markSeen(roomRef, messageIds)) return
         val store = access.awaitStore() ?: return
         attempt("mark visible messages seen") {
             store.markMessagesSeen(roomRef.productId, roomRef.roomId, messageIds, messageIds)
@@ -317,6 +414,39 @@ class RustProductChatReader @Inject constructor(
         }
         return hits
     }
+
+    /**
+     * [keptByProduct] of the window a screen shows while the product of the room keeps its messages, else [stored]. A
+     * room that moves its messages either way changes source at once.
+     */
+    private fun <T> whereMessagesAre(
+        roomRef: ProductRoomRef,
+        keptByProduct: (NativeProductRoomWindow) -> T,
+        stored: () -> Flow<T>,
+    ): Flow<T> = productSourceFlow(roomRef)
+        .flatMapLatest { productKeeps ->
+            if (productKeeps) {
+                productKept.windows(roomRef).map { window -> keptByProduct(window) }
+            } else {
+                stored()
+            }
+        }
+        .distinctUntilChanged()
+
+    /**
+     * True when the product of the room keeps its messages, after telling the user it did not take [action]: no screen
+     * had the room open, as while it opens. The store refuses the user's writes for such a room.
+     */
+    private suspend fun refusedUnopened(roomRef: ProductRoomRef, messageId: ChatMessageId, action: NativeChatRefusedAction): Boolean {
+        val store = access.awaitStore() ?: return false
+        val keptByProduct = attempt("room") { store.room(roomRef.productId, roomRef.roomId) }?.config?.productSource == true
+        if (keptByProduct) productKept.refuseUnopened(roomRef, messageId, action)
+        return keptByProduct
+    }
+
+    private fun productSourceFlow(roomRef: ProductRoomRef): Flow<Boolean> =
+        observe(false) { store -> store.room(roomRef.productId, roomRef.roomId)?.config?.productSource == true }
+            .distinctUntilChanged()
 
     private suspend fun requireStore(): NativeChatStore =
         access.awaitStore() ?: throw IllegalStateException("The Rust chat store is unavailable")

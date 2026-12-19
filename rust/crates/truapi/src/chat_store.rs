@@ -16,6 +16,7 @@
 //! open the file read-only and never migrate or boot the runtime.
 
 mod migration;
+mod product_rooms;
 
 use core::fmt;
 use std::{
@@ -63,12 +64,20 @@ use crate::{
 	unix_time::current_unix_millis,
 };
 
+use product_rooms::ProductRoomKey;
+pub use product_rooms::{
+	NativeProductRoom, NativeProductRoomActionOutcome, NativeProductRoomEdge,
+	NativeProductRoomMessage, NativeProductRoomObserver, NativeProductRoomPage,
+	NativeProductRoomReactions, NativeProductRoomReadiness, NativeProductRoomWindow,
+	ProductRoomActionAnswer, ProductRoomHub, ProductRoomLink, ProductRoomPageAnswer,
+	ProductRoomReactionsAnswer, ProductRoomRoutes,
+};
+
 pub use migration::CHAT_SCHEMA_VERSION;
 
-/// What this store keeps of a room configuration. The mobile hosts refuse a
-/// configuration other than the default, so the store refuses it too.
+/// The native hosts page product rooms but do not show who reacted.
 const CHAT_HOST_SUPPORT: ChatHostRoomSupport =
-	ChatHostRoomSupport { product_source: false, reaction_details: false };
+	ChatHostRoomSupport { product_source: true, reaction_details: false };
 
 const BUSY_TIMEOUT: core::time::Duration = core::time::Duration::from_secs(5);
 
@@ -114,6 +123,14 @@ pub enum ChatStoreError {
 		/// What conflicted.
 		reason: String,
 	},
+	/// The host stores the messages of this room: read and write them
+	/// through the store.
+	#[error("the host stores the messages of this chat room")]
+	HostStoredRoom,
+	/// The product keeps the messages of this room: open it with
+	/// `open_product_room`.
+	#[error("the product keeps the messages of this chat room")]
+	ProductStoredRoom,
 }
 
 impl From<DbError> for ChatStoreError {
@@ -324,6 +341,9 @@ pub enum NativeChatRefusedAction {
 	Edit,
 	/// A reaction placed or removed, now undone.
 	Reaction,
+	/// A delete of a message of the user in a room whose product keeps its
+	/// messages. The message stays.
+	Delete,
 }
 
 /// A refusal of the product to show the user of the room while it is open.
@@ -952,6 +972,24 @@ impl NativeChatStore {
 		}))
 	}
 
+	/// Open the screen of a room whose product keeps its messages, and show
+	/// `observer` its window: the page kept from the last open at once, then
+	/// the newest page the product gives. The host keeps none of these
+	/// messages in its database. Close the room when the screen goes.
+	///
+	/// Fails with `UnknownRoom` for a room the product does not host,
+	/// `HostStoredRoom` for a room whose messages the host stores, and
+	/// `NotConfigured` until the runtime reaches the products of this store.
+	pub async fn open_product_room(
+		&self,
+		product_id: ProductId,
+		room_id: String,
+		observer: Arc<dyn NativeProductRoomObserver>,
+	) -> Result<Arc<NativeProductRoom>, ChatStoreError> {
+		let key = ProductRoomKey { product_id, room_id };
+		product_rooms::open_product_room(&self.store, key, observer).await
+	}
+
 	/// Import one existing native product room with its history into the
 	/// store, in one transaction.
 	///
@@ -1055,11 +1093,12 @@ impl NativeChatStore {
 #[derive(Clone)]
 pub struct SqliteChatStore {
 	db: Db,
+	room_support: ChatHostRoomSupport,
 	subscriptions: Arc<Mutex<Vec<RoomSubscription>>>,
 	/// The runtime the store hands its user actions to: the one that
 	/// installed itself last, until it stops. Without one, no room takes the
 	/// user-action route.
-	user_actions: Arc<Mutex<Option<UserActionOwner>>>,
+	routes: Arc<Mutex<ChatRoutes>>,
 	/// Only Worker handles expire on takeover. Native writes and verdicts
 	/// on already sent actions use the shared store directly.
 	worker_owner: Option<i64>,
@@ -1069,6 +1108,15 @@ pub struct SqliteChatStore {
 	user_action_order: Arc<async_lock::Mutex<PendingUndos>>,
 	/// Who hears the refusals of each room while the user has it open.
 	refusals: Arc<Mutex<Vec<RefusalSubscription>>>,
+}
+
+/// Replace the sender and the product rooms together. A screen or feed
+/// already in flight keeps its original hub, never the next owner's cache.
+#[derive(Default)]
+struct ChatRoutes {
+	owner: Option<UserActionOwner>,
+	/// The rooms whose product keeps their messages, in memory only.
+	product_rooms: ProductRoomRoutes,
 }
 
 struct RefusalSubscription {
@@ -1123,11 +1171,23 @@ impl SqliteChatStore {
 		Ok(Self {
 			db,
 			subscriptions: Arc::new(Mutex::new(Vec::new())),
-			user_actions: Arc::new(Mutex::new(None)),
+			routes: Arc::default(),
 			worker_owner: None,
 			user_action_order: Arc::default(),
 			refusals: Arc::new(Mutex::new(Vec::new())),
+			room_support: CHAT_HOST_SUPPORT,
 		})
+	}
+
+	/// The rooms of this store whose product keeps their messages.
+	pub fn product_rooms(&self) -> Arc<ProductRoomHub> {
+		let mut routes = self.lock_routes();
+		if let Some(id) = self.worker_owner &&
+			routes.owner.as_ref().is_none_or(|owner| owner.id != id)
+		{
+			return Arc::default();
+		}
+		routes.product_rooms.hub()
 	}
 
 	/// The refusals of `room_id` of `product_id` from now on. A refusal made
@@ -1138,19 +1198,25 @@ impl SqliteChatStore {
 		room_id: &str,
 	) -> mpsc::UnboundedReceiver<NativeChatRefusal> {
 		let (sender, receiver) = mpsc::unbounded();
-		let subscription =
-			RefusalSubscription { product_id: product_id.clone(), room_id: room_id.to_owned(), sender };
+		let subscription = RefusalSubscription {
+			product_id: product_id.clone(),
+			room_id: room_id.to_owned(),
+			sender,
+		};
 		self.refusals.lock().expect("chat refusals lock poisoned").push(subscription);
 		receiver
 	}
 
 	fn publish_refusal(&self, product_id: &ProductId, room_id: &str, refusal: NativeChatRefusal) {
-		self.refusals.lock().expect("chat refusals lock poisoned").retain(|subscription| {
-			if subscription.product_id != *product_id || subscription.room_id != room_id {
-				return !subscription.sender.is_closed();
-			}
-			subscription.sender.unbounded_send(refusal.clone()).is_ok()
-		});
+		self.refusals
+			.lock()
+			.expect("chat refusals lock poisoned")
+			.retain(|subscription| {
+				if subscription.product_id != *product_id || subscription.room_id != room_id {
+					return !subscription.sender.is_closed();
+				}
+				subscription.sender.unbounded_send(refusal.clone()).is_ok()
+			});
 	}
 
 	/// Hand every user action the store makes from now on to `sink`, and
@@ -1160,31 +1226,41 @@ impl SqliteChatStore {
 	/// user-action route until a Worker registers them with the new owner;
 	/// actions already handed to the earlier owner stay with it, which sends
 	/// none of them from now on.
-	pub fn install_user_actions(&self, sink: UserActionSink, session: Arc<SessionState>) -> i64 {
+	pub fn install_user_actions(
+		&self,
+		sink: UserActionSink,
+		session: Arc<SessionState>,
+		product_rooms: ProductRoomRoutes,
+	) -> i64 {
 		// Above 1, which no earlier registration holds, and fresh for each
 		// ownership, also across processes.
 		let id = i64::try_from(rand::random::<u64>() >> 2).unwrap_or(i64::MAX) + 2;
-		*self.lock_owner() = Some(UserActionOwner { id, session, sink });
+		let routes = ChatRoutes { owner: Some(UserActionOwner { id, session, sink }), product_rooms };
+		let previous = core::mem::replace(&mut *self.lock_routes(), routes);
+		previous.product_rooms.retired().cancel();
 		id
 	}
 
 	/// End the ownership `owner`, when it still holds the store. A later
 	/// owner keeps the store.
 	pub fn release_user_actions(&self, owner: i64) {
-		let mut current = self.lock_owner();
-		if current.as_ref().is_some_and(|current| current.id == owner) {
-			*current = None;
+		let mut current = self.lock_routes();
+		if current.owner.as_ref().is_none_or(|current| current.id != owner) {
+			return;
 		}
+		let previous = core::mem::take(&mut *current);
+		drop(current);
+		previous.product_rooms.retired().cancel();
 	}
 
-	fn lock_owner(&self) -> std::sync::MutexGuard<'_, Option<UserActionOwner>> {
-		self.user_actions.lock().expect("chat user action owner lock poisoned")
+	fn lock_routes(&self) -> std::sync::MutexGuard<'_, ChatRoutes> {
+		self.routes.lock().expect("chat user action owner lock poisoned")
 	}
 
 	/// The ownership a room must have registered under to take the
 	/// user-action route now.
 	fn user_action_owner(&self) -> Option<i64> {
-		self.lock_owner().as_ref().map(|owner| owner.id)
+		self.lock_routes().owner.as_ref().map(|owner| owner.id)
 	}
 
 	/// Whether the ownership `owner` still holds the store's user actions.
@@ -1203,11 +1279,11 @@ impl SqliteChatStore {
 	/// or a reaction is undone.
 	async fn submit(&self, pending: &mut PendingUndos, actions: Vec<PendingChatUserAction>) {
 		let unsent: Vec<PendingChatUserAction> = {
-			let owner = self.lock_owner();
+			let routes = self.lock_routes();
 			actions
 				.into_iter()
 				.filter_map(|action| pending.track(action))
-				.filter_map(|action| match (owner.as_ref(), &action.origin) {
+				.filter_map(|action| match (routes.owner.as_ref(), &action.origin) {
 					(Some(current), Some(origin)) if current.id == origin.owner => (current.sink)(action),
 					_ => Some(action),
 				})
@@ -1259,7 +1335,8 @@ impl SqliteChatStore {
 		T: Send + 'static,
 	{
 		let origin = self
-			.lock_owner()
+			.lock_routes()
+			.owner
 			.as_ref()
 			.map(|owner| UserActionOrigin { owner: owner.id, session: owner.session.lifetime() });
 		let mut order = self.user_action_order.lock().await;
@@ -1527,8 +1604,7 @@ impl SqliteChatStore {
 		let message_id = message_id.to_owned();
 		self
 			.write_user_action(move |conn, origin| {
-				let room =
-					load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
+				let room = host_stored_room(conn, &product, &room_id)?;
 				let stored_id = resolve_message_id(conn, &room.chat_key, &message_id)?;
 				let current = load_message_row(conn, &room.chat_key, &stored_id)?
 					.ok_or(ChatStoreError::UnknownMessage)?;
@@ -1597,8 +1673,7 @@ impl SqliteChatStore {
 		let emoji = emoji.to_owned();
 		self
 			.write_user_action(move |conn, origin| {
-				let room =
-					load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
+				let room = host_stored_room(conn, &product, &room_id)?;
 				let stored_id = resolve_message_id(conn, &room.chat_key, &message_id)?;
 				let inserted = conn.execute(
 					"INSERT OR IGNORE INTO chat_message_reactions (stored_id, participant_id, emoji, seen) VALUES (?1, 'user', ?2, 1)",
@@ -1633,8 +1708,7 @@ impl SqliteChatStore {
 		let emoji = emoji.to_owned();
 		self
 			.write_user_action(move |conn, origin| {
-				let room =
-					load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
+				let room = host_stored_room(conn, &product, &room_id)?;
 				let stored_id = resolve_message_id(conn, &room.chat_key, &message_id)?;
 				let deleted = conn.execute(
 					"DELETE FROM chat_message_reactions WHERE stored_id = ?1 AND participant_id = 'user' AND emoji = ?2",
@@ -1671,8 +1745,7 @@ impl SqliteChatStore {
 		let room_id = room_id.to_owned();
 		self
 			.write_user_action(move |conn, origin| {
-				let room =
-					load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
+				let room = host_stored_room(conn, &product, &room_id)?;
 				let stored_id = match message_id {
 					Some(id) if !id.is_empty() => id,
 					Some(_) => {
@@ -1757,8 +1830,7 @@ impl SqliteChatStore {
 		let room_id = room_id.to_owned();
 		self
 			.write_user_action(move |conn, origin| {
-				let room =
-					load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
+				let room = host_stored_room(conn, &product, &room_id)?;
 				let seen = unread_from_others(conn, &room.chat_key, through_order)?;
 				let messages = conn.execute(
 					"UPDATE chat_messages SET unread = 0 WHERE chat_key = ?1 AND unread = 1 AND (?2 IS NULL OR order_seq <= ?2)",
@@ -1795,7 +1867,7 @@ impl SqliteChatStore {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
 		self.write_user_action(move |conn, origin| {
-			let room = load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
+			let room = host_stored_room(conn, &product, &room_id)?;
 			let resolve = |ids: Vec<String>| -> Result<Vec<String>, ChatStoreError> {
 				let mut stored = Vec::new();
 				for id in ids {
@@ -2048,6 +2120,8 @@ impl SqliteChatStore {
 		room_id: &str,
 	) -> Result<bool, ChatStoreError> {
 		let product = product_id.clone();
+		let key = ProductRoomKey { product_id: product_id.clone(), room_id: room_id.to_owned() };
+		let rooms = self.product_rooms();
 		let room_id = room_id.to_owned();
 		let deleted = self
 			.write(move |conn| {
@@ -2062,6 +2136,7 @@ impl SqliteChatStore {
 			})
 			.await?;
 		if deleted {
+			rooms.reset(&key);
 			self.publish_room_list(product_id.clone()).await;
 		}
 		Ok(deleted)
@@ -2075,30 +2150,46 @@ impl SqliteChatStore {
 	) -> Result<ChatFeedOutcome, GenericError> {
 		let product_id = product.product_id.clone();
 		let HostChatUpdateFeedRequest { room_id, update } = request;
-		self.write(move |conn| {
-			let prepared = prepare_chat_feed_update(update);
-			let snapshot = read_feed_snapshot(conn, &product_id, &room_id, prepared.read())?;
-			match chat_feed_decision(&prepared, snapshot.as_ref()) {
-				Err(_) => Err(ChatStoreError::InvalidData {
-					reason: format!(
-						"the store read messages that room {room_id} was not asked for"
-					),
-				}),
-				Ok(ChatFeedDecision::Refuse { error }) => Ok(ChatFeedOutcome::Refused { error }),
-				Ok(ChatFeedDecision::Apply { write: ChatFeedWrite::Nothing }) => {
-					Ok(ChatFeedOutcome::Applied)
-				},
-				Ok(ChatFeedDecision::Apply { write }) => {
-					let room = load_room(conn, &product_id, &room_id)?
-						.ok_or(ChatStoreError::UnknownRoom)?;
-					apply_feed_write(conn, &room, write, prepared.update())?;
-					bump_revision(conn)?;
-					Ok(ChatFeedOutcome::Applied)
-				},
-			}
-		})
-		.await
-		.map_err(store_error)
+		let rooms = self.product_rooms();
+		let key = ProductRoomKey { product_id: product_id.clone(), room_id: room_id.clone() };
+		let (outcome, product_kept) = self
+			.write(move |conn| {
+				let prepared = prepare_chat_feed_update(update);
+				let snapshot = read_feed_snapshot(conn, &product_id, &room_id, prepared.read())?;
+				// The product keeps the messages of this room: the update goes
+				// to its open screens, never to the database.
+				let product_kept = snapshot
+					.as_ref()
+					.is_some_and(|room| !room.persist)
+					.then(|| prepared.update().clone());
+				let outcome = match chat_feed_decision(&prepared, snapshot.as_ref()) {
+					Err(_) => {
+						return Err(ChatStoreError::InvalidData {
+							reason: format!(
+								"the store read messages that room {room_id} was not asked for"
+							),
+						});
+					},
+					Ok(ChatFeedDecision::Refuse { error }) => ChatFeedOutcome::Refused { error },
+					Ok(ChatFeedDecision::Apply { write: ChatFeedWrite::Nothing }) => {
+						ChatFeedOutcome::Applied
+					},
+					Ok(ChatFeedDecision::Apply { write }) => {
+						let room = load_room(conn, &product_id, &room_id)?
+							.ok_or(ChatStoreError::UnknownRoom)?;
+						apply_feed_write(conn, &room, write, prepared.update())?;
+						bump_revision(conn)?;
+						ChatFeedOutcome::Applied
+					},
+				};
+				Ok((outcome, product_kept))
+			})
+			.await
+			.map_err(store_error)?;
+		if let (ChatFeedOutcome::Applied, Some(update)) = (&outcome, product_kept) {
+			rooms.publish_feed(&key, update);
+		}
+		Ok(outcome)
 	}
 }
 
@@ -2111,7 +2202,10 @@ impl ChatPlatform for SqliteChatStore {
 		request: HostChatCreateRoomRequest,
 	) -> Result<ChatRoomRegistrationStatus, HostChatCreateRoomError> {
 		let product_id = product.product_id.clone();
+		let key = ProductRoomKey { product_id: product_id.clone(), room_id: room_id.clone() };
 		let HostChatCreateRoomRequest { name, icon, config, .. } = request;
+		let rooms = self.product_rooms();
+		let support = self.room_support;
 		let result = self
 			.write(move |conn| {
 				if legacy_room_blocked(conn, &product_id, &room_id)? {
@@ -2125,11 +2219,7 @@ impl ChatPlatform for SqliteChatStore {
 				let icon_bytes = icon.as_ref().map(Encode::encode);
 				let existing = load_room(conn, &product_id, &room_id)?;
 				let stored_config = existing.as_ref().and_then(|room| room.config.clone());
-				let decision = chat_room_config_decision(
-					stored_config,
-					config,
-					CHAT_HOST_SUPPORT,
-				);
+				let decision = chat_room_config_decision(stored_config, config, support);
 				let status = if let Some(existing) = existing {
 					let (config_bytes, config_generation, discard_history) = match decision {
 						ChatRoomConfigDecision::Unsupported => {
@@ -2184,7 +2274,10 @@ impl ChatPlatform for SqliteChatStore {
 						)?;
 						bump_revision(conn)?;
 					}
-					ChatRoomRegistrationStatus::Exists
+					// A new configuration can move the messages of the room to
+					// another store, so the open screens of the room start again.
+					let reset = config_generation != existing.config_generation;
+					(ChatRoomRegistrationStatus::Exists, reset)
 				} else {
 					let (config_bytes, config_generation): (Option<Vec<u8>>, u32) = match decision {
 						ChatRoomConfigDecision::Unsupported => {
@@ -2208,13 +2301,16 @@ impl ChatPlatform for SqliteChatStore {
 						],
 					)?;
 					bump_revision(conn)?;
-					ChatRoomRegistrationStatus::New
+					(ChatRoomRegistrationStatus::New, false)
 				};
 				Ok(status)
 			})
 			.await;
 		match result {
-			Ok(status) => {
+			Ok((status, reset)) => {
+				if reset {
+					rooms.reset(&key);
+				}
 				if status == ChatRoomRegistrationStatus::New {
 					self.publish_room_list(product.product_id.clone()).await;
 				}
@@ -2531,6 +2627,22 @@ fn message_row_from(row: &Row<'_>) -> rusqlite::Result<MessageRow> {
 		revision_edited_at: row.get::<_, Option<i64>>(16)?.map(to_u64),
 		reply_to_pending: row.get(17)?,
 	})
+}
+
+/// The room `room_id` of `product_id`, when the host stores its messages. The
+/// user's messages, edits, reactions and seen marks of a room whose product
+/// keeps its messages never reach the database: they go to the product
+/// through its open screen.
+fn host_stored_room(
+	conn: &Connection,
+	product_id: &ProductId,
+	room_id: &str,
+) -> Result<RoomRow, ChatStoreError> {
+	let room = load_room(conn, product_id, room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
+	if room_config(&room).product_source {
+		return Err(ChatStoreError::ProductStoredRoom);
+	}
+	Ok(room)
 }
 
 fn load_room(

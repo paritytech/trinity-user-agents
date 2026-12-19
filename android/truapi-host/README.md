@@ -151,6 +151,22 @@ that had them before. Keep one store handle for the process and install it on
 each runtime the app builds: a room routes user actions again once a Worker of
 the new runtime registers it.
 
+A room whose configuration sets `productSource` stores no messages. Open its
+screen with `openProductRoom(productId, roomId, observer)`. The observer's `onWindow` gets the
+window the core holds: the page kept from the last open at once, then the
+product's newest page and its feed updates. On `onClosed`, discard the window.
+Read the room again only if `ownerChanged()` is false. Call
+`loadOlder` and `loadNewer` when the user scrolls near an end, and `jumpTo` for
+a quoted message outside the window. Draw the quote of such a message from the
+reply's `preview`; a reply without one quotes a message the product no longer
+has. Send the user's actions with `sendText`,
+`edit`, `toggleReaction` and `delete`; each answers how the product took it, and
+a `Refused` reason can quote the user, so never log it. Report what the user
+saw with `markSeen`. When the screen goes, call `closeRoom()`, then free the handle with `close()`. These rooms take the
+user's actions without `registerUserActions`. `createRoom` accepts
+`productSource: true` but refuses `reactionDetails: true`. Restore the user's
+draft when a reply returns `QuoteUnavailable`.
+
 Before a host switches product rooms to the store, it imports each existing
 native product room once with `NativeChatStore.importProductRoom`. The import
 stores the room and its history in one transaction, keeps the exact room,

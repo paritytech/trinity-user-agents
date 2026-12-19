@@ -13,6 +13,10 @@ protocol ChatViewProtocol: ControllerBackedProtocol {
     func showReply(messageId: String, username: String, text: String)
     func showEdit(messageId: String, currentText: String)
     func showReactionDetails(viewModel: ReactionDetailsViewModel)
+    /// Scrolls to the message now, or when it arrives in the window.
+    func scrollToMessage(_ messageId: String)
+    /// Stops waiting for a message the room does not hold.
+    func cancelScroll(toMessage messageId: String)
     func restoreUnsentText(_ text: String)
 }
 
@@ -33,6 +37,12 @@ protocol ChatPresenterProtocol: AnyObject {
     func onReply(for messageId: String)
     func onScrollToBottom()
     func onScrollToReaction()
+    /// The user scrolled near the oldest message of the window.
+    func loadOlderMessages()
+    /// The user scrolled near the newest message of the window.
+    func loadNewerMessages()
+    /// The user tapped a reply quote whose message is not in the window.
+    func jumpToMessage(_ messageId: String)
 }
 
 protocol ChatInteractorInputProtocol: AnyObject {
@@ -51,6 +61,8 @@ protocol ChatInteractorInputProtocol: AnyObject {
     /// chat also reads messages the user scrolled past to the newest and messages the screen cannot draw.
     func readMessages(_ identifiers: [Chat.MessageId], visible: Bool)
     func toggleReaction(messageId: String, emoji: String)
+    /// Deletes a message of the user in a room whose product keeps its messages.
+    func deleteMessage(messageId: String)
     func leaveChat()
     func blockUser()
     func unblockUser()
@@ -60,6 +72,12 @@ protocol ChatInteractorInputProtocol: AnyObject {
     func processAction(_ action: Chat.Action)
     func isMicrophoneDenied() -> Bool
     func reclaimTransfer(messageId: Chat.MessageId, coinKeys: [Data])
+    /// Asks for the page before the window of a room that pages.
+    func loadOlderMessages()
+    /// Asks for the pages after the window of a room that pages.
+    func loadNewerMessages()
+    /// Asks for pages until the message is in the window.
+    func jump(to messageId: Chat.MessageId)
 }
 
 @MainActor
@@ -84,6 +102,8 @@ protocol ChatInteractorOutputProtocol: AnyObject {
 
     func didFailSendToLeftChat()
 
+    /// A jump ended. `found` is false when the room does not hold the message.
+    func didJump(to messageId: Chat.MessageId, found: Bool)
     /// The product deleted the message a reply quoted, so the reply was not sent.
     func didFailSendForUnavailableQuote(text: String)
 }

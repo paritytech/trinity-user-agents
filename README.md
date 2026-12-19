@@ -139,9 +139,25 @@ The store then picks one route per message of the user: the core sends it, with
 its id, time and quote, as a `user_action`, instead of the host posting it as
 `MessagePosted`. Edits, reactions and seen marks go the same
 way, and a product reports delivery and reading back as status changes.
+A room whose product keeps its messages (`productSource`) stores none of them
+and takes the user's actions without that registration. A native screen opens
+it with `NativeChatStore.openProductRoom`, which pages the window the core
+holds and sends the user's actions. The newest page includes live changes
+and confirmed sends that arrived while it loaded. A quote can load older
+pages. Closing the room ends a jump waiting for the first page. Pages and
+actions waiting for a Worker do not cross a change of message source.
+An opening socket cannot take over the room until it handshakes and its
+Worker has started. Product rooms retry transient page failures and read
+receipts, never sends, edits, deletions or reactions. Deletions also clear
+the cached message when the window has scrolled past it.
+On iOS and Android, `createRoom` accepts `productSource: true` and refuses
+`reactionDetails: true`. The empty state and initial unread marker wait for
+the first page. On iOS an unseen reaction targets its message in the room.
+A reply whose quote disappeared keeps its draft.
 When another runtime takes the same store, the previous runtime's workers
-can no longer write to it. Signing out or switching accounts also refuses
-unsent actions. Answers to actions already sent still count.
+can no longer write to it. A runtime or signing session change closes product
+windows, isolates their cache and refuses unsent actions. Signing out does
+not discard answers to actions already sent.
 Chat access follows the live binding and signed-in session, independently of
 Pocket on the same worker. The [Playground conversation](playground/README.md#conversation-between-two-devices)
 waits for the first room list before writing if Pocket starts the worker first.

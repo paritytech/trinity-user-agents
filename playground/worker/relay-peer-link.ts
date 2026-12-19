@@ -8,14 +8,16 @@ const RECONNECT_DELAY_MS = 3_000;
  * reaches no public service. Each event is one JSON text frame; the relay
  * hands it to the other device on the same channel of its URL.
  */
-export function relayPeerLink(url: string): PeerLink {
+export function relayPeerLink(url: string): PeerLink & { close(): void } {
   const handlers: ((event: PeerEvent) => void)[] = [];
   let socket: Promise<WebSocket> | undefined;
+  let closed = false;
 
   // Reconnects only after an open socket closes. A socket that never opens,
   // for example because the user did not allow the relay's address, waits for
   // the next send, so a refusal is not asked again in a loop.
   const connect = (): Promise<WebSocket> => {
+    if (closed) return Promise.reject(new Error("the peer link closed"));
     socket ??= new Promise<WebSocket>((resolve, reject) => {
       const ws = new WebSocket(url);
       let opened = false;
@@ -28,7 +30,7 @@ export function relayPeerLink(url: string): PeerLink {
       ws.onclose = () => {
         socket = undefined;
         reject(new Error(`the relay at ${url} closed`));
-        if (opened) {
+        if (opened && !closed) {
           setTimeout(() => void connect().catch(() => {}), RECONNECT_DELAY_MS);
         }
       };
@@ -44,6 +46,14 @@ export function relayPeerLink(url: string): PeerLink {
   };
 
   return {
+    close() {
+      closed = true;
+      handlers.length = 0;
+      void socket?.then(
+        (ws) => ws.close(),
+        () => {},
+      );
+    },
     async send(event) {
       const ws = await connect();
       if (ws.readyState !== WebSocket.OPEN) {
@@ -104,7 +114,21 @@ export function parsePeerEvent(frame: string): PeerEvent | undefined {
       return event.status === "Delivered" || event.status === "Read"
         ? { kind: "status", messageId, status: event.status }
         : undefined;
+    case "delete":
+      return { kind: "delete", messageId };
     default:
       return undefined;
   }
+}
+
+/**
+ * The relay URL of a conversation whose messages `store` keeps. A room the
+ * product keeps talks on a channel of its own, so its events never reach a
+ * room the host stores, and the other way round.
+ */
+export function peerChannel(url: string, store: "host" | "product"): string {
+  if (store === "host") return url;
+  const channel = new URL(url);
+  channel.pathname = `${channel.pathname.replace(/\/$/, "")}/product`;
+  return channel.toString();
 }

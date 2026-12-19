@@ -40,6 +40,28 @@ impl ChatUserActionLink for ScriptedWorker {
 			})
 		})
 	}
+
+	fn messages_query(
+		&self,
+		_request: latest::ProductChatMessagesQueryRequest,
+		_session: CancellationToken,
+	) -> BoxFuture<
+		'static,
+		Result<latest::ProductChatMessagesQueryResponse, CallError<latest::ProductChatQueryError>>,
+	> {
+		Box::pin(future::ready(Err(CallError::Unsupported)))
+	}
+
+	fn reactions_query(
+		&self,
+		_request: latest::ProductChatReactionsQueryRequest,
+		_session: CancellationToken,
+	) -> BoxFuture<
+		'static,
+		Result<latest::ProductChatReactionsQueryResponse, CallError<latest::ProductChatQueryError>>,
+	> {
+		Box::pin(future::ready(Err(CallError::Unsupported)))
+	}
 }
 
 impl ScriptedWorker {
@@ -193,7 +215,7 @@ fn an_unanswered_send_fails_and_is_not_sent_again() {
 	wait_until(|| worker.sent().len() == 1, "the Worker receives the send");
 
 	wait_until(|| fixture.timer.sleeps() >= 2, "the core waits for the answer");
-	fixture.timer.advance(ANSWER_LIMIT);
+	fixture.timer.advance(SEND_LIMIT);
 	fixture.send("m2");
 	wait_until(|| worker.sent().len() == 2, "the next action goes out after the timeout");
 

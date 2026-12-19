@@ -230,6 +230,7 @@
     <string name="chat_refused_message">The app did not take your message.</string>
     <string name="chat_refused_edit">The app did not take your edit, so it was undone.</string>
     <string name="chat_refused_reaction">The app did not take your reaction, so it was undone.</string>
+    <string name="chat_refused_delete">The app did not delete your message.</string>
     <string name="chat_file_upload_worker_notification_title">Sending attachment…</string>
     <string name="chat_file_upload_worker_notification_message">Uploading your attachment</string>
 
@@ -547,6 +548,8 @@
     <string name="chat_echo_decode_failed">Couldn\'t read this echo message</string>
     <string name="chat_edit_history">Edit history</string>
     <string name="chat_reply_to">Reply to %1$s</string>
+    <string name="chat_reply_unavailable">Message unavailable</string>
+    <string name="chat_reply_unavailable_notice">This message is no longer in the chat.</string>
 
     <string name="chat_reactions_expand">Show more reactions</string>
     <string name="chat_reactions_details_title">Reactions</string>

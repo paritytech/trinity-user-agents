@@ -1,5 +1,6 @@
-//! What the answer of a product to one user action means for a room the host
-//! stores, and which status changes of a message of the user the host keeps.
+//! What the answer of a product to one user action means, for a room the host
+//! stores and for a room the product stores, and which status changes of a
+//! message of the user the host keeps.
 
 use core::fmt;
 
@@ -98,6 +99,21 @@ pub fn chat_user_action_verdict(
 		Err(CallError::HostFailure { .. }) => {
 			ChatUserActionVerdict::Unknown { reason: "the call failed before an answer"}
 		},
+	}
+}
+
+/// The verdict on the answer of a product to a user action in a room the
+/// product stores.
+///
+/// The product keeps the messages of the room, so `MessageCreated` and
+/// `Acknowledged` both mean it took the action. An error reads as in a room
+/// the host stores.
+pub fn chat_product_room_action_verdict(
+	answer: Result<ProductChatUserActionResponse, CallError<ProductChatUserActionError>>,
+) -> ChatUserActionVerdict {
+	match answer {
+		Ok(_) => ChatUserActionVerdict::Accepted,
+		Err(error) => chat_user_action_verdict(Err(error)),
 	}
 }
 

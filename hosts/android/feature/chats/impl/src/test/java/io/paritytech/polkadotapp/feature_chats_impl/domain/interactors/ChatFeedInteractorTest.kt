@@ -18,6 +18,7 @@ class ChatFeedInteractorTest {
         chatNotificationPublisher = chatNotificationPublisher,
         chatActiveTracker = chatActiveTracker,
         chatEngine = mockk(),
+        productRooms = mockk(),
         contactsRepository = mockk(),
         coroutineDispatchers = mockk(),
         chatDisplayGenerator = mockk(),
