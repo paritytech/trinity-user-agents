@@ -31,4 +31,6 @@ One host runtime at a time sends a store's user actions: the one whose
 `setChatStore` came last, until it stops. A room takes the user-action route
 only while the runtime whose Worker registered it holds the store, so a runtime
 built to replace another takes a room once its own Worker registers the room
-again, and nothing reaches a Worker of the runtime it replaced.
+again, and nothing reaches a Worker of the runtime it replaced. An action the
+replaced runtime had not sent yet is refused: its message fails, or its edit
+or reaction is undone.

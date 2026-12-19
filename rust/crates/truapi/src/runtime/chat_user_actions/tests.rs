@@ -370,3 +370,38 @@ fn a_replaced_runtime_settles_its_own_actions_and_takes_no_new_ones() {
 		(Err(CallError::Unsupported), NativeChatSendRoute::MessagePosted, 1)
 	);
 }
+
+#[test]
+fn a_replaced_runtime_refuses_the_actions_it_has_not_sent() {
+	// The host builds the next runtime while an action of the last one is on
+	// its way and another waits behind it. The last runtime's Worker restarts
+	// meanwhile: its old connection still holds the room and its new one
+	// cannot register it. The sent action still settles; the waiting one
+	// reaches no Worker of either runtime and fails.
+	let mut fixture = fixture();
+	let old_connection = fixture.ready_worker(8);
+	fixture.send("m1");
+	fixture.send("m2");
+	wait_until(|| old_connection.sent().len() == 1, "the first send goes out");
+	let next = fixture.next_runtime();
+	assert!(next.install(fixture.store.clone()), "the next runtime takes the store");
+	let replaced = std::mem::replace(&mut fixture.actions, next);
+	let new_connection = Arc::new(ScriptedWorker::default());
+	replaced.link(&fixture.ctx.product_id, 10, new_connection.clone());
+	let reconnected = block_on(replaced.register(&fixture.ctx.product_id, 10, ROOM));
+	let next_worker = fixture.ready_worker(9);
+
+	old_connection.answer(Ok(latest::ProductChatUserActionResponse::Acknowledged));
+
+	wait_until(|| fixture.status("m2") == ChatMessageStatus::Failed, "the waiting send fails");
+	assert_eq!(
+		(
+			reconnected,
+			fixture.status("m1"),
+			old_connection.sent().len(),
+			new_connection.sent().len(),
+			next_worker.sent().len()
+		),
+		(Err(CallError::Unsupported), ChatMessageStatus::Sent, 1, 0, 0)
+	);
+}

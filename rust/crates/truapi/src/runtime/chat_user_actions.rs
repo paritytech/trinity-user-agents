@@ -12,7 +12,8 @@
 //! itself last, until it stops. A room takes the user-action route only while
 //! the owner that registered it holds the store, so a runtime that replaces
 //! another takes a room once its own Worker registers the room again, and an
-//! action never reaches a Worker of the runtime it replaced.
+//! action never reaches a Worker of the runtime it replaced. The replaced
+//! runtime settles the actions it already sent and refuses those it has not.
 //!
 //! Nothing here keeps an action across a restart or sends it a second time. A
 //! new message whose answer is lost is marked `Failed`, which a later receipt
@@ -196,6 +197,12 @@ impl ChatUserActions {
 		self.links.lock().expect("chat user action links mutex poisoned")
 	}
 
+	fn installed(&self) -> &Installed {
+		self.installed
+			.get()
+			.expect("an action reaches the queue only from an installed store")
+	}
+
 	fn lock_queues(
 		&self,
 	) -> std::sync::MutexGuard<'_, HashMap<ProductId, VecDeque<PendingChatUserAction>>> {
@@ -254,7 +261,8 @@ impl ChatUserActions {
 		}
 	}
 
-	/// Send one action once, and read the answer.
+	/// Send one action once, and read the answer. A runtime that another one
+	/// replaced refuses the action instead.
 	async fn send(&self, action: &PendingChatUserAction) -> ChatUserActionVerdict {
 		let services = self.services.upgrade();
 		// Held from the wait for the Worker to the answer, so the Worker stays
@@ -274,6 +282,13 @@ impl ChatUserActions {
 				product_reason: None,
 			};
 		};
+		let installed = self.installed();
+		if !installed.store.owns_user_actions(installed.owner) {
+			return ChatUserActionVerdict::Refused {
+				reason: "another runtime took the store's user actions",
+				product_reason: None,
+			};
+		}
 		match self.within(ANSWER_LIMIT, link.user_action(action.request.clone())).await {
 			Some(answer) => chat_user_action_verdict(answer),
 			None => ChatUserActionVerdict::Unknown {
@@ -316,11 +331,7 @@ impl ChatUserActions {
 		action: PendingChatUserAction,
 		verdict: ChatUserActionVerdict,
 	) -> Result<(), ChatStoreError> {
-		let store = &self
-			.installed
-			.get()
-			.expect("an action reaches the queue only from an installed store")
-			.store;
+		let store = &self.installed().store;
 		let _order = store.lock_user_actions().await;
 		let inherited = matches!(verdict, ChatUserActionVerdict::Refused { .. }) &&
 			self.lock_queues().get_mut(&action.product_id).is_some_and(|queue| {

@@ -1075,7 +1075,8 @@ impl SqliteChatStore {
 	/// host builds a new runtime to replace the old one, which must not keep
 	/// the store from it. Rooms the earlier owner registered stop taking the
 	/// user-action route until a Worker registers them with the new owner;
-	/// actions already handed to the earlier owner stay with it.
+	/// actions already handed to the earlier owner stay with it, which sends
+	/// none of them from now on.
 	pub fn install_user_actions(&self, sink: UserActionSink) -> i64 {
 		// Above 1, which no earlier registration holds, and fresh for each
 		// ownership, also across processes.
@@ -1106,6 +1107,11 @@ impl SqliteChatStore {
 	/// user-action route now.
 	fn user_action_owner(&self) -> Option<i64> {
 		self.lock_owner().as_ref().map(|owner| owner.id)
+	}
+
+	/// Whether the ownership `owner` still holds the store's user actions.
+	pub fn owns_user_actions(&self, owner: i64) -> bool {
+		self.user_action_owner() == Some(owner)
 	}
 
 	/// Hand user actions the store made in a committed write to the owner
@@ -1745,7 +1751,7 @@ impl SqliteChatStore {
 		room_id: &str,
 		owner: i64,
 	) -> Result<UserActionRegistration, ChatStoreError> {
-		if self.user_action_owner() != Some(owner) {
+		if !self.owns_user_actions(owner) {
 			return Ok(UserActionRegistration::NotOwner);
 		}
 		let product = product_id.clone();
