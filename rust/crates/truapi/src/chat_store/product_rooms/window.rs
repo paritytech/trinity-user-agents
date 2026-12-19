@@ -149,9 +149,12 @@ pub struct NewerRun {
 	/// The run starts at the newest page after the window, so it goes on
 	/// until its pages meet the window.
 	closes_gap: bool,
-	pages: Vec<Page>,
+	/// The pages, oldest first, with the length of the change log when the
+	/// run asked each of them. A page already holds the changes before it.
+	pages: Vec<(Page, usize)>,
 	messages: Vec<ChatMessage>,
 	asked: usize,
+	asked_at: usize,
 }
 
 impl NewerRun {
@@ -200,6 +203,13 @@ impl PageQuery {
 			*self = Self::Overflow;
 		} else {
 			changes.push(change());
+		}
+	}
+
+	fn recorded(&self) -> usize {
+		match self {
+			Self::Loading(changes) => changes.len(),
+			Self::Idle | Self::Overflow => 0,
 		}
 	}
 }
@@ -322,11 +332,14 @@ impl ProductRoomWindow {
 		self.messages.clear();
 		self.dropped_older.clear();
 		self.dropped_newer.clear();
-		let mut ids = self.add(page.messages);
+		let ids = self.add(page.messages);
 		self.pages
 			.push(Page { anchor: newest_anchor(), next: page.next, ids: ids.clone() });
 		self.has_first_page = true;
-		self.catch_up(changes, &mut ids);
+		// A run of newer pages asked before this page ends at a newest page
+		// this one replaces.
+		self.newer_page = PageQuery::Idle;
+		self.catch_up(changes, &mut asked_first(ids));
 		self.trim_newest_page();
 		true
 	}
@@ -367,6 +380,11 @@ impl ProductRoomWindow {
 		self.older_page = PageQuery::Idle;
 	}
 
+	/// Whether the older end of the window is still the one `anchor` asks.
+	pub fn asks_older_end(&self, anchor: &ChatPageAnchor) -> bool {
+		self.older_anchor().as_ref() == Some(anchor)
+	}
+
 	/// The product gave the page before the window for `anchor`. Answers how
 	/// many messages the window took, with the changes that arrived while it
 	/// loaded. `None` when the window moved its older end since, or more
@@ -377,16 +395,18 @@ impl ProductRoomWindow {
 		page: ProductChatMessagesQueryResponse,
 	) -> Option<usize> {
 		let changes = mem::take(&mut self.older_page);
-		if self.older_anchor().as_ref() != Some(&anchor) || matches!(changes, PageQuery::Overflow) {
+		if !self.asks_older_end(&anchor) || matches!(changes, PageQuery::Overflow) {
 			return None;
 		}
 		if self.dropped_older.last() == Some(&anchor) {
 			self.dropped_older.pop();
 		}
 		let ids = self.add(page.messages);
+		let added = ids.len();
 		self.pages.insert(0, Page { anchor, next: page.next, ids: ids.clone() });
+		let deleted = self.catch_up_edge(changes, asked_first(ids));
 		self.drop_newer_pages();
-		Some(self.catch_up_edge(changes, ids))
+		Some(added.saturating_sub(deleted))
 	}
 
 	/// A run of newer pages, or `None` when the window shows the newest
@@ -404,12 +424,21 @@ impl ProductRoomWindow {
 			pages: Vec::new(),
 			messages: Vec::new(),
 			asked: 0,
+			asked_at: 0,
 		})
 	}
 
 	/// Stop collecting changes for a run of newer pages.
 	pub fn newer_run_failed(&mut self) {
 		self.newer_page = PageQuery::Idle;
+	}
+
+	/// Whether `run` still brings back the page after the newer end of the
+	/// window, and the window kept every change since it started.
+	pub fn continues(&self, run: &NewerRun) -> bool {
+		self.dropped_newer.len() == run.depth &&
+			self.dropped_newer.last() == Some(&run.target) &&
+			matches!(self.newer_page, PageQuery::Loading(_))
 	}
 
 	/// The product gave the page `run` asked for.
@@ -424,10 +453,7 @@ impl ProductRoomWindow {
 		run: &mut NewerRun,
 		page: ProductChatMessagesQueryResponse,
 	) -> NewerStep {
-		if self.dropped_newer.len() != run.depth ||
-			self.dropped_newer.last() != Some(&run.target) ||
-			matches!(self.newer_page, PageQuery::Overflow)
-		{
+		if !self.continues(run) {
 			self.newer_page = PageQuery::Idle;
 			return NewerStep::Stale;
 		}
@@ -435,7 +461,7 @@ impl ProductRoomWindow {
 		let ids = page.messages.iter().map(|message| message.message_id.clone()).collect();
 		let fetched = Page { anchor: run.request.clone(), next: page.next.clone(), ids };
 		let meets = self.meets_window(&fetched);
-		run.pages.insert(0, fetched);
+		run.pages.insert(0, (fetched, run.asked_at));
 		run.messages.extend(page.messages);
 		if !run.closes_gap || meets {
 			return NewerStep::Added(self.append_newer(run));
@@ -447,6 +473,7 @@ impl ProductRoomWindow {
 			return NewerStep::Added(self.append_newer(run));
 		}
 		run.request = ChatPageAnchor::Before { cursor: page.next };
+		run.asked_at = self.newer_page.recorded();
 		NewerStep::AskAgain
 	}
 
@@ -470,61 +497,78 @@ impl ProductRoomWindow {
 				self.messages.insert(message.message_id.clone(), message);
 			}
 		}
-		let mut ids = Vec::new();
-		for mut page in run.pages.drain(..) {
+		let mut fresh = Vec::new();
+		for (mut page, asked_at) in run.pages.drain(..) {
 			page.ids.retain(|id| !self.pages.iter().any(|kept| kept.ids.contains(id)));
-			ids.extend(page.ids.iter().cloned());
+			fresh.extend(page.ids.iter().map(|id| (id.clone(), asked_at)));
 			self.pages.push(page);
 		}
+		let added = fresh.len();
+		let changes = mem::take(&mut self.newer_page);
+		let deleted = self.catch_up_edge(changes, fresh);
 		self.drop_older_pages();
 		self.forget_unplaced();
-		let changes = mem::take(&mut self.newer_page);
-		self.catch_up_edge(changes, ids)
+		added.saturating_sub(deleted)
 	}
 
-	/// Apply the changes that arrived while an edge page loaded to the
-	/// messages it added, `ids`. Answers how many messages it added, less
-	/// those a change deleted.
-	fn catch_up_edge(&mut self, query: PageQuery, mut ids: Vec<String>) -> usize {
-		let added = ids.len();
-		let PageQuery::Loading(changes) = query else {
-			return added;
-		};
-		let answered = ids.clone();
-		let held = |window: &Self| answered.iter().filter(|id| window.contains(id)).count();
-		let before = held(self);
-		self.catch_up(changes, &mut ids);
-		added.saturating_sub(before.saturating_sub(held(self)))
+	/// Apply the change log of an edge page to the messages it added.
+	/// Answers how many of them a change deleted.
+	fn catch_up_edge(&mut self, query: PageQuery, mut fresh: Vec<(String, usize)>) -> usize {
+		match query {
+			PageQuery::Loading(changes) => self.catch_up(changes, &mut fresh),
+			PageQuery::Idle | PageQuery::Overflow => 0,
+		}
 	}
 
-	/// Apply `changes` that arrived while a page loaded to the messages it
-	/// added, `fresh`. The window applied them live to the messages it held.
-	/// A new message the window does not hold goes last, as it would have
-	/// live.
-	fn catch_up(&mut self, changes: Vec<PageChange>, fresh: &mut Vec<String>) {
-		for change in changes {
+	/// Apply `changes` that arrived while pages loaded to the messages they
+	/// added, `fresh`, each with the length of the log when its page was
+	/// asked: the page holds the changes before. The window applied every
+	/// change live to the messages it held. A new message the window does not
+	/// hold goes last, as it would have live. The caller enforces the window
+	/// limit afterwards, so a deletion here never costs a message the window
+	/// had room for. Answers how many of the messages a change deleted.
+	fn catch_up(&mut self, changes: Vec<PageChange>, fresh: &mut Vec<(String, usize)>) -> usize {
+		let answered = fresh.len();
+		let mut deleted = 0;
+		for (index, change) in changes.into_iter().enumerate() {
 			match change {
 				PageChange::Feed(update) => {
-					if fresh.iter().any(|id| id == updated_message(&update)) {
-						self.apply_feed(*update);
-					} else if let ChatFeedUpdate::New(message) = *update &&
-						!self.contains(&message.message_id)
-					{
-						fresh.push(message.message_id.clone());
-						self.insert(message);
+					let id = updated_message(&update).to_owned();
+					let applies = takes_change(fresh.as_slice(), &id, index);
+					match *update {
+						ChatFeedUpdate::New(message) => {
+							if applies {
+								self.place_last(message);
+							} else if !fresh.iter().any(|(added, _)| *added == id) &&
+								!self.contains(&id)
+							{
+								fresh.push((id, index));
+								self.place_last(message);
+							}
+						},
+						ChatFeedUpdate::Deleted { .. } if applies => {
+							let answer = fresh[..answered].iter().any(|(added, _)| *added == id);
+							if answer && self.contains(&id) {
+								deleted += 1;
+							}
+							self.delete(&id);
+						},
+						update if applies => self.apply_feed(update),
+						_ => {},
 					}
 				},
 				PageChange::Accepted(change) => {
-					if fresh.contains(&change.message_id) {
+					if takes_change(fresh.as_slice(), &change.message_id, index) {
 						self.modify(&change.message_id, |message| change.field.apply(message));
 					}
 				},
 				PageChange::Seen(mark) => {
-					self.clear_unseen(&mark, |id| fresh.iter().any(|fresh| fresh == id));
+					self.clear_unseen(&mark, |id| takes_change(fresh.as_slice(), id, index));
 					self.reported_seen = Some(mark);
 				},
 			}
 		}
+		deleted
 	}
 
 	/// Whether the window holds `message_id`.
@@ -637,12 +681,22 @@ impl ProductRoomWindow {
 	}
 
 	fn insert(&mut self, message: ChatMessage) {
+		if self.place_last(message) {
+			self.drop_older_pages();
+			self.forget_unplaced();
+		}
+	}
+
+	/// Put `message` last, or its content in place when the window holds it.
+	/// Answers whether the window gained a message, which can pass the
+	/// window limit.
+	fn place_last(&mut self, message: ChatMessage) -> bool {
 		if self.contains(&message.message_id) {
 			self.messages.insert(message.message_id.clone(), message);
-			return;
+			return false;
 		}
 		if !self.is_at_newest_end() {
-			return;
+			return false;
 		}
 		if self.pages.is_empty() {
 			self.pages.push(Page { anchor: newest_anchor(), next: None, ids: Vec::new() });
@@ -650,8 +704,7 @@ impl ProductRoomWindow {
 		let newest = self.pages.last_mut().expect("the window has a page");
 		newest.ids.push(message.message_id.clone());
 		self.messages.insert(message.message_id.clone(), message);
-		self.drop_older_pages();
-		self.forget_unplaced();
+		true
 	}
 
 	/// Show the user's edit of `message_id` before the product answers.
@@ -888,6 +941,17 @@ fn is_newer(mark: &SeenMark, than: Option<&SeenMark>, ids: &[&String]) -> bool {
 /// The request for the newest page of a room.
 fn newest_anchor() -> ChatPageAnchor {
 	ChatPageAnchor::Before { cursor: None }
+}
+
+/// Messages a page added, each taking every change since the log started.
+fn asked_first(ids: Vec<String>) -> Vec<(String, usize)> {
+	ids.into_iter().map(|id| (id, 0)).collect()
+}
+
+/// Whether the change at `index` of a change log applies to `message_id`:
+/// a page added the message, and the change is not older than its request.
+fn takes_change(fresh: &[(String, usize)], message_id: &str, index: usize) -> bool {
+	fresh.iter().any(|(id, asked_at)| id == message_id && index >= *asked_at)
 }
 
 /// The message a feed update changes.

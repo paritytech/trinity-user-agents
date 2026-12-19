@@ -725,6 +725,10 @@ impl ProductRoomSession {
 				},
 				Err(error) => {
 					state.window.older_page_failed();
+					// The failure belongs to an end the window has left.
+					if !state.window.asks_older_end(&anchor) {
+						return EdgeStep::Restart;
+					}
 					state.older = Edge::Failed { retry_at: self.timer.now() + FAILED_PAGE_PAUSE };
 					EdgeStep::Done(state.page_failed(&error))
 				},
@@ -789,7 +793,12 @@ impl ProductRoomSession {
 						},
 					},
 					Err(error) => {
+						let current = state.window.continues(&run);
 						state.window.newer_run_failed();
+						// The failure belongs to an end the window has left.
+						if !current {
+							return EdgeStep::Restart;
+						}
 						state.newer =
 							Edge::Failed { retry_at: self.timer.now() + FAILED_PAGE_PAUSE };
 						EdgeStep::Done(state.page_failed(&error))
