@@ -13,7 +13,11 @@ fn remote(flag: CoreFlag, enabled: bool) -> RemoteFlag {
 
 /// Each flag's Firebase value and override, in declaration order.
 fn values(store: &CoreFlagStore) -> Vec<(Option<bool>, Option<bool>)> {
-	store.flags().into_iter().map(|state| (state.remote_enabled, state.override_enabled)).collect()
+	store
+		.flags()
+		.into_iter()
+		.map(|state| (state.remote_enabled, state.override_enabled))
+		.collect()
 }
 
 /// A developer's toggle has to hold across launches, while a Firebase value

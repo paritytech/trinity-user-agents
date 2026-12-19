@@ -28,11 +28,11 @@ use crate::{
 
 use super::{
 	callbacks::{HostCallbacks, NativeChatCallbacks, NativeGameCallbacks},
-	core_flag_store::{CoreFlagStore, FlagOverrides},
 	config::{
 		HostRuntimeConfig, NativeResolvedHostRuntimeConfig, NativeRuntimeConfigError,
 		ProductExecutionConfig, native_host_platform,
 	},
+	core_flag_store::{CoreFlagStore, FlagOverrides},
 	errors::HostRejection,
 	events::NativeEventBus,
 	platform::{CallbackPlatform, ChatCallbackPlatform, GameCallbackPlatform},
@@ -2616,13 +2616,13 @@ fn a_record_the_database_refuses_asks_for_no_restart() {
 	let database = flags.database_directory.join(crate::store::CORE_DB_FILE);
 	let runtime = build_runtime(config, flags).expect("host runtime config should be valid");
 	rusqlite::Connection::open(database)
-	.and_then(|db| {
-		db.execute_batch(
-			"CREATE TRIGGER disk_full BEFORE INSERT ON stack_record
+		.and_then(|db| {
+			db.execute_batch(
+				"CREATE TRIGGER disk_full BEFORE INSERT ON stack_record
 			 BEGIN SELECT RAISE(FAIL, 'disk full'); END;",
-		)
-	})
-	.expect("the test can make the database refuse a record");
+			)
+		})
+		.expect("the test can make the database refuse a record");
 
 	assert!(
 		runtime.set_stack_callbacks(Arc::new(published)),
@@ -2676,16 +2676,19 @@ fn runtime_config_takes_an_unsigned_stack_only_without_reserved_values() {
 	let descriptor =
 		crate::test_support::test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
 	let unsigned = |reserved_values| {
-		build_runtime(HostRuntimeConfig {
-			stack: crate::native::BundledStack {
-				config: crate::test_support::test_build_config(
-					&crate::test_support::test_stack_link(None),
-					reserved_values,
-				),
-				descriptor: serde_json::to_vec(&descriptor).expect("a JSON value serialises"),
+		build_runtime(
+			HostRuntimeConfig {
+				stack: crate::native::BundledStack {
+					config: crate::test_support::test_build_config(
+						&crate::test_support::test_stack_link(None),
+						reserved_values,
+					),
+					descriptor: serde_json::to_vec(&descriptor).expect("a JSON value serialises"),
+				},
+				..native_host_runtime_config()
 			},
-			..native_host_runtime_config()
-		}, native_flag_store())
+			native_flag_store(),
+		)
 	};
 	let tld = |runtime: Arc<NativeTrUApiHostRuntime>| {
 		serde_json::from_str::<serde_json::Value>(&runtime.stack_status().descriptor)

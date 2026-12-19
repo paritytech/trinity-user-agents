@@ -1490,8 +1490,8 @@ impl HostRuntime<SigningHost> {
 #[cfg(not(target_arch = "wasm32"))]
 fn start_materials(services: &Arc<RuntimeServices>, db: crate::store::Db) {
 	let materials = materials(services, db);
-	if services.install_materials(materials.clone())
-		&& services.flag(crate::CoreFlag::MaterialsEnabled)
+	if services.install_materials(materials.clone()) &&
+		services.flag(crate::CoreFlag::MaterialsEnabled)
 	{
 		services.spawner.spawn(materials.fetch_saved());
 	}

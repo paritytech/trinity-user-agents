@@ -7,7 +7,7 @@ use rusqlite::{Connection, named_params};
 
 use super::errors::{NativeCoreDatabaseError, NativeFlagOverrideError};
 use crate::{
-	CoreFlag, CoreFlagState, CoreFlags, RemoteFlag,
+	CoreFlag, CoreFlagState, CoreFlags, HostRuntime, RemoteFlag,
 	store::{Db, DbError, core_db_config},
 };
 
@@ -47,8 +47,7 @@ pub enum FlagOverrides {
 /// reads the same flags and works on the database the store opened.
 #[derive(uniffi::Object)]
 pub struct CoreFlagStore {
-	/// The flags, which the runtime built from this store reads.
-	pub table: Arc<CoreFlags>,
+	table: Arc<CoreFlags>,
 	/// The core database, opened once for the store and that runtime.
 	pub db: Db,
 	/// The directory the core database lives in.
@@ -134,12 +133,22 @@ impl CoreFlagStore {
 					STORE_OVERRIDE,
 					named_params! { ":key": flag.key(), ":enabled": enabled },
 				)?,
-				None => transaction.execute(REMOVE_OVERRIDE, named_params! { ":key": flag.key() })?,
+				None => {
+					transaction.execute(REMOVE_OVERRIDE, named_params! { ":key": flag.key() })?
+				},
 			};
 			Ok(())
 		}))?;
 		self.table.set_override(flag, stored);
 		Ok(())
+	}
+}
+
+impl CoreFlagStore {
+	/// Gives `runtime` these flags to read. Returns whether this call
+	/// installed them: a runtime takes its flags once.
+	pub fn install_in<Role>(&self, runtime: &HostRuntime<Role>) -> bool {
+		runtime.set_flags(self.table.clone())
 	}
 }
 

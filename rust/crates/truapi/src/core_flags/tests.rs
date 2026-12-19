@@ -130,12 +130,7 @@ fn a_read_follows_the_state() {
 
 	assert_eq!(
 		reads,
-		vec![
-			[false, false, false],
-			[true, true, false],
-			[true, false, true],
-			[false, false, true],
-		]
+		vec![[false, false, false], [true, true, false], [true, false, true], [false, false, true],]
 	);
 }
 
@@ -160,10 +155,11 @@ fn a_toggle_needs_an_override_only_when_it_differs_from_the_firebase_value() {
 /// as the flag it came from, and a key of a flag since removed as nothing.
 #[test]
 fn a_key_reads_back_as_its_flag() {
-	let parsed: Vec<Option<CoreFlag>> = ["materials_enabled", "collectibles_enabled", "retired_flag"]
-		.into_iter()
-		.map(|key| key.parse().ok())
-		.collect();
+	let parsed: Vec<Option<CoreFlag>> =
+		["materials_enabled", "collectibles_enabled", "retired_flag"]
+			.into_iter()
+			.map(|key| key.parse().ok())
+			.collect();
 
 	assert_eq!(
 		parsed,

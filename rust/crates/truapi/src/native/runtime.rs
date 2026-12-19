@@ -194,7 +194,7 @@ impl NativeTrUApiHostRuntime {
 			"a freshly built runtime installs its device pairing observer once"
 		);
 		assert!(
-			runtime.set_flags(flags.table.clone()),
+			flags.install_in(&runtime),
 			"a freshly built runtime installs its feature flags once"
 		);
 		assert!(
