@@ -8,6 +8,7 @@ import io.paritytech.polkadotapp.common.utils.filterNotNull
 import io.paritytech.polkadotapp.common.utils.flowOf
 import io.paritytech.polkadotapp.common.utils.flowOfAll
 import io.paritytech.polkadotapp.common.utils.inBackground
+import io.paritytech.polkadotapp.common.utils.invokeOnCompletion
 import io.paritytech.polkadotapp.common.utils.mapToSet
 import io.paritytech.polkadotapp.common.utils.requireNotNull
 import io.paritytech.polkadotapp.common.utils.withFlowScope
@@ -78,6 +79,9 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.models.toDomain
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.withListRow
 import io.paritytech.polkadotapp.feature_chats_impl.domain.originDisplay.DmChatMessageOriginDisplayResolver
 import io.paritytech.polkadotapp.feature_chats_impl.domain.originDisplay.MessageOriginDisplayResolver
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.catch
@@ -88,6 +92,7 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
@@ -98,6 +103,8 @@ import uniffi.truapi.ChatListLine
 import uniffi.truapi.ChatListRowFacts
 import uniffi.truapi.NativeChatRefusal
 import uniffi.truapi.chatListRow
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.reflect.KClass
@@ -122,7 +129,7 @@ class ChatEngine @Inject constructor(
     private val deleteRoomUseCase: DeleteRoomUseCase,
     private val rustProductChatReader: RustProductChatReader,
 ) : ChatMessageSender {
-    private val savedMessagesFlow = MutableSharedFlow<ChatMessage>(extraBufferCapacity = 64)
+    private val savedMessagesFlow = SavedChatMessages()
 
     private val messagesChangedFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 64)
 
@@ -375,6 +382,7 @@ class ChatEngine @Inject constructor(
 
     context(scope: ComputationalScope)
     override fun startExtensions() {
+        savedMessagesFlow.bind(scope)
         scope.launch {
             val globalDecoder = getGlobalContentDecoder()
 
@@ -450,15 +458,16 @@ class ChatEngine @Inject constructor(
             status = initialStatus,
             replyToMessageId = replyToMessageId
         )
+        val postToSubscribers = savedMessagesFlow.currentSubscribers()
         val roomRef = rustProductChatReader.ref(chatId)
         if (roomRef != null) {
-            val saved = rustProductChatReader.appendUserMessage(chatId, roomRef, message)
+            val result = rustProductChatReader.appendUserMessage(chatId, roomRef, message) { saved ->
+                if (saved.hostPostsToProduct) postToSubscribers(saved.message)
+                messagesChangedFlow.tryEmit(Unit)
+            }
+            currentCoroutineContext().ensureActive()
             onSaved()
-            // The store picks one route per message: a room registered for user actions hears of it from the
-            // core, so handing it to the bot as well would deliver it twice.
-            if (saved.hostPostsToProduct) savedMessagesFlow.tryEmit(saved.message)
-            messagesChangedFlow.tryEmit(Unit)
-            return saved.message
+            return result.message
         }
         saveMessage(message, onSaved = onSaved)
         return message
@@ -854,7 +863,7 @@ class ChatEngine @Inject constructor(
             roomFilter: NewMessagesRoomFilter,
             contentTypes: Collection<KClass<out ChatMessage.Content>>?,
         ): Flow<ChatMessage> {
-            return savedMessagesFlow
+            return savedMessagesFlow.subscribe()
                 .filter { msg -> roomFilter.matches(msg.chatId) }
                 .filter { msg -> contentTypes == null || contentTypes.any { it.isInstance(msg.content) } }
         }
@@ -882,6 +891,43 @@ class ChatEngine @Inject constructor(
         override fun subscribeOwnRooms(): Flow<List<ChatId>> {
             return chatRoomRepository.subscribeRoomsByExtension(extensionId)
         }
+    }
+}
+
+private class SavedChatMessages {
+    private class Delivery(val message: ChatMessage, val lastSubscriber: Long?)
+
+    private val subscriberIds = AtomicLong()
+    private val extensionScope = AtomicReference<ComputationalScope?>()
+    private val deliveries = MutableSharedFlow<Delivery>(extraBufferCapacity = 64)
+
+    fun bind(scope: ComputationalScope) {
+        extensionScope.set(scope)
+        scope.invokeOnCompletion { extensionScope.compareAndSet(scope, null) }
+    }
+
+    fun subscribe(): Flow<ChatMessage> = flow {
+        val id = subscriberIds.incrementAndGet()
+        deliveries.collect { delivery ->
+            if (delivery.lastSubscriber == null || id <= delivery.lastSubscriber) emit(delivery.message)
+        }
+    }
+
+    // A subscriber that replaces the original during COMMIT must not receive its predecessor's post.
+    fun currentSubscribers(): (ChatMessage) -> Unit {
+        val lastSubscriber = subscriberIds.get()
+        val scope = extensionScope.get() ?: return {}
+        return { message ->
+            val delivery = Delivery(message, lastSubscriber)
+            if (!deliveries.tryEmit(delivery)) {
+                // Queue in send order, but let the extensions wait for space instead of the feed.
+                scope.launch(start = CoroutineStart.UNDISPATCHED) { deliveries.emit(delivery) }
+            }
+        }
+    }
+
+    fun tryEmit(message: ChatMessage) {
+        deliveries.tryEmit(Delivery(message, null))
     }
 }
 

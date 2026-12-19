@@ -3,13 +3,19 @@ package io.paritytech.polkadotapp.feature_chats_impl.domain
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.slot
+import io.paritytech.polkadotapp.common.data.memory.ComputationalScope
 import io.paritytech.polkadotapp.common.domain.model.intoAccountId
 import io.paritytech.polkadotapp.common.domain.model.requireX25519PublicKey
 import io.paritytech.polkadotapp.feature_account_api.domain.model.SharedSecretDerivationDomain
+import io.paritytech.polkadotapp.feature_chats_api.domain.ProductChatStoreAccess
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ChatExtension
+import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ChatExtensionContext
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ChatExtensionInputSlot
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.DefaultRoomMetadata
+import io.paritytech.polkadotapp.feature_chats_api.domain.extension.NewMessagesRoomFilter
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.Contact
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ProductRoomRef
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.productChatExtensionId
@@ -20,13 +26,26 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.middleware.ChatExtens
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatAvatar
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatDisplay
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatUserInputState
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import uniffi.truapi.ChatMessageAuthor
+import uniffi.truapi.ChatMessageBody
+import uniffi.truapi.ChatMessageStatus
+import uniffi.truapi.NativeChatMessage
+import uniffi.truapi.NativeChatSendRoute
+import uniffi.truapi.NativeChatSentMessage
+import uniffi.truapi.NativeChatStore
 import uniffi.truapi.ProductId
 import kotlin.time.Instant
 
@@ -36,7 +55,9 @@ class ChatEngineTest {
     private val chatExtensionRegistry: ChatExtensionRegistry = mockk()
     private val rustProductChatReader: RustProductChatReader = mockk()
 
-    private val chatEngine = ChatEngine(
+    private val chatEngine = engine(rustProductChatReader)
+
+    private fun engine(reader: RustProductChatReader) = ChatEngine(
         chatMessageRepository = mockk(),
         chatMessageProcessingRepository = mockk(),
         chatExtensionRegistry = chatExtensionRegistry,
@@ -50,7 +71,7 @@ class ChatEngineTest {
         originConfigurations = emptyMap(),
         chatRoomRepository = mockk(),
         deleteRoomUseCase = mockk(),
-        rustProductChatReader = rustProductChatReader,
+        rustProductChatReader = reader,
     )
 
     init {
@@ -121,5 +142,138 @@ class ChatEngineTest {
         every { rustProductChatReader.placeholderFlow(roomRef) } returns flowOf("Say hello")
 
         assertEquals(listOf("Say hello"), chatEngine.observeRoomPlaceholder(chatId).toList())
+    }
+
+    @Test
+    fun `leaving the feed during append still posts once to the active product`() = runTest {
+        val posts = cancelDuringAppend(NativeChatSendRoute.MESSAGE_POSTED)
+        assertEquals(listOf("first" to ChatMessage.Status.IS_SENT), posts.map { it.id to it.status })
+    }
+
+    @Test
+    fun `leaving the feed during a user action never posts a second copy to the product`() = runTest {
+        assertEquals(emptyList<ChatMessage>(), cancelDuringAppend(NativeChatSendRoute.USER_ACTION))
+    }
+
+    private suspend fun TestScope.cancelDuringAppend(route: NativeChatSendRoute): List<ChatMessage> {
+        val room = StoredRoom(route)
+        val posts = mutableListOf<ChatMessage>()
+        val messages = subscribe(room)
+        val subscriber = backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) { messages.toList(posts) }
+        val changes = mutableListOf<Unit>()
+        val observer = backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            room.engine.observeMessagesChanged().toList(changes)
+        }
+        val send = launch { room.send("first") { error("the feed has closed") } }
+        room.appending.await()
+
+        send.cancel()
+        room.committed.complete(Unit)
+        send.join()
+        testScheduler.runCurrent()
+
+        assertTrue(send.isCancelled)
+        assertEquals(listOf(Unit), changes)
+        observer.cancelAndJoin()
+        subscriber.cancelAndJoin()
+        return posts
+    }
+
+    @Test
+    fun `a replacement subscription cannot receive a previous session's committed post`() = runTest {
+        val room = StoredRoom()
+        val messages = subscribe(room)
+        val previous = backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) { messages.collect {} }
+        val send = launch { room.send("previous") }
+        room.appending.await()
+        previous.cancelAndJoin()
+
+        val posts = mutableListOf<ChatMessage>()
+        val replacement = backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) { messages.toList(posts) }
+        room.committed.complete(Unit)
+        send.join()
+        room.send("current")
+        testScheduler.runCurrent()
+
+        assertEquals(listOf("current"), posts.map { it.id })
+        replacement.cancelAndJoin()
+    }
+
+    @Test
+    fun `a full subscriber buffer neither blocks the feed nor discards committed posts`() = runTest {
+        val room = StoredRoom()
+        val posts = mutableListOf<ChatMessage>()
+        val messages = subscribe(room)
+        val resume = CompletableDeferred<Unit>()
+        val subscriber = backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            messages.collect {
+                resume.await()
+                posts += it
+            }
+        }
+        room.committed.complete(Unit)
+
+        val ids = List(67) { it.toString() }
+        val sender = launch { for (id in ids) room.send(id) }
+        testScheduler.runCurrent()
+        val finishedWhileBlocked = sender.isCompleted
+        resume.complete(Unit)
+        testScheduler.runCurrent()
+
+        assertTrue(finishedWhileBlocked)
+        assertEquals(ids, posts.map { it.id })
+        subscriber.cancelAndJoin()
+    }
+
+    private fun TestScope.subscribe(room: StoredRoom): Flow<ChatMessage> {
+        val context = slot<ChatExtensionContext>()
+        val extension = mockk<ChatExtension> {
+            every { id } returns room.extensionId
+            every { customMessageRenderers() } returns emptyList()
+            every { with(capture(context)) { startGlobalWork() } } returns Unit
+        }
+        coEvery { chatExtensionRegistry.getAllExtensions() } returns listOf(extension)
+        every { chatExtensionRegistry.getStaticExtensions() } returns listOf(extension)
+        every { chatExtensionRegistry.observeExternalExtensions() } returns flowOf(emptyList())
+        with(ComputationalScope(backgroundScope)) { room.engine.startExtensions() }
+        testScheduler.runCurrent()
+        return context.captured.subscribeNewMessages(NewMessagesRoomFilter.AnyFromExtension(room.extensionId))
+    }
+
+    private inner class StoredRoom(route: NativeChatSendRoute = NativeChatSendRoute.MESSAGE_POSTED) {
+        private val product = ProductId.parse("example.dot").getOrThrow()
+        val extensionId = productChatExtensionId(product)
+        private val chatId = ChatId.forExtensionRoom(extensionId, "room")
+        val appending = CompletableDeferred<Unit>()
+        val committed = CompletableDeferred<Unit>()
+        private val store = mockk<NativeChatStore>()
+        private val access = mockk<ProductChatStoreAccess> {
+            coEvery { awaitStore() } returns store
+            every { legacyRoomOwnership(product, "room") } returns null
+        }
+        val engine = engine(RustProductChatReader(access))
+
+        init {
+            coEvery { store.appendUserMessage(product, "room", any(), any(), null, any()) } coAnswers {
+                val id = arg<String>(2)
+                val content = arg<ChatMessageBody>(3)
+                appending.complete(Unit)
+                committed.await()
+                val savedStatus = if (route == NativeChatSendRoute.MESSAGE_POSTED) ChatMessageStatus.SENT else ChatMessageStatus.PREPARING
+                val message = mockk<NativeChatMessage> {
+                    every { messageId } returns id
+                    every { author } returns ChatMessageAuthor.USER
+                    every { body } returns content
+                    every { timestamp } returns 1uL
+                    every { status } returns savedStatus
+                    every { request } returns false
+                    every { replyToMessageId } returns null
+                }
+                NativeChatSentMessage(message, route)
+            }
+        }
+
+        suspend fun send(id: String, onSaved: suspend () -> Unit = {}) =
+            engine.sendUserMessage(id, chatId, ChatMessage.Content.Text(id), onSaved = onSaved)
     }
 }

@@ -134,8 +134,13 @@ its latest text and the one revision that edit replaced, as an edit in the
 store does; older revisions stay only in the native tables.
 If a product deletes a quoted message before Android saves the reply, Android
 keeps the draft and tells the user the reply was not sent.
+Leaving the Android chat screen during a write does not interrupt delivery
+to the product's active subscriber. If the buffer fills, the extensions wait
+for space, not the feed. A replacement subscriber gets no replay.
 Native screens observe the current revision and subsequent commits through
 `NativeChatStore.observeRevisions` and refresh their views without polling.
+`chat.listSubscribe` reports the product's current room IDs in order and
+follows committed changes even if the caller stops waiting for a write.
 A product can register a room for user actions with `chat.registerUserActions`.
 Deleting or redeclaring the room ends that registration and refuses queued
 actions, even if the product reuses the same room id and configuration.
