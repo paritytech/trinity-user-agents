@@ -281,11 +281,12 @@
     <string name="debug_menu_copy_deposit_mnemonic">Copy wallet mnemonic</string>
     <string name="debug_menu_product_bots">Product bots</string>
     <string name="debug_menu_feature_flags">Feature flags</string>
-    <string name="feature_flags_empty">The feature flags could not be read</string>
+    <string name="feature_flags_unavailable">The feature flags could not be read</string>
     <string name="feature_flags_firebase_installation_id">Firebase installation ID</string>
     <string name="feature_flags_environment">Environment</string>
     <string name="feature_flags_remote_value">Firebase value: %1$s</string>
     <string name="feature_flags_not_in_firebase">Not in Firebase</string>
+    <string name="feature_flags_restart_hint">Some flags are read at app start. Restart the app after a change.</string>
     <string name="product_bot_management_title">Product bots</string>
     <string name="product_bot_management_add">Add product</string>
     <string name="product_bot_management_edit_title">Edit product</string>

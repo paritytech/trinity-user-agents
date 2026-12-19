@@ -1,6 +1,7 @@
 package io.paritytech.polkadotapp.tools_remoteconfig_api
 
 import kotlinx.coroutines.flow.Flow
+import uniffi.truapi.CoreFlag
 
 interface RemoteConfigService {
     /**
@@ -15,10 +16,10 @@ interface RemoteConfigService {
     suspend fun getString(key: String): Result<String>
 
     /**
-     * Whether the core flag under [key] is on, as [CoreFeatureFlags.isEnabled] answers it once the sync has
-     * forwarded the fetched values.
+     * Whether [flag] is on, as [CoreFeatureFlags.isEnabled] answers it once the sync has forwarded the fetched
+     * values.
      */
-    suspend fun getSyncedBoolean(key: String): Result<Boolean>
+    suspend fun getSyncedFlag(flag: CoreFlag): Result<Boolean>
 
     suspend fun getSyncedLong(key: String): Result<Long>
 

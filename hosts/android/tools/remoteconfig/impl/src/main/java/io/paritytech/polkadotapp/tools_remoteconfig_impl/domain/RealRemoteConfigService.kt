@@ -22,6 +22,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import uniffi.truapi.CoreFlag
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -77,8 +78,8 @@ class RealRemoteConfigService @Inject constructor(
         return getSyncedValue { dataSource.getString(key) }
     }
 
-    override suspend fun getSyncedBoolean(key: String): Result<Boolean> {
-        return getSyncedValue { coreFeatureFlags.isEnabled(key) }
+    override suspend fun getSyncedFlag(flag: CoreFlag): Result<Boolean> = withContext(coroutineDispatchers.io) {
+        getSyncedValue { coreFeatureFlags.isEnabled(flag) }
     }
 
     override suspend fun getLong(key: String): Result<Long> {

@@ -6,10 +6,8 @@ import io.mockk.mockkObject
 import io.mockk.unmockkObject
 import io.paritytech.polkadotapp.common.utils.FeatureFlags
 import io.paritytech.polkadotapp.common.utils.FeatureOption
-import io.paritytech.polkadotapp.test_shared.assertFailure
 import io.paritytech.polkadotapp.test_shared.assertFailureOf
 import io.paritytech.polkadotapp.test_shared.testDispatchers
-import io.paritytech.polkadotapp.tools_remoteconfig_api.FeatureFlag
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
@@ -26,6 +24,8 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import uniffi.truapi.CoreFlag
+import uniffi.truapi.CoreFlagState
 import uniffi.truapi.NativeCoreDatabaseException
 import uniffi.truapi.NativeFlagOverrideException
 import java.io.File
@@ -35,10 +35,7 @@ class RealCoreFeatureFlagsTest {
     val tempFolder = TemporaryFolder()
 
     @Before
-    fun buildWithTheDebugMenu() {
-        mockkObject(FeatureFlags)
-        every { FeatureFlags.isEnabled(FeatureOption.DEBUG_MENU) } returns true
-    }
+    fun spyOnBuildOptions() = mockkObject(FeatureFlags)
 
     @After
     fun restoreBuildOptions() = unmockkObject(FeatureFlags)
@@ -47,23 +44,23 @@ class RealCoreFeatureFlagsTest {
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun `the list is sent again after each Firebase value and each override`() = runTest {
-        val flags = coreFeatureFlagsUnder(tempFolder.root)
-        val materialsStates = mutableListOf<FeatureFlag>()
+        val flags = flagsOfABuild(debugMenu = true)
+        val materialsStates = mutableListOf<CoreFlagState>()
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
-            flags.observeFlags().map { list -> list.single { flag -> flag.key == "materials_enabled" } }.toList(materialsStates)
+            flags.observeFlags().map { declared -> declared.getOrThrow().materials() }.toList(materialsStates)
         }
         runCurrent()
 
         flags.setRemoteValues(mapOf("materials_enabled" to true))
         runCurrent()
-        flags.setOverride("materials_enabled", false).getOrThrow()
+        flags.setOverride(CoreFlag.MATERIALS_ENABLED, false).getOrThrow()
         runCurrent()
 
         assertEquals(
             listOf(
-                FeatureFlag(key = "materials_enabled", remoteValue = null, override = null, value = false),
-                FeatureFlag(key = "materials_enabled", remoteValue = true, override = null, value = true),
-                FeatureFlag(key = "materials_enabled", remoteValue = true, override = false, value = false),
+                CoreFlagState(CoreFlag.MATERIALS_ENABLED, "materials_enabled", remoteEnabled = null, overrideEnabled = null, enabled = false),
+                CoreFlagState(CoreFlag.MATERIALS_ENABLED, "materials_enabled", remoteEnabled = true, overrideEnabled = null, enabled = true),
+                CoreFlagState(CoreFlag.MATERIALS_ENABLED, "materials_enabled", remoteEnabled = true, overrideEnabled = false, enabled = false),
             ),
             materialsStates
         )
@@ -83,17 +80,17 @@ class RealCoreFeatureFlagsTest {
         assertEquals(false to true, readWhereCollected to list.isCompleted)
     }
 
-    // Readers name a flag by its Remote Config key. Remote Config also holds on/off values the core does not
-    // declare, and a reader asking for one of those must get off, not a crash.
+    // Remote Config also holds on/off values the core does not declare, and forwarding one with the rest must not
+    // keep the declared flags from their values.
     @Test
-    fun `a flag reads as the core decides it, and a key the core does not declare reads off`() = runTest {
+    fun `a flag reads as the core decides it from the forwarded values`() = runTest {
         val flags = coreFeatureFlagsUnder(tempFolder.root)
 
         flags.setRemoteValues(mapOf("collectibles_enabled" to true, "not_a_core_flag" to true))
 
         assertEquals(
-            mapOf("collectibles_enabled" to true, "materials_enabled" to false, "not_a_core_flag" to false),
-            listOf("collectibles_enabled", "materials_enabled", "not_a_core_flag").associateWith(flags::isEnabled)
+            mapOf(CoreFlag.COLLECTIBLES_ENABLED to true, CoreFlag.MATERIALS_ENABLED to false),
+            listOf(CoreFlag.COLLECTIBLES_ENABLED, CoreFlag.MATERIALS_ENABLED).associateWith(flags::isEnabled)
         )
     }
 
@@ -101,14 +98,14 @@ class RealCoreFeatureFlagsTest {
     // the process is gone, in the database the next launch opens.
     @Test
     fun `an override outlives the process and beats the Firebase value`() = runTest {
-        coreFeatureFlagsUnder(tempFolder.root).setOverride("materials_enabled", true).getOrThrow()
+        flagsOfABuild(debugMenu = true).setOverride(CoreFlag.MATERIALS_ENABLED, true).getOrThrow()
 
-        val afterRestart = coreFeatureFlagsUnder(tempFolder.root)
+        val afterRestart = flagsOfABuild(debugMenu = true)
         afterRestart.setRemoteValues(mapOf("materials_enabled" to false))
 
         assertEquals(
-            FeatureFlag(key = "materials_enabled", remoteValue = false, override = true, value = true),
-            afterRestart.materials()
+            CoreFlagState(CoreFlag.MATERIALS_ENABLED, "materials_enabled", remoteEnabled = false, overrideEnabled = true, enabled = true),
+            afterRestart.observeFlags().first().getOrThrow().materials()
         )
     }
 
@@ -116,22 +113,16 @@ class RealCoreFeatureFlagsTest {
     // same app must not decide a flag there.
     @Test
     fun `a build without the debug menu ignores stored overrides and takes no new one`() = runTest {
-        coreFeatureFlagsUnder(tempFolder.root).setOverride("materials_enabled", true).getOrThrow()
-        every { FeatureFlags.isEnabled(FeatureOption.DEBUG_MENU) } returns false
+        flagsOfABuild(debugMenu = true).setOverride(CoreFlag.MATERIALS_ENABLED, true).getOrThrow()
 
-        val withoutDebugMenu = coreFeatureFlagsUnder(tempFolder.root)
-        val refused = withoutDebugMenu.setOverride("materials_enabled", true)
+        val withoutDebugMenu = flagsOfABuild(debugMenu = false)
+        val refused = withoutDebugMenu.setOverride(CoreFlag.MATERIALS_ENABLED, true)
 
         assertFailureOf<NativeFlagOverrideException.Ignored>(refused)
         assertEquals(
-            FeatureFlag(key = "materials_enabled", remoteValue = null, override = null, value = false),
-            withoutDebugMenu.materials()
+            CoreFlagState(CoreFlag.MATERIALS_ENABLED, "materials_enabled", remoteEnabled = null, overrideEnabled = null, enabled = false),
+            withoutDebugMenu.observeFlags().first().getOrThrow().materials()
         )
-    }
-
-    @Test
-    fun `an override for a key the core does not declare fails`() = runTest {
-        assertFailure(coreFeatureFlagsUnder(tempFolder.root).setOverride("not_a_core_flag", true))
     }
 
     // The app has to start without the core database: every flag off, and the reason kept for whoever asks next.
@@ -143,16 +134,21 @@ class RealCoreFeatureFlagsTest {
 
         assertFailureOf<NativeCoreDatabaseException.Unavailable>(flags.store)
         assertEquals(
-            Triple(false, emptyList<FeatureFlag>(), flags.store.exceptionOrNull()),
+            Triple(false, flags.store.exceptionOrNull(), flags.store.exceptionOrNull()),
             Triple(
-                flags.isEnabled("materials_enabled"),
-                flags.observeFlags().first(),
-                flags.setOverride("materials_enabled", true).exceptionOrNull(),
+                flags.isEnabled(CoreFlag.MATERIALS_ENABLED),
+                flags.observeFlags().first().exceptionOrNull(),
+                flags.setOverride(CoreFlag.MATERIALS_ENABLED, true).exceptionOrNull(),
             )
         )
     }
 
-    private suspend fun RealCoreFeatureFlags.materials() = observeFlags().first().single { flag -> flag.key == "materials_enabled" }
+    private fun TestScope.flagsOfABuild(debugMenu: Boolean): RealCoreFeatureFlags {
+        every { FeatureFlags.isEnabled(FeatureOption.DEBUG_MENU) } returns debugMenu
+        return coreFeatureFlagsUnder(tempFolder.root)
+    }
+
+    private fun List<CoreFlagState>.materials() = single { state -> state.flag == CoreFlag.MATERIALS_ENABLED }
 }
 
 // The store opens in a directory under the no-backup one, so a regular file passed for it is a store that cannot open.

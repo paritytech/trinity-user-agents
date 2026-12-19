@@ -4,11 +4,9 @@ import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.FeatureOption
-import io.paritytech.polkadotapp.common.utils.getOrEmpty
 import io.paritytech.polkadotapp.common.utils.isEnabled
 import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.tools_remoteconfig_api.CoreFeatureFlags
-import io.paritytech.polkadotapp.tools_remoteconfig_api.FeatureFlag
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOn
@@ -16,6 +14,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import uniffi.truapi.CoreFlag
+import uniffi.truapi.CoreFlagState
 import uniffi.truapi.CoreFlagStore
 import uniffi.truapi.FlagOverrides
 import uniffi.truapi.RemoteFlag
@@ -40,30 +39,12 @@ class RealCoreFeatureFlags @Inject constructor(
         }.logFailure("Failed to open the core's feature flags")
     }
 
-    private val flagsByKey: Map<String, CoreFlag> by lazy {
-        store.map { opened -> opened.flags().associate { state -> state.key to state.flag } }.getOrEmpty()
-    }
-
     private val changes = MutableStateFlow(0)
 
-    override fun isEnabled(key: String): Boolean {
-        val flag = flagsByKey[key] ?: return false
+    override fun isEnabled(flag: CoreFlag): Boolean = store.map { opened -> opened.flag(flag) }.getOrDefault(false)
 
-        return store.map { opened -> opened.flag(flag) }.getOrDefault(false)
-    }
-
-    override fun observeFlags(): Flow<List<FeatureFlag>> = changes.map {
-        store.map { opened ->
-            opened.flags().map { state ->
-                FeatureFlag(
-                    key = state.key,
-                    remoteValue = state.remoteEnabled,
-                    override = state.overrideEnabled,
-                    value = state.enabled,
-                )
-            }
-        }.getOrEmpty()
-    }.flowOn(dispatchers.io)
+    override fun observeFlags(): Flow<Result<List<CoreFlagState>>> =
+        changes.map { store.map { opened -> opened.flags() } }.flowOn(dispatchers.io)
 
     override fun setRemoteValues(values: Map<String, Boolean>) {
         store.onSuccess { opened ->
@@ -72,9 +53,9 @@ class RealCoreFeatureFlags @Inject constructor(
         }
     }
 
-    override suspend fun setOverride(key: String, enabled: Boolean): Result<Unit> = withContext(dispatchers.io) {
+    override suspend fun setOverride(flag: CoreFlag, enabled: Boolean): Result<Unit> = withContext(dispatchers.io) {
         store.mapCatching { opened ->
-            opened.setFlagOverride(flagsByKey.getValue(key), enabled)
+            opened.setFlagOverride(flag, enabled)
             changes.update { count -> count + 1 }
         }
     }

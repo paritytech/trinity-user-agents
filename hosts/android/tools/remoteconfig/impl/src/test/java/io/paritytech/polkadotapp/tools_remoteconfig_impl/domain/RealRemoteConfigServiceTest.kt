@@ -21,6 +21,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import uniffi.truapi.CoreFlag
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RealRemoteConfigServiceTest {
@@ -36,7 +37,6 @@ class RealRemoteConfigServiceTest {
     private val forwarded = mutableListOf<Map<String, Boolean>>()
     private val coreFeatureFlags = mockk<CoreFeatureFlags> {
         every { setRemoteValues(capture(forwarded)) } just runs
-        every { isEnabled(any()) } answers { forwarded.lastOrNull()?.get(firstArg()) ?: false }
     }
 
     // The core keeps Firebase values in memory only, so a launch that waited for a fetch would read every flag off
@@ -75,8 +75,11 @@ class RealRemoteConfigServiceTest {
 
     // A synced reader is promised the fetched value, so the core has to hold it before the sync is announced.
     @Test
-    fun `a synced boolean read answers from the values the sync fetched`() = runTest {
+    fun `a synced flag read answers from the values the sync fetched`() = runTest {
         activatedValues["collectibles_enabled"] = "false"
+        every { coreFeatureFlags.isEnabled(CoreFlag.COLLECTIBLES_ENABLED) } answers {
+            forwarded.last().getValue("collectibles_enabled")
+        }
         coEvery { dataSource.sync() } coAnswers {
             activatedValues["collectibles_enabled"] = "true"
             Result.success(Unit)
@@ -86,7 +89,7 @@ class RealRemoteConfigServiceTest {
             activatedValues.keys.toSet()
         }
         val service = service()
-        val read = async { service.getSyncedBoolean("collectibles_enabled") }
+        val read = async { service.getSyncedFlag(CoreFlag.COLLECTIBLES_ENABLED) }
         runCurrent()
         val answeredBeforeSync = read.isCompleted
 
@@ -128,13 +131,13 @@ class RealRemoteConfigServiceTest {
 
     // The core applies the debug menu's override over the Firebase value, which a read of Firebase would miss.
     @Test
-    fun `a synced boolean read answers from the core's flags, not from Firebase`() = runTest {
+    fun `a synced flag read answers from the core's flags, not from Firebase`() = runTest {
         activatedValues["materials_enabled"] = "false"
-        every { coreFeatureFlags.isEnabled("materials_enabled") } returns true
+        every { coreFeatureFlags.isEnabled(CoreFlag.MATERIALS_ENABLED) } returns true
         val service = service()
         service.sync()
 
-        assertEquals(Result.success(true), service.getSyncedBoolean("materials_enabled"))
+        assertEquals(Result.success(true), service.getSyncedFlag(CoreFlag.MATERIALS_ENABLED))
     }
 
     // Every synced read in the app waits on the sync, so flags the core refuses must not hold the rest back.

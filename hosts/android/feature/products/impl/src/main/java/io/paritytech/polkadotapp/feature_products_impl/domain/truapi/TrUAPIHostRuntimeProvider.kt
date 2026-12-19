@@ -13,6 +13,7 @@ import io.paritytech.polkadotapp.common.data.storage.preferences.encrypted.Encry
 import io.paritytech.polkadotapp.common.presentation.AppLifecycleObserver
 import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.logFailure
+import io.paritytech.polkadotapp.common.utils.mapCancellableCatching
 import io.paritytech.polkadotapp.common.utils.network.NetworkStateService
 import io.paritytech.polkadotapp.feature_account_api.data.repository.AccountRepository
 import io.paritytech.polkadotapp.feature_coinage_api.domain.service.CurrentInstallationProvider
@@ -106,7 +107,8 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
      * Boots in the provider's own scope, not the caller's: a product closing
      * mid-boot must not abandon a half-built runtime, which would leak the
      * native handle and let the next product boot a second one. A failed boot
-     * is forgotten so the next caller retries.
+     * is forgotten so the next caller retries, except that a flag store that
+     * did not open stays failed for the life of the process.
      */
     suspend fun runtime(): Result<TrUAPIHostRuntime> {
         val pending = bootMutex.withLock {
@@ -122,7 +124,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
     fun currentRuntime(): TrUAPIHostRuntime? =
         boot?.takeIf { it.isCompleted && !it.isCancelled }?.getCompleted()?.getOrNull()
 
-    private suspend fun build(): Result<TrUAPIHostRuntime> = coreFeatureFlags.store.mapCatching { flags ->
+    private suspend fun build(): Result<TrUAPIHostRuntime> = coreFeatureFlags.store.mapCancellableCatching { flags ->
         val handedOverKey = deviceKeyHandOver.keyToHandOver()
         val config = buildRuntimeConfig(handedOverKey)
         cachedChains.set(chainDirectory.resolve())
