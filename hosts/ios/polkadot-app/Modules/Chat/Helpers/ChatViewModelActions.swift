@@ -18,4 +18,7 @@ struct ChatViewModelActions {
     let startCall: (_ callType: ChatCallType) -> Void
     let openProduct: (ProductPage) -> Void
     let reclaimTransfer: (_ messageId: Chat.MessageId) -> Void
+    let retryFailedSend: (_ messageId: Chat.MessageId) -> Void
+    let sendFailedTextAgain: (_ messageId: Chat.MessageId) -> Void
+    let discardFailedSend: (_ messageId: Chat.MessageId) -> Void
 }

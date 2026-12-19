@@ -14,6 +14,9 @@ import io.paritytech.polkadotapp.design.components.icon.NovaIcons
 import io.paritytech.polkadotapp.design.components.icon.vectors.ContentCopy
 import io.paritytech.polkadotapp.design.components.icon.vectors.Edit
 import io.paritytech.polkadotapp.design.components.icon.vectors.ReplyArrow
+import io.paritytech.polkadotapp.design.components.icon.vectors.Retry
+import io.paritytech.polkadotapp.design.components.icon.vectors.Send
+import io.paritytech.polkadotapp.design.components.icon.vectors.Trash
 import io.paritytech.polkadotapp.design.components.spacer.HorizontalSpacer
 import io.paritytech.polkadotapp.design.components.surface.PolkadotSurface
 import io.paritytech.polkadotapp.design.components.text.NovaText
@@ -74,6 +77,30 @@ internal fun ActionMenuList(
                             text = stringResource(RCommon.string.chat_edit_history),
                             icon = EditHistory,
                             onClick = { onMessageAction(MessageAction.ViewEditHistory(state.message)) }
+                        )
+                    }
+
+                    is AllowedMessageMenuAction.RetryFailedSend -> {
+                        ActionMenuItem(
+                            text = stringResource(RCommon.string.common_retry),
+                            icon = NovaIcons.Retry,
+                            onClick = { onMessageAction(MessageAction.RetryFailedSend(state.message)) }
+                        )
+                    }
+
+                    AllowedMessageMenuAction.SendFailedTextAgain -> {
+                        ActionMenuItem(
+                            text = stringResource(RCommon.string.chat_send_failed_text_again),
+                            icon = NovaIcons.Send,
+                            onClick = { onMessageAction(MessageAction.SendFailedTextAgain(state.message)) }
+                        )
+                    }
+
+                    is AllowedMessageMenuAction.DiscardFailedSend -> {
+                        ActionMenuItem(
+                            text = stringResource(RCommon.string.common_delete),
+                            icon = NovaIcons.Trash,
+                            onClick = { onMessageAction(MessageAction.DiscardFailedSend(state.message)) }
                         )
                     }
                 }

@@ -17,6 +17,7 @@ import io.paritytech.polkadotapp.feature_chats_api.presentation.model.EmojiReact
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.MessagePopUpUiState
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ReactionDetail
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ReplyPreview
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatFailedSend
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatUserInputState
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.isPeerLeft
 import io.paritytech.polkadotapp.feature_chats_impl.domain.originDisplay.MessageOriginDisplayResolver
@@ -94,6 +95,7 @@ class ChatMessageUiMapper @Inject constructor(
         messages: List<ChatMessageUiModel>,
         userInputState: ChatUserInputState,
         reactionSummaries: Map<ChatMessageId, List<ChatMessageUiModel.Reaction>> = emptyMap(),
+        failedSends: Map<ChatMessageId, ChatFailedSend> = emptyMap(),
     ): MessagePopUpUiState? {
         return when (selection.type) {
             MessagePopUpSelection.Type.ACTIONS -> constructActionMenuPopUpState(
@@ -102,6 +104,7 @@ class ChatMessageUiMapper @Inject constructor(
                 messages,
                 userInputState,
                 reactionSummaries[selection.messageId],
+                failedSends[selection.messageId],
             )
             MessagePopUpSelection.Type.REACTION_DETAILS -> constructReactionDetailsPopUpState(selection.messageId, reactions, originDisplayResolver)
         }
@@ -317,6 +320,7 @@ class ChatMessageUiMapper @Inject constructor(
         messages: List<ChatMessageUiModel>,
         userInputState: ChatUserInputState,
         reactionSummaries: List<ChatMessageUiModel.Reaction>?,
+        failedSend: ChatFailedSend?,
     ): MessagePopUpUiState.ActionMenu? {
         val messageReactions = reactions[messageId].orEmpty()
         val userReactedEmojis = if (reactionSummaries != null) {
@@ -332,12 +336,12 @@ class ChatMessageUiMapper @Inject constructor(
         }
 
         val message = messages.find { it.id == messageId } ?: return null
-        val allowedMenuActions = chatMenuActionsProvider.getMessageActions(message, userInputState)
+        val allowedMenuActions = chatMenuActionsProvider.getMessageActions(message, userInputState, failedSend)
 
         return MessagePopUpUiState.ActionMenu(
             message = message,
             userReactedEmojis = userReactedEmojis,
-            canLeaveReactions = chatMenuActionsProvider.canLeaveMenuReactions(userInputState),
+            canLeaveReactions = chatMenuActionsProvider.canLeaveMenuReactions(userInputState, failedSend),
             allowedMenuActions = allowedMenuActions.toImmutableList(),
         )
     }

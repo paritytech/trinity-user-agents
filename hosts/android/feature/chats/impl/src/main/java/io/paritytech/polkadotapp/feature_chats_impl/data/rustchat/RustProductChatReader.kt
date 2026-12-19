@@ -13,6 +13,7 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.ProductRoomRef
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.productIdFromChatExtensionId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.toProductRoomRef
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ChatMessageUiModel
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatFailedSend
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatMessageSearchHit
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatPagingState
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.LastMessageSummary
@@ -182,6 +183,28 @@ class RustProductChatReader @Inject constructor(
             keptByProduct = { window -> window.toPaging() },
             stored = { flowOf(ChatPagingState.COMPLETE) },
         )
+
+    /**
+     * The messages of the user that cannot reach the product, by id, with what the user can do about each. The core
+     * keeps them in the outbox of the signed-in account, whoever stores the room's messages.
+     */
+    fun failedSendsFlow(roomRef: ProductRoomRef): Flow<Map<ChatMessageId, ChatFailedSend>> =
+        whereMessagesAre(
+            roomRef,
+            keptByProduct = { window -> window.toFailedSends() },
+            stored = { observe(emptyMap()) { store -> allMessages(store, roomRef).toFailedSends() } },
+        )
+
+    /** Sends a message of the user that failed again under its id. False when its failure does not allow it. */
+    suspend fun retryFailedSend(roomRef: ProductRoomRef, messageId: ChatMessageId): Boolean =
+        attempt("retry") { requireStore().retryOutboxMessage(roomRef.productId, roomRef.roomId, messageId) } ?: false
+
+    suspend fun sendFailedTextAgain(roomRef: ProductRoomRef, messageId: ChatMessageId): Boolean =
+        attempt("send as new") { requireStore().resendStaleText(roomRef.productId, roomRef.roomId, messageId) } ?: false
+
+    /** Drops a message of the user that failed. False when no failed message of the signed-in account is the one. */
+    suspend fun discardFailedSend(roomRef: ProductRoomRef, messageId: ChatMessageId): Boolean =
+        attempt("discard") { requireStore().discardOutboxMessage(roomRef.productId, roomRef.roomId, messageId) } ?: false
 
     fun summariesFlow(extensionIds: List<ChatExtensionId>): Flow<List<LastMessageSummary>> =
         observe(emptyList()) { store ->

@@ -5,6 +5,7 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.OpenChatRequest
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.AllowedMessageMenuAction
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ChatMessageUiModel
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.isIncoming
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatFailedSend
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatUserInputState
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.canSendMessage
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.isPeerLeft
@@ -36,7 +37,14 @@ class ChatMenuActionsProvider @Inject constructor() {
         }.toPersistentList()
     }
 
-    fun getMessageActions(message: ChatMessageUiModel, userInputState: ChatUserInputState): List<AllowedMessageMenuAction> {
+    /** A message of the user that cannot reach the product offers only what can help: [failedSend] says what. */
+    fun getMessageActions(
+        message: ChatMessageUiModel,
+        userInputState: ChatUserInputState,
+        failedSend: ChatFailedSend? = null,
+    ): List<AllowedMessageMenuAction> {
+        if (failedSend != null && !message.isIncoming()) return failedSendActions(message, failedSend)
+
         return buildList {
             userInputState.doWhenCanSendMessage {
                 add(AllowedMessageMenuAction.Reply)
@@ -52,8 +60,25 @@ class ChatMenuActionsProvider @Inject constructor() {
         }
     }
 
-    fun canLeaveMenuReactions(userInputState: ChatUserInputState): Boolean {
-        return userInputState.canSendMessage()
+    fun canLeaveMenuReactions(userInputState: ChatUserInputState, failedSend: ChatFailedSend? = null): Boolean {
+        return failedSend == null && userInputState.canSendMessage()
+    }
+
+    /** The product may not have the message, so it takes no reply, reaction or edit. */
+    private fun failedSendActions(message: ChatMessageUiModel, failedSend: ChatFailedSend): List<AllowedMessageMenuAction> {
+        return buildList {
+            tryAddCopy(message)
+
+            if (failedSend.canRetry) {
+                add(AllowedMessageMenuAction.RetryFailedSend)
+            }
+
+            if (failedSend.canSendAgain && message is ChatMessageUiModel.Text) {
+                add(AllowedMessageMenuAction.SendFailedTextAgain)
+            }
+
+            add(AllowedMessageMenuAction.DiscardFailedSend)
+        }
     }
 
     private fun MutableList<AllowedMessageMenuAction>.tryAddCopy(message: ChatMessageUiModel) {

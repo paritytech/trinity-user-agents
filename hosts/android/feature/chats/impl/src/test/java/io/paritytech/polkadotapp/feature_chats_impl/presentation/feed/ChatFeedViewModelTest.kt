@@ -15,6 +15,8 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRequest
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ContactWithChatRequest
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ChatFeedPayload
+import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ChatMessageUiModel
+import io.paritytech.polkadotapp.feature_chats_api.presentation.model.MessageAction
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.toOpenChatRequest
 import io.paritytech.polkadotapp.feature_chats_impl.ChatsRouter
 import io.paritytech.polkadotapp.feature_chats_impl.domain.interactors.ChatFeedInteractor
@@ -212,6 +214,27 @@ class ChatFeedViewModelTest {
 
         assertEquals(listOf<Any>("No links, please.", RCommon.string.chat_refused_edit), shown.await())
         withTimeout(STATE_TIMEOUT) { refusals.subscriptionCount.first { it == 0 } }
+    }
+
+    @Test
+    fun `failed send actions use the selected id in this room and never compose a second send`() = runBlocking<Unit> {
+        val room = ChatId.forExtensionRoom("extension", "room")
+        whenever(interactor.retryFailedSend(room, "again")).thenReturn(true)
+        whenever(interactor.sendFailedTextAgain(room, "stale")).thenReturn(true)
+        whenever(interactor.discardFailedSend(room, "discard")).thenReturn(false)
+        viewModel.viewModelScope.cancel()
+        viewModel = createViewModel(ChatFeedPayload.existingChat(room))
+        viewModel.setChatActive()
+        fun message(messageId: String) = mockk<ChatMessageUiModel.Text> { every { id } returns messageId }
+
+        viewModel.onMessageAction(MessageAction.RetryFailedSend(message("again")))
+        viewModel.onMessageAction(MessageAction.SendFailedTextAgain(message("stale")))
+        viewModel.onMessageAction(MessageAction.DiscardFailedSend(message("discard")))
+
+        verify(interactor).retryFailedSend(room, "again")
+        verify(interactor).sendFailedTextAgain(room, "stale")
+        verify(interactor).discardFailedSend(room, "discard")
+        verify(interactor, never()).discardFailedSend(room, "stale")
     }
 
     private suspend fun verifyNotDeclined() {

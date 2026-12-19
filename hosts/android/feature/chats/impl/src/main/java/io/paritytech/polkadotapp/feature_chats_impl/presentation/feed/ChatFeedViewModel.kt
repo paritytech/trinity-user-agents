@@ -152,6 +152,12 @@ class ChatFeedViewModel @Inject constructor(
 
     private val revisions = interactor.subscribeRevisions(chatId).whileActive().shareInBackground()
 
+    // The menu of a message opens before the store answers, so it starts with no failed message.
+    private val failedSends = interactor.subscribeFailedSends(chatId)
+        .whileActive()
+        .onStart { emit(emptyMap()) }
+        .shareInBackground()
+
     // A room that holds all its messages never pages, so it starts and stays complete.
     private val paging = interactor.subscribePaging(chatId)
         .whileActive()
@@ -251,13 +257,13 @@ class ChatFeedViewModel @Inject constructor(
 
     override val popupState = combine(
         messagePopupSection,
-        combineToPair(reactions, reactionSummaries),
+        combineToTriple(reactions, reactionSummaries, failedSends),
         originDisplayResolver,
         messages,
         chatInputStateType,
     ) { popupSelection, reactionState, originDisplayResolver, messagesList, chatInputStateType ->
         if (popupSelection == null) return@combine null
-        val (reactions, summaries) = reactionState
+        val (reactions, summaries, failed) = reactionState
 
         messageUiMapper.constructPopUpState(
             popupSelection,
@@ -266,6 +272,7 @@ class ChatFeedViewModel @Inject constructor(
             messagesList,
             chatInputStateType,
             reactionSummaries = summaries,
+            failedSends = failed,
         )
     }.stateIn(this, SharingStarted.Eagerly, null)
 
@@ -592,6 +599,21 @@ class ChatFeedViewModel @Inject constructor(
             }
 
             is MessageAction.ReclaimPayment -> reclaimPayment(action.message.id)
+
+            is MessageAction.RetryFailedSend -> launchUnit {
+                messagePopupSection.update { null }
+                interactor.retryFailedSend(chatId, action.message.id)
+            }
+
+            is MessageAction.SendFailedTextAgain -> launchUnit {
+                messagePopupSection.update { null }
+                interactor.sendFailedTextAgain(chatId, action.message.id)
+            }
+
+            is MessageAction.DiscardFailedSend -> launchUnit {
+                messagePopupSection.update { null }
+                interactor.discardFailedSend(chatId, action.message.id)
+            }
         }
     }
 

@@ -298,6 +298,7 @@ private extension ChatViewModelFactory {
         let isSeenByPeer = metadata.isSeenByPeer(message)
         let latestEdit = listModel.getLatestEdit(for: message.messageId)
         let isEdited = listModel.isEdited(message.messageId)
+        let failedSend = listModel.failedSends[message.messageId]
 
         let hidesTime = listModel.outOfDayMessageIds.contains(message.messageId)
         let deliveryDate: Date? = (layoutContext.showTimestamp || isEdited) && !hidesTime
@@ -316,7 +317,8 @@ private extension ChatViewModelFactory {
                     messageActions: ChatMessageBubbleAction.textMessageActions(
                         for: status,
                         input: metadata.peerMetadata.input,
-                        isEdited: isEdited
+                        isEdited: isEdited,
+                        failedSend: failedSend
                     ),
                     status: status,
                     isSeenByPeer: isSeenByPeer,
@@ -336,7 +338,8 @@ private extension ChatViewModelFactory {
                     messageActions: ChatMessageBubbleAction.textMessageActions(
                         for: status,
                         input: metadata.peerMetadata.input,
-                        isEdited: isEdited
+                        isEdited: isEdited,
+                        failedSend: failedSend
                     ),
                     status: status,
                     isSeenByPeer: isSeenByPeer,
@@ -429,7 +432,8 @@ private extension ChatViewModelFactory {
                     messageActions: ChatMessageBubbleAction.textMessageActions(
                         for: status,
                         input: metadata.peerMetadata.input,
-                        isEdited: isEdited
+                        isEdited: isEdited,
+                        failedSend: failedSend
                     ),
                     status: status,
                     isSeenByPeer: isSeenByPeer,
@@ -736,6 +740,9 @@ private extension ChatViewModelFactory {
                 case .copy: UIAction.chatCopy { actions.copy(text) }
                 case .reaction: nil
                 case .edited: UIAction.chatEditHistory { actions.showEditHistory(messageId) }
+                case .retry: UIAction.chatRetryFailedSend { actions.retryFailedSend(messageId) }
+                case .sendAgain: UIAction.chatSendFailedTextAgain { actions.sendFailedTextAgain(messageId) }
+                case .discard: UIAction.chatDiscardFailedSend { actions.discardFailedSend(messageId) }
                 }
             }
         }

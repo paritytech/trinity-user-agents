@@ -233,7 +233,10 @@ private extension ChatPresenter {
                 Task {
                     @MainActor in self?.handleReclaimTransfer(for: messageId)
                 }
-            }
+            },
+            retryFailedSend: { [weak self] in self?.interactor.retryFailedSend(messageId: $0) },
+            sendFailedTextAgain: { [weak self] in self?.interactor.sendFailedTextAgain(messageId: $0) },
+            discardFailedSend: { [weak self] in self?.interactor.discardFailedSend(messageId: $0) }
         )
 
         var viewModel = viewModelFactory.viewModel(

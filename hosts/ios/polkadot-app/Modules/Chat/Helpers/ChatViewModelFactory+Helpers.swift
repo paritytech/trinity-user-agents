@@ -145,4 +145,32 @@ extension UIAction {
             action()
         }
     }
+
+    static func chatRetryFailedSend(_ action: @escaping () -> Void) -> UIAction {
+        UIAction(
+            title: String(localized: .chatOutboxRetry),
+            image: UIImage(resource: .iconRefresh).withTintColor(.fgPrimary, renderingMode: .alwaysOriginal)
+        ) { _ in
+            action()
+        }
+    }
+
+    static func chatSendFailedTextAgain(_ action: @escaping () -> Void) -> UIAction {
+        UIAction(
+            title: String(localized: .chatOutboxSendAgain),
+            image: UIImage(systemName: "paperplane")?.withTintColor(.fgPrimary, renderingMode: .alwaysOriginal)
+        ) { _ in
+            action()
+        }
+    }
+
+    static func chatDiscardFailedSend(_ action: @escaping () -> Void) -> UIAction {
+        UIAction(
+            title: String(localized: .chatOutboxDiscard),
+            image: UIImage(systemName: "trash"),
+            attributes: .destructive
+        ) { _ in
+            action()
+        }
+    }
 }

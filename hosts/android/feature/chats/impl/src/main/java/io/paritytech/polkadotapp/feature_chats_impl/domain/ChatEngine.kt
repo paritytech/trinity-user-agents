@@ -68,6 +68,7 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.middleware.getExtensi
 import io.paritytech.polkadotapp.feature_chats_impl.domain.middleware.observeAllExtensionsById
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatAvatar
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatDisplay
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatFailedSend
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatPagingState
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatSummary
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatSummaryBadge
@@ -290,6 +291,29 @@ class ChatEngine @Inject constructor(
     suspend fun jumpToMessage(chatId: ChatId, messageId: ChatMessageId): Boolean {
         val roomRef = rustProductChatReader.ref(chatId) ?: return false
         return rustProductChatReader.jumpToMessage(roomRef, messageId)
+    }
+
+    /** The messages of the user that cannot reach the product, with what the user can do about each. */
+    fun subscribeFailedSends(chatId: ChatId): Flow<Map<ChatMessageId, ChatFailedSend>> = flowOfAll {
+        val roomRef = rustProductChatReader.ref(chatId)
+        if (roomRef != null) rustProductChatReader.failedSendsFlow(roomRef) else flowOfValue(emptyMap())
+    }.inBackground()
+
+    /** Sends a message of the user that failed again under its id. False when its failure does not allow it. */
+    suspend fun retryFailedSend(chatId: ChatId, messageId: ChatMessageId): Boolean {
+        val roomRef = rustProductChatReader.ref(chatId) ?: return false
+        return rustProductChatReader.retryFailedSend(roomRef, messageId)
+    }
+
+    /** Drops a message of the user that failed. */
+    suspend fun discardFailedSend(chatId: ChatId, messageId: ChatMessageId): Boolean {
+        val roomRef = rustProductChatReader.ref(chatId) ?: return false
+        return rustProductChatReader.discardFailedSend(roomRef, messageId)
+    }
+
+    suspend fun sendFailedTextAgain(chatId: ChatId, messageId: ChatMessageId): Boolean {
+        val roomRef = rustProductChatReader.ref(chatId) ?: return false
+        return rustProductChatReader.sendFailedTextAgain(roomRef, messageId)
     }
 
     /**

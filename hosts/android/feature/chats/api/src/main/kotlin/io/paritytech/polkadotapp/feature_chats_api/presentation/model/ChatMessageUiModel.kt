@@ -288,6 +288,9 @@ sealed interface MessageAction {
     data class ReplyPreviewTap(val messageId: ChatMessageId) : MessageAction
     data class ViewEditHistory(val message: ChatMessageUiModel) : MessageAction
     data class ReclaimPayment(val message: ChatMessageUiModel.CoinagePayment) : MessageAction
+    data class RetryFailedSend(val message: ChatMessageUiModel) : MessageAction
+    data class SendFailedTextAgain(val message: ChatMessageUiModel) : MessageAction
+    data class DiscardFailedSend(val message: ChatMessageUiModel) : MessageAction
     data object DismissActionMenu : MessageAction
 }
 
@@ -296,4 +299,13 @@ sealed interface AllowedMessageMenuAction {
     data class Copy(val text: String) : AllowedMessageMenuAction
     data class Edit(val text: String) : AllowedMessageMenuAction
     data object ViewEditHistory : AllowedMessageMenuAction
+
+    /** Sends a message of the user that failed again, under its id. */
+    data object RetryFailedSend : AllowedMessageMenuAction
+
+    /** Sends the text of a message of the user that failed again, as a new message. */
+    data object SendFailedTextAgain : AllowedMessageMenuAction
+
+    /** Drops a message of the user that failed. */
+    data object DiscardFailedSend : AllowedMessageMenuAction
 }

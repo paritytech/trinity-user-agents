@@ -15,6 +15,8 @@ struct MessageListModel {
     let newMessageCount: Int
     /// The state of each end of the window that holds `allMessages`.
     var paging: ChatPagingState = .complete
+    /// The messages of the user that cannot reach the product, with what the user can do about each.
+    var failedSends: [Chat.MessageId: ChatFailedSend] = [:]
 
     var hasNewMessages: Bool {
         newMessageCount > 0

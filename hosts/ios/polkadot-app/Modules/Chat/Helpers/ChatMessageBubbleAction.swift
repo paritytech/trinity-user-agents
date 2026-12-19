@@ -6,14 +6,33 @@ enum ChatMessageBubbleAction: Equatable {
     case copy
     case reaction
     case edited
+    /// Sends a message of the user that failed again, under its id.
+    case retry
+    /// Sends the text of a message of the user that failed again, as a new message.
+    case sendAgain
+    /// Drops a message of the user that failed.
+    case discard
+}
+
+/// What the user can do with a message of theirs that cannot reach the product. They can always discard it.
+struct ChatFailedSend: Equatable {
+    /// Sending it again under its id can succeed.
+    let canRetry: Bool
+    /// The room changed before the product had it: only its text can go again, as a new message.
+    let canSendAgain: Bool
 }
 
 extension ChatMessageBubbleAction {
     static func textMessageActions(
         for status: Chat.LocalMessage.Status,
         input: Chat.PeerMetadataInput,
-        isEdited: Bool
+        isEdited: Bool,
+        failedSend: ChatFailedSend? = nil
     ) -> [ChatMessageBubbleAction] {
+        if let failedSend {
+            return failedSendActions(failedSend)
+        }
+
         var actions: [ChatMessageBubbleAction] = []
 
         if input.isInputField {
@@ -31,6 +50,19 @@ extension ChatMessageBubbleAction {
             actions.append(.edited)
         }
 
+        return actions
+    }
+
+    /// The product may not have the message, so it takes no reply, reaction or edit.
+    private static func failedSendActions(_ failedSend: ChatFailedSend) -> [ChatMessageBubbleAction] {
+        var actions: [ChatMessageBubbleAction] = [.copy]
+        if failedSend.canRetry {
+            actions.append(.retry)
+        }
+        if failedSend.canSendAgain {
+            actions.append(.sendAgain)
+        }
+        actions.append(.discard)
         return actions
     }
 }
