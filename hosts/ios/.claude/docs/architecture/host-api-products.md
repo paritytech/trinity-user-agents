@@ -77,8 +77,8 @@ Rules:
    (`TrUAPIChatHandler`) are built by `ProductBotFactory.create(resolved:)`, which builds no
    bot while the Pocket's workers are not running. There is no session/handle
    entity: each creation assembles core + bridge + connection pool + ws-bridge via a
-   fresh `RustRuntimeEnvironment`. No runtime is built at app startup; only the core flag store
-   is opened there (rule 9).
+   fresh `RustRuntimeEnvironment`. Nothing rust-related is built at app startup except the core
+   flag store, which is opened there (rule 9).
 2. **The runtime owns setup and teardown.** `SPARuntimeProtocol.start(with engine:)`
    activates the local session and starts the localhost ws-bridge
    (`CoreModel.startSession()` — creation via `makeRustCore` is side-effect free), resolves
