@@ -8,12 +8,13 @@
 //! Worker has registered the room. The verdict on each answer goes back to the
 //! store.
 //!
-//! A room whose product keeps its messages takes user actions under the same
-//! registration: the open screen of the room hands its actions to the same
-//! queue, and they go to the Worker that registered the room. The answer goes
-//! back to the screen, and the store keeps nothing of it. Its pages need no
-//! registration: the Worker that registered the room answers them, else the
-//! product's latest Worker.
+//! A room whose product keeps its messages needs no registration: since v0.2,
+//! declaring it with `product_source` means the product answers its user
+//! actions and pages, so a product built before `register_user_actions` keeps
+//! working. The open screen of the room hands its actions to the same queue.
+//! They, its pages and its reaction queries go to the Worker that registered
+//! the room, else the product's latest Worker. The answer goes back to the
+//! screen, and the store keeps nothing of it.
 //!
 //! Nothing here keeps an action across a restart or sends it a second time. A
 //! new message whose answer is lost is marked `Failed`, which a later receipt
@@ -49,8 +50,9 @@ use crate::{
 	time::Timer,
 };
 
-/// How long an action waits for a Worker of its product that registered its
-/// room. An action no Worker takes in that time was never sent.
+/// How long an action waits for a Worker of its product that can take it:
+/// the one that registered its room, or for a room the product keeps, any.
+/// An action no Worker takes in that time was never sent.
 const WORKER_READY_LIMIT: Duration = Duration::from_secs(30);
 
 /// How long the core waits for the answer to one action before it treats the
@@ -346,9 +348,10 @@ impl ChatUserActions {
 			return Err(CallError::Unsupported);
 		}
 		let _hold = self.hold(&action.product_id);
-		let ready = self.within(WORKER_READY_LIMIT, self.ready_link(&action.product_id, room_id));
+		let ready =
+			self.within(WORKER_READY_LIMIT, self.product_room_link(&action.product_id, room_id));
 		let Some(link) = ready.await else {
-			// No Worker registered the room in time, so the product never
+			// No Worker of the product started in time, so the product never
 			// heard of the action.
 			return Err(CallError::Unsupported);
 		};

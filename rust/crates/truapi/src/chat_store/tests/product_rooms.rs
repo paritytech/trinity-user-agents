@@ -407,19 +407,19 @@ fn the_host_asks_who_reacted_only_where_the_room_declares_it() {
 }
 
 // One route per action: an action reaches the product only in a room that
-// keeps its messages there, under the configuration the user acted in, once a
-// Worker registered the room, and a room the host stores never takes this
-// route. Pages need no registration.
+// keeps its messages there, under the configuration the user acted in, and a
+// room the host stores never takes this route. Declaring the room with
+// `productSource` already says the product answers its actions, as in v0.2, so
+// they need no registration: the Worker that registered the room takes them,
+// else the product's latest Worker, the same as its pages.
 #[test]
-fn the_product_hears_only_of_actions_in_a_room_it_keeps_and_registered() {
+fn the_product_hears_the_actions_of_a_room_it_keeps_without_registering_it() {
 	let (_dir, store, ctx, generation) = kept_room();
 	create_room(&store, &ctx, "stored", ChatRoomConfig::default()).unwrap();
 	let store = Arc::new(store);
 	let timer = Arc::new(ManualTimer::default());
 	let actions = Arc::new(ChatUserActions::new(Weak::new(), Spawner::for_test(), timer.clone()));
 	assert!(actions.install(store.clone()));
-	let worker = Arc::new(AnsweringWorker::default());
-	actions.link(&ctx.product_id, 8, worker.clone());
 	let link = store.product_rooms().link().expect("the runtime installed its route");
 	let act = |room_id: &str, generation| {
 		link.user_action(
@@ -442,6 +442,18 @@ fn the_product_hears_only_of_actions_in_a_room_it_keeps_and_registered() {
 		))
 	};
 	let not_available = Err(CallError::Domain(ProductChatUserActionError::NotAvailable));
+	let acknowledged = Ok(ProductChatUserActionResponse::Acknowledged);
+
+	let started = timer.sleeps();
+	let unserved = act(ROOM, generation);
+	wait_until(|| timer.sleeps() > started, "the action waits for a Worker of its product");
+	timer.advance(core::time::Duration::from_secs(30));
+	assert_eq!(block_on(unserved), Err(CallError::Unsupported));
+
+	let registering = Arc::new(AnsweringWorker::default());
+	let latest = Arc::new(AnsweringWorker::default());
+	actions.link(&ctx.product_id, 8, registering.clone());
+	actions.link(&ctx.product_id, 9, latest.clone());
 
 	assert_eq!(ask("stored", 10), Err(CallError::Domain(ProductChatQueryError::NotAvailable)));
 	assert!(matches!(ask(ROOM, 0), Err(CallError::MalformedFrame { .. })));
@@ -449,16 +461,12 @@ fn the_product_hears_only_of_actions_in_a_room_it_keeps_and_registered() {
 
 	assert_eq!(block_on(act("stored", 0)), not_available);
 	assert_eq!(block_on(act(ROOM, generation + 1)), not_available);
-	let started = timer.sleeps();
-	let unregistered = act(ROOM, generation);
-	wait_until(
-		|| timer.sleeps() > started,
-		"the action waits for a Worker that registered the room",
-	);
-	timer.advance(core::time::Duration::from_secs(30));
-	assert_eq!(block_on(unregistered), Err(CallError::Unsupported));
-
+	assert_eq!(block_on(act(ROOM, generation)), acknowledged, "no registration needed");
 	assert_eq!(block_on(actions.register(&ctx.product_id, 8, ROOM)), Ok(()));
-	assert_eq!(block_on(act(ROOM, generation)), Ok(ProductChatUserActionResponse::Acknowledged));
-	assert_eq!(worker.sent.lock().unwrap().len(), 1, "only the registered room's action went out");
+	assert_eq!(block_on(act(ROOM, generation)), acknowledged);
+	assert_eq!(
+		(registering.sent.lock().unwrap().len(), latest.sent.lock().unwrap().len()),
+		(1, 1),
+		"the latest Worker took the first action, the registering one the second"
+	);
 }
