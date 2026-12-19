@@ -19,8 +19,8 @@ const ROOM: &str = "lobby";
 /// says.
 #[derive(Default)]
 struct ScriptedWorker {
-	sent: Mutex<Vec<latest::ProductChatUserActionRequest>>,
-	answers: Mutex<Vec<oneshot::Sender<Answer>>>,
+	sent: Arc<Mutex<Vec<latest::ProductChatUserActionRequest>>>,
+	answers: Arc<Mutex<Vec<oneshot::Sender<Answer>>>>,
 }
 
 type Answer =
@@ -30,13 +30,18 @@ impl ChatUserActionLink for ScriptedWorker {
 	fn user_action(
 		&self,
 		request: latest::ProductChatUserActionRequest,
-		_session: CancellationToken,
+		session: CancellationToken,
 	) -> BoxFuture<'static, Answer> {
-		let (answer, answered) = oneshot::channel();
-		// The answer slot exists before the test can see the request.
-		self.answers.lock().unwrap().push(answer);
-		self.sent.lock().unwrap().push(request);
+		let answers = self.answers.clone();
+		let sent = self.sent.clone();
 		Box::pin(async move {
+			if session.is_cancelled() {
+				return Err(CallError::Denied);
+			}
+			let (answer, answered) = oneshot::channel();
+			// The answer slot exists before the test can see the request.
+			answers.lock().unwrap().push(answer);
+			sent.lock().unwrap().push(request);
 			answered.await.unwrap_or_else(|_| {
 				Err(CallError::HostFailure { reason: "the worker went away".into() })
 			})
@@ -102,7 +107,13 @@ fn fixture() -> Fixture {
 	fixture.declare_room();
 	let owner = fixture.actions.installed.get().expect("installed").owner;
 	assert_eq!(
-		block_on(fixture.store.register_user_actions(&fixture.ctx.product_id, ROOM, owner)),
+		block_on(fixture.store.register_worker(
+			&fixture.ctx.product_id,
+			ROOM,
+			owner,
+			|| true,
+			|| true
+		)),
 		Ok(UserActionRegistration::Registered)
 	);
 	fixture

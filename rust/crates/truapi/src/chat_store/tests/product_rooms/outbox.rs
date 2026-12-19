@@ -68,6 +68,39 @@ fn a_product_window_and_its_cache_keep_an_unanswered_edit_private_until_acceptan
 }
 
 #[test]
+fn a_disconnected_worker_waiting_for_registration_cannot_displace_the_live_one() {
+	let (_dir, store, ctx, generation) = kept_room();
+	let store = Arc::new(store);
+	let services = room_services();
+	let actions = services.chat_user_actions();
+	assert!(actions.install(store.clone(), login_session()), "the runtime owns the store");
+	let live = Arc::new(AnsweringWorker::default());
+	actions.link(&ctx.product_id, 1, live.clone());
+	finish(actions.register(&ctx.product_id, 1, ROOM)).unwrap();
+	actions.link(&ctx.product_id, 2, Arc::new(AnsweringWorker::default()));
+	actions.product_rooms_ready(&ctx.product_id, [1, 2]);
+	finish(async {
+		let order = store.user_action_order.lock().await;
+		let mut registration = core::pin::pin!(actions.register(&ctx.product_id, 2, ROOM));
+		assert!(futures::poll!(&mut registration).is_pending(), "dispatch owns the turn");
+		actions.unlink(&ctx.product_id, 2);
+		drop(order);
+		assert_eq!(registration.await, Err(CallError::Unsupported));
+	});
+	let fallback = Arc::new(AnsweringWorker::default());
+	actions.link(&ctx.product_id, 3, fallback.clone());
+	actions.product_rooms_ready(&ctx.product_id, [3]);
+	let link = store.product_rooms().link().unwrap();
+	let request = ProductChatUserActionRequest {
+		room_id: ROOM.into(),
+		action: ChatUserAction::Seen { message_id: "seen".into() },
+	};
+	finish(link.user_action(&ctx.product_id, generation, request.clone())).unwrap();
+	assert_eq!(*live.sent.lock().unwrap(), [request]);
+	assert!(fallback.sent.lock().unwrap().is_empty(), "the original registration survived");
+}
+
+#[test]
 fn a_feed_waiting_for_the_dispatch_guard_cannot_reach_a_later_login() {
 	let (_dir, store, ctx, _) = kept_room();
 	let store = Arc::new(store);
@@ -77,7 +110,7 @@ fn a_feed_waiting_for_the_dispatch_guard_cannot_reach_a_later_login() {
 	assert!(actions.install(store.clone(), login.clone()), "the runtime owns the store");
 	let _binding = actions.bind_outbox(&store);
 	finish(async {
-		let guard = store.outbox_dispatch_guard().await;
+		let guard = store.user_action_order.lock().await;
 		let mut write = core::pin::pin!(store.update_feed_atomic(
 			&ctx,
 			HostChatUpdateFeedRequest {

@@ -16,19 +16,23 @@ use std::{
 	sync::{Arc, OnceLock, Weak},
 };
 
-use futures::StreamExt;
+use futures::{StreamExt, future::BoxFuture};
 use parity_scale_codec::{DecodeAll, Encode};
 use rusqlite::{Connection, Params, Row, params};
 use truapi::{
 	CancellationToken,
-	latest::{ChatFeedUpdate, ChatMessageBody, ChatMessageStatus, ChatUserAction},
+	latest::{
+		ChatFeedUpdate, ChatMessageBody, ChatMessageStatus, ChatUserAction,
+		ProductChatUserActionRequest,
+	},
 };
 
 use super::{
-	ActedMessage, ChatActionUndo, ChatStoreError, ProductRoomHub, ProductRoomKey, RoomRow,
-	SqliteChatStore, StoredRevision, UserActionOrigin, advance_acted_status, bump_revision,
-	decode_body, insert_user_message, load_message_row, load_room, message_exists, new_message_id,
-	refusal_of, room_config, status_code, still_stored, to_i64, to_u32, to_u64, undo_user_action,
+	ActedMessage, ChatActionUndo, ChatRoutes, ChatStoreError, ProductRoomActionAnswer,
+	ProductRoomHub, ProductRoomKey, RoomRow, SqliteChatStore, StoredRevision, UserActionOrigin,
+	advance_acted_status, bump_revision, decode_body, insert_user_message, load_message_row,
+	load_room, message_exists, new_message_id, refusal_of, room_config, status_code, still_stored,
+	to_i64, to_u32, to_u64, undo_user_action,
 };
 use crate::{
 	NativeSubscription, ProductId, Spawner,
@@ -126,6 +130,19 @@ pub struct ChatOutboxNext {
 	pub refusals: u32,
 	/// Timestamp of the edit selected for dispatch, not a later replacement.
 	pub edited_at: Option<u64>,
+}
+
+/// Whether the selected action reached a Worker call.
+///
+/// Only a started call can have an ambiguous outcome after cancellation.
+#[must_use]
+pub enum OutboxDispatch {
+	/// The session, room or selected action changed. Read the queue again.
+	Changed,
+	/// The Worker disconnected before the call started.
+	NoWorker,
+	/// The call started. Await its answer without blocking store writes.
+	Started(BoxFuture<'static, ProductRoomActionAnswer>),
 }
 
 /// An entry as the store keeps it.
@@ -472,15 +489,17 @@ impl SqliteChatStore {
 	/// The root account public key of the signed-in session, or `None` while
 	/// no runtime that installed the store has one.
 	pub fn signed_in_account(&self) -> Option<[u8; 32]> {
-		let routes = self.lock_routes();
+		let installed = self.bound_outbox(&self.lock_routes())?;
+		Some(installed.session.current()?.public_key)
+	}
+
+	fn bound_outbox(&self, routes: &ChatRoutes) -> Option<Arc<ChatOutboxSession>> {
 		if let Some(owner) = self.worker_owner &&
 			routes.owner.as_ref()?.id != owner
 		{
 			return None;
 		}
-		let installed = routes.outbox_session.as_ref()?.upgrade()?;
-		drop(routes);
-		Some(installed.session.current()?.public_key)
+		routes.outbox_session.as_ref()?.upgrade()
 	}
 
 	/// The outbox of `room_id` of `product_id` for `account`, oldest first:
@@ -556,15 +575,16 @@ impl SqliteChatStore {
 		product_id: &ProductId,
 		room_id: &str,
 	) -> Result<Option<ChatOutboxNext>, ChatStoreError> {
-		let _dispatch = self.outbox_dispatch_guard().await;
+		let _dispatch = self.user_action_order.lock().await;
 		let undispatched = self.undispatched.clone();
 		let owner = self.user_action_owner();
 		let account = *account;
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
-		self.write(move |conn| {
+		let read = move |conn: &Connection| {
+			let mut recovered = Vec::new();
 			let Some(room) = load_room(conn, &product, &room_id)? else {
-				return Ok(None);
+				return Ok((None, recovered));
 			};
 			let current = ChatOutboxBinding {
 				storage: ChatRoomStorage::from(&room_config(&room)),
@@ -573,10 +593,11 @@ impl SqliteChatStore {
 			for mut row in room_rows(conn, &account, &room.chat_key)? {
 				// Cancellation can drop the claim future after the write commits
 				// but before dispatch. Only this process can prove it did not send.
-				if undispatched.lock().expect("chat claims mutex poisoned").remove(&row.seq) &&
-					row.in_flight.take().is_some()
-				{
-					write_entry(conn, &row)?;
+				if undispatched.lock().expect("chat claims mutex poisoned").contains(&row.seq) {
+					recovered.push(row.seq);
+					if row.in_flight.take().is_some() {
+						write_entry(conn, &row)?;
+					}
 				}
 				// A crash or takeover cut a change off after dispatch. Only a
 				// NewMessage has an idempotent retry contract.
@@ -599,7 +620,7 @@ impl SqliteChatStore {
 				let entries: Vec<ChatOutboxEntry> =
 					rows.iter().map(|row| row.entry.clone()).collect();
 				let Some(index) = chat_outbox_next(&entries) else {
-					return Ok(None);
+					return Ok((None, recovered));
 				};
 				let row = rows.into_iter().nth(index).expect("the next entry is a row");
 				let action =
@@ -616,7 +637,7 @@ impl SqliteChatStore {
 				let route = chat_outbox_route(row.entry.binding, facts);
 				match route {
 					ChatOutboxRoute::Send | ChatOutboxRoute::AwaitRegistration => {
-						return Ok(Some(ChatOutboxNext {
+						let next = ChatOutboxNext {
 							account,
 							seq: row.seq,
 							action,
@@ -624,15 +645,24 @@ impl SqliteChatStore {
 							binding: row.entry.binding,
 							refusals: row.entry.refusals,
 							edited_at: row.entry.edit.as_ref().map(|edit| edit.edited_at),
-						}));
+						};
+						return Ok((Some(next), recovered));
 					},
 					ChatOutboxRoute::Drop => remove_entry(conn, row.seq)?,
 					ChatOutboxRoute::Stale => make_stale(conn, &room, row)?,
 				}
 				bump_revision(conn)?;
 			}
-		})
-		.await
+		};
+		let (next, recovered) = self.write(read).await?;
+		// A rollback must not lose the proof that a change never left this process.
+		if !recovered.is_empty() {
+			let mut claims = self.undispatched.lock().expect("chat claims mutex poisoned");
+			for seq in recovered {
+				claims.remove(&seq);
+			}
+		}
+		Ok(next)
 	}
 
 	/// Stop waiting for a new-message answer once a receipt settles the send
@@ -653,17 +683,55 @@ impl SqliteChatStore {
 		Ok(())
 	}
 
-	/// Keep a source change, deletion or receipt from committing between a
-	/// successful claim and dispatch. Release before waiting for the answer.
-	pub async fn outbox_dispatch_guard(&self) -> impl Drop + '_ {
-		self.user_action_order.lock().await
+	/// Claim an action and start its Worker call in order with room changes.
+	///
+	/// `send` selects a live Worker and returns its lazy call, or `None` if
+	/// disconnected. Neither selection nor the first poll may reenter the store.
+	/// A database error starts no call. Only the answer waits outside the lock.
+	pub async fn start_outbox_action(
+		&self,
+		room: &ChatOutboxRoom,
+		next: &ChatOutboxNext,
+		session: &CancellationToken,
+		send: impl FnOnce(
+			ProductChatUserActionRequest,
+			CancellationToken,
+		) -> Option<BoxFuture<'static, ProductRoomActionAnswer>>,
+	) -> Result<OutboxDispatch, ChatStoreError> {
+		use futures::FutureExt;
+
+		let _order = self.user_action_order.lock().await;
+		if session.is_cancelled() || !self.claim_outbox_action(room.clone(), next.clone()).await? {
+			return Ok(OutboxDispatch::Changed);
+		}
+		let routes = self.lock_routes();
+		let Some(binding) = self.bound_outbox(&routes) else {
+			return Ok(OutboxDispatch::Changed);
+		};
+		if binding.session.current().is_none_or(|info| info.public_key != next.account) ||
+			session.is_cancelled()
+		{
+			return Ok(OutboxDispatch::Changed);
+		}
+		let request = ProductChatUserActionRequest {
+			room_id: room.room_id.clone(),
+			action: next.action.clone(),
+		};
+		let Some(mut call) = send(request, session.clone()) else {
+			return Ok(OutboxDispatch::NoWorker);
+		};
+		self.undispatched.lock().expect("chat claims mutex poisoned").remove(&next.seq);
+		// The transport enqueues its frame on the first poll, not on construction.
+		if let Some(answer) = call.as_mut().now_or_never() {
+			call = Box::pin(core::future::ready(answer));
+		}
+		Ok(OutboxDispatch::Started(call))
 	}
 
 	/// Verify the selected action immediately before dispatch. A non-idempotent
 	/// change must not be sent again after a crash with no recorded answer.
-	pub async fn claim_outbox_action(
+	async fn claim_outbox_action(
 		&self,
-		account: [u8; 32],
 		room: ChatOutboxRoom,
 		next: ChatOutboxNext,
 	) -> Result<bool, ChatStoreError> {
@@ -685,12 +753,14 @@ impl SqliteChatStore {
 				registered: store.owns_user_actions(room.user_actions_owner),
 				stored,
 			};
-			if store.signed_in_account() != Some(account) ||
-				row.account != account ||
+			if store.signed_in_account() != Some(next.account) ||
+				row.account != next.account ||
 				row.chat_key != room.chat_key ||
 				row.entry.binding != next.binding ||
 				chat_outbox_route(next.binding, facts) != ChatOutboxRoute::Send ||
 				row.in_flight.is_some() ||
+				row.entry.refusals != next.refusals ||
+				row.entry.edit.as_ref().map(|edit| edit.edited_at) != next.edited_at ||
 				row.entry.next_action().as_ref() != Some(&next.action)
 			{
 				return Ok(false);
@@ -704,13 +774,6 @@ impl SqliteChatStore {
 			Ok(true)
 		})
 		.await
-	}
-
-	/// Mark the start of a Worker call under the dispatch guard.
-	///
-	/// After this point a missing answer is ambiguous, even across takeover.
-	pub fn outbox_dispatch_started(&self, seq: i64) {
-		self.undispatched.lock().expect("chat claims mutex poisoned").remove(&seq);
 	}
 
 	/// Keep a message `account` wrote now in a room the product keeps in the

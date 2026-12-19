@@ -693,7 +693,7 @@ fn a_read_waiting_for_a_write_cannot_return_after_same_key_relogin() {
 	hold_stored(&store, &ctx, "pending");
 	let login = owner_session(&store);
 	block_on(async {
-		let guard = store.outbox_dispatch_guard().await;
+		let guard = store.user_action_order.lock().await;
 		let mut read = core::pin::pin!(store.messages(&ctx.product_id, ROOM, None, None));
 		assert!(futures::poll!(&mut read).is_pending(), "the read waits for the write");
 		login.clear_session();
@@ -872,6 +872,94 @@ fn a_refused_pending_edit_restores_the_last_accepted_body_mark_and_revision() {
 }
 
 #[test]
+fn losing_the_worker_during_registration_keeps_the_previous_send_route() {
+	let (_dir, _path, store) = open_store();
+	let ctx = host_room(&store);
+	let owner = store.user_action_owner().unwrap();
+	let disconnect = || {
+		let attempt = store.register_worker(&ctx.product_id, ROOM, owner, || true, || false);
+		assert_eq!(block_on(attempt), Ok(UserActionRegistration::NotOwner));
+	};
+	let send = || {
+		block_on(store.append_user_message(&ctx.product_id, ROOM, None, text("mine"), None, None))
+			.unwrap()
+			.route
+	};
+	disconnect();
+	assert_eq!(send(), NativeChatSendRoute::UserAction);
+	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
+	disconnect();
+	assert_eq!(send(), NativeChatSendRoute::MessagePosted);
+}
+
+#[test]
+fn a_rolled_back_recovery_cannot_turn_an_unsent_edit_into_a_lost_answer() {
+	let (_dir, _path, store) = open_store();
+	let ctx = host_room(&store);
+	let _binding = bind_account(&store);
+	hold_stored(&store, &ctx, "pending");
+	let send = next_of(&store, &ctx).unwrap();
+	block_on(store.edit_user_message(&ctx.product_id, ROOM, "pending", text("changed"), Some(10)))
+		.unwrap();
+	settle(&store, &ctx, &send, taken());
+	let edit = next_of(&store, &ctx).unwrap();
+	let room = ChatOutboxRoom { product_id: ctx.product_id.clone(), room_id: ROOM.into() };
+	let session = owner_session(&store).lifetime().unwrap();
+	let disconnected = block_on(store.start_outbox_action(&room, &edit, &session, |_, _| None));
+	assert!(matches!(disconnected, Ok(OutboxDispatch::NoWorker)), "the call never started");
+	block_on(store.write(|conn| {
+		conn.execute_batch(
+			r#"
+			CREATE TRIGGER abort_recovery BEFORE UPDATE OF in_flight ON chat_outbox
+			WHEN OLD.in_flight IS NOT NULL AND NEW.in_flight IS NULL
+			BEGIN SELECT RAISE(ABORT, 'interrupted recovery'); END;
+		"#,
+		)?;
+		Ok(())
+	}))
+	.unwrap();
+	assert!(
+		matches!(
+			block_on(store.outbox_next(&ACCOUNT, &ctx.product_id, ROOM)),
+			Err(ChatStoreError::Database { .. })
+		),
+		"the failed recovery must report a database error"
+	);
+	block_on(store.write(|conn| {
+		conn.execute_batch("DROP TRIGGER abort_recovery")?;
+		Ok(())
+	}))
+	.unwrap();
+	assert_eq!(next_of(&store, &ctx), Some(edit));
+}
+
+#[test]
+fn a_stale_selection_cannot_start_after_relogin_or_a_room_change() {
+	let (_dir, _path, store) = open_store();
+	let ctx = host_room(&store);
+	let _binding = bind_account(&store);
+	hold_stored(&store, &ctx, "pending");
+	let send = next_of(&store, &ctx).unwrap();
+	let room = ChatOutboxRoom { product_id: ctx.product_id.clone(), room_id: ROOM.into() };
+	let login = owner_session(&store);
+	let session = login.lifetime().unwrap();
+	let refused = |token: &CancellationToken| {
+		let result = block_on(store.start_outbox_action(&room, &send, token, |_, _| {
+			panic!("an expired selection must not reach the Worker")
+		}));
+		assert!(matches!(result, Ok(OutboxDispatch::Changed)), "the sender must re-read");
+	};
+	login.clear_session();
+	login.set_session(outbox_session(ACCOUNT));
+	refused(&session);
+	let session = login.lifetime().unwrap();
+	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
+	refused(&session);
+	configure(&store, &ctx, ChatRoomStorage::Product);
+	refused(&session);
+}
+
+#[test]
 fn an_edit_dispatched_before_a_crash_does_not_go_again_on_reopen() {
 	let (_dir, path, store) = open_store();
 	let ctx = host_room(&store);
@@ -883,7 +971,12 @@ fn an_edit_dispatched_before_a_crash_does_not_go_again_on_reopen() {
 	settle(&store, &ctx, &send, taken());
 	let edit = next_of(&store, &ctx).unwrap();
 	let room = ChatOutboxRoom { product_id: ctx.product_id.clone(), room_id: ROOM.into() };
-	assert_eq!(block_on(store.claim_outbox_action(ACCOUNT, room.clone(), edit.clone())), Ok(true));
+	let session = owner_session(&store).lifetime().unwrap();
+	let disconnected = block_on(store.start_outbox_action(&room, &edit, &session, |_, _| None));
+	assert!(
+		matches!(disconnected, Ok(OutboxDispatch::NoWorker)),
+		"a disconnect after the claim but before dispatch leaves the edit unsent"
+	);
 	drop(binding);
 	let binding = bind_account(&store);
 	assert_eq!(
@@ -891,8 +984,21 @@ fn an_edit_dispatched_before_a_crash_does_not_go_again_on_reopen() {
 		Some(edit.clone()),
 		"a cancelled pre-dispatch claim is still unsent"
 	);
-	assert_eq!(block_on(store.claim_outbox_action(ACCOUNT, room, edit.clone())), Ok(true));
-	store.outbox_dispatch_started(edit.seq);
+	let session = owner_session(&store).lifetime().unwrap();
+	let order = store.user_action_order.clone();
+	let (started, mut first_poll) = futures::channel::oneshot::channel();
+	let dispatch = block_on(store.start_outbox_action(&room, &edit, &session, |request, _| {
+		Some(Box::pin(async move {
+			assert!(order.try_lock().is_none(), "registration cannot overtake this poll");
+			started.send(request.action).unwrap();
+			core::future::pending().await
+		}))
+	}))
+	.unwrap();
+	assert_eq!(first_poll.try_recv().unwrap(), Some(edit.action));
+	assert!(store.user_action_order.try_lock().is_some(), "an answer cannot block writes");
+	let OutboxDispatch::Started(answer) = dispatch else { panic!("the call must have started") };
+	drop(answer);
 	drop(binding);
 	block_on(store.close()).unwrap();
 	let reopened = block_on(SqliteChatStore::open(&path)).unwrap();

@@ -77,7 +77,9 @@ pub use product_rooms::{
 };
 
 pub use migration::CHAT_SCHEMA_VERSION;
-pub use outbox::{ChatOutboxNext, ChatOutboxRoom, ChatOutboxSession, FailureAction, OutboxSender};
+pub use outbox::{
+	ChatOutboxNext, ChatOutboxRoom, ChatOutboxSession, FailureAction, OutboxDispatch, OutboxSender,
+};
 
 /// The native hosts page product rooms but do not show who reacted.
 const CHAT_HOST_SUPPORT: ChatHostRoomSupport =
@@ -1240,7 +1242,7 @@ pub enum UserActionRegistration {
 	Registered,
 	/// The store holds no room of the product with this id.
 	UnknownRoom,
-	/// Another runtime owns the store's user actions now, or none does.
+	/// The runtime or Worker no longer owns this registration.
 	NotOwner,
 }
 
@@ -2081,10 +2083,61 @@ impl SqliteChatStore {
 		.await
 	}
 
-	/// Register a room of `product_id` for user actions under the ownership
-	/// `owner`. The room takes the user-action route while `owner` holds the
-	/// store, until the next `create_room` of the room.
-	pub async fn register_user_actions(
+	/// Register a Worker for the room and publish the route before dispatch resumes.
+	///
+	/// `connected` checks the connection after any wait. `activate` selects it
+	/// only after the write commits. Neither callback may call back into the store.
+	pub async fn register_worker(
+		&self,
+		product_id: &ProductId,
+		room_id: &str,
+		owner: i64,
+		connected: impl FnOnce() -> bool,
+		activate: impl FnOnce() -> bool,
+	) -> Result<UserActionRegistration, ChatStoreError> {
+		let _order = self.user_action_order.lock().await;
+		if !connected() {
+			return Ok(UserActionRegistration::NotOwner);
+		}
+		let product = product_id.clone();
+		let room = room_id.to_owned();
+		let previous = self
+			.read(move |conn| {
+				Ok(load_room(conn, &product, &room)?.map(|row| row.user_actions_owner))
+			})
+			.await?;
+		let Some(previous) = previous else { return Ok(UserActionRegistration::UnknownRoom) };
+		let registration = self.register_user_actions(product_id, room_id, owner).await?;
+		if registration != UserActionRegistration::Registered {
+			return Ok(registration);
+		}
+		if !self.owns_user_actions(owner) {
+			return Ok(UserActionRegistration::NotOwner);
+		}
+		if activate() {
+			return Ok(UserActionRegistration::Registered);
+		}
+		// A disconnect during the write must not opt a host-stored room into
+		// user actions or undo another Worker's earlier registration.
+		if previous != owner {
+			let product = product_id.clone();
+			let room = room_id.to_owned();
+			self.write(move |conn| {
+				conn.execute(
+					r#"
+						UPDATE chat_rooms SET user_actions = ?4
+						WHERE product_id = ?1 AND room_id = ?2 AND user_actions = ?3
+					"#,
+					params![product.as_str(), room, owner, previous],
+				)?;
+				Ok(())
+			})
+			.await?;
+		}
+		Ok(UserActionRegistration::NotOwner)
+	}
+
+	async fn register_user_actions(
 		&self,
 		product_id: &ProductId,
 		room_id: &str,

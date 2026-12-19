@@ -149,6 +149,8 @@ actions waiting for a Worker do not cross a change of message source.
 An opening socket cannot take over the room until it handshakes and its
 Worker has started. Product rooms retry transient page failures and read
 receipts. Deletions clear cached messages even outside the visible window.
+The store checks the room, registration and signed-in account before starting
+each outbox call. The Worker can answer while other room writes proceed.
 The signed-in account's outbox retries a new message
 under the same id and timestamp after a lost answer, including after a restart.
 It does not repeat an edit or reaction the product may have applied. A delivery

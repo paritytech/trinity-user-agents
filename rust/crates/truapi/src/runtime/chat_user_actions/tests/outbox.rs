@@ -41,6 +41,35 @@ fn failures(fixture: &Fixture) -> Vec<u32> {
 }
 
 #[test]
+fn registering_a_new_worker_does_not_wait_for_the_previous_workers_answer() {
+	use crate::test_support;
+
+	let fixture = fixture();
+	let first = fixture.ready_worker(1);
+	let _binding = start(&fixture);
+	fixture.send("first");
+	wait_until(|| first.sent().len() == 1, "the first Worker holds the answer");
+	let second = Arc::new(ScriptedWorker::default());
+	let product = &fixture.ctx.product_id;
+	fixture.actions.link(product, 2, second.clone());
+	assert_eq!(
+		test_support::finish(test_support::ANSWER_WAIT, fixture.actions.register(product, 2, ROOM)),
+		Ok(())
+	);
+	fixture.send("second");
+	assert!(second.sent().is_empty(), "the first verdict still orders this room");
+	first.answer(accepted());
+	wait_until(|| second.sent().len() == 1, "the next send uses the new registration");
+	assert!(
+		matches!(&second.sent()[0], ChatUserAction::NewMessage { message_id: Some(id), .. } if id == "second"),
+		"the first send did not move to the new connection"
+	);
+	second.answer(accepted());
+	wait_until(|| failures(&fixture).is_empty(), "both sends settled");
+	assert_eq!(first.sent().len(), 1);
+}
+
+#[test]
 fn an_edit_queued_behind_a_send_cannot_follow_the_next_account() {
 	let fixture = fixture();
 	let worker = fixture.ready_worker(1);

@@ -296,36 +296,43 @@ impl ChatUserActions {
 		let Some(installed) = self.installed.get() else {
 			return Err(CallError::Unsupported);
 		};
-		if !self.is_linked(product_id, connection) {
-			return Err(CallError::Unsupported);
-		}
-		let _dispatch = installed.store.outbox_dispatch_guard().await;
-		match installed
+		let session = installed.session.lifetime();
+		let expired = || session.as_ref().is_some_and(CancellationToken::is_cancelled);
+		let result = installed
 			.store
-			.register_user_actions(product_id, room_id, installed.owner)
-			.await
-		{
-			Ok(UserActionRegistration::Registered) => {},
-			Ok(UserActionRegistration::UnknownRoom) => {
-				return Err(CallError::Domain(
-					latest::HostChatRegisterUserActionsError::UnknownRoom,
-				));
+			.register_worker(
+				product_id,
+				room_id,
+				installed.owner,
+				|| !expired() && self.is_linked(product_id, connection),
+				|| {
+					let mut links = self.lock_links();
+					let Some(workers) = links.get_mut(product_id) else { return false };
+					if expired() || !workers.iter().any(|worker| worker.connection == connection) {
+						return false;
+					}
+					for worker in workers {
+						if worker.connection == connection {
+							worker.rooms.insert(room_id.to_owned());
+						} else {
+							worker.rooms.remove(room_id);
+						}
+					}
+					true
+				},
+			)
+			.await;
+		match result {
+			Ok(UserActionRegistration::Registered) => {
+				self.link_changes.notify_waiters();
+				Ok(())
 			},
-			Ok(UserActionRegistration::NotOwner) => return Err(CallError::Unsupported),
-			Err(error) => return Err(CallError::HostFailure { reason: error.to_string() }),
+			Ok(UserActionRegistration::UnknownRoom) => {
+				Err(CallError::Domain(latest::HostChatRegisterUserActionsError::UnknownRoom))
+			},
+			Ok(UserActionRegistration::NotOwner) => Err(CallError::Unsupported),
+			Err(error) => Err(CallError::HostFailure { reason: error.to_string() }),
 		}
-		if !installed.current() {
-			return Err(CallError::Unsupported);
-		}
-		for worker in self.lock_links().get_mut(product_id).into_iter().flatten() {
-			if worker.connection == connection {
-				worker.rooms.insert(room_id.to_owned());
-			} else {
-				worker.rooms.remove(room_id);
-			}
-		}
-		self.link_changes.notify_waiters();
-		Ok(())
 	}
 
 	/// Send the actions of `product_id` through the Worker connection
