@@ -749,6 +749,69 @@ fn a_worker_that_disconnects_while_its_registration_waits_cannot_displace_the_li
 }
 
 #[test]
+fn an_unregistered_post_waiting_behind_a_redeclaration_cannot_enter_the_new_room() {
+	// An unregistered room has no Worker channel to close, so the post must
+	// carry the declaration it was made in.
+	let (_dir, store, ctx, mut actions) = registered_room();
+	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
+	let (started, release) = pause_next_commit(&store);
+	block_on(async {
+		let mut replacement = store.create_chat_room(
+			&ctx,
+			ROOM.into(),
+			room_request("replacement", ChatRoomConfig::default()),
+		);
+		assert!(futures::poll!(&mut replacement).is_pending(), "the room change awaits COMMIT");
+		started.recv_timeout(COMMIT_TIMEOUT).expect("the room change reached COMMIT");
+		let mut send = core::pin::pin!(store.append_user_message(
+			&ctx.product_id,
+			ROOM,
+			None,
+			ChatMessageBody::Text { text: "stale".into() },
+			None,
+			None,
+		));
+		assert!(futures::poll!(&mut send).is_pending(), "the post waits for the room change");
+		release.send(()).unwrap();
+		replacement.await.unwrap();
+		assert_eq!(send.await, Err(ChatStoreError::NotConfigured));
+	});
+	assert!(messages(&store, &ctx, ROOM).is_empty(), "no stale MessagePosted is stored");
+	assert!(handed(&mut actions).is_empty(), "no action reaches a new Worker");
+}
+
+#[test]
+fn a_registration_waiting_behind_a_redeclaration_cannot_register_the_new_room() {
+	let (_dir, store, ctx, mut actions) = registered_room();
+	let owner = store.user_action_owner().unwrap();
+	let (started, release) = pause_next_commit(&store);
+	block_on(async {
+		let mut replacement = store.create_chat_room(
+			&ctx,
+			ROOM.into(),
+			room_request("replacement", ChatRoomConfig::default()),
+		);
+		assert!(futures::poll!(&mut replacement).is_pending(), "the room change awaits COMMIT");
+		started.recv_timeout(COMMIT_TIMEOUT).expect("the room change reached COMMIT");
+		let mut registration =
+			core::pin::pin!(store.register_worker(&ctx.product_id, ROOM, owner, Some(2), || true));
+		assert!(
+			futures::poll!(&mut registration).is_pending(),
+			"the registration waits for the room change"
+		);
+		release.send(()).unwrap();
+		replacement.await.unwrap();
+		assert_eq!(registration.await, Ok(UserActionRegistration::NotOwner));
+	});
+	assert_eq!(
+		(registered_worker(&store, &ctx), send(&store, &ctx, "m1").route),
+		(None, NativeChatSendRoute::MessagePosted),
+		"the product registers the new declaration itself"
+	);
+	assert!(handed(&mut actions).is_empty(), "no action reaches the Worker");
+}
+
+#[test]
 fn dispatch_polls_once_before_releasing_the_declaration_but_waits_outside_it() {
 	let (_dir, store, ctx, mut actions) = registered_room();
 	send(&store, &ctx, "m1");
