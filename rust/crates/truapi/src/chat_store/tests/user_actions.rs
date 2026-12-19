@@ -888,6 +888,38 @@ fn a_worker_that_disconnects_as_its_runtime_is_replaced_leaves_no_registration()
 	assert_eq!(registered_owner, 0, "the room is left as nobody registered it");
 }
 
+#[test]
+fn a_registration_whose_restore_fails_does_not_route_the_room() {
+	use std::sync::atomic::{AtomicBool, Ordering};
+
+	// The Worker disconnects during COMMIT and the write that puts back the
+	// earlier registration fails. The row then names this runtime, but no
+	// Worker registered the room, so a message must keep the posted route.
+	let (_dir, store, ctx, mut actions) = registered_room();
+	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
+	let owner = store.user_action_owner().unwrap();
+	block_on(store.write(|conn| {
+		conn.execute_batch(
+			r#"
+				CREATE TRIGGER fail_restore BEFORE UPDATE OF user_actions ON chat_rooms
+				WHEN NEW.user_actions = 0
+				BEGIN SELECT RAISE(ABORT, 'restore failed'); END;
+			"#,
+		)?;
+		Ok(())
+	}))
+	.unwrap();
+	let connected = AtomicBool::new(true);
+	let registration =
+		block_on(store.register_worker(&ctx.product_id, ROOM, owner, Some(8), move || {
+			connected.swap(false, Ordering::SeqCst)
+		}));
+	assert!(matches!(registration, Err(ChatStoreError::Database { .. })), "{registration:?}");
+
+	assert_eq!(send(&store, &ctx, "m1").route, NativeChatSendRoute::MessagePosted);
+	assert!(handed(&mut actions).is_empty(), "no action waits for a Worker");
+}
+
 /// A Worker connection that records the actions it takes and acknowledges
 /// each one.
 #[derive(Default)]
