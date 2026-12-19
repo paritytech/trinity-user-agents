@@ -77,7 +77,8 @@ Rules:
    (`TrUAPIChatHandler`) are built by `ProductBotFactory.create(resolved:)`, which builds no
    bot while the Pocket's workers are not running. There is no session/handle
    entity: each creation assembles core + bridge + connection pool + ws-bridge via a
-   fresh `RustRuntimeEnvironment`. Nothing rust-related is built at app startup.
+   fresh `RustRuntimeEnvironment`. No runtime is built at app startup; only the core flag store
+   is opened there (rule 9).
 2. **The runtime owns setup and teardown.** `SPARuntimeProtocol.start(with engine:)`
    activates the local session and starts the localhost ws-bridge
    (`CoreModel.startSession()` — creation via `makeRustCore` is side-effect free), resolves
@@ -144,6 +145,15 @@ Rules:
    On `willEnterForeground` the pool revalidates every socket that lived through the background:
    past `ResumePolicy.expiryThreshold` it `expire()`s all of them, otherwise it
    `probe(timeout:)`s each and only silent ones close (`.livenessTimeout`).
+9. **On/off flags are read from the core's flag store.** `AppCoreFlagStore` (`Common/FeatureFlags/`)
+   opens the core's `CoreFlagStore` once per process on the core database directory, when Firebase
+   is set up at launch, and `TrUAPIHostRuntimeProvider` hands that store to the runtime, which
+   works on the database it opened. `FirebaseApplicationService` forwards every value Remote
+   Config holds as exactly `true` or `false`, when it starts and after each activation. App code
+   reads a flag through `CoreFlagStoreProtocol` and keeps no flag value, key or override of its
+   own. A store that did not open reads every flag off, and building the runtime throws the error
+   the open failed with. The keys and the debug Feature Flags screen are described in
+   `docs/PUBLISHING.md` (Remote Config parameters).
 
 ## Seams
 
