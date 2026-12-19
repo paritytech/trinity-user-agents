@@ -171,13 +171,13 @@
             let stream = try await engine.subscribe()
             var iterator = stream.makeAsyncIterator()
             let snapshot = try await iterator.next()
-            let before = try #require(snapshot).count
+            let before = try #require(snapshot).messages.count
             let screen = Task { try await iterator.next() }
             defer { screen.cancel() }
             try await engine.sendUserMessage(with: content)
             if target != nil {
                 let refreshed = try await screen.value
-                #expect(refreshed?.contains { $0.content == content } == true)
+                #expect(refreshed?.messages.contains { $0.content == content } == true)
             }
             screen.cancel()
             for _ in 0 ..< 200 {

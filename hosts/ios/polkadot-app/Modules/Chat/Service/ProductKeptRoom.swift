@@ -27,6 +27,7 @@ final class ProductKeptRoom: @unchecked Sendable {
     private let continuation: AsyncStream<NativeProductRoomWindow>.Continuation
     private let handle: NativeProductRoom
     private let shown = OSAllocatedUnfairLock<[Chat.LocalMessage]>(initialState: [])
+    private let closedHere = OSAllocatedUnfairLock(initialState: false)
 
     private init(
         ref: ProductRoomRef,
@@ -71,12 +72,20 @@ extension ProductKeptRoom {
         shown.withLock { messages in messages.first { $0.messageId == messageId } }
     }
 
+    /// A page that failed a moment ago answers `busy`: the room asks it once more after the pause the core keeps
+    /// between failed pages, so the screen's request is not lost.
     func loadOlder() async {
-        _ = await handle.loadOlder()
+        if case .busy = await handle.loadOlder() {
+            try? await Task.sleep(for: Self.failedPagePause)
+            _ = await handle.loadOlder()
+        }
     }
 
     func loadNewer() async {
-        _ = await handle.loadNewer()
+        if case .busy = await handle.loadNewer() {
+            try? await Task.sleep(for: Self.failedPagePause)
+            _ = await handle.loadNewer()
+        }
     }
 
     /// Pages until the window holds the message. False when the room has no such message.
@@ -102,9 +111,48 @@ extension ProductKeptRoom {
         handle.markSeen(messageIds: messageIds)
     }
 
+    /// True when this app closed the room, rather than the core because the room stopped keeping its messages in
+    /// the product.
+    var isClosedHere: Bool {
+        closedHere.withLock { $0 }
+    }
+
     func close() {
+        closedHere.withLock { $0 = true }
         continuation.finish()
         handle.closeRoom()
+    }
+
+    private static let failedPagePause = Duration.seconds(1)
+}
+
+extension RustNativeProductRoomStore {
+    func openProductKeptRoom(productId: String, roomId: String) async throws -> ProductKeptRoom? {
+        guard try await keepsMessagesInProduct(productId: productId, roomId: roomId) else { return nil }
+        do {
+            return try await ProductKeptRoom.open(
+                ref: ProductRoomRef(productId: productId, roomId: roomId),
+                store: handle
+            )
+        } catch ChatStoreError.HostStoredRoom {
+            // The product moved the messages to the host since the read above.
+            return nil
+        }
+    }
+
+    /// Reads the room's configuration, trying a busy database again as the message streams do, so a room the host
+    /// stores opens as before.
+    private func keepsMessagesInProduct(productId: String, roomId: String) async throws -> Bool {
+        let product = try ProductId(productId)
+        var failures = 0
+        while true {
+            do {
+                return try await handle.room(productId: product, roomId: roomId)?.config.productSource == true
+            } catch ChatStoreError.Database(_) where failures < 3 {
+                try await Task.sleep(for: .milliseconds(100 << failures))
+                failures += 1
+            }
+        }
     }
 }
 
@@ -170,6 +218,8 @@ private extension NativeChatMessage {
 final class ProductKeptScreen: @unchecked Sendable {
     private struct State {
         var room: ProductKeptRoom?
+        /// The latest screen that started opening a room. An older one that finishes opening later shows nothing.
+        var lastReservation: UInt64 = 0
         /// The stream of the screen that listens now. A screen that stops listening clears only its own.
         var refusals: (listener: UInt64, continuation: AsyncStream<String>.Continuation)?
         var lastListener: UInt64 = 0
@@ -181,12 +231,29 @@ final class ProductKeptScreen: @unchecked Sendable {
         state.withLock { $0.room }
     }
 
-    func show(_ room: ProductKeptRoom) {
-        let previous = state.withLock { state in
-            defer { state.room = room }
-            return state.room
+    /// Reserves the screen for a room about to open.
+    func reserve() -> UInt64 {
+        state.withLock { state in
+            state.lastReservation += 1
+            return state.lastReservation
         }
-        previous?.close()
+    }
+
+    /// Shows the room a reservation opened, and closes the one shown before. A room opened under an older
+    /// reservation closes instead: a newer screen took its place while it opened.
+    func show(_ room: ProductKeptRoom, reservation: UInt64) -> Bool {
+        let (shown, previous) = state.withLock { state -> (Bool, ProductKeptRoom?) in
+            guard state.lastReservation == reservation else { return (false, nil) }
+            defer { state.room = room }
+            return (true, state.room)
+        }
+        if let previous, previous !== room {
+            previous.close()
+        }
+        if !shown {
+            room.close()
+        }
+        return shown
     }
 
     func hide(_ room: ProductKeptRoom) {

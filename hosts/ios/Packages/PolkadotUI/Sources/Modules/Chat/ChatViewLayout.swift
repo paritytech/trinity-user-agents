@@ -60,6 +60,8 @@ public final class ChatViewLayout: DiffableCollectionViewProviderView<String, St
     private var newerPageRequested = false
     /// The message that the chat shows when it arrives in the window, after a jump.
     private var pendingScrollTarget: String?
+    /// The window paged before the last bind, so the page that ends paging keeps the visible message in place too.
+    private var pagedBeforeBind = false
 
     override public func baseSetup() {
         dataSource.supplementaryViewProvider = { [weak self] collectionView, kind, indexPath in
@@ -213,6 +215,7 @@ extension ChatViewLayout {
 public extension ChatViewLayout {
     // General model binding
     func bind(viewModel: ViewModel) {
+        pagedBeforeBind = self.viewModel.map { $0.paging != .complete } ?? false
         self.viewModel = viewModel
         resetPageRequests(for: viewModel.paging)
 
@@ -383,7 +386,8 @@ private extension ChatViewLayout {
 
         // When the user reads older messages of a room that pages, the visible message stays in place while
         // pages arrive above it.
-        if autoScroll.closure == nil, viewModel?.paging != .complete, let anchor = captureScrollAnchor() {
+        let pages = pagedBeforeBind || viewModel?.paging != .complete
+        if autoScroll.closure == nil, pages, let anchor = captureScrollAnchor() {
             UIView.performWithoutAnimation {
                 updateSectionProviders(sections: sections, footer: footer)
             }
@@ -1042,7 +1046,7 @@ private extension ChatViewLayout {
     func showQuotedMessage(_ identifier: String) {
         if dataSource.indexPath(for: identifier) != nil {
             scrollTo(itemIdentifier: identifier, animated: true, position: .centeredVertically)
-        } else {
+        } else if viewModel?.paging != .complete {
             pendingScrollTarget = identifier
             onJumpToMessage?(identifier)
         }

@@ -29,7 +29,6 @@ extension ChatEngine {
     /// The windows of a room whose product keeps its messages, while the screen iterates. A room that stops keeping
     /// its messages in the product closes its window, and the feed goes on with what the host stores.
     func productKeptFeed(from room: ProductKeptRoom, store: any ProductRoomStoring) -> AnyAsyncSequence<ChatFeed> {
-        productKeptScreen.show(room)
         let screen = productKeptScreen
         let feed = AsyncThrowingStream<ChatFeed, Error>(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let task = Task {
@@ -42,7 +41,7 @@ extension ChatEngine {
                     continuation.yield(room.feed(of: window))
                 }
                 screen.hide(room)
-                guard !Task.isCancelled else {
+                guard !Task.isCancelled, !room.isClosedHere else {
                     continuation.finish()
                     return
                 }

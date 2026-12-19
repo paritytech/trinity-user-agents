@@ -138,7 +138,9 @@ extension ChatEngine: ChatEngineProtocol {
     func subscribe() async throws -> AsyncExtensions.AnyAsyncSequence<ChatFeed> {
         if let ref = rustRoomRef {
             let store = try roomStoreProvider.store()
+            let reservation = productKeptScreen.reserve()
             if let room = try await store.openProductKeptRoom(productId: ref.productId, roomId: ref.roomId) {
+                guard productKeptScreen.show(room, reservation: reservation) else { throw CancellationError() }
                 return productKeptFeed(from: room, store: store)
             }
             return store.roomMessagesStream(productId: ref.productId, roomId: ref.roomId)
