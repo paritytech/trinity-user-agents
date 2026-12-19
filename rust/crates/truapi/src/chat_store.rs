@@ -17,7 +17,7 @@
 
 mod migration;
 
-use core::fmt;
+use core::{fmt, future::Future};
 use std::{
 	collections::{BTreeMap, BTreeSet},
 	path::Path,
@@ -26,7 +26,7 @@ use std::{
 };
 
 use futures::{
-	channel::mpsc,
+	channel::{mpsc, oneshot},
 	stream::{self, BoxStream, StreamExt},
 };
 use parity_scale_codec::{DecodeAll, Encode};
@@ -1246,6 +1246,24 @@ impl SqliteChatStore {
 			.await
 	}
 
+	/// SQLite can commit after the caller drops its future. Once the job starts,
+	/// the core must finish the handoff even when nobody waits for the result.
+	async fn complete_write<T: Send + 'static>(
+		job: impl Future<Output = Result<T, ChatStoreError>> + Send + 'static,
+	) -> Result<T, ChatStoreError> {
+		let spawner = Spawner::shared_native()
+			.map_err(|error| ChatStoreError::Database { reason: error.to_string() })?;
+		let (deliver, result) = oneshot::channel();
+		spawner.spawn(async move {
+			if !deliver.is_canceled() {
+				let _ = deliver.send(job.await);
+			}
+		});
+		result.await.map_err(|_| ChatStoreError::Database {
+			reason: "the chat write ended without a result".into(),
+		})?
+	}
+
 	/// Capture the session before any wait, but decide routing against the
 	/// owner in the transaction. A replacement cannot take the earlier action.
 	async fn write_user_action<T, F>(&self, write: F) -> Result<T, ChatStoreError>
@@ -1262,24 +1280,28 @@ impl SqliteChatStore {
 			.lock_owner()
 			.as_ref()
 			.map(|owner| UserActionOrigin { owner: owner.id, session: owner.session.lifetime() });
-		let mut order = self.user_action_order.lock().await;
+		let mut order = self.user_action_order.lock_arc().await;
 		let store = self.clone();
-		let (value, actions) = self
-			.write(move |conn| {
-				let current = store.user_action_owner();
-				if current != origin.as_ref().map(|origin| origin.owner) ||
-					origin
-						.as_ref()
-						.and_then(|origin| origin.session.as_ref())
-						.is_some_and(CancellationToken::is_cancelled)
-				{
-					return Err(ChatStoreError::NotConfigured);
-				}
-				write(conn, origin)
-			})
-			.await?;
-		self.submit(&mut order, actions).await;
-		Ok(value)
+		Self::complete_write(async move {
+			let owner = store.clone();
+			let (value, actions) = store
+				.write(move |conn| {
+					let current = owner.user_action_owner();
+					if current != origin.as_ref().map(|origin| origin.owner) ||
+						origin
+							.as_ref()
+							.and_then(|origin| origin.session.as_ref())
+							.is_some_and(CancellationToken::is_cancelled)
+					{
+						return Err(ChatStoreError::NotConfigured);
+					}
+					write(conn, origin)
+				})
+				.await?;
+			store.submit(&mut order, actions).await;
+			Ok(value)
+		})
+		.await
 	}
 
 	async fn read<T, F>(&self, f: F) -> Result<T, ChatStoreError>

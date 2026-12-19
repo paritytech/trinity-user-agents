@@ -141,7 +141,9 @@ its id, time and quote, as a `user_action`, instead of the host posting it as
 way, and a product reports delivery and reading back as status changes.
 When another runtime takes the same store, the previous runtime's workers
 can no longer write to it. Signing out or switching accounts also refuses
-unsent actions. Answers to actions already sent still count.
+unsent actions. Answers to actions already sent still count. Once a user
+action commits, the core finishes handing it to the worker or undoing it
+even if the chat screen closes.
 Chat access follows the live binding and signed-in session, independently of
 Pocket on the same worker. The [Playground conversation](playground/README.md#conversation-between-two-devices)
 waits for the first room list before writing if Pocket starts the worker first.

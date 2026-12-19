@@ -547,6 +547,56 @@ fn a_room_routes_only_under_the_owner_that_registered_it() {
 }
 
 #[test]
+fn dropping_the_edit_at_commit_still_hands_it_over_with_its_undo() {
+	use std::{sync::mpsc, time::Duration};
+
+	let (_dir, store, ctx, mut actions) = registered_room();
+	send(&store, &ctx, "m1");
+	let sent = handed(&mut actions).pop().unwrap();
+	block_on(store.settle_user_action(sent, ChatUserActionVerdict::Accepted)).unwrap();
+	let (arm, armed) = mpsc::channel();
+	let (committing, started) = mpsc::channel();
+	let (release, proceed) = mpsc::channel();
+	let timeout = Duration::from_secs(5);
+	block_on(store.write(move |conn| {
+		conn.commit_hook(Some(move || {
+			armed.try_recv().is_ok() &&
+				(committing.send(()).is_err() || proceed.recv_timeout(timeout).is_err())
+		}))?;
+		Ok(())
+	}))
+	.unwrap();
+
+	block_on(async {
+		arm.send(()).unwrap();
+		let mut edit = Box::pin(store.edit_user_message(
+			&ctx.product_id,
+			ROOM,
+			"m1",
+			ChatMessageBody::Text { text: "edited".into() },
+			Some(10),
+		));
+		assert!(futures::poll!(&mut edit).is_pending(), "SQLite has not committed yet");
+		started.recv_timeout(timeout).expect("the edit reached COMMIT");
+		drop(edit);
+		release.send(()).unwrap();
+		drop(store.user_action_order.lock().await);
+	});
+
+	let [edit] =
+		<[PendingChatUserAction; 1]>::try_from(handed(&mut actions)).expect("one committed edit");
+	assert!(
+		matches!(edit.request.action, ChatUserAction::EditMessage { .. }),
+		"the product receives the edit"
+	);
+	block_on(store.settle_user_action(edit, refused())).unwrap();
+	assert_eq!(
+		messages(&store, &ctx, ROOM)[0].body,
+		ChatMessageBody::Text { text: "text of m1".into() }
+	);
+}
+
+#[test]
 fn a_waiting_write_cannot_be_redirected_to_a_new_runtime_or_session() {
 	for replace_runtime in [false, true] {
 		let (_dir, store, ctx, mut earlier) = registered_room();
