@@ -43,7 +43,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -53,6 +53,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -103,14 +104,14 @@ class ChatFeedViewModelTest {
     }
 
     @After
-    fun tearDown() {
-        viewModel.viewModelScope.cancel()
+    fun tearDown() = runBlocking<Unit> {
+        viewModel.viewModelScope.coroutineContext.job.cancelAndJoin()
         Dispatchers.resetMain()
     }
 
     @Test
     fun `a retained room stops observing when hidden and resumes only once`() = runBlocking<Unit> {
-        viewModel.viewModelScope.cancel()
+        viewModel.viewModelScope.coroutineContext.job.cancelAndJoin()
         viewModel = createViewModel(ChatFeedPayload.existingChat(ChatId.forExtensionRoom("extension", "room")))
         viewModel.setChatActive()
         withLoadedChatDisplay()
@@ -129,7 +130,7 @@ class ChatFeedViewModelTest {
 
     @Test
     fun `an incoming request cancelled while hidden does not become a new outgoing request`() = runBlocking<Unit> {
-        viewModel.viewModelScope.cancel()
+        viewModel.viewModelScope.coroutineContext.job.cancelAndJoin()
         val request = ChatRequest(
             "welcome", contactAccountId, 1, ChatRequest.Direction.INCOMING,
             ChatRequest.Status.PENDING, ChatRequest.Delivery.DeliveredUntracked, null,
@@ -175,7 +176,7 @@ class ChatFeedViewModelTest {
     // without its quote, and the user must get the text back with the reason, not lose it.
     @Test
     fun `a reply whose quoted message was deleted keeps the draft and tells the user`() = runBlocking<Unit> {
-        viewModel.viewModelScope.cancel()
+        viewModel.viewModelScope.coroutineContext.job.cancelAndJoin()
         val room = ChatId.forExtensionRoom("extension", "room")
         val quoted = mock(ChatMessageUiModel.Unsupported::class.java)
         val reply = InputMessageRelation.Reply(ReplyPreview("product-1", USERNAME, ReplyPreview.Content.Text("question")))
@@ -235,7 +236,7 @@ class ChatFeedViewModelTest {
         val room = ChatId.forExtensionRoom("extension", "room")
         val refusals = MutableSharedFlow<NativeChatRefusal>()
         whenever(interactor.observeRefusals(room)).thenReturn(refusals)
-        viewModel.viewModelScope.cancel()
+        viewModel.viewModelScope.coroutineContext.job.cancelAndJoin()
         viewModel = createViewModel(ChatFeedPayload.existingChat(room))
         viewModel.setChatActive()
         withTimeout(STATE_TIMEOUT) { refusals.subscriptionCount.first { it == 1 } }
@@ -264,7 +265,7 @@ class ChatFeedViewModelTest {
         whenever(interactor.retryFailedSend(room, "again")).thenReturn(true)
         whenever(interactor.sendFailedTextAgain(room, "stale")).thenReturn(true)
         whenever(interactor.discardFailedSend(room, "discard")).thenReturn(false)
-        viewModel.viewModelScope.cancel()
+        viewModel.viewModelScope.coroutineContext.job.cancelAndJoin()
         viewModel = createViewModel(ChatFeedPayload.existingChat(room))
         viewModel.setChatActive()
         fun message(messageId: String) = mockk<ChatMessageUiModel.Text> { every { id } returns messageId }

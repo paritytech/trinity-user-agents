@@ -944,25 +944,28 @@ fn switching_sources_releases_the_worker_and_keeps_only_host_messages_in_sql() {
 	);
 }
 
+fn wait_for_page_and_action(services: &RuntimeServices, ctx: &ProductContext) {
+	test_support::wait_until(
+		|| services.workers().count(&ctx.product_id) == 3,
+		"the open screen, page and action each hold the product's Worker",
+	);
+}
+
 #[test]
 fn a_worker_that_starts_after_a_source_switch_gets_no_old_page_or_action() {
+	use futures::FutureExt;
+
 	let (_dir, store, ctx, _) = kept_room();
 	let store = Arc::new(store);
 	let services = room_services();
-	let timer = Arc::new(ManualTimer::default());
-	let actions = Arc::new(ChatUserActions::new(
-		Arc::downgrade(&services),
-		Spawner::for_test(),
-		timer.clone(),
-	));
+	let actions = services.chat_user_actions();
 	assert!(actions.install(store.clone(), signed_in()), "the runtime owns the chat store");
 	let screen = Arc::new(Screen::default());
 	let room = finish(open_product_room(&store, key(&ctx), screen.clone())).unwrap();
-	let mut send = std::pin::pin!(room.send_text("stale".into(), None));
-	block_on(async {
-		assert!(futures::poll!(&mut send).is_pending(), "the Worker has not linked yet");
-	});
-	wait_until(|| timer.sleeps() == 2, "the page and action are waiting for a Worker");
+	let sender = room.clone();
+	let (task, send) = async move { sender.send_text("stale".into(), None).await }.remote_handle();
+	Spawner::for_test().spawn(task);
+	wait_for_page_and_action(&services, &ctx);
 	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
 	wait_until(|| screen.closed.load(Ordering::SeqCst), "the source switch closed the window");
 	create_room(&store, &ctx, ROOM, PRODUCT_SOURCE).unwrap();
