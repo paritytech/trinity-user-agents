@@ -119,6 +119,8 @@ extension ProductRoomStoring {
 enum ProductRoomStoreError: Error, Equatable {
     case unknownRoom(String)
     case unknownMessage
+    /// The store refused a message or an edit of the user before it kept anything.
+    case notSent
     /// The operation belongs to the Rust store's platform side.
     case rustOwnedOperationUnsupported
     case unsupportedUserContent
@@ -126,6 +128,22 @@ enum ProductRoomStoreError: Error, Equatable {
     case failedToClose
     case shuttingDown
     case importFailed(String)
+}
+
+extension ProductRoomStoreError {
+    /// Whether a message or edit of the user failed before the store wrote anything: there was no open
+    /// store, or the store refused the write before it began. Other failures can follow a commit.
+    var keptNothingOfUserWrite: Bool {
+        switch self {
+        case .notSent,
+             .unknownRoom,
+             .failedToOpen,
+             .shuttingDown:
+            true
+        default:
+            false
+        }
+    }
 }
 
 #if canImport(AsyncExtensions)

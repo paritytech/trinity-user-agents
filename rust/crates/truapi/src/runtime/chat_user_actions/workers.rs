@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use futures::{future, future::Either};
 use tokio::sync::Notify;
-use truapi::{CallError, ProductId, latest};
+use truapi::{CallError, CancellationToken, ProductId, latest};
 
 use super::{
 	ChatUserActionLink, ChatUserActions, Installed, ProductRoomRoute, QueuedAction, WorkerLink,
@@ -126,8 +126,20 @@ impl ChatUserActions {
 		}
 	}
 
+	/// The current declaration of `room_id` of `product_id`, for a
+	/// registration to capture before it reads the room. `None` without a
+	/// store that sends user actions.
+	pub fn room_declaration(
+		&self,
+		product_id: &ProductId,
+		room_id: &str,
+	) -> Option<Arc<CancellationToken>> {
+		Some(self.installed.get()?.store.product_declaration(product_id, room_id))
+	}
+
 	/// Register `room_id` of `product_id` for user actions, for the Worker
-	/// connection `connection` that asked.
+	/// connection `connection` that asked, while `declaration` of the room
+	/// lasts.
 	///
 	/// The connection that registered a room last takes its actions. A host
 	/// without a store that sends user actions answers `Unsupported`, and so
@@ -135,23 +147,30 @@ impl ChatUserActions {
 	/// Worker: only a Worker takes user actions, so a room another execution
 	/// registered would hold its actions for no one. A Worker that
 	/// disconnects before its registration commits also registers nothing,
-	/// even when the caller stopped waiting.
+	/// even when the caller stopped waiting, and so does a registration whose
+	/// declaration of the room ended.
 	pub async fn register(
 		self: &Arc<Self>,
 		product_id: &ProductId,
 		connection: u64,
 		room_id: &str,
+		declaration: Option<Arc<CancellationToken>>,
 	) -> Result<(), CallError<latest::HostChatRegisterUserActionsError>> {
-		let Some(installed) = self.installed.get() else {
+		let (Some(installed), Some(declaration)) = (self.installed.get(), declaration) else {
 			return Err(CallError::Unsupported);
 		};
 		let actions = self.clone();
 		let product = product_id.clone();
 		match installed
 			.store
-			.register_worker(product_id, room_id, installed.owner, Some(connection), move || {
-				actions.is_linked(&product, connection)
-			})
+			.register_worker(
+				product_id,
+				room_id,
+				declaration,
+				installed.owner,
+				Some(connection),
+				move || actions.is_linked(&product, connection),
+			)
 			.await
 		{
 			Ok(UserActionRegistration::Registered) => Ok(()),

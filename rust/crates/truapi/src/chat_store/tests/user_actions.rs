@@ -24,7 +24,14 @@ fn registered_room()
 	let ctx = product_ctx(PRODUCT);
 	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
 	assert_eq!(
-		block_on(store.register_worker(&ctx.product_id, ROOM, owner, Some(1), || true)),
+		block_on(store.register_worker(
+			&ctx.product_id,
+			ROOM,
+			store.product_declaration(&ctx.product_id, ROOM),
+			owner,
+			Some(1),
+			|| true
+		)),
 		Ok(REGISTERED)
 	);
 	(dir, store, ctx, actions)
@@ -775,8 +782,14 @@ fn an_append_behind_the_first_registration_uses_its_worker_even_if_the_registrar
 	let owner = store.user_action_owner().unwrap();
 	let (started, release) = pause_next_commit(&store);
 	block_on(async {
-		let mut registration =
-			Box::pin(store.register_worker(&ctx.product_id, ROOM, owner, Some(9), || true));
+		let mut registration = Box::pin(store.register_worker(
+			&ctx.product_id,
+			ROOM,
+			store.product_declaration(&ctx.product_id, ROOM),
+			owner,
+			Some(9),
+			|| true,
+		));
 		assert!(futures::poll!(&mut registration).is_pending(), "registration waits for COMMIT");
 		started.recv_timeout(COMMIT_TIMEOUT).expect("registration reached COMMIT");
 		let mut send = core::pin::pin!(store.append_user_message(
@@ -817,10 +830,14 @@ fn a_worker_that_disconnects_during_commit_keeps_the_last_registration_or_none()
 		let linked = link.clone();
 		let (started, release) = pause_next_commit(&store);
 		block_on(async {
-			let mut registration =
-				Box::pin(store.register_worker(&ctx.product_id, ROOM, owner, Some(2), move || {
-					!linked.is_cancelled()
-				}));
+			let mut registration = Box::pin(store.register_worker(
+				&ctx.product_id,
+				ROOM,
+				store.product_declaration(&ctx.product_id, ROOM),
+				owner,
+				Some(2),
+				move || !linked.is_cancelled(),
+			));
 			assert!(futures::poll!(&mut registration).is_pending(), "registration awaits COMMIT");
 			started.recv_timeout(COMMIT_TIMEOUT).expect("the registration reached COMMIT");
 			link.cancel();
@@ -856,10 +873,14 @@ fn a_worker_that_disconnects_as_its_runtime_is_replaced_leaves_no_registration()
 	let linked = link.clone();
 	let (started, release) = pause_next_commit(&store);
 	block_on(async {
-		let mut registration =
-			Box::pin(store.register_worker(&ctx.product_id, ROOM, owner, Some(2), move || {
-				!linked.is_cancelled()
-			}));
+		let mut registration = Box::pin(store.register_worker(
+			&ctx.product_id,
+			ROOM,
+			store.product_declaration(&ctx.product_id, ROOM),
+			owner,
+			Some(2),
+			move || !linked.is_cancelled(),
+		));
 		assert!(futures::poll!(&mut registration).is_pending(), "registration awaits COMMIT");
 		started.recv_timeout(COMMIT_TIMEOUT).expect("the registration reached COMMIT");
 		link.cancel();
@@ -881,6 +902,42 @@ fn a_worker_that_disconnects_as_its_runtime_is_replaced_leaves_no_registration()
 	}))
 	.unwrap();
 	assert_eq!(registered_owner, 0, "the room is left as nobody registered it");
+}
+
+#[test]
+fn a_registration_whose_restore_fails_does_not_route_the_room() {
+	use std::sync::atomic::{AtomicBool, Ordering};
+
+	// The Worker disconnects during COMMIT and the write that puts back the
+	// earlier registration fails. The row then names this runtime, but no
+	// Worker registered the room, so a message must keep the posted route.
+	let (_dir, store, ctx, mut actions) = registered_room();
+	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
+	let owner = store.user_action_owner().unwrap();
+	block_on(store.write(|conn| {
+		conn.execute_batch(
+			r#"
+				CREATE TRIGGER fail_restore BEFORE UPDATE OF user_actions ON chat_rooms
+				WHEN NEW.user_actions = 0
+				BEGIN SELECT RAISE(ABORT, 'restore failed'); END;
+			"#,
+		)?;
+		Ok(())
+	}))
+	.unwrap();
+	let connected = AtomicBool::new(true);
+	let registration = block_on(store.register_worker(
+		&ctx.product_id,
+		ROOM,
+		store.product_declaration(&ctx.product_id, ROOM),
+		owner,
+		Some(8),
+		move || connected.swap(false, Ordering::SeqCst),
+	));
+	assert!(matches!(registration, Err(ChatStoreError::Database { .. })), "{registration:?}");
+
+	assert_eq!(send(&store, &ctx, "m1").route, NativeChatSendRoute::MessagePosted);
+	assert!(handed(&mut actions).is_empty(), "no action waits for a Worker");
 }
 
 /// A Worker connection that records the actions it takes and acknowledges
@@ -947,13 +1004,21 @@ fn a_worker_that_disconnects_while_its_registration_waits_cannot_displace_the_li
 	assert!(actions.install(store.clone(), signed_in()), "the runtime owns the store");
 	let live = Arc::new(RecordingWorker::default());
 	actions.link(&ctx.product_id, 1, live.clone());
-	assert_eq!(block_on(actions.register(&ctx.product_id, 1, ROOM)), Ok(()));
+	let register = |connection| {
+		actions.register(
+			&ctx.product_id,
+			connection,
+			ROOM,
+			actions.room_declaration(&ctx.product_id, ROOM),
+		)
+	};
+	assert_eq!(block_on(register(1)), Ok(()));
 	let leaving = Arc::new(RecordingWorker::default());
 	actions.link(&ctx.product_id, 2, leaving.clone());
 
 	block_on(async {
 		let order = store.user_action_order.lock().await;
-		let mut registration = core::pin::pin!(actions.register(&ctx.product_id, 2, ROOM));
+		let mut registration = core::pin::pin!(register(2));
 		assert!(futures::poll!(&mut registration).is_pending(), "the registration waits its turn");
 		actions.unlink(&ctx.product_id, 2);
 		drop(order);
@@ -1025,8 +1090,14 @@ fn a_registration_waiting_behind_a_redeclaration_cannot_register_the_new_room() 
 		);
 		assert!(futures::poll!(&mut replacement).is_pending(), "the room change awaits COMMIT");
 		started.recv_timeout(COMMIT_TIMEOUT).expect("the room change reached COMMIT");
-		let mut registration =
-			core::pin::pin!(store.register_worker(&ctx.product_id, ROOM, owner, Some(2), || true));
+		let mut registration = core::pin::pin!(store.register_worker(
+			&ctx.product_id,
+			ROOM,
+			store.product_declaration(&ctx.product_id, ROOM),
+			owner,
+			Some(2),
+			|| true
+		));
 		assert!(
 			futures::poll!(&mut registration).is_pending(),
 			"the registration waits for the room change"

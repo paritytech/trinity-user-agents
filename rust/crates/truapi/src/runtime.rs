@@ -837,21 +837,40 @@ impl ProductConnection {
 		self.services.chat_user_actions().unlink(&self.product.product_id, self.core_instance);
 	}
 
-	/// Register `room_id` of this connection's product for user actions.
-	/// A host without a chat store that sends them answers `Unsupported`.
-	pub async fn register_chat_user_actions(
-		&self,
-		room_id: &str,
-	) -> Result<(), CallError<latest::HostChatRegisterUserActionsError>> {
+	/// The current declaration of `room_id` of this connection's product, for
+	/// a registration to capture before it reads the room. `None` on a host
+	/// without a chat store that sends user actions.
+	pub fn chat_room_declaration(&self, room_id: &str) -> Option<Arc<crate::CancellationToken>> {
 		#[cfg(target_arch = "wasm32")]
 		{
 			let _ = room_id;
+			None
+		}
+		#[cfg(not(target_arch = "wasm32"))]
+		{
+			self.services.chat_user_actions().room_declaration(&self.product.product_id, room_id)
+		}
+	}
+
+	/// Register `room_id` of this connection's product for user actions,
+	/// while `declaration` of the room lasts. A host without a chat store
+	/// that sends them answers `Unsupported`.
+	pub async fn register_chat_user_actions(
+		&self,
+		room_id: &str,
+		declaration: Option<Arc<crate::CancellationToken>>,
+	) -> Result<(), CallError<latest::HostChatRegisterUserActionsError>> {
+		#[cfg(target_arch = "wasm32")]
+		{
+			let _ = (room_id, declaration);
 			Err(CallError::Unsupported)
 		}
 		#[cfg(not(target_arch = "wasm32"))]
 		{
 			let actions = self.services.chat_user_actions();
-			actions.register(&self.product.product_id, self.core_instance, room_id).await
+			actions
+				.register(&self.product.product_id, self.core_instance, room_id, declaration)
+				.await
 		}
 	}
 

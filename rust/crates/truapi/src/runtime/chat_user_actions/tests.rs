@@ -37,4 +37,4 @@ struct Fixture {
 mod dispatch;
 mod fixtures;
 
-use fixtures::fixture;
+use fixtures::{fixture, register_in};

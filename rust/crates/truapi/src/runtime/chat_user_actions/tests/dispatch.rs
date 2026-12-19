@@ -3,7 +3,7 @@
 use super::{
 	Arc, CallError, ChatMessageBody, ChatMessageStatus, ChatUserAction, ChatUserActions, Duration,
 	NativeChatSendRoute, ROOM, SEND_LIMIT, ScriptedWorker, Spawner, WORKER_READY_LIMIT, Weak,
-	block_on, fixture, latest, wait_until,
+	block_on, fixture, latest, register_in, wait_until,
 };
 
 #[test]
@@ -15,7 +15,7 @@ fn an_action_waits_for_a_worker_that_registered_its_room_and_goes_out_once() {
 	std::thread::sleep(Duration::from_millis(50));
 	assert_eq!(worker.sent(), [], "a Worker that did not register the room has no handler yet");
 
-	assert_eq!(block_on(fixture.actions.register(&fixture.ctx.product_id, 8, ROOM)), Ok(()));
+	assert_eq!(block_on(fixture.register(8)), Ok(()));
 	wait_until(|| worker.sent().len() == 1, "the registered Worker receives the send");
 	worker.answer(Ok(latest::ProductChatUserActionResponse::Acknowledged));
 
@@ -143,7 +143,12 @@ fn only_a_worker_registers_a_room_of_its_product_in_a_host_with_a_store() {
 		.actions
 		.link(&fixture.ctx.product_id, 8, Arc::new(ScriptedWorker::default()));
 	let register = |actions: &Arc<ChatUserActions>, connection, room_id| {
-		block_on(actions.register(&fixture.ctx.product_id, connection, room_id))
+		block_on(actions.register(
+			&fixture.ctx.product_id,
+			connection,
+			room_id,
+			actions.room_declaration(&fixture.ctx.product_id, room_id),
+		))
 	};
 
 	assert_eq!(
@@ -220,7 +225,7 @@ fn the_worker_that_registered_a_room_last_takes_its_actions() {
 	wait_until(|| newer.sent().len() == 1, "the last registration takes the send");
 	newer.answer(Ok(latest::ProductChatUserActionResponse::Acknowledged));
 
-	assert_eq!(block_on(fixture.actions.register(&fixture.ctx.product_id, 8, ROOM)), Ok(()));
+	assert_eq!(block_on(fixture.register(8)), Ok(()));
 	fixture.send("m2");
 	wait_until(|| older.sent().len() == 1, "registering again takes the room back");
 
@@ -250,7 +255,7 @@ fn redeclaring_the_same_room_undoes_a_queued_edit_instead_of_sending_it_to_eithe
 
 	fixture.declare_room();
 	assert_eq!(fixture.send_route("legacy"), NativeChatSendRoute::MessagePosted);
-	assert_eq!(block_on(fixture.actions.register(&fixture.ctx.product_id, 9, ROOM)), Ok(()));
+	assert_eq!(block_on(fixture.register(9)), Ok(()));
 	fixture.send("m4");
 	first.answer(Ok(latest::ProductChatUserActionResponse::Acknowledged));
 
@@ -354,7 +359,7 @@ fn a_replaced_runtime_settles_its_own_actions_and_takes_no_new_ones() {
 
 	replaced_worker.answer(Ok(latest::ProductChatUserActionResponse::Acknowledged));
 	wait_until(|| fixture.status("m1") == ChatMessageStatus::Sent, "the late answer still counts");
-	let registration = block_on(replaced.register(&fixture.ctx.product_id, 8, ROOM));
+	let registration = block_on(register_in(&replaced, &fixture.ctx.product_id, 8));
 	let unregistered = fixture.send_route("m2");
 	let worker = fixture.ready_worker(9);
 	drop(replaced);
@@ -399,7 +404,7 @@ fn a_replaced_runtime_refuses_the_actions_it_has_not_sent() {
 	let replaced = std::mem::replace(&mut fixture.actions, next);
 	let new_connection = Arc::new(ScriptedWorker::default());
 	replaced.link(&fixture.ctx.product_id, 10, new_connection.clone());
-	let reconnected = block_on(replaced.register(&fixture.ctx.product_id, 10, ROOM));
+	let reconnected = block_on(register_in(&replaced, &fixture.ctx.product_id, 10));
 	let next_worker = fixture.ready_worker(9);
 
 	old_connection.answer(Ok(latest::ProductChatUserActionResponse::Acknowledged));
