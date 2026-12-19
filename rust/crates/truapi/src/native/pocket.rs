@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use futures::StreamExt;
 
-use super::renderer::NativeSubscription;
+use super::subscription::NativeSubscription;
 use crate::{
 	Spawner,
 	pocket_cards::{PocketCards, PocketEntry},
