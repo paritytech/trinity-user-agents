@@ -408,8 +408,7 @@ impl NativeTrUApiHostRuntime {
 	pub fn set_chat_store(&self, store: Arc<NativeChatStore>) -> bool {
 		let core = store.core();
 		let mut binding = self.chat_outbox.lock().expect("chat outbox mutex poisoned");
-		if self.chat_store.get().is_some() ||
-			!self.runtime.chat_user_actions().install(core.clone())
+		if self.chat_store.get().is_some() || !self.runtime.install_chat_user_actions(core.clone())
 		{
 			return false;
 		}

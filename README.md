@@ -144,10 +144,12 @@ and takes the user's actions without that registration. A native screen opens
 it with `NativeChatStore.openProductRoom`, which pages the window the core
 holds and sends the user's actions. The newest page includes live changes
 and confirmed sends that arrived while it loaded. A quote can load older
-pages. Closing the room ends a jump waiting for the first page. Pages and actions waiting
-for a Worker do not cross a change of message source.
+pages. Closing the room ends a jump waiting for the first page. Pages and
+actions waiting for a Worker do not cross a change of message source.
 An opening socket cannot take over the room until it handshakes and its
-Worker has started. The signed-in account's outbox retries a new message
+Worker has started. Product rooms retry transient page failures and read
+receipts. Deletions clear cached messages even outside the visible window.
+The signed-in account's outbox retries a new message
 under the same id and timestamp after a lost answer, including after a restart.
 It does not repeat an edit or reaction the product may have applied. A delivery
 or read receipt settles the send even if the answer never arrives.
@@ -165,10 +167,10 @@ change; a lost answer does not prove the product refused it.
 The [Playground conversation](playground/README.md) keeps bounded lists of
 recent sends and deletions in product storage to limit repeats after a restart.
 When another runtime takes the same store, the previous runtime's workers
-can no longer write to it. Its product windows close and their cache is not
-shared. Answers to host-stored actions already sent still count.
-The new runtime resumes pending sends only for the signed-in account
-and only on the room terms the user accepted.
+can no longer write to it. A runtime or signing session change closes product
+windows, isolates their cache and refuses unsent one-shot actions. Signing out
+does not discard answers to one-shot actions already sent. The outbox resumes
+pending sends only for the signed-in account and on the original room terms.
 Chat access follows the live binding and signed-in session, independently of
 Pocket on the same worker. The [Playground conversation](playground/README.md#conversation-between-two-devices)
 waits for the first room list before writing if Pocket starts the worker first.

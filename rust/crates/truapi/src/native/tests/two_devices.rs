@@ -173,6 +173,12 @@ impl Device {
 	/// The next user action the host sends the Worker, which the Worker
 	/// acknowledges: it took the action and queued it for the other device.
 	async fn take_user_action(&mut self) -> ProductChatUserActionRequest {
+		let (request, answer) = self.receive_user_action().await;
+		self.worker.send(answer).await.expect("acknowledge");
+		request
+	}
+
+	async fn receive_user_action(&mut self) -> (ProductChatUserActionRequest, WsMessage) {
 		let start = self
 			.next_frame(|frame| {
 				(frame.payload.trait_id, frame.payload.method_id) ==
@@ -193,8 +199,7 @@ impl Device {
 				..start.payload
 			},
 		};
-		self.worker.send(WsMessage::Binary(answer.encode())).await.expect("acknowledge");
-		request
+		(request, WsMessage::Binary(answer.encode()))
 	}
 
 	/// The Worker writes what the other device reported into its host.
@@ -454,6 +459,50 @@ fn a_runtime_built_on_a_store_another_runtime_used_takes_its_user_actions() {
 			panic!("the user sent a message: {request:?}");
 		};
 		assert_eq!((route, message_id.as_deref()), (NativeChatSendRoute::UserAction, Some("m2")));
+	});
+}
+
+#[test]
+fn replacing_the_session_keeps_the_sent_action_but_not_the_waiting_edit_or_send() {
+	let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+	rt.block_on(async {
+		let mut device = Device::open().await;
+		assert_eq!(device.write("m1", "original", None), NativeChatSendRoute::UserAction);
+		device.take_user_action().await;
+		device.status_becomes("m1", ChatMessageStatus::Sent).await;
+		assert_eq!(device.write("m2", "in flight", None), NativeChatSendRoute::UserAction);
+		let (_, answer) = device.receive_user_action().await;
+		device
+			.store
+			.edit_user_message(
+				ProductId::for_test(PRODUCT),
+				device.room_id.clone(),
+				"m1".into(),
+				"queued edit".into(),
+				None,
+			)
+			.await
+			.unwrap();
+		assert_eq!(device.write("m3", "queued", None), NativeChatSendRoute::UserAction);
+
+		device.host.activate_local_session(vec![8; 32], None).unwrap();
+		assert_eq!(device.write("m4", "new session", None), NativeChatSendRoute::UserAction);
+		device.worker.send(answer).await.unwrap();
+
+		let next = device.take_user_action().await;
+		assert!(
+			matches!(next.action, ChatUserAction::NewMessage { message_id: Some(id), .. } if id == "m4"),
+			"the new session receives only its own message"
+		);
+		device.status_becomes("m4", ChatMessageStatus::Sent).await;
+		assert_eq!(
+			(device.message("m1").body, device.message("m2").status, device.message("m3").status),
+			(
+				ChatMessageBody::Text { text: "original".into() },
+				ChatMessageStatus::Sent,
+				ChatMessageStatus::Failed
+			)
+		);
 	});
 }
 

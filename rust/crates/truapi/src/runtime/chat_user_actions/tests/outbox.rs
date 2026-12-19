@@ -24,7 +24,8 @@ fn session(account: [u8; 32]) -> Arc<SessionState> {
 }
 
 fn start(fixture: &Fixture) -> Arc<ChatOutboxSession> {
-	fixture.actions.bind_outbox(&fixture.store, session(ACCOUNT))
+	fixture.session.set_session(session(ACCOUNT).current().unwrap());
+	fixture.actions.bind_outbox(&fixture.store)
 }
 
 fn accepted() -> Answer {
@@ -43,8 +44,8 @@ fn failures(fixture: &Fixture) -> Vec<u32> {
 fn an_edit_queued_behind_a_send_cannot_follow_the_next_account() {
 	let fixture = fixture();
 	let worker = fixture.ready_worker(1);
-	let login = session(ACCOUNT);
-	let _binding = fixture.actions.bind_outbox(&fixture.store, login.clone());
+	let login = &fixture.session;
+	let _binding = start(&fixture);
 	fixture.send("accepted");
 	wait_until(|| worker.sent().len() == 1, "the Worker receives the original");
 	worker.answer(accepted());
@@ -69,8 +70,8 @@ fn an_edit_queued_behind_a_send_cannot_follow_the_next_account() {
 fn signing_back_in_with_the_same_key_does_not_authorize_a_queued_action() {
 	let fixture = fixture();
 	let worker = fixture.ready_worker(1);
-	let login = session(ACCOUNT);
-	let _binding = fixture.actions.bind_outbox(&fixture.store, login.clone());
+	let login = &fixture.session;
+	let _binding = start(&fixture);
 	fixture.send("original");
 	wait_until(|| worker.sent().len() == 1, "the Worker receives the original");
 	worker.answer(accepted());
@@ -100,8 +101,8 @@ fn signing_back_in_with_the_same_key_does_not_authorize_a_queued_action() {
 fn a_dispatched_edit_keeps_its_actual_verdict_without_exposing_the_pending_overlay() {
 	let fixture = fixture();
 	let worker = fixture.ready_worker(1);
-	let login = session(ACCOUNT);
-	let _binding = fixture.actions.bind_outbox(&fixture.store, login.clone());
+	let login = &fixture.session;
+	let _binding = start(&fixture);
 	fixture.send("original");
 	wait_until(|| worker.sent().len() == 1, "the original reached the Worker");
 	worker.answer(accepted());
@@ -138,7 +139,7 @@ fn a_lost_answer_retries_the_same_id_and_time_before_the_next_send() {
 		"the answer timer starts",
 	);
 	let first = worker.sent()[0].clone();
-	fixture.timer.advance(ANSWER_LIMIT);
+	fixture.timer.advance(SEND_LIMIT);
 	wait_until(|| fixture.timer.sleeps() >= 3, "the first retry is scheduled");
 	assert_eq!(failures(&fixture), [1, 0]);
 	fixture.timer.advance(Duration::from_secs(2));
@@ -212,9 +213,9 @@ fn takeover_resumes_only_for_the_original_account_on_the_new_owners_worker() {
 	fixture.send("pending");
 	wait_until(|| first.sent().len() == 1, "the old runtime dispatched the message");
 	let replacement = fixture.next_runtime();
-	assert!(replacement.install(fixture.store.clone()), "a new runtime takes over");
 	let other = session([9; 32]);
-	let _binding = replacement.bind_outbox(&fixture.store, other.clone());
+	assert!(replacement.install(fixture.store.clone(), other.clone()), "a new runtime takes over");
+	let _binding = replacement.bind_outbox(&fixture.store);
 	let second = Arc::new(ScriptedWorker::default());
 	replacement.link(&fixture.ctx.product_id, 2, second.clone());
 	block_on(replacement.register(&fixture.ctx.product_id, 2, ROOM)).unwrap();
@@ -244,8 +245,11 @@ fn reopening_the_database_resumes_the_persisted_message_only_after_registration(
 		block_on(SqliteChatStore::open(&fixture._dir.path().join("chat.sqlite3"))).unwrap(),
 	);
 	let actions = fixture.next_runtime();
-	assert!(actions.install(reopened.clone()), "the restarted runtime owns the store");
-	let _binding = actions.bind_outbox(&reopened, session(ACCOUNT));
+	assert!(
+		actions.install(reopened.clone(), session(ACCOUNT)),
+		"the restarted runtime owns the store"
+	);
+	let _binding = actions.bind_outbox(&reopened);
 	let worker = Arc::new(ScriptedWorker::default());
 	actions.link(&fixture.ctx.product_id, 2, worker.clone());
 	block_on(actions.register(&fixture.ctx.product_id, 2, ROOM)).unwrap();

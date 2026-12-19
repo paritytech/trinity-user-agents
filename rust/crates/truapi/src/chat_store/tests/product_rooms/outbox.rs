@@ -5,7 +5,7 @@ use crate::host_logic::session::SessionState;
 
 const ACCOUNT: [u8; 32] = [7; 32];
 
-fn signed_in() -> Arc<SessionState> {
+fn login_session() -> Arc<SessionState> {
 	let session = SessionState::new();
 	session.set_session(outbox_session(ACCOUNT));
 	session
@@ -17,9 +17,9 @@ fn a_product_window_and_its_cache_keep_an_unanswered_edit_private_until_acceptan
 	let store = Arc::new(store);
 	let services = room_services();
 	let actions = services.chat_user_actions();
-	assert!(actions.install(store.clone()), "the runtime owns the store");
-	let login = signed_in();
-	let _binding = actions.bind_outbox(&store, login.clone());
+	let login = login_session();
+	assert!(actions.install(store.clone(), login.clone()), "the runtime owns the store");
+	let _binding = actions.bind_outbox(&store);
 	let worker = Arc::new(AnsweringWorker::default());
 	let (answer, pending) = oneshot::channel();
 	*worker.pending_action.lock().unwrap() = Some(pending);
@@ -31,8 +31,9 @@ fn a_product_window_and_its_cache_keep_an_unanswered_edit_private_until_acceptan
 	update(&store, &ctx, ROOM, ChatFeedUpdate::New(message("mine", "user", "original"))).unwrap();
 	wait_until(|| screen.ids() == ["mine"], "the original is visible");
 	let editing = room.clone();
+	let (done, outcome) = oneshot::channel();
 	let edit = Spawner::for_test().spawn_observation(async move {
-		let _ = editing.edit("mine".into(), "draft".into()).await;
+		let _ = done.send(editing.edit("mine".into(), "draft".into()).await);
 	});
 	let edited = || {
 		screen.last().is_some_and(|window| {
@@ -50,10 +51,19 @@ fn a_product_window_and_its_cache_keep_an_unanswered_edit_private_until_acceptan
 		store.product_rooms().kept(&key(&ctx), generation).unwrap().messages.is_empty(),
 		"the shared cache has no provisional copy"
 	);
-	login.set_session(outbox_session([9; 32]));
-	wait_until(|| screen.ids().is_empty(), "the replacement session cannot see the draft");
+	login.clear_session();
+	login.set_session(outbox_session(ACCOUNT));
+	wait_until(|| screen.closed.load(Ordering::SeqCst), "the original window closed");
+	assert!(room.owner_changed(), "the same account cannot reuse its old window");
+	assert_eq!(
+		finish(room.send_text("stale".into(), None)),
+		NativeProductRoomActionOutcome::Refused { reason: None }
+	);
 	answer.send(Ok(ProductChatUserActionResponse::Acknowledged)).unwrap();
-	wait_until(edited, "the product actually accepted the edit");
+	assert_eq!(finish(outcome).unwrap(), NativeProductRoomActionOutcome::Done);
+	assert!(screen.ids().is_empty(), "the accepted edit cannot reopen the old window");
+	assert_eq!(store.product_rooms().kept(&key(&ctx), generation), None);
+	assert!(finish(store.outbox_rooms(&ACCOUNT)).unwrap().is_empty(), "no stale input queued");
 	drop(edit);
 }
 
@@ -63,9 +73,9 @@ fn a_product_change_waiting_behind_another_answer_expires_with_its_session() {
 	let store = Arc::new(store);
 	let services = room_services();
 	let actions = services.chat_user_actions();
-	assert!(actions.install(store.clone()), "this runtime owns the store");
-	let login = signed_in();
-	let _binding = actions.bind_outbox(&store, login.clone());
+	let login = login_session();
+	assert!(actions.install(store.clone(), login.clone()), "this runtime owns the store");
+	let _binding = actions.bind_outbox(&store);
 	let worker = Arc::new(AnsweringWorker::default());
 	let (answer, pending) = oneshot::channel();
 	*worker.pending_action.lock().unwrap() = Some(pending);
@@ -98,8 +108,8 @@ fn a_page_started_before_outbox_settlement_cannot_erase_the_confirmed_send() {
 	let store = Arc::new(store);
 	let services = room_services();
 	let actions = services.chat_user_actions();
-	assert!(actions.install(store.clone()), "this runtime owns the store");
-	let _binding = actions.bind_outbox(&store, signed_in());
+	assert!(actions.install(store.clone(), login_session()), "this runtime owns the store");
+	let _binding = actions.bind_outbox(&store);
 	let worker = Arc::new(AnsweringWorker::default());
 	let (give_page, pending_page) = oneshot::channel();
 	let (accept, pending_action) = oneshot::channel();
@@ -139,8 +149,8 @@ fn pending_text_and_changes_go_in_order_without_registering_the_product_room() {
 	let store = Arc::new(store);
 	let services = room_services();
 	let actions = services.chat_user_actions();
-	assert!(actions.install(store.clone()), "this runtime owns the store");
-	let _binding = actions.bind_outbox(&store, signed_in());
+	assert!(actions.install(store.clone(), login_session()), "this runtime owns the store");
+	let _binding = actions.bind_outbox(&store);
 	let screen = Arc::new(Screen::default());
 	let worker = Arc::new(AnsweringWorker::default());
 	let (answer, pending) = oneshot::channel();
@@ -201,8 +211,8 @@ fn an_answer_after_a_real_source_change_cannot_move_the_send_to_the_new_route() 
 	let store = Arc::new(store);
 	let services = room_services();
 	let actions = services.chat_user_actions();
-	assert!(actions.install(store.clone()), "this runtime owns the store");
-	let _binding = actions.bind_outbox(&store, signed_in());
+	assert!(actions.install(store.clone(), login_session()), "this runtime owns the store");
+	let _binding = actions.bind_outbox(&store);
 	let screen = Arc::new(Screen::default());
 	let worker = Arc::new(AnsweringWorker::default());
 	let (answer, pending) = oneshot::channel();

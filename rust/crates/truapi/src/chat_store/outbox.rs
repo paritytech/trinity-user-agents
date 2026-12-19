@@ -25,10 +25,10 @@ use truapi::{
 };
 
 use super::{
-	ActedMessage, ChatActionUndo, ChatStoreError, ProductRoomKey, RoomRow, SqliteChatStore,
-	StoredRevision, advance_acted_status, bump_revision, decode_body, insert_user_message,
-	load_message_row, load_room, message_exists, new_message_id, refusal_of, room_config,
-	status_code, still_stored, to_i64, to_u32, to_u64, undo_user_action,
+	ActedMessage, ChatActionUndo, ChatStoreError, ProductRoomHub, ProductRoomKey, RoomRow,
+	SqliteChatStore, StoredRevision, UserActionOrigin, advance_acted_status, bump_revision,
+	decode_body, insert_user_message, load_message_row, load_room, message_exists, new_message_id,
+	refusal_of, room_config, status_code, still_stored, to_i64, to_u32, to_u64, undo_user_action,
 };
 use crate::{
 	NativeSubscription, ProductId, Spawner,
@@ -93,8 +93,8 @@ impl ChatOutboxSession {
 	}
 
 	/// Stop the sender when this binding goes away, even if the session lives on.
-	pub fn retain_delivery(&self, delivery: Arc<NativeSubscription>) {
-		let _ = self.delivery.set(delivery);
+	pub fn retain_delivery(&self, start: impl FnOnce() -> Arc<NativeSubscription>) {
+		self.delivery.get_or_init(start);
 	}
 }
 
@@ -260,9 +260,24 @@ impl OutboxSender {
 	}
 }
 
+/// Read the durable account under the same lifetime as the one-shot route.
+///
+/// No binding means a one-shot store. A detached or signed-out binding
+/// cannot silently change a queued send into a one-shot action.
+pub fn account(origin: Option<&UserActionOrigin>) -> Result<Option<[u8; 32]>, ChatStoreError> {
+	let Some(origin) = origin else { return Ok(None) };
+	let Some(binding) = &origin.outbox else { return Ok(None) };
+	let binding = binding.upgrade().ok_or(ChatStoreError::NotConfigured)?;
+	let key = binding.session.current().ok_or(ChatStoreError::NotConfigured)?.public_key;
+	if !binding.is_current() || !origin.is_current(&binding.store) {
+		return Err(ChatStoreError::NotConfigured);
+	}
+	Ok(Some(key))
+}
+
 /// Fold an optimistic host write into its original send, if still pending.
 pub fn change(
-	sender: &OutboxSender,
+	origin: Option<&UserActionOrigin>,
 	conn: &Connection,
 	room: &RoomRow,
 	action: &ChatUserAction,
@@ -277,7 +292,7 @@ pub fn change(
 	.pop() else {
 		return Ok(false);
 	};
-	let account = sender.account()?.ok_or(ChatStoreError::NotConfigured)?;
+	let account = account(origin)?.ok_or(ChatStoreError::NotConfigured)?;
 	if row.entry.binding.generation != room.config_generation ||
 		row.account != account ||
 		matches!(row.entry.state, ChatOutboxState::Failed(_))
@@ -346,7 +361,7 @@ impl WindowInput {
 		store: &SqliteChatStore,
 		key: ProductRoomKey,
 		generation: u32,
-		retired: CancellationToken,
+		hub: Arc<ProductRoomHub>,
 	) -> Result<bool, ChatStoreError> {
 		let sender = OutboxSender::capture(store);
 		let input = self;
@@ -358,7 +373,7 @@ impl WindowInput {
 				let account = sender.account()?.ok_or(ChatStoreError::NotConfigured)?;
 				let room = load_room(conn, &key.product_id, &key.room_id)?
 					.ok_or(ChatStoreError::UnknownRoom)?;
-				if retired.is_cancelled() ||
+				if hub.ended() ||
 					room.config_generation != generation ||
 					!room_config(&room).product_source
 				{
@@ -420,8 +435,20 @@ impl SqliteChatStore {
 		session: Arc<SessionState>,
 		spawner: &Spawner,
 	) -> Arc<ChatOutboxSession> {
-		let mut changes = session.subscribe();
 		let mut routes = self.lock_routes();
+		let owns_store = match &routes.owner {
+			Some(owner) => {
+				self.worker_owner == Some(owner.id) && Arc::ptr_eq(&owner.session, &session)
+			},
+			None => self.worker_owner.is_none(),
+		};
+		if owns_store &&
+			let Some(binding) = routes.outbox_session.as_ref().and_then(Weak::upgrade) &&
+			Arc::ptr_eq(&binding.session, &session)
+		{
+			return binding;
+		}
+		let mut changes = session.subscribe();
 		let store = self.clone();
 		let binding = Arc::new(ChatOutboxSession {
 			session,
@@ -434,7 +461,7 @@ impl SqliteChatStore {
 				}
 			}),
 		});
-		if self.worker_owner == routes.owner.as_ref().map(|owner| owner.id) {
+		if owns_store {
 			routes.outbox_session = Some(Arc::downgrade(&binding));
 		}
 		binding
@@ -600,7 +627,7 @@ impl SqliteChatStore {
 				};
 				let facts = ChatOutboxFacts {
 					room: current,
-					registered: super::routing_owner(owner, &room).is_some(),
+					registered: owner == Some(room.user_actions_owner),
 					stored,
 				};
 				let route = chat_outbox_route(row.entry.binding, facts);
@@ -671,7 +698,7 @@ impl SqliteChatStore {
 					storage: ChatRoomStorage::from(&room_config(&room)),
 					generation: room.config_generation,
 				},
-				registered: super::routing_owner(store.user_action_owner(), &room).is_some(),
+				registered: store.owns_user_actions(room.user_actions_owner),
 				stored,
 			};
 			if store.signed_in_account() != Some(account) ||
@@ -810,14 +837,11 @@ impl SqliteChatStore {
 		message_id: String,
 		action: FailureAction,
 	) -> Result<bool, ChatStoreError> {
-		let Some(account) = self.signed_in_account() else {
-			return Ok(false);
-		};
-		let store = self.clone();
+		let sender = OutboxSender::capture(self);
 		self.write(move |conn| {
-			if store.signed_in_account() != Some(account) {
+			let Ok(Some(account)) = sender.account() else {
 				return Ok(false);
-			}
+			};
 			let Some(room) = load_room(conn, &product, &room_id)? else {
 				return Ok(false);
 			};
@@ -1013,7 +1037,7 @@ impl SqliteChatStore {
 				Ok((undo, refusal, update))
 			})
 			.await?;
-		if account != self.signed_in_account() || hub.retired().is_cancelled() {
+		if account != self.signed_in_account() || hub.ended() {
 			return Ok(None);
 		}
 		if let Some(update) = update {

@@ -58,7 +58,8 @@ fn configure(store: &SqliteChatStore, ctx: &ProductContext, storage: ChatRoomSto
 /// store that hands its other user actions nowhere.
 fn host_room(store: &SqliteChatStore) -> ProductContext {
 	let ctx = product_ctx(PRODUCT);
-	let owner = store.install_user_actions(Box::new(|_| None), Arc::default());
+	let owner =
+		store.install_user_actions(Box::new(|_| None), signed_in(), ProductRoomRoutes::default());
 	create_room(store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
 	assert_eq!(
 		block_on(store.register_user_actions(&ctx.product_id, ROOM, owner)),
@@ -547,8 +548,17 @@ fn native(store: &SqliteChatStore) -> NativeChatStore {
 	NativeChatStore { store: Arc::new(store.clone()), revisions: Mutex::default() }
 }
 
+fn owner_session(store: &SqliteChatStore) -> Arc<SessionState> {
+	store
+		.lock_routes()
+		.owner
+		.as_ref()
+		.map(|owner| owner.session.clone())
+		.unwrap_or_default()
+}
+
 fn bind_account(store: &SqliteChatStore) -> Arc<ChatOutboxSession> {
-	let session = SessionState::new();
+	let session = owner_session(store);
 	session.set_session(outbox_session(ACCOUNT));
 	bind_session(store, session)
 }
@@ -614,7 +624,7 @@ fn a_stored_message_shows_the_outbox_of_the_signed_in_account_only() {
 	settle(&store, &ctx, &first, ChatOutboxStep::GaveUp { reason: "no answer" });
 
 	let signed_out = shown_outbox(&store, &ctx);
-	let session = SessionState::new();
+	let session = owner_session(&store);
 	let _binding = bind_session(&store, session.clone());
 	session.set_session(outbox_session(OTHER_ACCOUNT));
 	let other = shown_outbox(&store, &ctx);
@@ -646,7 +656,7 @@ fn a_stored_message_shows_the_outbox_of_the_signed_in_account_only() {
 fn a_signed_out_sender_neither_falls_back_to_the_sink_nor_enqueues_under_a_new_account() {
 	let (_dir, _path, store) = open_store();
 	let ctx = host_room(&store);
-	let session = SessionState::new();
+	let session = owner_session(&store);
 	session.set_session(outbox_session(ACCOUNT));
 	let _binding = bind_session(&store, session.clone());
 	let sender = OutboxSender::capture(&store);
@@ -672,7 +682,7 @@ fn a_signed_out_sender_neither_falls_back_to_the_sink_nor_enqueues_under_a_new_a
 fn search_messages_and_previews_hide_foreign_pending_content_even_after_acceptance() {
 	let (_dir, _path, store) = open_store();
 	let ctx = host_room(&store);
-	let session = SessionState::new();
+	let session = owner_session(&store);
 	session.set_session(outbox_session(ACCOUNT));
 	let _binding = bind_session(&store, session.clone());
 	hold_stored(&store, &ctx, "original");
@@ -912,17 +922,23 @@ fn only_the_signed_in_account_retries_its_messages() {
 		|| block_on(native.retry_outbox_message(ctx.product_id.clone(), ROOM.into(), "m1".into()));
 
 	let signed_out = retry();
-	let session = SessionState::new();
+	let session = owner_session(&store);
 	session.set_session(outbox_session(ACCOUNT));
-	let previous = bind_session(&store, session.clone());
-	let replacement = SessionState::new();
+	let previous = bind_session(&store, session);
+	let replacement = signed_in();
 	replacement.set_session(outbox_session(OTHER_ACCOUNT));
+	store.install_user_actions(
+		Box::new(|_| None),
+		replacement.clone(),
+		ProductRoomRoutes::default(),
+	);
 	let binding = bind_session(&store, replacement.clone());
 	assert!(!previous.is_current(), "the first runtime no longer owns the store");
 	let other = retry();
 	drop(binding);
 	let detached = retry();
-	let _binding = bind_session(&store, session);
+	replacement.set_session(outbox_session(ACCOUNT));
+	let _binding = bind_session(&store, replacement);
 	let signed_in = retry();
 
 	assert_eq!(

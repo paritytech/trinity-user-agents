@@ -17,16 +17,13 @@ use crate::{ProductId, host_logic::session::SessionInfo, platform::ChatPlatform}
 const ROOM: &str = "lobby";
 
 fn outbox_session(account: [u8; 32]) -> SessionInfo {
-	SessionInfo {
-		public_key: account,
-		sso: None,
-		root_entropy_source: None,
-		identity_account_id: None,
-		identity_chat_private_key: None,
-		peer_device_enc_public_key: None,
-		lite_username: None,
-		full_username: None,
-	}
+	SessionInfo { public_key: account, ..crate::test_support::session_info() }
+}
+
+fn signed_in() -> Arc<SessionState> {
+	let session = SessionState::new();
+	session.set_session(crate::test_support::session_info());
+	session
 }
 
 #[test]

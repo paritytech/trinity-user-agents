@@ -15,18 +15,14 @@ use truapi::{
 	latest::{ChatUserAction, ProductChatUserActionRequest, ProductChatUserActionResponse},
 };
 
-use super::{ANSWER_LIMIT, ChatUserActions, WORKER_READY_LIMIT, WorkerLink, malformed};
+use super::{ChatUserActions, WORKER_READY_LIMIT, WorkerLink, action_limit, malformed};
 use crate::{
 	chat_store::{
 		ChatOutboxNext, ChatOutboxRoom, ChatOutboxSession, ChatStoreError, OutboxSender,
 		SqliteChatStore,
 	},
-	host_logic::{
-		chat_rooms::{
-			self, ChatOutboxAttempt, ChatOutboxRoute, ChatOutboxStep, ChatOutboxWait,
-			ChatRoomStorage,
-		},
-		session::SessionState,
+	host_logic::chat_rooms::{
+		self, ChatOutboxAttempt, ChatOutboxRoute, ChatOutboxStep, ChatOutboxWait, ChatRoomStorage,
 	},
 	platform::validate_chat_created_message,
 };
@@ -46,16 +42,13 @@ impl ChatUserActions {
 	/// # Panics
 	/// Panics if called before installing the store.
 	#[must_use = "dropping the binding stops delivery"]
-	pub fn bind_outbox(
-		self: &Arc<Self>,
-		store: &SqliteChatStore,
-		session: Arc<SessionState>,
-	) -> Arc<ChatOutboxSession> {
+	pub fn bind_outbox(self: &Arc<Self>, store: &SqliteChatStore) -> Arc<ChatOutboxSession> {
 		let installed = self.installed();
+		let session = installed.session.clone();
 		let store = store.for_worker(installed.owner);
 		let binding = store.bind_outbox(session.clone(), &self.spawner);
 		let actions = self.clone();
-		let delivery = self.spawner.spawn_observation(async move {
+		let delivery = async move {
 			let mut changes = session.subscribe();
 			let follow = async {
 				while changes.next().await.is_some() {
@@ -69,8 +62,8 @@ impl ChatUserActions {
 				}
 			};
 			actions.installed().while_current(follow).await;
-		});
-		binding.retain_delivery(delivery);
+		};
+		binding.retain_delivery(|| self.spawner.spawn_observation(delivery));
 		binding
 	}
 
@@ -212,6 +205,7 @@ impl ChatUserActions {
 		next: &ChatOutboxNext,
 	) -> Result<Option<ChatOutboxAttempt>, ChatStoreError> {
 		let sender = OutboxSender::capture(store);
+		let Some(session) = sender.lifetime() else { return Ok(None) };
 		let ready = async {
 			match next.binding.storage {
 				ChatRoomStorage::Host => self.ready_link(&room.product_id, &room.room_id).await,
@@ -247,21 +241,21 @@ impl ChatUserActions {
 		});
 		let Some(link) = link else { return Ok(Some(ChatOutboxAttempt::NoWorker)) };
 		store.outbox_dispatch_started(next.seq);
-		let mut sent = link.user_action(request);
+		let mut sent = link.user_action(request, session.clone());
 		// The link may enqueue its frame only when first polled.
 		let immediate = sent.as_mut().now_or_never();
 		drop(guard);
 		let answer = match immediate {
 			Some(answer) => Some(answer),
 			None if matches!(next.action, ChatUserAction::NewMessage { .. }) => {
-				let answer = self.within(ANSWER_LIMIT, sent);
+				let answer = self.within(action_limit(&next.action), sent);
 				let settled = store.wait_for_send_end(next.seq);
 				match future::select(pin!(answer), pin!(settled)).await {
 					Either::Left((answer, _)) => answer,
 					Either::Right((result, _)) => return result.map(|()| None),
 				}
 			},
-			None => self.within(ANSWER_LIMIT, sent).await,
+			None => self.within(action_limit(&next.action), sent).await,
 		};
 		let Some(answer) = answer else { return Ok(Some(ChatOutboxAttempt::NoAnswer)) };
 		let answer = match answer {

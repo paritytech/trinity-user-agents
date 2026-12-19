@@ -156,8 +156,6 @@ pub struct ProductRoomWindow {
 	/// window.
 	dropped_older: Vec<ChatPageAnchor>,
 	dropped_newer: Vec<ChatPageAnchor>,
-	/// The product gives no older pages.
-	older_closed: bool,
 	/// The product gave the newest page since the window opened.
 	has_first_page: bool,
 	first_page: FirstPageQuery,
@@ -174,7 +172,6 @@ impl ProductRoomWindow {
 			messages: HashMap::new(),
 			dropped_older: Vec::new(),
 			dropped_newer: Vec::new(),
-			older_closed: false,
 			has_first_page: false,
 			first_page: FirstPageQuery::Idle,
 			seen: None,
@@ -260,7 +257,6 @@ impl ProductRoomWindow {
 		self.messages.clear();
 		self.dropped_older.clear();
 		self.dropped_newer.clear();
-		self.older_closed = false;
 		let ids = self.add(page.messages);
 		self.pages.push(Page { anchor: newest_anchor(), next: page.next, ids });
 		self.has_first_page = true;
@@ -290,7 +286,7 @@ impl ProductRoomWindow {
 		if let Some(anchor) = self.dropped_older.last() {
 			return Some(anchor.clone());
 		}
-		if !self.has_first_page || self.older_closed {
+		if !self.has_first_page {
 			return None;
 		}
 		let next = self.pages.first()?.next.clone()?;
@@ -312,11 +308,6 @@ impl ProductRoomWindow {
 		self.pages.insert(0, Page { anchor, next: page.next, ids });
 		self.drop_newer_pages();
 		added
-	}
-
-	/// The product gives no older page: the window ends there.
-	pub fn close_older(&mut self) {
-		self.older_closed = true;
 	}
 
 	/// A run of newer pages, or `None` when the window shows the newest
