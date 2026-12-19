@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use futures::executor::block_on;
+use futures::{channel::mpsc, executor::block_on};
 use parity_scale_codec::Encode;
 use rusqlite::params;
 use truapi::latest::{
@@ -489,6 +489,94 @@ fn room_ids_follow_the_protocol_and_repeated_registration_is_idempotent() {
 		Ok(ChatRoomRegistrationStatus::Exists)
 	);
 	assert_eq!(block_on(store.list_rooms(&ctx.product_id)).unwrap().len(), 3);
+}
+
+#[test]
+fn room_subscribers_see_creation_and_deletion_when_the_caller_drops_at_commit() {
+	use crate::test_support;
+
+	let (_dir, _path, store) = open_store();
+	let ctx = product_ctx("example.dot");
+	let mut rooms = store.subscribe_chat_rooms(&ctx);
+	let empty = HostChatListSubscribeItem { rooms: vec![] };
+	assert_eq!(test_support::next(&mut rooms), Some(Ok(empty.clone())));
+
+	drop_at_commit(
+		&store,
+		store.create_chat_room(&ctx, ROOM.into(), room_request(ROOM, ChatRoomConfig::default())),
+	);
+	assert_eq!(
+		test_support::next(&mut rooms),
+		Some(Ok(HostChatListSubscribeItem {
+			rooms: vec![ChatRoom {
+				room_id: ROOM.into(),
+				participating_as: ChatRoomParticipation::RoomHost,
+			}],
+		}))
+	);
+
+	drop_at_commit(&store, store.delete_room(&ctx.product_id, ROOM));
+	assert_eq!(test_support::next(&mut rooms), Some(Ok(empty)));
+}
+
+fn drop_at_commit(store: &SqliteChatStore, write: impl Future) {
+	use core::time::Duration;
+	use std::sync;
+
+	use futures::{StreamExt, future};
+
+	const TIMEOUT: Duration = Duration::from_secs(5);
+	let (arm, armed) = sync::mpsc::channel();
+	let (committing, mut started) = mpsc::unbounded();
+	let (release, proceed) = sync::mpsc::channel();
+	block_on(store.write(move |conn| {
+		conn.commit_hook(Some(move || {
+			armed.try_recv().is_ok() &&
+				(committing.unbounded_send(()).is_err() ||
+					proceed.recv_timeout(TIMEOUT).is_err())
+		}))?;
+		Ok(())
+	}))
+	.unwrap();
+	arm.send(()).unwrap();
+	let pending = future::select(Box::pin(write), started.next());
+	let future::Either::Right((Some(()), write)) = crate::test_support::finish(TIMEOUT, pending)
+	else {
+		panic!("the write must still be pending when SQLite reaches COMMIT");
+	};
+	drop(write);
+	release.send(()).unwrap();
+}
+
+#[test]
+fn room_list_starts_current_and_never_replays_an_older_snapshot() {
+	use crate::test_support;
+
+	let (_dir, _path, store) = open_store();
+	let ctx = product_ctx("example.dot");
+	let mut rooms = store.subscribe_chat_rooms(&ctx);
+	let next_ids = |item: HostChatListSubscribeItem| -> Vec<String> {
+		item.rooms.into_iter().map(|room| room.room_id).collect()
+	};
+	for id in ["second", "first"] {
+		create_room(&store, &ctx, id, ChatRoomConfig::default()).unwrap();
+	}
+	assert_eq!(next_ids(test_support::next(&mut rooms).unwrap().unwrap()), ["first", "second"]);
+	create_room(&store, &product_ctx("other.dot"), "hidden", ChatRoomConfig::default()).unwrap();
+	block_on(store.create_chat_room(
+		&ctx,
+		"first".into(),
+		room_request("renamed", ChatRoomConfig::default()),
+	))
+	.unwrap();
+	block_on(store.delete_room(&ctx.product_id, "second")).unwrap();
+	assert_eq!(next_ids(test_support::next(&mut rooms).unwrap().unwrap()), ["first"]);
+	block_on(store.close()).unwrap();
+	assert!(
+		matches!(test_support::next(&mut rooms), Some(Err(_))),
+		"closing the database must surface a read failure, not an empty list"
+	);
+	assert_eq!(test_support::next(&mut rooms), None);
 }
 
 #[test]
