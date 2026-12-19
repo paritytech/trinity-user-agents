@@ -178,11 +178,6 @@ impl ProductRoomWindow {
 		window
 	}
 
-	/// The limits the window keeps.
-	pub fn limits(&self) -> WindowLimits {
-		self.limits
-	}
-
 	/// What the host keeps of the room when its screen closes: the newest
 	/// page, once the product gave it and while the window shows it.
 	pub fn cache_entry(&self) -> Option<WindowCacheEntry> {
@@ -336,11 +331,6 @@ impl ProductRoomWindow {
 		self.pages.iter().any(|page| page.ids.iter().any(|id| id == message_id))
 	}
 
-	/// The message the window holds under `message_id`.
-	pub fn message(&self, message_id: &str) -> Option<&ChatMessage> {
-		self.messages.get(message_id)
-	}
-
 	/// The messages of the window, oldest first.
 	pub fn messages(&self) -> Vec<WindowMessage> {
 		let ids = self.ordered_ids();
@@ -474,9 +464,8 @@ impl ProductRoomWindow {
 
 	/// Put back what `undo` changed, if the window still holds the message.
 	pub fn undo(&mut self, undo: WindowUndo) {
-		let message_id = undo.original.message_id.clone();
-		if self.messages.contains_key(&message_id) {
-			self.messages.insert(message_id, undo.original);
+		if let Some(message) = self.messages.get_mut(&undo.original.message_id) {
+			*message = undo.original;
 		}
 	}
 
@@ -503,20 +492,41 @@ impl ProductRoomWindow {
 		let newest =
 			SeenMark { message_id: newest.message_id.clone(), timestamp: newest.timestamp };
 		let moves_seen = is_newer(&newest, self.seen.as_ref(), &ids);
-		let sees_unseen = ids[..=newest_index].iter().any(|id| {
-			self.messages.get(*id).is_some_and(|message| {
-				is_unread(message) || message.reactions.iter().any(|reaction| reaction.unseen)
-			})
-		});
-		let news = sees_unseen || is_newer(&newest, self.reported_seen.as_ref(), &ids);
+		let news = self.is_news(&newest);
 		if moves_seen {
 			self.seen = Some(newest.clone());
 		}
 		news.then_some(newest)
 	}
 
-	/// The product took the `Seen` of `mark`.
+	/// Whether telling the product the user saw up to `mark` is news: it
+	/// passes the last mark the product took, or a reaction up to it is still
+	/// unseen. A message the product still gives as `Delivered` is not news
+	/// again once the product took a mark past it.
+	pub fn is_news(&self, mark: &SeenMark) -> bool {
+		let ids = self.ordered_ids();
+		let up_to = ids.iter().position(|id| **id == mark.message_id).map_or(&ids[..0], |end| &ids[..=end]);
+		is_newer(mark, self.reported_seen.as_ref(), &ids) ||
+			up_to.iter().any(|id| {
+				self.messages
+					.get(*id)
+					.is_some_and(|message| message.reactions.iter().any(|reaction| reaction.unseen))
+			})
+	}
+
+	/// The product took the `Seen` of `mark`, so the reactions up to it are
+	/// seen too.
 	pub fn seen_reported(&mut self, mark: SeenMark) {
+		let ids: Vec<String> = self.ordered_ids().into_iter().cloned().collect();
+		if let Some(end) = ids.iter().position(|id| *id == mark.message_id) {
+			for id in &ids[..=end] {
+				self.modify(id, |message| {
+					for reaction in &mut message.reactions {
+						reaction.unseen = false;
+					}
+				});
+			}
+		}
 		self.reported_seen = Some(mark);
 	}
 

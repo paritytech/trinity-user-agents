@@ -194,7 +194,7 @@ fn a_feed_update_of_a_product_kept_room_reaches_its_screen_not_the_database() {
 
 	assert_eq!(
 		block_on(events.next()),
-		Some(ProductRoomEvent::Feed(new_message("m1", "contact", "hi")))
+		Some(ProductRoomEvent::Feed(Box::new(new_message("m1", "contact", "hi"))))
 	);
 	assert!(messages(&store, &ctx, ROOM).is_empty(), "the database keeps no message of the room");
 	assert_eq!(block_on(store.commit_revision()).unwrap(), revision);
@@ -310,8 +310,11 @@ fn a_refused_edit_is_undone_and_carries_the_reason_of_the_product() {
 		block_on(room.edit("m1".into(), "after".into())),
 		NativeProductRoomActionOutcome::Refused { reason: Some("not now".into()) }
 	);
-	let body = screen.last().unwrap().messages[0].message.body.clone();
-	assert_eq!(body, ChatMessageBody::Text { text: "before".into() });
+	let before = ChatMessageBody::Text { text: "before".into() };
+	wait_until(
+		|| screen.last().unwrap().messages[0].message.body == before,
+		"the screen shows the message as before the edit",
+	);
 }
 
 #[test]

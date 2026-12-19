@@ -14,7 +14,7 @@ use super::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProductRoomEvent {
 	/// The product changed the messages of the room.
-	Feed(ChatFeedUpdate),
+	Feed(Box<ChatFeedUpdate>),
 	/// The room changed its configuration or is gone: what the screen shows
 	/// may belong to another store of messages.
 	Reset,
@@ -66,7 +66,7 @@ impl ProductRoomHub {
 	/// The product changed the messages of `key`. Its open screens change
 	/// their windows; with none open, the page kept for the room changes.
 	pub fn publish_feed(&self, key: &ProductRoomKey, update: ChatFeedUpdate) {
-		let shown = self.send(key, &ProductRoomEvent::Feed(update.clone()));
+		let shown = self.send(key, &ProductRoomEvent::Feed(Box::new(update.clone())));
 		if !shown {
 			self.lock_cache().apply(key, update, WindowLimits::SCREEN);
 		}

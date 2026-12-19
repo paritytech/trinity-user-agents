@@ -195,19 +195,18 @@ fn feed_updates_change_the_window_in_place() {
 fn a_new_reaction_of_the_user_replaces_the_one_before_until_undone() {
 	let mut window = opened(&["m1"], None);
 	let (_, _) = window.begin_reaction("m1", "👍".into()).expect("the window holds m1");
-	let before_change = window.message("m1").cloned();
+	let before_change = held(&window, "m1");
 	let (action, undo) = window.begin_reaction("m1", "🎉".into()).expect("the window holds m1");
 	assert_eq!(
 		action,
 		ChatUserAction::ReactionPlaced { message_id: "m1".into(), emoji: "🎉".into() }
 	);
-	let emojis: Vec<String> = window
-		.message("m1")
+	let emojis: Vec<String> = held(&window, "m1")
 		.map(|message| message.reactions.iter().map(|reaction| reaction.emoji.clone()).collect())
 		.unwrap_or_default();
 	assert_eq!(emojis, ["🎉"]);
 	window.undo(undo);
-	assert_eq!(window.message("m1").cloned(), before_change);
+	assert_eq!(held(&window, "m1"), before_change);
 
 	let (removal, _) = window.begin_reaction("m1", "👍".into()).expect("the window holds m1");
 	assert_eq!(
@@ -274,4 +273,13 @@ fn a_closed_room_keeps_its_newest_page_to_show_at_the_next_open() {
 	assert!(restored.messages().iter().all(|shown| !shown.unread));
 	assert_eq!(restored.older_anchor(), None, "older pages wait for the newest page");
 	assert_eq!(restored.cache_entry(), None);
+}
+
+/// The message `window` shows under `message_id`.
+fn held(window: &ProductRoomWindow, message_id: &str) -> Option<ChatMessage> {
+	window
+		.messages()
+		.into_iter()
+		.find(|shown| shown.message.message_id == message_id)
+		.map(|shown| shown.message)
 }

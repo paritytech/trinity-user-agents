@@ -728,7 +728,9 @@ impl ProductRoomSession {
 	async fn report_seen(&self, epoch: u64, generation: u32) {
 		loop {
 			let next = self.update(epoch, |state| {
-				let next = state.seen_next.take();
+				// A mark the user made while the last one was on its way can be
+				// no news once the product took that one.
+				let next = state.seen_next.take().filter(|mark| state.window.is_news(mark));
 				state.seen_sending = next.is_some();
 				next
 			});
@@ -824,7 +826,7 @@ impl ProductRoomSession {
 			match event {
 				ProductRoomEvent::Feed(update) => {
 					let epoch = self.lock().epoch;
-					self.update(epoch, |state| state.window.apply(update));
+					self.update(epoch, |state| state.window.apply(*update));
 				},
 				ProductRoomEvent::Reset => {
 					if !self.restart().await {
