@@ -3,10 +3,9 @@
 //! Rooms, bots and messages live for the length of the process: this exists to
 //! make a chat product runnable headlessly, not to be a chat backend.
 //!
-//! Every message and registration it accepts is appended to the [`ChatLog`]
-//! that `TRUAPI_CHAT_LOG` names. It stores every message for a room it has,
-//! so a message missing from the log is one the core rejected before the host
-//! saw it.
+//! [`ChatLog`] records accepted posts, declarations and feed updates when
+//! `TRUAPI_CHAT_LOG` names a path. A product-sourced feed has no open screen
+//! in a headless host, so it leaves no message history here.
 //!
 //! A room id is unique only among the rooms of one product, because a first
 //! version product names its rooms itself. So the host keeps each room under
@@ -25,15 +24,24 @@ use futures::{
 	stream::{self, BoxStream},
 };
 use truapi::{
-	latest::{
-		ChatBotRegistrationStatus, ChatRoomConfig, ChatRoomRegistrationStatus, GenericError,
-		HostChatCreateRoomError, HostChatCreateRoomRequest, HostChatListSubscribeItem,
-		HostChatPostMessageError, HostChatPostMessageRequest, HostChatPostMessageResponse,
-		HostChatRegisterBotError, HostChatRegisterBotRequest, HostChatRegisterBotResponse,
-		HostChatSetRoomFooterRequest,
+	host_logic::chat_rooms::{
+		self, ChatFeedDecision, ChatFeedMatches, ChatFeedRoomSnapshot, ChatFeedWrite,
+		ChatMessageAuthor, ChatStoredMessage,
 	},
-	platform::{ChatPlatform, ChatRoomState, ProductContext, ProductId, chat_room_icon_text},
-	v01::{ChatRoom, ChatRoomParticipation},
+	latest::{
+		ChatBotRegistrationStatus, ChatFeedUpdate, ChatIconChange, ChatMessageBody,
+		ChatMessageStatus, ChatReply, ChatRoom, ChatRoomConfig, ChatRoomFooter, ChatRoomMetadata,
+		ChatRoomParticipation, ChatRoomPreview, ChatRoomRegistrationStatus, GenericError,
+		HostChatCreateRoomError, HostChatCreateRoomRequest, HostChatDeleteRoomRequest,
+		HostChatListSubscribeItem, HostChatPostMessageError, HostChatPostMessageRequest,
+		HostChatPostMessageResponse, HostChatRegisterBotError, HostChatRegisterBotRequest,
+		HostChatRegisterBotResponse, HostChatSetRoomFooterRequest, HostChatSetRoomMetadataRequest,
+		HostChatSetRoomPreviewRequest, HostChatUpdateFeedError, HostChatUpdateFeedRequest,
+	},
+	platform::{
+		ChatFeedOutcome, ChatPlatform, ChatRoomChangeOutcome, ChatRoomState, ProductContext,
+		ProductId, chat_room_icon_text,
+	},
 };
 
 use crate::chat_log::ChatLog;
@@ -61,24 +69,157 @@ struct Subscriber {
 	sender: mpsc::UnboundedSender<HostChatListSubscribeItem>,
 }
 
+struct Room {
+	participating_as: ChatRoomParticipation,
+	config: ChatRoomConfig,
+	metadata: ChatRoomMetadata,
+	footer: ChatRoomFooter,
+	preview: Option<ChatRoomPreview>,
+	messages: BTreeMap<String, FeedMessage>,
+}
+
+struct FeedMessage {
+	/// A first-version post has no feed body until edited or replaced.
+	body: Option<ChatMessageBody>,
+	reply: Option<ChatReply>,
+	edited_at: Option<u64>,
+	status: ChatMessageStatus,
+	reactions: BTreeSet<(String, String)>,
+}
+
+impl Room {
+	fn new(request: &HostChatCreateRoomRequest) -> Self {
+		Self {
+			participating_as: ChatRoomParticipation::RoomHost,
+			config: request.config.clone(),
+			metadata: ChatRoomMetadata {
+				name: request.name.clone(),
+				description: None,
+				icon: request.icon.clone().map_or(ChatIconChange::Remove, ChatIconChange::Set),
+				placeholder: None,
+			},
+			footer: ChatRoomFooter::TextInput,
+			preview: None,
+			messages: BTreeMap::new(),
+		}
+	}
+
+	fn matches(&self, room_id: &str, id: &str) -> ChatFeedMatches {
+		let stored_id = chat_rooms::chat_stored_message_id(room_id, id);
+		let pushed = self
+			.messages
+			.contains_key(&stored_id)
+			.then_some(ChatStoredMessage { stored_id, author: ChatMessageAuthor::Product });
+		// Only generated post ids are bare. A message id containing a slash
+		// must not address another message by its internal pushed id.
+		let bare = (!id.contains('/') && self.messages.contains_key(id)).then(|| {
+			ChatStoredMessage { stored_id: id.to_owned(), author: ChatMessageAuthor::Product }
+		});
+		ChatFeedMatches { pushed, bare }
+	}
+
+	fn update(&mut self, request: &HostChatUpdateFeedRequest) -> ChatFeedOutcome {
+		let room_id = &request.room_id;
+		let prepared = chat_rooms::prepare_chat_feed_update(request.update.clone());
+		let read = prepared.read();
+		let snapshot = ChatFeedRoomSnapshot {
+			chat_key: room_id.clone(),
+			persist: !self.config.product_source,
+			target: self.matches(room_id, &read.message_id),
+			reply_to: read
+				.reply_to
+				.as_ref()
+				.map(|id| self.matches(room_id, id))
+				.unwrap_or_default(),
+		};
+		let decision = chat_rooms::chat_feed_decision(&prepared, Some(&snapshot))
+			.expect("the snapshot uses only the ids of this update");
+		let write = match decision {
+			ChatFeedDecision::Refuse { error } => return ChatFeedOutcome::Refused { error },
+			ChatFeedDecision::Apply { write } => write,
+		};
+		match write {
+			ChatFeedWrite::Nothing => {},
+			ChatFeedWrite::Insert { stored_id, reply_to } => {
+				let ChatFeedUpdate::New(message) = &request.update else {
+					unreachable!("only New inserts a message")
+				};
+				self.messages.insert(
+					stored_id,
+					FeedMessage {
+						body: Some(message.body.clone()),
+						reply: reply_to.and(message.reply.clone()),
+						edited_at: message.edited_at,
+						status: message.status,
+						reactions: BTreeSet::new(),
+					},
+				);
+			},
+			ChatFeedWrite::Delete { stored_id } => {
+				self.messages.remove(&stored_id);
+			},
+			ChatFeedWrite::Edit { stored_id, edited_at } => {
+				let ChatFeedUpdate::Edited { body, .. } = &request.update else {
+					unreachable!("only Edited changes the edit mark")
+				};
+				let message = self.message(&stored_id);
+				message.body = Some(body.clone());
+				message.edited_at = Some(edited_at);
+			},
+			ChatFeedWrite::Replace { stored_id, reply_to } => {
+				let ChatFeedUpdate::Replaced(replacement) = &request.update else {
+					unreachable!("only Replaced changes the body and reply")
+				};
+				let message = self.message(&stored_id);
+				message.body = Some(replacement.body.clone());
+				message.reply = reply_to.and(replacement.reply.clone());
+			},
+			ChatFeedWrite::PlaceReaction { stored_id, participant_id, emoji } => {
+				self.message(&stored_id).reactions.insert((participant_id, emoji));
+			},
+			ChatFeedWrite::RemoveReaction { stored_id, participant_id, emoji } => {
+				self.message(&stored_id).reactions.remove(&(participant_id, emoji));
+			},
+			ChatFeedWrite::SetStatus { stored_id, status } => {
+				self.message(&stored_id).status = status;
+			},
+		}
+		ChatFeedOutcome::Applied
+	}
+
+	fn message(&mut self, stored_id: &str) -> &mut FeedMessage {
+		self.messages.get_mut(stored_id).expect("the feed decision found this message")
+	}
+}
+
 /// Rooms, bots and posted messages for one process.
 #[derive(Default)]
 struct State {
 	/// How this host takes part in each room, under the product and the room
 	/// id.
-	rooms: BTreeMap<RoomKey, ChatRoomParticipation>,
+	rooms: BTreeMap<RoomKey, Room>,
 	/// Registered bots, under the product and the bot id. A bot is not a
 	/// room, so registering one does not republish the room list.
 	bots: BTreeSet<(ProductId, String)>,
-	/// Messages accepted so far. The count is what the next message id counts
-	/// from, and a product correlates an action trigger against that id.
-	accepted: usize,
+	/// Last generated message number, skipping ids already used by the feed.
+	next_id: usize,
 	/// Live room-list subscribers, one per product connection. Each gets the
 	/// list of its product.
 	subscribers: Vec<Subscriber>,
 }
 
 impl State {
+	fn hosted(
+		&mut self,
+		product: &ProductContext,
+		room_id: &str,
+	) -> Result<&mut Room, GenericError> {
+		self.rooms
+			.get_mut(&RoomKey::new(&product.product_id, room_id))
+			.filter(|room| room.participating_as == ChatRoomParticipation::RoomHost)
+			.ok_or_else(|| GenericError { reason: format!("unknown hosted room {room_id:?}") })
+	}
+
 	/// The room list of `product_id`, in room-id order so a replacement that
 	/// changes nothing is byte-identical to the one before it.
 	fn room_list(&self, product_id: &ProductId) -> HostChatListSubscribeItem {
@@ -87,9 +228,9 @@ impl State {
 				.rooms
 				.iter()
 				.filter(|(key, _)| key.product_id == *product_id)
-				.map(|(key, participating_as)| ChatRoom {
+				.map(|(key, room)| ChatRoom {
 					room_id: key.room_id.clone(),
-					participating_as: *participating_as,
+					participating_as: room.participating_as,
 				})
 				.collect(),
 		}
@@ -130,7 +271,7 @@ impl CliChatHost {
 	}
 
 	fn lock(&self) -> std::sync::MutexGuard<'_, State> {
-		self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+		self.state.lock().expect("CLI chat state poisoned")
 	}
 }
 
@@ -142,25 +283,35 @@ impl ChatPlatform for CliChatHost {
 		room_id: String,
 		request: HostChatCreateRoomRequest,
 	) -> Result<ChatRoomRegistrationStatus, HostChatCreateRoomError> {
-		// This host stores the messages of every room and serves no part of a
-		// room for the product, so it keeps only the default configuration. It
-		// refuses another one before it creates anything.
-		if request.config != ChatRoomConfig::default() {
-			return Err(HostChatCreateRoomError::UnsupportedConfig);
-		}
 		let product_id = &product.product_id;
 		let key = RoomKey::new(product_id, &room_id);
 		let mut state = self.lock();
-		let status = if let Entry::Vacant(entry) = state.rooms.entry(key) {
-			entry.insert(ChatRoomParticipation::RoomHost);
-			state.republish(product_id);
-			ChatRoomRegistrationStatus::New
-		} else {
-			ChatRoomRegistrationStatus::Exists
+		let (status, changed) = match state.rooms.entry(key) {
+			Entry::Vacant(entry) => {
+				entry.insert(Room::new(&request));
+				state.republish(product_id);
+				(ChatRoomRegistrationStatus::New, request.config != ChatRoomConfig::default())
+			},
+			Entry::Occupied(mut entry) => {
+				let room = entry.get_mut();
+				if room.participating_as == ChatRoomParticipation::Bot {
+					return Err(HostChatCreateRoomError::PermissionDenied);
+				}
+				if room.config.product_source != request.config.product_source {
+					room.messages.clear();
+					room.preview = None;
+				}
+				let changed = room.config != request.config;
+				room.config = request.config.clone();
+				(ChatRoomRegistrationStatus::Exists, changed)
+			},
 		};
 		drop(state);
 		let icon = chat_room_icon_text(request.icon.as_ref());
 		self.log.registration(product_id, "room", &room_id, &request.name, &icon);
+		if changed {
+			self.log.declaration(product_id, "config", &room_id, &request.config);
+		}
 		Ok(status)
 	}
 
@@ -189,15 +340,33 @@ impl ChatPlatform for CliChatHost {
 	) -> Result<HostChatPostMessageResponse, HostChatPostMessageError> {
 		let product_id = &product.product_id;
 		let mut state = self.lock();
-		if !state.rooms.contains_key(&RoomKey::new(product_id, &request.room_id)) {
-			// A room this host never created for the product is not one it
-			// can store against.
+		let mut next_id = state.next_id;
+		let room = state
+			.hosted(product, &request.room_id)
+			.map_err(|error| HostChatPostMessageError::Unknown { reason: error.reason })?;
+		if room.config.product_source {
 			return Err(HostChatPostMessageError::Unknown {
-				reason: format!("unknown room {:?}", request.room_id),
+				reason: "a product-sourced room takes feed updates, not posts".into(),
 			});
 		}
-		state.accepted += 1;
-		let message_id = format!("m{}", state.accepted);
+		let message_id = loop {
+			next_id += 1;
+			let id = format!("m{next_id}");
+			if room.matches(&request.room_id, &id) == ChatFeedMatches::default() {
+				break id;
+			}
+		};
+		room.messages.insert(
+			message_id.clone(),
+			FeedMessage {
+				body: None,
+				reply: None,
+				edited_at: None,
+				status: ChatMessageStatus::Sent,
+				reactions: BTreeSet::new(),
+			},
+		);
+		state.next_id = next_id;
 		drop(state);
 		self.log.product_message(product_id, &message_id, &request);
 		Ok(HostChatPostMessageResponse { message_id })
@@ -205,9 +374,11 @@ impl ChatPlatform for CliChatHost {
 
 	async fn set_chat_room_footer(
 		&self,
-		_product: &ProductContext,
-		_request: HostChatSetRoomFooterRequest,
+		product: &ProductContext,
+		request: HostChatSetRoomFooterRequest,
 	) -> Result<(), GenericError> {
+		self.lock().hosted(product, &request.room_id)?.footer = request.footer.clone();
+		self.log.declaration(&product.product_id, "footer", &request.room_id, &request);
 		Ok(())
 	}
 
@@ -233,13 +404,85 @@ impl ChatPlatform for CliChatHost {
 		let key = RoomKey::new(&product.product_id, &room_id);
 		Ok(match self.lock().rooms.get(&key) {
 			None => ChatRoomState::Unknown,
-			Some(ChatRoomParticipation::Bot) => ChatRoomState::Bot,
-			// `create_chat_room` refuses every configuration but the default,
-			// so each room this host keeps has it.
-			Some(ChatRoomParticipation::RoomHost) => {
-				ChatRoomState::Hosted { config: ChatRoomConfig::default() }
-			},
+			Some(room) if room.participating_as == ChatRoomParticipation::Bot => ChatRoomState::Bot,
+			Some(room) => ChatRoomState::Hosted { config: room.config.clone() },
 		})
+	}
+
+	async fn set_chat_room_metadata(
+		&self,
+		product: &ProductContext,
+		request: HostChatSetRoomMetadataRequest,
+	) -> Result<ChatRoomChangeOutcome, GenericError> {
+		let mut state = self.lock();
+		let room = state.hosted(product, &request.room_id)?;
+		let mut metadata = request.metadata.clone();
+		if metadata.icon == ChatIconChange::Keep {
+			metadata.icon = room.metadata.icon.clone();
+		}
+		room.metadata = metadata;
+		drop(state);
+		self.log
+			.declaration(&product.product_id, "metadata", &request.room_id, &request);
+		Ok(ChatRoomChangeOutcome::Applied)
+	}
+
+	async fn set_chat_room_preview(
+		&self,
+		product: &ProductContext,
+		request: HostChatSetRoomPreviewRequest,
+	) -> Result<ChatRoomChangeOutcome, GenericError> {
+		let mut state = self.lock();
+		let room = state.hosted(product, &request.room_id)?;
+		if !room.config.product_source && request.preview.shows_the_user() {
+			return Err(GenericError { reason: "the host owns the user's preview".into() });
+		}
+		room.preview = Some(request.preview.clone());
+		drop(state);
+		self.log.declaration(&product.product_id, "preview", &request.room_id, &request);
+		Ok(ChatRoomChangeOutcome::Applied)
+	}
+
+	async fn delete_chat_room(
+		&self,
+		product: &ProductContext,
+		request: HostChatDeleteRoomRequest,
+	) -> Result<ChatRoomChangeOutcome, GenericError> {
+		let key = RoomKey::new(&product.product_id, &request.room_id);
+		let mut state = self.lock();
+		if let Entry::Occupied(entry) = state.rooms.entry(key) &&
+			entry.get().participating_as == ChatRoomParticipation::RoomHost
+		{
+			entry.remove();
+			state.republish(&product.product_id);
+		}
+		drop(state);
+		self.log
+			.declaration(&product.product_id, "deleteRoom", &request.room_id, &request);
+		Ok(ChatRoomChangeOutcome::Applied)
+	}
+
+	async fn update_chat_feed(
+		&self,
+		product: &ProductContext,
+		request: HostChatUpdateFeedRequest,
+		_persist: bool,
+	) -> Result<ChatFeedOutcome, GenericError> {
+		let key = RoomKey::new(&product.product_id, &request.room_id);
+		let mut state = self.lock();
+		let Some(room) = state.rooms.get_mut(&key) else {
+			return Ok(ChatFeedOutcome::Refused { error: HostChatUpdateFeedError::UnknownRoom });
+		};
+		if room.participating_as == ChatRoomParticipation::Bot {
+			return Ok(ChatFeedOutcome::Refused { error: HostChatUpdateFeedError::NotRoomHost });
+		}
+		let persist = !room.config.product_source;
+		let outcome = room.update(&request);
+		drop(state);
+		if outcome == ChatFeedOutcome::Applied {
+			self.log.feed(&product.product_id, &request, persist);
+		}
+		Ok(outcome)
 	}
 }
 
