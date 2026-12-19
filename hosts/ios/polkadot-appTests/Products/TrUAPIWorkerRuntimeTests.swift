@@ -95,7 +95,7 @@ struct TrUAPIWorkerRuntimeTests {
         engine.onInitialize = { execution.close() }
 
         await #expect(throws: CancellationError.self) {
-            try await runtime.start()
+            try await runtime.start {}
         }
 
         #expect(engine.destroyCallCount == 1)
