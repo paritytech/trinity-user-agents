@@ -311,9 +311,10 @@ product that `dev` serves:
   toggle) and a reply quote that jumps to its message. A room with no messages
   shows the empty-room text of the product.
 - **Menus.** The message menu has Copy, Reply, Edit for your own text and
-  React. In a room whose product keeps its messages it also has Delete for
-  your own message, and Who reacted when the room declares
-  `reactionDetails`.
+  React. In a product-sourced room it also has Delete for your own message.
+  **Who reacted** asks the worker for details in either kind of room when
+  the room declares `reactionDetails`. The answer belongs to the current
+  signed-in session. This option is specific to the CLI, not mobile hosts.
 - **Footer.** `TextInput`, `Empty`, or a docked `Card`, which the page shows
   as no input.
 
@@ -335,8 +336,8 @@ window. Your edits and reactions show at once and are undone when the worker
 refuses them. The page shows the reason of a refusal, and says so when the
 host cannot tell whether the worker took an action. When the worker does not
 answer, the room keeps the messages on screen and offers to ask again. These
-rooms need no `chat.registerUserActions()`. This build of the core still
-refuses to create `productSource` rooms.
+rooms need no `chat.registerUserActions()`. This requires a core build that
+accepts `productSource` rooms.
 
 The core dispatches outbox messages for the signed-in account. If the user
 signs out, a registered room cannot fall back to `MessagePosted`. For a
@@ -373,10 +374,11 @@ messages, `roomClosed` when that room no longer does or is gone, `workers`
 whenever a worker connects or disconnects, and `workerState` as the core's
 state of the Worker changes. The page sends one operation per thing a person
 does: `post` (with an optional `replyTo`), `edit`, `react`, `seen`, and `open`
-for the room on screen. Both kinds of room accept `retry`, `sendAsNew` and
-`discard` with `roomId` and `messageId`. The answer's `applied` is false if
+for the room on screen. Both kinds of room accept `reactions` for a room
+that declares details, plus `retry`, `sendAsNew` and `discard` with `roomId`
+and `messageId`. For these outbox actions the answer's `applied` is false if
 the choice no longer applies. An open product-sourced room also accepts
-`older`, `newer`, `jump`, `reload`, `delete` and `reactions`. Each operation
+`older`, `newer`, `jump`, `reload` and `delete`. Each operation
 but `open` carries the page's `reqId`, and so does its `answer`. In a room the
 host stores, the answer of a post or an edit carries the stored message, and
 the answer of a post also the `route` the store chose; a post the host sends
@@ -388,6 +390,12 @@ refusal of the host is an `error` with the same `reqId`. Without
 `--worker-bundle` the page still shows the chat, but no worker serves it.
 Other host modes serve none of these routes, and every plain HTTP route
 refuses a peer that is not on this machine.
+
+With `--execution-kind worker`, `signing-host` and `pairing-host` use an
+in-memory chat host. Each product can configure its rooms, set metadata,
+footers and previews, update the feed and delete rooms. A change of storage
+mode clears the room's history and preview. Product-sourced updates leave
+no local history. Neither role serves the browser page.
 
 To test the page on macOS, use a checkout build (`make headless`), the
 Playground's local dependencies and Playwright Chromium. From the repo root,

@@ -792,14 +792,17 @@ fn a_worker_that_starts_after_a_source_switch_gets_no_old_page_or_action() {
 // and shows only an answer that passes the screen of a feed reaction.
 #[test]
 fn the_host_asks_who_reacted_only_where_the_room_declares_it() {
-	let (_dir, mut store, ctx, _) = kept_room();
+	let (_dir, store, ctx, _) = kept_room();
 	let detailed = ChatRoomConfig { product_source: true, reaction_details: true };
 	assert_eq!(
 		create_room(&store, &ctx, "detailed", detailed.clone()),
 		Err(HostChatCreateRoomError::UnsupportedConfig)
 	);
-	store.room_support.reaction_details = true;
+	let store = store.with_reaction_details();
 	create_room(&store, &ctx, "detailed", detailed).unwrap();
+	let hosted = ChatRoomConfig { product_source: false, reaction_details: true };
+	create_room(&store, &ctx, "stored", hosted).unwrap();
+	create_room(&store, &ctx, "plain", ChatRoomConfig::default()).unwrap();
 	let store = Arc::new(store);
 	let actions = Arc::new(ChatUserActions::new(
 		Weak::new(),
@@ -820,13 +823,74 @@ fn the_host_asks_who_reacted_only_where_the_room_declares_it() {
 		))
 	};
 
-	assert_eq!(ask(ROOM, "m1"), Err(CallError::Domain(ProductChatQueryError::NotAvailable)));
-	assert_eq!(
-		ask("detailed", "m1").map(|answer| answer.reactions.len()),
-		Ok(1),
-		"a room that declares reaction details asks its product"
+	for room in [ROOM, "plain"] {
+		assert_eq!(ask(room, "m1"), Err(CallError::Domain(ProductChatQueryError::NotAvailable)));
+	}
+	for room in ["detailed", "stored"] {
+		assert_eq!(ask(room, "m1").map(|answer| answer.reactions.len()), Ok(1));
+		assert!(matches!(ask(room, "forged"), Err(CallError::MalformedFrame { .. })));
+	}
+}
+
+#[test]
+fn reaction_details_belong_to_the_viewing_session_in_both_storage_modes() {
+	use crate::host_logic::session::SessionState;
+
+	let (_dir, store, ctx, _) = kept_room();
+	let store = Arc::new(store.with_reaction_details());
+	for (room, product_source) in [("stored", false), ("kept", true)] {
+		let config = ChatRoomConfig { product_source, reaction_details: true };
+		create_room(&store, &ctx, room, config).unwrap();
+	}
+	let services = room_services();
+	let actions = services.chat_user_actions();
+	assert!(actions.install(store), "the runtime installs its route");
+	let worker = actions.worker_store().unwrap();
+	let session = SessionState::new();
+	let _binding = worker.bind_outbox(session.clone(), &Spawner::for_test());
+	actions.link(&ctx.product_id, 8, Arc::new(AnsweringWorker::default()));
+	actions.product_rooms_ready(&ctx.product_id, [8]);
+	let query = |room: &str| {
+		worker.query_reactions(
+			&ctx.product_id,
+			ProductChatReactionsQueryRequest { room_id: room.into(), message_id: "m1".into() },
+		)
+	};
+	for room in ["stored", "kept"] {
+		assert_eq!(finish(query(room)), NativeProductRoomReactions::NotAvailable);
+		session.set_session(outbox_session([7; 32]));
+		assert_eq!(
+			finish(query(room)),
+			NativeProductRoomReactions::Reactions {
+				reactions: vec![ChatReactionDetail {
+					participant_id: "contact".into(),
+					emoji: "👍".into(),
+					timestamp: 1,
+				}],
+			}
+		);
+		let earlier = query(room);
+		session.clear_session();
+		session.set_session(outbox_session([7; 32]));
+		assert_eq!(finish(earlier), NativeProductRoomReactions::NotAvailable);
+		session.clear_session();
+	}
+	session.set_session(outbox_session([7; 32]));
+	let earlier = query("stored");
+	let _replacement = worker.bind_outbox(session.clone(), &Spawner::for_test());
+	assert_eq!(finish(earlier), NativeProductRoomReactions::NotAvailable);
+	let earlier = query("stored");
+	assert_eq!(finish(worker.delete_room(&ctx.product_id, "stored")), Ok(true));
+	let config = ChatRoomConfig { product_source: false, reaction_details: true };
+	create_room(&worker, &ctx, "stored", config).unwrap();
+	assert_eq!(finish(earlier), NativeProductRoomReactions::NotAvailable);
+	assert!(
+		matches!(finish(query("stored")), NativeProductRoomReactions::Reactions { .. }),
+		"the replacement room can still query its own reactions"
 	);
-	assert!(matches!(ask("detailed", "forged"), Err(CallError::MalformedFrame { .. })));
+	let earlier = query("stored");
+	actions.release();
+	assert_eq!(finish(earlier), NativeProductRoomReactions::NotAvailable);
 }
 
 // One route per action: an action reaches the product only in a room that

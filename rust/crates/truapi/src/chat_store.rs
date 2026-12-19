@@ -1236,6 +1236,16 @@ impl SqliteChatStore {
 		routes.product_rooms.clone()
 	}
 
+	/// Accept rooms that ask this Rust host to show who reacted.
+	///
+	/// Opt in before sharing the store. This does not change which side
+	/// stores messages or which configurations other hosts accept.
+	#[must_use]
+	pub fn with_reaction_details(mut self) -> Self {
+		self.room_support.reaction_details = true;
+		self
+	}
+
 	/// Open the screen of the room `room_id` of `product_id`, whose product
 	/// keeps its messages, as [`NativeChatStore::open_product_room`] does, for
 	/// a Rust host that holds the store itself.

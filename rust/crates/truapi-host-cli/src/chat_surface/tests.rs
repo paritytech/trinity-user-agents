@@ -782,7 +782,7 @@ async fn the_log_holds_what_the_store_took_and_what_the_user_sent() -> Result<()
 	Ok(())
 }
 
-/// Paging, jumps, deletes and who reacted belong to the core's screen of a
+/// Paging, jumps and deletes belong to the core's screen of a
 /// room whose product keeps its messages. A room the host stores holds every
 /// message, so the page is told why, and nothing reaches the product.
 #[tokio::test]
@@ -801,7 +801,6 @@ async fn a_room_the_host_stores_takes_no_product_room_operation() {
 		json!({"op":"jump","reqId":3,"roomId":"daily","messageId":"m1"}),
 		json!({"op":"reload","reqId":4,"roomId":"daily"}),
 		json!({"op":"delete","reqId":5,"roomId":"daily","messageId":"m1"}),
-		json!({"op":"reactions","reqId":6,"roomId":"daily","messageId":"m1"}),
 	] {
 		let reply = fixture.page.apply(&op.to_string(), &mut open, &later).await.expect("answered");
 		assert_eq!((&reply["kind"], &reply["reqId"]), (&json!("error"), &op["reqId"]), "{op}");
@@ -809,6 +808,36 @@ async fn a_room_the_host_stores_takes_no_product_room_operation() {
 	assert!(answers.try_recv().is_err(), "nothing waits for a product");
 	assert!(worker.received().is_empty(), "a rejected operation sends no MessagePosted");
 	assert!(fixture.sent().is_empty(), "a rejected operation sends no user action");
+}
+
+#[tokio::test]
+async fn a_stored_room_can_declare_reaction_details_but_a_signed_out_page_cannot_read_them() {
+	let fixture = Fixture::new().await;
+	let request = HostChatCreateRoomRequest {
+		room_id_source: "details".into(),
+		name: "Details".into(),
+		icon: None,
+		config: ChatRoomConfig { product_source: false, reaction_details: true },
+	};
+	fixture
+		.chat
+		.platform()
+		.create_chat_room(&product(), "details".into(), request)
+		.await
+		.unwrap();
+	let view = fixture.page.view().await.unwrap();
+	let room = view.rooms.iter().find(|room| room["roomId"] == "details").unwrap();
+	assert_eq!(room["config"], json!({"productSource":false,"reactionDetails":true}));
+	let (later, mut answers) = mpsc::unbounded();
+	let mut open = Some(fixture.page.open_room("details".into()).await.unwrap());
+	let query = r#"{"op":"reactions","reqId":4,"roomId":"details","messageId":"m1"}"#;
+	assert_eq!(fixture.page.apply(query, &mut open, &later).await, None);
+	let reply = tokio::time::timeout(Duration::from_secs(2), answers.next()).await.unwrap();
+	assert_eq!(reply, Some(answer_ok("reactions", 4, json!({"type":"NotAvailable"}))));
+	assert_eq!(
+		fixture.page.apply(query, &mut None, &later).await,
+		Some(error_reply(Some(4), "room is not open".into()))
+	);
 }
 
 fn account(public_key: [u8; 32]) -> SessionInfo {

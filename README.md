@@ -994,7 +994,8 @@ A chat product's worker runs the same way with no phone:
 `truapi-host dev --worker-bundle <built worker> -- yarn dev` also serves a chat
 page at `http://127.0.0.1:9955/chat`. It starts the worker, shows its state
 and console, and displays the product's rooms and the signed-in account's
-outbox. The core owns delivery. See
+outbox. For rooms that declare `reactionDetails`, the page can ask the
+worker who reacted. The core owns delivery. See
 [Chat workers](rust/crates/truapi-host-cli/README.md#chat-workers).
 Native hosts retain their separate authorization protection. TCP frame
 connections are accepted only from loopback peers, and browser WebSocket

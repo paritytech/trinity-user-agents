@@ -32,6 +32,12 @@ pub struct ProductRoomHub {
 struct OpenScreen {
 	key: ProductRoomKey,
 	events: mpsc::UnboundedSender<ProductRoomEvent>,
+	watch: Watch,
+}
+
+enum Watch {
+	Window,
+	Reset,
 }
 
 impl Default for ProductRoomHub {
@@ -73,8 +79,25 @@ impl ProductRoomHub {
 	/// The events of `key` for one open screen, until the receiver is
 	/// dropped.
 	pub fn open(&self, key: ProductRoomKey) -> mpsc::UnboundedReceiver<ProductRoomEvent> {
+		self.watch(key, Watch::Window)
+	}
+
+	/// Watch for a room reset without claiming feed events from the cache.
+	///
+	/// A new room with the same id can reuse the deleted room's generation.
+	pub fn watch_reset(&self, key: ProductRoomKey) -> mpsc::UnboundedReceiver<ProductRoomEvent> {
+		self.watch(key, Watch::Reset)
+	}
+
+	fn watch(
+		&self,
+		key: ProductRoomKey,
+		watch: Watch,
+	) -> mpsc::UnboundedReceiver<ProductRoomEvent> {
 		let (events, receiver) = mpsc::unbounded();
-		self.lock_screens().push(OpenScreen { key, events });
+		let mut screens = self.lock_screens();
+		screens.retain(|screen| !screen.events.is_closed());
+		screens.push(OpenScreen { key, events, watch });
 		receiver
 	}
 
@@ -109,7 +132,10 @@ impl ProductRoomHub {
 	fn send(&self, key: &ProductRoomKey, event: &ProductRoomEvent) -> bool {
 		let mut shown = false;
 		self.lock_screens().retain(|screen| {
-			if screen.key != *key {
+			if screen.key != *key ||
+				(matches!(screen.watch, Watch::Reset) &&
+					matches!(event, ProductRoomEvent::Feed(_)))
+			{
 				return !screen.events.is_closed();
 			}
 			let delivered = screen.events.unbounded_send(event.clone()).is_ok();

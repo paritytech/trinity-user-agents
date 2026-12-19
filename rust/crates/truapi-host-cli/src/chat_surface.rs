@@ -62,7 +62,7 @@ use truapi::{
 		ChatActionPayload, ChatCallRecord, ChatContactEvent, ChatMediaItem, ChatMediaMeta,
 		ChatMessageBody, ChatMessageContent, ChatMessageStatus, ChatPreviewMessage,
 		ChatReactionSummary, ChatResource, ChatRoomBadge, ChatRoomConfig, ChatRoomFooter,
-		HostChatActionSubscribeItem,
+		HostChatActionSubscribeItem, ProductChatReactionsQueryRequest,
 	},
 	platform::{ProductId, chat_room_icon_text},
 };
@@ -153,7 +153,8 @@ impl DevChatStore {
 			.context("create the directory of the dev chat store")?;
 		let store = SqliteChatStore::open(&directory.path().join("chat.sqlite3"))
 			.await
-			.context("open the dev chat store")?;
+			.context("open the dev chat store")?
+			.with_reaction_details();
 		let log = Arc::new(log);
 		let platform = DevChatPlatform::new(log.clone());
 		Ok(Self { store: Arc::new(store), platform, log, _directory: directory })
@@ -748,6 +749,19 @@ impl ChatSurface {
 		{
 			return Some(error_reply(Some(req_id), "room is no longer open".to_owned()));
 		}
+		if let PageOp::Reactions { room_id, message_id, .. } = op {
+			if open.is_none() {
+				return Some(error_reply(Some(req_id), "room is not open".to_owned()));
+			}
+			let request = ProductChatReactionsQueryRequest { room_id, message_id };
+			let query = self.store().query_reactions(&self.product_id, request);
+			let later = later.clone();
+			tokio::spawn(async move {
+				let answer = reactions_json(query.await);
+				let _ = later.unbounded_send(answer_ok(name, req_id, answer));
+			});
+			return None;
+		}
 		let failure = match &op {
 			PageOp::Retry { message_id, .. } => Some((message_id, FailureAction::Retry)),
 			PageOp::SendAsNew { message_id, .. } => Some((message_id, FailureAction::SendAsNew)),
@@ -793,7 +807,7 @@ impl ChatSurface {
 			},
 			PageOp::Seen { room_id, message_id, .. } => self.seen(&room_id, &message_id).await,
 			op => Err(format!(
-				"room {:?} is not open as a room whose product keeps its messages; only such a room pages, jumps, deletes and tells who reacted",
+				"room {:?} is not open as a product-sourced room; only those rooms support paging, jumps and deletes",
 				op.room_id()
 			)),
 		}
@@ -1018,16 +1032,14 @@ fn on_product_room(
 		PageOp::Delete { message_id, .. } => {
 			async move { outcome_json(room.delete(message_id).await) }.boxed()
 		},
-		PageOp::Reactions { message_id, .. } => {
-			async move { reactions_json(room.reactions(message_id).await) }.boxed()
-		},
 		PageOp::Older { .. } => async move { page_json(room.load_older().await) }.boxed(),
 		PageOp::Newer { .. } => async move { page_json(room.load_newer().await) }.boxed(),
 		PageOp::Jump { message_id, .. } => {
 			async move { json!({ "found": room.jump_to(message_id).await }) }.boxed()
 		},
-		// `apply` handles opening and outbox choices for both kinds of room.
+		// `apply` handles these for both kinds of room.
 		PageOp::Open { .. } |
+		PageOp::Reactions { .. } |
 		PageOp::Retry { .. } |
 		PageOp::SendAsNew { .. } |
 		PageOp::Discard { .. } => return None,

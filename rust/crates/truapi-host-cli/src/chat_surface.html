@@ -1164,6 +1164,10 @@ function handle(frame) {
       // discards what the screen held, as the host does.
       for (const [roomId, before] of state.rooms) {
         const room = rooms.get(roomId);
+        if (state.opened === roomId && before.config.reactionDetails && !room?.config.reactionDetails) {
+          closeMenu();
+          closeSheet();
+        }
         if (!room || isSource(before) !== isSource(room)) {
           state.messages.delete(roomId);
           state.windows.delete(roomId);
