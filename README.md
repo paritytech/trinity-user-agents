@@ -136,6 +136,8 @@ If a product deletes a quoted message before Android saves the reply, Android
 keeps the draft and tells the user the reply was not sent.
 Native screens observe the current revision and subsequent commits through
 `NativeChatStore.observeRevisions` and refresh their views without polling.
+`chat.listSubscribe` reports the product's current room IDs in order and
+follows committed changes even if the caller stops waiting for a write.
 Chat access follows the live binding and signed-in session, independently of
 Pocket on the same worker. See the [Android](android/truapi-host/README.md#rust-chat-store)
 and [iOS](ios/truapi-host/README.md#rust-chat-store) setup guides and the

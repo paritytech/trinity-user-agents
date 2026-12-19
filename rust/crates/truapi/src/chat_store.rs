@@ -24,22 +24,20 @@ use std::{
 	sync::{Arc, Mutex, Weak},
 };
 
-use futures::{
-	channel::mpsc,
-	stream::{self, BoxStream, StreamExt},
-};
+use futures::stream::{BoxStream, StreamExt};
 use parity_scale_codec::{DecodeAll, Encode};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use tokio::sync::watch;
 use truapi::latest::{
 	ChatBotRegistrationStatus, ChatFeedUpdate, ChatIconChange, ChatMessageBody, ChatMessageContent,
 	ChatMessageOrigin, ChatMessageStatus, ChatPreviewMessage, ChatReactionSummary, ChatRoom,
-	ChatRoomBadge, ChatRoomConfig, ChatRoomFooter, ChatRoomPreview, ChatRoomRegistrationStatus,
-	GenericError, HostChatCreateRoomError, HostChatCreateRoomRequest, HostChatDeleteRoomRequest,
-	HostChatListSubscribeItem, HostChatPostMessageError, HostChatPostMessageRequest,
-	HostChatPostMessageResponse, HostChatRegisterBotError, HostChatRegisterBotRequest,
-	HostChatRegisterBotResponse, HostChatSetRoomFooterRequest, HostChatSetRoomMetadataRequest,
-	HostChatSetRoomPreviewRequest, HostChatUpdateFeedRequest, ImageSource,
+	ChatRoomBadge, ChatRoomConfig, ChatRoomFooter, ChatRoomParticipation, ChatRoomPreview,
+	ChatRoomRegistrationStatus, GenericError, HostChatCreateRoomError, HostChatCreateRoomRequest,
+	HostChatDeleteRoomRequest, HostChatListSubscribeItem, HostChatPostMessageError,
+	HostChatPostMessageRequest, HostChatPostMessageResponse, HostChatRegisterBotError,
+	HostChatRegisterBotRequest, HostChatRegisterBotResponse, HostChatSetRoomFooterRequest,
+	HostChatSetRoomMetadataRequest, HostChatSetRoomPreviewRequest, HostChatUpdateFeedRequest,
+	ImageSource,
 };
 
 use crate::{
@@ -797,12 +795,6 @@ impl NativeChatStore {
 #[derive(Clone)]
 pub struct SqliteChatStore {
 	db: Db,
-	subscriptions: Arc<Mutex<Vec<RoomSubscription>>>,
-}
-
-struct RoomSubscription {
-	product_id: ProductId,
-	sender: mpsc::UnboundedSender<Result<HostChatListSubscribeItem, GenericError>>,
 }
 
 impl SqliteChatStore {
@@ -815,7 +807,7 @@ impl SqliteChatStore {
 		};
 		let db = Db::open(config).await?;
 		db.read_interactive(validate_room_schema).await?;
-		Ok(Self { db, subscriptions: Arc::new(Mutex::new(Vec::new())) })
+		Ok(Self { db })
 	}
 
 	/// Checkpoint the WAL and close every connection.
@@ -931,37 +923,30 @@ impl SqliteChatStore {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
 		let name = name.to_owned();
-		let inserted = self
-			.write(move |conn| {
-				if legacy_room_blocked(conn, &product, &room_id)?
-					|| load_room(conn, &product, &room_id)?.is_some()
-				{
-					return Ok(false);
-				}
-				let now = to_i64(current_unix_millis());
-				let chat_key = product_chat_key(&product, &room_id);
-				let inserted = conn.execute(
-					r#"INSERT INTO chat_rooms (
-					       product_id, room_id, chat_key, name, icon, description, placeholder,
-					       footer, config, config_generation, preview, badge_kind, badge_count,
-					       created_at, updated_at
-					   )
-					   VALUES (?1, ?2, ?3, ?4, NULL, NULL, NULL, NULL, NULL, 0, NULL, 0, 0, ?5, ?5)
-					   ON CONFLICT(product_id, room_id) DO NOTHING"#,
-					params![product.as_str(), room_id, chat_key, name, now],
-				)?;
-				if inserted > 0 {
-					bump_revision(conn)?;
-					Ok(true)
-				} else {
-					Ok(false)
-				}
-			})
-			.await?;
-		if inserted {
-			self.publish_room_list(product_id.clone()).await;
-		}
-		Ok(inserted)
+		self.write(move |conn| {
+			if legacy_room_blocked(conn, &product, &room_id)? ||
+				load_room(conn, &product, &room_id)?.is_some()
+			{
+				return Ok(false);
+			}
+			let now = to_i64(current_unix_millis());
+			let chat_key = product_chat_key(&product, &room_id);
+			let inserted = conn.execute(
+				r#"INSERT INTO chat_rooms (
+				       product_id, room_id, chat_key, name, icon, description, placeholder,
+				       footer, config, config_generation, preview, badge_kind, badge_count,
+				       created_at, updated_at
+				   )
+				   VALUES (?1, ?2, ?3, ?4, NULL, NULL, NULL, NULL, NULL, 0, NULL, 0, 0, ?5, ?5)
+				   ON CONFLICT(product_id, room_id) DO NOTHING"#,
+				params![product.as_str(), room_id, chat_key, name, now],
+			)?;
+			if inserted > 0 {
+				bump_revision(conn)?;
+			}
+			Ok(inserted > 0)
+		})
+		.await
 	}
 
 	/// Import one existing native product room in one write transaction.
@@ -969,10 +954,8 @@ impl SqliteChatStore {
 		&self,
 		room: ImportedProductRoom,
 	) -> Result<ChatImportOutcome, ChatStoreError> {
-		let product_id = room.product_id.clone();
 		let imported = self.write(move |conn| import_room_in(conn, room)).await?;
 		if imported {
-			self.publish_room_list(product_id).await;
 			Ok(ChatImportOutcome::Imported)
 		} else {
 			Ok(ChatImportOutcome::AlreadyImported)
@@ -1298,53 +1281,6 @@ impl SqliteChatStore {
 		.await
 	}
 
-	/// All product rooms of `product_id` as the product list sees them.
-	async fn platform_rooms(
-		&self,
-		product_id: &ProductId,
-	) -> Result<Vec<ChatRoom>, ChatStoreError> {
-		let product = product_id.clone();
-		self.read(move |conn| {
-			let mut stmt = conn.prepare(
-				r#"SELECT room_id
-				   FROM chat_rooms
-				   WHERE product_id = ?1
-				   ORDER BY room_id"#,
-			)?;
-			let rooms = stmt
-				.query_map(params![product.as_str()], |row| {
-					Ok(ChatRoom {
-						room_id: row.get(0)?,
-						participating_as: truapi::latest::ChatRoomParticipation::RoomHost,
-					})
-				})?
-				.collect::<Result<Vec<_>, _>>()?;
-			Ok(rooms)
-		})
-		.await
-	}
-
-	async fn room_list_item(
-		&self,
-		product_id: &ProductId,
-	) -> Result<HostChatListSubscribeItem, GenericError> {
-		let rooms = self.platform_rooms(product_id).await.map_err(store_error)?;
-		Ok(HostChatListSubscribeItem { rooms })
-	}
-
-	async fn publish_room_list(&self, product_id: ProductId) {
-		let Ok(item) = self.room_list_item(&product_id).await else {
-			return;
-		};
-		let mut subscriptions =
-			self.subscriptions.lock().expect("chat room subscriptions mutex poisoned");
-		subscriptions.retain(|subscription| {
-			!subscription.sender.is_closed() &&
-				(subscription.product_id != product_id ||
-					subscription.sender.unbounded_send(Ok(item.clone())).is_ok())
-		});
-	}
-
 	/// Delete a product room and its history. Answers whether it existed.
 	pub async fn delete_room(
 		&self,
@@ -1353,23 +1289,18 @@ impl SqliteChatStore {
 	) -> Result<bool, ChatStoreError> {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
-		let deleted = self
-			.write(move |conn| {
-				let deleted = conn.execute(
-					r#"DELETE FROM chat_rooms
-					   WHERE product_id = ?1 AND room_id = ?2"#,
-					params![product.as_str(), room_id],
-				)?;
-				if deleted > 0 {
-					bump_revision(conn)?;
-				}
-				Ok(deleted > 0)
-			})
-			.await?;
-		if deleted {
-			self.publish_room_list(product_id.clone()).await;
-		}
-		Ok(deleted)
+		self.write(move |conn| {
+			let deleted = conn.execute(
+				r#"DELETE FROM chat_rooms
+				   WHERE product_id = ?1 AND room_id = ?2"#,
+				params![product.as_str(), room_id],
+			)?;
+			if deleted > 0 {
+				bump_revision(conn)?;
+			}
+			Ok(deleted > 0)
+		})
+		.await
 	}
 
 	/// Decide and apply one feed update in one write transaction.
@@ -1522,12 +1453,7 @@ impl ChatPlatform for SqliteChatStore {
 			})
 			.await;
 		match result {
-			Ok(status) => {
-				if status == ChatRoomRegistrationStatus::New {
-					self.publish_room_list(product.product_id.clone()).await;
-				}
-				Ok(status)
-			},
+			Ok(status) => Ok(status),
 			Err(ChatStoreError::UnsupportedConfig) => {
 				Err(HostChatCreateRoomError::UnsupportedConfig)
 			},
@@ -1647,15 +1573,27 @@ impl ChatPlatform for SqliteChatStore {
 		&self,
 		product: &ProductContext,
 	) -> BoxStream<'static, Result<HostChatListSubscribeItem, GenericError>> {
-		let (sender, receiver) = mpsc::unbounded();
-		self.subscriptions
-			.lock()
-			.expect("chat room subscriptions mutex poisoned")
-			.push(RoomSubscription { product_id: product.product_id.clone(), sender });
-		let store = self.clone();
+		const PRODUCT_ROOMS: &str = r#"
+			SELECT room_id
+			FROM chat_rooms
+			WHERE product_id = ?1
+			ORDER BY room_id
+		"#;
 		let product_id = product.product_id.clone();
-		stream::once(async move { store.room_list_item(&product_id).await })
-			.chain(receiver)
+		self.db
+			.observe(PRODUCT_ROOMS, move |statement| {
+				statement.query_map([product_id.as_str()], |row| {
+					Ok(ChatRoom {
+						room_id: row.get(0)?,
+						participating_as: ChatRoomParticipation::RoomHost,
+					})
+				})
+			})
+			.map(|rooms| {
+				rooms
+					.map(|rooms| HostChatListSubscribeItem { rooms })
+					.map_err(|error| store_error(error.into()))
+			})
 			.boxed()
 	}
 
