@@ -38,7 +38,7 @@ use truapi::{
 };
 
 use crate::{
-	CoreFlag, CoreFlags, Spawner, WorkerExecution,
+	CoreFlags, Spawner, WorkerExecution,
 	frame::ProtocolMessage,
 	host_logic::root_entropy::RootEntropy,
 	runtime::{
@@ -1296,7 +1296,7 @@ impl HostRuntime<SigningHost> {
 		let materials = self
 			.services
 			.materials()
-			.filter(|_| self.services.flag(CoreFlag::MaterialsEnabled))
+			.filter(|_| self.services.flag(crate::CoreFlag::MaterialsEnabled))
 			.ok_or(Refused(truapi::latest::MaterialFailure::Unsupported))?;
 		let id = crate::host_internal::bulletin::preimage_key(&text);
 		materials.keep(id, text).await.map_err(Refused)??;
@@ -1490,7 +1490,9 @@ impl HostRuntime<SigningHost> {
 #[cfg(not(target_arch = "wasm32"))]
 fn start_materials(services: &Arc<RuntimeServices>, db: crate::store::Db) {
 	let materials = materials(services, db);
-	if services.install_materials(materials.clone()) && services.flag(CoreFlag::MaterialsEnabled) {
+	if services.install_materials(materials.clone())
+		&& services.flag(crate::CoreFlag::MaterialsEnabled)
+	{
 		services.spawner.spawn(materials.fetch_saved());
 	}
 }

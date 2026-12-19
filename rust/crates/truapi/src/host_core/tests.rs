@@ -1931,7 +1931,7 @@ fn test_signing_runtime() -> (HostRuntime<SigningHost>, Arc<StubPlatform>) {
 fn draw_materials(runtime: &HostRuntime<SigningHost>) {
 	let flags = CoreFlags::default();
 	flags.set_remote_flags(&[crate::RemoteFlag {
-		key: CoreFlag::MaterialsEnabled.key().to_owned(),
+		key: crate::CoreFlag::MaterialsEnabled.key().to_owned(),
 		enabled: true,
 	}]);
 	assert!(runtime.set_flags(Arc::new(flags)), "a runtime takes its flags once");
@@ -2060,7 +2060,7 @@ fn the_materials_answer_follows_the_flag() {
 	let flag_off = runtime.services.draws_materials(1, &[]);
 
 	flags.set_remote_flags(&[crate::RemoteFlag {
-		key: CoreFlag::MaterialsEnabled.key().to_owned(),
+		key: crate::CoreFlag::MaterialsEnabled.key().to_owned(),
 		enabled: true,
 	}]);
 
