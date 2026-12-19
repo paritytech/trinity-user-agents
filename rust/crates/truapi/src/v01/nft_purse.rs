@@ -1,5 +1,5 @@
-use alloc::{string::String, vec::Vec};
 use crate::product_id::ProductId;
+use alloc::{string::String, vec::Vec};
 
 use derive_more::Display;
 use parity_scale_codec::{Decode, Encode};

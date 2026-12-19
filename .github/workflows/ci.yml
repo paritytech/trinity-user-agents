@@ -794,7 +794,10 @@ jobs:
       - name: Typecheck test harnesses
         run: npm run typecheck:harness --prefix js/packages/truapi-host
 
+      # Bun maps its runtime mode to import.meta.env.DEV. Exercise the production wire-tap gate explicitly.
       - name: Test
+        env:
+          NODE_ENV: production
         run: npm test --prefix js/packages/truapi-host
 
   host-wasm:
@@ -850,6 +853,8 @@ jobs:
         run: npm run build:wasm --prefix js/packages/truapi-host
 
       - name: Test
+        env:
+          NODE_ENV: production
         run: npm test --prefix js/packages/truapi-host
 
   ts-debugger:

@@ -1,6 +1,9 @@
 //! Normalized product identifiers.
 
-use alloc::{format, string::String, string::ToString};
+use alloc::{
+	format,
+	string::{String, ToString},
+};
 use core::str::FromStr;
 
 use parity_scale_codec::{Decode, Encode};

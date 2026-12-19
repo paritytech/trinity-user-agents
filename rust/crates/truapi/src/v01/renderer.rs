@@ -26,7 +26,7 @@ mod option_bool_json {
 /// SCALE carries bytes as they are; JSON carries them as the generated client
 /// spells them, a hex string with a `0x` prefix.
 mod hex_bytes_json {
-    use alloc::{string::String, vec::Vec};
+	use alloc::{string::String, vec::Vec};
 	use serde::{Deserialize, Deserializer, de::Error};
 
 	/// Reads a hex string into bytes, or into a fixed array of exactly as many.

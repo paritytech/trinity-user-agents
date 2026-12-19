@@ -5,11 +5,11 @@
 //! `FundingNotServed`. A v0.1 caller names no session, so upgrading its
 //! request fills `funding` with `None`, which is what v0.1 meant.
 
-use alloc::string::ToString;
 use crate::{
 	v01, v02,
 	versioned::{FromLatest, IntoLatest},
 };
+use alloc::string::ToString;
 
 truapi_macros::versioned_type! {
 	pub enum HostPaymentBalanceSubscribeRequest { V1 => v01::HostPaymentBalanceSubscribeRequest }
