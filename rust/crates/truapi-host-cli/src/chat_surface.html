@@ -295,12 +295,11 @@ aside[hidden], section[hidden] { display: none; }
 <script>
 // The chat surface: what a phone shows of the rooms a product declared.
 // Everything the host keeps arrives on the socket; everything the person does
-// leaves as one operation. Rooms the product keeps (productSource) are paged
-// from the product through the host, and the person's changes in them wait
-// for the product's answer.
+// leaves as one operation. A room the product keeps (productSource) shows the
+// window of the core's screen of the room: the core pages it from the
+// product, and the person's changes in it wait for the product's answer.
 const USER = "user";
 const PRODUCT = "product";
-const PAGE_SIZE = 40;
 const REACTIONS = ["\u{1F44D}", "❤️", "\u{1F602}", "\u{1F62E}", "\u{1F622}", "\u{1F64F}"];
 const TEXT_COLLAPSE = 4000;
 const params = new URLSearchParams(location.search);
@@ -316,11 +315,15 @@ const state = {
   // Whether the person chose a room, which a `?room=` link then leaves alone.
   picked: false,
   opened: null,
-  // roomId -> { next, loading, error, asked: Set } for rooms the product keeps.
-  paging: new Map(),
-  // roomId -> sends the product did not answer yet: { tempId, text, replyTo, status, reqId }.
-  temps: new Map(),
-  seenSent: new Map(),
+  // roomId -> { older, newer, readiness } of the window of a room the product keeps.
+  windows: new Map(),
+  // Pages asked and not answered yet, as "roomId\nolder" or "roomId\nnewer".
+  asking: new Set(),
+  // The message a reply quote asked the core to bring into the window.
+  pendingJump: null,
+  // The Worker as the core sees it: Idle, Pending or Running.
+  workerState: null,
+  seenSent: null,
   // Messages already drawn once, as "roomId\nmessageId".
   drawn: new Set(),
   replyTo: null,
@@ -329,7 +332,6 @@ const state = {
 const $ = (id) => document.getElementById(id);
 let statusTimer = null;
 let reqSeq = 0;
-let tempSeq = 0;
 const pending = new Map();
 
 function el(tag, cls, text) {
@@ -583,54 +585,51 @@ function selectRoom(roomId) {
   state.picked = true;
   if (state.selected === roomId && state.opened === roomId) return;
   state.selected = roomId;
-  state.replyTo = null;
-  state.editing = null;
   openSelected();
   renderRooms();
   renderRoom(true);
 }
 
-// The host shows the refusals of the open room. A room the product keeps is
-// paged from the newest message each time it opens.
+// A late answer, draft or quote belongs only to the screen that requested it.
+function closeScreen() {
+  pending.clear();
+  state.asking.clear();
+  state.pendingJump = null;
+  state.seenSent = null;
+  state.replyTo = null;
+  state.editing = null;
+  state.opened = null;
+  $("input").value = "";
+  $("status").textContent = "";
+  closeMenu();
+  closeSheet();
+}
+
+// The host shows the refusals of the open room. A room the product keeps
+// opens the core's screen of it, which sends its window from then on.
 function openSelected() {
   if (state.opened === state.selected) return;
-  state.opened = null;
+  closeScreen();
   const room = roomOf(state.selected);
   if (!room || !surface.socket || surface.socket.readyState !== 1) return;
   state.opened = room.roomId;
-  send({ op: "open", roomId: room.roomId });
   if (isSource(room)) {
     state.messages.set(room.roomId, []);
-    state.paging.set(room.roomId, { next: undefined, loading: false, error: null, asked: new Set() });
-    loadPage(room.roomId, null);
+    state.windows.set(room.roomId, { older: "Loading", newer: "End", readiness: "Loading" });
   }
+  send({ op: "open", roomId: room.roomId });
 }
 
-function loadPage(roomId, cursor) {
-  const paging = state.paging.get(roomId);
-  if (!paging || paging.loading) return;
-  const key = cursor == null ? "<newest>" : cursor;
-  if (paging.asked.has(key) && !paging.error) return;
-  paging.asked.add(key);
-  paging.loading = true;
-  paging.error = null;
-  renderRoom(false);
-  ask("messages", { roomId, before: true, cursor, pageSize: PAGE_SIZE }, (frame) => {
-    paging.loading = false;
-    if (frame.error) {
-      paging.error = frame.error;
-      paging.asked.delete(key);
-    } else {
-      const list = messagesOf(roomId);
-      const known = new Set(list.map((m) => m.messageId));
-      const older = frame.ok.messages.filter((m) => !known.has(m.messageId));
-      list.unshift(...older);
-      paging.next = frame.ok.next == null ? null : frame.ok.next;
-    }
-    const thread = $("thread");
-    const fromBottom = thread.scrollHeight - thread.scrollTop;
-    renderRoom(cursor == null);
-    if (cursor != null) thread.scrollTop = thread.scrollHeight - fromBottom;
+// Ask the core's screen of a room the product keeps for the page past one end
+// of its window. The window that follows shows what it added.
+function page(roomId, end) {
+  const key = `${roomId}\n${end}`;
+  if (state.asking.has(key)) return;
+  state.asking.add(key);
+  ask(end, { roomId }, (frame) => {
+    state.asking.delete(key);
+    if (frame.error) setStatus(`${end} messages: ${describeError(frame.error)}`, "err");
+    else if (frame.ok.page === "Unavailable") setStatus("the app does not answer", "warn");
   });
 }
 
@@ -647,7 +646,7 @@ function statusTick(status) {
   return { Preparing: "◷", Sent: "✓", Delivered: "✓✓", Read: "✓✓", Failed: "⚠ failed" }[status] || status;
 }
 
-function renderMessage(room, msg, temp) {
+function renderMessage(room, msg) {
   const roomId = room.roomId;
   const mine = msg.origin === USER;
   const kind = msg.body && msg.body.type === "Event" ? "event" : mine ? "person" : msg.origin === PRODUCT ? "product" : "other";
@@ -660,7 +659,6 @@ function renderMessage(room, msg, temp) {
   row.dataset.status = msg.status;
   if (msg.editedAt != null) row.dataset.edited = "true";
   if (msg.request) row.dataset.request = "true";
-  if (temp) row.dataset.temp = "true";
   if (kind === "event") {
     row.appendChild(el("span", "note", `${participantName(roomId, msg.origin)}: ${msg.body.text}`));
     return row;
@@ -671,7 +669,7 @@ function renderMessage(room, msg, temp) {
   if (msg.request) bubble.appendChild(el("span", "who", mine ? "Request message sent" : "Request message"));
   if (msg.replyTo) {
     const target = messagesOf(roomId).find((m) => m.messageId === msg.replyTo);
-    const quote = el("span", "quote", target ? quoteText(target) : `reply to ${msg.replyTo}`);
+    const quote = el("span", "quote", target ? quoteText(target) : msg.quote || `reply to ${msg.replyTo}`);
     quote.dataset.replyTo = msg.replyTo;
     quote.onclick = () => jumpTo(roomId, msg.replyTo);
     bubble.appendChild(quote);
@@ -685,7 +683,7 @@ function renderMessage(room, msg, temp) {
       chip.dataset.emoji = reaction.emoji;
       chip.title = room.config.reactionDetails ? "Click to toggle, right-click for who reacted" : "Click to toggle";
       chip.onclick = () => react(roomId, msg, reaction.emoji, !reaction.reactedByUser);
-      chip.oncontextmenu = (event) => { if (room.config.reactionDetails) { event.preventDefault(); whoReacted(roomId, msg.messageId); } };
+      chip.oncontextmenu = (event) => { if (room.config.reactionDetails) { event.preventDefault(); event.stopPropagation(); whoReacted(roomId, msg.messageId); } };
       chips.appendChild(chip);
     }
     bubble.appendChild(chips);
@@ -706,10 +704,10 @@ function renderMessage(room, msg, temp) {
   more.type = "button";
   more.title = "Message menu";
   more.dataset.menu = msg.messageId;
-  more.onclick = (event) => openMessageMenu(room, msg, temp, event);
+  more.onclick = (event) => openMessageMenu(room, msg, event);
   tools.appendChild(more);
   row.appendChild(tools);
-  row.oncontextmenu = (event) => { event.preventDefault(); openMessageMenu(room, msg, temp, event); };
+  row.oncontextmenu = (event) => { event.preventDefault(); openMessageMenu(room, msg, event); };
   return row;
 }
 
@@ -731,7 +729,7 @@ function renderHeader2() {
   head.appendChild(titles);
 }
 
-function renderRoom(forceBottom) {
+function renderRoom(forceBottom, anchor) {
   renderHeader2();
   const thread = $("thread");
   const pinned = forceBottom || thread.scrollHeight - thread.scrollTop - thread.clientHeight < 60;
@@ -744,40 +742,62 @@ function renderRoom(forceBottom) {
     return;
   }
   const messages = messagesOf(room.roomId);
-  const temps = state.temps.get(room.roomId) || [];
-  if (isSource(room)) {
-    const paging = state.paging.get(room.roomId) || {};
-    let line = null;
-    if (paging.loading) line = el("div", "paging", "loading…");
-    else if (paging.error) {
-      line = el("div", "paging err", `could not load: ${describeError(paging.error)} `);
-      const retry = el("button", null, "Retry");
-      retry.type = "button";
-      retry.onclick = () => loadPage(room.roomId, messages.length ? paging.next : null);
-      line.appendChild(retry);
-    } else if (paging.next) {
-      line = el("button", "paging", "Load older messages");
-      line.type = "button";
-      line.id = "older";
-      line.onclick = () => loadPage(room.roomId, paging.next);
-    } else if (paging.next === null && messages.length) line = el("div", "paging", "start of the conversation");
-    if (line) thread.appendChild(line);
+  const edges = isSource(room) ? state.windows.get(room.roomId) || {} : null;
+  if (edges && edges.readiness === "Unavailable") thread.appendChild(unavailableNode(room.roomId));
+  if (edges) {
+    const older = edgeNode(room.roomId, edges.older, "older");
+    if (older) thread.appendChild(older);
+    else if (edges.older === "End" && messages.length) thread.appendChild(el("div", "paging", "start of the conversation"));
   }
-  if (!messages.length && !temps.length) {
-    const empty = emptyState(room.placeholder || "No messages");
+  if (!messages.length) {
+    const waiting = edges && edges.readiness === "Loading";
+    const empty = emptyState(waiting ? "Waiting for the app…" : room.placeholder || "No messages");
     empty.id = "placeholder";
     thread.appendChild(empty);
   }
-  for (const msg of messages) thread.appendChild(renderMessage(room, msg, false));
-  for (const temp of temps) {
-    thread.appendChild(renderMessage(room, {
-      messageId: temp.tempId, origin: USER, timestamp: temp.at, status: temp.status,
-      body: { type: "Text", text: temp.text }, replyTo: temp.replyTo, reactions: [], preview: temp.text,
-    }, temp));
+  for (const msg of messages) thread.appendChild(renderMessage(room, msg));
+  const newer = edges && edgeNode(room.roomId, edges.newer, "newer");
+  if (newer) thread.appendChild(newer);
+  if (state.pendingJump && scrollToMessage(state.pendingJump)) state.pendingJump = null;
+  else if (anchor) {
+    const row = messageRow(anchor.id);
+    if (row) thread.scrollTop += row.getBoundingClientRect().top - anchor.top;
   }
-  if (pinned) thread.scrollTop = thread.scrollHeight;
+  else if (pinned) thread.scrollTop = thread.scrollHeight;
   renderFooter(room);
   reportSeen(room);
+}
+
+// One end of the window of a room the product keeps: loading, a failed page
+// to ask again, or a button for the next page. Nothing past the last message.
+function edgeNode(roomId, edge, end) {
+  if (edge === "Loading") return el("div", "paging", "loading…");
+  if (edge === "Failed") {
+    const line = el("div", "paging err", `could not load ${end} messages `);
+    const retry = el("button", null, "Retry");
+    retry.type = "button";
+    retry.onclick = () => page(roomId, end);
+    line.appendChild(retry);
+    return line;
+  }
+  if (edge !== "More") return null;
+  const button = el("button", "paging", end === "older" ? "Load older messages" : "Load newer messages");
+  button.type = "button";
+  button.id = end;
+  button.onclick = () => page(roomId, end);
+  return button;
+}
+
+// The app does not answer for the room, for example because its Worker
+// cannot start: the window keeps what it shows until the app answers again.
+function unavailableNode(roomId) {
+  const line = el("div", "paging err", "The app does not answer, so the room shows what the host kept. ");
+  line.id = "unavailable";
+  const reload = el("button", null, "Ask again");
+  reload.type = "button";
+  reload.onclick = () => ask("reload", { roomId }, answered("reload"));
+  line.appendChild(reload);
+  return line;
 }
 
 function emptyState(title, hint) {
@@ -787,30 +807,46 @@ function emptyState(title, hint) {
   return box;
 }
 
-function jumpTo(roomId, messageId, tries) {
-  const node = document.querySelector(`#thread [data-message-id="${CSS.escape(messageId)}"]`);
-  if (node) {
-    node.scrollIntoView({ block: "center" });
-    node.classList.add("flash");
-    setTimeout(() => node.classList.remove("flash"), 1200);
-    return;
-  }
-  const paging = state.paging.get(roomId);
-  if (paging && paging.next && (tries || 0) < 20) {
-    loadPage(roomId, paging.next);
-    setTimeout(() => jumpTo(roomId, messageId, (tries || 0) + 1), 400);
-  } else setStatus(`message ${messageId} is not loaded`, "warn");
+function messageRow(messageId) {
+  return document.querySelector(`#thread [data-message-id="${CSS.escape(messageId)}"]`);
 }
 
-// The newest message the person can see: the last one whose top is above the
-// bottom of the thread. A send the product did not answer yet is not one.
+function scrollToMessage(messageId) {
+  const node = messageRow(messageId);
+  if (!node) return false;
+  node.scrollIntoView({ block: "center" });
+  node.classList.add("flash");
+  setTimeout(() => node.classList.remove("flash"), 1200);
+  return true;
+}
+
+// A reply quote shows the message it quotes. A room the product keeps asks the
+// core to page until its window holds the message, then shows it.
+function jumpTo(roomId, messageId) {
+  state.pendingJump = null;
+  if (scrollToMessage(messageId)) return;
+  if (!isSource(roomOf(roomId))) {
+    setStatus(`message ${messageId} is not in the room`, "warn");
+    return;
+  }
+  state.pendingJump = messageId;
+  ask("jump", { roomId, messageId }, (frame) => {
+    if (frame.error || !frame.ok.found) {
+      if (state.pendingJump === messageId) state.pendingJump = null;
+      setStatus(`message ${messageId} is not available`, "warn");
+    } else if (state.pendingJump === messageId && scrollToMessage(messageId)) state.pendingJump = null;
+  });
+}
+
+// A paging control can be the only thing visible at an end of the thread.
 function newestOnScreen() {
   const thread = $("thread");
-  const bottom = thread.getBoundingClientRect().bottom;
+  const { top, bottom } = thread.getBoundingClientRect();
   let newest = null;
   for (const row of thread.querySelectorAll(".msg[data-message-id]")) {
-    if (row.getBoundingClientRect().top >= bottom) break;
-    if (!row.dataset.temp) newest = row.dataset.messageId;
+    const rect = row.getBoundingClientRect();
+    if (rect.top >= bottom) break;
+    if (rect.bottom > top) newest = row.dataset.messageId;
   }
   return newest;
 }
@@ -821,11 +857,20 @@ function reportSeen(room) {
   if (state.opened !== room.roomId || document.hidden || !layout.chat) return;
   const newest = newestOnScreen();
   if (!newest) return;
-  const unseen = messagesOf(room.roomId).reduce((count, m) => count + (m.reactions || []).filter((r) => r.unseen).length, 0);
-  const report = `${newest}\n${unseen}`;
-  if (state.seenSent.get(room.roomId) === report) return;
-  state.seenSent.set(room.roomId, report);
-  ask("seen", { roomId: room.roomId, messageId: newest });
+  const unseen = [];
+  for (const message of messagesOf(room.roomId)) {
+    for (const reaction of message.reactions || []) {
+      if (reaction.unseen) unseen.push([message.messageId, reaction.emoji]);
+    }
+    if (message.messageId === newest) break;
+  }
+  const report = JSON.stringify([newest, unseen]);
+  if (state.seenSent === report) return;
+  state.seenSent = report;
+  ask("seen", { roomId: room.roomId, messageId: newest }, (frame) => {
+    if (frame.error && state.seenSent === report) state.seenSent = null;
+    if (frame.error) setStatus(describeError(frame.error), "err");
+  });
 }
 
 // ---------------------------------------------------------------- footer
@@ -835,8 +880,8 @@ function renderFooter(room) {
   const footer = room ? room.footer || { type: "TextInput" } : null;
   $("compose").hidden = !footer || footer.type !== "TextInput";
   $("footer").dataset.footer = footer ? footer.type : "";
-  input.disabled = !room;
-  $("send").disabled = !room;
+  input.disabled = !room || room.roomId !== state.opened;
+  $("send").disabled = input.disabled;
   const banner = $("banner");
   banner.textContent = "";
   const target = state.editing || state.replyTo;
@@ -853,56 +898,41 @@ function renderFooter(room) {
 
 // ------------------------------------------------------------------ send
 
+// In a room the product keeps, the message shows once the product created it,
+// as on a phone; nothing is drawn before.
 function postText(room, text, replyTo) {
-  if (isSource(room)) {
-    // Drawn at once as Preparing; the product's MessageCreated replaces it.
-    // The product sends the message under the id and time the page chose.
-    const temp = {
-      tempId: `local-${++tempSeq}`, messageId: crypto.randomUUID(), text, replyTo, status: "Preparing", at: Date.now(),
-    };
-    const temps = state.temps.get(room.roomId) || [];
-    temps.push(temp);
-    state.temps.set(room.roomId, temps);
-    sendTemp(room, temp);
-  } else {
-    ask("post", { roomId: room.roomId, text, replyTo }, (frame) => {
-      if (frame.error) setStatus(`send: ${describeError(frame.error)}`, "err");
-      else if (frame.ok && frame.ok.workers === 0) setStatus("post: no worker connected", "warn");
-    });
-  }
+  ask("post", { roomId: room.roomId, text, replyTo }, answered("send"));
   renderRoom(true);
 }
 
-function sendTemp(room, temp) {
-  temp.status = "Preparing";
-  const post = { roomId: room.roomId, text: temp.text, replyTo: temp.replyTo, messageId: temp.messageId, timestamp: temp.at };
-  temp.reqId = ask("post", post, (frame) => {
-    const temps = state.temps.get(room.roomId) || [];
-    if (frame.ok) {
-      state.temps.set(room.roomId, temps.filter((t) => t !== temp));
-      if (frame.ok.message) upsertMessage(room.roomId, frame.ok.message);
-    } else if (frame.error && frame.error.tag === "Rejected") {
-      state.temps.set(room.roomId, temps.filter((t) => t !== temp));
-      setStatus(`not sent: ${frame.error.reason}`, "err");
-    } else {
-      temp.status = "Failed";
-      setStatus(`not sent: ${describeError(frame.error)}`, "err");
-    }
-    if (room.roomId === state.selected) renderRoom(false);
-  });
+// What a phone says when the app does not take what the person did in a
+// room it keeps, or when the host cannot tell whether it did.
+const REFUSED_BY_ACTION = {
+  send: "The app did not take your message.",
+  edit: "The app did not take your edit, so it was undone.",
+  reaction: "The app did not take your reaction, so it was undone.",
+  delete: "The app did not delete the message.",
+};
+
+function answered(action) {
+  return (frame) => {
+    if (frame.error) { setStatus(`${action}: ${describeError(frame.error)}`, "err"); return; }
+    const ok = frame.ok || {};
+    if (ok.outcome === "Refused") setStatus(ok.reason || REFUSED_BY_ACTION[action] || "The app did not take it.", "err");
+    else if (ok.outcome === "Unknown") setStatus(`${action}: the app did not say whether it took it; its next update shows what it did`, "warn");
+    else if (ok.workers === 0) setStatus("post: no worker connected", "warn");
+  };
 }
 
 function submit() {
   const input = $("input");
   const text = input.value;
   const room = roomOf(state.selected);
-  if (!room || !text.trim()) return;
+  if (!room || input.disabled || !text.trim()) return;
   if (state.editing) {
     const messageId = state.editing;
     state.editing = null;
-    ask("edit", { roomId: room.roomId, messageId, text }, (frame) => {
-      if (frame.error) setStatus(`edit: ${describeError(frame.error)}`, "err");
-    });
+    ask("edit", { roomId: room.roomId, messageId, text }, answered("edit"));
     input.value = "";
     renderFooter(room);
     return;
@@ -913,17 +943,13 @@ function submit() {
   renderFooter(room);
 }
 
-// The product removes the message, and the host sends `messageDeleted`.
+// The window removes the message once the product took the delete.
 function deleteMessage(roomId, msg) {
-  ask("delete", { roomId, messageId: msg.messageId }, (frame) => {
-    if (frame.error || frame.kind === "error") setStatus(`delete: ${describeError(frame.error) || frame.message}`, "err");
-  });
+  ask("delete", { roomId, messageId: msg.messageId }, answered("delete"));
 }
 
 function react(roomId, msg, emoji, placed) {
-  ask("react", { roomId, messageId: msg.messageId, emoji, placed }, (frame) => {
-    if (frame.error || frame.kind === "error") setStatus(`reaction: ${describeError(frame.error) || frame.message}`, "err");
-  });
+  ask("react", { roomId, messageId: msg.messageId, emoji, placed }, answered("reaction"));
 }
 
 // ----------------------------------------------------------------- menus
@@ -952,17 +978,11 @@ function menuItem(label, onClick, options) {
 }
 
 // Copy, reply, edit of an own text, react, who reacted, and delete of an own
-// message in a room the product keeps. A send the product did not take
-// offers Retry and Discard.
-function menuItems(room, msg, temp) {
+// message in a room the product keeps.
+function menuItems(room, msg) {
   const items = [];
   const mine = msg.origin === USER;
   const text = msg.body && (msg.body.text != null ? msg.body.text : null);
-  if (temp) {
-    if (msg.status === "Failed") items.push(menuItem("Retry", () => sendTemp(room, temp), { id: "Retry" }));
-    items.push(menuItem("Discard", () => { state.temps.set(room.roomId, (state.temps.get(room.roomId) || []).filter((t) => t !== temp)); renderRoom(false); }, { id: "Discard", destructive: true }));
-    return items;
-  }
   if (text) items.push(menuItem("Copy", () => navigator.clipboard.writeText(text).then(() => setStatus("copied", "ok"), () => setStatus("copy refused by the browser", "warn")), { id: "Copy" }));
   items.push(menuItem("Reply", () => { state.replyTo = msg.messageId; state.editing = null; renderFooter(room); $("input").focus(); }, { id: "Reply" }));
   if (mine && msg.body && (msg.body.type === "Text" || (msg.body.type === "RichText" && msg.body.text != null))) {
@@ -983,20 +1003,23 @@ function menuItems(room, msg, temp) {
   return items;
 }
 
-function openMessageMenu(room, msg, temp, event) {
+function openMessageMenu(room, msg, event) {
   const position = { clientX: event.clientX, clientY: event.clientY, stopPropagation() {} };
   event.stopPropagation();
-  showMenu(position, menuItems(room, msg, temp));
+  showMenu(position, menuItems(room, msg));
 }
 
 function whoReacted(roomId, messageId) {
-  openSheet("Who reacted", [el("span", "note", "asking the product…")]);
+  const loading = el("span", "note", "asking the product…");
+  openSheet("Who reacted", [loading]);
   ask("reactions", { roomId, messageId }, (frame) => {
+    if (!loading.isConnected) return;
     if (frame.error) {
-      if (frame.error.tag === "NotAvailable") { closeSheet(); setStatus("who reacted is not available", "warn"); return; }
       openSheet("Who reacted", [el("span", "note", describeError(frame.error))]);
       return;
     }
+    if (frame.ok.type === "NotAvailable") { closeSheet(); setStatus("who reacted is not available", "warn"); return; }
+    if (frame.ok.type === "Failed") { openSheet("Who reacted", [el("span", "note", "the app did not answer")]); return; }
     const rows = frame.ok.reactions.map((r) => {
       const row = el("div", "person-row");
       row.dataset.participant = r.participantId;
@@ -1032,9 +1055,12 @@ function upsertMessage(roomId, message) {
 function renderHeader() {
   $("product").textContent = state.productId || "unknown product";
   const w = $("worker");
-  if (!state.worker.configured) { w.textContent = "worker: not configured"; w.className = "pill"; }
-  else if (!state.worker.connected) { w.textContent = "worker: 0 connected"; w.className = "pill warn"; }
-  else { w.textContent = `worker: ${state.worker.connected} connected`; w.className = "pill ok"; }
+  // The core's view of the Worker: Running once a connection serves it.
+  const core = state.workerState ? ` · ${state.workerState.toLowerCase()}` : "";
+  w.title = "Worker connections of this page, and the Worker as the core sees it";
+  if (!state.worker.configured) { w.textContent = `worker: not configured${core}`; w.className = "pill"; }
+  else if (!state.worker.connected) { w.textContent = `worker: 0 connected${core}`; w.className = "pill warn"; }
+  else { w.textContent = `worker: ${state.worker.connected} connected${core}`; w.className = "pill ok"; }
 }
 
 // `?room=<id>` opens that room as soon as the product declares it, until the
@@ -1056,14 +1082,19 @@ const REFUSED = {
 function handle(frame) {
   switch (frame.kind) {
     case "snapshot":
+      if (state.productId && state.productId !== frame.productId) {
+        // The scripts and console belong to the previous product, too.
+        location.reload();
+        return;
+      }
+      closeScreen();
       state.productId = frame.productId || "";
       state.worker = frame.worker || { configured: false, connected: 0 };
+      state.workerState = null;
       state.rooms = new Map((frame.rooms || []).map((room) => [room.roomId, room]));
       state.messages = new Map();
-      state.seenSent = new Map();
+      state.windows = new Map();
       for (const entry of frame.messages || []) upsertMessage(entry.roomId, entry.message);
-      // A reconnected socket is a new screen: open the room again.
-      state.opened = null;
       ensureSelection();
       renderHeader(); renderRooms(); renderRoom(true);
       break;
@@ -1075,8 +1106,8 @@ function handle(frame) {
         const room = rooms.get(roomId);
         if (!room || isSource(before) !== isSource(room)) {
           state.messages.delete(roomId);
-          state.seenSent.delete(roomId);
-          if (state.opened === roomId) state.opened = null;
+          state.windows.delete(roomId);
+          if (state.opened === roomId) closeScreen();
         }
       }
       state.rooms = rooms;
@@ -1086,20 +1117,52 @@ function handle(frame) {
       break;
     }
     case "message": {
-      const room = state.rooms.get(frame.roomId);
-      const list = messagesOf(frame.roomId);
-      const known = list.some((m) => m.messageId === frame.message.messageId);
-      // A room the host keeps holds every message. A room the product keeps
-      // shows what its window holds plus what is new.
-      if (known || !isSource(room) || state.opened === frame.roomId) upsertMessage(frame.roomId, frame.message);
+      // Only a room the host keeps holds its messages in the store.
+      if (!roomOf(frame.roomId) || isSource(roomOf(frame.roomId))) break;
+      upsertMessage(frame.roomId, frame.message);
       if (frame.roomId === state.selected) renderRoom(frame.message.origin === USER);
       break;
     }
+    case "window": {
+      if (frame.roomId !== state.opened || !isSource(roomOf(frame.roomId))) break;
+      const before = messagesOf(frame.roomId);
+      const oldest = before.length ? before[0].messageId : null;
+      const newest = before.length ? before[before.length - 1].messageId : null;
+      state.messages.set(frame.roomId, frame.messages);
+      state.windows.set(frame.roomId, { older: frame.older, newer: frame.newer, readiness: frame.readiness });
+      if (frame.roomId !== state.selected) break;
+      const first = frame.messages[0];
+      const last = frame.messages[frame.messages.length - 1];
+      // Follow a message of the person at the end, as a phone does. A page of
+      // older messages keeps what the person was reading in place.
+      const follow = !!last && last.messageId !== newest && last.origin === USER && frame.newer === "End";
+      const grewOlder = !!first && oldest !== null && first.messageId !== oldest && frame.messages.some((m) => m.messageId === oldest);
+      const row = grewOlder && !follow && messageRow(oldest);
+      renderRoom(follow || !before.length, row && { id: oldest, top: row.getBoundingClientRect().top });
+      break;
+    }
+    case "roomClosed": {
+      // The room no longer keeps its messages in the product, or is gone:
+      // open it again as it is now.
+      if (frame.roomId !== state.opened || !isSource(roomOf(frame.roomId))) break;
+      closeScreen();
+      state.messages.delete(frame.roomId);
+      state.windows.delete(frame.roomId);
+      ensureSelection();
+      renderRoom(false);
+      break;
+    }
+    case "workerState": {
+      state.workerState = frame.state;
+      renderHeader();
+      break;
+    }
     case "messageDeleted": {
+      if (!roomOf(frame.roomId) || isSource(roomOf(frame.roomId))) break;
       state.messages.set(frame.roomId, messagesOf(frame.roomId).filter((m) => m.messageId !== frame.messageId));
       // A message id is unique in its room only.
       if (frame.roomId === state.selected) {
-        if (state.editing === frame.messageId) state.editing = null;
+        if (state.editing === frame.messageId) { state.editing = null; $("input").value = ""; }
         if (state.replyTo === frame.messageId) state.replyTo = null;
         renderRoom(false);
       }
@@ -1122,10 +1185,21 @@ function handle(frame) {
       if (callback) callback(frame);
       break;
     }
-    case "error":
-      if (frame.reqId != null && pending.has(frame.reqId)) { const cb = pending.get(frame.reqId); pending.delete(frame.reqId); cb({ kind: "answer", error: { tag: "Refused", reason: frame.message } }); }
+    case "error": {
+      if (frame.reqId != null) {
+        const callback = pending.get(frame.reqId);
+        pending.delete(frame.reqId);
+        if (callback) callback({ kind: "answer", error: { tag: "Refused", reason: frame.message } });
+        break;
+      }
+      if (frame.roomId != null) {
+        if (frame.roomId !== state.opened) break;
+        closeScreen();
+        renderFooter(roomOf(state.selected));
+      }
       setStatus(`error: ${frame.message}`, "err");
       break;
+    }
   }
 }
 
@@ -1136,8 +1210,12 @@ $("input").onkeydown = (event) => {
 };
 $("thread").onscroll = () => {
   const room = roomOf(state.selected);
-  const paging = room && state.paging.get(room.roomId);
-  if (paging && paging.next && !paging.loading && $("thread").scrollTop < 20) loadPage(room.roomId, paging.next);
+  const edges = room && state.windows.get(room.roomId);
+  const thread = $("thread");
+  if (edges && state.opened === room.roomId) {
+    if (edges.older === "More" && thread.scrollTop < 20) page(room.roomId, "older");
+    if (edges.newer === "More" && thread.scrollHeight - thread.scrollTop - thread.clientHeight < 20) page(room.roomId, "newer");
+  }
   if (room) reportSeen(room);
 };
 document.addEventListener("click", (event) => { if (!$("menu").contains(event.target)) closeMenu(); });
@@ -1286,7 +1364,10 @@ surface.onState = (open) => {
   link.textContent = open ? "socket open" : "reconnecting";
   link.className = open ? "pill ok" : "pill off";
   // A new socket is a new screen; the snapshot opens the room again.
-  if (!open) state.opened = null;
+  if (!open) {
+    closeScreen();
+    renderFooter(roomOf(state.selected));
+  }
 };
 if (surface.socket && surface.socket.readyState === 1) surface.onState(true);
 surface.onFrame = handle;

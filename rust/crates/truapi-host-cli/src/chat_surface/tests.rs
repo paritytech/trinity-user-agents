@@ -71,7 +71,11 @@ struct Fixture {
 
 impl Fixture {
 	async fn new() -> Self {
-		let chat = DevChatStore::open(unlogged()).await.expect("the store opens");
+		Self::with_log(unlogged()).await
+	}
+
+	async fn with_log(log: ChatLog) -> Self {
+		let chat = DevChatStore::open(log).await.expect("the store opens");
 		let (sender, actions) = mpsc::unbounded();
 		let installed = chat.store().install_user_actions(Box::new(move |action| {
 			let _ = sender.unbounded_send(action);
@@ -130,7 +134,7 @@ async fn product_message(store: &SqliteChatStore, room_id: &str, message_id: &st
 
 /// `product` posts `message_id` into its room `room_id` with a feed update.
 async fn feed_message(
-	store: &SqliteChatStore,
+	store: &dyn ChatPlatform,
 	product: &ProductContext,
 	room_id: &str,
 	message_id: &str,
@@ -160,7 +164,10 @@ fn attach(page: &Arc<ChatSurface>) -> (Arc<FakeWorker>, WorkerAttachment) {
 
 /// The reply of the page to one operation, with no room open.
 async fn apply(page: &Arc<ChatSurface>, op: Value) -> Value {
-	page.apply(&op.to_string(), &mut None).await.expect("the operation is answered")
+	let (later, _answers) = mpsc::unbounded();
+	page.apply(&op.to_string(), &mut None, &later)
+		.await
+		.expect("the operation is answered")
 }
 
 fn posted(text: &str) -> HostChatActionSubscribeItem {
@@ -244,6 +251,14 @@ fn page_ops_parse_by_their_op_tag() {
 	assert_eq!(
 		parse(r#"{"op":"open","roomId":"r"}"#),
 		Some(PageOp::Open { room_id: "r".to_owned() })
+	);
+	assert_eq!(
+		parse(r#"{"op":"jump","reqId":4,"roomId":"r","messageId":"m"}"#),
+		Some(PageOp::Jump { req_id: 4, room_id: "r".to_owned(), message_id: "m".to_owned() })
+	);
+	assert_eq!(
+		parse(r#"{"op":"older","reqId":5,"roomId":"r"}"#),
+		Some(PageOp::Older { req_id: 5, room_id: "r".to_owned() })
 	);
 	assert!(parse(r#"{"op":"post","roomId":"r"}"#).is_none());
 	assert!(parse(r#"{"op":"nope","roomId":"r"}"#).is_none());
@@ -571,6 +586,28 @@ async fn the_page_shows_and_acts_on_the_rooms_of_its_product_only() -> Result<()
 }
 
 #[tokio::test]
+async fn a_late_operation_cannot_change_the_previous_room() {
+	let fixture = Fixture::new().await;
+	create_room(fixture.store(), &product(), "second").await;
+	let (worker, _attachment) = attach(&fixture.page);
+	let (later, _answers) = mpsc::unbounded();
+	let mut open = None;
+	for room_id in ["daily", "second"] {
+		let op = json!({"op":"open","roomId":room_id});
+		assert_eq!(fixture.page.apply(&op.to_string(), &mut open, &later).await, None);
+	}
+	let stale = json!({"op":"post","roomId":"daily","reqId":9,"text":"late"});
+	let answer = fixture.page.apply(&stale.to_string(), &mut open, &later).await;
+	assert_eq!(answer, Some(error_reply(Some(9), "room is no longer open".to_owned())));
+	assert!(worker.received().is_empty(), "no Worker receives a stale post");
+	assert!(fixture.messages("daily").await.is_empty(), "the post is not stored");
+	let unknown = json!({"op":"open","roomId":"missing"});
+	let error = fixture.page.apply(&unknown.to_string(), &mut open, &later).await.unwrap();
+	assert_eq!((&error["kind"], &error["roomId"]), (&json!("error"), &json!("missing")));
+	assert!(open.is_none(), "a failed open leaves no refusal subscription behind");
+}
+
+#[tokio::test]
 async fn an_unknown_room_or_message_is_refused_before_any_worker_sees_it() {
 	let mut fixture = Fixture::new().await;
 	let (worker, _attachment) = attach(&fixture.page);
@@ -584,7 +621,12 @@ async fn an_unknown_room_or_message_is_refused_before_any_worker_sees_it() {
 		let reply = apply(&fixture.page, op.clone()).await;
 		assert_eq!((&reply["kind"], &reply["reqId"]), (&json!("error"), &op["reqId"]), "{op}");
 	}
-	let malformed = fixture.page.apply("{", &mut None).await.expect("a malformed op is answered");
+	let (later, _answers) = mpsc::unbounded();
+	let malformed = fixture
+		.page
+		.apply("{", &mut None, &later)
+		.await
+		.expect("a malformed op is answered");
 	assert_eq!((&malformed["kind"], &malformed["reqId"]), (&json!("error"), &Value::Null));
 	assert!(worker.received().is_empty());
 	assert!(fixture.messages("daily").await.is_empty());
@@ -704,5 +746,150 @@ async fn the_log_holds_what_the_store_took_and_what_the_user_sent() -> Result<()
 	);
 	let body = ChatMessageBody::Text { text: "gm".to_owned() };
 	assert_eq!(lines[1]["payload"], hex::encode(body.encode()));
+	Ok(())
+}
+
+/// Paging, jumps, deletes and who reacted belong to the core's screen of a
+/// room whose product keeps its messages. A room the host stores holds every
+/// message, so the page is told why, and nothing reaches the product.
+#[tokio::test]
+async fn a_room_the_host_stores_takes_no_product_room_operation() {
+	let mut fixture = Fixture::new().await;
+	let (worker, _attachment) = attach(&fixture.page);
+	let mut open = None;
+	let (later, mut answers) = mpsc::unbounded();
+	let opened = fixture.page.apply(r#"{"op":"open","roomId":"daily"}"#, &mut open, &later).await;
+	assert!(opened.is_none(), "opening a room the host stores is not answered");
+	assert!(matches!(open, Some(OpenRoom::Stored { .. })), "the page hears its refusals");
+
+	for op in [
+		json!({"op":"older","reqId":1,"roomId":"daily"}),
+		json!({"op":"newer","reqId":2,"roomId":"daily"}),
+		json!({"op":"jump","reqId":3,"roomId":"daily","messageId":"m1"}),
+		json!({"op":"reload","reqId":4,"roomId":"daily"}),
+		json!({"op":"delete","reqId":5,"roomId":"daily","messageId":"m1"}),
+		json!({"op":"reactions","reqId":6,"roomId":"daily","messageId":"m1"}),
+	] {
+		let reply = fixture.page.apply(&op.to_string(), &mut open, &later).await.expect("answered");
+		assert_eq!((&reply["kind"], &reply["reqId"]), (&json!("error"), &op["reqId"]), "{op}");
+	}
+	assert!(answers.try_recv().is_err(), "nothing waits for a product");
+	assert!(worker.received().is_empty(), "a rejected operation sends no MessagePosted");
+	assert!(fixture.sent().is_empty(), "a rejected operation sends no user action");
+}
+
+/// The page draws the core's window of a room whose product keeps its
+/// messages: the messages oldest first, which end pages, whether the product
+/// answers, and the line of a quoted message the window does not hold.
+#[test]
+fn a_window_reaches_the_page_as_the_core_shows_it() {
+	use truapi::latest::{ChatReply, ChatReplyPreview};
+
+	let message = ChatMessage {
+		message_id: "s-2".to_owned(),
+		origin: ChatMessageOrigin { participant_id: "user".to_owned() },
+		timestamp: 7,
+		body: ChatMessageBody::Text { text: "sure".to_owned() },
+		status: ChatMessageStatus::Sent,
+		reply: Some(ChatReply {
+			message_id: "s-1".to_owned(),
+			preview: Some(ChatReplyPreview {
+				origin: ChatMessageOrigin { participant_id: "product".to_owned() },
+				body: ChatMessageBody::Text { text: "Join?\nTap yes".to_owned() },
+			}),
+		}),
+		edited_at: None,
+		reactions: Vec::new(),
+		request: false,
+	};
+	let window = NativeProductRoomWindow {
+		messages: vec![NativeProductRoomMessage { message, unread: true }],
+		older: NativeProductRoomEdge::More,
+		newer: NativeProductRoomEdge::End,
+		readiness: NativeProductRoomReadiness::Unavailable,
+	};
+
+	assert_eq!(
+		window_json("kept", &window),
+		json!({
+			"kind": "window",
+			"roomId": "kept",
+			"messages": [{
+				"messageId": "s-2",
+				"origin": "user",
+				"timestamp": 7,
+				"body": { "type": "Text", "text": "sure" },
+				"status": "Sent",
+				"replyTo": "s-1",
+				"quote": "Join?\nTap yes",
+				"editedAt": null,
+				"reactions": [],
+				"preview": "sure",
+				"request": false,
+				"unread": true,
+			}],
+			"older": "More",
+			"newer": "End",
+			"readiness": "Unavailable",
+		})
+	);
+}
+
+/// A refusal is the product's answer, with the reason the person reads; an
+/// unknown outcome is neither a success nor a refusal.
+#[test]
+fn the_outcome_of_an_action_keeps_the_reason_of_a_refusal() {
+	assert_eq!(
+		[
+			outcome_json(NativeProductRoomActionOutcome::Done),
+			outcome_json(NativeProductRoomActionOutcome::Refused {
+				reason: Some("rooms are read-only today".to_owned()),
+			}),
+			outcome_json(NativeProductRoomActionOutcome::Unknown),
+		],
+		[
+			json!({ "outcome": "Done" }),
+			json!({ "outcome": "Refused", "reason": "rooms are read-only today" }),
+			json!({ "outcome": "Unknown" }),
+		]
+	);
+}
+
+/// `TRUAPI_CHAT_LOG` writes what the store took; it must not change what the
+/// core reads of a room, which decides where the user's actions go.
+#[tokio::test]
+async fn the_log_does_not_change_what_the_core_reads_of_a_room() -> Result<()> {
+	let transcript = tempfile::NamedTempFile::new()?;
+	let log = ChatLog::new(Transcript::new(Some(transcript.path().to_path_buf()), "chat"));
+	let mut fixture = Fixture::with_log(log).await;
+	fixture.register("daily").await;
+	let platform = fixture.chat.platform();
+
+	for room_id in ["daily", "missing"] {
+		assert_eq!(
+			platform.chat_room(&product(), room_id.to_owned()).await,
+			fixture.store().chat_room(&product(), room_id.to_owned()).await,
+			"{room_id}"
+		);
+	}
+	let other = ProductContext::new(ProductId::for_test("other.dot"));
+	create_room(fixture.store(), &other, "daily").await;
+	let (worker, _attachment) = attach(&fixture.page);
+	feed_message(platform.as_ref(), &other, "daily", "theirs").await;
+	feed_message(platform.as_ref(), &product(), "daily", "ours").await;
+	let view = fixture.page.view().await?;
+	assert_eq!(view.messages[0].1.len(), 1);
+	assert_eq!(view.messages[0].1[0]["messageId"], "ours");
+	let post = apply(&fixture.page, json!({"op":"post","roomId":"daily","text":"hi"})).await;
+	assert_eq!(post["ok"]["route"], "UserAction");
+	assert_eq!(fixture.sent().len(), 1);
+	assert!(worker.received().is_empty(), "registration still suppresses MessagePosted");
+	let refused = apply(&fixture.page, json!({"op":"post","roomId":"missing","text":"no"})).await;
+	assert_eq!(refused["kind"], "error");
+	let products: Vec<Value> = std::fs::read_to_string(transcript.path())?
+		.lines()
+		.map(|line| serde_json::from_str::<Value>(line).unwrap()["productId"].clone())
+		.collect();
+	assert_eq!(products, [json!("other.dot"), json!("chat.dot"), json!("chat.dot")]);
 	Ok(())
 }

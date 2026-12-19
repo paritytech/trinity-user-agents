@@ -42,7 +42,7 @@ use crate::{
 };
 use truapi::{
 	ChannelId, DebugSink, FrameSink, HostRuntime, PairingHost, ProductContext, ProductRuntime,
-	ProductRuntimeError, SigningHost,
+	ProductRuntimeError, SigningHost, WorkerExecution, WorkerOpenError,
 	platform::{ExecutableKind, ProductId, RuntimeConfigValidationError, Stack},
 };
 
@@ -134,6 +134,17 @@ impl ProductSelection {
 pub trait ProductRuntimeFactory: Send + Sync + 'static {
 	fn product_runtime(&self, product: ProductContext, sink: Arc<dyn FrameSink>) -> ProductRuntime;
 
+	/// A runtime for a connection of the Worker that `execution` serves, an
+	/// execution the core's worker lifecycle opened. Only the issuing host
+	/// can build that runtime.
+	fn worker_runtime(
+		&self,
+		_execution: &Arc<WorkerExecution>,
+		_sink: Arc<dyn FrameSink>,
+	) -> Result<ProductRuntime, WorkerOpenError> {
+		Err(WorkerOpenError::WrongHost)
+	}
+
 	/// Subscribe to a signal that invalidates existing product connections.
 	fn connection_reset(&self) -> Option<watch::Receiver<u64>> {
 		None
@@ -166,6 +177,14 @@ impl ProductRuntimeFactory for HostRuntime<PairingHost> {
 impl ProductRuntimeFactory for HostRuntime<SigningHost> {
 	fn product_runtime(&self, product: ProductContext, sink: Arc<dyn FrameSink>) -> ProductRuntime {
 		HostRuntime::product_runtime(self, product, sink)
+	}
+
+	fn worker_runtime(
+		&self,
+		execution: &Arc<WorkerExecution>,
+		sink: Arc<dyn FrameSink>,
+	) -> Result<ProductRuntime, WorkerOpenError> {
+		self.worker_product_runtime(execution, sink)
 	}
 }
 
@@ -202,6 +221,18 @@ impl ProductRuntimeFactory for DebugTappedRuntime {
 		let runtime = self.inner.product_runtime(product, sink);
 		runtime.set_debug_sink(ChannelId(channel_id), Arc::clone(&self.sink));
 		runtime
+	}
+
+	fn worker_runtime(
+		&self,
+		execution: &Arc<WorkerExecution>,
+		sink: Arc<dyn FrameSink>,
+	) -> Result<ProductRuntime, WorkerOpenError> {
+		self.inner.worker_runtime(execution, sink).inspect(|runtime| {
+			let ordinal = self.connections.fetch_add(1, Ordering::Relaxed);
+			let channel_id = format!("{}#{ordinal}", execution.product());
+			runtime.set_debug_sink(ChannelId(channel_id), Arc::clone(&self.sink));
+		})
 	}
 
 	/// Delegated to the wrapped factory. A decorator that answered the default
@@ -244,6 +275,17 @@ impl ProductRuntimeFactory for SwitchableSigningRuntime {
 			.read()
 			.expect("runtime lock poisoned")
 			.product_runtime(product, sink)
+	}
+
+	fn worker_runtime(
+		&self,
+		execution: &Arc<WorkerExecution>,
+		sink: Arc<dyn FrameSink>,
+	) -> Result<ProductRuntime, WorkerOpenError> {
+		self.current
+			.read()
+			.expect("runtime lock poisoned")
+			.worker_product_runtime(execution, sink)
 	}
 
 	fn connection_reset(&self) -> Option<watch::Receiver<u64>> {
@@ -575,8 +617,10 @@ async fn serve_http(
 	}
 	let response = match (request_path(head).as_deref(), surface) {
 		(Some(bootstrap::PATH), _) => bridge_script_response(endpoint, container),
-		(Some(chat_surface::WORKER_BOOTSTRAP_PATH), Some(_)) => {
-			bridge_script_response(&format!("{endpoint}{}", chat_surface::WORKER_PATH), container)
+		(Some(chat_surface::WORKER_BOOTSTRAP_PATH), Some(surface)) => {
+			let query = surface.engine().new_page().await?;
+			let url = format!("{endpoint}{}?{query}", chat_surface::WORKER_PATH);
+			bridge_script_response(&url, container)
 		},
 		(Some(chat_surface::WORKER_BUNDLE_PATH), Some(surface)) => match surface.worker_bundle() {
 			Ok(bundle) => http_response("200 OK", "application/javascript; charset=utf-8", &bundle),
@@ -729,24 +773,32 @@ where
 	// only cause an extra reconnect, never leave a connection on stale state.
 	let reset = runtime.connection_reset();
 	let product_updates = selected_product.subscribe();
+	let mut query = None;
 	#[allow(clippy::result_large_err)]
-	let ws = accept_hdr_async(stream, move |request: &Request, response: Response| {
+	let ws = accept_hdr_async(stream, |request: &Request, response: Response| {
+		query = request.uri().query().map(str::to_owned);
 		check_origin(peer, request, response)
 	})
 	.await?;
 	let (outbound_tx, outbound_rx) = mpsc::unbounded_channel::<Message>();
-	let mut product = product_updates.borrow().clone();
-	if worker_surface.is_some() {
-		product = ProductContext::new_with_execution(product.product_id, ExecutableKind::Worker);
-	}
-	let sink = Arc::new(WsFrameSink { outbound: outbound_tx.clone() });
-	let product_runtime = Arc::new(runtime.product_runtime(product, sink));
+	let product = product_updates.borrow().clone();
+	let sink: Arc<dyn FrameSink> = Arc::new(WsFrameSink { outbound: outbound_tx.clone() });
+	let (product_runtime, _binding, closed) = match &worker_surface {
+		Some(surface) => {
+			let open = |execution: &Arc<WorkerExecution>| runtime.worker_runtime(execution, sink);
+			let bound =
+				surface.engine().connect(&product.product_id, query.as_deref(), open).await?;
+			(Arc::new(bound.runtime), Some(bound.binding), Some(bound.closed))
+		},
+		None => (Arc::new(runtime.product_runtime(product, sink)), None, None),
+	};
 	let _attachment = worker_surface.map(|surface| {
 		let worker: Arc<dyn ChatWorker> = product_runtime.clone();
 		surface.attach_worker(&worker)
 	});
 
-	drive_connection(ws, product_runtime, reset, product_updates, outbound_tx, outbound_rx).await
+	drive_connection(ws, product_runtime, reset, closed, product_updates, outbound_tx, outbound_rx)
+		.await
 }
 
 /// Serve the chat surface protocol on one page connection.
@@ -766,6 +818,7 @@ async fn drive_connection<S>(
 	ws: tokio_tungstenite::WebSocketStream<S>,
 	product_runtime: Arc<dyn ConnectionRuntime>,
 	mut reset: Option<watch::Receiver<u64>>,
+	mut closed: Option<watch::Receiver<bool>>,
 	mut product_updates: watch::Receiver<ProductContext>,
 	outbound_tx: mpsc::UnboundedSender<Message>,
 	mut outbound_rx: mpsc::UnboundedReceiver<Message>,
@@ -786,6 +839,7 @@ where
 	loop {
 		let message = tokio::select! {
 			_ = connection_reset(&mut reset) => break,
+			_ = transport_closed(&mut closed) => break,
 			_ = product_updates.changed() => break,
 			message = read.next() => message,
 		};
@@ -812,6 +866,10 @@ where
 	while in_flight.join_next().await.is_some() {}
 	drop(product_runtime);
 	drop(outbound_tx);
+	if closed.is_some() {
+		// A displaced Worker may no longer read from the socket.
+		writer.abort();
+	}
 	let _ = writer.await;
 	Ok(())
 }
@@ -820,6 +878,16 @@ async fn connection_reset(reset: &mut Option<watch::Receiver<u64>>) {
 	match reset {
 		Some(reset) => {
 			let _ = reset.changed().await;
+		},
+		None => std::future::pending().await,
+	}
+}
+
+/// Resolves once the core closed the Worker execution the connection serves.
+async fn transport_closed(closed: &mut Option<watch::Receiver<bool>>) {
+	match closed {
+		Some(closed) => {
+			let _ = closed.wait_for(|closed| *closed).await;
 		},
 		None => std::future::pending().await,
 	}

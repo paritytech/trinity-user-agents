@@ -14,6 +14,14 @@
 //! otherwise a new message reaches every live worker as `MessagePosted`
 //! through `chat.actionSubscribe()`, with peer `native` as on iOS and Android.
 //!
+//! A room whose product keeps its messages is opened as a phone opens it: the
+//! core's screen of the room asks the product for pages, and the page draws
+//! the window the core shows. What the person does there goes to the product
+//! through that screen, and the room needs no registration for it.
+//!
+//! The Worker connects as the core's worker lifecycle tracks it: see
+//! [`crate::dev_worker`].
+//!
 //! When `TRUAPI_CHAT_LOG` names a path, what the store accepts from the core
 //! and the messages the user sends from the page are written to it, as the
 //! in-memory chat host of `signing-host` and `pairing-host` writes them.
@@ -26,6 +34,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use futures::{FutureExt, channel::mpsc, future::BoxFuture};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -37,10 +46,13 @@ use tokio::{
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 use tracing::warn;
 use truapi::{
-	ProductRuntime, ProductRuntimeError,
+	HostRuntime, ProductRuntime, ProductRuntimeError, SigningHost, WorkerState,
 	chat_store::{
 		ChatStoreError, NativeChatMessage, NativeChatRefusal, NativeChatRefusedAction,
-		NativeChatRoom, NativeChatSendRoute, SqliteChatStore,
+		NativeChatRoom, NativeChatSendRoute, NativeProductRoom, NativeProductRoomActionOutcome,
+		NativeProductRoomEdge, NativeProductRoomMessage, NativeProductRoomObserver,
+		NativeProductRoomPage, NativeProductRoomReactions, NativeProductRoomReadiness,
+		NativeProductRoomWindow, SqliteChatStore,
 	},
 	host_logic::chat_rooms::{
 		ChatListLine, ChatListOrderKey, ChatListRow, ChatListRowFacts, chat_list_order,
@@ -48,13 +60,17 @@ use truapi::{
 	},
 	latest::{
 		ChatActionPayload, ChatCallRecord, ChatContactEvent, ChatMediaItem, ChatMediaMeta,
-		ChatMessageBody, ChatMessageContent, ChatMessageStatus, ChatPreviewMessage, ChatResource,
-		ChatRoomBadge, ChatRoomConfig, ChatRoomFooter, HostChatActionSubscribeItem,
+		ChatMessageBody, ChatMessageContent, ChatMessageStatus, ChatPreviewMessage,
+		ChatReactionSummary, ChatResource, ChatRoomBadge, ChatRoomConfig, ChatRoomFooter,
+		HostChatActionSubscribeItem,
 	},
 	platform::{ChatPlatform, ProductId, chat_room_icon_text},
 };
 
-use crate::chat_log::{ChatLog, LoggedChat};
+use crate::{
+	chat_log::{ChatLog, LoggedChat},
+	dev_worker::DevWorkerEngine,
+};
 
 /// Path of the chat page.
 pub const PAGE_PATH: &str = "/chat";
@@ -172,6 +188,8 @@ pub struct ChatSurface {
 	worker_bundle: Option<PathBuf>,
 	/// The product whose rooms the page shows and acts on.
 	product_id: ProductId,
+	/// Ties the page's Worker connections to the core's worker lifecycle.
+	engine: Arc<DevWorkerEngine>,
 	workers: Mutex<Workers>,
 	/// Number of live workers, for every open page.
 	connected: watch::Sender<usize>,
@@ -214,7 +232,8 @@ enum PageOp {
 		message_id: String,
 		text: String,
 	},
-	/// The user places or removes a reaction.
+	/// The user places or removes a reaction. In a room whose product keeps
+	/// its messages, the core's screen toggles the reaction the user has.
 	React {
 		#[serde(default)]
 		req_id: u64,
@@ -230,8 +249,138 @@ enum PageOp {
 		room_id: String,
 		message_id: String,
 	},
-	/// The user opened a room, whose refusals the page shows from now on.
+	/// The user opened a room. The page shows its refusals from now on, or,
+	/// for a room whose product keeps its messages, its window.
 	Open { room_id: String },
+	/// The page needs the messages before the window of the open room.
+	Older {
+		#[serde(default)]
+		req_id: u64,
+		room_id: String,
+	},
+	/// The page needs the messages after the window of the open room.
+	Newer {
+		#[serde(default)]
+		req_id: u64,
+		room_id: String,
+	},
+	/// The user tapped a reply quote: page until the window holds the
+	/// message.
+	Jump {
+		#[serde(default)]
+		req_id: u64,
+		room_id: String,
+		message_id: String,
+	},
+	/// Ask the product for the newest page of the open room again.
+	Reload {
+		#[serde(default)]
+		req_id: u64,
+		room_id: String,
+	},
+	/// The user deletes a message of their own.
+	Delete {
+		#[serde(default)]
+		req_id: u64,
+		room_id: String,
+		message_id: String,
+	},
+	/// The user asks who reacted to a message.
+	Reactions {
+		#[serde(default)]
+		req_id: u64,
+		room_id: String,
+		message_id: String,
+	},
+}
+
+/// The room a page has open.
+enum OpenRoom {
+	/// A room the host stores: the page hears its refusals.
+	Stored { room_id: String, refusals: Refusals },
+	/// A room whose product keeps its messages: the core's screen of it.
+	Product {
+		room_id: String,
+		room: Arc<NativeProductRoom>,
+		events: mpsc::UnboundedReceiver<NativeProductRoomWindow>,
+	},
+}
+
+impl Drop for OpenRoom {
+	/// The screen closes with the page that showed it, even while an action
+	/// started on it still waits for the product.
+	fn drop(&mut self) {
+		if let Self::Product { room, .. } = self {
+			room.close_room();
+		}
+	}
+}
+
+impl PageOp {
+	/// The name its answer carries.
+	fn name(&self) -> &'static str {
+		match self {
+			Self::Post { .. } => "post",
+			Self::Edit { .. } => "edit",
+			Self::React { .. } => "react",
+			Self::Seen { .. } => "seen",
+			Self::Open { .. } => "open",
+			Self::Older { .. } => "older",
+			Self::Newer { .. } => "newer",
+			Self::Jump { .. } => "jump",
+			Self::Reload { .. } => "reload",
+			Self::Delete { .. } => "delete",
+			Self::Reactions { .. } => "reactions",
+		}
+	}
+
+	/// The page's number for it. `open` has none.
+	fn req_id(&self) -> u64 {
+		match self {
+			Self::Open { .. } => 0,
+			Self::Post { req_id, .. } |
+			Self::Edit { req_id, .. } |
+			Self::React { req_id, .. } |
+			Self::Seen { req_id, .. } |
+			Self::Older { req_id, .. } |
+			Self::Newer { req_id, .. } |
+			Self::Jump { req_id, .. } |
+			Self::Reload { req_id, .. } |
+			Self::Delete { req_id, .. } |
+			Self::Reactions { req_id, .. } => *req_id,
+		}
+	}
+
+	/// The room it is about.
+	fn room_id(&self) -> &str {
+		match self {
+			Self::Post { room_id, .. } |
+			Self::Edit { room_id, .. } |
+			Self::React { room_id, .. } |
+			Self::Seen { room_id, .. } |
+			Self::Open { room_id } |
+			Self::Older { room_id, .. } |
+			Self::Newer { room_id, .. } |
+			Self::Jump { room_id, .. } |
+			Self::Reload { room_id, .. } |
+			Self::Delete { room_id, .. } |
+			Self::Reactions { room_id, .. } => room_id,
+		}
+	}
+}
+
+/// Hands what the core's screen of a product room shows to the page
+/// connection that opened it.
+struct WindowRelay(mpsc::UnboundedSender<NativeProductRoomWindow>);
+
+impl NativeProductRoomObserver for WindowRelay {
+	fn on_window(&self, window: NativeProductRoomWindow) {
+		let _ = self.0.unbounded_send(window);
+	}
+
+	fn on_closed(&self) {
+		self.0.close_channel();
+	}
 }
 
 /// The rooms of the product as the page draws them, in chat list order, and
@@ -285,7 +434,7 @@ impl Shown {
 }
 
 /// The refusals of the room a page has open.
-type Refusals = futures::channel::mpsc::UnboundedReceiver<NativeChatRefusal>;
+type Refusals = mpsc::UnboundedReceiver<NativeChatRefusal>;
 
 impl ChatSurface {
 	/// Build a page over the rooms of `product_id` in the store of `chat`,
@@ -297,13 +446,32 @@ impl ChatSurface {
 		product_id: ProductId,
 	) -> Arc<Self> {
 		Arc::new(Self {
-			store: chat.store.clone(),
+			store: chat.store().clone(),
 			log: chat.log.clone(),
 			worker_bundle,
+			engine: DevWorkerEngine::new(product_id.clone()),
 			product_id,
 			workers: Mutex::new(Workers::default()),
 			connected: watch::channel(0).0,
 		})
+	}
+
+	/// Bind the chat store and Worker engine to the runtime that serves the page.
+	///
+	/// Call once before accepting connections. Refuse startup if another
+	/// runtime owns the store or the host already has a Worker engine.
+	pub fn install(&self, host: &Arc<HostRuntime<SigningHost>>) -> Result<()> {
+		anyhow::ensure!(
+			host.install_chat_user_actions(self.store.clone()),
+			"dev chat store already has a user action handler"
+		);
+		anyhow::ensure!(self.engine.install(host), "dev host already has a Worker engine");
+		Ok(())
+	}
+
+	/// The engine that ties the page's Worker connections to the core.
+	pub fn engine(&self) -> &Arc<DevWorkerEngine> {
+		&self.engine
 	}
 
 	/// The worker bundle the page boots, if one was configured.
@@ -318,7 +486,7 @@ impl ChatSurface {
 	}
 
 	fn lock_workers(&self) -> std::sync::MutexGuard<'_, Workers> {
-		self.workers.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+		self.workers.lock().expect("worker registry lock poisoned")
 	}
 
 	/// Deliver the page's actions to `worker` until the returned attachment
@@ -355,14 +523,15 @@ impl ChatSurface {
 	}
 
 	/// Serve one page connection: send the snapshot, then every change of the
-	/// store, of the workers and of the refusals of the open room, and apply
-	/// each operation the page sends.
+	/// store, of the workers and of the open room, and apply each operation
+	/// the page sends.
 	pub async fn serve_ws<S>(self: &Arc<Self>, ws: WebSocketStream<S>) -> Result<()>
 	where
 		S: AsyncRead + AsyncWrite + Unpin,
 	{
 		let (mut write, mut read) = ws.split();
 		let mut connected = self.connected.subscribe();
+		let mut worker_states = self.engine.observe();
 		let revision = self.store.commit_revision().await?;
 		let view = self.view().await?;
 		let workers = *connected.borrow_and_update();
@@ -370,7 +539,8 @@ impl ChatSurface {
 		let mut shown = Shown::default();
 		// The snapshot carries the whole view.
 		shown.advance(revision, view);
-		let mut open: Option<(String, Refusals)> = None;
+		let mut open: Option<OpenRoom> = None;
+		let (later, mut answers) = mpsc::unbounded();
 		let mut poll = tokio::time::interval(STORE_POLL);
 		poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
 		loop {
@@ -382,16 +552,12 @@ impl ChatSurface {
 					}
 					vec![json!({ "kind": "workers", "connected": *connected.borrow_and_update() })]
 				},
-				refusal = next_refusal(&mut open) => match refusal {
-					Some((room_id, refusal)) => vec![refusal_json(&room_id, &refusal)],
-					None => {
-						open = None;
-						continue;
-					},
-				},
+				state = next_worker_state(&mut worker_states) => vec![worker_state_json(&state)],
+				event = next_open_event(&mut open) => vec![event],
+				Some(answer) = answers.next() => vec![answer],
 				message = read.next() => match message {
 					Some(Ok(Message::Text(text))) => {
-						let reply = self.apply(&text, &mut open).await;
+						let reply = self.apply(&text, &mut open, &later).await;
 						// The change first, so the page draws it before it
 						// reads the answer.
 						let mut frames = self.changes(&mut shown).await;
@@ -458,6 +624,9 @@ impl ChatSurface {
 		for index in chat_list_order(keys) {
 			let (room, row) = (&rooms[index as usize], &rows[index as usize]);
 			view.rooms.push(room_json(room, row));
+			if room.config.product_source {
+				continue;
+			}
 			let messages = self.store.messages(&self.product_id, &room.room_id, None, None).await?;
 			view.messages
 				.push((room.room_id.clone(), messages.iter().map(message_json).collect()));
@@ -486,35 +655,92 @@ impl ChatSurface {
 	}
 
 	/// Apply one page operation, and answer the reply that names its request,
-	/// if it has one.
-	async fn apply(&self, text: &str, open: &mut Option<(String, Refusals)>) -> Option<Value> {
+	/// if it answers now. An operation on the core's screen of a room whose
+	/// product keeps its messages waits for the product without holding the
+	/// page: its answer goes to `later` when it comes, and the window keeps
+	/// arriving meanwhile, as on a phone.
+	async fn apply(
+		&self,
+		text: &str,
+		open: &mut Option<OpenRoom>,
+		later: &mpsc::UnboundedSender<Value>,
+	) -> Option<Value> {
 		let op = match serde_json::from_str::<PageOp>(text) {
 			Ok(op) => op,
 			Err(error) => return Some(error_reply(None, format!("malformed op: {error}"))),
 		};
-		let (name, req_id, changed) = match op {
-			PageOp::Open { room_id } => {
-				let refusals = self.store.subscribe_refusals(&self.product_id, &room_id);
-				*open = Some((room_id, refusals));
-				return None;
+		if let PageOp::Open { room_id } = op {
+			// The screen of the room open before closes first, as a phone
+			// shows one room at a time.
+			*open = None;
+			return match self.open_room(room_id.clone()).await {
+				Ok(room) => {
+					*open = Some(room);
+					None
+				},
+				Err(reason) => {
+					Some(json!({ "kind": "error", "roomId": room_id, "message": reason }))
+				},
+			};
+		}
+		let (name, req_id) = (op.name(), op.req_id());
+		match open {
+			Some(OpenRoom::Stored { room_id, .. } | OpenRoom::Product { room_id, .. })
+				if room_id.as_str() != op.room_id() =>
+			{
+				return Some(error_reply(Some(req_id), "room is no longer open".to_owned()));
 			},
-			PageOp::Post { req_id, room_id, text, reply_to } => {
-				("post", req_id, self.post(&room_id, text, reply_to).await)
+			Some(OpenRoom::Product { room, .. }) => {
+				return on_product_room(self, op, Arc::clone(room), later);
 			},
-			PageOp::Edit { req_id, room_id, message_id, text } => {
-				("edit", req_id, self.edit(&room_id, &message_id, text).await)
-			},
-			PageOp::React { req_id, room_id, message_id, emoji, placed } => {
-				("react", req_id, self.react(&room_id, &message_id, &emoji, placed).await)
-			},
-			PageOp::Seen { req_id, room_id, message_id } => {
-				("seen", req_id, self.seen(&room_id, &message_id).await)
-			},
-		};
-		Some(match changed {
+			Some(OpenRoom::Stored { .. }) | None => {},
+		}
+		Some(match self.on_host_room(op).await {
 			Ok(ok) => answer_ok(name, req_id, ok),
 			Err(reason) => error_reply(Some(req_id), reason),
 		})
+	}
+
+	/// Apply `op` in a room the host stores.
+	async fn on_host_room(&self, op: PageOp) -> Result<Value, String> {
+		match op {
+			PageOp::Post { room_id, text, reply_to, .. } => {
+				self.post(&room_id, text, reply_to).await
+			},
+			PageOp::Edit { room_id, message_id, text, .. } => {
+				self.edit(&room_id, &message_id, text).await
+			},
+			PageOp::React { room_id, message_id, emoji, placed, .. } => {
+				self.react(&room_id, &message_id, &emoji, placed).await
+			},
+			PageOp::Seen { room_id, message_id, .. } => self.seen(&room_id, &message_id).await,
+			op => Err(format!(
+				"room {:?} is not open as a room whose product keeps its messages; only such a room pages, jumps, deletes and tells who reacted",
+				op.room_id()
+			)),
+		}
+	}
+
+	/// Open `room_id` as a phone opens it: the core's screen of a room whose
+	/// product keeps its messages, or the refusals of a room the host stores.
+	async fn open_room(&self, room_id: String) -> Result<OpenRoom, String> {
+		let room = self
+			.store
+			.room(&self.product_id, &room_id)
+			.await
+			.map_err(|error| refused(&room_id, error))?
+			.ok_or_else(|| refused(&room_id, ChatStoreError::UnknownRoom))?;
+		if !room.config.product_source {
+			let refusals = self.store.subscribe_refusals(&self.product_id, &room_id);
+			return Ok(OpenRoom::Stored { room_id, refusals });
+		}
+		let (relay, events) = mpsc::unbounded();
+		let room = self
+			.store
+			.open_product_room(&self.product_id, &room_id, Arc::new(WindowRelay(relay)))
+			.await
+			.map_err(|error| refused(&room_id, error))?;
+		Ok(OpenRoom::Product { room_id, room, events })
 	}
 
 	/// Keep a text the user sent. Exactly one of the host and the core tells
@@ -539,7 +765,7 @@ impl ChatSurface {
 		self.log.user_message(
 			&self.product_id,
 			room_id,
-			&sent.message.message_id,
+			Some(&sent.message.message_id),
 			&sent.message.body,
 			reply_to.as_deref(),
 		);
@@ -643,15 +869,106 @@ impl ChatSurface {
 	}
 }
 
-/// The next refusal of the open room. With no room open, it never comes.
-async fn next_refusal(
-	open: &mut Option<(String, Refusals)>,
-) -> Option<(String, NativeChatRefusal)> {
-	match open {
-		Some((room_id, refusals)) => {
-			refusals.next().await.map(|refusal| (room_id.clone(), refusal))
+/// What the open room tells the page next: a refusal of a room the host
+/// stores, the window of a room whose product keeps its messages, or that the
+/// core closed that window. With no room open, it never comes.
+async fn next_open_event(open: &mut Option<OpenRoom>) -> Value {
+	loop {
+		let event = match open.as_mut() {
+			None => std::future::pending().await,
+			Some(OpenRoom::Stored { room_id, refusals }) => {
+				refusals.next().await.map(|refusal| refusal_json(room_id, &refusal))
+			},
+			Some(OpenRoom::Product { room_id, events, .. }) => match events.next().await {
+				Some(window) => Some(window_json(room_id, &window)),
+				// The room no longer keeps its messages in the product, or
+				// is gone: the page opens it again.
+				None => {
+					let closed = json!({ "kind": "roomClosed", "roomId": room_id });
+					*open = None;
+					return closed;
+				},
+			},
+		};
+		match event {
+			Some(event) => return event,
+			None => *open = None,
+		}
+	}
+}
+
+/// Apply `op` on the core's screen of a room whose product keeps its
+/// messages. What waits for the product answers through `later`.
+fn on_product_room(
+	surface: &ChatSurface,
+	op: PageOp,
+	room: Arc<NativeProductRoom>,
+	later: &mpsc::UnboundedSender<Value>,
+) -> Option<Value> {
+	let (name, req_id) = (op.name(), op.req_id());
+	let answer: BoxFuture<'static, Value> = match op {
+		PageOp::Seen { message_id, .. } => {
+			room.mark_seen(vec![message_id]);
+			return Some(answer_ok(name, req_id, json!({ "type": "Seen" })));
 		},
-		None => std::future::pending().await,
+		PageOp::Reload { .. } => {
+			room.reload();
+			return Some(answer_ok(name, req_id, json!({ "type": "Reloading" })));
+		},
+		PageOp::Post { room_id, text, reply_to, .. } => {
+			let log = Arc::clone(&surface.log);
+			let product = surface.product_id.clone();
+			async move {
+				let outcome = room.send_text(text.clone(), reply_to.clone()).await;
+				if outcome == NativeProductRoomActionOutcome::Done && log.is_on() {
+					let body = ChatMessageBody::Text { text };
+					log.user_message(&product, &room_id, None, &body, reply_to.as_deref());
+				}
+				outcome_json(outcome)
+			}
+			.boxed()
+		},
+		PageOp::Edit { message_id, text, .. } => {
+			async move { outcome_json(room.edit(message_id, text).await) }.boxed()
+		},
+		PageOp::React { message_id, emoji, .. } => {
+			async move { outcome_json(room.toggle_reaction(message_id, emoji).await) }.boxed()
+		},
+		PageOp::Delete { message_id, .. } => {
+			async move { outcome_json(room.delete(message_id).await) }.boxed()
+		},
+		PageOp::Reactions { message_id, .. } => {
+			async move { reactions_json(room.reactions(message_id).await) }.boxed()
+		},
+		PageOp::Older { .. } => async move { page_json(room.load_older().await) }.boxed(),
+		PageOp::Newer { .. } => async move { page_json(room.load_newer().await) }.boxed(),
+		PageOp::Jump { message_id, .. } => {
+			async move { json!({ "found": room.jump_to(message_id).await }) }.boxed()
+		},
+		// `apply` opens a room before it gets here.
+		PageOp::Open { .. } => return None,
+	};
+	let later = later.clone();
+	tokio::spawn(async move {
+		let ok = answer.await;
+		let _ = later.unbounded_send(answer_ok(name, req_id, ok));
+	});
+	None
+}
+
+/// The next state of the page's Worker, as the core sees it. Without an
+/// installed engine, it never comes.
+async fn next_worker_state(
+	states: &mut Option<mpsc::UnboundedReceiver<WorkerState>>,
+) -> WorkerState {
+	loop {
+		match states.as_mut() {
+			None => std::future::pending().await,
+			Some(receiver) => match receiver.next().await {
+				Some(state) => return state,
+				None => *states = None,
+			},
+		}
 	}
 }
 
@@ -781,17 +1098,125 @@ fn message_json(message: &NativeChatMessage) -> Value {
 		"status": status_name(message.status),
 		"replyTo": message.reply_to_message_id,
 		"editedAt": message.edited_at,
-		"reactions": message.reactions.iter().map(|reaction| json!({
-			"emoji": reaction.emoji,
-			"count": reaction.count,
-			"reactedByUser": reaction.reacted_by_user,
-			"unseen": reaction.unseen,
-		})).collect::<Vec<_>>(),
+		"reactions": summaries_json(&message.reactions),
 		"preview": preview_text(&message.body),
 		"request": message.request,
 		"unread": message.unread,
 		"order": message.order,
 	})
+}
+
+/// The page's view of one message of the window of a room whose product
+/// keeps its messages. The window holds them in display order, so they carry
+/// no `order`. `quote` is the line of the quoted message, which the window
+/// may not hold.
+fn window_message_json(entry: &NativeProductRoomMessage) -> Value {
+	let message = &entry.message;
+	json!({
+		"messageId": message.message_id,
+		"origin": message.origin.participant_id,
+		"timestamp": message.timestamp,
+		"body": body_json(&message.body),
+		"status": status_name(message.status),
+		"replyTo": message.reply.as_ref().map(|reply| &reply.message_id),
+		"quote": message
+			.reply
+			.as_ref()
+			.and_then(|reply| reply.preview.as_ref())
+			.map(|preview| preview_text(&preview.body)),
+		"editedAt": message.edited_at,
+		"reactions": summaries_json(&message.reactions),
+		"preview": preview_text(&message.body),
+		"request": message.request,
+		"unread": entry.unread,
+	})
+}
+
+fn summaries_json(reactions: &[ChatReactionSummary]) -> Vec<Value> {
+	reactions
+		.iter()
+		.map(|reaction| {
+			json!({
+				"emoji": reaction.emoji,
+				"count": reaction.count,
+				"reactedByUser": reaction.reacted_by_user,
+				"unseen": reaction.unseen,
+			})
+		})
+		.collect()
+}
+
+/// What the core's screen of a room whose product keeps its messages shows:
+/// its messages, oldest first, whether each end has more, and whether the
+/// product answers.
+fn window_json(room_id: &str, window: &NativeProductRoomWindow) -> Value {
+	let edge = |edge: NativeProductRoomEdge| match edge {
+		NativeProductRoomEdge::Loading => "Loading",
+		NativeProductRoomEdge::More => "More",
+		NativeProductRoomEdge::End => "End",
+		NativeProductRoomEdge::Failed => "Failed",
+	};
+	json!({
+		"kind": "window",
+		"roomId": room_id,
+		"messages": window.messages.iter().map(window_message_json).collect::<Vec<_>>(),
+		"older": edge(window.older),
+		"newer": edge(window.newer),
+		"readiness": match window.readiness {
+			NativeProductRoomReadiness::Loading => "Loading",
+			NativeProductRoomReadiness::Ready => "Ready",
+			NativeProductRoomReadiness::Unavailable => "Unavailable",
+		},
+	})
+}
+
+/// How an action of the user in a room whose product keeps its messages
+/// ended. A refusal is an answer of the product, not a failure of the host.
+fn outcome_json(outcome: NativeProductRoomActionOutcome) -> Value {
+	match outcome {
+		NativeProductRoomActionOutcome::Done => json!({ "outcome": "Done" }),
+		NativeProductRoomActionOutcome::Refused { reason } => {
+			json!({ "outcome": "Refused", "reason": reason })
+		},
+		NativeProductRoomActionOutcome::Unknown => json!({ "outcome": "Unknown" }),
+	}
+}
+
+fn page_json(page: NativeProductRoomPage) -> Value {
+	match page {
+		NativeProductRoomPage::Added { count } => json!({ "page": "Added", "count": count }),
+		NativeProductRoomPage::End => json!({ "page": "End" }),
+		NativeProductRoomPage::Busy => json!({ "page": "Busy" }),
+		NativeProductRoomPage::Failed => json!({ "page": "Failed" }),
+		NativeProductRoomPage::Unavailable => json!({ "page": "Unavailable" }),
+	}
+}
+
+fn reactions_json(reactions: NativeProductRoomReactions) -> Value {
+	match reactions {
+		NativeProductRoomReactions::Reactions { reactions } => json!({
+			"type": "Reactions",
+			"reactions": reactions
+				.iter()
+				.map(|reaction| json!({
+					"participantId": reaction.participant_id,
+					"emoji": reaction.emoji,
+					"timestamp": reaction.timestamp,
+				}))
+				.collect::<Vec<_>>(),
+		}),
+		NativeProductRoomReactions::NotAvailable => json!({ "type": "NotAvailable" }),
+		NativeProductRoomReactions::Failed => json!({ "type": "Failed" }),
+	}
+}
+
+fn worker_state_json(state: &WorkerState) -> Value {
+	let state = match state {
+		WorkerState::Idle => "Idle",
+		WorkerState::Pending => "Pending",
+		WorkerState::Running { .. } => "Running",
+	};
+	json!({ "kind": "workerState", "state": state })
 }
 
 /// The name a status has on the wire.

@@ -87,6 +87,13 @@ fn selection(product_id: &str) -> Arc<ProductSelection> {
 }
 
 fn signing_runtime() -> Result<Arc<dyn ProductRuntimeFactory>> {
+	let executor = tokio::runtime::Builder::new_current_thread().build()?;
+	let spawner = Spawner::new(executor.handle().clone());
+	executor.shutdown_background();
+	Ok(signing_host(spawner)?)
+}
+
+fn signing_host(spawner: Spawner) -> Result<Arc<HostRuntime<SigningHost>>> {
 	let network = crate::network::Network::default().bundled_stack(ChainBackend::Rpc);
 	let platform = crate::platform::CliPlatform::new(
 		&network,
@@ -104,9 +111,6 @@ fn signing_runtime() -> Result<Arc<dyn ProductRuntimeFactory>> {
 		truapi::platform::PlatformInfo { kind: Some("test".into()), version: None },
 		network.core_stack(),
 	)?;
-	let executor = tokio::runtime::Builder::new_current_thread().build()?;
-	let spawner = Spawner::new(executor.handle().clone());
-	executor.shutdown_background();
 	Ok(Arc::new(HostRuntime::<SigningHost>::new(platform, config, spawner)))
 }
 
@@ -309,6 +313,7 @@ async fn disconnect_cancels_pending_dispatch_and_disposes_runtime() -> Result<()
 		let result = drive_connection(
 			websocket,
 			server_runtime,
+			None,
 			None,
 			product_updates,
 			outbound_tx,
@@ -702,6 +707,15 @@ impl ProductRuntimeFactory for KindRecordingFactory {
 		self.kinds.lock().expect("kind mutex poisoned").push(product.execution_kind);
 		self.inner.product_runtime(product, sink)
 	}
+
+	fn worker_runtime(
+		&self,
+		execution: &Arc<WorkerExecution>,
+		sink: Arc<dyn FrameSink>,
+	) -> Result<ProductRuntime, WorkerOpenError> {
+		self.kinds.lock().expect("kind mutex poisoned").push(ExecutableKind::Worker);
+		self.inner.worker_runtime(execution, sink)
+	}
 }
 
 /// A dev chat page over an empty store. Keep the store while the page serves.
@@ -734,8 +748,12 @@ async fn http_get(target: &str, surface: Option<Arc<ChatSurface>>) -> Result<(So
 #[tokio::test]
 async fn only_a_surface_opens_the_worker_path_as_a_worker() -> Result<()> {
 	async fn open_worker_path(surface: Option<Arc<ChatSurface>>) -> Result<Vec<ExecutableKind>> {
+		let host = signing_host(Spawner::new(tokio::runtime::Handle::current()))?;
+		if let Some(surface) = &surface {
+			surface.install(&host)?;
+		}
 		let factory = Arc::new(KindRecordingFactory {
-			inner: signing_runtime()?,
+			inner: host,
 			kinds: std::sync::Mutex::new(Vec::new()),
 		});
 		let (address, server) = start_tcp_server_with(factory.clone(), surface.clone()).await?;
@@ -764,16 +782,89 @@ async fn only_a_surface_opens_the_worker_path_as_a_worker() -> Result<()> {
 }
 
 #[tokio::test]
+async fn closing_a_worker_cancels_a_blocked_write() -> Result<()> {
+	use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
+
+	let (mut peer, stream) = tokio::io::duplex(64);
+	let socket = WebSocketStream::from_raw_socket(stream, Role::Server, None).await;
+	let product = selection("localhost:3000");
+	let (outbound, frames) = mpsc::unbounded_channel();
+	outbound.send(Message::Binary(vec![1; 4096]))?;
+	let (close, closed) = watch::channel(false);
+	let server = tokio::spawn(drive_connection(
+		socket,
+		Arc::new(PendingRuntime::default()),
+		None,
+		Some(closed),
+		product.subscribe(),
+		outbound,
+		frames,
+	));
+	tokio::time::timeout(Duration::from_secs(1), peer.read_u8()).await??;
+	close.send_replace(true);
+	tokio::time::timeout(Duration::from_secs(1), server).await???;
+	Ok(())
+}
+
+/// With the page's engine installed, a `/worker` connection serves the
+/// core's attempt and holds the Worker. Closing it must end the connection,
+/// or the core would hold a Worker no page runs.
+#[tokio::test]
+async fn a_worker_connection_the_core_tracks_ends_with_its_socket() -> Result<()> {
+	use parity_scale_codec::Encode;
+	use truapi::{WIRE_CODEC_VERSION, WorkerState, frame, latest, versioned};
+
+	let host = signing_host(Spawner::new(tokio::runtime::Handle::current()))?;
+	let (_chat, page) = dev_page(None).await?;
+	page.install(&host)?;
+	let served = ProductId::for_test("localhost:3000");
+
+	let (address, server) = start_tcp_server_with(host.clone(), Some(page.clone())).await?;
+	let stream = TcpStream::connect(address).await?;
+	let page_id = page.engine().new_page().await?;
+	let url = format!("ws://{address}/worker?{page_id}");
+	let (mut websocket, _) = client_async(url, stream).await?;
+	tokio::time::timeout(Duration::from_secs(1), async {
+		while page.connected_workers() != 1 {
+			tokio::task::yield_now().await;
+		}
+	})
+	.await?;
+	assert_eq!(host.workers().state(&served), WorkerState::Pending, "the socket holds it");
+	let ids = frame::request_ids("system_handshake").expect("known request method");
+	let request = versioned::system::HostHandshakeRequest::V1(latest::HostHandshakeRequest {
+		codec_version: WIRE_CODEC_VERSION,
+	});
+	let handshake = frame::ProtocolMessage {
+		request_id: "handshake".into(),
+		payload: frame::Payload {
+			trait_id: ids.trait_id,
+			method_id: ids.method_id,
+			message_type: frame::MESSAGE_TYPE_REQUEST,
+			value: request.encode(),
+		},
+	};
+	websocket.send(Message::Binary(handshake.encode())).await?;
+	tokio::time::timeout(Duration::from_secs(1), async {
+		while !matches!(host.workers().state(&served), WorkerState::Running { .. }) {
+			tokio::task::yield_now().await;
+		}
+	})
+	.await?;
+
+	drop(websocket);
+	tokio::time::timeout(Duration::from_secs(1), server).await???;
+	assert_eq!(host.workers().state(&served), WorkerState::Idle);
+	Ok(())
+}
+
+#[tokio::test]
 async fn the_worker_bridge_script_dials_the_worker_endpoint() -> Result<()> {
 	let (_chat, page) = dev_page(None).await?;
 	let (address, script) = http_get(chat_surface::WORKER_BOOTSTRAP_PATH, Some(page)).await?;
 	assert!(script.starts_with("HTTP/1.1 200 OK\r\n"), "{script}");
-	assert!(
-		script.contains(&format!(
-			r#"window.__truapi_localhost = {{ url: "ws://{address}/worker" }};"#
-		)),
-		"{script}"
-	);
+	let prefix = format!(r#"window.__truapi_localhost = {{ url: "ws://{address}/worker?page="#);
+	assert!(script.contains(&prefix), "{script}");
 
 	let (_, without) = http_get(chat_surface::WORKER_BOOTSTRAP_PATH, None).await?;
 	assert!(without.starts_with("HTTP/1.1 404 Not Found"), "{without}");

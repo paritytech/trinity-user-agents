@@ -78,13 +78,15 @@ impl ChatLog {
 		}));
 	}
 
-	/// A message the user sent from the chat page, under the id the host gave
-	/// it. `reply_to` is the id of the message it quotes.
+	/// A message accepted from the chat page.
+	///
+	/// The host returns an id for a stored message. A product room answers
+	/// only with an outcome, so its transcript has no message id.
 	pub fn user_message(
 		&self,
 		product_id: &ProductId,
 		room_id: &str,
-		message_id: &str,
+		message_id: Option<&str>,
 		body: &ChatMessageBody,
 		reply_to: Option<&str>,
 	) {

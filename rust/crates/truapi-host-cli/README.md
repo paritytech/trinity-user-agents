@@ -284,11 +284,18 @@ The frame port then also serves:
 | `GET /chat`                | The chat page. It boots the worker from the two routes below when a bundle is configured.                                 |
 | `GET /worker/bootstrap.js` | The bridge script, pointed at `/worker`.                                                                                  |
 | `GET /worker/index.js`     | The bundle, read from disk on every request so a `vite build --watch` output is always current. A 404 when it is missing. |
-| `WS /worker`               | A product frame socket for the same product and session, opened as a `Worker`.                                            |
+| `WS /worker`               | A product frame socket for the same product and session, opened as the core's `Worker` (see below).                       |
 | `WS /chat/ws`              | The page's view of the chat, as JSON text frames.                                                                         |
 
-The worker boots with the page, so reloading the page restarts the worker. The
-page is the chat screen of a phone, drawn from what the store keeps for the
+The newest page starts the worker. Its bridge gets a page-specific `/worker`
+URL so a displaced tab cannot reconnect and replace it. Reload the page to
+restart the worker. The connection holds the worker open in the core. The
+header shows the connection count and the core's state: `Pending` until the
+handshake succeeds, then `Running`. When the connection closes, the worker
+returns to `Idle` unless another consumer, such as an open room, still needs
+it. In that case the core waits for a new connection.
+
+The page is the chat screen of a phone, drawn from what the store keeps for the
 product that `dev` serves:
 
 - **Chat list.** Each room with its name, icon and description, in the order
@@ -304,19 +311,31 @@ product that `dev` serves:
   toggle) and a reply quote that jumps to its message. A room with no messages
   shows the empty-room text of the product.
 - **Menus.** The message menu has Copy, Reply, Edit for your own text and
-  React.
+  React. In a room whose product keeps its messages it also has Delete for
+  your own message, and Who reacted when the room declares
+  `reactionDetails`.
 - **Footer.** `TextInput`, `Empty`, or a docked `Card`, which the page shows
   as no input.
 
-What you do goes to the store as a phone sends it, so the product hears of it
-the same way. In a room the product registered with
+In a host-stored room the product registered with
 `chat.registerUserActions()`, the core sends your message, edit, reaction or
 `Seen` to the worker as a `userAction`, and your message stays `Preparing`
 until the worker answers. A refusal fails the message or undoes the change,
 and the page shows the reason the product gave while the room is open. In
-any other room, the store keeps your change and the page sends your message
-to every live worker as `MessagePosted` on `chat.actionSubscribe()`, with peer
-`native`. `?room=<id>` opens a room as soon as the product declares it.
+other host-stored rooms, the store keeps your change and the page sends your
+message to every live worker as `MessagePosted` on `chat.actionSubscribe()`,
+with peer `native`. `?room=<id>` opens a room as soon as the product declares it.
+
+For a `productSource` room, the core requests pages from the worker and the
+browser shows the resulting messages in order. Scroll to either end or use the
+buttons there to load another page. A failed page offers Retry. Click a reply
+quote to load and show its message. Your message appears on confirmation,
+and your edits and reactions show at once and are undone when the worker
+refuses them. The page shows the reason of a refusal, and says so when the
+host cannot tell whether the worker took an action. When the worker does not
+answer, the room keeps the messages on screen and offers to ask again. These
+rooms need no `chat.registerUserActions()`. This build of the core still
+refuses to create `productSource` rooms.
 
 The store keeps what a chat store of the core keeps. It refuses a
 first-version `Actions`, `RichText`, `File` or reaction message from the
@@ -326,8 +345,9 @@ product, so the page draws no action buttons, and it sends no
 Set `TRUAPI_CHAT_LOG=<file>` to have `dev` write what the store took from the
 core (rooms, bots, messages, declarations and feed updates) and the messages
 you send from the page, one JSON object per line. Each line names the product
-it belongs to. A request the store refused is not written. Without the
-variable, `dev` writes no such file.
+it belongs to. A request the store refused is not written. For product rooms,
+only a confirmed send is logged, with `messageId: null` because the core
+returns an outcome, not an ID. Without the variable, `dev` writes no such file.
 
 The worker runs as a module script in the page, so its console is the page's.
 The **Logs** pane shows it: every line levelled from its `[INF]`/`[WRN]`/`[ERR]`
@@ -338,14 +358,20 @@ remembered across reloads.
 On `/chat/ws` the host sends a `snapshot` (the rooms with their declarations
 and chat list row, and their messages) first, then `rooms` when a room or the
 list changes, `message` or `messageDeleted` as messages change, `refusal` for
-the room the page opened, and `workers` whenever a worker connects or
-disconnects. The page sends one operation per thing a person does: `post`
-(with an optional `replyTo`), `edit`, `react`, `seen`, and `open` for the room
-on screen. Each operation but `open` carries the page's `reqId`, and so does
-its `answer`. The answer of a post or an edit carries the stored message, and
+the room the page opened, `window` for an open room whose product keeps its
+messages, `roomClosed` when that room no longer does or is gone, `workers`
+whenever a worker connects or disconnects, and `workerState` as the core's
+state of the Worker changes. The page sends one operation per thing a person
+does: `post` (with an optional `replyTo`), `edit`, `react`, `seen`, and `open`
+for the room on screen; in an open room whose product keeps its messages also
+`older`, `newer`, `jump`, `reload`, `delete` and `reactions`. Each operation
+but `open` carries the page's `reqId`, and so does its `answer`. In a room the
+host stores, the answer of a post or an edit carries the stored message, and
 the answer of a post also the `route` the store chose; a post the host sends
 itself also carries the number of workers that took it, where 0 means none is
-connected. A refusal is an `error` with the same `reqId`. Without
+connected. In a room whose product keeps its messages, the answer of an action
+carries its `outcome` (`Done`, `Refused` with the reason, or `Unknown`). A
+refusal of the host is an `error` with the same `reqId`. Without
 `--worker-bundle` the page still shows the chat, but no worker serves it.
 Other host modes serve none of these routes, and every plain HTTP route
 refuses a peer that is not on this machine.

@@ -25,6 +25,7 @@ mod chat_log;
 mod chat_surface;
 mod cleartext_storage;
 mod contacts;
+mod dev_worker;
 mod dotns_read;
 mod file_access;
 mod frame_server;
@@ -1570,13 +1571,13 @@ async fn run_signing_host(
 		let serve_deeplink = args.deeplink.clone();
 		let serve_frame_url = frame_url.clone();
 		let auto_accept = args.auto_accept;
-		if let Some(dev) = &args.dev_chat {
-			// The store hands its user actions to one runtime only, and
-			// `ensure_signer` can build the runtime again. Install them in the
-			// runtime that serves from here on, before a worker can connect
-			// and register a room.
+		if let Some(surface) = &dev_surface {
+			// The store hands its user actions to one runtime only, the core
+			// takes one worker engine, and `ensure_signer` can build the
+			// runtime again. Install both in the runtime that serves from here
+			// on, before a worker can connect and register a room.
 			ensure_signer(&mut session).await?;
-			session.runtime.install_chat_user_actions(dev.chat.store().clone());
+			surface.install(&session.runtime)?;
 		}
 		let code = with_frame_server(
 			runtime_for_frames,
