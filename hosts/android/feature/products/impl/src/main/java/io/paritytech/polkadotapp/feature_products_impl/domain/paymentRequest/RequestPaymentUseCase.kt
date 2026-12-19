@@ -17,7 +17,6 @@ import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.PaymentAuthe
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.TotalBalanceUseCase
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.ProductPermissionGuard
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.ProductPermission
-import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
@@ -64,8 +63,7 @@ class RealRequestPaymentUseCase @Inject constructor(
     private val totalBalanceUseCase: TotalBalanceUseCase,
     private val permissionGuard: ProductPermissionGuard,
     private val recyclingStrategySettings: CoinageRecyclingStrategySettings,
-    private val paymentRequestContextHolder: PaymentRequestContextHolder,
-    private val productsRouter: ProductsRouter,
+    private val paymentRequestPrompts: PaymentRequestPrompts,
     private val paymentAuthenticationUseCase: PaymentAuthenticationUseCase,
 ) : RequestPaymentUseCase {
     override suspend fun requestPayment(
@@ -119,14 +117,8 @@ class RealRequestPaymentUseCase @Inject constructor(
 
     private suspend fun prompt(productId: ProductId, amount: Balance, step: PaymentRequestStep): Result<Unit> {
         val context = PaymentRequestContext(productId = productId, amount = amount, step = step)
-        paymentRequestContextHolder.set(context)
 
-        if (!productsRouter.openPaymentRequestPrompt()) {
-            paymentRequestContextHolder.clear(context)
-            return Result.failure(PaymentRequestError.Rejected())
-        }
-
-        return when (context.awaitDecision()) {
+        return when (paymentRequestPrompts.show(context).await()) {
             PaymentRequestContext.Decision.Approved -> Result.success(Unit)
             PaymentRequestContext.Decision.Rejected -> Result.failure(PaymentRequestError.Rejected())
         }

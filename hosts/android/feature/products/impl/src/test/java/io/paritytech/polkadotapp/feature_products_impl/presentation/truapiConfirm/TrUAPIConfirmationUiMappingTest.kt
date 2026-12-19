@@ -7,8 +7,8 @@ import org.junit.Test
 import uniffi.truapi.HonourAction
 import uniffi.truapi.HonourDirection
 import uniffi.truapi.HonourNotice
-import uniffi.truapi.HonourVoteRemoval
 import uniffi.truapi.HonourSheet
+import uniffi.truapi.HonourVoteRemoval
 import uniffi.truapi.ProductId
 import kotlin.time.Instant
 import io.paritytech.polkadotapp.common.R as RCommon

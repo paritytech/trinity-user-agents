@@ -1,6 +1,5 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.topUpRequest
 
-import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
 import javax.inject.Inject
 
 /**
@@ -11,8 +10,7 @@ import javax.inject.Inject
  * answered. Only the two unhappy endings are worth a prompt — a top-up that simply worked says nothing.
  */
 class TopUpAcknowledgementPresenter @Inject constructor(
-    private val contextHolder: TopUpRequestContextHolder,
-    private val productsRouter: ProductsRouter,
+    private val prompts: TopUpRequestPrompts,
 ) {
     suspend fun acknowledge(operation: TopUpOperation, outcome: TopUpStatus) {
         val acknowledgement = when (outcome) {
@@ -27,9 +25,6 @@ class TopUpAcknowledgementPresenter @Inject constructor(
             else -> return
         }
 
-        val context = TopUpRequestContext(acknowledgement)
-        contextHolder.set(context)
-        productsRouter.openTopUpRequestPrompt()
-        context.awaitDismissed()
+        prompts.show(TopUpRequestContext(acknowledgement))
     }
 }

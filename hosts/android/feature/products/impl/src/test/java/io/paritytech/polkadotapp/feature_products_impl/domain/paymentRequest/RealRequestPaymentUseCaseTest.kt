@@ -24,7 +24,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.truapi.ProductId
@@ -44,8 +43,8 @@ class RealRequestPaymentUseCaseTest {
     }
     private val permissionGuard: ProductPermissionGuard = mockk()
     private val strategySettings: CoinageRecyclingStrategySettings = mockk()
-    private val holder = PaymentRequestContextHolder()
     private val router: ProductsRouter = mockk()
+    private val prompts = PaymentRequestPrompts(router)
     private val paymentAuthentication: PaymentAuthenticationUseCase = mockk()
 
     private val useCase = RealRequestPaymentUseCase(
@@ -54,8 +53,7 @@ class RealRequestPaymentUseCaseTest {
         totalBalanceUseCase = totalBalanceUseCase,
         permissionGuard = permissionGuard,
         recyclingStrategySettings = strategySettings,
-        paymentRequestContextHolder = holder,
-        productsRouter = router,
+        paymentRequestPrompts = prompts,
         paymentAuthenticationUseCase = paymentAuthentication,
     )
 
@@ -158,7 +156,6 @@ class RealRequestPaymentUseCaseTest {
         val result = useCase.requestPayment(product, id, planks(10), destination)
 
         assertTrue(result.exceptionOrNull() is PaymentRequestError.Rejected)
-        assertNull(holder.get())
         coVerify(exactly = 0) { externalPaymentService.initiatePayment(any(), any(), any()) }
     }
 
@@ -254,10 +251,10 @@ class RealRequestPaymentUseCaseTest {
 
     private fun givenUserAnswers(approve: Boolean) {
         coEvery { router.openPaymentRequestPrompt() } answers {
-            val context = requireNotNull(holder.get())
+            val context = requireNotNull(prompts.current)
             shownSteps += context.step
 
-            if (approve) context.deliverApproved() else context.deliverRejected()
+            if (approve) context.answer(PaymentRequestContext.Decision.Approved) else context.dismiss()
             true
         }
     }
