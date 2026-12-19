@@ -268,10 +268,14 @@ async function run() {
     await chip.click();
     await expect.poll(() => changes[2]).toMatchObject({ kind: "reaction", messageId: replyId, placed: false });
     await expect(chip).toHaveCount(0);
-    // An edit the store rejects stays in the input, still aimed at its message.
+    // An edit of a message that is gone stays in the input, still aimed at it. The store refuses it with an
+    // error in a room it keeps; a room the product keeps answers with the product-room refusal.
+    const refusedEdit = product
+      ? "The app did not take your edit, so it was undone."
+      : "edit: Refused: chat message not found";
     await page.evaluate(() => { state.editing = "missing-message"; renderFooter(roomOf(state.selected)); });
     await send("rejected edit");
-    await expect(page.locator("#status")).toContainText("edit:");
+    await expect(page.locator("#status")).toHaveText(refusedEdit);
     await expect(page.locator("#input")).toHaveValue("rejected edit");
     await expect(page.locator("#banner")).toContainText("Editing missing-message");
     await page.locator("#banner button").click();
@@ -325,7 +329,7 @@ async function run() {
     await page.locator("#banner button").click();
     await input.fill("typed after cancelling");
     releaseEdits();
-    await expect(page.locator("#status")).toContainText("edit:");
+    await expect(page.locator("#status")).toHaveText(refusedEdit);
     await expect(input).toHaveValue("typed after cancelling");
     await expect(banner).toBeHidden();
     await input.fill("");

@@ -993,14 +993,16 @@ function leaveEdit() {
   state.editing = null;
 }
 
-// Keep the edit in the input until the store takes it, so an edit the store
-// rejects can be sent again.
+// Keep the edit in the input while the store or the product refuses it, so
+// it can be sent again. Any other answer clears it: the edit took effect, or
+// may have, and must not go out twice.
 function editText(room, messageId, text) {
   state.posting = true;
   ask("edit", { roomId: room.roomId, messageId, text }, (frame) => {
     state.posting = false;
     const input = $("input");
-    if (!frame.error && state.editing === messageId && input.value === text) {
+    const refused = frame.error || frame.ok?.outcome === "Refused";
+    if (!refused && state.editing === messageId && input.value === text) {
       state.editing = null;
       input.value = "";
     }
