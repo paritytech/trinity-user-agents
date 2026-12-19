@@ -93,6 +93,47 @@ fn a_product_change_waiting_behind_another_answer_expires_with_its_session() {
 }
 
 #[test]
+fn a_page_started_before_outbox_settlement_cannot_erase_the_confirmed_send() {
+	let (_dir, store, ctx, generation) = kept_room();
+	let store = Arc::new(store);
+	let services = room_services();
+	let actions = services.chat_user_actions();
+	assert!(actions.install(store.clone()), "this runtime owns the store");
+	let _binding = actions.bind_outbox(&store, signed_in());
+	let worker = Arc::new(AnsweringWorker::default());
+	let (give_page, pending_page) = oneshot::channel();
+	let (accept, pending_action) = oneshot::channel();
+	*worker.pending_page.lock().unwrap() = Some(pending_page);
+	*worker.pending_action.lock().unwrap() = Some(pending_action);
+	actions.link(&ctx.product_id, 8, worker.clone());
+	actions.product_rooms_ready(&ctx.product_id, [8]);
+	let screen = Arc::new(Screen::default());
+	let room = finish(open_product_room(&store, key(&ctx), screen.clone())).unwrap();
+	wait_until(|| !worker.pages.lock().unwrap().is_empty(), "the Worker holds the old page");
+	assert_eq!(finish(room.send_text("mine".into(), None)), NativeProductRoomActionOutcome::Done);
+	wait_until(|| !worker.sent.lock().unwrap().is_empty(), "the Worker received the pending send");
+	let action = worker.sent.lock().unwrap()[0].action.clone();
+	let ChatUserAction::NewMessage { message_id: Some(id), timestamp: Some(timestamp), .. } =
+		action
+	else {
+		panic!("the outbox supplied the id and timestamp")
+	};
+	let pending = [(id.clone(), ChatMessageStatus::Preparing, Some(ChatOutboxStatus::Sending))];
+	wait_until(|| shown_outbox(&screen) == pending, "the outbox shows the pending send");
+	let created = ChatMessage { timestamp, ..message(&id, "user", "mine") };
+	accept
+		.send(Ok(ProductChatUserActionResponse::MessageCreated(created.clone())))
+		.unwrap();
+	let confirmed = [(id, ChatMessageStatus::Sent, None)];
+	wait_until(|| shown_outbox(&screen) == confirmed, "the accepted copy replaced the overlay");
+	assert!(finish(store.outbox_rooms(&ACCOUNT)).unwrap().is_empty(), "the send is settled");
+	give_page.send(page(Vec::new())).unwrap();
+	wait_until(|| screen.ready(), "the older page finished");
+	assert_eq!(shown_outbox(&screen), confirmed);
+	assert_eq!(store.product_rooms().kept(&key(&ctx), generation).unwrap().messages, [created]);
+}
+
+#[test]
 fn pending_text_and_changes_go_in_order_without_registering_the_product_room() {
 	let (_dir, store, ctx, _) = kept_room();
 	let store = Arc::new(store);
