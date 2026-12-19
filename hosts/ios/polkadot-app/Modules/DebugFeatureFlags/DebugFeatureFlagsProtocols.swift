@@ -1,4 +1,5 @@
 import PolkadotUI
+import TrUAPIHost
 import UIKitExt
 
 protocol DebugFeatureFlagsViewProtocol: ControllerBackedProtocol {
@@ -12,14 +13,14 @@ protocol DebugFeatureFlagsPresenterProtocol: AnyObject {
 
 protocol DebugFeatureFlagsInteractorInputProtocol: AnyObject {
     func setup()
-    func save(value: Bool, for flag: RemoteConfigFlag)
+    func save(value: Bool, for flag: CoreFlag)
 }
 
 @MainActor
 protocol DebugFeatureFlagsInteractorOutputProtocol: AnyObject {
     func didReceive(environment: String)
     func didReceive(firebaseInstallationId: String)
-    func didReceive(flags: [RemoteConfigFlag])
+    func didReceive(flags: [CoreFlagState])
 }
 
 @MainActor

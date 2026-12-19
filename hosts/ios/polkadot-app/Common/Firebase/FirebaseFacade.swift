@@ -44,7 +44,7 @@ final class FirebaseFacade {
         firebaseService.delegate = self
 
         startForegroundRefresh()
-        firebaseService.listenForAppUpdateChanges { [weak self] in
+        firebaseService.listenForAppUpdateAndFlagChanges { [weak self] in
             Task { @MainActor in self?.scheduleRemoteFetch() }
         }
     }

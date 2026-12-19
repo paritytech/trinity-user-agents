@@ -132,13 +132,6 @@ struct RustHostRuntimeBridgeTests {
 
 // MARK: - Runtime config
 
-private func makeDatabaseDirectory() throws -> String {
-    let directory = FileManager.default.temporaryDirectory
-        .appendingPathComponent(UUID().uuidString, isDirectory: true)
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    return directory.path
-}
-
 struct TrUAPIHostRuntimeProviderConfigTests {
     @Test func aWorkerUpdateLeavesAnUnopenedSessionRuntimeUnopened() throws {
         let provider = makeUnopenedProvider()
@@ -168,6 +161,11 @@ struct TrUAPIHostRuntimeProviderConfigTests {
             confirmationRouterFacade: ProductRoutersFacade.worker(),
             workerEngine: NoWorkerEngine(),
             fundingHandler: FundingService(logger: MockLogger()),
+            flagStore: AppCoreFlagStore(
+                databaseDirectory: Result { try makeCoreDatabaseDirectory() },
+                overrides: .ignored,
+                logger: MockLogger()
+            ),
             logger: Logger.shared
         )
     }
@@ -179,11 +177,15 @@ struct TrUAPIHostRuntimeProviderConfigTests {
         let config = try TrUAPIHostRuntimeProvider.makeRuntimeConfig(
             secret: Data(repeating: 7, count: 32),
             liteUsername: nil,
-            databaseDirectory: makeDatabaseDirectory(),
-            deviceEncryptionKey: nil,
-            materialsEnabled: true
+            deviceEncryptionKey: nil
         )
+        let flags = try CoreFlagStore.open(databaseDirectory: makeCoreDatabaseDirectory(), overrides: .ignored)
 
-        _ = try TrUAPIHostRuntime(bridge: makeHostBridge(), runtimeConfig: config, workerEngine: NoWorkerEngine())
+        _ = try TrUAPIHostRuntime(
+            bridge: makeHostBridge(),
+            runtimeConfig: config,
+            flags: flags,
+            workerEngine: NoWorkerEngine()
+        )
     }
 }

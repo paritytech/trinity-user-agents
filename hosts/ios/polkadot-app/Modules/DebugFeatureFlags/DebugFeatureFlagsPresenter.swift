@@ -1,4 +1,5 @@
 import Foundation
+import TrUAPIHost
 
 @MainActor
 final class DebugFeatureFlagsPresenter {
@@ -35,7 +36,7 @@ extension DebugFeatureFlagsPresenter: DebugFeatureFlagsInteractorOutputProtocol 
         provideContent()
     }
 
-    func didReceive(flags: [RemoteConfigFlag]) {
+    func didReceive(flags: [CoreFlagState]) {
         content.flags = flags
         provideContent()
     }
