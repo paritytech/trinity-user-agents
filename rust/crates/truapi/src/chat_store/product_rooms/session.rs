@@ -1,13 +1,17 @@
 //! The open screen of one room whose product keeps its messages.
 
-use core::fmt;
+use core::{fmt, mem};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use futures::{StreamExt, channel::mpsc};
+use futures::{
+	StreamExt,
+	channel::mpsc,
+	future::{self, Either},
+};
 use tokio::sync::watch;
 use tracing::warn;
 use truapi::{
-	CallError,
+	CallError, CancellationToken,
 	latest::{
 		ChatMessage, ChatMessageBody, ChatPageAnchor, ChatReactionDetail, ChatUserAction,
 		ProductChatMessagesQueryRequest, ProductChatQueryError, ProductChatReactionsQueryRequest,
@@ -17,7 +21,7 @@ use truapi::{
 
 use super::{
 	NewerStep, ProductRoomActionAnswer, ProductRoomEvent, ProductRoomKey, ProductRoomLink,
-	ProductRoomWindow, SeenMark, WindowLimits, WindowMessage, WindowUndo,
+	ProductRoomPageAnswer, ProductRoomWindow, SeenMark, WindowLimits, WindowMessage, WindowUndo,
 };
 use crate::{
 	NativeSubscription, Spawner,
@@ -353,6 +357,8 @@ struct SessionState {
 	/// Moves on each time the window starts again. An answer to an earlier
 	/// epoch belongs to a window that is gone, so it changes nothing.
 	epoch: u64,
+	/// End pending page queries when this window closes or restarts.
+	pages: CancellationToken,
 	window: ProductRoomWindow,
 	readiness: NativeProductRoomReadiness,
 	older: Edge,
@@ -380,6 +386,7 @@ impl SessionState {
 		Self {
 			generation,
 			epoch: 0,
+			pages: CancellationToken::default(),
 			window,
 			readiness: NativeProductRoomReadiness::Loading,
 			older: Edge::Idle,
@@ -478,11 +485,23 @@ impl ProductRoomSession {
 		Some(changed)
 	}
 
-	fn page_request(&self, anchor: ChatPageAnchor) -> ProductChatMessagesQueryRequest {
-		ProductChatMessagesQueryRequest {
+	async fn query_page(&self, epoch: u64, anchor: ChatPageAnchor) -> ProductRoomPageAnswer {
+		let cancelled = {
+			let state = self.lock();
+			if state.closed || state.epoch != epoch {
+				return Err(CallError::Cancelled);
+			}
+			state.pages.cancelled()
+		};
+		let request = ProductChatMessagesQueryRequest {
 			room_id: self.key.room_id.clone(),
 			anchor,
 			page_size: WindowLimits::SCREEN.page_size,
+		};
+		let page = self.link.messages_page(&self.key.product_id, request);
+		match future::select(cancelled, page).await {
+			Either::Left(_) => Err(CallError::Cancelled),
+			Either::Right((answer, _)) => answer,
 		}
 	}
 
@@ -498,8 +517,7 @@ impl ProductRoomSession {
 		if started.is_none() {
 			return;
 		}
-		let request = self.page_request(ChatPageAnchor::Before { cursor: None });
-		let answer = self.link.messages_page(&self.key.product_id, request).await;
+		let answer = self.query_page(epoch, ChatPageAnchor::Before { cursor: None }).await;
 		self.update(epoch, |state| match answer {
 			Ok(page) => {
 				state.window.take_first_page(page);
@@ -526,10 +544,7 @@ impl ProductRoomSession {
 			(state.epoch, anchor)
 		};
 		let (epoch, anchor) = asked;
-		let answer = self
-			.link
-			.messages_page(&self.key.product_id, self.page_request(anchor.clone()))
-			.await;
+		let answer = self.query_page(epoch, anchor.clone()).await;
 		let outcome = self.update(epoch, |state| {
 			state.older = Edge::Idle;
 			match answer {
@@ -562,8 +577,7 @@ impl ProductRoomSession {
 		};
 		let (epoch, mut run) = asked;
 		loop {
-			let request = self.page_request(run.request().clone());
-			let answer = self.link.messages_page(&self.key.product_id, request).await;
+			let answer = self.query_page(epoch, run.request().clone()).await;
 			let step = self.update(epoch, |state| match answer {
 				Ok(page) => match state.window.take_newer_page(&mut run, page) {
 					NewerStep::AskAgain => None,
@@ -790,14 +804,15 @@ impl ProductRoomSession {
 	}
 
 	fn close(&self, cause: ClosedBy) {
-		let hold = {
+		let (hold, pages) = {
 			let mut state = self.lock();
 			if state.closed {
 				return;
 			}
 			state.closed = true;
-			state.hold.take()
+			(state.hold.take(), state.pages.clone())
 		};
+		pages.cancel();
 		// Releasing the hold can call into the host, so not under the lock.
 		drop(hold);
 		// Deliver closure in order with the windows and wake pending jumps.
@@ -875,7 +890,7 @@ impl ProductRoomSession {
 			self.close(ClosedBy::SourceChange);
 			return false;
 		};
-		let epoch = {
+		let (epoch, pages) = {
 			let mut state = self.lock();
 			if state.closed {
 				return false;
@@ -889,8 +904,9 @@ impl ProductRoomSession {
 			state.seen_next = None;
 			state.seen_sending = false;
 			self.emit(&state);
-			state.epoch
+			(state.epoch, mem::take(&mut state.pages))
 		};
+		pages.cancel();
 		self.spawn_first_page(epoch);
 		true
 	}

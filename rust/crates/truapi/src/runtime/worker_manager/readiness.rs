@@ -180,6 +180,8 @@ impl WorkerManager {
 		if let Some(execution) = readiness.running() {
 			let funding =
 				execution::live_socket(execution).and_then(|socket| socket.select_funding());
+			#[cfg(not(target_arch = "wasm32"))]
+			let sockets = execution::live_sockets(execution);
 			if !was_running {
 				let execution = execution.clone();
 				demand.running_since_ms = Some((self.now_ms)());
@@ -187,6 +189,8 @@ impl WorkerManager {
 				ledger.observers.send(&attempt.product, WorkerState::Running { execution });
 			}
 			drop(ledger);
+			#[cfg(not(target_arch = "wasm32"))]
+			crate::host_core::WorkerSocket::product_rooms_ready(&sockets);
 			if let Some(connection) = funding {
 				connection.resume_funding();
 			}

@@ -2,6 +2,8 @@
 //! database, its open screen shows what the product gives, and the user's
 //! actions go to the product only while the room keeps its messages there.
 
+mod worker;
+
 use std::{
 	sync::atomic::{AtomicBool, Ordering},
 	task::Poll,
@@ -445,6 +447,28 @@ fn closing_while_a_jump_waits_for_the_newest_page_never_lands_on_a_cached_quote(
 }
 
 #[test]
+fn closing_cancels_the_page_of_a_jump_already_in_progress() {
+	let (_dir, store, ctx, _) = kept_room();
+	let product = Arc::new(ScriptedProduct::default());
+	product.pages.lock().unwrap().push(Ok(ProductChatMessagesQueryResponse {
+		messages: vec![contact("reply")],
+		next: Some("older".into()),
+	}));
+	let (room, screen) = open(&store, &ctx, &product);
+	wait_until(|| screen.ready(), "the newest page shows");
+	let (answer, request) = oneshot::channel();
+	*product.pending_page.lock().unwrap() = Some(request);
+	block_on(async {
+		let mut jump = std::pin::pin!(room.jump_to("quote".into()));
+		assert!(futures::poll!(&mut jump).is_pending(), "the older page has not arrived");
+		assert_eq!(product.asked.lock().unwrap().len(), 2);
+		room.close_room();
+		assert_eq!(futures::poll!(&mut jump), Poll::Ready(false));
+	});
+	assert!(answer.is_canceled(), "the product no longer owes the screen a page");
+}
+
+#[test]
 fn jumping_to_an_older_quote_marks_only_through_the_newest_visible_message() {
 	let (_dir, store, ctx, generation) = kept_room();
 	let product = Arc::new(ScriptedProduct::default());
@@ -560,6 +584,7 @@ fn switching_sources_releases_the_worker_and_keeps_only_host_messages_in_sql() {
 	assert_eq!(workers.state(&ctx.product_id), WorkerState::Pending);
 	let worker = Arc::new(AnsweringWorker::default());
 	actions.link(&ctx.product_id, 8, worker.clone());
+	actions.product_rooms_ready(&ctx.product_id, [8]);
 	wait_until(|| screen.ready(), "the Worker answers the first page without registration");
 	assert_eq!(workers.state(&ctx.product_id), WorkerState::Pending);
 	update(&store, &ctx, ROOM, ChatFeedUpdate::New(contact("live"))).unwrap();
@@ -648,6 +673,7 @@ fn a_worker_that_starts_after_a_source_switch_gets_no_old_page_or_action() {
 	create_room(&store, &ctx, ROOM, PRODUCT_SOURCE).unwrap();
 	let worker = Arc::new(AnsweringWorker::default());
 	actions.link(&ctx.product_id, 8, worker.clone());
+	actions.product_rooms_ready(&ctx.product_id, [8]);
 	assert_eq!(finish(send), NativeProductRoomActionOutcome::Refused { reason: None });
 	wait_until(
 		|| services.workers().state(&ctx.product_id) == WorkerState::Idle,
@@ -677,6 +703,7 @@ fn the_host_asks_who_reacted_only_where_the_room_declares_it() {
 	));
 	assert!(actions.install(store.clone()));
 	actions.link(&ctx.product_id, 8, Arc::new(AnsweringWorker::default()));
+	actions.product_rooms_ready(&ctx.product_id, [8]);
 	let link = store.product_rooms().link().expect("the runtime installed its route");
 	let ask = |room_id: &str, message_id: &str| {
 		block_on(link.reactions(
@@ -723,7 +750,7 @@ fn the_product_hears_the_actions_of_a_room_it_keeps_without_registering_it() {
 		)
 	};
 	let ask = |room_id: &str, page_size| {
-		block_on(link.messages_page(
+		finish(link.messages_page(
 			&ctx.product_id,
 			ProductChatMessagesQueryRequest {
 				room_id: room_id.into(),
@@ -735,20 +762,35 @@ fn the_product_hears_the_actions_of_a_room_it_keeps_without_registering_it() {
 	let not_available = Err(CallError::Domain(ProductChatUserActionError::NotAvailable));
 	let acknowledged = Ok(ProductChatUserActionResponse::Acknowledged);
 
+	let abandoned = Arc::new(AnsweringWorker::default());
+	actions.link(&ctx.product_id, 7, abandoned.clone());
+	actions.unlink(&ctx.product_id, 7);
+	actions.product_rooms_ready(&ctx.product_id, [7]);
+	let registering = Arc::new(AnsweringWorker::default());
+	actions.link(&ctx.product_id, 8, registering.clone());
 	let started = timer.sleeps();
 	let unserved = act(ROOM, generation);
 	wait_until(|| timer.sleeps() > started, "the action waits for a Worker of its product");
 	timer.advance(core::time::Duration::from_secs(30));
 	assert_eq!(finish(unserved), Err(CallError::Unsupported));
+	assert!(abandoned.sent.lock().unwrap().is_empty(), "a late handshake cannot resurrect a link");
+	assert!(registering.sent.lock().unwrap().is_empty(), "a socket alone is not a ready Worker");
 
-	let registering = Arc::new(AnsweringWorker::default());
+	actions.product_rooms_ready(&ctx.product_id, [8]);
 	let latest = Arc::new(AnsweringWorker::default());
-	actions.link(&ctx.product_id, 8, registering.clone());
 	actions.link(&ctx.product_id, 9, latest.clone());
+	assert_eq!(ask(ROOM, 10), page(Vec::new()));
+	assert_eq!(
+		registering.pages.lock().unwrap().len(),
+		1,
+		"a reconnect cannot displace a ready link"
+	);
+	actions.product_rooms_ready(&ctx.product_id, [8, 9]);
 
 	assert_eq!(ask("stored", 10), Err(CallError::Domain(ProductChatQueryError::NotAvailable)));
 	assert!(matches!(ask(ROOM, 0), Err(CallError::MalformedFrame { .. })));
 	assert_eq!(ask(ROOM, 10), page(Vec::new()), "the latest Worker answers a page");
+	assert_eq!(latest.pages.lock().unwrap().len(), 1);
 
 	assert_eq!(finish(act("stored", 0)), not_available);
 	assert_eq!(finish(act(ROOM, generation + 1)), not_available);

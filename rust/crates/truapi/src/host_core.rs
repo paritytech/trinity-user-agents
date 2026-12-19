@@ -2055,6 +2055,16 @@ pub struct WorkerSocket {
 }
 
 impl WorkerSocket {
+	/// Make all live sockets of a running Worker available for product rooms.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn product_rooms_ready(sockets: &[Arc<Self>]) {
+		let connections = sockets
+			.iter()
+			.filter(|socket| !socket.control.is_disposed())
+			.map(|socket| socket.control.connection.as_ref());
+		ProductConnection::product_rooms_ready(connections);
+	}
+
 	/// Select this socket for funding calls, returning the connection if the route changed.
 	pub fn select_funding(&self) -> Option<Arc<ProductConnection>> {
 		let connection = &self.control.connection;
@@ -2791,10 +2801,10 @@ impl ConnectionActivity {
 			handle.abort();
 		}
 		let connection = &control.connection;
-		connection.worker_disconnected();
-		connection.detach_chat();
 		#[cfg(not(target_arch = "wasm32"))]
 		connection.unlink_chat_user_actions();
+		connection.worker_disconnected();
+		connection.detach_chat();
 		connection.detach_renderer();
 		if let Some((product_id, link)) = &self.funding_link {
 			connection.services().funding().unlink(product_id, link);

@@ -143,6 +143,8 @@ it with `NativeChatStore.openProductRoom`, which pages the window the core
 holds and sends the user's actions. A quote can load older pages. Closing
 the room ends a jump waiting for the first page. Pages and actions waiting
 for a Worker do not cross a change of message source.
+An opening socket cannot take over the room until it handshakes and its
+Worker has started. A lost answer does not cause the core to resend an action.
 The store still refuses `productSource` at
 `createRoom` until the hosts turn it on.
 Chat access follows the live binding and signed-in session, independently of

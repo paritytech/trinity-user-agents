@@ -13,7 +13,7 @@
 //! actions and pages, so a product built before `register_user_actions` keeps
 //! working. The open screen of the room hands its actions to the same queue.
 //! They, its pages and its reaction queries go to the Worker that registered
-//! the room, else the product's latest Worker. The answer goes back to the
+//! the room, else the product's latest ready Worker. The answer goes back to the
 //! screen, and the store keeps nothing of it.
 //!
 //! Nothing here keeps an action across a restart or sends it a second time. A
@@ -113,6 +113,7 @@ struct WorkerLink {
 	connection: u64,
 	link: Arc<dyn ChatUserActionLink>,
 	rooms: HashSet<String>,
+	product_rooms_ready: bool,
 }
 
 /// One action of the user on its way to a product.
@@ -216,8 +217,27 @@ impl ChatUserActions {
 	/// Send the actions of `product_id` through the Worker connection
 	/// `connection` once it registers their room.
 	pub fn link(&self, product_id: &ProductId, connection: u64, link: Arc<dyn ChatUserActionLink>) {
-		let worker = WorkerLink { connection, link, rooms: HashSet::new() };
+		let worker =
+			WorkerLink { connection, link, rooms: HashSet::new(), product_rooms_ready: false };
 		self.lock_links().entry(product_id.clone()).or_default().push(worker);
+	}
+
+	/// Allow product-room calls after the Worker is ready. A report arriving
+	/// after unlink cannot bring a disconnected socket back.
+	pub fn product_rooms_ready(
+		&self,
+		product_id: &ProductId,
+		connections: impl IntoIterator<Item = u64>,
+	) {
+		let mut links = self.lock_links();
+		let Some(workers) = links.get_mut(product_id) else { return };
+		for connection in connections {
+			if let Some(worker) = workers.iter_mut().find(|worker| worker.connection == connection)
+			{
+				worker.product_rooms_ready = true;
+			}
+		}
+		drop(links);
 		self.link_changes.notify_waiters();
 	}
 
@@ -500,15 +520,17 @@ impl ChatUserActions {
 		.await
 	}
 
-	/// The Worker link of `product_id` for a room it stores: the one that
-	/// registered `room_id`, else the product's latest Worker.
+	/// The ready Worker link of `product_id` for a room it stores: the one
+	/// that registered `room_id`, else the product's latest ready Worker.
 	async fn product_room_link(
 		&self,
 		product_id: &ProductId,
 		room_id: &str,
 	) -> Arc<dyn ChatUserActionLink> {
 		self.wait_for_link(product_id, |workers| {
-			workers.iter().find(|worker| worker.rooms.contains(room_id)).or(workers.last())
+			let mut ready = workers.iter().rev().filter(|worker| worker.product_rooms_ready);
+			let latest = ready.next()?;
+			ready.find(|worker| worker.rooms.contains(room_id)).or(Some(latest))
 		})
 		.await
 	}

@@ -484,6 +484,8 @@ impl ProductConnection {
 		if let Some(binding) = self.worker_transport.get() {
 			binding.connected();
 		} else {
+			#[cfg(not(target_arch = "wasm32"))]
+			Self::product_rooms_ready([self.as_ref()]);
 			self.resume_funding();
 		}
 	}
@@ -761,6 +763,19 @@ impl ProductConnection {
 	#[cfg(not(target_arch = "wasm32"))]
 	pub fn link_chat_user_actions(&self, link: Arc<dyn ChatUserActionLink>) {
 		self.services.chat_user_actions().link(&self.product.product_id, self.core_instance, link);
+	}
+
+	/// Publish the ready connections of one Worker together, so a waiting
+	/// call can prefer the connection that registered its room.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn product_rooms_ready<'a>(connections: impl IntoIterator<Item = &'a Self>) {
+		let mut connections = connections.into_iter().peekable();
+		let Some(&first) = connections.peek() else { return };
+		let ids = connections.map(|connection| connection.core_instance);
+		first
+			.services
+			.chat_user_actions()
+			.product_rooms_ready(&first.product.product_id, ids);
 	}
 
 	/// Whether this connection may take user actions now: its product may use
