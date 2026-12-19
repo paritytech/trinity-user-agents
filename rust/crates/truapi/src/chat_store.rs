@@ -93,8 +93,15 @@ enum ChatActionUndo {
 	/// while the message still shows this edit.
 	RevertEdit { message: ActedMessage, edited_at: u64, body: Vec<u8>, previous: StoredRevision },
 	/// An edit a later edit replaced: the message no longer shows it, so
-	/// refusing it only takes it out of the revision that names it.
-	ForgetEdit { message: ActedMessage, edited_at: u64, body: Vec<u8>, previous: StoredRevision },
+	/// refusing it only takes it out of the revision under `successor`, the
+	/// edit that replaced it, when the message still shows that edit.
+	ForgetEdit {
+		message: ActedMessage,
+		edited_at: u64,
+		body: Vec<u8>,
+		previous: StoredRevision,
+		successor: Option<StoredEdit>,
+	},
 	/// A reaction the user placed: remove it.
 	RemoveReaction { message: ActedMessage, emoji: String },
 	/// A reaction the user removed: place it again.
@@ -125,7 +132,22 @@ struct StoredRevision {
 /// Edits and reactions in commit order, including actions already sent by a
 /// runtime another one replaced. Dropping the action expires its ticket.
 #[derive(Default)]
-struct PendingUndos(Vec<(Weak<()>, ChatActionUndo)>);
+struct PendingUndos(Vec<PendingEntry>);
+
+/// One tracked action. `replaced` is the ticket of the tracked edit whose
+/// body this edit replaced, which a refusal of that edit splices out.
+struct PendingEntry {
+	ticket: Weak<()>,
+	replaced: Option<Weak<()>>,
+	undo: ChatActionUndo,
+}
+
+/// The body an edit set and its edit mark.
+#[derive(Debug, Clone)]
+struct StoredEdit {
+	body: Vec<u8>,
+	edited_at: u64,
+}
 
 /// Why a chat store operation failed.
 #[must_use]
