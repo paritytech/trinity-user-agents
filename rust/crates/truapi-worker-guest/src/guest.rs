@@ -10,6 +10,7 @@ use rquickjs::{
 use crate::{
 	GuestHost, LogLevel, environment,
 	modules::{self, HostLoader, ModuleResolver},
+	rejections::UnhandledRejections,
 };
 
 /// What QuickJS enforces on the script from inside.
@@ -40,13 +41,15 @@ pub struct Guest<H> {
 	context: Context,
 	_runtime: Runtime,
 	host: Rc<H>,
+	rejections: UnhandledRejections,
 }
 
 impl<H: GuestHost + 'static> Guest<H> {
 	/// Set up the worker environment and evaluate `entry`, a module path relative to the
 	/// worker's folder.
 	///
-	/// Returns once the entry and the promise jobs it queued have run. An entry still
+	/// Returns once the entry and the promise jobs it queued have run, and logs each
+	/// promise they left rejected without a handler, as every later turn does. An entry still
 	/// awaiting at its top level has started. The guest shares `host` with the callbacks
 	/// QuickJS keeps for as long as the guest lives.
 	pub fn start(host: Rc<H>, limits: &GuestLimits, entry: &str) -> Result<Self, StartError> {
@@ -59,19 +62,16 @@ impl<H: GuestHost + 'static> Guest<H> {
 		runtime.set_loader(ModuleResolver, HostLoader::new(host.clone()));
 		let interrupting_host = host.clone();
 		runtime.set_interrupt_handler(Some(Box::new(move || interrupting_host.should_interrupt())));
+		let rejections = UnhandledRejections::default();
+		rejections.track(&runtime);
 		let context = Context::full(&runtime).map_err(engine_error)?;
 
 		context.with(|ctx| {
-			environment::install(&ctx, &host)
-				.catch(&ctx)
-				.map_err(|error| StartError::Engine(error.to_string()))?;
-			let imported = Module::import(&ctx, format!("/{entry}"))
-				.catch(&ctx)
-				.map_err(|error| StartError::Entry(error.to_string()))?;
-			run_jobs(&ctx, &*host);
-			entry_outcome(&ctx, &imported)
+			let started = evaluate_entry(&ctx, &host, &rejections, &entry);
+			rejections.report(&ctx, &*host);
+			started
 		})?;
-		Ok(Self { context, _runtime: runtime, host })
+		Ok(Self { context, _runtime: runtime, host, rejections })
 	}
 
 	/// Hand one frame from the core to the script, then run the promise jobs it queued.
@@ -98,8 +98,26 @@ impl<H: GuestHost + 'static> Guest<H> {
 				self.host.log(LogLevel::Error, &error.to_string());
 			}
 			run_jobs(&ctx, &*self.host);
+			self.rejections.report(&ctx, &*self.host);
 		});
 	}
+}
+
+fn evaluate_entry<H: GuestHost + 'static>(
+	ctx: &Ctx<'_>,
+	host: &Rc<H>,
+	rejections: &UnhandledRejections,
+	entry: &str,
+) -> Result<(), StartError> {
+	environment::install(ctx, host)
+		.catch(ctx)
+		.map_err(|error| StartError::Engine(error.to_string()))?;
+	let imported = Module::import(ctx, format!("/{entry}"))
+		.catch(ctx)
+		.map_err(|error| StartError::Entry(error.to_string()))?;
+	run_jobs(ctx, &**host);
+	rejections.forget(ctx, imported.as_value());
+	entry_outcome(ctx, &imported)
 }
 
 /// Run queued promise jobs until none is left or the host says to stop.

@@ -279,7 +279,7 @@ fn an_import_that_names_nothing_in_the_folder_fails_the_start_unasked() {
 /// throws while loading must come back as a failed start carrying the script's error.
 #[test]
 fn an_entry_that_throws_fails_the_start_with_its_error() {
-	let (_host, started) =
+	let (host, started) =
 		try_start(&[("worker.js", r#"throw new Error("no configuration");"#)], &limits());
 
 	let failure = started.err();
@@ -287,6 +287,7 @@ fn an_entry_that_throws_fails_the_start_with_its_error() {
 		matches!(&failure, Some(StartError::Entry(error)) if error.contains("no configuration")),
 		"the start must fail with the script's own error, got {failure:?}"
 	);
+	assert_eq!(host.logs.take(), [], "the failed start already carries the error");
 }
 
 #[test]
@@ -393,6 +394,111 @@ fn a_microtask_runs_after_its_turn_and_before_the_next_frame() {
 	guest.deliver_frame(vec![1]);
 
 	assert_eq!(host.take_reports(), ["handler 0", "microtask 0", "handler 1", "microtask 1"]);
+}
+
+/// A script that queues something it cannot call has made a mistake, and the call that
+/// made it must throw. Otherwise the error appears later, as a failed promise job.
+#[test]
+fn queueing_a_microtask_that_is_not_a_function_throws() {
+	let (host, _guest) = start(&[
+		REPORT,
+		(
+			"worker.js",
+			r#"
+			import { report } from "./report.js";
+			try {
+				queueMicrotask("not a function");
+				report("queued");
+			} catch (error) {
+				report(error.name);
+			}
+			"#,
+		),
+	]);
+
+	assert_eq!((host.take_reports(), host.logs.take()), (vec!["TypeError".to_string()], vec![]));
+}
+
+/// A promise that rejects with no handler is how most asynchronous failures in a product
+/// end. The log is the only place such a failure can be seen, and the worker keeps
+/// running.
+#[test]
+fn a_rejection_no_handler_takes_is_logged_and_the_worker_keeps_running() {
+	let (host, guest) = start(&[
+		REPORT,
+		(
+			"worker.js",
+			r#"
+			import { report } from "./report.js";
+			globalThis.__HOST_API_TRANSPORT__.subscribe(async (frame) => {
+				if (frame[0] === 0) throw new Error("lost failure");
+				report("handled");
+			});
+			"#,
+		),
+	]);
+
+	guest.deliver_frame(vec![0]);
+	guest.deliver_frame(vec![1]);
+
+	assert_eq!(host.take_reports(), ["handled"]);
+	let logs = host.logs.take();
+	assert!(
+		matches!(
+			logs.as_slice(),
+			[(LogLevel::Error, line)]
+				if line.starts_with("unhandled promise rejection") && line.contains("lost failure")
+		),
+		"the rejection must be the one error line, got {logs:?}"
+	);
+}
+
+/// Describing a rejection reads the error's message, which a script can make a getter.
+/// A promise that getter rejects must not outlive the report, because QuickJS cannot end
+/// a runtime while the guest still holds one of its values.
+#[test]
+fn a_rejection_made_while_another_is_reported_does_not_outlive_the_guest() {
+	let (host, guest) = start(&[(
+		"worker.js",
+		r#"
+		const failure = new Error("first");
+		Object.defineProperty(failure, "message", {
+			get() {
+				Promise.reject(new Error("made while reporting"));
+				return "read by the report";
+			},
+		});
+		Promise.reject(failure);
+		"#,
+	)]);
+
+	drop(guest);
+
+	let logs = host.logs.take();
+	assert!(
+		matches!(logs.as_slice(), [(LogLevel::Error, line)] if line.contains("read by the report")),
+		"only the first rejection is reported, got {logs:?}"
+	);
+}
+
+/// A script may attach its handler after the promise has rejected, as long as it does so
+/// before the turn ends. Reporting such a rejection would fill the log with failures the
+/// product dealt with.
+#[test]
+fn a_rejection_handled_before_its_turn_ends_is_not_logged() {
+	let (host, _guest) = start(&[
+		REPORT,
+		(
+			"worker.js",
+			r#"
+			import { report } from "./report.js";
+			const failed = Promise.reject(new Error("dealt with"));
+			queueMicrotask(() => failed.catch((error) => report(error.message)));
+			"#,
+		),
+	]);
+
+	assert_eq!((host.take_reports(), host.logs.take()), (vec!["dealt with".to_string()], vec![]));
 }
 
 /// The heap limit is a recoverable error for the script, not the end of the worker.

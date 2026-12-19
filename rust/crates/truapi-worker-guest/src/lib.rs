@@ -16,6 +16,7 @@ mod environment;
 mod guest;
 mod guest_host;
 mod modules;
+mod rejections;
 
 pub use guest::{Guest, GuestLimits, StartError};
 pub use guest_host::{GuestHost, LogLevel};

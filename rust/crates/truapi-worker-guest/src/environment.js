@@ -47,6 +47,7 @@
   globalThis.clearTimeout = cancel;
   globalThis.clearInterval = cancel;
   globalThis.queueMicrotask = (callback) => {
+    if (typeof callback !== "function") throw new TypeError("queueMicrotask needs a function");
     Promise.resolve().then(callback);
   };
   globalThis.__truapi_fire_timer = (id) => {
