@@ -3,6 +3,7 @@
 //! actions go to the product only while the room keeps its messages there.
 
 mod ownership;
+mod recovery;
 mod worker;
 
 use std::{
@@ -71,6 +72,7 @@ fn finish<T>(request: impl Future<Output = T>) -> T {
 struct ScriptedProduct {
 	pages: Mutex<Vec<ProductRoomPageAnswer>>,
 	pending_page: Mutex<Option<oneshot::Receiver<ProductRoomPageAnswer>>>,
+	pending_action: Mutex<Option<oneshot::Receiver<ProductRoomActionAnswer>>>,
 	answers: Mutex<Vec<ProductRoomActionAnswer>>,
 	asked: Mutex<Vec<ProductChatMessagesQueryRequest>>,
 	acted: Mutex<Vec<(u32, ChatUserAction)>>,
@@ -98,6 +100,9 @@ impl ProductRoomLink for ScriptedProduct {
 		request: ProductChatUserActionRequest,
 	) -> BoxFuture<'static, ProductRoomActionAnswer> {
 		self.acted.lock().unwrap().push((generation, request.action));
+		if let Some(answer) = self.pending_action.lock().unwrap().take() {
+			return Box::pin(async move { answer.await.unwrap_or(Err(CallError::Cancelled)) });
+		}
 		let mut answers = self.answers.lock().unwrap();
 		let answer = if answers.is_empty() {
 			Ok(ProductChatUserActionResponse::Acknowledged)
@@ -171,7 +176,7 @@ fn open(
 #[test]
 fn a_feed_update_of_a_product_kept_room_reaches_its_screen_not_the_database() {
 	let (_dir, store, ctx, _) = kept_room();
-	let mut events = store.product_rooms().open(key(&ctx));
+	let mut events = store.product_rooms().open(key(&ctx), Arc::default());
 	let revision = block_on(store.commit_revision()).unwrap();
 
 	assert_eq!(
@@ -211,8 +216,8 @@ fn the_user_writes_nothing_of_a_product_kept_room_to_the_database() {
 fn a_new_configuration_restarts_the_open_screens_and_drops_the_kept_page() {
 	let (_dir, store, ctx, generation) = kept_room();
 	let entry = WindowCacheEntry { messages: vec![contact("m1")], seen: None, reported_seen: None };
-	store.product_rooms().keep(key(&ctx), generation, entry);
-	let mut events = store.product_rooms().open(key(&ctx));
+	store.product_rooms().keep(key(&ctx), generation, entry, &Default::default());
+	let mut events = store.product_rooms().open(key(&ctx), Arc::default());
 
 	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
 
@@ -532,7 +537,7 @@ fn a_seen_mark_that_is_no_news_does_not_draw_the_window_again() {
 fn closing_while_a_jump_waits_for_the_newest_page_never_lands_on_a_cached_quote() {
 	let (_dir, store, ctx, generation) = kept_room();
 	let entry = WindowCacheEntry { messages: vec![contact("m1")], seen: None, reported_seen: None };
-	store.product_rooms().keep(key(&ctx), generation, entry);
+	store.product_rooms().keep(key(&ctx), generation, entry, &Default::default());
 	let product = Arc::new(ScriptedProduct::default());
 	let (answer, page_request) = oneshot::channel();
 	*product.pending_page.lock().unwrap() = Some(page_request);

@@ -147,7 +147,9 @@ and confirmed sends that arrived while it loaded. A quote can load older
 pages. Closing the room ends a jump waiting for the first page. Pages and
 actions waiting for a Worker do not cross a change of message source.
 An opening socket cannot take over the room until it handshakes and its
-Worker has started. A lost answer does not cause the core to resend an action.
+Worker has started. Product rooms retry transient page failures and read
+receipts, never sends, edits, deletions or reactions. Deletions also clear
+the cached message when the window has scrolled past it.
 On iOS and Android, `createRoom` accepts `productSource: true` and refuses
 `reactionDetails: true`. A reply whose quote disappeared keeps its draft.
 When another runtime takes the same store, the previous runtime's workers

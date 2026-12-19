@@ -1,6 +1,9 @@
 //! The open screens of product rooms, and the pages kept of closed ones.
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{
+	Arc, Mutex, OnceLock,
+	atomic::{AtomicUsize, Ordering},
+};
 
 use futures::{channel::mpsc, future};
 use truapi::{CancellationToken, latest::ChatFeedUpdate};
@@ -81,6 +84,7 @@ pub struct ProductRoomHub {
 struct OpenScreen {
 	key: ProductRoomKey,
 	events: mpsc::UnboundedSender<ProductRoomEvent>,
+	pending_deletes: Arc<AtomicUsize>,
 }
 
 impl Default for ProductRoomHub {
@@ -126,20 +130,26 @@ impl ProductRoomHub {
 
 	/// The events of `key` for one open screen, until the receiver is
 	/// dropped.
-	pub fn open(&self, key: ProductRoomKey) -> mpsc::UnboundedReceiver<ProductRoomEvent> {
+	///
+	/// The screen decrements `pending_deletes` as it applies each queued deletion.
+	pub fn open(
+		&self,
+		key: ProductRoomKey,
+		pending_deletes: Arc<AtomicUsize>,
+	) -> mpsc::UnboundedReceiver<ProductRoomEvent> {
 		let (events, receiver) = mpsc::unbounded();
-		self.lock_screens().push(OpenScreen { key, events });
+		self.lock_screens().push(OpenScreen { key, events, pending_deletes });
 		receiver
 	}
 
 	/// The product changed the messages of `key`. Its open screens change
-	/// their windows; with none open, the page kept for the room changes.
+	/// their windows. A deletion also affects a cached page scrolled out of view.
 	pub fn publish_feed(&self, key: &ProductRoomKey, update: ChatFeedUpdate) {
 		if self.ended() {
 			return;
 		}
 		let shown = self.send(key, &ProductRoomEvent::Feed(Box::new(update.clone())));
-		if !shown {
+		if !shown || matches!(update, ChatFeedUpdate::Deleted { .. }) {
 			self.lock_cache().apply(key, update, WindowLimits::SCREEN);
 		}
 	}
@@ -159,10 +169,20 @@ impl ProductRoomHub {
 		self.lock_cache().entry(key, generation)
 	}
 
-	/// Keep `entry` for `key` under configuration `generation`.
-	pub fn keep(&self, key: ProductRoomKey, generation: u32, entry: WindowCacheEntry) {
-		if !self.ended() {
-			self.lock_cache().store(key, generation, entry);
+	/// Keep the newest page only once this screen has applied every deletion.
+	///
+	/// Check under the cache lock so a screen waiting to process a deletion
+	/// cannot overwrite the hub's update with the message it still shows.
+	pub fn keep(
+		&self,
+		key: ProductRoomKey,
+		generation: u32,
+		entry: WindowCacheEntry,
+		pending_deletes: &AtomicUsize,
+	) {
+		let mut cache = self.lock_cache();
+		if !self.ended() && pending_deletes.load(Ordering::Acquire) == 0 {
+			cache.store(key, generation, entry);
 		}
 	}
 
@@ -173,6 +193,9 @@ impl ProductRoomHub {
 		self.lock_screens().retain(|screen| {
 			if screen.key != *key {
 				return !screen.events.is_closed();
+			}
+			if matches!(event, ProductRoomEvent::Feed(update) if matches!(**update, ChatFeedUpdate::Deleted { .. })) {
+				screen.pending_deletes.fetch_add(1, Ordering::Release);
 			}
 			let delivered = screen.events.unbounded_send(event.clone()).is_ok();
 			shown |= delivered;

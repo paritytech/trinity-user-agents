@@ -1,7 +1,10 @@
 //! The open screen of one room whose product keeps its messages.
 
-use core::{fmt, mem};
-use std::sync::{Arc, Mutex, MutexGuard};
+use core::{fmt, mem, pin::pin, time::Duration};
+use std::sync::{
+	Arc, Mutex, MutexGuard,
+	atomic::{AtomicUsize, Ordering},
+};
 
 use futures::{
 	StreamExt,
@@ -13,9 +16,10 @@ use tracing::warn;
 use truapi::{
 	CallError, CancellationToken,
 	latest::{
-		ChatMessage, ChatMessageBody, ChatPageAnchor, ChatReactionDetail, ChatUserAction,
-		ProductChatMessagesQueryRequest, ProductChatQueryError, ProductChatReactionsQueryRequest,
-		ProductChatUserActionError, ProductChatUserActionRequest, ProductChatUserActionResponse,
+		ChatFeedUpdate, ChatMessage, ChatMessageBody, ChatPageAnchor, ChatReactionDetail,
+		ChatUserAction, ProductChatMessagesQueryRequest, ProductChatQueryError,
+		ProductChatReactionsQueryRequest, ProductChatUserActionError, ProductChatUserActionRequest,
+		ProductChatUserActionResponse,
 	},
 };
 
@@ -29,12 +33,16 @@ use crate::{
 	chat_store::{self, ChatStoreError, SqliteChatStore},
 	host_logic::chat_rooms::{ChatUserActionVerdict, chat_product_room_action_verdict},
 	runtime::WorkerHold,
+	time::{Backoff, RealTimer, Timer},
 	unix_time::current_unix_millis,
 };
 
 /// How long an end whose page failed waits before the screen can ask it
 /// again, in milliseconds.
 const FAILED_PAGE_PAUSE_MS: u64 = 1_000;
+
+const SEEN_ATTEMPTS: usize = 3;
+const SEEN_PAUSE: Duration = Duration::from_secs(3);
 
 /// What the open screen of a product room shows.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -181,10 +189,23 @@ pub async fn open_product_room(
 	key: ProductRoomKey,
 	observer: Arc<dyn NativeProductRoomObserver>,
 ) -> Result<Arc<NativeProductRoom>, ChatStoreError> {
+	open_product_room_with_timer(store, key, observer, Arc::new(RealTimer)).await
+}
+
+/// Open a product room with a clock for page and read receipt recovery.
+///
+/// Uses the same room and session checks as [`open_product_room`].
+pub async fn open_product_room_with_timer(
+	store: &SqliteChatStore,
+	key: ProductRoomKey,
+	observer: Arc<dyn NativeProductRoomObserver>,
+	timer: Arc<dyn Timer>,
+) -> Result<Arc<NativeProductRoom>, ChatStoreError> {
 	let hub = store.product_rooms();
 	let link = hub.link().ok_or(ChatStoreError::NotConfigured)?;
 	// A source change during the lookup must reach this screen too.
-	let events = hub.open(key.clone());
+	let pending_deletes = Arc::new(AtomicUsize::default());
+	let events = hub.open(key.clone(), pending_deletes.clone());
 	let generation = product_room_generation(store, &key).await?;
 	if hub.ended() {
 		return Err(ChatStoreError::NotConfigured);
@@ -203,6 +224,8 @@ pub async fn open_product_room(
 		store: store.clone(),
 		hub: hub.clone(),
 		link,
+		timer,
+		pending_deletes,
 		spawner: spawner.clone(),
 		shown,
 		state: Mutex::new(state),
@@ -375,6 +398,8 @@ struct ProductRoomSession {
 	store: SqliteChatStore,
 	hub: Arc<ProductRoomHub>,
 	link: Arc<dyn ProductRoomLink>,
+	timer: Arc<dyn Timer>,
+	pending_deletes: Arc<AtomicUsize>,
 	spawner: Spawner,
 	shown: watch::Sender<Result<NativeProductRoomWindow, ClosedBy>>,
 	state: Mutex<SessionState>,
@@ -386,7 +411,7 @@ struct SessionState {
 	/// Moves on each time the window starts again. An answer to an earlier
 	/// epoch belongs to a window that is gone, so it changes nothing.
 	epoch: u64,
-	/// End pending page queries when this window closes or restarts.
+	/// End pending page queries and read receipts when this window closes or restarts.
 	pages: CancellationToken,
 	window: ProductRoomWindow,
 	readiness: NativeProductRoomReadiness,
@@ -491,7 +516,7 @@ impl ProductRoomSession {
 	/// open.
 	fn emit(&self, state: &SessionState) {
 		if let Some(entry) = state.window.cache_entry() {
-			self.hub.keep(self.key.clone(), state.generation, entry);
+			self.hub.keep(self.key.clone(), state.generation, entry, &self.pending_deletes);
 		}
 		let window = state.snapshot();
 		// A change the screen cannot see, such as a seen mark that is no news,
@@ -517,23 +542,48 @@ impl ProductRoomSession {
 		Some(changed)
 	}
 
-	async fn query_page(&self, epoch: u64, anchor: ChatPageAnchor) -> ProductRoomPageAnswer {
+	async fn while_open<T>(&self, epoch: u64, operation: impl Future<Output = T>) -> Option<T> {
 		let cancelled = {
 			let state = self.lock();
 			if state.closed || state.epoch != epoch || self.hub.ended() {
-				return Err(CallError::Cancelled);
+				return None;
 			}
 			state.pages.cancelled()
 		};
+		match future::select(cancelled, pin!(operation)).await {
+			Either::Left(_) => None,
+			Either::Right((answer, _)) => Some(answer),
+		}
+	}
+
+	async fn query_page(&self, epoch: u64, anchor: ChatPageAnchor) -> ProductRoomPageAnswer {
+		let mut retries = match anchor {
+			ChatPageAnchor::Before { cursor: None } => 2,
+			_ => 1,
+		};
+		let mut backoff = Backoff::new(Duration::from_secs(1), Duration::from_secs(2));
 		let request = ProductChatMessagesQueryRequest {
 			room_id: self.key.room_id.clone(),
 			anchor,
 			page_size: WindowLimits::SCREEN.page_size,
 		};
-		let page = self.link.messages_page(&self.key.product_id, request);
-		match future::select(cancelled, page).await {
-			Either::Left(_) => Err(CallError::Cancelled),
-			Either::Right((answer, _)) => answer,
+		loop {
+			let page =
+				async { self.link.messages_page(&self.key.product_id, request.clone()).await };
+			let answer = self.while_open(epoch, page).await.ok_or(CallError::Cancelled)?;
+			let transient = matches!(
+				answer,
+				Err(CallError::Unsupported |
+					CallError::HostFailure { .. } |
+					CallError::Domain(ProductChatQueryError::NotAvailable))
+			);
+			if retries == 0 || !transient {
+				return answer;
+			}
+			retries -= 1;
+			self.while_open(epoch, self.timer.sleep(backoff.next_pause()))
+				.await
+				.ok_or(CallError::Cancelled)?;
 		}
 	}
 
@@ -584,10 +634,11 @@ impl ProductRoomSession {
 		let outcome = self.update(epoch, |state| {
 			state.older = Edge::Idle;
 			match answer {
-				Ok(page) => page_added(state.window.take_older_page(anchor, page)),
-				Err(CallError::Domain(ProductChatQueryError::NotAvailable)) => {
-					state.window.close_older();
-					NativeProductRoomPage::End
+				Ok(page) => {
+					if state.readiness != NativeProductRoomReadiness::Loading {
+						state.readiness = NativeProductRoomReadiness::Ready;
+					}
+					page_added(state.window.take_older_page(anchor, page))
 				},
 				Err(error) => {
 					state.older = Edge::Failed { at: current_unix_millis() };
@@ -619,6 +670,9 @@ impl ProductRoomSession {
 					NewerStep::AskAgain => None,
 					NewerStep::Added(count) => {
 						state.newer = Edge::Idle;
+						if state.readiness != NativeProductRoomReadiness::Loading {
+							state.readiness = NativeProductRoomReadiness::Ready;
+						}
 						Some(page_added(count))
 					},
 				},
@@ -828,10 +882,10 @@ impl ProductRoomSession {
 		}
 	}
 
-	/// Send one `Seen` at a time until none waits. A `Seen` the product does
-	/// not take is not sent again: the next message the user sees, or the
-	/// next open of the room, sends one.
+	/// A newer mark supersedes a failed receipt. Retry only while this window
+	/// is open, never more than three attempts for one mark.
 	async fn report_seen(&self, epoch: u64, generation: u32) {
+		let mut failed = None;
 		loop {
 			let next = self.update(epoch, |state| {
 				// A mark the user made while the last one was on its way can be
@@ -844,20 +898,30 @@ impl ProductRoomSession {
 				return;
 			};
 			let action = ChatUserAction::Seen { message_id: mark.message_id.clone() };
-			let accepted = matches!(
-				self.verdict("seen", self.send(generation, action).await),
-				ChatUserActionVerdict::Accepted
-			);
-			let go_on = self.update(epoch, |state| {
-				if accepted {
+			let Some(answer) = self.while_open(epoch, self.send(generation, action)).await else {
+				return;
+			};
+			let verdict = self.verdict("seen", answer);
+			let Some(retry) = self.update(epoch, |state| {
+				if matches!(verdict, ChatUserActionVerdict::Accepted) {
 					state.window.seen_reported(mark);
-				} else {
-					state.seen_next = None;
-					state.seen_sending = false;
+					failed = None;
+					return false;
 				}
-				accepted
-			});
-			if go_on != Some(true) {
+				if state.seen_next.as_ref().is_some_and(|next| *next != mark) {
+					return false;
+				}
+				let failures = match failed.take() {
+					Some((previous, count)) if previous == mark => count + 1,
+					_ => 1,
+				};
+				failed = Some((mark.clone(), failures));
+				state.seen_next = (failures < SEEN_ATTEMPTS).then_some(mark);
+				state.seen_next.is_some()
+			}) else {
+				return;
+			};
+			if retry && self.while_open(epoch, self.timer.sleep(SEEN_PAUSE)).await.is_none() {
 				return;
 			}
 		}
@@ -944,7 +1008,12 @@ impl ProductRoomSession {
 			match event {
 				ProductRoomEvent::Feed(update) => {
 					let epoch = self.lock().epoch;
-					self.update(epoch, |state| state.window.apply(*update));
+					self.update(epoch, |state| {
+						if matches!(*update, ChatFeedUpdate::Deleted { .. }) {
+							self.pending_deletes.fetch_sub(1, Ordering::Release);
+						}
+						state.window.apply(*update);
+					});
 				},
 				ProductRoomEvent::Reset => {
 					if !self.restart().await {

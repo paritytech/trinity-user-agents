@@ -66,9 +66,19 @@ use crate::{
 /// An action no Worker takes in that time was never sent.
 const WORKER_READY_LIMIT: Duration = Duration::from_secs(30);
 
-/// How long the core waits for the answer to one action before it treats the
-/// outcome as unknown.
-const ANSWER_LIMIT: Duration = Duration::from_secs(30);
+const SEND_LIMIT: Duration = Duration::from_secs(30);
+const ACTION_LIMIT: Duration = Duration::from_secs(10);
+const PAGE_LIMIT: Duration = Duration::from_secs(10);
+const REACTION_LOOKUP_LIMIT: Duration = Duration::from_secs(5);
+
+fn action_limit(action: &latest::ChatUserAction) -> Duration {
+	match action {
+		latest::ChatUserAction::NewMessage { .. } | latest::ChatUserAction::SendPayment => {
+			SEND_LIMIT
+		},
+		_ => ACTION_LIMIT,
+	}
+}
 
 /// Sends user actions to one product Worker.
 pub trait ChatUserActionLink: Send + Sync {
@@ -225,7 +235,9 @@ impl ChatUserActions {
 			let actions = Arc::downgrade(self);
 			let rooms = ProductRoomRoutes::new(
 				session.clone(),
-				Box::new(move |session| Arc::new(ProductRoomRoute { actions: actions.clone(), session })),
+				Box::new(move |session| {
+					Arc::new(ProductRoomRoute { actions: actions.clone(), session })
+				}),
 			);
 			let retired = rooms.retired().clone();
 			let owner = store.install_user_actions(sink, session, rooms);
@@ -449,7 +461,7 @@ impl ChatUserActions {
 			};
 		};
 		let answer = link.user_action(action.request.clone(), session.clone());
-		match self.within(ANSWER_LIMIT, answer).await {
+		match self.within(action_limit(&action.request.action), answer).await {
 			Some(answer) => chat_user_action_verdict(answer),
 			None => ChatUserActionVerdict::Unknown { reason: "the product did not answer in time" },
 		}
@@ -495,7 +507,7 @@ impl ChatUserActions {
 		}
 		let dispatched = link.user_action(action.request.clone(), action.session.clone());
 		let answer = installed
-			.while_current(self.within(ANSWER_LIMIT, dispatched))
+			.while_current(self.within(action_limit(&action.request.action), dispatched))
 			.await
 			.ok_or(CallError::Cancelled)?
 			.unwrap_or_else(|| Err(answer_timed_out()))?;
@@ -536,7 +548,7 @@ impl ChatUserActions {
 			return Err(CallError::Unsupported);
 		}
 		let page = self
-			.within(ANSWER_LIMIT, link.messages_query(request, session.clone()))
+			.within(PAGE_LIMIT, link.messages_query(request, session.clone()))
 			.await
 			.unwrap_or_else(|| Err(answer_timed_out()))?;
 		validate_chat_messages_page(page, page_size, &self.hop_nodes()).map_err(malformed)
@@ -586,7 +598,7 @@ impl ChatUserActions {
 			return Err(CallError::Unsupported);
 		}
 		let answer = self
-			.within(ANSWER_LIMIT, link.reactions_query(request, session.clone()))
+			.within(REACTION_LOOKUP_LIMIT, link.reactions_query(request, session.clone()))
 			.await
 			.unwrap_or_else(|| Err(answer_timed_out()))?;
 		validate_chat_reactions_answer(answer).map_err(malformed)

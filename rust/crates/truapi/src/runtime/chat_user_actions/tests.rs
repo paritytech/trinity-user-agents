@@ -215,7 +215,7 @@ fn an_unanswered_send_fails_and_is_not_sent_again() {
 	wait_until(|| worker.sent().len() == 1, "the Worker receives the send");
 
 	wait_until(|| fixture.timer.sleeps() >= 2, "the core waits for the answer");
-	fixture.timer.advance(ANSWER_LIMIT);
+	fixture.timer.advance(SEND_LIMIT);
 	fixture.send("m2");
 	wait_until(|| worker.sent().len() == 2, "the next action goes out after the timeout");
 
