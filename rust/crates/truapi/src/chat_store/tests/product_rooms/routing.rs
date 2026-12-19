@@ -124,7 +124,7 @@ fn a_worker_that_starts_after_a_source_switch_gets_no_old_page_or_action() {
 // if the screen had read it at once.
 #[test]
 fn a_quick_return_to_product_storage_still_closes_the_screen() {
-	let (_dir, store, ctx, _) = kept_room();
+	let (_dir, store, ctx, generation) = kept_room();
 	let product = Arc::new(ScriptedProduct::default());
 	product.pages.lock().unwrap().push(page(vec![contact("m1")]));
 	let (room, screen) = open(&store, &ctx, &product);
@@ -135,7 +135,10 @@ fn a_quick_return_to_product_storage_still_closes_the_screen() {
 	create_room(&store, &ctx, ROOM, PRODUCT_SOURCE).unwrap();
 
 	assert_eq!(test_support::next(&mut events), Some(ProductRoomEvent::HostStored));
-	assert_eq!(test_support::next(&mut events), Some(ProductRoomEvent::Reset));
+	assert_eq!(
+		test_support::next(&mut events),
+		Some(ProductRoomEvent::Reset { generation: generation + 2 })
+	);
 	wait_until(|| screen.closed.load(Ordering::SeqCst), "the first screen closes");
 	assert_eq!(
 		finish(room.send_text("stale".into(), None)),
@@ -145,10 +148,12 @@ fn a_quick_return_to_product_storage_still_closes_the_screen() {
 }
 
 // A declaration that keeps product storage starts the screen again. A move to
-// the host closes it, whatever source the room has when the screen reads it.
+// the host closes it, whatever source the room has when the screen reads it,
+// and a reset the room has passed by then leaves the change to the events
+// after it.
 #[test]
 fn a_screen_restarts_on_product_storage_and_closes_on_a_move_to_the_host() {
-	let (_dir, store, ctx, _) = kept_room();
+	let (_dir, store, ctx, generation) = kept_room();
 	let product = Arc::new(ScriptedProduct::default());
 	product
 		.pages
@@ -163,8 +168,10 @@ fn a_screen_restarts_on_product_storage_and_closes_on_a_move_to_the_host() {
 	assert!(!screen.closed.load(Ordering::SeqCst));
 
 	let hub = store.product_rooms();
-	ProductRoomEvent::HostStored.end_declaration(&hub, &key(&ctx));
-	hub.reset(&key(&ctx));
+	let room_key = key(&ctx);
+	hub.reset(&room_key, generation + 1);
+	ProductRoomEvent::HostStored.end_declaration(&hub, &room_key);
+	hub.reset(&room_key, generation);
 	wait_until(|| screen.closed.load(Ordering::SeqCst), "the move to the host closes the screen");
 	assert_eq!(product.asked.lock().unwrap().len(), 2, "the screen did not start again");
 	assert!(!room.owner_changed(), "a change of source is not a new owner");
