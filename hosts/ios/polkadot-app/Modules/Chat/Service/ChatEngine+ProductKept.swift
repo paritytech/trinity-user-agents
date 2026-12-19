@@ -86,9 +86,10 @@ extension ChatEngine {
                 return .messagesEnded
             }
             group.addTask {
-                let sources = ChatStoreObservation.snapshots(revisions: { store.revisions() }) {
-                    try await store.keepsMessagesInProduct(productId: ref.productId, roomId: ref.roomId)
-                }
+                let sources = ChatStoreObservation.snapshots(
+                    revisions: { store.revisions() },
+                    read: { try await store.keepsMessagesInProduct(productId: ref.productId, roomId: ref.roomId) }
+                )
                 // A room whose source the store cannot read keeps showing what the host stores.
                 do {
                     for try await productKeeps in sources where productKeeps {
