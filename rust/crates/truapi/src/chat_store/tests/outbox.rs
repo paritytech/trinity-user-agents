@@ -1272,7 +1272,15 @@ fn losing_the_worker_during_registration_keeps_the_previous_send_route() {
 	let ctx = host_room(&store);
 	let owner = store.user_action_owner().unwrap();
 	let disconnect = || {
-		let attempt = store.register_worker(&ctx.product_id, ROOM, owner, Some(8), || false, || {});
+		let attempt = store.register_worker(
+			&ctx.product_id,
+			ROOM,
+			store.product_declaration(&ctx.product_id, ROOM),
+			owner,
+			Some(8),
+			|| false,
+			|| {},
+		);
 		assert_eq!(block_on(attempt), Ok(UserActionRegistration::NotOwner));
 	};
 	let send = || {
@@ -1312,6 +1320,7 @@ fn a_failed_registration_rollback_does_not_enable_dispatch() {
 	let result = block_on(store.register_worker(
 		&ctx.product_id,
 		ROOM,
+		store.product_declaration(&ctx.product_id, ROOM),
 		owner,
 		Some(8),
 		move || connected.swap(false, Ordering::SeqCst),

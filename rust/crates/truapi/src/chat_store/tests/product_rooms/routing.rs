@@ -67,7 +67,7 @@ fn switching_sources_releases_the_worker_and_keeps_only_host_messages_in_sql() {
 		.route
 	};
 	assert_eq!(send("local"), NativeChatSendRoute::MessagePosted);
-	finish(actions.register(&ctx.product_id, 8, ROOM)).unwrap();
+	finish(actions.register(&ctx.product_id, 8, ROOM, actions.room_declaration(&ctx.product_id, ROOM))).unwrap();
 	assert_eq!(send("registered"), NativeChatSendRoute::UserAction);
 	wait_until(
 		|| worker.sent.lock().unwrap().len() == 2,
@@ -288,7 +288,7 @@ fn the_product_hears_the_actions_of_a_room_it_keeps_without_registering_it() {
 	assert_eq!(finish(act("stored", 0)), not_available);
 	assert_eq!(finish(act(ROOM, generation + 1)), not_available);
 	assert_eq!(finish(act(ROOM, generation)), acknowledged, "no registration needed");
-	assert_eq!(block_on(actions.register(&ctx.product_id, 8, ROOM)), Ok(()));
+	assert_eq!(block_on(actions.register(&ctx.product_id, 8, ROOM, actions.room_declaration(&ctx.product_id, ROOM))), Ok(()));
 	assert_eq!(finish(act(ROOM, generation)), acknowledged);
 	assert_eq!(
 		(registering.sent.lock().unwrap().len(), latest.sent.lock().unwrap().len()),
