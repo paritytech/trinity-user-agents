@@ -1277,9 +1277,7 @@ fn losing_the_worker_during_registration_keeps_the_previous_send_route() {
 			ROOM,
 			store.product_declaration(&ctx.product_id, ROOM),
 			owner,
-			Some(8),
-			|| false,
-			|| {},
+			RegisteringWorker { connection: Some(8), connected: || false, registered: || {} },
 		);
 		assert_eq!(block_on(attempt), Ok(UserActionRegistration::NotOwner));
 	};
@@ -1322,9 +1320,11 @@ fn a_failed_registration_rollback_does_not_enable_dispatch() {
 		ROOM,
 		store.product_declaration(&ctx.product_id, ROOM),
 		owner,
-		Some(8),
-		move || connected.swap(false, Ordering::SeqCst),
-		|| panic!("the registration failed"),
+		RegisteringWorker {
+			connection: Some(8),
+			connected: move || connected.swap(false, Ordering::SeqCst),
+			registered: || panic!("the registration failed"),
+		},
 	));
 	assert!(matches!(result, Err(ChatStoreError::Database { .. })), "rollback failed");
 	assert_eq!(next_of(&store, &ctx).unwrap().route, ChatOutboxRoute::AwaitRegistration);

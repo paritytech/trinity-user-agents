@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
 	CancellationToken, ProductId,
-	host_internal::chat_store::{ProductRequestOrigin, UserActionStore},
+	host_internal::chat_store::{ProductRequestOrigin, RegisteringWorker, UserActionStore},
 	host_logic::session::SessionState,
 };
 
@@ -141,8 +141,14 @@ impl SqliteChatStore {
 		owner: i64,
 	) -> Result<UserActionRegistration, ChatStoreError> {
 		let declaration = self.product_declaration(product_id, room_id);
-		self.register_worker(product_id, room_id, declaration, owner, None, || true, || {})
-			.await
+		self.register_worker(
+			product_id,
+			room_id,
+			declaration,
+			owner,
+			RegisteringWorker { connection: None, connected: || true, registered: || {} },
+		)
+		.await
 	}
 }
 
@@ -201,10 +207,12 @@ impl UserActionStore for SqliteChatStore {
 		room_id: &str,
 		declaration: Arc<CancellationToken>,
 		owner: i64,
-		connection: Option<u64>,
-		connected: impl Fn() -> bool + Send + 'static,
-		registered: impl FnOnce() + Send + 'static,
+		worker: RegisteringWorker<
+			impl Fn() -> bool + Send + 'static,
+			impl FnOnce() + Send + 'static,
+		>,
 	) -> Result<UserActionRegistration, ChatStoreError> {
+		let RegisteringWorker { connection, connected, registered } = worker;
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
 		let preference_session =

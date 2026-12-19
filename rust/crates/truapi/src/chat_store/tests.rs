@@ -17,7 +17,7 @@ use truapi::latest::{
 use super::{dao::product_chat_key, error::store_error, *};
 use crate::{
 	ProductId, Spawner,
-	host_internal::chat_store::UserActionStore,
+	host_internal::chat_store::{RegisteringWorker, UserActionStore},
 	host_logic::{
 		chat_rooms::{ChatMessageAuthor, chat_stored_message_id, encode_chat_room_preview},
 		session::SessionInfo,
