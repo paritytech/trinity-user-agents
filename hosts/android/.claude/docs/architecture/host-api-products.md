@@ -346,7 +346,7 @@ so a prefetch never holds back a product the user opens under another hash.
 A chat message card draws its `Materials` nodes with the renderer Pocket cards use. The core settles every
 `RenderContext.ChatMessage` node `Unsupported` until its resolver draws that context, so a chat card draws its children
 plain. `TrUAPIChatWorker` resolves the materials of each tree it draws for that context and emits both together as a
-`RenderedMessage`. It closes a resolution when the next tree replaces it or the render ends, and the card keeps the
+`RenderedMessage`. It closes a resolution when the next tree replaces it or the card stops collecting, and the card keeps the
 layers a closed resolution last settled. A failure found after that is not reported to the product.
 `ProductsMessageViewModel` holds a `CardMaterialsSlot` for the card, and `ProductsMessageRenderer` draws the tree
 through `MaterialsFace`, the same composable `ProductPocketCard` uses. A chat card with no copy on screen holds no
