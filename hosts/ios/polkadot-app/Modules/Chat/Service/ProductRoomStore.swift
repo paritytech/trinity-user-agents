@@ -110,6 +110,22 @@ enum ProductRoomStoreError: Error, Equatable {
     case importFailed(String)
 }
 
+extension ProductRoomStoreError {
+    /// Whether a message or edit of the user failed before the store wrote anything: there was no open
+    /// store, or the store refused the write before it began. Other failures can follow a commit.
+    var keptNothingOfUserWrite: Bool {
+        switch self {
+        case .notSent,
+             .unknownRoom,
+             .failedToOpen,
+             .shuttingDown:
+            true
+        default:
+            false
+        }
+    }
+}
+
 #if canImport(AsyncExtensions)
     enum ChatStoreObservation {
         typealias Revisions = () -> AsyncThrowingStream<UInt64, Error>

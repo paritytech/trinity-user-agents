@@ -493,6 +493,7 @@ extension DSChatInputView: ChatInputDraftPresenting {
     }
 
     func restoreUnsentText(_ text: String) {
+        guard case .none = bannerState else { return }
         let typedSince = textView.text ?? ""
         let limit = appliedConfiguration.maxCharacterCount
         let room = limit - typedSince.count - 1

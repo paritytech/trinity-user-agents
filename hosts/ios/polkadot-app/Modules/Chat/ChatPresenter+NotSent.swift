@@ -1,8 +1,8 @@
 import Foundation
 
 /// The input was cleared before the store refused the write, so what the user entered since is newer and stays.
-/// A plain message comes back before text typed since. A reply or an edit comes back only to a clear input and
-/// only with its context, so its text cannot go out as another message.
+/// A plain message comes back before text typed since, unless the input shows a reply or an edit. A reply or an
+/// edit comes back only to a clear input and only with its context, so its text cannot go out as another message.
 extension ChatPresenter {
     @MainActor
     func didFailSendBeforeStored(text: String, replyToMessageId: String?) {
@@ -26,12 +26,12 @@ extension ChatPresenter {
             }
             return
         }
-        guard view?.isInputClear == true else { return }
-        handleReplyAction(for: replyToMessageId)
-        // The banner comes back only while the screen still holds the quoted message.
-        if view?.isInputClear == false {
-            view?.restoreUnsentText(text)
+        guard view?.isInputClear == true, listModel?.getMessage(by: replyToMessageId) != nil, metadata != nil else {
+            return
         }
+        // The input takes the text back only while it shows no reply, so the text goes first.
+        view?.restoreUnsentText(text)
+        handleReplyAction(for: replyToMessageId)
     }
 
     @MainActor
