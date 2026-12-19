@@ -45,6 +45,7 @@ import uniffi.truapi.NativeChatStore
 import uniffi.truapi.ProductId
 import uniffi.truapi.openChatStore
 import java.io.File
+import kotlin.reflect.KClass
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -348,14 +349,39 @@ class RustProductChatReaderTest {
         coVerify(exactly = 1) { store.appendUserMessage(productId, roomId, "reply", any(), "stored-1", 200uL) }
     }
 
-    // The store answers NotConfigured only when it kept nothing, for example when the room was declared
-    // again while the write waited. The chat screen needs an error it can tell apart to give the text back.
+    // The store answers NotConfigured or UnknownRoom only before it writes, for example when the room was
+    // declared again or deleted while the write waited. The chat screen needs an error it can tell apart to
+    // give the text back. A database failure can follow a commit, so it must not read as not sent.
     @Test
-    fun `a message or edit the store refused before keeping it reads as not sent`() = runTest {
-        val store = mockk<NativeChatStore>()
-        coEvery { store.appendUserMessage(productId, roomId, "user-1", any(), null, 200uL) } throws ChatStoreException.NotConfigured()
-        coEvery { store.editUserMessage(productId, roomId, "user-1", "second", any()) } throws ChatStoreException.NotConfigured()
-        val reader = RustProductChatReader(FakeAccess(store))
+    fun `a message or edit the store refused before writing reads as not sent`() = runTest {
+        val failures = listOf(ChatStoreException.NotConfigured(), ChatStoreException.UnknownRoom(), ChatStoreException.Database("disk I/O error"))
+
+        val outcomes = failures.map { failure ->
+            val store = mockk<NativeChatStore>()
+            coEvery { store.appendUserMessage(productId, roomId, "user-1", any(), null, 200uL) } throws failure
+            coEvery { store.editUserMessage(productId, roomId, "user-1", "second", any()) } throws failure
+            sendAndEdit(FakeAccess(store))
+        }
+
+        assertEquals(
+            listOf(
+                MessageNotSentError::class to MessageNotSentError::class,
+                MessageNotSentError::class to MessageNotSentError::class,
+                ChatStoreException.Database::class to ChatStoreException.Database::class,
+            ),
+            outcomes,
+        )
+    }
+
+    @Test
+    fun `a message or edit without a store reads as not sent`() = runTest {
+        val access = mockk<ProductChatStoreAccess> { coEvery { awaitStore() } returns null }
+
+        assertEquals(MessageNotSentError::class to MessageNotSentError::class, sendAndEdit(access))
+    }
+
+    private suspend fun sendAndEdit(access: ProductChatStoreAccess): Pair<KClass<*>?, KClass<*>?> {
+        val reader = RustProductChatReader(access)
         val ref = checkNotNull(reader.ref(chatId))
         val message = ChatMessage(
             id = "user-1",
@@ -366,12 +392,9 @@ class RustProductChatReaderTest {
             status = ChatMessage.Status.IS_DELIVERED,
             sortOrder = null,
         )
-
         val send = runCatching { reader.appendUserMessage(chatId, ref, message) }
         val edit = runCatching { reader.editUserMessage(chatId, ref, "user-1", "second") }
-
-        assertTrue(send.exceptionOrNull() is MessageNotSentError)
-        assertTrue(edit.exceptionOrNull() is MessageNotSentError)
+        return send.exceptionOrNull()?.let { it::class } to edit.exceptionOrNull()?.let { it::class }
     }
 
     private fun room(

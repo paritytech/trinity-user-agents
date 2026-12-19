@@ -3,6 +3,7 @@ package io.paritytech.polkadotapp.feature_chats_impl.presentation.feed
 import io.mockk.coEvery
 import io.mockk.mockk
 import io.paritytech.polkadotapp.common.presentation.ui.errors.PresentationThrowable
+import io.paritytech.polkadotapp.common.presentation.ui.errors.UnexpectedPresentationError
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.OpenChatRequest
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ReplyPreview
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import uniffi.truapi.ChatStoreException
 import kotlin.reflect.KClass
 
 private val NOT_SENT = listOf(MessageNotSentPresentationError::class)
@@ -95,6 +97,30 @@ class ChatFeedComposerTest {
         send("second", edit)
 
         assertEquals(Outcome(ChatSendMessageInputState("later"), errors = NOT_SENT), outcome())
+    }
+
+    // Prepending the refused message to an edit or reply of another message would send it as part of that one.
+    @Test
+    fun `a refused message never joins a reply or edit started since`() = runBlocking<Unit> {
+        val otherEdit = ChatSendMessageInputState("first", edit)
+        coEvery { interactor.sendTextMessage(room, "hello", null) } answers {
+            input.value = otherEdit
+            throw refused
+        }
+
+        send("hello", InputMessageRelation.None)
+
+        assertEquals(Outcome(otherEdit, errors = NOT_SENT), outcome())
+    }
+
+    // A database failure can follow a commit, so the text must not come back to be sent twice.
+    @Test
+    fun `a store failure that may follow a commit is shown and the text stays out`() = runBlocking<Unit> {
+        coEvery { interactor.sendTextMessage(room, "hello", null) } throws ChatStoreException.Database("disk I/O error")
+
+        send("hello", InputMessageRelation.None)
+
+        assertEquals(Outcome(ChatSendMessageInputState(), errors = listOf(UnexpectedPresentationError::class)), outcome())
     }
 
     private suspend fun send(text: String, relation: InputMessageRelation) {
