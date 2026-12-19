@@ -175,9 +175,10 @@ pub enum ChatOutboxStep {
 		/// What the room waits for before it sends again.
 		after: ChatOutboxWait,
 	},
-	/// Stop sending the action: the product did not settle it
-	/// [`CHAT_OUTBOX_REFUSAL_LIMIT`] times in a row. Whether the product has
-	/// it is unknown.
+	/// Stop sending the action: whether the product has it is unknown. A new
+	/// message gets here after [`CHAT_OUTBOX_REFUSAL_LIMIT`] sends in a row
+	/// the product did not settle, an edit or a reaction after one send the
+	/// product may have applied.
 	GaveUp {
 		/// Why the last send did not settle, for the log.
 		reason: &'static str,
@@ -492,12 +493,17 @@ impl ChatOutboxEntry {
 /// A product that takes the action settles it. A definite refusal, such as a
 /// `Rejected` answer or a message created in a room the host stores, settles
 /// it for good. A product that has no such room, in a room it keeps, drops
-/// the entry. Every other answer, and no answer in time,
-/// leaves the outcome open: the action goes again under the same id until
-/// [`CHAT_OUTBOX_REFUSAL_LIMIT`] such sends in a row. An edit or a reaction on
-/// a message the product does not know, or in a room that takes no such
-/// action, is refused at once. No Worker in time sends nothing, so it counts
-/// nothing and waits for a Worker.
+/// the entry. An edit or a reaction on a message the product does not know,
+/// or in a room that takes no such action, is refused at once. No Worker in
+/// time sends nothing, so it counts nothing and waits for a Worker.
+///
+/// Every other outcome leaves it open whether the product has the action. A
+/// new message goes again under its id, which the product answers as the
+/// first time, until [`CHAT_OUTBOX_REFUSAL_LIMIT`] such sends in a row. An
+/// edit or a reaction carries no id, so the product cannot tell a repeat
+/// from a new change: it goes again only after an answer that proves the
+/// product did not apply it (`Denied`, `Unsupported`, or no such room in a
+/// room the host stores), and otherwise stops at once.
 pub fn chat_outbox_step(
 	action: &ChatUserAction,
 	storage: ChatRoomStorage,
@@ -513,6 +519,9 @@ pub fn chat_outbox_step(
 			ChatOutboxStep::GaveUp { reason }
 		}
 	};
+	let unknown = |reason| {
+		if new_message { open(reason) } else { ChatOutboxStep::GaveUp { reason } }
+	};
 	let refused = |reason| ChatOutboxStep::Refused { reason, product_reason: None };
 	let answer = match attempt {
 		ChatOutboxAttempt::Answered(answer) => answer,
@@ -523,7 +532,7 @@ pub fn chat_outbox_step(
 				after: ChatOutboxWait::Worker,
 			};
 		},
-		ChatOutboxAttempt::NoAnswer => return open("the product did not answer in time"),
+		ChatOutboxAttempt::NoAnswer => return unknown("the product did not answer in time"),
 	};
 	match answer {
 		Ok(ProductChatUserActionResponse::Acknowledged) => ChatOutboxStep::Taken { created: None },
@@ -562,9 +571,9 @@ pub fn chat_outbox_step(
 		},
 		Err(CallError::Denied) => open("the product denied the action"),
 		Err(CallError::Unsupported) => open("the product takes no user action"),
-		Err(CallError::MalformedFrame { .. }) => open("the answer did not decode"),
-		Err(CallError::HostFailure { .. }) => open("the call failed before an answer"),
-		Err(CallError::Cancelled) => open("the request was cancelled"),
+		Err(CallError::MalformedFrame { .. }) => unknown("the answer did not decode"),
+		Err(CallError::HostFailure { .. }) => unknown("the call failed before an answer"),
+		Err(CallError::Cancelled) => unknown("the request was cancelled"),
 	}
 }
 

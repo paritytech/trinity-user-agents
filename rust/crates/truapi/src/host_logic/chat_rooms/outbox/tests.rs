@@ -329,9 +329,9 @@ fn a_refused_change_undoes_only_what_the_user_still_shows() {
 
 #[test]
 fn a_change_that_replaces_the_next_action_starts_its_count_again() {
-	// A new edit must get every send the limit allows. A late open answer to
-	// the edit it replaced must not count against it.
-	let unsettled = || failed(CallError::HostFailure { reason: "worker stopped".into() });
+	// A new edit must get every send the limit allows. A late answer to the
+	// edit it replaced must not count against it.
+	let unsettled = || failed(CallError::Unsupported);
 	let mut entry = taken("m1");
 	entry.edit(text("first"), 10);
 	let first = entry.next_action().expect("the edit goes");
@@ -349,6 +349,58 @@ fn a_change_that_replaces_the_next_action_starts_its_count_again() {
 		(counted, replaced, entry.refusals, matches!(step, ChatOutboxStep::Retry { .. })),
 		(CHAT_OUTBOX_REFUSAL_LIMIT - 1, 0, 0, true)
 	);
+}
+
+#[test]
+fn only_a_new_message_goes_again_when_the_product_may_have_it() {
+	// A repeated message carries its id, so the product keeps it once. A
+	// repeated edit or reaction carries none: arriving after a newer change,
+	// it would undo that change. It goes again only when the answer proves
+	// the product did not apply it.
+	let new_message = entry("m1", 1).next_action().expect("a new entry sends its message");
+	let reaction = ChatUserAction::ReactionPlaced { message_id: "m1".into(), emoji: "👍".into() };
+	let storage = ChatRoomStorage::Host;
+	let maybe_applied = || {
+		[
+			ChatOutboxAttempt::NoAnswer,
+			failed(CallError::HostFailure { reason: "worker stopped".into() }),
+			failed(CallError::MalformedFrame { reason: "bad answer".into() }),
+			failed(CallError::Cancelled),
+		]
+	};
+	let not_applied = || {
+		[
+			ChatOutboxAttempt::NoWorker,
+			failed(CallError::Denied),
+			failed(CallError::Unsupported),
+			failed(CallError::Domain(ProductChatUserActionError::UnknownRoom)),
+		]
+	};
+	let goes_again = |action: &ChatUserAction, attempts: [ChatOutboxAttempt; 4]| {
+		attempts.map(|attempt| {
+			matches!(chat_outbox_step(action, storage, 0, attempt), ChatOutboxStep::Retry { .. })
+		})
+	};
+
+	assert_eq!(
+		[
+			goes_again(&new_message, maybe_applied()),
+			goes_again(&reaction, maybe_applied()),
+			goes_again(&reaction, not_applied()),
+		],
+		[[true; 4], [false; 4], [true; 4]]
+	);
+}
+
+#[test]
+fn an_edit_the_product_may_have_stays_shown_and_does_not_go_again() {
+	let mut entry = taken("m1");
+	entry.edit(text("edited"), 10);
+	let edit = entry.next_action().expect("the edit goes");
+
+	let undo = answer(&mut entry, &edit, ChatOutboxAttempt::NoAnswer);
+
+	assert_eq!((undo, entry.body.clone(), entry.is_done()), (None, text("edited"), true));
 }
 
 #[test]
