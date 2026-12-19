@@ -19,6 +19,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import uniffi.truapi.CoreFlagStore
+import uniffi.truapi.FlagOverrides
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.RemotePermission
@@ -65,7 +67,7 @@ class ContainerHttpAuthorizationTest {
             hostName = "HTTP authorization test",
             stack = bundledStack(),
         )
-        val flags = instrumentedFlagStore(createTempDirectory("truapi").toString())
+        val flags = CoreFlagStore.open(createTempDirectory("truapi").toString(), FlagOverrides.IGNORED)
 
         val product = ProductId.parse("http-policy.testnet").getOrThrow()
         val workers = if (kind == ExecutableKind.WORKER) InstrumentedWorkerHost() else null

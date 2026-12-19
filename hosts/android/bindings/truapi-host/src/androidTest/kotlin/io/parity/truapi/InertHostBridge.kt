@@ -3,8 +3,6 @@ package io.parity.truapi
 import android.content.Context
 import androidx.test.platform.app.InstrumentationRegistry
 import uniffi.truapi.BundledStack
-import uniffi.truapi.CoreFlagStore
-import uniffi.truapi.FlagOverrides
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostRuntimeConfig
@@ -45,9 +43,6 @@ fun instrumentedRuntimeConfig() = HostRuntimeConfig(
     hostName = "Instrumented test host",
     stack = bundledStack(),
 )
-
-/** The flag store of a runtime whose core database lives in [databaseDirectory]. */
-fun instrumentedFlagStore(databaseDirectory: String) = CoreFlagStore.open(databaseDirectory, FlagOverrides.IGNORED)
 
 /**
  * The stack the debug build ships, from the stack assets this module syncs from the core checkout: its build config
