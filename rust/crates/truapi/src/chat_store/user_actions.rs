@@ -58,7 +58,8 @@ impl ChatActionUndo {
 	/// target decides the state an undo of this one returns to.
 	fn target(&self) -> Option<(&ActedMessage, Option<&str>)> {
 		match self {
-			ChatActionUndo::RevertEdit { message, .. } => Some((message, None)),
+			ChatActionUndo::RevertEdit { message, .. } |
+			ChatActionUndo::ForgetEdit { message, .. } => Some((message, None)),
 			ChatActionUndo::RemoveReaction { message, emoji } |
 			ChatActionUndo::RestoreReaction { message, emoji } => Some((message, Some(emoji.as_str()))),
 			ChatActionUndo::FailMessage { .. } | ChatActionUndo::Nothing => None,
@@ -68,22 +69,67 @@ impl ChatActionUndo {
 	/// Take over the undo of `refused`, an earlier action with the same
 	/// target that the product refused, so that undoing this action returns
 	/// to the state before `refused`. Answers whether the targets matched.
+	/// An edit the message no longer shows neither passes on nor takes over
+	/// a body.
 	fn inherit_undo(&mut self, refused: &Self) -> bool {
 		if refused.target().is_none() || refused.target() != self.target() {
 			return false;
 		}
 		*self = match (&*self, refused) {
 			(
-				ChatActionUndo::RevertEdit { message, edited_at, .. },
+				ChatActionUndo::RevertEdit { message, edited_at, body, .. },
 				ChatActionUndo::RevertEdit { previous, .. },
 			) => ChatActionUndo::RevertEdit {
 				message: message.clone(),
 				edited_at: *edited_at,
+				body: body.clone(),
 				previous: previous.clone(),
+			},
+			(ChatActionUndo::ForgetEdit { .. }, _) | (_, ChatActionUndo::ForgetEdit { .. }) => {
+				return false;
 			},
 			(_, earlier) => earlier.clone(),
 		};
 		true
+	}
+
+	/// This undo once a later change with the same target took over what the
+	/// user sees: an edit can still leave the revision, nothing else changes.
+	fn superseded(&self) -> Self {
+		match self {
+			ChatActionUndo::RevertEdit { message, edited_at, body, previous } |
+			ChatActionUndo::ForgetEdit { message, edited_at, body, previous } => {
+				ChatActionUndo::ForgetEdit {
+					message: message.clone(),
+					edited_at: *edited_at,
+					body: body.clone(),
+					previous: previous.clone(),
+				}
+			},
+			_ => ChatActionUndo::Nothing,
+		}
+	}
+
+	/// Replace `refused`, an earlier edit of the same message that the
+	/// product refused, in the revision this edit restores, with the body
+	/// `refused` replaced.
+	fn forget_revision(&mut self, refused: &Self) {
+		let (
+			ChatActionUndo::RevertEdit { message, previous, .. } |
+			ChatActionUndo::ForgetEdit { message, previous, .. },
+			ChatActionUndo::RevertEdit { message: edited, edited_at, body, previous: before } |
+			ChatActionUndo::ForgetEdit { message: edited, edited_at, body, previous: before },
+		) = (self, refused)
+		else {
+			return;
+		};
+		if message == edited &&
+			previous.revision_body.as_ref() == Some(body) &&
+			previous.revision_edited_at == Some(*edited_at)
+		{
+			previous.revision_body = Some(before.body.clone());
+			previous.revision_edited_at = before.edited_at;
+		}
 	}
 }
 
@@ -139,17 +185,22 @@ impl PendingUndos {
 		let (_, undo) = self.0.remove(index);
 		let (earlier, later) = self.0.split_at_mut(index);
 		if matches!(verdict, ChatUserActionVerdict::Refused { .. }) {
+			for (_, next) in later.iter_mut() {
+				next.forget_revision(&undo);
+			}
 			if later
 				.iter_mut()
 				.any(|(key, next)| key.strong_count() != 0 && next.inherit_undo(&undo))
 			{
-				return ChatActionUndo::Nothing;
+				// The later action now undoes both. A refused edit can still
+				// be the revision under it.
+				return undo.superseded();
 			}
 		} else {
 			// A late refusal cannot undo a newer change the product took.
 			for (_, prior) in earlier {
 				if prior.target() == undo.target() {
-					*prior = ChatActionUndo::Nothing;
+					*prior = prior.superseded();
 				}
 			}
 		}
@@ -313,6 +364,7 @@ impl SqliteChatStore {
 			let undo = ChatActionUndo::RevertEdit {
 				message: ActedMessage { stored_id, order: current.order_seq },
 				edited_at,
+				body: body_bytes,
 				previous: StoredRevision {
 					body: current.body,
 					edited_at: current.edited_at,
@@ -607,7 +659,9 @@ impl SqliteChatStore {
 	/// moves on; an edit or a reaction whose outcome is unknown stays. A
 	/// verdict on a message the store deleted and kept again under the same id
 	/// changes nothing. A refused action whose undo a later action inherited
-	/// is not settled here: that action undoes both.
+	/// is not undone here: that action undoes both. A refused edit that a
+	/// later edit replaced only leaves the revision that names it, so the
+	/// message never shows an edit the product refused as its revision.
 	pub async fn settle_user_action(
 		&self,
 		action: PendingChatUserAction,
@@ -630,6 +684,12 @@ impl SqliteChatStore {
 		let product_id = action.product_id.clone();
 		let room_id = action.request.room_id.clone();
 		let refusal = match &verdict {
+			// The message shows a later edit, so the user sees no refusal.
+			ChatUserActionVerdict::Refused { .. }
+				if matches!(undo, ChatActionUndo::ForgetEdit { .. }) =>
+			{
+				None
+			},
 			ChatUserActionVerdict::Refused { product_reason, .. } => {
 				refusal_of(&action.request.action, product_reason.clone())
 			},
@@ -802,16 +862,42 @@ pub fn undo_user_action(conn: &Connection, undo: ChatActionUndo) -> Result<bool,
 		},
 		ChatActionUndo::Nothing => Ok(false),
 		ChatActionUndo::RevertEdit { message, .. } |
+		ChatActionUndo::ForgetEdit { message, .. } |
 		ChatActionUndo::RemoveReaction { message, .. } |
 		ChatActionUndo::RestoreReaction { message, .. }
 			if !still_stored(conn, &message)? =>
 		{
 			Ok(false)
 		},
+		ChatActionUndo::ForgetEdit {
+			message: ActedMessage { stored_id, .. },
+			edited_at,
+			body,
+			previous,
+		} => {
+			// Only a revision that still is this edit changes: a revision the
+			// product took stays.
+			let forgotten = conn.execute(
+				r#"
+					UPDATE chat_messages
+					SET revision_body = ?1, revision_edited_at = ?2
+					WHERE stored_id = ?3 AND revision_body = ?4 AND revision_edited_at = ?5
+				"#,
+				params![
+					previous.body,
+					previous.edited_at.map(dao::to_i64),
+					stored_id,
+					body,
+					dao::to_i64(edited_at),
+				],
+			)?;
+			Ok(forgotten > 0)
+		},
 		ChatActionUndo::RevertEdit {
 			message: ActedMessage { stored_id, .. },
 			edited_at,
 			previous,
+			..
 		} => {
 			let (body_kind, searchable) = {
 				let (_, kind, searchable) =

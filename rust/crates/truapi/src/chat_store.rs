@@ -91,7 +91,10 @@ enum ChatActionUndo {
 	FailMessage { message: ActedMessage },
 	/// An edit: restore the body, the edit mark and the revision it replaced,
 	/// while the message still shows this edit.
-	RevertEdit { message: ActedMessage, edited_at: u64, previous: StoredRevision },
+	RevertEdit { message: ActedMessage, edited_at: u64, body: Vec<u8>, previous: StoredRevision },
+	/// An edit a later edit replaced: the message no longer shows it, so
+	/// refusing it only takes it out of the revision that names it.
+	ForgetEdit { message: ActedMessage, edited_at: u64, body: Vec<u8>, previous: StoredRevision },
 	/// A reaction the user placed: remove it.
 	RemoveReaction { message: ActedMessage, emoji: String },
 	/// A reaction the user removed: place it again.
