@@ -160,30 +160,48 @@ async function run() {
       errors.push("unexpected browser request");
       return route.abort();
     });
-    // Holds the answers to edits or posts while `held` is set, so the user can act before they are answered.
-    let held = null;
-    let heldOp = null;
-    await page.routeWebSocket(/\/chat\/ws$/, (socket) => {
-      const server = socket.connectToServer();
-      const ops = new Map();
-      socket.onMessage((message) => {
-        const op = JSON.parse(message);
-        ops.set(op.reqId, op.op);
-        server.send(message);
-      });
-      server.onMessage((message) => {
-        const frame = JSON.parse(message);
-        if (held && ops.get(frame.reqId) === heldOp) held.push(() => socket.send(message));
-        else socket.send(message);
-      });
+    // Holds the page's answers to edits or posts while a hold is set, so the user can act before they are answered.
+    // Only the chat page's own socket is wrapped: Playwright's routeWebSocket would replace WebSocket for the
+    // whole page, and the worker bridge needs the native one.
+    await page.addInitScript(() => {
+      const NativeWebSocket = WebSocket;
+      const hold = { op: null, answers: null };
+      window.__chatHold = {
+        start(op) { hold.op = op; hold.answers = []; },
+        count: () => hold.answers?.length ?? 0,
+        release() {
+          const answers = hold.answers ?? [];
+          hold.op = null;
+          hold.answers = null;
+          for (const answer of answers) answer();
+        },
+      };
+      function PageWebSocket(url, protocols) {
+        const socket = new NativeWebSocket(url, protocols);
+        if (!new URL(url, location.href).pathname.endsWith("/chat/ws")) return socket;
+        const ops = new Map();
+        socket.send = (data) => {
+          const op = JSON.parse(data);
+          ops.set(op.reqId, op.op);
+          NativeWebSocket.prototype.send.call(socket, data);
+        };
+        let handler = null;
+        Object.defineProperty(socket, "onmessage", { get: () => handler, set: (value) => { handler = value; } });
+        NativeWebSocket.prototype.addEventListener.call(socket, "message", (event) => {
+          const answer = () => handler?.call(socket, event);
+          if (hold.answers && ops.get(JSON.parse(event.data).reqId) === hold.op) hold.answers.push(answer);
+          else answer();
+        });
+        return socket;
+      }
+      Object.setPrototypeOf(PageWebSocket, NativeWebSocket);
+      PageWebSocket.prototype = NativeWebSocket.prototype;
+      window.WebSocket = PageWebSocket;
     });
-    const holdEdits = () => { held = []; heldOp = "edit"; };
-    const holdPosts = () => { held = []; heldOp = "post"; };
-    const releaseAnswers = () => {
-      const answers = held;
-      held = null;
-      for (const answer of answers) answer();
-    };
+    const holdEdits = () => page.evaluate(() => window.__chatHold.start("edit"));
+    const holdPosts = () => page.evaluate(() => window.__chatHold.start("post"));
+    const heldAnswers = () => page.evaluate(() => window.__chatHold.count());
+    const releaseAnswers = () => page.evaluate(() => window.__chatHold.release());
     page.setDefaultTimeout(12_000);
     await Promise.all([relay && notice(relay, /: 2 connected/), page.goto(url)]);
     await expect(page.locator("#worker")).toContainText("running", { timeout: 30_000 });
@@ -288,10 +306,10 @@ async function run() {
     const banner = page.locator("#banner");
     const first = page.locator(`#thread .msg.person[data-message-id="${message.messageId}"]`);
     const editHeld = async (target, text) => {
-      holdEdits();
+      await holdEdits();
       await select(target, "Edit");
       await send(text);
-      await expect.poll(() => held.length).toBe(1);
+      await expect.poll(heldAnswers).toBe(1);
       await expect.poll(() => changes.at(-1)).toMatchObject({ kind: "edit", messageId: message.messageId, text });
     };
     await editHeld(first, "held edit");
@@ -299,7 +317,7 @@ async function run() {
     await expect(input).toHaveValue("");
     await expect(banner).toBeHidden();
     await input.fill("typed after leaving the edit");
-    releaseAnswers();
+    await releaseAnswers();
     await expect(first.locator(".text")).toHaveText("held edit");
     await expect(input).toHaveValue("typed after leaving the edit");
     await expect(banner).toBeHidden();
@@ -308,29 +326,29 @@ async function run() {
     await select(edited, "Reply");
     await expect(input).toHaveValue("");
     await expect(banner).toContainText(`Replying to ${replyId}`);
-    releaseAnswers();
+    await releaseAnswers();
     await expect(first.locator(".text")).toHaveText("held before a reply");
     await expect(input).toHaveValue("");
     await expect(banner).toContainText(`Replying to ${replyId}`);
     await page.locator("#banner button").click();
-    holdEdits();
+    await holdEdits();
     await select(first, "Edit");
     await send("edit of the first message");
-    await expect.poll(() => held.length).toBe(1);
+    await expect.poll(heldAnswers).toBe(1);
     await select(edited, "Edit");
-    releaseAnswers();
+    await releaseAnswers();
     await expect.poll(() => changes.at(-1)).toMatchObject({ kind: "edit", text: "edit of the first message" });
     await expect(input).toHaveValue("edited reply");
     await expect(banner).toContainText(`Editing ${replyId}`);
     await input.press("Escape");
     await expect(page.locator("#status")).toHaveText("");
-    holdEdits();
+    await holdEdits();
     await page.evaluate(() => { state.editing = "missing-message"; renderFooter(roomOf(state.selected)); });
     await send("refused while held");
-    await expect.poll(() => held.length).toBe(1);
+    await expect.poll(heldAnswers).toBe(1);
     await page.locator("#banner button").click();
     await input.fill("typed after cancelling");
-    releaseAnswers();
+    await releaseAnswers();
     await expect(page.locator("#status")).toHaveText(refusedEdit);
     await expect(input).toHaveValue("typed after cancelling");
     await expect(banner).toBeHidden();
@@ -376,14 +394,14 @@ async function run() {
     // A post the core took leaves the input even when the user dropped or changed its quote before the answer.
     const relayed = messages.length;
     const replyHeld = async (target, text) => {
-      holdPosts();
+      await holdPosts();
       await select(target, "Reply");
       await send(text);
-      await expect.poll(() => held.length).toBe(1);
+      await expect.poll(heldAnswers).toBe(1);
     };
     await replyHeld(first, "posted after escape");
     await input.press("Escape");
-    releaseAnswers();
+    await releaseAnswers();
     await expect.poll(() => messages.length).toBe(relayed + 1);
     await expect(input).toHaveValue("");
     await expect(banner).toBeHidden();
@@ -391,7 +409,7 @@ async function run() {
     const escapedId = await escaped.getAttribute("data-message-id");
     await replyHeld(first, "posted after switching");
     await select(escaped, "Reply");
-    releaseAnswers();
+    await releaseAnswers();
     await expect.poll(() => messages.length).toBe(relayed + 2);
     await expect(input).toHaveValue("");
     await expect(banner).toContainText(`Replying to ${escapedId}`);
