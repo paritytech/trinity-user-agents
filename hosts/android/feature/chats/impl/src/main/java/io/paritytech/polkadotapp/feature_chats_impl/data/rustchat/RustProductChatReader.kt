@@ -255,10 +255,11 @@ class RustProductChatReader @Inject constructor(
     )
 
     /**
-     * Sends a text in a room whose product keeps its messages: true once the product took it, false for a room whose
-     * messages the store keeps. A room no screen has open refuses the text. Throws [MessageRefusedError] when the
-     * product did not take the text or never received it, [QuotedMessageUnavailableError] when the quote is gone,
-     * and [MessageOutcomeUnknownError] when the host cannot tell.
+     * Sends a text in a room whose product keeps its messages: true once the outbox kept it or the product took it,
+     * false for a room whose messages the store keeps. A room no screen has open refuses the text. Throws
+     * [MessageRefusedError] when the product did not take the text or never received it,
+     * [QuotedMessageUnavailableError] when the quote is gone, and [MessageOutcomeUnknownError] when the host cannot
+     * tell.
      */
     suspend fun sendToProductKeptRoom(roomRef: ProductRoomRef, text: String, replyTo: ChatMessageId?): Boolean {
         val outcome = productKept.send(roomRef, text, replyTo)
