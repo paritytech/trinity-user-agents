@@ -97,6 +97,9 @@ test-host = ["runtime"]
 # Lets a host's worker engine run a product worker as a script in QuickJS, inside the
 # core. Native targets only.
 script-workers = ["runtime", "dep:truapi-worker"]
+# Runs those scripts with QuickJS in its wasm sandbox, which a build for a phone must
+# use. Needs the output of `make worker-module`.
+worker-sandbox = ["script-workers", "truapi-worker/sandbox"]
 # In-memory `MockPlatform` for tests and host simulators.
 mock = ["runtime"]
 # Ships truapi-provider's UniFFI surface (embedded smoldot + remote RPC nodes)

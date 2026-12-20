@@ -151,12 +151,15 @@ rust/crates/
                          chain signing, WASM surface, host syscall traits
                          and, behind `script-workers`, running a product worker as a
                          script through truapi-worker when a host's engine asks for it
+                         (`worker-sandbox` runs it with QuickJS in its wasm sandbox)
   truapi-codegen/        rustdoc JSON to TypeScript client + Rust dispatcher
   truapi-macros/         TrUAPI wire annotations and inter-host SSO proc macros
   truapi-provider/       Network provider backends (WebSocket RPC or smoldot light-client) and chain-access traits
   truapi-verifiable/     Ring-VRF operations over `verifiable`; a lazily loaded WASM module in the browser
-  truapi-worker/         Runs a product worker's ES modules in QuickJS on a thread of its own
+  truapi-worker/         Runs a product worker's ES modules in QuickJS on a thread of its own;
+                         its `sandbox` feature runs QuickJS as a wasm module translated to C
   truapi-worker-guest/   QuickJS and the worker's JavaScript environment, which use their host through one interface
+  truapi-worker-module/  truapi-worker-guest as a WebAssembly module, built by `make worker-module`
   trinity-stack/         Trinity stack descriptors: parse, verify, sign, links, reader state,
                          refresh policy, the known stacks' links; conformance vectors and
                          JSON Schema

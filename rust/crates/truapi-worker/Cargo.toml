@@ -6,10 +6,24 @@ license.workspace = true
 description = "Runs a product worker's ES modules on a thread of its own, exchanging TrUAPI frames with its host"
 publish = false
 
+[features]
+# Runs the guest as the wasm module `truapi-worker-module`, translated to C by wasm2c
+# with a bounds check on every memory access. Needs the output of `make worker-module`.
+sandbox = ["dep:cc", "dep:truapi-worker-module"]
+
 [dependencies]
 derive_more = { workspace = true, features = ["display"] }
 getrandom.workspace = true
+libc.workspace = true
 truapi-worker-guest = { path = "../truapi-worker-guest" }
+truapi-worker-module = { path = "../truapi-worker-module", optional = true }
+
+[build-dependencies]
+cc = { workspace = true, optional = true }
+
+[[test]]
+name = "sandboxed"
+required-features = ["sandbox"]
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -42,7 +42,7 @@ impl WorkerHost for RecordingHost {
 	}
 }
 
-struct Running {
+pub struct Running {
 	worker: ScriptWorker,
 	starts: mpsc::Receiver<()>,
 	frames: mpsc::Receiver<Vec<u8>>,
@@ -60,13 +60,13 @@ impl Running {
 		String::from_utf8(self.next_frame()).expect("a UTF-8 report")
 	}
 
-	fn stop_reason(&self) -> WorkerStop {
+	pub fn stop_reason(&self) -> WorkerStop {
 		self.stops.recv_timeout(WAIT).expect("the worker ends")
 	}
 }
 
 /// Limits no test here reaches unless it sets a tighter one to test it.
-fn limits() -> WorkerLimits {
+pub fn limits() -> WorkerLimits {
 	WorkerLimits { heap_bytes: 32 << 20, turn_budget: WAIT, queued_frames: 1024 }
 }
 
@@ -77,7 +77,7 @@ fn write(root: &Path, name: &str, source: &str) {
 }
 
 /// Start a worker whose folder holds `modules`, with `worker.js` as entry.
-fn run(modules: &[(&str, &str)], limits: WorkerLimits) -> Running {
+pub fn run(modules: &[(&str, &str)], limits: WorkerLimits) -> Running {
 	let folder = tempfile::tempdir().expect("temporary directory");
 	let root = folder.path().join("worker");
 	fs::create_dir_all(&root).expect("worker folder");
@@ -92,7 +92,7 @@ fn run_in(folder: TempDir, root: &Path, limits: WorkerLimits) -> Running {
 	let (frames, frames_received) = mpsc::channel();
 	let (logs, logs_received) = mpsc::channel();
 	let (stops, stops_received) = mpsc::channel();
-	let worker = ScriptWorker::start(
+	let worker = crate::start_worker(
 		WorkerScript { root: root.to_path_buf(), entry: "worker.js".to_string() },
 		limits,
 		RecordingHost { starts, frames, logs, stops },
@@ -306,6 +306,48 @@ fn a_turn_past_the_budget_ends_the_worker() {
 	running.worker.deliver(vec![0]);
 
 	assert_eq!(running.stop_reason(), WorkerStop::BudgetExceeded);
+}
+
+/// A worker whose app is suspended in the middle of a turn, or whose host is slow to take
+/// a call, has used none of that time. The budget must count only what the script ran.
+#[test]
+fn time_a_turn_spends_blocked_does_not_count_against_its_budget() {
+	struct SlowLog {
+		release: mpsc::Receiver<()>,
+		outcome: mpsc::Sender<Option<WorkerStop>>,
+	}
+	impl WorkerHost for SlowLog {
+		fn started(&self) {
+			let _ = self.outcome.send(None);
+		}
+
+		fn send_frame(&self, _frame: Vec<u8>) {}
+
+		fn log(&self, _level: LogLevel, _message: &str) {
+			let _ = self.release.recv();
+		}
+
+		fn stopped(&self, reason: WorkerStop) {
+			let _ = self.outcome.send(Some(reason));
+		}
+	}
+	let budget = Duration::from_millis(50);
+	let folder = tempfile::tempdir().expect("temporary directory");
+	// The loop after the log makes QuickJS check the budget again before the turn ends.
+	write(folder.path(), "worker.js", "console.log('held'); for (let i = 0; i < 100000; i++) {}");
+	let (release, held) = mpsc::channel();
+	let (outcome, outcomes) = mpsc::channel();
+	let _worker = crate::start_worker(
+		WorkerScript { root: folder.path().to_path_buf(), entry: "worker.js".to_string() },
+		WorkerLimits { turn_budget: budget, ..limits() },
+		SlowLog { release: held, outcome },
+	)
+	.expect("start the worker thread");
+
+	std::thread::sleep(budget * 4);
+	release.send(()).expect("the worker waits in its log call");
+
+	assert_eq!(outcomes.recv_timeout(WAIT), Ok(None), "the worker started and did not end");
 }
 
 /// A script can keep a turn running without one long call, by having each promise job

@@ -6,11 +6,22 @@
 //! logs, and why it ended, through [`WorkerHost`]. The script runs in the environment
 //! `truapi-worker-guest` provides, under the limits in [`WorkerLimits`].
 //!
+//! With the `sandbox` feature, [`ScriptWorker::start_sandboxed`] runs that environment and
+//! QuickJS as a wasm module translated to C, with a bounds check on every memory access.
+//! A fault in the engine then ends the worker with [`WorkerStop::Trapped`] and reaches
+//! nothing outside the worker's own memory. The sandbox bounds memory and not time. The
+//! turn budget is checked only when QuickJS asks. A script that exploits a bug in QuickJS
+//! can stop it from asking, and then the worker's thread stays busy until the process
+//! exits.
+//!
 //! The crate does not depend on the TrUAPI core.
 
 mod archive;
+mod cpu_time;
+#[cfg(feature = "sandbox")]
+mod sandbox;
 mod script_worker;
 mod session;
 
-pub use script_worker::{ScriptWorker, WorkerHost, WorkerLimits, WorkerScript, WorkerStop};
+pub use script_worker::{ScriptWorker, Trap, WorkerHost, WorkerLimits, WorkerScript, WorkerStop};
 pub use truapi_worker_guest::{LogLevel, StartError};

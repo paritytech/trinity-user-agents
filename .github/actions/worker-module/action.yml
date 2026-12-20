@@ -1,0 +1,27 @@
+name: Build the worker guest module
+description: >-
+  Installs the WABT release the Makefile pins and runs `make worker-module`,
+  which builds the worker guest for wasm and translates it to C. Any job that
+  builds truapi-worker with its `sandbox` feature, or truapi with
+  `worker-sandbox`, needs this first. Linux x64 runners only.
+
+runs:
+  using: composite
+  steps:
+    - name: Install WABT
+      shell: bash
+      env:
+        # Checksum of wabt-<version>-linux-x64.tar.gz for the version in the Makefile.
+        WABT_SHA256: 84895407a6bbb80e918f33b16b2fb2206021c150b6bc9ff6f761263a745ab131
+      run: |
+        version="$(sed -n 's/^WABT_VERSION := //p' Makefile)"
+        archive="$RUNNER_TEMP/wabt.tar.gz"
+        curl --fail --silent --show-error --location --output "$archive" \
+          "https://github.com/WebAssembly/wabt/releases/download/$version/wabt-$version-linux-x64.tar.gz"
+        echo "$WABT_SHA256  $archive" | sha256sum --check
+        tar --extract --gzip --file "$archive" --directory "$RUNNER_TEMP"
+        echo "WABT_PREFIX=$RUNNER_TEMP/wabt-$version" >> "$GITHUB_ENV"
+
+    - name: make worker-module
+      shell: bash
+      run: make worker-module

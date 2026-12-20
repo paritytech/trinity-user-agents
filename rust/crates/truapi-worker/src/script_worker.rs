@@ -13,13 +13,11 @@ use std::{
 
 use derive_more::Display;
 
-use truapi_worker_guest::{LogLevel, StartError};
+use truapi_worker_guest::{Guest, LogLevel, StartError};
 
-use crate::session::{self, Command};
-
-/// Native stack of the worker's thread. QuickJS recurses on it, so it is larger than the
-/// JavaScript stack limit.
-const THREAD_STACK_BYTES: usize = 4 << 20;
+#[cfg(feature = "sandbox")]
+use crate::sandbox::Sandbox;
+use crate::session::{self, Command, GuestEngine, Session};
 
 /// What to run.
 pub struct WorkerScript {
@@ -35,9 +33,10 @@ pub struct WorkerLimits {
 	/// Largest size of the script's heap. Past it an allocation throws an out-of-memory
 	/// error the script can catch.
 	pub heap_bytes: usize,
-	/// How long one turn may run. A turn is evaluating the entry, or handling one frame
-	/// or one timer, each with the promise jobs it queues. A turn that runs past the
-	/// budget stops the worker. A budget too long for the clock to represent never runs
+	/// How much CPU time one turn may use on the worker's thread. A turn is evaluating the
+	/// entry, or handling one frame or one timer, each with the promise jobs it queues. A
+	/// turn that uses more stops the worker. Time the thread is blocked or the app is
+	/// suspended does not count. A budget too long for the clock to represent never runs
 	/// out.
 	pub turn_budget: Duration,
 	/// Most frames that may wait for the script at once. One more ends the worker,
@@ -57,12 +56,32 @@ pub enum WorkerStop {
 	/// The script did not start.
 	#[display("the script did not start: {_0}")]
 	StartFailed(StartError),
-	/// One turn ran past [`WorkerLimits::turn_budget`].
+	/// One turn used more CPU time than [`WorkerLimits::turn_budget`].
 	#[display("a turn of the script ran past its time budget")]
 	BudgetExceeded,
 	/// More than [`WorkerLimits::queued_frames`] frames waited for the script.
 	#[display("the script fell too far behind the frames delivered to it")]
 	QueueFull,
+	/// The engine faulted inside its sandbox.
+	#[display("the engine faulted in its sandbox: {_0}")]
+	Trapped(Trap),
+}
+
+/// How a sandboxed engine faulted.
+#[derive(Debug, Display, PartialEq, Eq)]
+pub enum Trap {
+	/// It read or wrote outside its memory.
+	#[display("an access outside its memory")]
+	OutOfBounds,
+	/// It reached code that must not run, which is how it aborts.
+	#[display("it aborted")]
+	Unreachable,
+	/// Its calls nested deeper than its stack allows.
+	#[display("its call stack was exhausted")]
+	StackExhausted,
+	/// Another trap, by the number the wasm2c runtime gives it.
+	#[display("trap {_0}")]
+	Other(u32),
 }
 
 /// What the owner's handle tells the worker's thread outside the command queue.
@@ -106,13 +125,33 @@ impl ScriptWorker {
 		limits: WorkerLimits,
 		host: H,
 	) -> io::Result<Self> {
+		Self::start_on::<Guest<Session<H>>, H>(script, limits, host)
+	}
+
+	/// Start `script` as [`start`](Self::start) does, with the engine in its sandbox.
+	#[cfg(feature = "sandbox")]
+	pub fn start_sandboxed<H: WorkerHost>(
+		script: WorkerScript,
+		limits: WorkerLimits,
+		host: H,
+	) -> io::Result<Self> {
+		Self::start_on::<Sandbox, H>(script, limits, host)
+	}
+
+	fn start_on<E: GuestEngine<Session<H>>, H: WorkerHost>(
+		script: WorkerScript,
+		limits: WorkerLimits,
+		host: H,
+	) -> io::Result<Self> {
 		let (commands, received) = mpsc::sync_channel(limits.queued_frames);
 		let signals = Arc::new(Signals::default());
 		let thread_signals = signals.clone();
 		thread::Builder::new()
 			.name("truapi-worker".to_string())
-			.stack_size(THREAD_STACK_BYTES)
-			.spawn(move || session::run(&script, &limits, host, &received, thread_signals))?;
+			.stack_size(E::THREAD_STACK_BYTES)
+			.spawn(move || {
+				session::run::<E, H>(&script, &limits, host, &received, thread_signals)
+			})?;
 		Ok(Self { commands, signals })
 	}
 

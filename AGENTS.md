@@ -53,7 +53,9 @@ rust/crates/
                          the apps to draw; behind the `script-workers` feature, its
                          `native::script_worker` module runs a product's worker as a script
                          through `truapi-worker`, which a host's worker engine asks for with
-                         `run_worker_script` in place of building a web view
+                         `run_worker_script` in place of building a web view; its
+                         `worker-sandbox` feature runs that script with QuickJS in its
+                         wasm sandbox, which a build for a phone must use
   truapi-codegen/        rustdoc JSON → TypeScript client + Rust dispatcher;
                          also links the truapi crate to emit the core marker
                          table as TypeScript, which rustdoc JSON does not carry
@@ -66,11 +68,20 @@ rust/crates/
                          from light specs the host hands over, checked against the descriptor
   truapi-verifiable/     ring-VRF operations over `verifiable`; a lazily loaded WASM module in the browser
   truapi-worker/         runs a product worker's ES modules on a thread of its own: the event
-                         loop, timers, the turn budget, the bound on waiting frames and module
-                         loading confined to the worker's folder; does not depend on truapi
+                         loop, timers, the turn budget in CPU time, the bound on waiting
+                         frames and module loading confined to the worker's folder; does not
+                         depend on truapi. Its `sandbox` feature adds a second engine, the
+                         guest as the wasm module below translated to C by wasm2c with a
+                         bounds check on every memory access: `sandbox/shim.c` serves the
+                         module's imports and returns a trap as a number, and `build.rs`
+                         compiles the translation from the ignored `generated/`, which
+                         `make worker-module` writes. `tests/suites/` runs once per engine
   truapi-worker-guest/   QuickJS and the worker's JavaScript environment; everything else they
                          use comes through the `GuestHost` trait, where a sandbox can enforce
                          its boundary
+  truapi-worker-module/  truapi-worker-guest built for wasm32-wasip1: `GuestHost` is the
+                         imports of the wasm module `host` and the guest's methods are
+                         exports; on other targets only `abi`, the numbers both sides share
   truapi-host-cli/       CLI pairing/signing hosts; Bun scripts share the container web API gates
   trinity-stack/         Trinity stack descriptors (parse, verify, sign, links, reader state, when
                          a reader refreshes); no I/O, the caller fetches and
@@ -516,6 +527,12 @@ make fmt-check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace
 ```
+
+`--all-features` turns on truapi-worker's `sandbox`, which compiles the output of
+`make worker-module`. That target needs WABT at the version the Makefile pins as
+`WABT_VERSION` (`brew install wabt`). Rerun it after changing `truapi-worker-guest`
+or `truapi-worker-module`. To move the version, change it in the Makefile and the
+checksum in `.github/actions/worker-module`.
 
 ### TypeScript client
 

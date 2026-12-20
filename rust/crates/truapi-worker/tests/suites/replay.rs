@@ -9,7 +9,7 @@
 
 use std::{fs, path::Path, sync::mpsc, time::Duration};
 
-use truapi_worker::{LogLevel, ScriptWorker, WorkerHost, WorkerLimits, WorkerScript, WorkerStop};
+use truapi_worker::{LogLevel, WorkerHost, WorkerLimits, WorkerScript, WorkerStop};
 
 /// How long the test waits for a frame the worker should send. Only a hang runs into it.
 const WAIT: Duration = Duration::from_secs(60);
@@ -107,7 +107,7 @@ fn a_real_client_bundle_answers_a_recorded_conversation_byte_for_byte() {
 	let steps = recorded_steps();
 	let (frames, received) = mpsc::channel();
 	let (stops, stopped) = mpsc::channel();
-	let worker = ScriptWorker::start(
+	let worker = crate::start_worker(
 		WorkerScript {
 			root: Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/replay/worker"),
 			entry: "worker.js".to_string(),

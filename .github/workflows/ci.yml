@@ -56,6 +56,9 @@ jobs:
         with:
           name: codegen-output
 
+      # --all-features turns on truapi-worker's sandbox, which compiles this output.
+      - uses: ./.github/actions/worker-module
+
       - name: cargo build
         run: cargo build --workspace --all-targets --all-features
 

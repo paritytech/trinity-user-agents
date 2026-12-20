@@ -15,7 +15,8 @@ use std::{
 use truapi_worker_guest::{Guest, GuestHost, GuestLimits, LogLevel};
 
 use crate::{
-	WorkerHost, WorkerLimits, WorkerScript, WorkerStop, archive::Archive, script_worker::Signals,
+	Trap, WorkerHost, WorkerLimits, WorkerScript, WorkerStop, archive::Archive,
+	cpu_time::thread_cpu_time, script_worker::Signals,
 };
 
 /// Deepest the JavaScript stack may grow before QuickJS throws a `RangeError`.
@@ -36,8 +37,47 @@ pub enum Command {
 	Stop,
 }
 
-/// Run `script` until it ends, then tell `host` why.
-pub fn run<H: WorkerHost>(
+/// A started guest: QuickJS and the worker's environment on one engine.
+pub trait GuestEngine<G: GuestHost>: Sized {
+	/// Native stack the worker's thread needs for this engine.
+	const THREAD_STACK_BYTES: usize;
+
+	/// Run the entry module and the promise jobs it queued.
+	fn start(host: Rc<G>, limits: &GuestLimits, entry: &str) -> Result<Self, WorkerStop>;
+
+	/// Hand the script one frame and run the promise jobs that follow. After a trap the
+	/// guest must not be called again.
+	fn deliver_frame(&self, frame: Vec<u8>) -> Result<(), Trap>;
+
+	/// Run the callback of timer `id` and the promise jobs that follow. After a trap the
+	/// guest must not be called again.
+	fn fire_timer(&self, id: u32) -> Result<(), Trap>;
+}
+
+/// QuickJS linked into this process. It never traps: a fault in it is a fault of the
+/// process.
+impl<G: GuestHost + 'static> GuestEngine<G> for Guest<G> {
+	/// QuickJS recurses on the native stack, so it is larger than the JavaScript stack
+	/// limit.
+	const THREAD_STACK_BYTES: usize = 4 << 20;
+
+	fn start(host: Rc<G>, limits: &GuestLimits, entry: &str) -> Result<Self, WorkerStop> {
+		Guest::start(host, limits, entry).map_err(WorkerStop::StartFailed)
+	}
+
+	fn deliver_frame(&self, frame: Vec<u8>) -> Result<(), Trap> {
+		Guest::deliver_frame(self, frame);
+		Ok(())
+	}
+
+	fn fire_timer(&self, id: u32) -> Result<(), Trap> {
+		Guest::fire_timer(self, id);
+		Ok(())
+	}
+}
+
+/// Run `script` on the engine `E` until it ends, then tell `host` why.
+pub fn run<E: GuestEngine<Session<H>>, H: WorkerHost>(
 	script: &WorkerScript,
 	limits: &WorkerLimits,
 	host: H,
@@ -55,27 +95,29 @@ pub fn run<H: WorkerHost>(
 		started: Instant::now(),
 		timers: RefCell::new(BTreeMap::new()),
 		budget: limits.turn_budget,
-		deadline: Cell::new(None),
+		cpu_deadline: Cell::new(None),
 		over_budget: Cell::new(false),
 		signals,
 	});
-	let reason = session.clone().serve(script, limits.heap_bytes, commands);
+	let reason = session.clone().serve::<E>(script, limits.heap_bytes, commands);
 	session.host.stopped(reason);
 }
 
-struct Session<H> {
+/// One worker's state, and the [`GuestHost`] its guest calls.
+pub struct Session<H> {
 	host: H,
 	archive: Archive,
 	started: Instant,
 	timers: RefCell<BTreeMap<u32, Instant>>,
 	budget: Duration,
-	deadline: Cell<Option<Instant>>,
+	/// The thread's CPU time at which the current turn is over its budget.
+	cpu_deadline: Cell<Option<Duration>>,
 	over_budget: Cell<bool>,
 	signals: Arc<Signals>,
 }
 
 impl<H: WorkerHost> Session<H> {
-	fn serve(
+	fn serve<E: GuestEngine<Self>>(
 		self: Rc<Self>,
 		script: &WorkerScript,
 		heap_bytes: usize,
@@ -83,13 +125,13 @@ impl<H: WorkerHost> Session<H> {
 	) -> WorkerStop {
 		let limits = GuestLimits { heap_bytes, stack_bytes: SCRIPT_STACK_BYTES };
 		self.begin_turn();
-		let started = Guest::start(self.clone(), &limits, &script.entry);
+		let started = E::start(self.clone(), &limits, &script.entry);
 		if let Err(reason) = self.end_turn() {
 			return reason;
 		}
 		let guest = match started {
 			Ok(guest) => guest,
-			Err(error) => return WorkerStop::StartFailed(error),
+			Err(reason) => return reason,
 		};
 		self.host.started();
 
@@ -121,22 +163,23 @@ impl<H: WorkerHost> Session<H> {
 		}
 	}
 
-	fn fire_due_timers(&self, guest: &Guest<Self>) -> Result<(), WorkerStop> {
+	fn fire_due_timers<E: GuestEngine<Self>>(&self, guest: &E) -> Result<(), WorkerStop> {
 		for id in self.take_due_timers(Instant::now()) {
 			self.turn(|| guest.fire_timer(id))?;
 		}
 		Ok(())
 	}
 
-	fn turn(&self, work: impl FnOnce()) -> Result<(), WorkerStop> {
+	fn turn(&self, work: impl FnOnce() -> Result<(), Trap>) -> Result<(), WorkerStop> {
 		self.begin_turn();
-		work();
-		self.end_turn()
+		let outcome = work();
+		self.end_turn()?;
+		outcome.map_err(WorkerStop::Trapped)
 	}
 
 	fn begin_turn(&self) {
 		self.over_budget.set(false);
-		self.deadline.set(Instant::now().checked_add(self.budget));
+		self.cpu_deadline.set(thread_cpu_time().checked_add(self.budget));
 	}
 
 	/// Why the worker must end after the turn that just ran, if it must.
@@ -226,7 +269,7 @@ impl<H: WorkerHost> GuestHost for Session<H> {
 		{
 			return true;
 		}
-		let over = self.deadline.get().is_some_and(|deadline| Instant::now() > deadline);
+		let over = self.cpu_deadline.get().is_some_and(|deadline| thread_cpu_time() > deadline);
 		if over {
 			self.over_budget.set(true);
 		}
