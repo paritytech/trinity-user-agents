@@ -226,11 +226,12 @@ class RustProductChatReader @Inject constructor(
                     replyTo = replyTo,
                     timestamp = message.timestamp.takeIf { it > 0 }?.toULong(),
                 )
-            } catch (error: ChatStoreException.UnknownMessage) {
-                if (replyTo == null) throw error
-                throw QuotedMessageUnavailableError()
             } catch (error: ChatStoreException) {
-                throw error.asNotSentIfRefusedBeforeWrite()
+                throw when {
+                    error !is ChatStoreException.UnknownMessage -> error.asNotSentIfRefusedBeforeWrite()
+                    replyTo == null -> error
+                    else -> QuotedMessageUnavailableError()
+                }
             }
             SavedUserMessage(
                 message = stored.message.toChatMessage(chatId, roomRef.extensionId),
