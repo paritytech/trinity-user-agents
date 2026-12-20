@@ -255,10 +255,11 @@ class RustProductChatReader @Inject constructor(
     )
 
     /**
-     * Sends a text in a room whose product keeps its messages: true once the product took it, false for a room whose
-     * messages the store keeps. A room no screen has open refuses the text. Throws [MessageRefusedError] when the
-     * product did not take the text or never received it, [QuotedMessageUnavailableError] when the quote is gone,
-     * and [MessageOutcomeUnknownError] when the host cannot tell.
+     * Sends a text in a room whose product keeps its messages: true once the outbox kept it or the product took it,
+     * false for a room whose messages the store keeps. A room no screen has open refuses the text. Throws
+     * [MessageRefusedError] when the product did not take the text or never received it,
+     * [QuotedMessageUnavailableError] when the quote is gone, and [MessageOutcomeUnknownError] when the host cannot
+     * tell.
      */
     suspend fun sendToProductKeptRoom(roomRef: ProductRoomRef, text: String, replyTo: ChatMessageId?): Boolean {
         val outcome = productKept.send(roomRef, text, replyTo)
@@ -355,11 +356,12 @@ class RustProductChatReader @Inject constructor(
                     replyTo = replyTo,
                     timestamp = message.timestamp.takeIf { it > 0 }?.toULong(),
                 )
-            } catch (error: ChatStoreException.UnknownMessage) {
-                if (replyTo == null) throw error
-                throw QuotedMessageUnavailableError()
             } catch (error: ChatStoreException) {
-                throw error.asNotSentIfRefusedBeforeWrite()
+                throw when {
+                    error !is ChatStoreException.UnknownMessage -> error.asNotSentIfRefusedBeforeWrite()
+                    replyTo == null -> error
+                    else -> QuotedMessageUnavailableError()
+                }
             }
             SavedUserMessage(
                 message = stored.message.toChatMessage(chatId, roomRef.extensionId),
@@ -510,11 +512,11 @@ class RustProductChatReader @Inject constructor(
     // A refusal already reached the screen as a notice, so its error carries none. An unknown outcome may have
     // reached the product, so it is not a refusal.
     private fun requireTaken(outcome: NativeProductRoomActionOutcome) {
-        when (outcome) {
-            is NativeProductRoomActionOutcome.Done -> Unit
-            is NativeProductRoomActionOutcome.Refused -> throw MessageRefusedError()
-            is NativeProductRoomActionOutcome.QuoteUnavailable -> throw QuotedMessageUnavailableError()
-            is NativeProductRoomActionOutcome.Unknown -> throw MessageOutcomeUnknownError()
+        throw when (outcome) {
+            is NativeProductRoomActionOutcome.Done -> return
+            is NativeProductRoomActionOutcome.Refused -> MessageRefusedError()
+            is NativeProductRoomActionOutcome.QuoteUnavailable -> QuotedMessageUnavailableError()
+            is NativeProductRoomActionOutcome.Unknown -> MessageOutcomeUnknownError()
         }
     }
 
