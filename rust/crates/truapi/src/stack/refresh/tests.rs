@@ -27,7 +27,7 @@ use crate::{
 		published_test_descriptor, published_test_descriptor_at, recorded_rpc_method_count,
 		redeployed_reserved_test_descriptor, refused_for_its_tld, reserved_test_descriptor,
 		sign_test_descriptor, stack_status, stored_test_record, wait_until, with_dub,
-		without_bulletin,
+		with_host_services, without_bulletin,
 	},
 	time::ManualTimer,
 };
@@ -1277,9 +1277,7 @@ fn a_people_suffix_of_the_wrong_length_leaves_the_listing_as_it_was() {
 
 	std::assert_matches!(
 		read,
-		Some(Err(StatementAllowanceError::Slot(SlotError::InvalidNetworkSuffixLength {
-			len: 0
-		}))),
+		Some(Err(StatementAllowanceError::Slot(SlotError::InvalidNetworkSuffixLength { len: 0 }))),
 		"the empty suffix fails the read: {read:?}"
 	);
 	assert_eq!(listed, testnet_suffix_listed());
@@ -1292,7 +1290,8 @@ fn a_people_suffix_that_is_missing_leaves_the_listing_as_it_was() {
 	let (read, listed) = read_after_testnet_was_listed(None);
 
 	std::assert_matches!(
-		read, Some(Err(StatementAllowanceError::Slot(SlotError::MissingNetworkSuffix))),
+		read,
+		Some(Err(StatementAllowanceError::Slot(SlotError::MissingNetworkSuffix))),
 		"the missing suffix fails the read: {read:?}"
 	);
 	assert_eq!(listed, testnet_suffix_listed());
@@ -1484,6 +1483,59 @@ fn an_opened_imported_stack_runs_only_from_its_stored_copy() {
 			Err(StackError::NotImported),
 			Err(StackError::RecordUnreadable { reason: "database is corrupt".to_owned() }),
 			Err(StackError::RecordUnreadable { reason: "no answer within 5s".to_owned() }),
+		]
+	);
+}
+
+/// An app launches only on a copy that names every service its own features
+/// need, and an imported stack has no bundled copy to fill a gap. A newer copy
+/// that drops one would ask the host to restart into a launch that fails, so
+/// the refresh refuses it and the next start still launches. The CLI needs none
+/// of those services, so a stack it imported follows its publisher.
+#[test]
+fn a_host_keeps_its_imported_stack_when_a_newer_copy_drops_a_service() {
+	let held = with_host_services(published_test_descriptor_at(2), TEST_STACK_DUB);
+	let mut without_gateway = with_host_services(published_test_descriptor_at(3), TEST_STACK_DUB);
+	without_gateway["services"]
+		.as_array_mut()
+		.expect("the test descriptor lists services")
+		.retain(|service| service["kind"] != "ipfs-gateway");
+	let (link, _) = sign_test_descriptor(&held);
+	let hour_ago = START as i64 - 3600;
+	let open = |records: Arc<MemoryRecords>| {
+		futures::executor::block_on(StackRefresh::open_imported(
+			Pointer::from_link(&link).expect("test link is a stack link"),
+			ReservedValuesPolicy::default(),
+			Box::new(records),
+			Arc::new(ManualTimer::default()),
+			Box::new(manual_clock()),
+		))
+		.expect("the stored copy opens")
+	};
+	let after_the_fetch = |refresh: StackRefresh, records: Arc<MemoryRecords>| {
+		let served = vec![published(&without_gateway)];
+		let started = start_loaded(refresh, Arc::default(), manual_clock(), served);
+		let _at_start = started.next_status();
+		let StackStatus { restart_required, last_refresh, .. } = started.next_status();
+		let next_start = open(records);
+		(restart_required, last_refresh, next_start.next_start_services().is_ok())
+	};
+	let hosts = holding(stored_test_record(&held, hour_ago));
+	let clis = holding(stored_test_record(&held, hour_ago));
+	let cli = import(&link, clis.clone(), &fetching_host(vec![]).0).expect("the stored copy runs");
+
+	assert_eq!(
+		[after_the_fetch(open(hosts.clone()), hosts), after_the_fetch(cli, clis)],
+		[
+			(
+				false,
+				Some(StackRefreshOutcome::Refused {
+					reason: StackError::MissingService { service: "ipfs-gateway service" }
+						.to_string(),
+				}),
+				true
+			),
+			(true, Some(StackRefreshOutcome::Current), false),
 		]
 	);
 }

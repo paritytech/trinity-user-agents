@@ -176,10 +176,11 @@ impl BundledStack {
 	/// gives it. `None` for the bundled stack, whose data stays where the host
 	/// has always kept it.
 	///
-	/// A host reads it before [`import_stack`], to pick the database
+	/// A host reads it before [`import_stack`], to create the database
 	/// directory it passes there, and to find the storage it deletes when the
-	/// person declines the stack. It depends on the link alone, so it still
-	/// names that storage in a build that no longer accepts imports.
+	/// person declines a stack they never confirmed, as [`StackImport`]
+	/// describes. It depends on the link alone, so it still names that
+	/// storage in a build that no longer accepts imports.
 	///
 	/// Fails with `Invalid` when the config is refused or the imported link is
 	/// not a stack link.
@@ -199,17 +200,20 @@ impl BundledStack {
 /// `fetcher`, checks it and stores it in the core database in
 /// `database_directory`. When that database already holds a copy, the core
 /// checks it again, and fetches the descriptor again only if it would refuse
-/// that copy, in case the publisher has renewed the stack. The directory is
-/// the one the host picked for this stack with
-/// [`BundledStack::storage_name`]. Later starts take `stack` with the same
-/// link and open the stored copy, and the runtime keeps it current as it
-/// does every stack.
+/// that copy, in case the publisher has renewed the stack. Later starts take
+/// `stack` with the same link and open the stored copy, and the runtime keeps
+/// it current as it does every stack.
+///
+/// The host creates `database_directory` first, under the name
+/// [`BundledStack::storage_name`] gives. Without it the import fails with
+/// `StorageUnavailable`.
 ///
 /// The stack is refused when the core could not run it, when it is past its
 /// `expiresAt`, and when it lacks a service the host's own features need,
 /// so the app could not launch on it. A refused import stores no record,
 /// though the database it opened stays in `database_directory`. When the
-/// person declines the prompt, the host deletes that directory.
+/// person declines a stack they never confirmed, the host deletes that
+/// directory, as [`StackImport`] describes.
 ///
 /// Fails with the [`StackImportError`] that says why.
 #[uniffi::export]

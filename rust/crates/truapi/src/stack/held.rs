@@ -2,6 +2,8 @@
 //!
 //! A [`HeldCopy`] is a copy that passed [`CopyRules`]. Start, fetch and the
 //! record store all ask the same rules, so they agree on which copies count.
+//! A fetch for a stack a native host imported asks one more: the copy has to
+//! name every service the host needs.
 
 use trinity_stack::{Descriptor, Pointer, Refresh, StackReader, Verified, open};
 

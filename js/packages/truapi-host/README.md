@@ -67,7 +67,9 @@ and whose `kind` says why:
 - `notStored`: the first copy could not be stored, so no later start could open it.
 - `storageUnavailable`: core storage could not be read, so it may already hold a copy of the stack.
 
-When the person declines the prompt, the host deletes that stack's storage.
+Importing a stack again resolves to the same prompt, so the host remembers which stacks the person confirmed. When they
+decline one they never confirmed, the host deletes that stack's storage. When they decline one they confirmed before, it
+keeps the storage, which holds what they did on that stack.
 
 The core takes every chain it uses, the network `getChainInfo` reports and the signing host's TLD from the descriptor.
 It refuses a config it cannot read, a link without a key in a config that allows reserved values, a descriptor without

@@ -61,8 +61,9 @@ constructor throw `NativeRuntimeConfigException.Invalid`.
 Before an imported stack first runs, `importStack(stack, databaseDirectory, fetcher)`
 fetches its descriptor through a `NativeStackFetcher`, stores the first copy in
 that stack's database directory and returns what the confirmation prompt shows.
-`BundledStack.storageName()` names the directory, and the app deletes it when
-the person declines. A refusal is a `StackImportException` that says why.
+`BundledStack.storageName()` names the directory. The app creates it before the
+import, and deletes it when the person declines a stack they never confirmed. A
+refusal is a `StackImportException` that says why.
 [RUNTIME.md](../../rust/crates/truapi/RUNTIME.md#imported-stacks) has the import
 rules.
 

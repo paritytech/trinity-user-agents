@@ -24,9 +24,9 @@ const MAX_PROMPT_NAME_CHARS: usize = 128;
 #[derive(Debug, PartialEq)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct StackImportPrompt {
-	/// The descriptor's `name`, without control characters, line breaks or
-	/// bidirectional overrides and cut to 128 characters. Empty when nothing
-	/// remains.
+	/// The descriptor's `name`, without control characters, line breaks,
+	/// bidirectional overrides or zero width spaces and cut to 128 characters.
+	/// Empty when nothing remains.
 	pub name: String,
 	/// Whether the link carries no key, so whoever serves the descriptor
 	/// decides what it says.
@@ -164,9 +164,13 @@ pub enum StackImport {
 	/// The host runs the build's own stack, with no prompt: the link names
 	/// that stack, or there is no link.
 	Bundled,
-	/// The stack is imported and its first copy stored. The host runs it
-	/// once the person confirms `prompt`, and deletes the stack's storage
-	/// when they decline.
+	/// The stack is imported and a copy of it stored. The host runs it once
+	/// the person confirms `prompt`.
+	///
+	/// Importing a stack again gives the same answer, so the host remembers
+	/// which stacks the person confirmed. When they decline one they never
+	/// confirmed, the host deletes its storage. When they decline one they
+	/// did, the host keeps the storage, which holds what they did on it.
 	Imported {
 		/// What the host shows before it runs the stack.
 		prompt: StackImportPrompt,
@@ -182,10 +186,12 @@ impl BuildConfig {
 	/// through `fetcher` and stores it. That copy pins the stack, so an import
 	/// that cannot read `records` fails rather than fetch another one. When
 	/// this import would refuse the stored copy, it first fetches the
-	/// descriptor again under the rules of a refresh, since the publisher may
-	/// have renewed the stack. If that brings no copy the import accepts, or
-	/// the server cannot be reached, it fails with what is wrong with the
-	/// stored copy. The stack is held to
+	/// descriptor again, held to that pin, since the publisher may have
+	/// renewed the stack. If the import refuses the newer copy too, it fails
+	/// with what is wrong with that one. If the fetch brings no newer copy the
+	/// pin allows, it fails with what is wrong with the stored copy.
+	///
+	/// The stack is held to
 	/// [`ReservedValuesPolicy::for_imports`](super::ReservedValuesPolicy::for_imports)
 	/// of the build's policy and refused past its `expiresAt`. A native import
 	/// also refuses a stack that lacks a service the host's own features need,

@@ -87,10 +87,11 @@ pub async fn stack_from_js(
 ///
 /// Resolves to `{ kind: "bundled" }` for a link to the build's own stack or no
 /// link, storing nothing, and otherwise to `{ kind: "imported", prompt }`, with
-/// `prompt` from [`prompt_to_js`]. When the person declines the prompt, the
-/// host deletes the stack's storage. Refuses what [`BuildConfig::import`]
-/// refuses in a browser, stores no record then, and rejects with what
-/// [`import_error`] gives.
+/// `prompt` from [`prompt_to_js`]. When the person declines a stack they never
+/// confirmed, the host deletes its storage, as
+/// [`StackImport`](crate::platform::StackImport) describes. Refuses what
+/// [`BuildConfig::import`] refuses in a browser, stores no record then, and
+/// rejects with what [`import_error`] gives.
 pub async fn import_stack_from_js(
 	storage: Arc<dyn CoreStorage>,
 	callbacks: &JsValue,

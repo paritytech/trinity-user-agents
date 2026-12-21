@@ -34,9 +34,9 @@ pub use product_brand::ProductBrand;
 #[cfg(feature = "mock")]
 pub mod mock;
 
-use crate::runtime::NamesProducts;
 #[cfg(not(target_arch = "wasm32"))]
 pub use crate::stack::{ChainConfigError, DubCheckError};
+use crate::{display_text, runtime::NamesProducts};
 pub use crate::{
 	dotns_name::{MAX_DNS_LABEL_LEN, is_dns_label},
 	privileged_product::PrivilegedProduct,
@@ -344,7 +344,7 @@ pub fn validate_chat_name_as_written(
 	if trimmed.len() > CHAT_FIELD_MAX_BYTES {
 		return Err(ChatFieldError::TooLong { field, limit: CHAT_FIELD_MAX_BYTES });
 	}
-	if trimmed.chars().any(is_display_unsafe) {
+	if trimmed.chars().any(display_text::is_display_unsafe) {
 		return Err(ChatFieldError::UnsafeCharacter { field });
 	}
 	Ok(trimmed.to_string())
@@ -594,7 +594,7 @@ fn validate_chat_url(field: &'static str, url: &str) -> Result<String, ChatField
 	}
 	// Screened before parsing: the parser drops tabs and newlines, so a string
 	// it accepts is not the string a host would render.
-	if trimmed.chars().any(is_display_unsafe) {
+	if trimmed.chars().any(display_text::is_display_unsafe) {
 		return Err(ChatFieldError::UnsafeCharacter { field });
 	}
 	match icon_scheme(trimmed).as_deref() {
@@ -624,7 +624,7 @@ pub fn validate_chat_icon(field: &'static str, icon: &str) -> Result<String, Cha
 	if trimmed.len() > CHAT_ICON_MAX_BYTES {
 		return Err(ChatFieldError::TooLong { field, limit: CHAT_ICON_MAX_BYTES });
 	}
-	if trimmed.chars().any(is_display_unsafe) {
+	if trimmed.chars().any(display_text::is_display_unsafe) {
 		return Err(ChatFieldError::UnsafeCharacter { field });
 	}
 
@@ -727,7 +727,7 @@ fn inline_image_type(bytes: &[u8]) -> Option<&'static str> {
 fn is_archive_path(path: &str) -> bool {
 	path.len() <= CHAT_URL_MAX_BYTES &&
 		!path.contains('\\') &&
-		!path.chars().any(is_display_unsafe) &&
+		!path.chars().any(display_text::is_display_unsafe) &&
 		path.split('/').all(|segment| !matches!(segment, "" | "." | ".."))
 }
 
@@ -1127,13 +1127,13 @@ fn is_identifier_unsafe(character: char) -> bool {
 /// Characters a message body legitimately carries: line breaks and tabs, the
 /// zero width space that Thai and Khmer text use to mark word breaks, and the
 /// tag characters that encode subdivision flags. A body is written text, so
-/// these are content; every other character [`is_display_unsafe`] rejects
-/// still applies.
+/// these are content; every other character
+/// [`display_text::is_display_unsafe`] rejects still applies.
 fn is_body_unsafe(character: char) -> bool {
 	if matches!(character, '\n' | '\r' | '\t' | '\u{200b}' | '\u{e0020}'..='\u{e007f}') {
 		return false;
 	}
-	is_display_unsafe(character)
+	display_text::is_display_unsafe(character)
 }
 
 /// Tag characters encode the subdivision flags, so a picked reaction keeps
@@ -1142,22 +1142,7 @@ fn is_emoji_unsafe(character: char) -> bool {
 	if matches!(character, '\u{e0020}'..='\u{e007f}') {
 		return false;
 	}
-	is_display_unsafe(character)
-}
-
-/// Control characters and bidi overrides let two distinct values render alike.
-fn is_display_unsafe(character: char) -> bool {
-	character.is_control() ||
-		matches!(
-			character,
-			'\u{200b}'
-				| '\u{061c}'
-				| '\u{2028}' | '\u{2029}'   // line and paragraph separators
-				| '\u{202a}'..='\u{202e}'
-				| '\u{2066}'..='\u{2069}'
-				| '\u{feff}'
-				| '\u{e0000}'..='\u{e007f}'
-		)
+	display_text::is_display_unsafe(character)
 }
 
 /// Rejection of a product-supplied chat field.

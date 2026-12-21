@@ -86,7 +86,8 @@ fn the_prompt_states_each_risk_the_stack_carries() {
 
 /// The name is whatever the descriptor's publisher wrote, and the host shows
 /// it beside its own words, so line breaks and bidirectional overrides drop
-/// out and a long name is cut.
+/// out and a long name is cut. A name of zero width spaces reads as empty, so
+/// the host can show something in its place.
 #[test]
 fn the_prompt_shows_the_name_without_what_could_reorder_the_prompt() {
 	let named = |name: String| {
@@ -99,9 +100,15 @@ fn the_prompt_shows_the_name_without_what_could_reorder_the_prompt() {
 		[
 			named(" My\nStack\u{2028}\u{202e}kcats ".to_owned()),
 			named("n".repeat(200)),
-			named("\u{202e} \u{202e}".to_owned())
+			named("\u{202e} \u{202e}".to_owned()),
+			named("\u{200b}\u{feff}".to_owned())
 		],
-		["MyStackkcats".to_owned(), "n".repeat(MAX_PROMPT_NAME_CHARS), String::new()]
+		[
+			"MyStackkcats".to_owned(),
+			"n".repeat(MAX_PROMPT_NAME_CHARS),
+			String::new(),
+			String::new()
+		]
 	);
 }
 
@@ -334,7 +341,8 @@ fn an_expired_stack_is_not_offered_but_one_already_imported_still_opens() {
 /// before for good, so it takes the newer one, shows that one in the prompt and
 /// stores it for later starts. The stored copy still pins the TLD: a copy on
 /// another one is not a renewal, and leaves the stored copy as it was. So does
-/// a stored copy that is still good.
+/// a stored copy that is still good. A newer copy the app cannot launch on is
+/// what the import reports, since that is what keeps the stack out now.
 #[test]
 fn a_stored_copy_that_would_be_refused_is_renewed_from_its_publisher() {
 	let testnet_build = || serde_json::json!({ "allowed": false });
@@ -355,6 +363,8 @@ fn a_stored_copy_that_would_be_refused_is_renewed_from_its_publisher() {
 	let restarted = copy("Restarted", 2, "second");
 	let mut on_another_tld = renewed.clone();
 	on_another_tld["tld"] = "other".into();
+	let mut renewed_without_services = renewed.clone();
+	renewed_without_services["services"] = serde_json::json!([]);
 	let import_over = |stored: &serde_json::Value, served: &serde_json::Value| {
 		let records = holding(stored);
 		let imported = import_into(testnet_build(), served, &records).map(|prompt| prompt.name);
@@ -367,6 +377,7 @@ fn a_stored_copy_that_would_be_refused_is_renewed_from_its_publisher() {
 			import_over(&expired, &restarted),
 			import_over(&without_services, &restarted),
 			import_over(&expired, &on_another_tld),
+			import_over(&expired, &renewed_without_services),
 			import_over(&stored, &renewed),
 		],
 		[
@@ -374,6 +385,15 @@ fn a_stored_copy_that_would_be_refused_is_renewed_from_its_publisher() {
 			(Ok("Restarted".to_owned()), "Restarted".to_owned()),
 			(Ok("Restarted".to_owned()), "Restarted".to_owned()),
 			(Err(StackImportError::Expired), "Stored".to_owned()),
+			(
+				Err(StackImportError::Refused {
+					reason: StackError::MissingService {
+						service: "dub service together with a turn service",
+					}
+					.to_string(),
+				}),
+				"Stored".to_owned(),
+			),
 			(Ok("Stored".to_owned()), "Stored".to_owned()),
 		]
 	);

@@ -249,7 +249,9 @@ impl StackRefresh {
 	}
 
 	/// Opens a stack its build ships no copy of from the copy `records` holds,
-	/// which an import stored. Nothing is fetched before it starts.
+	/// which an import stored. Nothing is fetched before it starts. On native
+	/// the refresh refuses a newer copy that lacks a service the host's own
+	/// features need, as the import does.
 	///
 	/// Fails with [`StackError::RecordUnreadable`] when the record cannot be
 	/// read, or is not read within a few seconds, with
@@ -270,6 +272,8 @@ impl StackRefresh {
 		let now = unix_now(clock.as_ref());
 		let source = StackSource::import(&pointer, stored.as_deref(), &reserved_values, now)?
 			.ok_or(StackError::NotImported)?;
+		#[cfg(not(target_arch = "wasm32"))]
+		let source = source.requiring_host_services();
 		Ok(Self::running(source, records, timer, clock))
 	}
 
@@ -717,9 +721,10 @@ pub async fn fetch_first_copy(
 	StackSource::first_fetched(pointer, reserved_values, served(&response), unix_now(clock))
 }
 
-/// Fetches the copy the publisher of `source`'s stack serves now, held to the
-/// same rules as a refresh. Returns the record to store and the check for
-/// storing it, or `None` when the fetch leaves the stored record as it is.
+/// Fetches the copy the publisher of `source`'s stack serves now, held to
+/// `source`'s rules. Returns the record to store and the check for storing it,
+/// or `None` when the fetch leaves the stored record as it is.
+#[must_use = "the record is the copy the next start reads"]
 pub async fn fetch_newer_copy(
 	source: &mut StackSource,
 	fetcher: &dyn StackFetcher,

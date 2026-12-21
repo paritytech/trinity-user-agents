@@ -362,27 +362,35 @@ app could not launch on. A refused import stores no record. The import also
 fails when the stack's storage cannot be read, since it may hold the copy that
 pinned the stack, and when the first copy is not stored, since no later start
 could open it. `StackImportError` names each case, and the browser's `kind`
-follows it. When the person declines the prompt, the host deletes the stack's
-storage, in which a native import has already created a core database.
+follows it.
+
+An import cannot tell a host whether the person already uses the stack:
+importing it again gives the same prompt. The host therefore remembers which
+stacks the person confirmed. When they decline one they never confirmed, it
+deletes that stack's storage, in which a native import has already created a
+core database. When they decline one they confirmed before, it keeps the
+storage, or they would lose what they did on that stack.
 
 Importing a stack again starts from its stored copy. If the import would refuse
 that copy, because it expired or, on native, lacks a service the app needs, the
 core first fetches the descriptor again. A newer copy it accepts replaces the
-stored one. If the server serves none, or cannot be reached, the import fails
-with what is wrong with the stored copy, which stays as it was. A host that
-shows `Expired` can therefore offer to try again.
+stored one. If the import refuses the newer copy too, it fails with what is
+wrong with that one, and if it gets no newer copy, with what is wrong with the
+stored one. Either way the stored copy stays as it was. A host that shows
+`Expired` can therefore offer to try again.
 
 Later starts open the stored copy and never fetch before they start. A stack
 past its `expiresAt` still opens, so the person can finish or switch. A native
 start tells apart what the host does next: `NotImported` means import the stack
 again, `ImportsNotAccepted` means this build runs only its bundled stack, and
 `DatabaseUnavailable` means the stored copy could not be read, which says
-nothing about whether the stack was imported. The refresh then keeps the copy current under the
-rules every stack follows. An imported stack never uses reserved values. Its
-chains are kept under `stack_storage_name` of `<stack id>/<role>`, which is
-safe in a file name, since the build config's `chainIds` and
-`paymentAssetIds` describe the bundled stack and an unsigned stack's id is its
-URL. [stack/import.rs](src/stack/import.rs) holds these rules.
+nothing about whether the stack was imported. The refresh then keeps the copy
+current under the rules every stack follows. An imported stack never uses
+reserved values. Its chains are kept under `stack_storage_name` of
+`<stack id>/<role>`, which is safe in a file name, since the build config's
+`chainIds` and `paymentAssetIds` describe the bundled stack and an unsigned
+stack's id is its URL. [stack/import.rs](src/stack/import.rs) holds these
+rules.
 
 #### Descriptor refresh
 
@@ -424,6 +432,10 @@ the first it held), since accounts derive under the TLD. A stored descriptor it
 would refuse is ignored until the next one the core takes replaces it, whatever
 its `sequence`. After a refused or failed fetch, `last_refresh` reports that
 fetch even if writing the record fails.
+
+On a stack a native host imported, the refresh also refuses a descriptor that
+lacks a service the app launches with, as the import does. No bundled copy
+fills the gap there, so the next start would fail.
 
 On a stack whose build allows it reserved values the core pins more of the
 bundled copy, as `ReservedValuesPolicy` in [`src/stack.rs`](src/stack.rs)

@@ -115,8 +115,8 @@ export interface BundledStack {
 export interface StackImportPrompt {
   /**
    * The descriptor's `name`, whatever the stack calls itself, without control
-   * characters or bidirectional overrides and cut to 128 characters. Empty when
-   * nothing remains.
+   * characters, bidirectional overrides or zero width spaces and cut to 128
+   * characters. Empty when nothing remains.
    */
   name: string;
   /** The link carries no key, so whoever serves the descriptor decides it. */
@@ -137,8 +137,9 @@ export interface StackImportPrompt {
 
 /**
  * What `importStack` comes to: the build's own stack, which runs with no
- * prompt, or an imported stack whose first copy is
- * stored and which runs once the person confirms `prompt`.
+ * prompt, or an imported stack that is stored and runs once the person confirms
+ * `prompt`. Importing a stack again gives the same answer, so a host deletes the
+ * storage of a declined stack only when the person never confirmed it before.
  */
 export type StackImport =
   | { kind: "bundled" }
