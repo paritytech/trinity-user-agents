@@ -171,8 +171,8 @@ describe("createWebWorkerPairingHostRuntime", () => {
         contacts: false,
         scanner: false,
       },
-      // Null under `bun test`: the `import.meta.env.DEV` gate reads undefined,
-      // so no dial resolves and the worker builds no tap.
+      // Null under `bun test`: `bunfig.toml` defines the `import.meta.env.DEV`
+      // gate false, so no dial resolves and the worker builds no tap.
       debuggerUrl: null,
     });
 
