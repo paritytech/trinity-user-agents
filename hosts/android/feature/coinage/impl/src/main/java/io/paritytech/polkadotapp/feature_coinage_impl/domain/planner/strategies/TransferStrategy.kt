@@ -16,10 +16,7 @@ sealed interface TransferStrategy {
      * [params] describe.
      */
     context(diagnostics: StalenessReportCollector)
-    suspend fun schedule(
-        params: TransferSubmissionParams,
-        reservationMode: CoinReservationMode,
-    ): Result<ScheduledTransfer>
+    suspend fun schedule(params: TransferSubmissionParams): Result<ScheduledTransfer>
 }
 
 /**

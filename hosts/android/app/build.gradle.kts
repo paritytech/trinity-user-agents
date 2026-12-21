@@ -163,7 +163,6 @@ dependencies {
     implementation(project(":feature:connection-status:api"))
     implementation(project(":feature:connection-status:impl"))
     implementation(project(":feature:revive:impl"))
-    implementation(project(":feature:w3s-pay:impl"))
     implementation(project(":feature:app-update:impl"))
     // Endregion features
 

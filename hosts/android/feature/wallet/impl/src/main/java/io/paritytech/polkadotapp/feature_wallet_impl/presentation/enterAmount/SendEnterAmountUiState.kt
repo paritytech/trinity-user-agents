@@ -26,13 +26,6 @@ data class SendEnterAmountUiState(
         data object Idle : SendProgress
 
         data object Submitting : SendProgress
-
-        data class Settling(val stage: Stage) : SendProgress {
-            enum class Stage {
-                DETECTING,
-                DETECTED
-            }
-        }
     }
 }
 

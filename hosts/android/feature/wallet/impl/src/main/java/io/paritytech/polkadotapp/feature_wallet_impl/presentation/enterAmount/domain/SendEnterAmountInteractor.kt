@@ -5,12 +5,10 @@ import io.paritytech.polkadotapp.chains.util.fullId
 import io.paritytech.polkadotapp.chains.util.planksFromAmount
 import io.paritytech.polkadotapp.common.data.time.TimeProvider
 import io.paritytech.polkadotapp.common.domain.model.AccountId
-import io.paritytech.polkadotapp.common.domain.model.intoAccountId
 import io.paritytech.polkadotapp.common.domain.validation.Validation
 import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.filterResultSuccessNotNull
 import io.paritytech.polkadotapp.common.utils.flatMap
-import io.paritytech.polkadotapp.common.utils.flowOf
 import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.common.utils.mapResult
 import io.paritytech.polkadotapp.common.utils.progressStallReport.StalenessReportCollector
@@ -26,17 +24,10 @@ import io.paritytech.polkadotapp.feature_coinage_api.domain.externalPayment.Exte
 import io.paritytech.polkadotapp.feature_coinage_api.domain.externalPayment.ExternalPaymentService
 import io.paritytech.polkadotapp.feature_coinage_api.domain.externalPayment.awaitTransferOutcome
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.HandedOffCoinsClaimWindow
-import io.paritytech.polkadotapp.feature_coinage_api.domain.model.TransferMemo
-import io.paritytech.polkadotapp.feature_coinage_api.domain.model.deriveKeypair
-import io.paritytech.polkadotapp.feature_coinage_api.domain.submitter.CoinsSubmitter
-import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.CoinagePaymentState
-import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.CoinagePaymentStatus
-import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.CoinagePaymentStatusUseCase
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.PaymentAuthenticationUseCase
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.PrepareCoinageTransferUseCase
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.PreparedTransferMemo
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.TotalBalanceUseCase
-import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.prepareMemo
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.prepareScheduledMemo
 import io.paritytech.polkadotapp.feature_tokens_api.di.DigitalDollarChainAssetProvider
 import io.paritytech.polkadotapp.feature_tokens_api.domain.ChainAssetProvider
@@ -49,24 +40,15 @@ import io.paritytech.polkadotapp.feature_transfers_api.domain.model.TransferArgu
 import io.paritytech.polkadotapp.feature_wallet_impl.domain.model.AvailableToSendAmount
 import io.paritytech.polkadotapp.feature_wallet_impl.domain.model.SendPlan
 import io.paritytech.polkadotapp.feature_wallet_impl.domain.model.TransferMethod
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.transformWhile
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 import java.math.BigDecimal
 import java.util.UUID
-import java.util.concurrent.TimeoutException
 import javax.inject.Inject
-import kotlin.time.Duration.Companion.minutes
 import io.paritytech.polkadotapp.common.R as RCommon
-import kotlinx.coroutines.flow.flowOf as flowOfValue
 
 interface SendEnterAmountInteractor {
     val sendValidation: Validation<SendValidationPayload>
@@ -84,7 +66,7 @@ interface SendEnterAmountInteractor {
      * [StalenessReportCollector.NoOp].
      */
     context(diagnostics: StalenessReportCollector)
-    fun send(value: BigDecimal, transferMethod: TransferMethod): Flow<SendState>
+    suspend fun send(value: BigDecimal, transferMethod: TransferMethod): Result<Unit>
 
     suspend fun plan(value: BigDecimal, transferMethod: TransferMethod): SendPlan?
 
@@ -104,8 +86,6 @@ class RealSendEnterAmountInteractor @Inject constructor(
     private val totalBalanceUseCase: TotalBalanceUseCase,
     private val externalPaymentService: ExternalPaymentService,
     private val externalPaymentPlanner: ExternalPaymentPlanner,
-    private val coinsSubmitters: Map<String, @JvmSuppressWildcards CoinsSubmitter>,
-    private val coinagePaymentStatusUseCase: CoinagePaymentStatusUseCase,
     private val coinageDebugSettings: CoinageDebugSettings,
     private val coroutineDispatchers: CoroutineDispatchers,
     private val timeProvider: TimeProvider,
@@ -114,10 +94,6 @@ class RealSendEnterAmountInteractor @Inject constructor(
 ) : SendEnterAmountInteractor {
     companion object {
         private const val WALLET_PAYMENT_ORIGIN = "native-payment"
-
-        /** A merchant payment's transactions keep being rebuilt within this window, so the screen waits as long. */
-        private val MERCHANT_PAYMENT_RETRY_WINDOW = 5.minutes
-        private val SETTLEMENT_TIMEOUT = MERCHANT_PAYMENT_RETRY_WINDOW
 
         /**
          * How long a chat payment's transactions keep being rebuilt while their inputs are gone from the chain.
@@ -158,27 +134,19 @@ class RealSendEnterAmountInteractor @Inject constructor(
     }
 
     context(diagnostics: StalenessReportCollector)
-    override fun send(value: BigDecimal, transferMethod: TransferMethod): Flow<SendState> = when (transferMethod) {
-        is TransferMethod.CoinsViaChat -> flowOf {
-            checkRecipientInChat(transferMethod.recipient)
+    override suspend fun send(value: BigDecimal, transferMethod: TransferMethod): Result<Unit> = withContext(coroutineDispatchers.computation) {
+        when (transferMethod) {
+            is TransferMethod.CoinsViaChat -> checkRecipientInChat(transferMethod.recipient)
                 .flatMap { sendCoinage(transferMethod.recipient, value) }
                 .onSuccess { rememberRecipient(transferMethod.recipient) }
-                .toTerminalState()
-        }
 
-        is TransferMethod.UnloadIntoExternal -> flowOf {
-            // Note: we don't recall a recipient for external unload
-            sendExternalPayment(transferMethod.recipient, value)
-                .toTerminalState()
+            is TransferMethod.UnloadIntoExternal -> sendExternalPayment(transferMethod.recipient, value)
         }
-
-        is TransferMethod.CoinsViaSubmitter -> sendViaSubmitterFlow(transferMethod, value)
-    }.flowOn(coroutineDispatchers.computation)
+    }
 
     override suspend fun plan(value: BigDecimal, transferMethod: TransferMethod): SendPlan? = withContext(coroutineDispatchers.computation) {
         when (transferMethod) {
-            is TransferMethod.CoinsViaChat,
-            is TransferMethod.CoinsViaSubmitter ->
+            is TransferMethod.CoinsViaChat ->
                 prepareCoinageTransferUseCase.preparePlan(value).map(SendPlan::Coinage).getOrNull()
 
             is TransferMethod.UnloadIntoExternal -> {
@@ -192,9 +160,7 @@ class RealSendEnterAmountInteractor @Inject constructor(
 
     override fun observeRecipientLeftChat(transferMethod: TransferMethod): Flow<Boolean> = when (transferMethod) {
         is TransferMethod.CoinsViaChat -> peerLeftChatRepository.subscribeIsPeerLeft(transferMethod.recipient)
-
-        is TransferMethod.UnloadIntoExternal,
-        is TransferMethod.CoinsViaSubmitter -> flowOfValue(false)
+        is TransferMethod.UnloadIntoExternal -> flowOf(false)
     }
 
     private suspend fun checkRecipientInChat(recipient: AccountId): Result<Unit> {
@@ -232,71 +198,6 @@ class RealSendEnterAmountInteractor @Inject constructor(
             .logFailure("External payment failed")
     }
 
-    context(diagnostics: StalenessReportCollector)
-    private fun sendViaSubmitterFlow(
-        method: TransferMethod.CoinsViaSubmitter,
-        value: BigDecimal,
-    ): Flow<SendState> = flow {
-        val submitter = coinsSubmitters[method.submitterId]
-        if (submitter == null) {
-            emit(SendState.Failed(IllegalStateException("No CoinsSubmitter registered for '${method.submitterId}'")))
-            return@flow
-        }
-
-        diagnostics.markRegion(RCommon.string.wallet_stall_sending) {
-            prepareCoinageTransferUseCase.prepareMemo(value, retryUntil = timeProvider.now() + MERCHANT_PAYMENT_RETRY_WINDOW)
-                .flatMap { prepared -> handOverToSubmitter(submitter, prepared, value, method) }
-                .logFailure("Coins submission via '${method.submitterId}' failed")
-                .onSuccess { memo -> emitAll(settlementStates(memo)) }
-                .onFailure { emit(SendState.Failed(it)) }
-        }
-    }
-
-    context(diagnostics: StalenessReportCollector)
-    private suspend fun handOverToSubmitter(
-        submitter: CoinsSubmitter,
-        prepared: PreparedTransferMemo,
-        value: BigDecimal,
-        method: TransferMethod.CoinsViaSubmitter,
-    ): Result<TransferMemo> = diagnostics.markRegion(RCommon.string.wallet_stall_delivering) {
-        submitter.submit(prepared.memo, value, method.submitterPayload)
-            // The submitter took the keys, so the handoff is real from here. There is no local
-            // transaction to tie this to, unlike the chat path, so the commit is its own step.
-            .flatMap { prepared.handoffCommit.commit() }
-            .map { prepared.memo }
-    }
-
-    /**
-     * Follows the handed-over coins until the recipient takes them.
-     *
-     * The timeout bounds how long the *screen* waits, not the payment: the coins stay ours and stay
-     * recoverable however long the recipient takes, so giving up here only stops watching.
-     */
-    context(diagnostics: StalenessReportCollector)
-    private fun settlementStates(memo: TransferMemo): Flow<SendState> = flow {
-        val accountIds = memo.coins.map { it.privateKey.deriveKeypair().publicKey.intoAccountId() }
-
-        val completed = diagnostics.markRegion(RCommon.string.wallet_stall_awaiting_claim) {
-            withTimeoutOrNull(SETTLEMENT_TIMEOUT) {
-                coinagePaymentStatusUseCase.subscribeStatuses(accountIds)
-                    .transformWhile { states ->
-                        val state = states.toSendState(accountIds)
-                        emit(state)
-                        !state.isTerminal
-                    }
-                    .catch { error ->
-                        if (error is CancellationException) throw error
-                        emit(SendState.Failed(error))
-                    }
-                    .collect { emit(it) }
-            }
-        }
-
-        if (completed == null) {
-            emit(SendState.Failed(TimeoutException("Coins settlement was not confirmed within $SETTLEMENT_TIMEOUT")))
-        }
-    }
-
     /**
      * The message row is what carries the keys and what will be delivered from, so it is the moment the
      * handoff becomes real. Committing inside its transaction is the only placement where a crash cannot
@@ -317,30 +218,3 @@ class RealSendEnterAmountInteractor @Inject constructor(
         )
     }
 }
-
-private fun Result<*>.toTerminalState(): SendState = fold(
-    onSuccess = { SendState.Complete(unfinalizedCoins = null) },
-    onFailure = { SendState.Failed(it) }
-)
-
-/**
- * Complete only when every coin has been taken: one still on chain means the recipient has not finished, and
- * one not on chain yet means we have not. An empty map is not agreement that nothing is left — it is not
- * knowing yet.
- */
-private fun Map<AccountId, CoinagePaymentState>.toSendState(coins: List<AccountId>): SendState = when {
-    isEmpty() -> SendState.Detecting
-
-    values.any { it.status == CoinagePaymentStatus.AwaitingClaim } -> SendState.Detected
-
-    // A best-block claim is enough, although a fork can still undo it: finality is too long to keep the payer waiting.
-    values.all { it.status is CoinagePaymentStatus.Claimed } -> SendState.Complete(unfinalizedCoins = coins)
-
-    values.any { it.status == CoinagePaymentStatus.Failed } ->
-        SendState.Failed(IllegalStateException("Coins to settle were never minted on chain"))
-
-    else -> SendState.Detecting
-}
-
-private val SendState.isTerminal: Boolean
-    get() = this is SendState.Complete || this is SendState.Failed

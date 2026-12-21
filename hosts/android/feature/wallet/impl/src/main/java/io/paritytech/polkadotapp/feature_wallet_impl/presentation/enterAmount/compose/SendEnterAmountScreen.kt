@@ -200,7 +200,6 @@ private fun SendEnterAmountScreenInternal(
                     }
 
                 is SendProgress.Submitting -> AnnotatedString(stringResource(RCommon.string.send_enter_amount_submitting))
-                is SendProgress.Settling -> AnnotatedString(stringResource(RCommon.string.send_enter_amount_settling))
             },
             size = PolkadotButtonSize.large(),
             onClick = onConfirmClick,

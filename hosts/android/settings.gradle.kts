@@ -104,7 +104,6 @@ include(":feature:connection-status:api")
 include(":feature:connection-status:impl")
 include(":feature:revive:api")
 include(":feature:revive:impl")
-include(":feature:w3s-pay:impl")
 
 include(":tools:assethub-sdk:api")
 include(":tools:assethub-sdk:impl")

@@ -49,17 +49,14 @@ class SplitCoinStrategy(
     )
 
     context(diagnostics: StalenessReportCollector)
-    override suspend fun schedule(
-        params: TransferSubmissionParams,
-        reservationMode: CoinReservationMode,
-    ): Result<ScheduledTransfer> =
+    override suspend fun schedule(params: TransferSubmissionParams): Result<ScheduledTransfer> =
         diagnostics.markRegion(RCommon.string.coinage_stall_preparing_transfer) {
             val transaction = coinageTransactionFactory.newTransaction()
 
             val outputs = transaction.mintSplitOutputs().getOrElse { return Result.failure(it) }
             val assets = transaction.build()
 
-            transactionService.reserveAssets(assets.handedOff, reservationMode).map { handoffCommit ->
+            transactionService.prepareHandoff(assets.handedOff).map { handoffCommit ->
                 ScheduledTransfer(
                     entries = (exactCoins + outputs.recipient).toMemoEntries(),
                     handoffCommit = handoffCommit,

@@ -51,38 +51,28 @@ class SplitCoinStrategyTest {
         withMintHeld()
 
         var result: Result<ScheduledTransfer>? = null
-        val scheduling = launch { result = schedule(CoinReservationMode.PRECOMMIT) }
+        val scheduling = launch { result = schedule() }
         yield()
 
         scheduling.cancelAndJoin()
 
         assertTrue("the scheduling was not cancelled", scheduling.isCancelled)
         assertNull("a cancelled scheduling produced a result", result)
-        coVerify(exactly = 0) { transactionService.preCommitHandoff(any()) }
+        coVerify(exactly = 0) { transactionService.prepareHandoff(any()) }
     }
 
     @Test
-    fun `prepares the handoff of its outputs when scheduled in PREPARE mode`() = runBlocking<Unit> {
+    fun `prepares the handoff of its outputs without reserving them before the chat is saved`() = runBlocking<Unit> {
         withSplitBuilt()
         withHandoffAccepted()
 
-        schedule(CoinReservationMode.PREPARE)
+        schedule()
 
         verifyHandoffPrepared()
     }
 
-    @Test
-    fun `pre-commits the handoff of its outputs when scheduled in PRECOMMIT mode`() = runBlocking<Unit> {
-        withSplitBuilt()
-        withHandoffAccepted()
-
-        schedule(CoinReservationMode.PRECOMMIT)
-
-        verifyHandoffPreCommitted()
-    }
-
-    private suspend fun schedule(mode: CoinReservationMode) =
-        with(StalenessReportCollector.NoOp) { strategy.schedule(PARAMS, mode) }
+    private suspend fun schedule() =
+        with(StalenessReportCollector.NoOp) { strategy.schedule(PARAMS) }
 
     private fun withMintHeld() {
         coEvery { transaction.mintCoins(any(), any()) } coAnswers { awaitCancellation() }
@@ -95,17 +85,11 @@ class SplitCoinStrategyTest {
 
     private fun withHandoffAccepted() {
         coEvery { transactionService.prepareHandoff(any()) } returns Result.success(handoffCommit)
-        coEvery { transactionService.preCommitHandoff(any()) } returns Result.success(handoffCommit)
     }
 
     private fun verifyHandoffPrepared() {
         coVerify { transactionService.prepareHandoff(handedOff) }
         coVerify(exactly = 0) { transactionService.preCommitHandoff(any()) }
-    }
-
-    private fun verifyHandoffPreCommitted() {
-        coVerify { transactionService.preCommitHandoff(handedOff) }
-        coVerify(exactly = 0) { transactionService.prepareHandoff(any()) }
     }
 
     private fun coin(index: Int, exponent: Int) = Coin(

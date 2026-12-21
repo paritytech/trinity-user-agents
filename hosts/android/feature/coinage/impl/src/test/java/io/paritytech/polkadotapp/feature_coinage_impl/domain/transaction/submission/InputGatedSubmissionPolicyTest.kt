@@ -263,7 +263,6 @@ class InputGatedSubmissionPolicyTest {
         assertLeftWaiting(outcome, tx)
     }
 
-    /** A transaction built only once — the merchant path — is abandoned the moment a look shows its input missing. */
     @Test
     fun `a transfer scheduled without a retry window gives up as soon as its input is seen missing`() = runTest {
         val tx = transactionOf(1, deadline = WINDOW_OPEN, retriesFailures = false)
@@ -343,7 +342,6 @@ class InputGatedSubmissionPolicyTest {
 
     // ---- whether a failure is retried ----
 
-    /** The merchant path builds its transfer once: no failure, however it happened, is built again. */
     @Test
     fun `a transfer scheduled to be built once is never retried`() = runTest {
         val tx = transactionOf(1, retriesFailures = false)

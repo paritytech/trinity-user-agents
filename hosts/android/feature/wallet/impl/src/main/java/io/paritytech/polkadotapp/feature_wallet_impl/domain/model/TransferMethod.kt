@@ -6,9 +6,4 @@ sealed interface TransferMethod {
     data class CoinsViaChat(val recipient: AccountId) : TransferMethod
 
     data class UnloadIntoExternal(val recipient: AccountId) : TransferMethod
-
-    data class CoinsViaSubmitter(
-        val submitterId: String,
-        val submitterPayload: ByteArray,
-    ) : TransferMethod
 }

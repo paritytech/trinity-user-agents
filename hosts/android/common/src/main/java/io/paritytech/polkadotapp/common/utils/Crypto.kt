@@ -38,8 +38,6 @@ fun ByteArray.base64NoWrap() = Base64.encode(this, Base64.NO_WRAP).decodeToStrin
 
 fun ByteArray.base64UrlSafe() = Base64.encode(this, Base64.URL_SAFE).decodeToString()
 
-fun String.decodeFormBase64UrlSafe(): ByteArray = Base64.decode(this, Base64.URL_SAFE)
-
 fun ByteArray.sha256(): ByteArray {
     val digest = MessageDigest.getInstance("SHA-256")
     return digest.digest(this)

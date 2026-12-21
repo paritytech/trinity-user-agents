@@ -378,8 +378,6 @@
     <string name="send_enter_amount_cash_title">%1$s</string>
     <string name="send_enter_amount_send_button">Send %1$s %2$s</string>
     <string name="send_enter_amount_submitting">Sending…</string>
-    <string name="send_enter_amount_settling">Waiting for the seller to confirm…</string>
-    <string name="send_error_settlement_timeout">The recipient didn\'t confirm the payment in time. Your money is still yours. Try again later.</string>
     <string name="send_error_not_enough_funds">That\'s more than your available balance. Enter a smaller amount.</string>
     <string name="send_error_balance_unavailable">Couldn\'t check your balance. Try again.</string>
     <string name="send_error_recipient_left_chat">The recipient left the chat</string>
@@ -430,8 +428,6 @@
     <string name="coinage_stall_reading_anonymity_set">Reading the anonymity set</string>
     <string name="coinage_stall_generating_proofs">Generating privacy proofs</string>
     <string name="wallet_stall_sending">Sending your payment</string>
-    <string name="wallet_stall_delivering">Delivering payment to recipient</string>
-    <string name="wallet_stall_awaiting_claim">Waiting for the recipient to receive the payment</string>
     <string name="pair_request_link_action">Link</string>
     <string name="pair_request_cancel_action">Cancel</string>
     <string name="pair_request_close_action">Close</string>
@@ -839,8 +835,6 @@
     <string name="asset_details_balance_CTA_update">Update</string>
 
     <string name="transaction_success_title">Your payment was sent</string>
-    <string name="transaction_success_finality_pending">The payment went through. You can wait here for the final confirmation, which usually takes about 30 seconds.</string>
-    <string name="transaction_success_finality_confirmed">The payment is confirmed</string>
     <string name="send_transaction_failure_title">Payment failed</string>
     <string name="send_transaction_failure_description">Check the payment details and try sending it again</string>
 

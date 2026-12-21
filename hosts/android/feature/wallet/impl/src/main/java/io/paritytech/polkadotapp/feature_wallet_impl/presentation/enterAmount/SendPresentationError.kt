@@ -8,8 +8,6 @@ import io.paritytech.polkadotapp.feature_wallet_impl.presentation.enterAmount.do
 import io.paritytech.polkadotapp.common.R as RCommon
 
 fun SendError.toPresentationError(): PresentationThrowable = when (this) {
-    SendError.SettlementTimeout -> SettlementTimeoutPresentationError(this)
-
     SendError.NotEnoughFunds -> NotEnoughFundsPresentationError(this)
 
     SendError.BalanceUnavailable -> BalanceUnavailablePresentationError(this)
@@ -18,10 +16,6 @@ fun SendError.toPresentationError(): PresentationThrowable = when (this) {
 
     is SendError.Unknown -> UnexpectedPresentationError(this)
 }
-
-class SettlementTimeoutPresentationError(cause: Throwable) :
-    PresentationThrowable(cause),
-    PresentationError by StringResPresentationError(RCommon.string.send_error_settlement_timeout)
 
 class NotEnoughFundsPresentationError(cause: Throwable) :
     PresentationThrowable(cause),

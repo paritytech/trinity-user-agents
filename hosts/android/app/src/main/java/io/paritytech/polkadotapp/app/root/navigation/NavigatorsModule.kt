@@ -16,7 +16,6 @@ import io.paritytech.polkadotapp.app.root.navigation.splash.SplashNavigator
 import io.paritytech.polkadotapp.app.root.navigation.sso.SsoNavigator
 import io.paritytech.polkadotapp.app.root.navigation.username.UsernameNavigator
 import io.paritytech.polkadotapp.app.root.navigation.videogame.VideoGameNavigator
-import io.paritytech.polkadotapp.app.root.navigation.w3spay.W3sPayNavigator
 import io.paritytech.polkadotapp.app.root.navigation.wallet.PocketNavigator
 import io.paritytech.polkadotapp.app.root.presentation.root.RootRouter
 import io.paritytech.polkadotapp.common.presentation.resources.ContextManager
@@ -30,7 +29,6 @@ import io.paritytech.polkadotapp.feature_splash_impl.presentation.SplashRouter
 import io.paritytech.polkadotapp.feature_sso_impl.SsoRouter
 import io.paritytech.polkadotapp.feature_usernames_impl.presentation.UsernamesRouter
 import io.paritytech.polkadotapp.feature_videogame_impl.VideoGameRouter
-import io.paritytech.polkadotapp.feature_w3spay_impl.W3sPayRouter
 import io.paritytech.polkadotapp.feature_wallet_impl.PocketRouter
 import io.paritytech.polkadotapp.tools_remoteconfig_impl.RemoteConfigRouter
 import javax.inject.Singleton
@@ -88,10 +86,6 @@ interface NavigatorsModule {
     @Binds
     @Singleton
     fun bindProductsRouter(impl: ProductsNavigator): ProductsRouter
-
-    @Binds
-    @Singleton
-    fun bindW3sPayRouter(impl: W3sPayNavigator): W3sPayRouter
 
     @Binds
     @Singleton

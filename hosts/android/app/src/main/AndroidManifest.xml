@@ -73,9 +73,7 @@
                     android:scheme="polkadotapp" />
             </intent-filter>
 
-            <!-- Pay deep links (host "pay"):
-                 - polkadotapp://pay?address=SS58_ADDRESS&amount=PLANKS[&lockAmount=true|false] (unload to address)
-                 - polkadotapp://pay/cheque?id=ID&amount=DECIMAL&key=BASE64URL_X25519[&name=URL_ENCODED] (W3S coinage cheque) -->
+            <!-- polkadotapp://pay?address=SS58_ADDRESS&amount=PLANKS[&lockAmount=true|false] -->
             <intent-filter android:autoVerify="false">
                 <action android:name="android.intent.action.VIEW" />
 

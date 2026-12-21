@@ -16,14 +16,11 @@ import io.paritytech.polkadotapp.feature_coinage_api.domain.transaction.model.Co
 import io.paritytech.polkadotapp.feature_coinage_api.domain.transaction.model.CoinageRegistrationError
 import io.paritytech.polkadotapp.feature_coinage_api.domain.transaction.model.CoinageScheduledTransactionRequest
 import io.paritytech.polkadotapp.feature_coinage_api.domain.transaction.model.CoinageTransactionId
-import io.paritytech.polkadotapp.feature_coinage_api.domain.transaction.model.CoinageTransactionState
 import io.paritytech.polkadotapp.feature_coinage_api.domain.transaction.model.OwnAsset
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.planner.TransferMemoBuilder
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.planner.TransferPlanner
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.planner.TransferPlannerFactory
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.planner.exceptions.InsufficientBalanceException
-import io.paritytech.polkadotapp.feature_coinage_impl.domain.planner.exceptions.TransferSubmissionFailedException
-import io.paritytech.polkadotapp.feature_coinage_impl.domain.planner.strategies.CoinReservationMode
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.planner.strategies.ExactMatchStrategy
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.planner.strategies.ExactMatchStrategyFactory
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.planner.strategies.ScheduledTransfer
@@ -33,20 +30,12 @@ import io.paritytech.polkadotapp.feature_coinage_impl.domain.recycling.CoinageAs
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.recycling.SpendScope
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.transaction.submission.TransferSubmissionParams
 import io.paritytech.polkadotapp.feature_coinage_impl.testKey
-import io.paritytech.polkadotapp.feature_transactions.api.domain.durable.DurableTxStatus
-import io.paritytech.polkadotapp.feature_transactions.api.domain.durable.DurableTxStatus.FAILURE
-import io.paritytech.polkadotapp.feature_transactions.api.domain.durable.DurableTxStatus.PENDING
-import io.paritytech.polkadotapp.feature_transactions.api.domain.durable.DurableTxStatus.PENDING_SUBMISSION
 import io.paritytech.polkadotapp.feature_transactions.api.domain.durable.SubmissionPolicy
 import io.paritytech.polkadotapp.feature_transactions.api.domain.durable.SubmissionPolicyId
 import io.paritytech.polkadotapp.test_shared.any
 import io.paritytech.polkadotapp.test_shared.eq
 import io.paritytech.polkadotapp.test_shared.whenever
-import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -138,8 +127,6 @@ class RealPrepareCoinageTransferUseCaseTest {
         verify(planner, never()).plan(any(), any(), any())
     }
 
-    // ---- sending: chat payments schedule on commit, merchant payments submit before handing over ----
-
     @Test
     fun `a chat send completes without scheduling or building anything`() = runBlocking<Unit> {
         withSplitScheduling()
@@ -151,12 +138,12 @@ class RealPrepareCoinageTransferUseCaseTest {
     }
 
     @Test
-    fun `prepares the handoff when a chat send is prepared`() = runBlocking<Unit> {
+    fun `a failed transfer plan cannot be handed to the chat`() = runBlocking<Unit> {
         withSplitScheduling()
+        withSplitReservationRefused()
 
-        prepareChatSend()
-
-        verifySplitReservedWith(CoinReservationMode.PREPARE)
+        assertTrue(prepareChatSend().isFailure)
+        verifyNothingScheduled()
     }
 
     @Test
@@ -212,102 +199,6 @@ class RealPrepareCoinageTransferUseCaseTest {
         verifyNothingScheduled()
     }
 
-    /**
-     * A merchant takes the keys the moment they are handed over and watches for the coins right away, so the
-     * memo only leaves once every transaction is on the wire — never while one is still waiting to be built.
-     */
-    @Test
-    fun `a merchant send schedules at once and waits until every transaction is submitted`() = runBlocking<Unit> {
-        withSplitScheduling()
-        withSchedulingAccepted()
-        withGroupReports(listOf(stateOf(PENDING_SUBMISSION)), listOf(stateOf(PENDING)))
-
-        val prepared = prepareMerchantSend()
-
-        assertTrue(prepared.isSuccess)
-        verifySplitReservedWith(CoinReservationMode.PRECOMMIT)
-        verify(transactionService).scheduleTransactions(eq(listOf(splitTransaction)), anyGroupId())
-        verify(handoffCommit, never()).commit()
-    }
-
-    @Test
-    fun `schedules nothing when the merchant strategy cannot reserve its coins`() = runBlocking<Unit> {
-        withSplitScheduling()
-        withSchedulingAccepted()
-        withSplitReservationRefused()
-
-        assertTrue(prepareMerchantSend().isFailure)
-        verifyNothingScheduled()
-    }
-
-    /** The coins stay reserved and their transactions stay scheduled; only the screen stops waiting. */
-    @Test
-    fun `a merchant send that is not submitted in time fails`() = runTest {
-        withSplitScheduling()
-        withSchedulingAccepted()
-        whenever(transactionService.subscribeOperationGroupStatuses(anyGroupId())).thenReturn(
-            flow {
-                emit(listOf(stateOf(PENDING_SUBMISSION)))
-                awaitCancellation()
-            }
-        )
-
-        val prepared = prepareMerchantSend()
-
-        assertTrue(prepared.exceptionOrNull() is TransferSubmissionFailedException)
-        verify(handoffCommit, never()).commit()
-    }
-
-    @Test
-    fun `a merchant send fails when a transaction could not be submitted`() = runBlocking<Unit> {
-        withSplitScheduling()
-        withSchedulingAccepted()
-        withGroupReports(listOf(stateOf(PENDING_SUBMISSION)), listOf(stateOf(FAILURE)))
-
-        val prepared = prepareMerchantSend()
-
-        assertTrue(prepared.exceptionOrNull() is TransferSubmissionFailedException)
-    }
-
-    /** The memo never reaches the merchant, so its coins are released now rather than on the next launch. */
-    @Test
-    fun `a merchant send that could not be submitted releases its reservation`() = runBlocking<Unit> {
-        withSplitScheduling()
-        withSchedulingAccepted()
-        withGroupReports(listOf(stateOf(PENDING_SUBMISSION)), listOf(stateOf(FAILURE)))
-        whenever(handoffCommit.release()).thenReturn(Result.success(Unit))
-
-        prepareMerchantSend()
-
-        verify(handoffCommit).release()
-        verify(handoffCommit, never()).commit()
-    }
-
-    @Test
-    fun `a merchant send that was submitted keeps its reservation`() = runBlocking<Unit> {
-        withSplitScheduling()
-        withSchedulingAccepted()
-        withGroupReports(listOf(stateOf(PENDING)))
-
-        prepareMerchantSend()
-
-        verify(handoffCommit, never()).release()
-    }
-
-    @Test
-    fun `a merchant send is retried until its window`() = runBlocking<Unit> {
-        withSplitScheduling()
-        withSchedulingAccepted()
-        withGroupReports(listOf(stateOf(PENDING)))
-
-        prepareMerchantSend()
-
-        val verified = verify(splitStrategy)
-        with(eq(StalenessReportCollector.NoOp)) {
-            verified.schedule(eq(TransferSubmissionParams(buildUntil = RETRY_UNTIL, retryFailures = true)), any())
-        }
-    }
-
     @Test
     fun `a chat send is retried until its window`() = runBlocking<Unit> {
         withSplitScheduling()
@@ -316,33 +207,25 @@ class RealPrepareCoinageTransferUseCaseTest {
 
         val verified = verify(splitStrategy)
         with(eq(StalenessReportCollector.NoOp)) {
-            verified.schedule(eq(TransferSubmissionParams(buildUntil = RETRY_UNTIL, retryFailures = true)), any())
+            verified.schedule(eq(TransferSubmissionParams(buildUntil = RETRY_UNTIL, retryFailures = true)))
         }
     }
 
     private suspend fun prepareChatSend(chatPlan: TransferPlan = splitPlan) =
         with(StalenessReportCollector.NoOp) { useCase.prepareScheduledMemo(chatPlan, RETRY_UNTIL) }
 
-    private suspend fun prepareMerchantSend() =
-        with(StalenessReportCollector.NoOp) { useCase.prepareMemo(splitPlan, RETRY_UNTIL) }
-
     private suspend fun withSplitScheduling() {
         whenever(splitStrategyFactory.create(any())).thenReturn(splitStrategy)
-        whenever(with(eq(StalenessReportCollector.NoOp)) { splitStrategy.schedule(any(), any()) })
+        whenever(with(eq(StalenessReportCollector.NoOp)) { splitStrategy.schedule(any()) })
             .thenReturn(Result.success(ScheduledTransfer(emptyList(), handoffCommit, listOf(splitTransaction))))
         withMemoAndCommit()
     }
 
     private suspend fun withExactScheduling() {
         whenever(exactMatchStrategyFactory.create(any())).thenReturn(exactStrategy)
-        whenever(with(eq(StalenessReportCollector.NoOp)) { exactStrategy.schedule(any(), any()) })
+        whenever(with(eq(StalenessReportCollector.NoOp)) { exactStrategy.schedule(any()) })
             .thenReturn(Result.success(ScheduledTransfer(emptyList(), handoffCommit, emptyList())))
         withMemoAndCommit()
-    }
-
-    private suspend fun verifySplitReservedWith(mode: CoinReservationMode) {
-        val verified = verify(splitStrategy)
-        with(eq(StalenessReportCollector.NoOp)) { verified.schedule(any(), eq(mode)) }
     }
 
     private suspend fun withMemoAndCommit() {
@@ -355,7 +238,7 @@ class RealPrepareCoinageTransferUseCaseTest {
     }
 
     private suspend fun withSplitReservationRefused() {
-        whenever(with(eq(StalenessReportCollector.NoOp)) { splitStrategy.schedule(any(), any()) })
+        whenever(with(eq(StalenessReportCollector.NoOp)) { splitStrategy.schedule(any()) })
             .thenReturn(Result.failure(handedOffMeanwhile()))
     }
 
@@ -366,20 +249,9 @@ class RealPrepareCoinageTransferUseCaseTest {
             .thenReturn(Result.success(listOf(CoinageTransactionId(1))))
     }
 
-    private fun withGroupReports(vararg emissions: List<CoinageTransactionState>) {
-        whenever(transactionService.subscribeOperationGroupStatuses(anyGroupId())).thenReturn(flowOf(*emissions))
-    }
-
     private suspend fun verifyNothingScheduled() {
         verify(transactionService, never()).scheduleTransactions(any(), anyGroupId())
     }
-
-    private fun stateOf(status: DurableTxStatus) = CoinageTransactionState(
-        id = CoinageTransactionId(1),
-        status = status,
-        inputs = splitTransaction.inputs,
-        outputs = splitTransaction.outputs,
-    )
 
     /** A value class over String: the matcher is what counts, the wrapped value only has to be non-null. */
     private fun anyGroupId() = CoinageOperationGroupId(Mockito.any<String>() ?: "")

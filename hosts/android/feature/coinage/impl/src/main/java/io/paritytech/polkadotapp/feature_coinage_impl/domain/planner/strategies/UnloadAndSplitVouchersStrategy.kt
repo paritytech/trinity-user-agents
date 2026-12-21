@@ -61,13 +61,10 @@ class UnloadAndSplitVouchersStrategy(
      * they share one pinned block and person proof.
      */
     context(diagnostics: StalenessReportCollector)
-    override suspend fun schedule(
-        params: TransferSubmissionParams,
-        reservationMode: CoinReservationMode,
-    ): Result<ScheduledTransfer> =
+    override suspend fun schedule(params: TransferSubmissionParams): Result<ScheduledTransfer> =
         diagnostics.markRegion(RCommon.string.coinage_stall_preparing_transfer) {
             runCancellableCatching { mintBatches() }.flatMap { minted ->
-                transactionService.reserveAssets(minted.handedOff(), reservationMode).map { handoffCommit ->
+                transactionService.prepareHandoff(minted.handedOff()).map { handoffCommit ->
                     val policy = CoinageSubmissionParams.unloadPolicy(params)
 
                     ScheduledTransfer(

@@ -2,7 +2,6 @@ package io.paritytech.polkadotapp.feature_wallet_impl
 
 import io.paritytech.polkadotapp.common.presentation.navigation.ReturnableRouter
 import io.paritytech.polkadotapp.feature_wallet_api.presentation.enterAmount.SendEnterAmountPayload
-import io.paritytech.polkadotapp.feature_wallet_impl.presentation.transactionResult.TransactionSuccessPayload
 
 interface PocketRouter : ReturnableRouter {
     fun openSendPayment()
@@ -11,7 +10,7 @@ interface PocketRouter : ReturnableRouter {
 
     fun openSendEnterAmountFromDeeplink(payload: SendEnterAmountPayload)
 
-    fun openSuccess(payload: TransactionSuccessPayload)
+    fun openSuccess()
 
     fun openFailure()
 

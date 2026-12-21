@@ -39,12 +39,9 @@ import io.paritytech.polkadotapp.feature_wallet_impl.domain.model.SendPlan
 import io.paritytech.polkadotapp.feature_wallet_impl.domain.model.TransferMethod
 import io.paritytech.polkadotapp.feature_wallet_impl.domain.model.reachablePlanks
 import io.paritytech.polkadotapp.feature_wallet_impl.presentation.enterAmount.SendEnterAmountUiState.SendProgress
-import io.paritytech.polkadotapp.feature_wallet_impl.presentation.enterAmount.SendEnterAmountUiState.SendProgress.Settling.Stage
 import io.paritytech.polkadotapp.feature_wallet_impl.presentation.enterAmount.domain.SendEnterAmountInteractor
-import io.paritytech.polkadotapp.feature_wallet_impl.presentation.enterAmount.domain.SendState
 import io.paritytech.polkadotapp.feature_wallet_impl.presentation.enterAmount.domain.SendValidationPayload
 import io.paritytech.polkadotapp.feature_wallet_impl.presentation.enterAmount.domain.asSendError
-import io.paritytech.polkadotapp.feature_wallet_impl.presentation.transactionResult.TransactionSuccessPayload
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -192,20 +189,13 @@ class SendEnterAmountViewModel @Inject constructor(
         closeOnRecipientLeftChatJob.cancel()
 
         interactor.send(payload.value, payload.transferMethod)
-            .collect { state ->
-                when (state) {
-                    is SendState.Detecting -> sendProgress.value = SendProgress.Settling(Stage.DETECTING)
-                    is SendState.Detected -> sendProgress.value = SendProgress.Settling(Stage.DETECTED)
-                    is SendState.Complete -> handleTransactionSuccess(state)
-                    is SendState.Failed -> handleTransactionFailure(state.error)
-                }
-            }
+            .onSuccess { handleTransactionSuccess() }
+            .onFailure { handleTransactionFailure(it) }
     }
 
-    private fun handleTransactionSuccess(state: SendState.Complete) {
+    private fun handleTransactionSuccess() {
         if (payload.showTransactionResult) {
-            val unfinalizedCoins = state.unfinalizedCoins?.map { it.value }
-            walletRouter.openSuccess(TransactionSuccessPayload(unfinalizedCoins))
+            walletRouter.openSuccess()
         } else {
             walletRouter.back()
         }
@@ -249,12 +239,6 @@ private data class RecipientInfo(
 private fun TransferMethodPayload.toRecipientInfo(): RecipientInfo = when (this) {
     is TransferMethodPayload.CoinsViaChat -> recipient.toRecipientInfo()
     is TransferMethodPayload.UnloadIntoExternal -> recipient.toRecipientInfo()
-    is TransferMethodPayload.CoinsViaSubmitter ->
-        RecipientInfo(
-            display = recipientLabel,
-            type = ExtractedAddress.DisplayType.USERNAME,
-            avatarColor = AvatarColorScheme.from(submitterPayload),
-        )
 }
 
 private fun ExtractedAddressParcel.toRecipientInfo(): RecipientInfo =
@@ -263,7 +247,6 @@ private fun ExtractedAddressParcel.toRecipientInfo(): RecipientInfo =
 private fun TransferMethodPayload.toDomain(): TransferMethod = when (this) {
     is TransferMethodPayload.CoinsViaChat -> TransferMethod.CoinsViaChat(recipient.accountId.intoAccountId())
     is TransferMethodPayload.UnloadIntoExternal -> TransferMethod.UnloadIntoExternal(recipient.accountId.intoAccountId())
-    is TransferMethodPayload.CoinsViaSubmitter -> TransferMethod.CoinsViaSubmitter(submitterId, submitterPayload)
 }
 
 private fun SendPlan.toDebugInfo(): SendPlanDebugInfo = when (this) {

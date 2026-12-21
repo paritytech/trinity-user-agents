@@ -30,39 +30,24 @@ class ExactMatchStrategyTest {
     private val strategy = ExactMatchStrategy(StrategyType.ExactCoins(listOf(coin)), transactionService)
 
     @Test
-    fun `prepares the handoff of its coins when scheduled in PREPARE mode`() = runBlocking<Unit> {
+    fun `prepares the handoff of its coins without reserving them before the chat is saved`() = runBlocking<Unit> {
         withHandoffAccepted()
 
-        schedule(CoinReservationMode.PREPARE)
+        schedule()
 
         verifyHandoffPrepared()
     }
 
-    @Test
-    fun `pre-commits the handoff of its coins when scheduled in PRECOMMIT mode`() = runBlocking<Unit> {
-        withHandoffAccepted()
-
-        schedule(CoinReservationMode.PRECOMMIT)
-
-        verifyHandoffPreCommitted()
-    }
-
-    private suspend fun schedule(mode: CoinReservationMode) =
-        with(StalenessReportCollector.NoOp) { strategy.schedule(PARAMS, mode) }
+    private suspend fun schedule() =
+        with(StalenessReportCollector.NoOp) { strategy.schedule(PARAMS) }
 
     private suspend fun withHandoffAccepted() {
         whenever(transactionService.prepareHandoff(any())).thenReturn(Result.success(handoffCommit))
-        whenever(transactionService.preCommitHandoff(any())).thenReturn(Result.success(handoffCommit))
     }
 
     private suspend fun verifyHandoffPrepared() {
         verify(transactionService).prepareHandoff(eq(handedOff()))
         verify(transactionService, never()).preCommitHandoff(any())
-    }
-
-    private suspend fun verifyHandoffPreCommitted() {
-        verify(transactionService).preCommitHandoff(eq(handedOff()))
-        verify(transactionService, never()).prepareHandoff(any())
     }
 
     private fun handedOff() = listOf(OwnAsset.Coin(coin.derivationIndex))

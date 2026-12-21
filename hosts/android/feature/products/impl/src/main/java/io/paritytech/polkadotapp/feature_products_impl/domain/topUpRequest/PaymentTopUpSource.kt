@@ -16,7 +16,7 @@ sealed interface PaymentTopUpSource {
 
     /**
      * A set of coins to be moved into the user's own coin set, identified by their sr25519 secret
-     * keys (e.g. coins received via a W3S real-time payment).
+     * keys.
      */
     data class Coins(val secretKeys: List<EncodedPrivateKey>) : PaymentTopUpSource
 }

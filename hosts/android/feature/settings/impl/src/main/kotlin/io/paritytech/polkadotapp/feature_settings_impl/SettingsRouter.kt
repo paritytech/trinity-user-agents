@@ -24,6 +24,5 @@ interface SettingsRouter : ReturnableRouter {
     fun openContactUs()
     fun openThemes()
 
-    // TODO: should not be here, remove after W3S
     fun openClaimUsername()
 }
