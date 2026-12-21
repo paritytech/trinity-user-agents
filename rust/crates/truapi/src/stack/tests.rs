@@ -631,6 +631,17 @@ fn stack_with_id(id: &str, generation: &str, chains: StackChains) -> Stack {
 		.expect("stack is valid")
 }
 
+/// A stack built from bare chains has no name of its own, so a host shows its
+/// id, which must be as safe to show as a descriptor's name. The id itself
+/// stays as given, since it keys what the core stores.
+#[test]
+fn a_stack_without_a_descriptor_is_shown_by_its_cleaned_id() {
+	let id = "my\u{202e}\nstack";
+	let stack = stack_with_id(id, "g1", stamp_test_chains());
+
+	assert_eq!((stack.name(), stack.id()), ("mystack", id));
+}
+
 /// The chains of the stamp tests.
 fn stamp_test_chains() -> StackChains {
 	StackChains { relay: None, asset_hub: [0xc3; 32], people: [0xa1; 32], bulletin: [0xb2; 32] }

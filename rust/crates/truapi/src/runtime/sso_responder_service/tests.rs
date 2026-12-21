@@ -11,7 +11,7 @@ use crate::{
 		attestation::{SigningContexts, build_lite_registration},
 		root_entropy::RootEntropy,
 		sso::pairing::{
-			ResponderIdentity, STACK_METADATA_KEY, SsoStatementData, VersionedHandshakeResponse,
+			ResponderIdentity, SsoStatementData, VersionedHandshakeResponse,
 			decode_app_handshake_data, decrypt_session_statement_data,
 			decrypt_v2_handshake_response, encrypt_v2_handshake_response,
 			establish_responder_session_info, generate_pairing_device_identity,
@@ -282,25 +282,13 @@ fn a_handshake_that_never_landed_reports_no_device() {
 	assert_eq!(observer.paired(), Vec::new());
 }
 
-/// A deeplink for `peer` whose handshake names `stack_id`.
-fn pairing_deeplink_naming(peer: PairedSsoPeer, stack_id: String) -> String {
-	let stack_key = v2::MetadataKey::Custom(STACK_METADATA_KEY.to_owned());
-	crate::test_support::proposal_deeplink(peer, vec![v2::MetadataEntry(stack_key, stack_id)])
-}
-
-fn signed_test_stack() -> Stack {
-	crate::test_support::test_stack_read_through(&crate::test_support::test_stack_pointer(Some(
-		&crate::test_support::TEST_STACK_SECRET,
-	)))
-}
-
 /// A signing host answering a pairing host on another stack would pair two
 /// hosts reading different chains, so it refuses before anything reaches the
 /// pairing host: no notice, no answer, no device reported.
 #[test]
 fn a_pairing_host_on_another_stack_is_refused_before_anything_is_submitted() {
-	let running = signed_test_stack();
-	let other = pairing_deeplink_naming(paired_peer(), "0x00".to_owned());
+	let running = crate::test_support::signed_test_stack();
+	let other = crate::test_support::deeplink_naming(paired_peer(), &["0x00".to_owned()]);
 	let platform = Arc::new(StubPlatform {
 		rpc_method_responses: submit_answers("new", 2),
 		..Default::default()
@@ -333,7 +321,7 @@ fn a_pairing_host_on_another_stack_is_refused_before_anything_is_submitted() {
 /// the refusal above is the stack check and not the fixture.
 #[test]
 fn a_pairing_host_on_the_same_stack_is_answered() {
-	let running = signed_test_stack();
+	let running = crate::test_support::signed_test_stack();
 	let own = running.pointer().unwrap().stack_id();
 	let platform = Arc::new(StubPlatform {
 		rpc_method_responses: submit_answers("new", 1),
@@ -350,7 +338,7 @@ fn a_pairing_host_on_the_same_stack_is_answered() {
 	futures::executor::block_on(
 		signing_host
 			.sso_responder()
-			.establish_pairing(&pairing_deeplink_naming(peer, own)),
+			.establish_pairing(&crate::test_support::deeplink_naming(peer, &[own])),
 	)
 	.expect("both hosts run the same stack");
 

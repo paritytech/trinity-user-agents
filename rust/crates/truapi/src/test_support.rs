@@ -855,6 +855,11 @@ pub fn test_stack_read_through(pointer: &trinity_stack::Pointer) -> crate::platf
 	test_stack_reading(&descriptor, pointer)
 }
 
+/// [`test_stack_read_through`] for the signed pointer.
+pub fn signed_test_stack() -> crate::platform::Stack {
+	test_stack_read_through(&test_stack_pointer(Some(&TEST_STACK_SECRET)))
+}
+
 /// The stack `descriptor` names, signed and read as [`test_stack_read_through`]
 /// does.
 pub fn test_stack_reading(
@@ -1340,6 +1345,16 @@ pub fn proposal_deeplink(peer: PairedSsoPeer, metadata: Vec<pairing::v2::Metadat
 		metadata,
 	});
 	format!("polkadotapp://pair?handshake={}", hex::encode(proposal.encode()))
+}
+
+/// A deeplink for `peer` whose handshake names each of `stack_ids` as its
+/// stack.
+pub fn deeplink_naming(peer: PairedSsoPeer, stack_ids: &[String]) -> String {
+	let entries = stack_ids.iter().map(|stack_id| {
+		let key = pairing::v2::MetadataKey::Custom(pairing::STACK_METADATA_KEY.to_owned());
+		pairing::v2::MetadataEntry(key, stack_id.clone())
+	});
+	proposal_deeplink(peer, entries.collect())
 }
 
 /// Signed wallet handshake statement answering `deeplink` with pairing success.

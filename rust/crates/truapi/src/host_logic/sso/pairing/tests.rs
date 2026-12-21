@@ -171,13 +171,6 @@ fn deeplink_of_a_stack_without_a_link_names_no_stack() {
 	);
 }
 
-fn signed_running_stack() -> Stack {
-	test_support::test_stack_read_through(&signed_pointer(
-		&test_support::TEST_STACK_SECRET,
-		STACK_URL,
-	))
-}
-
 fn refusal_from(running: &Stack) -> Result<(), PairingStackRefusal> {
 	Err(PairingStackRefusal::OtherStack {
 		name: "Test".to_owned(),
@@ -189,12 +182,15 @@ fn refusal_from(running: &Stack) -> Result<(), PairingStackRefusal> {
 fn a_signed_stack_matches_by_key_under_any_url() {
 	let moved = signed_pointer(&test_support::TEST_STACK_SECRET, "https://mirror.test.invalid/s");
 
-	assert_eq!(proposal_naming(&[moved.stack_id()]).require_stack(&signed_running_stack()), Ok(()));
+	assert_eq!(
+		proposal_naming(&[moved.stack_id()]).require_stack(&test_support::signed_test_stack()),
+		Ok(())
+	);
 }
 
 #[test]
 fn signed_stacks_with_different_keys_do_not_match() {
-	let running = signed_running_stack();
+	let running = test_support::signed_test_stack();
 	let other = signed_pointer(&[0x77; 32], STACK_URL);
 
 	assert_eq!(
@@ -208,7 +204,7 @@ fn signed_stacks_with_different_keys_do_not_match() {
 /// host runs another stack, and opening this host's link there fixes it.
 #[test]
 fn a_signed_stack_named_by_its_bare_url_is_refused_with_the_link_to_open() {
-	let running = signed_running_stack();
+	let running = test_support::signed_test_stack();
 	let refusal = proposal_naming(&[unsigned_pointer(STACK_URL).stack_id()])
 		.require_stack(&running)
 		.unwrap_err();
@@ -273,7 +269,7 @@ fn an_unsigned_stack_matches_by_its_normalised_url() {
 #[test]
 fn a_handshake_naming_no_stack_pairs_on_any_stack() {
 	assert_eq!(proposal_naming(&[]).require_stack(&test_support::dot_test_stack()), Ok(()));
-	assert_eq!(proposal_naming(&[]).require_stack(&signed_running_stack()), Ok(()));
+	assert_eq!(proposal_naming(&[]).require_stack(&test_support::signed_test_stack()), Ok(()));
 }
 
 /// Other custom metadata is not a stack, so it cannot refuse a pairing.
@@ -285,7 +281,7 @@ fn another_custom_entry_is_not_read_as_a_stack() {
 		.push(v2::MetadataEntry(v2::MetadataKey::Custom("seat".to_owned()), "3".to_owned()));
 
 	assert_eq!(
-		VersionedHandshakeProposal::V2(proposal).require_stack(&signed_running_stack()),
+		VersionedHandshakeProposal::V2(proposal).require_stack(&test_support::signed_test_stack()),
 		Ok(())
 	);
 }
@@ -305,17 +301,16 @@ fn a_host_without_a_stack_link_refuses_a_handshake_that_names_one() {
 /// Another stack cannot hide behind this host's own, whichever comes first.
 #[test]
 fn every_stack_a_handshake_names_has_to_match() {
-	let running = signed_running_stack();
+	let running = test_support::signed_test_stack();
 	let own = running.pointer().unwrap().stack_id();
 	let other = unsigned_pointer(STACK_URL).stack_id();
-	let check = |stack_ids: &[&String]| {
-		let stack_ids: Vec<String> = stack_ids.iter().copied().cloned().collect();
-		proposal_naming(&stack_ids).require_stack(&running)
+	let check = |stack_ids: [&str; 2]| {
+		proposal_naming(&stack_ids.map(str::to_owned)).require_stack(&running)
 	};
 
-	assert_eq!(check(&[&own, &own]), Ok(()));
-	assert_eq!(check(&[&own, &other]), refusal_from(&running));
-	assert_eq!(check(&[&other, &own]), refusal_from(&running));
+	assert_eq!(check([&own, &own]), Ok(()));
+	assert_eq!(check([&own, &other]), refusal_from(&running));
+	assert_eq!(check([&other, &own]), refusal_from(&running));
 }
 
 #[test]

@@ -965,17 +965,9 @@ fn the_deeplink_entry_points_reject_what_they_cannot_decode() {
 
 /// A deeplink whose handshake names each of `stack_ids` as its stack.
 fn deeplink_naming(stack_ids: &[String]) -> String {
-	use crate::host_logic::sso::pairing::{
-		STACK_METADATA_KEY,
-		v2::{MetadataEntry, MetadataKey},
-	};
-
 	let peer =
 		PairedSsoPeer { statement_account_id: [0x31; 32], encryption_public_key: [0x42; 32] };
-	let entries = stack_ids.iter().map(|stack_id| {
-		MetadataEntry(MetadataKey::Custom(STACK_METADATA_KEY.to_owned()), stack_id.clone())
-	});
-	crate::test_support::proposal_deeplink(peer, entries.collect())
+	crate::test_support::deeplink_naming(peer, stack_ids)
 }
 
 /// What a host on the native test runtime's stack hears for a pairing host
