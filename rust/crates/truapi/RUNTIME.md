@@ -410,8 +410,10 @@ own SQLite database (`store` module, bundled SQLite through `rusqlite` and
 `async-sqlite`). On iOS and Android the app names the directory when it opens
 its `CoreRemoteConfigStore` at launch (see
 [Remote Config values](#remote-config-values)). The store
-opens `core.sqlite3` there, so a missing or unwritable directory fails the
-open, and the runtime the app builds from the store works on that database.
+opens `core.sqlite3` there, and the runtime the app builds from the store
+works on that database. A missing or unwritable directory does not fail the
+open: the store still answers from the values the app forwards and takes no
+override, and the runtime fails to start with `DatabaseUnavailable`.
 Any other embedder calls `HostRuntime::<SigningHost>::set_core_db`. Keep the
 directory out of device backups: it holds durable-transaction state that must
 not be restored onto another device. Such an embedder also sets the `InstallationIdProvider` whose id NFT

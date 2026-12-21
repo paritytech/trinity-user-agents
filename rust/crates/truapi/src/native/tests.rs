@@ -810,7 +810,6 @@ pub fn native_remote_config_store() -> Arc<CoreRemoteConfigStore> {
 /// A Remote Config store over the core database in `directory`.
 pub fn native_remote_config_store_in(directory: &std::path::Path) -> Arc<CoreRemoteConfigStore> {
 	CoreRemoteConfigStore::open(directory.to_string_lossy().into_owned(), RemoteConfigOverrides::Accepted)
-		.expect("the core database opens")
 }
 
 /// A Remote Config store whose host draws materials, as Firebase turns them on.

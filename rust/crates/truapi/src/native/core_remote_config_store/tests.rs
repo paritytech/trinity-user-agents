@@ -18,9 +18,13 @@ fn values(
 		.collect()
 }
 
+fn database(store: &CoreRemoteConfigStore) -> &Db {
+	store.db.as_ref().expect("the core database opens")
+}
+
 /// Every stored override, as its key and the string stored for it.
 fn stored(store: &CoreRemoteConfigStore) -> Vec<(String, String)> {
-	let rows = futures::executor::block_on(store.db.read(stored_overrides)).unwrap();
+	let rows = futures::executor::block_on(database(store).read(stored_overrides)).unwrap();
 	let mut stored: Vec<(String, String)> =
 		rows.into_iter().map(|row| (row.key, row.raw)).collect();
 	stored.sort();
@@ -95,8 +99,7 @@ fn a_build_without_a_debug_menu_ignores_stored_overrides_and_takes_none() {
 	let store = CoreRemoteConfigStore::open(
 		directory.path().to_string_lossy().into_owned(),
 		RemoteConfigOverrides::Ignored,
-	)
-	.expect("a build without a debug menu opens the database a debug build wrote");
+	);
 	let refused = store.set_override(MaterialsEnabled, Bool(true));
 
 	assert_eq!(
@@ -131,7 +134,7 @@ fn an_override_of_another_type_is_refused_and_not_stored() {
 fn a_stored_override_the_core_can_no_longer_read_is_passed_over() {
 	let directory = tempfile::tempdir().unwrap();
 	let store = native_remote_config_store_in(directory.path());
-	futures::executor::block_on(store.db.write(|transaction| {
+	futures::executor::block_on(database(&store).write(|transaction| {
 		for (key, value) in [("retired_key", "true"), ("app_update_minimum_build_ios", "soon")] {
 			transaction.execute(STORE_OVERRIDE, named_params! { ":key": key, ":value": value })?;
 		}
@@ -154,7 +157,7 @@ fn a_stored_override_the_core_can_no_longer_read_is_passed_over() {
 fn an_override_the_database_refuses_leaves_the_key_as_it_read() {
 	let directory = tempfile::tempdir().unwrap();
 	let store = native_remote_config_store_in(directory.path());
-	futures::executor::block_on(store.db.write(|transaction| {
+	futures::executor::block_on(database(&store).write(|transaction| {
 		transaction.execute_batch(
 			r#"
 			CREATE TRIGGER refuse_overrides
@@ -175,21 +178,27 @@ fn an_override_the_database_refuses_leaves_the_key_as_it_read() {
 	);
 }
 
-/// A wrong directory must stop the host at launch, not surface later as a
-/// runtime that cannot start or durable work that cannot be recorded.
+/// The apps read every Remote Config key from the store, the chain list and
+/// the update prompt among them. A database that does not open must cost them
+/// the overrides, not the values Firebase holds.
 #[test]
-fn a_missing_directory_fails_the_open_and_names_itself() {
+fn a_store_without_a_database_still_reads_firebase_and_names_the_directory() {
 	let directory = tempfile::tempdir().unwrap();
 	let missing = directory.path().join("absent").to_string_lossy().into_owned();
+	let store = CoreRemoteConfigStore::open(missing.clone(), RemoteConfigOverrides::Accepted);
+	store.set_remote_values(vec![RemoteValue::new(AppUpdateMinimumBuildIos, "7")]);
 
-	let Err(NativeCoreDatabaseError::Unavailable { reason }) =
-		CoreRemoteConfigStore::open(missing.clone(), RemoteConfigOverrides::Accepted)
-	else {
-		panic!("a store opened in a directory that does not exist");
+	let refused = store.set_override(AppUpdateMinimumBuildIos, Number(9000));
+
+	let Err(NativeRemoteConfigOverrideError::NotStored { reason }) = refused else {
+		panic!("a store without a database took an override: {refused:?}");
 	};
-
 	assert!(
-		reason.starts_with(&missing),
+		reason.contains(&missing),
 		"the host reads which directory failed from the reason, which was: {reason}"
+	);
+	assert_eq!(
+		(values(&store, &[AppUpdateMinimumBuildIos]), store.value(AppUpdateMinimumBuildIos)),
+		(vec![(Some(Number(7)), None)], Number(7))
 	);
 }

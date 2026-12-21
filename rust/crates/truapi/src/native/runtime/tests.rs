@@ -365,7 +365,7 @@ fn native_execution_shares_one_use_permissions_across_connections_only() {
 }
 
 #[test]
-fn the_runtime_works_on_the_database_its_flag_store_opened() {
+fn the_runtime_works_on_the_database_its_remote_config_store_opened() {
 	// Durable work resumes as soon as the runtime exists, so the database
 	// has to be open before the first call reaches it.
 	let dir = tempfile::tempdir().unwrap();
@@ -422,6 +422,29 @@ fn durable_recovery_returns_once_nothing_is_live() {
 	let host = native_host_runtime(Arc::new(EventCallbacks::new()), native_host_runtime_config());
 
 	assert!(futures::executor::block_on(host.run_durable_recovery()).is_ok());
+}
+
+#[test]
+fn a_missing_database_directory_fails_runtime_creation() {
+	// A wrong directory must stop the host at startup, not surface later
+	// as durable work that cannot be recorded.
+	let dir = tempfile::tempdir().unwrap();
+	let missing = dir.path().join("absent");
+
+	let result = NativeTrUApiHostRuntime::with_runtime_config(
+		Arc::new(EventCallbacks::new()),
+		native_host_runtime_config(),
+		native_remote_config_store_in(&missing),
+		no_workers(),
+	);
+
+	let Err(NativeRuntimeConfigError::DatabaseUnavailable { reason }) = result.map(drop) else {
+		panic!("a runtime started without its database");
+	};
+	assert!(
+		reason.starts_with(&*missing.to_string_lossy()),
+		"the host reads which directory failed from the reason, which was: {reason}"
+	);
 }
 
 /// A host opens an execution only under an id its stack serves, so the host

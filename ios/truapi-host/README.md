@@ -117,8 +117,12 @@ one the wallet's reserved identities derive under. An invalid stack makes
 `remoteConfig` is the `CoreRemoteConfigStore` the app opens at launch, before
 any runtime exists, with `CoreRemoteConfigStore.open(databaseDirectory:overrides:)`.
 The directory holds the core database: it must exist, be writable and be kept
-out of device backups, and a directory that cannot be opened throws
-`NativeCoreDatabaseError.Unavailable(reason:)`. The store holds the value of
+out of device backups. A directory that cannot be opened does not fail the
+open: the store still answers from the values the app forwards,
+`setOverride(config:value:)` throws
+`NativeRemoteConfigOverrideError.NotStored(reason:)` and `TrUAPIHostRuntime`
+throws `NativeRuntimeConfigError.DatabaseUnavailable(reason:)`, each naming
+the directory. The store holds the value of
 every Remote Config key `CoreRemoteConfig` declares, each named in Remote
 Config by its case name in snake case and holding a `CoreRemoteConfigValue`:
 `.bool`, `.number` or `.text`.

@@ -155,7 +155,10 @@ impl NativeTrUApiHostRuntime {
 			|err: crate::store::DbError| NativeRuntimeConfigError::DatabaseUnavailable {
 				reason: format!("{}: {err}", directory.display()),
 			};
-		let core_db = remote_config.db.clone();
+		let core_db =
+			remote_config.db.clone().map_err(|NativeCoreDatabaseError::Unavailable { reason }| {
+				NativeRuntimeConfigError::DatabaseUnavailable { reason }
+			})?;
 		let BundledStack { config, descriptor } = runtime_config.stack;
 		let config = BuildConfig::parse(&config)?;
 		let stack_refresh = futures::executor::block_on(StackRefresh::load(
