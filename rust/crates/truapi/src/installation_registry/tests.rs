@@ -109,6 +109,57 @@ fn only_the_seeds_own_records_come_back() {
 	assert!(node.inputs[0].ends_with(&call.encode()));
 }
 
+/// The registry is read on a lease of the block asked for, a finalized block
+/// under a newer best one, which the scripted node checks, with no legacy
+/// method.
+#[test]
+fn the_registry_is_read_on_a_lease_of_the_block() {
+	use serde_json::{Value, json};
+
+	use crate::{
+		Spawner,
+		chain_runtime::ChainRuntime,
+		test_support::{ScriptedProvider, asset_hub_frames, view_output},
+	};
+
+	let (finalized, best) = (H256([0x22; 32]), H256([0x33; 32]));
+	let provider = Arc::new(ScriptedProvider::with_frames(move |request| {
+		let mut frames = asset_hub_frames(request, |_| None, |contract, _| {
+			assert_eq!(*contract, CONTRACT);
+			let records: Vec<Bytes> = vec![vec![0x5a; 32].into()];
+			view_output(getCoinageInstallationsCall::abi_encode_returns(&records), false)
+		});
+		if request.contains("chainHead_v1_follow") {
+			// The follow's own best block event names the finalized block.
+			frames.pop();
+			let event = |result: Value| {
+				json!({
+					"jsonrpc": "2.0",
+					"method": "chainHead_v1_followEvent",
+					"params": {"subscription": "asset-hub-follow", "result": result}
+				})
+				.to_string()
+			};
+			frames.push(event(json!({
+				"event": "newBlock",
+				"blockHash": best,
+				"parentBlockHash": finalized,
+				"newRuntime": null
+			})));
+			frames.push(event(json!({"event": "bestBlockChanged", "bestBlockHash": best})));
+		}
+		frames
+	}));
+	let runtime = ChainRuntime::new(provider, Spawner::for_test());
+	let keys: Arc<dyn DataStoreKeys> = Arc::new(PlainRecords);
+	let chain = ChainAccess::new(runtime, H256([0x11; 32]));
+	let registry = RegisteredInstallations::new(chain, CONTRACT, Arc::downgrade(&keys));
+
+	let installations = futures::executor::block_on(registry.read_installations(finalized));
+
+	assert_eq!(installations.unwrap(), HashSet::from([InstallationId([0x5a; 32])]));
+}
+
 /// Without the signing host there is no seed to read the list for.
 #[test]
 fn the_keys_are_unavailable_once_dropped() {

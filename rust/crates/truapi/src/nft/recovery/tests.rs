@@ -67,11 +67,15 @@ impl ItemKeyDeriver for TestSeed {
 }
 
 /// A chain on which the seed registered `registered` and the keys in `held`
-/// hold an NFT. Each read of holdings waits for a permit of `reads`.
+/// hold an NFT. Each read of its finalized block finds a new one, and each read
+/// of holdings waits for a permit of `reads`.
 struct TestChain {
 	registered: Mutex<HashSet<InstallationId>>,
 	held: HashSet<ItemKey>,
 	reads: Semaphore,
+	finalized: AtomicUsize,
+	/// The block each batch of holdings was read at.
+	batches_read_at: Mutex<Vec<H256>>,
 }
 
 impl TestChain {
@@ -81,6 +85,8 @@ impl TestChain {
 			registered: Mutex::new(registered),
 			held: held.into_iter().collect(),
 			reads: Semaphore::new(Semaphore::MAX_PERMITS),
+			finalized: AtomicUsize::new(0),
+			batches_read_at: Mutex::default(),
 		}
 	}
 
@@ -98,7 +104,7 @@ impl TestChain {
 #[async_trait::async_trait]
 impl RecoveryChain for TestChain {
 	async fn finalized_block(&self) -> Result<H256, NftRecoveryError> {
-		Ok(H256::repeat_byte(0xf1))
+		Ok(H256::from_low_u64_be(self.finalized.fetch_add(1, Ordering::Relaxed) as u64))
 	}
 
 	async fn registered_installations(
@@ -110,10 +116,11 @@ impl RecoveryChain for TestChain {
 
 	async fn holdings_at(
 		&self,
-		_at: H256,
+		at: H256,
 		keys: &[ItemKey],
 	) -> anyhow::Result<Vec<Option<HeldItem>>> {
 		drop(self.reads.acquire().await?);
+		self.batches_read_at.lock().unwrap().push(at);
 		let held = HeldItem { collection: 1, item: 2, instance: 3 };
 		Ok(keys.iter().map(|key| self.held.contains(key).then_some(held)).collect())
 	}
@@ -228,6 +235,21 @@ fn recovery_records_what_earlier_purses_held_and_recreates_their_purses() {
 	let recreated = harness.purse(3).unwrap();
 	assert_eq!(recreated.name, "Recovered purse 3");
 	assert_eq!(recreated.tag.0, Vec::<u8>::new());
+}
+
+/// Each batch of keys is read at the finalized block of the time, which the
+/// follow still pins, not at the block the run started on.
+#[test]
+fn each_batch_is_read_at_the_newest_finalized_block() {
+	let harness = Harness::new(TestChain::new(&[EARLIER], [item_key(0, EARLIER, 0)]));
+
+	harness.recover().unwrap();
+
+	let read_at = harness.chain.batches_read_at.lock().unwrap().clone();
+	// The run read the registry at block 0.
+	let newest: Vec<H256> = (1..=read_at.len() as u64).map(H256::from_low_u64_be).collect();
+	assert!(read_at.len() > 1);
+	assert_eq!(read_at, newest);
 }
 
 /// The walk over purse ids stops after ten empty purses in a row, and the

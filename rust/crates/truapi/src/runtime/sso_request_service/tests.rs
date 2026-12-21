@@ -4,8 +4,8 @@ use crate::{
 	platform::{AuthState, CoreStorage, ProductId},
 	runtime::{HostRole, ProductRuntimeHost, allowances},
 	test_support::{
-		DOTNS_NAMED_ACCOUNT, StubPlatform, dotns_usernames_frames, dotns_usernames_responder,
-		legacy_asset_hub_frames, sso_session_info, unnamed_sso_session_info,
+		DOTNS_NAMED_ACCOUNT, StubPlatform, asset_hub_frames, dotns_usernames_frames,
+		dotns_usernames_responder, sso_session_info, unnamed_sso_session_info,
 	},
 };
 use futures::{FutureExt, executor::block_on, future::BoxFuture};
@@ -503,7 +503,7 @@ fn a_lookup_that_answers_names_the_session_and_the_stored_blob() {
 	let stale =
 		SessionInfo { lite_username: Some("stale.07".to_string()), ..unnamed_sso_session_info() };
 	let no_dotns: fn(&str) -> Vec<String> = |request| {
-		legacy_asset_hub_frames(request, |_| None, |_, _| panic!("no contract is deployed"))
+		asset_hub_frames(request, |_| None, |_, _| panic!("no contract is deployed"))
 	};
 	let looked_up = |asset_hub: fn(&str) -> Vec<String>, installed: SessionInfo| {
 		let storage = Arc::new(CleanupStorage::default());

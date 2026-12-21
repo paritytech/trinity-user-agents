@@ -125,9 +125,10 @@ async fn fetch_text_record(
 	subname: Option<&str>,
 	key: &str,
 ) -> Result<Option<String>, DotnsError> {
-	let mut lookup = DotnsLookup::at_best_block(chain, asset_hub_chain_genesis_hash).await?;
-
-	read_text_record(&mut lookup, product_id, subname, key).await
+	DotnsLookup::at_best_block(chain, asset_hub_chain_genesis_hash, |mut lookup| async move {
+		read_text_record(&mut lookup, product_id, subname, key).await
+	})
+	.await
 }
 
 async fn read_text_record<T: DotnsTransport + ?Sized>(
