@@ -14,15 +14,11 @@ use truapi::{
 
 use super::{
 	AllowReservedValues, DescriptorRefresh, Network, NetworkChoice, NetworkSource,
-	PRE_START_FETCH_TIMEOUT, Stack, StackArg,
-	built_in::built_in_key,
-	checks::verify_chains,
-	host::CliStackHost,
-	records::StackRecordFile,
-	stack::{LightSpecs, routes, state_directory_of},
+	PRE_START_FETCH_TIMEOUT, Stack, StackArg, built_in::built_in_key, checks::verify_chains,
+	host::CliStackHost, records::StackRecordFile, stack::state_directory_of,
 };
 use crate::{
-	chain::ChainAccess,
+	chain::{ChainAccess, ChainBackend},
 	stack_descriptor::{
 		FETCH_TIMEOUT, local_file_id, needs_reserved_values, pointer_of, read_local_descriptor,
 	},
@@ -252,8 +248,7 @@ impl NetworkSource {
 			);
 		}
 		let (core, descriptor) = (refresh.stack(), refresh.descriptor());
-		let host = self.host(pointer, FETCH_TIMEOUT).started_on(routes(&descriptor)?);
-		let refresh = DescriptorRefresh { refresh, host };
+		let refresh = DescriptorRefresh { refresh, host: self.host(pointer, FETCH_TIMEOUT) };
 		Stack::new(core, Some(refresh), descriptor, &self.chain_access)
 	}
 
@@ -264,11 +259,11 @@ impl NetworkSource {
 	/// The host of `pointer`'s stack for this run, whose fetches wait at most
 	/// `timeout` for the server.
 	fn host(&self, pointer: Pointer, timeout: Duration) -> CliStackHost {
-		let light_specs = match self.chain_access {
-			ChainAccess::Rpc => LightSpecs::NotRequired,
-			ChainAccess::LightClient { .. } => LightSpecs::Required,
+		let backend = match self.chain_access {
+			ChainAccess::Rpc => ChainBackend::Rpc,
+			ChainAccess::LightClient { .. } => ChainBackend::LightClient,
 		};
-		CliStackHost::new(pointer, light_specs, timeout)
+		CliStackHost::new(pointer, backend, timeout)
 	}
 }
 

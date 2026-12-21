@@ -1183,12 +1183,13 @@ A command reaches its chains in one of two ways:
   the current copy or a newer one, for instance while the server is down, every
   command fetches again. A newer copy the fetch stores is run at once. The
   descriptor is also refreshed in the background while a command runs, and a
-  running host logs when a newer copy needs a restart, or moves an RPC URL, the
-  `dub` service or `dotns.popController`, which it reads only when it starts. A
-  published descriptor that changes the stack's `tld` is not kept, since every
-  account derives under the TLD, and neither is one the CLI cannot run on, for
-  instance one without a `dub` service, `dotns.popController` or one of the chains
-  it serves, or on the light client one without a light spec for a chain it runs.
+  running host logs when a newer copy needs a restart, no longer lists the
+  endpoint a run over RPC picked for a chain, or moves the `dub` service or
+  `dotns.popController`, which it reads only when it starts. A published
+  descriptor that changes the stack's `tld` is not kept, since every account
+  derives under the TLD, and neither is one the CLI cannot run on, for instance
+  one without a `dub` service, `dotns.popController` or one of the chains it
+  serves, or on the light client one without a light spec for a chain it runs.
   pcf-devnet runs on `dot`, so it is the one built-in network allowed Polkadot's
   reserved values, and the core pins it to the shipped copy: a published copy that
   changes the chain roles, a chain's genesis hash, `assets`, `contracts`, `dotns`
@@ -1202,14 +1203,15 @@ A command reaches its chains in one of two ways:
   the first command and kept like a built-in's copy; a local file is read on every
   run. Details below.
 
-Before anything runs, every endpoint of a stack reached over RPC is asked for its
-genesis, and People, once its genesis matches, for its `NetworkSuffix`. An endpoint
-that reports a genesis other than the one it is routed as, or a `NetworkSuffix` other
-than the `tld`, fails the checks. The chain may have restarted after the descriptor
-was published, so the CLI fetches the descriptor once more and repeats the checks on
-the copy that brings; without one it is an error. An endpoint that does not answer
-within 3 seconds is logged and left to fail on first use. On the light client the
-light specs are checked instead, and the `NetworkSuffix` is not.
+Before anything runs on a stack reached over RPC, the CLI asks the endpoint the run
+picked for each chain for its genesis, and People, once its genesis matches, for its
+`NetworkSuffix`. An endpoint that reports a genesis other than the one it is routed
+as, or a `NetworkSuffix` other than the `tld`, fails the checks. The chain may have
+restarted after the descriptor was published, so the CLI fetches the descriptor once
+more and, when that brings a newer copy, picks its endpoints again and repeats the
+checks on it; otherwise the failed check is an error. An endpoint that does not
+answer within 3 seconds is logged and left to fail on first use. On the light client
+the light specs are checked instead, and the `NetworkSuffix` is not.
 A fork of Polkadot may keep Polkadot's genesis hashes and use the `dot` TLD. Such a
 stack runs only with `--allow-reserved-values` (or `HOST_CLI_ALLOW_RESERVED_VALUES`),
 which is refused for a stack that names neither. The core then pins the stack to the
@@ -1239,11 +1241,11 @@ For `--stack`, a link on any scheme or domain is read for its `url` and `key`, a
 a signed stack must verify against the key. A URL alone is read unsigned, and so is
 a local descriptor file, signed or not, which suits a local network: its `rpc` and
 `dub` URLs may be `ws://` and `http://` on loopback and private addresses. The stack's
-People, Asset Hub and Bulletin chains (first `rpc` and `genesisHash` of each
-role), its `dub` service as the identity backend (the `dub` URL with `/api/v1`
-appended), its `tld` and its `dotns.popController` replace the network's. A
-stack that lacks one of those roles, gives two of them one genesis hash, has a
-`tld` that is not a lowercase DNS label, has no `dub` service or no
+People, Asset Hub and Bulletin chains (`genesisHash` and one `rpc` entry of each
+role, picked at random once per run), its `dub` service as the identity backend (the
+`dub` URL with `/api/v1` appended), its `tld` and its `dotns.popController` replace
+the network's. A stack that lacks one of those roles, gives two of them one genesis
+hash, has a `tld` that is not a lowercase DNS label, has no `dub` service or no
 `dotns.popController`, cannot be fetched while none is kept, or is past `expiresAt`
 is an error for every command. The CLI's own username reads go through that `popController` without
 looking it up on chain; the signing host's core still discovers its controller on
@@ -1262,7 +1264,9 @@ without contacting a chain, so a harness can check it before starting a session:
 `schema_version`; `network`, the product namespace; `state_directory`, the name
 the stack's state is kept under; `namespace`, the network's `tld`;
 `identity_backend_base`; and `ws` and `genesis` for `people`, `asset_hub` and
-`bulletin`.
+`bulletin`. Each run picks its own `rpc` entry, so where a chain lists several,
+a session started afterwards may connect to an endpoint other than the printed
+`ws`.
 
 `HOST_CLI_IDENTITY_BACKEND_TOKEN` supplies the identity backend's bearer token
 instead of the CLI minting one. For username registration, an injected token's
