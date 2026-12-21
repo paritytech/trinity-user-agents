@@ -36,6 +36,10 @@ const REMOVE_OVERRIDE: &str = r#"
 	WHERE name = :name
 "#;
 
+const CLEAR_OVERRIDES: &str = r#"
+	DELETE FROM core_remote_config_override
+"#;
+
 /// A native reader that follows changes to the store.
 #[uniffi::export(foreign)]
 pub trait NativeRemoteConfigObserver: Send + Sync {
@@ -173,12 +177,7 @@ impl CoreRemoteConfigStore {
 		key: CoreRemoteConfig,
 		value: CoreRemoteConfigValue,
 	) -> Result<(), NativeRemoteConfigOverrideError> {
-		if let CoreRemoteConfigOverrides::Ignored = self.overrides {
-			return Err(NativeRemoteConfigOverrideError::NotAccepted);
-		}
-		let db = self.db.as_ref().map_err(|error| NativeRemoteConfigOverrideError::NotStored {
-			reason: error.to_string(),
-		})?;
+		let db = self.override_database()?;
 		let changed = self.table.set_override(key, value, |stored| {
 			futures::executor::block_on(db.write(move |transaction| {
 				match stored {
@@ -198,9 +197,37 @@ impl CoreRemoteConfigStore {
 		}
 		Ok(())
 	}
+
+	/// Removes all device overrides without changing the activated Firebase values.
+	///
+	/// Returns `NotAccepted` when overrides are disabled or `NotStored` when
+	/// the database is unavailable or rejects the deletion. Either failure
+	/// leaves every override in place.
+	pub fn clear_overrides(&self) -> Result<(), NativeRemoteConfigOverrideError> {
+		let db = self.override_database()?;
+		let changed = self.table.clear_overrides(|| {
+			futures::executor::block_on(db.write(|transaction| {
+				transaction.execute(CLEAR_OVERRIDES, [])?;
+				Ok(())
+			}))
+		})?;
+		if changed {
+			self.changes.send_replace(());
+		}
+		Ok(())
+	}
 }
 
 impl CoreRemoteConfigStore {
+	fn override_database(&self) -> Result<&Db, NativeRemoteConfigOverrideError> {
+		if let CoreRemoteConfigOverrides::Ignored = self.overrides {
+			return Err(NativeRemoteConfigOverrideError::NotAccepted);
+		}
+		self.db.as_ref().map_err(|error| NativeRemoteConfigOverrideError::NotStored {
+			reason: error.to_string(),
+		})
+	}
+
 	/// Gives `runtime` these values to read.
 	///
 	/// Returns whether this call installed them: a runtime takes its Remote

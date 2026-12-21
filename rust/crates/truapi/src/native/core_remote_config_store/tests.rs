@@ -112,6 +112,58 @@ fn a_native_list_can_read_after_a_change_and_unsubscribe() {
 	);
 }
 
+#[test]
+fn a_factory_reset_removes_only_overrides_even_after_reopening() {
+	let directory = tempfile::tempdir().unwrap();
+	let store = native_remote_config_store_in(directory.path());
+	let key = AppUpdateMinimumBuildIos;
+	store.set_remote_values(vec![CoreRemoteConfigRawValue::new(key, "120")]);
+	let original = store.states();
+	store.set_override(key, Number(135)).unwrap();
+	store.set_override(MaterialsEnabled, Bool(true)).unwrap();
+	store.set_override(IssueProxyApiKey, Text("local".to_owned())).unwrap();
+	let mut changes = store.changes.subscribe();
+
+	store.clear_overrides().unwrap();
+
+	assert!(changes.has_changed().unwrap(), "the open list must show the restored values");
+	changes.borrow_and_update();
+	assert_eq!(store.states(), original);
+	store.clear_overrides().unwrap();
+	assert!(!changes.has_changed().unwrap(), "a second reset changes no keys");
+	drop(store);
+
+	let reopened = native_remote_config_store_in(directory.path());
+	assert_eq!(stored(&reopened), vec![]);
+}
+
+#[test]
+fn a_failed_reset_keeps_all_overrides_and_does_not_notify_readers() {
+	let directory = tempfile::tempdir().unwrap();
+	let store = native_remote_config_store_in(directory.path());
+	store.set_override(MaterialsEnabled, Bool(true)).unwrap();
+	store.set_override(AppUpdateMinimumBuildIos, Number(135)).unwrap();
+	let before = (store.states(), stored(&store));
+	let changes = store.changes.subscribe();
+	futures::executor::block_on(database(&store).write(|transaction| {
+		transaction.execute_batch(
+			r#"
+			CREATE TRIGGER refuse_reset
+			AFTER DELETE ON core_remote_config_override
+			BEGIN SELECT RAISE(ABORT, 'refused'); END
+			"#,
+		)?;
+		Ok(())
+	}))
+	.unwrap();
+
+	let result = store.clear_overrides();
+
+	std::assert_matches!(result, Err(NativeRemoteConfigOverrideError::NotStored { .. }));
+	assert_eq!((store.states(), stored(&store)), before);
+	assert!(!changes.has_changed().unwrap(), "a failed reset must leave the list alone");
+}
+
 /// A tester's edit has to hold across launches for every type of value,
 /// while a Firebase value is only as fresh as the launch that forwarded it.
 #[test]

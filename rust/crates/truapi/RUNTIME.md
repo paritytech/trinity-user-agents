@@ -528,6 +528,10 @@ debug menu opens the store with `CoreRemoteConfigOverrides::Ignored`: stored
 overrides do not apply and none is accepted, so an override left by a debug
 build cannot reach a release build over the same database.
 
+The iOS factory reset calls `clear_overrides` before fetching a fresh config.
+The store deletes all overrides in one transaction, leaves Firebase values
+intact and signals observers once if a declared key lost an override.
+
 Reads share the table. An override holds the write lock until SQLite commits
 and the table reflects the change. If the write fails, the table keeps the
 previous value. What already acted on an earlier answer keeps

@@ -688,6 +688,8 @@ to apply the override. The list keeps your filter. A key reads its
 override, else the value Firebase holds, else its fallback: off, 0 or empty
 text. Reads can run together. While SQLite saves an override, reads and
 Firebase refreshes wait for the save to finish.
+An iOS factory reset clears all device overrides before the app fetches
+its configuration again.
 The CLI enables materials locally for Pocket and
 `truapi-host materials resolve` without contacting Firebase. See
 [RUNTIME.md](rust/crates/truapi/RUNTIME.md#remote-config-values).

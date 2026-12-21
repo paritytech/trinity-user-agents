@@ -192,7 +192,9 @@ Remote Config screen in the debug menu, which a shake opens. It lists every key
 the core declares, including the ones only Android reads, with the value in
 effect. An on/off key has a switch, and a number or text key opens an editor.
 A value set there is saved on the device and read in place of the Firebase
-value until it is set back to that value. While it is in place the row also
+value until you restore the Firebase value or perform a factory reset.
+A factory reset clears all Remote Config overrides on the device.
+While an override is in place the row also
 shows what Firebase holds, and the editor can put that value back.
 `issue_proxy_api_key` shows as dots and its editor starts empty. The list
 refreshes when the core reports a change to a key's Firebase value or override.

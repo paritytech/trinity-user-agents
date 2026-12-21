@@ -339,6 +339,27 @@ impl CoreRemoteConfigTable {
 		Ok(changed)
 	}
 
+	/// Clears every override after persistence succeeds, keeping all Firebase values.
+	///
+	/// Returns whether any key lost an override. As in [`Self::set_override`],
+	/// the write lock is held during persistence, which must not reenter the table.
+	///
+	/// # Panics
+	///
+	/// A panic in `persist` poisons the lock. Subsequent reads and writes panic.
+	pub fn clear_overrides<Error>(
+		&self,
+		persist: impl FnOnce() -> Result<(), Error>,
+	) -> Result<bool, Error> {
+		let mut table = self.write();
+		persist()?;
+		let mut changed = false;
+		for values in table.iter_mut() {
+			changed |= values.overridden.take().is_some();
+		}
+		Ok(changed)
+	}
+
 	fn read(&self) -> RwLockReadGuard<'_, Vec<KeyValues>> {
 		self.values.read().expect("core remote config lock poisoned")
 	}

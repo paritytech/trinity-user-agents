@@ -34,6 +34,27 @@ struct DebugFeatureFlagsObservationTests {
         withExtendedLifetime(interactor) {}
     }
 
+    @Test("Clearing device overrides restores the open list without a new Firebase fetch")
+    func clearDeviceOverrides() async throws {
+        let store = makeCoreRemoteConfig(overrides: .accepted).store
+        store.forwardRemoteValues { $0 == "app_update_minimum_build_ios" ? "120" : nil }
+        let original = store.states()
+        try store.setOverride(key: .appUpdateMinimumBuildIos, value: .number(135))
+        try store.setOverride(key: .materialsEnabled, value: .bool(true))
+
+        let presenter = await RecordingPresenter()
+        var updates = presenter.updates.stream.makeAsyncIterator()
+        let interactor = DebugFeatureFlagsInteractor(coreRemoteConfig: store, installationInfo: InstallationInfo())
+        interactor.presenter = presenter
+        interactor.setup()
+        #expect(await updates.next() == store.states())
+
+        try store.clearOverrides()
+
+        #expect(await updates.next() == original)
+        withExtendedLifetime(interactor) {}
+    }
+
     @Test("A rejected toggle restores the stored value and observation releases the screen")
     func rejectedToggle() async {
         let store = makeCoreRemoteConfig(overrides: .ignored).store

@@ -147,6 +147,8 @@ Config by its case name in snake case and holding a `CoreRemoteConfigValue`:
 - Call `observeChanges(observer:)` before the first `states()` read. Read again
   when `onChange()` signals a change to a key's Firebase value or override.
   Keep the returned subscription until the screen closes, then call `cancel()`.
+- `clearOverrides()` removes every device override in one transaction and
+  keeps the activated Firebase values. The iOS app calls it during factory reset.
 - `setOverride(key:value:)` stores an override that wins over Firebase
   until an edit returns the key to the value it has without one. A value that
   is not of the key's type throws `NativeRemoteConfigOverrideError.WrongType`.
