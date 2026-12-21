@@ -174,7 +174,7 @@ impl<D> From<UnservedProduct> for CallError<D> {
 /// also change `network`, `generation`, `validUntil` and `expiresAt`: a new
 /// `network` or `generation` makes the host restart, and a copy past
 /// `expiresAt` marks the stack expired. It can change `name` too, which the
-/// core only shows. The core reads none of the other fields, such as `id`.
+/// core only shows.
 ///
 /// The core refuses a policy that would reserve less than it says: `allowed`
 /// together with extra values, which the allowed stack may name anyway, and

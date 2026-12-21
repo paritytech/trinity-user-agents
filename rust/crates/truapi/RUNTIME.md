@@ -415,10 +415,10 @@ URL. [stack/import.rs](src/stack/import.rs) holds these rules.
 
 The core trusts the products `peopl`, `dim2` and `stash` on an imported stack
 too, so that a test stack behaves like the real one. The stack's publisher
-decides through its dotNS what those products are. They get every remote
-permission and other products' accounts without a prompt, and sign with product
-accounts without a review. RFC 3 accepts risks like this one because a build
-that accepts imports should never hold a production seed.
+decides through its dotNS what those products are. They get every permission and
+other products' accounts without a prompt, though a device permission still
+needs the OS grant, and they sign with product accounts without a review. A
+build that accepts imports should therefore never hold a production seed.
 
 #### Descriptor refresh
 
@@ -497,11 +497,10 @@ native token and address prefix, and the payment asset
 ([`src/stack/chain_config.rs`](src/stack/chain_config.rs)). It fills only the
 entries that config already lists. No app's config lists an imported stack's
 chain ids, so it writes none of that stack's chains, and no payment asset. The
-core starts
-these reads once the host installs its stack callbacks. It reads the tokens and
-the payment asset at every launch, and a chain's address prefix only when it
-has none stored for the chain's current stack, generation and genesis hash. When
-a read may have changed that config, it calls
+core starts these reads once the host installs its stack callbacks. It reads the
+tokens and the payment asset at every launch, and a chain's address prefix only
+when it has none stored for the chain's current stack, generation and genesis
+hash. When a read may have changed that config, it calls
 `NativeStackCallbacks::chain_config_changed`.
 `stale_chain_caches` in [`src/stack/host_chain.rs`](src/stack/host_chain.rs)
 names the chains whose cached data the host drops, and `BundledStack::chain_id`
