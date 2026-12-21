@@ -206,6 +206,11 @@ scripts/publish-app-update-values.mjs
                            Set a nightly app's latest update-prompt build in Remote Config
 ```
 
+The iOS and Android wallets accept payment links of the form
+`polkadotapp://pay?address=<SS58>&amount=<planks>`. The amount is locked
+unless the link includes `lockAmount=false`. Both apps require an empty path
+after `pay` and read the recipient address from the link.
+
 Taking a screenshot opens **Report app issue** wherever the shake-opened Debug
 menu is, which is every build except the store submission: `DEBUG_TOOLS_ENABLED`
 on Android, false only for the `release` build type, and `TESTNET_FEATURE` on
