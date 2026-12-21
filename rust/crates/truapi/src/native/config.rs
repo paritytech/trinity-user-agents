@@ -197,9 +197,10 @@ impl BundledStack {
 /// [`StackImport::Bundled`] and touches nothing: the host runs the bundled
 /// stack. For any other link the core fetches the descriptor through
 /// `fetcher`, checks it and stores it in the core database in
-/// `database_directory`. A copy already stored there is checked again, and
-/// fetched again only when it would be refused, in case the publisher has
-/// renewed the stack. The directory is the one the host picked for this stack with
+/// `database_directory`. When that database already holds a copy, the core
+/// checks it again, and fetches the descriptor again only if it would refuse
+/// that copy, in case the publisher has renewed the stack. The directory is
+/// the one the host picked for this stack with
 /// [`BundledStack::storage_name`]. Later starts take `stack` with the same
 /// link and open the stored copy, and the runtime keeps it current as it
 /// does every stack.

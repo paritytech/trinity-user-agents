@@ -173,6 +173,19 @@ impl StackFetcher for Serving {
 	}
 }
 
+/// A stack server that cannot be reached.
+struct Down;
+
+#[async_trait::async_trait]
+impl StackFetcher for Down {
+	async fn fetch_stack_descriptor(
+		&self,
+		_request: StackFetchRequest,
+	) -> Result<StackFetchAnswer, GenericError> {
+		Err("connection refused".to_owned().into())
+	}
+}
+
 /// The secret of the stack a person imports, another than the bundled one.
 const IMPORTED_SECRET: [u8; 32] = [0x77; 32];
 
@@ -206,17 +219,27 @@ fn build(reserved_values: serde_json::Value) -> (BuildConfig, Vec<u8>) {
 }
 
 /// Imports the stack serving `descriptor` into `records` in a build under
-/// `reserved_values`. Moves the clock on by [`STORE_WAIT`] if the import is
-/// still out.
+/// `reserved_values`.
 fn import_into(
 	reserved_values: serde_json::Value,
 	descriptor: &serde_json::Value,
 	records: &TestRecords,
 ) -> Result<StackImportPrompt, StackImportError> {
+	import_through(&imported_stack(descriptor).1, reserved_values, records)
+}
+
+/// Imports the stack `server` serves into `records` in a build under
+/// `reserved_values`. Moves the clock on by [`STORE_WAIT`] if the import is
+/// still out.
+fn import_through(
+	server: &dyn StackFetcher,
+	reserved_values: serde_json::Value,
+	records: &TestRecords,
+) -> Result<StackImportPrompt, StackImportError> {
 	let (config, bundled) = build(reserved_values);
-	let (pointer, fetcher) = imported_stack(descriptor);
+	let pointer = test_stack_pointer(Some(&IMPORTED_SECRET));
 	let timer = ManualTimer::default();
-	let mut import = Box::pin(config.import_on(&bundled, pointer, records, &fetcher, &timer));
+	let mut import = Box::pin(config.import_on(&bundled, pointer, records, server, &timer));
 	if let Some(imported) = import.as_mut().now_or_never() {
 		return imported;
 	}
@@ -307,51 +330,94 @@ fn an_expired_stack_is_not_offered_but_one_already_imported_still_opens() {
 }
 
 /// A person picks a stack again after its publisher renewed it, or after it
-/// gained a service the app needs. The copy stored by the first import would
-/// refuse it for good, so the import takes the newer one and stores it for
-/// later starts. The stored copy still pins the TLD: a copy on another one is
-/// not a renewal, and leaves the stored copy as it was.
+/// gained a service the app needs. The import would refuse the copy it stored
+/// before for good, so it takes the newer one, shows that one in the prompt and
+/// stores it for later starts. The stored copy still pins the TLD: a copy on
+/// another one is not a renewal, and leaves the stored copy as it was. So does
+/// a stored copy that is still good.
 #[test]
 fn a_stored_copy_that_would_be_refused_is_renewed_from_its_publisher() {
 	let testnet_build = || serde_json::json!({ "allowed": false });
-	let descriptor = |sequence: u32, generation: &str| {
-		with_host_services(
+	let copy = |name: &str, sequence: u32, generation: &str| {
+		let mut descriptor = with_host_services(
 			published_test_descriptor(sequence, generation, [0xa1; 32]),
 			"https://dub.test.invalid/",
-		)
+		);
+		descriptor["name"] = name.into();
+		descriptor
 	};
-	let mut expired = descriptor(1, "first");
+	let stored = copy("Stored", 1, "first");
+	let mut expired = stored.clone();
 	expired["expiresAt"] = 1.into();
-	let without_services = published_test_descriptor(1, "first", [0xa1; 32]);
-	let mut on_another_tld = descriptor(2, "second");
+	let mut without_services = stored.clone();
+	without_services["services"] = serde_json::json!([]);
+	let renewed = copy("Renewed", 2, "first");
+	let restarted = copy("Restarted", 2, "second");
+	let mut on_another_tld = renewed.clone();
 	on_another_tld["tld"] = "other".into();
 	let import_over = |stored: &serde_json::Value, served: &serde_json::Value| {
 		let records = holding(stored);
 		let imported = import_into(testnet_build(), served, &records).map(|prompt| prompt.name);
-		let (config, _) = build(testnet_build());
-		let (pointer, _) = imported_stack(stored);
-		let opened = config.open_imported(pointer, Box::new(records));
-		let next_start = futures::executor::block_on(opened)
-			.map(|refresh| refresh.status().generation)
-			.expect("the stored copy opens");
-		(imported, next_start)
+		(imported, name_at_the_next_start(records))
 	};
 
 	assert_eq!(
 		[
-			import_over(&expired, &descriptor(2, "first")),
-			import_over(&expired, &descriptor(2, "second")),
-			import_over(&without_services, &descriptor(2, "second")),
+			import_over(&expired, &renewed),
+			import_over(&expired, &restarted),
+			import_over(&without_services, &restarted),
 			import_over(&expired, &on_another_tld),
-			import_over(&descriptor(1, "first"), &descriptor(2, "second")),
+			import_over(&stored, &renewed),
 		],
 		[
-			(Ok("Test".to_owned()), "first".to_owned()),
-			(Ok("Test".to_owned()), "second".to_owned()),
-			(Ok("Test".to_owned()), "second".to_owned()),
-			(Err(StackImportError::Expired), "first".to_owned()),
-			(Ok("Test".to_owned()), "first".to_owned()),
+			(Ok("Renewed".to_owned()), "Renewed".to_owned()),
+			(Ok("Restarted".to_owned()), "Restarted".to_owned()),
+			(Ok("Restarted".to_owned()), "Restarted".to_owned()),
+			(Err(StackImportError::Expired), "Stored".to_owned()),
+			(Ok("Stored".to_owned()), "Stored".to_owned()),
 		]
+	);
+}
+
+/// The descriptor's `name` in the copy a later start opens from `records`.
+fn name_at_the_next_start(records: TestRecords) -> String {
+	let (config, _) = build(serde_json::json!({ "allowed": false }));
+	let pointer = test_stack_pointer(Some(&IMPORTED_SECRET));
+	let opened = config.open_imported(pointer, Box::new(records));
+	futures::executor::block_on(opened)
+		.expect("the stored copy opens")
+		.descriptor()
+		.name
+}
+
+/// A server that is down says nothing about a renewal. The first import of a
+/// stack then fails as unreachable. An import over an expired copy still fails
+/// as expired, which is what the core knows about the stack, and keeps the copy
+/// a later start opens.
+#[test]
+fn an_import_with_its_server_down_reports_what_the_stored_copy_says() {
+	let testnet_build = || serde_json::json!({ "allowed": false });
+	let mut expired = launchable([0xa1; 32]);
+	expired["expiresAt"] = 1.into();
+	let nothing_stored = TestRecords::new(Store::Works);
+	let expired_stored = holding(&expired);
+
+	assert_eq!(
+		(
+			import_through(&Down, testnet_build(), &nothing_stored),
+			nothing_stored.holds_a_record(),
+			import_through(&Down, testnet_build(), &expired_stored),
+			name_at_the_next_start(expired_stored),
+		),
+		(
+			Err(StackImportError::Unreachable {
+				reason: StackError::Unreachable { reason: "connection refused".to_owned() }
+					.to_string(),
+			}),
+			false,
+			Err(StackImportError::Expired),
+			"Test".to_owned(),
+		)
 	);
 }
 

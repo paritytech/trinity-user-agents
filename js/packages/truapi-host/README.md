@@ -61,7 +61,9 @@ and whose `kind` says why:
 - `unreachable`: the descriptor could not be fetched. Trying again later may work.
 - `refused`: the core cannot run the stack, for example because its descriptor breaks a rule, does not verify under the
   link's key or names a reserved value.
-- `expired`: the descriptor is past its `expiresAt`, and the server serves no renewed one.
+- `expired`: the descriptor is past its `expiresAt`. When an earlier import stored it, the core asked the server for a
+  renewed one first, and the server either serves none the core accepts or could not be reached. Trying again later may
+  work.
 - `notStored`: the first copy could not be stored, so no later start could open it.
 - `storageUnavailable`: core storage could not be read, so it may already hold a copy of the stack.
 

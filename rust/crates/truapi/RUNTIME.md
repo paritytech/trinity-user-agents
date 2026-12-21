@@ -362,9 +362,15 @@ app could not launch on. A refused import stores no record. The import also
 fails when the stack's storage cannot be read, since it may hold the copy that
 pinned the stack, and when the first copy is not stored, since no later start
 could open it. `StackImportError` names each case, and the browser's `kind`
-follows it. A stored copy the import would refuse is fetched again first, in
-case its publisher has renewed the stack. When the person declines the prompt, the host deletes the stack's
+follows it. When the person declines the prompt, the host deletes the stack's
 storage, in which a native import has already created a core database.
+
+Importing a stack again starts from its stored copy. If the import would refuse
+that copy, because it expired or, on native, lacks a service the app needs, the
+core first fetches the descriptor again. A newer copy it accepts replaces the
+stored one. If the server serves none, or cannot be reached, the import fails
+with what is wrong with the stored copy, which stays as it was. A host that
+shows `Expired` can therefore offer to try again.
 
 Later starts open the stored copy and never fetch before they start. A stack
 past its `expiresAt` still opens, so the person can finish or switch. A native

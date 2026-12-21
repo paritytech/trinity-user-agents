@@ -102,14 +102,18 @@ pub enum StackImportError {
 	},
 	/// The core or the app cannot run the stack: its descriptor breaks a rule
 	/// or does not verify under the link's key, it names a reserved value, or
-	/// on native it lacks a service the host's own features need.
+	/// on native it lacks a service the host's own features need. A stored
+	/// copy that lacks one is refused only once the core got no newer copy that
+	/// names it, as with [`Self::Expired`].
 	#[display("{reason}")]
 	Refused {
 		/// The rule the stack breaks.
 		reason: String,
 	},
 	/// The descriptor is past its `expiresAt`, so the host no longer offers
-	/// the stack.
+	/// the stack. When the expired copy is one an earlier import stored, the
+	/// core got no renewed one: the server serves none it accepts, or could
+	/// not be reached, and then trying again later may work.
 	#[display("the stack's descriptor expired")]
 	Expired,
 	/// The first copy could not be stored, or was not stored within half a
@@ -176,10 +180,12 @@ impl BuildConfig {
 	/// Starts from the copy `records` holds. When it holds none, or one the
 	/// core cannot run that names no reserved value, fetches the descriptor
 	/// through `fetcher` and stores it. That copy pins the stack, so an import
-	/// that cannot read `records` fails rather than fetch another one. A
-	/// stored copy this import would refuse is fetched again first, under the
-	/// rules of a refresh, since its publisher may have renewed the stack. The
-	/// stack is held to
+	/// that cannot read `records` fails rather than fetch another one. When
+	/// this import would refuse the stored copy, it first fetches the
+	/// descriptor again under the rules of a refresh, since the publisher may
+	/// have renewed the stack. If that brings no copy the import accepts, or
+	/// the server cannot be reached, it fails with what is wrong with the
+	/// stored copy. The stack is held to
 	/// [`ReservedValuesPolicy::for_imports`](super::ReservedValuesPolicy::for_imports)
 	/// of the build's policy and refused past its `expiresAt`. A native import
 	/// also refuses a stack that lacks a service the host's own features need,

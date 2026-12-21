@@ -141,13 +141,15 @@ export interface StackImportPrompt {
  * stored and which runs once the person confirms `prompt`.
  */
 export type StackImport =
-  { kind: "bundled" } | { kind: "imported"; prompt: StackImportPrompt };
+  | { kind: "bundled" }
+  | { kind: "imported"; prompt: StackImportPrompt };
 
 /**
  * Why `importStack` rejected: what the host passed is refused, the link is not
  * a stack link, the build does not accept imports, the descriptor could not be
- * fetched, the stack cannot run, it is past its `expiresAt`, its first copy was
- * not stored, or core storage could not be read.
+ * fetched, the stack cannot run, it is past its `expiresAt` and the core got no
+ * renewed copy, its first copy was not stored, or core storage could not be
+ * read.
  */
 export type StackImportErrorKind =
   | "invalid"
