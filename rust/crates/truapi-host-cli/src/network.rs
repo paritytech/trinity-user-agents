@@ -216,7 +216,7 @@ impl Stack {
 		Roles { people: people.genesis, asset_hub: asset_hub.genesis, bulletin: bulletin.genesis }
 	}
 
-	/// Each role's endpoint: its genesis hash and first RPC URL.
+	/// Each role's endpoint: its genesis hash and the RPC URL this run picked.
 	pub fn chains(&self) -> &Roles<ChainEndpoint> {
 		&self.chains
 	}
