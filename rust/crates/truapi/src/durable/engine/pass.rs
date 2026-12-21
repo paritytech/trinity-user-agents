@@ -109,8 +109,8 @@ impl DurableTxEngine {
 	/// skipped for this pass.
 	async fn decide_chain(&self, genesis: H256, domains: Vec<LiveDomain<'_>>) {
 		let deadline = self.timer.sleep(HEADS_READ_TIMEOUT);
-		let heads_view = pin!(PinnedChain::pin(&*self.heads, &*self.blocks, genesis));
-		let view = match select(heads_view, deadline).await {
+		let pinned = PinnedChain::pin(&*self.heads, &*self.blocks, &self.scanned, genesis);
+		let view = match select(pin!(pinned), deadline).await {
 			Either::Left((Ok(view), _)) => view,
 			Either::Left((Err(error), _)) => {
 				return warn!(?genesis, %error, "durable recovery pass could not read heads");
