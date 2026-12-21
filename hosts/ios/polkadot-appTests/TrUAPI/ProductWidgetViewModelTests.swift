@@ -13,7 +13,7 @@ private enum ServedStream {
     case fail(Error)
     case drawThenFail(Error)
     case draw
-    case drawTree(RendererNode)
+    case drawTrees([RendererNode])
 }
 
 /// Serves the scripted streams in order, repeating the last one, and counts the
@@ -50,8 +50,10 @@ private final class ScriptedRenderRuntime: ChatRuntimeProtocol, @unchecked Senda
             case .draw:
                 continuation.yield(.native(.spacer(modifiers: [])))
                 continuation.finish()
-            case let .drawTree(tree):
-                continuation.yield(.native(tree))
+            case let .drawTrees(trees):
+                for tree in trees {
+                    continuation.yield(.native(tree))
+                }
                 continuation.finish()
             }
         }
@@ -70,10 +72,11 @@ private final class ScriptedRenderRuntime: ChatRuntimeProtocol, @unchecked Senda
     func dispose() async {}
 }
 
+@MainActor
 @Suite("ProductWidgetViewModel", .timeLimit(.minutes(1)))
 struct ProductWidgetViewModelTests {
     private func makeViewModel(
-        drawing tree: RendererNode,
+        drawing trees: [RendererNode],
         resolver: RecordingMaterialsResolver
     ) throws -> ProductWidgetViewModel {
         let gpuContext = try #require(GPUContext.shared)
@@ -83,7 +86,7 @@ struct ProductWidgetViewModelTests {
             messageId: "m1",
             messageType: "t",
             messageData: Data(),
-            runtime: ScriptedRenderRuntime([.drawTree(tree)]),
+            runtime: ScriptedRenderRuntime([.drawTrees(trees)]),
             logger: Logger.shared,
             makeMaterialsFace: {
                 MaterialsFace(
@@ -118,7 +121,7 @@ struct ProductWidgetViewModelTests {
         // Given
         let resolver = RecordingMaterialsResolver()
         let tree = RendererNode.materials(props: MaterialsProps(layers: [], bleed: 0), children: [])
-        let viewModel = try makeViewModel(drawing: tree, resolver: resolver)
+        let viewModel = try makeViewModel(drawing: [tree], resolver: resolver)
 
         // When
         await viewModel.renderTask?.value
@@ -132,15 +135,46 @@ struct ProductWidgetViewModelTests {
     @Test func aTreeWithoutMaterialsOrTouchMakesNoFace() async throws {
         // Given
         let resolver = RecordingMaterialsResolver()
-        let viewModel = try makeViewModel(drawing: .spacer(modifiers: []), resolver: resolver)
+        let viewModel = try makeViewModel(drawing: [.spacer(modifiers: [])], resolver: resolver)
 
         // When
         await viewModel.renderTask?.value
 
         // Then
-        let faceMade = await MainActor.run { viewModel.materialsFace != nil }
-        #expect(!faceMade)
+        #expect(viewModel.materialsFace == nil)
         #expect(resolver.trees.isEmpty)
+    }
+
+    /// A card that gains Touch with no Materials still needs a face: the face keeps the state of its Touch nodes.
+    @Test func aTreeWithTouchIsHandedToTheMaterialsFace() async throws {
+        // Given
+        let resolver = RecordingMaterialsResolver()
+        let touch = TouchProps(drag: .horizontal, trail: nil, triggers: [], replay: nil)
+        let tree = RendererNode.touch(props: touch, children: [])
+        let viewModel = try makeViewModel(drawing: [tree], resolver: resolver)
+
+        // When
+        await viewModel.renderTask?.value
+
+        // Then
+        #expect(resolver.trees == [tree])
+    }
+
+    /// A card may gain Materials on a later update, and its face is made then. Every tree after that goes to the
+    /// face, even one with no Materials, so the resolution of the earlier tree ends instead of drawing stale nodes.
+    @Test func treesFromTheFirstWithMaterialsReachTheFace() async throws {
+        // Given
+        let resolver = RecordingMaterialsResolver()
+        let plain = RendererNode.spacer(modifiers: [])
+        let materials = RendererNode.materials(props: MaterialsProps(layers: [], bleed: 0), children: [])
+        let viewModel = try makeViewModel(drawing: [plain, materials, plain], resolver: resolver)
+
+        // When
+        await viewModel.renderTask?.value
+
+        // Then
+        #expect(viewModel.materialsFace != nil)
+        #expect(resolver.trees == [materials, plain])
     }
 
     /// The cell observes this instance, so a retry that publishes `node` reaches
@@ -152,8 +186,7 @@ struct ProductWidgetViewModelTests {
         await viewModel.renderTask?.value
 
         #expect(runtime.renderCallCount == 2)
-        let node = await MainActor.run { viewModel.node }
-        #expect(node != nil)
+        #expect(viewModel.node != nil)
     }
 
     /// A drop after the body arrived reopens the stream too — the product must be
@@ -165,8 +198,7 @@ struct ProductWidgetViewModelTests {
         await viewModel.renderTask?.value
 
         #expect(runtime.renderCallCount == 2)
-        let node = await MainActor.run { viewModel.node }
-        #expect(node != nil)
+        #expect(viewModel.node != nil)
     }
 
     /// Every resume that closes the product connection fails each open render
@@ -192,8 +224,7 @@ struct ProductWidgetViewModelTests {
         await viewModel.renderTask?.value
 
         #expect(runtime.renderCallCount == 3)
-        let node = await MainActor.run { viewModel.node }
-        #expect(node == nil)
+        #expect(viewModel.node == nil)
     }
 
     /// A disposed runtime fails every stream with `CancellationError`; reopening
@@ -207,8 +238,7 @@ struct ProductWidgetViewModelTests {
         await viewModel.renderTask?.value
 
         #expect(runtime.renderCallCount == 1)
-        let node = await MainActor.run { viewModel.node }
-        #expect(node == nil)
+        #expect(viewModel.node == nil)
     }
 
     @Test func aRenderThatDrawsIsNotRetried() async {
@@ -218,7 +248,6 @@ struct ProductWidgetViewModelTests {
         await viewModel.renderTask?.value
 
         #expect(runtime.renderCallCount == 1)
-        let node = await MainActor.run { viewModel.node }
-        #expect(node != nil)
+        #expect(viewModel.node != nil)
     }
 }
