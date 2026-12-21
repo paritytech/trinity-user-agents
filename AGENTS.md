@@ -150,6 +150,10 @@ scripts/bundle-size.mjs    measure the JS/WASM of the asset groups given (raw, g
                            main's snapshot and comments the comparison on PRs
 scripts/refresh-host-import.sh
                            refresh a vendored host tree from its source repository
+scripts/publish-app-update-values.mjs
+                           set a nightly app's latest update-prompt build in Remote Config,
+                           touching nothing else in the template; the nightly workflows
+                           run it, docs/app-update-prompt.md says how
 scripts/host-papp-fixtures.ts
                            print host-papp's encoding of the SSO messages the core
                            pins, from a triangle-js-sdks checkout
