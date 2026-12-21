@@ -675,12 +675,14 @@ The core declares every Remote Config key the core and the apps read once, as
 `CoreRemoteConfig`, each named in Remote Config by its variant name in snake
 case and holding an on/off value, a whole number or text. The iOS and Android
 apps open a `CoreRemoteConfigStore` at launch, forward the strings Remote
-Config holds, and read every key from it. In either debug menu, you can search
-for part of a key name and set overrides in the core database. Search ignores
-case and only checks names, so hidden values stay private. On iOS, tap a
-number or text key to edit it. Back discards the draft and Save applies it.
-Both return to the filtered list. A key reads its override, else the value
-Firebase holds, else its fallback: off, 0 or empty text. See
+Config holds, and read every key from it. In either debug menu, use **Search keys**
+below the title to filter by part of a key name. Search ignores case and
+checks only names, so hidden values stay private. Clear the search to see
+device details again. Tap a number or text row to edit it. Use **Back** on
+iOS or **Cancel** on Android to discard the draft, or **Save** to apply the
+override in the core database. The list keeps your filter. A key reads its
+override, else the value Firebase holds, else its fallback: off, 0 or empty
+text. See
 [RUNTIME.md](rust/crates/truapi/RUNTIME.md#remote-config-values).
 
 ### Trinity stack descriptors

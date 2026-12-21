@@ -28,6 +28,7 @@ final class DebugFeatureFlagsViewController: UIHostingController<SettingsViewLay
         search.searchBar.autocapitalizationType = .none
         search.searchBar.autocorrectionType = .no
         navigationItem.searchController = search
+        navigationItem.preferredSearchBarPlacement = .stacked
         navigationItem.hidesSearchBarWhenScrolling = false
         definesPresentationContext = true
 

@@ -22,6 +22,25 @@ struct DebugFeatureFlagsViewModelTests {
         #expect(content.matchingStates == states)
     }
 
+    @Test("Searching leaves room for keys and clearing restores the device details")
+    func searchSections() {
+        let materials = makeState(.materialsEnabled, name: "materials_enabled", remote: .bool(false))
+        func sectionIds(_ query: String) -> [String] {
+            let sections = DebugFeatureFlagsViewModel.makeSections(
+                content: .init(states: [materials], query: query),
+                onCopyFirebaseInstallationId: {},
+                onSave: { _, _ in },
+                onEdit: { _, _ in }
+            )
+            return sections.map(\.id)
+        }
+
+        #expect(sectionIds("material") == ["values"])
+        #expect(sectionIds("missing") == ["values"])
+        #expect(sectionIds("  ") == ["device", "values"])
+        #expect(sectionIds("") == ["device", "values"])
+    }
+
     @Test("A refreshed list keeps the search and never matches a hidden value")
     func searchAfterOverride() {
         let original = makeState(

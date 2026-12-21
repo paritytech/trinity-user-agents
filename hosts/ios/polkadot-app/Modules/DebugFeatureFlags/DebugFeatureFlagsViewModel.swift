@@ -9,8 +9,10 @@ enum DebugFeatureFlagsViewModel {
         var states: [CoreRemoteConfigState] = []
         var query = ""
 
+        var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
         var matchingStates: [CoreRemoteConfigState] {
-            let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            let search = trimmedQuery
             guard !search.isEmpty else { return states }
 
             return states.filter { $0.name.range(of: search, options: .caseInsensitive) != nil }
@@ -35,6 +37,17 @@ enum DebugFeatureFlagsViewModel {
         onEdit: @escaping (DebugFeatureFlagsValueEdit, @escaping (CoreRemoteConfigValue) -> Void) -> Void
     ) -> [SettingsViewLayout.Section] {
         let matches = content.matchingStates
+        let values = SettingsViewLayout.Section(
+            id: "values",
+            header: matches.isEmpty && !content.states.isEmpty
+                ? String(localized: "No matching keys")
+                : "Restart the app if a change does not show",
+            items: matches.map { state in
+                item(for: state, onSave: { onSave(state.key, $0) }, onEdit: onEdit)
+            }
+        )
+        guard content.trimmedQuery.isEmpty else { return [values] }
+
         return [
             SettingsViewLayout.Section(
                 id: "device",
@@ -53,15 +66,7 @@ enum DebugFeatureFlagsViewModel {
                     )
                 ]
             ),
-            SettingsViewLayout.Section(
-                id: "values",
-                header: matches.isEmpty && !content.states.isEmpty
-                    ? String(localized: "No matching keys")
-                    : "Restart the app if a change does not show",
-                items: matches.map { state in
-                    item(for: state, onSave: { onSave(state.key, $0) }, onEdit: onEdit)
-                }
-            )
+            values
         ]
     }
 

@@ -14,6 +14,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -29,8 +30,10 @@ import io.paritytech.polkadotapp.design.components.bottomsheet.NovaModalBottomSh
 import io.paritytech.polkadotapp.design.components.button.common.PolkadotButtonStyle
 import io.paritytech.polkadotapp.design.components.button.default.PolkadotTextButton
 import io.paritytech.polkadotapp.design.components.compound.NovaSwitch
+import io.paritytech.polkadotapp.design.components.icon.NovaIcon
 import io.paritytech.polkadotapp.design.components.icon.NovaIcons
 import io.paritytech.polkadotapp.design.components.icon.vectors.Close
+import io.paritytech.polkadotapp.design.components.icon.vectors.Edit
 import io.paritytech.polkadotapp.design.components.menu.PolkadotMenuList
 import io.paritytech.polkadotapp.design.components.menu.PolkadotMenuListItem
 import io.paritytech.polkadotapp.design.components.menu.PolkadotMenuListScope
@@ -78,6 +81,7 @@ fun FeatureFlagsScreen(contract: FeatureFlagsContract) {
         if (edited != null) {
             ValueEditor(
                 flag = edited,
+                onCancel = { editedKey = null },
                 onSave = { value ->
                     contract.onValueEdited(edited.key, value)
                     editedKey = null
@@ -101,7 +105,6 @@ private fun FeatureFlagsScreenInternal(
             modifier = Modifier
                 .fillMaxSize()
                 .safeDrawingPadding()
-                .verticalScroll(rememberScrollState())
         ) {
             PolkadotTopBar(
                 title = stringResource(RCommon.string.debug_menu_feature_flags),
@@ -111,21 +114,6 @@ private fun FeatureFlagsScreenInternal(
                 ),
                 titleAlignment = TopBarTitleAlignment.Center,
             )
-
-            VerticalSpacer { large }
-
-            PolkadotMenuList(modifier = Modifier.padding(horizontal = PolkadotTheme.spacings.large)) {
-                PolkadotMenuListItem(
-                    title = { NovaText(text = stringResource(RCommon.string.feature_flags_firebase_installation_id)) },
-                    description = { NovaText(text = state.firebaseInstallationId) },
-                    onClick = onFirebaseInstallationIdClick.takeIf { state.firebaseInstallationId.isNotEmpty() }
-                )
-                PolkadotMenuListItem(
-                    title = { NovaText(text = stringResource(RCommon.string.feature_flags_environment)) },
-                    trailing = { SecondaryText(text = state.environment) },
-                    onClick = null
-                )
-            }
 
             VerticalSpacer { large }
 
@@ -139,29 +127,69 @@ private fun FeatureFlagsScreenInternal(
 
             VerticalSpacer { large }
 
-            if (state.flags.isNotEmpty()) {
-                PolkadotMenuList(modifier = Modifier.padding(horizontal = PolkadotTheme.spacings.large)) {
-                    state.flags.forEach { flag ->
-                        FlagItem(
-                            flag = flag,
-                            onValueEdited = { value -> onValueEdited(flag.key, value) },
-                            onEditClick = { onEditClick(flag.key) },
-                        )
-                    }
-                }
+            key(state.query) {
+                FlagList(
+                    state = state,
+                    onFirebaseInstallationIdClick = onFirebaseInstallationIdClick,
+                    onValueEdited = onValueEdited,
+                    onEditClick = onEditClick,
+                )
+            }
+        }
+    }
+}
 
-                VerticalSpacer { large }
+@Composable
+private fun FlagList(
+    state: FeatureFlagsState,
+    onFirebaseInstallationIdClick: () -> Unit,
+    onValueEdited: (key: CoreRemoteConfig, value: CoreRemoteConfigValue) -> Unit,
+    onEditClick: (key: CoreRemoteConfig) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = PolkadotTheme.spacings.large)
+    ) {
+        if (state.query.isBlank()) {
+            PolkadotMenuList {
+                PolkadotMenuListItem(
+                    title = { NovaText(text = stringResource(RCommon.string.feature_flags_firebase_installation_id)) },
+                    description = { NovaText(text = state.firebaseInstallationId) },
+                    onClick = onFirebaseInstallationIdClick.takeIf { state.firebaseInstallationId.isNotEmpty() }
+                )
+                PolkadotMenuListItem(
+                    title = { NovaText(text = stringResource(RCommon.string.feature_flags_environment)) },
+                    trailing = { SecondaryText(text = state.environment) },
+                    onClick = null
+                )
             }
 
-            SecondaryText(
-                modifier = Modifier.padding(horizontal = PolkadotTheme.spacings.large),
-                text = if (state.flags.isEmpty() && state.query.isNotBlank()) {
-                    stringResource(RCommon.string.feature_flags_no_matches)
-                } else {
-                    stringResource(RCommon.string.feature_flags_restart_hint)
-                }
-            )
+            VerticalSpacer { large }
         }
+
+        if (state.flags.isNotEmpty()) {
+            PolkadotMenuList {
+                state.flags.forEach { flag ->
+                    FlagItem(
+                        flag = flag,
+                        onValueEdited = { value -> onValueEdited(flag.key, value) },
+                        onEditClick = { onEditClick(flag.key) },
+                    )
+                }
+            }
+
+            VerticalSpacer { large }
+        }
+
+        SecondaryText(
+            text = if (state.flags.isEmpty() && state.query.isNotBlank()) {
+                stringResource(RCommon.string.feature_flags_no_matches)
+            } else {
+                stringResource(RCommon.string.feature_flags_restart_hint)
+            }
+        )
+        VerticalSpacer { large }
     }
 }
 
@@ -207,6 +235,13 @@ private fun PolkadotMenuListScope.FlagItem(
                 }
                 remoteValueNote?.invoke()
             },
+            trailing = {
+                NovaIcon(
+                    imageVector = NovaIcons.Edit,
+                    contentDescription = stringResource(RCommon.string.common_edit),
+                    tint = PolkadotTheme.colors.fg.secondary,
+                )
+            },
             onClick = onEditClick
         )
     }
@@ -215,6 +250,7 @@ private fun PolkadotMenuListScope.FlagItem(
 @Composable
 private fun ValueEditor(
     flag: CoreRemoteConfigState,
+    onCancel: () -> Unit,
     onSave: (CoreRemoteConfigValue) -> Unit,
 ) {
     var draft by remember(flag.key) { mutableStateOf(flag.editorText()) }
@@ -227,8 +263,9 @@ private fun ValueEditor(
 
     Column(
         modifier = Modifier
-            .padding(PolkadotTheme.spacings.large)
             .imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(PolkadotTheme.spacings.large)
     ) {
         NovaText(
             text = flag.name,
@@ -272,6 +309,13 @@ private fun ValueEditor(
                 onClick = { onSave(remote) },
             )
         }
+        VerticalSpacer { small }
+        PolkadotTextButton(
+            modifier = Modifier.fillMaxWidth(),
+            text = stringResource(RCommon.string.common_cancel),
+            style = PolkadotButtonStyle.secondary(),
+            onClick = onCancel,
+        )
     }
 }
 
