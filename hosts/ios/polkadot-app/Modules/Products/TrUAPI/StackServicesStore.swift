@@ -47,8 +47,14 @@ protocol StackServicesStoreProtocol: AnyObject, Sendable {
 final class StackServicesStore: StackServicesStoreProtocol, @unchecked Sendable {
     static let shared = StackServicesStore(
         read: {
-            try TrUAPIBundledStack.load()
-                .launchServices(databaseDirectory: TrUAPIHostRuntimeProvider.coreDatabaseDirectory())
+            let directory: String?
+            do {
+                directory = try TrUAPIHostRuntimeProvider.coreDatabaseDirectory()
+            } catch {
+                Logger.shared.warning("[truapi] taking the services from the bundled stack: \(error)")
+                directory = nil
+            }
+            return try TrUAPIBundledStack.load().launchServices(databaseDirectory: directory)
         },
         logger: Logger.shared,
         issues: IssueReportingFacade.shared
