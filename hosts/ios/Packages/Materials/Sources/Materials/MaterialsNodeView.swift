@@ -93,6 +93,7 @@ public struct MaterialsNodeView: View {
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 })
             .onChange(of: currentBaseKey, initial: true) { updateBaseRequest() }
             .onChange(of: touchBinding, initial: true) { bindTouch() }
+            .onChange(of: touchArea?.revision) { renderer?.markTouchChanged() }
             .onChange(of: windowGeneration) { updateBaseRequest() }
             .onChange(of: isVisible) { _, isNowVisible in
                 face.baseScheduler.setVisible(node: liveHost, isVisible: isNowVisible)
@@ -231,7 +232,7 @@ private extension MaterialsNodeView {
 
     func bindTouch() {
         renderer?.touch = touchArea?.native
-        renderer?.reducesMotion = GPUSystemState.shared.reduceMotion
+        renderer?.markTouchChanged()
     }
 
     /// Stays mounted once a Base exists, because the surface is what notices the window coming back.
@@ -251,7 +252,7 @@ private extension MaterialsNodeView {
                 context: face.gpuContext,
                 systemState: .shared,
                 isVisible: isVisible,
-                contentRevision: renderer.baseRevision + (touchArea?.revision ?? 0),
+                contentRevision: renderer.drawRevision,
                 onStats: { [index, face] stats in face.record(stats, at: index) },
                 onPlain: { [index, face] in face.fallBackOverBudget(at: index) }
             )

@@ -46,7 +46,7 @@ struct MaterialStackRendererTests {
         let target = try makeTarget(on: gpu)
         let commandBuffer = try #require(gpu.queue(for: .materials).makeCommandBuffer())
 
-        renderer.encode(frame: GPUFrame(time: 0, motion: nil), into: commandBuffer, target: target)
+        renderer.encode(frame: GPUFrame(time: 0, motion: nil, timeFrozen: false), into: commandBuffer, target: target)
         try await completed(commandBuffer)
 
         let top = blueAndRed(of: target, row: 0)
@@ -64,7 +64,7 @@ struct MaterialStackRendererTests {
         let target = try makeTarget(on: gpu)
         let commandBuffer = try #require(gpu.queue(for: .materials).makeCommandBuffer())
 
-        renderer.encode(frame: GPUFrame(time: 0, motion: nil), into: commandBuffer, target: target)
+        renderer.encode(frame: GPUFrame(time: 0, motion: nil, timeFrozen: false), into: commandBuffer, target: target)
         try await completed(commandBuffer)
 
         let top = blueAndRed(of: target, row: 0)
@@ -209,7 +209,7 @@ struct MaterialStackRendererTests {
         let target = try makeTarget(on: gpu)
         let commandBuffer = try #require(gpu.queue(for: .materials).makeCommandBuffer())
 
-        renderer.encode(frame: GPUFrame(time: 0, motion: nil), into: commandBuffer, target: target)
+        renderer.encode(frame: GPUFrame(time: 0, motion: nil, timeFrozen: false), into: commandBuffer, target: target)
         #expect(renderer.hasDrawnBase == false)
         try await completed(commandBuffer)
         try await awaitUntil { renderer.hasDrawnBase }
@@ -290,7 +290,11 @@ private extension MaterialStackRendererTests {
         time: TimeInterval
     ) async throws {
         let commandBuffer = try #require(gpu.queue(for: .materials).makeCommandBuffer())
-        renderer.encode(frame: GPUFrame(time: time, motion: nil), into: commandBuffer, target: target)
+        renderer.encode(
+            frame: GPUFrame(time: time, motion: nil, timeFrozen: false),
+            into: commandBuffer,
+            target: target
+        )
         try await completed(commandBuffer)
     }
 

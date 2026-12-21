@@ -37,6 +37,8 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
     @ObservationIgnored public private(set) var compileMilliseconds: [Double] = []
     /// Counts the Bases uploaded. Views observe it to redraw once the first Base is in.
     private(set) var baseRevision = 0
+    /// Moves on each new Base and each touch change and never repeats, so the surface redraws on every one of them.
+    private(set) var drawRevision = 0
     /// Whether a Base is held. Until one is, the renderer draws nothing over its node. Out of every window it is kept.
     private(set) var hasBase = false
     /// The node key the current Base was taken for, so a node that appears again with the same key takes no new one.
@@ -47,8 +49,6 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
     /// The enclosing Touch node, which the touch arguments and the trail read. Nil outside one, which reads them at
     /// rest. The core guards it with a lock, so frames may read it off the main actor.
     @ObservationIgnored public var touch: (any NativeTouchAreaProtocol)?
-    /// Reduce Motion: elapsed and replay read an hour, so an entry animation shows its end.
-    @ObservationIgnored var reducesMotion = false
 
     private static let quadCorners: [SIMD2<Float>] = [SIMD2(-1, -1), SIMD2(1, -1), SIMD2(-1, 1), SIMD2(1, 1)]
 
@@ -73,10 +73,16 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
     /// Where `Elapsed` counts from. Nil until the first frame after the renderer was made or restarted.
     @ObservationIgnored var elapsedOrigin: CFTimeInterval?
 
+    /// Under Reduce Motion elapsed and replay read an hour, so an entry animation shows its end.
     static let reducedMotionElapsed: Float = 3_600
 
     /// Whether at least one surface shows this renderer in a window.
     var isInWindow: Bool { surfacesInWindow > 0 }
+
+    /// Redraws the surface for a new touch area, a dropped one or a new sample.
+    func markTouchChanged() {
+        drawRevision += 1
+    }
 
     /// `images` holds every image argument of `layers`, loaded and checked.
     init(layers: [ReadyLayer], noiseSeed: UInt32, images: MaterialImages, noiseCache: MaterialNoiseCache) {
@@ -251,6 +257,7 @@ private extension MaterialStackRenderer {
         base = texture
         hasBase = true
         baseRevision += 1
+        drawRevision += 1
     }
 
     /// Encodes the layers in `indices` in order. The first reads `source`, the last writes `destination`, and the

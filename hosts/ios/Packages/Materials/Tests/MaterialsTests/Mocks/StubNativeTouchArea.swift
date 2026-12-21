@@ -13,6 +13,7 @@ final class StubNativeTouchArea: NativeTouchAreaProtocol, @unchecked Sendable {
     var actions: [String] = []
     var touch: [Float] = [0, 0, 0, 0]
     var trailImage: TrailImage?
+    var replay: Float = 0
     private(set) var samples: [Sample] = []
 
     func touch(phase: TouchPhase, x: Double, y: Double, atSeconds: Double) -> [String] {
@@ -21,7 +22,7 @@ final class StubNativeTouchArea: NativeTouchAreaProtocol, @unchecked Sendable {
     }
 
     func inputs(nowSeconds _: Double) -> TouchInputs {
-        TouchInputs(touch: touch, state: [0, -1], replay: 0)
+        TouchInputs(touch: touch, state: [0, -1], replay: replay)
     }
 
     func trail() -> TrailImage? {

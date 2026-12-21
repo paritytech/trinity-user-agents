@@ -33,7 +33,7 @@ extension MaterialStackRenderer {
             inputs.replay = touchInputs.replay
         }
         inputs.elapsed = elapsed(at: now)
-        if reducesMotion {
+        if frame.timeFrozen {
             inputs.elapsed = Self.reducedMotionElapsed
             inputs.replay = Self.reducedMotionElapsed
         }

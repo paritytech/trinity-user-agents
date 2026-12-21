@@ -108,6 +108,57 @@ struct MaterialStackRendererTouchTests {
         #expect(readings + restarted == [0, 2, 0, 1])
     }
 
+    /// The surface redraws only when the draw revision moves. A new touch area starts its own revision at zero, so a
+    /// key summed from the Base and the area could repeat an earlier value and skip a frame.
+    @Test func theDrawRevisionMovesOnEveryBaseAndTouchChangeWithoutRepeating() async throws {
+        // Given
+        let gpu = try #require(GPUContext.shared)
+        let renderer = try await preparedRenderer(layer: touchLayer(), on: gpu)
+        var revisions = [renderer.drawRevision]
+
+        // When
+        renderer.touch = StubNativeTouchArea()
+        renderer.markTouchChanged()
+        revisions.append(renderer.drawRevision)
+        try renderer.setBase(width: 2, height: 2) { _ in }
+        revisions.append(renderer.drawRevision)
+        renderer.touch = StubNativeTouchArea()
+        renderer.markTouchChanged()
+        revisions.append(renderer.drawRevision)
+        renderer.markTouchChanged()
+        revisions.append(renderer.drawRevision)
+
+        // Then
+        #expect(revisions == [1, 2, 3, 4, 5])
+    }
+
+    /// Turning Reduce Motion on while a card is on screen shows its entry animation's end from the next frame, with
+    /// no new touch binding to pick the setting up.
+    @Test func reduceMotionIsReadEveryFrame() async throws {
+        // Given
+        let gpu = try #require(GPUContext.shared)
+        let renderer = try await preparedRenderer(layer: touchLayer(), on: gpu)
+        let touch = StubNativeTouchArea()
+        touch.replay = 2
+        renderer.touch = touch
+        let target = try makeTarget(on: gpu)
+        let movingFrame = GPUFrame(time: 0, motion: nil, timeFrozen: false)
+        let frozenFrame = GPUFrame(time: 0, motion: nil, timeFrozen: true)
+
+        // When
+        let before = ElapsedAndReplay(renderer.frameInputs(frame: movingFrame, target: target))
+        let reduced = ElapsedAndReplay(renderer.frameInputs(frame: frozenFrame, target: target))
+        renderer.restartElapsed()
+        let after = ElapsedAndReplay(renderer.frameInputs(frame: movingFrame, target: target))
+
+        // Then
+        #expect([before, reduced, after] == [
+            ElapsedAndReplay(elapsed: 0, replay: 2),
+            ElapsedAndReplay(elapsed: 3_600, replay: 3_600),
+            ElapsedAndReplay(elapsed: 0, replay: 2)
+        ])
+    }
+
     /// The layers of a node that bleeds draw past it, so the Base leaves the margin clear and the children inside it.
     /// Children drawn over the margin would smear past the node.
     @Test func aBleedingBaseKeepsTheChildrenInsideAClearMargin() async throws {
@@ -152,6 +203,17 @@ private func pixel(of texture: MTLTexture, x column: Int, y row: Int) -> BGRA {
     var bytes = [UInt8](repeating: 0, count: 4)
     texture.getBytes(&bytes, bytesPerRow: 4, from: MTLRegionMake2D(column, row, 1, 1), mipmapLevel: 0)
     return BGRA(blue: bytes[0], green: bytes[1], red: bytes[2], alpha: bytes[3])
+}
+
+private struct ElapsedAndReplay: Equatable {
+    let elapsed: Float
+    let replay: Float
+}
+
+private extension ElapsedAndReplay {
+    init(_ inputs: MaterialFrameInputs) {
+        self.init(elapsed: inputs.elapsed, replay: inputs.replay)
+    }
 }
 
 private struct RedAndGreen: Equatable {
@@ -274,7 +336,7 @@ private func makeTarget(on gpu: GPUContext, side: Int = 2) throws -> MTLTexture 
 
 private func drawFrame(of renderer: MaterialStackRenderer, into target: MTLTexture, on gpu: GPUContext) async throws {
     let commandBuffer = try #require(gpu.queue(for: .materials).makeCommandBuffer())
-    renderer.encode(frame: GPUFrame(time: 0, motion: nil), into: commandBuffer, target: target)
+    renderer.encode(frame: GPUFrame(time: 0, motion: nil, timeFrozen: false), into: commandBuffer, target: target)
     let (completions, signal) = AsyncStream.makeStream(of: Void.self)
     commandBuffer.addCompletedHandler { _ in signal.yield() }
     commandBuffer.commit()

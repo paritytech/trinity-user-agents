@@ -231,7 +231,11 @@ private extension GPUSurface.Coordinator {
 
     func nextFrame() -> GPUFrame {
         let time = clock.frameTime(at: CACurrentMediaTime(), frozen: decision.timeFrozen)
-        return GPUFrame(time: time, motion: decision.timeFrozen ? nil : latestMotion)
+        return GPUFrame(
+            time: time,
+            motion: decision.timeFrozen ? nil : latestMotion,
+            timeFrozen: decision.timeFrozen
+        )
     }
 
     func reportPlainOnce() {
