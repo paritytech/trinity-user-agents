@@ -228,7 +228,10 @@ impl WalletAccountHolder {
 	/// `subject` with each dotNS name under the id the stack serves it under,
 	/// and its id on chain. Fails with `InvalidSubject` for a subject that
 	/// breaks a rule of [`HonourSubject`].
-	fn serve_subject(&self, subject: HonourSubject) -> Result<(HonourSubject, [u8; 32]), HonourError> {
+	fn serve_subject(
+		&self,
+		subject: HonourSubject,
+	) -> Result<(HonourSubject, [u8; 32]), HonourError> {
 		let subject = self.serve(subject).map_err(|_| HonourError::InvalidSubject)?.into_inner();
 		let subject_id = subject_id(&subject).ok_or(HonourError::InvalidSubject)?;
 		Ok((subject, subject_id))

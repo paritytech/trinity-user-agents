@@ -13,12 +13,15 @@ use thiserror::Error;
 use crate::{
 	host_logic::product_account::personhood_context,
 	platform::ProductIdError,
-	runtime::membership::{RingVrfSigner, RingVrfSignerError},
+	runtime::{
+		key_hash::blake2_128_concat,
+		membership::{RingVrfSigner, RingVrfSignerError},
+	},
 };
 
 use super::{
-	StatementAllowanceError, collection::PersonhoodCollection, extension::Metadata,
-	key_hash::blake2_128_concat, rpc::RpcClient, view,
+	StatementAllowanceError, collection::PersonhoodCollection, extension::Metadata, rpc::RpcClient,
+	view,
 };
 
 /// StatementStore allowance period: one UTC day, in seconds.

@@ -18,10 +18,7 @@ use crate::{
 	chain::{DecodableAtBlock, HashAndNumber, RawStorageChanges},
 	host_logic::{dotns_gateway::account_names_key, session::SessionInfo},
 	platform::AuthState,
-	runtime::{
-		signing_host::local_activation::LOOKUP_RETRY_DELAY,
-		tests::services_on_asset_hub,
-	},
+	runtime::{signing_host::local_activation::LOOKUP_RETRY_DELAY, tests::services_on_asset_hub},
 	session_usernames::SessionUsernames,
 	test_support::{
 		AnnouncingWatchedStorage, WatchAnnouncement, asset_hub_metadata,

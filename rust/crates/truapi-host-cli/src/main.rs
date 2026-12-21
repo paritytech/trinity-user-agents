@@ -1074,10 +1074,10 @@ fn print_memberships(memberships: &[alloc::PersonhoodMembership<'_>]) {
 	for membership in memberships {
 		let ring = &membership.ring;
 		println!(
-			"member INCLUDED in {} ring_index={} exponent={:?} members={}",
+			"member INCLUDED in {} ring_index={} exponent={} members={}",
 			membership.collection,
 			ring.ring_index,
-			ring.exponent,
+			ring.exponent.power(),
 			ring.members.len()
 		);
 	}

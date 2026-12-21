@@ -15,7 +15,7 @@ fn a_pass_does_not_take_back_the_slot_it_just_claimed() {
 	use subxt_rpcs::RpcClient as HostRpcClient;
 
 	use crate::runtime::statement_allowance::{
-		fixed_prover, membership_of,
+		fixed_prover, lone_membership,
 		rpc::{RpcClient, testing::ScriptedRpc},
 		slot::{StatementStoreAllowanceEntry, testing::lite_people},
 		test_fixtures,
@@ -38,7 +38,7 @@ fn a_pass_does_not_take_back_the_slot_it_just_claimed() {
 	let entropy = [0x11; 32];
 	// One collection, so this stays a test of cross-target protection rather
 	// than of pooling; pooling has its own tests.
-	let memberships = [membership_of(PersonhoodCollection::LitePeople, entropy)];
+	let memberships = [lone_membership(PersonhoodCollection::LitePeople, entropy)];
 	let targets = [target_with("first", [0xa1; 32]), target_with("second", [0xa2; 32])];
 
 	// Every target's slot table is scanned before registration begins. Each
@@ -96,7 +96,7 @@ fn a_pass_rescans_before_claiming_fresh_slots() {
 	use subxt_rpcs::RpcClient as HostRpcClient;
 
 	use crate::runtime::statement_allowance::{
-		fixed_prover, membership_of,
+		fixed_prover, lone_membership,
 		rpc::{RpcClient, testing::ScriptedRpc},
 		slot::{StatementStoreAllowanceEntry, testing::lite_people},
 		test_fixtures,
@@ -114,7 +114,7 @@ fn a_pass_rescans_before_claiming_fresh_slots() {
 	let extrinsics = super::super::test_fixtures::people_extrinsics();
 	let target_chain = super::super::test_fixtures::people_target(&extrinsics);
 	let entropy = [0x11; 32];
-	let memberships = [membership_of(PersonhoodCollection::LitePeople, entropy)];
+	let memberships = [lone_membership(PersonhoodCollection::LitePeople, entropy)];
 	let targets = [target_with("first", [0xa1; 32]), target_with("second", [0xa2; 32])];
 
 	let mut responses = vec!["null".to_string(); 20];
@@ -172,7 +172,7 @@ fn a_new_target_cannot_replace_an_existing_later_target() {
 	use subxt_rpcs::RpcClient as HostRpcClient;
 
 	use crate::runtime::statement_allowance::{
-		fixed_prover, membership_of,
+		fixed_prover, lone_membership,
 		rpc::{RpcClient, testing::ScriptedRpc},
 		slot::{StatementStoreAllowanceEntry, testing::lite_people},
 		test_fixtures,
@@ -192,7 +192,7 @@ fn a_new_target_cannot_replace_an_existing_later_target() {
 	let extrinsics = super::super::test_fixtures::people_extrinsics();
 	let target_chain = super::super::test_fixtures::people_target(&extrinsics);
 	let entropy = [0x11; 32];
-	let memberships = [membership_of(PersonhoodCollection::LitePeople, entropy)];
+	let memberships = [lone_membership(PersonhoodCollection::LitePeople, entropy)];
 	let new_target = target_with("new", [0xa1; 32]);
 	let existing_target = target_with("existing", [0xa2; 32]);
 	let targets = [new_target.clone(), existing_target.clone()];
@@ -288,10 +288,7 @@ fn tick_delay_never_lands_inside_the_post_boundary_margin() {
 fn tick_delay_waits_for_the_boundary_once_it_is_within_an_hour() {
 	let boundary = 86_400 * 20_001;
 	// Exactly one hour out, the cap used to land the tick on the boundary.
-	assert_eq!(
-		next_tick_delay(boundary - 3_600),
-		Duration::from_hours(1) + PERIOD_BOUNDARY_MARGIN
-	);
+	assert_eq!(next_tick_delay(boundary - 3_600), Duration::from_hours(1) + PERIOD_BOUNDARY_MARGIN);
 }
 
 #[test]

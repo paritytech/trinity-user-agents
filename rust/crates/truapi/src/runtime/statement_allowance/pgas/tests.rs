@@ -1,7 +1,7 @@
 use subxt_rpcs::RpcClient as HostRpcClient;
 
 use super::{
-	super::{rpc::testing::ScriptedRpc, test_fixtures},
+	super::{fetch_metadata, rpc::testing::ScriptedRpc, test_fixtures},
 	*,
 };
 
@@ -327,11 +327,14 @@ async fn live_asset_hub_has_imported_the_current_people_ring_revision() {
 	let at = chain.heads(people_genesis).await.expect("the People heads").finalized.hash;
 	let storage = MembersStorage::new(Arc::new(chain.clone()));
 	let collection = CAPTURED_COLLECTION.ring_collection();
-	let ring = storage.ring_at(people_genesis, at, collection, RING_INDEX).await.unwrap();
+	let ring = storage
+		.read_ring_snapshot(people_genesis, at, collection, RING_INDEX)
+		.await
+		.unwrap();
 	println!("People ring {RING_INDEX} is at revision {}", ring.revision);
 	let rpc = chain.rpc_client("live PGAS revision", &asset_hub.genesis()).await.unwrap();
 	let rpc = RpcClient::new(HostRpcClient::new(rpc));
-	let metadata = super::super::fetch_metadata(&rpc).await.unwrap();
+	let metadata = fetch_metadata(&rpc).await.unwrap();
 
 	let imported =
 		await_ring_revision(&rpc, &metadata, CAPTURED_COLLECTION, RING_INDEX, ring.revision).await;

@@ -4,8 +4,7 @@ use crate::{
 	platform::{HostInfo, ProductContext},
 	runtime::{
 		authority::{AccountCaller, AccountInvocation},
-		membership::{MembershipProver, RingVrfSigner},
-		statement_allowance::signer_with_entropy,
+		membership::{MembershipProver, RingVrfSigner, signer_with_entropy},
 	},
 	test_support::{StubPlatform, ring_location_fixture, test_stack},
 };
@@ -55,7 +54,8 @@ fn reserved_identities_follow_the_network_and_collection_order() {
 		let session = wallet.current_session().unwrap();
 		let personhood = futures::executor::block_on(wallet.personhood_prover(&session)).unwrap();
 		let member_key = |collection| personhood.signer(collection).unwrap().member_key().unwrap();
-		let members = PersonhoodCollection::ALL.map(|collection| (collection, member_key(collection)));
+		let members =
+			PersonhoodCollection::ALL.map(|collection| (collection, member_key(collection)));
 		let root_entropy = RootEntropy::new([7; 32]);
 		let expected = [(PersonhoodCollection::People, 0), (PersonhoodCollection::LitePeople, 1)]
 			.map(|(collection, index)| {

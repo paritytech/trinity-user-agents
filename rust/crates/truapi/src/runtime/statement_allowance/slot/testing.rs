@@ -1,7 +1,8 @@
 //! Scripted chain answers for slot scans.
 
-use crate::runtime::statement_allowance::{
-	CollectionCandidate, collection::PersonhoodCollection, signer_with_entropy,
+use crate::runtime::{
+	membership::signer_with_entropy,
+	statement_allowance::{CollectionCandidate, collection::PersonhoodCollection},
 };
 
 use super::{slot_alias, statement_store_allowance_key};

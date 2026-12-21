@@ -1,9 +1,10 @@
 use subxt_rpcs::RpcClient as HostRpcClient;
 
 use super::{
-	super::{rpc::testing::ScriptedRpc, signer_with_entropy, test_fixtures},
+	super::{rpc::testing::ScriptedRpc, test_fixtures},
 	*,
 };
+use crate::runtime::membership::signer_with_entropy;
 
 /// Fixture metadata captured from paseo-next-v2; its
 /// `LiteStmtStoreSlotsPerPeriod` is 10.
@@ -298,15 +299,9 @@ fn the_pgas_scan_reads_a_batch_per_round_trip() {
 	let scripted = ScriptedRpc::new(answers);
 	let rpc = RpcClient::new(HostRpcClient::new(scripted.clone()));
 
-	let chosen = futures::executor::block_on(scan_pgas_slot_in(
-		&rpc,
-		&signer,
-		NETWORK_SUFFIX,
-		DAY,
-		40,
-		&[],
-	))
-	.unwrap();
+	let chosen =
+		futures::executor::block_on(scan_pgas_slot_in(&rpc, &signer, NETWORK_SUFFIX, DAY, 40, &[]))
+			.unwrap();
 
 	assert_eq!(chosen, 3, "the first free slot, in order");
 	let calls = scripted.calls();
@@ -375,7 +370,10 @@ fn statement_slot_context_matches_mobile_clients_and_runtime() {
 	let vector = |hex: &str| -> [u8; 32] { hex::decode(hex).unwrap().try_into().unwrap() };
 
 	assert_eq!(
-		(derive_slot_context(NETWORK_SUFFIX, 100, 3).unwrap(), derive_slot_context(NETWORK_SUFFIX, 0, 0).unwrap(),),
+		(
+			derive_slot_context(NETWORK_SUFFIX, 100, 3).unwrap(),
+			derive_slot_context(NETWORK_SUFFIX, 0, 0).unwrap(),
+		),
 		(
 			vector("b6c21225dcf4c2aeeca32b6db1fc93b6942ca0e8ff5c3cb1b2c5d8f0b4647ee3"),
 			vector("deee1c90cf0d31093d318ac6629b4c4ab08650d4a4164511cc2496205f20f067"),
@@ -387,10 +385,12 @@ fn statement_slot_context_matches_mobile_clients_and_runtime() {
 fn product_contexts_are_scoped_to_the_network() {
 	assert_eq!(
 		[
-			derive_slot_context(b"paseo", 100, 3).unwrap() != derive_slot_context(b"polkadot", 100, 3).unwrap(),
+			derive_slot_context(b"paseo", 100, 3).unwrap() !=
+				derive_slot_context(b"polkadot", 100, 3).unwrap(),
 			derive_long_term_storage_context(b"paseo", 100, 3).unwrap() !=
 				derive_long_term_storage_context(b"polkadot", 100, 3).unwrap(),
-			derive_pgas_context(b"paseo", 100, 3).unwrap() != derive_pgas_context(b"polkadot", 100, 3).unwrap(),
+			derive_pgas_context(b"paseo", 100, 3).unwrap() !=
+				derive_pgas_context(b"polkadot", 100, 3).unwrap(),
 		],
 		[true; 3],
 	);

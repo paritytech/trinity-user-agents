@@ -123,7 +123,8 @@ fn points_layout(registry: &PortableRegistry, type_id: u32) -> Option<HonourRunt
 		else {
 			return false;
 		};
-		let variants = direction.variants.iter().map(|variant| (variant.index, variant.name.as_str()));
+		let variants =
+			direction.variants.iter().map(|variant| (variant.index, variant.name.as_str()));
 		variants.eq([(0, "Honourable"), (1, "Dishonourable")])
 	};
 	let is_vote = |fields: &[Field<PortableForm>]| {

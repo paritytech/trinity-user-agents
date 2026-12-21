@@ -30,8 +30,9 @@ mod host_accounts;
 mod host_grants;
 mod host_session;
 mod identity;
-pub mod membership;
+mod key_hash;
 pub mod login_failure;
+pub mod membership;
 mod pairing_host;
 mod payment_id;
 mod product_accounts;
@@ -708,7 +709,8 @@ impl ProductConnection {
 			.confirm_permission(UserConfirmationReview::IdentityDisclosure(
 				IdentityDisclosureReview { product_id: self.product_id().clone() },
 			))
-			.await else {
+			.await
+		else {
 			return Ok(PermissionAuthorizationStatus::NotDetermined);
 		};
 		let status = match decision {

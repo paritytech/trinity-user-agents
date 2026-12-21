@@ -2,7 +2,6 @@
 
 mod grant_ring_vrf_signer;
 
-use grant_ring_vrf_signer::GrantRingVrfSigner;
 use super::{
 	ProductConnection,
 	allowances::{AllowanceResource, current_unix_secs},
@@ -50,6 +49,7 @@ use crate::{
 };
 use core::time::Duration;
 use futures::{FutureExt, StreamExt, channel::oneshot, future::BoxFuture, pin_mut};
+use grant_ring_vrf_signer::GrantRingVrfSigner;
 use std::sync::Arc;
 use truapi::{CallContext, CancellationReason, CancellationToken, latest as api};
 use zeroize::Zeroizing;
@@ -1155,7 +1155,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 					)
 					.await?
 			{
-				self.membership.ring_selector(&request.ring_location).await?;
+				self.membership.require_known_ring_location(&request.ring_location).await?;
 				let _lifecycle = self.hold_grant(session, revision)?;
 				let context = context_bytes(&request.context);
 				return Ok(api::ContextualAlias {
@@ -1293,7 +1293,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 			else {
 				return self.holder.register_ring_vrf_key(invocation, request).await;
 			};
-			self.membership.ring_selector(&request.ring).await?;
+			self.membership.require_known_ring_location(&request.ring).await?;
 			let vrf = vrf::load().await?;
 			let public_key = {
 				let _lifecycle = self.hold_grant(session, revision)?;

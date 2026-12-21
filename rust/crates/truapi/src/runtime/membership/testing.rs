@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use futures::executor::block_on;
 use parity_scale_codec::Encode;
-use sp_crypto_hashing::{blake2_128, twox_64, twox_128};
+use sp_crypto_hashing::twox_128;
 use subxt::utils::H256;
 use zeroize::Zeroizing;
 
@@ -16,7 +16,10 @@ use super::{
 use crate::{
 	chain::{Node, serve},
 	chain_runtime::ChainRuntime,
-	runtime::vrf,
+	runtime::{
+		key_hash::{blake2_128_concat, twox_64_concat},
+		vrf,
+	},
 	test_support::PEOPLE_METADATA_WITH_CLEAR,
 };
 
@@ -81,12 +84,12 @@ impl MembersChain {
 
 /// The `Members.Members` entry placing `member` in ring `ring_index`.
 pub fn included_member(member: RingVrfPublicKey, ring_index: u32) -> RawEntry {
-	included_member_in(COLLECTION, member, ring_index)
+	included_member_in_collection(COLLECTION, member, ring_index)
 }
 
 /// The `Members.Members` entry placing `member` in ring `ring_index` of
 /// `collection`.
-pub fn included_member_in(
+pub fn included_member_in_collection(
 	collection: RingCollectionId,
 	member: RingVrfPublicKey,
 	ring_index: u32,
@@ -109,27 +112,27 @@ pub fn suspended_member(member: RingVrfPublicKey) -> RawEntry {
 /// Every entry of ring `ring_index` holding `keys` on pages of
 /// [`PAGE_SIZE`], whose root commits to the first `included` of them.
 pub fn ring(ring_index: u32, keys: &[RingVrfPublicKey], included: u32) -> Vec<RawEntry> {
-	ring_in(COLLECTION, ring_index, keys, included)
+	ring_in_collection(COLLECTION, ring_index, keys, included)
 }
 
 /// Like [`ring`], for ring `ring_index` of `collection`.
-pub fn ring_in(
+pub fn ring_in_collection(
 	collection: RingCollectionId,
 	ring_index: u32,
 	keys: &[RingVrfPublicKey],
 	included: u32,
 ) -> Vec<RawEntry> {
 	let ring = RingKey { collection, ring_index };
-	let header = ring_header_in(ring, keys.len(), included);
+	let header = ring_header_entries(ring, keys.len(), included);
 	let pages = keys.chunks(PAGE_SIZE).zip(0u32..);
-	let page_entries = pages.map(|(page_keys, page)| ring_page_in(ring, page, page_keys));
+	let page_entries = pages.map(|(page_keys, page)| ring_page_entry(ring, page, page_keys));
 	header.into_iter().chain(page_entries).collect()
 }
 
 /// The collection, status and root entries of ring `ring_index`, without
 /// its pages.
 pub fn ring_header(ring_index: u32, total: usize, included: u32) -> Vec<RawEntry> {
-	ring_header_in(RingKey { collection: COLLECTION, ring_index }, total, included)
+	ring_header_entries(RingKey { collection: COLLECTION, ring_index }, total, included)
 }
 
 /// One ring of one collection, as the entries of the tests key it.
@@ -139,7 +142,7 @@ struct RingKey {
 	ring_index: u32,
 }
 
-fn ring_header_in(ring: RingKey, total: usize, included: u32) -> Vec<RawEntry> {
+fn ring_header_entries(ring: RingKey, total: usize, included: u32) -> Vec<RawEntry> {
 	let total = u32::try_from(total).expect("a test ring fits in u32");
 	let collection = collection_with_exponent(ring.collection, 9);
 	vec![collection, ring_status(ring, total, included), ring_root(ring)]
@@ -170,10 +173,10 @@ pub const RING_REVISION: u32 = 7;
 
 /// The `Members.RingKeys` entry of `page` of ring `ring_index`.
 pub fn ring_page(ring_index: u32, page: u32, keys: &[RingVrfPublicKey]) -> RawEntry {
-	ring_page_in(RingKey { collection: COLLECTION, ring_index }, page, keys)
+	ring_page_entry(RingKey { collection: COLLECTION, ring_index }, page, keys)
 }
 
-fn ring_page_in(ring: RingKey, page: u32, keys: &[RingVrfPublicKey]) -> RawEntry {
+fn ring_page_entry(ring: RingKey, page: u32, keys: &[RingVrfPublicKey]) -> RawEntry {
 	let raw_keys: Vec<[u8; 32]> = keys.iter().map(|key| key.0).collect();
 	let hashed = [ring_hashed_key(ring), twox_64_concat(&page.encode())].concat();
 	(map_key("RingKeys", hashed), raw_keys.encode())
@@ -209,21 +212,21 @@ fn map_key(entry: &str, hashed_key: Vec<u8>) -> Vec<u8> {
 	[twox_128(b"Members").to_vec(), twox_128(entry.as_bytes()).to_vec(), hashed_key].concat()
 }
 
-fn blake2_128_concat(key: &[u8]) -> Vec<u8> {
-	[blake2_128(key).as_slice(), key].concat()
-}
-
-fn twox_64_concat(key: &[u8]) -> Vec<u8> {
-	[twox_64(key).as_slice(), key].concat()
+/// A signer for the real key derived from `entropy`.
+pub fn signer_with_entropy(entropy: [u8; 32]) -> EntropyRingVrfSigner {
+	let vrf = block_on(vrf::load()).expect("native builds link the ring-VRF operations");
+	EntropyRingVrfSigner::new(Zeroizing::new(entropy), vrf)
 }
 
 /// A signer for the real key derived from entropy `[seed; 32]`.
 pub fn entropy_signer(seed: u8) -> EntropyRingVrfSigner {
-	let vrf = block_on(vrf::load()).expect("native builds link the ring-VRF operations");
-	EntropyRingVrfSigner::new(Zeroizing::new([seed; 32]), vrf)
+	signer_with_entropy([seed; 32])
 }
 
 /// The real public keys of [`entropy_signer`] for each of `seeds`.
 pub fn entropy_keys(seeds: &[u8]) -> Vec<RingVrfPublicKey> {
-	seeds.iter().map(|seed| entropy_signer(*seed).member_key().expect("a member key")).collect()
+	seeds
+		.iter()
+		.map(|seed| entropy_signer(*seed).member_key().expect("a member key"))
+		.collect()
 }

@@ -27,11 +27,9 @@ use crate::{
 		honour::{HonourRuntime, point_context, subject_context, subject_id},
 		membership::{
 			BEST_BLOCK, EntropyRingVrfSigner, MembersChain, RingVrfPublicKey, RingVrfSigner,
-			included_member_in, ring_in,
+			included_member_in_collection, ring_in_collection, signer_with_entropy,
 		},
-		statement_allowance::{
-			collection::PersonhoodCollection, extension::Metadata, signer_with_entropy,
-		},
+		statement_allowance::{collection::PersonhoodCollection, extension::Metadata},
 	},
 	test_support::{
 		PEOPLE_METADATA, PEOPLE_METADATA_WITH_CLEAR, PEOPLE_METADATA_WITHOUT_HONOUR, people_chain,
@@ -117,8 +115,7 @@ fn up_vote_on_chess(runtime: HonourRuntime) -> String {
 		HonourRuntime::WithClear => &[0],
 	};
 	let vote_time = CHAIN_NOW_MILLIS / 1000 - 86_400;
-	let vote =
-		[variant, &subject, &subject_alias, &[0], &vote_time.to_le_bytes()].concat();
+	let vote = [variant, &subject, &subject_alias, &[0], &vote_time.to_le_bytes()].concat();
 	let changes = [[format!("0x{}", hex::encode(key)), format!("0x{}", hex::encode(vote))]];
 	serde_json::json!([{ "block": "0x01", "changes": changes }]).to_string()
 }
@@ -138,8 +135,8 @@ fn people_ring_with_user() -> MembersChain {
 	let chain = MembersChain::empty();
 	let collection = PersonhoodCollection::People.ring_collection();
 	let member = RingVrfPublicKey(user_member_key());
-	let mut entries = ring_in(collection, 0, &[member], 1);
-	entries.push(included_member_in(collection, member, 0));
+	let mut entries = ring_in_collection(collection, 0, &[member], 1);
+	entries.push(included_member_in_collection(collection, member, 0));
 	chain.store(BEST_BLOCK, entries);
 	chain
 }
@@ -201,7 +198,11 @@ fn host_with_metadata(
 /// and every point of the user is free. It serves every read of one vote up
 /// to its registration.
 fn host_with_user_in_ring() -> StubPlatform {
-	host_on(reads_until_sheet(NO_POINTS).into_iter().chain(reads_until_registration(PEOPLE_METADATA)))
+	host_on(
+		reads_until_sheet(NO_POINTS)
+			.into_iter()
+			.chain(reads_until_registration(PEOPLE_METADATA)),
+	)
 }
 
 /// A signing host with a signed-in user, whose full-person key is in a People
@@ -227,9 +228,11 @@ fn active_host_with_people(
 	chain: &Arc<FakeChain>,
 	people: &MembersChain,
 ) -> (tempfile::TempDir, Arc<SigningHost>, ProductRuntimeHost<WalletAccountHolder>) {
-	let services =
-		crate::runtime::tests::services_on_asset_hub(platform, crate::test_support::UNSERVED_GENESIS);
-	let authority = SigningHost::with_membership(services.clone(), people.prover());
+	let services = crate::runtime::tests::services_on_asset_hub(
+		platform,
+		crate::test_support::UNSERVED_GENESIS,
+	);
+	let authority = SigningHost::with_services_and_membership(services.clone(), people.prover());
 	let people = services.stack().chains().people.into();
 	let registry = crate::runtime::with_honour(crate::durable::DurableRegistry::new(), people);
 	let (dir, engine, _timer) = crate::durable::engine_with(chain, registry);
@@ -457,7 +460,8 @@ fn notice_decline_without_reason() {
 /// user saw a notice that states it, so calling `vote` does not probe votes.
 #[test]
 fn already_voted_after_notice_sheet() {
-	let platform = Arc::new(host_on(reads_until_sheet(&up_vote_on_chess(HonourRuntime::WithoutClear))));
+	let platform =
+		Arc::new(host_on(reads_until_sheet(&up_vote_on_chess(HonourRuntime::WithoutClear))));
 	let (_dir, runtime) = active_runtime(platform.clone());
 
 	let vote_result = vote(&runtime);
@@ -576,7 +580,10 @@ fn clear_call() {
 	};
 	assert_eq!(
 		(hex::encode(&submitted[submitted.len() - call.len()..]), honour_sheets(&platform)),
-		(hex::encode(call), vec![(HonourAction::Clear, HonourSheet::Confirm { removal: Some(removal) })])
+		(
+			hex::encode(call),
+			vec![(HonourAction::Clear, HonourSheet::Confirm { removal: Some(removal) })]
+		)
 	);
 }
 

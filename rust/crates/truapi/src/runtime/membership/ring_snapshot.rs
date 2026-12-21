@@ -34,15 +34,19 @@ impl RingExponent {
 		}
 	}
 
-	/// How many keys a ring of this size holds: `2^e - 257`, as the pallet's
-	/// `RingExponent::ring_capacity` computes it.
-	pub fn ring_capacity(self) -> u32 {
-		let exponent = match self {
+	/// The power of two that names this size class: 9 for [`Self::R2e9`].
+	pub fn power(self) -> u32 {
+		match self {
 			Self::R2e9 => 9,
 			Self::R2e10 => 10,
 			Self::R2e14 => 14,
-		};
-		(1 << exponent) - 257
+		}
+	}
+
+	/// How many keys a ring of this size holds: `2^e - 257`, as the pallet's
+	/// `RingExponent::ring_capacity` computes it.
+	pub fn ring_capacity(self) -> u32 {
+		(1 << self.power()) - 257
 	}
 }
 

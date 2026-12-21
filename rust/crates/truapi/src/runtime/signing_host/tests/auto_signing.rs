@@ -199,7 +199,7 @@ fn kept_key_in_its_own_ring(
 		.expect("verifiable is linked")
 		.member(&entropy)
 		.unwrap();
-	let membership = gated_membership(&chain_with_ring_of(member), ring_read_gate);
+	let membership = gated_membership(&chain_with_member_ring(member), ring_read_gate);
 	let platform =
 		Arc::new(StubPlatform { resource_allocation_confirmed: true, ..StubPlatform::default() });
 	let (services, activation) = signing_runtime_with_membership(platform, membership);

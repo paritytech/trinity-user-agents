@@ -7,7 +7,7 @@
 
 use parity_scale_codec::{Decode, DecodeAll};
 
-use crate::{host_internal::sso_messages::RingVrfError, runtime::membership::RingVrfPublicKey};
+use crate::host_internal::sso_messages::RingVrfError;
 
 #[cfg(not(target_arch = "wasm32"))]
 use truapi_verifiable as module;
@@ -23,6 +23,10 @@ pub const DOMAIN_2E16: u32 = 1 << 16;
 /// Ring-VRF operations, from [`load`].
 #[derive(Clone, Copy)]
 pub struct Vrf(());
+
+/// A member's public ring-VRF key, as a ring lists it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RingVrfPublicKey(pub [u8; 32]);
 
 /// Ring-VRF operations, which native builds link in.
 #[cfg(not(target_arch = "wasm32"))]

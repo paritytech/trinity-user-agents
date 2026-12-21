@@ -6,7 +6,7 @@ use crate::{
 	runtime::membership::{
 		RingExponent,
 		testing::{
-		BEST_BLOCK, COLLECTION, GENESIS, MembersChain, PAGE_SIZE, RING_REVISION, distinct_keys,
+			BEST_BLOCK, COLLECTION, GENESIS, MembersChain, PAGE_SIZE, RING_REVISION, distinct_keys,
 			included_member, onboarding_member, ring, ring_header, ring_page, suspended_member,
 		},
 	},
@@ -16,7 +16,7 @@ const RING_INDEX: u32 = 3;
 
 fn ring_at_best(chain: &MembersChain) -> Result<RingSnapshot, MembersReadError> {
 	let at = chain.block_hash(BEST_BLOCK);
-	block_on(chain.storage().ring_at(GENESIS, at, COLLECTION, RING_INDEX))
+	block_on(chain.storage().read_ring_snapshot(GENESIS, at, COLLECTION, RING_INDEX))
 }
 
 /// A proof must commit to exactly the keys the root holds, in ring order. A
@@ -91,10 +91,12 @@ fn only_an_included_key_has_a_ring_index() {
 	);
 	let storage = chain.storage();
 	let at = chain.block_hash(BEST_BLOCK);
-	let ring_index_of = |member| block_on(storage.ring_index_of(GENESIS, at, COLLECTION, member));
+	let member_ring_index =
+		|member| block_on(storage.member_ring_index(GENESIS, at, COLLECTION, member));
 
-	let indices: Vec<Option<u32>> =
-		[included, onboarding, suspended, absent].map(|member| ring_index_of(member).unwrap()).into();
+	let indices: Vec<Option<u32>> = [included, onboarding, suspended, absent]
+		.map(|member| member_ring_index(member).unwrap())
+		.into();
 
 	assert_eq!(indices, vec![Some(RING_INDEX), None, None, None]);
 }
@@ -122,4 +124,29 @@ fn a_runtime_without_the_members_pallet_has_no_index() {
 		panic!("expected a missing pallet, got {error}");
 	};
 	assert_eq!(chain, GENESIS);
+}
+
+/// The identifiers must address real collections on the live chain: a wrong
+/// identifier or padding finds no ring, and every person would read as a
+/// non-member.
+#[tokio::test]
+#[ignore = "needs network access to the live People chain"]
+async fn both_personhood_collections_have_a_ring_on_the_live_chain() {
+	use crate::{
+		chain::{ChainHeads, bundled_paseo_next_v2, live_chains},
+		runtime::statement_allowance::collection::PersonhoodCollection,
+	};
+
+	let stack = bundled_paseo_next_v2();
+	let people = stack.chain("People").expect("the stack has a People chain");
+	let chain = live_chains([people]);
+	let genesis = H256(people.genesis());
+	let at = chain.heads(genesis).await.expect("the People heads").best.hash;
+	let storage = MembersStorage::new(Arc::new(chain));
+
+	for collection in PersonhoodCollection::ALL {
+		let ring = storage.read_ring_snapshot(genesis, at, collection.ring_collection(), 0).await;
+		let ring = ring.unwrap_or_else(|error| panic!("{collection} has no ring 0: {error}"));
+		println!("live {collection}: ring 0 {:?} with {} keys", ring.exponent, ring.members.len());
+	}
 }

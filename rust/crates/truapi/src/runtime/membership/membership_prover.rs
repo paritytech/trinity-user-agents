@@ -91,7 +91,9 @@ impl From<MembersReadError> for RingVrfError {
 		use MembersReadError::*;
 		match error {
 			PalletMissing { .. } | RingNotFound { .. } => Self::RingNotFound,
-			error @ (IncompleteRing { .. } | Chain(_)) => Self::Unknown { reason: error.to_string() },
+			error @ (IncompleteRing { .. } | Chain(_)) => {
+				Self::Unknown { reason: error.to_string() }
+			},
 		}
 	}
 }
@@ -130,14 +132,32 @@ impl MembershipProver {
 		&self,
 		location: &RingLocation,
 	) -> Result<RingSelector, MembershipProofError> {
-		let chain = H256(location.chain_id);
+		self.require_known_ring_location(location).await?;
 		let collection =
 			location_collection(location).ok_or(MembershipProofError::UnknownRingLocation)?;
-		let pallet_index = self.members.members_pallet_index(chain).await?;
-		if location_pallet_instance(location).is_some_and(|instance| instance != pallet_index) {
+		Ok(RingSelector { chain: H256(location.chain_id), collection, at: None })
+	}
+
+	/// Checks that a product's `location` names a collection of its chain's
+	/// members pallet.
+	///
+	/// Fails with [`MembershipProofError::UnknownRingLocation`] when the
+	/// location names no collection, or a pallet instance other than the
+	/// chain's members pallet.
+	pub async fn require_known_ring_location(
+		&self,
+		location: &RingLocation,
+	) -> Result<(), MembershipProofError> {
+		if location_collection(location).is_none() {
 			return Err(MembershipProofError::UnknownRingLocation);
 		}
-		Ok(RingSelector { chain, collection, at: None })
+		let pallet_index = self.members.members_pallet_index(H256(location.chain_id)).await?;
+		match location_pallet_instance(location) {
+			Some(instance) if instance != pallet_index => {
+				Err(MembershipProofError::UnknownRingLocation)
+			},
+			_ => Ok(()),
+		}
 	}
 
 	/// The ring of `ring` whose root commits to the signer's key, to prove
@@ -153,9 +173,12 @@ impl MembershipProver {
 		let member = signer.member_key()?;
 		let at = self.block_to_read(ring).await?;
 		let not_member = MembershipProofError::NotMember { member, collection: ring.collection };
-		let found = self.members.ring_index_of(ring.chain, at, ring.collection, member).await?;
+		let found = self.members.member_ring_index(ring.chain, at, ring.collection, member).await?;
 		let ring_index = found.ok_or(not_member)?;
-		let snapshot = self.members.ring_at(ring.chain, at, ring.collection, ring_index).await?;
+		let snapshot = self
+			.members
+			.read_ring_snapshot(ring.chain, at, ring.collection, ring_index)
+			.await?;
 		snapshot.require_member(member)?;
 		Ok(snapshot)
 	}

@@ -3,15 +3,14 @@
 use std::sync::Arc;
 
 use futures::future::try_join3;
-use subxt::{
-	client::OnlineClientAtBlock, config::SubstrateConfig, storage::Address, utils::H256,
-};
+use subxt::{client::OnlineClientAtBlock, config::SubstrateConfig, storage::Address, utils::H256};
 
 use super::{
-	RingCollectionId, RingSnapshot, RingVrfPublicKey,
+	RingCollectionId, RingExponent, RingSnapshot, RingVrfPublicKey,
 	members_entries::{
 		MEMBERS_PALLET, MemberPosition, PAGE_EXPONENT_CONSTANT, collection_entry,
-		member_position_entry, page_exponent_constant, ring_keys_page_entry, ring_root_entry, ring_status_entry,
+		member_position_entry, page_exponent_constant, ring_keys_page_entry, ring_root_entry,
+		ring_status_entry,
 	},
 };
 use crate::chain::{StorageEntryName, StorageWatchError, WatchedStorage};
@@ -79,7 +78,7 @@ impl RingAtBlock {
 
 /// What a ring's root commits to, besides its keys.
 struct RingHeader {
-	exponent: super::RingExponent,
+	exponent: RingExponent,
 	included: u32,
 	revision: u32,
 }
@@ -108,7 +107,7 @@ impl MembersStorage {
 	///
 	/// `None` when the key is not placed in a ring: absent, still onboarding,
 	/// or suspended.
-	pub async fn ring_index_of(
+	pub async fn member_ring_index(
 		&self,
 		chain: H256,
 		at: H256,
@@ -127,7 +126,7 @@ impl MembersStorage {
 	/// the ring's root is absent, and with
 	/// [`MembersReadError::IncompleteRing`] when the pages hold fewer keys
 	/// than the root commits to.
-	pub async fn ring_at(
+	pub async fn read_ring_snapshot(
 		&self,
 		chain: H256,
 		at: H256,
@@ -144,7 +143,8 @@ impl MembersStorage {
 	async fn read_ring_header(&self, ring: RingAtBlock) -> Result<RingHeader, MembersReadError> {
 		let RingAtBlock { chain, at, collection, ring_index } = ring;
 		let ring_key = (collection.0, ring_index);
-		let (collections, statuses, roots) = (collection_entry(), ring_status_entry(), ring_root_entry());
+		let (collections, statuses, roots) =
+			(collection_entry(), ring_status_entry(), ring_root_entry());
 		let read_collection = self.read_one(chain, at, &collections, (collection.0,));
 		let read_status = self.read_one(chain, at, &statuses, ring_key);
 		let read_root = self.read_one(chain, at, &roots, ring_key);

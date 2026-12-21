@@ -8,13 +8,16 @@
 
 use std::collections::BTreeSet;
 
-use super::{WalletAccountHolder, allowance::AllowanceAllocationError};
+use super::{
+	WalletAccountHolder,
+	allowance::{AllowanceAllocationError, strongest_membership},
+};
 use crate::{
 	pgas_claims::{BuiltClaim, ClaimBuildError, ClaimSlot, build_claim_in_free_slot},
 	runtime::{
 		authority::{AccountHolder, AuthorityError},
 		statement_allowance::{
-			ChainClient, ChainContext, PersonhoodMembership, StatementAllowanceError,
+			ChainClient, ChainContext, StatementAllowanceError,
 			collection::PersonhoodCollection,
 			pgas::PgasClaim,
 			rpc::RpcClient,
@@ -86,32 +89,24 @@ impl WalletAccountHolder {
 	}
 }
 
-/// The strongest of `memberships`, which `PersonhoodProver::memberships`
-/// lists strongest first.
-fn strongest_membership<'m>(
-	memberships: &'m [PersonhoodMembership<'m>],
-) -> Result<&'m PersonhoodMembership<'m>, AllowanceAllocationError> {
-	memberships
-		.first()
-		.ok_or(AllowanceAllocationError::MissingPersonhoodMembership { resource: "PGAS" })
-}
-
 /// How a claim's policy treats an error: a lost session waits, a person
 /// without a ring or a day without a free slot gives up, and anything else
 /// is asked about again.
 impl From<AllowanceAllocationError> for ClaimBuildError {
 	fn from(error: AllowanceAllocationError) -> Self {
-		use AllowanceAllocationError::{Authority, MissingPersonhoodMembership, StatementAllowance};
+		use AllowanceAllocationError::{
+			Authority, MissingPersonhoodMembership, StatementAllowance,
+		};
 
 		match error {
 			Authority(AuthorityError::Disconnected) |
-			StatementAllowance(StatementAllowanceError::Authority(AuthorityError::Disconnected)) => {
-				ClaimBuildError::NoSession
-			},
+			StatementAllowance(StatementAllowanceError::Authority(
+				AuthorityError::Disconnected,
+			)) => ClaimBuildError::NoSession,
 			MissingPersonhoodMembership { .. } |
-			StatementAllowance(StatementAllowanceError::Slot(SlotError::NoCollectionMembership)) => {
-				ClaimBuildError::NoPersonhood
-			},
+			StatementAllowance(StatementAllowanceError::Slot(
+				SlotError::NoCollectionMembership,
+			)) => ClaimBuildError::NoPersonhood,
 			StatementAllowance(StatementAllowanceError::Slot(SlotError::NoFreePgasSlot {
 				day,
 				max,

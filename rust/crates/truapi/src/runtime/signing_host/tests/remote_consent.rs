@@ -102,7 +102,8 @@ fn remote_account_access_reuses_shared_decisions_and_preserves_their_lifetime() 
 					_ => panic!("unexpected account response"),
 				});
 			}
-			let expected = (expected_status != PermissionAuthorizationStatus::Denied).ok_or(RingVrfError::Rejected);
+			let expected = (expected_status != PermissionAuthorizationStatus::Denied)
+				.ok_or(RingVrfError::Rejected);
 			assert_eq!(
 				(
 					outcomes,

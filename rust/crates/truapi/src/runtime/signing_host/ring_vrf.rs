@@ -26,8 +26,9 @@ pub async fn create_product_proof(
 ) -> Result<HostAccountCreateProofResponse, RingVrfError> {
 	let ring = membership.ring_selector(&request.ring_location).await?;
 	let context = context_bytes(&request.context);
-	let proof =
-		membership.create_ring_vrf_proof(signer, ring, &context, &request.message).await?;
+	let proof = membership
+		.create_ring_vrf_proof(signer, ring, &context, &request.message)
+		.await?;
 	let alias = proof.proof.alias.to_vec();
 	Ok(HostAccountCreateProofResponse {
 		proof: proof.proof.proof,

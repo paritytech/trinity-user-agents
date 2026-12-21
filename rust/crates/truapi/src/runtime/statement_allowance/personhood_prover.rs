@@ -38,7 +38,8 @@ pub struct PersonhoodProver<'a> {
 /// A personhood collection the person can prove membership in: the ring
 /// that holds the key, and the signer of that key.
 pub struct PersonhoodMembership<'a> {
-	/// The collection.
+	/// The collection the person proves membership in, which callers name in
+	/// the extrinsic they build from this membership.
 	pub collection: PersonhoodCollection,
 	/// The ring of the collection whose root holds the key.
 	pub ring: RingSnapshot,
@@ -80,7 +81,9 @@ impl<'a> PersonhoodProver<'a> {
 		&self,
 		collection: PersonhoodCollection,
 	) -> Result<Box<dyn RingVrfSigner + '_>, StatementAllowanceError> {
-		self.keys.signer(collection).ok_or_else(|| SlotError::NoCollectionMembership.into())
+		self.keys
+			.signer(collection)
+			.ok_or_else(|| SlotError::NoCollectionMembership.into())
 	}
 
 	/// The membership in `collection`, or `None` when the person has none.
@@ -140,7 +143,11 @@ impl<'m> MembershipSearch<'m> {
 		Ok(())
 	}
 
-	fn remember_failure(&mut self, collection: PersonhoodCollection, error: StatementAllowanceError) {
+	fn remember_failure(
+		&mut self,
+		collection: PersonhoodCollection,
+		error: StatementAllowanceError,
+	) {
 		warn!(%collection, %error, "could not resolve this collection");
 		self.first_failure.get_or_insert(error);
 	}
@@ -190,7 +197,9 @@ pub struct FixedPersonhoodKeys {
 impl FixedPersonhoodKeys {
 	/// Keys for each collection of `candidates`, once the ring-VRF module is
 	/// loaded.
-	pub async fn load(candidates: Vec<CollectionCandidate>) -> Result<Self, StatementAllowanceError> {
+	pub async fn load(
+		candidates: Vec<CollectionCandidate>,
+	) -> Result<Self, StatementAllowanceError> {
 		let vrf = vrf::load().await.map_err(RingVrfSignerError::Vrf)?;
 		Ok(Self { candidates, vrf })
 	}
@@ -198,7 +207,8 @@ impl FixedPersonhoodKeys {
 
 impl PersonhoodKeys for FixedPersonhoodKeys {
 	fn signer(&self, collection: PersonhoodCollection) -> Option<Box<dyn RingVrfSigner + '_>> {
-		let candidate = self.candidates.iter().find(|candidate| candidate.collection == collection)?;
+		let candidate =
+			self.candidates.iter().find(|candidate| candidate.collection == collection)?;
 		let entropy = Zeroizing::new(candidate.entropy);
 		Some(Box::new(EntropyRingVrfSigner::new(entropy, self.vrf)))
 	}
@@ -223,6 +233,8 @@ impl From<MembershipProofError> for StatementAllowanceError {
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-pub mod testing;
+mod testing;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub use testing::{fixed_prover, lone_membership};
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;

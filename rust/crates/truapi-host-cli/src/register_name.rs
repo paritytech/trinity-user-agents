@@ -133,7 +133,6 @@ pub async fn register_name(config: &RegisterNameConfig) -> Result<()> {
 	let members = membership.ring.members.len();
 	debug!(ring_index, revision, members, "full-person ring resolved");
 
-	// Reading Asset Hub metadata.
 	let chains = CliChainProvider::new(&config.network);
 	let asset_hub_location = chains.location(config.network.genesis().asset_hub);
 	let ah_rpc = RpcClient::new(

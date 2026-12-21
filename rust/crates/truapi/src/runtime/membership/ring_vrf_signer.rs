@@ -4,11 +4,10 @@
 use zeroize::Zeroizing;
 
 use super::RingExponent;
-use crate::{host_internal::sso_messages::RingVrfError, runtime::vrf::Vrf};
-
-/// A member's public ring-VRF key, as a ring lists it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct RingVrfPublicKey(pub [u8; 32]);
+use crate::{
+	host_internal::sso_messages::RingVrfError,
+	runtime::vrf::{RingVrfPublicKey, Vrf},
+};
 
 /// Holds one ring-VRF secret and proves with it. The secret never leaves the
 /// implementation.
@@ -57,6 +56,9 @@ pub struct RingVrfMultiContextProof {
 	/// The key's alias in each context, in their order.
 	pub aliases: Vec<[u8; 32]>,
 }
+
+/// The length of a single-context ring-VRF proof.
+const SINGLE_CONTEXT_PROOF_LEN: usize = 785;
 
 /// Why a signer could not use its secret.
 #[derive(Debug, thiserror::Error)]
@@ -110,6 +112,7 @@ impl RingVrfSigner for EntropyRingVrfSigner {
 		let (member, domain) = (self.member_key()?, exponent.domain_size());
 		let (proof, alias) =
 			self.vrf.prove(&self.entropy, domain, &member.0, ring, context, message)?;
+		require_proof_length(&proof, 1)?;
 		Ok(RingVrfProof { proof, alias })
 	}
 
@@ -129,8 +132,27 @@ impl RingVrfSigner for EntropyRingVrfSigner {
 			contexts,
 			message,
 		)?;
+		require_proof_length(&proof, contexts.len())?;
 		Ok(RingVrfMultiContextProof { proof, aliases })
 	}
+}
+
+/// The length of a ring-VRF proof over `context_count` contexts: 785 bytes,
+/// and 32 more for each context after the first.
+fn expected_proof_length(context_count: usize) -> usize {
+	SINGLE_CONTEXT_PROOF_LEN + 32 * context_count.saturating_sub(1)
+}
+
+/// Fails when `proof` is not as long as a proof over `context_count`
+/// contexts, which a mismatched ring-VRF module would produce and the chain
+/// would reject.
+fn require_proof_length(proof: &[u8], context_count: usize) -> Result<(), RingVrfSignerError> {
+	let expected = expected_proof_length(context_count);
+	if proof.len() == expected {
+		return Ok(());
+	}
+	let reason = format!("ring-VRF proof is {} bytes, expected {expected}", proof.len());
+	Err(RingVrfSignerError::Vrf(RingVrfError::Unknown { reason }))
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

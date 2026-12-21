@@ -83,3 +83,24 @@ fn a_multi_context_proof_verifies_over_every_context() {
 
 	assert_eq!(verified.map(|aliases| aliases.to_vec()), Ok(made.aliases));
 }
+
+/// A ring-VRF module that does not match the runtime can return a proof of
+/// another length. The chain would reject it, so the signer refuses it first
+/// and names both lengths.
+#[test]
+fn a_proof_of_the_wrong_length_is_refused() {
+	let short_proof = vec![0u8; 784];
+
+	let error = require_proof_length(&short_proof, 1).unwrap_err();
+
+	let RingVrfSignerError::Vrf(RingVrfError::Unknown { reason }) = error else {
+		panic!("expected an unknown ring-VRF failure, got {error}");
+	};
+	assert_eq!(reason, "ring-VRF proof is 784 bytes, expected 785");
+}
+
+/// Each context after the first adds its 32-byte output to the proof.
+#[test]
+fn a_proof_over_three_contexts_is_longer_by_two_outputs() {
+	assert_eq!(expected_proof_length(3), 849);
+}

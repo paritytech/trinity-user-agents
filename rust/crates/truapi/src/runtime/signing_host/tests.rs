@@ -190,7 +190,7 @@ fn full_person_key_handle() -> v01::ProductAccountId {
 const RING_INDEX: u32 = 7;
 
 /// A chain whose ring [`RING_INDEX`] of [`COLLECTION`] holds `member` alone.
-fn chain_with_ring_of(member: [u8; 32]) -> MembersChain {
+fn chain_with_member_ring(member: [u8; 32]) -> MembersChain {
 	let chain = MembersChain::empty();
 	let member = RingVrfPublicKey(member);
 	let mut entries = ring(RING_INDEX, &[member], 1);
@@ -251,7 +251,7 @@ fn full_person_member() -> [u8; 32] {
 
 /// A prover over a chain whose ring holds the full-person key of `ENTROPY`.
 fn full_person_membership() -> MembershipProver {
-	chain_with_ring_of(full_person_member()).prover()
+	chain_with_member_ring(full_person_member()).prover()
 }
 
 /// Seed `owner`'s cached manifest so a grant lookup resolves without a
@@ -492,7 +492,7 @@ fn a_consented_alias_read_warns_nobody() {
 	// Cached, so no failed chain lookup warns on the way.
 	cache_grant(&platform, "peopl.dot", r#"{"someone-else":["context"]}"#);
 	let authority =
-		SigningHost::new_with_membership(platform.clone(), full_person_membership());
+		SigningHost::on_test_stack_with_membership(platform.clone(), full_person_membership());
 	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let session = authority.accounts().current_session().expect("active session");
@@ -1390,7 +1390,7 @@ fn signing_runtime_with_membership(
 	platform: Arc<StubPlatform>,
 	membership: MembershipProver,
 ) -> (Arc<RuntimeServices>, Arc<SigningHost>) {
-	let authority = SigningHost::new_with_membership(platform, membership);
+	let authority = SigningHost::on_test_stack_with_membership(platform, membership);
 	(authority.services.clone(), authority)
 }
 
@@ -1495,8 +1495,7 @@ fn with_the_owners_kept_key(trusted_products: &str) -> (Arc<SigningHost>, Author
 		Arc::new(StubPlatform { resource_allocation_confirmed: true, ..StubPlatform::default() });
 	cache_grant(&platform, "peopl.dot", trusted_products);
 	cache_grant(&platform, "bank.dot", "{}");
-	let (services, authority) =
-		signing_runtime_with_membership(platform, full_person_membership());
+	let (services, authority) = signing_runtime_with_membership(platform, full_person_membership());
 	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	grant_auto_signing(&product_runtime_for(services, authority.clone(), "peopl.dot"));
@@ -1806,7 +1805,7 @@ fn register_full_person_key(
 fn ring_alias_and_proof_share_the_explicit_registered_key() {
 	let membership = full_person_membership();
 	let platform: Arc<dyn crate::platform::Platform> = Arc::new(StubPlatform::default());
-	let authority = SigningHost::new_with_membership(platform, membership);
+	let authority = SigningHost::on_test_stack_with_membership(platform, membership);
 	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let session = authority.accounts().current_session().expect("active session");
@@ -1854,9 +1853,9 @@ fn ring_alias_and_proof_share_the_explicit_registered_key() {
 #[test]
 fn a_product_proof_whose_wallet_disconnects_is_refused() {
 	let (release, gate) = futures::channel::oneshot::channel();
-	let membership = gated_membership(&chain_with_ring_of(full_person_member()), Some(gate));
+	let membership = gated_membership(&chain_with_member_ring(full_person_member()), Some(gate));
 	let platform: Arc<dyn crate::platform::Platform> = Arc::new(StubPlatform::default());
-	let authority = SigningHost::new_with_membership(platform, membership);
+	let authority = SigningHost::on_test_stack_with_membership(platform, membership);
 	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let session = authority.accounts().current_session().expect("active session");
@@ -1887,7 +1886,7 @@ fn a_product_proof_whose_wallet_disconnects_is_refused() {
 #[test]
 fn alias_checks_the_exact_registry_ring_before_resolving_it() {
 	let platform: Arc<dyn crate::platform::Platform> = Arc::new(StubPlatform::default());
-	let authority = SigningHost::new_with_membership(platform, full_person_membership());
+	let authority = SigningHost::on_test_stack_with_membership(platform, full_person_membership());
 	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let session = authority.accounts().current_session().expect("active session");
@@ -1919,7 +1918,7 @@ fn alias_checks_the_exact_registry_ring_before_resolving_it() {
 fn foreign_alias_prompts_but_foreign_proof_is_refused_without_a_prompt() {
 	let platform = Arc::new(StubPlatform::default());
 	let authority =
-		SigningHost::new_with_membership(platform.clone(), full_person_membership());
+		SigningHost::on_test_stack_with_membership(platform.clone(), full_person_membership());
 	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let session = authority.accounts().current_session().expect("active session");
@@ -1970,7 +1969,7 @@ fn cross_product_alias_reuses_persisted_account_access_grant() {
 	let platform =
 		Arc::new(StubPlatform { account_access_confirmed: true, ..StubPlatform::default() });
 	let authority =
-		SigningHost::new_with_membership(platform.clone(), full_person_membership());
+		SigningHost::on_test_stack_with_membership(platform.clone(), full_person_membership());
 	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let session = authority.accounts().current_session().expect("active session");

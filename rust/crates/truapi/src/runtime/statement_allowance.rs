@@ -10,9 +10,8 @@ mod authorizers;
 pub mod collection;
 pub mod extension;
 pub mod extrinsic;
-mod key_hash;
-pub mod pgas;
 mod personhood_prover;
+pub mod pgas;
 pub mod proof;
 pub mod renewal;
 pub mod rpc;
@@ -35,7 +34,7 @@ pub use personhood_prover::{
 };
 /// Personhood keys and memberships for tests.
 #[cfg(all(test, not(target_arch = "wasm32")))]
-pub use personhood_prover::testing::{fixed_prover, membership_of, signer_with_entropy};
+pub use personhood_prover::{fixed_prover, lone_membership};
 pub use view::ViewFunctionError;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -58,7 +57,10 @@ use tracing::{debug, warn};
 use collection::PersonhoodCollection;
 use subxt::utils::H256;
 
-use crate::chain::ExtrinsicService;
+use crate::{
+	chain::ExtrinsicService,
+	runtime::{key_hash::blake2_128_concat, membership::MembershipProofError},
+};
 use extension::{Metadata, MetadataError};
 use rpc::RpcClient;
 use slot::{SlotError, SlotSelection};
@@ -85,7 +87,7 @@ pub enum StatementAllowanceError {
 	ChainState(#[from] ChainStateError),
 	/// The person's ring could not be read, or does not hold the key.
 	#[error(transparent)]
-	Membership(crate::runtime::membership::MembershipProofError),
+	Membership(MembershipProofError),
 	/// Slot context, alias, or free-slot selection failed.
 	#[error(transparent)]
 	Slot(#[from] slot::SlotError),
@@ -1148,7 +1150,7 @@ fn bulletin_authorization_key(target: &[u8; 32]) -> Vec<u8> {
 	[
 		twox_128(b"TransactionStorage").as_slice(),
 		twox_128(b"Authorizations").as_slice(),
-		&key_hash::blake2_128_concat(&scope),
+		&blake2_128_concat(&scope),
 	]
 	.concat()
 }

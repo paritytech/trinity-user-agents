@@ -8,8 +8,8 @@
 use super::*;
 use std::sync::Mutex;
 
-use futures::{FutureExt, StreamExt, channel::oneshot};
 use frame_metadata::{RuntimeMetadata, RuntimeMetadataPrefixed};
+use futures::{FutureExt, StreamExt, channel::oneshot};
 use parity_scale_codec::{Decode, Encode};
 use serde_json::{Value, json};
 use sp_crypto_hashing::twox_128;
@@ -17,8 +17,7 @@ use sp_crypto_hashing::twox_128;
 use crate::{
 	chain::Node,
 	host_internal::sso_messages::{
-		self, OnExistingAllowancePolicy, SsoAllocatedResource, SsoAllocationOutcome, Withdrawal,
-		v1,
+		self, OnExistingAllowancePolicy, SsoAllocatedResource, SsoAllocationOutcome, Withdrawal, v1,
 	},
 	host_logic::root_entropy::RootEntropy,
 	platform::CoreStorage,
@@ -26,9 +25,9 @@ use crate::{
 		StatementRenewalTarget,
 		allowances::AllowanceResource,
 		authority::AccountGrantOutcome,
+		membership::{RingVrfSigner, signer_with_entropy},
 		signing_host::wallet_account_holder::{UndeliveredGrant, UndeliveredGrantKind},
-		membership::RingVrfSigner,
-		statement_allowance::{BulletinAuthorization, signer_with_entropy, slot},
+		statement_allowance::{BulletinAuthorization, slot},
 	},
 	test_support::{MemoryCoreStorage, RpcResponder},
 };
@@ -101,7 +100,8 @@ fn period() -> u32 {
 /// Bulletin authorization read, and nothing else, carries.
 fn bulletin_authorization_prefix() -> &'static str {
 	let prefix =
-		[twox_128(b"TransactionStorage").as_slice(), twox_128(b"Authorizations").as_slice()].concat();
+		[twox_128(b"TransactionStorage").as_slice(), twox_128(b"Authorizations").as_slice()]
+			.concat();
 	Box::leak(hex::encode(prefix).into_boxed_str())
 }
 
@@ -216,8 +216,9 @@ impl PeopleChain {
 				vec![response(hex_value(vec![0; 32]))]
 			},
 			"state_call" if params[0] == "RuntimeViewFunction_execute_view_function" => {
-				let call = hex::decode(params[1].as_str().expect("a call").trim_start_matches("0x"))
-					.expect("a hex call");
+				let call =
+					hex::decode(params[1].as_str().expect("a call").trim_start_matches("0x"))
+						.expect("a hex call");
 				let output = if call.starts_with(&self.long_term_storage_claims_view) {
 					u8::try_from(SLOTS_PER_PERIOD).expect("a small budget").encode()
 				} else {
@@ -357,7 +358,10 @@ fn host_with(
 	let platform = Arc::new(StubPlatform {
 		resource_allocation_confirmed: true,
 		rpc_responder: Some(PeopleChain::responder(chain)),
-		rpc_method_gates: Arc::new(Mutex::new(vec![("author_submitAndWatchExtrinsic", submit_gate)])),
+		rpc_method_gates: Arc::new(Mutex::new(vec![(
+			"author_submitAndWatchExtrinsic",
+			submit_gate,
+		)])),
 		core_storage_override: Some(storage),
 		// Registration is an authorized extrinsic, which only V5 can carry.
 		transaction_extension_versions: crate::platform::ExtensionVersionMap {
@@ -395,7 +399,9 @@ fn allocation_request(resource: v01::AllocatableResource) -> HostRequestResource
 fn allocation_request_for(
 	resources: Vec<v01::AllocatableResource>,
 ) -> HostRequestResourceAllocationRequest {
-	HostRequestResourceAllocationRequest::V1(v01::HostRequestResourceAllocationRequest { resources })
+	HostRequestResourceAllocationRequest::V1(v01::HostRequestResourceAllocationRequest {
+		resources,
+	})
 }
 
 /// Wait until `condition` holds.
@@ -435,7 +441,11 @@ async fn once_sent(platform: &StubPlatform, fragment: &str, then: impl FnOnce())
 
 /// How many allocations the person has been asked to approve.
 fn approvals(platform: &StubPlatform) -> usize {
-	platform.resource_allocation_reviews.lock().expect("review list mutex poisoned").len()
+	platform
+		.resource_allocation_reviews
+		.lock()
+		.expect("review list mutex poisoned")
+		.len()
 }
 
 /// How many slot table scans the host has sent.
@@ -504,7 +514,9 @@ fn settled_records(signing_host: &SigningHost) -> HostRecords {
 }
 
 fn renewal_target() -> StatementRenewalTarget {
-	StatementRenewalTarget::ProductStatementAllowance { product_id: ProductId::for_test(PRODUCT_ID) }
+	StatementRenewalTarget::ProductStatementAllowance {
+		product_id: ProductId::for_test(PRODUCT_ID),
+	}
 }
 
 /// The grant `signing_host`'s wallet owes the product for `kind`.
@@ -713,7 +725,11 @@ fn withdrawn_before_submit(
 	let chain = Arc::new(Mutex::new(PeopleChain::new()));
 	let (platform, _services, signing_host) = host_on(&chain, open_gate());
 	let (release, gate) = oneshot::channel();
-	platform.rpc_method_gates.lock().expect("gate mutex poisoned").push((gated, gate));
+	platform
+		.rpc_method_gates
+		.lock()
+		.expect("gate mutex poisoned")
+		.push((gated, gate));
 	let connection = connection(&signing_host, PRODUCT_ID);
 	let session = signing_host.wallet.current_session().expect("a session is active");
 	let cancel = truapi::CancellationToken::default();
@@ -763,7 +779,11 @@ fn a_withdrawal_before_the_registration_submits_spends_nothing() {
 		(submitted(&chain), host_records(&signing_host)),
 		(
 			Vec::new(),
-			HostRecords { renewal_targets: Vec::new(), allowance_kept: false, undelivered: Vec::new() }
+			HostRecords {
+				renewal_targets: Vec::new(),
+				allowance_kept: false,
+				undelivered: Vec::new()
+			}
 		),
 	);
 }
@@ -1033,7 +1053,12 @@ fn a_withdrawal_before_the_bulletin_submit_leaves_the_delivered_statement_slot_o
 
 	let state = chain.lock().expect("chain mutex poisoned");
 	assert_eq!(
-		(outcomes, state.registered, state.bulletin_claims, host_records(&signing_host).undelivered),
+		(
+			outcomes,
+			state.registered,
+			state.bulletin_claims,
+			host_records(&signing_host).undelivered
+		),
 		(
 			vec![v01::AllocationOutcome::Allocated, v01::AllocationOutcome::Allocated],
 			1,
@@ -1072,9 +1097,11 @@ fn a_session_ending_during_registration_leaves_the_slot_owed() {
 	assert_eq!(
 		(outcome, submitted(&chain).len(), host_records_of_ended(&signing_host)),
 		(
-			Ok(HostRequestResourceAllocationResponse::V1(v01::HostRequestResourceAllocationResponse {
-				outcomes: vec![v01::AllocationOutcome::NotAvailable],
-			})),
+			Ok(HostRequestResourceAllocationResponse::V1(
+				v01::HostRequestResourceAllocationResponse {
+					outcomes: vec![v01::AllocationOutcome::NotAvailable],
+				}
+			)),
 			1,
 			vec![UndeliveredGrant::new(
 				&session,
@@ -1117,9 +1144,11 @@ fn a_bulletin_authorization_unreadable_after_the_claim_leaves_the_allowance_owed
 	assert_eq!(
 		(outcome, submitted(&chain).len(), host_records(&signing_host).undelivered),
 		(
-			Ok(HostRequestResourceAllocationResponse::V1(v01::HostRequestResourceAllocationResponse {
-				outcomes: vec![v01::AllocationOutcome::NotAvailable],
-			})),
+			Ok(HostRequestResourceAllocationResponse::V1(
+				v01::HostRequestResourceAllocationResponse {
+					outcomes: vec![v01::AllocationOutcome::NotAvailable],
+				}
+			)),
 			1,
 			vec![owed(&signing_host, UndeliveredGrantKind::Bulletin)],
 		),
@@ -1254,7 +1283,9 @@ fn an_allocation_of_another_grant_does_not_wait_on_an_in_flight_registration() {
 				allocation_request(v01::AllocatableResource::BulletinAllowance),
 			);
 			let release = once_sent(&platform, bulletin_authorization_prefix(), || {
-				release.send(()).expect("the statement registration is still held at its submit");
+				release
+					.send(())
+					.expect("the statement registration is still held at its submit");
 			});
 			futures::join!(second, release).0
 		};

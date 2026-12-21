@@ -37,9 +37,9 @@ impl WalletRingVrfKey {
 
 /// The personhood keys of the wallet a call began under.
 ///
-/// Both collections' keys are always offered; which ones the person belongs
-/// to is settled on chain, not by local state, so the two hosts never
-/// disagree.
+/// It offers a key for both collections. The chain decides which of them
+/// holds the person, not local state. So the signing host and the paired host
+/// never disagree about it.
 pub struct WalletPersonhoodKeys<'a> {
 	wallet: &'a WalletAccountHolder,
 	session: &'a AuthoritySession,

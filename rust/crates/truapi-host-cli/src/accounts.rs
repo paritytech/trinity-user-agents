@@ -726,7 +726,9 @@ async fn held_collections(
 	attempt: usize,
 ) -> Option<String> {
 	match personhood.memberships(&PersonhoodCollection::ALL).await {
-		Ok(memberships) if !memberships.is_empty() => Some(held(&memberships)),
+		Ok(memberships) if !memberships.is_empty() => {
+			Some(comma_separated_collections(&memberships))
+		},
 		Ok(_) => None,
 		Err(err) => {
 			warn!(attempt, error = %err, "could not read personhood rings");
@@ -746,7 +748,7 @@ fn show_ring_wait(detail: String) {
 }
 
 /// The collections of `memberships`, comma separated.
-fn held(memberships: &[alloc::PersonhoodMembership<'_>]) -> String {
+fn comma_separated_collections(memberships: &[alloc::PersonhoodMembership<'_>]) -> String {
 	let collections: Vec<String> =
 		memberships.iter().map(|membership| membership.collection.to_string()).collect();
 	collections.join(", ")

@@ -72,10 +72,9 @@ mod honour {
 		host_logic::root_entropy::RootEntropy,
 		platform::{HonourNotice, HonourSheet},
 		runtime::{
-			LocalActivation,
-			sso_service::Dispatch,
-			SigningHost,
+			LocalActivation, SigningHost,
 			membership::MembersChain,
+			sso_service::Dispatch,
 			tests::{ENTROPY, services_on_asset_hub},
 		},
 		test_support::{PEOPLE_METADATA, StubPlatform, UNSERVED_GENESIS, people_chain},
@@ -92,7 +91,10 @@ mod honour {
 		});
 		// No People ring holds the user's key.
 		let services = services_on_asset_hub(platform.clone(), UNSERVED_GENESIS);
-		let authority = SigningHost::with_membership(services.clone(), MembersChain::empty().prover());
+		let authority = SigningHost::with_services_and_membership(
+			services.clone(),
+			MembersChain::empty().prover(),
+		);
 		let (_dir, db) = crate::store::open_temporary_core_db();
 		let engine = crate::durable::engine_on(db, crate::durable::DurableRegistry::new());
 		assert!(services.install_durable_engine(engine));

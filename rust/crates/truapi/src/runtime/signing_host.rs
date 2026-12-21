@@ -29,10 +29,7 @@ use crate::{
 	BackgroundTask,
 	chain::WatchedStorage,
 	host_logic::session::SessionState,
-	runtime::{
-		auth_state::AuthStateMachine,
-		membership::MembershipProver,
-	},
+	runtime::{auth_state::AuthStateMachine, membership::MembershipProver},
 };
 
 /// The network suffix the unit tests configure their signing host for. `dot`
@@ -146,7 +143,7 @@ impl SigningHost {
 
 	/// A host over `services` whose ring proofs go through `membership`.
 	#[cfg(test)]
-	pub fn with_membership(
+	pub fn with_services_and_membership(
 		services: Arc<RuntimeServices>,
 		membership: MembershipProver,
 	) -> Arc<Self> {
@@ -156,7 +153,10 @@ impl SigningHost {
 
 	/// A host on the test stack whose ring proofs go through `membership`.
 	#[cfg(test)]
-	fn new_with_membership(platform: Arc<dyn Platform>, membership: MembershipProver) -> Arc<Self> {
+	fn on_test_stack_with_membership(
+		platform: Arc<dyn Platform>,
+		membership: MembershipProver,
+	) -> Arc<Self> {
 		let services = RuntimeServices::new(
 			platform,
 			crate::platform::HostInfo {
@@ -168,7 +168,7 @@ impl SigningHost {
 			crate::test_support::test_stack(TEST_NETWORK_SUFFIX, [0; 32], [0xbb; 32], [0xcc; 32]),
 			crate::Spawner::for_test(),
 		);
-		Self::with_membership(services, membership)
+		Self::with_services_and_membership(services, membership)
 	}
 
 	/// Incoming SSO for this host's wallet, answered by its runtime.

@@ -60,8 +60,14 @@ async fn wait_until_ring_revision_imported(
 	let PgasClaim { asset_hub_rpc, asset_hub_metadata, membership, .. } = *params;
 	let ring = &membership.ring;
 	let collection = membership.collection;
-	await_ring_revision(asset_hub_rpc, asset_hub_metadata, collection, ring.ring_index, ring.revision)
-		.await
+	await_ring_revision(
+		asset_hub_rpc,
+		asset_hub_metadata,
+		collection,
+		ring.ring_index,
+		ring.revision,
+	)
+	.await
 }
 
 /// The first unclaimed slot index of `day` that `excluded` does not list.

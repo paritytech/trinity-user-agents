@@ -445,7 +445,7 @@ fn scripted_registration_with(
 	let metadata = test_fixtures::people();
 	let extrinsics = test_fixtures::people_extrinsics();
 	let target_chain = test_fixtures::people_target(&extrinsics);
-	let membership = membership_of(PersonhoodCollection::LitePeople, [0x11; 32]);
+	let membership = lone_membership(PersonhoodCollection::LitePeople, [0x11; 32]);
 
 	// The slot scan, then the post-submit verification read.
 	let mut responses = vec!["null"; free_slots];
@@ -473,7 +473,7 @@ fn scripted_registration_with(
 
 /// Both collections, People first, with a distinct entropy each.
 fn pooled_memberships() -> [PersonhoodMembership<'static>; 2] {
-	pooled_candidates().map(|candidate| membership_of(candidate.collection, candidate.entropy))
+	pooled_candidates().map(|candidate| lone_membership(candidate.collection, candidate.entropy))
 }
 
 /// One occupied slot entry.
@@ -631,7 +631,8 @@ fn a_full_people_table_falls_back_to_a_free_lite_people_slot() {
 #[test]
 fn a_free_people_slot_is_preferred_to_a_free_lite_people_slot() {
 	let target = [0x22; 32];
-	let mut responses = tables(std::iter::repeat_n(None, 20).collect(), std::iter::repeat_n(None, 10).collect());
+	let mut responses =
+		tables(std::iter::repeat_n(None, 20).collect(), std::iter::repeat_n(None, 10).collect());
 	responses.push(occupied(target, 5_000));
 
 	let (outcome, _) = scripted_pooled(responses, target, &[], true);
@@ -741,10 +742,7 @@ fn exhaustion_names_the_summed_budget() {
 	let err = outcome.expect_err("a full pool cannot register");
 	std::assert_matches!(
 		err,
-		StatementAllowanceError::Slot(SlotError::NoFreeStatementStoreSlot {
-			period: 7,
-			max: 30
-		}),
+		StatementAllowanceError::Slot(SlotError::NoFreeStatementStoreSlot { period: 7, max: 30 }),
 		"expected the pooled budget of 20 + 10: {err:?}"
 	);
 }
@@ -797,10 +795,7 @@ fn a_pooled_takeover_does_not_evict_a_second_slot_on_retry() {
 	// Exhaustion, not a second eviction, and it names the pooled budget.
 	std::assert_matches!(
 		err,
-		StatementAllowanceError::Slot(SlotError::NoFreeStatementStoreSlot {
-			period: 7,
-			max: 30
-		}),
+		StatementAllowanceError::Slot(SlotError::NoFreeStatementStoreSlot { period: 7, max: 30 }),
 		"a retry after a takeover should give up rather than evict again: {err:?}"
 	);
 }
@@ -812,7 +807,8 @@ fn a_pooled_takeover_does_not_evict_a_second_slot_on_retry() {
 fn a_retry_from_a_free_slot_still_names_the_summed_budget() {
 	let target = [0x22; 32];
 	// Both tables free, so the first choice is a free People slot.
-	let mut responses = tables(std::iter::repeat_n(None, 20).collect(), std::iter::repeat_n(None, 10).collect());
+	let mut responses =
+		tables(std::iter::repeat_n(None, 20).collect(), std::iter::repeat_n(None, 10).collect());
 	// The rescan the duplicate-submit retry performs: People is now full
 	// and every slot is inside its cooldown.
 	responses.extend((0..20).map(|_| occupied([0x99; 32], 9_999_999)));
@@ -823,10 +819,7 @@ fn a_retry_from_a_free_slot_still_names_the_summed_budget() {
 
 	std::assert_matches!(
 		err,
-		StatementAllowanceError::Slot(SlotError::NoFreeStatementStoreSlot {
-			period: 7,
-			max: 30
-		}),
+		StatementAllowanceError::Slot(SlotError::NoFreeStatementStoreSlot { period: 7, max: 30 }),
 		"expected the pooled budget of 20 + 10, not one branch's share: {err:?}"
 	);
 }
@@ -847,10 +840,7 @@ fn on_demand_allocation_reports_exhaustion_rather_than_evicting() {
 	let err = outcome.expect_err("a full pool cannot allocate without evicting");
 	std::assert_matches!(
 		err,
-		StatementAllowanceError::Slot(SlotError::NoFreeStatementStoreSlot {
-			period: 7,
-			max: 30
-		}),
+		StatementAllowanceError::Slot(SlotError::NoFreeStatementStoreSlot { period: 7, max: 30 }),
 		"unexpected error: {err:?}"
 	);
 	assert!(
@@ -921,7 +911,7 @@ fn a_full_table_replaces_the_oldest_replaceable_slot() {
 	let metadata = test_fixtures::people();
 	let extrinsics = test_fixtures::people_extrinsics();
 	let target_chain = test_fixtures::people_target(&extrinsics);
-	let membership = membership_of(PersonhoodCollection::LitePeople, [0x11; 32]);
+	let membership = lone_membership(PersonhoodCollection::LitePeople, [0x11; 32]);
 
 	// Ten occupied slots where seq 3 is the oldest, the chain clock, then the
 	// post-submit verification read.
@@ -953,7 +943,8 @@ fn a_full_table_replaces_the_oldest_replaceable_slot() {
 	));
 
 	std::assert_matches!(
-		outcome.unwrap(), RegistrationOutcome::Registered { seq: 3, .. },
+		outcome.unwrap(),
+		RegistrationOutcome::Registered { seq: 3, .. },
 		"the oldest occupied slot should have been replaced",
 	);
 }
@@ -965,7 +956,7 @@ fn a_duplicate_submit_retry_does_not_take_over_a_second_slot() {
 	let metadata = test_fixtures::people();
 	let extrinsics = test_fixtures::people_extrinsics();
 	let target_chain = test_fixtures::people_target(&extrinsics);
-	let membership = membership_of(PersonhoodCollection::LitePeople, [0x11; 32]);
+	let membership = lone_membership(PersonhoodCollection::LitePeople, [0x11; 32]);
 
 	// Ten occupied slots of differing age, the chain clock. The submission
 	// then fails as a duplicate, and the rescan would otherwise pick a second
@@ -1010,7 +1001,7 @@ fn a_refused_takeover_is_named() {
 	let metadata = test_fixtures::people();
 	let extrinsics = test_fixtures::people_extrinsics();
 	let target_chain = test_fixtures::people_target(&extrinsics);
-	let membership = membership_of(PersonhoodCollection::LitePeople, [0x11; 32]);
+	let membership = lone_membership(PersonhoodCollection::LitePeople, [0x11; 32]);
 
 	let mut owned: Vec<String> =
 		(0..10u64).map(|seq| slot_entry_since([0x99; 32], 1_000 + seq)).collect();
@@ -1045,7 +1036,7 @@ fn a_full_table_within_the_cooldown_still_fails() {
 	let metadata = test_fixtures::people();
 	let extrinsics = test_fixtures::people_extrinsics();
 	let target_chain = test_fixtures::people_target(&extrinsics);
-	let membership = membership_of(PersonhoodCollection::LitePeople, [0x11; 32]);
+	let membership = lone_membership(PersonhoodCollection::LitePeople, [0x11; 32]);
 
 	let mut owned: Vec<String> = (0..10).map(|_| slot_entry_since([0x99; 32], NOW - 10)).collect();
 	owned.push(chain_clock(NOW));

@@ -4,15 +4,15 @@ use super::*;
 use crate::runtime::membership::{
 	RingExponent, RingVrfMultiContextProof,
 	testing::{
-		BEST_BLOCK, COLLECTION, GENESIS, MembersChain, RING_REVISION, distinct_keys,
-		entropy_keys, entropy_signer, included_member, ring,
+		BEST_BLOCK, COLLECTION, GENESIS, MembersChain, RING_REVISION, distinct_keys, entropy_keys,
+		entropy_signer, included_member, ring,
 	},
 };
 
 const RING_INDEX: u32 = 3;
 const CONTEXT: [u8; 32] = [0x77; 32];
 
-fn selector_at(at: Option<H256>) -> RingSelector {
+fn selector_for_block(at: Option<H256>) -> RingSelector {
 	RingSelector { chain: GENESIS, collection: COLLECTION, at }
 }
 
@@ -36,8 +36,8 @@ fn reads_the_ring_at_the_best_head_or_at_the_pinned_block() {
 	let (prover, signer) = (chain.prover(), entropy_signer(2));
 	let pinned = Some(chain.block_hash(4));
 
-	let at_best = block_on(prover.member_ring(&signer, selector_at(None))).unwrap();
-	let at_pinned = block_on(prover.member_ring(&signer, selector_at(pinned))).unwrap();
+	let at_best = block_on(prover.member_ring(&signer, selector_for_block(None))).unwrap();
+	let at_pinned = block_on(prover.member_ring(&signer, selector_for_block(pinned))).unwrap();
 
 	assert_eq!(at_best.ring_index, RING_INDEX);
 	assert_eq!(at_pinned.ring_index, RING_INDEX + 1);
@@ -49,7 +49,7 @@ fn a_key_in_no_ring_is_not_a_member() {
 	let chain = MembersChain::empty();
 	store_ring_with_seed_two(&chain, BEST_BLOCK, RING_INDEX);
 
-	let error = block_on(chain.prover().member_ring(&entropy_signer(1), selector_at(None)));
+	let error = block_on(chain.prover().member_ring(&entropy_signer(1), selector_for_block(None)));
 
 	assert!(matches!(error, Err(MembershipProofError::NotMember { .. })), "{error:?}");
 }
@@ -64,7 +64,7 @@ fn a_key_past_the_included_keys_is_not_a_member() {
 	entries.push(included_member(keys[2], RING_INDEX));
 	chain.store(BEST_BLOCK, entries);
 
-	let error = block_on(chain.prover().member_ring(&entropy_signer(3), selector_at(None)));
+	let error = block_on(chain.prover().member_ring(&entropy_signer(3), selector_for_block(None)));
 
 	assert!(matches!(error, Err(MembershipProofError::NotMember { .. })), "{error:?}");
 }
@@ -78,7 +78,7 @@ fn a_proof_names_the_ring_and_revision_it_was_made_in() {
 
 	let made = block_on(chain.prover().create_ring_vrf_proof(
 		&signer,
-		selector_at(None),
+		selector_for_block(None),
 		&CONTEXT,
 		b"message",
 	))
@@ -96,7 +96,7 @@ fn a_snapshot_refuses_a_signer_it_does_not_hold_without_proving() {
 	let chain = MembersChain::empty();
 	store_ring_with_seed_two(&chain, BEST_BLOCK, RING_INDEX);
 	let snapshot =
-		block_on(chain.prover().member_ring(&entropy_signer(2), selector_at(None))).unwrap();
+		block_on(chain.prover().member_ring(&entropy_signer(2), selector_for_block(None))).unwrap();
 	let outsider = UnprovingSigner(distinct_keys(1)[0]);
 
 	let error = snapshot.create_proof(&outsider, &CONTEXT, b"message");
@@ -120,7 +120,7 @@ fn a_ring_location_must_name_the_members_pallet() {
 	let members = block_on(chain.prover().ring_selector(&location(67))).unwrap();
 	let other = block_on(chain.prover().ring_selector(&location(68)));
 
-	assert_eq!(members, selector_at(None));
+	assert_eq!(members, selector_for_block(None));
 	assert!(matches!(other, Err(MembershipProofError::UnknownRingLocation)), "{other:?}");
 }
 
@@ -169,4 +169,47 @@ impl RingVrfSigner for UnprovingSigner {
 	) -> Result<RingVrfMultiContextProof, RingVrfSignerError> {
 		panic!("the snapshot must not prove for a key it does not hold")
 	}
+}
+
+/// Products receive these errors in the RFC-0024 proof response, and react
+/// to `NotMember` and `RingNotFound` differently from a passing failure.
+#[test]
+fn a_missing_member_or_ring_keeps_its_ring_vrf_variant() {
+	let member = RingVrfPublicKey([1; 32]);
+	let not_member = MembershipProofError::NotMember { member, collection: COLLECTION };
+	let pallet_missing = MembersReadError::PalletMissing { chain: GENESIS };
+	let ring_missing = MembersReadError::RingNotFound { collection: COLLECTION, ring_index: 3 };
+	let session_ended = MembershipProofError::from(RingVrfSignerError::SessionEnded);
+
+	assert_eq!(RingVrfError::from(not_member), RingVrfError::NotMember);
+	let unknown_location = MembershipProofError::UnknownRingLocation;
+	assert_eq!(RingVrfError::from(unknown_location), RingVrfError::RingNotFound);
+	let pallet_missing = MembershipProofError::from(pallet_missing);
+	assert_eq!(RingVrfError::from(pallet_missing), RingVrfError::RingNotFound);
+	let ring_missing = MembershipProofError::from(ring_missing);
+	assert_eq!(RingVrfError::from(ring_missing), RingVrfError::RingNotFound);
+	let disconnected = RingVrfError::from(AuthorityError::Disconnected);
+	assert_eq!(RingVrfError::from(session_ended), disconnected);
+}
+
+/// A failed read is a passing failure for the product, which still needs to
+/// know why.
+#[test]
+fn a_failed_read_reaches_the_product_as_unknown_with_its_reason() {
+	let incomplete = || MembersReadError::IncompleteRing {
+		collection: COLLECTION,
+		ring_index: 3,
+		included: 2,
+		found: 1,
+	};
+	let unreachable = || StorageWatchError::from(RuntimeFailure::host_failure("test", "down"));
+
+	let incomplete_reason = incomplete().to_string();
+	let incomplete_error = MembershipProofError::from(incomplete());
+	let expected = RingVrfError::Unknown { reason: incomplete_reason };
+	assert_eq!(RingVrfError::from(incomplete_error), expected);
+	let unreachable_reason = unreachable().to_string();
+	let unreachable_error = MembershipProofError::from(MembersReadError::from(unreachable()));
+	let expected = RingVrfError::Unknown { reason: unreachable_reason };
+	assert_eq!(RingVrfError::from(unreachable_error), expected);
 }

@@ -595,7 +595,7 @@ impl AccountHolder for WalletAccountHolder {
 		let entry = self
 			.registered_ring_vrf_entry_for_ring(session, &key_handle, &request.ring_location)
 			.await?;
-		self.membership.ring_selector(&request.ring_location).await?;
+		self.membership.require_known_ring_location(&request.ring_location).await?;
 		let context = context_bytes(&request.context);
 		self.with_keys(session, |keys| {
 			let entropy = keys.ring_vrf_entropy(&key_handle)?;
@@ -636,7 +636,7 @@ impl AccountHolder for WalletAccountHolder {
 		request: HostAccountRegisterRingVrfKeyRequest,
 	) -> Result<[u8; 32], RingVrfError> {
 		self.require_current_session(invocation.session)?;
-		self.membership.ring_selector(&request.ring).await?;
+		self.membership.require_known_ring_location(&request.ring).await?;
 		let handle = Self::caller_key_handle(&invocation, request.index)?;
 		let public_key = self.derive_ring_vrf_member(invocation.session, &handle).await?;
 		self.record_registration(invocation.session, handle, request.ring, public_key)

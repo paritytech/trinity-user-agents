@@ -19,7 +19,7 @@ use crate::{
 			AuthoritySession, AutoSigningKey, BulletinAllowanceKey, StatementStoreAllowanceKey,
 		},
 		authority_cancellation_error,
-		statement_allowance::StatementAllowanceError,
+		statement_allowance::{PersonhoodMembership, StatementAllowanceError},
 		statement_store_rpc::StatementStoreRpcClientError,
 	},
 };
@@ -191,7 +191,14 @@ impl WalletAccountHolder {
 					wallet.is_grant_undelivered(&owed).await;
 				let policy = if downgraded { OnExistingAllowancePolicy::Ignore } else { policy };
 				let grant = wallet
-					.allocate_resource(&session, &owed.product_id, resource, policy, &call, &commitment)
+					.allocate_resource(
+						&session,
+						&owed.product_id,
+						resource,
+						policy,
+						&call,
+						&commitment,
+					)
 					.await?;
 				Ok(IssuedGrant { grant, settles: commitment.is_committed() || downgraded })
 			}
@@ -216,7 +223,9 @@ impl WalletAccountHolder {
 		Ok(match resource {
 			api::AllocatableResource::StatementStoreAllowance => {
 				let allocation = self
-					.allocate_statement_store_allowance(session, product_id, policy, call, commitment)
+					.allocate_statement_store_allowance(
+						session, product_id, policy, call, commitment,
+					)
 					.await?;
 				AccountGrant::Allowance(Allowance::StatementStore {
 					key: StatementStoreAllowanceKey::from_secret_bytes(allocation.secret)?,
@@ -227,18 +236,13 @@ impl WalletAccountHolder {
 				let secret = self
 					.allocate_bulletin_allowance(session, product_id, policy, call, commitment)
 					.await?;
-				AccountGrant::Allowance(Allowance::Bulletin(BulletinAllowanceKey::from_secret_bytes(
-					secret,
-				)?))
+				AccountGrant::Allowance(Allowance::Bulletin(
+					BulletinAllowanceKey::from_secret_bytes(secret)?,
+				))
 			},
 			api::AllocatableResource::SmartContractAllowance(index) => {
 				self.allocate_smart_contract_allowance(
-					session,
-					product_id,
-					index,
-					policy,
-					call,
-					commitment,
+					session, product_id, index, policy, call, commitment,
 				)
 				.await?;
 				AccountGrant::SmartContract
@@ -495,7 +499,8 @@ impl WalletAccountHolder {
 			ring_index,
 			"claimed Bulletin long-term storage allowance"
 		);
-		self.commit_grant(session, product_id, UndeliveredGrantKind::Bulletin, commitment).await;
+		self.commit_grant(session, product_id, UndeliveredGrantKind::Bulletin, commitment)
+			.await;
 
 		let authorization = wait_bulletin_authorization(
 			&bulletin_rpc,
@@ -534,7 +539,8 @@ impl WalletAccountHolder {
 		kind: UndeliveredGrantKind,
 		commitment: &Commitment,
 	) {
-		self.mark_grant_undelivered(UndeliveredGrant::new(session, product_id.clone(), kind)).await;
+		self.mark_grant_undelivered(UndeliveredGrant::new(session, product_id.clone(), kind))
+			.await;
 		commitment.commit();
 	}
 
@@ -598,9 +604,7 @@ impl WalletAccountHolder {
 		let personhood = self.personhood_prover(session).await?;
 		// A PGAS claim uses the strongest available membership.
 		let memberships = personhood.memberships(&PersonhoodCollection::ALL).await?;
-		let membership = memberships
-			.first()
-			.ok_or(AllowanceAllocationError::MissingPersonhoodMembership { resource: "PGAS" })?;
+		let membership = strongest_membership(&memberships)?;
 
 		self.require_current_session(session)?;
 		require_waiting(call)?;
@@ -630,4 +634,16 @@ impl WalletAccountHolder {
 		.await;
 		Ok(())
 	}
+}
+
+/// The first of `memberships`, which is the strongest when the caller asked
+/// for `PersonhoodCollection::ALL`, since that lists the strongest
+/// collection first. Fails when the person holds no membership, which a PGAS
+/// claim needs.
+pub fn strongest_membership<'m>(
+	memberships: &'m [PersonhoodMembership<'m>],
+) -> Result<&'m PersonhoodMembership<'m>, AllowanceAllocationError> {
+	memberships
+		.first()
+		.ok_or(AllowanceAllocationError::MissingPersonhoodMembership { resource: "PGAS" })
 }

@@ -2,20 +2,14 @@
 
 use futures::executor::block_on;
 use subxt::utils::H256;
-use zeroize::Zeroizing;
 
 use super::{FixedPersonhoodKeys, PersonhoodMembership, PersonhoodProver};
 use crate::runtime::{
-	membership::{EntropyRingVrfSigner, GENESIS, MembersChain, RingExponent, RingSnapshot, RingVrfSigner},
+	membership::{
+		GENESIS, MembersChain, RingExponent, RingSnapshot, RingVrfSigner, signer_with_entropy,
+	},
 	statement_allowance::{CollectionCandidate, collection::PersonhoodCollection},
-	vrf,
 };
-
-/// A signer for the key derived from `entropy`.
-pub fn signer_with_entropy(entropy: [u8; 32]) -> EntropyRingVrfSigner {
-	let vrf = block_on(vrf::load()).expect("native builds link the ring-VRF operations");
-	EntropyRingVrfSigner::new(Zeroizing::new(entropy), vrf)
-}
 
 /// A prover holding `candidates`, over a chain that stores no ring.
 pub fn fixed_prover(candidates: &[CollectionCandidate]) -> PersonhoodProver<'static> {
@@ -25,7 +19,7 @@ pub fn fixed_prover(candidates: &[CollectionCandidate]) -> PersonhoodProver<'sta
 
 /// A membership in `collection` of the key derived from `entropy`, alone in
 /// ring 0 at revision 0.
-pub fn membership_of(
+pub fn lone_membership(
 	collection: PersonhoodCollection,
 	entropy: [u8; 32],
 ) -> PersonhoodMembership<'static> {
