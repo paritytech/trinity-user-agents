@@ -660,6 +660,18 @@ request channel. The responder reads statements while it serves a request, so a
 a withdrawn request posts no response. See the
 [SSO request cancellation RFC](../../../docs/rfcs/sso-request-cancellation.md).
 
+The pairing deeplink names the pairing host's stack:
+`polkadotapp://pair?handshake=<hex>&stack=<link>`, where the link is the
+pointer its stack was read through, and a stack with no pointer, such as a
+test stack, writes no `stack`. The signing host refuses a deeplink that names
+another stack than its own, compared by key or by URL when unsigned, before it
+sends the pairing host anything; a native host hears
+`NativePairingError::StackMismatch`. The phone decides, so it is the pairing
+host that switches. A signing host whose own stack has no pointer refuses any
+deeplink that names a stack. See
+[`build_pairing_deeplink`](src/host_logic/sso/pairing.rs) and
+`PairingDeeplink::require_stack`.
+
 When a device finishes pairing, the signing host reports it to the embedder's
 [`DevicePairingObserver`](src/runtime/sso_responder_service.rs), installed
 once through `HostRuntime::<SigningHost>::set_device_pairing_observer`, and on a native

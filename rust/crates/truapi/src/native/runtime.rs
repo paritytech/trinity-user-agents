@@ -21,7 +21,7 @@ use super::{
 	materials::{NativeMaterialsObserver, NativeMaterialsResolution, resolve_materials},
 	pocket::{NativePocketObserver, observe_pocket_cards},
 	public_profile::NativePublicProfileObserver,
-	reject_undecodable_deeplink,
+	reject_unanswerable_deeplink,
 	subscription::NativeSubscription,
 	ws_bridge::{BridgeLogger, SharedWsBridge, WsBridgeEndpoint, WsBridgeStartError},
 };
@@ -324,6 +324,18 @@ pub enum NativePairingError {
 	UndecodableDeeplink {
 		/// Human-readable rejection reason.
 		reason: String,
+	},
+	/// The deeplink names another stack than this host runs, or names one
+	/// while this host runs a stack with no link.
+	///
+	/// Purely local, like [`Self::UndecodableDeeplink`]. The person switches
+	/// the pairing host to this host's stack and scans its new code.
+	#[error("{reason}")]
+	StackMismatch {
+		/// Human-readable rejection reason.
+		reason: String,
+		/// The link of the stack the pairing host runs.
+		pairing_host_stack: String,
 	},
 	/// The core refused a call it had already decoded the peer for.
 	///
@@ -813,13 +825,14 @@ impl NativeTrUApiHostRuntime {
 	/// what that call waits on. The returned handle is owed a
 	/// [`Self::notify_pairing_failed`] if the pairing then fails: the peer has
 	/// dropped its QR and waits without a deadline of its own. No handle comes
-	/// back on [`NativePairingError::UndecodableDeeplink`], which is refused
-	/// before anything reaches the peer.
+	/// back on [`NativePairingError::UndecodableDeeplink`] or
+	/// [`NativePairingError::StackMismatch`], which are refused before
+	/// anything reaches the peer.
 	pub async fn notify_pairing_allowance_allocation(
 		&self,
 		deeplink: String,
 	) -> Result<Arc<NativeAnnouncedPairing>, NativePairingError> {
-		reject_undecodable_deeplink(&deeplink)?;
+		reject_unanswerable_deeplink(&deeplink, self.runtime.stack())?;
 		self.runtime
 			.notify_pairing_allowance_allocation(&deeplink)
 			.await
@@ -856,14 +869,16 @@ impl NativeTrUApiHostRuntime {
 	/// paired and the target still carries a live pairing. That is what
 	/// [`NativePairingError::Rejected`] means here;
 	/// [`NativePairingError::UndecodableDeeplink`] never reached the peer and
-	/// leaves nothing tracked.
+	/// leaves nothing tracked. [`NativePairingError::StackMismatch`] never
+	/// reached the peer either, but a target the host tracked for it is still
+	/// tracked.
 	///
 	/// A device that pairs here is reported to
 	/// [`HostCallbacks::device_paired`]. Serving the session is
 	/// [`Self::resume_pairing`], which the host calls with the peer it
 	/// persisted.
 	pub async fn establish_pairing(&self, deeplink: String) -> Result<(), NativePairingError> {
-		reject_undecodable_deeplink(&deeplink)?;
+		reject_unanswerable_deeplink(&deeplink, self.runtime.stack())?;
 		self.runtime
 			.establish_pairing(&deeplink)
 			.await

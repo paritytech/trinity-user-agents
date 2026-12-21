@@ -451,6 +451,42 @@ fn pairing_deeplink_becomes_a_public_persistable_host_record() {
 	);
 }
 
+/// A signing host on a local descriptor file has no link, so it cannot show it
+/// runs the stack a pairing host names. The refusal says how to run it on one.
+#[test]
+fn a_signing_host_without_a_stack_link_says_how_to_pair_with_a_named_stack() {
+	let network = Network::default();
+	let linked = truapi::platform::Stack::bundled(
+		&network.pointer(),
+		network.bundle(),
+		&network.reserved_values(),
+	)
+	.expect("the bundled stack opens");
+	let config = PairingHostConfig::new(
+		host_info("Pairing Host"),
+		platform_info(),
+		linked.clone(),
+		DEEPLINK_SCHEME.to_string(),
+	)
+	.expect("the pairing host config is valid");
+	let deeplink = truapi::host_logic::sso::pairing::build_pairing_deeplink(
+		DEEPLINK_SCHEME,
+		[1; 32],
+		[2; 32],
+		&config,
+	);
+	let local = network.bundled_stack(ChainBackend::Rpc).core_stack();
+
+	assert!(require_pairing_stack(&linked, &deeplink).is_ok());
+	let refusal = require_pairing_stack(&local, &deeplink)
+		.expect_err("no link, no match")
+		.to_string();
+	assert!(
+		refusal.ends_with("run it with --stack <link> to pair with a host that names its stack"),
+		"{refusal}"
+	);
+}
+
 #[tokio::test]
 async fn responder_manager_keeps_unrelated_peers_and_replaces_only_the_same_peer() {
 	let mut manager = ResponderManager::default();

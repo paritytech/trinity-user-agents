@@ -873,6 +873,7 @@ pub const UNDECODABLE_DEEPLINKS: [(&str, &str); 2] = [
 pub fn pairing_rejection(failure: NativePairingError) -> String {
 	match failure {
 		NativePairingError::UndecodableDeeplink { reason } |
+		NativePairingError::StackMismatch { reason, .. } |
 		NativePairingError::Rejected { reason } => reason,
 	}
 }
@@ -929,6 +930,7 @@ fn a_pairing_deeplink_yields_the_proposal_it_carries() {
 				platform_type: Some("macOS".to_string()),
 				..PairingProposalMetadata::default()
 			},
+			stack: None,
 		}
 	);
 
@@ -973,6 +975,51 @@ fn the_deeplink_entry_points_reject_what_they_cannot_decode() {
 			);
 		}
 	}
+}
+
+/// Answering a pairing host on another stack pairs two hosts that read
+/// different chains. The refusal is its own variant, so the host can tell the
+/// person to switch the other device, and it comes before anything reaches
+/// that device, so there is no notice owed.
+#[test]
+fn the_deeplink_entry_points_refuse_a_pairing_host_on_another_stack() {
+	let host = native_host_runtime_no_session();
+	let peer =
+		PairedSsoPeer { statement_account_id: [0x31; 32], encryption_public_key: [0x42; 32] };
+	let other_stack = crate::test_support::test_stack_link(None);
+	let deeplink = |stack: &str| {
+		let stack = url::form_urlencoded::byte_serialize(stack.as_bytes()).collect::<String>();
+		format!("{}&stack={stack}", proposal_deeplink(peer, Vec::new()))
+	};
+
+	assert_eq!(
+		parse_pairing_deeplink(deeplink(&other_stack))
+			.expect("the deeplink decodes")
+			.stack,
+		Some(other_stack.clone())
+	);
+	let answered = futures::executor::block_on(host.establish_pairing(deeplink(&other_stack)))
+		.expect_err("another stack is refused");
+	let announced = futures::executor::block_on(
+		host.notify_pairing_allowance_allocation(deeplink(&other_stack)),
+	)
+	.err()
+	.expect("another stack is refused");
+	for failure in [answered, announced] {
+		std::assert_matches!(
+			failure,
+			NativePairingError::StackMismatch { pairing_host_stack, .. } if pairing_host_stack == other_stack
+		);
+	}
+
+	// The host's own stack passes the check and fails later, on the missing
+	// session.
+	let descriptor =
+		crate::test_support::test_descriptor("dot", [0xa2; 32], [0xbb; 32], [0xcc; 32]);
+	let (own_stack, _) = crate::test_support::sign_test_descriptor(&descriptor);
+	let answered = futures::executor::block_on(host.establish_pairing(deeplink(&own_stack)))
+		.expect_err("no session means no handshake to answer");
+	std::assert_matches!(answered, NativePairingError::Rejected { .. });
 }
 
 /// A deeplink that decodes and then fails is the opposite case: the peer

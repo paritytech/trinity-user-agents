@@ -844,6 +844,19 @@ pub fn test_stack_pointer(secret: Option<&[u8; 32]>) -> trinity_stack::Pointer {
 		.expect("test pointer is valid")
 }
 
+/// A `paseo` stack read through `pointer`, from a copy signed with the key
+/// [`test_stack_pointer`] names, which a keyless pointer reads as unsigned.
+pub fn test_stack_read_through(pointer: &trinity_stack::Pointer) -> crate::platform::Stack {
+	let descriptor = test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
+	let (_, signed) = sign_test_descriptor(&descriptor);
+	crate::platform::Stack::bundled(
+		pointer,
+		&signed,
+		&crate::platform::ReservedValuesPolicy::default(),
+	)
+	.expect("the test descriptor opens under the test pointers")
+}
+
 /// Runtime configuration used by platform-backed runtime tests.
 pub fn runtime_config(product_id: &str) -> (PairingHostConfig, ProductContext) {
 	(pairing_config_on(dot_test_stack()), ProductContext::new(ProductId::for_test(product_id)))
@@ -1292,14 +1305,8 @@ fn core_encryption_public_key_from_deeplink(deeplink: &str) -> [u8; 32] {
 
 /// Pairing device statement and encryption keys encoded in a deeplink.
 pub fn pairing_device_from_deeplink(deeplink: &str) -> ([u8; 32], [u8; 32]) {
-	let encoded = deeplink
-		.split("handshake=")
-		.nth(1)
-		.expect("pairing deeplink should include handshake");
-	let handshake = hex::decode(encoded).expect("handshake should be hex");
-	let decoded = pairing::VersionedHandshakeProposal::decode(&mut handshake.as_slice())
-		.expect("handshake should decode");
-	let pairing::VersionedHandshakeProposal::V2(proposal) = decoded;
+	let decoded = pairing::decode_pairing_deeplink(deeplink).expect("pairing deeplink decodes");
+	let pairing::VersionedHandshakeProposal::V2(proposal) = decoded.proposal;
 	(proposal.device.statement_account_id, proposal.device.encryption_public_key)
 }
 

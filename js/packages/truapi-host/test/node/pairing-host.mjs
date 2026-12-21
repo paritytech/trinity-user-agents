@@ -112,10 +112,14 @@ test(
       const client = createClient(createTransport(provider));
 
       const login = client.account.requestLogin({ reason: "node entry test" });
-      assert.match(
-        await deeplink,
-        /^polkadotapp:\/\/pair\?handshake=[0-9a-f]+$/,
+      // The handshake comes first, since deployed apps read only the first
+      // item, and the stack is the one the build bundles.
+      const link = await deeplink;
+      assert.match(link, /^polkadotapp:\/\/pair\?handshake=[0-9a-f]+&stack=[^&]+$/);
+      const { link: stackLink } = JSON.parse(
+        new TextDecoder().decode(hostConfig.stack.config),
       );
+      assert.equal(new URL(link).searchParams.get("stack"), stackLink);
       assert.deepEqual(storage.tagsWritten(), ["PairingDeviceIdentity"]);
       // Cancelling must end the product's login, not leave it waiting forever.
       runtime.cancelPairing();

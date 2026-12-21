@@ -67,7 +67,8 @@ signing-host
 The pairing host:
 
 - serves product connections;
-- starts SSO login and emits a `polkadotapp://pair?...` deeplink;
+- starts SSO login and emits a `polkadotapp://pair?...` deeplink that names its
+  stack when the stack has a link;
 - persists the paired session and product state;
 - receives a root entropy source from the signing host;
 - delegates signing and other authority operations over SSO; and
@@ -772,7 +773,11 @@ The result distinguishes no QR code, an unrelated QR code, and multiple distinct
 valid pairing codes. Exactly one decoded value must begin with
 `polkadotapp://pair?handshake=` and pass the Rust core V2 handshake decoder. It is
 then passed directly to the same pairing responder used by `/pair <url>` and is
-never logged. QR decoding runs on the blocking-task pool rather than the
+never logged. Before the responder sends anything, `/pair` refuses a
+deeplink whose `stack` item names another stack than the signing host runs,
+matched by key or, when unsigned, by URL. A signing host whose stack has no link,
+such as a local descriptor file, refuses every deeplink that names a stack, and
+the error says to run it with `--stack <link>`. QR decoding runs on the blocking-task pool rather than the
 asynchronous I/O executor.
 
 A clipboard access or conversion error leaves `/pair` waiting so the operator

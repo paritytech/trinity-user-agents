@@ -12,13 +12,15 @@
 //! handshake codec:
 //! <https://github.com/paritytech/triangle-js-sdks/blob/afb26e2c78bf1134886c1248c1bf2b6b4dc1fce9/packages/host-papp/src/sso/auth/scale/handshakeV2.ts>
 
-use crate::platform::PairingHostConfig;
 #[cfg(test)]
 use crate::platform::{HostInfo, PlatformInfo};
+use crate::platform::{PairingHostConfig, Stack};
 use parity_scale_codec::{Decode, Encode};
 use schnorrkel::{ExpansionMode, MiniSecretKey, SignatureError};
 use thiserror::Error;
+use trinity_stack::{DEFAULT_LINK_BASE, Pointer};
 use truapi::latest::X25519PublicKey;
+use url::{Url, form_urlencoded};
 
 use crate::host_logic::{
 	keyed_hash,
@@ -80,6 +82,21 @@ pub enum PairingBootstrapError {
 /// Error while decoding a pairing deeplink or bare handshake payload.
 #[derive(Debug, Error)]
 pub enum PairingDeeplinkDecodeError {
+	/// The deeplink has a query but does not parse as a URL.
+	#[error("invalid pairing deeplink: {0}")]
+	InvalidLink(#[from] url::ParseError),
+	/// The deeplink has no `handshake` query item.
+	#[error("invalid pairing deeplink: no handshake parameter")]
+	MissingHandshake,
+	/// A query item the decoder reads appears more than once.
+	#[error("invalid pairing deeplink: {name} appears more than once")]
+	RepeatedParameter {
+		/// The repeated item's name.
+		name: &'static str,
+	},
+	/// The `stack` query item is not a stack link.
+	#[error("invalid pairing deeplink stack: {0}")]
+	InvalidStack(#[from] trinity_stack::Error),
 	/// The `handshake` payload is not valid hex.
 	#[error("invalid pairing deeplink hex: {0}")]
 	InvalidHex(#[from] hex::FromHexError),
@@ -146,16 +163,84 @@ pub enum SsoStatementData {
 	},
 }
 
-/// Decode a pairing deeplink (or its bare handshake hex) into the advertised
-/// handshake proposal. Inverse of [`build_pairing_deeplink`].
+/// What a pairing deeplink carries.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PairingDeeplink {
+	/// The handshake proposal from the `handshake` item.
+	pub proposal: VersionedHandshakeProposal,
+	/// The pairing host's stack, from the `stack` item. `None` when the
+	/// deeplink names no stack.
+	pub stack: Option<Pointer>,
+}
+
+/// The signing host runs another stack than the one a pairing deeplink names.
+///
+/// The phone decides which stack paired hosts run, so the pairing host is the
+/// one to switch: the person moves it to the signing host's stack and shows a
+/// new QR.
+#[derive(Debug, PartialEq, Eq, Error)]
+#[error(
+	"the pairing host runs another stack ({pairing_host_stack}); switch it to this host's stack \
+	 and scan its new code"
+)]
+#[must_use]
+pub struct PairingStackMismatch {
+	/// The link of the stack the pairing host runs.
+	pub pairing_host_stack: String,
+}
+
+impl PairingDeeplink {
+	/// Refuse a deeplink whose pairing host runs another stack than `running`,
+	/// the signing host's stack.
+	///
+	/// Stacks match by key, or by URL when unsigned. A deeplink that names no
+	/// stack passes. One that names a stack fails against a `running` stack
+	/// with no [`Stack::pointer`], since such a host cannot show which stack
+	/// it runs.
+	pub fn require_stack(&self, running: &Stack) -> Result<(), PairingStackMismatch> {
+		let Some(named) = &self.stack else { return Ok(()) };
+		if running.pointer().is_some_and(|own| own.same_stack(named)) {
+			return Ok(());
+		}
+		Err(PairingStackMismatch { pairing_host_stack: named.to_link(DEFAULT_LINK_BASE) })
+	}
+}
+
+/// Decode a pairing deeplink, or its bare handshake hex, into what it carries.
+/// Inverse of [`build_pairing_deeplink`].
+///
+/// A deeplink's query items are read by name. `handshake` is required, `stack`
+/// is optional, each may appear once, and other items are ignored.
 pub fn decode_pairing_deeplink(
 	deeplink: &str,
+) -> Result<PairingDeeplink, PairingDeeplinkDecodeError> {
+	let deeplink = deeplink.trim();
+	if !deeplink.contains('?') {
+		return Ok(PairingDeeplink { proposal: decode_handshake(deeplink)?, stack: None });
+	}
+	let url = Url::parse(deeplink)?;
+	let (mut handshake, mut stack) = (None, None);
+	for (name, value) in url.query_pairs() {
+		let (name, slot) = match name.as_ref() {
+			"handshake" => ("handshake", &mut handshake),
+			"stack" => ("stack", &mut stack),
+			_ => continue,
+		};
+		if slot.replace(value).is_some() {
+			return Err(PairingDeeplinkDecodeError::RepeatedParameter { name });
+		}
+	}
+	let handshake = handshake.ok_or(PairingDeeplinkDecodeError::MissingHandshake)?;
+	Ok(PairingDeeplink {
+		proposal: decode_handshake(handshake.trim())?,
+		stack: stack.map(|link| Pointer::from_link(&link)).transpose()?,
+	})
+}
+
+fn decode_handshake(
+	hex_payload: &str,
 ) -> Result<VersionedHandshakeProposal, PairingDeeplinkDecodeError> {
-	let hex_payload = match deeplink.split_once("?handshake=") {
-		Some((_, hex_payload)) => hex_payload,
-		None => deeplink,
-	};
-	let encoded = hex::decode(hex_payload.trim())?;
+	let encoded = hex::decode(hex_payload)?;
 	let mut input = encoded.as_slice();
 	let proposal = VersionedHandshakeProposal::decode(&mut input)?;
 	if !input.is_empty() {
@@ -478,7 +563,11 @@ pub fn create_pairing_bootstrap_from_identity(
 	})
 }
 
-/// Build the wallet deeplink that carries the v2 handshake proposal.
+/// Build the wallet deeplink that carries the v2 handshake proposal, and the
+/// link of the host's stack when [`Stack::pointer`] has one.
+///
+/// Host-spec L.3: `<scheme>://pair?handshake=<hex>&stack=<link>`, form
+/// urlencoded, with `handshake` first.
 pub fn build_pairing_deeplink(
 	scheme: &str,
 	statement_store_public_key: [u8; 32],
@@ -492,7 +581,12 @@ pub fn build_pairing_deeplink(
 		},
 		metadata: handshake_metadata(config),
 	});
-	format!("{scheme}://pair?handshake={}", hex::encode(handshake.encode()))
+	let mut query = form_urlencoded::Serializer::new(String::new());
+	query.append_pair("handshake", &hex::encode(handshake.encode()));
+	if let Some(pointer) = config.stack.pointer() {
+		query.append_pair("stack", &pointer.to_link(DEFAULT_LINK_BASE));
+	}
+	format!("{scheme}://pair?{}", query.finish())
 }
 
 fn handshake_metadata(config: &PairingHostConfig) -> Vec<v2::MetadataEntry> {

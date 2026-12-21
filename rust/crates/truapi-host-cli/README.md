@@ -349,6 +349,13 @@ also limited to 64 MiB. The decoded value must be exactly one valid
 `polkadotapp://pair?handshake=...` proposal before it reaches the existing
 pairing responder.
 
+A pairing link names the pairing host's stack in its `stack` item. The signing
+host answers it only when it runs that stack, and otherwise refuses before
+sending anything, so switch the pairing host to the signing host's stack and
+scan its new code. A signing host on a local descriptor file has no stack link
+and refuses every pairing link that names a stack; run it with `--stack <link>`
+instead.
+
 Typing `/` opens autocomplete. Up/Down selects a completion; with the menu
 closed it navigates process-local command history. Tab inserts a completion,
 and `/script` and `/profile upload` complete filesystem paths. Profile uploads

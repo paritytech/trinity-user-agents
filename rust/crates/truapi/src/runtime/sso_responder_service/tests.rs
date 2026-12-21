@@ -278,6 +278,35 @@ fn a_handshake_that_never_landed_reports_no_device() {
 	assert_eq!(observer.paired(), Vec::new());
 }
 
+/// A signing host answering a pairing host on another stack would pair two
+/// hosts reading different chains, so it refuses before it answers.
+#[test]
+fn a_pairing_host_on_another_stack_is_refused_before_any_answer() {
+	let peer = paired_peer();
+	let (services, signing_host) = pairing_fixture("new");
+	let observer = Arc::new(RecordingPairingObserver::default());
+	assert!(services.install_device_pairing_observer(observer.clone()));
+	let stack = crate::test_support::test_stack_link(None);
+	let deeplink = format!(
+		"{}&stack={}",
+		pairing_deeplink(peer),
+		url::form_urlencoded::byte_serialize(stack.as_bytes()).collect::<String>()
+	);
+
+	let failure =
+		futures::executor::block_on(signing_host.sso_responder().establish_pairing(&deeplink))
+			.expect_err("another stack is refused");
+
+	assert_eq!(
+		(failure, observer.paired()),
+		(
+			crate::host_logic::sso::pairing::PairingStackMismatch { pairing_host_stack: stack }
+				.to_string(),
+			Vec::new()
+		)
+	);
+}
+
 #[test]
 fn pairing_without_an_observer_still_answers_the_handshake() {
 	let peer = paired_peer();

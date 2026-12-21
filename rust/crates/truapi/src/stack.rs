@@ -253,7 +253,8 @@ impl ReservedValuesPolicy {
 /// the Asset Hub contracts the core reads, and the HOP nodes it lists.
 ///
 /// Two stacks are equal when all of these are. The stack a [`StackRefresh`]
-/// hands out also carries the checks of its chains, which equality ignores.
+/// hands out also carries the checks of its chains, and a stack read through
+/// a pointer carries that pointer; equality ignores both.
 #[derive(derive_more::Debug, Clone, derive_more::PartialEq, derive_more::Eq)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Object))]
 pub struct Stack {
@@ -263,6 +264,8 @@ pub struct Stack {
 	chains: StackChains,
 	account_data_store: Option<[u8; 20]>,
 	hop_nodes: Vec<String>,
+	#[partial_eq(skip)]
+	pointer: Option<Pointer>,
 	#[debug(skip)]
 	#[partial_eq(skip)]
 	checks: Option<StackChecks>,
@@ -487,7 +490,18 @@ impl Stack {
 		reserved_values.refuse_extras_that_reserve_nothing()?;
 		reserved_values.refuse_unsigned(pointer)?;
 		let verified = open(descriptor, pointer).map_err(StackError::Descriptor)?;
-		Self::from_descriptor(pointer.stack_id(), &verified.descriptor, reserved_values)
+		Self::read_through(pointer, &verified.descriptor, reserved_values)
+	}
+
+	/// The stack `descriptor` names, read through `pointer`, which gives the
+	/// stack its id and is kept as [`Self::pointer`].
+	fn read_through(
+		pointer: &Pointer,
+		descriptor: &Descriptor,
+		reserved_values: &ReservedValuesPolicy,
+	) -> Result<Self, StackError> {
+		let stack = Self::from_descriptor(pointer.stack_id(), descriptor, reserved_values)?;
+		Ok(Self { pointer: Some(pointer.clone()), ..stack })
 	}
 
 	/// The stack a local descriptor file names, under `stack_id`, the tool's
@@ -596,6 +610,7 @@ impl Stack {
 			chains,
 			account_data_store: None,
 			hop_nodes: Vec::new(),
+			pointer: None,
 			checks: None,
 		})
 	}
@@ -611,6 +626,13 @@ impl Stack {
 	/// The stack's identity. See [`StackIdentity::id`].
 	pub fn id(&self) -> &str {
 		&self.identity.id
+	}
+
+	/// The pointer the stack was read through, the link that names it to
+	/// another host. `None` for a stack built from a local file or from genesis
+	/// hashes, as with [`Self::local`] and [`Self::new`].
+	pub fn pointer(&self) -> Option<&Pointer> {
+		self.pointer.as_ref()
 	}
 
 	/// The descriptor's `generation`. See [`StackIdentity::generation`].

@@ -83,7 +83,7 @@ use truapi::latest;
 
 use crate::{
 	PairingProposal, PrivilegedProductEntry, ProductId, ProductIdError,
-	host_logic::dotns,
+	host_logic::{dotns, sso::pairing::decode_pairing_deeplink},
 	platform::UserConfirmationReview,
 	stack::{BuildConfig, Stack},
 };
@@ -315,6 +315,10 @@ pub fn localhost_bridge_bootstrap_script(port: u16, token: String) -> String {
 /// sanitized for rendering but unverified: nothing signs it, so it says what
 /// the peer calls itself and not who it is.
 ///
+/// [`PairingProposal::stack`] is the stack the peer runs. Pairing refuses one
+/// other than this host's with [`NativePairingError::StackMismatch`], which
+/// this call does not check.
+///
 /// Pure and stateless, and the same decoder the responder itself runs, so a
 /// deeplink this rejects is one no pairing call would have accepted either.
 #[uniffi::export]
@@ -323,13 +327,19 @@ pub fn parse_pairing_deeplink(deeplink: String) -> Result<PairingProposal, Nativ
 		.map_err(|error| NativePairingError::UndecodableDeeplink { reason: error.to_string() })
 }
 
-/// Refuse a deeplink the core's decoder would refuse anyway, so the caller
-/// hears [`NativePairingError::UndecodableDeeplink`] rather than the
+/// Refuse a deeplink the core's responder would refuse before reaching the
+/// peer, so the caller hears [`NativePairingError::UndecodableDeeplink`] or
+/// [`NativePairingError::StackMismatch`] rather than the
 /// [`NativePairingError::Rejected`] every later failure shares.
-fn reject_undecodable_deeplink(deeplink: &str) -> Result<(), NativePairingError> {
-	PairingProposal::from_deeplink(deeplink)
-		.map(|_| ())
-		.map_err(|error| NativePairingError::UndecodableDeeplink { reason: error.to_string() })
+fn reject_unanswerable_deeplink(deeplink: &str, running: &Stack) -> Result<(), NativePairingError> {
+	let decoded = decode_pairing_deeplink(deeplink)
+		.map_err(|error| NativePairingError::UndecodableDeeplink { reason: error.to_string() })?;
+	decoded
+		.require_stack(running)
+		.map_err(|mismatch| NativePairingError::StackMismatch {
+			reason: mismatch.to_string(),
+			pairing_host_stack: mismatch.pairing_host_stack,
+		})
 }
 
 /// Largest nesting a face may carry, counted as the core's decoder counts it:
