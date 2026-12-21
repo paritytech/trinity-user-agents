@@ -2,6 +2,9 @@
 //! `TRUAPI_LIVE_PEOPLE_WS` and `TRUAPI_LIVE_PEOPLE_GENESIS` pick the node,
 //! Paseo People Next by default.
 
+use crate::runtime::personhood::{
+	CollectionCandidate, FixedPersonhoodKeys, PersonhoodCollection, PersonhoodProver,
+};
 use std::sync::Arc;
 
 use subxt::utils::H256;
@@ -20,7 +23,7 @@ use crate::{
 	host_rpc_client::HostRpcClient,
 	runtime::{
 		membership::MembershipProver,
-		statement_allowance::{self as alloc, collection::PersonhoodCollection},
+		statement_allowance::{self as alloc},
 	},
 };
 
@@ -117,7 +120,7 @@ impl LivePeopleStatements {
 /// The People Lite ring identity of a person, and the network suffix its
 /// aliases are scoped to.
 struct LitePerson {
-	candidates: [alloc::CollectionCandidate; 1],
+	candidates: [CollectionCandidate; 1],
 	network_suffix: Vec<u8>,
 }
 
@@ -127,7 +130,7 @@ impl LitePerson {
 		let network_suffix = alloc::slot::read_network_suffix(rpc).await.unwrap();
 		let suffix = String::from_utf8(network_suffix.clone()).unwrap();
 		let entropy = entropy.derive_lite_person_ring_vrf_entropy(&suffix);
-		let candidates = [alloc::CollectionCandidate { collection: LITE_PEOPLE, entropy }];
+		let candidates = [CollectionCandidate { collection: LITE_PEOPLE, entropy }];
 		Self { candidates, network_suffix }
 	}
 
@@ -137,9 +140,9 @@ impl LitePerson {
 		&self,
 		rings: MembershipProver,
 		people: H256,
-	) -> alloc::PersonhoodProver<'static> {
-		let keys = alloc::FixedPersonhoodKeys::load(self.candidates.to_vec()).await.unwrap();
-		alloc::PersonhoodProver::new(rings, people, Box::new(keys))
+	) -> PersonhoodProver<'static> {
+		let keys = FixedPersonhoodKeys::load(self.candidates.to_vec()).await.unwrap();
+		PersonhoodProver::new(rings, people, Box::new(keys))
 	}
 }
 

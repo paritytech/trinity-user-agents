@@ -2,6 +2,7 @@
 //! clear reads, and the `bestow` and `clear` calls with their `HonourAuth`
 //! proof.
 
+use crate::runtime::personhood::PersonhoodMembership;
 use parity_scale_codec::{Decode, DecodeAll};
 use scale_info::{Field, PortableRegistry, TypeDef, form::PortableForm};
 use sp_crypto_hashing::{blake2_128, twox_128, twox_256};
@@ -12,8 +13,7 @@ use truapi::latest::HonourDirection;
 use crate::{
 	chain::{ExtensionError, InheritedImplication, TransactionExtension},
 	runtime::statement_allowance::{
-		ChainStateError, PersonhoodMembership, StatementAllowanceError, extension::Metadata,
-		rpc::RpcClient, slot,
+		ChainStateError, StatementAllowanceError, extension::Metadata, rpc::RpcClient, slot,
 	},
 };
 

@@ -5,6 +5,10 @@ use std::{
 	sync::Arc,
 	time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use truapi::personhood::{
+	CollectionCandidate, FixedPersonhoodKeys, PersonhoodCollection, PersonhoodMembership,
+	PersonhoodProver,
+};
 
 use anyhow::{Context, Result, bail};
 use bip39::Mnemonic;
@@ -21,10 +25,7 @@ use crate::{
 	file_access::{self, FileAccess},
 	network::Stack,
 };
-use truapi::{
-	membership::MembershipProver, statement_allowance as alloc,
-	statement_allowance::collection::PersonhoodCollection,
-};
+use truapi::{membership::MembershipProver, statement_allowance as alloc};
 use zeroize::ZeroizeOnDrop;
 
 const ACCOUNT_STORE_FILE: &str = "accounts.json";
@@ -675,13 +676,13 @@ fn resolved_lite_username(username: &str) -> bool {
 pub fn collection_candidates(
 	entropy: &RootEntropy,
 	network_suffix: &str,
-) -> Vec<alloc::CollectionCandidate> {
+) -> Vec<CollectionCandidate> {
 	vec![
-		alloc::CollectionCandidate {
+		CollectionCandidate {
 			collection: PersonhoodCollection::People,
 			entropy: entropy.derive_full_person_ring_vrf_entropy(network_suffix),
 		},
-		alloc::CollectionCandidate {
+		CollectionCandidate {
 			collection: PersonhoodCollection::LitePeople,
 			entropy: entropy.derive_lite_person_ring_vrf_entropy(network_suffix),
 		},
@@ -691,13 +692,13 @@ pub fn collection_candidates(
 /// The personhood prover for `candidates` on `network`'s People chain.
 pub async fn personhood_prover(
 	network: &Stack,
-	candidates: Vec<alloc::CollectionCandidate>,
-) -> Result<alloc::PersonhoodProver<'static>> {
-	let keys = alloc::FixedPersonhoodKeys::load(candidates).await?;
+	candidates: Vec<CollectionCandidate>,
+) -> Result<PersonhoodProver<'static>> {
+	let keys = FixedPersonhoodKeys::load(candidates).await?;
 	let provider = Arc::new(crate::chain::CliChainProvider::new(network));
 	let spawner = truapi::Spawner::new(tokio::runtime::Handle::current());
 	let rings = MembershipProver::from_provider(provider, spawner);
-	Ok(alloc::PersonhoodProver::new(rings, H256(network.genesis().people), Box::new(keys)))
+	Ok(PersonhoodProver::new(rings, H256(network.genesis().people), Box::new(keys)))
 }
 
 async fn wait_for_ring_membership(network: &Stack, entropy: &RootEntropy) -> Result<()> {
@@ -721,10 +722,7 @@ async fn wait_for_ring_membership(network: &Stack, entropy: &RootEntropy) -> Res
 
 /// The collections the person holds a membership in, comma separated, or
 /// `None` while they hold none or the rings cannot be read.
-async fn held_collections(
-	personhood: &alloc::PersonhoodProver<'_>,
-	attempt: usize,
-) -> Option<String> {
+async fn held_collections(personhood: &PersonhoodProver<'_>, attempt: usize) -> Option<String> {
 	match personhood.memberships(&PersonhoodCollection::ALL).await {
 		Ok(memberships) if !memberships.is_empty() => {
 			Some(comma_separated_collections(&memberships))
@@ -748,7 +746,7 @@ fn show_ring_wait(detail: String) {
 }
 
 /// The collections of `memberships`, comma separated.
-fn comma_separated_collections(memberships: &[alloc::PersonhoodMembership<'_>]) -> String {
+fn comma_separated_collections(memberships: &[PersonhoodMembership<'_>]) -> String {
 	let collections: Vec<String> =
 		memberships.iter().map(|membership| membership.collection.to_string()).collect();
 	collections.join(", ")

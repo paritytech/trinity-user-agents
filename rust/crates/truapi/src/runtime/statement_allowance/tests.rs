@@ -1,6 +1,7 @@
 use subxt_rpcs::RpcClient as HostRpcClient;
 
 use super::{rpc::testing::ScriptedRpc, *};
+use crate::runtime::personhood::{CollectionCandidate, fixed_prover, lone_membership};
 
 /// Fixture metadata captured from paseo-next-v2 (raw `RuntimeMetadataPrefixed`).
 const FIXTURE: &[u8] = include_bytes!("../../../tests/fixtures/paseo-next-v2-metadata.scale");

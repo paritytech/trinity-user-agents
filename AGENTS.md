@@ -41,9 +41,10 @@ rust/crates/
                          destination, each built from the signed-in session;
                          its `membership` module finds the members-pallet ring that holds
                          a ring-VRF key, in any collection on any chain, and proves through
-                         a `RingVrfSigner` that keeps the secret; the statement allowance's
-                         personhood prover chooses whether to prove in the People or the
-                         LitePeople ring;
+                         a `RingVrfSigner` that keeps the secret; its `personhood` module
+                         holds the People and LitePeople collections and the personhood
+                         prover over `membership`, which finds the collections a person
+                         can prove in with one wallet session's keys or fixed keys;
                          its `product_transactions` module keeps the durable transactions
                          products hand over through `Signing`, on Asset Hub and People,
                          signed and retried with a product account's key, or tracked as signed,

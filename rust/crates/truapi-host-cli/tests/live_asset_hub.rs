@@ -15,7 +15,10 @@ mod bundled;
 #[path = "common/live.rs"]
 mod live;
 
-use truapi::statement_allowance::{self as alloc, collection::PersonhoodCollection, pgas};
+use truapi::{
+	personhood::PersonhoodCollection,
+	statement_allowance::{self as alloc, pgas},
+};
 
 /// `LIVE_ASSET_HUB_WS` points the dotNS checks at another Asset Hub, for
 /// instance previewnet's.

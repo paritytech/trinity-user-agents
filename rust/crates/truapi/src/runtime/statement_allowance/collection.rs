@@ -1,4 +1,4 @@
-//! Personhood ring collections on the People chain.
+//! The statement-store and PGAS budgets of each personhood collection.
 //!
 //! A person can hold membership in more than one collection, and each one is a
 //! separate alias space with its own slot budget: aliases are derived from
@@ -7,48 +7,10 @@
 //! collections a device can prove membership in, which is why the allowance
 //! path takes a collection rather than assuming one.
 
-use subxt::ext::scale_encode::EncodeAsType;
-
 use super::{StatementAllowanceError, extension::Metadata, rpc::RpcClient, view};
-use crate::runtime::membership::RingCollectionId;
-
-/// A personhood ring collection in the People chain's `Members` pallet. It
-/// encodes by variant name as the runtime's `MembershipCollection` and
-/// `PgasCollection`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, derive_more::Display, EncodeAsType)]
-#[encode_as_type(crate_path = "subxt::ext::scale_encode")]
-pub enum PersonhoodCollection {
-	/// Full personhood, established by proof-of-personhood registration.
-	People,
-	/// Light personhood, backed by the wallet account.
-	LitePeople,
-}
-
-/// Full-personhood collection identifier: ASCII, space-padded to 32 bytes.
-const PEOPLE_IDENTIFIER: &[u8; 32] = b"pop:polkadot.network/people     ";
-/// Light-personhood collection identifier: ASCII, exactly 32 bytes.
-const LITE_PEOPLE_IDENTIFIER: &[u8; 32] = b"pop:polkadot.network/people-lite";
+use crate::runtime::personhood::PersonhoodCollection;
 
 impl PersonhoodCollection {
-	/// Every collection the allowance path knows how to prove membership in,
-	/// widest slot budget first so a caller that stops at the first success
-	/// prefers the collection with the most capacity.
-	pub const ALL: [Self; 2] = [Self::People, Self::LitePeople];
-
-	/// The 32-byte collection identifier used as the first key in every
-	/// `Members` storage map.
-	pub fn identifier(self) -> &'static [u8; 32] {
-		match self {
-			Self::People => PEOPLE_IDENTIFIER,
-			Self::LitePeople => LITE_PEOPLE_IDENTIFIER,
-		}
-	}
-
-	/// The collection as the members pallet names it.
-	pub fn ring_collection(self) -> RingCollectionId {
-		RingCollectionId(*self.identifier())
-	}
-
 	/// The `Resources` view function returning StatementStore slots per period
 	/// for this collection.
 	pub fn slots_per_period_view(self) -> &'static str {

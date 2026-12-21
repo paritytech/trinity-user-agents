@@ -1102,10 +1102,11 @@ General (v5) `Resources.set_statement_store_account` extrinsic for each account
 that submits statements — its RFC-0028 `peopl.<tld>` identity account and the
 pairing host's per-pairing device key. The shared native implementation lives in
 `truapi/src/runtime/statement_allowance/` (metadata-driven
-signed-extension encoding, ring fetch, slot scan, ring-VRF proof, extrinsic
-assembly, submit). The signing account must be an attested member of at least
-one personhood collection, and may sit in an old ring, so the signing host scans
-back from the current ring index (slow, one-time per pairing).
+signed-extension encoding, slot scan, extrinsic assembly, submit), and the ring
+lookup and ring-VRF proof live in `truapi/src/runtime/personhood/` over
+`truapi/src/runtime/membership/`. The signing account must be an attested
+member of at least one personhood collection; the signing host finds its ring
+through `Members.Members`.
 
 Each collection is a separate alias space with its own budget, so a signer with
 full personhood has the slots returned by

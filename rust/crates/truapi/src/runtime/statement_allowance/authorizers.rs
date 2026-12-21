@@ -2,9 +2,10 @@
 //! extensions whose value proves ring membership over the extrinsic's
 //! implication. Their values encode against the runtime's types by name.
 
+use crate::runtime::personhood::{PersonhoodCollection, PersonhoodMembership};
 use subxt::{ext::scale_encode::EncodeAsType, utils::H256};
 
-use super::{PersonhoodMembership, StatementAllowanceError, collection::PersonhoodCollection};
+use super::StatementAllowanceError;
 use crate::chain::{
 	ExtensionError, ExtrinsicBuildError, ExtrinsicBuilder, ExtrinsicOrigin, ExtrinsicService,
 	InheritedImplication, TransactionExtension,

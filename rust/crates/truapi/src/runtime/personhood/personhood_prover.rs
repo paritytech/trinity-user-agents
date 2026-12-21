@@ -5,18 +5,55 @@ use subxt::utils::H256;
 use tracing::{debug, warn};
 use zeroize::Zeroizing;
 
-use super::{
-	CollectionCandidate, StatementAllowanceError, collection::PersonhoodCollection,
-	proof::ProofError, slot::SlotError,
-};
+use super::PersonhoodCollection;
 use crate::runtime::{
-	authority::AuthorityError,
 	membership::{
 		EntropyRingVrfSigner, MembersReadError, MembershipProofError, MembershipProver,
 		RingSelector, RingSnapshot, RingVrfSigner, RingVrfSignerError,
 	},
 	vrf::{self, Vrf},
 };
+
+/// Why a personhood membership could not be found or proved.
+#[derive(Debug, thiserror::Error)]
+#[must_use]
+pub enum PersonhoodProofError {
+	/// The keys hold no secret for `collection`.
+	#[error("the keys hold no personhood secret for the {collection} collection")]
+	NoKey {
+		/// The collection asked for.
+		collection: PersonhoodCollection,
+	},
+	/// The collection's ring could not be read or proved in.
+	#[error(transparent)]
+	Membership(#[from] MembershipProofError),
+}
+
+impl From<RingVrfSignerError> for PersonhoodProofError {
+	fn from(error: RingVrfSignerError) -> Self {
+		Self::Membership(MembershipProofError::Signer(error))
+	}
+}
+
+impl PersonhoodProofError {
+	/// Whether the session the keys belong to ended, which no other
+	/// collection can be read without.
+	fn ends_the_session(&self) -> bool {
+		matches!(
+			self,
+			Self::Membership(MembershipProofError::Signer(RingVrfSignerError::SessionEnded))
+		)
+	}
+}
+
+/// A fixed collection key supplied by standalone CLI operations.
+#[derive(Clone)]
+pub struct CollectionCandidate {
+	/// Collection to look for membership in.
+	pub collection: PersonhoodCollection,
+	/// Ring-VRF entropy for this collection.
+	pub entropy: [u8; 32],
+}
 
 /// The personhood secrets a [`PersonhoodProver`] proves with.
 pub trait PersonhoodKeys: Send + Sync {
@@ -64,10 +101,10 @@ impl<'a> PersonhoodProver<'a> {
 	pub async fn memberships(
 		&self,
 		collections: &[PersonhoodCollection],
-	) -> Result<Vec<PersonhoodMembership<'_>>, StatementAllowanceError> {
+	) -> Result<Vec<PersonhoodMembership<'_>>, PersonhoodProofError> {
 		let mut search = MembershipSearch::default();
 		for &collection in collections {
-			let found = self.membership(collection).await.map_err(StatementAllowanceError::from);
+			let found = self.membership(collection).await.map_err(PersonhoodProofError::from);
 			search.record(collection, found)?;
 		}
 		search.into_memberships()
@@ -75,15 +112,13 @@ impl<'a> PersonhoodProver<'a> {
 
 	/// The signer of the person's key in `collection`.
 	///
-	/// Fails with [`SlotError::NoCollectionMembership`] when the keys hold no
+	/// Fails with [`PersonhoodProofError::NoKey`] when the keys hold no
 	/// secret for `collection`.
 	pub fn signer(
 		&self,
 		collection: PersonhoodCollection,
-	) -> Result<Box<dyn RingVrfSigner + '_>, StatementAllowanceError> {
-		self.keys
-			.signer(collection)
-			.ok_or_else(|| SlotError::NoCollectionMembership.into())
+	) -> Result<Box<dyn RingVrfSigner + '_>, PersonhoodProofError> {
+		self.keys.signer(collection).ok_or(PersonhoodProofError::NoKey { collection })
 	}
 
 	/// The membership in `collection`, or `None` when the person has none.
@@ -124,7 +159,7 @@ fn shows_no_membership(error: &MembershipProofError) -> bool {
 #[derive(Default)]
 struct MembershipSearch<'m> {
 	found: Vec<PersonhoodMembership<'m>>,
-	first_failure: Option<StatementAllowanceError>,
+	first_failure: Option<PersonhoodProofError>,
 }
 
 impl<'m> MembershipSearch<'m> {
@@ -133,28 +168,24 @@ impl<'m> MembershipSearch<'m> {
 	fn record(
 		&mut self,
 		collection: PersonhoodCollection,
-		result: Result<Option<PersonhoodMembership<'m>>, StatementAllowanceError>,
-	) -> Result<(), StatementAllowanceError> {
+		result: Result<Option<PersonhoodMembership<'m>>, PersonhoodProofError>,
+	) -> Result<(), PersonhoodProofError> {
 		match result {
 			Ok(membership) => self.found.extend(membership),
-			Err(error @ StatementAllowanceError::Authority(_)) => return Err(error),
+			Err(error) if error.ends_the_session() => return Err(error),
 			Err(error) => self.remember_failure(collection, error),
 		}
 		Ok(())
 	}
 
-	fn remember_failure(
-		&mut self,
-		collection: PersonhoodCollection,
-		error: StatementAllowanceError,
-	) {
+	fn remember_failure(&mut self, collection: PersonhoodCollection, error: PersonhoodProofError) {
 		warn!(%collection, %error, "could not resolve this collection");
 		self.first_failure.get_or_insert(error);
 	}
 
 	/// The memberships found, or the first failure when every collection
 	/// failed: an outage must not read as "no personhood".
-	fn into_memberships(self) -> Result<Vec<PersonhoodMembership<'m>>, StatementAllowanceError> {
+	fn into_memberships(self) -> Result<Vec<PersonhoodMembership<'m>>, PersonhoodProofError> {
 		if self.found.is_empty() &&
 			let Some(failure) = self.first_failure
 		{
@@ -171,7 +202,7 @@ impl PersonhoodMembership<'_> {
 		&self,
 		context: &[u8; 32],
 		message: &[u8],
-	) -> Result<Vec<u8>, StatementAllowanceError> {
+	) -> Result<Vec<u8>, PersonhoodProofError> {
 		Ok(self.ring.create_proof(self.signer.as_ref(), context, message)?.proof)
 	}
 
@@ -181,7 +212,7 @@ impl PersonhoodMembership<'_> {
 		&self,
 		contexts: &[[u8; 32]],
 		message: &[u8],
-	) -> Result<Vec<u8>, StatementAllowanceError> {
+	) -> Result<Vec<u8>, PersonhoodProofError> {
 		let signer = self.signer.as_ref();
 		Ok(self.ring.create_multi_context_proof(signer, contexts, message)?.proof)
 	}
@@ -197,9 +228,7 @@ pub struct FixedPersonhoodKeys {
 impl FixedPersonhoodKeys {
 	/// Keys for each collection of `candidates`, once the ring-VRF module is
 	/// loaded.
-	pub async fn load(
-		candidates: Vec<CollectionCandidate>,
-	) -> Result<Self, StatementAllowanceError> {
+	pub async fn load(candidates: Vec<CollectionCandidate>) -> Result<Self, PersonhoodProofError> {
 		let vrf = vrf::load().await.map_err(RingVrfSignerError::Vrf)?;
 		Ok(Self { candidates, vrf })
 	}
@@ -214,30 +243,5 @@ impl PersonhoodKeys for FixedPersonhoodKeys {
 	}
 }
 
-impl From<RingVrfSignerError> for StatementAllowanceError {
-	fn from(error: RingVrfSignerError) -> Self {
-		match error {
-			RingVrfSignerError::SessionEnded => Self::Authority(AuthorityError::Disconnected),
-			RingVrfSignerError::Vrf(error) => ProofError::Vrf(error.to_string()).into(),
-			RingVrfSignerError::InvalidProofLength { actual, expected } => {
-				ProofError::InvalidProofLength { actual, expected }.into()
-			},
-		}
-	}
-}
-
-impl From<MembershipProofError> for StatementAllowanceError {
-	fn from(error: MembershipProofError) -> Self {
-		match error {
-			MembershipProofError::Signer(error) => error.into(),
-			other => Self::Membership(other),
-		}
-	}
-}
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod testing;
-#[cfg(all(test, not(target_arch = "wasm32")))]
-pub use testing::{fixed_prover, lone_membership};
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;

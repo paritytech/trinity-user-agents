@@ -62,6 +62,7 @@ use std::{
 	sync::Arc,
 	time::Duration,
 };
+use truapi::personhood::{PersonhoodCollection, PersonhoodMembership, PersonhoodProver};
 
 use anyhow::{Context, Result, bail};
 use clap::{
@@ -86,7 +87,7 @@ use truapi::{
 		ChatPlatform, ExecutableKind, HostInfo, PermissionStatusHost, PlatformInfo, ProductId,
 	},
 	statement_allowance as alloc,
-	statement_allowance::{ExtrinsicTarget, collection::PersonhoodCollection},
+	statement_allowance::ExtrinsicTarget,
 	time::{Backoff, retry},
 };
 
@@ -1061,7 +1062,7 @@ async fn run_alloc_check(
 }
 
 /// Prints the person's member key in each personhood collection.
-fn print_member_keys(personhood: &alloc::PersonhoodProver<'_>) -> Result<()> {
+fn print_member_keys(personhood: &PersonhoodProver<'_>) -> Result<()> {
 	for collection in PersonhoodCollection::ALL {
 		let member = personhood.signer(collection)?.member_key()?;
 		println!("{collection} member=0x{}", hex::encode(member.0));
@@ -1070,7 +1071,7 @@ fn print_member_keys(personhood: &alloc::PersonhoodProver<'_>) -> Result<()> {
 }
 
 /// Prints the ring of each of `memberships`.
-fn print_memberships(memberships: &[alloc::PersonhoodMembership<'_>]) {
+fn print_memberships(memberships: &[PersonhoodMembership<'_>]) {
 	for membership in memberships {
 		let ring = &membership.ring;
 		println!(

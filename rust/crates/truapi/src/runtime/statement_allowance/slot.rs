@@ -6,6 +6,7 @@
 //! derived from OUR bandersnatch entropy in that slot context. Mirrors
 //! signing-bot `allowance.ts` / `allowance-slots.ts`.
 
+use crate::runtime::personhood::PersonhoodCollection;
 use parity_scale_codec::{Decode, DecodeAll, Encode};
 use sp_crypto_hashing::twox_128;
 use thiserror::Error;
@@ -19,10 +20,7 @@ use crate::{
 	},
 };
 
-use super::{
-	StatementAllowanceError, collection::PersonhoodCollection, extension::Metadata, rpc::RpcClient,
-	view,
-};
+use super::{StatementAllowanceError, extension::Metadata, rpc::RpcClient, view};
 
 /// StatementStore allowance period: one UTC day, in seconds.
 pub const STATEMENT_STORE_PERIOD_SECONDS: u64 = 86_400;

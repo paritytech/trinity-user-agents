@@ -134,7 +134,7 @@ fn a_runtime_without_the_members_pallet_has_no_index() {
 async fn both_personhood_collections_have_a_ring_on_the_live_chain() {
 	use crate::{
 		chain::{ChainHeads, bundled_paseo_next_v2, live_chains},
-		runtime::statement_allowance::collection::PersonhoodCollection,
+		runtime::personhood::PersonhoodCollection,
 	};
 
 	let stack = bundled_paseo_next_v2();

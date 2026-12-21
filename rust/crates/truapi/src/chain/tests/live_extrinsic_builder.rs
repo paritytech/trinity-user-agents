@@ -8,6 +8,7 @@
 //! bytes and judges them: an extrinsic it cannot decode fails the dry run
 //! itself.
 
+use crate::runtime::personhood::{PersonhoodCollection, PersonhoodMembership};
 use std::sync::Arc;
 
 use subxt::{tx::ValidationResult, utils::H256};
@@ -26,8 +27,7 @@ use crate::{
 			RingVrfSigner, RingVrfSignerError,
 		},
 		statement_allowance::{
-			AsPgasExtension, AsResourcesExtension, PersonhoodMembership, RingProof,
-			collection::PersonhoodCollection,
+			AsPgasExtension, AsResourcesExtension, RingProof,
 			extrinsic::{ClaimPgasCallArgs, SetStatementStoreAccountCallArgs},
 		},
 	},

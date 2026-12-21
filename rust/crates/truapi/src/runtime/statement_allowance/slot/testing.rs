@@ -2,7 +2,7 @@
 
 use crate::runtime::{
 	membership::signer_with_entropy,
-	statement_allowance::{CollectionCandidate, collection::PersonhoodCollection},
+	personhood::{CollectionCandidate, PersonhoodCollection},
 };
 
 use super::{slot_alias, statement_store_allowance_key};

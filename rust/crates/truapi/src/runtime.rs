@@ -35,6 +35,7 @@ pub mod login_failure;
 pub mod membership;
 mod pairing_host;
 mod payment_id;
+pub mod personhood;
 mod product_accounts;
 mod product_consent;
 pub mod product_manifest;

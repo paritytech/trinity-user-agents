@@ -1,4 +1,5 @@
 use super::*;
+use crate::runtime::personhood::{fixed_prover, lone_membership};
 
 /// The failure a slot-exhausted registration produces.
 fn exhausted_failure() -> RenewalFailure {
@@ -15,7 +16,6 @@ fn a_pass_does_not_take_back_the_slot_it_just_claimed() {
 	use subxt_rpcs::RpcClient as HostRpcClient;
 
 	use crate::runtime::statement_allowance::{
-		fixed_prover, lone_membership,
 		rpc::{RpcClient, testing::ScriptedRpc},
 		slot::{StatementStoreAllowanceEntry, testing::lite_people},
 		test_fixtures,
@@ -96,7 +96,6 @@ fn a_pass_rescans_before_claiming_fresh_slots() {
 	use subxt_rpcs::RpcClient as HostRpcClient;
 
 	use crate::runtime::statement_allowance::{
-		fixed_prover, lone_membership,
 		rpc::{RpcClient, testing::ScriptedRpc},
 		slot::{StatementStoreAllowanceEntry, testing::lite_people},
 		test_fixtures,
@@ -172,7 +171,6 @@ fn a_new_target_cannot_replace_an_existing_later_target() {
 	use subxt_rpcs::RpcClient as HostRpcClient;
 
 	use crate::runtime::statement_allowance::{
-		fixed_prover, lone_membership,
 		rpc::{RpcClient, testing::ScriptedRpc},
 		slot::{StatementStoreAllowanceEntry, testing::lite_people},
 		test_fixtures,

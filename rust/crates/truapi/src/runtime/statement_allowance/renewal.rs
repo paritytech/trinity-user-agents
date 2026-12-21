@@ -27,15 +27,15 @@
 //! loop has no caller to return one to. The host READMEs under `ios/truapi-host`
 //! and `android/truapi-host` carry the platform-specific form of this.
 
+use crate::runtime::personhood::{PersonhoodCollection, PersonhoodMembership, PersonhoodProver};
 use std::time::Duration;
 
 use futures::lock::Mutex;
 use tracing::{debug, info, warn};
 
 use super::{
-	CollectionScanParams, PersonhoodMembership, PersonhoodProver, PooledRegistrationParams,
-	RegistrationOutcome, StatementAllowanceError, allocated_in,
-	collection::PersonhoodCollection,
+	CollectionScanParams, PooledRegistrationParams, RegistrationOutcome, StatementAllowanceError,
+	allocated_in,
 	extension::Metadata,
 	register_statement_account_pooled,
 	rpc::RpcClient,

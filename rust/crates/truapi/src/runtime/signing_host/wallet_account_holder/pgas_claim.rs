@@ -6,6 +6,7 @@
 //! interfaces it keeps as they are. The claim policy reads the
 //! [`ClaimBuildError`] that error converts into.
 
+use crate::runtime::personhood::PersonhoodCollection;
 use std::collections::BTreeSet;
 
 use super::{
@@ -18,7 +19,6 @@ use crate::{
 		authority::{AccountHolder, AuthorityError},
 		statement_allowance::{
 			ChainClient, ChainContext, StatementAllowanceError,
-			collection::PersonhoodCollection,
 			pgas::PgasClaim,
 			rpc::RpcClient,
 			slot::{SlotError, read_network_suffix},

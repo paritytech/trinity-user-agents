@@ -11,6 +11,7 @@
 //! `Included` in a People ring already propagated to Asset Hub.
 
 use std::time::Duration;
+use truapi::personhood::{CollectionCandidate, PersonhoodCollection, PersonhoodMembership};
 
 use anyhow::{Context, Result, bail};
 use subxt::{tx::Signer, utils::H256};
@@ -27,10 +28,7 @@ use truapi::{
 		},
 		root_entropy::RootEntropy,
 	},
-	statement_allowance::{
-		self as alloc, CollectionCandidate, ExtrinsicTarget, PersonhoodMembership,
-		collection::PersonhoodCollection, extension::Metadata, rpc::RpcClient,
-	},
+	statement_allowance::{self as alloc, ExtrinsicTarget, extension::Metadata, rpc::RpcClient},
 };
 
 use crate::{

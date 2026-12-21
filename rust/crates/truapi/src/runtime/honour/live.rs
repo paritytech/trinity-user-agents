@@ -4,6 +4,9 @@
 //! `TRUAPI_LIVE_PEOPLE_GENESIS` pick the node. Run with
 //! `cargo test -p truapi --lib honour::live -- --ignored --nocapture`.
 
+use crate::runtime::personhood::{
+	CollectionCandidate, FixedPersonhoodKeys, PersonhoodCollection, PersonhoodProver,
+};
 use std::{sync::Arc, time::Duration};
 
 use subxt::utils::H256;
@@ -20,10 +23,7 @@ use crate::{
 	platform::HonourNotice,
 	runtime::{
 		membership::MembershipProver,
-		statement_allowance::{
-			self as alloc, CollectionCandidate, FixedPersonhoodKeys, PersonhoodProver,
-			collection::PersonhoodCollection, rpc::RpcClient,
-		},
+		statement_allowance::{self as alloc, rpc::RpcClient},
 	},
 	store::open_temporary_core_db,
 };

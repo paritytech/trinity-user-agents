@@ -1,6 +1,7 @@
 //! [`WalletRingVrfSigner`]: proves with a ring-VRF key of the active wallet,
 //! and [`WalletPersonhoodKeys`] hands one out for each personhood collection.
 
+use crate::runtime::personhood::{PersonhoodCollection, PersonhoodKeys};
 use zeroize::Zeroizing;
 
 use super::{WalletAccountHolder, WalletKeys};
@@ -12,7 +13,6 @@ use crate::{
 			EntropyRingVrfSigner, RingExponent, RingVrfMultiContextProof, RingVrfProof,
 			RingVrfPublicKey, RingVrfSigner, RingVrfSignerError,
 		},
-		statement_allowance::{PersonhoodKeys, collection::PersonhoodCollection},
 		vrf::Vrf,
 	},
 };

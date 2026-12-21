@@ -1,5 +1,8 @@
 //! Wallet resource approval and allowance issuance.
 
+use crate::runtime::personhood::{
+	PersonhoodCollection, PersonhoodMembership, PersonhoodProofError,
+};
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use futures::{channel::oneshot, lock::OwnedMutexGuard};
@@ -19,7 +22,7 @@ use crate::{
 			AuthoritySession, AutoSigningKey, BulletinAllowanceKey, StatementStoreAllowanceKey,
 		},
 		authority_cancellation_error,
-		statement_allowance::{PersonhoodMembership, StatementAllowanceError},
+		statement_allowance::StatementAllowanceError,
 		statement_store_rpc::StatementStoreRpcClientError,
 	},
 };
@@ -58,6 +61,12 @@ pub enum AllowanceAllocationError {
 		/// Resource name.
 		resource: &'static str,
 	},
+}
+
+impl From<PersonhoodProofError> for AllowanceAllocationError {
+	fn from(error: PersonhoodProofError) -> Self {
+		Self::StatementAllowance(error.into())
+	}
 }
 
 impl From<AllowanceAllocationError> for AuthorityError {
@@ -299,7 +308,7 @@ impl WalletAccountHolder {
 		use super::allowance_renewal::StatementRenewalTarget;
 		use crate::runtime::statement_allowance::{
 			self, CollectionScanParams, PooledRegistrationParams, allocated_in,
-			collection::PersonhoodCollection, register_statement_account_pooled, scan_collections,
+			register_statement_account_pooled, scan_collections,
 		};
 
 		// Test signatures use real keys without claiming on-chain registration.
@@ -427,8 +436,7 @@ impl WalletAccountHolder {
 		commitment: &Commitment,
 	) -> Result<Vec<u8>, AllowanceAllocationError> {
 		use crate::runtime::statement_allowance::{
-			self, claim_long_term_storage, collection::PersonhoodCollection,
-			fetch_bulletin_allowance, wait_bulletin_authorization,
+			self, claim_long_term_storage, fetch_bulletin_allowance, wait_bulletin_authorization,
 		};
 
 		#[cfg(feature = "test-host")]
@@ -561,9 +569,7 @@ impl WalletAccountHolder {
 		call: &CallContext,
 		commitment: &Commitment,
 	) -> Result<(), AllowanceAllocationError> {
-		use crate::runtime::statement_allowance::{
-			self, ChainClient, collection::PersonhoodCollection, pgas,
-		};
+		use crate::runtime::statement_allowance::{self, ChainClient, pgas};
 
 		// PGAS credits the product account the caller named.
 		let target = self.with_keys(session, |keys| {

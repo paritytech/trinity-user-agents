@@ -22,6 +22,7 @@ pub use allowance_renewal::StatementRenewalTarget;
 pub use allowance_renewal::{StatementRenewalError, TrackedStatementRenewalTarget};
 pub use undelivered_grants::{UndeliveredGrant, UndeliveredGrantKind};
 
+use crate::runtime::personhood::{PersonhoodCollection, PersonhoodProver};
 use std::sync::{Arc, Mutex, Weak};
 use subxt::utils::H256;
 use truapi::latest::ProductAccountId;
@@ -49,9 +50,7 @@ use crate::{
 		product_consent::ProductConsent,
 		ring_vrf_registry::RingVrfRegistryStore,
 		served::{NamesProducts, Served, serve},
-		statement_allowance::{
-			PersonhoodProver, StatementAllowanceError, collection::PersonhoodCollection,
-		},
+		statement_allowance::StatementAllowanceError,
 		vrf,
 	},
 	stack::Stack,

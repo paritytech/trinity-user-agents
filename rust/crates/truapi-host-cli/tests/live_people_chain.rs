@@ -21,10 +21,11 @@ use std::{
 	sync::Arc,
 	time::{SystemTime, UNIX_EPOCH},
 };
-
-use truapi::statement_allowance::{
-	self as alloc, ChainContextCache, PersonhoodKeys, collection::PersonhoodCollection,
+use truapi::personhood::{
+	CollectionCandidate, FixedPersonhoodKeys, PersonhoodCollection, PersonhoodKeys,
 };
+
+use truapi::statement_allowance::{self as alloc, ChainContextCache};
 
 /// A genesis hash no chain will report, standing in for a host whose configured
 /// constant has gone stale after a testnet wipe.
@@ -113,13 +114,9 @@ async fn scanning_a_live_period_answers_without_erroring() {
 
 	// Entropy and target are throwaway: no alias derived from them owns a slot,
 	// so the scan must offer a free one or report the table full — never error.
-	let candidates = [alloc::CollectionCandidate {
-		collection: PersonhoodCollection::LitePeople,
-		entropy: [0x11; 32],
-	}];
-	let keys = alloc::FixedPersonhoodKeys::load(candidates.to_vec())
-		.await
-		.expect("load the keys");
+	let candidates =
+		[CollectionCandidate { collection: PersonhoodCollection::LitePeople, entropy: [0x11; 32] }];
+	let keys = FixedPersonhoodKeys::load(candidates.to_vec()).await.expect("load the keys");
 	let signer = keys.signer(PersonhoodCollection::LitePeople).expect("a LitePeople key");
 	let selection = alloc::slot::scan_slot_excluding(
 		&rpc,

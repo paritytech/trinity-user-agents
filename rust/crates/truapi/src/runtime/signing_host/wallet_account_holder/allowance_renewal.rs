@@ -10,6 +10,7 @@ use crate::{
 	platform::{CoreStorage, CoreStorageKey, ProductId},
 	runtime::{
 		authority::{AccountHolder, AuthorityError, AuthoritySession},
+		personhood::PersonhoodProofError,
 		statement_allowance::StatementAllowanceError,
 		statement_store_rpc::StatementStoreRpcClientError,
 	},
@@ -67,6 +68,12 @@ pub enum StatementRenewalError {
 		"signing account is not a member of any personhood ring; cannot renew statement-store allowances"
 	)]
 	MissingPersonhoodMembership,
+}
+
+impl From<PersonhoodProofError> for StatementRenewalError {
+	fn from(error: PersonhoodProofError) -> Self {
+		Self::Allowance(error.into())
+	}
 }
 
 impl From<StatementRenewalError> for GenericError {

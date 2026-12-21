@@ -12,6 +12,7 @@
 //! authorized against a revision Asset Hub has already imported, so the flow
 //! waits for it rather than submitting a proof the runtime cannot verify.
 
+use crate::runtime::personhood::{PersonhoodCollection, PersonhoodMembership};
 use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
@@ -24,9 +25,7 @@ use sp_crypto_hashing::twox_128;
 use thiserror::Error;
 
 use super::{
-	PersonhoodMembership, StatementAllowanceError,
-	collection::PersonhoodCollection,
-	duplicate_submit_error,
+	StatementAllowanceError, duplicate_submit_error,
 	extension::{Metadata, MetadataError},
 	extrinsic,
 	rpc::RpcClient,

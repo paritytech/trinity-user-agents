@@ -2,6 +2,7 @@
 //! [`WalletAccountHolder::submit_honour`] and
 //! [`WalletAccountHolder::read_honour_status`].
 
+use crate::runtime::personhood::{PersonhoodCollection, PersonhoodProofError};
 use core::time::Duration;
 
 use tracing::warn;
@@ -21,9 +22,7 @@ use crate::{
 			HonourAuthExtension, HonourChain, HonourLedger, HonourRecord, HonourRuntime,
 			RegisterError, UserPoints, point_context, subject_context, subject_id,
 		},
-		statement_allowance::{
-			StatementAllowanceError, collection::PersonhoodCollection, rpc::RpcError,
-		},
+		statement_allowance::{StatementAllowanceError, rpc::RpcError},
 	},
 };
 
@@ -47,6 +46,12 @@ impl From<StatementAllowanceError> for HonourError {
 			StatementAllowanceError::Authority(error) => error.into(),
 			error => Self::HostFailure { reason: error.to_string() },
 		}
+	}
+}
+
+impl From<PersonhoodProofError> for HonourError {
+	fn from(error: PersonhoodProofError) -> Self {
+		StatementAllowanceError::from(error).into()
 	}
 }
 

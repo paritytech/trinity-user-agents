@@ -10,7 +10,7 @@ mod authorizers;
 pub mod collection;
 pub mod extension;
 pub mod extrinsic;
-mod personhood_prover;
+mod personhood_errors;
 pub mod pgas;
 pub mod proof;
 pub mod renewal;
@@ -29,12 +29,6 @@ mod view;
 mod view_cache;
 
 pub use authorizers::{AsPgasExtension, AsResourcesExtension, ExtrinsicTarget, RingProof};
-pub use personhood_prover::{
-	FixedPersonhoodKeys, PersonhoodKeys, PersonhoodMembership, PersonhoodProver,
-};
-/// Personhood keys and memberships for tests.
-#[cfg(all(test, not(target_arch = "wasm32")))]
-pub use personhood_prover::{fixed_prover, lone_membership};
 pub use view::ViewFunctionError;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -54,12 +48,15 @@ use sp_crypto_hashing::twox_128;
 use thiserror::Error;
 use tracing::{debug, warn};
 
-use collection::PersonhoodCollection;
 use subxt::utils::H256;
 
 use crate::{
 	chain::ExtrinsicService,
-	runtime::{key_hash::blake2_128_concat, membership::MembershipProofError},
+	runtime::{
+		key_hash::blake2_128_concat,
+		membership::MembershipProofError,
+		personhood::{PersonhoodCollection, PersonhoodMembership, PersonhoodProver},
+	},
 };
 use extension::{Metadata, MetadataError};
 use rpc::RpcClient;
@@ -518,15 +515,6 @@ impl BulletinAllowanceInfo {
 			self.remained_transactions > 0 &&
 			self.fetched_at < self.expires_in
 	}
-}
-
-/// A fixed collection key supplied by standalone CLI operations.
-#[derive(Clone)]
-pub struct CollectionCandidate {
-	/// Collection to look for membership in.
-	pub collection: PersonhoodCollection,
-	/// Ring-VRF entropy for this collection.
-	pub entropy: [u8; 32],
 }
 
 async fn register_statement_account(

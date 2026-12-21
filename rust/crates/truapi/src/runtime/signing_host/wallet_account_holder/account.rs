@@ -32,6 +32,7 @@ use crate::{
 		},
 		authority_cancellation_error,
 		contacts::ContactHandleKey,
+		personhood::PersonhoodCollection,
 		product_manifest::{
 			AuthorizedAccess, require_context_access, ring_vrf_key_access_granted,
 			ring_vrf_key_access_granted_or_consent,
@@ -40,7 +41,6 @@ use crate::{
 		ring_vrf_registry::apply_ring_vrf_disclosure,
 		served::Served,
 		signing_host::ring_vrf::{context_bytes, create_product_proof},
-		statement_allowance::collection::PersonhoodCollection,
 		until_cancelled,
 		vrf::{self, Vrf},
 	},

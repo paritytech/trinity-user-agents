@@ -7,6 +7,9 @@
 //! slots for the day. The chains are the Asset Hub and People chain of the
 //! bundled `paseo-next-v2` stack.
 
+use crate::runtime::personhood::{
+	CollectionCandidate, FixedPersonhoodKeys, PersonhoodCollection, PersonhoodProver,
+};
 use core::time::Duration;
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -27,9 +30,7 @@ use crate::{
 	runtime::{
 		membership::MembershipProver,
 		statement_allowance::{
-			self as alloc, CollectionCandidate, FixedPersonhoodKeys, PersonhoodProver,
-			StatementAllowanceError,
-			collection::PersonhoodCollection,
+			self as alloc, StatementAllowanceError,
 			pgas::{PgasClaim, holds_a_full_claim},
 		},
 	},

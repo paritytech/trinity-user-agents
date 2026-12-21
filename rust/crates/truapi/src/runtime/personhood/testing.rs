@@ -3,12 +3,12 @@
 use futures::executor::block_on;
 use subxt::utils::H256;
 
-use super::{FixedPersonhoodKeys, PersonhoodMembership, PersonhoodProver};
-use crate::runtime::{
-	membership::{
-		GENESIS, MembersChain, RingExponent, RingSnapshot, RingVrfSigner, signer_with_entropy,
-	},
-	statement_allowance::{CollectionCandidate, collection::PersonhoodCollection},
+use super::{
+	CollectionCandidate, FixedPersonhoodKeys, PersonhoodCollection, PersonhoodMembership,
+	PersonhoodProver,
+};
+use crate::runtime::membership::{
+	GENESIS, MembersChain, RingExponent, RingSnapshot, RingVrfSigner, signer_with_entropy,
 };
 
 /// A prover holding `candidates`, over a chain that stores no ring.

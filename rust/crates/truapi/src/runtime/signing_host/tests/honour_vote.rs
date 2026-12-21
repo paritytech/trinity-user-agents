@@ -1,4 +1,5 @@
 use super::*;
+use crate::runtime::personhood::PersonhoodCollection;
 
 use core::{pin::pin, time::Duration};
 use std::sync::Mutex;
@@ -29,7 +30,7 @@ use crate::{
 			BEST_BLOCK, EntropyRingVrfSigner, MembersChain, RingVrfPublicKey, RingVrfSigner,
 			included_member_in_collection, ring_in_collection, signer_with_entropy,
 		},
-		statement_allowance::{collection::PersonhoodCollection, extension::Metadata},
+		statement_allowance::extension::Metadata,
 	},
 	test_support::{
 		PEOPLE_METADATA, PEOPLE_METADATA_WITH_CLEAR, PEOPLE_METADATA_WITHOUT_HONOUR, people_chain,

@@ -1,10 +1,13 @@
 use futures::executor::block_on;
 
 use super::*;
-use crate::runtime::membership::{
-	BEST_BLOCK, GENESIS, MembersChain, RawEntry, RingExponent, RingVrfMultiContextProof,
-	RingVrfProof, RingVrfPublicKey, included_member_in_collection, ring_in_collection,
-	signer_with_entropy,
+use crate::runtime::{
+	membership::{
+		BEST_BLOCK, GENESIS, MembersChain, RawEntry, RingExponent, RingVrfMultiContextProof,
+		RingVrfProof, RingVrfPublicKey, included_member_in_collection, ring_in_collection,
+		signer_with_entropy,
+	},
+	personhood::fixed_prover,
 };
 
 const PEOPLE_ENTROPY: [u8; 32] = [0x31; 32];
@@ -125,7 +128,7 @@ fn every_collection_failing_is_an_error() {
 	assert!(
 		matches!(
 			error,
-			Err(StatementAllowanceError::Membership(MembershipProofError::Read(
+			Err(PersonhoodProofError::Membership(MembershipProofError::Read(
 				MembersReadError::IncompleteRing { .. }
 			)))
 		),
@@ -156,22 +159,30 @@ fn a_session_that_ends_stops_the_search() {
 	let error = block_on(prover.memberships(&PersonhoodCollection::ALL)).map(|found| found.len());
 
 	assert!(
-		matches!(error, Err(StatementAllowanceError::Authority(AuthorityError::Disconnected))),
+		matches!(
+			error,
+			Err(PersonhoodProofError::Membership(MembershipProofError::Signer(
+				RingVrfSignerError::SessionEnded
+			)))
+		),
 		"{error:?}"
 	);
 }
 
-/// The durable PGAS policy reads this error as "no personhood" and stops
-/// retrying, so a missing key must not read as a transient failure.
+/// A missing key must name itself: the durable PGAS policy reads it as "no
+/// personhood" and stops retrying, where a read failure would be retried.
 #[test]
 fn a_signer_for_a_collection_without_a_key_is_refused() {
 	let lite_only = [candidate(PersonhoodCollection::LitePeople, LITE_ENTROPY)];
-	let prover = super::testing::fixed_prover(&lite_only);
+	let prover = fixed_prover(&lite_only);
 
 	let error = prover.signer(PersonhoodCollection::People).map(|_| ());
 
 	assert!(
-		matches!(error, Err(StatementAllowanceError::Slot(SlotError::NoCollectionMembership))),
+		matches!(
+			error,
+			Err(PersonhoodProofError::NoKey { collection: PersonhoodCollection::People })
+		),
 		"{error:?}"
 	);
 }
