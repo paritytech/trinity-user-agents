@@ -60,7 +60,7 @@ class TrUAPIHostFundingTest {
         core.history += listOf(
             summary("newer", atMs = 9uL, FundingStatus.ToppedUp),
             summary("done", atMs = 3uL, FundingStatus.ToppedUp),
-            summary("cancelled", atMs = 5uL, FundingStatus.Failed(FundingFailure.Cancelled), refunded = "10"),
+            summary("cancelled", atMs = 5uL, FundingStatus.Failed(FundingFailure.Cancelled), refunded = 10),
         )
 
         val read = TrUAPIHostFunding(FundingCoreCalls(backgroundScope, testDispatchers()).let { calls -> RealFundingSessions(core, RealFundingQuotes(core, calls), calls, testDispatchers()) }, mockk()).observeActivity().first()
@@ -101,7 +101,7 @@ class TrUAPIHostFundingTest {
             intent = intent,
             ownerProductId = null,
             direction = CoreFundingDirection.IN,
-            amount = "50000000",
+            amount = 50000000.toBigInteger(),
             stage = FundingStage.Open,
             openedAtMs = openedAtMs,
             deadlineMs = 0uL,
@@ -136,21 +136,21 @@ class TrUAPIHostFundingTest {
         ),
     )
 
-    private fun summary(intent: String, atMs: ULong, status: FundingStatus, refunded: String? = null) = FundingSessionSummary(
+    private fun summary(intent: String, atMs: ULong, status: FundingStatus, refunded: Int? = null) = FundingSessionSummary(
         intent = intent,
         ownerProductId = null,
         direction = CoreFundingDirection.IN,
-        amount = "50000000",
+        amount = 50000000.toBigInteger(),
         stage = FundingStage.Open,
         openedAtMs = 0uL,
         providerId = ramp,
         choice = null,
         status = status,
         payout = null,
-        refunded = refunded,
+        refunded = refunded?.toBigInteger(),
         transactionId = null,
         reference = null,
         moneyMoved = true,
-        ended = FundingEnding(atMs, FundingEndedOutcome.Open, null, "50000000", null, null, emptyList(), null),
+        ended = FundingEnding(atMs, FundingEndedOutcome.Open, null, 50000000.toBigInteger(), null, null, emptyList(), null),
     )
 }

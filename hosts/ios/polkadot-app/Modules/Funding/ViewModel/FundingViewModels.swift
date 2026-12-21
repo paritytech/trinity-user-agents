@@ -54,11 +54,11 @@ struct FundingSummaryViewModel: Equatable {
 
 struct FundingFeesViewModel: Equatable {
     struct Breakdown: Equatable {
-        let amount: String?
-        let providerFee: String?
-        let networkFee: String?
-        let total: String?
-        let pay: String?
+        let amount: String
+        let providerFee: String
+        let networkFee: String
+        let total: String
+        let pay: String
         let rate: String?
     }
 
@@ -76,7 +76,7 @@ struct FundingProvidersViewModel: Equatable {
 
         enum Price: Equatable {
             case pending
-            case quoted(provider: String?, cash: String?)
+            case quoted(provider: String, cash: String)
             case unavailable
         }
 

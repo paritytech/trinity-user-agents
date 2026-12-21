@@ -14,8 +14,9 @@ uniffi::custom_type!(Bytes64, Vec<u8>, {
 	try_lift: |bytes| Ok(bytes.as_slice().try_into()?),
 });
 
-// Swift and Kotlin have no 128-bit integer, so amounts cross FFI surfaces as
-// decimal strings.
+// UniFFI has no 128-bit integer, so amounts cross FFI surfaces as decimal
+// strings. `uniffi.toml` has the bindings turn them into `BigUInt` in Swift and
+// `BigInteger` in Kotlin, so hosts never see the string.
 uniffi::custom_type!(u128, String, {
 	remote,
 	lower: |amount| amount.to_string(),

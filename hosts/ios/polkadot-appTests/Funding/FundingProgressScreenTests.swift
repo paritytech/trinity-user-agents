@@ -109,7 +109,7 @@ private struct AnswerFailed: Error {}
 
 private extension FundingProgressScreenTests {
     var terms: CancelTerms {
-        CancelTerms(fee: "100000", refund: "49900000")
+        CancelTerms(fee: 100_000, refund: 49_900_000)
     }
 
     func cryptoTopUp(reached: [FundingStep]) -> FundingEntry {

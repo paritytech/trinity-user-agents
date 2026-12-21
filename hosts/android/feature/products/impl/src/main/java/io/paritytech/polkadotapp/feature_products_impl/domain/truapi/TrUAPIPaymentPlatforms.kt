@@ -76,7 +76,7 @@ class TrUAPIPaymentPlatforms @Inject constructor(
                     runtime.notifyPaymentStatus(productId, id, status)
 
                 override fun balance(available: Balance) =
-                    runtime.notifyBalance(available.value.toString())
+                    runtime.notifyBalance(available.value)
             }
         )
         runtime.setTopUp(this)
@@ -97,7 +97,7 @@ class TrUAPIPaymentPlatforms @Inject constructor(
 
         val id = PaymentTopUpId.fromBytes(request.id.toDataByteArray())
             .getOrElse { return Result.failure(HostPaymentTopUpException.Unknown(INVALID_ID)) }
-        val amount = request.amount.toPlanksOrNull() ?: return Result.failure(HostPaymentTopUpException.InvalidAmount())
+        val amount = request.amount.intoBalance().takeIf { it.isPositive() } ?: return Result.failure(HostPaymentTopUpException.InvalidAmount())
         val source = request.source.toDomain()
             .getOrElse { return Result.failure(HostPaymentTopUpException.InvalidSource()) }
 
@@ -136,7 +136,7 @@ class TrUAPIPaymentPlatforms @Inject constructor(
 
         val id = ProductPaymentRequestId.fromBytes(request.id.toDataByteArray())
             .getOrElse { return Result.failure(HostPaymentException.Unknown(INVALID_ID)) }
-        val amount = request.amount.toPlanksOrNull() ?: return Result.failure(HostPaymentException.InvalidAmount())
+        val amount = request.amount.intoBalance().takeIf { it.isPositive() } ?: return Result.failure(HostPaymentException.InvalidAmount())
 
         return requestPaymentUseCase.requestPayment(
             productId = product,
@@ -214,9 +214,6 @@ class TrUAPIPaymentPlatforms @Inject constructor(
     }
 }
 
-/** The amount as planks, or `null` when it is not a positive whole number. */
-private fun String.toPlanksOrNull(): Balance? = toBigIntegerOrNull()?.takeIf { it.signum() > 0 }?.intoBalance()
-
 // Products see these fixed reasons. The engine's own text, which can name internals or a short balance the
 // core would otherwise mask, only reaches the log.
 private const val TOP_UP_FAILED = "top-up could not be registered"
@@ -235,14 +232,14 @@ private fun TopUpStatus.toNative(): HostPaymentTopUpStatusSubscribeItem = when (
     TopUpStatus.Claiming -> HostPaymentTopUpStatusSubscribeItem.Claiming
     is TopUpStatus.Claimed -> HostPaymentTopUpStatusSubscribeItem.Claimed(finalized = finalized)
     is TopUpStatus.ClaimedPartially ->
-        HostPaymentTopUpStatusSubscribeItem.ClaimedPartially(actualClaimed = actualClaimed.value.toString())
+        HostPaymentTopUpStatusSubscribeItem.ClaimedPartially(actualClaimed = actualClaimed.value)
     TopUpStatus.NotClaimed -> HostPaymentTopUpStatusSubscribeItem.NotClaimed
 }
 
 private fun PaymentStatus.toNative(): HostPaymentStatusSubscribeItem = when (this) {
     PaymentStatus.Processing -> HostPaymentStatusSubscribeItem.Processing
     PaymentStatus.Completed -> HostPaymentStatusSubscribeItem.Completed
-    is PaymentStatus.PartiallyClaimed -> HostPaymentStatusSubscribeItem.ClaimedPartially(actualClaimed = claimed.value.toString())
+    is PaymentStatus.PartiallyClaimed -> HostPaymentStatusSubscribeItem.ClaimedPartially(actualClaimed = claimed.value)
     is PaymentStatus.Failed -> HostPaymentStatusSubscribeItem.Failed(reason = PAYMENT_DID_NOT_COMPLETE)
 }
 

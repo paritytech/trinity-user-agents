@@ -452,7 +452,7 @@ says whether a session's overlay can be shown again. Ended sessions keep being
 handed over on each resume until the host records each with
 `acknowledgeFundingSession(intent:)`, which it calls only while the history is
 on screen. `setFundingProviderConfig(publishedNames:)` lists the providers the
-remote configuration names, without a TLD, on every refresh; amounts cross as decimal strings of CASH units. Free functions hold
+remote configuration names, without a TLD, on every refresh; amounts cross as `BigUInt` CASH units. Free functions hold
 the rules both apps share: the `fundingPage*` checks
 for a provider's page, `productSource(...)` and `archiveFile(...)` for where a
 product runs from and which file answers a request, and
@@ -473,14 +473,14 @@ runtime.setBalance(wallet)
 // While the core follows an id or the balance:
 runtime.notifyTopUpStatus(productId: productId, id: id, status: .claiming)
 runtime.notifyPaymentStatus(productId: productId, id: id, status: .completed)
-runtime.notifyBalance(available: "1500000000")
+runtime.notifyBalance(available: 1_500_000_000)
 ```
 
 The core checks the session, the source keys, a positive amount and the
 product's balance access, so the host never prompts for balance access. A
 payment the balance cannot cover throws `HostPaymentError.InsufficientBalance`,
 which the core turns into `Rejected` for a product without balance access. The
-balance is what a payment can spend now, as a decimal string of CASH units.
+balance is what a payment can spend now, in CASH units as a `BigUInt`.
 
 The core decides which ids to follow. It calls `followTopUp`,
 `followPayment` and `followBalance`, and the host follows its engine's stream,

@@ -134,7 +134,7 @@ extension FundingEntryModel {
     /// provider, product floor included.
     var amountLimits: (min: Balance, max: Balance?) {
         let limits = entry.options?.limits
-        return (min: Balance(units: limits?.min) ?? 0, max: Balance(units: limits?.max))
+        return (min: limits?.min ?? 0, max: limits?.max)
     }
 
     /// The networks the core says a crypto route takes, named as it names them.
@@ -145,7 +145,7 @@ extension FundingEntryModel {
     /// The smallest amount the core says this network takes for the
     /// reported selection.
     func minimum(network id: String) -> Balance? {
-        Balance(units: entry.options?.networks.first { $0.network == id }?.limits.min)
+        entry.options?.networks.first { $0.network == id }?.limits.min
     }
 
     /// The tokens the core says a session can use on the picked network.
@@ -165,7 +165,7 @@ extension FundingEntryModel {
     func minimum(country code: String) -> Balance? {
         let support = entry.options?.countries.last { $0.country.uppercased() == code.uppercased() }?.support
         guard case let .supported(min)? = support, let min else { return nil }
-        return Balance(units: min)
+        return min
     }
 }
 

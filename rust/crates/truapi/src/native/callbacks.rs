@@ -484,8 +484,8 @@ pub trait NativeContactsCallbacks: Send + Sync {
 pub trait NativePaymentCallbacks: Send + Sync {
 	/// Ask the user to approve payment `request` for `product_id`, returning
 	/// once the user has decided: `Ok` when they authorized it and the host
-	/// took it on. Its id is unique across products. Its amount is a decimal
-	/// string of CASH units.
+	/// took it on. Its id is unique across products. Its amount is in CASH
+	/// units.
 	async fn request_payment(
 		&self,
 		product_id: ProductId,
@@ -516,7 +516,7 @@ pub trait NativePaymentCallbacks: Send + Sync {
 #[async_trait::async_trait]
 pub trait NativeTopUpCallbacks: Send + Sync {
 	/// Start top-up `request` for `product_id`, returning once the host has
-	/// accepted it. Its amount is a decimal string of CASH units.
+	/// accepted it. Its amount is in CASH units.
 	async fn top_up(
 		&self,
 		product_id: ProductId,
@@ -601,7 +601,7 @@ pub trait NativeFundingCallbacks: Send + Sync {
 	/// Show the funding overlay for session `intent`, which `product_id`
 	/// opened, or the host itself when `None`, on the screen `direction`
 	/// names, and report whether the user started or dismissed it. `amount`
-	/// is a decimal string of CASH units. A `cancel_funding` while the
+	/// is in CASH units. A `cancel_funding` while the
 	/// overlay is up drops this call, which cancels the Swift `Task` or the
 	/// Kotlin coroutine running it: take the overlay down on cancellation
 	/// (`withTaskCancellationHandler`, `invokeOnCancellation`).

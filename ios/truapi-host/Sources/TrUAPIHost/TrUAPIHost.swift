@@ -526,8 +526,8 @@ public extension ContactsHostBridge {
 public protocol FundingHostBridge: AnyObject, Sendable {
     /// Show the overlay for session `intent`, opened by `productId` or by the
     /// host itself when `nil`, on the screen `direction` names, and report
-    /// whether the user started or dismissed it. `amount` is a decimal string
-    /// of CASH units, `nil` when the opener named none.
+    /// whether the user started or dismissed it. `amount` is in CASH
+    /// units, `nil` when the opener named none.
     func presentFunding(
         productId: ProductId?,
         intent: String,
@@ -1329,7 +1329,7 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     }
 
     /// Open a funding session on the host's own behalf, as the Balance card
-    /// does, and show the overlay. `amount` is a decimal string of CASH units.
+    /// does, and show the overlay. `amount` is in CASH units.
     /// Answers the session id, or `nil` when the user dismissed it.
     public func openFunding(direction: FundingDirection, amount: U128? = nil) async throws -> String? {
         try await inner.openFunding(direction: direction, amount: amount)
@@ -1527,7 +1527,7 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         return true
     }
 
-    /// Push the user's spendable balance, a decimal string of CASH units,
+    /// Push the user's spendable balance, in CASH units,
     /// while the core follows it through `followBalance`.
     public func notifyBalance(available: U128) {
         inner.notifyBalance(available: available)

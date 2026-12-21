@@ -80,9 +80,9 @@ private extension FundingViewModelFactory {
     func depositAmount(_ deposit: FundingDeposit?) -> String? {
         switch deposit {
         case let .crypto(_, _, asset, amount, decimals, _, _, _):
-            assetAmount(units: amount, asset: asset, decimals: decimals)
+            assetAmount(amount, asset: asset, decimals: decimals)
         case let .bank(amount, currency, decimals, _, _, _, _, _):
-            assetAmount(units: amount, asset: currency, decimals: decimals)
+            assetAmount(amount, asset: currency, decimals: decimals)
         case nil:
             nil
         }
@@ -111,7 +111,7 @@ extension FundingViewModelFactory {
         let quote = model.chosenQuote
         let cashAmount = model.session
             .flatMap { FundingActivityItem(session: $0, progress: model.progress).amount }
-            ?? quote.flatMap { Balance(units: model.direction == .in ? $0.receiveAmount : $0.sendAmount) }
+            ?? quote.map { model.direction == .in ? $0.receiveAmount : $0.sendAmount }
         let progress = model.progress
         let isSlow = progress.map { [.retrying, .delayed].contains($0.band) } ?? false
 
@@ -144,7 +144,7 @@ extension FundingViewModelFactory {
                         .offerTitle),
                     fee: cashLabel(offer.fee),
                     refund: cashLabel(offer.refund),
-                    terms: CancelTerms(fee: offer.fee.units, refund: offer.refund.units)
+                    terms: CancelTerms(fee: offer.fee, refund: offer.refund)
                 )
             },
             isAnsweringOffer: model.isAnsweringOffer,
@@ -203,7 +203,7 @@ private extension FundingViewModelFactory {
         case (.in, .card):
             return .amount(
                 title: String(localized: .Funding.progressYouSent),
-                amount: quote.flatMap { quoteAmount($0.sendAmount, of: $0, in: model) }
+                amount: quote.map { quoteAmount($0.sendAmount, of: $0, in: model) }
             )
         case (.in, .bank):
             return .bank(progressBank(for: model))
@@ -212,7 +212,7 @@ private extension FundingViewModelFactory {
         case (.out, _):
             return .amount(
                 title: String(localized: .Funding.summaryWithdrawCaption),
-                amount: quote.flatMap { quoteAmount($0.receiveAmount, of: $0, in: model) }
+                amount: quote.map { quoteAmount($0.receiveAmount, of: $0, in: model) }
             )
         }
     }
@@ -238,7 +238,7 @@ private extension FundingViewModelFactory {
         let reference = model.progress?.reference
         return FundingProgressViewModel.Bank(
             amountTitle: amountTitle,
-            amount: model.chosenQuote.flatMap { quoteAmount($0.sendAmount, of: $0, in: model) },
+            amount: model.chosenQuote.map { quoteAmount($0.sendAmount, of: $0, in: model) },
             copyLines: reference.map {
                 [FundingCopyLineViewModel(title: String(localized: .Funding.depositReference), text: $0)]
             } ?? [],

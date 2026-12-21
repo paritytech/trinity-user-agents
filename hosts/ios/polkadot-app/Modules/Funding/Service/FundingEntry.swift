@@ -45,7 +45,7 @@ extension FundingEntry {
     ) {
         self.id = id
         self.direction = session?.direction ?? summary?.direction ?? direction
-        self.amount = Balance(units: session?.amount ?? summary?.amount) ?? amount
+        self.amount = session?.amount ?? summary?.amount ?? amount
         openedAtMs = session?.openedAtMs ?? summary?.openedAtMs ?? 0
         self.session = session
         self.progress = progress
@@ -98,10 +98,7 @@ extension FundingEntry {
 
     /// The provider's terms for cancelling, while it waits for the user.
     var cancelOffer: (fee: Balance, refund: Balance)? {
-        guard case let .cancelOffered(fee, refund) = progress?.status,
-              let fee = Balance(units: fee),
-              let refund = Balance(units: refund)
-        else { return nil }
+        guard case let .cancelOffered(fee, refund) = progress?.status else { return nil }
         return (fee, refund)
     }
 

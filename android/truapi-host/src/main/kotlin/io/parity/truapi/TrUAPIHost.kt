@@ -1164,7 +1164,7 @@ private class GameCallbackAdapter(private val bridge: GameHostBridge) : NativeGa
 interface TopUpHostBridge {
     /**
      * Start top-up [request] for [productId], returning once the host has
-     * accepted it. Its amount is a decimal string of CASH units.
+     * accepted it. Its amount is in CASH units.
      */
     @Throws(HostPaymentTopUpException::class)
     suspend fun topUp(productId: ProductId, request: HostPaymentTopUpRequest)
@@ -1193,8 +1193,8 @@ interface TopUpHostBridge {
 interface PaymentHostBridge {
     /**
      * Ask the user to approve payment [request] for [productId], returning once
-     * they have decided and the host took it on. Its amount is a decimal string
-     * of CASH units.
+     * they have decided and the host took it on. Its amount is in CASH
+     * units.
      */
     @Throws(HostPaymentException::class)
     suspend fun requestPayment(productId: ProductId, request: HostPaymentRequest)
@@ -1514,10 +1514,10 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
     }
 
     /**
-     * Push the user's spendable balance, a decimal string of CASH units, while
-     * the core follows it through [BalanceHostBridge.followBalance].
+     * Push the user's spendable balance, in CASH units, while the core follows
+     * it through [BalanceHostBridge.followBalance].
      */
-    fun notifyBalance(available: String) {
+    fun notifyBalance(available: U128) {
         inner.notifyBalance(available)
     }
 

@@ -162,10 +162,10 @@ class FakeFundingCore : FundingCore {
 
         fun quote(id: String) = FundingQuote(
             quoteId = id,
-            sendAmount = "100",
-            receiveAmount = "90",
-            providerFee = "5",
-            networkFee = "5",
+            sendAmount = 100.toBigInteger(),
+            receiveAmount = 90.toBigInteger(),
+            providerFee = 5.toBigInteger(),
+            networkFee = 5.toBigInteger(),
             etaSecs = null,
             expiresAt = null,
             assetDecimals = 2u,

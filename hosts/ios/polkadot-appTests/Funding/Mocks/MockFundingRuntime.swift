@@ -47,7 +47,7 @@ final class MockFundingRuntime: FundingRuntime, Sendable {
             FundingOptions(
                 candidates: candidates,
                 countries: [],
-                limits: FundingAmountLimits(min: "10000000", max: nil),
+                limits: FundingAmountLimits(min: 10_000_000, max: nil),
                 networks: [],
                 rails: rails,
                 asset: nil,

@@ -755,7 +755,7 @@ for raw bytes signed inside the `<Bytes>` watermark.
   on a session changes, and once each time funding resumes, the native
   runtime writes a launch marker that `funding_resume_pending` reads at the
   next launch. Amounts
-  cross the FFI as decimal strings.
+  reach Swift as `BigUInt` and Kotlin as `BigInteger`.
   Sessions are stored in the core database, one row each; a row the core
   cannot read is skipped and left in place.
   The core owns the funding history. A session is stored only once the user

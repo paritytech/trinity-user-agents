@@ -584,7 +584,7 @@ impl NativeTrUApiHostRuntime {
 		self.runtime.set_balance_platform(platform.clone()) && self.balance.set(platform).is_ok()
 	}
 
-	/// Push the user's spendable balance, a decimal string of CASH units,
+	/// Push the user's spendable balance, in CASH units,
 	/// while the core follows it through `follow_balance`. The balance is the
 	/// user's, so one call reaches every product following it that still
 	/// holds balance access.

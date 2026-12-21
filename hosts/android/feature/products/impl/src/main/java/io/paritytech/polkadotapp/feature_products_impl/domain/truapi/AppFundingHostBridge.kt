@@ -2,6 +2,7 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
 import dagger.Lazy
 import io.parity.truapi.FundingHostBridge
+import io.paritytech.polkadotapp.chains.network.binding.intoBalance
 import io.paritytech.polkadotapp.feature_products_api.domain.funding.FundingDirection
 import io.paritytech.polkadotapp.feature_products_impl.domain.funding.CountryDetector
 import io.paritytech.polkadotapp.feature_products_impl.domain.funding.FundingIntentId
@@ -32,7 +33,7 @@ class AppFundingHostBridge @Inject constructor(
         intent: String,
         direction: CoreFundingDirection,
         amount: U128?,
-    ): FundingPresentOutcome = sessions.get().present(FundingIntentId(intent), direction, amount?.toBalanceOrNull())
+    ): FundingPresentOutcome = sessions.get().present(FundingIntentId(intent), direction, amount?.intoBalance())
 
     override fun providerFrameRequested(providerId: ProductId, intent: String) {
         providerFrames.get().requested(providerId, FundingIntentId(intent))

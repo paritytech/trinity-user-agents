@@ -31,26 +31,24 @@ struct FundingFeesView: View {
 private extension FundingFeesView {
     func breakdown(_ fees: FundingFeesViewModel.Breakdown) -> some View {
         VStack(spacing: DSSpacings.small) {
-            fees.amount.map { line(String(localized: .Funding.feesAmount), $0) }
-            fees.providerFee.map { line(String(localized: .Funding.feesProvider), $0) }
-            fees.networkFee.map { line(String(localized: .Funding.feesNetwork), $0) }
+            line(String(localized: .Funding.feesAmount), fees.amount)
+            line(String(localized: .Funding.feesProvider), fees.providerFee)
+            line(String(localized: .Funding.feesNetwork), fees.networkFee)
             line(String(localized: .Funding.feesSwapping), String(localized: .Funding.feesVariable))
             Divider().overlay(Color.strokePrimary)
-            fees.total.map { line(String(localized: .Funding.feesTotal), $0) }
+            line(String(localized: .Funding.feesTotal), fees.total)
             Divider().overlay(Color.strokePrimary)
 
-            if let pay = fees.pay {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(viewModel.payTitle)
-                        .typography(.bodyLarge)
-                        .foregroundStyle(.fgSecondary)
-                    Spacer()
-                    Text(verbatim: pay)
-                        .typography(.headlineSmall)
-                        .foregroundStyle(.fgPrimary)
-                }
-                .padding(.top, DSSpacings.small)
+            HStack(alignment: .firstTextBaseline) {
+                Text(viewModel.payTitle)
+                    .typography(.bodyLarge)
+                    .foregroundStyle(.fgSecondary)
+                Spacer()
+                Text(verbatim: fees.pay)
+                    .typography(.headlineSmall)
+                    .foregroundStyle(.fgPrimary)
             }
+            .padding(.top, DSSpacings.small)
 
             if let rate = fees.rate {
                 line(String(localized: .Funding.feesRate), rate, emphasized: false)
@@ -84,9 +82,9 @@ struct FundingFees: Equatable {
     let rateDen: Balance
 
     init(quote: FundingQuote, direction: FundingDirection, cashPrecision: Int16) {
-        let fees = (Balance(units: quote.providerFee) ?? 0) + (Balance(units: quote.networkFee) ?? 0)
-        let send = Balance(units: quote.sendAmount) ?? 0
-        let receive = Balance(units: quote.receiveAmount) ?? 0
+        let fees = quote.providerFee + quote.networkFee
+        let send = quote.sendAmount
+        let receive = quote.receiveAmount
         net = send > fees ? send - fees : 0
         switch direction {
         case .in:

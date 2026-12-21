@@ -1,10 +1,9 @@
 package io.paritytech.polkadotapp.feature_products_impl.presentation.funding.ended
 
-import io.paritytech.polkadotapp.chains.network.binding.orZero
+import io.paritytech.polkadotapp.chains.network.binding.intoBalance
 import io.paritytech.polkadotapp.chains.util.amountFromPlanks
 import io.paritytech.polkadotapp.feature_products_api.domain.funding.FundingFailureReason
 import io.paritytech.polkadotapp.feature_products_impl.domain.funding.toReason
-import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.toBalanceOrNull
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.FundingAssetUnit
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.FundingCashFormat
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.FundingTimeline
@@ -181,8 +180,7 @@ class FundingEndedMapper(
 
     private fun label(units: U128): String = format.label(cash(units))
 
-    private fun cash(units: U128): BigDecimal =
-        units.toBalanceOrNull()?.amountFromPlanks(cashPrecision)?.canonical() ?: BigDecimal.ZERO
+    private fun cash(units: U128): BigDecimal = units.intoBalance().amountFromPlanks(cashPrecision).canonical()
 
     private fun res(res: Int, vararg args: String) = FundingEndedText.Res(res, args.toList().toImmutableList())
 }
@@ -198,5 +196,5 @@ private fun FundingSessionSummary.settledAt(): Instant? = when (val stage = stag
 
 private fun FundingSessionSummary.quotedAmount(): String? = choice?.let { choice ->
     val units = if (direction == FundingDirection.IN) choice.quote.sendAmount else choice.quote.receiveAmount
-    FundingAssetUnit.of(choice.asset, choice.quote.assetDecimals.toInt()).format(units.toBalanceOrNull().orZero())
+    FundingAssetUnit.of(choice.asset, choice.quote.assetDecimals.toInt()).format(units.intoBalance())
 }
