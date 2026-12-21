@@ -2,12 +2,26 @@
 //! another.
 
 use futures::stream::BoxStream;
-use subxt::{ArcMetadata, client::OnlineClientAtBlock, config::SubstrateConfig, utils::H256};
+use subxt::{ArcMetadata, utils::H256};
 
 use super::{StorageSnapshot, WatchedHead};
 use std::sync::Arc;
 
 use crate::{chain::HashAndNumber, chain_runtime::RuntimeFailure, time::Timer};
+
+/// The runtime at one block: its versions, and the metadata that encodes and
+/// decodes for it.
+#[derive(Clone, Debug)]
+pub struct RuntimeAtBlock {
+	/// The block.
+	pub at: HashAndNumber,
+	/// The runtime's spec version.
+	pub spec_version: u32,
+	/// The runtime's transaction version.
+	pub transaction_version: u32,
+	/// The runtime's metadata.
+	pub metadata: ArcMetadata,
+}
 
 /// A value read at one block, with the metadata of the runtime it was read
 /// under, which decodes it.
@@ -36,20 +50,20 @@ pub type RawStorageChanges = DecodableAtBlock<Vec<(usize, Option<Vec<u8>>)>>;
 /// block.
 #[async_trait::async_trait]
 pub trait WatchedStorage: Send + Sync {
-	/// A client at the current finalized head, used to encode the watched
-	/// keys before the watch starts.
-	async fn client_at_finalized_head(
+	/// The runtime at the current finalized head, whose metadata encodes the
+	/// watched keys before the watch starts.
+	async fn runtime_at_finalized_head(
 		&self,
 		genesis: H256,
-	) -> Result<OnlineClientAtBlock<SubstrateConfig>, RuntimeFailure>;
+	) -> Result<RuntimeAtBlock, RuntimeFailure>;
 
-	/// A client at the block `at`, for work that must use the runtime of one
-	/// known block.
-	async fn client_at(
+	/// The runtime at the block `at`, for work that must use the runtime of
+	/// one known block.
+	async fn runtime_at(
 		&self,
 		genesis: H256,
 		at: HashAndNumber,
-	) -> Result<OnlineClientAtBlock<SubstrateConfig>, RuntimeFailure>;
+	) -> Result<RuntimeAtBlock, RuntimeFailure>;
 
 	/// Changes to `keys` at `head`. The first item holds every key; each later
 	/// one holds the keys whose value changed since the item before. A failed
@@ -61,8 +75,7 @@ pub trait WatchedStorage: Send + Sync {
 		keys: Vec<Vec<u8>>,
 	) -> Result<BoxStream<'static, Result<RawStorageChanges, RuntimeFailure>>, RuntimeFailure>;
 
-	/// Every one of `keys` at the block `at`, read in one request. A key the
-	/// node leaves out is an error, never an absent value.
+	/// Every one of `keys` at the block `at`, `None` where an entry is absent.
 	async fn read_raw_keys_at(
 		&self,
 		genesis: H256,

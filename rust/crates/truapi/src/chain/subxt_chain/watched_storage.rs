@@ -1,76 +1,81 @@
-//! [`WatchedStorage`] for `ChainRuntime`, over the legacy connection.
+//! [`WatchedStorage`] for `ChainRuntime`, over the follow hub.
 //!
-//! A finalized watch follows [`ChainHeads::head_events`], reads every key at
-//! each finalized head with one `state_queryStorageAt` call, and turns the
-//! snapshots into changes. A best watch holds one `state_subscribeStorage`:
-//! its first notification names every key, and later ones the keys each new
-//! best block wrote. A node names a key even when the block wrote the value it
-//! already had, and smoldot currently names every key in every notification
-//! (paritytech/smoldot#3413), so the reader keeps each key's last value and
-//! drops those that did not change. A full answer gives an absent entry as an
-//! explicit null, and a key it leaves out is an error rather than an absent
-//! value. `System.LastRuntimeUpgrade` is watched with the keys, and metadata
-//! is fetched only when it changes. When the node ends a subscription, or a
-//! notification cannot be read, the watch opens a new one, on a new connection
-//! if the old one was closed. After that it reports only the keys whose values
-//! differ from the last ones it reported.
+//! A watch follows the hub's heads of its kind, reads every key on a lease
+//! of each one with the metadata of its runtime, and turns the snapshots into
+//! changes. One read runs at a time, and the heads that arrive during it
+//! collapse into the newest. A block the hub does not pin is read with one
+//! `state_queryStorageAt` call on the legacy connection. That answer gives an
+//! absent entry as an explicit null, and a key it leaves out is an error
+//! rather than an absent value.
 
-use core::{
-	future::{Future, ready},
-	time::Duration,
-};
+use core::future::ready;
 use std::{collections::HashMap, sync::Arc};
 
-use futures::stream::{self, BoxStream, StreamExt, TryStreamExt};
-use subxt::{client::OnlineClientAtBlock, config::SubstrateConfig, utils::H256};
+use futures::stream::{BoxStream, StreamExt};
+use parity_scale_codec::Decode;
+use subxt::utils::H256;
 use subxt_rpcs::methods::legacy::StorageChangeSet;
 
-use super::numbered;
+use super::{failure, numbered};
 use crate::{
 	chain::{
-		ChainHeads, HashAndNumber, HeadEvent, RawStorageChanges, WatchedHead, WatchedStorage,
+		ChainHeads, DecodableAtBlock, HashAndNumber, RawStorageChanges, RuntimeAtBlock,
+		WatchedHead, WatchedStorage,
 		storage_watch::{StorageSnapshot, diffed},
 	},
-	chain_runtime::{ChainRuntime, RuntimeFailure},
+	chain_runtime::{ChainRuntime, Lease, RuntimeFailure},
 	time::{RealTimer, Timer},
 };
 
-mod reader;
-
-use reader::WatchedKeysReader;
-
-const CLIENT_AT_FINALIZED_HEAD: &str = "storage_client_at_finalized_head";
-const CLIENT_AT: &str = "storage_client_at";
+const RUNTIME_AT: &str = "storage_runtime_at";
 const STORAGE_WATCH: &str = "storage_watch";
 const READ_KEYS_AT: &str = "storage_read_keys_at";
-
-/// How long to wait before opening a subscription again after opening it
-/// failed.
-const RESUBSCRIBE_DELAY: Duration = Duration::from_secs(1);
 
 /// Most heads collected while one read runs. Only the newest is read.
 const MAX_SKIPPED_HEADS: usize = 64;
 
 type RawChangeStream = BoxStream<'static, Result<RawStorageChanges, RuntimeFailure>>;
 
+/// The start of what `Core_version` answers, up to the versions a build signs.
+#[derive(Decode)]
+struct RuntimeVersion {
+	_spec_name: String,
+	_impl_name: String,
+	_authoring_version: u32,
+	spec_version: u32,
+	_impl_version: u32,
+	_apis: Vec<([u8; 8], u32)>,
+	transaction_version: u32,
+}
+
 #[async_trait::async_trait]
 impl WatchedStorage for ChainRuntime {
-	async fn client_at_finalized_head(
+	async fn runtime_at_finalized_head(
 		&self,
 		genesis: H256,
-	) -> Result<OnlineClientAtBlock<SubstrateConfig>, RuntimeFailure> {
-		let legacy = self.legacy(genesis).await?;
+	) -> Result<RuntimeAtBlock, RuntimeFailure> {
 		let finalized = ChainHeads::finalized_block(self, genesis).await?;
-		reader::client_at_block(&legacy, finalized, CLIENT_AT_FINALIZED_HEAD).await
+		self.runtime_at(genesis, finalized).await
 	}
 
-	async fn client_at(
+	async fn runtime_at(
 		&self,
 		genesis: H256,
 		at: HashAndNumber,
-	) -> Result<OnlineClientAtBlock<SubstrateConfig>, RuntimeFailure> {
-		let legacy = self.legacy(genesis).await?;
-		reader::client_at_block(&legacy, at, CLIENT_AT).await
+	) -> Result<RuntimeAtBlock, RuntimeFailure> {
+		let pinned = |lease: Lease| async move {
+			let version = lease.call("Core_version", &[]).await?;
+			Ok((version, lease.metadata().await?))
+		};
+		let read = self.on_lease(genesis, at.hash, None, RUNTIME_AT, pinned).await?;
+		let Some((version, metadata)) = read else {
+			return self.unpinned_runtime_at(genesis, at, RUNTIME_AT).await;
+		};
+		let RuntimeVersion { spec_version, transaction_version, .. } =
+			RuntimeVersion::decode(&mut &version[..]).map_err(|error| {
+				RuntimeFailure::host_failure(RUNTIME_AT, format!("undecodable version: {error}"))
+			})?;
+		Ok(RuntimeAtBlock { at, spec_version, transaction_version, metadata })
 	}
 
 	async fn watch_raw_key_changes(
@@ -79,11 +84,15 @@ impl WatchedStorage for ChainRuntime {
 		head: WatchedHead,
 		keys: Vec<Vec<u8>>,
 	) -> Result<RawChangeStream, RuntimeFailure> {
-		let reader = Arc::new(WatchedKeysReader::new(self.clone(), genesis, keys));
-		match head {
-			WatchedHead::Best => best_changes(reader).await,
-			WatchedHead::Finalized => self.finalized_changes(genesis, reader).await,
-		}
+		let hub = self.follow_hub(genesis).await?;
+		// A chain that cannot be reached fails the call.
+		hub.finalized().await.map_err(|error| error.into_failure(STORAGE_WATCH))?;
+		let chain = self.clone();
+		let snapshots = consume_latest(hub.heads(head)).then(move |at| {
+			let (chain, keys) = (chain.clone(), keys.clone());
+			async move { chain.read_raw_keys_at(genesis, at.hash, keys).await }
+		});
+		Ok(diffed(snapshots.boxed()))
 	}
 
 	async fn read_raw_keys_at(
@@ -92,11 +101,26 @@ impl WatchedStorage for ChainRuntime {
 		at: H256,
 		keys: Vec<Vec<u8>>,
 	) -> Result<StorageSnapshot, RuntimeFailure> {
+		let pinned = |lease: Lease| {
+			let keys = keys.clone();
+			async move {
+				let value = lease.storage(keys).await?;
+				Ok(DecodableAtBlock { at: lease.block(), metadata: lease.metadata().await?, value })
+			}
+		};
+		if let Some(snapshot) = self.on_lease(genesis, at, None, READ_KEYS_AT, pinned).await? {
+			return Ok(snapshot);
+		}
 		let legacy = self.legacy(genesis).await?;
 		let at = numbered(&legacy, at, READ_KEYS_AT).await?;
-		Arc::new(WatchedKeysReader::new(self.clone(), genesis, keys))
-			.read_snapshot_at(at)
+		let answered = legacy
+			.methods
+			.state_query_storage_at(keys.iter().map(Vec::as_slice), Some(at.hash))
 			.await
+			.map_err(|error| failure(READ_KEYS_AT, error))?;
+		let value = all_keys_answered_or_err(&keys, &group_values_by_key(answered), at.hash)?;
+		let runtime = self.unpinned_runtime_at(genesis, at, READ_KEYS_AT).await?;
+		Ok(DecodableAtBlock { at, metadata: runtime.metadata, value })
 	}
 
 	fn timer(&self) -> Arc<dyn Timer> {
@@ -105,74 +129,20 @@ impl WatchedStorage for ChainRuntime {
 }
 
 impl ChainRuntime {
-	/// Changes between the snapshots read at each finalized head. The head
-	/// subscription is opened here, so a chain that cannot be reached fails
-	/// the call.
-	async fn finalized_changes(
+	/// The runtime at `at`, a block the hub does not pin, from the legacy
+	/// connection.
+	async fn unpinned_runtime_at(
 		&self,
 		genesis: H256,
-		reader: Arc<WatchedKeysReader>,
-	) -> Result<RawChangeStream, RuntimeFailure> {
-		let chain = self.clone();
-		let open_head_events = move || {
-			let chain = chain.clone();
-			async move { chain.head_events(genesis).await }
-		};
-		let events = retriable_stream(open_head_events).await?;
-		let blocks = events.try_filter_map(|event| ready(Ok(block_if_finalized(event))));
-		let newest = consume_latest(blocks.boxed());
-		let snapshots = newest.and_then(move |at| reader.clone().read_snapshot_at(at));
-		Ok(diffed(snapshots.boxed()))
-	}
-}
-
-/// The notifications of the storage subscription, as changes. It is opened
-/// here, so a chain that cannot be reached fails the call.
-async fn best_changes(reader: Arc<WatchedKeysReader>) -> Result<RawChangeStream, RuntimeFailure> {
-	let open_subscription = move || reader.clone().subscribe_to_changes();
-	retriable_stream(open_subscription).await
-}
-
-/// The block `event` announces when it is finalized.
-fn block_if_finalized(event: HeadEvent) -> Option<HashAndNumber> {
-	match event {
-		HeadEvent::Finalized(block) => Some(block),
-		HeadEvent::Best(_) => None,
-	}
-}
-
-/// The stream `open` gives, then the one it gives again each time the one
-/// before ends. A failure to open the first one fails the call; a later one
-/// is reported as an item after [`RESUBSCRIBE_DELAY`].
-async fn retriable_stream<T, Open, Opening>(
-	open: Open,
-) -> Result<BoxStream<'static, Result<T, RuntimeFailure>>, RuntimeFailure>
-where
-	T: Send + 'static,
-	Open: Fn() -> Opening + Send + 'static,
-	Opening: Future<Output = Result<BoxStream<'static, Result<T, RuntimeFailure>>, RuntimeFailure>>
-		+ Send
-		+ 'static,
-{
-	let first = open().await?;
-	let reopened = stream::unfold(open, |open| async move {
-		let items = open_or_delay_retry(open()).await;
-		Some((items, open))
-	});
-	Ok(first.chain(reopened.flatten()).boxed())
-}
-
-/// What `opening` opens, or after waiting [`RESUBSCRIBE_DELAY`] the failure
-/// to open it.
-async fn open_or_delay_retry<T: Send + 'static>(
-	opening: impl Future<Output = Result<BoxStream<'static, Result<T, RuntimeFailure>>, RuntimeFailure>>,
-) -> BoxStream<'static, Result<T, RuntimeFailure>> {
-	match opening.await {
-		Ok(items) => items,
-		Err(error) => {
-			futures_timer::Delay::new(RESUBSCRIBE_DELAY).await;
-			stream::once(ready(Err(error))).boxed()
-		},
+		at: HashAndNumber,
+		method: &'static str,
+	) -> Result<RuntimeAtBlock, RuntimeFailure> {
+		let client = self.legacy(genesis).await?.client;
+		let client = client.at_block_hash_and_number(at.hash, at.number).await;
+		let client = client.map_err(|error| failure(method, error))?;
+		let (spec_version, transaction_version) =
+			(client.spec_version(), client.transaction_version());
+		Ok(RuntimeAtBlock { at, spec_version, transaction_version, metadata: client.metadata() })
 	}
 }
 
@@ -214,7 +184,7 @@ fn key_answered_or_err(
 	answered.get(key).cloned().ok_or_else(|| {
 		let key = hex::encode(key);
 		RuntimeFailure::host_failure(
-			STORAGE_WATCH,
+			READ_KEYS_AT,
 			format!("expected a value or null for key 0x{key} at {at:?}, the node left it out"),
 		)
 	})

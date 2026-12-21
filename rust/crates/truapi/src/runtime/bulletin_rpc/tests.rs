@@ -473,7 +473,14 @@ mod orchestration {
 						"finalizedBlockHashes": std::iter::once(BLOCK_HASH.to_string())
 							.chain((1..=state.replayed_finalized_blocks).map(scripted_block_hash))
 							.collect::<Vec<_>>(),
-						"finalizedBlockRuntime": null
+						"finalizedBlockRuntime": {"type": "valid", "spec": {
+							"specName": "bulletin",
+							"implName": "bulletin",
+							"specVersion": 1,
+							"implVersion": 1,
+							"transactionVersion": 1,
+							"apis": {},
+						}}
 					})),
 				];
 				let mut parent_hash = BLOCK_HASH.to_string();
@@ -927,7 +934,10 @@ mod orchestration {
 		assert_eq!(result, preimage_key(value));
 		assert_eq!(provider.runtime_call_count("TaggedTransactionQueue_validate_transaction"), 1);
 		assert_eq!(provider.method_count("transactionWatch_v1_submitAndWatch"), 1);
-		assert_eq!(provider.method_count("chainHead_v1_storage"), 1);
+		// One read of values, beside the reads of the runtime code hash.
+		let sent = provider.sent.lock().unwrap();
+		let storage = sent.iter().filter(|request| request.contains("chainHead_v1_storage"));
+		assert_eq!(storage.filter(|request| !request.contains(r#""type":"hash""#)).count(), 1);
 	}
 
 	/// The runtime's nonce stays the same throughout, so only what the core

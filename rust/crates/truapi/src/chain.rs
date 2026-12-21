@@ -4,9 +4,9 @@
 //! Each capability is its own trait, and a consumer takes only the ones it
 //! uses as `Arc<dyn …>`. Every method names the chain by its genesis hash, so
 //! one implementation serves every chain. The runtime's `ChainRuntime`
-//! implements all of them over its per-chain clients: heads, validation and
-//! reads of blocks the follow hub pins go through the hub's shared chainHead
-//! follow, storage watches and blocks the hub cannot report go through the
+//! implements all of them over its per-chain clients: heads, validation,
+//! storage watches and reads of blocks the follow hub pins go through the
+//! hub's shared chainHead follow, blocks the hub cannot report go through the
 //! legacy JSON-RPC methods, which reach any block the node still keeps, and
 //! submission goes through the shared chainHead client.
 //!
@@ -51,8 +51,8 @@ pub use mortality::{MortalExtrinsic, Mortality, MortalityError};
 pub use nonce_tracker::NonceTracker;
 pub use runtime_api::{RpcClientAtBlock, RuntimeApiCaller};
 pub use storage_watch::{
-	DecodableAtBlock, DecodedEntryChanges, RawStorageChanges, StorageEntryName, StorageSnapshot,
-	StorageWatchError, WatchedHead, WatchedStorage,
+	DecodableAtBlock, DecodedEntryChanges, RawStorageChanges, RuntimeAtBlock, StorageEntryName,
+	StorageSnapshot, StorageWatchError, WatchedHead, WatchedStorage,
 };
 pub use tx_submitter::{TxSubmitter, WatchEvent};
 pub use tx_validator::TxValidator;

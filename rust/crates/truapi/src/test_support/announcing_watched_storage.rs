@@ -9,11 +9,12 @@ use futures::{
 	stream::BoxStream,
 };
 use parity_scale_codec::Decode;
-use subxt::{ArcMetadata, client::OnlineClientAtBlock, config::SubstrateConfig, utils::H256};
+use subxt::{ArcMetadata, utils::H256};
 
 use crate::{
 	chain::{
-		HashAndNumber, Node, RawStorageChanges, StorageSnapshot, WatchedHead, WatchedStorage, serve,
+		HashAndNumber, Node, RawStorageChanges, RuntimeAtBlock, StorageSnapshot, WatchedHead,
+		WatchedStorage, serve,
 	},
 	chain_runtime::{ChainRuntime, RuntimeFailure},
 	time::{ManualTimer, Timer},
@@ -68,19 +69,19 @@ impl AnnouncingWatchedStorage {
 
 #[async_trait::async_trait]
 impl WatchedStorage for AnnouncingWatchedStorage {
-	async fn client_at_finalized_head(
+	async fn runtime_at_finalized_head(
 		&self,
 		genesis: H256,
-	) -> Result<OnlineClientAtBlock<SubstrateConfig>, RuntimeFailure> {
-		self.chain.client_at_finalized_head(genesis).await
+	) -> Result<RuntimeAtBlock, RuntimeFailure> {
+		self.chain.runtime_at_finalized_head(genesis).await
 	}
 
-	async fn client_at(
+	async fn runtime_at(
 		&self,
 		genesis: H256,
 		at: HashAndNumber,
-	) -> Result<OnlineClientAtBlock<SubstrateConfig>, RuntimeFailure> {
-		self.chain.client_at(genesis, at).await
+	) -> Result<RuntimeAtBlock, RuntimeFailure> {
+		self.chain.runtime_at(genesis, at).await
 	}
 
 	async fn watch_raw_key_changes(

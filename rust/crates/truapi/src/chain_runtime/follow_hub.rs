@@ -20,15 +20,21 @@ use futures::{
 	future::{Either, select},
 	stream::BoxStream,
 };
-use parity_scale_codec::Decode;
+use parity_scale_codec::{Compact, Decode, Encode};
 use parking_lot::Mutex;
-use subxt::{config::substrate::SubstrateHeader, utils::H256};
+use subxt::{
+	ArcMetadata, Metadata,
+	config::{Config, substrate::SubstrateHeader},
+	ext::frame_metadata::RuntimeMetadataPrefixed,
+	utils::H256,
+};
 use tracing::{debug, warn};
 use truapi::v01::{
 	OperationStartedResult, RemoteChainHeadBodyRequest, RemoteChainHeadCallRequest,
 	RemoteChainHeadFollowItem as Event, RemoteChainHeadFollowRequest,
 	RemoteChainHeadHeaderRequest, RemoteChainHeadStopOperationRequest,
-	RemoteChainHeadStorageRequest, RemoteChainHeadUnpinRequest, StorageQueryItem, StorageQueryType,
+	RemoteChainHeadStorageRequest, RemoteChainHeadUnpinRequest, RuntimeType, StorageQueryItem,
+	StorageQueryType,
 };
 
 use super::{ChainRuntime, ConnectionScope, RuntimeFailure, RuntimeFailureKind};
@@ -49,6 +55,7 @@ const FIRST_BLOCK_WAIT: Duration = Duration::from_secs(120);
 /// Finalized hashes kept for [`FollowHub::finalized_hash`], and unpinned
 /// hashes kept so a lease on one fails instead of waiting.
 const REMEMBERED_BLOCKS: usize = 512;
+const METADATA: &str = "follow_hub_metadata";
 const FIRST_REOPEN_PAUSE: Duration = Duration::from_secs(1);
 const LONGEST_REOPEN_PAUSE: Duration = Duration::from_secs(30);
 
@@ -185,6 +192,9 @@ struct State {
 
 struct Block {
 	number: u64,
+	/// The spec version of the block's runtime, when the follow reported one
+	/// it could read.
+	spec_version: Option<u32>,
 	leases: usize,
 	/// When the block was finalized past or pruned.
 	done_at: Option<Duration>,
@@ -433,16 +443,16 @@ impl FollowHub {
 			match state.blocks.get_mut(&hash) {
 				Some(block) => {
 					block.leases += 1;
-					let block = HashAndNumber { hash, number: block.number };
-					Some(Ok((block, state.generation)))
+					let (number, spec_version) = (block.number, block.spec_version);
+					Some(Ok((HashAndNumber { hash, number }, spec_version, state.generation)))
 				},
 				// Not reported yet, as far as the hub can tell.
 				None if matches!(at, At::Hash(_)) && !state.unpinned.contains(&hash) => None,
 				None => Some(Err(HubError::UnknownBlock)),
 			}
 		};
-		let (block, generation) = self.shared.wait(pinned).await?;
-		Ok(Lease { hub: self.clone(), block, generation })
+		let (block, spec_version, generation) = self.shared.wait(pinned).await?;
+		Ok(Lease { hub: self.clone(), block, spec_version, generation })
 	}
 
 	/// Takes `weight` operation slots on the follow `generation`, waiting for them.
@@ -491,6 +501,7 @@ impl Drop for Running {
 pub struct Lease {
 	hub: FollowHub,
 	block: HashAndNumber,
+	spec_version: Option<u32>,
 	generation: u64,
 }
 
@@ -504,6 +515,41 @@ impl Lease {
 	/// The pinned block.
 	pub fn block(&self) -> HashAndNumber {
 		self.block
+	}
+
+	/// The runtime metadata at the pinned block, at the highest stable
+	/// version the runtime lists. The connection keeps it for every block of
+	/// the same spec version.
+	pub async fn metadata(&self) -> Result<ArcMetadata, HubError> {
+		let unusable = |what: &str| HubError::Failed(format!("{what} runtime metadata"));
+		let spec_version = self.spec_version.ok_or_else(|| unusable("the follow reported no"))?;
+		let connection = self.hub.runtime.connection_for(METADATA, &self.genesis()).await;
+		let config = connection.and_then(|connection| connection.chain_config(METADATA));
+		let config = config.map_err(|failure| self.failed(&failure))?;
+		if let Some(metadata) = config.metadata_for_spec_version(spec_version) {
+			return Ok(metadata);
+		}
+		let versions = match self.call("Metadata_metadata_versions", &[]).await {
+			Ok(versions) => Vec::<u32>::decode(&mut &versions[..]).unwrap_or_default(),
+			Err(HubError::Failed(_)) => Vec::new(),
+			Err(error) => return Err(error),
+		};
+		let stable = versions.into_iter().filter(|version| *version != u32::MAX).max();
+		let metadata = match stable {
+			Some(version) => {
+				let output = self.call("Metadata_metadata_at_version", &version.encode()).await?;
+				Option::<(Compact<u32>, RuntimeMetadataPrefixed)>::decode(&mut &output[..])
+			},
+			None => {
+				let output = self.call("Metadata_metadata", &[]).await?;
+				<(Compact<u32>, RuntimeMetadataPrefixed)>::decode(&mut &output[..]).map(Some)
+			},
+		};
+		let (_, metadata) = metadata.ok().flatten().ok_or_else(|| unusable("undecodable"))?;
+		let metadata = Metadata::try_from(metadata).map_err(|_| unusable("unsupported"))?;
+		let metadata = Arc::new(metadata);
+		config.set_metadata_for_spec_version(spec_version, metadata.clone());
+		Ok(metadata)
 	}
 
 	/// Values for `keys`, in operations within the limit, `None` where an
@@ -634,6 +680,14 @@ impl Lease {
 	}
 }
 
+/// The spec version of a runtime the follow reported and could read.
+fn spec_version(runtime: Option<RuntimeType>) -> Option<u32> {
+	match runtime? {
+		RuntimeType::Valid(spec) => Some(spec.spec_version),
+		RuntimeType::Invalid { .. } => None,
+	}
+}
+
 fn follow_id(generation: u64) -> String {
 	format!("core-follow-hub-{generation}")
 }
@@ -705,7 +759,7 @@ impl Follow {
 			return Err("a read found the follow stale".into());
 		}
 		match event {
-			Event::Initialized { .. } => {
+			Event::Initialized { finalized_block_runtime, .. } => {
 				let (newest, older) = initialized.ok_or("initialized went unread")?;
 				for (behind, hash) in older.iter().rev().enumerate() {
 					if let Some(number) = newest.number.checked_sub(behind as u64 + 1) {
@@ -714,13 +768,16 @@ impl Follow {
 				}
 				state.unpinned.extend(older);
 				state.finalized_hashes.insert(newest.number, newest.hash);
-				let block = Block { number: newest.number, leases: 0, done_at: None };
+				let spec_version = spec_version(finalized_block_runtime);
+				let block = Block { number: newest.number, spec_version, leases: 0, done_at: None };
 				state.blocks.insert(newest.hash, block);
 				state.set_head(WatchedHead::Finalized, newest);
 			},
-			Event::NewBlock { block_hash, parent_block_hash, .. } => {
-				let number = state.block(&parent_block_hash)?.number + 1;
-				let block = Block { number, leases: 0, done_at: None };
+			Event::NewBlock { block_hash, parent_block_hash, new_runtime } => {
+				let parent = state.block(&parent_block_hash)?;
+				let inherited = state.blocks.get(&parent.hash).and_then(|block| block.spec_version);
+				let spec_version = new_runtime.map_or(inherited, |runtime| spec_version(Some(runtime)));
+				let block = Block { number: parent.number + 1, spec_version, leases: 0, done_at: None };
 				state.blocks.insert(H256::from_slice(&block_hash), block);
 			},
 			Event::BestBlockChanged { best_block_hash } => {

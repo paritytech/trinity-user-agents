@@ -245,11 +245,20 @@ impl PeopleChain {
 					.iter()
 					.map(|key| json!([key, self.storage(key.as_str().expect("a storage key"))]))
 					.collect();
-				// A read at a named block answers for that block, which the
-				// membership reader decodes as a hash.
-				let block = params.get(1).filter(|at| at.is_string()).cloned();
-				let block = block.unwrap_or_else(|| json!(INCLUSION_BLOCK));
-				vec![response(json!([{"block": block, "changes": changes}]))]
+				vec![response(json!([{"block": INCLUSION_BLOCK, "changes": changes}]))]
+			},
+			"chainHead_v1_storage" if params[2][0]["type"] == "value" => {
+				let items: Vec<Value> = params[2]
+					.as_array()
+					.expect("keys")
+					.iter()
+					.map(|item| item["key"].as_str().expect("a storage key"))
+					.map(|key| json!({"key": key, "value": self.storage(key)}))
+					.filter(|item| !item["value"].is_null())
+					.collect();
+				let items = json!({"event": "operationStorageItems", "items": items});
+				let done = json!({"event": "operationStorageDone"});
+				self.node.operation(&response, params, vec![items, done])
 			},
 			"author_submitAndWatchExtrinsic" => {
 				let extrinsic = params[0].as_str().expect("an extrinsic").to_string();

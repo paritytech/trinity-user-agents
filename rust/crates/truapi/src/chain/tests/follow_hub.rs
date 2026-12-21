@@ -368,9 +368,36 @@ fn a_block_the_follow_pins_is_read_without_the_legacy_methods() {
 	assert_eq!(number, Some(4));
 	assert_eq!(hashes, Some(vec![extrinsic(1).hash(), extrinsic(2).hash()]));
 	assert_eq!(outcome, Some(DispatchOutcome::Succeeded));
-	for legacy in ["chain_getHeader", "chain_getBlock", "state_getStorage"] {
+	for legacy in ["chain_getHeader", "chain_getBlock", "state_getStorage", "state_call"] {
 		assert_eq!(method_count(&provider, legacy), 0, "{legacy}");
 	}
+}
+
+#[test]
+fn a_lease_reads_metadata_once_for_each_runtime_the_follow_reports() {
+	let mut node = Node::new(3, 6);
+	node.best = 5;
+	let (fourth, fifth, sixth) = (node.block(4).hash, node.block(5).hash, node.block(6).hash);
+	let (node, provider, chain) = serve(node);
+	let hub = block_on(chain.follow_hub(GENESIS)).unwrap();
+	let downloads_after = |at| {
+		let metadata = |lease: Lease| async move { lease.metadata().await };
+		block_on(hub.run(At::Hash(at), metadata)).unwrap();
+		method_count(&provider, "Metadata_metadata_at_version")
+	};
+
+	let same_runtime = [downloads_after(fourth), downloads_after(fifth)];
+	let spec = json!({
+		"specName": "bulletin", "implName": "bulletin", "specVersion": 2, "implVersion": 1,
+		"transactionVersion": 1, "apis": {},
+	});
+	announce(&node, &provider, &json!({
+		"event": "newBlock", "blockHash": sixth, "parentBlockHash": fifth,
+		"newRuntime": {"type": "valid", "spec": spec},
+	}));
+
+	assert_eq!(same_runtime, [1, 1]);
+	assert_eq!(downloads_after(sixth), 2);
 }
 
 #[test]

@@ -1740,6 +1740,34 @@ fn follow_event_on(subscription: &str, result: Value) -> String {
 	.to_string()
 }
 
+/// The frames a node answers the read of the runtime code hash in `params`
+/// with, on `follow`: the operation, the hash when the node can tell it, and
+/// the operation's end.
+fn code_hash_read_frames(
+	id: &str,
+	follow: &str,
+	params: &Value,
+	hash: Option<[u8; 32]>,
+) -> Vec<String> {
+	assert_eq!(params[2], serde_json::json!([{"key": "0x3a636f6465", "type": "hash"}]));
+	let operation = format!("code-{}", params[1].as_str().unwrap());
+	let started = serde_json::json!({"result": "started", "operationId": operation});
+	let mut frames =
+		vec![serde_json::json!({"jsonrpc": "2.0", "id": id, "result": started}).to_string()];
+	if let Some(hash) = hash {
+		let item = serde_json::json!({"key": "0x3a636f6465", "hash": format!("0x{}", hex::encode(hash))});
+		frames.push(follow_event_on(
+			follow,
+			serde_json::json!({"event": "operationStorageItems", "operationId": operation, "items": [item]}),
+		));
+	}
+	frames.push(follow_event_on(
+		follow,
+		serde_json::json!({"event": "operationStorageDone", "operationId": operation}),
+	));
+	frames
+}
+
 fn call_done_event(operation_id: &str) -> String {
 	follow_event(serde_json::json!({
 		"event": "operationCallDone",
@@ -1823,13 +1851,10 @@ fn runtime_call_frames(
 			Some("chainHead_v1_stopOperation") => {
 				vec![format!(r#"{{"jsonrpc":"2.0","id":"{id}","result":null}}"#)]
 			},
-			Some("state_getStorageHash") => {
+			Some("chainHead_v1_storage") => {
 				let block = request["params"][1].as_str().unwrap().trim_start_matches("0x");
-				let result = match code_hash(&hex::decode(block).unwrap()) {
-					Some(hash) => format!(r#""0x{}""#, hex::encode(hash)),
-					None => "null".to_string(),
-				};
-				vec![format!(r#"{{"jsonrpc":"2.0","id":"{id}","result":{result}}}"#)]
+				let hash = code_hash(&hex::decode(block).unwrap());
+				code_hash_read_frames(&id, "REMOTE-FOLLOW", &request["params"], hash)
 			},
 			_ => Vec::new(),
 		}
@@ -2194,20 +2219,14 @@ fn a_call_dropped_before_the_node_names_the_download_releases_its_waiters() {
 /// that asks next downloads the metadata itself instead of waiting.
 #[test]
 fn a_call_on_a_follow_that_ended_is_never_waited_on() {
-	let provider = runtime_call_node_withholding(&["state_getStorageHash", "chainHead_v1_call"]);
+	let provider = runtime_call_node_withholding(&["chainHead_v1_storage", "chainHead_v1_call"]);
 	let core = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let (first, first_follow) = following_product(&core, 1);
 	let (second, mut second_follow) = following_product(&core, 2);
 	std::thread::spawn(move || call(&first, 1, "Metadata_metadata_at_version", RUNTIME_BLOCK));
-	let code_hash_read = request_sent(&provider, "state_getStorageHash");
+	request_sent(&provider, "chainHead_v1_storage");
 	drop(first_follow);
 	request_sent(&provider, "chainHead_v1_unfollow");
-	notification_sender(&provider)
-		.unbounded_send(format!(
-			r#"{{"jsonrpc":"2.0","id":"{code_hash_read}","result":"0x{}"}}"#,
-			hex::encode([0xc1; 32])
-		))
-		.unwrap();
 	request_sent(&provider, "chainHead_v1_call");
 
 	let second_operation = call(&second, 2, "Metadata_metadata_at_version", RUNTIME_BLOCK);
@@ -2315,8 +2334,9 @@ fn subxt_node_with(answers: fn(usize, &str) -> bool) -> Arc<ScriptedProvider> {
 				}
 				vec![started, subxt_call_done(follow, &operation, function)]
 			},
-			Some("state_getStorageHash") => {
-				vec![reply(serde_json::json!(format!("0x{}", hex::encode([0xc1; 32]))))]
+			Some("chainHead_v1_storage") => {
+				let follow = params[0].as_str().unwrap();
+				code_hash_read_frames(&id, follow, params, Some([0xc1; 32]))
 			},
 			Some("chainHead_v1_unpin" | "chainHead_v1_stopOperation") => {
 				vec![reply(Value::Null)]
@@ -2387,6 +2407,23 @@ fn the_core_never_waits_on_a_download_in_flight() {
 	let loaded = runtime_loads(&client);
 
 	assert_eq!((loaded, node_requests(&provider, "Metadata_metadata_at_version")), (true, 2));
+}
+
+/// The follow hub does not retry an inaccessible call either, so a lease's
+/// metadata is downloaded alongside a product's download in flight.
+#[test]
+fn the_hub_never_waits_on_a_download_in_flight() {
+	let provider = subxt_node_with(|follow, _| follow != 1);
+	let core = ChainRuntime::new(provider.clone(), Spawner::for_test());
+	let (product, _product_follow) = following_product(&core, 1);
+	call_with(&product, 1, "Metadata_metadata_at_version", RUNTIME_BLOCK, 14u32.encode());
+
+	let hub = futures::executor::block_on(core.follow_hub(H256(SHARED_GENESIS))).unwrap();
+	let metadata = |lease: Lease| async move { lease.metadata().await };
+	let read = futures::executor::block_on(hub.run(At::Hash(H256(RUNTIME_BLOCK)), metadata));
+
+	assert!(read.is_ok(), "{:?}", read.err());
+	assert_eq!(node_requests(&provider, "Metadata_metadata_at_version"), 2);
 }
 
 /// When the download a product owns stalls, the core downloads alongside

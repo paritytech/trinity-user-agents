@@ -210,8 +210,7 @@ pub struct LegacyConnection {
 	pub backend: Arc<LegacyBackend<SubstrateConfig>>,
 	/// Legacy methods the backend does not expose, such as the best block hash.
 	pub methods: LegacyRpcMethods<RpcConfigFor<SubstrateConfig>>,
-	/// Raw JSON-RPC client, for legacy subscriptions neither of the above
-	/// offers, such as `state_subscribeStorage`.
+	/// Raw JSON-RPC client, for legacy requests neither of the above offers.
 	pub raw_rpc_client: RpcClient,
 }
 
@@ -1480,8 +1479,13 @@ impl ChainConnection {
 		ended_follows: EndedFollows,
 	) -> Arc<Self> {
 		let rpc_client = HostRpcClient::new(rpc, spawner.clone());
-		let runtime_call_client =
+		let mut runtime_call_client =
 			RuntimeCallClient::new(rpc_client.clone(), genesis_hash.clone(), runtime_calls);
+		// Neither the follow hub nor Subxt retries an inaccessible call, so
+		// the core must not wait on a download a product may give up.
+		if scope == ConnectionScope::Core {
+			runtime_call_client = runtime_call_client.without_waiting();
+		}
 		let methods = ChainHeadRpcMethods::new(RpcClient::new(runtime_call_client.clone()));
 		Arc::new(Self {
 			rpc_client,
@@ -1554,12 +1558,8 @@ impl ChainConnection {
 	) -> Result<SubxtConnection, RuntimeFailure> {
 		const METHOD: &str = "subxt_connection";
 		let config = self.chain_config(METHOD)?;
-		// Subxt waits only for a call to finish, never retrying an inaccessible
-		// one, so it must not wait on a download another caller may give up.
-		let rpc = FollowRetryingRpcClient::new(
-			self.runtime_call_client.without_waiting(),
-			self.timer.clone(),
-		);
+		let rpc =
+			FollowRetryingRpcClient::new(self.runtime_call_client.clone(), self.timer.clone());
 		let follow = rpc.report();
 		let (backend, mut driver) =
 			ChainHeadBackend::<SubstrateConfig>::builder().build(RpcClient::new(rpc));
