@@ -27,7 +27,7 @@ use crate::{
 		self, CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION,
 		Severity, WIRE_UNKNOWN_DISCRIMINANT,
 	},
-	test_support::{AssetMetadata, Sufficiency, asset_details, assets_key, proposal_deeplink},
+	test_support::{AssetMetadata, Sufficiency, asset_details, assets_key},
 };
 
 use super::{
@@ -899,7 +899,7 @@ fn a_pairing_deeplink_yields_the_proposal_it_carries() {
 
 	let peer =
 		PairedSsoPeer { statement_account_id: [0x31; 32], encryption_public_key: [0x42; 32] };
-	let deeplink = proposal_deeplink(
+	let deeplink = crate::test_support::proposal_deeplink(
 		peer,
 		vec![
 			MetadataEntry(MetadataKey::HostName, "Polkadot Desktop Host".to_string()),
@@ -975,11 +975,11 @@ fn deeplink_naming(stack_ids: &[String]) -> String {
 	let entries = stack_ids.iter().map(|stack_id| {
 		MetadataEntry(MetadataKey::Custom(STACK_METADATA_KEY.to_owned()), stack_id.clone())
 	});
-	proposal_deeplink(peer, entries.collect())
+	crate::test_support::proposal_deeplink(peer, entries.collect())
 }
 
 /// What a host on the native test runtime's stack hears for a pairing host
-/// on another stack: the stack to switch it to, by name and link.
+/// on another stack: this host's stack to open there, by name and link.
 fn refused_for_the_test_stack() -> PairingStackRefusal {
 	PairingStackRefusal::OtherStack {
 		name: "Test".to_owned(),
@@ -1033,14 +1033,10 @@ fn a_bundled_stack_checks_a_pairing_deeplink_as_the_runtime_does() {
 	let check = |stack_ids: &[String]| stack.check_pairing_deeplink(deeplink_naming(stack_ids));
 
 	check(&[]).expect("a handshake that names no stack pairs on any stack");
-	check(std::slice::from_ref(&own)).expect("both hosts run the same stack");
+	check(&[own]).expect("both hosts run the same stack");
 	std::assert_matches!(
 		check(&[other]),
 		Err(NativePairingError::StackRefused { refusal }) if refusal == refused_for_the_test_stack()
-	);
-	std::assert_matches!(
-		check(&[own.clone(), own]),
-		Err(NativePairingError::StackRefused { refusal: PairingStackRefusal::RepeatedStack })
 	);
 	for (deeplink, _) in UNDECODABLE_DEEPLINKS {
 		std::assert_matches!(
@@ -1057,7 +1053,7 @@ fn a_bundled_stack_checks_a_pairing_deeplink_as_the_runtime_does() {
 #[test]
 fn a_decodable_deeplink_that_fails_is_not_reported_as_undecodable() {
 	let host = native_host_runtime_no_session();
-	let deeplink = proposal_deeplink(
+	let deeplink = crate::test_support::proposal_deeplink(
 		PairedSsoPeer { statement_account_id: [0x31; 32], encryption_public_key: [0x42; 32] },
 		Vec::new(),
 	);

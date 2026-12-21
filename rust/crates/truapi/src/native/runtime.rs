@@ -335,8 +335,8 @@ pub enum NativePairingError {
 	/// hears the refusal while there is nothing to undo.
 	#[error("{refusal}")]
 	StackRefused {
-		/// Why, and for another stack, which one the person switches the
-		/// pairing host to.
+		/// Why, and which link the person opens on the pairing host when it
+		/// named another stack.
 		refusal: PairingStackRefusal,
 	},
 	/// The core refused a call it had already decoded the peer for.

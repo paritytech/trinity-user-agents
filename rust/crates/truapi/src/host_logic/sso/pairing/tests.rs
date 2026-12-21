@@ -203,19 +203,43 @@ fn signed_stacks_with_different_keys_do_not_match() {
 	);
 }
 
+/// A signed stack opened by its bare URL is named by that URL, so it does not
+/// match the key its own link carries. The refusal must not claim the pairing
+/// host runs another stack, and opening this host's link there fixes it.
+#[test]
+fn a_signed_stack_named_by_its_bare_url_is_refused_with_the_link_to_open() {
+	let running = signed_running_stack();
+	let refusal = proposal_naming(&[unsigned_pointer(STACK_URL).stack_id()])
+		.require_stack(&running)
+		.unwrap_err();
+
+	assert_eq!(
+		refusal.to_string(),
+		format!(
+			"the pairing host names another stack, or Test by another link; open {} on it and \
+			 scan its new code",
+			running.pointer().unwrap().to_link(DEFAULT_LINK_BASE)
+		)
+	);
+}
+
 /// The stack id is compared raw: an unsigned stack's URL can be longer than
-/// the metadata a prompt renders, and would never match once cut.
+/// the metadata a prompt renders, and would never match once cut. Two URLs
+/// whose paths differ only in case are two stacks, since a server may serve
+/// different files at them.
 #[test]
 fn an_unsigned_stack_matches_by_its_normalised_url() {
 	let url = format!("https://stack.test.invalid/{}.json", "s".repeat(600));
 	let running = test_support::test_stack_read_through(&unsigned_pointer(&url));
 	let same = unsigned_pointer(&url.replace("https://stack", "HTTPS://STACK"));
 	let elsewhere = unsigned_pointer("https://other.test.invalid/stack.json");
+	let other_path = unsigned_pointer(&url.replace("/sss", "/SSS"));
 	let signed = signed_pointer(&test_support::TEST_STACK_SECRET, &url);
 	let check = |pointer: &Pointer| proposal_naming(&[pointer.stack_id()]).require_stack(&running);
 
 	assert_eq!(check(&same), Ok(()));
 	assert_eq!(check(&elsewhere), refusal_from(&running));
+	assert_eq!(check(&other_path), refusal_from(&running));
 	assert_eq!(check(&signed), refusal_from(&running));
 }
 
@@ -251,17 +275,20 @@ fn a_host_without_a_stack_link_refuses_a_handshake_that_names_one() {
 	);
 }
 
-/// Two readers could each take a different entry as the stack, so neither
-/// entry is taken.
+/// Another stack cannot hide behind this host's own, whichever comes first.
 #[test]
-fn a_handshake_naming_its_stack_twice_is_refused() {
+fn every_stack_a_handshake_names_has_to_match() {
 	let running = signed_running_stack();
 	let own = running.pointer().unwrap().stack_id();
+	let other = unsigned_pointer(STACK_URL).stack_id();
+	let check = |stack_ids: &[&String]| {
+		let stack_ids: Vec<String> = stack_ids.iter().copied().cloned().collect();
+		proposal_naming(&stack_ids).require_stack(&running)
+	};
 
-	assert_eq!(
-		proposal_naming(&[own.clone(), own]).require_stack(&running),
-		Err(PairingStackRefusal::RepeatedStack)
-	);
+	assert_eq!(check(&[&own, &own]), Ok(()));
+	assert_eq!(check(&[&own, &other]), refusal_from(&running));
+	assert_eq!(check(&[&other, &own]), refusal_from(&running));
 }
 
 #[test]

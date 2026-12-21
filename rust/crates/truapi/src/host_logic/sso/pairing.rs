@@ -177,13 +177,14 @@ pub const STACK_METADATA_KEY: &str = "stack";
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum PairingStackRefusal {
-	/// The handshake names a stack more than once.
-	#[error("the pairing handshake names its stack more than once")]
-	RepeatedStack,
-	/// The pairing host runs another stack than this host. The person
-	/// switches it to this host's stack and scans its new code.
+	/// The pairing host names another stack, or this host's by another link.
+	///
+	/// A signed stack's id is its key in a link that carries the key, and its
+	/// URL in one that does not. Either way the person opens `link` on the
+	/// pairing host and scans its new code.
 	#[error(
-		"the pairing host runs another stack; switch it to {name} ({link}) and scan its new code"
+		"the pairing host names another stack, or {name} by another link; open {link} on it and \
+		 scan its new code"
 	)]
 	OtherStack {
 		/// This host's stack's display name.
@@ -203,21 +204,24 @@ impl VersionedHandshakeProposal {
 	/// Refuse a handshake that names another stack than `running`.
 	///
 	/// A handshake that names no stack passes. One that names a stack passes
-	/// when `running` was read through a pointer with the same
-	/// [`trinity_stack::Pointer::stack_id`].
+	/// when every `stack` entry is the [`trinity_stack::Pointer::stack_id`] of
+	/// the pointer `running` was read through.
 	pub fn require_stack(&self, running: &Stack) -> Result<(), PairingStackRefusal> {
 		let Self::V2(proposal) = self;
-		let mut stack_entries =
-			proposal.metadata.iter().filter_map(|v2::MetadataEntry(key, value)| {
+		let mut named = proposal
+			.metadata
+			.iter()
+			.filter_map(|v2::MetadataEntry(key, value)| {
 				matches!(key, v2::MetadataKey::Custom(key) if key == STACK_METADATA_KEY)
 					.then_some(value)
-			});
-		let Some(named) = stack_entries.next() else { return Ok(()) };
-		if stack_entries.next().is_some() {
-			return Err(PairingStackRefusal::RepeatedStack);
+			})
+			.peekable();
+		if named.peek().is_none() {
+			return Ok(());
 		}
 		let own = running.pointer().ok_or(PairingStackRefusal::NoLink)?;
-		if own.stack_id() == *named {
+		let own_id = own.stack_id();
+		if named.all(|stack_id| *stack_id == own_id) {
 			return Ok(());
 		}
 		Err(PairingStackRefusal::OtherStack {

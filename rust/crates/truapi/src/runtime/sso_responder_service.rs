@@ -134,7 +134,7 @@ pub enum ResponderExit {
 	SubscriptionEnded,
 }
 
-/// Why a signing host did not answer a pairing deeplink.
+/// Why a call that answers a pairing deeplink failed.
 ///
 /// Only [`Self::Failed`] can come after something reached the pairing host.
 #[must_use]
@@ -146,7 +146,9 @@ pub enum PairingError {
 	/// The handshake names a stack this host cannot pair on.
 	#[error(transparent)]
 	StackRefused(#[from] PairingStackRefusal),
-	/// Answering a deeplink this host accepted failed.
+	/// The call failed after this host accepted the deeplink.
+	///
+	/// The pairing host may already have the answer.
 	#[error("{reason}")]
 	Failed {
 		/// Human-readable failure reason.

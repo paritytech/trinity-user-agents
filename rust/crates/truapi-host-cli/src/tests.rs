@@ -465,9 +465,10 @@ fn linked_stack(network: Network) -> truapi::platform::Stack {
 }
 
 /// The pairing deeplink of a CLI pairing host on the default network, whose
-/// stack has a link. How tightly a QR code packs a key depends on the digits in
-/// its hex, and about one random pair of keys in a thousand packs worse than
-/// this one.
+/// stack has a link.
+///
+/// How tightly a QR code packs a key depends on the digits in its hex, and
+/// about one random pair of keys in a thousand packs worse than this one.
 pub fn linked_pairing_deeplink() -> String {
 	let config = pairing_host_config(linked_stack(Network::default()))
 		.expect("the pairing host config is valid");
@@ -498,17 +499,19 @@ fn a_signing_host_without_a_stack_link_says_how_to_pair_with_a_named_stack() {
 	assert_eq!(
 		proposed_paired_host(&other, &deeplink).unwrap_err().to_string(),
 		format!(
-			"the pairing host runs another stack; switch it to {} ({}) and scan its new code",
+			"the pairing host names another stack, or {} by another link; open {} on it and scan \
+			 its new code",
 			other.name(),
 			Network::PcfDevnet.pointer().to_link(trinity_stack::DEFAULT_LINK_BASE)
 		)
 	);
 }
 
-/// Pairing refuses the stack before anything else runs: the session here has
-/// no signer, so any step past the check would fail with another error.
+/// Pairing refuses the stack before it spends an allowance on the device: the
+/// session here has no signer, so allocating a slot would fail with another
+/// error. The core's own check keeps the announcement from a refused host.
 #[tokio::test]
-async fn pairing_refuses_the_stack_before_announcing_anything() -> Result<()> {
+async fn pairing_refuses_the_stack_before_allocating_a_device_slot() -> Result<()> {
 	let base_path = tempfile::tempdir()?;
 	let mut session = unfinished_session(base_path.path(), "pairing").await?;
 	let deeplink = linked_pairing_deeplink();

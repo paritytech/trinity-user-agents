@@ -349,8 +349,8 @@ also limited to 64 MiB. The decoded value must be exactly one valid
 `polkadotapp://pair?handshake=...` proposal before it reaches the existing
 pairing responder.
 
-The signing host refuses a pairing link that names another stack, and the error
-names the stack to switch the pairing host to.
+The signing host refuses a pairing link that names another stack, or its own by
+another link. The error gives the stack link to open on the pairing host.
 [Inter-host SSO](../truapi/RUNTIME.md#inter-host-sso) has the rules. A signing
 host on a local descriptor file has no stack link and refuses every pairing link
 that names a stack; run it with `--stack <link>` instead.
@@ -1069,14 +1069,14 @@ copy was signed with another key (every derived account, or the name the CLI
 knows the network by, would change; remove the copy to bundle it on purpose),
 and a built-in network's copy the CLI cannot run on over either chain backend.
 With `--skip-same-projection`, which `scripts/update-stacks.sh` passes, a fetched
-copy that differs from the one at `--out` only in fields neither truapi-host nor
-the core reads, and names the same light specs, leaves it in place and reports
-it as current. A change to a field the core pins for a build that allows
-reserved values is written too, whichever stack it is. `--light-specs <file>`
-also fetches the light specs of the relay, People, Asset Hub and Bulletin,
-checks them against the descriptor and writes them to `<file>` by `sha256`; the
-script passes it for each stack with a `stacks/light-specs/<name>.json`, which
-the binary ships.
+copy that differs from the one at `--out` only in the display `name` or in
+fields neither truapi-host nor the core reads, and names the same light specs,
+leaves it in place and reports it as current. A change to a field the core pins
+for a build that allows reserved values is written too, whichever stack it is.
+`--light-specs <file>` also fetches the light specs of the relay, People, Asset
+Hub and Bulletin, checks them against the descriptor and writes them to `<file>`
+by `sha256`; the script passes it for each stack with a
+`stacks/light-specs/<name>.json`, which the binary ships.
 [SPEC.md](SPEC.md#67-top-level-stack) has every option.
 
 A host build config names the one stack a build runs, the build's policy on

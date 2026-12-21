@@ -667,7 +667,8 @@ fn a_stamped_value_is_read_back_in_its_own_run_only() {
 /// endpoints, keeps the stack and so the run its stored values carry. One that
 /// restarts the chains, by a new generation or a new genesis hash, waits for
 /// the next start and is another run, so that start ignores what the old run
-/// stored.
+/// stored. A new display name keeps both: it changes nothing the core runs on,
+/// so nobody has to restart the app for it.
 #[test]
 fn a_refresh_keeps_the_run_unless_it_restarts_the_chains() {
 	let base = test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
@@ -686,6 +687,7 @@ fn a_refresh_keeps_the_run_unless_it_restarts_the_chains() {
 			descriptor["chains"][1]["rpc"] = serde_json::json!(["wss://other.test.invalid"]);
 		}),
 		edited(republished),
+		edited(|descriptor| descriptor["name"] = "Renamed".into()),
 		edited(|descriptor| descriptor["generation"] = "next".into()),
 		edited(|descriptor| {
 			descriptor["chains"][2]["genesisHash"] =
@@ -695,7 +697,7 @@ fn a_refresh_keeps_the_run_unless_it_restarts_the_chains() {
 
 	assert_eq!(
 		refreshed.map(|stack| (stack == running, stack.run() == running.run())),
-		[(true, true), (true, true), (false, false), (false, false)]
+		[(true, true), (true, true), (true, true), (false, false), (false, false)]
 	);
 }
 

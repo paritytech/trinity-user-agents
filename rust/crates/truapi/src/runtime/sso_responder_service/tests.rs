@@ -74,7 +74,7 @@ use crate::{
 		SigningHostConfig,
 	},
 	runtime::{HostSession, services::RuntimeServices},
-	test_support::{StubPlatform, proposal_deeplink, recorded_rpc_method_count},
+	test_support::{StubPlatform, recorded_rpc_method_count},
 };
 use std::sync::Arc;
 use truapi::latest as api;
@@ -211,7 +211,7 @@ fn the_pairing_notices_decode_on_the_pairing_host() {
 }
 
 fn pairing_deeplink(peer: PairedSsoPeer) -> String {
-	proposal_deeplink(
+	crate::test_support::proposal_deeplink(
 		peer,
 		vec![v2::MetadataEntry(v2::MetadataKey::HostName, "paired host".to_string())],
 	)
@@ -285,7 +285,7 @@ fn a_handshake_that_never_landed_reports_no_device() {
 /// A deeplink for `peer` whose handshake names `stack_id`.
 fn pairing_deeplink_naming(peer: PairedSsoPeer, stack_id: String) -> String {
 	let stack_key = v2::MetadataKey::Custom(STACK_METADATA_KEY.to_owned());
-	proposal_deeplink(peer, vec![v2::MetadataEntry(stack_key, stack_id)])
+	crate::test_support::proposal_deeplink(peer, vec![v2::MetadataEntry(stack_key, stack_id)])
 }
 
 fn signed_test_stack() -> Stack {
