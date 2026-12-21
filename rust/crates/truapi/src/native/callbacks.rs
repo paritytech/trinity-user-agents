@@ -636,6 +636,20 @@ pub trait NativeDubCheckCallbacks: Send + Sync {
 	async fn people_storage(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection>;
 }
 
+/// The host's HTTP client for `import_stack`, which a host calls before it
+/// builds a runtime.
+#[uniffi::export(rust, foreign)]
+#[async_trait::async_trait]
+pub trait NativeStackFetcher: Send + Sync {
+	/// Send the `GET` for the stack's descriptor the way
+	/// [`NativeStackCallbacks::fetch_stack_descriptor`] does. The core counts
+	/// a slow fetch as failed.
+	async fn fetch_stack_descriptor(
+		&self,
+		request: StackFetchRequest,
+	) -> Result<StackFetchAnswer, HostRejection>;
+}
+
 /// Native funding overlay. A host with a funding modality passes an
 /// implementation to [`NativeTrUApiHostRuntime::set_funding_callbacks`];
 /// without one, funding requests answer `Unsupported`.

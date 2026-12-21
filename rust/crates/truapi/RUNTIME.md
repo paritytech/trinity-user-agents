@@ -333,11 +333,37 @@ It chooses them by the stack's pointer. The descriptor cannot tell stacks
 apart: a fork has the same genesis hashes and TLD as its source, and its
 descriptor can declare any `id`, its source's included.
 
-The CLI keeps each stack's state in a directory of its own, as its
-[README](../truapi-host-cli/README.md#state-directory) describes. A native or
-browser shell hands the core its build config as bytes, and the core never
-gives the shell the pointer, only the URL in a fetch request once it has
-started, so a shell has no pointer to choose storage by yet.
+A host keeps the bundled stack's data where it always has, so nothing moves
+when it starts offering other stacks. A native host keeps each imported
+stack's data under the name `BundledStack::storage_name` gives, which is
+`stack_storage_name` of the stack's pointer and is `None` for the bundled
+stack. A browser host keys each imported stack's storage by its pointer too,
+as the [`@parity/truapi-host` README](../../../js/packages/truapi-host/README.md)
+describes. The CLI keeps each stack's state in a directory of its own named
+the same way, except that a built-in network keeps its own name, as its
+[README](../truapi-host-cli/README.md#state-directory) describes.
+
+#### Imported stacks
+
+A build whose config sets `imports` runs a stack a person picks from a link.
+`BundledStack` names the stack a host runs: the build config and bundled copy,
+and the `imported` link once the person picked one. Every native entry point
+takes that value, as does a browser runtime's `runtimeConfig.stack`. A link to
+the build's own stack, by its key or, unsigned, by its URL, runs the bundled
+stack in every build, with no import and no prompt.
+
+An imported stack has no bundled copy, so the host imports it before it first
+runs it: `import_stack` on native, `importStack` in the browser bundle. The
+import fetches the descriptor through the host's fetch, checks it, stores the
+first copy in that stack's own storage and returns the facts the confirmation
+prompt shows. It refuses a stack in a build that does not accept imports, one
+that names a reserved value, and on native one the app could not launch on,
+and a refused import stores nothing. Later starts open the stored copy and
+never fetch before they start. The refresh then keeps it current under the
+rules every stack follows. An imported stack never uses reserved values, and it
+keeps its chains under ids that name its own pointer's stack id, since the
+build config's `chainIds` and `paymentAssetIds` describe the bundled stack.
+[stack/import.rs](src/stack/import.rs) holds the rules both hosts share.
 
 #### Descriptor refresh
 

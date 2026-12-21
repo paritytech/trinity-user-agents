@@ -4,7 +4,10 @@
 //! [`StackRefresh::load`] starts a stack its build bundles, checked against the
 //! key in its link, when the link carries one, and the build's
 //! [`ReservedValuesPolicy`].
-//! [`StackRefresh::import`] starts one the build ships no copy of. Either keeps
+//! [`StackRefresh::import`] starts one the build ships no copy of, and
+//! [`BuildConfig::import`] is the import a host makes when a person picks a
+//! stack from a link, which [`BuildConfig::open_imported`] opens on later
+//! starts. Either keeps
 //! the descriptor current while the core runs, and refuses a copy that changes
 //! a field the first copy pins: the TLD on every stack, and more on a stack
 //! the policy allows reserved values. A runtime built on the resulting
@@ -31,6 +34,7 @@ mod fetcher;
 mod fixtures;
 mod held;
 mod host_chain;
+mod import;
 #[cfg(not(target_arch = "wasm32"))]
 mod native_token;
 mod payment_asset;
@@ -41,6 +45,7 @@ mod records;
 mod refresh;
 mod services;
 mod source;
+mod storage_name;
 
 use parity_scale_codec::{Decode, Encode};
 use trinity_stack::{Chain, Descriptor, Pointer, open};
@@ -60,6 +65,7 @@ pub use claim_check::{DubCheckError, check_dub_for_claim};
 pub use dub_attester::PeopleStorage;
 pub use fetcher::StackFetcher;
 pub use host_chain::{HostChain, StaleChainCaches, stale_chain_caches};
+pub use import::{StackImport, StackImportPrompt};
 pub use payment_asset::{KeptAsset, PaymentAsset};
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub use payment_asset_reads::AssetLocation;
@@ -73,6 +79,7 @@ pub use source::{
 	StackAnswerError, StackFetchAnswer, StackFetchRequest, StackFetchResponse, StackMismatch,
 	StackRefreshOutcome, StackStatus,
 };
+pub use storage_name::stack_storage_name;
 
 const POLKADOT_RELAY_GENESIS: [u8; 32] = [
 	0x91, 0xb1, 0x71, 0xbb, 0x15, 0x8e, 0x2d, 0x38, 0x48, 0xfa, 0x23, 0xa9, 0xf1, 0xc2, 0x51, 0x82,
@@ -196,6 +203,14 @@ impl ReservedValuesPolicy {
 	/// Allows the stack every reserved value and reserves no extra ones.
 	pub const ALLOWED: Self =
 		Self { allowed: true, extra_genesis_hashes: Vec::new(), extra_tlds: Vec::new() };
+
+	/// The policy a stack a person imports runs under in a build with this
+	/// one: never allowed reserved values, and held to the build's extra
+	/// ones.
+	#[must_use]
+	pub fn for_imports(&self) -> Self {
+		Self { allowed: false, ..self.clone() }
+	}
 
 	/// Refuses extra values that would reserve nothing: any at all when the
 	/// stack is allowed reserved values, and a TLD no stack can have.
@@ -458,6 +473,14 @@ pub enum StackError {
 		/// it, or a few words for a part of its `chains`.
 		field: &'static str,
 	},
+	/// A link names another stack than the build's own, and the build
+	/// config does not accept imported stacks.
+	#[display("this build does not accept imported stacks")]
+	ImportsNotAccepted,
+	/// An imported stack has no stored copy the core can run. A host imports
+	/// the stack before it first runs it.
+	#[display("the imported stack has no stored copy; import it first")]
+	NotImported,
 	/// Neither the starting copy nor the bundled copy names a service or
 	/// contract the host needs.
 	#[display("stack descriptor names no {service}")]

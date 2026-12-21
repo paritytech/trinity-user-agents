@@ -48,10 +48,11 @@ pub use crate::{
 pub use callbacks::{
 	ExecutionCallbacks, HostCallbacks, NativeBalanceCallbacks, NativeChatCallbacks,
 	NativeContactsCallbacks, NativeDubCheckCallbacks, NativeFundingCallbacks, NativeGameCallbacks,
-	NativePaymentCallbacks, NativeScannerCallbacks, NativeStackCallbacks, NativeTopUpCallbacks,
+	NativePaymentCallbacks, NativeScannerCallbacks, NativeStackCallbacks, NativeStackFetcher,
+	NativeTopUpCallbacks,
 };
 pub use config::{
-	BundledStack, HostRuntimeConfig, NativeRuntimeConfigError, ProductExecutionConfig,
+	BundledStack, HostRuntimeConfig, NativeRuntimeConfigError, ProductExecutionConfig, import_stack,
 };
 pub use errors::{
 	HostRejection, NativeChatFieldError, NativeCoreDatabaseError, NativeKeepMaterialError,
@@ -75,7 +76,7 @@ pub use sso::SsoRequestOutcome;
 pub use subscription::NativeSubscription;
 pub use ws_bridge::{WsBridgeEndpoint, WsBridgeStartError};
 
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 use parity_scale_codec::{DecodeLimit, Encode};
 use serde::Deserialize;
@@ -97,15 +98,39 @@ use crate::{
 /// [`StackStatus`](crate::platform::StackStatus) reports.
 #[uniffi::export]
 impl Stack {
-	/// Open the bundled copy alone, under the same checks the runtime applies
-	/// to it. Fails `Invalid` when the config is not a build config, when it
-	/// allows reserved values but its link carries no key, or when the
-	/// descriptor does not verify under the link's key or breaks the build's
-	/// reserved-value rule.
-	#[uniffi::constructor]
-	pub fn open_bundled(stack: BundledStack) -> Result<Arc<Self>, NativeRuntimeConfigError> {
+	/// Open the stack `stack` names, under the same checks the runtime
+	/// applies to it.
+	///
+	/// For the bundled stack it opens the bundled copy alone, and ignores
+	/// `database_directory`. For an imported stack it opens the copy
+	/// [`import_stack`](config::import_stack) stored in the core database in
+	/// `database_directory`, the stack's own.
+	///
+	/// Fails `Invalid` when the config is not a build config, when it allows
+	/// reserved values but its link carries no key, when the descriptor does
+	/// not verify under the link's key or breaks the build's reserved-value
+	/// rule, when the imported link is refused, when an imported stack is
+	/// opened without `database_directory`, or when it has no stored copy
+	/// there. Fails `DatabaseUnavailable` when that database does not open.
+	/// Blocks while it reads the database.
+	#[uniffi::constructor(default(database_directory = None))]
+	pub fn open_bundled(
+		stack: BundledStack,
+		database_directory: Option<String>,
+	) -> Result<Arc<Self>, NativeRuntimeConfigError> {
 		let config = BuildConfig::parse(&stack.config)?;
-		Ok(Arc::new(Self::bundled(config.pointer(), &stack.descriptor, config.reserved_values())?))
+		let Some(pointer) = stack.imported_pointer(&config)? else {
+			let bundled =
+				Self::bundled(config.pointer(), &stack.descriptor, config.reserved_values())?;
+			return Ok(Arc::new(bundled));
+		};
+		let directory = database_directory.ok_or_else(|| NativeRuntimeConfigError::Invalid {
+			reason: "an imported stack opens from its database directory, and none was given"
+				.to_owned(),
+		})?;
+		let records = Box::new(config::open_core_db(Path::new(&directory))?);
+		let opened = futures::executor::block_on(config.open_imported(pointer, records))?;
+		Ok(Arc::new(opened.stack_alone()))
 	}
 
 	/// Classify a navigation input exactly like the core's internal navigate

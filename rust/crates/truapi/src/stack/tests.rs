@@ -815,3 +815,54 @@ fn a_stack_without_its_relay_names_none() {
 		(true, None)
 	);
 }
+
+/// An imported stack never uses reserved values, whatever the build allows
+/// its own stack, so a link cannot make a host treat someone's chains as
+/// Polkadot. It is held to the build's extra values too, which reserve them
+/// for the build's own stack.
+#[test]
+fn an_imported_stack_never_runs_on_reserved_values() {
+	let tld_refused = |descriptor: serde_json::Value, build: &ReservedValuesPolicy| {
+		let (link, bytes) = sign_test_descriptor(&descriptor);
+		let pointer = Pointer::from_link(&link).expect("test link is a stack link");
+		Stack::bundled(&pointer, &bytes, &build.for_imports()).err()
+	};
+
+	assert_eq!(
+		[
+			tld_refused(
+				test_descriptor("dot", [0xa1; 32], [0xb2; 32], [0xc3; 32]),
+				&ReservedValuesPolicy::ALLOWED
+			),
+			tld_refused(
+				test_descriptor("testnet", [0xa1; 32], [0xb2; 32], [0xc3; 32]),
+				&reserving_extras()
+			),
+			tld_refused(
+				test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]),
+				&reserving_extras()
+			),
+		],
+		[
+			Some(StackError::ReservedTld { tld: "dot".to_string() }),
+			Some(StackError::ReservedTld { tld: "testnet".to_string() }),
+			None,
+		]
+	);
+}
+
+/// A host names a directory after each imported stack, so the name has to be
+/// a plain file name whatever the stack's id holds, such as the slashes and
+/// colon of an unsigned stack's URL. It must also stay the same across
+/// releases, or a host would lose the data it kept for the stack. The CLI has
+/// kept its state under these names since it first imported stacks.
+#[test]
+fn a_stacks_storage_name_is_a_fixed_file_name_for_any_id() {
+	assert_eq!(
+		[stack_storage_name("https://stack.test.invalid/stack.json"), stack_storage_name("abc"),],
+		[
+			"stack-f3c80d5bebf0a4095681a31ceee4947e".to_string(),
+			"stack-ba7816bf8f01cfea414140de5dae2223".to_string(),
+		]
+	);
+}

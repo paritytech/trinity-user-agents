@@ -56,6 +56,8 @@ fn parse_refuses_a_config_outside_the_format() {
 			refused(|config| config["chainIds"] = json!({ "People": "nightly-people" })),
 		),
 		("chain id not a string", refused(|config| config["chainIds"] = json!({ "People": 7 }))),
+		("accepting imports", refused(|config| config["imports"] = json!(true))),
+		("imports not a bool", refused(|config| config["imports"] = json!("yes"))),
 		(
 			"with payment asset ids",
 			refused(|config| config["paymentAssetIds"] = json!({ "People": 65 })),
@@ -118,6 +120,8 @@ fn parse_refuses_a_config_outside_the_format() {
 			("with extra values", None),
 			("with chain ids", None),
 			("chain id not a string", Some("malformed")),
+			("accepting imports", None),
+			("imports not a bool", Some("malformed")),
 			("with payment asset ids", None),
 			("payment asset under the native token's id", Some("native asset id")),
 			("payment asset id not a number", Some("malformed")),
@@ -180,5 +184,67 @@ fn parse_reads_the_policy_and_names_the_copy() {
 			]),
 			BTreeMap::from([("AssetHub".to_owned(), 3), ("People".to_owned(), 65)]),
 		)
+	);
+}
+
+/// A build accepts imports only when its config says so, so a production
+/// config that predates the field, or leaves it out, never runs a stack
+/// someone else's link names.
+#[test]
+fn parse_reads_imports_as_false_unless_set() {
+	let accepts = |imports: Option<bool>| {
+		let mut written = config();
+		if let Some(imports) = imports {
+			written["imports"] = json!(imports);
+		}
+		BuildConfig::parse(written.to_string().as_bytes())
+			.expect("config reads")
+			.accepts_imports()
+	};
+
+	assert_eq!([accepts(None), accepts(Some(false)), accepts(Some(true))], [false, false, true]);
+}
+
+/// A link to the build's own stack opens it with no prompt in every build,
+/// release included: a signed stack is the same stack under its key at any
+/// URL, and an unsigned one is its URL. Any other stack is an import, which
+/// only a build that accepts imports runs.
+#[test]
+fn imported_pointer_reads_a_link_to_the_builds_own_stack_as_none() {
+	let build = |link: String, imports: bool| {
+		let mut written = config();
+		written["link"] = json!(link);
+		written["imports"] = json!(imports);
+		BuildConfig::parse(written.to_string().as_bytes()).expect("config reads")
+	};
+	let key = [0x11; 32];
+	let signed_elsewhere = Pointer::new(
+		"https://mirror.test.invalid/stack.json",
+		Some(&format!("0x{}", hex::encode(trinity_stack::public_key(&key)))),
+	)
+	.expect("test pointer is valid")
+	.to_link(trinity_stack::DEFAULT_LINK_BASE);
+	let other = test_stack_link(Some(&[0x22; 32]));
+	let stack_id = |imported: Result<Option<Pointer>, StackError>| {
+		imported.map(|pointer| pointer.map(|pointer| pointer.stack_id()))
+	};
+
+	assert_eq!(
+		[
+			stack_id(build(test_stack_link(Some(&key)), false).imported_pointer(&signed_elsewhere)),
+			stack_id(build(test_stack_link(None), false).imported_pointer(&test_stack_link(None))),
+			stack_id(build(test_stack_link(Some(&key)), false).imported_pointer(&other)),
+			stack_id(build(test_stack_link(Some(&key)), true).imported_pointer(&other)),
+			stack_id(build(test_stack_link(Some(&key)), true).imported_pointer("not a link")),
+		],
+		[
+			Ok(None),
+			Ok(None),
+			Err(StackError::ImportsNotAccepted),
+			Ok(Some(Pointer::from_link(&other).expect("test link is a stack link").stack_id())),
+			Err(StackError::Pointer(trinity_stack::Error::InvalidLink(
+				"relative URL without a base".to_owned()
+			))),
+		]
 	);
 }

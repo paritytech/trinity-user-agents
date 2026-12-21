@@ -1,7 +1,7 @@
 //! Host build configs: the stack a host build runs, the build's policy on
-//! reserved values and the ids its apps keep the stack's chains and payment
-//! asset under, in a `*.build.json` file with the stack's descriptor copy
-//! beside it.
+//! reserved values, whether it accepts imported stacks and the ids its apps
+//! keep the stack's chains and payment asset under, in a `*.build.json` file
+//! with the stack's descriptor copy beside it.
 //! [`BuildConfig::parse`] reads one.
 
 use std::collections::BTreeMap;
@@ -9,14 +9,15 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, de::IgnoredAny};
 use trinity_stack::Pointer;
 
-use super::ReservedValuesPolicy;
+use super::{ReservedValuesPolicy, StackError};
 
 /// The format version this core reads.
 const VERSION: u32 = 1;
 
 /// A host build config: the stack the build runs, by its link and the file
-/// name of its descriptor copy, the build's policy on reserved values, and
-/// the [`AppIds`] its apps keep the stack's chains and payment asset under.
+/// name of its descriptor copy, the build's policy on reserved values,
+/// whether it accepts imported stacks, and the [`AppIds`] its apps keep the
+/// stack's chains and payment asset under.
 ///
 /// Its `name` is lowercase letters, digits and hyphens, starting with a letter
 /// or digit, so [`Self::descriptor_file_name`] is a bare file name that stays
@@ -25,6 +26,7 @@ pub struct BuildConfig {
 	name: String,
 	pointer: Pointer,
 	reserved_values: ReservedValuesPolicy,
+	accepts_imports: bool,
 	app_ids: AppIds,
 }
 
@@ -153,6 +155,8 @@ struct ConfigFile {
 	link: String,
 	reserved_values: ReservedValuesFile,
 	#[serde(default)]
+	imports: bool,
+	#[serde(default)]
 	chain_ids: BTreeMap<String, String>,
 	#[serde(default)]
 	payment_asset_ids: BTreeMap<String, u32>,
@@ -198,7 +202,13 @@ impl BuildConfig {
 			extra_genesis_hashes,
 			extra_tlds: file.reserved_values.extra_tlds,
 		};
-		Ok(Self { name: file.name, pointer, reserved_values, app_ids })
+		Ok(Self {
+			name: file.name,
+			pointer,
+			reserved_values,
+			accepts_imports: file.imports,
+			app_ids,
+		})
 	}
 
 	/// The config's `name`: the file name of the descriptor copy without
@@ -215,6 +225,33 @@ impl BuildConfig {
 	/// The build's policy on reserved values.
 	pub fn reserved_values(&self) -> &ReservedValuesPolicy {
 		&self.reserved_values
+	}
+
+	/// Whether the build runs stacks a person imports from a link, from the
+	/// config's `imports`, false when absent.
+	pub fn accepts_imports(&self) -> bool {
+		self.accepts_imports
+	}
+
+	/// The pointer of the stack `link` names, when the build runs it as an
+	/// imported stack.
+	///
+	/// `None` when `link` names the build's own stack, by its key or, for an
+	/// unsigned stack, by its URL. That stack opens as the bundled one in
+	/// every build, whether or not it accepts imports.
+	///
+	/// Fails with [`StackError::Pointer`] when `link` is not a stack link, and
+	/// with [`StackError::ImportsNotAccepted`] when it names another stack and
+	/// the build does not accept imports.
+	pub fn imported_pointer(&self, link: &str) -> Result<Option<Pointer>, StackError> {
+		let pointer = Pointer::from_link(link).map_err(StackError::Pointer)?;
+		if pointer.same_stack(&self.pointer) {
+			return Ok(None);
+		}
+		if !self.accepts_imports {
+			return Err(StackError::ImportsNotAccepted);
+		}
+		Ok(Some(pointer))
 	}
 
 	/// The ids the build's apps keep the stack's chains and payment asset

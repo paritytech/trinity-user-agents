@@ -1414,11 +1414,22 @@ fn import(
 	records: Arc<MemoryRecords>,
 	host: &QueuedHost,
 ) -> Result<StackRefresh, StackError> {
+	import_judged(link, records, host, &|_| Ok(()))
+}
+
+/// [`import`], with `accept` judging the stack before anything is stored.
+fn import_judged(
+	link: &str,
+	records: Arc<MemoryRecords>,
+	host: &QueuedHost,
+	accept: &(dyn Fn(&StackRefresh) -> Result<(), StackError> + Sync),
+) -> Result<StackRefresh, StackError> {
 	futures::executor::block_on(StackRefresh::import(
-		link,
+		Pointer::from_link(link).expect("test link is a stack link"),
 		ReservedValuesPolicy::default(),
 		Box::new(records),
 		host,
+		accept,
 		Arc::new(ManualTimer::default()),
 		Box::new(manual_clock()),
 	))
@@ -1437,6 +1448,45 @@ fn an_imported_stack_with_no_stored_copy_is_fetched_first_and_stored() {
 	assert_eq!(
 		(refresh.status(), fetches.load(Ordering::SeqCst), stored(&records).is_some()),
 		(stack_status(&bundled(), Some(StackRefreshOutcome::Current)), 1, true)
+	);
+}
+
+/// A host refuses a stack it could not run before the person ever runs it.
+/// A fetched copy it refused must not be stored, or the next import of the
+/// same link would start from it and never fetch the publisher's fix.
+#[test]
+fn an_imported_copy_the_host_refuses_is_not_stored() {
+	let records = Arc::<MemoryRecords>::default();
+	let (host, _) = fetching_host(vec![published(&bundled())]);
+	let (link, _) = sign_test_descriptor(&bundled());
+	let missing = || StackError::MissingService { service: "dub service" };
+
+	let refused = import_judged(&link, records.clone(), &host, &|_| Err(missing())).err();
+
+	assert_eq!((refused, stored(&records)), (Some(missing()), None));
+}
+
+/// Later starts open the copy the import stored, without a fetch, so a
+/// stack whose server is down still runs. With no copy stored they fail
+/// rather than run a stack the person never confirmed.
+#[test]
+fn an_opened_imported_stack_runs_only_from_its_stored_copy() {
+	let open = |records: Arc<MemoryRecords>| {
+		let (link, _) = sign_test_descriptor(&bundled());
+		futures::executor::block_on(StackRefresh::open_imported(
+			Pointer::from_link(&link).expect("test link is a stack link"),
+			ReservedValuesPolicy::default(),
+			Box::new(records),
+			Arc::new(ManualTimer::default()),
+			Box::new(manual_clock()),
+		))
+		.map(|refresh| refresh.status())
+	};
+	let stored_copy = stored_test_record(&published_test_descriptor_at(2), START as i64);
+
+	assert_eq!(
+		[open(holding(stored_copy)), open(Arc::default())],
+		[Ok(stack_status(&published_test_descriptor_at(2), None)), Err(StackError::NotImported)]
 	);
 }
 
@@ -1543,10 +1593,11 @@ fn an_imported_stack_whose_record_read_never_finishes_is_fetched() {
 	let (host, fetches) = fetching_host(vec![published(&bundled())]);
 	let (link, _) = sign_test_descriptor(&bundled());
 	let mut import = Box::pin(StackRefresh::import(
-		&link,
+		Pointer::from_link(&link).expect("test link is a stack link"),
 		ReservedValuesPolicy::default(),
 		Box::new(records),
 		&host,
+		&|_| Ok(()),
 		timer.clone(),
 		Box::new(manual_clock()),
 	));

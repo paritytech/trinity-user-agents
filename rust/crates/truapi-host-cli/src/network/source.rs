@@ -6,7 +6,7 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Result, anyhow, bail, ensure};
-use trinity_stack::{DEFAULT_LINK_BASE, Pointer};
+use trinity_stack::Pointer;
 use truapi::{
 	platform::{AppIds, ReservedValuesPolicy, StackError, StackRefresh, StackRefreshOutcome},
 	time::{RealTimer, SystemClock},
@@ -193,10 +193,11 @@ impl NetworkSource {
 			},
 			None => {
 				StackRefresh::import(
-					&pointer.to_link(DEFAULT_LINK_BASE),
+					pointer.clone(),
 					reserved_values.clone(),
 					Box::new(records),
 					&self.host(pointer.clone(), FETCH_TIMEOUT),
+					&|_| Ok(()),
 					Arc::new(RealTimer),
 					Box::new(SystemClock),
 				)

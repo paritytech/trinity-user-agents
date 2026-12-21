@@ -423,7 +423,7 @@ suite("real WASM core ↔ createMockHost bridge", () => {
         pointer: "polkadotapp://stack",
       } as unknown as BundledStack),
     ).rejects.toThrow(
-      "runtimeConfig.stack.pointer is not a field; runtimeConfig.stack takes config, descriptor",
+      "runtimeConfig.stack.pointer is not a field; runtimeConfig.stack takes config, descriptor, imported",
     );
   });
 
@@ -459,6 +459,92 @@ suite("real WASM core ↔ createMockHost bridge", () => {
         "runtimeConfig.stack.config: build config is malformed: missing field `allowed`",
       ),
     ]);
+  });
+
+  it("imports a stack only once and only where the build accepts it", async () => {
+    // A runtime that fetched a stack on first use would run it before the
+    // person confirmed it. The import is a step of its own: it stores the
+    // first copy and gives the prompt's facts, and a runtime on that link
+    // only opens what was stored. A link to the build's own stack is no
+    // import, and a build that does not accept imports refuses the rest.
+    const { initSync, WasmPairingHostRuntime, importStack } = await import(
+      glueUrl.href
+    );
+    const { createWasmRawCallbacks } =
+      await import("../generated/host-callbacks-adapter.js");
+    initSync({ module: readFileSync(wasmUrl) });
+    const { productId: _productId, ...hostConfig } = bundledRuntimeConfig();
+    const stacks = new URL("../../../../../stacks/", import.meta.url);
+    const paseo = readFileSync(new URL("paseo-next-v2.json", stacks));
+    const paseoLink = readFileSync(new URL("paseo-next-v2.link", stacks))
+      .toString("utf8")
+      .trim();
+    const ownLink = JSON.parse(
+      new TextDecoder().decode(hostConfig.stack.config),
+    ).link;
+    const paseoUrl = new URL(paseoLink).searchParams.get("url");
+    const fetched: string[] = [];
+    const mock = createMockHost();
+    const callbacks = {
+      ...createWasmRawCallbacks(mock.callbacks),
+      startWorker: () => ({ stop() {} }),
+      fetchStackDescriptor: async (asked: StackFetchRequest) => {
+        // The runtime also asks the stack's DUB through this callback.
+        if (asked.url !== paseoUrl) throw new Error("no DUB here");
+        fetched.push(asked.url);
+        return { status: 200, body: new Uint8Array(paseo) };
+      },
+    };
+    const outcome = (attempt: Promise<unknown>) =>
+      attempt.then(
+        (value) => value,
+        (error) => String(error),
+      );
+    const imported = { ...hostConfig.stack, imported: paseoLink };
+    const release = withConfig(imported, (config) => delete config.imports);
+
+    const beforeTheImport = await outcome(
+      WasmPairingHostRuntime.create(callbacks, {
+        ...hostConfig,
+        stack: imported,
+      }),
+    );
+    const outcomes = [
+      await outcome(
+        importStack(callbacks, { ...hostConfig.stack, imported: ownLink }),
+      ),
+      await outcome(importStack(callbacks, release)),
+      await outcome(importStack(callbacks, imported)),
+    ];
+    const runtime = await WasmPairingHostRuntime.create(callbacks, {
+      ...hostConfig,
+      stack: imported,
+    });
+
+    try {
+      expect([beforeTheImport, outcomes, fetched.length]).toEqual([
+        "runtimeConfig.stack: the imported stack has no stored copy; import it first",
+        [
+          { kind: "bundled" },
+          "runtimeConfig.stack.imported: this build does not accept imported stacks",
+          {
+            kind: "imported",
+            prompt: {
+              name: "Paseo Next v2",
+              unsigned: false,
+              localUnencrypted: false,
+              sharesBundledTld: false,
+            },
+          },
+        ],
+        1,
+      ]);
+      expect(JSON.parse(runtime.stackStatus().descriptor).id).toBe(
+        "paseo-next-v2",
+      );
+    } finally {
+      runtime.free();
+    }
   });
 
   it("refreshes the stack through the host's fetch and reports each change", async () => {

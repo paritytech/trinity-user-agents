@@ -40,6 +40,16 @@ core storage, which answers asynchronously.
   describes the format.
 - `descriptor`: the bytes of the descriptor copy the config names, as served. When the config's link carries a key, the
   core checks the copy against it.
+- `imported`: optional, the link of a stack the person imported. The runtime opens the copy `importStack` stored for it
+  in core storage and fails without one. A link to the build's own stack runs the bundled stack, and another stack's
+  link is refused unless the config sets `imports`.
+
+The raw glue's `importStack(callbacks, stack)` imports a stack before a runtime first runs it. It takes the callbacks a
+runtime takes and a `stack` with `imported` set, fetches the descriptor through `fetchStackDescriptor`, stores the first
+copy in core storage and resolves to `{ kind: "imported", prompt }`. `prompt` holds the descriptor's `name` and whether
+the stack is unsigned, local and unencrypted, or on the bundled stack's TLD, which the host shows before the person
+confirms. A link to the build's own stack resolves to `{ kind: "bundled" }`. A refused import rejects. Neither stores
+anything. The `/web` entry does not expose it yet.
 
 The core takes every chain it uses, the network `getChainInfo` reports and the signing host's TLD from the descriptor.
 It refuses a config it cannot read, a link without a key in a config that allows reserved values, a descriptor without
@@ -116,7 +126,8 @@ a worker, `worker-runtime`, that does not pass these callbacks yet and exposes n
 on them sees a refused chain only as failing calls.
 
 Apart from `StackRecord`, the keys the storage callbacks receive do not name the stack. A host that can run more than
-one stack keeps `coreStorage` and `productStorage` apart per stack, for example under a prefix made from
+one stack keeps the bundled stack's storage where it is and keeps `coreStorage` and `productStorage` apart for each
+other stack, for example under a prefix made from
 `stackId(decodeLink(link))` of `@parity/trinity-stack`, where `link` is the build config's, so a session, a permission
 or a product's data stored on one
 stack is not read on another.

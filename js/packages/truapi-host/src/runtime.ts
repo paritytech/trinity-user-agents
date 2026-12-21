@@ -85,11 +85,12 @@ export interface ReservedValuesPolicy {
 }
 
 /**
- * The Trinity stack a host build bundles: the bytes of its build config and
- * of the descriptor copy the config names, as the build ships them. The core
- * reads the stack's link and the build's policy on reserved values from the
- * config, and refuses a config it cannot read. `BuildConfig` in
- * `rust/crates/truapi/src/stack/build_config.rs` has the format.
+ * The Trinity stack a host runs: the bytes of its build config and of the
+ * descriptor copy the config names, as the build ships them, and the link of
+ * a stack the person imported, when they picked one. The core reads the
+ * stack's link, the build's policy on reserved values and whether it accepts
+ * imports from the config, and refuses a config it cannot read. `BuildConfig`
+ * in `rust/crates/truapi/src/stack/build_config.rs` has the format.
  */
 export interface BundledStack {
   /** The build config's bytes, a `*.build.json` file. */
@@ -99,7 +100,42 @@ export interface BundledStack {
    * a key, they are a signed envelope that verifies under it.
    */
   descriptor: Uint8Array;
+  /**
+   * The link of the stack the person imported, which the module's
+   * `importStack` imported first, or absent to run the bundled stack. A link
+   * to the build's own stack runs the bundled stack too. A runtime on an
+   * imported stack opens the copy the import stored in its core storage, and
+   * fails without one. Another stack's link is refused in a build whose
+   * config does not set `imports`.
+   */
+  imported?: string;
 }
+
+/** What a host shows a person before it first runs a stack they imported. */
+export interface StackImportPrompt {
+  /** The descriptor's `name`, whatever the stack calls itself. */
+  name: string;
+  /** The link carries no key, so whoever serves the descriptor decides it. */
+  unsigned: boolean;
+  /**
+   * The descriptor's URL is `http`, which a link allows only for a private IP
+   * address, or a chain of the descriptor lists a `ws` RPC endpoint.
+   */
+  localUnencrypted: boolean;
+  /**
+   * The stack uses the TLD of the stack the build ships, so it sees the same
+   * accounts.
+   */
+  sharesBundledTld: boolean;
+}
+
+/**
+ * What `importStack` comes to: the build's own stack, which runs with no
+ * prompt and without the link, or an imported stack whose first copy is
+ * stored and which runs once the person confirms `prompt`.
+ */
+export type StackImport =
+  { kind: "bundled" } | { kind: "imported"; prompt: StackImportPrompt };
 
 /** What the host fetches: the stack's descriptor or its DUB's attester. */
 export interface StackFetchRequest {

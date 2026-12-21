@@ -194,54 +194,72 @@ impl StackRefresh {
 			.launch_services()
 	}
 
-	/// Resolves a stack its build ships no copy of, from its link.
+	/// Resolves a stack its build ships no copy of, from its pointer.
 	///
-	/// The link may be unsigned, and then trusts whoever serves the
+	/// The pointer may be unsigned, and then trusts whoever serves the
 	/// descriptor. Starts from the copy `records` holds, or else fetches the
-	/// descriptor through `host` and stores it. That first copy pins the
-	/// fields later copies must keep, as a bundled copy does.
+	/// descriptor through `fetcher`. That first copy pins the fields later
+	/// copies must keep, as a bundled copy does. `accept` judges the stack
+	/// before anything is stored: a fetched copy is stored only once it
+	/// passes, so a refused import leaves `records` as it was.
 	///
 	/// Fails with [`StackError::Unreachable`] when there is no stored copy and
-	/// the fetch fails, and with the rule a copy breaks when the core cannot
-	/// run it. A stored copy that names a reserved value `reserved_values`
-	/// does not allow fails the import without a fetch, since that copy pins
-	/// the stack. A record that cannot be read, or is not read within a few
-	/// seconds, is logged and counts as none, as in [`Self::load`]. The copy
-	/// then fetched pins the stack and replaces the stored record if the
-	/// store can still write it, so a store whose reads fail should fail its
-	/// writes too.
+	/// the fetch fails, with the rule a copy breaks when the core cannot run
+	/// it, and with what `accept` returns. A stored copy that names a reserved
+	/// value `reserved_values` does not allow fails the import without a
+	/// fetch, since that copy pins the stack. A record that cannot be read, or
+	/// is not read within a few seconds, is logged and counts as none, as in
+	/// [`Self::load`]. The copy then fetched pins the stack and replaces the
+	/// stored record if the store can still write it, so a store whose reads
+	/// fail should fail its writes too.
 	pub async fn import(
-		pointer: &str,
+		pointer: Pointer,
 		reserved_values: ReservedValuesPolicy,
 		records: Box<dyn StackRecords>,
-		host: &dyn StackHost,
+		fetcher: &dyn StackFetcher,
+		accept: &(dyn Fn(&Self) -> Result<(), StackError> + Sync),
 		timer: Arc<dyn Timer>,
 		clock: Box<dyn Clock>,
 	) -> Result<Self, StackError> {
 		reserved_values.refuse_extras_that_reserve_nothing()?;
-		let pointer = Pointer::from_link(pointer).map_err(StackError::Pointer)?;
-		let stack_id = pointer.stack_id();
-		let stored = stored_record(records.as_ref(), &stack_id, timer.as_ref()).await;
+		let stored = stored_import(&pointer, &reserved_values, records.as_ref(), &*timer, &*clock);
+		if let Some(source) = stored.await? {
+			let refresh = Self::running(source, records, timer, clock);
+			accept(&refresh)?;
+			return Ok(refresh);
+		}
+		let request = FetchRequest { url: pointer.url().to_string(), if_none_match: None };
+		let response = fetcher::ask(fetcher, descriptor_request(request), timer.as_ref()).await;
 		let now = unix_now(clock.as_ref());
-		let source = match StackSource::import(&pointer, stored.as_deref(), &reserved_values, now)?
-		{
-			Some(source) => source,
-			None => {
-				let request = FetchRequest { url: pointer.url().to_string(), if_none_match: None };
-				let response =
-					fetcher::ask(host, descriptor_request(request), timer.as_ref()).await;
-				let now = unix_now(clock.as_ref());
-				let (mut source, record) =
-					StackSource::first_fetched(pointer, reserved_values, served(&response), now)?;
-				let check = source.replace_check(&record);
-				let write = records.write_stack_record(&stack_id, record, check);
-				if let Err(reason) = within_store_timeout(write, timer.as_ref()).await {
-					tracing::warn!("stack descriptor could not be stored: {reason}");
-					source.record_not_stored(reason);
-				}
-				source
-			},
-		};
+		let (source, record) =
+			StackSource::first_fetched(pointer, reserved_values, served(&response), now)?;
+		let (stack_id, check) = (source.stack_id(), source.replace_check(&record));
+		let refresh = Self::running(source, records, timer, clock);
+		accept(&refresh)?;
+		let write = refresh.shared.records.write_stack_record(&stack_id, record, check);
+		if let Err(reason) = within_store_timeout(write, refresh.shared.timer.as_ref()).await {
+			tracing::warn!("stack descriptor could not be stored: {reason}");
+			refresh.shared.source().record_not_stored(reason);
+		}
+		Ok(refresh)
+	}
+
+	/// Opens a stack its build ships no copy of from the copy `records` holds,
+	/// which [`Self::import`] stored. Nothing is fetched before it starts.
+	///
+	/// Fails with [`StackError::NotImported`] when `records` holds no copy the
+	/// core can run, and as [`Self::import`] does for a stored copy that names
+	/// a reserved value.
+	pub async fn open_imported(
+		pointer: Pointer,
+		reserved_values: ReservedValuesPolicy,
+		records: Box<dyn StackRecords>,
+		timer: Arc<dyn Timer>,
+		clock: Box<dyn Clock>,
+	) -> Result<Self, StackError> {
+		reserved_values.refuse_extras_that_reserve_nothing()?;
+		let stored = stored_import(&pointer, &reserved_values, records.as_ref(), &*timer, &*clock);
+		let source = stored.await?.ok_or(StackError::NotImported)?;
 		Ok(Self::running(source, records, timer, clock))
 	}
 
@@ -336,6 +354,12 @@ impl StackRefresh {
 	pub fn stack(&self) -> Stack {
 		let stack = self.shared.source().stack().clone();
 		Stack { checks: Some(StackChecks { shared: self.shared.clone() }), ..stack }
+	}
+
+	/// The stack the core runs, without the checks of its chains, so it
+	/// holds nothing of this refresh once the refresh drops.
+	pub fn stack_alone(&self) -> Stack {
+		self.shared.source().stack().clone()
 	}
 
 	/// What the host is told about the stack.
@@ -614,6 +638,20 @@ async fn start_source(
 		app_ids,
 		unix_now(clock),
 	)
+}
+
+/// The source of the imported stack at `pointer` from the copy `records`
+/// holds, or `None` when it holds none the core can run, as
+/// [`StackSource::import`] says.
+async fn stored_import(
+	pointer: &Pointer,
+	reserved_values: &ReservedValuesPolicy,
+	records: &dyn StackRecords,
+	timer: &dyn Timer,
+	clock: &dyn Clock,
+) -> Result<Option<StackSource>, StackError> {
+	let stored = stored_record(records, &pointer.stack_id(), timer).await;
+	StackSource::import(pointer, stored.as_deref(), reserved_values, unix_now(clock))
 }
 
 /// Writes `status` to the device log as the host is told it. Each mismatch
