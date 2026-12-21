@@ -1,5 +1,5 @@
 {
-  "count": 34,
+  "count": 31,
   "warnings": [
     {
       "path": "",
@@ -117,16 +117,6 @@
       "message": "Todo Violation: TODOs should be resolved (Temp interface for adding prod...) (todo)"
     },
     {
-      "path": "polkadot-app/Modules/Funding/Overlay/FundingScreens.swift",
-      "line": 58,
-      "message": "'weak' ownership of capture 'self' differs from implicitly-captured strong reference in outer scope"
-    },
-    {
-      "path": "polkadot-app/Modules/Funding/Overlay/FundingScreens.swift",
-      "line": 62,
-      "message": "'weak' ownership of capture 'self' differs from implicitly-captured strong reference in outer scope"
-    },
-    {
       "path": "polkadot-app/Modules/IncomingChatRequest/Model/ChatRequestPeerDeviceMapper.swift",
       "line": 101,
       "message": "Todo Violation: TODOs should be resolved (- remove when not needed) (todo)"
@@ -135,11 +125,6 @@
       "path": "polkadot-app/Modules/PolkadotSignIn/LinkedDevices/LinkedDevicesPresenter.swift",
       "line": 41,
       "message": "Todo Violation: TODOs should be resolved (Navigate to how it works) (todo)"
-    },
-    {
-      "path": "polkadot-app/Modules/PolkadotSignIn/Services/DeviceTransfer/Run/DeviceTransferRun.swift",
-      "line": 59,
-      "message": "'weak' ownership of capture 'self' differs from implicitly-captured strong reference in outer scope"
     },
     {
       "path": "polkadot-app/Modules/PolkadotSignIn/Services/PolkadotHandshakeService.swift",

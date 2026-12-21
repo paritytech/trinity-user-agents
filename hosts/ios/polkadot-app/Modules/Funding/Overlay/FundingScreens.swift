@@ -50,7 +50,8 @@ final class FundingScreens {
     /// place of any notice already up. The screen keeps waiting in the core
     /// when the notice is closed.
     func showFrameNotice(for request: FundingFrameRequest, onShow: @escaping () -> Void) {
-        Task {
+        Task { [weak self] in
+            guard let self else { return }
             let brand = await environment.branding.brand(for: request.providerId)
             noticeEntryId = request.entryId
             notice.show(
