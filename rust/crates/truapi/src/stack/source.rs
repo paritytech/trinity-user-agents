@@ -212,8 +212,8 @@ pub enum StackMismatch {
 pub enum Listing {
 	/// Nothing: the list is as it was.
 	Unchanged,
-	/// The entry the list had is gone, because the answer agrees with the
-	/// descriptor.
+	/// The entry the list had is gone, because the last answer gives no reason
+	/// to list it.
 	Cleared,
 	/// The list has this entry now.
 	Listed(StackMismatch),
@@ -550,7 +550,8 @@ impl StackSource {
 	/// What the host is told about the stack.
 	///
 	/// While the record a [`Self::fetched`] returned is being stored, this is
-	/// the status from before that fetch, with the chains' answers since.
+	/// the status from before that fetch, with the answers of the chains and
+	/// the DUB since.
 	pub fn status(&self) -> StackStatus {
 		let mismatches = self.mismatches();
 		if let Some(before) = &self.before_store {
