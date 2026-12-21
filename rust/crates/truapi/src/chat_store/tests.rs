@@ -16,6 +16,7 @@ use truapi::latest::{
 use super::{dao::product_chat_key, *};
 use crate::{
 	ProductId,
+	host_internal::chat_store::UserActionStore,
 	host_logic::chat_rooms::{ChatMessageAuthor, chat_stored_message_id, encode_chat_room_preview},
 	platform::{
 		ChatFeedOutcome, ChatPlatform, ChatRoomChangeOutcome, ChatRoomState, ProductContext,
@@ -24,6 +25,8 @@ use crate::{
 
 const ROOM: &str = "lobby";
 
+mod user_actions;
+
 mod database;
 mod fixtures;
 mod import;
@@ -31,7 +34,7 @@ mod messages;
 mod rooms;
 
 use fixtures::{
-	create_room, deleted, edited, imported_message, imported_room, messages, new_message,
+	create_room, deleted, edited, imported_message, imported_room, message, messages, new_message,
 	new_reply, open_store, placed, product_ctx, removed, replaced, room, room_preview,
 	room_request, stored_id, update,
 };

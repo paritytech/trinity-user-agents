@@ -9,7 +9,7 @@ use super::{
 	Encode, HostChatCreateRoomError, HostChatCreateRoomRequest, HostChatDeleteRoomRequest,
 	HostChatSetRoomFooterRequest, HostChatSetRoomMetadataRequest, HostChatSetRoomPreviewRequest,
 	ImageSource, NativeChatBadgeKind, ROOM, SqliteChatStore, block_on, create_room,
-	encode_chat_room_preview, messages, new_message, open_store, params, product_chat_key,
+	encode_chat_room_preview, messages, mpsc, new_message, open_store, params, product_chat_key,
 	product_ctx, room, room_preview, room_request, update,
 };
 
@@ -278,26 +278,31 @@ fn drop_at_commit(store: &SqliteChatStore, write: impl Future) {
 	use core::time::Duration;
 	use std::sync;
 
+	use futures::{
+		StreamExt,
+		future::{self, Either},
+	};
+
 	const TIMEOUT: Duration = Duration::from_secs(5);
 	let (arm, armed) = sync::mpsc::channel();
-	let (committing, started) = sync::mpsc::channel();
+	let (committing, mut started) = mpsc::unbounded();
 	let (release, proceed) = sync::mpsc::channel();
-	block_on(store.write(move |conn| {
+	executor::block_on(store.write(move |conn| {
 		conn.commit_hook(Some(move || {
 			armed.try_recv().is_ok() &&
-				(committing.send(()).is_err() || proceed.recv_timeout(TIMEOUT).is_err())
+				(committing.unbounded_send(()).is_err() ||
+					proceed.recv_timeout(TIMEOUT).is_err())
 		}))?;
 		Ok(())
 	}))
 	.unwrap();
 	arm.send(()).unwrap();
-	block_on(async move {
-		let mut write = Box::pin(write);
-		assert!(futures::poll!(&mut write).is_pending(), "the commit is blocked");
-		started.recv_timeout(TIMEOUT).expect("the room change reached COMMIT");
-		drop(write);
-		release.send(()).unwrap();
-	});
+	let pending = future::select(Box::pin(write), started.next());
+	let Either::Right((Some(()), write)) = crate::test_support::finish(TIMEOUT, pending) else {
+		panic!("the write must still be pending when SQLite reaches COMMIT");
+	};
+	drop(write);
+	release.send(()).unwrap();
 }
 
 #[test]
@@ -368,7 +373,7 @@ fn changing_product_source_discards_imported_history_and_preview() {
 		encode_chat_room_preview(room_preview(Some(ChatRoomBadge::UnreadCount { count: 2 })));
 	let dir_path = dir.path().to_path_buf();
 	let room_key = product_chat_key(&ctx.product_id, ROOM);
-	block_on(store.db.write(move |tx| {
+	block_on(store.shared.db.write(move |tx| {
 		tx.execute(
 			"UPDATE chat_rooms SET config = ?1, config_generation = 1, preview = ?2, badge_kind = 1, badge_count = 2 WHERE chat_key = ?3",
 			params![encoded, preview, room_key],

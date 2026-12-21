@@ -39,8 +39,10 @@ import io.paritytech.polkadotapp.test_shared.TestCoroutineDispatchers
 import io.paritytech.polkadotapp.test_shared.any
 import io.paritytech.polkadotapp.test_shared.eq
 import io.paritytech.polkadotapp.test_shared.whenever
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -48,6 +50,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -65,7 +70,10 @@ import org.mockito.Mockito.never
 import org.mockito.Mockito.timeout
 import org.mockito.Mockito.verify
 import org.mockito.Mockito.withSettings
+import uniffi.truapi.NativeChatRefusal
+import uniffi.truapi.NativeChatRefusedAction
 import kotlin.time.Duration.Companion.seconds
+import io.paritytech.polkadotapp.common.R as RCommon
 
 private const val USERNAME = "Maxwell.42"
 private val STATE_TIMEOUT = 1.seconds
@@ -221,6 +229,34 @@ class ChatFeedViewModelTest {
     private suspend fun assertDeclineConfirmationShown() {
         val state = withTimeout(STATE_TIMEOUT) { viewModel.menuState.first { it.isVisible } }
         assertEquals(ChatMenuType.DeclineRequestConfirmation(USERNAME), state.type)
+    }
+
+    @Test
+    fun `the open room shows why the product refused, and a hidden room shows nothing`() = runBlocking<Unit> {
+        val room = ChatId.forExtensionRoom("extension", "room")
+        val refusals = MutableSharedFlow<NativeChatRefusal>()
+        whenever(interactor.observeRefusals(room)).thenReturn(refusals)
+        viewModel.viewModelScope.coroutineContext.job.cancelAndJoin()
+        viewModel = createViewModel(ChatFeedPayload.existingChat(room))
+        viewModel.setChatActive()
+        withTimeout(STATE_TIMEOUT) { refusals.subscriptionCount.first { it == 1 } }
+
+        val shown = async(start = CoroutineStart.UNDISPATCHED) {
+            viewModel.events.take(2).map { event ->
+                when (event) {
+                    is BaseViewModelEvent.Message -> event.message
+                    is BaseViewModelEvent.ResourceMessage -> event.messageRes
+                    else -> event
+                }
+            }.toList()
+        }
+        refusals.emit(NativeChatRefusal("m1", NativeChatRefusedAction.MESSAGE, "No links, please."))
+        refusals.emit(NativeChatRefusal("m2", NativeChatRefusedAction.EDIT, null))
+        withTimeout(STATE_TIMEOUT) { shown.await() }
+        viewModel.setChatInactive()
+
+        assertEquals(listOf<Any>("No links, please.", RCommon.string.chat_refused_edit), shown.await())
+        withTimeout(STATE_TIMEOUT) { refusals.subscriptionCount.first { it == 0 } }
     }
 
     private suspend fun verifyNotDeclined() {

@@ -144,8 +144,22 @@ Native screens observe the current revision and subsequent commits through
 `NativeChatStore.observeRevisions` and refresh their views without polling.
 `chat.listSubscribe` reports the product's current room IDs in order and
 follows committed changes even if the caller stops waiting for a write.
+A product can register a room for user actions with `chat.registerUserActions`.
+Deleting or redeclaring the room ends that registration and refuses queued
+actions, even if the product reuses the same room id and configuration.
+The store then picks one route per message of the user: the core sends it, with
+its id, time and quote, as a `user_action`, instead of the host posting it as
+`MessagePosted`. Edits, reactions and seen marks go the same
+way, and a product reports delivery and reading back as status changes.
+When another runtime takes the same store, the previous runtime's workers
+can no longer write to it. Signing out or switching accounts also refuses
+unsent actions. Answers to actions already sent still count. Once a user
+action commits, the core finishes handing it to the worker or undoing it
+even if the chat screen closes.
 Chat access follows the live binding and signed-in session, independently of
-Pocket on the same worker. See the [Android](android/truapi-host/README.md#rust-chat-store)
+Pocket on the same worker. The [Playground conversation](playground/README.md#conversation-between-two-devices)
+waits for the first room list before writing if Pocket starts the worker first.
+See the [Android](android/truapi-host/README.md#rust-chat-store)
 and [iOS](ios/truapi-host/README.md#rust-chat-store) setup guides and the
 [Android Worker integration test](hosts/android/README.md#host-stored-room-integration-test).
 

@@ -19,7 +19,9 @@ use truapi::{
 			HostChatDeleteRoomResponse, HostChatListSubscribeError, HostChatListSubscribeItem,
 			HostChatListSubscribeRequest, HostChatPostMessageError, HostChatPostMessageRequest,
 			HostChatPostMessageResponse, HostChatRegisterBotError, HostChatRegisterBotRequest,
-			HostChatRegisterBotResponse, HostChatSetRoomFooterError, HostChatSetRoomFooterRequest,
+			HostChatRegisterBotResponse, HostChatRegisterUserActionsError,
+			HostChatRegisterUserActionsRequest, HostChatRegisterUserActionsResponse,
+			HostChatSetRoomFooterError, HostChatSetRoomFooterRequest,
 			HostChatSetRoomFooterResponse, HostChatSetRoomMetadataError,
 			HostChatSetRoomMetadataRequest, HostChatSetRoomMetadataResponse,
 			HostChatSetRoomPreviewError, HostChatSetRoomPreviewRequest,
@@ -332,6 +334,44 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 			})
 			.await
 	}
+
+	/// The core registers a room that the product hosts, whoever stores its
+	/// messages, and answers `Unsupported` when the host keeps no chat store
+	/// that sends user actions.
+	#[instrument(skip_all, fields(runtime.method = "chat.register_user_actions"))]
+	async fn register_user_actions(
+		&self,
+		_cx: &CallContext,
+		request: HostChatRegisterUserActionsRequest,
+	) -> Result<HostChatRegisterUserActionsResponse, CallError<HostChatRegisterUserActionsError>>
+	{
+		version(request)
+			.exec(|request| async move {
+				let platform = self.connection.chat_platform()?;
+				// Capture the room's declaration before reading the room: a
+				// declaration during the read ends this registration, and the
+				// product registers the new declaration itself.
+				let declaration = check_chat_identifier("roomId", &request.room_id)
+					.ok()
+					.and_then(|room_id| self.connection.chat_room_declaration(&room_id));
+				let (room_id, room) = self.room(&*platform, &request.room_id).await?;
+				match room {
+					ChatRoomState::Hosted { .. } => {},
+					ChatRoomState::Unknown => {
+						return Err(CallError::Domain(
+							latest::HostChatRegisterUserActionsError::UnknownRoom,
+						));
+					},
+					ChatRoomState::Bot => {
+						return Err(CallError::Domain(
+							latest::HostChatRegisterUserActionsError::NotRoomHost,
+						));
+					},
+				}
+				self.connection.register_chat_user_actions(&room_id, declaration).await
+			})
+			.await
+	}
 }
 
 /// A `create_room` request, with the rules of the version that sent it.
@@ -463,6 +503,13 @@ impl From<ChatFieldError> for CallError<latest::HostChatSetRoomPreviewError> {
 
 /// A rejected field of a room change is a malformed frame.
 impl From<ChatFieldError> for CallError<latest::HostChatDeleteRoomError> {
+	fn from(error: ChatFieldError) -> Self {
+		CallError::MalformedFrame { reason: error.to_string() }
+	}
+}
+
+/// A rejected room id of a registration is a malformed frame.
+impl From<ChatFieldError> for CallError<latest::HostChatRegisterUserActionsError> {
 	fn from(error: ChatFieldError) -> Self {
 		CallError::MalformedFrame { reason: error.to_string() }
 	}

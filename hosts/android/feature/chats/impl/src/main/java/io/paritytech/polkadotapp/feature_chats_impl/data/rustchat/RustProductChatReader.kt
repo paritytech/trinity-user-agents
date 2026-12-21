@@ -1,5 +1,6 @@
 package io.paritytech.polkadotapp.feature_chats_impl.data.rustchat
 
+import io.parity.truapi.refusals
 import io.parity.truapi.revisions
 import io.paritytech.polkadotapp.feature_chats_api.domain.ProductChatStoreAccess
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.RoomMetadata
@@ -37,7 +38,9 @@ import uniffi.truapi.ChatMessageBody
 import uniffi.truapi.ChatStoreException
 import uniffi.truapi.LegacyRoomOwnership
 import uniffi.truapi.NativeChatMessage
+import uniffi.truapi.NativeChatRefusal
 import uniffi.truapi.NativeChatRoom
+import uniffi.truapi.NativeChatSendRoute
 import uniffi.truapi.NativeChatStore
 import uniffi.truapi.ProductId
 import uniffi.truapi.chatRoomIconText
@@ -162,6 +165,12 @@ class RustProductChatReader @Inject constructor(
                 .map { room -> ChatId.forExtensionRoom(extensionId, room.roomId) }
         }.distinctUntilChanged()
 
+    /** Each refusal of the product of the room from now on; nothing when the store is unavailable. */
+    fun refusalsFlow(roomRef: ProductRoomRef): Flow<NativeChatRefusal> = flow {
+        val store = access.awaitStore() ?: return@flow
+        emitAll(store.refusals(roomRef.productId, roomRef.roomId))
+    }
+
     fun placeholderFlow(roomRef: ProductRoomRef): Flow<String?> =
         metadataFlow(roomRef).map { it.placeholder }.distinctUntilChanged()
 
@@ -191,17 +200,17 @@ class RustProductChatReader @Inject constructor(
     }
 
     /**
-     * Stores a message the user wrote and answers it as stored. Text posts only; a reply id is the
-     * app message id and is translated to the store's stored id. Throws [QuotedMessageUnavailableError]
-     * when the product deleted the quoted message, and [MessageNotSentError] when the write never
-     * started or the store refused it before writing; both store nothing.
+     * Stores a message the user wrote and answers it as stored, with who tells the product of it. Text
+     * posts only; a reply id is the app message id and is translated to the store's stored id. Throws
+     * [QuotedMessageUnavailableError] when the product deleted the quoted message, and [MessageNotSentError]
+     * when the write never started or the store refused it before writing; both store nothing.
      */
     suspend fun appendUserMessage(
         chatId: ChatId,
         roomRef: ProductRoomRef,
         message: ChatMessage,
-        onCommitted: (ChatMessage) -> Unit = {},
-    ): ChatMessage {
+        onCommitted: (SavedUserMessage) -> Unit = {},
+    ): SavedUserMessage {
         val store = requireStoreForUserWrite()
         val body = message.content.toRustBody()
         val replyTo = message.replyToMessageId?.let { requireQuotedStoredId(store, roomRef, it) }
@@ -224,7 +233,10 @@ class RustProductChatReader @Inject constructor(
                     else -> QuotedMessageUnavailableError()
                 }
             }
-            stored.toChatMessage(chatId, roomRef.extensionId).also(onCommitted)
+            SavedUserMessage(
+                message = stored.message.toChatMessage(chatId, roomRef.extensionId),
+                hostPostsToProduct = stored.route == NativeChatSendRoute.MESSAGE_POSTED,
+            ).also(onCommitted)
         }
     }
 
@@ -451,3 +463,5 @@ class RustProductChatReader @Inject constructor(
         val SEARCH_LIMIT = 50u
     }
 }
+
+data class SavedUserMessage(val message: ChatMessage, val hostPostsToProduct: Boolean)

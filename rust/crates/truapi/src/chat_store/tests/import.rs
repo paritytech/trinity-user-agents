@@ -205,6 +205,7 @@ fn an_imported_room_keeps_ids_order_reactions_replies_unread_and_declaration() {
 		Some("legacy-1".into()),
 		None,
 	))
+	.map(|sent| sent.message)
 	.unwrap();
 	assert_eq!(reply.reply_to_message_id.as_deref(), Some("legacy-1"));
 	drop(dir);
@@ -586,7 +587,8 @@ fn imported_rooms_stay_isolated_from_other_rooms_and_products() {
 		ChatMessageBody::Text { text: "x".into() },
 		Some("m1".into()),
 		None,
-	));
+	))
+	.map(|sent| sent.message);
 	assert!(matches!(reply, Err(ChatStoreError::UnknownMessage)), "{reply:?}");
 	// A new message in room-b may reuse the product-visible id; its stored id
 	// stays in room-b and leaves room-a's history alone.

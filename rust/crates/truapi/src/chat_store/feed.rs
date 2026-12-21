@@ -1,7 +1,7 @@
 //! Feed decisions and writes in one transaction.
 
 use rusqlite::{Connection, OptionalExtension, params};
-use truapi::latest::{ChatFeedUpdate, GenericError, HostChatUpdateFeedRequest};
+use truapi::latest::{ChatFeedUpdate, ChatMessage, GenericError, HostChatUpdateFeedRequest};
 
 use super::{ChatStoreError, RoomRow, SqliteChatStore, dao, database, error};
 use crate::{
@@ -131,15 +131,17 @@ fn apply_feed_write(
 					reason: "an insert needs a new message update".into(),
 				});
 			};
+			let reply_to_pending = pending_quote(reply_to.as_deref(), message);
 			let (body_bytes, body_kind, searchable) = dao::encode_body_parts(&message.body);
 			let order = dao::next_order(conn)?;
 			conn.execute(
-				r#"INSERT INTO chat_messages (
-				       stored_id, chat_key, room_id, author, origin_participant_id, timestamp,
-				       body, body_kind, searchable_content, status, reply_to, edited_at,
-				       request, unread, order_seq, revision_body, revision_edited_at
-				   )
-				   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1, ?14, NULL, NULL)"#,
+				const_format::concatcp!(
+					r#"INSERT INTO chat_messages ("#,
+					dao::MESSAGE_COLUMNS,
+					r#")
+					VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1,
+						?14, NULL, NULL, ?15)"#,
+				),
 				params![
 					stored_id,
 					room.chat_key,
@@ -155,7 +157,16 @@ fn apply_feed_write(
 					message.edited_at.map(dao::to_i64),
 					i64::from(message.request),
 					order,
+					reply_to_pending,
 				],
+			)?;
+			conn.execute(
+				r#"
+					UPDATE chat_messages
+					SET reply_to = ?1, reply_to_pending = NULL
+					WHERE chat_key = ?2 AND reply_to_pending = ?3
+				"#,
+				params![stored_id, room.chat_key, message.message_id],
 			)?;
 			Ok(())
 		},
@@ -192,12 +203,22 @@ fn apply_feed_write(
 					reason: "a replace needs a replaced update".into(),
 				});
 			};
+			let reply_to_pending = pending_quote(reply_to.as_deref(), message);
 			let (body_bytes, body_kind, searchable) = dao::encode_body_parts(&message.body);
 			let updated = conn.execute(
 				r#"UPDATE chat_messages
-				   SET body = ?1, body_kind = ?2, searchable_content = ?3, reply_to = ?4
-				   WHERE chat_key = ?5 AND stored_id = ?6"#,
-				params![body_bytes, body_kind, searchable, reply_to, room.chat_key, stored_id],
+				   SET body = ?1, body_kind = ?2, searchable_content = ?3,
+				       reply_to = ?4, reply_to_pending = ?5
+				   WHERE chat_key = ?6 AND stored_id = ?7"#,
+				params![
+					body_bytes,
+					body_kind,
+					searchable,
+					reply_to,
+					reply_to_pending,
+					room.chat_key,
+					stored_id,
+				],
 			)?;
 			if updated == 0 {
 				return Err(ChatStoreError::UnknownMessage);
@@ -224,15 +245,8 @@ fn apply_feed_write(
 			Ok(())
 		},
 		ChatFeedWrite::SetStatus { stored_id, status } => {
-			let updated = conn.execute(
-				r#"UPDATE chat_messages
-				   SET status = ?1
-				   WHERE chat_key = ?2 AND stored_id = ?3"#,
-				params![dao::status_code(status), room.chat_key, stored_id],
-			)?;
-			if updated == 0 {
-				return Err(ChatStoreError::UnknownMessage);
-			}
+			dao::ensure_message_in_room(conn, &room.chat_key, &stored_id)?;
+			dao::advance_status(conn, &stored_id, status)?;
 			Ok(())
 		},
 		ChatFeedWrite::Delete { stored_id } => {
@@ -247,5 +261,14 @@ fn apply_feed_write(
 			Ok(())
 		},
 		ChatFeedWrite::Nothing => Ok(()),
+	}
+}
+
+/// The product's id of the message `message` quotes while the room does not
+/// hold it yet: the room keeps it until that message arrives.
+fn pending_quote(reply_to: Option<&str>, message: &ChatMessage) -> Option<String> {
+	match (reply_to, &message.reply) {
+		(None, Some(reply)) => Some(reply.message_id.clone()),
+		_ => None,
 	}
 }

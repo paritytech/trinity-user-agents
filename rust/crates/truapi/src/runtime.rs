@@ -17,6 +17,8 @@ mod authority;
 pub mod bulletin_rpc;
 mod capabilities;
 mod chat;
+#[cfg(not(target_arch = "wasm32"))]
+mod chat_user_actions;
 pub mod contacts;
 mod dotns_lookup;
 pub use dotns_lookup::DotnsLookup;
@@ -77,6 +79,8 @@ pub use actions::ActionChannel;
 use authority::AuthorityCancelError;
 pub use authority::{AccountHolder, AuthorityError, AuthoritySession, BulletinAllowanceKey};
 pub use chat::{ChatAccess, ChatChannel};
+#[cfg(not(target_arch = "wasm32"))]
+pub use chat_user_actions::{ChatUserActionLink, ChatUserActions};
 pub use funding::{FundingFeed, FundingProviderLink};
 pub use host_session::HostSession;
 pub use remote_account_holder::RemoteAccountHolder;
@@ -793,6 +797,66 @@ impl ProductConnection {
 	/// End this connection's Chat action stream.
 	pub fn detach_chat(&self) {
 		self.chat.detach(self.core_instance);
+	}
+
+	/// Send the user actions of this connection's product through `link`,
+	/// once this connection registers their rooms.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn link_chat_user_actions(&self, link: Arc<dyn ChatUserActionLink>) {
+		self.services.chat_user_actions().link(&self.product.product_id, self.core_instance, link);
+	}
+
+	/// Whether this connection may take user actions now: its product may use
+	/// Chat and the Chat surface is bound to it. A user action is not sent to
+	/// a connection that may not.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn chat_user_actions_allowed(
+		&self,
+	) -> Result<(), CallError<latest::ProductChatUserActionError>> {
+		self.chat_access().map(drop)
+	}
+
+	/// Stop sending user actions through this connection.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn unlink_chat_user_actions(&self) {
+		self.services.chat_user_actions().unlink(&self.product.product_id, self.core_instance);
+	}
+
+	/// The current declaration of `room_id` of this connection's product, for
+	/// a registration to capture before it reads the room. `None` on a host
+	/// without a chat store that sends user actions.
+	pub fn chat_room_declaration(&self, room_id: &str) -> Option<Arc<crate::CancellationToken>> {
+		#[cfg(target_arch = "wasm32")]
+		{
+			let _ = room_id;
+			None
+		}
+		#[cfg(not(target_arch = "wasm32"))]
+		{
+			self.services.chat_user_actions().room_declaration(&self.product.product_id, room_id)
+		}
+	}
+
+	/// Register `room_id` of this connection's product for user actions,
+	/// while `declaration` of the room lasts. A host without a chat store
+	/// that sends them answers `Unsupported`.
+	pub async fn register_chat_user_actions(
+		&self,
+		room_id: &str,
+		declaration: Option<Arc<crate::CancellationToken>>,
+	) -> Result<(), CallError<latest::HostChatRegisterUserActionsError>> {
+		#[cfg(target_arch = "wasm32")]
+		{
+			let _ = (room_id, declaration);
+			Err(CallError::Unsupported)
+		}
+		#[cfg(not(target_arch = "wasm32"))]
+		{
+			let actions = self.services.chat_user_actions();
+			actions
+				.register(&self.product.product_id, self.core_instance, room_id, declaration)
+				.await
+		}
 	}
 
 	/// Buffer one host-authored Chat action for this connection's product,

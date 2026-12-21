@@ -83,6 +83,7 @@ fn post_and_user_messages_keep_author_body_and_identity() {
 		Some(posted.message_id.clone()),
 		Some(42),
 	))
+	.map(|sent| sent.message)
 	.unwrap();
 	assert_eq!(user.stored_id, "u1");
 	assert_eq!(user.message_id, "u1");
@@ -98,7 +99,8 @@ fn post_and_user_messages_keep_author_body_and_identity() {
 			ChatMessageBody::Text { text: "duplicate".into() },
 			None,
 			None,
-		)),
+		))
+		.map(|sent| sent.message),
 		Err(ChatStoreError::InvalidData { .. })
 	));
 
@@ -213,6 +215,7 @@ fn feed_replies_edits_replacements_reactions_status_and_delete() {
 		None,
 		None,
 	))
+	.map(|sent| sent.message)
 	.unwrap();
 	assert_eq!(user.author, ChatMessageAuthor::User);
 	assert_eq!(
@@ -346,7 +349,7 @@ fn a_product_sourced_room_shows_updates_without_storing_them() {
 	// Seed a product-sourced configuration as an imported row.
 	let config = ChatRoomConfig { product_source: true, reaction_details: false }.encode();
 	let room_key = product_chat_key(&ctx.product_id, ROOM);
-	block_on(store.db.write(move |tx| {
+	block_on(store.shared.db.write(move |tx| {
 		tx.execute(
 			"UPDATE chat_rooms SET config = ?1 WHERE chat_key = ?2",
 			params![config, room_key],
@@ -401,7 +404,7 @@ fn a_failed_write_rolls_back_the_whole_transaction() {
 	update(&store, &ctx, ROOM, new_message("m1", "product", "keep")).unwrap();
 	let before = block_on(store.commit_revision()).unwrap();
 
-	block_on(store.db.write(|tx| {
+	block_on(store.shared.db.write(|tx| {
 		tx.execute(
 			"CREATE TRIGGER reject_reaction BEFORE INSERT ON chat_message_reactions BEGIN SELECT RAISE(ABORT, 'injected reaction failure'); END",
 			[],
@@ -422,7 +425,7 @@ fn a_failed_delete_rolls_back_the_message_and_its_reactions() {
 	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
 	update(&store, &ctx, ROOM, new_message("m1", "product", "keep")).unwrap();
 	update(&store, &ctx, ROOM, placed("m1", "contact", "👍")).unwrap();
-	block_on(store.db.write(|tx| {
+	block_on(store.shared.db.write(|tx| {
 		tx.execute(
 			"CREATE TRIGGER reject_message_delete BEFORE DELETE ON chat_messages BEGIN SELECT RAISE(ABORT, 'injected delete failure'); END",
 			[],
@@ -519,7 +522,8 @@ fn room_and_message_separators_do_not_alias_and_visible_ids_are_unique() {
 					ChatMessageBody::Text { text: "duplicate".into() },
 					None,
 					None
-				)),
+				))
+				.map(|sent| sent.message),
 				Err(ChatStoreError::InvalidData { .. })
 			),
 			"a host id cannot shadow a product id"
@@ -575,6 +579,7 @@ fn the_user_edits_their_text_and_places_and_removes_a_reaction() {
 		None,
 		Some(100),
 	))
+	.map(|sent| sent.message)
 	.unwrap();
 
 	block_on(store.place_user_reaction(&ctx.product_id, ROOM, "user-1", "👍")).unwrap();

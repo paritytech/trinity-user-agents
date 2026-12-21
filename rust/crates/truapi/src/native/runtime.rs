@@ -269,13 +269,11 @@ impl NativeTrUApiHostRuntime {
 			callback_platform.clone();
 		let expanded_card: Arc<dyn crate::platform::ExpandedCardHost> = callback_platform.clone();
 		let platform: Arc<dyn crate::platform::Platform> = callback_platform;
-		let chat_store = self.chat_store.get();
+		let chat_store = self.runtime.chat_user_actions().worker_store();
 		let chat: Option<Arc<dyn crate::platform::ChatPlatform>> =
-			match (chat_store, chat_callbacks) {
+			match (&chat_store, chat_callbacks) {
 				(Some(store), Some(callbacks)) => {
-					use crate::host_internal::chat_store::NativeChatStoreExt;
-
-					Some(Arc::new(NativeChatStorePlatform { store: store.core(), callbacks }))
+					Some(Arc::new(NativeChatStorePlatform { store: store.clone(), callbacks }))
 				},
 				(_, Some(chat)) => {
 					Some(Arc::new(ChatCallbackPlatform { chat, events: events.clone() }))
@@ -333,7 +331,7 @@ impl NativeTrUApiHostRuntime {
 impl Drop for NativeTrUApiHostRuntime {
 	fn drop(&mut self) {
 		// An open execution can keep the shared manager alive after this native runtime.
-		self.workers().shutdown();
+		self.shutdown_product_workers();
 	}
 }
 
@@ -399,8 +397,17 @@ impl NativeTrUApiHostRuntime {
 	/// checks. A host without callbacks keeps Chat unavailable even while the
 	/// store is installed. Non-chat callbacks, permissions and the rest of
 	/// the host runtime are unchanged.
+	///
+	/// From this call on, this runtime sends the user actions of the rooms
+	/// its products' Workers register, taking them over from a runtime that
+	/// sent the store's user actions before. Rooms that runtime registered take
+	/// the user-action route again once a Worker of this runtime registers
+	/// them.
 	pub fn set_chat_store(&self, store: Arc<NativeChatStore>) -> bool {
-		self.chat_store.set(store).is_ok()
+		use crate::host_internal::chat_store::NativeChatStoreExt;
+
+		let core = store.core();
+		self.chat_store.set(store).is_ok() && self.runtime.install_chat_user_actions(core)
 	}
 
 	/// The Rust chat store handle installed with [`Self::set_chat_store`].
@@ -807,6 +814,7 @@ impl NativeTrUApiHostRuntime {
 	/// engine start or stop call is still running, on this thread or
 	/// another, which is disposed when that call returns. Observers receive `finished` afterwards.
 	pub fn shutdown_product_workers(&self) {
+		self.runtime.chat_user_actions().release();
 		self.workers().shutdown();
 	}
 

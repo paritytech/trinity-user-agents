@@ -26,22 +26,136 @@ mod import;
 mod migration;
 mod native;
 mod queries;
+mod registration;
 mod rooms;
 mod user_actions;
 
 pub use migration::CHAT_SCHEMA_VERSION;
 
-use std::sync::{Arc, Mutex, Weak};
+use std::{
+	collections::HashMap,
+	sync::{Arc, Mutex, Weak},
+};
 
+use futures::channel::mpsc;
 use rusqlite::Connection;
 use tokio::sync::watch;
 use truapi::latest::{
 	ChatMessageBody, ChatMessageOrigin, ChatMessageStatus, ChatPreviewMessage, ChatReactionSummary,
-	ChatRoomConfig, ChatRoomFooter, ImageSource,
+	ChatRoomConfig, ChatRoomFooter, ImageSource, ProductChatUserActionRequest,
 };
 
-use crate::{NativeSubscription, ProductId, host_logic::chat_rooms::ChatMessageAuthor, store::Db};
+use crate::{
+	CancellationToken, NativeSubscription, ProductId,
+	host_logic::{chat_rooms::ChatMessageAuthor, session::SessionState},
+	store::Db,
+};
 use error::OperationError;
+
+/// A user action the core sends to the product of a room registered for user
+/// actions, with what the store undoes when the product refuses it.
+///
+/// The store makes one in the transaction that keeps the change of the user,
+/// and the core sends it once.
+#[derive(Debug)]
+pub struct PendingChatUserAction {
+	/// The product of the room.
+	pub product_id: ProductId,
+	/// The action.
+	pub request: ProductChatUserActionRequest,
+	origin: Option<UserActionOrigin>,
+	config_generation: u32,
+	undo: PendingUndo,
+}
+
+/// Captured before waiting to write. A room can still be registered while
+/// signed out: refuse its action rather than changing the delivery route.
+#[derive(Debug, Clone)]
+struct UserActionOrigin {
+	owner: i64,
+	session: Option<CancellationToken>,
+	worker: Option<watch::Receiver<Option<u64>>>,
+}
+
+#[derive(Debug)]
+enum PendingUndo {
+	Direct(ChatActionUndo),
+	Tracked(Arc<()>),
+}
+
+/// What refusing a user action undoes in the store.
+#[derive(Debug, Clone)]
+enum ChatActionUndo {
+	/// A new message: mark it failed.
+	FailMessage { message: ActedMessage },
+	/// An edit: restore the body, the edit mark and the revision it replaced,
+	/// while the message still shows this edit.
+	RevertEdit { message: ActedMessage, edited_at: u64, body: Vec<u8>, previous: StoredRevision },
+	/// Refused edits of a message: show `restored` while the message still
+	/// shows `shown`.
+	RewriteEdits { message: ActedMessage, shown: StoredRevision, restored: StoredRevision },
+	/// A reaction the user placed: remove it.
+	RemoveReaction { message: ActedMessage, emoji: String },
+	/// A reaction the user removed: place it again.
+	RestoreReaction { message: ActedMessage, emoji: String },
+	/// A seen mark: the user still saw the message, so nothing changes.
+	Nothing,
+}
+
+/// The stored message a user action changed. A message the store deletes and
+/// keeps again under the same id, for example in a room the product declares
+/// again after deleting it, takes a new order, so the verdict on an action on
+/// the first message leaves the second one alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ActedMessage {
+	stored_id: String,
+	order: i64,
+}
+
+/// The body, edit mark and earlier revision of a message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StoredRevision {
+	body: Vec<u8>,
+	edited_at: Option<u64>,
+	revision_body: Option<Vec<u8>>,
+	revision_edited_at: Option<u64>,
+}
+
+/// Edits and reactions in commit order, including actions already sent by a
+/// runtime another one replaced. Dropping the action expires its ticket.
+#[derive(Default)]
+struct PendingUndos {
+	reactions: Vec<(Weak<()>, ChatActionUndo)>,
+	edits: Vec<PendingEdits>,
+}
+
+/// Edits of one message that the user made one after another from `base`,
+/// in commit order, while any of them waits for its verdict. `written` is
+/// what the row shows as far as these edits know: a refusal that failed to
+/// commit leaves it as it was.
+struct PendingEdits {
+	message: ActedMessage,
+	base: StoredRevision,
+	edits: Vec<PendingEdit>,
+	written: StoredRevision,
+}
+
+/// One edit of the user and what the product said about it.
+struct PendingEdit {
+	ticket: Weak<()>,
+	body: Vec<u8>,
+	edited_at: u64,
+	verdict: EditVerdict,
+}
+
+/// What the product said about one edit, as far as the store knows. An edit
+/// whose answer is unknown stays, like one the product kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EditVerdict {
+	Pending,
+	Kept,
+	Refused,
+}
 
 /// Why a chat store operation failed.
 #[must_use]
@@ -246,6 +360,54 @@ pub struct NativeChatSeenOutcome {
 	pub commit_revision: u64,
 }
 
+/// How the product hears of a message the user wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum NativeChatSendRoute {
+	/// The host sends the message to the product itself, as a `MessagePosted`
+	/// chat action. The room did not register for user actions.
+	MessagePosted,
+	/// The core sends the message to the product as a user action. The host
+	/// sends nothing itself.
+	UserAction,
+}
+
+/// A message of the user as the store kept it, and how the product hears of
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NativeChatSentMessage {
+	/// The stored message. Its status is `Preparing` until the product takes
+	/// a message the core sends as a user action.
+	pub message: NativeChatMessage,
+	/// Who tells the product. The store decides it in the transaction that
+	/// keeps the message, so exactly one of them does.
+	pub route: NativeChatSendRoute,
+}
+
+/// What the user did that the product of a room refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum NativeChatRefusedAction {
+	/// A message the user sent, now marked failed.
+	Message,
+	/// An edit, now undone.
+	Edit,
+	/// A reaction placed or removed, now undone.
+	Reaction,
+}
+
+/// A refusal of the product to show the user of the room while it is open.
+///
+/// Its `reason` can quote what the user wrote: show it, never log it.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NativeChatRefusal {
+	/// The message the refused action was about.
+	pub message_id: String,
+	/// What the user did.
+	pub action: NativeChatRefusedAction,
+	/// The reason the product gave, already cut to a length a notice holds.
+	/// `None` when it gave none.
+	pub reason: Option<String>,
+}
+
 /// One stored reaction of a message in an imported room.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ImportedChatReaction {
@@ -347,6 +509,13 @@ pub enum LegacyRoomOwnership {
 	Pending,
 }
 
+/// Hears the refusals of one room.
+#[uniffi::export(foreign)]
+pub trait NativeChatRefusalObserver: Send + Sync {
+	/// The product refused something the user did in the room.
+	fn on_refusal(&self, refusal: NativeChatRefusal);
+}
+
 /// A native reader of the latest committed chat state.
 ///
 /// Updates are invalidations, not a log of individual writes.
@@ -368,7 +537,11 @@ pub struct NativeChatStore {
 }
 
 /// Open or create the chat database at `path`, applying its migrations. The
-/// app calls this for its own process; light readers never migrate.
+/// app calls this once for its own process; light readers never migrate.
+///
+/// A message of the user still `Preparing` was on its way to the product when
+/// the app last stopped, and nothing sends it any more, so the store marks it
+/// `Failed` here.
 #[uniffi::export]
 pub fn open_chat_store(path: String) -> Result<Arc<NativeChatStore>, ChatStoreError> {
 	native::open_chat_store(path)
@@ -433,6 +606,10 @@ impl NativeChatStore {
 
 	/// Store a message the user wrote. `message_id` is the host id, or a new
 	/// one when `None`; `reply_to` is a stored id of the same room.
+	///
+	/// In a room registered for user actions, the message starts `Preparing`
+	/// and the core sends it to the product. Otherwise it starts `Sent` and the
+	/// host sends it as a `MessagePosted` action. The answer says which.
 	pub async fn append_user_message(
 		&self,
 		product_id: ProductId,
@@ -441,14 +618,16 @@ impl NativeChatStore {
 		body: ChatMessageBody,
 		reply_to: Option<String>,
 		timestamp: Option<u64>,
-	) -> Result<NativeChatMessage, ChatStoreError> {
+	) -> Result<NativeChatSentMessage, ChatStoreError> {
 		self.store
 			.append_user_message(&product_id, &room_id, message_id, body, reply_to, timestamp)
 			.await
 	}
 
 	/// Mark messages up to `through_order` (all when `None`) seen, and clear
-	/// the unseen mark of their reactions.
+	/// the unseen mark of their reactions. In a room registered for user
+	/// actions, the core tells the product of each message of another
+	/// participant that this call marks seen.
 	pub async fn mark_room_seen(
 		&self,
 		product_id: ProductId,
@@ -460,6 +639,9 @@ impl NativeChatStore {
 
 	/// Mark only the indicated messages and reactions seen, by product-visible id.
 	/// An empty message list clears no unread messages. Deleted items are ignored.
+	///
+	/// In a room registered for user actions, the core tells the product of
+	/// each message of another participant that this call marks seen.
 	pub async fn mark_messages_seen(
 		&self,
 		product_id: ProductId,
@@ -467,14 +649,9 @@ impl NativeChatStore {
 		message_ids: Vec<String>,
 		reaction_message_ids: Vec<String>,
 	) -> Result<NativeChatSeenOutcome, ChatStoreError> {
-		user_actions::mark_messages_seen(
-			&self.store,
-			&product_id,
-			&room_id,
-			message_ids,
-			reaction_message_ids,
-		)
-		.await
+		self.store
+			.mark_messages_seen(&product_id, &room_id, message_ids, reaction_message_ids)
+			.await
 	}
 
 	/// Find messages of `product_id` whose searchable text contains `query`,
@@ -533,6 +710,19 @@ impl NativeChatStore {
 		self.store.badge_projection().await
 	}
 
+	/// Tell `observer` of each refusal of the product of `room_id` from now
+	/// on, while the user has the room open. Refusals made before this call,
+	/// or that a later change of the user replaced, never arrive. Cancel the
+	/// subscription when the room closes. Fails if the executor cannot start.
+	pub fn observe_refusals(
+		&self,
+		product_id: ProductId,
+		room_id: String,
+		observer: Arc<dyn NativeChatRefusalObserver>,
+	) -> Result<Arc<NativeSubscription>, ChatStoreError> {
+		native::observe_refusals(self, product_id, room_id, observer)
+	}
+
 	/// Import one existing native product room with its history into the
 	/// store, in one transaction.
 	///
@@ -581,7 +771,9 @@ impl NativeChatStore {
 		self.store.mark_legacy_room_pending(&product_id, &room_id).await
 	}
 
-	/// Edit a text message the user wrote in a product room.
+	/// Edit a text message the user wrote in a product room. In a room
+	/// registered for user actions, the core sends the edit to the product,
+	/// and undoes it when the product refuses it.
 	pub async fn edit_user_message(
 		&self,
 		product_id: ProductId,
@@ -601,7 +793,9 @@ impl NativeChatStore {
 			.await
 	}
 
-	/// Place the user's reaction on a message of a product room.
+	/// Place the user's reaction on a message of a product room. In a room
+	/// registered for user actions, the core sends it to the product, and
+	/// removes it when the product refuses it.
 	pub async fn place_user_reaction(
 		&self,
 		product_id: ProductId,
@@ -612,7 +806,9 @@ impl NativeChatStore {
 		self.store.place_user_reaction(&product_id, &room_id, &message_id, &emoji).await
 	}
 
-	/// Remove the user's reaction from a message of a product room.
+	/// Remove the user's reaction from a message of a product room. In a room
+	/// registered for user actions, the core sends the removal to the
+	/// product, and places the reaction again when the product refuses it.
 	pub async fn remove_user_reaction(
 		&self,
 		product_id: ProductId,
@@ -634,7 +830,73 @@ struct RevisionWatch {
 /// The core's owner of one dedicated chat database.
 #[derive(Clone)]
 pub struct SqliteChatStore {
+	shared: Arc<Shared>,
+	/// Only Worker handles expire on takeover. Native writes and verdicts
+	/// on already sent actions use the shared store directly.
+	worker_owner: Option<i64>,
+	/// Held from a write that makes user actions until they are handed over,
+	/// and while a verdict is written, so the core sees the actions in the
+	/// order of their commits and a verdict sees every later action. The
+	/// owned guard moves into the task that finishes a cancelled write.
+	user_action_order: Arc<async_lock::Mutex<PendingUndos>>,
+}
+
+struct Shared {
 	db: Db,
+	/// The runtime the store hands its user actions to: the one that
+	/// installed itself last, until it stops. Without one, no room takes the
+	/// user-action route.
+	user_actions: Mutex<Option<UserActionOwner>>,
+	/// The current declaration of each room a write or registration waits
+	/// on. Each declaration or deletion of the room cancels it, so a write
+	/// that began before cannot enter the room declared after it.
+	declarations: Mutex<HashMap<(ProductId, String), Weak<CancellationToken>>>,
+	/// Who hears the refusals of each room while the user has it open.
+	refusals: Mutex<Vec<RefusalSubscription>>,
+}
+
+struct RefusalSubscription {
+	product_id: ProductId,
+	room_id: String,
+	sender: mpsc::UnboundedSender<NativeChatRefusal>,
+}
+
+/// Takes each user action the store makes, in the order of the commits. It
+/// hands back an action it cannot send, for the store to refuse.
+pub type UserActionSink =
+	Box<dyn Fn(PendingChatUserAction) -> Option<PendingChatUserAction> + Send + Sync>;
+
+/// The runtime that receives the user actions of a store.
+///
+/// Its `id` marks the rooms it registered, so a registration ends with the
+/// ownership that made it: a later runtime, or one in a later process, takes
+/// a room's user actions only once its own Worker registers the room again.
+struct UserActionOwner {
+	id: i64,
+	session: Arc<SessionState>,
+	sink: UserActionSink,
+	rooms: HashMap<ProductId, HashMap<String, RegisteredRoom>>,
+}
+
+/// A new connection can take over the same declaration. A new declaration
+/// closes the channel, even when its room id and configuration are identical.
+struct RegisteredRoom {
+	config_generation: u32,
+	worker: watch::Sender<Option<u64>>,
+}
+
+/// What a registration of a room for user actions did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UserActionRegistration {
+	/// The room takes the user-action route while its registrar owns the
+	/// store and until the product declares the room again.
+	Registered,
+	/// The store holds no room of the product with this id.
+	UnknownRoom,
+	/// The registration does not hold: another runtime owns the store's
+	/// user actions now, or none does, the Worker disconnected, or the
+	/// product declared the room again while the registration waited.
+	NotOwner,
 }
 
 struct RoomRow {
@@ -652,6 +914,8 @@ struct RoomRow {
 	badge_count: i64,
 	created_at: u64,
 	updated_at: u64,
+	/// The ownership that registered the room for user actions, 0 when none.
+	user_actions_owner: i64,
 }
 
 struct MessageRow {
@@ -670,6 +934,7 @@ struct MessageRow {
 	order_seq: i64,
 	revision_body: Option<Vec<u8>>,
 	revision_edited_at: Option<u64>,
+	reply_to_pending: Option<String>,
 }
 
 impl SqliteChatStore {
@@ -679,12 +944,28 @@ impl SqliteChatStore {
 		database::observe_revisions(self)
 	}
 
+	/// The ownership a room must have registered under to take the
+	/// user-action route now.
+	fn user_action_owner(&self) -> Option<i64> {
+		self.lock_owner().as_ref().map(|owner| owner.id)
+	}
+
 	async fn write<T, F>(&self, f: F) -> Result<T, ChatStoreError>
 	where
 		F: FnOnce(&Connection) -> Result<T, ChatStoreError> + Send + 'static,
 		T: Send + 'static,
 	{
-		self.db.write_interactive(move |tx| f(tx)).await
+		database::write(self, f).await
+	}
+
+	fn action_origin(&self, product: &ProductId, room: &str) -> Option<UserActionOrigin> {
+		let owner = self.lock_owner();
+		let owner = owner.as_ref()?;
+		Some(UserActionOrigin {
+			owner: owner.id,
+			session: owner.session.lifetime(),
+			worker: owner.worker(product, room),
+		})
 	}
 
 	async fn read<T, F>(&self, f: F) -> Result<T, ChatStoreError>
@@ -692,7 +973,43 @@ impl SqliteChatStore {
 		F: FnOnce(&Connection) -> Result<T, ChatStoreError> + Send + 'static,
 		T: Send + 'static,
 	{
-		self.db.read_interactive(f).await
+		self.shared.db.read_interactive(f).await
+	}
+
+	/// The current declaration of `room` of `product`. Capture it before
+	/// waiting for the order lock, and check it once the lock is held.
+	fn declaration(&self, product: &ProductId, room: &str) -> Arc<CancellationToken> {
+		let mut declarations = self.lock_declarations();
+		let key = (product.clone(), room.to_owned());
+		if let Some(current) = declarations.get(&key).and_then(Weak::upgrade) {
+			return current;
+		}
+		declarations.retain(|_, declaration| declaration.strong_count() > 0);
+		let declaration = Arc::new(CancellationToken::default());
+		declarations.insert(key, Arc::downgrade(&declaration));
+		declaration
+	}
+
+	/// End the current declaration of `room` of `product`, under the order
+	/// lock once the room changed.
+	fn end_declaration(&self, product: ProductId, room: String) {
+		let ended = self
+			.lock_declarations()
+			.remove(&(product, room))
+			.and_then(|ended| ended.upgrade());
+		if let Some(ended) = ended {
+			ended.cancel();
+		}
+	}
+
+	fn lock_declarations(
+		&self,
+	) -> std::sync::MutexGuard<'_, HashMap<(ProductId, String), Weak<CancellationToken>>> {
+		self.shared.declarations.lock().expect("chat room declarations lock poisoned")
+	}
+
+	fn lock_owner(&self) -> std::sync::MutexGuard<'_, Option<UserActionOwner>> {
+		self.shared.user_actions.lock().expect("chat user action owner lock poisoned")
 	}
 }
 

@@ -227,6 +227,9 @@
     <string name="external_payment_worker_notification_title">Processing payment…</string>
     <string name="external_payment_worker_notification_message">Completing your payment</string>
 
+    <string name="chat_refused_message">The app did not take your message.</string>
+    <string name="chat_refused_edit">The app did not take your edit, so it was undone.</string>
+    <string name="chat_refused_reaction">The app did not take your reaction, so it was undone.</string>
     <string name="chat_file_upload_worker_notification_title">Sending attachment…</string>
     <string name="chat_file_upload_worker_notification_message">Uploading your attachment</string>
 

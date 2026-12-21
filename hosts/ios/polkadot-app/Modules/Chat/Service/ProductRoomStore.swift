@@ -1,4 +1,5 @@
 import Foundation
+import TrUAPIHost
 
 #if canImport(AsyncExtensions)
     import AsyncExtensions
@@ -12,6 +13,14 @@ struct ProductRoomRef: Hashable, Sendable {
     var chatId: Chat.Id {
         .chatExtension(productId, roomId: roomId)
     }
+}
+
+/// A message of the user the store kept, and who tells the product of it.
+struct ProductRoomSentMessage: Sendable {
+    let message: Chat.LocalMessage
+    /// `true`: the host sends the message to the product as a `MessagePosted` action. `false`: the room
+    /// registered for user actions, so the core sends it and the host sends nothing.
+    let hostPostsToProduct: Bool
 }
 
 /// The Rust-owned product-room store, in the chat models the host already draws.
@@ -42,7 +51,7 @@ protocol ProductRoomStoring: Sendable {
     /// Inserts a room the host places itself, when absent. Answers whether it inserted.
     func placeRoom(productId: String, roomId: String, name: String) async throws -> Bool
 
-    /// Stores a message the user wrote in a room.
+    /// Stores a message the user wrote in a room, and says who tells the product of it.
     func appendUserMessage(
         productId: String,
         roomId: String,
@@ -50,7 +59,7 @@ protocol ProductRoomStoring: Sendable {
         content: Chat.LocalMessage.Content,
         replyTo: String?,
         timestamp: UInt64?
-    ) async throws -> Chat.LocalMessage
+    ) async throws -> ProductRoomSentMessage
 
     /// Edits a text message the user wrote in a room.
     func editUserMessage(
@@ -78,6 +87,10 @@ protocol ProductRoomStoring: Sendable {
     func searchMessages(productId: String, query: String, limit: Int) async throws -> [Chat.LocalMessage]
 
     func revisions() -> AsyncThrowingStream<UInt64, Error>
+
+    /// Each refusal of the product of one room from now on, while the caller keeps iterating. Its reason can
+    /// quote what the user wrote: show it, never log it.
+    func refusals(productId: String, roomId: String) -> AsyncStream<NativeChatRefusal>
 
     /// What the store's rooms add to the app badge, excluding rooms the caller already counts.
     func badgeContribution(excludingRoomIdentifiers: Set<String>) async throws -> Int

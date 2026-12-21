@@ -188,7 +188,8 @@ fn room_summary(
 				reply_to: message
 					.reply_to
 					.as_deref()
-					.map(|id| chat_rooms::chat_product_message_id(&room.chat_key, id)),
+					.map(|id| chat_rooms::chat_product_message_id(&room.chat_key, id))
+					.or_else(|| message.reply_to_pending.clone()),
 				edited_at: message.edited_at,
 				request: message.request,
 			};
@@ -262,7 +263,8 @@ pub fn native_message_from_row(
 		reply_to_message_id: row
 			.reply_to
 			.as_deref()
-			.map(|id| chat_rooms::chat_product_message_id(&row.chat_key, id)),
+			.map(|id| chat_rooms::chat_product_message_id(&row.chat_key, id))
+			.or_else(|| row.reply_to_pending.clone()),
 		edited_at: row.edited_at,
 		request: row.request,
 		order: row.order_seq,

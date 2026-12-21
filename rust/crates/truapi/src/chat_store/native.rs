@@ -1,5 +1,6 @@
 //! The app's store handle, revision watch and read-only file checks.
 
+use core::fmt;
 use std::{
 	path::Path,
 	sync::{Arc, Mutex},
@@ -10,13 +11,24 @@ use rusqlite::{Connection, OpenFlags};
 use tokio::sync::watch;
 
 use super::{
-	CHAT_SCHEMA_VERSION, ChatBadgeProjection, ChatStoreError, ChatStoreStatus,
-	NativeChatRevisionObserver, NativeChatStore, OperationError, RevisionWatch, SqliteChatStore,
-	database, queries,
+	CHAT_SCHEMA_VERSION, ChatBadgeProjection, ChatStoreError, ChatStoreStatus, NativeChatRefusal,
+	NativeChatRefusalObserver, NativeChatRevisionObserver, NativeChatStore, OperationError,
+	RevisionWatch, SqliteChatStore, database, queries,
 };
-use crate::{NativeSubscription, Spawner, store::DbError};
+use crate::{NativeSubscription, ProductId, Spawner, store::DbError};
 
 const BUSY_TIMEOUT: core::time::Duration = core::time::Duration::from_secs(5);
+
+impl fmt::Debug for NativeChatRefusal {
+	fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+		formatter
+			.debug_struct("NativeChatRefusal")
+			.field("message_id", &self.message_id)
+			.field("action", &self.action)
+			.field("reason", &self.reason.as_ref().map(|_| ".."))
+			.finish()
+	}
+}
 
 impl RevisionWatch {
 	fn start(store: &SqliteChatStore, spawner: &Spawner) -> Self {
@@ -63,7 +75,11 @@ impl crate::host_internal::chat_store::NativeChatStoreExt for NativeChatStore {
 
 /// Open or create the chat database at `path`, applying its migrations.
 pub fn open_chat_store(path: String) -> Result<Arc<NativeChatStore>, ChatStoreError> {
-	let store = futures::executor::block_on(SqliteChatStore::open(Path::new(&path)))?;
+	let store = futures::executor::block_on(async {
+		let store = SqliteChatStore::open(Path::new(&path)).await?;
+		store.fail_interrupted_sends().await?;
+		Ok::<_, ChatStoreError>(store)
+	})?;
 	Ok(Arc::new(NativeChatStore { store: Arc::new(store), revisions: Mutex::default() }))
 }
 
@@ -120,6 +136,22 @@ pub fn observe_revisions(
 		watch
 	});
 	Ok(spawner.spawn_observation(watch.follow(observer)))
+}
+
+/// Deliver refusals only to the observer of this product and room.
+pub fn observe_refusals(
+	handle: &NativeChatStore,
+	product_id: ProductId,
+	room_id: String,
+	observer: Arc<dyn NativeChatRefusalObserver>,
+) -> Result<Arc<NativeSubscription>, ChatStoreError> {
+	let spawner = Spawner::shared_native().map_err(OperationError::Executor)?;
+	let mut refusals = handle.store.subscribe_refusals(&product_id, &room_id);
+	Ok(spawner.spawn_observation(async move {
+		while let Some(refusal) = refusals.next().await {
+			observer.on_refusal(refusal);
+		}
+	}))
 }
 
 fn open_read_only(path: &Path) -> Result<Connection, ChatStoreError> {

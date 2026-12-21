@@ -7,21 +7,35 @@ use truapi::latest::GenericError;
 use super::ChatStoreError;
 use crate::store::DbError;
 
-/// Failure of the task serving a chat operation.
+/// Failure of the task or route serving a chat operation.
 ///
-/// Native callers receive `Database` with the failure reason.
+/// Native callers receive `NotConfigured` for an expired route and
+/// `Database` for a task failure, with the failure reason.
 #[derive(Debug, thiserror::Error)]
 #[must_use]
 pub enum OperationError {
 	/// The host could not start its shared executor.
 	#[error(transparent)]
 	Executor(io::Error),
+	/// The writer stopped before handing back its result.
+	#[error("the chat write ended without a result")]
+	WriteInterrupted,
+	/// The runtime that submitted the operation no longer owns the store.
+	#[error("chat store owner changed")]
+	OwnerChanged,
+	/// The signing session or the room declaration the action began in
+	/// ended.
+	#[error("chat room route expired")]
+	RouteExpired,
 }
 
 impl From<OperationError> for ChatStoreError {
 	fn from(error: OperationError) -> Self {
 		match error {
-			OperationError::Executor(_) => Self::Database { reason: error.to_string() },
+			OperationError::Executor(_) | OperationError::WriteInterrupted => {
+				Self::Database { reason: error.to_string() }
+			},
+			OperationError::OwnerChanged | OperationError::RouteExpired => Self::NotConfigured,
 		}
 	}
 }

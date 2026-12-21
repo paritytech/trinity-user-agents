@@ -2,7 +2,7 @@
 
 use futures::stream::{BoxStream, StreamExt};
 use parity_scale_codec::Encode;
-use rusqlite::params;
+use rusqlite::{Connection, params};
 use truapi::latest::{
 	ChatBotRegistrationStatus, ChatIconChange, ChatMessageBody, ChatMessageContent,
 	ChatMessageStatus, ChatRoom, ChatRoomBadge, ChatRoomFooter, ChatRoomParticipation,
@@ -66,6 +66,34 @@ impl SqliteChatStore {
 		.await
 	}
 
+	/// A successful declaration or deletion ends the old registration, and
+	/// the declaration that waiting writes and registrations captured, before
+	/// another write, registration or dispatch can use the room.
+	async fn write_room_declaration<T: Send + 'static>(
+		&self,
+		product: ProductId,
+		room_id: String,
+		write: impl FnOnce(&Connection) -> Result<T, ChatStoreError> + Send + 'static,
+	) -> Result<T, ChatStoreError> {
+		let order = self.user_action_order.lock_arc().await;
+		let store = self.clone();
+		database::complete_write(async move {
+			let _order = order;
+			let value = store.write(write).await?;
+			if let Some(owner) = store.lock_owner().as_mut() &&
+				let Some(rooms) = owner.rooms.get_mut(&product)
+			{
+				rooms.remove(&room_id);
+				if rooms.is_empty() {
+					owner.rooms.remove(&product);
+				}
+			}
+			store.end_declaration(product, room_id);
+			Ok(value)
+		})
+		.await
+	}
+
 	/// Delete a product room and its history. Answers whether it existed.
 	pub async fn delete_room(
 		&self,
@@ -74,7 +102,7 @@ impl SqliteChatStore {
 	) -> Result<bool, ChatStoreError> {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
-		self.write(move |conn| {
+		self.write_room_declaration(product.clone(), room_id.clone(), move |conn| {
 			let deleted = conn.execute(
 				r#"DELETE FROM chat_rooms
 				   WHERE product_id = ?1 AND room_id = ?2"#,
@@ -100,7 +128,7 @@ impl ChatPlatform for SqliteChatStore {
 		let product_id = product.product_id.clone();
 		let HostChatCreateRoomRequest { name, icon, config, .. } = request;
 		let result = self
-			.write(move |conn| {
+			.write_room_declaration(product_id.clone(), room_id.clone(), move |conn| {
 				if import::legacy_room_blocked(conn, &product_id, &room_id)? {
 					return Err(ChatStoreError::InvalidData {
 						reason: format!(
@@ -129,10 +157,13 @@ impl ChatPlatform for SqliteChatStore {
 							(Some(config), existing.config_generation + 1, discard_history)
 						},
 					};
+					// Each declaration ends the room's registration for user
+					// actions: a product registers again after it.
 					let changed = existing.name != name ||
 						existing.icon != icon_bytes ||
 						existing.config != config_bytes ||
 						existing.config_generation != config_generation ||
+						existing.user_actions_owner != 0 ||
 						discard_history;
 					if changed {
 						if discard_history {
@@ -151,7 +182,7 @@ impl ChatPlatform for SqliteChatStore {
 						conn.execute(
 							r#"UPDATE chat_rooms
 							   SET name = ?1, icon = ?2, config = ?3, config_generation = ?4,
-							       preview = ?5, badge_kind = ?6, badge_count = ?7, updated_at = ?8
+							       preview = ?5, badge_kind = ?6, badge_count = ?7, updated_at = ?8, user_actions = 0
 							   WHERE product_id = ?9 AND room_id = ?10"#,
 							params![
 								name,
@@ -330,7 +361,8 @@ impl ChatPlatform for SqliteChatStore {
 			ORDER BY room_id
 		"#;
 		let product_id = product.product_id.clone();
-		self.db
+		self.shared
+			.db
 			.observe(PRODUCT_ROOMS, move |statement| {
 				statement.query_map([product_id.as_str()], |row| {
 					Ok(ChatRoom {

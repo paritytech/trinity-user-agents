@@ -15,12 +15,12 @@ use crate::{
 /// Room projection in the order expected by the row decoder.
 pub const ROOM_COLUMNS: &str = r#"product_id, room_id, chat_key, name, icon, description,
 	placeholder, footer, config, config_generation, preview, badge_kind, badge_count,
-	created_at, updated_at"#;
+	created_at, updated_at, user_actions"#;
 
 /// Message projection in the order expected by the row decoder.
 pub const MESSAGE_COLUMNS: &str = r#"stored_id, chat_key, room_id, author, origin_participant_id,
 	timestamp, body, body_kind, searchable_content, status, reply_to, edited_at, request,
-	unread, order_seq, revision_body, revision_edited_at"#;
+	unread, order_seq, revision_body, revision_edited_at, reply_to_pending"#;
 
 /// Read a room selected with `ROOM_COLUMNS`.
 pub fn room_from_row(row: &Row<'_>) -> rusqlite::Result<RoomRow> {
@@ -39,6 +39,7 @@ pub fn room_from_row(row: &Row<'_>) -> rusqlite::Result<RoomRow> {
 		badge_count: row.get(12)?,
 		created_at: to_u64(row.get::<_, i64>(13)?),
 		updated_at: to_u64(row.get::<_, i64>(14)?),
+		user_actions_owner: row.get(15)?,
 	})
 }
 
@@ -60,6 +61,7 @@ pub fn message_row_from(row: &Row<'_>) -> rusqlite::Result<MessageRow> {
 		order_seq: row.get(14)?,
 		revision_body: row.get(15)?,
 		revision_edited_at: row.get::<_, Option<i64>>(16)?.map(to_u64),
+		reply_to_pending: row.get(17)?,
 	})
 }
 
@@ -184,6 +186,37 @@ pub fn message_exists(conn: &Connection, stored_id: &str) -> Result<bool, ChatSt
 		|row| row.get(0),
 	)?;
 	Ok(exists != 0)
+}
+
+/// Move the status of the message at `stored_id` to `status` when that moves
+/// it forward. Answers whether it changed.
+pub fn advance_status(
+	conn: &Connection,
+	stored_id: &str,
+	status: ChatMessageStatus,
+) -> Result<bool, ChatStoreError> {
+	let current: Option<i64> = conn
+		.query_row(
+			r#"SELECT status
+			   FROM chat_messages
+			   WHERE stored_id = ?1"#,
+			params![stored_id],
+			|row| row.get(0),
+		)
+		.optional()?;
+	let Some(current) = current else {
+		return Ok(false);
+	};
+	if !chat_rooms::chat_status_advances(status_from_code(current)?, status) {
+		return Ok(false);
+	}
+	conn.execute(
+		r#"UPDATE chat_messages
+		   SET status = ?1
+		   WHERE stored_id = ?2"#,
+		params![status_code(status), stored_id],
+	)?;
+	Ok(true)
 }
 
 /// Reserve the next message order in this transaction.

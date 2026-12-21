@@ -33,6 +33,39 @@
           }
         }
       }
+    },
+    "refused.edit": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The app did not take your edit, so it was undone."
+          }
+        }
+      }
+    },
+    "refused.message": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The app did not take your message."
+          }
+        }
+      }
+    },
+    "refused.reaction": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The app did not take your reaction, so it was undone."
+          }
+        }
+      }
     }
   },
   "version": "1.1"

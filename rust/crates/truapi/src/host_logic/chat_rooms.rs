@@ -13,6 +13,8 @@
 //! - [`chat_stored_message_id`] and [`chat_product_message_id`] map the id of a pushed message.
 //! - [`prepare_chat_feed_update`] and [`chat_feed_decision`] apply one `ChatFeedUpdate` inside the
 //!   store's write transaction.
+//! - [`chat_user_action_verdict`] reads the answer of a product to a user action, and
+//!   [`chat_status_advances`] keeps the status of a message of the user moving forward.
 //!
 //! The fact and decision types are host-internal: no product sees them.
 
@@ -21,6 +23,7 @@ mod feed;
 mod list;
 mod message_id;
 mod room;
+mod user_actions;
 
 pub use declarations::{
 	decode_chat_room_config, decode_chat_room_preview, encode_chat_room_preview,
@@ -29,3 +32,4 @@ pub use feed::*;
 pub use list::*;
 pub use message_id::*;
 pub use room::*;
+pub use user_actions::*;

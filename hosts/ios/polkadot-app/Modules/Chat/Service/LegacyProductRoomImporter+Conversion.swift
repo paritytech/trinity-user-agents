@@ -192,6 +192,8 @@ extension LegacyProductRoomImporter {
             .sent
         case .outgoing(.delivered):
             .delivered
+        case .outgoing(.read):
+            .read
         case .outgoing(.failed):
             .failed
         }

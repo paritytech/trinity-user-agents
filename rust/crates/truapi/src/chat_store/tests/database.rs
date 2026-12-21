@@ -219,6 +219,7 @@ fn a_host_stored_conversation_round_trips_without_duplicate_replies() {
 		None,
 		Some(10),
 	))
+	.map(|sent| sent.message)
 	.unwrap();
 	assert_eq!(user.message_id, "u1");
 	let retried = block_on(store.append_user_message(
@@ -228,7 +229,8 @@ fn a_host_stored_conversation_round_trips_without_duplicate_replies() {
 		reply_body,
 		None,
 		Some(10),
-	));
+	))
+	.map(|sent| sent.message);
 	assert!(matches!(retried, Err(ChatStoreError::InvalidData { .. })));
 	// The worker answers the one reply with a product message.
 	assert_eq!(
@@ -258,7 +260,8 @@ fn a_host_stored_conversation_round_trips_without_duplicate_replies() {
 		ChatMessageBody::Text { text: "hello back".into() },
 		None,
 		Some(10),
-	));
+	))
+	.map(|sent| sent.message);
 	assert!(matches!(retried_after_restart, Err(ChatStoreError::InvalidData { .. })));
 	assert_eq!(messages(&reopened, &ctx, ROOM).len(), 3);
 }
@@ -281,6 +284,7 @@ fn a_second_store_sees_commits_and_commit_revision() {
 		None,
 		None,
 	))
+	.map(|sent| sent.message)
 	.unwrap();
 	assert_eq!(message.stored_id, "u1");
 	let after = block_on(first.commit_revision()).unwrap();
@@ -306,6 +310,7 @@ fn seen_search_summaries_and_badges() {
 		None,
 		None,
 	))
+	.map(|sent| sent.message)
 	.unwrap();
 	let summary = room(&store, &ctx, ROOM).unwrap();
 	assert_eq!(summary.unseen_count, 2);

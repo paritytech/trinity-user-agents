@@ -3,6 +3,8 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const bridgeUrl = "http://127.0.0.1:9955/bootstrap.js";
+// The conversation room is built only into a development worker.
+const conversationRoom = "truapi-playground-user-actions";
 const outputDir = resolve(dirname(fileURLToPath(import.meta.url)), "../out");
 
 async function filesUnder(directory) {
@@ -18,14 +20,19 @@ async function filesUnder(directory) {
 
 const references = [];
 for (const path of await filesUnder(outputDir)) {
-  if ((await readFile(path)).includes(bridgeUrl)) references.push(path);
+  const content = await readFile(path);
+  if (content.includes(bridgeUrl) || content.includes(conversationRoom)) {
+    references.push(path);
+  }
 }
 
 if (references.length > 0) {
   console.error(
-    `Production output contains the development bridge:\n${references.join("\n")}`,
+    `Production output contains development-only code:\n${references.join("\n")}`,
   );
   process.exit(1);
 }
 
-console.log("Production output excludes the development bridge");
+console.log(
+  "Production output excludes the development bridge and conversation room",
+);

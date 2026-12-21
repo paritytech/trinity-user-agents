@@ -260,6 +260,36 @@ the footer of the deleted room still shows `Test footer`, and the worker draws
 it and notes each request in the `recreate` row of the report so the leak stays
 visible.
 
+## Conversation between two devices
+
+A development worker can hold a real conversation between two test devices,
+each with its own account, in a room each host stores. The worker registers
+the room for user actions, hands each message, edit, reaction and seen mark of
+its user to the other device, and writes what that device sends into its own
+room, with delivery and read receipts. Nothing in it answers for the other
+person. The deployed worker leaves the room out, and `yarn build` checks that.
+
+Events go through a relay on your machine only, so no public service sees
+them:
+
+1. Start the relay: `bun scripts/peer-relay.ts 9977`.
+2. Build the worker with a channel both devices share:
+   `PLAYGROUND_PEER_RELAY=ws://127.0.0.1:9977/<channel> npx vite build --config vite.config.worker.ts`.
+3. Load `out/worker/index.js` on each device as you load the Chat diagnosis.
+   An Android device reaches the relay after `adb reverse tcp:9977 tcp:9977`;
+   the iOS simulator reaches it directly. A physical iPhone does not: its
+   `127.0.0.1` is the phone itself.
+4. The host asks whether the product may reach `127.0.0.1`. Choose **Allow
+   Always**: **Allow once** asks again each time the worker reconnects. After
+   a refusal the worker tries again only when its user sends something.
+
+If Pocket starts the worker first, it serves Pocket while it waits for the
+first Chat room list. It runs the diagnosis and registers the conversation
+once, even if the host sends more lists.
+
+`TrUAPI Playground · conversation` then appears on both devices. A host that
+does not send user actions leaves the room one-sided and logs a warning.
+
 ## Deploy
 
 Pushes to `main` deploy automatically via the [Deploy Playground workflow](../.github/workflows/deploy-playground.yml). The steps below mirror that workflow and let you ship out-of-band, for example to test a branch against the live DotNS name.

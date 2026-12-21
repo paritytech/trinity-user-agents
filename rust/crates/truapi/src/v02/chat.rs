@@ -673,7 +673,7 @@ pub enum ProductChatQueryError {
 	NotAvailable,
 }
 
-/// Something the user did in a room the product keeps.
+/// Something the user did in a room.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum ChatUserAction {
@@ -751,6 +751,9 @@ pub struct ProductChatUserActionRequest {
 }
 
 /// The answer of the product to a user action.
+///
+/// In a room the host stores, the only answer is `Acknowledged`: the host
+/// keeps the message itself.
 // A uniffi `Enum` cannot box a variant.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
@@ -775,8 +778,7 @@ pub enum ProductChatUserActionError {
 		/// Human-readable reason.
 		reason: String,
 	},
-	/// The room does not keep its messages in the product, so the product
-	/// takes no user action for it.
+	/// The product takes no user action for this room.
 	NotAvailable,
 }
 

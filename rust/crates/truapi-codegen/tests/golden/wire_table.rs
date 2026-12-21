@@ -42,7 +42,7 @@ pub enum WireKind {
 /// `TRUAPI_WIRE_SCHEMA_HASH`. A host stamps it on each debug envelope so
 /// the debugger refuses to decode a frame whose contract differs from
 /// its own, even when the coarse handshake codec version is unchanged.
-pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "e6d88d12107bf8d6";
+pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "43910f22d79980c1";
 
 /// Wire discriminants for `system_handshake`.
 pub const SYSTEM_HANDSHAKE: MethodIds = MethodIds {
@@ -300,6 +300,12 @@ pub const CHAT_USER_ACTION: MethodIds = MethodIds {
 pub const CHAT_REACTIONS_QUERY: MethodIds = MethodIds {
     trait_id: 4,
     method_id: 14,
+};
+
+/// Wire discriminants for `chat_register_user_actions`.
+pub const CHAT_REGISTER_USER_ACTIONS: MethodIds = MethodIds {
+    trait_id: 4,
+    method_id: 15,
 };
 
 /// Wire discriminants for `coin_payment_create_purse`.
@@ -999,6 +1005,10 @@ pub const WIRE_TABLE: &[WireEntry] = &[
     WireEntry {
         method: "chat_reactions_query",
         kind: WireKind::Subscription(CHAT_REACTIONS_QUERY),
+    },
+    WireEntry {
+        method: "chat_register_user_actions",
+        kind: WireKind::Request(CHAT_REGISTER_USER_ACTIONS),
     },
     WireEntry {
         method: "coin_payment_create_purse",

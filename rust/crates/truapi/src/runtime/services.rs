@@ -168,6 +168,10 @@ pub struct RuntimeServices {
 	/// recovery to whoever calls it.
 	#[cfg(not(target_arch = "wasm32"))]
 	durable_work_observer: OnceLock<Arc<dyn DurableWorkObserver>>,
+	/// The user actions on their way to product Workers, sent once the host
+	/// installs its chat store.
+	#[cfg(not(target_arch = "wasm32"))]
+	chat_user_actions: Arc<crate::runtime::ChatUserActions>,
 	/// The stack the host runs, fixed for the life of the runtime.
 	stack: Stack,
 	workers: Arc<WorkerManager>,
@@ -285,6 +289,12 @@ impl RuntimeServices {
 			encrypted_storage: OnceLock::new(),
 			#[cfg(not(target_arch = "wasm32"))]
 			durable_work_observer: OnceLock::new(),
+			#[cfg(not(target_arch = "wasm32"))]
+			chat_user_actions: Arc::new(crate::runtime::ChatUserActions::new(
+				services.clone(),
+				spawner.clone(),
+				Arc::new(crate::time::RealTimer),
+			)),
 			stack,
 			workers: WorkerManager::new(spawner.clone()),
 			chain,
@@ -379,6 +389,12 @@ impl RuntimeServices {
 	/// Funding sessions shared by every product runtime of this host.
 	pub fn funding(&self) -> &Arc<crate::runtime::funding::FundingRegistry> {
 		&self.funding
+	}
+
+	/// The user actions on their way to product Workers.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn chat_user_actions(&self) -> &Arc<crate::runtime::ChatUserActions> {
+		&self.chat_user_actions
 	}
 
 	/// The funding providers the host offers.

@@ -43,6 +43,8 @@ import uniffi.truapi.ChatMessageAuthor
 import uniffi.truapi.ChatMessageBody
 import uniffi.truapi.ChatMessageStatus
 import uniffi.truapi.NativeChatMessage
+import uniffi.truapi.NativeChatSendRoute
+import uniffi.truapi.NativeChatSentMessage
 import uniffi.truapi.NativeChatStore
 import uniffi.truapi.ProductId
 import kotlin.time.Instant
@@ -144,10 +146,24 @@ class ChatEngineTest {
 
     @Test
     fun `leaving the feed during append still posts once to the active product`() = runTest {
-        val room = StoredRoom()
+        val posts = cancelDuringAppend(NativeChatSendRoute.MESSAGE_POSTED)
+        assertEquals(listOf("first" to ChatMessage.Status.IS_SENT), posts.map { it.id to it.status })
+    }
+
+    @Test
+    fun `leaving the feed during a user action never posts a second copy to the product`() = runTest {
+        assertEquals(emptyList<ChatMessage>(), cancelDuringAppend(NativeChatSendRoute.USER_ACTION))
+    }
+
+    private suspend fun TestScope.cancelDuringAppend(route: NativeChatSendRoute): List<ChatMessage> {
+        val room = StoredRoom(route)
         val posts = mutableListOf<ChatMessage>()
         val messages = subscribe(room)
         val subscriber = backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) { messages.toList(posts) }
+        val changes = mutableListOf<Unit>()
+        val observer = backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            room.engine.observeMessagesChanged().toList(changes)
+        }
         val send = launch { room.send("first") { error("the feed has closed") } }
         room.appending.await()
 
@@ -157,8 +173,10 @@ class ChatEngineTest {
         testScheduler.runCurrent()
 
         assertTrue(send.isCancelled)
-        assertEquals(listOf("first" to ChatMessage.Status.IS_SENT), posts.map { it.id to it.status })
+        assertEquals(listOf(Unit), changes)
+        observer.cancelAndJoin()
         subscriber.cancelAndJoin()
+        return posts
     }
 
     @Test
@@ -222,7 +240,7 @@ class ChatEngineTest {
         return context.captured.subscribeNewMessages(NewMessagesRoomFilter.AnyFromExtension(room.extensionId))
     }
 
-    private inner class StoredRoom {
+    private inner class StoredRoom(route: NativeChatSendRoute = NativeChatSendRoute.MESSAGE_POSTED) {
         private val product = ProductId.parse("example.dot").getOrThrow()
         val extensionId = productChatExtensionId(product)
         private val chatId = ChatId.forExtensionRoom(extensionId, "room")
@@ -241,15 +259,17 @@ class ChatEngineTest {
                 val content = arg<ChatMessageBody>(3)
                 appending.complete(Unit)
                 committed.await()
-                mockk<NativeChatMessage> {
+                val savedStatus = if (route == NativeChatSendRoute.MESSAGE_POSTED) ChatMessageStatus.SENT else ChatMessageStatus.PREPARING
+                val message = mockk<NativeChatMessage> {
                     every { messageId } returns id
                     every { author } returns ChatMessageAuthor.USER
                     every { body } returns content
                     every { timestamp } returns 1uL
-                    every { status } returns ChatMessageStatus.SENT
+                    every { status } returns savedStatus
                     every { request } returns false
                     every { replyToMessageId } returns null
                 }
+                NativeChatSentMessage(message, route)
             }
         }
 
