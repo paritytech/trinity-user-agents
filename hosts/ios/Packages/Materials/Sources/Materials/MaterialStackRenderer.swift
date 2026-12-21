@@ -73,7 +73,7 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
     /// Where `Elapsed` counts from. Nil until the first frame after the renderer was made or restarted.
     @ObservationIgnored var elapsedOrigin: CFTimeInterval?
 
-    static let reducedMotionElapsed: Float = 3600
+    static let reducedMotionElapsed: Float = 3_600
 
     /// Whether at least one surface shows this renderer in a window.
     var isInWindow: Bool { surfacesInWindow > 0 }

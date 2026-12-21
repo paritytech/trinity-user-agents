@@ -182,7 +182,8 @@ private extension ProductWidgetViewModel {
 private extension RendererNode {
     var holdsMaterialsOrTouch: Bool {
         switch self {
-        case .materials, .touch:
+        case .materials,
+             .touch:
             true
         case let .box(_, _, children),
              let .column(_, _, children),

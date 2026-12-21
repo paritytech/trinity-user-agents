@@ -10,7 +10,7 @@ import TrUAPIHost
 struct ChatMaterialsResolverTests {
     @Test func noRunningExecutionRefusesToResolve() throws {
         // Given
-        let resolver = ChatMaterialsResolver(productId: try chatProduct(), workers: StubWorkerManager())
+        let resolver = try ChatMaterialsResolver(productId: chatProduct(), workers: StubWorkerManager())
 
         // Then
         #expect(throws: ChatMaterialsResolver.ResolveError.self) {

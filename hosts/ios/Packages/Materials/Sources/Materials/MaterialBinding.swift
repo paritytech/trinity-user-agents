@@ -83,7 +83,8 @@ private extension TextureRole {
             switch layer.imageArgument(at: position) {
             case .noise: .noise
             case .trail: .trail
-            case .source, nil: .image(argument: position)
+            case .source,
+                 nil: .image(argument: position)
             }
         }
     }

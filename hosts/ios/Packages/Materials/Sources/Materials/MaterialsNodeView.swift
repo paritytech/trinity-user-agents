@@ -91,13 +91,13 @@ public struct MaterialsNodeView: View {
             }
         )
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 })
-        .onChange(of: currentBaseKey, initial: true) { updateBaseRequest() }
-        .onChange(of: touchBinding, initial: true) { bindTouch() }
-        .onChange(of: windowGeneration) { updateBaseRequest() }
-        .onChange(of: isVisible) { _, isNowVisible in
-            face.baseScheduler.setVisible(node: liveHost, isVisible: isNowVisible)
-        }
-        .onDisappear { face.baseScheduler.cancel(node: liveHost) }
+            .onChange(of: currentBaseKey, initial: true) { updateBaseRequest() }
+            .onChange(of: touchBinding, initial: true) { bindTouch() }
+            .onChange(of: windowGeneration) { updateBaseRequest() }
+            .onChange(of: isVisible) { _, isNowVisible in
+                face.baseScheduler.setVisible(node: liveHost, isVisible: isNowVisible)
+            }
+            .onDisappear { face.baseScheduler.cancel(node: liveHost) }
     }
 }
 

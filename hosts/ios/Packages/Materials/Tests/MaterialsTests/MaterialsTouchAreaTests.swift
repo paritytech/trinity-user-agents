@@ -167,8 +167,8 @@ struct MaterialsTouchAreaTests {
     }
 }
 
-private let start = Region(x: 0, y: 0, width: 200, height: 1000)
-private let end = Region(x: 900, y: 0, width: 100, height: 1000)
+private let start = Region(x: 0, y: 0, width: 200, height: 1_000)
+private let end = Region(x: 900, y: 0, width: 100, height: 1_000)
 
 @MainActor
 private func realArea(triggers: [TouchTrigger]) -> MaterialsTouchArea {

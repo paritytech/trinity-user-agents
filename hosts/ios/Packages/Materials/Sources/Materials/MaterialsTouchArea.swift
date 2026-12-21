@@ -62,7 +62,7 @@ public final class MaterialsTouchArea {
     }
 
     private func centre(of region: Region) -> CGPoint {
-        let perMille = 1000.0
+        let perMille = 1_000.0
         return CGPoint(
             x: (Double(region.x) + Double(region.width) / 2) / perMille * size.width,
             y: (Double(region.y) + Double(region.height) / 2) / perMille * size.height
