@@ -178,6 +178,13 @@ Optional — an absent key disables or degrades the feature it drives:
 | `app_update_minimum_build_ios`, `app_update_latest_build_ios`, `app_update_url_ios` | number, number, string | The update prompt. A build whose `CFBundleVersion` is below the minimum has to update before it can be used, and one below the latest is offered the update. "Update" opens the link, and without a web link the prompt has no "Update" button. Absent or `0` shows no prompt. Android reads keys of its own, so the values can differ per platform under one condition. |
 | `funding_config` | JSON object | `{"providers": ["ramp.dot", …]}` — `providers` are the dotNS names of the funding providers the overlay offers; the host lists only these, and the core reads each one's manifest and Worker from dotNS. Names that are not product ids are skipped and logged; repeats count once. A config refresh relists them without a restart. Without it no published provider is offered (test builds still offer the providers they bundle). |
 
+**Feature flags on a device.** Debug, DevCI, nightly and safetynet builds have a
+Feature Flags screen in the debug menu, which a shake opens. It lists every
+value Remote Config serves as `true` or `false`. A flag switched there is saved
+on the device and read in place of the Firebase value until it is switched
+back. The screen also shows the Firebase installation ID and the environment
+signal the build sends, which Remote Config conditions match on.
+
 **Chain ids per environment.** `KnownChainId` (`polkadot-app/AppConfig/KnownChains.swift`)
 hardcodes the `chainId` strings the app looks up in `chains_v2`, and
 `SupportedAssets` the `assetId` indices it expects inside those chains. Which
@@ -223,7 +230,7 @@ that ships Release on another TLD adds `<tld>.li` to `polkadot-app/polkadotAppRe
 
 Brand identity lives in `Configs/brand.xcconfig`, included by every
 `Configs/base.*.xcconfig`. Change it to your own identifiers before signing or
-distributing — the bundle id, App Group, keychain access group and `dot.li`
+distributing. The bundle id, App Group, keychain access group and `dot.li`
 universal-link domain of every build derive from it. `Configs/brand.template.xcconfig`
 documents the key contract:
 

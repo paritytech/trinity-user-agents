@@ -5,44 +5,57 @@ import TrUAPIHost
 
 @MainActor
 struct StackNoticePresenterTests {
+    private let wireframe = RecordingNoticeWireframe()
+    private let presenter: StackNoticePresenter
+
+    init() {
+        presenter = StackNoticePresenter(
+            wireframe: wireframe,
+            interactor: makeStackNoticeInteractor(),
+            tracker: StackNoticeTracker(audience: .testers)
+        )
+    }
+
     /// The core's tracker decides what the banner does, and the close button has to reach it, or a notice the user
     /// closed would come back with the next status.
     @Test
     func theBannerFollowsTheTrackerAndClosingReachesIt() {
-        let display = RecordingNoticeDisplay()
-        let presenter = StackNoticePresenter(display: display, tracker: StackNoticeTracker(audience: .testers))
+        presenter.setup()
+        presenter.didReceive(status: makeStackStatus(stale: true))
+        presenter.didReceive(status: makeStackStatus(stale: true))
+        wireframe.simulateClose()
+        presenter.didReceive(status: makeStackStatus())
+        presenter.didReceive(status: makeStackStatus(stale: true))
+        presenter.didReceive(status: makeStackStatus(restartRequired: true))
 
-        presenter.update(to: makeStackStatus(stale: true))
-        presenter.update(to: makeStackStatus(stale: true))
-        display.closeByUser()
-        presenter.update(to: makeStackStatus())
-        presenter.update(to: makeStackStatus(stale: true))
-        presenter.update(to: makeStackStatus(restartRequired: true))
-
-        #expect(display.events == [.shown(.stale), .hidden, .shown(.restartRequired)])
-    }
-}
-
-@MainActor
-private final class RecordingNoticeDisplay: StackNoticeDisplaying {
-    enum Event: Equatable {
-        case shown(StackNotice)
-        case hidden
+        #expect(wireframe.events == [.shown(.stale), .hidden, .shown(.restartRequired)])
     }
 
-    private(set) var events: [Event] = []
-    private var onClose: (() -> Void)?
+    /// Every coordinator of the run shares the presenter. One that stops hides the banner, nothing shows until the
+    /// next one starts, and that one shows the notice of the latest status.
+    @Test
+    func theBannerShowsOnlyWhileTheDashboardServicesRun() {
+        presenter.didReceive(status: makeStackStatus(stale: true))
+        presenter.setup()
+        presenter.throttle()
+        presenter.didReceive(status: makeStackStatus(restartRequired: true))
+        presenter.didBecomeActive()
+        #expect(wireframe.events == [.shown(.stale), .hidden])
 
-    func show(_ notice: StackNotice, onClose: @escaping () -> Void) {
-        events.append(.shown(notice))
-        self.onClose = onClose
+        presenter.setup()
+        #expect(wireframe.events == [.shown(.stale), .hidden, .shown(.restartRequired)])
     }
 
-    func hide() {
-        events.append(.hidden)
-    }
+    /// The core reports a status only when it changes, so the notice comes back each time the app becomes active,
+    /// but one the user closed stays closed.
+    @Test
+    func anActivationShowsTheNoticeAgainUnlessTheUserClosedIt() {
+        presenter.setup()
+        presenter.didReceive(status: makeStackStatus(stale: true))
+        presenter.didBecomeActive()
+        wireframe.simulateClose()
+        presenter.didBecomeActive()
 
-    func closeByUser() {
-        onClose?()
+        #expect(wireframe.events == [.shown(.stale), .shown(.stale), .hidden])
     }
 }

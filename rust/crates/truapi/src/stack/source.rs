@@ -87,7 +87,7 @@ impl StackFetchAnswer {
 
 /// Why a [`StackFetchAnswer`] serves no descriptor.
 #[must_use]
-#[derive(Debug, PartialEq, Eq, derive_more::Display)]
+#[derive(Debug, PartialEq, derive_more::Display)]
 pub enum StackAnswerError {
 	/// A `200 OK` body longer than the request's `max_bytes`.
 	#[display("larger than {_0} bytes")]
@@ -110,7 +110,7 @@ pub enum StackAnswerError {
 
 /// What a fetch of the stack's descriptor served, as
 /// [`StackFetchAnswer::into_response`] reads it.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub enum StackFetchResponse {
 	/// `200 OK`.
 	Document {

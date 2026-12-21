@@ -12,13 +12,18 @@ final class StubCoinOnChainQuery: CoinOnChainQuerying, @unchecked Sendable {
 
     private let state = OSAllocatedUnfairLock<(
         presence: [Data?: [PublicKey: CoinSyncResult.OnChainCoin]],
-        reads: [Read]
-    )>(initialState: ([:], []))
+        reads: [Read],
+        failsNextRead: Bool
+    )>(initialState: ([:], [], false))
 
     /// The Coinage instance the stub reads coins against; a coin of any other instance is a foreign coin.
     static let appInstance: CoinageInstanceId = 0
 
     var reads: [Read] { state.withLock { $0.reads } }
+
+    func failNextRead() {
+        state.withLock { $0.failsNextRead = true }
+    }
 
     func setPresent(_ key: PublicKey, atBlockHash blockHash: Data?, value: Int8 = 1, age: Int16 = 0) {
         state.withLock {
@@ -45,7 +50,11 @@ final class StubCoinOnChainQuery: CoinOnChainQuerying, @unchecked Sendable {
     }
 
     func fetchCoinReads(for publicKeys: [Data], atBlockHash: Data?) async throws -> [OnChainCoinRead] {
-        state.withLock { state in
+        try state.withLock { state in
+            if state.failsNextRead {
+                state.failsNextRead = false
+                throw StubCoinOnChainQueryError.unsupported("fetchCoinReads")
+            }
             state.reads.append(Read(keys: publicKeys, atBlockHash: atBlockHash))
             let table = state.presence[atBlockHash] ?? [:]
             return publicKeys.map { table[$0].read(in: Self.appInstance) }
