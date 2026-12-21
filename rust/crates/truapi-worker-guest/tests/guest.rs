@@ -175,7 +175,6 @@ fn the_transport_has_the_shape_the_client_looks_for() {
 			report(JSON.stringify({
 				onWindow: window.__HOST_API_TRANSPORT__ === transport,
 				window: window === globalThis,
-				top: top === globalThis,
 				methods: ["postMessage", "subscribe", "subscribeReset", "prepare", "subscribeConnectionStatus"]
 					.filter((name) => typeof transport[name] === "function"),
 				prepared: transport.prepare({}) instanceof Promise,
@@ -188,7 +187,7 @@ fn the_transport_has_the_shape_the_client_looks_for() {
 	assert_eq!(
 		host.take_reports(),
 		[
-			r#"{"onWindow":true,"window":true,"top":true,"methods":["postMessage","subscribe","subscribeReset","prepare","subscribeConnectionStatus"],"prepared":true,"statuses":["connected"]}"#
+			r#"{"onWindow":true,"window":true,"methods":["postMessage","subscribe","subscribeReset","prepare","subscribeConnectionStatus"],"prepared":true,"statuses":["connected"]}"#
 		]
 	);
 }
@@ -571,9 +570,9 @@ fn global_names(context: &Context) -> BTreeSet<String> {
 }
 
 /// Every native host gives a worker the same globals. A name that appears here is one
-/// more thing product code can reach: the web APIs, the transport, the two names for the
-/// global object, and the two functions the guest calls to deliver a frame and fire a
-/// timer. The raw host bindings must not appear.
+/// more thing product code can reach: the web APIs, the transport, `window` as a second
+/// name for the global object, and the two functions the guest calls to deliver a frame
+/// and fire a timer. The raw host bindings must not appear.
 #[test]
 fn the_environment_adds_these_globals_to_quickjs_and_no_other() {
 	let runtime = Runtime::new().expect("a QuickJS runtime");
@@ -612,7 +611,6 @@ fn the_environment_adds_these_globals_to_quickjs_and_no_other() {
 			"fetch",
 			"setInterval",
 			"setTimeout",
-			"top",
 			"window",
 		]
 	);

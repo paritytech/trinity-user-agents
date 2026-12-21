@@ -47,9 +47,9 @@ The design has three parts:
 The worker's entry module and everything it imports load as ES modules from the worker executable's directory. A
 specifier resolves only to a file inside that directory, and a bare specifier fails, so a product bundles its
 dependencies. The global object offers timers, `queueMicrotask`, `console`, `performance.now`, `crypto.getRandomValues`,
-`TextEncoder` and `TextDecoder`, `fetch`, and the transport. `window` and `top` are the global object, as in Polkadot
-Desktop's worker sandbox, so a product built against a published client finds the transport without a rebuild. The DOM,
-Web Storage, IndexedDB and `WebAssembly` are undefined, because a library that finds `window` guards each of them with
+`TextEncoder` and `TextDecoder`, `fetch`, and the transport. `window` is the global object, as in Polkadot Desktop's
+worker sandbox, so a product built against a published client finds the transport without a rebuild. The DOM, Web
+Storage, IndexedDB and `WebAssembly` are undefined, because a library that finds `window` guards each of them with
 `typeof` before use. `WebSocket`, `XMLHttpRequest` and `EventSource` are defined and throw `ApiUnavailableError` when
 called. State that must survive a stop goes through host storage, as [Worker Lifecycle](worker-lifecycle.md) requires.
 

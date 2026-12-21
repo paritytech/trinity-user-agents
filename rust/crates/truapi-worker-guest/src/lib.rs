@@ -8,8 +8,8 @@
 //!
 //! The script finds timers, `queueMicrotask`, `console`, `performance.now`,
 //! `crypto.getRandomValues`, `TextEncoder`, `TextDecoder` and the frame channel as
-//! `__HOST_API_TRANSPORT__`. `window` and `top` are the global object, so
-//! `getClientSync()` in `@parity/truapi` finds the channel on `window`, where it looks.
+//! `__HOST_API_TRANSPORT__`. `window` is the global object, so `getClientSync()` in
+//! `@parity/truapi` finds the channel on `window`, where it looks.
 //! The DOM, storage and `WebAssembly` are undefined. `fetch`, `WebSocket`,
 //! `XMLHttpRequest` and `EventSource` are defined and throw `ApiUnavailableError` when
 //! called.

@@ -109,9 +109,7 @@
   });
 
   // A product's client looks for the host on `window`.
-  for (const name of ["window", "top"]) {
-    Object.defineProperty(globalThis, name, { value: globalThis, enumerable: true });
-  }
+  Object.defineProperty(globalThis, "window", { value: globalThis, enumerable: true });
 
   // Network APIs a worker does not get. Calling one throws an error that names it.
   class ApiUnavailableError extends Error {
