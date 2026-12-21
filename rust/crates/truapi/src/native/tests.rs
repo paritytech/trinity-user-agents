@@ -5660,8 +5660,7 @@ fn a_host_imports_a_stack_only_where_the_build_and_the_app_can_run_it() {
 		importing_stack(true, Some(unsigned_link())),
 		Some(refused.path().to_string_lossy().into_owned()),
 	)
-	.err()
-	.map(|error| error.to_string());
+	.err();
 
 	assert_eq!(
 		(outcomes, never_created.exists(), after_the_refusal),
@@ -5692,7 +5691,7 @@ fn a_host_imports_a_stack_only_where_the_build_and_the_app_can_run_it() {
 				}),
 			],
 			false,
-			Some("the imported stack has no stored copy the core can run; import it first".to_owned()),
+			Some(NativeRuntimeConfigError::NotImported),
 		)
 	);
 }
@@ -5704,7 +5703,8 @@ fn a_host_imports_a_stack_only_where_the_build_and_the_app_can_run_it() {
 /// stack's ids, and are safe as file names, since an unsigned stack's id is
 /// a URL. An opened stack needs the database the import stored it in. The
 /// storage name depends on the link alone, so a host can still find the
-/// storage to delete once its build stops accepting imports.
+/// storage to delete once its build stops accepting imports. A start then
+/// fails on that alone, so the host knows to run its bundled stack.
 #[test]
 fn an_imported_stack_is_what_every_entry_point_runs() {
 	let mut descriptor = crate::test_support::with_host_services(
@@ -5738,6 +5738,7 @@ fn an_imported_stack_is_what_every_entry_point_runs() {
 		Stack::open_bundled(stack.clone(), None).err().map(|error| error.to_string());
 	let services_without_a_directory =
 		stack.launch_services(None).err().map(|error| error.to_string());
+	let once_imports_stop = importing_stack(false, Some(unsigned_link()));
 
 	assert_eq!(
 		(
@@ -5750,9 +5751,8 @@ fn an_imported_stack_is_what_every_entry_point_runs() {
 			without_a_directory,
 			services_without_a_directory,
 			stack.storage_name().expect("the config parses"),
-			importing_stack(false, Some(unsigned_link()))
-				.storage_name()
-				.expect("the link reads"),
+			once_imports_stop.storage_name().expect("the link reads"),
+			once_imports_stop.launch_services(None).err(),
 			importing_stack(true, None).storage_name().expect("the config parses"),
 			importing_stack(true, None)
 				.chain_id(truapi::latest::ChainIdentifier::People)
@@ -5773,6 +5773,7 @@ fn an_imported_stack_is_what_every_entry_point_runs() {
 			),
 			Some(crate::platform::stack_storage_name(&stack_id)),
 			Some(crate::platform::stack_storage_name(&stack_id)),
+			Some(NativeRuntimeConfigError::ImportsNotAccepted),
 			None,
 			"nightly-people".to_owned(),
 		)

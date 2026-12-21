@@ -113,10 +113,12 @@ impl BundledStack {
 	/// is refused. For the bundled stack it also fails with `Invalid` when the
 	/// bundled copy is refused or neither copy names a service the host
 	/// needs. For an imported stack, whose start never reads the bundled copy,
-	/// it fails with `Invalid` when the link is refused, when the host gives no
-	/// `database_directory`, when no copy is stored or when the stored copy
-	/// lacks a service, and with `DatabaseUnavailable` when the database does
-	/// not open or its record cannot be read.
+	/// it fails with `ImportsNotAccepted` when the build does not accept
+	/// imports, with `NotImported` when no copy is stored, with
+	/// `DatabaseUnavailable` when the database does not open or its record
+	/// cannot be read, and with `Invalid` when the link does not read, when the
+	/// host gives no `database_directory` or when the stored copy lacks a
+	/// service.
 	pub fn launch_services(
 		&self,
 		database_directory: Option<String>,
@@ -156,7 +158,9 @@ impl BundledStack {
 	/// of the stack, so a host can read it before it reads the launch
 	/// services.
 	///
-	/// Fails with `Invalid` when the config or the imported link is refused.
+	/// Fails with `Invalid` when the config is refused or the imported link
+	/// does not read, and with `ImportsNotAccepted` when the build does not
+	/// accept imports.
 	pub fn chain_id(&self, role: ChainIdentifier) -> Result<String, NativeRuntimeConfigError> {
 		let config = BuildConfig::parse(&self.config)?;
 		let role: &str = role.into();
@@ -193,8 +197,9 @@ impl BundledStack {
 /// [`StackImport::Bundled`] and touches nothing: the host runs the bundled
 /// stack. For any other link the core fetches the descriptor through
 /// `fetcher`, checks it and stores it in the core database in
-/// `database_directory`. A copy already stored there is checked again and not
-/// fetched. The directory is the one the host picked for this stack with
+/// `database_directory`. A copy already stored there is checked again, and
+/// fetched again only when it would be refused, in case the publisher has
+/// renewed the stack. The directory is the one the host picked for this stack with
 /// [`BundledStack::storage_name`]. Later starts take `stack` with the same
 /// link and open the stored copy, and the runtime keeps it current as it
 /// does every stack.
@@ -268,8 +273,10 @@ impl BundledStack {
 	/// Blocks while it reads `core_db`. Fails with `Invalid` when the build
 	/// config is refused, for the bundled stack when the bundled copy is
 	/// refused, and for an imported stack, whose start never reads the
-	/// bundled copy, when its link is refused or no copy is stored. Fails with
-	/// `DatabaseUnavailable` when an imported stack's record cannot be read.
+	/// bundled copy, when its link does not read. An imported stack also fails
+	/// with `ImportsNotAccepted` when the build does not accept imports, with
+	/// `NotImported` when no copy is stored and with `DatabaseUnavailable` when
+	/// its record cannot be read.
 	pub fn load(&self, core_db: Db) -> Result<StackRefresh, NativeRuntimeConfigError> {
 		futures::executor::block_on(self.start_on(core_db))
 	}
@@ -298,8 +305,9 @@ impl BundledStack {
 /// in `database_directory`.
 ///
 /// Blocks while it reads the database. Fails with `Invalid` when the host gave
-/// no directory or no copy is stored there, and with `DatabaseUnavailable`
-/// when the database does not open or its record cannot be read.
+/// no directory, with `NotImported` when no copy is stored there, and with
+/// `DatabaseUnavailable` when the database does not open or its record cannot
+/// be read.
 pub fn open_imported(
 	config: &BuildConfig,
 	pointer: Pointer,
@@ -381,6 +389,15 @@ pub enum NativeRuntimeConfigError {
 		/// What could not be opened or read, and why.
 		reason: String,
 	},
+	/// The imported stack has no stored copy the core can run. The host calls
+	/// [`import_stack`] before it starts the stack.
+	#[error("the imported stack has no stored copy the core can run; import it first")]
+	NotImported,
+	/// `imported` names another stack than the build's own, and the build does
+	/// not accept imported stacks, as after an update that stopped accepting
+	/// them. The host runs the bundled stack instead.
+	#[error("this build does not accept imported stacks")]
+	ImportsNotAccepted,
 	/// Local signing-host session activation failed.
 	#[error("failed to activate local signing session: {reason}")]
 	LocalSessionActivation {
@@ -414,6 +431,8 @@ impl From<StackError> for NativeRuntimeConfigError {
 			StackError::RecordUnreadable { .. } => {
 				Self::DatabaseUnavailable { reason: err.to_string() }
 			},
+			StackError::NotImported => Self::NotImported,
+			StackError::ImportsNotAccepted => Self::ImportsNotAccepted,
 			_ => Self::Invalid { reason: err.to_string() },
 		}
 	}

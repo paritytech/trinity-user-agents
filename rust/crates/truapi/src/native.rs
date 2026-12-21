@@ -111,11 +111,12 @@ impl Stack {
 	/// stack it also fails `Invalid` when the config allows reserved values
 	/// but its link carries no key, or when the bundled copy does not verify
 	/// under the link's key or breaks the build's reserved-value rule. An
-	/// imported stack never reads the bundled copy. It fails `Invalid` when
-	/// the imported link is refused, when it is opened without
-	/// `database_directory` or when no copy is stored there, and
+	/// imported stack never reads the bundled copy. It fails
+	/// `ImportsNotAccepted` when the build does not accept imports,
+	/// `NotImported` when no copy is stored in `database_directory`,
 	/// `DatabaseUnavailable` when that database does not open or its record
-	/// cannot be read.
+	/// cannot be read, and `Invalid` when the imported link does not read or
+	/// it is opened without `database_directory`.
 	///
 	/// Blocks while it reads the database.
 	#[uniffi::constructor(default(database_directory = None))]

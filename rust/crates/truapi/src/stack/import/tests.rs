@@ -306,6 +306,55 @@ fn an_expired_stack_is_not_offered_but_one_already_imported_still_opens() {
 	);
 }
 
+/// A person picks a stack again after its publisher renewed it, or after it
+/// gained a service the app needs. The copy stored by the first import would
+/// refuse it for good, so the import takes the newer one and stores it for
+/// later starts. The stored copy still pins the TLD: a copy on another one is
+/// not a renewal, and leaves the stored copy as it was.
+#[test]
+fn a_stored_copy_that_would_be_refused_is_renewed_from_its_publisher() {
+	let testnet_build = || serde_json::json!({ "allowed": false });
+	let descriptor = |sequence: u32, generation: &str| {
+		with_host_services(
+			published_test_descriptor(sequence, generation, [0xa1; 32]),
+			"https://dub.test.invalid/",
+		)
+	};
+	let mut expired = descriptor(1, "first");
+	expired["expiresAt"] = 1.into();
+	let without_services = published_test_descriptor(1, "first", [0xa1; 32]);
+	let mut on_another_tld = descriptor(2, "second");
+	on_another_tld["tld"] = "other".into();
+	let import_over = |stored: &serde_json::Value, served: &serde_json::Value| {
+		let records = holding(stored);
+		let imported = import_into(testnet_build(), served, &records).map(|prompt| prompt.name);
+		let (config, _) = build(testnet_build());
+		let (pointer, _) = imported_stack(stored);
+		let opened = config.open_imported(pointer, Box::new(records));
+		let next_start = futures::executor::block_on(opened)
+			.map(|refresh| refresh.status().generation)
+			.expect("the stored copy opens");
+		(imported, next_start)
+	};
+
+	assert_eq!(
+		[
+			import_over(&expired, &descriptor(2, "first")),
+			import_over(&expired, &descriptor(2, "second")),
+			import_over(&without_services, &descriptor(2, "second")),
+			import_over(&expired, &on_another_tld),
+			import_over(&descriptor(1, "first"), &descriptor(2, "second")),
+		],
+		[
+			(Ok("Test".to_owned()), "first".to_owned()),
+			(Ok("Test".to_owned()), "second".to_owned()),
+			(Ok("Test".to_owned()), "second".to_owned()),
+			(Err(StackImportError::Expired), "first".to_owned()),
+			(Ok("Test".to_owned()), "first".to_owned()),
+		]
+	);
+}
+
 /// A build that allows its own stack reserved values still never runs an
 /// imported stack on them, since it does not know that stack's publisher: a
 /// stack naming the `dot` TLD or one of Polkadot's genesis hashes is refused

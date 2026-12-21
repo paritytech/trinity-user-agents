@@ -21,8 +21,8 @@ use truapi::latest::GenericError;
 #[cfg(not(target_arch = "wasm32"))]
 use super::StackServices;
 use super::{
-	AppIds, ReservedValuesPolicy, Stack, StackError, StackFetchRequest, StackFetchResponse,
-	StackRecords, StackStatus,
+	AppIds, ReplaceCheck, ReservedValuesPolicy, Stack, StackError, StackFetchRequest,
+	StackFetchResponse, StackRecords, StackStatus,
 	dub_attester::{self, DubReadError, PeopleStorage},
 	fetcher::{self, StackFetcher},
 	source::{Listing, StackSource},
@@ -715,6 +715,22 @@ pub async fn fetch_first_copy(
 	let request = FetchRequest { url: pointer.url().to_string(), if_none_match: None };
 	let response = fetcher::ask(fetcher, descriptor_request(request), timer).await;
 	StackSource::first_fetched(pointer, reserved_values, served(&response), unix_now(clock))
+}
+
+/// Fetches the copy the publisher of `source`'s stack serves now, held to the
+/// same rules as a refresh. Returns the record to store and the check for
+/// storing it, or `None` when the fetch leaves the stored record as it is.
+pub async fn fetch_newer_copy(
+	source: &mut StackSource,
+	fetcher: &dyn StackFetcher,
+	timer: &dyn Timer,
+	clock: &dyn Clock,
+) -> Option<(Vec<u8>, ReplaceCheck)> {
+	let request = source.forced_fetch(unix_now(clock))?;
+	let response = fetcher::ask(fetcher, descriptor_request(request), timer).await;
+	let record = source.fetched(served(&response), unix_now(clock))?;
+	let check = source.replace_check(&record);
+	Some((record, check))
 }
 
 /// The host's fetch for the descriptor `request` names.

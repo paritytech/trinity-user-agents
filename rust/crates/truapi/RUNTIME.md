@@ -362,13 +362,16 @@ app could not launch on. A refused import stores no record. The import also
 fails when the stack's storage cannot be read, since it may hold the copy that
 pinned the stack, and when the first copy is not stored, since no later start
 could open it. `StackImportError` names each case, and the browser's `kind`
-follows it. When the person declines the prompt, the host deletes the stack's
+follows it. A stored copy the import would refuse is fetched again first, in
+case its publisher has renewed the stack. When the person declines the prompt, the host deletes the stack's
 storage, in which a native import has already created a core database.
 
 Later starts open the stored copy and never fetch before they start. A stack
-past its `expiresAt` still opens, so the person can finish or switch. A record
-that cannot be read fails the start with its own error, so the host does not
-ask for the import again. The refresh then keeps the copy current under the
+past its `expiresAt` still opens, so the person can finish or switch. A native
+start tells apart what the host does next: `NotImported` means import the stack
+again, `ImportsNotAccepted` means this build runs only its bundled stack, and
+`DatabaseUnavailable` means the stored copy could not be read, which says
+nothing about whether the stack was imported. The refresh then keeps the copy current under the
 rules every stack follows. An imported stack never uses reserved values. Its
 chains are kept under `stack_storage_name` of `<stack id>/<role>`, which is
 safe in a file name, since the build config's `chainIds` and

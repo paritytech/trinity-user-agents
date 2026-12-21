@@ -14,5 +14,6 @@ or the browser bundle's `importStack`. The import stores the first copy in that 
 `StackImport`. That is the bundled stack for a link to the build's own stack, and otherwise a `StackImportPrompt` with
 the stack's name and whether it is unsigned, names a URL reached without TLS, or is on the bundled stack's TLD. A
 refusal stores no record and is a `StackImportError`, which on the web is an `Error` with a `kind`. When the person
-declines, the host deletes the storage, which `BundledStack.storageName` names on native. An imported stack's chains get
-ids that are safe in file names.
+declines, the host deletes the storage, which `BundledStack.storageName` names on native. A start on an imported stack
+can fail with the new `NativeRuntimeConfigError` cases `NotImported` and `ImportsNotAccepted`. An imported stack's
+chains get ids that are safe in file names.

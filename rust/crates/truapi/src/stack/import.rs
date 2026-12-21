@@ -176,7 +176,9 @@ impl BuildConfig {
 	/// Starts from the copy `records` holds. When it holds none, or one the
 	/// core cannot run that names no reserved value, fetches the descriptor
 	/// through `fetcher` and stores it. That copy pins the stack, so an import
-	/// that cannot read `records` fails rather than fetch another one. The
+	/// that cannot read `records` fails rather than fetch another one. A
+	/// stored copy this import would refuse is fetched again first, under the
+	/// rules of a refresh, since its publisher may have renewed the stack. The
 	/// stack is held to
 	/// [`ReservedValuesPolicy::for_imports`](super::ReservedValuesPolicy::for_imports)
 	/// of the build's policy and refused past its `expiresAt`. A native import
@@ -210,28 +212,34 @@ impl BuildConfig {
 			.await
 			.map_err(|reason| StackError::RecordUnreadable { reason })?;
 		let now = refresh::unix_now(&SystemClock);
-		let (source, fetched) =
-			match StackSource::import(&pointer, stored.as_deref(), &policy, now)? {
-				Some(source) => (source, None),
-				None => {
-					let (source, record) = refresh::fetch_first_copy(
-						pointer.clone(),
-						policy,
-						fetcher,
-						timer,
-						&SystemClock,
-					)
-					.await?;
-					(source, Some(record))
-				},
-			};
-		if source.status().expired {
-			return Err(StackImportError::Expired);
-		}
-		#[cfg(not(target_arch = "wasm32"))]
-		source.next_start_services()?;
-		if let Some(record) = fetched {
-			let check = source.replace_check(&record);
+		let import_stored =
+			|record: Option<&[u8]>| StackSource::import(&pointer, record, &policy, now);
+		let (source, fetched) = match import_stored(stored.as_deref())? {
+			Some(source) if refuse_unoffered(&source).is_ok() => (source, None),
+			Some(mut source) => {
+				let newer =
+					refresh::fetch_newer_copy(&mut source, fetcher, timer, &SystemClock).await;
+				let renewed = match &newer {
+					Some((record, _)) => import_stored(Some(record))?,
+					None => None,
+				};
+				(renewed.unwrap_or(source), newer)
+			},
+			None => {
+				let (source, record) = refresh::fetch_first_copy(
+					pointer.clone(),
+					policy.clone(),
+					fetcher,
+					timer,
+					&SystemClock,
+				)
+				.await?;
+				let check = source.replace_check(&record);
+				(source, Some((record, check)))
+			},
+		};
+		refuse_unoffered(&source)?;
+		if let Some((record, check)) = fetched {
 			let write = records.write_stack_record(&stack_id, record, check);
 			refresh::within_store_timeout(write, timer)
 				.await
@@ -258,6 +266,17 @@ impl BuildConfig {
 		)
 		.await
 	}
+}
+
+/// Refuses a stack a host does not offer: one past its `expiresAt`, and on
+/// native one that lacks a service the host's own features need.
+fn refuse_unoffered(source: &StackSource) -> Result<(), StackImportError> {
+	if source.status().expired {
+		return Err(StackImportError::Expired);
+	}
+	#[cfg(not(target_arch = "wasm32"))]
+	source.next_start_services()?;
+	Ok(())
 }
 
 #[cfg(test)]
