@@ -8,7 +8,7 @@ final class MockJSEngine: JSEngineProtocol, @unchecked Sendable {
     private(set) var deviceCapabilityHandler: JSDeviceCapabilityHandler?
     private(set) var mediaHandlerWasInstalledAtInitialization = false
     var moduleLoadFails = false
-    var onInitialize: (@Sendable () async -> Void)?
+    var onInitialize: (@Sendable () async throws -> Void)?
     var onDestroy: (@Sendable () async -> Void)?
     private var handlers: [String: JSNativeHandler] = [:]
 
@@ -17,7 +17,7 @@ final class MockJSEngine: JSEngineProtocol, @unchecked Sendable {
     func initialize(with scripts: [JSEngineScript]) async throws {
         mediaHandlerWasInstalledAtInitialization = deviceCapabilityHandler != nil
         initializedScripts = scripts
-        await onInitialize?()
+        try await onInitialize?()
     }
 
     func evaluate(_ script: String) async throws -> Any? {
