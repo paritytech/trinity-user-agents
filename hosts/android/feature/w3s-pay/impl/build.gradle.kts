@@ -22,7 +22,5 @@ dependencies {
     implementation(project(":feature:coinage:api"))
     implementation(project(":feature:statement-store:api"))
 
-    implementation(project(":tools:remoteconfig:api"))
-
     testImplementation(project(":test-shared"))
 }
