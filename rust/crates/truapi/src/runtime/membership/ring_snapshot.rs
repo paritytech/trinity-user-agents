@@ -2,7 +2,9 @@
 
 use subxt::{ext::scale_decode::DecodeAsType, utils::H256};
 
-use super::RingVrfPublicKey;
+use super::{
+	MembershipProofError, RingVrfMultiContextProof, RingVrfProof, RingVrfPublicKey, RingVrfSigner,
+};
 use crate::runtime::vrf;
 
 /// A collection of the members pallet, by its 32-byte identifier.
@@ -59,4 +61,42 @@ pub struct RingSnapshot {
 	pub members: Vec<RingVrfPublicKey>,
 	/// The block the ring was read at.
 	pub at: H256,
+}
+
+impl RingSnapshot {
+	/// A proof over `message` in `context` that the signer's key is one of
+	/// [`Self::members`].
+	///
+	/// Fails with [`MembershipProofError::NotMember`] when the ring does not
+	/// hold the key, without asking the signer to prove.
+	pub fn create_proof(
+		&self,
+		signer: &dyn RingVrfSigner,
+		context: &[u8; 32],
+		message: &[u8],
+	) -> Result<RingVrfProof, MembershipProofError> {
+		self.require_member(signer.member_key()?)?;
+		Ok(signer.create_proof(&self.members, self.exponent, context, message)?)
+	}
+
+	/// Like [`Self::create_proof`], but one proof covers every context of
+	/// `contexts`.
+	pub fn create_multi_context_proof(
+		&self,
+		signer: &dyn RingVrfSigner,
+		contexts: &[[u8; 32]],
+		message: &[u8],
+	) -> Result<RingVrfMultiContextProof, MembershipProofError> {
+		self.require_member(signer.member_key()?)?;
+		Ok(signer.create_multi_context_proof(&self.members, self.exponent, contexts, message)?)
+	}
+
+	/// Fails with [`MembershipProofError::NotMember`] unless the ring holds
+	/// `member`.
+	pub fn require_member(&self, member: RingVrfPublicKey) -> Result<(), MembershipProofError> {
+		if self.members.contains(&member) {
+			return Ok(());
+		}
+		Err(MembershipProofError::NotMember { member, collection: self.collection })
+	}
 }

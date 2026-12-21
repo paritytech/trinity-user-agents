@@ -1,0 +1,158 @@
+use futures::executor::block_on;
+
+use super::*;
+use crate::runtime::membership::{
+	RingExponent, RingVrfMultiContextProof,
+	testing::{
+		BEST_BLOCK, COLLECTION, GENESIS, MembersChain, RING_REVISION, distinct_keys,
+		entropy_keys, entropy_signer, included_member, ring,
+	},
+};
+
+const RING_INDEX: u32 = 3;
+const CONTEXT: [u8; 32] = [0x77; 32];
+
+fn selector_at(at: Option<H256>) -> RingSelector {
+	RingSelector { chain: GENESIS, collection: COLLECTION, at }
+}
+
+/// A chain holding, at `block`, ring `ring_index` of the keys of seeds 1 to
+/// 3, with seed 2's key placed in it.
+fn store_ring_with_seed_two(chain: &MembersChain, block: u64, ring_index: u32) {
+	let keys = entropy_keys(&[1, 2, 3]);
+	let mut entries = ring(ring_index, &keys, 3);
+	entries.push(included_member(keys[1], ring_index));
+	chain.store(block, entries);
+}
+
+/// Callers that pass no block read the best head, where a new member
+/// appears first, and a caller that pins a block, as coinage does, reads
+/// exactly that block.
+#[test]
+fn reads_the_ring_at_the_best_head_or_at_the_pinned_block() {
+	let chain = MembersChain::new();
+	store_ring_with_seed_two(&chain, BEST_BLOCK, RING_INDEX);
+	store_ring_with_seed_two(&chain, 4, RING_INDEX + 1);
+	let (prover, signer) = (chain.prover(), entropy_signer(2));
+	let pinned = Some(chain.block_hash(4));
+
+	let at_best = block_on(prover.member_ring(&signer, selector_at(None))).unwrap();
+	let at_pinned = block_on(prover.member_ring(&signer, selector_at(pinned))).unwrap();
+
+	assert_eq!(at_best.ring_index, RING_INDEX);
+	assert_eq!(at_pinned.ring_index, RING_INDEX + 1);
+}
+
+/// A key the pallet places in no ring has nothing to prove in.
+#[test]
+fn a_key_in_no_ring_is_not_a_member() {
+	let chain = MembersChain::new();
+	store_ring_with_seed_two(&chain, BEST_BLOCK, RING_INDEX);
+
+	let error = block_on(chain.prover().member_ring(&entropy_signer(1), selector_at(None)));
+
+	assert!(matches!(error, Err(MembershipProofError::NotMember { .. })), "{error:?}");
+}
+
+/// A key placed in a ring but past the keys its root commits to cannot be
+/// proved yet: the chain verifies against the root.
+#[test]
+fn a_key_past_the_included_keys_is_not_a_member() {
+	let chain = MembersChain::new();
+	let keys = entropy_keys(&[1, 2, 3]);
+	let mut entries = ring(RING_INDEX, &keys, 2);
+	entries.push(included_member(keys[2], RING_INDEX));
+	chain.store(BEST_BLOCK, entries);
+
+	let error = block_on(chain.prover().member_ring(&entropy_signer(3), selector_at(None)));
+
+	assert!(matches!(error, Err(MembershipProofError::NotMember { .. })), "{error:?}");
+}
+
+/// The verifier needs the ring index and revision the proof was made in.
+#[test]
+fn a_proof_names_the_ring_and_revision_it_was_made_in() {
+	let chain = MembersChain::new();
+	store_ring_with_seed_two(&chain, BEST_BLOCK, RING_INDEX);
+	let signer = entropy_signer(2);
+
+	let made = block_on(chain.prover().create_ring_vrf_proof(
+		&signer,
+		selector_at(None),
+		&CONTEXT,
+		b"message",
+	))
+	.unwrap();
+
+	assert_eq!(made.ring_index, RING_INDEX);
+	assert_eq!(made.ring_revision, RING_REVISION);
+	assert_eq!(made.proof.alias, signer.alias(&CONTEXT).unwrap());
+}
+
+/// Coinage proves many vouchers against one snapshot. A voucher the ring
+/// does not hold must fail before its signer spends time on a proof.
+#[test]
+fn a_snapshot_refuses_a_signer_it_does_not_hold_without_proving() {
+	let chain = MembersChain::new();
+	store_ring_with_seed_two(&chain, BEST_BLOCK, RING_INDEX);
+	let snapshot =
+		block_on(chain.prover().member_ring(&entropy_signer(2), selector_at(None))).unwrap();
+	let outsider = UnprovingSigner(distinct_keys(1)[0]);
+
+	let error = snapshot.create_proof(&outsider, &CONTEXT, b"message");
+
+	assert!(matches!(error, Err(MembershipProofError::NotMember { .. })), "{error:?}");
+}
+
+/// A product names the members pallet's instance in its ring location; a
+/// location naming another pallet is no ring of this chain.
+#[test]
+fn a_ring_location_must_name_the_members_pallet() {
+	let chain = MembersChain::new();
+	let location = |instance: u8| RingLocation {
+		chain_id: GENESIS.0,
+		junctions: vec![
+			RingLocationJunction::PalletInstance(instance),
+			RingLocationJunction::CollectionId(COLLECTION.0.to_vec()),
+		],
+	};
+
+	let members = block_on(chain.prover().ring_selector(&location(67))).unwrap();
+	let other = block_on(chain.prover().ring_selector(&location(68)));
+
+	assert_eq!(members, selector_at(None));
+	assert!(matches!(other, Err(MembershipProofError::UnknownRingLocation)), "{other:?}");
+}
+
+/// A signer that holds `key` and fails the test if asked to prove.
+struct UnprovingSigner(RingVrfPublicKey);
+
+impl RingVrfSigner for UnprovingSigner {
+	fn member_key(&self) -> Result<RingVrfPublicKey, RingVrfSignerError> {
+		Ok(self.0)
+	}
+
+	fn alias(&self, _context: &[u8; 32]) -> Result<[u8; 32], RingVrfSignerError> {
+		panic!("the snapshot must not ask for an alias")
+	}
+
+	fn create_proof(
+		&self,
+		_ring: &[RingVrfPublicKey],
+		_exponent: RingExponent,
+		_context: &[u8; 32],
+		_message: &[u8],
+	) -> Result<RingVrfProof, RingVrfSignerError> {
+		panic!("the snapshot must not prove for a key it does not hold")
+	}
+
+	fn create_multi_context_proof(
+		&self,
+		_ring: &[RingVrfPublicKey],
+		_exponent: RingExponent,
+		_contexts: &[[u8; 32]],
+		_message: &[u8],
+	) -> Result<RingVrfMultiContextProof, RingVrfSignerError> {
+		panic!("the snapshot must not prove for a key it does not hold")
+	}
+}

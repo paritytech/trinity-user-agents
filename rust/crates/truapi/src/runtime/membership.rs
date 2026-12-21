@@ -1,11 +1,13 @@
 //! Ring membership: the rings of the members pallet, and ring-VRF proofs that
 //! a key belongs to one.
 //!
-//! [`MembersStorage`] reads a collection's rings at one block, and a
-//! [`RingSnapshot`] holds one ring as its root commits to it.
+//! [`MembershipProver`] is the entry point. It finds the ring whose root
+//! commits to a [`RingVrfSigner`]'s key, through [`MembersStorage`], and the
+//! signer proves in the resulting [`RingSnapshot`].
 
 mod members_entries;
 mod members_storage;
+mod membership_prover;
 mod ring_snapshot;
 mod ring_vrf_signer;
 
@@ -14,4 +16,10 @@ mod testing;
 
 pub use members_storage::{MembersReadError, MembersStorage};
 pub use ring_snapshot::{RingCollectionId, RingExponent, RingSnapshot};
-pub use ring_vrf_signer::RingVrfPublicKey;
+pub use membership_prover::{
+	MembershipProofError, MembershipProver, RingSelector, RingVrfMembershipProof,
+};
+pub use ring_vrf_signer::{
+	EntropyRingVrfSigner, RingVrfMultiContextProof, RingVrfProof, RingVrfPublicKey, RingVrfSigner,
+	RingVrfSignerError,
+};

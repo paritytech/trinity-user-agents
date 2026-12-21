@@ -21,6 +21,7 @@ pub const DOMAIN_2E12: u32 = 1 << 12;
 pub const DOMAIN_2E16: u32 = 1 << 16;
 
 /// Ring-VRF operations, from [`load`].
+#[derive(Clone, Copy)]
 pub struct Vrf(());
 
 /// Ring-VRF operations, which native builds link in.

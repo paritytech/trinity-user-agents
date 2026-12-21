@@ -3,14 +3,20 @@
 
 use std::sync::{Arc, Mutex};
 
+use futures::executor::block_on;
 use parity_scale_codec::Encode;
 use sp_crypto_hashing::{blake2_128, twox_64, twox_128};
 use subxt::utils::H256;
+use zeroize::Zeroizing;
 
-use super::{MembersStorage, RingCollectionId, RingVrfPublicKey};
+use super::{
+	EntropyRingVrfSigner, MembersStorage, MembershipProver, RingCollectionId, RingVrfPublicKey,
+	RingVrfSigner,
+};
 use crate::{
 	chain::{Node, serve},
 	chain_runtime::ChainRuntime,
+	runtime::vrf,
 	test_support::PEOPLE_METADATA_WITH_CLEAR,
 };
 
@@ -49,6 +55,11 @@ impl MembersChain {
 	/// The reader over this chain.
 	pub fn storage(&self) -> MembersStorage {
 		MembersStorage::new(Arc::new(self.chain.clone()))
+	}
+
+	/// The prover over this chain, reading the best head from it.
+	pub fn prover(&self) -> MembershipProver {
+		MembershipProver::new(self.storage(), Arc::new(self.chain.clone()))
 	}
 
 	/// The hash of block `number`.
@@ -162,4 +173,15 @@ fn blake2_128_concat(key: &[u8]) -> Vec<u8> {
 
 fn twox_64_concat(key: &[u8]) -> Vec<u8> {
 	[twox_64(key).as_slice(), key].concat()
+}
+
+/// A signer for the real key derived from entropy `[seed; 32]`.
+pub fn entropy_signer(seed: u8) -> EntropyRingVrfSigner {
+	let vrf = block_on(vrf::load()).expect("native builds link the ring-VRF operations");
+	EntropyRingVrfSigner::new(Zeroizing::new([seed; 32]), vrf)
+}
+
+/// The real public keys of [`entropy_signer`] for each of `seeds`.
+pub fn entropy_keys(seeds: &[u8]) -> Vec<RingVrfPublicKey> {
+	seeds.iter().map(|seed| entropy_signer(*seed).member_key().expect("a member key")).collect()
 }
