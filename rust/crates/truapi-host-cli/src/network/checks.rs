@@ -1,7 +1,7 @@
 //! What the CLI checks of a resolved network before a command runs: on the
 //! light client whether each light spec is the one the descriptor names, and
-//! over RPC whether each endpoint reports the genesis it is
-//! routed as, whether People reports the network's TLD as its
+//! over RPC whether the endpoint picked for each chain reports the genesis it
+//! is routed as, whether People reports the network's TLD as its
 //! `NetworkSuffix`, and whether an endpoint with one of Polkadot's genesis
 //! hashes serves a fork rather than Polkadot itself.
 
@@ -15,12 +15,12 @@ use super::{
 };
 use crate::chain::{MissingSpec, StackLightClient};
 
-/// The checks of `stack`: over RPC every endpoint and People's
-/// `NetworkSuffix` are checked, on the light client every light spec is, and
-/// on either backend every endpoint with one of Polkadot's genesis hashes is
-/// compared with real Polkadot. Fails when such an endpoint does not show it
-/// serves a fork; otherwise the outcome of the endpoint checks, which a newer
-/// copy of the descriptor may resolve.
+/// The checks of `stack`: over RPC the endpoint picked for each chain and
+/// People's `NetworkSuffix` are checked, on the light client every light spec
+/// is, and on either backend each picked endpoint with one of Polkadot's
+/// genesis hashes is compared with real Polkadot. Fails when such an endpoint
+/// does not show it serves a fork; otherwise the outcome of the endpoint
+/// checks, which a newer copy of the descriptor may resolve.
 pub async fn verify_chains(stack: &Stack) -> Result<Result<()>> {
 	let polkadot_chains = polkadot_chains(stack);
 	let reachable = async {
