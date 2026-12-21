@@ -72,6 +72,7 @@ final class ServiceCoordinator {
     let networkStatusService: NetworkStatusProviding
     let chainStatusProvider: ChainStatusProviding
     let truapiRuntimeProvider: TrUAPIHostRuntimeProviding
+    let stackNotices: StackNoticePresenter
     /// Held rather than looked up, so the session that started the Pocket is
     /// the one that stops it. Nil in a build without the products feature.
     let pocket: ProductPocketService
@@ -119,6 +120,7 @@ final class ServiceCoordinator {
         networkStatusService: NetworkStatusProviding,
         chainStatusProvider: ChainStatusProviding,
         truapiRuntimeProvider: TrUAPIHostRuntimeProviding,
+        stackNotices: StackNoticePresenter,
         pocket: ProductPocketService,
         logger: LoggerProtocol
     ) {
@@ -150,6 +152,7 @@ final class ServiceCoordinator {
         self.networkStatusService = networkStatusService
         self.chainStatusProvider = chainStatusProvider
         self.truapiRuntimeProvider = truapiRuntimeProvider
+        self.stackNotices = stackNotices
         self.pocket = pocket
         self.logger = logger
         self.paymentsSupport = paymentsSupport
@@ -162,7 +165,7 @@ extension ServiceCoordinator: ServiceCoordinatorProtocol {}
 extension ServiceCoordinator {
     @MainActor
     // swiftlint:disable:next function_body_length
-    static func createDefault(spaFlowState: SPAFlowState) -> ServiceCoordinator? {
+    static func createDefault(spaFlowState: SPAFlowState, stackNotices: StackNoticeModule) -> ServiceCoordinator? {
         let walletRepo: WalletManagerRepositoryProtocol = .shared
 
         // The dashboard is only reachable when the build has a TLD, which built-in accounts derive under.
@@ -247,6 +250,7 @@ extension ServiceCoordinator {
             fundingHandler: fundingService,
             coreRemoteConfig: FirebaseApplicationService.shared.coreRemoteConfig,
             remoteConfig: FirebaseFacade.shared,
+            stackNotices: stackNotices.statuses,
             logger: logger
         )
         let workerRuntimeProvider = ProductWorkerRuntimeProvider(host: truapiRuntimeProvider)
@@ -432,6 +436,7 @@ extension ServiceCoordinator {
             networkStatusService: networkStatusService,
             chainStatusProvider: chainStatusProvider,
             truapiRuntimeProvider: truapiRuntimeProvider,
+            stackNotices: stackNotices.presenter,
             pocket: pocket,
             logger: logger
         )

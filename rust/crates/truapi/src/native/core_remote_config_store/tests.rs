@@ -19,7 +19,7 @@ struct Storage {
 
 impl Storage {
 	fn check(&self, key: &[u8], operation: &str) -> Result<(), HostRejection> {
-		assert_eq!(key, [21], "only the Remote Config slot belongs to these edits");
+		assert_eq!(key, [22], "only the Remote Config slot belongs to these edits");
 		if *self.failure.lock().unwrap() == Some(operation) {
 			return Err(HostRejection::Rejected { reason: operation.to_owned() });
 		}

@@ -162,6 +162,7 @@ struct TrUAPIHostRuntimeProviderConfigTests {
             workerEngine: NoWorkerEngine(),
             fundingHandler: FundingService(logger: MockLogger()),
             coreRemoteConfig: CoreRemoteConfigStore.open(storage: nil),
+            stackNotices: makeStackNoticeInteractor(),
             logger: Logger.shared
         )
     }
