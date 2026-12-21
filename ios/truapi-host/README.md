@@ -115,7 +115,9 @@ The core takes every chain it uses from the descriptor, and answers products'
 chain info queries from its `chains` and `network`. The descriptor's TLD is the
 one the wallet's reserved identities derive under. An invalid stack makes
 `TrUAPIHostRuntime(bridge:runtimeConfig:workerEngine:)` throw
-`NativeRuntimeConfigError.Invalid(reason:)`.
+`NativeRuntimeConfigError.Invalid(reason:)`. With `imported` set it throws
+`NotImported` when no copy of that stack is stored, and `ImportsNotAccepted`
+when the build does not accept imports.
 
 Before an imported stack first runs, `importStack(stack:databaseDirectory:fetcher:)`
 fetches its descriptor through a `NativeStackFetcher`, stores the first copy in

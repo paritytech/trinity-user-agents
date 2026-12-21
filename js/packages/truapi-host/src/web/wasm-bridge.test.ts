@@ -590,8 +590,8 @@ suite("real WASM core ↔ createMockHost bridge", () => {
         return { status: 200, body };
       },
     };
-    const kindOf = (stack: BundledStack, storage = {}) =>
-      importStack({ ...callbacks, ...storage }, stack).then(
+    const kindOf = (stack: BundledStack, replaced = {}) =>
+      importStack({ ...callbacks, ...replaced }, stack).then(
         () => "imported",
         (error: StackImportError) => [error.kind, error.message.split(":")[0]],
       );
@@ -609,6 +609,10 @@ suite("real WASM core ↔ createMockHost bridge", () => {
     expect(
       await Promise.all([
         kindOf({ ...importing(paseoLink), descriptor: new Uint8Array() }),
+        // The host passed no fetch, so trying again later cannot help.
+        kindOf(importing(unsignedLink(runnableUrl)), {
+          fetchStackDescriptor: undefined,
+        }),
         kindOf(importing("not a link")),
         kindOf(release),
         kindOf(
@@ -628,6 +632,7 @@ suite("real WASM core ↔ createMockHost bridge", () => {
         }),
       ]),
     ).toEqual([
+      ["invalid", "importStack"],
       ["invalid", "importStack"],
       ["invalidLink", "importStack"],
       ["importsNotAccepted", "importStack"],

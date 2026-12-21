@@ -266,9 +266,7 @@ impl StackRefresh {
 		clock: Box<dyn Clock>,
 	) -> Result<Self, StackError> {
 		reserved_values.refuse_extras_that_reserve_nothing()?;
-		let stored = read_record(records.as_ref(), &pointer.stack_id(), &*timer)
-			.await
-			.map_err(|reason| StackError::RecordUnreadable { reason })?;
+		let stored = read_record(records.as_ref(), &pointer.stack_id(), &*timer).await?;
 		let now = unix_now(clock.as_ref());
 		let source = StackSource::import(&pointer, stored.as_deref(), &reserved_values, now)?
 			.ok_or(StackError::NotImported)?;
@@ -680,27 +678,31 @@ async fn stored_record(
 ) -> Option<Vec<u8>> {
 	read_record(records, stack_id, timer)
 		.await
-		.inspect_err(|reason| tracing::warn!("stored stack descriptor could not be read: {reason}"))
+		.inspect_err(|error| tracing::warn!("{error}"))
 		.ok()
 		.flatten()
 }
 
 /// The record `records` holds for `stack_id`, or `None` when there is none.
 ///
-/// Fails with the reason when it cannot be read, or is not read within
-/// [`RECORD_READ_TIMEOUT`].
+/// Fails with [`StackError::RecordUnreadable`] when it cannot be read, or is
+/// not read within [`RECORD_READ_TIMEOUT`].
 pub async fn read_record(
 	records: &dyn StackRecords,
 	stack_id: &str,
 	timer: &dyn Timer,
-) -> Result<Option<Vec<u8>>, String> {
+) -> Result<Option<Vec<u8>>, StackError> {
 	let read = records.read_stack_record(stack_id);
 	// Started only if the read is still out, so a read that answers at once
 	// leaves no wait behind.
 	let read_timeout = Box::pin(async { timer.sleep(RECORD_READ_TIMEOUT).await });
 	match select(read, read_timeout).await {
-		Either::Left((stored, _)) => stored.map_err(|error| error.reason),
-		Either::Right(_) => Err(format!("no answer within {}s", RECORD_READ_TIMEOUT.as_secs())),
+		Either::Left((stored, _)) => {
+			stored.map_err(|error| StackError::RecordUnreadable { reason: error.reason })
+		},
+		Either::Right(_) => Err(StackError::RecordUnreadable {
+			reason: format!("no answer within {}s", RECORD_READ_TIMEOUT.as_secs()),
+		}),
 	}
 }
 
@@ -724,6 +726,11 @@ pub async fn fetch_first_copy(
 /// Fetches the copy the publisher of `source`'s stack serves now, held to
 /// `source`'s rules. Returns the record to store and the check for storing it,
 /// or `None` when the fetch leaves the stored record as it is.
+///
+/// Leaves the stored copy's `ETag` out of the request. A browser fails a
+/// request with `If-None-Match` when the server's CORS does not allow that
+/// header, and an import that then fails stores nothing, so every retry would
+/// fail the same way.
 #[must_use = "the record is the copy the next start reads"]
 pub async fn fetch_newer_copy(
 	source: &mut StackSource,
@@ -731,7 +738,8 @@ pub async fn fetch_newer_copy(
 	timer: &dyn Timer,
 	clock: &dyn Clock,
 ) -> Option<(Vec<u8>, ReplaceCheck)> {
-	let request = source.forced_fetch(unix_now(clock))?;
+	let FetchRequest { url, .. } = source.forced_fetch(unix_now(clock))?;
+	let request = FetchRequest { url, if_none_match: None };
 	let response = fetcher::ask(fetcher, descriptor_request(request), timer).await;
 	let record = source.fetched(served(&response), unix_now(clock))?;
 	let check = source.replace_check(&record);

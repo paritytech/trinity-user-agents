@@ -123,9 +123,10 @@ export interface StackImportPrompt {
   unsigned: boolean;
   /**
    * The link or a URL the descriptor names, such as a chain RPC endpoint, a spec
-   * file or a service, is `http` or `ws`, so it is reached without TLS. Someone
-   * on the same network can then change what it serves, and for an unsigned
-   * stack that includes the descriptor itself.
+   * file or a service, is `http` or `ws`, so it is reached without TLS. A
+   * fork's source does not count, since it is another stack's descriptor.
+   * Someone on the same network can then change what the URL serves, and for an
+   * unsigned stack that includes the descriptor itself.
    */
   localUnencrypted: boolean;
   /**
@@ -149,8 +150,8 @@ export type StackImport =
  * Why `importStack` rejected: what the host passed is refused, the link is not
  * a stack link, the build does not accept imports, the descriptor could not be
  * fetched, the stack cannot run, it is past its `expiresAt` and the core got no
- * renewed copy, its first copy was not stored, or core storage could not be
- * read.
+ * renewed copy, the copy it fetched was not stored, or core storage could not
+ * be read.
  */
 export type StackImportErrorKind =
   | "invalid"
@@ -171,7 +172,7 @@ export interface StackImportError extends Error {
 export interface StackFetchRequest {
   /** The URL to fetch. Send a `GET` and do not follow redirects. */
   url: string;
-  /** The `ETag` to send as `If-None-Match`, when the core holds one. */
+  /** The `ETag` to send as `If-None-Match`, absent to fetch without one. */
   ifNoneMatch?: string;
   /**
    * The largest body the core takes. Stop reading once a body passes it: the

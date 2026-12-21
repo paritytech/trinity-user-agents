@@ -18,7 +18,7 @@ pub struct HostChain {
 	/// [`AppIds::chain_id`] gives it: the id the build config's `chainIds`
 	/// gives the chain's role, such as `release-people`, or else
 	/// `<stack id>/<role>`, or for a stack a person imported a file-safe
-	/// `stack-<hex>` name made from that.
+	/// `stack-<hex>` name made from the stack id and the role.
 	pub chain_id: String,
 	/// The chain's genesis hash.
 	pub genesis_hash: [u8; 32],

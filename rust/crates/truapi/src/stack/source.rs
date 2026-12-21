@@ -45,7 +45,7 @@ const MISMATCH_REFRESH_MAX_AGE_SECS: u64 = 5 * 60;
 pub struct StackFetchRequest {
 	/// The URL to fetch.
 	pub url: String,
-	/// The `ETag` to send as `If-None-Match`, when the core holds one.
+	/// The `ETag` to send as `If-None-Match`, or `None` to fetch without one.
 	pub if_none_match: Option<String>,
 	/// The largest body the core takes. Stop reading once a body passes it:
 	/// the core refuses a longer body, so the rest only costs memory.

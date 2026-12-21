@@ -83,15 +83,19 @@ impl AppIds {
 	}
 
 	/// The id the chain in `role` of the stack `stack_id` is kept under: the
-	/// one [`Self::chains`] gives the role, or else `<stack id>/<role>`, which
-	/// becomes its [`stack_storage_name`] for a stack a person imported. No
-	/// two roles or stacks share one.
+	/// one [`Self::chains`] gives the role, or else `<stack id>/<role>`. For a
+	/// stack a person imported it is the [`stack_storage_name`] of the stack
+	/// id, a NUL and the role. A stack id is a key or a normalised URL and
+	/// never holds a NUL, so no two roles or imported stacks share one.
 	pub fn chain_id(&self, stack_id: &str, role: &str) -> String {
 		if let Some(listed) = self.chains.get(role) {
 			return listed.clone();
 		}
-		let stack_and_role = format!("{stack_id}/{role}");
-		if self.imported { stack_storage_name(&stack_and_role) } else { stack_and_role }
+		if self.imported {
+			stack_storage_name(&format!("{stack_id}\0{role}"))
+		} else {
+			format!("{stack_id}/{role}")
+		}
 	}
 
 	/// Chain ids, from the config's `chainIds`, no two of them the same. A

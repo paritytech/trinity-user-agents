@@ -173,8 +173,8 @@ impl<D> From<UnservedProduct> for CallError<D> {
 /// protected, and a host restarts for a service in [`StackServices`]. It can
 /// also change `network`, `generation`, `validUntil` and `expiresAt`: a new
 /// `network` or `generation` makes the host restart, and a copy past
-/// `expiresAt` marks the stack expired. The core reads none of the other
-/// fields, such as `name`.
+/// `expiresAt` marks the stack expired. It can change `name` too, which the
+/// core only shows. The core reads none of the other fields, such as `id`.
 ///
 /// The core refuses a policy that would reserve less than it says: `allowed`
 /// together with extra values, which the allowed stack may name anyway, and
@@ -482,10 +482,10 @@ pub enum StackError {
 	/// the stack before it first runs it.
 	#[display("the imported stack has no stored copy the core can run; import it first")]
 	NotImported,
-	/// The record of an imported stack could not be read, or was not read
-	/// within a few seconds, so the core cannot tell whether the stack was
+	/// A stack's record could not be read, or was not read within a few
+	/// seconds. For an imported stack the core then cannot tell whether it was
 	/// imported.
-	#[display("the imported stack's stored copy could not be read: {reason}")]
+	#[display("the stack's stored copy could not be read: {reason}")]
 	RecordUnreadable {
 		/// The store's error, or the wait that passed.
 		reason: String,

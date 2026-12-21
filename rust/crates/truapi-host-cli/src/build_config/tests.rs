@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::bail;
 use serde_json::{Value, json};
-use trinity_stack::{DEFAULT_LINK_BASE, known_stack};
+use trinity_stack::{DEFAULT_LINK_BASE, Pointer, known_stack};
 
 use super::*;
 
@@ -27,6 +27,7 @@ fn parse(config: &Value) -> Result<BuildConfig> {
 #[derive(Debug, PartialEq)]
 struct Known {
 	stack: String,
+	accepts_imports: bool,
 	chain_ids: BTreeMap<String, String>,
 	payment_asset_ids: BTreeMap<String, u32>,
 }
@@ -41,8 +42,11 @@ fn check_known(path: &Path) -> Result<Known> {
 	}
 	check(&config, &fs::read(path.with_file_name(config.descriptor_file_name()))?)?;
 	let app_ids = config.app_ids();
+	let another_stack = Pointer::new("https://another.test.invalid/stack.json", None)?;
+	let another_link = another_stack.to_link(DEFAULT_LINK_BASE);
 	Ok(Known {
 		stack: name.to_owned(),
+		accepts_imports: config.imported_pointer(Some(&another_link)).is_ok(),
 		chain_ids: app_ids.chains().clone(),
 		payment_asset_ids: app_ids.payment_asset().clone(),
 	})
@@ -56,8 +60,10 @@ fn check_known(path: &Path) -> Result<Known> {
 /// chain ids its apps already store data under, which `KnownChainId` in the
 /// iOS app and `ChainIds` in the Android app name, and the ids the apps keep
 /// the payment asset under in those chains' entries, which `SupportedAssets`
-/// in the iOS app names. `expiresAt` is left out, or every pull request would
-/// fail on the day a copy expires.
+/// in the iOS app names. Only the testnet builds accept imported stacks: a
+/// release build holds production seeds, and an imported stack's publisher
+/// decides what its trusted products are. `expiresAt` is left out, or every
+/// pull request would fail on the day a copy expires.
 #[test]
 fn test_stacks_build_configs() {
 	let stacks = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../stacks");
@@ -86,6 +92,7 @@ fn test_stacks_build_configs() {
 		(
 			"nightly.build.json",
 			"paseo-next-v2",
+			true,
 			chain_ids([
 				("Relay", "nightly-relay"),
 				("AssetHub", "nightly-ah"),
@@ -97,6 +104,7 @@ fn test_stacks_build_configs() {
 		(
 			"preview.build.json",
 			"previewnet",
+			true,
 			chain_ids([
 				("Relay", "preview-relay"),
 				("AssetHub", "preview-ah"),
@@ -108,6 +116,7 @@ fn test_stacks_build_configs() {
 		(
 			"release.build.json",
 			"polkadot",
+			false,
 			chain_ids([
 				("Relay", "release-relay"),
 				("AssetHub", "release-ah"),
@@ -117,8 +126,9 @@ fn test_stacks_build_configs() {
 			payment_asset_ids(1),
 		),
 	]
-	.map(|(file, stack, chain_ids, payment_asset_ids)| {
-		(file.to_owned(), Ok(Known { stack: stack.to_owned(), chain_ids, payment_asset_ids }))
+	.map(|(file, stack, accepts_imports, chain_ids, payment_asset_ids)| {
+		let stack = stack.to_owned();
+		(file.to_owned(), Ok(Known { stack, accepts_imports, chain_ids, payment_asset_ids }))
 	});
 	assert_eq!(checked, expected);
 }

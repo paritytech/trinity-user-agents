@@ -33,11 +33,11 @@ pub struct StackImportPrompt {
 	pub unsigned: bool,
 	/// Whether the link or any URL the descriptor names is `http` or `ws`, so
 	/// it is reached without TLS: chain RPC endpoints, light and full spec
-	/// files, services and the fork source. A link allows `http` only for a
-	/// private IP address. Someone on the same network can then read and
-	/// change what those URLs serve. For an unsigned stack that includes the
-	/// descriptor itself; a signed descriptor still verifies under the link's
-	/// key.
+	/// files and services. A fork's source does not count, since it is another
+	/// stack's descriptor. A link allows `http` only for a private IP address.
+	/// Someone on the same network can then read and change what those URLs
+	/// serve. For an unsigned stack that includes the descriptor itself; a
+	/// signed descriptor still verifies under the link's key.
 	pub local_unencrypted: bool,
 	/// Whether the stack uses the TLD of the stack the build ships. Accounts
 	/// derive from the seed and the TLD, so it then sees the same accounts.
@@ -58,8 +58,7 @@ impl StackImportPrompt {
 			chain.rpc.iter().chain(specs.into_iter().flatten().map(|spec| &spec.url))
 		});
 		let service_urls = descriptor.services.iter().flat_map(|service| &service.urls);
-		let fork_url = descriptor.fork.iter().map(|fork| &fork.of.url);
-		let mut descriptor_urls = chain_urls.chain(service_urls).chain(fork_url);
+		let mut descriptor_urls = chain_urls.chain(service_urls);
 		Self {
 			name: sanitize_for_display(&descriptor.name, MAX_PROMPT_NAME_CHARS).unwrap_or_default(),
 			unsigned: pointer.key().is_none(),
@@ -116,8 +115,10 @@ pub enum StackImportError {
 	/// not be reached, and then trying again later may work.
 	#[display("the stack's descriptor expired")]
 	Expired,
-	/// The first copy could not be stored, or was not stored within half a
-	/// minute, so no later start could open it.
+	/// The fetched copy could not be stored, or was not stored within half a
+	/// minute. After a first import a later start may find no copy to open.
+	/// When the copy was to renew one an earlier import stored, the host is
+	/// left with that one.
 	#[display("the stack's descriptor could not be stored: {reason}")]
 	NotStored {
 		/// The store's error, or the wait that passed.
@@ -220,9 +221,7 @@ impl BuildConfig {
 			.map_err(|error| StackImportError::Invalid { reason: error.to_string() })?;
 		let policy = self.reserved_values().for_imports();
 		let stack_id = pointer.stack_id();
-		let stored = refresh::read_record(records, &stack_id, timer)
-			.await
-			.map_err(|reason| StackError::RecordUnreadable { reason })?;
+		let stored = refresh::read_record(records, &stack_id, timer).await?;
 		let now = refresh::unix_now(&SystemClock);
 		let import_stored =
 			|record: Option<&[u8]>| StackSource::import(&pointer, record, &policy, now);

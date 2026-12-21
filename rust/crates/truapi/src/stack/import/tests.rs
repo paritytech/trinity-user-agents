@@ -1,7 +1,7 @@
 use std::sync::Mutex;
 
 use futures::FutureExt;
-use trinity_stack::Pointer;
+use trinity_stack::{Pointer, SpecFile};
 use truapi::latest::GenericError;
 
 use super::*;
@@ -31,7 +31,8 @@ fn descriptor_with(tld: &str, people_rpc: &str) -> Descriptor {
 /// judge runs, so each fact it states must follow from the one thing that
 /// makes it true: no key in the link, any URL the link or descriptor names
 /// reached without TLS, or the TLD the build's own stack derives accounts
-/// under.
+/// under. A fork's source is another stack's descriptor, so its URL is no risk
+/// of this one.
 #[test]
 fn the_prompt_states_each_risk_the_stack_carries() {
 	let signed = test_stack_pointer(Some(&[0x11; 32]));
@@ -44,11 +45,12 @@ fn the_prompt_states_each_risk_the_stack_carries() {
 		urls: vec!["HTTP://10.0.0.2/ipfs/".to_owned()],
 		chain_id: None,
 	});
-	let mut http_spec = tls.clone();
-	http_spec.chains[0].full_spec = Some(trinity_stack::SpecFile {
-		url: "http://10.0.0.2/relay.json".to_owned(),
-		sha256: "00".repeat(32),
-	});
+	let http_spec =
+		SpecFile { url: "http://10.0.0.2/relay.json".to_owned(), sha256: "00".repeat(32) };
+	let mut http_full_spec = tls.clone();
+	http_full_spec.chains[0].full_spec = Some(http_spec.clone());
+	let mut http_light_spec = tls.clone();
+	http_light_spec.chains[0].light_spec = Some(http_spec);
 	let mut http_fork = tls.clone();
 	http_fork.fork = Some(trinity_stack::Fork {
 		of: trinity_stack::ForkSource { url: "http://10.0.0.2/stack.json".to_owned(), key: None },
@@ -67,7 +69,8 @@ fn the_prompt_states_each_risk_the_stack_carries() {
 			prompt(&over_http, &tls),
 			prompt(&signed, &descriptor_with("testnet", "WS://10.0.0.2:9944")),
 			prompt(&signed, &http_service),
-			prompt(&signed, &http_spec),
+			prompt(&signed, &http_full_spec),
+			prompt(&signed, &http_light_spec),
 			prompt(&signed, &http_fork),
 			prompt(&signed, &descriptor_with("paseo", "wss://people.test.invalid")),
 		],
@@ -79,6 +82,7 @@ fn the_prompt_states_each_risk_the_stack_carries() {
 			(false, true, false),
 			(false, true, false),
 			(false, true, false),
+			(false, false, false),
 			(false, false, true),
 		]
 	);
@@ -152,20 +156,23 @@ impl StackRecords for TestRecords {
 		&self,
 		_stack_id: &str,
 		record: Vec<u8>,
-		_check: ReplaceCheck,
+		check: ReplaceCheck,
 	) -> Result<(), GenericError> {
 		match self.store {
 			Store::WriteFails => Err("disk full".to_owned().into()),
 			Store::WriteHangs => core::future::pending().await,
 			_ => {
-				*self.record.lock().expect("record mutex poisoned") = Some(record);
+				let mut stored = self.record.lock().expect("record mutex poisoned");
+				if stored.as_ref().is_none_or(|stored| check.replaces(stored)) {
+					*stored = Some(record);
+				}
 				Ok(())
 			},
 		}
 	}
 }
 
-/// A stack server that serves `body` for every fetch.
+/// A stack server that serves `body` for every fetch, with an `ETag`.
 struct Serving {
 	body: Vec<u8>,
 }
@@ -176,7 +183,29 @@ impl StackFetcher for Serving {
 		&self,
 		_request: StackFetchRequest,
 	) -> Result<StackFetchAnswer, GenericError> {
-		Ok(StackFetchAnswer { status: 200, etag: None, location: None, body: self.body.clone() })
+		Ok(StackFetchAnswer {
+			status: 200,
+			etag: Some("\"served\"".to_owned()),
+			location: None,
+			body: self.body.clone(),
+		})
+	}
+}
+
+/// A stack server as a browser sees it when its CORS does not allow
+/// `If-None-Match`: the browser fails every request with that header.
+struct RefusingIfNoneMatch(Serving);
+
+#[async_trait::async_trait]
+impl StackFetcher for RefusingIfNoneMatch {
+	async fn fetch_stack_descriptor(
+		&self,
+		request: StackFetchRequest,
+	) -> Result<StackFetchAnswer, GenericError> {
+		if request.if_none_match.is_some() {
+			return Err("Failed to fetch".to_owned().into());
+		}
+		self.0.fetch_stack_descriptor(request).await
 	}
 }
 
@@ -268,7 +297,7 @@ fn a_host_import_fails_with_no_prompt_when_its_store_does() {
 	};
 	let not_stored = |reason: &str| StackImportError::NotStored { reason: reason.to_owned() };
 	let unreadable = |reason: &str| StackImportError::StorageUnavailable {
-		reason: format!("the imported stack's stored copy could not be read: {reason}"),
+		reason: format!("the stack's stored copy could not be read: {reason}"),
 	};
 
 	assert_eq!(
@@ -396,6 +425,26 @@ fn a_stored_copy_that_would_be_refused_is_renewed_from_its_publisher() {
 			),
 			(Ok("Stored".to_owned()), "Stored".to_owned()),
 		]
+	);
+}
+
+/// A browser fails a request with `If-None-Match` when the server's CORS does
+/// not allow that header. An import that fails stores nothing, so one that sent
+/// the stored copy's `ETag` would fail on every retry while the server has the
+/// renewed copy.
+#[test]
+fn a_stored_copy_is_renewed_from_a_server_that_refuses_a_conditional_fetch() {
+	let mut expired = launchable([0xa1; 32]);
+	expired["expiresAt"] = 1.into();
+	let mut renewed = launchable([0xa1; 32]);
+	renewed["sequence"] = 2.into();
+	renewed["name"] = "Renewed".into();
+	let server = RefusingIfNoneMatch(imported_stack(&renewed).1);
+	let testnet_build = serde_json::json!({ "allowed": false });
+
+	assert_eq!(
+		import_through(&server, testnet_build, &holding(&expired)).map(|prompt| prompt.name),
+		Ok("Renewed".to_owned())
 	);
 }
 

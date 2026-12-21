@@ -206,6 +206,19 @@ fn parse_reads_imports_as_false_unless_set() {
 	assert_eq!([accepts(None), accepts(Some(false)), accepts(Some(true))], [false, false, true]);
 }
 
+/// The apps store a chain's data under its id, so no two chains may share one.
+/// An unsigned stack's id is its URL and a role is any text, so joined with
+/// `/` these two chains would get the same id.
+#[test]
+fn imported_chain_ids_tell_the_stack_from_the_role() {
+	let app_ids = AppIds::for_imports();
+
+	assert_ne!(
+		app_ids.chain_id("https://a.test.invalid/x", "y/z"),
+		app_ids.chain_id("https://a.test.invalid/x/y", "z")
+	);
+}
+
 /// A link to the build's own stack opens it with no prompt in every build,
 /// release included: a signed stack is the same stack under its key at any
 /// URL, and an unsigned one is its URL. Any other stack is an import, which

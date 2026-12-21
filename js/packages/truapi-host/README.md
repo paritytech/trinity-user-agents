@@ -64,7 +64,8 @@ and whose `kind` says why:
 - `expired`: the descriptor is past its `expiresAt`. When an earlier import stored it, the core asked the server for a
   renewed one first, and the server either serves none the core accepts or could not be reached. Trying again later may
   work.
-- `notStored`: the first copy could not be stored, so no later start could open it.
+- `notStored`: the copy it fetched could not be stored. After a first import a later start may find no copy to open. When
+  the copy was to renew a stored one, the stored one still opens.
 - `storageUnavailable`: core storage could not be read, so it may already hold a copy of the stack.
 
 Importing a stack again resolves to the same prompt, so the host remembers which stacks the person confirmed. When they
@@ -105,13 +106,13 @@ as `StackCallbacks`. A `WasmProductRuntime` built on its own starts from the sto
   `mismatches` changes, when a chain's answer changes it. `restartRequired` means a newer copy changes the genesis hash
   of the relay, Asset Hub, People or Bulletin chain, the network, the generation, or a service or contract a native
   host's own features take at launch, such as the DUB or `accountDataStore`, and applies once the runtime is built
-  again. A copy on another TLD than the bundled descriptor is refused, and so is one that changes a field a stack
-  allowed reserved values pins. `lastRefresh` says so. `generation` changes when the stack
-  restarts its chains: key cached chain data by it. `mismatches` lists each chain whose last connection reached one with
-  a different genesis hash from the descriptor's. On a signing host it also lists People's `NetworkSuffix` once the
-  runtime's allowance work has read one that is not the descriptor's `tld`. The suffix is kept in memory only, so a
-  runtime built again lists none until it reads the suffix itself. With `fetchStackDescriptor` it also lists the DUB as
-  `dubAttester` while its attester holds no attestations on People.
+  again. A copy on another TLD than the bundled descriptor, or for an imported stack than the first copy its import
+  stored, is refused, and so is one that changes a field a stack allowed reserved values pins. `lastRefresh` says so.
+  `generation` changes when the stack restarts its chains: key cached chain data by it. `mismatches` lists each chain
+  whose last connection reached one with a different genesis hash from the descriptor's. On a signing host it also lists
+  People's `NetworkSuffix` once the runtime's allowance work has read one that is not the descriptor's `tld`. The suffix
+  is kept in memory only, so a runtime built again lists none until it reads the suffix itself. With
+  `fetchStackDescriptor` it also lists the DUB as `dubAttester` while its attester holds no attestations on People.
 
 After a stack's chains restart from genesis, the same endpoints serve new chains with new genesis hashes. To catch that,
 the core asks every chain connection for its genesis hash before anything else uses it. If the hash is not the
@@ -146,10 +147,16 @@ a worker, `worker-runtime`, that does not pass these callbacks yet and exposes n
 on them sees a refused chain only as failing calls.
 
 Apart from `StackRecord`, the keys the storage callbacks receive do not name the stack. A host that can run more than
-one stack keeps the bundled stack's storage where it is and keeps `coreStorage` and `productStorage` apart for each
-other stack, for example under a prefix made from `stackId(decodeLink(link))` of `@parity/trinity-stack`, where `link`
-is that stack's own `imported` link, so a session, a permission or a product's data stored on one stack is not read on
-another.
+one stack gives each one its own `coreStorage` and `productStorage`, so a session, a permission or a product's data
+stored on one stack is not read on another. That goes for every stack the host bundles as well as for imported ones. It
+can prefix the keys with `stackId(decodeLink(link))` of `@parity/trinity-stack`, where `link` is the one in a bundled
+stack's config or the link of an imported stack. `productStorage.keys` then lists only the keys under that stack's
+prefix and answers them without it. Only one stack may go without a prefix: the one whose data the host already keeps
+that way.
+
+When `importStack` resolves to `{ kind: "bundled" }`, the host drops the link and runs the bundled stack on that stack's
+storage. A host that keeps the link and prefixes by it opens its own stack on empty storage, and the person looks signed
+out.
 
 The test host has no descriptor, so it passes `testStack` instead: an `id` and a `generation`, the network, the TLD and
 each chain's genesis hash, and optionally `hopNodes`, the HOP node URLs that chat media may name. Without `hopNodes` the

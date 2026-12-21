@@ -5736,7 +5736,7 @@ fn an_imported_stack_is_what_every_entry_point_runs() {
 	let database_directory = directory.path().to_string_lossy().into_owned();
 	import(stack.clone(), directory.path(), descriptor).expect("the stack imports");
 	let stack_id = Pointer::from_link(&unsigned_link()).expect("a stack link").stack_id();
-	let people_chain_id = crate::platform::stack_storage_name(&format!("{stack_id}/People"));
+	let people_chain_id = crate::platform::stack_storage_name(&format!("{stack_id}\0People"));
 
 	let runtime = build_runtime(HostRuntimeConfig {
 		stack: stack.clone(),

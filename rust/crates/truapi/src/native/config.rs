@@ -154,9 +154,9 @@ impl BundledStack {
 	/// such as `release-people` for `People`, or else `<stack id>/<role>`. An
 	/// imported stack has no `chainIds`, and its stack id may be a URL, so its
 	/// ids are [`stack_storage_name`](crate::platform::stack_storage_name) of
-	/// `<stack id>/<role>`, safe in a file name. The id holds for every copy
-	/// of the stack, so a host can read it before it reads the launch
-	/// services.
+	/// its stack id, a NUL and the role, safe in a file name. The id holds for
+	/// every copy of the stack, so a host can read it before it reads the
+	/// launch services.
 	///
 	/// Fails with `Invalid` when the config is refused or the imported link
 	/// does not read, and with `ImportsNotAccepted` when the build does not
@@ -438,7 +438,21 @@ impl From<StackError> for NativeRuntimeConfigError {
 			},
 			StackError::NotImported => Self::NotImported,
 			StackError::ImportsNotAccepted => Self::ImportsNotAccepted,
-			_ => Self::Invalid { reason: err.to_string() },
+			StackError::Pointer(_) |
+			StackError::Unsigned |
+			StackError::Unreachable { .. } |
+			StackError::Descriptor(_) |
+			StackError::MissingChain { .. } |
+			StackError::ZeroGenesis { .. } |
+			StackError::EmptyIdentity { .. } |
+			StackError::InvalidTld { .. } |
+			StackError::TakenTld { .. } |
+			StackError::AllowedWithExtras |
+			StackError::UnsupportedReservedTld { .. } |
+			StackError::ReservedTld { .. } |
+			StackError::ReservedGenesis { .. } |
+			StackError::PinnedFieldChanged { .. } |
+			StackError::MissingService { .. } => Self::Invalid { reason: err.to_string() },
 		}
 	}
 }
