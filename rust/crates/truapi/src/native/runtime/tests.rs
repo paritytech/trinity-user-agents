@@ -41,7 +41,7 @@ fn a_worker_write_reaches_a_storage_subscription_in_the_products_other_execution
 	config.local_session_secret = None;
 	config.local_session_lite_username = None;
 	let (host, _claim, worker) =
-		claimed_worker(config, native_flag_store(), "myapp.dot", callbacks.clone(), None);
+		claimed_worker(config, native_remote_config_store(), "myapp.dot", callbacks.clone(), None);
 	let screen = open_app(&host, callbacks.clone(), "myapp.dot");
 
 	let key = "myapp.dot/progress".to_string();
@@ -107,7 +107,7 @@ fn the_native_runtime_installs_the_pairing_observer() {
 fn a_renderer_action_reaches_the_product_that_rendered_it() {
 	let (_host, _claim, execution) = claimed_worker(
 		native_host_runtime_config(),
-		native_flag_store(),
+		native_remote_config_store(),
 		"chat.dot",
 		Arc::new(EventCallbacks::new()),
 		None,
@@ -151,7 +151,7 @@ fn materials_worker()
 -> (Arc<NativeTrUApiHostRuntime>, Arc<crate::WorkerHold>, Arc<NativeProductExecution>) {
 	claimed_worker(
 		native_host_runtime_config(),
-		materials_flag_store(),
+		materials_remote_config_store(),
 		"cards.dot",
 		Arc::new(EventCallbacks::new()),
 		None,
@@ -372,7 +372,7 @@ fn the_runtime_works_on_the_database_its_flag_store_opened() {
 	let host = native_host_runtime_on(
 		Arc::new(EventCallbacks::new()),
 		native_host_runtime_config(),
-		native_flag_store_in(dir.path()),
+		native_remote_config_store_in(dir.path()),
 	);
 
 	let status = futures::executor::block_on(host.core_database_status())
@@ -408,7 +408,7 @@ fn durable_work_left_by_a_previous_process_is_reported_at_startup() {
 	let _host = native_host_runtime_on(
 		callbacks.clone(),
 		native_host_runtime_config(),
-		native_flag_store_in(dir.path()),
+		native_remote_config_store_in(dir.path()),
 	);
 
 	crate::test_support::wait_until(
@@ -485,7 +485,7 @@ fn a_worker_claim_for_an_unserved_product_starts_nothing() {
 			stack: native_bundled_stack(&descriptor, serde_json::json!({ "allowed": false })),
 			..native_host_runtime_config()
 		},
-		native_flag_store(),
+		native_remote_config_store(),
 		Arc::new(starts),
 	)
 	.expect("host runtime config should be valid");

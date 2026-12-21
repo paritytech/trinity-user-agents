@@ -71,9 +71,10 @@ use clap::{
 use subxt::utils::H256;
 use tracing_subscriber::{Layer, layer::SubscriberExt, util::SubscriberInitExt};
 use truapi::{
-	AnnouncedPairing, CoreFlag, CoreFlags, DebugSink, HostRuntime, PairedSsoPeer, PairingHost,
-	PairingHostConfig, PairingProposal, RemoteFlag, ResponderExit, ResumePairingError, SigningHost,
-	SigningHostConfig, Spawner, StatementRenewalTarget, WsDebugSink,
+	AnnouncedPairing, CoreRemoteConfig, CoreRemoteConfigTable, DebugSink, HostRuntime,
+	PairedSsoPeer, PairingHost, PairingHostConfig, PairingProposal, RemoteValue, ResponderExit,
+	ResumePairingError, SigningHost, SigningHostConfig, Spawner, StatementRenewalTarget,
+	WsDebugSink,
 	chain::{EvmContractCaller, ExtrinsicService},
 	host_logic::{
 		dotns_gateway::{
@@ -1199,11 +1200,12 @@ fn asset_hub_contracts(network: &Stack) -> EvmContractCaller {
 	)
 }
 
-/// The flags of a host that resolves materials and has no Remote Config to say so.
-fn materials_flags() -> Arc<CoreFlags> {
-	let flags = CoreFlags::default();
-	flags.set_remote_flags(&[RemoteFlag::new(CoreFlag::MaterialsEnabled, true)]);
-	Arc::new(flags)
+/// The Remote Config values of a host that resolves materials and has no Firebase to say so.
+fn materials_remote_config() -> Arc<CoreRemoteConfigTable> {
+	let remote_config = CoreRemoteConfigTable::default();
+	remote_config
+		.set_remote_values(&[RemoteValue::new(CoreRemoteConfig::MaterialsEnabled, "true")]);
+	Arc::new(remote_config)
 }
 
 fn host_info(name: &str) -> HostInfo {
@@ -1918,7 +1920,7 @@ fn build_signing_runtime(
 	if let Some(pocket) = pocket {
 		// It draws nothing, but with a Pocket host it resolves the materials of every face its
 		// Worker renders, as a phone does.
-		runtime.set_flags(materials_flags());
+		runtime.set_remote_config(materials_remote_config());
 		runtime.set_pocket_platform(pocket);
 	}
 	#[cfg(feature = "test-host")]

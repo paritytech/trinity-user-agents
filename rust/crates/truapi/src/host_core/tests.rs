@@ -1925,13 +1925,22 @@ fn test_signing_runtime() -> (HostRuntime<SigningHost>, Arc<StubPlatform>) {
 	(HostRuntime::<SigningHost>::new(platform.clone(), config, Spawner::for_test()), platform)
 }
 
-/// Gives `runtime` flags that turn materials on, as Firebase does for a host
-/// that draws them.
+/// `materials_enabled` as Firebase forwards it turned on.
+#[cfg(not(target_arch = "wasm32"))]
+fn materials_on() -> crate::RemoteValue {
+	crate::RemoteValue::new(crate::CoreRemoteConfig::MaterialsEnabled, "true")
+}
+
+/// Gives `runtime` Remote Config values that turn materials on, as Firebase
+/// does for a host that draws them.
 #[cfg(not(target_arch = "wasm32"))]
 fn draw_materials(runtime: &HostRuntime<SigningHost>) {
-	let flags = CoreFlags::default();
-	flags.set_remote_flags(&[crate::RemoteFlag::new(crate::CoreFlag::MaterialsEnabled, true)]);
-	assert!(runtime.set_flags(Arc::new(flags)), "a runtime takes its flags once");
+	let remote_config = CoreRemoteConfigTable::default();
+	remote_config.set_remote_values(&[materials_on()]);
+	assert!(
+		runtime.set_remote_config(Arc::new(remote_config)),
+		"a runtime takes its Remote Config values once"
+	);
 }
 
 /// Every durable consumer shares one core database: a second installer
@@ -2033,40 +2042,47 @@ fn the_durable_engine_starts_without_an_installation_provider() {
 }
 
 /// A product told yes sends trees the host then draws plain, so the answer has
-/// to follow the flag: no without it, and yes as soon as it turns on, since a
+/// to follow `materials_enabled`: no without it, and yes as soon as it turns on, since a
 /// Firebase value can arrive after the runtime started. Products ask as they
 /// connect, which can be before the core database opens, so the answer does
 /// not wait for it.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn the_materials_answer_follows_the_flag() {
+fn the_materials_answer_follows_materials_enabled() {
 	let (runtime, _platform) = test_signing_runtime();
-	let without_flags = runtime.services.draws_materials(1, &[]);
-	let flags = Arc::new(CoreFlags::default());
-	assert!(runtime.set_flags(flags.clone()), "a runtime takes its flags once");
-	let flag_off = runtime.services.draws_materials(1, &[]);
+	let without_table = runtime.services.draws_materials(1, &[]);
+	let remote_config = Arc::new(CoreRemoteConfigTable::default());
+	assert!(
+		runtime.set_remote_config(remote_config.clone()),
+		"a runtime takes its Remote Config values once"
+	);
+	let off = runtime.services.draws_materials(1, &[]);
 
-	flags.set_remote_flags(&[crate::RemoteFlag::new(crate::CoreFlag::MaterialsEnabled, true)]);
+	remote_config.set_remote_values(&[materials_on()]);
 
 	assert_eq!(
-		(without_flags, flag_off, runtime.services.draws_materials(1, &[])),
+		(without_table, off, runtime.services.draws_materials(1, &[])),
 		(false, false, true)
 	);
 }
 
-/// A face a product already sent must not draw on a host whose flag is off,
-/// so the resolve reads the flag itself: plain while off, loading once on.
+/// A face a product already sent must not draw on a host whose
+/// `materials_enabled` is off, so the resolve reads the key itself: plain
+/// while off, loading once on.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn a_face_resolves_only_while_the_materials_flag_is_on() {
+fn a_face_resolves_only_while_materials_enabled_is_on() {
 	use truapi::latest::{
 		MaterialFailure, MaterialInstance, MaterialsProps, RenderContext, RendererNode,
 	};
 	let (runtime, _platform) = test_signing_runtime();
 	runtime.set_core_db(crate::store::open_memory_core_db());
 	runtime.start_core_services();
-	let flags = Arc::new(CoreFlags::default());
-	assert!(runtime.set_flags(flags.clone()), "a runtime takes its flags once");
+	let remote_config = Arc::new(CoreRemoteConfigTable::default());
+	assert!(
+		runtime.set_remote_config(remote_config.clone()),
+		"a runtime takes its Remote Config values once"
+	);
 	let face = RendererNode::Materials {
 		props: MaterialsProps {
 			layers: vec![MaterialInstance { material: [7; 32], args: Vec::new() }],
@@ -2081,11 +2097,11 @@ fn a_face_resolves_only_while_the_materials_flag_is_on() {
 		crate::test_support::next(&mut resolution).expect("an update").nodes
 	};
 
-	let flag_off = first_update();
-	flags.set_remote_flags(&[crate::RemoteFlag::new(crate::CoreFlag::MaterialsEnabled, true)]);
+	let off = first_update();
+	remote_config.set_remote_values(&[materials_on()]);
 
 	assert_eq!(
-		(flag_off, first_update()),
+		(off, first_update()),
 		(
 			vec![crate::NodeMaterials::Plain { reason: MaterialFailure::Unsupported }],
 			vec![crate::NodeMaterials::Loading]

@@ -56,7 +56,7 @@ use super::{
 	config::{
 		BundledStack, HostRuntimeConfig, NativeResolvedHostRuntimeConfig, NativeRuntimeConfigError,
 	},
-	core_flag_store::CoreFlagStore,
+	core_remote_config_store::CoreRemoteConfigStore,
 	errors::{HostRejection, NativeCoreDatabaseError, NativeKeepMaterialError},
 	events::NativeEventBus,
 	executor::shared_native_executor,
@@ -117,7 +117,7 @@ impl NativeTrUApiHostRuntime {
 	fn from_resolved(
 		callbacks: Arc<dyn HostCallbacks>,
 		runtime_config: NativeResolvedHostRuntimeConfig,
-		flags: &CoreFlagStore,
+		remote_config: &CoreRemoteConfigStore,
 		worker_engine: Arc<dyn WorkerEngine>,
 	) -> Result<Arc<Self>, NativeRuntimeConfigError> {
 		crate::logging::init();
@@ -150,12 +150,12 @@ impl NativeTrUApiHostRuntime {
 		let executor = shared_native_executor().map_err(|err| {
 			NativeRuntimeConfigError::RuntimeUnavailable { reason: err.to_string() }
 		})?;
-		let directory = &flags.database_directory;
+		let directory = &remote_config.database_directory;
 		let unavailable =
 			|err: crate::store::DbError| NativeRuntimeConfigError::DatabaseUnavailable {
 				reason: format!("{}: {err}", directory.display()),
 			};
-		let core_db = flags.db.clone();
+		let core_db = remote_config.db.clone();
 		let BundledStack { config, descriptor } = runtime_config.stack;
 		let config = BuildConfig::parse(&config)?;
 		let stack_refresh = futures::executor::block_on(StackRefresh::load(
@@ -194,8 +194,8 @@ impl NativeTrUApiHostRuntime {
 			"a freshly built runtime installs its device pairing observer once"
 		);
 		assert!(
-			flags.install_in(&runtime),
-			"a freshly built runtime installs its feature flags once"
+			remote_config.install_in(&runtime),
+			"a freshly built runtime installs its Remote Config values once"
 		);
 		assert!(
 			runtime.set_core_db(core_db),
@@ -236,7 +236,7 @@ impl NativeTrUApiHostRuntime {
 			balance: OnceLock::new(),
 			pocket,
 			stack_refresh,
-			database_directory: flags.database_directory.clone(),
+			database_directory: remote_config.database_directory.clone(),
 			_host_sink: host_sink,
 		});
 		host.workers().install_host_engine(host.clone(), worker_engine, Some(platform));
@@ -655,7 +655,7 @@ impl NativeTrUApiHostRuntime {
 impl NativeTrUApiHostRuntime {
 	/// Construct one host-level runtime and optionally activate its local session.
 	///
-	/// The runtime reads the feature flags of `flags`, the store the host
+	/// The runtime reads the values of `remote_config`, the store the host
 	/// opened at launch, and works on the core database that store opened.
 	/// `worker_engine` runs the runtime's workers for as long as it lives. Its
 	/// start callback can run on this thread before the constructor returns.
@@ -663,11 +663,11 @@ impl NativeTrUApiHostRuntime {
 	pub fn with_runtime_config(
 		callbacks: Arc<dyn HostCallbacks>,
 		runtime_config: HostRuntimeConfig,
-		flags: Arc<CoreFlagStore>,
+		remote_config: Arc<CoreRemoteConfigStore>,
 		worker_engine: Arc<dyn WorkerEngine>,
 	) -> Result<Arc<Self>, NativeRuntimeConfigError> {
 		let runtime_config: NativeResolvedHostRuntimeConfig = runtime_config.try_into()?;
-		Self::from_resolved(callbacks, runtime_config, &flags, worker_engine)
+		Self::from_resolved(callbacks, runtime_config, &remote_config, worker_engine)
 	}
 
 	/// Install the host's contacts adapter, which owns the contact list and

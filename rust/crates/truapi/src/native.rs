@@ -18,7 +18,7 @@
 
 mod callbacks;
 mod config;
-mod core_flag_store;
+mod core_remote_config_store;
 mod engine_follow;
 mod errors;
 mod events;
@@ -54,9 +54,9 @@ pub use callbacks::{
 pub use config::{
 	BundledStack, HostRuntimeConfig, NativeRuntimeConfigError, ProductExecutionConfig,
 };
-pub use core_flag_store::{CoreFlagStore, FlagOverrides};
+pub use core_remote_config_store::{CoreRemoteConfigStore, RemoteConfigOverrides};
 pub use errors::{
-	HostRejection, NativeChatFieldError, NativeCoreDatabaseError, NativeFlagOverrideError,
+	HostRejection, NativeChatFieldError, NativeCoreDatabaseError, NativeRemoteConfigOverrideError,
 	NativeKeepMaterialError, NativeRendererError,
 };
 pub use funding::funding_status_in_flight;

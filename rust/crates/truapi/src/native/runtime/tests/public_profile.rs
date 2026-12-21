@@ -34,7 +34,7 @@ fn profile_runtime(
 		local_session_lite_username: None,
 		..native_host_runtime_config()
 	};
-	native_host_runtime_on(callbacks, config, native_flag_store_in(directory))
+	native_host_runtime_on(callbacks, config, native_remote_config_store_in(directory))
 }
 
 #[tokio::test]

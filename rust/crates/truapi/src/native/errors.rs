@@ -137,13 +137,16 @@ impl From<crate::store::DbError> for NativeCoreDatabaseError {
 	}
 }
 
-/// Why a feature flag override was not set.
+/// Why a Remote Config override was not set.
 #[derive(Debug, PartialEq, thiserror::Error, uniffi::Error)]
 #[must_use]
-pub enum NativeFlagOverrideError {
+pub enum NativeRemoteConfigOverrideError {
 	/// The store was opened for a build without a debug menu, so it takes no override.
-	#[error("this build takes no flag overrides")]
+	#[error("this build takes no Remote Config overrides")]
 	Ignored,
+	/// The value is not of the type the key declares.
+	#[error("the value is not of the key's type")]
+	WrongType,
 	/// The core database did not store it.
 	#[error("not stored: {reason}")]
 	NotStored {
@@ -152,7 +155,13 @@ pub enum NativeFlagOverrideError {
 	},
 }
 
-impl From<crate::store::DbError> for NativeFlagOverrideError {
+impl From<crate::WrongValueType> for NativeRemoteConfigOverrideError {
+	fn from(_: crate::WrongValueType) -> Self {
+		Self::WrongType
+	}
+}
+
+impl From<crate::store::DbError> for NativeRemoteConfigOverrideError {
 	fn from(error: crate::store::DbError) -> Self {
 		Self::NotStored { reason: error.to_string() }
 	}

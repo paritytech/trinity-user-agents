@@ -15,7 +15,7 @@ use crate::durable::{DurableTxEngine, DurableWorkObserver};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::store::{Db, DbError};
 use crate::{
-	CoreFlag, CoreFlags, Spawner,
+	CoreRemoteConfig, CoreRemoteConfigTable, CoreRemoteConfigValue, Spawner,
 	chain::ExtrinsicService,
 	chain_runtime::{ChainRuntime, HostChainProvider},
 	host_logic::statement_store::statement_expiry_elapsed,
@@ -149,9 +149,9 @@ pub struct RuntimeServices {
 	/// The materials on the device, over the core database, installed with it.
 	#[cfg(not(target_arch = "wasm32"))]
 	materials: OnceLock<Materials>,
-	/// The core's feature flags, installed once at startup by a host that
-	/// has any. Unset reads every flag off.
-	flags: OnceLock<Arc<CoreFlags>>,
+	/// The core's Remote Config values, installed once at startup by a host
+	/// that has any. Unset reads every key's fallback.
+	remote_config: OnceLock<Arc<CoreRemoteConfigTable>>,
 	/// The secret that opens `Static` NFT cheques, installed with the ledger.
 	#[cfg(not(target_arch = "wasm32"))]
 	static_receive_secret: OnceLock<Arc<dyn StaticReceiveSecret>>,
@@ -275,7 +275,7 @@ impl RuntimeServices {
 			nft_ledger: OnceLock::new(),
 			#[cfg(not(target_arch = "wasm32"))]
 			materials: OnceLock::new(),
-			flags: OnceLock::new(),
+			remote_config: OnceLock::new(),
 			#[cfg(not(target_arch = "wasm32"))]
 			static_receive_secret: OnceLock::new(),
 			#[cfg(not(target_arch = "wasm32"))]
@@ -577,19 +577,28 @@ impl RuntimeServices {
 		self.materials.get().cloned()
 	}
 
-	/// Install the core's feature flags.
+	/// Install the core's Remote Config values.
 	///
 	/// Set-once, so every reader follows the table the host fills. Returns
 	/// whether this call installed them.
-	pub fn install_flags(&self, flags: Arc<CoreFlags>) -> bool {
-		self.flags.set(flags).is_ok()
+	pub fn install_remote_config(&self, remote_config: Arc<CoreRemoteConfigTable>) -> bool {
+		self.remote_config.set(remote_config).is_ok()
 	}
 
-	/// Whether `flag` is on, as [`CoreFlags::is_enabled`] answers.
+	/// What `config` reads, as [`CoreRemoteConfigTable::value`] answers.
 	///
-	/// Off until [`Self::install_flags`] has run.
-	pub fn flag(&self, flag: CoreFlag) -> bool {
-		self.flags.get().is_some_and(|flags| flags.is_enabled(flag))
+	/// Its [`CoreRemoteConfig::default_value`] until
+	/// [`Self::install_remote_config`] has run.
+	pub fn config(&self, config: CoreRemoteConfig) -> CoreRemoteConfigValue {
+		match self.remote_config.get() {
+			Some(table) => table.value(config),
+			None => config.default_value(),
+		}
+	}
+
+	/// Whether the host draws materials at all.
+	pub fn materials_enabled(&self) -> bool {
+		self.config(CoreRemoteConfig::MaterialsEnabled) == CoreRemoteConfigValue::Bool(true)
 	}
 
 	/// Whether the host draws materials of format `version` requiring
@@ -597,7 +606,7 @@ impl RuntimeServices {
 	pub fn draws_materials(&self, version: u32, features: &[String]) -> bool {
 		#[cfg(not(target_arch = "wasm32"))]
 		{
-			crate::materials::draws(self.flag(CoreFlag::MaterialsEnabled), version, features)
+			crate::materials::draws(self.materials_enabled(), version, features)
 		}
 		#[cfg(target_arch = "wasm32")]
 		{
@@ -623,7 +632,7 @@ impl RuntimeServices {
 			tracing::warn!("no core database, so every material node draws plain");
 			return crate::MaterialsResolution::plain(tree, context, failures);
 		};
-		let enabled = self.flag(CoreFlag::MaterialsEnabled);
+		let enabled = self.materials_enabled();
 		let settings = crate::materials::ResolveSettings { enabled, language, float_filterable };
 		materials.resolve(tree, context, settings, failures)
 	}

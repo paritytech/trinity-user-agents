@@ -3,11 +3,11 @@ use crate::{
 	WorkerAttempt, WorkerEngine, WorkerExecution, WorkerLaunch, WorkerObserver, WorkerState,
 	WsBridgeStartError,
 	native::{
-		CoreFlagStore, ExecutionCallbacks, HostRejection, NativeProductExecution,
+		CoreRemoteConfigStore, ExecutionCallbacks, HostRejection, NativeProductExecution,
 		NativeTrUApiHostRuntime,
 		tests::{
-			EventCallbacks, bridge_closed_leaving, handshake_frame, materials_flag_store,
-			native_flag_store, native_host_runtime_config, text_chat_action,
+			EventCallbacks, bridge_closed_leaving, handshake_frame, materials_remote_config_store,
+			native_remote_config_store, native_host_runtime_config, text_chat_action,
 		},
 	},
 };
@@ -61,17 +61,17 @@ impl RecordingEngine {
 }
 
 fn setup() -> (Arc<NativeTrUApiHostRuntime>, Arc<RecordingEngine>, ProductId) {
-	setup_with(native_flag_store())
+	setup_with(native_remote_config_store())
 }
 
 fn setup_with(
-	flags: Arc<CoreFlagStore>,
+	remote_config: Arc<CoreRemoteConfigStore>,
 ) -> (Arc<NativeTrUApiHostRuntime>, Arc<RecordingEngine>, ProductId) {
 	let views = Arc::new(RecordingEngine::default());
 	let runtime = NativeTrUApiHostRuntime::with_runtime_config(
 		Arc::new(EventCallbacks::new()),
 		native_host_runtime_config(),
-		flags,
+		remote_config,
 		views.clone(),
 	)
 	.unwrap();
@@ -241,7 +241,7 @@ async fn material_failures_follow_the_worker_that_drew_the_tree_across_reload() 
 		FromLatest, IntoLatest, Versioned, renderer::HostRendererFailureSubscribeRequest,
 	};
 
-	let (host, engine, product) = setup_with(materials_flag_store());
+	let (host, engine, product) = setup_with(materials_remote_config_store());
 	let _claim = host.claim_worker(product.clone());
 	let attempt = engine.latest();
 	let owner = open(&attempt).unwrap();
@@ -592,7 +592,7 @@ async fn ending_a_session_stops_its_attempts_unlocked_and_never_one_still_starti
 	let runtime = NativeTrUApiHostRuntime::with_runtime_config(
 		Arc::new(EventCallbacks::new()),
 		native_host_runtime_config(),
-		native_flag_store(),
+		native_remote_config_store(),
 		host.clone(),
 	)
 	.unwrap();
