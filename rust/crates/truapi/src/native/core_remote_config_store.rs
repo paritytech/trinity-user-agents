@@ -3,7 +3,7 @@
 
 use std::{
 	path::{Path, PathBuf},
-	sync::{Arc, Mutex},
+	sync::Arc,
 };
 
 use rusqlite::{Connection, named_params};
@@ -62,13 +62,13 @@ pub struct CoreRemoteConfigStore {
 	table: Arc<CoreRemoteConfigTable>,
 	/// The core database, opened once for the store and that runtime, or why
 	/// it did not open.
+	///
+	/// A database writer must never read or update this store. An override
+	/// holds the table's write lock while waiting for the database writer.
 	pub db: Result<Db, NativeCoreDatabaseError>,
 	/// The directory the core database lives in.
 	pub database_directory: PathBuf,
 	overrides: CoreRemoteConfigOverrides,
-	/// A refresh must not change the value an edit compares against before
-	/// the edit commits and reaches the table.
-	writes: Mutex<()>,
 }
 
 #[uniffi::export]
@@ -92,15 +92,14 @@ impl CoreRemoteConfigStore {
 			db,
 			database_directory,
 			overrides,
-			writes: Mutex::new(()),
 		})
 	}
 
 	/// What `key` reads: its override, else its Firebase value, else its fallback.
 	///
 	/// The fallback is [`CoreRemoteConfig::default_value`], so the answer is
-	/// always of the type the key declares. A read of memory, so it is safe
-	/// to call from any thread at any rate.
+	/// always of the type the key declares. Reads share the table and wait
+	/// for an override being saved to SQLite.
 	pub fn value(&self, key: CoreRemoteConfig) -> CoreRemoteConfigValue {
 		self.table.value(key)
 	}
@@ -120,7 +119,6 @@ impl CoreRemoteConfigStore {
 	/// key missing from `values` loses its Firebase value. The core keeps
 	/// these values in memory, so the host sends them again at each start.
 	pub fn set_remote_values(&self, values: Vec<CoreRemoteConfigRawValue>) {
-		let _write = self.writes.lock().expect("core remote config store mutex poisoned");
 		self.table.set_remote_values(&values);
 	}
 
@@ -142,23 +140,20 @@ impl CoreRemoteConfigStore {
 		let db = self.db.as_ref().map_err(|error| NativeRemoteConfigOverrideError::NotStored {
 			reason: error.to_string(),
 		})?;
-		let _write = self.writes.lock().expect("core remote config store mutex poisoned");
-		let edit = self.table.edit_for(key, value)?;
-		let stored = edit.stored_override();
-		futures::executor::block_on(db.write(move |transaction| {
-			match stored {
-				Some(value) => transaction.execute(
-					STORE_OVERRIDE,
-					named_params! { ":name": key.name(), ":value": value },
-				)?,
-				None => {
-					transaction.execute(REMOVE_OVERRIDE, named_params! { ":name": key.name() })?
-				},
-			};
-			Ok(())
-		}))?;
-		self.table.apply(edit);
-		Ok(())
+		self.table.set_override(key, value, |stored| {
+			futures::executor::block_on(db.write(move |transaction| {
+				match stored {
+					Some(value) => transaction.execute(
+						STORE_OVERRIDE,
+						named_params! { ":name": key.name(), ":value": value },
+					)?,
+					None => {
+						transaction.execute(REMOVE_OVERRIDE, named_params! { ":name": key.name() })?
+					},
+				};
+				Ok(())
+			})).map_err(Into::into)
+		})
 	}
 }
 

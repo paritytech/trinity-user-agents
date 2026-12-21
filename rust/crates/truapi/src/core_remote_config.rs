@@ -4,7 +4,7 @@
 //! core and the host read it.
 
 use core::{mem, str::FromStr};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use strum::VariantArray;
 
@@ -219,25 +219,6 @@ pub struct CoreRemoteConfigState {
 	pub value: CoreRemoteConfigValue,
 }
 
-/// A debug menu edit of one key, checked against the key's type.
-///
-/// [`CoreRemoteConfigTable::edit_for`] decides it, whoever stores overrides
-/// writes it, and [`CoreRemoteConfigTable::apply`] makes the key read it.
-#[derive(Debug, PartialEq)]
-pub struct CoreRemoteConfigEdit {
-	key: CoreRemoteConfig,
-	overridden: Option<CoreRemoteConfigValue>,
-}
-
-impl CoreRemoteConfigEdit {
-	/// The string to store as the key's override.
-	///
-	/// `None` when the edit leaves the key without an override.
-	pub fn stored_override(&self) -> Option<String> {
-		self.overridden.as_ref().map(CoreRemoteConfigValue::to_raw)
-	}
-}
-
 /// The two values that decide what one key reads.
 #[derive(Clone, Default)]
 struct KeyValues {
@@ -263,13 +244,13 @@ impl KeyValues {
 /// after a restart.
 pub struct CoreRemoteConfigTable {
 	/// Each key's values, in the order [`CoreRemoteConfig`] declares the keys.
-	values: Mutex<Vec<KeyValues>>,
+	values: RwLock<Vec<KeyValues>>,
 }
 
 impl Default for CoreRemoteConfigTable {
 	fn default() -> Self {
 		let values = vec![KeyValues::default(); CoreRemoteConfig::VARIANTS.len()];
-		Self { values: Mutex::new(values) }
+		Self { values: RwLock::new(values) }
 	}
 }
 
@@ -277,15 +258,15 @@ impl CoreRemoteConfigTable {
 	/// What `key` reads: its override, else its Firebase value, else its fallback.
 	///
 	/// The fallback is [`CoreRemoteConfig::default_value`]. A read of memory,
-	/// with no call into the host, Firebase or a database. Code that reads a
-	/// key once keeps that answer until it reads again.
+	/// with no call into the host, Firebase or a database. A read waits for
+	/// an override being saved.
 	pub fn value(&self, key: CoreRemoteConfig) -> CoreRemoteConfigValue {
-		self.values()[key as usize].value(key)
+		self.read()[key as usize].value(key)
 	}
 
 	/// Every key with its state, in declaration order.
 	pub fn states(&self) -> Vec<CoreRemoteConfigState> {
-		let table = self.values();
+		let table = self.read();
 		let keys = CoreRemoteConfig::VARIANTS.iter().zip(table.iter());
 		keys.map(|(&key, values)| CoreRemoteConfigState {
 			key,
@@ -305,7 +286,7 @@ impl CoreRemoteConfigTable {
 	/// afterwards, and a name the core does not declare is ignored.
 	pub fn set_remote_values(&self, remote: &[CoreRemoteConfigRawValue]) {
 		let parsed = parsed_by_key(remote);
-		for (values, remote) in self.values().iter_mut().zip(parsed) {
+		for (values, remote) in self.write().iter_mut().zip(parsed) {
 			values.remote = remote;
 		}
 	}
@@ -316,39 +297,48 @@ impl CoreRemoteConfigTable {
 	/// its string is not of the key's type, as after a key changed its type.
 	pub fn restore_overrides(&self, stored: &[CoreRemoteConfigRawValue]) {
 		let parsed = parsed_by_key(stored);
-		for (values, overridden) in self.values().iter_mut().zip(parsed) {
+		for (values, overridden) in self.write().iter_mut().zip(parsed) {
 			values.overridden = overridden;
 		}
 	}
 
-	/// The edit that makes `key` read `value`.
+	/// Saves an override and makes it visible only after persistence succeeds.
 	///
-	/// It overrides the key, or leaves it without an override when the key
-	/// reads `value` on its own, from its Firebase value or from its
-	/// [`CoreRemoteConfig::default_value`]. Refuses a value that is not of
-	/// the key's type.
-	pub fn edit_for(
+	/// `persist` receives the text to store, or `None` to remove the override
+	/// when `value` matches the Firebase value or its fallback. A type mismatch
+	/// returns [`WrongValueType`] without calling `persist`.
+	///
+	/// The write lock excludes reads and refreshes until the save finishes.
+	/// Calling back into this table from `persist` can deadlock.
+	///
+	/// # Panics
+	///
+	/// A panic in `persist` poisons the lock. Subsequent reads and writes panic.
+	pub fn set_override<Error: From<WrongValueType>>(
 		&self,
 		key: CoreRemoteConfig,
 		value: CoreRemoteConfigValue,
-	) -> Result<CoreRemoteConfigEdit, WrongValueType> {
+		persist: impl FnOnce(Option<String>) -> Result<(), Error>,
+	) -> Result<(), Error> {
 		let fallback = key.default_value();
 		if mem::discriminant(&fallback) != mem::discriminant(&value) {
-			return Err(WrongValueType);
+			return Err(WrongValueType.into());
 		}
-		let table = self.values();
-		let without_override = table[key as usize].remote.as_ref().unwrap_or(&fallback);
-		Ok(CoreRemoteConfigEdit { key, overridden: (&value != without_override).then_some(value) })
+		let mut table = self.write();
+		let values = &mut table[key as usize];
+		let without_override = values.remote.as_ref().unwrap_or(&fallback);
+		let overridden = (&value != without_override).then_some(value);
+		persist(overridden.as_ref().map(CoreRemoteConfigValue::to_raw))?;
+		values.overridden = overridden;
+		Ok(())
 	}
 
-	/// Makes the key of `edit` read what the edit decided.
-	pub fn apply(&self, edit: CoreRemoteConfigEdit) {
-		self.values()[edit.key as usize].overridden = edit.overridden;
+	fn read(&self) -> RwLockReadGuard<'_, Vec<KeyValues>> {
+		self.values.read().expect("core remote config lock poisoned")
 	}
 
-	/// The values, locked for one read or one change.
-	fn values(&self) -> MutexGuard<'_, Vec<KeyValues>> {
-		self.values.lock().expect("core remote config mutex poisoned")
+	fn write(&self) -> RwLockWriteGuard<'_, Vec<KeyValues>> {
+		self.values.write().expect("core remote config lock poisoned")
 	}
 }
 

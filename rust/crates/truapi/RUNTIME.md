@@ -517,7 +517,9 @@ debug menu opens the store with `CoreRemoteConfigOverrides::Ignored`: stored
 overrides do not apply and none is accepted, so an override left by a debug
 build cannot reach a release build over the same database.
 
-A read sees a change at once. What already acted on an earlier answer keeps
+Reads share the table. An override holds the write lock until SQLite commits
+and the table reflects the change. If the write fails, the table keeps the
+previous value. What already acted on an earlier answer keeps
 it: a product that asked whether the host draws materials keeps the answer it
 got when it connected, and the fetch of what saved Pocket faces draw runs when
 the core services start.

@@ -109,10 +109,10 @@ fn a_second_edit_of_a_key_replaces_its_stored_override() {
 	);
 }
 
-/// Once a refresh returns, a read must see the new Firebase value if a
-/// concurrent edit already decided to remove the override.
+/// Neither a reader nor a Firebase refresh may pass an edit between the
+/// decision to remove an override and the commit that removes it.
 #[test]
-fn a_refresh_cannot_finish_halfway_through_removing_an_override() {
+fn reads_and_refreshes_wait_for_an_override_to_commit() {
 	let key = AppUpdateMinimumBuildIos;
 	let directory = tempfile::tempdir().unwrap();
 	let store = native_remote_config_store_in(directory.path());
@@ -136,26 +136,29 @@ fn a_refresh_cannot_finish_halfway_through_removing_an_override() {
 	.unwrap();
 	arm.send(()).unwrap();
 
-	let (progress, refresh_progress) = mpsc::channel();
-	let (during_save, after_refresh) = thread::scope(|scope| {
+	let (start, started) = mpsc::channel();
+	let (finish, finished) = mpsc::channel();
+	let early = thread::scope(|scope| {
 		scope.spawn(|| store.set_override(key, Number(120)).unwrap());
 		paused.recv_timeout(deadline).unwrap();
-		let during_save = store.value(key);
-		let refresh = scope.spawn(|| {
-			progress.send(()).unwrap();
-			store.set_remote_values(vec![CoreRemoteConfigRawValue::new(key, "150")]);
-			let value = store.value(key);
-			progress.send(()).unwrap();
-			value
+		scope.spawn(|| {
+			start.send(()).unwrap();
+			store.value(key);
+			finish.send("read").unwrap();
 		});
-		refresh_progress.recv_timeout(deadline).unwrap();
-		// Give an unsynchronized refresh a chance to finish before SQLite commits.
-		let _ = refresh_progress.recv_timeout(Duration::from_millis(100));
+		scope.spawn(|| {
+			start.send(()).unwrap();
+			store.set_remote_values(vec![CoreRemoteConfigRawValue::new(key, "150")]);
+			finish.send("refresh").unwrap();
+		});
+		started.recv_timeout(deadline).unwrap();
+		started.recv_timeout(deadline).unwrap();
+		let early = finished.recv_timeout(Duration::from_millis(100)).ok();
 		release.send(()).unwrap();
-		(during_save, refresh.join().unwrap())
+		early
 	});
 
-	assert_eq!((during_save, after_refresh, stored(&store)), (Number(135), Number(150), vec![]));
+	assert_eq!((early, store.value(key), stored(&store)), (None, Number(150), vec![]));
 }
 
 /// A release build shares its database with the debug build it replaced, so

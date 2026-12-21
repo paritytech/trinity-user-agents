@@ -27,10 +27,22 @@ fn state(
 	CoreRemoteConfigState { key, name: name.to_owned(), remote, overridden, sensitive: false, value }
 }
 
-/// Makes `key` read `value`, as a debug menu edit does.
+/// The row a successful edit would leave in storage.
+fn stored_override(
+	table: &CoreRemoteConfigTable,
+	key: CoreRemoteConfig,
+	value: CoreRemoteConfigValue,
+) -> Result<Option<String>, WrongValueType> {
+	let mut stored = None;
+	table.set_override(key, value, |row| {
+		stored = row;
+		Ok::<_, WrongValueType>(())
+	})?;
+	Ok(stored)
+}
+
 fn edit(table: &CoreRemoteConfigTable, key: CoreRemoteConfig, value: CoreRemoteConfigValue) {
-	let edit = table.edit_for(key, value).expect("the value is of the key's type");
-	table.apply(edit);
+	stored_override(table, key, value).expect("the value is of the key's type");
 }
 
 /// The names are the contract with Remote Config, and the fallbacks are what
@@ -263,7 +275,7 @@ fn an_edit_stores_an_override_only_when_it_differs_from_the_value_without_one() 
 	let table = CoreRemoteConfigTable::default();
 	table.set_remote_values(&[CoreRemoteConfigRawValue::new(AppUpdateMinimumBuildIos, "7")]);
 	edit(&table, AppUpdateMinimumBuildIos, Number(9000));
-	let stored = |key, value| table.edit_for(key, value).map(|edit| edit.stored_override());
+	let stored = |key, value| stored_override(&table, key, value);
 
 	let stored = [
 		stored(AppUpdateMinimumBuildIos, Number(7)),
@@ -329,10 +341,10 @@ fn an_edit_to_a_value_of_another_type_is_refused() {
 	let table = CoreRemoteConfigTable::default();
 
 	let refused = [
-		table.edit_for(AppUpdateMinimumBuildIos, text("9001")),
-		table.edit_for(MaterialsEnabled, Number(1)),
-		table.edit_for(AppUpdateUrlIos, Bool(true)),
-		table.edit_for(MaterialsEnabled, text("true")),
+		stored_override(&table, AppUpdateMinimumBuildIos, text("9001")),
+		stored_override(&table, MaterialsEnabled, Number(1)),
+		stored_override(&table, AppUpdateUrlIos, Bool(true)),
+		stored_override(&table, MaterialsEnabled, text("true")),
 	];
 
 	assert_eq!(

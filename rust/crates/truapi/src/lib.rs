@@ -504,8 +504,8 @@ cfg_select! {
 		pub use truapi_core::TrUApiCore;
 
 		pub use core_remote_config::{
-			CoreRemoteConfig, CoreRemoteConfigEdit, CoreRemoteConfigRawValue,
-			CoreRemoteConfigState, CoreRemoteConfigTable, CoreRemoteConfigValue, WrongValueType,
+			CoreRemoteConfig, CoreRemoteConfigRawValue, CoreRemoteConfigState,
+			CoreRemoteConfigTable, CoreRemoteConfigValue, WrongValueType,
 		};
 
 		#[cfg(not(target_arch = "wasm32"))]
