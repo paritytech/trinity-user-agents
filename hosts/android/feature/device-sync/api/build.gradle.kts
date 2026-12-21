@@ -1,5 +1,6 @@
 plugins {
     id("polkadotapp.android.library")
+    alias(libs.plugins.kotlin.parcelize)
 }
 
 android {
@@ -9,4 +10,7 @@ android {
 dependencies {
     implementation(project(":common"))
     implementation(project(":feature:sso:api"))
+
+    implementation(libs.androidx.work.runtime)
+    implementation(libs.hilt.android)
 }

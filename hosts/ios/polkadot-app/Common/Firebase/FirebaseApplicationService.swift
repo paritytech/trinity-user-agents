@@ -74,10 +74,6 @@ final class FirebaseApplicationService: RemoteConfigManaging {
         asyncWaitForRemoteConfigValues(for: .chains)
     }
 
-    func asyncWaitW3sMerchants<T: Decodable>() -> CompoundOperationWrapper<T> {
-        asyncWaitForRemoteConfigValues(for: .w3sMerchants)
-    }
-
     func syncedCollectiblesEnabled() -> Bool {
         flagValue(for: .collectiblesEnabled)
     }
@@ -323,7 +319,6 @@ extension FirebaseApplicationService: RemoteConfigFlagsManaging {
 private extension String {
     static let latestAppVersion = "latest_ios_version"
     static let chains = "chains_v2"
-    static let w3sMerchants = "w3s_merchants"
     static let collectiblesEnabled = "collectibles_enabled"
     static let identityBackendUrl = "identity_backend_url"
     static let ipfsGatewayUrl = "ipfs_gateway_url"

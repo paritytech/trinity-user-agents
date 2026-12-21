@@ -51,6 +51,9 @@ impl ProductStorage for WireShapePlatform {
 	async fn clear(&self, _key: String) -> Result<(), v01::HostLocalStorageReadError> {
 		Ok(())
 	}
+	async fn keys(&self, _prefix: String) -> Result<Vec<String>, v01::HostLocalStorageReadError> {
+		Ok(Vec::new())
+	}
 	async fn clear_product(
 		&self,
 		_product_id: ProductId,

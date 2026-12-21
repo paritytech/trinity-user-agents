@@ -31,6 +31,7 @@ export function makeHostCallbacks(
       read: async () => undefined,
       write: async () => {},
       clear: async () => {},
+      keys: async () => [],
       clearProduct: async () => {},
       async *subscribeStorage() {},
     },
