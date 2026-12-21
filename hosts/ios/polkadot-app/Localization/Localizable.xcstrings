@@ -1818,6 +1818,39 @@
         }
       }
     },
+    "deviceTransfer.activation.failed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn’t activate current device. Please, try again later."
+          }
+        }
+      }
+    },
+    "deviceTransfer.request.withdrawn" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transfer request was cancelled"
+          }
+        }
+      }
+    },
+    "deviceTransfer.sender.failed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transfer didn’t complete"
+          }
+        }
+      }
+    },
     "fee.title" : {
       "extractionState" : "manual",
       "localizations" : {

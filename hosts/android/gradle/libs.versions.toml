@@ -140,6 +140,7 @@ google-integrity = { group = "com.google.android.play", name = "integrity", vers
 
 firebase-bom = { group = "com.google.firebase", name = "firebase-bom", version.ref = "firebaseBom" }
 firebase-remote-config = { group = "com.google.firebase", name = "firebase-config" }
+firebase-installations = { group = "com.google.firebase", name = "firebase-installations" }
 firebase-messaging = { group = "com.google.firebase", name = "firebase-messaging" }
 firebase-messaging-ktx = { group = "com.google.firebase", name = "firebase-messaging-ktx" }
 

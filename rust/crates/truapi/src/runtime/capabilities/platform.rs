@@ -1,7 +1,5 @@
 //! Product-facing platform capability adapters.
 
-use std::sync::Arc;
-
 use crate::platform::{ExecutableKind, PermissionAuthorizationStatus};
 use futures::StreamExt;
 use tracing::{instrument, warn};
@@ -61,21 +59,8 @@ impl<H: AccountHolder> System for ProductRuntimeHost<H> {
 				truapi::v01::HostHandshakeError::UnsupportedProtocolVersion,
 			)));
 		}
-		// A worker that agreed the codec can take the core's calls, so a
-		// funding provider's is handed the sessions it serves. Its own calls
-		// are refused while no user session is current, so that waits for one.
 		if self.connection.product.execution_kind == ExecutableKind::Worker {
-			let connection = Arc::downgrade(&self.connection);
-			let mut changes = self.connection.session_state.subscribe();
-			self.connection.services.spawner.spawn(async move {
-				while changes.next().await.is_some() {
-					let Some(connection) = connection.upgrade() else { return };
-					if connection.session_state.current().is_some() {
-						connection.services.funding().connected(&connection.product.product_id);
-						return;
-					}
-				}
-			});
+			self.connection.worker_connected();
 		}
 		Ok(HostHandshakeResponse::V1)
 	}

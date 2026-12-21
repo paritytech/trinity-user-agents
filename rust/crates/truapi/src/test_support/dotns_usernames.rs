@@ -25,9 +25,10 @@ pub const DOTNS_NAMED_ACCOUNT: [u8; 32] = [0xaa; 32];
 pub const DOTNS_SQUATTER: [u8; 32] = [0x5a; 32];
 const SQUATTER_STORE: [u8; 20] = [0x5b; 20];
 
-/// The scripted account whose H160 a view's `user` argument carries.
-fn queried_account(user: Address) -> [u8; 32] {
-	[DOTNS_NAMED_ACCOUNT, DOTNS_SQUATTER]
+/// The scripted account whose H160 a view's `user` argument carries: `owner`,
+/// which has the usernames, or the squatter.
+fn queried_account(owner: [u8; 32], user: Address) -> [u8; 32] {
+	[owner, DOTNS_SQUATTER]
 		.into_iter()
 		.find(|account| user == Address::from(account_to_h160(account)))
 		.expect("view for an unscripted account")
@@ -42,8 +43,9 @@ fn labels_page(input: &[u8], labels: &[&str]) -> Vec<u8> {
 	)
 }
 
-/// The scripted contract side: `(dest, view)` → the view's whole output.
-fn username_view(dest: &[u8; 20], input: &[u8]) -> Vec<u8> {
+/// The scripted contract side: `(dest, view)` → the view's whole output, with
+/// `owner` having the usernames.
+fn username_view(owner: [u8; 32], dest: &[u8; 20], input: &[u8]) -> Vec<u8> {
 	use DotnsPopController::DotnsPopControllerCalls as ControllerCall;
 	use ProtocolRegistry::ProtocolRegistryCalls as RegistryCall;
 
@@ -61,7 +63,7 @@ fn username_view(dest: &[u8; 20], input: &[u8]) -> Vec<u8> {
 			ControllerCall::pendingClaims(page) => {
 				assert_eq!((page.offset, page.limit), (U256::ZERO, U256::from(16)));
 				// Minted at the epoch: a pending claim never lapses.
-				let claims = if queried_account(page.user) == DOTNS_NAMED_ACCOUNT {
+				let claims = if queried_account(owner, page.user) == owner {
 					vec![DotnsPopController::PendingClaim {
 						label: "alice.01".to_string(),
 						mintedAt: 1,
@@ -92,11 +94,8 @@ fn username_view(dest: &[u8; 20], input: &[u8]) -> Vec<u8> {
 		},
 		FACTORY => {
 			let asked = StoreFactory::getLabelStoreCall::abi_decode(input).expect("getLabelStore");
-			let store = if queried_account(asked.user) == DOTNS_NAMED_ACCOUNT {
-				STORE
-			} else {
-				SQUATTER_STORE
-			};
+			let store =
+				if queried_account(owner, asked.user) == owner { STORE } else { SQUATTER_STORE };
 			StoreFactory::getLabelStoreCall::abi_encode_returns(&store.into())
 		},
 		STORE => labels_page(input, &["myproject.paseo", "app.myproject.paseo"]),
@@ -109,10 +108,16 @@ fn username_view(dest: &[u8; 20], input: &[u8]) -> Vec<u8> {
 /// Answers one legacy request of a username lookup, as
 /// [`legacy_asset_hub_frames`] does, for the accounts scripted here.
 pub fn dotns_usernames_frames(request: &str) -> Vec<String> {
+	dotns_usernames_frames_for(DOTNS_NAMED_ACCOUNT, request)
+}
+
+/// [`dotns_usernames_frames`], with `owner` having the usernames that
+/// [`DOTNS_NAMED_ACCOUNT`] has there.
+pub fn dotns_usernames_frames_for(owner: [u8; 32], request: &str) -> Vec<String> {
 	legacy_asset_hub_frames(
 		request,
 		|key| (key == dispatcher_address_key()).then(|| DISPATCHER.to_vec()),
-		username_view,
+		|dest, input| username_view(owner, dest, input),
 	)
 }
 
@@ -120,13 +125,21 @@ pub fn dotns_usernames_frames(request: &str) -> Vec<String> {
 /// username lookup as [`dotns_usernames_frames`] does, and leaves every other
 /// request unanswered, such as the ones a session's own channels send.
 pub fn dotns_usernames_responder() -> RpcResponder {
-	std::sync::Arc::new(|request| {
+	respond_to_lookup_reads(dotns_usernames_frames)
+}
+
+/// A responder that answers the reads of a username lookup with `frames`, and
+/// leaves every other request unanswered.
+pub fn respond_to_lookup_reads(
+	frames: impl Fn(&str) -> Vec<String> + Send + Sync + 'static,
+) -> RpcResponder {
+	std::sync::Arc::new(move |request| {
 		let parsed: serde_json::Value = serde_json::from_str(request).expect("a JSON-RPC request");
 		let lookup_read = match parsed["method"].as_str() {
 			Some("chain_getBlockHash" | "state_getStorage") => true,
 			Some("state_call") => parsed["params"][0] == "ReviveApi_call",
 			_ => false,
 		};
-		if lookup_read { dotns_usernames_frames(request) } else { Vec::new() }
+		if lookup_read { frames(request) } else { Vec::new() }
 	})
 }
