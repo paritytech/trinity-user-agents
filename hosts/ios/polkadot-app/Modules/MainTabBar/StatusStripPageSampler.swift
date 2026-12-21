@@ -8,6 +8,7 @@ final class StatusStripPageSampler: NSObject {
     private static let messageName = "statusStripPageChanged"
     private static let contentWorld = WKContentWorld.world(name: "StatusStripPageSampler")
     private static let sampleDelay: TimeInterval = 0.2
+    private static let minimumSampleInterval: TimeInterval = 1
     private static let snapshotWidth: CGFloat = 40
     private static let minimumBandHeight: CGFloat = 44
 
@@ -34,6 +35,7 @@ final class StatusStripPageSampler: NSObject {
     private let onColor: (UIColor) -> Void
     private var observations: [NSKeyValueObservation] = []
     private var isSampleScheduled = false
+    private var lastSampleTime: TimeInterval = 0
 
     init(webView: WKWebView, onColor: @escaping (UIColor) -> Void) {
         self.webView = webView
@@ -97,14 +99,32 @@ private extension StatusStripPageSampler {
         guard !isSampleScheduled else { return }
 
         isSampleScheduled = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.sampleDelay) { [weak self] in
+        let nextAllowedTime = lastSampleTime + Self.minimumSampleInterval
+        let delay = max(Self.sampleDelay, nextAllowedTime - CACurrentMediaTime())
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             self?.isSampleScheduled = false
-            self?.sample()
+            self?.sampleWhenIdle()
         }
+    }
+
+    /// A snapshot blocks the main thread on the render server, so none is taken while the page scrolls or the app is
+    /// not in front. The sample waits until that ends.
+    func sampleWhenIdle() {
+        guard let webView else { return }
+
+        let scrollView = webView.scrollView
+        let isScrolling = scrollView.isDragging || scrollView.isDecelerating
+        guard !isScrolling, UIApplication.shared.applicationState == .active else {
+            scheduleSample()
+            return
+        }
+        sample()
     }
 
     func sample() {
         guard let webView, webView.window != nil, webView.bounds.width > 0 else { return }
+
+        lastSampleTime = CACurrentMediaTime()
 
         let configuration = WKSnapshotConfiguration()
         configuration.rect = CGRect(
