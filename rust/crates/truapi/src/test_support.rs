@@ -51,14 +51,21 @@ use truapi::{
 };
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519SecretKey};
 
+#[cfg(not(target_arch = "wasm32"))]
+mod announcing_watched_storage;
 mod dotns_usernames;
 mod legacy_asset_hub;
 mod memory_core_storage;
 mod scripted_chain;
 mod tests;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use announcing_watched_storage::{
+	ASSET_HUB_METADATA_BYTES, AnnouncingWatchedStorage, WatchAnnouncement, asset_hub_metadata,
+};
 pub use dotns_usernames::{
-	DOTNS_NAMED_ACCOUNT, DOTNS_SQUATTER, dotns_usernames_frames, dotns_usernames_responder,
+	DOTNS_NAMED_ACCOUNT, DOTNS_SQUATTER, dotns_usernames_frames, dotns_usernames_frames_for,
+	dotns_usernames_responder, respond_to_lookup_reads,
 };
 pub use legacy_asset_hub::{legacy_asset_hub_frames, view_output};
 pub use memory_core_storage::MemoryCoreStorage;
@@ -79,6 +86,22 @@ pub type MethodGates = Arc<Mutex<Vec<(&'static str, futures::channel::oneshot::R
 /// Response frames produced for an incoming JSON-RPC request on a connection
 /// opened for the chain with this genesis hash.
 pub type ChainRpcResponder = Arc<dyn Fn([u8; 32], &str) -> Vec<String> + Send + Sync>;
+
+/// What a recording worker engine was asked to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerTransition {
+	/// The manager started an attempt.
+	Start,
+	/// The manager stopped a launch.
+	Stop,
+}
+
+/// A closure serves as the launch of a test engine: stopping the launch calls it.
+impl<F: Fn() + Send + Sync> crate::WorkerLaunch for F {
+	fn stop(&self) {
+		self();
+	}
+}
 
 /// People metadata whose `Honour` pallet has no `clear` call and stores every
 /// point as a vote.

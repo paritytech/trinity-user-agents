@@ -9,7 +9,7 @@ struct DeviceSyncExchangeTests {
 
     @Test("Closed exchange cannot be resurrected by start")
     func closedExchangeCannotBeRestarted() async throws {
-        let dataChannel = MockDeviceSyncPeerConnectionFlow(startResult: .success(()))
+        let dataChannel = MockDevicePeerConnectionFlow(startResult: .success(()))
         let session = makeSession(
             peerAccountId: Data(repeating: 2, count: 32),
             flow: dataChannel
@@ -27,10 +27,51 @@ struct DeviceSyncExchangeTests {
         #expect(counts.states == 1)
     }
 
+    @Test("The first connected state starts one file transfer and closing the exchange closes it")
+    func fileTransferFollowsConnection() async {
+        let dataChannel = MockDevicePeerConnectionFlow(startResult: .success(()))
+        let fileTransfers = MockDeviceSyncFileTransferFactory()
+        let session = makeSession(
+            peerAccountId: Data(repeating: 4, count: 32),
+            flow: dataChannel,
+            fileTransferFactory: fileTransfers
+        )
+
+        await session.start()
+        await dataChannel.waitForObserverSubscriptions()
+        await dataChannel.sendState(.connected)
+        await dataChannel.sendState(.connected)
+
+        #expect(await fileTransfers.events.waitForCount(1) == [.started(1)])
+
+        await session.close()
+        #expect(await fileTransfers.events.waitForCount(2) == [.started(1), .closed(1)])
+    }
+
+    @Test("Losing the data channel closes the file transfer")
+    func disconnectClosesFileTransfer() async {
+        let dataChannel = MockDevicePeerConnectionFlow(startResult: .success(()))
+        let fileTransfers = MockDeviceSyncFileTransferFactory()
+        let session = makeSession(
+            peerAccountId: Data(repeating: 5, count: 32),
+            flow: dataChannel,
+            fileTransferFactory: fileTransfers
+        )
+
+        await session.start()
+        await dataChannel.waitForObserverSubscriptions()
+        await dataChannel.sendState(.connected)
+        _ = await fileTransfers.events.waitForCount(1)
+        await dataChannel.sendState(.disconnected)
+
+        #expect(await fileTransfers.events.waitForCount(2) == [.started(1), .closed(1)])
+        await session.close()
+    }
+
     @Test("Terminal flow state fails the exchange")
     func terminalFlowStateFailsExchange() async throws {
         let peerAccountId = Data(repeating: 3, count: 32)
-        let dataChannel = MockDeviceSyncPeerConnectionFlow(startResult: .success(()))
+        let dataChannel = MockDevicePeerConnectionFlow(startResult: .success(()))
         let failureRecorder = DeviceSyncFailureRecorder()
         let session = makeSession(
             peerAccountId: peerAccountId,
@@ -54,7 +95,7 @@ struct DeviceSyncExchangeTests {
     @Test("Update stream failure notifies failure handler")
     func updateStreamFailureNotifiesFailureHandler() async throws {
         let peerAccountId = Data(repeating: 24, count: 32)
-        let dataChannel = MockDeviceSyncPeerConnectionFlow(
+        let dataChannel = MockDevicePeerConnectionFlow(
             startResult: .success(()),
             failUpdates: true
         )
@@ -82,7 +123,7 @@ struct DeviceSyncExchangeTests {
     func incomingMessagesArePersistedAndAcked() async throws {
         let peerAccountId = Data(repeating: 30, count: 32)
         let messageRepositoryFactory = MockChatMessageRepositoryFactory()
-        let dataChannel = MockDeviceSyncPeerConnectionFlow(startResult: .success(()))
+        let dataChannel = MockDevicePeerConnectionFlow(startResult: .success(()))
         let localMessage = Chat.LocalMessage(
             messageId: "synced-message",
             chatId: .person(Data(repeating: 31, count: 32)),
@@ -120,12 +161,13 @@ struct DeviceSyncExchangeTests {
         await session.close()
     }
 
-    @Test("Failed incoming entity is skipped while remaining entities are applied and acked")
-    func failedIncomingEntityDoesNotBlockRemainingEntities() async throws {
+    @Test("A failed entity fails the session without an ack, and the entities after it are not applied")
+    func failedEntityFailsTheUpdateWithoutAck() async throws {
         let peerAccountId = Data(repeating: 38, count: 32)
         let contactAccountId = Data(repeating: 39, count: 32)
         let messageRepositoryFactory = MockChatMessageRepositoryFactory()
-        let dataChannel = MockDeviceSyncPeerConnectionFlow(startResult: .success(()))
+        let dataChannel = MockDevicePeerConnectionFlow(startResult: .success(()))
+        let failureRecorder = DeviceSyncFailureRecorder()
         let localMessage = Chat.LocalMessage(
             messageId: "message-after-failed-entity",
             chatId: .person(contactAccountId),
@@ -133,7 +175,7 @@ struct DeviceSyncExchangeTests {
             creationSource: .deviceSync,
             status: .outgoing(.sent),
             timestamp: 7_892,
-            content: .text("still applied"),
+            content: .text("not applied"),
             reactions: [],
             compactionId: nil,
             relatedMessages: []
@@ -143,6 +185,7 @@ struct DeviceSyncExchangeTests {
         let session = makeSession(
             peerAccountId: peerAccountId,
             flow: dataChannel,
+            failureRecorder: failureRecorder,
             remoteContactResolver: MockRemoteContactResolver(
                 result: .failure(MockDeviceSyncError.entityApplicationFailed)
             ),
@@ -159,11 +202,15 @@ struct DeviceSyncExchangeTests {
             timePoint: 7_892
         ))
 
-        let sentAck = await dataChannel.waitForSentAck()
+        let recorded = await failureRecorder.waitForRecordedFailure()
         let savedMessages = try await messageRepositoryFactory.fetchMessages()
 
-        #expect(savedMessages.contains { $0.messageId == localMessage.messageId })
-        #expect(sentAck == Chat.DeviceSyncUpdateAck(id: 49))
+        guard case .applyFailed = recorded.failure else {
+            Issue.record("Expected applyFailed, got \(recorded.failure)")
+            return
+        }
+        #expect(await dataChannel.sentAcks.isEmpty)
+        #expect(!savedMessages.contains { $0.messageId == localMessage.messageId })
 
         await session.close()
     }
@@ -201,7 +248,7 @@ struct DeviceSyncExchangeTests {
         )
 
         let wireMessage = try #require(Chat.DeviceSyncWireMessage(from: syncedMessage))
-        let dataChannel = MockDeviceSyncPeerConnectionFlow(startResult: .success(()))
+        let dataChannel = MockDevicePeerConnectionFlow(startResult: .success(()))
         let session = makeSession(
             peerAccountId: peerAccountId,
             flow: dataChannel,
@@ -262,7 +309,7 @@ struct DeviceSyncExchangeTests {
         )
 
         let wireMessage = try #require(Chat.DeviceSyncWireMessage(from: syncedMessage))
-        let dataChannel = MockDeviceSyncPeerConnectionFlow(startResult: .success(()))
+        let dataChannel = MockDevicePeerConnectionFlow(startResult: .success(()))
         let session = makeSession(
             peerAccountId: peerAccountId,
             flow: dataChannel,
@@ -296,7 +343,7 @@ struct DeviceSyncExchangeTests {
         let updateTimePoint: UInt64 = 8_912
         let contactRepositoryFactory = MockChatContactRepositoryFactory()
         let removedChatRepositoryFactory = MockRemovedChatRepositoryFactory()
-        let dataChannel = MockDeviceSyncPeerConnectionFlow(startResult: .success(()))
+        let dataChannel = MockDevicePeerConnectionFlow(startResult: .success(()))
 
         let session = makeSession(
             peerAccountId: peerAccountId,
@@ -329,7 +376,7 @@ struct DeviceSyncExchangeTests {
     @Test("Ack send failure notifies failure handler")
     func ackSendFailureNotifiesFailureHandler() async throws {
         let peerAccountId = Data(repeating: 6, count: 32)
-        let dataChannel = MockDeviceSyncPeerConnectionFlow(
+        let dataChannel = MockDevicePeerConnectionFlow(
             startResult: .success(()),
             sendAckResult: .failure(MockDeviceSyncError.sendAckFailed)
         )

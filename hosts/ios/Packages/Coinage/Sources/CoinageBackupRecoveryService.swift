@@ -14,6 +14,9 @@ public protocol CoinageBackupRecoveryServicing: Sendable {
     /// not completed.
     func start() async
 
+    /// Waits for the pass to unwind; a cut-short pass publishes no completion, so the next `start()` runs again.
+    func stop() async
+
     /// Another look, `deepSearchBatchCount` batches past every previous installation's cursor.
     func deepSearch() async
 
@@ -77,6 +80,13 @@ actor CoinageBackupRecoveryService: CoinageBackupRecoveryServicing {
         launchPass = Task { await self.runLaunchPass() }
     }
 
+    func stop() async {
+        let pass = launchPass
+        launchPass = nil
+        pass?.cancel()
+        await pass?.value
+    }
+
     func runLaunchPass() async {
         await recoverNewInstallations()
     }
@@ -134,6 +144,7 @@ private extension CoinageBackupRecoveryService {
 private extension CoinageBackupRecoveryService {
     func recoverNewInstallations() async {
         let discovery = await discoverRegisteredInstallations()
+        guard !Task.isCancelled else { return }
 
         let previous = await previousInstallations()
         let pending = previous.filter { !$0.initialScanCompleted }
@@ -154,6 +165,11 @@ private extension CoinageBackupRecoveryService {
             var recovered: [RecoveredAssets] = []
             for installation in pending {
                 await recovered.append(initialScan(installation))
+                // Announced as syncing already, so a cut-short pass reports what it is: not a reading.
+                guard !Task.isCancelled else {
+                    progress.send(.initial(.failed))
+                    return
+                }
             }
             logger?.info("Recovery finished: \(recovered.describe()) across \(pending.count) installation(s)")
 

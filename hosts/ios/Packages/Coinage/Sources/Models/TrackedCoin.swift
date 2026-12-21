@@ -24,10 +24,11 @@ extension TrackedCoin {
 
     /// Not on chain yet, but nothing has proven the entry minting it never ran. Keeps a
     /// freshly-split change coin visible instead of vanishing for a whole mortality window.
-    /// Finality is the strongest case for counting it, not the cue to stop: at that point only
-    /// the presence the chain reports is behind.
+    /// A coin the chain already showed, whose mint is final, is not arriving any more: its absence
+    /// means a sibling installation consumed it.
     var isMinting: Bool {
-        state.isFree && !coin.isOnchain && state.minterStatus?.canArrive == true
+        guard state.isFree, !coin.isOnchain, state.minterStatus?.canArrive == true else { return false }
+        return !(coin.hasEverBeenOnChain && state.minterStatus == .finalizedSuccess)
     }
 
     /// Whether this coin contributes to the displayed balance — spendable, minting (pending), or

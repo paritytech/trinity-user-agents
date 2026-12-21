@@ -7,6 +7,7 @@ import TrUAPIHost
 protocol DeviceEncryptionKeyManaging {
     func getOrCreatePrivateKey() throws -> Curve25519.KeyAgreement.PrivateKey
     func getPublicKey() throws -> Data
+    func importPrivateKey(_ rawKey: Data) throws
 }
 
 enum DeviceEncryptionKeyError: Error {
@@ -23,7 +24,7 @@ final class DeviceEncryptionKeyManager: DeviceEncryptionKeyManaging {
     private let runtimeProvider: () -> TrUAPIHostRuntimeProviding?
     private let logger: LoggerProtocol
 
-    private init(
+    init(
         keychain: KeystoreProtocol = Keychain(),
         encryptionStorage: DeviceEncryptionStoring = DeviceEncryptionStorage(),
         runtimeProvider: @escaping () -> TrUAPIHostRuntimeProviding? = { RootDependencyLocator.getDependency() },
@@ -65,6 +66,18 @@ final class DeviceEncryptionKeyManager: DeviceEncryptionKeyManaging {
 
     func getPublicKey() throws -> Data {
         try getOrCreatePrivateKey().publicKey.rawRepresentation
+    }
+
+    /// Without a runtime provider, which a new phone has until its dashboard is built, the key is stored
+    /// where ``keyToHandOver()`` reads it and the first runtime adopts it.
+    func importPrivateKey(_ rawKey: Data) throws {
+        let privateKey = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: rawKey)
+
+        if let runtimeProvider = runtimeProvider() {
+            try runtimeProvider.sharedRuntime().replaceDeviceEncryptionKey(secret: privateKey.rawRepresentation)
+        } else {
+            try keychain.saveKey(privateKey.rawRepresentation, with: appKeyTag)
+        }
     }
 }
 

@@ -134,10 +134,6 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.TrUA
 import io.paritytech.polkadotapp.feature_products_impl.domain.usecase.RealResolveProductUseCase
 import io.paritytech.polkadotapp.feature_products_impl.domain.usecase.ResolveProductUseCase
 import io.paritytech.polkadotapp.feature_products_impl.domain.webView.ProductServingHostResolver
-import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductWorkerRefCounter
-import io.paritytech.polkadotapp.feature_products_impl.domain.worker.RealProductWorkerRefCounter
-import io.paritytech.polkadotapp.feature_products_impl.domain.worker.RealWorkerBootFactory
-import io.paritytech.polkadotapp.feature_products_impl.domain.worker.WorkerBootFactory
 import io.paritytech.polkadotapp.feature_products_impl.presentation.deeplink.NotificationSettingsDeepLinkHandler
 import io.paritytech.polkadotapp.feature_products_impl.presentation.deeplink.PocketDeepLinkHandler
 import io.paritytech.polkadotapp.feature_products_impl.presentation.deeplink.PocketScanContentParser
@@ -281,13 +277,6 @@ internal interface ProductsModule {
 
     @Binds
     fun bindTopUpRepository(impl: RealTopUpRepository): TopUpRepository
-
-    @Binds
-    @Singleton
-    fun bindProductWorkerRefCounter(impl: RealProductWorkerRefCounter): ProductWorkerRefCounter
-
-    @Binds
-    fun bindWorkerBootFactory(impl: RealWorkerBootFactory): WorkerBootFactory
 
     @Binds
     @IntoSet
