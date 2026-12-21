@@ -62,9 +62,20 @@ handles discoverable; proof creation still checks permission and ring membership
 The `listRingVrfKeys` example checks that both built-in keys are discoverable
 under `peopl.paseo` on Paseo.
 
+Preimage lookups that miss the core's cache read the selected network's Bulletin
+node through `bitswap_v1_get`. The CLI verifies the returned bytes against the
+requested key and keeps missing lookups subscribed until the blob arrives.
+
+Bulletin submissions read the nonce and runtime metadata from current best-block
+state, but bind the 64-block mortal signature to a finalized checkpoint. A best
+block abandoned after dry-run therefore cannot invalidate the mortality anchor.
+If finality lags beyond that window, submission fails before broadcast rather
+than silently signing against an expired checkpoint. Existing submission
+deadlines and bounded rejection retries are unchanged.
+
 Product scripts and `truapi-host dev` use the same web API permission checks from `js/container`. Dev loads the container through a blocking script tag in your existing browser. Scripts run in Bun and retain filesystem, environment and process access.
 
-To build from source, run `make headless install` with stable Rust, nightly Rust with rustfmt, Node.js 22 or newer, and
+To build from source, run `make headless install` with stable Rust, the nightly pinned in `nightly-toolchain` with rustfmt, Node.js 22 or newer, and
 Bun installed. The target installs missing workspace build tools and regenerates the Rust and TypeScript sources before
 compiling. CI tests this command in both a fresh checkout and one with stale generated files, then runs a product script
 through the installed CLI. Code generation and the workspace documentation check reject rustdoc warnings. These checks
@@ -150,9 +161,11 @@ rust/crates/
   truapi/                Rust traits, versioned envelopes, latest payload re-exports, and the
                          host runtime (feature `runtime`): dispatcher, typed SCALE logic,
                          chain signing, WASM surface, host syscall traits
+  truapi-client/         generated transport-neutral no-std client codecs and execution catalogs
   truapi-codegen/        rustdoc JSON to TypeScript client + Rust dispatcher
   truapi-macros/         TrUAPI wire annotations and inter-host SSO proc macros
   truapi-provider/       Network provider backends (WebSocket RPC or smoldot light-client) and chain-access traits
+  truapi-polkavm-host/   Optional native composition of truapi and a pinned PolkaVM runtime
   truapi-verifiable/     Ring-VRF operations over `verifiable`; a lazily loaded WASM module in the browser
   trinity-stack/         Trinity stack descriptors: parse, verify, sign, links, reader state,
                          refresh policy, the known stacks' links; conformance vectors and
@@ -206,6 +219,17 @@ scripts/publish-app-update-values.mjs
                            Set a nightly app's latest update-prompt build in Remote Config
 ```
 
+The PolkaVM application runtime, GPU/UI wire contracts, and browser runtime
+live in
+[`paritytech/polkavm-host-runtime`](https://github.com/paritytech/polkavm-host-runtime).
+Native hosts that need both runtimes link the optional `truapi-polkavm-host`
+composition crate; the base `truapi` remains PolkaVM-free. Browser hosts
+consume `@parity/polkavm-browser-runtime` directly; browser assets are not
+shipped from this repository.
+The native composition pins release `v0.3.2-rc.9` at immutable source revision
+`959ad63f7312a2f4598b9f718ccc2516927cbbff`; `Cargo.toml`, `Cargo.lock`, and
+`truapi-polkavm-host`'s public provenance constants identify the same runtime.
+
 Taking a screenshot opens **Report app issue** wherever the shake-opened Debug
 menu is, which is every build except the store submission: `DEBUG_TOOLS_ENABLED`
 on Android, false only for the `release` build type, and `TESTNET_FEATURE` on
@@ -242,6 +266,13 @@ The [container permission boundary](js/container/README.md) documents the protec
 operations and the built-ins that remain mutable for product compatibility.
 Native bindings expose the canonical Rust domain and protocol value types;
 native-only adapter types are limited to lifecycle and callback behavior.
+Native hosts must create an app-private directory excluded from device backups
+and pass its path as `HostRuntimeConfig.database_directory` (`databaseDirectory`
+in Swift and Kotlin). The shared core opens SQLite once; product executions keep
+their own callbacks and consent scope while sharing that database. The store is
+not compiled into the browser WASM bundles. See the
+[core database contract](rust/crates/truapi/RUNTIME.md#core-database).
+
 Rust hosts access their shared `WorkerManager` through `host.workers()`. The first
 claim requests a worker. The last release cancels a queued start or stops
 the worker if startup has begun. On native and web, Rust
@@ -298,6 +329,10 @@ a single package with tree-shakeable subpath entries:
   a `node:worker_threads` thread (`createNodePairingHostRuntime`, `createHeadlessHostCallbacks`).
 - `@parity/truapi-host/worker-runtime` is the Web Worker entrypoint so the WASM core can
   run off the page main thread.
+
+`createWorkerHostRuntime` shares the native core while `createProvider(product, callbacks)` binds platform callbacks to
+one product execution. The host UI disposes that execution's pending consent when its provider closes; wallet
+authentication and storage remain core-owned. See the [host SDK](js/packages/truapi-host/README.md) for lifecycle details.
 
 ### Chain transport
 
@@ -720,7 +755,10 @@ Inside the core, `ProductRuntime` hands each frame to the dispatcher, which rout
 
 1. The protocol is defined as Rust traits in [`rust/crates/truapi/`](rust/crates/truapi/), with each trait tagged `#[wire_trait(id = N)]` and each method tagged `#[wire(id = N)]` for a stable byte-level `(trait, method)` dispatch table. Every method's doc comment must carry a ` ```ts ` example, which codegen extracts into the playground's EXAMPLE tab; the build fails if any method is missing one.
 2. `truapi-codegen` reads rustdoc JSON for that crate and generates the TypeScript client under git-ignored paths in `js/packages/truapi/`. The client keeps historical payload codecs only for wire versions its methods send or receive. Host callbacks use the latest protocol payloads.
+   The generator also writes the Rust host dispatcher and the transport-neutral `no_std` Rust client, with typed
+   method markers and App, Widget, Worker, and Worker-only catalogs from the same wire schema.
 3. Higher-level SDKs wrap the typed client; the transport encodes SCALE frames and ships them over WebSocket, `MessagePort`, or `postMessage` in iframe mode to the host.
+   Sandboxed runtimes such as PolkaVM supply their own frame transport through explicit host imports.
 4. The host decodes the frame and dispatches to the matching trait method. Runtime handlers execute inside `version(request).exec(...)` using `latest` payloads. The helper converts responses, subscription items, and domain errors to the request version, including early failures and subscription interruptions, before the host encodes and sends them.
 
 Methods marked `#[wire(host_initiated, id = N)]` run in the other direction. An
@@ -747,6 +785,10 @@ make wasm     # rebuild truapi WASM artifacts under js/packages/truapi-host/dist
 
 CI regenerates the shared bindings before building and testing both npm
 packages, so generated client and host callback changes are checked together.
+
+CLI transcript tests share process-wide UI output. Match captured events by
+request identity rather than queue position: other tests may emit unrelated
+logs through the installed UI while the suite runs in parallel.
 
 CI and `make check` enforce Rust formatting, including the runtime module tree, and Prettier formatting for the JS host package. Run `make fmt` and `npm run format --prefix js/packages/truapi-host` to apply the same rules locally. Use `make fmt-check` or `format:check` for the JS package to check without writing. Rust uses the nightly in `nightly-toolchain` and the [Polkadot SDK formatting rules](https://github.com/paritytech/polkadot-sdk/blob/master/.rustfmt.toml) with edition 2024.
 

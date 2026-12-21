@@ -30,8 +30,13 @@ impl<H: AccountHolder> Scanner for ProductRuntimeHost<H> {
 	) -> Result<HostScannerScanResponse, CallError<HostScannerScanError>> {
 		version(request)
 			.exec(|request| async move {
-				let platform =
-					self.connection.services.scanner_platform().ok_or(CallError::Unsupported)?;
+				let shared;
+				let platform = if let Some(scoped) = &self.connection.scanner_platform {
+					scoped
+				} else {
+					shared = self.connection.services.scanner_platform();
+					shared.as_ref().ok_or(CallError::Unsupported)?
+				};
 				validate_request(&request).map_err(|reason| {
 					CallError::Domain(latest::HostScannerScanError::InvalidRequest { reason })
 				})?;

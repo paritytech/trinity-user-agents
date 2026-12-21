@@ -369,3 +369,28 @@ extension HostPushNotificationRequest {
         ScheduledNotificationRequest(text: text, deeplink: deeplink, scheduledAtMs: scheduledAt)
     }
 }
+
+/// Native execution closure is authoritative. Ordinary permission changes must
+/// refresh settings without destroying a still-authorized product's WebView.
+final class ProductExecutionRevocationObserver: @unchecked Sendable {
+    private let token: NSObjectProtocol
+
+    init(
+        execution: TrUAPIProductExecutionProtocol,
+        onClosed: @escaping @Sendable () async -> Void
+    ) {
+        token = NotificationCenter.default.addObserver(
+            forName: .productPermissionAuthorizationsChanged, object: nil, queue: nil
+        ) { [weak execution] _ in
+            guard execution?.isClosed() == true else { return }
+            Task { await onClosed() }
+        }
+        if execution.isClosed() {
+            Task { await onClosed() }
+        }
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(token)
+    }
+}

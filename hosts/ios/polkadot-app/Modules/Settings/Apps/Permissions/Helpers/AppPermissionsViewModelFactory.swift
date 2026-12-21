@@ -3,10 +3,7 @@ import PolkadotUI
 import Products
 
 protocol AppPermissionsViewModelMaking {
-    func createItems(
-        from grants: [ProductPermissionGrant],
-        pendingDeletionIds: Set<String>
-    ) -> [AppPermissionsViewLayout.Item]
+    func createItems(from grants: [ProductPermissionGrant]) -> [AppPermissionsViewLayout.Item]
 }
 
 final class AppPermissionsViewModelFactory {
@@ -14,18 +11,14 @@ final class AppPermissionsViewModelFactory {
 }
 
 extension AppPermissionsViewModelFactory: AppPermissionsViewModelMaking {
-    func createItems(
-        from grants: [ProductPermissionGrant],
-        pendingDeletionIds: Set<String>
-    ) -> [AppPermissionsViewLayout.Item] {
+    func createItems(from grants: [ProductPermissionGrant]) -> [AppPermissionsViewLayout.Item] {
         grants.map { grant in
             let display = displayInfo(for: grant.permission)
-            let isOn = !pendingDeletionIds.contains(grant.identifier)
             return AppPermissionsViewLayout.Item(
                 id: grant.identifier,
                 title: display.title,
                 description: display.description,
-                isOn: isOn
+                isOn: true
             )
         }
     }
@@ -38,10 +31,10 @@ private extension AppPermissionsViewModelFactory {
         switch permission {
         case let .deviceCapability(capability):
             (capabilityTitle(capability), capabilityDescription(capability))
-        case let .networkAccess(domain):
+        case .networkAccess, .networkAccessBundle:
             (
                 String(localized: .Products.appPermissionNetworkTitle),
-                String(localized: .Products.permissionBodyNetworkAccess(domain: domain))
+                NetworkAccessCopy.description(for: permission)
             )
         case let .accountAccess(targetProductId):
             (

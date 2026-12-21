@@ -19,10 +19,11 @@ use super::StatementAllowanceError;
 /// Timeout for an allowance registration extrinsic to reach a block.
 const SUBMIT_TIMEOUT: Duration = Duration::from_mins(2);
 
-/// Error from the native JSON-RPC surface used by allowance allocation.
+/// Error from the host-backed JSON-RPC surface used by allowance allocation.
 #[derive(Debug, Error)]
 pub enum RpcError {
 	/// Opening a direct RPC URL failed.
+	#[cfg(not(target_arch = "wasm32"))]
 	#[error("connect {url}: {source}")]
 	Connect {
 		/// RPC URL.
@@ -52,6 +53,9 @@ pub enum RpcError {
 	/// `chain_getFinalizedHead` did not return a hash string.
 	#[error("chain_getFinalizedHead returned non-string")]
 	FinalizedHeadNotString,
+	/// A read-only snapshot response was incomplete or malformed.
+	#[error("invalid snapshot RPC response: {0}")]
+	InvalidSnapshot(String),
 	/// `chain_getBlockHash` without a height did not return a hash string.
 	#[error("chain_getBlockHash returned non-string")]
 	BestHeadNotString,
@@ -122,6 +126,24 @@ impl RpcClient {
 		at: &str,
 	) -> Result<Option<Vec<u8>>, StatementAllowanceError> {
 		self.get_storage_maybe_at(key, Some(at)).await
+	}
+
+	/// Read a complete storage batch at one block, rejecting ambiguous absence.
+	///
+	/// Unlike the allocator's best-effort reader, every requested key must be
+	/// explicitly present (with a value or null) exactly once in the response.
+	pub async fn get_storage_many_at(
+		&self,
+		keys: &[Vec<u8>],
+		at: &str,
+	) -> Result<Vec<Option<Vec<u8>>>, StatementAllowanceError> {
+		if keys.is_empty() {
+			return Ok(Vec::new());
+		}
+		let hex_keys: Vec<String> =
+			keys.iter().map(|key| format!("0x{}", hex::encode(key))).collect();
+		let response = self.call("state_queryStorageAt", json!([hex_keys, at])).await?;
+		decode_storage_batch_at(&hex_keys, at, response)
 	}
 
 	async fn get_storage_maybe_at(
@@ -289,6 +311,46 @@ fn value_to_params(value: Value) -> Result<RpcParams, StatementAllowanceError> {
 fn decode_hex(value: &str) -> Result<Vec<u8>, StatementAllowanceError> {
 	hex::decode(value.strip_prefix("0x").unwrap_or(value))
 		.map_err(|err| RpcError::StorageHex(err).into())
+}
+
+fn decode_storage_batch_at(
+	keys: &[String],
+	at: &str,
+	response: Value,
+) -> Result<Vec<Option<Vec<u8>>>, StatementAllowanceError> {
+	let invalid = |reason: &str| RpcError::InvalidSnapshot(reason.to_string());
+	let blocks = response.as_array().ok_or_else(|| invalid("expected change sets"))?;
+	if blocks.len() != 1 || blocks[0].get("block").and_then(Value::as_str) != Some(at) {
+		return Err(invalid("change set does not name the requested block").into());
+	}
+	let changes = blocks[0]
+		.get("changes")
+		.and_then(Value::as_array)
+		.ok_or_else(|| invalid("missing storage changes"))?;
+	let mut found = HashMap::with_capacity(keys.len());
+	for change in changes {
+		let pair = change.as_array().ok_or_else(|| invalid("invalid storage change"))?;
+		if pair.len() != 2 {
+			return Err(invalid("invalid storage change length").into());
+		}
+		let key = pair[0].as_str().ok_or_else(|| invalid("invalid storage key"))?;
+		if !keys.iter().any(|expected| expected == key) || found.contains_key(key) {
+			return Err(invalid("unexpected or duplicate storage key").into());
+		}
+		let value = match &pair[1] {
+			Value::Null => None,
+			Value::String(value) if value.starts_with("0x") => Some(decode_hex(value)?),
+			_ => return Err(invalid("storage value is neither hex nor null").into()),
+		};
+		found.insert(key, value);
+	}
+	keys.iter()
+		.map(|key| {
+			found
+				.remove(key.as_str())
+				.ok_or_else(|| invalid("incomplete storage batch").into())
+		})
+		.collect()
 }
 
 #[cfg(test)]

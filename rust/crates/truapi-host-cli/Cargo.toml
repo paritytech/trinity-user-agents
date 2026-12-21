@@ -26,10 +26,8 @@ correctness = "warn"
 
 [dependencies]
 truapi = { path = "../truapi" }
-# Chain connections for the People, Bulletin and Asset Hub host traffic the preset
-# serves as roles, plus `Chain/*` playground methods: RPC nodes over TLS, or the
-# light client with the stack's light specs. See src/chain.rs.
-truapi-provider = { path = "../truapi-provider", default-features = false, features = ["ws", "smoldot"] }
+# Chain connections for the host's own traffic and Chain/* playground methods.
+truapi-provider = { workspace = true, features = ["ws", "smoldot", "networks"] }
 trinity-stack = { path = "../trinity-stack" }
 alloy-sol-types = { workspace = true }
 anyhow = { workspace = true }

@@ -16,7 +16,7 @@ use crate::{
 	time::{RealTimer, SystemClock},
 };
 use futures::StreamExt;
-use parity_scale_codec::Encode;
+use parity_scale_codec::{Decode, Encode};
 use truapi::{Bytes32, latest, v01, versioned::IntoLatest};
 
 use super::{
@@ -67,6 +67,15 @@ use super::{
 	},
 };
 
+/// One persisted canonical permission decision shown by native host settings.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PermissionAuthorizationEntry {
+	/// Permission request in its existing canonical storage scope.
+	pub request: PermissionAuthorizationRequest,
+	/// Persisted decision, including an explicit reset tombstone.
+	pub status: PermissionAuthorizationStatus,
+}
+
 /// Carries both kinds of core traffic to one host's callbacks.
 ///
 /// The callbacks are held weakly, so a line in flight cannot resurrect a host
@@ -96,6 +105,8 @@ pub struct NativeTrUApiHostRuntime {
 	events: Arc<NativeEventBus>,
 	spawner: Spawner,
 	ws_bridge: Arc<SharedWsBridge>,
+	callbacks: Arc<dyn HostCallbacks>,
+	executions: parking_lot::Mutex<Vec<Weak<NativeExecutionTransport>>>,
 	/// The host's top-up engine, once installed, which later statuses are
 	/// pushed through.
 	top_up: OnceLock<Arc<TopUpCallbackPlatform>>,
@@ -181,6 +192,8 @@ impl NativeTrUApiHostRuntime {
 			callbacks: callbacks.clone(),
 			events: events.clone(),
 			storage_events: events.clone(),
+			permission_callbacks: callbacks.clone(),
+			permission_tld: signing.stack.tld().to_owned(),
 		});
 		let spawner = executor.spawner();
 		let runtime =
@@ -227,6 +240,8 @@ impl NativeTrUApiHostRuntime {
 		let host = Arc::new(Self {
 			runtime,
 			events,
+			callbacks: callbacks.clone(),
+			executions: parking_lot::Mutex::new(Vec::new()),
 			spawner,
 			ws_bridge: Arc::new(SharedWsBridge::new(Arc::new(move |event| {
 				forward_bridge_event(callbacks.as_ref(), event);
@@ -260,6 +275,8 @@ impl NativeTrUApiHostRuntime {
 			callbacks: callbacks.clone(),
 			events: events.clone(),
 			storage_events: self.events.clone(),
+			permission_callbacks: self.callbacks.clone(),
+			permission_tld: self.stack_refresh.stack().tld().to_owned(),
 		});
 		let permission_status: Arc<dyn crate::platform::PermissionStatusHost> =
 			callback_platform.clone();
@@ -285,12 +302,14 @@ impl NativeTrUApiHostRuntime {
 		let adapters = crate::host_core::ConnectionAdapters {
 			platform,
 			chat_platform: chat,
+			contacts_platform: None,
 			permission_status: Some(permission_status),
 			permission_grants: Arc::new(TemporaryPermissions::default()),
 			actions,
 			pocket_platform: Some(Arc::new(self.pocket.clone())),
 			expanded_card: Some(expanded_card),
 			game_platform: game,
+			scanner_platform: None,
 		};
 		let transport = Arc::new(NativeExecutionTransport {
 			runtime: Arc::downgrade(&self.runtime),
@@ -301,6 +320,11 @@ impl NativeTrUApiHostRuntime {
 			ws_bridge: self.ws_bridge.clone(),
 			bridge_token: Mutex::new(None),
 		});
+		{
+			let mut executions = self.executions.lock();
+			executions.retain(|entry| entry.strong_count() != 0);
+			executions.push(Arc::downgrade(&transport));
+		}
 		Arc::new(NativeProductExecution {
 			worker: worker_execution,
 			runtime: self.runtime.clone(),
@@ -310,6 +334,88 @@ impl NativeTrUApiHostRuntime {
 			spawner: self.spawner.clone(),
 			callbacks,
 		})
+	}
+
+	fn close_permission_executions(
+		&self,
+		product_id: &ProductId,
+		request: &PermissionAuthorizationRequest,
+	) {
+		let account_access =
+			matches!(request, PermissionAuthorizationRequest::AccountAccess { .. });
+		if account_access {
+			self.runtime.forget_account_access_once_for(product_id);
+		}
+		let executions: Vec<_> = self
+			.executions
+			.lock()
+			.iter()
+			.filter_map(Weak::upgrade)
+			.filter(|execution| {
+				&execution.product.product_id == product_id ||
+					(account_access &&
+						execution.product.product_id.bare_label() == product_id.bare_label())
+			})
+			.collect();
+		for execution in executions {
+			if let Some(worker) = execution.worker.as_ref().and_then(Weak::upgrade) {
+				self.workers().revoke_attempt(&execution.product.product_id, worker.id());
+			} else {
+				crate::WorkerTransport::close(&*execution);
+			}
+			if &execution.product.product_id != product_id {
+				self.callbacks
+					.permission_authorizations_changed(execution.product.product_id.clone());
+			}
+		}
+		// Storage notifications precede shutdown; this final notification lets
+		// shells dispose WebViews/media owned by now-closed executions.
+		self.callbacks.permission_authorizations_changed(product_id.clone());
+	}
+
+	async fn permission_storage_keys(
+		&self,
+	) -> Result<Vec<crate::platform::CoreStorageKey>, HostRejection> {
+		self.callbacks
+			.core_storage_keys()
+			.await?
+			.into_iter()
+			.map(|encoded| {
+				let mut input = encoded.as_slice();
+				let key = crate::platform::CoreStorageKey::decode(&mut input).map_err(|_| {
+					HostRejection::Rejected { reason: "invalid encoded core storage key".into() }
+				})?;
+				if !input.is_empty() {
+					return Err(HostRejection::Rejected {
+						reason: "trailing core storage key bytes".into(),
+					});
+				}
+				Ok(key)
+			})
+			.collect()
+	}
+
+	fn require_permission_network(&self, product_id: &ProductId) -> Result<(), HostRejection> {
+		let stack = self.stack_refresh.stack();
+		if product_id.matches_network(stack.tld()) {
+			Ok(())
+		} else {
+			Err(HostRejection::Rejected {
+				reason: format!("Product {product_id} is not on the {} stack", stack.tld()),
+			})
+		}
+	}
+
+	fn require_permission_request_network(
+		&self,
+		request: &PermissionAuthorizationRequest,
+	) -> Result<(), HostRejection> {
+		match request {
+			PermissionAuthorizationRequest::AccountAccess { target_product_id } => {
+				self.require_permission_network(target_product_id)
+			},
+			_ => Ok(()),
+		}
 	}
 }
 
@@ -665,6 +771,164 @@ impl NativeTrUApiHostRuntime {
 	) -> Result<Arc<Self>, NativeRuntimeConfigError> {
 		let runtime_config: NativeResolvedHostRuntimeConfig = runtime_config.try_into()?;
 		Self::from_resolved(callbacks, runtime_config, worker_engine)
+	}
+
+	/// Enumerate existing core decisions, including resets. Does not prompt
+	/// and does not substitute the host application's OS permission state.
+	pub async fn permission_authorizations(
+		&self,
+		product_id: ProductId,
+	) -> Result<Vec<PermissionAuthorizationEntry>, HostRejection> {
+		use crate::{
+			host_internal::permissions::{authorization_key, stored_authorization_status},
+			platform::{CoreStorageKey, StoredPermissionRequest},
+		};
+		self.require_permission_network(&product_id)?;
+		let admin = self.runtime.product_admin(ProductContext::new(product_id.clone()));
+		let connection = admin.product_runtime().connection();
+		let scope = connection.permissions_service().scope();
+		let _mutation = scope.mutation.lock().await;
+		let storage = connection.services().platform.as_ref();
+		let mut entries = std::collections::BTreeMap::new();
+		for key in self.permission_storage_keys().await? {
+			let CoreStorageKey::PermissionAuthorization { scope, request } = &key else {
+				continue;
+			};
+			let request = match request {
+				StoredPermissionRequest::AccountAccess { target }
+					if scope == product_id.bare_label() =>
+				{
+					let Ok(target_product_id) =
+						ProductId::from_name(target, self.stack_refresh.stack().tld())
+					else {
+						continue;
+					};
+					PermissionAuthorizationRequest::AccountAccess { target_product_id }
+				},
+				StoredPermissionRequest::Device(permission) if scope == product_id.as_str() => {
+					PermissionAuthorizationRequest::Device(*permission)
+				},
+				StoredPermissionRequest::Remote(remote) if scope == product_id.as_str() => {
+					PermissionAuthorizationRequest::Remote(remote.clone())
+				},
+				StoredPermissionRequest::IdentityDisclosure if scope == product_id.as_str() => {
+					PermissionAuthorizationRequest::IdentityDisclosure
+				},
+				_ => continue,
+			};
+			if key != authorization_key(&product_id, &request) {
+				continue;
+			}
+			let encoded = key.encode();
+			if let Some(status) = stored_authorization_status(storage, key).await? {
+				entries.insert(encoded, PermissionAuthorizationEntry { request, status });
+			}
+		}
+		Ok(entries.into_values().collect())
+	}
+
+	/// Canonical owners; account-access owners may be bare product labels,
+	/// matching their existing subtree-wide key format.
+	pub async fn permission_authorization_products(&self) -> Result<Vec<String>, HostRejection> {
+		let mut products = std::collections::BTreeSet::new();
+		for key in self.permission_storage_keys().await? {
+			if let crate::platform::CoreStorageKey::PermissionAuthorization { scope, .. } = key {
+				products.insert(scope);
+			}
+		}
+		Ok(products.into_iter().collect())
+	}
+
+	/// Capture before a legacy prompt, then use the conditional setter.
+	pub fn permission_authorization_revision(
+		&self,
+		product_id: ProductId,
+	) -> Result<u64, HostRejection> {
+		self.require_permission_network(&product_id)?;
+		let product = ProductContext::new(product_id);
+		Ok(self
+			.runtime
+			.product_admin(product)
+			.product_runtime()
+			.connection()
+			.permissions_service()
+			.scope()
+			.revision())
+	}
+
+	/// Explicit settings edit. Revocation cancels pending prompts and live
+	/// executions matching the permission's existing product/request scope.
+	pub async fn set_permission_authorization_status(
+		&self,
+		product_id: ProductId,
+		request: PermissionAuthorizationRequest,
+		status: PermissionAuthorizationStatus,
+	) -> Result<(), HostRejection> {
+		self.require_permission_network(&product_id)?;
+		self.require_permission_request_network(&request)?;
+		let product = ProductContext::new(product_id);
+		let admin = self.runtime.product_admin(product.clone());
+		let result = admin
+			.product_runtime()
+			.connection()
+			.permissions_service()
+			.set_canonical_authorization_status(&request, status)
+			.await
+			.map_err(Into::into);
+		if status != PermissionAuthorizationStatus::Authorized {
+			self.close_permission_executions(&product.product_id, &request);
+		}
+		result
+	}
+
+	/// Atomically commit a legacy prompt only if no settings edit superseded
+	/// it. Allow grants share a revision across a bundle; denial/reset advances
+	/// it exactly once and invalidates one-use grants.
+	pub async fn set_permission_authorization_status_if_current(
+		&self,
+		product_id: ProductId,
+		request: PermissionAuthorizationRequest,
+		status: PermissionAuthorizationStatus,
+		revision: u64,
+	) -> Result<bool, HostRejection> {
+		self.require_permission_network(&product_id)?;
+		self.require_permission_request_network(&request)?;
+		let product = ProductContext::new(product_id);
+		let admin = self.runtime.product_admin(product.clone());
+		let result = admin
+			.product_runtime()
+			.connection()
+			.permissions_service()
+			.commit_if_current(&request, status, revision)
+			.await;
+		if status != PermissionAuthorizationStatus::Authorized && !matches!(result, Ok(false)) {
+			self.close_permission_executions(&product.product_id, &request);
+		}
+		result.map_err(Into::into)
+	}
+
+	/// Import only absent legacy decisions under the same mutation fence as
+	/// native prompts/settings. Existing canonical values and resets win.
+	pub async fn import_permission_authorizations(
+		&self,
+		product_id: ProductId,
+		entries: Vec<PermissionAuthorizationEntry>,
+	) -> Result<Vec<PermissionAuthorizationEntry>, HostRejection> {
+		self.require_permission_network(&product_id)?;
+		for entry in &entries {
+			self.require_permission_request_network(&entry.request)?;
+		}
+		let product = ProductContext::new(product_id);
+		let admin = self.runtime.product_admin(product.clone());
+		for entry in entries {
+			admin
+				.product_runtime()
+				.connection()
+				.permissions_service()
+				.import_authorization_status(&entry.request, entry.status)
+				.await?;
+		}
+		self.permission_authorizations(product.product_id).await
 	}
 
 	/// Install the host's contacts adapter, which owns the contact list and
@@ -1296,6 +1560,20 @@ impl NativeProductExecution {
 		Ok(response.into_latest().granted)
 	}
 
+	/// Update the canonical decision through this execution's shared authority.
+	pub fn set_permission_authorization_status(
+		&self,
+		request: PermissionAuthorizationRequest,
+		status: PermissionAuthorizationStatus,
+	) -> Result<(), HostRejection> {
+		if self.transport.is_closed() {
+			return Err(HostRejection::Rejected { reason: "product execution is closed".into() });
+		}
+		let admin = self.admin();
+		futures::executor::block_on(admin.set_permission_authorization_status(request, status))
+			.map_err(Into::into)
+	}
+
 	/// Read a product-scoped permission authorization without prompting.
 	///
 	/// A device capability resolves the host application's OS gate as well as
@@ -1309,16 +1587,9 @@ impl NativeProductExecution {
 		Ok(self.admin().permission_authorization_status(request).await?)
 	}
 
-	/// Update a product-scoped permission authorization.
-	pub fn set_permission_authorization_status(
-		&self,
-		request: PermissionAuthorizationRequest,
-		status: PermissionAuthorizationStatus,
-	) -> Result<(), HostRejection> {
-		futures::executor::block_on(
-			self.admin().set_permission_authorization_status(request, status),
-		)?;
-		Ok(())
+	/// Whether administration or lifecycle teardown closed this execution.
+	pub fn is_closed(&self) -> bool {
+		self.transport.is_closed()
 	}
 
 	/// Read the active session's X25519 chat identity private key, or `None`
@@ -1349,7 +1620,7 @@ impl NativeProductExecution {
 	}
 
 	/// Push a host locale replacement to this execution's subscriptions.
-	pub fn notify_locale_changed(&self, locale: v01::HostLocaleSubscribeItem) {
+	pub fn notify_locale_changed(&self, locale: crate::latest::HostLocaleSubscribeItem) {
 		self.events.notify_locale_changed(locale);
 	}
 
@@ -1567,3 +1838,6 @@ impl From<crate::WorkerOpenError> for HostRejection {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod permission_tests;

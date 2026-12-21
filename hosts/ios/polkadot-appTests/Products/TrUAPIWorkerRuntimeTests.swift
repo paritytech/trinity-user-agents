@@ -93,6 +93,25 @@ struct TrUAPIWorkerRuntimeTests {
     }
 
     @Test
+    func refusesProductCodeWhenItsExecutionIsRevokedDuringBoot() async {
+        let engine = MockJSEngine()
+        let execution = MockProductExecution()
+        let runtime = makeRuntime(engine: engine, execution: execution)
+        engine.onInitialize = { execution.close() }
+
+        await #expect(throws: CancellationError.self) {
+            try await runtime.start {}
+        }
+        #expect(engine.evaluatedScripts.isEmpty)
+
+        // Rust owns the execution and stops the WebView launch on retirement.
+        await runtime.dispose()
+        #expect(engine.destroyCallCount == 1)
+        #expect(execution.closeCallCount == 1)
+        #expect(execution.stopWsBridgeCallCount == 0)
+    }
+
+    @Test
     func aWebViewCannotStartAfterItsLaunchWasStopped() async {
         let engine = WKWebViewJSEngine(
             engineBaseUrl: URL(fileURLWithPath: "/"),

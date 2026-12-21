@@ -19,7 +19,7 @@ android {
         versionCode = computeVersionCode()
         versionName = computeVersionName()
 
-        testInstrumentationRunner = "io.paritytech.polkadotapp.app.HiltTestRunner"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         manifestPlaceholders["appName"] = localProperties.readSecretOrThrow("APPLICATION_NAME")
         manifestPlaceholders["sentryDsn"] = localProperties.readSecretOrNull("SENTRY_DSN") ?: ""
@@ -190,20 +190,18 @@ dependencies {
     testImplementation(libs.squareup.okhttp3.mockwebserver)
     testImplementation(libs.squareup.okhttp3.tls)
 
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
-    androidTestImplementation(libs.androidx.compose.ui.test.manifest)
     androidTestImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.test.runner)
-    androidTestImplementation(libs.androidx.work.testing)
-    androidTestImplementation(libs.hilt.android.testing)
+    androidTestImplementation(project(":bindings:truapi-host"))
     androidTestImplementation(libs.mockk.android) {
         // JUnit 4 runs these tests; mockk's JUnit 5 jars only collide when the test APK is packaged.
         exclude(group = "org.junit.jupiter")
         exclude(group = "org.junit.platform")
     }
-    kspAndroidTest(libs.hilt.android.compiler)
 }
 
 sentry {

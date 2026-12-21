@@ -9,6 +9,15 @@ Novasama-operated dependency.
 See [SPEC.md](SPEC.md) for the complete as-built v0.1 behavior and engineering
 contract.
 
+The integrated host retains Epoca's legacy Lite-person compatibility through the 0.30 wallet
+account holder. Existing Lite identities offer the network-native key first, then the historical
+`peopl.dot/1` key on other networks. Ring selection and allowance-slot scans carry the same key
+ordinal; one key's free slots cannot spend another key's allowance. Migrated product proof access
+requires explicit consent and a caller/owner context, including for trusted products.
+PGAS prewarming reuses a full existing claim and waits for a newly claimed balance to be visible
+before returning. SSO submission retries structured `noAllowance` and peerless-store responses
+within the existing bounded retry budget.
+
 Either host can be driven by a **product script** you write: a JS/TS file that
 receives a global `truapi` (the `@parity/truapi` client, scoped to a product id)
 and calls it like any product would. With `--script`, the CLI runs the script

@@ -1,3 +1,4 @@
+use alloc::{string::String, vec::Vec};
 use parity_scale_codec::{Decode, Encode};
 
 use super::common::GenericError;
@@ -361,7 +362,7 @@ pub struct RemoteChainTransactionBroadcastResponse {
 /// Each variant's name is the role a Trinity stack descriptor lists that chain
 /// under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, strum::IntoStaticStr)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
 pub enum ChainIdentifier {
 	/// The relay chain.
 	Relay,

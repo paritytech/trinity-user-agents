@@ -1,6 +1,8 @@
 //! The products every host trusts as part of itself, and what a host uses
 //! each for. [`PrivilegedProductEntry::all`] lists them on one network.
 
+use alloc::{string::String, vec, vec::Vec};
+
 use crate::{ProductId, ProductIdError};
 
 /// A product every host trusts as part of itself, on whichever network it
@@ -61,7 +63,7 @@ impl PrivilegedProduct {
 /// Listing a product here grants it nothing: [`ProductId::privileged_product`]
 /// decides privilege from the id.
 #[derive(Debug, PartialEq)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
 pub struct PrivilegedProductEntry {
 	/// The product's id on the network.
 	pub product_id: ProductId,
@@ -90,7 +92,7 @@ impl PrivilegedProductEntry {
 
 /// One thing a host uses a privileged product for.
 #[derive(Debug, PartialEq)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
 pub enum PrivilegedProductUsage {
 	/// Every host lists a chat with the product from the first run, with no
 	/// add, install or discover step, and nobody can leave it.
@@ -110,7 +112,7 @@ pub enum PrivilegedProductUsage {
 
 /// The chat a host places for a privileged product.
 #[derive(Debug, PartialEq)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
 pub struct PlacedChat {
 	/// Room the product registers for the chat. No host can check it, so a
 	/// product that registers another room gets that chat beside an empty one.
@@ -121,7 +123,7 @@ pub struct PlacedChat {
 
 /// The Pocket card a host pins for a privileged product.
 #[derive(Debug, PartialEq)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
 pub struct PinnedCard {
 	/// Card label, unique within the product.
 	pub card_id: String,

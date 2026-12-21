@@ -24,6 +24,16 @@ sealed interface ProductPermission {
             }
         }
 
+        /** Historical core bundle: keep its exact identity, especially for a bundle denial. */
+        data class NetworkAccessSet(val domains: List<String>) : RemotePermission {
+            override val typeName: String get() = TYPE_NAME
+            override val key: String get() = domains.joinToString("|")
+
+            companion object {
+                const val TYPE_NAME = "network_access_set"
+            }
+        }
+
         data object WebRtcAccess : RemotePermission {
             const val TYPE_NAME = "webrtc_access"
             override val typeName: String get() = TYPE_NAME
@@ -104,6 +114,7 @@ sealed interface ProductPermission {
                 UserIdentityAccess.TYPE_NAME -> UserIdentityAccess
                 NftPurseRead.TYPE_NAME -> NftPurseRead(key.takeIf { it.isNotEmpty() }?.let { ProductId.parse(it).getOrThrow() })
                 RemotePermission.NetworkAccess.TYPE_NAME -> RemotePermission.NetworkAccess(key)
+                RemotePermission.NetworkAccessSet.TYPE_NAME -> RemotePermission.NetworkAccessSet(key.split('|'))
                 RemotePermission.WebRtcAccess.TYPE_NAME -> RemotePermission.WebRtcAccess
                 RemotePermission.ChainSubmitAccess.TYPE_NAME -> RemotePermission.ChainSubmitAccess
                 RemotePermission.StatementSubmitAccess.TYPE_NAME -> RemotePermission.StatementSubmitAccess

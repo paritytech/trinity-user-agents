@@ -24,6 +24,7 @@ fn no_argument_call_uses_the_metadata_id_and_unwraps_the_dispatch_result() {
 		"Resources",
 		"get_lite_stmt_store_slots_per_period",
 		id,
+		None,
 	))
 	.unwrap();
 
@@ -49,7 +50,9 @@ fn a_dispatch_failure_is_not_mistaken_for_an_output() {
 		)
 	));
 
-	let error = decode_response("Resources", "get_value", response).unwrap_err().to_string();
+	let error = ViewFunctionError::decode_response("Resources", "get_value", response)
+		.unwrap_err()
+		.to_string();
 
 	assert!(error.contains("dispatch failed: NotImplemented"), "{error}");
 }
@@ -68,6 +71,7 @@ fn successful_reads_are_cached() {
 		&metadata,
 		"Resources",
 		"get_stmt_store_slots_per_period",
+		None,
 	))
 	.unwrap();
 	let second = futures::executor::block_on(read_u32(
@@ -75,6 +79,7 @@ fn successful_reads_are_cached() {
 		&metadata,
 		"Resources",
 		"get_stmt_store_slots_per_period",
+		None,
 	))
 	.unwrap();
 
@@ -98,6 +103,7 @@ fn failed_reads_are_not_cached() {
 			&metadata,
 			"Resources",
 			"get_stmt_store_replacement_cooldown",
+			None,
 		))
 		.is_err()
 	);
@@ -106,6 +112,7 @@ fn failed_reads_are_not_cached() {
 		&metadata,
 		"Resources",
 		"get_stmt_store_replacement_cooldown",
+		None,
 	))
 	.unwrap();
 

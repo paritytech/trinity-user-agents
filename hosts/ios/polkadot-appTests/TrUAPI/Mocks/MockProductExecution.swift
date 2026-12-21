@@ -75,6 +75,8 @@ final class MockProductExecution: WorkerExecution, TrUAPIProductExecutionProtoco
         stopWsBridgeCallCount += 1
     }
 
+    func isClosed() -> Bool { closeCallCount > 0 }
+
     func close() {
         closeCallCount += 1
     }

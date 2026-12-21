@@ -1,0 +1,88 @@
+package io.paritytech.polkadotapp.feature_products_impl.domain.permissions
+
+import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.DeviceCapabilityType
+import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.ProductPermission
+import uniffi.truapi.HostDevicePermissionRequest
+import uniffi.truapi.NftPurseOwner
+import uniffi.truapi.PermissionAuthorizationRequest
+import uniffi.truapi.ProductId
+import uniffi.truapi.RemotePermission
+import uniffi.truapi.RemotePermissionRequest
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import java.util.Locale
+
+internal fun ProductPermission.canonicalRequest(): PermissionAuthorizationRequest = when (this) {
+    ProductPermission.BalanceAccess -> PermissionAuthorizationRequest.Remote(RemotePermissionRequest(RemotePermission.BalanceAccess))
+    is ProductPermission.NftPurseRead -> PermissionAuthorizationRequest.Remote(
+        RemotePermissionRequest(RemotePermission.NftPurseRead(ownerProductId?.let { NftPurseOwner.Product(it) } ?: NftPurseOwner.Root))
+    )
+    ProductPermission.UserIdentityAccess -> PermissionAuthorizationRequest.IdentityDisclosure
+    is ProductPermission.AccountAccess -> PermissionAuthorizationRequest.AccountAccess(
+        ProductId.parse(targetProductId.permissionSubtreeKey()).getOrThrow()
+    )
+    is ProductPermission.DeviceCapability -> PermissionAuthorizationRequest.Device(capability.native())
+    is ProductPermission.RemotePermission -> PermissionAuthorizationRequest.Remote(RemotePermissionRequest(when (this) {
+        is ProductPermission.RemotePermission.NetworkAccess -> RemotePermission.Remote(listOf(canonicalDomain(domain)))
+        is ProductPermission.RemotePermission.NetworkAccessSet -> RemotePermission.Remote(domains.map(::canonicalDomain).distinct().sorted())
+        ProductPermission.RemotePermission.WebRtcAccess -> RemotePermission.WebRtc
+        ProductPermission.RemotePermission.ChainSubmitAccess -> RemotePermission.ChainSubmit
+        ProductPermission.RemotePermission.StatementSubmitAccess -> RemotePermission.StatementSubmit
+        ProductPermission.RemotePermission.PreimageSubmitAccess -> RemotePermission.PreimageSubmit
+    }))
+}
+
+internal fun PermissionAuthorizationRequest.legacyPermission(): ProductPermission? = when (this) {
+    is PermissionAuthorizationRequest.Device -> ProductPermission.DeviceCapability(DeviceCapabilityType.entries.single { it.native() == v1 })
+    is PermissionAuthorizationRequest.AccountAccess -> ProductPermission.AccountAccess(targetProductId)
+    PermissionAuthorizationRequest.IdentityDisclosure -> ProductPermission.UserIdentityAccess
+    is PermissionAuthorizationRequest.CrossProductSignature -> null
+    is PermissionAuthorizationRequest.Remote -> when (val remote = v1.permission) {
+        is RemotePermission.Remote -> {
+            val domains = remote.domains.map(::canonicalDomain).distinct().sorted()
+            require(domains.isNotEmpty()) { "Cannot display an empty canonical network permission" }
+            if (domains.size == 1) ProductPermission.RemotePermission.NetworkAccess(domains.single())
+                else ProductPermission.RemotePermission.NetworkAccessSet(domains)
+        }
+        RemotePermission.WebRtc -> ProductPermission.RemotePermission.WebRtcAccess
+        RemotePermission.ChainSubmit -> ProductPermission.RemotePermission.ChainSubmitAccess
+        RemotePermission.StatementSubmit -> ProductPermission.RemotePermission.StatementSubmitAccess
+        RemotePermission.PreimageSubmit -> ProductPermission.RemotePermission.PreimageSubmitAccess
+        RemotePermission.BalanceAccess -> ProductPermission.BalanceAccess
+        is RemotePermission.NftPurseRead -> ProductPermission.NftPurseRead((remote.owner as? NftPurseOwner.Product)?.v1)
+    }
+}
+
+private fun DeviceCapabilityType.native(): HostDevicePermissionRequest = when (this) {
+    DeviceCapabilityType.Notifications -> HostDevicePermissionRequest.NOTIFICATIONS
+    DeviceCapabilityType.Camera -> HostDevicePermissionRequest.CAMERA
+    DeviceCapabilityType.Microphone -> HostDevicePermissionRequest.MICROPHONE
+    DeviceCapabilityType.Bluetooth -> HostDevicePermissionRequest.BLUETOOTH
+    DeviceCapabilityType.NFC -> HostDevicePermissionRequest.NFC
+    DeviceCapabilityType.Location -> HostDevicePermissionRequest.LOCATION
+    DeviceCapabilityType.Clipboard -> HostDevicePermissionRequest.CLIPBOARD
+    DeviceCapabilityType.Biometrics -> HostDevicePermissionRequest.BIOMETRICS
+    DeviceCapabilityType.OpenUrl -> HostDevicePermissionRequest.OPEN_URL
+    DeviceCapabilityType.Motion -> HostDevicePermissionRequest.MOTION
+}
+
+internal fun canonicalDomain(domain: String): String {
+    val value = domain.trim().removeSuffix(".").lowercase(Locale.ROOT)
+    if (value == "*") return value
+    val wildcard = value.startsWith("*.")
+    val host = if (wildcard) value.removePrefix("*.") else value
+    require(host.isNotEmpty() && host.none { it in "/?#@*" }) { "Unsupported permission domain: $domain" }
+    val url = "http://$host/".toHttpUrl()
+    require(url.port == 80 && (':' !in host || host.startsWith('['))) { "Permission patterns cannot contain ports: $domain" }
+    val canonical = url.host.let { if (':' in it) "[$it]" else it }
+    require(!wildcard || ('.' in canonical && canonical.any { it.isLetter() } && ':' !in canonical)) {
+        "Unsupported wildcard permission domain: $domain"
+    }
+    return (if (wildcard) "*." else "") + canonical
+}
+
+/** Account access is shared by the product subtree on a single network. */
+internal fun ProductId.permissionSubtreeKey(): String {
+    val suffix = value.substringAfterLast('.', "")
+    if (suffix.isEmpty()) return value
+    return "${value.substringBeforeLast('.').substringAfterLast('.')}.$suffix"
+}

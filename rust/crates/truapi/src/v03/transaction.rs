@@ -1,3 +1,4 @@
+use alloc::vec::Vec;
 use parity_scale_codec::{Decode, Encode};
 
 use crate::v01::{ProductAccountId, TxPayloadExtension};
@@ -9,7 +10,7 @@ use crate::v01::{ProductAccountId, TxPayloadExtension};
 /// corresponding key pair through its account management layer.
 /// The host signs `call_data` exactly as given.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
 pub struct ProductAccountTxPayload {
 	/// Product account that will sign the transaction.
 	pub signer: ProductAccountId,

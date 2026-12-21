@@ -1,3 +1,4 @@
+use alloc::{string::String, vec::Vec};
 use parity_scale_codec::{Decode, Encode};
 
 use crate::v01::contacts::ContactHandle;
@@ -6,7 +7,7 @@ use super::ProductAccountId;
 
 /// A signed extension for a transaction payload.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
 pub struct TxPayloadExtension {
 	/// Extension name (e.g., `"CheckSpecVersion"`).
 	pub id: String,
@@ -44,7 +45,7 @@ pub struct ProductAccountTxPayload {
 /// Identical to [`ProductAccountTxPayload`] except the signer is a raw
 /// 32-byte account identifier.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
 pub struct LegacyAccountTxPayload {
 	/// Raw 32-byte public key of the legacy account.
 	pub signer: [u8; 32],

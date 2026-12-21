@@ -30,6 +30,7 @@ export const CALLBACK_NAMES = [
   "featureSupported",
   "scheduleGameReminder",
   "cancelGameReminder",
+  "localizeTimestamps",
   "navigateTo",
   "pushNotification",
   "cancelNotification",
@@ -82,6 +83,7 @@ function rawCallbacks(
     | "clearCoreStorage"
     | "transactionExtensionVersions"
     | "featureSupported"
+    | "localizeTimestamps"
     | "navigateTo"
     | "pushNotification"
     | "cancelNotification"
@@ -117,6 +119,10 @@ function rawCallbacks(
     featureSupported: (request) =>
       bridge.callbackRequest("featureSupported", [request]) as ReturnType<
         Required<RawCallbacks>["featureSupported"]
+      >,
+    localizeTimestamps: (request) =>
+      bridge.callbackRequest("localizeTimestamps", [request]) as ReturnType<
+        Required<RawCallbacks>["localizeTimestamps"]
       >,
     navigateTo: (url) =>
       bridge.callbackRequest("navigateTo", [url]) as ReturnType<

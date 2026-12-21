@@ -1021,7 +1021,7 @@ fn a_trusted_product_grant_is_not_persisted() {
 }
 
 #[test]
-fn a_trusted_product_ignores_stored_remote_denials() {
+fn a_trusted_product_honors_stored_remote_denials() {
 	let storage = MemStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
 	let service = trusted_service(&storage, &prompt);
@@ -1035,18 +1035,18 @@ fn a_trusted_product_ignores_stored_remote_denials() {
 
 		assert_eq!(
 			futures::executor::block_on(service.peek_remote(&request)).unwrap(),
-			PermissionAuthorizationStatus::Authorized
+			PermissionAuthorizationStatus::Denied
 		);
 		assert_eq!(
 			futures::executor::block_on(service.check_or_prompt_remote(request)).unwrap(),
-			PermissionAuthorizationStatus::Authorized
+			PermissionAuthorizationStatus::Denied
 		);
 	}
 	assert_eq!(prompt.remote_calls.load(Ordering::SeqCst), 0);
 }
 
 #[test]
-fn a_trusted_product_ignores_stored_wildcard_denials() {
+fn a_trusted_product_honors_stored_wildcard_denials() {
 	let storage = MemStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
 	let service = trusted_service(&storage, &prompt);
@@ -1060,8 +1060,8 @@ fn a_trusted_product_ignores_stored_wildcard_denials() {
 	for domain in ["a.com", "deep.api.example.com"] {
 		assert_eq!(
 			futures::executor::block_on(service.peek_remote(&remote_domains(&[domain]))).unwrap(),
-			PermissionAuthorizationStatus::Authorized,
-			"stored wildcard decisions do not govern trusted products"
+			PermissionAuthorizationStatus::Denied,
+			"an explicit wildcard denial overrides the default grant"
 		);
 	}
 }
@@ -1250,7 +1250,7 @@ fn a_trusted_product_is_denied_a_device_capability_the_os_refuses() {
 }
 
 #[test]
-fn a_trusted_product_reads_no_permission_storage() {
+fn trusted_default_remains_available_when_permission_storage_is_unavailable() {
 	let storage = FailingStorage;
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
 	let service = PermissionsService::new(&storage, &prompt, &PEOPL, &STACK);

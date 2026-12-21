@@ -52,6 +52,7 @@ class RealProductPermissionGuard @Inject constructor(
     }
 
     override suspend fun check(productId: ProductId, permission: ProductPermission): Boolean {
+        if (repository.isDenied(productId, permission)) return false
         if (repository.hasOneTimeGrant(productId, permission)) return true
 
         return when (permission) {
@@ -72,13 +73,16 @@ class RealProductPermissionGuard @Inject constructor(
         // A concurrent request may have granted this while we waited for the lock
         if (check(productId, permission)) return true
 
-        return when (permission) {
-            is RemotePermission -> remotePermissionHandler.request(productId, permission)
-            is ProductPermission.AccountAccess -> accountAccessHandler.request(productId, permission)
-            is ProductPermission.BalanceAccess -> balanceAccessHandler.request(productId, permission)
-            is ProductPermission.DeviceCapability -> deviceCapabilityHandler.request(productId, permission)
-            is ProductPermission.UserIdentityAccess -> userIdentityAccessHandler.request(productId, permission)
-            is ProductPermission.NftPurseRead -> nftPurseReadHandler.request(productId, permission)
+        return repository.withPermissionRequest(productId) {
+            if (repository.isDenied(productId, permission)) return@withPermissionRequest false
+            when (permission) {
+                is RemotePermission -> remotePermissionHandler.request(productId, permission)
+                is ProductPermission.AccountAccess -> accountAccessHandler.request(productId, permission)
+                is ProductPermission.BalanceAccess -> balanceAccessHandler.request(productId, permission)
+                is ProductPermission.DeviceCapability -> deviceCapabilityHandler.request(productId, permission)
+                is ProductPermission.UserIdentityAccess -> userIdentityAccessHandler.request(productId, permission)
+                is ProductPermission.NftPurseRead -> nftPurseReadHandler.request(productId, permission)
+            }
         }
     }
 }

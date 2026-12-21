@@ -61,6 +61,8 @@ rust/crates/
                          its `platform` module holds the chain-access traits, and its
                          `stack` module runs a Trinity stack's chains on the light client
                          from light specs the host hands over, checked against the descriptor
+  truapi-polkavm-host/   optional native composition pinned to
+                        paritytech/polkavm-host-runtime
   truapi-verifiable/     ring-VRF operations over `verifiable`; a lazily loaded WASM module in the browser
   truapi-host-cli/       CLI pairing/signing hosts; Bun scripts share the container web API gates
   trinity-stack/         Trinity stack descriptors (parse, verify, sign, links, reader state, when
@@ -168,15 +170,21 @@ rust-toolchain.toml        pins every other cargo command in the repo to stable
                            documents intentionally unpublished npm package versions
 ```
 
+The PolkaVM runtime implementation, wire crates, browser package, and ABI
+contract live in `paritytech/polkavm-host-runtime`. The base `truapi`
+must remain PolkaVM-free. Native integrations use the optional
+`truapi-polkavm-host` composition crate; browser integrations consume
+`@parity/polkavm-browser-runtime` directly. Never copy or export browser assets
+from this repository.
+
 ### Crate + binding invariants
 
 - `truapi` holds the canonical protocol definitions and, behind its default
   `runtime` feature, the host runtime. The protocol half builds without the
-  runtime (`--no-default-features`), which is what codegen links and reads, so
-  protocol modules never depend on runtime modules. The feature gates only the
-  runtime block in `lib.rs`. Protocol types, their derives and their methods
-  do not depend on it (UniFFI derives are native-only); what they need lives on
-  the protocol side too. Syscall traits live in the `platform` module,
+  runtime (`--no-default-features --features host-api` for codegen;
+  `--no-default-features` for no-std guest payloads), so protocol modules never
+  depend on runtime modules. The protocol wire shapes do not depend on runtime
+  features; UniFFI derives are native-only. Syscall traits live in the `platform` module,
   host-side runtime types in the runtime modules. The whole
   crate is one UniFFI namespace, `truapi`, so native bindings use protocol types
   directly. The published binaries keep their `truapi_server` names

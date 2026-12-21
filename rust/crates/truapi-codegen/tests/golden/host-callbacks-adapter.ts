@@ -22,6 +22,8 @@ import {
   HostFeatureSupportedRequest,
   HostFeatureSupportedResponse,
   HostLocalStorageChangeItem,
+  HostLocaleLocalizeTimestampsRequest,
+  HostLocaleLocalizeTimestampsResponse,
   HostLocaleSubscribeItem,
   HostPocketListSubscribeItem,
   HostPocketRemoveCardRequest,
@@ -114,6 +116,7 @@ export interface RawCallbacks {
     sendItem: (item?: Uint8Array) => void,
     sendError: (error: GenericError) => void,
   ): (() => void) | void;
+  localizeTimestamps(request: Uint8Array): Promise<Uint8Array>;
   navigateTo(url: string): Promise<void>;
   pushNotification(notification: Uint8Array): Promise<Uint8Array>;
   cancelNotification(id: number): Promise<void>;
@@ -288,6 +291,12 @@ export function createWasmRawCallbacks(
         callbacks.locale.subscribeLocale(),
         (item) => sendItem(HostLocaleSubscribeItem.enc(item)),
         sendError,
+      ),
+    localizeTimestamps: async (request) =>
+      HostLocaleLocalizeTimestampsResponse.enc(
+        await callbacks.locale.localizeTimestamps(
+          HostLocaleLocalizeTimestampsRequest.dec(request),
+        ),
       ),
     navigateTo: async (url) => await callbacks.navigation.navigateTo(url),
     pushNotification: async (notification) =>

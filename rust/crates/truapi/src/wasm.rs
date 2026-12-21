@@ -25,9 +25,10 @@ use std::{
 #[cfg(feature = "wasm-signing-host")]
 use crate::platform::SigningHostConfig;
 use crate::platform::{
-	ChainProvider, ChatPlatform, ContactsPlatform, ExecutableKind, HostInfo, JsonRpcConnection,
-	PairingHostConfig, PlatformInfo, ProductContext, ProductId, ProductIdError, ProviderError,
-	RuntimeConfigValidationError, Stack, StackRefresh,
+	ChainProvider, ChatPlatform, ContactsPlatform, ExecutableKind, GamePlatform, HostInfo,
+	JsonRpcConnection, PairingHostConfig, PermissionStatusHost, PlatformInfo, PocketPlatform,
+	ProductContext, ProductId, ProductIdError, ProviderError, RuntimeConfigValidationError,
+	ScannerPlatform, Stack, StackRefresh,
 };
 use futures::{
 	channel::mpsc,
@@ -154,6 +155,33 @@ impl WasmPlatform {
 			runtime.set_scanner_platform(self.clone());
 		}
 	}
+}
+
+fn connection_adapters_from_js(
+	callbacks: Option<&JsValue>,
+) -> Result<Option<crate::host_core::ConnectionAdapters>, JsValue> {
+	let Some(callbacks) = callbacks.filter(|value| !value.is_null() && !value.is_undefined())
+	else {
+		return Ok(None);
+	};
+	let platform = WasmPlatform::from_callbacks(callbacks)?;
+	let bridge = &platform.bridge;
+	Ok(Some(crate::host_core::ConnectionAdapters {
+		platform: platform.clone(),
+		chat_platform: platform.chat(),
+		contacts_platform: platform.contacts(),
+		permission_status: bridge
+			.has_permission_status()
+			.then(|| platform.clone() as Arc<dyn PermissionStatusHost>),
+		permission_grants: Arc::default(),
+		actions: crate::host_core::ConnectionActions::default(),
+		pocket_platform: bridge.has_pocket().then(|| platform.clone() as Arc<dyn PocketPlatform>),
+		game_platform: bridge.has_game().then(|| platform.clone() as Arc<dyn GamePlatform>),
+		scanner_platform: bridge
+			.has_scanner()
+			.then(|| platform.clone() as Arc<dyn ScannerPlatform>),
+		expanded_card: None,
+	}))
 }
 
 #[async_trait::async_trait]
@@ -1019,18 +1047,23 @@ impl WasmPairingHostRuntime {
 	}
 
 	/// Build one product-scoped runtime from this pairing host runtime.
+	/// Optional platform callbacks are execution-local; shared authority stays here.
 	#[wasm_bindgen(js_name = productRuntime)]
 	pub fn product_runtime(
 		&self,
 		product: JsValue,
 		core_callbacks: JsValue,
+		platform_callbacks: Option<JsValue>,
 	) -> Result<WasmProductRuntime, JsValue> {
 		let product = product_context_from_js(&product, self.runtime.stack())?;
 		let channel = CoreChannel::from_js(&core_callbacks)?;
 		let debug_emit = get_optional_function(&core_callbacks, "debugEmit")?;
 		let channel_id = product.product_id.to_string();
 		let sink = Arc::new(WasmFrameSink { emit_frame: SendWrapper::new(channel.emit_frame) });
-		let runtime = self.runtime.product_runtime(product, sink);
+		let runtime = match connection_adapters_from_js(platform_callbacks.as_ref())? {
+			Some(adapters) => self.runtime.product_runtime_with(product, adapters, sink),
+			None => self.runtime.product_runtime(product, sink),
+		};
 		if let Some(debug_emit) = debug_emit {
 			runtime.set_debug_sink(
 				ChannelId(channel_id),
@@ -1203,22 +1236,16 @@ impl WasmPairingHostRuntime {
 		workers::observe(self.runtime.workers(), product, listener)
 	}
 
-	/// Whether the host grants `productId` every `RemotePermission` without
-	/// prompting, under an id this host's stack serves: a privileged product,
-	/// or a funding provider the host lists, while it lists it.
-	///
-	/// Trusted products bypass recorded remote permissions and their prompts.
-	/// Hosts mediating product network access can use this check before
-	/// storage. An id that does not normalize is never trusted.
+	/// Whether `productId` is eligible for a default remote grant: a privileged
+	/// product under an id the stack serves, or a host-listed funding provider.
+	/// Check the runtime's permission status for a specific request.
 	#[wasm_bindgen(js_name = hasTrustedRemotePermissions)]
 	pub fn has_trusted_remote_permissions(&self, raw_product_id: String) -> bool {
 		has_trusted_remote_permissions(&self.runtime, &raw_product_id)
 	}
 }
 
-/// Whether `runtime` gives the product `raw_product_id` names every
-/// `RemotePermission` without a prompt, and `false` for an id that does not
-/// normalize, so an unknown spelling is never read as trusted.
+/// Whether `raw_product_id` can be parsed and is eligible for a default remote grant.
 fn has_trusted_remote_permissions<Role>(runtime: &HostRuntime<Role>, raw_product_id: &str) -> bool {
 	raw_product_id
 		.parse::<ProductId>()
@@ -1263,6 +1290,12 @@ impl Drop for WasmSigningHostRuntime {
 #[cfg(feature = "wasm-signing-host")]
 #[wasm_bindgen]
 impl WasmSigningHostRuntime {
+	/// Network suffix from the verified stack this runtime actually runs.
+	#[wasm_bindgen(js_name = networkSuffix)]
+	pub fn network_suffix(&self) -> String {
+		self.runtime.network_suffix().to_owned()
+	}
+
 	/// Answer resource allocation as granted without performing it.
 	///
 	/// A test host serves suites that exercise allowance-dependent product
@@ -1373,16 +1406,21 @@ impl WasmSigningHostRuntime {
 	}
 
 	/// Build one product-scoped runtime from this signing host.
+	/// Optional platform callbacks are execution-local; shared authority stays here.
 	#[wasm_bindgen(js_name = productRuntime)]
 	pub fn product_runtime(
 		&self,
 		product: JsValue,
 		core_callbacks: JsValue,
+		platform_callbacks: Option<JsValue>,
 	) -> Result<WasmProductRuntime, JsValue> {
 		let product = product_context_from_js(&product, self.runtime.stack())?;
 		let channel = CoreChannel::from_js(&core_callbacks)?;
 		let sink = Arc::new(WasmFrameSink { emit_frame: SendWrapper::new(channel.emit_frame) });
-		let runtime = self.runtime.product_runtime(product, sink);
+		let runtime = match connection_adapters_from_js(platform_callbacks.as_ref())? {
+			Some(adapters) => self.runtime.product_runtime_with(product, adapters, sink),
+			None => self.runtime.product_runtime(product, sink),
+		};
 		Ok(WasmProductRuntime::from_parts(runtime, channel.dispose, CoreOwner::Host))
 	}
 
@@ -1390,6 +1428,23 @@ impl WasmSigningHostRuntime {
 	#[wasm_bindgen(js_name = disconnectSession)]
 	pub async fn disconnect_session(&self) {
 		self.runtime.disconnect_session().await;
+	}
+
+	/// Read the active local session's X25519 chat identity private key.
+	#[wasm_bindgen(js_name = sessionChatIdentityKey)]
+	pub fn session_chat_identity_key(&self) -> Option<Vec<u8>> {
+		self.runtime.session_chat_identity_key().map(|key| key.to_vec())
+	}
+
+	/// Read this browser's X25519 encryption secret, generating and persisting
+	/// it on first read.
+	#[wasm_bindgen(js_name = deviceEncryptionKey)]
+	pub async fn device_encryption_key(&self) -> Result<Vec<u8>, JsValue> {
+		self.runtime
+			.device_encryption_key()
+			.await
+			.map(|key| key.to_vec())
+			.map_err(Into::into)
 	}
 
 	/// Activate a wallet-local session from raw BIP-39 entropy.
@@ -1410,6 +1465,68 @@ impl WasmSigningHostRuntime {
 			.activate_local_session_with_identity(RootEntropy::new(secret), lite_username)
 			.await?;
 		Ok(())
+	}
+
+	/// Capture an opaque activation fence and its UID account.
+	#[wasm_bindgen(js_name = localIdentityContext)]
+	pub fn local_identity_context(&self) -> Result<JsValue, JsValue> {
+		let context = self.runtime.local_identity_context()?;
+		let json = serde_json::to_string(&context)
+			.map_err(|error| JsValue::from_str(&error.to_string()))?;
+		js_sys::JSON::parse(&json)
+	}
+
+	/// Return the UID public key followed by its native sr25519 backend-auth proof.
+	#[wasm_bindgen(js_name = localIdentityAuthProof)]
+	pub fn local_identity_auth_proof(
+		&self,
+		activation_id: String,
+		challenge: Vec<u8>,
+	) -> Result<Vec<u8>, JsValue> {
+		self.runtime
+			.local_identity_auth_proof(&activation_id, &challenge)
+			.map_err(Into::into)
+	}
+
+	/// Build registration JSON without exporting entropy or implementing proofs in JavaScript.
+	#[wasm_bindgen(js_name = localLiteRegistrationBody)]
+	pub async fn local_lite_registration_body(
+		&self,
+		activation_id: String,
+		username_base: String,
+		verifier: Vec<u8>,
+	) -> Result<String, JsValue> {
+		let verifier = verifier
+			.as_slice()
+			.try_into()
+			.map_err(|_| JsValue::from_str("attester must be 32 bytes"))?;
+		self.runtime
+			.local_lite_registration_body(&activation_id, &username_base, verifier)
+			.await
+			.map_err(Into::into)
+	}
+
+	/// Install freshly verified dotNS metadata only for the captured local activation.
+	#[wasm_bindgen(js_name = refreshLocalIdentity)]
+	pub async fn refresh_local_identity(&self, activation_id: String) -> Result<JsValue, JsValue> {
+		let identity = self.runtime.refresh_local_identity_for(&activation_id).await?;
+		let json = serde_json::to_string(&identity)
+			.map_err(|error| JsValue::from_str(&error.to_string()))?;
+		js_sys::JSON::parse(&json)
+	}
+
+	/// Read finalized allowance state for this activation; never allocate or sign.
+	#[wasm_bindgen(js_name = getWalletAllowanceSnapshot)]
+	pub async fn get_wallet_allowance_snapshot(
+		&self,
+		activation_id: String,
+		product_ids: Vec<String>,
+	) -> Result<JsValue, JsValue> {
+		let snapshot =
+			self.runtime.get_wallet_allowance_snapshot(&activation_id, product_ids).await?;
+		let json = serde_json::to_string(&snapshot)
+			.map_err(|error| JsValue::from_str(&error.to_string()))?;
+		js_sys::JSON::parse(&json)
 	}
 
 	/// Revoke one product's grants from the current local activation and
@@ -1497,13 +1614,9 @@ impl WasmSigningHostRuntime {
 		workers::observe(self.runtime.workers(), product, listener)
 	}
 
-	/// Whether the host grants `productId` every `RemotePermission` without
-	/// prompting, under an id this host's stack serves: a privileged product,
-	/// or a funding provider the host lists, while it lists it.
-	///
-	/// Trusted products bypass recorded remote permissions and their prompts.
-	/// Hosts mediating product network access can use this check before
-	/// storage. An id that does not normalize is never trusted.
+	/// Whether `productId` is eligible for a default remote grant: a privileged
+	/// product under an id the stack serves, or a host-listed funding provider.
+	/// Check the runtime's permission status for a specific request.
 	#[wasm_bindgen(js_name = hasTrustedRemotePermissions)]
 	pub fn has_trusted_remote_permissions(&self, raw_product_id: String) -> bool {
 		has_trusted_remote_permissions(&self.runtime, &raw_product_id)

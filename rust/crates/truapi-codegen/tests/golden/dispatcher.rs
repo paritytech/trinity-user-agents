@@ -1605,7 +1605,7 @@ where
     P: Locale + Send + Sync + 'static,
 {
     {
-        let host = host;
+        let host = host.clone();
         dispatcher.on_subscription(wire_table::LOCALE_SUBSCRIBE, move |request_id: String, request: versioned::locale::HostLocaleSubscribeRequest| {
             let host = host.clone();
             Box::pin(async move {
@@ -1625,6 +1625,25 @@ where
                     },
                 );
                 Ok(subscription_stream(stream))
+            })
+        });
+    }
+    {
+        let host = host;
+        dispatcher.on_request(wire_table::LOCALE_LOCALIZE_TIMESTAMPS, move |request_id: String, request: versioned::locale::HostLocaleLocalizeTimestampsRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::locale::HostLocaleLocalizeTimestampsResponse, truapi::CallError<versioned::locale::HostLocaleLocalizeTimestampsError>> =
+                    match host.localize_timestamps(&cx, request).await {
+                        Ok(response) => Ok(<versioned::locale::HostLocaleLocalizeTimestampsResponse as truapi::versioned::FromLatest>::from_latest(
+                            truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
             })
         });
     }

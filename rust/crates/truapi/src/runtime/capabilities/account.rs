@@ -217,13 +217,24 @@ impl<H: AccountHolder> Account for ProductRuntimeHost<H> {
 
 				let primary_username = match session.primary_username() {
 					Some(name) => Some(name.to_string()),
-					None => self.host_session.primary_username().await,
+					None => self
+						.host_session
+						.primary_username()
+						.await
+						.map_err(|reason| CallError::HostFailure { reason })?,
 				}
 				.ok_or_else(|| {
 					CallError::Domain(latest::HostGetUserIdError::Unknown {
 						reason: "No primary username for this session".to_string(),
 					})
 				})?;
+
+				if !self.accounts.current_session().is_some_and(|current| {
+					current.validation_id == session.validation_id &&
+						current.identity_account_id == session.identity_account_id
+				}) {
+					return Err(CallError::Domain(latest::HostGetUserIdError::NotConnected));
+				}
 
 				Ok(latest::HostGetUserIdResponse { primary_username })
 			})

@@ -42,7 +42,7 @@ pub enum WireKind {
 /// `TRUAPI_WIRE_SCHEMA_HASH`. A host stamps it on each debug envelope so
 /// the debugger refuses to decode a frame whose contract differs from
 /// its own, even when the coarse handshake codec version is unchanged.
-pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "e6d88d12107bf8d6";
+pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "66cdd0ce2d17f033";
 
 /// Wire discriminants for `system_handshake`.
 pub const SYSTEM_HANDSHAKE: MethodIds = MethodIds {
@@ -582,6 +582,12 @@ pub const THEME_SUBSCRIBE: MethodIds = MethodIds {
 pub const LOCALE_SUBSCRIBE: MethodIds = MethodIds {
     trait_id: 16,
     method_id: 0,
+};
+
+/// Wire discriminants for `locale_localize_timestamps`.
+pub const LOCALE_LOCALIZE_TIMESTAMPS: MethodIds = MethodIds {
+    trait_id: 16,
+    method_id: 1,
 };
 
 /// Wire discriminants for `renderer_render`.
@@ -1187,6 +1193,10 @@ pub const WIRE_TABLE: &[WireEntry] = &[
     WireEntry {
         method: "locale_subscribe",
         kind: WireKind::Subscription(LOCALE_SUBSCRIBE),
+    },
+    WireEntry {
+        method: "locale_localize_timestamps",
+        kind: WireKind::Request(LOCALE_LOCALIZE_TIMESTAMPS),
     },
     WireEntry {
         method: "renderer_render",

@@ -52,6 +52,12 @@ final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
         self.runtime = runtime
     }
 
+    func permissionAuthorizationsChanged(productId: ProductId) {
+        NotificationCenter.default.post(
+            name: .productPermissionAuthorizationsChanged, object: productId
+        )
+    }
+
     func onCoreLog(marker: String, detail: String) {
         logger.logCoreLine(marker: marker, detail: detail)
     }

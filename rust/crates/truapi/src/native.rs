@@ -54,7 +54,8 @@ pub use config::{
 	BundledStack, HostRuntimeConfig, NativeRuntimeConfigError, ProductExecutionConfig,
 };
 pub use errors::{
-	HostRejection, NativeChatFieldError, NativeCoreDatabaseError, NativeKeepMaterialError, NativeRendererError,
+	HostRejection, NativeChatFieldError, NativeCoreDatabaseError, NativeKeepMaterialError,
+	NativeRendererError,
 };
 pub use funding::funding_status_in_flight;
 pub use funding_feed::{FundingChangeKind, funding_resume_pending};
@@ -69,6 +70,7 @@ pub use product_source::{ProductSource, product_source};
 pub use public_profile::NativePublicProfileObserver;
 pub use runtime::{
 	NativeAnnouncedPairing, NativePairingError, NativeProductExecution, NativeTrUApiHostRuntime,
+	PermissionAuthorizationEntry,
 };
 pub use sso::SsoRequestOutcome;
 pub use subscription::NativeSubscription;
@@ -132,9 +134,8 @@ impl Stack {
 	/// [`truapi::latest::RemotePermission`] without prompting: a trusted label
 	/// under an id this stack serves.
 	///
-	/// Trusted products bypass recorded permissions and permission prompts.
-	/// Device permissions still need the OS grant. Hosts mediating product
-	/// network access can use this check before storage.
+	/// This identifies eligibility for the default, not the effective decision
+	/// for a given request. Check the runtime's permission status for access.
 	pub fn has_trusted_remote_permissions(&self, product_id: ProductId) -> bool {
 		self.trusts(&product_id)
 	}

@@ -244,6 +244,37 @@ fn resolve_target(
 }
 
 impl WalletAccountHolder {
+	pub(in crate::runtime::signing_host) async fn inspection_labels(
+		&self,
+		session: &AuthoritySession,
+	) -> Result<crate::runtime::statement_allowance::inspection::AccountLabels, String> {
+		let _guard = self.renewal.ledger_lock().lock().await;
+		let raw = self.services.platform.read_core_storage(CoreStorageKey::StatementRenewalTargets)
+			.await.map_err(|error| error.reason)?;
+		let entries = raw.as_deref().map(decode_entries).transpose()
+			.map_err(|error| error.to_string())?.unwrap_or_default();
+		self.with_keys(session, |keys| {
+			let mut labels = crate::runtime::statement_allowance::inspection::AccountLabels::new();
+			for entry in entries {
+				if entry.owner.is_some_and(|owner| owner != session.public_key) {
+					continue;
+				}
+				let (account, product, label) = match entry.target {
+					StatementRenewalTarget::ProductStatementAllowance { product_id } => {
+						let account = keys.statement_allowance_key(&product_id)?.public.to_bytes();
+						let label = format!("Product: {product_id}");
+						(account, Some(product_id.into()), label)
+					},
+					StatementRenewalTarget::WalletSso =>
+						(keys.identity_keypair()?.public.to_bytes(), None, "Wallet identity / SSO".into()),
+					StatementRenewalTarget::Account { account_id, label } => (account_id, None, label),
+				};
+				labels.insert(account, (product, label));
+			}
+			Ok::<_, AuthorityError>(labels)
+		}).map_err(|error| error.to_string())
+	}
+
 	/// Keep an allocation's renewal record bound to its original wallet.
 	pub async fn track_statement_renewal_targets_for(
 		&self,

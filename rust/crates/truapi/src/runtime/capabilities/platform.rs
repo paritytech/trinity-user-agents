@@ -15,7 +15,11 @@ use truapi::{
 			HostLocalStorageSubscribeRequest, HostLocalStorageWriteError,
 			HostLocalStorageWriteRequest, HostLocalStorageWriteResponse,
 		},
-		locale::{HostLocaleSubscribeError, HostLocaleSubscribeItem, HostLocaleSubscribeRequest},
+		locale::{
+			HostLocaleLocalizeTimestampsError, HostLocaleLocalizeTimestampsRequest,
+			HostLocaleLocalizeTimestampsResponse, HostLocaleSubscribeError,
+			HostLocaleSubscribeItem, HostLocaleSubscribeRequest,
+		},
 		notifications::{
 			HostPushNotificationCancelError, HostPushNotificationCancelRequest,
 			HostPushNotificationCancelResponse, HostPushNotificationError,
@@ -416,6 +420,37 @@ impl<H: AccountHolder> Locale for ProductRuntimeHost<H> {
 					})
 				});
 				Subscription::new(stream)
+			})
+			.await
+	}
+
+	#[instrument(skip_all, fields(runtime.method = "locale.localize_timestamps"))]
+	async fn localize_timestamps(
+		&self,
+		_cx: &CallContext,
+		request: HostLocaleLocalizeTimestampsRequest,
+	) -> Result<HostLocaleLocalizeTimestampsResponse, CallError<HostLocaleLocalizeTimestampsError>>
+	{
+		version(request)
+			.exec(|request| async move {
+				if request.timestamps_ms.len() > 128 ||
+					request.timestamps_ms.iter().any(|timestamp| *timestamp > 253_402_300_799_999) ||
+					request.language_tag.is_empty() ||
+					request.time_zone.is_empty()
+				{
+					return Err(CallError::Domain(latest::GenericError {
+						reason: "Invalid local time conversion request".into(),
+					}));
+				}
+				let count = request.timestamps_ms.len();
+				let response = self.connection.platform.localize_timestamps(request)
+					.await.map_err(CallError::Domain)?;
+				if response.timestamps.len() != count {
+					return Err(CallError::HostFailure {
+						reason: "Host returned an incomplete local time conversion".into(),
+					});
+				}
+				Ok(response)
 			})
 			.await
 	}

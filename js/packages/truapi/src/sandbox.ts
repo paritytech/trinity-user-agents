@@ -19,6 +19,7 @@ import {
 } from "./transport.js";
 import { createTransport } from "./client.js";
 import { createClient, type TrUApiClient } from "./generated/index.js";
+import { bytesToHex } from "./scale.js";
 import { tryCreateLegacyIframeProvider } from "./sandbox-legacy.js";
 
 /**
@@ -211,10 +212,16 @@ function createIframeCompatibilityProvider(
     adoptPort(hostPort);
   } else {
     win.addEventListener("message", onMessage);
-    // The host and product load independently. Repeat the data-free ready
-    // signal until a valid parent response establishes either transport.
+    // One public identifier per connection lets hosts distinguish a retry from
+    // a new product execution without replacing an already-adopted port.
+    // getRandomValues is also available in HTTP iframes.
+    const connectionId = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
+    // The host and product load independently; retry until a response arrives.
     const postReady = (): void => {
-      target.postMessage({ type: "truapi-ready" }, hostOrigin ?? "*");
+      target.postMessage(
+        { type: "truapi-ready", connectionId },
+        hostOrigin ?? "*",
+      );
     };
     const interval = win.setInterval(postReady, IFRAME_READY_INTERVAL_MS);
     cancelReadyRetry = () => win.clearInterval(interval);

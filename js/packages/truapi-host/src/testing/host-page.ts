@@ -31,7 +31,7 @@ import {
 } from "./login-requests.js";
 
 import { createIframeHost } from "../web/create-iframe-host.js";
-import { createWebWorkerPairingHostRuntime } from "../web/create-worker-host-runtime.js";
+import { createWebWorkerSigningHostRuntime } from "../web/create-worker-host-runtime.js";
 import {
   createMockHost,
   mockRuntimeConfig,
@@ -298,10 +298,10 @@ export async function startTestHost(
     worker = new Worker(options.workerUrl ?? "/test-host-worker.js", {
       type: "module",
     });
-    workerRuntime = (await createWebWorkerPairingHostRuntime(
+    workerRuntime = (await createWebWorkerSigningHostRuntime(
       worker,
       host.callbacks,
-      { hostConfig: hostConfig as never, role: "signing" },
+      { hostConfig: hostConfig as never },
     )) as unknown as WorkerSigningRuntime;
     if (options.logLevel) workerRuntime.setLogLevel?.(options.logLevel);
     if ((options.allowances ?? "granted") === "granted") {
@@ -348,10 +348,7 @@ export async function startTestHost(
     const direct = directRuntime;
     runtime = {
       activateLocalSession(secret, liteUsername) {
-        if (
-          liteUsername !== undefined &&
-          typeof direct.activateLocalSessionWithIdentity === "function"
-        ) {
+        if (liteUsername !== undefined) {
           return direct.activateLocalSessionWithIdentity(secret, liteUsername);
         }
         return direct.activateLocalSession(secret);
@@ -607,9 +604,9 @@ interface DirectSigningRuntime {
   ): Promise<Uint8Array | undefined>;
   setWithheldResources?(tags: string[]): void;
   activateLocalSession(secret: Uint8Array): Promise<void>;
-  activateLocalSessionWithIdentity?(
+  activateLocalSessionWithIdentity(
     secret: Uint8Array,
-    liteUsername?: string | null,
+    liteUsername?: string,
   ): Promise<void>;
   disconnectSession(): Promise<void>;
   productRuntime(

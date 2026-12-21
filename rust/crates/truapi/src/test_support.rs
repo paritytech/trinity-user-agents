@@ -248,6 +248,9 @@ pub struct StubPlatform {
 	pub identity_disclosure_confirmed: bool,
 	pub identity_disclosure_error: Option<&'static str>,
 	pub identity_disclosure_calls: Arc<AtomicUsize>,
+	/// Pause disclosure consent to exercise session changes while the UI awaits.
+	pub identity_disclosure_confirmation_gate:
+		parking_lot::Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
 	pub sign_payload_confirmed: bool,
 	/// Every `SignPayload` review passed to `confirm_user_action`, in order.
 	/// Empty proves an AutoSigning grant suppressed the prompt.
@@ -276,6 +279,9 @@ pub struct StubPlatform {
 		Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
 	/// Every `ResourceAllocation` review passed to `confirm_user_action`, in order.
 	pub resource_allocation_reviews: Arc<Mutex<Vec<ResourceAllocationReview>>>,
+	pub preimage_submit_denied: bool,
+	pub preimage_submit_reviews:
+		Arc<parking_lot::Mutex<Vec<crate::platform::PreimageSubmitReview>>>,
 	pub session_blob: Option<Vec<u8>>,
 	pub session_error: Option<&'static str>,
 	pub session_clears: Arc<Mutex<usize>>,
@@ -2445,6 +2451,10 @@ impl UserConfirmation for StubPlatform {
 			},
 			UserConfirmationReview::IdentityDisclosure(_) => {
 				self.identity_disclosure_calls.fetch_add(1, Ordering::SeqCst);
+				let gate = self.identity_disclosure_confirmation_gate.lock().take();
+				if let Some(gate) = gate {
+					gate.await.expect("identity disclosure gate was released");
+				}
 				(self.identity_disclosure_error, self.identity_disclosure_confirmed)
 			},
 			UserConfirmationReview::ResourceAllocation(review) => {
@@ -2461,6 +2471,10 @@ impl UserConfirmation for StubPlatform {
 					gate.await.expect("resource confirmation gate was released");
 				}
 				(self.resource_allocation_error, self.resource_allocation_confirmed)
+			},
+			UserConfirmationReview::PreimageSubmit(review) => {
+				self.preimage_submit_reviews.lock().push(review);
+				(None, !self.preimage_submit_denied)
 			},
 			UserConfirmationReview::ProductSubtree(review) => {
 				self.product_subtree_reviews
@@ -2542,9 +2556,12 @@ impl ThemeHost for StubPlatform {
 impl LocaleHost for StubPlatform {
 	fn subscribe_locale(
 		&self,
-	) -> BoxStream<'static, Result<v01::HostLocaleSubscribeItem, v01::GenericError>> {
+	) -> BoxStream<'static, Result<crate::latest::HostLocaleSubscribeItem, v01::GenericError>> {
 		Box::pin(stream::once(async {
-			Ok(v01::HostLocaleSubscribeItem { language_tag: "zh-Hans".to_string() })
+			Ok(crate::latest::HostLocaleSubscribeItem {
+				time_zone: None,
+				language_tag: "zh-Hans".to_string(),
+			})
 		}))
 	}
 }

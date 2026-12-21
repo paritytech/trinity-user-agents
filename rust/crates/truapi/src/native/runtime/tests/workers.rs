@@ -117,6 +117,38 @@ fn open(attempt: &WorkerAttempt) -> Result<Arc<NativeProductExecution>, HostReje
 	})
 }
 
+#[tokio::test]
+async fn permission_revocation_stops_the_worker_without_retrying_it() {
+	use crate::platform::{PermissionAuthorizationRequest, PermissionAuthorizationStatus};
+
+	let (runtime, views, product) = setup();
+	let claim = runtime.claim_worker(product.clone()).unwrap();
+	let attempt = views.latest();
+	let owner = open(&attempt).unwrap();
+	let url = bridge_url(&owner);
+	let _socket = dial(&url).await;
+	assert!(attempt.module_started());
+
+	runtime
+		.set_permission_authorization_status(
+			product.clone(),
+			PermissionAuthorizationRequest::Remote(latest::RemotePermissionRequest {
+				permission: latest::RemotePermission::ChainSubmit,
+			}),
+			PermissionAuthorizationStatus::Denied,
+		)
+		.await
+		.unwrap();
+
+	assert!(owner.is_closed());
+	assert_eq!(*views.stops.lock().unwrap(), [attempt.id()]);
+	assert!(!attempt.failed("retired engine stopped"));
+	assert_eq!(views.starts.lock().unwrap().len(), 1);
+	drop(claim);
+	let _new_claim = runtime.claim_worker(product).unwrap();
+	assert_ne!(views.latest().id(), attempt.id());
+}
+
 struct RenderObserver;
 
 impl RendererObserver for RenderObserver {

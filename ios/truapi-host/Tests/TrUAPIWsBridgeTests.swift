@@ -228,6 +228,10 @@ final class StubCoreStorage: HostCoreStorageBackend, @unchecked Sendable {
     private let lock = NSLock()
     private var store: [Data: Data] = [:]
 
+    func keys() throws -> [Data] {
+        lock.withLock { Array(store.keys) }
+    }
+
     func read(key: Data) throws -> Data? {
         lock.withLock { store[key] }
     }
@@ -258,10 +262,6 @@ func previewnetStack() throws -> BundledStack {
     )
 }
 
-// Conforms to HostBridge rather than the generated HostCallbacks, so the
-// protocol extension supplies every optional callback and a new one cannot
-// leave this file behind. Only the six requirements without a default are
-// written out, plus the core log recorder.
 /// A fresh directory for one runtime's core database.
 func temporaryDatabaseDirectory() throws -> String {
     let directory = FileManager.default.temporaryDirectory
@@ -276,6 +276,7 @@ final class NoWorkers: WorkerEngine, WorkerLaunch, Sendable {
     func stop() {}
 }
 
+// Only storage and observed callbacks need fixtures; HostBridge defaults supply the rest.
 final class StubHostBridge: HostBridge, @unchecked Sendable {
     let storage: HostStorageBackend = StubStorage()
     let coreStorage: HostCoreStorageBackend = StubCoreStorage()
@@ -286,6 +287,10 @@ final class StubHostBridge: HostBridge, @unchecked Sendable {
     private var remoteDecisions: [PermissionDecision]
     private var deviceDecisions: [PermissionDecision]
     private var deviceRequests: [HostDevicePermissionRequest] = []
+
+    func permissionAuthorizationsChanged(productId: ProductId) {
+        logLock.withLock { logs.append("permissions changed \(productId)") }
+    }
 
     init(remoteDecisions: [PermissionDecision] = [], deviceDecisions: [PermissionDecision] = []) {
         self.remoteDecisions = remoteDecisions
