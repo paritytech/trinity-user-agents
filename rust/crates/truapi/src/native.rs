@@ -73,7 +73,10 @@ pub use runtime::{
 	NativeAnnouncedPairing, NativePairingError, NativeProductExecution, NativeTrUApiHostRuntime,
 };
 #[cfg(feature = "script-workers")]
-pub use script_worker::run_worker_script;
+pub use script_worker::{
+	WorkerHttpClient, WorkerHttpError, WorkerHttpHeader, WorkerHttpRequest, WorkerHttpResponse,
+	run_worker_script,
+};
 pub use sso::SsoRequestOutcome;
 pub use subscription::NativeSubscription;
 pub use ws_bridge::{WsBridgeEndpoint, WsBridgeStartError};

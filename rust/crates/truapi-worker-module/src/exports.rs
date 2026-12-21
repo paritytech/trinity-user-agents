@@ -17,7 +17,7 @@ thread_local! {
 
 /// Allocate `len` bytes for the host to fill, and return their address.
 ///
-/// The host hands the buffer to `guest_start` or `guest_deliver`, which frees it.
+/// The host hands the buffer to the export that consumes it, which frees it.
 #[unsafe(no_mangle)]
 pub extern "C" fn guest_alloc(len: usize) -> *mut u8 {
 	Box::into_raw(vec![0_u8; len].into_boxed_slice()).cast()
@@ -73,6 +73,14 @@ pub extern "C" fn guest_deliver(frame: *mut u8, len: usize) {
 #[unsafe(no_mangle)]
 pub extern "C" fn guest_fire_timer(id: u32) {
 	with_guest(|guest| guest.fire_timer(id));
+}
+
+/// Give the script the outcome of request `id`, encoded in the `len` bytes at `outcome`.
+#[unsafe(no_mangle)]
+pub extern "C" fn guest_complete_request(id: u32, outcome: *mut u8, len: usize) {
+	let outcome = abi::http::decode_outcome(&owned(outcome, len))
+		.unwrap_or_else(|| Err("the host's answer could not be read".to_string()));
+	with_guest(|guest| guest.complete_request(id, outcome));
 }
 
 fn with_guest(work: impl FnOnce(&Guest<Imports>)) {

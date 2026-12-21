@@ -3,7 +3,10 @@
 //! A host's worker engine opens the attempt's execution as it does for a web view, then
 //! calls [`run_worker_script`] with the folder that holds the worker's modules. The core
 //! runs the entry module in [`truapi_worker`] and carries frames between the script and
-//! that execution's product connection.
+//! that execution's product connection. A request the script makes with `fetch` goes
+//! out through the host's [`WorkerHttpClient`], to the addresses the product may reach.
+
+mod requests;
 
 use core::time::Duration;
 use std::{
@@ -15,11 +18,18 @@ use std::{
 	},
 };
 
-use truapi_worker::{LogLevel, ScriptWorker, WorkerHost, WorkerLimits, WorkerScript, WorkerStop};
+use truapi_worker::{
+	HttpRequest, LogLevel, RequestAnswer, ScriptWorker, WorkerHost, WorkerLimits, WorkerScript,
+	WorkerStop,
+};
 
+pub use self::requests::{
+	WorkerHttpClient, WorkerHttpError, WorkerHttpHeader, WorkerHttpRequest, WorkerHttpResponse,
+};
 use super::NativeProductExecution;
 use crate::{
-	FrameSink, ProductId, ProductRuntime, WorkerAttempt, WorkerLaunch, logging::HostText, markers,
+	FrameSink, ProductId, ProductRuntime, WorkerAttempt, WorkerLaunch, latest, logging::HostText,
+	markers,
 };
 
 const DEFAULT_LIMITS: WorkerLimits = WorkerLimits {
@@ -46,7 +56,9 @@ enum LaunchError {
 ///
 /// `execution` is the one a worker engine opened on the attempt it was asked to start.
 /// `folder` holds the worker's modules, and the script reads nothing outside it. `entry`
-/// is the entry module, a path relative to the folder.
+/// is the entry module, a path relative to the folder. `http_client` makes the requests
+/// the script asks for with `fetch`, each only after the core found that the product
+/// may reach its address.
 ///
 /// Returns at once. The core reports the module start itself, and fails the attempt when
 /// the script cannot start or ends without being stopped. A worker engine returns the
@@ -56,20 +68,24 @@ pub fn run_worker_script(
 	execution: Arc<NativeProductExecution>,
 	folder: String,
 	entry: String,
+	http_client: Arc<dyn WorkerHttpClient>,
 ) -> Arc<dyn WorkerLaunch> {
-	run_script(execution, WorkerScript { root: PathBuf::from(folder), entry }, DEFAULT_LIMITS)
+	let script = WorkerScript { root: PathBuf::from(folder), entry };
+	run_script(execution, script, DEFAULT_LIMITS, http_client)
 }
 
 fn run_script(
 	execution: Arc<NativeProductExecution>,
 	script: WorkerScript,
 	limits: WorkerLimits,
+	http_client: Arc<dyn WorkerHttpClient>,
 ) -> Arc<dyn WorkerLaunch> {
 	let Some(attempt) = execution.worker_attempt().cloned() else {
 		tracing::error!("an execution that serves no worker was asked to run a script");
 		return Arc::new(ScriptLaunch { running: None });
 	};
-	Arc::new(launch(&attempt, execution, script, limits).unwrap_or_else(|reason| {
+	let launched = launch(&attempt, execution, script, limits, http_client);
+	Arc::new(launched.unwrap_or_else(|reason| {
 		attempt.failed(&reason.to_string());
 		ScriptLaunch { running: None }
 	}))
@@ -80,6 +96,7 @@ fn launch(
 	execution: Arc<NativeProductExecution>,
 	script: WorkerScript,
 	limits: WorkerLimits,
+	http_client: Arc<dyn WorkerHttpClient>,
 ) -> Result<ScriptLaunch, LaunchError> {
 	let inbound = Arc::new(Inbound::default());
 	let core = Arc::new(execution.connect(inbound.clone()).ok_or(LaunchError::Closed)?);
@@ -89,6 +106,7 @@ fn launch(
 		inbound: inbound.clone(),
 		handling: Handling::default(),
 		execution: execution.clone(),
+		http_client,
 	};
 	#[cfg(feature = "worker-sandbox")]
 	let started = ScriptWorker::start_sandboxed(script, limits, host);
@@ -219,6 +237,7 @@ struct ScriptHost {
 	handling: Handling,
 	/// Runs the core's handling of each frame the script sends.
 	execution: Arc<NativeProductExecution>,
+	http_client: Arc<dyn WorkerHttpClient>,
 }
 
 impl ScriptHost {
@@ -267,6 +286,16 @@ impl WorkerHost for ScriptHost {
 		}
 	}
 
+	fn start_request(&self, request: HttpRequest, answer: RequestAnswer) {
+		let execution = self.execution.clone();
+		let http_client = self.http_client.clone();
+		self.execution.spawn(async move {
+			let allowed = |host| may_reach(&execution, host);
+			let outcome = requests::fetch(allowed, &*http_client, request).await;
+			answer.complete(outcome.map_err(|error| error.to_string()));
+		});
+	}
+
 	fn stopped(&self, reason: WorkerStop) {
 		if reason == WorkerStop::Stopped {
 			return;
@@ -280,6 +309,14 @@ impl WorkerHost for ScriptHost {
 		);
 		self.attempt.failed(&reason);
 	}
+}
+
+/// Whether the product `execution` serves may reach `host`, by the permission a request
+/// from its web view is held to.
+async fn may_reach(execution: &NativeProductExecution, host: String) -> bool {
+	let permission = latest::RemotePermission::Remote { domains: vec![host] };
+	let request = latest::RemotePermissionRequest { permission };
+	execution.authorize_remote_permission(request).await.unwrap_or(false)
 }
 
 #[cfg(test)]

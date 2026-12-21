@@ -153,7 +153,8 @@ rust/crates/
                          and, behind `script-workers`, running a product worker as a
                          script through truapi-worker when a host's engine asks for it
                          (in its wasm sandbox on iOS and Android, and elsewhere with
-                         `worker-sandbox`)
+                         `worker-sandbox`), whose `fetch` the core holds to the product's
+                         remote permission and sends through the host's `WorkerHttpClient`
   truapi-codegen/        rustdoc JSON to TypeScript client + Rust dispatcher
   truapi-macros/         TrUAPI wire annotations and inter-host SSO proc macros
   truapi-provider/       Network provider backends (WebSocket RPC or smoldot light-client) and chain-access traits

@@ -57,7 +57,8 @@ ws-bridge, in every build configuration. There is no runtime flag and no second 
 A product's worker runs in one of two runtimes, both in `TrUAPI/Worker/`.
 `WebViewWorkerRuntime` runs it in a headless web view over that ws-bridge.
 `CoreWorkerRuntime` asks the core to run its entry module as a script, with no web
-view and no ws-bridge. `TrUAPIWorkerBuilder` builds the script one when the
+view and no ws-bridge. The script's `fetch` goes through the core, which checks the
+product's remote permission and sends the request with the package's `URLSession` client. `TrUAPIWorkerBuilder` builds the script one when the
 `script_workers_enabled` remote switch is on, and reads the switch each time a worker starts.
 
 Layout under `polkadot-app/Modules/Products/`: `ProductRuntimeProtocol.swift` at the root

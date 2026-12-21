@@ -136,7 +136,7 @@
     }
   }
   globalThis.ApiUnavailableError = ApiUnavailableError;
-  for (const api of ["fetch", "WebSocket", "XMLHttpRequest", "EventSource"]) {
+  for (const api of ["WebSocket", "XMLHttpRequest", "EventSource"]) {
     globalThis[api] = function () {
       throw new ApiUnavailableError(api);
     };

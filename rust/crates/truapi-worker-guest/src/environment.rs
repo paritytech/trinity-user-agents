@@ -4,12 +4,16 @@ use std::rc::Rc;
 
 use rquickjs::{Ctx, Exception, Function, Object, TypedArray};
 
-use crate::{GuestHost, LogLevel, url_bindings};
+use crate::{GuestHost, HttpRequest, LogLevel, url_bindings};
 
 /// The scripts that define the globals, in the order they run. A later one may use what
 /// an earlier one defined.
-const SCRIPTS: [&str; 3] =
-	[include_str!("environment.js"), include_str!("events.js"), include_str!("url.js")];
+const SCRIPTS: [&str; 4] = [
+	include_str!("environment.js"),
+	include_str!("events.js"),
+	include_str!("url.js"),
+	include_str!("fetch.js"),
+];
 
 /// Most random bytes one call may ask for, the quota `crypto.getRandomValues` has on the
 /// web. The bytes are produced outside the script's heap limit.
@@ -72,6 +76,30 @@ pub fn install<H: GuestHost + 'static>(ctx: &Ctx<'_>, host: &Rc<H>) -> rquickjs:
 
 	bindings.set("utf8Encode", Function::new(ctx.clone(), utf8_encode)?)?;
 	bindings.set("utf8Decode", Function::new(ctx.clone(), utf8_decode)?)?;
+
+	let request_host = host.clone();
+	bindings.set(
+		"requestStart",
+		Function::new(
+			ctx.clone(),
+			move |ctx: Ctx<'_>,
+			      id: u32,
+			      method: String,
+			      url: String,
+			      headers: Vec<Vec<String>>,
+			      body: TypedArray<'_, u8>| {
+				let headers = header_pairs(&ctx, headers)?;
+				let request = HttpRequest { method, url, headers, body: copied_bytes(&body) };
+				request_host.start_request(id, request);
+				Ok::<_, rquickjs::Error>(())
+			},
+		)?,
+	)?;
+	let cancel_host = host.clone();
+	bindings.set(
+		"requestCancel",
+		Function::new(ctx.clone(), move |id: u32| cancel_host.cancel_request(id))?,
+	)?;
 	url_bindings::install(ctx, &bindings)?;
 
 	ctx.globals().set("__host", bindings)?;
@@ -79,6 +107,20 @@ pub fn install<H: GuestHost + 'static>(ctx: &Ctx<'_>, host: &Rc<H>) -> rquickjs:
 		ctx.eval::<(), _>(script)?;
 	}
 	ctx.globals().remove("__host")
+}
+
+fn header_pairs(
+	ctx: &Ctx<'_>,
+	headers: Vec<Vec<String>>,
+) -> rquickjs::Result<Vec<(String, String)>> {
+	headers
+		.into_iter()
+		.map(|header| {
+			<[String; 2]>::try_from(header)
+				.map(|[name, value]| (name, value))
+				.map_err(|_| Exception::throw_type(ctx, "a header is a name and a value"))
+		})
+		.collect()
 }
 
 /// The text `bytes` encode. Bytes that are not UTF-8 become U+FFFD, or fail the call when

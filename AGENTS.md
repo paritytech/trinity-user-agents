@@ -56,7 +56,10 @@ rust/crates/
                          `run_worker_script` in place of building a web view. A build for
                          iOS or Android always runs that script with QuickJS in its wasm
                          sandbox. Other targets link QuickJS into the process, and run it
-                         in the sandbox only with the `worker-sandbox` feature
+                         in the sandbox only with the `worker-sandbox` feature. A request the
+                         script makes with `fetch` leaves through the `WorkerHttpClient` the
+                         host passes in, after the core checked the product's remote
+                         permission for its address and for each redirect
   truapi-codegen/        rustdoc JSON → TypeScript client + Rust dispatcher;
                          also links the truapi crate to emit the core marker
                          table as TypeScript, which rustdoc JSON does not carry
@@ -87,7 +90,8 @@ rust/crates/
                          trait alone, which is what a build for a phone links
   truapi-worker-module/  truapi-worker-guest built for wasm32-wasip1: `GuestHost` is the
                          imports of the wasm module `host` and the guest's methods are
-                         exports; on other targets only `abi`, the numbers both sides share
+                         exports; on other targets only `abi`, the numbers and the request
+                         encoding both sides share
   truapi-host-cli/       CLI pairing/signing hosts; Bun scripts share the container web API gates
   trinity-stack/         Trinity stack descriptors (parse, verify, sign, links, reader state, when
                          a reader refreshes); no I/O, the caller fetches and

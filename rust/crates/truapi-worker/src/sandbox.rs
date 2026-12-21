@@ -10,7 +10,7 @@
 use core::{cell::RefCell, ffi::c_void, ptr::NonNull, slice};
 use std::{rc::Rc, sync::Once};
 
-use truapi_worker_guest::{GuestHost, GuestLimits, LogLevel, StartError};
+use truapi_worker_guest::{GuestHost, GuestLimits, HttpResponse, LogLevel, StartError};
 use truapi_worker_module::abi;
 
 use crate::{Trap, WorkerStop, session::GuestEngine};
@@ -45,6 +45,12 @@ unsafe extern "C" {
 	) -> u32;
 	fn truapi_worker_sandbox_deliver(instance: *mut Instance, frame: *const u8, len: u32) -> u32;
 	fn truapi_worker_sandbox_fire_timer(instance: *mut Instance, id: u32) -> u32;
+	fn truapi_worker_sandbox_complete_request(
+		instance: *mut Instance,
+		id: u32,
+		outcome: *const u8,
+		len: u32,
+	) -> u32;
 }
 
 /// What the guest's imports reach.
@@ -128,6 +134,22 @@ impl<G: GuestHost + 'static> GuestEngine<G> for Sandbox {
 	fn fire_timer(&self, id: u32) -> Result<(), Trap> {
 		// SAFETY: the instance is live.
 		let trap = unsafe { truapi_worker_sandbox_fire_timer(self.instance.as_ptr(), id) };
+		Trap::from_code(trap).map_or(Ok(()), Err)
+	}
+
+	fn complete_request(&self, id: u32, outcome: Result<HttpResponse, String>) -> Result<(), Trap> {
+		let outcome = abi::http::encode_outcome(&outcome);
+		// An outcome the guest's address space cannot hold cannot be delivered.
+		let len = u32::try_from(outcome.len()).map_err(|_| Trap::OutOfBounds)?;
+		// SAFETY: the instance is live, and the pointer and length describe `outcome`.
+		let trap = unsafe {
+			truapi_worker_sandbox_complete_request(
+				self.instance.as_ptr(),
+				id,
+				outcome.as_ptr(),
+				len,
+			)
+		};
 		Trap::from_code(trap).map_or(Ok(()), Err)
 	}
 }
@@ -293,4 +315,29 @@ extern "C" fn truapi_worker_sandbox_start_error(
 	// SAFETY: `shim.c` checked that the range lies inside the guest's memory.
 	let message = unsafe { guest_bytes(message, len) };
 	host.start_error.replace(Some(String::from_utf8_lossy(message).into_owned()));
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn truapi_worker_sandbox_start_request(
+	host: *const c_void,
+	id: u32,
+	request: *const u8,
+	len: usize,
+) {
+	// SAFETY: `shim.c` passes the context of the live sandbox that made this call.
+	let host = unsafe { context(host) };
+	// SAFETY: `shim.c` checked that the range lies inside the guest's memory.
+	let request = unsafe { guest_bytes(request, len) };
+	// The guest wrote these bytes, so a guest at fault may have written anything. Its
+	// script then waits for an answer that never comes, which harms only that script.
+	if let Some(request) = abi::http::decode_request(request) {
+		host.host.start_request(id, request);
+	}
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn truapi_worker_sandbox_cancel_request(host: *const c_void, id: u32) {
+	// SAFETY: `shim.c` passes the context of the live sandbox that made this call.
+	let host = unsafe { context(host) };
+	host.host.cancel_request(id);
 }

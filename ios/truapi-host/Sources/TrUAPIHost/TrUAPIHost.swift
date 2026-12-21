@@ -1999,8 +1999,12 @@ public final class TrUAPIProductExecution: TrUAPIProductExecutionProtocol, @unch
     /// worker engine to return from its `start` in place of building a web view.
     /// `entry` is a path relative to `folder`, the only place modules load from.
     /// The core reports the module start and any failure on the attempt itself.
+    /// A request the script makes with `fetch` goes out through `URLSession`, only after
+    /// the core found that the product may reach its address.
     public func runProductWorker(folder: String, entry: String) -> any WorkerLaunch {
-        runWorkerScript(execution: inner, folder: folder, entry: entry)
+        runWorkerScript(
+            execution: inner, folder: folder, entry: entry, httpClient: URLSessionWorkerHttpClient.shared
+        )
     }
 }
 

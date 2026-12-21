@@ -13,7 +13,7 @@ use std::{
 
 use derive_more::Display;
 
-use truapi_worker_guest::{LogLevel, StartError};
+use truapi_worker_guest::{HttpRequest, HttpResponse, LogLevel, StartError};
 
 use crate::session::{self, Command, GuestEngine, Session};
 
@@ -32,13 +32,14 @@ pub struct WorkerLimits {
 	/// error the script can catch.
 	pub heap_bytes: usize,
 	/// How much CPU time one turn may use on the worker's thread. A turn is evaluating the
-	/// entry, or handling one frame or one timer, each with the promise jobs it queues. A
+	/// entry, or handling one frame, one timer or the outcome of one request, each with
+	/// the promise jobs it queues. A
 	/// turn that uses more stops the worker. Time the thread is blocked or the app is
 	/// suspended does not count. A budget too long for the clock to represent never runs
 	/// out.
 	pub turn_budget: Duration,
-	/// Most frames that may wait for the script at once. One more ends the worker,
-	/// because the queue is kept outside the script's heap limit.
+	/// Most frames and request outcomes that may wait for the script at once. One more
+	/// ends the worker, because the queue is kept outside the script's heap limit.
 	pub queued_frames: usize,
 }
 
@@ -57,7 +58,8 @@ pub enum WorkerStop {
 	/// One turn used more CPU time than [`WorkerLimits::turn_budget`].
 	#[display("a turn of the script ran past its time budget")]
 	BudgetExceeded,
-	/// More than [`WorkerLimits::queued_frames`] frames waited for the script.
+	/// More than [`WorkerLimits::queued_frames`] frames and request outcomes waited for
+	/// the script.
 	#[display("the script fell too far behind the frames delivered to it")]
 	QueueFull,
 	/// The engine faulted inside its sandbox.
@@ -103,8 +105,51 @@ pub trait WorkerHost: Send + 'static {
 	/// Take one line the worker logged, or one the worker's runner logged about it.
 	fn log(&self, level: LogLevel, message: &str);
 
+	/// Make the request the script asked for with `fetch`, and give its outcome to
+	/// `answer`. This must return without waiting for the outcome.
+	fn start_request(&self, request: HttpRequest, answer: RequestAnswer);
+
 	/// The worker ended. The worker calls this once and calls nothing after it.
 	fn stopped(&self, reason: WorkerStop);
+}
+
+/// Where the outcome of one request goes. Dropping it fails the request.
+pub struct RequestAnswer {
+	id: u32,
+	/// `None` once the outcome is sent.
+	worker: Option<(mpsc::SyncSender<Command>, Arc<Signals>)>,
+}
+
+impl RequestAnswer {
+	pub(crate) fn new(id: u32, commands: mpsc::SyncSender<Command>, signals: Arc<Signals>) -> Self {
+		Self { id, worker: Some((commands, signals)) }
+	}
+
+	/// Give the script the outcome, without waiting for it. A failure rejects the
+	/// script's `fetch` with `reason` in its message.
+	///
+	/// A worker that has ended drops the outcome, and so does a script that stopped
+	/// waiting for it. An outcome that finds [`WorkerLimits::queued_frames`] already
+	/// waiting ends the worker with [`WorkerStop::QueueFull`].
+	pub fn complete(mut self, outcome: Result<HttpResponse, String>) {
+		self.send(outcome);
+	}
+
+	fn send(&mut self, outcome: Result<HttpResponse, String>) {
+		let Some((commands, signals)) = self.worker.take() else {
+			return;
+		};
+		let outcome = Command::RequestOutcome(self.id, outcome);
+		if let Err(mpsc::TrySendError::Full(_)) = commands.try_send(outcome) {
+			signals.queue_full.store(true, Ordering::Relaxed);
+		}
+	}
+}
+
+impl Drop for RequestAnswer {
+	fn drop(&mut self) {
+		self.send(Err("the request was abandoned".to_string()));
+	}
 }
 
 /// A running worker. Dropping it stops the worker.
@@ -147,11 +192,12 @@ impl ScriptWorker {
 		let (commands, received) = mpsc::sync_channel(limits.queued_frames);
 		let signals = Arc::new(Signals::default());
 		let thread_signals = signals.clone();
+		let answers = commands.clone();
 		thread::Builder::new()
 			.name("truapi-worker".to_string())
 			.stack_size(E::THREAD_STACK_BYTES)
 			.spawn(move || {
-				session::run::<E, H>(&script, &limits, host, &received, thread_signals)
+				session::run::<E, H>(&script, &limits, host, &received, answers, thread_signals)
 			})?;
 		Ok(Self { commands, signals })
 	}

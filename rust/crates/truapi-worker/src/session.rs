@@ -6,16 +6,16 @@ use core::{
 	time::Duration,
 };
 use std::{
-	collections::BTreeMap,
+	collections::{BTreeMap, BTreeSet},
 	rc::Rc,
 	sync::{Arc, mpsc},
 	time::Instant,
 };
 
-use truapi_worker_guest::{GuestHost, GuestLimits, LogLevel};
+use truapi_worker_guest::{GuestHost, GuestLimits, HttpRequest, HttpResponse, LogLevel};
 
 use crate::{
-	Trap, WorkerHost, WorkerLimits, WorkerScript, WorkerStop, archive::Archive,
+	RequestAnswer, Trap, WorkerHost, WorkerLimits, WorkerScript, WorkerStop, archive::Archive,
 	cpu_time::thread_cpu_time, script_worker::Signals,
 };
 
@@ -26,6 +26,10 @@ const SCRIPT_STACK_BYTES: usize = 1 << 20;
 /// limit, and no worker needs more.
 const MAX_PENDING_TIMERS: usize = 10_000;
 
+/// Most requests a script may have unanswered. Their outcomes arrive outside the script's
+/// heap limit, and one past this fails at once.
+const MAX_PENDING_REQUESTS: usize = 64;
+
 /// Where a log line is cut. The host receives at most this many bytes of it, then `…`.
 const MAX_LOG_LINE_BYTES: usize = 64 << 10;
 
@@ -33,6 +37,8 @@ const MAX_LOG_LINE_BYTES: usize = 64 << 10;
 pub enum Command {
 	/// Deliver one frame to the script.
 	Frame(Vec<u8>),
+	/// Give the script the outcome of the request it knows by this id.
+	RequestOutcome(u32, Result<HttpResponse, String>),
 	/// End the worker.
 	Stop,
 }
@@ -52,6 +58,10 @@ pub trait GuestEngine<G: GuestHost>: Sized {
 	/// Run the callback of timer `id` and the promise jobs that follow. After a trap the
 	/// guest must not be called again.
 	fn fire_timer(&self, id: u32) -> Result<(), Trap>;
+
+	/// Give the script the outcome of request `id` and run the promise jobs that follow.
+	/// After a trap the guest must not be called again.
+	fn complete_request(&self, id: u32, outcome: Result<HttpResponse, String>) -> Result<(), Trap>;
 }
 
 /// Run `script` on the engine `E` until it ends, then tell `host` why.
@@ -60,6 +70,7 @@ pub fn run<E: GuestEngine<Session<H>>, H: WorkerHost>(
 	limits: &WorkerLimits,
 	host: H,
 	commands: &mpsc::Receiver<Command>,
+	answers: mpsc::SyncSender<Command>,
 	signals: Arc<Signals>,
 ) {
 	let archive = match Archive::open(&script.root) {
@@ -72,6 +83,8 @@ pub fn run<E: GuestEngine<Session<H>>, H: WorkerHost>(
 		archive,
 		started: Instant::now(),
 		timers: RefCell::new(BTreeMap::new()),
+		pending_requests: RefCell::new(BTreeSet::new()),
+		answers,
 		budget: limits.turn_budget,
 		cpu_deadline: Cell::new(None),
 		over_budget: Cell::new(false),
@@ -87,6 +100,10 @@ pub struct Session<H> {
 	archive: Archive,
 	started: Instant,
 	timers: RefCell<BTreeMap<u32, Instant>>,
+	/// The requests the script still waits for.
+	pending_requests: RefCell<BTreeSet<u32>>,
+	/// The queue this worker's thread reads, where a request's outcome arrives.
+	answers: mpsc::SyncSender<Command>,
 	budget: Duration,
 	/// The thread's CPU time at which the current turn is over its budget.
 	cpu_deadline: Cell<Option<Duration>>,
@@ -133,6 +150,13 @@ impl<H: WorkerHost> Session<H> {
 			let served = match command {
 				Some(Command::Stop) => return WorkerStop::Stopped,
 				Some(Command::Frame(frame)) => self.turn(|| guest.deliver_frame(frame)),
+				Some(Command::RequestOutcome(id, outcome)) => {
+					if self.pending_requests.borrow_mut().remove(&id) {
+						self.turn(|| guest.complete_request(id, outcome))
+					} else {
+						self.end_turn()
+					}
+				},
 				None => Ok(()),
 			};
 			if let Err(reason) = served {
@@ -239,6 +263,25 @@ impl<H: WorkerHost> GuestHost for Session<H> {
 
 	fn log(&self, level: LogLevel, message: &str) {
 		self.host.log(level, &printable_line(message));
+	}
+
+	fn start_request(&self, id: u32, request: HttpRequest) {
+		let answer = RequestAnswer::new(id, self.answers.clone(), self.signals.clone());
+		let mut pending = self.pending_requests.borrow_mut();
+		if pending.len() >= MAX_PENDING_REQUESTS {
+			pending.insert(id);
+			let refusal = format!(
+				"{MAX_PENDING_REQUESTS} requests are unanswered, the most a worker may have"
+			);
+			return answer.complete(Err(refusal));
+		}
+		pending.insert(id);
+		drop(pending);
+		self.host.start_request(request, answer);
+	}
+
+	fn cancel_request(&self, id: u32) {
+		self.pending_requests.borrow_mut().remove(&id);
 	}
 
 	fn should_interrupt(&self) -> bool {

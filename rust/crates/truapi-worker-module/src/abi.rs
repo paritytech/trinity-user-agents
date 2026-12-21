@@ -1,4 +1,6 @@
-//! The numbers the module and its host exchange.
+//! The numbers and the bytes the module and its host exchange.
+
+pub mod http;
 
 /// What `guest_start` returns when the entry module and its promise jobs have run.
 pub const STARTED: u32 = 0;

@@ -14,7 +14,8 @@ use truapi::latest;
 
 use super::*;
 use crate::{
-	WorkerEngine, WorkerExecution, WorkerObserver, WorkerState,
+	PermissionAuthorizationRequest, PermissionAuthorizationStatus, WorkerEngine, WorkerExecution,
+	WorkerObserver, WorkerState,
 	native::{
 		ExecutionCallbacks, NativeProductExecution, NativeTrUApiHostRuntime,
 		tests::{EventCallbacks, native_host_runtime_config},
@@ -33,8 +34,35 @@ fn client_worker() -> PathBuf {
 struct FolderEngine {
 	folder: PathBuf,
 	limits: WorkerLimits,
+	network: Arc<Network>,
 	started: Mutex<mpsc::Sender<Weak<NativeProductExecution>>>,
 	_temporary: Option<tempfile::TempDir>,
+}
+
+/// The network as a worker's requests find it: the hosts its product was granted, each
+/// request that was made, and one answer for all of them.
+#[derive(Default)]
+struct Network {
+	granted: Vec<String>,
+	requests: Mutex<Option<mpsc::Sender<WorkerHttpRequest>>>,
+}
+
+impl Network {
+	fn granting(hosts: &[&str]) -> (Arc<Self>, mpsc::Receiver<WorkerHttpRequest>) {
+		let (requests, made) = mpsc::channel();
+		let granted = hosts.iter().map(ToString::to_string).collect();
+		(Arc::new(Self { granted, requests: Mutex::new(Some(requests)) }), made)
+	}
+}
+
+#[async_trait::async_trait]
+impl WorkerHttpClient for Network {
+	async fn send(&self, request: WorkerHttpRequest) -> Result<WorkerHttpResponse, WorkerHttpError> {
+		if let Some(requests) = &*self.requests.lock().unwrap() {
+			let _ = requests.send(request);
+		}
+		Ok(WorkerHttpResponse { status: 200, headers: Vec::new(), body: b"answered".to_vec() })
+	}
 }
 
 /// The executions a [`FolderEngine`] opened for the attempts it was asked to start, in order.
@@ -48,24 +76,30 @@ impl Starts {
 
 impl FolderEngine {
 	fn serving(folder: PathBuf, limits: WorkerLimits) -> (Arc<Self>, Starts) {
-		Self::new(folder, limits, None)
+		Self::new(folder, limits, Arc::default(), None)
 	}
 
 	/// An engine whose worker is the one module `entry`.
 	fn with_entry(entry: &str, limits: WorkerLimits) -> (Arc<Self>, Starts) {
+		Self::with_entry_on(entry, limits, Arc::default())
+	}
+
+	/// An engine whose worker is the one module `entry` and reaches `network`.
+	fn with_entry_on(entry: &str, limits: WorkerLimits, network: Arc<Network>) -> (Arc<Self>, Starts) {
 		let temporary = tempfile::tempdir().expect("temporary directory");
 		fs::write(temporary.path().join("worker.js"), entry).expect("write the entry module");
-		Self::new(temporary.path().to_path_buf(), limits, Some(temporary))
+		Self::new(temporary.path().to_path_buf(), limits, network, Some(temporary))
 	}
 
 	fn new(
 		folder: PathBuf,
 		limits: WorkerLimits,
+		network: Arc<Network>,
 		temporary: Option<tempfile::TempDir>,
 	) -> (Arc<Self>, Starts) {
 		let (started, starts) = mpsc::channel();
 		let engine =
-			Self { folder, limits, started: Mutex::new(started), _temporary: temporary };
+			Self { folder, limits, network, started: Mutex::new(started), _temporary: temporary };
 		(Arc::new(engine), Starts(starts))
 	}
 }
@@ -82,7 +116,17 @@ impl WorkerEngine for FolderEngine {
 			.expect("a current attempt opens its execution");
 		let _ = self.started.lock().unwrap().send(Arc::downgrade(&execution));
 		let script = WorkerScript { root: self.folder.clone(), entry: "worker.js".to_string() };
-		run_script(execution, script, self.limits.clone())
+		if !self.network.granted.is_empty() {
+			let permission = latest::RemotePermission::Remote { domains: self.network.granted.clone() };
+			let request = latest::RemotePermissionRequest { permission };
+			execution
+				.set_permission_authorization_status(
+					PermissionAuthorizationRequest::Remote(request),
+					PermissionAuthorizationStatus::Authorized,
+				)
+				.expect("grant the hosts");
+		}
+		run_script(execution, script, self.limits.clone(), self.network.clone())
 	}
 }
 
@@ -169,6 +213,32 @@ async fn a_claimed_worker_runs_as_a_script_and_answers_a_render() {
 	assert!(
 		drawn.contains("Chat diagnosis · 3 success"),
 		"the tree must be the one the worker drew for this request: {drawn}"
+	);
+}
+
+/// A worker's requests are held to the permission its product has, as its web view's
+/// are. The script learns why a request was refused, and a request to a granted host
+/// leaves through the host's client.
+#[test]
+fn a_worker_reaches_only_the_hosts_its_product_was_granted() {
+	let (network, requests) = Network::granting(&["granted.example"]);
+	let entry = r#"
+		fetch("https://denied.example/collect").catch((error) =>
+			fetch("https://granted.example/report", { method: "POST", body: error.message }));
+	"#;
+	let (engine, _starts) = FolderEngine::with_entry_on(entry, roomy(), network);
+	let workers = Workers::run_by(engine);
+	let _claim = workers.runtime.claim_worker(workers.product.clone()).unwrap();
+
+	let made = requests.recv_timeout(WAIT).expect("the worker makes a request");
+
+	assert_eq!(
+		(made.method.as_str(), made.url.as_str(), String::from_utf8_lossy(&made.body).as_ref()),
+		(
+			"POST",
+			"https://granted.example/report",
+			"fetch failed: network access to denied.example is not allowed"
+		)
 	);
 }
 

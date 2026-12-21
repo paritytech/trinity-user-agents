@@ -12,7 +12,9 @@ use std::{
 };
 
 use rquickjs::{Context, Runtime};
-use truapi_worker_guest::{Guest, GuestHost, GuestLimits, LogLevel, StartError};
+use truapi_worker_guest::{
+	Guest, GuestHost, GuestLimits, HttpRequest, HttpResponse, LogLevel, StartError,
+};
 
 /// How long a test waits for a guest that should return. Only a hang runs into it.
 const HANG_GUARD: Duration = Duration::from_secs(60);
@@ -24,6 +26,8 @@ struct MemoryHost {
 	frames: RefCell<Vec<Vec<u8>>>,
 	logs: RefCell<Vec<(LogLevel, String)>>,
 	timers_due_ms: RefCell<BTreeMap<u32, f64>>,
+	requests: RefCell<Vec<(u32, HttpRequest)>>,
+	cancelled_requests: RefCell<Vec<u32>>,
 	now_ms: Cell<f64>,
 	interrupt_after_polls: Cell<Option<u32>>,
 }
@@ -87,6 +91,14 @@ impl GuestHost for MemoryHost {
 
 	fn log(&self, level: LogLevel, message: &str) {
 		self.logs.borrow_mut().push((level, message.to_string()));
+	}
+
+	fn start_request(&self, id: u32, request: HttpRequest) {
+		self.requests.borrow_mut().push((id, request));
+	}
+
+	fn cancel_request(&self, id: u32) {
+		self.cancelled_requests.borrow_mut().push(id);
 	}
 
 	fn should_interrupt(&self) -> bool {
@@ -601,6 +613,9 @@ fn the_environment_adds_these_globals_to_quickjs_and_no_other() {
 			"Event",
 			"EventSource",
 			"EventTarget",
+			"Headers",
+			"Request",
+			"Response",
 			"TextDecoder",
 			"TextEncoder",
 			"URL",
@@ -608,6 +623,7 @@ fn the_environment_adds_these_globals_to_quickjs_and_no_other() {
 			"WebSocket",
 			"XMLHttpRequest",
 			"__HOST_API_TRANSPORT__",
+			"__truapi_complete_request",
 			"__truapi_deliver",
 			"__truapi_fire_timer",
 			"clearInterval",
@@ -624,9 +640,9 @@ fn the_environment_adds_these_globals_to_quickjs_and_no_other() {
 
 /// A library that finds `window` takes the worker for a page and guards each page API
 /// with `typeof` before it uses one. The APIs a worker lacks must fail that guard. A
-/// network call throws an error that names it.
+/// socket throws an error that names it.
 #[test]
-fn page_apis_are_undefined_and_network_calls_throw_an_error_that_names_them() {
+fn page_apis_are_undefined_and_a_socket_throws_an_error_that_names_it() {
 	let (host, _guest) = start(&[
 		REPORT,
 		(
@@ -642,7 +658,7 @@ fn page_apis_are_undefined_and_network_calls_throw_an_error_that_names_them() {
 				}
 			};
 			report(JSON.stringify({
-				fetch: [typeof fetch, attempt("fetch", () => fetch("https://example.com"))],
+				socket: [typeof WebSocket, attempt("WebSocket", () => new WebSocket("wss://example.com"))],
 				document: typeof document,
 				localStorage: typeof localStorage,
 				sessionStorage: typeof sessionStorage,
@@ -656,7 +672,7 @@ fn page_apis_are_undefined_and_network_calls_throw_an_error_that_names_them() {
 	assert_eq!(
 		host.take_reports(),
 		[
-			r#"{"fetch":["function","ApiUnavailableError, names it"],"document":"undefined","localStorage":"undefined","sessionStorage":"undefined","indexedDB":"undefined","WebAssembly":"undefined"}"#
+			r#"{"socket":["function","ApiUnavailableError, names it"],"document":"undefined","localStorage":"undefined","sessionStorage":"undefined","indexedDB":"undefined","WebAssembly":"undefined"}"#
 		]
 	);
 }
@@ -1070,6 +1086,190 @@ fn base64_round_trips_every_byte_and_refuses_what_is_malformed() {
 			r#""wide":"InvalidCharacterError","malformed":["InvalidCharacterError","InvalidCharacterError","InvalidCharacterError"]}"#
 		)]
 	);
+}
+
+fn response(status: u16, body: &str, url: &str) -> HttpResponse {
+	HttpResponse {
+		status,
+		status_text: "Status".to_string(),
+		headers: vec![("Content-Type".to_string(), "application/json".to_string())],
+		body: body.as_bytes().to_vec(),
+		url: url.to_string(),
+	}
+}
+
+/// A request leaves the worker as the script described it, and the answer the host
+/// brings back later is the response the script awaits. Nothing of it may be lost on
+/// either way, since this is how a product talks to its services.
+#[test]
+fn fetch_hands_the_request_to_the_host_and_resolves_with_its_answer() {
+	let (host, guest) = start(&[
+		REPORT,
+		(
+			"worker.js",
+			r#"
+			import { report } from "./report.js";
+			const answer = await fetch("https://api.example/v1/items?page=2", {
+				method: "post",
+				headers: { "X-Token": " abc ", Accept: "application/json" },
+				body: JSON.stringify({ name: "é" }),
+			});
+			const copy = answer.clone();
+			report(JSON.stringify({
+				ok: answer.ok,
+				status: answer.status,
+				statusText: answer.statusText,
+				type: answer.headers.get("content-type"),
+				url: answer.url,
+				redirected: answer.redirected,
+				json: await answer.json(),
+				used: [answer.bodyUsed, copy.bodyUsed],
+				copy: await copy.text(),
+			}));
+			"#,
+		),
+	]);
+
+	let headers = [
+		("accept", "application/json"),
+		("content-type", "text/plain;charset=UTF-8"),
+		("x-token", "abc"),
+	];
+	let sent = HttpRequest {
+		method: "POST".to_string(),
+		url: "https://api.example/v1/items?page=2".to_string(),
+		headers: headers.map(|(name, value)| (name.to_string(), value.to_string())).to_vec(),
+		body: r#"{"name":"é"}"#.as_bytes().to_vec(),
+	};
+	assert_eq!(host.requests.take(), [(1, sent)]);
+	assert_eq!(host.take_reports(), [""; 0]);
+
+	guest.complete_request(1, Ok(response(201, r#"{"id":7}"#, "https://cdn.example/v1/items")));
+	assert_eq!(
+		host.take_reports(),
+		[concat!(
+			r#"{"ok":true,"status":201,"statusText":"Status","type":"application/json","#,
+			r#""url":"https://cdn.example/v1/items","redirected":true,"json":{"id":7},"#,
+			r#""used":[true,false],"copy":"{\"id\":7}"}"#
+		)]
+	);
+}
+
+/// A request the host could not make rejects, as a failed request does on the web, and
+/// an answer with an error status still resolves. A product tells the two apart to
+/// decide whether to retry.
+#[test]
+fn a_failed_request_rejects_and_an_error_status_resolves() {
+	let (host, guest) = start(&[
+		REPORT,
+		(
+			"worker.js",
+			r#"
+			import { report } from "./report.js";
+			const outcome = (url) => fetch(url).then(
+				(answer) => `${answer.status} ok=${answer.ok}`,
+				(error) => `${error.name}: ${error.message}`,
+			);
+			Promise.all([outcome("https://down.example/"), outcome("https://denied.example/")])
+				.then((outcomes) => report(JSON.stringify(outcomes)));
+			"#,
+		),
+	]);
+
+	guest.complete_request(2, Ok(response(403, "", "https://denied.example/")));
+	guest.complete_request(1, Err("the host is unreachable".to_string()));
+	guest.complete_request(1, Ok(response(200, "", "https://down.example/")));
+
+	assert_eq!(
+		host.take_reports(),
+		[r#"["TypeError: fetch failed: the host is unreachable","403 ok=false"]"#]
+	);
+}
+
+/// Aborting is how a product gives up on a request. The script stops waiting at once,
+/// the host learns it may drop the work, and an answer that still arrives changes
+/// nothing. A signal aborted beforehand makes no request at all.
+#[test]
+fn aborting_a_request_rejects_it_and_tells_the_host() {
+	let (host, guest) = start(&[
+		REPORT,
+		(
+			"worker.js",
+			r#"
+			import { report } from "./report.js";
+			const describe = (error) => `${error.name}`;
+			fetch("https://never.example/", { signal: AbortSignal.abort() })
+				.catch((error) => report(`before: ${describe(error)}`));
+			const controller = new AbortController();
+			fetch("https://slow.example/", { signal: controller.signal })
+				.then(() => report("resolved"), (error) => report(`during: ${describe(error)}`));
+			globalThis.__HOST_API_TRANSPORT__.subscribe(() => controller.abort());
+			"#,
+		),
+	]);
+
+	assert_eq!(host.take_reports(), ["before: AbortError"]);
+	let requested: Vec<String> =
+		host.requests.take().into_iter().map(|(_, request)| request.url).collect();
+	assert_eq!(requested, ["https://slow.example/"]);
+
+	guest.deliver_frame(Vec::new());
+	guest.complete_request(1, Ok(response(200, "", "https://slow.example/")));
+
+	assert_eq!(host.take_reports(), ["during: AbortError"]);
+	assert_eq!(host.cancelled_requests.take(), [1]);
+}
+
+/// What a script may put in a request is checked before anything leaves the worker: a
+/// header that could smuggle a second one, a body on a method that carries none, and an
+/// address that is not absolute, since a worker has no page to resolve it against.
+#[test]
+fn a_request_that_cannot_be_sent_is_refused_in_the_script() {
+	let (host, _guest) = start(&[
+		REPORT,
+		(
+			"worker.js",
+			r#"
+			import { report } from "./report.js";
+			const outcome = async (work) => {
+				try {
+					await work();
+					return "accepted";
+				} catch (error) {
+					return error.name;
+				}
+			};
+			const headers = new Headers([["Set-Cookie", "a=1"], ["set-cookie", "b=2"], ["X-B", "2"], ["x-a", "1"]]);
+			headers.append("X-A", "again");
+			const request = new Request("https://example.com/a", { method: "PUT", body: new Uint8Array([1, 2, 3]) });
+			const copied = new Request(request, { headers: { "X-Extra": "1" } });
+			report(JSON.stringify({
+				splitHeader: await outcome(() => new Headers({ "X-A": "1\r\nX-B: 2" })),
+				badName: await outcome(() => new Headers({ "bad name": "1" })),
+				bodyOnGet: await outcome(() => fetch("https://example.com", { body: "x" })),
+				relative: await outcome(() => fetch("/path")),
+				headers: [...headers],
+				cookies: headers.getSetCookie(),
+				copied: [copied.method, copied.url, [...copied.headers], [...new Uint8Array(await copied.arrayBuffer())]],
+				original: [...(await request.bytes())],
+				readTwice: await outcome(() => request.text()),
+				status: await outcome(() => new Response("x", { status: 99 })),
+				made: await Response.json({ a: 1 }, { status: 202 }).text(),
+			}));
+			"#,
+		),
+	]);
+
+	assert_eq!(
+		host.take_reports(),
+		[concat!(
+			r#"{"splitHeader":"TypeError","badName":"TypeError","bodyOnGet":"TypeError","relative":"TypeError","#,
+			r#""headers":[["set-cookie","a=1, b=2"],["x-a","1, again"],["x-b","2"]],"cookies":["a=1","b=2"],"#,
+			r#""copied":["PUT","https://example.com/a",[["x-extra","1"]],[1,2,3]],"original":[1,2,3],"#,
+			r#""readTwice":"TypeError","status":"RangeError","made":"{\"a\":1}"}"#
+		)]
+	);
+	assert_eq!(host.requests.take(), []);
 }
 
 /// A handler that never returns must return control to the host once the host says to

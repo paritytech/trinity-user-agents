@@ -11,7 +11,8 @@ use std::{
 
 use tempfile::TempDir;
 use truapi_worker::{
-	LogLevel, ScriptWorker, StartError, WorkerHost, WorkerLimits, WorkerScript, WorkerStop,
+	HttpRequest, HttpResponse, LogLevel, RequestAnswer, ScriptWorker, StartError, WorkerHost,
+	WorkerLimits, WorkerScript, WorkerStop,
 };
 
 /// How long a test waits for a worker that should report. Only a hang runs into it.
@@ -21,6 +22,7 @@ struct RecordingHost {
 	starts: mpsc::Sender<()>,
 	frames: mpsc::Sender<Vec<u8>>,
 	logs: mpsc::Sender<(LogLevel, String)>,
+	requests: mpsc::Sender<(HttpRequest, RequestAnswer)>,
 	stops: mpsc::Sender<WorkerStop>,
 }
 
@@ -37,6 +39,10 @@ impl WorkerHost for RecordingHost {
 		let _ = self.logs.send((level, message.to_string()));
 	}
 
+	fn start_request(&self, request: HttpRequest, answer: RequestAnswer) {
+		let _ = self.requests.send((request, answer));
+	}
+
 	fn stopped(&self, reason: WorkerStop) {
 		let _ = self.stops.send(reason);
 	}
@@ -47,6 +53,7 @@ pub struct Running {
 	starts: mpsc::Receiver<()>,
 	frames: mpsc::Receiver<Vec<u8>>,
 	logs: mpsc::Receiver<(LogLevel, String)>,
+	requests: mpsc::Receiver<(HttpRequest, RequestAnswer)>,
 	stops: mpsc::Receiver<WorkerStop>,
 	_folder: TempDir,
 }
@@ -58,6 +65,10 @@ impl Running {
 
 	fn next_report(&self) -> String {
 		String::from_utf8(self.next_frame()).expect("a UTF-8 report")
+	}
+
+	fn next_request(&self) -> (HttpRequest, RequestAnswer) {
+		self.requests.recv_timeout(WAIT).expect("a request from the worker")
 	}
 
 	pub fn stop_reason(&self) -> WorkerStop {
@@ -91,11 +102,12 @@ fn run_in(folder: TempDir, root: &Path, limits: WorkerLimits) -> Running {
 	let (starts, starts_received) = mpsc::channel();
 	let (frames, frames_received) = mpsc::channel();
 	let (logs, logs_received) = mpsc::channel();
+	let (requests, requests_received) = mpsc::channel();
 	let (stops, stops_received) = mpsc::channel();
 	let worker = crate::start_worker(
 		WorkerScript { root: root.to_path_buf(), entry: "worker.js".to_string() },
 		limits,
-		RecordingHost { starts, frames, logs, stops },
+		RecordingHost { starts, frames, logs, requests, stops },
 	)
 	.expect("start the worker thread");
 	Running {
@@ -103,6 +115,7 @@ fn run_in(folder: TempDir, root: &Path, limits: WorkerLimits) -> Running {
 		starts: starts_received,
 		frames: frames_received,
 		logs: logs_received,
+		requests: requests_received,
 		stops: stops_received,
 		_folder: folder,
 	}
@@ -308,6 +321,137 @@ fn a_turn_past_the_budget_ends_the_worker() {
 	assert_eq!(running.stop_reason(), WorkerStop::BudgetExceeded);
 }
 
+fn answer(status: u16, body: &str) -> HttpResponse {
+	HttpResponse {
+		status,
+		status_text: String::new(),
+		headers: Vec::new(),
+		body: body.as_bytes().to_vec(),
+		url: "https://api.example/answered".to_string(),
+	}
+}
+
+/// A request is answered from another thread, long after the turn that made it ended.
+/// The outcome must come back to the script as a turn of its own, whichever engine runs it.
+#[test]
+fn a_request_is_answered_from_another_thread_in_a_later_turn() {
+	let running = run(
+		&[
+			("report.js", REPORT),
+			(
+				"worker.js",
+				r#"
+				import { report } from "./report.js";
+				fetch("https://api.example/items", { method: "POST", headers: { "X-A": "1" }, body: "payload" })
+					.then(async (answer) => report(`${answer.status} ${answer.url} ${await answer.text()}`));
+				fetch("https://api.example/down").catch((error) => report(error.message));
+				"#,
+			),
+		],
+		limits(),
+	);
+
+	let (first, first_answer) = running.next_request();
+	let (second, second_answer) = running.next_request();
+	let headers = [("content-type", "text/plain;charset=UTF-8"), ("x-a", "1")];
+	let sent = HttpRequest {
+		method: "POST".to_string(),
+		url: "https://api.example/items".to_string(),
+		headers: headers.map(|(name, value)| (name.to_string(), value.to_string())).to_vec(),
+		body: b"payload".to_vec(),
+	};
+	assert_eq!((first, second.url.as_str()), (sent, "https://api.example/down"));
+
+	second_answer.complete(Err("unreachable".to_string()));
+	assert_eq!(running.next_report(), "fetch failed: unreachable");
+	first_answer.complete(Ok(answer(200, "done")));
+	assert_eq!(running.next_report(), "200 https://api.example/answered done");
+}
+
+/// An owner that loses a request, by a bug or because it shut down, must not leave the
+/// script waiting for ever.
+#[test]
+fn a_request_its_owner_drops_fails_in_the_script() {
+	let running = run(
+		&[
+			("report.js", REPORT),
+			(
+				"worker.js",
+				r#"
+				import { report } from "./report.js";
+				fetch("https://api.example/").catch((error) => report(error.message));
+				"#,
+			),
+		],
+		limits(),
+	);
+
+	drop(running.next_request());
+
+	assert_eq!(running.next_report(), "fetch failed: the request was abandoned");
+}
+
+/// The outcome of a request the script gave up on is dropped, and it must not reach a
+/// later request that happens to be waiting.
+#[test]
+fn the_outcome_of_an_aborted_request_reaches_no_one() {
+	let running = run(
+		&[
+			("report.js", REPORT),
+			(
+				"worker.js",
+				r#"
+				import { report } from "./report.js";
+				const controller = new AbortController();
+				fetch("https://api.example/first", { signal: controller.signal })
+					.then(() => report("first resolved"), (error) => report(`first ${error.name}`));
+				controller.abort();
+				fetch("https://api.example/second").then(async (answer) => report(`second ${await answer.text()}`));
+				"#,
+			),
+		],
+		limits(),
+	);
+
+	let (_, first_answer) = running.next_request();
+	let (_, second_answer) = running.next_request();
+	assert_eq!(running.next_report(), "first AbortError");
+
+	first_answer.complete(Ok(answer(200, "late")));
+	second_answer.complete(Ok(answer(200, "mine")));
+
+	assert_eq!(running.next_report(), "second mine");
+}
+
+/// Outcomes wait outside the script's heap limit, so a script may not hold an unbounded
+/// number of requests open. One past the most it may have fails without reaching the owner.
+#[test]
+fn requests_past_the_most_a_worker_may_have_fail_at_once() {
+	let running = run(
+		&[
+			("report.js", REPORT),
+			(
+				"worker.js",
+				r#"
+				import { report } from "./report.js";
+				for (let index = 0; index < 65; index++) {
+					fetch(`https://api.example/${index}`).catch((error) => report(`${index}: ${error.message}`));
+				}
+				"#,
+			),
+		],
+		limits(),
+	);
+
+	assert_eq!(
+		running.next_report(),
+		"64: fetch failed: 64 requests are unanswered, the most a worker may have"
+	);
+	let reached: Vec<String> =
+		running.requests.try_iter().map(|(request, _)| request.url).collect();
+	assert_eq!(reached.len(), 64);
+}
+
 /// A worker whose app is suspended in the middle of a turn, or whose host is slow to take
 /// a call, has used none of that time. The budget must count only what the script ran.
 #[test]
@@ -326,6 +470,8 @@ fn time_a_turn_spends_blocked_does_not_count_against_its_budget() {
 		fn log(&self, _level: LogLevel, _message: &str) {
 			let _ = self.release.recv();
 		}
+
+		fn start_request(&self, _request: HttpRequest, _answer: RequestAnswer) {}
 
 		fn stopped(&self, reason: WorkerStop) {
 			let _ = self.outcome.send(Some(reason));

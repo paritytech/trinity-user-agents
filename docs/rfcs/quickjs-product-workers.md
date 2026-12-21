@@ -55,6 +55,16 @@ library that finds `window` guards each of them with `typeof` before use. `WebSo
 `EventSource` are defined and throw `ApiUnavailableError` when called. State that must survive a stop goes through host
 storage, as [Worker Lifecycle](worker-lifecycle.md) requires.
 
+### Requests
+
+`fetch` hands each request to the core, which makes it outside the worker and gives the outcome back as a turn of its
+own, like a frame or a timer. The core holds a request to the product's `RemotePermission::Remote` grants, the rule a
+request from its web view is held to, and refuses one to any other host before anything is sent. It follows redirects
+itself and asks the same question about every address on the way. The host makes each single request through
+`WorkerHttpClient`, with `URLSession` on iOS: without cookies, stored credentials or a cache, and without following
+redirects. A request body and a response body may each be 16 MiB, and a worker may have 64 requests unanswered. A
+response is delivered whole, so `Response.body` is `null` and there are no streams.
+
 ### Transport
 
 The core opens one in-process frame channel per worker execution and carries the same frames a web view exchanged. The

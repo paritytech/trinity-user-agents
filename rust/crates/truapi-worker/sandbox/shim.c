@@ -42,6 +42,8 @@ void truapi_worker_sandbox_fill_random(void* context, uint8_t* bytes, size_t len
 void truapi_worker_sandbox_log(void* context, uint32_t level, const uint8_t* message, size_t len);
 uint32_t truapi_worker_sandbox_should_interrupt(void* context);
 void truapi_worker_sandbox_start_error(void* context, const uint8_t* message, size_t len);
+void truapi_worker_sandbox_start_request(void* context, uint32_t id, const uint8_t* request, size_t len);
+void truapi_worker_sandbox_cancel_request(void* context, uint32_t id);
 
 // The `len` bytes at `address` in the guest's memory, or a trap if they are not all inside it.
 static uint8_t* range(struct w2c_host* host, uint32_t address, uint32_t len) {
@@ -90,6 +92,14 @@ uint32_t w2c_host_should_interrupt(struct w2c_host* host) {
 
 void w2c_host_start_error(struct w2c_host* host, uint32_t message, uint32_t len) {
   truapi_worker_sandbox_start_error(host->context, range(host, message, len), len);
+}
+
+void w2c_host_start_request(struct w2c_host* host, uint32_t id, uint32_t request, uint32_t len) {
+  truapi_worker_sandbox_start_request(host->context, id, range(host, request, len), len);
+}
+
+void w2c_host_cancel_request(struct w2c_host* host, uint32_t id) {
+  truapi_worker_sandbox_cancel_request(host->context, id);
 }
 
 // What the guest's C library asks of WASI. It has a clock and random bytes, and
@@ -261,5 +271,17 @@ uint32_t truapi_worker_sandbox_fire_timer(sandbox* instance, uint32_t id) {
     return leave(trap);
   }
   w2c_guest_guest_fire_timer(&instance->guest, id);
+  return leave(WASM_RT_TRAP_NONE);
+}
+
+uint32_t truapi_worker_sandbox_complete_request(sandbox* instance,
+                                                uint32_t id,
+                                                const uint8_t* outcome,
+                                                uint32_t len) {
+  wasm_rt_trap_t trap = wasm_rt_impl_try();
+  if (trap != WASM_RT_TRAP_NONE) {
+    return leave(trap);
+  }
+  w2c_guest_guest_complete_request(&instance->guest, id, copy_in(instance, outcome, len), len);
   return leave(WASM_RT_TRAP_NONE);
 }

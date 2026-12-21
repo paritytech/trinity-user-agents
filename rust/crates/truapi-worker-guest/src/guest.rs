@@ -3,12 +3,12 @@
 use std::rc::Rc;
 
 use rquickjs::{
-	CatchResultExt, CaughtError, Context, Ctx, Function, Module, Promise, Runtime, TypedArray,
-	promise::PromiseState,
+	CatchResultExt, CaughtError, Context, Ctx, Function, Module, Null, Object, Promise, Runtime,
+	TypedArray, promise::PromiseState,
 };
 
 use crate::{
-	GuestHost, GuestLimits, LogLevel, StartError, environment,
+	GuestHost, GuestLimits, HttpResponse, LogLevel, StartError, environment,
 	modules::{self, HostLoader, ModuleResolver},
 	rejections::UnhandledRejections,
 };
@@ -67,6 +67,33 @@ impl<H: GuestHost + 'static> Guest<H> {
 		self.call(|ctx| {
 			let fire: Function = ctx.globals().get("__truapi_fire_timer")?;
 			fire.call((id,))
+		});
+	}
+
+	/// Give the script the outcome of request `id`, then run the promise jobs it queued.
+	///
+	/// A failure rejects the script's `fetch` with `reason` in its message.
+	pub fn complete_request(&self, id: u32, outcome: Result<HttpResponse, String>) {
+		self.call(|ctx| {
+			let complete: Function = ctx.globals().get("__truapi_complete_request")?;
+			match outcome {
+				Ok(response) => {
+					let answer = Object::new(ctx.clone())?;
+					answer.set("status", response.status)?;
+					answer.set("statusText", response.status_text)?;
+					let headers: Vec<Vec<String>> = response
+						.headers
+						.into_iter()
+						.map(|(name, value)| vec![name, value])
+						.collect();
+					answer.set("headers", headers)?;
+					// The copy lives in QuickJS's heap, so the memory limit counts it.
+					answer.set("body", TypedArray::<u8>::new_copy(ctx.clone(), response.body)?)?;
+					answer.set("url", response.url)?;
+					complete.call((id, answer))
+				},
+				Err(reason) => complete.call((id, Null, reason)),
+			}
 		});
 	}
 
