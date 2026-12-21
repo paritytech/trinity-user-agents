@@ -102,7 +102,9 @@ private extension ThemeSelectionView {
         let bubblesFinish = lastBubbleStart + ThemeSelectionEntrance.bubbleDuration
 
         Task { @MainActor in
-            try await Task.sleep(for: .seconds(bubblesFinish))
+            guard await (try? Task.sleep(for: .seconds(bubblesFinish))) != nil else {
+                return
+            }
             showChrome()
         }
     }

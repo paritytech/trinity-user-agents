@@ -232,7 +232,7 @@ private extension MixnetUploadService {
     }
 
     func startUploading() {
-        uploadTask = Task { [messageProviderFactory, logger] in
+        uploadTask = Task { [weak self, messageProviderFactory, logger] in
             do {
                 try await withRetry(
                     maxAttempts: MixnetUploadService.streamRetryMaxAttempts,

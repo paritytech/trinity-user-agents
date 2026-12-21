@@ -1,5 +1,5 @@
 {
-  "count": 39,
+  "count": 34,
   "warnings": [
     {
       "path": "",
@@ -10,26 +10,6 @@
       "path": "",
       "line": null,
       "message": "sentry-cli not installed, download from https://github.com/getsentry/sentry-cli/releases"
-    },
-    {
-      "path": "Packages/CarParser/Sources/CarParser/Generated/merkledag.pb.swift",
-      "line": 23,
-      "message": "'init(dictionaryLiteral:)' is deprecated: Please regenerate your .pb.swift files with the current version of the SwiftProtobuf protoc plugin."
-    },
-    {
-      "path": "Packages/CarParser/Sources/CarParser/Generated/merkledag.pb.swift",
-      "line": 79,
-      "message": "'init(dictionaryLiteral:)' is deprecated: Please regenerate your .pb.swift files with the current version of the SwiftProtobuf protoc plugin."
-    },
-    {
-      "path": "Packages/CarParser/Sources/CarParser/Generated/unixfs.pb.swift",
-      "line": 65,
-      "message": "'init(dictionaryLiteral:)' is deprecated: Please regenerate your .pb.swift files with the current version of the SwiftProtobuf protoc plugin."
-    },
-    {
-      "path": "Packages/CarParser/Sources/CarParser/Generated/unixfs.pb.swift",
-      "line": 134,
-      "message": "'init(dictionaryLiteral:)' is deprecated: Please regenerate your .pb.swift files with the current version of the SwiftProtobuf protoc plugin."
     },
     {
       "path": "Packages/PolkadotUI/Sources/Modules/Chat/FAQViewConfiguration.swift",
@@ -53,8 +33,8 @@
     },
     {
       "path": "polkadot-app/Common/Services/ServiceCoordinator.swift",
-      "line": 601,
-      "message": "File Length Violation: File should contain 500 lines or less: currently contains 601 (file_length)"
+      "line": 558,
+      "message": "File Length Violation: File should contain 500 lines or less: currently contains 558 (file_length)"
     },
     {
       "path": "polkadot-app/Common/Wallet/WalletCardViewModel.swift",
@@ -63,12 +43,12 @@
     },
     {
       "path": "polkadot-app/Modules/Chat/ChatInteractor.swift",
-      "line": 135,
+      "line": 181,
       "message": "Todo Violation: TODOs should be resolved (Add support for attachments in...) (todo)"
     },
     {
       "path": "polkadot-app/Modules/Chat/Helpers/ChatViewModelFactory.swift",
-      "line": 720,
+      "line": 754,
       "message": "Todo Violation: TODOs should be resolved (fetch info by content.assetId ...) (todo)"
     },
     {
@@ -93,18 +73,18 @@
     },
     {
       "path": "polkadot-app/Modules/Chat/Model/ChatMessage.swift",
-      "line": 772,
-      "message": "File Length Violation: File should contain 500 lines or less: currently contains 772 (file_length)"
+      "line": 806,
+      "message": "File Length Violation: File should contain 500 lines or less: currently contains 806 (file_length)"
     },
     {
       "path": "polkadot-app/Modules/Chat/Model/RemoteChatMessage.swift",
-      "line": 643,
-      "message": "File Length Violation: File should contain 500 lines or less: currently contains 643 (file_length)"
+      "line": 668,
+      "message": "File Length Violation: File should contain 500 lines or less: currently contains 668 (file_length)"
     },
     {
       "path": "polkadot-app/Modules/Chat/Service/ChatOutboxService.swift",
-      "line": 708,
-      "message": "File Length Violation: File should contain 500 lines or less: currently contains 708 (file_length)"
+      "line": 736,
+      "message": "File Length Violation: File should contain 500 lines or less: currently contains 736 (file_length)"
     },
     {
       "path": "polkadot-app/Modules/Chat/Service/MessageExchangeChatCoordinator+PeerSessionDelegate.swift",
@@ -113,8 +93,8 @@
     },
     {
       "path": "polkadot-app/Modules/ChatCall/Connection/CallEngine.swift",
-      "line": 867,
-      "message": "File Length Violation: File should contain 500 lines or less: currently contains 867 (file_length)"
+      "line": 882,
+      "message": "File Length Violation: File should contain 500 lines or less: currently contains 882 (file_length)"
     },
     {
       "path": "polkadot-app/Modules/ChatCall/Connection/ChatPeerConnectionSignaler.swift",
@@ -123,7 +103,7 @@
     },
     {
       "path": "polkadot-app/Modules/ContactsList/Helpers/ContactsListViewModelFactory.swift",
-      "line": 288,
+      "line": 289,
       "message": "Todo Violation: TODOs should be resolved (Design a user-facing represent...) (todo)"
     },
     {
@@ -137,28 +117,18 @@
       "message": "Todo Violation: TODOs should be resolved (Temp interface for adding prod...) (todo)"
     },
     {
-      "path": "polkadot-app/Modules/Deposit/AssetExchange/AssetExchangeServiceFactory.swift",
-      "line": 108,
-      "message": "Todo Violation: TODOs should be resolved (enable if we have proper hydra...) (todo)"
+      "path": "polkadot-app/Modules/Funding/Overlay/FundingScreens.swift",
+      "line": 58,
+      "message": "'weak' ownership of capture 'self' differs from implicitly-captured strong reference in outer scope"
     },
     {
-      "path": "polkadot-app/Modules/Deposit/AssetExchange/AssetExchangeServiceFactory.swift",
-      "line": 109,
-      "message": "Orphaned Doc Comment Violation: A doc comment should be attached to a declaration (orphaned_doc_comment)"
-    },
-    {
-      "path": "polkadot-app/Modules/Deposit/Service/DepositService.swift",
-      "line": 558,
-      "message": "File Length Violation: File should contain 500 lines or less: currently contains 558 (file_length)"
-    },
-    {
-      "path": "polkadot-app/Modules/Deposit/Views/DepositViewLayout+SummaryView.swift",
-      "line": 105,
-      "message": "Todo Violation: TODOs should be resolved (Pass outside) (todo)"
+      "path": "polkadot-app/Modules/Funding/Overlay/FundingScreens.swift",
+      "line": 62,
+      "message": "'weak' ownership of capture 'self' differs from implicitly-captured strong reference in outer scope"
     },
     {
       "path": "polkadot-app/Modules/IncomingChatRequest/Model/ChatRequestPeerDeviceMapper.swift",
-      "line": 98,
+      "line": 101,
       "message": "Todo Violation: TODOs should be resolved (- remove when not needed) (todo)"
     },
     {
@@ -167,34 +137,39 @@
       "message": "Todo Violation: TODOs should be resolved (Navigate to how it works) (todo)"
     },
     {
+      "path": "polkadot-app/Modules/PolkadotSignIn/Services/DeviceTransfer/Run/DeviceTransferRun.swift",
+      "line": 59,
+      "message": "'weak' ownership of capture 'self' differs from implicitly-captured strong reference in outer scope"
+    },
+    {
       "path": "polkadot-app/Modules/PolkadotSignIn/Services/PolkadotHandshakeService.swift",
       "line": 161,
       "message": "Todo Violation: TODOs should be resolved (Derive shared statement store ...) (todo)"
     },
     {
+      "path": "polkadot-app/Modules/PolkadotSignIn/Services/PolkadotHostMessageSender.swift",
+      "line": 125,
+      "message": "Conformance of 'Message' to protocol 'Equatable' may be isolated and cannot be passed to actor-isolated context"
+    },
+    {
+      "path": "polkadot-app/Modules/PolkadotSignIn/Services/PolkadotHostMessageSender.swift",
+      "line": 125,
+      "message": "Conformance of 'Message' to protocol 'ScaleDecodable' may be isolated and cannot be passed to actor-isolated context"
+    },
+    {
+      "path": "polkadot-app/Modules/PolkadotSignIn/Services/PolkadotHostMessageSender.swift",
+      "line": 125,
+      "message": "Conformance of 'Message' to protocol 'ScaleEncodable' may be isolated and cannot be passed to actor-isolated context"
+    },
+    {
       "path": "polkadot-app/Modules/Products/Permissions/OS/OSPermissionAsker.swift",
-      "line": 38,
+      "line": 39,
       "message": "Todo Violation: TODOs should be resolved (These capabilities require a n...) (todo)"
     },
     {
       "path": "polkadot-app/Modules/Products/Permissions/OS/OSPermissionAsker.swift",
-      "line": 62,
+      "line": 63,
       "message": "Todo Violation: TODOs should be resolved (These capabilities require a n...) (todo)"
-    },
-    {
-      "path": "polkadot-app/Modules/Products/ProductsNativeApi+StatementStore.swift",
-      "line": 26,
-      "message": "Todo Violation: TODOs should be resolved (Remove when all migrate to aut...) (todo)"
-    },
-    {
-      "path": "polkadot-app/Modules/Products/ProductsNativeApiFactory.swift",
-      "line": 65,
-      "message": "Main actor-isolated class property 'shared' can not be referenced from a nonisolated context; this is an error in the Swift 6 language mode"
-    },
-    {
-      "path": "polkadot-app/Modules/Products/TrUAPI/RustHostRuntimeBridge.swift",
-      "line": 95,
-      "message": "Todo Violation: TODOs should be resolved (pass the real SSO host identit...) (todo)"
     }
   ]
 }

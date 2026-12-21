@@ -7,11 +7,13 @@ final class ChatOpenService {
     let chatRepository: AnyDataProviderRepository<Chat.LocalModel>
     private let moduleNavigator: ModuleNavigating
     private let remoteContactResolver: RemoteContactResolving
+    private let logger: LoggerProtocol
 
     init(
         storageFacade: StorageFacadeProtocol,
         moduleNavigator: ModuleNavigating,
-        remoteContactResolver: RemoteContactResolving
+        remoteContactResolver: RemoteContactResolving,
+        logger: LoggerProtocol = Logger.shared
     ) {
         chatRepository = AnyDataProviderRepository(
             storageFacade.createRepository(
@@ -20,6 +22,7 @@ final class ChatOpenService {
         )
         self.moduleNavigator = moduleNavigator
         self.remoteContactResolver = remoteContactResolver
+        self.logger = logger
     }
 }
 
@@ -40,35 +43,39 @@ extension ChatOpenService: URLHandlingServiceProtocol {
         }
 
         Task { @MainActor in
-            guard !shouldForce else {
-                moduleNavigator.openChat(chatId)
-                return
+            do {
+                guard !shouldForce else {
+                    moduleNavigator.openChat(chatId)
+                    return
+                }
+
+                let chat = try await chatRepository
+                    .fetchOperation(by: { rawChatId }, options: RepositoryFetchOptions())
+                    .asyncExecute()
+
+                if let chat {
+                    moduleNavigator.openChat(chat.chatId)
+                    return
+                }
+
+                guard case let .person(accountId) = chatId else {
+                    return
+                }
+
+                let remoteContact = try await remoteContactResolver.fetch(by: accountId)
+
+                guard let remoteContact else {
+                    return
+                }
+
+                let newRequest = try ChatOpenModel.NewRequest(
+                    remoteContact: remoteContact,
+                    ownKeyId: Chat.Contact.Own.main()
+                )
+                moduleNavigator.openChat(.newRequest(newRequest))
+            } catch {
+                logger.error("Failed to open chat \(rawChatId): \(error)")
             }
-
-            let chat = try await chatRepository
-                .fetchOperation(by: { rawChatId }, options: RepositoryFetchOptions())
-                .asyncExecute()
-
-            if let chat {
-                moduleNavigator.openChat(chat.chatId)
-                return
-            }
-
-            guard case let .person(accountId) = chatId else {
-                return
-            }
-
-            let remoteContact = try await remoteContactResolver.fetch(by: accountId)
-
-            guard let remoteContact else {
-                return
-            }
-
-            let newRequest = try ChatOpenModel.NewRequest(
-                remoteContact: remoteContact,
-                ownKeyId: Chat.Contact.Own.main()
-            )
-            moduleNavigator.openChat(.newRequest(newRequest))
         }
 
         return true
