@@ -8,9 +8,12 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import io.paritytech.polkadotapp.chains.multiNetwork.connection.ChainConnectionRefCounter
+import io.paritytech.polkadotapp.feature_device_sync_api.domain.activeInstallation.ActiveInstallationState
+import io.paritytech.polkadotapp.feature_device_sync_api.domain.activeInstallation.ActiveInstallationStateProvider
 import io.paritytech.polkadotapp.feature_transactions.api.domain.durable.PinnedChainViewFactory
 import io.paritytech.polkadotapp.feature_transactions.api.domain.durable.TxCompletionOracle
 import io.paritytech.polkadotapp.feature_transactions_impl.data.durable.DurableTxRepository
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -40,6 +43,9 @@ class DurableRecoveryWorkerTest {
         submissionExecutor = mockk(relaxed = true),
         chainConnectionRefCounter = mockk<ChainConnectionRefCounter>(relaxed = true),
         oracles = oracles,
+        activeInstallationStateProvider = mockk<ActiveInstallationStateProvider> {
+            every { observeState() } returns MutableStateFlow(ActiveInstallationState.THIS_INSTALLATION)
+        },
     )
 
     @Test
