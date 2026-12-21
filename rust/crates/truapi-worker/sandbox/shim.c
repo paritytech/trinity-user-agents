@@ -93,6 +93,17 @@ void w2c_host_start_error(struct w2c_host* host, uint32_t message, uint32_t len)
   truapi_worker_sandbox_start_error(host->context, range(host, message, len), len);
 }
 
+// The guest's local time is this process's, which the C library here knows.
+uint32_t w2c_host_utc_offset_seconds(struct w2c_host* host, uint64_t time) {
+  (void)host;
+  time_t seconds = (time_t)(int64_t)time;
+  struct tm local;
+  if (localtime_r(&seconds, &local) == NULL) {
+    return 0;
+  }
+  return (uint32_t)(int32_t)local.tm_gmtoff;
+}
+
 void w2c_host_start_request(struct w2c_host* host, uint32_t id, uint32_t request, uint32_t len) {
   truapi_worker_sandbox_start_request(host->context, id, range(host, request, len), len);
 }
@@ -239,15 +250,20 @@ static uint32_t copy_in(sandbox* instance, const uint8_t* bytes, uint32_t len) {
 uint32_t truapi_worker_sandbox_start(sandbox* instance,
                                      uint32_t heap_bytes,
                                      uint32_t stack_bytes,
+                                     uint32_t hour12,
                                      const uint8_t* entry,
                                      uint32_t len,
+                                     const uint8_t* time_zone,
+                                     uint32_t time_zone_len,
                                      uint32_t* outcome) {
   wasm_rt_trap_t trap = wasm_rt_impl_try();
   if (trap != WASM_RT_TRAP_NONE) {
     return leave(trap);
   }
   uint32_t address = copy_in(instance, entry, len);
-  *outcome = w2c_guest_guest_start(&instance->guest, heap_bytes, stack_bytes, address, len);
+  uint32_t zone_address = copy_in(instance, time_zone, time_zone_len);
+  *outcome = w2c_guest_guest_start(&instance->guest, heap_bytes, stack_bytes, hour12, address, len,
+                                   zone_address, time_zone_len);
   return leave(WASM_RT_TRAP_NONE);
 }
 

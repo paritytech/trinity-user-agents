@@ -19,8 +19,8 @@ use std::{
 };
 
 use truapi_worker::{
-	HttpFailure, HttpRequest, LogLevel, RequestAnswer, ScriptWorker, WorkerHost, WorkerLimits,
-	WorkerScript, WorkerStop,
+	HttpFailure, HttpRequest, LogLevel, RequestAnswer, ScriptWorker, TimeSettings, WorkerHost,
+	WorkerLimits, WorkerScript, WorkerStop,
 };
 
 pub use self::requests::{
@@ -56,11 +56,21 @@ enum LaunchError {
 	Thread(io::Error),
 }
 
+/// How the user's device shows time when a worker starts.
+#[derive(Debug, uniffi::Record)]
+pub struct WorkerTimeSettings {
+	/// The device's time zone as an IANA name, such as `Europe/Berlin`.
+	pub time_zone: String,
+	/// Whether the device counts the hours of a day as twice twelve.
+	pub hour12: bool,
+}
+
 /// Run the worker that `execution` serves as a script, and return the handle that stops it.
 ///
 /// `execution` is the one a worker engine opened on the attempt it was asked to start.
 /// `folder` holds the worker's modules, and the script reads nothing outside it. `entry`
-/// is the entry module, a path relative to the folder. `http_client` makes the requests
+/// is the entry module, a path relative to the folder. `time` is how the device shows
+/// time, which the script reads through `Intl.DateTimeFormat`. `http_client` makes the requests
 /// the script asks for with `fetch`, each only after the core found that the product
 /// may reach its address.
 ///
@@ -72,9 +82,11 @@ pub fn run_worker_script(
 	execution: Arc<NativeProductExecution>,
 	folder: String,
 	entry: String,
+	time: WorkerTimeSettings,
 	http_client: Arc<dyn WorkerHttpClient>,
 ) -> Arc<dyn WorkerLaunch> {
-	let script = WorkerScript { root: PathBuf::from(folder), entry };
+	let time = TimeSettings { time_zone: time.time_zone, hour12: time.hour12 };
+	let script = WorkerScript { root: PathBuf::from(folder), entry, time };
 	run_script(execution, script, DEFAULT_LIMITS, http_client)
 }
 

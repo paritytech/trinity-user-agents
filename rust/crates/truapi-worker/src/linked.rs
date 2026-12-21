@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use truapi_worker_guest::{Guest, GuestHost, GuestLimits, HttpFailure, HttpResponse};
+use truapi_worker_guest::{Guest, GuestHost, GuestLimits, HttpFailure, HttpResponse, TimeSettings};
 
 use crate::{Trap, WorkerStop, session::GuestEngine};
 
@@ -12,8 +12,13 @@ impl<G: GuestHost + 'static> GuestEngine<G> for Guest<G> {
 	/// limit.
 	const THREAD_STACK_BYTES: usize = 4 << 20;
 
-	fn start(host: Rc<G>, limits: &GuestLimits, entry: &str) -> Result<Self, WorkerStop> {
-		Guest::start(host, limits, entry).map_err(WorkerStop::StartFailed)
+	fn start(
+		host: Rc<G>,
+		limits: &GuestLimits,
+		time: &TimeSettings,
+		entry: &str,
+	) -> Result<Self, WorkerStop> {
+		Guest::start(host, limits, time, entry).map_err(WorkerStop::StartFailed)
 	}
 
 	fn deliver_frame(&self, frame: Vec<u8>) -> Result<(), Trap> {

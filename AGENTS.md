@@ -90,8 +90,9 @@ rust/crates/
                          trait alone, which is what a build for a phone links
   truapi-worker-module/  truapi-worker-guest built for wasm32-wasip1: `GuestHost` is the
                          imports of the wasm module `host` and the guest's methods are
-                         exports; on other targets only `abi`, the numbers and the request
-                         encoding both sides share
+                         exports; its `localtime_r` is linked to an import, since its C
+                         library has no time zones; on other targets only `abi`, the
+                         numbers and the request encoding both sides share
   truapi-host-cli/       CLI pairing/signing hosts; Bun scripts share the container web API gates
   trinity-stack/         Trinity stack descriptors (parse, verify, sign, links, reader state, when
                          a reader refreshes); no I/O, the caller fetches and

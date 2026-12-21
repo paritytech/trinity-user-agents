@@ -14,6 +14,7 @@ use std::{
 use rquickjs::{Context, Runtime};
 use truapi_worker_guest::{
 	Guest, GuestHost, GuestLimits, HttpFailure, HttpRequest, HttpResponse, LogLevel, StartError,
+	TimeSettings,
 };
 
 /// How long a test waits for a guest that should return. Only a hang runs into it.
@@ -118,6 +119,11 @@ fn limits() -> GuestLimits {
 	GuestLimits { heap_bytes: 32 << 20, stack_bytes: 1 << 20 }
 }
 
+/// A device in Berlin that counts the hours of a day to 24, or as twice twelve.
+fn device_time(hour12: bool) -> TimeSettings {
+	TimeSettings { time_zone: "Europe/Berlin".to_string(), hour12 }
+}
+
 /// Start a guest whose folder holds `modules`, with `worker.js` as entry.
 fn try_start(
 	modules: &[(&'static str, &'static str)],
@@ -125,7 +131,7 @@ fn try_start(
 ) -> (Rc<MemoryHost>, Result<Guest<MemoryHost>, StartError>) {
 	let host =
 		Rc::new(MemoryHost { modules: modules.iter().copied().collect(), ..MemoryHost::default() });
-	let started = Guest::start(host.clone(), limits, "worker.js");
+	let started = Guest::start(host.clone(), limits, &device_time(false), "worker.js");
 	(host, started)
 }
 
@@ -302,7 +308,7 @@ fn an_entry_that_throws_fails_the_start_with_its_error() {
 fn an_entry_outside_the_folder_is_refused() {
 	let host = Rc::new(MemoryHost::default());
 
-	let started = Guest::start(host.clone(), &limits(), "../worker.js");
+	let started = Guest::start(host.clone(), &limits(), &device_time(false), "../worker.js");
 
 	assert_eq!(started.err(), Some(StartError::InvalidEntry));
 }
@@ -609,6 +615,7 @@ fn the_environment_adds_these_globals_to_quickjs_and_no_other() {
 			"EventSource",
 			"EventTarget",
 			"Headers",
+			"Intl",
 			"Request",
 			"Response",
 			"TextDecoder",
@@ -1362,4 +1369,130 @@ fn the_host_ends_a_chain_of_promise_jobs() {
 	});
 
 	assert!(jobs_run >= 1, "the chain must have been running when the host stopped it");
+}
+
+/// A card shows a time as the phone does, "16:00" or "4:00 PM", and asks
+/// `Intl.DateTimeFormat` which of the two that is. The answer is the device's setting,
+/// unless the script asks for a cycle itself.
+#[test]
+fn a_script_learns_the_devices_hour_cycle_and_time_zone() {
+	const WORKER: (&str, &str) = (
+		"worker.js",
+		r#"
+		import { report } from "./report.js";
+		const asked = (options) => new Intl.DateTimeFormat(undefined, options).resolvedOptions();
+		report(JSON.stringify({
+			device: asked({ hour: "numeric" }),
+			forced: asked({ hour: "numeric", hour12: true }).hourCycle,
+			withoutNew: Intl.DateTimeFormat().resolvedOptions(),
+		}));
+		"#,
+	);
+	let reports = [false, true].map(|hour12| {
+		let host = Rc::new(MemoryHost {
+			modules: [REPORT, WORKER].into_iter().collect(),
+			..MemoryHost::default()
+		});
+		let _guest = Guest::start(host.clone(), &limits(), &device_time(hour12), "worker.js")
+			.expect("the worker starts");
+		host.take_reports()
+	});
+
+	let common = r#""locale":"en-US","calendar":"gregory","numberingSystem":"latn","timeZone":"Europe/Berlin""#;
+	let dates = r#""year":"numeric","month":"numeric","day":"numeric""#;
+	assert_eq!(
+		reports,
+		[
+			[format!(
+				r#"{{"device":{{{common},"hourCycle":"h23","hour12":false,"hour":"numeric"}},"forced":"h12","withoutNew":{{{common},{dates}}}}}"#
+			)],
+			[format!(
+				r#"{{"device":{{{common},"hourCycle":"h12","hour12":true,"hour":"numeric"}},"forced":"h12","withoutNew":{{{common},{dates}}}}}"#
+			)],
+		]
+	);
+}
+
+/// What a formatter writes is what a user reads on a card. These are the strings a
+/// browser writes for the same options in `en-US`, so a card looks the same in a worker.
+#[test]
+fn a_date_is_formatted_as_a_browser_formats_it_in_english() {
+	let (host, _guest) = start(&[
+		REPORT,
+		(
+			"worker.js",
+			r#"
+			import { report } from "./report.js";
+			const afternoon = new Date(Date.UTC(2026, 6, 5, 16, 7, 9));
+			const morning = new Date(Date.UTC(2026, 0, 21, 9, 0, 0));
+			const format = (options, date = afternoon) =>
+				new Intl.DateTimeFormat("en-US", { timeZone: "UTC", ...options }).format(date);
+			const { format: detached } = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", hour: "numeric" });
+			report(JSON.stringify([
+				format({}),
+				format({ dateStyle: "full", timeStyle: "short" }),
+				format({ dateStyle: "medium" }),
+				format({ dateStyle: "short", hour12: true, timeStyle: "medium" }),
+				format({ month: "long", year: "numeric" }),
+				format({ weekday: "short", day: "numeric", month: "short" }),
+				format({ hour: "numeric", minute: "2-digit", hour12: true }),
+				format({ hour: "numeric", minute: "2-digit", hour12: true }, morning),
+				format({ hour: "numeric", minute: "2-digit" }, morning),
+				format({ hour: "numeric", hour12: true }, new Date(Date.UTC(2026, 0, 1, 0))),
+				detached(afternoon),
+				new Intl.DateTimeFormat("en-US", { timeZone: "UTC", hour: "numeric", minute: "2-digit", hour12: true })
+					.formatToParts(afternoon),
+			]));
+			"#,
+		),
+	]);
+
+	assert_eq!(
+		host.take_reports(),
+		[concat!(
+			r#"["7/5/2026","Sunday, July 5, 2026, 16:07","Jul 5, 2026","7/5/26, 4:07:09 PM","July 2026","#,
+			r#""Sun, Jul 5","4:07 PM","9:00 AM","09:00","12 AM","16","#,
+			r#"[{"type":"hour","value":"4"},{"type":"literal","value":":"},{"type":"minute","value":"07"},"#,
+			r#"{"type":"literal","value":" "},{"type":"dayPeriod","value":"PM"}]]"#
+		)]
+	);
+}
+
+/// A worker has the device's time zone and UTC, and no data for any other. A library that
+/// asks for another zone must get the error the standard names for an unknown one, which
+/// it handles, and never a time in the wrong zone. The device's zone must agree with the
+/// local time of a `Date`, since a script mixes the two.
+#[test]
+fn a_formatter_has_the_devices_time_zone_and_utc_and_refuses_any_other() {
+	let (host, _guest) = start(&[
+		REPORT,
+		(
+			"worker.js",
+			r#"
+			import { report } from "./report.js";
+			const outcome = (run) => { try { return run(); } catch (error) { return error.name; } };
+			const date = new Date(2026, 6, 5, 16, 7);
+			const local = new Intl.DateTimeFormat("en-US", { timeZone: "europe/berlin", hour: "numeric", minute: "numeric", hour12: false });
+			report(JSON.stringify({
+				device: local.resolvedOptions().timeZone,
+				agreesWithDate: local.format(date),
+				utc: new Intl.DateTimeFormat("en-US", { timeZone: "Etc/UTC" }).resolvedOptions().timeZone,
+				other: outcome(() => new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Tokyo" })),
+				unknownWidth: outcome(() => new Intl.DateTimeFormat("en-US", { month: "wide" })),
+				invalidDate: outcome(() => new Intl.DateTimeFormat().format(new Date(NaN))),
+				otherParts: [typeof Intl.NumberFormat, typeof Intl.Collator],
+				supported: Intl.DateTimeFormat.supportedLocalesOf(["en-GB", "de", "en"]),
+			}));
+			"#,
+		),
+	]);
+
+	assert_eq!(
+		host.take_reports(),
+		[concat!(
+			r#"{"device":"Europe/Berlin","agreesWithDate":"16:07","utc":"UTC","other":"RangeError","#,
+			r#""unknownWidth":"RangeError","invalidDate":"RangeError","#,
+			r#""otherParts":["undefined","undefined"],"supported":["en-GB","en"]}"#
+		)]
+	);
 }

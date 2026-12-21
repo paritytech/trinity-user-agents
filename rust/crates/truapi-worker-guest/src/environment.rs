@@ -4,15 +4,16 @@ use std::rc::Rc;
 
 use rquickjs::{Ctx, Exception, Function, Object, TypedArray};
 
-use crate::{GuestHost, HttpRequest, LogLevel, url_bindings};
+use crate::{GuestHost, HttpRequest, LogLevel, TimeSettings, url_bindings};
 
 /// The scripts that define the globals, in the order they run. A later one may use what
 /// an earlier one defined.
-const SCRIPTS: [&str; 4] = [
+const SCRIPTS: [&str; 5] = [
 	include_str!("environment.js"),
 	include_str!("events.js"),
 	include_str!("url.js"),
 	include_str!("fetch.js"),
+	include_str!("intl.js"),
 ];
 
 /// Most random bytes one call may ask for, the quota `crypto.getRandomValues` has on the
@@ -20,8 +21,14 @@ const SCRIPTS: [&str; 4] = [
 const MAX_RANDOM_BYTES: usize = 65536;
 
 /// Give the script its globals. The script cannot access the bindings afterwards.
-pub fn install<H: GuestHost + 'static>(ctx: &Ctx<'_>, host: &Rc<H>) -> rquickjs::Result<()> {
+pub fn install<H: GuestHost + 'static>(
+	ctx: &Ctx<'_>,
+	host: &Rc<H>,
+	time: &TimeSettings,
+) -> rquickjs::Result<()> {
 	let bindings = Object::new(ctx.clone())?;
+	bindings.set("timeZone", time.time_zone.as_str())?;
+	bindings.set("hour12", time.hour12)?;
 
 	let frame_host = host.clone();
 	bindings.set(

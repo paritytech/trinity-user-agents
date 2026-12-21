@@ -13,7 +13,7 @@ use std::{
 };
 
 use truapi_worker_guest::{
-	GuestHost, GuestLimits, HttpFailure, HttpRequest, HttpResponse, LogLevel,
+	GuestHost, GuestLimits, HttpFailure, HttpRequest, HttpResponse, LogLevel, TimeSettings,
 };
 
 use crate::{
@@ -52,7 +52,12 @@ pub trait GuestEngine<G: GuestHost>: Sized {
 	const THREAD_STACK_BYTES: usize;
 
 	/// Run the entry module and the promise jobs it queued.
-	fn start(host: Rc<G>, limits: &GuestLimits, entry: &str) -> Result<Self, WorkerStop>;
+	fn start(
+		host: Rc<G>,
+		limits: &GuestLimits,
+		time: &TimeSettings,
+		entry: &str,
+	) -> Result<Self, WorkerStop>;
 
 	/// Hand the script one frame and run the promise jobs that follow. After a trap the
 	/// guest must not be called again.
@@ -161,7 +166,7 @@ impl<H: WorkerHost> Session<H> {
 	) -> WorkerStop {
 		let limits = GuestLimits { heap_bytes, stack_bytes: SCRIPT_STACK_BYTES };
 		self.begin_turn();
-		let started = E::start(self.clone(), &limits, &script.entry);
+		let started = E::start(self.clone(), &limits, &script.time, &script.entry);
 		if let Err(reason) = self.end_turn() {
 			return reason;
 		}

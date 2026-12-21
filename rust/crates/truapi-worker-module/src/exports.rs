@@ -6,7 +6,7 @@
 use core::cell::RefCell;
 use std::rc::Rc;
 
-use truapi_worker_guest::{Guest, GuestLimits, HttpFailure, StartError};
+use truapi_worker_guest::{Guest, GuestLimits, HttpFailure, StartError, TimeSettings};
 
 use crate::{abi, imports::Imports};
 
@@ -31,21 +31,29 @@ fn owned(bytes: *mut u8, len: usize) -> Vec<u8> {
 	unsafe { Box::from_raw(core::ptr::slice_from_raw_parts_mut(bytes, len)) }.into_vec()
 }
 
-/// Start the guest on the entry module named by the `len` bytes at `entry`.
+/// Start the guest on the entry module named by the `len` bytes at `entry`, for a device
+/// whose time zone is named by the `time_zone_len` bytes at `time_zone` and which counts
+/// twelve hours when `hour12` is not zero.
 ///
 /// Returns one of the `START` numbers in [`abi`].
 #[unsafe(no_mangle)]
 pub extern "C" fn guest_start(
 	heap_bytes: usize,
 	stack_bytes: usize,
+	hour12: u32,
 	entry: *mut u8,
 	len: usize,
+	time_zone: *mut u8,
+	time_zone_len: usize,
 ) -> u32 {
-	let Ok(entry) = String::from_utf8(owned(entry, len)) else {
+	let entry = String::from_utf8(owned(entry, len));
+	let time_zone = String::from_utf8(owned(time_zone, time_zone_len));
+	let (Ok(entry), Ok(time_zone)) = (entry, time_zone) else {
 		return abi::START_INVALID_ENTRY;
 	};
 	let limits = GuestLimits { heap_bytes, stack_bytes };
-	match Guest::start(Rc::new(Imports), &limits, &entry) {
+	let time = TimeSettings { time_zone, hour12: hour12 != 0 };
+	match Guest::start(Rc::new(Imports), &limits, &time, &entry) {
 		Ok(guest) => {
 			GUEST.with(|slot| slot.replace(Some(guest)));
 			abi::STARTED

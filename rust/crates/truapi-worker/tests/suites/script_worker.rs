@@ -12,7 +12,7 @@ use std::{
 use tempfile::TempDir;
 use truapi_worker::{
 	HttpFailure, HttpRequest, HttpResponse, LogLevel, RequestAnswer, ScriptWorker, StartError,
-	WorkerHost, WorkerLimits, WorkerScript, WorkerStop,
+	TimeSettings, WorkerHost, WorkerLimits, WorkerScript, WorkerStop,
 };
 
 /// How long a test waits for a worker that should report. Only a hang runs into it.
@@ -98,6 +98,10 @@ pub fn run(modules: &[(&str, &str)], limits: WorkerLimits) -> Running {
 	run_in(folder, &root, limits)
 }
 
+fn device_time() -> TimeSettings {
+	TimeSettings { time_zone: "America/Los_Angeles".to_string(), hour12: true }
+}
+
 fn run_in(folder: TempDir, root: &Path, limits: WorkerLimits) -> Running {
 	let (starts, starts_received) = mpsc::channel();
 	let (frames, frames_received) = mpsc::channel();
@@ -105,7 +109,11 @@ fn run_in(folder: TempDir, root: &Path, limits: WorkerLimits) -> Running {
 	let (requests, requests_received) = mpsc::channel();
 	let (stops, stops_received) = mpsc::channel();
 	let worker = crate::start_worker(
-		WorkerScript { root: root.to_path_buf(), entry: "worker.js".to_string() },
+		WorkerScript {
+			root: root.to_path_buf(),
+			entry: "worker.js".to_string(),
+			time: device_time(),
+		},
 		limits,
 		RecordingHost { starts, frames, logs, requests, stops },
 	)
@@ -431,6 +439,56 @@ fn a_worker_may_have_only_so_many_requests_unanswered() {
 	assert_eq!(reached.last().map(String::as_str), Some("https://api.example/after"));
 }
 
+/// Set for the copy of this test binary that runs in another time zone.
+const IN_ANOTHER_ZONE: &str = "TRUAPI_WORKER_TEST_IN_ANOTHER_ZONE";
+
+/// A card shows when a game starts in the user's own time, so a `Date` must read the
+/// zone of the process, with its summer time, on whichever engine runs the script. The
+/// sandboxed guest has no time zones of its own and would answer in UTC. A process has
+/// one zone for its whole life, so the check runs in a copy of this binary started in
+/// US Pacific time, where it prints what the worker read.
+#[test]
+fn a_worker_reads_local_time_in_the_zone_of_its_process() {
+	if std::env::var_os(IN_ANOTHER_ZONE).is_some() {
+		let running = run(
+			&[
+				("report.js", REPORT),
+				(
+					"worker.js",
+					r#"
+					import { report } from "./report.js";
+					const winter = new Date(Date.UTC(2026, 0, 15, 12));
+					const summer = new Date(Date.UTC(2026, 6, 15, 12));
+					const formatted = new Intl.DateTimeFormat("en-US", { hour: "numeric" }).format(summer);
+					report([
+						winter.getTimezoneOffset(), winter.getHours(), summer.getTimezoneOffset(),
+						new Date(2026, 6, 15, 9).toISOString(), formatted,
+					].join(" | "));
+					"#,
+				),
+			],
+			limits(),
+		);
+		println!("local time: {}", running.next_report());
+		return;
+	}
+
+	let this_binary = std::env::current_exe().expect("the path of this test binary");
+	let copy = std::process::Command::new(this_binary)
+		.args(["a_worker_reads_local_time_in_the_zone_of_its_process", "--nocapture"])
+		.env("TZ", "PST8PDT,M3.2.0,M11.1.0")
+		.env(IN_ANOTHER_ZONE, "1")
+		.output()
+		.expect("run this test binary again");
+	let printed = String::from_utf8_lossy(&copy.stdout);
+	let read = printed
+		.lines()
+		.find_map(|line| line.split_once("local time: "))
+		.map(|(_, read)| read);
+
+	assert_eq!(read, Some("480 | 4 | 420 | 2026-07-15T16:00:00.000Z | 5 AM"), "{printed}");
+}
+
 /// A worker whose app is suspended in the middle of a turn, or whose host is slow to take
 /// a call, has used none of that time. The budget must count only what the script ran.
 #[test]
@@ -463,7 +521,11 @@ fn time_a_turn_spends_blocked_does_not_count_against_its_budget() {
 	let (release, held) = mpsc::channel();
 	let (outcome, outcomes) = mpsc::channel();
 	let _worker = crate::start_worker(
-		WorkerScript { root: folder.path().to_path_buf(), entry: "worker.js".to_string() },
+		WorkerScript {
+			root: folder.path().to_path_buf(),
+			entry: "worker.js".to_string(),
+			time: device_time(),
+		},
 		WorkerLimits { turn_budget: budget, ..limits() },
 		SlowLog { release: held, outcome },
 	)

@@ -11,7 +11,7 @@ use core::{cell::RefCell, ffi::c_void, ptr::NonNull, slice};
 use std::{rc::Rc, sync::Once};
 
 use truapi_worker_guest::{
-	GuestHost, GuestLimits, HttpFailure, HttpResponse, LogLevel, StartError,
+	GuestHost, GuestLimits, HttpFailure, HttpResponse, LogLevel, StartError, TimeSettings,
 };
 use truapi_worker_module::abi;
 
@@ -41,8 +41,11 @@ unsafe extern "C" {
 		instance: *mut Instance,
 		heap_bytes: u32,
 		stack_bytes: u32,
+		hour12: u32,
 		entry: *const u8,
 		len: u32,
+		time_zone: *const u8,
+		time_zone_len: u32,
 		outcome: *mut u32,
 	) -> u32;
 	fn truapi_worker_sandbox_deliver(instance: *mut Instance, frame: *const u8, len: u32) -> u32;
@@ -77,7 +80,12 @@ impl<G: GuestHost + 'static> GuestEngine<G> for Sandbox {
 
 	/// The module's memory may grow to the script's heap limit and what the engine needs
 	/// beside it, so a guest that ignores its own heap limit is still bounded.
-	fn start(host: Rc<G>, limits: &GuestLimits, entry: &str) -> Result<Self, WorkerStop> {
+	fn start(
+		host: Rc<G>,
+		limits: &GuestLimits,
+		time: &TimeSettings,
+		entry: &str,
+	) -> Result<Self, WorkerStop> {
 		static INIT: Once = Once::new();
 		// SAFETY: the runtime's one-time setup takes nothing, and `Once` runs it once.
 		INIT.call_once(|| unsafe { truapi_worker_sandbox_init() });
@@ -86,6 +94,7 @@ impl<G: GuestHost + 'static> GuestEngine<G> for Sandbox {
 		let heap_bytes = u32::try_from(limits.heap_bytes).unwrap_or(u32::MAX);
 		let stack_bytes = u32::try_from(limits.stack_bytes).unwrap_or(u32::MAX);
 		let entry_len = u32::try_from(entry.len()).map_err(|_| too_large())?;
+		let time_zone_len = u32::try_from(time.time_zone.len()).map_err(|_| too_large())?;
 		let max_pages = (u64::from(heap_bytes) + MEMORY_BESIDE_HEAP_BYTES)
 			.div_ceil(PAGE_BYTES)
 			.min(MAX_PAGES);
@@ -102,15 +111,18 @@ impl<G: GuestHost + 'static> GuestEngine<G> for Sandbox {
 		let sandbox = Self { instance, context };
 
 		let mut outcome = abi::START_ENGINE;
-		// SAFETY: the instance is live, `entry` and `outcome` outlive the call, and the
-		// length is `entry`'s.
+		// SAFETY: the instance is live, `entry`, the time zone and `outcome` outlive the
+		// call, and each length is that of the bytes before it.
 		let trap = unsafe {
 			truapi_worker_sandbox_start(
 				sandbox.instance.as_ptr(),
 				heap_bytes,
 				stack_bytes,
+				time.hour12.into(),
 				entry.as_ptr(),
 				entry_len,
+				time.time_zone.as_ptr(),
+				time_zone_len,
 				&raw mut outcome,
 			)
 		};

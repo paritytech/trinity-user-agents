@@ -115,7 +115,8 @@ impl WorkerEngine for FolderEngine {
 			})
 			.expect("a current attempt opens its execution");
 		let _ = self.started.lock().unwrap().send(Arc::downgrade(&execution));
-		let script = WorkerScript { root: self.folder.clone(), entry: "worker.js".to_string() };
+		let time = TimeSettings { time_zone: "UTC".to_string(), hour12: false };
+		let script = WorkerScript { root: self.folder.clone(), entry: "worker.js".to_string(), time };
 		if !self.network.granted.is_empty() {
 			let permission = latest::RemotePermission::Remote { domains: self.network.granted.clone() };
 			let request = latest::RemotePermissionRequest { permission };

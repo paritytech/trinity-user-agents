@@ -8,7 +8,8 @@ use rquickjs::{
 };
 
 use crate::{
-	GuestHost, GuestLimits, HttpFailure, HttpResponse, LogLevel, StartError, environment,
+	GuestHost, GuestLimits, HttpFailure, HttpResponse, LogLevel, StartError, TimeSettings,
+	environment,
 	modules::{self, HostLoader, ModuleResolver},
 	rejections::UnhandledRejections,
 };
@@ -30,7 +31,12 @@ impl<H: GuestHost + 'static> Guest<H> {
 	/// promise they left rejected without a handler, as every later turn does. An entry still
 	/// awaiting at its top level has started. The guest shares `host` with the callbacks
 	/// QuickJS keeps for as long as the guest lives.
-	pub fn start(host: Rc<H>, limits: &GuestLimits, entry: &str) -> Result<Self, StartError> {
+	pub fn start(
+		host: Rc<H>,
+		limits: &GuestLimits,
+		time: &TimeSettings,
+		entry: &str,
+	) -> Result<Self, StartError> {
 		let entry =
 			modules::resolve_name("", &format!("/{entry}")).ok_or(StartError::InvalidEntry)?;
 		let engine_error = |error: rquickjs::Error| StartError::Engine(error.to_string());
@@ -45,7 +51,7 @@ impl<H: GuestHost + 'static> Guest<H> {
 		let context = Context::full(&runtime).map_err(engine_error)?;
 
 		context.with(|ctx| {
-			let started = evaluate_entry(&ctx, &host, &rejections, &entry);
+			let started = evaluate_entry(&ctx, &host, time, &rejections, &entry);
 			rejections.report(&ctx, &*host);
 			started
 		})?;
@@ -117,10 +123,11 @@ fn answer_object<'js>(ctx: &Ctx<'js>, response: HttpResponse) -> rquickjs::Resul
 fn evaluate_entry<H: GuestHost + 'static>(
 	ctx: &Ctx<'_>,
 	host: &Rc<H>,
+	time: &TimeSettings,
 	rejections: &UnhandledRejections,
 	entry: &str,
 ) -> Result<(), StartError> {
-	environment::install(ctx, host)
+	environment::install(ctx, host, time)
 		.catch(ctx)
 		.map_err(|error| StartError::Engine(error.to_string()))?;
 	let imported = Module::import(ctx, format!("/{entry}"))

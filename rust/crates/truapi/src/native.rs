@@ -75,7 +75,7 @@ pub use runtime::{
 #[cfg(feature = "script-workers")]
 pub use script_worker::{
 	WorkerHttpClient, WorkerHttpError, WorkerHttpHeader, WorkerHttpRequest, WorkerHttpResponse,
-	run_worker_script,
+	WorkerTimeSettings, run_worker_script,
 };
 pub use sso::SsoRequestOutcome;
 pub use subscription::NativeSubscription;

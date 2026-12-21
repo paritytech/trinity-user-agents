@@ -48,12 +48,23 @@ The worker's entry module and everything it imports load as ES modules from the 
 specifier resolves only to a file inside that directory, and a bare specifier fails, so a product bundles its
 dependencies. The global object offers timers, `queueMicrotask`, `console`, `performance.now`, `crypto.getRandomValues`,
 `TextEncoder` and `TextDecoder`, `URL` and `URLSearchParams`, `Event` and `EventTarget`, `AbortController` and
-`AbortSignal`, `fetch`, and the transport, beside what QuickJS has itself, which includes `DOMException`, `atob` and
-`btoa`. `window` is the global object, as in Polkadot Desktop's worker sandbox, so a product built against a published
+`AbortSignal`, `fetch`, `Intl.DateTimeFormat`, and the transport, beside what QuickJS has itself, which includes
+`DOMException`, `atob` and `btoa`. `window` is the global object, as in Polkadot Desktop's worker sandbox, so a product built against a published
 client finds the transport without a rebuild. The DOM, Web Storage, IndexedDB and `WebAssembly` are undefined, because a
 library that finds `window` guards each of them with `typeof` before use. `WebSocket`, `XMLHttpRequest` and
 `EventSource` are defined and throw `ApiUnavailableError` when called. State that must survive a stop goes through host
 storage, as [Worker Lifecycle](worker-lifecycle.md) requires.
+
+### Time
+
+A `Date` reads local time in the device's time zone, with its summer time. QuickJS asks its C library for that, and
+the library inside the wasm module has no time zones, so the module's `localtime_r` is linked to an import that the
+sandbox answers from the process. QuickJS has no `Intl`. The worker has `Intl.DateTimeFormat` and no other part of it,
+because the cards products draw ask it how the device shows time. It answers `resolvedOptions`, `format` and
+`formatToParts`, and it writes English as a browser does for `en-US`, whichever locale the script names. Its hour
+cycle is the device's unless the script asks for one, and the host passes that setting and the name of the time zone
+when the worker starts. It has the device's time zone and UTC, and throws the standard's `RangeError` for any other,
+since the worker holds no time zone data.
 
 ### Requests
 

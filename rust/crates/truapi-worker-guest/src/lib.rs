@@ -4,12 +4,14 @@
 //! else it uses comes through [`GuestHost`]: frames, module sources, timers, the clock,
 //! random bytes, log lines, the requests `fetch` makes and the question whether to stop.
 //! A sandbox can enforce its boundary at that interface, because this crate opens no
-//! file, starts no thread and reads no clock itself.
+//! file, starts no thread and reads no clock itself. QuickJS asks the C library it is
+//! linked with for the local time of a `Date`, and for nothing else.
 //!
 //! The script finds timers, `queueMicrotask`, `console`, `performance.now`,
 //! `crypto.getRandomValues`, `TextEncoder`, `TextDecoder`, `URL`, `URLSearchParams`,
 //! `Event`, `EventTarget`, `AbortController`, `AbortSignal`, `fetch` with `Headers`,
-//! `Request` and `Response`, and the frame channel as `__HOST_API_TRANSPORT__`. `URL`
+//! `Request` and `Response`, `Intl.DateTimeFormat` in English with the device's hour cycle
+//! from [`TimeSettings`], and the frame channel as `__HOST_API_TRANSPORT__`. `URL`
 //! parses with the `url` crate, inside the guest. `window` is the global object, so
 //! `getClientSync()` in `@parity/truapi` finds the channel on `window`, where it looks.
 //! The DOM, storage and `WebAssembly` are undefined. `WebSocket`, `XMLHttpRequest` and
@@ -34,4 +36,4 @@ mod url_bindings;
 #[cfg(feature = "quickjs")]
 pub use guest::Guest;
 pub use guest_host::{GuestHost, HttpFailure, HttpRequest, HttpResponse, LogLevel};
-pub use start::{GuestLimits, StartError};
+pub use start::{GuestLimits, StartError, TimeSettings};

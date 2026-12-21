@@ -13,6 +13,7 @@ crate-type = ["cdylib", "rlib"]
 truapi-worker-guest = { path = "../truapi-worker-guest", default-features = false }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+libc = { workspace = true }
 truapi-worker-guest = { path = "../truapi-worker-guest", default-features = false, features = ["quickjs"] }
 
 [lints]

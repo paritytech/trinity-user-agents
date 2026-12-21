@@ -6306,6 +6306,7 @@ dependencies = [
 name = "truapi-worker-module"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "truapi-worker-guest",
 ]
 

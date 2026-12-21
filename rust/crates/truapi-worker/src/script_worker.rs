@@ -13,7 +13,7 @@ use std::{
 
 use derive_more::Display;
 
-use truapi_worker_guest::{HttpRequest, LogLevel, StartError};
+use truapi_worker_guest::{HttpRequest, LogLevel, StartError, TimeSettings};
 
 use crate::session::{self, Command, GuestEngine, RequestAnswer, Session};
 
@@ -23,6 +23,8 @@ pub struct WorkerScript {
 	pub root: PathBuf,
 	/// The entry module, a path relative to the folder.
 	pub entry: String,
+	/// How the device shows time.
+	pub time: TimeSettings,
 }
 
 /// What the worker enforces on the script.

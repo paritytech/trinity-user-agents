@@ -10,7 +10,8 @@
 use std::{fs, path::Path, sync::mpsc, time::Duration};
 
 use truapi_worker::{
-	HttpRequest, LogLevel, RequestAnswer, WorkerHost, WorkerLimits, WorkerScript, WorkerStop,
+	HttpRequest, LogLevel, RequestAnswer, TimeSettings, WorkerHost, WorkerLimits, WorkerScript,
+	WorkerStop,
 };
 
 /// How long the test waits for a frame the worker should send. Only a hang runs into it.
@@ -115,6 +116,7 @@ fn a_real_client_bundle_answers_a_recorded_conversation_byte_for_byte() {
 		WorkerScript {
 			root: Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/replay/worker"),
 			entry: "worker.js".to_string(),
+			time: TimeSettings { time_zone: "UTC".to_string(), hour12: false },
 		},
 		WorkerLimits { heap_bytes: 32 << 20, turn_budget: WAIT, queued_frames: 1024 },
 		ReplayHost { frames, stops },

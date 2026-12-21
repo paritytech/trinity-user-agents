@@ -11,6 +11,18 @@ pub struct GuestLimits {
 	pub stack_bytes: usize,
 }
 
+/// How the user's device shows time, which a script reads through `Intl.DateTimeFormat`.
+///
+/// The local time of a `Date` is not from here. QuickJS asks the C library it is linked
+/// with, whose time zone is the process's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimeSettings {
+	/// The device's time zone as an IANA name, such as `Europe/Berlin`.
+	pub time_zone: String,
+	/// Whether the device counts the hours of a day as twice twelve.
+	pub hour12: bool,
+}
+
 /// Why a guest did not start.
 #[derive(Debug, PartialEq, Eq)]
 #[must_use]
