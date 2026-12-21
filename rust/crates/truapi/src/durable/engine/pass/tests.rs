@@ -11,10 +11,11 @@ use crate::{
 		oracle::{DurableRegistry, PassScope, Unobservable},
 		testing::{
 			DeferredTxHarness, FakeChain, ScriptedPolicy, ScriptedScope, ServesTestDomains, block,
-			cascading_dependency, engine_with, extrinsic, insert,
+			cascading_dependency, engine_with, extrinsic, insert, test_engine,
 		},
 	},
 	store::Db,
+	test_support::wait_until,
 };
 
 fn test_domain() -> DomainId {
@@ -93,6 +94,27 @@ fn the_oracles_answer_is_written() {
 	block_on(engine.run_pass());
 
 	assert_eq!(status(&engine.db, id), DurableTxStatus::FinalizedSuccess { at: None });
+}
+
+/// A node pins a finalized block only for a while, so the engine reads each
+/// one as the chain reports it and a pass searches what was read.
+#[test]
+fn a_block_read_as_it_finalized_is_searched_without_the_node() {
+	let chain = FakeChain::new(150, 200);
+	let tx = extrinsic(1, 100, 64);
+	let hash = tx.extrinsic.hash();
+	chain.state().finalized_bodies.push((block(120), vec![hash]));
+	chain.state().outcomes.insert((block(120).hash, hash), DispatchOutcome::Succeeded);
+	chain.state().unreadable_bodies.insert(block(120).hash);
+	let (_dir, engine, _timer) = test_engine(&chain);
+	let id = insert(&engine.db, &test_domain(), tx);
+
+	let found = DurableTxStatus::FinalizedSuccess { at: Some(block(120)) };
+	let decided = || {
+		block_on(engine.run_pass());
+		status(&engine.db, id) == found
+	};
+	wait_until(decided, "the pass finds the transaction in the block the scan read");
 }
 
 /// A watch is following the transaction right now and will decide it

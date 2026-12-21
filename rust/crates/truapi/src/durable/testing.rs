@@ -203,6 +203,9 @@ pub struct ChainState {
 	pub submitted: Vec<EncodedExtrinsic>,
 	pub watches: VecDeque<mpsc::UnboundedReceiver<WatchEvent>>,
 	pub head_streams: VecDeque<mpsc::UnboundedReceiver<Result<HeadEvent, RuntimeFailure>>>,
+	/// What the next subscription to finalized bodies reports before it
+	/// falls silent.
+	pub finalized_bodies: Vec<(HashAndNumber, Vec<H256>)>,
 	pub body_reads: usize,
 	pub heads_reads: usize,
 }
@@ -233,6 +236,7 @@ impl FakeChain {
 				submitted: Vec::new(),
 				watches: VecDeque::new(),
 				head_streams: VecDeque::new(),
+				finalized_bodies: Vec::new(),
 				body_reads: 0,
 				heads_reads: 0,
 			}),
@@ -370,6 +374,11 @@ impl BlockBackend for FakeChain {
 			return Err(unavailable("extrinsic_hashes"));
 		}
 		Ok(state.number_of(at).map(|_| state.bodies.get(&at).cloned().unwrap_or_default()))
+	}
+
+	fn finalized_bodies(&self, _genesis: H256) -> BoxStream<'static, (HashAndNumber, Vec<H256>)> {
+		let reported = core::mem::take(&mut self.state.lock().finalized_bodies);
+		futures::stream::iter(reported).chain(futures::stream::pending()).boxed()
 	}
 
 	async fn dispatch_outcome(

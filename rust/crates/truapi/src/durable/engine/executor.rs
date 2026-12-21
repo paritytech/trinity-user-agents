@@ -62,7 +62,7 @@ impl DurableTxEngine {
 	}
 
 	/// Spawns `task`, stopped by the handle paired with `registration`.
-	fn spawn_abortable(
+	pub(super) fn spawn_abortable(
 		&self,
 		task: impl Future<Output = ()> + Send + 'static,
 		registration: AbortRegistration,
@@ -72,9 +72,9 @@ impl DurableTxEngine {
 	}
 }
 
-/// A running worker. Dropping it stops the worker, so stopping the builder,
+/// A running worker or scan. Dropping it stops it, so stopping the builder,
 /// which owns every worker, stops them all.
-struct Worker(AbortHandle);
+pub(super) struct Worker(pub(super) AbortHandle);
 
 impl Drop for Worker {
 	fn drop(&mut self) {
