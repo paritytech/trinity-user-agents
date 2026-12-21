@@ -53,12 +53,14 @@ fun PolkadotTheme(
     if (activity != null) {
         val systemBarsAppearance = rememberSystemBarsAppearanceStateHolder()
         val forceDarkBackground by systemBarsAppearance.forceDarkBackground.collectAsStateWithLifecycle()
-        val lightSystemBarIcons = !theme.isDark && !forceDarkBackground
+        val pageUnderStatusBarDark by systemBarsAppearance.pageUnderStatusBarDark.collectAsStateWithLifecycle()
+        val lightNavigationBarIcons = !theme.isDark && !forceDarkBackground
+        val lightStatusBarIcons = !(pageUnderStatusBarDark ?: theme.isDark) && !forceDarkBackground
 
         SideEffect {
             val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
-            controller.isAppearanceLightStatusBars = lightSystemBarIcons
-            controller.isAppearanceLightNavigationBars = lightSystemBarIcons
+            controller.isAppearanceLightStatusBars = lightStatusBarIcons
+            controller.isAppearanceLightNavigationBars = lightNavigationBarIcons
         }
     }
 
@@ -114,6 +116,19 @@ fun ForceDarkBackgroundSystemBarsEffect() {
 
         onDispose {
             systemBarsAppearance.releaseForceDarkBackground()
+        }
+    }
+}
+
+@Composable
+fun PageUnderStatusBarEffect(dark: Boolean?) {
+    val systemBarsAppearance = rememberSystemBarsAppearanceStateHolder()
+
+    DisposableEffect(systemBarsAppearance, dark) {
+        systemBarsAppearance.setPageUnderStatusBarDark(dark)
+
+        onDispose {
+            systemBarsAppearance.setPageUnderStatusBarDark(null)
         }
     }
 }
